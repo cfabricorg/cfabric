@@ -1408,12 +1408,153 @@ System.print("main x=%(x) src=%(getX.call())")
         with open(meta_import, "w") as f:
             f.write('import "meta" for Meta\nSystem.print(Meta)\n')
         r = run([CFABRIC, "--lang=wren-native", meta_import])
-        if r.returncode == 0 or "not available in the native profile" not in r.stderr:
-            print(f"FAIL meta module diagnostic: rc={r.returncode} err={r.stderr!r}")
+        if r.returncode != 0 or r.stdout != "Meta\n":
+            print(f"FAIL meta module import: rc={r.returncode} "
+                  f"out={r.stdout!r} err={r.stderr!r}")
             return 1
-        print("PASS module diagnostics (missing module/name, duplicate, meta)")
+        print("PASS module diagnostics (missing module/name, duplicate, meta import)")
 
-    print(f"PASS: {len(DIFF_CASES)} differential programs, modules, errors, diagnostics, native executable")
+        # Optional meta module: runtime source compiler/bytecode VM over the
+        # native heap. Exercise eval/compile/compileExpression, classes and
+        # inheritance, closures, collections, operators, caller module context,
+        # getModuleVariables, GC stress and a standalone executable compiled
+        # and run without host compiler tools on PATH.
+        meta_mod_path = os.path.join(tmp, "meta_mod.wren")
+        with open(meta_mod_path, "w") as f:
+            f.write('''import "meta" for Meta
+var mux = 7
+class MetaMod {
+  static run() {
+    var c = Meta.compile("mux = mux + 5\nreturn mux")
+    return c.call()
+  }
+  static vars() {
+    return Meta.getModuleVariables("%s")
+  }
+}
+''' % meta_mod_path[:-5])
+        def wq(s):
+            return '"' + s.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n') + '"'
+        meta_main = os.path.join(tmp, "meta_main.wren")
+        meta_lines = [
+            'import "meta" for Meta',
+            'import "./meta_mod" for MetaMod, mux',
+            'var g = 10',
+            'class Base {',
+            '  construct new(x) { _x = x }',
+            '  x { _x }',
+            '  greet { "base" + _x.toString }',
+            '  static plus(v) { v + 100 }',
+            '}',
+        ]
+        def add_eval(label, src, expr=False):
+            if expr:
+                meta_lines.append(f'System.print("{label} " + Meta.compileExpression({wq(src)}).call().toString)')
+            else:
+                meta_lines.append(f'var r_{label} = Meta.compile({wq(src)}).call()')
+                meta_lines.append(f'System.print("{label} " + r_{label}.toString)')
+        add_eval("arith", "return 1 + 2 * 3")
+        add_eval("for", "var fs = 0\nfor (fi in 1..4) { fs = fs + fi }\nreturn fs")
+        add_eval("while", "var wi = 0\nvar wt = 0\nwhile (wi < 5) {\nwi = wi + 1\nif (wi == 2) continue\nif (wi == 5) break\nwt = wt + wi\n}\nreturn wt")
+        add_eval("list", "var lxs = [1, 2, 3]\nlxs.add(4)\nreturn lxs.map {|x| x * 2}.toList")
+        add_eval("map", "var mm = {\"a\": 1}\nmm[\"b\"] = 2\nreturn mm[\"a\"] + mm[\"b\"]")
+        add_eval("range", "return (2..4).toList")
+        add_eval("closure", "var cn = 0\nvar inc = Fn.new { cn = cn + 1 }\ninc.call()\ninc.call()\nreturn cn")
+        add_eval("fn", "var ff = Fn.new {|a, b| a + b }\nreturn ff.call(3, 4)")
+        add_eval("cls", "class A {\n construct new(x) { _x = x }\n x { _x }\n bump(k) { _x = _x + k }\n static twice(v) { v * 2 }\n}\nvar ca = A.new(5)\nca.bump(3)\nreturn A.twice(ca.x)")
+        add_eval("inherit", "class B {\n construct new(x) { _x = x }\n x { _x }\n show { \"B\" + x.toString }\n}\nclass D is B {\n construct new(x) { super(x + 1) }\n show { \"D\" + super.show }\n}\nvar dd = D.new(4)\nreturn dd.show")
+        add_eval("sf", "class S {\n static v { __n }\n static set(v) { __n = v }\n}\nS.set(11)\nreturn S.v")
+        add_eval("ops", "class V {\n construct new(n) { _n = n }\n +(o) { V.new(_n + o.n) }\n n { _n }\n toString { \"V\" + _n.toString }\n}\nvar vo = V.new(2) + V.new(3)\nreturn vo.n")
+        add_eval("sub", "class Q {\n construct new() { _v = 0 }\n [i] { _v + i }\n [i]=(x) { _v = x + i }\n}\nvar qq = Q.new()\nqq[2] = 5\nreturn qq[3]")
+        add_eval("gc", "var gxs = []\nfor (gi in 1..10) { gxs.add(\"s\" + gi.toString) }\nreturn gxs.count")
+        add_eval("mod", "g = g + 20\nreturn g")
+        add_eval("expr", "(10 + 2) * 3", expr=True)
+        meta_lines += [
+            'var dyn = Meta.compile(' + wq("class Sub is Base {\n construct new(y) { super(y) }\n x { super.x + 2 }\n greet { super.greet + \"!\" }\n toString { \"sub\" + x.toString }\n}\nreturn Sub.new(5)") + ').call()',
+            'System.print("dynX " + dyn.x.toString)',
+            'System.print("dynGreet " + dyn.greet)',
+            'System.print("dynPrint " + dyn.toString)',
+            'var compiled = Fn.new {|x| x * 2 }',
+            'System.print("compiledClosure " + Meta.compile("return compiled.call(21)").call().toString)',
+            'System.print("staticFromEval " + Meta.compile("return Base.plus(7)").call().toString)',
+            'System.print("closureThis " + Meta.compile("class C {\n construct new(v) { _v = v }\n make { Fn.new { _v + 1 } }\n}\nreturn C.new(4).make.call()").call().toString)',
+            'System.print("interp " + Meta.compile("var who = \\"w\\"\\nreturn \\"hi \\%(who) \\%(1 + 2)\\"").call().toString)',
+            'System.print("fiber " + Meta.compile("var fb = Fiber.new {|x|\\nFiber.yield(x + 1)\\nreturn x + 2\\n}\\nreturn fb.call(5) + fb.call(6)").call().toString)',
+            'System.print("imported " + MetaMod.run().toString)',
+            'System.print("muxCopy " + mux.toString)',
+            'System.print("varsHas " + MetaMod.vars().contains("MetaMod").toString)',
+            'System.print("varsFull " + Meta.getModuleVariables("%s").toString)' % meta_main[:-5],
+            'System.print("evalNull " + Meta.eval("g = g + 1").toString)',
+            'System.print("gAfter " + g.toString)',
+            'var badExpr = Meta.compileExpression("1 +")',
+            'System.print("badExpr " + badExpr.toString)',
+            'var badName = Meta.compile("return nope")',
+            'System.print("badName " + badName.toString)',
+            'System.print("done")',
+        ]
+        with open(meta_main, "w") as f:
+            f.write("\n".join(meta_lines) + "\n")
+        rv = run([CFABRIC, "--lang=wrenvm", meta_main])
+        if rv.returncode != 0:
+            print(f"FAIL meta oracle: rc={rv.returncode} err={rv.stderr!r}")
+            return 1
+        expected_meta = rv.stdout
+        rn = run([CFABRIC, "--lang=wren-native", meta_main])
+        if rn.returncode != 0 or rn.stdout != expected_meta:
+            print(f"FAIL meta differential: rc={rn.returncode} "
+                  f"out={rn.stdout!r} exp={expected_meta!r} err={rn.stderr!r}")
+            return 1
+        rg = run([CFABRIC, "--lang=wren-native", meta_main],
+                 env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+        if rg.returncode != 0 or rg.stdout != expected_meta:
+            print(f"FAIL meta GC stress: rc={rg.returncode} "
+                  f"out={rg.stdout!r} err={rg.stderr!r}")
+            return 1
+        meta_exe = os.path.join(tmp, "meta_exe")
+        rc = run([CFABRIC, "--lang=wren-native", "-o", meta_exe, meta_main],
+                 env={"PATH": "/nonexistent"})
+        if rc.returncode != 0:
+            print(f"FAIL meta standalone compile: rc={rc.returncode} "
+                  f"err={rc.stderr!r}")
+            return 1
+        rexe = run([meta_exe], env={"PATH": "/nonexistent",
+                                    "CF_WREN_NATIVE_GC_STRESS": "1"})
+        if rexe.returncode != 0 or rexe.stdout != expected_meta:
+            print(f"FAIL meta standalone run: rc={rexe.returncode} "
+                  f"out={rexe.stdout!r} err={rexe.stderr!r}")
+            return 1
+        print("PASS optional meta module (eval/compile/VM/inheritance; GC stress; standalone -o)")
+
+        meta_errors = os.path.join(tmp, "meta_errors.wren")
+        with open(meta_errors, "w") as f:
+            f.write('import "meta" for Meta\nSystem.print("before")\nMeta.eval("return nope")\n')
+        rv = run([CFABRIC, "--lang=wrenvm", meta_errors])
+        rn = run([CFABRIC, "--lang=wren-native", meta_errors])
+        if (rv.returncode != 70 or rn.returncode != 70 or
+                rn.stdout != "before\n" or
+                "Could not compile source code." not in rn.stderr):
+            print(f"FAIL meta eval compile failure: vm={rv.returncode} "
+                  f"native={rn.returncode} out={rn.stdout!r} err={rn.stderr!r}")
+            return 1
+        wrong_type = os.path.join(tmp, "meta_wrong_type.wren")
+        with open(wrong_type, "w") as f:
+            f.write('import "meta" for Meta\nSystem.print("before")\nMeta.eval(123)\n')
+        rn = run([CFABRIC, "--lang=wren-native", wrong_type])
+        if (rn.returncode != 70 or
+                "Source code must be a string." not in rn.stderr):
+            print(f"FAIL meta wrong type: rc={rn.returncode} err={rn.stderr!r}")
+            return 1
+        missing_mod = os.path.join(tmp, "meta_missing_mod.wren")
+        with open(missing_mod, "w") as f:
+            f.write('import "meta" for Meta\nMeta.getModuleVariables("no_such_module")\n')
+        rn = run([CFABRIC, "--lang=wren-native", missing_mod])
+        if (rn.returncode != 70 or
+                "Could not find a module named 'no_such_module'." not in rn.stderr):
+            print(f"FAIL meta missing module: rc={rn.returncode} err={rn.stderr!r}")
+            return 1
+        print("PASS meta error paths (compile failure, argument type, missing module)")
+
+    print(f"PASS: {len(DIFF_CASES)} differential programs, modules, meta, errors, diagnostics, native executable")
     return 0
 
 

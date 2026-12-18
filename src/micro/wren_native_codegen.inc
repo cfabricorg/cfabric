@@ -1,6 +1,8 @@
 /* Native dynamic Wren vertical slice: boxed-value runtime + C emission.
  * Included by micro_wren_native.c after wren_native_sema.inc. */
 
+#include "wren_native_vm_runtime.inc"
+
 typedef struct WrnCodegen {
     WArena *arena;
     WrnInfo *info;
@@ -29,6 +31,9 @@ typedef struct WrnCodegen {
     int nfast_alias, capfast_alias;
     bool suppress_top_fast;
     int feat_fiber, feat_str_ops, feat_seq, feat_coll_mut, feat_random;
+    int feat_vm;
+    int emit_mod_id;       /* module id for VM caller-module tracking */
+    int emit_vm_track;     /* emit enter/leave around the current function */
 } WrnCodegen;
 
 static char *wrng_fmt(WArena *a, const char *fmt, ...) {
@@ -332,6 +337,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_FEAT_SEQ %d\n", g->feat_seq ? 1 : 0);
     mb_printf(o, "#define WRN_FEAT_COLL_MUT %d\n", g->feat_coll_mut ? 1 : 0);
     mb_printf(o, "#define WRN_FEAT_RANDOM %d\n", g->feat_random ? 1 : 0);
+    mb_printf(o, "#define WRN_FEAT_VM %d\n", g->feat_vm ? 1 : 0);
     mb_printf(o, "#define WRN_SYM_ABS %d\n", wrn_sym_id(g->info, "g:abs"));
     mb_printf(o, "#define WRN_SYM_FLOOR %d\n", wrn_sym_id(g->info, "g:floor"));
     mb_printf(o, "#define WRN_SYM_CEIL %d\n", wrn_sym_id(g->info, "g:ceil"));
@@ -392,6 +398,14 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_SYM_INDEXOF_2 %d\n", wrn_sym_id(g->info, "m:indexOf/2"));
     mb_printf(o, "#define WRN_SYM_FROMCODEPOINT %d\n", wrn_sym_id(g->info, "m:fromCodePoint/1"));
     mb_printf(o, "#define WRN_SYM_FROMBYTE %d\n", wrn_sym_id(g->info, "m:fromByte/1"));
+    mb_printf(o, "#define WRN_SYM_PRINT_0 %d\n", wrn_sym_id(g->info, "m:print/0"));
+    mb_printf(o, "#define WRN_SYM_PRINT_1 %d\n", wrn_sym_id(g->info, "m:print/1"));
+    mb_printf(o, "#define WRN_SYM_WRITE_0 %d\n", wrn_sym_id(g->info, "m:write/0"));
+    mb_printf(o, "#define WRN_SYM_WRITE_1 %d\n", wrn_sym_id(g->info, "m:write/1"));
+    mb_printf(o, "#define WRN_SYM_YIELD_0 %d\n", wrn_sym_id(g->info, "m:yield/0"));
+    mb_printf(o, "#define WRN_SYM_YIELD_1 %d\n", wrn_sym_id(g->info, "m:yield/1"));
+    mb_printf(o, "#define WRN_SYM_ABORT %d\n", wrn_sym_id(g->info, "m:abort/1"));
+    mb_printf(o, "#define WRN_SYM_NEW_1 %d\n", wrn_sym_id(g->info, "m:new/1"));
     mb_printf(o, "#define WRN_SYM_NEW %d\n", wrn_sym_id(g->info, "m:new/0"));
     mb_printf(o, "#define WRN_SYM_FILLED %d\n", wrn_sym_id(g->info, "m:filled/2"));
     mb_printf(o, "#define WRN_SYM_CONTAINS %d\n", wrn_sym_id(g->info, "m:contains/1"));
@@ -441,6 +455,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#define WRV_RANGE 11\n"
         "#define WRV_SEQ 12\n"
         "#define WRV_ENTRY 13\n"
+        "#define WRV_ENV 14\n"
         "#define WRN_INSTANCE 0\n"
         "#define WRN_STATIC 1\n"
         "#define WRN_CTOR 2\n"
@@ -454,6 +469,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#define WRN_GC_RANGE 8\n"
         "#define WRN_GC_SEQ 9\n"
         "#define WRN_GC_ENTRY 10\n"
+        "#define WRN_GC_ENV 11\n"
         "#define WRN_SEQ_MAP 1\n"
         "#define WRN_SEQ_WHERE 2\n"
         "#define WRN_SEQ_TAKE 3\n"
@@ -475,6 +491,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "typedef struct WrnRange WrnRange;\n"
         "typedef struct WrnSeq WrnSeq;\n"
         "typedef struct WrnEntry WrnEntry;\n"
+        "typedef struct WrnEnv WrnEnv;\n"
+        "typedef struct WrnProto WrnProto;\n"
+        "typedef struct WrnModuleRt WrnModuleRt;\n"
         "typedef WrnVal (*WrnFn)(WrnVal, int, WrnVal *);\n"
         "typedef WrnVal (*WrnClosureFn)(WrnClosure *, int, WrnVal *);\n\n"
         "struct WrnStr {\n"
@@ -486,6 +505,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    int sym;\n"
         "    int kind;\n"
         "    WrnFn fn;\n"
+        "    WrnProto *proto;\n"
+        "    WrnClass *owner;\n"
+        "    WrnFn init_fn;\n"
         "} WrnMethod;\n\n"
         "struct WrnClass {\n"
         "    const char *name;\n"
@@ -494,6 +516,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    const WrnMethod *methods;\n"
         "    int nmethods;\n"
         "    int native_kind;\n"
+        "    const char **field_names;\n"
+        "    void *dyn;\n"
         "};\n\n"
         "#define WRN_NATIVE_KIND_RANDOM 1\n"
         "static WrnClass wrn_builtin_object = {\"Object\", 0, 0, 0, 0};\n"
@@ -539,6 +563,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        WrnRange *range;\n"
         "        WrnSeq *seq;\n"
         "        WrnEntry *entry;\n"
+        "        WrnEnv *env;\n"
         "    } u;\n"
         "};\n\n"
         "struct WrnFiber {\n"
@@ -561,6 +586,13 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    int arity;\n"
         "    int nupvals;\n"
         "    WrnCell **upvals;\n"
+        "    WrnProto *proto;\n"
+        "    WrnEnv *env;\n"
+        "    WrnClass *owner_class;\n"
+        "    const char *method_name;\n"
+        "    int method_kind;\n"
+        "    int is_static;\n"
+        "    WrnModuleRt *module;\n"
         "};\n\n"
         "struct WrnList {\n"
         "    int count;\n"
@@ -586,6 +618,29 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    WrnVal key;\n"
         "    WrnVal value;\n"
         "};\n\n"
+        "typedef struct WrnModVar { const char *name; WrnVal *slot; } WrnModVar;\n"
+        "typedef struct WrnModDynVar { const char *name; WrnVal *slot; } WrnModDynVar;\n"
+        "struct WrnModuleRt {\n"
+        "    const char *name;\n"
+        "    const WrnModVar *vars;\n"
+        "    int nvars;\n"
+        "    WrnModDynVar *dyn;\n"
+        "    int ndyn, capdyn;\n"
+        "};\n"
+        "typedef struct WrnEnvEntry { const char *name; WrnCell *cell; } WrnEnvEntry;\n"
+        "struct WrnEnv { WrnEnv *parent; WrnEnvEntry *entries; int count, cap; };\n"
+        "#if WRN_FEAT_VM\n"
+        "static WrnVal wrn_vm_call_closure(WrnClosure *cl, int argc, WrnVal *args);\n"
+        "static WrnVal wrn_vm_invoke_method(const WrnMethod *m, WrnVal recv, int argc, WrnVal *args);\n"
+        "static void wrn_vm_scan_roots(void);\n"
+        "static void wrn_vm_sym_init(const char **names, int count);\n"
+        "static void wrn_vm_mod_enter(int id);\n"
+        "static void wrn_vm_mod_leave(void);\n"
+        "static WrnModuleRt *wrn_vm_caller_module(void);\n"
+        "static WrnVal wrn_meta_compile(WrnVal source, WrnVal is_expr, WrnVal print_errors);\n"
+        "static WrnVal wrn_meta_get_module_variables(WrnVal name);\n"
+        "static void wrn_vm_register_modules(WrnModuleRt **mods, int count);\n"
+        "#endif\n\n"
         "typedef CfRtICEntry WrnIC;\n\n"
         "static void wrn_fail(const char *msg) {\n"
         "    fprintf(stderr, \"wren-native: runtime error: %s\\n\", msg);\n"
@@ -662,6 +717,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    else if (v.tag == WRV_RANGE && v.u.range) cfrt_gc_mark(wrn_gc_heap, v.u.range);\n"
         "    else if (v.tag == WRV_SEQ && v.u.seq) cfrt_gc_mark(wrn_gc_heap, v.u.seq);\n"
         "    else if (v.tag == WRV_ENTRY && v.u.entry) cfrt_gc_mark(wrn_gc_heap, v.u.entry);\n"
+        "    else if (v.tag == WRV_ENV && v.u.env) cfrt_gc_mark(wrn_gc_heap, v.u.env);\n"
         "}\n"
         "static void wrn_gc_trace(void *ctx, void *obj, unsigned int kind) {\n"
         "    (void)ctx;\n"
@@ -686,6 +742,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        for (int i = 0; i < fn->nupvals; i++) {\n"
         "            if (fn->upvals[i]) cfrt_gc_mark(wrn_gc_heap, fn->upvals[i]);\n"
         "        }\n"
+        "        if (fn->env) cfrt_gc_mark(wrn_gc_heap, fn->env);\n"
         "    } else if (kind == WRN_GC_CELL) {\n"
         "        WrnCell *cell = (WrnCell *)obj;\n"
         "        wrn_gc_mark_val(cell->value);\n"
@@ -706,6 +763,12 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        WrnEntry *e = (WrnEntry *)obj;\n"
         "        wrn_gc_mark_val(e->key);\n"
         "        wrn_gc_mark_val(e->value);\n"
+        "    } else if (kind == WRN_GC_ENV) {\n"
+        "        WrnEnv *en = (WrnEnv *)obj;\n"
+        "        if (en->parent) cfrt_gc_mark(wrn_gc_heap, en->parent);\n"
+        "        for (int i = 0; i < en->count; i++) {\n"
+        "            if (en->entries[i].cell) cfrt_gc_mark(wrn_gc_heap, en->entries[i].cell);\n"
+        "        }\n"
         "    }\n"
         "}\n"
         "static void wrn_gc_cleanup(void *ctx, void *obj, unsigned int kind) {\n"
@@ -721,6 +784,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        WrnFiber *f = (WrnFiber *)obj;\n"
         "        if (f->ctx) cfrt_fiber_free(f->ctx);\n"
         "        free(f->root_slots);\n"
+        "    } else if (kind == WRN_GC_ENV) {\n"
+        "        free(((WrnEnv *)obj)->entries);\n"
         "    }\n"
         "}\n"
         "static void wrn_gc_scan_roots(void *ctx) {\n"
@@ -732,6 +797,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            wrn_gc_mark_val(*wrn_main_root_slots[i]);\n"
         "    }\n"
         "    if (wrn_current_fiber) cfrt_gc_mark(wrn_gc_heap, wrn_current_fiber);\n"
+        "#if WRN_FEAT_VM\n"
+        "    wrn_vm_scan_roots();\n"
+        "#endif\n"
         "}\n"
         "static void wrn_gc_begin(void) {\n"
         "    wrn_gc_heap = cfrt_gc_init();\n"
@@ -889,6 +957,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static WrnVal wrn_fn_new(WrnClosureFn fn, WrnVal self, int arity, int nupvals, WrnCell **upvals) {\n"
         "    WrnClosure *cl = (WrnClosure *)wrn_gc_alloc(sizeof(WrnClosure), WRN_GC_FN);\n"
         "    cl->fn = fn; cl->self = self; cl->arity = arity; cl->nupvals = nupvals;\n"
+        "    cl->proto = 0; cl->env = 0; cl->owner_class = 0; cl->method_name = 0;\n"
+        "    cl->method_kind = 0; cl->is_static = 0; cl->module = 0;\n"
         "    cl->upvals = 0;\n"
         "    if (nupvals > 0) {\n"
         "        cl->upvals = (WrnCell **)malloc(sizeof(WrnCell *) * (size_t)nupvals);\n"
@@ -900,6 +970,18 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static WrnVal wrn_fn_as(WrnVal v) {\n"
         "    if (v.tag != WRV_FN || !v.u.fn) wrn_fail(\"Fn argument expected\");\n"
         "    return v;\n"
+        "}\n"
+        "static WrnVal wrn_closure_invoke(WrnClosure *cl, int argc, WrnVal *args) {\n"
+        "#if WRN_FEAT_VM\n"
+        "    if (!cl->fn) return wrn_vm_call_closure(cl, argc, args);\n"
+        "#endif\n"
+        "    return cl->fn(cl, argc, args);\n"
+        "}\n"
+        "static WrnVal wrn_method_invoke(const WrnMethod *m, WrnVal recv, int argc, WrnVal *args) {\n"
+        "#if WRN_FEAT_VM\n"
+        "    if (!m->fn) return wrn_vm_invoke_method(m, recv, argc, args);\n"
+        "#endif\n"
+        "    return m->fn(recv, argc, args);\n"
         "}\n"
         "static WrnVal wrn_upval_get(WrnClosure *cl, int idx) {\n"
         "    if (!cl || idx < 0 || idx >= cl->nupvals || !cl->upvals[idx]) wrn_fail(\"invalid upvalue access\");\n"
@@ -916,7 +998,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    size_t wrn_base = wrn_root_top;\n"
         "    wrn_root_push(&recv);\n"
         "    for (int wrn_ai = 0; wrn_ai < argc; wrn_ai++) wrn_root_push(&args[wrn_ai]);\n"
-        "    WrnVal r = cl->fn(cl, argc, args);\n"
+        "    WrnVal r = wrn_closure_invoke(cl, argc, args);\n"
         "    wrn_root_pop_to(wrn_base);\n"
         "    return r;\n"
         "}\n\n"
@@ -1801,7 +1883,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        }\n"
         "        wrn_fail(\"operator method not found\");\n"
         "    }\n"
-        "    return m->fn(recv, argc, args);\n"
+        "    return wrn_method_invoke(m, recv, argc, args);\n"
         "}\n\n"
         "static int wrn_truthy(WrnVal v) {\n"
         "    if (v.tag == WRV_NULL) return 0;\n"
@@ -2008,7 +2090,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        case WRV_OBJ: {\n"
         "            if (v.u.obj && v.u.obj->cls) {\n"
         "                const WrnMethod *m = wrn_lookup(v.u.obj->cls, WRN_SYM_TOSTRING, WRV_OBJ);\n"
-        "                if (m) return m->fn(v, 0, 0);\n"
+        "                if (m) return wrn_method_invoke(m, v, 0, 0);\n"
         "                char buf[256];\n"
         "                snprintf(buf, sizeof(buf), \"instance of %s\", v.u.obj->cls->name);\n"
         "                return wrn_str(buf);\n"
@@ -2324,6 +2406,26 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "           cls == &wrn_builtin_string_codepoint_sequence;\n"
         "}\n"
         "static int wrn_builtin_static_call(WrnClass *cls, int sym, int argc, WrnVal *args, WrnVal *out) {\n"
+        "    if (cls == &wrn_builtin_fn) {\n"
+        "        if (argc == 1 && sym == WRN_SYM_NEW_1) {\n"
+        "            *out = wrn_fn_as(args[0]);\n"
+        "            return 1;\n"
+        "        }\n"
+        "    }\n"
+        "#if WRN_FEAT_FIBER\n"
+        "    if (cls == &wrn_builtin_fiber) {\n"
+        "        if (argc == 1 && sym == WRN_SYM_NEW_1) { *out = wrn_fiber_new(args[0]); return 1; }\n"
+        "        if (argc == 0 && sym == WRN_SYM_YIELD_0) { *out = wrn_fiber_yield(wrn_null()); return 1; }\n"
+        "        if (argc == 1 && sym == WRN_SYM_YIELD_1) { *out = wrn_fiber_yield(args[0]); return 1; }\n"
+        "        if (argc == 1 && sym == WRN_SYM_ABORT) { *out = wrn_fiber_abort(args[0]); return 1; }\n"
+        "    }\n"
+        "#endif\n"
+        "    if (cls == &wrn_builtin_system) {\n"
+        "        if (argc == 0 && sym == WRN_SYM_PRINT_0) { *out = wrn_print0(1); return 1; }\n"
+        "        if (argc == 1 && sym == WRN_SYM_PRINT_1) { *out = wrn_print(args[0], 1); return 1; }\n"
+        "        if (argc == 0 && sym == WRN_SYM_WRITE_0) { *out = wrn_print0(0); return 1; }\n"
+        "        if (argc == 1 && sym == WRN_SYM_WRITE_1) { *out = wrn_print(args[0], 0); return 1; }\n"
+        "    }\n"
         "    if (cls == &wrn_builtin_string) {\n"
         "        if (argc == 1 && sym == WRN_SYM_FROMCODEPOINT) {\n"
         "            wrn_validate_arg_int(args[0], \"Code point\");\n"
@@ -2629,7 +2731,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            if (argc <= 16 && sym == wrn_call_syms[argc]) {\n"
         "                if (argc != cl->arity)\n"
         "                    wrn_fail(\"function called with wrong argument count\");\n"
-        "                return cl->fn(cl, argc, args);\n"
+        "                return wrn_closure_invoke(cl, argc, args);\n"
         "            }\n"
         "        }\n"
         "#if WRN_FEAT_FIBER\n"
@@ -2677,7 +2779,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            return wrn_str(recv.u.cls->name);\n"
         "        wrn_fail(\"method not found in the compiled class table\");\n"
         "    }\n"
-        "    return m->fn(recv, argc, args);\n"
+        "    return wrn_method_invoke(m, recv, argc, args);\n"
         "}\n\n"
         "static int wrn_tostring_sym = -1;\n"
         "static void wrn_print_value(WrnVal v) {\n"
@@ -2698,7 +2800,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (v.tag == WRV_OBJ && v.u.obj) {\n"
         "        const WrnMethod *m = wrn_lookup(v.u.obj->cls, wrn_tostring_sym, WRV_OBJ);\n"
         "        if (m) {\n"
-        "            WrnVal s = m->fn(v, 0, 0);\n"
+        "            WrnVal s = wrn_method_invoke(m, v, 0, 0);\n"
         "            if (s.tag == WRV_STR) { fputs(s.u.str->chars, stdout); return; }\n"
         "        }\n"
         "        printf(\"instance of %s\", v.u.obj->cls->name);\n"
@@ -2735,6 +2837,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    return v;\n"
         "}\n"
         "static WrnVal wrn_print0(int newline) { if (newline) fputc('\\n', stdout); return wrn_null(); }\n\n");
+    if (g->feat_vm) mb_puts(o, wrn_vm_runtime_src);
 }
 
 static const char *wrn_binop_fn(WBinOp op) {
@@ -3553,6 +3656,10 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             else
                 wrn_emit_expr(g, st->as.ret);
             mb_puts(g->out, ";\n");
+            if (g->feat_vm && g->emit_vm_track) {
+                wrn_indent(g, indent);
+                mb_puts(g->out, "wrn_vm_mod_leave();\n");
+            }
             if (g->current_needs_roots) {
                 wrn_indent(g, indent);
                 mb_puts(g->out, "wrn_root_pop_to(wrn_gc_base);\n");
@@ -4174,13 +4281,36 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
     WClass *saved_c = g->current_class;
     WMethod *saved_m = g->current_method;
     WClosure *saved_closure = g->current_closure;
+    int saved_mod_id = g->emit_mod_id;
+    int saved_vm_track = g->emit_vm_track;
     g->current_class = m->owner;
     g->current_method = m;
     g->current_closure = NULL;
+    g->emit_mod_id = (m->owner && m->owner->module) ? m->owner->module->native_id : -1;
+    g->emit_vm_track = g->feat_vm && !m->is_foreign && g->emit_mod_id >= 0;
 
     if (m->is_foreign) {
+        g->emit_vm_track = 0;
         wrn_emit_signature_named(g, wrn_fn_c(g, m));
         mb_puts(g->out, " {\n");
+        if (m->owner && m->owner->native_kind == WRN_CLASS_NATIVE_META) {
+            bool ok = true;
+            if (strcmp(m->name, "compile_") == 0 && m->nparams == 3) {
+                mb_puts(g->out, "    (void)argc; return wrn_meta_compile(argv[0], argv[1], argv[2]);\n");
+            } else if (strcmp(m->name, "getModuleVariables_") == 0 && m->nparams == 1) {
+                mb_puts(g->out, "    (void)argc; return wrn_meta_get_module_variables(argv[0]);\n");
+            } else ok = false;
+            if (!ok)
+                w_error(m->line, m->col,
+                        "unsupported foreign method '%s' on built-in Meta", m->name);
+            mb_puts(g->out, "}\n\n");
+            g->current_class = saved_c;
+            g->current_method = saved_m;
+            g->current_closure = saved_closure;
+            g->emit_mod_id = saved_mod_id;
+            g->emit_vm_track = saved_vm_track;
+            return;
+        }
         if (m->owner && m->owner->native_kind == WRN_CLASS_NATIVE_RANDOM) {
             bool ok = true;
             if (strcmp(m->name, "seed_") == 0) {
@@ -4209,6 +4339,8 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
         g->current_class = saved_c;
         g->current_method = saved_m;
         g->current_closure = saved_closure;
+        g->emit_mod_id = saved_mod_id;
+        g->emit_vm_track = saved_vm_track;
         return;
     }
 
@@ -4254,6 +4386,8 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
             mb_puts(g->out, "));\n");
         }
     }
+    if (g->feat_vm && g->emit_vm_track)
+        mb_printf(g->out, "    wrn_vm_mod_enter(%d);\n", g->emit_mod_id);
     if (need_roots) {
         mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
         if (!m->is_static) mb_puts(g->out, "    wrn_root_push(&self);\n");
@@ -4278,6 +4412,8 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
         if (m->kind == WM_CTOR) mb_puts(g->out, "    wrn_ret = self;\n");
         else mb_puts(g->out, "    wrn_ret = wrn_null();\n");
     }
+    if (g->feat_vm && g->emit_vm_track)
+        mb_puts(g->out, "    wrn_vm_mod_leave();\n");
     if (need_roots) mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n");
     mb_puts(g->out, "    return wrn_ret;\n");
     mb_puts(g->out, "}\n\n");
@@ -4299,15 +4435,25 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
     g->current_class = saved_c;
     g->current_method = saved_m;
     g->current_closure = saved_closure;
+    g->emit_mod_id = saved_mod_id;
+    g->emit_vm_track = saved_vm_track;
 }
 
 static void wrn_emit_closure(WrnCodegen *g, WClosure *cl) {
     WClass *saved_c = g->current_class;
     WMethod *saved_m = g->current_method;
     WClosure *saved_closure = g->current_closure;
+    int saved_mod_id = g->emit_mod_id;
+    int saved_vm_track = g->emit_vm_track;
     g->current_class = cl->owner_class;
     g->current_method = cl->owner_method;
     g->current_closure = cl;
+    WModule *cl_mod = cl->native_module;
+    if (!cl_mod && cl->owner_class) cl_mod = cl->owner_class->module;
+    if (!cl_mod && cl->owner_method && cl->owner_method->owner)
+        cl_mod = cl->owner_method->owner->module;
+    g->emit_mod_id = cl_mod ? cl_mod->native_id : -1;
+    g->emit_vm_track = g->feat_vm && g->emit_mod_id >= 0;
 
     wrn_begin_function(g);
     for (int i = 0; i < cl->nparams; i++)
@@ -4326,6 +4472,8 @@ static void wrn_emit_closure(WrnCodegen *g, WClosure *cl) {
 
     mb_printf(g->out, "static WrnVal wrn_clfn_%d(WrnClosure *wrn_cl, int argc, WrnVal *argv) {\n",
               cl->id);
+    if (g->feat_vm && g->emit_vm_track)
+        mb_printf(g->out, "    wrn_vm_mod_enter(%d);\n", g->emit_mod_id);
     if (need_roots) mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
     mb_puts(g->out, "    WrnVal self = wrn_cl ? wrn_cl->self : wrn_null();\n");
     if (need_roots) mb_puts(g->out, "    wrn_root_push(&self);\n");
@@ -4346,6 +4494,8 @@ static void wrn_emit_closure(WrnCodegen *g, WClosure *cl) {
     }
     if (body.len) mb_puts(g->out, body.data);
     mb_puts(g->out, "    wrn_ret = wrn_null();\n");
+    if (g->feat_vm && g->emit_vm_track)
+        mb_puts(g->out, "    wrn_vm_mod_leave();\n");
     if (need_roots) mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n");
     mb_puts(g->out, "    return wrn_ret;\n");
     mb_puts(g->out, "}\n\n");
@@ -4353,6 +4503,8 @@ static void wrn_emit_closure(WrnCodegen *g, WClosure *cl) {
     g->current_class = saved_c;
     g->current_method = saved_m;
     g->current_closure = saved_closure;
+    g->emit_mod_id = saved_mod_id;
+    g->emit_vm_track = saved_vm_track;
 }
 
 static const char *wrn_kind_c(WMethod *m) {
@@ -4365,10 +4517,14 @@ static void wrn_emit_module_init(WrnCodegen *g, WModule *mod) {
     WMethod *saved_m = g->current_method;
     WClosure *saved_cl = g->current_closure;
     WModule *saved_mod = g->current_module;
+    int saved_mod_id = g->emit_mod_id;
+    int saved_vm_track = g->emit_vm_track;
     g->current_class = NULL;
     g->current_method = NULL;
     g->current_closure = NULL;
     g->current_module = mod;
+    g->emit_mod_id = mod->native_id;
+    g->emit_vm_track = g->feat_vm;
     g->current_needs_roots = true;
     wrn_begin_function(g);
     MicroBuf body;
@@ -4380,16 +4536,97 @@ static void wrn_emit_module_init(WrnCodegen *g, WModule *mod) {
     g->out = saved_out;
 
     mb_printf(g->out, "static void wrn_mod_init_%d(void) {\n", mod->native_id);
+    if (g->feat_vm && g->emit_vm_track)
+        mb_printf(g->out, "    wrn_vm_mod_enter(%d);\n", mod->native_id);
     mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
     wrn_emit_root_decls(g);
     wrn_emit_root_pushes(g);
     if (body.len) mb_puts(g->out, body.data);
     mb_free(&body);
+    if (g->feat_vm && g->emit_vm_track)
+        mb_puts(g->out, "    wrn_vm_mod_leave();\n");
     mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n}\n\n");
     g->current_class = saved_c;
     g->current_method = saved_m;
     g->current_closure = saved_cl;
     g->current_module = saved_mod;
+    g->emit_mod_id = saved_mod_id;
+    g->emit_vm_track = saved_vm_track;
+}
+
+static void wrn_emit_vm_module_metadata(WrnCodegen *g, WProgram *program,
+                                         WrnInfo *info) {
+    MicroBuf *out = g->out;
+    for (int mi = 0; mi < program->nmodules; mi++) {
+        WModule *mod = program->modules[mi];
+        WLocal **ordered = NULL;
+        int nordered = 0, capordered = 0;
+        for (int i = 0; i < mod->ntop; i++) {
+            WStmt *st = mod->top[i];
+            if (st->kind == WS_VAR && st->as.var.local &&
+                st->as.var.local->is_global) {
+                if (nordered == capordered) {
+                    capordered = capordered ? capordered * 2 : 8;
+                    ordered = (WLocal **)realloc(ordered,
+                                                 (size_t)capordered * sizeof(WLocal *));
+                }
+                ordered[nordered++] = st->as.var.local;
+            } else if (st->kind == WS_CLASS && st->as.cls &&
+                       st->as.cls->native_export) {
+                if (nordered == capordered) {
+                    capordered = capordered ? capordered * 2 : 8;
+                    ordered = (WLocal **)realloc(ordered,
+                                                 (size_t)capordered * sizeof(WLocal *));
+                }
+                ordered[nordered++] = st->as.cls->native_export;
+            } else if (st->kind == WS_IMPORT) {
+                for (int k = 0; k < st->as.import.nnames; k++) {
+                    int idx = st->as.import.names[k].native_import_index;
+                    if (idx < 0 || idx >= mod->nimports) continue;
+                    WLocal *l = mod->imports[idx].local;
+                    if (!l) continue;
+                    if (nordered == capordered) {
+                        capordered = capordered ? capordered * 2 : 8;
+                        ordered = (WLocal **)realloc(ordered,
+                                                     (size_t)capordered * sizeof(WLocal *));
+                    }
+                    ordered[nordered++] = l;
+                }
+            }
+        }
+        if (nordered > 0) {
+            mb_printf(out, "static const WrnModVar wrn_modvars_%d[] = {\n", mi);
+            for (int j = 0; j < nordered; j++) {
+                mb_puts(out, "    {");
+                wrn_c_string(g, ordered[j]->name);
+                mb_printf(out, ", &%s},\n", wrn_local_c(g, ordered[j]));
+            }
+            mb_puts(out, "};\n");
+        }
+        mb_printf(out, "static WrnModuleRt wrn_vm_mod_%d = {", mi);
+        wrn_c_string(g, mod->name);
+        if (nordered > 0)
+            mb_printf(out, ", wrn_modvars_%d, %d, 0, 0, 0};\n", mi, nordered);
+        else
+            mb_puts(out, ", 0, 0, 0, 0, 0};\n");
+        free(ordered);
+    }
+    mb_puts(out, "static WrnModuleRt *wrn_vm_modules[] = {");
+    for (int mi = 0; mi < program->nmodules; mi++) {
+        if (mi) mb_puts(out, ", ");
+        mb_printf(out, "&wrn_vm_mod_%d", mi);
+    }
+    mb_puts(out, "};\n");
+    if (info->nsymbols > 0) {
+        mb_puts(out, "static const char *wrn_all_symbols[] = {\n");
+        for (int i = 0; i < info->nsymbols; i++) {
+            mb_puts(out, "    ");
+            wrn_c_string(g, info->symbols[i]);
+            mb_puts(out, ",\n");
+        }
+        mb_puts(out, "};\n");
+    }
+    mb_puts(out, "\n");
 }
 
 static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
@@ -4419,6 +4656,8 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     for (int i = 0; i < program->nclasses; i++) {
         if (program->classes[i]->native_kind == WRN_CLASS_NATIVE_RANDOM)
             g.feat_random = 1;
+        if (program->classes[i]->native_kind == WRN_CLASS_NATIVE_META)
+            g.feat_vm = 1;
     }
 
     wrn_emit_runtime(&g);
@@ -4459,8 +4698,11 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
             mb_printf(out, "static const WrnMethod wrn_methods_%d[] = {\n", c->id);
             for (int j = 0; j < c->nmethods; j++) {
                 WMethod *m = &c->methods[j];
-                mb_printf(out, "    {%d, %s, %s},\n", m->native_sym,
+                mb_printf(out, "    {%d, %s, %s, 0, 0, ", m->native_sym,
                           wrn_kind_c(m), wrn_fn_c(&g, m));
+                if (m->kind == WM_CTOR) mb_puts(out, wrn_init_c(&g, m));
+                else mb_puts(out, "0");
+                mb_puts(out, "},\n");
             }
             mb_puts(out, "};\n");
         }
@@ -4472,7 +4714,7 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
         if (c->nmethods > 0) mb_printf(out, "wrn_methods_%d, %d", c->id, c->nmethods);
         else mb_puts(out, "0, 0");
         mb_printf(out, ", %d", c->native_kind);
-        mb_puts(out, "};\n");
+        mb_puts(out, ", 0, 0};\n");
     }
     mb_puts(out, "\n");
 
@@ -4514,6 +4756,8 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
         }
         mb_puts(out, "};\n");
     }
+    if (g.feat_vm)
+        wrn_emit_vm_module_metadata(&g, program, info);
     mb_puts(out, "#define WRN_MAX_IC 4096\n");
     mb_puts(out, "static WrnIC wrn_ic_pool[WRN_MAX_IC];\n\n");
 
@@ -4546,6 +4790,13 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
         mb_printf(out, "    wrn_gc_set_globals(wrn_global_roots, %d);\n", wrn_nroots);
     else
         mb_puts(out, "    wrn_gc_set_globals(0, 0);\n");
+    if (g.feat_vm) {
+        mb_printf(out, "    wrn_vm_register_modules(wrn_vm_modules, %d);\n",
+                  program->nmodules);
+        if (info->nsymbols > 0)
+            mb_printf(out, "    wrn_vm_sym_init(wrn_all_symbols, %d);\n",
+                      info->nsymbols);
+    }
     for (int i = 0; i < g.nlits; i++) {
         mb_printf(out, "    wrn_lit%d = wrn_str_n(", i);
         wrn_c_string(&g, g.lits[i]);

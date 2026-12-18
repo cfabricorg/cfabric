@@ -211,11 +211,13 @@ struct WClosure {
     WMethod *owner_method;
     WClosure *parent;    /* lexically enclosing closure, if any */
     void *native_parent_fn; /* enclosing method/closure/top-level function */
+    WModule *native_module; /* module owning this closure */
     WUpval *upvals;
     int nupvals, capupvals;
 };
 
 #define WRN_CLASS_NATIVE_RANDOM 1
+#define WRN_CLASS_NATIVE_META 2
 
 struct WClass {
     char *name;

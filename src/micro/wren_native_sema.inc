@@ -681,6 +681,7 @@ static void wrns_resolve_closure(WrnSema *s, WClosure *cl) {
     cl->owner_method = s->current_method;
     cl->parent = s->current_closure;
     cl->native_parent_fn = s->current_fn;
+    cl->native_module = s->current_module;
     void *saved_fn = s->current_fn;
     WClosure *saved_closure = s->current_closure;
     int saved_loop = s->loop_depth;
@@ -955,7 +956,8 @@ static void wrns_prepare(WrnSema *s) {
                 }
             }
             if (m->is_foreign &&
-                c->native_kind != WRN_CLASS_NATIVE_RANDOM)
+                c->native_kind != WRN_CLASS_NATIVE_RANDOM &&
+                c->native_kind != WRN_CLASS_NATIVE_META)
                 w_error(m->line, m->col,
                         "foreign methods are outside the supported Wren subset");
             if (m->kind == WM_GETTER) wrns_collect_expr(s, c, m->getter_expr);
@@ -1263,7 +1265,11 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
         {"trimStart", "0"}, {"trimStart", "1"},
         {"trimEnd", "0"}, {"trimEnd", "1"},
         {"fromCodePoint", "1"}, {"fromByte", "1"},
-        {"new", "0"}, {"filled", "2"}
+        {"new", "0"}, {"new", "1"}, {"filled", "2"},
+        {"print", "0"}, {"print", "1"}, {"write", "0"}, {"write", "1"},
+        {"yield", "0"}, {"yield", "1"}, {"abort", "1"},
+        {"eval", "1"}, {"compile", "1"}, {"compileExpression", "1"},
+        {"getModuleVariables", "1"}
     };
     static const char *binops[] = {
         "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=",

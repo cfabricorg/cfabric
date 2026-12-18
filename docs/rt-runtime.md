@@ -1157,11 +1157,18 @@ frontends rather than duplicated per language:
 
 The native Wren loader uses these helpers for path resolution and file loading,
 then parses each module and merges its classes, closures and top-level
-statements into the closed-world program. Optional built-in `random` source is
-parsed through the same path (without touching the filesystem), each module's
-top-level statements stay in source order, and runtime import execution
-initializes a dependency lazily once and copies imported values into the
-importer's own module slots, supporting cyclic imports and repeatable imports.
+statements into the closed-world program. Optional built-in `random` and `meta`
+sources are parsed through the same path (without touching the filesystem), each
+module's top-level statements stay in source order, and runtime import
+execution initializes a dependency lazily once and copies imported values into
+the importer's own module slots, supporting cyclic imports and repeatable
+imports. When `meta` is imported, the generated runtime also enables
+`WRN_FEAT_VM` and embeds the runtime Wren source compiler and prototype
+interpreter: module metadata tables, a runtime symbol registry, GC-traced
+runtime closure environments/cells, dynamic module/class slots and
+caller-module tracking let `Meta.eval`/`Meta.compile*` execute source over the
+same heap and class dispatch as compiled code without touching host compiler
+tools. Non-`meta` programs omit that tier.
 
 ### The shape a circuit can run
 

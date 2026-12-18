@@ -1,0 +1,3502 @@
+/* Runtime Wren source compiler, dynamic module state and VM interpreter.
+ * Emitted only when WRN_FEAT_VM is enabled (meta module imported). */
+
+/* ------------------------------------------------------------ VM data -- */
+
+typedef struct WrnDynClass {
+    WrnClass *cls;
+    int nsfields;
+    const char **sfield_names;
+    WrnVal *sfield_vals;
+    struct WrnDynClass *next;
+} WrnDynClass;
+
+static const char **wrn_sym_names = 0;
+static int wrn_sym_count = 0, wrn_sym_cap = 0;
+
+static void wrn_vm_sym_init(const char **names, int count) {
+    if (count < 0) count = 0;
+    wrn_sym_cap = count + 128;
+    wrn_sym_names = (const char **)malloc(sizeof(char *) * (size_t)wrn_sym_cap);
+    if (!wrn_sym_names) wrn_fail("out of memory");
+    for (int i = 0; i < count; i++) wrn_sym_names[i] = names[i];
+    wrn_sym_count = count;
+}
+
+static int wrn_vm_sym_lookup(const char *key) {
+    for (int i = 0; i < wrn_sym_count; i++) {
+        if (wrn_sym_names[i] && strcmp(wrn_sym_names[i], key) == 0) return i;
+    }
+    if (wrn_sym_count == wrn_sym_cap) {
+        int ncap = wrn_sym_cap ? wrn_sym_cap * 2 : 128;
+        const char **nn = (const char **)realloc(wrn_sym_names,
+                                                 sizeof(char *) * (size_t)ncap);
+        if (!nn) wrn_fail("out of memory");
+        wrn_sym_names = nn;
+        wrn_sym_cap = ncap;
+    }
+    size_t n = strlen(key);
+    char *copy = (char *)malloc(n + 1);
+    if (!copy) wrn_fail("out of memory");
+    memcpy(copy, key, n + 1);
+    wrn_sym_names[wrn_sym_count] = copy;
+    return wrn_sym_count++;
+}
+
+static int r_sym_getter(const char *name) {
+    char buf[320];
+    snprintf(buf, sizeof(buf), "g:%s", name);
+    return wrn_vm_sym_lookup(buf);
+}
+
+static int r_sym_setter(const char *name) {
+    char buf[320];
+    snprintf(buf, sizeof(buf), "s:%s", name);
+    return wrn_vm_sym_lookup(buf);
+}
+
+static int r_sym_method(const char *name, int argc) {
+    char buf[320];
+    snprintf(buf, sizeof(buf), "m:%s/%d", name, argc);
+    return wrn_vm_sym_lookup(buf);
+}
+
+static WrnModuleRt **wrn_rt_modules = 0;
+static int wrn_rt_nmodules = 0;
+static WrnDynClass *wrn_dyn_class_list = 0;
+
+static void wrn_vm_register_modules(WrnModuleRt **mods, int count) {
+    wrn_rt_modules = mods;
+    wrn_rt_nmodules = count;
+}
+
+static WrnModuleRt *wrn_rt_module_at(int id) {
+    if (id >= 0 && id < wrn_rt_nmodules) return wrn_rt_modules[id];
+    return wrn_rt_nmodules > 0 ? wrn_rt_modules[0] : 0;
+}
+
+static WrnModuleRt *wrn_rt_find_module(const char *name) {
+    if (!name) return 0;
+    for (int i = 0; i < wrn_rt_nmodules; i++) {
+        if (wrn_rt_modules[i]->name &&
+            strcmp(wrn_rt_modules[i]->name, name) == 0)
+            return wrn_rt_modules[i];
+    }
+    return 0;
+}
+
+static WrnVal *wrn_mod_slot(WrnModuleRt *m, const char *name) {
+    if (!m || !name) return 0;
+    for (int i = 0; i < m->nvars; i++) {
+        if (m->vars[i].name && strcmp(m->vars[i].name, name) == 0)
+            return m->vars[i].slot;
+    }
+    for (int i = 0; i < m->ndyn; i++) {
+        if (m->dyn[i].name && strcmp(m->dyn[i].name, name) == 0)
+            return m->dyn[i].slot;
+    }
+    return 0;
+}
+
+static const char *wrn_mod_name_strdup(const char *s) {
+    size_t n = strlen(s);
+    char *p = (char *)malloc(n + 1);
+    if (!p) wrn_fail("out of memory");
+    memcpy(p, s, n + 1);
+    return p;
+}
+
+static WrnVal *wrn_mod_declare_dyn(WrnModuleRt *m, const char *name) {
+    if (!m || !name) return 0;
+    WrnVal *existing = wrn_mod_slot(m, name);
+    if (existing) return existing;
+    if (m->ndyn == m->capdyn) {
+        int ncap = m->capdyn ? m->capdyn * 2 : 8;
+        WrnModDynVar *nd = (WrnModDynVar *)realloc(
+            m->dyn, sizeof(WrnModDynVar) * (size_t)ncap);
+        if (!nd) wrn_fail("out of memory");
+        m->dyn = nd;
+        m->capdyn = ncap;
+    }
+    WrnVal *slot = (WrnVal *)malloc(sizeof(WrnVal));
+    if (!slot) wrn_fail("out of memory");
+    *slot = wrn_null();
+    m->dyn[m->ndyn].name = wrn_mod_name_strdup(name);
+    m->dyn[m->ndyn].slot = slot;
+    m->ndyn++;
+    return slot;
+}
+
+static void wrn_mod_set_dyn(WrnModuleRt *m, const char *name, WrnVal value) {
+    WrnVal *slot = wrn_mod_declare_dyn(m, name);
+    if (!slot) return;
+    *slot = value;
+}
+
+static const char *wrn_mod_stack[1024];
+static int wrn_mod_top = 0;
+
+static void wrn_vm_mod_push_ptr(WrnModuleRt *m) {
+    if (wrn_mod_top < (int)(sizeof(wrn_mod_stack) / sizeof(wrn_mod_stack[0])))
+        wrn_mod_stack[wrn_mod_top] = m ? m->name : 0;
+    wrn_mod_top++;
+}
+
+static void wrn_vm_mod_enter(int id) {
+    wrn_vm_mod_push_ptr(wrn_rt_module_at(id));
+}
+
+static void wrn_vm_mod_leave(void) {
+    if (wrn_mod_top > 0) wrn_mod_top--;
+}
+
+static WrnModuleRt *wrn_vm_caller_module(void) {
+    WrnModuleRt *top = 0;
+    if (wrn_mod_top > 0) {
+        const char *nm = wrn_mod_stack[wrn_mod_top - 1];
+        top = nm ? wrn_rt_find_module(nm) : 0;
+    }
+    if (top && top->name && strcmp(top->name, "meta") == 0) {
+        if (wrn_mod_top > 1) {
+            const char *cn = wrn_mod_stack[wrn_mod_top - 2];
+            WrnModuleRt *cm = cn ? wrn_rt_find_module(cn) : 0;
+            if (cm) return cm;
+        }
+        return top;
+    }
+    if (top) return top;
+    return wrn_rt_nmodules > 0 ? wrn_rt_modules[0] : 0;
+}
+
+static void wrn_vm_scan_roots(void) {
+    for (int i = 0; i < wrn_rt_nmodules; i++) {
+        WrnModuleRt *m = wrn_rt_modules[i];
+        for (int j = 0; j < m->ndyn; j++) {
+            if (m->dyn[j].slot) wrn_gc_mark_val(*m->dyn[j].slot);
+        }
+    }
+    for (WrnDynClass *dc = wrn_dyn_class_list; dc; dc = dc->next) {
+        for (int i = 0; i < dc->nsfields; i++)
+            wrn_gc_mark_val(dc->sfield_vals[i]);
+    }
+}
+
+static WrnEnv *wrn_env_new(WrnEnv *parent) {
+    WrnEnv *e = (WrnEnv *)wrn_gc_alloc(sizeof(WrnEnv), WRN_GC_ENV);
+    e->parent = parent;
+    e->entries = 0;
+    e->count = 0;
+    e->cap = 0;
+    return e;
+}
+
+static WrnCell *wrn_env_find_cell(WrnEnv *env, const char *name) {
+    for (WrnEnv *e = env; e; e = e->parent) {
+        for (int i = e->count - 1; i >= 0; i--) {
+            if (e->entries[i].name &&
+                strcmp(e->entries[i].name, name) == 0)
+                return e->entries[i].cell;
+        }
+    }
+    return 0;
+}
+
+static void wrn_env_define(WrnEnv *env, const char *name, WrnVal value) {
+    if (env->count == env->cap) {
+        int ncap = env->cap ? env->cap * 2 : 8;
+        WrnEnvEntry *ne = (WrnEnvEntry *)realloc(
+            env->entries, sizeof(WrnEnvEntry) * (size_t)ncap);
+        if (!ne) wrn_fail("out of memory");
+        env->entries = ne;
+        env->cap = ncap;
+    }
+    size_t root_base = wrn_root_top;
+    WrnVal hold = value;
+    wrn_root_push(&hold);
+    WrnCell *cell = wrn_cell_new(value).u.cell;
+    wrn_root_pop_to(root_base);
+    env->entries[env->count].name = name;
+    env->entries[env->count].cell = cell;
+    env->count++;
+}
+
+/* -------------------------------------------------------------- tokens -- */
+
+enum {
+    RTOK_EOF = 0, RTOK_IDENT, RTOK_INT, RTOK_FLOAT, RTOK_STRING,
+    RTOK_CLASS, RTOK_CONSTRUCT, RTOK_STATIC, RTOK_FOREIGN, RTOK_VAR,
+    RTOK_IF, RTOK_ELSE, RTOK_WHILE, RTOK_FOR, RTOK_IN, RTOK_BREAK,
+    RTOK_CONTINUE, RTOK_RETURN, RTOK_TRUE, RTOK_FALSE, RTOK_NULL,
+    RTOK_THIS, RTOK_IS, RTOK_IMPORT,
+    RTOK_LPAREN, RTOK_RPAREN, RTOK_LBRACE, RTOK_RBRACE, RTOK_LBRACKET,
+    RTOK_RBRACKET, RTOK_COMMA, RTOK_DOT, RTOK_DOTDOT, RTOK_DOTDOTDOT,
+    RTOK_COLON, RTOK_QUESTION, RTOK_SEMI, RTOK_ASSIGN, RTOK_PLUS_EQ,
+    RTOK_MINUS_EQ, RTOK_STAR_EQ, RTOK_SLASH_EQ, RTOK_PERCENT_EQ,
+    RTOK_EQ, RTOK_NE, RTOK_LT, RTOK_LE, RTOK_GT, RTOK_GE,
+    RTOK_PLUS, RTOK_MINUS, RTOK_STAR, RTOK_SLASH, RTOK_PERCENT,
+    RTOK_ANDAND, RTOK_OROR, RTOK_BANG, RTOK_AMP, RTOK_PIPE,
+    RTOK_CARET, RTOK_TILDE, RTOK_SHL, RTOK_SHR
+};
+
+typedef struct RToken {
+    int kind;
+    const char *text;
+    int len;
+    int line, col;
+    double num;
+    long long ival;
+    char *sval;
+    int has_interp;
+} RToken;
+
+static int rparse_failed = 0;
+static int rerr_is_eof = 0;
+static int rerr_line = 1;
+static char rerr_tok[80] = "";
+static char rerr_msg[256] = "compile error";
+
+static void r_set_error(int line, const char *tok, const char *msg) {
+    if (rparse_failed) return;
+    rparse_failed = 1;
+    rerr_line = line;
+    if (tok) {
+        size_t n = strlen(tok);
+        if (n >= sizeof(rerr_tok)) n = sizeof(rerr_tok) - 1;
+        memcpy(rerr_tok, tok, n);
+        rerr_tok[n] = 0;
+    } else {
+        rerr_tok[0] = 0;
+    }
+    size_t m = strlen(msg);
+    if (m >= sizeof(rerr_msg)) m = sizeof(rerr_msg) - 1;
+    memcpy(rerr_msg, msg, m);
+    rerr_msg[m] = 0;
+}
+
+static void r_tok_error(int line, const char *text, int len, const char *msg) {
+    char buf[80];
+    size_t n = (size_t)(len < 0 ? 0 : len);
+    if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+    if (n) memcpy(buf, text, n);
+    buf[n] = 0;
+    r_set_error(line, buf, msg);
+}
+
+static void *r_xmalloc(size_t n) {
+    if (n == 0) n = 1;
+    void *p = malloc(n);
+    if (!p) wrn_fail("wren: out of memory");
+    return p;
+}
+
+static void *r_xcalloc(size_t n) {
+    void *p = r_xmalloc(n);
+    memset(p, 0, n);
+    return p;
+}
+
+static char *r_strdup_n(const char *s, size_t n) {
+    char *p = (char *)r_xmalloc(n + 1);
+    if (n) memcpy(p, s, n);
+    p[n] = 0;
+    return p;
+}
+
+static char *r_strdup(const char *s) {
+    return r_strdup_n(s, strlen(s));
+}
+
+typedef struct RTokBuf {
+    RToken *items;
+    int count, cap;
+} RTokBuf;
+
+static void r_tok_push(RTokBuf *b, RToken t) {
+    if (b->count == b->cap) {
+        int ncap = b->cap ? b->cap * 2 : 64;
+        RToken *ni = (RToken *)realloc(b->items, sizeof(RToken) * (size_t)ncap);
+        if (!ni) wrn_fail("out of memory");
+        b->items = ni;
+        b->cap = ncap;
+    }
+    b->items[b->count++] = t;
+}
+
+static int r_is_ident_start(int c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+static int r_is_ident_continue(int c) {
+    return r_is_ident_start(c) || (c >= '0' && c <= '9');
+}
+
+static int r_hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int r_keyword_kind(const char *s, size_t n) {
+    static const struct { const char *name; int kind; } table[] = {
+        {"class", RTOK_CLASS}, {"construct", RTOK_CONSTRUCT},
+        {"static", RTOK_STATIC}, {"foreign", RTOK_FOREIGN},
+        {"var", RTOK_VAR}, {"if", RTOK_IF}, {"else", RTOK_ELSE},
+        {"while", RTOK_WHILE}, {"for", RTOK_FOR}, {"in", RTOK_IN},
+        {"break", RTOK_BREAK}, {"continue", RTOK_CONTINUE},
+        {"return", RTOK_RETURN}, {"true", RTOK_TRUE},
+        {"false", RTOK_FALSE}, {"null", RTOK_NULL},
+        {"this", RTOK_THIS}, {"is", RTOK_IS}, {"import", RTOK_IMPORT}
+    };
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+        if (n == strlen(table[i].name) &&
+            memcmp(s, table[i].name, n) == 0)
+            return table[i].kind;
+    }
+    return RTOK_IDENT;
+}
+
+static size_t r_scan_inner_string(const char *src, size_t len, size_t j);
+static size_t r_scan_interp_expr(const char *src, size_t len, size_t j) {
+    int depth = 1;
+    while (j < len) {
+        char c = src[j];
+        if (c == '"') {
+            j = r_scan_inner_string(src, len, j + 1);
+            if (j > len) return j;
+            continue;
+        }
+        if (c == '/' && j + 1 < len && src[j + 1] == '/') {
+            j += 2;
+            while (j < len && src[j] != '\n') j++;
+            continue;
+        }
+        if (c == '/' && j + 1 < len && src[j + 1] == '*') {
+            int d = 1;
+            j += 2;
+            while (j < len && d > 0) {
+                if (src[j] == '/' && j + 1 < len && src[j + 1] == '*') {
+                    d++; j += 2;
+                } else if (src[j] == '*' && j + 1 < len && src[j + 1] == '/') {
+                    d--; j += 2;
+                } else j++;
+            }
+            if (d) return len + 1;
+            continue;
+        }
+        if (c == '(') depth++;
+        else if (c == ')') {
+            depth--;
+            if (depth == 0) return j + 1;
+        }
+        j++;
+    }
+    return len + 1;
+}
+
+static size_t r_scan_inner_string(const char *src, size_t len, size_t j) {
+    while (j < len) {
+        char c = src[j];
+        if (c == '\\') { j += 2; continue; }
+        if (c == '"') return j + 1;
+        if (c == '%' && j + 1 < len && src[j + 1] == '(') {
+            j = r_scan_interp_expr(src, len, j + 2);
+            if (j > len) return j;
+            continue;
+        }
+        j++;
+    }
+    return len + 1;
+}
+
+static char *r_decode_segment(const char *s, size_t n, int line) {
+    char *out = (char *)r_xmalloc(n + 1);
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c != '\\') { out[o++] = c; continue; }
+        if (++i >= n) { r_set_error(line, "", "unterminated escape in string"); out[o] = 0; return out; }
+        char e = s[i];
+        switch (e) {
+            case 'n': out[o++] = '\n'; break;
+            case 't': out[o++] = '\t'; break;
+            case 'r': out[o++] = '\r'; break;
+            case 'b': out[o++] = '\b'; break;
+            case 'f': out[o++] = '\f'; break;
+            case 'v': out[o++] = '\v'; break;
+            case '0': out[o++] = '\0'; break;
+            case '%': out[o++] = '%'; break;
+            case '"': out[o++] = '"'; break;
+            case '\\': out[o++] = '\\'; break;
+            case 'x': {
+                int a = (i + 1 < n) ? r_hex_digit(s[i + 1]) : -1;
+                int b = (i + 2 < n) ? r_hex_digit(s[i + 2]) : -1;
+                if (a < 0 || b < 0) {
+                    r_set_error(line, "", "invalid \\x escape");
+                    out[o] = 0;
+                    return out;
+                }
+                out[o++] = (char)((a << 4) | b);
+                i += 2;
+                break;
+            }
+            default:
+                r_set_error(line, "", "unsupported string escape");
+                out[o] = 0;
+                return out;
+        }
+    }
+    out[o] = 0;
+    return out;
+}
+
+static void r_lex_all(const char *src, size_t srclen, int start_line,
+                      int start_col, RToken **out_tokens, int *out_count) {
+    RTokBuf b;
+    memset(&b, 0, sizeof(b));
+    size_t pos = 0;
+    int line = start_line, col = start_col;
+#define R_ADV() do { if (src[pos] == '\n') { line++; col = 1; } else col++; pos++; } while (0)
+    while (pos < srclen) {
+        char c = src[pos];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { R_ADV(); continue; }
+        if (c == '/' && pos + 1 < srclen && src[pos + 1] == '/') {
+            while (pos < srclen && src[pos] != '\n') R_ADV();
+            continue;
+        }
+        if (c == '/' && pos + 1 < srclen && src[pos + 1] == '*') {
+            int eline = line, ecol = col;
+            int depth = 1;
+            R_ADV(); R_ADV();
+            while (depth > 0 && pos < srclen) {
+                if (src[pos] == '/' && pos + 1 < srclen && src[pos + 1] == '*') {
+                    depth++; R_ADV(); R_ADV();
+                } else if (src[pos] == '*' && pos + 1 < srclen && src[pos + 1] == '/') {
+                    depth--; R_ADV(); R_ADV();
+                } else R_ADV();
+            }
+            if (depth != 0) {
+                r_tok_error(eline, "", 0, "unterminated block comment");
+                break;
+            }
+            continue;
+        }
+        if (c == '"') {
+            int tline = line, tcol = col;
+            R_ADV();
+            size_t start = pos;
+            size_t j = pos;
+            int has_interp = 0;
+            while (j < srclen && src[j] != '"') {
+                char ch = src[j];
+                if (ch == '\\') { if (j + 1 >= srclen) break; j += 2; continue; }
+                if (ch == '%' && j + 1 < srclen && src[j + 1] == '(') {
+                    has_interp = 1;
+                    j = r_scan_interp_expr(src, srclen, j + 2);
+                    if (j > srclen) {
+                        r_tok_error(tline, "", 0, "unterminated string interpolation");
+                        break;
+                    }
+                    continue;
+                }
+                j++;
+            }
+            if (rparse_failed) break;
+            if (j >= srclen || src[j] != '"') {
+                r_tok_error(tline, "", 0, "unterminated string literal");
+                break;
+            }
+            size_t rawlen = j - start;
+            while (pos < j + 1) R_ADV();
+            RToken t;
+            memset(&t, 0, sizeof(t));
+            t.kind = RTOK_STRING;
+            t.text = src + start;
+            t.len = (int)rawlen;
+            t.line = tline; t.col = tcol;
+            t.has_interp = has_interp;
+            if (!has_interp) t.sval = r_decode_segment(src + start, rawlen, tline);
+            r_tok_push(&b, t);
+            continue;
+        }
+        if (c >= '0' && c <= '9') {
+            int tline = line, tcol = col;
+            size_t start = pos;
+            double val = 0.0;
+            if (c == '0' && pos + 1 < srclen &&
+                (src[pos + 1] == 'x' || src[pos + 1] == 'X')) {
+                pos += 2; col += 2;
+                long long iv = 0;
+                if (pos >= srclen || r_hex_digit(src[pos]) < 0) {
+                    r_tok_error(tline, "", 0, "invalid hex literal");
+                    break;
+                }
+                while (pos < srclen && r_hex_digit(src[pos]) >= 0) {
+                    iv = iv * 16 + r_hex_digit(src[pos]);
+                    pos++; col++;
+                }
+                val = (double)iv;
+            } else {
+                int is_float = 0;
+                char numbuf[128];
+                size_t nb = 0;
+                while (pos < srclen && ((src[pos] >= '0' && src[pos] <= '9') ||
+                                        src[pos] == '_')) {
+                    if (src[pos] != '_' && nb + 1 < sizeof(numbuf))
+                        numbuf[nb++] = src[pos];
+                    pos++; col++;
+                }
+                if (pos + 1 < srclen && src[pos] == '.' &&
+                    src[pos + 1] != '.' &&
+                    src[pos + 1] >= '0' && src[pos + 1] <= '9') {
+                    is_float = 1;
+                    if (nb + 1 < sizeof(numbuf)) numbuf[nb++] = '.';
+                    pos++; col++;
+                    while (pos < srclen && ((src[pos] >= '0' && src[pos] <= '9') ||
+                                            src[pos] == '_')) {
+                        if (src[pos] != '_' && nb + 1 < sizeof(numbuf))
+                            numbuf[nb++] = src[pos];
+                        pos++; col++;
+                    }
+                }
+                if (pos < srclen && (src[pos] == 'e' || src[pos] == 'E')) {
+                    is_float = 1;
+                    if (nb + 1 < sizeof(numbuf)) numbuf[nb++] = 'e';
+                    pos++; col++;
+                    if (pos < srclen && (src[pos] == '+' || src[pos] == '-')) {
+                        if (nb + 1 < sizeof(numbuf)) numbuf[nb++] = src[pos];
+                        pos++; col++;
+                    }
+                    if (pos >= srclen || src[pos] < '0' || src[pos] > '9') {
+                        r_tok_error(tline, "", 0, "missing exponent in numeric literal");
+                        break;
+                    }
+                    while (pos < srclen && src[pos] >= '0' && src[pos] <= '9') {
+                        if (nb + 1 < sizeof(numbuf)) numbuf[nb++] = src[pos];
+                        pos++; col++;
+                    }
+                }
+                numbuf[nb] = 0;
+                val = strtod(numbuf, 0);
+                (void)is_float;
+            }
+            if (pos < srclen && r_is_ident_continue((unsigned char)src[pos])) {
+                r_tok_error(tline, "", 0, "invalid suffix on numeric literal");
+                break;
+            }
+            (void)start;
+            RToken t;
+            memset(&t, 0, sizeof(t));
+            t.kind = RTOK_FLOAT;
+            t.text = src + start;
+            t.len = (int)(pos - start);
+            t.line = tline; t.col = tcol;
+            t.num = val;
+            r_tok_push(&b, t);
+            continue;
+        }
+        if (r_is_ident_start((unsigned char)c)) {
+            int tline = line, tcol = col;
+            size_t start = pos;
+            while (pos < srclen && r_is_ident_continue((unsigned char)src[pos])) {
+                pos++; col++;
+            }
+            RToken t;
+            memset(&t, 0, sizeof(t));
+            t.kind = r_keyword_kind(src + start, pos - start);
+            t.text = src + start;
+            t.len = (int)(pos - start);
+            t.line = tline; t.col = tcol;
+            r_tok_push(&b, t);
+            continue;
+        }
+        int tline = line, tcol = col;
+        size_t start = pos;
+        int kind = -1;
+        int n = 1;
+        char c2 = pos + 1 < srclen ? src[pos + 1] : 0;
+        char c3 = pos + 2 < srclen ? src[pos + 2] : 0;
+        switch (c) {
+            case '(': kind = RTOK_LPAREN; break;
+            case ')': kind = RTOK_RPAREN; break;
+            case '{': kind = RTOK_LBRACE; break;
+            case '}': kind = RTOK_RBRACE; break;
+            case '[': kind = RTOK_LBRACKET; break;
+            case ']': kind = RTOK_RBRACKET; break;
+            case ',': kind = RTOK_COMMA; break;
+            case ':': kind = RTOK_COLON; break;
+            case '?': kind = RTOK_QUESTION; break;
+            case ';': kind = RTOK_SEMI; break;
+            case '~': kind = RTOK_TILDE; break;
+            case '^': kind = RTOK_CARET; break;
+            case '.':
+                if (c2 == '.' && c3 == '.') { kind = RTOK_DOTDOTDOT; n = 3; }
+                else if (c2 == '.') { kind = RTOK_DOTDOT; n = 2; }
+                else kind = RTOK_DOT;
+                break;
+            case '=':
+                if (c2 == '=') { kind = RTOK_EQ; n = 2; }
+                else kind = RTOK_ASSIGN;
+                break;
+            case '!':
+                if (c2 == '=') { kind = RTOK_NE; n = 2; }
+                else kind = RTOK_BANG;
+                break;
+            case '<':
+                if (c2 == '=') { kind = RTOK_LE; n = 2; }
+                else if (c2 == '<') { kind = RTOK_SHL; n = 2; }
+                else kind = RTOK_LT;
+                break;
+            case '>':
+                if (c2 == '=') { kind = RTOK_GE; n = 2; }
+                else if (c2 == '>') { kind = RTOK_SHR; n = 2; }
+                else kind = RTOK_GT;
+                break;
+            case '+':
+                if (c2 == '=') { kind = RTOK_PLUS_EQ; n = 2; }
+                else kind = RTOK_PLUS;
+                break;
+            case '-':
+                if (c2 == '=') { kind = RTOK_MINUS_EQ; n = 2; }
+                else kind = RTOK_MINUS;
+                break;
+            case '*':
+                if (c2 == '=') { kind = RTOK_STAR_EQ; n = 2; }
+                else kind = RTOK_STAR;
+                break;
+            case '/':
+                if (c2 == '=') { kind = RTOK_SLASH_EQ; n = 2; }
+                else kind = RTOK_SLASH;
+                break;
+            case '%':
+                if (c2 == '=') { kind = RTOK_PERCENT_EQ; n = 2; }
+                else kind = RTOK_PERCENT;
+                break;
+            case '&':
+                if (c2 == '&') { kind = RTOK_ANDAND; n = 2; }
+                else kind = RTOK_AMP;
+                break;
+            case '|':
+                if (c2 == '|') { kind = RTOK_OROR; n = 2; }
+                else kind = RTOK_PIPE;
+                break;
+            default:
+                r_tok_error(tline, src + pos, 1, "unexpected character");
+                break;
+        }
+        if (rparse_failed) break;
+        for (int i = 0; i < n; i++) R_ADV();
+        RToken t;
+        memset(&t, 0, sizeof(t));
+        t.kind = kind;
+        t.text = src + start;
+        t.len = n;
+        t.line = tline; t.col = tcol;
+        r_tok_push(&b, t);
+    }
+#undef R_ADV
+    RToken eof;
+    memset(&eof, 0, sizeof(eof));
+    eof.kind = RTOK_EOF;
+    eof.text = "end of file";
+    eof.len = 11;
+    eof.line = line; eof.col = col;
+    r_tok_push(&b, eof);
+    *out_tokens = b.items;
+    *out_count = b.count;
+}
+
+/* ----------------------------------------------------------------- AST -- */
+
+typedef enum {
+    ROP_ADD, ROP_SUB, ROP_MUL, ROP_DIV, ROP_MOD,
+    ROP_BITAND, ROP_BITOR, ROP_BITXOR, ROP_SHL, ROP_SHR,
+    ROP_EQ, ROP_NE, ROP_LT, ROP_LE, ROP_GT, ROP_GE,
+    ROP_AND, ROP_OR, ROP_IS, ROP_RANGE, ROP_RANGE_EXCL
+} ROp;
+
+typedef enum {
+    RE_NULL = 0, RE_NUM, RE_BOOL, RE_STRING, RE_THIS, RE_VAR, RE_FIELD,
+    RE_SUPER, RE_ASSIGN, RE_COMPOUND, RE_BINARY, RE_UNARY, RE_TERNARY,
+    RE_MEMBER, RE_CALL, RE_LIST, RE_MAP, RE_INDEX, RE_FN
+} RExprKind;
+
+typedef enum {
+    RST_BLOCK = 0, RST_VAR, RST_EXPR, RST_IF, RST_WHILE, RST_FOR,
+    RST_BREAK, RST_CONTINUE, RST_RETURN, RST_CLASS, RST_IMPORT
+} RStmtKind;
+
+typedef struct RExpr RExpr;
+typedef struct RStmt RStmt;
+typedef struct RMethodDecl RMethodDecl;
+typedef struct RClassDecl RClassDecl;
+
+struct WrnProto {
+    char **params;
+    int nparams;
+    RStmt *body;
+    WrnModuleRt *module;
+    const char *method_name;
+    int method_kind;
+    int is_static;
+};
+
+struct RExpr {
+    int kind;
+    int line, col;
+    union {
+        double num;
+        int bval;
+        char *str;
+        char *name;
+        struct { RExpr *target; RExpr *value; int compound; int op; } assign;
+        struct { int op; RExpr *left, *right; } binary;
+        struct { int op; RExpr *operand; } unary;
+        struct { RExpr *cond, *then_e, *else_e; } ternary;
+        struct { RExpr *obj; char *name; } member;
+        struct { RExpr *callee; RExpr **args; int nargs; } call;
+        struct { RExpr **items; int count; } list;
+        struct { RExpr **keys; RExpr **vals; int count; } map;
+        struct { RExpr *obj; RExpr **indices; int nindices; } index;
+        WrnProto *fn;
+    } as;
+};
+
+struct RMethodDecl {
+    char *name;
+    int kind; /* 0 method, 1 getter, 2 setter, 3 ctor */
+    int is_static;
+    int nparams;
+    char **params;
+    RStmt *body;
+    int line, col;
+    WrnProto *proto;
+};
+
+struct RClassDecl {
+    char *name;
+    char *parent_name;
+    RMethodDecl **methods;
+    int nmethods, capmethods;
+    char **fields;
+    int nfields, capfields;
+    char **sfields;
+    int nsfields, capsfields;
+    int line, col;
+};
+
+struct RStmt {
+    int kind;
+    int line, col;
+    union {
+        struct { RStmt **items; int n; } block;
+        struct { char *name; RExpr *init; int is_module_var; } var;
+        struct { RExpr *expr; } expr;
+        struct { RExpr *cond; RStmt *then_s, *else_s; } ifs;
+        struct { RExpr *cond; RStmt *body; } whiles;
+        struct { char *name; int collection; RExpr *iterable;
+                 RExpr *start, *end; int exclusive; RStmt *body; } fors;
+        RExpr *ret;
+        RClassDecl *cls;
+        struct { char *module; } import;
+    } as;
+};
+
+static WrnModuleRt *r_parse_module = 0;
+
+static RExpr *r_new_expr(int kind, int line, int col) {
+    RExpr *e = (RExpr *)r_xcalloc(sizeof(RExpr));
+    e->kind = kind;
+    e->line = line;
+    e->col = col;
+    return e;
+}
+
+static RStmt *r_new_stmt(int kind, int line, int col) {
+    RStmt *s = (RStmt *)r_xcalloc(sizeof(RStmt));
+    s->kind = kind;
+    s->line = line;
+    s->col = col;
+    return s;
+}
+
+/* -------------------------------------------------------------- parser -- */
+
+typedef struct RParser {
+    RToken *tokens;
+    int count, pos;
+} RParser;
+
+static RToken *rp_peek(RParser *p) {
+    return &p->tokens[p->pos < p->count ? p->pos : p->count - 1];
+}
+
+static int rp_at(RParser *p, int kind) {
+    return rp_peek(p)->kind == kind;
+}
+
+static RToken *rp_take(RParser *p) {
+    RToken *t = rp_peek(p);
+    if (p->pos < p->count - 1) p->pos++;
+    return t;
+}
+
+static int rp_match(RParser *p, int kind) {
+    if (!rp_at(p, kind)) return 0;
+    rp_take(p);
+    return 1;
+}
+
+static void rp_fail(RParser *p, const RToken *t, const char *msg) {
+    (void)p;
+    if (rparse_failed) return;
+    if (t && t->kind == RTOK_EOF) {
+        r_set_error(t->line, "end of file", msg);
+        rerr_is_eof = 1;
+    } else if (t)
+        r_tok_error(t->line, t->text ? t->text : "", t->len, msg);
+    else
+        r_set_error(1, "", msg);
+}
+
+static void rp_expect(RParser *p, int kind, const char *msg) {
+    if (rparse_failed) return;
+    if (!rp_at(p, kind)) {
+        rp_fail(p, rp_peek(p), msg);
+        return;
+    }
+    rp_take(p);
+}
+
+static int r_can_start_expr(int kind) {
+    switch (kind) {
+        case RTOK_IDENT: case RTOK_INT: case RTOK_FLOAT: case RTOK_STRING:
+        case RTOK_TRUE: case RTOK_FALSE: case RTOK_NULL: case RTOK_THIS:
+        case RTOK_LPAREN: case RTOK_BANG: case RTOK_MINUS: case RTOK_PLUS:
+        case RTOK_TILDE: case RTOK_LBRACKET: case RTOK_LBRACE:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static RExpr *r_parse_expression(RParser *p);
+static RStmt *r_parse_statement(RParser *p, int top_level);
+static RStmt *r_parse_block(RParser *p);
+static RExpr *r_parse_closure_expr(RParser *p, const RToken *at);
+
+static char *rp_ident_text(RParser *p, RToken *t) {
+    (void)p;
+    return r_strdup_n(t->text ? t->text : "", (size_t)t->len);
+}
+
+static RExpr *r_parse_interp_sub(const char *text, size_t len, int line, int col) {
+    char *copy = r_strdup_n(text, len);
+    RToken *toks = 0;
+    int ntoks = 0;
+    r_lex_all(copy, len, 1, 1, &toks, &ntoks);
+    if (rparse_failed) { free(toks); free(copy); return 0; }
+    for (int i = 0; i < ntoks; i++) {
+        if (toks[i].line == 1) toks[i].col += col - 1;
+        toks[i].line += line - 1;
+    }
+    RParser sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.tokens = toks;
+    sp.count = ntoks;
+    RExpr *e = r_parse_expression(&sp);
+    if (!rparse_failed && !rp_at(&sp, RTOK_EOF))
+        rp_fail(&sp, rp_peek(&sp), "unexpected token in string interpolation");
+    free(toks);
+    free(copy);
+    return rparse_failed ? 0 : e;
+}
+
+static RExpr *r_interp_append(RExpr *left, RExpr *right, int line, int col) {
+    if (!left) return right;
+    RExpr *b = r_new_expr(RE_BINARY, line, col);
+    b->as.binary.op = ROP_ADD;
+    b->as.binary.left = left;
+    b->as.binary.right = right;
+    return b;
+}
+
+static RExpr *r_parse_interpolated(RParser *p, const RToken *t) {
+    const char *raw = t->text;
+    size_t len = (size_t)t->len;
+    RExpr *result = 0;
+    size_t i = 0, seg = 0;
+    while (i < len) {
+        if (raw[i] == '\\') { i += 2; continue; }
+        if (raw[i] == '%' && i + 1 < len && raw[i + 1] == '(') {
+            if (i > seg) {
+                char *sval = r_decode_segment(raw + seg, i - seg, t->line);
+                RExpr *lit = r_new_expr(RE_STRING, t->line, t->col);
+                lit->as.str = sval;
+                result = r_interp_append(result, lit, t->line, t->col);
+            }
+            size_t es = i + 2;
+            size_t after = r_scan_interp_expr(raw, len, es);
+            if (after > len) {
+                rp_fail(p, t, "unterminated string interpolation");
+                return 0;
+            }
+            size_t ee = after - 1;
+            while (es < ee && (raw[es] == ' ' || raw[es] == '\t' ||
+                               raw[es] == '\n' || raw[es] == '\r')) es++;
+            while (ee > es && (raw[ee - 1] == ' ' || raw[ee - 1] == '\t' ||
+                               raw[ee - 1] == '\n' || raw[ee - 1] == '\r')) ee--;
+            if (es == ee) {
+                rp_fail(p, t, "empty string interpolation expression");
+                return 0;
+            }
+            RExpr *expr = r_parse_interp_sub(raw + es, ee - es, t->line, t->col);
+            if (rparse_failed) return 0;
+            RExpr *getter = r_new_expr(RE_MEMBER, t->line, t->col);
+            getter->as.member.obj = expr;
+            getter->as.member.name = r_strdup("toString");
+            result = r_interp_append(result, getter, t->line, t->col);
+            i = after;
+            seg = after;
+            continue;
+        }
+        i++;
+    }
+    if (seg < len) {
+        char *sval = r_decode_segment(raw + seg, len - seg, t->line);
+        RExpr *lit = r_new_expr(RE_STRING, t->line, t->col);
+        lit->as.str = sval;
+        result = r_interp_append(result, lit, t->line, t->col);
+    }
+    if (!result) {
+        RExpr *empty = r_new_expr(RE_STRING, t->line, t->col);
+        empty->as.str = r_strdup("");
+        return empty;
+    }
+    return result;
+}
+
+static RExpr *r_parse_primary(RParser *p) {
+    if (rparse_failed) return 0;
+    RToken *t = rp_take(p);
+    switch (t->kind) {
+        case RTOK_FLOAT: {
+            RExpr *e = r_new_expr(RE_NUM, t->line, t->col);
+            e->as.num = t->num;
+            return e;
+        }
+        case RTOK_INT: {
+            RExpr *e = r_new_expr(RE_NUM, t->line, t->col);
+            e->as.num = t->num;
+            return e;
+        }
+        case RTOK_TRUE:
+        case RTOK_FALSE: {
+            RExpr *e = r_new_expr(RE_BOOL, t->line, t->col);
+            e->as.bval = t->kind == RTOK_TRUE;
+            return e;
+        }
+        case RTOK_STRING:
+            if (t->has_interp) return r_parse_interpolated(p, t);
+            {
+                RExpr *e = r_new_expr(RE_STRING, t->line, t->col);
+                e->as.str = t->sval ? t->sval : r_strdup("");
+                return e;
+            }
+        case RTOK_NULL:
+            return r_new_expr(RE_NULL, t->line, t->col);
+        case RTOK_THIS:
+            return r_new_expr(RE_THIS, t->line, t->col);
+        case RTOK_IDENT: {
+            if (t->len == 5 && memcmp(t->text, "super", 5) == 0)
+                return r_new_expr(RE_SUPER, t->line, t->col);
+            if (t->len > 0 && t->text[0] == '_') {
+                RExpr *e = r_new_expr(RE_FIELD, t->line, t->col);
+                e->as.name = rp_ident_text(p, t);
+                return e;
+            }
+            RExpr *e = r_new_expr(RE_VAR, t->line, t->col);
+            e->as.name = rp_ident_text(p, t);
+            return e;
+        }
+        case RTOK_LPAREN: {
+            RExpr *e = r_parse_expression(p);
+            rp_expect(p, RTOK_RPAREN, "')'");
+            return e;
+        }
+        case RTOK_LBRACKET: {
+            RExpr *e = r_new_expr(RE_LIST, t->line, t->col);
+            RExpr **items = 0;
+            int n = 0, cap = 0;
+            if (!rp_at(p, RTOK_RBRACKET)) {
+                for (;;) {
+                    if (rparse_failed) return 0;
+                    if (n == cap) {
+                        int ncap = cap ? cap * 2 : 4;
+                        RExpr **ni = (RExpr **)realloc(items, sizeof(RExpr *) * (size_t)ncap);
+                        if (!ni) wrn_fail("out of memory");
+                        items = ni;
+                        cap = ncap;
+                    }
+                    items[n++] = r_parse_expression(p);
+                    if (rparse_failed) return 0;
+                    if (!rp_match(p, RTOK_COMMA)) break;
+                    if (rp_at(p, RTOK_RBRACKET)) break;
+                }
+            }
+            rp_expect(p, RTOK_RBRACKET, "']' after list literal");
+            e->as.list.items = items;
+            e->as.list.count = n;
+            return e;
+        }
+        case RTOK_LBRACE: {
+            RExpr *e = r_new_expr(RE_MAP, t->line, t->col);
+            RExpr **keys = 0, **vals = 0;
+            int n = 0, cap = 0;
+            if (!rp_at(p, RTOK_RBRACE)) {
+                for (;;) {
+                    if (rparse_failed) return 0;
+                    if (n == cap) {
+                        int ncap = cap ? cap * 2 : 4;
+                        RExpr **nk = (RExpr **)realloc(keys, sizeof(RExpr *) * (size_t)ncap);
+                        RExpr **nv = (RExpr **)realloc(vals, sizeof(RExpr *) * (size_t)ncap);
+                        if (!nk || !nv) wrn_fail("out of memory");
+                        keys = nk; vals = nv; cap = ncap;
+                    }
+                    keys[n] = r_parse_expression(p);
+                    rp_expect(p, RTOK_COLON, "':' in map literal");
+                    vals[n] = r_parse_expression(p);
+                    if (rparse_failed) return 0;
+                    n++;
+                    if (!rp_match(p, RTOK_COMMA)) break;
+                    if (rp_at(p, RTOK_RBRACE)) break;
+                }
+            }
+            rp_expect(p, RTOK_RBRACE, "'}' after map literal");
+            e->as.map.keys = keys;
+            e->as.map.vals = vals;
+            e->as.map.count = n;
+            return e;
+        }
+        default:
+            rp_fail(p, t, "Expected expression.");
+            return 0;
+    }
+}
+
+static RExpr *r_parse_call_args(RParser *p, const RToken *at, RExpr *callee) {
+    RExpr *call = r_new_expr(RE_CALL, at->line, at->col);
+    call->as.call.callee = callee;
+    RExpr **args = 0;
+    int n = 0, cap = 0;
+    rp_expect(p, RTOK_LPAREN, "'('");
+    if (!rp_at(p, RTOK_RPAREN)) {
+        for (;;) {
+            if (rparse_failed) return 0;
+            if (n >= 64) { rp_fail(p, rp_peek(p), "too many call arguments"); return 0; }
+            if (n == cap) {
+                int ncap = cap ? cap * 2 : 4;
+                RExpr **na = (RExpr **)realloc(args, sizeof(RExpr *) * (size_t)ncap);
+                if (!na) wrn_fail("out of memory");
+                args = na; cap = ncap;
+            }
+            args[n++] = r_parse_expression(p);
+            if (rparse_failed) return 0;
+            if (!rp_match(p, RTOK_COMMA)) break;
+        }
+    }
+    rp_expect(p, RTOK_RPAREN, "')' after call arguments");
+    call->as.call.args = args;
+    call->as.call.nargs = n;
+    return call;
+}
+
+static RExpr *r_parse_postfix(RParser *p) {
+    RExpr *e = r_parse_primary(p);
+    for (;;) {
+        if (rparse_failed || !e) return e;
+        if (rp_at(p, RTOK_DOT)) {
+            RToken *dot = rp_take(p);
+            RToken *name = rp_peek(p);
+            if (name->kind != RTOK_IDENT && name->kind != RTOK_IS) {
+                rp_fail(p, name, "expected a method or getter name after '.'");
+                return 0;
+            }
+            rp_take(p);
+            RExpr *m = r_new_expr(RE_MEMBER, dot->line, dot->col);
+            m->as.member.obj = e;
+            m->as.member.name = rp_ident_text(p, name);
+            e = m;
+        } else if (rp_at(p, RTOK_LPAREN)) {
+            RToken *at = rp_peek(p);
+            e = r_parse_call_args(p, at, e);
+        } else if (rp_at(p, RTOK_LBRACKET)) {
+            RToken *at = rp_peek(p);
+            rp_take(p);
+            RExpr **indices = 0;
+            int n = 0, cap = 0;
+            for (;;) {
+                if (rparse_failed) return 0;
+                if (n >= 64) { rp_fail(p, rp_peek(p), "too many subscript arguments"); return 0; }
+                if (n == cap) {
+                    int ncap = cap ? cap * 2 : 4;
+                    RExpr **ni = (RExpr **)realloc(indices, sizeof(RExpr *) * (size_t)ncap);
+                    if (!ni) wrn_fail("out of memory");
+                    indices = ni; cap = ncap;
+                }
+                indices[n++] = r_parse_expression(p);
+                if (rparse_failed) return 0;
+                if (!rp_match(p, RTOK_COMMA)) break;
+            }
+            rp_expect(p, RTOK_RBRACKET, "']' after index");
+            RExpr *ix = r_new_expr(RE_INDEX, at->line, at->col);
+            ix->as.index.obj = e;
+            ix->as.index.nindices = n;
+            ix->as.index.indices = indices;
+            e = ix;
+        } else if (rp_at(p, RTOK_LBRACE) && p->pos > 0 &&
+                   p->tokens[p->pos - 1].line == rp_peek(p)->line &&
+                   (e->kind == RE_CALL || e->kind == RE_VAR || e->kind == RE_MEMBER)) {
+            RToken *at = rp_peek(p);
+            RExpr *fn = r_parse_closure_expr(p, at);
+            if (rparse_failed) return 0;
+            if (e->kind == RE_CALL) {
+                int n = e->as.call.nargs;
+                RExpr **args = (RExpr **)r_xmalloc(sizeof(RExpr *) * (size_t)(n + 1));
+                if (n) memcpy(args, e->as.call.args, sizeof(RExpr *) * (size_t)n);
+                args[n] = fn;
+                e->as.call.args = args;
+                e->as.call.nargs = n + 1;
+            } else {
+                RExpr *call = r_new_expr(RE_CALL, at->line, at->col);
+                call->as.call.callee = e;
+                RExpr **args = (RExpr **)r_xmalloc(sizeof(RExpr *));
+                args[0] = fn;
+                call->as.call.args = args;
+                call->as.call.nargs = 1;
+                e = call;
+            }
+        } else {
+            break;
+        }
+    }
+    return e;
+}
+
+static RExpr *r_parse_unary(RParser *p) {
+    if (rparse_failed) return 0;
+    RToken *t = rp_peek(p);
+    if (t->kind == RTOK_BANG || t->kind == RTOK_MINUS ||
+        t->kind == RTOK_PLUS || t->kind == RTOK_TILDE) {
+        rp_take(p);
+        RExpr *e = r_new_expr(RE_UNARY, t->line, t->col);
+        e->as.unary.op = t->kind == RTOK_BANG ? 1 :
+                         t->kind == RTOK_TILDE ? 2 : 0;
+        e->as.unary.operand = r_parse_unary(p);
+        if (t->kind == RTOK_PLUS) return e->as.unary.operand;
+        return e;
+    }
+    return r_parse_postfix(p);
+}
+
+static RExpr *r_bin_node(RToken *t, int op, RExpr *l, RExpr *r) {
+    RExpr *e = r_new_expr(RE_BINARY, t->line, t->col);
+    e->as.binary.op = op;
+    e->as.binary.left = l;
+    e->as.binary.right = r;
+    return e;
+}
+
+static RExpr *r_parse_mul(RParser *p) {
+    RExpr *e = r_parse_unary(p);
+    for (;;) {
+        if (rparse_failed) return 0;
+        RToken *t = rp_peek(p);
+        int op;
+        if (t->kind == RTOK_STAR) op = ROP_MUL;
+        else if (t->kind == RTOK_SLASH) op = ROP_DIV;
+        else if (t->kind == RTOK_PERCENT) op = ROP_MOD;
+        else break;
+        rp_take(p);
+        RExpr *r = r_parse_unary(p);
+        e = r_bin_node(t, op, e, r);
+    }
+    return e;
+}
+
+static RExpr *r_parse_add(RParser *p) {
+    RExpr *e = r_parse_mul(p);
+    for (;;) {
+        if (rparse_failed) return 0;
+        RToken *t = rp_peek(p);
+        int op;
+        if (t->kind == RTOK_PLUS) op = ROP_ADD;
+        else if (t->kind == RTOK_MINUS) op = ROP_SUB;
+        else break;
+        rp_take(p);
+        e = r_bin_node(t, op, e, r_parse_mul(p));
+    }
+    return e;
+}
+
+static RExpr *r_parse_range(RParser *p) {
+    RExpr *e = r_parse_add(p);
+    for (;;) {
+        if (rparse_failed) return 0;
+        RToken *t = rp_peek(p);
+        int op;
+        if (t->kind == RTOK_DOTDOT) op = ROP_RANGE;
+        else if (t->kind == RTOK_DOTDOTDOT) op = ROP_RANGE_EXCL;
+        else break;
+        rp_take(p);
+        e = r_bin_node(t, op, e, r_parse_add(p));
+    }
+    return e;
+}
+
+static RExpr *r_parse_shift(RParser *p) {
+    RExpr *e = r_parse_range(p);
+    for (;;) {
+        if (rparse_failed) return 0;
+        RToken *t = rp_peek(p);
+        int op;
+        if (t->kind == RTOK_SHL) op = ROP_SHL;
+        else if (t->kind == RTOK_SHR) op = ROP_SHR;
+        else break;
+        rp_take(p);
+        e = r_bin_node(t, op, e, r_parse_range(p));
+    }
+    return e;
+}
+
+static RExpr *r_parse_bitand(RParser *p) {
+    RExpr *e = r_parse_shift(p);
+    while (!rparse_failed && rp_at(p, RTOK_AMP)) {
+        RToken *t = rp_take(p);
+        e = r_bin_node(t, ROP_BITAND, e, r_parse_shift(p));
+    }
+    return e;
+}
+
+static RExpr *r_parse_bitxor(RParser *p) {
+    RExpr *e = r_parse_bitand(p);
+    while (!rparse_failed && rp_at(p, RTOK_CARET)) {
+        RToken *t = rp_take(p);
+        e = r_bin_node(t, ROP_BITXOR, e, r_parse_bitand(p));
+    }
+    return e;
+}
+
+static RExpr *r_parse_bitor(RParser *p) {
+    RExpr *e = r_parse_bitxor(p);
+    while (!rparse_failed && rp_at(p, RTOK_PIPE)) {
+        RToken *t = rp_take(p);
+        e = r_bin_node(t, ROP_BITOR, e, r_parse_bitxor(p));
+    }
+    return e;
+}
+
+static RExpr *r_parse_comparison(RParser *p) {
+    RExpr *e = r_parse_bitor(p);
+    for (;;) {
+        if (rparse_failed) return 0;
+        RToken *t = rp_peek(p);
+        int op;
+        if (t->kind == RTOK_LT) op = ROP_LT;
+        else if (t->kind == RTOK_LE) op = ROP_LE;
+        else if (t->kind == RTOK_GT) op = ROP_GT;
+        else if (t->kind == RTOK_GE) op = ROP_GE;
+        else if (t->kind == RTOK_IS) op = ROP_IS;
+        else break;
+        rp_take(p);
+        e = r_bin_node(t, op, e, r_parse_bitor(p));
+    }
+    return e;
+}
+
+static RExpr *r_parse_equality(RParser *p) {
+    RExpr *e = r_parse_comparison(p);
+    for (;;) {
+        if (rparse_failed) return 0;
+        RToken *t = rp_peek(p);
+        int op;
+        if (t->kind == RTOK_EQ) op = ROP_EQ;
+        else if (t->kind == RTOK_NE) op = ROP_NE;
+        else break;
+        rp_take(p);
+        e = r_bin_node(t, op, e, r_parse_comparison(p));
+    }
+    return e;
+}
+
+static RExpr *r_parse_and(RParser *p) {
+    RExpr *e = r_parse_equality(p);
+    while (!rparse_failed && rp_at(p, RTOK_ANDAND)) {
+        RToken *t = rp_take(p);
+        e = r_bin_node(t, ROP_AND, e, r_parse_equality(p));
+    }
+    return e;
+}
+
+static RExpr *r_parse_or(RParser *p) {
+    RExpr *e = r_parse_and(p);
+    while (!rparse_failed && rp_at(p, RTOK_OROR)) {
+        RToken *t = rp_take(p);
+        e = r_bin_node(t, ROP_OR, e, r_parse_and(p));
+    }
+    return e;
+}
+
+static RExpr *r_parse_ternary(RParser *p) {
+    RExpr *e = r_parse_or(p);
+    if (rparse_failed) return 0;
+    if (rp_at(p, RTOK_QUESTION)) {
+        RToken *q = rp_take(p);
+        RExpr *t = r_new_expr(RE_TERNARY, q->line, q->col);
+        t->as.ternary.cond = e;
+        t->as.ternary.then_e = r_parse_expression(p);
+        rp_expect(p, RTOK_COLON, "':' in conditional expression");
+        t->as.ternary.else_e = r_parse_expression(p);
+        return t;
+    }
+    return e;
+}
+
+static int r_compound_op_for_token(int kind) {
+    switch (kind) {
+        case RTOK_PLUS_EQ: return ROP_ADD;
+        case RTOK_MINUS_EQ: return ROP_SUB;
+        case RTOK_STAR_EQ: return ROP_MUL;
+        case RTOK_SLASH_EQ: return ROP_DIV;
+        case RTOK_PERCENT_EQ: return ROP_MOD;
+        default: return -1;
+    }
+}
+
+static RExpr *r_parse_assignment(RParser *p) {
+    RExpr *e = r_parse_ternary(p);
+    if (rparse_failed) return 0;
+    RToken *t = rp_peek(p);
+    int compound = 0, op = ROP_ADD;
+    if (t->kind == RTOK_ASSIGN) compound = 0;
+    else {
+        op = r_compound_op_for_token(t->kind);
+        if (op < 0) return e;
+        compound = 1;
+    }
+    rp_take(p);
+    RExpr *a = r_new_expr(compound ? RE_COMPOUND : RE_ASSIGN, t->line, t->col);
+    a->as.assign.target = e;
+    a->as.assign.op = op;
+    a->as.assign.compound = compound;
+    a->as.assign.value = r_parse_assignment(p);
+    return a;
+}
+
+static RExpr *r_parse_expression(RParser *p) {
+    return r_parse_assignment(p);
+}
+
+static RExpr *r_parse_closure_expr(RParser *p, const RToken *at) {
+    if (rparse_failed) return 0;
+    rp_expect(p, RTOK_LBRACE, "'{'");
+    if (rparse_failed) return 0;
+    int open_line = at->line;
+    WrnProto *proto = (WrnProto *)r_xcalloc(sizeof(WrnProto));
+    proto->module = r_parse_module;
+    char **params = 0;
+    int np = 0, cap = 0;
+    if (rp_match(p, RTOK_PIPE)) {
+        if (!rp_at(p, RTOK_PIPE)) {
+            for (;;) {
+                if (rparse_failed) return 0;
+                RToken *pn = rp_peek(p);
+                if (pn->kind != RTOK_IDENT) {
+                    rp_fail(p, pn, "a parameter name");
+                    return 0;
+                }
+                rp_take(p);
+                if (np >= 64) { rp_fail(p, pn, "too many function parameters"); return 0; }
+                if (np == cap) {
+                    int ncap = cap ? cap * 2 : 4;
+                    char **nparr = (char **)realloc(params, sizeof(char *) * (size_t)ncap);
+                    if (!nparr) wrn_fail("out of memory");
+                    params = nparr; cap = ncap;
+                }
+                params[np++] = rp_ident_text(p, pn);
+                if (!rp_match(p, RTOK_COMMA)) break;
+            }
+        }
+        rp_expect(p, RTOK_PIPE, "'|' after function parameters");
+    }
+    proto->params = params;
+    proto->nparams = np;
+    if (rparse_failed) return 0;
+    if (rp_at(p, RTOK_RBRACE)) {
+        rp_take(p);
+        RStmt *blk = r_new_stmt(RST_BLOCK, at->line, at->col);
+        proto->body = blk;
+    } else {
+        RToken *first = rp_peek(p);
+        if (first->line == open_line && first->kind != RTOK_RETURN &&
+            r_can_start_expr(first->kind)) {
+            RExpr *expr = r_parse_expression(p);
+            rp_expect(p, RTOK_RBRACE, "'}' after function body");
+            RStmt *blk = r_new_stmt(RST_BLOCK, at->line, at->col);
+            RStmt *ret = r_new_stmt(RST_RETURN, first->line, first->col);
+            ret->as.ret = expr;
+            blk->as.block.items = (RStmt **)r_xmalloc(sizeof(RStmt *));
+            blk->as.block.items[0] = ret;
+            blk->as.block.n = 1;
+            proto->body = blk;
+        } else {
+            proto->body = r_parse_block_after_open(p, at);
+        }
+    }
+    RExpr *e = r_new_expr(RE_FN, at->line, at->col);
+    e->as.fn = proto;
+    return e;
+}
+
+static RStmt *r_parse_body(RParser *p) {
+    if (rp_at(p, RTOK_LBRACE)) return r_parse_block(p);
+    return r_parse_statement(p, 0);
+}
+
+static void r_block_add(RStmt *block, RStmt *s) {
+    int n = block->as.block.n;
+    RStmt **ni = (RStmt **)realloc(block->as.block.items,
+                                    sizeof(RStmt *) * (size_t)(n + 1));
+    if (!ni) wrn_fail("out of memory");
+    ni[n] = s;
+    block->as.block.items = ni;
+    block->as.block.n = n + 1;
+}
+
+static RStmt *r_parse_block_after_open(RParser *p, const RToken *open) {
+    RStmt *block = r_new_stmt(RST_BLOCK, open->line, open->col);
+    while (!rparse_failed && !rp_at(p, RTOK_RBRACE)) {
+        if (rp_at(p, RTOK_EOF)) {
+            rp_fail(p, open, "unterminated block (missing '}')");
+            return 0;
+        }
+        if (rp_match(p, RTOK_SEMI)) continue;
+        RStmt *s = r_parse_statement(p, 0);
+        if (rparse_failed) return 0;
+        r_block_add(block, s);
+    }
+    rp_expect(p, RTOK_RBRACE, "'}'");
+    return block;
+}
+
+static RStmt *r_parse_block(RParser *p) {
+    RToken *open = rp_peek(p);
+    rp_expect(p, RTOK_LBRACE, "'{'");
+    if (rparse_failed) return 0;
+    return r_parse_block_after_open(p, open);
+}
+
+static RStmt *r_parse_statement(RParser *p, int top_level) {
+    if (rparse_failed) return 0;
+    RToken *t = rp_peek(p);
+    switch (t->kind) {
+        case RTOK_VAR: {
+            rp_take(p);
+            RToken *name = rp_peek(p);
+            if (name->kind != RTOK_IDENT) {
+                rp_fail(p, name, "a variable name after 'var'");
+                return 0;
+            }
+            rp_take(p);
+            RStmt *s = r_new_stmt(RST_VAR, t->line, t->col);
+            s->as.var.name = rp_ident_text(p, name);
+            rp_expect(p, RTOK_ASSIGN, "'=' initializer in var declaration");
+            if (rparse_failed) return 0;
+            s->as.var.init = r_parse_expression(p);
+            rp_match(p, RTOK_SEMI);
+            return s;
+        }
+        case RTOK_IF: {
+            rp_take(p);
+            rp_expect(p, RTOK_LPAREN, "'(' after 'if'");
+            RExpr *cond = r_parse_expression(p);
+            rp_expect(p, RTOK_RPAREN, "')' after if condition");
+            RStmt *s = r_new_stmt(RST_IF, t->line, t->col);
+            s->as.ifs.cond = cond;
+            s->as.ifs.then_s = r_parse_body(p);
+            if (rp_match(p, RTOK_ELSE)) s->as.ifs.else_s = r_parse_body(p);
+            return s;
+        }
+        case RTOK_WHILE: {
+            rp_take(p);
+            rp_expect(p, RTOK_LPAREN, "'(' after 'while'");
+            RExpr *cond = r_parse_expression(p);
+            rp_expect(p, RTOK_RPAREN, "')' after while condition");
+            RStmt *s = r_new_stmt(RST_WHILE, t->line, t->col);
+            s->as.whiles.cond = cond;
+            s->as.whiles.body = r_parse_body(p);
+            return s;
+        }
+        case RTOK_FOR: {
+            rp_take(p);
+            rp_expect(p, RTOK_LPAREN, "'(' after 'for'");
+            RToken *var = rp_peek(p);
+            if (var->kind != RTOK_IDENT) {
+                rp_fail(p, var, "a loop variable name");
+                return 0;
+            }
+            rp_take(p);
+            rp_expect(p, RTOK_IN, "'in' in for loop");
+            RExpr *range = r_parse_expression(p);
+            rp_expect(p, RTOK_RPAREN, "')' after for range");
+            RStmt *s = r_new_stmt(RST_FOR, t->line, t->col);
+            s->as.fors.name = rp_ident_text(p, var);
+            if (range && range->kind == RE_BINARY &&
+                (range->as.binary.op == ROP_RANGE ||
+                 range->as.binary.op == ROP_RANGE_EXCL)) {
+                s->as.fors.start = range->as.binary.left;
+                s->as.fors.end = range->as.binary.right;
+                s->as.fors.exclusive = range->as.binary.op == ROP_RANGE_EXCL;
+                s->as.fors.collection = 0;
+            } else {
+                s->as.fors.collection = 1;
+                s->as.fors.iterable = range;
+            }
+            s->as.fors.body = r_parse_body(p);
+            return s;
+        }
+        case RTOK_BREAK: {
+            rp_take(p);
+            rp_match(p, RTOK_SEMI);
+            return r_new_stmt(RST_BREAK, t->line, t->col);
+        }
+        case RTOK_CONTINUE: {
+            rp_take(p);
+            rp_match(p, RTOK_SEMI);
+            return r_new_stmt(RST_CONTINUE, t->line, t->col);
+        }
+        case RTOK_RETURN: {
+            rp_take(p);
+            RStmt *s = r_new_stmt(RST_RETURN, t->line, t->col);
+            RToken *next = rp_peek(p);
+            if (!rp_at(p, RTOK_RBRACE) && !rp_at(p, RTOK_SEMI) &&
+                !rp_at(p, RTOK_EOF) && next->line == t->line &&
+                r_can_start_expr(next->kind))
+                s->as.ret = r_parse_expression(p);
+            rp_match(p, RTOK_SEMI);
+            return s;
+        }
+        case RTOK_LBRACE:
+            return r_parse_block(p);
+        case RTOK_IMPORT:
+            if (!top_level) {
+                rp_fail(p, t, "import statements are only supported at module scope");
+                return 0;
+            }
+            rp_fail(p, t, "import statements are not supported in runtime-compiled source");
+            return 0;
+        case RTOK_CLASS:
+            rp_fail(p, t, "class declarations are only supported at module scope in this Wren profile");
+            return 0;
+        default: {
+            RStmt *s = r_new_stmt(RST_EXPR, t->line, t->col);
+            s->as.expr.expr = r_parse_expression(p);
+            rp_match(p, RTOK_SEMI);
+            return s;
+        }
+    }
+}
+
+static void r_class_add_method(RClassDecl *c, RMethodDecl *m) {
+    if (c->nmethods == c->capmethods) {
+        int ncap = c->capmethods ? c->capmethods * 2 : 8;
+        RMethodDecl **nm = (RMethodDecl **)realloc(
+            c->methods, sizeof(RMethodDecl *) * (size_t)ncap);
+        if (!nm) wrn_fail("out of memory");
+        c->methods = nm;
+        c->capmethods = ncap;
+    }
+    c->methods[c->nmethods++] = m;
+}
+
+static int r_is_operator_token(int kind) {
+    switch (kind) {
+        case RTOK_PLUS: case RTOK_MINUS: case RTOK_STAR: case RTOK_SLASH:
+        case RTOK_PERCENT: case RTOK_LT: case RTOK_LE: case RTOK_GT:
+        case RTOK_GE: case RTOK_EQ: case RTOK_NE: case RTOK_BANG:
+        case RTOK_TILDE: case RTOK_AMP: case RTOK_PIPE: case RTOK_CARET:
+        case RTOK_SHL: case RTOK_SHR: case RTOK_IS:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static char **r_parse_params(RParser *p, int *out_n) {
+    char **params = 0;
+    int np = 0, cap = 0;
+    rp_expect(p, RTOK_LPAREN, "'('");
+    if (!rp_at(p, RTOK_RPAREN)) {
+        for (;;) {
+            if (rparse_failed) break;
+            RToken *pn = rp_peek(p);
+            if (pn->kind != RTOK_IDENT) {
+                rp_fail(p, pn, "a parameter name");
+                break;
+            }
+            rp_take(p);
+            if (np >= 64) { rp_fail(p, pn, "too many method parameters"); break; }
+            if (np == cap) {
+                int ncap = cap ? cap * 2 : 4;
+                char **npa = (char **)realloc(params, sizeof(char *) * (size_t)ncap);
+                if (!npa) wrn_fail("out of memory");
+                params = npa; cap = ncap;
+            }
+            params[np++] = rp_ident_text(p, pn);
+            if (!rp_match(p, RTOK_COMMA)) break;
+        }
+    }
+    rp_expect(p, RTOK_RPAREN, "')' after parameter list");
+    *out_n = np;
+    return params;
+}
+
+static RStmt *r_parse_method_body(RParser *p, int allow_expr_body) {
+    if (rparse_failed) return 0;
+    if (!rp_at(p, RTOK_LBRACE)) {
+        rp_fail(p, rp_peek(p), "'{' for method body");
+        return 0;
+    }
+    if (allow_expr_body) {
+        RToken *open = rp_peek(p);
+        int open_line = open->line;
+        rp_take(p);
+        RToken *first = rp_peek(p);
+        if (first->line == open_line && first->kind != RTOK_RETURN &&
+            first->kind != RTOK_RBRACE && r_can_start_expr(first->kind)) {
+            RExpr *expr = r_parse_expression(p);
+            rp_expect(p, RTOK_RBRACE, "'}' after expression body");
+            RStmt *blk = r_new_stmt(RST_BLOCK, open->line, open->col);
+            RStmt *ret = r_new_stmt(RST_RETURN, first->line, first->col);
+            ret->as.ret = expr;
+            blk->as.block.items = (RStmt **)r_xmalloc(sizeof(RStmt *));
+            blk->as.block.items[0] = ret;
+            blk->as.block.n = 1;
+            return blk;
+        }
+        return r_parse_block_after_open(p, open);
+    }
+    return r_parse_block(p);
+}
+
+static RMethodDecl *r_parse_method(RParser *p, int is_static) {
+    RToken *start = rp_peek(p);
+    RMethodDecl *m = (RMethodDecl *)r_xcalloc(sizeof(RMethodDecl));
+    m->line = start->line;
+    m->col = start->col;
+    m->is_static = is_static;
+    if (rparse_failed) return 0;
+    if (rp_match(p, RTOK_CONSTRUCT)) {
+        if (is_static) { rp_fail(p, start, "'static' cannot be used on a constructor"); return 0; }
+        RToken *name = rp_peek(p);
+        if (name->kind != RTOK_IDENT) { rp_fail(p, name, "a constructor name after 'construct'"); return 0; }
+        rp_take(p);
+        m->kind = 3;
+        m->name = rp_ident_text(p, name);
+        m->params = r_parse_params(p, &m->nparams);
+        if (rparse_failed) return 0;
+        m->body = r_parse_block(p);
+    } else if (rp_at(p, RTOK_LBRACKET)) {
+        rp_take(p);
+        char **params = 0;
+        int np = 0, cap = 0;
+        if (rp_at(p, RTOK_RBRACKET)) {
+            rp_fail(p, rp_peek(p), "subscript methods require at least one index parameter");
+            return 0;
+        }
+        for (;;) {
+            if (rparse_failed) return 0;
+            RToken *pn = rp_peek(p);
+            if (pn->kind != RTOK_IDENT) { rp_fail(p, pn, "a subscript parameter name"); return 0; }
+            rp_take(p);
+            if (np >= 64) { rp_fail(p, pn, "too many subscript parameters"); return 0; }
+            if (np == cap) {
+                int ncap = cap ? cap * 2 : 4;
+                char **npa = (char **)realloc(params, sizeof(char *) * (size_t)ncap);
+                if (!npa) wrn_fail("out of memory");
+                params = npa; cap = ncap;
+            }
+            params[np++] = rp_ident_text(p, pn);
+            if (!rp_match(p, RTOK_COMMA)) break;
+        }
+        rp_expect(p, RTOK_RBRACKET, "']' after subscript parameters");
+        int setter = rp_match(p, RTOK_ASSIGN);
+        if (setter) {
+            rp_expect(p, RTOK_LPAREN, "'(' after '=' in subscript setter");
+            RToken *pn = rp_peek(p);
+            if (pn->kind != RTOK_IDENT) { rp_fail(p, pn, "a subscript setter parameter name"); return 0; }
+            rp_take(p);
+            if (np >= 64) { rp_fail(p, pn, "too many subscript parameters"); return 0; }
+            if (np == cap) {
+                int ncap = cap ? cap * 2 : 4;
+                char **npa = (char **)realloc(params, sizeof(char *) * (size_t)ncap);
+                if (!npa) wrn_fail("out of memory");
+                params = npa; cap = ncap;
+            }
+            params[np++] = rp_ident_text(p, pn);
+            rp_expect(p, RTOK_RPAREN, "')' after subscript setter parameter");
+        }
+        m->name = r_strdup(setter ? "[]=" : "[]");
+        m->kind = 0;
+        m->params = params;
+        m->nparams = np;
+        if (rparse_failed) return 0;
+        m->body = r_parse_method_body(p, 1);
+    } else if (r_is_operator_token(rp_peek(p)->kind)) {
+        RToken *op = rp_take(p);
+        m->name = rp_ident_text(p, op);
+        m->kind = 0;
+        if (rp_at(p, RTOK_LBRACE)) {
+            RToken *open = rp_take(p);
+            RExpr *expr = r_parse_expression(p);
+            rp_expect(p, RTOK_RBRACE, "'}' after operator expression");
+            RStmt *blk = r_new_stmt(RST_BLOCK, open->line, open->col);
+            RStmt *ret = r_new_stmt(RST_RETURN, open->line, open->col);
+            ret->as.ret = expr;
+            blk->as.block.items = (RStmt **)r_xmalloc(sizeof(RStmt *));
+            blk->as.block.items[0] = ret;
+            blk->as.block.n = 1;
+            m->body = blk;
+        } else {
+            m->params = r_parse_params(p, &m->nparams);
+            if (rparse_failed) return 0;
+            m->body = r_parse_method_body(p, 1);
+        }
+    } else {
+        RToken *name = rp_peek(p);
+        if (name->kind != RTOK_IDENT) {
+            rp_fail(p, name, "operator methods are outside the supported Wren subset");
+            return 0;
+        }
+        rp_take(p);
+        m->name = rp_ident_text(p, name);
+        if (rp_at(p, RTOK_ASSIGN)) {
+            rp_take(p);
+            m->kind = 2;
+        } else if (rp_at(p, RTOK_LBRACE)) {
+            m->kind = 1;
+        } else {
+            m->kind = 0;
+        }
+        if (m->kind != 2 && !rp_at(p, RTOK_LPAREN) && !rp_at(p, RTOK_LBRACE)) {
+            rp_fail(p, rp_peek(p), "expected '(' or '{' after method name");
+            return 0;
+        }
+        if (m->kind == 1) {
+            rp_expect(p, RTOK_LBRACE, "'{'");
+            RExpr *expr = r_parse_expression(p);
+            rp_expect(p, RTOK_RBRACE, "'}' after getter expression");
+            RStmt *blk = r_new_stmt(RST_BLOCK, start->line, start->col);
+            RStmt *ret = r_new_stmt(RST_RETURN, expr ? expr->line : start->line,
+                                    expr ? expr->col : start->col);
+            ret->as.ret = expr;
+            blk->as.block.items = (RStmt **)r_xmalloc(sizeof(RStmt *));
+            blk->as.block.items[0] = ret;
+            blk->as.block.n = 1;
+            m->body = blk;
+        } else {
+            m->params = r_parse_params(p, &m->nparams);
+            if (rparse_failed) return 0;
+            if (m->kind == 2 && m->nparams != 1) {
+                rp_fail(p, name, "a setter must take exactly one parameter");
+                return 0;
+            }
+            m->body = r_parse_method_body(p, 1);
+        }
+    }
+    if (rparse_failed) return 0;
+    m->proto = (WrnProto *)r_xcalloc(sizeof(WrnProto));
+    m->proto->params = m->params;
+    m->proto->nparams = m->nparams;
+    m->proto->body = m->body;
+    m->proto->module = r_parse_module;
+    m->proto->method_name = m->name;
+    m->proto->method_kind = m->kind;
+    m->proto->is_static = m->is_static;
+    return m;
+}
+
+static void r_collect_field_name(RClassDecl *c, const char *name) {
+    if (name[0] == '_' && name[1] == '_') {
+        for (int i = 0; i < c->nsfields; i++)
+            if (strcmp(c->sfields[i], name) == 0) return;
+        if (c->nsfields == c->capsfields) {
+            int ncap = c->capsfields ? c->capsfields * 2 : 4;
+            char **ns = (char **)realloc(c->sfields, sizeof(char *) * (size_t)ncap);
+            if (!ns) wrn_fail("out of memory");
+            c->sfields = ns; c->capsfields = ncap;
+        }
+        c->sfields[c->nsfields++] = r_strdup(name);
+    } else {
+        for (int i = 0; i < c->nfields; i++)
+            if (strcmp(c->fields[i], name) == 0) return;
+        if (c->nfields == c->capfields) {
+            int ncap = c->capfields ? c->capfields * 2 : 4;
+            char **nf = (char **)realloc(c->fields, sizeof(char *) * (size_t)ncap);
+            if (!nf) wrn_fail("out of memory");
+            c->fields = nf; c->capfields = ncap;
+        }
+        c->fields[c->nfields++] = r_strdup(name);
+    }
+}
+
+static void r_collect_fields_expr(RClassDecl *c, RExpr *e);
+static void r_collect_fields_stmt(RClassDecl *c, RStmt *s);
+
+static void r_collect_fields_expr(RClassDecl *c, RExpr *e) {
+    if (!e) return;
+    switch (e->kind) {
+        case RE_FIELD:
+            r_collect_field_name(c, e->as.name);
+            break;
+        case RE_ASSIGN:
+        case RE_COMPOUND:
+            r_collect_fields_expr(c, e->as.assign.target);
+            r_collect_fields_expr(c, e->as.assign.value);
+            break;
+        case RE_BINARY:
+            r_collect_fields_expr(c, e->as.binary.left);
+            r_collect_fields_expr(c, e->as.binary.right);
+            break;
+        case RE_UNARY:
+            r_collect_fields_expr(c, e->as.unary.operand);
+            break;
+        case RE_TERNARY:
+            r_collect_fields_expr(c, e->as.ternary.cond);
+            r_collect_fields_expr(c, e->as.ternary.then_e);
+            r_collect_fields_expr(c, e->as.ternary.else_e);
+            break;
+        case RE_MEMBER:
+            r_collect_fields_expr(c, e->as.member.obj);
+            break;
+        case RE_CALL:
+            r_collect_fields_expr(c, e->as.call.callee);
+            for (int i = 0; i < e->as.call.nargs; i++)
+                r_collect_fields_expr(c, e->as.call.args[i]);
+            break;
+        case RE_LIST:
+            for (int i = 0; i < e->as.list.count; i++)
+                r_collect_fields_expr(c, e->as.list.items[i]);
+            break;
+        case RE_MAP:
+            for (int i = 0; i < e->as.map.count; i++) {
+                r_collect_fields_expr(c, e->as.map.keys[i]);
+                r_collect_fields_expr(c, e->as.map.vals[i]);
+            }
+            break;
+        case RE_INDEX:
+            r_collect_fields_expr(c, e->as.index.obj);
+            for (int i = 0; i < e->as.index.nindices; i++)
+                r_collect_fields_expr(c, e->as.index.indices[i]);
+            break;
+        case RE_FN:
+            if (e->as.fn) r_collect_fields_stmt(c, e->as.fn->body);
+            break;
+        default:
+            break;
+    }
+}
+
+static void r_collect_fields_stmt(RClassDecl *c, RStmt *s) {
+    if (!s) return;
+    switch (s->kind) {
+        case RST_BLOCK:
+            for (int i = 0; i < s->as.block.n; i++)
+                r_collect_fields_stmt(c, s->as.block.items[i]);
+            break;
+        case RST_VAR:
+            r_collect_fields_expr(c, s->as.var.init);
+            break;
+        case RST_EXPR:
+            r_collect_fields_expr(c, s->as.expr.expr);
+            break;
+        case RST_IF:
+            r_collect_fields_expr(c, s->as.ifs.cond);
+            r_collect_fields_stmt(c, s->as.ifs.then_s);
+            r_collect_fields_stmt(c, s->as.ifs.else_s);
+            break;
+        case RST_WHILE:
+            r_collect_fields_expr(c, s->as.whiles.cond);
+            r_collect_fields_stmt(c, s->as.whiles.body);
+            break;
+        case RST_FOR:
+            if (s->as.fors.collection)
+                r_collect_fields_expr(c, s->as.fors.iterable);
+            else {
+                r_collect_fields_expr(c, s->as.fors.start);
+                r_collect_fields_expr(c, s->as.fors.end);
+            }
+            r_collect_fields_stmt(c, s->as.fors.body);
+            break;
+        case RST_RETURN:
+            r_collect_fields_expr(c, s->as.ret);
+            break;
+        default:
+            break;
+    }
+}
+
+static RClassDecl *r_parse_class_decl(RParser *p) {
+    RToken *kw = rp_take(p);
+    RToken *name = rp_peek(p);
+    if (name->kind != RTOK_IDENT) {
+        rp_fail(p, name, "a class name");
+        return 0;
+    }
+    rp_take(p);
+    RClassDecl *c = (RClassDecl *)r_xcalloc(sizeof(RClassDecl));
+    c->name = rp_ident_text(p, name);
+    c->line = kw->line;
+    c->col = kw->col;
+    if (rp_match(p, RTOK_IS)) {
+        RToken *pn = rp_peek(p);
+        if (pn->kind != RTOK_IDENT) {
+            rp_fail(p, pn, "a superclass name after 'is'");
+            return 0;
+        }
+        rp_take(p);
+        c->parent_name = rp_ident_text(p, pn);
+    }
+    rp_expect(p, RTOK_LBRACE, "'{' after class name");
+    while (!rparse_failed && !rp_at(p, RTOK_RBRACE)) {
+        if (rp_at(p, RTOK_EOF)) {
+            rp_fail(p, kw, "unterminated class");
+            return 0;
+        }
+        if (rp_match(p, RTOK_SEMI)) continue;
+        if (rp_at(p, RTOK_FOREIGN)) {
+            rp_fail(p, rp_peek(p),
+                    "foreign classes and methods are outside the supported Wren subset");
+            return 0;
+        }
+        int is_static = rp_match(p, RTOK_STATIC);
+        if (rp_at(p, RTOK_FOREIGN)) {
+            rp_fail(p, rp_peek(p),
+                    "foreign classes and methods are outside the supported Wren subset");
+            return 0;
+        }
+        RMethodDecl *m = r_parse_method(p, is_static);
+        if (rparse_failed) return 0;
+        if (m) r_class_add_method(c, m);
+    }
+    rp_expect(p, RTOK_RBRACE, "'}' after class body");
+    if (rparse_failed) return 0;
+    for (int i = 0; i < c->nmethods; i++)
+        r_collect_fields_stmt(c, c->methods[i]->body);
+    return c;
+}
+
+static RStmt *r_parse_root(RParser *p, int *out_count) {
+    RStmt *block = r_new_stmt(RST_BLOCK, 1, 1);
+    while (!rparse_failed && !rp_at(p, RTOK_EOF)) {
+        if (rp_match(p, RTOK_SEMI)) continue;
+        if (rp_at(p, RTOK_CLASS)) {
+            RToken *kw = rp_peek(p);
+            RClassDecl *c = r_parse_class_decl(p);
+            if (rparse_failed) return 0;
+            RStmt *s = r_new_stmt(RST_CLASS, kw->line, kw->col);
+            s->as.cls = c;
+            r_block_add(block, s);
+        } else if (rp_at(p, RTOK_FOREIGN)) {
+            rp_fail(p, rp_peek(p),
+                    "foreign classes and methods are outside the supported Wren subset");
+            return 0;
+        } else {
+            RStmt *s = r_parse_statement(p, 1);
+            if (rparse_failed) return 0;
+            r_block_add(block, s);
+        }
+    }
+    if (out_count) *out_count = block->as.block.n;
+    return block;
+}
+
+/* ------------------------------------------------------------ checker --- */
+
+typedef struct RCheckScope {
+    struct RCheckScope *parent;
+    char **names;
+    int n, cap;
+} RCheckScope;
+
+typedef struct RCheckCtx {
+    WrnModuleRt *module;
+    char **top_names;
+    int ntop_names;
+    RClassDecl *cur_class;
+    RMethodDecl *cur_method;
+    RCheckScope *scope;
+    int loop_depth;
+} RCheckCtx;
+
+static int r_name_in_list(char **names, int n, const char *name) {
+    for (int i = 0; i < n; i++)
+        if (names[i] && strcmp(names[i], name) == 0) return 1;
+    return 0;
+}
+
+static WrnClass *r_builtin_class(const char *name) {
+    if (strcmp(name, "Object") == 0) return &wrn_builtin_object;
+    if (strcmp(name, "Class") == 0) return &wrn_builtin_class;
+    if (strcmp(name, "Sequence") == 0) return &wrn_builtin_sequence;
+    if (strcmp(name, "Num") == 0) return &wrn_builtin_num;
+    if (strcmp(name, "String") == 0) return &wrn_builtin_string;
+    if (strcmp(name, "Bool") == 0) return &wrn_builtin_bool;
+    if (strcmp(name, "Null") == 0) return &wrn_builtin_null;
+    if (strcmp(name, "List") == 0) return &wrn_builtin_list;
+    if (strcmp(name, "Map") == 0) return &wrn_builtin_map;
+    if (strcmp(name, "Range") == 0) return &wrn_builtin_range;
+    if (strcmp(name, "Fn") == 0) return &wrn_builtin_fn;
+    if (strcmp(name, "Fiber") == 0) return &wrn_builtin_fiber;
+    if (strcmp(name, "System") == 0) return &wrn_builtin_system;
+    if (strcmp(name, "MapSequence") == 0) return &wrn_builtin_map_sequence;
+    if (strcmp(name, "SkipSequence") == 0) return &wrn_builtin_skip_sequence;
+    if (strcmp(name, "TakeSequence") == 0) return &wrn_builtin_take_sequence;
+    if (strcmp(name, "WhereSequence") == 0) return &wrn_builtin_where_sequence;
+    if (strcmp(name, "MapKeySequence") == 0) return &wrn_builtin_map_key_sequence;
+    if (strcmp(name, "MapValueSequence") == 0) return &wrn_builtin_map_value_sequence;
+    if (strcmp(name, "MapEntry") == 0) return &wrn_builtin_map_entry;
+    if (strcmp(name, "StringByteSequence") == 0)
+        return &wrn_builtin_string_byte_sequence;
+    if (strcmp(name, "StringCodePointSequence") == 0)
+        return &wrn_builtin_string_codepoint_sequence;
+    return 0;
+}
+
+static int r_module_has_name(RCheckCtx *c, const char *name) {
+    if (r_name_in_list(c->top_names, c->ntop_names, name)) return 1;
+    return wrn_mod_slot(c->module, name) != 0;
+}
+
+static RCheckScope *r_scope_push(RCheckScope *parent) {
+    RCheckScope *s = (RCheckScope *)r_xcalloc(sizeof(RCheckScope));
+    s->parent = parent;
+    return s;
+}
+
+static int r_scope_has(RCheckScope *s, const char *name) {
+    for (; s; s = s->parent)
+        if (r_name_in_list(s->names, s->n, name)) return 1;
+    return 0;
+}
+
+static void r_scope_declare(RCheckCtx *c, const char *name, int line) {
+    RCheckScope *s = c->scope;
+    if (!s) return;
+    if (r_name_in_list(s->names, s->n, name)) {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "'%s' is already declared in this scope", name);
+        r_set_error(line, name, buf);
+        return;
+    }
+    if (s->n == s->cap) {
+        int ncap = s->cap ? s->cap * 2 : 8;
+        char **nn = (char **)realloc(s->names, sizeof(char *) * (size_t)ncap);
+        if (!nn) wrn_fail("out of memory");
+        s->names = nn; s->cap = ncap;
+    }
+    s->names[s->n++] = r_strdup(name);
+}
+
+static int r_is_lower_name(const char *name) {
+    return name && name[0] >= 'a' && name[0] <= 'z';
+}
+
+static int r_class_has_field(RClassDecl *c, const char *name) {
+    if (!c) return 0;
+    if (name[0] == '_' && name[1] == '_')
+        return r_name_in_list(c->sfields, c->nsfields, name);
+    return r_name_in_list(c->fields, c->nfields, name);
+}
+
+static void r_check_expr(RCheckCtx *c, RExpr *e);
+static void r_check_stmt(RCheckCtx *c, RStmt *s);
+
+static void r_check_closure_proto(RCheckCtx *c, WrnProto *proto, int line) {
+    (void)line;
+    RCheckCtx sub = *c;
+    sub.scope = r_scope_push(c->scope);
+    int saved_loop = c->loop_depth;
+    sub.loop_depth = 0;
+    for (int i = 0; i < proto->nparams; i++) {
+        r_scope_declare(&sub, proto->params[i], line);
+        if (rparse_failed) break;
+    }
+    if (!rparse_failed) r_check_stmt(&sub, proto->body);
+    c->loop_depth = saved_loop;
+    /* sub scopes intentionally persist (leaked) like the AST */
+}
+
+static void r_check_expr(RCheckCtx *c, RExpr *e) {
+    if (!e || rparse_failed) return;
+    switch (e->kind) {
+        case RE_NULL:
+        case RE_NUM:
+        case RE_BOOL:
+        case RE_STRING:
+            return;
+        case RE_THIS:
+            if (!c->cur_method && !c->cur_class) {
+                r_set_error(e->line, "this", "'this' is only available inside a method");
+                return;
+            }
+            return;
+        case RE_SUPER:
+            if (!c->cur_method || !c->cur_class || !c->cur_class->parent_name) {
+                r_set_error(e->line, "super", "'super' requires a superclass method context");
+                return;
+            }
+            if (c->cur_method->is_static) {
+                r_set_error(e->line, "super", "'super' is not available in a static method");
+                return;
+            }
+            return;
+        case RE_VAR: {
+            if (r_scope_has(c->scope, e->as.name)) return;
+            if (!c->cur_method || !r_is_lower_name(e->as.name)) {
+                if (r_module_has_name(c, e->as.name)) return;
+            }
+            if (r_builtin_class(e->as.name)) return;
+            if (c->cur_method && r_is_lower_name(e->as.name)) return;
+            {
+                char buf[192];
+                snprintf(buf, sizeof(buf), "Variable is used but not defined.");
+                r_set_error(e->line, e->as.name, buf);
+            }
+            return;
+        }
+        case RE_FIELD:
+            if (e->as.name[0] == '_' && e->as.name[1] == '_') {
+                if (!c->cur_method || !c->cur_class) {
+                    r_set_error(e->line, e->as.name,
+                                "Cannot use a static field outside of a class definition.");
+                    return;
+                }
+                return;
+            }
+            if (!c->cur_class || !c->cur_method) {
+                r_set_error(e->line, e->as.name, "field is only available inside a class method");
+                return;
+            }
+            if (c->cur_method->is_static) {
+                r_set_error(e->line, e->as.name, "fields cannot be used in static methods");
+                return;
+            }
+            if (!r_class_has_field(c->cur_class, e->as.name)) {
+                char buf[192];
+                snprintf(buf, sizeof(buf), "unknown field '%s'", e->as.name);
+                r_set_error(e->line, e->as.name, buf);
+            }
+            return;
+        case RE_ASSIGN:
+        case RE_COMPOUND: {
+            RExpr *t = e->as.assign.target;
+            if (t->kind == RE_FIELD) {
+                r_check_expr(c, t);
+            } else if (t->kind == RE_MEMBER) {
+                r_check_expr(c, t->as.member.obj);
+            } else if (t->kind == RE_INDEX) {
+                r_check_expr(c, t->as.index.obj);
+                for (int i = 0; i < t->as.index.nindices; i++)
+                    r_check_expr(c, t->as.index.indices[i]);
+            } else if (t->kind == RE_VAR) {
+                r_check_expr(c, t);
+            } else {
+                r_set_error(t->line, "", "left side of assignment is not assignable");
+                return;
+            }
+            r_check_expr(c, e->as.assign.value);
+            return;
+        }
+        case RE_BINARY:
+            r_check_expr(c, e->as.binary.left);
+            r_check_expr(c, e->as.binary.right);
+            return;
+        case RE_UNARY:
+            r_check_expr(c, e->as.unary.operand);
+            return;
+        case RE_TERNARY:
+            r_check_expr(c, e->as.ternary.cond);
+            r_check_expr(c, e->as.ternary.then_e);
+            r_check_expr(c, e->as.ternary.else_e);
+            return;
+        case RE_MEMBER:
+            if (e->as.member.name[0] == '_') {
+                r_set_error(e->line, e->as.member.name,
+                            "field access is private to its class");
+                return;
+            }
+            if (e->as.member.obj->kind == RE_SUPER) {
+                if (!c->cur_method || !c->cur_class || !c->cur_class->parent_name) {
+                    r_set_error(e->line, "super", "'super' requires a superclass method context");
+                    return;
+                }
+                if (c->cur_method->is_static) {
+                    r_set_error(e->line, "super", "'super' is not available in a static method");
+                    return;
+                }
+            } else {
+                r_check_expr(c, e->as.member.obj);
+            }
+            return;
+        case RE_CALL: {
+            RExpr *callee = e->as.call.callee;
+            if (!callee || rparse_failed) return;
+            if (callee->kind == RE_SUPER) {
+                r_check_expr(c, callee);
+                if (rparse_failed) return;
+            } else if (callee->kind == RE_MEMBER) {
+                if (callee->as.member.name[0] == '_') {
+                    r_set_error(e->line, callee->as.member.name,
+                                "field access is private to its class");
+                    return;
+                }
+                r_check_expr(c, callee);
+            } else if (callee->kind == RE_VAR) {
+                if (r_scope_has(c->scope, callee->as.name) ||
+                    (!c->cur_method && r_module_has_name(c, callee->as.name))) {
+                    /* Local/module function values are not directly callable in
+                     * the native slice. Give a clearer diagnostic. */
+                    char buf[192];
+                    snprintf(buf, sizeof(buf),
+                             "'%s' is not callable in the native vertical slice (no function values)",
+                             callee->as.name);
+                    r_set_error(e->line, callee->as.name, buf);
+                    return;
+                }
+                if (!c->cur_class || !c->cur_method) {
+                    char buf[192];
+                    snprintf(buf, sizeof(buf), "unknown function '%s'", callee->as.name);
+                    r_set_error(e->line, callee->as.name, buf);
+                    return;
+                }
+            } else {
+                r_check_expr(c, callee);
+            }
+            for (int i = 0; i < e->as.call.nargs; i++)
+                r_check_expr(c, e->as.call.args[i]);
+            return;
+        }
+        case RE_LIST:
+            for (int i = 0; i < e->as.list.count; i++)
+                r_check_expr(c, e->as.list.items[i]);
+            return;
+        case RE_MAP:
+            for (int i = 0; i < e->as.map.count; i++) {
+                r_check_expr(c, e->as.map.keys[i]);
+                r_check_expr(c, e->as.map.vals[i]);
+            }
+            return;
+        case RE_INDEX:
+            r_check_expr(c, e->as.index.obj);
+            for (int i = 0; i < e->as.index.nindices; i++)
+                r_check_expr(c, e->as.index.indices[i]);
+            return;
+        case RE_FN:
+            if (e->as.fn) r_check_closure_proto(c, e->as.fn, e->line);
+            return;
+    }
+}
+
+static void r_check_stmt(RCheckCtx *c, RStmt *s) {
+    if (!s || rparse_failed) return;
+    switch (s->kind) {
+        case RST_BLOCK: {
+            RCheckScope *saved = c->scope;
+            c->scope = r_scope_push(saved);
+            for (int i = 0; i < s->as.block.n; i++) {
+                r_check_stmt(c, s->as.block.items[i]);
+                if (rparse_failed) break;
+            }
+            c->scope = saved;
+            return;
+        }
+        case RST_VAR:
+            r_check_expr(c, s->as.var.init);
+            if (rparse_failed) return;
+            if (!s->as.var.is_module_var)
+                r_scope_declare(c, s->as.var.name, s->line);
+            return;
+        case RST_EXPR:
+            r_check_expr(c, s->as.expr.expr);
+            return;
+        case RST_IF:
+            r_check_expr(c, s->as.ifs.cond);
+            r_check_stmt(c, s->as.ifs.then_s);
+            r_check_stmt(c, s->as.ifs.else_s);
+            return;
+        case RST_WHILE:
+            r_check_expr(c, s->as.whiles.cond);
+            c->loop_depth++;
+            r_check_stmt(c, s->as.whiles.body);
+            c->loop_depth--;
+            return;
+        case RST_FOR: {
+            if (s->as.fors.collection)
+                r_check_expr(c, s->as.fors.iterable);
+            else {
+                r_check_expr(c, s->as.fors.start);
+                r_check_expr(c, s->as.fors.end);
+            }
+            RCheckScope *saved = c->scope;
+            c->scope = r_scope_push(saved);
+            r_scope_declare(c, s->as.fors.name, s->line);
+            c->loop_depth++;
+            r_check_stmt(c, s->as.fors.body);
+            c->loop_depth--;
+            c->scope = saved;
+            return;
+        }
+        case RST_BREAK:
+        case RST_CONTINUE:
+            if (c->loop_depth == 0)
+                r_set_error(s->line, s->kind == RST_BREAK ? "break" : "continue",
+                            s->kind == RST_BREAK ? "'break' outside a loop"
+                                                 : "'continue' outside a loop");
+            return;
+        case RST_RETURN: {
+            if (s->as.ret && c->cur_method && c->cur_method->kind == 3) {
+                r_set_error(s->line, "return",
+                            "constructors cannot return a value");
+                return;
+            }
+            r_check_expr(c, s->as.ret);
+            return;
+        }
+        case RST_CLASS: {
+            RClassDecl *cls = s->as.cls;
+            if (!cls) return;
+            if (cls->parent_name) {
+                if (!r_module_has_name(c, cls->parent_name) &&
+                    !r_builtin_class(cls->parent_name)) {
+                    r_set_error(cls->line, cls->parent_name,
+                                "Variable is used but not defined.");
+                    return;
+                }
+                if (strcmp(cls->parent_name, cls->name) == 0) {
+                    char buf[192];
+                    snprintf(buf, sizeof(buf), "Class '%s' cannot inherit from itself.", cls->name);
+                    r_set_error(cls->line, cls->name, buf);
+                    return;
+                }
+                for (int i = 0; i < cls->nmethods; i++) {
+                    RMethodDecl *a = cls->methods[i];
+                    for (int j = 0; j < i; j++) {
+                        RMethodDecl *b = cls->methods[j];
+                        if (a->kind == b->kind && a->nparams == b->nparams &&
+                            strcmp(a->name, b->name) == 0) {
+                            char buf[256];
+                            snprintf(buf, sizeof(buf),
+                                     "duplicate method signature '%s' in class '%s'",
+                                     a->name, cls->name);
+                            r_set_error(a->line, a->name, buf);
+                            return;
+                        }
+                    }
+                }
+            }
+            RClassDecl *saved_cls = c->cur_class;
+            RMethodDecl *saved_method = c->cur_method;
+            for (int i = 0; i < cls->nmethods; i++) {
+                if (rparse_failed) break;
+                RMethodDecl *m = cls->methods[i];
+                RCheckCtx mc = *c;
+                mc.cur_class = cls;
+                mc.cur_method = m;
+                mc.scope = r_scope_push(c->scope);
+                mc.loop_depth = 0;
+                for (int k = 0; k < m->nparams; k++) {
+                    r_scope_declare(&mc, m->params[k], m->line);
+                    if (rparse_failed) break;
+                }
+                if (!rparse_failed) r_check_stmt(&mc, m->body);
+            }
+            c->cur_class = saved_cls;
+            c->cur_method = saved_method;
+            return;
+        }
+        case RST_IMPORT:
+            r_set_error(s->line, "import",
+                        "import statements are not supported in runtime-compiled source");
+            return;
+    }
+}
+
+static void r_collect_top_names(RStmt *root, char ***out_names, int *out_n) {
+    char **names = 0;
+    int n = 0, cap = 0;
+    if (!root || root->kind != RST_BLOCK) { *out_names = names; *out_n = n; return; }
+    for (int i = 0; i < root->as.block.n; i++) {
+        RStmt *s = root->as.block.items[i];
+        const char *nm = 0;
+        if (s->kind == RST_VAR) {
+            s->as.var.is_module_var = 1;
+            nm = s->as.var.name;
+        } else if (s->kind == RST_CLASS && s->as.cls) {
+            nm = s->as.cls->name;
+        }
+        if (!nm) continue;
+        if (n == cap) {
+            int ncap = cap ? cap * 2 : 8;
+            char **nn = (char **)realloc(names, sizeof(char *) * (size_t)ncap);
+            if (!nn) wrn_fail("out of memory");
+            names = nn; cap = ncap;
+        }
+        names[n++] = r_strdup(nm);
+    }
+    *out_names = names;
+    *out_n = n;
+}
+
+static int r_check_duplicate_top(RStmt *root, char **top_names, int ntop,
+                                 WrnModuleRt *module) {
+    if (!root || root->kind != RST_BLOCK) return 1;
+    for (int i = 0; i < ntop; i++) {
+        for (int j = 0; j < i; j++) {
+            if (strcmp(top_names[i], top_names[j]) == 0) {
+                r_set_error(1, top_names[i], "Module variable is already defined.");
+                return 0;
+            }
+        }
+        if (wrn_mod_slot(module, top_names[i])) {
+            r_set_error(1, top_names[i], "Module variable is already defined.");
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* ---------------------------------------------------------- interpreter -- */
+
+typedef struct WrnVmFrame {
+    WrnVal self;
+    WrnClass *owner_class;
+    const char *method_name;
+    int method_kind;
+    int is_static;
+    WrnModuleRt *module;
+    WrnProto *proto;
+} WrnVmFrame;
+
+#define RFLOW_NORMAL 0
+#define RFLOW_RETURN 1
+#define RFLOW_BREAK 2
+#define RFLOW_CONTINUE 3
+
+static WrnVal wrn_vm_run_proto(WrnProto *proto, WrnVal self, WrnEnv *capture_env,
+                               WrnClass *owner_class, const char *method_name,
+                               int method_kind, int is_static,
+                               WrnModuleRt *module, int argc, WrnVal *argv);
+
+static WrnVal r_apply_binop(int op, WrnVal a, WrnVal b) {
+    switch (op) {
+        case ROP_ADD: return wrn_add(a, b);
+        case ROP_SUB: return wrn_sub(a, b);
+        case ROP_MUL: return wrn_mul(a, b);
+        case ROP_DIV: return wrn_div(a, b);
+        case ROP_MOD: return wrn_mod(a, b);
+        case ROP_EQ: return wrn_eq(a, b);
+        case ROP_NE: return wrn_ne(a, b);
+        case ROP_LT: return wrn_lt(a, b);
+        case ROP_LE: return wrn_le(a, b);
+        case ROP_GT: return wrn_gt(a, b);
+        case ROP_GE: return wrn_ge(a, b);
+        case ROP_IS: return wrn_is(a, b);
+        case ROP_BITAND: return wrn_bitand(a, b);
+        case ROP_BITOR: return wrn_bitor(a, b);
+        case ROP_BITXOR: return wrn_bitxor(a, b);
+        case ROP_SHL: return wrn_shl(a, b);
+        case ROP_SHR: return wrn_shr(a, b);
+        case ROP_RANGE: return wrn_range_incl(a, b);
+        case ROP_RANGE_EXCL: return wrn_range_excl(a, b);
+        default: wrn_fail("unsupported binary operator"); return wrn_null();
+    }
+}
+
+static WrnVal r_vm_call(WrnVal recv, int sym, int argc, WrnVal *args) {
+    static WrnIC r_ic[32];
+    uintptr_t bits = (uintptr_t)recv.tag;
+    if (recv.tag == WRV_OBJ && recv.u.obj) bits ^= (uintptr_t)recv.u.obj->cls;
+    else if (recv.tag == WRV_CLASS) bits ^= (uintptr_t)recv.u.cls;
+    else if (recv.tag == WRV_FN) bits ^= (uintptr_t)recv.u.fn;
+    else if (recv.tag == WRV_FIBER) bits ^= (uintptr_t)recv.u.fiber;
+    unsigned int h = (unsigned int)((bits >> 3) ^ ((uintptr_t)sym * 2654435761u));
+    WrnIC *ic = &r_ic[h & 31];
+    return wrn_call_ic(ic, recv, sym, argc, args);
+}
+
+static int r_own_field_count(WrnClass *c) {
+    int base = c->parent ? c->parent->nfields : 0;
+    int own = c->nfields - base;
+    return own > 0 ? own : 0;
+}
+
+static int r_field_slot_in(WrnClass *owner, const char *name) {
+    if (!owner || !owner->field_names) return -1;
+    int base = owner->parent ? owner->parent->nfields : 0;
+    int own = r_own_field_count(owner);
+    for (int i = 0; i < own; i++) {
+        if (owner->field_names[i] &&
+            strcmp(owner->field_names[i], name) == 0)
+            return base + i;
+    }
+    return -1;
+}
+
+static WrnVal r_field_get_named(WrnVal self, WrnClass *owner, const char *name) {
+    if (self.tag != WRV_OBJ || !self.u.obj) wrn_fail("field access on a non-instance");
+    int slot = r_field_slot_in(owner, name);
+    if (slot < 0 || slot >= self.u.obj->nfields) {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "unknown field '%s'", name);
+        wrn_fail(buf);
+    }
+    return self.u.obj->fields[slot];
+}
+
+static WrnVal r_field_set_named(WrnVal self, WrnClass *owner, const char *name,
+                                WrnVal value) {
+    if (self.tag != WRV_OBJ || !self.u.obj) wrn_fail("field assignment on a non-instance");
+    int slot = r_field_slot_in(owner, name);
+    if (slot < 0 || slot >= self.u.obj->nfields) {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "unknown field '%s'", name);
+        wrn_fail(buf);
+    }
+    self.u.obj->fields[slot] = value;
+    return value;
+}
+
+static WrnVal r_sfield_get(WrnClass *cls, const char *name) {
+    if (!cls || !cls->dyn) wrn_fail("Cannot use a static field outside of a class definition.");
+    WrnDynClass *dc = (WrnDynClass *)cls->dyn;
+    for (int i = 0; i < dc->nsfields; i++) {
+        if (strcmp(dc->sfield_names[i], name) == 0) return dc->sfield_vals[i];
+    }
+    wrn_fail("unknown static field");
+    return wrn_null();
+}
+
+static WrnVal r_sfield_set(WrnClass *cls, const char *name, WrnVal value) {
+    if (!cls || !cls->dyn) wrn_fail("Cannot use a static field outside of a class definition.");
+    WrnDynClass *dc = (WrnDynClass *)cls->dyn;
+    for (int i = 0; i < dc->nsfields; i++) {
+        if (strcmp(dc->sfield_names[i], name) == 0) {
+            dc->sfield_vals[i] = value;
+            return value;
+        }
+    }
+    wrn_fail("unknown static field");
+    return wrn_null();
+}
+
+static WrnVal r_make_closure(WrnProto *proto, WrnEnv *env, WrnVal self,
+                             WrnClass *owner_class, const char *method_name,
+                             int method_kind, int is_static, WrnModuleRt *module,
+                             int arity) {
+    WrnClosure *cl = (WrnClosure *)wrn_gc_alloc(sizeof(WrnClosure), WRN_GC_FN);
+    cl->fn = 0;
+    cl->self = self;
+    cl->arity = arity;
+    cl->nupvals = 0;
+    cl->upvals = 0;
+    cl->proto = proto;
+    cl->env = env;
+    cl->owner_class = owner_class;
+    cl->method_name = method_name;
+    cl->method_kind = method_kind;
+    cl->is_static = is_static;
+    cl->module = module;
+    WrnVal v = wrn_null();
+    v.tag = WRV_FN;
+    v.u.fn = cl;
+    return v;
+}
+
+static WrnVal r_clone_closure_for_frame(WrnVmFrame *f, WrnEnv *env, WrnProto *proto) {
+    WrnModuleRt *mod = f->module ? f->module : proto->module;
+    return r_make_closure(proto, env, f->self, f->owner_class, f->method_name,
+                          f->method_kind, f->is_static, mod, proto->nparams);
+}
+
+static WrnClass *r_create_dynamic_class(RClassDecl *decl, WrnModuleRt *module) {
+    WrnClass *parent = &wrn_builtin_object;
+    if (decl->parent_name) {
+        WrnVal *slot = wrn_mod_slot(module, decl->parent_name);
+        WrnClass *bc = r_builtin_class(decl->parent_name);
+        if (slot) {
+            if (slot->tag != WRV_CLASS || !slot->u.cls) {
+                char buf[256];
+                snprintf(buf, sizeof(buf),
+                         "Class '%s' cannot inherit from a non-class object.",
+                         decl->name);
+                wrn_fail(buf);
+            }
+            parent = slot->u.cls;
+        } else if (bc) {
+            parent = bc;
+        } else {
+            char buf[256];
+            snprintf(buf, sizeof(buf), "Class '%s' cannot inherit from a non-class object.",
+                     decl->name);
+            wrn_fail(buf);
+        }
+    }
+    WrnClass *cls = (WrnClass *)r_xcalloc(sizeof(WrnClass));
+    cls->name = r_strdup(decl->name);
+    cls->parent = parent;
+    cls->nfields = (parent ? parent->nfields : 0) + decl->nfields;
+    cls->native_kind = 0;
+    cls->field_names = decl->nfields > 0 ? (const char **)decl->fields : 0;
+    if (decl->nmethods > 0) {
+        WrnMethod *methods = (WrnMethod *)r_xcalloc(
+            sizeof(WrnMethod) * (size_t)decl->nmethods);
+        for (int i = 0; i < decl->nmethods; i++) {
+            RMethodDecl *rm = decl->methods[i];
+            WrnMethod *m = &methods[i];
+            if (rm->kind == 1) m->sym = r_sym_getter(rm->name);
+            else if (rm->kind == 2) m->sym = r_sym_setter(rm->name);
+            else m->sym = r_sym_method(rm->name, rm->nparams);
+            if (rm->kind == 3) m->kind = WRN_CTOR;
+            else m->kind = rm->is_static ? WRN_STATIC : WRN_INSTANCE;
+            m->fn = 0;
+            m->proto = rm->proto;
+            m->owner = cls;
+            m->init_fn = 0;
+            if (rm->proto) {
+                rm->proto->module = module;
+                rm->proto->method_name = rm->name;
+                rm->proto->method_kind = rm->kind;
+                rm->proto->is_static = rm->is_static;
+            }
+        }
+        cls->methods = methods;
+        cls->nmethods = decl->nmethods;
+    }
+    WrnDynClass *dc = (WrnDynClass *)r_xcalloc(sizeof(WrnDynClass));
+    dc->cls = cls;
+    dc->nsfields = decl->nsfields;
+    if (decl->nsfields > 0) {
+        dc->sfield_names = (const char **)r_xcalloc(
+            sizeof(char *) * (size_t)decl->nsfields);
+        dc->sfield_vals = (WrnVal *)r_xcalloc(
+            sizeof(WrnVal) * (size_t)decl->nsfields);
+        for (int i = 0; i < decl->nsfields; i++) {
+            dc->sfield_names[i] = decl->sfields[i];
+            dc->sfield_vals[i] = wrn_null();
+        }
+    }
+    dc->next = wrn_dyn_class_list;
+    wrn_dyn_class_list = dc;
+    cls->dyn = dc;
+    return cls;
+}
+
+static WrnVal r_eval_expr(WrnVmFrame *f, WrnEnv *env, RExpr *e);
+static int r_exec_stmt(WrnVmFrame *f, WrnEnv *env, RStmt *s, WrnVal *ret);
+
+static const WrnMethod *r_find_super_ctor(WrnClass *parent, const char *name, int argc) {
+    if (!parent) return 0;
+    int sym = r_sym_method(name, argc);
+    for (int i = 0; i < parent->nmethods; i++) {
+        const WrnMethod *m = &parent->methods[i];
+        if (m->kind == WRN_CTOR && m->sym == sym) return m;
+    }
+    return 0;
+}
+
+static WrnVal r_super_ctor_call(WrnVmFrame *f, int argc, WrnVal *args) {
+    if (!f->owner_class || !f->owner_class->parent || !f->method_name)
+        wrn_fail("'super' requires a superclass method context");
+    if (f->is_static) wrn_fail("'super' is not available in a static method");
+    const WrnMethod *pm = r_find_super_ctor(f->owner_class->parent,
+                                             f->method_name, argc);
+    if (!pm) wrn_fail("superclass has no matching constructor or method");
+    if (pm->init_fn) return pm->init_fn(f->self, argc, args);
+    if (pm->proto) {
+        WrnModuleRt *mod = pm->proto->module ? pm->proto->module : f->module;
+        (void)wrn_vm_run_proto(pm->proto, f->self, 0, pm->owner,
+                               pm->proto->method_name, pm->proto->method_kind,
+                               pm->proto->is_static, mod, argc, args);
+        return f->self;
+    }
+    if (pm->fn) return pm->fn(f->self, argc, args);
+    return f->self;
+}
+
+static WrnVal r_super_same_call(WrnVmFrame *f, int argc, WrnVal *args) {
+    if (!f->owner_class || !f->owner_class->parent || !f->method_name)
+        wrn_fail("'super' requires a superclass method context");
+    if (f->is_static) wrn_fail("'super' is not available in a static method");
+    if (f->method_kind == 3) return r_super_ctor_call(f, argc, args);
+    WrnClass *parent = f->owner_class->parent;
+    if (f->method_kind == 1) {
+        const WrnMethod *pm = wrn_lookup(parent, r_sym_getter(f->method_name), WRV_OBJ);
+        if (!pm) wrn_fail("superclass has no matching 'super' member");
+        return wrn_method_invoke(pm, f->self, 0, 0);
+    }
+    const WrnMethod *pm = wrn_lookup(parent, r_sym_method(f->method_name, argc), WRV_OBJ);
+    if (!pm) wrn_fail("superclass has no matching 'super' member");
+    return wrn_method_invoke(pm, f->self, argc, args);
+}
+
+static WrnVal r_super_named_call(WrnVmFrame *f, const char *name, int argc,
+                                 WrnVal *args) {
+    if (!f->owner_class || !f->owner_class->parent || !f->method_name)
+        wrn_fail("'super' requires a superclass method context");
+    if (f->is_static) wrn_fail("'super' is not available in a static method");
+    const WrnMethod *pm = wrn_lookup(f->owner_class->parent,
+                                     r_sym_method(name, argc), WRV_OBJ);
+    if (!pm) wrn_fail("superclass has no matching method");
+    return wrn_method_invoke(pm, f->self, argc, args);
+}
+
+static WrnVal r_super_named_getter(WrnVmFrame *f, const char *name) {
+    if (!f->owner_class || !f->owner_class->parent || !f->method_name)
+        wrn_fail("'super' requires a superclass method context");
+    if (f->is_static) wrn_fail("'super' is not available in a static method");
+    const WrnMethod *pm = wrn_lookup(f->owner_class->parent,
+                                     r_sym_getter(name), WRV_OBJ);
+    if (!pm) wrn_fail("superclass has no matching getter");
+    return wrn_method_invoke(pm, f->self, 0, 0);
+}
+
+static WrnVal r_eval_call_expr(WrnVmFrame *f, WrnEnv *env, RExpr *e) {
+    size_t base = wrn_root_top;
+    WrnVal recv = wrn_null();
+    WrnVal args[64];
+    int nargs = e->as.call.nargs;
+    if (nargs < 0) nargs = 0;
+    if (nargs > 64) wrn_fail("too many call arguments");
+    for (int i = 0; i < nargs; i++) args[i] = wrn_null();
+    wrn_root_push(&recv);
+    for (int i = 0; i < nargs; i++) wrn_root_push(&args[i]);
+    RExpr *callee = e->as.call.callee;
+    WrnVal res = wrn_null();
+    if (!callee) { wrn_root_pop_to(base); return res; }
+    if (callee->kind == RE_MEMBER) {
+        const char *name = callee->as.member.name;
+        if (callee->as.member.obj && callee->as.member.obj->kind == RE_SUPER) {
+            for (int i = 0; i < nargs; i++) {
+                args[i] = r_eval_expr(f, env, e->as.call.args[i]);
+            }
+            res = r_super_named_call(f, name, nargs, args);
+        } else {
+            recv = r_eval_expr(f, env, callee->as.member.obj);
+            for (int i = 0; i < nargs; i++) {
+                args[i] = r_eval_expr(f, env, e->as.call.args[i]);
+            }
+            int sym = r_sym_method(name, nargs);
+            res = r_vm_call(recv, sym, nargs, args);
+        }
+    } else if (callee->kind == RE_SUPER) {
+        for (int i = 0; i < nargs; i++) {
+            args[i] = r_eval_expr(f, env, e->as.call.args[i]);
+        }
+        res = r_super_same_call(f, nargs, args);
+    } else if (callee->kind == RE_VAR) {
+        const char *name = callee->as.name;
+        WrnCell *cell = wrn_env_find_cell(env, name);
+        if (!cell && (!f->method_name || !r_is_lower_name(name))) {
+            WrnVal *slot = wrn_mod_slot(f->module, name);
+            if (slot && (slot->tag == WRV_FN)) {
+                recv = *slot;
+                for (int i = 0; i < nargs; i++)
+                    args[i] = r_eval_expr(f, env, e->as.call.args[i]);
+                res = wrn_call_fn(recv, nargs, args);
+                wrn_root_pop_to(base);
+                return res;
+            }
+        }
+        if (cell && cell->value.tag == WRV_FN) {
+            recv = cell->value;
+            for (int i = 0; i < nargs; i++)
+                args[i] = r_eval_expr(f, env, e->as.call.args[i]);
+            res = wrn_call_fn(recv, nargs, args);
+            wrn_root_pop_to(base);
+            return res;
+        }
+        if (!f->method_name)
+            wrn_fail("unknown function");
+        for (int i = 0; i < nargs; i++) {
+            args[i] = r_eval_expr(f, env, e->as.call.args[i]);
+        }
+        res = r_vm_call(f->self, r_sym_method(name, nargs), nargs, args);
+    } else {
+        recv = r_eval_expr(f, env, callee);
+        for (int i = 0; i < nargs; i++) {
+            args[i] = r_eval_expr(f, env, e->as.call.args[i]);
+        }
+        if (recv.tag == WRV_FN) res = wrn_call_fn(recv, nargs, args);
+        else wrn_fail("only named methods and constructors can be called");
+    }
+    wrn_root_pop_to(base);
+    return res;
+}
+
+static WrnVal r_eval_list_expr(WrnVmFrame *f, WrnEnv *env, RExpr *e) {
+    size_t base = wrn_root_top;
+    int n = e->as.list.count;
+    if (n > 128) wrn_fail("too many list literal elements");
+    WrnVal items[128];
+    for (int i = 0; i < n; i++) items[i] = wrn_null();
+    for (int i = 0; i < n; i++) wrn_root_push(&items[i]);
+    for (int i = 0; i < n; i++)
+        items[i] = r_eval_expr(f, env, e->as.list.items[i]);
+    WrnVal result = wrn_list_new(n, n > 0 ? items : 0);
+    wrn_root_pop_to(base);
+    return result;
+}
+
+static WrnVal r_eval_map_expr(WrnVmFrame *f, WrnEnv *env, RExpr *e) {
+    size_t base = wrn_root_top;
+    int n = e->as.map.count;
+    if (n > 64) wrn_fail("too many map literal entries");
+    WrnVal keys[64], vals[64];
+    for (int i = 0; i < n; i++) {
+        keys[i] = wrn_null();
+        vals[i] = wrn_null();
+    }
+    for (int i = 0; i < n; i++) {
+        wrn_root_push(&keys[i]);
+        wrn_root_push(&vals[i]);
+    }
+    for (int i = 0; i < n; i++) {
+        keys[i] = r_eval_expr(f, env, e->as.map.keys[i]);
+        vals[i] = r_eval_expr(f, env, e->as.map.vals[i]);
+    }
+    WrnVal result = wrn_map_new(n, n > 0 ? keys : 0, n > 0 ? vals : 0);
+    wrn_root_pop_to(base);
+    return result;
+}
+
+static WrnVal r_eval_index_get(WrnVmFrame *f, WrnEnv *env, RExpr *e) {
+    size_t base = wrn_root_top;
+    WrnVal obj = wrn_null();
+    WrnVal indices[64];
+    int n = e->as.index.nindices;
+    if (n > 64) wrn_fail("too many subscript arguments");
+    for (int i = 0; i < n; i++) indices[i] = wrn_null();
+    wrn_root_push(&obj);
+    for (int i = 0; i < n; i++) wrn_root_push(&indices[i]);
+    obj = r_eval_expr(f, env, e->as.index.obj);
+    for (int i = 0; i < n; i++)
+        indices[i] = r_eval_expr(f, env, e->as.index.indices[i]);
+    WrnVal res = wrn_index_get(obj, n, indices, r_sym_method("[]", n));
+    wrn_root_pop_to(base);
+    return res;
+}
+
+static WrnVal r_eval_assign(WrnVmFrame *f, WrnEnv *env, RExpr *e) {
+    size_t base = wrn_root_top;
+    int compound = e->kind == RE_COMPOUND;
+    int op = e->as.assign.op;
+    RExpr *t = e->as.assign.target;
+    WrnVal value = wrn_null();
+    wrn_root_push(&value);
+    if (t->kind == RE_INDEX) {
+        WrnVal obj = wrn_null();
+        WrnVal indices[64];
+        int n = t->as.index.nindices;
+        if (n > 64) wrn_fail("too many subscript arguments");
+        for (int i = 0; i < n; i++) indices[i] = wrn_null();
+        wrn_root_push(&obj);
+        for (int i = 0; i < n; i++) wrn_root_push(&indices[i]);
+        obj = r_eval_expr(f, env, t->as.index.obj);
+        for (int i = 0; i < n; i++)
+            indices[i] = r_eval_expr(f, env, t->as.index.indices[i]);
+        value = r_eval_expr(f, env, e->as.assign.value);
+        if (compound) {
+            WrnVal old = wrn_index_get(obj, n, indices, r_sym_method("[]", n));
+            WrnVal hold = old;
+            wrn_root_push(&hold);
+            value = r_apply_binop(op, old, value);
+            wrn_root_pop_to(wrn_root_top - 1);
+        }
+        WrnVal res = wrn_index_set(obj, n, indices, value,
+                                    r_sym_method("[]=", n + 1));
+        wrn_root_pop_to(base);
+        return res;
+    }
+    if (t->kind == RE_MEMBER) {
+        WrnVal recv = wrn_null();
+        wrn_root_push(&recv);
+        if (t->as.member.obj && t->as.member.obj->kind == RE_SUPER) {
+            if (compound) {
+                WrnVal old = r_super_named_getter(f, t->as.member.name);
+                WrnVal hold = old;
+                wrn_root_push(&hold);
+                value = r_eval_expr(f, env, e->as.assign.value);
+                value = r_apply_binop(op, old, value);
+                wrn_root_pop_to(wrn_root_top - 1);
+            } else {
+                value = r_eval_expr(f, env, e->as.assign.value);
+            }
+            WrnVal res = r_vm_call(f->self, r_sym_setter(t->as.member.name),
+                                   1, &value);
+            wrn_root_pop_to(base);
+            return res;
+        }
+        recv = r_eval_expr(f, env, t->as.member.obj);
+        if (compound) {
+            WrnVal old = r_vm_call(recv, r_sym_getter(t->as.member.name), 0, 0);
+            WrnVal hold = old;
+            wrn_root_push(&hold);
+            value = r_eval_expr(f, env, e->as.assign.value);
+            value = r_apply_binop(op, old, value);
+            wrn_root_pop_to(wrn_root_top - 1);
+        } else {
+            value = r_eval_expr(f, env, e->as.assign.value);
+        }
+        WrnVal res = r_vm_call(recv, r_sym_setter(t->as.member.name), 1, &value);
+        wrn_root_pop_to(base);
+        return res;
+    }
+    if (t->kind == RE_FIELD) {
+        const char *name = t->as.name;
+        int is_static_field = name[0] == '_' && name[1] == '_';
+        if (compound) {
+            WrnVal old = is_static_field ? r_sfield_get(f->owner_class, name)
+                                         : r_field_get_named(f->self, f->owner_class, name);
+            WrnVal hold = old;
+            wrn_root_push(&hold);
+            WrnVal rhs = r_eval_expr(f, env, e->as.assign.value);
+            value = r_apply_binop(op, old, rhs);
+            wrn_root_pop_to(wrn_root_top - 1);
+        } else {
+            value = r_eval_expr(f, env, e->as.assign.value);
+        }
+        WrnVal res = is_static_field
+                         ? r_sfield_set(f->owner_class, name, value)
+                         : r_field_set_named(f->self, f->owner_class, name, value);
+        wrn_root_pop_to(base);
+        return res;
+    }
+    if (t->kind == RE_VAR) {
+        const char *name = t->as.name;
+        WrnCell *cell = wrn_env_find_cell(env, name);
+        WrnVal *slot = 0;
+        if (!cell) slot = wrn_mod_slot(f->module, name);
+        if (compound) {
+            WrnVal old = wrn_null();
+            if (cell) old = cell->value;
+            else if (slot) old = *slot;
+            else if (f->method_name && r_is_lower_name(name)) {
+                old = r_vm_call(f->self, r_sym_getter(name), 0, 0);
+            } else {
+                wrn_fail("unknown variable");
+            }
+            WrnVal hold = old;
+            wrn_root_push(&hold);
+            WrnVal rhs = r_eval_expr(f, env, e->as.assign.value);
+            value = r_apply_binop(op, old, rhs);
+            wrn_root_pop_to(wrn_root_top - 1);
+        } else {
+            value = r_eval_expr(f, env, e->as.assign.value);
+        }
+        if (cell) {
+            cell->value = value;
+            WrnVal res = value;
+            wrn_root_pop_to(base);
+            return res;
+        }
+        if (slot) {
+            *slot = value;
+            WrnVal res = value;
+            wrn_root_pop_to(base);
+            return res;
+        }
+        if (f->method_name && r_is_lower_name(name)) {
+            WrnVal res = r_vm_call(f->self, r_sym_setter(name), 1, &value);
+            wrn_root_pop_to(base);
+            return res;
+        }
+        wrn_fail("unknown variable");
+    }
+    wrn_root_pop_to(base);
+    wrn_fail("left side of assignment is not assignable");
+    return wrn_null();
+}
+
+static WrnVal r_eval_expr(WrnVmFrame *f, WrnEnv *env, RExpr *e) {
+    if (!e) return wrn_null();
+    size_t base = wrn_root_top;
+    WrnVal a = wrn_null(), b = wrn_null(), res = wrn_null();
+    wrn_root_push(&a);
+    wrn_root_push(&b);
+    wrn_root_push(&res);
+    switch (e->kind) {
+        case RE_NULL:
+            break;
+        case RE_NUM:
+            res = wrn_num(e->as.num);
+            break;
+        case RE_BOOL:
+            res = wrn_bool(e->as.bval);
+            break;
+        case RE_STRING:
+            res = wrn_str(e->as.str ? e->as.str : "");
+            break;
+        case RE_THIS:
+            res = f->self;
+            break;
+        case RE_VAR: {
+            const char *name = e->as.name;
+            WrnCell *cell = wrn_env_find_cell(env, name);
+            if (cell) {
+                res = cell->value;
+                break;
+            }
+            if (!f->method_name || !r_is_lower_name(name)) {
+                WrnVal *slot = wrn_mod_slot(f->module, name);
+                if (slot) { res = *slot; break; }
+            }
+            WrnClass *bc = r_builtin_class(name);
+            if (bc) { res = wrn_class_val(bc); break; }
+            if (f->method_name && r_is_lower_name(name)) {
+                res = r_vm_call(f->self, r_sym_getter(name), 0, 0);
+                break;
+            }
+            wrn_fail("Variable is used but not defined.");
+            break;
+        }
+        case RE_FIELD: {
+            const char *name = e->as.name;
+            if (name[0] == '_' && name[1] == '_')
+                res = r_sfield_get(f->owner_class, name);
+            else
+                res = r_field_get_named(f->self, f->owner_class, name);
+            break;
+        }
+        case RE_SUPER:
+            res = r_super_same_call(f, 0, 0);
+            break;
+        case RE_ASSIGN:
+        case RE_COMPOUND:
+            res = r_eval_assign(f, env, e);
+            break;
+        case RE_BINARY: {
+            int op = e->as.binary.op;
+            if (op == ROP_AND || op == ROP_OR) {
+                a = r_eval_expr(f, env, e->as.binary.left);
+                int lb = wrn_as_bool(a);
+                if (op == ROP_AND && !lb) { res = wrn_bool(0); break; }
+                if (op == ROP_OR && lb) { res = wrn_bool(1); break; }
+                b = r_eval_expr(f, env, e->as.binary.right);
+                res = wrn_bool(wrn_as_bool(b));
+                break;
+            }
+            a = r_eval_expr(f, env, e->as.binary.left);
+            b = r_eval_expr(f, env, e->as.binary.right);
+            res = r_apply_binop(op, a, b);
+            break;
+        }
+        case RE_UNARY: {
+            a = r_eval_expr(f, env, e->as.unary.operand);
+            if (e->as.unary.op == 0) res = wrn_neg(a);
+            else if (e->as.unary.op == 2) res = wrn_bitnot(a);
+            else res = wrn_not(a);
+            break;
+        }
+        case RE_TERNARY: {
+            a = r_eval_expr(f, env, e->as.ternary.cond);
+            if (wrn_as_bool(a)) res = r_eval_expr(f, env, e->as.ternary.then_e);
+            else res = r_eval_expr(f, env, e->as.ternary.else_e);
+            break;
+        }
+        case RE_MEMBER: {
+            if (e->as.member.obj && e->as.member.obj->kind == RE_SUPER) {
+                res = r_super_named_getter(f, e->as.member.name);
+            } else {
+                a = r_eval_expr(f, env, e->as.member.obj);
+                res = r_vm_call(a, r_sym_getter(e->as.member.name), 0, 0);
+            }
+            break;
+        }
+        case RE_CALL:
+            res = r_eval_call_expr(f, env, e);
+            break;
+        case RE_LIST:
+            res = r_eval_list_expr(f, env, e);
+            break;
+        case RE_MAP:
+            res = r_eval_map_expr(f, env, e);
+            break;
+        case RE_INDEX:
+            res = r_eval_index_get(f, env, e);
+            break;
+        case RE_FN:
+            res = r_clone_closure_for_frame(f, env, e->as.fn);
+            break;
+    }
+    wrn_root_pop_to(base);
+    return res;
+}
+
+static int r_exec_stmt(WrnVmFrame *f, WrnEnv *env, RStmt *s, WrnVal *ret) {
+    if (!s) return RFLOW_NORMAL;
+    switch (s->kind) {
+        case RST_BLOCK: {
+            WrnEnv *child = wrn_env_new(env);
+            WrnVal holder = wrn_null();
+            holder.tag = WRV_ENV;
+            holder.u.env = child;
+            wrn_root_push(&holder);
+            int flow = RFLOW_NORMAL;
+            for (int i = 0; i < s->as.block.n; i++) {
+                flow = r_exec_stmt(f, child, s->as.block.items[i], ret);
+                if (flow != RFLOW_NORMAL) break;
+            }
+            wrn_root_pop_to(wrn_root_top - 1);
+            return flow;
+        }
+        case RST_VAR: {
+            WrnVal value = r_eval_expr(f, env, s->as.var.init);
+            if (s->as.var.is_module_var)
+                wrn_mod_set_dyn(f->module, s->as.var.name, value);
+            else
+                wrn_env_define(env, s->as.var.name, value);
+            return RFLOW_NORMAL;
+        }
+        case RST_EXPR:
+            (void)r_eval_expr(f, env, s->as.expr.expr);
+            return RFLOW_NORMAL;
+        case RST_IF: {
+            WrnVal c = r_eval_expr(f, env, s->as.ifs.cond);
+            if (wrn_as_bool(c))
+                return r_exec_stmt(f, env, s->as.ifs.then_s, ret);
+            if (s->as.ifs.else_s)
+                return r_exec_stmt(f, env, s->as.ifs.else_s, ret);
+            return RFLOW_NORMAL;
+        }
+        case RST_WHILE: {
+            for (;;) {
+                WrnVal c = r_eval_expr(f, env, s->as.whiles.cond);
+                if (!wrn_as_bool(c)) break;
+                int flow = r_exec_stmt(f, env, s->as.whiles.body, ret);
+                if (flow == RFLOW_BREAK) break;
+                if (flow == RFLOW_CONTINUE) continue;
+                if (flow == RFLOW_RETURN) return flow;
+            }
+            return RFLOW_NORMAL;
+        }
+        case RST_FOR: {
+            if (s->as.fors.collection) {
+                size_t base = wrn_root_top;
+                WrnVal src = wrn_null(), it = wrn_null();
+                wrn_root_push(&src);
+                wrn_root_push(&it);
+                src = r_eval_expr(f, env, s->as.fors.iterable);
+                for (;;) {
+                    it = wrn_iterate(src, it);
+                    if (!wrn_truthy(it)) break;
+                    WrnVal item = wrn_iterator_value(src, it);
+                    WrnEnv *child = wrn_env_new(env);
+                    WrnVal holder = wrn_null();
+                    holder.tag = WRV_ENV;
+                    holder.u.env = child;
+                    wrn_root_push(&holder);
+                    wrn_env_define(child, s->as.fors.name, item);
+                    int flow = r_exec_stmt(f, child, s->as.fors.body, ret);
+                    wrn_root_pop_to(wrn_root_top - 1);
+                    if (flow == RFLOW_BREAK) break;
+                    if (flow == RFLOW_CONTINUE) continue;
+                    if (flow == RFLOW_RETURN) { wrn_root_pop_to(base); return flow; }
+                }
+                wrn_root_pop_to(base);
+                return RFLOW_NORMAL;
+            }
+            WrnVal sv = r_eval_expr(f, env, s->as.fors.start);
+            double from = wrn_as_num(sv);
+            WrnVal ev = r_eval_expr(f, env, s->as.fors.end);
+            double to = wrn_as_num(ev);
+            double step = from <= to ? 1.0 : -1.0;
+            for (double x = from;
+                 step > 0.0 ? (s->as.fors.exclusive ? x < to : x <= to)
+                            : (s->as.fors.exclusive ? x > to : x >= to);
+                 x += step) {
+                WrnEnv *child = wrn_env_new(env);
+                WrnVal holder = wrn_null();
+                holder.tag = WRV_ENV;
+                holder.u.env = child;
+                wrn_root_push(&holder);
+                wrn_env_define(child, s->as.fors.name, wrn_num(x));
+                int flow = r_exec_stmt(f, child, s->as.fors.body, ret);
+                wrn_root_pop_to(wrn_root_top - 1);
+                if (flow == RFLOW_BREAK) break;
+                if (flow == RFLOW_CONTINUE) continue;
+                if (flow == RFLOW_RETURN) return flow;
+            }
+            return RFLOW_NORMAL;
+        }
+        case RST_BREAK:
+            return RFLOW_BREAK;
+        case RST_CONTINUE:
+            return RFLOW_CONTINUE;
+        case RST_RETURN:
+            *ret = s->as.ret ? r_eval_expr(f, env, s->as.ret) : wrn_null();
+            return RFLOW_RETURN;
+        case RST_CLASS: {
+            RClassDecl *decl = s->as.cls;
+            if (!decl) return RFLOW_NORMAL;
+            WrnClass *cls = r_create_dynamic_class(decl, f->module);
+            WrnVal cv = wrn_class_val(cls);
+            wrn_mod_set_dyn(f->module, decl->name, cv);
+            return RFLOW_NORMAL;
+        }
+        case RST_IMPORT:
+            wrn_fail("import statements are not supported in runtime-compiled source");
+            return RFLOW_NORMAL;
+    }
+    return RFLOW_NORMAL;
+}
+
+static WrnVal wrn_vm_run_proto(WrnProto *proto, WrnVal self, WrnEnv *capture_env,
+                               WrnClass *owner_class, const char *method_name,
+                               int method_kind, int is_static,
+                               WrnModuleRt *module, int argc, WrnVal *argv) {
+    if (!proto) wrn_fail("invalid bytecode prototype");
+    size_t base = wrn_root_top;
+    WrnVal self_root = self;
+    wrn_root_push(&self_root);
+    if (argv) {
+        for (int i = 0; i < argc; i++) wrn_root_push(&argv[i]);
+    }
+    WrnVal env_holder = wrn_null();
+    env_holder.tag = WRV_ENV;
+    wrn_root_push(&env_holder);
+    WrnVal ret = wrn_null();
+    wrn_root_push(&ret);
+    WrnModuleRt *mod = module ? module : proto->module;
+    if (!mod) mod = wrn_vm_caller_module();
+    wrn_vm_mod_push_ptr(mod);
+    WrnEnv *env = wrn_env_new(capture_env);
+    env_holder.u.env = env;
+    for (int i = 0; i < proto->nparams; i++) {
+        const char *pname = (proto->params && proto->params[i]) ? proto->params[i] : "_";
+        WrnVal av = (i < argc && argv) ? argv[i] : wrn_null();
+        wrn_env_define(env, pname, av);
+    }
+    WrnVmFrame f;
+    memset(&f, 0, sizeof(f));
+    f.self = self_root;
+    f.owner_class = owner_class;
+    f.method_name = method_name;
+    f.method_kind = method_kind;
+    f.is_static = is_static;
+    f.module = mod;
+    f.proto = proto;
+    (void)r_exec_stmt(&f, env, proto->body, &ret);
+    wrn_vm_mod_leave();
+    WrnVal out = ret;
+    wrn_root_pop_to(base);
+    return out;
+}
+
+static WrnVal wrn_vm_call_closure(WrnClosure *cl, int argc, WrnVal *args) {
+    if (!cl) wrn_fail("Fn expected");
+    if (argc != cl->arity)
+        wrn_fail("function called with wrong argument count");
+    size_t base = wrn_root_top;
+    WrnVal fnv = wrn_null();
+    fnv.tag = WRV_FN;
+    fnv.u.fn = cl;
+    wrn_root_push(&fnv);
+    WrnModuleRt *mod = cl->module ? cl->module : (cl->proto ? cl->proto->module : 0);
+    WrnVal r = wrn_vm_run_proto(cl->proto, cl->self, cl->env, cl->owner_class,
+                                cl->method_name, cl->method_kind, cl->is_static,
+                                mod, argc, args);
+    wrn_root_pop_to(base);
+    return r;
+}
+
+static WrnVal wrn_vm_invoke_method(const WrnMethod *m, WrnVal recv, int argc, WrnVal *args) {
+    if (!m || !m->proto) wrn_fail("invalid method prototype");
+    size_t base = wrn_root_top;
+    WrnVal recv_root = recv;
+    wrn_root_push(&recv_root);
+    if (args) {
+        for (int i = 0; i < argc; i++) wrn_root_push(&args[i]);
+    }
+    WrnVal result = wrn_null();
+    WrnModuleRt *mod = m->proto->module;
+    if (!mod) mod = wrn_vm_caller_module();
+    if (m->kind == WRN_CTOR) {
+        if (recv.tag != WRV_CLASS || !recv.u.cls)
+            wrn_fail("constructor receiver must be a class");
+        result = wrn_new_obj(recv.u.cls);
+        wrn_root_push(&result);
+        (void)wrn_vm_run_proto(m->proto, result, 0, m->owner,
+                               m->proto->method_name, m->proto->method_kind,
+                               m->proto->is_static, mod, argc, args);
+        WrnVal out = result;
+        wrn_root_pop_to(base);
+        return out;
+    }
+    result = wrn_vm_run_proto(m->proto, recv_root, 0, m->owner,
+                              m->proto->method_name, m->proto->method_kind,
+                              m->proto->is_static, mod, argc, args);
+    WrnVal out = result;
+    wrn_root_pop_to(base);
+    return out;
+}
+
+/* ------------------------------------------------------ compile + meta -- */
+
+static WrnProto *r_compile_source(const char *src, WrnModuleRt *module,
+                                  int is_expr, int print_errors) {
+    if (!module) module = wrn_vm_caller_module();
+    rparse_failed = 0;
+    rerr_is_eof = 0;
+    rerr_line = 1;
+    rerr_tok[0] = 0;
+    strcpy(rerr_msg, "compile error");
+    r_parse_module = module;
+    RToken *toks = 0;
+    int ntoks = 0;
+    r_lex_all(src, strlen(src), 1, 1, &toks, &ntoks);
+    WrnProto *proto = 0;
+    if (!rparse_failed) {
+        RParser p;
+        memset(&p, 0, sizeof(p));
+        p.tokens = toks;
+        p.count = ntoks;
+        if (is_expr) {
+            RExpr *expr = r_parse_expression(&p);
+            if (!rparse_failed && !rp_at(&p, RTOK_EOF))
+                rp_fail(&p, rp_peek(&p), "Expected end of expression.");
+            if (!rparse_failed) {
+                proto = (WrnProto *)r_xcalloc(sizeof(WrnProto));
+                proto->module = module;
+                RStmt *blk = r_new_stmt(RST_BLOCK, 1, 1);
+                RStmt *ret = r_new_stmt(RST_RETURN, expr ? expr->line : 1,
+                                        expr ? expr->col : 1);
+                ret->as.ret = expr;
+                blk->as.block.items = (RStmt **)r_xmalloc(sizeof(RStmt *));
+                blk->as.block.items[0] = ret;
+                blk->as.block.n = 1;
+                proto->body = blk;
+            }
+        } else {
+            RStmt *root = r_parse_root(&p, 0);
+            if (!rparse_failed) {
+                char **top = 0;
+                int ntop = 0;
+                r_collect_top_names(root, &top, &ntop);
+                if (!r_check_duplicate_top(root, top, ntop, module)) {
+                    /* error recorded */
+                } else {
+                    RCheckCtx ctx;
+                    memset(&ctx, 0, sizeof(ctx));
+                    ctx.module = module;
+                    ctx.top_names = top;
+                    ctx.ntop_names = ntop;
+                    ctx.scope = r_scope_push(0);
+                    r_check_stmt(&ctx, root);
+                    if (!rparse_failed) {
+                        for (int i = 0; i < ntop; i++)
+                            wrn_mod_declare_dyn(module, top[i]);
+                        proto = (WrnProto *)r_xcalloc(sizeof(WrnProto));
+                        proto->module = module;
+                        proto->body = root;
+                    }
+                }
+            }
+        }
+    }
+    if (rparse_failed) {
+        if (print_errors) {
+            const char *mname = module && module->name ? module->name : "main";
+            if (rerr_is_eof) {
+                fprintf(stderr, "[%s line %d] Error at end of file: %s\n",
+                        mname, rerr_line, rerr_msg);
+            } else if (rerr_tok[0]) {
+                fprintf(stderr, "[%s line %d] Error at '%s': %s\n",
+                        mname, rerr_line, rerr_tok, rerr_msg);
+            } else {
+                fprintf(stderr, "[%s line %d] Error: %s\n",
+                        mname, rerr_line, rerr_msg);
+            }
+            fflush(stderr);
+        }
+        free(toks);
+        return 0;
+    }
+    free(toks);
+    return proto;
+}
+
+static WrnVal wrn_meta_compile(WrnVal source, WrnVal is_expr_v, WrnVal print_errors_v) {
+    if (source.tag != WRV_STR || !source.u.str)
+        wrn_fail("Source code must be a string.");
+    int is_expr = is_expr_v.tag == WRV_BOOL ? is_expr_v.boolean : 0;
+    int print_errors = print_errors_v.tag == WRV_BOOL ? print_errors_v.boolean : 0;
+    WrnModuleRt *module = wrn_vm_caller_module();
+    size_t base = wrn_root_top;
+    WrnVal src_root = source;
+    wrn_root_push(&src_root);
+    WrnProto *proto = r_compile_source(source.u.str->chars, module, is_expr, print_errors);
+    if (!proto) {
+        wrn_root_pop_to(base);
+        return wrn_null();
+    }
+    WrnVal result = r_make_closure(proto, 0, wrn_null(), 0, 0, 0, 0, module, 0);
+    WrnVal out = result;
+    wrn_root_pop_to(base);
+    return out;
+}
+
+static WrnVal wrn_meta_get_module_variables(WrnVal name) {
+    if (name.tag != WRV_STR || !name.u.str) return wrn_null();
+    WrnModuleRt *m = wrn_rt_find_module(name.u.str->chars);
+    if (!m) return wrn_null();
+    static const char *const core_names[] = {
+        "Object", "Class", "Object metaclass", "Bool", "Fiber", "Fn",
+        "Null", "Num", "Sequence", "MapSequence", "SkipSequence",
+        "TakeSequence", "WhereSequence", "List", "String",
+        "StringByteSequence", "StringCodePointSequence", "Map",
+        "MapKeySequence", "MapValueSequence", "MapEntry", "Range",
+        "System", "ClassAttributes"
+    };
+    size_t base = wrn_root_top;
+    WrnVal result = wrn_null();
+    wrn_root_push(&result);
+    result = wrn_list_new(0, 0);
+    for (size_t i = 0; i < sizeof(core_names) / sizeof(core_names[0]); i++) {
+        WrnVal s = wrn_str(core_names[i]);
+        WrnVal hold = s;
+        wrn_root_push(&hold);
+        wrn_list_add(result, s);
+        wrn_root_pop_to(wrn_root_top - 1);
+    }
+    for (int i = 0; i < m->nvars; i++) {
+        if (!m->vars[i].name) continue;
+        WrnVal s = wrn_str(m->vars[i].name);
+        WrnVal hold = s;
+        wrn_root_push(&hold);
+        wrn_list_add(result, s);
+        wrn_root_pop_to(wrn_root_top - 1);
+    }
+    for (int i = 0; i < m->ndyn; i++) {
+        if (!m->dyn[i].name) continue;
+        WrnVal s = wrn_str(m->dyn[i].name);
+        WrnVal hold = s;
+        wrn_root_push(&hold);
+        wrn_list_add(result, s);
+        wrn_root_pop_to(wrn_root_top - 1);
+    }
+    WrnVal out = result;
+    wrn_root_pop_to(base);
+    return out;
+}
+

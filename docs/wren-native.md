@@ -90,6 +90,29 @@ Supported:
   same WELL512a PRNG and libc `srand`/`rand` seeding paths as upstream. The
   module source comes from the vendored Wren optional module and its foreign
   primitives lower to native runtime helpers.
+- Optional built-in module `meta`: `import "meta" for Meta` provides upstream
+  `Meta.eval(source)`, `Meta.compile(source)`, `Meta.compileExpression(source)`
+  and `Meta.getModuleVariables(module)`. Runtime-compiled source is compiled by
+  an embedded Wren lexer/parser/checker into a GC-aware prototype tier that
+  executes over the same `WrnVal`/`WrnObj` heap, class tables, method dispatch,
+  inline caches, collections, fibers and GC roots as compiled code. It covers
+  the native slice: expressions and statements, locals/module variables,
+  closures/upvalues, control flow, lists/maps/ranges, operators, subscripts,
+  classes with fields/static fields/inheritance/`super`, constructors and
+  overloaded methods. `Meta.compile` returns a normal callable `Fn` closure
+  (`.call()`, arity, printing and passing into compiled or runtime code all
+  work); `Meta.compileExpression` returns an expression closure. Source
+  compiles in the caller module's context, so module variables/classes are
+  read and assigned directly, top-level `var`/`class` declarations add
+  persistent module slots visible to later evaluations and
+  `getModuleVariables`, and dynamic classes can inherit compiled or dynamically
+  created classes. Compile diagnostics use the hosted `[module line N] Error
+  at ...` form when `printErrors` is enabled; `Meta.compile*` returns `null`
+  on failure while `Meta.eval` aborts with `Could not compile source code.`;
+  wrong argument types and unknown modules abort through `Fiber.abort` with
+  upstream messages. `getModuleVariables` returns the upstream core variable
+  names followed by the module's variables/classes/imports in compile order
+  plus runtime-added names.
 - `if`/`else`, `while`, inclusive `for (i in a..b)`, exclusive
   `for (i in a...b)`, `break`, `continue`, `return`.
 - Arithmetic (`+ - * / %`), comparisons (`== != < <= > >=`), logical
@@ -178,18 +201,20 @@ Supported:
 
 Explicitly outside this slice:
 
-- The optional `meta` module (runtime source compilation for `Meta.eval`,
-  `Meta.compile`, `Meta.compileExpression` and module introspection), runtime
-  loading of modules not known at compile time, and user-defined foreign
-  classes/methods. The built-in `random` module is the supported optional
-  module; arbitrary `foreign` declarations are rejected by name resolution.
-  The `Fn` class is only supported through `Fn.new` closure creation and closure
-  values/calls; it is not otherwise a first-class class object.
+- Runtime loading/import of modules not known at compile time and
+  user-defined foreign classes/methods. The built-in `random` and `meta`
+  modules are the supported optional modules; arbitrary `foreign` declarations
+  are rejected by name resolution. The `Fn` class is supported through
+  `Fn.new` closure creation and closure values/calls; it is not otherwise a
+  first-class class object.
 - Underscore-prefixed member access (for example upstream's internal
   `String.byteCount_`/`String.byteAt_` primitives) remains reserved by the
   native slice: `_` names are treated as class-private fields/methods.
-- VM fallback/deoptimization. A dynamic type or lookup failure terminates with
-  a `wren-native: runtime error: ...` diagnostic and exit code 70.
+- Active native guard deoptimization. The runtime prototype VM tier and its
+  call hooks are present and used by `meta`-compiled code, but compiled native
+  numeric/boxed guards still terminate with a `wren-native: runtime error: ...`
+  diagnostic and exit code 70 on failure instead of deoptimizing into the VM
+  in this pass.
 - Verilog/HLS generation. Use MicroWren for synthesizable programs.
 
 ## Runtime, GC and dispatch
@@ -348,6 +373,19 @@ shared CORE GC unit:
   directly runnable binary). The CORE units are native-only, like the Wren
   native profile itself.
 
+When a program imports `meta`, the generator also defines `WRN_FEAT_VM` and
+embeds the runtime source compiler and prototype interpreter. That tier emits
+module metadata (canonical module names, source-order module variable names and
+slots), a runtime symbol registry seeded from the compile-time method symbols,
+dynamic module variable/class slots, GC-traced closure environments/cells and a
+caller-module stack around compiled methods so `Meta.compile*` resolves names
+in the module of the calling Wren code. Runtime-created classes are ordinary
+`WrnClass` objects with dynamically owned method tables; runtime closures are
+ordinary `WrnClosure` objects with a `WrnProto` payload; calls, operators,
+collections, `toString`, `is`, fibers and errors reuse the same runtime helpers
+and exit-70 diagnostics. Programs that do not import `meta` omit the runtime
+compiler/interpreter entirely.
+
 Runtime helpers implement checked arithmetic, equality, string concatenation,
 field access, GC-aware allocation, dispatch, printing and runtime errors.
 Numeric operations have inline fast-path macros that test the operand tags and
@@ -408,8 +446,16 @@ includes:
 - module imports and runtime semantics (relative/bare paths, aliases, imported
   classes, inheritance across modules, imported variable copies, statement
   order, repeated imports, cyclic modules with `null` snapshots, side-effect-once
-  initialization, standalone `-o`), plus missing module/name, duplicate, nested
-  and unsupported `meta` import diagnostics,
+  initialization, standalone `-o`), plus missing module/name, duplicate and
+  nested import diagnostics,
+- optional `meta` module: `Meta.eval`/`compile`/`compileExpression` values and
+  statements, control flow, closures/upvalues, lists/maps/ranges/operators,
+  classes/inheritance/static fields/super/subscripts, caller module variable
+  read/write and persistent runtime declarations, imported-module context,
+  `Meta.getModuleVariables` ordering and runtime-added names, compile-error and
+  wrong-type/missing-module error paths, runtime closure interop with compiled
+  code, GC stress and a standalone `-o` executable compiled/run without host
+  tooling,
 - inheritance/super constructors and methods, setters, and binary/prefix
   operator methods,
 - numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string
@@ -455,9 +501,10 @@ execution time as the dominant AOT-total component. See
 
 ## Next steps
 
-1. Add a bytecode/interpreter fallback tier over the same `WrnVal`/`WrnObj`
-   heap so guards can deoptimize without switching object models and the
-   optional `meta` module can compile/evaluate source at runtime.
+1. Wire compiled native guard failures to the runtime prototype VM call hooks
+   so guards can deoptimize without switching object models; consider lowering
+   runtime prototypes to a compact bytecode stream while keeping the runtime
+   compiler/VM feature gated behind `meta`.
 2. Further performance work after pass 2: investigate numeric instance methods
    and numeric fields, megamorphic dispatch, narrower local/temporary root
    liveness, and a native context-switch backend below the shared fiber API;

@@ -6,6 +6,7 @@
  * slots, so cycles and re-exports follow upstream Wren semantics. */
 
 #include "../../third_party/wren/src/optional/wren_opt_random.wren.inc"
+#include "../../third_party/wren/src/optional/wren_opt_meta.wren.inc"
 
 typedef struct WrnModuleLoader {
     WArena *arena;
@@ -24,11 +25,12 @@ static char *wrn_mod_strdup(const char *s) {
 
 static char *wrn_mod_resolve(const char *importer, const char *module,
                              int line, int col) {
+    (void)line;
+    (void)col;
     if (strcmp(module, "random") == 0)
         return wrn_mod_strdup("random");
     if (strcmp(module, "meta") == 0)
-        w_error(line, col,
-                "built-in module 'meta' is not available in the native profile");
+        return wrn_mod_strdup("meta");
     char *resolved = cf_module_resolve(importer, module);
     if (!resolved) cf_die(0, "wren-native: out of memory loading modules");
     return resolved;
@@ -136,6 +138,8 @@ static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
     if (!is_root) {
         if (strcmp(module_name, "random") == 0) {
             source = randomModuleSource;
+        } else if (strcmp(module_name, "meta") == 0) {
+            source = metaModuleSource;
         } else {
             owned_source = wrn_mod_read_file(module_name, NULL, line, col);
             source = owned_source;
@@ -160,6 +164,9 @@ static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
         if (!is_root && strcmp(module_name, "random") == 0 &&
             strcmp(c->name, "Random") == 0)
             c->native_kind = WRN_CLASS_NATIVE_RANDOM;
+        if (!is_root && strcmp(module_name, "meta") == 0 &&
+            strcmp(c->name, "Meta") == 0)
+            c->native_kind = WRN_CLASS_NATIVE_META;
         wrn_mod_add_class(mod, l->arena, c);
         wrn_program_add_class(l->program, l->arena, c);
     }
