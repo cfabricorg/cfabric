@@ -136,6 +136,46 @@ var em = {}
 System.print(empty.count)
 System.print(em.count)
 """),
+    ("maps_rehash_and_key_types", '400\n159200\n301\n995\ntrue\nfalse\nnull\n8\none\nstr-one\nyes\nno\nnil\nempty\nzero\ntrue\n', r"""
+var big = {}
+for (i in 0..199) {
+  big[i] = i * 3
+  big["k%(i)"] = i * 5
+}
+var check = 0
+for (i in 0..199) {
+  check = check + big[i] + big["k%(i)"]
+}
+for (i in 0..199) {
+  if (i % 2 == 0) big[i] = big[i] + 1
+}
+System.print(big.count)
+System.print(check)
+System.print(big[100])
+System.print(big["k199"])
+System.print(big.containsKey(199))
+System.print(big.containsKey(200))
+System.print(big["missing"])
+
+var mixed = {}
+mixed[1] = "one"
+mixed["1"] = "str-one"
+mixed[true] = "yes"
+mixed[false] = "no"
+mixed[null] = "nil"
+mixed[""] = "empty"
+mixed[0] = "zero"
+mixed[-0] = "negzero"
+System.print(mixed.count)
+System.print(mixed[1])
+System.print(mixed["1"])
+System.print(mixed[true])
+System.print(mixed[false])
+System.print(mixed[null])
+System.print(mixed[""])
+System.print(mixed[0])
+System.print(mixed.containsKey(-0))
+"""),
     ("inheritance_operators_setters", '2\n7\n7\n10\n-5\nfalse\n4\n8\nbase-sub\nhello\nhi bob!\n1\n9\n', r"""
 class Box {
   construct new(v) { _v = v }

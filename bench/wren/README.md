@@ -71,7 +71,8 @@ two full-Wren VM profiles.
 - `interp` and `builtins` exercise dynamic primitive/`toString` dispatch and
   string allocation; `lists`, `maps` and `inherit` exercise GC-managed
   collections, inheritance/`super`, setters and operator methods. Native maps
-  use an insertion-ordered linear key scan, so `maps.wren` prints lookup results
-  rather than the map itself.
+  use insertion-ordered entries backed by an open-addressed hash index, but
+  printing order still differs from upstream Wren's hash-table order, so
+  `maps.wren` prints lookup results rather than the map itself.
 - Timing is machine- and load-dependent. Results are not a CI gate; `--check`
   is the deterministic correctness check.

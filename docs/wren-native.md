@@ -100,9 +100,10 @@ Explicitly outside this slice:
 
 The generated translation unit is self-contained:
 
-- `WrnVal` is a flat tagged struct with `NUM`, `BOOL`, `STR`, `OBJ`, `CLASS` and
-  `NULL` tags. This intentionally avoids NaN-tagging in the first native tier;
-  specializing/unboxing is a later optimization.
+- `WrnVal` is a compact 24-byte tagged struct (`tag`, `boolean`, `num`, and a
+  union of payload pointers for `STR`, `OBJ`, `CLASS`, `LIST` and `MAP`). This
+  avoids NaN-tagging while keeping value copies and field/collection storage
+  small; specializing/unboxing locals further is a later optimization.
 - Strings (`WrnStr`) and instances (`WrnObj`) begin with a `WrnGC` header and are
   linked on an allocation list. A collection is a precise, non-moving
   mark-and-sweep pass. There are no finalizers or generational barriers yet.
@@ -120,6 +121,13 @@ The generated translation unit is self-contained:
   The differential suite runs under this mode, including an allocation-heavy
   loop with nested getters and string concatenation.
 - `WrnObj` has a class pointer, field count and inline `WrnVal` field storage.
+- `WrnList` and `WrnMap` are GC-managed objects. Maps keep insertion-ordered
+  key/value arrays plus an open-addressed hash index; growing reallocates the
+  entry arrays and rebuilds the index at a power-of-two capacity. Number keys
+  compare and hash by raw double bits to match upstream Wren's map behavior.
+- String literals are interned into a per-program constant pool initialized
+  before top-level code, rooted for the program lifetime, and reused at every
+  evaluation instead of allocating on each loop iteration.
 - `WrnClass` has a name, field count and a table of `WrnMethod` descriptors.
 - Every compiled method has the uniform signature
   `WrnVal fn(WrnVal self, int argc, WrnVal *argv)`. Constructors allocate a
@@ -136,7 +144,9 @@ The generated translation unit is self-contained:
   compares the receiver class and jumps through the cached function pointer. A
   class change at the same site updates the cache. Up to 4096 call sites are
   accepted. Calls whose target is statically known (bare self methods/getters
-  and calls on class literals) are emitted as direct C calls.
+  and calls on class literals) are emitted as direct C calls. Dynamic operator
+  methods use a separate direct-mapped cache keyed by receiver class, symbol
+  and tag so repeated `a + b` dispatch avoids walking the class/method tables.
 - Static methods whose bodies are provably numeric under the assumption that
   every parameter is a `Num` get an additional unboxed C implementation
   (`double`/`int` locals and direct calls between specialized methods). The
@@ -176,7 +186,8 @@ includes:
 - control flow, strings, `null`, booleans, ternary and output helpers,
 - left-to-right side effects in a method call's arguments,
 - primitive number/string/boolean built-ins and string interpolation,
-- list/map literals, indexing/assignment and list iteration,
+- list/map literals, indexing/assignment, list iteration, map rehashing and
+  mixed number/string/bool/null keys,
 - inheritance/super constructors and methods, setters, and binary/prefix
   operator methods,
 - numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string
@@ -212,9 +223,8 @@ dedicated workloads for the widened features: `interp`, `lists`, `maps`,
 
 1. Add a bytecode/interpreter fallback tier over the same `WrnVal`/`WrnObj`
    heap so guards can deoptimize without switching object models.
-2. Widen the accepted slice toward closures, modules and fibers, including a
-   hashed map index, running every new case against the hosted oracle and
-   native GC stress.
+2. Widen the accepted slice toward closures, modules and fibers, running every
+   new case against the hosted oracle and native GC stress.
 3. Narrow local root liveness, add megamorphic cache handling, and extend
    guarded specialization to numeric instance methods and numeric top-level
    loops without changing observable Wren semantics.
