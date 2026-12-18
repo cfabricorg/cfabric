@@ -86,6 +86,9 @@ void lisp_compile_pipeline(const char *source, const char *path);
 #if CF_FRONTEND_SWIFT
 void swift_compile_pipeline(const char *source, const char *path);
 #endif
+#if CF_FRONTEND_RUST
+void rust_compile_pipeline(const char *source, const char *path);
+#endif
 #if CF_FRONTEND_HOLYC
 void holyc_compile_pipeline(const char *source, const char *path);
 #endif

@@ -93,7 +93,7 @@ def test_diagnostics():
         "fn main() -> i32 {\n    let x: i32 = ;\n    0\n}\n",
         expect_fail=True,
     )
-    assert "microrust:" in err, f"expected microrust diagnostic prefix, got: {err!r}"
+    assert "rust:" in err, f"expected rust diagnostic prefix, got: {err!r}"
     assert "2:" in err, f"expected line 2 in diagnostic, got: {err!r}"
 
     err = run_rs(

@@ -1,15 +1,8 @@
-#include "rust/internal.h"
+#include "frontend/rust/internal.h"
 #include "diag.h"
 
-/* MicroRust (.rs) -> C99 compiler (Jenga Tier 1 + Tier 2).
- * Blocks live in src/micro/rust/:
- *   lex.c    - tokenizer with line/column spans
- *   ast.c    - AST arena + pretty-printer
- *   parse.c  - recursive-descent parser + structs + HLS attributes
- *   check.c  - lexical scopes, shadowing, mut checks, types, arity, fields
- *   fold.c   - compile-time constant folding pass
- *   emit_c.c - exact-width C99 emitter (Verilog HLS compatible)
- */
+/* MicroRust (.rs) -> C99 translator delegating to the shared Jenga rs_
+ * blocks in src/frontend/rust/. */
 void micro_rust_to_c(const char *src, MicroBuf *out) {
     cf_micro_diag_set_source("microrust", NULL, src);
 
