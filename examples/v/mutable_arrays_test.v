@@ -1282,6 +1282,14 @@ fn test_dynamic_array_cast() {
 	assert []u8(buffer) == [u8(4), 8]
 }
 
+fn test_parenthesized_receiver_after_void_call() {
+	mut first := [1]
+	mut second := [2]
+	first.clear()
+	(second).clear()
+	assert first.len == 0 && second.len == 0
+}
+
 fn append_sample(mut samples [][]int, value int) {
 	samples[0] << value
 }

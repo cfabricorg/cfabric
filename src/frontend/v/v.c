@@ -6799,7 +6799,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         /* An empty pair of brackets starts a typed array expression. */
         if (kind(p) == '[' && peek(p) == ']') break;
         if (kind(p) == '(' && enum_type(value.type)) break;
-        if (kind(p) == '(' && !callback_type(value.type) && parenthesized_index_update(p, false)) break;
+        if (kind(p) == '(' && !callback_type(value.type) &&
+            (p->lex.newline_before || parenthesized_index_update(p, false))) break;
         int at = line(p);
         bool fallback = take(p, V_OR_BLOCK);
         if (fallback || take(p, '!') || take(p, '?')) {
@@ -10493,7 +10494,9 @@ static bool statement(VParser *p) {
     if (tok.kind == V_NAME) v_advance(&after_name);
     if (parenthesized_index_update(p, true)) return false;
     if (assignment_start(p)) assignment(p, V_ASSIGN_STATEMENT);
-    else if (tok.kind == V_ARROW || (tok.kind == V_NAME && (peek(p) == '(' || peek(p) == '.' || peek(p) == V_ARROW ||
+    else if (tok.kind == V_ARROW || (tok.kind == '(' && v_skip_group(&after_name, '(') &&
+             (after_name.token.kind == '.' || after_name.token.kind == '(')) ||
+             (tok.kind == V_NAME && (peek(p) == '(' || peek(p) == '.' || peek(p) == V_ARROW ||
              type_application_followed_by(after_name, '(') ||
              (peek(p) == '[' && assignment_path(&after_name) && after_name.token.kind == '(')))) {
         unsigned outer = p->discard_expression_depth;

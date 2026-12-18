@@ -129,7 +129,9 @@ static int keyword(CfStr word) {
 static void scan_token(VLexer *lex, unsigned depth) {
     lex->token.line += lex->trailing_lines;
     lex->trailing_lines = 0;
+    int previous_line = lex->token.line;
     v_skip_trivia(lex);
+    lex->newline_before = lex->token.line != previous_line;
     const char *start = lex->next, *end = start;
     int kind = (unsigned char)*start;
     if (isdigit((unsigned char)*start) || (*start == '.' && isdigit((unsigned char)start[1]))) {
