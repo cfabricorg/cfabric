@@ -1271,6 +1271,15 @@ static uint16_t register_function_literal(VParser *p, int at) {
     uint32_t capture_alignment = 8;
     uint32_t capture_size = read_closure_captures(p, capture_start, &capture_alignment);
     uint16_t capture_count = (uint16_t)(closure_captures.count - capture_start);
+    /* A closure in a specialized function can list the enclosing type
+     * parameters after its captures. They need no runtime storage. */
+    if (take(p, '[')) {
+        VTypeParams types = type_parameter_names(p);
+        for (uint8_t i = 0; i < types.count; i++) {
+            if (!bound_type(p, types.names[i]) || types.constraints[i].token.kind)
+                cf_die(at, "V: expected a bound closure type parameter '%.*s'", CF_STR_FMT(types.names[i]));
+        }
+    }
     CfStr names[MAX_CALL_ARGS + 1] = {0};
     VParameterMask references = {0};
     VCallback signature = parse_callback_signature(p, names + 1, false, &references);

@@ -40,6 +40,11 @@ static VValue invoke_v_callback(VParser *p, VValue callback, VType type, const V
 
 static uint32_t read_closure_captures(VParser *p, uint32_t start, uint32_t *alignment) {
     uint32_t size = 8; /* Code pointer at offset zero. */
+    if (kind(p) == '[' && peek(p) == V_NAME) {
+        VLexer first = p->lex;
+        v_advance(&first);
+        if (bound_type(p, first.token.text) && find_local(p, first.token.text) < 0) return size;
+    }
     if (!take(p, '[')) return size;
     while (!take(p, ']')) {
         bool mutable = take(p, V_MUT);

@@ -15,7 +15,17 @@ fn (f Transform[T]) twice(x T) T {
 	return f(f(x))
 }
 
+fn always[T](value T) Transform[T] {
+	return fn [value] [T] (_ T) T { return value }
+}
+
+fn passthrough[T]() Transform[T] {
+	return fn [T] (x T) T { return x }
+}
+
 fn test_generic_aliases() {
+	assert always('saved')('ignored') == 'saved'
+	assert passthrough[int]()(42) == 42
 	double := Transform[int](fn (x int) int { return x * 2 })
 	assert double.twice(3) == 12
 	assert apply_value[int](fn (x int) int { return x * 2 }, 9) == 18
