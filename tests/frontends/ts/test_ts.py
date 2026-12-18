@@ -2291,7 +2291,7 @@ def test_mixed_link():
     ]
     text = "C, Fab, and Vala are linked into this program.\nResult = 42\n"
     run("--link", "--profile=posix", *inputs, stdout=text)
-    if platform.machine().lower() in ("arm64", "aarch64") and sys.platform in ("darwin", "linux"):
+    if sys.platform in ("darwin", "linux"):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "native-demo"
             run("--profile=posix", "--jobs=2", "-o", output, *inputs)

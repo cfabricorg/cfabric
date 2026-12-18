@@ -1929,7 +1929,10 @@ static int link_native(char *const inputs[], int count, const char *output, bool
     char core_object[PATH_MAX + sizeof("/cf_rt_core.o")] = "";
     if (rc == 0 && ts_input) {
         rc = write_core_object(NULL, CF_LANG_TS, temp_dir, core_object, sizeof core_object);
-        if (rc == 0 && core_object[0]) args[link_arg_count++] = core_object;
+        if (rc == 0 && core_object[0]) {
+            args[link_arg_count++] = core_object;
+            args[link_arg_count++] = "-lm";  /* fmod and pow in the TS runtime */
+        }
     }
 #ifdef __APPLE__
     NativeLink link = {0};
