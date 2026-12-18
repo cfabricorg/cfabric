@@ -31,13 +31,12 @@ static CF_VEC(VDirective) directives;
 static CF_VEC(VBridge) bridges;
 static uint16_t units[V_MAX_FILES];
 static size_t unit_count;
-static bool linked_files[V_MAX_FILES];
+static uint16_t file_modules[V_MAX_FILES];
 
 void v_reset_header_bridges(void) {
     for (size_t i = 0; i < directives.count; i++) free(directives.data[i].text);
     for (size_t i = 0; i < bridges.count; i++) free(bridges.data[i].arguments);
     directives.count = bridges.count = unit_count = 0;
-    memset(linked_files, 0, sizeof(linked_files));
 }
 
 static void add_directive(uint16_t file, VDirectiveKind kind, CfStr text, int line) {
@@ -74,11 +73,31 @@ static VBridge *add_bridge(uint16_t file, uint16_t external, CfStr name, int lin
     VBridge *bridge = &data[bridges.count++];
     *bridge = (VBridge){.external = external, .file = file};
     cf_str_terminate(bridge->name, name);
-    if (!linked_files[file]) {
-        units[unit_count++] = file;
-        linked_files[file] = true;
-    }
     return bridge;
+}
+
+/* Collect after the layout probes, which need file-local directives. A
+ * declaration in one V file may use a static function included by another
+ * file in that module. Compile their wrappers in a single translation unit. */
+void v_group_header_bridges(const VProgram *program) {
+    bool linked[V_BUILTIN_NAMESPACE + 1] = {0};
+    /* A test entry is loaded first, but its headers can use the module's declarations. */
+    for (size_t i = 0; i < directives.count; i++) {
+        VDirective directive = directives.data[i];
+        if (v_is_test_file(program->files[directive.file].path)) continue;
+        size_t j = i;
+        while (j && v_is_test_file(program->files[directives.data[j - 1].file].path)) {
+            directives.data[j] = directives.data[j - 1];
+            j--;
+        }
+        directives.data[j] = directive;
+    }
+    for (uint16_t i = 0; i < program->file_count; i++) file_modules[i] = program->files[i].module;
+    for (size_t i = 0; i < bridges.count; i++) {
+        uint16_t module = file_modules[bridges.data[i].file];
+        if (!linked[module]) units[unit_count++] = module;
+        linked[module] = true;
+    }
 }
 
 void v_use_header_bridge(uint16_t file, uint16_t external, CfStr name, bool constant, bool address, int line) {
@@ -351,10 +370,19 @@ static void standard_headers(FILE *out) {
           "#include <sys/socket.h>\n#include <netdb.h>\n#include <arpa/inet.h>\n#endif\n", out);
 }
 
-static bool write_directives(FILE *out, uint16_t file) {
+static bool write_directives(FILE *out, uint16_t id, bool module) {
     for (size_t i = 0; i < directives.count; i++) {
         const VDirective *directive = &directives.data[i];
-        if (directive->file != file) continue;
+        if ((module ? file_modules[directive->file] : directive->file) != id) continue;
+        if (module) {
+            size_t j = 0;
+            for (; j < i; j++) {
+                const VDirective *other = &directives.data[j];
+                if (file_modules[other->file] == id && other->kind == directive->kind &&
+                    !strcmp(other->text, directive->text)) break;
+            }
+            if (j < i) continue;
+        }
         switch (directive->kind) {
         case V_DEFINE: fprintf(out, "#define %s\n", directive->text); break;
         case V_SYSTEM_HEADER: fprintf(out, "#include <%s>\n", directive->text); break;
@@ -368,19 +396,19 @@ static bool write_directives(FILE *out, uint16_t file) {
 }
 
 bool v_write_header_bridges(FILE *out, size_t unit) {
-    uint16_t file = units[unit];
+    uint16_t module = units[unit];
     standard_headers(out);
     for (size_t i = 0; i < bridges.count; i++) {
-        if (bridges.data[i].file != file || !bridges.data[i].initializer[0]) continue;
+        if (file_modules[bridges.data[i].file] != module || !bridges.data[i].initializer[0]) continue;
         fputs("#ifdef _WIN32\n#include <windows.h>\n#else\n#include <pthread.h>\n#endif\n", out);
         break;
     }
-    if (!write_directives(out, file)) return false;
+    if (!write_directives(out, module, true)) return false;
     if (g_cf.fn_sig_count) {
         bool *used = calloc(g_cf.fn_sig_count + 1, sizeof(*used));
         if (!used) return false;
         for (size_t i = 0; i < bridges.count; i++) {
-            if (bridges.data[i].file != file) continue;
+            if (file_modules[bridges.data[i].file] != module) continue;
             const ExternFn *external = &g_cf.externs[bridges.data[i].external];
             used[external->ret_type.fn_sig] = true;
             for (uint8_t j = 0; j < external->num_params; j++)
@@ -393,7 +421,7 @@ bool v_write_header_bridges(FILE *out, size_t unit) {
         if (!ok) return false;
     }
     for (size_t i = 0; i < bridges.count; i++)
-        if (bridges.data[i].file == file && !write_bridge(out, &bridges.data[i])) return false;
+        if (file_modules[bridges.data[i].file] == module && !write_bridge(out, &bridges.data[i])) return false;
     return !ferror(out);
 }
 
@@ -411,7 +439,7 @@ static bool write_c_layout(FILE *out, void *data) {
     const VCRecordProbe *probe = data;
     standard_headers(out);
     for (size_t i = 0; i < probe->file_count; i++)
-        if (!write_directives(out, probe->files[i])) return false;
+        if (!write_directives(out, probe->files[i], false)) return false;
     if (fputs("#include <stddef.h>\n"
               "#define CF_U32(x) ((x)&255), (((x)>>8)&255), (((x)>>16)&255), (((x)>>24)&255)\n", out) == EOF ||
         !cf_c_probe_begin(out)) return false;
@@ -460,7 +488,7 @@ static bool write_c_integer(FILE *out, void *data) {
     const VCIntegerProbe *probe = data;
     standard_headers(out);
     for (size_t i = 0; i < probe->count; i++)
-        if (!write_directives(out, probe->files[i])) return false;
+        if (!write_directives(out, probe->files[i], false)) return false;
     fprintf(out, "#define CFABRIC_V_PROBE_VALUE ((%.*s) | 0)\n", CF_STR_FMT(probe->name));
     if (!cf_c_probe_begin(out)) return false;
     for (unsigned shift = 0; shift < 64; shift += 8)

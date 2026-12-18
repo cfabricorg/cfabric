@@ -2,10 +2,12 @@
 #define CF_V_CBRIDGE_H
 
 #include "cf_str.h"
+#include "module.h"
 #include <stdio.h>
 #include <sys/types.h>
 
 void v_reset_header_bridges(void);
+void v_group_header_bridges(const VProgram *program);
 void v_add_bridge_header(uint16_t file, const char *path, bool system, int line);
 void v_add_bridge_insert(uint16_t file, const char *path, int line);
 void v_add_bridge_define(uint16_t file, CfStr definition, int line);

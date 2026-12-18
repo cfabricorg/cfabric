@@ -1907,7 +1907,7 @@ static size_t c_header_scope(const VProgram *program, uint16_t module, uint16_t 
         for (uint16_t i = 0; i < program->file_count; i++) {
             const VFile *file = &program->files[i];
             if (file->module != modules[j]) continue;
-            files[file_count++] = i;
+            if (!v_is_test_file(file->path)) files[file_count++] = i;
             for (size_t k = 0; k < file->import_count; k++) {
                 uint16_t dependency = file->imports[k].module;
                 if (dependency > V_BUILTIN_NAMESPACE || seen[dependency]) continue;
@@ -1915,6 +1915,10 @@ static size_t c_header_scope(const VProgram *program, uint16_t module, uint16_t 
                 modules[module_count++] = dependency;
             }
         }
+    }
+    for (uint16_t i = 0; i < program->file_count; i++) {
+        const VFile *file = &program->files[i];
+        if (seen[file->module] && v_is_test_file(file->path)) files[file_count++] = i;
     }
     return file_count;
 }
@@ -13140,6 +13144,7 @@ void v_compile_pipeline(const char *source, const char *path) {
     wrap_entry(&p);
     v_check_output(&program, output_path);
     collect_c_header_bridges(&program);
+    v_group_header_bridges(&program);
     if (v_header_bridge_units() && !(g_cf.cli_flags & CLI_HOSTED)) g_cf.cli_flags |= CLI_HOSTED_OBJ;
     cf_pkg_config_free(p.packages);
     if (native_batches.count) {

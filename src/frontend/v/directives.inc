@@ -215,7 +215,7 @@ static void register_c_header(VParser *p, CfStr text, int at, bool insert) {
     CfStr header = cf_str_between(text.ptr + 1, close);
     text = cf_str_between(close + 1, end);
     skip_directive_space(&text);
-    if (text.len && (text.len < 2 || memcmp(text.ptr, "//", 2)))
+    if (text.len && *text.ptr != '#' && (text.len < 2 || memcmp(text.ptr, "//", 2)))
         cf_die(at, "V: unexpected text after C header name");
     char path[PATH_MAX];
     if (system) {

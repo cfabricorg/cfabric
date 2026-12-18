@@ -3788,6 +3788,16 @@ fn main() {
 def test_c_headers():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        (root / "helper.h").write_text("static int shared_value(void) { return 42; }\n")
+        (root / "helper.c.v").write_text('module main\n#include "@DIR/helper.h"\n')
+        (root / "bindings.c.v").write_text(
+            "module main\n#include <stdint.h>\nfn C.shared_value() int\n"
+        )
+        (root / "main.v").write_text("module main\nfn main() { assert C.shared_value() == 42 }\n")
+        run(CFABRIC, root / "main.v")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
         bindings = root / "binding.c.v"
         bindings.write_text("""
 module main
