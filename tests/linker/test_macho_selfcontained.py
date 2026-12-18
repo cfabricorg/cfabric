@@ -452,6 +452,23 @@ int main(void) {
             assert r.returncode != 0 and "TLS is unsupported" in r.stderr, r
         r = run([CF, "--arch=x64", "--link", "-o", xmulti, tb], env=no_tools)
         assert r.returncode != 0 and "no x86-64 Mach-O TLS definition" in r.stderr, r
+        xlink = [CF, "--arch=x64", "--link", "-o", xmulti]
+        tc = os.path.join(td, "tls_c.c")
+        for use in ("int main(void) { return named; }",
+                    "int *saved = &named; int main(void) { return *saved; }"):
+            with open(tc, "w") as f:
+                f.write("extern int named; " + use + "\n")
+            r = run([*xlink, tc, ta], env=no_tools)
+            assert r.returncode != 0 and "non-TLS reference" in r.stderr and "'named'" in r.stderr, r
+        with open(tc, "w") as f:
+            f.write("__thread int named = 9;\n")
+        r = run([*xlink, ta, tb, tc], env=no_tools)
+        assert r.returncode != 0 and "duplicate definition" in r.stderr and "'named'" in r.stderr, r
+        with open(tc, "w") as f:
+            f.write("static __thread int named = 9; int local_value(void) { return named; }\n")
+        r = run([*xlink, tc, ta, tb], env=no_tools)
+        assert r.returncode == 0, r
+        assert len(check_tlv(open(xmulti, "rb").read())[0]) == 3 * 24
     print("[PASS] self-contained Mach-O arm64 executable, TLS, signature and GC")
     return 0
 

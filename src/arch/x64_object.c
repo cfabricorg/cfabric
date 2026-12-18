@@ -2580,6 +2580,16 @@ static void mo_trie_node(MoTrie *n, MoBuf *out, bool *changed) {
     for (MoTrie *c = n->child; c; c = c->sibling) mo_trie_node(c, out, changed);
 }
 
+static bool mo_check_tls_target(const X64Agg *agg, int sid, const char *name, bool tls) {
+    bool defined_tls = sid >= 0 && agg->sym[sid].is_tls;
+    if (defined_tls == tls) return true;
+    if (tls)
+        fprintf(stderr, "cfabric: no x86-64 Mach-O TLS definition for '%s'\n", name);
+    else
+        fprintf(stderr, "cfabric: non-TLS reference to x86-64 Mach-O TLS symbol '%s'\n", name);
+    return false;
+}
+
 static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier,
                            bool dylib, const char *install_name) {
     if (!dylib && !agg->has_main) { fprintf(stderr, "cfabric: --exe requires main()\n"); return 1; }
@@ -2591,7 +2601,14 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
     uint32_t ntls = 0;
     for (uint32_t i = 0; i < agg->nsym; i++) {
         X64Sym *s = &agg->sym[i];
-        if (s->is_tls) s->tlv_off = ntls++ * 24u;
+        if (!s->is_tls) continue;
+        s->tlv_off = ntls++ * 24u;
+        if (s->is_static) continue;
+        for (uint32_t j = 0; j < agg->nsym; j++) {
+            if (i == j || agg->sym[j].is_static || strcmp(s->name, agg->sym[j].name)) continue;
+            fprintf(stderr, "cfabric: duplicate definition of x86-64 Mach-O TLS symbol '%s'\n", s->name);
+            return 1;
+        }
     }
     X64Import *imports = calloc(512, sizeof(*imports));
     X64Export *exports = calloc((agg->nsym ? agg->nsym : 1) + 1, sizeof(*exports));
@@ -2601,12 +2618,11 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
         X64Ref *r = &agg->refs[i];
         if (r->space != 3) continue;
         int sid = x64_lookup(agg, r->name);
+        if (!mo_check_tls_target(agg, sid, r->name, r->tls)) {
+            free(imports); free(exports);
+            return 1;
+        }
         if (r->tls) {
-            if (sid < 0 || !agg->sym[sid].is_tls) {
-                fprintf(stderr, "cfabric: no x86-64 Mach-O TLS definition for '%s'\n", r->name);
-                free(imports); free(exports);
-                return 1;
-            }
             /* Match the symbol-index reference used for local TLS. */
             r->space = 4;
             r->target = (uint32_t)sid;
@@ -2626,6 +2642,10 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
         X64Ptr *p = &agg->ptr[i];
         if (p->space != 3) continue;
         int sid = x64_lookup(agg, p->name);
+        if (!mo_check_tls_target(agg, sid, p->name, false)) {
+            free(imports); free(exports);
+            return 1;
+        }
         if (sid >= 0) { p->space = agg->sym[sid].is_code ? 0 : 1; p->target = agg->sym[sid].offset; }
         else { fprintf(stderr, "cfabric: imported data pointer '%s' is not supported in Mach-O\n", p->name); return 1; }
     }
