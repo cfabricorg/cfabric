@@ -114,6 +114,7 @@ static void w_block_add(WParser *p, WStmt *block, WStmt *s) {
 
 static WExpr *w_parse_expression(WParser *p);
 static WStmt *w_parse_statement_internal(WParser *p);
+static WExpr *w_parse_interpolated_string(WParser *p, const WToken *t);
 
 static bool w_can_start_expr(WTokenKind k) {
     switch (k) {
@@ -149,6 +150,161 @@ static WExpr *w_parse_call_args(WParser *p, const WToken *at, WExpr *callee) {
     return call;
 }
 
+static bool w_raw_has_interp(const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '\\') { i++; continue; }
+        if (s[i] == '%' && i + 1 < n && s[i + 1] == '(') return true;
+    }
+    return false;
+}
+
+static char *w_decode_raw_segment(WArena *a, const char *s, size_t n, int line, int col) {
+    char *out = (char *)w_alloc(a, n + 1);
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c != '\\') { out[o++] = c; continue; }
+        if (++i >= n) w_error(line, col, "unterminated escape in string");
+        char e = s[i];
+        switch (e) {
+            case 'n': out[o++] = '\n'; break;
+            case 't': out[o++] = '\t'; break;
+            case 'r': out[o++] = '\r'; break;
+            case 'b': out[o++] = '\b'; break;
+            case 'f': out[o++] = '\f'; break;
+            case 'v': out[o++] = '\v'; break;
+            case '0': out[o++] = '\0'; break;
+            case '%': out[o++] = '%'; break;
+            case '"': out[o++] = '"'; break;
+            case '\\': out[o++] = '\\'; break;
+            case 'x': {
+                int a1 = (i + 1 < n) ? w_hex_digit(s[i + 1]) : -1;
+                int b1 = (i + 2 < n) ? w_hex_digit(s[i + 2]) : -1;
+                if (a1 < 0 || b1 < 0) w_error(line, col, "invalid \\x escape");
+                out[o++] = (char)((a1 << 4) | b1);
+                i += 2;
+                break;
+            }
+            default:
+                w_error(line, col, "unsupported string escape '\\%c'", e);
+        }
+    }
+    out[o] = '\0';
+    return out;
+}
+
+static void w_raw_advance_pos(const char *raw, size_t upto, int *line, int *col) {
+    for (size_t i = 0; i < upto; i++) {
+        if (raw[i] == '\n') { (*line)++; *col = 1; }
+        else (*col)++;
+    }
+}
+
+static WExpr *w_parse_interp_subexpr(WParser *p, const char *text, size_t len,
+                                     int line, int col, const WToken *owner) {
+    char *copy = w_strndup(p->arena, text, len);
+    WToken *tokens = NULL;
+    int ntokens = 0;
+    w_lex(copy, p->arena, &tokens, &ntokens, true);
+    for (int i = 0; i < ntokens; i++) {
+        int ol = tokens[i].line;
+        if (ol == 1) tokens[i].col += col - 1;
+        tokens[i].line += line - 1;
+    }
+    WParser sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.arena = p->arena;
+    sp.program = p->program;
+    sp.tokens = tokens;
+    sp.count = ntokens;
+    sp.native_mode = true;
+    WExpr *e = w_parse_expression(&sp);
+    if (w_peek(&sp)->kind != T_EOF)
+        w_error(owner->line, owner->col, "unexpected token in string interpolation");
+    free(tokens);
+    return e;
+}
+
+static WExpr *w_interp_append(WParser *p, WExpr *left, WExpr *right,
+                              int line, int col) {
+    if (!left) return right;
+    WExpr *b = (WExpr *)w_alloc(p->arena, sizeof(WExpr));
+    b->kind = WE_BINARY;
+    b->line = line;
+    b->col = col;
+    b->type = w_type_unknown();
+    b->as.binary.op = WB_ADD;
+    b->as.binary.left = left;
+    b->as.binary.right = right;
+    return b;
+}
+
+static WExpr *w_parse_interpolated_string(WParser *p, const WToken *t) {
+    const char *raw = t->text;
+    size_t len = t->len;
+    WExpr *result = NULL;
+    size_t i = 0, seg = 0;
+    int cur_line = t->line, cur_col = t->col + 1;
+    while (i < len) {
+        if (raw[i] == '\\') { i += 2; continue; }
+        if (raw[i] == '%' && i + 1 < len && raw[i + 1] == '(') {
+            if (i > seg) {
+                int l = cur_line, c = cur_col;
+                char *sval = w_decode_raw_segment(p->arena, raw + seg, i - seg, l, c);
+                int sl = t->line, sc = t->col;
+                w_raw_advance_pos(raw, seg, &sl, &sc);
+                WExpr *lit = (WExpr *)w_alloc(p->arena, sizeof(WExpr));
+                lit->kind = WE_STRING;
+                lit->line = sl;
+                lit->col = sc;
+                lit->type = w_type_unknown();
+                lit->as.sval = sval;
+                result = w_interp_append(p, result, lit, sl, sc);
+            }
+            size_t expr_start = i + 2;
+            size_t after = w_scan_interp_expr(raw, len, expr_start);
+            if (after > len) w_error(t->line, t->col, "unterminated string interpolation");
+            size_t expr_end = after - 1;
+            while (expr_start < expr_end && isspace((unsigned char)raw[expr_start])) expr_start++;
+            while (expr_end > expr_start && isspace((unsigned char)raw[expr_end - 1])) expr_end--;
+            if (expr_start == expr_end)
+                w_error(t->line, t->col, "empty string interpolation expression");
+            int el = t->line, ec = t->col + 1;
+            w_raw_advance_pos(raw, expr_start, &el, &ec);
+            WExpr *expr = w_parse_interp_subexpr(p, raw + expr_start,
+                                                 expr_end - expr_start, el, ec, t);
+            WExpr *getter = w_new_expr(p, WE_MEMBER, t);
+            getter->line = el;
+            getter->col = ec;
+            getter->as.member.obj = expr;
+            getter->as.member.name = w_strdup(p->arena, "toString");
+            result = w_interp_append(p, result, getter, el, ec);
+            i = after;
+            seg = after;
+            continue;
+        }
+        i++;
+    }
+    if (seg < len) {
+        int sl = t->line, sc = t->col;
+        w_raw_advance_pos(raw, seg, &sl, &sc);
+        char *sval = w_decode_raw_segment(p->arena, raw + seg, len - seg, sl, sc);
+        WExpr *lit = (WExpr *)w_alloc(p->arena, sizeof(WExpr));
+        lit->kind = WE_STRING;
+        lit->line = sl;
+        lit->col = sc;
+        lit->type = w_type_unknown();
+        lit->as.sval = sval;
+        result = w_interp_append(p, result, lit, sl, sc);
+    }
+    if (!result) {
+        WExpr *empty = w_new_expr(p, WE_STRING, t);
+        empty->as.sval = w_strdup(p->arena, "");
+        return empty;
+    }
+    return result;
+}
+
 static WExpr *w_parse_primary(WParser *p) {
     const WToken *t = w_take(p);
     WExpr *e = NULL;
@@ -170,6 +326,12 @@ static WExpr *w_parse_primary(WParser *p) {
             e->as.bval = false;
             return e;
         case T_STRING:
+            if (w_raw_has_interp(t->text, t->len)) {
+                if (!p->native_mode)
+                    w_error(t->line, t->col,
+                            "string interpolation is outside the supported Wren subset");
+                return w_parse_interpolated_string(p, t);
+            }
             e = w_new_expr(p, WE_STRING, t);
             e->as.sval = t->sval;
             return e;
@@ -723,7 +885,7 @@ static WStmt *w_parse_class_stmt(WParser *p) {
 static WProgram *w_parse_mode(const char *src, WArena *arena, bool native_mode) {
     WToken *tokens = NULL;
     int ntokens = 0;
-    w_lex(src, arena, &tokens, &ntokens);
+    w_lex(src, arena, &tokens, &ntokens, native_mode);
 
     WProgram *pr = (WProgram *)w_alloc(arena, sizeof(*pr));
     WParser p;

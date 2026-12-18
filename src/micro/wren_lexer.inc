@@ -68,21 +68,81 @@ static int w_hex_digit(char c) {
     return -1;
 }
 
+static size_t w_scan_inner_string(const char *src, size_t len, size_t j);
+
+static size_t w_scan_interp_expr(const char *src, size_t len, size_t j) {
+    int depth = 1;
+    while (j < len) {
+        char c = src[j];
+        if (c == '"') {
+            j = w_scan_inner_string(src, len, j + 1);
+            if (j > len) return j;
+            continue;
+        }
+        if (c == '/' && j + 1 < len && src[j + 1] == '/') {
+            j += 2;
+            while (j < len && src[j] != '\n') j++;
+            continue;
+        }
+        if (c == '/' && j + 1 < len && src[j + 1] == '*') {
+            int d = 1;
+            j += 2;
+            while (j < len && d > 0) {
+                if (src[j] == '/' && src[j + 1] == '*') { d++; j += 2; }
+                else if (src[j] == '*' && src[j + 1] == '/') { d--; j += 2; }
+                else j++;
+            }
+            if (d) return len + 1;
+            continue;
+        }
+        if (c == '(') depth++;
+        else if (c == ')') {
+            depth--;
+            if (depth == 0) return j + 1;
+        }
+        j++;
+    }
+    return len + 1;
+}
+
+static size_t w_scan_inner_string(const char *src, size_t len, size_t j) {
+    while (j < len) {
+        char c = src[j];
+        if (c == '\\') { j += 2; continue; }
+        if (c == '"') return j + 1;
+        if (c == '%' && j + 1 < len && src[j + 1] == '(') {
+            j = w_scan_interp_expr(src, len, j + 2);
+            if (j > len) return j;
+            continue;
+        }
+        j++;
+    }
+    return len + 1;
+}
+
 static void w_lex_string(WLexer *l) {
     int line = l->line, col = l->col;
     w_lex_advance(l); /* opening quote */
     size_t start = l->pos;
     size_t j = l->pos;
     int sl = l->line, sc = l->col;
+    bool has_interp = false;
     while (j < l->srclen && l->src[j] != '"') {
         char c = l->src[j];
         if (c == '\\') {
-            if (l->src[j + 1] == '\0') break;
+            if (j + 1 >= l->srclen) break;
             j += 2;
             continue;
         }
-        if (c == '%' && l->src[j + 1] == '(')
-            w_error(sl, sc, "string interpolation is outside the supported Wren subset");
+        if (c == '%' && j + 1 < l->srclen && l->src[j + 1] == '(') {
+            if (!l->allow_interp)
+                w_error(sl, sc, "string interpolation is outside the supported Wren subset");
+            has_interp = true;
+            j = w_scan_interp_expr(l->src, l->srclen, j + 2);
+            if (j > l->srclen)
+                w_error(sl, sc, "unterminated string interpolation");
+            continue;
+        }
         j++;
     }
     if (j >= l->srclen || l->src[j] != '"')
@@ -90,6 +150,12 @@ static void w_lex_string(WLexer *l) {
     size_t rawlen = j - start;
     char *out = (char *)w_alloc(l->arena, rawlen + 1);
     size_t o = 0;
+    if (has_interp) {
+        memcpy(out, l->src + start, rawlen);
+        out[rawlen] = '\0';
+        o = rawlen;
+        goto wren_string_decoded;
+    }
     for (size_t i = 0; i < rawlen; i++) {
         char c = l->src[start + i];
         if (c != '\\') {
@@ -105,6 +171,7 @@ static void w_lex_string(WLexer *l) {
             case 'f': out[o++] = '\f'; break;
             case 'v': out[o++] = '\v'; break;
             case '0': out[o++] = '\0'; break;
+            case '%': out[o++] = '%'; break;
             case '"': out[o++] = '"'; break;
             case '\\': out[o++] = '\\'; break;
             case 'x': {
@@ -121,6 +188,7 @@ static void w_lex_string(WLexer *l) {
         }
     }
     out[o] = '\0';
+wren_string_decoded:;
     /* Advance the source cursor and line counter over the literal. */
     size_t end = j + 1;
     while (l->pos < end) w_lex_advance(l);
@@ -229,12 +297,13 @@ static void w_lex_punct(WLexer *l, WTokenKind kind, size_t n) {
     w_lex_push(l, t);
 }
 
-static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count) {
+static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count, bool allow_interp) {
     WLexer l;
     memset(&l, 0, sizeof(l));
     l.arena = arena;
     l.src = src;
     l.srclen = strlen(src);
+    l.allow_interp = allow_interp;
     l.pos = 0;
     l.line = 1;
     l.col = 1;

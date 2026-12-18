@@ -363,6 +363,7 @@ typedef struct WLexer {
     const char *src;
     size_t pos;
     size_t srclen;
+    bool allow_interp;
     int line, col;
     WToken *tokens;
     int count, cap;
@@ -415,7 +416,7 @@ typedef struct WCodegen {
 } WCodegen;
 
 /* Internal entry points. */
-static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count);
+static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count, bool allow_interp);
 static WProgram *w_parse_mode(const char *src, WArena *arena, bool native_mode);
 static WProgram *w_parse(const char *src, WArena *arena);
 #ifndef CF_WREN_NATIVE_ONLY

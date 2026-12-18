@@ -166,6 +166,27 @@ var p = Base.new()
 System.print(p.x)
 System.print(Base.make.x)
 """),
+    ("string_interpolation", 'hello item:7!\nsum=7, raw=item:7, plain=instance of Plain\nnested inner:1 done\nescaped %(\nbool=true null=null str=x\ncalc ab end\n4 and 16\n', r"""
+class P {
+  construct new(name, n) {
+    _name = name
+    _n = n
+  }
+  toString { "%(_name):%(_n)" }
+}
+class Plain {
+  construct new() {}
+}
+var p = P.new("item", 7)
+System.print("hello %(p)!")
+System.print("sum=%(1 + 2 * 3), raw=%(p), plain=%(Plain.new())")
+System.print("nested %("%(P.new("inner", 1))") done")
+System.print("escaped \%(")
+System.print("bool=%(true) null=%(null) str=%("x")")
+System.print("calc %( "a" + "b" ) end")
+var x = 4
+System.print("%(x) and %(x * x)")
+"""),
     ("primitive_builtins", "5\n2\n3\n3\n-2\n-1\ntrue\n123\n5\ntrue\ntrue\ntrue\ntrue\n", r"""
 System.print((-5).abs)
 System.print(2.7.floor)

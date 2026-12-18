@@ -71,7 +71,10 @@ Supported:
 - Arithmetic (`+ - * / %`), comparisons (`== != < <= > >=`), logical
   `! && ||`, ternary `?:`, unary `-`, string concatenation with `+`.
 - Booleans, `null`, strings, doubles; `System.print` / `System.write`.
-- Custom `toString` getters used by printing objects.
+- Custom `toString` getters used by printing objects and string interpolation.
+- String interpolation `%(expr)` in native mode, lowered to concatenation with
+  dynamic `toString` dispatch; nested interpolation, nested parentheses, quoted
+  expressions, comments and `\%` escapes are supported.
 - Primitive built-ins dispatched at runtime: number getters `abs`, `floor`,
   `ceil`, `round`, `truncate`, `sign`, `isInteger`, `isInfinity`, `isNan` and
   `toString`; string getter `count`, `toString`, and methods `contains(_)`,
@@ -83,8 +86,8 @@ Supported:
 Explicitly outside this slice:
 
 - Lists, maps, ranges as values, closures/`Fn`, fibers, modules/`import`,
-  foreign classes/methods, static fields, string interpolation, `is` type
-  tests, index/subscript operators and bitwise/shift operators.
+  foreign classes/methods, static fields, `is` type tests, index/subscript
+  operators and bitwise/shift operators.
 - VM fallback/deoptimization. A dynamic type or lookup failure terminates with
   a `wren-native: runtime error: ...` diagnostic and exit code 70.
 - Verilog/HLS generation. Use MicroWren for synthesizable programs.
@@ -168,7 +171,7 @@ includes:
 - chained constructor/method/getter calls and field updates,
 - control flow, strings, `null`, booleans, ternary and output helpers,
 - left-to-right side effects in a method call's arguments,
-- primitive number/string/boolean built-ins,
+- primitive number/string/boolean built-ins and string interpolation,
 - inheritance/super constructors and methods, setters, and binary/prefix
   operator methods,
 - numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string
