@@ -85,6 +85,9 @@ The generated translation unit is self-contained:
 - Strings (`WrnStr`) and instances (`WrnObj`) begin with a `WrnGC` header and are
   linked on an allocation list. A collection is a precise, non-moving
   mark-and-sweep pass. There are no finalizers or generational barriers yet.
+- Swept blocks up to 512 bytes are recycled through 16-byte size-class free
+  lists before falling back to libc `malloc`; larger blocks are returned to
+  libc immediately.
 - Roots are module globals, a compiler-managed shadow root stack, and every
   method's object `self`, parameters, locals and expression temporaries that
   can actually hold a GC-managed value. Numeric/boolean temporaries are not
