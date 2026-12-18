@@ -86,6 +86,7 @@ typedef struct {
     uint16_t buffer_storage; /* Optional wire to the allocating frame's buffer metadata, plus one. */
     uint16_t buffer_capacity; /* Remaining capacity of a byte array address, plus one. */
     uint32_t narrow_if_true, narrow_if_false;
+    CfStr numeric_spelling;
     bool writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
     bool slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity;
 } VValue;
@@ -95,6 +96,7 @@ typedef struct {
     int previous;
     VType type;
     uint32_t string_offset, scalar_offset;
+    CfStr numeric_spelling;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner;
     bool mutable, element_ref, borrowed_array, array_binding, addressable_record;
     bool array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter;
@@ -132,6 +134,7 @@ typedef struct {
     bool bridge_context;
     VLocal locals[MAX_LOCALS];
     int local;
+    uint16_t reuse_slot, reuse_end;
     VLoop *loop;
     const VComptimeField *comptime_field;
     VComptimeFrame *comptime_frame;
@@ -855,8 +858,14 @@ static void jump(VParser *p, uint32_t dest) { branch(p, OP_JMP, WIRE_NONE, dest)
 static void mark(VParser *p, uint32_t dest) { branch(p, OP_LABEL, WIRE_NONE, dest); }
 
 static uint16_t typed_slot(VParser *p, VType type) {
-    if (p->core->num_locals >= MAX_LOCALS) cf_die(line(p), "V: too many local slots");
     bool fp = floating(type);
+    while (p->reuse_slot < p->reuse_end) {
+        uint16_t index = p->reuse_slot++;
+        const FlopSlot *slot = &p->core->slots[index];
+        if (index != p->exit_slot && slot->is_fp == fp && slot->is_f32 == (underlying(type) == VT_F32))
+            return index;
+    }
+    if (p->core->num_locals >= MAX_LOCALS) cf_die(line(p), "V: too many local slots");
     cf_flop_count(p->core, fp);
     return cf_add_core_slot(p->core, (FlopSlot){.is_fp = fp, .is_f32 = underlying(type) == VT_F32});
 }
@@ -1497,6 +1506,11 @@ static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, 
 
 static int implementation_method(VParser *p, VType receiver, uint16_t module, const VField *method) {
     int id = find_function(p, module, method->name, receiver);
+    if (id < 0 && alias_type(receiver) && record_type(receiver)) {
+        receiver = underlying(receiver);
+        module = record_of(receiver)->module;
+        id = find_function(p, module, method->name, receiver);
+    }
     if (id < 0 && record_type(receiver) && record_of(receiver)->generic)
         id = specialize_interface_method(p, module, method->name, receiver);
     if (id < 0) return -1;
@@ -1591,13 +1605,15 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
     return value;
 }
 
-static int sum_variant_index(const VRecord *sum, VType type, int at) {
+static int sum_variant_index(const VRecord *sum, VType type, CfStr spelling) {
+    /* int and i32 share the same arithmetic representation, but can
+     * occupy different tags in one V sum type. */
     int match = -1;
+    CfStr canonical = cf_str_cstr(type_name(type));
     for (uint8_t i = 0; i < sum->field_count; i++) {
         if (sum->fields[i].type != type) continue;
-        if (match >= 0)
-            cf_die(at, "V: variants of '%s' share the native type '%s'", sum->name, type_name(type));
-        match = i;
+        if (spelling.len && cf_str_eq(sum->fields[i].name, spelling)) return i;
+        if (match < 0 || cf_str_eq(sum->fields[i].name, canonical)) match = i;
     }
     return match;
 }
@@ -1611,7 +1627,7 @@ static VValue sum_value(VParser *p, VType type, VValue payload, int variant) {
 
 static VValue pack_sum(VParser *p, VType type, VValue payload, int at) {
     const VRecord *sum = record_of(type);
-    int variant = sum_variant_index(sum, payload.type, at);
+    int variant = sum_variant_index(sum, payload.type, payload.numeric_spelling);
     if (variant < 0 && callback_type(payload.type) && !alias_type(payload.type)) {
         for (uint32_t i = 0; i < sum->field_count; i++) {
             if (underlying(sum->fields[i].type) != payload.type) continue;
@@ -1782,6 +1798,7 @@ static VValue local_value(VParser *p, int index) {
         value.array_binding = binding + 1;
     }
     value.borrowed_array = local->borrowed_array && local->array_parameter;
+    value.numeric_spelling = local->numeric_spelling;
     value.addressable_record = local->addressable_record;
     value.stable_record = local->stable_record;
     value.sort_reference = local->sort_reference;
@@ -1824,6 +1841,7 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
     if (value.type == VT_NONE) cf_die(name.line, "V: none requires an option type");
     if (cf_str_eq(name.text, CF_STR_LIT("_"))) return;
     uint16_t index = add_local(p, name, value.type, mutable);
+    p->locals[index].numeric_spelling = value.numeric_spelling;
     if (underlying(value.type) == VT_STRING) {
         init_string_local(p, index, value);
         return;
@@ -2630,6 +2648,7 @@ static int64_t enum_default_value(VType type) {
 }
 static bool block(VParser *p, VJoin *join);
 static VValue comptime_field_value(VParser *p, VToken name);
+static VValue comptime_variant_value(VParser *p, VToken name);
 static VStaticValue comptime_local_value(const VParser *p, CfStr name);
 static VValue raw_string_literal(VParser *p, int at);
 static VToken reflected_selector(const VParser *p, VLexer *lex, const VField **declared);
@@ -5088,6 +5107,8 @@ static VValue mutable_argument(VParser *p, VValue value) {
     return load_field(p, address, &field);
 }
 
+static VValue mutable_field_address(VParser *p, VType type, int at);
+
 static VValue mutable_cell_argument(VParser *p, VType type, int at) {
     VValue address;
     if (take(p, '*')) {
@@ -5097,7 +5118,9 @@ static VValue mutable_cell_argument(VParser *p, VType type, int at) {
         if (type != actual)
             cf_die(at, "V: expected a mutable %s reference, got %s", type_name(type), type_name(address.type));
         guard_or_panic(p, address.wire, "cannot pass a nil mutable reference");
-    } else if (enum_type(type) && kind(p) == V_NAME && (peek(p) == '.' || peek(p) == '[')) {
+    } else if (kind(p) == V_NAME && peek(p) == '.') {
+        address = mutable_field_address(p, type, at);
+    } else if (enum_type(type) && kind(p) == V_NAME && peek(p) == '[') {
         VValue value = expression(p, 1);
         if (!value.enum_address || type != value.type)
             cf_die(at, "V: mut argument must be a mutable variable of type %s", type_name(type));
@@ -5432,7 +5455,9 @@ static VValue parse_cast(VParser *p, VToken name, VType type) {
     int64_t literal;
     if (take_wide_integer_literal(p, underlying(type), &literal)) {
         expect(p, ')', "')' after cast operand");
-        return constant(p, type, literal);
+        VValue integer = constant(p, type, literal);
+        integer.numeric_spelling = name.text;
+        return integer;
     }
     VValue value = cast_operand(p, type);
     expect(p, ')', "')' after cast operand");
@@ -5456,7 +5481,9 @@ static VValue parse_cast(VParser *p, VToken name, VType type) {
     value.enum_slot = value.enum_address = 0;
     value.untyped_float = false;
     value.untyped_integer = false;
-    return coerce(p, type, value, name.line, true);
+    value = coerce(p, type, value, name.line, true);
+    if (integer_width(type)) value.numeric_spelling = name.text;
+    return value;
 }
 
 static VType call_cast_type(VParser *p, VToken name, uint16_t module) {
@@ -6129,6 +6156,10 @@ static VValue operand(VParser *p) {
             return scalar_value(p, value.type, value.value);
         }
         int index = find_local(p, tok.text);
+        if (index < 0 && kind(p) != '.' && kind(p) != '(' && kind(p) != '{') {
+            VValue variant = comptime_variant_value(p, tok);
+            if (variant.type) return variant;
+        }
         if (index < 0 && kind(p) == '.') {
             VValue field = comptime_field_value(p, tok);
             if (field.type) return field;
@@ -6258,9 +6289,9 @@ static void guard_or_panic(VParser *p, uint16_t valid, const char *message) {
     mark(p, ok);
 }
 
-static uint32_t sum_type_index(VType type, VType target, int at) {
+static uint32_t sum_type_index(VType type, VType target, CfStr spelling, int at) {
     const VRecord *sum = record_of(type);
-    int index = sum_variant_index(sum, target, at);
+    int index = sum_variant_index(sum, target, spelling);
     if (index < 0) cf_die(at, "V: '%s' is not a variant of '%s'", type_name(target), sum->name);
     return (uint32_t)index;
 }
@@ -6275,14 +6306,14 @@ static VValue variant_receiver(VParser *p, VValue value) {
     return value;
 }
 
-static VValue variant_test(VParser *p, VValue value, VType target, VToken op) {
+static VValue variant_test(VParser *p, VValue value, VType target, CfStr spelling, VToken op) {
     VValue tag;
     VType expected = interface_tag(target);
     if (underlying(value.type) == VT_ERROR) {
         if (!record_type(expected)) cf_die(op.line, "V: IError type tests require an error struct");
         tag = error_tag(p, value);
     } else {
-        if (sum_type(value.type)) expected = sum_type_index(value.type, target, op.line);
+        if (sum_type(value.type)) expected = sum_type_index(value.type, target, spelling, op.line);
         else if (!interface_type(value.type))
             cf_die(op.line, "V: '%.*s' requires an interface or sum type", CF_STR_FMT(op.text));
         tag = load_field(p, value, &sum_tag_field);
@@ -6299,14 +6330,15 @@ static VValue interface_payload(VParser *p, VValue value, VType target, int at) 
 }
 
 static VValue variant_cast(VParser *p, VValue value, VToken op) {
+    CfStr spelling = token(p).text;
     VType target = parse_type(p);
     if (value.type == target) return value;
     value = variant_receiver(p, value);
     if (value.type == target) return value;
-    VValue matches = variant_test(p, value, target, op);
+    VValue matches = variant_test(p, value, target, spelling, op);
     if (sum_type(value.type)) {
         guard_or_panic(p, matches.wire, "sum type cast failed");
-        return load_field(p, value, &record_of(value.type)->fields[sum_type_index(value.type, target, op.line)]);
+        return load_field(p, value, &record_of(value.type)->fields[sum_type_index(value.type, target, spelling, op.line)]);
     }
     guard_or_panic(p, matches.wire, "interface cast failed");
     return interface_payload(p, value, target, op.line);
@@ -6731,6 +6763,14 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, int at) {
         }
     }
     return path;
+}
+
+static VValue mutable_field_address(VParser *p, VType type, int at) {
+    VAddressPath path = address_path(p, true, at);
+    if (!path.base.writable || !path.field.mutable || path.field.type != type)
+        cf_die(at, "V: mut argument must be a mutable field of type %s", type_name(type));
+    if (!p->unsafe && path.storage_error) cf_die(at, "V: %s", path.storage_error);
+    return record_at(p, path.base, VT_POINTER, path.field.offset);
 }
 
 static VValue field_address(VParser *p, bool indexed_fields, int at) {
@@ -7265,6 +7305,26 @@ static VValue flag_method_call(VParser *p, VValue receiver, VType type, VFlagMet
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
+static int32_t reflected_type_id(const VField *field) {
+    if (field->type == VT_INT && cf_str_eq(field->name, CF_STR_LIT("i32"))) return -1;
+    if (field->type == VT_RUNE && cf_str_eq(field->name, CF_STR_LIT("u32"))) return -2;
+    return (int32_t)field->type;
+}
+
+static VValue sum_type_id(VParser *p, VValue value) {
+    const VRecord *sum = record_of(value.type);
+    VValue tag = load_field(p, value, &sum_tag_field);
+    uint16_t result = typed_slot(p, VT_INT);
+    uint32_t done = label(p);
+    for (uint32_t i = 0; i < sum->field_count; i++) {
+        write_slot(p, result, constant(p, VT_INT, reflected_type_id(&sum->fields[i])));
+        if (i + 1 < sum->field_count)
+            branch(p, OP_BRNZ, compare(p, CC_EQ, tag, constant(p, VT_INT, i)).wire, done);
+    }
+    mark(p, done);
+    return read_slot(p, VT_INT, result);
+}
+
 static bool discard_fallback_value(const VParser *p) {
     return p->depth == p->discard_expression_depth && kind(p) == '{' && terminal_fallback(p->lex);
 }
@@ -7356,6 +7416,11 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             if (module >= 0) method = specialize_function(p, (uint16_t)module, member, value.type, true);
         }
         if (take(p, '(')) {
+            if (sum_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("type_idx"))) {
+                expect(p, ')', "')' after type_idx");
+                value = sum_type_id(p, value);
+                continue;
+            }
             if (cf_str_eq(member.text, CF_STR_LIT("wait")) && (underlying(value.type) == VT_THREAD ||
                 underlying(value.type) == VT_STRING_THREAD ||
                 (array_type(value.type) && underlying(array_of(value.type).element) == VT_THREAD))) {
@@ -8248,6 +8313,8 @@ static VType enum_operand_hint(VParser *p, int min_prec) {
     return enum_type(type) ? type : VT_VOID;
 }
 
+static CfStr variant_spelling(const VParser *p, VToken name);
+
 static VValue expression(VParser *p, int min_prec) {
     int start_line = line(p);
     enter(p);
@@ -8277,12 +8344,13 @@ static VValue expression(VParser *p, int min_prec) {
             continue;
         }
         if (tok.kind == V_IS || tok.kind == V_NOT_IS) {
+            CfStr spelling = variant_spelling(p, token(p));
             VType target = parse_type(p);
             lhs = variant_receiver(p, lhs);
-            if (sum_type(lhs.type) && sum_variant_index(record_of(lhs.type), target, tok.line) < 0)
+            if (sum_type(lhs.type) && sum_variant_index(record_of(lhs.type), target, spelling) < 0)
                 lhs = narrow_variant_value(p, lhs, tok.line);
-            uint32_t fact = save_narrowing((VNarrowing){.address = lhs.wire, .target = target}, tok.line);
-            lhs = variant_test(p, lhs, target, tok);
+            uint32_t fact = save_narrowing((VNarrowing){.address = lhs.wire, .target = target, .spelling = spelling}, tok.line);
+            lhs = variant_test(p, lhs, target, spelling, tok);
             if (tok.kind == V_IS) lhs.narrow_if_true = fact;
             else lhs.narrow_if_false = fact;
             continue;
@@ -10308,6 +10376,28 @@ static VValue branch_if_false(VParser *p, uint32_t otherwise, VValue *test) {
     VToken names[V_MAX_TUPLE_ITEMS];
     bool mutable[V_MAX_TUPLE_ITEMS];
     unsigned count = read_guard_bindings(p, names, mutable);
+    if (!count && take(p, V_MUT)) {
+        VToken name = expect(p, V_NAME, "a mutable sum type variable");
+        int index = find_local(p, name.text);
+        if (index < 0 || !p->locals[index].mutable || !sum_type(p->locals[index].type))
+            cf_die(name.line, "V: expected a mutable sum type variable");
+        VValue value = local_value(p, index);
+        VToken op = expect(p, V_IS, "'is' after mutable sum type variable");
+        CfStr spelling = variant_spelling(p, token(p));
+        VType type = parse_type(p);
+        *test = variant_test(p, value, type, spelling, op);
+        branch(p, OP_BRZ, test->wire, otherwise);
+        /* Within this arm, writes go directly to the selected payload. */
+        const VField *field = &record_of(value.type)->fields[sum_type_index(value.type, type, spelling, op.line)];
+        uint16_t slot = typed_slot(p, VT_POINTER);
+        p->locals[slot] = (VLocal){.name = name.text, .previous = p->local, .type = type, .mutable = true,
+            .element_ref = uses_mutable_cell(type), .borrowed_record = record_type(type),
+            .addressable_record = record_type(type), .borrowed_array = array_type(type)};
+        p->local = slot;
+        VValue address = array_type(type) ? load_field(p, value, field) : record_at(p, value, VT_POINTER, field->offset);
+        write_slot(p, slot, address);
+        return (VValue){0};
+    }
     if (!count) {
         *test = condition(p);
         branch(p, OP_BRZ, test->wire, otherwise);
@@ -10389,9 +10479,10 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
         VType type;
         do {
             int at = line(p);
+            CfStr spelling = variant_spelling(p, token(p));
             type = parse_type(p);
             if (sum) {
-                variant = sum_type_index(subject.type, type, at);
+                variant = sum_type_index(subject.type, type, spelling, at);
                 uint64_t bit = UINT64_C(1) << variant;
                 if (covered & bit) cf_die(at, "V: duplicate match case for '%s'", type_name(type));
                 covered |= bit;
@@ -10630,8 +10721,8 @@ static VValue type_name_value(VParser *p, VType type, int at) {
 
 static VValue parse_typeof_name(VParser *p, int at) {
     VType type = VT_VOID;
-    if (kind(p) == V_NAME && peek(p) == '.' &&
-        (find_comptime_field(p, token(p).text) || bound_type(p, token(p).text))) {
+    if (kind(p) == V_NAME && (find_comptime_field(p, token(p).text) ||
+        (peek(p) == '.' && bound_type(p, token(p).text)))) {
         type = comptime_match_subject(p);
     } else {
         VLexer operand = p->lex;
@@ -11404,6 +11495,21 @@ static VType parse_computed_type(VParser *p, VToken request);
 static VType parse_type(VParser *p) {
     VToken start = token(p);
     int at = line(p);
+    if (p->comptime_field && kind(p) == V_NAME) {
+        const VComptimeField *binding = find_comptime_binding(p, start.text);
+        if (binding && binding->variant) {
+            v_advance(&p->lex);
+            if (kind(p) == '.') {
+                VLexer member = p->lex;
+                v_advance(&member);
+                if (cf_str_eq(member.token.text, CF_STR_LIT("typ"))) {
+                    v_advance(&member);
+                    p->lex = member;
+                }
+            }
+            return binding->field->type;
+        }
+    }
     if (take(p, V_CT_EVAL)) return parse_computed_type(p, start);
     if (take(p, V_CHAN)) {
         enter(p);

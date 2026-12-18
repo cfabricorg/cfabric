@@ -2,6 +2,7 @@ struct VComptimeField {
     const VComptimeField *outer;
     CfStr name;
     const VField *field;
+    bool variant;
     VType enum_type;
     VEnumMember enum_member;
     VFieldAttribute attribute;
@@ -11,6 +12,11 @@ static const VComptimeField *find_comptime_binding(const VParser *p, CfStr name)
     for (const VComptimeField *binding = p->comptime_field; binding; binding = binding->outer)
         if (cf_str_eq(name, binding->name)) return binding;
     return NULL;
+}
+
+static CfStr variant_spelling(const VParser *p, VToken name) {
+    const VComptimeField *binding = find_comptime_binding(p, name.text);
+    return binding && binding->variant ? binding->field->name : name.text;
 }
 
 static const VField *find_comptime_field(const VParser *p, CfStr name) {
@@ -71,6 +77,14 @@ static int comptime_field_flag(const VField *field, CfStr name) {
     return -1;
 }
 
+static VValue comptime_variant_value(VParser *p, VToken name) {
+    const VComptimeField *binding = find_comptime_binding(p, name.text);
+    if (!binding || !binding->variant) return (VValue){0};
+    VValue value = default_value(p, binding->field->type);
+    if (integer_width(value.type)) value.numeric_spelling = binding->field->name;
+    return value;
+}
+
 static VValue comptime_field_value(VParser *p, VToken name) {
     const VComptimeField *binding = find_comptime_binding(p, name.text);
     if (!binding) return (VValue){0};
@@ -91,6 +105,12 @@ static VValue comptime_field_value(VParser *p, VToken name) {
         cf_die(member.line, "V: unsupported compile-time enum property '%.*s'", CF_STR_FMT(member.text));
     }
     const VField *field = binding->field;
+    if (cf_str_eq(member.text, CF_STR_LIT("typ")))
+        return constant(p, VT_INT, reflected_type_id(field));
+    if (binding->variant && cf_str_eq(member.text, CF_STR_LIT("name")) && integer_width(field->type))
+        return literal(p, v_store_string_text(field->name, member.line));
+    if (binding->variant && cf_str_eq(member.text, CF_STR_LIT("name")))
+        return type_name_value(p, field->type, member.line);
     if (cf_str_eq(member.text, CF_STR_LIT("name")))
         return literal(p, v_store_string_text(field->name, member.line));
     if (cf_str_eq(member.text, CF_STR_LIT("attrs")))
@@ -335,29 +355,40 @@ static bool comptime_field_loop(VParser *p) {
     VToken member = expect(p, V_NAME, "a compile-time collection");
     bool values = cf_str_eq(member.text, CF_STR_LIT("values"));
     bool attributes = cf_str_eq(member.text, CF_STR_LIT("attributes"));
-    if (!values && !attributes && !cf_str_eq(member.text, CF_STR_LIT("fields")))
+    bool variants = cf_str_eq(member.text, CF_STR_LIT("variants"));
+    if (!values && !attributes && !variants && !cf_str_eq(member.text, CF_STR_LIT("fields")))
         cf_die(member.line, "V: unsupported compile-time collection '%.*s'", CF_STR_FMT(member.text));
     if (kind(p) != '{') cf_die(line(p), "V: expected a compile-time loop body");
     VLexer body = p->lex, after = body;
     skip_block(&after);
     const VRecord *record = !values && !attributes && comptime_struct_type(type) ? record_of(type) : NULL;
+    if (variants) record = sum_type(type) ? record_of(type) : NULL;
     const VNamedType *enumeration = values || attributes ? enum_definition(type) : NULL;
     size_t first = 0, count = record ? record->field_count : 0;
     if (enumeration) {
         first = attributes ? enumeration->attributes.start : enumeration->enum_first;
         count = attributes ? enumeration->attributes.count : enumeration->enum_count;
     }
-    VComptimeField binding = {.outer = p->comptime_field, .name = name.text};
+    VComptimeField binding = {.outer = p->comptime_field, .name = name.text, .variant = variants};
     if (values && enumeration) binding.enum_type = type;
     p->comptime_field = &binding;
+    /* Each expansion is a separate lexical block. Once its defers have
+     * run, the next iteration can reuse its temporary slots. Keep memory
+     * for addressable values distinct, since a reference can escape. */
+    uint16_t first_slot = p->core->num_locals;
     bool terminates = false;
     for (size_t i = 0; i < count && !terminates; i++) {
         if (record) binding.field = &record->fields[i];
         else if (attributes) binding.attribute = field_attributes.data[first + i];
         else binding.enum_member = enum_members.data[first + i];
         p->lex = body;
+        if (!binding.outer) {
+            p->reuse_slot = first_slot;
+            p->reuse_end = p->core->num_locals;
+        }
         terminates = block(p, NULL);
     }
+    if (!binding.outer) p->reuse_slot = p->reuse_end = 0;
     p->comptime_field = binding.outer;
     p->lex = after;
     return terminates;

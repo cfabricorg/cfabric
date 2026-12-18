@@ -564,10 +564,34 @@ static VType inference_constant_operand(VParser *p, const VConstant *value, VLex
     return type;
 }
 
+static VType inference_call_path(VParser *p, VType type, VLexer *argument, unsigned depth) {
+    while (type) {
+        type = path_value_type(p, type, argument, true);
+        if (!type || argument->token.kind != '.') break;
+        VLexer args = *argument;
+        v_advance(&args);
+        VToken member = args.token;
+        v_advance(&args);
+        if (args.token.kind != '(') break;
+        VType receiver = method_receiver_type(type);
+        int module = method_module(receiver);
+        if (module < 0) return VT_VOID;
+        type = inference_call_result(p, (uint16_t)module, member, receiver, args, depth + 1);
+        *argument = args;
+        if (!v_skip_group(argument, '(')) return VT_VOID;
+    }
+    return type;
+}
+
 static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, unsigned depth,
                                      VNumericOperand *operand) {
     VType type = p->comptime_frame ? comptime_local_value(p, name.text).type : VT_VOID;
     if (!type) type = local_or_global_type(p, name);
+    if (p->narrowing && sum_type(method_receiver_type(type))) {
+        int local = find_local(p, name.text);
+        VType narrowed = local < 0 ? VT_VOID : narrowed_local_type(p->narrowing, local);
+        if (narrowed) type = narrowed;
+    }
     const VFile *scope = &p->program->files[p->file];
     int imported = v_find_import(scope, name.text, true);
     if (!type && argument->token.kind != '(' &&
@@ -609,9 +633,9 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         }
         VLexer args = *argument;
         if (!v_skip_group(argument, '(')) return VT_VOID;
-        VType result = module >= 0
-            ? inference_call_result(p, (uint16_t)module, member, receiver, args, depth + 1)
-            : VT_VOID;
+        VType result = module >= 0 && !receiver ? call_cast_type(p, member, (uint16_t)module) : VT_VOID;
+        if (!result && module >= 0)
+            result = inference_call_result(p, (uint16_t)module, member, receiver, args, depth + 1);
         if (!result && array_type(type)) {
             if (cf_str_eq(member.text, CF_STR_LIT("filter")))
                 result = array_tag(array_of(type).element, 0, member.line);
@@ -630,7 +654,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
                      cf_str_eq(member.text, CF_STR_LIT("equals")))
                 result = VT_BOOL;
         }
-        return result ? path_value_type(p, result, argument, true) : VT_VOID;
+        return inference_call_path(p, result, argument, depth);
     }
     if (argument->token.kind == '(') {
         VLexer args = *argument;
@@ -639,11 +663,11 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         if (type) return VT_VOID;
         uint16_t module = current_module(p);
         VType cast = call_cast_type(p, name, module);
-        if (cast) return path_value_type(p, cast, argument, true);
+        if (cast) return inference_call_path(p, cast, argument, depth);
         VType result = inference_call_result(p, module, name, VT_VOID, args, depth + 1);
         if (!result && imported >= 0)
             result = inference_call_result(p, (uint16_t)imported, name, VT_VOID, args, depth + 1);
-        return result ? path_value_type(p, result, argument, true) : VT_VOID;
+        return inference_call_path(p, result, argument, depth);
     }
     return type;
 }
@@ -997,6 +1021,11 @@ static bool bind_receiver_types(VType receiver, const VGenericFunction *generic,
 static VType inference_call_result(VParser *p, uint16_t module, VToken name, VType receiver,
                                    VLexer arguments, unsigned depth) {
     int function = find_function(p, module, name.text, receiver);
+    if (function < 0 && alias_type(receiver) && (record_type(receiver) || array_type(receiver))) {
+        int base_module = method_module(underlying(receiver));
+        if (base_module >= 0)
+            function = find_function(p, (uint16_t)base_module, name.text, underlying(receiver));
+    }
     if (function >= 0) return functions[function].result;
     if (depth >= V_MAX_DEPTH) return VT_VOID;
     int id = find_generic_function(module, name.text, receiver, (CfStr){0});

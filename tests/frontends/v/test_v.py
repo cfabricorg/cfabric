@@ -3327,6 +3327,82 @@ fn main() {
         run(exe)
 
 
+def test_v_reflected_arguments():
+    source = """
+struct Options {
+mut:
+    limit int
+    name string
+}
+
+type Choice = string | int | i32
+type Buffer = []u8
+type Alias = Options
+interface Named { title() string }
+fn (o Options) title() string { return o.name }
+fn get_name(o Named) string { return o.title() }
+fn generic_name[T](x T) string { return T.name }
+fn increment[T](mut x T) { x++ }
+fn change[T](mut value T) {
+    idx := value.type_idx()
+    $for v in T.variants {
+        if mut value is v {
+            assert idx == v.typ
+            $if v.typ is int { increment(mut value) }
+        }
+    }
+}
+fn reset[T](value T) T {
+    $for v in T.variants {
+        if value is v { return T(v) }
+    }
+    return value
+}
+fn copy_bytes(b Buffer) []u8 { return b }
+fn assign[T](mut target T) {
+    $if T is string { target = 'name' }
+    $else $if T is int { target = 42 }
+}
+
+fn inspect[T](mut opts T) map[string]string {
+    mut result := map[string]string{}
+    $for field in T.fields {
+        assign(mut opts.$(field.name))
+        result[field.name] = typeof(field).name
+        assert result[field.name] == typeof(field).name
+    }
+    return result
+}
+
+fn classify[T](value T) string {
+    $for variant in T.variants {
+        if value is variant { return variant.name }
+    }
+    return 'unknown'
+}
+
+fn main() {
+    mut opts := Options{}
+    types := inspect(mut opts)
+    assert types['limit'] == 'int' && types['name'] == 'string'
+    assert opts.limit == 42 && opts.name.str() == 'name'
+    assert classify(Choice(1)) == 'int'
+    assert classify(Choice(i32(4))) == 'i32'
+    assert classify(reset(Choice(i32(9)))) == 'i32'
+    mut choice := Choice(1)
+    change(mut choice)
+    if choice is int { assert choice == 2 }
+    s := Choice('abc')
+    if s is string { assert generic_name(s) == 'string' }
+    assert generic_name(Alias(opts).title()) == 'string'
+    assert get_name(Alias(opts)) == 'name'
+    assert classify(Choice('abc')) == 'string'
+    assert copy_bytes(Buffer([u8(1), 2])) == [u8(1), 2]
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+
+
 def test_constant_initialization():
     source = """
 struct Config {
@@ -4653,6 +4729,7 @@ def main():
     test_module_initializers()
     test_v_binary_strings_and_defaults()
     test_v_recursive_collections_and_spawn()
+    test_v_reflected_arguments()
     test_constant_initialization()
     test_program_arguments()
     test_instrumentation_attributes()
