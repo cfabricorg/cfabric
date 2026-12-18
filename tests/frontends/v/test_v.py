@@ -3201,6 +3201,12 @@ fn twice(x int) int { return x * 2 }
 fn identity(text string) string { return text }
 fn binary_text() string { return [u8(97), 0, 98].bytestr() }
 fn binary_result() !string { return binary_text() }
+@[direct_array_access]
+fn sum_bytes(text string) int {
+    mut total := 0
+    for i in 0 .. text.len { total += int(text[i]) }
+    return total
+}
 fn last(text string) u8 { return text[text.len - 1] }
 fn lengths(a string, b string) int { return a.len + b.len }
 fn copy_char(p &char) string { return string{str: &u8(p), len: 1}.clone() }
@@ -3210,6 +3216,8 @@ fn main() {
     assert identity(packed).len == 6
     assert binary_text() == 'a\x00b'
     assert (binary_result() or { '' }).len == 3
+    assert sum_bytes('ab') == 195
+    assert sum_bytes(binary_text()) == 195
     mut found := map[string]int{}
     key := unsafe { 'token:123'.str.vstring_literal_with_len(5) }
     found[key] = 42

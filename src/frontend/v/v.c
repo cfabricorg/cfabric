@@ -13441,6 +13441,14 @@ static void lower_function(VParser *p, uint32_t id) {
             local->array_parameter = true;
         } else if (base == VT_STRING) {
             init_string_local(p, index, value);
+            if (function.direct_array_access && !mutable) {
+                /* Indexed reads still check string bounds. Resolve an
+                 * unknown length once instead of rescanning on each byte. */
+                VValue text = local_value(p, index);
+                VValue length = collection_length(p, text, line(p));
+                if (!local->string_size) local->string_size = typed_slot(p, VT_INT) + 1;
+                write_slot(p, local->string_size - 1, length);
+            }
         } else if (uses_mutable_cell(type)) {
             VAddressedName *addressed = addressed_name(name);
             if (addressed) init_scalar_local(p, index, value, addressed->explicit_address);
