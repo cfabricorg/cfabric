@@ -364,6 +364,86 @@ def test_tier4a_borrow_and_init():
     assert "cannot borrow immutable" in err, f"expected mut-borrow diagnostic, got: {err!r}"
 
 
+def test_tier5_roadmap():
+    # Delayed immutable init (assigned once across both branches)
+    run_rs(
+        """
+        fn main() -> i32 {
+            let x: i32;
+            if 1 < 2 { x = 10; } else { x = 20; }
+            println!("{}", x);
+            0
+        }
+        """,
+        expect_out="10",
+    )
+
+    # Error: second assignment to delayed-init immutable variable
+    err = run_rs(
+        "fn main() -> i32 {\n    let x: i32;\n    x = 1;\n    x = 2;\n    0\n}\n",
+        expect_fail=True,
+    )
+    assert "immutable" in err, f"expected double-init immutable diagnostic, got: {err!r}"
+
+    # Struct array field + self.arr[i] = v;
+    run_rs(
+        """
+        struct Buf { data: [i32; 4] }
+        impl Buf {
+            fn set(&mut self, i: usize, v: i32) {
+                self.data[i] = v;
+            }
+            fn get(&self, i: usize) -> i32 {
+                self.data[i]
+            }
+        }
+        fn main() -> i32 {
+            let mut b = Buf { data: [0; 4] };
+            b.set(0, 12);
+            b.set(3, 30);
+            println!("{}", b.get(0) + b.get(3));
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+    # Tagged enum with payload + destructuring match
+    run_rs(
+        """
+        enum OptI32 { None, Some(i32) }
+        fn unwrap_or(o: OptI32, d: i32) -> i32 {
+            match o {
+                OptI32::Some(v) => v,
+                OptI32::None => d,
+            }
+        }
+        fn main() -> i32 {
+            let a: OptI32 = OptI32::Some(40);
+            let b: OptI32 = OptI32::None;
+            println!("{}", unwrap_or(a, 0) + unwrap_or(b, 2));
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+    # Tuples: creation, function return, .0 / .1 indexing
+    run_rs(
+        """
+        fn swap(a: i32, b: i32) -> (i32, i32) {
+            (b, a)
+        }
+        fn main() -> i32 {
+            let t: (i32, i32) = swap(10, 32);
+            println!("{}", t.0 + t.1);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+
 def main():
     test_examples()
     test_core_language()
@@ -371,9 +451,10 @@ def main():
     test_tier3a_features()
     test_tier3b_features()
     test_tier4a_borrow_and_init()
+    test_tier5_roadmap()
     test_diagnostics()
     test_verilog()
-    print("microrust/rust Tier 1+2+3A+3B+4A: all tests passed")
+    print("microrust/rust Tiers 1-5: all tests passed")
 
 
 if __name__ == "__main__":

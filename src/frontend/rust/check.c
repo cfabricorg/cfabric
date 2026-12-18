@@ -204,6 +204,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         const RsStructField *sf = &ctx->mod->structs[sid].fields[fid];
         e->type = sf->type;
         e->struct_id = sf->struct_id;
+        e->elem_type = sf->elem_type;
+        e->elem_struct_id = sf->elem_struct_id;
+        e->array_len = sf->array_len;
         break;
     }
     case RS_EXPR_ARRAY_LIT:
@@ -238,6 +241,35 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->struct_id = e->u.index.base->elem_struct_id;
         break;
     case RS_EXPR_PATH: {
+        int eid = rs_find_enum(ctx->mod, e->u.path.type_name, e->u.path.type_len);
+        if (e->u.path.is_call && eid >= 0) {
+            int vid = rs_find_enum_variant(&ctx->mod->enums[eid],
+                                           e->u.path.member, e->u.path.member_len);
+            if (vid < 0) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "enum '%.*s' has no variant '%.*s'",
+                                       (int)e->u.path.type_len, e->u.path.type_name,
+                                       (int)e->u.path.member_len, e->u.path.member);
+            }
+            const RsEnumVariant *ev = &ctx->mod->enums[eid].variants[vid];
+            if (!ev->has_payload) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "enum variant '%.*s::%.*s' takes no payload",
+                                       (int)e->u.path.type_len, e->u.path.type_name,
+                                       (int)e->u.path.member_len, e->u.path.member);
+            }
+            if (e->u.path.args.count != 1) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "enum variant '%.*s::%.*s' expects 1 payload argument, got %zu",
+                                       (int)e->u.path.type_len, e->u.path.type_name,
+                                       (int)e->u.path.member_len, e->u.path.member,
+                                       e->u.path.args.count);
+            }
+            check_expr(ctx, e->u.path.args.items[0]);
+            e->type = RS_TY_ENUM;
+            e->struct_id = eid;
+            break;
+        }
         if (e->u.path.is_call) {
             for (size_t i = 0; i < e->u.path.args.count; i++) {
                 check_expr(ctx, e->u.path.args.items[i]);
@@ -291,14 +323,36 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         int res_sid = -1;
         for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
             RsMatchArm *arm = &e->u.match_expr.arms[i];
+            size_t saved = ctx->sym_count;
             for (size_t j = 0; j < arm->pat_count; j++) {
                 RsMatchPat *pat = &arm->pats[j];
                 if (!pat->is_wildcard) {
-                    check_expr(ctx, pat->lo);
-                    if (pat->is_range) check_expr(ctx, pat->hi);
+                    if (pat->bind_name && pat->lo && pat->lo->kind == RS_EXPR_PATH) {
+                        int eid = rs_find_enum(ctx->mod, pat->lo->u.path.type_name, pat->lo->u.path.type_len);
+                        if (eid < 0) {
+                            cf_micro_diag_error_at(pat->lo->span.line, pat->lo->span.col,
+                                                   "unknown enum '%.*s'",
+                                                   (int)pat->lo->u.path.type_len, pat->lo->u.path.type_name);
+                        }
+                        int vid = rs_find_enum_variant(&ctx->mod->enums[eid],
+                                                       pat->lo->u.path.member, pat->lo->u.path.member_len);
+                        if (vid < 0) {
+                            cf_micro_diag_error_at(pat->lo->span.line, pat->lo->span.col,
+                                                   "enum '%.*s' has no variant '%.*s'",
+                                                   (int)pat->lo->u.path.type_len, pat->lo->u.path.type_name,
+                                                   (int)pat->lo->u.path.member_len, pat->lo->u.path.member);
+                        }
+                        const RsEnumVariant *ev = &ctx->mod->enums[eid].variants[vid];
+                        push_sym(ctx, pat->bind_name, pat->bind_len, false,
+                                 ev->payload_type, ev->payload_struct_id, pat->lo->span);
+                    } else {
+                        check_expr(ctx, pat->lo);
+                        if (pat->is_range) check_expr(ctx, pat->hi);
+                    }
                 }
             }
             check_expr(ctx, arm->body);
+            ctx->sym_count = saved;
             if (res_ty == RS_TY_INFER) {
                 res_ty = arm->body->type;
                 res_sid = arm->body->struct_id;
@@ -356,6 +410,40 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->struct_id = fn->ret_struct_id;
         break;
     }
+    case RS_EXPR_TUPLE_LIT: {
+        RsTypeKind types[8];
+        int sids[8];
+        size_t n = e->u.tuple_lit.elems.count;
+        if (n > 8) {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "too many tuple elements (max 8)");
+        }
+        for (size_t i = 0; i < n; i++) {
+            check_expr(ctx, e->u.tuple_lit.elems.items[i]);
+            types[i] = e->u.tuple_lit.elems.items[i]->type;
+            sids[i] = e->u.tuple_lit.elems.items[i]->struct_id;
+        }
+        e->type = RS_TY_TUPLE;
+        e->struct_id = rs_intern_tuple((RsModule *)ctx->mod, types, sids, n);
+        break;
+    }
+    case RS_EXPR_TUPLE_INDEX: {
+        check_expr(ctx, e->u.tuple_index.base);
+        if (e->u.tuple_index.base->type != RS_TY_TUPLE) {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "tuple indexing on non-tuple value");
+        }
+        int tid = e->u.tuple_index.base->struct_id;
+        const RsTupleDef *td = &ctx->mod->tuples[tid];
+        if (e->u.tuple_index.index >= td->count) {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "tuple index %zu out of range (len %zu)",
+                                   e->u.tuple_index.index, td->count);
+        }
+        e->type = td->types[e->u.tuple_index.index];
+        e->struct_id = td->struct_ids[e->u.tuple_index.index];
+        break;
+    }
     }
 }
 
@@ -394,10 +482,12 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                                    "undefined variable '%.*s'",
                                    (int)s->u.assign_s.name_len, s->u.assign_s.name);
         }
-        if (!sym->is_mut) {
-            cf_micro_diag_error_at(s->span.line, s->span.col,
-                                   "cannot assign to immutable variable '%.*s'",
-                                   (int)s->u.assign_s.name_len, s->u.assign_s.name);
+        if (s->u.assign_s.field || s->u.assign_s.index || s->u.assign_s.op != RS_ASSIGN_EQ) {
+            if (!sym->is_mut) {
+                cf_micro_diag_error_at(s->span.line, s->span.col,
+                                       "cannot assign to immutable variable '%.*s'",
+                                       (int)s->u.assign_s.name_len, s->u.assign_s.name);
+            }
         }
         if (s->u.assign_s.field) {
             if (sym->type != RS_TY_STRUCT) {
@@ -415,7 +505,15 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
             }
         }
         if (s->u.assign_s.index) {
-            if (sym->type != RS_TY_ARRAY) {
+            if (s->u.assign_s.field) {
+                int fid = find_field(ctx->mod, sym->struct_id,
+                                     s->u.assign_s.field, s->u.assign_s.field_len);
+                if (fid < 0 || ctx->mod->structs[sym->struct_id].fields[fid].type != RS_TY_ARRAY) {
+                    cf_micro_diag_error_at(s->span.line, s->span.col,
+                                           "index assignment on non-array field '%.*s'",
+                                           (int)s->u.assign_s.field_len, s->u.assign_s.field);
+                }
+            } else if (sym->type != RS_TY_ARRAY) {
                 cf_micro_diag_error_at(s->span.line, s->span.col,
                                        "index assignment on non-array variable '%.*s'",
                                        (int)s->u.assign_s.name_len, s->u.assign_s.name);

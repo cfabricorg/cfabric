@@ -71,8 +71,39 @@ void rs_module_free(RsModule *mod) {
     free(mod->consts);
     free(mod->structs);
     free(mod->enums);
+    free(mod->tuples);
     free(mod->fns);
     memset(mod, 0, sizeof(*mod));
+}
+
+int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_ids, size_t count) {
+    for (size_t i = 0; i < mod->tuple_count; i++) {
+        const RsTupleDef *td = &mod->tuples[i];
+        if (td->count != count) continue;
+        bool same = true;
+        for (size_t j = 0; j < count; j++) {
+            if (td->types[j] != types[j] || td->struct_ids[j] != struct_ids[j]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return (int)i;
+    }
+    if (mod->tuple_count == mod->tuple_cap) {
+        size_t ncap = mod->tuple_cap ? mod->tuple_cap * 2 : 8;
+        mod->tuples = (RsTupleDef *)realloc(mod->tuples, ncap * sizeof(RsTupleDef));
+        mod->tuple_cap = ncap;
+    }
+    RsTupleDef td;
+    memset(&td, 0, sizeof(td));
+    td.count = count;
+    for (size_t j = 0; j < count; j++) {
+        td.types[j] = types[j];
+        td.struct_ids[j] = struct_ids[j];
+    }
+    int id = (int)mod->tuple_count;
+    mod->tuples[mod->tuple_count++] = td;
+    return id;
 }
 
 int rs_find_const(const RsModule *mod, const char *name, size_t len) {
@@ -173,6 +204,7 @@ const char *rs_type_name(RsTypeKind kind) {
     case RS_TY_STRUCT:return "struct";
     case RS_TY_ENUM:  return "enum";
     case RS_TY_ARRAY: return "array";
+    case RS_TY_TUPLE: return "tuple";
     case RS_TY_INFER:
     default:          return "_";
     }
@@ -324,6 +356,18 @@ static void dump_expr(const RsExpr *e, MicroBuf *out, int depth) {
             dump_expr(e->u.method_call.args.items[i], out, depth);
         }
         mb_putc(out, ')');
+        break;
+    case RS_EXPR_TUPLE_LIT:
+        mb_putc(out, '(');
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++) {
+            if (i) mb_puts(out, ", ");
+            dump_expr(e->u.tuple_lit.elems.items[i], out, depth);
+        }
+        mb_putc(out, ')');
+        break;
+    case RS_EXPR_TUPLE_INDEX:
+        dump_expr(e->u.tuple_index.base, out, depth);
+        mb_printf(out, ".%zu", e->u.tuple_index.index);
         break;
     }
 }

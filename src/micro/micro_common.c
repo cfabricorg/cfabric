@@ -78,7 +78,7 @@ void mb_emit_prelude(MicroBuf *b) {
         "#include <stdbool.h>\n\n");
 }
 
-static void mb_emit_hls_fixedpoint_helpers(MicroBuf *b) {
+void mb_emit_hls_fixedpoint_helpers(MicroBuf *b) {
     mb_puts(b,
         "#include <stdint.h>\n"
         "static inline int16_t cf_q8_8_mul(int16_t a, int16_t b) {\n"

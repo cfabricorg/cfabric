@@ -227,6 +227,14 @@ static void borrow_expr(RsBorrowCtx *ctx, const RsExpr *e, bool consume) {
         }
         break;
     }
+    case RS_EXPR_TUPLE_LIT:
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++) {
+            borrow_expr(ctx, e->u.tuple_lit.elems.items[i], true);
+        }
+        break;
+    case RS_EXPR_TUPLE_INDEX:
+        borrow_expr(ctx, e->u.tuple_index.base, false);
+        break;
     }
 }
 
@@ -244,12 +252,18 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         break;
     case RS_STMT_ASSIGN: {
         borrow_expr(ctx, s->u.assign_s.value, true);
+        if (s->u.assign_s.index) borrow_expr(ctx, s->u.assign_s.index, false);
         RsBorrowSlot *slot = find_slot(ctx, s->u.assign_s.name, s->u.assign_s.name_len);
         if (!slot) break;
         if (s->u.assign_s.field || s->u.assign_s.index || s->u.assign_s.op != RS_ASSIGN_EQ) {
             check_live(ctx, s->u.assign_s.name, s->u.assign_s.name_len, s->span);
         } else {
-            /* Plain assignment re-initializes an uninitialized or moved binding. */
+            if (!slot->is_mut && slot->state != RS_STATE_UNINIT) {
+                cf_micro_diag_error_at(s->span.line, s->span.col,
+                                       "cannot assign to immutable variable '%.*s'",
+                                       (int)s->u.assign_s.name_len, s->u.assign_s.name);
+            }
+            /* Plain assignment initializes/re-initializes the binding. */
             slot->state = RS_STATE_INIT;
         }
         break;

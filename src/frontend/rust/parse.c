@@ -40,8 +40,28 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
 
     if (cur(p)->kind == RS_TOK_LPAREN) {
         advance(p);
+        if (match(p, RS_TOK_RPAREN)) return RS_TY_VOID;
+        RsTypeKind types[8];
+        int sids[8];
+        size_t count = 0;
+        for (;;) {
+            if (count >= 8) {
+                cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                       "too many tuple elements (max 8)");
+            }
+            sids[count] = -1;
+            types[count] = parse_type_full(p, &sids[count], NULL, NULL, NULL);
+            count++;
+            if (!match(p, RS_TOK_COMMA)) break;
+            if (cur(p)->kind == RS_TOK_RPAREN) break;
+        }
         expect(p, RS_TOK_RPAREN);
-        return RS_TY_VOID;
+        if (count == 1) {
+            if (out_struct_id) *out_struct_id = sids[0];
+            return types[0];
+        }
+        if (out_struct_id) *out_struct_id = rs_intern_tuple(p->mod, types, sids, count);
+        return RS_TY_TUPLE;
     }
     if (match(p, RS_TOK_LBRACKET)) {
         int esid = -1;
@@ -169,7 +189,12 @@ static RsExpr *parse_primary(RsParser *p) {
                     pat.is_wildcard = true;
                 } else {
                     pat.lo = parse_primary(p);
-                    if (match(p, RS_TOK_DOTDOTEQ)) {
+                    if (pat.lo->kind == RS_EXPR_PATH && pat.lo->u.path.is_call &&
+                        pat.lo->u.path.args.count == 1 &&
+                        pat.lo->u.path.args.items[0]->kind == RS_EXPR_VAR) {
+                        pat.bind_name = pat.lo->u.path.args.items[0]->u.var.name;
+                        pat.bind_len = pat.lo->u.path.args.items[0]->u.var.len;
+                    } else if (match(p, RS_TOK_DOTDOTEQ)) {
                         pat.is_range = true;
                         pat.hi = parse_primary(p);
                     }
@@ -200,9 +225,24 @@ static RsExpr *parse_primary(RsParser *p) {
     }
     if (tok.kind == RS_TOK_LPAREN) {
         advance(p);
-        RsExpr *e = parse_expr(p);
+        RsExpr *first = parse_expr(p);
+        if (match(p, RS_TOK_COMMA)) {
+            RsExpr *t = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_LIT, tok.span);
+            t->type = RS_TY_TUPLE;
+            t->struct_id = -1;
+            rs_expr_list_push(&p->mod->arena, &t->u.tuple_lit.elems, first);
+            if (cur(p)->kind != RS_TOK_RPAREN) {
+                for (;;) {
+                    rs_expr_list_push(&p->mod->arena, &t->u.tuple_lit.elems, parse_expr(p));
+                    if (!match(p, RS_TOK_COMMA)) break;
+                    if (cur(p)->kind == RS_TOK_RPAREN) break;
+                }
+            }
+            expect(p, RS_TOK_RPAREN);
+            return t;
+        }
         expect(p, RS_TOK_RPAREN);
-        return e;
+        return first;
     }
     if (tok.kind == RS_TOK_IF) {
         advance(p);
@@ -325,6 +365,16 @@ static RsExpr *parse_postfix(RsParser *p) {
     RsExpr *e = parse_primary(p);
     for (;;) {
         if (match(p, RS_TOK_DOT)) {
+            if (cur(p)->kind == RS_TOK_INT) {
+                RsTok idx = *cur(p);
+                advance(p);
+                RsExpr *ti = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_INDEX, idx.span);
+                ti->u.tuple_index.base = e;
+                ti->u.tuple_index.index = (size_t)idx.int_val;
+                ti->struct_id = -1;
+                e = ti;
+                continue;
+            }
             RsTok fname = expect(p, RS_TOK_ID);
             if (match(p, RS_TOK_LPAREN)) {
                 RsExpr *mc = rs_new_expr(&p->mod->arena, RS_EXPR_METHOD_CALL, fname.span);
@@ -571,7 +621,10 @@ static void parse_block(RsParser *p, RsBlock *blk) {
         RsAssignOp aop;
         if ((expr->kind == RS_EXPR_VAR ||
              (expr->kind == RS_EXPR_FIELD && expr->u.field.base->kind == RS_EXPR_VAR) ||
-             (expr->kind == RS_EXPR_INDEX && expr->u.index.base->kind == RS_EXPR_VAR)) &&
+             (expr->kind == RS_EXPR_INDEX &&
+              (expr->u.index.base->kind == RS_EXPR_VAR ||
+               (expr->u.index.base->kind == RS_EXPR_FIELD &&
+                expr->u.index.base->u.field.base->kind == RS_EXPR_VAR)))) &&
             tok_to_assign_op(cur(p)->kind, &aop)) {
             RsSpan aspan = cur(p)->span;
             advance(p);
@@ -584,9 +637,15 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 s->u.assign_s.name_len = expr->u.field.base->u.var.len;
                 s->u.assign_s.field = expr->u.field.name;
                 s->u.assign_s.field_len = expr->u.field.name_len;
-            } else {
+            } else if (expr->u.index.base->kind == RS_EXPR_VAR) {
                 s->u.assign_s.name = expr->u.index.base->u.var.name;
                 s->u.assign_s.name_len = expr->u.index.base->u.var.len;
+                s->u.assign_s.index = expr->u.index.index;
+            } else {
+                s->u.assign_s.name = expr->u.index.base->u.field.base->u.var.name;
+                s->u.assign_s.name_len = expr->u.index.base->u.field.base->u.var.len;
+                s->u.assign_s.field = expr->u.index.base->u.field.name;
+                s->u.assign_s.field_len = expr->u.index.base->u.field.name_len;
                 s->u.assign_s.index = expr->u.index.index;
             }
             s->u.assign_s.op = aop;
@@ -673,12 +732,18 @@ static void parse_struct(RsParser *p) {
         RsTok fname = expect(p, RS_TOK_ID);
         expect(p, RS_TOK_COLON);
         int fsid = -1;
-        RsTypeKind fty = parse_type(p, &fsid);
+        RsTypeKind fety = RS_TY_INFER;
+        int fesid = -1;
+        size_t falen = 0;
+        RsTypeKind fty = parse_type_full(p, &fsid, &fety, &fesid, &falen);
         tmp[count++] = (RsStructField){
             .name = fname.text,
             .name_len = fname.text_len,
             .type = fty,
             .struct_id = fsid,
+            .elem_type = fety,
+            .elem_struct_id = fesid,
+            .array_len = falen,
             .span = fname.span
         };
         if (!match(p, RS_TOK_COMMA)) break;
@@ -742,15 +807,28 @@ static void parse_enum(RsParser *p) {
 
     RsEnumVariant tmp[64];
     size_t count = 0;
+    bool has_any_payload = false;
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
         if (count >= 64) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many enum variants (max 64)");
         }
         RsTok vname = expect(p, RS_TOK_ID);
+        bool has_payload = false;
+        RsTypeKind pty = RS_TY_INFER;
+        int psid = -1;
+        if (match(p, RS_TOK_LPAREN)) {
+            has_payload = true;
+            has_any_payload = true;
+            pty = parse_type(p, &psid);
+            expect(p, RS_TOK_RPAREN);
+        }
         tmp[count++] = (RsEnumVariant){
             .name = vname.text,
             .name_len = vname.text_len,
+            .has_payload = has_payload,
+            .payload_type = pty,
+            .payload_struct_id = psid,
             .span = vname.span
         };
         if (!match(p, RS_TOK_COMMA)) break;
@@ -762,6 +840,7 @@ static void parse_enum(RsParser *p) {
     ed.name = name.text;
     ed.name_len = name.text_len;
     ed.variant_count = count;
+    ed.has_any_payload = has_any_payload;
     ed.span = etok.span;
     if (count > 0) {
         ed.variants = (RsEnumVariant *)rs_alloc(&p->mod->arena, count * sizeof(RsEnumVariant));

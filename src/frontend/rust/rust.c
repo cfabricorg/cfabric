@@ -15,10 +15,7 @@ void rust_compile_pipeline(const char *source, const char *path) {
     MicroBuf out;
     mb_init(&out);
     if (strstr(source, "cf_q") != NULL) {
-        /* Fixed-point HLS helpers are emitted by micro_compile(); fall back
-         * to C99 prelude + helpers via emit_c. */
-        mb_puts(&out,
-                "/* cf_q* fixed-point helpers require micro prelude */\n");
+        mb_emit_hls_fixedpoint_helpers(&out);
     }
 
     RsModule mod;

@@ -109,7 +109,8 @@ typedef enum {
     RS_TY_F64,
     RS_TY_STRUCT,
     RS_TY_ENUM,
-    RS_TY_ARRAY
+    RS_TY_ARRAY,
+    RS_TY_TUPLE
 } RsTypeKind;
 
 typedef struct {
@@ -165,7 +166,9 @@ typedef enum {
     RS_EXPR_INDEX,
     RS_EXPR_PATH,
     RS_EXPR_MATCH,
-    RS_EXPR_METHOD_CALL
+    RS_EXPR_METHOD_CALL,
+    RS_EXPR_TUPLE_LIT,
+    RS_EXPR_TUPLE_INDEX
 } RsExprKind;
 
 typedef enum {
@@ -223,6 +226,8 @@ typedef struct {
     bool is_range;
     RsExpr *lo;
     RsExpr *hi;
+    const char *bind_name;
+    size_t bind_len;
 } RsMatchPat;
 
 typedef struct {
@@ -296,6 +301,13 @@ struct RsExpr {
             int recv_struct_id;
             bool recv_is_ref;
         } method_call;
+        struct {
+            RsExprList elems;
+        } tuple_lit;
+        struct {
+            RsExpr *base;
+            size_t index;
+        } tuple_index;
     } u;
 };
 
@@ -414,6 +426,9 @@ typedef struct {
     size_t name_len;
     RsTypeKind type;
     int struct_id;
+    RsTypeKind elem_type;
+    int elem_struct_id;
+    size_t array_len;
     RsSpan span;
 } RsStructField;
 
@@ -439,6 +454,9 @@ typedef struct {
 typedef struct {
     const char *name;
     size_t name_len;
+    bool has_payload;
+    RsTypeKind payload_type;
+    int payload_struct_id;
     RsSpan span;
 } RsEnumVariant;
 
@@ -447,8 +465,15 @@ typedef struct {
     size_t name_len;
     RsEnumVariant *variants;
     size_t variant_count;
+    bool has_any_payload;
     RsSpan span;
 } RsEnumDef;
+
+typedef struct {
+    RsTypeKind types[8];
+    int struct_ids[8];
+    size_t count;
+} RsTupleDef;
 
 typedef struct {
     RsArena arena;
@@ -461,6 +486,9 @@ typedef struct {
     RsEnumDef *enums;
     size_t enum_count;
     size_t enum_cap;
+    RsTupleDef *tuples;
+    size_t tuple_count;
+    size_t tuple_cap;
     RsFn *fns;
     size_t fn_count;
     size_t fn_cap;
@@ -486,6 +514,7 @@ int rs_find_struct(const RsModule *mod, const char *name, size_t len);
 int rs_find_enum(const RsModule *mod, const char *name, size_t len);
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len);
 int rs_find_const(const RsModule *mod, const char *name, size_t len);
+int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_ids, size_t count);
 void rs_ast_dump(const RsModule *mod, MicroBuf *out);
 
 /* Lexer (lex.c) */
