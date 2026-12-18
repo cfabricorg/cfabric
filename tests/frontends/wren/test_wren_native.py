@@ -9,8 +9,11 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 CFABRIC = os.path.join(ROOT, "cfabric")
 
 
-def run(args, cwd=None):
-    return subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE,
+def run(args, cwd=None, env=None):
+    e = os.environ.copy()
+    if env:
+        e.update(env)
+    return subprocess.run(args, cwd=cwd, env=e, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, text=True)
 
 
@@ -105,6 +108,26 @@ var p = Point.new(2, 3).scale(2)
 System.print(p.x + p.y)
 System.print(Point.new(1, 4).sum)
 """),
+    ("argument_order", "a\nb\nc\nabc\n", r"""
+class Trace {
+  construct new() {
+    _s = ""
+  }
+  mark(x) {
+    _s = _s + x
+    return x
+  }
+  s { _s }
+  static take(a, b, c) {
+    System.print(a)
+    System.print(b)
+    System.print(c)
+  }
+}
+var t = Trace.new()
+Trace.take(t.mark("a"), t.mark("b"), t.mark("c"))
+System.print(t.s)
+"""),
     ("control_flow_and_values", "12\n10\nabcd\ntrue\nnull\nxy\ntrue\nyes\n5\n", r"""
 var total = 0
 for (i in 1..5) {
@@ -152,7 +175,13 @@ def main():
                 print(f"FAIL native {name}: rc={rn.returncode} "
                       f"out={rn.stdout!r} err={rn.stderr!r}")
                 return 1
-            print(f"PASS {name} (native == hosted VM)")
+            rg = run([CFABRIC, "--lang=wren-native", src],
+                     env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+            if rg.returncode != 0 or rg.stdout != expected:
+                print(f"FAIL native-gc-stress {name}: rc={rg.returncode} "
+                      f"out={rg.stdout!r} err={rg.stderr!r}")
+                return 1
+            print(f"PASS {name} (native == hosted VM; GC stress)")
         # One case compiled to a real standalone native executable.
         first = os.path.join(tmp, DIFF_CASES[0][0] + ".wren")
         exe = os.path.join(tmp, "native_exe")
@@ -165,6 +194,52 @@ def main():
             print(f"FAIL native executable output: {r.stdout!r}")
             return 1
         print("PASS native executable (-o)")
+
+        # Allocation-heavy loop: nested getters, field replacement and string
+        # concatenation must survive collect-on-every-allocation without
+        # exhausting roots or growing the heap indefinitely.
+        gc_src = r"""
+class Node {
+  construct new(v) {
+    _v = v
+  }
+  v { _v }
+  toString { "n" }
+}
+class Holder {
+  construct new(x) {
+    _x = x
+  }
+  set(x) {
+    _x = x
+  }
+  get { _x }
+}
+var h = Holder.new(Node.new(0))
+var i = 0
+var total = 0
+while (i < 2000) {
+  var n = Node.new(i)
+  h.set(n)
+  var s = "a" + "b"
+  total = total + h.get.v
+  i = i + 1
+}
+System.print(total)
+System.print(h.get.v)
+System.print(h.get)
+"""
+        gc_src_path = os.path.join(tmp, "gc_alloc.wren")
+        with open(gc_src_path, "w") as f:
+            f.write(gc_src)
+        gc_expected = "1999000\n1999\nn\n"
+        rg = run([CFABRIC, "--lang=wren-native", gc_src_path],
+                 env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+        if rg.returncode != 0 or rg.stdout != gc_expected:
+            print(f"FAIL allocation/GC stress: rc={rg.returncode} "
+                  f"out={rg.stdout!r} err={rg.stderr!r}")
+            return 1
+        print("PASS allocation loop under GC stress")
 
         # Runtime errors use exit 70, like Wren runtime failures.
         runtime_errors = [

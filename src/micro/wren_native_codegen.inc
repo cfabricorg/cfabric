@@ -8,7 +8,11 @@ typedef struct WrnCodegen {
     WClass *current_class;
     WMethod *current_method;
     int ic_next;
-    int tmp_next;
+    int tmp_next;          /* unique ids for for-loop temporaries */
+    int temp_next;         /* unique ids for expression root temporaries */
+    int func_temp_start;   /* first root temporary of the current function */
+    WLocal **func_locals;  /* local slots rooted for the current function */
+    int nfunc_locals, capfunc_locals;
 } WrnCodegen;
 
 static char *wrng_fmt(WArena *a, const char *fmt, ...) {
@@ -61,9 +65,10 @@ static void wrn_c_string(WrnCodegen *g, const char *s) {
     mb_putc(g->out, '"');
 }
 
-/* A compact boxed-value runtime is emitted with the program.  It deliberately
- * keeps values as a flat struct (no NaN-tagging in the native slice yet) and
- * allocates through libc; collection is deferred until the GC milestone. */
+/* A compact boxed-value runtime is emitted with the program.  Values remain
+ * flat tagged structs, while strings and instances share a GC header and an
+ * allocation list.  Collection is precise and non-moving; generated frames
+ * keep every local/temporary WrnVal slot on the shadow root stack. */
 static void wrn_emit_runtime(WrnCodegen *g) {
     MicroBuf *o = g->out;
     mb_emit_prelude(o);
@@ -77,11 +82,27 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#define WRV_CLASS 5\n"
         "#define WRN_INSTANCE 0\n"
         "#define WRN_STATIC 1\n"
-        "#define WRN_CTOR 2\n\n"
+        "#define WRN_CTOR 2\n"
+        "#define WRN_GC_STR 1\n"
+        "#define WRN_GC_OBJ 2\n"
+        "#define WRN_MAX_ROOTS 65536\n\n"
         "typedef struct WrnClass WrnClass;\n"
         "typedef struct WrnVal WrnVal;\n"
         "typedef struct WrnObj WrnObj;\n"
+        "typedef struct WrnStr WrnStr;\n"
+        "typedef struct WrnGC WrnGC;\n"
         "typedef WrnVal (*WrnFn)(WrnVal, int, WrnVal *);\n\n"
+        "struct WrnGC {\n"
+        "    int kind;\n"
+        "    int marked;\n"
+        "    size_t bytes;\n"
+        "    WrnGC *next;\n"
+        "};\n\n"
+        "struct WrnStr {\n"
+        "    WrnGC gc;\n"
+        "    size_t length;\n"
+        "    char *chars;\n"
+        "};\n\n"
         "typedef struct WrnMethod {\n"
         "    int sym;\n"
         "    int kind;\n"
@@ -94,6 +115,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    int nmethods;\n"
         "};\n\n"
         "struct WrnObj {\n"
+        "    WrnGC gc;\n"
         "    WrnClass *cls;\n"
         "    int nfields;\n"
         "    WrnVal *fields;\n"
@@ -102,7 +124,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    int tag;\n"
         "    double num;\n"
         "    int boolean;\n"
-        "    const char *str;\n"
+        "    WrnStr *str;\n"
         "    WrnObj *obj;\n"
         "    WrnClass *cls;\n"
         "};\n\n"
@@ -115,6 +137,85 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    fprintf(stderr, \"wren-native: runtime error: %s\\n\", msg);\n"
         "    exit(70);\n"
         "}\n\n"
+        "static WrnVal **wrn_gc_globals = 0;\n"
+        "static int wrn_gc_nglobals = 0;\n"
+        "static WrnVal *wrn_root_slots[WRN_MAX_ROOTS];\n"
+        "static size_t wrn_root_top = 0;\n"
+        "static WrnGC *wrn_gc_objects = 0;\n"
+        "static size_t wrn_gc_bytes = 0;\n"
+        "static size_t wrn_gc_threshold = 1024 * 1024;\n"
+        "static int wrn_gc_stress = 0;\n"
+        "static WrnGC **wrn_gc_mark_stack = 0;\n"
+        "static size_t wrn_gc_mark_top = 0;\n"
+        "static size_t wrn_gc_mark_cap = 0;\n\n"
+        "static void wrn_root_push(WrnVal *slot) {\n"
+        "    if (wrn_root_top >= WRN_MAX_ROOTS) wrn_fail(\"shadow root stack overflow\");\n"
+        "    wrn_root_slots[wrn_root_top++] = slot;\n"
+        "}\n"
+        "static void wrn_root_pop_to(size_t base) {\n"
+        "    if (base <= wrn_root_top) wrn_root_top = base;\n"
+        "}\n"
+        "static void wrn_gc_set_globals(WrnVal **roots, int count) {\n"
+        "    wrn_gc_globals = roots;\n"
+        "    wrn_gc_nglobals = count;\n"
+        "}\n"
+        "static void wrn_gc_begin(void) {\n"
+        "    const char *s = getenv(\"CF_WREN_NATIVE_GC_STRESS\");\n"
+        "    if (s && s[0] && strcmp(s, \"0\") != 0) wrn_gc_stress = 1;\n"
+        "}\n\n"
+        "static void wrn_gc_mark_gc(WrnGC *gc) {\n"
+        "    if (!gc || gc->marked) return;\n"
+        "    gc->marked = 1;\n"
+        "    if (wrn_gc_mark_top == wrn_gc_mark_cap) {\n"
+        "        size_t ncap = wrn_gc_mark_cap ? wrn_gc_mark_cap * 2 : 64;\n"
+        "        WrnGC **ns = (WrnGC **)realloc(wrn_gc_mark_stack, ncap * sizeof(WrnGC *));\n"
+        "        if (!ns) wrn_fail(\"out of memory while marking\");\n"
+        "        wrn_gc_mark_stack = ns;\n"
+        "        wrn_gc_mark_cap = ncap;\n"
+        "    }\n"
+        "    wrn_gc_mark_stack[wrn_gc_mark_top++] = gc;\n"
+        "}\n"
+        "static void wrn_gc_mark_val(WrnVal v) {\n"
+        "    if (v.tag == WRV_OBJ && v.obj) wrn_gc_mark_gc(&v.obj->gc);\n"
+        "    else if (v.tag == WRV_STR && v.str) wrn_gc_mark_gc(&v.str->gc);\n"
+        "}\n"
+        "static void wrn_gc_collect(void) {\n"
+        "    for (int i = 0; i < wrn_gc_nglobals; i++) wrn_gc_mark_val(*wrn_gc_globals[i]);\n"
+        "    for (size_t i = 0; i < wrn_root_top; i++) wrn_gc_mark_val(*wrn_root_slots[i]);\n"
+        "    while (wrn_gc_mark_top > 0) {\n"
+        "        WrnGC *gc = wrn_gc_mark_stack[--wrn_gc_mark_top];\n"
+        "        if (gc->kind == WRN_GC_OBJ) {\n"
+        "            WrnObj *obj = (WrnObj *)gc;\n"
+        "            for (int i = 0; i < obj->nfields; i++) wrn_gc_mark_val(obj->fields[i]);\n"
+        "        }\n"
+        "    }\n"
+        "    WrnGC **link = &wrn_gc_objects;\n"
+        "    wrn_gc_bytes = 0;\n"
+        "    while (*link) {\n"
+        "        WrnGC *gc = *link;\n"
+        "        if (!gc->marked) {\n"
+        "            *link = gc->next;\n"
+        "            free(gc);\n"
+        "        } else {\n"
+        "            gc->marked = 0;\n"
+        "            wrn_gc_bytes += gc->bytes;\n"
+        "            link = &gc->next;\n"
+        "        }\n"
+        "    }\n"
+        "    wrn_gc_threshold = wrn_gc_bytes * 2;\n"
+        "    if (wrn_gc_threshold < 1024 * 1024) wrn_gc_threshold = 1024 * 1024;\n"
+        "}\n"
+        "static void wrn_gc_before_alloc(void) {\n"
+        "    if (wrn_gc_stress || wrn_gc_bytes > wrn_gc_threshold) wrn_gc_collect();\n"
+        "}\n"
+        "static void wrn_gc_register(WrnGC *gc, int kind, size_t bytes) {\n"
+        "    gc->kind = kind;\n"
+        "    gc->marked = 0;\n"
+        "    gc->bytes = bytes;\n"
+        "    gc->next = wrn_gc_objects;\n"
+        "    wrn_gc_objects = gc;\n"
+        "    wrn_gc_bytes += bytes;\n"
+        "}\n\n"
         "static WrnVal wrn_null(void) {\n"
         "    WrnVal v; memset(&v, 0, sizeof(v)); return v;\n"
         "}\n"
@@ -124,9 +225,19 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static WrnVal wrn_bool(int b) {\n"
         "    WrnVal v = wrn_null(); v.tag = WRV_BOOL; v.boolean = b != 0; return v;\n"
         "}\n"
-        "static WrnVal wrn_str(const char *s) {\n"
-        "    WrnVal v = wrn_null(); v.tag = WRV_STR; v.str = s; return v;\n"
+        "static WrnVal wrn_str_n(const char *s, size_t len) {\n"
+        "    wrn_gc_before_alloc();\n"
+        "    size_t bytes = sizeof(WrnStr) + len + 1;\n"
+        "    WrnStr *str = (WrnStr *)malloc(bytes);\n"
+        "    if (!str) wrn_fail(\"out of memory\");\n"
+        "    str->length = len;\n"
+        "    str->chars = (char *)(str + 1);\n"
+        "    if (len) memcpy(str->chars, s, len);\n"
+        "    str->chars[len] = '\\0';\n"
+        "    wrn_gc_register(&str->gc, WRN_GC_STR, bytes);\n"
+        "    WrnVal v = wrn_null(); v.tag = WRV_STR; v.str = str; return v;\n"
         "}\n"
+        "static WrnVal wrn_str(const char *s) { return wrn_str_n(s, strlen(s)); }\n"
         "static WrnVal wrn_obj_val(WrnObj *obj) {\n"
         "    WrnVal v = wrn_null(); v.tag = WRV_OBJ; v.obj = obj; return v;\n"
         "}\n"
@@ -134,16 +245,15 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    WrnVal v = wrn_null(); v.tag = WRV_CLASS; v.cls = cls; return v;\n"
         "}\n\n"
         "static WrnVal wrn_new_obj(WrnClass *cls) {\n"
-        "    WrnObj *obj = (WrnObj *)malloc(sizeof(WrnObj));\n"
+        "    wrn_gc_before_alloc();\n"
+        "    size_t bytes = sizeof(WrnObj) + (size_t)cls->nfields * sizeof(WrnVal);\n"
+        "    WrnObj *obj = (WrnObj *)malloc(bytes);\n"
         "    if (!obj) wrn_fail(\"out of memory\");\n"
         "    obj->cls = cls;\n"
         "    obj->nfields = cls->nfields;\n"
-        "    obj->fields = 0;\n"
-        "    if (cls->nfields > 0) {\n"
-        "        obj->fields = (WrnVal *)malloc(sizeof(WrnVal) * (size_t)cls->nfields);\n"
-        "        if (!obj->fields) wrn_fail(\"out of memory\");\n"
-        "        for (int i = 0; i < cls->nfields; i++) obj->fields[i] = wrn_null();\n"
-        "    }\n"
+        "    obj->fields = (WrnVal *)(obj + 1);\n"
+        "    for (int i = 0; i < cls->nfields; i++) obj->fields[i] = wrn_null();\n"
+        "    wrn_gc_register(&obj->gc, WRN_GC_OBJ, bytes);\n"
         "    return wrn_obj_val(obj);\n"
         "}\n\n"
         "static WrnVal wrn_field_get(WrnVal self, int slot) {\n"
@@ -168,12 +278,18 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static WrnVal wrn_add(WrnVal a, WrnVal b) {\n"
         "    if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.num + b.num);\n"
         "    if (a.tag == WRV_STR && b.tag == WRV_STR) {\n"
-        "        size_t n = strlen(a.str) + strlen(b.str);\n"
-        "        char *s = (char *)malloc(n + 1);\n"
-        "        if (!s) wrn_fail(\"out of memory\");\n"
-        "        memcpy(s, a.str, strlen(a.str));\n"
-        "        memcpy(s + strlen(a.str), b.str, strlen(b.str) + 1);\n"
-        "        return wrn_str(s);\n"
+        "        size_t la = a.str->length, lb = b.str->length;\n"
+        "        wrn_gc_before_alloc();\n"
+        "        size_t bytes = sizeof(WrnStr) + la + lb + 1;\n"
+        "        WrnStr *str = (WrnStr *)malloc(bytes);\n"
+        "        if (!str) wrn_fail(\"out of memory\");\n"
+        "        str->length = la + lb;\n"
+        "        str->chars = (char *)(str + 1);\n"
+        "        memcpy(str->chars, a.str->chars, la);\n"
+        "        memcpy(str->chars + la, b.str->chars, lb);\n"
+        "        str->chars[la + lb] = '\\0';\n"
+        "        wrn_gc_register(&str->gc, WRN_GC_STR, bytes);\n"
+        "        WrnVal v = wrn_null(); v.tag = WRV_STR; v.str = str; return v;\n"
         "    }\n"
         "    wrn_fail(\"operator '+' expects two numbers or two strings\");\n"
         "    return wrn_null();\n"
@@ -199,7 +315,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        case WRV_NULL: return wrn_bool(1);\n"
         "        case WRV_NUM: return wrn_bool(a.num == b.num);\n"
         "        case WRV_BOOL: return wrn_bool(a.boolean == b.boolean);\n"
-        "        case WRV_STR: return wrn_bool(strcmp(a.str, b.str) == 0);\n"
+        "        case WRV_STR: return wrn_bool(strcmp(a.str->chars, b.str->chars) == 0);\n"
         "        case WRV_OBJ: return wrn_bool(a.obj == b.obj);\n"
         "        case WRV_CLASS: return wrn_bool(a.cls == b.cls);\n"
         "    }\n"
@@ -239,13 +355,13 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        fputs(buf, stdout); return;\n"
         "    }\n"
         "    if (v.tag == WRV_BOOL) { fputs(v.boolean ? \"true\" : \"false\", stdout); return; }\n"
-        "    if (v.tag == WRV_STR) { fputs(v.str, stdout); return; }\n"
+        "    if (v.tag == WRV_STR) { fputs(v.str->chars, stdout); return; }\n"
         "    if (v.tag == WRV_CLASS) { fputs(v.cls->name, stdout); return; }\n"
         "    if (v.tag == WRV_OBJ && v.obj) {\n"
         "        const WrnMethod *m = wrn_lookup(v.obj->cls, wrn_tostring_sym, WRV_OBJ);\n"
         "        if (m) {\n"
         "            WrnVal s = m->fn(v, 0, 0);\n"
-        "            if (s.tag == WRV_STR) { fputs(s.str, stdout); return; }\n"
+        "            if (s.tag == WRV_STR) { fputs(s.str->chars, stdout); return; }\n"
         "        }\n"
         "        printf(\"instance of %s\", v.obj->cls->name);\n"
         "        return;\n"
@@ -258,9 +374,6 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "}\n"
         "static void wrn_print0(int newline) { if (newline) fputc('\\n', stdout); }\n\n");
 }
-
-static void wrn_emit_expr(WrnCodegen *g, WExpr *e);
-static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent);
 
 static const char *wrn_binop_fn(WBinOp op) {
     switch (op) {
@@ -286,55 +399,43 @@ static int wrn_next_ic(WrnCodegen *g, int line, int col) {
     return id;
 }
 
-static void wrn_emit_call_array(WrnCodegen *g, WExpr *e) {
-    mb_printf(g->out, "%d, ", e->as.call.nargs);
-    if (e->as.call.nargs == 0) {
-        mb_puts(g->out, "0");
-        return;
-    }
-    mb_puts(g->out, "(WrnVal[]){");
-    for (int i = 0; i < e->as.call.nargs; i++) {
-        if (i) mb_puts(g->out, ", ");
-        wrn_emit_expr(g, e->as.call.args[i]);
-    }
-    mb_puts(g->out, "}");
+static int wrn_new_temp(WrnCodegen *g) {
+    return g->temp_next++;
 }
 
-static void wrn_emit_receiver(WrnCodegen *g, WExpr *recv) {
-    if (!recv) mb_puts(g->out, "self");
-    else wrn_emit_expr(g, recv);
+static void wrn_temp_ref(WrnCodegen *g, int id) {
+    mb_printf(g->out, "wrn_t%d", id);
 }
 
-static void wrn_emit_value_assign(WrnCodegen *g, WExpr *target, WExpr *value,
-                                  WBinOp compound_op, bool compound) {
-    if (target->kind == WE_VAR) {
-        const char *name = wrn_local_c(g, target->local);
-        mb_putc(g->out, '(');
-        mb_puts(g->out, name);
-        if (compound) {
-            mb_printf(g->out, " = %s(", wrn_binop_fn(compound_op));
-            mb_puts(g->out, name);
-            mb_puts(g->out, ", ");
-            wrn_emit_expr(g, value);
-            mb_puts(g->out, "))");
-        } else {
-            mb_puts(g->out, " = ");
-            wrn_emit_expr(g, value);
-            mb_putc(g->out, ')');
-        }
-        return;
+static void wrn_begin_function(WrnCodegen *g) {
+    g->func_temp_start = g->temp_next;
+    g->nfunc_locals = 0;
+}
+
+static void wrn_add_func_local(WrnCodegen *g, WLocal *l) {
+    for (int i = 0; i < g->nfunc_locals; i++) {
+        if (g->func_locals[i]->id == l->id) return;
     }
-    // Field assignment.
-    mb_printf(g->out, "wrn_field_set(self, %d, ", target->field->slot);
-    if (compound) {
-        mb_printf(g->out, "%s(wrn_field_get(self, %d), ",
-                  wrn_binop_fn(compound_op), target->field->slot);
-        wrn_emit_expr(g, value);
-        mb_puts(g->out, ")");
-    } else {
-        wrn_emit_expr(g, value);
+    if (g->nfunc_locals == g->capfunc_locals) {
+        int ncap = g->capfunc_locals ? g->capfunc_locals * 2 : 8;
+        g->func_locals = (WLocal **)w_array_grow(g->arena, g->func_locals,
+                                                 (size_t)g->nfunc_locals,
+                                                 (size_t)ncap, sizeof(WLocal *));
+        g->capfunc_locals = ncap;
     }
-    mb_putc(g->out, ')');
+    g->func_locals[g->nfunc_locals++] = l;
+}
+
+static void wrn_emit_expr(WrnCodegen *g, WExpr *e);
+static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent);
+
+/* Emit `wrn_tN = <expr>` without enclosing parentheses and return N.  Callers
+ * place it inside a comma expression so evaluation order is explicit. */
+static int wrn_emit_temp_assign(WrnCodegen *g, WExpr *e) {
+    int t = wrn_new_temp(g);
+    mb_printf(g->out, "wrn_t%d = ", t);
+    wrn_emit_expr(g, e);
+    return t;
 }
 
 static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
@@ -387,61 +488,96 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
             mb_printf(g->out, "wrn_field_get(self, %d)", e->field->slot);
             break;
         case WE_ASSIGN:
-            wrn_emit_value_assign(g, e->as.assign.target, e->as.assign.value,
-                                  e->as.assign.op, false);
+        case WE_COMPOUND: {
+            WExpr *target = e->as.assign.target;
+            bool compound = e->kind == WE_COMPOUND;
+            WBinOp op = e->as.assign.op;
+            mb_putc(g->out, '(');
+            int vt = wrn_emit_temp_assign(g, e->as.assign.value);
+            mb_puts(g->out, ", ");
+            if (target->kind == WE_VAR) {
+                const char *name = wrn_local_c(g, target->local);
+                mb_printf(g->out, "%s = ", name);
+                if (compound) {
+                    mb_printf(g->out, "%s(%s, ", wrn_binop_fn(op), name);
+                    wrn_temp_ref(g, vt);
+                    mb_putc(g->out, ')');
+                } else {
+                    wrn_temp_ref(g, vt);
+                }
+            } else {
+                mb_printf(g->out, "wrn_field_set(self, %d, ", target->field->slot);
+                if (compound) {
+                    mb_printf(g->out, "%s(wrn_field_get(self, %d), ",
+                              wrn_binop_fn(op), target->field->slot);
+                    wrn_temp_ref(g, vt);
+                    mb_putc(g->out, ')');
+                } else {
+                    wrn_temp_ref(g, vt);
+                }
+                mb_putc(g->out, ')');
+            }
+            mb_putc(g->out, ')');
             break;
-        case WE_COMPOUND:
-            wrn_emit_value_assign(g, e->as.assign.target, e->as.assign.value,
-                                  e->as.assign.op, true);
-            break;
+        }
         case WE_BINARY: {
             WBinOp op = e->as.binary.op;
-            if (op == WB_AND) {
-                mb_puts(g->out, "(wrn_as_bool(");
+            if (op == WB_AND || op == WB_OR) {
+                int lt = wrn_new_temp(g);
+                int rt = wrn_new_temp(g);
+                mb_putc(g->out, '(');
+                mb_printf(g->out, "wrn_t%d = ", lt);
                 wrn_emit_expr(g, e->as.binary.left);
-                mb_puts(g->out, ") ? wrn_bool(wrn_as_bool(");
-                wrn_emit_expr(g, e->as.binary.right);
-                mb_puts(g->out, ")) : wrn_bool(0))");
-            } else if (op == WB_OR) {
-                mb_puts(g->out, "(wrn_as_bool(");
-                wrn_emit_expr(g, e->as.binary.left);
-                mb_puts(g->out, ") ? wrn_bool(1) : wrn_bool(wrn_as_bool(");
-                wrn_emit_expr(g, e->as.binary.right);
-                mb_puts(g->out, ")))");
+                mb_printf(g->out, ", wrn_as_bool(wrn_t%d) ? ", lt);
+                if (op == WB_AND) {
+                    mb_printf(g->out, "(wrn_t%d = ", rt);
+                    wrn_emit_expr(g, e->as.binary.right);
+                    mb_printf(g->out, ", wrn_bool(wrn_as_bool(wrn_t%d))) : wrn_bool(0))",
+                              rt);
+                } else {
+                    mb_printf(g->out, "wrn_bool(1) : (wrn_t%d = ", rt);
+                    wrn_emit_expr(g, e->as.binary.right);
+                    mb_printf(g->out, ", wrn_bool(wrn_as_bool(wrn_t%d))))", rt);
+                }
             } else {
-                mb_printf(g->out, "%s(", wrn_binop_fn(op));
+                int lt = wrn_new_temp(g);
+                int rt = wrn_new_temp(g);
+                mb_putc(g->out, '(');
+                mb_printf(g->out, "wrn_t%d = ", lt);
                 wrn_emit_expr(g, e->as.binary.left);
-                mb_puts(g->out, ", ");
+                mb_printf(g->out, ", wrn_t%d = ", rt);
                 wrn_emit_expr(g, e->as.binary.right);
-                mb_putc(g->out, ')');
+                mb_printf(g->out, ", %s(wrn_t%d, wrn_t%d))",
+                          wrn_binop_fn(op), lt, rt);
             }
             break;
         }
-        case WE_UNARY:
-            if (e->as.unary.op == WU_NEG) {
-                mb_puts(g->out, "wrn_neg(");
-                wrn_emit_expr(g, e->as.unary.operand);
-                mb_putc(g->out, ')');
-            } else {
-                mb_puts(g->out, "wrn_not(");
-                wrn_emit_expr(g, e->as.unary.operand);
-                mb_putc(g->out, ')');
-            }
+        case WE_UNARY: {
+            mb_putc(g->out, '(');
+            int ot = wrn_emit_temp_assign(g, e->as.unary.operand);
+            mb_puts(g->out, ", ");
+            mb_puts(g->out, e->as.unary.op == WU_NEG ? "wrn_neg(" : "wrn_not(");
+            wrn_temp_ref(g, ot);
+            mb_puts(g->out, "))");
             break;
-        case WE_TERNARY:
-            mb_puts(g->out, "(wrn_as_bool(");
-            wrn_emit_expr(g, e->as.ternary.cond);
-            mb_puts(g->out, ") ? (");
+        }
+        case WE_TERNARY: {
+            mb_putc(g->out, '(');
+            int ct = wrn_emit_temp_assign(g, e->as.ternary.cond);
+            mb_printf(g->out, ", wrn_as_bool(wrn_t%d) ? (", ct);
             wrn_emit_expr(g, e->as.ternary.then_e);
-            mb_puts(g->out, ") : (");
+            mb_putc(g->out, ')');
+            mb_puts(g->out, " : (");
             wrn_emit_expr(g, e->as.ternary.else_e);
             mb_puts(g->out, "))");
             break;
+        }
         case WE_MEMBER: {
+            mb_putc(g->out, '(');
+            int rt = wrn_emit_temp_assign(g, e->receiver);
             int ic = wrn_next_ic(g, e->line, e->col);
-            mb_printf(g->out, "wrn_call_ic(&wrn_ic_pool[%d], ", ic);
-            wrn_emit_receiver(g, e->receiver);
-            mb_printf(g->out, ", %d, 0, 0)", e->native_sym);
+            mb_printf(g->out, ", wrn_call_ic(&wrn_ic_pool[%d], wrn_t%d, %d, 0, 0))",
+                      ic, rt, e->native_sym);
             break;
         }
         case WE_CALL:
@@ -450,19 +586,47 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                 if (e->as.call.nargs == 0) {
                     mb_printf(g->out, "wrn_print0(%d)", nl);
                 } else {
-                    mb_printf(g->out, "wrn_print(", nl);
-                    wrn_emit_expr(g, e->as.call.args[0]);
-                    mb_printf(g->out, ", %d)", nl);
+                    mb_putc(g->out, '(');
+                    int at = wrn_emit_temp_assign(g, e->as.call.args[0]);
+                    mb_printf(g->out, ", wrn_print(wrn_t%d, %d))", at, nl);
                 }
                 break;
             }
             {
                 int ic = wrn_next_ic(g, e->line, e->col);
+                int rt = -1;
+                int at[64];
+                mb_putc(g->out, '(');
+                bool any = false;
+                if (e->receiver) {
+                    rt = wrn_new_temp(g);
+                    mb_printf(g->out, "wrn_t%d = ", rt);
+                    wrn_emit_expr(g, e->receiver);
+                    any = true;
+                }
+                for (int i = 0; i < e->as.call.nargs; i++) {
+                    if (any) mb_puts(g->out, ", ");
+                    at[i] = wrn_new_temp(g);
+                    mb_printf(g->out, "wrn_t%d = ", at[i]);
+                    wrn_emit_expr(g, e->as.call.args[i]);
+                    any = true;
+                }
+                if (any) mb_puts(g->out, ", ");
                 mb_printf(g->out, "wrn_call_ic(&wrn_ic_pool[%d], ", ic);
-                wrn_emit_receiver(g, e->receiver);
-                mb_printf(g->out, ", %d, ", e->native_sym);
-                wrn_emit_call_array(g, e);
-                mb_putc(g->out, ')');
+                if (rt >= 0) mb_printf(g->out, "wrn_t%d", rt);
+                else mb_puts(g->out, "self");
+                mb_printf(g->out, ", %d, %d, ", e->native_sym, e->as.call.nargs);
+                if (e->as.call.nargs == 0) {
+                    mb_puts(g->out, "0");
+                } else {
+                    mb_puts(g->out, "(WrnVal[]){");
+                    for (int i = 0; i < e->as.call.nargs; i++) {
+                        if (i) mb_puts(g->out, ", ");
+                        wrn_temp_ref(g, at[i]);
+                    }
+                    mb_putc(g->out, '}');
+                }
+                mb_puts(g->out, "))");
             }
             break;
     }
@@ -485,13 +649,12 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             wrn_indent(g, indent);
             if (l->is_global) {
                 mb_printf(g->out, "%s = ", wrn_local_c(g, l));
-                wrn_emit_expr(g, st->as.var.init);
-                mb_puts(g->out, ";\n");
             } else {
-                mb_printf(g->out, "WrnVal %s = ", wrn_local_c(g, l));
-                wrn_emit_expr(g, st->as.var.init);
-                mb_puts(g->out, ";\n");
+                wrn_add_func_local(g, l);
+                mb_printf(g->out, "%s = ", wrn_local_c(g, l));
             }
+            wrn_emit_expr(g, st->as.var.init);
+            mb_puts(g->out, ";\n");
             return;
         }
         case WS_EXPR:
@@ -536,6 +699,7 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             return;
         case WS_FOR: {
             int tid = g->tmp_next++;
+            wrn_add_func_local(g, st->as.fors.local);
             wrn_indent(g, indent);
             mb_puts(g->out, "{\n");
             wrn_indent(g, indent + 1);
@@ -552,7 +716,7 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             mb_printf(g->out, "for (double wrn_fi%d = wrn_fs%d; wrn_fi%d %s wrn_fe%d; wrn_fi%d += 1.0) {\n",
                       tid, tid, tid, st->as.fors.exclusive ? "<" : "<=", tid, tid);
             wrn_indent(g, indent + 2);
-            mb_printf(g->out, "WrnVal %s = wrn_num(wrn_fi%d);\n",
+            mb_printf(g->out, "%s = wrn_num(wrn_fi%d);\n",
                       wrn_local_c(g, st->as.fors.local), tid);
             if (st->as.fors.body->kind == WS_BLOCK)
                 for (int i = 0; i < st->as.fors.body->as.block.n; i++)
@@ -575,16 +739,39 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             return;
         case WS_RETURN:
             wrn_indent(g, indent);
-            if (g->current_method && g->current_method->kind == WM_CTOR) {
-                mb_puts(g->out, "return self;\n");
-            } else if (!st->as.ret) {
-                mb_puts(g->out, "return wrn_null();\n");
-            } else {
-                mb_puts(g->out, "return ");
+            mb_puts(g->out, "wrn_ret = ");
+            if (g->current_method && g->current_method->kind == WM_CTOR)
+                mb_puts(g->out, "self");
+            else if (!st->as.ret)
+                mb_puts(g->out, "wrn_null()");
+            else
                 wrn_emit_expr(g, st->as.ret);
-                mb_puts(g->out, ";\n");
-            }
+            mb_puts(g->out, ";\n");
+            wrn_indent(g, indent);
+            mb_puts(g->out, "wrn_root_pop_to(wrn_gc_base);\n");
+            wrn_indent(g, indent);
+            mb_puts(g->out, "return wrn_ret;\n");
             return;
+    }
+}
+
+static void wrn_emit_root_decls(WrnCodegen *g) {
+    for (int i = 0; i < g->nfunc_locals; i++) {
+        mb_printf(g->out, "    WrnVal %s = wrn_null();\n",
+                  wrn_local_c(g, g->func_locals[i]));
+    }
+    for (int t = g->func_temp_start; t < g->temp_next; t++) {
+        mb_printf(g->out, "    WrnVal wrn_t%d = wrn_null();\n", t);
+    }
+}
+
+static void wrn_emit_root_pushes(WrnCodegen *g) {
+    for (int i = 0; i < g->nfunc_locals; i++) {
+        mb_printf(g->out, "    wrn_root_push(&%s);\n",
+                  wrn_local_c(g, g->func_locals[i]));
+    }
+    for (int t = g->func_temp_start; t < g->temp_next; t++) {
+        mb_printf(g->out, "    wrn_root_push(&wrn_t%d);\n", t);
     }
 }
 
@@ -599,26 +786,48 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
     g->current_class = m->owner;
     g->current_method = m;
 
-    wrn_emit_signature(g, m);
-    mb_puts(g->out, " {\n");
-    mb_puts(g->out, "    (void)self; (void)argc; (void)argv;\n");
-    if (m->kind == WM_CTOR) {
-        mb_printf(g->out, "    self = wrn_new_obj(&%s);\n", wrn_class_c(g, m->owner));
-    }
-    for (int i = 0; i < m->nparams; i++) {
-        mb_printf(g->out, "    WrnVal %s = (argc > %d) ? argv[%d] : wrn_null();\n",
-                  wrn_local_c(g, m->params[i].local), i, i);
-    }
+    wrn_begin_function(g);
+    for (int i = 0; i < m->nparams; i++)
+        wrn_add_func_local(g, m->params[i].local);
+
+    MicroBuf body;
+    mb_init(&body);
+    MicroBuf *saved_out = g->out;
+    g->out = &body;
     if (m->kind == WM_GETTER) {
-        mb_puts(g->out, "    return ");
+        mb_puts(&body, "    wrn_ret = ");
         wrn_emit_expr(g, m->getter_expr);
-        mb_puts(g->out, ";\n");
+        mb_puts(&body, ";\n");
     } else {
         wrn_emit_stmt(g, m->body, 1);
-        if (m->kind == WM_CTOR) mb_puts(g->out, "    return self;\n");
-        else mb_puts(g->out, "    return wrn_null();\n");
     }
+    g->out = saved_out;
+
+    wrn_emit_signature(g, m);
+    mb_puts(g->out, " {\n");
+    mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
+    mb_puts(g->out, "    wrn_root_push(&self);\n");
+    mb_puts(g->out, "    for (int wrn_ri = 0; wrn_ri < argc; wrn_ri++) wrn_root_push(&argv[wrn_ri]);\n");
+    mb_puts(g->out, "    WrnVal wrn_ret = wrn_null();\n");
+    wrn_emit_root_decls(g);
+    wrn_emit_root_pushes(g);
+    mb_puts(g->out, "    (void)self; (void)argc; (void)argv;\n");
+    if (m->kind == WM_CTOR)
+        mb_printf(g->out, "    self = wrn_new_obj(&%s);\n", wrn_class_c(g, m->owner));
+    for (int i = 0; i < m->nparams; i++) {
+        mb_printf(g->out, "    %s = (argc > %d) ? argv[%d] : wrn_null();\n",
+                  wrn_local_c(g, m->params[i].local), i, i);
+    }
+    if (body.len) mb_puts(g->out, body.data);
+    if (m->kind != WM_GETTER) {
+        if (m->kind == WM_CTOR) mb_puts(g->out, "    wrn_ret = self;\n");
+        else mb_puts(g->out, "    wrn_ret = wrn_null();\n");
+    }
+    mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n");
+    mb_puts(g->out, "    return wrn_ret;\n");
     mb_puts(g->out, "}\n\n");
+
+    mb_free(&body);
     g->current_class = saved_c;
     g->current_method = saved_m;
 }
@@ -638,7 +847,6 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
 
     wrn_emit_runtime(&g);
 
-    // Method prototypes.
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
         for (int j = 0; j < c->nmethods; j++) {
@@ -648,7 +856,6 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     }
     mb_puts(out, "\n");
 
-    // Per-class method tables and descriptors.
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
         if (c->nmethods > 0) {
@@ -669,27 +876,51 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     }
     mb_puts(out, "\n");
 
-    // Module globals and monomorphic call-site cache slots.
     for (int i = 0; i < info->nglobals; i++) {
         mb_printf(out, "static WrnVal %s;\n", wrn_local_c(&g, info->globals[i]));
+    }
+    if (info->nglobals > 0) {
+        mb_puts(out, "static WrnVal *wrn_global_roots[] = {");
+        for (int i = 0; i < info->nglobals; i++) {
+            if (i) mb_puts(out, ", ");
+            mb_printf(out, "&%s", wrn_local_c(&g, info->globals[i]));
+        }
+        mb_puts(out, "};\n");
     }
     mb_puts(out, "#define WRN_MAX_IC 4096\n");
     mb_puts(out, "static WrnIC wrn_ic_pool[WRN_MAX_IC];\n\n");
 
-    // Compiled methods.
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
         for (int j = 0; j < c->nmethods; j++)
             wrn_emit_method(&g, &c->methods[j]);
     }
 
-    mb_puts(out, "int main(void) {\n");
-    mb_printf(out, "    wrn_tostring_sym = %d;\n", info->tostring_sym);
+    wrn_begin_function(&g);
     g.current_class = NULL;
     g.current_method = NULL;
+    MicroBuf top_body;
+    mb_init(&top_body);
+    MicroBuf *saved_out = g.out;
+    g.out = &top_body;
     for (int i = 0; i < program->ntop; i++) {
         WStmt *st = program->top[i];
         if (st->kind != WS_CLASS) wrn_emit_stmt(&g, st, 1);
     }
+    g.out = saved_out;
+
+    mb_puts(out, "int main(void) {\n");
+    mb_puts(out, "    size_t wrn_gc_base = wrn_root_top;\n");
+    mb_puts(out, "    wrn_gc_begin();\n");
+    if (info->nglobals > 0)
+        mb_printf(out, "    wrn_gc_set_globals(wrn_global_roots, %d);\n", info->nglobals);
+    else
+        mb_puts(out, "    wrn_gc_set_globals(0, 0);\n");
+    wrn_emit_root_decls(&g);
+    wrn_emit_root_pushes(&g);
+    mb_printf(out, "    wrn_tostring_sym = %d;\n", info->tostring_sym);
+    if (top_body.len) mb_puts(out, top_body.data);
+    mb_puts(out, "    wrn_root_pop_to(wrn_gc_base);\n");
     mb_puts(out, "    return 0;\n}\n");
+    mb_free(&top_body);
 }
