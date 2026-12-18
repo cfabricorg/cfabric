@@ -62,7 +62,7 @@
 #define GB_ROW_BYTES      40u     /* 160 pixels / 4 */
 #define PROGRESS_ROWS     28u
 #define PROGRESS_INTERVAL 16u
-#define PROGRESS_HINT     50000u  /* approximate LCD-on point for Mandelbrot */
+#define PROGRESS_HINT     21286u  /* exact LCD-on frame for mandel_gb.gb */
 
 #ifndef GB_DOS_DEFAULT_FRAMES
 #define GB_DOS_DEFAULT_FRAMES 120u

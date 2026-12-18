@@ -137,7 +137,7 @@ and runs frame-at-a-time:
   tearing and flicker.
 - **LCD-off progress display**: while the Game Boy LCD is off
   (`io[0x40] & 0x80 == 0`), the front end skips the center blit and draws
-  `FRAMES nnnnnn` plus an approximate 50,000-frame progress bar in the top
+  `FRAMES nnnnnn` plus an progress bar calibrated to the 21,286-frame Mandelbrot LCD-on point in the top
   border, refreshed every 16 frames. This makes the long Mandelbrot setup
   visibly alive instead of a blank screen; the display switches to the real
   framebuffer as soon as the ROM enables the LCD.
@@ -166,10 +166,10 @@ and runs frame-at-a-time:
           -o build/gb/GBDOS.EXE examples/c/gameboy/gb_dos.c
 ```
 
-A complete Mandelbrot render needs roughly 20,000-50,000 Game Boy frames before
-the ROM enables the LCD (`LCDC=0x91`); on DOSBox classic's interpreter core
-(the Homebrew Apple Silicon build has no dynamic core) each frame costs roughly
-0.25-0.3 s, so the full image still takes hours. The progress counter/bar is
+The Mandelbrot ROM enables the LCD (`LCDC=0x91`) only on frame 21,286; on
+DOSBox classic's interpreter core (the Homebrew Apple Silicon build has no
+dynamic core) each frame costs roughly 0.25-0.3 s, so the first visible image
+arrives after about 1.5-1.8 hours. The progress counter/bar is
 there to show that it is advancing; the test suite uses 10 frames for
 byte-for-byte parity plus `dmg-acid2` at 10 frames for a non-blank framebuffer
 check. On x86 hosts with DOSBox's dynamic core, or under DOSBox-X/Staging,
