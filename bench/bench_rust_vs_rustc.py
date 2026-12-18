@@ -16,7 +16,9 @@ BENCH_DIR = os.path.join(ROOT, "bench", "rust")
 WORKLOADS = ["crc32.rs", "chacha20.rs", "bf.rs", "fnv1a.rs", "adler32.rs", "sha256.rs", "micro_grep.rs"]
 
 
-def time_cmd(cmd, repeats):
+def time_cmd(cmd, repeats, warmup=0):
+    for _ in range(warmup):
+        subprocess.run(cmd, capture_output=True, text=True)
     times = []
     out = None
     for _ in range(repeats):
@@ -79,9 +81,9 @@ def main():
             rs0_comp_med, _, _ = time_cmd([rustc, "-C", "opt-level=0", "-C", "overflow-checks=no", "-o", bin_rs0, src], args.repeats)
             rsO_comp_med, _, _ = time_cmd([rustc, "-O", "-C", "overflow-checks=no", "-o", bin_rsO, src], args.repeats)
 
-            cf_run_med, _, cf_out = time_cmd([bin_cf], args.repeats)
-            _, _, rs0_out = time_cmd([bin_rs0], 1)
-            rsO_run_med, _, rsO_out = time_cmd([bin_rsO], args.repeats)
+            cf_run_med, _, cf_out = time_cmd([bin_cf], args.repeats, warmup=1)
+            _, _, rs0_out = time_cmd([bin_rs0], 1, warmup=1)
+            rsO_run_med, _, rsO_out = time_cmd([bin_rsO], args.repeats, warmup=1)
 
             # Differential JIT check too
             jit_res = subprocess.run([CF, src], capture_output=True, text=True)
