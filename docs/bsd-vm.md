@@ -35,7 +35,9 @@ system under QEMU, then runs:
   and dlopen client artifacts when a cross compiler produces TLSDESC relocs.
   DragonFly boot retries are configurable (`CF_BSD_RETRIES`,
   `CF_BSD_DRAGONFLY_TIMEOUT`), and helper unit tests cover FAT16 seeds,
-  firmware extraction/cache, decompression and retry behavior.
+  firmware extraction/cache, decompression and retry behavior. The runtime
+  check skips cleanly when a BSD loader rejects TLSDESC relocations (FreeBSD
+  14.5 x86-64 reports `Unsupported relocation type 36`).
 
 Coverage:
 

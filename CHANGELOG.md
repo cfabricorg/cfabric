@@ -31,6 +31,9 @@ All notable changes to CFabric are recorded here. The format follows
     and TLS directories; IA-32 accesses TLS through `FS:[0x2C]` and is
     runtime-tested under Wine, while ARM64 accesses it through the TEB `x18`
     pointer and is structurally tested.
+  - FreeBSD x86-64 QEMU validation was run against the new TLSDESC loader
+    check; FreeBSD 14.5's loader rejects `R_X86_64_TLSDESC` (relocation type
+    36), so the optional runtime test now skips that loader cleanly.
   - PE DLL TLS remains unsupported (executables use module index 0), as do
     x86-64 Mach-O TLS and CFabric `-mtls-dialect=desc` codegen.
 - **TLS completion and cross-format parity**:
