@@ -407,8 +407,11 @@ compiler/interpreter entirely.
   ancestry and touched field tags; fast functions take `WrnObj *`/unboxed
   doubles and read/write field `.num` slots (constructors stamp `WRV_NUM` tags
   on newly initialized fields), while guard misses deopt to the bytecode
-  prototype. Subclasses, non-numeric fields, mixed constructor arguments and
-  polymorphic values fall back without changing semantics.
+  prototype. Direct numeric field getters additionally take an inline
+  fast-cache path (`WrnMethod.fast_slot`) that returns the tagged field after
+  receiver ancestry and field-tag checks without an indirect call; forced-deopt
+  runs bypass it. Subclasses, non-numeric fields, mixed constructor arguments
+  and polymorphic values fall back without changing semantics.
 - **Megamorphic dispatch**: call-site and operator inline caches keep their
   two-way monomorphic hit path, and misses consult a 4-way direct-mapped
   polymorphic cache keyed by `(class, symbol/tag)` before invoking the shared

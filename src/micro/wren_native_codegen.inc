@@ -991,6 +991,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    WrnProto *proto;\n"
         "    WrnClass *owner;\n"
         "    WrnFn init_fn;\n"
+        "    int fast_slot;\n"
         "} WrnMethod;\n\n"
         "struct WrnClass {\n"
         "    const char *name;\n"
@@ -1112,6 +1113,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "};\n"
         "typedef struct WrnEnvEntry { const char *name; WrnCell *cell; } WrnEnvEntry;\n"
         "struct WrnEnv { WrnEnv *parent; WrnEnvEntry *entries; int count, cap; };\n"
+        "#if WRN_FEAT_DEOPT\n"
+        "static int wrn_deopt_forced(void);\n"
+        "#endif\n"
         "#if WRN_FEAT_VM\n"
         "static WrnVal wrn_vm_call_closure(WrnClosure *cl, int argc, WrnVal *args);\n"
         "static WrnVal wrn_vm_invoke_method(const WrnMethod *m, WrnVal recv, int argc, WrnVal *args);\n"
@@ -3315,6 +3319,18 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            return wrn_str(recv.u.cls->name);\n"
         "        wrn_fail(\"method not found in the compiled class table\");\n"
         "    }\n"
+        "#if WRN_FEAT_DEOPT\n"
+        "    if (!wrn_deopt_forced() && m->fast_slot > 0 && argc == 0 && recv.tag == WRV_OBJ && recv.u.obj &&\n"
+        "#else\n"
+        "    if (m->fast_slot > 0 && argc == 0 && recv.tag == WRV_OBJ && recv.u.obj &&\n"
+        "#endif\n"
+        "        recv.u.obj->cls && m->owner &&\n"
+        "        wrn_class_is_a(recv.u.obj->cls, m->owner)) {\n"
+        "        int wrn_fs = m->fast_slot - 1;\n"
+        "        if (wrn_fs >= 0 && wrn_fs < recv.u.obj->nfields &&\n"
+        "            recv.u.obj->fields[wrn_fs].tag == WRV_NUM)\n"
+        "            return recv.u.obj->fields[wrn_fs];\n"
+        "    }\n"
         "    return wrn_method_invoke(m, recv, argc, args);\n"
         "}\n\n"
         "static int wrn_tostring_sym = -1;\n"
@@ -5474,11 +5490,16 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
             mb_printf(out, "static const WrnMethod wrn_methods_%d[] = {\n", c->id);
             for (int j = 0; j < c->nmethods; j++) {
                 WMethod *m = &c->methods[j];
-                mb_printf(out, "    {%d, %s, %s, 0, 0, ", m->native_sym,
-                          wrn_kind_c(m), wrn_fn_c(&g, m));
+                mb_printf(out, "    {%d, %s, %s, 0, &%s, ", m->native_sym,
+                          wrn_kind_c(m), wrn_fn_c(&g, m), wrn_class_c(&g, c));
                 if (m->kind == WM_CTOR) mb_puts(out, wrn_init_c(&g, m));
                 else mb_puts(out, "0");
-                mb_puts(out, "},\n");
+                int fast_slot = 0;
+                if (m->kind == WM_GETTER && m->native_numeric_fast &&
+                    !m->is_static && m->getter_expr &&
+                    m->getter_expr->kind == WE_FIELD && m->getter_expr->field)
+                    fast_slot = m->getter_expr->field->slot + 1;
+                mb_printf(out, ", %d},\n", fast_slot);
             }
             mb_puts(out, "};\n");
         }
