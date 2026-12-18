@@ -160,6 +160,18 @@ def main():
          'int main(void){ printf("%s %d %.2f\\n", msg, counter + 1, scale * 2); return 0; }\n',
          "globals 8 5.00\n")
 
+    case("tls",
+         '#include <stdio.h>\n'
+         '__thread int t = 5;\n'
+         'static _Thread_local int z;\n'
+         'static int bump(void) { static __thread int local = 30; return ++local; }\n'
+         'int main(void) {\n'
+         '    t += 3; z = 4; int a = bump(), b = bump();\n'
+         '    printf("tls %d %d %d %d\\n", t, z, a, b);\n'
+         '    return t != 8 || z != 4 || a != 31 || b != 32;\n'
+         '}\n',
+         "tls 8 4 31 32\n")
+
     case("mixed_abi",
          '#include <stdio.h>\n'
          'static long mix(int a, double b, int c, double d, int e, double f) {\n'
@@ -192,6 +204,32 @@ def main():
          'static int big(int n){ volatile int a[4096]; int i; for (i = 0; i < 4096; i++) a[i] = i; return a[n & 4095] + a[0]; }\n'
          'int main(void){ printf("%d\\n", big(123)); return 0; }\n',
          "123\n")
+
+    # PE TLS directory and section structure.
+    try:
+        exe = os.path.join(td, "tls.exe")
+        assert os.path.exists(exe)
+        data = open(exe, "rb").read()
+        coff = int.from_bytes(data[0x3C:0x40], "little") + 4
+        nsec = int.from_bytes(data[coff + 2:coff + 4], "little")
+        optsz = int.from_bytes(data[coff + 16:coff + 18], "little")
+        opt = coff + 20
+        tls_rva = int.from_bytes(data[opt + 112 + 9 * 8:opt + 112 + 9 * 8 + 4], "little")
+        tls_size = int.from_bytes(data[opt + 112 + 9 * 8 + 4:opt + 112 + 9 * 8 + 8], "little")
+        assert tls_rva != 0 and tls_size == 40, (hex(tls_rva), tls_size)
+        secs = {}
+        sec = opt + optsz
+        for i in range(nsec):
+            off = sec + i * 40
+            name = data[off:off + 8].split(b"\0", 1)[0].decode()
+            vsize, rva, rawsize, rawoff = [int.from_bytes(data[off + 8 + k * 4:off + 12 + k * 4], "little")
+                                           for k in range(4)]
+            secs[name] = (rva, vsize, rawoff)
+        assert ".tls" in secs and secs[".tls"][0] <= tls_rva < secs[".tls"][0] + secs[".tls"][1], secs
+        print("  [PASS] pe_tls_directory")
+    except Exception as e:
+        failures += 1
+        print(f"  [FAIL] pe_tls_directory: {e}")
 
     # Data-model checks: these are compile-time assertions, so only the
     # object/executable generation path is exercised.

@@ -2475,6 +2475,23 @@ static void emit_one_core_x64(IPCore *core) {
             break;
         }
         case OP_TLS_ADDR: {
+            if (s_win64 && !x64_native_object() && !(g_cf.cli_flags & CLI_BARE_METAL)) {
+                /* Windows x64 PE: thread-local storage is reached through the
+                 * TEB TLS pointer (GS:[0x58]).  Executables use module index 0;
+                 * the PE writer stores a full copy of the data arena as the
+                 * .tls template so data_off is the correct TLS offset. */
+                if (n->aux)
+                    cf_die(0, "extern thread-local '%s' is not supported in Windows PE images",
+                           g_cf.externs[n->imm].name);
+                const GlobalVar *var = &g_cf.globals[n->imm];
+                eb(0x65); eb(0x48); eb(0x8B); eb(0x04); eb(0x25); e32(0x58); /* mov rax, gs:[0x58] */
+                eb(0x48); eb(0x8B); eb(0x00);                              /* mov rax, [rax] */
+                eb(0x48); eb(0x05); e32(var->data_off);                     /* add rax, offset */
+                int rd = dst_xint(n, X_RAX);
+                if (rd != X_RAX) x_mov_rr(rd, X_RAX);
+                store_xint(n, rd);
+                break;
+            }
             if (x64_elf_tls_ref() && x64_elf_dynamic_tls()) {
                 /* General-dynamic TLS: lea rdi, sym@tlsgd(%rip);
                  * call __tls_get_addr.  The GOT pair holds the module id and
