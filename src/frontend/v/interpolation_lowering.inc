@@ -574,7 +574,7 @@ static VValue struct_string(VParser *p, VValue value, VDisplayStyle style, int a
     if (indent / 4 >= V_MAX_DEPTH) cf_die(at, "V: struct formatting nesting limit exceeded");
     VDisplayFrame frame = {.parent = style.frame, .record = record->type, .indent = indent + 4};
     VDisplayStyle nested = {.frame = &frame};
-    VValue name = string_constant(p, record->name);
+    VValue name = type_name_value(p, record->type, at);
     VValue text;
     if (record->field_count) {
         VType strings = array_tag(VT_STRING, 0, at);

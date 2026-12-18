@@ -574,7 +574,7 @@ def test_tender_language_cases():
         (project / "v.mod").write_text("Module { name: 'probe' }")
         (project / "choice").mkdir()
         (project / "choice" / "value.v").write_text(
-            "module choice\npub fn value() int { return 7 }\n"
+            "module choice\npub fn value() int { return 7 }\npub struct Ticket { pub: id int }\n"
         )
         main = project / "main.v"
         main.write_text("""
@@ -632,6 +632,8 @@ fn get(points []Point, i int) ?Point {
 fn main() {
     assert operations[0] == .union
     assert selected.value() == 7
+    ticket := selected.Ticket{id: 7}
+    assert ticket.str() == 'choice.Ticket{\\n    id: 7\\n}'
     point := identity(Point{3})
     assert count(&point) == 5
     read := captured_value()
