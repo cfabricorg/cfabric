@@ -7577,7 +7577,12 @@ static VValue expression(VParser *p, int min_prec) {
     VType expected = p->expected_enum;
     VType hint = enum_operand_hint(p, min_prec);
     if (hint) p->expected_enum = hint;
-    VValue lhs = prefix(p);
+    /* A null comparison does not construct a reference. Keep bare nil
+     * confined to the comparison itself, in either operand order. */
+    bool nil_left = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("nil")) &&
+                    min_prec <= precedence(V_EQ) && (peek(p) == V_EQ || peek(p) == V_NE);
+    if (nil_left) v_advance(&p->lex);
+    VValue lhs = nil_left ? constant(p, VT_NIL, 0) : prefix(p);
     p->expected_enum = expected;
     for (int prec; (prec = precedence(kind(p))) >= min_prec;) {
         if (word_token(token(p)) && peek(p) == ':') break;
@@ -7637,7 +7642,15 @@ static VValue expression(VParser *p, int min_prec) {
         bool typed_rhs = enum_type(expected_rhs) ||
             (equality && array_type(lhs.type) && enum_type(array_of(lhs.type).element)) ||
             (wide_integer(numeric_base(lhs.type)) && tok.kind != V_SHL && tok.kind != V_SHR && tok.kind != V_USHR);
-        VValue rhs = typed_rhs ? typed_expression(p, prec + 1, expected_rhs) : expression(p, prec + 1);
+        VValue rhs;
+        if (equality && c_pointer(lhs.type) && kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("nil"))) {
+            v_advance(&p->lex);
+            rhs = constant(p, VT_NIL, 0);
+        } else {
+            rhs = typed_rhs ? typed_expression(p, prec + 1, expected_rhs) : expression(p, prec + 1);
+        }
+        if (nil_left && !c_pointer(rhs.type)) cf_die(tok.line, "V: nil comparison requires a pointer");
+        nil_left = false;
         uint8_t arithmetic = arith_op(tok.kind);
         if (flag_enum_type(lhs.type) && flag_bit_operation(arithmetic)) {
             rhs = coerce(p, lhs.type, rhs, tok.line, false);

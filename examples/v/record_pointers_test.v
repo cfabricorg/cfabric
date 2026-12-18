@@ -36,6 +36,9 @@ fn test_record_pointer_types() {
 	assert Link{}.next == unsafe { nil }
 	generic := make_link[int](7)
 	assert generic.value == 7 && generic.next == unsafe { nil }
+	assert generic.next == nil && nil == generic.next
+	node := &Link{}
+	assert node != nil && nil != node
 }
 
 fn test_global_optional_pointer() {
