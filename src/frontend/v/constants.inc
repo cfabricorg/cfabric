@@ -81,11 +81,15 @@ static void register_field_default(VParser *p, VField *field) {
     VToken value = token(p);
     VType type = underlying(field->type);
     bool literal = true;
-    if (!negative && !positive && (c_pointer(type) || callback_type(type)) && take(p, V_UNSAFE)) {
-        expect(p, '{', "'{' before nil");
+    if (!negative && !positive && (c_pointer(type) || callback_type(type)) &&
+        (kind(p) == V_UNSAFE || (kind(p) == V_NAME && cf_str_eq(value.text, CF_STR_LIT("nil"))))) {
+        bool wrapped = take(p, V_UNSAFE);
+        if (wrapped) expect(p, '{', "'{' before nil");
+        else if (type != VT_POINTER && !v_is_c_file(p->program->files[p->file].path))
+            cf_die(value.line, "V: nil requires unsafe");
         VToken nil = expect(p, V_NAME, "nil");
         if (!cf_str_eq(nil.text, CF_STR_LIT("nil"))) cf_die(nil.line, "V: expected nil as a pointer default");
-        expect(p, '}', "'}' after nil");
+        if (wrapped) expect(p, '}', "'}' after nil");
         field->initial.integer = 0;
     } else if (type == VT_RUNE && !negative && !positive && take(p, V_RUNE)) {
         field->initial.integer = v_rune_value(value);

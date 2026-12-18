@@ -299,7 +299,8 @@ Scalar field defaults can reference typed `C` constants defined in a header.
 Construction reads the constant through the same bridge as a direct `C` reference.
 Struct pointer types work in globals, function signatures, and struct fields,
 including pointers to the containing type. Pointer field defaults can use
-`unsafe { nil }`.
+`unsafe { nil }`. A bare `nil` default is accepted for `voidptr` and for
+pointer fields in `.c.v` files.
 Mutable parameters and receivers borrow structs from callers. They can update
 individual fields while preserving borrowed array storage.
 Mutable map parameters can update values through `for key, mut value in map`

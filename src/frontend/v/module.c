@@ -88,8 +88,12 @@ bool v_target_bsd(void) {
            !strcmp(target, "netbsd") || !strcmp(target, "dragonfly");
 }
 
+bool v_is_c_file(const char *path) {
+    return path && suffix(path, ".c.v");
+}
+
 static CfStr source_stem(const char *name) {
-    return cf_str(name, strlen(name) - (suffix(name, ".c.v") ? 4 : 2));
+    return cf_str(name, strlen(name) - (v_is_c_file(name) ? 4 : 2));
 }
 
 static size_t arch_suffix(CfStr stem, int *arch) {
@@ -134,7 +138,7 @@ static int source_rank(const char *path, CfStr *family) {
     size_t tail = arch_suffix(*family, &arch);
     bool specialized = tail && family->ptr[family->len - tail] == '.';
     if (specialized) family->len -= tail;
-    return suffix(path, ".c.v") ? 2 : specialized;
+    return v_is_c_file(path) ? 2 : specialized;
 }
 
 bool v_source_override(const char *common, const char *specialized) {

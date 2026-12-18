@@ -1440,6 +1440,25 @@ fn main() {
 
 
 def test_records():
+    defaults = """
+struct Node {
+    next &Node = nil
+    data voidptr = nil
+}
+fn main() {
+    node := Node{}
+    assert node.next == unsafe { nil }
+    assert node.data == unsafe { nil }
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "node.c.v"
+        path.write_text(defaults)
+        run(CFABRIC, path)
+    failed = run(CFABRIC, "--lang=v", "-e", defaults, check=False)
+    assert failed.returncode and "nil requires unsafe" in failed.stderr, failed
+    run(CFABRIC, "--lang=v", "-e", defaults.replace("&Node = nil", "&Node = unsafe { nil }"))
+
     source = """
 module main
 
