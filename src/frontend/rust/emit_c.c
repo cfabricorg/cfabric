@@ -846,6 +846,7 @@ void rs_emit_c(const RsModule *mod, MicroBuf *out) {
     /* Enum definitions (C-style enum or tagged union when payloads exist). */
     for (size_t i = 0; i < mod->enum_count; i++) {
         const RsEnumDef *ed = &mod->enums[i];
+        if (ed->type_param_count > 0) continue;
         if (!ed->has_any_payload) {
             mb_puts(out, "typedef enum {\n");
             for (size_t j = 0; j < ed->variant_count; j++) {
@@ -900,6 +901,7 @@ void rs_emit_c(const RsModule *mod, MicroBuf *out) {
     /* Struct definitions (exact-width fields for Verilog HLS). */
     for (size_t i = 0; i < mod->struct_count; i++) {
         const RsStructDef *sd = &mod->structs[i];
+        if (sd->type_param_count > 0) continue;
         mb_puts(out, "typedef struct {\n");
         for (size_t j = 0; j < sd->field_count; j++) {
             const RsStructField *sf = &sd->fields[j];

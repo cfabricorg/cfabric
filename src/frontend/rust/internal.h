@@ -462,12 +462,16 @@ typedef struct {
     RsTypeKind elem_type;
     int elem_struct_id;
     size_t array_len;
+    const char *type_param;
+    size_t type_param_len;
     RsSpan span;
 } RsStructField;
 
 typedef struct {
     const char *name;
     size_t name_len;
+    RsTypeParam type_params[4];
+    size_t type_param_count;
     RsStructField *fields;
     size_t field_count;
     RsSpan span;
@@ -490,12 +494,16 @@ typedef struct {
     bool has_payload;
     RsTypeKind payload_type;
     int payload_struct_id;
+    const char *payload_type_param;
+    size_t payload_type_param_len;
     RsSpan span;
 } RsEnumVariant;
 
 typedef struct {
     const char *name;
     size_t name_len;
+    RsTypeParam type_params[4];
+    size_t type_param_count;
     RsEnumVariant *variants;
     size_t variant_count;
     bool has_any_payload;

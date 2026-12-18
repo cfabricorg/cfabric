@@ -578,6 +578,41 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+    # Generic structs and enums: Pair<T, U>, Opt<T>, Res<T, E> + '?'
+    run_rs(
+        """
+        struct Pair<T, U> { a: T, b: U }
+        enum Opt<T> { None, Some(T) }
+        enum Res<T, E> { Err(E), Ok(T) }
+        fn add_opts(a: Opt<i32>, b: Opt<i32>) -> Opt<i32> {
+            let x: i32 = a?;
+            let y: i32 = b?;
+            Opt::<i32>::Some(x + y)
+        }
+        fn unwrap_opt(o: Opt<i32>) -> i32 {
+            match o {
+                Opt::<i32>::Some(v) => v,
+                Opt::<i32>::None => 0,
+            }
+        }
+        fn unwrap_res(r: Res<i32, i32>) -> i32 {
+            match r {
+                Res::<i32, i32>::Ok(v) => v,
+                Res::<i32, i32>::Err(e) => e,
+            }
+        }
+        fn main() -> i32 {
+            let p: Pair<i32, bool> = Pair::<i32, bool> { a: 40, b: true };
+            let r: Res<i32, i32> = Res::<i32, i32>::Ok(2);
+            let o: Opt<i32> = add_opts(Opt::<i32>::Some(10), Opt::<i32>::Some(30));
+            let base: i32 = if p.b { p.a } else { 0 };
+            println!("{}", base + unwrap_res(r) + unwrap_opt(o) - 40);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
 
 def main():
     test_examples()
