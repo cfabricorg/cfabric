@@ -68,7 +68,8 @@ enum {
 static uint32_t s_off;
 /* Bytes available from g_cf.jit_buf; see the note in bitstream_arm64.c. */
 static uint32_t s_end = JIT_BUF_SIZE;
-static CF_SCRATCH(X64Fixup, s_fixups, MAX_FIXUPS);
+static X64Fixup *s_fixups;
+static size_t s_fix_capacity;
 static uint32_t s_fix_cnt;
 static CF_SCRATCH(uint32_t, s_lbl_off, MAX_LABELS);
 static CF_SCRATCH(uint8_t, s_lbl_seen, MAX_LABELS);
@@ -161,27 +162,32 @@ static inline void e64(uint64_t v) {
 }
 
 static inline void x_movabs_opcode(int dst);
+static void record_xfix(uint32_t kind, uint32_t target_id) {
+    if (s_fix_cnt == s_fix_capacity) {
+        size_t capacity = s_fix_capacity ? 2 * s_fix_capacity : 1024;
+        if (capacity > SIZE_MAX / sizeof(*s_fixups)) cf_die(0, "x86-64 fixup overflow");
+        X64Fixup *fixups = realloc(s_fixups, capacity * sizeof(*fixups));
+        if (!fixups) cf_die(0, "cannot grow x86-64 fixup table");
+        s_fixups = fixups;
+        s_fix_capacity = capacity;
+    }
+    X64Fixup *fix = &s_fixups[s_fix_cnt++];
+    fix->patch_off = s_off;
+    fix->kind = kind;
+    fix->target_id = target_id;
+    fix->extern_name[0] = '\0';
+    fix->extern_is_var = 0;
+}
+
 static void add_xfix(uint32_t kind, uint32_t target_id) {
-    if (s_fix_cnt >= MAX_FIXUPS) cf_die(0, "x86-64 fixup overflow");
-    s_fixups[s_fix_cnt].patch_off = s_off;
-    s_fixups[s_fix_cnt].kind      = kind;
-    s_fixups[s_fix_cnt].target_id = target_id;
-    s_fixups[s_fix_cnt].extern_name[0] = '\0';
-    s_fixups[s_fix_cnt].extern_is_var = 0;
-    s_fix_cnt++;
+    record_xfix(kind, target_id);
     e32(0);
 }
 
 /* Absolute 64-bit address that must be resolved after the output layout is
  * known (JIT slab or PE image). */
 static void add_xfix_abs(uint32_t kind, uint32_t target_id) {
-    if (s_fix_cnt >= MAX_FIXUPS) cf_die(0, "x86-64 fixup overflow");
-    s_fixups[s_fix_cnt].patch_off = s_off;
-    s_fixups[s_fix_cnt].kind      = kind;
-    s_fixups[s_fix_cnt].target_id = target_id;
-    s_fixups[s_fix_cnt].extern_name[0] = '\0';
-    s_fixups[s_fix_cnt].extern_is_var = 0;
-    s_fix_cnt++;
+    record_xfix(kind, target_id);
     e64(0);
 }
 
@@ -2672,13 +2678,7 @@ static void emit_one_core_x64(IPCore *core) {
             } else if (x64_native_object()) {
                 x_object_addr(rd, CF_OBJ_CORE, (uint32_t)n->imm);
             } else {
-                x_movabs_opcode(rd);
-                if (s_fix_cnt >= MAX_FIXUPS) cf_die(0, "x86-64 fixup overflow");
-                s_fixups[s_fix_cnt].patch_off = s_off;
-                s_fixups[s_fix_cnt].kind      = XFIX_CORE_ABS64;
-                s_fixups[s_fix_cnt].target_id = (uint32_t)n->imm;
-                s_fix_cnt++;
-                e64(0);
+                x_mov_fixup64(rd, XFIX_CORE_ABS64, (uint32_t)n->imm);
             }
             store_xint(n, rd);
             break;
@@ -3402,8 +3402,14 @@ uint32_t cf_x64_import_count(void) {
 }
 
 #ifdef CF_EMBED
+void cf_embed_x64_release(void) {
+    free(s_fixups);
+    s_fixups = NULL;
+    s_fix_capacity = 0;
+    s_fix_cnt = 0;
+}
+
 const CfScratch cf_scratch_x64[] = {
-    CF_SCRATCH_ENTRY(s_fixups),
     CF_SCRATCH_ENTRY(s_lbl_off),
     CF_SCRATCH_ENTRY(s_lbl_seen),
     CF_SCRATCH_ENTRY(s_use_flags),

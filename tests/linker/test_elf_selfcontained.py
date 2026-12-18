@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
         check_target(target, machine, interp_want, reloc_type, source)
         check_debug_target(target)
     check_x64_object()
+    check_x64_many_fixups()
     check_rv64_object()
     check_tls_targets()
     check_tls_dedup()
@@ -759,6 +760,22 @@ def check_i386_hosted():
         assert r.returncode == 0, r.stderr
         mb = open(multi, "rb").read()
         assert mb[:4] == b"\x7fELF" and mb[4] == 1
+
+
+def check_x64_many_fixups():
+    """Keep more than 16,384 call sites pending until the image is laid out."""
+    with tempfile.TemporaryDirectory() as td:
+        src = os.path.join(td, "calls.c")
+        exe = os.path.join(td, "calls")
+        with open(src, "w") as f:
+            f.write("int step(void) { return 0; }\n")
+            for i in range(165):
+                f.write("int run%d(void) {" % i + "step();" * 100 + "return 0;}\n")
+            f.write("int main(void) { return run164(); }\n")
+        subprocess.run([CF, "--target=x86_64-linux", "-o", exe, src],
+                       env=dict(os.environ, PATH="/nonexistent", CF_NO_OPT="1"), check=True)
+        with open(exe, "rb") as f:
+            assert f.read(4) == b"\x7fELF"
 
 
 def check_x64_object():

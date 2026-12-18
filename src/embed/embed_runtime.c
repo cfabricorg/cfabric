@@ -103,6 +103,7 @@ void cf_embed_release_state(void) {
     cf_embed_lexer_release();
     cf_embed_builder_release();
     cf_embed_arm64_release();
+    cf_embed_x64_release();
     cf_embed_object_release();
     cf_function_gc_end();
     for (uint32_t i = 0; i < MAX_CORES; i++) free(g_cf.cores[i].slots);

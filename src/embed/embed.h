@@ -22,6 +22,7 @@ void cf_embed_synth_release(void);
 void cf_embed_lexer_release(void);
 void cf_embed_builder_release(void);
 void cf_embed_arm64_release(void);
+void cf_embed_x64_release(void);
 void cf_embed_object_release(void);
 
 /* Diagnostics: the file each line comes from.  File 0 is the source. */
