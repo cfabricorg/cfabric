@@ -50,6 +50,7 @@ the command fails if any engine differs.
 | `maps.wren` | map literals, lookups, updates and `containsKey` | yes |
 | `inherit.wren` | inherited getters, `super` calls, setters and operators | yes |
 | `builtins.wren` | number and string primitive built-ins | yes |
+| `closures.wren` | closure calls and upvalue mutation | yes |
 | `collections.wren` | lists, maps, closures and collection APIs | no |
 | `fibers.wren` | fiber yield/resume switches | no |
 
@@ -69,8 +70,9 @@ two full-Wren VM profiles.
   storage, so the matrix is intended to show where further root-liveness and
   unboxing work pays off.
 - `interp` and `builtins` exercise dynamic primitive/`toString` dispatch and
-  string allocation; `lists`, `maps` and `inherit` exercise GC-managed
-  collections, inheritance/`super`, setters and operator methods. Native maps
+  string allocation; `lists`, `maps`, `inherit` and `closures` exercise
+  GC-managed collections, inheritance/`super`, setters, operator methods and
+  captured upvalue cells. Native maps
   use insertion-ordered entries backed by an open-addressed hash index, but
   printing order still differs from upstream Wren's hash-table order, so
   `maps.wren` prints lookup results rather than the map itself.

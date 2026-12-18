@@ -21,6 +21,8 @@ typedef struct WrnSema {
     WrnInfo *info;
     WClass *current_class;
     WMethod *current_method;
+    WClosure *current_closure;
+    void *current_fn;       /* WMethod* / WClosure* owning current locals */
     WrnScope *scope;
     int loop_depth;
 } WrnSema;
@@ -119,6 +121,7 @@ static void wrns_scope_pop(WrnSema *s) {
 static void wrns_scope_declare(WrnSema *s, WLocal *l) {
     WrnScope *sc = s->scope;
     if (!sc) w_error(l->line, l->col, "internal error: no local scope");
+    l->native_fn = s->current_fn;
     for (int i = 0; i < sc->n; i++) {
         if (strcmp(sc->items[i]->name, l->name) == 0)
             w_error(l->line, l->col, "'%s' is already declared in this scope", l->name);
@@ -232,6 +235,9 @@ static void wrns_collect_expr(WrnSema *s, WClass *c, WExpr *e) {
             wrns_collect_expr(s, c, e->as.index.obj);
             wrns_collect_expr(s, c, e->as.index.index);
             break;
+        case WE_FN:
+            if (e->as.fn) wrns_collect_stmt(s, c, e->as.fn->body);
+            break;
         case WE_SUPER:
             break;
         default:
@@ -283,6 +289,56 @@ static void wrns_collect_stmt(WrnSema *s, WClass *c, WStmt *st) {
 static void wrns_resolve_expr(WrnSema *s, WExpr *e);
 static void wrns_resolve_stmt(WrnSema *s, WStmt *st);
 
+static int wrns_add_upval(WrnSema *s, WClosure *cl, WLocal *local,
+                          int parent_index) {
+    for (int i = 0; i < cl->nupvals; i++) {
+        WUpval *u = &cl->upvals[i];
+        if (local && u->local == local) return i;
+        if (!local && !u->local && u->parent_index == parent_index) return i;
+    }
+    if (cl->nupvals == cl->capupvals) {
+        int ncap = cl->capupvals ? cl->capupvals * 2 : 4;
+        cl->upvals = (WUpval *)w_array_grow(s->arena, cl->upvals,
+                                            (size_t)cl->nupvals, (size_t)ncap,
+                                            sizeof(WUpval));
+        cl->capupvals = ncap;
+    }
+    int idx = cl->nupvals++;
+    cl->upvals[idx].local = local;
+    cl->upvals[idx].parent_index = parent_index;
+    return idx;
+}
+
+static int wrns_capture_local(WrnSema *s, WClosure *cl, WLocal *l,
+                              int line, int col) {
+    if (!cl)
+        w_error(line, col, "variable '%s' is not accessible in this function",
+                l->name);
+    if (l->native_fn == cl->native_parent_fn) {
+        l->native_captured = true;
+        return wrns_add_upval(s, cl, l, -1);
+    }
+    if (!cl->parent)
+        w_error(line, col, "variable '%s' is not accessible from an enclosing function",
+                l->name);
+    int pi = wrns_capture_local(s, cl->parent, l, line, col);
+    return wrns_add_upval(s, cl, NULL, pi);
+}
+
+static void wrns_bind_local(WrnSema *s, WExpr *e, WLocal *l) {
+    if (l->is_global || l->native_fn == s->current_fn) {
+        e->local = l;
+        e->upval_ref = false;
+        return;
+    }
+    if (!s->current_closure)
+        w_error(e->line, e->col, "variable '%s' is not accessible here", l->name);
+    int idx = wrns_capture_local(s, s->current_closure, l, e->line, e->col);
+    e->local = NULL;
+    e->upval_ref = true;
+    e->upval_index = idx;
+}
+
 static WType wrns_resolve_lvalue(WrnSema *s, WExpr *e) {
     if (e->kind == WE_VAR) {
         WLocal *l = wrns_scope_find(s, e->as.name);
@@ -291,7 +347,7 @@ static WType wrns_resolve_lvalue(WrnSema *s, WExpr *e) {
         if (!l && !s->current_method)
             l = wrns_find_global(s->info, e->as.name);
         if (!l) w_error(e->line, e->col, "unknown variable '%s'", e->as.name);
-        e->local = l;
+        wrns_bind_local(s, e, l);
         return w_type_unknown();
     }
     if (e->kind == WE_FIELD) {
@@ -341,7 +397,7 @@ static WMethod *wrns_visible_super_method(WrnSema *s, const char *name, int argc
 static void wrns_resolve_bare_ident(WrnSema *s, WExpr *e) {
     WLocal *l = wrns_scope_find(s, e->as.name);
     if (l) {
-        e->local = l;
+        wrns_bind_local(s, e, l);
         return;
     }
     if (!s->current_method) {
@@ -428,6 +484,18 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
     if (name[0] == '_')
         w_error(e->line, e->col, "field '%s' is private to its class", name);
 
+    if (obj->kind == WE_VAR && strcmp(obj->as.name, "Fn") == 0 &&
+        strcmp(name, "new") == 0 && !wrns_shadowed(s, obj->as.name)) {
+        if (argc != 1)
+            w_error(e->line, e->col, "Fn.new takes exactly one function argument");
+        wrns_resolve_expr(s, e->as.call.args[0]);
+        e->call_kind = WCALL_FN_NEW;
+        e->receiver = NULL;
+        e->native_sym = 0;
+        e->method = NULL;
+        return;
+    }
+
     if (obj->kind == WE_VAR && strcmp(obj->as.name, "System") == 0 &&
         !wrns_shadowed(s, obj->as.name)) {
         bool is_print = strcmp(name, "print") == 0;
@@ -470,6 +538,27 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
         e->method = target;
     }
     wrns_resolve_args(s, e);
+}
+
+static void wrns_resolve_closure(WrnSema *s, WClosure *cl) {
+    cl->owner_class = s->current_class;
+    cl->owner_method = s->current_method;
+    cl->parent = s->current_closure;
+    cl->native_parent_fn = s->current_fn;
+    void *saved_fn = s->current_fn;
+    WClosure *saved_closure = s->current_closure;
+    int saved_loop = s->loop_depth;
+    s->current_fn = cl;
+    s->current_closure = cl;
+    s->loop_depth = 0;
+    wrns_scope_push(s);
+    for (int i = 0; i < cl->nparams; i++)
+        wrns_scope_declare(s, cl->params[i].local);
+    wrns_resolve_stmt(s, cl->body);
+    wrns_scope_pop(s);
+    s->current_fn = saved_fn;
+    s->current_closure = saved_closure;
+    s->loop_depth = saved_loop;
 }
 
 static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
@@ -604,6 +693,9 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
         case WE_CALL:
             wrns_resolve_call(s, e);
             return;
+        case WE_FN:
+            wrns_resolve_closure(s, e->as.fn);
+            return;
     }
 }
 
@@ -659,9 +751,10 @@ static void wrns_resolve_stmt(WrnSema *s, WStmt *st) {
                         st->kind == WS_BREAK ? "break" : "continue");
             return;
         case WS_RETURN:
-            if (!s->current_method)
+            if (!s->current_method && !s->current_closure)
                 w_error(st->line, st->col, "'return' outside a method");
-            if (st->as.ret && s->current_method->kind == WM_CTOR)
+            if (st->as.ret && !s->current_closure && s->current_method &&
+                s->current_method->kind == WM_CTOR)
                 w_error(st->line, st->col, "constructors cannot return a value");
             wrns_resolve_expr(s, st->as.ret);
             return;
@@ -949,7 +1042,7 @@ static void wrns_compute_numeric_fast(WProgram *program) {
 static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
     static const char *getters[] = {
         "abs", "floor", "ceil", "round", "truncate", "sign",
-        "isInteger", "isInfinity", "isNan", "count", "toString"
+        "isInteger", "isInfinity", "isNan", "count", "toString", "arity"
     };
     static const char *methods[][2] = {
         {"contains", "1"}, {"startsWith", "1"}, {"endsWith", "1"},
@@ -967,6 +1060,8 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
         (void)wrn_method_symbol(arena, info, binops[i], 1);
     for (size_t i = 0; i < sizeof(unops) / sizeof(unops[0]); i++)
         (void)wrn_method_symbol(arena, info, unops[i], 0);
+    for (int n = 0; n <= 16; n++)
+        (void)wrn_method_symbol(arena, info, "call", n);
 }
 
 static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
@@ -993,6 +1088,8 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
             WMethod *m = &c->methods[j];
             s.current_class = c;
             s.current_method = m;
+            s.current_closure = NULL;
+            s.current_fn = m;
             s.loop_depth = 0;
             wrns_scope_push(&s);
             for (int k = 0; k < m->nparams; k++)
@@ -1006,6 +1103,8 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
     }
     s.current_class = NULL;
     s.current_method = NULL;
+    s.current_closure = NULL;
+    s.current_fn = NULL;
     wrns_compute_numeric_fast(program);
     return info;
 }

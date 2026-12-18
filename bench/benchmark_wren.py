@@ -32,6 +32,7 @@ WORKLOADS = [
     ("maps", "maps.wren", True, "map literals, lookups and updates"),
     ("inherit", "inherit.wren", True, "inherited getters, super calls and operators"),
     ("builtins", "builtins.wren", True, "number and string primitive built-ins"),
+    ("closures", "closures.wren", True, "closure calls and upvalue mutation"),
     ("collections", "collections.wren", False, "lists, maps, closures and collection APIs"),
     ("fibers", "fibers.wren", False, "fiber yield/resume switches"),
 ]

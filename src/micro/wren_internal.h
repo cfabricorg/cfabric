@@ -90,6 +90,8 @@ typedef struct WField WField;
 typedef struct WLocal WLocal;
 typedef struct WExpr WExpr;
 typedef struct WStmt WStmt;
+typedef struct WClosure WClosure;
+typedef struct WUpval WUpval;
 
 typedef enum {
     WT_UNKNOWN = 0,
@@ -119,6 +121,8 @@ struct WLocal {
     int line, col;
     bool is_global;      /* native dynamic profile: module variable */
     int native_ty;       /* native numeric fast path: 0 none, 1 Num, 2 Bool */
+    bool native_captured; /* native dynamic profile: lives in a heap cell */
+    void *native_fn;      /* method/closure owning this local (NULL = top level) */
 };
 
 struct WField {
@@ -157,6 +161,25 @@ struct WMethod {
     bool native_numeric_fast; /* static numeric method has an unboxed body */
     bool saw_value_return;
     bool saw_any_return;
+};
+
+struct WUpval {
+    WLocal *local;       /* immediate parent local, or NULL for parent upvalue */
+    int parent_index;    /* parent closure's upvalue index when local is NULL */
+};
+
+struct WClosure {
+    int id;
+    int line, col;
+    WParam *params;
+    int nparams;
+    WStmt *body;
+    WClass *owner_class;
+    WMethod *owner_method;
+    WClosure *parent;    /* lexically enclosing closure, if any */
+    void *native_parent_fn; /* enclosing method/closure/top-level function */
+    WUpval *upvals;
+    int nupvals, capupvals;
 };
 
 struct WClass {
@@ -202,7 +225,8 @@ typedef enum {
     WE_SUPER,
     WE_LIST,
     WE_MAP,
-    WE_INDEX
+    WE_INDEX,
+    WE_FN
 } WExprKind;
 
 typedef enum {
@@ -212,7 +236,8 @@ typedef enum {
     WCALL_CTOR,
     WCALL_PRINT,
     WCALL_WRITE,
-    WCALL_SUPER
+    WCALL_SUPER,
+    WCALL_FN_NEW
 } WCallKind;
 
 struct WExpr {
@@ -235,6 +260,7 @@ struct WExpr {
         struct { WExpr **items; int count; } list;
         struct { WExpr **keys; WExpr **vals; int count; } map;
         struct { WExpr *obj; WExpr *index; } index;
+        WClosure *fn;
     } as;
 
     /* Filled by semantic analysis.  Keeping the bindings on the node avoids
@@ -247,6 +273,8 @@ struct WExpr {
     WCallKind call_kind;
     int native_sym;      /* native dynamic profile: call/getter symbol */
     int native_ty;       /* native numeric fast path: 0 none, 1 Num, 2 Bool */
+    bool upval_ref;      /* native dynamic profile: variable is a closure upvalue */
+    int upval_index;
 };
 
 typedef enum {
@@ -285,6 +313,9 @@ typedef struct WProgram {
     int nclasses, capclasses;
     int next_local_id;
     int next_method_id;
+    int next_closure_id;
+    WClosure **closures;
+    int nclosures, capclosures;
 } WProgram;
 
 /* ---------------------------------------------------------------- lexer -- */

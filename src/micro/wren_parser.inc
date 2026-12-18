@@ -115,6 +115,7 @@ static void w_block_add(WParser *p, WStmt *block, WStmt *s) {
 static WExpr *w_parse_expression(WParser *p);
 static WStmt *w_parse_statement_internal(WParser *p);
 static WExpr *w_parse_interpolated_string(WParser *p, const WToken *t);
+static WExpr *w_parse_closure_expr(WParser *p, const WToken *at);
 
 static bool w_can_start_expr(WTokenKind k) {
     switch (k) {
@@ -450,6 +451,28 @@ static WExpr *w_parse_postfix(WParser *p) {
             ix->as.index.obj = e;
             ix->as.index.index = idx;
             e = ix;
+        } else if (p->native_mode && w_at(p, T_LBRACE) &&
+                   p->pos > 0 && p->tokens[p->pos - 1].line == w_peek(p)->line &&
+                   (e->kind == WE_CALL || e->kind == WE_VAR || e->kind == WE_MEMBER)) {
+            const WToken *at = w_peek(p);
+            WExpr *fn = w_parse_closure_expr(p, at);
+            if (e->kind == WE_CALL) {
+                int n = e->as.call.nargs;
+                WExpr **args = (WExpr **)w_alloc(p->arena,
+                                                 (size_t)(n + 1) * sizeof(WExpr *));
+                if (n) memcpy(args, e->as.call.args, (size_t)n * sizeof(WExpr *));
+                args[n] = fn;
+                e->as.call.args = args;
+                e->as.call.nargs = n + 1;
+            } else {
+                WExpr *call = w_new_expr(p, WE_CALL, at);
+                call->as.call.callee = e;
+                WExpr **args = (WExpr **)w_alloc(p->arena, sizeof(WExpr *));
+                args[0] = fn;
+                call->as.call.args = args;
+                call->as.call.nargs = 1;
+                e = call;
+            }
         } else {
             break;
         }
@@ -655,9 +678,7 @@ static WExpr *w_parse_expression(WParser *p) {
     return w_parse_assignment(p);
 }
 
-static WStmt *w_parse_block(WParser *p) {
-    const WToken *open = w_peek(p);
-    w_expect(p, T_LBRACE, "'{'");
+static WStmt *w_parse_block_after_open(WParser *p, const WToken *open) {
     WStmt *block = w_new_stmt(p, WS_BLOCK, open);
     while (!w_at(p, T_RBRACE)) {
         if (w_at(p, T_EOF))
@@ -673,6 +694,84 @@ static WStmt *w_parse_block(WParser *p) {
     }
     w_expect(p, T_RBRACE, "'}'");
     return block;
+}
+
+static WStmt *w_parse_block(WParser *p) {
+    const WToken *open = w_peek(p);
+    w_expect(p, T_LBRACE, "'{'");
+    return w_parse_block_after_open(p, open);
+}
+
+static void w_program_add_closure(WParser *p, WClosure *cl) {
+    WProgram *pr = p->program;
+    if (pr->nclosures == pr->capclosures) {
+        int ncap = pr->capclosures ? pr->capclosures * 2 : 8;
+        pr->closures = (WClosure **)w_array_grow(p->arena, pr->closures,
+                                                 (size_t)pr->nclosures,
+                                                 (size_t)ncap,
+                                                 sizeof(WClosure *));
+        pr->capclosures = ncap;
+    }
+    pr->closures[pr->nclosures++] = cl;
+}
+
+static WExpr *w_parse_closure_expr(WParser *p, const WToken *at) {
+    w_expect(p, T_LBRACE, "'{'");
+    WClosure *cl = (WClosure *)w_alloc(p->arena, sizeof(*cl));
+    cl->id = p->program->next_closure_id++;
+    cl->line = at->line;
+    cl->col = at->col;
+    w_program_add_closure(p, cl);
+
+    WParam params[64];
+    int np = 0;
+    if (w_match(p, T_PIPE)) {
+        if (!w_at(p, T_PIPE)) {
+            for (;;) {
+                const WToken *pn = w_peek(p);
+                w_expect(p, T_IDENT, "a parameter name");
+                if (np >= (int)(sizeof(params) / sizeof(params[0])))
+                    w_error(pn->line, pn->col, "too many function parameters");
+                params[np].name = w_tok_text(p->arena, pn);
+                params[np].local = w_new_local(p, pn, pn->line, pn->col);
+                params[np].line = pn->line;
+                params[np].col = pn->col;
+                np++;
+                if (!w_match(p, T_COMMA)) break;
+            }
+        }
+        w_expect(p, T_PIPE, "'|' after function parameters");
+    }
+    cl->nparams = np;
+    if (np) {
+        cl->params = (WParam *)w_alloc(p->arena, (size_t)np * sizeof(WParam));
+        memcpy(cl->params, params, (size_t)np * sizeof(WParam));
+    }
+
+    if (w_at(p, T_RBRACE)) {
+        w_take(p);
+        cl->body = w_new_stmt(p, WS_BLOCK, at);
+    } else {
+        const WToken *prev = &p->tokens[p->pos - 1];
+        const WToken *first = w_peek(p);
+        if (first->line == prev->line && first->kind != T_RETURN &&
+            w_can_start_expr(first->kind)) {
+            WExpr *expr = w_parse_expression(p);
+            w_expect(p, T_RBRACE, "'}' after function body");
+            WStmt *block = w_new_stmt(p, WS_BLOCK, at);
+            WStmt *ret = w_new_stmt(p, WS_RETURN, first);
+            ret->as.ret = expr;
+            block->as.block.items = (WStmt **)w_alloc(p->arena, sizeof(WStmt *));
+            block->as.block.items[0] = ret;
+            block->as.block.n = 1;
+            cl->body = block;
+        } else {
+            cl->body = w_parse_block_after_open(p, at);
+        }
+    }
+    WExpr *e = w_new_expr(p, WE_FN, at);
+    e->as.fn = cl;
+    return e;
 }
 
 static WStmt *w_parse_body(WParser *p) {

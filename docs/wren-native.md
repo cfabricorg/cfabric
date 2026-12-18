@@ -79,6 +79,15 @@ Supported:
   indexed assignment (`xs[i]`, `m[k] = v`), `for (x in list)` iteration,
   `List.add(_)` / `count`, and `Map.containsKey(_)` / `count`. Map keys support
   numbers, strings, booleans, `null` and identity; map order is insertion order.
+- Closures and upvalues: `Fn.new {|params| ... }` creates a closure; `f.call(...)`
+  invokes it (up to 16 arguments, matching Wren's `Fn.call` arities) and
+  `f.arity` reports its parameter count. Method calls accept a trailing block
+  argument (`obj.m(a) {|x| ... }` or `obj.m {|x| ... }`), which is passed as the
+  final argument. Captured locals are shared by reference (including mutable
+  counters and loop variables, which get a fresh binding per iteration), and
+  closures inside methods capture the receiver so `this`, fields and bare
+  method calls continue to work. Closures print and stringify as `<fn>`, and
+  `Fn.new(existingFn)` returns the existing closure.
 - Primitive built-ins dispatched at runtime: number getters `abs`, `floor`,
   `ceil`, `round`, `truncate`, `sign`, `isInteger`, `isInfinity`, `isNan` and
   `toString`; string getter `count`, `toString`, and methods `contains(_)`,
@@ -89,9 +98,12 @@ Supported:
 
 Explicitly outside this slice:
 
-- Ranges as values, closures/`Fn`, fibers, modules/`import`, foreign
-  classes/methods, static fields, `is` type tests, subscript operator methods,
-  full collection method sets and bitwise/shift operators.
+- Ranges as values, fibers, modules/`import`, foreign classes/methods, static
+  fields, `is` type tests, subscript operator methods, full collection method
+  sets and bitwise/shift operators. The `Fn` class is only supported through
+  `Fn.new` closure creation and closure values/calls; it is not otherwise a
+  first-class class object, and collection higher-order methods such as
+  `List.map(_)` / `where(_)` are not implemented in the native profile.
 - VM fallback/deoptimization. A dynamic type or lookup failure terminates with
   a `wren-native: runtime error: ...` diagnostic and exit code 70.
 - Verilog/HLS generation. Use MicroWren for synthesizable programs.
@@ -104,9 +116,10 @@ The generated translation unit is self-contained:
   union of payload pointers for `STR`, `OBJ`, `CLASS`, `LIST` and `MAP`). This
   avoids NaN-tagging while keeping value copies and field/collection storage
   small; specializing/unboxing locals further is a later optimization.
-- Strings (`WrnStr`) and instances (`WrnObj`) begin with a `WrnGC` header and are
-  linked on an allocation list. A collection is a precise, non-moving
-  mark-and-sweep pass. There are no finalizers or generational barriers yet.
+- Strings (`WrnStr`), instances (`WrnObj`), lists, maps, closures (`WrnClosure`)
+  and upvalue cells (`WrnCell`) begin with a `WrnGC` header and are linked on an
+  allocation list. A collection is a precise, non-moving mark-and-sweep pass.
+  There are no finalizers or generational barriers yet.
 - Swept blocks up to 512 bytes are recycled through 16-byte size-class free
   lists before falling back to libc `malloc`; larger blocks are returned to
   libc immediately.
@@ -121,6 +134,13 @@ The generated translation unit is self-contained:
   The differential suite runs under this mode, including an allocation-heavy
   loop with nested getters and string concatenation.
 - `WrnObj` has a class pointer, field count and inline `WrnVal` field storage.
+- Captured locals are stored in GC-managed `WrnCell` heap cells from their
+  declaration; normal locals remain stack `WrnVal` slots. A `WrnClosure` stores
+  the generated function pointer, arity, captured enclosing receiver (`self`),
+  and an array of upvalue cell pointers. Nested closures propagate cells through
+  their parent closure's upvalue table, and `wrn_call_fn` roots the closure
+  value for the duration of a call. GC traces closure receivers and cell values
+  and frees closure upvalue arrays on sweep.
 - `WrnList` and `WrnMap` are GC-managed objects. Maps keep insertion-ordered
   key/value arrays plus an open-addressed hash index; growing reallocates the
   entry arrays and rebuilds the index at a power-of-two capacity. Number keys
@@ -188,6 +208,10 @@ includes:
 - primitive number/string/boolean built-ins and string interpolation,
 - list/map literals, indexing/assignment, list iteration, map rehashing and
   mixed number/string/bool/null keys,
+- closures and upvalues: mutable counters, nested capture chains, recursion,
+  loop-variable fresh bindings, receiver/field capture, method block arguments,
+  closure identity/arity/printing and interpolation inside closure bodies,
+- a closure/cell allocation and retention loop under GC stress,
 - inheritance/super constructors and methods, setters, and binary/prefix
   operator methods,
 - numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string
@@ -217,14 +241,14 @@ python3 bench/benchmark_wren.py --runs 7 --json bench/wren/results.json
 It reports whole-process medians for source-run engines and separates native
 AOT compile time from prebuilt-binary run time. The native-slice rows include
 dedicated workloads for the widened features: `interp`, `lists`, `maps`,
-`inherit` and `builtins`. See `bench/wren/README.md`.
+`inherit`, `builtins` and `closures`. See `bench/wren/README.md`.
 
 ## Next steps
 
 1. Add a bytecode/interpreter fallback tier over the same `WrnVal`/`WrnObj`
    heap so guards can deoptimize without switching object models.
-2. Widen the accepted slice toward closures, modules and fibers, running every
-   new case against the hosted oracle and native GC stress.
+2. Widen the accepted slice toward modules and fibers, running every new case
+   against the hosted oracle and native GC stress.
 3. Narrow local root liveness, add megamorphic cache handling, and extend
    guarded specialization to numeric instance methods and numeric top-level
    loops without changing observable Wren semantics.

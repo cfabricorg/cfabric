@@ -305,6 +305,147 @@ var t = Trace.new()
 Trace.take(t.mark("a"), t.mark("b"), t.mark("c"))
 System.print(t.s)
 """),
+    ('closures_upvalues', '720\n113\n3\n3\n0\n100\n200\n8\n12\n12\n36\n', r"""
+var fact = null
+fact = Fn.new {|n|
+  if (n < 2) return 1
+  return n * fact.call(n - 1)
+}
+System.print(fact.call(6))
+
+var make = Fn.new {|a|
+  var b = a * 2
+  return Fn.new {|c|
+    return Fn.new {|d| a + b + c + d }
+  }
+}
+var mid = make.call(1)
+var inner = mid.call(10)
+System.print(inner.call(100))
+
+var pair = Fn.new {
+  var n = 0
+  var inc = Fn.new {
+    n = n + 1
+    return n
+  }
+  var get = Fn.new { n }
+  inc.call()
+  inc.call()
+  return [inc, get]
+}
+var ps = pair.call()
+System.print(ps[0].call())
+System.print(ps[1].call())
+
+var fs = []
+var i = 0
+while (i < 3) {
+  var captured = i
+  fs.add(Fn.new { captured * 100 })
+  i = i + 1
+}
+System.print(fs[0].call())
+System.print(fs[1].call())
+System.print(fs[2].call())
+
+class Holder {
+  construct new() { _fns = [] }
+  add(x) { _fns.add(Fn.new { x + 1 }) }
+  sum() {
+    var t = 0
+    for (f in _fns) {
+      t = t + f.call()
+    }
+    return t
+  }
+  withBlock(fn) { fn.call(3) }
+  blockCall(x) { this.withBlock {|y| y * x } }
+}
+var h = Holder.new()
+h.add(1)
+h.add(5)
+System.print(h.sum())
+System.print(h.blockCall(4))
+
+class Counter2 {
+  construct new() { _n = 10 }
+  maker { Fn.new { _n = _n + 1 } }
+  n { _n }
+}
+var cnt = Counter2.new()
+var bump = cnt.maker
+bump.call()
+bump.call()
+System.print(cnt.n)
+
+var ab = Fn.new {|a, b, c, d, e, f, g, h| a + b + c + d + e + f + g + h }
+System.print(ab.call(1,2,3,4,5,6,7,8))
+"""),
+    ('closures_recursion_static_shared', '120\n17\n19\n3\n3\n', r"""
+var makeFact = Fn.new {
+  var f = null
+  f = Fn.new {|n|
+    if (n < 2) return 1
+    return n * f.call(n - 1)
+  }
+  return f
+}
+var mf = makeFact.call()
+System.print(mf.call(5))
+
+class Util {
+  static make(n) { Fn.new {|x| x + n } }
+  static run(f, x) { f.call(x) }
+}
+var u = Util.make(10)
+System.print(u.call(7))
+System.print(Util.run(u, 9))
+
+var shared = null
+var makeTwo = Fn.new {
+  var x = 0
+  shared = Fn.new {
+    x = x + 1
+    return x
+  }
+  return Fn.new { x }
+}
+var reader = makeTwo.call()
+shared.call()
+shared.call()
+System.print(shared.call())
+System.print(reader.call())
+"""),
+    ('closure_blocks_and_interpolation', '110\n5\nmsg v: 9\n5\n12\n14\n', r"""
+class Calc {
+  construct new(base) { _base = base }
+  applyWith(x, fn) { fn.call(x) + _base }
+  twice(fn) { fn.call(fn.call(3)) }
+  base { _base }
+}
+var c = Calc.new(100)
+System.print(c.applyWith(5) {|x| x * 2 })
+System.print(c.twice {|x| x + 1 })
+var text = "v"
+var mk = Fn.new {|x| "msg %(text): %(x)" }
+System.print(mk.call(9))
+var inc = Fn.new {|x|
+  x = x + 1
+  return x
+}
+System.print(inc.call(4))
+var outer = Fn.new {|start|
+  var n = start
+  return Fn.new {
+    n = n + 2
+    return n
+  }
+}
+var step = outer.call(10)
+System.print(step.call())
+System.print(step.call())
+"""),
     ("control_flow_and_values", "12\n10\nabcd\ntrue\nnull\nxy\ntrue\nyes\n5\n", r"""
 var total = 0
 for (i in 1..5) {
@@ -418,11 +559,41 @@ System.print(h.get)
             return 1
         print("PASS allocation loop under GC stress")
 
+        # Closure/cell allocation and retention across collections under GC stress.
+        gc_fn_src = r"""
+var keep = []
+var total = 0
+for (i in 1..300) {
+  var f = Fn.new {|x| x + i }
+  keep.add(f)
+  total = total + f.call(1)
+}
+for (i in 0..299) {
+  total = total + keep[i].call(i)
+}
+System.print(keep.count)
+System.print(keep[0].call(10))
+System.print(keep[299].call(0))
+System.print(total)
+"""
+        gc_fn_path = os.path.join(tmp, "gc_closures.wren")
+        with open(gc_fn_path, "w") as f:
+            f.write(gc_fn_src)
+        gc_fn_expected = "300\n11\n300\n135450\n"
+        rg = run([CFABRIC, "--lang=wren-native", gc_fn_path],
+                 env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+        if rg.returncode != 0 or rg.stdout != gc_fn_expected:
+            print(f"FAIL closure/GC stress: rc={rg.returncode} "
+                  f"out={rg.stdout!r} err={rg.stderr!r}")
+            return 1
+        print("PASS closure loop under GC stress")
+
         # Runtime errors use exit 70, like Wren runtime failures.
         runtime_errors = [
             ('System.print(1 + "x")\n', "operator '+'"),
             ("if (1) System.print(1)\n", "Bool"),
             ("class A { f() {} }\nvar a = 1\na.nope()\n", "non-object"),
+            ("var f = Fn.new {|x| x}\nf.call()\n", "wrong argument count"),
         ]
         for source, needle in runtime_errors:
             src = os.path.join(tmp, "rt.wren")

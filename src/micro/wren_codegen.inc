@@ -315,7 +315,8 @@ static void w_emit_expr(WCodegen *g, WExpr *e) {
         case WE_LIST:
         case WE_MAP:
         case WE_INDEX:
-            cf_die(0, "wren: internal error: collection syntax reached MicroWren codegen");
+        case WE_FN:
+            cf_die(0, "wren: internal error: collection or closure syntax reached MicroWren codegen");
     }
 }
 
