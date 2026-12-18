@@ -41,7 +41,7 @@ enum {
     VT_VOID = TY_VOID, VT_INT = TY_I32, VT_BOOL = TY_BOOL, VT_STRING = TY_I8,
     VT_F32 = TY_F32, VT_F64 = TY_F64, VT_USIZE = TY_U64, VT_BYTE = TY_U8, VT_RUNE = TY_U32,
     VT_I16 = TY_I16, VT_U16 = TY_U16, VT_I64 = TY_I64,
-    VT_C_STRING = 16, VT_POINTER, VT_NIL, VT_ERROR, VT_I8, VT_NONE,
+    VT_C_STRING = 16, VT_POINTER, VT_NIL, VT_ERROR, VT_I8, VT_NONE, VT_THREAD, VT_STRING_THREAD,
     VT_RECORD_BASE = 32, VT_ARRAY_VIEW = VT_RECORD_BASE + 1, VT_I128, VT_U128,
     VT_ALIAS_BASE = VT_RECORD_BASE + 1024,
     VT_CHANNEL_BASE = 4096, VT_RESULT_BASE = 8192, VT_POINTER_BASE = 16384, VT_CALLBACK_BASE = 32768,
@@ -892,6 +892,8 @@ static const char *type_name(VType type) {
     case VT_NIL: return "nil";
     case VT_ERROR: return "IError";
     case VT_NONE: return "none";
+    case VT_THREAD: return "thread";
+    case VT_STRING_THREAD: return "thread string";
     default: return "void";
     }
 }
@@ -1209,7 +1211,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
 static CType abi_type(VType type) {
     type = underlying(type);
     if (indirect_result(type) || array_type(type) || channel_type(type) || callback_type(type) || pointer_type(type) ||
-        type == VT_POINTER || type == VT_NIL || type == VT_ERROR)
+        type == VT_POINTER || type == VT_NIL || type == VT_ERROR || type == VT_THREAD || type == VT_STRING_THREAD)
         return (CType){.base = TY_VOID, .ptr_depth = 1};
     if (type == VT_C_STRING) return (CType){.base = TY_I8, .ptr_depth = 1};
     if (type == VT_I8) return (CType){.base = TY_I8};
@@ -5714,8 +5716,12 @@ static VValue generic_initializer(VParser *p, int generic, VToken name) {
     return named_initializer(p, type, name.line);
 }
 
+static VValue spawn_call(VParser *p, int at, bool detached);
+static VValue wait_threads(VParser *p, VValue value);
+
 static VValue operand(VParser *p) {
     VToken tok = token(p);
+    if (take(p, V_SPAWN)) return spawn_call(p, tok.line, false);
     if (tok.kind == '?') {
         VType type = parse_type(p);
         VType item = record_of(type)->fields[0].type;
@@ -7078,6 +7084,13 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             if (module >= 0) method = specialize_function(p, (uint16_t)module, member, value.type, true);
         }
         if (take(p, '(')) {
+            if (cf_str_eq(member.text, CF_STR_LIT("wait")) && (underlying(value.type) == VT_THREAD ||
+                underlying(value.type) == VT_STRING_THREAD ||
+                (array_type(value.type) && underlying(array_of(value.type).element) == VT_THREAD))) {
+                expect(p, ')', "')' after wait");
+                value = wait_threads(p, value);
+                continue;
+            }
             VType flag_type = flag_enum_type(value.type) ? value.type : target;
             VFlagMethod flag_method = flag_enum_type(flag_type) ? flag_method_kind(member.text) : V_FLAG_NONE;
             if (method < 0 && flag_method) {
@@ -10778,7 +10791,7 @@ static bool statement(VParser *p) {
         return false;
     }
     if (take(p, V_SPAWN)) {
-        spawn_statement(p, tok.line);
+        spawn_call(p, tok.line, true);
         return false;
     }
     if (select_start(p)) return select_statement(p);
@@ -10824,7 +10837,7 @@ static VType builtin_type(VToken name) {
     static const struct { CfStr name; VType type; } types[] = {
         {CF_STR_INIT("int"), VT_INT}, {CF_STR_INIT("i32"), VT_INT},
         {CF_STR_INIT("bool"), VT_BOOL}, {CF_STR_INIT("string"), VT_STRING}, {CF_STR_INIT("IError"), VT_ERROR},
-        {CF_STR_INIT("array"), VT_ARRAY_VIEW},
+        {CF_STR_INIT("array"), VT_ARRAY_VIEW}, {CF_STR_INIT("thread"), VT_THREAD},
         {CF_STR_INIT("u8"), VT_BYTE}, {CF_STR_INIT("i8"), VT_I8},
         {CF_STR_INIT("char"), CHAR_MIN < 0 ? VT_I8 : VT_BYTE}, {CF_STR_INIT("charptr"), VT_C_STRING},
         {CF_STR_INIT("i16"), VT_I16}, {CF_STR_INIT("u16"), VT_U16},
@@ -11045,6 +11058,10 @@ static VType parse_type(VParser *p) {
     VType bound = bound_type(p, name.text);
     if (bound) return bound;
     VType builtin = builtin_type(name);
+    if (builtin == VT_THREAD && line(p) == name.line && kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("string"))) {
+        v_advance(&p->lex);
+        return VT_STRING_THREAD;
+    }
     if (builtin != VT_VOID) return builtin;
     VRecord *record;
     bool dotted = kind(p) == '.';
