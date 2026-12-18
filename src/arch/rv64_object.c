@@ -8,6 +8,7 @@
  * assembler or linker. */
 #include "cfabric_ir.h"
 #include "arch/object.h"
+#include "cf_elf.h"
 #include "dwarf.h"
 #include "frontend/frontend.h"
 #include "util.h"
@@ -36,7 +37,7 @@ typedef struct {
 
 typedef struct {
     char    *name;
-    uint8_t  is_code, is_static, is_export, is_tls, is_tbss;
+    uint8_t  is_code, is_static, is_export, is_tls, is_tbss, other;
     uint32_t offset;
     uint32_t size;
 } Rv64Sym;
@@ -209,13 +210,9 @@ static void rv64_tls_bytes(void *ctx, const uint8_t *bytes, uint32_t count) {
 
 static void rv64_tls_pointer(void *ctx, const GlobalInit *init) {
     Rv64TlsUnit *u = ctx;
-    if (u->skip) return;
-    uint32_t width = cf_mem_width(init->mem_kind);
-    if (!u->ltbss[u->current]) {
-        rv64_tls_need(u, u->cursor + width);
-        memset(u->tdata + u->cursor, 0, width);
-    }
-    u->cursor += width;
+    (void)init;
+    if (!u->skip)
+        cf_die(0, "pointer initializers in RV64 TLS templates are unsupported by this writer");
 }
 
 static const CfObjectGlobals rv64_tls_writer = {
@@ -305,6 +302,10 @@ static int rv64_snapshot(Rv64Agg *agg) {
         s.is_export = (!var->is_static && !strstr(s.name, "__cf_")) ? 1 : 0;
         if (var->thread_local) {
             s.is_tls = 1;
+            s.other = var->visibility == VIS_HIDDEN ? STV_HIDDEN :
+                      var->visibility == VIS_INTERNAL ? STV_INTERNAL :
+                      var->visibility == VIS_PROTECTED ? STV_PROTECTED : STV_DEFAULT;
+            if (s.other == STV_HIDDEN || s.other == STV_INTERNAL) s.is_export = 0;
             s.is_tbss = tu.ltbss[i];
             s.offset = (s.is_tbss ? tb_base : td_base) + tu.loff[i];
             s.size = var->byte_size;
@@ -580,6 +581,12 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
                     r->space = 4;
                     r->target = (uint32_t)sid;
                 } else {
+                    if (openbsd_entry) {
+                        fprintf(stderr, "cfabric: OpenBSD executable cannot import TLS symbol '%s'\n",
+                                r->name);
+                        free(imports);
+                        return 1;
+                    }
                     uint32_t idx = nimports;
                     for (uint32_t k = 0; k < nimports; k++)
                         if ((imports[k].tls_ie || imports[k].tls_gd || imports[k].tls_desc) &&
@@ -1169,6 +1176,7 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
         rv64put32(se + 0, exp_name_off[i]);
         if (exports[i].is_tls) {
             se[4] = 0x16; /* STB_GLOBAL | STT_TLS */
+            se[5] = agg->sym[exports[i].sym].other;
             rv64put16(se + 6, 1);
             uint64_t value = exports[i].is_tbss ? (uint64_t)tls_tbss_base + exports[i].offset
                                                 : exports[i].offset;
@@ -1674,6 +1682,8 @@ static int rv64_load_elf_object(Rv64Agg *agg, const char *path) {
                                !strstr(name, "__cf_") && strncmp(name, "cf.", 3) &&
                                strncmp(name, ".L", 2)) ? 1 : 0;
                 s.is_tls = 1;
+                s.other = se[5] & 3;
+                if (s.other == STV_HIDDEN || s.other == STV_INTERNAL) s.is_export = 0;
                 s.is_tbss = objs[i].is_tbss;
                 s.offset = objs[i].off;
                 s.size = objs[i].size;
@@ -1704,6 +1714,11 @@ static int rv64_load_elf_object(Rv64Agg *agg, const char *path) {
         uint32_t tgt = rv64rd32(RV64_SH(rs) + 44);
         if (tgt >= shnum || !sec_kind[tgt]) continue;
         uint8_t tk = sec_kind[tgt];
+        if (tk == CF_OSEC_TLS && rv64rd64(RV64_SH(rs) + 32)) {
+            fprintf(stderr, "cfabric: unsupported relocation in RV64 TLS template in '%s'\n", path);
+            free(sec_kind); free(sec_tbss); free(sec_base); free(objs); free(sym_agg); free(file);
+            return 1;
+        }
         if (tk != CF_OSEC_TEXT && tk != CF_OSEC_DATA && tk != CF_OSEC_BSS) continue;
         uint64_t roff64 = rv64rd64(RV64_SH(rs) + 24);
         uint64_t rsize64 = rv64rd64(RV64_SH(rs) + 32);
@@ -1960,7 +1975,7 @@ typedef struct {
     const char *name;
     uint64_t    value;
     uint16_t    shndx;
-    uint8_t     bind, type;
+    uint8_t     bind, type, other;
 } RvOSym;
 
 typedef struct {
@@ -2073,6 +2088,7 @@ int cf_rv64_write_elf_object(const char *path) {
         syms[nsym].shndx = agg.sym[i].is_tls ? (agg.sym[i].is_tbss ? 11 : 10)
                                              : (agg.sym[i].is_code ? 1 : 3);
         syms[nsym].bind = 1;
+        syms[nsym].other = agg.sym[i].other;
         syms[nsym].type = agg.sym[i].is_tls ? 6 : (agg.sym[i].is_code ? 2 : 1);
         nsym++;
     }
@@ -2290,6 +2306,7 @@ int cf_rv64_write_elf_object(const char *path) {
         uint8_t *p = file + o_symtab + i * 24u;
         rv64put32(p, sym_name_off[i]);
         p[4] = (uint8_t)((syms[i].bind << 4) | (syms[i].type & 0x0f));
+        p[5] = syms[i].other;
         rv64put16(p + 6, syms[i].shndx);
         rv64put64(p + 8, syms[i].value);
     }

@@ -110,7 +110,8 @@ int main(void) { return step() == 7 ? 0 : 1; }
             end = b.index(b"\0", strtab + st_name)
             syms[b[strtab + st_name:end].decode()] = (st_info & 0xf, st_shndx, st_value, st_size)
         assert syms.get("tls_init", (0,))[0] == 6 and syms["tls_init"][1] != 0, syms
-        assert syms.get("tls_ext", (0,))[0] == 6 and syms["tls_ext"][1] == 0, syms
+        assert syms.get("tls_ext", (0,))[0] == 6, syms
+        assert (syms["tls_ext"][1] != 0) == (openbsd and is_exe), syms
         if is_exe and arch == "riscv64" and osname in ("freebsd", "netbsd", "openbsd"):
             assert "__libc_start_main" not in syms, syms
             if osname == "freebsd":
@@ -160,9 +161,25 @@ int main(void) { return step() == 7 ? 0 : 1; }
             # executables carry statically resolved TP-relative offsets.
             assert count == 0, (target, count)
         return b
+    exe_src, definitions = src, []
+    if openbsd:
+        # Executables can resolve a definition from another input, but
+        # OpenBSD's loader cannot supply dynamic TLS imports.
+        dep = os.path.join(td, target + "_tls_dep.c")
+        with open(dep, "w") as f:
+            f.write("_Thread_local int tls_ext;\n")
+        definitions = [dep]
+        exe_src = os.path.join(td, target + "_tls_exe.c")
+        with open(exe_src, "w") as f, open(src) as template:
+            f.write(template.read().replace("extern _Thread_local", "_Thread_local"))
+        for flag in ("--exe", "--link"):
+            r = subprocess.run([CF, "--target=" + target, flag, "-o", exe_src + ".out", src],
+                               env=env, capture_output=True, text=True)
+            assert r.returncode != 0 and "cannot import TLS symbol 'tls_ext'" in r.stderr, r
     for suffix, args in (("exe", ["--exe"]), ("so", ["-shared"])):
         out = os.path.join(td, target + "_tls." + suffix)
-        r = subprocess.run([CF, "--target=" + target, *args, "-o", out, src],
+        inp = exe_src if suffix == "exe" else src
+        r = subprocess.run([CF, "--target=" + target, *args, "-o", out, inp],
                            env=env, capture_output=True, text=True)
         assert r.returncode == 0, (target, suffix, r.stderr)
         dynamic_shared = suffix == "so" and not openbsd
@@ -185,7 +202,7 @@ int main(void) { return step() == 7 ? 0 : 1; }
     ob = open(obj, "rb").read()
     assert ob[:4] == b"\x7fELF" and b".tdata\0" in ob and b".tbss\0" in ob, target
     linked = os.path.join(td, target + "_tls_linked")
-    r = subprocess.run([CF, "--target=" + target, "--link", "-o", linked, obj],
+    r = subprocess.run([CF, "--target=" + target, "--link", "-o", linked, obj, *definitions],
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, (target, "tls object link", r.stderr)
     parse_image(linked, not openbsd, is_exe=True)
@@ -196,7 +213,7 @@ int main(void) { return step() == 7 ? 0 : 1; }
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, (target, "tls PIC object", r.stderr)
     pic_linked = os.path.join(td, target + "_tls_pic_linked")
-    r = subprocess.run([CF, "--target=" + target, "--link", "-o", pic_linked, pic_obj],
+    r = subprocess.run([CF, "--target=" + target, "--link", "-o", pic_linked, pic_obj, *definitions],
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, (target, "tls PIC object link", r.stderr)
     parse_image(pic_linked, (not openbsd), is_exe=True, want_gd=(not openbsd))

@@ -1313,7 +1313,11 @@ static bool mx_merge_append(MachObject *acc, const MachObject *tu, uint32_t *out
                 free(sym_map);
                 return false;
             }
-            uint32_t id = mx_merge_add_sym(acc, name);
+            /* An earlier TU can already have relocations against this
+             * undefined TLS symbol. Bind those references in place. */
+            bool tls_def = elf_tls && (sym->n_sect == M_TLS + 1 || sym->n_sect == M_TLV + 1);
+            int pending = ext && tls_def ? mx_merge_find(acc, name, false) : -1;
+            uint32_t id = pending >= 0 ? (uint32_t)pending : mx_merge_add_sym(acc, name);
             struct nlist_64 *dst = &acc->symbols[id];
             dst->n_type = (uint8_t)((sym->n_type & (N_EXT | N_PEXT)) | N_SECT);
             dst->n_sect = sym->n_sect;
@@ -1864,6 +1868,10 @@ static void elf_a64_bl(uint32_t *w, unsigned *n, uint64_t entry_va, uint64_t tar
 
 static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared,
                                   const char *soname, CfDwarf *dbg) {
+    if (obj->sections[M_TLS].header.nreloc || obj->sections[M_TLV].header.nreloc) {
+        fprintf(stderr, "cfabric: unsupported relocation in AArch64 ELF TLS template\n");
+        return 1;
+    }
     uint32_t syms = obj->symbol_count;
     int32_t *sym_import = malloc((syms ? syms : 1) * sizeof(*sym_import));
     if (!sym_import) cf_die(0, "out of memory");
@@ -1938,6 +1946,15 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     bool freebsd_entry = !shared && g_cf.target_os == CF_OS_FREEBSD;
     bool netbsd_entry = !shared && g_cf.target_os == CF_OS_NETBSD;
     bool openbsd_entry = !shared && g_cf.target_os == CF_OS_OPENBSD;
+    if (openbsd_entry) {
+        for (uint32_t i = 0; i < nimports; i++) {
+            if (!imports[i].tls_ie && !imports[i].tls_gd && !imports[i].tls_desc) continue;
+            fprintf(stderr, "cfabric: OpenBSD executable cannot import TLS symbol '%s'\n",
+                    imports[i].name);
+            free(sym_import); free(imports);
+            return 1;
+        }
+    }
     bool bsd_startup = freebsd_entry || netbsd_entry || openbsd_entry;
     int start_idx = -1, exit_idx = -1, atexit_idx = -1;
     if (!shared) {

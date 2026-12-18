@@ -463,6 +463,8 @@ def check_tls_targets():
 _Thread_local int tls_init = 6;
 static _Thread_local int tls_zero;
 extern _Thread_local int tls_ext;
+_Thread_local int tls_hidden __attribute__((visibility("hidden")));
+int read_hidden(void) { return tls_hidden; }
 int step(void) { tls_zero++; return ++tls_init; }
 int use_ext(void) { return ++tls_ext; }
 int main(void) { return step() == 7 ? 0 : 1; }
@@ -520,6 +522,8 @@ int main(void) { return step() == 7 ? 0 : 1; }
                     struct.unpack_from("<IBBHQQ", b, symtab + idx * 24)
                 end = b.index(b"\0", strtab + st_name)
                 nm = b[strtab + st_name:end].decode()
+                if nm == "tls_hidden":
+                    assert (st_info >> 4) == 0 or st_other & 3 == 2, (path, nm, st_info, st_other)
                 syms[nm] = (st_info & 0xf, st_shndx, st_value, st_size)
             ti = syms.get("tls_init")
             assert ti is not None and ti[0] == 6 and ti[1] != 0 and ti[2] == 0 and ti[3] in (0, 4), syms
@@ -645,6 +649,41 @@ int main(void) { return step() == 7 ? 0 : 1; }
                                 pic_so, pic_obj], env=env, capture_output=True, text=True)
             assert r.returncode == 0, (target, "PIC shared link", r.stderr)
             parse_image(pic_so, machine, tlsrel, gd_types, no_static=True)
+
+
+        # TLS templates requiring a pointer relocation must be diagnosed
+        # on paths without support, never silently replaced with null.
+        ptr = os.path.join(td, "pointer.c")
+        with open(ptr, "w") as f:
+            f.write("int v; __thread int *p = &v; int main(void) { return !p; }")
+        for target, *_ in cases:
+            cmd = [CF, "--target=" + target, "-o", os.path.join(td, "image")]
+            for mode in ("--exe", "--link", "-shared"):
+                r = subprocess.run(cmd + [mode, ptr], env=env, capture_output=True, text=True)
+                if target == "x86_64-linux" and mode != "--link":
+                    assert not r.returncode, r
+                else:
+                    assert r.returncode and "TLS template" in r.stderr, r
+            if target != "riscv64-linux":
+                obj = ptr + ".o"
+                subprocess.run([CF, "--target=" + target, "-c", "-o", obj, ptr], env=env, check=True)
+                r = subprocess.run(cmd + ["--link", obj], env=env, capture_output=True, text=True)
+                assert r.returncode and "TLS template" in r.stderr, r
+
+        # A compiler can fold the GOT load into the add to the thread pointer.
+        clang = shutil.which("clang")
+        if clang:
+            asm = os.path.join(td, "ie.s")
+            with open(asm, "w") as f:
+                f.write(".globl where\nwhere:\n movq %fs:0, %rax\n"
+                        " addq named@gottpoff(%rip), %rax\n ret\n")
+            obj, lib = asm + ".o", asm + ".so"
+            r = subprocess.run([clang, "--target=x86_64-linux", "-c", "-o", obj, asm],
+                               capture_output=True)
+            if r.returncode == 0:
+                subprocess.run([CF, "--target=x86_64-linux", "--link", "-shared", "-o",
+                                lib, obj], env=env, check=True)
+                assert bytes.fromhex("64 48 8b 04 25 00 00 00 00 48 03 05") in open(lib, "rb").read()
 
 
 def check_i386_hosted():

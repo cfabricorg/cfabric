@@ -223,13 +223,9 @@ static void x64_tls_bytes(void *ctx, const uint8_t *bytes, uint32_t count) {
 
 static void x64_tls_pointer(void *ctx, const GlobalInit *init) {
     X64TlsUnit *u = ctx;
-    if (u->skip) return;
-    uint32_t width = cf_mem_width(init->mem_kind);
-    if (!u->ltbss[u->current]) {
-        x64_tls_need(u, u->cursor + width);
-        memset(u->tdata + u->cursor, 0, width);
-    }
-    u->cursor += width;
+    (void)init;
+    if (!u->skip)
+        cf_die(0, "pointer initializers in x86-64 TLS templates are unsupported by this writer");
 }
 
 static const CfObjectGlobals x64_tls_writer = {
@@ -328,6 +324,8 @@ static int x64_snapshot_unit(X64Agg *agg) {
         if (var->thread_local) {
             if (tu.ltbss[i] == 0 && tu.loff[i] == UINT32_MAX) continue;
             s.is_tls = 1;
+            if (var->visibility == VIS_HIDDEN || var->visibility == VIS_INTERNAL)
+                s.is_export = 0;
             s.is_tbss = tu.ltbss[i];
             s.offset = (s.is_tbss ? tb_base : td_base) + tu.loff[i];
             s.size = var->byte_size;
@@ -694,6 +692,8 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             s.is_static = objs[i].is_global ? 0 : 1;
             s.is_export = (objs[i].is_global && objs[i].name[0]) ? 1 : 0;
             s.is_tls = 1;
+            if ((se[5] & 3) == STV_HIDDEN || (se[5] & 3) == STV_INTERNAL)
+                s.is_export = 0;
             s.is_tbss = objs[i].is_tbss;
             s.offset = objs[i].off;
             s.size = objs[i].size;
@@ -725,6 +725,11 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
         uint32_t tgt = x64rd32(X64_SH(rs) + 44);
         if (tgt >= shnum) continue;
         uint8_t kind = sec_kind[tgt];
+        if (kind == CF_OSEC_TLS && x64rd64(X64_SH(rs) + 32)) {
+            fprintf(stderr, "cfabric: unsupported relocation in x86-64 TLS template in '%s'\n", path);
+            free(sec_kind); free(sec_tbss); free(sec_base); free(objs); free(sym_agg); free(file);
+            return 1;
+        }
         if (kind != CF_OSEC_TEXT && kind != CF_OSEC_DATA && kind != CF_OSEC_BSS) continue;
         uint32_t roff = (uint32_t)x64rd64(X64_SH(rs) + 24);
         uint64_t rsize64 = x64rd64(X64_SH(rs) + 32);
@@ -1063,6 +1068,11 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             tr.addend = 0;
         } else if (r->space == 3) {
             const char *nm = r->name;
+            if (openbsd_exe) {
+                fprintf(stderr, "cfabric: OpenBSD executable cannot import TLS symbol '%s'\n", nm);
+                free(tls_rels); free(imports); free(exports);
+                return 1;
+            }
             uint32_t idx = UINT32_MAX;
             for (uint32_t k = 0; k < ntls_imports; k++)
                 if (!strcmp(tls_imports[k].name, nm)) { idx = k; break; }
@@ -1378,7 +1388,8 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         const X64Ref *r = &agg->refs[tr->ref_index];
         if (r->off + 7u > agg->code_len) return 1;
         uint8_t *loc = file + text_off + r->off;
-        loc[1] = tr->kind == 1 ? 0x8Bu : 0x8Du;
+        /* A compiler may add @GOTTPOFF directly to the thread pointer.
+         * Relocate only the displacement and preserve the original opcode. */
         uint64_t slot_va = got_va + tr->got_off;
         int64_t disp = (int64_t)slot_va - (int64_t)(text_va + r->off + 7u);
         x64put32(loc + 3, (uint32_t)(int32_t)disp);

@@ -153,6 +153,8 @@ static void ex_tls_pointer(void *ctx, const GlobalInit *init) {
     if (b->skip) return;
     uint32_t id = (uint32_t)b->current;
     if (b->g_tbss[id]) return;
+    if (init->sym_kind == INIT_EXTERN)
+        cf_die(0, "external pointer initializers in x86-64 TLS templates are unsupported");
     uint32_t width = cf_mem_width(init->mem_kind);
     ex_tls_need(b, b->cursor + width);
     memset(b->tdata + b->cursor, 0, width);
@@ -374,6 +376,8 @@ int cf_x64_write_elf_executable(const char *path) {
     for (uint32_t i = 0; i < g_cf.global_count; i++) {
         const GlobalVar *var = &g_cf.globals[i];
         if (var->replacement || var->is_static || !strncmp(var->name, "__cf_", 5)) continue;
+        if (var->thread_local && (var->visibility == VIS_HIDDEN || var->visibility == VIS_INTERNAL))
+            continue;
         snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", var->name);
         exp_is_code[nexports] = 0;
         exp_is_tls[nexports] = var->thread_local ? 1 : 0;
@@ -419,6 +423,13 @@ int cf_x64_write_elf_executable(const char *path) {
             }
             char name[CF_IDENT_SIZE];
             ex_extern_spelling(&g_cf.externs[target], name, sizeof(name));
+            if (openbsd_entry) {
+                fprintf(stderr, "cfabric: OpenBSD executable cannot import TLS symbol '%s'\n", name);
+                free(tls_refs); free(local_gids); free(gid_dynsym); ex_tls_free(&tls);
+                free(exp_name); free(exp_is_code); free(exp_is_tls); free(exp_core); free(exp_global);
+                cf_dwarf_free(&dw);
+                return 1;
+            }
             uint32_t idx;
             if (!ex_tls_find_import(tls_imports, ntls_imports, name, &idx)) {
                 if (ntls_imports == tls_imp_cap) {
@@ -1164,6 +1175,8 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     for (uint32_t i = 0; i < g_cf.global_count; i++) {
         const GlobalVar *var = &g_cf.globals[i];
         if (var->replacement || var->is_static || !strncmp(var->name, "__cf_", 5)) continue;
+        if (var->thread_local && (var->visibility == VIS_HIDDEN || var->visibility == VIS_INTERNAL))
+            continue;
         snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", var->name);
         exp_is_code[nexports] = 0;
         exp_is_tls[nexports] = var->thread_local ? 1 : 0;
@@ -1534,9 +1547,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     }
     for (uint32_t i = 0; i < tls.nptr; i++, rpos++) {
         const ExTlsPtr *p = &tls.ptrs[i];
-        uint64_t target = 0;
-        if (p->sym_kind != INIT_EXTERN)
-            target = ex_tls_pointer_value(p, text_va, data_va, const_va);
+        uint64_t target = ex_tls_pointer_value(p, text_va, data_va, const_va);
         uint8_t *re = file + rela_off + rpos * 24u;
         ex_put64(re, tls_va + p->off);
         ex_put64(re + 8, 8u); /* R_X86_64_RELATIVE */
