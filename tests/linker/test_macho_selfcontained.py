@@ -125,6 +125,28 @@ int main(void) { char b[8]; memset(b, 1, sizeof b); return callback(21) != 42; }
         r = run(["cc", "-arch", "x86_64", "-o", os.path.join(td, "provider"), provider, xbridge])
         assert r.returncode == 0, r
 
+        # A local SIGNED relocation is relative to the end of the displacement.
+        # An UNSIGNED data pointer uses the absolute address in the same object.
+        with open(bridge, "w") as f:
+            f.write('const char *get(void) { return "marker"; }\nconst char *ptr = "other";\n')
+        r = run([CF, "--arch=x64", "-c", "-o", xbridge, bridge], env=no_tools)
+        assert r.returncode == 0, r
+        raw = open(xbridge, "rb").read()
+        sections = {}
+        for i in range(4):
+            pos = 32 + 72 + i * 80
+            name = raw[pos:pos + 16].split(b"\0", 1)[0]
+            sections[name] = struct.unpack_from("<QQIIII", raw, pos + 32)
+        text_addr, _, text_off, _, rel_off, count = sections[b"__text"]
+        const_addr, size, const_off, *_ = sections[b"__const"]
+        pool = raw[const_off:const_off + size]
+        assert count == 1
+        site, = struct.unpack_from("<I", raw, rel_off)
+        disp, = struct.unpack_from("<i", raw, text_off + site)
+        assert text_addr + site + 4 + disp == const_addr + pool.index(b"marker\0")
+        ptr, = struct.unpack_from("<Q", raw, sections[b"__data"][2])
+        assert ptr == const_addr + pool.index(b"other\0")
+
         # x86-64 executable (run natively or through Rosetta 2).
         def run_x64(cmd):
             if platform.machine() == "x86_64":

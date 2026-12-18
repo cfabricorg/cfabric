@@ -2309,6 +2309,18 @@ int cf_x64_write_macho_object(const char *path) {
         } \
         _best; })
 
+    /* Local relocations use the target address in the original object.
+     * The linker adjusts it by the change in each section's address. */
+    uint32_t addr = 0;
+    uint64_t sec_addr[4] = {0};
+    uint32_t sec_size[4] = {agg.code_len, agg.str_len, agg.data_len, 0};
+    uint32_t sec_align[4] = {4, 0, 3, 3};
+    for (uint32_t i = 0; i < 4; i++) {
+        addr = x64align(addr, 1u << sec_align[i]);
+        sec_addr[i] = addr;
+        addr += sec_size[i];
+    }
+
     /* Build relocations (in memory first). */
     typedef struct { uint32_t addr, sym; uint8_t pcrel, len, ext, type; } MoRel;
     MoRel *trel = NULL, *drel = NULL;
@@ -2335,13 +2347,10 @@ int cf_x64_write_macho_object(const char *path) {
         } else if (r->space == 2) {
             rel.ext = 0; rel.sym = 2; /* __const section */
             rel.type = 1;
-            x64put32(code + r->off + 3, r->target);
         } else {
             uint32_t sid = MO_SYM_FOR(r->space, r->target);
             if (sid != UINT32_MAX) {
                 rel.sym = sid; rel.type = 1;
-                uint32_t baseoff = r->space == 0 ? 0 : 0;
-                (void)baseoff;
                 /* addend is encoded in the instruction displacement */
                 uint32_t owner_off = 0;
                 for (uint32_t k = 0; k < agg.nsym; k++)
@@ -2350,9 +2359,10 @@ int cf_x64_write_macho_object(const char *path) {
             } else {
                 rel.ext = 0; rel.sym = r->space == 0 ? 1 : 3;
                 rel.type = 1;
-                x64put32(code + r->off + 3, r->target);
             }
         }
+        if (!rel.ext)
+            x64put32(code + rel.addr, (uint32_t)sec_addr[rel.sym - 1] + r->target - (rel.addr + 4));
         trel = x64grow(trel, &ctr, ntr + 1, sizeof(*trel));
         trel[ntr++] = rel;
     }
@@ -2365,7 +2375,6 @@ int cf_x64_write_macho_object(const char *path) {
             rel.sym = sid >= 0 ? agg_sym_idx[sid] : MO_UNDEF(p->name);
         } else if (p->space == 2) {
             rel.ext = 0; rel.sym = 2;
-            x64put64(data + p->off, (uint64_t)p->target + (uint64_t)p->addend);
         } else {
             uint32_t sid = MO_SYM_FOR(p->space, p->target);
             if (sid != UINT32_MAX) {
@@ -2376,9 +2385,10 @@ int cf_x64_write_macho_object(const char *path) {
                 x64put64(data + p->off, (uint64_t)(p->target - owner_off) + (uint64_t)p->addend);
             } else {
                 rel.ext = 0; rel.sym = p->space == 0 ? 1 : 3;
-                x64put64(data + p->off, (uint64_t)p->target + (uint64_t)p->addend);
             }
         }
+        if (!rel.ext)
+            x64put64(data + rel.addr, sec_addr[rel.sym - 1] + p->target + (uint64_t)p->addend);
         drel = x64grow(drel, &cdr, ndr + 1, sizeof(*drel));
         drel[ndr++] = rel;
     }
@@ -2387,20 +2397,10 @@ int cf_x64_write_macho_object(const char *path) {
 
     /* Section layout inside the object. */
     uint32_t first = 32 + 72 + 4 * 80 + 24 + 24 + 80;
-    uint32_t addr = 0;
-    uint64_t sec_addr[4] = {0};
-    uint32_t sec_off[4] = {0}, sec_size[4] = {agg.code_len, agg.str_len, agg.data_len, 0};
+    uint32_t sec_off[4] = {0};
     const char *sect_names[4] = {"__text", "__const", "__data", "__bss"};
     const char *seg_names[4] = {"__TEXT", "__TEXT", "__DATA", "__DATA"};
-    uint32_t sec_align[4] = {4, 0, 3, 3};
     uint32_t sec_flags[4] = {0x80000400u, 0, 0, 0};
-    sec_addr[0] = 0;
-    for (uint32_t i = 0; i < 4; i++) {
-        uint32_t a = 1u << sec_align[i];
-        addr = x64align(addr, a);
-        sec_addr[i] = addr;
-        addr += sec_size[i];
-    }
     uint32_t vmsize = addr;
     uint32_t off = first;
     for (uint32_t i = 0; i < 4; i++) {
