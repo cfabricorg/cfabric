@@ -1222,17 +1222,27 @@ static inline bool cf_target_big_endian(void) {
            g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K;
 }
 
-/* 64-bit integers on a 32-bit target: a value is the address of an 8-byte
- * object, lowered into machine-word IR on the two halves.  The object uses
- * the target's native word order (low word first on little-endian targets,
- * high word first on big-endian ones) so it aliases a native 64-bit scalar. */
+/* Integers wider than the target's native word are lowered to a small
+ * multi-word object: on a 32-bit target a 64-bit integer is two 32-bit limbs,
+ * and on the 16-bit 8086 a 32-bit `long` is two 16-bit limbs.  The value is
+ * the address of the object; the halves use the target's native word order
+ * (low limb first on little-endian targets) so it aliases a native scalar. */
 static inline bool ty_is_wide_int(CType t) {
+    if (t.ptr_depth > 0 || t.is_array) return false;
+    if (g_cf.target_arch == ARCH_I8086)
+        return t.base == TY_I32 || t.base == TY_U32;
     return (g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
             g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
             g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K) &&
-           t.ptr_depth == 0 && !t.is_array &&
            (t.base == TY_I64 || t.base == TY_U64);
 }
+
+/* Geometry of wide integers on this target: 32 bits (two 16-bit limbs) on the
+ * 8086, otherwise 64 bits (two 32-bit limbs). */
+static inline uint32_t cf_wide_bits(void) { return cf_target_8086() ? 32u : 64u; }
+static inline uint32_t cf_wide_limb_bits(void) { return cf_wide_bits() / 2u; }
+static inline uint32_t cf_wide_bytes(void) { return cf_wide_bits() / 8u; }
+static inline uint32_t cf_wide_limb_bytes(void) { return cf_wide_limb_bits() / 8u; }
 
 /* IA-32 at the P6 level: cmov, bswap and fcmov are available. */
 static inline bool cf_x86_686(void) {

@@ -2459,15 +2459,14 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__SIZEOF_LONG_DOUBLE__", "8");
         DEFINE_MACRO("__SIZEOF_WCHAR_T__", "2");
     } else if (g_cf.target_arch == ARCH_I8086) {
-        /* Intel 8086 / MS-DOS real mode: little-endian, 16-bit pointers,
-         * ILP16 .COM image.  `int` remains the frontend's 32-bit type but
-         * arithmetic is carried in 16-bit registers. */
+        /* Intel 8086 / MS-DOS real mode: little-endian, ILP16 -- 16-bit int,
+         * 32-bit long and 16-bit pointers. */
         DEFINE_MACRO("__i8086__", "1");
         DEFINE_MACRO("__i8086", "1");
         DEFINE_MACRO("__8086__", "1");
         DEFINE_MACRO("__MSDOS__", "1");
         DEFINE_MACRO("__DOS__", "1");
-        DEFINE_MACRO("__SIZEOF_INT__", "4");
+        DEFINE_MACRO("__SIZEOF_INT__", "2");
         DEFINE_MACRO("__SIZEOF_LONG__", "4");
         DEFINE_MACRO("__SIZEOF_LONG_LONG__", "8");
         DEFINE_MACRO("__SIZEOF_POINTER__", "2");

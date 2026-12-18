@@ -14,7 +14,7 @@
 bits 16
 org 0x7C00
 
-%define PAYLOAD_SECTORS 16
+%define PAYLOAD_SECTORS 32
 
 start:
     cli

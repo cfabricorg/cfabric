@@ -160,11 +160,12 @@ static uint16_t switch_eq(uint16_t value, int64_t key, CType type) {
         uint16_t c = coerce_wire(emit_const_int(key), word_int_type(false), type);
         return emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value, c, WIRE_NONE, 0);
     }
+    int32_t hi_off = (int32_t)cf_wide_limb_bytes();
     uint16_t h = wide_from_const((uint64_t)key);
     uint16_t lo = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
                             wide_ld(value, 0), wide_ld(h, 0), WIRE_NONE, 0);
     uint16_t hi = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
-                            wide_ld(value, 4), wide_ld(h, 4), WIRE_NONE, 0);
+                            wide_ld(value, hi_off), wide_ld(h, hi_off), WIRE_NONE, 0);
     return emit_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, lo, hi, WIRE_NONE, 0);
 }
 static uint16_t switch_ge(uint16_t value, int64_t key, CType type, bool is_unsigned) {
@@ -173,8 +174,9 @@ static uint16_t switch_ge(uint16_t value, int64_t key, CType type, bool is_unsig
         return emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, is_unsigned ? CC_HS : CC_GE,
                          value, c, WIRE_NONE, 0);
     }
+    int32_t hi_off = (int32_t)cf_wide_limb_bytes();
     uint16_t h = wide_from_const((uint64_t)key);
-    uint16_t ah = wide_ld(value, 4), bh = wide_ld(h, 4);
+    uint16_t ah = wide_ld(value, hi_off), bh = wide_ld(h, hi_off);
     uint16_t al = wide_ld(value, 0), bl = wide_ld(h, 0);
     uint16_t hi_gt = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL,
                               is_unsigned ? CC_HI : CC_GT, ah, bh, WIRE_NONE, 0);
@@ -190,8 +192,9 @@ static uint16_t switch_le(uint16_t value, int64_t key, CType type, bool is_unsig
         return emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, is_unsigned ? CC_LS : CC_LE,
                          value, c, WIRE_NONE, 0);
     }
+    int32_t hi_off = (int32_t)cf_wide_limb_bytes();
     uint16_t h = wide_from_const((uint64_t)key);
-    uint16_t ah = wide_ld(value, 4), bh = wide_ld(h, 4);
+    uint16_t ah = wide_ld(value, hi_off), bh = wide_ld(h, hi_off);
     uint16_t al = wide_ld(value, 0), bl = wide_ld(h, 0);
     uint16_t hi_lt = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL,
                               is_unsigned ? CC_LO : CC_LT, ah, bh, WIRE_NONE, 0);
@@ -430,7 +433,7 @@ static void synth_stmt_value(ExprVal *value) {
             !((cf_target_darwin() || cf_target_windows()) && g_cf.target_arch == ARCH_ARM64 &&
               s_cur_core->is_variadic) &&
             !cf_preemptible_function(s_cur_core) && !cf_core_has_quad_abi(s_cur_core) &&
-            !ty_is_struct(s_cur_core->ret_type)) {
+            g_cf.target_arch != ARCH_I8086 && !ty_is_struct(s_cur_core->ret_type)) {
             uint32_t p = cf_token_pos + 2;
             int depth = 1;
             while (g_cf.tokens[p].kind != TOK_EOF && depth > 0) {
@@ -445,7 +448,7 @@ static void synth_stmt_value(ExprVal *value) {
         uint16_t rw = convert_value(rv.wire, rv.type, s_cur_core->ret_type);
         flush_and_invalidate_flops();
         emit_node(OP_RET, type_wire_flags(s_cur_core->ret_type), ty_is_quad(s_cur_core->ret_type) ? ARG_QUAD : 0,
-                  rw, WIRE_NONE, WIRE_NONE, ty_is_wide_int(s_cur_core->ret_type) ? 8 : 0);
+                  rw, WIRE_NONE, WIRE_NONE, ty_is_wide_int(s_cur_core->ret_type) ? (int32_t)cf_wide_bytes() : 0);
         return;
     }
 

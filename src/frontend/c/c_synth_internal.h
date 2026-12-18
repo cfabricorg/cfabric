@@ -146,9 +146,23 @@ static inline void reject_unsupported_long_double(CType t, const char *construct
 }
 
 /* The C machine word integer type (`long`, `size_t`, `ptrdiff_t`).  On ILP32
- * targets that is 32 bits even though 64-bit integers exist. */
+ * targets that is 32 bits even though 64-bit integers exist; on the 16-bit
+ * DOS target it is the 16-bit int. */
 static inline CType word_int_type(bool is_unsigned) {
+    if (cf_target_8086()) return make_type(is_unsigned ? TY_U16 : TY_I16);
     if (cf_target_ilp32()) return make_type(is_unsigned ? TY_U32 : TY_I32);
+    return make_type(is_unsigned ? TY_U64 : TY_I64);
+}
+
+/* The target's plain `int`/`unsigned int` type. */
+static inline CType cf_int_type(bool is_unsigned) {
+    if (cf_target_8086()) return make_type(is_unsigned ? TY_U16 : TY_I16);
+    return make_type(is_unsigned ? TY_U32 : TY_I32);
+}
+
+/* Canonical CType for a wide integer on this target. */
+static inline CType cf_wide_int_type(bool is_unsigned) {
+    if (cf_target_8086()) return make_type(is_unsigned ? TY_U32 : TY_I32);
     return make_type(is_unsigned ? TY_U64 : TY_I64);
 }
 

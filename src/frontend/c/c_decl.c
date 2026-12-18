@@ -450,7 +450,11 @@ static bool resolve_virtual_type(VirtualDeclType spec, CType *type) {
         CF_STR_INIT("uint32_t"), CF_STR_INIT("int64_t"), CF_STR_INIT("uint64_t"),
     };
     if (spec.base < TY_STRUCT_BASE) {
-        *type = make_type(spec.base);
+        /* Virtual prototypes spell plain `int`/`unsigned int` as TY_I32/TY_U32. */
+        if (cf_target_8086() && (spec.base == TY_I32 || spec.base == TY_U32))
+            *type = cf_int_type(spec.base == TY_U32);
+        else
+            *type = make_type(spec.base);
     } else if (spec.base == VTYPE_LONG_DOUBLE) {
         *type = long_double_type();
     } else {
@@ -882,6 +886,15 @@ void cf_parse_static_assert(void) {
 /* MSVC makes every enum int; GCC and Clang, also MinGW's, take unsigned int
  * where no enumerator is negative, and wider types where needed. */
 static CType enum_type(int64_t min, int64_t max) {
+    if (cf_target_8086()) {
+        /* DOS int is 16 bits: an enumerator range that fits int uses it, a
+         * non-negative range up to 65535 uses unsigned int, and larger values
+         * widen to long (32-bit). */
+        if (min >= -32768 && max <= 32767) return make_type(TY_I16);
+        if (min >= 0 && max <= 65535) return make_type(TY_U16);
+        if (min >= 0 && max <= (int64_t)UINT32_MAX) return make_type(TY_U32);
+        return make_type(TY_I32);
+    }
     if (cf_target_windows() && !CF_HOST_MINGW) return make_type(TY_I32);
     if (min >= 0) return make_type(max <= (int64_t)UINT32_MAX ? TY_U32 : TY_U64);
     return make_type(min >= INT32_MIN && max <= INT32_MAX ? TY_I32 : TY_I64);
@@ -933,7 +946,7 @@ static void add_enum_tag(CfStr tag, CType type) {
 
 static CType enum_tag_type(CfStr tag) {
     int idx = cf_synth_find_symbol(SYM_ENUM_TAG, tag);
-    return idx >= 0 ? s_typedefs[idx] : make_type(TY_I32);
+    return idx >= 0 ? s_typedefs[idx] : cf_int_type(false);
 }
 
 CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAttributes *attrs) {
@@ -1076,7 +1089,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
                 res = parse_enum_body();
                 if (tag.len) add_enum_tag(tag, res);
             } else {
-                res = tag.len ? enum_tag_type(tag) : make_type(TY_I32);
+                res = tag.len ? enum_tag_type(tag) : cf_int_type(false);
             }
             named_type = true;
             continue;
@@ -1108,13 +1121,16 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
     else if (is_char)   res = make_type((is_unsigned || (!is_signed && cf_char_is_unsigned())) ? TY_U8 : TY_I8);
     else if (is_short)  res = make_type(is_unsigned ? TY_U16 : TY_I16);
     else if (long_cnt >= 1) {
-        /* LP64: `long` is 64-bit.  ILP32 (Xtensa) and LLP64 (Windows x64):
-         * only `long long` is 64-bit. */
+        /* LP64: `long` is 64-bit.  ILP32 (Xtensa), LLP64 (Windows x64) and
+         * ILP16 (8086 DOS): `long` is 32-bit and only `long long` is 64-bit. */
+        if (cf_target_8086() && long_cnt >= 2)
+            cf_die((int)cur_line(), "8086: 64-bit 'long long' is not supported yet");
         bool wide = long_cnt >= 2 || cf_long_size() == 8;
         if (wide) res = make_type(is_unsigned ? TY_U64 : TY_I64);
         else      res = make_type(is_unsigned ? TY_U32 : TY_I32);
     }
-    else                res = make_type(is_unsigned ? TY_U32 : TY_I32);
+    else                res = is_unsigned ? make_type(cf_target_8086() ? TY_U16 : TY_U32)
+                                           : make_type(cf_target_8086() ? TY_I16 : TY_I32);
     if (atomic) qualify_atomic(&res);
     if (is_volatile) cf_qualify_volatile(&res);
     return res;

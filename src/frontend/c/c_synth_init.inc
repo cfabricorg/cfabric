@@ -16,16 +16,25 @@ static void emit_zero_stack_bytes(uint32_t stack_off, uint32_t sz) {
         return;
     }
     uint16_t z = emit_const_int(0);
+    uint32_t word = cf_ptr_size();
     uint32_t off = 0;
-    if (!cf_target_ilp32()) {
+    if (word == 8) {
         while (off + 8 <= sz) {
             emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), base, WIRE_NONE, z, (int32_t)off);
             off += 8;
         }
     }
-    while (off + 4 <= sz) {
-        emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I32, 0), base, WIRE_NONE, z, (int32_t)off);
-        off += 4;
+    if (word >= 4) {
+        while (off + 4 <= sz) {
+            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I32, 0), base, WIRE_NONE, z, (int32_t)off);
+            off += 4;
+        }
+    }
+    if (word >= 2) {
+        while (off + 2 <= sz) {
+            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U16, 0), base, WIRE_NONE, z, (int32_t)off);
+            off += 2;
+        }
     }
     while (off < sz) {
         emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U8, 0), base, WIRE_NONE, z, (int32_t)off);

@@ -71,6 +71,23 @@ int main(void) {
     return 0;
 }
 """, "OK\r\n"),
+    ("long_data", """
+int putchar(int c);
+long g = 123456789L;
+long addl(long a, long b) { return a + b; }
+int main(void) {
+    long v = addl(70000L, 30000L);
+    long q = 600000000L / 30000L;
+    if (sizeof(int) == 2 && sizeof(long) == 4 && g == 123456789L &&
+        v == 100000L && q == 20000L) {
+        putchar('O'); putchar('K');
+    } else {
+        putchar('B'); putchar('A'); putchar('D');
+    }
+    putchar('\\r'); putchar('\\n');
+    return 0;
+}
+""", "OK\r\n"),
     ("func_ptr", """
 int putchar(int c);
 int inc(int x) { return x + 1; }

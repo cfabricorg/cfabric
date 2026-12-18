@@ -18,7 +18,7 @@ import tempfile
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 CFABRIC = os.path.join(ROOT, "cfabric")
 BOOT_ASM = os.path.join(ROOT, "tests", "backends", "8086", "i8086_dos_boot.asm")
-PAYLOAD_SECTORS = 16          # must match tests/backends/8086/i8086_dos_boot.asm
+PAYLOAD_SECTORS = 32           # must match tests/backends/8086/i8086_dos_boot.asm
 FLOPPY_BYTES = 1474560        # 1.44 MB, 18 sectors/track, 2 heads
 
 TESTS = [
@@ -229,8 +229,76 @@ int main(void) {
 """, 42, "X"),
     ("ilp16_sizes", """
 int main(void) {
-    return (sizeof(void *) == 2 && sizeof(size_t) == 2 &&
+    return (sizeof(int) == 2 && sizeof(unsigned int) == 2 &&
+            sizeof(void *) == 2 && sizeof(size_t) == 2 &&
             sizeof(short) == 2 && sizeof(long) == 4) ? 42 : 1;
+}
+""", 42, ""),
+    ("long_arith", """
+int main(void) {
+    long a = 70000L, b = 30000L;
+    long s = a + b;
+    long d = a - 100000L;
+    long m = 20000L * 30000L;
+    if (s != 100000L || d != -30000L || m != 600000000L) return 1;
+    long q = m / 30000L;
+    long r = m % 30000L;
+    return (q == 20000L && r == 0L) ? 42 : 2;
+}
+""", 42, ""),
+    ("long_call", """
+long addl(long x, long y) { return x + y; }
+long mull(long x, long y) { return x * y; }
+int main(void) {
+    if (addl(70000L, 30000L) != 100000L) return 1;
+    if (mull(1000L, 1000L) != 1000000L) return 2;
+    long (*fp)(long, long) = addl;
+    return fp(20000L, 22000L) == 42000L ? 42 : 3;
+}
+""", 42, ""),
+    ("long_bits", """
+int main(void) {
+    long sh = 1L << 20;
+    unsigned long u = 0x12345678UL;
+    if (sh != 1048576L) return 1;
+    if ((u >> 16) != 0x1234UL) return 2;
+    if ((u << 8) != 0x34567800UL) return 3;
+    unsigned long w = 0xFFFFFFFFUL;
+    if (w + 1UL != 0UL) return 4;
+    if (~0L != -1L) return 5;
+    return 42;
+}
+""", 42, ""),
+    ("long_cmp_cast", """
+int main(void) {
+    long a = -1L;
+    long b = 1L;
+    unsigned long ub = 1UL;
+    if (a >= b) return 1;
+    if (!(a > -5L)) return 2;
+    if (!(ub > 0UL)) return 3;
+    if (!(a >= ub)) return 6; /* mixed signed/unsigned compares unsigned */
+    unsigned int lo = (unsigned int)0x12345678UL;
+    unsigned int hi = (unsigned int)(0x12345678UL >> 16);
+    if (lo != 0x5678 || hi != 0x1234) return 4;
+    long c = -1L;
+    if ((unsigned int)c != 65535U) return 5;
+    return 42;
+}
+""", 42, ""),
+    ("long_mem", """
+long g = 123456789L;
+long gneg = -123456L;
+struct S { int x; long y; };
+int main(void) {
+    if (g != 123456789L || gneg != -123456L) return 1;
+    long a[3];
+    a[0] = 100000L; a[1] = -50000L; a[2] = a[0] + a[1];
+    if (a[2] != 50000L) return 2;
+    struct S s;
+    s.x = 3; s.y = 70000L;
+    if (s.x != 3 || s.y != 70000L || sizeof(struct S) != 6) return 3;
+    return 42;
 }
 """, 42, ""),
     ("div_const", """
@@ -252,6 +320,9 @@ int main(void) {
 }
 """, 50, ""),
 ]
+
+
+CPU_8086_TESTS = ("arith", "long_arith", "long_call", "long_mem")
 
 
 def read_exit_and_stdout(run):
@@ -280,16 +351,23 @@ def main():
             c_path = os.path.join(td, f"{name}.c")
             with open(c_path, "w") as f:
                 f.write(src)
-            for opt_name, opt_env in (("O2", None), ("O0", {"CF_NO_OPT": "1"})):
-                com_path = os.path.join(td, f"{name}-{opt_name}.com")
-                img_path = os.path.join(td, f"{name}-{opt_name}.img")
+            runs = [("386", "O2", None), ("386", "O0", {"CF_NO_OPT": "1"})]
+            if name in CPU_8086_TESTS:
+                runs.append(("8086", "O2", None))
+            for cpu_name, opt_name, opt_env in runs:
+                tag = f"{cpu_name}/{opt_name}"
+                com_path = os.path.join(td, f"{name}-{cpu_name}-{opt_name}.com")
+                img_path = os.path.join(td, f"{name}-{cpu_name}-{opt_name}.img")
                 env = dict(os.environ)
                 if opt_env:
                     env.update(opt_env)
-                r = subprocess.run([CFABRIC, "--arch=8086", "-o", com_path, c_path],
-                                   capture_output=True, text=True, env=env)
+                cmd = [CFABRIC, "--arch=8086"]
+                if cpu_name == "8086":
+                    cmd.append("--cpu=8086")
+                cmd += ["-o", com_path, c_path]
+                r = subprocess.run(cmd, capture_output=True, text=True, env=env)
                 if r.returncode != 0:
-                    print(f"FAIL {name} [{opt_name}]: compile failed\n{r.stderr}",
+                    print(f"FAIL {name} [{tag}]: compile failed\n{r.stderr}",
                           file=sys.stderr)
                     return 1
                 com = open(com_path, "rb").read()
@@ -314,14 +392,17 @@ def main():
                 want_rc = (exp_exit << 1) | 1
                 got_out = r.stdout.decode("latin-1")
                 if r.returncode != want_rc or got_out != exp_out:
-                    print(f"FAIL {name} [{opt_name}]: exit={r.returncode} (wanted {want_rc}), "
+                    print(f"FAIL {name} [{tag}]: exit={r.returncode} (wanted {want_rc}), "
                           f"stdout={got_out!r} (wanted {exp_out!r})\n"
                           f"qemu stderr={r.stderr.decode('latin-1')!r}", file=sys.stderr)
                     return 1
-            print(f"test_8086_emu [{name}]: exit={exp_exit}, output={exp_out!r} (PASS, O2+O0)")
+            modes = "O2+O0+8086" if name in CPU_8086_TESTS else "O2+O0"
+            print(f"test_8086_emu [{name}]: exit={exp_exit}, output={exp_out!r} (PASS, {modes})")
             passed += 1
 
-        print(f"test_8086_emu: {passed}/{len(TESTS)} tests passed (optimized and -O0)")
+        total = len(TESTS) * 2 + len(CPU_8086_TESTS)
+        print(f"test_8086_emu: {passed}/{len(TESTS)} tests passed "
+              f"({total} runs, optimized and -O0)")
     return 0
 
 

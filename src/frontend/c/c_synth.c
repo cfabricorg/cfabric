@@ -189,7 +189,10 @@ static uint32_t s_static_literal_count;
  * Token & Type Utilities
  * ============================================================================ */
 static uint8_t type_to_mem_kind(CType t) {
-    if (t.ptr_depth > 0) return cf_target_ilp32() ? MEM_U32 : MEM_I64;
+    if (t.ptr_depth > 0) {
+        if (cf_target_8086()) return MEM_U16;
+        return cf_target_ilp32() ? MEM_U32 : MEM_I64;
+    }
     switch (t.base) {
     case TY_BOOL: case TY_U8: return MEM_U8;
     case TY_I8:   return MEM_I8;
@@ -876,6 +879,17 @@ static CType usual_arith_type(CType a, CType b) {
     if (a.unsupported_long_double || b.unsupported_long_double) return long_double_type();
     if (a.base == TY_F64 || b.base == TY_F64) return make_type(TY_F64);
     if (a.base == TY_F32 || b.base == TY_F32) return make_type(TY_F32);
+    if (cf_target_8086()) {
+        /* Integer promotion first: char, bool and signed short promote to
+         * 16-bit int; unsigned short (and unsigned int) stays unsigned.
+         * Then long (32-bit) wins over int; unsigned wins within a rank. */
+        bool is_long = a.base == TY_I32 || a.base == TY_U32 ||
+                       b.base == TY_I32 || b.base == TY_U32;
+        bool is_uns = a.base == TY_U32 || b.base == TY_U32 ||
+                      a.base == TY_U16 || b.base == TY_U16;
+        if (is_long) return make_type(is_uns ? TY_U32 : TY_I32);
+        return make_type(is_uns ? TY_U16 : TY_I16);
+    }
     if (a.base == TY_U64 || b.base == TY_U64) return make_type(TY_U64);
     if (a.base == TY_I64 || b.base == TY_I64) return make_type(TY_I64);
     if (a.base == TY_U32 || b.base == TY_U32) return make_type(TY_U32);
@@ -957,6 +971,17 @@ typedef struct {
 static CType int_literal_type(const Token *t) {
     bool u = (t->len & 1) != 0;
     bool l = (t->len & 2) != 0;
+    if (cf_target_8086()) {
+        /* 16-bit int, 32-bit long. */
+        if (l) return make_type(u ? TY_U32 : TY_I32);
+        if (u ? (uint64_t)t->val <= UINT16_MAX
+              : (t->val >= INT16_MIN && t->val <= INT16_MAX))
+            return make_type(u ? TY_U16 : TY_I16);
+        if (u ? (uint64_t)t->val <= UINT32_MAX
+              : (t->val >= INT32_MIN && t->val <= INT32_MAX))
+            return make_type(u ? TY_U32 : TY_I32);
+        return make_type(u ? TY_U64 : TY_I64);
+    }
     bool wide = l || (u ? (uint64_t)t->val > UINT32_MAX : t->val > INT32_MAX || t->val < INT32_MIN);
     return make_type(wide ? (u ? TY_U64 : TY_I64) : (u ? TY_U32 : TY_I32));
 }
@@ -1060,7 +1085,7 @@ static long double fp_arithmetic(uint16_t op, long double l, long double r, CTyp
 }
 
 static ConstInt const_fp_binary(uint16_t op, ConstInt lhs, ConstInt rhs, int line) {
-    CType int_type = make_type(TY_I32);
+    CType int_type = cf_int_type(false);
     if (op == TOK_LAND) return int_constant(const_truth(lhs) && const_truth(rhs), int_type);
     if (op == TOK_LOR) return int_constant(const_truth(lhs) || const_truth(rhs), int_type);
     CType type = usual_arith_type(lhs.type, rhs.type);
@@ -1091,13 +1116,13 @@ bool cf_const_expr_in_array_bound(bool enable) {
 
 /* int, or the type of an L'', u'' or U'' literal. */
 static CType char_literal_type(const Token *t) {
-    return make_type(t->len > 1 ? (uint16_t)(t->len - 1) : TY_I32);
+    return make_type(t->len > 1 ? (uint16_t)(t->len - 1) : (cf_target_8086() ? TY_I16 : TY_I32));
 }
 
 static ConstInt parse_const_primary(bool evaluate) {
     CF_CHECK_STACK();
     Token *t = cur_tok();
-    CType int_type = make_type(TY_I32);
+    CType int_type = cf_int_type(false);
     switch (t->kind) {
     case TOK_INT: cf_token_pos++; return int_constant(t->val, int_literal_type(t));
     case TOK_CHAR: cf_token_pos++; return int_constant(t->val, char_literal_type(t));
@@ -1208,7 +1233,7 @@ static void check_const_arithmetic(uint16_t op, uint64_t lhs, uint64_t rhs, CTyp
 static ConstInt const_binary(uint16_t op, ConstInt lhs, ConstInt rhs, bool evaluate, int line) {
     if (const_is_fp(lhs.type) || const_is_fp(rhs.type)) return const_fp_binary(op, lhs, rhs, line);
     bool shift = op == TOK_LSHIFT || op == TOK_RSHIFT;
-    CType int_type = make_type(TY_I32);
+    CType int_type = cf_int_type(false);
     CType type = usual_arith_type(lhs.type, shift ? int_type : rhs.type);
     bool unsigned_op = ty_is_unsigned(type);
     uint64_t l = int_constant(lhs.bits, type).bits;
@@ -1540,7 +1565,8 @@ no_address:
 }
 
 static void parse_glob_scalar_init(uint32_t off, CType ty) {
-    uint8_t addr_mk = ((ty.fn_sig || ty.ptr_depth) && cf_target_ilp32()) ? MEM_U32 : MEM_I64;
+    uint8_t addr_mk = ((ty.fn_sig || ty.ptr_depth) && cf_target_8086()) ? MEM_U16
+                    : ((ty.fn_sig || ty.ptr_depth) && cf_target_ilp32()) ? MEM_U32 : MEM_I64;
     GlobalInit init = {.data_off = off, .mem_kind = addr_mk};
     CType address_type = {0};
     if ((ty.fn_sig || ty.ptr_depth) && parse_static_address(&init, &address_type, false, false)) {
@@ -2111,7 +2137,7 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
                 emit_node(OP_RET, 0, ARG_QUAD, zero, WIRE_NONE, WIRE_NONE, 0);
             } else if (ty_is_wide_int(s_cur_core->ret_type)) {
                 uint16_t zero = wide_from_const(0);
-                emit_node(OP_RET, 0, 0, zero, WIRE_NONE, WIRE_NONE, 8);
+                emit_node(OP_RET, 0, 0, zero, WIRE_NONE, WIRE_NONE, (int32_t)cf_wide_bytes());
             } else {
                 uint16_t z = ty_is_f32(s_cur_core->ret_type) ? emit_const_f32(0.0f)
                            : (ty_is_float(s_cur_core->ret_type) ? emit_const_f64(0) : emit_const_int(0));
@@ -2874,6 +2900,16 @@ void cf_synth_program(bool check_overflow, bool generated_source) {
             uint16_t ga = emit_node(OP_GLOB_ADDR, FLAG_PURE, 0,
                                     WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)init->data_off);
             uint8_t mk = init->mem_kind;
+            if (cf_target_8086() && init->sym_kind == INIT_VALUE &&
+                (mk == MEM_I32 || mk == MEM_U32)) {
+                /* 8086 has no 32-bit store: wide `long` globals are
+                 * initialised as two little-endian 16-bit words. */
+                uint16_t lo = emit_const_int((int16_t)(init->val & 0xFFFF));
+                uint16_t hi = emit_const_int((int16_t)(((uint64_t)init->val >> 16) & 0xFFFF));
+                emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U16, 0), ga, WIRE_NONE, lo, 0);
+                emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U16, 0), ga, WIRE_NONE, hi, 2);
+                continue;
+            }
             uint16_t vw;
             if (init->sym_kind == INIT_CORE || init->sym_kind == INIT_EXTERN) {
                 vw = emit_node(OP_CORE_ADDR, FLAG_PURE, init->sym_kind == INIT_EXTERN,

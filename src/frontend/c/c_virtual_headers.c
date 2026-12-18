@@ -1482,6 +1482,24 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             DEFINE_MACRO("LONG_MAX",   "9223372036854775807L");
             DEFINE_MACRO("ULONG_MAX",  "18446744073709551615UL");
             DEFINE_MACRO("SIZE_MAX",   "18446744073709551615ULL");
+            if (cf_target_8086()) {
+                /* ILP16: 16-bit int and pointers, 32-bit long. */
+                DEFINE_MACRO("INT_MAX",    "32767");
+                DEFINE_MACRO("INT_MIN",    "(-32768)");
+                DEFINE_MACRO("UINT_MAX",   "65535U");
+                DEFINE_MACRO("LONG_MIN",   "(-2147483647L - 1)");
+                DEFINE_MACRO("LONG_MAX",   "2147483647L");
+                DEFINE_MACRO("ULONG_MAX",  "4294967295UL");
+                DEFINE_MACRO("SIZE_MAX",   "65535U");
+                DEFINE_MACRO("INTPTR_MIN", "(-32768)");
+                DEFINE_MACRO("INTPTR_MAX", "32767");
+                DEFINE_MACRO("UINTPTR_MAX", "65535U");
+                DEFINE_MACRO("PTRDIFF_MIN", "(-32768)");
+                DEFINE_MACRO("PTRDIFF_MAX", "32767");
+                DEFINE_MACRO("INTMAX_MIN", "(-2147483647L - 1)");
+                DEFINE_MACRO("INTMAX_MAX", "2147483647L");
+                DEFINE_MACRO("UINTMAX_MAX", "4294967295UL");
+            }
         }
     } else if (cf_str_eq(hdr, CF_STR_LIT("inttypes.h"))) {
         if (!s_vhdr_seen[21]) {
