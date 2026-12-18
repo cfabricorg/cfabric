@@ -228,8 +228,25 @@ typedef enum {
     WB_ADD, WB_SUB, WB_MUL, WB_DIV, WB_MOD,
     WB_BITAND, WB_BITOR, WB_BITXOR, WB_SHL, WB_SHR,
     WB_EQ, WB_NE, WB_LT, WB_LE, WB_GT, WB_GE,
-    WB_AND, WB_OR, WB_RANGE, WB_RANGE_EXCL
+    WB_AND, WB_OR, WB_IS, WB_RANGE, WB_RANGE_EXCL
 } WBinOp;
+
+typedef enum {
+    WBC_NONE = 0,
+    WBC_OBJECT,
+    WBC_CLASS,
+    WBC_SEQUENCE,
+    WBC_NUM,
+    WBC_STRING,
+    WBC_BOOL,
+    WBC_NULL,
+    WBC_LIST,
+    WBC_MAP,
+    WBC_RANGE,
+    WBC_FN,
+    WBC_FIBER,
+    WBC_SYSTEM
+} WBuiltinClass;
 
 typedef enum {
     WU_NEG, WU_NOT, WU_BITNOT
@@ -300,6 +317,7 @@ struct WExpr {
     WField *field;
     WMethod *method;
     WClass *class_ref;
+    int builtin_class;   /* WBuiltinClass for a resolved built-in class value */
     WExpr *receiver;
     WCallKind call_kind;
     int native_sym;      /* native dynamic profile: call/getter symbol */

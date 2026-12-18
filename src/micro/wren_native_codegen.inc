@@ -44,6 +44,25 @@ static char *wrng_fmt(WArena *a, const char *fmt, ...) {
 static const char *wrn_class_c(WrnCodegen *g, WClass *c) {
     return wrng_fmt(g->arena, "wrn_cls_%d", c->id);
 }
+static const char *wrn_builtin_class_c(int id) {
+    switch ((WBuiltinClass)id) {
+        case WBC_OBJECT: return "wrn_builtin_object";
+        case WBC_CLASS: return "wrn_builtin_class";
+        case WBC_SEQUENCE: return "wrn_builtin_sequence";
+        case WBC_NUM: return "wrn_builtin_num";
+        case WBC_STRING: return "wrn_builtin_string";
+        case WBC_BOOL: return "wrn_builtin_bool";
+        case WBC_NULL: return "wrn_builtin_null";
+        case WBC_LIST: return "wrn_builtin_list";
+        case WBC_MAP: return "wrn_builtin_map";
+        case WBC_RANGE: return "wrn_builtin_range";
+        case WBC_FN: return "wrn_builtin_fn";
+        case WBC_FIBER: return "wrn_builtin_fiber";
+        case WBC_SYSTEM: return "wrn_builtin_system";
+        default: cf_die(0, "wren-native: internal error: unknown built-in class");
+    }
+    return "wrn_builtin_object";
+}
 static const char *wrn_fn_c(WrnCodegen *g, WMethod *m) {
     return wrng_fmt(g->arena, "wrn_fn_%d", m->id);
 }
@@ -308,6 +327,19 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    const WrnMethod *methods;\n"
         "    int nmethods;\n"
         "};\n\n"
+        "static WrnClass wrn_builtin_object = {\"Object\", 0, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_class = {\"Class\", &wrn_builtin_object, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_sequence = {\"Sequence\", &wrn_builtin_object, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_num = {\"Num\", &wrn_builtin_object, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_string = {\"String\", &wrn_builtin_sequence, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_bool = {\"Bool\", &wrn_builtin_object, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_null = {\"Null\", &wrn_builtin_object, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_list = {\"List\", &wrn_builtin_sequence, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_map = {\"Map\", &wrn_builtin_sequence, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_range = {\"Range\", &wrn_builtin_sequence, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_fn = {\"Fn\", &wrn_builtin_object, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_fiber = {\"Fiber\", &wrn_builtin_object, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_system = {\"System\", &wrn_builtin_object, 0, 0, 0};\n\n"
         "struct WrnObj {\n"
         "    WrnClass *cls;\n"
         "    int nfields;\n"
@@ -879,6 +911,28 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_NE, 1, args); }\n"
         "    return wrn_bool(!wrn_eq_slow(a, b).boolean);\n"
         "}\n"
+        "static WrnClass *wrn_value_class(WrnVal v) {\n"
+        "    switch (v.tag) {\n"
+        "        case WRV_NUM: return &wrn_builtin_num;\n"
+        "        case WRV_BOOL: return &wrn_builtin_bool;\n"
+        "        case WRV_STR: return &wrn_builtin_string;\n"
+        "        case WRV_NULL: return &wrn_builtin_null;\n"
+        "        case WRV_OBJ: return (v.u.obj && v.u.obj->cls) ? v.u.obj->cls : &wrn_builtin_object;\n"
+        "        case WRV_CLASS: return &wrn_builtin_class;\n"
+        "        case WRV_LIST: return &wrn_builtin_list;\n"
+        "        case WRV_MAP: return &wrn_builtin_map;\n"
+        "        case WRV_FN: return &wrn_builtin_fn;\n"
+        "        case WRV_FIBER: return &wrn_builtin_fiber;\n"
+        "        default: return &wrn_builtin_object;\n"
+        "    }\n"
+        "}\n"
+        "static WrnVal wrn_is(WrnVal value, WrnVal rhs) {\n"
+        "    if (rhs.tag != WRV_CLASS || !rhs.u.cls) wrn_fail(\"Right operand must be a class.\");\n"
+        "    for (WrnClass *c = wrn_value_class(value); c; c = c->parent) {\n"
+        "        if (c == rhs.u.cls) return wrn_bool(1);\n"
+        "    }\n"
+        "    return wrn_bool(0);\n"
+        "}\n"
         "#define wrn_add(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((a).num + (b).num) : wrn_add_slow((a), (b)))\n"
         "#define wrn_sub(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((a).num - (b).num) : wrn_sub_slow((a), (b)))\n"
         "#define wrn_mul(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((a).num * (b).num) : wrn_mul_slow((a), (b)))\n"
@@ -1079,6 +1133,7 @@ static const char *wrn_binop_fn(WBinOp op) {
         case WB_LE: return "wrn_le";
         case WB_GT: return "wrn_gt";
         case WB_GE: return "wrn_ge";
+        case WB_IS: return "wrn_is";
         default: return "wrn_null";
     }
 }
@@ -1104,7 +1159,7 @@ static bool wrn_may_ref(WExpr *e) {
         case WE_SUPER:
             return true;
         case WE_VAR:
-            return e->class_ref == NULL;
+            return e->class_ref == NULL && e->builtin_class == 0;
         case WE_FIELD:
         case WE_MEMBER:
             return true;
@@ -1223,6 +1278,8 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                     mb_puts(g->out, wrn_local_c(g, e->local));
             } else if (e->class_ref) {
                 mb_printf(g->out, "wrn_class_val(&%s)", wrn_class_c(g, e->class_ref));
+            } else if (e->builtin_class) {
+                mb_printf(g->out, "wrn_class_val(&%s)", wrn_builtin_class_c(e->builtin_class));
             } else if (e->method) {
                 mb_printf(g->out, "%s(self, 0, 0)", wrn_fn_c(g, e->method));
             } else if (e->native_sym >= 0) {
@@ -2336,7 +2393,7 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
         mb_printf(out, "static WrnClass %s = {", wrn_class_c(&g, c));
         wrn_c_string(&g, c->name);
         if (c->parent) mb_printf(out, ", &%s", wrn_class_c(&g, c->parent));
-        else mb_puts(out, ", 0");
+        else mb_puts(out, ", &wrn_builtin_object");
         mb_printf(out, ", %d, ", c->native_total_fields);
         if (c->nmethods > 0) mb_printf(out, "wrn_methods_%d, %d", c->id, c->nmethods);
         else mb_puts(out, "0, 0");

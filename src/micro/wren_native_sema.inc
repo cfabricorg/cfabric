@@ -433,6 +433,17 @@ static WMethod *wrns_visible_super_method(WrnSema *s, const char *name, int argc
     return NULL;
 }
 
+static int wrns_builtin_class_id(const char *name) {
+    static const char *names[] = {
+        NULL, "Object", "Class", "Sequence", "Num", "String", "Bool",
+        "Null", "List", "Map", "Range", "Fn", "Fiber", "System"
+    };
+    for (int i = 1; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
+        if (strcmp(name, names[i]) == 0) return i;
+    }
+    return 0;
+}
+
 static void wrns_resolve_bare_ident(WrnSema *s, WExpr *e) {
     WLocal *l = wrns_scope_find(s, e->as.name);
     if (l) {
@@ -449,6 +460,11 @@ static void wrns_resolve_bare_ident(WrnSema *s, WExpr *e) {
     WClass *c = wrns_find_class_in(s->current_module, e->as.name);
     if (c) {
         e->class_ref = c;
+        return;
+    }
+    int bc = wrns_builtin_class_id(e->as.name);
+    if (bc) {
+        e->builtin_class = bc;
         return;
     }
     WMethod *g = wrns_visible_bare_method(s, e->as.name, 0, WM_GETTER);

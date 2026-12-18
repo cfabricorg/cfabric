@@ -498,6 +498,36 @@ System.print(total)
 System.print(fs[5].isDone)
 System.print(fs[5].toString)
 """),
+    ("is_type_tests", '[true, true, true, true, true, true]\n[true, true, true, true, false]\n[true, false, true, true, true, true, true, true, false, true]\n[true, true, false, false, false, false, false]\n[true, true, true, true, true, false, false]\n[true, true, true, true]\n[true, true, true, true, true, true, true]\n[true, true, false, Num]\n[true, true, yes]\n[true, false, true, false]\n', r"""
+class A { construct new() {} }
+class B is A { construct new() {} }
+class C is B { construct new() {} }
+class D { construct new() {} }
+var a = A.new()
+var b = B.new()
+var c = C.new()
+var d = D.new()
+System.print([1 is Num, 1.5 is Num, "x" is String, true is Bool, null is Null, null is Object])
+System.print([1 is Object, "x" is Object, true is Object, a is Object, null is Num])
+System.print([a is A, a is B, b is A, b is B, b is Object, c is A, c is B, c is C, d is A, d is D])
+System.print([A is Class, A is Object, A is A, B is A, C is A, C is B, A is B])
+System.print([[1] is List, {} is Map, [1] is Sequence, {} is Sequence, "x" is Sequence, 1 is Sequence, 1 is Range])
+var f = Fn.new {|x| x + 1}
+var fb = Fiber.new { 1 }
+System.print([f is Fn, f is Object, fb is Fiber, fb is Object])
+System.print([System is Class, Class is Class, Object is Class, Num is Class, Num is Object, Fn is Class, Fiber is Class])
+var cls = Num
+var sc = String
+System.print([1 is cls, "x" is sc, 1 is sc, Num])
+System.print([1 is Num == true, 1 is Num && "a" is String, 1 is Num ? "yes" : "no"])
+class Check {
+  construct new() {}
+  static isNum(x) { x is Num }
+  isA(x) { x is A }
+}
+var chk = Check.new()
+System.print([Check.isNum(7), Check.isNum("7"), chk.isA(b), chk.isA(7)])
+"""),
     ("control_flow_and_values", "12\n10\nabcd\ntrue\nnull\nxy\ntrue\nyes\n5\n", r"""
 var total = 0
 for (i in 1..5) {
@@ -648,6 +678,8 @@ System.print(total)
             ("var f = Fn.new {|x| x}\nf.call()\n", "wrong argument count"),
             ("var f = Fiber.new { 1 }\nSystem.print(f.call())\nf.call()\n", "finished fiber"),
             ("Fiber.yield(1)\n", "outside a fiber"),
+            ("var x = 1\nvar y = 2\nSystem.print(x is y)\n",
+             "Right operand must be a class"),
         ]
         for source, needle in runtime_errors:
             src = os.path.join(tmp, "rt.wren")

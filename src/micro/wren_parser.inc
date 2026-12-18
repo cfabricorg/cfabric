@@ -596,9 +596,11 @@ static WExpr *w_parse_comparison(WParser *p) {
         else if (t->kind == T_LE) op = WB_LE;
         else if (t->kind == T_GT) op = WB_GT;
         else if (t->kind == T_GE) op = WB_GE;
-        else if (t->kind == T_IS)
-            w_error(t->line, t->col, "'is' type tests and inheritance are outside the supported Wren subset");
-        else break;
+        else if (t->kind == T_IS) {
+            if (!p->native_mode)
+                w_error(t->line, t->col, "'is' type tests and inheritance are outside the supported Wren subset");
+            op = WB_IS;
+        } else break;
         w_take(p);
         e = w_bin(p, op, e, w_parse_bitor(p), t);
     }

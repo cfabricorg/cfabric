@@ -101,6 +101,11 @@ Supported:
   closures inside methods capture the receiver so `this`, fields and bare
   method calls continue to work. Closures print and stringify as `<fn>`, and
   `Fn.new(existingFn)` returns the existing closure.
+- Type tests `value is Type` over built-in classes (`Object`, `Class`,
+  `Sequence`, `Num`, `String`, `Bool`, `Null`, `List`, `Map`, `Range`, `Fn`,
+  `Fiber`, `System`), user classes and inheritance chains. The right operand is
+  evaluated as a class value and a non-class right operand is a runtime error.
+  Built-in class names are usable as first-class class values (`var c = Num`).
 - Primitive built-ins dispatched at runtime: number getters `abs`, `floor`,
   `ceil`, `round`, `truncate`, `sign`, `isInteger`, `isInfinity`, `isNan` and
   `toString`; string getter `count`, `toString`, and methods `contains(_)`,
@@ -112,8 +117,8 @@ Supported:
 Explicitly outside this slice:
 
 - Ranges as values, `Fiber.abort`, dynamic/optional modules, cyclic imports,
-  foreign classes/methods, static fields, `is` type tests, subscript operator
-  methods, full collection method sets and bitwise/shift operators. The `Fn` class is
+  foreign classes/methods, static fields, subscript operator methods, full
+  collection method sets and bitwise/shift operators. The `Fn` class is
   only supported through `Fn.new` closure creation and closure values/calls; it
   is not otherwise a first-class class object, and collection higher-order
   methods such as `List.map(_)` / `where(_)` are not implemented in the native
@@ -260,7 +265,8 @@ includes:
 - chained constructor/method/getter calls and field updates,
 - control flow, strings, `null`, booleans, ternary and output helpers,
 - left-to-right side effects in a method call's arguments,
-- primitive number/string/boolean built-ins and string interpolation,
+- primitive number/string/boolean built-ins, string interpolation and `is`
+  type tests across built-ins, user classes and inheritance,
 - list/map literals, indexing/assignment, list iteration, map rehashing and
   mixed number/string/bool/null keys,
 - closures and upvalues: mutable counters, nested capture chains, recursion,
