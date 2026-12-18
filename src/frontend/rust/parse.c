@@ -1469,14 +1469,41 @@ static void parse_trait(RsParser *p) {
 static void parse_impl(RsParser *p) {
     RsTok itok = expect(p, RS_TOK_IMPL);
     RsTok first = expect(p, RS_TOK_ID);
-    RsTok tname = first;
+    const char *tname_ptr = first.text;
+    size_t tname_len = first.text_len;
+    bool is_trait_impl = false;
     if (match(p, RS_TOK_FOR)) {
-        tname = expect(p, RS_TOK_ID);
+        is_trait_impl = true;
+        RsTok target = expect(p, RS_TOK_ID);
+        tname_ptr = target.text;
+        tname_len = target.text_len;
+    }
+    if (cur(p)->kind == RS_TOK_LT) {
+        RsTypeKind args[4];
+        int arg_sids[4];
+        size_t ac = parse_type_arg_list(p, args, arg_sids);
+        int gsid = rs_find_struct(p->mod, tname_ptr, tname_len);
+        int geid = rs_find_enum(p->mod, tname_ptr, tname_len);
+        if (gsid >= 0 && p->mod->structs[gsid].type_param_count > 0) {
+            int sid = instantiate_generic_struct(p->mod, gsid, args, arg_sids, ac, itok.span);
+            tname_ptr = p->mod->structs[sid].name;
+            tname_len = p->mod->structs[sid].name_len;
+        } else if (geid >= 0 && p->mod->enums[geid].type_param_count > 0) {
+            int eid = instantiate_generic_enum(p->mod, geid, args, arg_sids, ac, itok.span);
+            tname_ptr = p->mod->enums[eid].name;
+            tname_len = p->mod->enums[eid].name_len;
+        } else {
+            cf_micro_diag_error_at(itok.span.line, itok.span.col,
+                                   "'%.*s' is not a generic struct or enum",
+                                   (int)tname_len, tname_ptr);
+        }
+    }
+    if (is_trait_impl) {
         push_trait_impl(p->mod, (RsTraitImpl){
             .trait_name = first.text,
             .trait_len = first.text_len,
-            .type_name = tname.text,
-            .type_len = tname.text_len,
+            .type_name = tname_ptr,
+            .type_len = tname_len,
             .span = itok.span
         });
     }
@@ -1484,7 +1511,7 @@ static void parse_impl(RsParser *p) {
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
         RsAttr *attrs = parse_attrs(p);
         (void)match(p, RS_TOK_PUB);
-        parse_fn_with_prefix(p, attrs, tname.text, tname.text_len);
+        parse_fn_with_prefix(p, attrs, tname_ptr, tname_len);
     }
     expect(p, RS_TOK_RBRACE);
 }
@@ -1518,7 +1545,14 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
                                        "too many type parameters (max 4)");
             }
             RsTok tp = expect(p, RS_TOK_ID);
-            tps[tp_count++] = (RsTypeParam){ tp.text, tp.text_len };
+            const char *tb = NULL;
+            size_t tb_len = 0;
+            if (match(p, RS_TOK_COLON)) {
+                RsTok btok = expect(p, RS_TOK_ID);
+                tb = btok.text;
+                tb_len = btok.text_len;
+            }
+            tps[tp_count++] = (RsTypeParam){ tp.text, tp.text_len, tb, tb_len };
             if (!match(p, RS_TOK_COMMA)) break;
         }
         expect(p, RS_TOK_GT);

@@ -427,6 +427,8 @@ typedef struct {
 typedef struct {
     const char *name;
     size_t len;
+    const char *trait_bound;
+    size_t trait_bound_len;
 } RsTypeParam;
 
 typedef struct {

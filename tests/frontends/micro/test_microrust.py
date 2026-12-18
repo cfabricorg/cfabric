@@ -147,6 +147,19 @@ def test_diagnostics():
     )
     assert "also borrowed" in err, f"expected aliasing borrow diagnostic, got: {err!r}"
 
+    err = run_rs(
+        "trait Score { fn score(&self) -> i32; }\n"
+        "struct Plain { x: i32 }\n"
+        "fn read_score<T: Score>(x: T) -> i32 { x.score() }\n"
+        "fn main() -> i32 {\n"
+        "    let p = Plain { x: 1 };\n"
+        "    println!(\"{}\", read_score(p));\n"
+        "    0\n"
+        "}\n",
+        expect_fail=True,
+    )
+    assert "does not implement trait 'Score'" in err, f"expected trait bound diagnostic, got: {err!r}"
+
 
 def test_tier3a_features():
     # Fixed-size arrays, repeat init [0; 4], indexing, mutation
@@ -622,6 +635,36 @@ def test_tier5_roadmap():
             let o: Opt<i32> = add_opts(Opt::<i32>::Some(10), Opt::<i32>::Some(30));
             let base: i32 = if p.b { p.a } else { 0 };
             println!("{}", base + unwrap_res(r) + unwrap_opt(o) - 40);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+    # Trait bounds on generic functions + concrete impl on generic enum
+    run_rs(
+        """
+        trait Score { fn score(&self) -> i32; }
+        struct Boxed { val: i32 }
+        impl Score for Boxed {
+            fn score(&self) -> i32 { self.val * 2 }
+        }
+        enum Opt<T> { None, Some(T) }
+        impl Opt<i32> {
+            fn unwrap_or(&self, d: i32) -> i32 {
+                match self {
+                    Opt::<i32>::Some(v) => v,
+                    Opt::<i32>::None => d,
+                }
+            }
+        }
+        fn double_score<T: Score>(x: T) -> i32 {
+            x.score()
+        }
+        fn main() -> i32 {
+            let b = Boxed { val: 20 };
+            let o: Opt<i32> = Opt::<i32>::Some(2);
+            println!("{}", double_score(b) + o.unwrap_or(0));
             0
         }
         """,

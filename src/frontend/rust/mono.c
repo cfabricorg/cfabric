@@ -224,16 +224,53 @@ static int find_fn_idx(const RsModule *mod, const char *name, size_t len) {
     return -1;
 }
 
+static bool has_trait_impl(const RsModule *mod, const char *trait_name, size_t trait_len,
+                           const char *type_name, size_t type_len) {
+    for (size_t i = 0; i < mod->trait_impl_count; i++) {
+        const RsTraitImpl *ti = &mod->trait_impls[i];
+        if (ti->trait_len == trait_len && ti->type_len == type_len &&
+            memcmp(ti->trait_name, trait_name, trait_len) == 0 &&
+            memcmp(ti->type_name, type_name, type_len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static const char *mono_instantiate(RsModule *mod, int tpl_idx,
                                     const RsTypeKind *tp_types, const int *tp_sids,
                                     size_t *out_len) {
     const RsFn *tpl = &mod->fns[tpl_idx];
+    for (size_t i = 0; i < tpl->type_param_count; i++) {
+        if (!tpl->type_params[i].trait_bound) continue;
+        const char *tn = rs_type_name(tp_types[i]);
+        size_t tl = strlen(tn);
+        if (tp_types[i] == RS_TY_STRUCT && tp_sids[i] >= 0) {
+            tn = mod->structs[tp_sids[i]].name;
+            tl = mod->structs[tp_sids[i]].name_len;
+        } else if (tp_types[i] == RS_TY_ENUM && tp_sids[i] >= 0) {
+            tn = mod->enums[tp_sids[i]].name;
+            tl = mod->enums[tp_sids[i]].name_len;
+        }
+        if (!has_trait_impl(mod, tpl->type_params[i].trait_bound,
+                            tpl->type_params[i].trait_bound_len, tn, tl)) {
+            cf_micro_diag_error_at(tpl->span.line, tpl->span.col,
+                                   "type '%.*s' does not implement trait '%.*s' required by '%.*s'",
+                                   (int)tl, tn,
+                                   (int)tpl->type_params[i].trait_bound_len,
+                                   tpl->type_params[i].trait_bound,
+                                   (int)tpl->name_len, tpl->name);
+        }
+    }
     char buf[256];
     int n = snprintf(buf, sizeof(buf), "%.*s", (int)tpl->name_len, tpl->name);
     for (size_t i = 0; i < tpl->type_param_count && n < (int)sizeof(buf) - 16; i++) {
         if (tp_types[i] == RS_TY_STRUCT && tp_sids[i] >= 0) {
             const RsStructDef *sd = &mod->structs[tp_sids[i]];
             n += snprintf(buf + n, sizeof(buf) - (size_t)n, "__%.*s", (int)sd->name_len, sd->name);
+        } else if (tp_types[i] == RS_TY_ENUM && tp_sids[i] >= 0) {
+            const RsEnumDef *ed = &mod->enums[tp_sids[i]];
+            n += snprintf(buf + n, sizeof(buf) - (size_t)n, "__%.*s", (int)ed->name_len, ed->name);
         } else {
             n += snprintf(buf + n, sizeof(buf) - (size_t)n, "__%s", rs_type_name(tp_types[i]));
         }

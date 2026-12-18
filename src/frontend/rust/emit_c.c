@@ -398,8 +398,9 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                     l->is_ref = false;
                     const RsLocal *sl = (subj->kind == RS_EXPR_VAR)
                         ? find_local(ctx, subj->u.var.name, subj->u.var.len) : NULL;
-                    snprintf(l->c_name, sizeof(l->c_name), "(%s.data.%.*s)",
-                             sl ? sl->c_name : "",
+                    const char *sep = (sl && sl->is_ref) ? "->" : ".";
+                    snprintf(l->c_name, sizeof(l->c_name), "(%s%sdata.%.*s)",
+                             sl ? sl->c_name : "", sep,
                              (int)pat->lo->u.path.member_len, pat->lo->u.path.member);
                 }
                 emit_expr(ctx, arm->body);
@@ -423,9 +424,11 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                     emit_expr(ctx, pat->hi);
                     mb_puts(out, "))");
                 } else if (is_tagged && pat->lo && pat->lo->kind == RS_EXPR_PATH) {
+                    const RsLocal *sl = (subj->kind == RS_EXPR_VAR)
+                        ? find_local(ctx, subj->u.var.name, subj->u.var.len) : NULL;
                     mb_putc(out, '(');
                     emit_expr(ctx, subj);
-                    mb_puts(out, ".tag == ");
+                    mb_puts(out, (sl && sl->is_ref) ? "->tag == " : ".tag == ");
                     mb_putn(out, pat->lo->u.path.type_name, pat->lo->u.path.type_len);
                     mb_putc(out, '_');
                     mb_putn(out, pat->lo->u.path.member, pat->lo->u.path.member_len);
@@ -452,8 +455,9 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                 l->is_ref = false;
                 const RsLocal *sl = (subj->kind == RS_EXPR_VAR)
                     ? find_local(ctx, subj->u.var.name, subj->u.var.len) : NULL;
-                snprintf(l->c_name, sizeof(l->c_name), "(%s.data.%.*s)",
-                         sl ? sl->c_name : "",
+                const char *sep = (sl && sl->is_ref) ? "->" : ".";
+                snprintf(l->c_name, sizeof(l->c_name), "(%s%sdata.%.*s)",
+                         sl ? sl->c_name : "", sep,
                          (int)pat->lo->u.path.member_len, pat->lo->u.path.member);
             }
             emit_expr(ctx, arm->body);
