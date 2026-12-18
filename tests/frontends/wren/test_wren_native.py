@@ -895,6 +895,81 @@ var ys = [5,1,4,2,3]
 System.print(ys.sort {|a, b| a > b})
 System.print(ys[-2..-1])
 """),
+    ("numeric_top_level_loops", '55\n15\n10\n14\n7.5\n25\n60\n20\n5\n0\n6\n35\n15\n27\n7\n58\n1000500\n', r"""var acc = 0
+for (i in 1..10) acc = acc + i
+System.print(acc)
+var down = 0
+for (i in 5..1) down = down + i
+System.print(down)
+var ex = 0
+for (i in 1...5) ex = ex + i
+System.print(ex)
+var exd = 0
+for (i in 5...1) exd = exd + i
+System.print(exd)
+var frac = 0
+for (i in 1.5..3.5) frac = frac + i
+System.print(frac)
+var acc2 = 0
+for (i in 1..10) {
+  if (i == 3) continue
+  if (i > 7) break
+  acc2 = acc2 + i
+}
+System.print(acc2)
+var nested = 0
+for (i in 1..4) {
+  var sum = 0
+  for (j in 1..3) {
+    sum = sum + i * j
+  }
+  nested = nested + sum
+}
+System.print(nested)
+var wh = 0
+for (i in 1..5) {
+  var j = 0
+  while (j < i) {
+    wh = wh + j
+    j = j + 1
+  }
+}
+System.print(wh)
+var tern = 0
+for (i in 1..10) tern = tern + (i % 2 == 0 ? i : -i)
+System.print(tern)
+var negmod = 0
+for (i in -5..5) negmod = negmod + (i % 3)
+System.print(negmod)
+var x = "start"
+for (i in 1..3) { x = i * 2 }
+System.print(x)
+class M {
+  static f(v) { v * 2 + 1 }
+  static sumDown(n) {
+    var s = 0
+    for (i in n...0) s = s + i
+    return s
+  }
+}
+var m = 0
+for (i in 1..5) m = m + M.f(i)
+System.print(m)
+System.print(M.sumDown(5))
+var ro = 7
+var rsum = 0
+for (i in 1..3) rsum = rsum + ro + i
+System.print(rsum)
+System.print(ro)
+var big = 0
+var big2 = 0
+for (i in 1..2000) {
+  big = (big + i * 3) % 97
+  big2 = big2 + i / 2
+}
+System.print(big)
+System.print(big2)
+"""),
 ]
 
 

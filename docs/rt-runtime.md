@@ -1087,9 +1087,11 @@ cfrt_omap_free(m);
 ```
 
 The core stores opaque fixed-size key/value cells in insertion order alongside
-an open-addressed hash index. The caller supplies key hash and equality
-callbacks; entries keep their insertion order across updates, and the index
-grows by rebuilding at a power-of-two capacity. Wren's `WrnMap` is a GC object
+an open-addressed hash index and a cached 64-bit hash per entry. The caller
+supplies key hash and equality callbacks; lookups hash the probe key once,
+compare cached entry hashes before calling equality, and retain insertion order
+across updates. Growth rebuilds the index at a power-of-two capacity from the
+cached hashes without rehashing existing keys. Wren's `WrnMap` is a GC object
 holding only this handle, with callbacks over `WrnVal` cells and GC tracing
 walking the ordered entry list.
 

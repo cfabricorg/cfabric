@@ -1006,7 +1006,7 @@ static int wrns_num_expr_type(WExpr *e) {
             t = 2;
             break;
         case WE_VAR:
-            if (!e->local || e->local->is_global || e->local->native_ty == 0) return 0;
+            if (!e->local || e->local->native_ty == 0) return 0;
             t = e->local->native_ty;
             break;
         case WE_BINARY: {
@@ -1054,7 +1054,7 @@ static int wrns_num_expr_type(WExpr *e) {
         case WE_ASSIGN: {
             WExpr *target = e->as.assign.target;
             if (target->kind != WE_VAR || !target->local ||
-                target->local->is_global || target->local->native_ty == 0)
+                target->local->native_ty == 0)
                 return 0;
             int rt = wrns_num_expr_type(e->as.assign.value);
             if (rt == 0 || rt != target->local->native_ty) return 0;
@@ -1064,7 +1064,7 @@ static int wrns_num_expr_type(WExpr *e) {
         case WE_COMPOUND: {
             WExpr *target = e->as.assign.target;
             if (target->kind != WE_VAR || !target->local ||
-                target->local->is_global || target->local->native_ty != 1)
+                target->local->native_ty != 1)
                 return 0;
             if (e->as.assign.op != WB_ADD && e->as.assign.op != WB_SUB &&
                 e->as.assign.op != WB_MUL && e->as.assign.op != WB_DIV &&

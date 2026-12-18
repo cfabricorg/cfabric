@@ -129,7 +129,7 @@ compiles itself and binds into the image, on the native targets only.
 | `cfrt_mix32` | 32-bit hash combine | ✅ | — |
 | `cfrt_gc_*` | Shared precise mark-sweep GC core: init/hooks/alloc/mark/collect/stress | ✅ | — |
 | `cfrt_fiber_*` | Shared stackful fiber runtime: create/resume/yield/done/free | ✅ | — |
-| `cfrt_omap_*` | Shared insertion-ordered hash map with caller hash/equality callbacks | ✅ | — |
+| `cfrt_omap_*` | Shared insertion-ordered hash map with cached key hashes and caller callbacks | ✅ | — |
 | `cfrt_utf8_*`, `cfrt_str_*` | Shared UTF-8 count/decode/encode/offset and string hash/find/contains helpers | ✅ | — |
 | `cfrt_ic_*` | Shared monomorphic inline-cache lookup/resolve/clear | ✅ | — |
 | `cfrt_ts_*` | The TypeScript runtime (26 helpers) | ✅ | — |

@@ -17,21 +17,18 @@ struct CfRtOMap {
     size_t hcap;
     unsigned char *keys;
     unsigned char *vals;
+    uint64_t *hashes;
     int *slots;
     CfRtOMapHashFn hash;
     CfRtOMapEqFn eq;
 };
-
-static size_t cf_omap_bucket(const CfRtOMap *map, const unsigned char *key) {
-    return (size_t)(map->hash(key) & (uint64_t)(map->hcap - 1u));
-}
 
 static void cf_omap_rehash(CfRtOMap *map, size_t hcap) {
     int *slots = (int *)calloc(hcap, sizeof(int));
     if (!slots) abort();
     size_t mask = hcap - 1u;
     for (size_t i = 0; i < map->count; i++) {
-        size_t s = (size_t)(map->hash(map->keys + i * map->key_size) & (uint64_t)mask);
+        size_t s = (size_t)(map->hashes[i] & (uint64_t)mask);
         while (slots[s]) s = (s + 1u) & mask;
         slots[s] = (int)i + 1;
     }
@@ -50,6 +47,9 @@ static void cf_omap_grow(CfRtOMap *map, size_t need) {
         unsigned char *vals = (unsigned char *)realloc(map->vals, ncap * map->val_size);
         if (!vals) abort();
         map->vals = vals;
+        uint64_t *hashes = (uint64_t *)realloc(map->hashes, ncap * sizeof(uint64_t));
+        if (!hashes) abort();
+        map->hashes = hashes;
         map->cap = ncap;
     }
     if (need * 2u > map->hcap) {
@@ -59,13 +59,16 @@ static void cf_omap_grow(CfRtOMap *map, size_t need) {
     }
 }
 
-static long cf_omap_find(const CfRtOMap *map, const unsigned char *key) {
+static long cf_omap_find_hashed(const CfRtOMap *map, const unsigned char *key,
+                                uint64_t hash) {
     if (!map || map->hcap == 0u) return -1;
     size_t mask = map->hcap - 1u;
-    size_t s = cf_omap_bucket(map, key);
+    size_t s = (size_t)(hash & (uint64_t)mask);
     while (map->slots[s]) {
         size_t i = (size_t)map->slots[s] - 1u;
-        if (map->eq(map->keys + i * map->key_size, key)) return (long)i;
+        if (map->hashes[i] == hash &&
+            map->eq(map->keys + i * map->key_size, key))
+            return (long)i;
         s = (s + 1u) & mask;
     }
     return -1;
@@ -88,6 +91,7 @@ void cfrt_omap_free(void *handle) {
     if (!map) return;
     free(map->keys);
     free(map->vals);
+    free(map->hashes);
     free(map->slots);
     free(map);
 }
@@ -95,14 +99,17 @@ void cfrt_omap_free(void *handle) {
 void *cfrt_omap_get(void *handle, const void *key) {
     CfRtOMap *map = (CfRtOMap *)handle;
     if (!map || !key) return 0;
-    long i = cf_omap_find(map, (const unsigned char *)key);
+    if (map->count == 0u) return 0;
+    uint64_t hash = (uint64_t)map->hash(key);
+    long i = cf_omap_find_hashed(map, (const unsigned char *)key, hash);
     return i >= 0 ? (void *)(map->vals + (size_t)i * map->val_size) : 0;
 }
 
 void *cfrt_omap_set(void *handle, const void *key, const void *value) {
     CfRtOMap *map = (CfRtOMap *)handle;
     if (!map || !key || !value) abort();
-    long found = cf_omap_find(map, (const unsigned char *)key);
+    uint64_t hash = (uint64_t)map->hash(key);
+    long found = cf_omap_find_hashed(map, (const unsigned char *)key, hash);
     if (found >= 0) {
         unsigned char *dst = map->vals + (size_t)found * map->val_size;
         memcpy(dst, value, map->val_size);
@@ -114,8 +121,9 @@ void *cfrt_omap_set(void *handle, const void *key, const void *value) {
     unsigned char *vdst = map->vals + idx * map->val_size;
     memcpy(kdst, key, map->key_size);
     memcpy(vdst, value, map->val_size);
+    map->hashes[idx] = hash;
     size_t mask = map->hcap - 1u;
-    size_t s = cf_omap_bucket(map, kdst);
+    size_t s = (size_t)(hash & (uint64_t)mask);
     while (map->slots[s]) s = (s + 1u) & mask;
     map->slots[s] = (int)idx + 1;
     return (void *)vdst;

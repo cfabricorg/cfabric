@@ -208,7 +208,11 @@ shared CORE GC unit:
   stacks, but steady-state yield/resume switching uses host
   `_setjmp`/`_longjmp` non-local jumps rather than per-switch `swapcontext`,
   avoiding the signal-mask/full-context cost (native host only; a custom
-  assembly backend is a later optimization).
+  assembly backend is a later optimization). The runtime wrapper keeps the
+  current fiber as a GC-marked pointer, switches root stacks inline, avoids
+  redundant `cfrt_fiber_done` polls (the fiber entry marks completion before
+  returning), and gives `Fiber.call`/`Fn.call` fast call-site paths in the
+  shared dispatch helper.
 - Methods and closures whose bodies are proven not to allocate or call code
   (for example field getters/setters and simple literal getters) omit the
   shadow-root prologue/epilogue entirely; bodies that can trigger GC keep the
@@ -239,10 +243,10 @@ shared CORE GC unit:
   and frees closure upvalue arrays on sweep.
 - `WrnList` and `WrnMap` are GC-managed objects. `WrnMap` holds a handle to the
   shared `CF_RT_GROUP_MAP` ordered-map CORE (`cfrt_omap_*`), which owns the
-  insertion-ordered key/value storage and open-addressed hash index; Wren
-  supplies hash/equality callbacks over `WrnVal` cells and GC traces entries
-  through the shared iteration accessors. Number keys compare and hash by raw
-  double bits to match upstream Wren's map behavior.
+  insertion-ordered key/value storage, cached key hashes and open-addressed
+  hash index; Wren supplies hash/equality callbacks over `WrnVal` cells and GC
+  traces entries through the shared iteration accessors. Number keys compare
+  and hash by raw double bits to match upstream Wren's map behavior.
 - String length/count, hashing, search, slicing, trimming and UTF-8
   code-point conversion call the shared `CF_RT_GROUP_STR` UTF-8/string CORE
   (`cfrt_utf8_count`, `cfrt_utf8_decode_len`, `cfrt_utf8_decode`,
@@ -283,6 +287,22 @@ shared CORE GC unit:
   unboxed body when the guard passes; otherwise it executes the generic boxed
   body unchanged. This is a guarded fast path, not a semantic assumption: a
   call such as `id("text")` takes the generic path and still returns `"text"`.
+  Top-level numeric range loops get the same guarded treatment: referenced
+  module variables are copied into unboxed locals only after an inline
+  `WRV_NUM` tag guard, the loop body runs in doubles without boxed temporaries,
+  and results are written back to the boxed globals after the loop. If any
+  guard fails (for example a module variable currently holds a string), the
+  generic boxed loop runs instead, so observable semantics are unchanged.
+  Descending and exclusive ranges use the same normalized step direction in
+  both specialized and boxed paths.
+- The generated runtime pre-scans the AST and emits feature flags before the
+  runtime helpers. Optional fragments for fibers, `String` split/replace/trim
+  helpers, sequence operations and collection mutation helpers are wrapped in
+  preprocessor guards so CFabric does not parse/compile them for programs that
+  do not use them; the shared CORE units stay unchanged. Frequent dynamic
+  built-in operations (`Fn.call`, `Fiber.call`, `List.add`/`count`, `Map`
+  `count`/`containsKey`, `String.count`/`toString`) are handled directly in the
+  call-site helper before the general built-in dispatch table.
 - Wren value/method/GC-hook helpers are emitted alongside the program, while the
   heap/collector, fibers, ordered maps, UTF-8/string helpers and inline-cache
   entries live in shared CFabric CORE capability groups (`CF_RT_GROUP_GC`,
@@ -356,6 +376,9 @@ includes:
   operator methods,
 - numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string
   `add` through the same method),
+- guarded top-level numeric loops (ascending/descending, inclusive/exclusive,
+  fractional bounds, nesting, `while`/`break`/`continue`, numeric static calls,
+  and a non-numeric initial module variable forcing the boxed fallback),
 - every differential case repeated under collect-on-every-allocation GC stress,
 - an allocation loop with nested getters, field replacement and string
   concatenation under GC stress,
@@ -389,7 +412,8 @@ dedicated workloads for the widened features: `interp`, `lists`, `maps`,
    heap so guards can deoptimize without switching object models.
 2. Widen the accepted slice toward dynamic/optional modules and cyclic imports,
    running every new case against the hosted oracle and native GC stress.
-3. Continue performance work (pass 2): extend guarded numeric specialization
-   to instance methods and top-level loops, refine root-liveness analysis and
-   polymorphic dispatch, tighten fibers, and trim generated-runtime/AOT
-   compile overhead without changing observable Wren semantics.
+3. Further performance work after pass 2: investigate numeric instance methods
+   and numeric fields, megamorphic dispatch, narrower local/temporary root
+   liveness, and a native context-switch backend below the shared fiber API;
+   keep the AOT link path and generated-runtime fragments lean without changing
+   observable Wren semantics.
