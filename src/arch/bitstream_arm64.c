@@ -1660,6 +1660,60 @@ static void emit_one_core_arm64(IPCore *core) {
                 s_arm_skip_emit[kn->in0] = 1;
             }
         }
+        if (kn->op == OP_OR && !(kn->flags & FLAG_FLOAT) &&
+            kn->in0 != WIRE_NONE && kn->in1 != WIRE_NONE) {
+            uint16_t wa = kn->in0, wb = kn->in1;
+            uint16_t skip_list[8];
+            int nskip = 0;
+            while (g_cf.nodes[wa].op == OP_UXTW && g_cf.nodes[wa].in0 != WIRE_NONE) {
+                if (nskip < 8 && wa >= core->start_node && wa < k && s_core_wire_uses[wa] == 1)
+                    skip_list[nskip++] = wa;
+                wa = g_cf.nodes[wa].in0;
+            }
+            while (g_cf.nodes[wb].op == OP_UXTW && g_cf.nodes[wb].in0 != WIRE_NONE) {
+                if (nskip < 8 && wb >= core->start_node && wb < k && s_core_wire_uses[wb] == 1)
+                    skip_list[nskip++] = wb;
+                wb = g_cf.nodes[wb].in0;
+            }
+            const Node *na = &g_cf.nodes[wa];
+            const Node *nb = &g_cf.nodes[wb];
+            bool a_shl = (na->op == OP_SHL || na->op == OP_SHL_IMM);
+            bool b_shl = (nb->op == OP_SHL || nb->op == OP_SHL_IMM);
+            bool a_lsr = (na->op == OP_LSR || na->op == OP_LSR_IMM);
+            bool b_lsr = (nb->op == OP_LSR || nb->op == OP_LSR_IMM);
+            uint16_t wshl = WIRE_NONE, wlsr = WIRE_NONE;
+            if (a_shl && b_lsr) { wshl = wa; wlsr = wb; }
+            else if (b_shl && a_lsr) { wshl = wb; wlsr = wa; }
+            if (wshl != WIRE_NONE && wlsr != WIRE_NONE) {
+                const Node *shl_n = &g_cf.nodes[wshl];
+                const Node *lsr_n = &g_cf.nodes[wlsr];
+                if (shl_n->in0 != WIRE_NONE && lsr_n->in0 != WIRE_NONE) {
+                    uint16_t s_src = shl_n->in0, l_src = lsr_n->in0;
+                    while (g_cf.nodes[s_src].op == OP_UXTW && g_cf.nodes[s_src].in0 != WIRE_NONE)
+                        s_src = g_cf.nodes[s_src].in0;
+                    while (g_cf.nodes[l_src].op == OP_UXTW && g_cf.nodes[l_src].in0 != WIRE_NONE)
+                        l_src = g_cf.nodes[l_src].in0;
+                    if (s_src == l_src) {
+                        int64_t shl_amt = -1, lsr_amt = -1;
+                        if (shl_n->op == OP_SHL_IMM) shl_amt = (int64_t)(shl_n->aux & 63u);
+                        else if (shl_n->in1 != WIRE_NONE && g_cf.nodes[shl_n->in1].op == OP_CONST)
+                            shl_amt = g_cf.nodes[shl_n->in1].imm;
+                        if (lsr_n->op == OP_LSR_IMM) lsr_amt = (int64_t)(lsr_n->aux & 63u);
+                        else if (lsr_n->in1 != WIRE_NONE && g_cf.nodes[lsr_n->in1].op == OP_CONST)
+                            lsr_amt = g_cf.nodes[lsr_n->in1].imm;
+                        if (shl_amt >= 1 && shl_amt <= 31 &&
+                            lsr_amt >= 1 && lsr_amt <= 31 &&
+                            (shl_amt + lsr_amt) == 32) {
+                            if (wshl >= core->start_node && wshl < k && s_core_wire_uses[wshl] == 1)
+                                s_arm_skip_emit[wshl] = 1;
+                            if (wlsr >= core->start_node && wlsr < k && s_core_wire_uses[wlsr] == 1)
+                                s_arm_skip_emit[wlsr] = 1;
+                            for (int si = 0; si < nskip; si++) s_arm_skip_emit[skip_list[si]] = 1;
+                        }
+                    }
+                }
+            }
+        }
         if (kn->op == OP_ADD && !(kn->flags & FLAG_FLOAT)) {
             uint16_t cands[2] = { kn->in1, kn->in0 };
             for (int side = 0; side < 2; side++) {
