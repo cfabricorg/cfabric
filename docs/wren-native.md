@@ -101,6 +101,14 @@ Supported:
   closures inside methods capture the receiver so `this`, fields and bare
   method calls continue to work. Closures print and stringify as `<fn>`, and
   `Fn.new(existingFn)` returns the existing closure.
+- Collection methods and lazy sequences: `Sequence` `all`, `any`, `contains`,
+  `count`/`count(_)`, `each`, `isEmpty`, `map`, `where`, `take`, `skip`,
+  `reduce` (seeded and unseeded), `join`, `toList`, and manual
+  `iterate`/`iteratorValue`; lazy `MapSequence`, `WhereSequence`,
+  `TakeSequence` and `SkipSequence` values (including `is` checks); `List`
+  `addAll`, `insert`, `removeAt`, `remove`, `indexOf`, `swap`, `clear`, `sort`,
+  `toString`, `+` and `*`; `Map` `keys`, `values`, `remove`, `clear` and
+  `MapEntry` iteration; `MapKeySequence`/`MapValueSequence`.
 - Static fields `__name`: per-class lexical storage, initialized to `null`,
   shared across all instances and static/instance methods of that class, and
   captured naturally by closures created inside the class. A subclass method
@@ -137,8 +145,9 @@ Supported:
 
 Explicitly outside this slice:
 
-- Dynamic/optional modules, cyclic imports, foreign classes/methods, full
-  collection method sets. The `Fn` class is
+- Dynamic/optional modules, cyclic imports, foreign classes/methods, `List`
+  range slicing, and the full `String` sequence/string API (`split`, `replace`,
+  `trim`, code-point iteration, etc.). The `Fn` class is
   only supported through `Fn.new` closure creation and closure values/calls; it
   is not otherwise a first-class class object, and collection higher-order
   methods such as `List.map(_)` / `where(_)` are not implemented in the native
@@ -298,6 +307,9 @@ includes:
 - static fields with per-class lexical scope, null initialization, shared
   instance/static access and closure capture; `Fiber.abort` error propagation
   and null behavior,
+- collection methods, lazy map/where/take/skip sequences, `Map` keys/values and
+  `MapEntry` iteration, `List` mutation/search/sort/concatenation, custom
+  `toString` in `join`, and manual `iterate`/`iteratorValue`,
 - closures and upvalues: mutable counters, nested capture chains, recursion,
   loop-variable fresh bindings, receiver/field capture, method block arguments,
   closure identity/arity/printing and interpolation inside closure bodies,

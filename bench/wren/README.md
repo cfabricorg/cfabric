@@ -51,12 +51,11 @@ the command fails if any engine differs.
 | `inherit.wren` | inherited getters, `super` calls, setters and operators | yes |
 | `builtins.wren` | number and string primitive built-ins | yes |
 | `closures.wren` | closure calls and upvalue mutation | yes |
-| `collections.wren` | lists, maps, closures and collection APIs | no |
+| `collections.wren` | lists, maps, closures and collection APIs | yes |
 | `fibers.wren` | fiber yield/resume switches | yes |
 
-All workloads except `collections.wren` stay inside the native slice and are
-shared by all three engines; `collections.wren` compares only the two full-Wren
-VM profiles.
+All workloads stay inside the native slice and are shared by all three
+engines.
 
 ## Reading results
 

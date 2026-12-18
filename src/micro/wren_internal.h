@@ -247,7 +247,14 @@ typedef enum {
     WBC_RANGE,
     WBC_FN,
     WBC_FIBER,
-    WBC_SYSTEM
+    WBC_SYSTEM,
+    WBC_MAP_SEQUENCE,
+    WBC_SKIP_SEQUENCE,
+    WBC_TAKE_SEQUENCE,
+    WBC_WHERE_SEQUENCE,
+    WBC_MAP_KEY_SEQUENCE,
+    WBC_MAP_VALUE_SEQUENCE,
+    WBC_MAP_ENTRY
 } WBuiltinClass;
 
 typedef enum {

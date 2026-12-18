@@ -467,7 +467,9 @@ static WMethod *wrns_visible_super_method(WrnSema *s, const char *name, int argc
 static int wrns_builtin_class_id(const char *name) {
     static const char *names[] = {
         NULL, "Object", "Class", "Sequence", "Num", "String", "Bool",
-        "Null", "List", "Map", "Range", "Fn", "Fiber", "System"
+        "Null", "List", "Map", "Range", "Fn", "Fiber", "System",
+        "MapSequence", "SkipSequence", "TakeSequence", "WhereSequence",
+        "MapKeySequence", "MapValueSequence", "MapEntry"
     };
     for (int i = 1; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
         if (strcmp(name, names[i]) == 0) return i;
@@ -1189,11 +1191,18 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
     static const char *getters[] = {
         "abs", "floor", "ceil", "round", "truncate", "sign",
         "isInteger", "isInfinity", "isNan", "count", "toString", "arity",
-        "isDone", "from", "to", "min", "max", "isInclusive"
+        "isDone", "from", "to", "min", "max", "isInclusive",
+        "toList", "isEmpty", "keys", "values", "key", "value"
     };
     static const char *methods[][2] = {
         {"contains", "1"}, {"startsWith", "1"}, {"endsWith", "1"},
-        {"add", "1"}, {"containsKey", "1"}
+        {"add", "1"}, {"containsKey", "1"},
+        {"all", "1"}, {"any", "1"}, {"count", "1"}, {"each", "1"},
+        {"map", "1"}, {"where", "1"}, {"take", "1"}, {"skip", "1"},
+        {"reduce", "1"}, {"reduce", "2"}, {"join", "0"}, {"join", "1"},
+        {"addAll", "1"}, {"clear", "0"}, {"insert", "2"}, {"removeAt", "1"},
+        {"remove", "1"}, {"indexOf", "1"}, {"swap", "2"},
+        {"sort", "0"}, {"sort", "1"}, {"iterate", "1"}, {"iteratorValue", "1"}
     };
     static const char *binops[] = {
         "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=",

@@ -680,6 +680,109 @@ var sub = Sub.new()
 sub.bump()
 System.print([Base.show, Sub.show])
 """),
+    ("collection_methods_and_lazy_sequences", '1 2 3 null\n\ninstance of MapSequence\ntrue\ntrue\nm1 m2 m3 3\nm1 m2 m3 [null, null, null]\nm1 m2 m3 3\nm1 m2 m3 [null, null, null]\ninstance of WhereSequence\ntrue\nw1 w2 w3 []\nw1 w2 w3 []\nw1 w2 w3 0\n6\n11\n5\n9\ntrue\nfalse\n2\n1-2-3\n123\n[1, 2]\n[]\n[1, 2, 3]\n[3]\n[]\n1\n-1\ntrue\ntrue\nfalse\n[1, 2]\n[3, 6]\n[2]\n[4, 6]\n[20, 30]\n[a]\n[1]\n5\n1\n[1, null, 2]\nnull\n[0, {}]\n4\n[1, 2, 3, 4]\n[5, 6]\n[1, 2, 3, 4, 5, 6]\n9\n[1, 9, 2, 3, 4, 5, 6]\n9\n[1, 2, 3, 4, 5, 6]\n4\n[1, 2, 3, 5, 6]\n4\nnull\n[3, 2, 1, 5, 6]\n[3, 2, 1, 5, 6, 7, 8]\n[3, 2, 1, 5, 6, 3, 2, 1, 5, 6]\n[1, 2, 3, 4, 5]\n[5, 4, 3, 2, 1]\n[1, 1, 2, 2]\n[0, []]\n[2, 4, 6, 8]\n[3, 4]\n10\n1,2,3,4\n123\nN1-N2\n[1, 2, 3]\n{a: 1}\n', r"""
+var xs = [1, 2, 3]
+System.print(xs.each {|x| System.write("%(x) ")})
+System.print()
+var mapped = xs.map {|x|
+  System.write("m%(x) ")
+  x * 2
+}
+System.print(mapped)
+System.print(mapped is MapSequence)
+System.print(mapped is Sequence)
+System.print(mapped.count)
+System.print(mapped.toList)
+System.print(mapped.count)
+System.print(mapped.toList)
+var filtered = xs.where {|x|
+  System.write("w%(x) ")
+  x > 1
+}
+System.print(filtered)
+System.print(filtered is WhereSequence)
+System.print(filtered.toList)
+System.print(filtered.toList)
+System.print(filtered.count)
+System.print(xs.reduce {|a, b| a * b})
+System.print(xs.reduce(5) {|a, b| a + b})
+System.print([5].reduce {|a, b| a + b})
+System.print([].reduce(9) {|a, b| a + b})
+System.print([1, 2, 3].any {|x| x == 2})
+System.print([1, 2, 3].all {|x| x < 3})
+System.print([1, 2, 3].count {|x| x % 2 == 1})
+System.print([1, 2, 3].join("-"))
+System.print([1, 2, 3].join())
+System.print([1, 2, 3].take(2).toList)
+System.print([1, 2, 3].take(0).toList)
+System.print([1, 2, 3].take(10).toList)
+System.print([1, 2, 3].skip(2).toList)
+System.print([1, 2, 3].skip(10).toList)
+System.print([1, 2, 3].indexOf(2))
+System.print([1, 2, 3].indexOf(9))
+System.print([1, 2, 3].contains(3))
+System.print([].isEmpty)
+System.print([1].isEmpty)
+System.print([1, 2, 3].map {|x| x}.take(2).toList)
+System.print([1, 2, 3].take(2).map {|x| x * 3}.toList)
+System.print([1, 2, 3].skip(1).take(1).toList)
+System.print([1, 2, 3].map {|x| x * 2}.where {|x| x > 2}.toList)
+System.print([1, 2, 3].where {|x| x > 1}.map {|x| x * 10}.toList)
+var m = {"a": 1}
+System.print(m.keys.toList)
+System.print(m.values.toList)
+var m2 = {"a": 1}
+m2["b"] = 2
+var total = 0
+for (e in m2) {
+  total = total + e.key.count + e.value
+}
+System.print(total)
+System.print(m2.remove("a"))
+System.print([m2.count, m2["a"], m2["b"]])
+System.print(m2.remove("z"))
+m2["c"] = 3
+m2.clear()
+System.print([m2.count, m2])
+var l = [1, 2, 3]
+System.print(l.add(4))
+System.print(l)
+System.print(l.addAll([5, 6]))
+System.print(l)
+System.print(l.insert(1, 9))
+System.print(l)
+System.print(l.removeAt(1))
+System.print(l)
+System.print(l.remove(4))
+System.print(l)
+System.print(l.indexOf(6))
+System.print(l.swap(0, 2))
+System.print(l)
+System.print(l + [7, 8])
+System.print(l * 2)
+System.print([5, 1, 4, 2, 3].sort())
+System.print([5, 1, 4, 2, 3].sort {|a, b| a > b})
+System.print([1, 2, 1, 2].sort {|a, b| a < b})
+l.clear()
+System.print([l.count, l])
+System.print((1..4).map {|x| x * 2}.toList)
+System.print((1..4).where {|x| x > 2}.toList)
+System.print((1..4).reduce {|a, b| a + b})
+System.print((1..4).join(","))
+var it = [1, 2, 3].iterate(null)
+while (it is Num) {
+  System.write([1, 2, 3].iteratorValue(it))
+  it = [1, 2, 3].iterate(it)
+}
+System.print()
+class Named {
+  construct new(v) { _v = v }
+  toString { "N%(_v)" }
+}
+System.print([Named.new(1), Named.new(2)].join("-"))
+System.print([1, 2, 3].toString)
+System.print({"a": 1}.toString)
+"""),
     ("control_flow_and_values", "12\n10\nabcd\ntrue\nnull\nxy\ntrue\nyes\n5\n", r"""
 var total = 0
 for (i in 1..5) {
