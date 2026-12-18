@@ -82,6 +82,7 @@ bool v_is_test_file(const char *path);
 bool v_is_c_file(const char *path);
 bool v_source_override(const char *common, const char *specialized);
 uint32_t v_manifest_literal(VProgram *program, uint16_t file, int line);
+uint32_t v_location_literal(const VFile *file, VToken token);
 bool v_has_define(CfStr name);
 const char *v_library_root(VProgram *program);
 int v_find_builtin_function(VProgram *program, CfStr name, CfStr receiver, bool local,

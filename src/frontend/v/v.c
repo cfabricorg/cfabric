@@ -5751,6 +5751,8 @@ static VValue operand(VParser *p) {
         return sized_string_literal(p, cf_str(tok.text.ptr + 1, tok.text.len - 2), tok.line);
     if (take(p, V_RAWSTRING)) return literal(p, v_store_string(tok));
     if (take(p, V_INTERPOLATED_STRING)) return interpolate_string(p, tok);
+    if (take(p, V_CT_FILE) || take(p, V_CT_DIR) || take(p, V_CT_LINE))
+        return literal(p, v_location_literal(&p->program->files[p->file], tok));
     if (take(p, V_CT_VMOD_FILE)) return literal(p, v_manifest_literal(p->program, p->file, tok.line));
     if (take(p, V_CT_VMODROOT)) return literal(p, vmodroot_literal(p));
     if (take(p, V_CT_VEXEROOT)) return literal(p, vexeroot_literal(p, tok.line));

@@ -240,6 +240,18 @@ static void find_project_root(char root[PATH_MAX], const char *entry_directory) 
     }
 }
 
+uint32_t v_location_literal(const VFile *file, VToken token) {
+    char text[PATH_MAX];
+    if (token.kind == V_CT_LINE) {
+        snprintf(text, sizeof(text), "%d", token.line);
+    } else {
+        if (!file->path) cf_die(token.line, "V: @FILE and @DIR require a source file");
+        if (!realpath(file->path, text)) cf_die(token.line, "V: cannot locate source file '%s'", file->path);
+        if (token.kind == V_CT_DIR) parent(text);
+    }
+    return v_store_string_text(cf_str_cstr(text), token.line);
+}
+
 uint32_t v_manifest_literal(VProgram *program, uint16_t file_id, int line) {
     VFile *file = &program->files[file_id];
     if (file->manifest_literal) return file->manifest_literal - 1;

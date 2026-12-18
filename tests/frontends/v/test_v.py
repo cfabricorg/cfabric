@@ -837,6 +837,32 @@ pub fn selected() string { return 'c-choice' }
         )
 
 
+def test_source_location_literals():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        (root / "v.mod").write_text("Module { name: 'probe' }\n")
+        dependency = root / "dependency"
+        dependency.mkdir()
+        (dependency / "dep.v").write_text("""module dependency
+pub const location = @DIR
+pub fn source() string { return @FILE }
+""")
+        main = root / "main.v"
+        main.write_text("""import dependency
+const source = @FILE
+const line = @LINE
+fn main() {
+    assert line == '3'
+    assert @LINE == '6'
+    assert @FILE == @DIR + '/main.v'
+    println(source)
+    println(dependency.location)
+    println(dependency.source())
+}
+""")
+        assert run(CFABRIC, main).stdout.splitlines() == [str(main), str(dependency), str(dependency / "dep.v")]
+
+
 def test_manifest_literal():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -4314,6 +4340,7 @@ def main():
     test_arch_source_overrides()
     test_reachable_imports()
     test_platform_conditions()
+    test_source_location_literals()
     test_manifest_literal()
     test_results()
     test_option_literals()
