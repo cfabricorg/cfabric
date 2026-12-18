@@ -423,7 +423,7 @@ assertion passes.
 
 ## Asserting that an optional empty interface is `none` can emit invalid C
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34898**
+**Fixed in https://github.com/vlang/v/pull/34898**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 fails to compile this application.
 
@@ -443,6 +443,7 @@ Run `V_C_ERROR_BUG_REPORT_DISABLED=1 v -cc clang -gc none run main.v`.
 Clang reports an assignment from `int` to `string` in the generated C.
 Using the same comparison in an `if` statement builds and takes the true
 branch. The assertion also builds when the field type is `?int`.
+Reference V `0ec6ccb98a` compiles and passes the original assertion with Clang.
 
 ## A checkout rename can break imports of its own package
 
@@ -594,9 +595,9 @@ all extra arguments after the cut and none before it. Both loops in
 
 ## The builtin string field comment overlooks embedded NUL bytes
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34892**
+**Fixed in https://github.com/vlang/v/pull/34892**
 
-The comment on `string.len` in `vlib/builtin/string.v` says it always equals
+The old comment on `string.len` in `vlib/builtin/string.v` said it always equaled
 `strlen(.str)`. Reference V 0.5.3 (`3845720`) on macOS ARM64 prints `3` and
 `1` for the program below with `v -gc none run main.v`.
 
@@ -864,7 +865,7 @@ operand when the option is absent.
 
 ## `time.C.timeval` declares widths that differ from the Darwin C ABI
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34901**
+**Fixed in https://github.com/vlang/v/pull/34901**
 
 V 0.5.3 (`3845720`) declares both fields as `u64` in
 `vlib/time/time.c.v`. On macOS ARM64, the C headers define `tv_sec` as
@@ -886,7 +887,8 @@ With `v -cc clang -gc none run`, this prints `u64`, `u64`, and `8`.
 A C probe using `<sys/time.h>` reports `sizeof(stamp.tv_usec) == 4`.
 The generated C can still call `gettimeofday` correctly because it uses
 the system's `struct timeval`. CFabric uses the host headers for both the
-layout and the integer loads.
+layout and the integer loads. Reference V `0ec6ccb98a` prints `i64`, `i32`, and `4`
+on macOS ARM64.
 
 ## Implicit borrowing of a struct constant can return a stack address
 
@@ -1056,7 +1058,7 @@ same element. CFabric copies array storage on send and prints `1`.
 
 ## Vlib's `C.timeval` fields differ from the Darwin C declaration
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34901**
+**Fixed in https://github.com/vlang/v/pull/34901**
 
 V 0.5.3 (`3845720`) declares `tv_sec` and `tv_usec` as `u64` in
 `vlib/os/fd.c.v` and `vlib/time/time.c.v`. On macOS ARM64, C static
