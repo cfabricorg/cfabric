@@ -872,10 +872,24 @@ an error if any file fails or times out. Set `V_TEST_TIMEOUT` to change the
 15-second per-file timeout or `V_TEST_REPORT` to change the report path
 (`build/v-upstream.jsonl` by default).
 
-`make test-v` runs the CFabric regression suite. To add the curated upstream
-fixtures and compare their output, run
-`python3 tests/frontends/v/test_v.py --vroot /path/to/v`. Upstream's broader
-suite also covers vlib, compiler diagnostics, and tooling.
+`make test-v` runs the CFabric regression suite. The optional curated
+checks compare stdout for individual upstream files. V combined some of
+these files before adding the anonymous return and explicit layout tests.
+Repeat `--vroot` to search for each test source in order. The first matching
+file must pass. A missing file, compilation failure or output mismatch
+fails the run. Set `VROOT` and `VLIBROOT` separately to choose the library.
+
+For example, use the original fixtures from V `3845720b31` and the newer
+fixtures and library from V `0ec6ccb98a`.
+
+```sh
+VROOT=/path/to/new VLIBROOT=/path/to/new/vlib \
+    python3 tests/frontends/v/test_v.py --vroot /path/to/old --vroot /path/to/new
+```
+
+The full `test-v-upstream` target always uses a single checkout for both
+the suite and the library. Upstream's broader suite also covers vlib,
+compiler diagnostics, and tooling.
 [V test suite guide](https://github.com/vlang/v/blob/master/TESTS.md)
 
 ## Next milestones

@@ -4270,7 +4270,8 @@ fn main() {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--vroot", type=Path, help="run selected upstream tests from this V checkout")
+    parser.add_argument("--vroot", type=Path, action="append",
+                        help="search this V checkout for curated test sources (repeat in priority order)")
     parser.add_argument("--v3d", type=Path, help="run the Vec3 probe using this v3d checkout")
     args = parser.parse_args()
     test_examples()
@@ -4340,14 +4341,17 @@ def main():
     if args.v3d:
         test_v3d(args.v3d)
     if args.vroot:
-        tests = args.vroot / "vlib/v/tests"
+        suites = [root / "vlib/v/tests" for root in args.vroot]
+        for suite in suites:
+            if not suite.is_dir():
+                parser.error(f"upstream test directory not found: {suite}")
         for name, expected in UPSTREAM.items():
-            fixture = tests / name
-            if not fixture.is_file():
-                parser.error(f"upstream fixture is missing: {fixture}")
+            fixture = next((suite / name for suite in suites if (suite / name).is_file()), None)
+            if fixture is None:
+                parser.error(f"upstream fixture is missing: {name} (searched {', '.join(map(str, suites))})")
             result = run(CFABRIC, fixture)
             assert result.stdout == expected, f"{fixture}: unexpected stdout {result.stdout!r}"
-            print(f"PASS: upstream {name}")
+            print(f"PASS: upstream {fixture}")
 
 
 if __name__ == "__main__":
