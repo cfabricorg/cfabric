@@ -1065,10 +1065,12 @@ cfrt_fiber_free(f);
   `cfrt_fiber_done` true.
 - Wren's `WrnFiber` objects wrap the handles, save/restore per-fiber shadow-root
   stacks and mark suspended roots through the shared GC hooks.
-- The current backend uses host POSIX `ucontext` with owned stacks and opaque
-  context buffers (native host only); it is deliberately isolated behind the
-  `cfrt_fiber_*` API so a faster architecture-specific switch backend can
-  replace it without changing frontends or GC integration.
+- Each new fiber gets its own owned stack and opaque `ucontext_t` via
+  `getcontext`/`makecontext`; the first resume enters it once with
+  `setcontext`, then every yield/resume switch uses the host non-local jump
+  primitives (`_setjmp`/`_longjmp`). This avoids the per-switch signal-mask and
+  full-context save/restore cost of `swapcontext` while keeping the switch ABI
+  isolated behind `cfrt_fiber_*` for a future custom assembly backend.
 
 ### The shared ordered map core
 

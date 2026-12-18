@@ -1056,7 +1056,19 @@ int main(void) {
     rc, out = build(src, tmp, "fiber_core")
     want = "11 0 10\n30 1 30"
     assert rc == 0 and out == want, f"fiber core: rc={rc} out={out!r}"
-    return "create/yield/resume/done/free", "native"
+    c_path = os.path.join(tmp, "fiber_core.c")
+    if shutil.which("cc"):
+        exe = os.path.join(tmp, "fiber_core_exe")
+        r = subprocess.run([CFABRIC, "--exe", "-o", exe, c_path],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, f"fiber core --exe failed: {r.stderr[-800:]}"
+        run = subprocess.run([exe], capture_output=True, text=True)
+        assert run.returncode == 0 and run.stdout.strip() == want, \
+            f"fiber core --exe: got {run.stdout!r}, want {want!r}"
+    link = subprocess.run([CFABRIC, "--link", c_path], capture_output=True, text=True)
+    assert link.returncode == 0 and link.stdout.strip() == want, \
+        f"fiber core --link: rc={link.returncode} out={link.stdout!r} err={link.stderr!r}"
+    return "create/yield/resume/done/free; JIT, --exe, --link", "native"
 
 
 def case_shared_cores_fresh(tmp):

@@ -154,8 +154,11 @@ shared CORE GC unit:
   the active root stack and marks the current fiber as a GC root. Suspended
   fibers keep their root slots, closure, transfer values and caller chain
   traceable, and residues are scanned both while active and while suspended.
-  The current provisional context backend uses host POSIX ucontext over owned
-  stacks (native host only; a custom assembly backend is a later optimization).
+  Each fiber's initial stack entry uses host POSIX `ucontext` over owned
+  stacks, but steady-state yield/resume switching uses host
+  `_setjmp`/`_longjmp` non-local jumps rather than per-switch `swapcontext`,
+  avoiding the signal-mask/full-context cost (native host only; a custom
+  assembly backend is a later optimization).
 - Roots are module globals, a compiler-managed shadow root stack registered
   with the GC core as a root-scan callback, and every
   method's object `self`, parameters, locals and expression temporaries that

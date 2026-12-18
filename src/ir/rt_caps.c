@@ -79,7 +79,9 @@ static const char s_fiber_core_prelude[] =
     "void abort(void);\n"
     "int getcontext(void *);\n"
     "void makecontext(void *ctx, void (*fn)(void), int argc);\n"
-    "int swapcontext(void *save, void *load);\n";
+    "int setcontext(const void *);\n"
+    "int _setjmp(void *);\n"
+    "void _longjmp(void *, int);\n";
 
 static const char s_fiber_core_unit[] =
 #include "fiber_core_unit.inc"

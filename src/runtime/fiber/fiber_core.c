@@ -2,14 +2,19 @@
  *
  * The fiber scheduler and ABI are shared CORE infrastructure: frontends get
  * allocation-owned stacks, context switching and yield/resume plumbing without
- * writing target-specific stack switching themselves. The current native
- * backend uses the host POSIX context API over opaque aligned buffers (the
- * CORE unit is compiled without system headers, so the ucontext_t storage is
- * an opaque raw buffer and only the stack/link fields are touched at the two
- * supported host layout offsets). */
+ * writing target-specific stack switching themselves.  A new fiber is entered
+ * once through a host ucontext trampoline; every subsequent switch uses the
+ * host non-local jump primitives, avoiding the per-switch signal-mask and full
+ * context save/restore cost of swapcontext(). */
 
 typedef struct CfFiber CfFiber;
 typedef void *(*CfFiberEntry)(void *arg);
+
+/* Host jmp_buf storage: 512 bytes, 8-byte aligned.  Sizes on supported hosts
+ * are 192 bytes (Darwin arm64) and 200 bytes (glibc x86-64/aarch64). */
+typedef struct CfFiberJmp {
+    unsigned long long words[64];
+} CfFiberJmp;
 
 struct CfFiber {
     void *ctx;
@@ -20,11 +25,13 @@ struct CfFiber {
     void *result;
     void *resume_arg;
     CfFiber *caller;
+    CfFiberJmp *caller_jb;
+    CfFiberJmp yield_jb;
+    uint32_t started;
     uint32_t done;
 };
 
 static CfFiber *cf_fiber_current = 0;
-static void *cf_fiber_main_ctx = 0;
 
 #define CF_FIBER_CTX_SIZE 16384u
 #define CF_FIBER_STACK_DEFAULT (256u * 1024u)
@@ -54,8 +61,7 @@ static void cf_fiber_trampoline(void) {
     self->done = 1u;
     CfFiber *caller = self->caller;
     cf_fiber_current = caller;
-    void *to = caller ? caller->ctx : cf_fiber_main_ctx;
-    swapcontext(self->ctx, to);
+    _longjmp(self->caller_jb, 1);
     abort();
 }
 
@@ -81,16 +87,22 @@ void *cfrt_fiber_create(void *entry, void *arg, uint64_t stack_size) {
 void *cfrt_fiber_resume(void *handle, void *arg) {
     CfFiber *f = (CfFiber *)handle;
     if (!f || f->done) abort();
-    if (!cf_fiber_main_ctx) {
-        cf_fiber_main_ctx = calloc(1u, CF_FIBER_CTX_SIZE);
-        if (!cf_fiber_main_ctx) abort();
-    }
+    CfFiberJmp caller_jb;
     CfFiber *prev = cf_fiber_current;
-    void *save_ctx = prev ? prev->ctx : cf_fiber_main_ctx;
-    f->caller = prev;
     f->resume_arg = arg;
-    cf_fiber_current = f;
-    swapcontext(save_ctx, f->ctx);
+    f->caller = prev;
+    if (_setjmp(&caller_jb) == 0) {
+        f->caller_jb = &caller_jb;
+        cf_fiber_current = f;
+        if (!f->started) {
+            f->started = 1u;
+            setcontext(f->ctx);
+            abort();
+        }
+        _longjmp(&f->yield_jb, 1);
+        abort();
+    }
+    cf_fiber_current = prev;
     return f->result;
 }
 
@@ -98,10 +110,14 @@ void *cfrt_fiber_yield(void *value) {
     CfFiber *self = cf_fiber_current;
     if (!self) abort();
     self->result = value;
-    CfFiber *caller = self->caller;
-    cf_fiber_current = caller;
-    void *to = caller ? caller->ctx : cf_fiber_main_ctx;
-    swapcontext(self->ctx, to);
+    if (_setjmp(&self->yield_jb) == 0) {
+        CfFiber *caller = self->caller;
+        CfFiberJmp *jb = self->caller_jb;
+        if (!jb) abort();
+        cf_fiber_current = caller;
+        _longjmp(jb, 1);
+        abort();
+    }
     return self->resume_arg;
 }
 
