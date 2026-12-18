@@ -110,7 +110,9 @@ static int link_compile_tu(CfLanguage language, const char *path, uint32_t code_
     for (uint32_t gi = 0; gi < g_cf.global_count; gi++) {
         GlobalVar *gv = &g_cf.globals[gi];
         if (gv->is_static || strncmp(gv->name, "__sl_", 5) == 0) continue;
-        cf_link_add_sym(gv->name, 0, g_cf.data_base + gv->data_off, 0);
+        if (gv->thread_local && gv->replacement) continue;
+        cf_link_add_sym(gv->name, 0, g_cf.data_base + gv->data_off,
+                        gv->thread_local ? gv->byte_size : 0);
     }
     if (g_cf.main_core_id >= 0)
         out->main_off = (int32_t)g_cf.cores[g_cf.main_core_id].jit_offset;

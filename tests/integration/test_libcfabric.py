@@ -98,6 +98,18 @@ int probe(int x) {{
         assert main_address and worker_address and main_address != worker_address
         print("  [PASS] JIT code resolves errno on the calling thread")
 
+    # Exercise an actual extern TLS declaration independently of errno.h,
+    # which may expand errno to a function call.
+    src = b"extern __thread int errno; int *host_slot(void) { return &errno; }"
+    assert lib.cf_compile(src) == 0, lib.cf_last_error()
+    host_slot = ctypes.CFUNCTYPE(ctypes.c_void_p)(lib.cf_get_fn(b"host_slot"))
+    main_slot = host_slot()
+    assert lib.cf_compile(b'char *next(void) { return "overwrite the literal pool"; }') == 0
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        worker_slot = pool.submit(host_slot).result()
+    assert main_slot and main_slot == host_slot() and worker_slot and worker_slot != main_slot
+    print("  [PASS] extern TLS follows the caller across JIT compilations")
+
     if platform.machine() in ("x86_64", "amd64"):
         # Each compilation unit gets its own per-thread TLS block, so units
         # that reuse the same source-level name do not alias each other.
@@ -284,6 +296,16 @@ int probe(int x) {{
             hp = lib.cf_link_get_fn(b"helper")
             assert hp, "linked symbol 'helper' not found"
             assert ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int)(hp)(20) == 41
+            open(a, "w").write("__thread int t = 9; int *defined(void) { return &t; }\n")
+            open(b, "w").write("extern __thread int t; int *imported(void) { return &t; }\n")
+            for _ in range(2):
+                assert lib.cf_link_files(paths, 2, nul, 0, nul, 0, 0) == 0, lib.cf_last_error()
+                slot = lib.cf_link_get_fn(b"t")
+                for name in (b"defined", b"imported"):
+                    assert slot == ctypes.CFUNCTYPE(ctypes.c_void_p)(lib.cf_link_get_fn(name))()
+                assert ctypes.c_int.from_address(slot).value == 9
+                ctypes.c_int.from_address(slot).value = 17
+            print("  [PASS] linked TLS lookup shares the thread's object and resets on relink")
             # A plain cf_compile() now must work: this is what used to break.
             assert lib.cf_compile(b"int after_link(int v) { return v + 6; }") == 0, \
                 lib.cf_last_error().decode()

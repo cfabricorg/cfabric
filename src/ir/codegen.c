@@ -21,6 +21,17 @@ const char *cf_jit_strings_ptr(void) {
 }
 
 static void prepare_jit_unit_data(void) {
+    /* A library JIT function can outlive its ExternFn. Keep the descriptor
+     * and name in the same persistent pool as this unit's string literals. */
+    if (cf_jit_preinit_scalars() && !cf_target_windows()) {
+        for (uint32_t i = 0; i < g_cf.extern_count; i++) {
+            ExternFn *ef = &g_cf.externs[i];
+            if (!ef->thread_local) continue;
+            CfJitTlsRef ref = {0};
+            ef->jit_tls_ref = cf_store_literal(&ref, sizeof(ref)) + 1;
+            cf_store_literal(ef->name, strlen(ef->name) + 1);
+        }
+    }
     if (!g_cf.lib_mode || cf_link_active() || (!g_cf.data_used && !g_cf.str_used)) return;
     size_t globals = (g_cf.data_used + 15u) & ~15u;
     JitUnitData *unit = calloc(1, JIT_UNIT_HEADER + globals + g_cf.str_used);
@@ -29,6 +40,29 @@ static void prepare_jit_unit_data(void) {
     s_jit_units = unit;
     g_cf.jit_unit_data = (uint8_t *)unit + JIT_UNIT_HEADER;
     if (g_cf.str_used) memcpy(g_cf.jit_unit_data + globals, g_cf.str_pool, g_cf.str_used);
+}
+
+const char *cf_jit_tls_ref(ExternFn *symbol) {
+    const char *ref = cf_jit_strings_ptr() + (symbol->jit_tls_ref - 1);
+    if (!symbol->resolved_addr) {
+        /* Link mode must wait for later definitions before trying the host.
+         * Record one descriptor relocation per used symbol. */
+        if (cf_link_active()) {
+            uint32_t off = (uint32_t)(ref - (const char *)g_cf.data_arena);
+            cf_link_record_reloc(CF_LINK_TLS_RELOC | off, symbol->name);
+        } else if (!cf_resolve_extern(symbol->name)) {
+            cf_die(0, "unresolved external symbol '%s' (not available for this target)", symbol->name);
+        }
+        symbol->resolved_addr = (void *)ref;
+    }
+    return ref;
+}
+
+void *cf_jit_tls_extern_addr(const char *ref) {
+    CfJitTlsRef desc;
+    memcpy(&desc, ref, sizeof(desc));   /* literal pool may be unaligned */
+    if (desc.image) return cf_jit_tls_addr(desc.image, 0, desc.size);
+    return cf_resolve_extern(ref + sizeof(desc));
 }
 
 static void apply_scalar_global_inits(void) {

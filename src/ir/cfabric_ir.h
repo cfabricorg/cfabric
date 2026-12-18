@@ -839,6 +839,7 @@ typedef struct {
     bool     weak_undefined;
     FnNullability nullability;
     uint32_t asm_label;         /* offset plus one into the string pool */
+    uint32_t jit_tls_ref;       /* JIT TLS descriptor offset plus one in the literal pool */
     void    *resolved_addr;     /* dlsym(name); for a var, the object's address */
 } ExternFn;
 
@@ -1510,6 +1511,14 @@ uint8_t *cf_jit_tls_addr(uint8_t *unit, uint32_t offset, uint32_t size);
 /* Drop per-thread TLS blocks when a compilation unit's data is discarded. */
 void cf_jit_tls_invalidate(void);
 const char *cf_jit_strings_ptr(void);
+/* Each JIT import has a template descriptor followed by its NUL-terminated
+ * name. A null template selects host lookup on the calling thread. */
+typedef struct { uint8_t *image; uint32_t size; } CfJitTlsRef;
+const char *cf_jit_tls_ref(ExternFn *symbol);
+void    *cf_jit_tls_extern_addr(const char *ref);
+/* Ordinary patch offsets are in the code slab (at most 256 MB). This bit
+ * marks a descriptor in the data arena, also across forked link workers. */
+#define CF_LINK_TLS_RELOC 0x80000000u
 void     cf_discard_jit_unit_data(void);
 void     cf_link_end(void);
 int      cf_link_active(void);

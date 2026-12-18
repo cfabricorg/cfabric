@@ -1677,7 +1677,15 @@ static void emit_one_core_rv64(IPCore *core) {
                 if (is_bm)
                     cf_die(0, "extern thread-local '%s' is not available in --bare-metal mode",
                            g_cf.externs[n->imm].name);
-                rv_mov_extern(rd, &g_cf.externs[n->imm]);
+                ExternFn *ef = &g_cf.externs[n->imm];
+                if (ef->jit_tls_ref) {
+                    rv_mov_imm64(RV_A0, (uint64_t)(uintptr_t)cf_jit_tls_ref(ef));
+                    rv_mov_imm64(RV_T0, (uint64_t)(uintptr_t)cf_jit_tls_extern_addr);
+                    rv_jalr(RV_RA, RV_T0, 0);
+                    if (rd != RV_A0) rv_mv(rd, RV_A0);
+                } else {
+                    rv_mov_extern(rd, &g_cf.externs[n->imm]);
+                }
             } else if (is_bm) {
                 const GlobalVar *var = &g_cf.globals[n->imm];
                 rv_mov_imm64(rd, (uint64_t)(uintptr_t)cf_jit_data_ptr() + var->data_off);

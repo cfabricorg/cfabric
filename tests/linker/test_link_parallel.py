@@ -215,6 +215,40 @@ def main():
         else:
             print("  [PASS] cross-TU function-pointer table")
 
+        # Both object references and their initializers must survive import
+        # when the definition is in another worker or a later TU.
+        tls_def = os.path.join(td, "tls_def.c")
+        tls_use = os.path.join(td, "tls_use.c")
+        open(tls_def, "w").write("__thread int t = 9; int *slot(void) { return &t; }\n")
+        open(tls_use, "w").write("""
+#include <pthread.h>
+extern __thread int t;
+extern __thread int errno;
+int *slot(void);
+static void *worker(void *creator_errno) {
+    if (creator_errno == &errno || &t != slot() || t != 9) return (void *)1;
+    ++t;
+    return *slot() == 10 ? 0 : (void *)1;
+}
+int main(void) {
+    pthread_t th;
+    void *result;
+    *slot() = 17;
+    if (slot() != &t || t != 17) return 1;
+    if (pthread_create(&th, 0, worker, &errno) || pthread_join(th, &result)) return 2;
+    return result || t != 17;
+}
+""")
+        for jobs, order in ((1, [tls_def, tls_use]), (1, [tls_use, tls_def]), (2, [tls_use, tls_def])):
+            r = run([CF, "--jobs", str(jobs), "--link"] + order + files, cwd=td,
+                    env={"CF_LINK_TRACE": "1"})
+            if r.returncode or (jobs > 1 and "[par] linked" not in r.stderr):
+                print(f"  [FAIL] cross-TU TLS --jobs {jobs}: {r.returncode} {r.stderr[-300:]}")
+                fails += 1
+                break
+        else:
+            print("  [PASS] serial and parallel cross-TU TLS and host errno")
+
         # A genuinely broken TU must still be diagnosed (the parallel worker's
         # output is suppressed; the sequential retry must report it).
         bad = os.path.join(td, "bad.c")

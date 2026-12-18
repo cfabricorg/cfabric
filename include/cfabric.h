@@ -100,8 +100,8 @@ int cf_link_files(const char *const *paths, int n,
 /* Address of the linked program's main(), or NULL if no TU defined one. */
 void *cf_link_entry(void);
 
-/* Any linked symbol (function or object) by name, or NULL.  Object addresses
- * point at the data arena (e.g. a global `uint32_t *DG_ScreenBuffer`). */
+/* Any linked symbol (function or object) by name, or NULL. Ordinary objects
+ * live in the data arena. TLS addresses belong to the calling thread. */
 void *cf_link_get_fn(const char *name);
 
 /* Launch a generated GPU kernel in-process. `source` is PTX (--gpu=cuda) or

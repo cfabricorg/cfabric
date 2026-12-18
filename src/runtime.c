@@ -39,21 +39,22 @@ CFState g_cf;
 
 /* --- JIT thread-local storage -------------------------------------------
  * The JIT data arena is shared by every thread, so a defined _Thread_local
- * needs a private copy per thread.  Key these copies by unit and object
- * offset so first use of another object cannot move an existing one.
+ * needs a private copy per thread. Key copies by the object's template
+ * address so local accesses and linked imports share the same copy.
  * Copy only the TLS object's initial image, since other globals in the
  * same arena can be modified by the running program. */
 typedef struct JitTlsBlock {
     struct JitTlsBlock *next;
-    uint8_t *unit;
+    uint8_t *image;
     uint8_t *block;
-    uint32_t offset, generation;
+    uint32_t generation;
 } JitTlsBlock;
 
 static _Thread_local JitTlsBlock *s_jit_tls_blocks;
 static pthread_key_t s_jit_tls_key;
 static pthread_once_t s_jit_tls_once = PTHREAD_ONCE_INIT;
 static uint32_t s_jit_tls_generation;
+static uint32_t s_link_tls_generation;
 
 void cf_jit_tls_invalidate(void) { s_jit_tls_generation++; }
 
@@ -74,18 +75,22 @@ static void jit_tls_key_init(void) {
 uint8_t *cf_jit_tls_addr(uint8_t *unit, uint32_t offset, uint32_t size) {
     pthread_once(&s_jit_tls_once, jit_tls_key_init);
     JitTlsBlock *entry = s_jit_tls_blocks;
-    while (entry && (entry->unit != unit || entry->offset != offset)) entry = entry->next;
-    if (entry && entry->generation != s_jit_tls_generation) {
+    uint8_t *image = unit + offset;
+    /* Repeated links reuse arena addresses. Individually compiled units
+     * have separate persistent storage and must survive another link. */
+    uint32_t generation = (uintptr_t)image - (uintptr_t)g_cf.data_arena < DATA_ARENA_SIZE
+        ? s_link_tls_generation : s_jit_tls_generation;
+    while (entry && entry->image != image) entry = entry->next;
+    if (entry && entry->generation != generation) {
         free(entry->block);
         entry->block = NULL;
-        entry->generation = s_jit_tls_generation;
+        entry->generation = generation;
     }
     if (!entry) {
         entry = calloc(1, sizeof(*entry));
         if (!entry) cf_die(0, "cannot allocate thread-local data");
-        entry->unit = unit;
-        entry->offset = offset;
-        entry->generation = s_jit_tls_generation;
+        entry->image = image;
+        entry->generation = generation;
         entry->next = s_jit_tls_blocks;
         s_jit_tls_blocks = entry;
         pthread_setspecific(s_jit_tls_key, entry);
@@ -93,7 +98,7 @@ uint8_t *cf_jit_tls_addr(uint8_t *unit, uint32_t offset, uint32_t size) {
     if (!entry->block) {
         entry->block = malloc(size ? size : 1);
         if (!entry->block) cf_die(0, "cannot allocate thread-local data");
-        memcpy(entry->block, unit + offset, size);
+        memcpy(entry->block, image, size);
     }
     return entry->block;
 }
@@ -774,7 +779,12 @@ void *cf_resolve_extern_quiet(const char *name) { return cf_resolve_internal(nam
 /* Bucket count for the symbol index; a power of two so the hash can be masked. */
 #define CF_LINK_HASH_BUCKETS CF_LINK_MAX_SYMS
 
-typedef struct { char name[CF_IDENT_SIZE]; uint32_t value; uint32_t body_value; uint8_t is_code; } CfLinkSym;
+typedef struct {
+    char name[CF_IDENT_SIZE];
+    uint32_t value;
+    uint32_t body_value;  /* function body offset, TLS byte size, or zero for ordinary data */
+    uint8_t is_code;
+} CfLinkSym;
 typedef struct { uint32_t patch_off; char name[CF_IDENT_SIZE]; } CfLinkReloc;
 
 typedef struct {
@@ -801,6 +811,7 @@ static CfLinkState s_link;
 
 void cf_link_begin(void) {
     g_cf.jit_unit_data = NULL;
+    s_link_tls_generation++;
     memset(&s_link, 0, sizeof(s_link));
     s_link.active = 1;
 }
@@ -859,6 +870,7 @@ static uint32_t link_hash(const char *s) {
  * emit, interleaved with the per-TU cf_link_add_sym() calls, so the index is
  * built lazily rather than at insert time. */
 static void link_index_sync(void) {
+    if (s_link.sym_indexed == s_link.sym_count) return;
     for (uint32_t i = s_link.sym_indexed; i < s_link.sym_count; i++) {
         uint32_t b = link_hash(s_link.syms[i].name) & (CF_LINK_HASH_BUCKETS - 1);
         s_link.sym_next[i] = s_link.sym_head[b];
@@ -892,6 +904,10 @@ int cf_link_reloc_pending(const char *name) {
 void *cf_link_lookup(const char *name) {
     int i = link_find(name, 0);
     if (i < 0) return NULL;
+    /* The linker needs the shared initial image, but an API caller asking
+     * for the same object after linking needs its own thread's instance. */
+    if (!s_link.active && !s_link.syms[i].is_code && s_link.syms[i].body_value)
+        return cf_jit_tls_addr(g_cf.data_arena, s_link.syms[i].value, s_link.syms[i].body_value);
     return s_link.syms[i].is_code
          ? (void *)(g_cf.jit_buf + s_link.syms[i].value)
          : (void *)(g_cf.data_arena + s_link.syms[i].value);
@@ -981,6 +997,7 @@ int cf_link_resolving(void) { return s_link_resolving; }
 /* Resolve every recorded reference and patch it.  Returns the number of
  * symbols that are still undefined (0 = the program is fully linked). */
 int cf_link_finalize(void) {
+    link_index_sync();
     int64_t fin_t0 = cf_now_ns();
     int unresolved = 0;
     struct { uint64_t addr; uint32_t off; } veneers[512];
@@ -996,6 +1013,19 @@ int cf_link_finalize(void) {
         if (!addr) {
             fprintf(stderr, "cfabric: undefined symbol '%s'\n", r->name);
             unresolved++;
+            continue;
+        }
+        if (r->patch_off & CF_LINK_TLS_RELOC) {
+            int sid = link_find(r->name, 0);
+            if (sid < 0) continue;  /* validated host import, resolve per thread */
+            const CfLinkSym *sym = &s_link.syms[sid];
+            if (sym->is_code || !sym->body_value) {
+                fprintf(stderr, "cfabric: TLS reference '%s' resolves to a non-TLS symbol\n", r->name);
+                unresolved++;
+                continue;
+            }
+            CfJitTlsRef ref = {addr, sym->body_value};
+            memcpy(g_cf.data_arena + (r->patch_off & ~CF_LINK_TLS_RELOC), &ref, sizeof(ref));
             continue;
         }
         uint64_t value = (uint64_t)(uintptr_t)addr;

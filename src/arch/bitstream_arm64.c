@@ -2421,14 +2421,18 @@ static void emit_one_core_arm64(IPCore *core) {
                     }
                 }
             } else if (n->aux) {
-                /* JIT extern thread-local: dlsym returns the running
-                 * thread's address for an ELF TLS symbol. */
                 if (is_bm)
                     cf_die(0, "extern thread-local '%s' is not available in --bare-metal mode",
                            g_cf.externs[n->imm].name);
                 ExternFn *ef = &g_cf.externs[n->imm];
-                if (!ef->resolved_addr) ef->resolved_addr = cf_resolve_extern(ef->name);
-                a_jit_addr(0, (uint64_t)(uintptr_t)ef->resolved_addr);
+                if (ef->jit_tls_ref) {
+                    a_jit_addr(0, (uint64_t)(uintptr_t)cf_jit_tls_ref(ef));
+                    a_mov_imm64(16, (uint64_t)(uintptr_t)cf_jit_tls_extern_addr);
+                    emit32(0xD63F0200u); /* blr x16 */
+                } else {
+                    if (!ef->resolved_addr) ef->resolved_addr = cf_resolve_extern(ef->name);
+                    a_jit_addr(0, (uint64_t)(uintptr_t)ef->resolved_addr);
+                }
             } else if (is_bm) {
                 const GlobalVar *var = &g_cf.globals[n->imm];
                 a_jit_addr(0, (uint64_t)(uintptr_t)cf_jit_data_ptr() + var->data_off);
