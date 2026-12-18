@@ -166,6 +166,51 @@ void i8086_sar_cl(I8086Buf *b, uint8_t reg) {
     i8086_emit8(b, 0xD3u);
     modrm_rr(b, 7u, reg);
 }
+/* 80186+: shift by an immediate count (C1 /ext ib). */
+static void shift_ri8(I8086Buf *b, uint8_t ext, uint8_t reg, uint8_t count) {
+    i8086_emit8(b, 0xC1u);
+    modrm_rr(b, ext, reg);
+    i8086_emit8(b, count);
+}
+void i8086_shl_ri8(I8086Buf *b, uint8_t reg, uint8_t count) { shift_ri8(b, 4u, reg, count); }
+void i8086_shr_ri8(I8086Buf *b, uint8_t reg, uint8_t count) { shift_ri8(b, 5u, reg, count); }
+void i8086_sar_ri8(I8086Buf *b, uint8_t reg, uint8_t count) { shift_ri8(b, 7u, reg, count); }
+
+/* 80186/80386 additions. */
+void i8086_setcc(I8086Buf *b, uint8_t cc) {
+    i8086_emit8(b, 0x0Fu);
+    i8086_emit8(b, (uint8_t)(0x90u | (cc & 0x0Fu)));
+    modrm_rr(b, 0u, I86_AL);
+}
+
+void i8086_imul_rr(I8086Buf *b, uint8_t dst, uint8_t src) {
+    i8086_emit8(b, 0x0Fu);
+    i8086_emit8(b, 0xAFu);
+    modrm_rr(b, dst, src);
+}
+
+static void movx_rm(I8086Buf *b, uint8_t opcode, uint8_t dst, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0x0Fu);
+    i8086_emit8(b, opcode);
+    modrm_mem(b, dst, rm, disp);
+}
+void i8086_movzx_rm8(I8086Buf *b, uint8_t dst, uint8_t rm, int16_t disp) {
+    movx_rm(b, 0xB6u, dst, rm, disp);
+}
+void i8086_movsx_rm8(I8086Buf *b, uint8_t dst, uint8_t rm, int16_t disp) {
+    movx_rm(b, 0xBEu, dst, rm, disp);
+}
+void i8086_movzx_rm16(I8086Buf *b, uint8_t dst, uint8_t rm, int16_t disp) {
+    movx_rm(b, 0xB7u, dst, rm, disp);
+}
+void i8086_movsx_rm16(I8086Buf *b, uint8_t dst, uint8_t rm, int16_t disp) {
+    movx_rm(b, 0xBFu, dst, rm, disp);
+}
+
+void i8086_push_imm16(I8086Buf *b, uint16_t imm) {
+    i8086_emit8(b, 0x68u);
+    i8086_emit16(b, imm);
+}
 
 void i8086_push(I8086Buf *b, uint8_t reg) { i8086_emit8(b, (uint8_t)(0x50u | (reg & 7u))); }
 void i8086_pop(I8086Buf *b, uint8_t reg)  { i8086_emit8(b, (uint8_t)(0x58u | (reg & 7u))); }

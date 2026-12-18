@@ -87,8 +87,14 @@ static uint8_t map_cc(uint8_t cc) {
     }
 }
 
-/* AX = 1 when the flags satisfy cc, otherwise 0.  MOV does not touch flags. */
+/* AX = 1 when the flags satisfy cc, otherwise 0.  MOV does not touch flags.
+ * On the 386 level SETcc avoids the branch entirely. */
 static void materialize_cc(uint8_t cc) {
+    if (cf_target_8086_cpu386()) {
+        i8086_mov_ri(&s_b, I86_AX, 0u);
+        i8086_setcc(&s_b, map_cc(cc));
+        return;
+    }
     i8086_mov_ri(&s_b, I86_AX, 1u);
     i8086_jcc8(&s_b, map_cc(cc), 3);
     i8086_mov_ri(&s_b, I86_AX, 0u);
@@ -134,6 +140,18 @@ static void patch_rel8(uint32_t instr_off, uint32_t target) {
 static void emit_shift_imm(uint8_t op, uint8_t aux) {
     uint8_t cnt = (uint8_t)(aux & 0x1Fu);
     if (cnt == 0u) return;
+    if (cnt == 1u) {
+        if (op == OP_SHL_IMM)      i8086_shl_1(&s_b, I86_AX);
+        else if (op == OP_LSR_IMM) i8086_shr_1(&s_b, I86_AX);
+        else                       i8086_sar_1(&s_b, I86_AX);
+        return;
+    }
+    if (cf_target_8086_cpu386()) {
+        if (op == OP_SHL_IMM)      i8086_shl_ri8(&s_b, I86_AX, cnt);
+        else if (op == OP_LSR_IMM) i8086_shr_ri8(&s_b, I86_AX, cnt);
+        else                       i8086_sar_ri8(&s_b, I86_AX, cnt);
+        return;
+    }
     i8086_mov_ri8(&s_b, I86_CL, cnt);
     if (op == OP_SHL_IMM)      i8086_shl_cl(&s_b, I86_AX);
     else if (op == OP_LSR_IMM) i8086_shr_cl(&s_b, I86_AX);

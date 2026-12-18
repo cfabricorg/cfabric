@@ -97,13 +97,25 @@ void i8086_imul(I8086Buf *b, uint8_t reg);
 void i8086_div(I8086Buf *b, uint8_t reg);
 void i8086_idiv(I8086Buf *b, uint8_t reg);
 
-/* Shifts (count 1 or CL) */
+/* Shifts (count 1, immediate on 80186+, or CL) */
 void i8086_shl_1(I8086Buf *b, uint8_t reg);
 void i8086_shr_1(I8086Buf *b, uint8_t reg);
 void i8086_sar_1(I8086Buf *b, uint8_t reg);
 void i8086_shl_cl(I8086Buf *b, uint8_t reg);
 void i8086_shr_cl(I8086Buf *b, uint8_t reg);
 void i8086_sar_cl(I8086Buf *b, uint8_t reg);
+void i8086_shl_ri8(I8086Buf *b, uint8_t reg, uint8_t count);
+void i8086_shr_ri8(I8086Buf *b, uint8_t reg, uint8_t count);
+void i8086_sar_ri8(I8086Buf *b, uint8_t reg, uint8_t count);
+
+/* 80186/80386 additions (gated by --cpu=386 on the DOS target) */
+void i8086_setcc(I8086Buf *b, uint8_t cc);
+void i8086_imul_rr(I8086Buf *b, uint8_t dst, uint8_t src);
+void i8086_movzx_rm8(I8086Buf *b, uint8_t dst, uint8_t rm, int16_t disp);
+void i8086_movsx_rm8(I8086Buf *b, uint8_t dst, uint8_t rm, int16_t disp);
+void i8086_movzx_rm16(I8086Buf *b, uint8_t dst, uint8_t rm, int16_t disp);
+void i8086_movsx_rm16(I8086Buf *b, uint8_t dst, uint8_t rm, int16_t disp);
+void i8086_push_imm16(I8086Buf *b, uint16_t imm);
 
 /* Stack */
 void i8086_push(I8086Buf *b, uint8_t reg);

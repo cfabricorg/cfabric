@@ -82,7 +82,8 @@ static const char *arch_label(int arch) {
     if (arch == ARCH_Z80)    return "Z80";
     if (arch == ARCH_6502)   return "6502";
     if (arch == ARCH_M68K)   return "68000";
-    if (arch == ARCH_I8086)  return "8086/MS-DOS";
+    if (arch == ARCH_I8086)
+        return g_cf.target_cpu == CF_CPU_DOS_8086 ? "8086/MS-DOS" : "386/MS-DOS";
     if (arch == ARCH_PDP11)  return "PDP-11";
     if (arch == ARCH_ARM32)  return "ARM32";
     if (arch == ARCH_CUDA)  return "CUDA/PTX";
@@ -225,7 +226,8 @@ static void print_usage(void) {
         "  --arch=xtensa           ESP32/S2/S3 (Xtensa LX6/LX7); requires --bare-metal\n"
         "  --arch=z80              Zilog Z80 (CP/M .COM, ZX Spectrum .SNA, MSX1 .ROM)\n"
         "  --arch=6502             MOS 6502 (C64 .prg, Apple II .a2, Apple I .a1/.mon)\n"
-        "  --arch=8086             Intel 8086 MS-DOS real-mode .COM (run in DOSBox)\n"
+        "  --arch=8086             Intel 8086 MS-DOS real-mode .COM/.EXE (run in DOSBox)\n"
+        "  --cpu=386|8086          MS-DOS instruction level (default: 386)\n"
         "  --arch=pdp11            Digital PDP-11 raw image (DL11 console, 01000)\n"
         "  --arch=arm32            ARM 32-bit (ARMv7-A A32, AAPCS); requires --bare-metal\n"
         "  --arch=rv32             RISC-V 32-bit (RV32IMAFD, ILP32); requires --bare-metal\n"
@@ -2386,6 +2388,12 @@ int main(int argc, char **argv) {
             if (g_cf.target_cpu == CF_CPU_DEFAULT)
                 g_cf.target_cpu = strcmp(a, "--arch=i686") == 0 ? CF_CPU_X86_I686 : CF_CPU_X86_I386;
             continue;
+        }
+        if (strcmp(a, "--cpu=386") == 0 || strcmp(a, "--cpu=80386") == 0) {
+            g_cf.target_cpu = CF_CPU_DOS_386; continue;
+        }
+        if (strcmp(a, "--cpu=8086") == 0 || strcmp(a, "--cpu=i8086") == 0) {
+            g_cf.target_cpu = CF_CPU_DOS_8086; continue;
         }
         if (strcmp(a, "--cpu=i686") == 0 || strcmp(a, "--cpu=pentiumpro") == 0) {
             g_cf.target_arch = ARCH_X86; g_cf.target_cpu = CF_CPU_X86_I686; continue;

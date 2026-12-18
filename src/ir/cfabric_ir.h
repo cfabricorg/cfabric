@@ -217,6 +217,8 @@
 #define CF_CPU_DEFAULT    0
 #define CF_CPU_X86_I386   1
 #define CF_CPU_X86_I686   2
+#define CF_CPU_DOS_386    3   /* MS-DOS 16-bit real mode, 80386 instructions */
+#define CF_CPU_DOS_8086   4   /* strict Intel 8086 instruction set */
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 #define HOST_ARCH         ARCH_ARM64
@@ -1202,6 +1204,11 @@ static inline bool cf_target_pdp11(void) {
 }
 static inline bool cf_target_8086(void) {
     return g_cf.target_arch == ARCH_I8086;
+}
+/* MS-DOS defaults to the 80386 instruction set; --cpu=8086 requests the
+ * strict 8086 encodings for machines and emulators without a 386. */
+static inline bool cf_target_8086_cpu386(void) {
+    return g_cf.target_arch == ARCH_I8086 && g_cf.target_cpu != CF_CPU_DOS_8086;
 }
 static inline bool cf_target_ilp32(void) {
     return g_cf.target_arch == ARCH_XTENSA || g_cf.target_arch == ARCH_M68K ||
