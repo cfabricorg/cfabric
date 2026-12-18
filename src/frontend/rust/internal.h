@@ -248,6 +248,7 @@ typedef struct {
 typedef struct {
     RsMatchPat *pats;
     size_t pat_count;
+    RsExpr *guard;
     RsExpr *body;
     RsSpan span;
 } RsMatchArm;

@@ -216,6 +216,7 @@ static void borrow_expr(RsBorrowCtx *ctx, const RsExpr *e, bool consume) {
         for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
             const RsMatchArm *arm = &e->u.match_expr.arms[i];
             RsBorrowCtx arm_ctx = *ctx;
+            if (arm->guard) borrow_expr(&arm_ctx, arm->guard, false);
             borrow_expr(&arm_ctx, arm->body, consume);
             if (i == 0) merged = arm_ctx;
             else join_states(&merged, &merged, &arm_ctx, base);

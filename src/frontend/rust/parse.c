@@ -740,6 +740,10 @@ static RsExpr *parse_primary(RsParser *p) {
                 tmp_pats[pat_count++] = pat;
                 if (!match(p, RS_TOK_PIPE)) break;
             }
+            RsExpr *guard = NULL;
+            if (match(p, RS_TOK_IF)) {
+                guard = parse_expr(p);
+            }
             expect(p, RS_TOK_FATARROW);
             RsExpr *body = parse_expr(p);
             RsMatchArm arm;
@@ -748,6 +752,7 @@ static RsExpr *parse_primary(RsParser *p) {
             arm.pat_count = pat_count;
             arm.pats = (RsMatchPat *)rs_alloc(&p->mod->arena, pat_count * sizeof(RsMatchPat));
             memcpy(arm.pats, tmp_pats, pat_count * sizeof(RsMatchPat));
+            arm.guard = guard;
             arm.body = body;
             tmp_arms[arm_count++] = arm;
             if (!match(p, RS_TOK_COMMA)) break;

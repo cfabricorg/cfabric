@@ -196,6 +196,7 @@ static RsExpr *fold_expr(RsFoldCtx *ctx, RsExpr *e) {
                     if (arm->pats[j].is_range) arm->pats[j].hi = fold_expr(ctx, arm->pats[j].hi);
                 }
             }
+            if (arm->guard) arm->guard = fold_expr(ctx, arm->guard);
             arm->body = fold_expr(ctx, arm->body);
         }
         return e;

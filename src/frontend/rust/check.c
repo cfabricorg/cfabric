@@ -366,12 +366,29 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         const RsEnumVariant *ev = &ctx->mod->enums[eid].variants[vid];
                         push_sym(ctx, pat->bind_name, pat->bind_len, false,
                                  ev->payload_type, ev->payload_struct_id, pat->lo->span);
+                    } else if (pat->lo && pat->lo->kind == RS_EXPR_TUPLE_LIT &&
+                               e->u.match_expr.subject->type == RS_TY_TUPLE &&
+                               e->u.match_expr.subject->struct_id >= 0 &&
+                               (size_t)e->u.match_expr.subject->struct_id < ctx->mod->tuple_count) {
+                        const RsTupleDef *td = &ctx->mod->tuples[e->u.match_expr.subject->struct_id];
+                        for (size_t k = 0; k < pat->lo->u.tuple_lit.elems.count && k < td->count; k++) {
+                            RsExpr *el = pat->lo->u.tuple_lit.elems.items[k];
+                            if (el->kind == RS_EXPR_VAR) {
+                                if (!(el->u.var.len == 1 && el->u.var.name[0] == '_')) {
+                                    push_sym(ctx, el->u.var.name, el->u.var.len, false,
+                                             td->types[k], td->struct_ids[k], el->span);
+                                }
+                            } else {
+                                check_expr(ctx, el);
+                            }
+                        }
                     } else {
                         check_expr(ctx, pat->lo);
                         if (pat->is_range) check_expr(ctx, pat->hi);
                     }
                 }
             }
+            if (arm->guard) check_expr(ctx, arm->guard);
             check_expr(ctx, arm->body);
             ctx->sym_count = saved;
             if (res_ty == RS_TY_INFER) {
@@ -388,6 +405,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             memset(covered, 0, sizeof(covered));
             for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
                 const RsMatchArm *arm = &e->u.match_expr.arms[i];
+                if (arm->guard) continue;
                 for (size_t j = 0; j < arm->pat_count; j++) {
                     const RsMatchPat *pat = &arm->pats[j];
                     if (pat->is_wildcard) { has_wild = true; break; }
@@ -414,6 +432,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             bool has_wild = false, has_true = false, has_false = false;
             for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
                 const RsMatchArm *arm = &e->u.match_expr.arms[i];
+                if (arm->guard) continue;
                 for (size_t j = 0; j < arm->pat_count; j++) {
                     const RsMatchPat *pat = &arm->pats[j];
                     if (pat->is_wildcard) { has_wild = true; break; }

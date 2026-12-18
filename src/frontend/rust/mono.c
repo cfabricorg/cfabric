@@ -151,6 +151,7 @@ static RsExpr *clone_expr(RsArena *arena, const RsExpr *e) {
                 RsMatchArm *sa = &e->u.match_expr.arms[i];
                 RsMatchArm *da = &d->u.match_expr.arms[i];
                 *da = *sa;
+                da->guard = clone_expr(arena, sa->guard);
                 da->body = clone_expr(arena, sa->body);
                 if (sa->pat_count > 0) {
                     da->pats = (RsMatchPat *)rs_alloc(arena, sa->pat_count * sizeof(RsMatchPat));
@@ -410,8 +411,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
         break;
     case RS_EXPR_MATCH:
         mono_expr(ctx, e->u.match_expr.subject);
-        for (size_t i = 0; i < e->u.match_expr.arm_count; i++)
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            if (e->u.match_expr.arms[i].guard) mono_expr(ctx, e->u.match_expr.arms[i].guard);
             mono_expr(ctx, e->u.match_expr.arms[i].body);
+        }
         break;
     case RS_EXPR_METHOD_CALL:
         mono_expr(ctx, e->u.method_call.receiver);

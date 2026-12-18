@@ -1115,6 +1115,39 @@ def test_tier18_raw_ptrs():
     )
 
 
+def test_tier19_match_guards():
+    # match guards (if cond) and tuple patterns (a, b)
+    run_rs(
+        """
+        fn eval_opt(o: Option<i32>) -> i32 {
+            match o {
+                Option::<i32>::Some(x) if x > 10 => x,
+                Option::<i32>::Some(x) => x + 1,
+                Option::<i32>::None => 0,
+            }
+        }
+        fn eval_pair(p: (i32, i32)) -> i32 {
+            match p {
+                (0, y) => y,
+                (x, y) if x == y => x + y,
+                (x, y) => x * y,
+            }
+        }
+        fn main() -> i32 {
+            let a: i32 = eval_opt(Option::<i32>::Some(20));
+            let b: i32 = eval_opt(Option::<i32>::Some(4));
+            let p1: (i32, i32) = (0, 7);
+            let p2: (i32, i32) = (5, 5);
+            let c: i32 = eval_pair(p1);
+            let d: i32 = eval_pair(p2);
+            println!("{}", a + b + c + d);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1132,9 +1165,10 @@ def main():
     test_tier16_mut_slices()
     test_tier17_const_generics()
     test_tier18_raw_ptrs()
+    test_tier19_match_guards()
     test_diagnostics()
     test_verilog()
-    print("microrust/rust Tiers 1-18: all tests passed")
+    print("microrust/rust Tiers 1-19: all tests passed")
 
 
 if __name__ == "__main__":

@@ -423,7 +423,7 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             for (size_t j = 0; j < arm->pat_count; j++) {
                 if (arm->pats[j].is_wildcard) has_wild = true;
             }
-            if (has_wild || i + 1 == n) {
+            if ((has_wild && !arm->guard) || i + 1 == n) {
                 size_t saved = ctx->local_count;
                 if (is_tagged && arm->pat_count > 0 && arm->pats[0].bind_name &&
                     ctx->local_count < 256) {
@@ -446,6 +446,27 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                     snprintf(l->c_name, sizeof(l->c_name), "(%s%sdata.%.*s)",
                              base_name, sep,
                              (int)pat->lo->u.path.member_len, pat->lo->u.path.member);
+                } else if (subj->type == RS_TY_TUPLE && arm->pat_count > 0 &&
+                           arm->pats[0].lo && arm->pats[0].lo->kind == RS_EXPR_TUPLE_LIT &&
+                           subj->struct_id >= 0 && (size_t)subj->struct_id < ctx->mod->tuple_count) {
+                    const RsTupleDef *td = &ctx->mod->tuples[subj->struct_id];
+                    const RsExpr *tp = arm->pats[0].lo;
+                    const char *base_name = ctx->match_subj_tmp;
+                    if (!base_name && subj->kind == RS_EXPR_VAR) {
+                        const RsLocal *sl = find_local(ctx, subj->u.var.name, subj->u.var.len);
+                        base_name = sl ? sl->c_name : "";
+                    }
+                    for (size_t k = 0; k < tp->u.tuple_lit.elems.count && k < td->count && ctx->local_count < 256; k++) {
+                        const RsExpr *el = tp->u.tuple_lit.elems.items[k];
+                        if (el->kind == RS_EXPR_VAR && !(el->u.var.len == 1 && el->u.var.name[0] == '_')) {
+                            RsLocal *l = &ctx->locals[ctx->local_count++];
+                            l->name = el->u.var.name;
+                            l->len = el->u.var.len;
+                            l->type = td->types[k];
+                            l->is_ref = false;
+                            snprintf(l->c_name, sizeof(l->c_name), "(%s._%zu)", base_name ? base_name : "", k);
+                        }
+                    }
                 }
                 {
                     const char *saved_m = ctx->match_subj_tmp;
@@ -456,13 +477,59 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                 ctx->local_count = saved;
                 break;
             }
+            size_t saved = ctx->local_count;
+            if (is_tagged && arm->pat_count > 0 && arm->pats[0].bind_name &&
+                ctx->local_count < 256) {
+                const RsMatchPat *pat = &arm->pats[0];
+                const RsEnumDef *ed = &ctx->mod->enums[subj->struct_id];
+                int vid = rs_find_enum_variant(ed, pat->lo->u.path.member, pat->lo->u.path.member_len);
+                RsLocal *l = &ctx->locals[ctx->local_count++];
+                l->name = pat->bind_name;
+                l->len = pat->bind_len;
+                l->type = (vid >= 0) ? ed->variants[vid].payload_type : RS_TY_I64;
+                l->is_ref = false;
+                const char *base_name = ctx->match_subj_tmp;
+                const char *sep = ".";
+                if (!base_name) {
+                    const RsLocal *sl = (subj->kind == RS_EXPR_VAR)
+                        ? find_local(ctx, subj->u.var.name, subj->u.var.len) : NULL;
+                    base_name = sl ? sl->c_name : "";
+                    sep = (sl && sl->is_ref) ? "->" : ".";
+                }
+                snprintf(l->c_name, sizeof(l->c_name), "(%s%sdata.%.*s)",
+                         base_name, sep,
+                         (int)pat->lo->u.path.member_len, pat->lo->u.path.member);
+            } else if (subj->type == RS_TY_TUPLE && arm->pat_count > 0 &&
+                       arm->pats[0].lo && arm->pats[0].lo->kind == RS_EXPR_TUPLE_LIT &&
+                       subj->struct_id >= 0 && (size_t)subj->struct_id < ctx->mod->tuple_count) {
+                const RsTupleDef *td = &ctx->mod->tuples[subj->struct_id];
+                const RsExpr *tp = arm->pats[0].lo;
+                const char *base_name = ctx->match_subj_tmp;
+                if (!base_name && subj->kind == RS_EXPR_VAR) {
+                    const RsLocal *sl = find_local(ctx, subj->u.var.name, subj->u.var.len);
+                    base_name = sl ? sl->c_name : "";
+                }
+                for (size_t k = 0; k < tp->u.tuple_lit.elems.count && k < td->count && ctx->local_count < 256; k++) {
+                    const RsExpr *el = tp->u.tuple_lit.elems.items[k];
+                    if (el->kind == RS_EXPR_VAR && !(el->u.var.len == 1 && el->u.var.name[0] == '_')) {
+                        RsLocal *l = &ctx->locals[ctx->local_count++];
+                        l->name = el->u.var.name;
+                        l->len = el->u.var.len;
+                        l->type = td->types[k];
+                        l->is_ref = false;
+                        snprintf(l->c_name, sizeof(l->c_name), "(%s._%zu)", base_name ? base_name : "", k);
+                    }
+                }
+            }
             mb_putc(out, '(');
             opens++;
-            mb_putc(out, '(');
+            mb_puts(out, "((");
             for (size_t j = 0; j < arm->pat_count; j++) {
                 if (j) mb_puts(out, " || ");
                 const RsMatchPat *pat = &arm->pats[j];
-                if (pat->is_range) {
+                if (pat->is_wildcard) {
+                    mb_putc(out, '1');
+                } else if (pat->is_range) {
                     mb_puts(out, "((");
                     emit_expr(ctx, subj);
                     mb_puts(out, " >= ");
@@ -487,6 +554,23 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                     mb_putc(out, '_');
                     mb_putn(out, pat->lo->u.path.member, pat->lo->u.path.member_len);
                     mb_putc(out, ')');
+                } else if (subj->type == RS_TY_TUPLE && pat->lo &&
+                           pat->lo->kind == RS_EXPR_TUPLE_LIT) {
+                    mb_putc(out, '(');
+                    bool any_cond = false;
+                    for (size_t k = 0; k < pat->lo->u.tuple_lit.elems.count; k++) {
+                        const RsExpr *el = pat->lo->u.tuple_lit.elems.items[k];
+                        if (el->kind == RS_EXPR_VAR) continue;
+                        if (any_cond) mb_puts(out, " && ");
+                        mb_putc(out, '(');
+                        emit_expr(ctx, subj);
+                        mb_printf(out, "._%zu == ", k);
+                        emit_expr(ctx, el);
+                        mb_putc(out, ')');
+                        any_cond = true;
+                    }
+                    if (!any_cond) mb_putc(out, '1');
+                    mb_putc(out, ')');
                 } else {
                     mb_putc(out, '(');
                     emit_expr(ctx, subj);
@@ -495,30 +579,16 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                     mb_putc(out, ')');
                 }
             }
-            mb_puts(out, ") ? (");
-            size_t saved = ctx->local_count;
-            if (is_tagged && arm->pat_count > 0 && arm->pats[0].bind_name &&
-                ctx->local_count < 256) {
-                const RsMatchPat *pat = &arm->pats[0];
-                const RsEnumDef *ed = &ctx->mod->enums[subj->struct_id];
-                int vid = rs_find_enum_variant(ed, pat->lo->u.path.member, pat->lo->u.path.member_len);
-                RsLocal *l = &ctx->locals[ctx->local_count++];
-                l->name = pat->bind_name;
-                l->len = pat->bind_len;
-                l->type = (vid >= 0) ? ed->variants[vid].payload_type : RS_TY_I64;
-                l->is_ref = false;
-                const char *base_name = ctx->match_subj_tmp;
-                const char *sep = ".";
-                if (!base_name) {
-                    const RsLocal *sl = (subj->kind == RS_EXPR_VAR)
-                        ? find_local(ctx, subj->u.var.name, subj->u.var.len) : NULL;
-                    base_name = sl ? sl->c_name : "";
-                    sep = (sl && sl->is_ref) ? "->" : ".";
-                }
-                snprintf(l->c_name, sizeof(l->c_name), "(%s%sdata.%.*s)",
-                         base_name, sep,
-                         (int)pat->lo->u.path.member_len, pat->lo->u.path.member);
+            mb_putc(out, ')');
+            if (arm->guard) {
+                mb_puts(out, " && (");
+                const char *saved_m = ctx->match_subj_tmp;
+                ctx->match_subj_tmp = NULL;
+                emit_expr(ctx, arm->guard);
+                ctx->match_subj_tmp = saved_m;
+                mb_putc(out, ')');
             }
+            mb_puts(out, ") ? (");
             {
                 const char *saved_m = ctx->match_subj_tmp;
                 ctx->match_subj_tmp = NULL;
@@ -843,6 +913,15 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
             emit_type_c(ctx->mod, out, ty, s->u.let_s.struct_id);
             mb_printf(out, " %s = _rs_try_%zu.data.%.*s;\n",
                       out_name, tid, (int)ev->name_len, ev->name);
+        } else if (s->u.let_s.init && s->u.let_s.init->kind == RS_EXPR_TUPLE_LIT) {
+            const RsExpr *lit = s->u.let_s.init;
+            mb_puts(out, ";\n");
+            for (size_t fi = 0; fi < lit->u.tuple_lit.elems.count; fi++) {
+                emit_indent(out, depth);
+                mb_printf(out, "%s._%zu = ", out_name, fi);
+                emit_expr(ctx, lit->u.tuple_lit.elems.items[fi]);
+                mb_puts(out, ";\n");
+            }
         } else if (s->u.let_s.init && s->u.let_s.init->kind == RS_EXPR_STRUCT_LIT &&
             !struct_lit_has_array(s->u.let_s.init)) {
             const RsExpr *lit = s->u.let_s.init;
