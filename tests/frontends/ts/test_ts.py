@@ -3385,6 +3385,34 @@ def test_callback_receivers():
 
 def test_native_callbacks():
     source = """
+        export function sum(n: number): number {
+            const f = () => 1;
+            let s = 0;
+            for (let i = 0; i < n; i++) { s += i; }
+            return s;
+        }
+    """
+    result = subprocess.run([COMPILER, "--emit-only", "--netlist", "--lang=ts", "-e", source],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result
+    assert "__cf_ts_item" not in result.stderr and "__cf_ts_any_expect_number" not in result.stderr, result
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source + """
+            function shared(n: number) {
+                let ready = false;
+                let count = 0;
+                const read = () => n;
+                const bump = () => { count++; ready = true; };
+                let other = 1;
+                const obj = { inc() { other++; } };
+                n++;
+                bump();
+                obj.inc();
+                console.log(ready, read(), n, count, other);
+            }
+            shared(sum(4));
+        """, stdout="true 7 7 1 2\n", no_opt=no_opt)
+    source = """
         import {EventEmitter} from "node:events";
         class Driver {
             events: EventEmitter;

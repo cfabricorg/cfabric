@@ -249,11 +249,25 @@ static CfStr syntax_regexp(TsLexer *lex) {
     ts_die(lex->token.line, "unterminated regular expression");
 }
 
+static uint64_t capture_bit(CfStr name) {
+    return UINT64_C(1) << (cf_str_hash(name) & 63);
+}
+
 static void skip_to_closing(TsParser *p, int open, int close) {
     unsigned depth = 1;
-    bool operand = true;
+    bool operand = true, closure = false;
     while (p->lex.token.kind) {
         int kind = p->lex.token.kind;
+        if (p->registering && open == '{') {
+            /* Overestimate callback references. An arrow or function can
+             * extend to the next outer semicolon. Shorthand method bodies
+             * sit inside both object and method braces. Hash collisions
+             * and missing semicolons only keep extra bindings shared. */
+            if (kind == TS_ARROW || kind == TS_FUNCTION) closure = true;
+            if (kind == ';' && depth == 1) closure = false;
+            if (kind == TS_NAME && (closure || depth >= 3))
+                p->capture_names |= capture_bit(p->lex.token.text);
+        }
         if (kind == '/' && operand) {
             syntax_regexp(&p->lex);
             operand = false;

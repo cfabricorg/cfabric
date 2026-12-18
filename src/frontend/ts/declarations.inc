@@ -56,7 +56,9 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
                                  .rest = rest, .parameter_properties = properties,
                                  .required = (uint8_t)(count - rest - (default_count - first_default))};
     p->saw_arguments = p->saw_receiver = p->saw_await = p->saw_closure = false;
+    p->capture_names = 0;
     skip_body(p);
+    functions[id].capture_names = p->capture_names;
     functions[id].arguments = class_id && p->saw_arguments && js_class_file(files[p->file].path);
     functions[id].dynamic = !class_id && p->saw_receiver && result == TS_TYPE_ANY &&
                             js_class_file(files[p->file].path);
@@ -207,6 +209,10 @@ static void lower_function(TsParser *p, uint32_t id) {
     IPCore *core = p->core = &g_cf.cores[id];
     core->start_node = g_cf.node_count;
     p->has_closures = functions[id].has_closures;
+    /* Only ordinary TS bodies have a registration scan and lexical locals.
+     * Keep the existing sharing rules for hoisted JS and resumable frames. */
+    p->capture_names = closures[id].active || functions[id].generator || js_class_file(files[p->file].path)
+        ? UINT64_MAX : functions[id].capture_names;
     if (closures[id].active) {
         p->in_closure = true;
         lower_closure(p, id);
@@ -564,6 +570,7 @@ static IPCore *begin_entry(TsParser *p) {
     core->start_node = g_cf.node_count;
     p->concat_count = 0;
     p->has_closures = true;
+    p->capture_names = UINT64_MAX;
     return core;
 }
 

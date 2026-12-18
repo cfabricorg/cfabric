@@ -17,6 +17,8 @@ static TsValue callback_item(TsParser *p, uint16_t index, unsigned i) {
  * the enclosing function always see the same value. */
 static void share_local(TsParser *p, TsLocal *local) {
     if (!p->has_closures || local->read_only || local->cell || local->type == TS_TYPE_HANDLE) return;
+    if ((local->type == TY_F64 || local->type == TY_BOOL) &&
+        !(p->capture_names & capture_bit(local->name))) return;
     TsValue value = ts_value(local->type, read_slot(p, local->type, local->slot));
     TsValue cell = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
     append_array_item(p, cell, value, p->lex.token.line);
