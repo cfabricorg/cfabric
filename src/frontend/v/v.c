@@ -5878,15 +5878,13 @@ static VValue operand(VParser *p) {
         if (index < 0 && kind(p) == '[') {
             int generic = unqualified_generic_record(p, tok.text);
             if (generic >= 0) return generic_initializer(p, generic, tok);
-            if (type_application_followed_by(p->lex, '(')) {
-                int id = specialize_function(p, current_module(p), tok, VT_VOID, true);
-                int imported = v_find_import(&p->program->files[p->file], tok.text, true);
-                if (id < 0 && imported >= 0)
-                    id = specialize_function(p, (uint16_t)imported, tok, VT_VOID, true);
-                if (id >= 0) {
-                    expect(p, '(', "'(' after generic function type arguments");
-                    return parse_function_args(p, id, NULL);
-                }
+            int id = specialize_function(p, current_module(p), tok, VT_VOID, true);
+            int imported = v_find_import(&p->program->files[p->file], tok.text, true);
+            if (id < 0 && imported >= 0)
+                id = specialize_function(p, (uint16_t)imported, tok, VT_VOID, true);
+            if (id >= 0) {
+                if (!take(p, '(')) return function_reference(p, id, tok);
+                return parse_function_args(p, id, NULL);
             }
         }
         if (index < 0 && kind(p) == '.') {
@@ -5910,12 +5908,10 @@ static VValue operand(VParser *p) {
                 if (kind(p) == '[') {
                     int generic = find_generic_record((uint16_t)module, member.text);
                     if (generic >= 0) return generic_initializer(p, generic, member);
-                    if (type_application_followed_by(p->lex, '(')) {
-                        int id = specialize_function(p, (uint16_t)module, member, VT_VOID, true);
-                        if (id >= 0) {
-                            expect(p, '(', "'(' after generic function type arguments");
-                            return parse_function_args(p, id, NULL);
-                        }
+                    int id = specialize_function(p, (uint16_t)module, member, VT_VOID, true);
+                    if (id >= 0) {
+                        if (!take(p, '(')) return function_reference(p, id, member);
+                        return parse_function_args(p, id, NULL);
                     }
                 }
                 if (take(p, '(')) return parse_call(p, member, (uint16_t)module);

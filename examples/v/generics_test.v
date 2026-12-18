@@ -29,6 +29,14 @@ fn identity[T](value T) T {
 	return value
 }
 
+fn test_generic_function_value() {
+	copy_number := identity[int]
+	copy_label := identity[string]
+	assert copy_number(42) == 42
+	assert copy_label('ok') == 'ok'
+	assert apply_value[int](identity[int], 3) == 3
+}
+
 fn (entry &Pair[A, B]) second_value() B {
 	return entry.second
 }
