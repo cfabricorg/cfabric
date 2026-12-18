@@ -128,6 +128,7 @@ compiles itself and binds into the image, on the native targets only.
 | `cfrt_sched_next` | Which ready actor runs next: round-robin over a mask | ✅ | ✅ |
 | `cfrt_mix32` | 32-bit hash combine | ✅ | — |
 | `cfrt_gc_*` | Shared precise mark-sweep GC core: init/hooks/alloc/mark/collect/stress | ✅ | — |
+| `cfrt_fiber_*` | Shared stackful fiber runtime: create/resume/yield/done/free | ✅ | — |
 | `cfrt_ts_*` | The TypeScript runtime (26 helpers) | ✅ | — |
 | `cfrt_lisp_*` | A Lisp reader/evaluator over a caller-owned heap | ✅ | — |
 | `cfrt_lisp_compile` | Source in, bytecode out: the reader and compiler, on the host | ✅ | — |

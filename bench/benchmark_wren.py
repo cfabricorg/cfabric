@@ -34,7 +34,7 @@ WORKLOADS = [
     ("builtins", "builtins.wren", True, "number and string primitive built-ins"),
     ("closures", "closures.wren", True, "closure calls and upvalue mutation"),
     ("collections", "collections.wren", False, "lists, maps, closures and collection APIs"),
-    ("fibers", "fibers.wren", False, "fiber yield/resume switches"),
+    ("fibers", "fibers.wren", True, "fiber yield/resume switches"),
 ]
 
 

@@ -524,6 +524,32 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
     if (name[0] == '_')
         w_error(e->line, e->col, "field '%s' is private to its class", name);
 
+    if (obj->kind == WE_VAR && strcmp(obj->as.name, "Fiber") == 0 &&
+        !wrns_shadowed(s, obj->as.name)) {
+        if (strcmp(name, "new") == 0) {
+            if (argc != 1)
+                w_error(e->line, e->col,
+                        "Fiber.new takes exactly one function argument");
+            wrns_resolve_expr(s, e->as.call.args[0]);
+            e->call_kind = WCALL_FIBER_NEW;
+            e->receiver = NULL;
+            e->native_sym = 0;
+            e->method = NULL;
+            return;
+        }
+        if (strcmp(name, "yield") == 0) {
+            if (argc > 1)
+                w_error(e->line, e->col, "Fiber.yield takes at most one argument");
+            wrns_resolve_args(s, e);
+            e->call_kind = WCALL_FIBER_YIELD;
+            e->receiver = NULL;
+            e->native_sym = 0;
+            e->method = NULL;
+            return;
+        }
+        w_error(e->line, e->col, "Fiber.%s is outside the native slice", name);
+    }
+
     if (obj->kind == WE_VAR && strcmp(obj->as.name, "Fn") == 0 &&
         strcmp(name, "new") == 0 && !wrns_shadowed(s, obj->as.name)) {
         if (argc != 1)
@@ -1107,7 +1133,8 @@ static void wrns_compute_numeric_fast(WProgram *program) {
 static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
     static const char *getters[] = {
         "abs", "floor", "ceil", "round", "truncate", "sign",
-        "isInteger", "isInfinity", "isNan", "count", "toString", "arity"
+        "isInteger", "isInfinity", "isNan", "count", "toString", "arity",
+        "isDone"
     };
     static const char *methods[][2] = {
         {"contains", "1"}, {"startsWith", "1"}, {"endsWith", "1"},

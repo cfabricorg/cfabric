@@ -122,6 +122,11 @@ typedef enum {
     CF_RT_CAP_GC_ALLOC,    /* allocate a traced payload object */
     CF_RT_CAP_GC_MARK,     /* mark a payload object from a hook */
     CF_RT_CAP_GC_COLLECT,  /* run a full collection */
+    CF_RT_CAP_FIBER_CREATE,/* create a fiber over an owned stack/context */
+    CF_RT_CAP_FIBER_RESUME,/* switch into a fiber */
+    CF_RT_CAP_FIBER_YIELD, /* switch back to the resumer */
+    CF_RT_CAP_FIBER_DONE,  /* whether a fiber has completed */
+    CF_RT_CAP_FIBER_FREE,  /* release a fiber's stack/context */
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -160,7 +165,7 @@ bool cf_rt_cap_keep_call(CfRtCap cap);
  * helpers a TS program calls by their own names, so the unit is selected by
  * language rather than by a token in the source. */
 enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
-       CF_RT_GROUP_GC = 3, CF_RT_GROUP_COUNT = 4 };
+       CF_RT_GROUP_GC = 3, CF_RT_GROUP_FIBER = 4, CF_RT_GROUP_COUNT = 5 };
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name
  * unless the runtime already owns the symbol (the TypeScript runtime's helpers

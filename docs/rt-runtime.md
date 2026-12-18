@@ -1045,6 +1045,31 @@ JIT, linked as the second object for `-o`/`--exe`, or linked as an extra TU unde
 objects, lists, maps, closures and upvalue cells and keeps its differential
 suite running under `CF_WREN_NATIVE_GC_STRESS=1`.
 
+### The shared fiber/context runtime
+
+The companion CORE group `CF_RT_GROUP_FIBER` (`src/runtime/fiber/fiber_core.c`,
+generated into `src/ir/fiber_core_unit.inc`) supplies stackful fibers to any
+native frontend:
+
+```c
+void *f = cfrt_fiber_create((void *)entry, arg, 0);
+void *yielded = cfrt_fiber_resume(f, &arg);
+uint32_t finished = cfrt_fiber_done(f);
+cfrt_fiber_free(f);
+```
+
+- `cfrt_fiber_create` owns the stack/context allocation and starts `entry` on
+  the first `cfrt_fiber_resume`.
+- `cfrt_fiber_yield` returns from the running fiber and later resumes with the
+  next resume argument; fiber completion returns the entry's result and marks
+  `cfrt_fiber_done` true.
+- Wren's `WrnFiber` objects wrap the handles, save/restore per-fiber shadow-root
+  stacks and mark suspended roots through the shared GC hooks.
+- The current backend uses host POSIX `ucontext` with owned stacks and opaque
+  context buffers (native host only); it is deliberately isolated behind the
+  `cfrt_fiber_*` API so a faster architecture-specific switch backend can
+  replace it without changing frontends or GC integration.
+
 ### The shape a circuit can run
 
 A tree-walk recurses and an FSMD cannot, so the hardware-safe shape of the

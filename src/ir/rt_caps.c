@@ -43,10 +43,13 @@ static const char s_ts_core_prelude[] =
 
 /* Shared tracing GC core, generated from src/runtime/gc/gc_core.c. */
 static const char s_gc_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
     "typedef unsigned long size_t;\n"
     "typedef _Bool bool;\n"
     "typedef unsigned int uint32_t;\n"
     "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
     "void *malloc(size_t);\n"
     "void free(void *);\n"
     "void *calloc(size_t, size_t);\n"
@@ -55,6 +58,31 @@ static const char s_gc_core_prelude[] =
 
 static const char s_gc_core_unit[] =
 #include "gc_core_unit.inc"
+;
+
+static const char s_fiber_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "typedef unsigned long size_t;\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+#if defined(__APPLE__)
+    "#define CF_RT_FIBER_DARWIN 1\n"
+#else
+    "#define CF_RT_FIBER_POSIX 1\n"
+#endif
+    "void *malloc(size_t);\n"
+    "void *calloc(size_t, size_t);\n"
+    "void free(void *);\n"
+    "void abort(void);\n"
+    "int getcontext(void *);\n"
+    "void makecontext(void *ctx, void (*fn)(void), int argc);\n"
+    "int swapcontext(void *save, void *load);\n";
+
+static const char s_fiber_core_unit[] =
+#include "fiber_core_unit.inc"
 ;
 
 /* JSON is embedded whole: one unit defines both entry points, and binding by
@@ -1536,6 +1564,65 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_GC,
     },
+    [CF_RT_CAP_FIBER_CREATE] = {
+        .name       = "cfrt_fiber_create",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 1, 0 },
+        .nparams    = 3,
+        .summary    = "Fiber: create a stack/context (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_FIBER,
+        .source     = s_fiber_core_unit,
+    },
+    [CF_RT_CAP_FIBER_RESUME] = {
+        .name       = "cfrt_fiber_resume",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "Fiber: resume a suspended fiber (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_FIBER,
+    },
+    [CF_RT_CAP_FIBER_YIELD] = {
+        .name       = "cfrt_fiber_yield",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Fiber: yield back to the resumer (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_FIBER,
+    },
+    [CF_RT_CAP_FIBER_DONE] = {
+        .name       = "cfrt_fiber_done",
+        .ret_base   = TY_U32,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Fiber: whether a fiber has completed (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_FIBER,
+    },
+    [CF_RT_CAP_FIBER_FREE] = {
+        .name       = "cfrt_fiber_free",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Fiber: release a fiber's stack/context (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_FIBER,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -1545,6 +1632,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_TS] = s_ts_core_prelude,
     [CF_RT_GROUP_LISP] = NULL,
     [CF_RT_GROUP_GC] = s_gc_core_prelude,
+    [CF_RT_GROUP_FIBER] = s_fiber_core_prelude,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

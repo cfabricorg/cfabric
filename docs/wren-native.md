@@ -87,6 +87,11 @@ Supported:
   indexed assignment (`xs[i]`, `m[k] = v`), `for (x in list)` iteration,
   `List.add(_)` / `count`, and `Map.containsKey(_)` / `count`. Map keys support
   numbers, strings, booleans, `null` and identity; map order is insertion order.
+- Fibers: `Fiber.new {|arg| ... }` (zero or one parameter), `Fiber.yield(value)`
+  / `Fiber.yield()`, `fiber.call(...)`, `fiber.isDone`, and `instance of Fiber`
+  printing. Yielded/resumed values and completion (`null` on finish after the
+  final value) follow hosted Wren; calling a finished fiber or yielding outside
+  a fiber is a runtime error (exit 70). `Fiber.abort` is outside the slice.
 - Closures and upvalues: `Fn.new {|params| ... }` creates a closure; `f.call(...)`
   invokes it (up to 16 arguments, matching Wren's `Fn.call` arities) and
   `f.arity` reports its parameter count. Method calls accept a trailing block
@@ -106,9 +111,9 @@ Supported:
 
 Explicitly outside this slice:
 
-- Ranges as values, fibers, dynamic/optional modules, cyclic imports, foreign
-  classes/methods, static fields, `is` type tests, subscript operator methods,
-  full collection method sets and bitwise/shift operators. The `Fn` class is
+- Ranges as values, `Fiber.abort`, dynamic/optional modules, cyclic imports,
+  foreign classes/methods, static fields, `is` type tests, subscript operator
+  methods, full collection method sets and bitwise/shift operators. The `Fn` class is
   only supported through `Fn.new` closure creation and closure values/calls; it
   is not otherwise a first-class class object, and collection higher-order
   methods such as `List.map(_)` / `where(_)` are not implemented in the native
@@ -142,6 +147,15 @@ shared CORE GC unit:
   module globals and shadow-root slots. The GC core calls `cfrt_gc_mark` back
   into those hooks and compacts mark/sweep/free-list state in one place for all
   languages. There are no finalizers or generational barriers yet.
+- Fibers are GC-managed `WrnFiber` objects and use the shared CFabric fiber
+  CORE runtime (`CF_RT_GROUP_FIBER`, `cfrt_fiber_*`): creation owns a stack and
+  context, resume/yield switch execution, and cleanup releases the stack/context.
+  Each fiber carries its own dynamic shadow-root stack; switching saves/restores
+  the active root stack and marks the current fiber as a GC root. Suspended
+  fibers keep their root slots, closure, transfer values and caller chain
+  traceable, and residues are scanned both while active and while suspended.
+  The current provisional context backend uses host POSIX ucontext over owned
+  stacks (native host only; a custom assembly backend is a later optimization).
 - Roots are module globals, a compiler-managed shadow root stack registered
   with the GC core as a root-scan callback, and every
   method's object `self`, parameters, locals and expression temporaries that
@@ -241,6 +255,9 @@ includes:
   loop-variable fresh bindings, receiver/field capture, method block arguments,
   closure identity/arity/printing and interpolation inside closure bodies,
 - a closure/cell allocation and retention loop under GC stress,
+- fiber semantics: yield/resume arguments, completion, nested fibers, fibers
+  stored in lists, finished-fiber/outside-fiber runtime errors, and fibers
+  repeated under GC stress,
 - compile-time module imports (relative/bare paths, aliases, imported classes,
   inheritance across modules, top-level imported variables, side-effect-once
   dependency ordering, standalone `-o`), plus missing/cyclic/duplicate/nested
@@ -274,14 +291,15 @@ python3 bench/benchmark_wren.py --runs 7 --json bench/wren/results.json
 It reports whole-process medians for source-run engines and separates native
 AOT compile time from prebuilt-binary run time. The native-slice rows include
 dedicated workloads for the widened features: `interp`, `lists`, `maps`,
-`inherit`, `builtins` and `closures`. See `bench/wren/README.md`.
+`inherit`, `builtins`, `closures` and `fibers`. See `bench/wren/README.md`.
 
 ## Next steps
 
 1. Add a bytecode/interpreter fallback tier over the same `WrnVal`/`WrnObj`
    heap so guards can deoptimize without switching object models.
-2. Widen the accepted slice toward fibers and dynamic/optional modules, running
-   every new case against the hosted oracle and native GC stress.
+2. Optimize the fiber context-switch backend and widen the accepted slice
+   toward dynamic/optional modules, running every new case against the hosted
+   oracle and native GC stress.
 3. Narrow local root liveness, add megamorphic cache handling, and extend
    guarded specialization to numeric instance methods and numeric top-level
    loops without changing observable Wren semantics.

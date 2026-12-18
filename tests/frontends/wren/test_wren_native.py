@@ -446,6 +446,58 @@ var step = outer.call(10)
 System.print(step.call())
 System.print(step.call())
 """),
+    ("fibers_yield_resume_nested", 'false\nstart 5\n10\nfalse\nafter 7\n9\ntrue\n4\n10\ninner-y\nouter-y\ninner-done\nouter-done\ntrue\ninstance of Fiber\n', r"""
+var f = Fiber.new {|x|
+  System.print("start %(x)")
+  var y = Fiber.yield(x * 2)
+  System.print("after %(y)")
+  return 9
+}
+System.print(f.isDone)
+System.print(f.call(5))
+System.print(f.isDone)
+System.print(f.call(7))
+System.print(f.isDone)
+var g = Fiber.new {|x| x + 1 }
+System.print(g.call(3))
+var h = Fiber.new { 10 }
+System.print(h.call())
+var nested = Fiber.new {
+  var inner = Fiber.new {
+    Fiber.yield("inner-y")
+    return "inner-done"
+  }
+  System.print(inner.call())
+  Fiber.yield("outer-y")
+  System.print(inner.call())
+  return "outer-done"
+}
+System.print(nested.call())
+System.print(nested.call())
+System.print(nested.isDone)
+System.print(nested)
+"""),
+    ("fibers_stored_and_gc", '120\ntrue\ninstance of Fiber\n', r"""
+var fs = []
+for (i in 1..20) {
+  fs.add(Fiber.new {|x|
+    var a = "a%(x)"
+    Fiber.yield(a)
+    return a + "b"
+  })
+}
+var total = 0
+for (i in 0..19) {
+  var f = fs[i]
+  var s = f.call(i)
+  total = total + s.count
+  var t = f.call()
+  total = total + t.count
+}
+System.print(total)
+System.print(fs[5].isDone)
+System.print(fs[5].toString)
+"""),
     ("control_flow_and_values", "12\n10\nabcd\ntrue\nnull\nxy\ntrue\nyes\n5\n", r"""
 var total = 0
 for (i in 1..5) {
@@ -594,6 +646,8 @@ System.print(total)
             ("if (1) System.print(1)\n", "Bool"),
             ("class A { f() {} }\nvar a = 1\na.nope()\n", "non-object"),
             ("var f = Fn.new {|x| x}\nf.call()\n", "wrong argument count"),
+            ("var f = Fiber.new { 1 }\nSystem.print(f.call())\nf.call()\n", "finished fiber"),
+            ("Fiber.yield(1)\n", "outside a fiber"),
         ]
         for source, needle in runtime_errors:
             src = os.path.join(tmp, "rt.wren")

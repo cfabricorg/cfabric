@@ -272,7 +272,7 @@ static void bind_unit_symbols(const uint8_t *base) {
     }
 }
 
-char *cf_rt_core_group_text(int group) {
+char *cf_rt_core_groups_text(uint32_t groups) {
     char *text = malloc(RT_CORE_SOURCE_MAX);
     if (!text) cf_die(0, "cannot allocate CORE runtime source");
     size_t used = 0;
@@ -280,7 +280,10 @@ char *cf_rt_core_group_text(int group) {
     text[0] = '\0';
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         CfRtCap cap = (CfRtCap)i;
-        if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE || cf_rt_cap_group(cap) != group) continue;
+        if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE) continue;
+        int group = cf_rt_cap_group(cap);
+        if (group < 0 || group >= CF_RT_GROUP_COUNT) continue;
+        if (!(groups & (1u << group))) continue;
         used = append_cap(text, used, cap, prelude_done);
     }
     if (used == 0) {
@@ -288,6 +291,11 @@ char *cf_rt_core_group_text(int group) {
         return NULL;
     }
     return text;
+}
+
+char *cf_rt_core_group_text(int group) {
+    if (group < 0 || group >= CF_RT_GROUP_COUNT) return NULL;
+    return cf_rt_core_groups_text(1u << group);
 }
 
 static int compile_unit(char *text, const char *unit_name) {
@@ -373,6 +381,11 @@ int cf_rt_core_prepare(const char *source, const char *unit_name) {
 
 int cf_rt_core_prepare_group(int group, const char *unit_name) {
     char *text = cf_rt_core_group_text(group);
+    return text ? compile_unit(text, unit_name) : 0;
+}
+
+int cf_rt_core_prepare_groups(uint32_t groups, const char *unit_name) {
+    char *text = cf_rt_core_groups_text(groups);
     return text ? compile_unit(text, unit_name) : 0;
 }
 #endif

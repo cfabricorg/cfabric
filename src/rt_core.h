@@ -44,6 +44,9 @@ char *cf_rt_cap_lowered_text(const char *source);
  * program calls its helpers by name, so there is no token to scan for. */
 char *cf_rt_core_group_text(int group);
 
+/* Several CORE groups compiled into one unit (bit mask of 1u << group). */
+char *cf_rt_core_groups_text(uint32_t groups);
+
 /* Compile and bind every CORE capability `source` uses, for the single-TU JIT.
  * Returns the number of capabilities bound (0 when the program uses none).
  * `unit_name` names the unit in diagnostics. */
@@ -51,6 +54,9 @@ int cf_rt_core_prepare(const char *source, const char *unit_name);
 
 /* The same, for a whole group (see cf_rt_core_group_text). */
 int cf_rt_core_prepare_group(int group, const char *unit_name);
+
+/* The same, for a bit mask of groups compiled as one unit. */
+int cf_rt_core_prepare_groups(uint32_t groups, const char *unit_name);
 
 /* True when the current target can host a CORE capability: it needs machine
  * code and a link step, so the native targets qualify and nothing else does. */

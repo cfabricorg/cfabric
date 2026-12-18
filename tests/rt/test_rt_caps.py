@@ -1014,6 +1014,51 @@ def case_gc_fresh(tmp):
     return "matches gc_core.c and gc_core.h", "native"
 
 
+def case_fiber_fresh(tmp):
+    """The generated fiber core unit must match src/runtime/fiber/fiber_core.c."""
+    tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
+    source = os.path.join(ROOT, "src", "runtime", "fiber", "fiber_core.c")
+    out = os.path.join(tmp, "fiber_core_unit.inc")
+    r = subprocess.run([sys.executable, tool, out, source], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    generated = open(out).read()
+    committed = open(os.path.join(ROOT, "src", "ir", "fiber_core_unit.inc")).read()
+    assert generated == committed, (
+        "src/ir/fiber_core_unit.inc is stale: python3 tools/gen_core_unit.py "
+        "src/ir/fiber_core_unit.inc src/runtime/fiber/fiber_core.c")
+    return "matches fiber_core.c", "native"
+
+
+def case_fiber_core(tmp):
+    """The shared fiber CORE runtime yields, resumes and completes."""
+    src = """
+#include <stdio.h>
+static int vals[4];
+static void *entry(void *arg) {
+    int base = *(int *)arg;
+    vals[0] = base;
+    vals[1] = base + 1;
+    void *r = cfrt_fiber_yield((void *)&vals[1]);
+    vals[2] = *(int *)r;
+    return (void *)&vals[2];
+}
+int main(void) {
+    int start = 10, resume = 30;
+    void *f = cfrt_fiber_create((void *)entry, (void *)&start, 0);
+    void *y = cfrt_fiber_resume(f, (void *)&start);
+    printf("%d %u %d\\n", *(int *)y, cfrt_fiber_done(f), vals[0]);
+    void *d = cfrt_fiber_resume(f, (void *)&resume);
+    printf("%d %u %d\\n", *(int *)d, cfrt_fiber_done(f), vals[2]);
+    cfrt_fiber_free(f);
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "fiber_core")
+    want = "11 0 10\n30 1 30"
+    assert rc == 0 and out == want, f"fiber core: rc={rc} out={out!r}"
+    return "create/yield/resume/done/free", "native"
+
+
 def case_gc_core(tmp):
     """The shared tracing GC core allocates, traces, collects and stresses."""
     src = """
@@ -1084,7 +1129,8 @@ def case_list(tmp):
                  "cfrt_actor_init", "cfrt_actor_send", "cfrt_actor_recv",
                  "cfrt_actor_ready", "cfrt_actor_next", "cfrt_pool8_alloc",
                  "cfrt_block_copy8", "cfrt_block_fill8", "cfrt_gc_init",
-                 "cfrt_gc_alloc", "cfrt_gc_mark", "cfrt_gc_collect"):
+                 "cfrt_gc_alloc", "cfrt_gc_mark", "cfrt_gc_collect",
+                 "cfrt_fiber_create", "cfrt_fiber_resume", "cfrt_fiber_yield"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     return "listed", "native"
@@ -1129,6 +1175,8 @@ CASES = [
     ("lisp_vm_capture_fresh", case_lisp_vm_capture_fresh),
     ("gc_fresh", case_gc_fresh),
     ("gc_core", case_gc_core),
+    ("fiber_fresh", case_fiber_fresh),
+    ("fiber_core", case_fiber_core),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

@@ -266,7 +266,9 @@ typedef enum {
     WCALL_PRINT,
     WCALL_WRITE,
     WCALL_SUPER,
-    WCALL_FN_NEW
+    WCALL_FN_NEW,
+    WCALL_FIBER_NEW,
+    WCALL_FIBER_YIELD
 } WCallKind;
 
 struct WExpr {
