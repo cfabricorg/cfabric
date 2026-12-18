@@ -1071,7 +1071,8 @@ cfrt_fiber_free(f);
   `setcontext`, then every yield/resume switch uses the host non-local jump
   primitives (`_setjmp`/`_longjmp`). This avoids the per-switch signal-mask and
   full-context save/restore cost of `swapcontext` while keeping the switch ABI
-  isolated behind `cfrt_fiber_*` for a future custom assembly backend.
+  isolated behind `cfrt_fiber_*` for a future custom assembly backend. Wren
+  preallocates each fiber's shadow-root slot array before first entry.
 
 ### The shared ordered map core
 

@@ -1127,6 +1127,174 @@ System.print(total)
             return 1
         print("PASS closure loop under GC stress")
 
+        # Numeric instance methods/getters and compact bytecode deopt: exercise
+        # the C fast path, natural guard failure and the forced-deopt bytecode
+        # path under GC stress and in a standalone -o executable.
+        deopt_src = r"""
+class Acc {
+  construct new(v) { _v = v }
+  v { _v }
+  add(n) { _v = _v + n }
+  bump { _v = _v + 1 }
+  twice { _v * 2 }
+  static id(v) { v }
+  static add2(a, b) { a + b }
+  static fib(n) {
+    if (n < 2) return n
+    return fib(n - 1) + fib(n - 2)
+  }
+  static loops(n) {
+    var s = 0
+    for (i in 1..n) {
+      if (i == 3) continue
+      if (i == 6) break
+      s = s + i
+    }
+    var j = 0
+    while (j < n) {
+      j = j + 1
+      if (j == 2) continue
+      s = s + j
+    }
+    return s > 20 ? s : s + 100
+  }
+}
+class SubAcc is Acc {
+  construct new(v) { super(v) }
+}
+var a = Acc.new(4)
+System.print(a.v)
+System.print(a.add(2))
+a.bump
+System.print(a.v)
+System.print(a.twice)
+System.print(Acc.id(7))
+System.print(Acc.id("text"))
+System.print(Acc.add2("a", "b"))
+System.print(Acc.add2(3, 4))
+System.print(Acc.fib(10))
+System.print(Acc.loops(10))
+var sa = SubAcc.new(5)
+System.print(sa.v)
+sa.add(1)
+System.print(sa.v)
+var strAcc = Acc.new("x")
+System.print(strAcc.v)
+"""
+        deopt_path = os.path.join(tmp, "deopt_acc.wren")
+        with open(deopt_path, "w") as f:
+            f.write(deopt_src)
+        rv = run([CFABRIC, "--lang=wrenvm", deopt_path])
+        if rv.returncode != 0:
+            print(f"FAIL deopt oracle: rc={rv.returncode} err={rv.stderr!r}")
+            return 1
+        expected_deopt = rv.stdout
+        rn = run([CFABRIC, "--lang=wren-native", deopt_path])
+        if rn.returncode != 0 or rn.stdout != expected_deopt:
+            print(f"FAIL numeric instance/deopt: rc={rn.returncode} "
+                  f"out={rn.stdout!r} err={rn.stderr!r}")
+            return 1
+        rg = run([CFABRIC, "--lang=wren-native", deopt_path],
+                 env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+        if rg.returncode != 0 or rg.stdout != expected_deopt:
+            print(f"FAIL numeric instance/deopt GC stress: rc={rg.returncode} "
+                  f"out={rg.stdout!r} err={rg.stderr!r}")
+            return 1
+        rf = run([CFABRIC, "--lang=wren-native", deopt_path],
+                 env={"CF_WREN_NATIVE_FORCE_DEOPT": "1",
+                      "CF_WREN_NATIVE_GC_STRESS": "1"})
+        if rf.returncode != 0 or rf.stdout != expected_deopt:
+            print(f"FAIL forced bytecode deopt: rc={rf.returncode} "
+                  f"out={rf.stdout!r} err={rf.stderr!r}")
+            return 1
+        deopt_exe = os.path.join(tmp, "deopt_acc_exe")
+        rc = run([CFABRIC, "--lang=wren-native", "-o", deopt_exe, deopt_path],
+                 env={"PATH": "/nonexistent"})
+        if rc.returncode != 0:
+            print(f"FAIL deopt standalone compile: rc={rc.returncode} "
+                  f"err={rc.stderr!r}")
+            return 1
+        rexe = run([deopt_exe], env={"PATH": "/nonexistent",
+                                     "CF_WREN_NATIVE_FORCE_DEOPT": "1",
+                                     "CF_WREN_NATIVE_GC_STRESS": "1"})
+        if rexe.returncode != 0 or rexe.stdout != expected_deopt:
+            print(f"FAIL deopt standalone run: rc={rexe.returncode} "
+                  f"out={rexe.stdout!r} err={rexe.stderr!r}")
+            return 1
+        print("PASS numeric instance paths and compact bytecode deopt (forced + GC stress + -o)")
+
+        # Megamorphic call-site dispatch across eight classes and two method
+        # shapes, repeated enough to exercise the polymorphic cache fallback.
+        mega_src = r"""
+class M0 {
+  construct new(v) { _v = v }
+  v { _v }
+  add(n) { _v + n }
+}
+class M1 {
+  construct new(v) { _v = v }
+  v { _v }
+  add(n) { _v + n }
+}
+class M2 {
+  construct new(v) { _v = v }
+  v { _v }
+  add(n) { _v + n }
+}
+class M3 {
+  construct new(v) { _v = v }
+  v { _v }
+  add(n) { _v + n }
+}
+class M4 {
+  construct new(v) { _v = v }
+  v { _v }
+  add(n) { _v + n }
+}
+class M5 {
+  construct new(v) { _v = v }
+  v { _v }
+  add(n) { _v + n }
+}
+class M6 {
+  construct new(v) { _v = v }
+  v { _v }
+  add(n) { _v + n }
+}
+class M7 {
+  construct new(v) { _v = v }
+  v { _v }
+  add(n) { _v + n }
+}
+var objs = [M0.new(1), M1.new(2), M2.new(3), M3.new(4),
+            M4.new(5), M5.new(6), M6.new(7), M7.new(8)]
+var total = 0
+var i = 0
+while (i < 200) {
+  var o = objs[i % 8]
+  total = total + o.v + o.add(i % 7)
+  i = i + 1
+}
+System.print(total)
+"""
+        mega_path = os.path.join(tmp, "mega_dispatch.wren")
+        with open(mega_path, "w") as f:
+            f.write(mega_src)
+        rv = run([CFABRIC, "--lang=wrenvm", mega_path])
+        rn = run([CFABRIC, "--lang=wren-native", mega_path])
+        if (rv.returncode != 0 or rn.returncode != 0 or
+                rn.stdout != rv.stdout):
+            print(f"FAIL megamorphic dispatch: vm={rv.stdout!r} "
+                  f"native={rn.stdout!r} err={rn.stderr!r}")
+            return 1
+        rg = run([CFABRIC, "--lang=wren-native", mega_path],
+                 env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+        if rg.returncode != 0 or rg.stdout != rv.stdout:
+            print(f"FAIL megamorphic dispatch GC stress: rc={rg.returncode} "
+                  f"out={rg.stdout!r} err={rg.stderr!r}")
+            return 1
+        print("PASS megamorphic dispatch (8 classes; GC stress)")
+
         # Runtime errors use exit 70, like Wren runtime failures.
         runtime_errors = [
             ('System.print(1 + "x")\n', "operator '+'"),

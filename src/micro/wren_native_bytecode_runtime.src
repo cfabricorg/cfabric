@@ -1,0 +1,243 @@
+/* Compact bytecode fallback VM for deoptimized Wren numeric fast paths.
+ * Emitted when WRN_FEAT_DEOPT is enabled; shares WrnVal/WrnObj and runtime
+ * helpers with compiled code so guard failures deopt without changing the
+ * object model. */
+
+static int wrn_deopt_forced(void) {
+    static int forced = -1;
+    if (forced < 0) {
+        const char *s = getenv("CF_WREN_NATIVE_FORCE_DEOPT");
+        forced = (s && s[0] && strcmp(s, "0") != 0) ? 1 : 0;
+    }
+    return forced;
+}
+
+static unsigned int wrn_bc_u16(const unsigned char *code, int *pc) {
+    unsigned int v = (unsigned int)code[*pc] |
+                     ((unsigned int)code[*pc + 1] << 8);
+    *pc += 2;
+    return v;
+}
+
+static int wrn_bc_i32(const unsigned char *code, int *pc) {
+    unsigned int v = (unsigned int)code[*pc] |
+                     ((unsigned int)code[*pc + 1] << 8) |
+                     ((unsigned int)code[*pc + 2] << 16) |
+                     ((unsigned int)code[*pc + 3] << 24);
+    *pc += 4;
+    return (int)v;
+}
+
+static WrnVal wrn_deopt_call(const WrnBcProto *proto, WrnVal self,
+                             int argc, WrnVal *argv) {
+    if (!proto || !proto->code) wrn_fail("invalid deopt bytecode prototype");
+    int nlocals = proto->nlocals > 0 ? proto->nlocals : 1;
+    int cap = nlocals + 256;
+    WrnVal *slots = (WrnVal *)malloc(sizeof(WrnVal) * (size_t)cap);
+    if (!slots) wrn_fail("out of memory");
+    for (int i = 0; i < cap; i++) slots[i] = wrn_null();
+    size_t root_base = wrn_root_top;
+    WrnVal self_root = self;
+    wrn_root_push(&self_root);
+    for (int i = 0; i < cap; i++) wrn_root_push(&slots[i]);
+    for (int i = 0; i < proto->nparams; i++) {
+        WrnVal av = (i < argc && argv) ? argv[i] : wrn_null();
+        slots[i] = av;
+    }
+    int sp = 0;
+    int pc = 0;
+    WrnVal ret = wrn_null();
+    const unsigned char *code = proto->code;
+    for (;;) {
+        if (pc < 0 || pc >= proto->ncode) wrn_fail("invalid deopt bytecode");
+        int op = (int)code[pc++];
+        switch (op) {
+            case 0: /* NOP */
+                break;
+            case 1: { /* CONST */
+                unsigned int idx = wrn_bc_u16(code, &pc);
+                if ((int)idx >= proto->nconsts || !proto->consts)
+                    wrn_fail("invalid deopt constant");
+                const WrnBcConst *c = &proto->consts[idx];
+                WrnVal v = wrn_null();
+                if (c->tag == 0) v = wrn_num(c->num);
+                else if (c->tag == 1) v = wrn_bool(c->bval);
+                if (sp >= 256) wrn_fail("deopt stack overflow");
+                slots[nlocals + sp++] = v;
+                break;
+            }
+            case 2: { /* PUSH_LOCAL */
+                unsigned int idx = wrn_bc_u16(code, &pc);
+                if ((int)idx >= nlocals) wrn_fail("invalid deopt local");
+                if (sp >= 256) wrn_fail("deopt stack overflow");
+                slots[nlocals + sp++] = slots[idx];
+                break;
+            }
+            case 3: { /* STORE_LOCAL */
+                unsigned int idx = wrn_bc_u16(code, &pc);
+                if ((int)idx >= nlocals || sp < 1) wrn_fail("invalid deopt store");
+                slots[idx] = slots[nlocals + --sp];
+                break;
+            }
+            case 4: { /* PUSH_FIELD */
+                unsigned int slot = wrn_bc_u16(code, &pc);
+                if (sp >= 256) wrn_fail("deopt stack overflow");
+                slots[nlocals + sp++] = wrn_field_get(self_root, (int)slot);
+                break;
+            }
+            case 5: { /* STORE_FIELD */
+                unsigned int slot = wrn_bc_u16(code, &pc);
+                if (sp < 1) wrn_fail("invalid deopt store");
+                WrnVal v = slots[nlocals + --sp];
+                (void)wrn_field_set(self_root, (int)slot, v);
+                break;
+            }
+            case 6: { /* DUP */
+                if (sp < 1 || sp >= 256) wrn_fail("invalid deopt dup");
+                slots[nlocals + sp] = slots[nlocals + sp - 1];
+                sp++;
+                break;
+            }
+            case 7: /* POP */
+                if (sp < 1) wrn_fail("deopt stack underflow");
+                sp--;
+                break;
+            case 8: { /* SWAP */
+                if (sp < 2) wrn_fail("deopt stack underflow");
+                WrnVal t = slots[nlocals + sp - 1];
+                slots[nlocals + sp - 1] = slots[nlocals + sp - 2];
+                slots[nlocals + sp - 2] = t;
+                break;
+            }
+            case 9: case 10: case 11: case 12: case 13:
+            case 14: case 15: case 16: case 17: case 18: { /* binary */
+                if (sp < 2) wrn_fail("deopt stack underflow");
+                WrnVal b = slots[nlocals + --sp];
+                WrnVal a = slots[nlocals + --sp];
+                WrnVal r = wrn_null();
+                if (op == 9) r = wrn_add(a, b);
+                else if (op == 10) r = wrn_sub(a, b);
+                else if (op == 11) r = wrn_mul(a, b);
+                else if (op == 12) r = wrn_div(a, b);
+                else if (op == 13) r = wrn_mod(a, b);
+                else if (op == 14) r = wrn_eq(a, b);
+                else if (op == 15) r = wrn_ne(a, b);
+                else if (op == 16) r = wrn_lt(a, b);
+                else if (op == 17) r = wrn_le(a, b);
+                else if (op == 18) r = wrn_gt(a, b);
+                else r = wrn_ge(a, b);
+                slots[nlocals + sp++] = r;
+                break;
+            }
+            case 19: { /* GE */
+                if (sp < 2) wrn_fail("deopt stack underflow");
+                WrnVal b = slots[nlocals + --sp];
+                WrnVal a = slots[nlocals + --sp];
+                slots[nlocals + sp++] = wrn_ge(a, b);
+                break;
+            }
+            case 20: { /* NEG */
+                if (sp < 1) wrn_fail("deopt stack underflow");
+                WrnVal a = slots[nlocals + sp - 1];
+                slots[nlocals + sp - 1] = wrn_neg(a);
+                break;
+            }
+            case 21: { /* NOT */
+                if (sp < 1) wrn_fail("deopt stack underflow");
+                WrnVal a = slots[nlocals + sp - 1];
+                slots[nlocals + sp - 1] = wrn_not(a);
+                break;
+            }
+            case 22: { /* BITNOT */
+                if (sp < 1) wrn_fail("deopt stack underflow");
+                WrnVal a = slots[nlocals + sp - 1];
+                slots[nlocals + sp - 1] = wrn_bitnot(a);
+                break;
+            }
+            case 23: { /* TOBOOL */
+                if (sp < 1) wrn_fail("deopt stack underflow");
+                WrnVal a = slots[nlocals + sp - 1];
+                slots[nlocals + sp - 1] = wrn_bool(wrn_as_bool(a));
+                break;
+            }
+            case 24: { /* JMP */
+                pc = wrn_bc_i32(code, &pc);
+                break;
+            }
+            case 25: { /* JZ */
+                int target = wrn_bc_i32(code, &pc);
+                if (sp < 1) wrn_fail("deopt stack underflow");
+                WrnVal a = slots[nlocals + --sp];
+                if (!wrn_as_bool(a)) pc = target;
+                break;
+            }
+            case 26: { /* JT */
+                int target = wrn_bc_i32(code, &pc);
+                if (sp < 1) wrn_fail("deopt stack underflow");
+                WrnVal a = slots[nlocals + --sp];
+                if (wrn_as_bool(a)) pc = target;
+                break;
+            }
+            case 27: { /* JZ_TRUTHY */
+                int target = wrn_bc_i32(code, &pc);
+                if (sp < 1) wrn_fail("deopt stack underflow");
+                WrnVal a = slots[nlocals + --sp];
+                if (!wrn_truthy(a)) pc = target;
+                break;
+            }
+            case 28: { /* CALL */
+                unsigned int fidx = wrn_bc_u16(code, &pc);
+                unsigned int cargc = code[pc++];
+                if ((int)fidx >= proto->nfns || !proto->fns)
+                    wrn_fail("invalid deopt call target");
+                if ((int)cargc > sp || (int)cargc > 64)
+                    wrn_fail("deopt call stack underflow");
+                WrnVal *args = &slots[nlocals + sp - (int)cargc];
+                WrnVal r = proto->fns[fidx](self_root, (int)cargc, args);
+                sp -= (int)cargc;
+                if (sp >= 256) wrn_fail("deopt stack overflow");
+                slots[nlocals + sp++] = r;
+                break;
+            }
+            case 29: { /* RETURN */
+                if (sp < 1) wrn_fail("deopt stack underflow");
+                ret = slots[nlocals + --sp];
+                goto done;
+            }
+            case 30: case 31: { /* RANGE_INCL / RANGE_EXCL */
+                if (sp < 2) wrn_fail("deopt stack underflow");
+                WrnVal b = slots[nlocals + --sp];
+                WrnVal a = slots[nlocals + --sp];
+                WrnVal r = op == 30 ? wrn_range_incl(a, b) : wrn_range_excl(a, b);
+                slots[nlocals + sp++] = r;
+                break;
+            }
+            case 32: { /* ITERATE */
+                if (sp < 2) wrn_fail("deopt stack underflow");
+                WrnVal it = slots[nlocals + --sp];
+                WrnVal src = slots[nlocals + --sp];
+                WrnVal r = wrn_iterate(src, it);
+                slots[nlocals + sp++] = r;
+                break;
+            }
+            case 33: { /* ITERATOR_VALUE */
+                if (sp < 2) wrn_fail("deopt stack underflow");
+                WrnVal it = slots[nlocals + --sp];
+                WrnVal src = slots[nlocals + --sp];
+                WrnVal r = wrn_iterator_value(src, it);
+                slots[nlocals + sp++] = r;
+                break;
+            }
+            default:
+                wrn_fail("unknown deopt opcode");
+                break;
+        }
+    }
+done:
+    {
+        WrnVal out = ret;
+        wrn_root_pop_to(root_base);
+        free(slots);
+        return out;
+    }
+}

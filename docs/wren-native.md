@@ -386,14 +386,46 @@ collections, `toString`, `is`, fibers and errors reuse the same runtime helpers
 and exit-70 diagnostics. Programs that do not import `meta` omit the runtime
 compiler/interpreter entirely.
 
+- **Compact bytecode deopt tier**: numeric fast static/instance methods and
+  numeric getters are also lowered at compile time to a compact stack bytecode
+  prototype (`WRN_FEAT_DEOPT`, `WrnBcProto`). The C wrapper guards argument tags,
+  receiver class ancestry and touched numeric field tags; guard hits run the
+  unboxed C body, and guard misses call `wrn_deopt_call` to execute the bytecode
+  prototype over the same `WrnVal`/`WrnObj` heap and runtime helpers. The
+  bytecode frame roots its locals and operand stack through the shadow-root
+  stack, binds parameters dynamically, supports fields, statements, loops
+  (`for` range iteration, `while`, `break`/`continue`), logical/ternary
+  expressions, compound assignments and direct static calls, and keeps exact
+  runtime-error diagnostics. `CF_WREN_NATIVE_FORCE_DEOPT=1` forces optimized
+  wrappers through the bytecode path for differential and GC-stress testing;
+  programs with no numeric fast methods omit the deopt runtime entirely, and
+  `meta` programs keep the prototype VM tier so the C frontend netlist budget is
+  not exceeded.
+- **Numeric instance methods and fields**: static methods, instance methods and
+  getters specialize when their parameters/fields are numeric. Instance wrappers
+  guard that `self` is an instance of the declaring class and every touched
+  field currently has tag `WRV_NUM`; fast functions take `WrnObj *`/unboxed
+  doubles and read/write field `.num` slots, while guard misses deopt to the
+  bytecode prototype. Subclasses, non-numeric fields and polymorphic values fall
+  back without changing semantics.
+- **Megamorphic dispatch**: call-site and operator inline caches keep their
+  two-way monomorphic hit path, and misses consult a 4-way direct-mapped
+  polymorphic cache keyed by `(class, symbol/tag)` before invoking the shared
+  IC resolver. Repeated polymorphic/megamorphic sites avoid thrashing the
+  per-site two-way entry while still resolving new classes correctly.
+- **Narrower root liveness and fiber bookkeeping**: expression-tree analysis
+  marks statically primitive numeric/boolean/null temporaries as non-GC so
+  their shadow-root slots are not pushed; deopt bytecode frames root their full
+  local/operand slot arrays. Fiber root-slot arrays are preallocated before
+  first entry.
+
 Runtime helpers implement checked arithmetic, equality, string concatenation,
 field access, GC-aware allocation, dispatch, printing and runtime errors.
 Numeric operations have inline fast-path macros that test the operand tags and
 emit direct double arithmetic, falling back to checked slow helpers only for
 strings or type errors. Combined with direct calls and reference-only temporary
 rooting this keeps boxed values visible to GC without paying helper-call and
-root-push cost on every numeric operation. Later versions can add
-deoptimization stubs and narrower local liveness without rewriting codegen.
+root-push cost on every numeric operation.
 
 ## Verification
 
@@ -459,7 +491,12 @@ includes:
 - inheritance/super constructors and methods, setters, and binary/prefix
   operator methods,
 - numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string
-  `add` through the same method),
+  `add` through the same method), including the compact bytecode deopt path and
+  forced-deopt runs (`CF_WREN_NATIVE_FORCE_DEOPT=1`),
+- numeric instance methods/getters over fields, subclass receiver support and
+  non-numeric field fallback; megamorphic dispatch across many classes; bytecode
+  deopt of loops (`for`/`while`/`break`/`continue`), compound field/local
+  assignments, ternaries, static calls and recursion,
 - guarded top-level numeric loops (ascending/descending, inclusive/exclusive,
   fractional bounds, nesting, `while`/`break`/`continue`, numeric static calls,
   and a non-numeric initial module variable forcing the boxed fallback),
@@ -501,12 +538,11 @@ execution time as the dominant AOT-total component. See
 
 ## Next steps
 
-1. Wire compiled native guard failures to the runtime prototype VM call hooks
-   so guards can deoptimize without switching object models; consider lowering
-   runtime prototypes to a compact bytecode stream while keeping the runtime
-   compiler/VM feature gated behind `meta`.
-2. Further performance work after pass 2: investigate numeric instance methods
-   and numeric fields, megamorphic dispatch, narrower local/temporary root
-   liveness, and a native context-switch backend below the shared fiber API;
-   keep the AOT link path and generated-runtime fragments lean without changing
-   observable Wren semantics.
+1. Reuse the compact bytecode tier for runtime `meta`-compiled source as well
+   (replacing the prototype tree-walk interpreter) and extend deopt to full
+   mid-frame state transfer for arbitrary optimized code.
+2. Further performance work after pass 3: inline/cache numeric getters, extend
+   numeric specialization to constructors and setters, and add a native
+   assembly context-switch backend below the shared fiber API; keep the AOT
+   link path and generated-runtime fragments lean without changing observable
+   Wren semantics.

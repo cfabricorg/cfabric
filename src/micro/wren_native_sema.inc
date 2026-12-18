@@ -1064,6 +1064,10 @@ static int wrns_num_expr_type(WExpr *e) {
             if (!e->local || e->local->native_ty == 0) return 0;
             t = e->local->native_ty;
             break;
+        case WE_FIELD:
+            if (!e->field || e->static_field_owner) return 0;
+            t = 1;
+            break;
         case WE_BINARY: {
             int lt = wrns_num_expr_type(e->as.binary.left);
             int rt = wrns_num_expr_type(e->as.binary.right);
@@ -1108,23 +1112,34 @@ static int wrns_num_expr_type(WExpr *e) {
         }
         case WE_ASSIGN: {
             WExpr *target = e->as.assign.target;
-            if (target->kind != WE_VAR || !target->local ||
-                target->local->native_ty == 0)
-                return 0;
             int rt = wrns_num_expr_type(e->as.assign.value);
-            if (rt == 0 || rt != target->local->native_ty) return 0;
-            t = target->local->native_ty;
-            break;
+            if (rt == 0) return 0;
+            if (target->kind == WE_VAR && target->local &&
+                target->local->native_ty != 0 &&
+                rt == target->local->native_ty) {
+                t = target->local->native_ty;
+                break;
+            }
+            if (target->kind == WE_FIELD && target->field &&
+                !target->static_field_owner) {
+                if (rt != 1) return 0;
+                t = 1;
+                break;
+            }
+            return 0;
         }
         case WE_COMPOUND: {
             WExpr *target = e->as.assign.target;
-            if (target->kind != WE_VAR || !target->local ||
-                target->local->native_ty != 1)
-                return 0;
             if (e->as.assign.op != WB_ADD && e->as.assign.op != WB_SUB &&
                 e->as.assign.op != WB_MUL && e->as.assign.op != WB_DIV &&
                 e->as.assign.op != WB_MOD)
                 return 0;
+            bool ok_target = false;
+            if (target->kind == WE_VAR && target->local &&
+                target->local->native_ty == 1) ok_target = true;
+            if (target->kind == WE_FIELD && target->field &&
+                !target->static_field_owner) ok_target = true;
+            if (!ok_target) return 0;
             if (wrns_num_expr_type(e->as.assign.value) != 1) return 0;
             t = 1;
             break;
@@ -1214,12 +1229,105 @@ static bool wrns_num_all_returns(WStmt *st) {
     }
 }
 
+static void wrns_fast_fields_add(WMethod *m, int slot) {
+    if (slot < 0) return;
+    for (int i = 0; i < m->native_fast_field_n; i++)
+        if (m->native_fast_fields[i] == slot) return;
+    if (!m->native_fast_fields) {
+        m->native_fast_fields = (int *)malloc(sizeof(int) * 256);
+        if (!m->native_fast_fields) cf_die(0, "wren-native: out of memory");
+    }
+    if (m->native_fast_field_n < 256)
+        m->native_fast_fields[m->native_fast_field_n++] = slot;
+}
+
+static void wrns_collect_fast_fields_expr(WMethod *m, WExpr *e) {
+    if (!e) return;
+    switch (e->kind) {
+        case WE_FIELD:
+            if (e->field && !e->static_field_owner)
+                wrns_fast_fields_add(m, e->field->slot);
+            return;
+        case WE_ASSIGN:
+        case WE_COMPOUND:
+            wrns_collect_fast_fields_expr(m, e->as.assign.target);
+            wrns_collect_fast_fields_expr(m, e->as.assign.value);
+            return;
+        case WE_BINARY:
+            wrns_collect_fast_fields_expr(m, e->as.binary.left);
+            wrns_collect_fast_fields_expr(m, e->as.binary.right);
+            return;
+        case WE_UNARY:
+            wrns_collect_fast_fields_expr(m, e->as.unary.operand);
+            return;
+        case WE_TERNARY:
+            wrns_collect_fast_fields_expr(m, e->as.ternary.cond);
+            wrns_collect_fast_fields_expr(m, e->as.ternary.then_e);
+            wrns_collect_fast_fields_expr(m, e->as.ternary.else_e);
+            return;
+        case WE_CALL:
+            wrns_collect_fast_fields_expr(m, e->receiver);
+            for (int i = 0; i < e->as.call.nargs; i++)
+                wrns_collect_fast_fields_expr(m, e->as.call.args[i]);
+            return;
+        case WE_MEMBER:
+            wrns_collect_fast_fields_expr(m, e->as.member.obj);
+            return;
+        case WE_INDEX:
+            wrns_collect_fast_fields_expr(m, e->as.index.obj);
+            for (int i = 0; i < e->as.index.nindices; i++)
+                wrns_collect_fast_fields_expr(m, e->as.index.indices[i]);
+            return;
+        default:
+            return;
+    }
+}
+
+static void wrns_collect_fast_fields_stmt(WMethod *m, WStmt *st) {
+    if (!st) return;
+    switch (st->kind) {
+        case WS_BLOCK:
+            for (int i = 0; i < st->as.block.n; i++)
+                wrns_collect_fast_fields_stmt(m, st->as.block.items[i]);
+            return;
+        case WS_VAR:
+            wrns_collect_fast_fields_expr(m, st->as.var.init);
+            return;
+        case WS_EXPR:
+            wrns_collect_fast_fields_expr(m, st->as.expr.expr);
+            return;
+        case WS_IF:
+            wrns_collect_fast_fields_expr(m, st->as.ifs.cond);
+            wrns_collect_fast_fields_stmt(m, st->as.ifs.then_s);
+            wrns_collect_fast_fields_stmt(m, st->as.ifs.else_s);
+            return;
+        case WS_WHILE:
+            wrns_collect_fast_fields_expr(m, st->as.whiles.cond);
+            wrns_collect_fast_fields_stmt(m, st->as.whiles.body);
+            return;
+        case WS_FOR:
+            wrns_collect_fast_fields_expr(m, st->as.fors.start);
+            wrns_collect_fast_fields_expr(m, st->as.fors.end);
+            wrns_collect_fast_fields_stmt(m, st->as.fors.body);
+            return;
+        case WS_RETURN:
+            wrns_collect_fast_fields_expr(m, st->as.ret);
+            return;
+        default:
+            return;
+    }
+}
+
 static void wrns_compute_numeric_fast(WProgram *program) {
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
         for (int j = 0; j < c->nmethods; j++) {
             WMethod *m = &c->methods[j];
-            m->native_numeric_fast = m->kind == WM_METHOD && m->is_static;
+            m->native_numeric_fast =
+                (m->kind == WM_METHOD || m->kind == WM_GETTER) &&
+                !m->is_foreign && c->native_kind == 0;
+            m->native_fast_fields = NULL;
+            m->native_fast_field_n = 0;
         }
     }
     bool changed = true;
@@ -1232,13 +1340,28 @@ static void wrns_compute_numeric_fast(WProgram *program) {
                 if (!m->native_numeric_fast) continue;
                 for (int k = 0; k < m->nparams; k++)
                     m->params[k].local->native_ty = 1;
-                bool ok = wrns_num_check_stmt(m->body) &&
-                          wrns_num_all_returns(m->body);
+                bool ok;
+                if (m->kind == WM_GETTER)
+                    ok = wrns_num_expr_type(m->getter_expr) == 1;
+                else
+                    ok = wrns_num_check_stmt(m->body) &&
+                         wrns_num_all_returns(m->body);
                 if (!ok) {
                     m->native_numeric_fast = false;
                     changed = true;
                 }
             }
+        }
+    }
+    for (int i = 0; i < program->nclasses; i++) {
+        WClass *c = program->classes[i];
+        for (int j = 0; j < c->nmethods; j++) {
+            WMethod *m = &c->methods[j];
+            if (!m->native_numeric_fast || m->is_static) continue;
+            if (m->kind == WM_GETTER)
+                wrns_collect_fast_fields_expr(m, m->getter_expr);
+            else
+                wrns_collect_fast_fields_stmt(m, m->body);
         }
     }
 }
