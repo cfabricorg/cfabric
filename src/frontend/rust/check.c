@@ -378,6 +378,41 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = -1;
             break;
         }
+        if (recv->type == RS_TY_ENUM && recv->struct_id >= 0 &&
+            (size_t)recv->struct_id < ctx->mod->enum_count &&
+            ctx->mod->enums[recv->struct_id].has_any_payload) {
+            const RsEnumDef *ed = &ctx->mod->enums[recv->struct_id];
+            const char *mn = e->u.method_call.name;
+            size_t ml = e->u.method_call.name_len;
+            char cm[192];
+            size_t cl = ed->name_len < 80 ? ed->name_len : 80;
+            size_t cml = ml < 80 ? ml : 80;
+            memcpy(cm, ed->name, cl);
+            cm[cl] = '_'; cm[cl + 1] = '_';
+            memcpy(cm + cl + 2, mn, cml);
+            if (!find_fn(ctx->mod, cm, cl + 2 + cml)) {
+                size_t ac = e->u.method_call.args.count;
+                int some_v = rs_find_enum_variant(ed, "Some", 4);
+                int ok_v = rs_find_enum_variant(ed, "Ok", 2);
+                int pv = (some_v >= 0) ? some_v : ok_v;
+                if (ac == 0 && ((ml == 7 && memcmp(mn, "is_some", 7) == 0 && some_v >= 0) ||
+                                (ml == 7 && memcmp(mn, "is_none", 7) == 0 && some_v >= 0) ||
+                                (ml == 5 && memcmp(mn, "is_ok", 5) == 0 && ok_v >= 0) ||
+                                (ml == 6 && memcmp(mn, "is_err", 6) == 0 && ok_v >= 0))) {
+                    e->type = RS_TY_BOOL;
+                    e->struct_id = -1;
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
+                if (pv >= 0 && ((ml == 6 && memcmp(mn, "unwrap", 6) == 0 && ac == 0) ||
+                                (ml == 9 && memcmp(mn, "unwrap_or", 9) == 0 && ac == 1))) {
+                    e->type = ed->variants[pv].payload_type;
+                    e->struct_id = ed->variants[pv].payload_struct_id;
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
+            }
+        }
         if (recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
             (size_t)recv->struct_id < ctx->mod->struct_count) {
             tname = ctx->mod->structs[recv->struct_id].name;

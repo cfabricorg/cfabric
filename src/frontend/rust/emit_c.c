@@ -503,6 +503,75 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             mb_puts(out, ".len)");
             break;
         }
+        if (e->u.method_call.receiver->type == RS_TY_ENUM &&
+            e->u.method_call.recv_struct_id >= 0 &&
+            (size_t)e->u.method_call.recv_struct_id < ctx->mod->enum_count &&
+            ctx->mod->enums[e->u.method_call.recv_struct_id].has_any_payload) {
+            const RsEnumDef *ed = &ctx->mod->enums[e->u.method_call.recv_struct_id];
+            const char *mn = e->u.method_call.name;
+            size_t ml = e->u.method_call.name_len;
+            char cm[192];
+            size_t cl = ed->name_len < 80 ? ed->name_len : 80;
+            size_t cml = ml < 80 ? ml : 80;
+            memcpy(cm, ed->name, cl);
+            cm[cl] = '_'; cm[cl + 1] = '_';
+            memcpy(cm + cl + 2, mn, cml);
+            bool has_user_fn = false;
+            for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+                if (ctx->mod->fns[fi].name_len == cl + 2 + cml &&
+                    memcmp(ctx->mod->fns[fi].name, cm, cl + 2 + cml) == 0) {
+                    has_user_fn = true;
+                    break;
+                }
+            }
+            if (!has_user_fn) {
+                size_t ac = e->u.method_call.args.count;
+                int some_v = rs_find_enum_variant(ed, "Some", 4);
+                int ok_v = rs_find_enum_variant(ed, "Ok", 2);
+                int pv = (some_v >= 0) ? some_v : ok_v;
+                const RsLocal *sl = (e->u.method_call.receiver->kind == RS_EXPR_VAR)
+                    ? find_local(ctx, e->u.method_call.receiver->u.var.name,
+                                 e->u.method_call.receiver->u.var.len) : NULL;
+                const char *sep = (sl && sl->is_ref) ? "->" : ".";
+                if (ac == 0 && ml == 7 && memcmp(mn, "is_some", 7) == 0 && some_v >= 0) {
+                    mb_putc(out, '('); emit_expr(ctx, e->u.method_call.receiver);
+                    mb_printf(out, "%stag == %.*s_Some)", sep, (int)ed->name_len, ed->name);
+                    break;
+                }
+                if (ac == 0 && ml == 7 && memcmp(mn, "is_none", 7) == 0 && some_v >= 0) {
+                    mb_putc(out, '('); emit_expr(ctx, e->u.method_call.receiver);
+                    mb_printf(out, "%stag != %.*s_Some)", sep, (int)ed->name_len, ed->name);
+                    break;
+                }
+                if (ac == 0 && ml == 5 && memcmp(mn, "is_ok", 5) == 0 && ok_v >= 0) {
+                    mb_putc(out, '('); emit_expr(ctx, e->u.method_call.receiver);
+                    mb_printf(out, "%stag == %.*s_Ok)", sep, (int)ed->name_len, ed->name);
+                    break;
+                }
+                if (ac == 0 && ml == 6 && memcmp(mn, "is_err", 6) == 0 && ok_v >= 0) {
+                    mb_putc(out, '('); emit_expr(ctx, e->u.method_call.receiver);
+                    mb_printf(out, "%stag != %.*s_Ok)", sep, (int)ed->name_len, ed->name);
+                    break;
+                }
+                if (pv >= 0 && ac == 0 && ml == 6 && memcmp(mn, "unwrap", 6) == 0) {
+                    const RsEnumVariant *ev = &ed->variants[pv];
+                    mb_putc(out, '('); emit_expr(ctx, e->u.method_call.receiver);
+                    mb_printf(out, "%sdata.%.*s)", sep, (int)ev->name_len, ev->name);
+                    break;
+                }
+                if (pv >= 0 && ac == 1 && ml == 9 && memcmp(mn, "unwrap_or", 9) == 0) {
+                    const RsEnumVariant *ev = &ed->variants[pv];
+                    mb_puts(out, "(("); emit_expr(ctx, e->u.method_call.receiver);
+                    mb_printf(out, "%stag == %.*s_%.*s) ? (", sep,
+                              (int)ed->name_len, ed->name, (int)ev->name_len, ev->name);
+                    emit_expr(ctx, e->u.method_call.receiver);
+                    mb_printf(out, "%sdata.%.*s) : (", sep, (int)ev->name_len, ev->name);
+                    emit_expr(ctx, e->u.method_call.args.items[0]);
+                    mb_puts(out, "))");
+                    break;
+                }
+            }
+        }
         const char *tname = NULL;
         size_t tlen = 0;
         if (e->u.method_call.receiver->type == RS_TY_STRUCT &&

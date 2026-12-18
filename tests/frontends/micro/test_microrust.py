@@ -726,6 +726,26 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+    # Built-in Option/Result helper methods: is_some/is_none/is_ok/is_err/unwrap/unwrap_or
+    run_rs(
+        """
+        fn main() -> i32 {
+            let a: Option<i32> = Option::<i32>::Some(20);
+            let b: Option<i32> = Option::<i32>::None;
+            let c: Result<i32, i32> = Result::<i32, i32>::Ok(10);
+            let d: Result<i32, i32> = Result::<i32, i32>::Err(5);
+            let mut total: i32 = 0;
+            if a.is_some() { total += a.unwrap(); }
+            if b.is_none() { total += b.unwrap_or(8); }
+            if c.is_ok() { total += c.unwrap(); }
+            if d.is_err() { total += d.unwrap_or(4); }
+            println!("{}", total);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
 
 def main():
     test_examples()
