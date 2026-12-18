@@ -16,6 +16,7 @@
  * milestones land.
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "object.h"
 #include "arm32_enc.h"
 
 #include <string.h>
@@ -1236,6 +1237,17 @@ static void emit_core(IPCore *core) {
         case OP_TLS_ADDR: {
             if (n->aux)
                 cf_die(0, "ARM32 hosted TLS: extern thread-local is not supported yet");
+            if (g_cf.cli_flags & CLI_SHARED) {
+                /* r0 = __tls_get_addr(&tls_index) */
+                arm32_ldr_literal(&s_b, ARM_R0, 0);
+                arm32_b(&s_b, 8);
+                add_fixup(AFIX_OBJ_TLS, s_b.off, (uint32_t)n->imm);
+                arm32_emit(&s_b, 0);
+                add_fixup(AFIX_EXTERN_CALL, s_b.off, cf_elf32_tls_resolver());
+                arm32_bl(&s_b, 0);
+                store_wire(core, i, ARM_R0);
+                break;
+            }
             /* Read the thread pointer, load the module's TP-relative offset
              * from a linker-provided GOT slot (filled by R_ARM_TLS_TPOFF32),
              * and add the two. */

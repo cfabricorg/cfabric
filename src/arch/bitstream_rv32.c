@@ -16,6 +16,7 @@
  * boundaries (arguments, returns, call results) and for memory copies.
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "object.h"
 #include "rv64_enc.h"
 
 #include <string.h>
@@ -1495,6 +1496,16 @@ static void emit_core(IPCore *core) {
         case OP_TLS_ADDR: {
             if (n->aux)
                 cf_die(0, "RV32 hosted TLS: extern thread-local is not supported yet");
+            if (g_cf.cli_flags & CLI_SHARED) {
+                /* a0 = __tls_get_addr(&tls_index) */
+                add_fixup(RFIX_OBJ_TLS, s_off, (uint32_t)n->imm);
+                rv_lui(RV_A0, 0);
+                rv_addi(RV_A0, RV_A0, 0);
+                add_fixup(RFIX_EXTERN_CALL, s_off, cf_elf32_tls_resolver());
+                rv_jal(RV_RA, 0);
+                store_wire(core, i, RV_A0);
+                break;
+            }
             /* a0 = tp, a1 = TP-relative offset loaded from a linker GOT slot. */
             rv_addi(RV_A0, 4u, 0); /* mv a0, tp */
             add_fixup(RFIX_OBJ_TLS, s_off, (uint32_t)n->imm);

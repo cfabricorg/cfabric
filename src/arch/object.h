@@ -21,6 +21,7 @@ enum CfObjectTarget {
     CF_OBJ_TLSDESC_GLOBAL, CF_OBJ_TLSDESC_EXTERN
 };
 
+uint32_t cf_elf32_tls_resolver(void);
 void cf_object_reset_refs(void);
 void cf_object_add_ref(uint32_t offset, enum CfObjectTarget kind, uint32_t target, unsigned reg);
 size_t cf_object_ref_count(void);

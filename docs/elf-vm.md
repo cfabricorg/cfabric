@@ -33,12 +33,14 @@ The runtime suite covers:
   and executables using 16-byte GOT descriptor pairs and `R_*_TLSDESC` dynamic
   relocations; the x86-64 local-static `_TLS_MODULE_BASE_`/DTPOFF32 sequence
   is supported too. Repeated references share one GOT pair per TLS symbol.
-  Hosted ELF32 ARMv7/RV32/i386 images emit `PT_TLS`, `STT_TLS` symbols and
-  TP-relative GOT relocations (`R_ARM_TLS_TPOFF32`/`R_RISCV_TLS_TPREL32`/
-  `R_386_TLS_TPOFF`); ARMv7 and i386 are runtime-tested in QEMU including
-  pthread isolation and preloaded shared TLS, while RV32 is structurally
-  tested. Shared-library IE TLS requires static TLS (`LD_PRELOAD`); glibc
-  rejects initial-exec TLS resolved to a dynamically loaded DSO definition.
+  Hosted ELF32 ARMv7/RV32/i386 images emit `PT_TLS` and `STT_TLS` symbols.
+  Executables use initial-exec GOT slots (`R_ARM_TLS_TPOFF32`,
+  `R_RISCV_TLS_TPREL32` or `R_386_TLS_TPOFF`). Shared libraries use
+  general-dynamic TLS with one 8-byte `tls_index` per referenced symbol.
+  The loader fills each pair with DTPMOD32 and DTPOFF32 (DTPREL32 on
+  RV32) relocations. The library passes its address to `__tls_get_addr`
+  (`___tls_get_addr` on i386). QEMU tests on ARMv7 and i386 cover pthread
+  isolation, direct `dlopen` and `LD_PRELOAD`. RV32 is checked structurally.
   CFabric `-mtls-dialect=desc` emits TLSDESC code and relocations for
   x86-64, AArch64 and RV64 Linux/BSD ELF images and objects (runtime-tested
   under QEMU Linux). OpenBSD is separate: its `ld.so` lacks dynamic TLS

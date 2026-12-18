@@ -600,7 +600,8 @@ def main():
                         "extern void *dlsym(void *, const char *);\n"
                         "int main(void) { void *h = dlopen(\"/sh.so\", 2); if (!h) return 1; "
                         "int (*b)(void) = (int (*)(void))dlsym(h, \"bump\"); if (!b) return 2; "
-                        "printf(\"i386tls sh %d %d\\n\", b(), b()); return 0; }\n")
+                        "int x = b(); int y = b(); "
+                        "printf(\"i386tls sh %d %d\\n\", x, y); return 0; }\n")
             r = subprocess.run([CF, "--target=i386-linux", "-shared", "-o",
                                 os.path.join(irootfs, "sh.so"), itls_lib], env=env,
                                capture_output=True, text=True)
@@ -609,9 +610,10 @@ def main():
                                 os.path.join(irootfs, "app"), itls_cli], env=env,
                                capture_output=True, text=True)
             assert r.returncode == 0, r.stderr
+            run_vm("x86", irootfs, ikernel, ("i386tls sh 11 14", "EXIT=0"))
             run_vm("x86", irootfs, ikernel, ("i386tls sh 11 14", "EXIT=0"),
-                   cmdline="LD_PRELOAD=/sh.so /app; echo EXIT=$?")
-            print("  [PASS] IA-32 hosted TLS (pthread isolation and preloaded shared TLS)")
+                   cmdline="LD_PRELOAD=/sh.so /app")
+            print("  [PASS] IA-32 hosted TLS (pthread isolation, dlopen and LD_PRELOAD)")
 
             # ARM32 (armv7) hosted ELF32 executables, multi-TU, and shared libs.
             _, akernel, arootfs = prepare("armv7")
@@ -674,7 +676,8 @@ def main():
                         "extern void *dlsym(void *, const char *);\n"
                         "int main(void) { void *h = dlopen(\"/sh.so\", 2); if (!h) return 1; "
                         "int (*b)(void) = (int (*)(void))dlsym(h, \"bump\"); if (!b) return 2; "
-                        "printf(\"armtls sh %d %d\\n\", b(), b()); return 0; }\n")
+                        "int x = b(); int y = b(); "
+                        "printf(\"armtls sh %d %d\\n\", x, y); return 0; }\n")
             r = subprocess.run([CF, "--target=armv7-linux", "-shared", "-o",
                                 os.path.join(arootfs, "sh.so"), atls_lib], env=env,
                                capture_output=True, text=True)
@@ -683,9 +686,10 @@ def main():
                                 os.path.join(arootfs, "app"), atls_cli], env=env,
                                capture_output=True, text=True)
             assert r.returncode == 0, r.stderr
+            run_vm("armv7", arootfs, akernel, ("armtls sh 11 14", "EXIT=0"))
             run_vm("armv7", arootfs, akernel, ("armtls sh 11 14", "EXIT=0"),
-                   cmdline="LD_PRELOAD=/sh.so /app; echo EXIT=$?")
-            print("  [PASS] ARM32 hosted TLS (pthread isolation and preloaded shared TLS)")
+                   cmdline="LD_PRELOAD=/sh.so /app")
+            print("  [PASS] ARM32 hosted TLS (pthread isolation, dlopen and LD_PRELOAD)")
 
             # RV64 hosted ELF64 executable, multi-TU, and shared libraries.
             _, rkernel, rrootfs = prepare("riscv64")

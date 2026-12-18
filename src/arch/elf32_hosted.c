@@ -23,7 +23,6 @@ typedef struct {
     uint8_t  kind, space, is_var;
     uint32_t target;
     int64_t  addend;
-    uint32_t tls_slot;
     char    *name;
 } H32Fix;
 
@@ -37,8 +36,9 @@ typedef struct {
 
 typedef struct {
     char    *name;
-    uint8_t  is_code, is_static, is_export, is_tls;
+    uint8_t  is_code, is_static, is_export, is_tls, tls_protected;
     uint32_t offset;
+    uint32_t tls_slot;   /* GOT word index, UINT32_MAX when unused */
 } H32Sym;
 
 typedef struct {
@@ -176,7 +176,7 @@ static const char *h32_extern_name(const ExternFn *ef) {
 static void h32_addfix(H32Agg *agg, uint32_t off, uint8_t kind, uint8_t space,
                        uint32_t target, int64_t addend, char *name) {
     agg->fix = h32grow(agg->fix, &agg->fix_cap, agg->nfix + 1, sizeof(*agg->fix));
-    agg->fix[agg->nfix++] = (H32Fix){off, kind, space, 0, target, addend, 0, name};
+    agg->fix[agg->nfix++] = (H32Fix){off, kind, space, 0, target, addend, name};
 }
 static void h32_addfix_ext(H32Agg *agg, uint32_t off, uint8_t kind, uint32_t ext_id,
                            const ExternFn *ef) {
@@ -499,6 +499,9 @@ static int h32_snapshot(H32Agg *agg) {
         s.is_static = var->is_static ? 1 : 0;
         s.is_export = (!var->is_static && !strstr(s.name, "__cf_")) ? 1 : 0;
         s.is_tls = var->thread_local ? 1 : 0;
+        s.tls_protected = s.is_tls && var->visibility == VIS_PROTECTED;
+        if (s.is_tls && (var->visibility == VIS_HIDDEN || var->visibility == VIS_INTERNAL))
+            s.is_export = 0;
         s.offset = var->thread_local ? tls_base + var->data_off : data_base + var->data_off;
         agg->sym = h32grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
         agg->sym[agg->nsym++] = s;
@@ -806,14 +809,35 @@ static uint32_t h32_text_relocs_for(uint32_t kind) {
     return kind == HF_ABS_PAIR ? 2u : 1u;
 }
 
+uint32_t cf_elf32_tls_resolver(void) {
+    const char *name = g_cf.target_arch == ARCH_X86 ? "___tls_get_addr" : "__tls_get_addr";
+    for (uint32_t i = 0; i < g_cf.extern_count; i++)
+        if (!strcmp(g_cf.externs[i].name, name)) return i;
+    if (g_cf.extern_count >= MAX_EXTERNS) cf_die(0, "extern table overflow");
+    uint32_t id = g_cf.extern_count++;
+    memset(&g_cf.externs[id], 0, sizeof(g_cf.externs[id]));
+    snprintf(g_cf.externs[id].name, sizeof(g_cf.externs[id].name), "%s", name);
+    return id;
+}
+
 static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char *soname) {
     if (!shared && !agg->has_main) { fprintf(stderr, "cfabric: --exe requires main()\n"); return 1; }
     int arch = g_cf.target_arch;
-    uint32_t ntls_fix = 0, ntls_syms = 0;
-    for (uint32_t i = 0; i < agg->nfix; i++)
-        if (agg->fix[i].space == H_TLS) agg->fix[i].tls_slot = ntls_fix++;
-    for (uint32_t i = 0; i < agg->nsym; i++)
+    uint32_t tls_words = 0, ntls_syms = 0;
+    for (uint32_t i = 0; i < agg->nsym; i++) {
+        agg->sym[i].tls_slot = UINT32_MAX;
         if (agg->sym[i].is_tls) ntls_syms++;
+    }
+    /* Each referenced symbol gets one TP offset in executables or a
+     * {module, offset} tls_index in shared libraries. */
+    for (uint32_t i = 0; i < agg->nfix; i++) {
+        H32Fix *f = &agg->fix[i];
+        if (f->space != H_TLS) continue;
+        H32Sym *s = &agg->sym[f->target];
+        if (s->tls_slot != UINT32_MAX) continue;
+        s->tls_slot = tls_words;
+        tls_words += shared ? 2u : 1u;
+    }
     bool has_tls = agg->tls_size != 0 || ntls_syms != 0;
     if (has_tls && arch != ARCH_ARM32 && arch != ARCH_RV32) {
         fprintf(stderr, "cfabric: hosted ELF32 TLS is only implemented for ARMv7 and RV32\n");
@@ -870,7 +894,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
         if (!exports) cf_die(0, "out of memory");
         for (uint32_t i = 0; i < agg->nsym; i++) {
             if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
-            if (agg->sym[i].is_tls) continue; /* keep IE TLS definitions local */
+            if (!shared && agg->sym[i].is_tls) continue; /* keep IE TLS definitions local */
             const char *nm = agg->sym[i].name;
             if (!strncmp(nm, "cf.", 3) || !strncmp(nm, ".L", 2)) continue;
             bool dup = false;
@@ -928,7 +952,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     } else {
         nrel = nimp;
     }
-    nrel += ntls_fix;
+    nrel += tls_words;
     uint32_t nrel_ent = shared ? h32_rel_size() : 12u;
 
     size_t dcap = 64 + (size_t)(nimp + nexports + 1) * (CF_IDENT_SIZE + 8);
@@ -974,7 +998,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
         im[i].got_off = i * 4u;
     }
     uint32_t tls_got_off = h32align(got_off + got_size, 4);
-    uint32_t tls_got_size = ntls_fix * 4u;
+    uint32_t tls_got_size = tls_words * 4u;
     uint32_t dynamic_rel = h32align(tls_got_off + tls_got_size, 4);
     uint32_t ndyn = shared ? 12u : 10u;
     uint32_t dynamic_size = ndyn * 8u;
@@ -1087,18 +1111,23 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     if (shared) {
         for (uint32_t i = 0; i < nimp; i++)
             ADD_REL((uint32_t)(got_va + im[i].got_off), i + 1u, h32_glob_dat_type(), 0);
+        for (uint32_t i = 0; i < agg->nsym; i++) {
+            uint32_t slot = agg->sym[i].tls_slot;
+            if (slot == UINT32_MAX) continue;
+            uint32_t val = (uint32_t)(tls_got_va + slot * 4u);
+            /* R_RISCV_TLS_DTPMOD32/DTPREL32 or R_ARM_TLS_DTPMOD32/DTPOFF32. */
+            ADD_REL(val, tls_dynidx[i], arch == ARCH_RV32 ? 6u : 17u, 0);
+            ADD_REL(val + 4u, tls_dynidx[i], arch == ARCH_RV32 ? 8u : 18u, 0);
+        }
     }
-    /* R_RISCV_TLS_TPREL32 or R_ARM_TLS_TPOFF32. */
-    uint32_t tls_type = arch == ARCH_RV32 ? 10u : 19u;
     /* Absolute fixups. Use the same literal or instruction pair as an
-     * ordinary address, but point it at the TP-relative GOT slot. */
+     * ordinary address, but point it at the TLS GOT slot. */
     for (uint32_t i = 0; i < agg->nfix; i++) {
         H32Fix *f = &agg->fix[i];
         if (f->kind == HF_CALL) continue;
         uint32_t val;
         if (f->space == H_TLS) {
-            val = (uint32_t)(tls_got_va + f->tls_slot * 4u);
-            if (shared) ADD_REL(val, tls_dynidx[f->target], tls_type, 0);
+            val = (uint32_t)(tls_got_va + agg->sym[f->target].tls_slot * 4u);
         } else if (f->space == H_CODE) val = (uint32_t)(text_va + f->target);
         else if (f->space == H_DATA) val = (uint32_t)(rw_va + f->target);
         else if (f->space == H_STR) val = (uint32_t)(const_va + f->target);
@@ -1248,6 +1277,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
         h32e32(s, exp_name_off[i]);
         bool tls = agg->sym[exports[i].sym].is_tls;
         s[12] = (uint8_t)(0x10 | (tls ? 6 : exports[i].is_code ? 2 : 1));
+        if (agg->sym[exports[i].sym].tls_protected) s[13] = 3; /* STV_PROTECTED */
         h32e16(s + 14, 1);
         uint32_t val = exports[i].offset;
         if (!tls) val += (uint32_t)(exports[i].is_code ? text_va : rw_va);
@@ -1290,12 +1320,14 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
             h32e32(r + 4, ((i + 1u) << 8) | h32_glob_dat_type());
             h32e32(r + 8, 0);
         }
-        for (uint32_t i = 0; i < agg->nfix; i++) {
-            H32Fix *f = &agg->fix[i];
-            if (f->space != H_TLS) continue;
-            uint8_t *r = file + rela_off + (nimp + f->tls_slot) * 12u;
-            h32e32(r, (uint32_t)(tls_got_va + f->tls_slot * 4u));
-            h32e32(r + 4, (tls_dynidx[f->target] << 8) | tls_type);
+        /* R_RISCV_TLS_TPREL32 or R_ARM_TLS_TPOFF32. */
+        uint32_t tls_type = arch == ARCH_RV32 ? 10u : 19u;
+        for (uint32_t i = 0; i < agg->nsym; i++) {
+            uint32_t slot = agg->sym[i].tls_slot;
+            if (slot == UINT32_MAX) continue;
+            uint8_t *r = file + rela_off + (nimp + slot) * 12u;
+            h32e32(r, (uint32_t)(tls_got_va + slot * 4u));
+            h32e32(r + 4, (tls_dynidx[i] << 8) | tls_type);
             h32e32(r + 8, 0);
         }
     }
@@ -1408,6 +1440,7 @@ int cf_elf32_hosted_link_files(const char *const *paths, int count, const char *
     uint32_t saved = g_cf.cli_flags;
     g_cf.cli_flags &= ~CLI_HOSTED_EXE;
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
+    if (shared) g_cf.cli_flags |= CLI_PIC | CLI_SHARED;
     for (int i = 0; i < count; i++) {
         size_t n = strlen(paths[i]);
         if (!((n >= 2 && !strcmp(paths[i] + n - 2, ".c")) ||

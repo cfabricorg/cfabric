@@ -1071,10 +1071,17 @@ static void emit_core_code(IPCore *core) {
             }
             if (!x86_object_mode()) cf_die(0, "IA-32 TLS requires a hosted image or object");
             uint32_t rd = dst_int_reg(n, X_EAX);
-            eb(0x65); eb(0xA1); e32(0);          /* mov eax, gs:[0] */
-            mov_fix32(X_ECX, XF_ABS_TLS, (uint32_t)n->imm);
-            eb(0x8B); modrm_mem(X_ECX, X_ECX, -1, 0, 0); /* mov ecx,[ecx] */
-            alu_rr(0, X_EAX, X_ECX);             /* add eax, ecx */
+            if (g_cf.cli_flags & CLI_SHARED) {
+                /* i386 ___tls_get_addr takes &tls_index in eax (regparm). */
+                mov_fix32(X_EAX, XF_ABS_TLS, (uint32_t)n->imm);
+                eb(0xE8);
+                add_fixup(XF_EXTERN_REL32, cf_elf32_tls_resolver());
+            } else {
+                eb(0x65); eb(0xA1); e32(0);          /* mov eax, gs:[0] */
+                mov_fix32(X_ECX, XF_ABS_TLS, (uint32_t)n->imm);
+                eb(0x8B); modrm_mem(X_ECX, X_ECX, -1, 0, 0); /* mov ecx,[ecx] */
+                alu_rr(0, X_EAX, X_ECX);             /* add eax, ecx */
+            }
             if (rd != X_EAX) mov_rr((uint8_t)rd, X_EAX);
             store_int_dst(n, rd);
             break;

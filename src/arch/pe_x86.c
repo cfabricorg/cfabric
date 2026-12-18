@@ -31,7 +31,6 @@ typedef struct {
     uint8_t  is_var;
     uint32_t target;     /* resolved code/data/string offset or import index */
     int64_t  addend;
-    uint32_t tls_slot;
     char    *name;       /* external symbol name when applicable */
 } X86FixRec;
 
@@ -51,8 +50,9 @@ typedef struct {
     uint8_t  is_code;
     uint8_t  is_static;
     uint8_t  is_export;
-    uint8_t  is_tls;
+    uint8_t  is_tls, tls_protected;
     uint32_t offset;     /* code or data offset in merged buffers */
+    uint32_t tls_slot;   /* GOT word index, UINT32_MAX when unused */
 } X86Sym;
 
 typedef struct {
@@ -399,6 +399,10 @@ static int xg_snapshot_unit(X86Agg *agg) {
         sym.is_static = var->is_static ? 1 : 0;
         sym.is_export = (!var->is_static && strstr(sym.name, "__cf_") == NULL) ? 1 : 0;
         sym.is_tls = var->thread_local ? 1 : 0;
+        sym.tls_protected = sym.is_tls && var->visibility == VIS_PROTECTED;
+        if (!cf_target_windows() && sym.is_tls &&
+            (var->visibility == VIS_HIDDEN || var->visibility == VIS_INTERNAL))
+            sym.is_export = 0;
         sym.offset = var->thread_local ? tls_base + var->data_off : data_base + var->data_off;
         agg->sym = xgrow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
         agg->sym[agg->nsym++] = sym;
@@ -1309,11 +1313,21 @@ static int xg_e32_imp(X86E32Import *im, uint32_t *n, const char *name) {
 
 static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char *soname) {
     if (!shared && !agg->has_main) { fprintf(stderr, "cfabric: --exe requires main()\n"); return 1; }
-    uint32_t ntls_fix = 0, ntls_syms = 0;
-    for (uint32_t i = 0; i < agg->nfix; i++)
-        if (agg->fix[i].kind == XF_IMG_ABS_TLS) agg->fix[i].tls_slot = ntls_fix++;
-    for (uint32_t i = 0; i < agg->nsym; i++)
+    uint32_t tls_words = 0, ntls_syms = 0;
+    for (uint32_t i = 0; i < agg->nsym; i++) {
+        agg->sym[i].tls_slot = UINT32_MAX;
         if (agg->sym[i].is_tls) ntls_syms++;
+    }
+    /* Each referenced symbol gets one TP offset in executables or a
+     * {module, offset} tls_index in shared libraries. */
+    for (uint32_t i = 0; i < agg->nfix; i++) {
+        X86FixRec *f = &agg->fix[i];
+        if (f->kind != XF_IMG_ABS_TLS) continue;
+        X86Sym *s = &agg->sym[f->target];
+        if (s->tls_slot != UINT32_MAX) continue;
+        s->tls_slot = tls_words;
+        tls_words += shared ? 2u : 1u;
+    }
     bool has_tls = agg->tls_size != 0 || ntls_syms != 0;
     X86E32Import *im = calloc(512, sizeof(*im));
     uint32_t nimp = 0;
@@ -1366,7 +1380,7 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
         if (!exports) cf_die(0, "out of memory");
         for (uint32_t i = 0; i < agg->nsym; i++) {
             if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
-            if (agg->sym[i].is_tls) continue; /* keep TLS STT_TLS local for IE */
+            if (!shared && agg->sym[i].is_tls) continue; /* keep TLS STT_TLS local for IE */
             const char *nm = agg->sym[i].name;
             if (!strncmp(nm, "cf.", 3) || !strncmp(nm, ".L", 2)) continue;
             bool dup = false;
@@ -1415,7 +1429,7 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
         }
         ntextrel += nimp; /* absolute address in each import thunk */
     }
-    uint32_t nrel = (shared ? (nimp + ntextrel + agg->nptr) : nimp) + ntls_fix;
+    uint32_t nrel = (shared ? (nimp + ntextrel + agg->nptr) : nimp) + tls_words;
     uint32_t rel_entsize = shared ? 8u : 12u;
 
     size_t dcap = 64 + (size_t)(nimp + nexports + 1) * (CF_IDENT_SIZE + 8);
@@ -1456,7 +1470,7 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
     uint32_t got_off = xg_align(agg->data_len, 4);
     uint32_t got_size = nimp * 4u;
     uint32_t tls_got_off = xg_align(got_off + got_size, 4);
-    uint32_t tls_got_size = ntls_fix * 4u;
+    uint32_t tls_got_size = tls_words * 4u;
     uint32_t dynamic_rel = xg_align(tls_got_off + tls_got_size, 4);
     uint32_t ndyn = shared ? 12u : 10u;
     uint32_t dynamic_size = ndyn * 8u;
@@ -1484,11 +1498,6 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
     uint32_t tls_pos = 0;
     for (uint32_t i = 0; i < agg->nsym; i++)
         if (agg->sym[i].is_tls && !tls_dynidx[i]) tls_dynidx[i] = tls_dyn_base + tls_pos++;
-    for (uint32_t i = 0; i < agg->nfix; i++) {
-        X86FixRec *f = &agg->fix[i];
-        if (f->kind != XF_IMG_ABS_TLS) continue;
-        f->target = tls_dynidx[f->target];
-    }
     uint8_t *file = calloc((size_t)file_size, 1);
     if (!file) cf_die(0, "out of memory");
     if (interp_size) memcpy(file + interp_off, interp, interp_size);
@@ -1532,7 +1541,7 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
             xg_put32(file + text_off + f->off, (uint32_t)(text_va + im[f->target].thunk_off));
             break;
         case XF_IMG_ABS_TLS: {
-            uint32_t slot_va = (uint32_t)(tls_got_va + f->tls_slot * 4u);
+            uint32_t slot_va = (uint32_t)(tls_got_va + agg->sym[f->target].tls_slot * 4u);
             xg_put32(file + text_off + f->off, slot_va);
             break;
         }
@@ -1593,6 +1602,7 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
         xg_put32(s, exp_name_off[i]);
         bool tls = agg->sym[exports[i].sym].is_tls;
         s[12] = (uint8_t)(0x10 | (tls ? 6 : exports[i].is_code ? 2 : 1));
+        if (agg->sym[exports[i].sym].tls_protected) s[13] = 3; /* STV_PROTECTED */
         xg_put16(s + 14, 1);
         uint32_t val = exports[i].offset;
         if (!tls) val += (uint32_t)(exports[i].is_code ? text_va : rw_va);
@@ -1641,13 +1651,22 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
             xg_put32(r + 8, 0);
         }
     }
-    if (!shared) {
-        for (uint32_t i = 0; i < agg->nfix; i++) {
-            X86FixRec *f = &agg->fix[i];
-            if (f->kind != XF_IMG_ABS_TLS) continue;
+    for (uint32_t i = 0; i < agg->nsym; i++) {
+        uint32_t slot = agg->sym[i].tls_slot;
+        if (slot == UINT32_MAX) continue;
+        uint32_t addr = (uint32_t)(tls_got_va + slot * 4u);
+        uint32_t sym = tls_dynidx[i] << 8;
+        if (shared) {
+            uint8_t *r = file + rela_off + ri * 8u;
+            xg_put32(r, addr);
+            xg_put32(r + 4, sym | 35u); /* R_386_TLS_DTPMOD32 */
+            xg_put32(r + 8, addr + 4u);
+            xg_put32(r + 12, sym | 36u); /* R_386_TLS_DTPOFF32 */
+            ri += 2;
+        } else {
             uint8_t *r = file + rela_off + ri * 12u;
-            xg_put32(r, (uint32_t)(tls_got_va + f->tls_slot * 4u));
-            xg_put32(r + 4, (f->target << 8) | 14u); /* R_386_TLS_TPOFF */
+            xg_put32(r, addr);
+            xg_put32(r + 4, sym | 14u); /* R_386_TLS_TPOFF */
             xg_put32(r + 8, 0);
             ri++;
         }
@@ -1674,13 +1693,6 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
             uint8_t *r = file + rela_off + ri * 8u;
             xg_put32(r, (uint32_t)(rw_va + agg->ptr[i].off));
             xg_put32(r + 4, 8u);
-        }
-        for (uint32_t i = 0; i < agg->nfix; i++, ri++) {
-            X86FixRec *f = &agg->fix[i];
-            if (f->kind != XF_IMG_ABS_TLS) { ri--; continue; }
-            uint8_t *r = file + rela_off + ri * 8u;
-            xg_put32(r, (uint32_t)(tls_got_va + f->tls_slot * 4u));
-            xg_put32(r + 4, (f->target << 8) | 14u); /* R_386_TLS_TPOFF */
         }
     }
     uint8_t *dyn = file + data_off + dynamic_rel;
@@ -1777,6 +1789,7 @@ int cf_x86_link_elf_files(const char *const *paths, int count, const char *out_p
     uint32_t saved = g_cf.cli_flags;
     g_cf.cli_flags &= ~CLI_HOSTED_EXE;
     g_cf.cli_flags |= CLI_HOSTED_OBJ;
+    if (shared) g_cf.cli_flags |= CLI_PIC | CLI_SHARED;
     for (int i = 0; i < count; i++) {
         size_t n = strlen(paths[i]);
         if (!((n >= 2 && !strcmp(paths[i] + n - 2, ".c")) ||

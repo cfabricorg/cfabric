@@ -101,9 +101,10 @@ and type, never patched silently. `R_RISCV_PCREL_LO12_*` needs the paired
   `--linker=cfabric` static linker; the self-contained ELF writers used by
   `--exe`, `--link` and `-shared` have their own GOT and initial-exec,
   general-dynamic (GOT `tls_index` + `__tls_get_addr`) and compiler-object
-  TLSDESC TLS support. Hosted ELF32 ARMv7/RV32/i386 TLS uses TP-relative
-  GOT relocations, with shared IE TLS requiring `LD_PRELOAD` and RV32
-  structurally tested only; CFabric `-mtls-dialect=desc` codegen is supported
+  TLSDESC TLS support. Hosted ELF32 ARMv7/RV32/i386 executables use
+  initial-exec TLS and shared libraries use general-dynamic TLS with
+  8-byte GOT pairs. RV32 is structurally tested only.
+  CFabric `-mtls-dialect=desc` codegen is supported
   for x86-64, AArch64 and RV64 ELF targets. Remaining TLS limits: x86-64
   Mach-O dylib TLS, ARM64 PE DLL TLS, and cross-module/extern TLS imports
   are not implemented, and OpenBSD rejects TLSDESC objects.)

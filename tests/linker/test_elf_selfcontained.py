@@ -111,11 +111,12 @@ int h(void) { return slot + slot; }
 
 
 def check_elf32_tls():
-    """Hosted ARM32/RV32/i386 ELF32 TLS templates and TP-relative GOT relocations."""
+    """Hosted ELF32 TLS templates, initial-exec slots and general-dynamic pairs."""
     source = r"""
-_Thread_local int t = 5;
+_Thread_local int t __attribute__((visibility("protected"))) = 5;
 static _Thread_local int z;
-int main(void) { t += 3; z = 4; return t == 8 && z == 4 ? 0 : 1; }
+_Thread_local int hidden __attribute__((visibility("hidden"))) = 7;
+int main(void) { t += 3; z = 4; return t == 8 && z == 4 && hidden == 7 ? 0 : 1; }
 """
     env = dict(os.environ, PATH="/nonexistent")
     with tempfile.TemporaryDirectory() as td:
@@ -127,9 +128,9 @@ int main(void) { t += 3; z = 4; return t == 8 && z == 4 ? 0 : 1; }
             # Same local index and name as z in the first unit.
             f.write("__thread int u = 9; static __thread int z = 13; "
                     "int sum(void) { return u + z; }")
-        for target, machine, reltype in (("armv7-linux", 40, 19),
-                                         ("riscv32-linux", 243, 10),
-                                         ("i386-linux", 3, 14)):
+        for target, machine, ie, mod, dtp in (("armv7-linux", 40, 19, 17, 18),
+                                              ("riscv32-linux", 243, 10, 6, 8),
+                                              ("i386-linux", 3, 14, 35, 36)):
             for mode, args in (("exe", ["--exe", src]), ("shared", ["-shared", src]),
                                ("multi", ["--link", "-shared", src, other])):
                 out = os.path.join(td, f"{target}-{mode}")
@@ -166,42 +167,62 @@ int main(void) { t += 3; z = 4; return t == 8 && z == 4 ? 0 : 1; }
                     if tag == 0:
                         break
                     tags[tag] = val
-                # Executables use 12-byte RELA; ARM shared uses REL (8), RV32 RELA (12).
+                # ARM and i386 shared libraries use REL. Other outputs use RELA.
                 if mode != "exe" and machine in (40, 3):
                     rel_off, rel_sz = tags[17], tags[18]
                     stride = tags.get(19, 8) or 8
                 else:
                     rel_off, rel_sz = tags[7], tags[8]
                     stride = tags.get(9, 12) or 12
-                relocs, slots, values, names = set(), set(), set(), set()
+                relocs, slots, values, names = {}, set(), set(), set()
+                resolver = b"___tls_get_addr" if machine == 3 else b"__tls_get_addr"
+                found_resolver = False
                 for pos in range(0, rel_sz, stride):
                     addr, info = struct.unpack_from("<II", b, v2o(rel_off) + pos)
                     assert addr not in relocs, (target, mode, "overlapping relocations", hex(addr))
-                    relocs.add(addr)
-                    if (info & 0xff) != reltype:
+                    rtype, index = info & 0xff, info >> 8
+                    relocs[addr] = (rtype, index)
+                    if mode == "exe":
+                        assert rtype not in (mod, dtp), (target, rtype)
+                    else:
+                        assert rtype != ie, (target, mode, rtype)
+                    sym = v2o(tags[6]) + index * 16
+                    name, offset, _, kind = struct.unpack_from("<IIIB", b, sym)
+                    symbol = b[v2o(tags[5]) + name:].split(b"\0", 1)[0]
+                    if symbol == resolver:
+                        found_resolver = True
+                    if rtype != (ie if mode == "exe" else mod):
                         continue
                     slots.add(addr)
-                    sym = v2o(tags[6]) + (info >> 8) * 16
-                    name, offset, _, kind = struct.unpack_from("<IIIB", b, sym)
                     assert kind & 15 == 6 and offset + 4 <= tls[2], (target, mode, kind, offset)
                     values.add(struct.unpack_from("<I", b, tls[0] + offset)[0])
                     if kind == 0x16:  # STB_GLOBAL | STT_TLS
-                        names.add(b[v2o(tags[5]) + name:].split(b"\0", 1)[0])
-                assert values == ({5, 0, 9, 13} if mode == "multi" else {5, 0}), (target, mode, values)
+                        names.add(symbol)
+                        assert b[sym + 13] == (3 if symbol == b"t" else 0), symbol
+                assert found_resolver == (mode != "exe"), (target, mode, resolver)
+                assert values == ({5, 0, 7, 9, 13} if mode == "multi" else {5, 0, 7}), (target, mode, values)
+                assert len(slots) == len(values), (target, mode, "duplicate TLS slots", slots)
                 if mode != "exe":
                     assert names == ({b"t", b"u"} if mode == "multi" else {b"t"}), names
+                    # Every module relocation has a matching offset for the same symbol.
+                    offsets = {addr: idx for addr, (rtype, idx) in relocs.items() if rtype == dtp}
+                    assert offsets == {addr + 4: relocs[addr][1] for addr in slots}, offsets
                 if machine == 243:
-                    # Each mv a0,tp must be followed by LUI/ADDI or AUIPC/ADDI
-                    # that actually addresses one of the relocated GOT slots.
+                    # LUI/ADDI + load (IE), or AUIPC/ADDI + resolver call (GD).
                     used = set()
                     off, va, size = loads[0]
                     for pos in range(off, off + size - 15, 4):
-                        mv, hi, lo, lw = struct.unpack_from("<IIII", b, pos)
-                        if mv != 0x20513 or lw != 0x5a583:
-                            continue
-                        assert hi & 0xfff == (0x5b7 if mode == "exe" else 0x597)
-                        assert lo & 0xfffff == 0x58593
-                        pc = 0 if mode == "exe" else va + pos - off + 4
+                        prev, hi, lo, tail = struct.unpack_from("<IIII", b, pos)
+                        if mode == "exe":
+                            if prev != 0x20513 or tail != 0x5a583:
+                                continue
+                            assert hi & 0xfff == 0x5b7 and lo & 0xfffff == 0x58593
+                            pc = 0
+                        else:
+                            if hi & 0xfff != 0x517 or tail & 0xfff != 0xef:
+                                continue
+                            assert lo & 0xfffff == 0x50513
+                            pc = va + pos - off + 4
                         used.add(pc + (hi & ~0xfff) + (lo >> 20) - ((lo >> 31) << 12))
                     assert used == slots, (mode, used, slots)
 
