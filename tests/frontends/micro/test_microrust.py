@@ -296,15 +296,84 @@ def test_tier3b_features():
     )
 
 
+def test_tier4a_borrow_and_init():
+    # Valid: initialized on both branches + moved variable restored by reassignment
+    run_rs(
+        """
+        struct BoxVal { v: i32 }
+        fn take(b: BoxVal) -> i32 { b.v }
+        fn main() -> i32 {
+            let mut x: i32;
+            if 1 < 2 { x = 10; } else { x = 20; }
+            let mut b = BoxVal { v: x };
+            let r1: i32 = take(b);
+            b = BoxVal { v: 5 };
+            let r2: i32 = take(b);
+            println!("{}", r1 + r2);
+            0
+        }
+        """,
+        expect_out="15",
+    )
+
+    # Error: uninitialized read
+    err = run_rs(
+        "fn main() -> i32 {\n    let x: i32;\n    println!(\"{}\", x);\n    0\n}\n",
+        expect_fail=True,
+    )
+    assert "uninitialized" in err, f"expected uninitialized diagnostic, got: {err!r}"
+
+    # Error: partial branch init
+    err = run_rs(
+        "fn main() -> i32 {\n    let mut x: i32;\n    if 1 < 2 { x = 1; }\n    println!(\"{}\", x);\n    0\n}\n",
+        expect_fail=True,
+    )
+    assert "uninitialized" in err, f"expected partial-init diagnostic, got: {err!r}"
+
+    # Error: use after move
+    err = run_rs(
+        """
+        struct S { a: i32 }
+        fn drop_s(s: S) -> i32 { s.a }
+        fn main() -> i32 {
+            let s = S { a: 7 };
+            let r = drop_s(s);
+            println!("{}", s.a + r);
+            0
+        }
+        """,
+        expect_fail=True,
+    )
+    assert "moved" in err, f"expected moved diagnostic, got: {err!r}"
+
+    # Error: &mut self on immutable variable
+    err = run_rs(
+        """
+        struct C { n: i32 }
+        impl C {
+            fn inc(&mut self) { self.n += 1; }
+        }
+        fn main() -> i32 {
+            let c = C { n: 0 };
+            c.inc();
+            0
+        }
+        """,
+        expect_fail=True,
+    )
+    assert "cannot borrow immutable" in err, f"expected mut-borrow diagnostic, got: {err!r}"
+
+
 def main():
     test_examples()
     test_core_language()
     test_tier2_features()
     test_tier3a_features()
     test_tier3b_features()
+    test_tier4a_borrow_and_init()
     test_diagnostics()
     test_verilog()
-    print("microrust Tier 1+2+3A+3B: all tests passed")
+    print("microrust/rust Tier 1+2+3A+3B+4A: all tests passed")
 
 
 if __name__ == "__main__":

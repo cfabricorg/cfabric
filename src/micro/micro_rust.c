@@ -10,6 +10,7 @@ void micro_rust_to_c(const char *src, MicroBuf *out) {
     rs_module_init(&mod);
     rs_parse_module(src, &mod);
     rs_check_module(&mod);
+    rs_borrow_check_module(&mod);
     rs_fold_module(&mod);
     rs_emit_c(&mod, out);
     rs_module_free(&mod);

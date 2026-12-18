@@ -499,6 +499,9 @@ void rs_parse_module(const char *src, RsModule *mod);
 /* Semantic check: scopes, mutability, types, arity, struct fields (check.c) */
 void rs_check_module(RsModule *mod);
 
+/* Init, move, and subset mutable-borrow analysis (borrow.c) */
+void rs_borrow_check_module(RsModule *mod);
+
 /* Constant folding pass (fold.c) */
 void rs_fold_module(RsModule *mod);
 

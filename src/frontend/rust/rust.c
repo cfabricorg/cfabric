@@ -25,6 +25,7 @@ void rust_compile_pipeline(const char *source, const char *path) {
     rs_module_init(&mod);
     rs_parse_module(source, &mod);
     rs_check_module(&mod);
+    rs_borrow_check_module(&mod);
     rs_fold_module(&mod);
     rs_emit_c(&mod, &out);
     rs_module_free(&mod);
