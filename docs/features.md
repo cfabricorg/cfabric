@@ -79,7 +79,15 @@ Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[h
 - **Z80**: CP/M `.COM`, ZX Spectrum `.SNA`, MSX1 `.ROM`.
 - **6502**: C64 `.prg`, Apple II, Apple I.
 - **68000**: Atari ST, Amiga.
-- **8086**: MS-DOS real-mode `.COM`/`.EXE`.
+- **8086**: MS-DOS real-mode `.COM`/`.EXE` with an embedded DOS C runtime.
+- **IA-32 MS-DOS protected mode (`--target=i386-dos`)**: compact MZ `.EXE`
+  with a real-mode stub that loads a ROM/default command-line file, installs a
+  load-relative GDT and switches directly to ring-0 32-bit protected mode
+  (`CR0.PE`, no DPMI/VCPI host), then returns to real mode for DOS output and
+  termination. Includes port-I/O/VGA support, the `gb_dos.c` Game Boy front end
+  (Mode X page flipping, dirty per-page shadows, LCD-off progress/turbo in
+  DOSBox) and a native VGA mode 13h Mandelbrot demo. See
+  [`dos32-target.md`](dos32-target.md).
 - **PDP-11**: raw image with DL11 console.
 
 ### JVM
@@ -152,6 +160,7 @@ compiles itself and binds into the image, on the native targets only.
 
 - **In-process JIT** with W^X executable slabs (`MAP_JIT` on Apple silicon, `mprotect` elsewhere), including a correct nested-JIT strategy.
 - **AOT/object output**: `-c` emits ELF, Mach-O, COFF or wasm objects; `--exe`, `-shared`, `-dynamiclib` produce executables and shared libraries.
+- **MS-DOS MZ output**: `--target=i386-dos` (or `--os=dos` with IA-32) emits a compact 32-bit protected-mode `.EXE` with no hosted runtime layer; see [`dos32-target.md`](dos32-target.md).
 - **Self-contained Linux/BSD ELF64 images**: direct executables, multi-TU/object links and shared libraries for x86-64, AArch64 and RV64, including thread-local storage (`PT_TLS`, `.tdata`/`.tbss`, `STT_TLS`). Executables and non-PIC objects use initial-exec TPOFF/TPREL relocations; PIC objects and shared libraries use general-dynamic TLS (16-byte GOT `tls_index` pairs with DTPMOD/DTPOFF relocations and `__tls_get_addr` calls) so libraries can be `dlopen`ed without startup preload. Repeated references share one GOT `tls_index`/TLSDESC pair per symbol. Compiler-generated TLSDESC objects (x86-64 `-mtls-dialect=gnu2`, AArch64 Clang default, RV64 `-mtls-dialect=desc`) are accepted and linked through 16-byte GOT descriptor pairs with `R_*_TLSDESC` dynamic relocations (OpenBSD TLSDESC objects are rejected). RV64 BSD executables use native FreeBSD/NetBSD/OpenBSD startup helpers; QEMU coverage includes FreeBSD/OpenBSD RV64. OpenBSD executables use link-time static TP offsets because its `ld.so` lacks dynamic TLS relocations; OpenBSD shared TLS objects are structurally emitted but not runtime-preloaded. CFabric codegen supports `-mtls-dialect=desc` on x86-64, AArch64 and RV64 ELF targets (general-dynamic remains the default).
 - **Additional TLS surfaces**: self-contained arm64 Mach-O executables/dylibs and x86-64 Mach-O executables use `__thread_vars`/`__thread_data` TLV descriptors with `MH_HAS_TLV_DESCRIPTORS` and per-thread exports (x86-64 Mach-O dylib TLS remains unsupported); Windows x64 and IA-32 PE executables and DLLs emit `.tls` templates/TLS directories and use the loader-written `_tls_index` (x64 accesses via `GS:[0x58]`, IA-32 via `FS:[0x2C]`), while ARM64 PE32+ executables emit `.tls` templates/TLS directories using the TEB `x18` pointer but remain module-0 executable-only; hosted ELF32 ARMv7/RV32/i386 images emit `PT_TLS` and `STT_TLS` symbols. Executables use initial-exec TLS. Shared libraries use general-dynamic TLS with 8-byte GOT pairs, allowing `dlopen` without startup preload.
 - **Separate compilation and linking**: `--link`, `--jobs[=N]`, parallel translation-unit compilation, symbol relocation finalisation, ARM64 `bl rel26` veneers, GC of unreachable functions (`--gc-functions`, `--keep-function`).
@@ -191,7 +200,8 @@ CFabric compiles and runs production-scale C:
 - **Doom** (`doomgeneric`, 82 translation units), playable via the shareware IWAD.
 - **Unmodified SQLite 3.55** 9.8 MB amalgamation plus `shell.c`.
 - A **Game Boy emulator**, **TIGR** rasteriser, and Eric Graham's 1987 **Juggler** raytracer.
-- Retro Mandelbrot demos on Z80, Game Boy, 6502, 68000 and PDP-11.
+- Retro Mandelbrot demos on Z80, Game Boy, 6502, 68000, PDP-11 and native IA-32 VGA/MS-DOS.
+- The Game Boy core also runs in DOSBox classic through the 32-bit protected-mode `gb_dos.c` front end (no DPMI host required).
 - **Self-hosting**: all 16 compiler translation units compile, link and run through CFabric itself.
 
 ---
@@ -214,6 +224,7 @@ Across 20 C99 benchmarks on Apple Silicon ARM64:
 - Differential fuzzing across native and wasm targets.
 - ASan/UBSan CI, QEMU oracles for RV64, RV32, Xtensa, OpenRISC, ARM32, PPC32 and MIPS32, Wine/`llvm-readobj` for Windows, Verilator/Yosys/nextpnr for FPGA.
 - Micro-language sample and conformance suites (reported 55/55 native + Verilator), Fab suite, JVM differential suite (49/49), GPU launch probes.
+- DOSBox suites for real-mode 8086 `.COM`/`.EXE` and 32-bit protected-mode MZ images (`make test-8086-dosbox`, `make test-dos32-dosbox`), covering runtime I/O, 64-bit smoke code, the native VGA Mandelbrot demo and Game Boy/DOS front-end hash parity.
 - Runtime capabilities (`make test-rt`) and channel designs (`make test-fifo`): native and Verilator agreement, determinism of the synthesized netlist, a reserved-namespace error path, and Yosys synthesis of the generated top.
 
 ---
@@ -229,6 +240,7 @@ Across 20 C99 benchmarks on Apple Silicon ARM64:
 - **Foreign aggregate returns** do not follow the platform ABI; use an out-parameter or keep the callee CFabric-compiled.
 - **Capacity ceilings** are static (65,534 nodes, 512 locals/function, etc.).
 - Micro-languages and several retro/embedded backends are explicitly experimental.
+- **32-bit MS-DOS target** uses flat ring-0 segments with a 64 KiB ROM window; it has no DPMI, hosted DOS C runtime, x87 lowering, far/huge memory model or file/network API layer beyond the real-mode stub. See [`dos32-target.md`](dos32-target.md).
 - A channel has one consumer and up to four producers (the RTL arbiter grants
   one writer per cycle). Fan-out — one producer, several consumers — still
   needs a delivery guarantee and does not exist. Pipeline kernels take no parameters and use
