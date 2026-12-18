@@ -115,6 +115,13 @@ typedef enum {
     CF_RT_CAP_LISP_CAPTURES,   /* whether the last compile needs the capture VM */
     CF_RT_CAP_SCHED_NEXT,  /* which actor runs next: round-robin over readiness */
     CF_RT_CAP_ACTOR_NEXT,  /* actor-facing alias of the scheduler decision */
+    CF_RT_CAP_GC_INIT,     /* create a tracing GC heap */
+    CF_RT_CAP_GC_SET_TRACE,/* install language trace/cleanup hooks */
+    CF_RT_CAP_GC_SET_ROOT, /* install language root-scan hook */
+    CF_RT_CAP_GC_SET_STRESS,/* collect before every allocation */
+    CF_RT_CAP_GC_ALLOC,    /* allocate a traced payload object */
+    CF_RT_CAP_GC_MARK,     /* mark a payload object from a hook */
+    CF_RT_CAP_GC_COLLECT,  /* run a full collection */
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -153,7 +160,7 @@ bool cf_rt_cap_keep_call(CfRtCap cap);
  * helpers a TS program calls by their own names, so the unit is selected by
  * language rather than by a token in the source. */
 enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
-       CF_RT_GROUP_COUNT = 3 };
+       CF_RT_GROUP_GC = 3, CF_RT_GROUP_COUNT = 4 };
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name
  * unless the runtime already owns the symbol (the TypeScript runtime's helpers

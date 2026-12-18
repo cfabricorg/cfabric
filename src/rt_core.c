@@ -223,7 +223,11 @@ char *cf_rt_core_link_text(void) {
         if (cf_link_lookup(symbol)) continue;          /* the program defines it */
         if (cf_link_reloc_pending(symbol)) need[cf_rt_cap_group(cap)] = true;
     }
-    if (!need[CF_RT_GROUP_C] && !need[CF_RT_GROUP_TS]) return NULL;
+    bool any_need = false;
+    for (int g = 0; g < CF_RT_GROUP_COUNT; g++) {
+        if (need[g]) { any_need = true; break; }
+    }
+    if (!any_need) return NULL;
 
     char *text = malloc(RT_CORE_SOURCE_MAX);
     if (!text) cf_die(0, "cannot allocate CORE runtime source");

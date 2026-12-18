@@ -41,6 +41,22 @@ static const char s_ts_core_prelude[] =
 #include "ts_core_prelude.inc"
 ;
 
+/* Shared tracing GC core, generated from src/runtime/gc/gc_core.c. */
+static const char s_gc_core_prelude[] =
+    "typedef unsigned long size_t;\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "void *malloc(size_t);\n"
+    "void free(void *);\n"
+    "void *calloc(size_t, size_t);\n"
+    "void *realloc(void *, size_t);\n"
+    "void abort(void);\n";
+
+static const char s_gc_core_unit[] =
+#include "gc_core_unit.inc"
+;
+
 /* JSON is embedded whole: one unit defines both entry points, and binding by
  * symbol picks up both. Generated from ts_json.c (see tools/gen_ts_json_unit.py). */
 static const char s_ts_json_unit[] =
@@ -1442,6 +1458,84 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_LISP,
     },
+    [CF_RT_CAP_GC_INIT] = {
+        .name       = "cfrt_gc_init",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .nparams    = 0,
+        .summary    = "GC: create a tracing heap (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_GC,
+        .source     = s_gc_core_unit,
+    },
+    [CF_RT_CAP_GC_SET_TRACE] = {
+        .name       = "cfrt_gc_set_trace",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID, TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1, 1, 1 },
+        .nparams    = 4,
+        .summary    = "GC: install trace/cleanup callbacks (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_GC,
+    },
+    [CF_RT_CAP_GC_SET_ROOT] = {
+        .name       = "cfrt_gc_set_root",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1, 1 },
+        .nparams    = 3,
+        .summary    = "GC: install root-scan callback (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_GC,
+    },
+    [CF_RT_CAP_GC_SET_STRESS] = {
+        .name       = "cfrt_gc_set_stress",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_U32 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "GC: collect before every allocation when enabled (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_GC,
+    },
+    [CF_RT_CAP_GC_ALLOC] = {
+        .name       = "cfrt_gc_alloc",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_U64, TY_U32 },
+        .param_ptr  = { 1, 0, 0 },
+        .nparams    = 3,
+        .summary    = "GC: allocate a traced payload object (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_GC,
+    },
+    [CF_RT_CAP_GC_MARK] = {
+        .name       = "cfrt_gc_mark",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "GC: mark a payload object from a hook (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_GC,
+    },
+    [CF_RT_CAP_GC_COLLECT] = {
+        .name       = "cfrt_gc_collect",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "GC: run a full collection (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_GC,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -1450,6 +1544,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_C] = NULL,
     [CF_RT_GROUP_TS] = s_ts_core_prelude,
     [CF_RT_GROUP_LISP] = NULL,
+    [CF_RT_GROUP_GC] = s_gc_core_prelude,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

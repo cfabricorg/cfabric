@@ -127,6 +127,7 @@ compiles itself and binds into the image, on the native targets only.
 | `cfrt_fifo_*` | Channel between FSMDs (1 consumer, ≤4 producers): init/push/pop/count | ✅ ≤4 producers | ✅ module |
 | `cfrt_sched_next` | Which ready actor runs next: round-robin over a mask | ✅ | ✅ |
 | `cfrt_mix32` | 32-bit hash combine | ✅ | — |
+| `cfrt_gc_*` | Shared precise mark-sweep GC core: init/hooks/alloc/mark/collect/stress | ✅ | — |
 | `cfrt_ts_*` | The TypeScript runtime (26 helpers) | ✅ | — |
 | `cfrt_lisp_*` | A Lisp reader/evaluator over a caller-owned heap | ✅ | — |
 | `cfrt_lisp_compile` | Source in, bytecode out: the reader and compiler, on the host | ✅ | — |
@@ -136,9 +137,12 @@ compiles itself and binds into the image, on the native targets only.
 - `CORE` capabilities are C source the catalog carries: the compiler compiles it
   with its own frontend and binds it into the image — by address in the JIT, as
   a second object under `--exe`, as one more translation unit under `--link`.
-  `cfrt_mix32` and the whole TypeScript runtime are `CORE`; that path is
-  native-only, so `--verilog` refuses it by name, and `-c` refuses it too (one
-  object is one unit). A capability a hardware kernel can call must stay a node.
+  `cfrt_mix32`, the TypeScript runtime and the shared `cfrt_gc_*` tracing GC are
+  `CORE`; that path is native-only, so `--verilog` refuses it by name. The C
+  frontend refuses CORE under `-c` because one object is one unit; Wren native
+  `-c` emits an object referencing the GC core symbols that must be linked with
+  that core unit. `--exe`/`--link`/JIT bind the core automatically. A capability
+  a hardware kernel can call must stay a node.
 - The caller owns the storage for the ring, arena and channel, so the frontend
   can state a bound the hardware can size.
 - A channel is the one capability that is not a circuit: it becomes handshake

@@ -994,6 +994,66 @@ def case_prelude_fresh(tmp):
     return "matches headers", "native"
 
 
+def case_gc_fresh(tmp):
+    """The generated GC core unit must match src/runtime/gc/gc_core.c."""
+    tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
+    source = os.path.join(ROOT, "src", "runtime", "gc", "gc_core.c")
+    out = os.path.join(tmp, "gc_core_unit.inc")
+    r = subprocess.run([sys.executable, tool, out, source], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    with open(out) as f:
+        generated = f.read()
+    with open(os.path.join(ROOT, "src", "ir", "gc_core_unit.inc")) as f:
+        committed = f.read()
+    assert generated == committed, (
+        "src/ir/gc_core_unit.inc is stale: python3 tools/gen_core_unit.py "
+        "src/ir/gc_core_unit.inc src/runtime/gc/gc_core.c")
+    return "matches gc_core.c", "native"
+
+
+def case_gc_core(tmp):
+    """The shared tracing GC core allocates, traces, collects and stresses."""
+    src = """
+#include <stdio.h>
+typedef struct Node { int v; struct Node *next; } Node;
+static void *heap;
+static Node *root;
+static void trace(void *ctx, void *obj, unsigned int kind) {
+    (void)ctx; (void)kind;
+    Node *n = (Node *)obj;
+    if (n->next) cfrt_gc_mark(heap, n->next);
+}
+static void roots(void *ctx) {
+    (void)ctx;
+    if (root) cfrt_gc_mark(heap, root);
+}
+int main(void) {
+    heap = cfrt_gc_init();
+    cfrt_gc_set_trace(heap, (void *)trace, 0, heap);
+    cfrt_gc_set_root(heap, (void *)roots, heap);
+    root = (Node *)cfrt_gc_alloc(heap, sizeof(Node), 1u);
+    root->v = 7; root->next = 0;
+    for (int i = 0; i < 5; i++) {
+        Node *n = (Node *)cfrt_gc_alloc(heap, sizeof(Node), 1u);
+        n->v = i; n->next = root; root = n;
+    }
+    int sum = 0;
+    for (Node *n = root; n; n = n->next) sum += n->v;
+    printf("%d\\n", sum);
+    cfrt_gc_set_stress(heap, 1u);
+    Node *keep = (Node *)cfrt_gc_alloc(heap, sizeof(Node), 1u);
+    keep->v = 99; keep->next = 0;
+    root = keep;
+    cfrt_gc_collect(heap);
+    printf("%d\\n", root->v);
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "gc_core")
+    assert rc == 0 and out == "17\n99", f"gc core: rc={rc} out={out!r}"
+    return "alloc/trace/collect/stress", "native"
+
+
 def case_deterministic(tmp):
     src = """
 int main(void) {
@@ -1020,7 +1080,8 @@ def case_list(tmp):
     for name in ("cfrt_crc32", "cfrt_sat_add_i16", "cfrt_mix32", "cfrt_sched_next",
                  "cfrt_actor_init", "cfrt_actor_send", "cfrt_actor_recv",
                  "cfrt_actor_ready", "cfrt_actor_next", "cfrt_pool8_alloc",
-                 "cfrt_block_copy8", "cfrt_block_fill8"):
+                 "cfrt_block_copy8", "cfrt_block_fill8", "cfrt_gc_init",
+                 "cfrt_gc_alloc", "cfrt_gc_mark", "cfrt_gc_collect"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     return "listed", "native"
@@ -1063,6 +1124,8 @@ CASES = [
     ("lisp_fresh", case_lisp_fresh),
     ("lisp_vm_fresh", case_lisp_vm_fresh),
     ("lisp_vm_capture_fresh", case_lisp_vm_capture_fresh),
+    ("gc_fresh", case_gc_fresh),
+    ("gc_core", case_gc_core),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),

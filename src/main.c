@@ -1470,6 +1470,8 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
     char *unit = NULL;
     if (lang == CF_LANG_TS) {
         unit = cf_rt_core_group_text(CF_RT_GROUP_TS);
+    } else if (lang == CF_LANG_WRENNATIVE) {
+        unit = cf_rt_core_group_text(CF_RT_GROUP_GC);
     } else {
         /* Reuse the translation unit. A pipe cannot be opened a second time. */
         unit = cf_rt_core_unit_text(source);
@@ -3295,7 +3297,7 @@ int main(int argc, char **argv) {
     HostedPending pending;
     bool rt_core_used = !object && (g_cf.cli_flags & CLI_HOSTED) &&
                         ((lang == CF_LANG_C && source && cf_rt_core_used(source)) ||
-                         lang == CF_LANG_TS);
+                         lang == CF_LANG_TS || lang == CF_LANG_WRENNATIVE);
     hosted_pending_begin(&pending, input_arg, out_path, lang, object, rt_core_used);
     pending.source = source;
     /* A HolyC #exe block can print during compilation. Keep stdout a valid
@@ -3323,13 +3325,17 @@ int main(int argc, char **argv) {
     {
 #if CF_FRONTEND_C
         /* Executables bind a second object, while the JIT binds by address. */
-        cf_rt_core_set_supported(!object);
+        cf_rt_core_set_supported(!object || lang == CF_LANG_WRENNATIVE);
         if (lang == CF_LANG_C && !(g_cf.cli_flags & CLI_HOSTED))
             cf_rt_core_prepare(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : input_arg);
 #endif
 #if CF_FRONTEND_TS
         if (ts_jit)
             cf_rt_core_prepare_group(CF_RT_GROUP_TS, "<ts runtime>");
+#endif
+#if CF_LEGACY_MICRO
+        if (lang == CF_LANG_WRENNATIVE && !(g_cf.cli_flags & CLI_HOSTED))
+            cf_rt_core_prepare_group(CF_RT_GROUP_GC, "<wren gc runtime>");
 #endif
         cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL :
                             stdin_source ? "<stdin>" : input_arg);

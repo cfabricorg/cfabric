@@ -1008,6 +1008,38 @@ buf, cap)`, snprintf-like) instead of calling `write`: the unit stays
 freestanding, and the caller decides where characters go. Lists, dotted pairs,
 symbols and negative numbers all print from the heap alone.
 
+### The shared tracing GC core
+
+Language runtimes that need cycles and heap values share one CORE group,
+`CF_RT_GROUP_GC`, generated from `src/runtime/gc/gc_core.c` into
+`src/ir/gc_core_unit.inc`:
+
+```c
+void *heap = cfrt_gc_init();
+cfrt_gc_set_trace(heap, (void *)trace, (void *)cleanup, heap);
+cfrt_gc_set_root(heap, (void *)scan_roots, heap);
+Node *n = (Node *)cfrt_gc_alloc(heap, sizeof(Node), 1u);
+```
+
+The core owns opaque allocation headers, the object list, mark-stack state,
+precise non-moving mark/sweep, thresholds, `cfrt_gc_set_stress` and 16-byte
+size-class free lists for allocations up to 512 bytes. Languages only provide
+callbacks:
+
+- `trace(ctx, obj, kind)` calls `cfrt_gc_mark(heap, child)` for every reference
+  in an object; `kind` is private to the language.
+- `cleanup(ctx, obj, kind)` releases side arrays (such as map tables or list
+  vectors) when an object is swept.
+- `scan_roots(ctx)` marks module globals, shadow-stack slots or suspended fiber
+  stacks.
+
+`cfrt_gc_alloc` returns the payload pointer after the internal header, so
+language value structs do not embed GC fields. The GC core is CORE: it is
+compiled once and bound by the JIT, linked as the second object for `-o`/`--exe`,
+or linked as an extra TU under `--link`. The Wren native profile supplies the
+tracing hooks for strings, objects, lists, maps, closures and upvalue cells and
+keeps its differential suite running under `CF_WREN_NATIVE_GC_STRESS=1`.
+
 ### The shape a circuit can run
 
 A tree-walk recurses and an FSMD cannot, so the hardware-safe shape of the

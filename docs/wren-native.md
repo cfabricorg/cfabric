@@ -119,29 +119,35 @@ Explicitly outside this slice:
 
 ## Runtime, GC and dispatch
 
-The generated translation unit is self-contained:
+The generated program pairs a Wren-specific translation unit with CFabric's
+shared CORE GC unit:
 
 - `WrnVal` is a compact 24-byte tagged struct (`tag`, `boolean`, `num`, and a
   union of payload pointers for `STR`, `OBJ`, `CLASS`, `LIST` and `MAP`). This
   avoids NaN-tagging while keeping value copies and field/collection storage
   small; specializing/unboxing locals further is a later optimization.
-- Strings (`WrnStr`), instances (`WrnObj`), lists, maps, closures (`WrnClosure`)
-  and upvalue cells (`WrnCell`) begin with a `WrnGC` header and are linked on an
-  allocation list. A collection is a precise, non-moving mark-and-sweep pass.
-  There are no finalizers or generational barriers yet.
-- Swept blocks up to 512 bytes are recycled through 16-byte size-class free
-  lists before falling back to libc `malloc`; larger blocks are returned to
-  libc immediately.
-- Roots are module globals, a compiler-managed shadow root stack, and every
+- Wren objects (`WrnStr`, `WrnObj`, `WrnList`, `WrnMap`, `WrnClosure` and
+  `WrnCell`) are allocated from CFabric's shared tracing **GC core**
+  (`CF_RT_GROUP_GC`, `cfrt_gc_*`). The core owns the internal object headers,
+  allocation lists, precise non-moving mark-and-sweep pass, thresholds, GC-stress
+  mode, and 16-byte size-class free lists for blocks up to 512 bytes.
+- Wren supplies only language hooks: `wrn_gc_trace` marks object fields, list
+  items, map keys/values, closure receivers/upvalue cells and cell values;
+  `wrn_gc_cleanup` frees each object's side arrays; and `wrn_gc_scan_roots` marks
+  module globals and shadow-root slots. The GC core calls `cfrt_gc_mark` back
+  into those hooks and compacts mark/sweep/free-list state in one place for all
+  languages. There are no finalizers or generational barriers yet.
+- Roots are module globals, a compiler-managed shadow root stack registered
+  with the GC core as a root-scan callback, and every
   method's object `self`, parameters, locals and expression temporaries that
   can actually hold a GC-managed value. Numeric/boolean temporaries are not
   rooted. Generated frames initialize all root slots to `null`, root the
   relevant slots for the whole call, and pop back to their saved base at every
   return. Locals are kept live conservatively until the frame returns; liveness
   narrowing is a later optimization. Up to 65,536 root slots are available.
-- `CF_WREN_NATIVE_GC_STRESS=1` collects before every object/string allocation.
-  The differential suite runs under this mode, including an allocation-heavy
-  loop with nested getters and string concatenation.
+- `CF_WREN_NATIVE_GC_STRESS=1` enables the core's collect-before-every-allocation
+  mode. The differential suite runs under this mode, including allocation-heavy
+  loops with nested getters, closures and string concatenation.
 - `WrnObj` has a class pointer, field count and inline `WrnVal` field storage.
 - Module imports are resolved at compile time (relative to the importer path,
   with `.wren` appended when absent) and all modules are merged into one
@@ -187,9 +193,14 @@ The generated translation unit is self-contained:
   unboxed body when the guard passes; otherwise it executes the generic boxed
   body unchanged. This is a guarded fast path, not a semantic assumption: a
   call such as `id("text")` takes the generic path and still returns `"text"`.
-- The runtime is emitted in the same C translation unit (no external CFabric
-  runtime library), so `-c` objects and executables remain self-contained apart
-  from libc.
+- Wren value/method/GC-hook helpers are emitted alongside the program, while the
+  heap/collector itself is the shared CFabric CORE capability group
+  `CF_RT_GROUP_GC`. The JIT compiles and binds that core unit before the program;
+  `-o`/`--exe` links it as a companion object; `--link` links it as one more
+  translation unit. A `-c` object refers to the `cfrt_gc_*` core symbols and
+  therefore needs the GC core unit linked alongside it (use the JIT or `-o` for
+  a directly runnable binary). The CORE GC unit is native-only, like the Wren
+  native profile itself.
 
 Runtime helpers implement checked arithmetic, equality, string concatenation,
 field access, GC-aware allocation, dispatch, printing and runtime errors.
