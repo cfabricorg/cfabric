@@ -409,6 +409,11 @@ static void dump_expr(const RsExpr *e, MicroBuf *out, int depth) {
         dump_expr(e->u.try_expr.expr, out, depth);
         mb_putc(out, '?');
         break;
+    case RS_EXPR_ASSERT:
+        mb_puts(out, "assert!(");
+        dump_expr(e->u.assert_expr.cond, out, depth);
+        mb_putc(out, ')');
+        break;
     }
 }
 

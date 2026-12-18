@@ -503,6 +503,46 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             mb_puts(out, ".len)");
             break;
         }
+        if (((e->u.method_call.receiver->type >= RS_TY_I8 &&
+              e->u.method_call.receiver->type <= RS_TY_USIZE) ||
+             e->u.method_call.receiver->type == RS_TY_F32 ||
+             e->u.method_call.receiver->type == RS_TY_F64) &&
+            e->u.method_call.args.count == 1) {
+            RsExpr *rv = e->u.method_call.receiver;
+            RsExpr *arg = e->u.method_call.args.items[0];
+            const char *mn = e->u.method_call.name;
+            size_t ml = e->u.method_call.name_len;
+            const char *bits = (rv->type == RS_TY_U64 || rv->type == RS_TY_I64 ||
+                                rv->type == RS_TY_USIZE || rv->type == RS_TY_ISIZE)
+                ? "64u" : "32u";
+            if (ml == 12 && memcmp(mn, "wrapping_add", 12) == 0) {
+                mb_puts(out, "(("); emit_expr(ctx, rv); mb_puts(out, ") + ("); emit_expr(ctx, arg); mb_puts(out, "))"); break;
+            }
+            if (ml == 12 && memcmp(mn, "wrapping_sub", 12) == 0) {
+                mb_puts(out, "(("); emit_expr(ctx, rv); mb_puts(out, ") - ("); emit_expr(ctx, arg); mb_puts(out, "))"); break;
+            }
+            if (ml == 12 && memcmp(mn, "wrapping_mul", 12) == 0) {
+                mb_puts(out, "(("); emit_expr(ctx, rv); mb_puts(out, ") * ("); emit_expr(ctx, arg); mb_puts(out, "))"); break;
+            }
+            if (ml == 11 && memcmp(mn, "rotate_left", 11) == 0) {
+                mb_puts(out, "((("); emit_expr(ctx, rv); mb_puts(out, ") << ("); emit_expr(ctx, arg);
+                mb_puts(out, ")) | (("); emit_expr(ctx, rv); mb_printf(out, ") >> (%s - (", bits);
+                emit_expr(ctx, arg); mb_puts(out, "))))"); break;
+            }
+            if (ml == 12 && memcmp(mn, "rotate_right", 12) == 0) {
+                mb_puts(out, "((("); emit_expr(ctx, rv); mb_puts(out, ") >> ("); emit_expr(ctx, arg);
+                mb_puts(out, ")) | (("); emit_expr(ctx, rv); mb_printf(out, ") << (%s - (", bits);
+                emit_expr(ctx, arg); mb_puts(out, "))))"); break;
+            }
+            if (ml == 3 && memcmp(mn, "min", 3) == 0) {
+                mb_puts(out, "(("); emit_expr(ctx, rv); mb_puts(out, ") < ("); emit_expr(ctx, arg);
+                mb_puts(out, ") ? ("); emit_expr(ctx, rv); mb_puts(out, ") : ("); emit_expr(ctx, arg); mb_puts(out, "))"); break;
+            }
+            if (ml == 3 && memcmp(mn, "max", 3) == 0) {
+                mb_puts(out, "(("); emit_expr(ctx, rv); mb_puts(out, ") > ("); emit_expr(ctx, arg);
+                mb_puts(out, ") ? ("); emit_expr(ctx, rv); mb_puts(out, ") : ("); emit_expr(ctx, arg); mb_puts(out, "))"); break;
+            }
+        }
         if (e->u.method_call.receiver->type == RS_TY_ENUM &&
             e->u.method_call.recv_struct_id >= 0 &&
             (size_t)e->u.method_call.recv_struct_id < ctx->mod->enum_count &&
@@ -637,6 +677,12 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
     case RS_EXPR_TRY:
         /* Handled directly in RS_STMT_LET; fallback emits inner expr. */
         emit_expr(ctx, e->u.try_expr.expr);
+        break;
+    case RS_EXPR_ASSERT:
+        mb_puts(out, "if (!(");
+        emit_expr(ctx, e->u.assert_expr.cond);
+        mb_printf(out, ")) { printf(\"assertion failed at line %d\\n\"); exit(1); }",
+                  e->span.line);
         break;
     }
 }
@@ -962,6 +1008,7 @@ static void emit_fn_sig(const RsModule *mod, MicroBuf *out, const RsFn *fn, bool
 
 void rs_emit_c(const RsModule *mod, MicroBuf *out) {
     mb_emit_prelude(out);
+    mb_puts(out, "extern void exit(int);\n");
 
     /* Constant items (emitted as static const for exact-width Verilog HLS). */
     for (size_t i = 0; i < mod->const_count; i++) {

@@ -429,6 +429,27 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = -1;
             break;
         }
+        if (((recv->type >= RS_TY_I8 && recv->type <= RS_TY_USIZE) ||
+             recv->type == RS_TY_F32 || recv->type == RS_TY_F64) &&
+            e->u.method_call.args.count == 1) {
+            const char *mn = e->u.method_call.name;
+            size_t ml = e->u.method_call.name_len;
+            bool is_int_only =
+                (ml == 12 && memcmp(mn, "wrapping_add", 12) == 0) ||
+                (ml == 12 && memcmp(mn, "wrapping_sub", 12) == 0) ||
+                (ml == 12 && memcmp(mn, "wrapping_mul", 12) == 0) ||
+                (ml == 11 && memcmp(mn, "rotate_left", 11) == 0) ||
+                (ml == 12 && memcmp(mn, "rotate_right", 12) == 0);
+            bool is_minmax =
+                (ml == 3 && memcmp(mn, "min", 3) == 0) ||
+                (ml == 3 && memcmp(mn, "max", 3) == 0);
+            if ((is_int_only && recv->type >= RS_TY_I8 && recv->type <= RS_TY_USIZE) ||
+                is_minmax) {
+                e->type = recv->type;
+                e->struct_id = -1;
+                break;
+            }
+        }
         if (recv->type == RS_TY_ENUM && recv->struct_id >= 0 &&
             (size_t)recv->struct_id < ctx->mod->enum_count &&
             ctx->mod->enums[recv->struct_id].has_any_payload) {
@@ -562,6 +583,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->elem_type = RS_TY_U8;
         e->elem_struct_id = -1;
         e->struct_id = rs_intern_slice((RsModule *)ctx->mod, RS_TY_U8, -1);
+        break;
+    case RS_EXPR_ASSERT:
+        check_expr(ctx, e->u.assert_expr.cond);
+        e->type = RS_TY_VOID;
+        e->struct_id = -1;
         break;
     case RS_EXPR_TRY: {
         check_expr(ctx, e->u.try_expr.expr);

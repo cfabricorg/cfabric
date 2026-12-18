@@ -178,7 +178,8 @@ typedef enum {
     RS_EXPR_TUPLE_INDEX,
     RS_EXPR_BORROW,
     RS_EXPR_BSTR,
-    RS_EXPR_TRY
+    RS_EXPR_TRY,
+    RS_EXPR_ASSERT
 } RsExprKind;
 
 typedef enum {
@@ -330,6 +331,9 @@ struct RsExpr {
             RsExpr *expr;
             int ok_variant;
         } try_expr;
+        struct {
+            RsExpr *cond;
+        } assert_expr;
     } u;
 };
 

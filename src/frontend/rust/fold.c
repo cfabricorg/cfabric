@@ -218,6 +218,9 @@ static RsExpr *fold_expr(RsFoldCtx *ctx, RsExpr *e) {
     case RS_EXPR_TRY:
         e->u.try_expr.expr = fold_expr(ctx, e->u.try_expr.expr);
         return e;
+    case RS_EXPR_ASSERT:
+        e->u.assert_expr.cond = fold_expr(ctx, e->u.assert_expr.cond);
+        return e;
     default:
         return e;
     }

@@ -860,6 +860,33 @@ def test_tier5_roadmap():
         assert res.returncode == 0, f"mod helper failed:\n{res.stderr}"
         assert res.stdout.strip() == "42", f"expected '42', got {res.stdout.strip()!r}"
 
+    # Integer wrapping_*/rotate_*/min/max methods + assert!/assert_eq!
+    run_rs(
+        """
+        fn main() -> i32 {
+            let x: u32 = 1;
+            let r: u32 = x.rotate_left(4).rotate_right(1);
+            assert_eq!(r, 8);
+            let w: u32 = x.wrapping_add(10).wrapping_mul(3).wrapping_sub(1);
+            assert!(w == 32);
+            let m: i32 = 10.min(4) + 2.max(6);
+            assert_eq!(m, 10);
+            println!("{}", r + w + (m as u32) - 8);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+    run_rs(
+        """
+        fn main() -> i32 {
+            assert_eq!(1, 2);
+            0
+        }
+        """,
+        expect_fail=True,
+    )
+
 
 def main():
     test_examples()

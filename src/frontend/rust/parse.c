@@ -799,6 +799,35 @@ static RsExpr *parse_primary(RsParser *p) {
             expect(p, RS_TOK_RPAREN);
             return e;
         }
+        if (cur(p)->kind == RS_TOK_BANG &&
+            tok.text_len == 6 && memcmp(tok.text, "assert", 6) == 0) {
+            advance(p);
+            expect(p, RS_TOK_LPAREN);
+            RsExpr *cond = parse_expr(p);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_ASSERT, tok.span);
+            e->type = RS_TY_VOID;
+            e->u.assert_expr.cond = cond;
+            return e;
+        }
+        if (cur(p)->kind == RS_TOK_BANG &&
+            tok.text_len == 9 && memcmp(tok.text, "assert_eq", 9) == 0) {
+            advance(p);
+            expect(p, RS_TOK_LPAREN);
+            RsExpr *lhs = parse_expr(p);
+            expect(p, RS_TOK_COMMA);
+            RsExpr *rhs = parse_expr(p);
+            (void)match(p, RS_TOK_COMMA);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *eq = rs_new_expr(&p->mod->arena, RS_EXPR_BINARY, tok.span);
+            eq->u.binary.op = RS_BIN_EQ;
+            eq->u.binary.lhs = lhs;
+            eq->u.binary.rhs = rhs;
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_ASSERT, tok.span);
+            e->type = RS_TY_VOID;
+            e->u.assert_expr.cond = eq;
+            return e;
+        }
         if (match(p, RS_TOK_LPAREN)) {
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, tok.span);
             const RsClosureAlias *ca = find_closure_alias(tok.text, tok.text_len);
