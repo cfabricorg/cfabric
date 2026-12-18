@@ -1579,15 +1579,22 @@ uint64_t gb_state_hash(void) {
     return h;
 }
 
-/* A bounded cart buffer for hosts without malloc (the Wasm module). */
+/* A bounded cart buffer for hosts without malloc (the Wasm module).  The
+ * MS-DOS front end loads the ROM into conventional memory before entering
+ * protected mode, so it compiles with GB_CORE_NO_ROM_STORE to keep this
+ * 1 MiB array out of the 640 KiB DOS address space. */
+#ifndef GB_CORE_NO_ROM_STORE
 static uint8_t gb_rom_store[1024 * 1024];
+#endif
 
 /* Stereo scratch used by hosts that cannot pass a pointer of their own
  * (the browser front end reads it straight out of Wasm linear memory). */
 #define GB_AUDIO_FRAMES 4096
 static int16_t gb_audio_buf[GB_AUDIO_FRAMES * 2];
 
+#ifndef GB_CORE_NO_ROM_STORE
 uint8_t *gb_rom_store_addr(void) { return gb_rom_store; }
+#endif
 uint8_t *gb_vram_addr(void) { return vram; }
 uint8_t *gb_wram_addr(void) { return wram; }
 uint8_t *gb_oam_addr(void) { return oam; }

@@ -22,6 +22,11 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **IA-32 MS-DOS protected-mode target (`--target=i386-dos`)**:
+  - Added a compact MZ `.EXE` writer and real-mode startup stub (`src/arch/bm_x86.c`, `src/arch/dos32_stub.asm`/`.inc`, `tools/gen_dos32_stub.py`) that loads a command-line ROM file (default `GAME.GB`) into a reserved 64 KiB conventional-memory window, patches a GDT whose selector bases equal the load-segment linear address, performs a direct ring-0 `CR0.PE` switch (no DPMI host required), enters 32-bit protected mode at offset `0x700`, and cleanly returns to real mode to restore VGA text mode and terminate via `INT 21h AH=4Ch`.
+  - Added DOS32 fixup relocation support to the IA-32 emitter so code, string-pool, data-arena and absolute labels are patched as offsets relative to the load base.
+  - Added `examples/c/gameboy/gb_dos.c`, a protected-mode Game Boy front end with VGA mode 13h rendering, DMG DAC palette ports, keyboard-controller scancode input, ROM loading from the boot-info block and DOSBox hash/status output; guarded the 1 MiB `gb_rom_store` in `gb_core.c` with `GB_CORE_NO_ROM_STORE`.
+  - Added `make gb-dos`, `make test-dos32-dosbox`/`test-dos32`, and `tests/backends/dos32/test_dos32_dosbox.py` covering MZ structure, 64-bit smoke code, and Mandelbrot/`dmg-acid2` state + framebuffer hash parity against native `gb_cli`.
 - **TLS final gaps: TLSDESC codegen, x86-64 Mach-O TLV, and PE DLL TLS**:
   - CFabric now accepts `-mtls-dialect=desc` (and maps `gnu2` to the same
     mode) and emits TLSDESC code and relocations for x86-64 GNU2, AArch64,

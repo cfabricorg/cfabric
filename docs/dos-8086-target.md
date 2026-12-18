@@ -180,6 +180,9 @@ command-line arguments, and a ~70 KiB `.EXE` whose code and data exceed one
 
 ## See also
 
+For 32-bit protected-mode MS-DOS MZ images (`--target=i386-dos`, no DPMI
+host required), see [`docs/dos32-target.md`](dos32-target.md).
+
 The Z80, 6502, 68000 and PDP-11 backends follow the same design: a small
 per-target encoder, an emitter, and an image writer with a `--arch` dispatch
 in `src/main.c`. The 8086 emitter is modelled on `bitstream_68k.c`; see

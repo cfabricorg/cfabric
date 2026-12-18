@@ -72,7 +72,9 @@ static bool i8086_exe_path(const char *path) {
 
 static const char *arch_label(int arch) {
     if (arch == ARCH_ARM64) return "ARM64";
-    if (arch == ARCH_X86)   return g_cf.target_cpu == CF_CPU_X86_I686 ? "i686" : "i386";
+    if (arch == ARCH_X86)
+        return g_cf.target_os == CF_OS_DOS ? "i386/MS-DOS"
+             : (g_cf.target_cpu == CF_CPU_X86_I686 ? "i686" : "i386");
     if (arch == ARCH_RV64)  return "RV64";
     if (arch == ARCH_RV32)  return "RV32";
     if (arch == ARCH_PPC32) return "PPC32";
@@ -219,8 +221,9 @@ static void print_usage(void) {
         "  --arch=i686|i386          32-bit IA-32 (i686 adds cmov/bswap/fcmov)\n"
         "  --cpu=i686|i386           IA-32 instruction level\n"
         "  --target=x86_64-windows   Cross-compile Windows x64 (PE32+/COFF)\n"
+        "  --target=i386-dos         MS-DOS 32-bit protected-mode MZ .EXE (DOSBox)\n"
         "  --target=<arch>-<os>[-abi] Select a target triple (e.g. aarch64-freebsd)\n"
-        "  --os=windows|linux|macos|freebsd|netbsd|openbsd|dragonfly\n"
+        "  --os=windows|linux|macos|freebsd|netbsd|openbsd|dragonfly|dos\n"
         "                            Target the named operating system ABI\n"
         "  --print-target            Print the resolved architecture and OS\n"
         "  --arch=xtensa           ESP32/S2/S3 (Xtensa LX6/LX7); requires --bare-metal\n"
@@ -487,6 +490,7 @@ static const char *target_os_name(int os) {
     case CF_OS_NETBSD: return "netbsd";
     case CF_OS_OPENBSD: return "openbsd";
     case CF_OS_DRAGONFLY: return "dragonfly";
+    case CF_OS_DOS: return "dos";
     default: return "unknown";
     }
 }
@@ -561,6 +565,9 @@ static bool parse_os_token(const char *s, int *os, int *sel) {
     if (!strcmp(s, "dragonfly") || !strcmp(s, "dragonflybsd")) {
         *os = CF_OS_DRAGONFLY; *sel = OS_SEL_DRAGONFLY; return true;
     }
+    if (!strcmp(s, "dos") || !strcmp(s, "msdos")) {
+        *os = CF_OS_DOS; *sel = OS_SEL_HOST; return true;
+    }
     return false;
 }
 
@@ -604,6 +611,8 @@ static void apply_target_triple(const char *triple) {
         cf_die(0, "Windows does not support architecture '%s'", target_arch_name(arch));
     if (os == CF_OS_DARWIN && arch != ARCH_ARM64 && arch != ARCH_X64)
         cf_die(0, "macOS does not support architecture '%s'", target_arch_name(arch));
+    if (os == CF_OS_DOS && arch != ARCH_X86)
+        cf_die(0, "MS-DOS 32-bit target requires IA-32 (use --target=i386-dos)");
     select_arch(arch, cpu);
     g_cf.target_os = os;
     g_os_sel = sel;
@@ -2420,6 +2429,20 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--os=windows") == 0 || strcmp(a, "--windows") == 0) {
             g_cf.target_os = CF_OS_WINDOWS; continue;
         }
+        if (strcmp(a, "--os=dos") == 0 || strcmp(a, "--os=msdos") == 0) {
+            g_cf.target_os = CF_OS_DOS;
+            if (g_cf.target_arch != ARCH_X86) g_cf.target_arch = ARCH_X86;
+            continue;
+        }
+        if (strcmp(a, "--arch=i686-dos") == 0 || strcmp(a, "--arch=i386-dos") == 0 ||
+            strcmp(a, "--target=i386-dos") == 0 || strcmp(a, "--target=i686-dos") == 0) {
+            g_cf.target_arch = ARCH_X86;
+            g_cf.target_os = CF_OS_DOS;
+            if (g_cf.target_cpu == CF_CPU_DEFAULT)
+                g_cf.target_cpu = strcmp(a, "--target=i686-dos") == 0 ||
+                                  strcmp(a, "--arch=i686-dos") == 0 ? CF_CPU_X86_I686 : CF_CPU_X86_I386;
+            continue;
+        }
         if (strcmp(a, "--os=host") == 0) {
             g_cf.target_os = HOST_OS; g_os_sel = OS_SEL_HOST; continue;
         }
@@ -2643,6 +2666,8 @@ int main(int argc, char **argv) {
     };
     g_cf.target_platform = cf_target_windows() ? "windows" : platform_names[g_os_sel];
 #endif
+    if (g_cf.target_os == CF_OS_DOS && g_cf.target_arch != ARCH_X86)
+        cf_die(0, "MS-DOS 32-bit target requires IA-32 (use --target=i386-dos)");
     if (print_target) {
         printf("target=%s-%s\n", target_arch_name(g_cf.target_arch),
                target_os_name(g_cf.target_os));
@@ -2705,6 +2730,12 @@ int main(int argc, char **argv) {
          g_cf.target_arch == ARCH_OR1K) &&
         ((g_cf.cli_flags & CLI_HOSTED) || shared))
         g_cf.cli_flags &= ~CLI_BARE_METAL;
+    if (g_cf.target_os == CF_OS_DOS) {
+        if (g_cf.target_arch != ARCH_X86)
+            cf_die(0, "MS-DOS target requires --arch=i686 (IA-32 protected mode)");
+        g_cf.cli_flags |= CLI_BARE_METAL;
+        if (!out_path) out_path = "a.exe";
+    }
     bool special_output = gpu_mode || g_cf.target_arch == ARCH_WASM ||
                           g_cf.target_arch == ARCH_LLVM ||
                           g_cf.target_arch == ARCH_JVM ||
@@ -3532,10 +3563,16 @@ int main(int argc, char **argv) {
         } else if (g_cf.target_arch == ARCH_X86) {
             if (g_cf.main_core_id < 0) cf_die(0, "--arch=i686 requires main() or kmain()");
             uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;
-            cf_bm_x86_write_elf(out_path, g_cf.jit_buf, g_cf.jit_len,
-                                g_cf.cores[g_cf.main_core_id].jit_offset,
-                                init_off, g_cf.init_core_id >= 0,
-                                (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
+            if (g_cf.target_os == CF_OS_DOS)
+                cf_bm_x86_dos32_write(out_path, g_cf.jit_buf, g_cf.jit_len,
+                                      g_cf.cores[g_cf.main_core_id].jit_offset,
+                                      init_off, g_cf.init_core_id >= 0,
+                                      (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
+            else
+                cf_bm_x86_write_elf(out_path, g_cf.jit_buf, g_cf.jit_len,
+                                    g_cf.cores[g_cf.main_core_id].jit_offset,
+                                    init_off, g_cf.init_core_id >= 0,
+                                    (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
         } else {
             if (g_cf.main_core_id < 0) cf_die(0, "--bare-metal requires main() or kmain()");
             uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;

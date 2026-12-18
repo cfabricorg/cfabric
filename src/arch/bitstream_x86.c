@@ -1558,6 +1558,39 @@ static void emit_one_core(IPCore *core) {
     emit_core_code(core);
 }
 
+/* DOS32 image: absolute references become offsets from the image base and
+ * are patched by the MZ writer once code/string/data bases are known. */
+typedef struct {
+    uint32_t off;
+    uint8_t  kind;   /* 0=data, 1=string, 2=core, 3=label */
+    uint32_t add;
+} X86DosFix;
+static X86DosFix *s_dos_fix;
+static uint32_t s_dos_cnt, s_dos_cap;
+
+static void dos_fix_add(uint8_t kind, uint32_t off, uint32_t add) {
+    if (s_dos_cnt == s_dos_cap) {
+        uint32_t cap = s_dos_cap ? s_dos_cap * 2u : 1024u;
+        X86DosFix *p = realloc(s_dos_fix, (size_t)cap * sizeof(*p));
+        if (!p) cf_die(0, "IA-32: cannot allocate DOS32 fixup table");
+        s_dos_fix = p;
+        s_dos_cap = cap;
+    }
+    s_dos_fix[s_dos_cnt++] = (X86DosFix){ off, kind, add };
+}
+
+void cf_x86_dos32_patch(uint8_t *code, uint32_t code_base, uint32_t str_base, uint32_t data_base) {
+    for (uint32_t i = 0; i < s_dos_cnt; i++) {
+        uint32_t val;
+        switch (s_dos_fix[i].kind) {
+        case 0: val = data_base + s_dos_fix[i].add; break;
+        case 1: val = str_base  + s_dos_fix[i].add; break;
+        default: val = code_base + s_dos_fix[i].add; break;
+        }
+        memcpy(code + s_dos_fix[i].off, &val, 4);
+    }
+}
+
 static void patch_fixups(void) {
     for (uint32_t f = 0; f < s_fix_cnt; f++) {
         X86Fixup *fx = &s_fix[f];
@@ -1565,6 +1598,29 @@ static void patch_fixups(void) {
         uint32_t abs = 0;
         /* In object mode the linker owns everything except intra-core labels. */
         if (x86_object_mode() && fx->kind != XF_LBL_REL32) continue;
+        if (cf_target_dos32()) {
+            if (fx->kind == XF_ABS_DATA) {
+                dos_fix_add(0, fx->patch_off, fx->target_id);
+                memset(g_cf.jit_buf + fx->patch_off, 0, 4);
+                continue;
+            }
+            if (fx->kind == XF_ABS_STRING) {
+                dos_fix_add(1, fx->patch_off, fx->target_id);
+                memset(g_cf.jit_buf + fx->patch_off, 0, 4);
+                continue;
+            }
+            if (fx->kind == XF_ABS_CORE) {
+                dos_fix_add(2, fx->patch_off, (uint32_t)g_cf.cores[fx->target_id].jit_offset);
+                memset(g_cf.jit_buf + fx->patch_off, 0, 4);
+                continue;
+            }
+            if (fx->kind == XF_LBL_ABS32) {
+                if (!s_lbl_seen[fx->target_id]) cf_die(0, "IA-32: unresolved label %u", fx->target_id);
+                dos_fix_add(3, fx->patch_off, s_lbl[fx->target_id]);
+                memset(g_cf.jit_buf + fx->patch_off, 0, 4);
+                continue;
+            }
+        }
         switch (fx->kind) {
         case XF_LBL_REL32:
             if (!s_lbl_seen[fx->target_id]) cf_die(0, "IA-32: unresolved label %u", fx->target_id);
@@ -1605,6 +1661,7 @@ void cf_bitstream_emit_x86(void) {
     s_off = 0;
     s_end = cf_jit_capacity();
     s_fix_cnt = 0;
+    s_dos_cnt = 0;
     memset((void *)s_lbl, 0, sizeof(s_lbl));
     memset((void *)s_lbl_seen, 0, sizeof(s_lbl_seen));
     for (uint32_t c = 0; c < g_cf.core_count; c++) {

@@ -19,6 +19,9 @@ CASES = [
     ("--target=i686-pc-windows-msvc", "i386-windows"),
     ("--os=openbsd --arch=arm64", "aarch64-openbsd"),
     ("--os=dragonfly --arch=x64", "x86_64-dragonfly"),
+    ("--target=i386-dos", "i386-dos"),
+    ("--target=i686-unknown-msdos", "i386-dos"),
+    ("--os=dos --arch=i686", "i386-dos"),
 ]
 
 

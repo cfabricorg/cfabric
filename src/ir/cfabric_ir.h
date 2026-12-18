@@ -242,6 +242,7 @@ enum CfTargetOs {
     CF_OS_NETBSD,
     CF_OS_OPENBSD,
     CF_OS_DRAGONFLY,
+    CF_OS_DOS,
 };
 
 #if defined(__APPLE__)
@@ -1210,6 +1211,11 @@ static inline bool cf_target_8086(void) {
 static inline bool cf_target_8086_cpu386(void) {
     return g_cf.target_arch == ARCH_I8086 && g_cf.target_cpu != CF_CPU_DOS_8086;
 }
+
+/* 32-bit protected-mode MS-DOS (IA-32, direct PM switch, no DPMI host). */
+static inline bool cf_target_dos32(void) {
+    return g_cf.target_arch == ARCH_X86 && g_cf.target_os == CF_OS_DOS;
+}
 static inline bool cf_target_ilp32(void) {
     return g_cf.target_arch == ARCH_XTENSA || g_cf.target_arch == ARCH_M68K ||
            g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
@@ -2103,6 +2109,11 @@ void     cf_bm_i8086_write_com(const char *out_path, const uint8_t *code, uint32
 void     cf_bm_i8086_write_exe(const char *out_path, const uint8_t *code, uint32_t code_len,
                                uint32_t entry_off, uint32_t init_off, bool has_init,
                                const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
+void     cf_bm_x86_dos32_write(const char *out_path, const uint8_t *code, uint32_t code_len,
+                               uint32_t entry_off, uint32_t init_off, bool has_init,
+                               const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
+void     cf_x86_dos32_patch(uint8_t *code, uint32_t code_base, uint32_t str_base,
+                            uint32_t data_base);
 void     cf_bm_pdp11_write(const char *out_path, const uint8_t *code, uint32_t code_len,
                            uint32_t entry_off, uint32_t init_off, bool has_init,
                            const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);

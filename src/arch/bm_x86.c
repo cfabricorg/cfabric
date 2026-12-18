@@ -18,7 +18,9 @@
 #include "cfabric_ir.h"
 #include "util.h"
 
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
@@ -56,6 +58,10 @@ static void put32le(uint8_t *p, uint32_t v) {
     p[1] = (uint8_t)((v >> 8) & 0xFFu);
     p[2] = (uint8_t)((v >> 16) & 0xFFu);
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+static void put16le(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
 }
 
 void cf_bm_x86_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
@@ -158,4 +164,84 @@ void cf_bm_x86_write_elf(const char *out_path, const uint8_t *code, uint32_t cod
         fwrite(str_pool, 1, str_len, fp);
     }
     fclose(fp);
+}
+
+/* ============================================================================
+ * 32-bit MS-DOS (IA-32 protected mode, direct switch, no DPMI host)
+ *
+ * The MZ image layout starts with a real-mode stub:
+ *   stub (0x000..0x77F) | compiled code (0x780..) | strings | data
+ * Selector bases are the load-segment linear address, so every compiled
+ * absolute address is an offset in this layout. The stub best-effort loads the
+ * ROM file named by the first command token (default GAME.GB) into a reserved
+ * window, builds the GDT, switches to 32-bit protected mode, and enters the
+ * trampoline at 0x700. The trampoline runs __cf_init_globals and main; exit
+ * switches back to real mode, restores text mode, prints the boot-info output
+ * buffer (if any) and terminates with INT 21h.
+ * ============================================================================ */
+#include "dos32_stub.inc"
+
+#define DOS32_CODE_OFF    0x780u
+#define DOS32_INFO_OFF    0x480u
+#define DOS32_INFO_ROM    (DOS32_INFO_OFF + 4u)
+#define DOS32_INFO_STACK  (DOS32_INFO_OFF + 12u)
+#define DOS32_INFO_INIT   (DOS32_INFO_OFF + 16u)
+#define DOS32_INFO_MAIN   (DOS32_INFO_OFF + 20u)
+#define DOS32_STACK_SIZE  0x8000u
+
+void cf_bm_x86_dos32_write(const char *out_path, const uint8_t *code, uint32_t code_len,
+                           uint32_t entry_off, uint32_t init_off, bool has_init,
+                           const uint8_t *str_pool, uint32_t str_len, uint32_t data_used) {
+    const uint32_t code_base = DOS32_CODE_OFF;
+    uint32_t str_base  = (code_base + code_len + 15u) & ~15u;
+    uint32_t data_base = (str_base + str_len + 15u) & ~15u;
+    uint32_t image_end = data_base + data_used;
+    uint32_t rom_off = (image_end + 15u) & ~15u;
+    const uint32_t rom_cap = 0x10000u;
+    uint32_t stack_base = (rom_off + rom_cap + 15u) & ~15u;
+    uint32_t stack_top = stack_base + DOS32_STACK_SIZE;
+    if ((uint64_t)stack_top > 0x90000ull)
+        cf_die(0, "dos32: image (%u bytes) + ROM window + stack exceeds conventional DOS memory", image_end);
+    uint32_t module_paras = (image_end + 15u) / 16u;
+    uint32_t min_alloc = (stack_top - module_paras * 16u + 15u) / 16u;
+
+    uint8_t *image = (uint8_t *)calloc(1, image_end);
+    if (!image) cf_die(0, "dos32: out of memory for image");
+    memcpy(image, s_dos32_stub, sizeof(s_dos32_stub));
+    if (code_len) memcpy(image + code_base, code, code_len);
+    if (str_len)  memcpy(image + str_base, str_pool, str_len);
+    if (data_used && g_cf.data_arena)
+        memcpy(image + data_base, g_cf.data_arena, data_used);
+
+    cf_x86_dos32_patch(image + code_base, code_base, str_base, data_base);
+    put32le(image + DOS32_INFO_ROM, rom_off);
+    put32le(image + DOS32_INFO_STACK, stack_top);
+    put32le(image + DOS32_INFO_INIT, has_init ? code_base + init_off : 0u);
+    put32le(image + DOS32_INFO_MAIN, code_base + entry_off);
+
+    uint32_t total = 32u + image_end;
+    uint8_t hdr[32];
+    memset(hdr, 0, sizeof(hdr));
+    hdr[0] = 'M'; hdr[1] = 'Z';
+    put16le(hdr + 2,  (uint16_t)(total % 512u));
+    put16le(hdr + 4,  (uint16_t)((total + 511u) / 512u));
+    put16le(hdr + 6,  0u);                     /* relocation count */
+    put16le(hdr + 8,  2u);                     /* header paragraphs (32 bytes) */
+    put16le(hdr + 10, (uint16_t)min_alloc);    /* min extra paragraphs: ROM + stack */
+    put16le(hdr + 12, 0xFFFFu);                /* max extra paragraphs */
+    put16le(hdr + 14, 0u);                     /* SS = load segment */
+    put16le(hdr + 16, 0x06F0u);                /* SP (real-mode stub stack) */
+    put16le(hdr + 18, 0u);                     /* checksum */
+    put16le(hdr + 20, 0u);                     /* IP */
+    put16le(hdr + 22, 0u);                     /* CS = load segment */
+    put16le(hdr + 24, 0x1Cu);                  /* relocation table offset */
+    put16le(hdr + 26, 0u);
+
+    FILE *f = fopen(out_path, "wb");
+    if (!f) { free(image); cf_die(0, "cannot open '%s': %s", out_path, strerror(errno)); }
+    bool ok = fwrite(hdr, 1, sizeof(hdr), f) == sizeof(hdr);
+    if (ok) ok = fwrite(image, 1, image_end, f) == image_end;
+    if (fclose(f) != 0) ok = false;
+    free(image);
+    if (!ok) cf_die(0, "failed writing dos32 image '%s'", out_path);
 }
