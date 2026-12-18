@@ -887,6 +887,32 @@ def test_tier5_roadmap():
         expect_fail=True,
     )
 
+    # for x in slice, assert_ne!, and count_ones/leading_zeros/trailing_zeros
+    run_rs(
+        """
+        fn main() -> i32 {
+            let arr: [i32; 4] = [2, 3, 4, 5];
+            let s: &[i32] = &arr;
+            let mut sum: i32 = 0;
+            for x in s {
+                sum += x;
+            }
+            assert_eq!(sum, 14);
+            assert_ne!(sum, 0);
+            let b: u32 = 0x0f;
+            let ones: u32 = b.count_ones();
+            let tz: u32 = (8 as u32).trailing_zeros();
+            let lz: u32 = (0x01000000 as u32).leading_zeros();
+            assert_eq!(ones, 4);
+            assert_eq!(tz, 3);
+            assert_eq!(lz, 7);
+            println!("{}", sum + (ones as i32) + (tz as i32) + (lz as i32) + 14);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
 
 def main():
     test_examples()

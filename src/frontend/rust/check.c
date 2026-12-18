@@ -429,6 +429,18 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = -1;
             break;
         }
+        if (recv->type >= RS_TY_I8 && recv->type <= RS_TY_USIZE &&
+            e->u.method_call.args.count == 0) {
+            const char *mn = e->u.method_call.name;
+            size_t ml = e->u.method_call.name_len;
+            if ((ml == 10 && memcmp(mn, "count_ones", 10) == 0) ||
+                (ml == 13 && memcmp(mn, "leading_zeros", 13) == 0) ||
+                (ml == 14 && memcmp(mn, "trailing_zeros", 14) == 0)) {
+                e->type = RS_TY_U32;
+                e->struct_id = -1;
+                break;
+            }
+        }
         if (((recv->type >= RS_TY_I8 && recv->type <= RS_TY_USIZE) ||
              recv->type == RS_TY_F32 || recv->type == RS_TY_F64) &&
             e->u.method_call.args.count == 1) {

@@ -503,6 +503,27 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             mb_puts(out, ".len)");
             break;
         }
+        if (e->u.method_call.receiver->type >= RS_TY_I8 &&
+            e->u.method_call.receiver->type <= RS_TY_USIZE &&
+            e->u.method_call.args.count == 0) {
+            RsExpr *rv = e->u.method_call.receiver;
+            const char *mn = e->u.method_call.name;
+            size_t ml = e->u.method_call.name_len;
+            bool is64 = (rv->type == RS_TY_U64 || rv->type == RS_TY_I64 ||
+                         rv->type == RS_TY_USIZE || rv->type == RS_TY_ISIZE);
+            if (ml == 10 && memcmp(mn, "count_ones", 10) == 0) {
+                mb_puts(out, is64 ? "((uint32_t)__builtin_popcountll((unsigned long long)(" : "((uint32_t)__builtin_popcount((unsigned int)(");
+                emit_expr(ctx, rv); mb_puts(out, ")))"); break;
+            }
+            if (ml == 13 && memcmp(mn, "leading_zeros", 13) == 0) {
+                mb_puts(out, is64 ? "((uint32_t)__builtin_clzll((unsigned long long)(" : "((uint32_t)__builtin_clz((unsigned int)(");
+                emit_expr(ctx, rv); mb_puts(out, ")))"); break;
+            }
+            if (ml == 14 && memcmp(mn, "trailing_zeros", 14) == 0) {
+                mb_puts(out, is64 ? "((uint32_t)__builtin_ctzll((unsigned long long)(" : "((uint32_t)__builtin_ctz((unsigned int)(");
+                emit_expr(ctx, rv); mb_puts(out, ")))"); break;
+            }
+        }
         if (((e->u.method_call.receiver->type >= RS_TY_I8 &&
               e->u.method_call.receiver->type <= RS_TY_USIZE) ||
              e->u.method_call.receiver->type == RS_TY_F32 ||
