@@ -105,6 +105,17 @@ static void add_link_artifact(VParser *p, CfStr input, int at) {
     for (size_t i = 0; i < link_artifacts.count; i++)
         if (!strcmp(link_artifacts.data[i], path)) return;
     add_source_flag(cf_str_cstr(path), NULL, true, at);
+    /* A #pkgconfig library may precede the #flag object which uses it.
+     * Keep object order, but introduce their references before libraries
+     * are searched by a single-pass linker. */
+    if (object || !strcmp(extension, ".c")) {
+        char **args = link_artifacts.data;
+        size_t last = link_artifacts.count - 1;
+        char *arg = args[last];
+        memmove(args + link_object_count + 1, args + link_object_count,
+                (last - link_object_count) * sizeof(*args));
+        args[link_object_count++] = arg;
+    }
 }
 
 static bool flag_starts(CfStr flag, CfStr prefix) {

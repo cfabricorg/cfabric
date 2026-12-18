@@ -425,6 +425,7 @@ static uint32_t empty_array_offset, empty_string_offset;
 static const char *output_path;
 static bool cli_input, cli_object;
 static CF_VEC(char *) link_artifacts;
+static size_t link_object_count;
 static CF_VEC(char *) source_cflags;
 typedef struct {
     CfStr name;
@@ -13643,6 +13644,7 @@ void v_compile_pipeline(const char *source, const char *path) {
     v_reset_header_bridges();
     for (size_t i = 0; i < link_artifacts.count; i++) free(link_artifacts.data[i]);
     link_artifacts.count = 0;
+    link_object_count = 0;
     for (size_t i = 0; i < source_cflags.count; i++) free(source_cflags.data[i]);
     source_cflags.count = 0;
     VParser p = {.program = &program, .local = -1, .tests = v_is_test_file(path), .startup_core = -1, .exit_core = -1,

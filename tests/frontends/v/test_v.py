@@ -3825,6 +3825,17 @@ $if $pkgconfig('cfabric_v_flag_probe >= 3.0') {
         env = {**os.environ, "PKG_CONFIG_PATH": str(root), "PKG_CONFIG_LIBDIR": str(root)}
         main.write_text(pkg_binding + "\nfn main() { assert answer() == 42 }\n")
         run(CFABRIC, main, env=env)
+        # A library specified first must also satisfy a later object's references.
+        helper = root / "caller.c"
+        helper.write_text("int source_dep(void); int caller(void) { return source_dep(); }\n")
+        run("cc", "-fPIC", "-c", "-o", root / "caller.o", helper)
+        main.write_text(packages + """
+#flag @DIR/caller.o
+fn C.caller() int
+fn main() { assert C.caller() == 38 }
+""")
+        run(CFABRIC, "-o", exe, main, env=env)
+        run(exe)
         main.write_text(pkg_binding)
         run(CFABRIC, "-shared", "-o", shared, main, env=env)
         run("cc", "-o", exe, consumer, shared)
