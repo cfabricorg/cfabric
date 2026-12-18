@@ -39,7 +39,8 @@ typedef enum {
     CF_LANG_LISP,
     CF_LANG_SWIFT,
     CF_LANG_ASM,
-    CF_LANG_HOLYC
+    CF_LANG_HOLYC,
+    CF_LANG_WREN
 } CfLanguage;
 
 CfLanguage cf_frontend_detect(const char *path);

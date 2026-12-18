@@ -1,0 +1,409 @@
+#ifndef CF_MICRO_WREN_INTERNAL_H
+#define CF_MICRO_WREN_INTERNAL_H
+
+/*
+ * MicroWren: a closed-world, statically resolved Wren subset.
+ *
+ * The frontend is deliberately split into a lexer, a parser and a static
+ * semantic pass.  The hosted Wren VM and the Verilog backend need different
+ * execution models, but they can share this source front end and its type
+ * information.  Nothing in this file is part of the public compiler ABI.
+ */
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+
+/* ---------------------------------------------------------------- arena -- */
+
+typedef struct WChunk {
+    struct WChunk *next;
+    unsigned char *data;
+    size_t used;
+    size_t cap;
+} WChunk;
+
+typedef struct WArena {
+    WChunk *head;
+} WArena;
+
+static void *w_alloc(WArena *a, size_t n) {
+    if (n == 0) n = 1;
+    n = (n + 15u) & ~(size_t)15u;
+    WChunk *c = a->head;
+    if (!c || c->used + n > c->cap) {
+        size_t cap = n > 65536u ? n : 65536u;
+        c = (WChunk *)malloc(sizeof(*c));
+        if (!c) cf_die(0, "wren: out of memory");
+        c->data = (unsigned char *)malloc(cap);
+        if (!c->data) cf_die(0, "wren: out of memory");
+        c->next = a->head;
+        c->used = 0;
+        c->cap = cap;
+        a->head = c;
+    }
+    void *p = c->data + c->used;
+    c->used += n;
+    memset(p, 0, n);
+    return p;
+}
+
+static char *w_strndup(WArena *a, const char *s, size_t n) {
+    char *p = (char *)w_alloc(a, n + 1);
+    if (n) memcpy(p, s, n);
+    p[n] = '\0';
+    return p;
+}
+
+static char *w_strdup(WArena *a, const char *s) {
+    return w_strndup(a, s, strlen(s));
+}
+
+static void *w_array_grow(WArena *a, const void *old, size_t oldn, size_t newn,
+                          size_t elem) {
+    void *p = w_alloc(a, newn * elem);
+    if (old && oldn) memcpy(p, old, oldn * elem);
+    return p;
+}
+
+static void w_arena_free(WArena *a) {
+    WChunk *c = a->head;
+    while (c) {
+        WChunk *next = c->next;
+        free(c->data);
+        free(c);
+        c = next;
+    }
+    a->head = NULL;
+}
+
+/* ---------------------------------------------------------------- types -- */
+
+typedef struct WClass WClass;
+typedef struct WMethod WMethod;
+typedef struct WField WField;
+typedef struct WLocal WLocal;
+typedef struct WExpr WExpr;
+typedef struct WStmt WStmt;
+
+typedef enum {
+    WT_UNKNOWN = 0,
+    WT_VOID,
+    WT_INT,
+    WT_DOUBLE,
+    WT_BOOL,
+    WT_STRING,
+    WT_CLASS
+} WTypeKind;
+
+typedef struct WType {
+    WTypeKind kind;
+    WClass *cls;
+} WType;
+
+static WType w_type_unknown(void) { WType t = {WT_UNKNOWN, NULL}; return t; }
+static WType w_type_basic(WTypeKind k) { WType t = {k, NULL}; return t; }
+static WType w_type_class(WClass *c) { WType t = {WT_CLASS, c}; return t; }
+
+/* ------------------------------------------------------------- AST types -- */
+
+struct WLocal {
+    char *name;
+    int id;
+    WType type;
+    int line, col;
+};
+
+struct WField {
+    char *name;
+    WType type;
+    int line, col;
+};
+
+typedef struct WParam {
+    char *name;
+    WLocal *local;
+    int line, col;
+} WParam;
+
+typedef enum {
+    WM_METHOD,
+    WM_GETTER,
+    WM_CTOR
+} WMethodKind;
+
+struct WMethod {
+    char *name;
+    WMethodKind kind;
+    bool is_static;
+    WParam *params;
+    int nparams;
+    WStmt *body;
+    WExpr *getter_expr;
+    WType ret;
+    int id;
+    int line, col;
+    WClass *owner;
+    bool saw_value_return;
+    bool saw_any_return;
+};
+
+struct WClass {
+    char *name;
+    int id;
+    WMethod *methods;
+    int nmethods, capmethods;
+    WField *fields;
+    int nfields, capfields;
+    int line, col;
+};
+
+typedef enum {
+    WB_ADD, WB_SUB, WB_MUL, WB_DIV, WB_MOD,
+    WB_BITAND, WB_BITOR, WB_BITXOR, WB_SHL, WB_SHR,
+    WB_EQ, WB_NE, WB_LT, WB_LE, WB_GT, WB_GE,
+    WB_AND, WB_OR, WB_RANGE, WB_RANGE_EXCL
+} WBinOp;
+
+typedef enum {
+    WU_NEG, WU_NOT, WU_BITNOT
+} WUnOp;
+
+typedef enum {
+    WE_INT,
+    WE_FLOAT,
+    WE_BOOL,
+    WE_STRING,
+    WE_NULL,
+    WE_THIS,
+    WE_VAR,
+    WE_FIELD,
+    WE_ASSIGN,
+    WE_COMPOUND,
+    WE_BINARY,
+    WE_UNARY,
+    WE_TERNARY,
+    WE_MEMBER,
+    WE_CALL
+} WExprKind;
+
+typedef enum {
+    WCALL_NONE = 0,
+    WCALL_INSTANCE,
+    WCALL_STATIC,
+    WCALL_CTOR,
+    WCALL_PRINT,
+    WCALL_WRITE
+} WCallKind;
+
+struct WExpr {
+    WExprKind kind;
+    int line, col;
+    WType type;
+
+    union {
+        long long ival;
+        double fval;
+        bool bval;
+        char *sval;
+        char *name;
+        struct { WExpr *target; WExpr *value; WBinOp op; bool compound; } assign;
+        struct { WBinOp op; WExpr *left, *right; } binary;
+        struct { WUnOp op; WExpr *operand; } unary;
+        struct { WExpr *cond, *then_e, *else_e; } ternary;
+        struct { WExpr *obj; char *name; } member;
+        struct { WExpr *callee; WExpr **args; int nargs; } call;
+    } as;
+
+    /* Filled by semantic analysis.  Keeping the bindings on the node avoids
+     * a second name lookup in code generation when locals shadow each other. */
+    WLocal *local;
+    WField *field;
+    WMethod *method;
+    WClass *class_ref;
+    WExpr *receiver;
+    WCallKind call_kind;
+};
+
+typedef enum {
+    WS_BLOCK,
+    WS_VAR,
+    WS_EXPR,
+    WS_IF,
+    WS_WHILE,
+    WS_FOR,
+    WS_BREAK,
+    WS_CONTINUE,
+    WS_RETURN,
+    WS_CLASS
+} WStmtKind;
+
+struct WStmt {
+    WStmtKind kind;
+    int line, col;
+    union {
+        struct { WStmt **items; int n; } block;
+        struct { WLocal *local; WExpr *init; } var;
+        struct { WExpr *expr; } expr;
+        struct { WExpr *cond; WStmt *then_s, *else_s; } ifs;
+        struct { WExpr *cond; WStmt *body; } whiles;
+        struct { WLocal *local; WExpr *start, *end; bool exclusive; WStmt *body; } fors;
+        WExpr *ret;
+        WClass *cls;
+    } as;
+};
+
+typedef struct WProgram {
+    WStmt **top;
+    int ntop, captop;
+    WClass **classes;
+    int nclasses, capclasses;
+    int next_local_id;
+    int next_method_id;
+} WProgram;
+
+/* ---------------------------------------------------------------- lexer -- */
+
+typedef enum {
+    T_EOF = 0,
+    T_IDENT,
+    T_INT,
+    T_FLOAT,
+    T_STRING,
+    T_CLASS,
+    T_CONSTRUCT,
+    T_STATIC,
+    T_FOREIGN,
+    T_VAR,
+    T_IF,
+    T_ELSE,
+    T_WHILE,
+    T_FOR,
+    T_IN,
+    T_BREAK,
+    T_CONTINUE,
+    T_RETURN,
+    T_TRUE,
+    T_FALSE,
+    T_NULL,
+    T_THIS,
+    T_IS,
+    T_IMPORT,
+    T_LPAREN,
+    T_RPAREN,
+    T_LBRACE,
+    T_RBRACE,
+    T_LBRACKET,
+    T_RBRACKET,
+    T_COMMA,
+    T_DOT,
+    T_DOTDOT,
+    T_DOTDOTDOT,
+    T_COLON,
+    T_QUESTION,
+    T_SEMI,
+    T_ASSIGN,
+    T_PLUS_EQ,
+    T_MINUS_EQ,
+    T_STAR_EQ,
+    T_SLASH_EQ,
+    T_PERCENT_EQ,
+    T_EQ,
+    T_NE,
+    T_LT,
+    T_LE,
+    T_GT,
+    T_GE,
+    T_PLUS,
+    T_MINUS,
+    T_STAR,
+    T_SLASH,
+    T_PERCENT,
+    T_ANDAND,
+    T_OROR,
+    T_BANG,
+    T_AMP,
+    T_PIPE,
+    T_CARET,
+    T_TILDE,
+    T_SHL,
+    T_SHR
+} WTokenKind;
+
+typedef struct WToken {
+    WTokenKind kind;
+    const char *text;
+    size_t len;
+    int line, col;
+    long long ival;
+    double fval;
+    char *sval;
+} WToken;
+
+typedef struct WLexer {
+    WArena *arena;
+    const char *src;
+    size_t pos;
+    size_t srclen;
+    int line, col;
+    WToken *tokens;
+    int count, cap;
+} WLexer;
+
+/* --------------------------------------------------------------- parser -- */
+
+typedef struct WParser {
+    WArena *arena;
+    WProgram *program;
+    const WToken *tokens;
+    int count;
+    int pos;
+    WClass *current_class;
+    int loop_depth;
+} WParser;
+
+/* --------------------------------------------------------------- sema --- */
+
+typedef struct WScope {
+    struct WScope *parent;
+    WLocal **locals;
+    int n, cap;
+} WScope;
+
+typedef struct WSema {
+    WArena *arena;
+    WProgram *program;
+    WClass *current_class;
+    WMethod *current_method;
+    WScope *scope;
+    int loop_depth;
+    bool strict;
+    bool changed;
+    int pass;
+    WLocal *ret_local;
+    WStmt *top_block;
+} WSema;
+
+/* ------------------------------------------------------------- codegen --- */
+
+typedef struct WCodegen {
+    WArena *arena;
+    WProgram *program;
+    MicroBuf *out;
+    WClass *current_class;
+    WMethod *current_method;
+    int tmp_id;
+} WCodegen;
+
+/* Internal entry points. */
+static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count);
+static WProgram *w_parse(const char *src, WArena *arena);
+static void w_analyze(WProgram *program, WArena *arena);
+static void w_emit_c(WProgram *program, WArena *arena, MicroBuf *out);
+
+#endif /* CF_MICRO_WREN_INTERNAL_H */

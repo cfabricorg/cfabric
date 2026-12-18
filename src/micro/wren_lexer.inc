@@ -1,0 +1,365 @@
+/* MicroWren lexer.  Included by micro_wren.c after wren_internal.h. */
+
+static void w_error(int line, int col, const char *fmt, ...) __attribute__((noreturn));
+
+static void w_error(int line, int col, const char *fmt, ...) {
+    char msg[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    cf_die(line, "wren: column %d: %s", col, msg);
+}
+
+static void w_lex_push(WLexer *l, WToken t) {
+    if (l->count == l->cap) {
+        int ncap = l->cap ? l->cap * 2 : 64;
+        WToken *nt = (WToken *)realloc(l->tokens, (size_t)ncap * sizeof(*nt));
+        if (!nt) {
+            free(l->tokens);
+            cf_die(0, "wren: out of memory");
+        }
+        l->tokens = nt;
+        l->cap = ncap;
+    }
+    l->tokens[l->count++] = t;
+}
+
+static bool w_is_ident_start(unsigned char c) {
+    return isalpha(c) || c == '_';
+}
+
+static bool w_is_ident_continue(unsigned char c) {
+    return isalnum(c) || c == '_';
+}
+
+static WTokenKind w_keyword(const char *s, size_t n) {
+    static const struct { const char *name; size_t len; WTokenKind kind; } table[] = {
+        {"class", 5, T_CLASS}, {"construct", 9, T_CONSTRUCT},
+        {"static", 6, T_STATIC}, {"foreign", 7, T_FOREIGN},
+        {"var", 3, T_VAR}, {"if", 2, T_IF}, {"else", 4, T_ELSE},
+        {"while", 5, T_WHILE}, {"for", 3, T_FOR}, {"in", 2, T_IN},
+        {"break", 5, T_BREAK}, {"continue", 8, T_CONTINUE},
+        {"return", 6, T_RETURN}, {"true", 4, T_TRUE},
+        {"false", 5, T_FALSE}, {"null", 4, T_NULL},
+        {"this", 4, T_THIS}, {"is", 2, T_IS}, {"import", 6, T_IMPORT}
+    };
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+        if (n == table[i].len && memcmp(s, table[i].name, n) == 0)
+            return table[i].kind;
+    }
+    return T_IDENT;
+}
+
+static void w_lex_advance(WLexer *l) {
+    if (l->src[l->pos] == '\n') {
+        l->line++;
+        l->col = 1;
+    } else {
+        l->col++;
+    }
+    l->pos++;
+}
+
+static int w_hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void w_lex_string(WLexer *l) {
+    int line = l->line, col = l->col;
+    w_lex_advance(l); /* opening quote */
+    size_t start = l->pos;
+    size_t j = l->pos;
+    int sl = l->line, sc = l->col;
+    while (j < l->srclen && l->src[j] != '"') {
+        char c = l->src[j];
+        if (c == '\\') {
+            if (l->src[j + 1] == '\0') break;
+            j += 2;
+            continue;
+        }
+        if (c == '%' && l->src[j + 1] == '(')
+            w_error(sl, sc, "string interpolation is outside MicroWren");
+        j++;
+    }
+    if (j >= l->srclen || l->src[j] != '"')
+        w_error(line, col, "unterminated string literal");
+    size_t rawlen = j - start;
+    char *out = (char *)w_alloc(l->arena, rawlen + 1);
+    size_t o = 0;
+    for (size_t i = 0; i < rawlen; i++) {
+        char c = l->src[start + i];
+        if (c != '\\') {
+            out[o++] = c;
+            continue;
+        }
+        char e = l->src[start + ++i];
+        switch (e) {
+            case 'n': out[o++] = '\n'; break;
+            case 't': out[o++] = '\t'; break;
+            case 'r': out[o++] = '\r'; break;
+            case 'b': out[o++] = '\b'; break;
+            case 'f': out[o++] = '\f'; break;
+            case 'v': out[o++] = '\v'; break;
+            case '0': out[o++] = '\0'; break;
+            case '"': out[o++] = '"'; break;
+            case '\\': out[o++] = '\\'; break;
+            case 'x': {
+                int a = (i + 1 < rawlen) ? w_hex_digit(l->src[start + i + 1]) : -1;
+                int b = (i + 2 < rawlen) ? w_hex_digit(l->src[start + i + 2]) : -1;
+                if (a < 0 || b < 0)
+                    w_error(line, col, "invalid \\x escape in string literal");
+                out[o++] = (char)((a << 4) | b);
+                i += 2;
+                break;
+            }
+            default:
+                w_error(line, col, "unsupported string escape '\\%c'", e);
+        }
+    }
+    out[o] = '\0';
+    /* Advance the source cursor and line counter over the literal. */
+    size_t end = j + 1;
+    while (l->pos < end) w_lex_advance(l);
+    WToken t;
+    memset(&t, 0, sizeof(t));
+    t.kind = T_STRING;
+    t.text = l->src + start;
+    t.len = rawlen;
+    t.line = line;
+    t.col = col;
+    t.sval = out;
+    w_lex_push(l, t);
+}
+
+static void w_lex_number(WLexer *l) {
+    int line = l->line, col = l->col;
+    size_t start = l->pos;
+    bool is_float = false;
+    unsigned long long iv = 0;
+    if (l->src[l->pos] == '0' && (l->src[l->pos + 1] == 'x' || l->src[l->pos + 1] == 'X')) {
+        l->pos += 2; l->col += 2;
+        if (w_hex_digit(l->src[l->pos]) < 0) w_error(line, col, "invalid hex literal");
+        while (w_hex_digit(l->src[l->pos]) >= 0) {
+            iv = iv * 16u + (unsigned)w_hex_digit(l->src[l->pos]);
+            l->pos++; l->col++;
+        }
+        if (w_is_ident_continue((unsigned char)l->src[l->pos]))
+            w_error(line, col, "invalid suffix on numeric literal");
+    } else {
+        while (isdigit((unsigned char)l->src[l->pos]) || l->src[l->pos] == '_') {
+            if (isdigit((unsigned char)l->src[l->pos]))
+                iv = iv * 10u + (unsigned)(l->src[l->pos] - '0');
+            l->pos++; l->col++;
+        }
+        if (l->src[l->pos] == '.' && l->src[l->pos + 1] != '.' &&
+            isdigit((unsigned char)l->src[l->pos + 1])) {
+            is_float = true;
+            l->pos++; l->col++;
+            while (isdigit((unsigned char)l->src[l->pos]) || l->src[l->pos] == '_') {
+                l->pos++; l->col++;
+            }
+        }
+        if (l->src[l->pos] == 'e' || l->src[l->pos] == 'E') {
+            is_float = true;
+            l->pos++; l->col++;
+            if (l->src[l->pos] == '+' || l->src[l->pos] == '-') {
+                l->pos++; l->col++;
+            }
+            if (!isdigit((unsigned char)l->src[l->pos]))
+                w_error(line, col, "missing exponent in numeric literal");
+            while (isdigit((unsigned char)l->src[l->pos])) { l->pos++; l->col++; }
+        }
+        if (w_is_ident_continue((unsigned char)l->src[l->pos]))
+            w_error(line, col, "invalid suffix on numeric literal");
+    }
+    WToken t;
+    memset(&t, 0, sizeof(t));
+    t.kind = is_float ? T_FLOAT : T_INT;
+    t.text = l->src + start;
+    t.len = l->pos - start;
+    t.line = line;
+    t.col = col;
+    if (is_float) {
+        char *tmp = (char *)malloc(t.len + 1);
+        if (!tmp) cf_die(0, "wren: out of memory");
+        memcpy(tmp, t.text, t.len);
+        tmp[t.len] = '\0';
+        char *endp = NULL;
+        t.fval = strtod(tmp, &endp);
+        if (!endp || *endp) {
+            free(tmp);
+            w_error(line, col, "invalid floating-point literal");
+        }
+        free(tmp);
+    } else {
+        t.ival = (long long)iv;
+    }
+    w_lex_push(l, t);
+}
+
+static void w_lex_ident(WLexer *l) {
+    int line = l->line, col = l->col;
+    size_t start = l->pos;
+    while (w_is_ident_continue((unsigned char)l->src[l->pos])) {
+        l->pos++; l->col++;
+    }
+    WToken t;
+    memset(&t, 0, sizeof(t));
+    t.text = l->src + start;
+    t.len = l->pos - start;
+    t.line = line;
+    t.col = col;
+    t.kind = w_keyword(t.text, t.len);
+    w_lex_push(l, t);
+}
+
+static void w_lex_punct(WLexer *l, WTokenKind kind, size_t n) {
+    WToken t;
+    memset(&t, 0, sizeof(t));
+    t.kind = kind;
+    t.text = l->src + l->pos;
+    t.len = n;
+    t.line = l->line;
+    t.col = l->col;
+    for (size_t i = 0; i < n; i++) w_lex_advance(l);
+    w_lex_push(l, t);
+}
+
+static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count) {
+    WLexer l;
+    memset(&l, 0, sizeof(l));
+    l.arena = arena;
+    l.src = src;
+    l.srclen = strlen(src);
+    l.pos = 0;
+    l.line = 1;
+    l.col = 1;
+    for (;;) {
+        char c = l.src[l.pos];
+        if (c == '\0') break;
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            w_lex_advance(&l);
+            continue;
+        }
+        if (c == '/' && l.src[l.pos + 1] == '/') {
+            while (l.src[l.pos] && l.src[l.pos] != '\n') w_lex_advance(&l);
+            continue;
+        }
+        if (c == '/' && l.src[l.pos + 1] == '*') {
+            int line = l.line, col = l.col;
+            int depth = 1;
+            w_lex_advance(&l);
+            w_lex_advance(&l);
+            while (depth > 0 && l.src[l.pos]) {
+                if (l.src[l.pos] == '/' && l.src[l.pos + 1] == '*') {
+                    depth++;
+                    w_lex_advance(&l);
+                    w_lex_advance(&l);
+                } else if (l.src[l.pos] == '*' && l.src[l.pos + 1] == '/') {
+                    depth--;
+                    w_lex_advance(&l);
+                    w_lex_advance(&l);
+                } else {
+                    w_lex_advance(&l);
+                }
+            }
+            if (depth != 0) w_error(line, col, "unterminated block comment");
+            continue;
+        }
+        if (c == '"') {
+            w_lex_string(&l);
+            continue;
+        }
+        if (isdigit((unsigned char)c)) {
+            w_lex_number(&l);
+            continue;
+        }
+        if (w_is_ident_start((unsigned char)c)) {
+            w_lex_ident(&l);
+            continue;
+        }
+        switch (c) {
+            case '(': w_lex_punct(&l, T_LPAREN, 1); continue;
+            case ')': w_lex_punct(&l, T_RPAREN, 1); continue;
+            case '{': w_lex_punct(&l, T_LBRACE, 1); continue;
+            case '}': w_lex_punct(&l, T_RBRACE, 1); continue;
+            case '[': w_lex_punct(&l, T_LBRACKET, 1); continue;
+            case ']': w_lex_punct(&l, T_RBRACKET, 1); continue;
+            case ',': w_lex_punct(&l, T_COMMA, 1); continue;
+            case ':': w_lex_punct(&l, T_COLON, 1); continue;
+            case '?': w_lex_punct(&l, T_QUESTION, 1); continue;
+            case ';': w_lex_punct(&l, T_SEMI, 1); continue;
+            case '~': w_lex_punct(&l, T_TILDE, 1); continue;
+            case '^': w_lex_punct(&l, T_CARET, 1); continue;
+            case '.':
+                if (l.src[l.pos + 1] == '.' && l.src[l.pos + 2] == '.')
+                    w_lex_punct(&l, T_DOTDOTDOT, 3);
+                else if (l.src[l.pos + 1] == '.')
+                    w_lex_punct(&l, T_DOTDOT, 2);
+                else
+                    w_lex_punct(&l, T_DOT, 1);
+                continue;
+            case '=':
+                if (l.src[l.pos + 1] == '=') w_lex_punct(&l, T_EQ, 2);
+                else w_lex_punct(&l, T_ASSIGN, 1);
+                continue;
+            case '!':
+                if (l.src[l.pos + 1] == '=') w_lex_punct(&l, T_NE, 2);
+                else w_lex_punct(&l, T_BANG, 1);
+                continue;
+            case '<':
+                if (l.src[l.pos + 1] == '=') w_lex_punct(&l, T_LE, 2);
+                else if (l.src[l.pos + 1] == '<') w_lex_punct(&l, T_SHL, 2);
+                else w_lex_punct(&l, T_LT, 1);
+                continue;
+            case '>':
+                if (l.src[l.pos + 1] == '=') w_lex_punct(&l, T_GE, 2);
+                else if (l.src[l.pos + 1] == '>') w_lex_punct(&l, T_SHR, 2);
+                else w_lex_punct(&l, T_GT, 1);
+                continue;
+            case '+':
+                if (l.src[l.pos + 1] == '=') w_lex_punct(&l, T_PLUS_EQ, 2);
+                else w_lex_punct(&l, T_PLUS, 1);
+                continue;
+            case '-':
+                if (l.src[l.pos + 1] == '=') w_lex_punct(&l, T_MINUS_EQ, 2);
+                else w_lex_punct(&l, T_MINUS, 1);
+                continue;
+            case '*':
+                if (l.src[l.pos + 1] == '=') w_lex_punct(&l, T_STAR_EQ, 2);
+                else w_lex_punct(&l, T_STAR, 1);
+                continue;
+            case '/':
+                if (l.src[l.pos + 1] == '=') w_lex_punct(&l, T_SLASH_EQ, 2);
+                else w_lex_punct(&l, T_SLASH, 1);
+                continue;
+            case '%':
+                if (l.src[l.pos + 1] == '=') w_lex_punct(&l, T_PERCENT_EQ, 2);
+                else w_lex_punct(&l, T_PERCENT, 1);
+                continue;
+            case '&':
+                if (l.src[l.pos + 1] == '&') w_lex_punct(&l, T_ANDAND, 2);
+                else w_lex_punct(&l, T_AMP, 1);
+                continue;
+            case '|':
+                if (l.src[l.pos + 1] == '|') w_lex_punct(&l, T_OROR, 2);
+                else w_lex_punct(&l, T_PIPE, 1);
+                continue;
+            default:
+                w_error(l.line, l.col, "unexpected character '%c'", c);
+        }
+    }
+    WToken eof;
+    memset(&eof, 0, sizeof(eof));
+    eof.kind = T_EOF;
+    eof.line = l.line;
+    eof.col = l.col;
+    eof.text = l.src + l.pos;
+    w_lex_push(&l, eof);
+    *out_tokens = l.tokens;
+    *out_count = l.count;
+}
