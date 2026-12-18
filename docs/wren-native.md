@@ -86,11 +86,12 @@ The generated translation unit is self-contained:
   linked on an allocation list. A collection is a precise, non-moving
   mark-and-sweep pass. There are no finalizers or generational barriers yet.
 - Roots are module globals, a compiler-managed shadow root stack, and every
-  method's `self`, parameter, local and expression-temporary `WrnVal` slots.
-  Generated frames initialize all root slots to `null`, root them for the whole
-  call, and pop back to their saved base at every return. Locals/temporaries are
-  kept live conservatively until the frame returns; liveness narrowing is a
-  later optimization. Up to 65,536 root slots are available.
+  method's object `self`, parameters, locals and expression temporaries that
+  can actually hold a GC-managed value. Numeric/boolean temporaries are not
+  rooted. Generated frames initialize all root slots to `null`, root the
+  relevant slots for the whole call, and pop back to their saved base at every
+  return. Locals are kept live conservatively until the frame returns; liveness
+  narrowing is a later optimization. Up to 65,536 root slots are available.
 - `CF_WREN_NATIVE_GC_STRESS=1` collects before every object/string allocation.
   The differential suite runs under this mode, including an allocation-heavy
   loop with nested getters and string concatenation.
@@ -106,18 +107,24 @@ The generated translation unit is self-contained:
 - Method symbols are interned by name and arity (`m:add/1`), with getters using
   distinct symbols (`g:value`). Lookup checks static/constructor entries for
   class receivers and instance entries for object receivers.
-- Each call site owns a `WrnIC` slot in a static pool. The first call resolves
-  the method and records `(class, symbol, method)`; the fast path compares the
-  receiver class and jumps through the cached function pointer. A class change
-  at the same site updates the cache. Up to 4096 call sites are accepted.
+- Each dynamic call site owns a `WrnIC` slot in a static pool. The first call
+  resolves the method and records `(class, symbol, method)`; the fast path
+  compares the receiver class and jumps through the cached function pointer. A
+  class change at the same site updates the cache. Up to 4096 call sites are
+  accepted. Calls whose target is statically known (bare self methods/getters
+  and calls on class literals) are emitted as direct C calls.
 - The runtime is emitted in the same C translation unit (no external CFabric
   runtime library), so `-c` objects and executables remain self-contained apart
   from libc.
 
 Runtime helpers implement checked arithmetic, equality, string concatenation,
-field access, GC-aware allocation, dispatch, printing and runtime errors. They
-are deliberately small and readable so later versions can add deoptimization
-stubs and narrower root liveness without rewriting codegen.
+field access, GC-aware allocation, dispatch, printing and runtime errors.
+Numeric operations have inline fast-path macros that test the operand tags and
+emit direct double arithmetic, falling back to checked slow helpers only for
+strings or type errors. Combined with direct calls and reference-only temporary
+rooting this keeps boxed values visible to GC without paying helper-call and
+root-push cost on every numeric operation. Later versions can add
+deoptimization stubs and narrower local liveness without rewriting codegen.
 
 ## Verification
 

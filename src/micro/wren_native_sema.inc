@@ -322,6 +322,7 @@ static void wrns_resolve_bare_ident(WrnSema *s, WExpr *e) {
         e->native_sym = wrn_getter_symbol(s->arena, s->info, e->as.name);
         e->call_kind = WCALL_INSTANCE;
         e->receiver = NULL;
+        e->method = g;
         return;
     }
     w_error(e->line, e->col, "unknown variable '%s'", e->as.name);
@@ -353,6 +354,7 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
         e->call_kind = WCALL_INSTANCE;
         e->receiver = NULL; /* implicit self */
         e->native_sym = wrn_method_symbol(s->arena, s->info, callee->as.name, argc);
+        e->method = m;
         wrns_resolve_args(s, e);
         return;
     }
@@ -382,6 +384,14 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
     e->call_kind = WCALL_INSTANCE;
     e->receiver = obj;
     e->native_sym = wrn_method_symbol(s->arena, s->info, name, argc);
+    if (obj->kind == WE_VAR && obj->class_ref) {
+        WMethod *target = wrns_find_method_of_kind(obj->class_ref, name, argc,
+                                                   WM_CTOR, false, false);
+        if (!target)
+            target = wrns_find_method_of_kind(obj->class_ref, name, argc,
+                                              WM_METHOD, true, true);
+        e->method = target;
+    }
     wrns_resolve_args(s, e);
 }
 
@@ -440,6 +450,16 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
             e->call_kind = WCALL_INSTANCE;
             e->receiver = e->as.member.obj;
             e->native_sym = wrn_getter_symbol(s->arena, s->info, e->as.member.name);
+            if (e->as.member.obj->kind == WE_VAR && e->as.member.obj->class_ref) {
+                e->method = wrns_find_method_of_kind(e->as.member.obj->class_ref,
+                                                     e->as.member.name, 0,
+                                                     WM_GETTER, true, true);
+            } else if (e->as.member.obj->kind == WE_THIS && s->current_class &&
+                       s->current_method && !s->current_method->is_static) {
+                e->method = wrns_find_method_of_kind(s->current_class,
+                                                     e->as.member.name, 0,
+                                                     WM_GETTER, false, true);
+            }
             return;
         case WE_CALL:
             wrns_resolve_call(s, e);

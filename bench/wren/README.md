@@ -56,8 +56,10 @@ last two compare only the two full-Wren VM profiles.
   not, so compare `AOT run` against Wren CLI for execution speed and `AOT
   total` for build-and-run speed.
 - `noop` shows that process startup itself is a large fraction of short runs.
-- Native arithmetic/dispatch currently calls boxed runtime helpers and pushes a
-  conservative root frame per method; the matrix is intended to expose where
-  that overhead wins or loses before further optimization.
+- Native arithmetic uses inline numeric fast-path macros, known targets call
+  directly, and only reference-capable temporaries enter the shadow root stack.
+  Methods still use a conservative per-frame root base and boxed `WrnVal`
+  storage, so the matrix is intended to show where further root-liveness and
+  unboxing work pays off.
 - Timing is machine- and load-dependent. Results are not a CI gate; `--check`
   is the deterministic correctness check.
