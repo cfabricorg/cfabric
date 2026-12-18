@@ -1,0 +1,322 @@
+#include "internal.h"
+#include <stdlib.h>
+#include <string.h>
+
+#define RS_ARENA_CHUNK_SIZE 16384
+
+void *rs_alloc(RsArena *arena, size_t size) {
+    size = (size + 7u) & ~(size_t)7u;
+    RsArenaChunk *chunk = arena->head;
+    if (!chunk || chunk->used + size > chunk->cap) {
+        size_t cap = size > RS_ARENA_CHUNK_SIZE ? size : RS_ARENA_CHUNK_SIZE;
+        chunk = (RsArenaChunk *)malloc(sizeof(RsArenaChunk) + cap);
+        chunk->next = arena->head;
+        chunk->used = 0;
+        chunk->cap = cap;
+        arena->head = chunk;
+    }
+    void *ptr = chunk->data + chunk->used;
+    chunk->used += size;
+    memset(ptr, 0, size);
+    return ptr;
+}
+
+RsExpr *rs_new_expr(RsArena *arena, RsExprKind kind, RsSpan span) {
+    RsExpr *e = (RsExpr *)rs_alloc(arena, sizeof(RsExpr));
+    e->kind = kind;
+    e->span = span;
+    return e;
+}
+
+RsStmt *rs_new_stmt(RsArena *arena, RsStmtKind kind, RsSpan span) {
+    RsStmt *s = (RsStmt *)rs_alloc(arena, sizeof(RsStmt));
+    s->kind = kind;
+    s->span = span;
+    return s;
+}
+
+void rs_expr_list_push(RsArena *arena, RsExprList *list, RsExpr *expr) {
+    if (list->count == list->cap) {
+        size_t ncap = list->cap ? list->cap * 2 : 4;
+        RsExpr **nitems = (RsExpr **)rs_alloc(arena, ncap * sizeof(RsExpr *));
+        if (list->items) memcpy(nitems, list->items, list->count * sizeof(RsExpr *));
+        list->items = nitems;
+        list->cap = ncap;
+    }
+    list->items[list->count++] = expr;
+}
+
+void rs_block_push(RsArena *arena, RsBlock *blk, RsStmt *stmt) {
+    if (blk->count == blk->cap) {
+        size_t ncap = blk->cap ? blk->cap * 2 : 8;
+        RsStmt **nitems = (RsStmt **)rs_alloc(arena, ncap * sizeof(RsStmt *));
+        if (blk->items) memcpy(nitems, blk->items, blk->count * sizeof(RsStmt *));
+        blk->items = nitems;
+        blk->cap = ncap;
+    }
+    blk->items[blk->count++] = stmt;
+}
+
+void rs_module_init(RsModule *mod) {
+    memset(mod, 0, sizeof(*mod));
+}
+
+void rs_module_free(RsModule *mod) {
+    RsArenaChunk *c = mod->arena.head;
+    while (c) {
+        RsArenaChunk *next = c->next;
+        free(c);
+        c = next;
+    }
+    free(mod->fns);
+    memset(mod, 0, sizeof(*mod));
+}
+
+RsTypeKind rs_parse_type_name(const char *s, size_t len) {
+    if (len == 2 && memcmp(s, "i8", 2) == 0) return RS_TY_I8;
+    if (len == 2 && memcmp(s, "u8", 2) == 0) return RS_TY_U8;
+    if (len == 3 && memcmp(s, "i16", 3) == 0) return RS_TY_I16;
+    if (len == 3 && memcmp(s, "u16", 3) == 0) return RS_TY_U16;
+    if (len == 3 && memcmp(s, "i32", 3) == 0) return RS_TY_I32;
+    if (len == 3 && memcmp(s, "u32", 3) == 0) return RS_TY_U32;
+    if (len == 3 && memcmp(s, "i64", 3) == 0) return RS_TY_I64;
+    if (len == 3 && memcmp(s, "u64", 3) == 0) return RS_TY_U64;
+    if (len == 3 && memcmp(s, "f32", 3) == 0) return RS_TY_F32;
+    if (len == 3 && memcmp(s, "f64", 3) == 0) return RS_TY_F64;
+    if (len == 4 && memcmp(s, "bool", 4) == 0) return RS_TY_BOOL;
+    if (len == 5 && memcmp(s, "isize", 5) == 0) return RS_TY_ISIZE;
+    if (len == 5 && memcmp(s, "usize", 5) == 0) return RS_TY_USIZE;
+    return RS_TY_INFER;
+}
+
+const char *rs_type_to_c(RsTypeKind kind) {
+    switch (kind) {
+    case RS_TY_VOID:  return "void";
+    case RS_TY_BOOL:  return "bool";
+    case RS_TY_I8:    return "int8_t";
+    case RS_TY_I16:   return "int16_t";
+    case RS_TY_I32:   return "int32_t";
+    case RS_TY_I64:   return "int64_t";
+    case RS_TY_ISIZE: return "intptr_t";
+    case RS_TY_U8:    return "uint8_t";
+    case RS_TY_U16:   return "uint16_t";
+    case RS_TY_U32:   return "uint32_t";
+    case RS_TY_U64:   return "uint64_t";
+    case RS_TY_USIZE: return "size_t";
+    case RS_TY_F32:   return "float";
+    case RS_TY_F64:   return "double";
+    case RS_TY_INFER:
+    default:          return "int64_t";
+    }
+}
+
+const char *rs_type_name(RsTypeKind kind) {
+    switch (kind) {
+    case RS_TY_VOID:  return "()";
+    case RS_TY_BOOL:  return "bool";
+    case RS_TY_I8:    return "i8";
+    case RS_TY_I16:   return "i16";
+    case RS_TY_I32:   return "i32";
+    case RS_TY_I64:   return "i64";
+    case RS_TY_ISIZE: return "isize";
+    case RS_TY_U8:    return "u8";
+    case RS_TY_U16:   return "u16";
+    case RS_TY_U32:   return "u32";
+    case RS_TY_U64:   return "u64";
+    case RS_TY_USIZE: return "usize";
+    case RS_TY_F32:   return "f32";
+    case RS_TY_F64:   return "f64";
+    case RS_TY_INFER:
+    default:          return "_";
+    }
+}
+
+static void dump_indent(MicroBuf *out, int depth) {
+    for (int i = 0; i < depth; i++) mb_puts(out, "    ");
+}
+
+static const char *bin_op_str(RsBinaryOp op) {
+    switch (op) {
+    case RS_BIN_ADD: return "+"; case RS_BIN_SUB: return "-";
+    case RS_BIN_MUL: return "*"; case RS_BIN_DIV: return "/";
+    case RS_BIN_MOD: return "%"; case RS_BIN_BITAND: return "&";
+    case RS_BIN_BITOR: return "|"; case RS_BIN_BITXOR: return "^";
+    case RS_BIN_SHL: return "<<"; case RS_BIN_SHR: return ">>";
+    case RS_BIN_EQ: return "=="; case RS_BIN_NEQ: return "!=";
+    case RS_BIN_LT: return "<"; case RS_BIN_LE: return "<=";
+    case RS_BIN_GT: return ">"; case RS_BIN_GE: return ">=";
+    case RS_BIN_AND: return "&&"; case RS_BIN_OR: return "||";
+    }
+    return "?";
+}
+
+static void dump_block(const RsBlock *blk, MicroBuf *out, int depth);
+
+static void dump_expr(const RsExpr *e, MicroBuf *out, int depth) {
+    if (!e) return;
+    switch (e->kind) {
+    case RS_EXPR_INT:
+        mb_printf(out, "%llu", (unsigned long long)e->u.int_lit.val);
+        break;
+    case RS_EXPR_FLOAT:
+        mb_printf(out, "%g", e->u.float_lit.val);
+        break;
+    case RS_EXPR_BOOL:
+        mb_puts(out, e->u.bool_val ? "true" : "false");
+        break;
+    case RS_EXPR_STR:
+        mb_printf(out, "\"%.*s\"", (int)e->u.str_lit.len, e->u.str_lit.ptr);
+        break;
+    case RS_EXPR_VAR:
+        mb_putn(out, e->u.var.name, e->u.var.len);
+        break;
+    case RS_EXPR_UNARY:
+        mb_puts(out, e->u.unary.op == RS_UN_NEG ? "-" :
+                     e->u.unary.op == RS_UN_NOT ? "!" : "~");
+        dump_expr(e->u.unary.operand, out, depth);
+        break;
+    case RS_EXPR_BINARY:
+        mb_putc(out, '(');
+        dump_expr(e->u.binary.lhs, out, depth);
+        mb_printf(out, " %s ", bin_op_str(e->u.binary.op));
+        dump_expr(e->u.binary.rhs, out, depth);
+        mb_putc(out, ')');
+        break;
+    case RS_EXPR_CAST:
+        mb_putc(out, '(');
+        dump_expr(e->u.cast.expr, out, depth);
+        mb_printf(out, " as %s)", rs_type_name(e->u.cast.target));
+        break;
+    case RS_EXPR_CALL:
+        mb_putn(out, e->u.call.name, e->u.call.name_len);
+        mb_putc(out, '(');
+        for (size_t i = 0; i < e->u.call.args.count; i++) {
+            if (i) mb_puts(out, ", ");
+            dump_expr(e->u.call.args.items[i], out, depth);
+        }
+        mb_putc(out, ')');
+        break;
+    case RS_EXPR_PRINTLN:
+        mb_printf(out, "println!(\"%.*s\"", (int)e->u.println.fmt_len, e->u.println.fmt);
+        for (size_t i = 0; i < e->u.println.args.count; i++) {
+            mb_puts(out, ", ");
+            dump_expr(e->u.println.args.items[i], out, depth);
+        }
+        mb_putc(out, ')');
+        break;
+    case RS_EXPR_IF:
+        mb_puts(out, "if ");
+        dump_expr(e->u.if_expr.cond, out, depth);
+        mb_puts(out, " ");
+        dump_block(&e->u.if_expr.then_blk, out, depth);
+        if (e->u.if_expr.has_else) {
+            mb_puts(out, " else ");
+            dump_block(&e->u.if_expr.else_blk, out, depth);
+        }
+        break;
+    }
+}
+
+static void dump_stmt(const RsStmt *s, MicroBuf *out, int depth) {
+    dump_indent(out, depth);
+    switch (s->kind) {
+    case RS_STMT_LET:
+        mb_puts(out, s->u.let_s.is_mut ? "let mut " : "let ");
+        mb_putn(out, s->u.let_s.name, s->u.let_s.name_len);
+        if (s->u.let_s.type != RS_TY_INFER)
+            mb_printf(out, ": %s", rs_type_name(s->u.let_s.type));
+        if (s->u.let_s.init) {
+            mb_puts(out, " = ");
+            dump_expr(s->u.let_s.init, out, depth);
+        }
+        mb_puts(out, ";\n");
+        break;
+    case RS_STMT_ASSIGN:
+        mb_putn(out, s->u.assign_s.name, s->u.assign_s.name_len);
+        mb_puts(out, " = ");
+        dump_expr(s->u.assign_s.value, out, depth);
+        mb_puts(out, ";\n");
+        break;
+    case RS_STMT_EXPR:
+        dump_expr(s->u.expr, out, depth);
+        mb_puts(out, ";\n");
+        break;
+    case RS_STMT_RETURN:
+        mb_puts(out, "return");
+        if (s->u.ret_expr) { mb_putc(out, ' '); dump_expr(s->u.ret_expr, out, depth); }
+        mb_puts(out, ";\n");
+        break;
+    case RS_STMT_IF:
+        mb_puts(out, "if ");
+        dump_expr(s->u.if_s.cond, out, depth);
+        mb_putc(out, ' ');
+        dump_block(&s->u.if_s.then_blk, out, depth);
+        if (s->u.if_s.has_else) {
+            mb_puts(out, " else ");
+            dump_block(&s->u.if_s.else_blk, out, depth);
+        }
+        mb_putc(out, '\n');
+        break;
+    case RS_STMT_WHILE:
+        mb_puts(out, "while ");
+        dump_expr(s->u.while_s.cond, out, depth);
+        mb_putc(out, ' ');
+        dump_block(&s->u.while_s.body, out, depth);
+        mb_putc(out, '\n');
+        break;
+    case RS_STMT_FOR:
+        mb_puts(out, "for ");
+        mb_putn(out, s->u.for_s.var, s->u.for_s.var_len);
+        mb_puts(out, " in ");
+        dump_expr(s->u.for_s.start, out, depth);
+        mb_puts(out, s->u.for_s.inclusive ? "..=" : "..");
+        dump_expr(s->u.for_s.end, out, depth);
+        mb_putc(out, ' ');
+        dump_block(&s->u.for_s.body, out, depth);
+        mb_putc(out, '\n');
+        break;
+    case RS_STMT_LOOP:
+        mb_puts(out, "loop ");
+        dump_block(&s->u.loop_s.body, out, depth);
+        mb_putc(out, '\n');
+        break;
+    case RS_STMT_BREAK: mb_puts(out, "break;\n"); break;
+    case RS_STMT_CONTINUE: mb_puts(out, "continue;\n"); break;
+    case RS_STMT_BLOCK:
+        dump_block(&s->u.block_s, out, depth);
+        mb_putc(out, '\n');
+        break;
+    }
+}
+
+static void dump_block(const RsBlock *blk, MicroBuf *out, int depth) {
+    mb_puts(out, "{\n");
+    for (size_t i = 0; i < blk->count; i++) dump_stmt(blk->items[i], out, depth + 1);
+    if (blk->tail) {
+        dump_indent(out, depth + 1);
+        dump_expr(blk->tail, out, depth + 1);
+        mb_putc(out, '\n');
+    }
+    dump_indent(out, depth);
+    mb_putc(out, '}');
+}
+
+void rs_ast_dump(const RsModule *mod, MicroBuf *out) {
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        mb_puts(out, "fn ");
+        mb_putn(out, fn->name, fn->name_len);
+        mb_putc(out, '(');
+        for (size_t j = 0; j < fn->param_count; j++) {
+            if (j) mb_puts(out, ", ");
+            mb_putn(out, fn->params[j].name, fn->params[j].name_len);
+            mb_printf(out, ": %s", rs_type_name(fn->params[j].type));
+        }
+        mb_putc(out, ')');
+        if (fn->ret_type != RS_TY_VOID)
+            mb_printf(out, " -> %s", rs_type_name(fn->ret_type));
+        mb_putc(out, ' ');
+        dump_block(&fn->body, out, 0);
+        mb_putc(out, '\n');
+    }
+}

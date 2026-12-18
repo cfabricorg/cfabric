@@ -1,0 +1,352 @@
+#ifndef CF_MICRO_RUST_INTERNAL_H
+#define CF_MICRO_RUST_INTERNAL_H
+
+#include "micro_common.h"
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct {
+    int line;
+    int col;
+    size_t pos;
+    size_t len;
+} RsSpan;
+
+typedef enum {
+    RS_TOK_EOF = 0,
+    RS_TOK_ID,
+    RS_TOK_INT,
+    RS_TOK_FLOAT,
+    RS_TOK_STR,
+    /* Keywords */
+    RS_TOK_FN,
+    RS_TOK_LET,
+    RS_TOK_MUT,
+    RS_TOK_IF,
+    RS_TOK_ELSE,
+    RS_TOK_WHILE,
+    RS_TOK_FOR,
+    RS_TOK_IN,
+    RS_TOK_LOOP,
+    RS_TOK_BREAK,
+    RS_TOK_CONTINUE,
+    RS_TOK_RETURN,
+    RS_TOK_TRUE,
+    RS_TOK_FALSE,
+    RS_TOK_AS,
+    /* Punctuation & delimiters */
+    RS_TOK_LPAREN,
+    RS_TOK_RPAREN,
+    RS_TOK_LBRACE,
+    RS_TOK_RBRACE,
+    RS_TOK_LBRACKET,
+    RS_TOK_RBRACKET,
+    RS_TOK_COMMA,
+    RS_TOK_COLON,
+    RS_TOK_SEMI,
+    RS_TOK_ARROW,
+    RS_TOK_DOTDOT,
+    RS_TOK_DOTDOTEQ,
+    RS_TOK_HASH,
+    RS_TOK_BANG,
+    /* Operators */
+    RS_TOK_EQ,
+    RS_TOK_PLUSEQ,
+    RS_TOK_MINUSEQ,
+    RS_TOK_STAREQ,
+    RS_TOK_SLASHEQ,
+    RS_TOK_PERCENTEQ,
+    RS_TOK_AMPEQ,
+    RS_TOK_PIPEEQ,
+    RS_TOK_CARETEQ,
+    RS_TOK_SHLEQ,
+    RS_TOK_SHREQ,
+    RS_TOK_EQEQ,
+    RS_TOK_NEQ,
+    RS_TOK_LT,
+    RS_TOK_LE,
+    RS_TOK_GT,
+    RS_TOK_GE,
+    RS_TOK_PLUS,
+    RS_TOK_MINUS,
+    RS_TOK_STAR,
+    RS_TOK_SLASH,
+    RS_TOK_PERCENT,
+    RS_TOK_AMP,
+    RS_TOK_PIPE,
+    RS_TOK_CARET,
+    RS_TOK_SHL,
+    RS_TOK_SHR,
+    RS_TOK_ANDAND,
+    RS_TOK_OROR,
+    RS_TOK_TILDE
+} RsTokKind;
+
+typedef enum {
+    RS_TY_INFER = 0,
+    RS_TY_VOID,
+    RS_TY_BOOL,
+    RS_TY_I8,
+    RS_TY_I16,
+    RS_TY_I32,
+    RS_TY_I64,
+    RS_TY_ISIZE,
+    RS_TY_U8,
+    RS_TY_U16,
+    RS_TY_U32,
+    RS_TY_U64,
+    RS_TY_USIZE,
+    RS_TY_F32,
+    RS_TY_F64
+} RsTypeKind;
+
+typedef struct {
+    RsTokKind kind;
+    RsSpan span;
+    const char *text;
+    size_t text_len;
+    uint64_t int_val;
+    double float_val;
+    RsTypeKind suffix_type;
+} RsTok;
+
+typedef struct {
+    const char *src;
+    size_t pos;
+    int line;
+    int col;
+    RsTok cur;
+} RsLexer;
+
+typedef enum {
+    RS_ATTR_HW = 1,
+    RS_ATTR_PIPELINE,
+    RS_ATTR_UNROLL,
+    RS_ATTR_STREAM
+} RsAttrKind;
+
+typedef struct RsAttr {
+    RsAttrKind kind;
+    bool has_arg;
+    int arg;
+    const char *raw;
+    size_t raw_len;
+    struct RsAttr *next;
+} RsAttr;
+
+typedef enum {
+    RS_EXPR_INT,
+    RS_EXPR_FLOAT,
+    RS_EXPR_BOOL,
+    RS_EXPR_STR,
+    RS_EXPR_VAR,
+    RS_EXPR_UNARY,
+    RS_EXPR_BINARY,
+    RS_EXPR_CAST,
+    RS_EXPR_CALL,
+    RS_EXPR_PRINTLN,
+    RS_EXPR_IF
+} RsExprKind;
+
+typedef enum {
+    RS_UN_NEG,
+    RS_UN_NOT,
+    RS_UN_BITNOT
+} RsUnaryOp;
+
+typedef enum {
+    RS_BIN_ADD,
+    RS_BIN_SUB,
+    RS_BIN_MUL,
+    RS_BIN_DIV,
+    RS_BIN_MOD,
+    RS_BIN_BITAND,
+    RS_BIN_BITOR,
+    RS_BIN_BITXOR,
+    RS_BIN_SHL,
+    RS_BIN_SHR,
+    RS_BIN_EQ,
+    RS_BIN_NEQ,
+    RS_BIN_LT,
+    RS_BIN_LE,
+    RS_BIN_GT,
+    RS_BIN_GE,
+    RS_BIN_AND,
+    RS_BIN_OR
+} RsBinaryOp;
+
+typedef struct RsExpr RsExpr;
+typedef struct RsStmt RsStmt;
+
+typedef struct {
+    RsExpr **items;
+    size_t count;
+    size_t cap;
+} RsExprList;
+
+typedef struct {
+    RsStmt **items;
+    size_t count;
+    size_t cap;
+    RsExpr *tail;
+} RsBlock;
+
+struct RsExpr {
+    RsExprKind kind;
+    RsSpan span;
+    RsTypeKind type;
+    union {
+        struct { uint64_t val; RsTypeKind suffix; } int_lit;
+        struct { double val; RsTypeKind suffix; } float_lit;
+        bool bool_val;
+        struct { const char *ptr; size_t len; } str_lit;
+        struct { const char *name; size_t len; } var;
+        struct { RsUnaryOp op; RsExpr *operand; } unary;
+        struct { RsBinaryOp op; RsExpr *lhs; RsExpr *rhs; } binary;
+        struct { RsExpr *expr; RsTypeKind target; } cast;
+        struct { const char *name; size_t name_len; RsExprList args; } call;
+        struct { const char *fmt; size_t fmt_len; RsExprList args; } println;
+        struct { RsExpr *cond; RsBlock then_blk; RsBlock else_blk; bool has_else; } if_expr;
+    } u;
+};
+
+typedef enum {
+    RS_STMT_LET,
+    RS_STMT_ASSIGN,
+    RS_STMT_EXPR,
+    RS_STMT_RETURN,
+    RS_STMT_IF,
+    RS_STMT_WHILE,
+    RS_STMT_FOR,
+    RS_STMT_LOOP,
+    RS_STMT_BREAK,
+    RS_STMT_CONTINUE,
+    RS_STMT_BLOCK
+} RsStmtKind;
+
+typedef enum {
+    RS_ASSIGN_EQ,
+    RS_ASSIGN_ADD,
+    RS_ASSIGN_SUB,
+    RS_ASSIGN_MUL,
+    RS_ASSIGN_DIV,
+    RS_ASSIGN_MOD,
+    RS_ASSIGN_BITAND,
+    RS_ASSIGN_BITOR,
+    RS_ASSIGN_BITXOR,
+    RS_ASSIGN_SHL,
+    RS_ASSIGN_SHR
+} RsAssignOp;
+
+struct RsStmt {
+    RsStmtKind kind;
+    RsSpan span;
+    union {
+        struct {
+            const char *name;
+            size_t name_len;
+            bool is_mut;
+            RsTypeKind type;
+            RsExpr *init;
+        } let_s;
+        struct {
+            const char *name;
+            size_t name_len;
+            RsAssignOp op;
+            RsExpr *value;
+        } assign_s;
+        RsExpr *expr;
+        RsExpr *ret_expr;
+        struct {
+            RsExpr *cond;
+            RsBlock then_blk;
+            RsBlock else_blk;
+            bool has_else;
+        } if_s;
+        struct {
+            RsExpr *cond;
+            RsBlock body;
+        } while_s;
+        struct {
+            const char *var;
+            size_t var_len;
+            RsExpr *start;
+            RsExpr *end;
+            bool inclusive;
+            RsBlock body;
+        } for_s;
+        struct {
+            RsBlock body;
+        } loop_s;
+        RsBlock block_s;
+    } u;
+};
+
+typedef struct {
+    const char *name;
+    size_t name_len;
+    bool is_mut;
+    RsTypeKind type;
+    RsSpan span;
+} RsParam;
+
+typedef struct {
+    const char *name;
+    size_t name_len;
+    RsParam *params;
+    size_t param_count;
+    RsTypeKind ret_type;
+    RsAttr *attrs;
+    RsBlock body;
+    RsSpan span;
+} RsFn;
+
+typedef struct RsArenaChunk {
+    struct RsArenaChunk *next;
+    size_t used;
+    size_t cap;
+    unsigned char data[];
+} RsArenaChunk;
+
+typedef struct {
+    RsArenaChunk *head;
+} RsArena;
+
+typedef struct {
+    RsArena arena;
+    RsFn *fns;
+    size_t fn_count;
+    size_t fn_cap;
+} RsModule;
+
+typedef struct {
+    RsLexer lex;
+    RsModule *mod;
+} RsParser;
+
+/* Arena & AST helpers (ast.c) */
+void *rs_alloc(RsArena *arena, size_t size);
+RsExpr *rs_new_expr(RsArena *arena, RsExprKind kind, RsSpan span);
+RsStmt *rs_new_stmt(RsArena *arena, RsStmtKind kind, RsSpan span);
+void rs_expr_list_push(RsArena *arena, RsExprList *list, RsExpr *expr);
+void rs_block_push(RsArena *arena, RsBlock *blk, RsStmt *stmt);
+void rs_module_init(RsModule *mod);
+void rs_module_free(RsModule *mod);
+const char *rs_type_to_c(RsTypeKind kind);
+const char *rs_type_name(RsTypeKind kind);
+RsTypeKind rs_parse_type_name(const char *s, size_t len);
+void rs_ast_dump(const RsModule *mod, MicroBuf *out);
+
+/* Lexer (lex.c) */
+void rs_lex_init(RsLexer *lex, const char *src);
+void rs_lex_next(RsLexer *lex);
+const char *rs_tok_name(RsTokKind kind);
+
+/* Parser (parse.c) */
+void rs_parse_module(const char *src, RsModule *mod);
+
+/* C99 emitter (emit_c.c) */
+void rs_emit_c(const RsModule *mod, MicroBuf *out);
+
+#endif /* CF_MICRO_RUST_INTERNAL_H */

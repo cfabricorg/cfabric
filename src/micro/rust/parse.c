@@ -1,0 +1,488 @@
+#include "internal.h"
+#include "diag.h"
+#include <stdlib.h>
+#include <string.h>
+
+static const RsTok *cur(const RsParser *p) {
+    return &p->lex.cur;
+}
+
+static void advance(RsParser *p) {
+    rs_lex_next(&p->lex);
+}
+
+static bool match(RsParser *p, RsTokKind kind) {
+    if (cur(p)->kind == kind) {
+        advance(p);
+        return true;
+    }
+    return false;
+}
+
+static RsTok expect(RsParser *p, RsTokKind kind) {
+    RsTok tok = *cur(p);
+    if (tok.kind != kind) {
+        cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                               "expected %s, got %s",
+                               rs_tok_name(kind), rs_tok_name(tok.kind));
+    }
+    advance(p);
+    return tok;
+}
+
+static RsTypeKind parse_type(RsParser *p) {
+    if (cur(p)->kind == RS_TOK_LPAREN) {
+        advance(p);
+        expect(p, RS_TOK_RPAREN);
+        return RS_TY_VOID;
+    }
+    RsTok id = expect(p, RS_TOK_ID);
+    RsTypeKind kind = rs_parse_type_name(id.text, id.text_len);
+    if (kind == RS_TY_INFER) {
+        cf_micro_diag_error_at(id.span.line, id.span.col,
+                               "unknown type '%.*s'",
+                               (int)id.text_len, id.text);
+    }
+    return kind;
+}
+
+static RsExpr *parse_expr(RsParser *p);
+static void parse_block(RsParser *p, RsBlock *blk);
+
+static RsExpr *parse_primary(RsParser *p) {
+    RsTok tok = *cur(p);
+    if (tok.kind == RS_TOK_INT) {
+        advance(p);
+        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_INT, tok.span);
+        e->u.int_lit.val = tok.int_val;
+        e->u.int_lit.suffix = tok.suffix_type;
+        e->type = tok.suffix_type;
+        return e;
+    }
+    if (tok.kind == RS_TOK_FLOAT) {
+        advance(p);
+        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_FLOAT, tok.span);
+        e->u.float_lit.val = tok.float_val;
+        e->u.float_lit.suffix = tok.suffix_type ? tok.suffix_type : RS_TY_F64;
+        e->type = e->u.float_lit.suffix;
+        return e;
+    }
+    if (tok.kind == RS_TOK_TRUE || tok.kind == RS_TOK_FALSE) {
+        advance(p);
+        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
+        e->u.bool_val = (tok.kind == RS_TOK_TRUE);
+        e->type = RS_TY_BOOL;
+        return e;
+    }
+    if (tok.kind == RS_TOK_STR) {
+        advance(p);
+        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_STR, tok.span);
+        e->u.str_lit.ptr = tok.text;
+        e->u.str_lit.len = tok.text_len;
+        return e;
+    }
+    if (tok.kind == RS_TOK_LPAREN) {
+        advance(p);
+        RsExpr *e = parse_expr(p);
+        expect(p, RS_TOK_RPAREN);
+        return e;
+    }
+    if (tok.kind == RS_TOK_IF) {
+        advance(p);
+        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_IF, tok.span);
+        e->u.if_expr.cond = parse_expr(p);
+        parse_block(p, &e->u.if_expr.then_blk);
+        if (match(p, RS_TOK_ELSE)) {
+            e->u.if_expr.has_else = true;
+            if (cur(p)->kind == RS_TOK_IF) {
+                RsExpr *nested = parse_primary(p);
+                e->u.if_expr.else_blk.tail = nested;
+            } else {
+                parse_block(p, &e->u.if_expr.else_blk);
+            }
+        }
+        return e;
+    }
+    if (tok.kind == RS_TOK_ID) {
+        advance(p);
+        if (cur(p)->kind == RS_TOK_BANG &&
+            tok.text_len == 7 && memcmp(tok.text, "println", 7) == 0) {
+            advance(p);
+            expect(p, RS_TOK_LPAREN);
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PRINTLN, tok.span);
+            e->type = RS_TY_VOID;
+            RsTok fmt = expect(p, RS_TOK_STR);
+            e->u.println.fmt = fmt.text;
+            e->u.println.fmt_len = fmt.text_len;
+            while (match(p, RS_TOK_COMMA)) {
+                if (cur(p)->kind == RS_TOK_RPAREN) break;
+                rs_expr_list_push(&p->mod->arena, &e->u.println.args, parse_expr(p));
+            }
+            expect(p, RS_TOK_RPAREN);
+            return e;
+        }
+        if (match(p, RS_TOK_LPAREN)) {
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, tok.span);
+            e->u.call.name = tok.text;
+            e->u.call.name_len = tok.text_len;
+            if (cur(p)->kind != RS_TOK_RPAREN) {
+                for (;;) {
+                    rs_expr_list_push(&p->mod->arena, &e->u.call.args, parse_expr(p));
+                    if (!match(p, RS_TOK_COMMA)) break;
+                    if (cur(p)->kind == RS_TOK_RPAREN) break;
+                }
+            }
+            expect(p, RS_TOK_RPAREN);
+            return e;
+        }
+        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
+        e->u.var.name = tok.text;
+        e->u.var.len = tok.text_len;
+        return e;
+    }
+
+    cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                           "expected expression, got %s", rs_tok_name(tok.kind));
+}
+
+static RsExpr *parse_unary(RsParser *p) {
+    RsTok tok = *cur(p);
+    if (tok.kind == RS_TOK_MINUS || tok.kind == RS_TOK_BANG || tok.kind == RS_TOK_TILDE) {
+        advance(p);
+        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_UNARY, tok.span);
+        e->u.unary.op = (tok.kind == RS_TOK_MINUS) ? RS_UN_NEG :
+                        (tok.kind == RS_TOK_BANG)  ? RS_UN_NOT : RS_UN_BITNOT;
+        e->u.unary.operand = parse_unary(p);
+        return e;
+    }
+    RsExpr *e = parse_primary(p);
+    while (cur(p)->kind == RS_TOK_AS) {
+        RsSpan span = cur(p)->span;
+        advance(p);
+        RsExpr *cast = rs_new_expr(&p->mod->arena, RS_EXPR_CAST, span);
+        cast->u.cast.expr = e;
+        cast->u.cast.target = parse_type(p);
+        cast->type = cast->u.cast.target;
+        e = cast;
+    }
+    return e;
+}
+
+static int bin_prec(RsTokKind kind, RsBinaryOp *out_op) {
+    switch (kind) {
+    case RS_TOK_OROR:    *out_op = RS_BIN_OR;     return 1;
+    case RS_TOK_ANDAND:  *out_op = RS_BIN_AND;    return 2;
+    case RS_TOK_EQEQ:    *out_op = RS_BIN_EQ;     return 3;
+    case RS_TOK_NEQ:     *out_op = RS_BIN_NEQ;    return 3;
+    case RS_TOK_LT:      *out_op = RS_BIN_LT;     return 3;
+    case RS_TOK_LE:      *out_op = RS_BIN_LE;     return 3;
+    case RS_TOK_GT:      *out_op = RS_BIN_GT;     return 3;
+    case RS_TOK_GE:      *out_op = RS_BIN_GE;     return 3;
+    case RS_TOK_PIPE:    *out_op = RS_BIN_BITOR;  return 4;
+    case RS_TOK_CARET:   *out_op = RS_BIN_BITXOR; return 5;
+    case RS_TOK_AMP:     *out_op = RS_BIN_BITAND; return 6;
+    case RS_TOK_SHL:     *out_op = RS_BIN_SHL;    return 7;
+    case RS_TOK_SHR:     *out_op = RS_BIN_SHR;    return 7;
+    case RS_TOK_PLUS:    *out_op = RS_BIN_ADD;    return 8;
+    case RS_TOK_MINUS:   *out_op = RS_BIN_SUB;    return 8;
+    case RS_TOK_STAR:    *out_op = RS_BIN_MUL;    return 9;
+    case RS_TOK_SLASH:   *out_op = RS_BIN_DIV;    return 9;
+    case RS_TOK_PERCENT: *out_op = RS_BIN_MOD;    return 9;
+    default: return -1;
+    }
+}
+
+static RsExpr *parse_bin(RsParser *p, int min_prec) {
+    RsExpr *lhs = parse_unary(p);
+    for (;;) {
+        RsBinaryOp op;
+        int prec = bin_prec(cur(p)->kind, &op);
+        if (prec < min_prec) break;
+        RsSpan span = cur(p)->span;
+        advance(p);
+        RsExpr *rhs = parse_bin(p, prec + 1);
+        RsExpr *bin = rs_new_expr(&p->mod->arena, RS_EXPR_BINARY, span);
+        bin->u.binary.op = op;
+        bin->u.binary.lhs = lhs;
+        bin->u.binary.rhs = rhs;
+        lhs = bin;
+    }
+    return lhs;
+}
+
+static RsExpr *parse_expr(RsParser *p) {
+    return parse_bin(p, 1);
+}
+
+static bool tok_to_assign_op(RsTokKind kind, RsAssignOp *out) {
+    switch (kind) {
+    case RS_TOK_EQ:        *out = RS_ASSIGN_EQ;     return true;
+    case RS_TOK_PLUSEQ:    *out = RS_ASSIGN_ADD;    return true;
+    case RS_TOK_MINUSEQ:   *out = RS_ASSIGN_SUB;    return true;
+    case RS_TOK_STAREQ:    *out = RS_ASSIGN_MUL;    return true;
+    case RS_TOK_SLASHEQ:   *out = RS_ASSIGN_DIV;    return true;
+    case RS_TOK_PERCENTEQ: *out = RS_ASSIGN_MOD;    return true;
+    case RS_TOK_AMPEQ:     *out = RS_ASSIGN_BITAND; return true;
+    case RS_TOK_PIPEEQ:    *out = RS_ASSIGN_BITOR;  return true;
+    case RS_TOK_CARETEQ:   *out = RS_ASSIGN_BITXOR; return true;
+    case RS_TOK_SHLEQ:     *out = RS_ASSIGN_SHL;    return true;
+    case RS_TOK_SHREQ:     *out = RS_ASSIGN_SHR;    return true;
+    default: return false;
+    }
+}
+
+static void parse_block(RsParser *p, RsBlock *blk) {
+    expect(p, RS_TOK_LBRACE);
+    memset(blk, 0, sizeof(*blk));
+
+    while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+        RsTok tok = *cur(p);
+        if (tok.kind == RS_TOK_LET) {
+            advance(p);
+            RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
+            s->u.let_s.is_mut = match(p, RS_TOK_MUT);
+            RsTok name = expect(p, RS_TOK_ID);
+            s->u.let_s.name = name.text;
+            s->u.let_s.name_len = name.text_len;
+            s->u.let_s.type = RS_TY_INFER;
+            if (match(p, RS_TOK_COLON)) {
+                s->u.let_s.type = parse_type(p);
+            }
+            if (match(p, RS_TOK_EQ)) {
+                s->u.let_s.init = parse_expr(p);
+            }
+            expect(p, RS_TOK_SEMI);
+            rs_block_push(&p->mod->arena, blk, s);
+            continue;
+        }
+        if (tok.kind == RS_TOK_RETURN) {
+            advance(p);
+            RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_RETURN, tok.span);
+            if (cur(p)->kind != RS_TOK_SEMI) {
+                s->u.ret_expr = parse_expr(p);
+            }
+            expect(p, RS_TOK_SEMI);
+            rs_block_push(&p->mod->arena, blk, s);
+            continue;
+        }
+        if (tok.kind == RS_TOK_BREAK) {
+            advance(p);
+            expect(p, RS_TOK_SEMI);
+            rs_block_push(&p->mod->arena, blk,
+                          rs_new_stmt(&p->mod->arena, RS_STMT_BREAK, tok.span));
+            continue;
+        }
+        if (tok.kind == RS_TOK_CONTINUE) {
+            advance(p);
+            expect(p, RS_TOK_SEMI);
+            rs_block_push(&p->mod->arena, blk,
+                          rs_new_stmt(&p->mod->arena, RS_STMT_CONTINUE, tok.span));
+            continue;
+        }
+        if (tok.kind == RS_TOK_WHILE) {
+            advance(p);
+            RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_WHILE, tok.span);
+            s->u.while_s.cond = parse_expr(p);
+            parse_block(p, &s->u.while_s.body);
+            rs_block_push(&p->mod->arena, blk, s);
+            continue;
+        }
+        if (tok.kind == RS_TOK_LOOP) {
+            advance(p);
+            RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_LOOP, tok.span);
+            parse_block(p, &s->u.loop_s.body);
+            rs_block_push(&p->mod->arena, blk, s);
+            continue;
+        }
+        if (tok.kind == RS_TOK_FOR) {
+            advance(p);
+            RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_FOR, tok.span);
+            RsTok var = expect(p, RS_TOK_ID);
+            s->u.for_s.var = var.text;
+            s->u.for_s.var_len = var.text_len;
+            expect(p, RS_TOK_IN);
+            s->u.for_s.start = parse_expr(p);
+            if (match(p, RS_TOK_DOTDOTEQ)) {
+                s->u.for_s.inclusive = true;
+            } else {
+                expect(p, RS_TOK_DOTDOT);
+                s->u.for_s.inclusive = false;
+            }
+            s->u.for_s.end = parse_expr(p);
+            parse_block(p, &s->u.for_s.body);
+            rs_block_push(&p->mod->arena, blk, s);
+            continue;
+        }
+        if (tok.kind == RS_TOK_LBRACE) {
+            RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_BLOCK, tok.span);
+            parse_block(p, &s->u.block_s);
+            rs_block_push(&p->mod->arena, blk, s);
+            continue;
+        }
+        if (tok.kind == RS_TOK_IF) {
+            RsExpr *ife = parse_primary(p);
+            if (match(p, RS_TOK_SEMI)) {
+                RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
+                s->u.expr = ife;
+                rs_block_push(&p->mod->arena, blk, s);
+            } else if (cur(p)->kind == RS_TOK_RBRACE && ife->u.if_expr.has_else) {
+                blk->tail = ife;
+                break;
+            } else {
+                RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_IF, tok.span);
+                s->u.if_s.cond = ife->u.if_expr.cond;
+                s->u.if_s.then_blk = ife->u.if_expr.then_blk;
+                s->u.if_s.else_blk = ife->u.if_expr.else_blk;
+                s->u.if_s.has_else = ife->u.if_expr.has_else;
+                rs_block_push(&p->mod->arena, blk, s);
+            }
+            continue;
+        }
+
+        /* Assignment or expression statement / tail expression. */
+        RsExpr *expr = parse_expr(p);
+        RsAssignOp aop;
+        if (expr->kind == RS_EXPR_VAR && tok_to_assign_op(cur(p)->kind, &aop)) {
+            RsSpan aspan = cur(p)->span;
+            advance(p);
+            RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_ASSIGN, aspan);
+            s->u.assign_s.name = expr->u.var.name;
+            s->u.assign_s.name_len = expr->u.var.len;
+            s->u.assign_s.op = aop;
+            s->u.assign_s.value = parse_expr(p);
+            expect(p, RS_TOK_SEMI);
+            rs_block_push(&p->mod->arena, blk, s);
+            continue;
+        }
+        if (match(p, RS_TOK_SEMI)) {
+            RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
+            s->u.expr = expr;
+            rs_block_push(&p->mod->arena, blk, s);
+            continue;
+        }
+        if (cur(p)->kind == RS_TOK_RBRACE) {
+            blk->tail = expr;
+            break;
+        }
+        cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                               "expected ';' or '}', got %s", rs_tok_name(cur(p)->kind));
+    }
+
+    expect(p, RS_TOK_RBRACE);
+}
+
+static RsAttr *parse_attrs(RsParser *p) {
+    RsAttr *head = NULL;
+    RsAttr **tail = &head;
+    while (match(p, RS_TOK_HASH)) {
+        expect(p, RS_TOK_LBRACKET);
+        const char *raw_start = cur(p)->text;
+        RsTok id = expect(p, RS_TOK_ID);
+        RsAttr *attr = (RsAttr *)rs_alloc(&p->mod->arena, sizeof(RsAttr));
+        if (id.text_len == 2 && memcmp(id.text, "hw", 2) == 0) attr->kind = RS_ATTR_HW;
+        else if (id.text_len == 8 && memcmp(id.text, "pipeline", 8) == 0) attr->kind = RS_ATTR_PIPELINE;
+        else if (id.text_len == 6 && memcmp(id.text, "unroll", 6) == 0) attr->kind = RS_ATTR_UNROLL;
+        else if (id.text_len == 6 && memcmp(id.text, "stream", 6) == 0) attr->kind = RS_ATTR_STREAM;
+        else {
+            cf_micro_diag_error_at(id.span.line, id.span.col,
+                                   "unknown attribute '#[%.*s]'",
+                                   (int)id.text_len, id.text);
+        }
+        if (match(p, RS_TOK_LPAREN)) {
+            RsTok arg = expect(p, RS_TOK_INT);
+            attr->has_arg = true;
+            attr->arg = (int)arg.int_val;
+            expect(p, RS_TOK_RPAREN);
+        } else if (match(p, RS_TOK_EQ)) {
+            RsTok arg = expect(p, RS_TOK_INT);
+            attr->has_arg = true;
+            attr->arg = (int)arg.int_val;
+        }
+        const char *raw_end = cur(p)->text;
+        attr->raw = raw_start;
+        attr->raw_len = (size_t)(raw_end - raw_start);
+        expect(p, RS_TOK_RBRACKET);
+        *tail = attr;
+        tail = &attr->next;
+    }
+    return head;
+}
+
+static void push_fn(RsModule *mod, RsFn fn) {
+    if (mod->fn_count == mod->fn_cap) {
+        size_t ncap = mod->fn_cap ? mod->fn_cap * 2 : 8;
+        mod->fns = (RsFn *)realloc(mod->fns, ncap * sizeof(RsFn));
+        mod->fn_cap = ncap;
+    }
+    mod->fns[mod->fn_count++] = fn;
+}
+
+static void parse_fn(RsParser *p, RsAttr *attrs) {
+    RsTok fn_tok = expect(p, RS_TOK_FN);
+    RsTok name = expect(p, RS_TOK_ID);
+    expect(p, RS_TOK_LPAREN);
+
+    RsParam tmp[64];
+    size_t param_count = 0;
+    if (cur(p)->kind != RS_TOK_RPAREN) {
+        for (;;) {
+            if (param_count >= 64) {
+                cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                       "too many parameters (max 64)");
+            }
+            bool is_mut = match(p, RS_TOK_MUT);
+            RsTok pname = expect(p, RS_TOK_ID);
+            expect(p, RS_TOK_COLON);
+            RsTypeKind pty = parse_type(p);
+            tmp[param_count++] = (RsParam){
+                .name = pname.text,
+                .name_len = pname.text_len,
+                .is_mut = is_mut,
+                .type = pty,
+                .span = pname.span
+            };
+            if (!match(p, RS_TOK_COMMA)) break;
+            if (cur(p)->kind == RS_TOK_RPAREN) break;
+        }
+    }
+    expect(p, RS_TOK_RPAREN);
+
+    RsTypeKind ret_type = RS_TY_VOID;
+    if (match(p, RS_TOK_ARROW)) {
+        ret_type = parse_type(p);
+    }
+
+    RsFn fn;
+    memset(&fn, 0, sizeof(fn));
+    fn.name = name.text;
+    fn.name_len = name.text_len;
+    fn.param_count = param_count;
+    if (param_count > 0) {
+        fn.params = (RsParam *)rs_alloc(&p->mod->arena, param_count * sizeof(RsParam));
+        memcpy(fn.params, tmp, param_count * sizeof(RsParam));
+    }
+    fn.ret_type = ret_type;
+    fn.attrs = attrs;
+    fn.span = fn_tok.span;
+    parse_block(p, &fn.body);
+    push_fn(p->mod, fn);
+}
+
+void rs_parse_module(const char *src, RsModule *mod) {
+    RsParser p;
+    memset(&p, 0, sizeof(p));
+    p.mod = mod;
+    rs_lex_init(&p.lex, src);
+
+    while (cur(&p)->kind != RS_TOK_EOF) {
+        RsAttr *attrs = parse_attrs(&p);
+        if (cur(&p)->kind == RS_TOK_EOF) {
+            if (attrs) {
+                cf_micro_diag_error_at(cur(&p)->span.line, cur(&p)->span.col,
+                                       "attribute must be followed by 'fn'");
+            }
+            break;
+        }
+        parse_fn(&p, attrs);
+    }
+}

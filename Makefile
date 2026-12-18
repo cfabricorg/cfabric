@@ -39,7 +39,7 @@ FRONTEND_FLAGS := -DCF_FRONTEND_C=$(if $(filter c,$(FRONTENDS)),1,0) \
 # catalog text, not as a linked object.
 FRONTEND_SRCS := src/frontend/frontend.c src/frontend/assembly.c src/frontend/diag.c \
                  $(foreach lang,$(sort $(FRONTENDS)),$(wildcard src/frontend/$(lang)/*.c)) \
-                 $(if $(filter 1,$(LEGACY_MICRO)),$(wildcard src/micro/micro_*.c))
+                 $(if $(filter 1,$(LEGACY_MICRO)),$(wildcard src/micro/micro_*.c) $(wildcard src/micro/rust/*.c))
 FRONTEND_SRCS := $(filter-out src/frontend/ts/ts_json.c,$(FRONTEND_SRCS))
 ifneq ($(CHECKED_C),1)
     FRONTEND_SRCS := $(filter-out src/frontend/c/c_checked.c,$(FRONTEND_SRCS))

@@ -1,0 +1,425 @@
+#include "internal.h"
+#include <stdio.h>
+#include <string.h>
+
+typedef struct {
+    const char *name;
+    size_t len;
+    RsTypeKind type;
+} RsLocal;
+
+typedef struct {
+    const RsModule *mod;
+    MicroBuf *out;
+    RsLocal locals[256];
+    size_t local_count;
+    bool is_main;
+    RsTypeKind cur_ret;
+} RsEmitCtx;
+
+static void push_local(RsEmitCtx *ctx, const char *name, size_t len, RsTypeKind type) {
+    if (ctx->local_count < 256) {
+        ctx->locals[ctx->local_count++] = (RsLocal){name, len, type};
+    }
+}
+
+static RsTypeKind lookup_local(const RsEmitCtx *ctx, const char *name, size_t len) {
+    for (size_t i = ctx->local_count; i > 0; i--) {
+        const RsLocal *l = &ctx->locals[i - 1];
+        if (l->len == len && memcmp(l->name, name, len) == 0) return l->type;
+    }
+    return RS_TY_I64;
+}
+
+static RsTypeKind lookup_fn_ret(const RsModule *mod, const char *name, size_t len) {
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (fn->name_len == len && memcmp(fn->name, name, len) == 0) {
+            return fn->ret_type;
+        }
+    }
+    return RS_TY_I64;
+}
+
+static RsTypeKind infer_expr_type(const RsEmitCtx *ctx, const RsExpr *e) {
+    if (!e) return RS_TY_VOID;
+    if (e->type != RS_TY_INFER) return e->type;
+    switch (e->kind) {
+    case RS_EXPR_INT: return e->u.int_lit.suffix ? e->u.int_lit.suffix : RS_TY_I64;
+    case RS_EXPR_FLOAT: return e->u.float_lit.suffix ? e->u.float_lit.suffix : RS_TY_F64;
+    case RS_EXPR_BOOL: return RS_TY_BOOL;
+    case RS_EXPR_VAR: return lookup_local(ctx, e->u.var.name, e->u.var.len);
+    case RS_EXPR_CAST: return e->u.cast.target;
+    case RS_EXPR_CALL: return lookup_fn_ret(ctx->mod, e->u.call.name, e->u.call.name_len);
+    case RS_EXPR_PRINTLN: return RS_TY_VOID;
+    case RS_EXPR_UNARY:
+        return e->u.unary.op == RS_UN_NOT ? RS_TY_BOOL : infer_expr_type(ctx, e->u.unary.operand);
+    case RS_EXPR_BINARY:
+        switch (e->u.binary.op) {
+        case RS_BIN_EQ: case RS_BIN_NEQ: case RS_BIN_LT: case RS_BIN_LE:
+        case RS_BIN_GT: case RS_BIN_GE: case RS_BIN_AND: case RS_BIN_OR:
+            return RS_TY_BOOL;
+        default:
+            return infer_expr_type(ctx, e->u.binary.lhs);
+        }
+    case RS_EXPR_IF:
+        if (e->u.if_expr.then_blk.tail) return infer_expr_type(ctx, e->u.if_expr.then_blk.tail);
+        return RS_TY_VOID;
+    default:
+        return RS_TY_I64;
+    }
+}
+
+static bool is_unsigned_type(RsTypeKind t) {
+    return t == RS_TY_U8 || t == RS_TY_U16 || t == RS_TY_U32 ||
+           t == RS_TY_U64 || t == RS_TY_USIZE;
+}
+
+static bool is_float_type(RsTypeKind t) {
+    return t == RS_TY_F32 || t == RS_TY_F64;
+}
+
+static void emit_indent(MicroBuf *out, int depth) {
+    for (int i = 0; i < depth; i++) mb_puts(out, "    ");
+}
+
+static const char *bin_op_c(RsBinaryOp op) {
+    switch (op) {
+    case RS_BIN_ADD: return "+"; case RS_BIN_SUB: return "-";
+    case RS_BIN_MUL: return "*"; case RS_BIN_DIV: return "/";
+    case RS_BIN_MOD: return "%"; case RS_BIN_BITAND: return "&";
+    case RS_BIN_BITOR: return "|"; case RS_BIN_BITXOR: return "^";
+    case RS_BIN_SHL: return "<<"; case RS_BIN_SHR: return ">>";
+    case RS_BIN_EQ: return "=="; case RS_BIN_NEQ: return "!=";
+    case RS_BIN_LT: return "<"; case RS_BIN_LE: return "<=";
+    case RS_BIN_GT: return ">"; case RS_BIN_GE: return ">=";
+    case RS_BIN_AND: return "&&"; case RS_BIN_OR: return "||";
+    }
+    return "+";
+}
+
+static const char *assign_op_c(RsAssignOp op) {
+    switch (op) {
+    case RS_ASSIGN_EQ: return "=";
+    case RS_ASSIGN_ADD: return "+=";
+    case RS_ASSIGN_SUB: return "-=";
+    case RS_ASSIGN_MUL: return "*=";
+    case RS_ASSIGN_DIV: return "/=";
+    case RS_ASSIGN_MOD: return "%=";
+    case RS_ASSIGN_BITAND: return "&=";
+    case RS_ASSIGN_BITOR: return "|=";
+    case RS_ASSIGN_BITXOR: return "^=";
+    case RS_ASSIGN_SHL: return "<<=";
+    case RS_ASSIGN_SHR: return ">>=";
+    }
+    return "=";
+}
+
+static void emit_expr(RsEmitCtx *ctx, const RsExpr *e);
+
+static void emit_println(RsEmitCtx *ctx, const RsExpr *e) {
+    MicroBuf *out = ctx->out;
+    if (e->u.println.args.count == 0) {
+        mb_printf(out, "printf(\"%.*s\\n\")", (int)e->u.println.fmt_len, e->u.println.fmt);
+        return;
+    }
+    /* Translate "{}" placeholders into typed printf specifiers. */
+    mb_puts(out, "printf(\"");
+    size_t arg_idx = 0;
+    const char *fmt = e->u.println.fmt;
+    size_t flen = e->u.println.fmt_len;
+    for (size_t i = 0; i < flen; i++) {
+        if (i + 1 < flen && fmt[i] == '{' && fmt[i + 1] == '}' &&
+            arg_idx < e->u.println.args.count) {
+            RsTypeKind aty = infer_expr_type(ctx, e->u.println.args.items[arg_idx]);
+            if (is_float_type(aty)) mb_puts(out, "%g");
+            else if (is_unsigned_type(aty)) mb_puts(out, "%llu");
+            else mb_puts(out, "%lld");
+            arg_idx++;
+            i++;
+        } else {
+            mb_putc(out, fmt[i]);
+        }
+    }
+    mb_puts(out, "\\n\"");
+    for (size_t i = 0; i < e->u.println.args.count; i++) {
+        const RsExpr *arg = e->u.println.args.items[i];
+        RsTypeKind aty = infer_expr_type(ctx, arg);
+        mb_puts(out, ", ");
+        if (is_float_type(aty)) mb_puts(out, "(double)(");
+        else if (is_unsigned_type(aty)) mb_puts(out, "(unsigned long long)(");
+        else mb_puts(out, "(long long)(");
+        emit_expr(ctx, arg);
+        mb_putc(out, ')');
+    }
+    mb_putc(out, ')');
+}
+
+static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
+    MicroBuf *out = ctx->out;
+    if (!e) return;
+    switch (e->kind) {
+    case RS_EXPR_INT:
+        if (e->u.int_lit.suffix == RS_TY_U64 || e->u.int_lit.suffix == RS_TY_USIZE)
+            mb_printf(out, "%lluULL", (unsigned long long)e->u.int_lit.val);
+        else if (e->u.int_lit.val > (uint64_t)INT64_MAX)
+            mb_printf(out, "%lluULL", (unsigned long long)e->u.int_lit.val);
+        else if (e->u.int_lit.suffix == RS_TY_INFER && e->u.int_lit.val <= (uint64_t)INT32_MAX)
+            mb_printf(out, "%d", (int)e->u.int_lit.val);
+        else
+            mb_printf(out, "%lldLL", (long long)e->u.int_lit.val);
+        break;
+    case RS_EXPR_FLOAT:
+        mb_printf(out, "%g", e->u.float_lit.val);
+        if (e->u.float_lit.suffix == RS_TY_F32) mb_putc(out, 'f');
+        break;
+    case RS_EXPR_BOOL:
+        mb_puts(out, e->u.bool_val ? "1" : "0");
+        break;
+    case RS_EXPR_STR:
+        mb_printf(out, "\"%.*s\"", (int)e->u.str_lit.len, e->u.str_lit.ptr);
+        break;
+    case RS_EXPR_VAR:
+        mb_putn(out, e->u.var.name, e->u.var.len);
+        break;
+    case RS_EXPR_UNARY:
+        mb_puts(out, e->u.unary.op == RS_UN_NEG ? "(-" :
+                     e->u.unary.op == RS_UN_NOT ? "(!" : "(~");
+        emit_expr(ctx, e->u.unary.operand);
+        mb_putc(out, ')');
+        break;
+    case RS_EXPR_BINARY:
+        mb_putc(out, '(');
+        emit_expr(ctx, e->u.binary.lhs);
+        mb_printf(out, " %s ", bin_op_c(e->u.binary.op));
+        emit_expr(ctx, e->u.binary.rhs);
+        mb_putc(out, ')');
+        break;
+    case RS_EXPR_CAST:
+        mb_printf(out, "((%s)(", rs_type_to_c(e->u.cast.target));
+        emit_expr(ctx, e->u.cast.expr);
+        mb_puts(out, "))");
+        break;
+    case RS_EXPR_CALL:
+        mb_putn(out, e->u.call.name, e->u.call.name_len);
+        mb_putc(out, '(');
+        for (size_t i = 0; i < e->u.call.args.count; i++) {
+            if (i) mb_puts(out, ", ");
+            emit_expr(ctx, e->u.call.args.items[i]);
+        }
+        mb_putc(out, ')');
+        break;
+    case RS_EXPR_PRINTLN:
+        emit_println(ctx, e);
+        break;
+    case RS_EXPR_IF:
+        if (e->u.if_expr.then_blk.count == 0 && e->u.if_expr.else_blk.count == 0 &&
+            e->u.if_expr.has_else && e->u.if_expr.then_blk.tail && e->u.if_expr.else_blk.tail) {
+            mb_putc(out, '(');
+            emit_expr(ctx, e->u.if_expr.cond);
+            mb_puts(out, " ? ");
+            emit_expr(ctx, e->u.if_expr.then_blk.tail);
+            mb_puts(out, " : ");
+            emit_expr(ctx, e->u.if_expr.else_blk.tail);
+            mb_putc(out, ')');
+        } else {
+            mb_puts(out, "0");
+        }
+        break;
+    }
+}
+
+static void emit_block(RsEmitCtx *ctx, const RsBlock *blk, int depth, bool is_fn_body);
+
+static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
+    MicroBuf *out = ctx->out;
+    emit_indent(out, depth);
+    switch (s->kind) {
+    case RS_STMT_LET: {
+        RsTypeKind ty = s->u.let_s.type;
+        if (ty == RS_TY_INFER && s->u.let_s.init) {
+            ty = infer_expr_type(ctx, s->u.let_s.init);
+        }
+        if (ty == RS_TY_INFER || ty == RS_TY_VOID) ty = RS_TY_I64;
+        push_local(ctx, s->u.let_s.name, s->u.let_s.name_len, ty);
+        mb_printf(out, "%s ", rs_type_to_c(ty));
+        mb_putn(out, s->u.let_s.name, s->u.let_s.name_len);
+        if (s->u.let_s.init) {
+            mb_puts(out, " = ");
+            emit_expr(ctx, s->u.let_s.init);
+        }
+        mb_puts(out, ";\n");
+        break;
+    }
+    case RS_STMT_ASSIGN:
+        mb_putn(out, s->u.assign_s.name, s->u.assign_s.name_len);
+        mb_printf(out, " %s ", assign_op_c(s->u.assign_s.op));
+        emit_expr(ctx, s->u.assign_s.value);
+        mb_puts(out, ";\n");
+        break;
+    case RS_STMT_EXPR:
+        emit_expr(ctx, s->u.expr);
+        mb_puts(out, ";\n");
+        break;
+    case RS_STMT_RETURN:
+        if (s->u.ret_expr) {
+            mb_puts(out, "return ");
+            emit_expr(ctx, s->u.ret_expr);
+            mb_puts(out, ";\n");
+        } else {
+            mb_puts(out, ctx->is_main ? "return 0;\n" : "return;\n");
+        }
+        break;
+    case RS_STMT_IF:
+        mb_puts(out, "if (");
+        emit_expr(ctx, s->u.if_s.cond);
+        mb_puts(out, ") {\n");
+        emit_block(ctx, &s->u.if_s.then_blk, depth + 1, false);
+        emit_indent(out, depth);
+        mb_putc(out, '}');
+        if (s->u.if_s.has_else) {
+            mb_puts(out, " else {\n");
+            emit_block(ctx, &s->u.if_s.else_blk, depth + 1, false);
+            emit_indent(out, depth);
+            mb_putc(out, '}');
+        }
+        mb_putc(out, '\n');
+        break;
+    case RS_STMT_WHILE:
+        mb_puts(out, "while (");
+        emit_expr(ctx, s->u.while_s.cond);
+        mb_puts(out, ") {\n");
+        emit_block(ctx, &s->u.while_s.body, depth + 1, false);
+        emit_indent(out, depth);
+        mb_puts(out, "}\n");
+        break;
+    case RS_STMT_FOR: {
+        size_t saved = ctx->local_count;
+        push_local(ctx, s->u.for_s.var, s->u.for_s.var_len, RS_TY_I64);
+        mb_puts(out, "for (int64_t ");
+        mb_putn(out, s->u.for_s.var, s->u.for_s.var_len);
+        mb_puts(out, " = ");
+        emit_expr(ctx, s->u.for_s.start);
+        mb_puts(out, "; ");
+        mb_putn(out, s->u.for_s.var, s->u.for_s.var_len);
+        mb_puts(out, s->u.for_s.inclusive ? " <= " : " < ");
+        emit_expr(ctx, s->u.for_s.end);
+        mb_puts(out, "; ");
+        mb_putn(out, s->u.for_s.var, s->u.for_s.var_len);
+        mb_puts(out, "++) {\n");
+        emit_block(ctx, &s->u.for_s.body, depth + 1, false);
+        emit_indent(out, depth);
+        mb_puts(out, "}\n");
+        ctx->local_count = saved;
+        break;
+    }
+    case RS_STMT_LOOP:
+        mb_puts(out, "for (;;) {\n");
+        emit_block(ctx, &s->u.loop_s.body, depth + 1, false);
+        emit_indent(out, depth);
+        mb_puts(out, "}\n");
+        break;
+    case RS_STMT_BREAK:
+        mb_puts(out, "break;\n");
+        break;
+    case RS_STMT_CONTINUE:
+        mb_puts(out, "continue;\n");
+        break;
+    case RS_STMT_BLOCK:
+        mb_puts(out, "{\n");
+        emit_block(ctx, &s->u.block_s, depth + 1, false);
+        emit_indent(out, depth);
+        mb_puts(out, "}\n");
+        break;
+    }
+}
+
+static void emit_block(RsEmitCtx *ctx, const RsBlock *blk, int depth, bool is_fn_body) {
+    size_t saved = ctx->local_count;
+    for (size_t i = 0; i < blk->count; i++) {
+        emit_stmt(ctx, blk->items[i], depth);
+    }
+    if (blk->tail) {
+        if (is_fn_body && blk->tail->kind == RS_EXPR_IF &&
+            !(blk->tail->u.if_expr.then_blk.count == 0 &&
+              blk->tail->u.if_expr.else_blk.count == 0)) {
+            emit_indent(ctx->out, depth);
+            mb_puts(ctx->out, "if (");
+            emit_expr(ctx, blk->tail->u.if_expr.cond);
+            mb_puts(ctx->out, ") {\n");
+            emit_block(ctx, &blk->tail->u.if_expr.then_blk, depth + 1, true);
+            emit_indent(ctx->out, depth);
+            mb_putc(ctx->out, '}');
+            if (blk->tail->u.if_expr.has_else) {
+                mb_puts(ctx->out, " else {\n");
+                emit_block(ctx, &blk->tail->u.if_expr.else_blk, depth + 1, true);
+                emit_indent(ctx->out, depth);
+                mb_putc(ctx->out, '}');
+            }
+            mb_putc(ctx->out, '\n');
+        } else {
+            emit_indent(ctx->out, depth);
+            if (is_fn_body && (ctx->cur_ret != RS_TY_VOID || ctx->is_main)) {
+                mb_puts(ctx->out, "return ");
+            }
+            emit_expr(ctx, blk->tail);
+            mb_puts(ctx->out, ";\n");
+        }
+    }
+    ctx->local_count = saved;
+}
+
+static void emit_fn_sig(MicroBuf *out, const RsFn *fn) {
+    bool is_main = (fn->name_len == 4 && memcmp(fn->name, "main", 4) == 0);
+    const char *ret = is_main ? "int" : rs_type_to_c(fn->ret_type);
+    mb_printf(out, "%s %.*s(", ret, (int)fn->name_len, fn->name);
+    if (fn->param_count == 0) {
+        mb_puts(out, "void");
+    } else {
+        for (size_t j = 0; j < fn->param_count; j++) {
+            if (j) mb_puts(out, ", ");
+            mb_printf(out, "%s %.*s",
+                      rs_type_to_c(fn->params[j].type),
+                      (int)fn->params[j].name_len, fn->params[j].name);
+        }
+    }
+    mb_putc(out, ')');
+}
+
+void rs_emit_c(const RsModule *mod, MicroBuf *out) {
+    mb_emit_prelude(out);
+
+    /* Forward declarations so functions can call each other in any order. */
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        emit_fn_sig(out, &mod->fns[i]);
+        mb_puts(out, ";\n");
+    }
+    if (mod->fn_count > 0) mb_putc(out, '\n');
+
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        for (const RsAttr *a = fn->attrs; a; a = a->next) {
+            micro_emit_hls_directive(out, a->raw, a->raw_len);
+        }
+        emit_fn_sig(out, fn);
+        mb_puts(out, " {\n");
+
+        RsEmitCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.mod = mod;
+        ctx.out = out;
+        ctx.is_main = (fn->name_len == 4 && memcmp(fn->name, "main", 4) == 0);
+        ctx.cur_ret = fn->ret_type;
+
+        for (size_t j = 0; j < fn->param_count; j++) {
+            push_local(&ctx, fn->params[j].name, fn->params[j].name_len, fn->params[j].type);
+        }
+
+        emit_block(&ctx, &fn->body, 1, true);
+
+        if (ctx.is_main && fn->ret_type == RS_TY_VOID && !fn->body.tail) {
+            mb_puts(out, "    return 0;\n");
+        }
+        mb_puts(out, "}\n\n");
+    }
+}
