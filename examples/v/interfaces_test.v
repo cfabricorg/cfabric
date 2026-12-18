@@ -11,6 +11,19 @@ struct BoxedText {
 	text string
 }
 
+type ContextPointer = &Context
+
+fn test_interface_reference_equality() {
+	a := Context(BoxedText{'same'})
+	b := Context(BoxedText{'same'})
+	c := Context(BoxedText{'other'})
+	pa := &a
+	pb := &b
+	assert pa == b && b == pa
+	assert pa == pb && pa != c
+	assert ContextPointer(&a) == ContextPointer(&b)
+}
+
 fn test_dynamic_interface_equality() {
 	assert equal_contexts(BoxedText{'same'}, BoxedText{'same'})
 	assert !equal_contexts(BoxedText{'same'}, BoxedText{'other'})

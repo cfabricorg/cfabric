@@ -1051,6 +1051,16 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return value;
     }
     VType target = single_pointer_target(type);
+    if (pointer_type(type) && pointer_type(value.type)) {
+        const VPointerType *expected = &pointer_types.data[underlying(type) - VT_POINTER_BASE];
+        const VPointerType *actual = &pointer_types.data[underlying(value.type) - VT_POINTER_BASE];
+        if (expected->pointee && underlying(expected->pointee) == underlying(actual->pointee)) {
+            value.type = type;
+            if (explicit && alias_type(type) && (interface_type(target) || sum_type(target)))
+                value.pointer_identity = false;
+            return value;
+        }
+    }
     if (interface_type(target) &&
         (record_type(single_pointer_target(value.type)) ||
          (record_type(value.type) && record_of(value.type)->heap) ||
@@ -1074,14 +1084,6 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         VArrayType expected = array_of(type), actual = array_of(value.type);
         if (expected.length == actual.length && record_type(expected.element) &&
             underlying(expected.element) == underlying(actual.element)) {
-            value.type = type;
-            return value;
-        }
-    }
-    if (pointer_type(type) && pointer_type(value.type)) {
-        const VPointerType *expected = &pointer_types.data[underlying(type) - VT_POINTER_BASE];
-        const VPointerType *actual = &pointer_types.data[underlying(value.type) - VT_POINTER_BASE];
-        if (expected->pointee && underlying(expected->pointee) == underlying(actual->pointee)) {
             value.type = type;
             return value;
         }
@@ -7974,6 +7976,21 @@ static VValue expression(VParser *p, int min_prec) {
         if (flag_enum_type(lhs.type) && flag_bit_operation(arithmetic)) {
             rhs = coerce(p, lhs.type, rhs, tok.line, false);
             lhs = (VValue){.type = lhs.type, .wire = op(p, arithmetic, lhs.wire, rhs.wire)};
+            continue;
+        }
+        VType left_record = underlying(method_receiver_type(lhs.type));
+        if (equality && (interface_type(left_record) || sum_type(left_record)) &&
+            left_record == underlying(method_receiver_type(rhs.type)) &&
+            (pointer_type(lhs.type) || pointer_type(rhs.type)) &&
+            !lhs.pointer_identity && !rhs.pointer_identity) {
+            if (pointer_type(lhs.type) && pointer_type(rhs.type)) {
+                lhs = lower_record_comparison(p, -1, tok, lhs, rhs);
+            } else {
+                lhs = variant_receiver(p, lhs);
+                rhs = variant_receiver(p, rhs);
+                lhs = record_equality(p, lhs, rhs, tok.line);
+                if (tok.kind == V_NE) lhs.wire = op(p, OP_LNOT, lhs.wire, WIRE_NONE);
+            }
             continue;
         }
         if (reference_comparison &&
