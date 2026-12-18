@@ -217,7 +217,7 @@ static void add_comptime_field(VParser *p, VToken receiver) {
     names[generated_field_names.count++] = copy;
     field.text.ptr = copy;
     field.line = method.line;
-    layout_struct_field(p, record, field, type, false, false, false);
+    layout_struct_field(p, record, field, (VField){.type = type});
 }
 
 static void comptime_step(VParser *p) {

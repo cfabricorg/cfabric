@@ -275,11 +275,11 @@ typedef struct {
     const char *anonymous_source;
     VField *fields;
     size_t field_capacity;
-    uint32_t size, alignment, field_count, union_default;
+    uint32_t size, alignment, field_count, union_default, requested_size;
     VType type;
     uint16_t module, file, generic, bindings;
     uint8_t pack;
-    bool public, has_array, params, noinit, heap, laid_out, laying_out;
+    bool public, has_array, params, noinit, heap, laid_out, laying_out, explicit_layout;
     bool is_union, is_sum, is_option, is_interface, is_map, is_tuple, opaque_c;
 } VRecord;
 
@@ -11341,8 +11341,39 @@ static VTypeParams type_parameter_names(VParser *p) {
     return params;
 }
 
+typedef struct {
+    uint32_t alignment, size;
+    uint8_t pack;
+    bool custom_pack;
+} VLayoutAttributes;
+
+/* An offset on the last field selects the explicit layout rules for the
+ * whole declaration. Notice it when collecting the body, even for an
+ * unused generic or C declaration that will never be laid out. */
+static bool skip_record_body(VParser *p) {
+    expect(p, '{', "'{' after struct name");
+    bool offsets = false;
+    while (!take(p, '}')) {
+        if (!kind(p)) cf_die(line(p), "V: unterminated struct");
+        if (kind(p) == '{') {
+            skip_block(&p->lex);
+        } else if (take(p, '@')) {
+            expect(p, '[', "'[' in field attribute");
+            while (!take(p, ']')) {
+                if (!kind(p)) cf_die(line(p), "V: unterminated field attribute");
+                if (cf_str_eq(token(p).text, CF_STR_LIT("offset"))) offsets = true;
+                if (cf_str_eq(token(p).text, CF_STR_LIT("size")))
+                    cf_die(line(p), "V: size applies to structs, not fields");
+                while (kind(p) && kind(p) != ';' && kind(p) != ']') v_advance(&p->lex);
+                take(p, ';');
+            }
+        } else v_advance(&p->lex);
+    }
+    return offsets;
+}
+
 static void register_record(VParser *p, bool public, bool params, bool noinit, bool heap,
-                            uint8_t pack, uint32_t alignment) {
+                            VLayoutAttributes layout) {
     bool is_union = take(p, V_UNION);
     if (!is_union) expect(p, V_STRUCT, "'struct'");
     VToken name = expect(p, V_NAME, is_union ? "a union name" : "a struct name");
@@ -11351,26 +11382,32 @@ static void register_record(VParser *p, bool public, bool params, bool noinit, b
     if (find_record(module, name.text) || find_alias(module, name.text) ||
         find_generic_record(module, name.text) >= 0)
         cf_die(name.line, "V: duplicate struct '%.*s'", CF_STR_FMT(name.text));
-    if (!alignment) alignment = 1;
+    uint32_t alignment = layout.alignment ? layout.alignment : 1;
+    VRecord *record = NULL;
     if (take(p, '[')) {
         if (is_union) cf_die(name.line, "V: generic unions are unsupported");
         VTypeParams type_params = type_parameter_names(p);
         if (generic_records.count == UINT16_MAX) cf_die(name.line, "V: too many generic structs");
         VGenericRecord *data = V_RESERVE(generic_records, generic_records.count + 1, name.line, "V: cannot allocate generic structs");
         data[generic_records.count++] = (VGenericRecord){.name = name.text, .type_params = type_params,
-            .body = p->lex, .module = module, .file = p->file, .pack = pack, .alignment = alignment,
+            .body = p->lex, .module = module, .file = p->file, .pack = layout.pack, .alignment = alignment,
             .public = public, .params = params, .noinit = noinit, .heap = heap};
     } else {
-        VRecord *record = register_concrete_record(p, name, p->lex, public);
+        record = register_concrete_record(p, name, p->lex, public);
         record->params = params;
         record->noinit = noinit;
         record->heap = heap;
         record->is_union = is_union;
-        record->pack = pack;
+        record->pack = layout.pack;
         record->alignment = alignment;
     }
-    if (kind(p) != '{') cf_die(line(p), "V: expected '{' after struct name");
-    skip_block(&p->lex);
+    bool offsets = skip_record_body(p);
+    if (offsets || layout.size) {
+        if (!record || is_union) cf_die(name.line, "V: explicit layout requires a non-empty, non-generic V struct");
+        if (layout.custom_pack) cf_die(name.line, "V: explicit layout cannot be combined with _pack");
+        record->explicit_layout = true;
+        record->requested_size = layout.size;
+    }
 }
 
 static bool foreign_record_declaration(VLexer lex) {
@@ -11397,7 +11434,7 @@ static void register_foreign_record(VParser *p, bool c_typedef) {
         data[c_records.count++] = (VCRecordDeclaration){.name = name.text, .body = p->lex,
                                                         .file = p->file, .c_typedef = c_typedef};
     }
-    skip_block(&p->lex);
+    if (skip_record_body(p)) cf_die(name.line, "V: explicit layout requires a V struct");
 }
 
 /* The tag occupies the first word, followed by space for one variant. */
@@ -11545,8 +11582,21 @@ static void register_array_field_default(VParser *p, VField *field, int at) {
     expect(p, '}', "'}' for an empty array default");
 }
 
-static VField *layout_struct_field(VParser *p, VRecord *record, VToken field, VType type,
-                                  bool public_fields, bool mutable_fields, bool embedded) {
+static uint32_t layout_number(VToken value, const char *name, int at) {
+    if (value.kind == V_INTEGER && value.text.len <= 10) {
+        uint64_t number = 0;
+        size_t i = 0;
+        while (i < value.text.len && isdigit((unsigned char)value.text.ptr[i])) {
+            number = number * 10 + (value.text.ptr[i] - '0');
+            i++;
+        }
+        if (i == value.text.len && number <= INT32_MAX) return (uint32_t)number;
+    }
+    cf_die(at, "V: %s requires a non-negative decimal integer up to 2147483647", name);
+}
+
+static void layout_struct_field(VParser *p, VRecord *record, VToken field, VField member) {
+    VType type = member.type;
     if (field_index(record, field.text) >= 0)
         cf_die(field.line, "V: duplicate field '%.*s'", CF_STR_FMT(field.text));
     VRecord *nested = record_type(type) ? record_of(type) : NULL;
@@ -11556,7 +11606,7 @@ static VField *layout_struct_field(VParser *p, VRecord *record, VToken field, VT
     uint32_t size = nested ? nested->size : cf_type_size(abi);
     VArrayType array = array_type(type) ? array_of(type) : (VArrayType){0};
     bool inline_array = array.length && !array_type(array.element);
-    bool array_binding = mutable_fields && array_type(type) && !array.length && !record->pack &&
+    bool array_binding = member.mutable && array_type(type) && !array.length && !record->pack &&
                          !record->is_union && record->module != V_C_NAMESPACE;
     if (array_binding) size = V_ARRAY_HEADER;
     if (record->pack && array.length && !inline_array)
@@ -11577,22 +11627,40 @@ static VField *layout_struct_field(VParser *p, VRecord *record, VToken field, VT
     record->has_array |= borrowed;
     if (record->pack && alignment > record->pack) alignment = record->pack;
     uint64_t offset = record->is_union ? 0 : ((uint64_t)record->size + alignment - 1) & ~(uint64_t)(alignment - 1);
+    bool positioned = false;
+    for (uint32_t i = 0; i < member.attributes.count; i++) {
+        const VFieldAttribute *attr = &field_attributes.data[member.attributes.start + i];
+        if (!cf_str_eq(attr->name, CF_STR_LIT("offset"))) continue;
+        if (!record->explicit_layout) cf_die(field.line, "V: offset requires a named V struct");
+        if (positioned) cf_die(field.line, "V: duplicate offset attribute");
+        positioned = true;
+        offset = layout_number(attr->argument, "offset", field.line);
+        if (offset < record->size) cf_die(field.line, "V: field offset overlaps a previous field");
+        if (offset % alignment)
+            cf_die(field.line, "V: field offset must be a multiple of %u or use @[packed]", alignment);
+    }
     uint32_t record_alignment = alignment > record->alignment ? alignment : record->alignment;
     if (offset + size + record_alignment - 1 > INT32_MAX)
         cf_die(field.line, "V: struct layout is too large");
-    VField *member = add_field(record, (VField){.name = field.text, .offset = (uint32_t)offset,
-                       .type = type, .public = public_fields,
-                       .mutable = mutable_fields || embedded, .embedded = embedded && !record->is_union,
-                       .inline_array = inline_array, .array_binding = array_binding}, field.line);
+    member.name = field.text;
+    member.offset = (uint32_t)offset;
+    member.inline_array = inline_array;
+    member.array_binding = array_binding;
+    add_field(record, member, field.line);
     size += (uint32_t)offset;
     if (size > record->size) record->size = size;
     record->alignment = record_alignment;
-    return member;
 }
 
 static void finish_record_layout(VRecord *record) {
     if (!record->size) record->size = 1;
     record->size = align_size(record->size, record->alignment);
+    if (record->requested_size) {
+        if (record->requested_size < record->size || record->requested_size % record->alignment)
+            cf_die(record->body.token.line, "V: struct size must be at least %u and a multiple of %u",
+                   record->size, record->alignment);
+        record->size = record->requested_size;
+    }
     record->laid_out = true;
 }
 
@@ -11616,6 +11684,12 @@ static void layout_fields(VParser *p, VRecord *record) {
         if (embedded) p->lex = start;
         CfStr spelling = token(p).text;
         VType type = parse_type(p);
+        if (record->explicit_layout) {
+            if (alias_type(type) || (!c_abi_scalar(type) && !int128_type(type)))
+                cf_die(field.line, "V: explicit layout requires primitive fields");
+            /* V int is a machine word on both hosted targets. Keep i32 distinct. */
+            if (cf_str_eq(spelling, CF_STR_LIT("int"))) type = VT_I64;
+        }
         VRecord *nested = record_type(type) ? record_of(type) : NULL;
         if (embedded) {
             if (named_fields) cf_die(field.line, "V: embedded types must precede named fields");
@@ -11625,17 +11699,18 @@ static void layout_fields(VParser *p, VRecord *record) {
                                          : cf_str_cstr(nested->name);
         }
         named_fields |= !embedded;
-        VField *member = layout_struct_field(p, record, field, type, public_fields, mutable_fields, embedded);
+        VField member = {.type = type, .public = public_fields, .mutable = mutable_fields || embedded,
+                         .embedded = embedded && !record->is_union, .name = field.text};
         if (take(p, '=')) {
             if (record->is_union) {
                 if (record->union_default) cf_die(field.line, "V: a union can have only one field default");
-                record->union_default = record->field_count;
+                record->union_default = record->field_count + 1;
             }
             if (option_type(type)) {
                 if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("none"))) {
                     v_advance(&p->lex);
                 } else {
-                    save_field_default(member, p->lex);
+                    save_field_default(&member, p->lex);
                     p->scanning_static = true;
                     parse_static_value(p, field.text);
                     p->scanning_static = false;
@@ -11644,33 +11719,36 @@ static void layout_fields(VParser *p, VRecord *record) {
                 VLexer start = p->lex;
                 if (underlying(parse_type(p)) != underlying(type) || kind(p) != '{')
                     cf_die(field.line, "V: expected a matching channel constructor as a field default");
-                save_field_default(member, start);
+                save_field_default(&member, start);
                 skip_block(&p->lex);
             } else if (record_type(single_pointer_target(type)) && kind(p) == '&') {
                 VLexer start = p->lex;
                 if (underlying(parse_type(p)) != underlying(type) || kind(p) != '{')
                     cf_die(field.line, "V: expected a matching struct reference literal as a field default");
-                save_field_default(member, start);
+                save_field_default(&member, start);
                 skip_block(&p->lex);
-            } else if (!defer_named_field_default(p, member, nested != NULL || array_type(type))) {
+            } else if (!defer_named_field_default(p, &member, nested != NULL || array_type(type))) {
                 if (nested) {
                     if (nested->is_sum || parse_type(p) != type || kind(p) != '{')
                         cf_die(field.line, "V: expected a '%s' literal as a struct field default", nested->name);
-                    save_field_default(member, p->lex);
+                    save_field_default(&member, p->lex);
                     skip_block(&p->lex);
                 } else if (array_type(type)) {
-                    register_array_field_default(p, member, field.line);
+                    register_array_field_default(p, &member, field.line);
                 } else {
-                    register_field_default(p, member);
+                    register_field_default(p, &member);
                 }
             }
         }
         /* byteptr and charptr share storage types with &u8 and &char but allow implicit nil. */
-        member->reference = record->module != V_C_NAMESPACE && (pointer_type(type) || underlying(type) == VT_C_STRING) &&
+        member.reference = record->module != V_C_NAMESPACE && (pointer_type(type) || underlying(type) == VT_C_STRING) &&
                             !cf_str_eq(spelling, CF_STR_LIT("byteptr")) && !cf_str_eq(spelling, CF_STR_LIT("charptr"));
-        member->attributes = parse_member_attributes(p, &member->required);
+        member.attributes = parse_member_attributes(p, &member.required);
+        layout_struct_field(p, record, field, member);
         take(p, ';');
     }
+    if (record->explicit_layout && !record->field_count)
+        cf_die(record->body.token.line, "V: explicit layout requires a non-empty, non-generic V struct");
 }
 
 static void layout_record(VParser *p, VRecord *record) {

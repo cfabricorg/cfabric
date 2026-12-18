@@ -195,6 +195,7 @@ UPSTREAM = {
     "storage_borrow_lifetime_test.v": "",
     "structs/embed_struct_with_sumtype_field_test.v": "",
     "structs/empty_struct_test.v": "",
+    "structs/explicit_layout_test.v": "",
     "structs/struct_field_fixed_array_init_with_default_value_test.v": (
         "GameObject{\n    transform: Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])\n}\n"
     ),
@@ -1627,6 +1628,88 @@ fn main() {
     assert u128(-1) != u128(u64(0xffffffffffffffff))
 }
 """)
+
+
+def test_explicit_layout():
+    source = """
+@[aligned: 16; size: 32]
+struct Frame {
+    kind u8 = 3 @[offset: 0]
+mut:
+    code u32 @[offset: 12]
+    flag bool
+}
+@[packed; size: 7]
+struct Wire {
+    tag u8
+    word u32 @[offset: 3]
+}
+struct Native {
+    index int
+    flag bool @[offset: 9]
+}
+struct Gap {
+    tag u8 @[offset: 3]
+    scale f64
+}
+@[size: 12]
+struct Sized {
+    value i32
+}
+fn main() {
+    assert sizeof(Frame) == 32
+    assert __offsetof(Frame, code) == 12 && __offsetof(Frame, flag) == 16
+    mut frames := [2]Frame{}
+    frames[0].code = 9
+    frames[1] = Frame{7, 42, true}
+    assert frames[0].kind == 3 && frames[0].code == 9
+    assert frames[1].flag && frames[1].code == 42
+    assert unsafe { uint(&frames[1].code) - uint(&frames[0]) } == 44
+    mut names := []string{}
+    $for field in Frame.fields {
+        names << field.name
+    }
+    assert names == ['kind', 'code', 'flag']
+    assert sizeof(Wire) == 7 && __offsetof(Wire, word) == 3
+    assert Wire{1, 0x1234}.word == 0x1234
+    assert sizeof(Native) == 16 && __offsetof(Native, flag) == 9
+    assert sizeof(Gap) == 16 && __offsetof(Gap, scale) == 8
+    assert sizeof(Sized) == 12
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "layout.v"
+        path.write_text(source)
+        run(CFABRIC, path)
+        run(CFABRIC, path, env={**os.environ, "CF_NO_OPT": "1"})
+        exe = Path(tmp) / "layout"
+        run(CFABRIC, "-o", exe, path)
+        run(exe)
+
+    for declaration, message in (
+        ("@[size: 3] struct Item { x i32 }", "at least 4"),
+        ("@[aligned: 16; size: 24] struct Item { x u8 }", "multiple of 16"),
+        ("@[size: 0] struct Item { x u8 }", "must be positive"),
+        ("@[size: 8] struct Item {}", "non-empty"),
+        ("@[size: 8] union Item { x i32 }", "non-generic V struct"),
+        ("struct Item[T] { x T @[offset: 0] }", "non-generic V struct"),
+        ("struct C.Item { x i32 @[offset: 0] }", "requires a V struct"),
+        ("struct Item { x string; y u8 @[offset: 16] }", "primitive fields"),
+        ("struct Item { x u32; y u8 @[offset: 3] }", "overlaps"),
+        ("struct Item { x u32 @[offset: 1] }", "multiple of 4"),
+        ("struct Item { x u8 @[offset: 2147483647] }", "layout is too large"),
+        ("struct Item { x u8 @[offset] }", "non-negative decimal"),
+        ("struct Item { x u8 @[offset: 0x10] }", "non-negative decimal"),
+        ("struct Item { x u8 @[offset: '1'] }", "non-negative decimal"),
+        ("@[size: 2147483648] struct Item { x u8 }", "non-negative decimal"),
+        ("@[size: 8; size: 8] struct Item { x u8 }", "duplicate size"),
+        ("struct Item { x u8 @[offset: 0; offset: 1] }", "duplicate offset"),
+        ("struct Item { x u8 @[size: 8] }", "size applies to structs"),
+        ("@[offset: 8] struct Item { x u8 }", "offset applies to struct fields"),
+        ("@[_pack: '1'] struct Item { x u8 @[offset: 0] }", "cannot be combined"),
+    ):
+        failed = run(CFABRIC, "--lang=v", "-e", declaration + "\nfn main() {}", check=False)
+        assert failed.returncode == 1 and message in failed.stderr, (declaration, failed)
 
 
 def test_aligned_records():
@@ -4206,6 +4289,7 @@ def main():
     test_floats()
     test_records()
     test_wide_integer_fields()
+    test_explicit_layout()
     test_aligned_records()
     test_mutable_slice_iteration()
     test_unsafe_interface_methods()

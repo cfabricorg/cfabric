@@ -1,7 +1,6 @@
 typedef struct {
     CfStr export_name;
-    uint32_t alignment;
-    uint8_t pack;
+    VLayoutAttributes layout;
     bool inline_hint, no_inline, direct_array_access, unsafe_call, manualfree, params, heap, c_typedef;
     bool markused, noinit, c_extern, no_profile, no_trace, conditional, inactive, noreturn, trusted, ignore_overflow;
     bool cinit, noalloc, nosuspend, flag, json_as_number, allow_multiple_enum_values, comptime;
@@ -100,6 +99,14 @@ static VAttributes declaration_attributes(VParser *p) {
                 attrs.allow_multiple_enum_values = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("json_as_number"))) {
                 attrs.json_as_number = true;
+            } else if (cf_str_eq(attribute.text, CF_STR_LIT("size"))) {
+                if (attrs.layout.size) cf_die(attribute.line, "V: duplicate size attribute");
+                expect(p, ':', "':' after size");
+                attrs.layout.size = layout_number(token(p), "size", attribute.line);
+                if (!attrs.layout.size) cf_die(attribute.line, "V: struct size must be positive");
+                v_advance(&p->lex);
+            } else if (cf_str_eq(attribute.text, CF_STR_LIT("offset"))) {
+                cf_die(attribute.line, "V: offset applies to struct fields");
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("aligned"))) {
                 uint32_t alignment = 16;
                 if (take(p, ':')) {
@@ -108,9 +115,9 @@ static VAttributes declaration_attributes(VParser *p) {
                 }
                 if (!alignment || alignment > 4096 || (alignment & (alignment - 1)))
                     cf_die(attribute.line, "V: alignment must be a power of two from 1 to 4096");
-                if (alignment > attrs.alignment) attrs.alignment = alignment;
+                if (alignment > attrs.layout.alignment) attrs.layout.alignment = alignment;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("packed")) || cf_str_eq(attribute.text, CF_STR_LIT("_packed"))) {
-                attrs.pack = 1;
+                attrs.layout.pack = 1;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("_pack"))) {
                 expect(p, ':', "':' after _pack");
                 CfStr size = attribute_string(p);
@@ -118,7 +125,8 @@ static VAttributes declaration_attributes(VParser *p) {
                 unsigned i = 0;
                 while (i < sizeof(sizes) / sizeof(*sizes) && !cf_str_eq(size, cf_str_cstr(sizes[i]))) i++;
                 if (i == sizeof(sizes) / sizeof(*sizes)) cf_die(attribute.line, "V: _pack requires 1, 2, 4, 8, or 16");
-                attrs.pack = (uint8_t)(1u << i);
+                attrs.layout.pack = (uint8_t)(1u << i);
+                attrs.layout.custom_pack = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("typedef"))) {
                 attrs.c_typedef = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("deprecated"))) {
@@ -318,7 +326,7 @@ static int register_builtin_declaration(VParser *p, int file, VLexer declaration
     int function = -1;
     if (foreign) register_foreign(p, true, attrs.noreturn);
     else if (kind(p) == V_STRUCT)
-        register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.pack, attrs.alignment);
+        register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.layout);
     else if (take(p, V_ENUM)) {
         bool declaring = p->declaring_records;
         p->declaring_records = true;
@@ -1138,9 +1146,11 @@ static void register_declarations(VParser *p) {
             cf_die(line(p), "V: params attribute requires a struct");
         if (attrs.noinit && kind(p) != V_STRUCT)
             cf_die(line(p), "V: noinit attribute requires a struct");
-        if (attrs.pack && kind(p) != V_STRUCT && kind(p) != V_UNION)
+        if (attrs.layout.size && (foreign_record || kind(p) != V_STRUCT))
+            cf_die(line(p), "V: size applies to non-empty, non-generic V structs");
+        if (attrs.layout.pack && kind(p) != V_STRUCT && kind(p) != V_UNION)
             cf_die(line(p), "V: pack attribute requires a struct or union");
-        if (attrs.alignment && (foreign_record || (kind(p) != V_STRUCT && kind(p) != V_UNION)))
+        if (attrs.layout.alignment && (foreign_record || (kind(p) != V_STRUCT && kind(p) != V_UNION)))
             cf_die(line(p), "V: aligned attribute requires a V struct or union");
         if (attrs.heap && kind(p) != V_STRUCT)
             cf_die(line(p), "V: heap attribute requires a struct");
@@ -1188,7 +1198,7 @@ static void register_declarations(VParser *p) {
             }
         }
         else if ((kind(p) == V_STRUCT || kind(p) == V_UNION) && p->declaring_records)
-            register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.pack, attrs.alignment);
+            register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.layout);
         else if (kind(p) == V_FN && register_comptime_type_function(p, public, attrs.comptime, attrs.inactive)) {
             continue;
         }

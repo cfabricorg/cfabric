@@ -294,6 +294,17 @@ Passing and returning unions preserves their stored bits.
 Packed structs use the declared alignment cap. Fixed array fields with scalar
 or struct elements store their elements inline. Arrays use native element
 sizes instead of reserving a full word for every scalar.
+
+Use `@[size: N]` on a struct for an exact byte size and `@[offset: N]` on
+a field for its byte position. Either can appear alone. Explicit layouts
+require a non-empty, non-generic V struct with primitive fields. Offsets
+must preserve field order, avoid overlap and respect field alignment
+unless the struct is packed. The size must include all fields and be a
+multiple of the struct alignment, including any `@[aligned: N]` increase.
+Padding changes array stride without adding fields to literals or reflection.
+Use fixed-width types for portable layouts. In an explicit layout, `int`
+uses 64-bit storage on both supported targets, while `i32` uses four bytes.
+
 `i128` and `u128` occupy 16 bytes with 16-byte alignment. The frontend
 supports zero initialization, widening from machine integers, copying and
 equality. Arithmetic and formatting of 128-bit values remain unsupported.
@@ -818,8 +829,8 @@ which concatenates a field from an app metadata constant with a suffix.
 The SHA-256 constant table in `vlib/crypto/sha256/sha256block_generic.v`
 infers 64-bit elements when its untyped literals exceed the frontend's
 signed 32-bit `int` range.
-Upstream V 0.5.3 uses platform-width `int` on 64-bit targets. CFabric
-still uses 32-bit `int` there and needs to model C `int` independently
+Upstream V 0.5.3 uses platform-width `int` on 64-bit targets. Outside
+explicit layouts CFabric still uses 32-bit `int` and needs to model C `int` independently
 when it adopts the wider V type.
 The zoneinfo loader callback can return `![]u8`. In v3d, `examples/cube/main.v`
 passes the `cube_faces()` array return declaration and the tuple return types
