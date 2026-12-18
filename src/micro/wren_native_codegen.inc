@@ -328,7 +328,9 @@ enum {
     WRBC_NEG = 20, WRBC_NOT = 21, WRBC_BITNOT = 22, WRBC_TOBOOL = 23,
     WRBC_JMP = 24, WRBC_JZ = 25, WRBC_JT = 26, WRBC_JZ_TRUTHY = 27,
     WRBC_CALL = 28, WRBC_RETURN = 29, WRBC_RANGE_INCL = 30,
-    WRBC_RANGE_EXCL = 31, WRBC_ITERATE = 32, WRBC_ITERATOR_VALUE = 33
+    WRBC_RANGE_EXCL = 31, WRBC_ITERATE = 32, WRBC_ITERATOR_VALUE = 33,
+    WRBC_BITAND = 34, WRBC_BITOR = 35, WRBC_BITXOR = 36, WRBC_SHL = 37,
+    WRBC_SHR = 38
 };
 
 typedef struct WrnBcConstGen {
@@ -523,6 +525,11 @@ static int wrn_bc_binop_code(WBinOp op) {
         case WB_LE: return WRBC_LE;
         case WB_GT: return WRBC_GT;
         case WB_GE: return WRBC_GE;
+        case WB_BITAND: return WRBC_BITAND;
+        case WB_BITOR: return WRBC_BITOR;
+        case WB_BITXOR: return WRBC_BITXOR;
+        case WB_SHL: return WRBC_SHL;
+        case WB_SHR: return WRBC_SHR;
         default: return -1;
     }
 }
@@ -4432,6 +4439,21 @@ static void wrn_fast_bin_expr(WrnCodegen *g, WBinOp op, int lt, int rt) {
         case WB_LE: mb_printf(g->out, "(wrn_ft%d <= wrn_ft%d)", lt, rt); break;
         case WB_GT: mb_printf(g->out, "(wrn_ft%d > wrn_ft%d)", lt, rt); break;
         case WB_GE: mb_printf(g->out, "(wrn_ft%d >= wrn_ft%d)", lt, rt); break;
+        case WB_BITAND:
+            mb_printf(g->out, "((double)(wrn_bit_u32(wrn_ft%d) & wrn_bit_u32(wrn_ft%d)))", lt, rt);
+            break;
+        case WB_BITOR:
+            mb_printf(g->out, "((double)(wrn_bit_u32(wrn_ft%d) | wrn_bit_u32(wrn_ft%d)))", lt, rt);
+            break;
+        case WB_BITXOR:
+            mb_printf(g->out, "((double)(wrn_bit_u32(wrn_ft%d) ^ wrn_bit_u32(wrn_ft%d)))", lt, rt);
+            break;
+        case WB_SHL:
+            mb_printf(g->out, "((double)(wrn_bit_u32(wrn_ft%d) << (wrn_bit_u32(wrn_ft%d) & 31u)))", lt, rt);
+            break;
+        case WB_SHR:
+            mb_printf(g->out, "((double)(wrn_bit_u32(wrn_ft%d) >> (wrn_bit_u32(wrn_ft%d) & 31u)))", lt, rt);
+            break;
         default: cf_die(0, "wren-native: internal numeric operator");
     }
 }
@@ -4496,6 +4518,10 @@ static void wrn_emit_fast_expr(WrnCodegen *g, WExpr *e) {
                 mb_puts(g->out, "(-");
                 wrn_emit_fast_expr(g, e->as.unary.operand);
                 mb_putc(g->out, ')');
+            } else if (e->as.unary.op == WU_BITNOT) {
+                mb_puts(g->out, "((double)(~wrn_bit_u32(");
+                wrn_emit_fast_expr(g, e->as.unary.operand);
+                mb_puts(g->out, ")))");
             } else {
                 mb_puts(g->out, "(!");
                 wrn_emit_fast_expr(g, e->as.unary.operand);

@@ -394,8 +394,8 @@ compiler/interpreter entirely.
   prototype over the same `WrnVal`/`WrnObj` heap and runtime helpers. The
   bytecode frame roots its locals and operand stack through the shadow-root
   stack, binds parameters dynamically, supports fields, statements, loops
-  (`for` range iteration, `while`, `break`/`continue`), logical/ternary
-  expressions, compound assignments and direct static calls, and keeps exact
+  (`for` range iteration, `while`, `break`/`continue`), bitwise/unary/logical/
+  ternary expressions, compound assignments and direct static calls, and keeps exact
   runtime-error diagnostics. `CF_WREN_NATIVE_FORCE_DEOPT=1` forces optimized
   wrappers through the bytecode path for differential and GC-stress testing;
   programs with no numeric fast methods omit the deopt runtime entirely, and

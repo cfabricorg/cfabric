@@ -229,6 +229,19 @@ static WrnVal wrn_deopt_call(const WrnBcProto *proto, WrnVal self,
                 slots[nlocals + sp++] = r;
                 break;
             }
+            case 34: case 35: case 36: case 37: case 38: { /* bitwise */
+                if (sp < 2) wrn_fail("deopt stack underflow");
+                WrnVal b = slots[nlocals + --sp];
+                WrnVal a = slots[nlocals + --sp];
+                WrnVal r = wrn_null();
+                if (op == 34) r = wrn_bitand(a, b);
+                else if (op == 35) r = wrn_bitor(a, b);
+                else if (op == 36) r = wrn_bitxor(a, b);
+                else if (op == 37) r = wrn_shl(a, b);
+                else r = wrn_shr(a, b);
+                slots[nlocals + sp++] = r;
+                break;
+            }
             default:
                 wrn_fail("unknown deopt opcode");
                 break;

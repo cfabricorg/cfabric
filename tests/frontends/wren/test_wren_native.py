@@ -1147,6 +1147,11 @@ class Acc {
     if (n < 2) return n
     return fib(n - 1) + fib(n - 2)
   }
+  static bits(a, b) {
+    var x = (a & b) + (a | b)
+    var y = (a ^ b) + (a << 2) + (b >> 1)
+    return x + y + (~a)
+  }
   static loops(n) {
     var s = 0
     for (i in 1..n) {
@@ -1179,6 +1184,8 @@ System.print(Acc.id("text"))
 System.print(Acc.add2("a", "b"))
 System.print(Acc.add2(3, 4))
 System.print(Acc.fib(10))
+System.print(Acc.bits(6, 3))
+System.print(Acc.bits(7, 1))
 System.print(Acc.loops(10))
 var sa = SubAcc.new(5)
 System.print(sa.v)

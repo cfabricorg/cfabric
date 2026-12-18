@@ -1084,6 +1084,10 @@ static int wrns_num_expr_type(WExpr *e) {
             } else if (op == WB_AND || op == WB_OR) {
                 if (lt != 2 || rt != 2) return 0;
                 t = 2;
+            } else if (op == WB_BITAND || op == WB_BITOR ||
+                       op == WB_BITXOR || op == WB_SHL || op == WB_SHR) {
+                if (lt != 1 || rt != 1) return 0;
+                t = 1;
             } else {
                 return 0;
             }
@@ -1091,7 +1095,7 @@ static int wrns_num_expr_type(WExpr *e) {
         }
         case WE_UNARY: {
             int ot = wrns_num_expr_type(e->as.unary.operand);
-            if (e->as.unary.op == WU_NEG) {
+            if (e->as.unary.op == WU_NEG || e->as.unary.op == WU_BITNOT) {
                 if (ot != 1) return 0;
                 t = 1;
             } else if (e->as.unary.op == WU_NOT) {
