@@ -735,8 +735,8 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     case '{': return (VNumericOperand){.type = inference_map_literal(p, start, argument, depth)};
     case '?': return (VNumericOperand){.type = inference_typed_literal(p, start, argument)};
     case V_NAME: {
-        if (cf_str_eq(value.text, CF_STR_LIT("map")) && argument->token.kind == '[' &&
-            !local_or_global_type(p, value))
+        if (argument->token.kind == '[' && !local_or_global_type(p, value) &&
+            (cf_str_eq(value.text, CF_STR_LIT("map")) || unqualified_generic_record(p, value.text) >= 0))
             return (VNumericOperand){.type = inference_typed_literal(p, start, argument)};
         VNumericOperand operand = {0};
         operand.type = inference_named_operand(p, value, argument, depth, &operand);
@@ -804,6 +804,29 @@ static int optional_return_parameter(const VGenericFunction *generic) {
     return result.token.kind == '{' ? parameter_index(&generic->type_params, payload.text) : -1;
 }
 
+/* Infer type arguments from the concrete specialization of a parameter
+ * such as Pair[B, A]. The ordinary argument check still verifies its type. */
+static void infer_specialization(VTypeBindings *bindings, VLexer pattern, VType actual, int generic) {
+    uint16_t source;
+    if (alias_type(actual) && alias_of(actual)->generic == generic + 1)
+        source = alias_of(actual)->bindings;
+    else if (record_type(actual) && record_of(actual)->generic == generic + 1)
+        source = record_of(actual)->bindings;
+    else return;
+    const VTypeBindings *concrete = &type_bindings.data[source - 1];
+    v_advance(&pattern);
+    for (uint8_t i = 0; i < concrete->params.count; i++) {
+        v_advance(&pattern);
+        VToken name = pattern.token;
+        if (name.kind != V_NAME) return;
+        v_advance(&pattern);
+        if (pattern.token.kind != ',' && pattern.token.kind != ']') return;
+        int index = parameter_index(&bindings->params, name.text);
+        if (index >= 0 && !bindings->types[index]) bindings->types[index] = concrete->types[i];
+        if (pattern.token.kind == ']') break;
+    }
+}
+
 static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLexer argument,
                                VTypeBindings *bindings, VType expected, unsigned depth,
                                const VStaticValue *evaluated, unsigned evaluated_count) {
@@ -850,7 +873,10 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
             arrays++;
         }
         int index = parameter.token.kind == V_NAME ? parameter_index(&bindings->params, parameter.token.text) : -1;
+        VLexer pattern = parameter;
         v_advance(&parameter);
+        int nested = parameter.token.kind == '[' && pattern.token.kind == V_NAME
+            ? find_generic_record(generic->module, pattern.token.text) : -1;
         if (parameter.token.kind != ',' && parameter.token.kind != ')') index = -1;
         while (parameter.token.kind && parameter.token.kind != ',' && parameter.token.kind != ')') {
             if (parameter.token.kind == '[') v_skip_group(&parameter, '[');
@@ -863,7 +889,7 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
             if (spread) v_advance(&argument);
             bool infer_value = index >= generic->receiver_params && !bindings->types[index];
             bool infer_key = key_index >= generic->receiver_params && !bindings->types[key_index];
-            if (infer_value || infer_key) {
+            if (infer_value || infer_key || nested >= 0) {
                 VNumericOperand actual;
                 if (evaluated) {
                     if (argument_index >= evaluated_count) return false;
@@ -883,6 +909,7 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
                 }
                 for (unsigned level = 0; level < arrays; level++)
                     actual.type = array_type(actual.type) ? array_of(actual.type).element : VT_VOID;
+                if (nested >= 0) infer_specialization(bindings, pattern, actual.type, nested);
                 if (infer_value && !reference && !arrays && !map && actual.constant &&
                     (actual.type == VT_INT || actual.type == VT_F64)) {
                     if (!literal_types[index] || actual.type == VT_F64) literal_types[index] = actual.type;

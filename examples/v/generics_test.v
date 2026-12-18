@@ -29,6 +29,22 @@ fn identity[T](value T) T {
 	return value
 }
 
+fn second_of[A, B](pair Pair[B, A]) A {
+	return pair.second
+}
+
+fn first_in[T](values Batch[T]) T {
+	return values[0]
+}
+
+fn test_infer_specialized_arguments() {
+	pair := Pair[string, int]{'points', 12}
+	assert second_of(pair) == 12
+	assert second_of(Pair[int, string]{12, 'points'}) == 'points'
+	assert first_in(Batch[int]([42, 43])) == 42
+	assert identity(Pair[int, bool]{1, true}).second
+}
+
 fn test_generic_function_value() {
 	copy_number := identity[int]
 	copy_label := identity[string]

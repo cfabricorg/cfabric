@@ -402,6 +402,8 @@ of each specialization. Generic functions accept explicit
 type arguments. Inference can use a literal, typed variable, field, array
 element, or nested generic call. It can infer element types from dynamic
 and fixed array literals and key and value types from map literals.
+It also matches a specialized argument against a parameter such as
+`Pair[B, A]`, binding the type parameters in their declared positions.
 An expected optional result type can determine the type of an untyped
 numeric argument when no typed argument fixes the parameter.
 Inference also checks parenthesized, arithmetic, comparison, and string
