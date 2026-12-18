@@ -193,7 +193,11 @@ shared CORE GC unit:
   `_setjmp`/`_longjmp` non-local jumps rather than per-switch `swapcontext`,
   avoiding the signal-mask/full-context cost (native host only; a custom
   assembly backend is a later optimization).
-- Roots are module globals, a compiler-managed shadow root stack registered
+- Methods and closures whose bodies are proven not to allocate or call code
+  (for example field getters/setters and simple literal getters) omit the
+  shadow-root prologue/epilogue entirely; bodies that can trigger GC keep the
+  conservative root base and per-local/temp root pushes. Roots are module
+  globals, a compiler-managed shadow root stack registered
   with the GC core as a root-scan callback, and every
   method's object `self`, parameters, locals and expression temporaries that
   can actually hold a GC-managed value. Numeric/boolean temporaries are not
@@ -226,6 +230,8 @@ shared CORE GC unit:
 - String length/count, hashing and substring search come from the shared
   `CF_RT_GROUP_STR` UTF-8/string CORE (`cfrt_utf8_count`, `cfrt_str_hash`,
   `cfrt_str_contains`), while strings remain GC-managed `WrnStr` objects.
+  Strings cache their FNV-1a hash lazily on first map/hash-table use, so
+  repeated string-keyed map lookups do not rehash the bytes.
 - String literals are interned into a per-program constant pool initialized
   before top-level code, rooted for the program lifetime, and reused at every
   evaluation instead of allocating on each loop iteration.
@@ -241,14 +247,16 @@ shared CORE GC unit:
   distinct symbols (`g:value`). Lookup checks static/constructor entries for
   class receivers and instance entries for object receivers.
 - Each dynamic call site owns a `WrnIC` slot (a `CfRtICEntry` from the shared
-  `CF_RT_GROUP_IC` inline-cache CORE) in a static pool. `cfrt_ic_get` compares
-  `(class, symbol+tag)` and calls the generated resolver only on a miss; a hit
-  jumps through the cached method pointer. A class change at the same site
-  updates the cache. Up to 4096 call sites are accepted. Calls whose target is
-  statically known (bare self methods/getters and calls on class literals) are
-  emitted as direct C calls. Dynamic operator methods use a separate
-  direct-mapped cache of the same entries keyed by receiver class, symbol and
-  tag so repeated `a + b` dispatch avoids walking the class/method tables.
+  `CF_RT_GROUP_IC` inline-cache CORE) in a static pool. Cache hits compare the
+  embedded `(key1, key2)` fields inline through the shared
+  `cf_rt_ic_lookup` header helper and jump through the cached method pointer;
+  misses call `cfrt_ic_get`, which calls the generated resolver once and
+  updates the entry. A class change at the same site updates the cache. Up to
+  4096 call sites are accepted. Calls whose target is statically known (bare
+  self methods/getters and calls on class literals) are emitted as direct C
+  calls. Dynamic operator methods use a separate direct-mapped cache of the
+  same entries keyed by receiver class, symbol and tag so repeated `a + b`
+  dispatch avoids walking the class/method tables.
 - Static methods whose bodies are provably numeric under the assumption that
   every parameter is a `Num` get an additional unboxed C implementation
   (`double`/`int` locals and direct calls between specialized methods). The

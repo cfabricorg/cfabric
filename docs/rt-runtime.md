@@ -1122,11 +1122,12 @@ void *m = cfrt_ic_get(&slot, key1, key2, (void *)resolve);
 cfrt_ic_clear(&slot);
 ```
 
-Frontends embed `CfRtICEntry` for each call-site or operator-cache slot. A hit
-returns the cached value when both keys match; a miss calls the frontend's
-resolver once and stores the result. `cfrt_ic_clear` invalidates a slot. Wren
-uses it for both per-call-site method caches and the direct-mapped operator
-cache, with `key1` as receiver class and `key2` packing symbol and value tag.
+Frontends embed `CfRtICEntry` for each call-site or operator-cache slot. The
+shared header also provides `cf_rt_ic_lookup` for an inline hit check; a miss
+calls `cfrt_ic_get`, which invokes the frontend's resolver once and stores the
+result. `cfrt_ic_clear` invalidates a slot. Wren uses it for both
+per-call-site method caches and the direct-mapped operator cache, with `key1`
+as receiver class and `key2` packing symbol and value tag.
 
 ### The shared module path resolver
 

@@ -10,4 +10,12 @@ typedef struct CfRtICEntry {
     uint32_t valid;
 } CfRtICEntry;
 
+/* Inline hit check shared by frontends that embed this layout; misses still go
+ * through the CORE cfrt_ic_get() resolver path. */
+static void *cf_rt_ic_lookup(const CfRtICEntry *entry, uint64_t key1, uint64_t key2) {
+    if (entry && entry->valid && entry->key1 == key1 && entry->key2 == key2)
+        return entry->value;
+    return 0;
+}
+
 #endif

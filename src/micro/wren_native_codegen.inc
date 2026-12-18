@@ -22,6 +22,7 @@ typedef struct WrnCodegen {
     int func_fast_temp_start;
     char **lits;          /* interned string literal pool */
     int nlits, caplits;
+    bool current_needs_roots;
 } WrnCodegen;
 
 static char *wrng_fmt(WArena *a, const char *fmt, ...) {
@@ -379,6 +380,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "typedef WrnVal (*WrnClosureFn)(WrnClosure *, int, WrnVal *);\n\n"
         "struct WrnStr {\n"
         "    size_t length;\n"
+        "    uint64_t hash;\n"
         "    char *chars;\n"
         "};\n\n"
         "typedef struct WrnMethod {\n"
@@ -641,6 +643,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    size_t bytes = sizeof(WrnStr) + len + 1;\n"
         "    WrnStr *str = (WrnStr *)wrn_gc_alloc(bytes, WRN_GC_STR);\n"
         "    str->length = len;\n"
+        "    str->hash = 0;\n"
         "    str->chars = (char *)(str + 1);\n"
         "    if (len) memcpy(str->chars, s, len);\n"
         "    str->chars[len] = '\\0';\n"
@@ -852,7 +855,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static unsigned int wrn_hash_val(WrnVal v) {\n"
         "    unsigned int h = 2166136261u;\n"
         "    if (v.tag == WRV_STR) {\n"
-        "        return (unsigned int)cfrt_str_hash(v.u.str->chars, (uint64_t)v.u.str->length);\n"
+        "        if (v.u.str->hash == 0)\n"
+        "            v.u.str->hash = cfrt_str_hash(v.u.str->chars, (uint64_t)v.u.str->length);\n"
+        "        return (unsigned int)v.u.str->hash;\n"
         "    }\n"
         "    uintptr_t bits = 0;\n"
         "    if (v.tag == WRV_NUM) {\n"
@@ -998,6 +1003,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        size_t bytes = sizeof(WrnStr) + la + lb + 1;\n"
         "        WrnStr *str = (WrnStr *)wrn_gc_alloc(bytes, WRN_GC_STR);\n"
         "        str->length = la + lb;\n"
+        "        str->hash = 0;\n"
         "        str->chars = (char *)(str + 1);\n"
         "        memcpy(str->chars, a.u.str->chars, la);\n"
         "        memcpy(str->chars + la, b.u.str->chars, lb);\n"
@@ -1237,7 +1243,10 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    else if (recv.tag == WRV_CLASS) cls = recv.u.cls;\n"
         "    unsigned int h = (unsigned int)(((uintptr_t)cls >> 3) ^ ((uintptr_t)sym * 2654435761u) ^ (uintptr_t)recv.tag);\n"
         "    uint64_t k2 = ((uint64_t)(uint32_t)recv.tag << 32) | (uint32_t)sym;\n"
-        "    const WrnMethod *m = (const WrnMethod *)cfrt_ic_get((void *)&wrn_op_ic[h & 63],\n"
+        "    WrnIC *ic = &wrn_op_ic[h & 63];\n"
+        "    const WrnMethod *m = (const WrnMethod *)cf_rt_ic_lookup(ic,\n"
+        "        (uint64_t)(uintptr_t)cls, k2);\n"
+        "    if (!m) m = (const WrnMethod *)cfrt_ic_get((void *)ic,\n"
         "        (uint64_t)(uintptr_t)cls, k2, (void *)wrn_ic_resolve);\n"
         "    if (!m) wrn_fail(\"operator method not found\");\n"
         "    return m->fn(recv, argc, args);\n"
@@ -1901,7 +1910,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    else if (recv.tag == WRV_CLASS) cls = recv.u.cls;\n"
         "    else wrn_fail(\"method call on a non-object value\");\n"
         "    uint64_t k2 = ((uint64_t)(uint32_t)recv.tag << 32) | (uint32_t)sym;\n"
-        "    const WrnMethod *m = (const WrnMethod *)cfrt_ic_get((void *)ic,\n"
+        "    const WrnMethod *m = (const WrnMethod *)cf_rt_ic_lookup(ic,\n"
+        "        (uint64_t)(uintptr_t)cls, k2);\n"
+        "    if (!m) m = (const WrnMethod *)cfrt_ic_get((void *)ic,\n"
         "        (uint64_t)(uintptr_t)cls, k2, (void *)wrn_ic_resolve);\n"
         "    if (!m) {\n"
         "        if (recv.tag == WRV_OBJ && recv.u.obj && sym == WRN_SYM_TOSTRING) {\n"
@@ -2734,8 +2745,10 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             else
                 wrn_emit_expr(g, st->as.ret);
             mb_puts(g->out, ";\n");
-            wrn_indent(g, indent);
-            mb_puts(g->out, "wrn_root_pop_to(wrn_gc_base);\n");
+            if (g->current_needs_roots) {
+                wrn_indent(g, indent);
+                mb_puts(g->out, "wrn_root_pop_to(wrn_gc_base);\n");
+            }
             wrn_indent(g, indent);
             mb_puts(g->out, "return wrn_ret;\n");
             return;
@@ -2761,6 +2774,87 @@ static void wrn_emit_root_pushes(WrnCodegen *g) {
         if (g->temp_may_ref[t])
             mb_printf(g->out, "    wrn_root_push(&wrn_t%d);\n", t);
     }
+}
+
+static bool wrn_expr_may_gc(WExpr *e);
+static bool wrn_stmt_may_gc(WStmt *st);
+
+static bool wrn_expr_may_gc(WExpr *e) {
+    if (!e) return false;
+    switch (e->kind) {
+        case WE_NULL:
+        case WE_INT:
+        case WE_FLOAT:
+        case WE_BOOL:
+        case WE_STRING:
+        case WE_THIS:
+        case WE_FIELD:
+            return false;
+        case WE_VAR:
+            return !(e->local || e->upval_ref || e->class_ref ||
+                     e->builtin_class);
+        case WE_ASSIGN: {
+            WExpr *t = e->as.assign.target;
+            if (t->kind != WE_VAR && t->kind != WE_FIELD) return true;
+            return wrn_expr_may_gc(e->as.assign.value);
+        }
+        case WE_TERNARY:
+            return wrn_expr_may_gc(e->as.ternary.cond) ||
+                   wrn_expr_may_gc(e->as.ternary.then_e) ||
+                   wrn_expr_may_gc(e->as.ternary.else_e);
+        default:
+            return true;
+    }
+}
+
+static bool wrn_stmt_may_gc(WStmt *st) {
+    if (!st) return false;
+    switch (st->kind) {
+        case WS_CLASS:
+        case WS_IMPORT:
+        case WS_BREAK:
+        case WS_CONTINUE:
+            return false;
+        case WS_BLOCK:
+            for (int i = 0; i < st->as.block.n; i++)
+                if (wrn_stmt_may_gc(st->as.block.items[i])) return true;
+            return false;
+        case WS_VAR:
+            if (st->as.var.local->native_captured) return true;
+            return wrn_expr_may_gc(st->as.var.init);
+        case WS_EXPR:
+            return wrn_expr_may_gc(st->as.expr.expr);
+        case WS_IF:
+            return wrn_expr_may_gc(st->as.ifs.cond) ||
+                   wrn_stmt_may_gc(st->as.ifs.then_s) ||
+                   wrn_stmt_may_gc(st->as.ifs.else_s);
+        case WS_WHILE:
+            return wrn_expr_may_gc(st->as.whiles.cond) ||
+                   wrn_stmt_may_gc(st->as.whiles.body);
+        case WS_FOR:
+            if (st->as.fors.collection) return true;
+            if (st->as.fors.local->native_captured) return true;
+            return wrn_expr_may_gc(st->as.fors.start) ||
+                   wrn_expr_may_gc(st->as.fors.end) ||
+                   wrn_stmt_may_gc(st->as.fors.body);
+        case WS_RETURN:
+            return wrn_expr_may_gc(st->as.ret);
+        default:
+            return true;
+    }
+}
+
+static bool wrn_method_needs_roots(WMethod *m) {
+    if (m->kind == WM_GETTER) return wrn_expr_may_gc(m->getter_expr);
+    for (int i = 0; i < m->nparams; i++)
+        if (m->params[i].local->native_captured) return true;
+    return wrn_stmt_may_gc(m->body);
+}
+
+static bool wrn_closure_needs_roots(WClosure *cl) {
+    for (int i = 0; i < cl->nparams; i++)
+        if (cl->params[i].local->native_captured) return true;
+    return wrn_stmt_may_gc(cl->body);
 }
 
 static void wrn_emit_signature_named(WrnCodegen *g, const char *name) {
@@ -3103,6 +3197,9 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
     for (int i = 0; i < m->nparams; i++)
         wrn_add_func_local(g, m->params[i].local);
 
+    bool need_roots = wrn_method_needs_roots(m);
+    bool saved_needs_roots = g->current_needs_roots;
+    g->current_needs_roots = need_roots;
     MicroBuf body;
     mb_init(&body);
     MicroBuf *saved_out = g->out;
@@ -3115,6 +3212,7 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
         wrn_emit_stmt(g, m->body, 1);
     }
     g->out = saved_out;
+    g->current_needs_roots = saved_needs_roots;
 
     const char *body_fn = m->kind == WM_CTOR ? wrn_init_c(g, m) : wrn_fn_c(g, m);
     wrn_emit_signature_named(g, body_fn);
@@ -3137,11 +3235,13 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
             mb_puts(g->out, "));\n");
         }
     }
-    mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
-    if (!m->is_static) mb_puts(g->out, "    wrn_root_push(&self);\n");
+    if (need_roots) {
+        mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
+        if (!m->is_static) mb_puts(g->out, "    wrn_root_push(&self);\n");
+    }
     mb_puts(g->out, "    WrnVal wrn_ret = wrn_null();\n");
     wrn_emit_root_decls(g);
-    wrn_emit_root_pushes(g);
+    if (need_roots) wrn_emit_root_pushes(g);
     mb_puts(g->out, "    (void)self; (void)argc; (void)argv;\n");
     for (int i = 0; i < m->nparams; i++) {
         WLocal *pl = m->params[i].local;
@@ -3159,7 +3259,7 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
         if (m->kind == WM_CTOR) mb_puts(g->out, "    wrn_ret = self;\n");
         else mb_puts(g->out, "    wrn_ret = wrn_null();\n");
     }
-    mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n");
+    if (need_roots) mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n");
     mb_puts(g->out, "    return wrn_ret;\n");
     mb_puts(g->out, "}\n\n");
 
@@ -3194,21 +3294,25 @@ static void wrn_emit_closure(WrnCodegen *g, WClosure *cl) {
     for (int i = 0; i < cl->nparams; i++)
         wrn_add_func_local(g, cl->params[i].local);
 
+    bool need_roots = wrn_closure_needs_roots(cl);
+    bool saved_needs_roots = g->current_needs_roots;
+    g->current_needs_roots = need_roots;
     MicroBuf body;
     mb_init(&body);
     MicroBuf *saved_out = g->out;
     g->out = &body;
     wrn_emit_stmt(g, cl->body, 1);
     g->out = saved_out;
+    g->current_needs_roots = saved_needs_roots;
 
     mb_printf(g->out, "static WrnVal wrn_clfn_%d(WrnClosure *wrn_cl, int argc, WrnVal *argv) {\n",
               cl->id);
-    mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
+    if (need_roots) mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
     mb_puts(g->out, "    WrnVal self = wrn_cl ? wrn_cl->self : wrn_null();\n");
-    mb_puts(g->out, "    wrn_root_push(&self);\n");
+    if (need_roots) mb_puts(g->out, "    wrn_root_push(&self);\n");
     mb_puts(g->out, "    WrnVal wrn_ret = wrn_null();\n");
     wrn_emit_root_decls(g);
-    wrn_emit_root_pushes(g);
+    if (need_roots) wrn_emit_root_pushes(g);
     mb_puts(g->out, "    (void)wrn_cl; (void)argc; (void)argv;\n");
     for (int i = 0; i < cl->nparams; i++) {
         WLocal *pl = cl->params[i].local;
@@ -3223,7 +3327,7 @@ static void wrn_emit_closure(WrnCodegen *g, WClosure *cl) {
     }
     if (body.len) mb_puts(g->out, body.data);
     mb_puts(g->out, "    wrn_ret = wrn_null();\n");
-    mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n");
+    if (need_roots) mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n");
     mb_puts(g->out, "    return wrn_ret;\n");
     mb_puts(g->out, "}\n\n");
     mb_free(&body);
@@ -3244,6 +3348,7 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     g.arena = arena;
     g.info = info;
     g.out = out;
+    g.current_needs_roots = true;
 
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
