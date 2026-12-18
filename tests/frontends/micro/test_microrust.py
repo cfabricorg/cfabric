@@ -746,6 +746,23 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+    # Tuple destructuring in let: let (a, mut b) = pair;
+    run_rs(
+        """
+        fn make_pair(x: i32) -> (i32, i32) {
+            (x, x + 2)
+        }
+        fn main() -> i32 {
+            let (a, mut b) = make_pair(14);
+            b += 10;
+            let (c, _) = (2, 99);
+            println!("{}", a + b + c);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
 
 def main():
     test_examples()

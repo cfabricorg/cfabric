@@ -1095,6 +1095,62 @@ static void parse_block(RsParser *p, RsBlock *blk) {
         RsTok tok = *cur(p);
         if (tok.kind == RS_TOK_LET) {
             advance(p);
+            if (match(p, RS_TOK_LPAREN)) {
+                const char *bnames[8];
+                size_t blens[8];
+                bool bmut[8];
+                size_t bcount = 0;
+                while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
+                    if (bcount >= 8) {
+                        cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                               "too many tuple bindings (max 8)");
+                    }
+                    bmut[bcount] = match(p, RS_TOK_MUT);
+                    RsTok btok = expect(p, RS_TOK_ID);
+                    bnames[bcount] = btok.text;
+                    blens[bcount] = btok.text_len;
+                    bcount++;
+                    if (!match(p, RS_TOK_COMMA)) break;
+                }
+                expect(p, RS_TOK_RPAREN);
+                expect(p, RS_TOK_EQ);
+                RsExpr *init = parse_expr(p);
+                expect(p, RS_TOK_SEMI);
+                char *tbuf = (char *)rs_alloc(&p->mod->arena, 32);
+                int tlen = snprintf(tbuf, 32, "_rs_tup_%zu", ++s_closure_seq);
+                RsStmt *ts = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
+                ts->u.let_s.name = tbuf;
+                ts->u.let_s.name_len = (size_t)tlen;
+                ts->u.let_s.type = RS_TY_INFER;
+                ts->u.let_s.struct_id = -1;
+                ts->u.let_s.init = init;
+                rs_block_push(&p->mod->arena, blk, ts);
+                for (size_t bi = 0; bi < bcount; bi++) {
+                    if (blens[bi] == 1 && bnames[bi][0] == '_') continue;
+                    RsExpr *tref = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
+                    tref->u.var.name = tbuf;
+                    tref->u.var.len = (size_t)tlen;
+                    tref->struct_id = -1;
+                    RsExpr *idx = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_INDEX, tok.span);
+                    idx->u.tuple_index.base = tref;
+                    idx->u.tuple_index.index = bi;
+                    idx->struct_id = -1;
+                    RsStmt *bs = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
+                    bs->u.let_s.is_mut = bmut[bi];
+                    bs->u.let_s.name = bnames[bi];
+                    bs->u.let_s.name_len = blens[bi];
+                    bs->u.let_s.type = RS_TY_INFER;
+                    bs->u.let_s.struct_id = -1;
+                    bs->u.let_s.init = idx;
+                    rs_block_push(&p->mod->arena, blk, bs);
+                    if (s_parse_local_count < 128) {
+                        s_parse_locals[s_parse_local_count++] = (RsParseLocal){
+                            bnames[bi], blens[bi], RS_TY_INFER, -1
+                        };
+                    }
+                }
+                continue;
+            }
             RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
             s->u.let_s.is_mut = match(p, RS_TOK_MUT);
             RsTok name = expect(p, RS_TOK_ID);
