@@ -13,7 +13,7 @@ import time
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CF = os.path.join(ROOT, "cfabric")
 BENCH_DIR = os.path.join(ROOT, "bench", "rust")
-WORKLOADS = ["crc32.rs", "chacha20.rs", "bf.rs", "fnv1a.rs", "adler32.rs", "sha256.rs", "micro_grep.rs", "lz77_mini.rs", "base64.rs"]
+WORKLOADS = ["crc32.rs", "chacha20.rs", "bf.rs", "fnv1a.rs", "adler32.rs", "sha256.rs", "micro_grep.rs", "lz77_mini.rs", "base64.rs", "md5.rs"]
 
 
 def time_cmd(cmd, repeats, warmup=0):
