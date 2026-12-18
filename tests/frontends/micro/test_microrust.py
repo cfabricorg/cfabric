@@ -443,6 +443,27 @@ def test_tier5_roadmap():
         expect_out="42",
     )
 
+    # Slices: &[T], &arr coercion, s.len(), s[i]
+    run_rs(
+        """
+        fn sum_slice(data: &[u8]) -> u32 {
+            let mut acc: u32 = 0;
+            let mut i: usize = 0;
+            while i < data.len() {
+                acc += data[i] as u32;
+                i += 1;
+            }
+            acc
+        }
+        fn main() -> i32 {
+            let buf: [u8; 4] = [10, 12, 8, 12];
+            println!("{}", sum_slice(&buf));
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
 
 def main():
     test_examples()

@@ -110,7 +110,8 @@ typedef enum {
     RS_TY_STRUCT,
     RS_TY_ENUM,
     RS_TY_ARRAY,
-    RS_TY_TUPLE
+    RS_TY_TUPLE,
+    RS_TY_SLICE
 } RsTypeKind;
 
 typedef struct {
@@ -168,7 +169,8 @@ typedef enum {
     RS_EXPR_MATCH,
     RS_EXPR_METHOD_CALL,
     RS_EXPR_TUPLE_LIT,
-    RS_EXPR_TUPLE_INDEX
+    RS_EXPR_TUPLE_INDEX,
+    RS_EXPR_BORROW
 } RsExprKind;
 
 typedef enum {
@@ -308,6 +310,9 @@ struct RsExpr {
             RsExpr *base;
             size_t index;
         } tuple_index;
+        struct {
+            RsExpr *expr;
+        } borrow;
     } u;
 };
 
@@ -476,6 +481,11 @@ typedef struct {
 } RsTupleDef;
 
 typedef struct {
+    RsTypeKind elem_type;
+    int elem_struct_id;
+} RsSliceDef;
+
+typedef struct {
     RsArena arena;
     RsConstDef *consts;
     size_t const_count;
@@ -489,6 +499,9 @@ typedef struct {
     RsTupleDef *tuples;
     size_t tuple_count;
     size_t tuple_cap;
+    RsSliceDef *slices;
+    size_t slice_count;
+    size_t slice_cap;
     RsFn *fns;
     size_t fn_count;
     size_t fn_cap;
@@ -515,6 +528,7 @@ int rs_find_enum(const RsModule *mod, const char *name, size_t len);
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len);
 int rs_find_const(const RsModule *mod, const char *name, size_t len);
 int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_ids, size_t count);
+int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id);
 void rs_ast_dump(const RsModule *mod, MicroBuf *out);
 
 /* Lexer (lex.c) */

@@ -72,8 +72,26 @@ void rs_module_free(RsModule *mod) {
     free(mod->structs);
     free(mod->enums);
     free(mod->tuples);
+    free(mod->slices);
     free(mod->fns);
     memset(mod, 0, sizeof(*mod));
+}
+
+int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id) {
+    for (size_t i = 0; i < mod->slice_count; i++) {
+        if (mod->slices[i].elem_type == elem_type &&
+            mod->slices[i].elem_struct_id == elem_struct_id) {
+            return (int)i;
+        }
+    }
+    if (mod->slice_count == mod->slice_cap) {
+        size_t ncap = mod->slice_cap ? mod->slice_cap * 2 : 8;
+        mod->slices = (RsSliceDef *)realloc(mod->slices, ncap * sizeof(RsSliceDef));
+        mod->slice_cap = ncap;
+    }
+    int id = (int)mod->slice_count;
+    mod->slices[mod->slice_count++] = (RsSliceDef){ elem_type, elem_struct_id };
+    return id;
 }
 
 int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_ids, size_t count) {
@@ -205,6 +223,7 @@ const char *rs_type_name(RsTypeKind kind) {
     case RS_TY_ENUM:  return "enum";
     case RS_TY_ARRAY: return "array";
     case RS_TY_TUPLE: return "tuple";
+    case RS_TY_SLICE: return "slice";
     case RS_TY_INFER:
     default:          return "_";
     }
@@ -368,6 +387,10 @@ static void dump_expr(const RsExpr *e, MicroBuf *out, int depth) {
     case RS_EXPR_TUPLE_INDEX:
         dump_expr(e->u.tuple_index.base, out, depth);
         mb_printf(out, ".%zu", e->u.tuple_index.index);
+        break;
+    case RS_EXPR_BORROW:
+        mb_putc(out, '&');
+        dump_expr(e->u.borrow.expr, out, depth);
         break;
     }
 }

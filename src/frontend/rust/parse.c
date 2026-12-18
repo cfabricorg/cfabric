@@ -63,6 +63,19 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         if (out_struct_id) *out_struct_id = rs_intern_tuple(p->mod, types, sids, count);
         return RS_TY_TUPLE;
     }
+    if (match(p, RS_TOK_AMP)) {
+        if (match(p, RS_TOK_LBRACKET)) {
+            int esid = -1;
+            RsTypeKind ety = parse_type_full(p, &esid, NULL, NULL, NULL);
+            expect(p, RS_TOK_RBRACKET);
+            if (out_elem_type) *out_elem_type = ety;
+            if (out_elem_sid) *out_elem_sid = esid;
+            if (out_struct_id) *out_struct_id = rs_intern_slice(p->mod, ety, esid);
+            return RS_TY_SLICE;
+        }
+        cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                               "expected '[' after '&' in slice type");
+    }
     if (match(p, RS_TOK_LBRACKET)) {
         int esid = -1;
         RsTypeKind ety = parse_type_full(p, &esid, NULL, NULL, NULL);
@@ -418,6 +431,13 @@ static RsExpr *parse_postfix(RsParser *p) {
 
 static RsExpr *parse_unary(RsParser *p) {
     RsTok tok = *cur(p);
+    if (tok.kind == RS_TOK_AMP) {
+        advance(p);
+        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_BORROW, tok.span);
+        e->struct_id = -1;
+        e->u.borrow.expr = parse_unary(p);
+        return e;
+    }
     if (tok.kind == RS_TOK_MINUS || tok.kind == RS_TOK_BANG || tok.kind == RS_TOK_TILDE) {
         advance(p);
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_UNARY, tok.span);

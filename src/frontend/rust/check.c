@@ -233,9 +233,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     case RS_EXPR_INDEX:
         check_expr(ctx, e->u.index.base);
         check_expr(ctx, e->u.index.index);
-        if (e->u.index.base->type != RS_TY_ARRAY) {
+        if (e->u.index.base->type != RS_TY_ARRAY && e->u.index.base->type != RS_TY_SLICE) {
             cf_micro_diag_error_at(e->span.line, e->span.col,
-                                   "indexing non-array value");
+                                   "indexing non-array/slice value");
         }
         e->type = e->u.index.base->elem_type;
         e->struct_id = e->u.index.base->elem_struct_id;
@@ -370,6 +370,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         const char *tname = NULL;
         size_t tlen = 0;
         RsExpr *recv = e->u.method_call.receiver;
+        if (recv->type == RS_TY_SLICE &&
+            e->u.method_call.name_len == 3 &&
+            memcmp(e->u.method_call.name, "len", 3) == 0 &&
+            e->u.method_call.args.count == 0) {
+            e->type = RS_TY_USIZE;
+            e->struct_id = -1;
+            break;
+        }
         if (recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
             (size_t)recv->struct_id < ctx->mod->struct_count) {
             tname = ctx->mod->structs[recv->struct_id].name;
@@ -442,6 +450,25 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         e->type = td->types[e->u.tuple_index.index];
         e->struct_id = td->struct_ids[e->u.tuple_index.index];
+        break;
+    }
+    case RS_EXPR_BORROW: {
+        check_expr(ctx, e->u.borrow.expr);
+        if (e->u.borrow.expr->type == RS_TY_ARRAY) {
+            e->type = RS_TY_SLICE;
+            e->elem_type = e->u.borrow.expr->elem_type;
+            e->elem_struct_id = e->u.borrow.expr->elem_struct_id;
+            e->array_len = e->u.borrow.expr->array_len;
+            e->struct_id = rs_intern_slice((RsModule *)ctx->mod, e->elem_type, e->elem_struct_id);
+        } else if (e->u.borrow.expr->type == RS_TY_SLICE) {
+            e->type = RS_TY_SLICE;
+            e->elem_type = e->u.borrow.expr->elem_type;
+            e->elem_struct_id = e->u.borrow.expr->elem_struct_id;
+            e->struct_id = e->u.borrow.expr->struct_id;
+        } else {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "borrow '&' is currently supported for arrays/slices");
+        }
         break;
     }
     }
@@ -584,9 +611,15 @@ void rs_check_module(RsModule *mod) {
         ctx.mod = mod;
         for (size_t j = 0; j < fn->param_count; j++) {
             const RsParam *p = &fn->params[j];
-            /* For `&mut self`, allow field mutations through the reference. */
             bool can_mut = p->is_mut;
-            push_sym(&ctx, p->name, p->name_len, can_mut, p->type, p->struct_id, p->span);
+            if (p->type == RS_TY_SLICE && p->struct_id >= 0 &&
+                (size_t)p->struct_id < mod->slice_count) {
+                const RsSliceDef *sd = &mod->slices[p->struct_id];
+                push_sym_full(&ctx, p->name, p->name_len, can_mut, p->type,
+                              p->struct_id, sd->elem_type, sd->elem_struct_id, 0, p->span);
+            } else {
+                push_sym(&ctx, p->name, p->name_len, can_mut, p->type, p->struct_id, p->span);
+            }
         }
         check_block(&ctx, &fn->body);
     }

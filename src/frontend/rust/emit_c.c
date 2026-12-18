@@ -155,6 +155,8 @@ static void emit_type_c(const RsModule *mod, MicroBuf *out, RsTypeKind kind, int
         mb_putn(out, ed->name, ed->name_len);
     } else if (kind == RS_TY_TUPLE && struct_id >= 0 && (size_t)struct_id < mod->tuple_count) {
         mb_printf(out, "RsTup%d", struct_id);
+    } else if (kind == RS_TY_SLICE && struct_id >= 0 && (size_t)struct_id < mod->slice_count) {
+        mb_printf(out, "RsSlice%d", struct_id);
     } else {
         mb_puts(out, rs_type_to_c(kind));
     }
@@ -311,10 +313,18 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
         mb_puts(out, " }");
         break;
     case RS_EXPR_INDEX:
-        emit_expr(ctx, e->u.index.base);
-        mb_putc(out, '[');
-        emit_expr(ctx, e->u.index.index);
-        mb_putc(out, ']');
+        if (e->u.index.base->type == RS_TY_SLICE) {
+            mb_putc(out, '(');
+            emit_expr(ctx, e->u.index.base);
+            mb_puts(out, ".ptr)[");
+            emit_expr(ctx, e->u.index.index);
+            mb_putc(out, ']');
+        } else {
+            emit_expr(ctx, e->u.index.base);
+            mb_putc(out, '[');
+            emit_expr(ctx, e->u.index.index);
+            mb_putc(out, ']');
+        }
         break;
     case RS_EXPR_PATH: {
         int eid = rs_find_enum(ctx->mod, e->u.path.type_name, e->u.path.type_len);
@@ -452,6 +462,15 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
         break;
     }
     case RS_EXPR_METHOD_CALL: {
+        if (e->u.method_call.receiver->type == RS_TY_SLICE &&
+            e->u.method_call.name_len == 3 &&
+            memcmp(e->u.method_call.name, "len", 3) == 0 &&
+            e->u.method_call.args.count == 0) {
+            mb_putc(out, '(');
+            emit_expr(ctx, e->u.method_call.receiver);
+            mb_puts(out, ".len)");
+            break;
+        }
         const char *tname = NULL;
         size_t tlen = 0;
         if (e->u.method_call.receiver->type == RS_TY_STRUCT &&
@@ -499,10 +518,27 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
         emit_expr(ctx, e->u.tuple_index.base);
         mb_printf(out, "._%zu", e->u.tuple_index.index);
         break;
+    case RS_EXPR_BORROW:
+        if (e->u.borrow.expr->type == RS_TY_ARRAY) {
+            mb_printf(out, "((RsSlice%d){ .ptr = ", e->struct_id);
+            emit_expr(ctx, e->u.borrow.expr);
+            mb_printf(out, ", .len = %zu })", e->u.borrow.expr->array_len);
+        } else {
+            emit_expr(ctx, e->u.borrow.expr);
+        }
+        break;
     }
 }
 
 static void emit_block(RsEmitCtx *ctx, const RsBlock *blk, int depth, bool is_fn_body);
+
+static bool struct_lit_has_array(const RsExpr *lit) {
+    for (size_t i = 0; i < lit->u.struct_lit.field_count; i++) {
+        RsExprKind k = lit->u.struct_lit.fields[i].value->kind;
+        if (k == RS_EXPR_ARRAY_LIT || k == RS_EXPR_ARRAY_REPEAT) return true;
+    }
+    return false;
+}
 
 static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
     MicroBuf *out = ctx->out;
@@ -536,11 +572,26 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
             emit_type_c(ctx->mod, out, ty, s->u.let_s.struct_id);
             mb_printf(out, " %s", out_name);
         }
-        if (s->u.let_s.init) {
+        if (s->u.let_s.init && s->u.let_s.init->kind == RS_EXPR_STRUCT_LIT &&
+            !struct_lit_has_array(s->u.let_s.init)) {
+            const RsExpr *lit = s->u.let_s.init;
+            mb_puts(out, ";\n");
+            for (size_t fi = 0; fi < lit->u.struct_lit.field_count; fi++) {
+                emit_indent(out, depth);
+                mb_printf(out, "%s.", out_name);
+                mb_putn(out, lit->u.struct_lit.fields[fi].name,
+                        lit->u.struct_lit.fields[fi].name_len);
+                mb_puts(out, " = ");
+                emit_expr(ctx, lit->u.struct_lit.fields[fi].value);
+                mb_puts(out, ";\n");
+            }
+        } else if (s->u.let_s.init) {
             mb_puts(out, " = ");
             emit_expr(ctx, s->u.let_s.init);
+            mb_puts(out, ";\n");
+        } else {
+            mb_puts(out, ";\n");
         }
-        mb_puts(out, ";\n");
         if (ctx->local_count < 256) {
             RsLocal *l = &ctx->locals[ctx->local_count++];
             l->name = s->u.let_s.name;
@@ -551,6 +602,23 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
         break;
     }
     case RS_STMT_ASSIGN:
+        if (!s->u.assign_s.field && !s->u.assign_s.index &&
+            s->u.assign_s.op == RS_ASSIGN_EQ &&
+            s->u.assign_s.value->kind == RS_EXPR_STRUCT_LIT &&
+            !struct_lit_has_array(s->u.assign_s.value)) {
+            const RsExpr *lit = s->u.assign_s.value;
+            for (size_t fi = 0; fi < lit->u.struct_lit.field_count; fi++) {
+                if (fi) emit_indent(out, depth);
+                emit_var_name(ctx, s->u.assign_s.name, s->u.assign_s.name_len);
+                mb_putc(out, '.');
+                mb_putn(out, lit->u.struct_lit.fields[fi].name,
+                        lit->u.struct_lit.fields[fi].name_len);
+                mb_puts(out, " = ");
+                emit_expr(ctx, lit->u.struct_lit.fields[fi].value);
+                mb_puts(out, ";\n");
+            }
+            break;
+        }
         emit_var_name(ctx, s->u.assign_s.name, s->u.assign_s.name_len);
         if (s->u.assign_s.field) {
             const RsLocal *l = find_local(ctx, s->u.assign_s.name, s->u.assign_s.name_len);
@@ -787,6 +855,15 @@ void rs_emit_c(const RsModule *mod, MicroBuf *out) {
         }
         mb_printf(out, "} RsTup%zu;\n\n", i);
     }
+
+    /* Slice fat-pointer struct definitions. */
+    for (size_t i = 0; i < mod->slice_count; i++) {
+        const RsSliceDef *sd = &mod->slices[i];
+        mb_puts(out, "typedef struct { const ");
+        emit_type_c(mod, out, sd->elem_type, sd->elem_struct_id);
+        mb_printf(out, " *ptr; size_t len; } RsSlice%zu;\n", i);
+    }
+    if (mod->slice_count > 0) mb_putc(out, '\n');
 
     /* Struct definitions (exact-width fields for Verilog HLS). */
     for (size_t i = 0; i < mod->struct_count; i++) {
