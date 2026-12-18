@@ -130,11 +130,15 @@ uint16_t cf_ir_va_start(IPCore *core, uint16_t storage, int line) {
         return va_base(VA_STACK, words * 4u);
     }
     if (cf_target_8086()) {
-        /* cdecl-like 16-bit stack arguments (two words for a wide long):
-         * va_list is a plain pointer into the argument area. */
+        /* cdecl-like 16-bit stack arguments (two words for a wide long, two
+         * for float, four for double): va_list is a plain pointer into the
+         * argument area. */
         unsigned words = 0;
-        for (uint8_t i = 0; i < core->num_params; i++)
-            words += ty_is_wide_int(g_cf.param_types[core->param_offset + i]) ? 2u : 1u;
+        for (uint8_t i = 0; i < core->num_params; i++) {
+            CType pt = g_cf.param_types[core->param_offset + i];
+            words += ty_is_float(pt) ? (ty_is_f32(pt) ? 2u : 4u)
+                   : ty_is_wide_int(pt) ? 2u : 1u;
+        }
         return va_base(VA_STACK, words * 2u);
     }
     if (cf_target_windows()) {
@@ -248,7 +252,8 @@ uint16_t cf_ir_va_arg(uint16_t list, CType type, uint16_t *next_list, int line) 
     }
     if (!va_record_size()) {
         if (cf_target_8086()) {
-            uint32_t size = ty_is_wide_int(type) ? cf_wide_bytes() : 2u;
+            uint32_t size = ty_is_float(type) ? (ty_is_f32(type) ? 4u : 8u)
+                          : ty_is_wide_int(type) ? cf_wide_bytes() : 2u;
             *next_list = va_add(list, va_int(size));
             return list;
         }

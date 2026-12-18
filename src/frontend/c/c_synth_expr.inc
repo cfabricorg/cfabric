@@ -635,11 +635,20 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
     int32_t hi_off = (int32_t)cf_wide_limb_bytes();
     if (ty_is_wide_int(to)) {
         if (ty_is_float(from)) {
-            if (!ty_is_unsigned(to))
+            bool signed_wide = !ty_is_unsigned(to);
+            if (signed_wide && !cf_target_8086())
                 cf_die((int)cur_line(), "signed wide integer from floating point is not implemented yet");
             /* hi = trunc(d / 2^lb); lo = trunc(d - hi*2^lb).  Both halves are
-             * in the word's unsigned range, which FTOU handles. */
+             * in the word's unsigned range, which FTOU handles.  For a signed
+             * 8086 long convert the magnitude, then two's-complement it. */
             uint16_t d = coerce_wire(w, from, make_type(TY_F64));
+            uint16_t neg_wire = 0;
+            if (signed_wide) {
+                uint16_t zf = emit_const_f64(0);
+                neg_wire = emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_LT, d, zf, WIRE_NONE, 0);
+                uint16_t negd = emit_node(OP_FNEG, FLAG_PURE | FLAG_FLOAT, 0, d, WIRE_NONE, WIRE_NONE, 0);
+                d = emit_node(OP_MUX, FLAG_PURE | FLAG_FLOAT, 0, negd, d, neg_wire, 0);
+            }
             double scale_val = lb == 32 ? 4294967296.0 : 65536.0;
             uint64_t scale_bits;
             memcpy(&scale_bits, &scale_val, 8);
@@ -650,7 +659,21 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
             uint16_t his = emit_node(OP_FMUL, FLAG_PURE | FLAG_FLOAT, 0, hid, scale, WIRE_NONE, 0);
             uint16_t rem = emit_node(OP_FSUB, FLAG_PURE | FLAG_FLOAT, 0, d, his, WIRE_NONE, 0);
             uint16_t lo = emit_node(OP_FTOU, FLAG_PURE, 0, rem, WIRE_NONE, WIRE_NONE, 0);
-            return wide_make(lo, hi);
+            uint16_t res = wide_make(lo, hi);
+            if (signed_wide) {
+                uint16_t zero = emit_const_int(0);
+                uint16_t nlo = emit_node(OP_SUB, FLAG_PURE, 0, zero, lo, WIRE_NONE, 0);
+                uint16_t nz = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, lo, zero, WIRE_NONE, 0);
+                uint16_t nhi = emit_node(OP_SUB, FLAG_PURE, 0,
+                                         emit_node(OP_SUB, FLAG_PURE, 0, zero, hi, WIRE_NONE, 0),
+                                         nz, WIRE_NONE, 0);
+                uint32_t done = alloc_label();
+                emit_node(OP_BRZ, 0, 0, neg_wire, WIRE_NONE, WIRE_NONE, (int32_t)done);
+                wide_st(res, 0, nlo);
+                wide_st(res, (int32_t)cf_wide_limb_bytes(), nhi);
+                emit_label(done);
+            }
+            return res;
         }
         if (ty_is_quad(from))
             cf_die((int)cur_line(), "conversion between wide integers and floating point is not implemented yet");
@@ -663,6 +686,20 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
     if (ty_is_wide_int(from)) {
         if (to.base == TY_BOOL) return wide_truth(w);
         if (ty_is_float(to)) {
+            if (cf_target_8086()) {
+                /* 32-bit long on the 8086: signed/unsigned high limb * 2^16
+                 * plus the unsigned low limb is exact as a double. */
+                uint16_t lo = wide_ld(w, 0), hi = wide_ld(w, hi_off);
+                uint16_t dhi = emit_node(ty_is_unsigned(from) ? OP_UTOF : OP_ITOF,
+                                         FLAG_PURE | FLAG_FLOAT, 0, hi, WIRE_NONE, WIRE_NONE, 0);
+                uint16_t dlo = emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, lo,
+                                         WIRE_NONE, WIRE_NONE, 0);
+                uint16_t scale = emit_const_f64(0x40F0000000000000LL); /* 2^16 */
+                uint16_t his = emit_node(OP_FMUL, FLAG_PURE | FLAG_FLOAT, 0, dhi, scale, WIRE_NONE, 0);
+                uint16_t d = emit_node(OP_FADD, FLAG_PURE | FLAG_FLOAT, 0, his, dlo, WIRE_NONE, 0);
+                if (!ty_is_f32(to)) return d;
+                return coerce_wire(d, make_type(TY_F64), to);
+            }
             if (!ty_is_unsigned(from))
                 cf_die((int)cur_line(), "floating point from a signed wide integer is not implemented yet");
             /* hi and lo are exact as doubles; hi*2^lb + lo rounds once. */

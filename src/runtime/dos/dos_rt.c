@@ -165,6 +165,172 @@ static void __cf_fmt_u32(struct __cf_out *o, unsigned long v, unsigned int base,
     if (left) __cf_pad(o, ' ', pad);
 }
 
+/* Print a signed exponent number beneath a mantissa/sign prefix. */
+static void __cf_out_number(struct __cf_out *o, const char *buf, int len, int width,
+                            int zero, int left, int signpos) {
+    int pad = width > len ? width - len : 0;
+    if (!left && !zero) __cf_pad(o, ' ', pad);
+    if (signpos) {
+        __cf_putc(o, buf[0]);
+        buf++;
+        len--;
+    }
+    if (!left && zero) __cf_pad(o, '0', pad);
+    {
+        int i;
+        for (i = 0; i < len; i++) __cf_putc(o, buf[i]);
+    }
+    if (left) __cf_pad(o, ' ', pad);
+}
+
+/* Emit a double in %f format (rounding to the requested fraction digits). */
+static void __cf_fmt_double(struct __cf_out *o, double v, int upper, int width,
+                            int zero, int left, int plus, int space, int prec) {
+    char buf[48];
+    int n = 0;
+    int signpos = 0;
+    char sign = 0;
+    int neg = v < 0.0;
+    if (neg) { sign = '-'; v = -v; }
+    else if (plus) sign = '+';
+    else if (space) sign = ' ';
+    if (v != v) {
+        buf[0] = sign ? sign : 0;
+        if (sign) { buf[1] = 'n'; buf[2] = 'a'; buf[3] = 'n'; n = 4; signpos = 1; }
+        else { buf[0] = 'n'; buf[1] = 'a'; buf[2] = 'n'; n = 3; }
+        if (upper) { int k = signpos; buf[k]--; buf[k+1]--; buf[k+2]--; }
+        __cf_out_number(o, buf, n, width, zero, left, signpos);
+        return;
+    }
+    if (v > 1.7976931348623157e+308) {
+        buf[0] = sign ? sign : 0;
+        if (sign) { buf[1] = 'i'; buf[2] = 'n'; buf[3] = 'f'; n = 4; signpos = 1; }
+        else { buf[0] = 'i'; buf[1] = 'n'; buf[2] = 'f'; n = 3; }
+        if (upper) { int k = signpos; buf[k] -= 32; buf[k+1] -= 32; buf[k+2] -= 32; }
+        __cf_out_number(o, buf, n, width, zero, left, signpos);
+        return;
+    }
+    if (prec < 0) prec = 6;
+    if (prec > 12) prec = 12;
+    /* Very large magnitudes fall back to exponent form to stay in range. */
+    if (v >= 4294967295.0) {
+        /* handled by the caller's %e path through this helper's tail */
+        int exp = 0;
+        while (v >= 10.0) { v /= 10.0; exp++; }
+        n = 0;
+        if (sign) { buf[n++] = sign; signpos = 1; }
+        int d0 = (int)v;
+        buf[n++] = (char)('0' + d0);
+        if (prec > 0) {
+            buf[n++] = '.';
+            double frac = v - (double)d0;
+            int i;
+            for (i = 0; i < prec; i++) {
+                frac *= 10.0;
+                int dg = (int)frac;
+                if (dg < 0) dg = 0; if (dg > 9) dg = 9;
+                buf[n++] = (char)('0' + dg);
+                frac -= (double)dg;
+            }
+        }
+        buf[n++] = upper ? 'E' : 'e';
+        buf[n++] = exp < 0 ? '-' : '+';
+        if (exp < 0) exp = -exp;
+        if (exp >= 100) { buf[n++] = (char)('0' + exp / 100); exp %= 100; }
+        buf[n++] = (char)('0' + exp / 10);
+        buf[n++] = (char)('0' + exp % 10);
+        __cf_out_number(o, buf, n, width, zero, left, signpos);
+        return;
+    }
+    {
+        double scale = 1.0;
+        int k;
+        for (k = 0; k < prec; k++) scale *= 10.0;
+        double rv = v + 0.5 / scale;
+        unsigned long ip = (unsigned long)rv;
+        double frac = rv - (double)ip;
+        if (prec > 0) frac = frac < 0.0 ? 0.0 : frac;
+        char idig[16];
+        int ni = 0;
+        unsigned int hi = (unsigned int)(ip >> 16);
+        unsigned int lo = (unsigned int)ip;
+        if ((hi | lo) == 0u) idig[ni++] = '0';
+        while ((hi | lo) != 0u) {
+            unsigned int r = __cf_udiv10(&hi, &lo);
+            idig[ni++] = (char)('0' + r);
+        }
+        if (sign) { buf[n++] = sign; signpos = 1; }
+        while (ni > 0) buf[n++] = idig[--ni];
+        if (prec > 0) {
+            buf[n++] = '.';
+            int i;
+            for (i = 0; i < prec; i++) {
+                frac *= 10.0;
+                int dg = (int)frac;
+                if (dg < 0) dg = 0;
+                if (dg > 9) dg = 9;
+                buf[n++] = (char)('0' + dg);
+                frac -= (double)dg;
+            }
+        }
+        __cf_out_number(o, buf, n, width, zero, left, signpos);
+    }
+}
+
+static void __cf_fmt_double_e(struct __cf_out *o, double v, int upper, int width,
+                              int zero, int left, int plus, int space, int prec) {
+    char buf[48];
+    int n = 0, signpos = 0;
+    char sign = 0;
+    int neg = v < 0.0;
+    if (neg) { sign = '-'; v = -v; }
+    else if (plus) sign = '+';
+    else if (space) sign = ' ';
+    if (v != v) {
+        if (sign) { buf[n++] = sign; signpos = 1; }
+        buf[n++] = upper ? 'N' : 'n'; buf[n++] = upper ? 'A' : 'a'; buf[n++] = upper ? 'N' : 'n';
+        __cf_out_number(o, buf, n, width, zero, left, signpos);
+        return;
+    }
+    if (v > 1.7976931348623157e+308) {
+        if (sign) { buf[n++] = sign; signpos = 1; }
+        buf[n++] = upper ? 'I' : 'i'; buf[n++] = upper ? 'N' : 'n'; buf[n++] = upper ? 'F' : 'f';
+        __cf_out_number(o, buf, n, width, zero, left, signpos);
+        return;
+    }
+    if (prec < 0) prec = 6;
+    if (prec > 12) prec = 12;
+    int exp = 0;
+    if (v != 0.0) {
+        while (v >= 10.0) { v /= 10.0; exp++; }
+        while (v < 1.0) { v *= 10.0; exp--; }
+    }
+    if (sign) { buf[n++] = sign; signpos = 1; }
+    int d0 = (int)v;
+    if (d0 > 9) d0 = 9;
+    buf[n++] = (char)('0' + d0);
+    if (prec > 0) {
+        buf[n++] = '.';
+        double frac = v - (double)d0;
+        int i;
+        for (i = 0; i < prec; i++) {
+            frac *= 10.0;
+            int dg = (int)frac;
+            if (dg < 0) dg = 0;
+            if (dg > 9) dg = 9;
+            buf[n++] = (char)('0' + dg);
+            frac -= (double)dg;
+        }
+    }
+    buf[n++] = upper ? 'E' : 'e';
+    buf[n++] = exp < 0 ? '-' : '+';
+    if (exp < 0) exp = -exp;
+    if (exp >= 100) { buf[n++] = (char)('0' + exp / 100); exp %= 100; }
+    buf[n++] = (char)('0' + exp / 10);
+    buf[n++] = (char)('0' + exp % 10);
+    __cf_out_number(o, buf, n, width, zero, left, signpos);
+}
+
 static int __cf_vformat(struct __cf_out *o, const char *fmt, va_list ap) {
     const char *p = fmt;
     while (*p) {
@@ -246,6 +412,26 @@ static int __cf_vformat(struct __cf_out *o, const char *fmt, va_list ap) {
             unsigned int k = 0;
             while (k < n) __cf_putc(o, s[k++]);
             if (left) __cf_pad(o, ' ', pad);
+        } else if (conv == 'f' || conv == 'F') {
+            double dv = va_arg(ap, double);
+            __cf_fmt_double(o, dv, conv == 'F', width, zero, left, plus, space, prec);
+        } else if (conv == 'e' || conv == 'E') {
+            double dv = va_arg(ap, double);
+            if (lng == 1) { /* %le is the same as %e for printf */ }
+            __cf_fmt_double_e(o, dv, conv == 'E', width, zero, left, plus, space, prec);
+        } else if (conv == 'g' || conv == 'G') {
+            double dv = va_arg(ap, double);
+            int p = prec < 0 ? 6 : prec;
+            int use_e = 0;
+            double av = dv < 0.0 ? -dv : dv;
+            if (av != 0.0) {
+                int ex = 0;
+                while (av >= 10.0) { av /= 10.0; ex++; }
+                while (av < 1.0) { av *= 10.0; ex--; }
+                if (ex < -4 || ex >= p) use_e = 1;
+            }
+            if (use_e) __cf_fmt_double_e(o, dv, conv == 'G', width, zero, left, plus, space, p - 1);
+            else __cf_fmt_double(o, dv, conv == 'G', width, zero, left, plus, space, p - 1);
         } else if (conv == 'p') {
             unsigned int u = (unsigned int)va_arg(ap, void *);
             char hex[5];

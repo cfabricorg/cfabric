@@ -310,6 +310,50 @@ int main(int argc, char **argv) {
     return 42;
 }
 """, 42, ""),
+    ("float_arith", """
+float mulf(float a, float b) { return a * b; }
+double add(double a, double b) { return a + b; }
+struct P { int x; double d; };
+int main(void) {
+    double a = 1.5, b = 2.25;
+    if (a + b != 3.75) return 1;
+    if (a * b != 3.375) return 2;
+    if (b - a != 0.75) return 3;
+    if (b / a != 1.5) return 4;
+    if (-a != -1.5) return 5;
+    if (!(a < b) || !(b > a) || !(a <= a) || !(b >= a) ||
+        !(a == 1.5) || !(a != b)) return 6;
+    if (add(a, b) != 3.75) return 7;
+    if (mulf(a, b) != 3.375f) return 8;
+    struct P p;
+    p.x = 3; p.d = 1.25;
+    if (p.x + p.d != 4.25) return 9;
+    double arr[3];
+    arr[0] = 1.5; arr[1] = 2.5; arr[2] = arr[0] + arr[1];
+    if (arr[2] != 4.0) return 10;
+    return 42;
+}
+""", 42, ""),
+    ("float_conv", """
+int main(void) {
+    if ((int)3.9 != 3) return 1;
+    if ((int)-3.9 != -3) return 2;
+    if ((unsigned int)5.6 != 5u) return 3;
+    if ((double)42 != 42.0) return 4;
+    if (1L != 1) return 5;
+    long a = (long)123456.75;
+    if (a != 123456L) return 6;
+    long b = (long)-123456.75;
+    if (b != -123456L) return 7;
+    unsigned long u = (unsigned long)4000000000.5;
+    if (u != 4000000000UL) return 8;
+    long c = -70000L;
+    if ((double)c != -70000.0) return 9;
+    if ((double)100000L != 100000.0) return 10;
+    if ((int)floor(3.7) != 3 || (int)floor(-3.2) != -4) return 11;
+    return 42;
+}
+""", 42, ""),
     ("div_const", """
 int main(void) {
     int a = 2121;
@@ -331,7 +375,7 @@ int main(void) {
 ]
 
 
-CPU_8086_TESTS = ("arith", "long_arith", "long_call", "long_mem")
+CPU_8086_TESTS = ("arith", "long_arith", "long_call", "long_mem", "float_arith")
 
 
 def read_exit_and_stdout(run):

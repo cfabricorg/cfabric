@@ -88,6 +88,41 @@ int main(void) {
     return 0;
 }
 """, "OK\r\n"),
+    ("runtime_printf", r"""
+#include <stdio.h>
+int main(void) {
+    long v = -123456789L;
+    printf("hi %d %u %x %s %c\n", -42, 65000u, 0xBEEFu, "dos", '!');
+    printf("%ld %lx %.2f %08.3f\n", v, (unsigned long)v, 3.14159, 2.5);
+    return 0;
+}
+""", "hi -42 65000 beef dos !\n-123456789 f8a432eb 3.14 0002.500\n"),
+    ("file_io", r"""
+#include <stdio.h>
+int putchar(int c);
+int main(void) {
+    FILE *f = fopen("TMP.DAT", "w");
+    if (!f) { putchar('E'); return 1; }
+    fwrite("hello", 1, 5, f);
+    fputc('!', f);
+    fclose(f);
+    f = fopen("TMP.DAT", "r");
+    if (!f) { putchar('E'); return 2; }
+    char buf[16];
+    size_t n = fread(buf, 1, 15, f);
+    buf[n] = 0;
+    fclose(f);
+    if (n != 6 || buf[0] != 'h' || buf[4] != 'o' || buf[5] != '!') {
+        putchar('B'); putchar('A'); putchar('D');
+    } else if (remove("TMP.DAT") != 0) {
+        putchar('R');
+    } else {
+        putchar('O'); putchar('K');
+    }
+    putchar('\r'); putchar('\n');
+    return 0;
+}
+""", "OK\r\n"),
     ("func_ptr", """
 int putchar(int c);
 int inc(int x) { return x + 1; }
@@ -273,6 +308,46 @@ def main():
         print(f"test_8086_dosbox [big_data EXE]: {got!r} (PASS, "
               f"{os.path.getsize(big_exe)} bytes)")
         passed += 1
+
+        # Command-line arguments from the real DOS shell, for .COM and .EXE.
+        args_src = """
+int putchar(int c);
+int main(int argc, char **argv) {
+    if (argc == 3 && argv[1][0] == 'o' && argv[1][2] == 'e' &&
+        argv[2][0] == 't' && argv[2][2] == 'o' && argv[3] == 0) {
+        putchar('O'); putchar('K');
+    } else {
+        putchar('B'); putchar('A'); putchar('D');
+    }
+    putchar('\\r'); putchar('\\n');
+    return 0;
+}
+"""
+        args_c = os.path.join(td, "ARGS.C")
+        with open(args_c, "w") as f:
+            f.write(args_src)
+        for dos_name, ext in (("ARGS", ".COM"), ("ARGS", ".EXE")):
+            out_path = os.path.join(td, "OUT.TXT")
+            if os.path.exists(out_path):
+                os.unlink(out_path)
+            exe_path = os.path.join(td, dos_name + ext)
+            r = subprocess.run([CFABRIC, "--arch=8086", "-o", exe_path, args_c],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                print(f"FAIL argv [{ext}]: compile failed\n{r.stderr}", file=sys.stderr)
+                return 1
+            try:
+                run_dosbox(dosbox, td, f"{dos_name}{ext} one two > OUT.TXT", 40)
+            except subprocess.TimeoutExpired:
+                print(f"FAIL argv [{ext}]: DOSBox timed out", file=sys.stderr)
+                return 1
+            got = open(out_path, "rb").read().decode("latin-1") if os.path.exists(out_path) else ""
+            if got != "OK\r\n":
+                print(f"FAIL argv [{ext}]: output={got!r}", file=sys.stderr)
+                return 1
+            print(f"test_8086_dosbox [argv {ext[1:]}]: {got!r} (PASS)")
+            passed += 1
+            total += 1
 
         print(f"test_8086_dosbox: {passed}/{total} tests passed")
     return 0

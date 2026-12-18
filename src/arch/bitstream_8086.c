@@ -44,36 +44,172 @@ static uint16_t  s_code_base = I8086_COM_CODE_ORG;
 static uint32_t  s_lbl[MAX_LABELS];
 static I8086Fixup s_fix[MAX_FIXUPS];
 static uint32_t  s_fix_cnt;
+enum { I8086_ARG_INT, I8086_ARG_WIDE, I8086_ARG_F32, I8086_ARG_F64 };
 typedef struct {
     uint16_t slot;
-    uint8_t  wide;
+    uint8_t  kind;
 } I8086Arg;
 static I8086Arg  s_args[MAX_CALL_ARGS];
 static uint32_t  s_argc;
 static uint32_t  s_frame_bytes;
+static void materialize_cc(uint8_t cc);
 
 static void add_fixup(uint8_t kind, uint32_t off, uint32_t target) {
     if (s_fix_cnt >= MAX_FIXUPS) cf_die(0, "8086: too many fixups");
     s_fix[s_fix_cnt++] = (I8086Fixup){off, target, kind};
 }
 
-static int16_t slot_disp(uint16_t slot) {
-    int32_t d = -2 * ((int32_t)slot + 1);
+/* Every value slot is 8 bytes so it can hold a double (or a double's
+ * rounding scratch) as well as the usual 16-bit/32-bit values. */
+#define I8086_SLOT_BYTES 8
+#define I8086_SCRATCH_BYTES 8
+
+static int16_t slot_disp_at(uint16_t slot, int32_t byteoff) {
+    int32_t d = -(int32_t)I8086_SLOT_BYTES * ((int32_t)slot + 1) + byteoff;
     if (d < -32768 || d > 32767) cf_die(0, "8086: frame slot offset out of range");
     return (int16_t)d;
+}
+static int16_t slot_disp(uint16_t slot) { return slot_disp_at(slot, 0); }
+
+/* Local objects (OP_STACK_ADDR) live below the slots and above the 8-byte
+ * x87 scratch area. */
+static int16_t local_disp(uint32_t off) {
+    int32_t d = (int32_t)off - (int32_t)(s_frame_bytes - I8086_SCRATCH_BYTES);
+    if (d < -32768 || d > 32767) cf_die(0, "8086: local object offset out of range");
+    return (int16_t)d;
+}
+static int16_t scratch_disp(void) {
+    return (int16_t)(-(int32_t)s_frame_bytes);
 }
 
 static uint16_t expr_slot(const IPCore *core, uint16_t node_id) {
     return (uint16_t)(core->num_extra_flops + g_cf.nodes[node_id].next);
 }
 
+static void load_slot_at(uint8_t reg, uint16_t slot, int32_t off) {
+    i8086_mov_rm(&s_b, reg, I86_RM_BP, slot_disp_at(slot, off));
+}
+static void store_slot_at(uint16_t slot, int32_t off, uint8_t reg) {
+    i8086_mov_mr(&s_b, I86_RM_BP, slot_disp_at(slot, off), reg);
+}
 static void load_slot(uint8_t reg, uint16_t slot) {
-    i8086_mov_rm(&s_b, reg, I86_RM_BP, slot_disp(slot));
+    load_slot_at(reg, slot, 0);
 }
 
 static void store_slot(uint16_t slot, uint8_t reg) {
-    i8086_mov_mr(&s_b, I86_RM_BP, slot_disp(slot), reg);
+    store_slot_at(slot, 0, reg);
 }
+
+/* Copy one value slot (which lives in BP-relative memory) to another. */
+static void copy_slot_words(uint16_t dst, uint16_t src, uint32_t words) {
+    if (dst == src) return;
+    for (uint32_t w = 0; w < words; w++) {
+        load_slot_at(I86_AX, src, (int32_t)(w * 2u));
+        store_slot_at(dst, (int32_t)(w * 2u), I86_AX);
+    }
+}
+
+/* x87 load/store of a slot's float or double. */
+static void fld_slot(uint16_t slot, bool f32) {
+    if (f32) i8086_fld32(&s_b, I86_RM_BP, slot_disp(slot));
+    else     i8086_fld64(&s_b, I86_RM_BP, slot_disp(slot));
+}
+static void fstp_slot(uint16_t slot, bool f32) {
+    if (f32) i8086_fstp32(&s_b, I86_RM_BP, slot_disp(slot));
+    else     i8086_fstp64(&s_b, I86_RM_BP, slot_disp(slot));
+}
+
+/* x87 binary arithmetic: FLD lhs; FADD/FMUL/FSUB/FDIV rhs; FSTP dst. */
+static void fp_arith(uint8_t ext, uint16_t lhs, uint16_t rhs, uint16_t dst, bool f32) {
+    fld_slot(lhs, f32);
+    if (f32) i8086_farith32(&s_b, ext, I86_RM_BP, slot_disp(rhs));
+    else     i8086_farith64(&s_b, ext, I86_RM_BP, slot_disp(rhs));
+    fstp_slot(dst, f32);
+}
+
+/* Emit AX = result of floating comparison (0/1).  x87 FCOMP leaves C3/C2/C0
+ * in the status word; FSTSW puts it in AX.  NaN compares unordered. */
+static void fp_compare(uint8_t cc, uint16_t lhs, uint16_t rhs, bool f32) {
+    fld_slot(lhs, f32);
+    if (f32) i8086_fcomp32(&s_b, I86_RM_BP, slot_disp(rhs));
+    else     i8086_fcomp64(&s_b, I86_RM_BP, slot_disp(rhs));
+    i8086_fstsw_ax(&s_b);
+    if (cc == CC_LE) {
+        i8086_mov_rr(&s_b, I86_DX, I86_AX);
+        i8086_alu_ri(&s_b, I86_ALU_AND, I86_AX, 0x0500u);
+        i8086_alu_ri(&s_b, I86_ALU_CMP, I86_AX, 0x0100u);
+        materialize_cc(CC_EQ);
+        i8086_mov_rr(&s_b, I86_CX, I86_AX);
+        i8086_mov_rr(&s_b, I86_AX, I86_DX);
+        i8086_alu_ri(&s_b, I86_ALU_AND, I86_AX, 0x4500u);
+        i8086_alu_ri(&s_b, I86_ALU_CMP, I86_AX, 0x4000u);
+        materialize_cc(CC_EQ);
+        i8086_alu_rr(&s_b, I86_ALU_OR, I86_AX, I86_CX);
+        return;
+    }
+    switch (cc) {
+    case CC_EQ:
+        i8086_alu_ri(&s_b, I86_ALU_AND, I86_AX, 0x4500u);
+        i8086_alu_ri(&s_b, I86_ALU_CMP, I86_AX, 0x4000u);
+        materialize_cc(CC_EQ);
+        break;
+    case CC_NE:
+        i8086_alu_ri(&s_b, I86_ALU_AND, I86_AX, 0x4500u);
+        i8086_alu_ri(&s_b, I86_ALU_CMP, I86_AX, 0x4000u);
+        materialize_cc(CC_NE);
+        break;
+    case CC_GT:
+        i8086_alu_ri(&s_b, I86_ALU_AND, I86_AX, 0x4500u);
+        i8086_alu_ri(&s_b, I86_ALU_CMP, I86_AX, 0u);
+        materialize_cc(CC_EQ);
+        break;
+    case CC_GE:
+        i8086_alu_ri(&s_b, I86_ALU_AND, I86_AX, 0x0500u);
+        i8086_alu_ri(&s_b, I86_ALU_CMP, I86_AX, 0u);
+        materialize_cc(CC_EQ);
+        break;
+    case CC_LT:
+        i8086_alu_ri(&s_b, I86_ALU_AND, I86_AX, 0x0500u);
+        i8086_alu_ri(&s_b, I86_ALU_CMP, I86_AX, 0x0100u);
+        materialize_cc(CC_EQ);
+        break;
+    default:
+        i8086_mov_ri(&s_b, I86_AX, 0u);
+        break;
+    }
+}
+
+/* Store an integer converted from x87 (truncating toward zero) into the low
+ * word of dst.  The control word is restored afterwards. */
+static void fp_to_int(uint16_t src_slot, uint16_t dst, bool f32) {
+    fld_slot(src_slot, f32);
+    int16_t sc = scratch_disp();
+    i8086_fnstcw(&s_b, I86_RM_BP, sc);
+    i8086_mov_rm(&s_b, I86_AX, I86_RM_BP, sc);
+    i8086_alu_ri(&s_b, I86_ALU_OR, I86_AX, 0x0C00u); /* RC=11 truncate */
+    i8086_mov_mr(&s_b, I86_RM_BP, (int16_t)(sc + 2), I86_AX);
+    i8086_fldcw(&s_b, I86_RM_BP, (int16_t)(sc + 2));
+    i8086_fistp32(&s_b, I86_RM_BP, (int16_t)(sc + 4));
+    i8086_fldcw(&s_b, I86_RM_BP, sc);
+    i8086_mov_rm(&s_b, I86_AX, I86_RM_BP, (int16_t)(sc + 4));
+    store_slot(dst, I86_AX);
+}
+
+/* Convert a 16-bit integer slot to x87 float/double in dst. */
+static void int_to_fp(uint16_t src_slot, uint16_t dst, bool is_unsigned, bool f32) {
+    int16_t sc = scratch_disp();
+    load_slot(I86_AX, src_slot);
+    if (is_unsigned) {
+        i8086_alu_rr(&s_b, I86_ALU_XOR, I86_DX, I86_DX);
+    } else {
+        i8086_cwd(&s_b);
+    }
+    i8086_mov_mr(&s_b, I86_RM_BP, sc, I86_AX);
+    i8086_mov_mr(&s_b, I86_RM_BP, (int16_t)(sc + 2), I86_DX);
+    i8086_fild32(&s_b, I86_RM_BP, sc);
+    fstp_slot(dst, f32);
+}
+
 
 static uint8_t map_cc(uint8_t cc) {
     switch (cc) {
@@ -189,17 +325,41 @@ static void emit_epilogue(void) {
  * the caller's wire is the address of the wide object. */
 static uint32_t emit_push_args(uint32_t argc) {
     uint32_t words = 0;
-    for (uint32_t k = 0; k < argc; k++) words += s_args[k].wide ? 2u : 1u;
+    for (uint32_t k = 0; k < argc; k++) {
+        switch (s_args[k].kind) {
+        case I8086_ARG_F64:  words += 4u; break;
+        case I8086_ARG_WIDE:
+        case I8086_ARG_F32:  words += 2u; break;
+        default:             words += 1u; break;
+        }
+    }
     for (int32_t k = (int32_t)argc - 1; k >= 0; k--) {
-        load_slot(I86_AX, s_args[k].slot);
-        if (s_args[k].wide) {
+        uint16_t slot = s_args[k].slot;
+        switch (s_args[k].kind) {
+        case I8086_ARG_WIDE:
+            load_slot(I86_AX, slot);
             i8086_mov_rr(&s_b, I86_BX, I86_AX);
             i8086_mov_rm(&s_b, I86_AX, I86_RM_BX, (int16_t)cf_wide_limb_bytes());
             i8086_push(&s_b, I86_AX);
             i8086_mov_rm(&s_b, I86_AX, I86_RM_BX, 0);
             i8086_push(&s_b, I86_AX);
-        } else {
+            break;
+        case I8086_ARG_F32:
+            load_slot_at(I86_AX, slot, 2);
             i8086_push(&s_b, I86_AX);
+            load_slot_at(I86_AX, slot, 0);
+            i8086_push(&s_b, I86_AX);
+            break;
+        case I8086_ARG_F64:
+            for (int off = 6; off >= 0; off -= 2) {
+                load_slot_at(I86_AX, slot, off);
+                i8086_push(&s_b, I86_AX);
+            }
+            break;
+        default:
+            load_slot(I86_AX, slot);
+            i8086_push(&s_b, I86_AX);
+            break;
         }
     }
     return words;
@@ -232,7 +392,7 @@ static void emit_core(IPCore *core) {
         }
     }
     uint32_t local_mem = (core->local_mem_bytes + 1u) & ~1u;
-    s_frame_bytes = (uint32_t)max_slots * 2u + local_mem;
+    s_frame_bytes = (uint32_t)max_slots * I8086_SLOT_BYTES + local_mem + I8086_SCRATCH_BYTES;
     if (s_frame_bytes > 32000u) cf_die(0, "8086: stack frame is too large (%u bytes)", s_frame_bytes);
 
     /* Prologue */
@@ -247,13 +407,24 @@ static void emit_core(IPCore *core) {
             /* Arrives as two limbs on the stack; the body addresses its own
              * frame object so copy the limbs into local storage. */
             uint32_t qoff = g_cf.body_params[core->body_param_offset + p].quad_offset;
-            int16_t dst_disp = (int16_t)((int32_t)qoff - (int32_t)s_frame_bytes);
+            int16_t dst_disp = local_disp(qoff);
             int32_t lim = (int32_t)cf_wide_limb_bytes();
             i8086_mov_rm(&s_b, I86_AX, I86_RM_BP, (int16_t)src_off);
             i8086_mov_mr(&s_b, I86_RM_BP, dst_disp, I86_AX);
             i8086_mov_rm(&s_b, I86_AX, I86_RM_BP, (int16_t)(src_off + (uint32_t)lim));
             i8086_mov_mr(&s_b, I86_RM_BP, (int16_t)(dst_disp + lim), I86_AX);
             src_off += cf_wide_bytes();
+            continue;
+        }
+        if (ty_is_float(pty)) {
+            bool f32 = ty_is_f32(pty);
+            uint32_t words = f32 ? 2u : 4u;
+            uint16_t slot = core->slots[p].spill_idx;
+            for (uint32_t w = 0; w < words; w++) {
+                i8086_mov_rm(&s_b, I86_AX, I86_RM_BP, (int16_t)(src_off + w * 2u));
+                store_slot_at(slot, (int32_t)(w * 2u), I86_AX);
+            }
+            src_off += words * 2u;
             continue;
         }
         i8086_mov_rm(&s_b, I86_AX, I86_RM_BP, (int16_t)src_off);
@@ -273,16 +444,36 @@ static void emit_core(IPCore *core) {
             if ((uint32_t)n->imm < MAX_LABELS) s_lbl[n->imm] = s_b.off;
             break;
         case OP_CONST:
-            i8086_mov_ri(&s_b, I86_AX, (uint16_t)g_cf.consts[n->imm]);
-            store_slot(dst, I86_AX);
+            if (n->flags & FLAG_FLOAT) {
+                bool f32 = (n->flags & FLAG_F32) != 0;
+                uint64_t bits = (uint64_t)g_cf.consts[n->imm];
+                uint32_t words = f32 ? 2u : 4u;
+                for (uint32_t w = 0; w < words; w++) {
+                    i8086_mov_ri(&s_b, I86_AX, (uint16_t)(bits >> (16u * w)));
+                    store_slot_at(dst, (int32_t)(w * 2u), I86_AX);
+                }
+            } else {
+                i8086_mov_ri(&s_b, I86_AX, (uint16_t)g_cf.consts[n->imm]);
+                store_slot(dst, I86_AX);
+            }
             break;
         case OP_FFLOP_RD:
-            load_slot(I86_AX, core->slots[n->imm].spill_idx);
-            store_slot(dst, I86_AX);
+            if (n->flags & FLAG_FLOAT)
+                copy_slot_words(dst, core->slots[n->imm].spill_idx,
+                                (n->flags & FLAG_F32) ? 2u : 4u);
+            else {
+                load_slot(I86_AX, core->slots[n->imm].spill_idx);
+                store_slot(dst, I86_AX);
+            }
             break;
         case OP_FFLOP_WR:
-            load_slot(I86_AX, expr_slot(core, n->in0));
-            store_slot(core->slots[n->imm].spill_idx, I86_AX);
+            if (n->flags & FLAG_FLOAT)
+                copy_slot_words(core->slots[n->imm].spill_idx, expr_slot(core, n->in0),
+                                (n->flags & FLAG_F32) ? 2u : 4u);
+            else {
+                load_slot(I86_AX, expr_slot(core, n->in0));
+                store_slot(core->slots[n->imm].spill_idx, I86_AX);
+            }
             break;
         case OP_COPY:
         case OP_SXTW:
@@ -465,7 +656,81 @@ static void emit_core(IPCore *core) {
             materialize_cc(n->aux);
             store_slot(dst, I86_AX);
             break;
+
+        /* ---- x87 floating point ---- */
+        case OP_FADD:
+        case OP_FSUB:
+        case OP_FMUL:
+        case OP_FDIV: {
+            uint8_t ext = n->op == OP_FADD ? 0u : n->op == OP_FMUL ? 1u
+                        : n->op == OP_FSUB ? 4u : 6u;
+            fp_arith(ext, expr_slot(core, n->in0), expr_slot(core, n->in1), dst,
+                     (n->flags & FLAG_F32) != 0);
+            break;
+        }
+        case OP_FNEG:
+        case OP_FABS:
+        case OP_FSQRT:
+        case OP_FFLOOR: {
+            bool f32 = (n->flags & FLAG_F32) != 0;
+            fld_slot(expr_slot(core, n->in0), f32);
+            if (n->op == OP_FNEG) i8086_fchs(&s_b);
+            else if (n->op == OP_FABS) i8086_fabs(&s_b);
+            else if (n->op == OP_FSQRT) i8086_fsqrt(&s_b);
+            else {
+                int16_t sc = scratch_disp();
+                i8086_fnstcw(&s_b, I86_RM_BP, sc);
+                i8086_mov_rm(&s_b, I86_AX, I86_RM_BP, sc);
+                i8086_alu_ri(&s_b, I86_ALU_OR, I86_AX, 0x0400u); /* RC=down */
+                i8086_mov_mr(&s_b, I86_RM_BP, (int16_t)(sc + 2), I86_AX);
+                i8086_fldcw(&s_b, I86_RM_BP, (int16_t)(sc + 2));
+                i8086_frndint(&s_b);
+                i8086_fldcw(&s_b, I86_RM_BP, sc);
+            }
+            fstp_slot(dst, f32);
+            break;
+        }
+        case OP_FCMP:
+            fp_compare(n->aux, expr_slot(core, n->in0), expr_slot(core, n->in1),
+                       (n->flags & FLAG_F32) != 0);
+            store_slot(dst, I86_AX);
+            break;
+        case OP_F32_TO_F64:
+            fld_slot(expr_slot(core, n->in0), true);
+            fstp_slot(dst, false);
+            break;
+        case OP_F64_TO_F32:
+            fld_slot(expr_slot(core, n->in0), false);
+            fstp_slot(dst, true);
+            break;
+        case OP_ITOF:
+            int_to_fp(expr_slot(core, n->in0), dst, false, (n->flags & FLAG_F32) != 0);
+            break;
+        case OP_UTOF:
+            int_to_fp(expr_slot(core, n->in0), dst, true, (n->flags & FLAG_F32) != 0);
+            break;
+        case OP_FTOI:
+        case OP_FTOU:
+            fp_to_int(expr_slot(core, n->in0), dst, (n->flags & FLAG_F32) != 0);
+            break;
         case OP_MUX: {
+            if (n->flags & FLAG_FLOAT) {
+                bool f32 = (n->flags & FLAG_F32) != 0;
+                uint32_t words = f32 ? 2u : 4u;
+                load_slot(I86_AX, expr_slot(core, n->in2));
+                i8086_test_rr(&s_b, I86_AX, I86_AX);
+                uint32_t jz = s_b.off;
+                i8086_jcc8(&s_b, I86_CC_E, 0);
+                copy_slot_words(dst, expr_slot(core, n->in0), words);
+                uint32_t jend = s_b.off;
+                i8086_jmp8(&s_b, 0);
+                uint32_t lfalse = s_b.off;
+                patch_rel8(jz, lfalse);
+                copy_slot_words(dst, expr_slot(core, n->in1), words);
+                uint32_t lend = s_b.off;
+                patch_rel8(jend, lend);
+                break;
+            }
             load_slot(I86_AX, expr_slot(core, n->in2));
             i8086_test_rr(&s_b, I86_AX, I86_AX);
             uint32_t jz = s_b.off;
@@ -515,8 +780,7 @@ static void emit_core(IPCore *core) {
             break;
         }
         case OP_STACK_ADDR:
-            i8086_lea(&s_b, I86_AX, I86_RM_BP,
-                      (int16_t)((int32_t)n->imm - (int32_t)s_frame_bytes));
+            i8086_lea(&s_b, I86_AX, I86_RM_BP, local_disp((uint32_t)n->imm));
             store_slot(dst, I86_AX);
             break;
         case OP_STR_ADDR:
@@ -539,6 +803,16 @@ static void emit_core(IPCore *core) {
         case OP_MEM_LD: {
             emit_mem_addr(core, n);
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
+            if (mk == MEM_F32) {
+                i8086_fld32(&s_b, I86_RM_BX, 0);
+                fstp_slot(dst, true);
+                break;
+            }
+            if (mk == MEM_F64) {
+                i8086_fld64(&s_b, I86_RM_BX, 0);
+                fstp_slot(dst, false);
+                break;
+            }
             if (mk == MEM_I8) {
                 i8086_mov_rm8(&s_b, I86_AL, I86_RM_BX, 0);
                 i8086_cbw(&s_b);
@@ -553,21 +827,31 @@ static void emit_core(IPCore *core) {
         }
         case OP_MEM_ST: {
             emit_mem_addr(core, n);
-            load_slot(I86_AX, expr_slot(core, n->in2));
             uint8_t mk = (uint8_t)(n->aux & 0x0Fu);
+            if (mk == MEM_F32 || mk == MEM_F64) {
+                bool f32 = mk == MEM_F32;
+                fld_slot(expr_slot(core, n->in2), f32);
+                if (f32) i8086_fstp32(&s_b, I86_RM_BX, 0);
+                else     i8086_fstp64(&s_b, I86_RM_BX, 0);
+                break;
+            }
+            load_slot(I86_AX, expr_slot(core, n->in2));
             if (mk == MEM_I8 || mk == MEM_U8)
                 i8086_mov_mr8(&s_b, I86_RM_BX, 0, I86_AL);
             else
                 i8086_mov_mr(&s_b, I86_RM_BX, 0, I86_AX);
             break;
         }
-        case OP_ARG:
+        case OP_ARG: {
+            uint8_t kind = I8086_ARG_INT;
+            if (n->flags & FLAG_FLOAT)
+                kind = (n->flags & FLAG_F32) ? I8086_ARG_F32 : I8086_ARG_F64;
+            else if (n->imm == (int32_t)cf_wide_bytes())
+                kind = I8086_ARG_WIDE;
             if (s_argc < MAX_CALL_ARGS)
-                s_args[s_argc++] = (I8086Arg){
-                    expr_slot(core, n->in0),
-                    (uint8_t)(n->imm == (int32_t)cf_wide_bytes()),
-                };
+                s_args[s_argc++] = (I8086Arg){ expr_slot(core, n->in0), kind };
             break;
+        }
         case OP_CORE_CALL:
         case OP_CORE_TAIL: {
             uint32_t argc = s_argc;
@@ -580,6 +864,8 @@ static void emit_core(IPCore *core) {
                 emit_epilogue();
             } else if (n->in2 != WIRE_NONE) {
                 store_wide_result(core, n);
+            } else if (n->flags & FLAG_FLOAT) {
+                fstp_slot(dst, (n->flags & FLAG_F32) != 0);
             } else {
                 store_slot(dst, I86_AX);
             }
@@ -593,6 +879,7 @@ static void emit_core(IPCore *core) {
             i8086_call_ind(&s_b, I86_AX);
             if (words > 0u) i8086_add_sp(&s_b, (uint16_t)(words * 2u));
             if (n->in2 != WIRE_NONE) store_wide_result(core, n);
+            else if (n->flags & FLAG_FLOAT) fstp_slot(dst, (n->flags & FLAG_F32) != 0);
             else                     store_slot(dst, I86_AX);
             break;
         }
@@ -730,7 +1017,18 @@ static void emit_core(IPCore *core) {
             i8086_alu_ri(&s_b, I86_ALU_CMP, I86_AX, (uint16_t)n->next);
             emit_jcc_label(n->aux, (uint32_t)n->imm);
             break;
+        case OP_BR_FCMP:
+            fp_compare(n->aux, expr_slot(core, n->in0), expr_slot(core, n->in1),
+                       (n->flags & FLAG_F32) != 0);
+            i8086_test_rr(&s_b, I86_AX, I86_AX);
+            emit_jcc_label(CC_NE, (uint32_t)n->imm);
+            break;
         case OP_RET:
+            if (n->in0 != WIRE_NONE && (n->flags & FLAG_FLOAT)) {
+                fld_slot(expr_slot(core, n->in0), (n->flags & FLAG_F32) != 0);
+                emit_epilogue();
+                break;
+            }
             if (n->in0 != WIRE_NONE && n->imm == (int32_t)cf_wide_bytes()) {
                 load_slot(I86_BX, expr_slot(core, n->in0));
                 i8086_mov_rm(&s_b, I86_AX, I86_RM_BX, 0);

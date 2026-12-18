@@ -63,9 +63,10 @@ uint32_t cf_type_size(CType t) {
     case TY_BOOL: case TY_I8: case TY_U8: return 1;
     case TY_I16:  case TY_U16: return 2;
     case TY_I32:  case TY_U32: case TY_F32: return 4;
-    case TY_I64:  case TY_U64: case TY_F64:
+    case TY_F64: return 8;
+    case TY_I64:  case TY_U64:
         if (cf_target_8086())
-            cf_die(0, "8086: 64-bit integer and floating-point types are not supported yet");
+            cf_die(0, "8086: 64-bit integer types are not supported yet");
         return 8;
     case TY_F128: return 16;
     default:

@@ -227,6 +227,50 @@ void i8086_add_sp(I8086Buf *b, uint16_t imm) {
     i8086_emit16(b, imm);
 }
 
+/* x87 floating point.  ext for farith is the D8/DC group: 0 add, 1 mul,
+ * 4 sub, 6 div. */
+void i8086_fld32(I8086Buf *b, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0xD9u); modrm_mem(b, 0u, rm, disp);
+}
+void i8086_fld64(I8086Buf *b, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0xDDu); modrm_mem(b, 0u, rm, disp);
+}
+void i8086_fstp32(I8086Buf *b, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0xD9u); modrm_mem(b, 3u, rm, disp);
+}
+void i8086_fstp64(I8086Buf *b, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0xDDu); modrm_mem(b, 3u, rm, disp);
+}
+void i8086_farith32(I8086Buf *b, uint8_t ext, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0xD8u); modrm_mem(b, ext, rm, disp);
+}
+void i8086_farith64(I8086Buf *b, uint8_t ext, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0xDCu); modrm_mem(b, ext, rm, disp);
+}
+void i8086_fcomp32(I8086Buf *b, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0xD8u); modrm_mem(b, 3u, rm, disp);
+}
+void i8086_fcomp64(I8086Buf *b, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0xDCu); modrm_mem(b, 3u, rm, disp);
+}
+void i8086_fild32(I8086Buf *b, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0xDBu); modrm_mem(b, 0u, rm, disp);
+}
+void i8086_fistp32(I8086Buf *b, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0xDBu); modrm_mem(b, 3u, rm, disp);
+}
+void i8086_fldcw(I8086Buf *b, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0xD9u); modrm_mem(b, 5u, rm, disp);
+}
+void i8086_fnstcw(I8086Buf *b, uint8_t rm, int16_t disp) {
+    i8086_emit8(b, 0xD9u); modrm_mem(b, 7u, rm, disp);
+}
+void i8086_fchs(I8086Buf *b) { i8086_emit8(b, 0xD9u); i8086_emit8(b, 0xE0u); }
+void i8086_fabs(I8086Buf *b) { i8086_emit8(b, 0xD9u); i8086_emit8(b, 0xE1u); }
+void i8086_fsqrt(I8086Buf *b) { i8086_emit8(b, 0xD9u); i8086_emit8(b, 0xFAu); }
+void i8086_frndint(I8086Buf *b) { i8086_emit8(b, 0xD9u); i8086_emit8(b, 0xFCu); }
+void i8086_fstsw_ax(I8086Buf *b) { i8086_emit8(b, 0xDFu); i8086_emit8(b, 0xE0u); }
+
 void i8086_call_rel16(I8086Buf *b, uint16_t rel) {
     i8086_emit8(b, 0xE8u);
     i8086_emit16(b, rel);

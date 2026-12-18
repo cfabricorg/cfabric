@@ -126,6 +126,26 @@ void i8086_pop(I8086Buf *b, uint8_t reg);
 void i8086_sub_sp(I8086Buf *b, uint16_t imm);
 void i8086_add_sp(I8086Buf *b, uint16_t imm);
 
+/* x87 floating point (memory operands; the x87 stack is kept empty between
+ * IR operations except for the return value in ST(0)) */
+void i8086_fld32(I8086Buf *b, uint8_t rm, int16_t disp);
+void i8086_fld64(I8086Buf *b, uint8_t rm, int16_t disp);
+void i8086_fstp32(I8086Buf *b, uint8_t rm, int16_t disp);
+void i8086_fstp64(I8086Buf *b, uint8_t rm, int16_t disp);
+void i8086_farith32(I8086Buf *b, uint8_t ext, uint8_t rm, int16_t disp);
+void i8086_farith64(I8086Buf *b, uint8_t ext, uint8_t rm, int16_t disp);
+void i8086_fcomp32(I8086Buf *b, uint8_t rm, int16_t disp);
+void i8086_fcomp64(I8086Buf *b, uint8_t rm, int16_t disp);
+void i8086_fild32(I8086Buf *b, uint8_t rm, int16_t disp);
+void i8086_fistp32(I8086Buf *b, uint8_t rm, int16_t disp);
+void i8086_fldcw(I8086Buf *b, uint8_t rm, int16_t disp);
+void i8086_fnstcw(I8086Buf *b, uint8_t rm, int16_t disp);
+void i8086_fchs(I8086Buf *b);
+void i8086_fabs(I8086Buf *b);
+void i8086_fsqrt(I8086Buf *b);
+void i8086_frndint(I8086Buf *b);
+void i8086_fstsw_ax(I8086Buf *b);
+
 /* Control flow */
 void i8086_call_rel16(I8086Buf *b, uint16_t rel);
 void i8086_jmp_rel16(I8086Buf *b, uint16_t rel);
