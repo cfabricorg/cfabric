@@ -1995,6 +1995,7 @@ static void emit_fifo_native_init(IPCore *core) {
     rt_u32_store(chan, RT_CH_CAP_OFF,  depth);
     rt_u32_store(chan, RT_CH_HEAD_OFF, rt_const(0));
     rt_u32_store(chan, RT_CH_TAIL_OFF, rt_const(0));
+    rt_u32_store(chan, RT_CH_LOCK_OFF, rt_const(0));
     rt_node(OP_RET, 0, 0, depth, WIRE_NONE, WIRE_NONE, 0);
 }
 

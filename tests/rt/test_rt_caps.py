@@ -621,6 +621,7 @@ def case_actor(tmp):
 int main(void) {
     unsigned mailbox[8];             /* 4 header words + 4 slots */
     unsigned ok = 1;
+    mailbox[3] = 1;                 /* init must clear a stale producer lock */
     if (cfrt_actor_init(mailbox, 4) != 4) ok = 0;
     if (cfrt_actor_ready(mailbox) != 0) ok = 0;
     if (cfrt_actor_send(mailbox, 10) != 1) ok = 0;
