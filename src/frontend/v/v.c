@@ -86,7 +86,7 @@ typedef struct {
     uint16_t buffer_capacity; /* Remaining capacity of a byte array address, plus one. */
     uint32_t narrow_if_true, narrow_if_false;
     bool writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer;
+    bool slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity;
 } VValue;
 
 typedef struct {
@@ -96,7 +96,7 @@ typedef struct {
     uint32_t string_offset, scalar_offset;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner;
     bool mutable, element_ref, borrowed_array, array_binding, addressable_record;
-    bool array_parameter, stable_record, element_borrow, borrowed_record, sort_reference;
+    bool array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter;
 } VLocal;
 
 typedef struct VLoop {
@@ -179,11 +179,11 @@ typedef struct {
     uint64_t words[CF_PARAM_WORDS];
 } VParameterMask;
 
-static void set_parameter_mutable(VParameterMask *mask, unsigned index) {
+static void set_parameter_bit(VParameterMask *mask, unsigned index) {
     mask->words[index / 64] |= UINT64_C(1) << (index % 64);
 }
 
-static bool parameter_is_mutable(VParameterMask mask, unsigned index) {
+static bool parameter_bit(VParameterMask mask, unsigned index) {
     return (mask.words[index / 64] & (UINT64_C(1) << (index % 64))) != 0;
 }
 
@@ -202,7 +202,7 @@ typedef struct {
     uint32_t capture_start, capture_size, capture_alignment;
     uint16_t capture_count;
     VType result, receiver, params[MAX_CALL_ARGS];
-    VParameterMask mutable_params;
+    VParameterMask mutable_params, reference_params;
     uint8_t param_count;
     bool public, direct_array_access, unsafe_call, inactive, borrow_receiver, noreturn, variadic, markused;
     VDeprecation deprecated;
@@ -1441,8 +1441,8 @@ static int implementation_method(const VParser *p, VType receiver, uint16_t modu
     const VCallback *signature = callback_of(method->type);
     const VFunction *function = &functions[id];
     VParameterMask expected = signature->mutable_params;
-    if (method->mutable && parameter_is_mutable(function->mutable_params, 0))
-        set_parameter_mutable(&expected, 0);
+    if (method->mutable && parameter_bit(function->mutable_params, 0))
+        set_parameter_bit(&expected, 0);
     if (function->result != signature->result || function->param_count != signature->count ||
         function->variadic != signature->variadic ||
         (function->unsafe_call && !method->unsafe_call) ||
@@ -1661,6 +1661,7 @@ static VValue local_value(VParser *p, int index) {
     if (local->scalar_offset) {
         VValue address = scalar_local_address(p, local);
         VValue value = load_field(p, address, &(VField){.type = local->type});
+        value.pointer_identity = local->reference_parameter;
         if (local->mutable && enum_type(local->type)) value.enum_address = address.wire + 1;
         value.writable = local->mutable;
         return value;
@@ -1685,6 +1686,7 @@ static VValue local_value(VParser *p, int index) {
     value.addressable_record = local->addressable_record;
     value.stable_record = local->stable_record;
     value.sort_reference = local->sort_reference;
+    value.pointer_identity = local->reference_parameter;
     if (underlying(local->type) == VT_STRING) {
         value.string_binding = (uint16_t)index + 1;
     }
@@ -4637,8 +4639,9 @@ static VValue comparison_argument(VParser *p, VType type, VValue operand, int at
     return coerce(p, type, operand, at, false);
 }
 
-static VValue invoke_comparison_method(VParser *p, int id, VToken operator, VValue lhs, VValue rhs) {
-    const VFunction *function = &functions[id];
+static VValue record_equality(VParser *p, VValue lhs, VValue rhs, int at);
+
+static VValue lower_record_comparison(VParser *p, int id, VToken operator, VValue lhs, VValue rhs) {
     bool reference_equality = (operator.kind == V_EQ || operator.kind == V_NE) &&
         record_type(single_pointer_target(lhs.type)) && record_type(single_pointer_target(rhs.type));
     uint32_t done = 0;
@@ -4653,12 +4656,21 @@ static VValue invoke_comparison_method(VParser *p, int id, VToken operator, VVal
         branch(p, OP_BRZ, rhs.wire, done);
     }
 
-    bool reverse = operator.kind == '>' || operator.kind == V_LE;
-    VValue args[] = {
-        comparison_argument(p, function->params[0], reverse ? rhs : lhs, operator.line),
-        comparison_argument(p, function->params[1], reverse ? lhs : rhs, operator.line),
-    };
-    VValue value = invoke_function(p, id, args, operator.line);
+    VValue value;
+    if (id < 0) {
+        /* Read the pointees in place, after the identity and nil checks. */
+        lhs.type = method_receiver_type(lhs.type);
+        rhs.type = method_receiver_type(rhs.type);
+        value = record_equality(p, lhs, rhs, operator.line);
+    } else {
+        const VFunction *function = &functions[id];
+        bool reverse = operator.kind == '>' || operator.kind == V_LE;
+        VValue args[] = {
+            comparison_argument(p, function->params[0], reverse ? rhs : lhs, operator.line),
+            comparison_argument(p, function->params[1], reverse ? lhs : rhs, operator.line),
+        };
+        value = invoke_function(p, id, args, operator.line);
+    }
     if (reference_equality) {
         write_slot(p, result, value);
         mark(p, done);
@@ -4761,7 +4773,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
     uint8_t fixed = count - variadic;
     for (uint8_t i = first; i < fixed; i++) {
         VType type = params[i];
-        bool mutable = parameter_is_mutable(mutable_params, i);
+        bool mutable = parameter_bit(mutable_params, i);
         VRecord *options = !mutable && i + 1 == count && record_type(type) &&
             record_of(type)->params ? record_of(type) : NULL;
         if (i > first && !(options && kind(p) == ')')) expect(p, ',', "',' between arguments");
@@ -4849,7 +4861,7 @@ static VValue parse_function_args(VParser *p, int id, const VValue *receiver) {
     VValue args[MAX_CALL_ARGS];
     if (receiver) {
         args[0] = *receiver;
-        if (parameter_is_mutable(function->mutable_params, 0)) {
+        if (parameter_bit(function->mutable_params, 0)) {
             if (!receiver->writable) cf_die(at, "V: method requires a mutable receiver");
             args[0] = mutable_argument(p, args[0]);
         }
@@ -7363,7 +7375,9 @@ static VValue prefix(VParser *p) {
         }
         if (reference_type_followed_by(p, '(') && find_function(p, current_module(p), token(p).text, VT_VOID) < 0)
             return postfix(p, cast_reference(p, 1, tok.line), start, false);
-        return variable_address(p, tok.line);
+        VValue address = variable_address(p, tok.line);
+        address.pointer_identity = true;
+        return address;
     }
     if (take(p, V_AND)) return postfix(p, cast_reference(p, 2, tok.line), start, false);
     if (take(p, '*')) {
@@ -7584,7 +7598,7 @@ static VValue map_key_equality(VParser *p, VValue lhs, VValue rhs, int at) {
 static VValue field_equality(VParser *p, VValue lhs, VValue rhs, int at) {
     VToken token = {CF_STR_LIT("=="), V_EQ, at};
     int method = find_comparison_method(p, lhs, token);
-    if (method >= 0) return invoke_comparison_method(p, method, token, lhs, rhs);
+    if (method >= 0) return lower_record_comparison(p, method, token, lhs, rhs);
     if (array_type(lhs.type)) return array_equality(p, lhs, rhs, at);
     if (record_type(lhs.type)) return record_equality(p, lhs, rhs, at);
     return compare(p, CC_EQ, lhs, rhs);
@@ -7748,8 +7762,12 @@ static VValue expression(VParser *p, int min_prec) {
             lhs.type = numeric_base(lhs.type);
             rhs.type = numeric_base(rhs.type);
         }
-        if (comparison_method >= 0) {
-            lhs = invoke_comparison_method(p, comparison_method, tok, lhs, rhs);
+        VType pointee = reference_comparison ? underlying(single_pointer_target(lhs.type)) : VT_VOID;
+        bool compare_pointees = equality && !lhs.pointer_identity && !rhs.pointer_identity &&
+            pointee && pointee == underlying(single_pointer_target(rhs.type)) &&
+            comptime_struct_type(pointee) && record_of(pointee)->module != V_C_NAMESPACE;
+        if (comparison_method >= 0 || compare_pointees) {
+            lhs = lower_record_comparison(p, comparison_method, tok, lhs, rhs);
         } else if ((array_type(lhs.type) || (record_type(lhs.type) && record_type(rhs.type))) &&
                    (tok.kind == V_EQ || tok.kind == V_NE)) {
             lhs = array_type(lhs.type) ? array_equality(p, lhs, rhs, tok.line) : record_equality(p, lhs, rhs, tok.line);
@@ -7913,7 +7931,7 @@ static VValue sort_before(VParser *p, VValue a, VValue b, int at) {
     }
     VToken less = {CF_STR_LIT("<"), '<', at};
     int method = find_comparison_method(p, a, less);
-    if (method >= 0) return invoke_comparison_method(p, method, less, a, b);
+    if (method >= 0) return lower_record_comparison(p, method, less, a, b);
     VType type = underlying(a.type);
     if (type != VT_STRING && !integer_width(type) && !floating(type))
         cf_die(at, "V: sorting '%s' requires a comparison", type_name(a.type));
@@ -10595,7 +10613,8 @@ static VType parse_parameter_type(VParser *p, bool mutable, bool *variadic) {
     return type;
 }
 
-static VCallback parse_callback_signature(VParser *p, CfStr *names, bool interface_method) {
+static VCallback parse_callback_signature(VParser *p, CfStr *names, bool interface_method,
+                                          VParameterMask *references) {
     VCallback signature = {0};
     if (interface_method) signature.params[signature.count++] = VT_POINTER;
     expect(p, '(', "'(' in callback signature");
@@ -10608,8 +10627,9 @@ static VCallback parse_callback_signature(VParser *p, CfStr *names, bool interfa
             } else if (kind(p) == V_NAME && (type_starts(peek(p)) || peek(p) == V_INCLUSIVE)) {
                 v_advance(&p->lex);
             }
+            if (references && kind(p) == '&') set_parameter_bit(references, signature.count);
             VType type = parse_parameter_type(p, mutable, &signature.variadic);
-            if (mutable) set_parameter_mutable(&signature.mutable_params, signature.count);
+            if (mutable) set_parameter_bit(&signature.mutable_params, signature.count);
             signature.params[signature.count++] = type;
         } while (take(p, ',') && kind(p) != ')');
     }
@@ -10736,7 +10756,7 @@ static VType parse_type(VParser *p) {
     }
     if (take(p, V_FN)) {
         enter(p);
-        VCallback signature = parse_callback_signature(p, NULL, false);
+        VCallback signature = parse_callback_signature(p, NULL, false, NULL);
         p->depth--;
         return callback_tag(signature.result, signature.params, signature.count, signature.mutable_params,
                             signature.variadic, line(p));
@@ -11574,7 +11594,7 @@ static void layout_interface(VParser *p, VRecord *record) {
         VLexer start = p->lex;
         VToken name = expect_member_name(p, "an interface method or embedded type name");
         if (kind(p) == '(') {
-            VCallback sig = parse_callback_signature(p, NULL, true);
+            VCallback sig = parse_callback_signature(p, NULL, true, NULL);
             VType callback = callback_tag(sig.result, sig.params, sig.count, sig.mutable_params,
                                           sig.variadic, name.line);
             add_interface_method(record, (VField){.name = name.text, .type = callback,
@@ -12465,7 +12485,7 @@ static void lower_function(VParser *p, uint32_t id) {
         uint16_t index = i + hidden;
         CfStr name = g_cf.body_params[p->core->body_param_offset + index].name;
         VType type = function.params[i];
-        bool mutable = parameter_is_mutable(function.mutable_params, i);
+        bool mutable = parameter_bit(function.mutable_params, i);
         add_local(p, (VToken){name, V_NAME, line(p)}, type, mutable);
     }
     if (vlib_string_receiver(function.receiver, current_module(p))) {
@@ -12482,9 +12502,10 @@ static void lower_function(VParser *p, uint32_t id) {
         uint16_t index = i + hidden;
         CfStr name = g_cf.body_params[p->core->body_param_offset + index].name;
         if (cf_str_eq(name, CF_STR_LIT("_"))) continue;
-        bool mutable = parameter_is_mutable(function.mutable_params, i);
+        bool mutable = parameter_bit(function.mutable_params, i);
         bool borrowed = mutable || (!i && function.borrow_receiver);
         VLocal *local = &p->locals[index];
+        local->reference_parameter = parameter_bit(function.reference_params, i);
         VType base = underlying(type);
         if (mutable && uses_mutable_cell(type) && (i || !function.receiver)) {
             local->element_ref = true;

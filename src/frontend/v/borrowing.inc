@@ -93,7 +93,7 @@ static bool short_record_borrow(VParser *p, const VFunction *function, unsigned 
     unsigned depth = path ? path->depth + 1 : 0;
     if (depth == 16) return false;
     VBorrowPath current = {.function = function, .previous = path, .parameter = parameter, .depth = depth};
-    bool mutable = parameter_is_mutable(function->mutable_params, parameter);
+    bool mutable = parameter_bit(function->mutable_params, parameter);
     bool interface = mutable && interface_type(function->params[parameter]);
     VType target = single_pointer_target(function->params[parameter]);
     if (!interface && (mutable || !record_type(target))) return false;

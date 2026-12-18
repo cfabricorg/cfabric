@@ -344,6 +344,11 @@ including receiver and implicit return storage when present.
 Comparison methods can define `==` and `<` with two values or two struct
 references of the same type. The frontend derives `!=`, `>`, `<=`, and
 `>=` from those methods.
+Pointers to the same V struct type compare pointee values after checking
+for equal addresses and nil. An explicit address of a variable or a
+parameter declared as `&T` requests pointer identity. A custom `==`
+method takes precedence. Cast both operands to `voidptr` to compare
+addresses directly.
 Named arrays can be borrowed method receivers. Array references such as
 `&[]u8` share the existing buffer and allow indexing in `unsafe` blocks.
 Taking the address of an already borrowed array uses its existing header

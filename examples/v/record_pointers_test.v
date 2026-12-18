@@ -111,7 +111,29 @@ fn test_record_reference_defaults_are_independent() {
 	first := ReferenceDefaults{}
 	second := ReferenceDefaults{}
 	assert first.ptr.low == 11 && second.ptr.low == 11
-	assert first.ptr != second.ptr
+	assert first.ptr == second.ptr
+	assert voidptr(first.ptr) != voidptr(second.ptr)
+}
+
+fn equal_nodes[T](left T, right T) bool {
+	return left == right
+}
+
+fn same_node[T](left &T, right &T) bool {
+	return left == right
+}
+
+fn test_struct_pointer_equality() {
+	a := &WordPair{low: 11}
+	b := &WordPair{low: 11}
+	c := &WordPair{low: 12}
+	missing := unsafe { &WordPair(nil) }
+	assert a == b && a != c
+	assert equal_nodes(a, b) && !same_node(a, b) && same_node(a, a)
+	assert a != missing && missing != a && missing == missing
+	left := WordPair{}
+	right := WordPair{}
+	unsafe { assert &left != &right }
 }
 
 const words = [u64(0), u64(5), u64(9)]

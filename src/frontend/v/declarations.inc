@@ -197,6 +197,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
         bool mutable = take(p, V_MUT);
         names[1] = expect(p, V_NAME, "a method receiver name").text;
         function.borrow_receiver = take(p, '&');
+        if (function.borrow_receiver) set_parameter_bit(&function.reference_params, 0);
         function.receiver = parse_type(p);
         if (function.borrow_receiver && !record_type(function.receiver) && !array_type(function.receiver))
             cf_die(line(p), "V: a borrowed receiver must be a struct or an array");
@@ -206,7 +207,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
         if (mutable) {
             if (uses_mutable_cell(function.receiver))
                 cf_die(line(p), "V: a mutable receiver must be a struct or an array");
-            set_parameter_mutable(&function.mutable_params, 0);
+            set_parameter_bit(&function.mutable_params, 0);
         }
         function.params[count++] = function.borrow_receiver && record_type(function.receiver)
             ? typed_pointer_tag(function.receiver, 1, line(p)) : function.receiver;
@@ -234,12 +235,14 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
                 if (count == MAX_CALL_ARGS) cf_die(line(p), "V: too many parameters");
                 names[++count] = expect(p, V_NAME, "a parameter name").text;
             } while (take(p, ','));
+            bool reference = kind(p) == '&';
             VType type = parse_parameter_type(p, mutable, &function.variadic);
             if (function.variadic && count != first + 1)
                 cf_die(line(p), "V: a variadic parameter must have one name");
             for (uint8_t i = first; i < count; i++) {
                 function.params[i] = type;
-                if (mutable) set_parameter_mutable(&function.mutable_params, i);
+                if (reference) set_parameter_bit(&function.reference_params, i);
+                if (mutable) set_parameter_bit(&function.mutable_params, i);
             }
         } while (take(p, ',') && kind(p) != ')');
     }
@@ -281,7 +284,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     if (hidden) g_cf.param_types[core->param_offset] = abi_type(result);
     for (uint8_t i = 0; i < count; i++) {
         VType type = function.params[i];
-        if (parameter_is_mutable(function.mutable_params, i) && uses_mutable_cell(type)) type = VT_POINTER;
+        if (parameter_bit(function.mutable_params, i) && uses_mutable_cell(type)) type = VT_POINTER;
         g_cf.param_types[core->param_offset + hidden + i] = abi_type(type);
     }
     uint32_t extra = core->param_offset + hidden + count;
@@ -1222,7 +1225,8 @@ static uint16_t register_function_literal(VParser *p, int at) {
     uint32_t capture_size = read_closure_captures(p, capture_start, &capture_alignment);
     uint16_t capture_count = (uint16_t)(closure_captures.count - capture_start);
     CfStr names[MAX_CALL_ARGS + 1] = {0};
-    VCallback signature = parse_callback_signature(p, names + 1, false);
+    VParameterMask references = {0};
+    VCallback signature = parse_callback_signature(p, names + 1, false, &references);
     if (kind(p) != '{') cf_die(line(p), "V: expected a callback body");
     if (g_cf.core_count == MAX_CORES) cf_die(at, "V: too many functions");
     uint32_t id = g_cf.core_count++;
@@ -1240,7 +1244,7 @@ static uint16_t register_function_literal(VParser *p, int at) {
     if (hidden) g_cf.param_types[core->param_offset] = abi_type(signature.result);
     for (uint8_t i = 0; i < signature.count; i++) {
         VType type = signature.params[i];
-        if (parameter_is_mutable(signature.mutable_params, i) && uses_mutable_cell(type)) type = VT_POINTER;
+        if (parameter_bit(signature.mutable_params, i) && uses_mutable_cell(type)) type = VT_POINTER;
         g_cf.param_types[core->param_offset + hidden + i] = abi_type(type);
     }
     if (owns) g_cf.param_types[core->param_offset + hidden + signature.count] = abi_type(VT_POINTER);
@@ -1252,6 +1256,7 @@ static uint16_t register_function_literal(VParser *p, int at) {
                             .capture_start = capture_start, .capture_size = capture_size,
                             .capture_alignment = capture_alignment,
                             .capture_count = capture_count,
+                            .reference_params = references,
                             .mutable_params = signature.mutable_params, .variadic = signature.variadic,
                             .bindings = p->bindings};
     memcpy(function->params, signature.params, signature.count * sizeof(*signature.params));

@@ -232,7 +232,7 @@ static void function_type_text(VSignatureText *text, VType type, unsigned depth,
         append_signature(text, "fn (", at);
         for (uint8_t i = 0; i < signature->count; i++) {
             if (i) append_signature(text, ", ", at);
-            if (parameter_is_mutable(signature->mutable_params, i)) append_signature(text, "mut ", at);
+            if (parameter_bit(signature->mutable_params, i)) append_signature(text, "mut ", at);
             VType param = signature->params[i];
             if (signature->variadic && i + 1 == signature->count) {
                 append_signature(text, "...", at);
@@ -372,7 +372,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         if (id >= 0) {
             const VFunction *method = &functions[id];
             if (method->param_count != 1 || method->result != VT_STRING ||
-                parameter_is_mutable(method->mutable_params, 0) || method->inactive)
+                parameter_bit(method->mutable_params, 0) || method->inactive)
                 cf_die(at, "V: interpolation requires an active str() string method with a read-only receiver");
             reference = receiver.type != value.type;
             receiver.type = method->params[0];
