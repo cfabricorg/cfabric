@@ -396,7 +396,9 @@ sum can update a common field when every variant uses the same storage
 layout for that field.
 Generic structs and sum types acquire a layout when used with concrete type
 arguments, such as `Pair[string, int]`. A generic sum can contain a type
-parameter directly or a variant such as `Some[T]`. Generic functions accept explicit
+parameter directly or a variant such as `Some[T]`. Generic aliases such as
+`type Transform[T] = fn (T) T` resolve their target with the type arguments
+of each specialization. Generic functions accept explicit
 type arguments. Inference can use a literal, typed variable, field, array
 element, or nested generic call. It can infer element types from dynamic
 and fixed array literals and key and value types from map literals.

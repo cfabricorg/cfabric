@@ -290,7 +290,7 @@ typedef struct {
     uint32_t alignment;
     uint16_t module, file;
     uint8_t pack;
-    bool public, params, noinit, heap, is_sum, is_interface;
+    bool public, params, noinit, heap, is_sum, is_interface, is_alias;
 } VGenericRecord;
 
 typedef struct {
@@ -303,7 +303,7 @@ typedef struct {
     char name[CF_IDENT_SIZE];
     VLexer target;
     VType base, aliased, enum_base;
-    uint16_t module, file;
+    uint16_t module, file, generic, bindings;
     size_t enum_first, enum_count, enum_values;
     VMemberAttributes attributes;
     bool public, resolving, flag_enum;
@@ -4149,24 +4149,58 @@ static void check_type_constraints(VParser *p, const VTypeBindings *bindings, ui
     p->bindings = caller_bindings;
 }
 
-static VRecord *specialize_record(VParser *p, int id, VToken name, bool layout) {
+static VNamedType *allocate_named_type(int at) {
+    if (named_types.count >= VT_CHANNEL_BASE - VT_ALIAS_BASE) cf_die(at, "V: type limit exceeded");
+    VNamedType *data = V_RESERVE(named_types, named_types.count + 1, at, "V: cannot allocate named types");
+    return &data[named_types.count++];
+}
+
+static void specialized_name(char *dest, CfStr name, const VTypeBindings *bindings, int at) {
+    cf_str_terminate(dest, name);
+    size_t length = name.len;
+    for (uint8_t i = 0; i < bindings->params.count; i++) {
+        int n = snprintf(dest + length, CF_IDENT_SIZE - length, "%c%s", i ? ',' : '[', type_name(bindings->types[i]));
+        if (n < 0 || (size_t)n >= CF_IDENT_SIZE - length - 1) cf_die(at, "V: generic type name is too long");
+        length += (size_t)n;
+    }
+    memcpy(dest + length, "]", 2);
+}
+
+static VType specialize_type(VParser *p, int id, VToken name, bool layout) {
     const VGenericRecord *generic = &generic_records.data[id];
     if (!generic->public && generic->module != current_module(p))
-        cf_die(name.line, "V: struct '%.*s' is private", CF_STR_FMT(name.text));
-    if (kind(p) != '[') cf_die(name.line, "V: generic struct '%.*s' requires type arguments", CF_STR_FMT(name.text));
+        cf_die(name.line, "V: type '%.*s' is private", CF_STR_FMT(name.text));
+    if (kind(p) != '[') cf_die(name.line, "V: generic type '%.*s' requires type arguments", CF_STR_FMT(name.text));
     VTypeBindings bindings = {.params = generic->type_params};
     parse_type_arguments(p, &bindings, 0);
-    for (VType type = VT_RECORD_BASE; type < VT_RECORD_BASE + record_count; type++) {
-        VRecord *record = record_of(type);
-        if (record->generic == id + 1 &&
-            !memcmp(type_bindings.data[record->bindings - 1].types, bindings.types,
-                    bindings.params.count * sizeof(*bindings.types))) {
-            if (layout) layout_record(p, record);
-            return record;
+    size_t count = generic->is_alias ? named_types.count : record_count;
+    for (size_t i = 0; i < count; i++) {
+        VType type = (VType)((generic->is_alias ? VT_ALIAS_BASE : VT_RECORD_BASE) + i);
+        uint16_t saved;
+        if (generic->is_alias) {
+            if (alias_of(type)->generic != id + 1) continue;
+            saved = alias_of(type)->bindings;
+        } else {
+            if (record_of(type)->generic != id + 1) continue;
+            saved = record_of(type)->bindings;
         }
+        if (memcmp(type_bindings.data[saved - 1].types, bindings.types,
+                   bindings.params.count * sizeof(*bindings.types))) continue;
+        if (generic->is_alias) resolve_alias_type(p, type);
+        else if (layout) layout_record(p, record_of(type));
+        return type;
     }
     uint16_t binding_id = save_type_bindings(&bindings, name.line);
     check_type_constraints(p, &bindings, generic->file, binding_id, name.line);
+    if (generic->is_alias) {
+        VType type = (VType)(VT_ALIAS_BASE + named_types.count);
+        VNamedType *alias = allocate_named_type(name.line);
+        *alias = (VNamedType){.module = generic->module, .file = generic->file, .public = generic->public,
+                              .generic = (uint16_t)(id + 1), .bindings = binding_id, .target = generic->body};
+        specialized_name(alias->name, generic->name, &bindings, name.line);
+        resolve_alias_type(p, type);
+        return type;
+    }
     VRecord *record = add_record(name.line);
     *record = (VRecord){.type = record->type, .module = generic->module, .file = generic->file,
                         .public = generic->public, .params = generic->params, .noinit = generic->noinit,
@@ -4174,18 +4208,9 @@ static VRecord *specialize_record(VParser *p, int id, VToken name, bool layout) 
                         .pack = generic->pack,
                         .alignment = generic->alignment, .body = generic->body, .generic = (uint16_t)(id + 1),
                         .bindings = binding_id};
-    cf_str_terminate(record->name, generic->name);
-    size_t length = generic->name.len;
-    for (uint8_t i = 0; i < bindings.params.count; i++) {
-        int n = snprintf(record->name + length, sizeof(record->name) - length,
-                         "%c%s", i ? ',' : '[', type_name(bindings.types[i]));
-        if (n < 0 || (size_t)n >= sizeof(record->name) - length - 1)
-            cf_die(name.line, "V: generic struct name is too long");
-        length += (size_t)n;
-    }
-    memcpy(record->name + length, "]", 2);
+    specialized_name(record->name, generic->name, &bindings, name.line);
     if (layout) layout_record(p, record);
-    return record;
+    return record->type;
 }
 
 static VType accessible_alias(VParser *p, uint16_t module, VToken name) {
@@ -5646,7 +5671,7 @@ static VValue named_initializer(VParser *p, VType type, int at) {
 }
 
 static VValue generic_initializer(VParser *p, int generic, VToken name) {
-    VType type = specialize_record(p, generic, name, true)->type;
+    VType type = specialize_type(p, generic, name, true);
     if (take(p, '(')) return parse_cast(p, name, type);
     return named_initializer(p, type, name.line);
 }
@@ -10752,7 +10777,7 @@ static VType parse_pointer_target(VParser *p, unsigned depth) {
     int generic = module < 0 ? unqualified_generic_record(p, target.text)
                              : find_generic_record((uint16_t)module, target.text);
     if (generic >= 0)
-        return typed_pointer_tag(record_tag(specialize_record(p, generic, target, false)), depth, target.line);
+        return typed_pointer_tag(specialize_type(p, generic, target, false), depth, target.line);
     VType type = named_type(p, module < 0 ? current_module(p) : (uint16_t)module, target);
     if (type) return typed_pointer_tag(type, depth, target.line);
     cf_die(target.line, "V: unsupported pointer target '%.*s'", CF_STR_FMT(target.text));
@@ -10888,13 +10913,13 @@ static VType parse_type(VParser *p) {
         VType alias = accessible_alias(p, (uint16_t)imported, name);
         if (alias) return alias;
         int generic = find_generic_record((uint16_t)imported, name.text);
-        if (generic >= 0) return record_tag(specialize_record(p, generic, name, true));
+        if (generic >= 0) return specialize_type(p, generic, name, true);
         record = accessible_record(p, (uint16_t)imported, name);
     } else {
         VType alias = unqualified_alias(p, name);
         if (alias) return alias;
         int generic = unqualified_generic_record(p, name.text);
-        if (generic >= 0) return record_tag(specialize_record(p, generic, name, true));
+        if (generic >= 0) return specialize_type(p, generic, name, true);
         record = unqualified_record(p, name);
     }
     if (!record && dotted && imported < 0) cf_die(name.line, "V: unknown module '%.*s'", CF_STR_FMT(name.text));
@@ -11132,13 +11157,11 @@ static VStaticValue comptime_interpolated_string(VParser *p, VToken text);
 #include "constants.inc"
 
 static VNamedType *register_named_type(VParser *p, VToken name, bool public, uint16_t module) {
-    if (name.text.len >= CF_IDENT_SIZE || named_types.count >= VT_CHANNEL_BASE - VT_ALIAS_BASE)
-        cf_die(name.line, "V: type or name limit exceeded");
+    if (name.text.len >= CF_IDENT_SIZE) cf_die(name.line, "V: type name is too long");
     if (find_alias(module, name.text) || (module != V_C_NAMESPACE &&
         (builtin_type(name) || find_record(module, name.text) || find_generic_record(module, name.text) >= 0)))
         cf_die(name.line, "V: duplicate type '%.*s'", CF_STR_FMT(name.text));
-    VNamedType *data = V_RESERVE(named_types, named_types.count + 1, name.line, "V: cannot allocate named types");
-    VNamedType *type = &data[named_types.count++];
+    VNamedType *type = allocate_named_type(name.line);
     *type = (VNamedType){.module = module, .file = p->file, .public = public};
     cf_str_terminate(type->name, name.text);
     return type;
@@ -11346,21 +11369,23 @@ static void register_alias(VParser *p, bool public) {
         }
         return;
     }
-    if (take(p, '|')) {
-        do {
-            skip_alias_target(p);
-        } while (take(p, '|'));
-        if (p->declaring_records) {
-            uint16_t module = current_module(p);
-            if (builtin_type(name) || find_alias(module, name.text) || find_record(module, name.text) ||
-                find_generic_record(module, name.text) >= 0)
-                cf_die(name.line, "V: duplicate type '%.*s'", CF_STR_FMT(name.text));
-            if (params.count) register_generic_record(p, name, params, target, public)->is_sum = true;
-            else register_concrete_record(p, name, target, public)->is_sum = true;
-        }
-    } else if (p->declaring_records) {
-        if (params.count) cf_die(name.line, "V: generic aliases are unsupported");
-        register_named_type(p, name, public, current_module(p))->target = target;
+    bool sum = kind(p) == '|';
+    while (take(p, '|')) skip_alias_target(p);
+    if (!p->declaring_records) return;
+    uint16_t module = current_module(p);
+    if (!sum && !params.count) {
+        register_named_type(p, name, public, module)->target = target;
+        return;
+    }
+    if (builtin_type(name) || find_alias(module, name.text) || find_record(module, name.text) ||
+        find_generic_record(module, name.text) >= 0)
+        cf_die(name.line, "V: duplicate type '%.*s'", CF_STR_FMT(name.text));
+    if (params.count) {
+        VGenericRecord *generic = register_generic_record(p, name, params, target, public);
+        generic->is_sum = sum;
+        generic->is_alias = !sum;
+    } else {
+        register_concrete_record(p, name, target, public)->is_sum = true;
     }
 }
 
@@ -11491,14 +11516,15 @@ static void resolve_alias_type(VParser *p, VType type) {
     const char *path = g_cf.diagnostic_file;
     p->lex = alias->target;
     p->file = alias->file;
-    p->bindings = 0;
+    p->bindings = alias->bindings;
     p->comptime_frame = NULL;
     g_cf.diagnostic_file = p->program->files[p->file].path;
     VType aliased = parse_type(p);
     VType base = underlying(aliased);
+    /* A nested generic alias can grow the named type table. */
+    alias = &named_types.data[type - VT_ALIAS_BASE];
     if (alias->module == V_C_NAMESPACE && !(c_abi_scalar(base) || c_pointer(base)))
         cf_die(alias->target.token.line, "V: C type aliases require a scalar or pointer");
-    alias = &named_types.data[type - VT_ALIAS_BASE];
     alias->aliased = aliased;
     alias->base = base;
     alias->enum_base = enum_identity(aliased);

@@ -3,6 +3,24 @@ struct Pair[A, B] {
 	second B
 }
 
+type Transform[T] = fn (T) T
+type Batch[T] = []T
+type Index[T] = map[string]T
+
+fn apply_value[T](f Transform[T], x T) T {
+	return f(x)
+}
+
+fn test_generic_aliases() {
+	assert apply_value[int](fn (x int) int { return x * 2 }, 9) == 18
+	assert apply_value[string](fn (s string) string { return s + '!' }, 'hi') == 'hi!'
+	batch := Batch[int]([2, 4, 6])
+	assert batch[1] == 4
+	mut index := Index[string]{}
+	index['x'] = 'hi'
+	assert index['x'] == 'hi'
+}
+
 fn score(label string, points int) Pair[string, int] {
 	return Pair[string, int]{ first: label, second: points }
 }

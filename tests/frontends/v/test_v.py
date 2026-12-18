@@ -2673,6 +2673,9 @@ fn main() {{ _ = update(Config{{name: 'ok'}}) }}
 
 
 def test_generic_constraints():
+    cyclic = "type Loop[T] = Loop[T]\nfn main() { _ := Loop[int]{} }"
+    failed = run(CFABRIC, "--lang=v", "-e", cyclic, check=False)
+    assert failed.returncode and "circular type alias 'Loop[int]'" in failed.stderr, failed
     declarations = """
 type Number = int | f64
 type Count = int
