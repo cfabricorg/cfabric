@@ -108,6 +108,34 @@ var p = Point.new(2, 3).scale(2)
 System.print(p.x + p.y)
 System.print(Point.new(1, 4).sum)
 """),
+    ("lists_maps_iteration", '[1, 2, 3]\n2\n20\n4\n28\n[[1, 2, 9], [3]]\n1\nnull\n3\ntrue\n0\n0\n', r"""
+var xs = [1, 2, 3]
+System.print(xs)
+System.print(xs[1])
+xs[1] = 20
+System.print(xs[1])
+xs.add(4)
+System.print(xs.count)
+var sum = 0
+for (x in xs) {
+  sum = sum + x
+}
+System.print(sum)
+var nested = [[1, 2], [3]]
+nested[0].add(9)
+System.print(nested)
+var m = {"a": 1, "b": 2}
+System.print(m["a"])
+System.print(m["missing"])
+m["c"] = 3
+m["a"] = 10
+System.print(m.count)
+System.print(m.containsKey("b"))
+var empty = []
+var em = {}
+System.print(empty.count)
+System.print(em.count)
+"""),
     ("inheritance_operators_setters", '2\n7\n7\n10\n-5\nfalse\n4\n8\nbase-sub\nhello\nhi bob!\n1\n9\n', r"""
 class Box {
   construct new(v) { _v = v }
@@ -367,7 +395,6 @@ System.print(h.get)
         print("PASS runtime errors (exit 70)")
 
         diagnostics = [
-            ("list", "var xs = [1, 2]", "list literals"),
             ("unknown_superclass", "class A is Missing {}", "unknown superclass"),
             ("import", 'import "util"', "modules and import"),
             ("bitwise", "System.print(1 & 2)", "bitwise operators"),

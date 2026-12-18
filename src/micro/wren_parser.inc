@@ -121,6 +121,7 @@ static bool w_can_start_expr(WTokenKind k) {
         case T_IDENT: case T_INT: case T_FLOAT: case T_STRING:
         case T_TRUE: case T_FALSE: case T_NULL: case T_THIS:
         case T_LPAREN: case T_BANG: case T_MINUS: case T_PLUS: case T_TILDE:
+        case T_LBRACKET: case T_LBRACE:
             return true;
         default:
             return false;
@@ -358,8 +359,63 @@ static WExpr *w_parse_primary(WParser *p) {
             e = w_parse_expression(p);
             w_expect(p, T_RPAREN, "')'");
             return e;
-        case T_LBRACKET:
-            w_error(t->line, t->col, "list literals are outside the supported Wren subset");
+        case T_LBRACKET: {
+            if (!p->native_mode)
+                w_error(t->line, t->col, "list literals are outside the supported Wren subset");
+            e = w_new_expr(p, WE_LIST, t);
+            WExpr **items = NULL;
+            int n = 0, cap = 0;
+            if (!w_at(p, T_RBRACKET)) {
+                for (;;) {
+                    if (n == cap) {
+                        int ncap = cap ? cap * 2 : 4;
+                        items = (WExpr **)w_array_grow(p->arena, items,
+                                                       (size_t)n, (size_t)ncap,
+                                                       sizeof(WExpr *));
+                        cap = ncap;
+                    }
+                    items[n++] = w_parse_expression(p);
+                    if (!w_match(p, T_COMMA)) break;
+                    if (w_at(p, T_RBRACKET)) break;
+                }
+            }
+            w_expect(p, T_RBRACKET, "']' after list literal");
+            e->as.list.items = items;
+            e->as.list.count = n;
+            return e;
+        }
+        case T_LBRACE: {
+            if (!p->native_mode)
+                w_error(t->line, t->col, "map literals are outside the supported Wren subset");
+            e = w_new_expr(p, WE_MAP, t);
+            WExpr **keys = NULL, **vals = NULL;
+            int n = 0, cap = 0;
+            if (!w_at(p, T_RBRACE)) {
+                for (;;) {
+                    if (n == cap) {
+                        int ncap = cap ? cap * 2 : 4;
+                        keys = (WExpr **)w_array_grow(p->arena, keys,
+                                                      (size_t)n, (size_t)ncap,
+                                                      sizeof(WExpr *));
+                        vals = (WExpr **)w_array_grow(p->arena, vals,
+                                                      (size_t)n, (size_t)ncap,
+                                                      sizeof(WExpr *));
+                        cap = ncap;
+                    }
+                    keys[n] = w_parse_expression(p);
+                    w_expect(p, T_COLON, "':' in map literal");
+                    vals[n] = w_parse_expression(p);
+                    n++;
+                    if (!w_match(p, T_COMMA)) break;
+                    if (w_at(p, T_RBRACE)) break;
+                }
+            }
+            w_expect(p, T_RBRACE, "'}' after map literal");
+            e->as.map.keys = keys;
+            e->as.map.vals = vals;
+            e->as.map.count = n;
+            return e;
+        }
         default:
             w_error(t->line, t->col, "expected an expression");
     }
@@ -385,7 +441,15 @@ static WExpr *w_parse_postfix(WParser *p) {
             e = w_parse_call_args(p, at, e);
         } else if (w_at(p, T_LBRACKET)) {
             const WToken *at = w_peek(p);
-            w_error(at->line, at->col, "indexing and subscript methods are outside the supported Wren subset");
+            if (!p->native_mode)
+                w_error(at->line, at->col, "indexing and subscript methods are outside the supported Wren subset");
+            w_take(p);
+            WExpr *idx = w_parse_expression(p);
+            w_expect(p, T_RBRACKET, "']' after index");
+            WExpr *ix = w_new_expr(p, WE_INDEX, at);
+            ix->as.index.obj = e;
+            ix->as.index.index = idx;
+            e = ix;
         } else {
             break;
         }
@@ -661,17 +725,21 @@ static WStmt *w_parse_statement_internal(WParser *p) {
             w_expect(p, T_IN, "'in' in for loop");
             WExpr *range = w_parse_expression(p);
             w_expect(p, T_RPAREN, "')' after for range");
-            if (range->kind != WE_BINARY ||
-                (range->as.binary.op != WB_RANGE &&
-                 range->as.binary.op != WB_RANGE_EXCL)) {
+            WStmt *s = w_new_stmt(p, WS_FOR, t);
+            s->as.fors.local = w_new_local(p, var, var->line, var->col);
+            if (range->kind == WE_BINARY &&
+                (range->as.binary.op == WB_RANGE ||
+                 range->as.binary.op == WB_RANGE_EXCL)) {
+                s->as.fors.start = range->as.binary.left;
+                s->as.fors.end = range->as.binary.right;
+                s->as.fors.exclusive = range->as.binary.op == WB_RANGE_EXCL;
+            } else if (p->native_mode) {
+                s->as.fors.collection = true;
+                s->as.fors.iterable = range;
+            } else {
                 w_error(var->line, var->col,
                         "for loops in this Wren profile currently require an integer range (a..b)");
             }
-            WStmt *s = w_new_stmt(p, WS_FOR, t);
-            s->as.fors.local = w_new_local(p, var, var->line, var->col);
-            s->as.fors.start = range->as.binary.left;
-            s->as.fors.end = range->as.binary.right;
-            s->as.fors.exclusive = range->as.binary.op == WB_RANGE_EXCL;
             s->as.fors.body = w_parse_body(p);
             return s;
         }

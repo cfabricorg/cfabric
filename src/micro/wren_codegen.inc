@@ -312,6 +312,10 @@ static void w_emit_expr(WCodegen *g, WExpr *e) {
             cf_die(0, "wren: internal error: null reached codegen");
         case WE_SUPER:
             cf_die(0, "wren: internal error: super reached MicroWren codegen");
+        case WE_LIST:
+        case WE_MAP:
+        case WE_INDEX:
+            cf_die(0, "wren: internal error: collection syntax reached MicroWren codegen");
     }
 }
 

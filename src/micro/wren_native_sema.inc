@@ -218,6 +218,22 @@ static void wrns_collect_expr(WrnSema *s, WClass *c, WExpr *e) {
             for (int i = 0; i < e->as.call.nargs; i++)
                 wrns_collect_expr(s, c, e->as.call.args[i]);
             break;
+        case WE_LIST:
+            for (int i = 0; i < e->as.list.count; i++)
+                wrns_collect_expr(s, c, e->as.list.items[i]);
+            break;
+        case WE_MAP:
+            for (int i = 0; i < e->as.map.count; i++) {
+                wrns_collect_expr(s, c, e->as.map.keys[i]);
+                wrns_collect_expr(s, c, e->as.map.vals[i]);
+            }
+            break;
+        case WE_INDEX:
+            wrns_collect_expr(s, c, e->as.index.obj);
+            wrns_collect_expr(s, c, e->as.index.index);
+            break;
+        case WE_SUPER:
+            break;
         default:
             break;
     }
@@ -246,8 +262,12 @@ static void wrns_collect_stmt(WrnSema *s, WClass *c, WStmt *st) {
             wrns_collect_stmt(s, c, st->as.whiles.body);
             break;
         case WS_FOR:
-            wrns_collect_expr(s, c, st->as.fors.start);
-            wrns_collect_expr(s, c, st->as.fors.end);
+            if (st->as.fors.collection) {
+                wrns_collect_expr(s, c, st->as.fors.iterable);
+            } else {
+                wrns_collect_expr(s, c, st->as.fors.start);
+                wrns_collect_expr(s, c, st->as.fors.end);
+            }
             wrns_collect_stmt(s, c, st->as.fors.body);
             break;
         case WS_RETURN:
@@ -492,6 +512,15 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
         }
         case WE_ASSIGN:
         case WE_COMPOUND:
+            if (e->as.assign.target->kind == WE_INDEX) {
+                if (e->kind == WE_COMPOUND)
+                    w_error(e->line, e->col, "compound indexed assignment is outside the native slice");
+                WExpr *target = e->as.assign.target;
+                wrns_resolve_expr(s, target->as.index.obj);
+                wrns_resolve_expr(s, target->as.index.index);
+                wrns_resolve_expr(s, e->as.assign.value);
+                return;
+            }
             if (e->as.assign.target->kind == WE_MEMBER) {
                 if (e->kind == WE_COMPOUND)
                     w_error(e->line, e->col, "compound property assignment is outside the native slice");
@@ -529,6 +558,20 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
             wrns_resolve_expr(s, e->as.ternary.cond);
             wrns_resolve_expr(s, e->as.ternary.then_e);
             wrns_resolve_expr(s, e->as.ternary.else_e);
+            return;
+        case WE_LIST:
+            for (int i = 0; i < e->as.list.count; i++)
+                wrns_resolve_expr(s, e->as.list.items[i]);
+            return;
+        case WE_MAP:
+            for (int i = 0; i < e->as.map.count; i++) {
+                wrns_resolve_expr(s, e->as.map.keys[i]);
+                wrns_resolve_expr(s, e->as.map.vals[i]);
+            }
+            return;
+        case WE_INDEX:
+            wrns_resolve_expr(s, e->as.index.obj);
+            wrns_resolve_expr(s, e->as.index.index);
             return;
         case WE_MEMBER:
             if (e->as.member.name[0] == '_')
@@ -596,8 +639,12 @@ static void wrns_resolve_stmt(WrnSema *s, WStmt *st) {
             s->loop_depth--;
             return;
         case WS_FOR:
-            wrns_resolve_expr(s, st->as.fors.start);
-            wrns_resolve_expr(s, st->as.fors.end);
+            if (st->as.fors.collection) {
+                wrns_resolve_expr(s, st->as.fors.iterable);
+            } else {
+                wrns_resolve_expr(s, st->as.fors.start);
+                wrns_resolve_expr(s, st->as.fors.end);
+            }
             wrns_scope_push(s);
             wrns_scope_declare(s, st->as.fors.local);
             s->loop_depth++;
@@ -837,6 +884,7 @@ static bool wrns_num_check_stmt(WStmt *st) {
             if (wrns_num_expr_type(st->as.whiles.cond) != 2) return false;
             return wrns_num_check_stmt(st->as.whiles.body);
         case WS_FOR:
+            if (st->as.fors.collection) return false;
             if (wrns_num_expr_type(st->as.fors.start) != 1 ||
                 wrns_num_expr_type(st->as.fors.end) != 1)
                 return false;
@@ -904,7 +952,8 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
         "isInteger", "isInfinity", "isNan", "count", "toString"
     };
     static const char *methods[][2] = {
-        {"contains", "1"}, {"startsWith", "1"}, {"endsWith", "1"}
+        {"contains", "1"}, {"startsWith", "1"}, {"endsWith", "1"},
+        {"add", "1"}, {"containsKey", "1"}
     };
     static const char *binops[] = {
         "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!="

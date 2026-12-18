@@ -75,6 +75,10 @@ Supported:
 - String interpolation `%(expr)` in native mode, lowered to concatenation with
   dynamic `toString` dispatch; nested interpolation, nested parentheses, quoted
   expressions, comments and `\%` escapes are supported.
+- GC-managed lists and maps: literals `[...]` / `{key: value}`, indexing and
+  indexed assignment (`xs[i]`, `m[k] = v`), `for (x in list)` iteration,
+  `List.add(_)` / `count`, and `Map.containsKey(_)` / `count`. Map keys support
+  numbers, strings, booleans, `null` and identity; map order is insertion order.
 - Primitive built-ins dispatched at runtime: number getters `abs`, `floor`,
   `ceil`, `round`, `truncate`, `sign`, `isInteger`, `isInfinity`, `isNan` and
   `toString`; string getter `count`, `toString`, and methods `contains(_)`,
@@ -85,9 +89,9 @@ Supported:
 
 Explicitly outside this slice:
 
-- Lists, maps, ranges as values, closures/`Fn`, fibers, modules/`import`,
-  foreign classes/methods, static fields, `is` type tests, index/subscript
-  operators and bitwise/shift operators.
+- Ranges as values, closures/`Fn`, fibers, modules/`import`, foreign
+  classes/methods, static fields, `is` type tests, subscript operator methods,
+  full collection method sets and bitwise/shift operators.
 - VM fallback/deoptimization. A dynamic type or lookup failure terminates with
   a `wren-native: runtime error: ...` diagnostic and exit code 70.
 - Verilog/HLS generation. Use MicroWren for synthesizable programs.
@@ -172,6 +176,7 @@ includes:
 - control flow, strings, `null`, booleans, ternary and output helpers,
 - left-to-right side effects in a method call's arguments,
 - primitive number/string/boolean built-ins and string interpolation,
+- list/map literals, indexing/assignment and list iteration,
 - inheritance/super constructors and methods, setters, and binary/prefix
   operator methods,
 - numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string

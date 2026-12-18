@@ -199,7 +199,10 @@ typedef enum {
     WE_TERNARY,
     WE_MEMBER,
     WE_CALL,
-    WE_SUPER
+    WE_SUPER,
+    WE_LIST,
+    WE_MAP,
+    WE_INDEX
 } WExprKind;
 
 typedef enum {
@@ -229,6 +232,9 @@ struct WExpr {
         struct { WExpr *cond, *then_e, *else_e; } ternary;
         struct { WExpr *obj; char *name; } member;
         struct { WExpr *callee; WExpr **args; int nargs; } call;
+        struct { WExpr **items; int count; } list;
+        struct { WExpr **keys; WExpr **vals; int count; } map;
+        struct { WExpr *obj; WExpr *index; } index;
     } as;
 
     /* Filled by semantic analysis.  Keeping the bindings on the node avoids
@@ -265,7 +271,8 @@ struct WStmt {
         struct { WExpr *expr; } expr;
         struct { WExpr *cond; WStmt *then_s, *else_s; } ifs;
         struct { WExpr *cond; WStmt *body; } whiles;
-        struct { WLocal *local; WExpr *start, *end; bool exclusive; WStmt *body; } fors;
+        struct { WLocal *local; WExpr *start, *end; bool exclusive;
+                 bool collection; WExpr *iterable; WStmt *body; } fors;
         WExpr *ret;
         WClass *cls;
     } as;

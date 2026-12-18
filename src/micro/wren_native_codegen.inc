@@ -104,6 +104,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_SYM_COUNT %d\n", wrn_sym_id(g->info, "g:count"));
     mb_printf(o, "#define WRN_SYM_TOSTRING %d\n", wrn_sym_id(g->info, "g:toString"));
     mb_printf(o, "#define WRN_SYM_CONTAINS %d\n", wrn_sym_id(g->info, "m:contains/1"));
+    mb_printf(o, "#define WRN_SYM_ADD %d\n", wrn_sym_id(g->info, "m:add/1"));
+    mb_printf(o, "#define WRN_SYM_CONTAINSKEY %d\n", wrn_sym_id(g->info, "m:containsKey/1"));
     mb_printf(o, "#define WRN_SYM_STARTSWITH %d\n", wrn_sym_id(g->info, "m:startsWith/1"));
     mb_printf(o, "#define WRN_SYM_ENDSWITH %d\n", wrn_sym_id(g->info, "m:endsWith/1"));
     mb_printf(o, "#define WRN_SYM_OP_ADD %d\n", wrn_sym_id(g->info, "m:+/1"));
@@ -127,11 +129,15 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#define WRV_STR 3\n"
         "#define WRV_OBJ 4\n"
         "#define WRV_CLASS 5\n"
+        "#define WRV_LIST 6\n"
+        "#define WRV_MAP 7\n"
         "#define WRN_INSTANCE 0\n"
         "#define WRN_STATIC 1\n"
         "#define WRN_CTOR 2\n"
         "#define WRN_GC_STR 1\n"
         "#define WRN_GC_OBJ 2\n"
+        "#define WRN_GC_LIST 3\n"
+        "#define WRN_GC_MAP 4\n"
         "#define WRN_MAX_ROOTS 65536\n"
         "#define WRN_GC_SMALL_MAX 512\n"
         "#define WRN_GC_GRAN 16\n"
@@ -140,6 +146,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "typedef struct WrnVal WrnVal;\n"
         "typedef struct WrnObj WrnObj;\n"
         "typedef struct WrnStr WrnStr;\n"
+        "typedef struct WrnList WrnList;\n"
+        "typedef struct WrnMap WrnMap;\n"
         "typedef struct WrnGC WrnGC;\n"
         "typedef WrnVal (*WrnFn)(WrnVal, int, WrnVal *);\n\n"
         "struct WrnGC {\n"
@@ -178,6 +186,21 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    WrnStr *str;\n"
         "    WrnObj *obj;\n"
         "    WrnClass *cls;\n"
+        "    WrnList *list;\n"
+        "    WrnMap *map;\n"
+        "};\n\n"
+        "struct WrnList {\n"
+        "    WrnGC gc;\n"
+        "    int count;\n"
+        "    int cap;\n"
+        "    WrnVal *items;\n"
+        "};\n\n"
+        "struct WrnMap {\n"
+        "    WrnGC gc;\n"
+        "    int count;\n"
+        "    int cap;\n"
+        "    WrnVal *keys;\n"
+        "    WrnVal *vals;\n"
         "};\n\n"
         "typedef struct WrnIC {\n"
         "    WrnClass *cls;\n"
@@ -232,6 +255,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static void wrn_gc_mark_val(WrnVal v) {\n"
         "    if (v.tag == WRV_OBJ && v.obj) wrn_gc_mark_gc(&v.obj->gc);\n"
         "    else if (v.tag == WRV_STR && v.str) wrn_gc_mark_gc(&v.str->gc);\n"
+        "    else if (v.tag == WRV_LIST && v.list) wrn_gc_mark_gc(&v.list->gc);\n"
+        "    else if (v.tag == WRV_MAP && v.map) wrn_gc_mark_gc(&v.map->gc);\n"
         "}\n"
         "static void wrn_gc_collect(void) {\n"
         "    for (int i = 0; i < wrn_gc_nglobals; i++) wrn_gc_mark_val(*wrn_gc_globals[i]);\n"
@@ -241,6 +266,15 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if (gc->kind == WRN_GC_OBJ) {\n"
         "            WrnObj *obj = (WrnObj *)gc;\n"
         "            for (int i = 0; i < obj->nfields; i++) wrn_gc_mark_val(obj->fields[i]);\n"
+        "        } else if (gc->kind == WRN_GC_LIST) {\n"
+        "            WrnList *list = (WrnList *)gc;\n"
+        "            for (int i = 0; i < list->count; i++) wrn_gc_mark_val(list->items[i]);\n"
+        "        } else if (gc->kind == WRN_GC_MAP) {\n"
+        "            WrnMap *map = (WrnMap *)gc;\n"
+        "            for (int i = 0; i < map->count; i++) {\n"
+        "                wrn_gc_mark_val(map->keys[i]);\n"
+        "                wrn_gc_mark_val(map->vals[i]);\n"
+        "            }\n"
         "        }\n"
         "    }\n"
         "    WrnGC **link = &wrn_gc_objects;\n"
@@ -249,6 +283,12 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        WrnGC *gc = *link;\n"
         "        if (!gc->marked) {\n"
         "            *link = gc->next;\n"
+        "            if (gc->kind == WRN_GC_LIST) {\n"
+        "                free(((WrnList *)gc)->items);\n"
+        "            } else if (gc->kind == WRN_GC_MAP) {\n"
+        "                free(((WrnMap *)gc)->keys);\n"
+        "                free(((WrnMap *)gc)->vals);\n"
+        "            }\n"
         "            if (gc->bytes <= WRN_GC_SMALL_MAX) {\n"
         "                int bucket = (int)((gc->bytes + WRN_GC_GRAN - 1) / WRN_GC_GRAN) - 1;\n"
         "                gc->next = wrn_gc_free[bucket];\n"
@@ -305,7 +345,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "}\n"
         "static WrnVal wrn_str(const char *s) { return wrn_str_n(s, strlen(s)); }\n"
         "#define wrn_obj_val(obj) ((WrnVal){WRV_OBJ, 0.0, 0, 0, (obj), 0})\n"
-        "#define wrn_class_val(cls) ((WrnVal){WRV_CLASS, 0.0, 0, 0, 0, (cls)})\n\n"
+        "#define wrn_class_val(cls) ((WrnVal){WRV_CLASS, 0.0, 0, 0, 0, (cls), 0, 0})\n"
+        "#define wrn_list_val(l) ((WrnVal){WRV_LIST, 0.0, 0, 0, 0, 0, (l), 0})\n"
+        "#define wrn_map_val(m) ((WrnVal){WRV_MAP, 0.0, 0, 0, 0, 0, 0, (m)})\n\n"
         "static WrnVal wrn_new_obj(WrnClass *cls) {\n"
         "    wrn_gc_before_alloc();\n"
         "    size_t bytes = sizeof(WrnObj) + (size_t)cls->nfields * sizeof(WrnVal);\n"
@@ -328,6 +370,118 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    self.obj->fields[slot] = value;\n"
         "    return value;\n"
         "}\n\n"
+        "static int wrn_key_eq(WrnVal a, WrnVal b) {\n"
+        "    if (a.tag != b.tag) return 0;\n"
+        "    if (a.tag == WRV_NULL) return 1;\n"
+        "    if (a.tag == WRV_NUM) return a.num == b.num;\n"
+        "    if (a.tag == WRV_BOOL) return a.boolean == b.boolean;\n"
+        "    if (a.tag == WRV_STR) return strcmp(a.str->chars, b.str->chars) == 0;\n"
+        "    return a.obj == b.obj;\n"
+        "}\n"
+        "static WrnVal wrn_list_new(int count, WrnVal *items) {\n"
+        "    wrn_gc_before_alloc();\n"
+        "    WrnList *list = (WrnList *)wrn_gc_alloc_raw(sizeof(WrnList));\n"
+        "    list->count = count;\n"
+        "    list->cap = count > 4 ? count : 4;\n"
+        "    list->items = (WrnVal *)malloc(sizeof(WrnVal) * (size_t)list->cap);\n"
+        "    if (!list->items) wrn_fail(\"out of memory\");\n"
+        "    for (int i = 0; i < count; i++) list->items[i] = items[i];\n"
+        "    wrn_gc_register(&list->gc, WRN_GC_LIST, sizeof(WrnList));\n"
+        "    return wrn_list_val(list);\n"
+        "}\n"
+        "static void wrn_list_ensure(WrnList *list, int need) {\n"
+        "    if (need <= list->cap) return;\n"
+        "    int ncap = list->cap ? list->cap : 4;\n"
+        "    while (ncap < need) ncap *= 2;\n"
+        "    WrnVal *items = (WrnVal *)realloc(list->items, sizeof(WrnVal) * (size_t)ncap);\n"
+        "    if (!items) wrn_fail(\"out of memory\");\n"
+        "    list->items = items;\n"
+        "    list->cap = ncap;\n"
+        "}\n"
+        "static WrnVal wrn_list_add(WrnVal recv, WrnVal value) {\n"
+        "    if (recv.tag != WRV_LIST || !recv.list) wrn_fail(\"List.add receiver expected\");\n"
+        "    WrnList *list = recv.list;\n"
+        "    wrn_list_ensure(list, list->count + 1);\n"
+        "    list->items[list->count++] = value;\n"
+        "    return value;\n"
+        "}\n"
+        "static int wrn_map_find(WrnMap *map, WrnVal key) {\n"
+        "    for (int i = 0; i < map->count; i++)\n"
+        "        if (wrn_key_eq(map->keys[i], key)) return i;\n"
+        "    return -1;\n"
+        "}\n"
+        "static void wrn_map_grow(WrnMap *map, int need) {\n"
+        "    if (need <= map->cap) return;\n"
+        "    int ncap = map->cap ? map->cap : 4;\n"
+        "    while (ncap < need) ncap *= 2;\n"
+        "    WrnVal *keys = (WrnVal *)realloc(map->keys, sizeof(WrnVal) * (size_t)ncap);\n"
+        "    if (!keys) wrn_fail(\"out of memory\");\n"
+        "    WrnVal *vals = (WrnVal *)realloc(map->vals, sizeof(WrnVal) * (size_t)ncap);\n"
+        "    if (!vals) wrn_fail(\"out of memory\");\n"
+        "    map->keys = keys; map->vals = vals; map->cap = ncap;\n"
+        "}\n"
+        "static WrnVal wrn_map_set(WrnVal recv, WrnVal key, WrnVal value) {\n"
+        "    if (recv.tag != WRV_MAP || !recv.map) wrn_fail(\"map receiver expected\");\n"
+        "    WrnMap *map = recv.map;\n"
+        "    int i = wrn_map_find(map, key);\n"
+        "    if (i >= 0) { map->vals[i] = value; return value; }\n"
+        "    wrn_map_grow(map, map->count + 1);\n"
+        "    map->keys[map->count] = key;\n"
+        "    map->vals[map->count] = value;\n"
+        "    map->count++;\n"
+        "    return value;\n"
+        "}\n"
+        "static WrnVal wrn_map_new(int count, WrnVal *keys, WrnVal *vals) {\n"
+        "    wrn_gc_before_alloc();\n"
+        "    WrnMap *map = (WrnMap *)wrn_gc_alloc_raw(sizeof(WrnMap));\n"
+        "    map->count = 0;\n"
+        "    map->cap = count > 4 ? count : 4;\n"
+        "    map->keys = (WrnVal *)malloc(sizeof(WrnVal) * (size_t)map->cap);\n"
+        "    map->vals = (WrnVal *)malloc(sizeof(WrnVal) * (size_t)map->cap);\n"
+        "    if (!map->keys || !map->vals) wrn_fail(\"out of memory\");\n"
+        "    wrn_gc_register(&map->gc, WRN_GC_MAP, sizeof(WrnMap));\n"
+        "    WrnVal result = wrn_map_val(map);\n"
+        "    for (int i = 0; i < count; i++) wrn_map_set(result, keys[i], vals[i]);\n"
+        "    return result;\n"
+        "}\n"
+        "static WrnVal wrn_index_get(WrnVal recv, WrnVal idx) {\n"
+        "    if (recv.tag == WRV_LIST && recv.list) {\n"
+        "        if (idx.tag != WRV_NUM) wrn_fail(\"list index must be a number\");\n"
+        "        int i = (int)idx.num;\n"
+        "        if ((double)i != idx.num || i < 0 || i >= recv.list->count)\n"
+        "            wrn_fail(\"list subscript out of bounds\");\n"
+        "        return recv.list->items[i];\n"
+        "    }\n"
+        "    if (recv.tag == WRV_MAP && recv.map) {\n"
+        "        int i = wrn_map_find(recv.map, idx);\n"
+        "        return i >= 0 ? recv.map->vals[i] : wrn_null();\n"
+        "    }\n"
+        "    wrn_fail(\"indexing requires a List or Map\");\n"
+        "    return wrn_null();\n"
+        "}\n"
+        "static WrnVal wrn_index_set(WrnVal recv, WrnVal idx, WrnVal value) {\n"
+        "    if (recv.tag == WRV_LIST && recv.list) {\n"
+        "        if (idx.tag != WRV_NUM) wrn_fail(\"list index must be a number\");\n"
+        "        int i = (int)idx.num;\n"
+        "        if ((double)i != idx.num || i < 0 || i >= recv.list->count)\n"
+        "            wrn_fail(\"list subscript out of bounds\");\n"
+        "        recv.list->items[i] = value;\n"
+        "        return value;\n"
+        "    }\n"
+        "    if (recv.tag == WRV_MAP && recv.map) return wrn_map_set(recv, idx, value);\n"
+        "    wrn_fail(\"indexed assignment requires a List or Map\");\n"
+        "    return wrn_null();\n"
+        "}\n"
+        "static int wrn_iter_count(WrnVal v) {\n"
+        "    if (v.tag == WRV_LIST && v.list) return v.list->count;\n"
+        "    wrn_fail(\"value is not iterable in this native slice\");\n"
+        "    return 0;\n"
+        "}\n"
+        "static WrnVal wrn_iter_value(WrnVal v, int i) {\n"
+        "    if (v.tag == WRV_LIST && v.list && i >= 0 && i < v.list->count) return v.list->items[i];\n"
+        "    wrn_fail(\"value is not iterable in this native slice\");\n"
+        "    return wrn_null();\n"
+        "}\n"
         "static int wrn_as_bool_slow(WrnVal v) {\n"
         "    wrn_fail(\"condition or logical operand is not a Bool\");\n"
         "    return 0;\n"
@@ -487,6 +641,17 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        }\n"
         "        wrn_fail(\"method call on a non-object value\");\n"
         "    }\n"
+        "    if (recv.tag == WRV_LIST && recv.list) {\n"
+        "        if (argc == 0 && sym == WRN_SYM_COUNT) return wrn_num((double)recv.list->count);\n"
+        "        if (argc == 1 && sym == WRN_SYM_ADD) return wrn_list_add(recv, args[0]);\n"
+        "        wrn_fail(\"method not found on List\");\n"
+        "    }\n"
+        "    if (recv.tag == WRV_MAP && recv.map) {\n"
+        "        if (argc == 0 && sym == WRN_SYM_COUNT) return wrn_num((double)recv.map->count);\n"
+        "        if (argc == 1 && sym == WRN_SYM_CONTAINSKEY)\n"
+        "            return wrn_bool(wrn_map_find(recv.map, args[0]) >= 0);\n"
+        "        wrn_fail(\"method not found on Map\");\n"
+        "    }\n"
         "    if (recv.tag == WRV_BOOL && argc == 0 && sym == WRN_SYM_TOSTRING)\n"
         "        return wrn_str(recv.boolean ? \"true\" : \"false\");\n"
         "    if (recv.tag == WRV_NULL && argc == 0 && sym == WRN_SYM_TOSTRING)\n"
@@ -537,6 +702,26 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            if (s.tag == WRV_STR) { fputs(s.str->chars, stdout); return; }\n"
         "        }\n"
         "        printf(\"instance of %s\", v.obj->cls->name);\n"
+        "        return;\n"
+        "    }\n"
+        "    if (v.tag == WRV_LIST && v.list) {\n"
+        "        fputc('[', stdout);\n"
+        "        for (int i = 0; i < v.list->count; i++) {\n"
+        "            if (i) fputs(\", \", stdout);\n"
+        "            wrn_print_value(v.list->items[i]);\n"
+        "        }\n"
+        "        fputc(']', stdout);\n"
+        "        return;\n"
+        "    }\n"
+        "    if (v.tag == WRV_MAP && v.map) {\n"
+        "        fputc('{', stdout);\n"
+        "        for (int i = 0; i < v.map->count; i++) {\n"
+        "            if (i) fputs(\", \", stdout);\n"
+        "            wrn_print_value(v.map->keys[i]);\n"
+        "            fputs(\": \", stdout);\n"
+        "            wrn_print_value(v.map->vals[i]);\n"
+        "        }\n"
+        "        fputc('}', stdout);\n"
         "        return;\n"
         "    }\n"
         "    fputs(\"<value>\", stdout);\n"
@@ -602,6 +787,10 @@ static bool wrn_may_ref(WExpr *e) {
                    wrn_may_ref(e->as.ternary.else_e);
         case WE_CALL:
             return e->call_kind != WCALL_PRINT && e->call_kind != WCALL_WRITE;
+        case WE_LIST:
+        case WE_MAP:
+        case WE_INDEX:
+            return true;
     }
     return true;
 }
@@ -714,11 +903,101 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
         case WE_FIELD:
             mb_printf(g->out, "wrn_field_get(self, %d)", e->field->slot);
             break;
+        case WE_LIST: {
+            int at[128];
+            bool any = false;
+            mb_putc(g->out, '(');
+            for (int i = 0; i < e->as.list.count; i++) {
+                if (i >= 128) w_error(e->line, e->col, "too many list literal elements in native slice");
+                if (any) mb_puts(g->out, ", ");
+                at[i] = wrn_new_temp_for(g, e->as.list.items[i]);
+                mb_printf(g->out, "wrn_t%d = ", at[i]);
+                wrn_emit_expr(g, e->as.list.items[i]);
+                any = true;
+            }
+            if (any) mb_puts(g->out, ", ");
+            mb_printf(g->out, "wrn_list_new(%d, ", e->as.list.count);
+            if (e->as.list.count == 0) {
+                mb_puts(g->out, "0");
+            } else {
+                mb_puts(g->out, "(WrnVal[]){");
+                for (int i = 0; i < e->as.list.count; i++) {
+                    if (i) mb_puts(g->out, ", ");
+                    wrn_temp_ref(g, at[i]);
+                }
+                mb_putc(g->out, '}');
+            }
+            mb_puts(g->out, "))");
+            break;
+        }
+        case WE_MAP: {
+            int kt[64], vt[64];
+            bool any = false;
+            mb_putc(g->out, '(');
+            for (int i = 0; i < e->as.map.count; i++) {
+                if (i >= 64) w_error(e->line, e->col, "too many map literal entries in native slice");
+                if (any) mb_puts(g->out, ", ");
+                kt[i] = wrn_new_temp_for(g, e->as.map.keys[i]);
+                mb_printf(g->out, "wrn_t%d = ", kt[i]);
+                wrn_emit_expr(g, e->as.map.keys[i]);
+                mb_puts(g->out, ", ");
+                vt[i] = wrn_new_temp_for(g, e->as.map.vals[i]);
+                mb_printf(g->out, "wrn_t%d = ", vt[i]);
+                wrn_emit_expr(g, e->as.map.vals[i]);
+                any = true;
+            }
+            if (any) mb_puts(g->out, ", ");
+            mb_printf(g->out, "wrn_map_new(%d, ", e->as.map.count);
+            if (e->as.map.count == 0) {
+                mb_puts(g->out, "0, 0");
+            } else {
+                mb_puts(g->out, "(WrnVal[]){");
+                for (int i = 0; i < e->as.map.count; i++) {
+                    if (i) mb_puts(g->out, ", ");
+                    wrn_temp_ref(g, kt[i]);
+                }
+                mb_puts(g->out, "}, (WrnVal[]){");
+                for (int i = 0; i < e->as.map.count; i++) {
+                    if (i) mb_puts(g->out, ", ");
+                    wrn_temp_ref(g, vt[i]);
+                }
+                mb_putc(g->out, '}');
+            }
+            mb_puts(g->out, "))");
+            break;
+        }
+        case WE_INDEX: {
+            mb_putc(g->out, '(');
+            int ot = wrn_new_temp_for(g, e->as.index.obj);
+            mb_printf(g->out, "wrn_t%d = ", ot);
+            wrn_emit_expr(g, e->as.index.obj);
+            mb_puts(g->out, ", ");
+            int it = wrn_new_temp_for(g, e->as.index.index);
+            mb_printf(g->out, "wrn_t%d = ", it);
+            wrn_emit_expr(g, e->as.index.index);
+            mb_printf(g->out, ", wrn_index_get(wrn_t%d, wrn_t%d))", ot, it);
+            break;
+        }
         case WE_ASSIGN:
         case WE_COMPOUND: {
             WExpr *target = e->as.assign.target;
             bool compound = e->kind == WE_COMPOUND;
             WBinOp op = e->as.assign.op;
+            if (target->kind == WE_INDEX) {
+                mb_putc(g->out, '(');
+                int ot = wrn_new_temp_for(g, target->as.index.obj);
+                mb_printf(g->out, "wrn_t%d = ", ot);
+                wrn_emit_expr(g, target->as.index.obj);
+                mb_puts(g->out, ", ");
+                int it = wrn_new_temp_for(g, target->as.index.index);
+                mb_printf(g->out, "wrn_t%d = ", it);
+                wrn_emit_expr(g, target->as.index.index);
+                mb_puts(g->out, ", ");
+                int vt = wrn_emit_temp_assign(g, e->as.assign.value);
+                mb_printf(g->out, ", wrn_index_set(wrn_t%d, wrn_t%d, wrn_t%d))",
+                          ot, it, vt);
+                break;
+            }
             if (target->kind == WE_MEMBER) {
                 mb_putc(g->out, '(');
                 int rt = wrn_new_temp_for(g, target->receiver);
@@ -979,6 +1258,33 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
         case WS_FOR: {
             int tid = g->tmp_next++;
             wrn_add_func_local(g, st->as.fors.local);
+            if (st->as.fors.collection) {
+                int it = wrn_new_temp_for(g, st->as.fors.iterable);
+                wrn_indent(g, indent);
+                mb_puts(g->out, "{\n");
+                wrn_indent(g, indent + 1);
+                mb_printf(g->out, "wrn_t%d = ", it);
+                wrn_emit_expr(g, st->as.fors.iterable);
+                mb_puts(g->out, ";\n");
+                wrn_indent(g, indent + 1);
+                mb_printf(g->out, "int wrn_ic%d = wrn_iter_count(wrn_t%d);\n", tid, it);
+                wrn_indent(g, indent + 1);
+                mb_printf(g->out, "for (int wrn_ix%d = 0; wrn_ix%d < wrn_ic%d; wrn_ix%d++) {\n",
+                          tid, tid, tid, tid);
+                wrn_indent(g, indent + 2);
+                mb_printf(g->out, "%s = wrn_iter_value(wrn_t%d, wrn_ix%d);\n",
+                          wrn_local_c(g, st->as.fors.local), it, tid);
+                if (st->as.fors.body->kind == WS_BLOCK)
+                    for (int i = 0; i < st->as.fors.body->as.block.n; i++)
+                        wrn_emit_stmt(g, st->as.fors.body->as.block.items[i], indent + 2);
+                else
+                    wrn_emit_stmt(g, st->as.fors.body, indent + 2);
+                wrn_indent(g, indent + 1);
+                mb_puts(g->out, "}\n");
+                wrn_indent(g, indent);
+                mb_puts(g->out, "}\n");
+                return;
+            }
             wrn_indent(g, indent);
             mb_puts(g->out, "{\n");
             wrn_indent(g, indent + 1);
