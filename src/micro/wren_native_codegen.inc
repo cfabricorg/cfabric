@@ -251,6 +251,11 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_SYM_TOSTRING %d\n", wrn_sym_id(g->info, "g:toString"));
     mb_printf(o, "#define WRN_SYM_ARITY %d\n", wrn_sym_id(g->info, "g:arity"));
     mb_printf(o, "#define WRN_SYM_ISDONE %d\n", wrn_sym_id(g->info, "g:isDone"));
+    mb_printf(o, "#define WRN_SYM_FROM %d\n", wrn_sym_id(g->info, "g:from"));
+    mb_printf(o, "#define WRN_SYM_TO %d\n", wrn_sym_id(g->info, "g:to"));
+    mb_printf(o, "#define WRN_SYM_MIN %d\n", wrn_sym_id(g->info, "g:min"));
+    mb_printf(o, "#define WRN_SYM_MAX %d\n", wrn_sym_id(g->info, "g:max"));
+    mb_printf(o, "#define WRN_SYM_ISINCLUSIVE %d\n", wrn_sym_id(g->info, "g:isInclusive"));
     mb_printf(o, "#define WRN_SYM_CONTAINS %d\n", wrn_sym_id(g->info, "m:contains/1"));
     mb_printf(o, "#define WRN_SYM_ADD %d\n", wrn_sym_id(g->info, "m:add/1"));
     mb_printf(o, "#define WRN_SYM_CONTAINSKEY %d\n", wrn_sym_id(g->info, "m:containsKey/1"));
@@ -289,6 +294,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#define WRV_FN 8\n"
         "#define WRV_CELL 9\n"
         "#define WRV_FIBER 10\n"
+        "#define WRV_RANGE 11\n"
         "#define WRN_INSTANCE 0\n"
         "#define WRN_STATIC 1\n"
         "#define WRN_CTOR 2\n"
@@ -299,6 +305,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#define WRN_GC_FN 5\n"
         "#define WRN_GC_CELL 6\n"
         "#define WRN_GC_FIBER 7\n"
+        "#define WRN_GC_RANGE 8\n"
         "#define WRN_MAX_ROOTS 65536\n\n"
         "typedef struct WrnClass WrnClass;\n"
         "typedef struct WrnVal WrnVal;\n"
@@ -309,6 +316,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "typedef struct WrnCell WrnCell;\n"
         "typedef struct WrnClosure WrnClosure;\n"
         "typedef struct WrnFiber WrnFiber;\n"
+        "typedef struct WrnRange WrnRange;\n"
         "typedef WrnVal (*WrnFn)(WrnVal, int, WrnVal *);\n"
         "typedef WrnVal (*WrnClosureFn)(WrnClosure *, int, WrnVal *);\n\n"
         "struct WrnStr {\n"
@@ -358,6 +366,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        WrnClosure *fn;\n"
         "        WrnCell *cell;\n"
         "        WrnFiber *fiber;\n"
+        "        WrnRange *range;\n"
         "    } u;\n"
         "};\n\n"
         "struct WrnFiber {\n"
@@ -388,6 +397,11 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "};\n\n"
         "struct WrnMap {\n"
         "    void *omap;\n"
+        "};\n\n"
+        "struct WrnRange {\n"
+        "    double from;\n"
+        "    double to;\n"
+        "    int inclusive;\n"
         "};\n\n"
         "typedef CfRtICEntry WrnIC;\n\n"
         "static void wrn_fail(const char *msg) {\n"
@@ -457,6 +471,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    else if (v.tag == WRV_FN && v.u.fn) cfrt_gc_mark(wrn_gc_heap, v.u.fn);\n"
         "    else if (v.tag == WRV_CELL && v.u.cell) cfrt_gc_mark(wrn_gc_heap, v.u.cell);\n"
         "    else if (v.tag == WRV_FIBER && v.u.fiber) cfrt_gc_mark(wrn_gc_heap, v.u.fiber);\n"
+        "    else if (v.tag == WRV_RANGE && v.u.range) cfrt_gc_mark(wrn_gc_heap, v.u.range);\n"
         "}\n"
         "static void wrn_gc_trace(void *ctx, void *obj, unsigned int kind) {\n"
         "    (void)ctx;\n"
@@ -545,7 +560,44 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static WrnVal wrn_class_val(WrnClass *cls) { WrnVal v = {0}; v.tag = WRV_CLASS; v.u.cls = cls; return v; }\n"
         "static WrnVal wrn_list_val(WrnList *l) { WrnVal v = {0}; v.tag = WRV_LIST; v.u.list = l; return v; }\n"
         "static WrnVal wrn_map_val(WrnMap *m) { WrnVal v = {0}; v.tag = WRV_MAP; v.u.map = m; return v; }\n"
-        "static WrnVal wrn_fiber_val(WrnFiber *f) { WrnVal v = {0}; v.tag = WRV_FIBER; v.u.fiber = f; return v; }\n\n"
+        "static WrnVal wrn_fiber_val(WrnFiber *f) { WrnVal v = {0}; v.tag = WRV_FIBER; v.u.fiber = f; return v; }\n"
+        "static WrnVal wrn_range_val(WrnRange *r) { WrnVal v = {0}; v.tag = WRV_RANGE; v.u.range = r; return v; }\n"
+        "static void wrn_range_fmt(WrnRange *r, char *buf, size_t cap) {\n"
+        "    snprintf(buf, cap, \"%.14g%s%.14g\", r->from, r->inclusive ? \"..\" : \"...\", r->to);\n"
+        "}\n"
+        "static WrnVal wrn_range_to_string(WrnRange *r) {\n"
+        "    char buf[96];\n"
+        "    wrn_range_fmt(r, buf, sizeof(buf));\n"
+        "    return wrn_str(buf);\n"
+        "}\n"
+        "static int wrn_range_contains(WrnRange *r, WrnVal value) {\n"
+        "    if (value.tag != WRV_NUM) return 0;\n"
+        "    double x = value.num, from = r->from, to = r->to;\n"
+        "    if (from <= to) {\n"
+        "        if (x < from) return 0;\n"
+        "        if (r->inclusive ? x > to : x >= to) return 0;\n"
+        "    } else {\n"
+        "        if (x > from) return 0;\n"
+        "        if (r->inclusive ? x < to : x <= to) return 0;\n"
+        "    }\n"
+        "    double diff = x - from;\n"
+        "    return floor(diff) == diff;\n"
+        "}\n"
+        "static int wrn_range_count(WrnRange *r) {\n"
+        "    double diff = r->from <= r->to ? r->to - r->from : r->from - r->to;\n"
+        "    if (diff < 0.0) return 0;\n"
+        "    if (r->inclusive) return (int)floor(diff) + 1;\n"
+        "    return (int)ceil(diff);\n"
+        "}\n"
+        "static WrnVal wrn_range_new(WrnVal from, WrnVal to, int inclusive) {\n"
+        "    if (from.tag != WRV_NUM) wrn_fail(\"Left hand side of range must be a number.\");\n"
+        "    if (to.tag != WRV_NUM) wrn_fail(\"Right hand side of range must be a number.\");\n"
+        "    WrnRange *r = (WrnRange *)wrn_gc_alloc(sizeof(WrnRange), WRN_GC_RANGE);\n"
+        "    r->from = from.num; r->to = to.num; r->inclusive = inclusive;\n"
+        "    return wrn_range_val(r);\n"
+        "}\n"
+        "static WrnVal wrn_range_incl(WrnVal a, WrnVal b) { return wrn_range_new(a, b, 1); }\n"
+        "static WrnVal wrn_range_excl(WrnVal a, WrnVal b) { return wrn_range_new(a, b, 0); }\n\n"
         "static WrnVal wrn_new_obj(WrnClass *cls) {\n"
         "    size_t bytes = sizeof(WrnObj) + (size_t)cls->nfields * sizeof(WrnVal);\n"
         "    WrnObj *obj = (WrnObj *)wrn_gc_alloc(bytes, WRN_GC_OBJ);\n"
@@ -693,6 +745,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        case WRV_FN: return a.u.fn == b.u.fn;\n"
         "        case WRV_CELL: return a.u.cell == b.u.cell;\n"
         "        case WRV_FIBER: return a.u.fiber == b.u.fiber;\n"
+        "        case WRV_RANGE: return a.u.range->from == b.u.range->from && a.u.range->to == b.u.range->to && a.u.range->inclusive == b.u.range->inclusive;\n"
         "    }\n"
         "    return 0;\n"
         "}\n"
@@ -722,6 +775,13 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        bits = (uintptr_t)v.u.cell;\n"
         "    } else if (v.tag == WRV_FIBER) {\n"
         "        bits = (uintptr_t)v.u.fiber;\n"
+        "    } else if (v.tag == WRV_RANGE) {\n"
+        "        uint64_t fb = 0, tb = 0;\n"
+        "        double f = v.u.range->from == 0.0 ? 0.0 : v.u.range->from;\n"
+        "        double t = v.u.range->to == 0.0 ? 0.0 : v.u.range->to;\n"
+        "        memcpy(&fb, &f, sizeof(fb));\n"
+        "        memcpy(&tb, &t, sizeof(tb));\n"
+        "        bits = (uintptr_t)(fb ^ (tb * 1099511628211ULL) ^ (uint64_t)(uint32_t)v.u.range->inclusive);\n"
         "    }\n"
         "    unsigned int x = (unsigned int)(bits ^ (bits >> 32) ^ (uintptr_t)v.tag * 2654435761u);\n"
         "    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;\n"
@@ -808,11 +868,16 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "}\n"
         "static int wrn_iter_count(WrnVal v) {\n"
         "    if (v.tag == WRV_LIST && v.u.list) return v.u.list->count;\n"
+        "    if (v.tag == WRV_RANGE && v.u.range) return wrn_range_count(v.u.range);\n"
         "    wrn_fail(\"value is not iterable in this native slice\");\n"
         "    return 0;\n"
         "}\n"
         "static WrnVal wrn_iter_value(WrnVal v, int i) {\n"
         "    if (v.tag == WRV_LIST && v.u.list && i >= 0 && i < v.u.list->count) return v.u.list->items[i];\n"
+        "    if (v.tag == WRV_RANGE && v.u.range && i >= 0 && i < wrn_range_count(v.u.range)) {\n"
+        "        WrnRange *r = v.u.range;\n"
+        "        return wrn_num(r->from <= r->to ? r->from + (double)i : r->from - (double)i);\n"
+        "    }\n"
         "    wrn_fail(\"value is not iterable in this native slice\");\n"
         "    return wrn_null();\n"
         "}\n"
@@ -904,6 +969,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        case WRV_MAP: return wrn_bool(a.u.map == b.u.map);\n"
         "        case WRV_FN: return wrn_bool(a.u.fn == b.u.fn);\n"
         "        case WRV_FIBER: return wrn_bool(a.u.fiber == b.u.fiber);\n"
+        "        case WRV_RANGE: return wrn_bool(a.u.range->from == b.u.range->from && a.u.range->to == b.u.range->to && a.u.range->inclusive == b.u.range->inclusive);\n"
         "    }\n"
         "    return wrn_bool(0);\n"
         "}\n"
@@ -923,6 +989,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        case WRV_MAP: return &wrn_builtin_map;\n"
         "        case WRV_FN: return &wrn_builtin_fn;\n"
         "        case WRV_FIBER: return &wrn_builtin_fiber;\n"
+        "        case WRV_RANGE: return &wrn_builtin_range;\n"
         "        default: return &wrn_builtin_object;\n"
         "    }\n"
         "}\n"
@@ -1026,6 +1093,21 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        }\n"
         "        wrn_fail(\"method call on a non-object value\");\n"
         "    }\n"
+        "    if (recv.tag == WRV_RANGE && recv.u.range) {\n"
+        "        WrnRange *r = recv.u.range;\n"
+        "        if (argc == 0) {\n"
+        "            if (sym == WRN_SYM_FROM) return wrn_num(r->from);\n"
+        "            if (sym == WRN_SYM_TO) return wrn_num(r->to);\n"
+        "            if (sym == WRN_SYM_MIN) return wrn_num(r->from < r->to ? r->from : r->to);\n"
+        "            if (sym == WRN_SYM_MAX) return wrn_num(r->from > r->to ? r->from : r->to);\n"
+        "            if (sym == WRN_SYM_ISINCLUSIVE) return wrn_bool(r->inclusive);\n"
+        "            if (sym == WRN_SYM_COUNT) return wrn_num((double)wrn_range_count(r));\n"
+        "            if (sym == WRN_SYM_TOSTRING) return wrn_range_to_string(r);\n"
+        "        } else if (argc == 1 && sym == WRN_SYM_CONTAINS) {\n"
+        "            return wrn_bool(wrn_range_contains(r, args[0]));\n"
+        "        }\n"
+        "        wrn_fail(\"method not found on Range\");\n"
+        "    }\n"
         "    if (recv.tag == WRV_LIST && recv.u.list) {\n"
         "        if (argc == 0 && sym == WRN_SYM_COUNT) return wrn_num((double)recv.u.list->count);\n"
         "        if (argc == 1 && sym == WRN_SYM_ADD) return wrn_list_add(recv, args[0]);\n"
@@ -1079,6 +1161,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (v.tag == WRV_CLASS) { fputs(v.u.cls->name, stdout); return; }\n"
         "    if (v.tag == WRV_FN) { fputs(\"<fn>\", stdout); return; }\n"
         "    if (v.tag == WRV_FIBER) { fputs(\"instance of Fiber\", stdout); return; }\n"
+        "    if (v.tag == WRV_RANGE && v.u.range) { char buf[96]; wrn_range_fmt(v.u.range, buf, sizeof(buf)); fputs(buf, stdout); return; }\n"
         "    if (v.tag == WRV_OBJ && v.u.obj) {\n"
         "        const WrnMethod *m = wrn_lookup(v.u.obj->cls, wrn_tostring_sym, WRV_OBJ);\n"
         "        if (m) {\n"
@@ -1134,6 +1217,8 @@ static const char *wrn_binop_fn(WBinOp op) {
         case WB_GT: return "wrn_gt";
         case WB_GE: return "wrn_ge";
         case WB_IS: return "wrn_is";
+        case WB_RANGE: return "wrn_range_incl";
+        case WB_RANGE_EXCL: return "wrn_range_excl";
         default: return "wrn_null";
     }
 }
@@ -1167,7 +1252,9 @@ static bool wrn_may_ref(WExpr *e) {
         case WE_COMPOUND:
             return true;
         case WE_BINARY:
-            return e->as.binary.op == WB_ADD;
+            return e->as.binary.op == WB_ADD ||
+                   e->as.binary.op == WB_RANGE ||
+                   e->as.binary.op == WB_RANGE_EXCL;
         case WE_UNARY:
             return false;
         case WE_TERNARY:
@@ -1784,8 +1871,12 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             mb_puts(g->out, "double wrn_fe");
             mb_printf(g->out, "%d = wrn_as_num(wrn_t%d);\n", tid, ent);
             wrn_indent(g, indent + 1);
-            mb_printf(g->out, "for (double wrn_fi%d = wrn_fs%d; wrn_fi%d %s wrn_fe%d; wrn_fi%d += 1.0) {\n",
-                      tid, tid, tid, st->as.fors.exclusive ? "<" : "<=", tid, tid);
+            mb_printf(g->out, "double wrn_fd%d = wrn_fs%d <= wrn_fe%d ? 1.0 : -1.0;\n",
+                      tid, tid, tid);
+            wrn_indent(g, indent + 1);
+            mb_printf(g->out, "for (double wrn_fi%d = wrn_fs%d; (wrn_fd%d > 0.0 ? (wrn_fi%d %s wrn_fe%d) : (wrn_fi%d %s wrn_fe%d)); wrn_fi%d += wrn_fd%d) {\n",
+                      tid, tid, tid, tid, st->as.fors.exclusive ? "<" : "<=", tid,
+                      tid, st->as.fors.exclusive ? ">" : ">=", tid, tid, tid);
             wrn_indent(g, indent + 2);
             if (st->as.fors.local->native_captured)
                 mb_printf(g->out, "%s = wrn_cell_new(wrn_num(wrn_fi%d));\n",

@@ -711,8 +711,6 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
             wrns_resolve_expr(s, e->as.assign.value);
             return;
         case WE_BINARY:
-            if (e->as.binary.op == WB_RANGE || e->as.binary.op == WB_RANGE_EXCL)
-                w_error(e->line, e->col, "range values are only supported directly in a for loop in the native vertical slice");
             if (e->as.binary.op == WB_BITAND || e->as.binary.op == WB_BITOR ||
                 e->as.binary.op == WB_BITXOR || e->as.binary.op == WB_SHL ||
                 e->as.binary.op == WB_SHR)
@@ -1150,7 +1148,7 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
     static const char *getters[] = {
         "abs", "floor", "ceil", "round", "truncate", "sign",
         "isInteger", "isInfinity", "isNan", "count", "toString", "arity",
-        "isDone"
+        "isDone", "from", "to", "min", "max", "isInclusive"
     };
     static const char *methods[][2] = {
         {"contains", "1"}, {"startsWith", "1"}, {"endsWith", "1"},

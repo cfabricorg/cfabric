@@ -528,6 +528,35 @@ class Check {
 var chk = Check.new()
 System.print([Check.isNum(7), Check.isNum("7"), chk.isA(b), chk.isA(7)])
 """),
+    ("ranges_first_class", '[1..4, 1...4, 4..1, 4...1]\n[1, 4, 1, 4, true, false, 1, 4]\n[4, 3, 4, 3, 3]\n[true, true, false, false, true, false, false, false, true, true, false]\n[true, true, true, false, true, false]\n[true, range 1..4 1...4]\n[true, false, false, true]\n[10, 20, 2]\n18.5\n35\n', r"""
+var r = 1..4
+var e = 4..1
+var x = 1...4
+var d = 4...1
+System.print([r, x, e, d])
+System.print([r.from, r.to, r.min, r.max, r.isInclusive, x.isInclusive, e.min, e.max])
+System.print([r.count, x.count, e.count, d.count, (1.5...4.5).count])
+System.print([r.contains(1), r.contains(4), r.contains(5), r.contains(2.5), e.contains(2), e.contains(2.5), x.contains(4), d.contains(1), d.contains(2), (1.5..3.5).contains(2.5), (1.5..3.5).contains(2)])
+System.print([r is Range, r is Sequence, r is Object, 1 is Range, Range is Class, Range is Sequence])
+var rc = Range
+System.print([r is rc, "range %(r) %(x)"])
+System.print([r == 1..4, r == e, x == 1..3, r != x])
+var m = {}
+m[r] = 10
+m[1...4] = 20
+System.print([m[1..4], m[x], m.count])
+var total = 0
+for (i in 3..1) total = total + i
+for (i in 3...1) total = total + i
+for (i in 1.5..3.5) total = total + i
+System.print(total)
+var sum = 0
+for (v in r) sum = sum + v
+for (v in e) sum = sum + v
+for (v in x) sum = sum + v
+for (v in d) sum = sum + v
+System.print(sum)
+"""),
     ("control_flow_and_values", "12\n10\nabcd\ntrue\nnull\nxy\ntrue\nyes\n5\n", r"""
 var total = 0
 for (i in 1..5) {
@@ -680,6 +709,9 @@ System.print(total)
             ("Fiber.yield(1)\n", "outside a fiber"),
             ("var x = 1\nvar y = 2\nSystem.print(x is y)\n",
              "Right operand must be a class"),
+            ('System.print(1.."x")\n', "Right hand side of range must be a number"),
+            ("var x = \"a\"\nSystem.print(x..2)\n",
+             "Left hand side of range must be a number"),
         ]
         for source, needle in runtime_errors:
             src = os.path.join(tmp, "rt.wren")

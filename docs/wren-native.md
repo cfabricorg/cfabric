@@ -101,6 +101,11 @@ Supported:
   closures inside methods capture the receiver so `this`, fields and bare
   method calls continue to work. Closures print and stringify as `<fn>`, and
   `Fn.new(existingFn)` returns the existing closure.
+- First-class ranges `a..b` / `a...b` backed by GC-managed `Range` values:
+  `from`, `to`, `min`, `max`, `isInclusive`, `contains(_)`, `count`,
+  `toString`/interpolation, value equality/hash for map keys, ascending or
+  descending `for` iteration, and fractional endpoints. `Range` participates in
+  `is` as a `Sequence` and `Object`.
 - Type tests `value is Type` over built-in classes (`Object`, `Class`,
   `Sequence`, `Num`, `String`, `Bool`, `Null`, `List`, `Map`, `Range`, `Fn`,
   `Fiber`, `System`), user classes and inheritance chains. The right operand is
@@ -116,9 +121,9 @@ Supported:
 
 Explicitly outside this slice:
 
-- Ranges as values, `Fiber.abort`, dynamic/optional modules, cyclic imports,
-  foreign classes/methods, static fields, subscript operator methods, full
-  collection method sets and bitwise/shift operators. The `Fn` class is
+- `Fiber.abort`, dynamic/optional modules, cyclic imports, foreign
+  classes/methods, static fields, subscript operator methods, full collection
+  method sets and bitwise/shift operators. The `Fn` class is
   only supported through `Fn.new` closure creation and closure values/calls; it
   is not otherwise a first-class class object, and collection higher-order
   methods such as `List.map(_)` / `where(_)` are not implemented in the native
@@ -267,8 +272,10 @@ includes:
 - left-to-right side effects in a method call's arguments,
 - primitive number/string/boolean built-ins, string interpolation and `is`
   type tests across built-ins, user classes and inheritance,
-- list/map literals, indexing/assignment, list iteration, map rehashing and
-  mixed number/string/bool/null keys,
+- list/map literals, indexing/assignment, list and range iteration, map
+  rehashing and mixed number/string/bool/null keys,
+- first-class ranges: properties, contains/count, descending and fractional
+  iteration, interpolation, value equality and map keys,
 - closures and upvalues: mutable counters, nested capture chains, recursion,
   loop-variable fresh bindings, receiver/field capture, method block arguments,
   closure identity/arity/printing and interpolation inside closure bodies,
