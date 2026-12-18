@@ -186,6 +186,19 @@ static void macho_global_begin(void *ctx, const GlobalVar *var, bool initialized
     const char *name = object_global_name(id, local, &prefix);
     unsigned section = initialized ? M_DATA : M_BSS;
     if (var->thread_local) {
+        if (cf_target_windows()) {
+            /* Windows ARM64 PE TLS template: keep the frontend data-arena
+             * offset so the backend can address the variable directly. */
+            MachSection *td = &obj->sections[M_TLS];
+            macho_align(td, var->alignment ? (unsigned)var->alignment : cf_type_align(var->type));
+            if ((uint32_t)td->header.size < var->data_off)
+                macho_append(td, NULL, var->data_off - (uint32_t)td->header.size);
+            obj->current = td;
+            bool external = !var->is_static;
+            macho_define(obj, prefix, name, M_TLS, (uint32_t)td->header.size,
+                         external, external && var->weak, external ? var->visibility : VIS_DEFAULT);
+            return;
+        }
         if (arm64_elf_tls_target()) {
             /* ELF uses real .tdata/.tbss sections (internally M_TLS/M_TLV). */
             section = initialized ? M_TLS : M_TLV;

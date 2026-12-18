@@ -33,10 +33,11 @@ The runtime suite covers:
   and executables using 16-byte GOT descriptor pairs and `R_*_TLSDESC` dynamic
   relocations; the x86-64 local-static `_TLS_MODULE_BASE_`/DTPOFF32 sequence
   is supported too. Repeated references share one GOT pair per TLS symbol.
-  Hosted ELF32 ARMv7/RV32 images emit `PT_TLS`, `STT_TLS` symbols and
-  TP-relative GOT relocations (`R_ARM_TLS_TPOFF32`/`R_RISCV_TLS_TPREL32`);
-  ARMv7 is runtime-tested in QEMU including pthread isolation and `dlopen`
-  shared TLS, while RV32 is structurally tested. OpenBSD is separate: its `ld.so` lacks dynamic TLS
+  Hosted ELF32 ARMv7/RV32/i386 images emit `PT_TLS`, `STT_TLS` symbols and
+  TP-relative GOT relocations (`R_ARM_TLS_TPOFF32`/`R_RISCV_TLS_TPREL32`/
+  `R_386_TLS_TPOFF`); ARMv7 and i386 are runtime-tested in QEMU including
+  pthread isolation and `dlopen` shared TLS, while RV32 is structurally
+  tested. OpenBSD is separate: its `ld.so` lacks dynamic TLS
   relocation support, so its executables use static TP-relative GOT offsets,
   its shared TLS objects are not runtime-preloaded, and TLSDESC objects are
   rejected. The BSD structural suite (`tests/linker/test_bsd_elf.py`)

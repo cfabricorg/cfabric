@@ -22,6 +22,17 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **TLS matrix completion: i386 ELF32 and IA-32/ARM64 PE TLS**:
+  - Hosted i386 ELF32 executables and shared libraries now support TLS with
+    `PT_TLS`, `STT_TLS` symbols, GOT slots and `R_386_TLS_TPOFF` dynamic
+    relocations; covered by Linux QEMU pthread and `dlopen` tests and
+    structural ELF32 checks.
+  - Windows IA-32 PE32 and ARM64 PE32+ executables now emit `.tls` templates
+    and TLS directories; IA-32 accesses TLS through `FS:[0x2C]` and is
+    runtime-tested under Wine, while ARM64 accesses it through the TEB `x18`
+    pointer and is structurally tested.
+  - PE DLL TLS remains unsupported (executables use module index 0), as do
+    x86-64 Mach-O TLS and CFabric `-mtls-dialect=desc` codegen.
 - **TLS completion and cross-format parity**:
   - Deduplicated GOT `tls_index`/TLSDESC descriptor pairs per symbol in
     x86-64 ELF images and RV64 links (AArch64 already shared them), with a

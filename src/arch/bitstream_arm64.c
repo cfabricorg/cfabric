@@ -2388,6 +2388,17 @@ static void emit_one_core_arm64(IPCore *core) {
             break;
         }
         case OP_TLS_ADDR:
+            if (cf_target_windows()) {
+                if (n->aux)
+                    cf_die(0, "extern thread-local '%s' is not supported in Windows ARM64 PE images",
+                           g_cf.externs[n->imm].name);
+                const GlobalVar *var = &g_cf.globals[n->imm];
+                emit32(0xF9400000u | ((0x58u / 8u) << 10) | (18u << 5) | 0u); /* ldr x0,[x18,#0x58] */
+                emit32(0xF9400000u);                                         /* ldr x0,[x0] */
+                a_add_imm(0, 0, var->data_off);
+                a_store_call_result(n);
+                break;
+            }
             if (g_cf.cli_flags & CLI_HOSTED) {
                 if (arm64_elf_dynamic_tls()) {
                     /* General-dynamic TLS: x0 = &tls_index, call

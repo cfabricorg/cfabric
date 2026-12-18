@@ -1794,7 +1794,8 @@ enum CfX86FixKind {
     CF_X86_FIX_ABS_STRING,
     CF_X86_FIX_ABS_CORE,
     CF_X86_FIX_ABS_EXTERN,
-    CF_X86_FIX_LBL_ABS32
+    CF_X86_FIX_LBL_ABS32,
+    CF_X86_FIX_ABS_TLS
 };
 uint32_t cf_x86_fixup_count(void);
 void     cf_x86_fixup_get(uint32_t index, uint32_t *patch_off, uint32_t *kind, uint32_t *target);

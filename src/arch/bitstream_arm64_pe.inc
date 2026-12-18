@@ -137,8 +137,13 @@ static int arm_pe_export_cmp(const void *a, const void *b) {
 
 /* Write a PE32+ image from a finished MachObject. */
 static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
-    if (obj->sections[M_TLV].header.size || obj->sections[M_TLS].header.size) {
-        fprintf(stderr, "cfabric: thread-local storage is not supported in Windows ARM64 images\n");
+    if (obj->sections[M_TLV].header.size) {
+        fprintf(stderr, "cfabric: thread-local descriptors are not supported in Windows ARM64 images\n");
+        return 1;
+    }
+    bool has_tls = obj->sections[M_TLS].header.size != 0;
+    if (dll && has_tls) {
+        fprintf(stderr, "cfabric: Windows ARM64 DLL TLS is not supported yet\n");
         return 1;
     }
     uint32_t syms = obj->symbol_count;
@@ -292,6 +297,12 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
     }
     uint32_t data_total = arm_pe_align(data_off, 16u);
 
+    uint32_t tls_src_size = has_tls ? (uint32_t)obj->sections[M_TLS].header.size : 0u;
+    uint32_t tls_raw_size = has_tls ? arm_pe_align(tls_src_size, 16u) : 0u;
+    uint32_t tls_index_off = tls_raw_size;
+    uint32_t tls_dir_off = arm_pe_align(tls_raw_size + 4u, 8u);
+    uint32_t tls_size = has_tls ? arm_pe_align(tls_dir_off + 40u, 16u) : 0u;
+
     /* ---- Base relocations for absolute data pointers -------------------- */
     uint32_t nrel = 0;
     for (uint32_t ri = 0; ri < obj->sections[M_DATA].header.nreloc; ri++) {
@@ -310,9 +321,12 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
     uint32_t text_rva = ARM_PE_SECTION;
     uint32_t rdata_rva = arm_pe_align(text_rva + text_size, ARM_PE_SECTION);
     uint32_t data_rva = arm_pe_align(rdata_rva + rdata_size, ARM_PE_SECTION);
-    uint32_t reloc_rva = arm_pe_align(data_rva + data_total, ARM_PE_SECTION);
+    uint32_t tls_rva = has_tls ? arm_pe_align(data_rva + data_total, ARM_PE_SECTION) : 0u;
+    uint32_t reloc_rva = arm_pe_align(has_tls ? tls_rva + tls_size : data_rva + data_total,
+                                      ARM_PE_SECTION);
+    uint32_t image_end = has_tls ? tls_rva + tls_size : data_rva + data_total;
     uint32_t image_size = reloc_size ? arm_pe_align(reloc_rva + reloc_size, ARM_PE_SECTION)
-                                     : arm_pe_align(data_rva + data_total, ARM_PE_SECTION);
+                                     : arm_pe_align(image_end, ARM_PE_SECTION);
     uint64_t text_va = ARM_PE_BASE + text_rva;
     uint64_t rdata_va = ARM_PE_BASE + rdata_rva;
     uint64_t data_va = ARM_PE_BASE + data_rva;
@@ -326,7 +340,9 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
     uint8_t *text = calloc(1, text_size ? text_size : 1);
     uint8_t *rdata = calloc(1, rdata_size ? rdata_size : 1);
     uint8_t *data = calloc(1, data_total ? data_total : 1);
-    if (!text || !rdata || !data) cf_die(0, "cannot allocate Windows ARM64 sections");
+    uint8_t *tls = has_tls ? calloc(1, tls_size ? tls_size : 1) : NULL;
+    if (!text || !rdata || !data || (has_tls && !tls))
+        cf_die(0, "cannot allocate Windows ARM64 sections");
 
     /* ---- Copy code/strings/globals ------------------------------------- */
     cf_fabric_write_enable();
@@ -334,6 +350,17 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
     cf_fabric_exec_enable();
     if (const_size) memcpy(rdata + const_off, obj->sections[M_CONST].contents, const_size);
     if (data_size) memcpy(data, obj->sections[M_DATA].contents, data_size);
+    if (has_tls) {
+        if (tls_src_size && obj->sections[M_TLS].contents)
+            memcpy(tls, obj->sections[M_TLS].contents, tls_src_size);
+        arm_pe_put32(tls + tls_index_off, 0);
+        arm_pe_put64(tls + tls_dir_off + 0, ARM_PE_BASE + tls_rva);
+        arm_pe_put64(tls + tls_dir_off + 8, ARM_PE_BASE + tls_rva + tls_src_size);
+        arm_pe_put64(tls + tls_dir_off + 16, ARM_PE_BASE + tls_rva + tls_index_off);
+        arm_pe_put64(tls + tls_dir_off + 24, 0);
+        arm_pe_put32(tls + tls_dir_off + 32, 0);
+        arm_pe_put32(tls + tls_dir_off + 36, 0x00500000u);
+    }
 
     /* ---- Import stubs --------------------------------------------------- */
     for (uint32_t i = 0; i < pi.count; i++) {
@@ -536,11 +563,13 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
     uint32_t text_raw = arm_pe_align(text_size, ARM_PE_FILE_ALIGN);
     uint32_t rdata_raw = arm_pe_align(rdata_size, ARM_PE_FILE_ALIGN);
     uint32_t data_raw = arm_pe_align(data_total, ARM_PE_FILE_ALIGN);
+    uint32_t tls_raw = has_tls ? arm_pe_align(tls_size, ARM_PE_FILE_ALIGN) : 0u;
     uint32_t reloc_raw = reloc_size ? arm_pe_align(reloc_size, ARM_PE_FILE_ALIGN) : 0;
     uint32_t text_raw_off = ARM_PE_HEADERS;
     uint32_t rdata_raw_off = text_raw_off + text_raw;
     uint32_t data_raw_off = rdata_raw_off + rdata_raw;
-    uint32_t reloc_raw_off = data_raw_off + data_raw;
+    uint32_t tls_raw_off = data_raw_off + data_raw;
+    uint32_t reloc_raw_off = tls_raw_off + tls_raw;
 
     uint8_t header[ARM_PE_HEADERS];
     memset(header, 0, sizeof(header));
@@ -549,14 +578,14 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
     memcpy(header + 0x40, "PE\0\0", 4);
     uint8_t *coff = header + 0x44;
     arm_pe_put16(coff + 0, 0xAA64); /* IMAGE_FILE_MACHINE_ARM64 */
-    arm_pe_put16(coff + 2, (uint16_t)(3 + (reloc_size ? 1 : 0)));
+    arm_pe_put16(coff + 2, (uint16_t)(3 + (has_tls ? 1 : 0) + (reloc_size ? 1 : 0)));
     arm_pe_put16(coff + 16, 240);
     arm_pe_put16(coff + 18, dll ? 0x2022 : 0x0022);
     uint8_t *opt = coff + 20;
     arm_pe_put16(opt + 0, 0x20B);
     opt[2] = 1;
     arm_pe_put32(opt + 4, text_raw);
-    arm_pe_put32(opt + 8, rdata_raw + data_raw + reloc_raw);
+    arm_pe_put32(opt + 8, rdata_raw + data_raw + tls_raw + reloc_raw);
     arm_pe_put32(opt + 16, text_rva + entry_off);
     arm_pe_put32(opt + 20, text_rva);
     arm_pe_put64(opt + 24, ARM_PE_BASE);
@@ -584,16 +613,23 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
         arm_pe_put32(dirs + 8 + 12 * 8, data_rva);
         arm_pe_put32(dirs + 12 + 12 * 8, data_total);
     }
+    if (has_tls) {
+        arm_pe_put32(dirs + 9 * 8 + 0, tls_rva + tls_dir_off);
+        arm_pe_put32(dirs + 9 * 8 + 4, 40);
+    }
     if (reloc_size) {
         arm_pe_put32(dirs + 5 * 8, reloc_rva);
         arm_pe_put32(dirs + 5 * 8 + 4, reloc_size);
     }
     uint8_t *sec = opt + 240;
-    arm_pe_section_header(sec + 0, ".text", text_size, text_rva, text_raw, text_raw_off, 0x60000020);
-    arm_pe_section_header(sec + 40, ".rdata", rdata_size, rdata_rva, rdata_raw, rdata_raw_off, 0x40000040);
-    arm_pe_section_header(sec + 80, ".data", data_total, data_rva, data_raw, data_raw_off, 0xC0000040);
+    unsigned secidx = 0;
+    arm_pe_section_header(sec + 40u * secidx++, ".text", text_size, text_rva, text_raw, text_raw_off, 0x60000020);
+    arm_pe_section_header(sec + 40u * secidx++, ".rdata", rdata_size, rdata_rva, rdata_raw, rdata_raw_off, 0x40000040);
+    arm_pe_section_header(sec + 40u * secidx++, ".data", data_total, data_rva, data_raw, data_raw_off, 0xC0000040);
+    if (has_tls)
+        arm_pe_section_header(sec + 40u * secidx++, ".tls", tls_size, tls_rva, tls_raw, tls_raw_off, 0xC0000040);
     if (reloc_size)
-        arm_pe_section_header(sec + 120, ".reloc", reloc_size, reloc_rva, reloc_raw,
+        arm_pe_section_header(sec + 40u * secidx++, ".reloc", reloc_size, reloc_rva, reloc_raw,
                               reloc_raw_off, 0x42000040);
 
     FILE *f = fopen(path, "wb");
@@ -606,14 +642,15 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
     arm_pe_padded(f, text, text_size, text_raw);
     arm_pe_padded(f, rdata, rdata_size, rdata_raw);
     arm_pe_padded(f, data, data_total, data_raw);
+    if (has_tls) arm_pe_padded(f, tls, tls_size, tls_raw);
     if (reloc_size) arm_pe_padded(f, reloc_buf, reloc_size, reloc_raw);
     if (fclose(f) != 0) cf_die(0, "cannot finish '%s'", path);
-    free(text); free(rdata); free(data);
+    free(text); free(rdata); free(data); free(tls);
     free(reloc_buf); free(pi.sym_imp); free(exports); free(ename_off);
     return 0;
 
 fail:
-    free(text); free(rdata); free(data);
+    free(text); free(rdata); free(data); free(tls);
     free(reloc_buf); free(pi.sym_imp); free(exports); free(ename_off);
     return 1;
 }

@@ -990,7 +990,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
             if (!attrs ||
                 (g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_ARM64 &&
                  g_cf.target_arch != ARCH_RV64 && g_cf.target_arch != ARCH_ARM32 &&
-                 g_cf.target_arch != ARCH_RV32))
+                 g_cf.target_arch != ARCH_RV32 && g_cf.target_arch != ARCH_X86))
                 cf_die((int)cur_line(),
                        "_Thread_local requires x86-64, AArch64 or RV64 output");
             attrs->thread_local = true;

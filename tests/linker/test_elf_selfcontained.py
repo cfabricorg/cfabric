@@ -122,7 +122,9 @@ int main(void) { t += 3; z = 4; return t == 8 && z == 4 ? 0 : 1; }
         src = os.path.join(td, "tls.c")
         with open(src, "w") as f:
             f.write(source)
-        for target, machine, reltype in (("armv7-linux", 40, 19), ("riscv32-linux", 243, 3)):
+        for target, machine, reltype in (("armv7-linux", 40, 19),
+                                         ("riscv32-linux", 243, 3),
+                                         ("i386-linux", 3, 14)):
             for mode, args in (("exe", ["--exe"]), ("shared", ["-shared"])):
                 out = os.path.join(td, f"{target}-{mode}")
                 r = subprocess.run([CF, "--target=" + target] + args + ["-o", out, src],
@@ -160,7 +162,7 @@ int main(void) { t += 3; z = 4; return t == 8 && z == 4 ? 0 : 1; }
                     tags[tag] = val
                 # Executables use 12-byte RELA; ARM shared uses REL (8), RV32 RELA (12).
                 rela = True
-                if mode == "shared" and machine == 40:
+                if mode == "shared" and machine in (40, 3):
                     rela = False
                     rel_off, rel_sz = tags[17], tags[18]
                     stride = tags.get(19, 8) or 8

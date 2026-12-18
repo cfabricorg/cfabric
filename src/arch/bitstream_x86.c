@@ -38,7 +38,8 @@ enum X86FixKind {
     XF_ABS_STRING   = CF_X86_FIX_ABS_STRING,
     XF_ABS_CORE     = CF_X86_FIX_ABS_CORE,
     XF_ABS_EXTERN   = CF_X86_FIX_ABS_EXTERN,
-    XF_LBL_ABS32    = CF_X86_FIX_LBL_ABS32
+    XF_LBL_ABS32    = CF_X86_FIX_LBL_ABS32,
+    XF_ABS_TLS      = CF_X86_FIX_ABS_TLS
 };
 
 /* Relocatable ELF32 output: absolute references and cross-symbol calls become
@@ -1051,6 +1052,29 @@ static void emit_core_code(IPCore *core) {
         case OP_GLOB_ADDR: {
             uint32_t rd = dst_int_reg(n, X_EAX);
             mov_fix32((uint8_t)rd, XF_ABS_DATA, (uint32_t)n->imm);
+            store_int_dst(n, rd);
+            break;
+        }
+        case OP_TLS_ADDR: {
+            if (n->aux) cf_die(0, "IA-32 hosted TLS: extern thread-local is not supported yet");
+            if (cf_target_windows()) {
+                if (!x86_object_mode()) cf_die(0, "IA-32 TLS requires a hosted image or object");
+                const GlobalVar *var = &g_cf.globals[n->imm];
+                uint32_t rd = dst_int_reg(n, X_EAX);
+                eb(0x64); eb(0xA1); e32(0x2C);  /* mov eax, fs:[0x2c] */
+                eb(0x8B); eb(0x00);             /* mov eax, [eax] */
+                eb(0x05); e32(var->data_off);   /* add eax, tls offset */
+                if (rd != X_EAX) mov_rr((uint8_t)rd, X_EAX);
+                store_int_dst(n, rd);
+                break;
+            }
+            if (!x86_object_mode()) cf_die(0, "IA-32 TLS requires a hosted image or object");
+            uint32_t rd = dst_int_reg(n, X_EAX);
+            eb(0x65); eb(0xA1); e32(0);          /* mov eax, gs:[0] */
+            mov_fix32(X_ECX, XF_ABS_TLS, (uint32_t)n->imm);
+            eb(0x8B); modrm_mem(X_ECX, X_ECX, -1, 0, 0); /* mov ecx,[ecx] */
+            alu_rr(0, X_EAX, X_ECX);             /* add eax, ecx */
+            if (rd != X_EAX) mov_rr((uint8_t)rd, X_EAX);
             store_int_dst(n, rd);
             break;
         }

@@ -22,7 +22,7 @@
 
 enum {
     XF_IMG_REL_CODE, XF_IMG_ABS_CODE, XF_IMG_ABS_DATA, XF_IMG_ABS_STRING,
-    XF_IMG_REL_EXT, XF_IMG_ABS_EXT
+    XF_IMG_REL_EXT, XF_IMG_ABS_EXT, XF_IMG_ABS_TLS
 };
 
 typedef struct {
@@ -31,6 +31,7 @@ typedef struct {
     uint8_t  is_var;
     uint32_t target;     /* resolved code/data/string offset or import index */
     int64_t  addend;
+    uint32_t tls_slot;
     char    *name;       /* external symbol name when applicable */
 } X86FixRec;
 
@@ -50,12 +51,14 @@ typedef struct {
     uint8_t  is_code;
     uint8_t  is_static;
     uint8_t  is_export;
+    uint8_t  is_tls;
     uint32_t offset;     /* code or data offset in merged buffers */
 } X86Sym;
 
 typedef struct {
     uint8_t *code; uint32_t code_len, code_cap;
     uint8_t *data; uint32_t data_len, data_cap;
+    uint8_t *tls;  uint32_t tls_size;
     uint8_t *str;  uint32_t str_len,  str_cap;
     X86FixRec *fix; uint32_t nfix, fix_cap;
     X86PtrRec *ptr; uint32_t nptr, ptr_cap;
@@ -132,6 +135,9 @@ static const char *xg_dll_name(const char *export_name) {
 typedef struct {
     uint8_t *buf;
     uint32_t size, cap, cursor;
+    uint8_t *tls;
+    uint32_t tls_size, tls_cap;
+    bool active;
     X86PtrRec *ptrs;
     uint32_t nptr, cap_ptr;
 } X86DataBuild;
@@ -144,25 +150,50 @@ static void xd_need(X86DataBuild *d, uint32_t limit) {
     d->size = limit;
 }
 
+static void xd_tls_need(X86DataBuild *d, uint32_t limit) {
+    if (limit <= d->tls_cap) return;
+    uint32_t cap = d->tls_cap ? d->tls_cap : 64;
+    while (cap < limit) cap *= 2;
+    uint8_t *p = realloc(d->tls, cap);
+    if (!p) cf_die(0, "cannot allocate IA-32 TLS template");
+    memset(p + d->tls_cap, 0, cap - d->tls_cap);
+    d->tls = p; d->tls_cap = cap;
+}
 static void xd_begin(void *ctx, const GlobalVar *var, bool initialized) {
     X86DataBuild *d = ctx;
     (void)initialized;
     d->cursor = var->data_off;
-    xd_need(d, d->cursor);
+    d->active = var->thread_local;
+    if (d->active) {
+        xd_tls_need(d, d->cursor);
+        if (d->cursor > d->tls_size) d->tls_size = d->cursor;
+    } else xd_need(d, d->cursor);
 }
 static void xd_zeros(void *ctx, uint32_t count) {
     X86DataBuild *d = ctx;
-    xd_need(d, d->cursor + count);
+    if (d->active) {
+        xd_tls_need(d, d->cursor + count);
+        if (d->cursor + count > d->tls_size) d->tls_size = d->cursor + count;
+        memset(d->tls + d->cursor, 0, count);
+    } else xd_need(d, d->cursor + count);
     d->cursor += count;
 }
 static void xd_bytes(void *ctx, const uint8_t *bytes, uint32_t count) {
     X86DataBuild *d = ctx;
-    xd_need(d, d->cursor + count);
-    if (bytes) memcpy(d->buf + d->cursor, bytes, count);
+    if (d->active) {
+        xd_tls_need(d, d->cursor + count);
+        if (bytes) memcpy(d->tls + d->cursor, bytes, count);
+        else memset(d->tls + d->cursor, 0, count);
+        if (d->cursor + count > d->tls_size) d->tls_size = d->cursor + count;
+    } else {
+        xd_need(d, d->cursor + count);
+        if (bytes) memcpy(d->buf + d->cursor, bytes, count);
+    }
     d->cursor += count;
 }
 static void xd_pointer(void *ctx, const GlobalInit *init) {
     X86DataBuild *d = ctx;
+    if (d->active) cf_die(0, "pointer initializers in IA-32 TLS variables are not supported yet");
     uint32_t width = cf_mem_width(init->mem_kind);
     xd_need(d, d->cursor + width);
     d->ptrs = xgrow(d->ptrs, &d->cap_ptr, d->nptr + 1, sizeof(*d->ptrs));
@@ -237,6 +268,15 @@ static int xg_snapshot_unit(X86Agg *agg) {
             rec.kind = XF_IMG_ABS_CODE;
             rec.target = code_base + cf_x86_label_offset(target);
             break;
+        case CF_X86_FIX_ABS_TLS: {
+            char nm[64];
+            const GlobalVar *gv = &g_cf.globals[target];
+            if (gv->is_static) snprintf(nm, sizeof(nm), "cf.local.data.%u", target);
+            else snprintf(nm, sizeof(nm), "%s", gv->name);
+            rec.kind = XF_IMG_ABS_TLS;
+            rec.name = xg_strdup(nm);
+            break;
+        }
         case CF_X86_FIX_EXTERN_REL32:
         case CF_X86_FIX_ABS_EXTERN: {
             if (target >= g_cf.extern_count) {
@@ -296,7 +336,24 @@ static int xg_snapshot_unit(X86Agg *agg) {
         agg->ptr = xgrow(agg->ptr, &agg->ptr_cap, agg->nptr + 1, sizeof(*agg->ptr));
         agg->ptr[agg->nptr++] = rec;
     }
-    free(xd.buf); free(xd.ptrs);
+    uint32_t tls_size = xd.tls_size;
+    for (uint32_t i = 0; i < g_cf.global_count; i++) {
+        const GlobalVar *var = &g_cf.globals[i];
+        if (!var->replacement && var->thread_local && var->data_off + var->byte_size > tls_size)
+            tls_size = var->data_off + var->byte_size;
+    }
+    uint32_t tls_base = agg->tls_size;
+    if (tls_size) {
+        uint32_t cap = agg->tls_size + tls_size;
+        uint8_t *t = realloc(agg->tls, cap);
+        if (!t) cf_die(0, "cannot allocate IA-32 TLS template");
+        agg->tls = t;
+        memset(agg->tls + agg->tls_size, 0, tls_size);
+        if (xd.tls && xd.tls_size)
+            memcpy(agg->tls + agg->tls_size, xd.tls, xd.tls_size < tls_size ? xd.tls_size : tls_size);
+        agg->tls_size += tls_size;
+    }
+    free(xd.tls); free(xd.buf); free(xd.ptrs);
 
     /* Snapshot symbols. */
     for (uint32_t i = 0; i < g_cf.core_count; i++) {
@@ -337,7 +394,8 @@ static int xg_snapshot_unit(X86Agg *agg) {
         sym.is_code = 0;
         sym.is_static = var->is_static ? 1 : 0;
         sym.is_export = (!var->is_static && strstr(sym.name, "__cf_") == NULL) ? 1 : 0;
-        sym.offset = data_base + var->data_off;
+        sym.is_tls = var->thread_local ? 1 : 0;
+        sym.offset = var->thread_local ? tls_base + var->data_off : data_base + var->data_off;
         agg->sym = xgrow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
         agg->sym[agg->nsym++] = sym;
     }
@@ -527,6 +585,12 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
         qsort(exports, nexp, sizeof(*exports), xg_export_cmp);
     }
 
+    bool has_tls = agg->tls_size != 0;
+    if (dll && has_tls) {
+        fprintf(stderr, "cfabric: Windows PE32 DLL TLS is not supported yet\n");
+        return 1;
+    }
+
     /* Layout .text. */
     uint32_t code_size = xg_align(agg->code_len, 16u);
     uint32_t thunk_off = code_size;
@@ -607,10 +671,17 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
     }
     uint32_t data_total = xg_align(data_off, 16u);
 
+    uint32_t tls_raw_size = has_tls ? xg_align(agg->tls_size, 16u) : 0u;
+    uint32_t tls_index_off = tls_raw_size;
+    uint32_t tls_dir_off = xg_align(tls_raw_size + 4u, 4u);
+    uint32_t tls_size = has_tls ? xg_align(tls_dir_off + 24u, 16u) : 0u;
+
     uint32_t text_rva = X86_PE_SECTION;
     uint32_t rdata_rva = xg_align(text_rva + text_size, X86_PE_SECTION);
     uint32_t data_rva = xg_align(rdata_rva + rdata_size, X86_PE_SECTION);
-    uint32_t reloc_rva = xg_align(data_rva + data_total, X86_PE_SECTION);
+    uint32_t tls_rva = has_tls ? xg_align(data_rva + data_total, X86_PE_SECTION) : 0u;
+    uint32_t reloc_rva = xg_align(has_tls ? tls_rva + tls_size : data_rva + data_total,
+                                  X86_PE_SECTION);
     uint64_t text_va = X86_PE_BASE + text_rva;
     uint64_t rdata_va = X86_PE_BASE + rdata_rva;
     uint64_t data_va = X86_PE_BASE + data_rva;
@@ -618,10 +689,22 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
     uint8_t *text = calloc(1, text_size ? text_size : 1);
     uint8_t *rdata = calloc(1, rdata_size ? rdata_size : 1);
     uint8_t *data = calloc(1, data_total ? data_total : 1);
-    if (!text || !rdata || !data) cf_die(0, "cannot allocate x86 PE sections");
+    uint8_t *tls = has_tls ? calloc(1, tls_size ? tls_size : 1) : NULL;
+    if (!text || !rdata || !data || (has_tls && !tls))
+        cf_die(0, "cannot allocate x86 PE sections");
     if (agg->code_len) memcpy(text, agg->code, agg->code_len);
     if (const_size) memcpy(rdata + const_off, agg->str, const_size);
     if (data_size) memcpy(data, agg->data, data_size);
+    if (has_tls) {
+        if (agg->tls_size) memcpy(tls, agg->tls, agg->tls_size);
+        xg_put32(tls + tls_index_off, 0);
+        xg_put32(tls + tls_dir_off + 0, (uint32_t)(X86_PE_BASE + tls_rva));
+        xg_put32(tls + tls_dir_off + 4, (uint32_t)(X86_PE_BASE + tls_rva + agg->tls_size));
+        xg_put32(tls + tls_dir_off + 8, (uint32_t)(X86_PE_BASE + tls_rva + tls_index_off));
+        xg_put32(tls + tls_dir_off + 12, 0);
+        xg_put32(tls + tls_dir_off + 16, 0);
+        xg_put32(tls + tls_dir_off + 20, 0x00500000u);
+    }
 
     /* Base relocations are needed for DLL absolute immediates/pointers. */
     X86RelLoc *rlocs = NULL;
@@ -771,17 +854,20 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
     uint32_t reloc_size = 0;
     uint8_t *reloc_buf = NULL;
     if (dll) reloc_buf = xg_base_relocs(rlocs, nrlocs, &reloc_size);
+    uint32_t image_end = has_tls ? tls_rva + tls_size : data_rva + data_total;
     uint32_t image_size = reloc_size ? xg_align(reloc_rva + reloc_size, X86_PE_SECTION)
-                                     : xg_align(data_rva + data_total, X86_PE_SECTION);
+                                     : xg_align(image_end, X86_PE_SECTION);
 
     uint32_t text_raw = xg_align(text_size, X86_PE_FILE_ALIGN);
     uint32_t rdata_raw = xg_align(rdata_size, X86_PE_FILE_ALIGN);
     uint32_t data_raw = xg_align(data_total, X86_PE_FILE_ALIGN);
+    uint32_t tls_raw = has_tls ? xg_align(tls_size, X86_PE_FILE_ALIGN) : 0u;
     uint32_t reloc_raw = reloc_size ? xg_align(reloc_size, X86_PE_FILE_ALIGN) : 0;
     uint32_t text_raw_off = X86_PE_HEADERS;
     uint32_t rdata_raw_off = text_raw_off + text_raw;
     uint32_t data_raw_off = rdata_raw_off + rdata_raw;
-    uint32_t reloc_raw_off = data_raw_off + data_raw;
+    uint32_t tls_raw_off = data_raw_off + data_raw;
+    uint32_t reloc_raw_off = tls_raw_off + tls_raw;
 
     uint8_t header[X86_PE_HEADERS];
     memset(header, 0, sizeof(header));
@@ -790,14 +876,14 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
     memcpy(header + 0x40, "PE\0\0", 4);
     uint8_t *coff = header + 0x44;
     xg_put16(coff + 0, 0x014C); /* IMAGE_FILE_MACHINE_I386 */
-    xg_put16(coff + 2, (uint16_t)(3 + (reloc_size ? 1 : 0)));
+    xg_put16(coff + 2, (uint16_t)(3 + (has_tls ? 1 : 0) + (reloc_size ? 1 : 0)));
     xg_put16(coff + 16, 224);
     xg_put16(coff + 18, dll ? 0x2102 : 0x0102);
     uint8_t *opt = coff + 20;
     xg_put16(opt + 0, 0x10B); /* PE32 */
     opt[2] = 1;
     xg_put32(opt + 4, text_raw);
-    xg_put32(opt + 8, rdata_raw + data_raw + reloc_raw);
+    xg_put32(opt + 8, rdata_raw + data_raw + tls_raw + reloc_raw);
     xg_put32(opt + 16, text_rva + entry_off);
     xg_put32(opt + 20, text_rva);
     xg_put32(opt + 24, data_rva);
@@ -826,16 +912,23 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
         xg_put32(dirs + 12 * 8, data_rva);
         xg_put32(dirs + 12 * 8 + 4, data_total);
     }
+    if (has_tls) {
+        xg_put32(dirs + 9 * 8 + 0, tls_rva + tls_dir_off);
+        xg_put32(dirs + 9 * 8 + 4, 24);
+    }
     if (reloc_size) {
         xg_put32(dirs + 5 * 8, reloc_rva);
         xg_put32(dirs + 5 * 8 + 4, reloc_size);
     }
     uint8_t *sec = opt + 224;
-    xg_section_hdr(sec + 0, ".text", text_size, text_rva, text_raw, text_raw_off, 0x60500020);
-    xg_section_hdr(sec + 40, ".rdata", rdata_size, rdata_rva, rdata_raw, rdata_raw_off, 0x40400040);
-    xg_section_hdr(sec + 80, ".data", data_total, data_rva, data_raw, data_raw_off, 0xC0400040);
+    unsigned secidx = 0;
+    xg_section_hdr(sec + 40u * secidx++, ".text", text_size, text_rva, text_raw, text_raw_off, 0x60500020);
+    xg_section_hdr(sec + 40u * secidx++, ".rdata", rdata_size, rdata_rva, rdata_raw, rdata_raw_off, 0x40400040);
+    xg_section_hdr(sec + 40u * secidx++, ".data", data_total, data_rva, data_raw, data_raw_off, 0xC0400040);
+    if (has_tls)
+        xg_section_hdr(sec + 40u * secidx++, ".tls", tls_size, tls_rva, tls_raw, tls_raw_off, 0xC0400040);
     if (reloc_size)
-        xg_section_hdr(sec + 120, ".reloc", reloc_size, reloc_rva, reloc_raw,
+        xg_section_hdr(sec + 40u * secidx++, ".reloc", reloc_size, reloc_rva, reloc_raw,
                        reloc_raw_off, 0x42400040);
 
     FILE *f = fopen(path, "wb");
@@ -847,11 +940,12 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
     xg_pad_write(f, text, text_size, text_raw);
     xg_pad_write(f, rdata, rdata_size, rdata_raw);
     xg_pad_write(f, data, data_total, data_raw);
+    if (has_tls) xg_pad_write(f, tls, tls_size, tls_raw);
     if (reloc_size) xg_pad_write(f, reloc_buf, reloc_size, reloc_raw);
     if (fclose(f) != 0) cf_die(0, "cannot finish '%s'", path);
 
     #undef XG_ADD_RELOC
-    free(rlocs); free(reloc_buf); free(text); free(rdata); free(data);
+    free(rlocs); free(reloc_buf); free(text); free(rdata); free(data); free(tls);
     free(exports); free(ename_off);
     return 0;
 }
@@ -862,7 +956,7 @@ static int xg_single_agg(X86Agg *agg) {
 }
 
 static void xg_free(X86Agg *agg) {
-    free(agg->code); free(agg->data); free(agg->str);
+    free(agg->code); free(agg->data); free(agg->tls); free(agg->str);
     for (uint32_t i = 0; i < agg->nfix; i++) free(agg->fix[i].name);
     for (uint32_t i = 0; i < agg->nptr; i++) free(agg->ptr[i].name);
     for (uint32_t i = 0; i < agg->nsym; i++) free(agg->sym[i].name);
@@ -1198,6 +1292,12 @@ static int xg_e32_imp(X86E32Import *im, uint32_t *n, const char *name) {
 
 static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char *soname) {
     if (!shared && !agg->has_main) { fprintf(stderr, "cfabric: --exe requires main()\n"); return 1; }
+    uint32_t ntls_fix = 0, ntls_syms = 0;
+    for (uint32_t i = 0; i < agg->nfix; i++)
+        if (agg->fix[i].kind == XF_IMG_ABS_TLS) agg->fix[i].tls_slot = ntls_fix++;
+    for (uint32_t i = 0; i < agg->nsym; i++)
+        if (agg->sym[i].is_tls) ntls_syms++;
+    bool has_tls = agg->tls_size != 0 || ntls_syms != 0;
     X86E32Import *im = calloc(512, sizeof(*im));
     uint32_t nimp = 0;
     if (!im) cf_die(0, "out of memory");
@@ -1266,7 +1366,8 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
     const char *libc = cf_elf_libc_soname();
     const char *soname_s = soname && *soname ? soname : "libcfabric.so";
     uint32_t interp_size = shared ? 0 : (uint32_t)strlen(interp) + 1;
-    uint32_t hdr_size = 52u + (shared ? 4u : 5u) * 32u;
+    uint32_t phnum = (shared ? 4u : 5u) + (has_tls ? 1u : 0u);
+    uint32_t hdr_size = 52u + phnum * 32u;
     uint32_t interp_off = hdr_size;
     uint32_t text_off = shared ? xg_align(hdr_size, 16)
                                : xg_align(interp_off + interp_size, 16);
@@ -1289,11 +1390,12 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
         for (uint32_t i = 0; i < agg->nfix; i++) {
             uint8_t k = agg->fix[i].kind;
             if (k == XF_IMG_ABS_CODE || k == XF_IMG_ABS_DATA ||
-                k == XF_IMG_ABS_STRING || k == XF_IMG_ABS_EXT) ntextrel++;
+                k == XF_IMG_ABS_STRING || k == XF_IMG_ABS_EXT ||
+                k == XF_IMG_ABS_TLS) ntextrel++;
         }
         ntextrel += nimp; /* absolute address in each import thunk */
     }
-    uint32_t nrel = shared ? (nimp + ntextrel + agg->nptr) : nimp;
+    uint32_t nrel = (shared ? (nimp + ntextrel + agg->nptr) : nimp) + ntls_fix;
     uint32_t rel_entsize = shared ? 8u : 12u;
 
     size_t dcap = 64 + (size_t)(nimp + nexports + 1) * (CF_IDENT_SIZE + 8);
@@ -1322,7 +1424,7 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
     }
     uint32_t dynstr_off = xg_align(const_off + const_size, 4);
     uint32_t dynsym_off = xg_align(dynstr_off + dlen, 4);
-    uint32_t nsyms = 1 + nimp + nexports;
+    uint32_t nsyms = 1 + nimp + nexports + ntls_syms;
     uint32_t dynsym_size = nsyms * 16u;
     uint32_t nbucket = (nimp + nexports) ? nimp + nexports : 1;
     uint32_t hash_off = xg_align(dynsym_off + dynsym_size, 4);
@@ -1333,13 +1435,19 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
     uint32_t data_off = xg_align(rx_end, X86_PE_SECTION);
     uint32_t got_off = xg_align(agg->data_len, 4);
     uint32_t got_size = nimp * 4u;
-    uint32_t dynamic_rel = xg_align(got_off + got_size, 4);
+    uint32_t tls_got_off = xg_align(got_off + got_size, 4);
+    uint32_t tls_got_size = ntls_fix * 4u;
+    uint32_t dynamic_rel = xg_align(tls_got_off + tls_got_size, 4);
     uint32_t ndyn = shared ? 12u : 10u;
     uint32_t dynamic_size = ndyn * 8u;
-    uint32_t rw_file_size = dynamic_rel + dynamic_size;
+    uint32_t tls_file_rel = xg_align(dynamic_rel + dynamic_size, 4);
+    uint32_t tls_file_off = data_off + tls_file_rel;
+    uint32_t rw_file_size = tls_file_rel + agg->tls_size;
     uint32_t rw_memsz = xg_align(rw_file_size, X86_PE_SECTION);
     uint64_t rw_va = base + data_off;
     uint64_t got_va = rw_va + got_off;
+    uint64_t tls_got_va = rw_va + tls_got_off;
+    uint64_t tls_va = rw_va + tls_file_rel;
     uint64_t dynamic_va = rw_va + dynamic_rel;
     uint64_t dynstr_va = base + dynstr_off;
     uint64_t dynsym_va = base + dynsym_off;
@@ -1347,12 +1455,31 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
     uint64_t rela_va = base + rela_off;
     uint64_t file_size = (uint64_t)data_off + rw_file_size;
 
+    uint32_t *tls_dynidx = calloc(agg->nsym ? agg->nsym : 1, sizeof(*tls_dynidx));
+    if (!tls_dynidx) cf_die(0, "out of memory");
+    uint32_t tls_dyn_base = 1 + nimp + nexports;
+    uint32_t tls_pos = 0;
+    for (uint32_t i = 0; i < agg->nsym; i++)
+        if (agg->sym[i].is_tls) tls_dynidx[i] = tls_dyn_base + tls_pos++;
+    for (uint32_t i = 0; i < agg->nfix; i++) {
+        X86FixRec *f = &agg->fix[i];
+        if (f->kind != XF_IMG_ABS_TLS) continue;
+        uint32_t sid = UINT32_MAX;
+        for (uint32_t k = 0; k < agg->nsym; k++)
+            if (agg->sym[k].is_tls && f->name && !strcmp(agg->sym[k].name, f->name)) { sid = k; break; }
+        if (sid == UINT32_MAX) {
+            fprintf(stderr, "cfabric: missing IA-32 TLS symbol '%s'\n", f->name ? f->name : "?");
+            free(tls_dynidx); free(im); free(exports); return 1;
+        }
+        f->target = tls_dynidx[sid];
+    }
     uint8_t *file = calloc((size_t)file_size, 1);
     if (!file) cf_die(0, "out of memory");
     if (interp_size) memcpy(file + interp_off, interp, interp_size);
     if (agg->code_len) memcpy(file + text_off, agg->code, agg->code_len);
     if (const_size) memcpy(file + const_off, agg->str, const_size);
     if (agg->data_len) memcpy(file + data_off, agg->data, agg->data_len);
+    if (agg->tls_size) memcpy(file + tls_file_off, agg->tls, agg->tls_size);
     memcpy(file + dynstr_off, dynstr, dlen);
 
     for (uint32_t i = 0; i < nimp; i++) {
@@ -1388,6 +1515,11 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
         case XF_IMG_ABS_EXT:
             xg_put32(file + text_off + f->off, (uint32_t)(text_va + im[f->target].thunk_off));
             break;
+        case XF_IMG_ABS_TLS: {
+            uint32_t slot_va = (uint32_t)(tls_got_va + f->tls_slot * 4u);
+            xg_put32(file + text_off + f->off, slot_va);
+            break;
+        }
         default: break;
         }
     }
@@ -1449,9 +1581,19 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
                                           : (uint32_t)(rw_va + exports[i].offset);
         xg_put32(s + 4, val);
     }
+    for (uint32_t i = 0; i < agg->nsym; i++) {
+        if (!agg->sym[i].is_tls) continue;
+        uint8_t *s = file + dynsym_off + tls_dynidx[i] * 16u;
+        xg_put32(s, 0);
+        xg_put32(s + 4, agg->sym[i].offset);
+        xg_put32(s + 8, 0);
+        s[12] = 0x06; /* STB_LOCAL, STT_TLS */
+        s[13] = 0;
+        xg_put16(s + 14, 1);
+    }
     uint32_t *buckets = calloc(nbucket, 4), *chains = calloc(nsyms, 4);
     if (!buckets || !chains) cf_die(0, "out of memory");
-    for (uint32_t idx = 1; idx < nsyms; idx++) {
+    for (uint32_t idx = 1; idx <= nimp + nexports; idx++) {
         const char *nm = idx <= nimp ? im[idx - 1].name : exports[idx - 1 - nimp].name;
         uint32_t h = 0;
         for (const char *q = nm; *q; q++) {
@@ -1479,6 +1621,18 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
             uint8_t *r = file + rela_off + ri * 12u;
             xg_put32(r, (uint32_t)(got_va + im[i].got_off));
             xg_put32(r + 4, ((i + 1u) << 8) | 6u);
+            xg_put32(r + 8, 0);
+        }
+    }
+    if (!shared) {
+        for (uint32_t i = 0; i < agg->nfix; i++) {
+            X86FixRec *f = &agg->fix[i];
+            if (f->kind != XF_IMG_ABS_TLS) continue;
+            uint8_t *r = file + rela_off + ri * 12u;
+            xg_put32(r, (uint32_t)(tls_got_va + f->tls_slot * 4u));
+            xg_put32(r + 4, (f->target << 8) | 14u); /* R_386_TLS_TPOFF */
+            xg_put32(r + 8, 0);
+            ri++;
         }
     }
     if (shared) {
@@ -1491,7 +1645,8 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
             X86FixRec *f = &agg->fix[i];
             uint8_t k = f->kind;
             if (!(k == XF_IMG_ABS_CODE || k == XF_IMG_ABS_DATA ||
-                  k == XF_IMG_ABS_STRING || k == XF_IMG_ABS_EXT)) {
+                  k == XF_IMG_ABS_STRING || k == XF_IMG_ABS_EXT ||
+                  k == XF_IMG_ABS_TLS)) {
                 ri--; continue;
             }
             uint8_t *r = file + rela_off + ri * 8u;
@@ -1502,6 +1657,13 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
             uint8_t *r = file + rela_off + ri * 8u;
             xg_put32(r, (uint32_t)(rw_va + agg->ptr[i].off));
             xg_put32(r + 4, 8u);
+        }
+        for (uint32_t i = 0; i < agg->nfix; i++, ri++) {
+            X86FixRec *f = &agg->fix[i];
+            if (f->kind != XF_IMG_ABS_TLS) { ri--; continue; }
+            uint8_t *r = file + rela_off + ri * 8u;
+            xg_put32(r, (uint32_t)(tls_got_va + f->tls_slot * 4u));
+            xg_put32(r + 4, (f->target << 8) | 14u); /* R_386_TLS_TPOFF */
         }
     }
     uint8_t *dyn = file + data_off + dynamic_rel;
@@ -1535,19 +1697,19 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
         xg_put32(_p + 16, (fsz_)); xg_put32(_p + 20, (msz_)); \
         xg_put32(_p + 24, (flags_)); xg_put32(_p + 28, (al_)); \
     } while (0)
-    uint8_t *ph = file + 52;
+    uint8_t *ph = file + 52; unsigned phi = 0;
     if (shared) {
-        PH32(ph + 0 * 32, 1, 5, 0, base, rx_end, xg_align(rx_end, X86_PE_SECTION), X86_PE_SECTION);
-        PH32(ph + 1 * 32, 1, 6, data_off, rw_va, rw_file_size, rw_memsz, X86_PE_SECTION);
-        PH32(ph + 2 * 32, 2, 6, data_off + dynamic_rel, dynamic_va, dynamic_size, dynamic_size, 4);
-        PH32(ph + 3 * 32, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+        PH32(ph + phi++ * 32, 1, 5, 0, base, rx_end, xg_align(rx_end, X86_PE_SECTION), X86_PE_SECTION);
+        PH32(ph + phi++ * 32, 1, 6, data_off, rw_va, rw_file_size, rw_memsz, X86_PE_SECTION);
+        PH32(ph + phi++ * 32, 2, 6, data_off + dynamic_rel, dynamic_va, dynamic_size, dynamic_size, 4);
     } else {
-        PH32(ph + 0 * 32, 3, 4, interp_off, base + interp_off, interp_size, interp_size, 1);
-        PH32(ph + 1 * 32, 1, 5, 0, base, rx_end, xg_align(rx_end, X86_PE_SECTION), X86_PE_SECTION);
-        PH32(ph + 2 * 32, 1, 6, data_off, rw_va, rw_file_size, rw_memsz, X86_PE_SECTION);
-        PH32(ph + 3 * 32, 2, 6, data_off + dynamic_rel, dynamic_va, dynamic_size, dynamic_size, 4);
-        PH32(ph + 4 * 32, 0x6474e551u, 6, 0, 0, 0, 0, 16);
+        PH32(ph + phi++ * 32, 3, 4, interp_off, base + interp_off, interp_size, interp_size, 1);
+        PH32(ph + phi++ * 32, 1, 5, 0, base, rx_end, xg_align(rx_end, X86_PE_SECTION), X86_PE_SECTION);
+        PH32(ph + phi++ * 32, 1, 6, data_off, rw_va, rw_file_size, rw_memsz, X86_PE_SECTION);
+        PH32(ph + phi++ * 32, 2, 6, data_off + dynamic_rel, dynamic_va, dynamic_size, dynamic_size, 4);
     }
+    if (has_tls) PH32(ph + phi++ * 32, 7, 4, tls_file_off, tls_va, agg->tls_size, agg->tls_size, 16);
+    PH32(ph + phi++ * 32, 0x6474e551u, 6, 0, 0, 0, 0, 16);
     #undef PH32
     static const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 1, 1, 1, 0};
     memcpy(file, ident, 7);
@@ -1561,7 +1723,7 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
     xg_put32(file + 36, 0);
     xg_put16(file + 40, 52);
     xg_put16(file + 42, 32);
-    xg_put16(file + 44, shared ? 4 : 5);
+    xg_put16(file + 44, phnum);
     xg_put16(file + 46, 40);
     xg_put16(file + 48, 0);
     xg_put16(file + 50, 0);
@@ -1570,6 +1732,7 @@ static int xg_elf32_write(X86Agg *agg, const char *path, bool shared, const char
               fclose(out) == 0;
     if (!ok) fprintf(stderr, "cfabric: cannot write '%s'\n", path);
     free(file); free(dynstr); free(name_off); free(exp_name_off); free(im); free(exports);
+    free(tls_dynidx);
     return ok ? 0 : 1;
 }
 

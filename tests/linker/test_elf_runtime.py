@@ -573,6 +573,45 @@ def main():
                 run_vm("x86", irootfs, ikernel, ("sh 9 13 42 11", "EXIT=0"))
                 print(f"  [PASS] x86 IA-32 {label} under QEMU Linux")
 
+            itls = os.path.join(td, "i386_tls.c")
+            itls_lib = os.path.join(td, "i386_tls_lib.c")
+            itls_cli = os.path.join(td, "i386_tls_cli.c")
+            with open(itls, "w") as f:
+                f.write(
+                    "#include <pthread.h>\n#include <stdio.h>\n"
+                    "__thread int t = 5;\n"
+                    "static int bump(void) { static _Thread_local int l = 30; return ++l; }\n"
+                    "static void *worker(void *a) { (void)a; if (t != 5) return (void *)1; "
+                    "t = 9; return (void *)(long)t; }\n"
+                    "int main(void) { pthread_t th; void *r; t = 7; int a = bump(), b = bump(); "
+                    "if (pthread_create(&th, 0, worker, 0) || pthread_join(th, &r)) return 1; "
+                    "printf(\"i386tls %d %ld %d %d\\n\", t, (long)r, a, b); "
+                    "return t != 7 || (long)r != 9 || a != 31 || b != 32; }\n")
+            r = subprocess.run([CF, "--target=i386-linux", "--exe", "-o",
+                                os.path.join(irootfs, "app"), itls], env=env,
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            run_vm("x86", irootfs, ikernel, ("i386tls 7 9 31 32", "EXIT=0"))
+            with open(itls_lib, "w") as f:
+                f.write("__thread int lt = 6; static __thread int lz = 2; "
+                        "int bump(void) { lt += 2; lz += 1; return lt + lz; }\n")
+            with open(itls_cli, "w") as f:
+                f.write("#include <stdio.h>\nextern void *dlopen(const char *, int);\n"
+                        "extern void *dlsym(void *, const char *);\n"
+                        "int main(void) { void *h = dlopen(\"/sh.so\", 2); if (!h) return 1; "
+                        "int (*b)(void) = (int (*)(void))dlsym(h, \"bump\"); if (!b) return 2; "
+                        "printf(\"i386tls sh %d %d\\n\", b(), b()); return 0; }\n")
+            r = subprocess.run([CF, "--target=i386-linux", "-shared", "-o",
+                                os.path.join(irootfs, "sh.so"), itls_lib], env=env,
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            r = subprocess.run([CF, "--target=i386-linux", "--exe", "-o",
+                                os.path.join(irootfs, "app"), itls_cli], env=env,
+                               capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            run_vm("x86", irootfs, ikernel, ("i386tls sh 11 14", "EXIT=0"))
+            print("  [PASS] IA-32 hosted TLS (pthread isolation and dlopen shared TLS)")
+
             # ARM32 (armv7) hosted ELF32 executables, multi-TU, and shared libs.
             _, akernel, arootfs = prepare("armv7")
             arm_src = os.path.join(td, "arm.c")

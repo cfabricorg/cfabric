@@ -85,6 +85,21 @@ def main():
         assert r.returncode == 0, r.stderr
         r = run([READOBJ, "--file-headers", "--coff-imports", multi])
         assert "IMAGE_FILE_MACHINE_ARM64" in r.stdout and "ExitProcess" in r.stdout
+        arm_tls_src = ('#include <stdio.h>\n'
+                       '__thread int t = 5;\n'
+                       'static int bump(void) { static __thread int l = 30; return ++l; }\n'
+                       'int main(void) { t += 3; printf("tls %d %d\\n", t, bump()); '
+                       'return t != 8; }\n')
+        arm_tls = build(td, "aarch64-windows", ["--exe"], arm_tls_src, "arm64tls.exe", env)
+        r = run([READOBJ, "--file-headers", "--sections", arm_tls])
+        assert r.returncode == 0 and "IMAGE_FILE_MACHINE_ARM64" in r.stdout, r.stderr
+        assert "Name: .tls" in r.stdout, r.stdout
+        raw = open(arm_tls, "rb").read()
+        pe = int.from_bytes(raw[0x3C:0x40], "little"); coff = pe + 4; opt = coff + 20
+        tls_rva = int.from_bytes(raw[opt + 112 + 9 * 8:opt + 112 + 9 * 8 + 4], "little")
+        tls_sz = int.from_bytes(raw[opt + 112 + 9 * 8 + 4:opt + 112 + 9 * 8 + 8], "little")
+        assert tls_rva and tls_sz == 40, (hex(tls_rva), tls_sz)
+        print("[PASS] Windows ARM64 PE TLS directory structure")
 
         # IA-32 structural + Wine execution.
         x86 = build(td, "i386-windows", ["--exe"], hello, "i386.exe", env)
@@ -110,8 +125,25 @@ def main():
         with open(b, "w") as f: f.write(other)
         r = run([CF, "--target=i386-windows", "--link", "-o", xmulti, a, b], env=env)
         assert r.returncode == 0, r.stderr
+        tls_src = ('#include <stdio.h>\n'
+                   '__thread int t = 5;\n'
+                   'static _Thread_local int z;\n'
+                   'static int bump(void) { static __thread int l = 30; return ++l; }\n'
+                   'int main(void) { t += 3; z = 4; int a = bump(), b = bump(); '
+                   'printf("tls %d %d %d %d\\n", t, z, a, b); '
+                   'return t != 8 || z != 4 || a != 31 || b != 32; }\n')
+        xtls = build(td, "i386-windows", ["--exe"], tls_src, "i386tls.exe", env)
+        r = run([READOBJ, "--file-headers", xtls])
+        assert r.returncode == 0 and "IMAGE_FILE_MACHINE_I386" in r.stdout
+        raw = open(xtls, "rb").read()
+        pe = int.from_bytes(raw[0x3C:0x40], "little"); coff = pe + 4
+        opt = coff + 20
+        tls_rva = int.from_bytes(raw[opt + 96 + 9 * 8:opt + 96 + 9 * 8 + 4], "little")
+        tls_sz = int.from_bytes(raw[opt + 96 + 9 * 8 + 4:opt + 96 + 9 * 8 + 8], "little")
+        assert tls_rva and tls_sz == 24, (hex(tls_rva), tls_sz)
         print("[PASS] Windows ARM64 PE32+/COFF structure (exe, DLL, object, multi-TU)")
         print("[PASS] Windows IA-32 PE32/COFF structure (exe, DLL, object, multi-TU)")
+        print("[PASS] Windows IA-32 PE32 TLS directory structure")
 
         wine = None
         for cand in WINE_CANDIDATES:
@@ -123,6 +155,8 @@ def main():
                 wine = cand
                 break
         if wine:
+            pt = run([wine, xtls], env=dict(os.environ, WINEDEBUG="-all"))
+            assert pt.returncode == 0 and pt.stdout.replace("\r\n", "\n") == "tls 8 4 31 32\n", (pt.stdout, pt.stderr)
             p = run([wine, xmulti], env=dict(os.environ, WINEDEBUG="-all"))
             assert p.returncode == 0, p.returncode
             host = build(td, "i386-windows", ["--exe"],
