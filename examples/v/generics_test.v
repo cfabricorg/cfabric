@@ -11,7 +11,13 @@ fn apply_value[T](f Transform[T], x T) T {
 	return f[T](x)
 }
 
+fn (f Transform[T]) twice(x T) T {
+	return f(f(x))
+}
+
 fn test_generic_aliases() {
+	double := Transform[int](fn (x int) int { return x * 2 })
+	assert double.twice(3) == 12
 	assert apply_value[int](fn (x int) int { return x * 2 }, 9) == 18
 	assert apply_value[string](fn (s string) string { return s + '!' }, 'hi') == 'hi!'
 	batch := Batch[int]([2, 4, 6])

@@ -949,7 +949,10 @@ static int find_generic_function(uint16_t module, CfStr name, VType receiver, Cf
     CfStr receiver_name = {0};
     const VRecord *record = record_type(receiver) ? record_of(receiver) : NULL;
     VType collection = VT_VOID;
-    if (alias_type(receiver)) receiver_name = cf_str_cstr(alias_of(receiver)->name);
+    if (alias_type(receiver)) {
+        const VNamedType *alias = alias_of(receiver);
+        receiver_name = alias->generic ? generic_records.data[alias->generic - 1].name : cf_str_cstr(alias->name);
+    }
     else if (array_type(receiver) || map_type(receiver)) collection = receiver;
     else if (record) receiver_name = record->generic
         ? generic_records.data[record->generic - 1].name : cf_str_cstr(record->name);
@@ -972,6 +975,20 @@ static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, 
     return specialize_function(p, module, (VToken){name, V_NAME, line(p)}, receiver, false);
 }
 
+static bool bind_receiver_types(VType receiver, const VGenericFunction *generic, VTypeBindings *bindings) {
+    if (!generic->receiver_params) return true;
+    uint16_t id = alias_type(receiver) ? alias_of(receiver)->bindings :
+                  record_type(receiver) ? record_of(receiver)->bindings : 0;
+    if (!id) return false;
+    const VTypeBindings *source = &type_bindings.data[id - 1];
+    for (uint8_t i = 0; i < generic->receiver_params; i++) {
+        uint8_t slot = generic->receiver_slots[i];
+        if (slot >= source->params.count) return false;
+        bindings->types[i] = source->types[slot];
+    }
+    return true;
+}
+
 static VType inference_call_result(VParser *p, uint16_t module, VToken name, VType receiver,
                                    VLexer arguments, unsigned depth) {
     int function = find_function(p, module, name.text, receiver);
@@ -988,12 +1005,7 @@ static VType inference_call_result(VParser *p, uint16_t module, VToken name, VTy
         VType builtin = builtin_type(result.token);
         if (builtin) return builtin;
     }
-    if (generic.receiver_params) {
-        const VRecord *record = record_type(receiver) ? record_of(receiver) : NULL;
-        if (!record || !record->bindings) return VT_VOID;
-        for (uint8_t i = 0; i < generic.receiver_params; i++)
-            bindings.types[i] = type_bindings.data[record->bindings - 1].types[generic.receiver_slots[i]];
-    }
+    if (!bind_receiver_types(receiver, &generic, &bindings)) return VT_VOID;
     v_advance(&arguments);
     if (!infer_call_bindings(p, &generic, arguments, &bindings, VT_VOID, depth, NULL, 0)) return VT_VOID;
     VLexer saved = p->lex;
@@ -1015,16 +1027,13 @@ static int specialize_qualified_function(VParser *p, uint16_t module, VToken nam
                                          CfStr owner, bool explicit_types) {
     int index = find_generic_function(module, name.text, receiver, owner);
     if (index < 0) return -1;
-    const VRecord *record = record_type(receiver) ? record_of(receiver) : NULL;
     VGenericFunction declaration = generic_functions.data[index];
     const VGenericFunction *generic = &declaration;
     if (!generic->public && module != current_module(p))
         cf_die(name.line, "V: generic function '%.*s' is private", CF_STR_FMT(name.text));
-    if (generic->receiver_params && (!record || !record->bindings))
-        cf_die(name.line, "V: generic method requires a specialized receiver");
     VTypeBindings bindings = {.params = generic->type_params};
-    for (uint8_t i = 0; i < generic->receiver_params; i++)
-        bindings.types[i] = type_bindings.data[record->bindings - 1].types[generic->receiver_slots[i]];
+    if (!bind_receiver_types(receiver, generic, &bindings))
+        cf_die(name.line, "V: generic method requires a specialized receiver");
     if (explicit_types) {
         parse_type_arguments(p, &bindings, generic->receiver_params);
     } else if (generic->receiver_params < bindings.params.count) {
