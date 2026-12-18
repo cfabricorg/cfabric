@@ -148,7 +148,7 @@ typedef struct {
     uint16_t exit_slot, array_owner_slot;
     VType exit_type;
     VValue array_scope;
-    int startup_core, exit_core, failure_core;
+    int startup_core, exit_core, failure_core, interface_equal_core;
     uint32_t arguments_offset, allocations_offset, strings_offset, exit_callbacks_offset;
     uint32_t workers_offset;
     VType result_type, expected_enum, expected_integer, expected_record_reference, expected_branch;
@@ -369,6 +369,7 @@ static VFunction functions[MAX_CORES];
 static uint16_t function_heads[MAX_CORES], function_next[MAX_CORES];
 static VForeign foreign_functions[MAX_EXTERNS];
 static CF_VEC(VType) foreign_params;
+static CF_VEC(VType) interface_tags;
 static unsigned foreign_count;
 /* Layout can register more types while retaining pointers to earlier records. */
 static VRecord *record_blocks[V_MAX_RECORDS / V_RECORD_BLOCK];
@@ -1431,6 +1432,12 @@ static VType interface_tag(VType type) {
 }
 
 static VValue interface_value(VParser *p, VType type, VType tag, VValue payload) {
+    size_t i = 0;
+    while (i < interface_tags.count && interface_tags.data[i] != tag) i++;
+    if (i == interface_tags.count) {
+        V_RESERVE(interface_tags, i + 1, line(p), "V: cannot record interface types");
+        interface_tags.data[interface_tags.count++] = tag;
+    }
     VValue value = new_record(p, type);
     store_field(p, value, &sum_tag_field, constant(p, VT_INT, tag));
     VField field = {.type = payload.type, .offset = 8};
@@ -7633,6 +7640,65 @@ static VValue map_equality(VParser *p, VValue lhs, VValue rhs, int at) {
     return read_slot(p, VT_BOOL, result);
 }
 
+static VValue interface_equality(VParser *p, VValue lhs, VValue rhs, int at) {
+    if (p->interface_equal_core < 0) {
+        if (g_cf.core_count == MAX_CORES) cf_die(at, "V: too many functions for interface equality");
+        int id = p->interface_equal_core = (int)g_cf.core_count++;
+        functions[id] = (VFunction){0};
+        IPCore *core = &g_cf.cores[id];
+        cf_reset_core(core);
+        strcpy(core->name, ".Lcf_v_interface_equal");
+        core->is_static = true;
+        core->no_inline = true;
+        core->ret_type = abi_type(VT_BOOL);
+        core->num_params = 2;
+        core->param_offset = cf_reserve_param_types(2);
+        g_cf.param_types[core->param_offset] = abi_type(VT_POINTER);
+        g_cf.param_types[core->param_offset + 1] = abi_type(VT_POINTER);
+    }
+    return call(p, OP_CORE_CALL, p->interface_equal_core, VT_BOOL, (VValue[]){lhs, rhs}, 2, 2);
+}
+
+/* A comparison can precede the code that boxes its operands. Emit the
+ * dispatch after walking the reachable functions, when their tags are known. */
+static void lower_interface_equality(VParser *p) {
+    p->core = &g_cf.cores[p->interface_equal_core];
+    p->core->start_node = g_cf.node_count;
+    p->bindings = 0;
+    p->local = -1;
+    VValue lhs = read_slot(p, VT_POINTER, typed_slot(p, VT_POINTER));
+    VValue rhs = read_slot(p, VT_POINTER, typed_slot(p, VT_POINTER));
+    VValue tag = load_field(p, lhs, &sum_tag_field);
+    VValue other = load_field(p, rhs, &sum_tag_field);
+    uint32_t different = label(p), equal = label(p);
+    branch(p, OP_BRNZ, compare(p, CC_NE, tag, other).wire, different);
+    for (size_t i = 0; i < interface_tags.count; i++) {
+        VType type = interface_tags.data[i];
+        uint32_t next = label(p);
+        branch(p, OP_BRNZ, compare(p, CC_NE, tag, constant(p, VT_INT, type)).wire, next);
+        VField field = {.type = record_type(type) ? VT_POINTER : type, .offset = 8};
+        VValue a = load_field(p, lhs, &field), b = load_field(p, rhs, &field);
+        if (record_type(type)) {
+            branch(p, OP_BRNZ, compare(p, CC_EQ, a, b).wire, equal);
+            branch(p, OP_BRZ, a.wire, different);
+            branch(p, OP_BRZ, b.wire, different);
+            a.type = b.type = type;
+            p->file = record_of(type)->file;
+        }
+        VValue result = field_equality(p, a, b, line(p));
+        emit(p, OP_RET, FLAG_BOOL, 0, result.wire, WIRE_NONE, WIRE_NONE, 0);
+        mark(p, next);
+    }
+    /* Two empty interfaces have no concrete type. */
+    branch(p, OP_BRNZ, tag.wire, different);
+    mark(p, equal);
+    emit(p, OP_RET, FLAG_BOOL, 0, constant(p, VT_BOOL, true).wire, WIRE_NONE, WIRE_NONE, 0);
+    mark(p, different);
+    emit(p, OP_RET, FLAG_BOOL, 0, constant(p, VT_BOOL, false).wire, WIRE_NONE, WIRE_NONE, 0);
+    p->core->end_node = g_cf.node_count;
+    p->core->is_defined = true;
+}
+
 static VValue record_equality(VParser *p, VValue lhs, VValue rhs, int at) {
     rhs = coerce(p, lhs.type, rhs, at, false);
     const VRecord *record = record_of(lhs.type);
@@ -7642,7 +7708,8 @@ static VValue record_equality(VParser *p, VValue lhs, VValue rhs, int at) {
         VValue order = native_call(p, "memcmp", VT_INT, args, 3, 3);
         return compare(p, CC_EQ, order, constant(p, VT_INT, 0));
     }
-    if (record->is_union || record->is_interface || record->type == VT_ARRAY_VIEW)
+    if (record->is_interface) return interface_equality(p, lhs, rhs, at);
+    if (record->is_union || record->type == VT_ARRAY_VIEW)
         cf_die(at, "V: unsupported comparison of %s", type_name(lhs.type));
     enter(p);
     if (record->is_map) {
@@ -12939,12 +13006,13 @@ void v_compile_pipeline(const char *source, const char *path) {
     for (size_t i = 0; i < source_cflags.count; i++) free(source_cflags.data[i]);
     source_cflags.count = 0;
     VParser p = {.program = &program, .local = -1, .tests = v_is_test_file(path), .startup_core = -1, .exit_core = -1,
-                 .failure_core = -1,
+                 .failure_core = -1, .interface_equal_core = -1,
                  .arguments_offset = UINT32_MAX, .allocations_offset = UINT32_MAX, .strings_offset = UINT32_MAX,
                  .exit_callbacks_offset = UINT32_MAX, .workers_offset = UINT32_MAX};
     v_load_program(&program, path, source, builtin_c_condition, &p);
     v_check_output(&program, output_path);
     spawn_entries.count = 0;
+    interface_tags.count = 0;
     bound_header_calls.count = 0;
     for (VType type = VT_RECORD_BASE; type < VT_RECORD_BASE + record_count; type++) free(record_of(type)->fields);
     record_count = 0;

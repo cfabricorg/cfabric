@@ -387,6 +387,8 @@ Interface fields refer to the corresponding storage in the concrete receiver.
 Mutable fields require a mutable implementation field of the same type.
 Projecting to an embedded interface preserves these references. Reads through
 a typed nil pointer return the field type's default value.
+Interface equality compares concrete type tags first, then compares values
+of the same type. This also applies to array equality and searches.
 Sum types store a tag and the active variant inline. A variant converts to
 its sum type at a typed parameter, field, or return, or through an explicit
 conversion such as `SeparatorOptions(',')`. A `match` on a local sum value

@@ -3,6 +3,26 @@ module interfaces_test
 
 interface Context {}
 
+fn equal_contexts(left Context, right Context) bool {
+	return left == right
+}
+
+struct BoxedText {
+	text string
+}
+
+fn test_dynamic_interface_equality() {
+	assert equal_contexts(BoxedText{'same'}, BoxedText{'same'})
+	assert !equal_contexts(BoxedText{'same'}, BoxedText{'other'})
+	assert !equal_contexts(BoxedText{'same'}, 'same')
+	assert equal_contexts('same', 'sa' + 'me')
+	assert !equal_contexts(0, false)
+	assert equal_contexts(0.0, -0.0)
+	values := [Context(BoxedText{'one'}), Context(BoxedText{'two'})]
+	assert values.index(Context(BoxedText{'two'})) == 1
+	assert Context(BoxedText{'other'}) !in values
+}
+
 interface Named {
 	name string
 }

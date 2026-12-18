@@ -50,7 +50,14 @@ static void lower_reachable_bodies(VParser *p, uint32_t definitions) {
         }
     }
     size_t workers = 0;
-    for (uint32_t i = 0; i < queue.count; i++) {
+    for (uint32_t i = 0;; i++) {
+        if (i == queue.count) {
+            if (p->interface_equal_core < 0 || g_cf.cores[p->interface_equal_core].is_defined) break;
+            lower_interface_equality(p);
+            queue_called_bodies(&queue, p->core);
+            save_native_batch(p, false);
+            if (i == queue.count) break;
+        }
         uint16_t id = queue.ids[i];
         lower_function(p, id);
         queue_called_bodies(&queue, &g_cf.cores[id]);
