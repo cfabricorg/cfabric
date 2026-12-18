@@ -71,29 +71,38 @@ Explicitly outside this slice:
 - Lists, maps, ranges as values, closures/`Fn`, fibers, modules/`import`,
   foreign classes/methods, inheritance/`super`, operator methods, setters,
   static fields, string interpolation and bitwise/shift operators.
-- A garbage collector: object allocation and field/string storage use `malloc`
-  and are reclaimed by process exit, not during execution.
-- A shadow-root stack and VM fallback/deoptimization. A dynamic type or lookup
-  failure terminates with a `wren-native: runtime error: ...` diagnostic and
-  exit code 70.
-- Guaranteed left-to-right evaluation of method arguments: argument expressions
-  are emitted as C initializer lists today, whose evaluation order C leaves
-  unspecified. This needs temporaries before claiming full Wren ordering.
+- VM fallback/deoptimization. A dynamic type or lookup failure terminates with
+  a `wren-native: runtime error: ...` diagnostic and exit code 70.
 - Verilog/HLS generation. Use MicroWren for synthesizable programs.
 
-## Runtime and dispatch
+## Runtime, GC and dispatch
 
 The generated translation unit is self-contained:
 
 - `WrnVal` is a flat tagged struct with `NUM`, `BOOL`, `STR`, `OBJ`, `CLASS` and
   `NULL` tags. This intentionally avoids NaN-tagging in the first native tier;
   specializing/unboxing is a later optimization.
-- `WrnObj` has a class pointer, field count and `WrnVal` field array.
+- Strings (`WrnStr`) and instances (`WrnObj`) begin with a `WrnGC` header and are
+  linked on an allocation list. A collection is a precise, non-moving
+  mark-and-sweep pass. There are no finalizers or generational barriers yet.
+- Roots are module globals, a compiler-managed shadow root stack, and every
+  method's `self`, parameter, local and expression-temporary `WrnVal` slots.
+  Generated frames initialize all root slots to `null`, root them for the whole
+  call, and pop back to their saved base at every return. Locals/temporaries are
+  kept live conservatively until the frame returns; liveness narrowing is a
+  later optimization. Up to 65,536 root slots are available.
+- `CF_WREN_NATIVE_GC_STRESS=1` collects before every object/string allocation.
+  The differential suite runs under this mode, including an allocation-heavy
+  loop with nested getters and string concatenation.
+- `WrnObj` has a class pointer, field count and inline `WrnVal` field storage.
 - `WrnClass` has a name, field count and a table of `WrnMethod` descriptors.
 - Every compiled method has the uniform signature
   `WrnVal fn(WrnVal self, int argc, WrnVal *argv)`. Constructors allocate a
   fresh object, initialize it, and return it. Static/getter methods use the same
   ABI (`self` is the class value for static calls).
+- Receiver and argument expressions are evaluated left-to-right into rooted
+  function temporaries before dispatch, matching Wren's side-effect order and
+  keeping intermediate values visible to the collector.
 - Method symbols are interned by name and arity (`m:add/1`), with getters using
   distinct symbols (`g:value`). Lookup checks static/constructor entries for
   class receivers and instance entries for object receivers.
@@ -106,9 +115,9 @@ The generated translation unit is self-contained:
   from libc.
 
 Runtime helpers implement checked arithmetic, equality, string concatenation,
-field access, class/object allocation, dispatch, printing and runtime errors.
-They are deliberately small and readable so a later version can replace them
-with GC-aware allocation and deoptimization stubs.
+field access, GC-aware allocation, dispatch, printing and runtime errors. They
+are deliberately small and readable so later versions can add deoptimization
+stubs and narrower root liveness without rewriting codegen.
 
 ## Verification
 
@@ -127,6 +136,10 @@ includes:
   cache,
 - chained constructor/method/getter calls and field updates,
 - control flow, strings, `null`, booleans, ternary and output helpers,
+- left-to-right side effects in a method call's arguments,
+- every differential case repeated under collect-on-every-allocation GC stress,
+- an allocation loop with nested getters, field replacement and string
+  concatenation under GC stress,
 - standalone `-o` executable generation,
 - runtime errors returning exit code 70,
 - compile diagnostics for unsupported constructs and duplicate signatures,
@@ -135,13 +148,26 @@ includes:
 Debugging: `CF_WREN_NATIVE_DUMP_C=1 ./cfabric --lang=wren-native file.wren`
 prints the generated C to stderr before compilation.
 
+## Benchmarks
+
+`bench/benchmark_wren.py` measures the native slice beside original `wren_cli`
+and the hosted `wrenvm` profile using shared workloads under `bench/wren/`:
+
+```sh
+python3 bench/benchmark_wren.py --check        # verify outputs only
+python3 bench/benchmark_wren.py --runs 7       # Markdown timing matrix
+python3 bench/benchmark_wren.py --runs 7 --json bench/wren/results.json
+```
+
+It reports whole-process medians for source-run engines and separates native
+AOT compile time from prebuilt-binary run time. See `bench/wren/README.md`.
+
 ## Next steps
 
-1. Replace `malloc` with a precise mark-and-sweep collector and explicit
-   shadow-root stack at safepoints (allocation and calls), with the existing
-   hosted suite and collect-per-allocation stress as the correctness gate.
-2. Add guards + deoptimization/fallback to `--lang=wrenvm` for dynamic cases
-   the compiled slice cannot handle, then widen the accepted slice toward
-   lists, closures and modules.
-3. Extend inline caches, unbox numeric fast paths, and specialize monomorphic
-   methods without changing observable Wren semantics.
+1. Add a bytecode/interpreter fallback tier over the same `WrnVal`/`WrnObj`
+   heap so guards can deoptimize without switching object models.
+2. Widen the accepted slice toward lists, closures, inheritance, operator
+   methods and modules, running every new case against the hosted oracle and
+   native GC stress.
+3. Narrow root liveness, extend inline caches, unbox numeric fast paths, and
+   specialize monomorphic methods without changing observable Wren semantics.

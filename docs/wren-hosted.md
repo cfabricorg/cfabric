@@ -124,6 +124,7 @@ still selects MicroWren.
 
 The first native vertical slice is now available as `--lang=wren-native`; see
 [the native guide](wren-native.md). It compiles closed-world classes/methods to
-native code with boxed values, heap objects and monomorphic inline caches, and
-is tested differentially against this hosted VM. GC, root tracking and
-automatic fallback to this VM are the next native milestones.
+native code with boxed values, heap objects, a precise mark-sweep collector,
+shadow-rooted frames, left-to-right call arguments and monomorphic inline
+caches, and is tested differentially against this hosted VM. Automatic fallback
+still needs a shared interpreter object model; that is the next native milestone.
