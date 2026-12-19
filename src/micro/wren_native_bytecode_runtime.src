@@ -138,8 +138,7 @@ static WrnVal wrn_bc_exec_state(WrnBcProto *p, void *frame, void *env,
     WrnVmFrame *f = (WrnVmFrame *)frame;
     if (!is_deopt) {
         for (int i = 0; i < cap; i++) wrn_root_push(&slots[i]);
-        env_root.tag = WRV_ENV;
-        env_root.u.env = (WrnEnv *)env;
+        env_root = wrn_v_gc(env);
         wrn_root_push(&env_root);
         f->env = (WrnEnv *)env;
     }
@@ -411,7 +410,7 @@ static WrnVal wrn_bc_exec_state(WrnBcProto *p, void *frame, void *env,
                 int argc = in->a;
                 WrnVal *args = &stack[sp - argc];
                 WrnVal callee = stack[sp - argc - 1];
-                if (callee.tag != WRV_FN) wrn_fail("only named methods and constructors can be called");
+                if (wrn_v_tag(callee) != WRV_FN) wrn_fail("only named methods and constructors can be called");
                 WrnVal r = wrn_call_fn(callee, argc, args);
                 sp -= argc + 1;
                 RBC_PUSH(r);
@@ -429,14 +428,14 @@ static WrnVal wrn_bc_exec_state(WrnBcProto *p, void *frame, void *env,
             case WRN_OP_ENV_PUSH: {
                 WrnEnv *ne = wrn_env_new(f->env);
                 f->env = ne;
-                env_root.u.env = ne;
+                env_root = wrn_v_gc(ne);
                 break;
             }
             case WRN_OP_ENV_POP: {
                 int n = in->a;
                 for (int i = 0; i < n; i++)
                     if (f->env) f->env = f->env->parent;
-                env_root.u.env = f->env;
+                env_root = wrn_v_gc(f->env);
                 break;
             }
             case WRN_OP_DEFINE: {
@@ -558,7 +557,7 @@ static WrnVal wrn_deopt_take_box(void) {
 }
 
 static double wrn_fast_deopt_result(WrnVal v) {
-    if (v.tag == WRV_NUM) return v.u.num;
+    if (wrn_v_tag(v) == WRV_NUM) return wrn_v_dbl(v);
     wrn_deopt_box = v;
     wrn_deopt_box_set = 1;
     return 0.0;

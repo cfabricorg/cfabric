@@ -213,7 +213,8 @@ static void wrn_env_define(WrnEnv *env, const char *name, WrnVal value) {
     size_t root_base = wrn_root_top;
     WrnVal hold = value;
     wrn_root_push(&hold);
-    WrnCell *cell = wrn_cell_new(value).u.cell;
+    WrnCell *cell = (WrnCell *)wrn_gc_alloc(sizeof(WrnCell), WRN_GC_CELL);
+    cell->value = hold;
     wrn_root_pop_to(root_base);
     env->entries[env->count].name = name;
     env->entries[env->count].cell = cell;
@@ -2496,11 +2497,11 @@ static WrnVal wrn_vm_run_proto(WrnProto *proto, WrnVal self, WrnEnv *capture_env
 
 static WrnVal r_vm_call(WrnVal recv, int sym, int argc, WrnVal *args) {
     static WrnIC r_ic[32];
-    uintptr_t bits = (uintptr_t)recv.tag;
-    if (recv.tag == WRV_OBJ && recv.u.obj) bits ^= (uintptr_t)recv.u.obj->cls;
-    else if (recv.tag == WRV_CLASS) bits ^= (uintptr_t)recv.u.cls;
-    else if (recv.tag == WRV_FN) bits ^= (uintptr_t)recv.u.fn;
-    else if (recv.tag == WRV_FIBER) bits ^= (uintptr_t)recv.u.fiber;
+    uintptr_t bits = (uintptr_t)wrn_v_tag(recv);
+    if (wrn_v_tag(recv) == WRV_OBJ && ((WrnObj *)wrn_v_ptr(recv))) bits ^= (uintptr_t)((WrnObj *)wrn_v_ptr(recv))->cls;
+    else if (wrn_v_tag(recv) == WRV_CLASS) bits ^= (uintptr_t)((WrnClass *)wrn_v_ptr(recv));
+    else if (wrn_v_tag(recv) == WRV_FN) bits ^= (uintptr_t)((WrnClosure *)wrn_v_ptr(recv));
+    else if (wrn_v_tag(recv) == WRV_FIBER) bits ^= (uintptr_t)((WrnFiber *)wrn_v_ptr(recv));
     unsigned int h = (unsigned int)((bits >> 3) ^ ((uintptr_t)sym * 2654435761u));
     WrnIC *ic = &r_ic[h & 31];
     return wrn_call_ic(ic, recv, sym, argc, args);
@@ -2525,26 +2526,26 @@ static int r_field_slot_in(WrnClass *owner, const char *name) {
 }
 
 static WrnVal r_field_get_named(WrnVal self, WrnClass *owner, const char *name) {
-    if (self.tag != WRV_OBJ || !self.u.obj) wrn_fail("field access on a non-instance");
+    if (wrn_v_tag(self) != WRV_OBJ || !((WrnObj *)wrn_v_ptr(self))) wrn_fail("field access on a non-instance");
     int slot = r_field_slot_in(owner, name);
-    if (slot < 0 || slot >= self.u.obj->nfields) {
+    if (slot < 0 || slot >= ((WrnObj *)wrn_v_ptr(self))->nfields) {
         char buf[160];
         snprintf(buf, sizeof(buf), "unknown field '%s'", name);
         wrn_fail(buf);
     }
-    return self.u.obj->fields[slot];
+    return ((WrnObj *)wrn_v_ptr(self))->fields[slot];
 }
 
 static WrnVal r_field_set_named(WrnVal self, WrnClass *owner, const char *name,
                                 WrnVal value) {
-    if (self.tag != WRV_OBJ || !self.u.obj) wrn_fail("field assignment on a non-instance");
+    if (wrn_v_tag(self) != WRV_OBJ || !((WrnObj *)wrn_v_ptr(self))) wrn_fail("field assignment on a non-instance");
     int slot = r_field_slot_in(owner, name);
-    if (slot < 0 || slot >= self.u.obj->nfields) {
+    if (slot < 0 || slot >= ((WrnObj *)wrn_v_ptr(self))->nfields) {
         char buf[160];
         snprintf(buf, sizeof(buf), "unknown field '%s'", name);
         wrn_fail(buf);
     }
-    self.u.obj->fields[slot] = value;
+    ((WrnObj *)wrn_v_ptr(self))->fields[slot] = value;
     return value;
 }
 
@@ -2589,8 +2590,7 @@ static WrnVal r_make_closure(WrnProto *proto, WrnEnv *env, WrnVal self,
     cl->is_static = is_static;
     cl->module = module;
     WrnVal v = wrn_null();
-    v.tag = WRV_FN;
-    v.u.fn = cl;
+    v = wrn_v_gc(cl);
     return v;
 }
 
@@ -2600,14 +2600,14 @@ static WrnClass *r_create_dynamic_class(RClassDecl *decl, WrnModuleRt *module) {
         WrnVal *slot = wrn_mod_slot(module, decl->parent_name);
         WrnClass *bc = r_builtin_class(decl->parent_name);
         if (slot) {
-            if (slot->tag != WRV_CLASS || !slot->u.cls) {
+            if (wrn_v_tag(*slot) != WRV_CLASS || !(WrnClass *)wrn_v_ptr(*slot)) {
                 char buf[256];
                 snprintf(buf, sizeof(buf),
                          "Class '%s' cannot inherit from a non-class object.",
                          decl->name);
                 wrn_fail(buf);
             }
-            parent = slot->u.cls;
+            parent = (WrnClass *)wrn_v_ptr(*slot);
         } else if (bc) {
             parent = bc;
         } else {
@@ -3161,8 +3161,8 @@ static WrnVal r_bc_var_get(WrnVmFrame *f, const char *name) {
 
 static WrnVal r_bc_var_store(WrnVmFrame *f, const char *name, WrnVal value) {
     WrnCell *cell = wrn_env_find_cell(f->env, name);
-    WrnVal *slot = cell ? 0 : wrn_mod_slot(f->module, name);
     if (cell) { cell->value = value; return value; }
+    WrnVal *slot = wrn_mod_slot(f->module, name);
     if (slot) { *slot = value; return value; }
     if (f->method_name && r_is_lower_name(name))
         return r_vm_call(f->self, r_sym_setter(name), 1, &value);
@@ -3174,10 +3174,10 @@ static WrnVal r_bc_call_bare(WrnVmFrame *f, const char *name, int argc, WrnVal *
     WrnCell *cell = wrn_env_find_cell(f->env, name);
     if (!cell && (!f->method_name || !r_is_lower_name(name))) {
         WrnVal *slot = wrn_mod_slot(f->module, name);
-        if (slot && slot->tag == WRV_FN)
+        if (slot && wrn_v_tag(*slot) == WRV_FN)
             return wrn_call_fn(*slot, argc, args);
     }
-    if (cell && cell->value.tag == WRV_FN)
+    if (cell && wrn_v_tag(cell->value) == WRV_FN)
         return wrn_call_fn(cell->value, argc, args);
     if (!f->method_name) wrn_fail("unknown function");
     return r_vm_call(f->self, r_sym_method(name, argc), argc, args);
@@ -3195,7 +3195,6 @@ static WrnVal wrn_vm_run_proto(WrnProto *proto, WrnVal self, WrnEnv *capture_env
         for (int i = 0; i < argc; i++) wrn_root_push(&argv[i]);
     }
     WrnVal env_holder = wrn_null();
-    env_holder.tag = WRV_ENV;
     wrn_root_push(&env_holder);
     WrnVal ret = wrn_null();
     wrn_root_push(&ret);
@@ -3203,7 +3202,7 @@ static WrnVal wrn_vm_run_proto(WrnProto *proto, WrnVal self, WrnEnv *capture_env
     if (!mod) mod = wrn_vm_caller_module();
     wrn_vm_mod_push_ptr(mod);
     WrnEnv *env = wrn_env_new(capture_env);
-    env_holder.u.env = env;
+    env_holder = wrn_v_gc(env);
     for (int i = 0; i < proto->nparams; i++) {
         const char *pname = (proto->params && proto->params[i]) ? proto->params[i] : "_";
         WrnVal av = (i < argc && argv) ? argv[i] : wrn_null();
@@ -3233,8 +3232,7 @@ static WrnVal wrn_vm_call_closure(WrnClosure *cl, int argc, WrnVal *args) {
         wrn_fail("function called with wrong argument count");
     size_t base = wrn_root_top;
     WrnVal fnv = wrn_null();
-    fnv.tag = WRV_FN;
-    fnv.u.fn = cl;
+    fnv = wrn_v_gc(cl);
     wrn_root_push(&fnv);
     WrnModuleRt *mod = cl->module ? cl->module : (cl->proto ? cl->proto->module : 0);
     WrnVal r = wrn_vm_run_proto(cl->proto, cl->self, cl->env, cl->owner_class,
@@ -3256,9 +3254,9 @@ static WrnVal wrn_vm_invoke_method(const WrnMethod *m, WrnVal recv, int argc, Wr
     WrnModuleRt *mod = m->proto->module;
     if (!mod) mod = wrn_vm_caller_module();
     if (m->kind == WRN_CTOR) {
-        if (recv.tag != WRV_CLASS || !recv.u.cls)
+        if (wrn_v_tag(recv) != WRV_CLASS || !((WrnClass *)wrn_v_ptr(recv)))
             wrn_fail("constructor receiver must be a class");
-        result = wrn_new_obj(recv.u.cls);
+        result = wrn_new_obj(((WrnClass *)wrn_v_ptr(recv)));
         wrn_root_push(&result);
         (void)wrn_vm_run_proto(m->proto, result, 0, m->owner,
                                m->proto->method_name, m->proto->method_kind,
@@ -3363,15 +3361,15 @@ static WrnProto *r_compile_source(const char *src, WrnModuleRt *module,
 }
 
 static WrnVal wrn_meta_compile(WrnVal source, WrnVal is_expr_v, WrnVal print_errors_v) {
-    if (source.tag != WRV_STR || !source.u.str)
+    if (wrn_v_tag(source) != WRV_STR || !((WrnStr *)wrn_v_ptr(source)))
         wrn_fail("Source code must be a string.");
-    int is_expr = is_expr_v.tag == WRV_BOOL ? is_expr_v.boolean : 0;
-    int print_errors = print_errors_v.tag == WRV_BOOL ? print_errors_v.boolean : 0;
+    int is_expr = wrn_v_tag(is_expr_v) == WRV_BOOL ? wrn_v_bool(is_expr_v) : 0;
+    int print_errors = wrn_v_tag(print_errors_v) == WRV_BOOL ? wrn_v_bool(print_errors_v) : 0;
     WrnModuleRt *module = wrn_vm_caller_module();
     size_t base = wrn_root_top;
     WrnVal src_root = source;
     wrn_root_push(&src_root);
-    WrnProto *proto = r_compile_source(source.u.str->chars, module, is_expr, print_errors);
+    WrnProto *proto = r_compile_source(((WrnStr *)wrn_v_ptr(source))->chars, module, is_expr, print_errors);
     if (!proto) {
         wrn_root_pop_to(base);
         return wrn_null();
@@ -3383,8 +3381,8 @@ static WrnVal wrn_meta_compile(WrnVal source, WrnVal is_expr_v, WrnVal print_err
 }
 
 static WrnVal wrn_meta_get_module_variables(WrnVal name) {
-    if (name.tag != WRV_STR || !name.u.str) return wrn_null();
-    WrnModuleRt *m = wrn_rt_find_module(name.u.str->chars);
+    if (wrn_v_tag(name) != WRV_STR || !((WrnStr *)wrn_v_ptr(name))) return wrn_null();
+    WrnModuleRt *m = wrn_rt_find_module(((WrnStr *)wrn_v_ptr(name))->chars);
     if (!m) return wrn_null();
     static const char *const core_names[] = {
         "Object", "Class", "Object metaclass", "Bool", "Fiber", "Fn",
