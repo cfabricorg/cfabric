@@ -851,6 +851,59 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         size_t flen = ctlen + 2 + mlen;
         const RsFn *fn = find_fn(ctx->mod, mangled, flen);
         if (!fn || fn->param_count == 0) {
+            static const char *const k_deref[2] = { "deref_mut", "deref" };
+            for (int di = 0; di < 2 && (!fn || fn->param_count == 0); di++) {
+                size_t dnl = strlen(k_deref[di]);
+                char dm[192];
+                memcpy(dm, tname, ctlen);
+                dm[ctlen] = '_';
+                dm[ctlen + 1] = '_';
+                memcpy(dm + ctlen + 2, k_deref[di], dnl);
+                const RsFn *dfn = find_fn(ctx->mod, dm, ctlen + 2 + dnl);
+                if (!dfn || dfn->param_count != 1) continue;
+                RsTypeKind dt = dfn->ret_type;
+                int dsid = dfn->ret_struct_id;
+                if (dt == RS_TY_PTR && dsid >= 0 && (size_t)dsid < ctx->mod->ptr_count) {
+                    dt = ctx->mod->ptrs[dsid].elem_type;
+                    dsid = ctx->mod->ptrs[dsid].elem_struct_id;
+                }
+                const char *dtname = NULL;
+                size_t dtlen = 0;
+                if (dt == RS_TY_STRUCT && dsid >= 0 && (size_t)dsid < ctx->mod->struct_count) {
+                    dtname = ctx->mod->structs[dsid].name;
+                    dtlen = ctx->mod->structs[dsid].name_len;
+                } else if (dt == RS_TY_ENUM && dsid >= 0 && (size_t)dsid < ctx->mod->enum_count) {
+                    dtname = ctx->mod->enums[dsid].name;
+                    dtlen = ctx->mod->enums[dsid].name_len;
+                }
+                if (!dtname) continue;
+                size_t cdt = dtlen < 80 ? dtlen : 80;
+                char tm[192];
+                memcpy(tm, dtname, cdt);
+                tm[cdt] = '_';
+                tm[cdt + 1] = '_';
+                memcpy(tm + cdt + 2, e->u.method_call.name, mlen);
+                const RsFn *tfn = find_fn(ctx->mod, tm, cdt + 2 + mlen);
+                if (tfn && tfn->param_count > 0) {
+                    RsExpr *dcall = rs_new_expr(&ctx->mod->arena, RS_EXPR_METHOD_CALL, e->span);
+                    dcall->u.method_call.receiver = recv;
+                    dcall->u.method_call.name = k_deref[di];
+                    dcall->u.method_call.name_len = dnl;
+                    dcall->u.method_call.recv_struct_id = recv->struct_id;
+                    dcall->u.method_call.recv_is_ref = dfn->params[0].is_ref;
+                    dcall->callee = dfn;
+                    dcall->type = dfn->ret_type;
+                    dcall->struct_id = dfn->ret_struct_id;
+                    e->u.method_call.receiver = dcall;
+                    recv = dcall;
+                    tname = dtname;
+                    tlen = dtlen;
+                    fn = tfn;
+                    break;
+                }
+            }
+        }
+        if (!fn || fn->param_count == 0) {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "no method '%.*s' on type '%.*s'",
                                    (int)e->u.method_call.name_len, e->u.method_call.name,

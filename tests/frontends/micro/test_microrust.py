@@ -1990,6 +1990,24 @@ def test_core_mem_take_and_array_item():
     """, expect_out="42 0")
 
 
+def test_deref_method_resolution():
+    run_rs("""
+        struct Inner { v: i32 }
+        impl Inner {
+            fn doubled(&self) -> i32 { self.v * 2 }
+        }
+        struct Wrap { inner: Inner }
+        impl Wrap {
+            fn deref(&self) -> Inner { self.inner }
+        }
+        fn main() -> i32 {
+            let w = Wrap { inner: Inner { v: 21 } };
+            println!("{}", w.doubled());
+            0
+        }
+    """, expect_out="42")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2028,6 +2046,7 @@ def main():
     test_assert_message_args()
     test_generic_assoc_const()
     test_core_mem_take_and_array_item()
+    test_deref_method_resolution()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
