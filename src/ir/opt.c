@@ -2410,26 +2410,85 @@ void cf_opt_netlist(void) {
         if (!any_inlined) break;
     }
 
-    /* Prune dead static cores whose callsites were all inlined (non-batched native targets only) */
+    /* Prune statically-linked helpers unreachable from any root. A single
+     * callsite-count pass keeps a helper that is called only by another dead
+     * helper; that survivor still emits external references (for example a
+     * prelude formatter pulled in by a reduced CORE unit), which then become
+     * undefined imports in the final image. Walk the call graph from every
+     * root instead, so whole dead chains disappear together. */
     if (!g_cf.object_ir_batched && !cf_target_gpu() &&
         !(g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL | CLI_GPU_RUN | CLI_GPU_DUMP)) &&
         g_cf.target_arch != ARCH_WASM) {
-        invalidate_callsite_counts();
-        OPT_PASS(P_CSCAN, rebuild_callsite_counts());
-        for (uint32_t c = 0; c < g_cf.core_count; c++) {
-            IPCore *core = &g_cf.cores[c];
-            if (!cf_core_has_body(core) || !core->is_static || s_core_addr_taken[c]) continue;
-            /* Object writers still emit static-local initializers. A jump
-             * table can reference labels in an otherwise unused function. */
-            if ((g_cf.cli_flags & CLI_HOSTED_OBJ) && core->label_addresses) continue;
-            if ((int32_t)c == g_cf.main_core_id || (int32_t)c == g_cf.init_core_id) continue;
-            if (strncmp(core->name, "__cf_par_", 9) == 0) continue;
-            if (s_callsite_cnt[c] == 0 && !cf_function_gc_is_explicit_root(core->name)) {
-                core->start_node = core->end_node = 0;
-                core->is_defined = 0;
-                core->state = CF_CORE_PRUNED;
+        uint32_t ncores = g_cf.core_count;
+        uint8_t *live = calloc(ncores ? ncores : 1, sizeof(*live));
+        uint32_t *work = malloc((ncores ? ncores : 1) * sizeof(*work));
+        if (!live || !work) cf_die(0, "out of memory pruning static functions");
+        uint32_t tail = 0;
+        for (uint32_t c = 0; c < ncores; c++) {
+            const IPCore *core = &g_cf.cores[c];
+            bool root = !core->is_defined || !cf_core_has_body(core) ||
+                        !core->is_static ||
+                        (int32_t)c == g_cf.main_core_id ||
+                        (int32_t)c == g_cf.init_core_id ||
+                        strncmp(core->name, "__cf_par_", 9) == 0 ||
+                        cf_function_gc_is_explicit_root(core->name) ||
+                        ((g_cf.cli_flags & CLI_HOSTED_OBJ) && core->label_addresses);
+            if (root) {
+                live[c] = 1;
+                work[tail++] = c;
             }
         }
+        /* Address-taken cores are reachable through pointers and initializers. */
+        for (uint32_t c = 0; c < ncores; c++) {
+            const IPCore *core = &g_cf.cores[c];
+            if (!core->is_defined) continue;
+            for (uint32_t i = core->start_node; i < core->end_node; i++) {
+                const Node *n = &g_cf.nodes[i];
+                if ((n->flags & FLAG_DEAD) || n->op != OP_CORE_ADDR || n->aux != 0)
+                    continue;
+                uint32_t target = (uint32_t)n->imm;
+                if (target < ncores && !live[target]) {
+                    live[target] = 1;
+                    work[tail++] = target;
+                }
+            }
+        }
+        uint32_t icnt = 0;
+        const GlobalInit *inits = cf_global_initializers(&icnt);
+        for (uint32_t i = 0; i < icnt; i++) {
+            if (inits[i].sym_kind != INIT_CORE || inits[i].sym_id >= ncores) continue;
+            uint32_t target = inits[i].sym_id;
+            if (!live[target]) {
+                live[target] = 1;
+                work[tail++] = target;
+            }
+        }
+        for (uint32_t head = 0; head < tail; head++) {
+            const IPCore *core = &g_cf.cores[work[head]];
+            if (!cf_core_has_body(core)) continue;
+            for (uint32_t i = core->start_node; i < core->end_node; i++) {
+                const Node *n = &g_cf.nodes[i];
+                if ((n->flags & FLAG_DEAD) ||
+                    (n->op != OP_CORE_CALL && n->op != OP_CORE_TAIL))
+                    continue;
+                uint32_t target = (uint32_t)n->imm;
+                if (target < ncores && !live[target]) {
+                    live[target] = 1;
+                    work[tail++] = target;
+                }
+            }
+        }
+        for (uint32_t c = 0; c < ncores; c++) {
+            IPCore *core = &g_cf.cores[c];
+            if (live[c] || !cf_core_has_body(core) || !core->is_static ||
+                core->state == CF_CORE_PRUNED) continue;
+            core->start_node = core->end_node = 0;
+            core->is_defined = 0;
+            core->state = CF_CORE_PRUNED;
+        }
+        invalidate_callsite_counts();
+        free(live);
+        free(work);
     }
 
     /* Round 3: General LICM, global base hoisting & cold loop-exit outlining */
