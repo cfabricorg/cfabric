@@ -104,6 +104,42 @@ PROGRAMS = {
             return s & 0xff;
         }
     """,
+    # Keep inputs live through optimization. With no extra arguments argc is 1.
+    "division": r"""
+        int main(int argc, char **argv) {
+            long n = -1234567890123L * argc, d = argc + 96;
+            unsigned long u = 0xdeadbeefcafe1234UL * argc;
+            if (n / d != n / 97 || n % d != n % 97) return 1;
+            if (n / -d != -n / 97 || n % -d != n % 97) return 2;
+            if (u / d != 0xdeadbeefcafe1234UL / 97UL ||
+                u % d != 0xdeadbeefcafe1234UL % 97UL) return 3;
+            return 42;
+        }
+    """,
+    "bit_counts": r"""
+        int main(int argc, char **argv) {
+            unsigned long x = 0x0080ff0000000000UL * argc;
+            return __builtin_clzl(x) + 2 * __builtin_ctzl(x)
+                 + __builtin_popcountl(x) + __builtin_ctzl(x | 1);
+        }
+    """,
+    "branch_immediates": r"""
+        int main(int argc, char **argv) {
+            if (argc >= 61440) return 11;
+            if (argc * 32768 != 32768) return 12;
+            long n = (int)(0x80000000U + argc);
+            if (n >= 0 || n + 2147483648L != argc) return 13;
+            return 42;
+        }
+    """,
+    "large_offset": r"""
+        volatile struct Big { int first; char pad[1048572]; int last; } b;
+        int main(int argc, char **argv) {
+            b.first = argc;
+            b.last = argc + 42;
+            return b.last - b.first;
+        }
+    """,
 }
 
 
@@ -134,7 +170,8 @@ def main():
                 continue
             want = run([native])
             got = run([sys.executable, SIM, image])
-            if (want.returncode, want.stdout) != (got.returncode, got.stdout):
+            # A simulator error also exits with status 1, a valid guest result.
+            if got.stderr or (want.returncode, want.stdout) != (got.returncode, got.stdout):
                 print(f"FAIL {name}:")
                 print(f"  native: rc={want.returncode} out={want.stdout!r}")
                 print(f"  s390x:  rc={got.returncode} out={got.stdout!r}")

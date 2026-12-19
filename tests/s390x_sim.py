@@ -23,6 +23,11 @@ def s64(v):
     return v - (1 << 64) if v & (1 << 63) else v
 
 
+def sext(v, bits):
+    sign = 1 << (bits - 1)
+    return (((v & (2 * sign - 1)) ^ sign) - sign) & MASK64
+
+
 class CPU:
     def __init__(self, image, argv):
         self.mem = bytearray(MEMSIZE)
@@ -85,26 +90,6 @@ class CPU:
         self.mem[a:a + 8] = (v & MASK64).to_bytes(8, "big")
 
     # ---- instruction fetch ----------------------------------------------
-    def insn(self):
-        a = self.pc
-        op = self.load8(a)
-        if op in (0xA7, 0x07, 0x0D, 0x0A):
-            return op, a, self.load16(a + 2)
-        if op == 0xB9:
-            return op, a, self.load16(a + 2)
-        if op in (0xE3, 0xEB):
-            return op, a, self.load32(a + 2)
-        if op in (0xC0, 0xC2):
-            return op, a, self.load32(a + 2)
-        if op == 0xD2:
-            return op, a, self.load32(a + 2)
-        return op, a, 0
-
-    @staticmethod
-    def rxy_disp(lo):
-        b = (lo >> 12) & 0xFF
-        return b & 0xF, (b >> 4), ((lo >> 16) & 0xFF), lo & 0xFF
-
     def run(self):
         steps = 0
         while True:
@@ -114,7 +99,6 @@ class CPU:
             pc = self.pc
             op = self.load8(pc)
             if op == 0xA7:
-                self.c0_imm = None
                 self.exec_a7()
             elif op == 0xB9:
                 self.exec_b9()
@@ -130,13 +114,13 @@ class CPU:
                 m = self.load8(pc + 1) >> 4
                 r = self.load8(pc + 1) & 15
                 self.pc += 2
-                if self.cond(m):
+                if r and self.cond(m):
                     self.pc = self.r[r]
             elif op == 0x0D:
                 b = self.load8(pc + 1)
                 r1, r2 = b >> 4, b & 15
-                self.r[r1] = self.pc + 2
-                self.pc = self.r[r2]
+                self.pc = self.r[r2] if r2 else pc + 2
+                self.r[r1] = pc + 2
             elif op == 0x0A:
                 self.pc += 2
                 if not self.svc():
@@ -153,6 +137,7 @@ class CPU:
         if nr == 3:
             n = self.r[4]
             data = self.stdin[:n]
+            self.stdin = self.stdin[len(data):]
             self.mem[self.r[3]:self.r[3] + len(data)] = data
             self.r[2] = len(data)
             return True
@@ -168,6 +153,13 @@ class CPU:
     def setcc(self, v):
         self.cc = v
 
+    def signed_result(self, reg, value):
+        self.r[reg] = value & MASK64
+        if value != s64(value):
+            self.cc = 3
+        else:
+            self.cc = 0 if value == 0 else (1 if value < 0 else 2)
+
     # ---- RI (A7) ----------------------------------------------------------
     def exec_a7(self):
         pc = self.pc
@@ -178,9 +170,8 @@ class CPU:
         self.pc += 4
         if op2 == 0x09: self.r[r1] = simm & MASK64
         elif op2 == 0x0B:
-            self.r[r1] = (self.r[r1] + simm) & MASK64
-            self.setcc(0 if self.r[r1] == 0 else (1 if s64(self.r[r1]) < 0 else 2))
-        elif op2 == 0x0E:
+            self.signed_result(r1, s64(self.r[r1]) + simm)
+        elif op2 == 0x0F:
             self.setcc(0 if s64(self.r[r1]) == simm else (1 if s64(self.r[r1]) < simm else 2))
         else:
             raise SystemExit(f"s390x_sim: A7/{op2:x} not implemented")
@@ -191,40 +182,49 @@ class CPU:
         op2 = self.load8(pc + 1)
         r1, r2 = self.load8(pc + 3) >> 4, self.load8(pc + 3) & 15
         a, b = self.r[r1], self.r[r2]
+        if op2 in (0x0D, 0x83, 0x86, 0x87) and r1 & 1:
+            raise SystemExit(f"s390x_sim: invalid register pair r{r1} at {pc:x}")
         self.pc += 4
         if op2 == 0x04: self.r[r1] = b
-        elif op2 == 0x02: self.setcc(0 if a == 0 else 1); self.r[r1] = a
-        elif op2 == 0x08: self.r[r1] = (a + b) & MASK64
-        elif op2 == 0x09: self.r[r1] = (a - b) & MASK64
-        elif op2 == 0x0A: self.r[r1] = (a + b) & MASK64
-        elif op2 == 0x0B: self.r[r1] = (a - b) & MASK64
+        elif op2 == 0x02: self.signed_result(r1, s64(b))
+        elif op2 == 0x08: self.signed_result(r1, s64(a) + s64(b))
+        elif op2 == 0x09: self.signed_result(r1, s64(a) - s64(b))
+        elif op2 in (0x0A, 0x0B):
+            result = a + b if op2 == 0x0A else a - b
+            carry = result > MASK64 if op2 == 0x0A else result >= 0
+            self.r[r1] = result & MASK64
+            self.cc = 2 * carry + bool(self.r[r1])
         elif op2 == 0x0C: self.r[r1] = (s64(a) * s64(b)) & MASK64
-        elif op2 == 0x0D:
-            q, rem = divmod(s64(a), s64(b))
-            self.r[r1] = q & MASK64
-            self.r[0] = rem & MASK64
-        elif op2 == 0x87:
-            q, rem = divmod(a, b)
-            self.r[r1] = q & MASK64
-            self.r[0] = rem & MASK64
+        elif op2 in (0x0D, 0x87):
+            lo = self.r[r1 + 1]
+            if op2 == 0x0D:  # DSGR: signed 64-bit dividend, truncate toward zero
+                x, y = s64(lo), s64(b)
+                q = abs(x) // abs(y)
+                if (x < 0) != (y < 0):
+                    q = -q
+                rem = x - q * y
+            else:            # DLGR: unsigned 128-bit dividend
+                q, rem = divmod((a << 64) | lo, b)
+            self.r[r1], self.r[r1 + 1] = rem & MASK64, q & MASK64
         elif op2 == 0x86:
             prod = self.r[r1 + 1] * b
             self.r[r1] = (prod >> 64) & MASK64
             self.r[r1 + 1] = prod & MASK64
-        elif op2 == 0x80: self.r[r1] = a & b
-        elif op2 == 0x81: self.r[r1] = a | b
-        elif op2 == 0x82: self.r[r1] = a ^ b
+        elif op2 in (0x80, 0x81, 0x82):
+            self.r[r1] = (a & b) if op2 == 0x80 else (a | b) if op2 == 0x81 else (a ^ b)
+            self.cc = int(self.r[r1] != 0)
         elif op2 == 0x20: self.setcc(0 if s64(a) == s64(b) else (1 if s64(a) < s64(b) else 2))
         elif op2 == 0x21: self.setcc(0 if a == b else (1 if a < b else 2))
-        elif op2 == 0x14: self.r[r1] = s64(a) & 0xFFFFFFFF
-        elif op2 == 0x16: self.r[r1] = a & 0xFFFFFFFF
-        elif op2 == 0x06: self.r[r1] = ((a & 0xFF) ^ 0x80) - 0x80 & MASK64
-        elif op2 == 0x84: self.r[r1] = a & 0xFF
-        elif op2 == 0x07: self.r[r1] = ((a & 0xFFFF) ^ 0x8000) - 0x8000 & MASK64
-        elif op2 == 0x85: self.r[r1] = a & 0xFFFF
+        elif op2 == 0x14: self.r[r1] = sext(b, 32)
+        elif op2 == 0x16: self.r[r1] = b & 0xFFFFFFFF
+        elif op2 == 0x06: self.r[r1] = sext(b, 8)
+        elif op2 == 0x84: self.r[r1] = b & 0xFF
+        elif op2 == 0x07: self.r[r1] = sext(b, 16)
+        elif op2 == 0x85: self.r[r1] = b & 0xFFFF
         elif op2 == 0x83:
-            self.r[r1] = 64 if a == 0 else 63 - (a.bit_length() - 1)
-            self.setcc(0 if a == 0 else 1)
+            self.r[r1] = 64 - b.bit_length()
+            self.r[r1 + 1] = b ^ (1 << (b.bit_length() - 1)) if b else 0
+            self.cc = 2 if b else 0
         else:
             raise SystemExit(f"s390x_sim: B9/{op2:02x} not implemented")
 
@@ -242,16 +242,13 @@ class CPU:
         self.pc += 6
         if op2 == 0x04: self.r[r1] = self.load64(addr)
         elif op2 == 0x24: self.store64(addr, self.r[r1])
-        elif op2 == 0x58: self.r[r1] = self.load32(addr)
+        elif op2 == 0x58: self.r[r1] = (self.r[r1] & 0xFFFFFFFF00000000) | self.load32(addr)
         elif op2 == 0x50: self.store32(addr, self.r[r1])
         elif op2 == 0x90: self.r[r1] = self.load8(addr)
         elif op2 == 0x91: self.r[r1] = self.load16(addr)
-        elif op2 == 0x77:
-            v = self.load8(addr); self.r[r1] = (v ^ 0x80) - 0x80 & MASK64
-        elif op2 == 0x15:
-            v = self.load16(addr); self.r[r1] = (v ^ 0x8000) - 0x8000 & MASK64
-        elif op2 == 0x14:
-            v = self.load32(addr); self.r[r1] = (v ^ 0x80000000) - 0x80000000 & MASK64
+        elif op2 == 0x77: self.r[r1] = sext(self.load8(addr), 8)
+        elif op2 == 0x15: self.r[r1] = sext(self.load16(addr), 16)
+        elif op2 == 0x14: self.r[r1] = sext(self.load32(addr), 32)
         elif op2 == 0x16: self.r[r1] = self.load32(addr)
         elif op2 == 0x72: self.store8(addr, self.r[r1])
         elif op2 == 0x70: self.store16(addr, self.r[r1])
@@ -268,13 +265,12 @@ class CPU:
         lo = self.load32(pc + 2)
         b2 = (lo >> 28) & 15
         d = (((lo >> 24) & 15) << 8) | ((lo >> 16) & 0xFF) | (((lo >> 8) & 0xFF) << 12)
-        addr = ((self.r[b2] if b2 else 0) + d) & MASK64
+        sh = ((self.r[b2] if b2 else 0) + d) & 63
         self.pc += 6
-        sh = (self.r[b2] + d) & 63
         val = self.r[r3]
         if op2 == 0x0D: self.r[r1] = (val << sh) & MASK64
         elif op2 == 0x0C: self.r[r1] = val >> sh
-        elif op2 == 0x0A: self.r[r1] = (s64(val) >> sh) & MASK64
+        elif op2 == 0x0A: self.signed_result(r1, s64(val) >> sh)
         else:
             raise SystemExit(f"s390x_sim: EB/{op2:02x} not implemented")
 
@@ -285,7 +281,7 @@ class CPU:
         r1, op2 = b1 >> 4, b1 & 15
         imm = self.load32(pc + 2)
         self.pc += 6
-        if op2 == 0x01: self.r[r1] = s64(imm)
+        if op2 == 0x01: self.r[r1] = sext(imm, 32)
         elif op2 == 0x08: self.r[r1] = (self.r[r1] & 0xFFFFFFFF) | (imm << 32)
         elif op2 == 0x09: self.r[r1] = (self.r[r1] & 0xFFFFFFFF00000000) | imm
         elif op2 == 0x00:
@@ -310,8 +306,7 @@ class CPU:
         simm = imm - (1 << 32) if imm & 0x80000000 else imm
         self.pc += 6
         if op2 == 0x08:
-            self.r[r1] = (self.r[r1] + simm) & MASK64
-            self.setcc(0 if self.r[r1] == 0 else (1 if s64(self.r[r1]) < 0 else 2))
+            self.signed_result(r1, s64(self.r[r1]) + simm)
         elif op2 == 0x0C:
             self.setcc(0 if s64(self.r[r1]) == simm else (1 if s64(self.r[r1]) < simm else 2))
         elif op2 == 0x0E:

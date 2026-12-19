@@ -577,7 +577,7 @@ static void emit_arith(const IPCore *core, const Node *n) {
         m_srag(S3, S0, 63);
         m_ngr(S3, S1);
         m_agr(S3, S2);
-        m_mlgr(S0, S0);                /* (r1) * (r2) -> r0:r1? see note */
+        m_mlgr(S0, S0);                /* r3 * r2 -> r2:r3 */
         m_sgr(S0, S3);
         break;
     case OP_MULHI32:
@@ -585,11 +585,8 @@ static void emit_arith(const IPCore *core, const Node *n) {
         load_wire(core, S1, n->in1);
         m_llgfr(S0, S0);
         m_llgfr(S1, S1);
-        m_lgr(1, S0);
-        m_mlgr(0, S1);                 /* 128-bit product in r0:r1 */
-        m_sllg(S0, 0, 32);
-        m_srlg(S1, 1, 32);
-        m_ogr(S0, S1);
+        m_msgr(S0, S1);                /* 32 x 32 fits in the low 64 bits */
+        m_srlg(S0, S0, 32);
         break;
     case OP_POPCNT: {
         /* SWAR population count; keeps the emitter free of optional
@@ -632,44 +629,29 @@ static void emit_arith(const IPCore *core, const Node *n) {
         load_wire(core, S0, n->in0);
         m_flogr(S0, S0);               /* 64 for a zero input */
         break;
-    case OP_CTZ: {
+    case OP_CTZ:
+        /* (x - 1) & ~x has exactly ctz(x) low ones, including 64 for x=0.
+         * FLOGR writes an even/odd register pair. */
         load_wire(core, S0, n->in0);
-        m_lgr(S1, S0);
-        m_lghi(S2, 0);
-        m_sgr(S2, S0);
-        m_ngr(S1, S2);                 /* isolate the lowest set bit */
-        m_flogr(S1, S1);
-        m_lghi(S2, 63);
-        m_sgr(S2, S1);                 /* 63 - leftmost = trailing zeros */
-        m_ltgr(S0, S0);
-        uint32_t nz = m_brcl(7);       /* non-zero: keep the computed count */
-        m_lghi(S2, 64);
-        patch32(nz, (uint32_t)((s_off - (nz - 2u)) >> 1));
-        m_lgr(S0, S2);
+        m_lay(S1, S0, -1);
+        m_ngr(S0, S1);
+        m_xgr(S0, S1);
+        m_flogr(0, S0);
+        m_lghi(S0, 64);
+        m_sgr(S0, 0);
+        break;
+    case OP_CMP:
+    case OP_CMP_IMM: {
+        load_wire(core, S0, n->in0);
+        if (n->op == OP_CMP_IMM) li64(S1, n->imm);
+        else load_wire(core, S1, n->in1);
+        emit_compare(S0, S1, cc);
+        m_lghi(S0, 0);
+        uint32_t done = m_brcl(15u ^ cc_mask(cc));
+        m_lghi(S0, 1);
+        patch32(done, (uint32_t)((s_off - (done - 2u)) >> 1));
         break;
     }
-    case OP_CMP:
-        load_wire(core, S0, n->in0);
-        load_wire(core, S1, n->in1);
-        emit_compare(S0, S1, cc);
-        m_lghi(S0, 0);
-        uint32_t yes = m_brcl(cc_mask(cc));
-        uint32_t done = m_brcl(15);
-        patch32(yes, (uint32_t)((s_off - (yes - 2u)) >> 1));
-        m_lghi(S0, 1);
-        patch32(done, (uint32_t)((s_off - (done - 2u)) >> 1));
-        break;
-    case OP_CMP_IMM:
-        load_wire(core, S0, n->in0);
-        li64(S1, n->imm);
-        emit_compare(S0, S1, cc);
-        m_lghi(S0, 0);
-        yes = m_brcl(cc_mask(cc));
-        done = m_brcl(15);
-        patch32(yes, (uint32_t)((s_off - (yes - 2u)) >> 1));
-        m_lghi(S0, 1);
-        patch32(done, (uint32_t)((s_off - (done - 2u)) >> 1));
-        break;
     default:
         cf_die(0, "s390x: unhandled integer opcode %u", n->op);
     }
@@ -680,12 +662,17 @@ static void emit_mem(const IPCore *core, const Node *n, uint32_t node_index) {
     uint8_t kind = MEM_AUX_KIND(n->aux);
     uint8_t scale = MEM_AUX_SCALE(n->aux);
     load_wire(core, S0, n->in0);
-    if (n->in1 != WIRE_NONE && n->op != OP_MEM_BLOCK) {
+    if (n->in1 != WIRE_NONE) {
         load_wire(core, S1, n->in1);
         if (scale) m_sllg(S1, S1, scale);
         m_agr(S0, S1);
     }
     int32_t off = n->imm;
+    if (off < -524288 || off > 524287) {
+        /* RXY displacements are signed 20-bit values. */
+        add_imm64(S0, off);
+        off = 0;
+    }
 
     if (n->op == OP_MEM_ST) {
         load_wire(core, S2, n->in2);
@@ -967,7 +954,7 @@ static void emit_core(uint32_t core_index) {
             break;
         case OP_BR_CMP_IMM:
             load_wire(core, S0, n->in0);
-            li64(S1, (int16_t)n->next);
+            li64(S1, n->next);   /* optimizer encodes 0..61440 */
             emit_compare(S0, S1, (uint8_t)n->aux);
             {
                 uint32_t off = m_brcl(cc_mask((uint8_t)n->aux));
@@ -1067,7 +1054,10 @@ static void emit_core(uint32_t core_index) {
             int64_t min_v = g_cf.switch_tables[tid].min_val;
             uint32_t entry = g_cf.switch_tables[tid].entry_offset;
             load_wire(core, S0, n->in0);
-            if (min_v != 0) add_imm64(S0, -min_v);
+            if (min_v != 0) {
+                li64(S1, min_v);
+                m_sgr(S0, S1);
+            }
             for (uint32_t k = 0; k < cnt; k++) {
                 li64(S1, (int64_t)k);
                 m_clgr(S0, S1);
