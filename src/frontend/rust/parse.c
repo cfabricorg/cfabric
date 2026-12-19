@@ -3605,6 +3605,8 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
         memcpy(saved_sconsts, s_active_subst_consts, sizeof(saved_sconsts));
         memcpy(saved_salens, s_active_subst_arr_lens, sizeof(saved_salens));
         int saved_module = s_parse_module_id;
+        const char *prev_diag_path = s_mg_diag_path;
+        const char *prev_diag_source = s_mg_diag_source;
         size_t saved_locals = s_parse_local_count;
 
         s_active_tps = tpl->tps;
@@ -3617,6 +3619,14 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
             s_active_subst_arr_lens[k] = s_last_arg_arr_lens[k];
         }
         s_parse_module_id = tpl->module_id;
+        if (tpl->module_id >= 0 && tpl->module_id < s_mg.module_count) {
+            RsMgModule *m = &s_mg.modules[tpl->module_id];
+            if (m->path && m->source) {
+                s_mg_diag_path = m->path;
+                s_mg_diag_source = m->source;
+                cf_micro_diag_set_source("rust", m->path, m->source);
+            }
+        }
         s_parse_local_count = 0;
 
         RsParser ip = tpl->body_start;
@@ -3625,6 +3635,10 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
 
         s_parse_local_count = saved_locals;
         s_parse_module_id = saved_module;
+        s_mg_diag_path = prev_diag_path;
+        s_mg_diag_source = prev_diag_source;
+        if (prev_diag_path && prev_diag_source)
+            cf_micro_diag_set_source("rust", prev_diag_path, prev_diag_source);
         memcpy(s_active_subst_arr_lens, saved_salens, sizeof(saved_salens));
         memcpy(s_active_subst_consts, saved_sconsts, sizeof(saved_sconsts));
         memcpy(s_active_subst_sids, saved_ssids, sizeof(saved_ssids));
