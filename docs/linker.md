@@ -155,7 +155,11 @@ binaries compact without relying on a system `--dead_strip`. On x86-64,
 Wren-native and C programs with a CORE unit keep the direct image-fixup mode and
 fuse the selected CORE C source into the program translation unit before writing
 the executable; TypeScript CORE links and all arm64 links capture program and
-CORE objects/snapshots separately and merge them in memory. Self-contained
+CORE objects/snapshots separately and merge them in memory. The x86-64
+snapshot merge stores its fixup list in a growable heap table (recording,
+GOT-extern entries and cross-object merge), so large batched outputs such as
+the TypeScript native-batch fixture link without a fixed fixup limit.
+Self-contained
 Linux ELF images declare `DT_NEEDED` for `libc.so.6` and add `libm.so.6` when
 any imported symbol is a math entry point (`trunc`, `floor`, `ceil`, `sin`,
 `pow`, ...); this is required by the Wren-native runtime and C programs calling

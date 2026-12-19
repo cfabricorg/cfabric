@@ -956,7 +956,7 @@ The unit reaches every host that links:
 | Output | How the unit is bound |
 | :--- | :--- |
 | JIT | compiled into a fresh slice at the top of the slab, entry points bound by address |
-| `--exe` | when lowering needs runtime helpers, CFabric links the program and needed TS CORE sources in-process on supported hosted targets (arm64 object merge / x64 image-snapshot merge), pruning the catalog unit to the helpers the program references and their transitive dependencies; `--linker=system` and unsupported link shapes keep the external `cc` fallback with `cf_rt_core.o` |
+| `--exe` | when lowering needs runtime helpers, CFabric links the program and needed TS CORE sources in-process on supported hosted targets (arm64 object merge / x64 image-snapshot merge), pruning the catalog unit to the helpers the program references and their transitive dependencies; the x64 merge grows its fixup table for large batched outputs, and `--linker=system`/unsupported link shapes keep the external `cc` fallback with `cf_rt_core.o` |
 | `--link` | one more translation unit; its references are recorded as relocations and the finalizer resolves them |
 | `-c` | emits a single object for units without TypeScript runtime calls. Otherwise the diagnostic names the first required helper |
 
