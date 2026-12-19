@@ -56,6 +56,7 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
         } else {
             if (e->array_len != t.len)
                 cf_micro_diag_error_at(e->span.line, e->span.col, "array length mismatch");
+            if (t.len == 0) return value(t, dest);
             Type el = element(l, t);
             unsigned size = layout(l, el).size;
             if (e->kind == RS_EXPR_ARRAY_REPEAT) {
