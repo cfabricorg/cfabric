@@ -1722,6 +1722,29 @@ static RsExpr *parse_primary(RsParser *p) {
             }
             return nd;
         }
+        if (tok.text_len == 7 && memcmp(tok.text, "replace", 7) == 0 &&
+            cur(p)->kind == RS_TOK_LPAREN) {
+            RsArena *arena = &p->mod->arena;
+            advance(p);
+            RsExpr *a = parse_expr(p);
+            expect(p, RS_TOK_COMMA);
+            RsExpr *b = parse_expr(p);
+            (void)match(p, RS_TOK_COMMA);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *dst = cp_unwrap_borrow(a);
+            const char *old_name = cp_temp_name(arena, "old");
+            RsExpr *blk = cp_unit(arena, tok.span);
+            blk->type = RS_TY_INFER;
+            rs_block_push(arena, &blk->u.if_expr.then_blk,
+                          cp_let_stmt(arena, old_name, dst, tok.span));
+            rs_block_push(arena, &blk->u.if_expr.then_blk,
+                          cp_assign_from_expr(arena, dst, b, tok.span));
+            RsExpr *old_ref = cp_var_expr(arena, old_name, tok.span);
+            blk->u.if_expr.then_blk.tail = old_ref;
+            blk->u.if_expr.has_else = true;
+            blk->u.if_expr.else_blk.tail = b;
+            return blk;
+        }
         if (cur(p)->kind == RS_TOK_BANG &&
             tok.text_len == 3 && memcmp(tok.text, "env", 3) == 0) {
             advance(p);

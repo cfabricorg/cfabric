@@ -1449,9 +1449,42 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                                            (int)s->u.assign_s.field_len, s->u.assign_s.field);
                 }
             } else if (sym->type != RS_TY_ARRAY && sym->type != RS_TY_SLICE) {
-                cf_micro_diag_error_at(s->span.line, s->span.col,
-                                       "index assignment on non-array/slice variable '%.*s'",
-                                       (int)s->u.assign_s.name_len, s->u.assign_s.name);
+                bool deref_slice = false;
+                int stid = -1;
+                if (sym->type == RS_TY_STRUCT) {
+                    stid = sym->struct_id;
+                } else if (sym->type == RS_TY_PTR && sym->struct_id >= 0 &&
+                           (size_t)sym->struct_id < ctx->mod->ptr_count &&
+                           ctx->mod->ptrs[sym->struct_id].elem_type == RS_TY_STRUCT) {
+                    stid = ctx->mod->ptrs[sym->struct_id].elem_struct_id;
+                }
+                if (stid >= 0 && (size_t)stid < ctx->mod->struct_count) {
+                    const char *tn = ctx->mod->structs[stid].name;
+                    size_t tl = ctx->mod->structs[stid].name_len;
+                    size_t ctl = tl < 80 ? tl : 80;
+                    static const char *const k_deref[2] = { "deref_mut", "deref" };
+                    for (int di = 0; di < 2; di++) {
+                        size_t dnl = strlen(k_deref[di]);
+                        char dm[192];
+                        memcpy(dm, tn, ctl);
+                        dm[ctl] = '_';
+                        dm[ctl + 1] = '_';
+                        memcpy(dm + ctl + 2, k_deref[di], dnl);
+                        const RsFn *dfn = find_fn(ctx->mod, dm, ctl + 2 + dnl);
+                        if (!dfn || dfn->param_count != 1) continue;
+                        RsTypeKind dt = dfn->ret_type;
+                        int dsid = dfn->ret_struct_id;
+                        if (dt == RS_TY_PTR && dsid >= 0 && (size_t)dsid < ctx->mod->ptr_count) {
+                            dt = ctx->mod->ptrs[dsid].elem_type;
+                        }
+                        if (dt == RS_TY_SLICE) { deref_slice = true; break; }
+                    }
+                }
+                if (!deref_slice) {
+                    cf_micro_diag_error_at(s->span.line, s->span.col,
+                                           "index assignment on non-array/slice variable '%.*s'",
+                                           (int)s->u.assign_s.name_len, s->u.assign_s.name);
+                }
             }
             check_index(ctx, s->u.assign_s.index);
         }
