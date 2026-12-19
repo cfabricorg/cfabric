@@ -142,6 +142,7 @@ static uint32_t aligned(Lower *l, uint64_t n, unsigned a) {
 static Layout layout(Lower *l, Type t) {
     const RsModule *m = l->mod;
     if (t.kind == RS_TY_ARRAY) {
+        if (t.len == 0) return (Layout){.size = 0, .align = 1};
         Layout el = layout(l, element(l, t));
         if (el.size && t.len > INT32_MAX / el.size)
             cf_micro_diag_error_at(l->span.line, l->span.col, "array too large");
