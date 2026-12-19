@@ -322,6 +322,11 @@ int cf_x64_write_elf_executable(const char *path) {
         ex_add_import("exit");
     }
     uint32_t nimports = s_ex_import_count;
+    bool add_libm = false;
+    for (uint32_t i = 0; i < nimports; i++)
+        if (cf_elf_symbol_needs_libm(s_ex_imports[i].name)) { add_libm = true; break; }
+    const char *libm_name = add_libm ? cf_elf_libm_soname() : NULL;
+    add_libm = libm_name != NULL;
     ExTlsBuild tls;
     ex_tls_build(&tls);
     uint32_t tls_memsz = ex_tls_memsz(&tls);
@@ -477,7 +482,7 @@ int cf_x64_write_elf_executable(const char *path) {
         }
     }
 
-    size_t dynstr_cap = 64 + (size_t)(nimports + nexports + ntls_imports + ntls_locals) * (CF_IDENT_SIZE + 4);
+    size_t dynstr_cap = 80 + (size_t)(nimports + nexports + ntls_imports + ntls_locals) * (CF_IDENT_SIZE + 4);
     uint8_t *dynstr = calloc(1, dynstr_cap);
     uint32_t *name_off = calloc(nimports ? nimports : 1, sizeof(*name_off));
     uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
@@ -490,6 +495,13 @@ int cf_x64_write_elf_executable(const char *path) {
     size_t libc_len = strlen(libc_name) + 1;
     memcpy(dynstr + dynstr_len, libc_name, libc_len);
     dynstr_len += (uint32_t)libc_len;
+    uint32_t libm_needed_off = 0;
+    if (add_libm) {
+        libm_needed_off = dynstr_len;
+        size_t libm_len = strlen(libm_name) + 1;
+        memcpy(dynstr + dynstr_len, libm_name, libm_len);
+        dynstr_len += (uint32_t)libm_len;
+    }
     for (uint32_t i = 0; i < nimports; i++) {
         name_off[i] = dynstr_len;
         size_t n = strlen(s_ex_imports[i].name) + 1;
@@ -553,7 +565,7 @@ int cf_x64_write_elf_executable(const char *path) {
     uint32_t tls_rel = ex_align(data_rel + data_size, tls_align);
     uint32_t exvars_rel = ex_align(tls_rel + tls.tdata_size, 8);
     uint32_t dynamic_rel = ex_align(exvars_rel + nvars * 8u, 8);
-    uint32_t dynamic_size = 10u * 16u;
+    uint32_t dynamic_size = (10u + (add_libm ? 1u : 0u)) * 16u;
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
     uint32_t rw_used = rw_file_size;
     if (tls_rel + tls_memsz > rw_used) rw_used = tls_rel + tls_memsz;
@@ -978,12 +990,20 @@ int cf_x64_write_elf_executable(const char *path) {
     }
     /* Dynamic table. */
     uint8_t *dyn = file + data_off_file + dynamic_rel;
-    uint64_t dynvals[10][2] = {
-        {1, needed_off}, {4, hash_va}, {5, dynstr_va}, {6, dynsym_va},
-        {10, dynstr_len}, {11, 24}, {7, rela_va}, {8, rela_size},
-        {9, 24}, {0, 0},
-    };
-    for (unsigned i = 0; i < 10; i++) {
+    uint64_t dynvals[12][2];
+    unsigned ndyn = 0;
+    dynvals[ndyn][0] = 1; dynvals[ndyn++][1] = needed_off;
+    if (add_libm) { dynvals[ndyn][0] = 1; dynvals[ndyn++][1] = libm_needed_off; }
+    dynvals[ndyn][0] = 4; dynvals[ndyn++][1] = hash_va;
+    dynvals[ndyn][0] = 5; dynvals[ndyn++][1] = dynstr_va;
+    dynvals[ndyn][0] = 6; dynvals[ndyn++][1] = dynsym_va;
+    dynvals[ndyn][0] = 10; dynvals[ndyn++][1] = dynstr_len;
+    dynvals[ndyn][0] = 11; dynvals[ndyn++][1] = 24;
+    dynvals[ndyn][0] = 7; dynvals[ndyn++][1] = rela_va;
+    dynvals[ndyn][0] = 8; dynvals[ndyn++][1] = rela_size;
+    dynvals[ndyn][0] = 9; dynvals[ndyn++][1] = 24;
+    dynvals[ndyn][0] = 0; dynvals[ndyn++][1] = 0;
+    for (unsigned i = 0; i < ndyn; i++) {
         ex_put64(dyn + i * 16, dynvals[i][0]);
         ex_put64(dyn + i * 16 + 8, dynvals[i][1]);
     }
@@ -1292,7 +1312,12 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     uint32_t text_off = ex_align(hdr_size, 16);
     uint32_t const_off = ex_align(text_off + code_size, 16);
     uint32_t dynstr_off = ex_align(const_off + const_size, 8);
-    size_t dynstr_cap = 64 + (size_t)(nimports + nexports + ntls_imports + ntls_locals) * (CF_IDENT_SIZE + 4);
+    bool add_libm = false;
+    for (uint32_t i = 0; i < nimports; i++)
+        if (cf_elf_symbol_needs_libm(imports[i].name)) { add_libm = true; break; }
+    const char *libm_name = add_libm ? cf_elf_libm_soname() : NULL;
+    add_libm = libm_name != NULL;
+    size_t dynstr_cap = 80 + (size_t)(nimports + nexports + ntls_imports + ntls_locals) * (CF_IDENT_SIZE + 4);
     uint8_t *dynstr = calloc(1, dynstr_cap);
     uint32_t *imp_name_off = calloc(nimports ? nimports : 1, sizeof(*imp_name_off));
     uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
@@ -1303,6 +1328,13 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     const char *libc_name = cf_elf_libc_soname();
     size_t libc_len = strlen(libc_name) + 1;
     memcpy(dynstr + dynstr_len, libc_name, libc_len); dynstr_len += (uint32_t)libc_len;
+    uint32_t libm_needed_off = 0;
+    if (add_libm) {
+        libm_needed_off = dynstr_len;
+        size_t libm_len = strlen(libm_name) + 1;
+        memcpy(dynstr + dynstr_len, libm_name, libm_len);
+        dynstr_len += (uint32_t)libm_len;
+    }
     uint32_t soname_off = dynstr_len;
     size_t son_len = strlen(soname && *soname ? soname : "libcfabric.so") + 1;
     memcpy(dynstr + dynstr_len, soname && *soname ? soname : "libcfabric.so", son_len);
@@ -1357,7 +1389,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     uint32_t tls_align = tls.align > 8 ? tls.align : 8;
     uint32_t tls_rel = ex_align(data_rel + data_size, tls_align);
     uint32_t dynamic_rel = ex_align(tls_rel + tls.tdata_size, 8);
-    unsigned dyn_entries = 11u + (needs_static_tls ? 1u : 0u);
+    unsigned dyn_entries = 11u + (add_libm ? 1u : 0u) + (needs_static_tls ? 1u : 0u);
     uint32_t dynamic_size = dyn_entries * 16u;
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
     uint32_t rw_used = rw_file_size;
@@ -1585,9 +1617,10 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     }
     /* Dynamic table. */
     uint8_t *dyn = file + data_off + dynamic_rel;
-    uint64_t dv[12][2];
+    uint64_t dv[14][2];
     unsigned di = 0;
     dv[di][0] = 1; dv[di++][1] = needed_off;
+    if (add_libm) { dv[di][0] = 1; dv[di++][1] = libm_needed_off; }
     dv[di][0] = 14; dv[di++][1] = soname_off;
     dv[di][0] = 4; dv[di++][1] = hash_va;
     dv[di][0] = 5; dv[di++][1] = dynstr_va;

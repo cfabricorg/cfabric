@@ -804,9 +804,16 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     const char *interp = cf_elf_interp_path();
     uint32_t interp_size = shared ? 0u : (uint32_t)strlen(interp) + 1;
 
+    bool add_libm = false;
+    for (uint32_t i = 0; i < nimports; i++)
+        if (cf_elf_symbol_needs_libm(imports[i].name)) { add_libm = true; break; }
+    const char *libm_name = add_libm ? cf_elf_libm_soname() : NULL;
+    add_libm = libm_name != NULL;
     Rv64Buf dynstr = {0};
     rv64_buf_grow(&dynstr, 1); dynstr.p[dynstr.len++] = 0;
     uint32_t needed_off = rv64_buf_cstr(&dynstr, libc_name);
+    uint32_t libm_needed_off = 0;
+    if (add_libm) libm_needed_off = rv64_buf_cstr(&dynstr, libm_name);
     uint32_t soname_off = 0;
     if (shared) soname_off = rv64_buf_cstr(&dynstr, soname_s);
     uint32_t *imp_name_off = calloc(nimports ? nimports : 1, sizeof(*imp_name_off));
@@ -882,7 +889,7 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     uint32_t dynamic_rel = rv64align(tls_rel + agg->tdata_len, 8u);
     bool needs_static_tls = has_ie_tls_refs ||
         (shared && g_cf.target_os == CF_OS_OPENBSD && has_tls_block);
-    uint32_t dynamic_size = ((shared ? 11u : 10u) +
+    uint32_t dynamic_size = ((shared ? 11u : 10u) + (add_libm ? 1u : 0u) +
         ((shared && needs_static_tls) ? 1u : 0u)) * 16u;
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
     uint32_t rw_used = rw_file_size;
@@ -1324,9 +1331,10 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
 
     /* Dynamic table. */
     uint8_t *dyn = file + data_off_file + dynamic_rel;
-    uint64_t dv[12][2];
+    uint64_t dv[14][2];
     unsigned di = 0;
     dv[di][0] = 1; dv[di++][1] = needed_off;
+    if (add_libm) { dv[di][0] = 1; dv[di++][1] = libm_needed_off; }
     if (shared) { dv[di][0] = 14; dv[di++][1] = soname_off; }
     dv[di][0] = 4; dv[di++][1] = hash_va;
     dv[di][0] = 5; dv[di++][1] = dynstr_va;

@@ -1180,6 +1180,11 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         }
     }
 
+    bool add_libm = false;
+    for (uint32_t i = 0; i < nimports; i++)
+        if (cf_elf_symbol_needs_libm(imports[i].name)) { add_libm = true; break; }
+    const char *libm_name = add_libm ? cf_elf_libm_soname() : NULL;
+    add_libm = libm_name != NULL;
     const char *libc_name = cf_elf_libc_soname();
     const char *soname_s = soname && *soname ? soname : "libcfabric.so";
     const char *interp_path = cf_elf_interp_path();
@@ -1209,7 +1214,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     const char *var_names[3] = {"environ", "__progname", "__ps_strings"};
     uint32_t var_name_off[3] = {0, 0, 0};
     /* Dynamic string table. */
-    size_t dynstr_cap = 96 + (size_t)(nimports + nexports + ntls_imports + ntls_locals) * (CF_IDENT_SIZE + 8);
+    size_t dynstr_cap = 112 + (size_t)(nimports + nexports + ntls_imports + ntls_locals) * (CF_IDENT_SIZE + 8);
     uint8_t *dynstr = calloc(1, dynstr_cap);
     uint32_t *imp_name_off = calloc(nimports ? nimports : 1, sizeof(*imp_name_off));
     uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
@@ -1220,6 +1225,12 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t needed_off = dynstr_len;
     size_t ln = strlen(libc_name) + 1;
     memcpy(dynstr + dynstr_len, libc_name, ln); dynstr_len += (uint32_t)ln;
+    uint32_t libm_needed_off = 0;
+    if (add_libm) {
+        libm_needed_off = dynstr_len;
+        size_t lm = strlen(libm_name) + 1;
+        memcpy(dynstr + dynstr_len, libm_name, lm); dynstr_len += (uint32_t)lm;
+    }
     uint32_t soname_off = 0;
     if (shared) {
         soname_off = dynstr_len;
@@ -1284,7 +1295,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t tls_place_align = tls_align > 8 ? tls_align : 8;
     uint32_t tls_rel = x64align(exvars_off + nvars * 8u, tls_place_align);
     uint32_t dynamic_rel = x64align(tls_rel + agg->tdata_len, 8);
-    unsigned ndyn = (shared ? 11u : 10u) +
+    unsigned ndyn = (shared ? 11u : 10u) + (add_libm ? 1u : 0u) +
                     ((shared && needs_static_tls) ? 1u : 0u);
     uint32_t dynamic_size = ndyn * 16u;
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
@@ -1779,9 +1790,10 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     }
     /* Dynamic table. */
     uint8_t *dyn = file + data_off_file + dynamic_rel;
-    uint64_t dv[12][2];
+    uint64_t dv[14][2];
     unsigned di = 0;
     dv[di][0] = 1; dv[di++][1] = needed_off;
+    if (add_libm) { dv[di][0] = 1; dv[di++][1] = libm_needed_off; }
     if (shared) { dv[di][0] = 14; dv[di++][1] = soname_off; }
     dv[di][0] = 4; dv[di++][1] = hash_va;
     dv[di][0] = 5; dv[di++][1] = dynstr_va;

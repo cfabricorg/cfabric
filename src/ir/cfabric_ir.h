@@ -1300,6 +1300,35 @@ static inline const char *cf_elf_libc_soname(void) {
     default: return "libc.so.6";
     }
 }
+/* glibc keeps libm separate from libc. The BSD libm sonames vary by release,
+ * so only the Linux image writers request this DT_NEEDED. */
+static inline const char *cf_elf_libm_soname(void) {
+    return g_cf.target_os == CF_OS_LINUX ? "libm.so.6" : NULL;
+}
+static inline bool cf_elf_symbol_needs_libm(const char *name) {
+    static const char *const libm[] = {
+        "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh",
+        "cbrt", "ceil", "copysign", "cos", "cosh", "erf", "erfc", "exp",
+        "exp2", "expm1", "fabs", "fdim", "floor", "fma", "fmax", "fmin",
+        "fmod", "frexp", "hypot", "ilogb", "j0", "j1", "jn", "ldexp",
+        "lgamma", "llrint", "llround", "log", "log10", "log1p", "log2",
+        "logb", "lrint", "lround", "modf", "nan", "nearbyint", "nextafter",
+        "nexttoward", "pow", "remainder", "remquo", "rint", "round",
+        "scalbln", "scalbn", "sin", "sinh", "sqrt", "tan", "tanh",
+        "tgamma", "trunc", "y0", "y1", "yn", NULL
+    };
+    for (size_t i = 0; libm[i]; i++)
+        if (!strcmp(name, libm[i])) return true;
+    size_t n = strlen(name);
+    if (n > 1 && (name[n - 1] == 'f' || name[n - 1] == 'l') && n < 32) {
+        char stem[32];
+        memcpy(stem, name, n - 1);
+        stem[n - 1] = '\0';
+        for (size_t i = 0; libm[i]; i++)
+            if (!strcmp(stem, libm[i])) return true;
+    }
+    return false;
+}
 static inline const char *cf_elf_interp_path(void) {
     switch (g_cf.target_os) {
     case CF_OS_FREEBSD: return "/libexec/ld-elf.so.1";

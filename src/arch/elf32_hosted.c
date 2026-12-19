@@ -955,7 +955,12 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     nrel += tls_words;
     uint32_t nrel_ent = shared ? h32_rel_size() : 12u;
 
-    size_t dcap = 64 + (size_t)(nimp + nexports + 1) * (CF_IDENT_SIZE + 8);
+    bool add_libm = false;
+    for (uint32_t i = 0; i < nimp; i++)
+        if (cf_elf_symbol_needs_libm(im[i].name)) { add_libm = true; break; }
+    const char *libm_name = add_libm ? cf_elf_libm_soname() : NULL;
+    add_libm = libm_name != NULL;
+    size_t dcap = 80 + (size_t)(nimp + nexports + 1) * (CF_IDENT_SIZE + 8);
     uint8_t *dynstr = calloc(1, dcap);
     uint32_t *name_off = calloc(nimp ? nimp : 1, sizeof(*name_off));
     uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
@@ -964,6 +969,12 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     uint32_t needed_off = dlen;
     size_t ln = strlen(libc) + 1;
     memcpy(dynstr + dlen, libc, ln); dlen += (uint32_t)ln;
+    uint32_t libm_needed_off = 0;
+    if (add_libm) {
+        libm_needed_off = dlen;
+        size_t lmlen = strlen(libm_name) + 1;
+        memcpy(dynstr + dlen, libm_name, lmlen); dlen += (uint32_t)lmlen;
+    }
     uint32_t soname_off = 0;
     if (shared) {
         soname_off = dlen;
@@ -1000,7 +1011,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     uint32_t tls_got_off = h32align(got_off + got_size, 4);
     uint32_t tls_got_size = tls_words * 4u;
     uint32_t dynamic_rel = h32align(tls_got_off + tls_got_size, 4);
-    uint32_t ndyn = shared ? 12u : 10u;
+    uint32_t ndyn = (shared ? 12u : 10u) + (add_libm ? 1u : 0u);
     uint32_t dynamic_size = ndyn * 8u;
     uint32_t tls_file_rel = h32align(dynamic_rel + dynamic_size, has_tls ? 16u : 4u);
     uint32_t tls_file_off = data_off + tls_file_rel;
@@ -1332,8 +1343,9 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
         }
     }
     uint8_t *dyn = file + data_off + dynamic_rel;
-    uint32_t dv[13][2]; unsigned di = 0;
+    uint32_t dv[14][2]; unsigned di = 0;
     dv[di][0] = 1; dv[di++][1] = needed_off;
+    if (add_libm) { dv[di][0] = 1; dv[di++][1] = libm_needed_off; }
     if (shared) { dv[di][0] = 14; dv[di++][1] = soname_off; }
     dv[di][0] = 4; dv[di++][1] = (uint32_t)hash_va;
     dv[di][0] = 5; dv[di++][1] = (uint32_t)dynstr_va;

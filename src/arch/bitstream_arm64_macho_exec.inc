@@ -2137,10 +2137,20 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint64_t const_va = base + const_off_file;
 
     /* Dynamic string/symbol/hash/relocation tables. */
+    bool add_libm = false;
+    for (uint32_t i = 0; i < nimports; i++)
+        if (cf_elf_symbol_needs_libm(imports[i].name)) { add_libm = true; break; }
+    const char *libm_name = add_libm ? cf_elf_libm_soname() : NULL;
+    add_libm = libm_name != NULL;
     MexBuf dynstr = {0};
     mx_u8(&dynstr, 0);
     uint32_t needed_off = (uint32_t)dynstr.len;
     mx_put_cstr(&dynstr, cf_elf_libc_soname());
+    uint32_t libm_needed_off = 0;
+    if (add_libm) {
+        libm_needed_off = (uint32_t)dynstr.len;
+        mx_put_cstr(&dynstr, libm_name);
+    }
     uint32_t soname_off = 0;
     if (shared) {
         soname_off = (uint32_t)dynstr.len;
@@ -2195,7 +2205,7 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
     uint32_t dynamic_rel = mx_align(tls_rel + tls_tdata_size, 8);
     bool needs_static_tls = has_ie_tls_refs ||
         (shared && g_cf.target_os == CF_OS_OPENBSD && has_tls_block);
-    uint32_t dynamic_size = ((shared ? 11u : 10u) +
+    uint32_t dynamic_size = ((shared ? 11u : 10u) + (add_libm ? 1u : 0u) +
         ((shared && needs_static_tls) ? 1u : 0u)) * 16u;
     uint32_t bss_rel = mx_align(dynamic_rel + dynamic_size, 16);
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
@@ -2685,9 +2695,10 @@ static int elf_arm64_write_object(MachObject *obj, const char *path, bool shared
 
     /* Dynamic table. */
     uint8_t *dyn = file + data_off_file + dynamic_rel;
-    uint64_t dynvals[12][2];
+    uint64_t dynvals[14][2];
     unsigned ndyn = 0;
     dynvals[ndyn][0] = 1; dynvals[ndyn++][1] = needed_off;
+    if (add_libm) { dynvals[ndyn][0] = 1; dynvals[ndyn++][1] = libm_needed_off; }
     if (shared) { dynvals[ndyn][0] = 14; dynvals[ndyn++][1] = soname_off; }
     dynvals[ndyn][0] = 4; dynvals[ndyn++][1] = hash_va;
     dynvals[ndyn][0] = 5; dynvals[ndyn++][1] = dynstr_va;
