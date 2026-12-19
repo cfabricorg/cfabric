@@ -116,7 +116,7 @@ static Value payload(Lower *l, Value v, int variant) {
     const RsEnumVariant *ev = &l->mod->enums[v.type.id].variants[variant];
     if (!ev->has_payload)
         cf_micro_diag_error_at(l->span.line, l->span.col, "variant has no payload");
-    Type t = type(ev->payload_type, ev->payload_struct_id);
+    Type t = variant_type(ev);
     return fetch(l, t, v.w, layout(l, v.type).offsets[0]);
 }
 static Value path_expr(Lower *l, const RsExpr *e) {
@@ -148,7 +148,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
     store(scalar(RS_TY_I32), dest, 0, num(vid));
     if (e->u.path.is_call) {
         const RsEnumVariant *v = &ed->variants[vid];
-        Type pt = type(v->payload_type, v->payload_struct_id);
+        Type pt = variant_type(v);
         put(l, dest, layout(l, t).offsets[0], typed_expr(l, e->u.path.args.items[0], pt));
     } else if (layout(l, t).size == 8) {
         store(scalar(RS_TY_U32), dest, 4, num(0));

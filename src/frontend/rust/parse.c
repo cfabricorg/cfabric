@@ -312,6 +312,11 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
                                tpl->variants[i].payload_type_param_len) == 0) {
                         inst.variants[i].payload_type = args[k];
                         inst.variants[i].payload_struct_id = arg_sids[k];
+                        if (args[k] == RS_TY_ARRAY) {
+                            inst.variants[i].payload_elem_type = s_last_arg_elem_types[k];
+                            inst.variants[i].payload_elem_struct_id = s_last_arg_elem_sids[k];
+                            inst.variants[i].payload_array_len = s_last_arg_arr_lens[k];
+                        }
                         inst.variants[i].payload_type_param = NULL;
                         inst.variants[i].payload_type_param_len = 0;
                         break;

@@ -75,6 +75,10 @@ static Type field_type(const RsStructField *f) {
 static Type param_type(const RsParam *p) {
     return (Type){p->type, p->struct_id, p->elem_type, p->elem_struct_id, p->array_len};
 }
+static Type variant_type(const RsEnumVariant *v) {
+    return (Type){v->payload_type, v->payload_struct_id, v->payload_elem_type,
+                  v->payload_elem_struct_id, v->payload_array_len};
+}
 static Type element(Lower *l, Type t) {
     if (t.kind == RS_TY_SLICE) {
         const RsSliceDef *s = &l->mod->slices[t.id];
@@ -158,7 +162,7 @@ static Layout layout(Lower *l, Type t) {
         for (size_t i = 0; i < ed->variant_count; i++) {
             const RsEnumVariant *v = &ed->variants[i];
             if (!v->has_payload) continue;
-            Layout item = layout(l, type(v->payload_type, v->payload_struct_id));
+            Layout item = layout(l, variant_type(v));
             if (item.align > r->align) r->align = item.align;
             if (item.size > r->size) r->size = item.size;
         }

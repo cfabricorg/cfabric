@@ -536,6 +536,9 @@ typedef struct {
     bool has_payload;
     RsTypeKind payload_type;
     int payload_struct_id;
+    RsTypeKind payload_elem_type;
+    int payload_elem_struct_id;
+    size_t payload_array_len;
     const char *payload_type_param;
     size_t payload_type_param_len;
     RsSpan span;
