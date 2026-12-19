@@ -93,6 +93,20 @@ static RsStmt *cp_assign_from_expr(RsArena *arena, RsExpr *target,
         st->u.assign_s.name = target->u.index.base->u.var.name;
         st->u.assign_s.name_len = target->u.index.base->u.var.len;
         st->u.assign_s.index = target->u.index.index;
+    } else if (target->kind == RS_EXPR_INDEX &&
+               target->u.index.base->kind == RS_EXPR_FIELD &&
+               target->u.index.base->u.field.base->kind == RS_EXPR_VAR) {
+        st->u.assign_s.name = target->u.index.base->u.field.base->u.var.name;
+        st->u.assign_s.name_len = target->u.index.base->u.field.base->u.var.len;
+        st->u.assign_s.field = target->u.index.base->u.field.name;
+        st->u.assign_s.field_len = target->u.index.base->u.field.name_len;
+        st->u.assign_s.index = target->u.index.index;
+    } else if (target->kind == RS_EXPR_INDEX) {
+        RsExpr *b = rs_new_expr(arena, RS_EXPR_BORROW, span);
+        b->u.borrow.is_mut = true;
+        b->u.borrow.expr = target;
+        st->u.assign_s.is_deref = true;
+        st->u.assign_s.deref_target = b;
     } else if (target->kind == RS_EXPR_UNARY &&
                target->u.unary.op == RS_UN_DEREF) {
         st->u.assign_s.is_deref = true;
