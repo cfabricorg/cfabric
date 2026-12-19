@@ -205,6 +205,8 @@ RsTypeKind rs_parse_type_name(const char *s, size_t len) {
     if (len == 3 && memcmp(s, "u64", 3) == 0) return RS_TY_U64;
     if (len == 3 && memcmp(s, "f32", 3) == 0) return RS_TY_F32;
     if (len == 3 && memcmp(s, "f64", 3) == 0) return RS_TY_F64;
+    if (len == 4 && memcmp(s, "i128", 4) == 0) return RS_TY_I128;
+    if (len == 4 && memcmp(s, "u128", 4) == 0) return RS_TY_U128;
     if (len == 4 && memcmp(s, "bool", 4) == 0) return RS_TY_BOOL;
     if (len == 5 && memcmp(s, "isize", 5) == 0) return RS_TY_ISIZE;
     if (len == 5 && memcmp(s, "usize", 5) == 0) return RS_TY_USIZE;
@@ -225,6 +227,8 @@ const char *rs_type_to_c(RsTypeKind kind) {
     case RS_TY_U32:   return "uint32_t";
     case RS_TY_U64:   return "uint64_t";
     case RS_TY_USIZE: return "size_t";
+    case RS_TY_I128:  return "rs_u128";
+    case RS_TY_U128:  return "rs_u128";
     case RS_TY_F32:   return "float";
     case RS_TY_F64:   return "double";
     case RS_TY_INFER:
@@ -246,6 +250,8 @@ const char *rs_type_name(RsTypeKind kind) {
     case RS_TY_U32:   return "u32";
     case RS_TY_U64:   return "u64";
     case RS_TY_USIZE: return "usize";
+    case RS_TY_I128:  return "i128";
+    case RS_TY_U128:  return "u128";
     case RS_TY_F32:   return "f32";
     case RS_TY_F64:   return "f64";
     case RS_TY_STRUCT:return "struct";

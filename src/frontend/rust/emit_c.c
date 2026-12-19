@@ -240,29 +240,106 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
     case RS_EXPR_VAR:
         emit_var_name(ctx, e->u.var.name, e->u.var.len);
         break;
-    case RS_EXPR_UNARY:
+    case RS_EXPR_UNARY: {
+        RsTypeKind ut = infer_expr_type(ctx, e->u.unary.operand);
+        if (ut == RS_TY_U128 || ut == RS_TY_I128) {
+            if (e->u.unary.op == RS_UN_NEG) {
+                mb_puts(out, "rs_u128_sub(rs_u128_from_u64(0), ");
+                emit_expr(ctx, e->u.unary.operand);
+                mb_putc(out, ')');
+                break;
+            }
+            if (e->u.unary.op == RS_UN_BITNOT || e->u.unary.op == RS_UN_NOT) {
+                mb_puts(out, "rs_u128_xor(");
+                emit_expr(ctx, e->u.unary.operand);
+                mb_puts(out, ", rs_i128_from_i64(-1))");
+                break;
+            }
+        }
         if (e->u.unary.op == RS_UN_DEREF) mb_puts(out, "(*");
         else if (e->u.unary.op == RS_UN_NEG) mb_puts(out, "(-");
         else if (e->u.unary.op == RS_UN_BITNOT) mb_puts(out, "(~");
-        else if (infer_expr_type(ctx, e->u.unary.operand) == RS_TY_BOOL) mb_puts(out, "(!");
+        else if (ut == RS_TY_BOOL) mb_puts(out, "(!");
         else mb_puts(out, "(~");
         emit_expr(ctx, e->u.unary.operand);
         mb_putc(out, ')');
         break;
-    case RS_EXPR_BINARY:
+    }
+    case RS_EXPR_BINARY: {
+        RsTypeKind lt = infer_expr_type(ctx, e->u.binary.lhs);
+        if (lt == RS_TY_U128 || lt == RS_TY_I128) {
+            const char *fn = NULL;
+            switch (e->u.binary.op) {
+            case RS_BIN_ADD:    fn = "rs_u128_add"; break;
+            case RS_BIN_SUB:    fn = "rs_u128_sub"; break;
+            case RS_BIN_MUL:    fn = "rs_u128_mul"; break;
+            case RS_BIN_BITAND: fn = "rs_u128_and"; break;
+            case RS_BIN_BITOR:  fn = "rs_u128_or";  break;
+            case RS_BIN_BITXOR: fn = "rs_u128_xor"; break;
+            case RS_BIN_SHL:    fn = "rs_u128_shl"; break;
+            case RS_BIN_SHR:    fn = "rs_u128_shr"; break;
+            case RS_BIN_EQ:     fn = "rs_u128_eq";  break;
+            case RS_BIN_NEQ:    fn = "rs_u128_ne";  break;
+            case RS_BIN_LT:     fn = "rs_u128_lt";  break;
+            case RS_BIN_LE:     fn = "rs_u128_le";  break;
+            case RS_BIN_GT:     fn = "rs_u128_gt";  break;
+            case RS_BIN_GE:     fn = "rs_u128_ge";  break;
+            default: break;
+            }
+            if (fn) {
+                mb_printf(out, "%s(", fn);
+                emit_expr(ctx, e->u.binary.lhs);
+                mb_puts(out, ", ");
+                if (e->u.binary.op == RS_BIN_SHL || e->u.binary.op == RS_BIN_SHR) {
+                    mb_puts(out, "(unsigned int)(");
+                    emit_expr(ctx, e->u.binary.rhs);
+                    mb_puts(out, "))");
+                } else {
+                    emit_expr(ctx, e->u.binary.rhs);
+                    mb_putc(out, ')');
+                }
+                break;
+            }
+        }
         mb_putc(out, '(');
         emit_expr(ctx, e->u.binary.lhs);
         mb_printf(out, " %s ", bin_op_c(e->u.binary.op));
         emit_expr(ctx, e->u.binary.rhs);
         mb_putc(out, ')');
         break;
-    case RS_EXPR_CAST:
+    }
+    case RS_EXPR_CAST: {
+        RsTypeKind st = infer_expr_type(ctx, e->u.cast.expr);
+        if (e->u.cast.target == RS_TY_U128 || e->u.cast.target == RS_TY_I128) {
+            if (st == RS_TY_U128 || st == RS_TY_I128) {
+                emit_expr(ctx, e->u.cast.expr);
+            } else if (e->u.cast.target == RS_TY_I128 &&
+                       (st == RS_TY_I8 || st == RS_TY_I16 || st == RS_TY_I32 || st == RS_TY_I64 || st == RS_TY_ISIZE)) {
+                mb_puts(out, "rs_i128_from_i64((int64_t)(");
+                emit_expr(ctx, e->u.cast.expr);
+                mb_puts(out, "))");
+            } else {
+                mb_puts(out, "rs_u128_from_u64((uint64_t)(");
+                emit_expr(ctx, e->u.cast.expr);
+                mb_puts(out, "))");
+            }
+            break;
+        }
+        if (st == RS_TY_U128 || st == RS_TY_I128) {
+            mb_puts(out, "((");
+            emit_type_c(ctx->mod, out, e->u.cast.target, e->u.cast.target_struct_id);
+            mb_puts(out, ")(");
+            emit_expr(ctx, e->u.cast.expr);
+            mb_puts(out, ".lo))");
+            break;
+        }
         mb_puts(out, "((");
         emit_type_c(ctx->mod, out, e->u.cast.target, e->u.cast.target_struct_id);
         mb_puts(out, ")(");
         emit_expr(ctx, e->u.cast.expr);
         mb_puts(out, "))");
         break;
+    }
     case RS_EXPR_SIZEOF:
         mb_puts(out, "((size_t)sizeof(");
         if (e->elem_type == RS_TY_ARRAY) {
@@ -1421,6 +1498,18 @@ static bool expr_uses_var(const RsExpr *e, const char *name, size_t len) {
         return expr_uses_var(e->u.binary.lhs, name, len) ||
                expr_uses_var(e->u.binary.rhs, name, len);
     case RS_EXPR_CAST: return expr_uses_var(e->u.cast.expr, name, len);
+    case RS_EXPR_BORROW: return expr_uses_var(e->u.borrow.expr, name, len);
+    case RS_EXPR_TUPLE_INDEX: return expr_uses_var(e->u.tuple_index.base, name, len);
+    case RS_EXPR_TRY: return expr_uses_var(e->u.try_expr.expr, name, len);
+    case RS_EXPR_ASSERT: return expr_uses_var(e->u.assert_expr.cond, name, len);
+    case RS_EXPR_TUPLE_LIT:
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++)
+            if (expr_uses_var(e->u.tuple_lit.elems.items[i], name, len)) return true;
+        return false;
+    case RS_EXPR_PRINTLN:
+        for (size_t i = 0; i < e->u.println.args.count; i++)
+            if (expr_uses_var(e->u.println.args.items[i], name, len)) return true;
+        return false;
     case RS_EXPR_INDEX:
         return expr_uses_var(e->u.index.base, name, len) ||
                expr_uses_var(e->u.index.index, name, len) ||
@@ -1615,9 +1704,104 @@ static void emit_fn_sig(const RsModule *mod, MicroBuf *out, const RsFn *fn, bool
     mb_putc(out, ')');
 }
 
+static bool expr_uses_128(const RsExpr *e) {
+    if (!e) return false;
+    if (e->type == RS_TY_U128 || e->type == RS_TY_I128) return true;
+    if (e->kind == RS_EXPR_CAST && (e->u.cast.target == RS_TY_U128 || e->u.cast.target == RS_TY_I128))
+        return true;
+    switch (e->kind) {
+    case RS_EXPR_BINARY: return expr_uses_128(e->u.binary.lhs) || expr_uses_128(e->u.binary.rhs);
+    case RS_EXPR_UNARY:  return expr_uses_128(e->u.unary.operand);
+    case RS_EXPR_CAST:   return expr_uses_128(e->u.cast.expr);
+    case RS_EXPR_CALL:
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            if (expr_uses_128(e->u.call.args.items[i])) return true;
+        return false;
+    default: return false;
+    }
+}
+
+static bool block_uses_128(const RsBlock *b) {
+    for (size_t i = 0; i < b->count; i++) {
+        const RsStmt *s = b->items[i];
+        if (s->kind == RS_STMT_LET) {
+            if (s->u.let_s.type == RS_TY_U128 || s->u.let_s.type == RS_TY_I128) return true;
+            if (expr_uses_128(s->u.let_s.init)) return true;
+        } else if (s->kind == RS_STMT_EXPR && expr_uses_128(s->u.expr)) {
+            return true;
+        } else if (s->kind == RS_STMT_RETURN && expr_uses_128(s->u.ret_expr)) {
+            return true;
+        } else if (s->kind == RS_STMT_IF) {
+            if (block_uses_128(&s->u.if_s.then_blk)) return true;
+            if (s->u.if_s.has_else && block_uses_128(&s->u.if_s.else_blk)) return true;
+        } else if (s->kind == RS_STMT_WHILE && block_uses_128(&s->u.while_s.body)) {
+            return true;
+        } else if (s->kind == RS_STMT_FOR && block_uses_128(&s->u.for_s.body)) {
+            return true;
+        } else if (s->kind == RS_STMT_LOOP && block_uses_128(&s->u.loop_s.body)) {
+            return true;
+        }
+    }
+    return expr_uses_128(b->tail);
+}
+
+static bool mod_uses_128(const RsModule *mod) {
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (fn->ret_type == RS_TY_U128 || fn->ret_type == RS_TY_I128) return true;
+        for (size_t j = 0; j < fn->param_count; j++)
+            if (fn->params[j].type == RS_TY_U128 || fn->params[j].type == RS_TY_I128) return true;
+        if (block_uses_128(&fn->body)) return true;
+    }
+    return false;
+}
+
+static void emit_128_runtime(MicroBuf *out) {
+    mb_puts(out,
+        "typedef struct { uint64_t lo; uint64_t hi; } rs_u128;\n"
+        "static inline rs_u128 rs_u128_from_u64(uint64_t x) { rs_u128 r; r.lo = x; r.hi = 0; return r; }\n"
+        "static inline rs_u128 rs_i128_from_i64(int64_t x) { rs_u128 r; r.lo = (uint64_t)x; r.hi = x < 0 ? 0xffffffffffffffffull : 0; return r; }\n"
+        "static inline rs_u128 rs_u128_add(rs_u128 a, rs_u128 b) { rs_u128 r; r.lo = a.lo + b.lo; r.hi = a.hi + b.hi + (r.lo < a.lo ? 1ull : 0ull); return r; }\n"
+        "static inline rs_u128 rs_u128_sub(rs_u128 a, rs_u128 b) { rs_u128 r; r.lo = a.lo - b.lo; r.hi = a.hi - b.hi - (a.lo < b.lo ? 1ull : 0ull); return r; }\n"
+        "static inline rs_u128 rs_u128_and(rs_u128 a, rs_u128 b) { rs_u128 r; r.lo = a.lo & b.lo; r.hi = a.hi & b.hi; return r; }\n"
+        "static inline rs_u128 rs_u128_or(rs_u128 a, rs_u128 b)  { rs_u128 r; r.lo = a.lo | b.lo; r.hi = a.hi | b.hi; return r; }\n"
+        "static inline rs_u128 rs_u128_xor(rs_u128 a, rs_u128 b) { rs_u128 r; r.lo = a.lo ^ b.lo; r.hi = a.hi ^ b.hi; return r; }\n"
+        "static inline rs_u128 rs_u128_shl(rs_u128 a, unsigned int s) {\n"
+        "    rs_u128 r; s &= 127u;\n"
+        "    if (s == 0) return a;\n"
+        "    if (s >= 64) { r.lo = 0; r.hi = a.lo << (s - 64); }\n"
+        "    else { r.lo = a.lo << s; r.hi = (a.hi << s) | (a.lo >> (64 - s)); }\n"
+        "    return r;\n"
+        "}\n"
+        "static inline rs_u128 rs_u128_shr(rs_u128 a, unsigned int s) {\n"
+        "    rs_u128 r; s &= 127u;\n"
+        "    if (s == 0) return a;\n"
+        "    if (s >= 64) { r.lo = a.hi >> (s - 64); r.hi = 0; }\n"
+        "    else { r.lo = (a.lo >> s) | (a.hi << (64 - s)); r.hi = a.hi >> s; }\n"
+        "    return r;\n"
+        "}\n"
+        "static inline rs_u128 rs_u128_mul(rs_u128 a, rs_u128 b) {\n"
+        "    uint64_t a0 = a.lo & 0xffffffffull, a1 = a.lo >> 32;\n"
+        "    uint64_t b0 = b.lo & 0xffffffffull, b1 = b.lo >> 32;\n"
+        "    uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;\n"
+        "    uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffull) + (p10 & 0xffffffffull);\n"
+        "    rs_u128 r;\n"
+        "    r.lo = (p00 & 0xffffffffull) | (mid << 32);\n"
+        "    r.hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32) + a.lo * b.hi + a.hi * b.lo;\n"
+        "    return r;\n"
+        "}\n"
+        "static inline int rs_u128_eq(rs_u128 a, rs_u128 b) { return a.lo == b.lo && a.hi == b.hi; }\n"
+        "static inline int rs_u128_ne(rs_u128 a, rs_u128 b) { return a.lo != b.lo || a.hi != b.hi; }\n"
+        "static inline int rs_u128_lt(rs_u128 a, rs_u128 b) { return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo); }\n"
+        "static inline int rs_u128_le(rs_u128 a, rs_u128 b) { return a.hi < b.hi || (a.hi == b.hi && a.lo <= b.lo); }\n"
+        "static inline int rs_u128_gt(rs_u128 a, rs_u128 b) { return rs_u128_lt(b, a); }\n"
+        "static inline int rs_u128_ge(rs_u128 a, rs_u128 b) { return rs_u128_le(b, a); }\n\n");
+}
+
 void rs_emit_c(const RsModule *mod, MicroBuf *out) {
     mb_emit_prelude(out);
     mb_puts(out, "extern void exit(int);\n");
+    if (mod_uses_128(mod)) emit_128_runtime(out);
 
     /* Constant items (emitted as static const for exact-width Verilog HLS). */
     for (size_t i = 0; i < mod->const_count; i++) {

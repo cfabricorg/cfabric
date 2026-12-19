@@ -1212,6 +1212,30 @@ def test_tier21_core_methods():
     )
 
 
+def test_tier22_i128_u128():
+    # Software i128/u128 arithmetic, shifts, and casts (pure C99, HLS-safe)
+    run_rs(
+        """
+        fn main() -> i32 {
+            let a: u128 = (1 as u128) << 64;
+            let b: u128 = 42 as u128;
+            let c: u128 = a + b;
+            let lo: u64 = c as u64;
+            let hi: u64 = (c >> 64) as u64;
+            assert_eq!(lo, 42);
+            assert_eq!(hi, 1);
+            let p: u128 = (6 as u128) * (7 as u128);
+            assert_eq!(p as i32, 42);
+            let neg: i128 = -10 as i128;
+            let pos: i128 = 52 as i128;
+            println!("{}", (neg + pos) as i32);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1232,9 +1256,10 @@ def main():
     test_tier19_match_guards()
     test_tier20_self_where_assoc()
     test_tier21_core_methods()
+    test_tier22_i128_u128()
     test_diagnostics()
     test_verilog()
-    print("microrust/rust Tiers 1-21: all tests passed")
+    print("microrust/rust Tiers 1-22: all tests passed")
 
 
 if __name__ == "__main__":
