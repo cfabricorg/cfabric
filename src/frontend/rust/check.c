@@ -780,6 +780,22 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                    (size_t)recv->struct_id < ctx->mod->enum_count) {
             tname = ctx->mod->enums[recv->struct_id].name;
             tlen = ctx->mod->enums[recv->struct_id].name_len;
+        } else if (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                   (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                   ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_STRUCT &&
+                   ctx->mod->ptrs[recv->struct_id].elem_struct_id >= 0 &&
+                   (size_t)ctx->mod->ptrs[recv->struct_id].elem_struct_id < ctx->mod->struct_count) {
+            int sid = ctx->mod->ptrs[recv->struct_id].elem_struct_id;
+            tname = ctx->mod->structs[sid].name;
+            tlen = ctx->mod->structs[sid].name_len;
+        } else if (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                   (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                   ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_ENUM &&
+                   ctx->mod->ptrs[recv->struct_id].elem_struct_id >= 0 &&
+                   (size_t)ctx->mod->ptrs[recv->struct_id].elem_struct_id < ctx->mod->enum_count) {
+            int eid = ctx->mod->ptrs[recv->struct_id].elem_struct_id;
+            tname = ctx->mod->enums[eid].name;
+            tlen = ctx->mod->enums[eid].name_len;
         } else {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "method call on non-struct/enum receiver");
