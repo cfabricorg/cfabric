@@ -174,6 +174,15 @@ class CPU:
                 self.exec_c0()
             elif op == 0xC2:
                 self.exec_c2()
+            elif op == 0x1A:  # AR, signed 32-bit add preserving the upper word
+                regs = self.load8(pc + 1)
+                dst, src = regs >> 4, regs & 15
+                a, b = self.r[dst], self.r[src]
+                result = s64(sext(a, 32)) + s64(sext(b, 32))
+                self.r[dst] = (a & 0xFFFFFFFF00000000) | (result & 0xFFFFFFFF)
+                self.cc = 3 if not -(1 << 31) <= result < (1 << 31) else (
+                    0 if not result else 1 if result < 0 else 2)
+                self.pc += 2
             elif op == 0x07:
                 m = self.load8(pc + 1) >> 4
                 r = self.load8(pc + 1) & 15

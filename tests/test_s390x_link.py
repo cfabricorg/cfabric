@@ -288,6 +288,32 @@ def check_llvm_objects(td):
           "--defsym=small=1", "--defsym=mydata=2", start, "-o", image)
     print("ok: LLVM s390x relocations and explicit _start")
 
+    # Clang's seven-argument integer sum at -O1. Pin the instructions so
+    # different LLVM optimizers do not change the required simulator subset.
+    run(mc, "-triple=s390x-linux-gnu", "-filetype=obj", "-o", helper, input=b"""
+        .text
+        .globl sum
+    sum:
+        lg %r0,168(%r15)
+        lg %r1,160(%r15)
+        ar %r3,%r2
+        ar %r3,%r4
+        ar %r3,%r5
+        ar %r3,%r6
+        ar %r3,%r1
+        ar %r3,%r0
+        lgfr %r2,%r3
+        br %r14
+        .data
+        .globl total
+    total:
+        .long 12
+    """)
+    run(CFABRIC, "--arch=s390x", "--link", td / "main-linux.o", helper, "-o", image)
+    got = subprocess.run([sys.executable, SIM, image, "arg"], capture_output=True, input=b"")
+    assert (got.returncode, got.stdout, got.stderr) == (42, b"A", b""), got
+    print("ok: CFabric caller and LLVM-assembled seven-argument callee")
+
 
 def main():
     with tempfile.TemporaryDirectory() as d:
