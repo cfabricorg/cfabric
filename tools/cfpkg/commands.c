@@ -2415,6 +2415,254 @@ static void set_build_script_env(const CfPkgPackageNode *node,
     }
 }
 
+typedef struct {
+    char hash[65];
+    char *path;
+} ScriptWatch;
+
+typedef struct {
+    char hash[65];
+    char *name;
+} ScriptEnvWatch;
+
+typedef struct {
+    char compile_fp[65];
+    char manifest_fp[65];
+    char package_fp[65];
+    int has_package_fp;
+    char **cfgs;
+    size_t cfg_count;
+    size_t cfg_cap;
+    ScriptWatch *watches;
+    size_t watch_count;
+    size_t watch_cap;
+    ScriptEnvWatch *envs;
+    size_t env_count;
+    size_t env_cap;
+} BuildScriptState;
+
+static void build_state_free(BuildScriptState *st) {
+    for (size_t i = 0; i < st->cfg_count; i++) free(st->cfgs[i]);
+    free(st->cfgs);
+    for (size_t i = 0; i < st->watch_count; i++) free(st->watches[i].path);
+    free(st->watches);
+    for (size_t i = 0; i < st->env_count; i++) free(st->envs[i].name);
+    free(st->envs);
+    memset(st, 0, sizeof(*st));
+}
+
+static int build_state_add_cfg(BuildScriptState *st, const char *cfg) {
+    if (st->cfg_count == st->cfg_cap) {
+        size_t cap = st->cfg_cap ? st->cfg_cap * 2 : 8;
+        char **grown = (char **)realloc(st->cfgs, cap * sizeof(*grown));
+        if (!grown) return -1;
+        st->cfgs = grown;
+        st->cfg_cap = cap;
+    }
+    char *copy = dup_text(cfg, strlen(cfg));
+    if (!copy) return -1;
+    st->cfgs[st->cfg_count++] = copy;
+    return 0;
+}
+
+static int build_state_add_watch(BuildScriptState *st, const char *hash,
+                                 const char *path) {
+    if (st->watch_count == st->watch_cap) {
+        size_t cap = st->watch_cap ? st->watch_cap * 2 : 8;
+        ScriptWatch *grown =
+            (ScriptWatch *)realloc(st->watches, cap * sizeof(*grown));
+        if (!grown) return -1;
+        st->watches = grown;
+        st->watch_cap = cap;
+    }
+    char *copy = dup_text(path, strlen(path));
+    if (!copy) return -1;
+    ScriptWatch *w = &st->watches[st->watch_count++];
+    snprintf(w->hash, sizeof(w->hash), "%s", hash);
+    w->path = copy;
+    return 0;
+}
+
+static int build_state_add_env(BuildScriptState *st, const char *hash,
+                               const char *name) {
+    if (st->env_count == st->env_cap) {
+        size_t cap = st->env_cap ? st->env_cap * 2 : 8;
+        ScriptEnvWatch *grown =
+            (ScriptEnvWatch *)realloc(st->envs, cap * sizeof(*grown));
+        if (!grown) return -1;
+        st->envs = grown;
+        st->env_cap = cap;
+    }
+    char *copy = dup_text(name, strlen(name));
+    if (!copy) return -1;
+    ScriptEnvWatch *e = &st->envs[st->env_count++];
+    snprintf(e->hash, sizeof(e->hash), "%s", hash);
+    e->name = copy;
+    return 0;
+}
+
+static int build_state_load(const char *path, BuildScriptState *st) {
+    memset(st, 0, sizeof(*st));
+    char error[128];
+    char *data = NULL;
+    size_t length = 0;
+    if (cfpkg_read_file(path, &data, &length, error, sizeof(error)) != 0)
+        return -1;
+    int header = 0;
+    char *cursor = data;
+    int ok = 1;
+    while (cursor && *cursor && ok) {
+        char *line = cursor;
+        char *nl = strchr(cursor, '\n');
+        if (nl) {
+            *nl = '\0';
+            cursor = nl + 1;
+        } else {
+            cursor = NULL;
+        }
+        size_t len = strlen(line);
+        while (len > 0 && line[len - 1] == '\r') line[--len] = '\0';
+        if (!header) {
+            if (strcmp(line, "CFPKG_BUILD_STATE 1") != 0) {
+                ok = 0;
+                break;
+            }
+            header = 1;
+            continue;
+        }
+        if (!strncmp(line, "compile ", 8) && strlen(line + 8) == 64) {
+            memcpy(st->compile_fp, line + 8, 64);
+            st->compile_fp[64] = '\0';
+        } else if (!strncmp(line, "manifest ", 9) && strlen(line + 9) == 64) {
+            memcpy(st->manifest_fp, line + 9, 64);
+            st->manifest_fp[64] = '\0';
+        } else if (!strncmp(line, "package ", 8) && strlen(line + 8) == 64) {
+            memcpy(st->package_fp, line + 8, 64);
+            st->package_fp[64] = '\0';
+            st->has_package_fp = 1;
+        } else if (!strncmp(line, "cfg ", 4)) {
+            if (line[4] && build_state_add_cfg(st, line + 4) != 0) ok = 0;
+        } else if (!strncmp(line, "watch ", 6)) {
+            const char *rest = line + 6;
+            const char *sp = strchr(rest, ' ');
+            if (!sp || sp == rest || sp - rest > 64 || !sp[1]) {
+                ok = 0;
+            } else {
+                char hash[65];
+                size_t hlen = (size_t)(sp - rest);
+                memcpy(hash, rest, hlen);
+                hash[hlen] = '\0';
+                if (build_state_add_watch(st, hash, sp + 1) != 0) ok = 0;
+            }
+        } else if (!strncmp(line, "env ", 4)) {
+            const char *rest = line + 4;
+            const char *sp = strchr(rest, ' ');
+            if (!sp || sp == rest || sp - rest > 64 || !sp[1]) {
+                ok = 0;
+            } else {
+                char hash[65];
+                size_t hlen = (size_t)(sp - rest);
+                memcpy(hash, rest, hlen);
+                hash[hlen] = '\0';
+                if (build_state_add_env(st, hash, sp + 1) != 0) ok = 0;
+            }
+        } else if (line[0]) {
+            ok = 0;
+        }
+    }
+    free(data);
+    if (!header || !ok || !st->compile_fp[0] || !st->manifest_fp[0]) {
+        build_state_free(st);
+        return -1;
+    }
+    return 0;
+}
+
+static int build_state_save(const char *path, const BuildScriptState *st) {
+    CmdText text;
+    memset(&text, 0, sizeof(text));
+    if (cmd_text_append(&text, "CFPKG_BUILD_STATE 1\ncompile %s\nmanifest %s\n",
+                       st->compile_fp, st->manifest_fp) != 0)
+        goto oom;
+    if (st->has_package_fp &&
+        cmd_text_append(&text, "package %s\n", st->package_fp) != 0)
+        goto oom;
+    for (size_t i = 0; i < st->cfg_count; i++) {
+        if (cmd_text_append(&text, "cfg %s\n", st->cfgs[i]) != 0) goto oom;
+    }
+    for (size_t i = 0; i < st->watch_count; i++) {
+        if (cmd_text_append(&text, "watch %s %s\n", st->watches[i].hash,
+                           st->watches[i].path) != 0)
+            goto oom;
+    }
+    for (size_t i = 0; i < st->env_count; i++) {
+        if (cmd_text_append(&text, "env %s %s\n", st->envs[i].hash,
+                           st->envs[i].name) != 0)
+            goto oom;
+    }
+    char error[256];
+    if (cfpkg_write_file(path, text.data ? text.data : "", text.length,
+                         error, sizeof(error)) != 0) {
+        fprintf(stderr, "cfpkg: warning: cannot write build script cache: %s\n",
+                error);
+    }
+    free(text.data);
+    return 0;
+oom:
+    free(text.data);
+    return -1;
+}
+
+static int hash_file_hex(const char *path, char out[65], char *error,
+                         size_t error_size) {
+    CfPkgSha256 ctx;
+    cfpkg_sha256_init(&ctx);
+    if (sha_hash_file(&ctx, path, error, error_size) != 0) return -1;
+    unsigned char digest[32];
+    cfpkg_sha256_final(&ctx, digest);
+    cfpkg_sha256_hex(digest, out);
+    return 0;
+}
+
+static int hash_path_value(const char *path, char out[65], char *error,
+                           size_t error_size) {
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        strcpy(out, "missing");
+        return 0;
+    }
+    if (S_ISDIR(st.st_mode))
+        return package_tree_checksum(path, out, error, error_size);
+    if (S_ISREG(st.st_mode))
+        return hash_file_hex(path, out, error, error_size);
+    strcpy(out, "missing");
+    return 0;
+}
+
+static void env_value_hash(const char *name, char out[65]) {
+    const char *value = getenv(name);
+    if (!value) {
+        strcpy(out, "unset");
+        return;
+    }
+    CfPkgSha256 ctx;
+    cfpkg_sha256_init(&ctx);
+    sha_update_text(&ctx, value);
+    unsigned char digest[32];
+    cfpkg_sha256_final(&ctx, digest);
+    cfpkg_sha256_hex(digest, out);
+}
+
+static void cfabric_identity_text(const char *path, char *buf, size_t size) {
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        snprintf(buf, size, "%lld:%lld:%lld", (long long)st.st_size,
+                 (long long)st.st_mtime, (long long)st.st_ino);
+    } else {
+        snprintf(buf, size, "missing");
+    }
+}
+
 static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
                                      const CfPkgProfile *profile,
                                      const CfPkgTarget *target,
@@ -2472,32 +2720,146 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             }
             script_abs = candidate;
         }
-        if (cfpkg_mkdir_p(build_root, error, error_size) != 0) {
+        char script_hash[65];
+        if (hash_file_hex(script_abs, script_hash, error, error_size) != 0) {
             free(script_abs);
             script_cfg_list_free(out);
             free(build_root);
             return -1;
         }
-        size_t path_len = strlen(build_root) + strlen(manifest->name) + 48;
-        char *bin_path = (char *)malloc(path_len);
-        char *out_dir = (char *)malloc(path_len);
-        if (!bin_path || !out_dir) {
+        char *manifest_path = join_path(node->root, "cfabric.toml");
+        if (!manifest_path) {
             snprintf(error, error_size, "out of memory");
-            free(bin_path);
-            free(out_dir);
             free(script_abs);
             script_cfg_list_free(out);
             free(build_root);
             return -1;
         }
-        snprintf(bin_path, path_len, "%s/%zu-%s-build", build_root, i,
-                 manifest->name);
-        snprintf(out_dir, path_len, "%s/%zu-%s-out", build_root, i,
-                 manifest->name);
-        cfpkg_remove_tree(out_dir, error, error_size);
-        if (cfpkg_mkdir_p(out_dir, error, error_size) != 0) {
+        char manifest_hash[65];
+        if (hash_file_hex(manifest_path, manifest_hash, error,
+                          error_size) != 0) {
+            free(manifest_path);
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
+        free(manifest_path);
+        CfPkgSha256 cache_ctx;
+        cfpkg_sha256_init(&cache_ctx);
+        sha_update_text(&cache_ctx, "pkg");
+        sha_update_text(&cache_ctx, node->root);
+        unsigned char cache_digest[32];
+        cfpkg_sha256_final(&cache_ctx, cache_digest);
+        char cache_hex[65];
+        cfpkg_sha256_hex(cache_digest, cache_hex);
+        char cache_key[17];
+        memcpy(cache_key, cache_hex, 16);
+        cache_key[16] = '\0';
+        size_t cache_len = strlen(build_root) + strlen(cache_key) + 20;
+        char *cache_dir = (char *)malloc(cache_len);
+        char *bin_path = (char *)malloc(cache_len + 16);
+        char *out_dir = (char *)malloc(cache_len + 16);
+        char *state_path = (char *)malloc(cache_len + 16);
+        if (!cache_dir || !bin_path || !out_dir || !state_path) {
+            snprintf(error, error_size, "out of memory");
+            free(cache_dir);
             free(bin_path);
             free(out_dir);
+            free(state_path);
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
+        snprintf(cache_dir, cache_len, "%s/%s", build_root, cache_key);
+        snprintf(bin_path, cache_len + 16, "%s/build", cache_dir);
+        snprintf(out_dir, cache_len + 16, "%s/out", cache_dir);
+        snprintf(state_path, cache_len + 16, "%s/state", cache_dir);
+
+        char compile_fp[65];
+        char identity[128];
+        cfabric_identity_text(cfabric_path, identity, sizeof(identity));
+        CfPkgSha256 compile_ctx;
+        cfpkg_sha256_init(&compile_ctx);
+        sha_update_text(&compile_ctx, "cfpkg-build-script-compile-v1");
+        sha_update_text(&compile_ctx, CFPKG_VERSION);
+        sha_update_text(&compile_ctx, script_abs);
+        sha_update_text(&compile_ctx, script_hash);
+        sha_update_text(&compile_ctx, identity);
+        unsigned char compile_digest[32];
+        cfpkg_sha256_final(&compile_ctx, compile_digest);
+        cfpkg_sha256_hex(compile_digest, compile_fp);
+
+        BuildScriptState state;
+        int have_state = build_state_load(state_path, &state) == 0;
+        int need_compile = !have_state ||
+                           strcmp(state.compile_fp, compile_fp) != 0 ||
+                           !cfpkg_is_regular_file(bin_path) ||
+                           access(bin_path, X_OK) != 0;
+        int need_run = need_compile || !have_state ||
+                       strcmp(state.manifest_fp, manifest_hash) != 0 ||
+                       !cfpkg_is_directory(out_dir);
+        if (have_state && !need_run) {
+            if (state.watch_count > 0) {
+                for (size_t w = 0; w < state.watch_count && !need_run; w++) {
+                    char current[65];
+                    char hash_error[256];
+                    if (hash_path_value(state.watches[w].path, current,
+                                        hash_error, sizeof(hash_error)) != 0 ||
+                        strcmp(current, state.watches[w].hash) != 0)
+                        need_run = 1;
+                }
+            } else if (!state.has_package_fp) {
+                need_run = 1;
+            } else {
+                char package_fp[65];
+                char tree_error[256];
+                if (package_tree_checksum(node->root, package_fp,
+                                          tree_error, sizeof(tree_error)) != 0 ||
+                    strcmp(package_fp, state.package_fp) != 0)
+                    need_run = 1;
+            }
+        }
+        if (have_state && !need_run) {
+            for (size_t e = 0; e < state.env_count && !need_run; e++) {
+                char current[65];
+                env_value_hash(state.envs[e].name, current);
+                if (strcmp(current, state.envs[e].hash) != 0) need_run = 1;
+            }
+        }
+        if (have_state && !need_run) {
+            for (size_t c = 0; c < state.cfg_count; c++) {
+                if (script_cfg_add(out, state.cfgs[c], error,
+                                   error_size) != 0) {
+                    build_state_free(&state);
+                    free(cache_dir);
+                    free(bin_path);
+                    free(out_dir);
+                    free(state_path);
+                    free(script_abs);
+                    script_cfg_list_free(out);
+                    free(build_root);
+                    return -1;
+                }
+            }
+            build_state_free(&state);
+            free(cache_dir);
+            free(bin_path);
+            free(out_dir);
+            free(state_path);
+            free(script_abs);
+            continue;
+        }
+        build_state_free(&state);
+
+        if (cfpkg_mkdir_p(cache_dir, error, error_size) != 0 ||
+            cfpkg_remove_tree(out_dir, error, error_size) != 0 ||
+            cfpkg_mkdir_p(out_dir, error, error_size) != 0) {
+            free(cache_dir);
+            free(bin_path);
+            free(out_dir);
+            free(state_path);
             free(script_abs);
             script_cfg_list_free(out);
             free(build_root);
@@ -2507,8 +2869,10 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
         if (!getcwd(cwd, sizeof(cwd))) {
             snprintf(error, error_size, "cannot determine current directory: %s",
                      strerror(errno));
+            free(cache_dir);
             free(bin_path);
             free(out_dir);
+            free(state_path);
             free(script_abs);
             script_cfg_list_free(out);
             free(build_root);
@@ -2517,33 +2881,40 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
         if (chdir(node->root) != 0) {
             snprintf(error, error_size, "cannot enter package directory '%s': %s",
                      node->root, strerror(errno));
+            free(cache_dir);
             free(bin_path);
             free(out_dir);
+            free(state_path);
             free(script_abs);
             script_cfg_list_free(out);
             free(build_root);
             return -1;
         }
-        char *compile_argv[] = {(char *)cfabric_path, (char *)"-o",
-                                bin_path, script_abs, NULL};
-        int rc = cfpkg_run_process(compile_argv);
-        if (rc != 0) {
-            snprintf(error, error_size,
-                     "failed to compile build script for package '%s' (exit %d)",
-                     manifest->name, rc);
-            chdir(cwd);
-            free(bin_path);
-            free(out_dir);
-            free(script_abs);
-            script_cfg_list_free(out);
-            free(build_root);
-            return -1;
+        if (need_compile) {
+            unlink(bin_path);
+            char *compile_argv[] = {(char *)cfabric_path, (char *)"-o",
+                                    bin_path, script_abs, NULL};
+            int rc = cfpkg_run_process(compile_argv);
+            if (rc != 0 || !cfpkg_is_regular_file(bin_path)) {
+                snprintf(error, error_size,
+                         "failed to compile build script for package '%s' (exit %d)",
+                         manifest->name, rc != 0 ? rc : 1);
+                chdir(cwd);
+                free(cache_dir);
+                free(bin_path);
+                free(out_dir);
+                free(state_path);
+                free(script_abs);
+                script_cfg_list_free(out);
+                free(build_root);
+                return -1;
+            }
         }
         set_build_script_env(node, profile, target, out_dir);
         char *output = NULL;
         size_t output_len = 0;
         char *run_argv[] = {bin_path, NULL};
-        rc = cfpkg_run_capture(run_argv, &output, &output_len);
+        int rc = cfpkg_run_capture(run_argv, &output, &output_len);
         clear_cargo_feature_env();
         chdir(cwd);
         if (rc != 0) {
@@ -2551,13 +2922,22 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
                      "build script for package '%s' failed (exit %d)",
                      manifest->name, rc);
             free(output);
+            free(cache_dir);
             free(bin_path);
             free(out_dir);
+            free(state_path);
             free(script_abs);
             script_cfg_list_free(out);
             free(build_root);
             return -1;
         }
+        ScriptCfgList produced;
+        memset(&produced, 0, sizeof(produced));
+        DirList watched_specs;
+        DirList env_specs;
+        memset(&watched_specs, 0, sizeof(watched_specs));
+        memset(&env_specs, 0, sizeof(env_specs));
+        int parse_failed = 0;
         if (output) {
             char *cursor = output;
             while (cursor && *cursor) {
@@ -2575,23 +2955,30 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
                 const char *directive = line + 6;
                 if (*directive == ':') directive++;
                 if (!strncmp(directive, "rustc-cfg=", 10)) {
-                    if (script_cfg_add(out, directive + 10, error,
+                    if (script_cfg_add(&produced, directive + 10, error,
                                        error_size) != 0) {
-                        free(output);
-                        free(bin_path);
-                        free(out_dir);
-                        free(script_abs);
-                        script_cfg_list_free(out);
-                        free(build_root);
-                        return -1;
+                        parse_failed = 1;
+                        break;
                     }
                 } else if (!strncmp(directive, "warning=", 8)) {
                     fprintf(stderr, "warning: %s: %s\n", manifest->name,
                             directive + 8);
-                } else if (!strncmp(directive, "rerun-if-changed=", 17) ||
-                           !strncmp(directive, "rerun-if-env-changed=", 21) ||
-                           !strncmp(directive, "rustc-check-cfg=", 16)) {
-                    /* We run build scripts on every build. */
+                } else if (!strncmp(directive, "rerun-if-changed=", 17)) {
+                    const char *spec = directive + 17;
+                    if (*spec && dirlist_add(&watched_specs, spec) != 0) {
+                        snprintf(error, error_size, "out of memory");
+                        parse_failed = 1;
+                        break;
+                    }
+                } else if (!strncmp(directive, "rerun-if-env-changed=", 21)) {
+                    const char *spec = directive + 21;
+                    if (*spec && dirlist_add(&env_specs, spec) != 0) {
+                        snprintf(error, error_size, "out of memory");
+                        parse_failed = 1;
+                        break;
+                    }
+                } else if (!strncmp(directive, "rustc-check-cfg=", 16)) {
+                    /* Accepted and ignored. */
                 } else if (!strncmp(directive, "rustc-env=", 10) ||
                            !strncmp(directive, "rustc-link-lib=", 15) ||
                            !strncmp(directive, "rustc-link-search=", 18)) {
@@ -2604,8 +2991,100 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             }
             free(output);
         }
+        if (parse_failed) {
+            dirlist_free(&watched_specs);
+            dirlist_free(&env_specs);
+            script_cfg_list_free(&produced);
+            free(cache_dir);
+            free(bin_path);
+            free(out_dir);
+            free(state_path);
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
+        BuildScriptState new_state;
+        memset(&new_state, 0, sizeof(new_state));
+        snprintf(new_state.compile_fp, sizeof(new_state.compile_fp), "%s",
+                 compile_fp);
+        snprintf(new_state.manifest_fp, sizeof(new_state.manifest_fp), "%s",
+                 manifest_hash);
+        int state_ok = 1;
+        for (size_t c = 0; c < produced.count && state_ok; c++) {
+            if (build_state_add_cfg(&new_state, produced.items[c]) != 0)
+                state_ok = 0;
+        }
+        for (size_t w = 0; w < watched_specs.count && state_ok; w++) {
+            const char *spec = watched_specs.items[w];
+            char *resolved;
+            if (spec[0] == '/')
+                resolved = normalize_abs_path(spec);
+            else {
+                char *joined = join_path(node->root, spec);
+                resolved = joined ? normalize_abs_path(joined) : NULL;
+                free(joined);
+            }
+            if (!resolved) {
+                state_ok = 0;
+                break;
+            }
+            char hash[65];
+            if (hash_path_value(resolved, hash, error, error_size) != 0 ||
+                build_state_add_watch(&new_state, hash, resolved) != 0)
+                state_ok = 0;
+            free(resolved);
+        }
+        for (size_t e = 0; e < env_specs.count && state_ok; e++) {
+            char hash[65];
+            env_value_hash(env_specs.items[e], hash);
+            if (build_state_add_env(&new_state, hash, env_specs.items[e]) != 0)
+                state_ok = 0;
+        }
+        if (state_ok && new_state.watch_count == 0) {
+            if (package_tree_checksum(node->root, new_state.package_fp, error,
+                                      error_size) != 0)
+                state_ok = 0;
+            else
+                new_state.has_package_fp = 1;
+        }
+        if (state_ok && build_state_save(state_path, &new_state) != 0) {
+            snprintf(error, error_size, "out of memory");
+            state_ok = 0;
+        }
+        build_state_free(&new_state);
+        dirlist_free(&watched_specs);
+        dirlist_free(&env_specs);
+        if (!state_ok) {
+            script_cfg_list_free(&produced);
+            free(cache_dir);
+            free(bin_path);
+            free(out_dir);
+            free(state_path);
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
+        for (size_t c = 0; c < produced.count; c++) {
+            if (script_cfg_add(out, produced.items[c], error,
+                               error_size) != 0) {
+                script_cfg_list_free(&produced);
+                free(cache_dir);
+                free(bin_path);
+                free(out_dir);
+                free(state_path);
+                free(script_abs);
+                script_cfg_list_free(out);
+                free(build_root);
+                return -1;
+            }
+        }
+        script_cfg_list_free(&produced);
+        free(cache_dir);
         free(bin_path);
         free(out_dir);
+        free(state_path);
         free(script_abs);
     }
     free(build_root);

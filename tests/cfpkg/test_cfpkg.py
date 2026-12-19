@@ -1704,6 +1704,162 @@ def test_build_scripts():
         assert res.stdout == "40\n"
 
 
+def test_build_script_cache_and_rerun_directives():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "watched.txt").write_text("one\n")
+        (tmp / "assets").mkdir()
+        (tmp / "assets" / "data.txt").write_text("a\n")
+
+        app = tmp / "app"
+        write_project(
+            app,
+            "[package]\n"
+            'name = "app"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n',
+            source=(
+                '#[cfg(build_ok)]\n'
+                'fn main() -> i32 { println!("ok"); 0 }\n'
+                '#[cfg(not(build_ok))]\n'
+                'fn main() -> i32 { println!("off"); 0 }\n'
+            ),
+        )
+        (app / "build.rs").write_text(
+            "fn main() {\n"
+            '    println!("cargo:warning=script ran");\n'
+            '    println!("cargo:rustc-cfg=build_ok");\n'
+            '    println!("cargo:rerun-if-changed=../watched.txt");\n'
+            '    println!("cargo:rerun-if-changed=../assets");\n'
+            '    println!("cargo:rerun-if-env-changed=CFPKG_TEST_ENV");\n'
+            "}\n"
+        )
+
+        res = run(["build"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "Compiling app v0.1.0 (dev)" in res.stderr
+        assert "warning: app: script ran" in res.stderr
+        assert list((app / "target" / "cfg" / "build").glob("*/build"))
+
+        # Cached build script does not rerun and does not replay warnings.
+        res = run(["build"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "Fresh app v0.1.0 (dev)" in res.stderr
+        assert "script ran" not in res.stderr
+
+        # Watched file changes rerun the script, even if the package is fresh.
+        (tmp / "watched.txt").write_text("two\n")
+        res = run(["build"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "warning: app: script ran" in res.stderr
+        assert "Fresh app v0.1.0 (dev)" in res.stderr
+        res = run(["build"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "script ran" not in res.stderr
+
+        # Watched directory changes also rerun the script.
+        (tmp / "assets" / "data.txt").write_text("b\n")
+        res = run(["build"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "warning: app: script ran" in res.stderr
+        res = run(["build"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "script ran" not in res.stderr
+
+        # Changes to unrelated package files rebuild the package but do not
+        # rerun the script once rerun-if-changed directives are present.
+        (app / "src" / "main.rs").write_text(
+            '#[cfg(build_ok)]\n'
+            'fn main() -> i32 { println!("ok!"); 0 }\n'
+            '#[cfg(not(build_ok))]\n'
+            'fn main() -> i32 { println!("off"); 0 }\n'
+        )
+        res = run(["build"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "Compiling app v0.1.0 (dev)" in res.stderr
+        assert "script ran" not in res.stderr
+        res = run(["build"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "script ran" not in res.stderr
+
+        # rerun-if-env-changed tracks exact environment values.
+        env = os.environ.copy()
+        env.pop("CFPKG_TEST_ENV", None)
+        res = run(["build"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert "script ran" not in res.stderr
+        env1 = env.copy()
+        env1["CFPKG_TEST_ENV"] = "one"
+        res = run(["build"], cwd=app, env=env1)
+        assert res.returncode == 0, res.stderr
+        assert "warning: app: script ran" in res.stderr
+        res = run(["build"], cwd=app, env=env1)
+        assert res.returncode == 0, res.stderr
+        assert "script ran" not in res.stderr
+        env2 = env.copy()
+        env2["CFPKG_TEST_ENV"] = "two"
+        res = run(["build"], cwd=app, env=env2)
+        assert res.returncode == 0, res.stderr
+        assert "warning: app: script ran" in res.stderr
+
+        # Without rerun directives, any package tree change reruns the script.
+        plain = tmp / "plain"
+        write_project(
+            plain,
+            "[package]\n"
+            'name = "plain"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n',
+            source=(
+                '#[cfg(from_build)]\n'
+                'fn main() -> i32 { println!("on"); 0 }\n'
+                '#[cfg(not(from_build))]\n'
+                'fn main() -> i32 { println!("off"); 0 }\n'
+            ),
+        )
+        (plain / "build.rs").write_text(
+            "fn main() {\n"
+            '    println!("cargo:warning=plain ran");\n'
+            '    println!("cargo:rustc-cfg=from_build");\n'
+            "}\n"
+        )
+        res = run(["build"], cwd=plain)
+        assert res.returncode == 0, res.stderr
+        assert "warning: plain: plain ran" in res.stderr
+        res = run(["build"], cwd=plain)
+        assert res.returncode == 0, res.stderr
+        assert "plain ran" not in res.stderr
+        (plain / "src" / "main.rs").write_text(
+            '#[cfg(from_build)]\n'
+            'fn main() -> i32 { println!("on!"); 0 }\n'
+            '#[cfg(not(from_build))]\n'
+            'fn main() -> i32 { println!("off"); 0 }\n'
+        )
+        res = run(["build"], cwd=plain)
+        assert res.returncode == 0, res.stderr
+        assert "warning: plain: plain ran" in res.stderr
+        res = run(["build"], cwd=plain)
+        assert res.returncode == 0, res.stderr
+        assert "plain ran" not in res.stderr
+
+        # A failed script does not poison the cache; fixing it works again.
+        (plain / "build.rs").write_text("fn main() -> i32 { 5 }\n")
+        res = run(["build"], cwd=plain)
+        assert res.returncode != 0
+        assert "failed (exit 5)" in res.stderr
+        (plain / "build.rs").write_text(
+            "fn main() {\n"
+            '    println!("cargo:warning=recovered");\n'
+            '    println!("cargo:rustc-cfg=from_build");\n'
+            "}\n"
+        )
+        res = run(["build"], cwd=plain)
+        assert res.returncode == 0, res.stderr
+        assert "warning: plain: recovered" in res.stderr
+
+
 def test_import_cargo_build_scripts():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -2114,6 +2270,7 @@ def main():
         test_tree_and_metadata,
         test_add_and_remove_commands,
         test_build_scripts,
+        test_build_script_cache_and_rerun_directives,
         test_import_cargo_basic,
         test_import_cargo_workspace,
         test_import_cargo_unsupported_and_best_effort,
