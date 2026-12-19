@@ -127,7 +127,7 @@ compiles itself and binds into the image, on the native targets only.
 | `cfrt_sat_add_i16` | Branch-free saturating 16-bit add | ✅ | ✅ |
 | `cfrt_ring_*` | Caller-owned ring buffer: init/push/pop/count | ✅ | ✅ |
 | `cfrt_pool_*` | Caller-owned bump allocator: init/alloc/used/reset | ✅ | ✅ |
-| `cfrt_fifo_*` | Channel between FSMDs: init/push/pop/count | ✅ ≤4 producers | ✅ module |
+| `cfrt_fifo_*` | Channel between FSMDs (1 consumer, ≤4 producers): init/push/pop/count | ✅ ≤4 producers | ✅ module |
 | `cfrt_sched_next` | Which ready actor runs next: round-robin over a mask | ✅ | ✅ |
 | `cfrt_mix32` | 32-bit hash combine | ✅ | — |
 | `cfrt_ts_*` | The TypeScript runtime (26 helpers) | ✅ | — |
@@ -253,15 +253,19 @@ Across 15 unmodified `no_std` Rust benchmarks vs. `rustc 1.100.1 -O` (5-run medi
   **rotating round-robin** (`src/fpga/verilog.c`: scans one-hot masks from the
   last winner and presents `full` to losing writers so their retry loop backs
   off). Topology is static (no late-joining subscribers), and each accepted
-  write is delivered once to its channel. There is no shared-queue fan-out:
+  write is delivered once to its channel. Each producer's writes arrive in FIFO
+  order within a channel, with no ordering guarantee across different producers
+  in fan-in or across separate channels in fan-out. Backpressure has no
+  timeout: a stopped consumer loses no accepted data, but blocks producers
+  indefinitely once the channel fills. There is no shared-queue fan-out:
   subscribers each own a separate channel and the producer writes to each; if
   the producer writes sequentially with blocking retries, a full slow
   subscriber causes head-of-line blocking for the remaining writes until it
   drains. Both **fan-in** (up to 4 producers, native threads + RTL + Yosys) and
   **fan-out** (separate channels, native threads + RTL + Yosys) are covered by
-  `make test-fifo` (`tests/backends/fpga/test_fifo.py`). Pipeline kernels take
-  no parameters and use no external memory, since concurrent machines share no
-  memory bus.
+  `make test-fifo` (`tests/backends/fpga/test_fifo.py`). By design, pipeline
+  kernels take no parameters and use no external memory (no shared memory bus
+  is emitted between concurrent machines).
 
 ---
 
