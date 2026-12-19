@@ -416,8 +416,14 @@ static void die_trailing_args(int argc, char **argv, int start) {
     cf_die(0, "pass program arguments to the generated executable");
 }
 
-static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *windows_link) {
+static bool is_s390x_arch(const char *s, size_t n) {
+    return (n == 5 && (!strncmp(s, "s390x", n) || !strncmp(s, "zarch", n))) ||
+           (n == 4 && !strncmp(s, "s390", n)) || (n == 7 && !strncmp(s, "systemz", n));
+}
+
+static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *link_mode) {
     bool output = false, first_artifact = false, artifact = false, link_flag = false, jobs = false;
+    bool s390x = false, cf_linker = false;
     bool vala_source = false, v_source = false, c_source = false, ts_source = false, typed_forth_source = false;
     bool asm_source = false, holyc_source = false, gc_functions = false, windows = false;
     int files = 0;
@@ -427,7 +433,17 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *w
         if (!files && !strcmp(arg, "-M")) return false;
         if (!strcmp(arg, "-MT") || !strcmp(arg, "--pkg") || !strcmp(arg, "--crate-graph") || !strcmp(arg, "--cfg") || cf_frontend_option_has_arg(arg)) { i++; continue; }
         if (!strcmp(arg, "-c")) { *compile_only = true; return false; }
-        if (!strcmp(arg, "-e") || !strcmp(arg, "--link")) return false;
+        if (!strcmp(arg, "-e")) return false;
+        if (!strcmp(arg, "--link")) {
+            /* Link options such as --entry can precede --link. */
+            if (!files) *link_mode = true;
+            return false;
+        }
+        if (!strcmp(arg, "--linker=cfabric")) cf_linker = true;
+        if (!strcmp(arg, "--linker=system")) cf_linker = false;
+        if (!strcmp(arg, "--zos")) s390x = true;
+        if (!strncmp(arg, "--arch=", 7)) s390x = is_s390x_arch(arg + 7, strlen(arg + 7));
+        if (!strncmp(arg, "--target=", 9)) s390x = is_s390x_arch(arg + 9, strcspn(arg + 9, "-"));
         if (is_shared_option(arg) && (!files || output || artifact)) return true;
         if (!strcmp(arg, "--exe")) output = true;
         if (!strcmp(arg, "--gc-functions")) gc_functions = true;
@@ -462,10 +478,10 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *w
         }
     }
     if (windows) {
-        *windows_link = gc_functions && output && files > 1 && !artifact && !link_flag;
+        *link_mode = gc_functions && output && files > 1 && !artifact && !link_flag;
         return false;
     }
-    return first_artifact || link_flag ||
+    return first_artifact || link_flag || (s390x && cf_linker && files) ||
            (output && (artifact || ((vala_source || v_source) && c_source) ||
                        ((jobs || gc_functions || ts_source || typed_forth_source || holyc_source || asm_source) && files > 1)));
 }
@@ -554,8 +570,7 @@ static bool parse_arch_token(const char *s, int *arch, int *cpu) {
     if (!strcmp(s, "or1k") || !strcmp(s, "openrisc")) {
         *arch = ARCH_OR1K; return true;
     }
-    if (!strcmp(s, "s390x") || !strcmp(s, "s390") || !strcmp(s, "zarch") ||
-        !strcmp(s, "systemz")) {
+    if (is_s390x_arch(s, strlen(s))) {
         *arch = ARCH_S390X; return true;
     }
     if (!strcmp(s, "wasm32") || !strcmp(s, "wasm")) {
@@ -2876,8 +2891,7 @@ int main(int argc, char **argv) {
         if (!strcmp(a, "--os=zos")) {
             g_cf.target_os = CF_OS_ZOS; g_os_sel = OS_SEL_ZOS; continue;
         }
-        if (!strcmp(a, "--arch=s390x") || !strcmp(a, "--arch=s390") ||
-            !strcmp(a, "--arch=systemz") || !strcmp(a, "--arch=zarch")) {
+        if (!strncmp(a, "--arch=", 7) && is_s390x_arch(a + 7, strlen(a + 7))) {
             select_arch(ARCH_S390X, CF_CPU_DEFAULT);
             if (g_os_sel == OS_SEL_HOST) {
                 g_cf.target_os = CF_OS_LINUX;
@@ -3086,7 +3100,9 @@ int main(int argc, char **argv) {
         cf_die(0, "MS-DOS 32-bit target requires IA-32 (use --target=i386-dos)");
     if (g_cf.target_os == CF_OS_ZOS && g_cf.target_arch != ARCH_S390X)
         cf_die(0, "z/OS requires s390x (use --target=s390x-zos)");
-    if (g_cf.target_arch == ARCH_S390X && g_os_sel != OS_SEL_LINUX && g_os_sel != OS_SEL_ZOS)
+    if (g_cf.target_arch == ARCH_S390X &&
+        !((g_cf.target_os == CF_OS_LINUX && g_os_sel == OS_SEL_LINUX) ||
+          (g_cf.target_os == CF_OS_ZOS && g_os_sel == OS_SEL_ZOS)))
         cf_die(0, "s390x supports Linux and experimental z/OS ELF output");
     if (print_target) {
         printf("target=%s-%s\n", target_arch_name(g_cf.target_arch),

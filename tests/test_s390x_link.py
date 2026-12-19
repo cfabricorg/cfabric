@@ -76,6 +76,7 @@ def check_linux(td, sources, objects):
     want = subprocess.run([native, "arg"], capture_output=True)
     assert (want.returncode, want.stdout) == (42, b"A")
     cases = [("--link", *objects), ("--linker=cfabric", *reversed(objects)),
+             ("--linker=cfabric", *sources), ("--entry=_start", "--link", *objects),
              ("--link", "--gc-sections", *sources)]
     if shutil.which("ar"):
         lib = td / "libsum.a"
@@ -183,6 +184,7 @@ def check_program(td):
     fails("missing", "--arch=s390x", "--link", "--entry=missing", *objects["linux"], "-o", out)
     fails("expected an s390x-zos", "--zos", "--link", *objects["linux"], "-o", out)
     fails("expected an s390x-linux", "--arch=s390x", "--link", *objects["zos"], "-o", out)
+    fails("s390x supports Linux", "--target=s390x-linux", "--os=windows", "--print-target")
     assert not out.exists()
 
 
