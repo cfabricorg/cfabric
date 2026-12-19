@@ -101,6 +101,10 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[4],
     expect(p, RS_TOK_LT);
     size_t count = 0;
     while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_EOF) {
+        if (match(p, RS_TOK_LABEL)) {
+            if (!match(p, RS_TOK_COMMA)) break;
+            continue;
+        }
         if (count >= 4) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many generic type arguments (max 4)");
@@ -294,6 +298,7 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         return RS_TY_TUPLE;
     }
     if (match(p, RS_TOK_AMP)) {
+        (void)match(p, RS_TOK_LABEL);
         bool is_mut_slice = match(p, RS_TOK_MUT);
         if (match(p, RS_TOK_LBRACKET)) {
             int esid = -1;
@@ -2617,6 +2622,16 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
     size_t count = 0;
     if (!match(p, RS_TOK_LT)) return 0;
     while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_EOF) {
+        if (match(p, RS_TOK_LABEL)) {
+            if (match(p, RS_TOK_COLON)) {
+                while (cur(p)->kind != RS_TOK_COMMA &&
+                       cur(p)->kind != RS_TOK_GT &&
+                       cur(p)->kind != RS_TOK_EOF)
+                    advance(p);
+            }
+            if (!match(p, RS_TOK_COMMA)) break;
+            continue;
+        }
         if (count >= 4) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many generic type parameters (max 4)");
@@ -3183,6 +3198,11 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     size_t tp_count = 0;
     if (match(p, RS_TOK_LT)) {
         for (;;) {
+            if (match(p, RS_TOK_LABEL)) {
+                if (!match(p, RS_TOK_COMMA)) break;
+                if (cur(p)->kind == RS_TOK_GT) break;
+                continue;
+            }
             if (tp_count >= 4) {
                 cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                        "too many type parameters (max 4)");

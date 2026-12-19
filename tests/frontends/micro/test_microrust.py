@@ -1698,6 +1698,36 @@ def test_opt_in_alloc_and_drop():
         assert "alloc is not supported with --verilog" in res.stderr
 
 
+def test_lifetime_syntax_erasure():
+    run_rs(
+        """
+        struct SliceView<T> {
+            len: usize,
+            tag: T,
+        }
+
+        fn first_elem<'a>(s: &'a [i32]) -> i32 {
+            s[0]
+        }
+
+        fn sum_two<'a>(s: &'a mut [i32]) -> i32 {
+            s[0] = s[0] + s[1];
+            s[0]
+        }
+
+        fn main() -> i32 {
+            let mut a: [i32; 2] = [10, 32];
+            let f = first_elem(&a);
+            let t = sum_two(&mut a);
+            let v = SliceView::<i32> { len: 2, tag: 7 };
+            println!("{} {} {} {}", f, t, v.len, v.tag);
+            0
+        }
+        """,
+        expect_out="10 42 2 7",
+    )
+
+
 def test_direct_ir():
     # C keywords are ordinary Rust identifiers. Neither the C lexer nor
     # the C synthesizer should run for any of the Rust language aliases.
@@ -1838,6 +1868,7 @@ def main():
     test_operator_traits()
     test_slice_or_range_patterns()
     test_opt_in_alloc_and_drop()
+    test_lifetime_syntax_erasure()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
