@@ -57,6 +57,9 @@ static CfLanguage input_language(const char *path) {
 
 #if defined(__linux__) || defined(__APPLE__)
 #define CF_HOSTED_POSIX 1
+#ifdef __APPLE__
+#include <dlfcn.h>
+#endif
 #include <limits.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -1699,6 +1702,28 @@ static int compile_core_fused(const char *input, const char *source_text, CfLang
 }
 #endif
 
+#if CF_FRONTEND_V && defined(__APPLE__) && defined(__aarch64__)
+/* V discovers C inputs during lowering. Decide only once the final set is
+ * known. The ARM64 image writer binds all imports to libSystem, so leave
+ * unknown symbols to the system linker for its normal diagnostics. */
+static bool v_macho_executable(void) {
+    if (g_linker_force_system || g_cf.main_core_id < 0 ||
+        (g_cf.cli_flags & (CLI_SHARED | CLI_DEBUG | CLI_GC_FUNCTIONS)) ||
+        native_root_count() || has_package_libs() || v_header_bridge_units()) return false;
+    size_t count;
+    char *const *inputs = v_link_artifacts(&count);
+    for (size_t i = 0; i < count; i++)
+        if (strcmp(inputs[i], "-lm")) return false;
+    void *lib = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_LOCAL);
+    if (!lib) return false;
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < g_cf.extern_count; i++)
+        ok = dlsym(lib, g_cf.externs[i].name) != NULL;
+    dlclose(lib);
+    return ok;
+}
+#endif
+
 static int write_hosted(const char *input, const char *output, bool object,
                         HostedPending *pending) {
     check_debug_output(output);
@@ -1722,6 +1747,10 @@ static int write_hosted(const char *input, const char *output, bool object,
                          !(g_cf.par_threads > 0 && !g_cf.par_unroll) &&
                          internal_pkg_n == 0 && native_root_count() == 0;
     bool self_ok = pending && hosted_image_language(pending->lang) && !pending->rt_core;
+#if CF_FRONTEND_V && defined(__APPLE__) && defined(__aarch64__)
+    if (!object && pending && pending->lang == CF_LANG_V && self_contained_macho_exe())
+        self_ok = v_macho_executable();
+#endif
     bool shared_image = !object && self_ok && self_contained_macho_exe() && g_self_contained_shared;
     bool x64_shared_image = !object && self_ok && self_contained_macho_x64_exe() &&
                             g_self_contained_shared;

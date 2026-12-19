@@ -445,6 +445,28 @@ fn main() {
     print("PASS: native V control flow, tests, objects, executables, C linking and diagnostics")
 
 
+def test_macho_executable():
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        exe = root / "app"
+        env = {**os.environ, "PATH": tmp}
+        run(CFABRIC, "-o", exe, HELLO, env=env)
+        assert run(exe).stdout == "Hello, world!\n"
+        source = root / "probe.v"
+        source.write_text("#flag -lm\nfn C.sqrt(x f64) f64\nfn main() { assert C.sqrt(81) == 9 }\n")
+        run(CFABRIC, "-o", exe, source, env=env)
+        run(exe)
+        for flag in ("--linker=system", "-g"):
+            result = run(CFABRIC, flag, "-o", exe, HELLO, env=env, check=False)
+            assert result.returncode and "cannot run cc" in result.stderr, result
+        source.write_text("fn C.missing_v_symbol()\nfn main() { C.missing_v_symbol() }\n")
+        failed = run(CFABRIC, "-o", exe, source, check=False)
+        assert failed.returncode and "missing_v_symbol" in failed.stderr, failed
+        run(exe)  # A failed link preserves the previous executable.
+
+
 def test_modules():
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp)
@@ -4837,6 +4859,7 @@ def main():
     parser.add_argument("--v3d", type=Path, help="run the Vec3 probe using this v3d checkout")
     args = parser.parse_args()
     test_examples()
+    test_macho_executable()
     test_modules()
     test_main_file()
     test_import_resolution()
