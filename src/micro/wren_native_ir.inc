@@ -25,11 +25,14 @@ typedef struct WIrCtx {
     WMethod *cur_method;
     IPCore *core;
     int core_id;
-    WIrLocal locals[256];
+    WIrLocal locals[MAX_LOCALS];
     int nlocals;
     uint32_t method_cores[256];
     WMethod *method_ptrs[256];
     int nmethods;
+    uint32_t loop_break[64];
+    uint32_t loop_cont[64];
+    int loop_depth;
     int printf_id;
 } WIrCtx;
 
@@ -49,7 +52,7 @@ static uint16_t wir_slot_for(WIrCtx *ctx, int id) {
     for (int i = 0; i < ctx->nlocals; i++) {
         if (ctx->locals[i].id == id) return ctx->locals[i].slot;
     }
-    if (ctx->nlocals >= 256)
+    if (ctx->nlocals >= MAX_LOCALS)
         cf_die(0, "wren-native direct-ir: too many locals");
     cf_flop_count(ctx->core, 0);
     uint16_t slot = (uint16_t)cf_add_core_slot(ctx->core, (FlopSlot){0});
@@ -59,8 +62,13 @@ static uint16_t wir_slot_for(WIrCtx *ctx, int id) {
     return slot;
 }
 
+static uint16_t wir_temp_slot(WIrCtx *ctx) {
+    cf_flop_count(ctx->core, 0);
+    return (uint16_t)cf_add_core_slot(ctx->core, (FlopSlot){0});
+}
+
 static bool wir_is_system_print(WExpr *e) {
-    if (!e || e->kind != WE_CALL || e->as.call.nargs != 1) return false;
+    if (!e || e->kind != WE_CALL || e->as.call.nargs > 1) return false;
     WExpr *callee = e->as.call.callee;
     return callee && callee->kind == WE_MEMBER &&
            callee->as.member.obj &&
@@ -69,6 +77,60 @@ static bool wir_is_system_print(WExpr *e) {
            strcmp(callee->as.member.obj->as.name, "System") == 0 &&
            callee->as.member.name &&
            strcmp(callee->as.member.name, "print") == 0;
+}
+
+static bool wir_is_bool_expr(WExpr *e) {
+    if (!e) return false;
+    switch (e->kind) {
+        case WE_BOOL:
+            return true;
+        case WE_UNARY:
+            return e->as.unary.op == WU_NOT;
+        case WE_BINARY:
+            switch (e->as.binary.op) {
+                case WB_LT: case WB_LE: case WB_GT: case WB_GE:
+                case WB_EQ: case WB_NE:
+                case WB_AND: case WB_OR:
+                    return true;
+                default:
+                    return false;
+            }
+        case WE_TERNARY:
+            return wir_is_bool_expr(e->as.ternary.then_e) &&
+                   wir_is_bool_expr(e->as.ternary.else_e);
+        default:
+            return false;
+    }
+}
+
+static bool wir_is_int_expr(WExpr *e) {
+    if (!e) return false;
+    switch (e->kind) {
+        case WE_INT:
+        case WE_VAR:
+            return true;
+        case WE_UNARY:
+            return e->as.unary.op == WU_NEG || e->as.unary.op == WU_BITNOT;
+        case WE_BINARY:
+            switch (e->as.binary.op) {
+                case WB_ADD: case WB_SUB: case WB_MUL:
+                case WB_DIV: case WB_MOD:
+                case WB_BITAND: case WB_BITOR: case WB_BITXOR:
+                case WB_SHL: case WB_SHR:
+                    return true;
+                default:
+                    return false;
+            }
+        case WE_TERNARY:
+            return wir_is_int_expr(e->as.ternary.then_e) &&
+                   wir_is_int_expr(e->as.ternary.else_e);
+        case WE_ASSIGN:
+            return wir_is_int_expr(e->as.assign.value);
+        case WE_CALL:
+            return !wir_is_system_print(e);
+        default:
+            return false;
+    }
 }
 
 static WMethod *wir_resolve_static_call(WProgram *program, WExpr *e) {
@@ -98,30 +160,46 @@ static bool wir_expr_ok(WProgram *program, WExpr *e) {
     if (!e) return false;
     switch (e->kind) {
         case WE_INT:
+        case WE_BOOL:
             return true;
         case WE_VAR:
             return e->local != NULL;
         case WE_UNARY:
-            return e->as.unary.op == WU_NEG && wir_expr_ok(program, e->as.unary.operand);
+            return (e->as.unary.op == WU_NEG || e->as.unary.op == WU_NOT ||
+                    e->as.unary.op == WU_BITNOT) &&
+                   wir_expr_ok(program, e->as.unary.operand);
         case WE_BINARY:
             switch (e->as.binary.op) {
                 case WB_ADD: case WB_SUB: case WB_MUL:
                 case WB_DIV: case WB_MOD:
+                case WB_BITAND: case WB_BITOR: case WB_BITXOR:
+                case WB_SHL: case WB_SHR:
                 case WB_LT: case WB_LE: case WB_GT: case WB_GE:
                 case WB_EQ: case WB_NE:
+                case WB_AND: case WB_OR:
                     return wir_expr_ok(program, e->as.binary.left) &&
                            wir_expr_ok(program, e->as.binary.right);
                 default:
                     return false;
             }
+        case WE_TERNARY:
+            return wir_expr_ok(program, e->as.ternary.cond) &&
+                   wir_expr_ok(program, e->as.ternary.then_e) &&
+                   wir_expr_ok(program, e->as.ternary.else_e);
         case WE_ASSIGN:
             return e->as.assign.target &&
                    e->as.assign.target->kind == WE_VAR &&
                    e->as.assign.target->local != NULL &&
                    wir_expr_ok(program, e->as.assign.value);
         case WE_CALL:
-            if (wir_is_system_print(e))
-                return wir_expr_ok(program, e->as.call.args[0]);
+            if (wir_is_system_print(e)) {
+                if (e->as.call.nargs == 0) return true;
+                WExpr *arg = e->as.call.args[0];
+                if (arg->kind == WE_STRING) return true;
+                if (wir_is_bool_expr(arg)) return wir_expr_ok(program, arg);
+                if (wir_is_int_expr(arg)) return wir_expr_ok(program, arg);
+                return false;
+            }
             if (!wir_resolve_static_call(program, e))
                 return false;
             for (int i = 0; i < e->as.call.nargs; i++) {
@@ -133,14 +211,15 @@ static bool wir_expr_ok(WProgram *program, WExpr *e) {
     }
 }
 
-static bool wir_stmt_ok(WProgram *program, WStmt *st) {
+static bool wir_stmt_ok(WProgram *program, WStmt *st, int loop_depth, int *local_budget) {
     if (!st) return true;
     switch (st->kind) {
         case WS_BLOCK:
             for (int i = 0; i < st->as.block.n; i++)
-                if (!wir_stmt_ok(program, st->as.block.items[i])) return false;
+                if (!wir_stmt_ok(program, st->as.block.items[i], loop_depth, local_budget)) return false;
             return true;
         case WS_VAR:
+            if (--(*local_budget) < 0) return false;
             return st->as.var.local != NULL &&
                    (!st->as.var.init || wir_expr_ok(program, st->as.var.init));
         case WS_EXPR:
@@ -149,14 +228,23 @@ static bool wir_stmt_ok(WProgram *program, WStmt *st) {
             return !st->as.ret || wir_expr_ok(program, st->as.ret);
         case WS_IF:
             return wir_expr_ok(program, st->as.ifs.cond) &&
-                   wir_stmt_ok(program, st->as.ifs.then_s) &&
-                   (!st->as.ifs.else_s || wir_stmt_ok(program, st->as.ifs.else_s));
+                   wir_stmt_ok(program, st->as.ifs.then_s, loop_depth, local_budget) &&
+                   (!st->as.ifs.else_s || wir_stmt_ok(program, st->as.ifs.else_s, loop_depth, local_budget));
+        case WS_WHILE:
+            return loop_depth < 64 &&
+                   wir_expr_ok(program, st->as.whiles.cond) &&
+                   wir_stmt_ok(program, st->as.whiles.body, loop_depth + 1, local_budget);
         case WS_FOR:
-            return !st->as.fors.collection &&
+            if (--(*local_budget) < 0) return false;
+            return loop_depth < 64 &&
+                   !st->as.fors.collection &&
                    st->as.fors.local != NULL &&
                    wir_expr_ok(program, st->as.fors.start) &&
                    wir_expr_ok(program, st->as.fors.end) &&
-                   wir_stmt_ok(program, st->as.fors.body);
+                   wir_stmt_ok(program, st->as.fors.body, loop_depth + 1, local_budget);
+        case WS_BREAK:
+        case WS_CONTINUE:
+            return loop_depth > 0;
         case WS_CLASS:
             return true;
         default:
@@ -169,18 +257,23 @@ static bool wir_program_eligible(WProgram *program) {
         return false;
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
-        if (c->native_kind != 0 || c->nfields > 0 || c->parent != NULL)
+        if (c->native_kind != 0 || c->nfields > 0 || c->parent != NULL ||
+            c->parent_name != NULL || c->is_foreign ||
+            c->native_parent_nonclass || c->native_parent_builtin ||
+            c->native_parent_sequence || c->native_parent_dynamic)
             return false;
         for (int j = 0; j < c->nmethods; j++) {
             WMethod *m = &c->methods[j];
             if (!m->is_static || m->kind != WM_METHOD || m->is_foreign)
                 return false;
-            if (!wir_stmt_ok(program, m->body)) return false;
+            int budget = 256;
+            if (!wir_stmt_ok(program, m->body, 0, &budget)) return false;
         }
     }
     WModule *mod = program->modules[0];
+    int budget = 256;
     for (int i = 0; i < mod->ntop; i++) {
-        if (!wir_stmt_ok(program, mod->top[i])) return false;
+        if (!wir_stmt_ok(program, mod->top[i], 0, &budget)) return false;
     }
     return true;
 }
@@ -212,6 +305,8 @@ static uint16_t wir_emit_expr(WIrCtx *ctx, WExpr *e) {
     switch (e->kind) {
         case WE_INT:
             return wir_i64(e->as.ival);
+        case WE_BOOL:
+            return wir_i64(e->as.bval ? 1 : 0);
         case WE_VAR: {
             uint16_t slot = wir_slot_for(ctx, e->local->id);
             return wir_node(OP_FFLOP_RD, FLAG_PURE, 0,
@@ -219,11 +314,36 @@ static uint16_t wir_emit_expr(WIrCtx *ctx, WExpr *e) {
         }
         case WE_UNARY: {
             uint16_t rhs = wir_emit_expr(ctx, e->as.unary.operand);
-            return wir_node(OP_SUB, FLAG_PURE, 0, wir_i64(0), rhs, WIRE_NONE, 0);
+            if (e->as.unary.op == WU_NEG)
+                return wir_node(OP_SUB, FLAG_PURE, 0, wir_i64(0), rhs, WIRE_NONE, 0);
+            if (e->as.unary.op == WU_NOT)
+                return wir_node(OP_LNOT, FLAG_PURE, 0, rhs, WIRE_NONE, WIRE_NONE, 0);
+            uint16_t inv = wir_node(OP_BITNOT, FLAG_PURE, 0, rhs, WIRE_NONE, WIRE_NONE, 0);
+            return wir_node(OP_AND, FLAG_PURE, 0, inv, wir_i64(0xffffffffLL), WIRE_NONE, 0);
         }
         case WE_BINARY: {
+            if (e->as.binary.op == WB_AND || e->as.binary.op == WB_OR) {
+                uint16_t slot = wir_temp_slot(ctx);
+                uint32_t l_rhs = cf_new_label(e->line);
+                uint32_t l_end = cf_new_label(e->line);
+                uint16_t lhs = wir_emit_expr(ctx, e->as.binary.left);
+                wir_node(OP_FFLOP_WR, 0, 0, lhs, WIRE_NONE, WIRE_NONE, slot);
+                if (e->as.binary.op == WB_AND) {
+                    wir_node(OP_BRZ, 0, 0, lhs, WIRE_NONE, WIRE_NONE, (int32_t)l_end);
+                } else {
+                    uint16_t neg = wir_node(OP_LNOT, FLAG_PURE, 0, lhs, WIRE_NONE, WIRE_NONE, 0);
+                    wir_node(OP_BRZ, 0, 0, neg, WIRE_NONE, WIRE_NONE, (int32_t)l_end);
+                }
+                wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_rhs);
+                uint16_t rhs = wir_emit_expr(ctx, e->as.binary.right);
+                wir_node(OP_FFLOP_WR, 0, 0, rhs, WIRE_NONE, WIRE_NONE, slot);
+                wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_end);
+                return wir_node(OP_FFLOP_RD, FLAG_PURE, 0,
+                                WIRE_NONE, WIRE_NONE, WIRE_NONE, slot);
+            }
             uint16_t a = wir_emit_expr(ctx, e->as.binary.left);
             uint16_t b = wir_emit_expr(ctx, e->as.binary.right);
+            uint16_t u32 = wir_i64(0xffffffffLL);
             switch (e->as.binary.op) {
                 case WB_ADD: return wir_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
                 case WB_SUB: return wir_node(OP_SUB, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
@@ -234,6 +354,32 @@ static uint16_t wir_emit_expr(WIrCtx *ctx, WExpr *e) {
                     uint16_t p = wir_node(OP_MUL, FLAG_PURE, 0, q, b, WIRE_NONE, 0);
                     return wir_node(OP_SUB, FLAG_PURE, 0, a, p, WIRE_NONE, 0);
                 }
+                case WB_BITAND: {
+                    uint16_t ma = wir_node(OP_AND, FLAG_PURE, 0, a, u32, WIRE_NONE, 0);
+                    uint16_t mb = wir_node(OP_AND, FLAG_PURE, 0, b, u32, WIRE_NONE, 0);
+                    return wir_node(OP_AND, FLAG_PURE, 0, ma, mb, WIRE_NONE, 0);
+                }
+                case WB_BITOR: {
+                    uint16_t ma = wir_node(OP_AND, FLAG_PURE, 0, a, u32, WIRE_NONE, 0);
+                    uint16_t mb = wir_node(OP_AND, FLAG_PURE, 0, b, u32, WIRE_NONE, 0);
+                    return wir_node(OP_OR, FLAG_PURE, 0, ma, mb, WIRE_NONE, 0);
+                }
+                case WB_BITXOR: {
+                    uint16_t ma = wir_node(OP_AND, FLAG_PURE, 0, a, u32, WIRE_NONE, 0);
+                    uint16_t mb = wir_node(OP_AND, FLAG_PURE, 0, b, u32, WIRE_NONE, 0);
+                    return wir_node(OP_XOR, FLAG_PURE, 0, ma, mb, WIRE_NONE, 0);
+                }
+                case WB_SHL: {
+                    uint16_t ma = wir_node(OP_AND, FLAG_PURE, 0, a, u32, WIRE_NONE, 0);
+                    uint16_t sh = wir_node(OP_AND, FLAG_PURE, 0, b, wir_i64(31), WIRE_NONE, 0);
+                    uint16_t r = wir_node(OP_SHL, FLAG_PURE, 0, ma, sh, WIRE_NONE, 0);
+                    return wir_node(OP_AND, FLAG_PURE, 0, r, u32, WIRE_NONE, 0);
+                }
+                case WB_SHR: {
+                    uint16_t ma = wir_node(OP_AND, FLAG_PURE, 0, a, u32, WIRE_NONE, 0);
+                    uint16_t sh = wir_node(OP_AND, FLAG_PURE, 0, b, wir_i64(31), WIRE_NONE, 0);
+                    return wir_node(OP_LSR, FLAG_PURE, 0, ma, sh, WIRE_NONE, 0);
+                }
                 case WB_LT: return wir_node(OP_CMP, FLAG_PURE, CC_LT, a, b, WIRE_NONE, 0);
                 case WB_LE: return wir_node(OP_CMP, FLAG_PURE, CC_LE, a, b, WIRE_NONE, 0);
                 case WB_GT: return wir_node(OP_CMP, FLAG_PURE, CC_GT, a, b, WIRE_NONE, 0);
@@ -243,6 +389,22 @@ static uint16_t wir_emit_expr(WIrCtx *ctx, WExpr *e) {
                 default: return wir_i64(0);
             }
         }
+        case WE_TERNARY: {
+            uint16_t slot = wir_temp_slot(ctx);
+            uint32_t l_else = cf_new_label(e->line);
+            uint32_t l_end = cf_new_label(e->line);
+            uint16_t cond = wir_emit_expr(ctx, e->as.ternary.cond);
+            wir_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)l_else);
+            uint16_t tv = wir_emit_expr(ctx, e->as.ternary.then_e);
+            wir_node(OP_FFLOP_WR, 0, 0, tv, WIRE_NONE, WIRE_NONE, slot);
+            wir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_end);
+            wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_else);
+            uint16_t ev = wir_emit_expr(ctx, e->as.ternary.else_e);
+            wir_node(OP_FFLOP_WR, 0, 0, ev, WIRE_NONE, WIRE_NONE, slot);
+            wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_end);
+            return wir_node(OP_FFLOP_RD, FLAG_PURE, 0,
+                            WIRE_NONE, WIRE_NONE, WIRE_NONE, slot);
+        }
         case WE_ASSIGN: {
             uint16_t v = wir_emit_expr(ctx, e->as.assign.value);
             uint16_t slot = wir_slot_for(ctx, e->as.assign.target->local->id);
@@ -251,7 +413,69 @@ static uint16_t wir_emit_expr(WIrCtx *ctx, WExpr *e) {
         }
         case WE_CALL: {
             if (wir_is_system_print(e)) {
-                uint16_t val = wir_emit_expr(ctx, e->as.call.args[0]);
+                if (e->as.call.nargs == 0) {
+                    uint32_t nl = cf_store_literal("\n", 2);
+                    uint16_t faddr = wir_node(OP_STR_ADDR, FLAG_PURE, 0,
+                                              WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)nl);
+                    uint16_t a0 = wir_node(OP_ARG, 0, 0, faddr, WIRE_NONE, WIRE_NONE, 8);
+                    g_cf.nodes[a0].next = UINT16_MAX;
+                    uint16_t call = wir_node(OP_EXTERN_CALL, 0, 1,
+                                             WIRE_NONE, WIRE_NONE, WIRE_NONE, ctx->printf_id);
+                    g_cf.nodes[call].next = 1;
+                    ctx->core->has_calls = true;
+                    return wir_i64(0);
+                }
+                WExpr *arg = e->as.call.args[0];
+                if (arg->kind == WE_STRING) {
+                    uint32_t fmt = cf_store_literal("%s\n", 4);
+                    uint32_t str = cf_store_literal(arg->as.sval ? arg->as.sval : "",
+                                                    (arg->as.sval ? strlen(arg->as.sval) : 0) + 1);
+                    uint16_t faddr = wir_node(OP_STR_ADDR, FLAG_PURE, 0,
+                                              WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)fmt);
+                    uint16_t saddr = wir_node(OP_STR_ADDR, FLAG_PURE, 0,
+                                              WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)str);
+                    uint16_t a0 = wir_node(OP_ARG, 0, 0, faddr, WIRE_NONE, WIRE_NONE, 8);
+                    g_cf.nodes[a0].next = UINT16_MAX;
+                    uint16_t a1 = wir_node(OP_ARG, 0, 1, saddr, WIRE_NONE, WIRE_NONE, 8);
+                    g_cf.nodes[a1].next = 0;
+                    uint16_t call = wir_node(OP_EXTERN_CALL, 0, 2,
+                                             WIRE_NONE, WIRE_NONE, WIRE_NONE, ctx->printf_id);
+                    g_cf.nodes[call].next = 1;
+                    ctx->core->has_calls = true;
+                    return wir_i64(0);
+                }
+                uint16_t val = wir_emit_expr(ctx, arg);
+                if (wir_is_bool_expr(arg)) {
+                    uint32_t fmt = cf_store_literal("%s\n", 4);
+                    uint32_t ts = cf_store_literal("true", 5);
+                    uint32_t fs = cf_store_literal("false", 6);
+                    uint16_t faddr = wir_node(OP_STR_ADDR, FLAG_PURE, 0,
+                                              WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)fmt);
+                    uint16_t taddr = wir_node(OP_STR_ADDR, FLAG_PURE, 0,
+                                              WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)ts);
+                    uint16_t eaddr = wir_node(OP_STR_ADDR, FLAG_PURE, 0,
+                                              WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)fs);
+                    uint16_t slot = wir_temp_slot(ctx);
+                    uint32_t l_f = cf_new_label(e->line);
+                    uint32_t l_e = cf_new_label(e->line);
+                    wir_node(OP_BRZ, 0, 0, val, WIRE_NONE, WIRE_NONE, (int32_t)l_f);
+                    wir_node(OP_FFLOP_WR, 0, 0, taddr, WIRE_NONE, WIRE_NONE, slot);
+                    wir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_e);
+                    wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_f);
+                    wir_node(OP_FFLOP_WR, 0, 0, eaddr, WIRE_NONE, WIRE_NONE, slot);
+                    wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_e);
+                    uint16_t saddr = wir_node(OP_FFLOP_RD, FLAG_PURE, 0,
+                                              WIRE_NONE, WIRE_NONE, WIRE_NONE, slot);
+                    uint16_t a0 = wir_node(OP_ARG, 0, 0, faddr, WIRE_NONE, WIRE_NONE, 8);
+                    g_cf.nodes[a0].next = UINT16_MAX;
+                    uint16_t a1 = wir_node(OP_ARG, 0, 1, saddr, WIRE_NONE, WIRE_NONE, 8);
+                    g_cf.nodes[a1].next = 0;
+                    uint16_t call = wir_node(OP_EXTERN_CALL, 0, 2,
+                                             WIRE_NONE, WIRE_NONE, WIRE_NONE, ctx->printf_id);
+                    g_cf.nodes[call].next = 1;
+                    ctx->core->has_calls = true;
+                    return val;
+                }
                 uint32_t fmt = cf_store_literal("%lld\n", 6);
                 uint16_t faddr = wir_node(OP_STR_ADDR, FLAG_PURE, 0,
                                           WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)fmt);
@@ -320,32 +544,78 @@ static void wir_emit_stmt(WIrCtx *ctx, WStmt *st) {
             wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_end);
             break;
         }
+        case WS_WHILE: {
+            uint32_t l_head = cf_new_label(st->line);
+            uint32_t l_exit = cf_new_label(st->line);
+            ctx->loop_break[ctx->loop_depth] = l_exit;
+            ctx->loop_cont[ctx->loop_depth] = l_head;
+            ctx->loop_depth++;
+            wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_head);
+            uint16_t cond = wir_emit_expr(ctx, st->as.whiles.cond);
+            wir_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)l_exit);
+            wir_emit_stmt(ctx, st->as.whiles.body);
+            wir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_head);
+            wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_exit);
+            ctx->loop_depth--;
+            break;
+        }
         case WS_FOR: {
             uint16_t start = wir_emit_expr(ctx, st->as.fors.start);
             uint16_t end = wir_emit_expr(ctx, st->as.fors.end);
             uint16_t iv_slot = wir_slot_for(ctx, st->as.fors.local->id);
-            cf_flop_count(ctx->core, 0);
-            uint16_t end_slot = (uint16_t)cf_add_core_slot(ctx->core, (FlopSlot){0});
+            uint16_t end_slot = wir_temp_slot(ctx);
+            uint16_t step_slot = wir_temp_slot(ctx);
             wir_node(OP_FFLOP_WR, 0, 0, start, WIRE_NONE, WIRE_NONE, iv_slot);
             wir_node(OP_FFLOP_WR, 0, 0, end, WIRE_NONE, WIRE_NONE, end_slot);
+            uint32_t l_desc_step = cf_new_label(st->line);
             uint32_t l_head = cf_new_label(st->line);
+            uint32_t l_cont = cf_new_label(st->line);
             uint32_t l_exit = cf_new_label(st->line);
+            wir_node(OP_FFLOP_WR, 0, 0, wir_i64(1), WIRE_NONE, WIRE_NONE, step_slot);
+            wir_node(OP_BR_CMP, 0, CC_LE, start, end, WIRE_NONE, (int32_t)l_head);
+            wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_desc_step);
+            wir_node(OP_FFLOP_WR, 0, 0, wir_i64(-1), WIRE_NONE, WIRE_NONE, step_slot);
+            ctx->loop_break[ctx->loop_depth] = l_exit;
+            ctx->loop_cont[ctx->loop_depth] = l_cont;
+            ctx->loop_depth++;
             wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_head);
             uint16_t iv = wir_node(OP_FFLOP_RD, FLAG_PURE, 0,
                                    WIRE_NONE, WIRE_NONE, WIRE_NONE, iv_slot);
             uint16_t ev = wir_node(OP_FFLOP_RD, FLAG_PURE, 0,
                                    WIRE_NONE, WIRE_NONE, WIRE_NONE, end_slot);
+            uint16_t sv = wir_node(OP_FFLOP_RD, FLAG_PURE, 0,
+                                   WIRE_NONE, WIRE_NONE, WIRE_NONE, step_slot);
+            uint32_t l_chk_desc = cf_new_label(st->line);
+            uint32_t l_body = cf_new_label(st->line);
+            wir_node(OP_BR_CMP, 0, CC_LT, sv, wir_i64(0), WIRE_NONE, (int32_t)l_chk_desc);
             wir_node(OP_BR_CMP, 0, st->as.fors.exclusive ? CC_GE : CC_GT,
                      iv, ev, WIRE_NONE, (int32_t)l_exit);
+            wir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_body);
+            wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_chk_desc);
+            wir_node(OP_BR_CMP, 0, st->as.fors.exclusive ? CC_LE : CC_LT,
+                     iv, ev, WIRE_NONE, (int32_t)l_exit);
+            wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_body);
             wir_emit_stmt(ctx, st->as.fors.body);
+            wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_cont);
             uint16_t iv2 = wir_node(OP_FFLOP_RD, FLAG_PURE, 0,
                                     WIRE_NONE, WIRE_NONE, WIRE_NONE, iv_slot);
-            uint16_t next = wir_node(OP_ADD, FLAG_PURE, 0, iv2, wir_i64(1), WIRE_NONE, 0);
+            uint16_t sv2 = wir_node(OP_FFLOP_RD, FLAG_PURE, 0,
+                                    WIRE_NONE, WIRE_NONE, WIRE_NONE, step_slot);
+            uint16_t next = wir_node(OP_ADD, FLAG_PURE, 0, iv2, sv2, WIRE_NONE, 0);
             wir_node(OP_FFLOP_WR, 0, 0, next, WIRE_NONE, WIRE_NONE, iv_slot);
             wir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_head);
             wir_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_exit);
+            ctx->loop_depth--;
             break;
         }
+        case WS_BREAK:
+            wir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                     (int32_t)ctx->loop_break[ctx->loop_depth - 1]);
+            break;
+        case WS_CONTINUE:
+            wir_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                     (int32_t)ctx->loop_cont[ctx->loop_depth - 1]);
+            break;
         case WS_CLASS:
             break;
         default:
