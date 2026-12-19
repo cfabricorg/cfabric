@@ -1,4 +1,7 @@
 #include "cfpkg.h"
+#include "commands.h"
+#include "provider.h"
+#include "provider_rust.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -7,12 +10,17 @@ static void print_help(FILE *out) {
     fputs("Usage: cfpkg <command> [options]\n"
           "\n"
           "Commands:\n"
-          "  help       Show this help\n"
-          "  version    Print the cfpkg version\n"
+          "  new <path>       Create a new binary package\n"
+          "  init [path]      Create a package in an existing directory\n"
+          "  build            Build the package\n"
+          "  run              Build and run the executable\n"
+          "  clean            Remove the package's target directory\n"
+          "  help             Show this help\n"
+          "  version          Print the cfpkg version\n"
           "\n"
           "Options:\n"
-          "  -h, --help     Show this help\n"
-          "  -V, --version  Print the cfpkg version\n"
+          "  -h, --help       Show this help\n"
+          "  -V, --version    Print the cfpkg version\n"
           "\n"
           "cfpkg is the cfabric package and build tool.\n",
           out);
@@ -26,6 +34,9 @@ static int extra_argument(const char *command, int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
+    cfpkg_provider_registry_reset();
+    cfpkg_provider_register(&cfpkg_provider_rust);
+
     if (argc < 2) {
         print_help(stderr);
         return 2;
@@ -42,6 +53,11 @@ int main(int argc, char **argv) {
         printf("%s %s\n", CFPKG_NAME, CFPKG_VERSION);
         return 0;
     }
+    if (!strcmp(arg, "new")) return cfpkg_cmd_new(argc, argv);
+    if (!strcmp(arg, "init")) return cfpkg_cmd_init(argc, argv);
+    if (!strcmp(arg, "build")) return cfpkg_cmd_build(argc, argv, argv[0]);
+    if (!strcmp(arg, "run")) return cfpkg_cmd_run(argc, argv, argv[0]);
+    if (!strcmp(arg, "clean")) return cfpkg_cmd_clean(argc, argv);
     if (arg[0] == '-') {
         fprintf(stderr, "cfpkg: error: unknown option '%s'\n"
                         "Try 'cfpkg --help'.\n",

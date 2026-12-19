@@ -1,0 +1,598 @@
+#include "manifest.h"
+#include "toml.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    CfPkgManifestError *error;
+    int failed;
+} Ctx;
+
+static void fail(Ctx *ctx, int line, int column, const char *fmt, ...) {
+    if (ctx->failed) return;
+    ctx->failed = 1;
+    if (!ctx->error) return;
+    ctx->error->line = line > 0 ? line : 1;
+    ctx->error->column = column > 0 ? column : 1;
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(ctx->error->message, sizeof(ctx->error->message), fmt, args);
+    va_end(args);
+}
+
+static char *dup_string(const char *text, size_t length) {
+    char *copy = (char *)malloc(length + 1);
+    if (!copy) return NULL;
+    if (length) memcpy(copy, text, length);
+    copy[length] = '\0';
+    return copy;
+}
+
+static CfPkgTomlEntry *find_entry(const CfPkgTomlValue *table,
+                                  const char *key) {
+    if (!table || table->kind != CFPKG_TOML_TABLE) return NULL;
+    size_t length = strlen(key);
+    for (size_t i = 0; i < table->as.table.count; i++) {
+        CfPkgTomlEntry *entry = &table->as.table.entries[i];
+        if (entry->key_len == length && !memcmp(entry->key, key, length))
+            return entry;
+    }
+    return NULL;
+}
+
+static int is_identifier_start(int c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+
+static int is_identifier_char(int c) {
+    return is_identifier_start(c) || (c >= '0' && c <= '9') || c == '-';
+}
+
+int cfpkg_valid_package_name(const char *name) {
+    if (!name || !name[0]) return 0;
+    size_t length = strlen(name);
+    if (length > 64) return 0;
+    if (!is_identifier_start((unsigned char)name[0])) return 0;
+    for (size_t i = 1; i < length; i++) {
+        if (!is_identifier_char((unsigned char)name[i])) return 0;
+    }
+    return 1;
+}
+
+static int parse_numeric_component(const char **cursor) {
+    const char *p = *cursor;
+    if (*p < '0' || *p > '9') return 0;
+    if (*p == '0' && p[1] >= '0' && p[1] <= '9') return 0;
+    while (*p >= '0' && *p <= '9') p++;
+    *cursor = p;
+    return 1;
+}
+
+static int valid_suffix_chars(const char *text, size_t length) {
+    if (!length) return 0;
+    for (size_t i = 0; i < length; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+              (c >= 'a' && c <= 'z') || c == '.' || c == '-'))
+            return 0;
+    }
+    return 1;
+}
+
+int cfpkg_valid_semver(const char *version) {
+    if (!version) return 0;
+    const char *p = version;
+    if (!parse_numeric_component(&p) || *p != '.') return 0;
+    p++;
+    if (!parse_numeric_component(&p) || *p != '.') return 0;
+    p++;
+    if (!parse_numeric_component(&p)) return 0;
+    if (*p == '-') {
+        p++;
+        const char *start = p;
+        while (*p && *p != '+') {
+            unsigned char c = (unsigned char)*p;
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+                  (c >= 'a' && c <= 'z') || c == '.' || c == '-'))
+                return 0;
+            p++;
+        }
+        if (!valid_suffix_chars(start, (size_t)(p - start))) return 0;
+    }
+    if (*p == '+') {
+        p++;
+        const char *start = p;
+        while (*p) {
+            unsigned char c = (unsigned char)*p;
+            if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+                  (c >= 'a' && c <= 'z') || c == '.' || c == '-'))
+                return 0;
+            p++;
+        }
+        if (!valid_suffix_chars(start, (size_t)(p - start))) return 0;
+    }
+    return *p == '\0';
+}
+
+static int valid_profile_name(const char *name) {
+    if (!name || !name[0]) return 0;
+    size_t length = strlen(name);
+    if (length > 64) return 0;
+    for (size_t i = 0; i < length; i++) {
+        if (!is_identifier_char((unsigned char)name[i])) return 0;
+    }
+    return 1;
+}
+
+static int valid_bin_name(const char *name) {
+    return cfpkg_valid_package_name(name);
+}
+
+static int valid_relative_path(const char *path) {
+    if (!path || !path[0]) return 0;
+    if (path[0] == '/') return 0;
+    if (strlen(path) > 1024) return 0;
+    const char *start = path;
+    for (const char *p = path;; p++) {
+        if (*p != '/' && *p != '\0') continue;
+        size_t length = (size_t)(p - start);
+        if (length == 0) return 0;
+        if (length == 2 && start[0] == '.' && start[1] == '.') return 0;
+        if (*p == '\0') break;
+        start = p + 1;
+    }
+    return 1;
+}
+
+static char *take_string(Ctx *ctx, const CfPkgTomlValue *value,
+                         const char *label) {
+    if (!value || value->kind != CFPKG_TOML_STRING) {
+        int line = value ? value->line : 1;
+        int column = value ? value->column : 1;
+        fail(ctx, line, column, "expected a string for '%s'", label);
+        return NULL;
+    }
+    if (memchr(value->as.string.data, '\0', value->as.string.length)) {
+        fail(ctx, value->line, value->column,
+             "'%s' must not contain NUL bytes", label);
+        return NULL;
+    }
+    if (value->as.string.length > 65535) {
+        fail(ctx, value->line, value->column, "'%s' is too long", label);
+        return NULL;
+    }
+    char *copy = dup_string(value->as.string.data, value->as.string.length);
+    if (!copy) {
+        fail(ctx, 1, 1, "out of memory");
+        return NULL;
+    }
+    return copy;
+}
+
+static char *require_string(Ctx *ctx, const CfPkgTomlValue *table,
+                            const char *key, const char *label,
+                            int missing_line, int missing_column) {
+    CfPkgTomlEntry *entry = find_entry(table, key);
+    if (!entry) {
+        fail(ctx, missing_line, missing_column, "missing required key '%s'",
+             label);
+        return NULL;
+    }
+    return take_string(ctx, entry->value, label);
+}
+
+static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
+                            CfPkgManifest *manifest) {
+    CfPkgTomlEntry *package_entry = find_entry(root, "package");
+    if (!package_entry) {
+        fail(ctx, 1, 1, "missing required [package] table");
+        return 0;
+    }
+    if (package_entry->value->kind != CFPKG_TOML_TABLE) {
+        fail(ctx, package_entry->line, package_entry->column,
+             "[package] must be a table");
+        return 0;
+    }
+    const CfPkgTomlValue *package = package_entry->value;
+    static const char *allowed[] = {"name", "version", "language", "kind", NULL};
+    for (size_t i = 0; i < package->as.table.count; i++) {
+        CfPkgTomlEntry *entry = &package->as.table.entries[i];
+        int ok = 0;
+        for (size_t j = 0; allowed[j]; j++) {
+            if (entry->key_len == strlen(allowed[j]) &&
+                !memcmp(entry->key, allowed[j], entry->key_len)) {
+                ok = 1;
+                break;
+            }
+        }
+        if (!ok) {
+            fail(ctx, entry->line, entry->column,
+                 "unknown key 'package.%.*s'", (int)entry->key_len, entry->key);
+            return 0;
+        }
+    }
+    int pkg_line = package_entry->line;
+    int pkg_column = package_entry->column;
+    manifest->name = require_string(ctx, package, "name", "package.name",
+                                    pkg_line, pkg_column);
+    if (!manifest->name) return 0;
+    if (!cfpkg_valid_package_name(manifest->name)) {
+        CfPkgTomlEntry *entry = find_entry(package, "name");
+        fail(ctx, entry ? entry->value->line : pkg_line,
+             entry ? entry->value->column : pkg_column,
+             "invalid package name '%s' (expected 1-64 characters: letters, digits, '_' or '-', not starting with '-')",
+             manifest->name);
+        return 0;
+    }
+    manifest->version = require_string(ctx, package, "version",
+                                       "package.version", pkg_line, pkg_column);
+    if (!manifest->version) return 0;
+    if (!cfpkg_valid_semver(manifest->version)) {
+        CfPkgTomlEntry *entry = find_entry(package, "version");
+        fail(ctx, entry ? entry->value->line : pkg_line,
+             entry ? entry->value->column : pkg_column,
+             "invalid package version '%s' (expected MAJOR.MINOR.PATCH)",
+             manifest->version);
+        return 0;
+    }
+    manifest->language = require_string(ctx, package, "language",
+                                        "package.language", pkg_line,
+                                        pkg_column);
+    if (!manifest->language) return 0;
+    if (strcmp(manifest->language, "rust") != 0 &&
+        strcmp(manifest->language, "vala") != 0 &&
+        strcmp(manifest->language, "v") != 0) {
+        CfPkgTomlEntry *entry = find_entry(package, "language");
+        fail(ctx, entry ? entry->value->line : pkg_line,
+             entry ? entry->value->column : pkg_column,
+             "unsupported language '%s' (expected rust, vala or v)",
+             manifest->language);
+        return 0;
+    }
+    CfPkgTomlEntry *kind_entry = find_entry(package, "kind");
+    if (kind_entry) {
+        manifest->kind = take_string(ctx, kind_entry->value, "package.kind");
+        if (!manifest->kind) return 0;
+        if (strcmp(manifest->kind, "bin") != 0) {
+            if (strcmp(manifest->kind, "lib") == 0)
+                fail(ctx, kind_entry->value->line, kind_entry->value->column,
+                     "package kind 'lib' is not supported yet (library packages arrive in M2)");
+            else
+                fail(ctx, kind_entry->value->line, kind_entry->value->column,
+                     "invalid package kind '%s' (expected 'bin')",
+                     manifest->kind);
+            return 0;
+        }
+    } else {
+        manifest->kind = dup_string("bin", 3);
+        if (!manifest->kind) {
+            fail(ctx, 1, 1, "out of memory");
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int validate_bin_table(Ctx *ctx, const CfPkgTomlValue *bin,
+                              CfPkgManifest *manifest) {
+    static const char *allowed[] = {"name", "path", NULL};
+    for (size_t i = 0; i < bin->as.table.count; i++) {
+        CfPkgTomlEntry *entry = &bin->as.table.entries[i];
+        int ok = 0;
+        for (size_t j = 0; allowed[j]; j++) {
+            if (entry->key_len == strlen(allowed[j]) &&
+                !memcmp(entry->key, allowed[j], entry->key_len)) {
+                ok = 1;
+                break;
+            }
+        }
+        if (!ok) {
+            fail(ctx, entry->line, entry->column, "unknown key 'bin.%.*s'",
+                 (int)entry->key_len, entry->key);
+            return 0;
+        }
+    }
+    CfPkgTomlEntry *name_entry = find_entry(bin, "name");
+    if (name_entry) {
+        char *name = take_string(ctx, name_entry->value, "bin.name");
+        if (!name) return 0;
+        if (!valid_bin_name(name)) {
+            fail(ctx, name_entry->value->line, name_entry->value->column,
+                 "invalid binary name '%s'", name);
+            free(name);
+            return 0;
+        }
+        free(manifest->bin_name);
+        manifest->bin_name = name;
+    }
+    CfPkgTomlEntry *path_entry = find_entry(bin, "path");
+    if (path_entry) {
+        char *path = take_string(ctx, path_entry->value, "bin.path");
+        if (!path) return 0;
+        if (!valid_relative_path(path)) {
+            fail(ctx, path_entry->value->line, path_entry->value->column,
+                 "invalid binary path '%s' (must be a relative path inside the package)",
+                 path);
+            free(path);
+            return 0;
+        }
+        free(manifest->bin_path);
+        manifest->bin_path = path;
+    }
+    return 1;
+}
+
+static int validate_bin(Ctx *ctx, const CfPkgTomlValue *root,
+                        CfPkgManifest *manifest) {
+    manifest->bin_name = dup_string(manifest->name, strlen(manifest->name));
+    manifest->bin_path = dup_string("src/main.rs", strlen("src/main.rs"));
+    if (!manifest->bin_name || !manifest->bin_path) {
+        fail(ctx, 1, 1, "out of memory");
+        return 0;
+    }
+    CfPkgTomlEntry *bin_entry = find_entry(root, "bin");
+    if (!bin_entry) return 1;
+    const CfPkgTomlValue *bin = bin_entry->value;
+    if (bin->kind == CFPKG_TOML_TABLE)
+        return validate_bin_table(ctx, bin, manifest);
+    if (bin->kind == CFPKG_TOML_ARRAY &&
+        (bin->flags & CFPKG_TOML_FLAG_AOT)) {
+        if (!bin->as.array.count) {
+            fail(ctx, bin->line, bin->column,
+                 "[[bin]] must contain at least one entry");
+            return 0;
+        }
+        if (bin->as.array.count > 1) {
+            const CfPkgTomlValue *second = bin->as.array.items[1];
+            fail(ctx, second->line, second->column,
+                 "multiple binaries are not supported yet");
+            return 0;
+        }
+        const CfPkgTomlValue *first = bin->as.array.items[0];
+        if (first->kind != CFPKG_TOML_TABLE) {
+            fail(ctx, first->line, first->column,
+                 "each [[bin]] entry must be a table");
+            return 0;
+        }
+        return validate_bin_table(ctx, first, manifest);
+    }
+    fail(ctx, bin_entry->line, bin_entry->column,
+         "bin must be a table ([bin]) or an array of tables ([[bin]])");
+    return 0;
+}
+
+static int validate_profile_table(Ctx *ctx, const char *profile_name,
+                                  const CfPkgTomlValue *table,
+                                  CfPkgProfile *profile) {
+    profile->name = dup_string(profile_name, strlen(profile_name));
+    if (!profile->name) {
+        fail(ctx, 1, 1, "out of memory");
+        return 0;
+    }
+    for (size_t i = 0; i < table->as.table.count; i++) {
+        CfPkgTomlEntry *entry = &table->as.table.entries[i];
+        if (entry->key_len == 5 && !memcmp(entry->key, "debug", 5)) {
+            if (entry->value->kind != CFPKG_TOML_BOOL) {
+                fail(ctx, entry->value->line, entry->value->column,
+                     "profile.%s.debug must be a boolean", profile_name);
+                return 0;
+            }
+            profile->debug_set = 1;
+            profile->debug = entry->value->as.boolean;
+        } else if (entry->key_len == 5 && !memcmp(entry->key, "flags", 5)) {
+            if (entry->value->kind != CFPKG_TOML_ARRAY) {
+                fail(ctx, entry->value->line, entry->value->column,
+                     "profile.%s.flags must be an array of strings",
+                     profile_name);
+                return 0;
+            }
+            size_t count = entry->value->as.array.count;
+            if (count) {
+                profile->flags = (char **)calloc(count, sizeof(*profile->flags));
+                if (!profile->flags) {
+                    fail(ctx, 1, 1, "out of memory");
+                    return 0;
+                }
+            }
+            for (size_t j = 0; j < count; j++) {
+                const CfPkgTomlValue *item = entry->value->as.array.items[j];
+                if (item->kind != CFPKG_TOML_STRING) {
+                    fail(ctx, item->line, item->column,
+                         "profile.%s.flags must contain only strings",
+                         profile_name);
+                    return 0;
+                }
+                if (memchr(item->as.string.data, '\0',
+                           item->as.string.length)) {
+                    fail(ctx, item->line, item->column,
+                         "profile.%s.flags entries must not contain NUL bytes",
+                         profile_name);
+                    return 0;
+                }
+                char *flag = dup_string(item->as.string.data,
+                                        item->as.string.length);
+                if (!flag) {
+                    fail(ctx, 1, 1, "out of memory");
+                    return 0;
+                }
+                profile->flags[j] = flag;
+                profile->flag_count++;
+            }
+        } else {
+            fail(ctx, entry->line, entry->column,
+                 "unknown key 'profile.%s.%.*s'", profile_name,
+                 (int)entry->key_len, entry->key);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void free_profile(CfPkgProfile *profile) {
+    free(profile->name);
+    for (size_t i = 0; i < profile->flag_count; i++) free(profile->flags[i]);
+    free(profile->flags);
+    memset(profile, 0, sizeof(*profile));
+}
+
+static int validate_profiles(Ctx *ctx, const CfPkgTomlValue *root,
+                             CfPkgManifest *manifest) {
+    CfPkgTomlEntry *profile_entry = find_entry(root, "profile");
+    if (!profile_entry) return 1;
+    if (profile_entry->value->kind != CFPKG_TOML_TABLE) {
+        fail(ctx, profile_entry->line, profile_entry->column,
+             "profile must be a table");
+        return 0;
+    }
+    const CfPkgTomlValue *profiles = profile_entry->value;
+    for (size_t i = 0; i < profiles->as.table.count; i++) {
+        CfPkgTomlEntry *entry = &profiles->as.table.entries[i];
+        if (entry->key_len >= 64) {
+            fail(ctx, entry->line, entry->column, "invalid profile name");
+            return 0;
+        }
+        char name[65];
+        memcpy(name, entry->key, entry->key_len);
+        name[entry->key_len] = '\0';
+        if (!valid_profile_name(name)) {
+            fail(ctx, entry->line, entry->column, "invalid profile name '%s'",
+                 name);
+            return 0;
+        }
+        if (entry->value->kind != CFPKG_TOML_TABLE) {
+            fail(ctx, entry->line, entry->column,
+                 "profile.%s must be a table", name);
+            return 0;
+        }
+        CfPkgProfile *grown = (CfPkgProfile *)realloc(
+            manifest->profiles,
+            (manifest->profile_count + 1) * sizeof(*manifest->profiles));
+        if (!grown) {
+            fail(ctx, 1, 1, "out of memory");
+            return 0;
+        }
+        manifest->profiles = grown;
+        CfPkgProfile *profile = &manifest->profiles[manifest->profile_count++];
+        memset(profile, 0, sizeof(*profile));
+        if (!validate_profile_table(ctx, name, entry->value, profile)) {
+            free_profile(profile);
+            manifest->profile_count--;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int cfpkg_manifest_parse(const char *source, size_t length,
+                         CfPkgManifest **out, CfPkgManifestError *error) {
+    if (error) memset(error, 0, sizeof(*error));
+    if (!source || !out) return -1;
+    CfPkgTomlValue *root = NULL;
+    CfPkgTomlError toml_error;
+    if (cfpkg_toml_parse(source, length, &root, &toml_error) != 0) {
+        if (error) {
+            error->line = toml_error.line;
+            error->column = toml_error.column;
+            snprintf(error->message, sizeof(error->message), "%s",
+                     toml_error.message);
+        }
+        return -1;
+    }
+    Ctx ctx = {.error = error, .failed = 0};
+    CfPkgManifest *manifest = (CfPkgManifest *)calloc(1, sizeof(*manifest));
+    if (!manifest) {
+        fail(&ctx, 1, 1, "out of memory");
+        cfpkg_toml_free(root);
+        return -1;
+    }
+    static const char *allowed_root[] = {"package", "bin", "lib",
+                                         "dependencies", "features",
+                                         "profile", NULL};
+    for (size_t i = 0; i < root->as.table.count && !ctx.failed; i++) {
+        CfPkgTomlEntry *entry = &root->as.table.entries[i];
+        int ok = 0;
+        for (size_t j = 0; allowed_root[j]; j++) {
+            if (entry->key_len == strlen(allowed_root[j]) &&
+                !memcmp(entry->key, allowed_root[j], entry->key_len)) {
+                ok = 1;
+                break;
+            }
+        }
+        if (!ok) {
+            fail(&ctx, entry->line, entry->column,
+                 "unknown top-level key '%.*s'", (int)entry->key_len,
+                 entry->key);
+        }
+    }
+    CfPkgTomlEntry *lib_entry = find_entry(root, "lib");
+    if (!ctx.failed && lib_entry) {
+        fail(&ctx, lib_entry->line, lib_entry->column,
+             "library packages are not supported yet (library packages arrive in M2)");
+    }
+    if (!ctx.failed)
+        validate_package(&ctx, root, manifest);
+    if (!ctx.failed)
+        validate_bin(&ctx, root, manifest);
+    if (!ctx.failed) {
+        CfPkgTomlEntry *deps = find_entry(root, "dependencies");
+        if (deps) {
+            if (deps->value->kind != CFPKG_TOML_TABLE) {
+                fail(&ctx, deps->line, deps->column,
+                     "dependencies must be a table");
+            } else if (deps->value->as.table.count) {
+                CfPkgTomlEntry *first = &deps->value->as.table.entries[0];
+                fail(&ctx, first->line, first->column,
+                     "dependencies are not supported yet (path dependencies arrive in M2)");
+            }
+        }
+    }
+    if (!ctx.failed) {
+        CfPkgTomlEntry *features = find_entry(root, "features");
+        if (features) {
+            if (features->value->kind != CFPKG_TOML_TABLE) {
+                fail(&ctx, features->line, features->column,
+                     "features must be a table");
+            } else if (features->value->as.table.count) {
+                CfPkgTomlEntry *first = &features->value->as.table.entries[0];
+                fail(&ctx, first->line, first->column,
+                     "features are not supported yet (features arrive in M3)");
+            }
+        }
+    }
+    if (!ctx.failed)
+        validate_profiles(&ctx, root, manifest);
+    cfpkg_toml_free(root);
+    if (ctx.failed) {
+        cfpkg_manifest_free(manifest);
+        return -1;
+    }
+    *out = manifest;
+    return 0;
+}
+
+void cfpkg_manifest_free(CfPkgManifest *manifest) {
+    if (!manifest) return;
+    free(manifest->name);
+    free(manifest->version);
+    free(manifest->language);
+    free(manifest->kind);
+    free(manifest->bin_name);
+    free(manifest->bin_path);
+    for (size_t i = 0; i < manifest->profile_count; i++)
+        free_profile(&manifest->profiles[i]);
+    free(manifest->profiles);
+    free(manifest);
+}
+
+const CfPkgProfile *cfpkg_manifest_find_profile(const CfPkgManifest *manifest,
+                                                const char *name) {
+    if (!manifest || !name) return NULL;
+    for (size_t i = 0; i < manifest->profile_count; i++) {
+        if (!strcmp(manifest->profiles[i].name, name))
+            return &manifest->profiles[i];
+    }
+    return NULL;
+}

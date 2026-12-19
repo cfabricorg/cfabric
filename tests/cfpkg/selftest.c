@@ -1,3 +1,4 @@
+#include "manifest.h"
 #include "provider.h"
 #include "toml.h"
 
@@ -426,9 +427,12 @@ static void test_toml_builder(void) {
 }
 
 static void test_provider_registry(void) {
-    static const CfPkgProvider fake = {"fake", "fake provider for core tests"};
-    static const CfPkgProvider fake_duplicate = {"fake", "duplicate"};
-    static const CfPkgProvider second = {"second", "second provider"};
+    static const CfPkgProvider fake = {"fake", "fake provider for core tests",
+                                       NULL, NULL};
+    static const CfPkgProvider fake_duplicate = {"fake", "duplicate", NULL,
+                                                 NULL};
+    static const CfPkgProvider second = {"second", "second provider", NULL,
+                                         NULL};
 
     cfpkg_provider_registry_reset();
     CHECK(cfpkg_provider_count() == 0);
@@ -446,10 +450,13 @@ static void test_provider_registry(void) {
     CHECK(cfpkg_provider_find("second") == &second);
     CHECK(cfpkg_provider_count() == 2);
 
-    static const CfPkgProvider bad_language = {"Bad", "description"};
-    static const CfPkgProvider empty_language = {"", "description"};
-    static const CfPkgProvider bad_key = {"has space", "description"};
-    static const CfPkgProvider no_description = {"valid", ""};
+    static const CfPkgProvider bad_language = {"Bad", "description", NULL,
+                                               NULL};
+    static const CfPkgProvider empty_language = {"", "description", NULL,
+                                                 NULL};
+    static const CfPkgProvider bad_key = {"has space", "description", NULL,
+                                          NULL};
+    static const CfPkgProvider no_description = {"valid", "", NULL, NULL};
     CHECK(cfpkg_provider_register(NULL) != 0);
     CHECK(cfpkg_provider_register(&bad_language) != 0);
     CHECK(cfpkg_provider_register(&empty_language) != 0);
@@ -476,12 +483,193 @@ static void test_provider_registry(void) {
     cfpkg_provider_registry_reset();
 }
 
+static CfPkgManifest *manifest_parse_ok(const char *source, int line) {
+    CfPkgManifest *manifest = NULL;
+    CfPkgManifestError error;
+    int rc = cfpkg_manifest_parse(source, strlen(source), &manifest, &error);
+    checks_run++;
+    if (rc != 0) {
+        checks_failed++;
+        fprintf(stderr, "FAIL selftest.c:%d: manifest parse failed at %d:%d: %s\n",
+                line, error.line, error.column, error.message);
+        return NULL;
+    }
+    return manifest;
+}
+
+#define MANIFEST_OK(source) manifest_parse_ok((source), __LINE__)
+
+static void manifest_fail_at(const char *source, const char *needle,
+                             int expected_line, int line) {
+    CfPkgManifest *manifest = NULL;
+    CfPkgManifestError error;
+    int rc = cfpkg_manifest_parse(source, strlen(source), &manifest, &error);
+    checks_run++;
+    if (rc == 0 || !strstr(error.message, needle) || error.line != expected_line ||
+        error.column < 1) {
+        checks_failed++;
+        fprintf(stderr,
+                "FAIL selftest.c:%d: expected manifest error \"%s\" at line %d, got \"%s\" at %d:%d rc=%d\n",
+                line, needle, expected_line, error.message, error.line,
+                error.column, rc);
+    }
+    cfpkg_manifest_free(manifest);
+}
+
+#define MANIFEST_FAIL(source, needle, line) \
+    manifest_fail_at((source), (needle), (line), __LINE__)
+
+static void test_manifest(void) {
+    CHECK(cfpkg_valid_package_name("demo"));
+    CHECK(cfpkg_valid_package_name("demo-app_2"));
+    CHECK(!cfpkg_valid_package_name(""));
+    CHECK(!cfpkg_valid_package_name("-demo"));
+    CHECK(!cfpkg_valid_package_name("bad name"));
+    CHECK(cfpkg_valid_semver("0.1.0"));
+    CHECK(cfpkg_valid_semver("1.2.3-beta.1+build.5"));
+    CHECK(!cfpkg_valid_semver("1.2"));
+    CHECK(!cfpkg_valid_semver("01.2.3"));
+    CHECK(!cfpkg_valid_semver("v1.0.0"));
+    CHECK(!cfpkg_valid_semver("1.2.3-"));
+
+    CfPkgManifest *manifest = MANIFEST_OK(
+        "[package]\n"
+        "name = \"demo-app\"\n"
+        "version = \"0.1.0\"\n"
+        "language = \"rust\"\n");
+    if (manifest) {
+        CHECK_STRING(manifest->name, strlen(manifest->name), "demo-app");
+        CHECK_STRING(manifest->version, strlen(manifest->version), "0.1.0");
+        CHECK_STRING(manifest->language, strlen(manifest->language), "rust");
+        CHECK_STRING(manifest->kind, strlen(manifest->kind), "bin");
+        CHECK_STRING(manifest->bin_name, strlen(manifest->bin_name), "demo-app");
+        CHECK_STRING(manifest->bin_path, strlen(manifest->bin_path),
+                     "src/main.rs");
+        CHECK(manifest->profile_count == 0);
+        CHECK(cfpkg_manifest_find_profile(manifest, "dev") == NULL);
+    }
+    cfpkg_manifest_free(manifest);
+
+    manifest = MANIFEST_OK(
+        "[package]\n"
+        "name = \"demo\"\n"
+        "version = \"1.2.3-beta.1+build\"\n"
+        "language = \"rust\"\n"
+        "kind = \"bin\"\n"
+        "[[bin]]\n"
+        "name = \"tool-name\"\n"
+        "path = \"src/tool.rs\"\n"
+        "[dependencies]\n"
+        "[features]\n"
+        "[profile.dev]\n"
+        "debug = false\n"
+        "flags = [\"-g\", \"-O0\"]\n"
+        "[profile.ci]\n"
+        "flags = [\"-Dfoo\"]\n"
+        "[profile.release]\n"
+        "debug = true\n");
+    if (manifest) {
+        CHECK_STRING(manifest->bin_name, strlen(manifest->bin_name),
+                     "tool-name");
+        CHECK_STRING(manifest->bin_path, strlen(manifest->bin_path),
+                     "src/tool.rs");
+        CHECK(manifest->profile_count == 3);
+        const CfPkgProfile *dev = cfpkg_manifest_find_profile(manifest, "dev");
+        CHECK(dev && dev->debug_set && dev->debug == 0 && dev->flag_count == 2);
+        if (dev && dev->flag_count == 2) {
+            CHECK_STRING(dev->flags[0], strlen(dev->flags[0]), "-g");
+            CHECK_STRING(dev->flags[1], strlen(dev->flags[1]), "-O0");
+        }
+        const CfPkgProfile *ci = cfpkg_manifest_find_profile(manifest, "ci");
+        CHECK(ci && !ci->debug_set && ci->flag_count == 1);
+        const CfPkgProfile *release =
+            cfpkg_manifest_find_profile(manifest, "release");
+        CHECK(release && release->debug_set && release->debug == 1);
+        CHECK(cfpkg_manifest_find_profile(manifest, "missing") == NULL);
+    }
+    cfpkg_manifest_free(manifest);
+
+    manifest = MANIFEST_OK(
+        "[package]\n"
+        "name = \"single\"\n"
+        "version = \"0.1.0\"\n"
+        "language = \"rust\"\n"
+        "[bin]\n"
+        "name = \"other\"\n"
+        "path = \"bin/main.rs\"\n");
+    if (manifest) {
+        CHECK_STRING(manifest->bin_name, strlen(manifest->bin_name), "other");
+        CHECK_STRING(manifest->bin_path, strlen(manifest->bin_path),
+                     "bin/main.rs");
+    }
+    cfpkg_manifest_free(manifest);
+
+    MANIFEST_FAIL("", "missing required [package]", 1);
+    MANIFEST_FAIL("[package]\nversion = \"0.1.0\"\nlanguage = \"rust\"\n",
+                  "missing required key 'package.name'", 1);
+    MANIFEST_FAIL("[package]\nname = \"bad name\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n",
+                  "invalid package name", 2);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"1.2\"\n"
+                  "language = \"rust\"\n",
+                  "invalid package version", 3);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"python\"\n",
+                  "unsupported language", 4);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\nkind = \"lib\"\n",
+                  "not supported yet", 5);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\nedition = \"2021\"\n",
+                  "unknown key 'package.edition'", 5);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[target.host]\n",
+                  "unknown top-level key 'target'", 5);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[dependencies]\n"
+                  "util = { path = \"../util\" }\n",
+                  "dependencies are not supported yet", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[features]\nffi = []\n",
+                  "features are not supported yet", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[profile.dev]\nopt = 1\n",
+                  "unknown key 'profile.dev.opt'", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[profile.dev]\ndebug = \"yes\"\n",
+                  "must be a boolean", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[profile.dev]\nflags = \"-g\"\n",
+                  "must be an array", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[profile.dev]\nflags = [1]\n",
+                  "only strings", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[[bin]]\npath = \"../main.rs\"\n",
+                  "invalid binary path", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[[bin]]\npath = \"/abs/main.rs\"\n",
+                  "invalid binary path", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[[bin]]\nname = \"a\"\n[[bin]]\nname = \"b\"\n",
+                  "multiple binaries", 7);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[[bin]]\nname = \"a\"\nunknown = 1\n",
+                  "unknown key 'bin.unknown'", 7);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[lib]\nname = \"demo\"\n",
+                  "library packages are not supported yet", 5);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \n",
+                  "expected a value", 3);
+}
+
 int main(void) {
     test_toml_document();
     test_toml_empty_and_crlf();
     test_toml_errors();
     test_toml_builder();
     test_provider_registry();
+    test_manifest();
     if (checks_failed) {
         fprintf(stderr, "cfpkg selftest: %d of %d checks failed\n", checks_failed,
                 checks_run);

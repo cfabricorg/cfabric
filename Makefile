@@ -154,8 +154,14 @@ TARGET   := cfabric
 # against the compiler or depend on which FRONTENDS were selected.
 CFPKG_TARGET    := cfpkg
 CFPKG_CFLAGS    ?= -O2 -Wall -Wextra -Werror -std=c99 -Itools/cfpkg
-CFPKG_SRCS      := tools/cfpkg/main.c tools/cfpkg/toml.c tools/cfpkg/provider.c
-CFPKG_HEADERS   := tools/cfpkg/cfpkg.h tools/cfpkg/toml.h tools/cfpkg/provider.h
+CFPKG_SRCS      := tools/cfpkg/main.c tools/cfpkg/commands.c \
+                   tools/cfpkg/manifest.c tools/cfpkg/util.c \
+                   tools/cfpkg/toml.c tools/cfpkg/provider.c \
+                   tools/cfpkg/provider_rust.c
+CFPKG_HEADERS   := tools/cfpkg/cfpkg.h tools/cfpkg/commands.h \
+                   tools/cfpkg/manifest.h tools/cfpkg/util.h \
+                   tools/cfpkg/toml.h tools/cfpkg/provider.h \
+                   tools/cfpkg/provider_rust.h
 CFPKG_SELFTEST  := build/cfpkg_selftest
 
 ifeq ($(UNAME_S),Darwin)
@@ -204,8 +210,8 @@ lib: $(LIB_TARGET)
 $(CFPKG_TARGET): $(CFPKG_SRCS) $(CFPKG_HEADERS)
 	$(CC) $(CFPKG_CFLAGS) -o $@ $(CFPKG_SRCS)
 
-$(CFPKG_SELFTEST): tests/cfpkg/selftest.c tools/cfpkg/toml.c tools/cfpkg/provider.c $(CFPKG_HEADERS) | build
-	$(CC) $(CFPKG_CFLAGS) -o $@ tests/cfpkg/selftest.c tools/cfpkg/toml.c tools/cfpkg/provider.c
+$(CFPKG_SELFTEST): tests/cfpkg/selftest.c tools/cfpkg/toml.c tools/cfpkg/provider.c tools/cfpkg/manifest.c $(CFPKG_HEADERS) | build
+	$(CC) $(CFPKG_CFLAGS) -o $@ tests/cfpkg/selftest.c tools/cfpkg/toml.c tools/cfpkg/provider.c tools/cfpkg/manifest.c
 
 build:
 	mkdir -p build

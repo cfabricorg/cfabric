@@ -1,0 +1,10 @@
+#ifndef CFPKG_COMMANDS_H
+#define CFPKG_COMMANDS_H
+
+int cfpkg_cmd_new(int argc, char **argv);
+int cfpkg_cmd_init(int argc, char **argv);
+int cfpkg_cmd_build(int argc, char **argv, const char *argv0);
+int cfpkg_cmd_run(int argc, char **argv, const char *argv0);
+int cfpkg_cmd_clean(int argc, char **argv);
+
+#endif

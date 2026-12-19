@@ -1030,7 +1030,7 @@ static CfPkgTomlValue *parse_value_inner(Parser *p) {
     int c = parser_peek(p);
     int line = p->line;
     int column = p->column;
-    if (c < 0) {
+    if (c < 0 || c == '\n' || c == '\r') {
         parser_error(p, line, column, "expected a value");
         return NULL;
     }

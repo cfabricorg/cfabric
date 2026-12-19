@@ -1,0 +1,44 @@
+#ifndef CFPKG_MANIFEST_H
+#define CFPKG_MANIFEST_H
+
+#include <stddef.h>
+
+typedef struct CfPkgProfile {
+    char *name;
+    int debug;
+    int debug_set;
+    char **flags;
+    size_t flag_count;
+} CfPkgProfile;
+
+typedef struct CfPkgManifest {
+    char *name;
+    char *version;
+    char *language;
+    char *kind;
+    char *bin_name;
+    char *bin_path;
+    CfPkgProfile *profiles;
+    size_t profile_count;
+} CfPkgManifest;
+
+typedef struct CfPkgManifestError {
+    int line;
+    int column;
+    char message[240];
+} CfPkgManifestError;
+
+/* Parse and strictly validate a cfabric.toml document. Returns 0 on success
+ * and stores an allocated manifest in *out. On failure returns -1 and fills
+ * *error; *out is unchanged. */
+int cfpkg_manifest_parse(const char *source, size_t length,
+                         CfPkgManifest **out, CfPkgManifestError *error);
+void cfpkg_manifest_free(CfPkgManifest *manifest);
+
+const CfPkgProfile *cfpkg_manifest_find_profile(const CfPkgManifest *manifest,
+                                                const char *name);
+
+int cfpkg_valid_package_name(const char *name);
+int cfpkg_valid_semver(const char *version);
+
+#endif
