@@ -311,3 +311,49 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
                            (int)fn_tok.text_len, fn_tok.text);
     return cp_unit(arena, core_tok.span);
 }
+
+/* Called after consuming identifier "alloc" when next token is `::`. */
+static RsExpr *try_parse_alloc_prelude(RsParser *p, RsTok alloc_tok) {
+    if (g_cf.cli_flags & CLI_VERILOG) {
+        cf_micro_diag_error_at(alloc_tok.span.line, alloc_tok.span.col,
+                               "alloc is not supported with --verilog");
+    }
+    RsArena *arena = &p->mod->arena;
+    expect(p, RS_TOK_COLONCOLON);
+    RsTok mod_tok = expect(p, RS_TOK_ID);
+    expect(p, RS_TOK_COLONCOLON);
+    RsTok fn_tok = expect(p, RS_TOK_ID);
+    bool is_alloc_mod = (mod_tok.text_len == 5 && !memcmp(mod_tok.text, "alloc", 5));
+    expect(p, RS_TOK_LPAREN);
+    RsExpr *a = NULL, *b = NULL;
+    if (cur(p)->kind != RS_TOK_RPAREN) {
+        a = parse_expr(p);
+        if (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN) {
+            b = parse_expr(p);
+            (void)match(p, RS_TOK_COMMA);
+        }
+    }
+    expect(p, RS_TOK_RPAREN);
+
+    const char *cname = NULL;
+    if (is_alloc_mod && fn_tok.text_len == 11 && !memcmp(fn_tok.text, "alloc_bytes", 11) && a) {
+        cname = "__cf_alloc_bytes";
+    } else if (is_alloc_mod && fn_tok.text_len == 13 && !memcmp(fn_tok.text, "realloc_bytes", 13) && a && b) {
+        cname = "__cf_realloc_bytes";
+    } else if (is_alloc_mod && fn_tok.text_len == 13 && !memcmp(fn_tok.text, "dealloc_bytes", 13) && a) {
+        cname = "__cf_dealloc_bytes";
+    }
+    if (cname) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, alloc_tok.span);
+        call->u.call.name = cname;
+        call->u.call.name_len = strlen(cname);
+        rs_expr_list_push(arena, &call->u.call.args, a);
+        if (b) rs_expr_list_push(arena, &call->u.call.args, b);
+        return call;
+    }
+    cf_micro_diag_error_at(fn_tok.span.line, fn_tok.span.col,
+                           "unsupported alloc::%.*s::%.*s",
+                           (int)mod_tok.text_len, mod_tok.text,
+                           (int)fn_tok.text_len, fn_tok.text);
+    return cp_unit(arena, alloc_tok.span);
+}

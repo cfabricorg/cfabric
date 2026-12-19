@@ -1224,6 +1224,10 @@ static RsExpr *parse_primary(RsParser *p) {
             cur(p)->kind == RS_TOK_COLONCOLON) {
             return try_parse_core_prelude(p, tok);
         }
+        if (tok.text_len == 5 && memcmp(tok.text, "alloc", 5) == 0 &&
+            cur(p)->kind == RS_TOK_COLONCOLON) {
+            return try_parse_alloc_prelude(p, tok);
+        }
         if (tok.text_len == 7 && memcmp(tok.text, "size_of", 7) == 0 &&
             cur(p)->kind == RS_TOK_COLONCOLON) {
             advance(p);

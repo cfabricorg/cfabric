@@ -243,6 +243,17 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->callee = fn;
             e->type = fn->ret_type;
             e->struct_id = fn->ret_struct_id;
+        } else if (e->u.call.name_len == 16 &&
+                   memcmp(e->u.call.name, "__cf_alloc_bytes", 16) == 0) {
+            e->type = RS_TY_PTR;
+            e->struct_id = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
+        } else if (e->u.call.name_len == 18 &&
+                   memcmp(e->u.call.name, "__cf_realloc_bytes", 18) == 0) {
+            e->type = RS_TY_PTR;
+            e->struct_id = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
+        } else if (e->u.call.name_len == 18 &&
+                   memcmp(e->u.call.name, "__cf_dealloc_bytes", 18) == 0) {
+            e->type = RS_TY_VOID;
         } else if (!is_hls_helper(e->u.call.name, e->u.call.name_len)) {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "undefined function '%.*s'",

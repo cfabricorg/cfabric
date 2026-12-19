@@ -1631,6 +1631,73 @@ def test_slice_or_range_patterns():
     )
 
 
+def test_opt_in_alloc_and_drop():
+    run_rs(
+        """
+        extern crate alloc;
+
+        struct HeapVec {
+            ptr: *mut i32,
+            len: usize,
+            cap: usize,
+        }
+
+        impl HeapVec {
+            fn new(cap: usize) -> HeapVec {
+                let raw: *mut u8 = alloc::alloc::alloc_bytes(cap * 4);
+                HeapVec { ptr: raw as *mut i32, len: 0, cap: cap }
+            }
+            fn push(&mut self, val: i32) {
+                if self.len == self.cap {
+                    let new_cap: usize = self.cap * 2;
+                    let raw: *mut u8 = alloc::alloc::realloc_bytes(self.ptr as *mut u8, new_cap * 4);
+                    self.ptr = raw as *mut i32;
+                    self.cap = new_cap;
+                }
+                unsafe {
+                    let slot: *mut i32 = self.ptr.add(self.len);
+                    *slot = val;
+                }
+                self.len = self.len + 1;
+            }
+            fn get(&self, idx: usize) -> i32 {
+                unsafe {
+                    let slot: *mut i32 = self.ptr.add(idx);
+                    return *slot;
+                }
+            }
+            fn drop(&mut self) {
+                alloc::alloc::dealloc_bytes(self.ptr as *mut u8);
+                println!("dropped");
+            }
+        }
+
+        fn main() -> i32 {
+            let mut v = HeapVec::new(2);
+            v.push(10);
+            v.push(20);
+            v.push(30);
+            println!("{} {} {} {}", v.len, v.get(0), v.get(1), v.get(2));
+            0
+        }
+        """,
+        expect_out="3 10 20 30\ndropped",
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "alloc_call_hls.rs")
+        with open(src, "w") as f:
+            f.write(
+                "fn main() -> i32 {\n"
+                "    let p = alloc::alloc::alloc_bytes(16);\n"
+                "    alloc::alloc::dealloc_bytes(p);\n"
+                "    0\n"
+                "}\n"
+            )
+        res = subprocess.run([CF, "--verilog", src], capture_output=True, text=True)
+        assert res.returncode != 0
+        assert "alloc is not supported with --verilog" in res.stderr
+
+
 def test_direct_ir():
     # C keywords are ordinary Rust identifiers. Neither the C lexer nor
     # the C synthesizer should run for any of the Rust language aliases.
@@ -1770,6 +1837,7 @@ def main():
     test_associated_types()
     test_operator_traits()
     test_slice_or_range_patterns()
+    test_opt_in_alloc_and_drop()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

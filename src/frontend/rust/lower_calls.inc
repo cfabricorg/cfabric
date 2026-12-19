@@ -141,7 +141,48 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
     return value(ret, fp(ret) ? w : narrow(ret, w));
 }
 
+static int runtime_alloc_fn(const char *name, unsigned nparams, bool returns_ptr) {
+    for (unsigned i = 0; i < g_cf.extern_count; i++)
+        if (!strcmp(g_cf.externs[i].name, name)) return (int)i;
+    if (g_cf.extern_count == MAX_EXTERNS) cf_die(0, "rust: too many runtime symbols");
+    int id = (int)g_cf.extern_count++;
+    ExternFn *e = &g_cf.externs[id];
+    *e = (ExternFn){.num_params = nparams, .param_offset = cf_reserve_param_types(nparams),
+                    .ret_type = abi_type(scalar(returns_ptr ? RS_TY_PTR : RS_TY_VOID)),
+                    .is_variadic = false};
+    strcpy(e->name, name);
+    for (unsigned i = 0; i < nparams; i++) {
+        bool is_size = (nparams == 1 && returns_ptr) || (nparams == 2 && i == 1);
+        g_cf.param_types[e->param_offset + i] = abi_type(scalar(is_size ? RS_TY_USIZE : RS_TY_PTR));
+    }
+    return id;
+}
+
 static Value fixed_point(Lower *l, const RsExpr *e) {
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_alloc_bytes")) {
+        if (g_cf.cli_flags & CLI_VERILOG)
+            cf_micro_diag_error_at(e->span.line, e->span.col, "alloc is not supported with --verilog");
+        Wire n = typed_expr(l, e->u.call.args.items[0], scalar(RS_TY_USIZE)).w;
+        Type ptr_t = expr_type(e);
+        return value(ptr_t, call(l, true, runtime_alloc_fn("malloc", 1, true), ptr_t, &n, 1));
+    }
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_realloc_bytes")) {
+        if (g_cf.cli_flags & CLI_VERILOG)
+            cf_micro_diag_error_at(e->span.line, e->span.col, "alloc is not supported with --verilog");
+        Type ptr_t = expr_type(e);
+        Wire args[2] = {
+            typed_expr(l, e->u.call.args.items[0], scalar(RS_TY_PTR)).w,
+            typed_expr(l, e->u.call.args.items[1], scalar(RS_TY_USIZE)).w,
+        };
+        return value(ptr_t, call(l, true, runtime_alloc_fn("realloc", 2, true), ptr_t, args, 2));
+    }
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_dealloc_bytes")) {
+        if (g_cf.cli_flags & CLI_VERILOG)
+            cf_micro_diag_error_at(e->span.line, e->span.col, "alloc is not supported with --verilog");
+        Wire ptr = typed_expr(l, e->u.call.args.items[0], scalar(RS_TY_PTR)).w;
+        call(l, true, runtime_alloc_fn("free", 1, false), scalar(RS_TY_VOID), &ptr, 1);
+        return unit();
+    }
     Type t = expr_type(e);
     Wire a = typed_expr(l, e->u.call.args.items[0], t).w;
     Wire b = typed_expr(l, e->u.call.args.items[1], t).w;
