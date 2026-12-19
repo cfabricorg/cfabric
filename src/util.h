@@ -17,6 +17,9 @@ bool cf_write_file(const char *path, const void *data, size_t size);
 /* Reap the selected child (or any child for pid -1) and report a clean exit. */
 bool cf_wait_child(pid_t pid);
 
+/* Canonical path of the first executable on PATH. Supply a PATH_MAX buffer. */
+bool cf_find_executable(const char *name, char *resolved);
+
 /* Read compiler-evaluated layout data from a native object. */
 bool cf_c_probe_begin(FILE *out);
 bool cf_c_probe_marker(FILE *out, bool string);

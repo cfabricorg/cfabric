@@ -1413,6 +1413,18 @@ def test_vroot():
             CFABRIC_TEST_VROOT_LOG=str(log),
             CFABRIC_TEST_DISCOVERED_VROOT=str(scratch / "vcheckout"),
         )
+        # A symlink to a checkout needs no subprocess. This stand-in cannot
+        # answer 'env VROOT', so the import only works via direct discovery.
+        checkout = scratch / "vcheckout"
+        shutil.copy2(CFABRIC, checkout / "v")
+        (checkout / "vlib/builtin/builtin.v").write_text("module builtin\n")
+        bin_dir = scratch / "linked bin"
+        bin_dir.mkdir()
+        (bin_dir / "v").symlink_to(checkout / "v")
+        linked_env = {**env, "PATH": str(bin_dir) + os.pathsep + env["PATH"]}
+        assert run(CFABRIC, main, env=linked_env).stdout == "parts os 42\n"
+        # The first executable wins even when a later checkout is detectable.
+        env["PATH"] = str(v.parent) + os.pathsep + linked_env["PATH"]
         assert run(CFABRIC, main, env=env).stdout == "parts os 42\n"
         assert log.read_text() == "env VROOT\n"
 

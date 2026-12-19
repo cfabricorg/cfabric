@@ -149,7 +149,8 @@ CFabric checks the project root and the importing file's directory before
 searching the installed V standard library. If those lookups fail, it
 checks the importing directory's ancestors within its nearest project.
 It uses `VLIBROOT` if set, then `VROOT/vlib` if `VROOT` is set. By default
-it locates the checkout with `v env VROOT` when an import needs it.
+it looks beside the first `v` on PATH, following symlinks. It runs `v env VROOT`
+for launch scripts and installations without a neighboring `vlib/builtin/builtin.v`.
 Imported function declarations are registered up front. Function bodies are
 lowered when reached through a call or function value, or required for module
 initialization, C exports, or `@[markused]`.

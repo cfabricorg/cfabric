@@ -299,6 +299,21 @@ uint32_t v_manifest_literal(VProgram *program, uint16_t file_id, int line) {
     return offset;
 }
 
+/* A V checkout keeps vlib beside the compiler. Follow installation symlinks,
+ * but let launch scripts and nonstandard layouts report their own VROOT. */
+static bool installed_vroot(char root[PATH_MAX]) {
+    if (!cf_find_executable("v", root)) return false;
+    FILE *file = fopen(root, "rb");
+    if (!file) return false;
+    int first = fgetc(file);
+    fclose(file);
+    if (first == EOF || first == '#') return false;
+    parent(root);
+    char builtin[PATH_MAX];
+    int n = snprintf(builtin, sizeof(builtin), "%s/vlib/builtin/builtin.v", root);
+    return n > 0 && (size_t)n < sizeof(builtin) && regular_file(builtin);
+}
+
 static bool query_vroot(char root[PATH_MAX]) {
     int fd[2];
     if (pipe(fd) != 0) return false;
@@ -354,7 +369,7 @@ static void discover_vlib(VProgram *program) {
     const char *vroot = getenv("VROOT");
     char detected[PATH_MAX];
     if (!vroot || !*vroot) {
-        if (!query_vroot(detected)) return;
+        if (!installed_vroot(detected) && !query_vroot(detected)) return;
         vroot = detected;
     }
     join_path(program->vlib, vroot, "vlib");

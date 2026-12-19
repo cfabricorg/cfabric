@@ -88,7 +88,7 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
             "Standard library lookup after project modules:\n"
             "  VLIBROOT                 Use this directory as vlib\n"
             "  VROOT                    Use vlib under this V checkout\n"
-            "  v env VROOT              Find the checkout using v on PATH by default\n");
+            "  v on PATH                Look beside the compiler, then try v env VROOT\n");
         return CF_FRONTEND_EXIT;
     }
 #endif

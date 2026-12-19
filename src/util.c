@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -90,6 +91,24 @@ bool cf_write_file(const char *path, const void *data, size_t size) {
         return false;
     }
     return fclose(out) == 0;
+}
+
+bool cf_find_executable(const char *name, char *resolved) {
+    const char *entry = getenv("PATH");
+    while (entry) {
+        const char *end = strchr(entry, ':');
+        size_t len = end ? (size_t)(end - entry) : strlen(entry);
+        char path[PATH_MAX];
+        if (len < sizeof(path)) {
+            int n = snprintf(path, sizeof(path), "%.*s/%s", len ? (int)len : 1, len ? entry : ".", name);
+            struct stat st;
+            if (n > 0 && (size_t)n < sizeof(path) && access(path, X_OK) == 0 &&
+                stat(path, &st) == 0 && S_ISREG(st.st_mode))
+                return realpath(path, resolved) != NULL;
+        }
+        entry = end ? end + 1 : NULL;
+    }
+    return false;
 }
 
 bool cf_wait_child(pid_t pid) {
