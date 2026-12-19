@@ -97,7 +97,7 @@ static int fold(int x) {
     }
 }
 
-static char chars(char c) {
+static char chars(signed char c) {
     switch (c) {
     case 'x': return 1;
     case 'y': return 2;
@@ -128,7 +128,7 @@ int main(void) {
             printf("nested(%d,%d) -> %d\n", x, y, nested_and_break(x, y));
     printf("fold -> %d\n", fold(3));
     for (int i = 0; i < 4; i++) {
-        char c[] = {'x', 'y', (char)-1, 'z'};
+        signed char c[] = {'x', 'y', -1, 'z'};
         printf("chars -> %d\n", chars(c[i]));
     }
     /* large tree: 300 singletons out of a 0..599 key space */

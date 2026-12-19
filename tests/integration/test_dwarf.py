@@ -118,7 +118,16 @@ def test_frontends(td):
         numbers = {line for pc, line in lines(output, source)}
         assert min(numbers) >= 1 and 1 < max(numbers) <= len(source.read_text().splitlines()), (source, numbers)
         if source.suffix == ".ts":
+            assert {5, 10} <= numbers, numbers
             assert run(output).strip() == "2870"
+            companion = td / "ts.debug"
+            run(CF, "--exe", f"--debug-file={companion}", "-o", output, source)
+            no_debug(output)
+            assert {line for pc, line in lines(companion, source)} == numbers
+            assert run(output).strip() == "2870"
+        if source.suffix == ".wren":
+            # The method body, loop and print are emitted in different scopes.
+            assert {5, 10, 11} <= numbers, numbers
         if source.suffix == ".py":
             assert {4, 10} <= numbers
     direct = td / "direct.tforth"

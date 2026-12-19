@@ -109,12 +109,12 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
         return 1;
     }
 
-    char graph_path[1024];
-    graph_path[0] = '\0';
+    const char *base = request->target_dir ? request->target_dir : "target";
+    size_t base_len = strlen(base);
+    char graph_path[base_len + sizeof("/cfg/rust-crates.txt")];
     int use_graph = graph && graph->node_count > 0;
     if (use_graph) {
-        const char *base = request->target_dir ? request->target_dir : "target";
-        char cfg_dir[1024];
+        char cfg_dir[base_len + sizeof("/cfg")];
         snprintf(cfg_dir, sizeof(cfg_dir), "%s/cfg", base);
         if (cfpkg_mkdir_p(cfg_dir, error, error_size) != 0) return 1;
         snprintf(graph_path, sizeof(graph_path), "%s/cfg/rust-crates.txt", base);

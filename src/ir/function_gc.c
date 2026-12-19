@@ -183,7 +183,8 @@ static void collect_unit(bool c_initializers, const Node *const *body_nodes) {
     s_vertex_count = end;
     s_vertices[unit->unowned].live = true;
 
-    bool module = g_cf.target_arch == ARCH_WASM || (g_cf.cli_flags & CLI_VERILOG);
+    bool module = g_cf.function_gc_keep_exports || g_cf.target_arch == ARCH_WASM ||
+                  (g_cf.cli_flags & CLI_VERILOG);
     bool *seen = s_extern_seen;
     memset(seen, 0, MAX_EXTERNS * sizeof(*seen));
     uint32_t *labels = calloc(g_cf.label_count ? g_cf.label_count : 1, sizeof(*labels));

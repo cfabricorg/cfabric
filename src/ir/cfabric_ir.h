@@ -1092,6 +1092,7 @@ typedef struct {
     uint32_t  static_bss_size;
     bool      object_ir_batched;
     bool      function_gc_prepared;
+    bool      function_gc_keep_exports; /* standalone runtime unit linked into another image */
     bool      partial_object_ir;
     bool      object_batching;   /* CF_OBJECT_JOBS requested on x86-64 */
     uint8_t   unit_state;        /* CFUnitState */
@@ -1912,7 +1913,7 @@ const char *cf_x64_import_name(uint32_t index);
 void     cf_pe_x64_snapshot_tls(uint32_t base);
 int      cf_pe_x64_write(const char *path, bool linked);
 int      cf_pe_x64_write_dll(const char *path, bool linked);
-int      cf_macho_x64_write(const char *path, const char *identifier);
+int      cf_macho_x64_write(const char *path, const char *identifier, struct CfDwarf *debug);
 int      cf_pe_arm64_write(const char *path, bool linked);
 int      cf_pe_arm64_write_dll(const char *path, bool linked);
 uint32_t cf_coff_arm64_write(const char *path);
@@ -1939,12 +1940,13 @@ int      cf_x64_write_macho_dylib(const char *path, const char *identifier,
                                   const char *install_name);
 int      cf_x64_link_macho_files(const char *const *paths, int count, const char *out_path,
                                  bool shared);
-int      cf_x64_write_elf_executable(const char *path);
+int      cf_x64_write_elf_executable(const char *path, struct CfDwarf *debug);
 /* x86-64 in-memory hosted object capture and multi-object executable link. */
 void    *cf_x64_capture_object(void);
 void     cf_x64_release_object(void *object);
 int      cf_x64_link_objects(void *const *objects, int count, const char *out_path,
-                             const char *identifier, bool shared, bool elf);
+                             const char *identifier, bool shared, bool elf,
+                             struct CfDwarf *debug);
 int      cf_x64_write_elf_shared(const char *path, const char *soname);
 int      cf_coff_x64_write(const char *path);
 uint32_t cf_link_init_count(void);

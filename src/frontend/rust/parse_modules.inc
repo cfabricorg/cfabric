@@ -1189,7 +1189,7 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
     FILE *file = fopen(graph_path, "rb");
     if (!file)
         cf_micro_diag_error_at(1, 1, "cannot open crate graph '%s'", graph_path);
-    char line[2048];
+    char line[4096 + 128]; /* Full package path plus directive and crate name. */
     char root_name[64];
     root_name[0] = '\0';
     MgDepLine deps[128];
@@ -1199,7 +1199,7 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
      * To keep it single-pass, store crate paths first. */
     typedef struct {
         char name[64];
-        char path[1024];
+        char *path;
         int root_module;
     } CrateLine;
     CrateLine crates[RS_MG_MAX_CRATES];
@@ -1227,8 +1227,7 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
             }
             snprintf(crates[crate_lines].name,
                      sizeof(crates[crate_lines].name), "%s", name);
-            snprintf(crates[crate_lines].path,
-                     sizeof(crates[crate_lines].path), "%s", cursor);
+            crates[crate_lines].path = mg_arena_copy(&mod->arena, cursor, strlen(cursor));
             crates[crate_lines].root_module = -1;
             crate_lines++;
             continue;

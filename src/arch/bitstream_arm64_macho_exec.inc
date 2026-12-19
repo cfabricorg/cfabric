@@ -1159,24 +1159,25 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     return ok;
 }
 
+static bool macho_link_with_debug(MachObject *obj, const char *path, const char *identifier,
+                                  bool dylib, const char *install_name, CfDwarf *dbg) {
+    const char *dpath = cf_debug_file_path();
+    if (dbg && dpath && *dpath) {
+        return macho_link_image(obj, path, identifier, dylib, install_name, NULL, false, true) &&
+               macho_link_image(obj, dpath, identifier, dylib, install_name, dbg, true, true);
+    }
+    return macho_link_image(obj, path, identifier, dylib, install_name,
+                            dbg, dbg != NULL, dbg != NULL);
+}
+
 static bool macho_write_image(MachObject *obj, const char *path, const char *identifier,
                               bool dylib, const char *install_name) {
     bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
     CfDwarf dbg;
     cf_dwarf_init(&dbg);
     if (debug) cf_dwarf_build(&dbg, 0);
-    const char *dpath = cf_debug_file_path();
-    bool ok;
-    if (debug && dpath && *dpath) {
-        ok = macho_link_image(obj, path, identifier, dylib, install_name,
-                              NULL, false, true);
-        if (ok)
-            ok = macho_link_image(obj, dpath, identifier, dylib, install_name,
-                                  &dbg, true, true);
-    } else {
-        ok = macho_link_image(obj, path, identifier, dylib, install_name,
-                              debug ? &dbg : NULL, debug, debug);
-    }
+    bool ok = macho_link_with_debug(obj, path, identifier, dylib, install_name,
+                                    debug ? &dbg : NULL);
     if (debug) cf_dwarf_free(&dbg);
     return ok;
 }
@@ -1794,18 +1795,8 @@ int cf_arm64_link_files(const char *const *paths, int count, const char *out_pat
     ident = ident ? ident + 1 : out_path;
     if (!ident[0]) ident = "a.out";
     bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
-    const char *dpath = cf_debug_file_path();
-    bool ok;
-    if (debug && dpath && *dpath) {
-        ok = macho_link_image(&acc, out_path, ident, shared, out_path,
-                              NULL, false, true);
-        if (ok)
-            ok = macho_link_image(&acc, dpath, ident, shared, out_path,
-                                  &dbg, true, true);
-    } else {
-        ok = macho_link_image(&acc, out_path, ident, shared, out_path,
-                              debug ? &dbg : NULL, debug, debug);
-    }
+    bool ok = macho_link_with_debug(&acc, out_path, ident, shared, out_path,
+                                    debug ? &dbg : NULL);
     if (debug) cf_dwarf_free(&dbg);
     mx_merge_free(&acc);
     if (ok) chmod(out_path, 0755);
@@ -2946,18 +2937,8 @@ int cf_arm64_link_objects(void *const *objects, int count, const char *out_path,
             ident = ident ? ident + 1 : out_path;
             if (!ident[0]) ident = "a.out";
         }
-        bool ok;
-        const char *dpath = cf_debug_file_path();
-        if (dbg && dpath && *dpath) {
-            ok = macho_link_image(&acc, out_path, ident, shared,
-                                  shared ? out_path : NULL, NULL, false, false);
-            if (ok)
-                ok = macho_link_image(&acc, dpath, ident, shared,
-                                      shared ? out_path : NULL, dbg, true, true);
-        } else {
-            ok = macho_link_image(&acc, out_path, ident, shared,
-                                  shared ? out_path : NULL, dbg, dbg != NULL, dbg != NULL);
-        }
+        bool ok = macho_link_with_debug(&acc, out_path, ident, shared,
+                                        shared ? out_path : NULL, dbg);
         rc = ok ? 0 : 1;
     }
     mx_merge_free(&acc);

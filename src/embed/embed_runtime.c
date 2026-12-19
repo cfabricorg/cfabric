@@ -321,14 +321,16 @@ void cf_bitstream_emit_arm32_thumb(void) { target_unavailable(); }
 void cf_bitstream_emit_x86(void) { target_unavailable(); }
 void cf_bitstream_emit_wasm(void) { target_unavailable(); }
 void cf_gpu_emit_source(void) { target_unavailable(); }
-int cf_x64_write_elf_executable(const char *path) {
+int cf_x64_write_elf_executable(const char *path, struct CfDwarf *debug) {
     (void)path;
+    (void)debug;
     target_unavailable();
     return -1;
 }
-int cf_macho_x64_write(const char *path, const char *identifier) {
+int cf_macho_x64_write(const char *path, const char *identifier, struct CfDwarf *debug) {
     (void)path;
     (void)identifier;
+    (void)debug;
     target_unavailable();
     return -1;
 }

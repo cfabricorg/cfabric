@@ -293,7 +293,7 @@ static uint64_t ex_tls_pointer_value(const ExTlsPtr *p, uint64_t text_va,
                   p->sym_kind == INIT_LABEL ? (uint64_t)p->val : 0);
 }
 
-int cf_x64_write_elf_executable(const char *path) {
+int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     if (g_cf.main_core_id < 0) {
         fprintf(stderr, "cfabric: --exe requires main()\n");
         return 1;
@@ -334,12 +334,8 @@ int cf_x64_write_elf_executable(const char *path) {
     uint32_t tls_pt_align = tls.align ? tls.align : 1u;
     uint32_t openbsd_tls_offset = ((tls_memsz + tls_pt_align - 1u) / tls_pt_align) * tls_pt_align;
     bool has_init = g_cf.init_core_id >= 0;
-    bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
-    CfDwarf dw;
-    cf_dwarf_init(&dw);
-    if (debug) cf_dwarf_build(&dw, 0);
     const char *dpath = cf_debug_file_path();
-    bool debug_split = debug && dpath && *dpath;
+    bool debug_split = dw && dpath && *dpath;
 
     uint32_t code_size = g_cf.jit_len;
     uint32_t entry_rel = ex_align(code_size, 16);
@@ -361,7 +357,7 @@ int cf_x64_write_elf_executable(const char *path) {
     uint32_t text_off = ex_align(note_off + note_size, 16);
     uint64_t text_va = EX_BASE + text_off;
     uint64_t code_va = text_va;
-    if (debug) cf_dwarf_add_text_base(&dw, code_va);
+    if (dw) cf_dwarf_add_text_base(dw, code_va);
     uint64_t entry_va = code_va + entry_rel;
     uint64_t thunks_va = code_va + thunks_rel;
     uint32_t const_off = ex_align(text_off + text_sec_end, 16);
@@ -442,7 +438,6 @@ int cf_x64_write_elf_executable(const char *path) {
                 fprintf(stderr, "cfabric: OpenBSD executable cannot import TLS symbol '%s'\n", name);
                 free(tls_refs); free(local_gids); free(gid_dynsym); ex_tls_free(&tls);
                 free(exp_name); free(exp_is_code); free(exp_is_tls); free(exp_core); free(exp_global);
-                cf_dwarf_free(&dw);
                 return 1;
             }
             uint32_t idx;
@@ -1043,7 +1038,7 @@ int cf_x64_write_elf_executable(const char *path) {
     ex_put16(file + 60, 0);
     ex_put16(file + 62, 0);
 
-    if (debug && !debug_split) {
+    if (dw && !debug_split) {
         size_t length = (size_t)file_size;
         CfElfSectionInfo base[] = {
             {0},
@@ -1056,7 +1051,7 @@ int cf_x64_write_elf_executable(const char *path) {
         };
         uint64_t shoff = 0;
         uint16_t shnum = 0, shstr = 0;
-        cf_dwarf_elf_append(&dw, &file, &length, base, sizeof(base) / sizeof(base[0]),
+        cf_dwarf_elf_append(dw, &file, &length, base, sizeof(base) / sizeof(base[0]),
                             true, false, &shoff, &shnum, &shstr);
         file_size = length;
         ex_put64(file + 40, shoff);
@@ -1068,13 +1063,12 @@ int cf_x64_write_elf_executable(const char *path) {
     bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
               fclose(out) == 0;
     if (ok && debug_split)
-        ok = cf_dwarf_elf_companion(dpath, &dw, true, false, 62, 2, text_va, text_sec_end) == 0;
+        ok = cf_dwarf_elf_companion(dpath, dw, true, false, 62, 2, text_va, text_sec_end) == 0;
     free(file); free(dynstr); free(name_off); free(exp_name_off);
     free(exp_name); free(exp_is_code); free(exp_is_tls); free(exp_core); free(exp_global);
     free(tls_imports); free(tls_refs); free(tls_name_off); free(local_name_off);
     free(gid_dynsym); free(local_gids);
     ex_tls_free(&tls);
-    if (debug) cf_dwarf_free(&dw);
     if (!ok) {
         fprintf(stderr, "cfabric: cannot write '%s'\n", path);
         return 1;

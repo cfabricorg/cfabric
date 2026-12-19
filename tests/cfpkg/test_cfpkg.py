@@ -713,6 +713,13 @@ fn main() -> i32 {
         if shutil.which("node"):
             res = run(["run", "--target", "wasm"], cwd=tmp)
             assert res.returncode == 42, (res.returncode, res.stderr)
+            # Exercise the generated runner beyond the former 1024-byte buffer.
+            if os.pathconf(tmp, "PC_PATH_MAX") > 1400:
+                deep = tmp.joinpath(*(["p" * 180] * 6))
+                write_project(deep, manifest, source=source)
+                res = run(["run", "--target", "wasm"], cwd=deep)
+                assert res.returncode == 42, (res.returncode, res.stderr)
+                assert (deep / "target/cfg/wasm-runner.js").is_file()
 
         res = run(["build", "--target", "fpga"], cwd=tmp)
         assert res.returncode == 0, res.stderr
@@ -815,6 +822,23 @@ def test_cache_lockfile_and_dep_rebuild():
         res = run(["check"], cwd=app)
         assert res.returncode == 0, res.stderr
         assert "Fresh app v0.1.0 (dev)" in res.stderr
+
+
+def test_workspace_restore_failure():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "workspace"
+        root.mkdir()
+        (root / "cfabric.toml").write_text('[workspace]\nmembers = ["app"]\n')
+        # A successful runner can still make the original directory unavailable.
+        runner = root / "move.py"
+        runner.write_text("from pathlib import Path\n"
+                          "root = Path(__file__).parent\n"
+                          "root.rename(root.with_name('moved'))\n")
+        target = f'[target.host]\nrunner = ["python3", "{runner}"]\n'
+        write_project(root / "app", simple_manifest("app", target))
+        res = run(["run", "-p", "app"], cwd=root)
+        assert res.returncode != 0
+        assert "cannot restore working directory" in res.stderr, res.stderr
 
 
 def test_workspaces():
@@ -3189,6 +3213,7 @@ def main():
         test_test_harness,
         test_targets_wasm_and_verilog,
         test_cache_lockfile_and_dep_rebuild,
+        test_workspace_restore_failure,
         test_workspaces,
         test_multiple_binary_targets,
         test_mixed_library_and_binary_package,

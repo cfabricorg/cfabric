@@ -1586,7 +1586,7 @@ static int internal_host_link_objects(int kind, void *const *objects, int count,
         case HOST_OBJ_X64_MACHO:
         case HOST_OBJ_X64_ELF:
             return cf_x64_link_objects(objects, count, path, identifier, shared,
-                                       kind == HOST_OBJ_X64_ELF);
+                                       kind == HOST_OBJ_X64_ELF, dbg);
         default:
             fprintf(stderr, "cfabric: internal hosted linker does not support this target\n");
             return 1;
@@ -1642,15 +1642,21 @@ static int capture_core_object(const char *input, const char *source_text,
     /* x64 captures image snapshots, so emit fixed-up image code; arm64
      * captures relocatable object aggregates instead. */
     bool x64_snapshot = kind == HOST_OBJ_X64_MACHO || kind == HOST_OBJ_X64_ELF;
-    if (x64_snapshot)
-        g_cf.cli_flags = (g_cf.cli_flags & ~(CLI_HOSTED_OBJ | CLI_DEBUG | CLI_GC_FUNCTIONS)) | CLI_HOSTED_EXE;
-    else
+    if (x64_snapshot) {
+        /* The reduced TS runtime includes the shared prelude. Discard its
+         * unused static helpers before snapshotting their optional imports. */
+        g_cf.cli_flags = (g_cf.cli_flags & ~(CLI_HOSTED_OBJ | CLI_DEBUG)) |
+                         CLI_HOSTED_EXE | CLI_GC_FUNCTIONS;
+        g_cf.function_gc_keep_exports = true;
+    } else {
         g_cf.cli_flags = (g_cf.cli_flags & ~(CLI_HOSTED_EXE | CLI_DEBUG)) | CLI_HOSTED_OBJ;
+    }
     g_cf.par_threads = 0;
     g_cf.par_unroll = 0;
     cf_frontend_compile(CF_LANG_C, unit, "<cfrt core>");
     free(unit);
     void *obj = internal_host_capture_object(kind);
+    g_cf.function_gc_keep_exports = false;
     g_cf.cli_flags = saved_flags;
     g_cf.par_threads = saved_par;
     g_cf.par_unroll = saved_unr;
@@ -1918,10 +1924,6 @@ static int write_hosted(const char *input, const char *output, bool object,
         rc = cf_arm64_write_elf_executable(binary);
         if (rc == 0) chmod(binary, 0755);
         if (CF_DEBUG) cf_debug_end();
-    } else if (elf_x64) {
-        rc = cf_x64_write_elf_executable(binary);
-        if (rc == 0) chmod(binary, 0755);
-        if (CF_DEBUG) cf_debug_end();
     } else if (x64_shared_image) {
         const char *ident = strrchr(output, '/');
         ident = ident ? ident + 1 : output;
@@ -1929,11 +1931,16 @@ static int write_hosted(const char *input, const char *output, bool object,
         rc = cf_x64_write_macho_dylib(binary, ident, output);
         if (rc == 0) chmod(binary, 0755);
         if (CF_DEBUG) cf_debug_end();
-    } else if (x64_image) {
+    } else if (elf_x64 || x64_image) {
         const char *ident = strrchr(output, '/');
         ident = ident ? ident + 1 : output;
         if (!ident[0]) ident = "a.out";
-        rc = cf_macho_x64_write(binary, ident);
+        CfDwarf dw;
+        CfDwarf *debug = CF_DEBUG ? &dw : NULL;
+        if (debug) cf_dwarf_build(debug, 0);
+        rc = elf_x64 ? cf_x64_write_elf_executable(binary, debug)
+                     : cf_macho_x64_write(binary, ident, debug);
+        if (debug) cf_dwarf_free(debug);
         if (rc == 0) chmod(binary, 0755);
         if (CF_DEBUG) cf_debug_end();
     } else if (macho_image || shared_image) {
@@ -1979,9 +1986,9 @@ static int write_hosted(const char *input, const char *output, bool object,
                     const char *ident = strrchr(output, '/');
                     ident = ident ? ident + 1 : output;
                     if (!ident[0]) ident = "a.out";
-                    rc = cf_macho_x64_write(binary, ident);
+                    rc = cf_macho_x64_write(binary, ident, NULL);
                 } else {
-                    rc = cf_x64_write_elf_executable(binary);
+                    rc = cf_x64_write_elf_executable(binary, NULL);
                 }
                 if (rc == 0) chmod(binary, 0755);
             }
@@ -1999,11 +2006,11 @@ static int write_hosted(const char *input, const char *output, bool object,
              * runtime, whose compilation reuses CF_DEBUG and g_cf.cores. */
             CfDwarf program_dbg;
             cf_dwarf_init(&program_dbg);
-            bool arm64_link = internal_kind == HOST_OBJ_ARM64_MACHO ||
-                              internal_kind == HOST_OBJ_ARM64_ELF;
-            bool program_debug = rc == 0 && CF_DEBUG && arm64_link;
-            if (program_debug)
+            bool program_debug = rc == 0 && CF_DEBUG;
+            if (program_debug) {
                 cf_dwarf_build(&program_dbg, 0);
+                cf_debug_end();
+            }
             void *core_obj = NULL;
             if (rc == 0 &&
                 capture_core_object(input, pending ? pending->source : NULL, host_lang,

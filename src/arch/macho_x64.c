@@ -718,19 +718,12 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     return 0;
 }
 
-int cf_macho_x64_write(const char *path, const char *identifier) {
-    bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
-    CfDwarf dbg;
-    cf_dwarf_init(&dbg);
-    if (debug) cf_dwarf_build(&dbg, 0);
+int cf_macho_x64_write(const char *path, const char *identifier, CfDwarf *dbg) {
     const char *dpath = cf_debug_file_path();
-    int rc;
-    if (debug && dpath && *dpath) {
-        rc = xm_write_image(path, identifier, NULL, false, true);
-        if (!rc) rc = xm_write_image(dpath, identifier, &dbg, true, true);
-    } else {
-        rc = xm_write_image(path, identifier, debug ? &dbg : NULL, debug, debug);
+    if (dbg && dpath && *dpath) {
+        int rc = xm_write_image(path, identifier, NULL, false, true);
+        if (rc) return rc;
+        return xm_write_image(dpath, identifier, dbg, true, true);
     }
-    if (debug) cf_dwarf_free(&dbg);
-    return rc;
+    return xm_write_image(path, identifier, dbg, dbg != NULL, dbg != NULL);
 }

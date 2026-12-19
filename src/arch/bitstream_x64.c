@@ -404,14 +404,11 @@ static void x_mov_extern(int dst, ExternFn *ef) {
             if (s_image) {
                 /* External data lives in a GOT slot bound by the image writer;
                  * load the pointer through RIP-relative addressing. */
-                reserve_xfix((size_t)s_fix_cnt + 1);
                 rex(true, dst, 0, 0);
                 eb(0x8B);
                 eb((uint8_t)(0x05u | ((dst & 7) << 3)));
-                X64Fixup *fx = &s_fixups[s_fix_cnt++];
-                fx->patch_off = s_off;
-                fx->kind = XFIX_GOT_EXTERN_REL32;
-                fx->target_id = (uint32_t)(ef - g_cf.externs);
+                record_xfix(XFIX_GOT_EXTERN_REL32, (uint32_t)(ef - g_cf.externs));
+                X64Fixup *fx = &s_fixups[s_fix_cnt - 1];
                 fx->extern_is_var = 1;
                 snprintf(fx->extern_name, sizeof(fx->extern_name), "%s", ef->name);
                 e32(0);
@@ -3630,7 +3627,8 @@ static const X64SnapSym *x64_snap_find_sym(const X64SnapSym *syms, uint32_t coun
  * text/const/data sections, build one initializer stub, resolve symbol
  * references and rebind fixups before handing off to the image writer. */
 int cf_x64_link_objects(void *const *objects, int count, const char *out_path,
-                        const char *identifier, bool shared, bool elf) {
+                        const char *identifier, bool shared, bool elf,
+                        struct CfDwarf *debug) {
     if (!out_path || count <= 0 || shared) {
         fprintf(stderr, "cfabric: unsupported x86-64 hosted link request\n");
         return 1;
@@ -3656,6 +3654,7 @@ int cf_x64_link_objects(void *const *objects, int count, const char *out_path,
         data_base[i] = (data_len + 15u) & ~15u;
         data_len = data_base[i] + obj->data_len;
         total_syms += obj->nsyms;
+        if (obj->nfix > UINT32_MAX - total_fix) cf_die(0, "x86-64 merged fixup overflow");
         total_fix += obj->nfix;
         if (obj->init_offset != UINT32_MAX) any_init = true;
         if (merged_main == UINT32_MAX && obj->main_offset != UINT32_MAX)
@@ -3770,6 +3769,8 @@ int cf_x64_link_objects(void *const *objects, int count, const char *out_path,
     uint32_t save_global_count = g_cf.global_count;
     int32_t save_main = g_cf.main_core_id;
     int32_t save_init = g_cf.init_core_id;
+    X64Fixup *save_fixups = s_fixups;
+    size_t save_fix_capacity = s_fix_capacity;
     uint32_t save_fix_cnt = s_fix_cnt;
 
     uint32_t fake_cores = 0;
@@ -3831,13 +3832,14 @@ int cf_x64_link_objects(void *const *objects, int count, const char *out_path,
     g_cf.global_count = fake_globals;
     g_cf.main_core_id = main_idx;
     g_cf.init_core_id = init_idx;
-    reserve_xfix(nfix);
-    for (uint32_t i = 0; i < nfix; i++) s_fixups[i] = merged_fix[i];
+    /* A merged image may need more fixups than either input's buffer. */
+    s_fixups = merged_fix;
+    s_fix_capacity = total_fix;
     s_fix_cnt = nfix;
 
     int rc;
     if (elf) {
-        rc = cf_x64_write_elf_executable(out_path);
+        rc = cf_x64_write_elf_executable(out_path, debug);
     } else {
         const char *ident = identifier;
         if (!ident || !*ident) {
@@ -3845,7 +3847,7 @@ int cf_x64_link_objects(void *const *objects, int count, const char *out_path,
             ident = ident ? ident + 1 : out_path;
             if (!ident[0]) ident = "a.out";
         }
-        rc = cf_macho_x64_write(out_path, ident);
+        rc = cf_macho_x64_write(out_path, ident, debug);
     }
     if (rc == 0) chmod(out_path, 0755);
 
@@ -3861,6 +3863,8 @@ int cf_x64_link_objects(void *const *objects, int count, const char *out_path,
     g_cf.global_count = save_global_count;
     g_cf.main_core_id = save_main;
     g_cf.init_core_id = save_init;
+    s_fixups = save_fixups;
+    s_fix_capacity = save_fix_capacity;
     s_fix_cnt = save_fix_cnt;
     free(text);
     free(consts);

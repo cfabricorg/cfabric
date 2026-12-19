@@ -11,6 +11,7 @@
 " * cfrt_wren_bind(); all values cross the boundary as 8-byte NaN-boxed\n"
 " * uint64_t (WrnVal) with zero struct layout coupling. */\n"
 "\n"
+"/* The x86-64 image writer can compile the program and CORE together. */\n"
 "#ifndef WRN_AUX_HOOKS_DEFINED\n"
 "#define WRN_AUX_HOOKS_DEFINED\n"
 "typedef struct WrnAuxHooks {\n"

@@ -481,6 +481,7 @@ static void w_emit_method(WCodegen *g, WMethod *m) {
     g->current_class = m->owner;
     g->current_method = m;
 
+    w_emit_line(g, m->line);
     w_emit_signature(g, m, true);
     mb_puts(g->out, " {\n");
     if (m->kind == WM_CTOR) {
@@ -489,7 +490,7 @@ static void w_emit_method(WCodegen *g, WMethod *m) {
         w_emit_body_contents(g, m->body, 1);
         mb_puts(g->out, "    return self;\n");
     } else if (m->kind == WM_GETTER) {
-        w_emit_line(g, m->line);
+        w_emit_line(g, m->getter_expr->line);
         mb_puts(g->out, "    return ");
         w_emit_expr(g, m->getter_expr);
         mb_puts(g->out, ";\n");
@@ -559,6 +560,7 @@ static void w_emit_c(WProgram *program, WArena *arena, MicroBuf *out) {
 
     g.current_class = NULL;
     g.current_method = NULL;
+    if (CF_DEBUG) mb_printf(out, CF_DEBUG_MARK, 1u, 0u);
     mb_puts(out, "int main(void) {\n");
     for (int i = 0; i < program->ntop; i++) {
         WStmt *st = program->top[i];
