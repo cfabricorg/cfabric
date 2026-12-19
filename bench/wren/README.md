@@ -65,9 +65,12 @@ engines.
 - `noop` shows that process startup itself is a large fraction of short runs.
 - Native arithmetic uses inline numeric fast-path macros, known targets call
   directly, and only reference-capable temporaries enter the shadow root stack.
-  Methods still use a conservative per-frame root base and 8-byte NaN-boxed
-  `WrnVal` storage, so the matrix is intended to show where further
-  root-liveness, fiber-switching and unboxing work pays off.
+  Methods use a conservative per-frame root base and 8-byte NaN-boxed
+  `WrnVal` storage. On ARM64 hosts, steady-state fiber switching enters a
+  direct executable fast-switch stub (`cfrt_fiber_switch_fn`) and zero-arg
+  `m:call/0` fiber calls bypass `wrn_call_ic()` via `wrn_call_0_ic()`.
+  See `docs/wren-native.md` for a full 7-run median matrix (`d0e8529d`:
+  1.23×–20.00× `AOT run`, 1.08×–7.35× `AOT total` on non-`noop` workloads).
 - `interp` and `builtins` exercise dynamic primitive/`toString` dispatch and
   string allocation; `lists`, `maps`, `inherit` and `closures` exercise
   GC-managed collections, inheritance/`super`, setters, operator methods and

@@ -689,11 +689,33 @@ It reports whole-process medians for source-run engines and separates native
 AOT compile time from prebuilt-binary run time. The native-slice rows include
 dedicated workloads for the widened features: `interp`, `lists`, `maps`,
 `inherit`, `builtins`, `closures` and `fibers`. Internal hosted linking removed
-the fixed ~50–60 ms external `cc`/`ld` spawn from AOT compilation; on the
-development machine median AOT compile time for these workloads is now roughly
-10–20 ms (down from ~50–60 ms with the external toolchain spawn), leaving
-execution time as the dominant AOT-total component. See
+the fixed ~50–60 ms external `cc`/`ld` spawn from AOT compilation. See
 `bench/wren/README.md`.
+
+Sample 7-run median matrix (`cfabric d0e8529d` vs `/opt/homebrew/bin/wren_cli`
+`wren 0.4.0`, `macOS-27.2.1-arm64`):
+
+| Workload | Wren CLI | wrenvm | Native JIT | AOT compile | AOT run | AOT total | Run × | AOT total × |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `noop` | 7.83 | 7.03 | 12.35 | 14.09 | 4.39 | 18.48 | 1.78× | 0.42× |
+| `fib` | 156.93 | 152.17 | 29.74 | 20.85 | 16.21 | 37.06 | 9.68× | 4.23× |
+| `loops` | 266.50 | 265.70 | 85.06 | 16.93 | 75.30 | 92.23 | 3.54× | 2.89× |
+| `dispatch` | 275.42 | 213.58 | 63.44 | 27.27 | 45.64 | 72.92 | 6.03× | 3.78× |
+| `alloc` | 86.18 | 81.18 | 54.93 | 29.11 | 32.74 | 61.85 | 2.63× | 1.39× |
+| `interp` | 366.67 | 326.00 | 92.62 | 37.38 | 65.38 | 102.76 | 5.61× | 3.57× |
+| `lists` | 354.40 | 350.05 | 159.67 | 32.00 | 148.16 | 180.16 | 2.39× | 1.97× |
+| `maps` | 214.07 | 193.40 | 175.05 | 36.16 | 149.30 | 185.46 | 1.43× | 1.15× |
+| `inherit` | 226.59 | 213.82 | 138.56 | 34.50 | 117.74 | 152.24 | 1.92× | 1.49× |
+| `builtins` | 418.04 | 380.89 | 47.46 | 36.00 | 20.90 | 56.90 | 20.00× | 7.35× |
+| `closures` | 259.47 | 277.95 | 126.26 | 28.81 | 107.04 | 135.85 | 2.42× | 1.91× |
+| `collections` | 312.37 | 309.16 | 176.20 | 42.42 | 142.63 | 185.05 | 2.19× | 1.69× |
+| `fibers` | 277.08 | 274.91 | 240.57 | 31.12 | 225.40 | 256.52 | 1.23× | 1.08× |
+
+All 13 workloads are faster than `wren_cli` on `AOT run` (1.23×–20.00×), and
+all 12 non-`noop` workloads are faster on both `Native JIT` and `AOT total`
+(1.08×–7.35×). Fiber switching uses a direct ARM64 executable fast-switch stub
+(`cfrt_fiber_switch_fn`) plus `wrn_call_0_ic()` to bypass `wrn_call_ic()`'s
+general frame for zero-argument `m:call/0` fiber calls.
 
 ## Next steps
 
