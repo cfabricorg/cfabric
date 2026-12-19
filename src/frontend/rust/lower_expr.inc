@@ -164,6 +164,21 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
     if (named(name, n, "is_empty")) return value(t, cmp(CC_EQ, s.hi, num(0)));
     if (named(name, n, "iter") || named(name, n, "iter_mut") || named(name, n, "map"))
         return s;
+    if ((named(name, n, "get") || named(name, n, "get_mut")) &&
+        e->u.method_call.args.count == 1 && t.kind == RS_TY_ENUM) {
+        const RsEnumDef *ed = &l->mod->enums[t.id];
+        int none_v = rs_find_enum_variant(ed, "None", 4);
+        int some_v = rs_find_enum_variant(ed, "Some", 4);
+        Wire dest = frame(l, t);
+        unsigned done = label();
+        store(scalar(RS_TY_I32), dest, 0, num(none_v));
+        branch(OP_BRNZ, cmp(CC_HS, args[0].w, s.hi), done);
+        store(scalar(RS_TY_I32), dest, 0, num(some_v));
+        Wire ptr = indexed(l, s.w, el, args[0].w);
+        put(l, dest, layout(l, t).offsets[0], value(variant_type(&ed->variants[some_v]), ptr));
+        mark(done);
+        return value(t, dest);
+    }
     if (t.kind == RS_TY_PTR) return value(t, s.w);
     if (named(name, n, "swap")) {
         Wire a = indexed(l, s.w, el, args[0].w);
