@@ -2504,6 +2504,8 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
     RsAttr *head = NULL;
     RsAttr **tail = &head;
     while (match(p, RS_TOK_HASH)) {
+        bool is_inner = match(p, RS_TOK_BANG);
+        (void)is_inner;
         expect(p, RS_TOK_LBRACKET);
         RsTok id = expect(p, RS_TOK_ID);
         if (id.text_len == 3 && memcmp(id.text, "cfg", 3) == 0) {
