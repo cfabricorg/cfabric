@@ -1,314 +1,302 @@
-; CFabric MS-DOS 32-bit protected-mode startup stub.
-; Assembled with nasm -f bin; embedded into the compiler via dos32_stub.inc.
-; Loaded as the first bytes of an MZ .EXE at load segment:0000.
-; Layout (offsets relative to the load segment):
-;   0x000..0x3FF  real-mode loader + exit routine
-;   0x400         GDTR (6 bytes)
-;   0x408         load linear address (dword)
-;   0x420         GDT: null, code32, data32, code16, data16 (5 * 8 bytes)
-;   0x480         boot info block (0x100 bytes)
-;   0x580         ROM filename buffer (64 bytes, default "GAME.GB")
-;   0x5C0         psp segment, file handle
-;   0x5D0..0x6EF  real-mode stack area (SP starts at 0x6F0)
-;   0x700         protected-mode entry trampoline (32-bit)
-;   0x740         protected -> real switch (16-bit, still in pmode)
-;   0x780         compiled 32-bit code starts (writer places code here)
-
-%define GDTR_OFF      0x400
-%define LOADLIN_OFF   0x408
-%define GDT_OFF       0x420
-%define INFO_OFF      0x480
-%define INFO_LOADLIN  (INFO_OFF + 0)
-%define INFO_ROMOFF   (INFO_OFF + 4)
-%define INFO_ROMSIZE  (INFO_OFF + 8)
-%define INFO_STACK    (INFO_OFF + 12)
-%define INFO_INIT     (INFO_OFF + 16)
-%define INFO_MAIN     (INFO_OFF + 20)
-%define INFO_EXIT     (INFO_OFF + 24)
-%define INFO_PSP      (INFO_OFF + 28)
-%define INFO_STATUS   (INFO_OFF + 32)
-%define INFO_OUT      (INFO_OFF + 64)
-%define FILENAME_OFF  0x580
-%define PSPSEG_OFF    0x5C0
-%define HANDLE_OFF    0x5C2
-
+; MZ startup for programs that need the IA-32 backend.
+; tools/gen_dos32_stub.py exports each named fragment separately. Only the
+; first fragment has a fixed origin. The others have local branches only.
 bits 16
 org 0
-start:
-    mov bp, ds                 ; entry DS = PSP segment
-    mov ax, cs
-    mov ss, ax
-    mov sp, 0x06F0
-    mov ds, ax
-    mov es, ax
-    mov [PSPSEG_OFF], bp
+cpu 386
 
-    ; load_linear = CS << 4
-    xor eax, eax
-    mov ax, cs
-    shl eax, 4
-    mov [LOADLIN_OFF], eax
-    mov [INFO_LOADLIN], eax
+info        equ 0x480
+load_base   equ info
+file_offset equ info + 4
+file_size   equ info + 8
+stack_top   equ info + 12
+init_addr   equ info + 16
+main_addr   equ info + 20
+exit_code   equ info + 24
+psp_offset  equ info + 28
+file_status equ info + 32
+out_len     equ info + 36
+video_mode  equ info + 40
+stdout_buf  equ info + 64
+out_cap     equ 192
+filename    equ stdout_buf + out_cap
+stack_size  equ 0x8000
 
-    ; psp_offset = (PSP segment << 4) - load_linear
-    mov edx, eax
-    xor eax, eax
-    mov ax, bp
-    shl eax, 4
-    sub eax, edx
-    mov [INFO_PSP], eax
+core:
+    jmp start
 
-    ; Patch descriptor bases (base = load_linear)
-    mov eax, [LOADLIN_OFF]
-    mov edx, eax
-    mov [GDT_OFF + 0x0A], ax
-    mov [GDT_OFF + 0x12], ax
-    mov [GDT_OFF + 0x1A], ax
-    mov [GDT_OFF + 0x22], ax
-    shr edx, 16
-    mov [GDT_OFF + 0x0C], dl
-    mov [GDT_OFF + 0x14], dl
-    mov [GDT_OFF + 0x1C], dl
-    mov [GDT_OFF + 0x24], dl
-    mov [GDT_OFF + 0x0F], dh
-    mov [GDT_OFF + 0x17], dh
-    mov [GDT_OFF + 0x1F], dh
-    mov [GDT_OFF + 0x27], dh
+; DOS loads below 1 MiB. Only the low 24 base bits need patching.
+gdtr:
+    dw gdt_end - gdt - 1
+    dd 0
+gdt:
+    dq 0
+    dq 0x00cf9a000000ffff       ; 08h code32
+    dq 0x00cf92000000ffff       ; 10h data32
+    dq 0x00009a000000ffff       ; 18h code16
+    dq 0x000092000000ffff       ; 20h data16
+gdt_end:
+real_ss: dw 0
+layout:  dd 0, 0, 0, 0, 0       ; file offset, size, stack, init, main
 
-    mov word [GDTR_OFF], 39
-    add eax, GDT_OFF
-    mov [GDTR_OFF + 2], eax
-
-    mov ax, cs
-    mov [exit_far + 3], ax
-
-    ; Parse the first command-line token into FILENAME_OFF (default GAME.GB).
-    mov ax, [PSPSEG_OFF]
-    mov ds, ax
-    mov si, 0x80
-    mov cl, [si]
-    xor ch, ch
-    inc si
-.skip_ws:
-    jcxz .parse_done
-    mov al, [si]
-    cmp al, ' '
-    je .next_skip
-    cmp al, 9
-    je .next_skip
-    cmp al, 13
-    je .parse_done
-    cmp al, 10
-    je .parse_done
-    cmp al, 0
-    je .parse_done
-    jmp .token_start
-.next_skip:
-    inc si
-    dec cx
-    jmp .skip_ws
-.token_start:
-    mov di, FILENAME_OFF
-    xor bx, bx
-    xor bp, bp
-.token_loop:
-    jcxz .token_end
-    mov al, [si]
-    inc si
-    dec cx
-    cmp al, '"'
-    jne .no_quote
-    xor bp, 1
-    jmp .token_loop
-.no_quote:
-    test bp, bp
-    jnz .store
-    cmp al, ' '
-    je .token_end
-    cmp al, 9
-    je .token_end
-    cmp al, 13
-    je .token_end
-    cmp al, 10
-    je .token_end
-    cmp al, 0
-    je .token_end
-.store:
-    cmp bx, 63
-    jae .token_loop
-    mov es:[di], al
-    inc di
-    inc bx
-    jmp .token_loop
-.token_end:
-    mov byte es:[di], 0
-.parse_done:
-    mov ax, cs
-    mov ds, ax
-    mov es, ax
-
-    ; Best-effort ROM load into the reserved window.  A missing/invalid ROM
-    ; is recorded in INFO_STATUS and left for the protected-mode program to
-    ; handle; generic DOS32 programs need no ROM file at all.
-    mov ax, 0x3D00
-    mov dx, FILENAME_OFF
-    int 0x21
-    jc .rom_open_fail
-    mov [HANDLE_OFF], ax
-
-    ; Seek to end for the file size.
-    mov bx, ax
-    mov ax, 0x4202
-    xor cx, cx
-    xor dx, dx
-    int 0x21
-    jc .rom_read_fail
-    test dx, dx
-    jnz .rom_big_fail
-    cmp ax, 0
-    je .rom_read_fail
-    cmp ax, 0xFFF0
-    ja .rom_big_fail
-    mov [INFO_ROMSIZE], ax
-    mov word [INFO_ROMSIZE + 2], 0
-
-    ; Rewind.
-    mov bx, [HANDLE_OFF]
-    mov ax, 0x4200
-    xor cx, cx
-    xor dx, dx
-    int 0x21
-    jc .rom_read_fail
-
-    ; Read the file into load_linear + rom_off.
-    mov eax, [LOADLIN_OFF]
-    add eax, [INFO_ROMOFF]
-    mov edx, eax
-    shr eax, 4
-    and edx, 0x0F
-    push ds
-    mov ds, ax
-    mov cx, cs:[INFO_ROMSIZE]
-    mov bx, cs:[HANDLE_OFF]
-    mov ah, 0x3F
-    int 0x21
-    pop ds
-    jc .rom_read_fail
-    cmp ax, [INFO_ROMSIZE]
-    jne .rom_read_fail
-
-    mov bx, [HANDLE_OFF]
-    mov ah, 0x3E
-    int 0x21
-    mov byte [INFO_STATUS], 0
-    jmp .rom_done
-
-.rom_open_fail:
-    mov byte [INFO_STATUS], 1
-    mov word [INFO_ROMSIZE], 0
-    mov word [INFO_ROMSIZE + 2], 0
-    jmp .rom_done
-
-.rom_big_fail:
-    mov byte [INFO_STATUS], 3
-    mov word [INFO_ROMSIZE], 0
-    mov word [INFO_ROMSIZE + 2], 0
-    jmp .rom_close
-
-.rom_read_fail:
-    mov byte [INFO_STATUS], 2
-    mov word [INFO_ROMSIZE], 0
-    mov word [INFO_ROMSIZE + 2], 0
-
-.rom_close:
-    mov bx, [HANDLE_OFF]
-    mov ah, 0x3E
-    int 0x21
-
-.rom_done:
-    ; Switch the video mode to 13h while BIOS/DOS is still reachable.
-    mov ax, 0x0013
-    int 0x10
-
-    cli
-    lgdt [GDTR_OFF]
-    mov eax, cr0
-    or al, 1
-    mov cr0, eax
-    jmp 0x08:0x700
-
-exit_real:
-    mov ax, cs
-    mov ds, ax
-    mov es, ax
-    mov ss, ax
-    mov sp, 0x06F0
-    sti
-    mov ax, 0x0003             ; restore 80x25 text mode
-    int 0x10
-    cmp byte [INFO_OUT], 0
-    je .no_output
-    mov dx, INFO_OUT
-    mov ah, 0x09
-    int 0x21
-.no_output:
-    mov al, byte [INFO_EXIT]
-    mov ah, 0x4C
-    int 0x21
-    hlt
-
-times 0x400-($-$$) db 0
-gdtr:      dw 0
-           dd 0
-loadlin:   dd 0
-
-times 0x420-($-$$) db 0
-gdt_null:   dq 0
-gdt_code32: dq 0x00CF9A000000FFFF
-gdt_data32: dq 0x00CF92000000FFFF
-gdt_code16: dq 0x00009A000000FFFF
-gdt_data16: dq 0x000092000000FFFF
-
-times INFO_OFF-($-$$) db 0
-info: times 0x100 db 0
-
-times 0x580-($-$$) db 0
-filename: db 'GAME.GB',0
-times 0x5C0-($-$$) db 0
-pspseg:  dw 0
-handle:  dw 0
-
-times 0x700-($-$$) db 0x90
 bits 32
+protected:
     mov ax, 0x10
     mov ds, ax
     mov es, ax
-    mov ss, ax
     mov fs, ax
     mov gs, ax
-    mov esp, [INFO_STACK]
-    mov eax, [INFO_INIT]
+    mov ss, ax
+    mov esp, [stack_top]
+    cld
+    mov eax, [init_addr]
     test eax, eax
-    jz .no_init
+    jz .main
     call eax
-.no_init:
-    mov eax, [INFO_MAIN]
-    call eax
-    mov [INFO_EXIT], eax
+.main:
+    call [main_addr]
+    mov [exit_code], eax
     cli
-    o16 jmp 0x18:0x740
+    jmp word 0x18:leave_pm
 
-times 0x740-($-$$) db 0x90
 bits 16
+leave_pm:
     mov ax, 0x20
     mov ds, ax
     mov es, ax
+    mov fs, ax
+    mov gs, ax
     mov ss, ax
-    mov sp, 0x06F0
     mov eax, cr0
-    and al, 0xFE
+    and al, 0xfe
     mov cr0, eax
-exit_far:
-    jmp 0x0000:exit_real
+return_far:
+    jmp 0:real_exit             ; writer sets IP, start sets CS
 
-times 0x780-($-$$) db 0
+start:
+    mov bp, ds                  ; PSP segment
+    push cs
+    pop ds
+    push cs
+    pop es
+    mov [real_ss], ss
+    mov [return_far + 3], cs
+
+    ; The boot block may be in extra memory beyond the loaded image.
+    cld
+    xor eax, eax
+    mov di, info
+    mov cx, 128
+    rep stosw
+    mov si, layout
+    mov di, file_offset
+    mov cx, 5
+    rep movsd
+
+    mov ax, cs
+    shl eax, 4
+    mov [load_base], eax
+    movzx edx, bp
+    shl edx, 4
+    sub edx, eax
+    mov [psp_offset], edx
+    mov edx, eax
+    shr edx, 16
+    mov di, gdt + 8 + 2
+    mov cx, 4
+.descriptor:
+    mov [di], ax
+    mov [di + 2], dl
+    add di, 8
+    loop .descriptor
+    add eax, gdt
+    mov [gdtr + 2], eax
+
+; Optional. The first quoted or unquoted token overrides the default path.
+; Record an error in the boot block and let main decide what to do.
+preload:
+    mov ds, bp
+    mov si, 0x80
+    lodsb
+    and ax, 0x7f
+    mov cx, ax
+.skip:
+    jcxz .open
+    lodsb
+    dec cx
+    cmp al, ' '
+    jbe .skip
+    mov di, filename
+    xor ah, ah
+.char:
+    cmp al, '"'
+    jne .plain
+    xor ah, 1
+    jmp .next
+.plain:
+    test ah, ah
+    jnz .store
+    cmp al, ' '
+    jbe .end
+.store:
+    cmp di, filename + 63
+    jae .bad_path
+    stosb
+.next:
+    jcxz .end
+    lodsb
+    dec cx
+    jmp .char
+.end:
+    xor al, al
+    stosb
+.open:
+    push cs
+    pop ds
+    mov dx, filename
+    mov ax, 0x3d00
+    int 0x21
+    jnc .read
+.bad_path:
+    push cs
+    pop ds
+    inc byte [file_status]      ; 1 = cannot open
+    jmp .done
+.read:
+    mov bx, ax
+    mov byte [file_status], 2   ; empty or failed read
+    mov eax, [file_offset]
+    shr eax, 4
+    mov dx, cs
+    add ax, dx
+    push ds
+    mov ds, ax
+    xor dx, dx
+    mov cx, 0xfff1              ; read one byte beyond the accepted limit
+    mov ah, 0x3f
+    int 0x21
+    pop ds
+    jc .close
+    test ax, ax
+    jz .close
+    cmp ax, 0xfff0
+    jbe .ok
+    inc byte [file_status]      ; 3 = file too large
+    jmp .close
+.ok:
+    mov [file_size], ax
+    mov byte [file_status], 0
+.close:
+    mov ah, 0x3e
+    int 0x21
+.done:
+
+video:
+    mov ah, 0x0f
+    int 0x10
+    mov [video_mode], al
+    mov ax, 0x13
+    int 0x10
+
+enter:
+    cli
+    lgdt [gdtr]
+    mov eax, cr0
+    or al, 1
+    mov cr0, eax
+    jmp 0x08:protected
+
+real_exit:
+    mov ax, cs
+    mov ds, ax
+    mov es, ax
+    mov ss, [real_ss]
+    mov sp, stack_size
+    sti
+
+restore:
+    xor ah, ah
+    mov al, [video_mode]
+    int 0x10
+
+terminate:
+    ; Counted output can include '$'. Bound legacy '$' strings too.
+    mov dx, stdout_buf
+    mov cx, [out_len]
+    jcxz .legacy
+    cmp cx, out_cap
+    jbe .write
+    mov cx, out_cap
+    jmp .write
+.legacy:
+    cmp byte [stdout_buf], 0
+    je .exit
+    cld
+    mov di, dx
+    mov al, '$'
+    mov cx, out_cap
+    repne scasb
+    jne .length
+    dec di
+.length:
+    mov cx, di
+    sub cx, dx
+    jcxz .exit
+.write:
+    mov bx, 1
+    mov ah, 0x40
+    int 0x21
+.exit:
+    mov al, [exit_code]
+    mov ah, 0x4c
+    int 0x21
+
+bits 32
+; Optional initializer. The writer patches the two immediate operands and
+; appends a jump to the program initializer, or a return if there is none.
+zero_fill:
+    mov edi, 0
+    mov ecx, 0
+    xor eax, eax
+    rep stosb
+
+; Protected-mode wrappers take the argument in EAX. Each is linked once on first use.
+bits 32
+puts:
+    mov edx, eax
+    mov ecx, [out_len]
+.copy:
+    mov al, [edx]
+    test al, al
+    jz .newline
+    cmp ecx, out_cap
+    jae .full
+    mov [stdout_buf + ecx], al
+    inc edx
+    inc ecx
+    jmp .copy
+.newline:
+    cmp ecx, out_cap - 2
+    ja .full
+    mov word [stdout_buf + ecx], 0x0a0d
+    add ecx, 2
+    xor eax, eax
+    jmp .done
+.full:
+    or eax, -1
+.done:
+    mov [out_len], ecx
+    ret
+
+putchar:
+    mov ecx, [out_len]
+    cmp ecx, out_cap
+    jae .full
+    movzx eax, al
+    mov [stdout_buf + ecx], al
+    inc ecx
+    mov [out_len], ecx
+    ret
+.full:
+    or eax, -1
+    ret

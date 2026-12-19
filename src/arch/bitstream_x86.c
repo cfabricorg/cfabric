@@ -217,15 +217,13 @@ static void mov_fix32(uint8_t rd, uint32_t kind, uint32_t target_id) {
 }
 
 /* --- Frame slots ------------------------------------------------------------ */
-/* Extra Flip-Flop slots are 8 bytes apart: a spilled double needs a full
- * 8-byte home and the integer slots simply waste the upper half. */
+/* Bases mark the high end of each downward-growing area. Slot zero must
+ * fit a full double below that boundary, clear of the saved edi. */
 static int32_t extra_disp(uint32_t slot) {
-    return -(int32_t)(s_extra_base + slot * 8u);
+    return -(int32_t)(s_extra_base + (slot + 1u) * 8u);
 }
 static int32_t spill_disp(uint32_t slot) {
-    /* One 8-byte slot per spilled wire: x87 values are up to 8 bytes and the
-     * frame accounts for num_spills * 8. */
-    return -(int32_t)(s_spill_base + slot * 8u);
+    return -(int32_t)(s_spill_base + (slot + 1u) * 8u);
 }
 /* Local objects are laid out upward from the low end of the local region, so
  * the object at `off` starts at [ebp - local_top + off].  Addressing them from
@@ -367,8 +365,13 @@ static void emit_prologue(IPCore *core) {
             continue;
         }
         if (phys == REG_SPILLED) {
+            int32_t dst = extra_disp(core->slots[p].spill_idx);
             mov_rm(X_EAX, X_EBP, -1, 0, src);
-            mov_mr(X_EBP, -1, 0, extra_disp(core->slots[p].spill_idx), X_EAX);
+            mov_mr(X_EBP, -1, 0, dst, X_EAX);
+            if (ty_is_float(pty) && !ty_is_f32(pty)) {
+                mov_rm(X_EAX, X_EBP, -1, 0, src + 4);
+                mov_mr(X_EBP, -1, 0, dst + 4, X_EAX);
+            }
         } else if (phys != REG_NONE) {
             mov_rm(phys, X_EBP, -1, 0, src);
         }
@@ -943,8 +946,8 @@ static void emit_core_code(IPCore *core) {
                 break;
             default: cf_die(0, "IA-32: bad FP condition %u", n->aux);
             }
+            pop_r(X_EAX); /* A spilled comparison uses eax for its result. */
             eb(0x0F); eb(0xB6); modrm_rr((uint8_t)rd, X_ECX); /* movzx rd, cl */
-            pop_r(X_EAX);
             store_int_dst(n, rd);
             break;
         }
@@ -1186,9 +1189,16 @@ static void emit_core_code(IPCore *core) {
             break;
 
         case OP_CORE_CALL: case OP_CORE_TAIL: case OP_CALL_IND: case OP_EXTERN_CALL: {
-            if (op == OP_EXTERN_CALL && !x86_object_mode())
-                cf_die(0, "IA-32: extern call '%s' is not available in bare-metal mode",
-                       g_cf.externs[n->imm].name);
+            bool dos_console = op == OP_EXTERN_CALL && !x86_object_mode();
+            if (dos_console) {
+                const ExternFn *fn = &g_cf.externs[n->imm];
+                if (!cf_target_dos32() || s_argc != 1 || !(cf_console_puts(fn) || cf_console_putchar(fn)))
+                    cf_die(0, "IA-32: extern call '%s' is not available in bare-metal mode", fn->name);
+                /* These leaf wrappers use EAX for both argument and result. */
+                uint32_t reg = load_int_op(s_args[0].wire, X_EAX);
+                if (reg != X_EAX) mov_rr(X_EAX, (uint8_t)reg);
+                s_argc = 0;
+            }
             /* cdecl: push the padding first (higher addresses), then the
              * arguments in reverse order so arg0 ends up at [esp]. */
             /* Resolve each argument's stack width first: cdecl alignment
@@ -1592,6 +1602,7 @@ void cf_x86_dos32_patch(uint8_t *code, uint32_t code_base, uint32_t str_base, ui
 }
 
 static void patch_fixups(void) {
+    uint32_t puts_off = 0, putchar_off = 0;
     for (uint32_t f = 0; f < s_fix_cnt; f++) {
         X86Fixup *fx = &s_fix[f];
         int32_t rel = 0;
@@ -1599,6 +1610,19 @@ static void patch_fixups(void) {
         /* In object mode the linker owns everything except intra-core labels. */
         if (x86_object_mode() && fx->kind != XF_LBL_REL32) continue;
         if (cf_target_dos32()) {
+            if (fx->kind == XF_EXTERN_REL32) {
+                bool line = cf_console_puts(&g_cf.externs[fx->target_id]);
+                uint32_t *off = line ? &puts_off : &putchar_off;
+                if (!*off) {
+                    uint32_t len;
+                    const uint8_t *bytes = cf_dos32_wrapper(line, &len);
+                    *off = s_off;
+                    for (uint32_t i = 0; i < len; ++i) eb(bytes[i]);
+                }
+                rel = (int32_t)*off - (int32_t)(fx->patch_off + 4);
+                memcpy(g_cf.jit_buf + fx->patch_off, &rel, 4);
+                continue;
+            }
             if (fx->kind == XF_ABS_DATA) {
                 dos_fix_add(0, fx->patch_off, fx->target_id);
                 memset(g_cf.jit_buf + fx->patch_off, 0, 4);

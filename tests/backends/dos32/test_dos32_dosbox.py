@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """MS-DOS 32-bit protected-mode target smoke and Game Boy tests under DOSBox.
 
-`cfabric --target=i386-dos` emits a compact MZ .EXE whose real-mode stub loads
-a ROM file, switches to VGA mode 13h, installs a GDT with load-relative
+`cfabric --target=i386-dos` emits a compact MZ .EXE whose real-mode stub
+optionally preloads a file or sets VGA, installs a GDT with load-relative
 selector bases, switches to 32-bit protected mode, and returns to real mode
 for DOS output/termination.  These tests run under DOSBox classic:
 
@@ -81,8 +81,9 @@ def check_mz(path):
     assert cparhdr == 2, cparhdr
     assert lfarlc >= 28, lfarlc
     assert ip == 0 and cs == 0, (ip, cs)
-    assert ss == 0 and sp == 0x06F0, (ss, sp)
-    assert minalloc > 0 and maxalloc == 0xFFFF, (minalloc, maxalloc)
+    module_paras = (len(data) - 32 + 15) // 16
+    assert ss >= module_paras and sp in (512, 0x8000), (ss, sp)
+    assert minalloc == maxalloc == ss + sp // 16 - module_paras, (minalloc, maxalloc)
 
 
 def run_dosbox(dosbox, workdir, commands, timeout=150):
@@ -183,6 +184,27 @@ def main():
             check_mz(epath)
             cmds.append(f"{name.upper()}.EXE > {name.upper()}.TXT")
             expected[name.upper() + ".TXT"] = want
+        # A TS entry statement and a conditional call in a typed function
+        # share the DOS output buffer. A '$' in the message must survive.
+        ts = os.path.join(td, "TS.EXE")
+        src = """
+            console.log("Hello, DOS!");
+            function main(): void {
+                if (factorial(5) === 120) console.log("Price:", "$5");
+            }
+            function factorial(n: number): number {
+                if (n <= 1) return 1;
+                return n * factorial(n - 1);
+            }
+        """
+        result = subprocess.run([CFABRIC, "--target=i386-dos", "--lang=ts", "-o", ts, "-e", src],
+                                capture_output=True, text=True)
+        if "was disabled at build time" not in result.stderr:
+            assert result.returncode == 0, result.stderr
+            check_mz(ts)
+            cmds.append("TS.EXE > TS.TXT")
+            expected["TS.TXT"] = "Hello, DOS!\r\nPrice: $5\r\n"
+        smoke_count = len(cmds)
         # Native VGA mode 13h Mandelbrot: reduced build and full 320x200 build.
         mandel_c = os.path.join(ROOT, "examples", "mandelbrot_dos32.c")
         mandel_full = os.path.join(td, "MANDEL.EXE")
@@ -205,7 +227,7 @@ def main():
         for name, want in expected.items():
             got = read_output(td, name)
             assert got == want, (name, got, want)
-        print(f"[PASS] {len(SMOKE_PROGRAMS)} DOS32 smoke programs + native VGA Mandelbrot full/small")
+        print(f"[PASS] {smoke_count} DOS32 smoke programs + native VGA Mandelbrot full/small")
 
         # 3/4. Game Boy front end against native gb_cli for Mandelbrot and
         # dmg-acid2 (non-blank framebuffer), plus default GAME.GB handling.

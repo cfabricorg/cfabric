@@ -158,25 +158,19 @@ void cf_bm_z80_write_com(const char *out_path, const uint8_t *code, uint32_t cod
         return;
     }
 
-    uint8_t stub[16];
+    /* CP/M supplies the return address. The emitter places main first,
+     * so execution falls into it after the optional initializer call. */
+    uint8_t stub[3];
     Z80Buf b = { stub, 0, sizeof(stub) };
-    const uint32_t stub_len = 12u;
-    uint16_t code_base = (uint16_t)(CPM_ORG + stub_len);
-
-    if (has_init) {
-        z80_call(&b, (uint16_t)(code_base + init_off));
-    } else {
-        z80_nop(&b); z80_nop(&b); z80_nop(&b);
-    }
-    z80_call(&b, (uint16_t)(code_base + entry_off));
-    z80_ld_r_n(&b, Z80_R_C, 0x00u);
-    z80_call(&b, 0x0005u);
-    z80_ret(&b);
+    if (entry_off != 0) cf_die(0, "CP/M: entry must be first");
+    if (CPM_ORG + cf_cpm_startup_size() + code_len + str_len > 0x10000u)
+        cf_die(0, "CP/M: image exceeds the 16-bit address space");
+    if (has_init) z80_call(&b, (uint16_t)(CPM_ORG + sizeof(stub) + init_off));
 
     FILE *f = fopen(out_path, "wb");
     if (!f) cf_die(0, "cannot open Z80 output '%s'", out_path);
 
-    if (fwrite(stub, 1, stub_len, f) != stub_len ||
+    if (fwrite(stub, 1, b.off, f) != b.off ||
         (code_len > 0 && fwrite(code, 1, code_len, f) != code_len) ||
         (str_len > 0 && fwrite(str_pool, 1, str_len, f) != str_len)) {
         fclose(f);

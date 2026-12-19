@@ -220,7 +220,11 @@ int cf_codegen(int64_t start, int64_t parsed, int64_t lowered) {
         apply_scalar_global_inits();
         if (trace_step) fprintf(stderr, "[step] emit\n");
         cf_fabric_write_enable();
-        if (g_cf.target_arch == ARCH_ARM64) {
+        if (cf_emit_console_program()) {
+            g_cf.cores[g_cf.main_core_id].jit_offset = 0;
+        } else if (g_cf.console_only) {
+            cf_die(0, "TypeScript on this target requires constant console output and a constant exit status");
+        } else if (g_cf.target_arch == ARCH_ARM64) {
             cf_bitstream_emit_arm64();
         } else if (g_cf.target_arch == ARCH_RV64) {
             cf_bitstream_emit_rv64();

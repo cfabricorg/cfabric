@@ -117,6 +117,19 @@ See [`docs/performance.md`](docs/performance.md) for the complete ARM64, x86-64,
 ```
 Includes real-world demos: **Doom** ([`docs/doom.md`](docs/doom.md)), **TIGR** (`examples/c/tigr`), **1987 Juggler** (`examples/c/juggler`), and **SQLite 3.55** (`make test-sqlite`, [`docs/sqlite.md`](docs/sqlite.md)).
 
+Use `-` to read one source file from standard input. A pipe or redirected
+file also works without the final `-` when no input file is named. The default
+frontend is C. Select TypeScript with `--lang=ts` or `-x ts`.
+
+```sh
+printf '%s\n' 'int main(void) { return 42; }' | ./cfabric -
+printf '%s\n' 'console.log("Hello World");' | ./cfabric --lang=ts -
+printf '%s\n' 'console.log("Hello World");' | ./cfabric --lang=ts --target=i386-dos --stats -o hi.exe -
+```
+
+The compiler reads until EOF. To send input to a running program instead,
+compile from a file or use `-e` and leave stdin for the program.
+
 #### Debugging native code
 
 Source debugging is off by default. Put the options before the input file.

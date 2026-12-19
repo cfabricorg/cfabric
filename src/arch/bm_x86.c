@@ -166,80 +166,95 @@ void cf_bm_x86_write_elf(const char *out_path, const uint8_t *code, uint32_t cod
     fclose(fp);
 }
 
-/* ============================================================================
- * 32-bit MS-DOS (IA-32 protected mode, direct switch, no DPMI host)
- *
- * The MZ image layout starts with a real-mode stub:
- *   stub (0x000..0x77F) | compiled code (0x780..) | strings | data
- * Selector bases are the load-segment linear address, so every compiled
- * absolute address is an offset in this layout. The stub best-effort loads the
- * ROM file named by the first command token (default GAME.GB) into a reserved
- * window, builds the GDT, switches to 32-bit protected mode, and enters the
- * trampoline at 0x700. The trampoline runs __cf_init_globals and main; exit
- * switches back to real mode, restores text mode, prints the boot-info output
- * buffer (if any) and terminates with INT 21h.
- * ============================================================================ */
+/* DOS32 uses load-relative addresses. Keep the published boot block at
+ * 0x480 even for small programs that fit entirely below it. */
 #include "dos32_stub.inc"
 
-#define DOS32_CODE_OFF    0x780u
-#define DOS32_INFO_OFF    0x480u
-#define DOS32_INFO_ROM    (DOS32_INFO_OFF + 4u)
-#define DOS32_INFO_STACK  (DOS32_INFO_OFF + 12u)
-#define DOS32_INFO_INIT   (DOS32_INFO_OFF + 16u)
-#define DOS32_INFO_MAIN   (DOS32_INFO_OFF + 20u)
-#define DOS32_STACK_SIZE  0x8000u
+const uint8_t *cf_dos32_wrapper(bool line, uint32_t *len) {
+    *len = line ? sizeof(dos32_stub_puts) : sizeof(dos32_stub_putchar);
+    return line ? dos32_stub_puts : dos32_stub_putchar;
+}
+
+static uint32_t dos_startup(uint8_t *stub) {
+    uint32_t used = 0;
+#define APPEND(fragment) do { \
+    memcpy(stub + used, dos32_stub_##fragment, sizeof(dos32_stub_##fragment)); \
+    used += sizeof(dos32_stub_##fragment); \
+} while (0)
+    APPEND(core);
+    if (g_cf.dos_preload[0]) APPEND(preload);
+    if (g_cf.dos_vga13) APPEND(video);
+    APPEND(enter);
+    put16le(stub + DOS_RETURN_FAR + 1, (uint16_t)used);
+    APPEND(real_exit);
+    if (g_cf.dos_vga13) APPEND(restore);
+    APPEND(terminate);
+#undef APPEND
+    return used;
+}
 
 void cf_bm_x86_dos32_write(const char *out_path, const uint8_t *code, uint32_t code_len,
                            uint32_t entry_off, uint32_t init_off, bool has_init,
                            const uint8_t *str_pool, uint32_t str_len, uint32_t data_used) {
-    const uint32_t code_base = DOS32_CODE_OFF;
-    uint32_t str_base  = (code_base + code_len + 15u) & ~15u;
+    uint8_t stub[DOS_INFO];
+    uint32_t stub_len = dos_startup(stub);
+    bool preload = g_cf.dos_preload[0] != 0;
+    /* DOS does not zero memory beyond the last loaded paragraph. Install
+     * REP STOSB only if it saves more space than the initializer costs. */
+    uint32_t stored = data_used;
+    while (stored && !g_cf.data_arena[stored - 1]) --stored;
+    uint32_t zero_len = sizeof(dos32_stub_zero_fill) + (has_init ? 5 : 1);
+    if (data_used - stored <= zero_len) stored = data_used;
+    uint32_t zero_off = stub_len;
+    if (stored < data_used) stub_len += zero_len;
+
+    uint32_t after_info = DOS_FILENAME + (preload ? sizeof(g_cf.dos_preload) : 0);
+    uint32_t code_base = (preload || stub_len + code_len + str_len > DOS_INFO)
+                       ? after_info : stub_len;
+    uint32_t str_base = code_base + code_len;
     uint32_t data_base = (str_base + str_len + 15u) & ~15u;
-    uint32_t image_end = data_base + data_used;
-    uint32_t rom_off = (image_end + 15u) & ~15u;
-    const uint32_t rom_cap = 0x10000u;
-    uint32_t stack_base = (rom_off + rom_cap + 15u) & ~15u;
-    uint32_t stack_top = stack_base + DOS32_STACK_SIZE;
-    if ((uint64_t)stack_top > 0x90000ull)
-        cf_die(0, "dos32: image (%u bytes) + ROM window + stack exceeds conventional DOS memory", image_end);
-    uint32_t module_paras = (image_end + 15u) / 16u;
-    uint32_t min_alloc = (stack_top - module_paras * 16u + 15u) / 16u;
+    if (data_base < after_info && data_base + data_used > DOS_INFO) data_base = after_info;
+    uint32_t image_end = stored ? data_base + stored : str_base + str_len;
+    uint32_t free_off = (data_base + data_used + 15u) & ~15u;
+    if (free_off < after_info) free_off = after_info;
+    uint32_t stack_base = free_off + (preload ? 0x10000u : 0);
+    uint32_t stack_top = stack_base + DOS_STACK_SIZE;
+    if (stack_top > 0x90000u)
+        cf_die(0, "dos32: image and stack require %u bytes of conventional memory", stack_top);
 
-    uint8_t *image = (uint8_t *)calloc(1, image_end);
+    uint32_t init_addr = has_init ? code_base + init_off : 0;
+    if (stored < data_used) {
+        memcpy(stub + zero_off, dos32_stub_zero_fill, sizeof(dos32_stub_zero_fill));
+        put32le(stub + zero_off + 1, data_base + stored);
+        put32le(stub + zero_off + 6, data_used - stored);
+        uint32_t tail = zero_off + sizeof(dos32_stub_zero_fill);
+        if (has_init) {
+            stub[tail] = 0xe9; /* jmp init */
+            put32le(stub + tail + 1, init_addr - (tail + 5));
+        } else stub[tail] = 0xc3; /* ret */
+        init_addr = zero_off;
+    }
+
+    uint8_t *image = calloc(1, image_end);
     if (!image) cf_die(0, "dos32: out of memory for image");
-    memcpy(image, s_dos32_stub, sizeof(s_dos32_stub));
-    if (code_len) memcpy(image + code_base, code, code_len);
-    if (str_len)  memcpy(image + str_base, str_pool, str_len);
-    if (data_used && g_cf.data_arena)
-        memcpy(image + data_base, g_cf.data_arena, data_used);
-
+    memcpy(image, stub, stub_len);
+    if (preload) {
+        memcpy(image + DOS_FILENAME, g_cf.dos_preload, strlen(g_cf.dos_preload) + 1);
+        put32le(image + DOS_LAYOUT, free_off);
+    }
+    put32le(image + DOS_LAYOUT + 8, stack_top);
+    put32le(image + DOS_LAYOUT + 12, init_addr);
+    put32le(image + DOS_LAYOUT + 16, code_base + entry_off);
+    memcpy(image + code_base, code, code_len);
+    if (str_len) memcpy(image + str_base, str_pool, str_len);
+    if (stored) memcpy(image + data_base, g_cf.data_arena, stored);
     cf_x86_dos32_patch(image + code_base, code_base, str_base, data_base);
-    put32le(image + DOS32_INFO_ROM, rom_off);
-    put32le(image + DOS32_INFO_STACK, stack_top);
-    put32le(image + DOS32_INFO_INIT, has_init ? code_base + init_off : 0u);
-    put32le(image + DOS32_INFO_MAIN, code_base + entry_off);
 
-    uint32_t total = 32u + image_end;
-    uint8_t hdr[32];
-    memset(hdr, 0, sizeof(hdr));
-    hdr[0] = 'M'; hdr[1] = 'Z';
-    put16le(hdr + 2,  (uint16_t)(total % 512u));
-    put16le(hdr + 4,  (uint16_t)((total + 511u) / 512u));
-    put16le(hdr + 6,  0u);                     /* relocation count */
-    put16le(hdr + 8,  2u);                     /* header paragraphs (32 bytes) */
-    put16le(hdr + 10, (uint16_t)min_alloc);    /* min extra paragraphs: ROM + stack */
-    put16le(hdr + 12, 0xFFFFu);                /* max extra paragraphs */
-    put16le(hdr + 14, 0u);                     /* SS = load segment */
-    put16le(hdr + 16, 0x06F0u);                /* SP (real-mode stub stack) */
-    put16le(hdr + 18, 0u);                     /* checksum */
-    put16le(hdr + 20, 0u);                     /* IP */
-    put16le(hdr + 22, 0u);                     /* CS = load segment */
-    put16le(hdr + 24, 0x1Cu);                  /* relocation table offset */
-    put16le(hdr + 26, 0u);
-
+    /* The real and protected modes use the same stack, never concurrently. */
+    uint16_t extra = (uint16_t)(stack_top / 16 - (image_end + 15) / 16);
     FILE *f = fopen(out_path, "wb");
     if (!f) { free(image); cf_die(0, "cannot open '%s': %s", out_path, strerror(errno)); }
-    bool ok = fwrite(hdr, 1, sizeof(hdr), f) == sizeof(hdr);
+    bool ok = cf_write_mz_header(f, image_end, extra, stack_base / 16, DOS_STACK_SIZE);
     if (ok) ok = fwrite(image, 1, image_end, f) == image_end;
     if (fclose(f) != 0) ok = false;
     free(image);

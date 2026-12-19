@@ -215,10 +215,11 @@ const char *cf_load_source(const char *path) {
     static char initial[SRC_BUF_INITIAL_SIZE];
     static char *buf = initial;
     static size_t capacity = sizeof(initial);
-    int fd = open_source(path);
+    bool from_stdin = !strcmp(path, "-");
+    int fd = from_stdin ? STDIN_FILENO : open_source(path);
     if (fd < 0) return NULL;
-    bool ok = read_source(fd, path, &buf, initial, &capacity);
-    close(fd);
+    bool ok = read_source(fd, from_stdin ? "<stdin>" : path, &buf, initial, &capacity);
+    if (!from_stdin) close(fd);
     if (!ok) return NULL;
 
     /* Resolve quoted includes relative to the translation unit first. */

@@ -37,7 +37,6 @@ static char *dos_runtime_for(const char *src) {
         const char *names[32];
     } groups[] = {
         { "CF_DOS_NEED_FMT", { "printf", "vprintf", "sprintf", "vsprintf", "snprintf", "vsnprintf", NULL } },
-        { "CF_DOS_NEED_PUTS", { "puts", NULL } },
         { "CF_DOS_NEED_FILE", { "fopen", "fclose", "fread", "fwrite", "fgetc", "fputc", "fgets",
                                 "fputs", "feof", "ferror", "clearerr", "fflush", "fseek", "ftell",
                                 "rewind", "remove", "rename", "stdin", "stdout", "stderr",

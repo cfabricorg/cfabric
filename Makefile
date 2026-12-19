@@ -107,6 +107,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/gpu/gpu_autoloop.c \
              src/arch/bm_arm64.c \
              src/arch/bm_x64.c \
+             src/arch/console.c \
              src/arch/bm_x86.c \
              src/arch/bm_rv64.c \
              src/arch/bm_xtensa.c \
@@ -161,7 +162,7 @@ endif
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
         test-windows test-macho test-elf-vm test-bsd-vm clean-bsd-vm clean-elf-vm test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
-        test-dos32 test-dos32-dosbox gb-dos dos32-mandelbrot dos32-mandelbrot-run \
+        test-dos32 test-dos32-dosbox test-console-images gb-dos dos32-mandelbrot dos32-mandelbrot-run \
         golden golden-check bench bench-rv64 bench-wasm bench-wasm-cfabric \
         bench-examples bench-compile bench-par bench-doom bench-gpu bench-gpu-examples bench-gpu-batch bench-gpu-compile profile-gpu-compile specialize-gpu-compile bench-cpu-gpu-parallel bench-cpu-gpu-parallel-hip bench-gpu-kernels bench-gpu-all-kernels bench-cpu-gpu-matrix bench-pi-digits \
         demo-tigr demo-tigr-window demo-tigr-cocoa demo-tigr-pong \
@@ -455,7 +456,10 @@ test-dos32-dosbox: $(TARGET)
 	@python3 tests/backends/dos32/test_dos32_dosbox.py; rc=$$?; \
 	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
 
-test-dos32: test-dos32-dosbox
+test-console-images: $(TARGET)
+	@python3 tests/backends/dos32/test_console_images.py
+
+test-dos32: test-console-images test-dos32-dosbox
 
 gb-dos: $(TARGET)
 	@mkdir -p build/gb

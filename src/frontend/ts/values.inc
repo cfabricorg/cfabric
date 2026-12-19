@@ -6,6 +6,10 @@ static int find_extern(CfStr name) {
 }
 
 static int register_extern(CfStr name, CType result, const CType *params, uint8_t count, int line) {
+    if ((cf_target_dos32() || g_cf.console_only) && !cf_str_eq(name, CF_STR_LIT("puts")))
+        ts_die(line, "%s has no hosted TypeScript runtime for '%.*s'. "
+                     "Use runtime-free code and console.log with a string literal",
+                     cf_target_dos32() ? "i386-dos" : "this target", CF_STR_FMT(name));
     if (find_function(0, name) >= 0)
         ts_die(line, "native symbol '%.*s' conflicts with a function", CF_STR_FMT(name));
     int id = find_extern(name);

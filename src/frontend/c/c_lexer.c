@@ -474,6 +474,29 @@ static const char *pp_expr_skip_space(const char *p, const char *end) {
     return p;
 }
 
+/* Explicit requests for real-mode services before DOS32 enters protected mode. */
+static void dos_pragma(const char *p, const char *end, int line) {
+    const char *kw = pp_expr_skip_space(p, end);
+    p = kw;
+    while (p < end && !is_pp_expr_space(*p)) ++p;
+    if (!cf_str_eq(cf_str_between(kw, p), CF_STR_LIT("dos"))) return;
+    kw = p = pp_expr_skip_space(p, end);
+    while (p < end && !is_pp_expr_space(*p)) ++p;
+    CfStr service = cf_str_between(kw, p);
+    p = pp_expr_skip_space(p, end);
+    while (end > p && is_pp_expr_space(end[-1])) --end;
+    if (cf_str_eq(service, CF_STR_LIT("vga13")) && p == end) {
+        g_cf.dos_vga13 = true;
+    } else if (cf_str_eq(service, CF_STR_LIT("preload"))) {
+        if (end - p < 3 || *p != '"' || end[-1] != '"' ||
+            memchr(p + 1, '"', end - p - 2) || (size_t)(end - p - 2) >= sizeof(g_cf.dos_preload))
+            cf_die(line, "DOS preload expects a quoted path of 1 to 63 bytes");
+        if (g_cf.dos_preload[0]) cf_die(line, "only one DOS preload is supported");
+        memcpy(g_cf.dos_preload, p + 1, end - p - 2);
+        g_cf.dos_preload[end - p - 2] = 0;
+    } else cf_die(line, "expected #pragma cf dos vga13 or #pragma cf dos preload \"path\"");
+}
+
 static void append_macro_chunk(PpBuffer *out, CfStr text, bool separate) {
     if (separate && out->len && text.len) {
         char left = out->data[out->len - 1], right = text.ptr[0];
@@ -1764,6 +1787,8 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                 }
                 const char *r = q;
                 while (r < end && (*r == ' ' || *r == '\t')) r++;
+                if (cf_target_dos32() && end - r > 2 && !memcmp(r, "cf", 2) && is_pp_space(r[2]))
+                    dos_pragma(r + 2, end, line);
                 if ((g_cf.cli_flags & CLI_VERILOG) && (size_t)(end - r) >= 2 && !memcmp(r, "cf", 2) &&
                     (r + 2 == end || r[2] == ' ' || r[2] == '\t')) {
                     r += 2;
@@ -2928,6 +2953,8 @@ static void concat_string_tokens(void) {
 }
 
 void cf_lex_and_preprocess(const char *src, bool use_cli_defines) {
+    g_cf.dos_vga13 = false;
+    g_cf.dos_preload[0] = 0;
     if (g_cf.cli_flags & CLI_VERILOG) cf_hls_pragma_take(UINT32_MAX, CF_HLS_PRAGMA_NONE, NULL);
     if (CF_DEBUG) CF_DEBUG->mark_count = CF_DEBUG->next_mark = 0;
     preprocess_source(src, use_cli_defines);

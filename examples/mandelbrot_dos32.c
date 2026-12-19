@@ -16,6 +16,8 @@
  * 48 iterations.  "hold" (or "HOLD") keeps the image displayed until Esc.
  * On exit the program prints fb=0x<fnv1a64 of the 320x200 VGA bytes>.
  * ========================================================================== */
+#pragma cf dos vga13
+
 #ifndef MANDEL_WIDTH
 #define MANDEL_WIDTH 320
 #endif

@@ -689,6 +689,11 @@ def case_core_native(tmp):
     synth = subprocess.run([CFABRIC, "--rt=synth", c_path], capture_output=True, text=True)
     assert synth.returncode == 0, f"core native under --rt=synth failed: {synth.stderr}"
     assert synth.stdout.strip() == want, f"--rt=synth changed the values: {synth.stdout!r}"
+    # Force an error in the nested C compilation. Wrapping it must preserve
+    # the parser's diagnostic even though cf_die writes into the same buffer.
+    bad = subprocess.run([CFABRIC, "-Dcfrt_mix32=0", c_path], capture_output=True, text=True)
+    assert bad.returncode != 0 and "CORE runtime unit" in bad.stderr, bad
+    assert "expected declaration identifier" in bad.stderr, bad.stderr
     return r.stdout.splitlines()[0], "compiled C"
 
 
@@ -729,6 +734,11 @@ def case_core_exe(tmp):
     run = subprocess.run([exe], capture_output=True, text=True)
     assert run.returncode == 0 and run.stdout.strip() == want, \
         f"core --exe: got {run.stdout!r}, want {want!r}"
+    # Hosted C uses the same source when building the second object.
+    # A stdin source cannot be reopened for this pass.
+    piped = os.path.join(tmp, "core_pipe")
+    subprocess.run([CFABRIC, "--exe", "-o", piped, "-"], input=src, text=True, check=True)
+    assert subprocess.check_output([piped], text=True).strip() == want
     return "linked", "cc"
 
 

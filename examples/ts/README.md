@@ -21,6 +21,14 @@ the ARM64 and x86-64 native backends. Use `--lang=ts` to select it explicitly,
 including for inline source. Use `--lang=microjs` for the legacy translator.
 The default build includes the C frontend used to compile the runtime.
 
+For [32-bit MS-DOS](../../docs/dos32-target.md#typescript-and-console-output),
+run `./cfabric --target=i386-dos -o hello.exe examples/ts/hello.ts`.
+The greeting uses 7 real-mode instructions in a 62-byte MZ file.
+For a 28-byte DOS or CP/M `.COM` use `--arch=8086` or `--arch=z80` with
+`-o hello.com`. These two targets support constant output and exit.
+IA-32 also supports typed control flow with up to 192 bytes of buffered
+output in protected mode.
+
 ## Building a command
 
 Use `./cfabric path/to/main.ts --help` to run a command directly. Build a

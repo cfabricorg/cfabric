@@ -1,10 +1,9 @@
 ; ============================================================================
 ; CFabric 8086 test boot sector
 ;
-; Loads a MS-DOS .COM image from floppy sectors 2.. up to 0x0100:0x0100,
-; installs a minimal INT 21h (DOS) handler on COM1, and far-jumps into the
-; program with CS = DS = ES = SS = 0x0100 and SP = 0xFFFE, exactly as DOS
-; would for a .COM file.
+; Load a .COM or relocation-free MZ image from sector 2 onward. The
+; header stays immediately before the MZ load module. Set SS:SP from
+; the header and supply the PSP in DS and ES for both formats.
 ;
 ; Console output goes to COM1 (QEMU -serial stdio).  AH=4Ch terminates QEMU
 ; through isa-debug-exit (port 0xF4) with the program's AL as the value.
@@ -45,9 +44,9 @@ start:
     mov al, 3
     out dx, al
 
-    ; Read the .COM payload into 0x0100:0x0100 one sector at a time so the
+    ; Read the payload into 0x0100:0x0100 one sector at a time so the
     ; transfer never crosses a floppy track boundary.
-    mov ax, 0x0100
+    mov ax, 0x1000
     mov es, ax
     mov bx, 0x0100          ; ES:BX destination
     mov si, 2               ; next 1-based sector (sector 1 is this boot sector)
@@ -89,9 +88,12 @@ start:
     dec di
     jnz .read_sector
 
-    ; Fixed command line for the harness: " alpha beta" at PSP:0x80.
-    mov ax, 0x0100
-    mov es, ax
+    mov bp, 0x1000
+    cmp word [es:0x100], 'MZ'
+    jne .psp
+    add bp, 2               ; MZ load segment 1012h, PSP 1002h
+.psp:
+    mov es, bp
     mov byte [es:0x80], 11
     mov si, cmdline
     mov di, 0x81
@@ -99,15 +101,20 @@ start:
     cld
     rep movsb
 
-    ; Enter the .COM exactly as DOS does.
-    mov ax, 0x0100
-    mov ds, ax
-    mov es, ax
+    mov ds, bp
+    cmp bp, 0x1000
+    je .com
+    ; The test suite checks the fixed header size and CS:IP separately.
+    mov ax, [0xe0 + 14]
+    add ax, 0x1012
     mov ss, ax
-    mov sp, 0xFFFE
-    xor ax, ax
-    push ax
-    jmp 0x0100:0x0100
+    mov sp, [0xe0 + 16]
+    jmp 0x1012:0
+.com:
+    mov ss, bp
+    mov sp, 0xfffe
+    mov word [0xfffe], 0
+    jmp 0x1000:0x0100
 
 disk_error:
     mov al, 'E'
@@ -151,6 +158,10 @@ int21:
     je .putc
     cmp ah, 0x09
     je .puts
+    cmp ah, 0x40
+    je .write
+    cmp ah, 0x3d
+    je .missing
     cmp ah, 0x01
     je .getc
     cmp ah, 0x08
@@ -170,6 +181,32 @@ int21:
     je .done
     call putc
     jmp .next
+.write:
+    mov si, dx
+    mov ax, cx
+    jcxz .done
+.bytes:
+    mov al, [si]
+    inc si
+    call putc
+    loop .bytes
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    mov ax, cx
+    clc
+    retf 2
+.missing:
+    pop di
+    pop si
+    pop dx
+    pop cx
+    pop bx
+    mov ax, 2
+    stc
+    retf 2
 .getc:
     xor ax, ax              ; no keyboard in the harness: report NUL
     jmp .done

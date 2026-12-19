@@ -225,6 +225,21 @@ def test_bare_metal_x86():
         """, 35),
         ("""
         int kmain(void) {
+            volatile double x = -4294967297.75, y = 8589934591.5;
+            long long a = (long long)x, b = (long long)y;
+            return a == -4294967297LL && b == 8589934591LL ? 42 : 1;
+        }
+        """, 42),
+        ("""
+        double factorial(double n) {
+            int done = n <= 1;
+            if (done) return 1;
+            return n * factorial(n - 1);
+        }
+        int kmain(void) { return (int)factorial(5.0); }
+        """, 120),
+        ("""
+        int kmain(void) {
             double a = 3.5, b = 2.0;
             int r = 0;
             if (a > b) r += 1;

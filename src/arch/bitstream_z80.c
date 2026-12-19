@@ -8,7 +8,7 @@
  *   BC: scratch / loop counter
  *   SP: hardware stack pointer
  *
- * Code base address for CP/M .COM is 0x0100 + 12 (stub) = 0x010C.
+ * CP/M .COM begins at 0x0100 with main or a call to the initializer.
  * ============================================================================ */
 #include "cfabric_ir.h"
 #include "z80_enc.h"
@@ -16,7 +16,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define Z80_CODE_BASE 0x010Cu
+uint16_t cf_cpm_startup_size(void) {
+    return g_cf.init_core_id >= 0 ? 3 : 0;
+}
+
+enum { ZFIX_LABEL, ZFIX_CORE, ZFIX_STRING, ZFIX_PUTS };
 
 typedef struct {
     uint32_t off;     /* offset of 16-bit address immediate in g_cf.jit_buf */
@@ -30,7 +34,7 @@ typedef struct {
 } Z80Arg;
 
 static Z80Buf   s_b;
-static uint16_t s_code_base = 0x010Cu;
+static uint16_t s_code_base;
 static uint32_t s_lbl[MAX_LABELS];
 static Z80Fixup s_fix[MAX_FIXUPS];
 static uint32_t s_fix_cnt;
@@ -41,7 +45,7 @@ static int      s_argc;
 static uint16_t s_frame_bytes;
 
 static void z80_add_fixup(uint32_t off, uint32_t target, uint8_t kind) {
-    if (kind == 1u || kind == 2u) {
+    if (kind != ZFIX_LABEL) {
         if (s_core_fix_cnt >= MAX_FIXUPS) cf_die(0, "Z80: too many core/str fixups");
         s_core_fix[s_core_fix_cnt++] = (Z80Fixup){ off, target, kind };
         return;
@@ -294,9 +298,11 @@ static void z80_emit_core(IPCore *core) {
         }
     }
 
+    uint8_t last_op = OP_NOP;
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
+        if (n->op != OP_NOP) last_op = n->op;
         uint16_t dst_slot = (uint16_t)(core->num_extra_flops + n->next);
         switch (n->op) {
         case OP_NOP:
@@ -641,7 +647,7 @@ static void z80_emit_core(IPCore *core) {
             }
             s_argc = 0;
             z80_call(&s_b, 0u);
-            z80_add_fixup(s_b.off - 2u, (uint32_t)n->imm, 1u);
+            z80_add_fixup(s_b.off - 2u, (uint32_t)n->imm, ZFIX_CORE);
             if (argc > 0) {
                 emit_ex_de_hl();
                 z80_ld_rr_nn(&s_b, Z80_RP_HL, (uint16_t)(argc * 2));
@@ -654,7 +660,7 @@ static void z80_emit_core(IPCore *core) {
         }
         case OP_STR_ADDR:
             z80_ld_rr_nn(&s_b, Z80_RP_HL, 0u);
-            z80_add_fixup(s_b.off - 2u, (uint32_t)n->imm, 2u);
+            z80_add_fixup(s_b.off - 2u, (uint32_t)n->imm, ZFIX_STRING);
             z80_store_hl_slot(dst_slot);
             break;
         case OP_BR_CMP:
@@ -674,7 +680,7 @@ static void z80_emit_core(IPCore *core) {
                 z80_jp_cc(&s_b, Z80_CC_NC, 0u);
             } else if (n->aux == CC_LE) {
                 z80_jp_cc(&s_b, Z80_CC_C, 0u);
-                z80_add_fixup(s_b.off - 2u, (uint32_t)n->imm, 0u);
+                z80_add_fixup(s_b.off - 2u, (uint32_t)n->imm, ZFIX_LABEL);
                 z80_jp_cc(&s_b, Z80_CC_Z, 0u);
             } else if (n->aux == CC_GT) {
                 z80_jr_cc(&s_b, Z80_CC_C, 5);
@@ -683,7 +689,7 @@ static void z80_emit_core(IPCore *core) {
             } else {
                 z80_jp_cc(&s_b, Z80_CC_C, 0u);
             }
-            z80_add_fixup(s_b.off - 2u, (uint32_t)n->imm, 0u);
+            z80_add_fixup(s_b.off - 2u, (uint32_t)n->imm, ZFIX_LABEL);
             break;
         }
         case OP_EXTERN_CALL: {
@@ -699,7 +705,10 @@ static void z80_emit_core(IPCore *core) {
                 if (s_argc > 0) {
                     z80_load_slot_hl((uint16_t)(core->num_extra_flops + g_cf.nodes[s_args[0].wire].next));
                 }
-                if (g_cf.z80_is_gb) {
+                if (cf_target_cpm() && s_argc == 1 && cf_console_puts(&g_cf.externs[n->imm])) {
+                    z80_call(&s_b, 0);
+                    z80_add_fixup(s_b.off - 2, 0, ZFIX_PUTS);
+                } else if (g_cf.z80_is_gb) {
                     /* Game Boy Serial port: SB ($FF01) = L, SC ($FF02) = 0x81 */
                     z80_ld_r_r(&s_b, Z80_R_A, Z80_R_L);
                     sm83_ldh_n_a(&s_b, 0x01u);
@@ -718,7 +727,7 @@ static void z80_emit_core(IPCore *core) {
         }
         case OP_JMP:
             z80_jp(&s_b, 0u);
-            z80_add_fixup(s_b.off - 2u, (uint32_t)n->imm, 0u);
+            z80_add_fixup(s_b.off - 2u, (uint32_t)n->imm, ZFIX_LABEL);
             break;
         case OP_BRNZ:
         case OP_BRZ:
@@ -726,7 +735,7 @@ static void z80_emit_core(IPCore *core) {
             z80_ld_r_r(&s_b, Z80_R_A, Z80_R_H);
             z80_or_r(&s_b, Z80_R_L);
             z80_jp_cc(&s_b, (n->op == OP_BRNZ) ? Z80_CC_NZ : Z80_CC_Z, 0u);
-            z80_add_fixup(s_b.off - 2u, (uint32_t)n->imm, 0u);
+            z80_add_fixup(s_b.off - 2u, (uint32_t)n->imm, ZFIX_LABEL);
             break;
         case OP_RET:
             if (n->in0 != 0xffffu) {
@@ -741,7 +750,7 @@ static void z80_emit_core(IPCore *core) {
         }
     }
 
-    emit_epilogue();
+    if (last_op != OP_RET) emit_epilogue();
 
     for (uint32_t f = 0; f < s_fix_cnt; f++) {
         uint16_t addr = (uint16_t)(s_code_base + s_lbl[s_fix[f].target]);
@@ -750,20 +759,57 @@ static void z80_emit_core(IPCore *core) {
     }
 }
 
+static void cpm_putchar(uint8_t c) {
+    z80_ld_r_n(&s_b, Z80_R_E, c);
+    z80_ld_r_n(&s_b, Z80_R_C, 2);
+    z80_call(&s_b, 5);
+}
+
+static void emit_cpm_puts(uint32_t puts_off) {
+    /* HL points to an ASCIIZ string. BDOS 2 may clobber HL. */
+    z80_ld_r_r(&s_b, Z80_R_A, Z80_R_HL_IND);
+    z80_or_r(&s_b, Z80_R_A);
+    z80_jr_cc(&s_b, Z80_CC_Z, 0);
+    uint32_t newline = s_b.off;
+    z80_inc_rr(&s_b, Z80_RP_HL);
+    z80_push(&s_b, Z80_QQ_HL);
+    z80_ld_r_r(&s_b, Z80_R_E, Z80_R_A);
+    z80_ld_r_n(&s_b, Z80_R_C, 2);
+    z80_call(&s_b, 5);
+    z80_pop(&s_b, Z80_QQ_HL);
+    z80_jr(&s_b, (int8_t)(puts_off - s_b.off - 2));
+    s_b.buf[newline - 1] = (uint8_t)(s_b.off - newline);
+    cpm_putchar('\r');
+    cpm_putchar('\n');
+    z80_ld_rr_nn(&s_b, Z80_RP_HL, 0);
+    z80_ret(&s_b);
+}
+
 void cf_bitstream_emit_z80(void) {
     s_b.buf = g_cf.jit_buf;
     s_b.off = 0;
     s_b.cap = JIT_BUF_SIZE;
-    s_code_base = g_cf.z80_code_base ? g_cf.z80_code_base : Z80_CODE_BASE;
+    s_code_base = cf_target_cpm() ? 0x100 + cf_cpm_startup_size() : g_cf.z80_code_base;
     s_core_fix_cnt = 0;
 
+    int entry = cf_target_cpm() ? g_cf.main_core_id : -1;
+    if (entry >= 0) z80_emit_core(&g_cf.cores[entry]);
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
-        if (g_cf.cores[c].is_defined) z80_emit_core(&g_cf.cores[c]);
+        if ((int)c != entry && cf_core_has_body(&g_cf.cores[c])) z80_emit_core(&g_cf.cores[c]);
+    }
+    uint32_t puts_off = s_b.off;
+    for (uint32_t f = 0; f < s_core_fix_cnt; ++f) {
+        if (s_core_fix[f].kind != ZFIX_PUTS) continue;
+        emit_cpm_puts(puts_off);
+        break;
     }
     for (uint32_t f = 0; f < s_core_fix_cnt; f++) {
-        uint16_t addr = (s_core_fix[f].kind == 1u)
-            ? (uint16_t)(s_code_base + g_cf.cores[s_core_fix[f].target].jit_offset)
-            : (uint16_t)(s_code_base + s_b.off + s_core_fix[f].target);
+        uint16_t addr;
+        if (s_core_fix[f].kind == ZFIX_CORE)
+            addr = s_code_base + g_cf.cores[s_core_fix[f].target].jit_offset;
+        else if (s_core_fix[f].kind == ZFIX_PUTS)
+            addr = s_code_base + puts_off;
+        else addr = s_code_base + s_b.off + s_core_fix[f].target;
         s_b.buf[s_core_fix[f].off]     = (uint8_t)(addr & 0xffu);
         s_b.buf[s_core_fix[f].off + 1] = (uint8_t)((addr >> 8) & 0xffu);
     }

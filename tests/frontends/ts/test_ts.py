@@ -25,6 +25,13 @@ def run(*args, expected=0, error="", stdout="", no_opt=False, program=COMPILER):
 
 
 def test_cli():
+    for options in (["--lang=ts"], ["-x", "ts", "-"]):
+        piped = subprocess.run([COMPILER, *options], input='console.log("pipe");',
+                               text=True, capture_output=True, timeout=10)
+        assert piped.returncode == 0 and piped.stdout == "pipe\n", piped
+    parsed = subprocess.run([COMPILER, "--parse-only", "--lang=ts", "-"],
+                            input="const x: number = 42;", text=True, capture_output=True, timeout=10)
+    assert parsed.returncode == 0, parsed
     run("--lang=ts", "-e", """
         const max = 16_000_000;
         console.log(max, 1_2.3_4e0_2, 0xff_ff, 1_2_3n);
@@ -66,6 +73,41 @@ def test_cli():
         ('function f(): void {} console.log("value: " + f());', "cannot convert void to string"),
     ):
         run("--lang=ts", "-e", source, expected=1, error=error)
+
+
+def test_dos32():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = root / "hi.ts"
+        source.write_text('console.log("Hello, world!");\n')
+        result = subprocess.run([COMPILER, "--os=dos", "--target=i386-dos", "hi.ts"],
+                                cwd=root, env=dict(os.environ, CF_RT_CORE_TRACE="1"),
+                                capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0 and "[rt-core]" not in result.stderr, result
+        image = (root / "a.exe").read_bytes()
+        assert image.startswith(b"MZ") and image.endswith(b"Hello, world!\r\n$")
+
+        piped = subprocess.run([COMPILER, "--lang=ts", "--target=i386-dos", "-", "-o", "pipe.exe"],
+                               input=source.read_text(), cwd=root, capture_output=True, text=True, timeout=10)
+        assert piped.returncode == 0 and (root / "pipe.exe").read_bytes() == image, piped
+        assert len(image) == 62
+        for arch in ("8086", "z80"):
+            com = root / f"{arch}.com"
+            run(f"--arch={arch}", "-o", com, source)
+            assert len(com.read_bytes()) == 28 and com.read_bytes().endswith(image[46:])
+
+        binary = root / "hi.exe"
+        source.write_text('console.log(`Hello, ${"DOS"}!`);\n')
+        run("--target=i386-dos", source, "-o", binary, no_opt=True)
+        assert binary.read_bytes().endswith(b"Hello, DOS!\r\n$")
+        for code, error in (
+            ('console.log("a\\0b");', "ASCII text without NUL"),
+            ('console.log(JSON.stringify({x: 1}));', "i386-dos has no hosted TypeScript runtime"),
+            ('console.log("oops);', "unterminated string literal"),
+        ):
+            run("--target=i386-dos", "--lang=ts", "-o", root / "bad.exe", "-e", code,
+                expected=1, error=error)
+            assert not (root / "bad.exe").exists()
 
 
 def test_scalar_object():
@@ -3885,6 +3927,7 @@ def test_rt_mode():
 if __name__ == "__main__":
     if platform.machine().lower() in ("arm64", "aarch64", "x86_64", "amd64"):
         test_cli()
+        test_dos32()
         test_scalar_object()
         test_executable_size()
         test_unused_call_results()

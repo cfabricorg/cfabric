@@ -48,6 +48,15 @@ static bool plain_log_literal(TsToken token) {
     return true;
 }
 
+static void log_c_string(TsParser *p, uint32_t offset, int line) {
+    CType pointer = {.base = TY_I8, .ptr_depth = 1};
+    int id = register_extern(CF_STR_LIT("puts"), abi_type(cf_target_8086() ? TY_I16 : TY_I32), &pointer, 1, line);
+    TsValue text = ts_value(TY_I8, string_address(p, offset));
+    TsSignature sig = call_signature(OP_EXTERN_CALL, id);
+    sig.result = TY_VOID; /* console.log discards puts' integer result. */
+    emit_call(p, OP_EXTERN_CALL, id, sig, &text);
+}
+
 static void console_spread(TsParser *p, bool error, TsValue prefix) {
     TsValue args = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
     if (prefix.type != TY_VOID) append_array_item(p, args, materialize(p, prefix), p->lex.token.line);
@@ -71,10 +80,7 @@ static void console_log(TsParser *p) {
             /* Keep the native puts hook for a single C-compatible literal. */
             p->lex = next;
             console_log_end(p);
-            CType pointer = {.base = TY_I8, .ptr_depth = 1};
-            int id = register_extern(CF_STR_LIT("puts"), abi_type(TY_I32), &pointer, 1, token.line);
-            TsValue text = ts_value(TY_I8, string_address(p, store_string(token)));
-            emit_call(p, OP_EXTERN_CALL, id, call_signature(OP_EXTERN_CALL, id), &text);
+            log_c_string(p, store_string(token), token.line);
             return;
         }
     }
@@ -102,6 +108,22 @@ static void console_log(TsParser *p) {
             emit_parts(p, count, true);
             return;
         }
+    }
+    if ((cf_target_dos32() || g_cf.console_only) && string_is_literal(value)) {
+        /* Templates and concatenations can fold to a UTF-16 literal. The
+         * DOS stub accepts the same byte strings as the puts path above. */
+        uint32_t src = g_cf.nodes[value.wire].imm;
+        size_t length = literal_string(src)->length;
+        uint32_t offset = cf_reserve_literal(length + 1);
+        const uint16_t *text = literal_string(src)->text;
+        for (size_t i = 0; i < length; i++) {
+            if (!text[i] || text[i] > 127)
+                ts_die(token.line, "freestanding console.log requires ASCII text without NUL bytes");
+            g_cf.str_pool[offset + i] = (char)text[i];
+        }
+        g_cf.str_pool[offset + length] = 0;
+        log_c_string(p, offset, token.line);
+        return;
     }
     runtime_call(p, CF_STR_LIT("__cf_ts_string_log"), TY_VOID, &value, 1);
     release_value(p, value);

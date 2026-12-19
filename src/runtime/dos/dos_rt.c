@@ -514,14 +514,6 @@ int vsnprintf(char *dst, unsigned int cap, const char *fmt, va_list ap) {
 }
 #endif /* CF_DOS_NEED_FMT */
 
-#ifdef CF_DOS_NEED_PUTS
-int puts(const char *s) {
-    while (*s) putchar(*s++);
-    putchar('\n');
-    return 0;
-}
-#endif
-
 #ifdef CF_DOS_NEED_FILE
 /* ------------------------------------------------------------------------- */
 /* stdio.h file handles (DOS INT 21h handle services)                      */

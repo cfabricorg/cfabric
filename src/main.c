@@ -148,6 +148,7 @@ static void dump_size_report(void) {
     uint32_t count = 0;
     for (uint32_t i = 0; i < g_cf.core_count; i++) {
         const IPCore *core = &g_cf.cores[i];
+        if (g_cf.console_code_len && (int)i != g_cf.main_core_id) continue;
         if (core->is_defined && core->jit_offset < g_cf.jit_len)
             entries[count++] = (SizeEntry){i, core->jit_offset, 0};
     }
@@ -213,7 +214,7 @@ static void dump_disasm(void) {
 static void print_usage(void) {
     fprintf(stderr,
         "CFabric — Quad-target (ARM64, x86-64, RISC-V 64 & wasm32) C99 Compiler & Micro-JIT\n"
-        "Usage: cfabric [options] <file.c|file.s> [prog_args...]\n"
+        "Usage: cfabric [options] <file.c|file.ts|file.s|-> [prog_args...]\n"
         "       cfabric [options] -e \"<c_code>\"\n"
         "Options:\n"
         "  --arch=arm64|x64|rv64|wasm  Target ISA (default: %s)\n"
@@ -221,7 +222,7 @@ static void print_usage(void) {
         "  --arch=i686|i386          32-bit IA-32 (i686 adds cmov/bswap/fcmov)\n"
         "  --cpu=i686|i386           IA-32 instruction level\n"
         "  --target=x86_64-windows   Cross-compile Windows x64 (PE32+/COFF)\n"
-        "  --target=i386-dos         MS-DOS 32-bit protected-mode MZ .EXE (DOSBox)\n"
+        "  --target=i386-dos         MS-DOS MZ .EXE (direct console or IA-32 protected mode)\n"
         "  --target=<arch>-<os>[-abi] Select a target triple (e.g. aarch64-freebsd)\n"
         "  --os=windows|linux|macos|freebsd|netbsd|openbsd|dragonfly|dos\n"
         "                            Target the named operating system ABI\n"
@@ -246,6 +247,7 @@ static void print_usage(void) {
         "  --gpu-persistent-dump   Emit the persistent kernel form (testing)\n"
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
+        "  -                      Read source from stdin (default C, --lang=ts for TypeScript)\n"
         "  --lang=<name>          Select frontend (auto by extension, asm for assembly)\n"
 #if CF_LEGACY_MICRO
         "  -ea / -da              Enable / disable Java assertions (default disabled)\n"
@@ -1374,6 +1376,7 @@ typedef struct {
     /* A CORE capability adds a second object to the link, which the early link
      * below cannot know about; its presence also disables that early start. */
     bool rt_core;
+    const char *source;
     CfLanguage lang;
     char temp_dir[PATH_MAX];
     char object_path[PATH_MAX + sizeof("/program.o")];
@@ -1455,7 +1458,7 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
  * second object: bound by the host linker rather than by cf_add_symbol(), which
  * is what --link and the JIT do. Returns 1 on failure and leaves `path` empty
  * when the program names no CORE capability. */
-static int write_core_object(const char *input, CfLanguage lang, const char *dir,
+static int write_core_object(const char *source, CfLanguage lang, const char *dir,
                              char *path, size_t capacity) {
     /* The object writer re-emits through the same bitstream, which needs the
      * fabric slab; a multi-input link never initialised it. */
@@ -1464,8 +1467,7 @@ static int write_core_object(const char *input, CfLanguage lang, const char *dir
     if (lang == CF_LANG_TS) {
         unit = cf_rt_core_group_text(CF_RT_GROUP_TS);
     } else {
-        const char *source = (g_cf.cli_flags & CLI_INLINE_CODE) ? input : cf_load_source(input);
-        if (!source) return 1;
+        /* Reuse the translation unit. A pipe cannot be opened a second time. */
         unit = cf_rt_core_unit_text(source);
     }
     if (!unit) return 0;
@@ -1659,7 +1661,7 @@ static int write_hosted(const char *input, const char *output, bool object,
         if (CF_DEBUG) cf_debug_end();
         char core_object[PATH_MAX + sizeof("/cf_rt_core.o")] = "";
         if (rc == 0 && pending && pending->rt_core)
-            rc = write_core_object(input, pending->lang, temp_dir,
+            rc = write_core_object(pending->source, pending->lang, temp_dir,
                                    core_object, sizeof core_object);
         if (rc == 0 && want_par) {
             snprintf(par_rt_path, sizeof(par_rt_path), "%s/cf_par_rt.c", temp_dir);
@@ -2145,6 +2147,7 @@ int main(int argc, char **argv) {
     int      gpu_nargs = 0;
     unsigned gpu_threads = 1;
     const char *input_arg = NULL;
+    CfLanguage stdin_language = CF_LANG_AUTO;
     const char *out_path  = NULL;
     int prog_arg_start    = argc;
     char *link_inputs[256];
@@ -2266,7 +2269,8 @@ int main(int argc, char **argv) {
                 if (i + 1 >= argc || argv[i + 1][0] == '-') cf_die(0, "-x requires a language");
                 i++;
             }
-            /* Consume the language switch and keep the usual input detection. */
+            /* Keep extension detection for files. A stream has no suffix. */
+            stdin_language = cf_frontend_parse(a[2] ? a + 2 : argv[i]);
             continue;
         }
         if ((compile_only || dependency_scan) && !native_inputs && is_link_option(a)) {
@@ -2653,7 +2657,7 @@ int main(int argc, char **argv) {
             }
             continue;
         }
-        if ((g_cf.cli_flags & CLI_HOSTED_OBJ) && a[0] == '-') cf_die(0, "unsupported option '%s'", a);
+        if ((g_cf.cli_flags & CLI_HOSTED_OBJ) && a[0] == '-' && a[1]) cf_die(0, "unsupported option '%s'", a);
         if (input_arg) cf_die(0, "-c expects a single input");
         input_arg = a;
     }
@@ -2674,6 +2678,15 @@ int main(int argc, char **argv) {
         free(native_inputs);
         return 0;
     }
+    /* A redirected regular file or a pipe can supply the sole translation
+     * unit. An interactive invocation still shows usage unless given '-'. */
+    if (!input_arg && !native_inputs && !link_mode) {
+        struct stat st;
+        if (fstat(STDIN_FILENO, &st) == 0 && (S_ISFIFO(st.st_mode) || S_ISREG(st.st_mode)))
+            input_arg = "-";
+    }
+    bool stdin_source = input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE) && !strcmp(input_arg, "-");
+    if (stdin_source && g_language == CF_LANG_AUTO) g_language = stdin_language;
     bool gpu_mode = (g_cf.target_arch == ARCH_CUDA || g_cf.target_arch == ARCH_HIP ||
                      g_cf.target_arch == ARCH_METAL);
 #if CF_FRONTEND_VALA
@@ -2734,7 +2747,6 @@ int main(int argc, char **argv) {
         if (g_cf.target_arch != ARCH_X86)
             cf_die(0, "MS-DOS target requires --arch=i686 (IA-32 protected mode)");
         g_cf.cli_flags |= CLI_BARE_METAL;
-        if (!out_path) out_path = "a.exe";
     }
     bool special_output = gpu_mode || g_cf.target_arch == ARCH_WASM ||
                           g_cf.target_arch == ARCH_LLVM ||
@@ -2750,14 +2762,14 @@ int main(int argc, char **argv) {
          * Here each argument is an independent translation unit. */
         const char *input = input_arg;
         for (;;) {
-            if (input_language(input) != CF_LANG_TS || (!inlined && input[0] == '-'))
+            if (input_language(input) != CF_LANG_TS || (!inlined && input[0] == '-' && input[1]))
                 cf_die(0, "--parse-only requires TypeScript input");
             const char *text = inlined ? input : cf_load_source(input);
             if (!text) {
                 fprintf(stderr, "%s\n", g_cf.last_err);
                 return 1;
             }
-            ts_parse_file(text, inlined ? NULL : input);
+            ts_parse_file(text, inlined ? NULL : !strcmp(input, "-") ? "<stdin>" : input);
             if (prog_arg_start == argc) break;
             input = argv[prog_arg_start++];
         }
@@ -2852,19 +2864,6 @@ int main(int argc, char **argv) {
         g_cf.pdp11_rt11 = (out_path != NULL &&
                            (path_ends_with(out_path, ".sav") ||
                             path_ends_with(out_path, ".SAV"))) ? 1u : 0u;
-    if (g_cf.target_arch == ARCH_Z80) {
-        g_cf.z80_code_base = 0x010Cu;
-        if (out_path) {
-            size_t olen = strlen(out_path);
-            if (olen >= 4 && strcmp(out_path + olen - 4, ".sna") == 0)
-                g_cf.z80_code_base = 0x8000u;
-            else if (olen >= 4 && strcmp(out_path + olen - 4, ".rom") == 0)
-                g_cf.z80_code_base = 0x4011u;
-            else if (olen >= 3 && strcmp(out_path + olen - 3, ".gb") == 0)
-                g_cf.z80_is_gb = 1u;
-        }
-        if (g_cf.z80_is_gb) g_cf.z80_code_base = 0x015Du;
-    }
     if (g_cf.target_arch == ARCH_6502) {
         g_cf.m6502_target = 0u;
         g_cf.m6502_code_base = 0x0810u;
@@ -2902,9 +2901,6 @@ int main(int argc, char **argv) {
             }
         }
     }
-    if (g_cf.target_arch == ARCH_I8086)
-        g_cf.i8086_code_base = i8086_exe_path(out_path) ? I8086_EXE_CODE_ORG
-                                                        : I8086_COM_CODE_ORG;
 #if CF_FRONTEND_VALA
     bool vala_source = (input_arg && input_language(input_arg) == CF_LANG_VALA) ||
         ((g_cf.cli_flags & CLI_INLINE_CODE) && g_language == CF_LANG_VALA) ||
@@ -3029,11 +3025,26 @@ int main(int argc, char **argv) {
         prog_arg_start = argc;
         if (gpu_mode) g_cf.cli_flags |= CLI_GPU_DUMP;
     }
-    if (g_cf.target_arch == ARCH_LLVM) {
-        if (prog_arg_start < argc) cf_die(0, "--arch=llvm accepts one input and no program arguments");
-        if (out_path && input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input_arg, out_path))
-            cf_die(0, "output '%s' is the input source file", out_path);
+    if (g_cf.target_arch == ARCH_Z80) {
+        g_cf.z80_code_base = 0u;
+        if (out_path) {
+            size_t olen = strlen(out_path);
+            if (olen >= 4 && strcmp(out_path + olen - 4, ".sna") == 0)
+                g_cf.z80_code_base = 0x8000u;
+            else if (olen >= 4 && strcmp(out_path + olen - 4, ".rom") == 0)
+                g_cf.z80_code_base = 0x4011u;
+            else if (olen >= 3 && strcmp(out_path + olen - 3, ".gb") == 0)
+                g_cf.z80_is_gb = 1u;
+        }
+        if (g_cf.z80_is_gb) g_cf.z80_code_base = 0x015Du;
     }
+    if (cf_target_8086()) g_cf.i8086_exe = i8086_exe_path(out_path);
+    if (cf_target_dos32() && !out_path) out_path = "a.exe";
+    if (g_cf.target_arch == ARCH_LLVM && prog_arg_start < argc)
+        cf_die(0, "--arch=llvm accepts one input and no program arguments");
+    if ((g_cf.target_arch == ARCH_LLVM || cf_target_dos32()) && out_path && input_arg &&
+        !(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input_arg, out_path))
+        cf_die(0, "output '%s' is the input source file", out_path);
     CfLanguage rt_lang = (g_cf.cli_flags & CLI_INLINE_CODE) ? g_language
                        : (input_arg ? input_language(input_arg) : CF_LANG_AUTO);
     /* The TypeScript runtime has one form now: the catalog's. */
@@ -3097,7 +3108,7 @@ int main(int argc, char **argv) {
                 cf_die(0, "Windows supports x86-64, ARM64 and IA-32");
             die_trailing_args(argc, argv, prog_arg_start);
             if (!out_path && input_arg && object) {
-                const char *source_name = (g_cf.cli_flags & CLI_INLINE_CODE) ? "a" : input_arg;
+                const char *source_name = (stdin_source || (g_cf.cli_flags & CLI_INLINE_CODE)) ? "a" : input_arg;
                 const char *slash = strrchr(source_name, '/');
                 const char *name = slash ? slash + 1 : source_name;
                 const char *suffix = strrchr(name, '.');
@@ -3118,7 +3129,7 @@ int main(int argc, char **argv) {
             cf_die(0, "%s is unavailable for this architecture and object format", hosted_mode);
         die_trailing_args(argc, argv, prog_arg_start);
         if (!out_path && input_arg && object) {
-            const char *source_name = (g_cf.cli_flags & CLI_INLINE_CODE) ? "a" : input_arg;
+            const char *source_name = (stdin_source || (g_cf.cli_flags & CLI_INLINE_CODE)) ? "a" : input_arg;
             const char *slash = strrchr(source_name, '/');
             const char *name = slash ? slash + 1 : source_name;
             const char *suffix = strrchr(name, '.');
@@ -3225,10 +3236,11 @@ int main(int argc, char **argv) {
         g_cf.cli_flags |= CLI_GC_FUNCTIONS;
 #endif
 
-    /* Batched TS programs can fill more than a single IR unit's slab.
-     * Reserve virtual address space before binding the runtime by address. */
-    if (rt_lang == CF_LANG_TS && !(g_cf.cli_flags & CLI_HOSTED))
-        g_cf.jit_slab_size = 4u * JIT_BUF_SIZE;
+    /* Only JIT programs bind the TS runtime by address. Freestanding
+     * images cannot call into the compiler's slab. */
+    bool ts_jit = rt_lang == CF_LANG_TS && !special_output && !(g_cf.cli_flags & CLI_HOSTED) &&
+                  (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64);
+    if (ts_jit) g_cf.jit_slab_size = 4u * JIT_BUF_SIZE;
     if (cf_fabric_init() != 0) {
         fprintf(stderr, "cfabric: failed to initialize JIT fabric\n");
         return 1;
@@ -3263,6 +3275,7 @@ int main(int argc, char **argv) {
                         ((lang == CF_LANG_C && source && cf_rt_core_used(source)) ||
                          lang == CF_LANG_TS);
     hosted_pending_begin(&pending, input_arg, out_path, lang, object, rt_core_used);
+    pending.source = source;
     /* A HolyC #exe block can print during compilation. Keep stdout a valid
      * LLVM module when piping it to a file or another tool. */
     int llvm_stdout = -1;
@@ -3293,10 +3306,11 @@ int main(int argc, char **argv) {
             cf_rt_core_prepare(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : input_arg);
 #endif
 #if CF_FRONTEND_TS
-        if (lang == CF_LANG_TS && !(g_cf.cli_flags & CLI_HOSTED))
+        if (ts_jit)
             cf_rt_core_prepare_group(CF_RT_GROUP_TS, "<ts runtime>");
 #endif
-        cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : input_arg);
+        cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL :
+                            stdin_source ? "<stdin>" : input_arg);
     }
     /* A typed TS unit can lower entirely to native operations. Only the
      * runtime helpers registered during lowering require a second object. */
@@ -3467,7 +3481,9 @@ int main(int argc, char **argv) {
     if (g_cf.cli_flags & CLI_BARE_METAL) {
         if (!out_path) cf_die(0, "--bare-metal requires -o <output_path>");
         check_debug_output(out_path);
-        if (g_cf.target_arch == ARCH_ARM64) {
+        if (g_cf.console_code_len) {
+            cf_write_console_program(out_path);
+        } else if (g_cf.target_arch == ARCH_ARM64) {
             if (!cf_write_file(out_path, g_cf.jit_buf, g_cf.jit_len))
                 cf_die(0, "cannot write '%s': %s", out_path, strerror(errno));
         } else if (g_cf.target_arch == ARCH_RV64) {
@@ -3596,7 +3612,12 @@ int main(int argc, char **argv) {
                 cf_dwarf_image(out_path, debug_path);
             cf_debug_end();
         }
-        if (g_cf.cli_flags & CLI_DUMP_STATS) {
+        if ((g_cf.cli_flags & CLI_DUMP_STATS) && g_cf.console_code_len) {
+            unsigned header = (cf_target_dos32() || g_cf.i8086_exe) ? 32 : 0;
+            fprintf(stderr, "[CFabric %s] compile=%.1f us | code=%u B | text=%u B | header=%u B | file=%u B | out=%s\n",
+                    arch_label(g_cf.target_arch), (double)g_cf.compile_ns / 1000.0, g_cf.console_code_len,
+                    g_cf.jit_len - g_cf.console_code_len, header, g_cf.jit_len + header, out_path);
+        } else if (g_cf.cli_flags & CLI_DUMP_STATS) {
             fprintf(stderr, "[CFabric Bare-Metal %s] compile=%.1f us | code=%u B | cores=%u | out=%s\n",
                     arch_label(g_cf.target_arch),
                     (double)g_cf.compile_ns / 1000.0, g_cf.jit_len, g_cf.core_count, out_path);

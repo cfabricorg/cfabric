@@ -303,14 +303,18 @@ static int compile_unit(char *text, const char *unit_name) {
     if (setjmp(g_cf.err_jmpbuf) != 0) {
         if (getenv("CF_RT_CORE_TRACE"))
             fprintf(stderr, "[rt-core] unit error: '%s'\n", g_cf.last_err);
+        /* cf_die formats into last_err, so preserve the nested diagnostic first. */
+        char error[sizeof(g_cf.last_err)];
+        memcpy(error, g_cf.last_err, sizeof(error));
+        const char *detail = !strncmp(error, "cfabric: ", 9) ? error + 9 : error;
+        free(text);
         g_cf.jit_buf       = saved_buf;
         g_cf.jit_unit_data = saved_unit;
         g_cf.lib_mode      = saved_lib;
         g_cf.cli_flags     = saved_flags;
         g_cf.data_base     = saved_data0;
         memcpy(&g_cf.err_jmpbuf, &saved_jmp, sizeof(jmp_buf));
-        cf_die(0, "the CORE runtime unit does not compile: %s",
-               g_cf.last_err[0] ? g_cf.last_err : "syntax error");
+        cf_die(0, "the CORE runtime unit does not compile: %s", *detail ? detail : "syntax error");
     }
 
     g_cf.jit_buf       = g_cf.jit_slab_cur;
@@ -331,9 +335,9 @@ static int compile_unit(char *text, const char *unit_name) {
     cf_frontend_compile(CF_LANG_C, text, unit_name);
     int64_t unit_ms = cf_now_ns() - unit_t0;
     s_unit_ns += unit_ms;
-    free(text);
     cf_fabric_flush_icache(g_cf.jit_buf, g_cf.jit_len);
     bind_unit_symbols(g_cf.jit_buf);
+    free(text);
 
     if (getenv("CF_RT_CORE_TRACE"))
         fprintf(stderr, "[rt-core] unit %s: %u bytes, %.2f ms\n",

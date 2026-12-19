@@ -42,7 +42,14 @@ Overview of classic 8-bit computer graphics hardware, focusing on Z80-based mach
 - **Example**: [examples/mandelbrot_msx.c](file:///Users/lasarux/ai/projects/compilers/cfabric/examples/mandelbrot_msx.c)
 
 ### 3. CP/M ASCII (`.com` via `cfabric --arch=z80 -o out.com`)
-- Uses BDOS `CALL 0x0005` (`C=2` for `putchar`, `C=0` for exit) at `ORG 0x0100`.
+- CP/M starts at `ORG 0x0100` and supplies the return address. The compiler
+  puts `main` first, preceded only by a call to the initializer when needed.
+- Constant output uses BDOS function 9 for strings and function 2 for
+  single bytes or strings containing `$`. For example,
+  `./cfabric --arch=z80 -o hello.com examples/ts/hello.ts` emits 28 bytes.
+  The five instructions are `ld de, message`, `ld c, 9`, `call 5`,
+  `ld hl, 0` and `ret`. The message includes CRLF and a final `$`.
+  See [console image measurements](dos32-target.md#typescript-and-console-output).
 - **Example**: [examples/mandelbrot_z80.c](file:///Users/lasarux/ai/projects/compilers/cfabric/examples/mandelbrot_z80.c) (72×23 Q4.6 fixed-point Mandelbrot)
 
 ---
@@ -59,7 +66,7 @@ Overview of classic 8-bit computer graphics hardware, focusing on Z80-based mach
 ### Output Formats (Selected by `-o` Extension)
 | Extension | Target | Load / Entry Address |
 | :--- | :--- | :--- |
-| `.com` | CP/M binary | `0x0100` (code at `0x010C`, exits via BDOS `C=0`) |
+| `.com` | CP/M binary | `0x0100` (optional initializer call, then `main` and `RET`) |
 | `.sna` | ZX Spectrum 48K snapshot | `0x8000` (48 KB RAM `0x4000–0xFFFF`, `SP=0xFF00`) |
 | `.rom` | MSX1 16 KB cartridge ROM | `0x4011` (`"AB"` header at `0x4000`, `DI` + `CALL main`) |
 | `.gb` | Nintendo Game Boy 32 KB ROM | `0x015D` (Nintendo logo + checksums at `0x0100–0x014F`, `SP=0xDFFF`) |

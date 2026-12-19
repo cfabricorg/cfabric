@@ -636,11 +636,11 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
     if (ty_is_wide_int(to)) {
         if (ty_is_float(from)) {
             bool signed_wide = !ty_is_unsigned(to);
-            if (signed_wide && !cf_target_8086())
+            if (signed_wide && !cf_target_8086() && g_cf.target_arch != ARCH_X86)
                 cf_die((int)cur_line(), "signed wide integer from floating point is not implemented yet");
             /* hi = trunc(d / 2^lb); lo = trunc(d - hi*2^lb).  Both halves are
              * in the word's unsigned range, which FTOU handles.  For a signed
-             * 8086 long convert the magnitude, then two's-complement it. */
+             * result convert the magnitude, then two's-complement it. */
             uint16_t d = coerce_wire(w, from, make_type(TY_F64));
             uint16_t neg_wire = 0;
             if (signed_wide) {

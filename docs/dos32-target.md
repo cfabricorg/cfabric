@@ -1,113 +1,152 @@
-# 32-bit MS-DOS protected-mode target
+# MS-DOS on IA-32
 
-`cfabric --target=i386-dos` (also `--arch=i386-dos`, `--arch=i686-dos`,
-`--target=i686-dos`, or `--os=dos --arch=i386|i686`) compiles the IA-32 C
-subset to a compact **MS-DOS MZ `.EXE` that runs in 32-bit protected mode**
-without DPMI, CWSDPMI, VCPI or any external protected-mode host. It targets
-DOSBox classic 0.74-3 and real-mode DOS systems with a 386 or newer CPU.
-
-The target uses the existing IA-32 emitter (`src/arch/bitstream_x86.c`) in
-ILP32 mode: 32-bit `int`, `long`, pointers and `size_t`; 64-bit integers are
-lowered to two 32-bit limbs. The MZ writer and real-mode startup stub live in
-`src/arch/bm_x86.c` and `src/arch/dos32_stub.asm`, assembled into
-`src/arch/dos32_stub.inc` by `tools/gen_dos32_stub.py`.
+`cfabric --target=i386-dos` writes a relocation-free DOS MZ executable.
+It accepts freestanding C and a subset of TypeScript. The aliases
+`--arch=i386-dos`, `--arch=i686-dos`, `--target=i686-dos` and
+`--os=dos --arch=i386|i686` select the same target. The default file is
+`a.exe`.
 
 ```sh
-./cfabric --target=i386-dos -o hello.exe hello.c
+./cfabric --target=i386-dos --stats -o hello.exe examples/ts/hello.ts
 ./cfabric --target=i386-dos -o build/gb/GBDOS.EXE examples/c/gameboy/gb_dos.c
 ./cfabric --target=i386-dos -o build/dos32/MANDEL.EXE examples/mandelbrot_dos32.c
 
-make gb-dos                     # build build/gb/GBDOS.EXE
-make dos32-mandelbrot           # build build/dos32/MANDEL.EXE
-make dos32-mandelbrot-run       # build and launch the native VGA Mandelbrot demo
-make test-dos32-dosbox          # DOSBox smoke + front-end tests
+make test-console-images
+make gb-dos
+make dos32-mandelbrot
 ```
 
-`--os=dos` and `--target=i386-dos` select a flat compact image with no ELF,
-PE or hosted runtime layer. The default output is `a.exe` when `-o` is omitted.
+## TypeScript and console output
 
-## Why direct protected mode?
+Save the following as `hi.ts` and run `cfabric --os=dos --target=i386-dos hi.ts`.
 
-DOSBox classic 0.74-3 on Apple Silicon is built without a DPMI host: calling
-`INT 2Fh AX=1687h` reports no DPMI server. Real-mode DOSBox does, however,
-permit the 386 startup sequence directly, including `LGDT`, `CR0.PE` and ring-0
-segment loads. The target therefore performs the mode switch itself:
-
-1. the MZ loader enters at `load_segment:0000` in real mode;
-2. the stub derives `load_linear = CS << 4`, patches each GDT descriptor base
-   to `load_linear`, and installs the GDT with `LGDT`;
-3. it sets `CR0.PE`, then far-jumps through selector `0x08` to a 32-bit
-   trampoline at image offset `0x700`;
-4. the trampoline loads a flat 4 GiB data selector `0x10` into
-   `DS/ES/SS/FS/GS`, sets `ESP` to the protected-mode stack, runs the optional
-   global initializer core, and calls `main`;
-5. on return it clears `CR0.PE`, switches to the 16-bit protected code
-   selector `0x18` at offset `0x740`, far-jumps back to real mode, re-enables
-   interrupts, restores VGA text mode `03h` via `INT 10h`, optionally prints the
-   program's output buffer with `INT 21h AH=09h`, and terminates with
-   `INT 21h AH=4Ch` (`AL` = `main`'s return value).
-
-No DOS or BIOS interrupt is executed while in protected mode. Selector bases
-equal the load linear address, so every compiled absolute reference is patched
-by the IA-32 emitter to an offset in the image layout:
-
-```text
-offset        contents
-0x0000        real-mode MZ loader and exit routine
-0x0400        GDTR (limit 39) and load_linear
-0x0420        GDT: null, code32 (0x08), data32 (0x10),
-              code16 (0x18), data16 (0x20)
-0x0480        boot-info block (see below)
-0x0580        ROM filename buffer (64 bytes, default "GAME.GB")
-0x05C0        PSP segment / file handle scratch
-0x05C4-06EF   real-mode stub stack area (SP starts at 0x06F0, grows down)
-0x0700        32-bit protected-mode entry trampoline
-0x0740        16/32-bit protected-mode return trampoline
-0x0780        compiled IA-32 code
-...           string pool (16-byte aligned)
-...           global data arena (16-byte aligned)
-...           reserved 64 KiB ROM window
-...           32 KiB protected-mode stack
+```ts
+console.log("Hello World");
 ```
 
-The MZ header has `e_cparhdr=2`, `e_cs=e_ip=0`, `e_ss=0`, `e_sp=0x06F0`,
-`e_lfarlc=0x1C`, no relocations (`e_crlc=0`), and `e_minalloc` covers the ROM
-window and protected-mode stack beyond the loaded module (`e_maxalloc=0xFFFF`).
-The writer rejects images whose total footprint plus stack exceeds conventional
-DOS memory (`0x90000`).
+The complete MZ file is **60 bytes**. DOS reads a 32-byte header and
+loads 14 bytes of code followed by 14 bytes of text. The 512-byte stack
+is a memory allocation only. This is the entire load module in NASM syntax.
+
+```asm
+bits 16
+org 0
+    push cs
+    pop ds
+    mov dx, message
+    mov ah, 9
+    int 0x21
+    mov ax, 0x4c00
+    int 0x21
+message: db "Hello World", 13, 10, '$'
+```
+
+The compiler checks the live operations in the entry function. If they
+only write constant strings or bytes and return a constant status, it
+combines the output into one write and stays in real mode. A single byte
+uses DOS function 02h. Strings containing a dollar sign or NUL use
+function 40h with a byte count. Exit alone takes two instructions.
+This path requires no initializer, hosted runtime, mode switch or x87.
+It also handles C calls to `puts` and `putchar` with unused results.
+
+Use `--stats` to separate code, text and header sizes for direct output.
+`make test-console-images` compares the complete bytes and counts the
+instructions. For the slightly longer `Hello, world!` in
+`examples/ts/hello.ts` the sizes are as follows.
+
+| Target and format | Instructions | Code | Text | Header | File |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| i386 DOS MZ or 8086 MZ | 7 | 14 | 16 | 32 | 62 |
+| 8086 DOS COM | 5 | 12 | 16 | 0 | 28 |
+| Z80 CP/M COM | 5 | 12 | 16 | 0 | 28 |
+
+`--arch=8086` and `--arch=z80` (CP/M) accept TypeScript programs that
+reduce to this form. Use `-o hello.com` for headerless output.
+The IA-32 target also supports typed functions, numeric and boolean
+operations and control flow. Numeric code uses the x87 FPU.
+`console.log` accepts ASCII literals and expressions folded to ASCII without
+embedded NULs. Features requiring hosted helpers, such as JSON or dynamic
+number formatting, produce a diagnostic naming the helper.
+
+## Protected-mode programs
+
+For other programs the IA-32 backend uses ILP32 with 32-bit pointers,
+`int`, `long` and `size_t`. A 64-bit integer occupies two 32-bit words.
+The executable needs a 386 or later CPU in a DOS environment that permits
+a direct switch to protected mode. It requires no DPMI or VCPI host.
+
+1. DOS enters at the load segment with `IP = 0`. The loader initializes
+   the boot block, saves the PSP address and patches the GDT bases to
+   the load segment's linear address.
+2. Any explicitly selected real-mode services run. The loader disables
+   interrupts, loads the GDT, sets `CR0.PE` and jumps to selector `08h`.
+3. The 32-bit entry loads the data selectors, sets `ESP`, runs the optional
+   initializer, and calls `main`. The writer replaces long zero-filled
+   tails with a short `rep stosb` initializer and reserves their space in RAM.
+4. The return path switches to a 16-bit code selector, clears `CR0.PE`,
+   far-jumps to real mode and restores the DOS stack. It restores the
+   video mode if requested, writes buffered output and exits through
+   `INT 21h` function 4Ch with the low byte of the return value.
+
+The two modes share a 32 KiB stack. The MZ header requests just the
+extra paragraphs required for the image, any file window, and stack.
+The writer rejects footprints above `0x90000` bytes. Small programs fit
+below the boot block at `0x480`. Larger code starts after the block
+and optional filename. Code and string addresses are patched after layout.
+
+No DOS interrupts run in protected mode. The compiler links each used
+`puts` or `putchar` wrapper once. The wrappers take their argument in
+`EAX` and append to the 192-byte boot buffer. `puts` adds CRLF. On
+overflow the wrapper returns -1 and the bytes that fit are printed at exit.
+Direct real-mode writes bypass this buffer.
+
+The assembler source is `src/arch/dos32_stub.asm`. Run
+`python3 tools/gen_dos32_stub.py` with NASM installed to regenerate both
+DOS targets' embedded fragments. Normal builds use the checked-in bytes.
+
+## Opt-in DOS services
+
+A graphics program requests mode 13h with the first pragma below.
+Programs that also need a file before switching modes add the second,
+substituting their own default path.
+
+```c
+#pragma cf dos vga13
+#pragma cf dos preload "DATA.BIN"
+```
+
+These requests are independent. Ordinary programs never change the video
+mode, open a startup file or reserve a file window. VGA programs can
+address the framebuffer at `0xA0000 - load_linear`. The loader saves the
+current BIOS video mode and restores it on exit.
+
+Preload accepts one default path of 1 to 63 bytes. The first command-line
+token overrides it and may contain quoted spaces. The loader reserves
+64 KiB after the image and reads up to 65,520 bytes plus one byte for
+overflow detection. Errors are returned in the boot block so `main`
+can decide how to handle a missing, empty or oversized file.
+The Mandelbrot demo requests only VGA. The Game Boy front end requests
+both services and supplies its own default filename.
 
 ## Boot-info block
 
 Programs compiled for this target can read fixed offsets directly because all
-segment bases are `load_linear`; a C cast such as
+segment bases are `load_linear`. A C cast such as
 `(volatile unsigned char *)0x4C0` addresses image offset `0x4C0`.
 
 | Offset | Size | Meaning |
 | --- | --- | --- |
 | `0x0480` (`+0`) | 4 | `load_linear` (`CS << 4`) |
-| `0x0484` (`+4`) | 4 | ROM window offset relative to `load_linear` |
-| `0x0488` (`+8`) | 4 | ROM size loaded by the stub (0 if absent/too large) |
+| `0x0484` (`+4`) | 4 | Preload window offset, zero if disabled |
+| `0x0488` (`+8`) | 4 | File size in bytes, zero if absent or too large |
 | `0x048C` (`+12`) | 4 | initial protected-mode stack top |
 | `0x0490` (`+16`) | 4 | optional initializer core entry (0 if none) |
 | `0x0494` (`+20`) | 4 | `main` entry address (image offset) |
 | `0x0498` (`+24`) | 4 | `main` return value |
 | `0x049C` (`+28`) | 4 | PSP offset relative to `load_linear` |
-| `0x04A0` (`+32`) | 1 | ROM load status: 0 ok, 1 open failed, 2 read failed, 3 too large |
-| `0x04C0` (`+64`) | 192 | output buffer for `INT 21h AH=09h` (`$`-terminated) |
-
-The stub parses the first token of the PSP command line as the ROM filename
-(default `GAME.GB`), opens it and copies up to 65,520 bytes into the reserved
-64 KiB ROM window while still in real mode. A missing or invalid ROM file does
-**not** abort the program: `INFO_STATUS` is set and `main` can decide what to
-do. Generic DOS32 programs need no ROM file at all; the Game Boy front end
-reports an invalid ROM through the output buffer.
-
-Before switching to protected mode, the stub sets VGA mode `13h` via
-`INT 10h`; the exit path restores text mode `03h`. Protected-mode code can
-serve the VGA framebuffer at linear `0xA0000` through the load-relative
-pointer `0xA0000 - load_linear`, and can talk to the keyboard controller
-through ports `0x60`/`0x64` or other I/O ports with the compiler's `io_inb()`
-and `io_outb()` builtins.
+| `0x04A0` (`+32`) | 1 | Preload status (0 disabled or OK, 1 open failed, 2 empty or read failed, 3 too large) |
+| `0x04A4` (`+36`) | 4 | bytes buffered for stdout (`INT 21h AH=40h`) |
+| `0x04C0` (`+64`) | 192 | Output buffer. A zero count selects a bounded scan for a legacy `$` terminator |
 
 ## Native VGA Mandelbrot demo
 
@@ -138,9 +177,7 @@ The demo:
 Without `hold` it renders, prints the hash and exits immediately for
 non-interactive use. In this environment the full 320x200/48-iteration demo
 takes about 2 seconds of guest execution (about 5 seconds wall including
-DOSBox startup). The generic stub's ROM-file attempt is harmless here: the
-demo ignores the boot ROM block and reads its own `hold` token from the PSP
-command line.
+DOSBox startup). The demo reads its own `hold` token from the PSP command line.
 
 Compile-time overrides `-DMANDEL_WIDTH=...`, `-DMANDEL_HEIGHT=...` and
 `-DMANDEL_MAX_ITER=...` are used by the test suite to check a reduced-size
@@ -150,8 +187,8 @@ render as well as the full default build against a byte-exact host model.
 
 `examples/c/gameboy/gb_dos.c` includes `gb_core.c` with
 `GB_CORE_NO_ROM_STORE` so the 1 MiB host ROM buffer used by the Wasm front end
-is compiled out; the roughly 320 KiB (330 KB) front-end image plus the reserved 64 KiB
-ROM window and 32 KiB stack fits in conventional DOS memory.
+is compiled out. The front end, its zero-filled globals, 64 KiB preload
+window and 32 KiB stack fit in conventional DOS memory.
 
 Build the emulator and a ROM (note the lowercase `.gb` output path, which
 triggers 32 KiB ROM padding in the Game Boy target):
@@ -228,13 +265,9 @@ substantially faster.
 
 ## Limitations
 
-- The IA-32 emitter currently lowers integer operations, 64-bit wide
-  integers, port I/O and memory operations; x87 floating-point lowering
-  (`OP_X87` and float/double ops) is not implemented on this target yet.
-- There is no hosted DOS C runtime appended to DOS32 programs yet: libc calls
-  from normal C sources are not provided. The 8086 real-mode target has the
-  embedded `dos_rt.c` runtime; DOS32 programs can use the boot-info block and
-  port I/O directly, as the two in-tree front ends do.
+- The IA-32 target offers `puts` and `putchar`, boot information and
+  direct port I/O. For formatted output, file APIs and allocation in C,
+  see the [8086 runtime](dos-8086-target.md).
 - No DPMI environment, far pointers/huge model, DOS memory manager, or
   file/network APIs beyond what the real-mode stub does before the switch.
 - The flat code/data selectors are ring-0 4 GiB segments, matching the
@@ -243,6 +276,12 @@ substantially faster.
   status 3 and are ignored by the Game Boy front end.
 
 ## Tests
+
+`make test-console-images` checks sizes and runs console cases with the
+Z80 test runner and a QEMU DOS interrupt harness. The QEMU checks also
+cover the boot block, zero initialization, DOS arguments, file-open failure,
+64-bit arithmetic and the VGA Mandelbrot framebuffer hash. QEMU execution
+is skipped when QEMU or NASM is unavailable.
 
 `make test-dos32-dosbox` runs `tests/backends/dos32/test_dos32_dosbox.py`
 (skips with 77 if DOSBox or a host C compiler is absent). It checks the MZ

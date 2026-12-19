@@ -36,11 +36,12 @@ enum {
     IFIX_CORE_CALL = 1, /* rel16 to a compiled core */
     IFIX_CORE_ADDR = 2, /* abs16 address of a compiled core */
     IFIX_STR       = 3, /* abs16 string-pool address (patched by the writer) */
-    IFIX_GLOB      = 4  /* abs16 global-data address (patched by the writer) */
+    IFIX_GLOB      = 4, /* abs16 global-data address (patched by the writer) */
+    IFIX_PUTS      = 5  /* rel16 to shared console wrapper */
 };
 
 static I8086Buf  s_b;
-static uint16_t  s_code_base = I8086_COM_CODE_ORG;
+static uint16_t  s_code_base;
 static uint32_t  s_lbl[MAX_LABELS];
 static I8086Fixup s_fix[MAX_FIXUPS];
 static uint32_t  s_fix_cnt;
@@ -432,9 +433,11 @@ static void emit_core(IPCore *core) {
         src_off += 2;
     }
 
+    uint8_t last_op = OP_NOP;
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
+        if (n->op != OP_NOP) last_op = n->op;
         uint16_t dst = (uint16_t)(core->num_extra_flops + n->next);
 
         switch (n->op) {
@@ -886,7 +889,11 @@ static void emit_core(IPCore *core) {
         case OP_EXTERN_CALL: {
             uint32_t argc = s_argc;
             const char *fn = g_cf.externs[n->imm].name;
-            if (strcmp(fn, "putchar") == 0 && argc >= 1u) {
+            if (argc == 1 && cf_console_puts(&g_cf.externs[n->imm])) {
+                load_slot(I86_SI, s_args[0].slot);
+                i8086_call_rel16(&s_b, 0);
+                add_fixup(IFIX_PUTS, s_b.off - 2, 0);
+            } else if (strcmp(fn, "putchar") == 0 && argc >= 1u) {
                 load_slot(I86_AX, s_args[0].slot);
                 i8086_mov_rr8(&s_b, I86_DL, I86_AL);
                 i8086_mov_ri8(&s_b, I86_AH, 0x02u); /* DOS: write char in DL */
@@ -1045,7 +1052,7 @@ static void emit_core(IPCore *core) {
         }
     }
 
-    emit_epilogue();
+    if (last_op != OP_RET && last_op != OP_CORE_TAIL) emit_epilogue();
 
     /* Resolve per-core branch fixups while s_lbl still holds this core. */
     for (uint32_t f = core_fix_start; f < s_fix_cnt; f++) {
@@ -1061,13 +1068,14 @@ void cf_bitstream_emit_8086(void) {
     s_b.buf = g_cf.jit_buf;
     s_b.off = 0;
     s_b.cap = JIT_BUF_SIZE;
-    s_code_base = g_cf.i8086_code_base ? g_cf.i8086_code_base : I8086_COM_CODE_ORG;
+    s_code_base = (g_cf.i8086_exe ? 0 : I8086_COM_ORG) + cf_i8086_startup_size();
     s_fix_cnt = 0;
 
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
-        if (g_cf.cores[c].is_defined) emit_core(&g_cf.cores[c]);
+        if (cf_core_has_body(&g_cf.cores[c])) emit_core(&g_cf.cores[c]);
     }
 
+    uint32_t puts_off = 0;
     for (uint32_t f = 0; f < s_fix_cnt; f++) {
         uint32_t off = s_fix[f].off;
         if (s_fix[f].kind == IFIX_CORE_CALL || s_fix[f].kind == IFIX_CORE_ADDR) {
@@ -1075,8 +1083,9 @@ void cf_bitstream_emit_8086(void) {
                 cf_die(0, "8086: call to undefined core '%s'",
                        g_cf.cores[s_fix[f].target].name);
         }
-        if (s_fix[f].kind == IFIX_CORE_CALL) {
-            uint32_t target = g_cf.cores[s_fix[f].target].jit_offset;
+        if (s_fix[f].kind == IFIX_CORE_CALL || s_fix[f].kind == IFIX_PUTS) {
+            if (s_fix[f].kind == IFIX_PUTS && !puts_off) puts_off = cf_i8086_emit_puts(&s_b);
+            uint32_t target = s_fix[f].kind == IFIX_PUTS ? puts_off : g_cf.cores[s_fix[f].target].jit_offset;
             uint16_t rel = (uint16_t)((int32_t)target - (int32_t)(off + 2u));
             s_b.buf[off]     = (uint8_t)(rel & 0xFFu);
             s_b.buf[off + 1] = (uint8_t)((rel >> 8) & 0xFFu);

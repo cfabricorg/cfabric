@@ -1042,7 +1042,11 @@ typedef struct {
     uint8_t   m6502_target;    /* 0=raw, 1=c64(.prg), 2=apple2(.a2), 3=apple1(.a1/.mon) */
     uint32_t  m68k_code_base;
     uint8_t   m68k_target;     /* 0=raw(.bin), 1=atari_st(.prg/.tos), 2=amiga(.adf) */
-    uint16_t  i8086_code_base; /* MS-DOS .COM: first byte of compiled code */
+    bool      i8086_exe;
+    uint8_t   console_code_len; /* nonzero for direct DOS or CP/M console code */
+    bool      console_only;    /* frontend requires constant output on this target */
+    bool      dos_vga13;
+    char      dos_preload[64];
     uint8_t   pdp11_rt11;      /* 1 = -o *.sav: RT-11 image, EMT console I/O */
     uint32_t  jit_slab_size;   /* requested minimum before init, mapped size afterwards */
     uint32_t  jit_base_off;    /* link mode: where this TU's code starts in jit_buf */
@@ -1199,6 +1203,9 @@ static inline void cf_core_mark_dirty(IPCore *core) {
 static inline bool cf_target_ilp16(void) {
     return g_cf.target_arch == ARCH_Z80 || g_cf.target_arch == ARCH_6502 ||
            g_cf.target_arch == ARCH_I8086 || g_cf.target_arch == ARCH_PDP11;
+}
+static inline bool cf_target_cpm(void) {
+    return g_cf.target_arch == ARCH_Z80 && !g_cf.z80_is_gb && !g_cf.z80_code_base;
 }
 static inline bool cf_target_pdp11(void) {
     return g_cf.target_arch == ARCH_PDP11;
@@ -1965,6 +1972,14 @@ enum CfRv32Fixup {
 uint32_t cf_rv32_fixup_count(void);
 void     cf_rv32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
 uint32_t cf_rv32_label_offset(uint32_t label);
+bool     cf_emit_console_program(void);
+bool     cf_console_puts(const ExternFn *fn);
+bool     cf_console_putchar(const ExternFn *fn);
+void     cf_write_console_program(const char *path);
+bool     cf_write_mz_header(FILE *file, uint32_t module_size, uint16_t extra,
+                            uint16_t ss, uint16_t sp);
+uint16_t cf_i8086_startup_size(void);
+uint16_t cf_cpm_startup_size(void);
 void     cf_bitstream_emit_x86(void);
 void     cf_bitstream_emit_xtensa(void);
 void     cf_bitstream_emit_z80(void);
@@ -2112,6 +2127,7 @@ void     cf_bm_i8086_write_exe(const char *out_path, const uint8_t *code, uint32
 void     cf_bm_x86_dos32_write(const char *out_path, const uint8_t *code, uint32_t code_len,
                                uint32_t entry_off, uint32_t init_off, bool has_init,
                                const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
+const uint8_t *cf_dos32_wrapper(bool line, uint32_t *len);
 void     cf_x86_dos32_patch(uint8_t *code, uint32_t code_base, uint32_t str_base,
                             uint32_t data_base);
 void     cf_bm_pdp11_write(const char *out_path, const uint8_t *code, uint32_t code_len,

@@ -47,38 +47,34 @@ large/huge memory models.
 
 ## `.COM` image layout and startup
 
-The writer prepends a fixed 384-byte startup stub (padded with NOPs):
+A program that writes constant text and exits can use
+[direct console output](dos32-target.md#typescript-and-console-output).
+For example, `./cfabric --arch=8086 --cpu=8086 -o hello.com examples/ts/hello.ts`
+writes a 28-byte file. It starts at offset `0x100` and uses five instructions.
 
-1. sets `SP = 0xFFFE` and clears `DF`;
-2. runs `__cf_init_globals` when the program has global initializers;
-3. derives `ES = data segment`, `DS = PSP segment`;
-4. parses the PSP command line at `PSP:0x80` into `argc`/`argv`
-   (`argv[0]` is an empty string, next tokens are NUL-terminated, double
-   quotes group spaces, CR/LF/0 ends the line);
-5. calls `main(argc, argv)` (`main(void)` remains valid, the stub cleans its
-   two argument words afterwards);
-6. terminates with `INT 21h AH=4Ch` returning `main`'s `AL`.
+For other programs the normal startup uses the stack set by DOS, clears
+the direction flag, calls `main` and exits with `INT 21h` function 4Ch.
+This takes eight bytes. The writer emits zero-fill and initializer code
+only as needed. The startup length determines the compiled code origin.
+String and global offsets are patched after the code size is known.
 
-The argv pointer table (32 bytes) and string area (160 bytes) live in a
-192-byte reservation immediately after the global data arena; `argv[off]` is
-zero-terminated. The writer requires the image plus argv area plus 4 KiB
-stack to fit below `0x10000`.
-
-Compiled code starts at `0x0280`, followed by the string pool and the global
-data arena. String/global references are absolute segment offsets patched
-after the final code size is known.
+When `main` takes arguments, the loader parses the command tail at
+`PSP:0x80`. It reserves 192 bytes in memory for 16 near pointers and
+token storage. `argv[0]` is empty, quotes group spaces, and up to 14
+arguments precede a null pointer. The image and optional argument area
+must leave 4 KiB for the stack in the 64 KiB segment.
 
 ## MZ `.EXE` layout
 
-`.exe` output is a small-model MZ executable: **code in one segment** and
-**data + stack in a second segment**. A 32-byte MZ header places the stub and
-compiled code at code segment offset 0; the data segment starts at
-`CS + code_paras` and contains a reserved null word, the string pool, globals,
-then an 8 KiB stack. The startup stub derives `DS`/`ES` from `CS` with an
-immediate paragraph count, and computes the PSP segment as `CS - 0x10`.
-The argv area is placed just above the initial `SP` (the stack grows down
-from `SP`, so it never overlaps), and `e_minalloc` covers stack + argv. No
-relocation entries are required.
+The direct console path adds a 32-byte MZ header and two instructions
+to set `DS = CS`. Other MZ images use the small model. Code starts at
+offset zero of the load segment. The next paragraph after code contains
+a reserved null word, the string pool, globals and an 8 KiB stack.
+DOS initializes `SS` to that segment. Startup copies `SS` into `DS`
+and `ES` and preserves the original PSP segment when arguments are needed.
+The optional argument area sits above the initial stack pointer.
+The MZ header reserves the omitted zero-initialized data, stack and
+argument storage. Neither format needs relocations.
 
 ## Runtime (MS-DOS + embedded C library)
 
@@ -86,6 +82,7 @@ Console primitives are wired directly to `INT 21h`:
 
 | C declaration | DOS function |
 | --- | --- |
+| `puts(const char *)` | Shared assembly wrapper for a string followed by CRLF |
 | `putchar(int)` / `putch` / `fputc` | `AH=02h` write character in `DL` |
 | `getchar()` | `AH=01h` read character with echo |
 | `getch()` / `_getch()` | `AH=08h` read character without echo |

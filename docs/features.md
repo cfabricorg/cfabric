@@ -82,14 +82,11 @@ Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[h
 - **6502**: C64 `.prg`, Apple II, Apple I.
 - **68000**: Atari ST, Amiga.
 - **8086**: MS-DOS real-mode `.COM`/`.EXE` with an embedded DOS C runtime.
-- **IA-32 MS-DOS protected mode (`--target=i386-dos`)**: compact MZ `.EXE`
-  with a real-mode stub that loads a ROM/default command-line file, installs a
-  load-relative GDT and switches directly to ring-0 32-bit protected mode
-  (`CR0.PE`, no DPMI/VCPI host), then returns to real mode for DOS output and
-  termination. Includes port-I/O/VGA support, the `gb_dos.c` Game Boy front end
-  (Mode X page flipping, dirty per-page shadows, LCD-off progress/turbo in
-  DOSBox) and a native VGA mode 13h Mandelbrot demo. See
-  [`dos32-target.md`](dos32-target.md).
+- **IA-32 MS-DOS (`--target=i386-dos`)** emits MZ executables. Constant
+  console output uses real-mode DOS directly. Other programs switch to
+  protected mode with a load-relative GDT. VGA and file preloading are
+  opt-in services used by the Mandelbrot and Game Boy examples. See
+  [DOS targets and image sizes](dos32-target.md).
 - **PDP-11**: raw image with DL11 console.
 
 ### JVM
@@ -162,7 +159,7 @@ compiles itself and binds into the image, on the native targets only.
 
 - **In-process JIT** with W^X executable slabs (`MAP_JIT` on Apple silicon, `mprotect` elsewhere), including a correct nested-JIT strategy.
 - **AOT/object output**: `-c` emits ELF, Mach-O, COFF or wasm objects; `--exe`, `-shared`, `-dynamiclib` produce executables and shared libraries. Self-contained executable emission (`hosted_image_language()`) covers both `CF_LANG_C` and `CF_LANG_RUST`.
-- **MS-DOS MZ output**: `--target=i386-dos` (or `--os=dos` with IA-32) emits a compact 32-bit protected-mode `.EXE` with no hosted runtime layer; see [`dos32-target.md`](dos32-target.md).
+- **MS-DOS MZ output**: `--target=i386-dos` (or `--os=dos` with IA-32) emits a compact `.EXE` with no hosted runtime layer. See [`dos32-target.md`](dos32-target.md).
 - **Self-contained Linux/BSD ELF64 images**: direct executables, multi-TU/object links and shared libraries for x86-64, AArch64 and RV64, including thread-local storage (`PT_TLS`, `.tdata`/`.tbss`, `STT_TLS`). Executables and non-PIC objects use initial-exec TPOFF/TPREL relocations; PIC objects and shared libraries use general-dynamic TLS (16-byte GOT `tls_index` pairs with DTPMOD/DTPOFF relocations and `__tls_get_addr` calls) so libraries can be `dlopen`ed without startup preload. Repeated references share one GOT `tls_index`/TLSDESC pair per symbol. Compiler-generated TLSDESC objects (x86-64 `-mtls-dialect=gnu2`, AArch64 Clang default, RV64 `-mtls-dialect=desc`) are accepted and linked through 16-byte GOT descriptor pairs with `R_*_TLSDESC` dynamic relocations (OpenBSD TLSDESC objects are rejected). RV64 BSD executables use native FreeBSD/NetBSD/OpenBSD startup helpers; QEMU coverage includes FreeBSD/OpenBSD RV64. OpenBSD executables use link-time static TP offsets because its `ld.so` lacks dynamic TLS relocations; OpenBSD shared TLS objects are structurally emitted but not runtime-preloaded. CFabric codegen supports `-mtls-dialect=desc` on x86-64, AArch64 and RV64 ELF targets (general-dynamic remains the default).
 - **Additional TLS surfaces**: self-contained arm64 Mach-O executables/dylibs and x86-64 Mach-O executables use `__thread_vars`/`__thread_data` TLV descriptors with `MH_HAS_TLV_DESCRIPTORS` and per-thread exports (x86-64 Mach-O dylib TLS remains unsupported); Windows x64 and IA-32 PE executables and DLLs emit `.tls` templates/TLS directories and use the loader-written `_tls_index` (x64 accesses via `GS:[0x58]`, IA-32 via `FS:[0x2C]`), while ARM64 PE32+ executables emit `.tls` templates/TLS directories using the TEB `x18` pointer but remain module-0 executable-only; hosted ELF32 ARMv7/RV32/i386 images emit `PT_TLS` and `STT_TLS` symbols. Executables use initial-exec TLS. Shared libraries use general-dynamic TLS with 8-byte GOT pairs, allowing `dlopen` without startup preload.
 - **Separate compilation and linking**: `--link`, `--jobs[=N]`, parallel translation-unit compilation, symbol relocation finalisation, ARM64 `bl rel26` veneers, GC of unreachable functions (`--gc-functions`, `--keep-function`).
@@ -247,7 +244,7 @@ Across 15 unmodified `no_std` Rust benchmarks vs. `rustc 1.100.1 -O` (5-run medi
 - **Foreign aggregate returns** do not follow the platform ABI; use an out-parameter or keep the callee CFabric-compiled.
 - **Capacity ceilings** are static (65,534 nodes, 512 locals/function, etc.).
 - Micro-languages and several retro/embedded backends are explicitly experimental.
-- **32-bit MS-DOS target** uses flat ring-0 segments with a 64 KiB ROM window; it has no DPMI, hosted DOS C runtime, x87 lowering, far/huge memory model or file/network API layer beyond the real-mode stub. See [`dos32-target.md`](dos32-target.md).
+- **32-bit MS-DOS target** uses flat ring-0 segments for protected-mode code and x87 for floating point. The optional file preload is limited to 65,520 bytes. See [DOS limitations](dos32-target.md#limitations).
 - A channel has one consumer and up to four producers (`VFIFO_MAX_PRODUCERS = 4`,
   supported both natively with threads and in RTL). In RTL, the arbiter is
   **rotating round-robin** (`src/fpga/verilog.c`: scans one-hot masks from the

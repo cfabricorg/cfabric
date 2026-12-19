@@ -40,6 +40,9 @@
  * Output (printed by the stub after returning to real mode):
  *   hash=0x<16-hex gb_state_hash> fb=0x<16-hex FNV-1a of framebuffer> frames=<n>
  * ========================================================================== */
+#pragma cf dos vga13
+#pragma cf dos preload "GAME.GB"
+
 #define GB_CORE_NO_ROM_STORE
 #include "gb_core.c"
 

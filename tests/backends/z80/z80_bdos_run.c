@@ -1,5 +1,5 @@
 /* Minimal Z80 + CP/M BDOS test runner for CFabric Z80 .COM binaries.
- * Loads <file.com> at 0x0100, executes until BDOS C=0 (exit) or HALT,
+ * Loads <file.com> at 0x0100, executes until RET to CP/M, BDOS C=0 or HALT,
  * and prints "HL=<val>\n" to stdout.
  */
 #include <stdint.h>
@@ -100,9 +100,15 @@ int main(int argc, char **argv) {
         SP = 0xFFFE;
     }
     for (int steps = 0; steps < 500000000; steps++) {
+        if (PC == 0 && !is_sna && !is_msx) break; /* RET to CP/M */
         if (PC == 0x0005) {
             if (C == 0) break;
             if (C == 2) putchar(E);
+            if (C == 9) {
+                unsigned i = DE();
+                while (i < sizeof(mem) && mem[i] != '$') putchar(mem[i++]);
+                if (i == sizeof(mem)) return 2;
+            }
             PC = pop16();
             continue;
         }
@@ -130,6 +136,7 @@ int main(int argc, char **argv) {
             SET_HL((uint16_t)sum);
             continue;
         }
+        if (op == 0x0B) { SET_BC(BC() - 1); continue; }
         if ((op & 0xCF) == 0x03) {
             uint8_t rp = (op >> 4) & 3;
             if (rp == 0) SET_BC(BC() + 1); else if (rp == 1) SET_DE(DE() + 1);
