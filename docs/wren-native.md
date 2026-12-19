@@ -60,7 +60,8 @@ Supported:
 - Single inheritance (`class Sub is Base`): subclass fields are laid out after
   inherited fields, instance method/getter lookup walks the parent chain, while
   static methods and constructors are not inherited. `super(...)`,
-  `super.method(...)`, `super.getter`, and bare `super` are supported.
+  `super.method(...)`, `super.getter`, and bare `super` are supported
+  (bare `super` in a static method evaluates to the class value).
 - Property setters (`name=(value) { ... }`); `obj.name = value` dispatches the
   setter and evaluates to the setter's return value.
 - Operator methods for `+ - * / % < <= > >= == !=` and prefix `-`/`!`, with a
@@ -83,8 +84,10 @@ Supported:
   definition observes `null` and class names can be reassigned.
 - Compile-time module loading and runtime module semantics: `import "./path"`
   or a bare module name resolved beside the importer, optionally followed by
-  `for Name [as Alias], ...`. Module bodies are embedded in one native program
-  but keep top-level statement order and execute lazily on first import. Each
+  `for Name [as Alias], ...`. Imports inside blocks/methods create scoped local
+  bindings while still loading the module lazily once. Module bodies are
+  embedded in one native program but keep top-level statement order and execute
+  lazily on first import. Each
   module initializes once (re-entry during a cycle is skipped), and an import
   statement copies the source module's current variable/class value into a
   distinct importer slot; later assignments in either module do not mutate the

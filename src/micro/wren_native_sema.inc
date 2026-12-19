@@ -551,8 +551,12 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
     WExpr *callee = e->as.call.callee;
     int argc = e->as.call.nargs;
     if (callee->kind == WE_SUPER) {
-        if (!s->current_class || !s->current_class->parent || !s->current_method)
-            w_error(e->line, e->col, "'super' requires a superclass method context");
+        if (!s->current_class || !s->current_class->parent || !s->current_method) {
+            w_error_collect(callee->line, callee->col,
+                            "'super' requires a superclass method context");
+            wrns_resolve_args(s, e);
+            return;
+        }
         if (s->current_method->is_static)
             w_error(e->line, e->col, "'super' is not available in a static method");
         WMethod *target = NULL;
@@ -671,7 +675,13 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
     }
 
     if (obj->kind == WE_SUPER) {
-        if (!s->current_method || s->current_method->is_static)
+        if (!s->current_method) {
+            w_error_collect(e->line, e->col,
+                            "'super' is only available in an instance method");
+            wrns_resolve_args(s, e);
+            return;
+        }
+        if (s->current_method->is_static)
             w_error(e->line, e->col, "'super' is only available in an instance method");
         WMethod *target = wrns_visible_super_method(s, name, argc, WM_METHOD, false);
         e->call_kind = WCALL_SUPER;
@@ -746,15 +756,28 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
             return;
         }
         case WE_SUPER: {
-            if (!s->current_class || !s->current_class->parent || !s->current_method)
-                w_error(e->line, e->col, "'super' requires a superclass method context");
-            if (s->current_method->is_static)
-                w_error(e->line, e->col, "'super' is not available in a static method");
+            if (!s->current_class || !s->current_method) {
+                w_error_collect(e->line, e->col,
+                                "'super' requires a superclass method context");
+                return;
+            }
+            if (s->current_method->is_static) {
+                /* Bare super in a static method resolves to the class value. */
+                return;
+            }
+            if (!s->current_class->parent) {
+                w_error_collect(e->line, e->col,
+                                "'super' requires a superclass method context");
+                return;
+            }
             WMethod *target = wrns_visible_super_method(s, s->current_method->name,
                                                        0, WM_GETTER, false);
-            if (!target)
-                w_error(e->line, e->col, "superclass has no matching 'super' member for '%s'",
-                        s->current_method->name);
+            if (!target) {
+                w_error_collect(e->line, e->col,
+                                "superclass has no matching 'super' member for '%s'",
+                                s->current_method->name);
+                return;
+            }
             e->method = target;
             e->call_kind = WCALL_INSTANCE;
             e->native_sym = target->native_sym;
@@ -847,7 +870,12 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
                 w_error(e->line, e->col, "field '%s' is private to its class",
                         e->as.member.name);
             if (e->as.member.obj->kind == WE_SUPER) {
-                if (!s->current_method || s->current_method->is_static)
+                if (!s->current_method) {
+                    w_error_collect(e->line, e->col,
+                                    "'super' is only available in an instance method");
+                    return;
+                }
+                if (s->current_method->is_static)
                     w_error(e->line, e->col, "'super' is only available in an instance method");
                 WMethod *target = wrns_visible_super_method(s, e->as.member.name, 0,
                                                             WM_GETTER, false);
@@ -966,6 +994,12 @@ static void wrns_resolve_stmt(WrnSema *s, WStmt *st) {
             wrns_resolve_expr(s, st->as.ret);
             return;
         case WS_IMPORT:
+            if (st->as.import.nested) {
+                for (int k = 0; k < st->as.import.nnames; k++) {
+                    WImportName *nm = &st->as.import.names[k];
+                    if (nm->local) wrns_scope_declare(s, nm->local);
+                }
+            }
             return;
     }
 }
@@ -974,6 +1008,53 @@ static int wrns_class_depth(WClass *c) {
     int d = 0;
     for (WClass *p = c->parent; p; p = p->parent) d++;
     return d;
+}
+
+static void wrns_resolve_nested_import_sources(WModule *mod, WStmt *st) {
+    if (!st) return;
+    switch (st->kind) {
+        case WS_IMPORT: {
+            if (!st->as.import.nested) return;
+            WModule *dep = st->as.import.native_dep;
+            for (int k = 0; k < st->as.import.nnames; k++) {
+                WImportName *nm = &st->as.import.names[k];
+                WLocal *src = NULL;
+                if (dep && !dep->native_load_failed && !dep->native_compile_failed) {
+                    for (int q = 0; q < dep->nglobals; q++) {
+                        if (strcmp(dep->globals[q]->name, nm->source_name) == 0) {
+                            src = dep->globals[q];
+                            break;
+                        }
+                    }
+                }
+                nm->source_local = src;
+            }
+            return;
+        }
+        case WS_BLOCK:
+            for (int i = 0; i < st->as.block.n; i++)
+                wrns_resolve_nested_import_sources(mod, st->as.block.items[i]);
+            return;
+        case WS_IF:
+            wrns_resolve_nested_import_sources(mod, st->as.ifs.then_s);
+            wrns_resolve_nested_import_sources(mod, st->as.ifs.else_s);
+            return;
+        case WS_WHILE:
+            wrns_resolve_nested_import_sources(mod, st->as.whiles.body);
+            return;
+        case WS_FOR:
+            wrns_resolve_nested_import_sources(mod, st->as.fors.body);
+            return;
+        case WS_CLASS: {
+            WClass *c = st->as.cls;
+            if (!c) return;
+            for (int i = 0; i < c->nmethods; i++)
+                wrns_resolve_nested_import_sources(mod, c->methods[i].body);
+            return;
+        }
+        default:
+            return;
+    }
 }
 
 static void wrns_prepare(WrnSema *s) {
@@ -1136,6 +1217,11 @@ static void wrns_prepare(WrnSema *s) {
             }
             imp->source_local = src;
         }
+    }
+    for (int mi = 0; mi < p->nmodules; mi++) {
+        WModule *mod = p->modules[mi];
+        for (int i = 0; i < mod->ntop; i++)
+            wrns_resolve_nested_import_sources(mod, mod->top[i]);
     }
     for (int i = 0; i < p->nclasses; i++) {
         WClass *c = p->classes[i];

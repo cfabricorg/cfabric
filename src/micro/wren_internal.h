@@ -176,6 +176,8 @@ typedef struct WImportName {
     char *source_name;
     char *local_name;
     int native_import_index; /* index into importer module's WImport table */
+    WLocal *local;           /* nested import local binding */
+    WLocal *source_local;    /* resolved source slot for nested import */
 } WImportName;
 
 struct WImport {
@@ -405,7 +407,7 @@ struct WStmt {
         WExpr *ret;
         WClass *cls;
         struct { char *module; WImportName *names; int nnames;
-                 WModule *native_dep; } import;
+                 WModule *native_dep; bool nested; } import;
     } as;
     int native_src_slot;  /* numeric deopt for-loop range temp local slot */
     int native_it_slot;   /* numeric deopt for-loop iterator temp local slot */

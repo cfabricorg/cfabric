@@ -4523,6 +4523,40 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             mb_printf(g->out, "wrn_mod_state_%d = 2;\n", id);
             wrn_indent(g, indent);
             mb_puts(g->out, "}\n");
+            if (st->as.import.nested) {
+                for (int k = 0; k < st->as.import.nnames; k++) {
+                    WImportName *nm = &st->as.import.names[k];
+                    if (!nm->local) continue;
+                    wrn_add_func_local(g, nm->local);
+                    if (nm->source_local) {
+                        if (nm->local->native_captured) {
+                            int vt = wrn_new_temp_kind(g, 1);
+                            wrn_indent(g, indent);
+                            mb_printf(g->out, "wrn_t%d = %s;\n", vt,
+                                      wrn_local_c(g, nm->source_local));
+                            wrn_indent(g, indent);
+                            mb_printf(g->out, "%s = wrn_cell_new(wrn_t%d);\n",
+                                      wrn_local_c(g, nm->local), vt);
+                        } else {
+                            wrn_indent(g, indent);
+                            mb_printf(g->out, "%s = %s;\n",
+                                      wrn_local_c(g, nm->local),
+                                      wrn_local_c(g, nm->source_local));
+                        }
+                    } else {
+                        char msg[512];
+                        snprintf(msg, sizeof(msg),
+                                 "Could not find a variable named '%s' in module '%s'.",
+                                 nm->source_name ? nm->source_name : "",
+                                 dep->name ? dep->name : "");
+                        wrn_indent(g, indent);
+                        mb_puts(g->out, "wrn_fail(");
+                        wrn_c_string(g, msg);
+                        mb_puts(g->out, ");\n");
+                    }
+                }
+                return;
+            }
             for (int k = 0; k < st->as.import.nnames; k++) {
                 int idx = st->as.import.names[k].native_import_index;
                 if (idx < 0 || idx >= g->current_module->nimports) continue;

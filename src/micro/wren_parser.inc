@@ -121,6 +121,7 @@ static WExpr *w_parse_expression(WParser *p);
 static WExpr *w_parse_unary(WParser *p);
 static WStmt *w_parse_statement_internal(WParser *p);
 static WStmt *w_parse_class_stmt(WParser *p, WAttrList *class_attrs, bool nested);
+static WStmt *w_parse_import_stmt(WParser *p, bool nested);
 static WExpr *w_parse_interpolated_string(WParser *p, const WToken *t);
 static WExpr *w_parse_closure_expr(WParser *p, const WToken *at);
 
@@ -482,6 +483,11 @@ static WExpr *w_parse_postfix(WParser *p) {
             w_take(p);
             WExpr *indices[64];
             int nindices = 0;
+            if (w_at(p, T_RBRACKET)) {
+                const WToken *rb = w_take(p);
+                w_error_collect(rb->line, rb->col, "expected an expression");
+                w_expect(p, T_RBRACKET, "']' after index");
+            }
             for (;;) {
                 if (nindices >= 16)
                     w_error(w_peek(p)->line, w_peek(p)->col,
@@ -928,10 +934,10 @@ static WStmt *w_parse_statement_internal(WParser *p) {
         case T_LBRACE:
             return w_parse_block(p);
         case T_IMPORT:
+            if (p->native_mode)
+                return w_parse_import_stmt(p, true);
             w_error(t->line, t->col,
-                    "%s", p->native_mode
-                        ? "import statements are only supported at module scope"
-                        : "modules and import are outside the supported Wren subset");
+                    "modules and import are outside the supported Wren subset");
         case T_CLASS:
             if (p->native_mode)
                 return w_parse_class_stmt(p, NULL, true);
@@ -1574,7 +1580,7 @@ static bool w_tok_ident_is(const WToken *t, const char *s) {
     return t->kind == T_IDENT && t->len == n && memcmp(t->text, s, n) == 0;
 }
 
-static WStmt *w_parse_import_stmt(WParser *p) {
+static WStmt *w_parse_import_stmt(WParser *p, bool nested) {
     const WToken *kw = w_peek(p);
     w_expect(p, T_IMPORT, "'import'");
     const WToken *spec = w_peek(p);
@@ -1583,6 +1589,7 @@ static WStmt *w_parse_import_stmt(WParser *p) {
         w_error(spec->line, spec->col, "import module name cannot use interpolation");
     WStmt *s = w_new_stmt(p, WS_IMPORT, kw);
     s->as.import.module = spec->sval;
+    s->as.import.nested = nested;
     WImportName names[64];
     int n = 0;
     if (w_match(p, T_FOR)) {
@@ -1593,14 +1600,20 @@ static WStmt *w_parse_import_stmt(WParser *p) {
                 w_error(src->line, src->col, "too many imported names");
             char *source_name = w_tok_text(p->arena, src);
             char *local_name = source_name;
+            const WToken *local_tok = src;
             if (w_tok_ident_is(w_peek(p), "as")) {
                 w_take(p);
                 const WToken *dst = w_peek(p);
                 w_expect(p, T_IDENT, "an alias name after 'as'");
                 local_name = w_tok_text(p->arena, dst);
+                local_tok = dst;
             }
+            memset(&names[n], 0, sizeof(names[n]));
             names[n].source_name = source_name;
             names[n].local_name = local_name;
+            if (nested)
+                names[n].local = w_new_local(p, local_tok,
+                                             local_tok->line, local_tok->col);
             n++;
             if (!w_match(p, T_COMMA)) break;
         }
@@ -1651,7 +1664,7 @@ static WProgram *w_parse_seeded(const char *src, WArena *arena, bool native_mode
             if (!native_mode)
                 w_error(w_peek(&p)->line, w_peek(&p)->col,
                         "modules and import are outside the supported Wren subset");
-            s = w_parse_import_stmt(&p);
+            s = w_parse_import_stmt(&p, false);
         } else {
             s = w_parse_statement_internal(&p);
         }

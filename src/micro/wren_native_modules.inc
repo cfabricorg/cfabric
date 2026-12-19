@@ -105,6 +105,50 @@ static void wrn_program_add_class(WProgram *p, WArena *a, WClass *c) {
 
 static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
                                 const char *source, bool is_root,
+                                int line, int col);
+
+static void wrn_mod_load_nested_imports(WrnModuleLoader *l, WModule *mod,
+                                        WStmt *st) {
+    if (!st) return;
+    switch (st->kind) {
+        case WS_IMPORT: {
+            if (!st->as.import.nested) return;
+            char *dep_name = wrn_mod_resolve(mod->name, st->as.import.module,
+                                             st->line, st->col);
+            WModule *dep = wrn_load_module(l, dep_name, NULL, false,
+                                           st->line, st->col);
+            free(dep_name);
+            st->as.import.native_dep = dep;
+            return;
+        }
+        case WS_BLOCK:
+            for (int i = 0; i < st->as.block.n; i++)
+                wrn_mod_load_nested_imports(l, mod, st->as.block.items[i]);
+            return;
+        case WS_IF:
+            wrn_mod_load_nested_imports(l, mod, st->as.ifs.then_s);
+            wrn_mod_load_nested_imports(l, mod, st->as.ifs.else_s);
+            return;
+        case WS_WHILE:
+            wrn_mod_load_nested_imports(l, mod, st->as.whiles.body);
+            return;
+        case WS_FOR:
+            wrn_mod_load_nested_imports(l, mod, st->as.fors.body);
+            return;
+        case WS_CLASS: {
+            WClass *c = st->as.cls;
+            if (!c) return;
+            for (int i = 0; i < c->nmethods; i++)
+                wrn_mod_load_nested_imports(l, mod, c->methods[i].body);
+            return;
+        }
+        default:
+            return;
+    }
+}
+
+static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
+                                const char *source, bool is_root,
                                 int line, int col) {
     WModule *existing = wrn_mod_registry_find(l, module_name);
     if (existing) return existing; /* cyclic imports reuse the loaded module */
@@ -206,6 +250,8 @@ static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
             wrn_mod_add_import(mod, l->arena, imp);
         }
     }
+    for (int i = 0; i < tp->ntop; i++)
+        wrn_mod_load_nested_imports(l, mod, tp->top[i]);
     mod->state = 1;
     wrn_program_add_module(l->program, l->arena, mod);
     return mod;

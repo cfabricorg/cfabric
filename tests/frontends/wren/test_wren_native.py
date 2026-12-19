@@ -998,6 +998,13 @@ var r3 = Random.new([5, 6, 7])
 System.print(r3.int(1000))
 System.print(r3.float())
 """),
+    ("static_super",
+     "Foo\n", r"""
+class Foo {
+  static name { super }
+}
+System.print(Foo.name)
+"""),
     ("nested_classes",
      "outer getter\ninner getter\ninner field\nouter field\nlocal captured\n", r"""
 class Outer {
@@ -1700,8 +1707,7 @@ System.print(total)
 
         diagnostics = [
             ("unknown_superclass", "class A is Missing {}", "unknown superclass"),
-            ("nested_import", 'class A {\n  f() {\n    import "util"\n  }\n}\n',
-             "import statements are only supported at module scope"),
+            ("import_syntax", "import\n", "a module string"),
             ("foreign_method", "class A { foreign f() {} }", "foreign"),
             ("static_field_outside", "System.print(__x)", "outside of a class"),
             ("unknown", "System.print(nope)", "unknown variable"),
@@ -1806,6 +1812,12 @@ System.print(total)
             ("static_constructors",
              "class Foo {\n  static construct new() {}\n  construct static new() {}\n}\n",
              (2, 3)),
+            ("empty_subscript_call",
+             "var list = [1, 2]\nlist[]\n\"cascade\"\n",
+             (2, 3)),
+            ("super_top_level",
+             "super.foo\nsuper\nsuper.foo(\"bar\")\nsuper(\"foo\")\n",
+             (1, 2, 3, 4)),
         ):
             msrc = os.path.join(tmp, label + ".wren")
             with open(msrc, "w") as f:
@@ -1964,6 +1976,35 @@ System.print("after")
                   f"native={re_n.stdout!r} err={re_n.stderr!r}")
             return 1
         print("PASS module top-level return")
+
+        # Imports inside blocks create scoped local bindings while still
+        # initializing the imported module once at runtime.
+        block_files = {
+            "block_mod.wren": """var BlockValue = "from block module"
+System.print("block-module-ran")
+""",
+            "block_main.wren": """var BlockValue = "outer"
+if (true) {
+  import "./block_mod" for BlockValue
+  System.print(BlockValue)
+}
+System.print(BlockValue)
+""",
+        }
+        for fname, body in block_files.items():
+            with open(os.path.join(tmp, fname), "w") as f:
+                f.write(body)
+        block_main = os.path.join(tmp, "block_main.wren")
+        rb_h = run([CFABRIC, "--lang=wrenvm", block_main])
+        rb_n = run([CFABRIC, "--lang=wren-native", block_main],
+                   env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+        block_expected = "block-module-ran\nfrom block module\nouter\n"
+        if (rb_h.returncode != 0 or rb_h.stdout != block_expected or
+                rb_n.returncode != 0 or rb_n.stdout != block_expected):
+            print(f"FAIL block import: host={rb_h.stdout!r} "
+                  f"native={rb_n.stdout!r} err={rb_n.stderr!r}")
+            return 1
+        print("PASS block-scoped import")
 
         # Runtime module semantics: statement-order initialization, imported
         # value copies, repeated imports, and cyclic modules with null snapshots
