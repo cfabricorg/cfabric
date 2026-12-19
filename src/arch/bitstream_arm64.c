@@ -1851,9 +1851,13 @@ static void emit_one_core_arm64(IPCore *core) {
                         if (lsr_n->op == OP_LSR_IMM) lsr_amt = (int64_t)(lsr_n->aux & 63u);
                         else if (lsr_n->in1 != WIRE_NONE && g_cf.nodes[lsr_n->in1].op == OP_CONST)
                             lsr_amt = g_cf.nodes[lsr_n->in1].imm;
-                        if (shl_amt >= 1 && shl_amt <= 31 &&
-                            lsr_amt >= 1 && lsr_amt <= 31 &&
-                            (shl_amt + lsr_amt) == 32) {
+                        if ((shl_amt >= 1 && shl_amt <= 31 &&
+                             lsr_amt >= 1 && lsr_amt <= 31 &&
+                             (shl_amt + lsr_amt) == 32) ||
+                            (shl_amt >= 1 && shl_amt <= 63 &&
+                             lsr_amt >= 1 && lsr_amt <= 63 &&
+                             (shl_amt + lsr_amt) == 64 &&
+                             shl_n->in0 == lsr_n->in0)) {
                             if (wshl >= core->start_node && wshl < k && s_core_wire_uses[wshl] == 1)
                                 s_arm_skip_emit[wshl] = 1;
                             if (wlsr >= core->start_node && wlsr < k && s_core_wire_uses[wlsr] == 1)
@@ -2192,6 +2196,18 @@ static void emit_one_core_arm64(IPCore *core) {
                             uint32_t ror_imm = (uint32_t)lsr_amt;
                             /* EXTR wd, wn, wn, #ror_imm == ror wd, wn, #ror_imm */
                             emit32(0x13800000u | (rn << 16) | (ror_imm << 10) | (rn << 5) | rd);
+                            store_int_dst(n, rd);
+                            break;
+                        }
+                        if (shl_amt >= 1 && shl_amt <= 63 &&
+                            lsr_amt >= 1 && lsr_amt <= 63 &&
+                            (shl_amt + lsr_amt) == 64 &&
+                            shl_n->in0 == lsr_n->in0) {
+                            uint32_t rn = load_int_op(shl_n->in0, 8);
+                            uint32_t rd = dst_int_reg(n, 8);
+                            uint32_t ror_imm = (uint32_t)lsr_amt;
+                            /* EXTR xd, xn, xn, #ror_imm == ror xd, xn, #ror_imm */
+                            emit32(0x93C00000u | (rn << 16) | (ror_imm << 10) | (rn << 5) | rd);
                             store_int_dst(n, rd);
                             break;
                         }
