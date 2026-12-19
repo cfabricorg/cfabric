@@ -102,8 +102,8 @@ packaging/vendoring). Checked-in examples live in
 | **Fab** | **Stable** | `.fab` / `--lang=fab` | Indentation-based systems & HLS language lowering through the C frontend. |
 | **Vala** | **Experimental** | `.vala` / `--lang=vala` | Direct netlist frontend (typed inference, structs/classes, native ABI, `--verilog`). [Guide](docs/vala.md) |
 | **V** | **Experimental** | `.v` / `--lang=v` | Direct netlist frontend (modules, cross-file C headers, joinable threads/`spawn`, collections/maps/moves/checked indexing, embedded-zero strings, sum-type reflection, generics, Darwin 64-bit inode ABI, JIT/objects, `--verilog`). [Roadmap](src/frontend/v/ROADMAP.md) |
-| **Rust** | **Experimental** | `.rs` / `--lang=rust` | Modular `src/frontend/rust/` Tiers 1–22 (`fn<T>`, `struct<T, const N>`, tagged `enum`, `match` guards/tuple patterns, `trait`/`Self`/`where`/assoc consts, `&[T]`/`&mut [T]` sub-slices, raw ptrs, `i128`/`u128`, endian/wrapping/saturating methods, move-aware `Drop`, multi-arm `macro_rules!`, `const fn`, `static`, `unsafe`, `#[hw]`/`--verilog`, self-contained `-o` exes). [Guide](docs/rust.md) · [Benchmarks](bench/rust/) |
-| **Tier-1 FPGA Micro-Languages** | **Experimental** | **MicroZig** (`.zig`), **MicroMATLAB** (`.m`), **MicroPython** (`.py`), **MicroRust** (`--lang=microrust`) | FPGA-focused subsets (`src/micro/`) with explicit `i8`–`u64` widths, `#[hw]`/`@hw`/`@hls` directives, and opt-in fixed-point helpers (`cf_q8_8_mul`, `cf_q16_16_mul`, `cf_q15_sat_add`). [HLS Guide](docs/fpga-hls.md) |
+| **Rust** | **Experimental** | `.rs` / `--lang=rust` / `--lang=microrust` | Direct IR lowering from the typed, borrow-checked AST. Tiers 1–22 (`fn<T>`, `struct<T, const N>`, tagged `enum`, `match` guards/tuple patterns, `trait`/`Self`/`where`/assoc consts, `&[T]`/`&mut [T]` sub-slices, raw ptrs, `i128`/`u128`, endian/wrapping/saturating methods, move-aware `Drop`, multi-arm `macro_rules!`, `const fn`, `static`, `unsafe`, `#[hw]`/`--verilog`, self-contained `-o` exes). [Guide](docs/rust.md) · [Benchmarks](bench/rust/) |
+| **Tier-1 FPGA Micro-Languages** | **Experimental** | **MicroZig** (`.zig`), **MicroMATLAB** (`.m`), **MicroPython** (`.py`) | FPGA-focused subsets (`src/micro/`) with explicit `i8`–`u64` widths, `@hw`/`@hls` directives, and opt-in fixed-point helpers (`cf_q8_8_mul`, `cf_q16_16_mul`, `cf_q15_sat_add`). [HLS Guide](docs/fpga-hls.md) |
 | **MicroWren** | **Experimental** | `.wren` / `--lang=wren` | Closed-world Wren-syntax subset: classes, getters, methods and scalar fields, statically resolved for native and synthesizable integer HLS. [Guide](docs/micro-wren.md) |
 | **Hosted Wren** | **Baseline** | `--lang=wrenvm` | Full Wren on the embedded upstream VM (GC, fibers, closures, modules); semantic oracle and future fallback for native compilation. Direct host run only. [Guide](docs/wren-hosted.md) |
 | **Native Wren** | **Experimental** | `--lang=wren-native` | Closed-world dynamic Wren classes/methods with boxed values, shared CORE GC/fibers/maps/strings/IC, shadow-rooted frames, numeric fast paths with bytecode deopt, optional embedded `meta` runtime VM, and in-process hosted linking; tested differentially against hosted Wren and upstream suites. [Guide](docs/wren-native.md) |
@@ -115,7 +115,7 @@ See the [Java source guide](docs/micro-java.md) for examples and limitations,
 and [Reusing the JCL](docs/jcl-reuse.md) for what hosting or linking an
 existing Java class library would take.
 
-Build a single frontend with e.g. `make FRONTENDS=vala`, `make FRONTENDS=v` or `make FRONTENDS=holyc`.
+Build a single frontend with e.g. `make FRONTENDS=rust`, `make FRONTENDS=vala`, `make FRONTENDS=v` or `make FRONTENDS=holyc`.
 
 HolyC runs `#exe` blocks as native code during compilation, including when
 emitting an object or cross-compiling. Compile only trusted HolyC sources
@@ -131,7 +131,7 @@ Across 20 C99 benchmarks on Apple Silicon ARM64 ([`bench/benchmark_vs_clang.py`]
 - **Geometric mean compile latency (wall-to-wall `-c`)**: **5.46 ms** (vs. **9.2 ms** TinyCC, **35.0 ms** Clang `-O0`, **64.2 ms** Clang `-O3`).
 - **Geometric mean runtime**: **3.18× faster than TinyCC**, **99.5% of `clang -O3`**.
 
-Across 15 unmodified `no_std` **Rust** benchmarks vs. `rustc 1.100.1 -O` ([`bench/bench_rust_vs_rustc.py`](bench/bench_rust_vs_rustc.py)):
+Historical results for the former C99 emitter across 15 unmodified `no_std` **Rust** benchmarks vs. `rustc 1.100.1 -O` ([`bench/bench_rust_vs_rustc.py`](bench/bench_rust_vs_rustc.py)):
 - **Compile latency (`-o`, self-contained Mach-O/ELF)**: **5.3–6.9 ms** (**15–20× faster** than `rustc -O` `102–118 ms`), **48 KB** binaries vs. **426 KB**.
 - **Runtime (5-run median, 15/15 byte-for-byte match)**: **10/15 beat `rustc -O`**, **12/15 ≤ 1.11×**. See [`docs/rust.md`](docs/rust.md).
 
