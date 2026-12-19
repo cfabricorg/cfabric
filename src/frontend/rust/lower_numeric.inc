@@ -199,8 +199,10 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         (b.type.kind == RS_TY_SLICE || b.type.kind == RS_TY_ARRAY)) {
         Wire len_a = (t.kind == RS_TY_SLICE) ? a.hi : num(t.len);
         Wire len_b = (b.type.kind == RS_TY_SLICE) ? b.hi : num(b.type.len);
-        Type el = element(l, t);
-        if (el.kind == RS_TY_INFER) el = element(l, b.type);
+        Type el_a = element(l, t);
+        Type el_b = element(l, b.type);
+        if (el_a.kind == RS_TY_INFER) el_a = el_b;
+        if (el_b.kind == RS_TY_INFER) el_b = el_a;
         Binding res = temporary(l, scalar(RS_TY_BOOL));
         write_slot(res.value.w, num(0));
         unsigned done = label(), loop = label();
@@ -214,8 +216,8 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         write_slot(res.value.w, num(1));
         jump(done);
         mark(eq_ok);
-        Value va = fetch(l, el, indexed(l, a.w, el, i), 0);
-        Value vb = fetch(l, el, indexed(l, b.w, el, i), 0);
+        Value va = fetch(l, el_a, indexed(l, a.w, el_a, i), 0);
+        Value vb = fetch(l, el_b, indexed(l, b.w, el_b, i), 0);
         Wire elem_eq = binary(l, RS_BIN_EQ, va, vb).w;
         branch(OP_BRZ, elem_eq, done);
         write_slot(idx.value.w, op2(OP_ADD, i, num(1)));
