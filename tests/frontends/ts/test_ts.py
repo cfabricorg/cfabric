@@ -1471,7 +1471,15 @@ def test_native_property_keys():
         [COMPILER, "--netlist", "--emit-only", "--lang=ts", "-e", number],
         text=True, stderr=subprocess.STDOUT)
     assert "extern=__cf_ts_get_number" in ir and "extern=__cf_ts_any_expect_number" not in ir, ir
+    assert "__cf_ts_any_retain" not in ir and "__cf_ts_any_release" not in ir, ir
     for no_opt in (False, True):
+        run("--lang=ts", "-e", """
+            function main(): void {
+                let a = [7];
+                const old: number = a[(a = [9], 0)];
+                console.log(old, a[0]);
+            }
+        """, no_opt=no_opt, stdout="7 9\n")
         run("--lang=ts", "-e", number + """
             function discard(a: any): number { return a[0], 42; }
             console.log(item([7], -0), item({"1.5": 3}, 1.5), discard(["skip"]));
@@ -1487,6 +1495,7 @@ def test_native_property_keys():
         [COMPILER, "--netlist", "--emit-only", "--lang=ts", "-e", strings],
         text=True, stderr=subprocess.STDOUT)
     assert "extern=__cf_ts_any_" not in ir and "extern=__cf_ts_get_" not in ir, ir
+    assert "extern=__cf_ts_string_" not in ir, ir
     for no_opt in (False, True):
         run("--lang=ts", "-e", strings + r"""
             function main(): void {

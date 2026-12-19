@@ -157,6 +157,27 @@ static TsValue retain_value(TsParser *p, TsValue value) {
     return value;
 }
 
+/* A local slot keeps its value alive through an immediate read. Cancel
+ * the retain emitted by local_value only for a fresh slot read followed
+ * by at most one literal or local key. Calls, writes and control flow
+ * during key evaluation must keep the original receiver alive. */
+static bool borrow_local_read(TsParser *p, TsValue *value) {
+    uint32_t w = value->wire;
+    if (w < p->core->start_node + 2 || w + 2 < g_cf.node_count) return false;
+    Node *call = &g_cf.nodes[w];
+    if (call->op != OP_EXTERN_CALL || call->aux != 1 || call[-1].op != OP_ARG ||
+        call[-1].in0 != w - 2 || call[-2].op != OP_FFLOP_RD) return false;
+    if (w + 2 == g_cf.node_count && call[1].op != OP_CONST &&
+        call[1].op != OP_STR_ADDR && call[1].op != OP_FFLOP_RD) return false;
+    CfStr name = cf_str_cstr(g_cf.externs[call->imm].name);
+    if (!cf_str_eq(name, CF_STR_LIT("__cf_ts_string_retain")) &&
+        !cf_str_eq(name, CF_STR_LIT("__cf_ts_any_retain"))) return false;
+    value->wire = call[-1].in0;
+    call[-1].op = call->op = OP_NOP;
+    call[-1].flags = call->flags = FLAG_DEAD;
+    return true;
+}
+
 static void release_locals(TsParser *p, unsigned first) {
     if (first < p->borrowed_params) first = p->borrowed_params;
     for (unsigned i = p->local_count; i > first; i--) {
@@ -207,8 +228,9 @@ static uint16_t string_length(TsParser *p, TsValue value) {
         const CfTsString *s = literal_string(g_cf.nodes[value.wire].imm);
         return constant(p, FLAG_NONNEG, (int64_t)s->length);
     }
+    bool borrowed = borrow_local_read(p, &value);
     uint16_t length = emit(p, OP_MEM_LD, 0, MEM_I64, value.wire, WIRE_NONE, offsetof(CfTsString, length));
-    release_value(p, value);
+    if (!borrowed) release_value(p, value);
     return length;
 }
 
