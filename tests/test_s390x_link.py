@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from s390x_sim import CPU
+from s390x_sim import CPU, ZOS_TEXT
 from test_s390x_enc import find_mc
 from test_s390x_object import CFABRIC, Elf64
 
@@ -103,6 +103,14 @@ def check_zos(td, objects):
     assert b"\xc1\xc2\x00" in elf.section_data(".text")
     assert "_start" not in {s["name"] for s in elf.symbols()}
     run_zos(elf)
+    sample = td / "argv.c"
+    sample.write_text("""int main(int argc, char **argv, char **envp) {
+        return argc == 2 && argv[1][0] == '[' && argv[1][1] == 'A' &&
+               argv[1][2] == '^' && argv[1][3] == ']' && envp && !envp[0] ? 42 : 99;
+    }""")
+    run(CFABRIC, "--zos", "--link", sample, "-o", image)
+    got = subprocess.run([sys.executable, SIM, image, "[A^]"], capture_output=True)
+    assert got.returncode == 42 and not got.stderr, got
     print("ok: z/OS parameter list, static stack, cross-object call and return in r15")
 
 
@@ -141,7 +149,7 @@ def check_decks(td, objects):
         " IMPORT CODE64,'MATH','sum'", " IMPORT DATA64,'MATH','total'"]
     text, binary = td / "math.x", td / "math.b"
     text.write_text("* math exports\n" + "\n".join(records) + "\n")
-    binary.write_bytes("".join(s.ljust(80) for s in records).encode("cp037"))
+    binary.write_bytes("".join(s.ljust(80) for s in records).encode().translate(ZOS_TEXT))
     for deck in (text, binary, generated):
         run(CFABRIC, "--zos", "--link", objects[0], provider, deck, "-o", image)
         elf = Elf64(image.read_bytes())

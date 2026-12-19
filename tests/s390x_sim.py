@@ -8,6 +8,7 @@ the backend be exercised on hosts without qemu-s390x (macOS has no user-mode
 QEMU build) and doubles as executable documentation of the ABI.
 
 Usage: s390x_sim.py <elf> [args...]
+Standalone CFabric z/OS images enter through the main parameter-list wrapper.
 Exit status is the guest exit code; guest stdout goes to stdout.
 """
 import struct
@@ -16,6 +17,9 @@ import sys
 MASK64 = (1 << 64) - 1
 MEMSIZE = 128 << 20
 MASKMEM = MEMSIZE - 1
+# IBM-1047 differs from Python's cp037 in these four ASCII mappings.
+ZOS_TEXT = bytes(range(128)).decode("ascii").encode("cp037")
+ZOS_TEXT = ZOS_TEXT.translate(bytes.maketrans(b"\x25\xba\xbb\xb0", b"\x15\xad\xbd\x5f")) + bytes(range(128, 256))
 
 
 def s64(v):
@@ -37,11 +41,15 @@ class CPU:
         self.out = bytearray()
         self.stdin = b""
         self.load(image)
+        self.zos = image[7] == 255
         sp = 0x800000
         argc = len(argv)
         self.store64(sp, argc)
         for i, a in enumerate(argv):
-            self.store64(sp + 8 + 8 * i, self.alloc(a.encode() + b"\0"))
+            arg = a.encode()
+            if self.zos:
+                arg = arg.translate(ZOS_TEXT)
+            self.store64(sp + 8 + 8 * i, self.alloc(arg + b"\0"))
         self.store64(sp + 8 + 8 * argc, 0)
         self.r[15] = sp
 
@@ -130,6 +138,18 @@ class CPU:
     def store64(self, a, v):
         a &= MASKMEM
         self.mem[a:a + 8] = (v & MASK64).to_bytes(8, "big")
+
+    def run_zos(self):
+        """Call the standalone main wrapper with argc, argv and empty envp."""
+        sp = self.r[15]
+        argv = sp + 8
+        self.store64(0x1000, sp + 4)  # low word of argc
+        self.store64(0x1008, 0x1020)
+        self.store64(0x1010, (1 << 63) | 0x1028)
+        self.store64(0x1020, argv)
+        self.store64(0x1028, argv + 8 * self.load64(sp))
+        self.r[1], self.r[14], self.r[15] = 0x1000, 0x2000, 0
+        return self.run(return_pc=self.r[14])
 
     # ---- instruction fetch ----------------------------------------------
     def run(self, return_pc=None):
@@ -366,7 +386,9 @@ def main():
         cpu = CPU(f.read(), sys.argv[1:])
     if hasattr(sys.stdin, "buffer"):
         cpu.stdin = sys.stdin.buffer.read()
-    rc = cpu.run()
+    if cpu.dynamic:
+        raise SystemExit("s390x_sim: supply DLL exports through CPU.bind_imports() before running")
+    rc = cpu.run_zos() if cpu.zos else cpu.run()
     sys.stdout.buffer.write(cpu.out)
     sys.stdout.flush()
     raise SystemExit(rc)
