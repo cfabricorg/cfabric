@@ -22,6 +22,11 @@ typedef struct {
     size_t member_count;
 } CfPkgFeature;
 
+typedef struct {
+    char *name;
+    char *path;
+} CfPkgBinary;
+
 typedef struct CfPkgTarget {
     char *name;
     char *backend;
@@ -43,10 +48,13 @@ typedef struct CfPkgManifest {
     char *version;
     char *language;
     char *kind;
-    char *bin_name;
+    char *bin_name; /* first binary target (compat mirror) */
     char *bin_path;
     char *lib_name;
     char *lib_path;
+    CfPkgBinary *bins;
+    size_t bin_count;
+    int has_lib;
     CfPkgDependency *dependencies;
     size_t dependency_count;
     CfPkgDependency *dev_dependencies;

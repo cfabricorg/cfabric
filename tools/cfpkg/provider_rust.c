@@ -48,7 +48,7 @@ static void text_append(TextBuf *buf, const char *fmt, ...) {
 
 static int rust_validate(const CfPkgManifest *manifest, int test_mode,
                          char *error, size_t error_size) {
-    if (!test_mode && strcmp(manifest->kind, "bin") != 0) {
+    if (!test_mode && manifest->bin_count == 0) {
         if (error && error_size)
             snprintf(error, error_size,
                      "cannot build a library package as the root yet (use it as a path dependency)");
@@ -100,8 +100,7 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
     const CfPkgTarget *target = request->target;
     const char *backend = target && target->backend ? target->backend : "native";
     int test_mode = request->test_mode;
-    if (!test_mode && !request->check_only &&
-        strcmp(manifest->kind, "bin") != 0) {
+    if (!test_mode && !request->check_only && manifest->bin_count == 0) {
         if (error && error_size)
             snprintf(error, error_size,
                      "cannot build a library package as the root yet (use it as a path dependency)");
@@ -180,7 +179,9 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
         argv[argc++] = (char *)"-o";
         argv[argc++] = (char *)request->output_path;
     }
-    if (strcmp(manifest->kind, "lib") == 0)
+    if (request->build_path)
+        argv[argc++] = (char *)request->build_path;
+    else if (request->build_kind && !strcmp(request->build_kind, "lib"))
         argv[argc++] = manifest->lib_path;
     else
         argv[argc++] = manifest->bin_path;

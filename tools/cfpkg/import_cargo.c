@@ -1556,36 +1556,6 @@ static int convert_package(Conv *conv, ConvertCtx *ctx,
         free(bindir);
     }
 
-    if (bin_count > 1) {
-        diag_issue(conv, src_file, package_entry->line,
-                   package_entry->column, 1,
-                   "package '%s' defines multiple binary targets; cfpkg currently supports one",
-                   name);
-        if (conv->best_effort)
-            diag_warn(conv, src_file, package_entry->line,
-                      package_entry->column,
-                      "only the first binary target is emitted");
-        for (size_t i = 1; i < bin_count; i++) {
-            free(bins[i].name);
-            free(bins[i].path);
-        }
-        bin_count = 1;
-    }
-    if (lib_ok && bin_count > 0) {
-        diag_issue(conv, src_file, package_entry->line,
-                   package_entry->column, 1,
-                   "package '%s' defines both library and binary targets; cfabric.toml currently supports one kind",
-                   name);
-        if (conv->best_effort)
-            diag_warn(conv, src_file, package_entry->line,
-                      package_entry->column,
-                      "keeping the library target and ignoring the binary target");
-        for (size_t i = 0; i < bin_count; i++) {
-            free(bins[i].name);
-            free(bins[i].path);
-        }
-        bin_count = 0;
-    }
     if (!lib_ok && bin_count == 0) {
         diag_error(conv, src_file, package_entry->line, package_entry->column,
                    "package '%s' has no library or binary target",
@@ -1594,33 +1564,26 @@ static int convert_package(Conv *conv, ConvertCtx *ctx,
 
     /* Emit manifest. */
     emit_package_comment_header(out, src_file, conv->best_effort);
-    if (lib_ok && bin_count == 0) {
-        istr_puts(out, "\n[package]\n");
-        istr_puts(out, "name = ");
-        istr_quote(out, name, strlen(name));
-        istr_puts(out, "\nversion = ");
-        istr_quote(out, version, strlen(version));
-        istr_puts(out, "\nlanguage = \"rust\"\nkind = \"lib\"\n\n[lib]\nname = ");
+    istr_puts(out, "\n[package]\n");
+    istr_puts(out, "name = ");
+    istr_quote(out, name, strlen(name));
+    istr_puts(out, "\nversion = ");
+    istr_quote(out, version, strlen(version));
+    istr_puts(out, "\nlanguage = \"rust\"\nkind = ");
+    istr_puts(out, (lib_ok && bin_count == 0) ? "\"lib\"\n" : "\"bin\"\n");
+    if (lib_ok) {
+        istr_puts(out, "\n[lib]\nname = ");
         istr_quote(out, lib_name, strlen(lib_name));
         istr_puts(out, "\npath = ");
         istr_quote(out, lib_path, strlen(lib_path));
         istr_puts(out, "\n");
-    } else if (bin_count > 0) {
-        istr_puts(out, "\n[package]\n");
-        istr_puts(out, "name = ");
-        istr_quote(out, name, strlen(name));
-        istr_puts(out, "\nversion = ");
-        istr_quote(out, version, strlen(version));
-        istr_puts(out, "\nlanguage = \"rust\"\nkind = \"bin\"\n\n[[bin]]\nname = ");
-        istr_quote(out, bins[0].name, strlen(bins[0].name));
+    }
+    for (size_t i = 0; i < bin_count; i++) {
+        istr_puts(out, "\n[[bin]]\nname = ");
+        istr_quote(out, bins[i].name, strlen(bins[i].name));
         istr_puts(out, "\npath = ");
-        istr_quote(out, bins[0].path, strlen(bins[0].path));
+        istr_quote(out, bins[i].path, strlen(bins[i].path));
         istr_puts(out, "\n");
-        for (size_t i = 1; i < bin_count; i++) {
-            istr_puts(out, "# ignored extra binary target ");
-            istr_quote(out, bins[i].name, strlen(bins[i].name));
-            istr_puts(out, "\n");
-        }
     }
 
     convert_dependency_section(conv, ctx, out, doc, "dependencies", src_file);

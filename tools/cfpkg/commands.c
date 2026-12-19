@@ -37,6 +37,7 @@ static const char *const build_help =
     "  --profile <name>   Build with profile <name> (default: dev)\n"
     "  --release          Shorthand for --profile release\n"
     "  --target <name>    Build target (default: host)\n"
+    "  --bin <name>       Build only the named binary target\n"
     "  --cfabric <path>   Path to the cfabric executable\n"
     "  -h, --help         Show this help\n";
 
@@ -49,6 +50,8 @@ static const char *const run_help =
     "  --profile <name>   Build with profile <name> (default: dev)\n"
     "  --release          Shorthand for --profile release\n"
     "  --target <name>    Build target (default: host)\n"
+    "  --bin <name>       Run the named binary target\n"
+    "  --lib              Select the library target (cannot be run)\n"
     "  --cfabric <path>   Path to the cfabric executable\n"
     "  -h, --help         Show this help\n"
     "\n"
@@ -68,6 +71,8 @@ static const char *const check_help =
     "  --profile <name>        Use profile <name> (default: dev)\n"
     "  --release               Shorthand for --profile release\n"
     "  --target <name>         Target name (default: host)\n"
+    "  --bin <name>            Check only the named binary target\n"
+    "  --lib                   Check only the library target\n"
     "  --features <list>       Enable comma- or space-separated features\n"
     "  --no-default-features   Disable the default feature set\n"
     "  --all-features          Enable every feature\n"
@@ -82,6 +87,8 @@ static const char *const test_help =
     "Options:\n"
     "  --profile <name>        Use profile <name> (default: dev)\n"
     "  --release               Shorthand for --profile release\n"
+    "  --bin <name>            Test only the named binary target\n"
+    "  --lib                   Test only the library target\n"
     "  --features <list>       Enable comma- or space-separated features\n"
     "  --no-default-features   Disable the default feature set\n"
     "  --all-features          Enable every feature\n"
@@ -363,6 +370,8 @@ typedef struct {
     const char *target;
     const char *cfabric;
     const char *package;
+    const char *bin;
+    int lib_requested;
     const char *feature_args[32];
     size_t feature_arg_count;
     int no_default_features;
@@ -411,6 +420,24 @@ static int parse_build_options(int argc, char **argv, int run_mode,
                 return option_error(error, error_size,
                                     "--package requires a package name");
             opts->package = arg + 10;
+            continue;
+        }
+        if (!strcmp(arg, "--bin")) {
+            if (i + 1 >= argc)
+                return option_error(error, error_size,
+                                    "--bin requires a target name");
+            opts->bin = argv[++i];
+            continue;
+        }
+        if (!strncmp(arg, "--bin=", 6)) {
+            if (!arg[6])
+                return option_error(error, error_size,
+                                    "--bin requires a target name");
+            opts->bin = arg + 6;
+            continue;
+        }
+        if (!strcmp(arg, "--lib")) {
+            opts->lib_requested = 1;
             continue;
         }
         if (!strcmp(arg, "--no-default-features")) {
@@ -495,6 +522,9 @@ static int parse_build_options(int argc, char **argv, int run_mode,
     if (opts->release && opts->profile)
         return option_error(error, error_size,
                             "--release cannot be combined with --profile");
+    if (opts->bin && opts->lib_requested)
+        return option_error(error, error_size,
+                            "--bin cannot be combined with --lib");
     return 0;
 }
 
@@ -619,19 +649,47 @@ static char *crate_ident_dup(const char *package_name) {
 }
 
 static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
-                          CfPkgManifest *manifest, int is_root,
-                          int include_dev, int *out_index) {
+                          CfPkgManifest *manifest, int is_root, int is_lib,
+                          int include_dev, const char *root_bin_name,
+                          const char *root_bin_path, int *out_index) {
     GraphStorage *gs = &pkg->graph_storage;
     for (size_t i = 0; i < gs->node_count; i++) {
-        if (!strcmp(gs->nodes[i].root, root_abs)) {
+        if (!strcmp(gs->nodes[i].root, root_abs) &&
+            gs->nodes[i].is_lib == is_lib) {
             *out_index = (int)i;
             return 0;
         }
     }
-    char *crate_name = crate_ident_dup(manifest->name);
+    const char *name_source = is_lib ? manifest->lib_name
+                                     : (is_root && root_bin_name
+                                            ? root_bin_name
+                                            : manifest->name);
+    if (!name_source) name_source = manifest->name;
+    char *crate_name = crate_ident_dup(name_source);
     if (!crate_name) {
         errorf("out of memory");
         return 1;
+    }
+    if (!is_lib && is_root && manifest->has_lib && manifest->lib_name) {
+        char *lib_ident = crate_ident_dup(manifest->lib_name);
+        if (!lib_ident) {
+            free(crate_name);
+            errorf("out of memory");
+            return 1;
+        }
+        if (!strcmp(crate_name, lib_ident)) {
+            size_t length = strlen(crate_name);
+            char *grown = (char *)realloc(crate_name, length + 5);
+            if (!grown) {
+                free(crate_name);
+                free(lib_ident);
+                errorf("out of memory");
+                return 1;
+            }
+            crate_name = grown;
+            memcpy(crate_name + length, "_bin", 5);
+        }
+        free(lib_ident);
     }
     for (size_t i = 0; i < gs->node_count; i++) {
         if (!strcmp(gs->nodes[i].crate_name, crate_name)) {
@@ -641,8 +699,13 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             return 1;
         }
     }
-    const char *source_rel =
-        !strcmp(manifest->kind, "lib") ? manifest->lib_path : manifest->bin_path;
+    const char *source_rel;
+    if (is_lib)
+        source_rel = manifest->lib_path;
+    else if (is_root && root_bin_path)
+        source_rel = root_bin_path;
+    else
+        source_rel = manifest->bin_path;
     char *source_abs = source_rel ? resolve_relative_path(root_abs, source_rel)
                                   : NULL;
     char *root_copy = dup_text(root_abs, strlen(root_abs));
@@ -686,16 +749,19 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
     node->root = root_copy;
     node->source_path = source_abs;
     node->manifest = manifest;
+    node->is_lib = is_lib;
     gs->states[index] = 1; /* visiting */
 
     size_t regular_deps = manifest->dependency_count;
     size_t dep_count = regular_deps;
     if (is_root && include_dev) dep_count += manifest->dev_dependency_count;
-    const char **dep_names = dep_count
-                                 ? (const char **)calloc(dep_count,
+    int self_lib = (!is_lib && is_root && manifest->has_lib) ? 1 : 0;
+    size_t total_deps = dep_count + (size_t)self_lib;
+    const char **dep_names = total_deps
+                                 ? (const char **)calloc(total_deps,
                                                          sizeof(*dep_names))
                                  : NULL;
-    if (dep_count && !dep_names) {
+    if (total_deps && !dep_names) {
         errorf("out of memory");
         return 1;
     }
@@ -718,7 +784,7 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         }
         int dep_index = -1;
         for (size_t j = 0; j < gs->node_count; j++) {
-            if (!strcmp(gs->nodes[j].root, dep_root)) {
+            if (!strcmp(gs->nodes[j].root, dep_root) && gs->nodes[j].is_lib) {
                 dep_index = (int)j;
                 break;
             }
@@ -738,15 +804,18 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                 free(dep_names);
                 return 1;
             }
-            if (strcmp(key_ident, gs->nodes[dep_index].crate_name) != 0) {
+            char *pkg_ident = crate_ident_dup(gs->nodes[dep_index].package_name);
+            if (!pkg_ident || strcmp(key_ident, pkg_ident) != 0) {
                 errorf("dependency '%s' points to package '%s' (rename dependencies are not supported yet)",
                        dep->name, gs->nodes[dep_index].package_name);
                 free(key_ident);
+                free(pkg_ident);
                 free(dep_root);
                 free(dep_names);
                 return 1;
             }
             free(key_ident);
+            free(pkg_ident);
         } else {
             char *dep_manifest_path = join_path(dep_root, "cfabric.toml");
             if (!dep_manifest_path) {
@@ -779,8 +848,8 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                 return 1;
             }
             free(source);
-            if (strcmp(dep_manifest->kind, "lib") != 0) {
-                errorf("dependency '%s' must be a library package (kind = \"lib\")",
+            if (!dep_manifest->has_lib) {
+                errorf("dependency '%s' must be a library package (kind = \"lib\" or [lib])",
                        dep->name);
                 cfpkg_manifest_free(dep_manifest);
                 free(dep_manifest_path);
@@ -838,7 +907,8 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                 gs->owned_cap = cap;
             }
             gs->owned[gs->owned_count++] = dep_manifest;
-            if (graph_add_node(pkg, dep_root, dep_manifest, 0, 0, &dep_index) != 0) {
+            if (graph_add_node(pkg, dep_root, dep_manifest, 0, 1, 0, NULL,
+                               NULL, &dep_index) != 0) {
                 free(dep_manifest_path);
                 free(dep_root);
                 free(dep_names);
@@ -849,30 +919,60 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         dep_names[i] = gs->nodes[dep_index].crate_name;
         free(dep_root);
     }
+    if (self_lib) {
+        int lib_index = -1;
+        if (graph_add_node(pkg, root_abs, manifest, 0, 1, 0, NULL, NULL,
+                           &lib_index) != 0) {
+            free(dep_names);
+            return 1;
+        }
+        dep_names[dep_count] = gs->nodes[lib_index].crate_name;
+    }
     /* The node array may have moved while loading dependencies. */
     node = &gs->nodes[index];
     node->dep_names = dep_names;
-    node->dep_count = dep_count;
+    node->dep_count = total_deps;
     gs->states[index] = 2; /* loaded */
     if (is_root) pkg->graph.root_index = (size_t)index;
     *out_index = index;
     return 0;
 }
 
-static int build_package_graph(LoadedPackage *pkg, int include_dev) {
+static int build_package_graph(LoadedPackage *pkg, int include_dev,
+                               int root_is_lib, const char *root_bin_name,
+                               const char *root_bin_path) {
     char *root_abs = normalize_abs_path(pkg->root);
     if (!root_abs) {
         errorf("out of memory");
         return 1;
     }
     int root_index = -1;
-    int status = graph_add_node(pkg, root_abs, pkg->manifest, 1, include_dev, &root_index);
+    int status = graph_add_node(pkg, root_abs, pkg->manifest, 1, root_is_lib,
+                                include_dev, root_bin_name, root_bin_path,
+                                &root_index);
     free(root_abs);
     if (status != 0) return 1;
     pkg->graph.nodes = pkg->graph_storage.nodes;
     pkg->graph.node_count = pkg->graph_storage.node_count;
     pkg->graph.root_index = (size_t)root_index;
     return 0;
+}
+
+static void reset_package_graph(LoadedPackage *pkg) {
+    graph_storage_free(&pkg->graph_storage);
+    memset(&pkg->graph, 0, sizeof(pkg->graph));
+}
+
+static int build_lock_graph(LoadedPackage *pkg, int include_dev) {
+    reset_package_graph(pkg);
+    if (pkg->manifest->has_lib)
+        return build_package_graph(pkg, include_dev, 1, NULL, NULL);
+    const CfPkgBinary *bin = pkg->manifest->bin_count > 0
+                                 ? &pkg->manifest->bins[0]
+                                 : NULL;
+    return build_package_graph(pkg, include_dev, 0,
+                               bin ? bin->name : NULL,
+                               bin ? bin->path : NULL);
 }
 
 static void free_loaded(LoadedPackage *pkg) {
@@ -1607,7 +1707,7 @@ static int write_workspace_lockfile(const char *ws_root_abs, char *error,
             chdir(cwd);
             break;
         }
-        if (build_package_graph(&member, 1) != 0) {
+        if (build_lock_graph(&member, 1) != 0) {
             status = -1;
             free_loaded(&member);
             chdir(cwd);
@@ -1737,6 +1837,12 @@ typedef struct {
     size_t count;
 } FeatureSet;
 
+typedef struct {
+    int is_lib;
+    const char *name;
+    const char *path;
+} BuildSpec;
+
 static const CfPkgTarget *resolve_target(const CfPkgManifest *manifest,
                                          const char *name, char *error,
                                          size_t error_size) {
@@ -1849,6 +1955,7 @@ static int compute_build_fingerprint(const CfPkgManifest *manifest,
                                      const CfPkgPackageGraph *graph,
                                      const CfPkgTarget *target,
                                      const FeatureSet *features,
+                                     const BuildSpec *spec,
                                      const char *cfabric_path, int check_only,
                                      int test_mode, char hex[65], char *error,
                                      size_t error_size) {
@@ -1860,6 +1967,9 @@ static int compute_build_fingerprint(const CfPkgManifest *manifest,
     fp_kv(&ctx, "manifest.version", manifest->version);
     fp_kv(&ctx, "manifest.kind", manifest->kind);
     fp_kv(&ctx, "manifest.language", manifest->language);
+    fp_kv(&ctx, "build.kind", spec->is_lib ? "lib" : "bin");
+    fp_kv(&ctx, "build.name", spec->name);
+    fp_kv(&ctx, "build.path", spec->path);
     fp_kv(&ctx, "profile.name", profile->name);
     fp_kv(&ctx, "profile.debug", profile->debug ? "1" : "0");
     for (size_t i = 0; i < profile->flag_count; i++)
@@ -1897,6 +2007,7 @@ static int compute_build_fingerprint(const CfPkgManifest *manifest,
         fp_kv(&ctx, "node.language", node->language);
         fp_kv(&ctx, "node.root", node->root);
         fp_kv(&ctx, "node.source", node->source_path);
+        fp_kv(&ctx, "node.is_lib", node->is_lib ? "1" : "0");
         for (size_t j = 0; j < node->dep_count; j++)
             fp_kv(&ctx, "node.dep", node->dep_names[j]);
         char checksum[65];
@@ -1930,8 +2041,8 @@ static int do_build(const CfPkgManifest *manifest,
                     const CfPkgPackageGraph *graph,
                     const char *target_base,
                     const CfPkgTarget *target, const FeatureSet *features,
-                    const char *cfabric_path, int check_only, int test_mode,
-                    char **artifact_out) {
+                    const BuildSpec *spec, const char *cfabric_path,
+                    int check_only, int test_mode, char **artifact_out) {
     const CfPkgProvider *provider = cfpkg_provider_find(manifest->language);
     if (!provider) {
         errorf("no language provider registered for '%s'", manifest->language);
@@ -1949,9 +2060,7 @@ static int do_build(const CfPkgManifest *manifest,
         errorf("%s", error[0] ? error : "manifest validation failed");
         return 1;
     }
-    const char *source_rel =
-        strcmp(manifest->kind, "lib") == 0 ? manifest->lib_path
-                                           : manifest->bin_path;
+    const char *source_rel = spec->path;
     if (!source_rel || !cfpkg_is_regular_file(source_rel)) {
         errorf("source file '%s' not found", source_rel ? source_rel : "(none)");
         return 1;
@@ -1964,13 +2073,18 @@ static int do_build(const CfPkgManifest *manifest,
     }
     char fingerprint[65];
     if (compute_build_fingerprint(manifest, profile, graph, target, features,
-                                  cfabric_path, check_only, test_mode,
+                                  spec, cfabric_path, check_only, test_mode,
                                   fingerprint, error, sizeof(error)) != 0) {
         errorf("%s", error);
         free(target_dir);
         return 1;
     }
-    const char *base_name = manifest->bin_name ? manifest->bin_name : manifest->name;
+    char target_key[256];
+    if (spec->is_lib)
+        snprintf(target_key, sizeof(target_key), "lib-%s", spec->name);
+    else
+        snprintf(target_key, sizeof(target_key), "%s", spec->name);
+    const char *base_name = target_key;
     const char *subdir = !strcmp(backend, "verilog") ? "rtl" : "bin";
     size_t out_dir_len = strlen(target_dir) + strlen(target->name) +
                          strlen(profile->name) + strlen(subdir) + 16;
@@ -2051,6 +2165,9 @@ static int do_build(const CfPkgManifest *manifest,
     request.cfabric_path = cfabric_path;
     request.target_dir = target_dir;
     request.output_path = artifact;
+    request.build_kind = spec->is_lib ? "lib" : "bin";
+    request.build_name = spec->name;
+    request.build_path = spec->path;
     request.check_only = check_only;
     request.test_mode = test_mode;
     int status = provider->build(&request, error, sizeof(error));
@@ -2087,13 +2204,53 @@ static int do_build(const CfPkgManifest *manifest,
     return 0;
 }
 
+static int resolve_target_selection(const CfPkgManifest *manifest,
+                                    const BuildOptions *opts,
+                                    const CfPkgBinary **out_bin,
+                                    int *out_lib, char *error,
+                                    size_t error_size) {
+    *out_bin = NULL;
+    *out_lib = 0;
+    if (opts->lib_requested) {
+        if (!manifest->has_lib) {
+            snprintf(error, error_size,
+                     "package '%s' has no library target", manifest->name);
+            return -1;
+        }
+        *out_lib = 1;
+        return 0;
+    }
+    if (opts->bin) {
+        for (size_t i = 0; i < manifest->bin_count; i++) {
+            if (!strcmp(manifest->bins[i].name, opts->bin)) {
+                *out_bin = &manifest->bins[i];
+                return 0;
+            }
+        }
+        snprintf(error, error_size,
+                 "unknown binary target '%s' in package '%s'",
+                 opts->bin, manifest->name);
+        return -1;
+    }
+    return 0;
+}
+
+static int ensure_target_graph(LoadedPackage *pkg, const BuildSpec *spec,
+                               int include_dev) {
+    reset_package_graph(pkg);
+    return build_package_graph(pkg, include_dev, spec->is_lib,
+                               spec->is_lib ? NULL : spec->name,
+                               spec->is_lib ? NULL : spec->path);
+}
+
 static int prepare_build(const BuildOptions *opts, const char *argv0,
                          LoadedPackage *pkg, CfPkgProfile *profile,
                          const CfPkgTarget **target_out, FeatureSet *features,
                          char **cfabric_path, int include_dev) {
+    (void)include_dev;
     if (load_package(pkg) != 0) return 1;
     char error[512];
-    if (build_package_graph(pkg, include_dev) != 0) {
+    if (build_lock_graph(pkg, 1) != 0) {
         free_loaded(pkg);
         return 1;
     }
@@ -2102,6 +2259,7 @@ static int prepare_build(const BuildOptions *opts, const char *argv0,
         free_loaded(pkg);
         return 1;
     }
+    reset_package_graph(pkg);
     const char *profile_name =
         opts->profile ? opts->profile : (opts->release ? "release" : "dev");
     if (resolve_profile(pkg->manifest, profile_name, profile, error,
@@ -2148,8 +2306,44 @@ static int single_build(const BuildOptions *opts, const char *argv0) {
     int status = prepare_build(opts, argv0, &pkg, &profile, &target,
                                &features, &cfabric_path, 0);
     if (status != 0) return status;
-    status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
-                      target, &features, cfabric_path, 0, 0, NULL);
+    const CfPkgBinary *selected_bin = NULL;
+    int selected_lib = 0;
+    char selection_error[256];
+    if (resolve_target_selection(pkg.manifest, opts, &selected_bin,
+                                 &selected_lib, selection_error,
+                                 sizeof(selection_error)) != 0) {
+        errorf("%s", selection_error);
+        status = 1;
+    } else if (selected_lib) {
+        errorf("cannot build a library package as the root yet (use it as a path dependency)");
+        status = 1;
+    } else if (selected_bin) {
+        BuildSpec spec = {0, selected_bin->name, selected_bin->path};
+        if (ensure_target_graph(&pkg, &spec, 0) != 0) {
+            status = 1;
+        } else {
+            status = do_build(pkg.manifest, &profile, &pkg.graph,
+                              pkg.target_base, target, &features, &spec,
+                              cfabric_path, 0, 0, NULL);
+        }
+    } else if (pkg.manifest->bin_count == 0) {
+        errorf("cannot build a library package as the root yet (use it as a path dependency)");
+        status = 1;
+    } else {
+        status = 0;
+        for (size_t i = 0; i < pkg.manifest->bin_count; i++) {
+            BuildSpec spec = {0, pkg.manifest->bins[i].name,
+                              pkg.manifest->bins[i].path};
+            if (ensure_target_graph(&pkg, &spec, 0) != 0) {
+                status = 1;
+                break;
+            }
+            status = do_build(pkg.manifest, &profile, &pkg.graph,
+                              pkg.target_base, target, &features, &spec,
+                              cfabric_path, 0, 0, NULL);
+            if (status != 0) break;
+        }
+    }
     free(cfabric_path);
     free_loaded(&pkg);
     return status;
@@ -2234,9 +2428,50 @@ static int single_run(int argc, char **argv, const BuildOptions *opts,
     int status = prepare_build(opts, argv0, &pkg, &profile, &target,
                                &features, &cfabric_path, 0);
     if (status != 0) return status;
+    const CfPkgBinary *selected_bin = NULL;
+    int selected_lib = 0;
+    char selection_error[256];
+    if (resolve_target_selection(pkg.manifest, opts, &selected_bin,
+                                 &selected_lib, selection_error,
+                                 sizeof(selection_error)) != 0) {
+        errorf("%s", selection_error);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 1;
+    }
+    if (selected_lib) {
+        errorf("cannot run a library target");
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 1;
+    }
+    const CfPkgBinary *chosen_bin = selected_bin;
+    if (!chosen_bin) {
+        if (pkg.manifest->bin_count == 0) {
+            errorf("cannot build a library package as the root yet (use it as a path dependency)");
+            free(cfabric_path);
+            free_loaded(&pkg);
+            return 1;
+        }
+        if (pkg.manifest->bin_count > 1) {
+            errorf("package '%s' has multiple binary targets; use --bin <name>",
+                   pkg.manifest->name);
+            free(cfabric_path);
+            free_loaded(&pkg);
+            return 1;
+        }
+        chosen_bin = &pkg.manifest->bins[0];
+    }
+    BuildSpec run_spec = {0, chosen_bin->name, chosen_bin->path};
     char *artifact = NULL;
+    if (ensure_target_graph(&pkg, &run_spec, 0) != 0) {
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 1;
+    }
     status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
-                      target, &features, cfabric_path, 0, 0, &artifact);
+                      target, &features, &run_spec, cfabric_path, 0, 0,
+                      &artifact);
     if (status != 0) {
         free(cfabric_path);
         free_loaded(&pkg);
@@ -2381,41 +2616,73 @@ static int single_check(const BuildOptions *opts, const char *argv0) {
     int status = prepare_build(opts, argv0, &pkg, &profile, &target,
                                &features, &cfabric_path, 0);
     if (status != 0) return status;
-    status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
-                      target, &features, cfabric_path, 1, 0, NULL);
+    const CfPkgBinary *selected_bin = NULL;
+    int selected_lib = 0;
+    char selection_error[256];
+    if (resolve_target_selection(pkg.manifest, opts, &selected_bin,
+                                 &selected_lib, selection_error,
+                                 sizeof(selection_error)) != 0) {
+        errorf("%s", selection_error);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 1;
+    }
+    BuildSpec *specs = (BuildSpec *)calloc(
+        pkg.manifest->bin_count + 1, sizeof(*specs));
+    if (!specs) {
+        errorf("out of memory");
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 1;
+    }
+    size_t spec_count = 0;
+    if (selected_bin) {
+        specs[spec_count].is_lib = 0;
+        specs[spec_count].name = selected_bin->name;
+        specs[spec_count].path = selected_bin->path;
+        spec_count++;
+    } else if (selected_lib) {
+        specs[spec_count].is_lib = 1;
+        specs[spec_count].name = pkg.manifest->lib_name;
+        specs[spec_count].path = pkg.manifest->lib_path;
+        spec_count++;
+    } else {
+        if (pkg.manifest->has_lib) {
+            specs[spec_count].is_lib = 1;
+            specs[spec_count].name = pkg.manifest->lib_name;
+            specs[spec_count].path = pkg.manifest->lib_path;
+            spec_count++;
+        }
+        for (size_t i = 0; i < pkg.manifest->bin_count; i++) {
+            specs[spec_count].is_lib = 0;
+            specs[spec_count].name = pkg.manifest->bins[i].name;
+            specs[spec_count].path = pkg.manifest->bins[i].path;
+            spec_count++;
+        }
+    }
+    status = 0;
+    for (size_t i = 0; i < spec_count; i++) {
+        if (ensure_target_graph(&pkg, &specs[i], 0) != 0) {
+            status = 1;
+            break;
+        }
+        status = do_build(pkg.manifest, &profile, &pkg.graph,
+                          pkg.target_base, target, &features, &specs[i],
+                          cfabric_path, 1, 0, NULL);
+        if (status != 0) break;
+    }
+    free(specs);
     free(cfabric_path);
     free_loaded(&pkg);
     return status;
 }
 
-static int single_test(const BuildOptions *opts, const char *argv0) {
-    LoadedPackage pkg;
-    CfPkgProfile profile;
-    const CfPkgTarget *target = NULL;
-    FeatureSet features;
-    char *cfabric_path = NULL;
-    int status = prepare_build(opts, argv0, &pkg, &profile, &target,
-                               &features, &cfabric_path, 1);
-    if (status != 0) return status;
-    const char *backend = target->backend ? target->backend : "native";
-    if (strcmp(backend, "native") != 0) {
-        errorf("cfpkg test only supports native targets (target '%s' uses %s)",
-               target->name, backend);
-        free(cfabric_path);
-        free_loaded(&pkg);
-        return 2;
-    }
-    char *artifact = NULL;
-    status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
-                      target, &features, cfabric_path, 0, 1, &artifact);
-    free(cfabric_path);
-    free_loaded(&pkg);
-    if (status != 0) return status;
-
+static int run_test_artifact(char *artifact, size_t *passed_total,
+                             size_t *failed_total) {
     char *list_argv[] = {artifact, (char *)"--list", NULL};
     char *listing = NULL;
     size_t listing_len = 0;
-    status = cfpkg_run_capture(list_argv, &listing, &listing_len);
+    int status = cfpkg_run_capture(list_argv, &listing, &listing_len);
     if (status != 0) {
         errorf("test binary failed to list tests (exit %d)", status);
         free(listing);
@@ -2451,23 +2718,113 @@ static int single_test(const BuildOptions *opts, const char *argv0) {
     }
     free(listing);
 
-    size_t passed = 0;
-    size_t failed = 0;
     printf("running %zu test%s\n", name_count, name_count == 1 ? "" : "s");
     for (size_t i = 0; i < name_count; i++) {
         char *test_argv[] = {artifact, names[i], NULL};
         int rc = cfpkg_run_process(test_argv);
         if (rc == 0) {
             printf("test %s ... ok\n", names[i]);
-            passed++;
+            (*passed_total)++;
         } else {
             printf("test %s ... FAILED (exit %d)\n", names[i], rc);
-            failed++;
+            (*failed_total)++;
         }
         fflush(stdout);
         free(names[i]);
     }
     free(artifact);
+    return 0;
+}
+
+static int single_test(const BuildOptions *opts, const char *argv0) {
+    LoadedPackage pkg;
+    CfPkgProfile profile;
+    const CfPkgTarget *target = NULL;
+    FeatureSet features;
+    char *cfabric_path = NULL;
+    int status = prepare_build(opts, argv0, &pkg, &profile, &target,
+                               &features, &cfabric_path, 1);
+    if (status != 0) return status;
+    const char *backend = target->backend ? target->backend : "native";
+    if (strcmp(backend, "native") != 0) {
+        errorf("cfpkg test only supports native targets (target '%s' uses %s)",
+               target->name, backend);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 2;
+    }
+    const CfPkgBinary *selected_bin = NULL;
+    int selected_lib = 0;
+    char selection_error[256];
+    if (resolve_target_selection(pkg.manifest, opts, &selected_bin,
+                                 &selected_lib, selection_error,
+                                 sizeof(selection_error)) != 0) {
+        errorf("%s", selection_error);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 1;
+    }
+    BuildSpec *specs = (BuildSpec *)calloc(
+        pkg.manifest->bin_count + 1, sizeof(*specs));
+    if (!specs) {
+        errorf("out of memory");
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 1;
+    }
+    size_t spec_count = 0;
+    if (selected_bin) {
+        specs[spec_count].is_lib = 0;
+        specs[spec_count].name = selected_bin->name;
+        specs[spec_count].path = selected_bin->path;
+        spec_count++;
+    } else if (selected_lib) {
+        specs[spec_count].is_lib = 1;
+        specs[spec_count].name = pkg.manifest->lib_name;
+        specs[spec_count].path = pkg.manifest->lib_path;
+        spec_count++;
+    } else {
+        if (pkg.manifest->has_lib) {
+            specs[spec_count].is_lib = 1;
+            specs[spec_count].name = pkg.manifest->lib_name;
+            specs[spec_count].path = pkg.manifest->lib_path;
+            spec_count++;
+        }
+        for (size_t i = 0; i < pkg.manifest->bin_count; i++) {
+            specs[spec_count].is_lib = 0;
+            specs[spec_count].name = pkg.manifest->bins[i].name;
+            specs[spec_count].path = pkg.manifest->bins[i].path;
+            spec_count++;
+        }
+    }
+    if (spec_count == 0) {
+        errorf("package '%s' has no testable targets", pkg.manifest->name);
+        free(specs);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 1;
+    }
+    size_t passed = 0, failed = 0;
+    status = 0;
+    for (size_t i = 0; i < spec_count; i++) {
+        if (ensure_target_graph(&pkg, &specs[i], 1) != 0) {
+            status = 1;
+            break;
+        }
+        char *artifact = NULL;
+        status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
+                          target, &features, &specs[i], cfabric_path, 0, 1,
+                          &artifact);
+        if (status != 0) break;
+        if (run_test_artifact(artifact, &passed, &failed) != 0) {
+            status = 1;
+            break;
+        }
+    }
+    free(specs);
+    free(cfabric_path);
+    free_loaded(&pkg);
+    if (status != 0) return status;
     if (failed) {
         printf("test result: FAILED. %zu passed; %zu failed\n", passed, failed);
         return 1;
@@ -2635,6 +2992,62 @@ static int dispatch_workspace_command(CmdKind kind, int argc, char **argv,
             status = run_single_at(member_dir, kind, argc, argv, opts, argv0);
             free(member_dir);
         }
+    } else if (opts->bin || opts->lib_requested) {
+        char **dirs = NULL;
+        size_t count = 0;
+        if (expand_workspace_members(ws_root, ws, &dirs, &count, error,
+                                     sizeof(error)) != 0) {
+            errorf("%s", error);
+            status = 1;
+        } else {
+            char *matched_dir = NULL;
+            size_t matched_count = 0;
+            for (size_t i = 0; i < count; i++) {
+                CfPkgManifest *member = NULL;
+                char local_error[256];
+                if (load_manifest_at(dirs[i], &member, local_error,
+                                     sizeof(local_error)) != 0)
+                    continue;
+                int matches = 0;
+                if (member->has_package) {
+                    if (opts->bin) {
+                        for (size_t b = 0; b < member->bin_count; b++) {
+                            if (!strcmp(member->bins[b].name, opts->bin)) {
+                                matches = 1;
+                                break;
+                            }
+                        }
+                    } else if (opts->lib_requested && member->has_lib) {
+                        matches = 1;
+                    }
+                }
+                if (matches) {
+                    free(matched_dir);
+                    matched_dir = dup_text(dirs[i], strlen(dirs[i]));
+                    matched_count++;
+                }
+                cfpkg_manifest_free(member);
+            }
+            if (matched_count == 1) {
+                status = run_single_at(matched_dir, kind, argc, argv, opts,
+                                       argv0);
+            } else if (matched_count == 0) {
+                if (opts->bin)
+                    errorf("no package member in workspace '%s' defines binary target '%s'",
+                           ws_display, opts->bin);
+                else
+                    errorf("no package member in workspace '%s' has a library target",
+                           ws_display);
+                status = 1;
+            } else {
+                errorf("multiple package members in workspace '%s' match the target; use -p <package>",
+                       ws_display);
+                status = 1;
+            }
+            free(matched_dir);
+            for (size_t i = 0; i < count; i++) free(dirs[i]);
+            free(dirs);
+        }
     } else if (kind == CMD_RUN) {
         char **dirs = NULL;
         size_t count = 0;
@@ -2651,8 +3064,7 @@ static int dispatch_workspace_command(CmdKind kind, int argc, char **argv,
                 if (load_manifest_at(dirs[i], &member, local_error,
                                      sizeof(local_error)) != 0)
                     continue;
-                if (member->has_package &&
-                    !strcmp(member->kind, "bin")) {
+                if (member->has_package && member->bin_count > 0) {
                     free(bin_dir);
                     bin_dir = dup_text(dirs[i], strlen(dirs[i]));
                     bin_count++;
@@ -2701,7 +3113,7 @@ static int dispatch_workspace_command(CmdKind kind, int argc, char **argv,
                     continue;
                 }
                 CmdKind effective = kind;
-                if (kind == CMD_BUILD && strcmp(member->kind, "lib") == 0)
+                if (kind == CMD_BUILD && member->bin_count == 0)
                     effective = CMD_CHECK;
                 int rc = run_single_at(dirs[i], effective, argc, argv, opts,
                                        argv0);

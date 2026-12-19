@@ -249,8 +249,6 @@ def test_build_failures():
         ("[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlanguage = \"python\"\n",
          "unsupported language"),
         (simple_manifest(extra="edition = \"2021\"\n"), "unknown key 'package.edition'"),
-        (simple_manifest(extra="[lib]\nname = \"demo\"\n"),
-         "[lib] requires kind = \"lib\""),
         (simple_manifest(extra="[dependencies]\nutil = { path = \"../util\", version = \"1\" }\n"),
          "unknown key 'dependencies.util.version'"),
         (simple_manifest(extra="[dependencies]\nutil = \"../util\"\n"),
@@ -795,6 +793,257 @@ def test_workspaces():
         assert not (tmp / "target").exists()
 
 
+def test_multiple_binary_targets():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        manifest = (
+            "[package]\n"
+            'name = "multi"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n'
+            "\n"
+            "[[bin]]\n"
+            'name = "one"\n'
+            'path = "src/one.rs"\n'
+            "\n"
+            "[[bin]]\n"
+            'name = "two"\n'
+            'path = "src/two.rs"\n'
+        )
+        write_project(tmp, manifest, source=None)
+        (tmp / "src" / "one.rs").write_text(
+            'fn main() -> i32 { println!("one"); 0 }\n'
+            "#[test]\nfn one_test() { assert!(true); }\n"
+        )
+        (tmp / "src" / "two.rs").write_text(
+            'fn main() -> i32 { println!("two"); 0 }\n'
+            "#[test]\nfn two_test() { assert!(true); }\n"
+        )
+
+        res = run(["build"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        one_bin = tmp / "target" / "host" / "dev" / "bin" / "one"
+        two_bin = tmp / "target" / "host" / "dev" / "bin" / "two"
+        assert one_bin.is_file() and two_bin.is_file()
+        assert res.stderr.count("Compiling multi v0.1.0 (dev)") == 2
+        mtime_one = one_bin.stat().st_mtime_ns
+        mtime_two = two_bin.stat().st_mtime_ns
+
+        res = run(["build"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stderr.count("Fresh multi v0.1.0 (dev)") == 2
+        assert "Compiling" not in res.stderr
+        assert one_bin.stat().st_mtime_ns == mtime_one
+        assert two_bin.stat().st_mtime_ns == mtime_two
+
+        # Rebuilding only one binary leaves the other untouched.
+        (tmp / "src" / "one.rs").write_text(
+            'fn main() -> i32 { println!("one!"); 0 }\n'
+            "#[test]\nfn one_test() { assert!(true); }\n"
+        )
+        res = run(["build", "--bin", "one"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "Compiling multi v0.1.0 (dev)" in res.stderr
+        assert one_bin.stat().st_mtime_ns != mtime_one
+        assert two_bin.stat().st_mtime_ns == mtime_two
+
+        res = run(["run"], cwd=tmp)
+        assert res.returncode != 0
+        assert "multiple binary targets; use --bin" in res.stderr
+        res = run(["run", "--bin", "one"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "one!\n"
+        res = run(["run", "--bin=two"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "two\n"
+        res = run(["run", "--bin", "missing"], cwd=tmp)
+        assert res.returncode != 0
+        assert "unknown binary target 'missing'" in res.stderr
+
+        res = run(["check"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stderr.count("Checking multi v0.1.0 (dev)") == 2
+        res = run(["check"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stderr.count("Fresh multi v0.1.0 (dev)") == 2
+        res = run(["check", "--bin", "two"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stderr.count("Fresh multi v0.1.0 (dev)") == 1
+        res = run(["check", "--lib"], cwd=tmp)
+        assert res.returncode != 0
+        assert "has no library target" in res.stderr
+        res = run(["build", "--lib"], cwd=tmp)
+        assert res.returncode != 0
+        assert "has no library target" in res.stderr
+
+        res = run(["test"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "one::one_test ... ok" in res.stdout
+        assert "two::two_test ... ok" in res.stdout
+        assert "test result: ok. 2 passed; 0 failed" in res.stdout
+        res = run(["test", "--bin", "one"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "one::one_test ... ok" in res.stdout
+        assert "two_test" not in res.stdout
+        assert "test result: ok. 1 passed; 0 failed" in res.stdout
+
+        res = run(["build", "--bin", "one", "--lib"], cwd=tmp)
+        assert res.returncode == 2
+        assert "cannot be combined" in res.stderr
+        res = run(["build", "--bin"], cwd=tmp)
+        assert res.returncode == 2
+        assert "--bin requires a target name" in res.stderr
+
+
+def test_mixed_library_and_binary_package():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        demo = tmp / "demo"
+        manifest = (
+            "[package]\n"
+            'name = "demo"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n'
+            "\n"
+            "[lib]\n"
+            'name = "calc"\n'
+            'path = "src/lib.rs"\n'
+            "\n"
+            "[[bin]]\n"
+            'name = "tool"\n'
+            'path = "src/main.rs"\n'
+        )
+        write_project(demo, manifest, source=None)
+        (demo / "src" / "lib.rs").write_text(
+            "pub fn value() -> i32 { 40 }\n"
+            "#[test]\nfn calc_test() { assert_eq!(value(), 40); }\n"
+        )
+        (demo / "src" / "main.rs").write_text(
+            "use calc::value;\n"
+            "#[test]\nfn tool_test() { assert!(value() > 0); }\n"
+            'fn main() -> i32 { println!("{}", value() + 2); 0 }\n'
+        )
+
+        res = run(["build"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        tool_bin = demo / "target" / "host" / "dev" / "bin" / "tool"
+        assert tool_bin.is_file()
+        assert "Compiling demo v0.1.0 (dev)" in res.stderr
+
+        res = run(["run", "--bin", "tool"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        assert "Fresh demo v0.1.0 (dev)" in res.stderr
+
+        res = run(["check"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        res = run(["check", "--lib"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert res.stderr.count("Fresh demo v0.1.0 (dev)") == 1
+        res = run(["check", "--bin", "tool"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert res.stderr.count("Fresh demo v0.1.0 (dev)") == 1
+
+        res = run(["test", "--lib"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert "calc::calc_test ... ok" in res.stdout
+        assert "tool_test" not in res.stdout
+        res = run(["test", "--bin", "tool"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert "tool_test ... ok" in res.stdout
+        res = run(["build", "--lib"], cwd=demo)
+        assert res.returncode != 0
+        assert "cannot build a library package as the root" in res.stderr
+        res = run(["run", "--lib"], cwd=demo)
+        assert res.returncode != 0
+        assert "cannot run a library target" in res.stderr
+
+        # A mixed package can be used as a path dependency through its library.
+        app = tmp / "app"
+        write_app(
+            app,
+            "app",
+            "use calc::value;\n"
+            'fn main() -> i32 { println!("{}", value()); 0 }\n',
+            deps='\n[dependencies]\ndemo = { path = "../demo" }\n',
+        )
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "40\n"
+
+
+def test_import_cargo_multiple_and_mixed_targets():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "src" / "bin").mkdir(parents=True)
+        (tmp / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "multi"\n'
+            'version = "0.1.0"\n'
+        )
+        (tmp / "src" / "lib.rs").write_text("pub fn value() -> i32 { 40 }\n")
+        (tmp / "src" / "main.rs").write_text(
+            "use multi::value;\n"
+            'fn main() -> i32 { println!("{}", value() + 2); 0 }\n'
+        )
+        (tmp / "src" / "bin" / "helper.rs").write_text(
+            'fn main() -> i32 { println!("helper"); 0 }\n'
+        )
+        res = run(["import-cargo"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        manifest = (tmp / "cfabric.toml").read_text()
+        assert 'kind = "bin"' in manifest
+        assert "[lib]" in manifest
+        assert manifest.count("[[bin]]") == 2
+        assert 'name = "multi"' in manifest
+        assert 'name = "helper"' in manifest
+
+        res = run(["build"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert (tmp / "target" / "host" / "dev" / "bin" / "multi").is_file()
+        assert (tmp / "target" / "host" / "dev" / "bin" / "helper").is_file()
+        res = run(["run", "--bin", "multi"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        res = run(["run", "--bin", "helper"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "helper\n"
+
+
+def test_workspace_target_filters():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "cfabric.toml").write_text(
+            "[workspace]\n"
+            'members = ["crates/*"]\n'
+        )
+        for name, message in (("app1", "41"), ("app2", "42")):
+            member = tmp / "crates" / name
+            write_app(
+                member,
+                name,
+                f'fn main() -> i32 {{ println!("{message}"); 0 }}\n',
+            )
+
+        res = run(["run", "--bin", "app2"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        res = run(["run", "--bin", "missing"], cwd=tmp)
+        assert res.returncode != 0
+        assert "defines binary target 'missing'" in res.stderr
+        res = run(["check", "--bin", "app1"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "app1" in res.stderr
+        # Only app1 was checked, not app2.
+        assert res.stderr.count("Checking app1 v0.1.0 (dev)") == 1
+        assert "app2" not in res.stderr
+        res = run(["run", "-p", "app1", "--bin", "app1"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "41\n"
+
+
 def test_import_cargo_basic():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -1116,9 +1365,13 @@ def main():
         test_targets_wasm_and_verilog,
         test_cache_lockfile_and_dep_rebuild,
         test_workspaces,
+        test_multiple_binary_targets,
+        test_mixed_library_and_binary_package,
+        test_workspace_target_filters,
         test_import_cargo_basic,
         test_import_cargo_workspace,
         test_import_cargo_unsupported_and_best_effort,
+        test_import_cargo_multiple_and_mixed_targets,
         test_profile_options,
         test_language_without_provider,
         test_cfabric_override_and_run_args,

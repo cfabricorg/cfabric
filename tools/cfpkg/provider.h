@@ -20,6 +20,7 @@ typedef struct CfPkgPackageNode {
     const char *language;
     const char *root;          /* absolute package root directory */
     const char *source_path;   /* absolute crate root source file */
+    int is_lib;                /* library crate node (vs binary root) */
     const struct CfPkgManifest *manifest;
     const char *const *dep_names; /* normalized crate names of direct deps */
     size_t dep_count;
@@ -41,6 +42,9 @@ typedef struct CfPkgBuildRequest {
     const char *cfabric_path;
     const char *target_dir;  /* absolute package/workspace target directory */
     const char *output_path; /* NULL when check_only is set */
+    const char *build_kind;  /* "bin" or "lib" */
+    const char *build_name;  /* selected target name */
+    const char *build_path;  /* selected target source path, relative to package */
     int check_only;
     int test_mode;
 } CfPkgBuildRequest;

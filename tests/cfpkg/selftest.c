@@ -641,6 +641,52 @@ static void test_manifest(void) {
 
     manifest = MANIFEST_OK(
         "[package]\n"
+        "name = \"multi\"\n"
+        "version = \"0.1.0\"\n"
+        "language = \"rust\"\n"
+        "[[bin]]\n"
+        "name = \"one\"\n"
+        "path = \"src/one.rs\"\n"
+        "[[bin]]\n"
+        "name = \"two\"\n"
+        "path = \"src/two.rs\"\n"
+        "[lib]\n"
+        "name = \"multilib\"\n"
+        "path = \"src/lib.rs\"\n");
+    if (manifest) {
+        CHECK(manifest->bin_count == 2);
+        CHECK(manifest->has_lib == 1);
+        CHECK_STRING(manifest->bin_name, 3, "one");
+        CHECK_STRING(manifest->bin_path, 10, "src/one.rs");
+        CHECK_STRING(manifest->lib_name, 8, "multilib");
+        CHECK_STRING(manifest->lib_path, 10, "src/lib.rs");
+        if (manifest->bin_count == 2) {
+            CHECK_STRING(manifest->bins[0].name, 3, "one");
+            CHECK_STRING(manifest->bins[1].name, 3, "two");
+            CHECK_STRING(manifest->bins[1].path, 10, "src/two.rs");
+        }
+    }
+    cfpkg_manifest_free(manifest);
+
+    manifest = MANIFEST_OK(
+        "[package]\n"
+        "name = \"libwithbin\"\n"
+        "version = \"0.1.0\"\n"
+        "language = \"rust\"\n"
+        "kind = \"lib\"\n"
+        "[[bin]]\n"
+        "name = \"tool\"\n");
+    if (manifest) {
+        CHECK(manifest->has_lib == 1);
+        CHECK(manifest->bin_count == 1);
+        CHECK_STRING(manifest->lib_name, 10, "libwithbin");
+        CHECK_STRING(manifest->bin_name, 4, "tool");
+        CHECK_STRING(manifest->bin_path, 15, "src/bin/tool.rs");
+    }
+    cfpkg_manifest_free(manifest);
+
+    manifest = MANIFEST_OK(
+        "[package]\n"
         "name = \"mylib\"\n"
         "version = \"0.2.0\"\n"
         "language = \"rust\"\n"
@@ -772,18 +818,15 @@ static void test_manifest(void) {
                   "language = \"rust\"\n[[bin]]\npath = \"/abs/main.rs\"\n",
                   "invalid binary path", 6);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
-                  "language = \"rust\"\n[[bin]]\nname = \"a\"\n[[bin]]\nname = \"b\"\n",
-                  "multiple binaries", 7);
+                  "language = \"rust\"\n[[bin]]\nname = \"a\"\n[[bin]]\nname = \"a\"\n",
+                  "duplicate binary name 'a'", 8);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[[bin]]\nname = \"a\"\npath = \"src/x.rs\"\n"
+                  "[[bin]]\nname = \"b\"\npath = \"src/x.rs\"\n",
+                  "duplicate binary path 'src/x.rs'", 9);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[[bin]]\nname = \"a\"\nunknown = 1\n",
                   "unknown key 'bin.unknown'", 7);
-    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
-                  "language = \"rust\"\n[lib]\nname = \"demo\"\n",
-                  "[lib] requires kind = \"lib\"", 5);
-    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
-                  "language = \"rust\"\nkind = \"lib\"\n"
-                  "[[bin]]\nname = \"demo\"\n",
-                  "not allowed in a library package", 6);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \n",
                   "expected a value", 3);
 

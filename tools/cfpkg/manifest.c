@@ -273,68 +273,155 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
     return 1;
 }
 
-static int validate_bin_table(Ctx *ctx, const CfPkgTomlValue *bin,
-                              CfPkgManifest *manifest) {
-    static const char *allowed[] = {"name", "path", NULL};
-    for (size_t i = 0; i < bin->as.table.count; i++) {
-        CfPkgTomlEntry *entry = &bin->as.table.entries[i];
-        int ok = 0;
-        for (size_t j = 0; allowed[j]; j++) {
-            if (entry->key_len == strlen(allowed[j]) &&
-                !memcmp(entry->key, allowed[j], entry->key_len)) {
-                ok = 1;
-                break;
+static char *dup_literal(const char *text) {
+    return dup_string(text, strlen(text));
+}
+
+static char *bin_name_from_path(const char *path, const char *package_name) {
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    if (!strcmp(base, "main.rs")) return dup_literal(package_name);
+    size_t len = strlen(base);
+    if (len > 3 && !strcmp(base + len - 3, ".rs")) len -= 3;
+    return dup_string(base, len);
+}
+
+static int append_bin(Ctx *ctx, CfPkgManifest *manifest,
+                      const CfPkgTomlValue *table, int line, int column) {
+    char *name = NULL;
+    char *path = NULL;
+    if (table) {
+        static const char *allowed[] = {"name", "path", NULL};
+        for (size_t i = 0; i < table->as.table.count; i++) {
+            CfPkgTomlEntry *entry = &table->as.table.entries[i];
+            int ok = 0;
+            for (size_t j = 0; allowed[j]; j++) {
+                if (entry->key_len == strlen(allowed[j]) &&
+                    !memcmp(entry->key, allowed[j], entry->key_len)) {
+                    ok = 1;
+                    break;
+                }
+            }
+            if (!ok) {
+                fail(ctx, entry->line, entry->column, "unknown key 'bin.%.*s'",
+                     (int)entry->key_len, entry->key);
+                return 0;
             }
         }
-        if (!ok) {
-            fail(ctx, entry->line, entry->column, "unknown key 'bin.%.*s'",
-                 (int)entry->key_len, entry->key);
+        CfPkgTomlEntry *name_entry = find_entry(table, "name");
+        if (name_entry) {
+            name = take_string(ctx, name_entry->value, "bin.name");
+            if (!name) return 0;
+        }
+        CfPkgTomlEntry *path_entry = find_entry(table, "path");
+        if (path_entry) {
+            path = take_string(ctx, path_entry->value, "bin.path");
+            if (!path) {
+                free(name);
+                return 0;
+            }
+        }
+    }
+    if (!name && path) {
+        name = bin_name_from_path(path, manifest->name);
+        if (!name) {
+            free(path);
+            fail(ctx, 1, 1, "out of memory");
             return 0;
         }
     }
-    CfPkgTomlEntry *name_entry = find_entry(bin, "name");
-    if (name_entry) {
-        char *name = take_string(ctx, name_entry->value, "bin.name");
-        if (!name) return 0;
-        if (!valid_bin_name(name)) {
-            fail(ctx, name_entry->value->line, name_entry->value->column,
-                 "invalid binary name '%s'", name);
+    if (!name) {
+        name = dup_literal(manifest->name);
+        if (!name) {
+            free(path);
+            fail(ctx, 1, 1, "out of memory");
+            return 0;
+        }
+    }
+    if (!path) {
+        size_t plen = strlen(name) + 32;
+        path = (char *)malloc(plen);
+        if (!path) {
             free(name);
+            fail(ctx, 1, 1, "out of memory");
             return 0;
         }
-        free(manifest->bin_name);
-        manifest->bin_name = name;
+        if (!strcmp(name, manifest->name))
+            snprintf(path, plen, "src/main.rs");
+        else
+            snprintf(path, plen, "src/bin/%s.rs", name);
     }
-    CfPkgTomlEntry *path_entry = find_entry(bin, "path");
-    if (path_entry) {
-        char *path = take_string(ctx, path_entry->value, "bin.path");
-        if (!path) return 0;
-        if (!valid_relative_path(path)) {
-            fail(ctx, path_entry->value->line, path_entry->value->column,
-                 "invalid binary path '%s' (must be a relative path inside the package)",
-                 path);
+    if (!valid_bin_name(name)) {
+        fail(ctx, line, column, "invalid binary name '%s'", name);
+        free(name);
+        free(path);
+        return 0;
+    }
+    if (!valid_relative_path(path)) {
+        fail(ctx, line, column,
+             "invalid binary path '%s' (must be a relative path inside the package)",
+             path);
+        free(name);
+        free(path);
+        return 0;
+    }
+    for (size_t i = 0; i < manifest->bin_count; i++) {
+        if (!strcmp(manifest->bins[i].name, name)) {
+            fail(ctx, line, column, "duplicate binary name '%s'", name);
+            free(name);
             free(path);
             return 0;
         }
-        free(manifest->bin_path);
-        manifest->bin_path = path;
+        if (!strcmp(manifest->bins[i].path, path)) {
+            fail(ctx, line, column, "duplicate binary path '%s'", path);
+            free(name);
+            free(path);
+            return 0;
+        }
+    }
+    CfPkgBinary *grown = (CfPkgBinary *)realloc(
+        manifest->bins, (manifest->bin_count + 1) * sizeof(*grown));
+    if (!grown) {
+        fail(ctx, 1, 1, "out of memory");
+        free(name);
+        free(path);
+        return 0;
+    }
+    manifest->bins = grown;
+    manifest->bins[manifest->bin_count].name = name;
+    manifest->bins[manifest->bin_count].path = path;
+    manifest->bin_count++;
+    if (manifest->bin_count == 1) {
+        manifest->bin_name = dup_literal(name);
+        manifest->bin_path = dup_literal(path);
+        if (!manifest->bin_name || !manifest->bin_path) {
+            fail(ctx, 1, 1, "out of memory");
+            return 0;
+        }
     }
     return 1;
 }
 
-static int validate_bin(Ctx *ctx, const CfPkgTomlValue *root,
-                        CfPkgManifest *manifest) {
-    manifest->bin_name = dup_string(manifest->name, strlen(manifest->name));
-    manifest->bin_path = dup_string("src/main.rs", strlen("src/main.rs"));
-    if (!manifest->bin_name || !manifest->bin_path) {
-        fail(ctx, 1, 1, "out of memory");
-        return 0;
-    }
+static int validate_bins(Ctx *ctx, const CfPkgTomlValue *root,
+                         CfPkgManifest *manifest) {
     CfPkgTomlEntry *bin_entry = find_entry(root, "bin");
-    if (!bin_entry) return 1;
+    if (!bin_entry) {
+        if (strcmp(manifest->kind, "bin") == 0) {
+            if (!append_bin(ctx, manifest, NULL, 1, 1)) return 0;
+        }
+        return 1;
+    }
     const CfPkgTomlValue *bin = bin_entry->value;
-    if (bin->kind == CFPKG_TOML_TABLE)
-        return validate_bin_table(ctx, bin, manifest);
+    if (bin->kind == CFPKG_TOML_TABLE) {
+        int line = 1, column = 1;
+        CfPkgTomlEntry *name_entry = find_entry(bin, "name");
+        CfPkgTomlEntry *path_entry = find_entry(bin, "path");
+        if (name_entry) { line = name_entry->value->line; column = name_entry->value->column; }
+        else if (path_entry) { line = path_entry->value->line; column = path_entry->value->column; }
+        if (!append_bin(ctx, manifest, bin, line, column)) return 0;
+        /* Point errors at the unknown key rather than the bin header where possible. */
+        return 1;
+    }
     if (bin->kind == CFPKG_TOML_ARRAY &&
         (bin->flags & CFPKG_TOML_FLAG_AOT)) {
         if (!bin->as.array.count) {
@@ -342,35 +429,39 @@ static int validate_bin(Ctx *ctx, const CfPkgTomlValue *root,
                  "[[bin]] must contain at least one entry");
             return 0;
         }
-        if (bin->as.array.count > 1) {
-            const CfPkgTomlValue *second = bin->as.array.items[1];
-            fail(ctx, second->line, second->column,
-                 "multiple binaries are not supported yet");
-            return 0;
+        for (size_t i = 0; i < bin->as.array.count; i++) {
+            const CfPkgTomlValue *item = bin->as.array.items[i];
+            if (item->kind != CFPKG_TOML_TABLE) {
+                fail(ctx, item->line, item->column,
+                     "each [[bin]] entry must be a table");
+                return 0;
+            }
+            int line = item->line;
+            int column = item->column;
+            CfPkgTomlEntry *name_entry = find_entry(item, "name");
+            CfPkgTomlEntry *path_entry = find_entry(item, "path");
+            if (name_entry) { line = name_entry->value->line; column = name_entry->value->column; }
+            else if (path_entry) { line = path_entry->value->line; column = path_entry->value->column; }
+            if (!append_bin(ctx, manifest, item, line, column)) return 0;
         }
-        const CfPkgTomlValue *first = bin->as.array.items[0];
-        if (first->kind != CFPKG_TOML_TABLE) {
-            fail(ctx, first->line, first->column,
-                 "each [[bin]] entry must be a table");
-            return 0;
-        }
-        return validate_bin_table(ctx, first, manifest);
+        return 1;
     }
     fail(ctx, bin_entry->line, bin_entry->column,
          "bin must be a table ([bin]) or an array of tables ([[bin]])");
     return 0;
 }
 
-
 static int validate_lib(Ctx *ctx, const CfPkgTomlValue *root,
                         CfPkgManifest *manifest) {
+    CfPkgTomlEntry *lib_entry = find_entry(root, "lib");
+    if (strcmp(manifest->kind, "lib") != 0 && !lib_entry) return 1;
+    manifest->has_lib = 1;
     manifest->lib_name = dup_string(manifest->name, strlen(manifest->name));
     manifest->lib_path = dup_string("src/lib.rs", strlen("src/lib.rs"));
     if (!manifest->lib_name || !manifest->lib_path) {
         fail(ctx, 1, 1, "out of memory");
         return 0;
     }
-    CfPkgTomlEntry *lib_entry = find_entry(root, "lib");
     if (!lib_entry) return 1;
     if (lib_entry->value->kind != CFPKG_TOML_TABLE) {
         fail(ctx, lib_entry->line, lib_entry->column, "[lib] must be a table");
@@ -1014,23 +1105,8 @@ int cfpkg_manifest_parse(const char *source, size_t length,
     if (!ctx.failed && manifest->has_package)
         validate_package(&ctx, root, manifest);
     if (!ctx.failed && manifest->has_package) {
-        if (strcmp(manifest->kind, "lib") == 0) {
-            if (find_entry(root, "bin")) {
-                CfPkgTomlEntry *bin_entry = find_entry(root, "bin");
-                fail(&ctx, bin_entry->line, bin_entry->column,
-                     "bin entries are not allowed in a library package");
-            } else {
-                validate_lib(&ctx, root, manifest);
-            }
-        } else {
-            if (find_entry(root, "lib")) {
-                CfPkgTomlEntry *lib_entry = find_entry(root, "lib");
-                fail(&ctx, lib_entry->line, lib_entry->column,
-                     "[lib] requires kind = \"lib\"");
-            } else {
-                validate_bin(&ctx, root, manifest);
-            }
-        }
+        if (!ctx.failed) validate_lib(&ctx, root, manifest);
+        if (!ctx.failed) validate_bins(&ctx, root, manifest);
         if (!ctx.failed)
             validate_dependencies(&ctx, root, "dependencies",
                                   &manifest->dependencies,
@@ -1075,6 +1151,11 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
     free(manifest->bin_path);
     free(manifest->lib_name);
     free(manifest->lib_path);
+    for (size_t i = 0; i < manifest->bin_count; i++) {
+        free(manifest->bins[i].name);
+        free(manifest->bins[i].path);
+    }
+    free(manifest->bins);
     for (size_t i = 0; i < manifest->dependency_count; i++) {
         free(manifest->dependencies[i].name);
         free(manifest->dependencies[i].path);
