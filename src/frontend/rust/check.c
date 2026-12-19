@@ -152,6 +152,12 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = ctx->mod->consts[cid].struct_id;
                 break;
             }
+            if (e->u.var.len == 15 &&
+                memcmp(e->u.var.name, "core::mem::take", 15) == 0) {
+                e->type = RS_TY_PTR;
+                e->struct_id = -1;
+                break;
+            }
             if (e->u.var.len == 4 && memcmp(e->u.var.name, "None", 4) == 0 &&
                 ctx->fn && ctx->fn->ret_type == RS_TY_ENUM &&
                 ctx->fn->ret_struct_id >= 0 &&
@@ -700,9 +706,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = rs_intern_ptr(ctx->mod, sl->elem_type, sl->elem_struct_id, ml == 10);
                 break;
             }
-            if ((ml == 4 && memcmp(mn, "iter", 4) == 0 && e->u.method_call.args.count == 0) ||
-                (ml == 8 && memcmp(mn, "iter_mut", 8) == 0 && e->u.method_call.args.count == 0) ||
-                (ml == 3 && memcmp(mn, "map", 3) == 0 && e->u.method_call.args.count == 1)) {
+            if ((ml == 4 && memcmp(mn, "iter", 4) == 0) ||
+                (ml == 8 && memcmp(mn, "iter_mut", 8) == 0)) {
                 const RsSliceDef *sl = &ctx->mod->slices[recv->struct_id];
                 e->type = RS_TY_SLICE;
                 e->elem_type = sl->elem_type;
@@ -710,6 +715,18 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = recv->struct_id;
                 break;
             }
+        }
+        if (recv->type == RS_TY_SLICE &&
+            e->u.method_call.args.count == 1 &&
+            recv->struct_id >= 0 && (size_t)recv->struct_id < ctx->mod->slice_count &&
+            e->u.method_call.name_len == 3 &&
+            memcmp(e->u.method_call.name, "map", 3) == 0) {
+            const RsSliceDef *sl = &ctx->mod->slices[recv->struct_id];
+            e->type = RS_TY_SLICE;
+            e->elem_type = sl->elem_type;
+            e->elem_struct_id = sl->elem_struct_id;
+            e->struct_id = recv->struct_id;
+            break;
         }
         if (recv->type == RS_TY_ARRAY &&
             e->u.method_call.args.count == 0 &&
