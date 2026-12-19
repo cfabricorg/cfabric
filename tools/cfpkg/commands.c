@@ -128,6 +128,19 @@ static void errorf(const char *fmt, ...) {
     fputc('\n', stderr);
 }
 
+/* Restore a working directory saved around a scoped chdir(). glibc marks
+ * chdir() warn_unused_result, and a failed restore would resolve later
+ * relative paths against the wrong directory. */
+static int restore_cwd(const char *cwd, char *error, size_t error_size) {
+    if (chdir(cwd) != 0) {
+        if (error && error_size)
+            snprintf(error, error_size, "cannot restore working directory: %s",
+                     strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
 static char *dup_text(const char *text, size_t length) {
     char *copy = (char *)malloc(length + 1);
     if (!copy) return NULL;
@@ -2320,7 +2333,8 @@ static int write_workspace_lockfile(const char *ws_root_abs, char *error,
     memset(&list, 0, sizeof(list));
     int status = 0;
     char cwd[4096];
-    if (!getcwd(cwd, sizeof(cwd))) {
+    int have_cwd = getcwd(cwd, sizeof(cwd)) != NULL;
+    if (!have_cwd) {
         snprintf(error, error_size, "cannot determine current directory: %s",
                  strerror(errno));
         status = -1;
@@ -2337,13 +2351,13 @@ static int write_workspace_lockfile(const char *ws_root_abs, char *error,
             snprintf(error, error_size, "failed to load workspace member '%s'",
                      member_dirs[i]);
             status = -1;
-            chdir(cwd);
+            (void)restore_cwd(cwd, NULL, 0);
             break;
         }
         if (build_lock_graph(&member, 1) != 0) {
             status = -1;
             free_loaded(&member);
-            chdir(cwd);
+            (void)restore_cwd(cwd, NULL, 0);
             break;
         }
         for (size_t j = 0; j < member.graph.node_count; j++) {
@@ -2354,7 +2368,7 @@ static int write_workspace_lockfile(const char *ws_root_abs, char *error,
             }
         }
         free_loaded(&member);
-        chdir(cwd);
+        if (restore_cwd(cwd, error, error_size) != 0) status = -1;
     }
     if (status == 0)
         status = write_lockfile_entries(root, &list, error, error_size);
@@ -2364,7 +2378,13 @@ static int write_workspace_lockfile(const char *ws_root_abs, char *error,
     cfpkg_manifest_free(ws_manifest);
     free(root);
     /* restore cwd in case the caller's directory was changed */
-    chdir(cwd);
+    if (have_cwd) {
+        if (status == 0) {
+            if (restore_cwd(cwd, error, error_size) != 0) status = -1;
+        } else {
+            (void)restore_cwd(cwd, NULL, 0);
+        }
+    }
     return status;
 }
 
@@ -3378,7 +3398,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
                 snprintf(error, error_size,
                          "failed to compile build script for package '%s' (exit %d)",
                          manifest->name, rc != 0 ? rc : 1);
-                chdir(cwd);
+                (void)restore_cwd(cwd, NULL, 0);
                 free(cache_dir);
                 free(bin_path);
                 free(out_dir);
@@ -3392,7 +3412,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
         SavedEnvList saved_env;
         if (save_build_script_env(&saved_env) != 0) {
             snprintf(error, error_size, "out of memory");
-            chdir(cwd);
+            (void)restore_cwd(cwd, NULL, 0);
             free(cache_dir);
             free(bin_path);
             free(out_dir);
@@ -3408,11 +3428,22 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
         char *run_argv[] = {bin_path, NULL};
         int rc = cfpkg_run_capture(run_argv, &output, &output_len);
         restore_build_script_env(&saved_env);
-        chdir(cwd);
+        int restore_failed = restore_cwd(cwd, error, error_size) != 0;
         if (rc != 0) {
             snprintf(error, error_size,
                      "build script for package '%s' failed (exit %d)",
                      manifest->name, rc);
+            free(output);
+            free(cache_dir);
+            free(bin_path);
+            free(out_dir);
+            free(state_path);
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
+        if (restore_failed) {
             free(output);
             free(cache_dir);
             free(bin_path);
@@ -4157,9 +4188,17 @@ static int write_wasm_runner(const char *target_base, char *runner_path,
         "process.stdout.write(stdout);\n"
         "process.exit(Number(rc || 0) & 0xff);\n";
     char cfg_dir[1024];
-    snprintf(cfg_dir, sizeof(cfg_dir), "%s/target/cfg", target_base);
+    int path_len = snprintf(cfg_dir, sizeof(cfg_dir), "%s/target/cfg", target_base);
+    if (path_len < 0 || (size_t)path_len >= sizeof(cfg_dir)) {
+        snprintf(error, error_size, "configuration directory path is too long");
+        return -1;
+    }
     if (cfpkg_mkdir_p(cfg_dir, error, error_size) != 0) return -1;
-    snprintf(runner_path, runner_size, "%s/wasm-runner.js", cfg_dir);
+    path_len = snprintf(runner_path, runner_size, "%s/wasm-runner.js", cfg_dir);
+    if (path_len < 0 || (size_t)path_len >= runner_size) {
+        snprintf(error, error_size, "wasm runner path is too long");
+        return -1;
+    }
     if (cfpkg_write_file(runner_path, script, strlen(script), error,
                          error_size) != 0)
         return -1;
@@ -4604,7 +4643,10 @@ static int run_single_at(const char *dir, CmdKind kind, int argc, char **argv,
     else if (kind == CMD_RUN) status = single_run(argc, argv, opts, argv0);
     else if (kind == CMD_CHECK) status = single_check(opts, argv0);
     else status = single_test(opts, argv0);
-    chdir(cwd);
+    if (restore_cwd(cwd, NULL, 0) != 0) {
+        errorf("cannot restore working directory '%s': %s", cwd, strerror(errno));
+        if (status == 0) status = 1;
+    }
     return status;
 }
 
@@ -5106,7 +5148,7 @@ static int tree_print_dir(const char *dir, const BuildOptions *opts,
     int status = 1;
     char error[512];
     if (load_package(&pkg) != 0) {
-        chdir(cwd);
+        (void)restore_cwd(cwd, NULL, 0);
         return 1;
     }
     FeatureSet features;
@@ -5114,7 +5156,7 @@ static int tree_print_dir(const char *dir, const BuildOptions *opts,
                           sizeof(error)) != 0) {
         errorf("%s", error);
         free_loaded(&pkg);
-        chdir(cwd);
+        (void)restore_cwd(cwd, NULL, 0);
         return 1;
     }
     int root_is_lib = pkg.manifest->has_lib;
@@ -5124,7 +5166,7 @@ static int tree_print_dir(const char *dir, const BuildOptions *opts,
         if (pkg.manifest->bin_count == 0) {
             errorf("package '%s' has no targets", pkg.manifest->name);
             free_loaded(&pkg);
-            chdir(cwd);
+            (void)restore_cwd(cwd, NULL, 0);
             return 1;
         }
         root_bin_name = pkg.manifest->bins[0].name;
@@ -5133,7 +5175,7 @@ static int tree_print_dir(const char *dir, const BuildOptions *opts,
     if (build_package_graph(&pkg, 1, root_is_lib, root_bin_name,
                             root_bin_path, &features.activation, 0) != 0) {
         free_loaded(&pkg);
-        chdir(cwd);
+        (void)restore_cwd(cwd, NULL, 0);
         return 1;
     }
     const CfPkgPackageNode *root = &pkg.graph.nodes[pkg.graph.root_index];
@@ -5143,7 +5185,7 @@ static int tree_print_dir(const char *dir, const BuildOptions *opts,
     memset(&seen, 0, sizeof(seen));
     if (dirlist_add(&seen, root->root) != 0) {
         free_loaded(&pkg);
-        chdir(cwd);
+        (void)restore_cwd(cwd, NULL, 0);
         return 1;
     }
     tree_print_children(&pkg.graph, pkg.graph.root_index, "", 0, max_depth,
@@ -5151,7 +5193,10 @@ static int tree_print_dir(const char *dir, const BuildOptions *opts,
     dirlist_free(&seen);
     status = 0;
     free_loaded(&pkg);
-    chdir(cwd);
+    if (restore_cwd(cwd, NULL, 0) != 0) {
+        errorf("cannot restore working directory '%s': %s", cwd, strerror(errno));
+        status = 1;
+    }
     return status;
 }
 
