@@ -681,9 +681,16 @@ shared CFabric package resolver to supply C and linker flags. It accepts
 availability. When running a V app directly, CFabric links and runs a
 temporary native executable if the source declares a linker input.
 
+On Apple Silicon, CFabric can write standalone V executables directly when
+all referenced imports come from libSystem. Debug builds, C wrappers and
+additional native libraries still use the host linker. Use
+`--linker=system` to request it explicitly. Executable links can take C
+wrappers directly. Object output still combines the V code and its wrappers
+into one relocatable object.
+
 CFabric caches compiled C helpers, generated header wrappers and C layout probes
-in a private per-user directory
-under `TMPDIR` (default `/tmp`). Set `CF_V_CACHE` to an absolute, private
+in a private per-user directory under `TMPDIR` (default `/tmp`). Set
+`CF_V_CACHE` to an absolute, private
 directory to choose a different location or to `0` to disable reuse.
 `CF_LINK_TRACE=1` reports cache hits and misses. Entries depend on the input,
 target, compiler, flags, working directory and compiler-reported headers,

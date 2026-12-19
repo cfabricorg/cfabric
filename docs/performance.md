@@ -655,6 +655,53 @@ Three changes, found by sampling the compile and measuring the child processes:
 `tests/frontends/v/test_v.py` passes, and the `--app-info` output of the cfabric- and
 V-built binaries is identical.
 
+### 6.8 V executable build times
+
+These are median wall times in milliseconds on an Apple M1 Max with Apple
+Clang 21, V library revision `0a66b10b42` and VTK `218811a`. Both CFabric
+revisions used the default Makefile build. Each measurement starts a new
+compiler process and includes writing and linking the executable. The
+benchmark interleaves modes and discards two warmups per mode before timing
+nine builds. V was on PATH with `VROOT` and `VLIBROOT` unset.
+
+| Program | Before (`43e2bc43`) | Empty C cache | Default, warm | `-O0`, warm |
+|---|---:|---:|---:|---:|
+| Hello | 45.61 | — | 5.13 | 5.04 |
+| Control flow | 46.27 | — | 5.64 | 5.42 |
+| `math.sqrt(2.0)` | 66.23 | — | 10.17 | 9.47 |
+| `os.args.len` | 100.34 | 85.67 | 56.98 | 56.73 |
+| VTK Calc | 761.57 | 737.50 | 389.14 | 223.40 |
+
+The first three programs need no cached C objects. For Hello, parsing
+already took just 0.15 ms. The main saving comes from writing the Mach-O
+executable directly on Apple Silicon. Finding vlib beside the compiler
+also cut the math probe's parse time from 18.46 to 2.85 ms.
+
+Calc's median IR construction time fell from 138.47 to 53.46 ms with
+indexed builtin lookup. The two declaration passes also share function
+body positions. On an empty C cache, compiling `stbi.c` overlaps much of
+this work and limits the improvement in elapsed time. The empty mode
+uses a fresh CFabric C cache for each invocation and leaves OS file caches
+alone. A warm build reuses three C helpers and seven generated wrappers.
+The host linker accepts the wrappers directly in the final link.
+
+Optimization took 166.93 ms on the warm Calc build. For development, `-O0`
+skips the optional passes and leaves 4.88 ms of mandatory processing in
+that phase. Generated code grew from 2.08 to 2.40 MB and may run slower.
+The benchmark checks stdout across modes, using `--app-info` for Calc.
+
+Run the four small probes with `python3 bench/v_build.py`. To include a
+baseline compiler and a checkout of the Calc revision above, run
+
+```sh
+env -u VROOT -u VLIBROOT python3 bench/v_build.py \
+    --baseline /tmp/old-cfabric --calc /path/to/vtk/app/calc.v
+```
+
+Use `CF_LINK_TRACE=1 ./cfabric -o /tmp/calc /path/to/vtk/app/calc.v`
+to inspect cache hits and stage timings on a single build.
+`CF_V_CACHE=0` disables the C cache.
+
 ---
 
 ## 7. WebAssembly Baseline (clang wasm32 vs native clang)
