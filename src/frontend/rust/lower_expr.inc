@@ -162,6 +162,8 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
     Type t = expr_type(e), el = element(l, s.type);
     if (named(name, n, "len")) return value(t, s.hi);
     if (named(name, n, "is_empty")) return value(t, cmp(CC_EQ, s.hi, num(0)));
+    if (named(name, n, "iter") || named(name, n, "iter_mut") || named(name, n, "map"))
+        return s;
     if (t.kind == RS_TY_PTR) return value(t, s.w);
     if (named(name, n, "swap")) {
         Wire a = indexed(l, s.w, el, args[0].w);
