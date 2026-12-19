@@ -2,7 +2,7 @@
 
 **Version 1.6.0 · MIT licensed**
 
-CFabric is a zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain. It compiles C99 (plus the first-class Fab, Vala, V and Typed Forth frontends, the direct-IR micro frontends TypeScript, Lisp and Swift, and a family of legacy experimental micro-languages) through a flat 16-byte circuit-netlist IR into native machine code, WebAssembly, bare-metal images, JVM bytecode, GPU kernels, or synthesizable Verilog RTL.
+CFabric is a zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain. It compiles C99 (plus the first-class Fab, HolyC, Rust, Vala, V and Typed Forth frontends, the direct-IR micro frontends TypeScript, Lisp and Swift, and a family of legacy experimental micro-languages) through a flat 16-byte circuit-netlist IR into native machine code, WebAssembly, bare-metal images, JVM bytecode, GPU kernels, or synthesizable Verilog RTL.
 
 Its defining design choice is a **zero-`malloc` compiler**: the pipeline runs in linear passes over static tables, with optional heap-grown text buffers (`--grow-buffers`). Compilation is fast enough that CFabric deliberately has **no interpreter, no profiling tier, and no deoptimisation path** — it is "JIT-delivered AOT": one pass, one code quality, executed immediately.
 
@@ -20,7 +20,7 @@ A 6-stage HLS-style pipeline: preprocessor/lexer → C99 type & HLS synthesiser 
 - Explicit overflow diagnostics rather than silent truncation.
 
 ### Optimiser (multi-round)
-Copy bypass, constant folding, unsigned power-of-two and odd-multiplier strength reduction, known-bits width-extension elimination, LVN and dominating load-CSE, store-to-load forwarding with alias analysis, static BSS grouping and `addr_taken` analysis, SROA, LICM, DSP FMA/LEA fusion, selective multi-round inlining with register-pressure guards, dead static-core pruning, sibling tail-call optimisation, global-address hoisting, cold-exit outlining, CFG peepholes, and backwards worklist DCE.
+Copy bypass, constant folding, unsigned power-of-two and odd-multiplier strength reduction, known-bits width-extension elimination, LVN and dominating load-CSE, store-to-load forwarding with alias analysis, static BSS grouping and `addr_taken` analysis, multi-pass SROA (up to 4 iterations with `>64B` `OP_MEM_BLOCK` threshold for batched `-o` IR), LICM, `OP_BR_CMP_IMM`/`CC_LO`/`CC_HS`/`OP_FFLOP_RD`-latch 4× inner-loop unrolling, DSP FMA/LEA fusion, selective multi-round inlining with register-pressure guards, dead static-core pruning, sibling tail-call optimisation, global-address hoisting, cold-exit outlining, CFG peepholes, local dead-`OP_FFLOP_WR` elimination, and backwards worklist DCE.
 
 ### Register allocation / PnR
 - ISA-parameterised **dual-bank linear-scan allocator** with exact-CFG liveness.
@@ -47,13 +47,15 @@ Copy bypass, constant folding, unsigned power-of-two and odd-multiplier strength
 |---|---|---|
 | **C99 + libc FFI** | Mature / primary | Full compiler, JIT, HLS frontend |
 | **Fab** (`.fab`) | Stable | Indentation-based systems/HLS language: slices, `\|` pipelines, `Result[T,E]`, pattern matching, enums, closures, modules, inline tests |
+| **HolyC** (`.HC`, `.hc`) | Experimental | TempleOS-style core and `holyc-lang` extensions with direct IR generation, host-JIT `#exe` and native assembly (see [`holyc.md`](holyc.md)) |
+| **Rust** (`.rs`) | Experimental | Modular `src/frontend/rust/` Tiers 1–22: generics, `struct<T, const N>`, tagged enums, `match` guards/tuple patterns, `trait`/`Self`/`where`/assoc consts, `&[T]`/`&mut [T]` sub-slices, raw pointers, software `i128`/`u128`, endian/wrapping/saturating methods, move-aware `Drop`, multi-arm `macro_rules!`, `const fn`, `static`, `unsafe`, `#[hw]`/`--verilog`, self-contained `-o` executables (see [`rust.md`](rust.md)) |
 | **Vala** (`.vala`) | Experimental | Direct netlist frontend: typed inference, structs/classes, native ABI, `--verilog` |
-| **V** (`.v`) | Experimental | Direct netlist frontend: scalar functions, control flow, JIT/objects, `--verilog` |
+| **V** (`.v`) | Experimental | Direct netlist frontend: modules, cross-file C headers, joinable threads/`spawn`, collections/maps/moves/checked indexing, embedded-zero strings, sum-type reflection, narrowed generic inference, heap record array-field init, typedef pointers/pthreads, Darwin 64-bit inode ABI, JIT/objects, `--verilog` |
 | **TypeScript** (`.ts`) | Experimental | Native functions plus `JSON.parse`/`JSON.stringify` |
 | **Typed Forth** (`.tforth`) | Experimental | Stack-effect-checked, with unsafe/direct lowering options |
 | **Lisp** (`.lisp`) | Experimental | Compile-time reader/compiler; lowers directly to IR, with the `LOWERED` `cfrt_lisp_vm` / `cfrt_lisp_vm_capture` as fallback and oracle |
 | **Swift** (`.swift`) | Experimental | Int subset lowered directly to IR (`src/frontend/swift/`, S1/S2: switch, enums, optionals, structs, tuples, SCC RTL mutual recursion; see [`swift.md`](swift.md)) |
-| **Micro-language family** | Experimental | Numeric/HLS subsets: Python, Rust, Go, JavaScript, Java, PHP, BASIC, Forth, Julia, Lua, R, Fortran, Pascal, C++, C#, Zig, Nim, MATLAB, Chapel, Odin, D, Ada, Mojo |
+| **Micro-language family** | Experimental | Numeric/HLS subsets: Python, Go, JavaScript, Java, PHP, BASIC, Forth, Julia, Lua, R, Fortran, Pascal, C++, C#, Zig, Nim, MATLAB, Chapel, Odin, D, Ada, Mojo |
 | **Assembly** (`.s`) | Supported | In-process encoder for ARM64, x86-64 and RV64; standalone files and C inline `asm` |
 
 Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[hw]`, `@hw`, `@hls`, `// @hls`), and opt-in fixed-point helpers (`cf_q8_8_mul`, `cf_q16_16_mul`, `cf_q15_sat_add`).
@@ -63,8 +65,8 @@ Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[h
 ## 3. Target Backends
 
 ### Native & hosted
-- **ARM64 (AArch64)**: direct encoder, native FP, `ldp`/`stp` pairing, `madd`/`fmadd`/`csel`/`ccmp`, shrink-wrapping, frameless returns, `adrp+add` addressing, inline pools, Darwin and Linux AAPCS64 FFI.
-- **x86-64 (SysV AMD64)**: direct encoder, `cmovcc` MUX, `lea` shifted-adds, frameless returns, tail jumps, Win64 mode.
+- **ARM64 (AArch64)**: direct encoder, native FP, `ldp`/`stp` pairing, `madd`/`fmadd`/`csel`/`ccmp`, `rev w`/`rev x` (`OP_CONST`/`OP_AND_IMM` + dead-tree skipping), 64-bit `ror x`, contiguous 4B/8B unaligned LE/BE load fusion, `OP_SHL_IMM`+`OP_UXTW` fusion, `CMP_IMM` flag reuse, folded-mask emit ordering, shrink-wrapping, frameless returns, `adrp+add` addressing, inline pools, Darwin and Linux AAPCS64 FFI.
+- **x86-64 (SysV AMD64)**: direct encoder, `cmovcc` MUX, `lea` shifted-adds, frameless returns, tail jumps, Win64 mode, Mach-O leading-underscore C symbol preservation, section-address local reference resolution, and growable fixup table for large native programs.
 - **RV64IMAFD (LP64D)**: R/I/S/B/U/J/R4 formats, RVC compression under `--density`, `auipc` pools, native FP, `--zbb` (`cpop`/`ctz`).
 - **x86-32 (i686/i386)**: 32-bit IA-32, with optional `--cpu` instruction level.
 - **WebAssembly (`wasm32`)**: differential-fuzzer-verified emitter, optional `name` section.
@@ -159,7 +161,7 @@ compiles itself and binds into the image, on the native targets only.
 ## 5. Execution, Linking & Build Integration
 
 - **In-process JIT** with W^X executable slabs (`MAP_JIT` on Apple silicon, `mprotect` elsewhere), including a correct nested-JIT strategy.
-- **AOT/object output**: `-c` emits ELF, Mach-O, COFF or wasm objects; `--exe`, `-shared`, `-dynamiclib` produce executables and shared libraries.
+- **AOT/object output**: `-c` emits ELF, Mach-O, COFF or wasm objects; `--exe`, `-shared`, `-dynamiclib` produce executables and shared libraries. Self-contained executable emission (`hosted_image_language()`) covers both `CF_LANG_C` and `CF_LANG_RUST`.
 - **MS-DOS MZ output**: `--target=i386-dos` (or `--os=dos` with IA-32) emits a compact 32-bit protected-mode `.EXE` with no hosted runtime layer; see [`dos32-target.md`](dos32-target.md).
 - **Self-contained Linux/BSD ELF64 images**: direct executables, multi-TU/object links and shared libraries for x86-64, AArch64 and RV64, including thread-local storage (`PT_TLS`, `.tdata`/`.tbss`, `STT_TLS`). Executables and non-PIC objects use initial-exec TPOFF/TPREL relocations; PIC objects and shared libraries use general-dynamic TLS (16-byte GOT `tls_index` pairs with DTPMOD/DTPOFF relocations and `__tls_get_addr` calls) so libraries can be `dlopen`ed without startup preload. Repeated references share one GOT `tls_index`/TLSDESC pair per symbol. Compiler-generated TLSDESC objects (x86-64 `-mtls-dialect=gnu2`, AArch64 Clang default, RV64 `-mtls-dialect=desc`) are accepted and linked through 16-byte GOT descriptor pairs with `R_*_TLSDESC` dynamic relocations (OpenBSD TLSDESC objects are rejected). RV64 BSD executables use native FreeBSD/NetBSD/OpenBSD startup helpers; QEMU coverage includes FreeBSD/OpenBSD RV64. OpenBSD executables use link-time static TP offsets because its `ld.so` lacks dynamic TLS relocations; OpenBSD shared TLS objects are structurally emitted but not runtime-preloaded. CFabric codegen supports `-mtls-dialect=desc` on x86-64, AArch64 and RV64 ELF targets (general-dynamic remains the default).
 - **Additional TLS surfaces**: self-contained arm64 Mach-O executables/dylibs and x86-64 Mach-O executables use `__thread_vars`/`__thread_data` TLV descriptors with `MH_HAS_TLV_DESCRIPTORS` and per-thread exports (x86-64 Mach-O dylib TLS remains unsupported); Windows x64 and IA-32 PE executables and DLLs emit `.tls` templates/TLS directories and use the loader-written `_tls_index` (x64 accesses via `GS:[0x58]`, IA-32 via `FS:[0x2C]`), while ARM64 PE32+ executables emit `.tls` templates/TLS directories using the TEB `x18` pointer but remain module-0 executable-only; hosted ELF32 ARMv7/RV32/i386 images emit `PT_TLS` and `STT_TLS` symbols. Executables use initial-exec TLS. Shared libraries use general-dynamic TLS with 8-byte GOT pairs, allowing `dlopen` without startup preload.
@@ -214,6 +216,11 @@ Across 20 C99 benchmarks on Apple Silicon ARM64:
 - **~6.4× faster compile** than `clang -O3` and **1.7× faster than TinyCC**.
 - Pipelined compile of the 20 sources: **0.288 ms**; wall time **3.55 ms**.
 
+Across 15 unmodified `no_std` Rust benchmarks vs. `rustc 1.100.1 -O` (5-run median, 15/15 byte-for-byte match, [`rust.md`](rust.md)):
+- **5.3–6.9 ms** `-o` compile time (**15–20× faster** than `rustc -O` `102–118 ms`), **48 KB** binaries vs. **426 KB**.
+- **10/15 beat `rustc -O`**, **12/15 ≤ 1.11×** (`le_codec` 1.34×, `crc32` 1.49×, `chacha20` 1.82×).
+- Local dead-`OP_FFLOP_WR` elimination also cuts generated FPGA Verilog by **27%** on `sum_sq` (`3987B` → `2904B`).
+
 ---
 
 ## 10. Testing & Verification
@@ -223,7 +230,7 @@ Across 20 C99 benchmarks on Apple Silicon ARM64:
 - Golden corpus checks (`make golden-check`) for IR, Verilog and Wasm.
 - Differential fuzzing across native and wasm targets.
 - ASan/UBSan CI, QEMU oracles for RV64, RV32, Xtensa, OpenRISC, ARM32, PPC32 and MIPS32, Wine/`llvm-readobj` for Windows, Verilator/Yosys/nextpnr for FPGA.
-- Micro-language sample and conformance suites (reported 55/55 native + Verilator), Fab suite, JVM differential suite (49/49), GPU launch probes.
+- Micro-language sample and conformance suites (reported 55/55 native + Verilator), Rust Tiers 1–22 (`test_microrust.py`) and `bench/bench_rust_vs_rustc.py` (15/15 byte-for-byte vs. `rustc -O`), Fab suite, JVM differential suite (49/49), GPU launch probes.
 - DOSBox suites for real-mode 8086 `.COM`/`.EXE` and 32-bit protected-mode MZ images (`make test-8086-dosbox`, `make test-dos32-dosbox`), covering runtime I/O, 64-bit smoke code, the native VGA Mandelbrot demo and Game Boy/DOS front-end hash parity.
 - Runtime capabilities (`make test-rt`) and channel designs (`make test-fifo`): native and Verilator agreement, determinism of the synthesized netlist, a reserved-namespace error path, and Yosys synthesis of the generated top.
 
