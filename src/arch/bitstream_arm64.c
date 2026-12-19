@@ -712,6 +712,97 @@ static bool arm64_is_ror32_node(const Node *n) {
            (shl_amt + lsr_amt) == 32;
 }
 
+static uint16_t arm64_unwrap_u32(uint16_t w) {
+    while (w != WIRE_NONE &&
+           (g_cf.nodes[w].op == OP_UXTW || g_cf.nodes[w].op == OP_COPY) &&
+           g_cf.nodes[w].in0 != WIRE_NONE) {
+        w = g_cf.nodes[w].in0;
+    }
+    return w;
+}
+
+static bool arm64_match_bswap32_term(uint16_t w, uint16_t *out_src, unsigned *out_mask) {
+    w = arm64_unwrap_u32(w);
+    if (w == WIRE_NONE) return false;
+    const Node *n = &g_cf.nodes[w];
+    /* Term 0: (x & 0xff) << 24 */
+    if (n->op == OP_SHL_IMM && (n->aux & 63u) == 24u) {
+        uint16_t a = arm64_unwrap_u32(n->in0);
+        if (a != WIRE_NONE && g_cf.nodes[a].op == OP_AND &&
+            g_cf.nodes[a].in1 != WIRE_NONE &&
+            g_cf.nodes[g_cf.nodes[a].in1].op == OP_CONST &&
+            (uint64_t)g_cf.nodes[g_cf.nodes[a].in1].imm == 0xFFULL) {
+            *out_src = arm64_unwrap_u32(g_cf.nodes[a].in0);
+            *out_mask |= 1u;
+            return true;
+        }
+    }
+    /* Term 1: (x & 0xff00) << 8 */
+    if (n->op == OP_SHL_IMM && (n->aux & 63u) == 8u) {
+        uint16_t a = arm64_unwrap_u32(n->in0);
+        if (a != WIRE_NONE && g_cf.nodes[a].op == OP_AND &&
+            g_cf.nodes[a].in1 != WIRE_NONE &&
+            g_cf.nodes[g_cf.nodes[a].in1].op == OP_CONST &&
+            (uint64_t)g_cf.nodes[g_cf.nodes[a].in1].imm == 0xFF00ULL) {
+            *out_src = arm64_unwrap_u32(g_cf.nodes[a].in0);
+            *out_mask |= 2u;
+            return true;
+        }
+    }
+    /* Term 2: (x >> 8) & 0xff00 */
+    if (n->op == OP_AND && n->in1 != WIRE_NONE &&
+        g_cf.nodes[n->in1].op == OP_CONST &&
+        (uint64_t)g_cf.nodes[n->in1].imm == 0xFF00ULL) {
+        uint16_t s = arm64_unwrap_u32(n->in0);
+        if (s != WIRE_NONE && g_cf.nodes[s].op == OP_LSR_IMM && (g_cf.nodes[s].aux & 63u) == 8u) {
+            *out_src = arm64_unwrap_u32(g_cf.nodes[s].in0);
+            *out_mask |= 4u;
+            return true;
+        }
+    }
+    /* Term 3: x >> 24 */
+    if (n->op == OP_LSR_IMM && (n->aux & 63u) == 24u) {
+        *out_src = arm64_unwrap_u32(n->in0);
+        *out_mask |= 8u;
+        return true;
+    }
+    return false;
+}
+
+static bool arm64_match_bswap32(const Node *n, uint16_t *out_src) {
+    if (n->op != OP_OR || n->in0 == WIRE_NONE || n->in1 == WIRE_NONE) return false;
+    uint16_t terms[4];
+    int nt = 0;
+    uint16_t stack[8];
+    int sp = 0;
+    stack[sp++] = n->in0;
+    stack[sp++] = n->in1;
+    while (sp > 0) {
+        uint16_t cur = arm64_unwrap_u32(stack[--sp]);
+        if (cur == WIRE_NONE) return false;
+        const Node *cn = &g_cf.nodes[cur];
+        if (cn->op == OP_OR && cn->in0 != WIRE_NONE && cn->in1 != WIRE_NONE && nt + sp < 6) {
+            stack[sp++] = cn->in0;
+            stack[sp++] = cn->in1;
+        } else {
+            if (nt >= 4) return false;
+            terms[nt++] = cur;
+        }
+    }
+    if (nt != 4) return false;
+    unsigned mask = 0;
+    uint16_t src = WIRE_NONE;
+    for (int t = 0; t < 4; t++) {
+        uint16_t ts = WIRE_NONE;
+        if (!arm64_match_bswap32_term(terms[t], &ts, &mask) || ts == WIRE_NONE) return false;
+        if (src == WIRE_NONE) src = ts;
+        else if (src != ts) return false;
+    }
+    if (mask != 0xFu) return false;
+    *out_src = src;
+    return true;
+}
+
 static bool arm64_is_fp_zero(uint16_t w) {
     if (w == WIRE_NONE) return false;
     const Node *n = &g_cf.nodes[w];
@@ -2058,6 +2149,15 @@ static void emit_one_core_arm64(IPCore *core) {
                 }
             }
             if (op == OP_OR && n->in0 != WIRE_NONE && n->in1 != WIRE_NONE) {
+                uint16_t bsw_src = WIRE_NONE;
+                if (arm64_match_bswap32(n, &bsw_src)) {
+                    uint32_t rn = load_int_op(bsw_src, 8);
+                    uint32_t rd = dst_int_reg(n, 8);
+                    /* rev wd, wn */
+                    emit32(0x5AC00800u | (rn << 5) | rd);
+                    store_int_dst(n, rd);
+                    break;
+                }
                 const Node *na = &g_cf.nodes[n->in0];
                 const Node *nb = &g_cf.nodes[n->in1];
                 while (na->op == OP_UXTW && na->in0 != WIRE_NONE) na = &g_cf.nodes[na->in0];
