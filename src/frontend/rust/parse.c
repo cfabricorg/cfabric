@@ -403,12 +403,22 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
             if (out_struct_id) *out_struct_id = sl_id;
             return RS_TY_SLICE;
         }
-        int isid = -1;
-        RsTypeKind ity = parse_type_full(p, &isid, out_elem_type, out_elem_sid,
-                                         out_arr_len);
-        if (ity == RS_TY_SLICE && out_elem_type && *out_elem_type != RS_TY_INFER) {
-            int esid = out_elem_sid ? *out_elem_sid : -1;
-            if (out_struct_id) *out_struct_id = rs_intern_slice(p->mod, *out_elem_type, esid, is_mut_slice);
+        int isid = -1, iesid = -1;
+        RsTypeKind iety = RS_TY_INFER;
+        size_t ialen = 0;
+        RsTypeKind ity = parse_type_full(p, &isid, &iety, &iesid, &ialen);
+        if (out_elem_type) *out_elem_type = iety;
+        if (out_elem_sid) *out_elem_sid = iesid;
+        if (out_arr_len) *out_arr_len = ialen;
+        if (ity == RS_TY_SLICE) {
+            int sl_id = isid;
+            if (iety != RS_TY_INFER) {
+                sl_id = rs_intern_slice(p->mod, iety, iesid, is_mut_slice);
+            } else if (isid >= 0 && (size_t)isid < p->mod->slice_count) {
+                const RsSliceDef *sl = &p->mod->slices[isid];
+                sl_id = rs_intern_slice(p->mod, sl->elem_type, sl->elem_struct_id, is_mut_slice);
+            }
+            if (out_struct_id) *out_struct_id = sl_id;
             return RS_TY_SLICE;
         }
         int pid = rs_intern_ptr(p->mod, ity, isid, is_mut_slice);

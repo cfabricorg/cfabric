@@ -38,7 +38,9 @@ static Value convert(Lower *l, Type t, Value v) {
         if (t.kind != from.kind || (t.kind != RS_TY_ARRAY && t.id != from.id) ||
             (t.kind == RS_TY_ARRAY && (t.len != from.len || t.elem != from.elem ||
                                        (t.elem >= RS_TY_STRUCT && t.elem_id != from.elem_id))))
-            cf_micro_diag_error_at(l->span.line, l->span.col, "incompatible aggregate types");
+            cf_micro_diag_error_at(l->span.line, l->span.col,
+                                   "incompatible aggregate types (want %d/%d, got %d/%d)",
+                                   (int)t.kind, t.id, (int)from.kind, from.id);
         return v;
     }
     Wire w = v.w;
