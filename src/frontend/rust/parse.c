@@ -1507,6 +1507,10 @@ static RsExpr *parse_primary(RsParser *p) {
         ref->struct_id = -1;
         return ref;
     }
+    if (tok.kind == RS_TOK_DOTDOT) {
+        advance(p);
+        return cp_unit(&p->mod->arena, tok.span);
+    }
     if (tok.kind == RS_TOK_LBRACE) {
         RsExpr *blk = cp_unit(&p->mod->arena, tok.span);
         blk->type = RS_TY_INFER;
