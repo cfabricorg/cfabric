@@ -8529,10 +8529,13 @@ static VValue expression(VParser *p, int min_prec) {
                     uint32_t present = save_narrowing((VNarrowing){.address = option_address(option)}, tok.line);
                     if (tok.kind == V_NE) lhs.narrow_if_true = present;
                     else lhs.narrow_if_false = present;
+                } else if (result_type(option.type)) {
+                    VValue error = load_field(p, option, &result_error_field);
+                    lhs = compare(p, tok.kind == V_EQ ? CC_NE : CC_EQ, error, constant(p, VT_ERROR, 0));
                 } else if (underlying(option.type) == VT_ERROR) {
                     lhs = compare(p, comparison(tok.kind), option, constant(p, VT_ERROR, 0));
                 } else {
-                    cf_die(tok.line, "V: none requires an option or IError for comparison");
+                    cf_die(tok.line, "V: none requires an option, result or IError for comparison");
                 }
                 continue;
             }

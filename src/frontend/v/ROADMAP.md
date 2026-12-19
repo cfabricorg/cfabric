@@ -62,7 +62,8 @@ message expression runs only when the assertion fails.
   `test` flag, and boolean operators. A custom `name ?` query and source
   variants such as `_d_name.v` use the shared `-D name` option.
 - Fallible functions return `!T` or `!`. Calls can use `or` fallbacks or
-  `!` propagation. Scalar and scalar-only struct payloads use caller-owned
+  `!` propagation. Comparing a result with `== none` tests for failure and
+  `!= none` tests for success. Scalar and scalar-only struct payloads use caller-owned
   storage, and `error(message)` supplies the message exposed by `err.msg()`.
 - Option types `?T` can be used in fields and function signatures, including
   optional `IError` values. Tagged errors retain their concrete struct
