@@ -132,8 +132,14 @@ Supported:
   falsey) and `&&`/`||` evaluate to their operands; `if`/`while` conditions in
   this profile still require a `Bool`.
 - Booleans, `null`, strings, doubles; `System.print` / `System.write`.
+  String literals support multiline text, `"""raw"""` strings, `\xHH`,
+  `\uHHHH`/`\UHHHHHHHH` Unicode escapes, and embedded NUL/raw bytes with
+  explicit lengths.
 - Custom `toString` getters used by printing objects and string interpolation;
   a static `toString` is used when printing a class value.
+- Wren validation limits: 16 method/subscript parameters, 64-character method
+  and variable names, duplicate/static constructor diagnostics, semicolon
+  rejection, and operator `is(_)` dispatch.
 - String interpolation `%(expr)` in native mode, lowered to concatenation with
   dynamic `toString` dispatch; nested interpolation, nested parentheses, quoted
   expressions, comments and `\%` escapes are supported.

@@ -51,6 +51,9 @@ static WStmt *w_new_stmt(WParser *p, WStmtKind kind, const WToken *t) {
 }
 
 static WLocal *w_new_local(WParser *p, const WToken *name, int line, int col) {
+    if (name->len > 64)
+        w_error(name->line, name->col,
+                "Variable name cannot be longer than 64 characters.");
     WLocal *l = (WLocal *)w_alloc(p->arena, sizeof(*l));
     l->name = w_tok_text(p->arena, name);
     l->id = p->program->next_local_id++;
@@ -162,7 +165,8 @@ static bool w_raw_has_interp(const char *s, size_t n) {
     return false;
 }
 
-static char *w_decode_raw_segment(WArena *a, const char *s, size_t n, int line, int col) {
+static char *w_decode_raw_segment(WArena *a, const char *s, size_t n, int line, int col,
+                                  size_t *out_len) {
     char *out = (char *)w_alloc(a, n + 1);
     size_t o = 0;
     for (size_t i = 0; i < n; i++) {
@@ -189,11 +193,26 @@ static char *w_decode_raw_segment(WArena *a, const char *s, size_t n, int line, 
                 i += 2;
                 break;
             }
+            case 'u': {
+                if (i + 4 >= n) w_error(line, col, "invalid \\u escape");
+                unsigned cp = w_parse_hex_escape(s + i + 1, 4, line, col);
+                w_utf8_append(out, &o, cp);
+                i += 4;
+                break;
+            }
+            case 'U': {
+                if (i + 8 >= n) w_error(line, col, "invalid \\U escape");
+                unsigned cp = w_parse_hex_escape(s + i + 1, 8, line, col);
+                w_utf8_append(out, &o, cp);
+                i += 8;
+                break;
+            }
             default:
                 w_error(line, col, "unsupported string escape '\\%c'", e);
         }
     }
     out[o] = '\0';
+    if (out_len) *out_len = o;
     return out;
 }
 
@@ -254,7 +273,8 @@ static WExpr *w_parse_interpolated_string(WParser *p, const WToken *t) {
         if (raw[i] == '%' && i + 1 < len && raw[i + 1] == '(') {
             if (i > seg) {
                 int l = cur_line, c = cur_col;
-                char *sval = w_decode_raw_segment(p->arena, raw + seg, i - seg, l, c);
+                size_t slen = 0;
+                char *sval = w_decode_raw_segment(p->arena, raw + seg, i - seg, l, c, &slen);
                 int sl = t->line, sc = t->col;
                 w_raw_advance_pos(raw, seg, &sl, &sc);
                 WExpr *lit = (WExpr *)w_alloc(p->arena, sizeof(WExpr));
@@ -263,16 +283,20 @@ static WExpr *w_parse_interpolated_string(WParser *p, const WToken *t) {
                 lit->col = sc;
                 lit->type = w_type_unknown();
                 lit->as.sval = sval;
+                lit->slen = slen;
                 result = w_interp_append(p, result, lit, sl, sc);
             }
             size_t expr_start = i + 2;
             size_t after = w_scan_interp_expr(raw, len, expr_start);
-            if (after > len) w_error(t->line, t->col, "unterminated string interpolation");
+            if (after > len)
+                w_error(p->tokens[p->count - 1].line, 1,
+                        "unterminated string interpolation");
             size_t expr_end = after - 1;
             while (expr_start < expr_end && isspace((unsigned char)raw[expr_start])) expr_start++;
             while (expr_end > expr_start && isspace((unsigned char)raw[expr_end - 1])) expr_end--;
             if (expr_start == expr_end)
-                w_error(t->line, t->col, "empty string interpolation expression");
+                w_error(p->tokens[p->count - 1].line, 1,
+                        "empty string interpolation expression");
             int el = t->line, ec = t->col + 1;
             w_raw_advance_pos(raw, expr_start, &el, &ec);
             WExpr *expr = w_parse_interp_subexpr(p, raw + expr_start,
@@ -292,18 +316,21 @@ static WExpr *w_parse_interpolated_string(WParser *p, const WToken *t) {
     if (seg < len) {
         int sl = t->line, sc = t->col;
         w_raw_advance_pos(raw, seg, &sl, &sc);
-        char *sval = w_decode_raw_segment(p->arena, raw + seg, len - seg, sl, sc);
+        size_t slen = 0;
+        char *sval = w_decode_raw_segment(p->arena, raw + seg, len - seg, sl, sc, &slen);
         WExpr *lit = (WExpr *)w_alloc(p->arena, sizeof(WExpr));
         lit->kind = WE_STRING;
         lit->line = sl;
         lit->col = sc;
         lit->type = w_type_unknown();
         lit->as.sval = sval;
+        lit->slen = slen;
         result = w_interp_append(p, result, lit, sl, sc);
     }
     if (!result) {
         WExpr *empty = w_new_expr(p, WE_STRING, t);
         empty->as.sval = w_strdup(p->arena, "");
+        empty->slen = 0;
         return empty;
     }
     return result;
@@ -338,6 +365,7 @@ static WExpr *w_parse_primary(WParser *p) {
             }
             e = w_new_expr(p, WE_STRING, t);
             e->as.sval = t->sval;
+            e->slen = t->slen;
             return e;
         case T_NULL:
             e = w_new_expr(p, WE_NULL, t);
@@ -434,6 +462,9 @@ static WExpr *w_parse_postfix(WParser *p) {
                 w_error(name->line, name->col,
                         "expected a method or getter name after '.'");
             }
+            if (name->kind == T_IDENT && name->len > 64)
+                w_error(name->line, name->col,
+                        "Method name cannot be longer than 64 characters.");
             w_take(p);
             WExpr *m = w_new_expr(p, WE_MEMBER, dot);
             m->as.member.obj = e;
@@ -450,8 +481,9 @@ static WExpr *w_parse_postfix(WParser *p) {
             WExpr *indices[64];
             int nindices = 0;
             for (;;) {
-                if (nindices >= (int)(sizeof(indices) / sizeof(indices[0])))
-                    w_error(w_peek(p)->line, w_peek(p)->col, "too many subscript arguments");
+                if (nindices >= 16)
+                    w_error(w_peek(p)->line, w_peek(p)->col,
+                            "Methods cannot have more than 16 parameters.");
                 indices[nindices++] = w_parse_expression(p);
                 if (!w_match(p, T_COMMA)) break;
             }
@@ -666,6 +698,9 @@ static WExpr *w_parse_assign_tail(WParser *p, WExpr *e) {
         case T_PERCENT_EQ: op = WB_MOD; break;
         default: return e;
     }
+    if (e->kind == WE_INDEX && e->as.index.nindices >= 16)
+        w_error(t->line, t->col,
+                "Methods cannot have more than 16 parameters.");
     w_take(p);
     WExpr *a = w_new_expr(p, compound ? WE_COMPOUND : WE_ASSIGN, t);
     a->as.assign.target = e;
@@ -708,7 +743,7 @@ static WStmt *w_parse_block_after_open(WParser *p, const WToken *open) {
     while (!w_at(p, T_RBRACE)) {
         if (w_at(p, T_EOF))
             w_error(open->line, open->col, "unterminated block (missing '}')");
-        if (w_match(p, T_SEMI)) continue;
+        if (!p->native_mode && w_match(p, T_SEMI)) continue;
         WStmt *s = NULL;
         if (w_at(p, T_CLASS))
             w_error(w_peek(p)->line, w_peek(p)->col,
@@ -755,8 +790,9 @@ static WExpr *w_parse_closure_expr(WParser *p, const WToken *at) {
             for (;;) {
                 const WToken *pn = w_peek(p);
                 w_expect(p, T_IDENT, "a parameter name");
-                if (np >= (int)(sizeof(params) / sizeof(params[0])))
-                    w_error(pn->line, pn->col, "too many function parameters");
+                if (np >= 16)
+                    w_error(pn->line, pn->col,
+                            "Methods cannot have more than 16 parameters.");
                 params[np].name = w_tok_text(p->arena, pn);
                 params[np].local = w_new_local(p, pn, pn->line, pn->col);
                 params[np].line = pn->line;
@@ -820,7 +856,7 @@ static WStmt *w_parse_statement_internal(WParser *p) {
                 s->as.var.init = w_parse_expression(p);
             else
                 s->as.var.init = w_new_expr(p, WE_NULL, name);
-            w_match(p, T_SEMI);
+            if (!p->native_mode) w_match(p, T_SEMI);
             return s;
         }
         case T_IF: {
@@ -872,12 +908,12 @@ static WStmt *w_parse_statement_internal(WParser *p) {
         }
         case T_BREAK: {
             w_take(p);
-            w_match(p, T_SEMI);
+            if (!p->native_mode) w_match(p, T_SEMI);
             return w_new_stmt(p, WS_BREAK, t);
         }
         case T_CONTINUE: {
             w_take(p);
-            w_match(p, T_SEMI);
+            if (!p->native_mode) w_match(p, T_SEMI);
             return w_new_stmt(p, WS_CONTINUE, t);
         }
         case T_RETURN: {
@@ -888,7 +924,7 @@ static WStmt *w_parse_statement_internal(WParser *p) {
                 next->line == t->line && w_can_start_expr(next->kind)) {
                 s->as.ret = w_parse_expression(p);
             }
-            w_match(p, T_SEMI);
+            if (!p->native_mode) w_match(p, T_SEMI);
             return s;
         }
         case T_LBRACE:
@@ -904,7 +940,7 @@ static WStmt *w_parse_statement_internal(WParser *p) {
         default: {
             WStmt *s = w_new_stmt(p, WS_EXPR, t);
             s->as.expr.expr = w_parse_expression(p);
-            w_match(p, T_SEMI);
+            if (!p->native_mode) w_match(p, T_SEMI);
             return s;
         }
     }
@@ -935,10 +971,29 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
     m->is_foreign = is_foreign;
 
     if (w_match(p, T_CONSTRUCT)) {
-        if (is_static)
-            w_error(start->line, start->col, "'static' cannot be used on a constructor");
+        if (is_static) {
+            if (p->native_mode)
+                w_error_collect(start->line, start->col,
+                                "'static' cannot be used on a constructor");
+            else
+                w_error(start->line, start->col,
+                        "'static' cannot be used on a constructor");
+        }
+        if (w_at(p, T_STATIC)) {
+            const WToken *st = w_peek(p);
+            if (p->native_mode) {
+                w_take(p);
+                w_error_collect(st->line, st->col,
+                                "a constructor cannot be static");
+            } else {
+                w_error(st->line, st->col, "a constructor cannot be static");
+            }
+        }
         const WToken *name = w_peek(p);
         w_expect(p, T_IDENT, "a constructor name after 'construct'");
+        if (name->len > 64)
+            w_error(name->line, name->col,
+                    "Variable name cannot be longer than 64 characters.");
         m->kind = WM_CTOR;
         m->name = w_tok_text(p->arena, name);
     } else if (p->native_mode && w_at(p, T_LBRACKET)) {
@@ -951,8 +1006,9 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
         for (;;) {
             const WToken *pn = w_peek(p);
             w_expect(p, T_IDENT, "a subscript parameter name");
-            if (np >= (int)(sizeof(params) / sizeof(params[0])))
-                w_error(pn->line, pn->col, "too many subscript parameters");
+            if (np >= 16)
+                w_error(pn->line, pn->col,
+                        "Methods cannot have more than 16 parameters.");
             params[np].name = w_tok_text(p->arena, pn);
             params[np].local = w_new_local(p, pn, pn->line, pn->col);
             params[np].line = pn->line;
@@ -966,8 +1022,9 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
             w_expect(p, T_LPAREN, "'(' after '=' in subscript setter");
             const WToken *pn = w_peek(p);
             w_expect(p, T_IDENT, "a subscript setter parameter name");
-            if (np >= (int)(sizeof(params) / sizeof(params[0])))
-                w_error(pn->line, pn->col, "too many subscript parameters");
+            if (np >= 16)
+                w_error(pn->line, pn->col,
+                        "Methods cannot have more than 16 parameters.");
             params[np].name = w_tok_text(p->arena, pn);
             params[np].local = w_new_local(p, pn, pn->line, pn->col);
             params[np].line = pn->line;
@@ -1028,6 +1085,9 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
             w_error(name->line, name->col,
                     "operator methods are outside the supported Wren subset");
         w_take(p);
+        if (name->len > 64)
+            w_error(name->line, name->col,
+                    "Method name cannot be longer than 64 characters.");
         m->name = w_tok_text(p->arena, name);
         if (w_at(p, T_ASSIGN)) {
             if (!p->native_mode)
@@ -1057,8 +1117,9 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
             for (;;) {
                 const WToken *pn = w_peek(p);
                 w_expect(p, T_IDENT, "a parameter name");
-                if (np >= (int)(sizeof(params) / sizeof(params[0])))
-                    w_error(pn->line, pn->col, "too many method parameters");
+                if (np >= 16)
+                    w_error(pn->line, pn->col,
+                            "Methods cannot have more than 16 parameters.");
                 params[np].name = w_tok_text(p->arena, pn);
                 params[np].local = w_new_local(p, pn, pn->line, pn->col);
                 params[np].line = pn->line;
@@ -1172,14 +1233,15 @@ static WStmt *w_parse_class_stmt(WParser *p) {
     while (!w_at(p, T_RBRACE)) {
         if (w_at(p, T_EOF))
             w_error(c->line, c->col, "unterminated class '%s'", c->name);
-        if (w_match(p, T_SEMI)) continue;
+        if (!p->native_mode && w_match(p, T_SEMI)) continue;
         if (!p->native_mode && w_at(p, T_FOREIGN))
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "foreign classes and methods are outside the supported Wren subset");
         bool is_foreign = p->native_mode && w_match(p, T_FOREIGN);
         bool is_static = w_match(p, T_STATIC);
-        if (p->native_mode && !is_foreign && w_match(p, T_FOREIGN))
-            is_foreign = true;
+        if (p->native_mode && !is_foreign && is_static && w_at(p, T_FOREIGN))
+            w_error(w_peek(p)->line, w_peek(p)->col,
+                    "'foreign' must precede 'static'");
         if (!p->native_mode && w_at(p, T_FOREIGN))
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "foreign methods are outside the supported Wren subset");
@@ -1259,7 +1321,7 @@ static WProgram *w_parse_seeded(const char *src, WArena *arena, bool native_mode
     p.native_mode = native_mode;
 
     while (!w_at(&p, T_EOF)) {
-        if (w_match(&p, T_SEMI)) continue;
+        if (!native_mode && w_match(&p, T_SEMI)) continue;
         WStmt *s;
         if (w_at(&p, T_CLASS) || (native_mode && w_at(&p, T_FOREIGN))) {
             s = w_parse_class_stmt(&p);
@@ -1273,6 +1335,7 @@ static WProgram *w_parse_seeded(const char *src, WArena *arena, bool native_mode
         }
         w_program_add_stmt(&p, s);
     }
+    if (native_mode && w_native_diag_errors) exit(65);
     if (next_local) *next_local = pr->next_local_id;
     if (next_method) *next_method = pr->next_method_id;
     if (next_closure) *next_closure = pr->next_closure_id;

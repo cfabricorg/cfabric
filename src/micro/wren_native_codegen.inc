@@ -41,6 +41,7 @@ typedef struct WrnCodegen {
     bool fast_is_closure;
     bool fast_uses_self_fields;
     char **lits;          /* interned string literal pool */
+    size_t *lit_lens;
     int nlits, caplits;
     bool current_needs_roots;
     WLocal **fast_alias_src;
@@ -143,23 +144,28 @@ static const char *wrn_fast_var_c(WrnCodegen *g, WLocal *l) {
     return wrn_local_c(g, l);
 }
 
-static void wrn_lit_add(WrnCodegen *g, char *s) {
+static void wrn_lit_add(WrnCodegen *g, char *s, size_t len) {
     for (int i = 0; i < g->nlits; i++) {
-        if (strcmp(g->lits[i], s) == 0) return;
+        if (g->lit_lens[i] == len && memcmp(g->lits[i], s, len) == 0) return;
     }
     if (g->nlits == g->caplits) {
         int ncap = g->caplits ? g->caplits * 2 : 16;
         g->lits = (char **)w_array_grow(g->arena, g->lits,
                                         (size_t)g->nlits, (size_t)ncap,
                                         sizeof(char *));
+        g->lit_lens = (size_t *)w_array_grow(g->arena, g->lit_lens,
+                                             (size_t)g->nlits, (size_t)ncap,
+                                             sizeof(size_t));
         g->caplits = ncap;
     }
-    g->lits[g->nlits++] = s;
+    g->lits[g->nlits] = s;
+    g->lit_lens[g->nlits] = len;
+    g->nlits++;
 }
 
-static int wrn_lit_id(WrnCodegen *g, const char *s) {
+static int wrn_lit_id(WrnCodegen *g, const char *s, size_t len) {
     for (int i = 0; i < g->nlits; i++) {
-        if (strcmp(g->lits[i], s) == 0) return i;
+        if (g->lit_lens[i] == len && memcmp(g->lits[i], s, len) == 0) return i;
     }
     cf_die(0, "wren-native: internal error: uncollected string literal");
     return 0;
@@ -204,7 +210,7 @@ static void wrn_collect_lits_expr(WrnCodegen *g, WExpr *e) {
     if (!e) return;
     switch (e->kind) {
         case WE_STRING:
-            wrn_lit_add(g, e->as.sval);
+            wrn_lit_add(g, e->as.sval, e->slen);
             break;
         case WE_VAR:
             if (e->builtin_class == WBC_FIBER ||
@@ -314,6 +320,24 @@ static void wrn_c_string(WrnCodegen *g, const char *s) {
     mb_putc(g->out, '"');
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
         unsigned char c = *p;
+        switch (c) {
+            case '"': mb_puts(g->out, "\\\""); break;
+            case '\\': mb_puts(g->out, "\\\\"); break;
+            case '\n': mb_puts(g->out, "\\n"); break;
+            case '\r': mb_puts(g->out, "\\r"); break;
+            case '\t': mb_puts(g->out, "\\t"); break;
+            default:
+                if (c >= 32 && c < 127) mb_putc(g->out, (char)c);
+                else mb_printf(g->out, "\\%03o", (unsigned)c);
+        }
+    }
+    mb_putc(g->out, '"');
+}
+
+static void wrn_c_string_len(WrnCodegen *g, const char *s, size_t len) {
+    mb_putc(g->out, '"');
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
         switch (c) {
             case '"': mb_puts(g->out, "\\\""); break;
             case '\\': mb_puts(g->out, "\\\\"); break;
@@ -1001,6 +1025,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_SYM_OP_BITNOT %d\n", wrn_sym_id(g->info, "m:~/0"));
     mb_printf(o, "#define WRN_SYM_OP_NEG %d\n", wrn_sym_id(g->info, "m:-/0"));
     mb_printf(o, "#define WRN_SYM_OP_NOT %d\n", wrn_sym_id(g->info, "m:!/0"));
+    mb_printf(o, "#define WRN_SYM_OP_IS %d\n", wrn_sym_id(g->info, "m:is/1"));
     mb_puts(o, "static const int wrn_call_syms[17] = {");
     for (int i = 0; i <= 16; i++) {
         char key[32];
@@ -2386,7 +2411,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        case WRV_NULL: return wrn_bool(1);\n"
         "        case WRV_NUM: return wrn_bool(a.num == b.num);\n"
         "        case WRV_BOOL: return wrn_bool(a.boolean == b.boolean);\n"
-        "        case WRV_STR: return wrn_bool(strcmp(a.u.str->chars, b.u.str->chars) == 0);\n"
+        "        case WRV_STR: return wrn_bool(a.u.str->length == b.u.str->length && memcmp(a.u.str->chars, b.u.str->chars, a.u.str->length) == 0);\n"
         "        case WRV_OBJ: return wrn_bool(a.u.obj == b.u.obj);\n"
         "        case WRV_CLASS: return wrn_bool(a.u.cls == b.u.cls);\n"
         "        case WRV_LIST: return wrn_bool(a.u.list == b.u.list);\n"
@@ -2509,7 +2534,13 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    wrn_fail(msg);\n"
         "    return wrn_null();\n"
         "}\n"
+        "static const WrnMethod *wrn_lookup(WrnClass *cls, int sym, int recv_tag);\n"
         "static WrnVal wrn_is(WrnVal value, WrnVal rhs) {\n"
+        "    if (value.tag == WRV_OBJ || value.tag == WRV_CLASS) {\n"
+        "        WrnClass *cls = (value.tag == WRV_OBJ) ? (value.u.obj ? value.u.obj->cls : 0) : value.u.cls;\n"
+        "        const WrnMethod *m = wrn_lookup(cls, WRN_SYM_OP_IS, value.tag);\n"
+        "        if (m) { WrnVal args[1]; args[0] = rhs; return wrn_method_invoke(m, value, 1, args); }\n"
+        "    }\n"
         "    if (rhs.tag != WRV_CLASS || !rhs.u.cls) wrn_fail(\"Right operand must be a class.\");\n"
         "    for (WrnClass *c = wrn_value_class(value); c; c = c->parent) {\n"
         "        if (c == rhs.u.cls) return wrn_bool(1);\n"
@@ -3581,7 +3612,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        fputs(buf, stdout); return;\n"
         "    }\n"
         "    if (v.tag == WRV_BOOL) { fputs(v.boolean ? \"true\" : \"false\", stdout); return; }\n"
-        "    if (v.tag == WRV_STR) { fputs(v.u.str->chars, stdout); return; }\n"
+        "    if (v.tag == WRV_STR) { fwrite(v.u.str->chars, 1, v.u.str->length, stdout); return; }\n"
         "    if (v.tag == WRV_CLASS && v.u.cls) {\n"
         "        const WrnMethod *m = wrn_lookup(v.u.cls, wrn_tostring_sym, WRV_CLASS);\n"
         "        if (m) {\n"
@@ -3850,7 +3881,7 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
             mb_printf(g->out, "wrn_bool(%d)", e->as.bval ? 1 : 0);
             break;
         case WE_STRING:
-            mb_printf(g->out, "wrn_lit%d", wrn_lit_id(g, e->as.sval));
+            mb_printf(g->out, "wrn_lit%d", wrn_lit_id(g, e->as.sval, e->slen));
             break;
         case WE_NULL:
             mb_puts(g->out, "wrn_null()");
@@ -6812,8 +6843,8 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     }
     for (int i = 0; i < g.nlits; i++) {
         mb_printf(out, "    wrn_lit%d = wrn_str_n(", i);
-        wrn_c_string(&g, g.lits[i]);
-        mb_printf(out, ", %zu);\n", strlen(g.lits[i]));
+        wrn_c_string_len(&g, g.lits[i], g.lit_lens[i]);
+        mb_printf(out, ", %zu);\n", g.lit_lens[i]);
     }
     mb_printf(out, "    wrn_tostring_sym = %d;\n", info->tostring_sym);
     int root_id = program->root ? program->root->native_id : 0;

@@ -141,8 +141,87 @@ static size_t w_scan_inner_string(const char *src, size_t len, size_t j) {
     return len + 1;
 }
 
+static void w_utf8_append(char *out, size_t *o, unsigned cp) {
+    if (cp <= 0x7Fu) {
+        out[(*o)++] = (char)cp;
+    } else if (cp <= 0x7FFu) {
+        out[(*o)++] = (char)(0xC0u | (cp >> 6));
+        out[(*o)++] = (char)(0x80u | (cp & 0x3Fu));
+    } else if (cp <= 0xFFFFu) {
+        out[(*o)++] = (char)(0xE0u | (cp >> 12));
+        out[(*o)++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        out[(*o)++] = (char)(0x80u | (cp & 0x3Fu));
+    } else {
+        out[(*o)++] = (char)(0xF0u | (cp >> 18));
+        out[(*o)++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+        out[(*o)++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        out[(*o)++] = (char)(0x80u | (cp & 0x3Fu));
+    }
+}
+
+static unsigned w_parse_hex_escape(const char *s, int n, int line, int col) {
+    unsigned cp = 0;
+    for (int i = 0; i < n; i++) {
+        int d = w_hex_digit(s[i]);
+        if (d < 0) w_error(line, col, "invalid unicode escape in string literal");
+        cp = (cp << 4) | (unsigned)d;
+    }
+    return cp;
+}
+
 static void w_lex_string(WLexer *l) {
     int line = l->line, col = l->col;
+    size_t open_pos = l->pos;
+    /* Raw triple-quoted string: no escapes or interpolation. */
+    if (open_pos + 2 < l->srclen && l->src[open_pos] == '"' &&
+        l->src[open_pos + 1] == '"' && l->src[open_pos + 2] == '"') {
+        size_t p = open_pos + 3;
+        size_t q = p;
+        while (q + 2 < l->srclen &&
+               !(l->src[q] == '"' && l->src[q + 1] == '"' && l->src[q + 2] == '"'))
+            q++;
+        if (q + 2 >= l->srclen)
+            w_error(line, col, "unterminated raw string literal");
+        size_t content_start = p, content_end = q;
+        size_t nl = p;
+        while (nl < q && l->src[nl] != '\n') nl++;
+        if (nl < q) {
+            bool only_ws = true;
+            for (size_t t = p; t < nl; t++)
+                if (l->src[t] != ' ' && l->src[t] != '\t') only_ws = false;
+            if (only_ws) content_start = nl + 1;
+        }
+        if (content_start < content_end) {
+            bool has_nl = false;
+            size_t last = 0;
+            for (size_t t = content_start; t < content_end; t++)
+                if (l->src[t] == '\n') { last = t; has_nl = true; }
+            if (has_nl) {
+                bool only_ws = true;
+                for (size_t t = last + 1; t < content_end; t++)
+                    if (l->src[t] != ' ' && l->src[t] != '\t') only_ws = false;
+                if (only_ws) content_end = last;
+            }
+        }
+        size_t len = content_end - content_start;
+        char *out = (char *)w_alloc(l->arena, len + 1);
+        if (len) memcpy(out, l->src + content_start, len);
+        out[len] = '\0';
+        size_t end = q + 3;
+        while (l->pos < end) w_lex_advance(l);
+        WToken t;
+        memset(&t, 0, sizeof(t));
+        t.kind = T_STRING;
+        t.text = l->src + content_start;
+        t.len = len;
+        t.line = line;
+        t.col = col;
+        t.sval = out;
+        t.slen = len;
+        w_lex_push(l, t);
+        return;
+    }
+
     w_lex_advance(l); /* opening quote */
     size_t start = l->pos;
     size_t j = l->pos;
@@ -160,8 +239,12 @@ static void w_lex_string(WLexer *l) {
                 w_error(sl, sc, "string interpolation is outside the supported Wren subset");
             has_interp = true;
             j = w_scan_interp_expr(l->src, l->srclen, j + 2);
-            if (j > l->srclen)
-                w_error(sl, sc, "unterminated string interpolation");
+            if (j > l->srclen) {
+                int eofl = 1;
+                for (size_t q = 0; q < l->srclen; q++)
+                    if (l->src[q] == '\n') eofl++;
+                w_error(eofl, 1, "unterminated string interpolation");
+            }
             continue;
         }
         j++;
@@ -183,7 +266,8 @@ static void w_lex_string(WLexer *l) {
             out[o++] = c;
             continue;
         }
-        char e = l->src[start + ++i];
+        if (++i >= rawlen) w_error(line, col, "unterminated escape in string");
+        char e = l->src[start + i];
         switch (e) {
             case 'n': out[o++] = '\n'; break;
             case 't': out[o++] = '\t'; break;
@@ -196,12 +280,30 @@ static void w_lex_string(WLexer *l) {
             case '"': out[o++] = '"'; break;
             case '\\': out[o++] = '\\'; break;
             case 'x': {
-                int a = (i + 1 < rawlen) ? w_hex_digit(l->src[start + i + 1]) : -1;
-                int b = (i + 2 < rawlen) ? w_hex_digit(l->src[start + i + 2]) : -1;
+                if (i + 2 >= rawlen)
+                    w_error(line, col, "invalid \\x escape in string literal");
+                int a = w_hex_digit(l->src[start + i + 1]);
+                int b = w_hex_digit(l->src[start + i + 2]);
                 if (a < 0 || b < 0)
                     w_error(line, col, "invalid \\x escape in string literal");
                 out[o++] = (char)((a << 4) | b);
                 i += 2;
+                break;
+            }
+            case 'u': {
+                if (i + 4 >= rawlen)
+                    w_error(line, col, "invalid \\u escape in string literal");
+                unsigned cp = w_parse_hex_escape(l->src + start + i + 1, 4, line, col);
+                w_utf8_append(out, &o, cp);
+                i += 4;
+                break;
+            }
+            case 'U': {
+                if (i + 8 >= rawlen)
+                    w_error(line, col, "invalid \\U escape in string literal");
+                unsigned cp = w_parse_hex_escape(l->src + start + i + 1, 8, line, col);
+                w_utf8_append(out, &o, cp);
+                i += 8;
                 break;
             }
             default:
@@ -210,7 +312,6 @@ static void w_lex_string(WLexer *l) {
     }
     out[o] = '\0';
 wren_string_decoded:;
-    /* Advance the source cursor and line counter over the literal. */
     size_t end = j + 1;
     while (l->pos < end) w_lex_advance(l);
     WToken t;
@@ -221,6 +322,7 @@ wren_string_decoded:;
     t.line = line;
     t.col = col;
     t.sval = out;
+    t.slen = o;
     w_lex_push(l, t);
 }
 

@@ -333,6 +333,7 @@ struct WExpr {
     WExprKind kind;
     int line, col;
     WType type;
+    size_t slen;          /* decoded string literal byte length */
 
     union {
         long long ival;
@@ -496,6 +497,7 @@ typedef struct WToken {
     long long ival;
     double fval;
     char *sval;
+    size_t slen;
 } WToken;
 
 typedef struct WLexer {

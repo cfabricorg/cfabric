@@ -998,6 +998,26 @@ var r3 = Random.new([5, 6, 7])
 System.print(r3.int(1000))
 System.print(r3.float())
 """),
+    ("strings_literals_and_is_operator",
+     "custom x\nA😃\n0\n18\n255\nraw \\] string\n"
+     "  line one\n  line two\n", r'''
+class Foo {
+  construct new() {}
+  is(other) { "custom " + other }
+}
+System.print(Foo.new() is "x")
+System.print("\u0041\U0001F603")
+var bytes = "\x00\x12\xff".bytes
+System.print(bytes[0])
+System.print(bytes[1])
+System.print(bytes[2])
+System.print("""raw \] string""")
+var multi = """
+  line one
+  line two
+"""
+System.print(multi)
+'''),
     ("language_conformance_slice",
      "null\n1\n2\n6\nCounter!\nok\nfalse\nfallback\ntruthy\nfalse\n"
      "value\n20100\nShown\n70\n70\n", r"""#!/usr/bin/env wren
@@ -1645,6 +1665,31 @@ System.print(total)
              "{\n" + "".join("  var a%d = %d\n" % (i, i)
                                for i in range(1, 257)) + "}\n",
              "more than 255"),
+            ("too_many_parameters",
+             "class Foo {\n  method(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q) { 1 }\n}\n",
+             "more than 16 parameters"),
+            ("method_name_too_long",
+             "class Foo {\n  " + "m" * 65 + " { 1 }\n}\n",
+             "longer than 64"),
+            ("call_name_too_long",
+             "if (false) {\n  0." + "m" * 65 + "\n}\n",
+             "longer than 64"),
+            ("subscript_too_many_arguments",
+             "var list = []\nlist[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17]\n",
+             "more than 16 parameters"),
+            ("subscript_setter_too_many_arguments",
+             "var list = []\nlist[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16] = 17\n",
+             "more than 16 parameters"),
+            ("semicolon_separator", 'var a = "ok"; System.print(a)\n',
+             "expected an expression"),
+            ("foreign_after_static",
+             "class Foo {\n  static foreign method\n}\n", "must precede"),
+            ("constructor_static",
+             "class Foo {\n  static construct new() {}\n  construct static new() {}\n}\n",
+             "constructor"),
+            ("duplicate_method_errors",
+             "class A {\n  f() {}\n  f() {}\n  static g() {}\n  static g() {}\n}\n",
+             "duplicate method signature"),
         ]
         for name, source, needle in diagnostics:
             src = os.path.join(tmp, name + ".wren")
@@ -1672,6 +1717,23 @@ System.print(total)
                 "multidiag.wren line 3] Error" not in rm.stderr):
             print(f"FAIL multi diagnostic: rc={rm.returncode} err={rm.stderr!r}")
             return 1
+        for label, source, lines in (
+            ("duplicate_methods",
+             "class A {\n  f() {}\n  f() {}\n  static g() {}\n  static g() {}\n}\n",
+             (3, 5)),
+            ("static_constructors",
+             "class Foo {\n  static construct new() {}\n  construct static new() {}\n}\n",
+             (2, 3)),
+        ):
+            msrc = os.path.join(tmp, label + ".wren")
+            with open(msrc, "w") as f:
+                f.write(source)
+            rm = run([CFABRIC, "--lang=wren-native", msrc])
+            if rm.returncode != 65 or any(
+                    f"{label}.wren line {ln}] Error" not in rm.stderr for ln in lines):
+                print(f"FAIL {label} multi diagnostic: rc={rm.returncode} "
+                      f"err={rm.stderr!r}")
+                return 1
         print("PASS compile diagnostics")
 
         # Disjoint block scopes may reuse local slots even with more than 255

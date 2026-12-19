@@ -1040,9 +1040,9 @@ static void wrns_prepare(WrnSema *s) {
                 WMethod *o = &c->methods[k];
                 if (o->native_sym == m->native_sym &&
                     o->is_static == m->is_static) {
-                    w_error(m->line, m->col,
-                            "duplicate method signature '%s' in class '%s' (native profile overloads by arity only)",
-                            m->name, c->name);
+                    w_error_collect(m->line, m->col,
+                                    "duplicate method signature '%s' in class '%s' (native profile overloads by arity only)",
+                                    m->name, c->name);
                 }
             }
             if (m->kind == WM_GETTER && m->getter_expr)
@@ -1483,7 +1483,7 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
     };
     static const char *binops[] = {
         "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=",
-        "&", "|", "^", "<<", ">>"
+        "&", "|", "^", "<<", ">>", "is"
     };
     static const char *unops[] = {"-", "!", "~"};
     for (size_t i = 0; i < sizeof(getters) / sizeof(getters[0]); i++)
@@ -1508,6 +1508,7 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
     info->tostring_sym = wrn_getter_symbol(arena, info, "toString");
     wrns_intern_builtins(arena, info);
     wrns_prepare(&s);
+    if (w_native_diag_errors) exit(65);
 
     for (int mi = 0; mi < program->nmodules; mi++) {
         WModule *mod = program->modules[mi];
