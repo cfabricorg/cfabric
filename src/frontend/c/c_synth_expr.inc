@@ -2040,6 +2040,23 @@ static uint16_t emit_ptrauth(enum PtrauthOperation operation, int key, uint16_t 
     return emit_node(OP_ARM64_PTRAUTH, 0, 0, value, modifier, WIRE_NONE, (int32_t)operation | key << 4);
 }
 
+/* Dynamic stack storage is shared by __builtin_alloca and block-scope
+ * variable-length arrays: the frame prologue marks the arena, the emitter
+ * rounds the size and the address to 16 bytes, and SP is restored on return. */
+void cf_require_dynamic_stack(int line) {
+    if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 &&
+         g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_RV32 &&
+         g_cf.target_arch != ARCH_PPC32 && g_cf.target_arch != ARCH_MIPS32 &&
+         g_cf.target_arch != ARCH_OR1K && g_cf.target_arch != ARCH_S390X &&
+         g_cf.target_arch != ARCH_JVM &&
+         g_cf.target_arch != ARCH_LLVM) ||
+        (g_cf.cli_flags & CLI_VERILOG))
+        cf_die(line, "run-time stack storage requires the native ARM64, ARM32, RV32, "
+                     "PPC32, MIPS32, OR1K, s390x or x86-64 emitter, or the JVM or LLVM target");
+    if (!s_cur_core) cf_die(line, "run-time stack storage requires a function body");
+    s_cur_core->dynamic_stack = true;
+}
+
 static ExprVal synth_ptrauth_builtin(CfStr name, uint32_t line) {
     if (!ptrauth_enabled()) cf_die((int)line, "'%.*s' requires pointer authentication", CF_STR_FMT(name));
     ExprVal result;
@@ -2399,18 +2416,10 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         return (ExprVal){address, addr_of_type(make_type(TY_VOID))};
     }
     if (cf_str_eq(name, CF_STR_LIT("__builtin_alloca"))) {
-        if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 &&
-             g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_RV32 &&
-             g_cf.target_arch != ARCH_PPC32 && g_cf.target_arch != ARCH_MIPS32 &&
-             g_cf.target_arch != ARCH_OR1K && g_cf.target_arch != ARCH_S390X &&
-             g_cf.target_arch != ARCH_JVM &&
-             g_cf.target_arch != ARCH_LLVM) ||
-            (g_cf.cli_flags & CLI_VERILOG))
-            cf_die((int)line, "alloca requires the native ARM64, ARM32, RV32, PPC32, MIPS32, OR1K, s390x or x86-64 emitter, or the JVM or LLVM target");
+        cf_require_dynamic_stack((int)line);
         ExprVal count = synth_assign();
         expect_tok(TOK_RPAREN, "')'");
         uint16_t size = coerce_wire(count.wire, count.type, make_type(TY_U64));
-        s_cur_core->dynamic_stack = true;
         uint16_t address = emit_node(OP_ALLOCA, 0, 0, size, WIRE_NONE, WIRE_NONE, 0);
         return (ExprVal){address, addr_of_type(make_type(TY_VOID))};
     }
@@ -2751,6 +2760,19 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
 static uint32_t parse_sizeof(void) {
     cf_token_pos++;
     bool compound = is_compound_literal(cf_token_pos);
+    /* sizeof of a variable-length array is a run-time value, and the frontend
+     * folds sizeof to a constant, so reject it instead of silently reporting
+     * the size of the pointer the object decays to. */
+    for (uint32_t probe = cf_token_pos; probe < g_cf.tok_count;
+         probe++) {
+        if (g_cf.tokens[probe].kind == TOK_LPAREN) continue;
+        if (g_cf.tokens[probe].kind == TOK_IDENT) {
+            int vla = cf_synth_find_local(tok_name(&g_cf.tokens[probe]));
+            if (vla >= 0 && s_locals[vla].is_vla)
+                cf_die((int)cur_line(), "sizeof of a variable-length array is not supported");
+        }
+        break;
+    }
     if (!compound && peek_kind() == TOK_LPAREN && cf_is_type_start(cf_token_pos + 1)) {
         cf_token_pos++;
         CType ty = cf_parse_type_name();

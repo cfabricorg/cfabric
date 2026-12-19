@@ -455,6 +455,37 @@ static LVal synth_compound_literal(CType type) {
     return lv;
 }
 
+/* `T name[n]`: the bound was already evaluated at the declaration site, so the
+ * object lives in storage taken from the dynamic stack (OP_ALLOCA) and the
+ * name is bound to a pointer slot.  C99 releases the storage at the end of the
+ * block; CFabric rolls the frame back at the next return, exactly like
+ * __builtin_alloca. */
+static void add_vla_local_var(CfStr name, CType ty, uint16_t count, uint8_t alignment) {
+    CType element = cf_array_element(ty);
+    uint32_t stride = cf_type_size(element);
+    if (!stride) cf_die((int)cur_line(), "a variable-length array needs a complete element type");
+    cf_require_dynamic_stack((int)cur_line());
+    uint16_t bytes = count;
+    if (stride != 1)
+        bytes = emit_node(OP_MUL, FLAG_PURE, 0, count,
+                          emit_const_int((int64_t)stride), WIRE_NONE, 0);
+    uint16_t address = emit_node(OP_ALLOCA, 0, 0, bytes, WIRE_NONE, WIRE_NONE, 0);
+
+    LocalVar *v = push_local(name);
+    memset(v, 0, sizeof(*v));
+    v->type = element;
+    v->type.ptr_depth++;          /* the object decays to a pointer to its row */
+    v->global_idx = -1;
+    v->on_stack = 1;
+    v->is_vla = 1;
+    v->stack_off = reserve_local_storage(v->type, alignment);
+
+    uint16_t base = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
+                              WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)v->stack_off);
+    LVal lv = { LV_MEM, 0, base, WIRE_NONE, 0, 0, v->type };
+    emit_mem_store(lv, address);
+}
+
 static void add_local_var(CfStr name, CType ty, bool has_init, uint8_t alignment) {
     /* `T a[] = {...}` / `char a[] = "..."`: the declarator has no length, so
      * take it from the initializer before deciding how much stack to reserve. */
@@ -646,7 +677,28 @@ static void synth_local_decl(void) {
             }
             return;
         }
+        cf_array_bound_vla_allowed = true;
         cf_parse_array_dimensions(&ty, false);
+        cf_array_bound_vla_allowed = false;
+        uint32_t vla_start = 0;
+        bool vla = cf_take_array_bound_vla(&vla_start);
+        uint16_t vla_count = WIRE_NONE;
+        if (vla) {
+            if (is_stat || is_ext)
+                cf_die((int)cur_line(),
+                       "a variable-length array cannot have static or extern storage");
+            if (ty.ptr_depth || ty.ptr_to_arr)
+                cf_die((int)cur_line(), "a pointer to a variable-length array is not supported");
+            /* The declarator parser left the bound unevaluated: the object's
+             * size is computed here, where the declaration is reached. */
+            cf_token_pos = vla_start;
+            ExprVal bound = synth_assign();
+            expect_tok(TOK_RBRACK, "']' after the variable-length bound");
+            if (peek_kind() == TOK_LBRACK)
+                cf_die((int)cur_line(),
+                       "only a single variable-length dimension is supported");
+            vla_count = coerce_wire(bound.wire, bound.type, make_type(TY_U64));
+        }
         /* A binding declared in this block may not be declared again;
          * a binding from an enclosing block may be shadowed. */
         if (local_redefined_in_scope(name))
@@ -687,6 +739,10 @@ static void synth_local_decl(void) {
             if (gv->byte_size > DATA_ARENA_SIZE - g_cf.data_used)
                 cf_die((int)cur_line(), "global data arena overflow");
             g_cf.data_used += gv->byte_size;
+        } else if (vla) {
+            if (has_init)
+                cf_die((int)cur_line(), "a variable-length array cannot be initialized");
+            add_vla_local_var(name, ty, vla_count, attrs.alignment);
         } else {
             add_local_var(name, ty, has_init, attrs.alignment);
         }

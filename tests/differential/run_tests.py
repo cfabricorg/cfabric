@@ -23,6 +23,7 @@ HOSTED_ONLY_PROGRAMS = {
     "42_atomics.c": "integer and pointer atomics require ARM64 or x86-64",
     "43_varargs.c": "va_list requires ARM64 or x86-64",
     "44_alloca.c": "alloca requires ARM64 or x86-64",
+    "53_vla.c": "variable-length arrays use the dynamic stack, ARM64 or x86-64 only",
     "45_long_double.c": "variadic long double requires ARM64 or x86-64",
 }
 

@@ -187,6 +187,20 @@ static void add_typedef(CfStr name, CType t) {
     s_typedefs[idx] = t;
 }
 
+/* Only a block-scope automatic object may take a run-time bound; every other
+ * declarator context (parameters, members, typedefs, globals, static storage)
+ * still requires a constant expression. */
+bool cf_array_bound_vla_allowed;
+static bool s_pending_vla_bound;
+static uint32_t s_pending_vla_start;
+
+bool cf_take_array_bound_vla(uint32_t *bound_start) {
+    bool pending = s_pending_vla_bound;
+    s_pending_vla_bound = false;
+    if (pending && bound_start) *bound_start = s_pending_vla_start;
+    return pending;
+}
+
 bool cf_parse_array_dimensions(CType *type, bool parameter) {
     bool volatile_pointer = false;
     uint32_t lengths[64];
@@ -210,9 +224,28 @@ bool cf_parse_array_dimensions(CType *type, bool parameter) {
         if (peek_kind() == TOK_RBRACK) {
             lengths[count++] = 0;
         } else {
+            uint32_t start = cf_token_pos;
             bool previous = cf_const_expr_in_array_bound(true);
-            lengths[count++] = (uint32_t)cf_parse_const_expr();
+            cf_array_bound_probe_begin();
+            int64_t bound = cf_parse_const_expr();
+            bool variable = cf_array_bound_probe_end();
             (void)cf_const_expr_in_array_bound(previous);
+            if (variable) {
+                /* Hand the bound back unevaluated: the declaration path
+                 * synthesizes it where the object is defined. */
+                if (!cf_array_bound_vla_allowed)
+                    cf_die((int)cur_line(), "a variable-length array is only supported "
+                                            "for an automatic block-scope object");
+                if (count)
+                    cf_die((int)cur_line(), "only the outermost array dimension may "
+                                            "have a run-time bound");
+                s_pending_vla_bound = true;
+                s_pending_vla_start = start;
+                cf_token_pos = start;
+                lengths[count++] = 0;
+                break;
+            }
+            lengths[count++] = (uint32_t)bound;
         }
         expect_tok(TOK_RBRACK, "']'");
     }

@@ -30,6 +30,7 @@ typedef struct {
     uint16_t slot;         /* Flip-Flop slot (if !on_stack && global_idx < 0) */
     int16_t  global_idx;   /* >= 0 if static local lowered to GlobalVar, else -1 */
     uint8_t  on_stack;     /* 1 if &local taken, local array, or struct */
+    uint8_t  is_vla;       /* 1 for `T a[n]`: the slot holds a run-time pointer */
 } LocalVar;
 
 typedef struct {
@@ -1120,6 +1121,24 @@ static ConstInt const_fp_binary(uint16_t op, ConstInt lhs, ConstInt rhs, int lin
 
 static bool s_const_expr_in_array_bound;
 
+/* Probing state for a block-scope array bound that may be a run-time value.
+ * Nothing is emitted by the constant-expression parser, so the declaration
+ * path can rewind to the first token and synthesize it as an expression. */
+static bool s_array_bound_probe;
+static bool s_array_bound_vla;
+
+void cf_array_bound_probe_begin(void) {
+    s_array_bound_probe = true;
+    s_array_bound_vla = false;
+}
+
+bool cf_array_bound_probe_end(void) {
+    bool vla = s_array_bound_vla;
+    s_array_bound_probe = false;
+    s_array_bound_vla = false;
+    return vla;
+}
+
 bool cf_const_expr_in_array_bound(bool enable) {
     bool previous = s_const_expr_in_array_bound;
     s_const_expr_in_array_bound = enable;
@@ -1169,9 +1188,17 @@ static ConstInt parse_const_primary(bool evaluate) {
             cf_token_pos++;
             return (ConstInt){(uint64_t)s_enum_values[e], int_type, 0};
         }
+        if (s_array_bound_probe) {
+            /* Not a constant: the caller decides whether this declarator may
+             * use run-time storage (block-scope object) or must diagnose. */
+            s_array_bound_vla = true;
+            cf_token_pos++;
+            return int_constant(0, int_type);
+        }
         if (s_const_expr_in_array_bound)
-            cf_die((int)t->line, "variable-length arrays are not supported "
-                                 "(array bound must be a constant expression)");
+            cf_die((int)t->line, "array bound must be a constant expression (a "
+                                 "variable-length array is only supported for an "
+                                 "automatic block-scope object)");
         cf_die((int)t->line, "non-constant identifier '%.*s' in constant expression", CF_STR_FMT(name));
         break;
     }

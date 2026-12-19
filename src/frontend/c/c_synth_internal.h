@@ -73,6 +73,21 @@ int64_t cf_parse_const_expr(void);
  * an identifier can be reported as a VLA rather than as a generic
  * non-constant expression.  Returns the previous state. */
 bool cf_const_expr_in_array_bound(bool enable);
+
+/* Block-scope `T a[n]` may take a run-time bound.  The declarator parser first
+ * probes the bound as a constant expression; a non-constant identifier is
+ * reported instead of diagnosed (cf_array_bound_probe_end), and the tokens are
+ * left in place for the declaration path to synthesize as a live expression.
+ * `cf_array_bound_vla_allowed` is set for that one declarator. */
+extern bool cf_array_bound_vla_allowed;
+void cf_array_bound_probe_begin(void);
+bool cf_array_bound_probe_end(void);
+/* Consumes the pending variable-length bound: true and its first token when the
+ * last dimension parsed was not a constant expression. */
+bool cf_take_array_bound_vla(uint32_t *bound_start);
+/* Dynamic stack storage (OP_ALLOCA): checks the target supports it and marks
+ * the core as lowering SP during the body. */
+void cf_require_dynamic_stack(int line);
 bool cf_is_static_assert(void);
 void cf_parse_static_assert(void);
 
