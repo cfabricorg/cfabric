@@ -344,6 +344,93 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
 
 static void mono_block(RsMonoCtx *ctx, RsBlock *blk);
 
+static void rw_fn_block(RsBlock *blk, const char *pn, size_t pl,
+                        const char *tn, size_t tl);
+
+static void rw_fn_expr(RsExpr *e, const char *pn, size_t pl,
+                       const char *tn, size_t tl) {
+    if (!e) return;
+    switch (e->kind) {
+    case RS_EXPR_CALL:
+        if (e->u.call.name_len == pl && !memcmp(e->u.call.name, pn, pl)) {
+            e->u.call.name = tn;
+            e->u.call.name_len = tl;
+        }
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            rw_fn_expr(e->u.call.args.items[i], pn, pl, tn, tl);
+        break;
+    case RS_EXPR_UNARY: rw_fn_expr(e->u.unary.operand, pn, pl, tn, tl); break;
+    case RS_EXPR_BINARY:
+        rw_fn_expr(e->u.binary.lhs, pn, pl, tn, tl);
+        rw_fn_expr(e->u.binary.rhs, pn, pl, tn, tl);
+        break;
+    case RS_EXPR_CAST: rw_fn_expr(e->u.cast.expr, pn, pl, tn, tl); break;
+    case RS_EXPR_IF:
+        rw_fn_expr(e->u.if_expr.cond, pn, pl, tn, tl);
+        rw_fn_block(&e->u.if_expr.then_blk, pn, pl, tn, tl);
+        if (e->u.if_expr.has_else) rw_fn_block(&e->u.if_expr.else_blk, pn, pl, tn, tl);
+        break;
+    case RS_EXPR_METHOD_CALL:
+        rw_fn_expr(e->u.method_call.receiver, pn, pl, tn, tl);
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            rw_fn_expr(e->u.method_call.args.items[i], pn, pl, tn, tl);
+        break;
+    case RS_EXPR_PRINTLN:
+        for (size_t i = 0; i < e->u.println.args.count; i++)
+            rw_fn_expr(e->u.println.args.items[i], pn, pl, tn, tl);
+        break;
+    case RS_EXPR_MATCH:
+        rw_fn_expr(e->u.match_expr.subject, pn, pl, tn, tl);
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            rw_fn_expr(e->u.match_expr.arms[i].guard, pn, pl, tn, tl);
+            rw_fn_expr(e->u.match_expr.arms[i].body, pn, pl, tn, tl);
+        }
+        break;
+    case RS_EXPR_BORROW: rw_fn_expr(e->u.borrow.expr, pn, pl, tn, tl); break;
+    case RS_EXPR_INDEX:
+        rw_fn_expr(e->u.index.base, pn, pl, tn, tl);
+        rw_fn_expr(e->u.index.index, pn, pl, tn, tl);
+        break;
+    case RS_EXPR_FIELD: rw_fn_expr(e->u.field.base, pn, pl, tn, tl); break;
+    case RS_EXPR_ASSERT: rw_fn_expr(e->u.assert_expr.cond, pn, pl, tn, tl); break;
+    default: break;
+    }
+}
+
+static void rw_fn_block(RsBlock *blk, const char *pn, size_t pl,
+                        const char *tn, size_t tl) {
+    for (size_t i = 0; i < blk->count; i++) {
+        RsStmt *s = blk->items[i];
+        switch (s->kind) {
+        case RS_STMT_LET: rw_fn_expr(s->u.let_s.init, pn, pl, tn, tl); break;
+        case RS_STMT_ASSIGN:
+            rw_fn_expr(s->u.assign_s.index, pn, pl, tn, tl);
+            rw_fn_expr(s->u.assign_s.value, pn, pl, tn, tl);
+            break;
+        case RS_STMT_EXPR: rw_fn_expr(s->u.expr, pn, pl, tn, tl); break;
+        case RS_STMT_RETURN: rw_fn_expr(s->u.ret_expr, pn, pl, tn, tl); break;
+        case RS_STMT_IF:
+            rw_fn_expr(s->u.if_s.cond, pn, pl, tn, tl);
+            rw_fn_block(&s->u.if_s.then_blk, pn, pl, tn, tl);
+            if (s->u.if_s.has_else) rw_fn_block(&s->u.if_s.else_blk, pn, pl, tn, tl);
+            break;
+        case RS_STMT_WHILE:
+            rw_fn_expr(s->u.while_s.cond, pn, pl, tn, tl);
+            rw_fn_block(&s->u.while_s.body, pn, pl, tn, tl);
+            break;
+        case RS_STMT_FOR:
+            rw_fn_expr(s->u.for_s.start, pn, pl, tn, tl);
+            rw_fn_expr(s->u.for_s.end, pn, pl, tn, tl);
+            rw_fn_block(&s->u.for_s.body, pn, pl, tn, tl);
+            break;
+        case RS_STMT_LOOP: rw_fn_block(&s->u.loop_s.body, pn, pl, tn, tl); break;
+        case RS_STMT_BLOCK: rw_fn_block(&s->u.block_s, pn, pl, tn, tl); break;
+        default: break;
+        }
+    }
+    rw_fn_expr(blk->tail, pn, pl, tn, tl);
+}
+
 static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
     if (!e) return;
     switch (e->kind) {
@@ -370,8 +457,30 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 tp_types[k] = RS_TY_I64;
                 tp_sids[k] = -1;
             }
+            const char *fn_targets[16] = {0};
+            size_t fn_lens[16] = {0};
+            bool has_fn_target = false;
             for (size_t i = 0; i < tpl->param_count; i++) {
                 if (!tpl->params[i].type_param) continue;
+                RsExpr *arg = e->u.call.args.items[i];
+                if (i < 16 && arg->kind == RS_EXPR_VAR) {
+                    int tidx = find_fn_idx(ctx->mod, arg->u.var.name, arg->u.var.len);
+                    if (tidx >= 0) {
+                        fn_targets[i] = ctx->mod->fns[tidx].name;
+                        fn_lens[i] = ctx->mod->fns[tidx].name_len;
+                        has_fn_target = true;
+                        for (size_t k = 0; k < tpl->type_param_count; k++) {
+                            if (tpl->type_params[k].len == tpl->params[i].type_param_len &&
+                                memcmp(tpl->type_params[k].name, tpl->params[i].type_param,
+                                       tpl->params[i].type_param_len) == 0) {
+                                tp_types[k] = RS_TY_I64;
+                                tp_sids[k] = -1;
+                                break;
+                            }
+                        }
+                        continue;
+                    }
+                }
                 for (size_t k = 0; k < tpl->type_param_count; k++) {
                     if (tpl->type_params[k].len == tpl->params[i].type_param_len &&
                         memcmp(tpl->type_params[k].name, tpl->params[i].type_param,
@@ -381,10 +490,90 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     }
                 }
             }
-            size_t mlen = 0;
-            const char *mname = mono_instantiate(ctx->mod, fidx, tp_types, tp_sids, &mlen);
-            e->u.call.name = mname;
-            e->u.call.name_len = mlen;
+            if (!has_fn_target) {
+                size_t mlen = 0;
+                const char *mname = mono_instantiate(ctx->mod, fidx, tp_types, tp_sids, &mlen);
+                e->u.call.name = mname;
+                e->u.call.name_len = mlen;
+            } else {
+                char buf[256];
+                int n = snprintf(buf, sizeof(buf), "%.*s", (int)tpl->name_len, tpl->name);
+                for (size_t i = 0; i < tpl->param_count && n < (int)sizeof(buf) - 16; i++) {
+                    if (i < 16 && fn_targets[i])
+                        n += snprintf(buf + n, sizeof(buf) - (size_t)n, "__%.*s",
+                                      (int)fn_lens[i], fn_targets[i]);
+                }
+                size_t mlen = (size_t)n;
+                int existing = find_fn_idx(ctx->mod, buf, mlen);
+                const char *mname = NULL;
+                if (existing >= 0) {
+                    mname = ctx->mod->fns[existing].name;
+                } else {
+                    char *mangled = (char *)rs_alloc(&ctx->mod->arena, mlen + 1);
+                    memcpy(mangled, buf, mlen + 1);
+                    RsFn inst;
+                    memset(&inst, 0, sizeof(inst));
+                    inst.name = mangled;
+                    inst.name_len = mlen;
+                    inst.param_count = tpl->param_count;
+                    inst.attrs = tpl->attrs;
+                    inst.span = tpl->span;
+                    inst.params = (RsParam *)rs_alloc(&ctx->mod->arena, tpl->param_count * sizeof(RsParam));
+                    for (size_t i = 0; i < tpl->param_count; i++) {
+                        inst.params[i] = tpl->params[i];
+                        if (inst.params[i].type_param) {
+                            for (size_t k = 0; k < tpl->type_param_count; k++) {
+                                if (tpl->type_params[k].len == tpl->params[i].type_param_len &&
+                                    memcmp(tpl->type_params[k].name, tpl->params[i].type_param,
+                                           tpl->params[i].type_param_len) == 0) {
+                                    inst.params[i].type = tp_types[k];
+                                    inst.params[i].struct_id = tp_sids[k];
+                                    inst.params[i].type_param = NULL;
+                                    inst.params[i].type_param_len = 0;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    inst.ret_type = tpl->ret_type;
+                    inst.ret_struct_id = tpl->ret_struct_id;
+                    if (tpl->ret_type_param) {
+                        for (size_t k = 0; k < tpl->type_param_count; k++) {
+                            if (tpl->type_params[k].len == tpl->ret_type_param_len &&
+                                memcmp(tpl->type_params[k].name, tpl->ret_type_param,
+                                       tpl->ret_type_param_len) == 0) {
+                                inst.ret_type = tp_types[k];
+                                inst.ret_struct_id = tp_sids[k];
+                                break;
+                            }
+                        }
+                    }
+                    clone_block(&ctx->mod->arena, &tpl->body, &inst.body);
+                    for (size_t i = 0; i < tpl->param_count && i < 16; i++) {
+                        if (fn_targets[i])
+                            rw_fn_block(&inst.body, tpl->params[i].name, tpl->params[i].name_len,
+                                        fn_targets[i], fn_lens[i]);
+                    }
+                    if (ctx->mod->fn_count == ctx->mod->fn_cap) {
+                        size_t ncap = ctx->mod->fn_cap ? ctx->mod->fn_cap * 2 : 8;
+                        ctx->mod->fns = (RsFn *)realloc(ctx->mod->fns, ncap * sizeof(RsFn));
+                        ctx->mod->fn_cap = ncap;
+                    }
+                    ctx->mod->fns[ctx->mod->fn_count++] = inst;
+                    mname = mangled;
+                }
+                e->u.call.name = mname;
+                e->u.call.name_len = mlen;
+                for (size_t i = 0; i < tpl->param_count && i < 16; i++) {
+                    if (fn_targets[i]) {
+                        RsExpr *z = rs_new_expr(&ctx->mod->arena, RS_EXPR_INT, e->span);
+                        z->type = RS_TY_I64;
+                        z->u.int_lit.val = 0;
+                        z->u.int_lit.suffix = RS_TY_I64;
+                        e->u.call.args.items[i] = z;
+                    }
+                }
+            }
         }
         break;
     }

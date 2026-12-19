@@ -2122,6 +2122,22 @@ def test_checked_arith_methods():
     """, expect_out="6 99 7")
 
 
+def test_closure_param_monomorphization():
+    run_rs("""
+        fn double(x: i32) -> i32 { x * 2 }
+        fn apply<F>(f: F, x: i32) -> i32 {
+            f(x) as i32
+        }
+        fn main() -> i32 {
+            let a: i32 = apply(|v: i32| -> i32 { v + 1 }, 41);
+            let b: i32 = apply(|v| v * 2, 21);
+            let c: i32 = apply(double, 21);
+            println!("{} {} {}", a, b, c);
+            0
+        }
+    """, expect_out="42 42 42")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2166,6 +2182,7 @@ def main():
     test_bare_prelude_match_patterns()
     test_arrayvec_end_to_end()
     test_checked_arith_methods()
+    test_closure_param_monomorphization()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

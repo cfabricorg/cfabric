@@ -1082,6 +1082,14 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         const char *name = path->segs[0];
         size_t len = path->lens[0];
         if (parse_local_shadowed(name, len)) {
+            if (cur(p)->kind == RS_TOK_LPAREN) {
+                advance(p);
+                RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+                e->u.call.name = name;
+                e->u.call.name_len = len;
+                parse_call_args_list(p, &e->u.call.args);
+                return e;
+            }
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
             e->u.var.name = name;
             e->u.var.len = len;
@@ -1310,21 +1318,90 @@ static RsExpr *parse_primary(RsParser *p) {
     }
     if (tok.kind == RS_TOK_OROR || tok.kind == RS_TOK_PIPE || is_move_closure) {
         if (is_move_closure) advance(p);
+        if (s_active_tps && !s_active_subst) {
+            if (!match(p, RS_TOK_OROR)) {
+                expect(p, RS_TOK_PIPE);
+                while (cur(p)->kind != RS_TOK_PIPE && cur(p)->kind != RS_TOK_EOF)
+                    advance(p);
+                expect(p, RS_TOK_PIPE);
+            }
+            if (match(p, RS_TOK_ARROW)) (void)parse_type(p, NULL);
+            if (cur(p)->kind == RS_TOK_LBRACE) skip_parser_braces(p);
+            else (void)parse_expr(p);
+            RsExpr *ce = cp_unit(&p->mod->arena, tok.span);
+            ce->type = RS_TY_INFER;
+            return ce;
+        }
+        RsParam tmp[16];
+        size_t pcount = 0;
         if (!match(p, RS_TOK_OROR)) {
             expect(p, RS_TOK_PIPE);
-            while (cur(p)->kind != RS_TOK_PIPE && cur(p)->kind != RS_TOK_EOF)
-                advance(p);
+            if (cur(p)->kind != RS_TOK_PIPE) {
+                for (;;) {
+                    if (pcount >= 16) {
+                        cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                               "too many closure parameters (max 16)");
+                    }
+                    bool is_mut = match(p, RS_TOK_MUT);
+                    RsTok pname = expect(p, RS_TOK_ID);
+                    int psid = -1;
+                    RsTypeKind pty = RS_TY_I64;
+                    if (match(p, RS_TOK_COLON)) {
+                        pty = parse_type(p, &psid);
+                    }
+                    tmp[pcount++] = (RsParam){
+                        .name = pname.text,
+                        .name_len = pname.text_len,
+                        .is_mut = is_mut,
+                        .type = pty,
+                        .struct_id = psid,
+                        .span = pname.span
+                    };
+                    if (!match(p, RS_TOK_COMMA)) break;
+                    if (cur(p)->kind == RS_TOK_PIPE) break;
+                }
+            }
             expect(p, RS_TOK_PIPE);
         }
-        if (match(p, RS_TOK_ARROW)) (void)parse_type(p, NULL);
-        if (cur(p)->kind == RS_TOK_LBRACE) {
-            skip_parser_braces(p);
-        } else {
-            (void)parse_expr(p);
+        RsTypeKind ret_ty = RS_TY_I64;
+        int ret_sid = -1;
+        if (match(p, RS_TOK_ARROW)) {
+            ret_ty = parse_type(p, &ret_sid);
         }
-        RsExpr *ce = cp_unit(&p->mod->arena, tok.span);
-        ce->type = RS_TY_INFER;
-        return ce;
+        RsFn fn;
+        memset(&fn, 0, sizeof(fn));
+        char *mangled = (char *)rs_alloc(&p->mod->arena, 40);
+        size_t mlen = (size_t)snprintf(mangled, 40, "_rs_closure_%zu", ++s_closure_seq);
+        fn.name = mangled;
+        fn.name_len = mlen;
+        fn.ret_type = ret_ty;
+        fn.ret_struct_id = ret_sid;
+        fn.param_count = pcount;
+        if (pcount > 0) {
+            fn.params = (RsParam *)rs_alloc(&p->mod->arena, pcount * sizeof(RsParam));
+            memcpy(fn.params, tmp, pcount * sizeof(RsParam));
+        }
+        fn.span = tok.span;
+        size_t saved_locals = s_parse_local_count;
+        for (size_t i = 0; i < pcount && s_parse_local_count < 128; i++) {
+            s_parse_locals[s_parse_local_count++] = (RsParseLocal){
+                fn.params[i].name, fn.params[i].name_len,
+                fn.params[i].type, fn.params[i].struct_id
+            };
+        }
+        if (cur(p)->kind == RS_TOK_LBRACE) {
+            parse_block(p, &fn.body);
+        } else {
+            fn.body.tail = parse_expr(p);
+        }
+        s_parse_local_count = saved_locals;
+        push_fn(p->mod, fn);
+        RsExpr *ref = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
+        ref->u.var.name = mangled;
+        ref->u.var.len = mlen;
+        ref->type = RS_TY_PTR;
+        ref->struct_id = -1;
+        return ref;
     }
     if (tok.kind == RS_TOK_RETURN) {
         advance(p);
