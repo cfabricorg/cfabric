@@ -446,6 +446,9 @@ typedef struct {
     bool is_ref;
     RsTypeKind type;
     int struct_id;
+    RsTypeKind elem_type;
+    int elem_struct_id;
+    size_t array_len;
     const char *type_param;
     size_t type_param_len;
     RsSpan span;

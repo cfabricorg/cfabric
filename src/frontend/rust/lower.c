@@ -72,6 +72,9 @@ static Type expr_type(const RsExpr *e) {
 static Type field_type(const RsStructField *f) {
     return (Type){f->type, f->struct_id, f->elem_type, f->elem_struct_id, f->array_len};
 }
+static Type param_type(const RsParam *p) {
+    return (Type){p->type, p->struct_id, p->elem_type, p->elem_struct_id, p->array_len};
+}
 static Type element(Lower *l, Type t) {
     if (t.kind == RS_TY_SLICE) {
         const RsSliceDef *s = &l->mod->slices[t.id];
@@ -565,7 +568,7 @@ static void lower_function(Lower *l, unsigned id) {
     l->result = indirect_result(l, ret) ? read_slot(scalar(RS_TY_PTR), slot++) : WIRE_NONE;
     for (size_t j = 0; j < fn->param_count; j++) {
         const RsParam *p = &fn->params[j];
-        Type t = type(p->type, p->struct_id);
+        Type t = param_type(p);
         Binding b;
         if (record(l, t) || p->is_ref) {
             Wire addr = read_slot(scalar(RS_TY_PTR), slot++);

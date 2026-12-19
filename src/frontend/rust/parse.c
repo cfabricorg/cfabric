@@ -4176,8 +4176,9 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
             bool is_ref = match(p, RS_TOK_AMP);
             bool is_mut = match(p, RS_TOK_MUT);
             RsTok pname = expect(p, RS_TOK_ID);
-            int psid = -1;
-            RsTypeKind pty = RS_TY_INFER;
+            int psid = -1, pesid = -1;
+            RsTypeKind pty = RS_TY_INFER, pety = RS_TY_INFER;
+            size_t palen = 0;
             const char *ptp = NULL;
             size_t ptp_len = 0;
             if (prefix && param_count == 0 &&
@@ -4208,7 +4209,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                         }
                     }
                 } else {
-                    pty = parse_type(p, &psid);
+                    pty = parse_type_full(p, &psid, &pety, &pesid, &palen);
                 }
             }
             tmp[param_count++] = (RsParam){
@@ -4218,6 +4219,9 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                 .is_ref = is_ref,
                 .type = pty,
                 .struct_id = psid,
+                .elem_type = pety,
+                .elem_struct_id = pesid,
+                .array_len = palen,
                 .type_param = ptp,
                 .type_param_len = ptp_len,
                 .span = pname.span

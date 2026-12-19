@@ -39,7 +39,7 @@ static void declare_function(Lower *l, const RsFn *fn, const char *path) {
     if (hidden) params[n++] = scalar(RS_TY_PTR);
     for (size_t i = 0; i < fn->param_count; i++) {
         const RsParam *p = &fn->params[i];
-        Type t = type(p->type, p->struct_id);
+        Type t = param_type(p);
         if (record(l, t) || p->is_ref) t = scalar(RS_TY_PTR);
         params[n++] = part(t, 0);
         if (pair(t)) params[n++] = part(t, 1);
