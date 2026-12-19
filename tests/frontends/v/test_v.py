@@ -333,6 +333,13 @@ fn main() {
                         "static_locals_test.v", "static_methods_test.v", "string_escapes_test.v", "string_references_test.v",
                         "sum_types_test.v", "unions_test.v"):
             assert run(CFABRIC, EXAMPLES / fixture, env=env).stdout == ""
+        run(CFABRIC, "--lang=v", "-e", """
+const backend = @BACKEND
+fn main() {
+    $if @BACKEND == 'c' { assert false }
+    $if @BACKEND != 'c' { assert backend == 'native' && @BACKEND == backend }
+}
+""")
         compile_time = EXAMPLES / "compile_time.v"
         assert run(CFABRIC, compile_time, env=env).stdout == "Hello from V\n"
         traced = "greet called\nHello from V\ngreet called\nTracing is enabled\n"

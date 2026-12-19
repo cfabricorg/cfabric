@@ -136,6 +136,7 @@ an import through `@VMODROOT`, including for nested modules.
 `@VMOD_FILE` embeds the contents of the nearest `v.mod` for its source file.
 `@VMODROOT` in strings and native build directives uses the declaring
 module's nearest manifest, including in dependencies with their own `v.mod`.
+`@BACKEND` is `'native'`, including in `$if` equality and inequality checks.
 `@VEXEROOT` expands to the discovered V installation root. Constant string
 expressions can concatenate it with a relative path.
 Before a program or test entry point, CFabric starts each module after its

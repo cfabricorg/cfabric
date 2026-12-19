@@ -6093,6 +6093,7 @@ static VValue operand(VParser *p) {
     if (take(p, V_INTERPOLATED_STRING)) return interpolate_string(p, tok);
     if (take(p, V_CT_FILE) || take(p, V_CT_DIR) || take(p, V_CT_LINE))
         return literal(p, v_location_literal(&p->program->files[p->file], tok));
+    if (take(p, V_CT_BACKEND)) return string_constant(p, "native");
     if (take(p, V_CT_VMOD_FILE)) return literal(p, v_manifest_literal(p->program, p->file, tok.line));
     if (take(p, V_CT_VMODROOT)) return literal(p, vmodroot_literal(p));
     if (take(p, V_CT_VEXEROOT)) return literal(p, vexeroot_literal(p, tok.line));
@@ -10819,6 +10820,12 @@ static bool comptime_condition(VParser *p, int min_prec) {
     } else if (kind(p) == V_NAME && peek(p) == '(' && cf_str_eq(token(p).text, CF_STR_LIT("sizeof"))) {
         VStaticValue size = parse_static_expression(p, CF_STR_LIT("sizeof condition"), precedence(V_AND) + 1);
         value = comptime_integer_comparison(p, size);
+    } else if (take(p, V_CT_BACKEND)) {
+        bool equal = take(p, V_EQ);
+        if (!equal) expect(p, V_NE, "'==' or '!=' after @BACKEND");
+        VToken text = expect(p, V_STRING, "a backend name");
+        uint32_t offset = store_v_literal(text);
+        value = equal == !strcmp(g_cf.str_pool + offset, "native");
     } else if (take(p, V_CT_PKGCONFIG)) {
         expect(p, '(', "'(' after $pkgconfig");
         VToken query = expect(p, V_STRING, "a pkg-config query string");

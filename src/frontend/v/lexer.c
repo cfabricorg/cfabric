@@ -154,6 +154,7 @@ static void scan_token(VLexer *lex, unsigned depth) {
             {CF_STR_INIT("@VMOD_FILE"), V_CT_VMOD_FILE}, {CF_STR_INIT("@VMODROOT"), V_CT_VMODROOT},
             {CF_STR_INIT("@VEXEROOT"), V_CT_VEXEROOT}, {CF_STR_INIT("@VEXE"), V_CT_VEXE},
             {CF_STR_INIT("@FN"), V_CT_FN}, {CF_STR_INIT("@METHOD"), V_CT_METHOD},
+            {CF_STR_INIT("@BACKEND"), V_CT_BACKEND},
             {CF_STR_INIT("@FILE"), V_CT_FILE}, {CF_STR_INIT("@DIR"), V_CT_DIR}, {CF_STR_INIT("@LINE"), V_CT_LINE},
             {CF_STR_INIT("$if"), V_CT_IF}, {CF_STR_INIT("$else"), V_CT_ELSE},
             {CF_STR_INIT("$for"), V_CT_FOR}, {CF_STR_INIT("$match"), V_CT_MATCH},
