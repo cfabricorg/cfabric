@@ -445,6 +445,21 @@ fn main() {
     print("PASS: native V control flow, tests, objects, executables, C linking and diagnostics")
 
 
+def test_optimization_flags():
+    env = {**os.environ, "CF_OPT_TRACE": "1"}
+    env.pop("CF_NO_OPT", None)
+    source = EXAMPLES / "control_flow.v"
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "app"
+        for flags, optimized in (([], True), (["-O0"], False),
+                                 (["-O0", "-O2"], True), (["-O2", "-O0", "-lm"], False)):
+            result = run(CFABRIC, *flags, "-o", exe, source, env=env)
+            assert ("[opt]" in result.stderr) == optimized, result
+            assert run(exe).stdout == "45\nwithin range\n"
+        result = run(CFABRIC, "-O0", "--link", source, env=env)
+        assert "[opt]" not in result.stderr and result.stdout == "45\nwithin range\n", result
+
+
 def test_macho_executable():
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         return
@@ -4984,6 +4999,7 @@ def main():
     parser.add_argument("--v3d", type=Path, help="run the Vec3 probe using this v3d checkout")
     args = parser.parse_args()
     test_examples()
+    test_optimization_flags()
     test_macho_executable()
     test_modules()
     test_main_file()

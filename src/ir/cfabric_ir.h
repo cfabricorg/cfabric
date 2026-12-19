@@ -1072,7 +1072,8 @@ typedef struct {
     const char *target_platform; /* Explicit platform selection for frontend conditions */
     int       par_threads;     /* >0: auto-parallelize loops (0 = off) */
     int       par_unroll;      /* 1: force spatial unroll on native targets (testing) */
-    bool      no_opt;          /* true (-O0 / CF_NO_OPT=1): skip optimization passes */
+    bool      cli_no_opt;      /* -O0 requested, applied per supported frontend */
+    bool      no_opt;          /* skip optimization passes for the current input */
     bool      java_assertions; /* -ea enables assert statements in Java source */
     int64_t   compile_ns;
     int64_t   parse_ns;

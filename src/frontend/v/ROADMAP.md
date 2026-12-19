@@ -155,6 +155,12 @@ Imported function declarations are registered up front. Function bodies are
 lowered when reached through a call or function value, or required for module
 initialization, C exports, or `@[markused]`.
 Run `cfabric --help-v` for V frontend options.
+
+Use `-O0` for faster development builds. This skips optional IR passes for V
+inputs, including V inputs to `--link`. Generated programs can be larger and
+slower. The default pipeline still runs without `-O0` or when a later
+optimization flag such as `-O2` overrides it.
+
 Use `-Dname=value` to override a scalar `$d('name', default)` value.
 Hosted module loading accepts `.c.v` sources and selects platform-specific
 files before falling back to the corresponding `_default` sources.

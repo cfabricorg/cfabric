@@ -2483,7 +2483,6 @@ int main(int argc, char **argv) {
     bool  parse_only = false;
     bool  shared = false;
     bool  compile_only = false;
-    bool  checked_no_opt = false;
     bool link_mode = false;
     bool print_target = false;
     bool cf_linker = false;   /* --linker=cfabric: link native inputs in-process */
@@ -2554,8 +2553,8 @@ int main(int argc, char **argv) {
             prog_arg_start = i + vala_separator;
             break;
         }
-        /* In ordinary mode these remain compiler-driver compatibility flags. */
-        if (strcmp(a, "-O0") == 0) { checked_no_opt = true; continue; }
+        /* V and checked C honor -O0. Other frontends accept it for compatibility. */
+        if (strcmp(a, "-O0") == 0) { g_cf.cli_no_opt = true; continue; }
         if (strcmp(a, "--gc-functions") == 0) { g_cf.cli_flags |= CLI_GC_FUNCTIONS; continue; }
         if (strncmp(a, "--keep-function=", 16) == 0) {
             cf_function_gc_add_root(a + 16);
@@ -2563,7 +2562,7 @@ int main(int argc, char **argv) {
         }
         if (strcmp(a, "-O1") == 0 || strcmp(a, "-O2") == 0 || strcmp(a, "-O3") == 0 ||
             strcmp(a, "-Os") == 0 || strcmp(a, "-Og") == 0) {
-            checked_no_opt = false;
+            g_cf.cli_no_opt = false;
             continue;
         }
         if (!strcmp(a, "-g")) { g_cf.cli_flags |= CLI_DEBUG; continue; }
@@ -3023,7 +3022,7 @@ int main(int argc, char **argv) {
         cf_die(0, "--overflow-checks requires ARM64, x86-64, RV64 or wasm");
     if (g_cf.cli_flags & CLI_CHECKED) {
         if (!CF_FRONTEND_CHECKED_C) cf_die(0, "checked C was disabled at build time");
-        g_cf.no_opt = checked_no_opt;
+        g_cf.no_opt = g_cf.cli_no_opt;
         bool native_arch = g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64;
         bool trailing_rtl_path = (g_cf.cli_flags & CLI_VERILOG) && !out_path &&
                                  prog_arg_start == argc - 2 && prog_arg_start >= 0 &&

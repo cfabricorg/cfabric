@@ -81,6 +81,7 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
             "  --lang=v -e <source>      Run inline V source\n"
             "  -D <name>                Enable a custom V define\n"
             "  -D <name>=<value>        Override a compile-time $d default\n"
+            "  -O0                      Skip IR optimizations for faster V builds\n"
             "  --exe -o <path>          Emit a native executable\n"
             "  -c -o <path>             Emit a native object (can be archived with ar)\n"
             "  -shared -o <path>        Link a native shared library\n"
@@ -200,7 +201,14 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
     case CF_LANG_VALA: vala_compile_pipeline(source, path); return;
 #endif
 #if CF_FRONTEND_V
-    case CF_LANG_V: v_compile_pipeline(source, path); return;
+    case CF_LANG_V: {
+        /* A mixed-language link can compile several inputs in one process. */
+        bool saved = g_cf.no_opt;
+        g_cf.no_opt = saved || g_cf.cli_no_opt;
+        v_compile_pipeline(source, path);
+        g_cf.no_opt = saved;
+        return;
+    }
 #endif
 #if CF_FRONTEND_TS
     case CF_LANG_TS: ts_compile_pipeline(source, path); return;
