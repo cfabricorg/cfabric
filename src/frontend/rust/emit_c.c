@@ -1031,6 +1031,20 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
         }
         if (!(s->u.let_s.init && s->u.let_s.init->kind == RS_EXPR_TRY)) {
             if (ty == RS_TY_ARRAY) {
+                bool is_const_arr = false;
+                if (!s->u.let_s.is_mut && s->u.let_s.init &&
+                    s->u.let_s.init->kind == RS_EXPR_ARRAY_LIT &&
+                    s->u.let_s.init->u.array_lit.elems.count > 0) {
+                    is_const_arr = true;
+                    for (size_t ci = 0; ci < s->u.let_s.init->u.array_lit.elems.count; ci++) {
+                        RsExprKind ek = s->u.let_s.init->u.array_lit.elems.items[ci]->kind;
+                        if (ek != RS_EXPR_INT && ek != RS_EXPR_FLOAT && ek != RS_EXPR_BOOL) {
+                            is_const_arr = false;
+                            break;
+                        }
+                    }
+                }
+                if (is_const_arr) mb_puts(out, "static const ");
                 emit_type_c(ctx->mod, out, s->u.let_s.elem_type, s->u.let_s.elem_struct_id);
                 mb_printf(out, " %s[%zu]", out_name, s->u.let_s.array_len);
             } else {
