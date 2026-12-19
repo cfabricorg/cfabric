@@ -3766,6 +3766,25 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
             if (match(p, RS_TOK_COLON)) {
                 RsTok btok = expect(p, RS_TOK_ID);
                 resolve_trait_bound(btok, &tb, &tb_len);
+                int adepth = 0;
+                while (cur(p)->kind != RS_TOK_EOF) {
+                    if (adepth == 0 &&
+                        (cur(p)->kind == RS_TOK_COMMA ||
+                         cur(p)->kind == RS_TOK_GT))
+                        break;
+                    if (cur(p)->kind == RS_TOK_LT) adepth++;
+                    else if (cur(p)->kind == RS_TOK_GT && adepth > 0) adepth--;
+                    else if (cur(p)->kind == RS_TOK_SHR) {
+                        if (adepth >= 2) adepth -= 2;
+                        else if (adepth == 1) {
+                            p->lex.cur.kind = RS_TOK_GT;
+                            p->lex.cur.text_len = 1;
+                            adepth = 0;
+                            break;
+                        }
+                    }
+                    advance(p);
+                }
             }
             tps[tp_count++] = (RsTypeParam){ tp.text, tp.text_len, tb, tb_len, false };
             if (!match(p, RS_TOK_COMMA)) break;
