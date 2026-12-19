@@ -470,7 +470,7 @@ self-import using the manifest's `name` and `base_url`.
 
 ## Repeated `defer(fn)` registrations are grouped by source site
 
-**Upstream documentation proposed in https://github.com/vlang/v/pull/35062**
+**Documented in https://github.com/vlang/v/pull/35062**
 
 With reference V 0.5.3 (`3845720`), multiple function-scope defer sites in
 one loop run in reverse source order, once per registration. They do not
@@ -501,7 +501,7 @@ should keep diagnostics offline.
 
 ## The reference ARM64 backend stops on C constants used by VTK
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/35070**
+**Fixed in https://github.com/vlang/v/pull/35070**
 
 Reference V 0.5.3 (`3845720`) cannot build VTK's desktop with
 `v -b native -gc none -o /tmp/vtk-desktop app/desktop.v` on macOS ARM64.
@@ -511,7 +511,7 @@ The build also emits `build_expr: unsupported expr kind: assoc` diagnostics.
 
 ## Native ARM64 C constant probing depends on output mode
 
-**Upstream documentation proposed in https://github.com/vlang/v/pull/35073**
+**Documented in https://github.com/vlang/v/pull/35073**
 
 On reference V `3de7162201`, a macOS ARM64 executable can resolve an
 additional constant from a C header through the C toolchain. A `.c.v`
@@ -845,7 +845,7 @@ both endpoints using the fixed array's element type and length.
 
 ## Array predicates evaluate differently across backends
 
-**Upstream documentation proposed in https://github.com/vlang/v/pull/35063**
+**Documented in https://github.com/vlang/v/pull/35063**
 
 On V 0.5.3 (`3845720`) on macOS ARM64, the default C backend evaluates
 every predicate in `array.any` and `array.all`. The `-b fastc` backend
@@ -922,7 +922,7 @@ on macOS ARM64.
 
 ## Implicit borrowing of a struct constant can return a stack address
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/35071**
+**Fixed in https://github.com/vlang/v/pull/35071**
 
 V 0.5.3 (`3845720`) accepts this program with `-cc clang -gc none`:
 
@@ -953,7 +953,7 @@ CFabric borrows the constant directly from application storage.
 
 ## Implicit borrowing of a local struct can return a stack address
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/35072**
+**Fixed in https://github.com/vlang/v/pull/35072**
 
 The implicit reference can also escape from an ordinary local. Replacing
 the preceding example's `table_ref` body with
@@ -1067,7 +1067,7 @@ the preceding element. The two forms use the same offset and address.
 
 ## A channel send shares nested array storage with the sender
 
-**Upstream documentation proposed in https://github.com/vlang/v/pull/35064**
+**Documented in https://github.com/vlang/v/pull/35064**
 
 V 0.5.3 (`3845720`) prints `9` with `-cc clang -gc none`, also
 with `-autofree`.
@@ -1134,7 +1134,7 @@ struct or rebind its local loop variable.
 
 ## Integer interpolation ignores precision without a conversion specifier
 
-**Upstream documentation proposed in https://github.com/vlang/v/pull/35065**
+**Documented in https://github.com/vlang/v/pull/35065**
 
 V 0.5.3 (`3845720`) formats the integer `5` as `05` with
 `${value:02.0}` and as `5` with `${value:.3}`. The same precision
@@ -1197,7 +1197,7 @@ accepts the Result propagation but discards its diagnostic.
 
 ## Array stringification can hide element boundaries
 
-**Upstream documentation proposed in https://github.com/vlang/v/pull/35066**
+**Documented in https://github.com/vlang/v/pull/35066**
 
 Reference V 0.5.3 (`54228a4`) on macOS ARM64 prints lengths `1` and `2`,
 then renders both arrays as `['a', 'b']` and prints `true`.
@@ -1542,7 +1542,7 @@ entries.
 
 ## Mutable iteration over a map reference copies option values
 
-**Upstream documentation proposed in https://github.com/vlang/v/pull/35067**
+**Documented in https://github.com/vlang/v/pull/35067**
 
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
 `Option(41)` and `Option(43)` with `v -nocache -gc none -cc clang run main.v`.
