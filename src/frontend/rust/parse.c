@@ -3858,33 +3858,54 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         while (cur(p)->kind == RS_TOK_ID) {
             RsTok wtp = *cur(p);
             advance(p);
-            expect(p, RS_TOK_COLON);
-            RsTok wtrait = expect(p, RS_TOK_ID);
-            const char *resolved_trait = wtrait.text;
-            size_t resolved_trait_len = wtrait.text_len;
-            resolve_trait_bound(wtrait, &resolved_trait, &resolved_trait_len);
-            if (cur(p)->kind == RS_TOK_LT) {
-                int adepth = 1;
-                advance(p);
-                while (adepth > 0 && cur(p)->kind != RS_TOK_EOF) {
-                    if (cur(p)->kind == RS_TOK_LT) adepth++;
-                    else if (cur(p)->kind == RS_TOK_GT) adepth--;
-                    else if (cur(p)->kind == RS_TOK_SHR) {
-                        if (adepth >= 2) adepth -= 2;
-                        else {
-                            p->lex.cur.kind = RS_TOK_GT;
-                            p->lex.cur.text_len = 1;
-                            adepth = 0;
-                            break;
-                        }
-                    }
-                    advance(p);
-                }
+            bool has_assoc = false;
+            while (match(p, RS_TOK_COLONCOLON)) {
+                has_assoc = true;
+                if (cur(p)->kind == RS_TOK_ID) advance(p);
             }
-            int idx = find_type_param(tps, tp_count, wtp.text, wtp.text_len);
-            if (idx >= 0) {
-                tps[idx].trait_bound = resolved_trait;
-                tps[idx].trait_bound_len = resolved_trait_len;
+            expect(p, RS_TOK_COLON);
+            for (;;) {
+                if (match(p, RS_TOK_LABEL)) {
+                    if (!match(p, RS_TOK_PLUS)) break;
+                    continue;
+                }
+                if (cur(p)->kind != RS_TOK_ID) break;
+                RsTok wtrait = *cur(p);
+                advance(p);
+                bool multi_seg = false;
+                while (match(p, RS_TOK_COLONCOLON)) {
+                    multi_seg = true;
+                    if (cur(p)->kind == RS_TOK_ID) advance(p);
+                }
+                if (cur(p)->kind == RS_TOK_LT) {
+                    int adepth = 1;
+                    advance(p);
+                    while (adepth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                        if (cur(p)->kind == RS_TOK_LT) adepth++;
+                        else if (cur(p)->kind == RS_TOK_GT) adepth--;
+                        else if (cur(p)->kind == RS_TOK_SHR) {
+                            if (adepth >= 2) adepth -= 2;
+                            else {
+                                p->lex.cur.kind = RS_TOK_GT;
+                                p->lex.cur.text_len = 1;
+                                adepth = 0;
+                                break;
+                            }
+                        }
+                        advance(p);
+                    }
+                }
+                if (!has_assoc && !multi_seg) {
+                    const char *resolved_trait = wtrait.text;
+                    size_t resolved_trait_len = wtrait.text_len;
+                    resolve_trait_bound(wtrait, &resolved_trait, &resolved_trait_len);
+                    int idx = find_type_param(tps, tp_count, wtp.text, wtp.text_len);
+                    if (idx >= 0 && !tps[idx].trait_bound) {
+                        tps[idx].trait_bound = resolved_trait;
+                        tps[idx].trait_bound_len = resolved_trait_len;
+                    }
+                }
+                if (!match(p, RS_TOK_PLUS)) break;
             }
             if (!match(p, RS_TOK_COMMA)) break;
         }
