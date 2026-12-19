@@ -42,23 +42,25 @@ All 15 unmodified zero-crate workloads in `bench/rust/` produce byte-for-byte id
 
 | Workload | Output | `cfabric` compile | `rustc -O` compile | `cfabric` run | `rustc -O` run | Ratio (`cf/rsO`) | `cf` / `rsO` bin |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| `crc32.rs` | `2611773908` | 5.9 ms | 104.9 ms | 8.7 ms | 4.6 ms | 1.87× | 48 KB / 426 KB |
-| `chacha20.rs` | `2260440712` | 6.3 ms | 119.2 ms | 50.7 ms | 28.4 ms | 1.79× | 48 KB / 426 KB |
-| `bf.rs` | `22000` | 5.7 ms | 114.1 ms | 3.2 ms | 3.6 ms | 0.89× | 48 KB / 426 KB |
-| `fnv1a.rs` | `2128` | 5.6 ms | 107.9 ms | 3.5 ms | 3.4 ms | 1.02× | 48 KB / 426 KB |
-| `adler32.rs` | `14416` | 5.4 ms | 116.0 ms | 3.8 ms | 3.6 ms | 1.05× | 48 KB / 426 KB |
-| `sha256.rs` | `451577199` | 5.7 ms | 122.9 ms | 25.9 ms | 22.8 ms | 1.14× | 48 KB / 426 KB |
-| `micro_grep.rs` | `10000` | 5.7 ms | 107.8 ms | 3.2 ms | 3.5 ms | 0.90× | 48 KB / 426 KB |
-| `lz77_mini.rs` | `9275000` | 6.0 ms | 117.0 ms | 4.7 ms | 4.1 ms | 1.16× | 32 KB / 426 KB |
-| `base64.rs` | `3713215344` | 6.1 ms | 110.6 ms | 3.2 ms | 3.3 ms | 0.99× | 32 KB / 426 KB |
-| `md5.rs` | `3147008614` | 6.0 ms | 117.8 ms | 6.5 ms | 5.8 ms | 1.12× | 48 KB / 426 KB |
-| `quicksort.rs` | `1918917466` | 6.0 ms | 111.6 ms | 6.7 ms | 7.5 ms | 0.89× | 32 KB / 426 KB |
-| `le_codec.rs` | `1712029248` | 6.0 ms | 113.1 ms | 6.6 ms | 3.0 ms | 2.20× | 32 KB / 426 KB |
-| `siphash.rs` | `3408277992` | 6.5 ms | 121.2 ms | 4.2 ms | 4.7 ms | 0.89× | 32 KB / 426 KB |
-| `poly1305.rs` | `178284247` | 6.3 ms | 121.4 ms | 4.0 ms | 3.5 ms | 1.15× | 32 KB / 426 KB |
-| `xoshiro256.rs` | `121605176` | 5.6 ms | 107.9 ms | 4.7 ms | 4.7 ms | 1.00× | 32 KB / 426 KB |
+| `crc32.rs` | `2611773908` | 5.4 ms | 102.3 ms | 11.6 ms | 7.8 ms | 1.49× | 48 KB / 426 KB |
+| `chacha20.rs` | `2260440712` | 6.5 ms | 109.1 ms | 49.4 ms | 27.2 ms | 1.82× | 48 KB / 426 KB |
+| `bf.rs` | `22000` | 5.3 ms | 106.5 ms | 5.8 ms | 7.2 ms | 0.81× | 48 KB / 426 KB |
+| `fnv1a.rs` | `2128` | 6.4 ms | 104.6 ms | 2.9 ms | 7.3 ms | 0.40× | 48 KB / 426 KB |
+| `adler32.rs` | `14416` | 6.5 ms | 104.0 ms | 3.9 ms | 7.2 ms | 0.54× | 48 KB / 426 KB |
+| `sha256.rs` | `451577199` | 6.5 ms | 116.6 ms | 24.4 ms | 22.0 ms | 1.11× | 48 KB / 426 KB |
+| `micro_grep.rs` | `10000` | 5.4 ms | 102.9 ms | 6.0 ms | 6.7 ms | 0.91× | 48 KB / 426 KB |
+| `lz77_mini.rs` | `9275000` | 6.9 ms | 106.5 ms | 6.3 ms | 7.4 ms | 0.85× | 48 KB / 426 KB |
+| `base64.rs` | `3713215344` | 6.4 ms | 104.3 ms | 6.3 ms | 6.7 ms | 0.93× | 48 KB / 426 KB |
+| `md5.rs` | `3147008614` | 6.3 ms | 113.0 ms | 10.7 ms | 9.9 ms | 1.08× | 48 KB / 426 KB |
+| `quicksort.rs` | `1918917466` | 5.6 ms | 107.1 ms | 10.2 ms | 10.6 ms | 0.96× | 48 KB / 426 KB |
+| `le_codec.rs` | `1712029248` | 6.0 ms | 106.0 ms | 8.7 ms | 6.5 ms | 1.34× | 48 KB / 426 KB |
+| `siphash.rs` | `3408277992` | 6.8 ms | 115.9 ms | 7.0 ms | 8.4 ms | 0.83× | 48 KB / 426 KB |
+| `poly1305.rs` | `178284247` | 6.4 ms | 117.6 ms | 6.3 ms | 7.4 ms | 0.86× | 48 KB / 426 KB |
+| `xoshiro256.rs` | `121605176` | 6.1 ms | 105.7 ms | 5.9 ms | 8.7 ms | 0.68× | 48 KB / 426 KB |
 
 ### Optimization Notes
+
+- **`bswap32`/`bswap64` `rev` fix** (`src/arch/bitstream_arm64.c`): `arm64_match_bswap32_term` and `arm64_match_bswap64_term` previously compared `OP_CONST`'s pool index (`n->imm`) instead of `g_cf.consts[n->imm]` and missed `OP_AND_IMM`. Fixed via `arm64_const_eq()` / `arm64_and_mask_eq()` and added `arm64_skip_bswap_tree()` so dead intermediate shift/mask/or nodes are skipped (`le_codec.rs` `val.swap_bytes()` collapsed from 10 instructions to 1 `rev w9, w1`).
 
 - **Self-contained executables for Rust** (`hosted_image_language()` in `src/main.c`): adding `CF_LANG_RUST` alongside `CF_LANG_C` bypasses external `clang` / `ld64` / `codesign` and uses CFabric's built-in Mach-O/ELF emitter + ad-hoc `mx_codesign`, cutting `-o` compile time from **`43–48 ms` → `5.4–6.5 ms`** (**~8× faster**, **18–21× faster than `rustc -O`**).
 - **`crc32.rs` (`1.87×`, `8.7 ms`)**: `c5b12c8b` extended `pass_loop_unroll` in `src/ir/opt_unroll.inc` to handle `OP_BR_CMP_IMM`, `CC_LO`/`CC_HS`, `OP_UXTW` `u32` counters, and bottom-tested `OP_FFLOP_RD` latches (**−26%** from `11.6 ms`).

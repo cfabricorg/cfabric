@@ -721,39 +721,66 @@ static uint16_t arm64_unwrap_u32(uint16_t w) {
     return w;
 }
 
+static bool arm64_const_eq(uint16_t w, uint64_t val) {
+    if (w == WIRE_NONE || g_cf.nodes[w].op != OP_CONST) return false;
+    int32_t ci = g_cf.nodes[w].imm;
+    return ci >= 0 && (uint32_t)ci < g_cf.const_count &&
+           (uint64_t)g_cf.consts[ci] == val;
+}
+
+static void arm64_skip_bswap_tree(uint16_t w, uint16_t stop_src, uint32_t start, uint32_t cur_k,
+                                  const uint16_t *uses, uint8_t *skip) {
+    if (w == WIRE_NONE || w == stop_src || w < start || w >= cur_k) return;
+    if (uses[w] != 1) return;
+    const Node *n = &g_cf.nodes[w];
+    if (n->op != OP_OR && n->op != OP_AND && n->op != OP_AND_IMM &&
+        n->op != OP_SHL_IMM && n->op != OP_LSR_IMM &&
+        n->op != OP_UXTW && n->op != OP_COPY) return;
+    skip[w] = 1;
+    arm64_skip_bswap_tree(n->in0, stop_src, start, cur_k, uses, skip);
+    if (n->op == OP_OR || n->op == OP_AND)
+        arm64_skip_bswap_tree(n->in1, stop_src, start, cur_k, uses, skip);
+}
+
+static bool arm64_and_mask_eq(uint16_t w, uint64_t val, uint16_t *out_in0) {
+    if (w == WIRE_NONE) return false;
+    const Node *n = &g_cf.nodes[w];
+    if (n->op == OP_AND && arm64_const_eq(n->in1, val)) {
+        *out_in0 = n->in0;
+        return true;
+    }
+    if (n->op == OP_AND_IMM && n->imm >= 0 && (uint32_t)n->imm < g_cf.const_count &&
+        (uint64_t)g_cf.consts[n->imm] == val) {
+        *out_in0 = n->in0;
+        return true;
+    }
+    return false;
+}
+
 static bool arm64_match_bswap32_term(uint16_t w, uint16_t *out_src, unsigned *out_mask) {
     w = arm64_unwrap_u32(w);
     if (w == WIRE_NONE) return false;
     const Node *n = &g_cf.nodes[w];
+    uint16_t src = WIRE_NONE;
     /* Term 0: (x & 0xff) << 24 */
     if (n->op == OP_SHL_IMM && (n->aux & 63u) == 24u) {
-        uint16_t a = arm64_unwrap_u32(n->in0);
-        if (a != WIRE_NONE && g_cf.nodes[a].op == OP_AND &&
-            g_cf.nodes[a].in1 != WIRE_NONE &&
-            g_cf.nodes[g_cf.nodes[a].in1].op == OP_CONST &&
-            (uint64_t)g_cf.nodes[g_cf.nodes[a].in1].imm == 0xFFULL) {
-            *out_src = arm64_unwrap_u32(g_cf.nodes[a].in0);
+        if (arm64_and_mask_eq(arm64_unwrap_u32(n->in0), 0xFFULL, &src)) {
+            *out_src = arm64_unwrap_u32(src);
             *out_mask |= 1u;
             return true;
         }
     }
     /* Term 1: (x & 0xff00) << 8 */
     if (n->op == OP_SHL_IMM && (n->aux & 63u) == 8u) {
-        uint16_t a = arm64_unwrap_u32(n->in0);
-        if (a != WIRE_NONE && g_cf.nodes[a].op == OP_AND &&
-            g_cf.nodes[a].in1 != WIRE_NONE &&
-            g_cf.nodes[g_cf.nodes[a].in1].op == OP_CONST &&
-            (uint64_t)g_cf.nodes[g_cf.nodes[a].in1].imm == 0xFF00ULL) {
-            *out_src = arm64_unwrap_u32(g_cf.nodes[a].in0);
+        if (arm64_and_mask_eq(arm64_unwrap_u32(n->in0), 0xFF00ULL, &src)) {
+            *out_src = arm64_unwrap_u32(src);
             *out_mask |= 2u;
             return true;
         }
     }
     /* Term 2: (x >> 8) & 0xff00 */
-    if (n->op == OP_AND && n->in1 != WIRE_NONE &&
-        g_cf.nodes[n->in1].op == OP_CONST &&
-        (uint64_t)g_cf.nodes[n->in1].imm == 0xFF00ULL) {
-        uint16_t s = arm64_unwrap_u32(n->in0);
+    if (arm64_and_mask_eq(w, 0xFF00ULL, &src)) {
+        uint16_t s = arm64_unwrap_u32(src);
         if (s != WIRE_NONE && g_cf.nodes[s].op == OP_LSR_IMM && (g_cf.nodes[s].aux & 63u) == 8u) {
             *out_src = arm64_unwrap_u32(g_cf.nodes[s].in0);
             *out_mask |= 4u;
@@ -807,49 +834,37 @@ static bool arm64_match_bswap64_term(uint16_t w, uint16_t *out_src, unsigned *ou
     if (w == WIRE_NONE) return false;
     const Node *n = &g_cf.nodes[w];
     if (n->op == OP_COPY && n->in0 != WIRE_NONE) return arm64_match_bswap64_term(n->in0, out_src, out_mask);
+    uint16_t src = WIRE_NONE;
     /* High byte: (x & 0xff) << 56 */
     if (n->op == OP_SHL_IMM && (n->aux & 63u) == 56u) {
-        uint16_t a = n->in0;
-        if (a != WIRE_NONE && g_cf.nodes[a].op == OP_AND &&
-            g_cf.nodes[a].in1 != WIRE_NONE &&
-            g_cf.nodes[g_cf.nodes[a].in1].op == OP_CONST &&
-            (uint64_t)g_cf.nodes[g_cf.nodes[a].in1].imm == 0xFFULL) {
-            *out_src = g_cf.nodes[a].in0; *out_mask |= 1u << 0; return true;
+        if (arm64_and_mask_eq(n->in0, 0xFFULL, &src)) {
+            *out_src = src; *out_mask |= 1u << 0; return true;
         }
     }
     /* (x & 0xff00) << 40 */
     if (n->op == OP_SHL_IMM && (n->aux & 63u) == 40u) {
-        uint16_t a = n->in0;
-        if (a != WIRE_NONE && g_cf.nodes[a].op == OP_AND &&
-            g_cf.nodes[a].in1 != WIRE_NONE &&
-            g_cf.nodes[g_cf.nodes[a].in1].op == OP_CONST &&
-            (uint64_t)g_cf.nodes[g_cf.nodes[a].in1].imm == 0xFF00ULL) {
-            *out_src = g_cf.nodes[a].in0; *out_mask |= 1u << 1; return true;
+        if (arm64_and_mask_eq(n->in0, 0xFF00ULL, &src)) {
+            *out_src = src; *out_mask |= 1u << 1; return true;
         }
     }
     /* (x & 0xff0000) << 24 */
     if (n->op == OP_SHL_IMM && (n->aux & 63u) == 24u) {
-        uint16_t a = n->in0;
-        if (a != WIRE_NONE && g_cf.nodes[a].op == OP_AND &&
-            g_cf.nodes[a].in1 != WIRE_NONE &&
-            g_cf.nodes[g_cf.nodes[a].in1].op == OP_CONST &&
-            (uint64_t)g_cf.nodes[g_cf.nodes[a].in1].imm == 0xFF0000ULL) {
-            *out_src = g_cf.nodes[a].in0; *out_mask |= 1u << 2; return true;
+        if (arm64_and_mask_eq(n->in0, 0xFF0000ULL, &src)) {
+            *out_src = src; *out_mask |= 1u << 2; return true;
         }
     }
     /* (x & 0xff000000) << 8 */
     if (n->op == OP_SHL_IMM && (n->aux & 63u) == 8u) {
-        uint16_t a = n->in0;
-        if (a != WIRE_NONE && g_cf.nodes[a].op == OP_AND &&
-            g_cf.nodes[a].in1 != WIRE_NONE &&
-            g_cf.nodes[g_cf.nodes[a].in1].op == OP_CONST &&
-            (uint64_t)g_cf.nodes[g_cf.nodes[a].in1].imm == 0xFF000000ULL) {
-            *out_src = g_cf.nodes[a].in0; *out_mask |= 1u << 3; return true;
+        if (arm64_and_mask_eq(n->in0, 0xFF000000ULL, &src)) {
+            *out_src = src; *out_mask |= 1u << 3; return true;
         }
     }
     /* (x >> 8) & 0xff000000 */
-    if (n->op == OP_AND && n->in1 != WIRE_NONE && g_cf.nodes[n->in1].op == OP_CONST) {
-        uint64_t mask = (uint64_t)g_cf.nodes[n->in1].imm;
+    if ((n->op == OP_AND && n->in1 != WIRE_NONE && g_cf.nodes[n->in1].op == OP_CONST &&
+         g_cf.nodes[n->in1].imm >= 0 && (uint32_t)g_cf.nodes[n->in1].imm < g_cf.const_count) ||
+        (n->op == OP_AND_IMM && n->imm >= 0 && (uint32_t)n->imm < g_cf.const_count)) {
+        uint64_t mask = (n->op == OP_AND_IMM) ? (uint64_t)g_cf.consts[n->imm]
+                                              : (uint64_t)g_cf.consts[g_cf.nodes[n->in1].imm];
         uint16_t s = n->in0;
         if (s != WIRE_NONE && g_cf.nodes[s].op == OP_LSR_IMM) {
             uint32_t sh = g_cf.nodes[s].aux & 63u;
@@ -2171,6 +2186,12 @@ static void emit_one_core_arm64(IPCore *core) {
                         uint16_t sw = lb64_sk[si];
                         if (sw >= core->start_node && sw < k && s_core_wire_uses[sw] == 1)
                             s_arm_skip_emit[sw] = 1;
+                    }
+                } else {
+                    uint16_t bsw_src = WIRE_NONE;
+                    if (arm64_match_bswap32(kn, &bsw_src) || arm64_match_bswap64(kn, &bsw_src)) {
+                        arm64_skip_bswap_tree(kn->in0, bsw_src, core->start_node, k, s_core_wire_uses, s_arm_skip_emit);
+                        arm64_skip_bswap_tree(kn->in1, bsw_src, core->start_node, k, s_core_wire_uses, s_arm_skip_emit);
                     }
                 }
             }
