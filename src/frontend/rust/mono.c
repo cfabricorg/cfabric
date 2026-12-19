@@ -605,11 +605,156 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
             mono_expr(ctx, e->u.match_expr.arms[i].body);
         }
         break;
-    case RS_EXPR_METHOD_CALL:
+    case RS_EXPR_METHOD_CALL: {
         mono_expr(ctx, e->u.method_call.receiver);
         for (size_t i = 0; i < e->u.method_call.args.count; i++)
             mono_expr(ctx, e->u.method_call.args.items[i]);
+        int rsid = -1;
+        RsTypeKind rty = infer_arg_type(ctx, e->u.method_call.receiver, &rsid);
+        if (rty == RS_TY_PTR && rsid >= 0 && (size_t)rsid < ctx->mod->ptr_count) {
+            rty = ctx->mod->ptrs[rsid].elem_type;
+            rsid = ctx->mod->ptrs[rsid].elem_struct_id;
+        }
+        const char *tn = NULL;
+        size_t tl = 0;
+        if (rty == RS_TY_STRUCT && rsid >= 0 && (size_t)rsid < ctx->mod->struct_count) {
+            tn = ctx->mod->structs[rsid].name;
+            tl = ctx->mod->structs[rsid].name_len;
+        } else if (rty == RS_TY_ENUM && rsid >= 0 && (size_t)rsid < ctx->mod->enum_count) {
+            tn = ctx->mod->enums[rsid].name;
+            tl = ctx->mod->enums[rsid].name_len;
+        }
+        if (tn) {
+            char mkey[192];
+            size_t ctl = tl < 80 ? tl : 80;
+            size_t cml = e->u.method_call.name_len < 80 ? e->u.method_call.name_len : 80;
+            memcpy(mkey, tn, ctl);
+            mkey[ctl] = '_';
+            mkey[ctl + 1] = '_';
+            memcpy(mkey + ctl + 2, e->u.method_call.name, cml);
+            int fidx = find_fn_idx(ctx->mod, mkey, ctl + 2 + cml);
+            if (fidx >= 0 && ctx->mod->fns[fidx].type_param_count > 0 &&
+                e->u.method_call.args.count + 1 == ctx->mod->fns[fidx].param_count) {
+                const RsFn *tpl = &ctx->mod->fns[fidx];
+                const char *fn_targets[16] = {0};
+                size_t fn_lens[16] = {0};
+                bool has_fn_target = false;
+                RsTypeKind tp_types[4];
+                int tp_sids[4];
+                for (size_t k = 0; k < tpl->type_param_count; k++) {
+                    tp_types[k] = RS_TY_I64;
+                    tp_sids[k] = -1;
+                }
+                for (size_t i = 0; i < e->u.method_call.args.count; i++) {
+                    RsParam *pm = &tpl->params[i + 1];
+                    if (!pm->type_param) continue;
+                    RsExpr *arg = e->u.method_call.args.items[i];
+                    if (i + 1 < 16 && arg->kind == RS_EXPR_VAR) {
+                        int tidx = find_fn_idx(ctx->mod, arg->u.var.name, arg->u.var.len);
+                        if (tidx >= 0) {
+                            fn_targets[i + 1] = ctx->mod->fns[tidx].name;
+                            fn_lens[i + 1] = ctx->mod->fns[tidx].name_len;
+                            has_fn_target = true;
+                            continue;
+                        }
+                    }
+                    for (size_t k = 0; k < tpl->type_param_count; k++) {
+                        if (tpl->type_params[k].len == pm->type_param_len &&
+                            !memcmp(tpl->type_params[k].name, pm->type_param, pm->type_param_len)) {
+                            tp_types[k] = infer_arg_type(ctx, arg, &tp_sids[k]);
+                            break;
+                        }
+                    }
+                }
+                char suffix[192];
+                int sn = snprintf(suffix, sizeof(suffix), "%.*s",
+                                  (int)e->u.method_call.name_len, e->u.method_call.name);
+                if (has_fn_target) {
+                    for (size_t i = 1; i < tpl->param_count && i < 16 && sn < (int)sizeof(suffix) - 16; i++) {
+                        if (fn_targets[i])
+                            sn += snprintf(suffix + sn, sizeof(suffix) - (size_t)sn, "__%.*s",
+                                           (int)fn_lens[i], fn_targets[i]);
+                    }
+                } else {
+                    for (size_t k = 0; k < tpl->type_param_count && sn < (int)sizeof(suffix) - 16; k++)
+                        sn += snprintf(suffix + sn, sizeof(suffix) - (size_t)sn, "__%s",
+                                       rs_type_name(tp_types[k]));
+                }
+                size_t slen = (size_t)sn;
+                char full[256];
+                int fn_len = snprintf(full, sizeof(full), "%.*s__%.*s",
+                                      (int)ctl, tn, (int)slen, suffix);
+                size_t flen = (size_t)fn_len;
+                if (find_fn_idx(ctx->mod, full, flen) < 0) {
+                    char *mangled = (char *)rs_alloc(&ctx->mod->arena, flen + 1);
+                    memcpy(mangled, full, flen + 1);
+                    RsFn inst;
+                    memset(&inst, 0, sizeof(inst));
+                    inst.name = mangled;
+                    inst.name_len = flen;
+                    inst.param_count = tpl->param_count;
+                    inst.attrs = tpl->attrs;
+                    inst.span = tpl->span;
+                    inst.params = (RsParam *)rs_alloc(&ctx->mod->arena, tpl->param_count * sizeof(RsParam));
+                    for (size_t i = 0; i < tpl->param_count; i++) {
+                        inst.params[i] = tpl->params[i];
+                        if (inst.params[i].type_param) {
+                            for (size_t k = 0; k < tpl->type_param_count; k++) {
+                                if (tpl->type_params[k].len == tpl->params[i].type_param_len &&
+                                    !memcmp(tpl->type_params[k].name, tpl->params[i].type_param,
+                                            tpl->params[i].type_param_len)) {
+                                    inst.params[i].type = tp_types[k];
+                                    inst.params[i].struct_id = tp_sids[k];
+                                    inst.params[i].type_param = NULL;
+                                    inst.params[i].type_param_len = 0;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    inst.ret_type = tpl->ret_type;
+                    inst.ret_struct_id = tpl->ret_struct_id;
+                    if (tpl->ret_type_param) {
+                        for (size_t k = 0; k < tpl->type_param_count; k++) {
+                            if (tpl->type_params[k].len == tpl->ret_type_param_len &&
+                                !memcmp(tpl->type_params[k].name, tpl->ret_type_param,
+                                        tpl->ret_type_param_len)) {
+                                inst.ret_type = tp_types[k];
+                                inst.ret_struct_id = tp_sids[k];
+                                break;
+                            }
+                        }
+                    }
+                    clone_block(&ctx->mod->arena, &tpl->body, &inst.body);
+                    for (size_t i = 1; i < tpl->param_count && i < 16; i++) {
+                        if (fn_targets[i])
+                            rw_fn_block(&inst.body, tpl->params[i].name, tpl->params[i].name_len,
+                                        fn_targets[i], fn_lens[i]);
+                    }
+                    if (ctx->mod->fn_count == ctx->mod->fn_cap) {
+                        size_t ncap = ctx->mod->fn_cap ? ctx->mod->fn_cap * 2 : 8;
+                        ctx->mod->fns = (RsFn *)realloc(ctx->mod->fns, ncap * sizeof(RsFn));
+                        ctx->mod->fn_cap = ncap;
+                    }
+                    ctx->mod->fns[ctx->mod->fn_count++] = inst;
+                }
+                char *msuf = (char *)rs_alloc(&ctx->mod->arena, slen + 1);
+                memcpy(msuf, suffix, slen + 1);
+                e->u.method_call.name = msuf;
+                e->u.method_call.name_len = slen;
+                for (size_t i = 0; i < e->u.method_call.args.count && i + 1 < 16; i++) {
+                    if (fn_targets[i + 1]) {
+                        RsExpr *z = rs_new_expr(&ctx->mod->arena, RS_EXPR_INT, e->span);
+                        z->type = RS_TY_I64;
+                        z->u.int_lit.val = 0;
+                        z->u.int_lit.suffix = RS_TY_I64;
+                        e->u.method_call.args.items[i] = z;
+                    }
+                }
+            }
+        }
         break;
+    }
     case RS_EXPR_TUPLE_LIT:
         for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++)
             mono_expr(ctx, e->u.tuple_lit.elems.items[i]);

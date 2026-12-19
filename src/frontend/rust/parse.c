@@ -4253,7 +4253,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         }
     }
 
-    if (tp_count > 0 && prefix && prefix_len > 0) {
+    if (tp_count > 0 && prefix && prefix_len > 0 && s_active_subst) {
         skip_parser_braces(p);
         s_active_fn_tps = saved_fn_tps;
         s_active_fn_tp_count = saved_fn_tp_count;

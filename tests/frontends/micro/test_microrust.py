@@ -2138,6 +2138,22 @@ def test_closure_param_monomorphization():
     """, expect_out="42 42 42")
 
 
+def test_method_closure_param_mono():
+    run_rs("""
+        struct Calc { bias: i32 }
+        impl Calc {
+            fn apply<F>(&self, f: F, x: i32) -> i32 {
+                (f(x) as i32) + self.bias
+            }
+        }
+        fn main() -> i32 {
+            let c = Calc { bias: 2 };
+            println!("{}", c.apply(|v: i32| -> i32 { v * 2 }, 20));
+            0
+        }
+    """, expect_out="42")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2183,6 +2199,7 @@ def main():
     test_arrayvec_end_to_end()
     test_checked_arith_methods()
     test_closure_param_monomorphization()
+    test_method_closure_param_mono()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
