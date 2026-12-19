@@ -433,7 +433,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 const char *tn = ctx->mod->structs[stid].name;
                 size_t tl = ctx->mod->structs[stid].name_len;
                 size_t ctl = tl < 80 ? tl : 80;
-                static const char *const k_deref[2] = { "deref_mut", "deref" };
+                static const char *const k_deref[2] = { "deref", "deref_mut" };
                 for (int di = 0; di < 2; di++) {
                     size_t dnl = strlen(k_deref[di]);
                     char dm[192];
