@@ -171,6 +171,7 @@ static void emit_type_c(const RsModule *mod, MicroBuf *out, RsTypeKind kind, int
     }
 }
 
+static const RsExpr *find_byte_arr_lit(const char *name, size_t len);
 static void emit_expr(RsEmitCtx *ctx, const RsExpr *e);
 
 static void emit_println(RsEmitCtx *ctx, const RsExpr *e) {
@@ -401,6 +402,8 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                 bool is64 = (e->u.path.type_name[1] == '6');
                 bool is_le = (e->u.path.member[5] == 'l');
                 const RsExpr *b = e->u.path.args.items[0];
+                const RsExpr *alit = (b->kind == RS_EXPR_VAR)
+                    ? find_byte_arr_lit(b->u.var.name, b->u.var.len) : NULL;
                 int nbytes = is64 ? 8 : 4;
                 const char *cast = is64 ? "uint64_t" : "uint32_t";
                 mb_putc(out, '(');
@@ -408,8 +411,13 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                     if (i) mb_puts(out, " | ");
                     int sh = is_le ? (i * 8) : ((nbytes - 1 - i) * 8);
                     mb_printf(out, "(((%s)(", cast);
-                    emit_expr(ctx, b);
-                    mb_printf(out, "[%d])) << %d)", i, sh);
+                    if (alit && (size_t)i < alit->u.array_lit.elems.count) {
+                        emit_expr(ctx, alit->u.array_lit.elems.items[i]);
+                    } else {
+                        emit_expr(ctx, b);
+                        mb_printf(out, "[%d]", i);
+                    }
+                    mb_printf(out, ")) << %d)", sh);
                 }
                 mb_putc(out, ')');
                 break;
@@ -1373,11 +1381,124 @@ static void emit_drops_from(RsEmitCtx *ctx, size_t from, int depth) {
     }
 }
 
+static bool s_skip_byte_arr = false;
+static const char *s_byte_arr_name[8];
+static size_t s_byte_arr_len[8];
+static const RsExpr *s_byte_arr_lit[8];
+static size_t s_byte_arr_count = 0;
+
+static const RsExpr *find_byte_arr_lit(const char *name, size_t len) {
+    for (size_t i = s_byte_arr_count; i > 0; i--) {
+        if (s_byte_arr_len[i - 1] == len &&
+            memcmp(s_byte_arr_name[i - 1], name, len) == 0) {
+            return s_byte_arr_lit[i - 1];
+        }
+    }
+    return NULL;
+}
+
+static bool expr_uses_var(const RsExpr *e, const char *name, size_t len) {
+    if (!e) return false;
+    switch (e->kind) {
+    case RS_EXPR_VAR:
+        return e->u.var.len == len && memcmp(e->u.var.name, name, len) == 0;
+    case RS_EXPR_UNARY: return expr_uses_var(e->u.unary.operand, name, len);
+    case RS_EXPR_BINARY:
+        return expr_uses_var(e->u.binary.lhs, name, len) ||
+               expr_uses_var(e->u.binary.rhs, name, len);
+    case RS_EXPR_CAST: return expr_uses_var(e->u.cast.expr, name, len);
+    case RS_EXPR_INDEX:
+        return expr_uses_var(e->u.index.base, name, len) ||
+               expr_uses_var(e->u.index.index, name, len) ||
+               expr_uses_var(e->u.index.hi, name, len);
+    case RS_EXPR_FIELD: return expr_uses_var(e->u.field.base, name, len);
+    case RS_EXPR_CALL:
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            if (expr_uses_var(e->u.call.args.items[i], name, len)) return true;
+        return false;
+    case RS_EXPR_PATH:
+        if (e->u.path.is_call && e->u.path.args.count == 1 &&
+            ((e->u.path.type_len == 3 && memcmp(e->u.path.type_name, "u32", 3) == 0) ||
+             (e->u.path.type_len == 3 && memcmp(e->u.path.type_name, "u64", 3) == 0)) &&
+            ((e->u.path.member_len == 13 && memcmp(e->u.path.member, "from_le_bytes", 13) == 0) ||
+             (e->u.path.member_len == 13 && memcmp(e->u.path.member, "from_be_bytes", 13) == 0))) {
+            return false; /* handled by byte-array forwarding */
+        }
+        for (size_t i = 0; i < e->u.path.args.count; i++)
+            if (expr_uses_var(e->u.path.args.items[i], name, len)) return true;
+        return false;
+    case RS_EXPR_METHOD_CALL:
+        if (expr_uses_var(e->u.method_call.receiver, name, len)) return true;
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            if (expr_uses_var(e->u.method_call.args.items[i], name, len)) return true;
+        return false;
+    case RS_EXPR_ARRAY_LIT:
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
+            if (expr_uses_var(e->u.array_lit.elems.items[i], name, len)) return true;
+        return false;
+    case RS_EXPR_MATCH:
+        if (expr_uses_var(e->u.match_expr.subject, name, len)) return true;
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            if (expr_uses_var(e->u.match_expr.arms[i].guard, name, len) ||
+                expr_uses_var(e->u.match_expr.arms[i].body, name, len)) return true;
+        }
+        return false;
+    default:
+        return false;
+    }
+}
+
+static bool block_uses_byte_arr_outside_from_bytes(const RsBlock *blk, size_t from_idx,
+                                                   const char *name, size_t len) {
+    for (size_t i = from_idx; i < blk->count; i++) {
+        const RsStmt *st = blk->items[i];
+        switch (st->kind) {
+        case RS_STMT_LET:
+            if (st->u.let_s.name_len == len && memcmp(st->u.let_s.name, name, len) == 0)
+                return false;
+            if (expr_uses_var(st->u.let_s.init, name, len)) return true;
+            break;
+        case RS_STMT_ASSIGN:
+            if (st->u.assign_s.name_len == len && memcmp(st->u.assign_s.name, name, len) == 0)
+                return true;
+            if (expr_uses_var(st->u.assign_s.index, name, len) ||
+                expr_uses_var(st->u.assign_s.value, name, len)) return true;
+            break;
+        case RS_STMT_EXPR:
+            if (expr_uses_var(st->u.expr, name, len)) return true;
+            break;
+        case RS_STMT_RETURN:
+            if (expr_uses_var(st->u.ret_expr, name, len)) return true;
+            break;
+        default:
+            return true;
+        }
+    }
+    if (expr_uses_var(blk->tail, name, len)) return true;
+    return false;
+}
+
 static void emit_block(RsEmitCtx *ctx, const RsBlock *blk, int depth, bool is_fn_body) {
     size_t saved = ctx->local_count;
+    size_t saved_ba = s_byte_arr_count;
     for (size_t i = 0; i < blk->count; i++) {
-        emit_stmt(ctx, blk->items[i], depth);
+        const RsStmt *st = blk->items[i];
+        if (st->kind == RS_STMT_LET && !st->u.let_s.is_mut &&
+            st->u.let_s.type == RS_TY_ARRAY && st->u.let_s.elem_type == RS_TY_U8 &&
+            (st->u.let_s.array_len == 4 || st->u.let_s.array_len == 8) &&
+            st->u.let_s.init && st->u.let_s.init->kind == RS_EXPR_ARRAY_LIT &&
+            st->u.let_s.init->u.array_lit.elems.count == st->u.let_s.array_len &&
+            s_byte_arr_count < 8 &&
+            !block_uses_byte_arr_outside_from_bytes(blk, i + 1, st->u.let_s.name, st->u.let_s.name_len)) {
+            s_byte_arr_name[s_byte_arr_count] = st->u.let_s.name;
+            s_byte_arr_len[s_byte_arr_count] = st->u.let_s.name_len;
+            s_byte_arr_lit[s_byte_arr_count] = st->u.let_s.init;
+            s_byte_arr_count++;
+            continue;
+        }
+        emit_stmt(ctx, st, depth);
     }
+    (void)s_skip_byte_arr;
     if (blk->tail) {
         if (blk->tail->kind == RS_EXPR_IF &&
             !(is_fn_body && (ctx->cur_ret != RS_TY_VOID || ctx->is_main) &&
@@ -1430,6 +1551,7 @@ static void emit_block(RsEmitCtx *ctx, const RsBlock *blk, int depth, bool is_fn
     } else {
         emit_drops_from(ctx, saved, depth);
     }
+    s_byte_arr_count = saved_ba;
     ctx->local_count = saved;
 }
 
