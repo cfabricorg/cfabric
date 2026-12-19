@@ -1,13 +1,14 @@
 /*
- * Opt-in direct-IR user codegen spike for --lang=wren-native.
+ * Direct-IR user codegen fast path for --lang=wren-native.
  *
- * Enabled with CF_WREN_NATIVE_DIRECT_IR=1. Lowers closed-world pure-integer
- * programs (e.g., noop, fib, loops) directly from the Wren AST into CFabric
- * IR via cf_ir_append(), bypassing C99 emission, preprocessing, lexing,
- * parsing, c_synth, and all Wren runtime boilerplate.
+ * Enabled by default; set CF_WREN_NATIVE_DIRECT_IR=0 to force the C-emission
+ * path. Lowers closed-world numeric/boolean/control-flow programs (e.g.,
+ * noop, fib, loops) directly from the Wren AST into CFabric IR via
+ * cf_ir_append(), bypassing C99 emission, preprocessing, lexing, parsing,
+ * c_synth, and all Wren runtime boilerplate.
  *
- * Programs outside this spike slice return false and fall back cleanly to
- * the standard C-emission pipeline in wren_native_codegen.inc.
+ * Programs outside this slice return false and fall back cleanly to the
+ * standard C-emission pipeline in wren_native_codegen.inc.
  */
 
 #ifndef CF_WREN_NATIVE_IR_INC
@@ -980,7 +981,7 @@ static void wir_emit_stmt(WIrCtx *ctx, WStmt *st) {
 static bool wrn_try_emit_direct_ir(WProgram *program, WrnInfo *info,
                                    const char *path, int64_t start_ns) {
     const char *en = getenv("CF_WREN_NATIVE_DIRECT_IR");
-    if (!en || !en[0] || strcmp(en, "0") == 0) return false;
+    if (en && strcmp(en, "0") == 0) return false;
     if (!wir_program_eligible(program)) return false;
 
     WIrCtx ctx;

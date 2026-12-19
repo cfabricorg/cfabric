@@ -24,7 +24,7 @@
 
 bool micro_wren_native_try_direct_ir(const char *src, const char *path) {
     const char *en = getenv("CF_WREN_NATIVE_DIRECT_IR");
-    if (!en || !en[0] || strcmp(en, "0") == 0) return false;
+    if (en && strcmp(en, "0") == 0) return false;
     int64_t start_ns = cf_now_ns();
     w_native_diag = true;
     w_native_diag_path = path;
