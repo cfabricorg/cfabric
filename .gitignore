@@ -9,6 +9,7 @@ pgodata/
 # Personal code review notes
 /SMELLS.md
 cfabric
+/cfpkg
 cfabric-x64
 libcfabric.dylib
 libcfabric-x64.dylib

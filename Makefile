@@ -150,6 +150,14 @@ LIB_OBJS := $(call wren_obj_path,$(LIB_SRCS))
 
 TARGET   := cfabric
 
+# cfpkg is a standalone zero-dependency package/build tool. It does not link
+# against the compiler or depend on which FRONTENDS were selected.
+CFPKG_TARGET    := cfpkg
+CFPKG_CFLAGS    ?= -O2 -Wall -Wextra -Werror -std=c99 -Itools/cfpkg
+CFPKG_SRCS      := tools/cfpkg/main.c tools/cfpkg/toml.c tools/cfpkg/provider.c
+CFPKG_HEADERS   := tools/cfpkg/cfpkg.h tools/cfpkg/toml.h tools/cfpkg/provider.h
+CFPKG_SELFTEST  := build/cfpkg_selftest
+
 ifeq ($(UNAME_S),Darwin)
     LIB_TARGET     := libcfabric.dylib
     LDFLAGS        :=
@@ -170,7 +178,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets \
+.PHONY: all lib x64 clean test test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets test-cfpkg \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -189,9 +197,15 @@ endif
         demo-gameboy-web demo-gameboy-web-serve fpga-mosaic netlist-graph \
         doom-progress doom-link doom-graph doom-run doom-play doom-wad
 
-all: $(TARGET) $(LIB_TARGET)
+all: $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET)
 
 lib: $(LIB_TARGET)
+
+$(CFPKG_TARGET): $(CFPKG_SRCS) $(CFPKG_HEADERS)
+	$(CC) $(CFPKG_CFLAGS) -o $@ $(CFPKG_SRCS)
+
+$(CFPKG_SELFTEST): tests/cfpkg/selftest.c tools/cfpkg/toml.c tools/cfpkg/provider.c $(CFPKG_HEADERS) | build
+	$(CC) $(CFPKG_CFLAGS) -o $@ tests/cfpkg/selftest.c tools/cfpkg/toml.c tools/cfpkg/provider.c
 
 build:
 	mkdir -p build
@@ -280,6 +294,7 @@ test: all x64
 	python3 tests/backends/test_llvm.py $(FRONTENDS)
 	python3 tests/integration/test_libcfabric.py
 	$(MAKE) test-checked
+	$(MAKE) test-cfpkg
 	python3 tests/frontends/vala/test_vala.py
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
 	python3 tests/frontends/ts/test_ts.py
@@ -747,6 +762,8 @@ test-swift-all: all
 	python3 tests/frontends/swift/test_swift.py --tier all --jobs $(SWIFT_TEST_JOBS)
 test-rust: all
 	python3 tests/frontends/micro/test_microrust.py
+test-cfpkg: $(CFPKG_TARGET) $(CFPKG_SELFTEST)
+	python3 tests/cfpkg/test_cfpkg.py
 test-micro-q2: all
 	python3 tests/frontends/micro/test_micro_q2.py
 test-micro-malformed: all
@@ -813,6 +830,7 @@ test-portable: all
 	$(MAKE) test-checked
 	$(MAKE) test-rt
 	$(MAKE) test-sched
+	$(MAKE) test-cfpkg
 	python3 tests/test_jvm_target.py
 	python3 tests/jvm_diff.py
 	python3 tests/frontends/vala/test_vala.py
@@ -1090,7 +1108,7 @@ demo-juggler-ham: tigr_cocoa
 	./tigr_cocoa --define JUGGLER_HAM=1 $(JUGGLER_PARTS) --cart examples/c/juggler/juggler_cart.c
 
 clean:
-	rm -rf build build_x64 $(TARGET) $(LIB_TARGET) cfabric-x64 libcfabric-x64.dylib \
+	rm -rf build build_x64 $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET) cfabric-x64 libcfabric-x64.dylib \
 	       tigr_sdl tigr_cocoa doom_mac \
 	       tigr_demo.ppm juggler.ppm prog.wasm doom_frame.ppm cf_hosted_surface.tmp
 
@@ -1160,6 +1178,7 @@ install: all
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/include
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/lib/pkgconfig
 	$(INSTALL) -m 755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/$(TARGET)
+	$(INSTALL) -m 755 $(CFPKG_TARGET) $(DESTDIR)$(PREFIX)/bin/$(CFPKG_TARGET)
 	$(INSTALL) -m 644 include/cfabric.h $(DESTDIR)$(PREFIX)/include/cfabric.h
 	$(INSTALL) -m 644 include/cfabric-ts.h $(DESTDIR)$(PREFIX)/include/cfabric-ts.h
 	$(INSTALL) -m 644 include/cfabric-native.d.ts $(DESTDIR)$(PREFIX)/include/cfabric-native.d.ts
@@ -1171,6 +1190,7 @@ endif
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(TARGET) \
+	      $(DESTDIR)$(PREFIX)/bin/$(CFPKG_TARGET) \
 	      $(DESTDIR)$(PREFIX)/include/cfabric.h \
 	      $(DESTDIR)$(PREFIX)/include/cfabric-ts.h \
 	      $(DESTDIR)$(PREFIX)/include/cfabric-native.d.ts \
