@@ -58,6 +58,16 @@ All 15 unmodified zero-crate workloads in `bench/rust/` produce byte-for-byte id
 | `poly1305.rs` | `178284247` | 66.4 ms | 176.9 ms | 5.7 ms | 6.7 ms | 0.84× | 32 KB / 426 KB |
 | `xoshiro256.rs` | `121605176` | 65.6 ms | 151.0 ms | 8.0 ms | 7.1 ms | 1.13× | 32 KB / 426 KB |
 
+### Optimization Notes (Remaining 3 Gaps > 1.13×)
+
+- **`siphash.rs` (`0.73×`), `poly1305.rs` (`0.84×`), `xoshiro256.rs` (`1.13×`)** were closed in `c08da8f5` by iterating `pass_sroa` up to 4 times in `src/ir/opt.c` and bumping the `cf_batches_object_ir()` `OP_MEM_BLOCK` threshold from `> 4` to `> 64` bytes in `src/frontend/c/c_synth_expr.inc` and `src/frontend/c/c_synth_init.inc` (un-blocking SROA in `-o` binaries on ARM64).
+- **`chacha20.rs` (`1.80×`, `79.3 ms` vs `44.0 ms`)**:
+  - *Do not* promote `s[16]` ahead of `Quarter q`: changing `emit_zero_stack_bytes` to emit `MEM_U32` zero-inits lets `pass_sroa` promote all 16 words of `s[16]`, which spills `q` (`a, b, c, d`) out of caller-saved registers `x2..x5` to `[sp, #0xa0..#0xac]` and slows `chacha20.rs` from `79.3 ms` to `487.5 ms` (or `340.6 ms` with 4 words promoted).
+  - *Real bottleneck*: each inlined `rotl32(d ^ a, imm)` emits `eor x15, x4, x3; mov w15, w15; ror w9, w15, #imm; mov x15, x9; mov w4, w15` (a dead `FFLOP_WR` of `v` back to its own `x15` slot sits between `ror w9` and the return `FFLOP_WR` to `x15`, followed by `OP_UXTW` into `w4`). Eliminating the dead self-write in IR or folding the `ror`/`mov`/`mov w` sequence in ARM64 codegen is the clean target.
+- **`crc32.rs` (`1.73×`, `13.0 ms` vs `7.5 ms`)**: inner loop is already a 9-instruction branchless `csel` loop; `rustc -O` wins by unrolling the 8-iteration bit loop.
+- **`le_codec.rs` (`1.64×`, `10.1 ms` vs `6.2 ms`)**: contiguous 4-byte/8-byte LE/BE loads are fused into unaligned `ldr` (+ `rev`); remaining gap is shared C/IR/ARM64 backend overhead.
+- **SROA register-pool budget**: `pass_sroa` uses a per-pass cap (`sroa_int_bud`/`sroa_fp_bud` in `src/ir/opt_sroa.inc`). Subtracting *all* live `OP_FFLOP_RD`/`OP_FFLOP_WR` slots regresses `siphash24` (`6.0 ms` → `9.6 ms`, `promoted=0`) because it already has ≥6 live locals before SROA runs; any future cumulative cap should track only *SROA-added live* slots.
+
 ## Limitations
 
 No Cargo/crates, `std`, lifetimes/NLL, or `dyn Trait` (multi-arm `macro_rules!`, `panic!`, `todo!`, and `unimplemented!` are supported).
