@@ -1660,7 +1660,7 @@ static RsExpr *parse_primary(RsParser *p) {
             arm.guard = guard;
             arm.body = body;
             tmp_arms[arm_count++] = arm;
-            if (!match(p, RS_TOK_COMMA)) break;
+            if (!match(p, RS_TOK_COMMA) && body->kind != RS_EXPR_IF) break;
         }
         expect(p, RS_TOK_RBRACE);
         e->u.match_expr.arm_count = arm_count;
