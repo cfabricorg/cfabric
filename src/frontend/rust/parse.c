@@ -2539,7 +2539,9 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             (id.text_len == 12 && memcmp(id.text, "track_caller", 12) == 0) ||
             (id.text_len == 8 && memcmp(id.text, "cfg_attr", 8) == 0) ||
             (id.text_len == 10 && memcmp(id.text, "deprecated", 10) == 0) ||
-            (id.text_len == 12 && memcmp(id.text, "macro_export", 12) == 0);
+            (id.text_len == 12 && memcmp(id.text, "macro_export", 12) == 0) ||
+            (id.text_len == 4 && memcmp(id.text, "repr", 4) == 0) ||
+            (id.text_len == 6 && memcmp(id.text, "derive", 6) == 0);
         if (skip_attr) {
             int depth_b = 1;
             while (depth_b > 0 && cur(p)->kind != RS_TOK_EOF) {
@@ -3021,9 +3023,39 @@ static void parse_impl(RsParser *p) {
             trait_name = trait_res.mangled;
             trait_len = trait_res.mlen;
         } else if (first_path.count == 1 &&
-                   mg_text_eq(first_path.segs[0], first_path.lens[0], "Drop")) {
+                   (mg_text_eq(first_path.segs[0], first_path.lens[0], "Drop") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Clone") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Copy") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Default") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "PartialEq") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Eq") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "PartialOrd") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Ord") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Hash") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Debug") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Display") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Deref") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "DerefMut") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Index") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "IndexMut") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "AsRef") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "AsMut") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Borrow") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "BorrowMut") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "From") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Into") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "TryFrom") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "TryInto") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Iterator") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "IntoIterator") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "FromIterator") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Extend"))) {
             trait_name = first_path.segs[0];
             trait_len = first_path.lens[0];
+            if (impl_tp_count > 0) {
+                skip_parser_item_tail(p);
+                return;
+            }
         } else if (trc == 0) {
             cf_micro_diag_error_at(itok.span.line, itok.span.col,
                                    "unknown trait '%s'", raw_trait);
