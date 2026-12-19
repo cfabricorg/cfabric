@@ -1829,6 +1829,7 @@ static VValue local_value(VParser *p, int index) {
 }
 
 static VValue transfer_array_value(VParser *p, VValue value, VValue owner);
+static VValue snapshot_fixed_array(VParser *p, VValue value);
 static VValue retain_local_array(VParser *p, VValue value, int at);
 static VValue application_allocations(VParser *p, int at);
 
@@ -1882,8 +1883,8 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
         p->array_scope_used = true;
         value = binding;
     } else if (array_type(value.type)) {
-        value = snapshot_array_value(p, value);
         VArrayType array = array_of(value.type);
+        value = array.length ? snapshot_fixed_array(p, value) : snapshot_array_value(p, value);
         if (addressed && addressed->field && !array.length && !pointer_type(array.element))
             value = transfer_array_value(p, value, application_allocations(p, name.line));
     } else if (record_type(value.type)) {
@@ -3480,6 +3481,20 @@ static void lower_record_copy(VParser *p, VValue result, VValue value, VRecordOp
 
 static VValue transfer_array_value(VParser *p, VValue value, VValue owner) {
     return copy_array_value(p, value, owner, V_RECORD_TRANSFER);
+}
+
+static VValue snapshot_fixed_array(VParser *p, VValue value) {
+    if (!array_type(value.type)) return value;
+    VArrayType array = array_of(value.type);
+    if (!array.length) return value;
+    if (array_type(array.element)) {
+        p->array_scope_used = true;
+        return copy_array_value(p, value, p->array_scope, V_RECORD_CLONE);
+    }
+    VValue copy = reserve_array_literal(p, value.type, array.length);
+    store_field(p, (VValue){.type = VT_POINTER, .wire = array_data(p, copy)},
+                &(VField){.type = value.type, .inline_array = true}, value);
+    return copy;
 }
 
 static VValue field_equality(VParser *p, VValue lhs, VValue rhs, int at);
@@ -8965,20 +8980,6 @@ static VValue map_allocation_owner(VParser *p, VValue map) {
     return owner;
 }
 
-static VValue snapshot_map_key(VParser *p, VValue key) {
-    if (!array_type(key.type)) return key;
-    VArrayType array = array_of(key.type);
-    if (!array.length) return key;
-    if (array_type(array.element)) {
-        p->array_scope_used = true;
-        return copy_array_value(p, key, p->array_scope, V_RECORD_CLONE);
-    }
-    VValue copy = reserve_array_literal(p, key.type, array.length);
-    store_field(p, (VValue){.type = VT_POINTER, .wire = array_data(p, copy)},
-                &(VField){.type = key.type, .inline_array = true}, key);
-    return copy;
-}
-
 static VValue reserve_map_entries(VParser *p, VValue map, int at) {
     if (!map.writable) cf_die(at, "V: reserve requires a mutable map");
     VValue requested = coerce(p, TY_U32, typed_expression(p, 1, TY_U32), at, false);
@@ -9157,7 +9158,7 @@ static VValue map_literal(VParser *p, VType expected) {
         if (!item.type || item.wire == WIRE_NONE) cf_die(entry, "V: expected a map key value");
         if (!key) key = item.type;
         collect_array_item(p, item, key, entry);
-        item = snapshot_map_key(p, array_items.data[array_items.count - 1]);
+        item = snapshot_fixed_array(p, array_items.data[array_items.count - 1]);
         array_items.data[array_items.count - 1] = item;
         int key_op = g_cf.nodes[item.wire].op;
         static_keys &= key_op == OP_CONST || key_op == OP_STR_ADDR;
@@ -9237,7 +9238,7 @@ typedef struct {
 static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VToken oper, uint8_t arithmetic) {
     const VRecord *record = record_of(base.type);
     VType type = array_of(record->fields[1].type).element;
-    VMapPathPart parts[V_MAX_DEPTH] = {{.index = snapshot_map_key(p, key), .type = type}};
+    VMapPathPart parts[V_MAX_DEPTH] = {{.index = snapshot_fixed_array(p, key), .type = type}};
     unsigned count = 1, index_start = 0;
     while (token(p).text.ptr != oper.text.ptr) {
         if (take(p, ')')) continue;
@@ -9265,7 +9266,7 @@ static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VTo
                 const VRecord *map = record_of(type);
                 VType index_type = array_of(map->fields[0].type).element;
                 VValue key = coerce(p, index_type, typed_expression(p, 1, index_type), at, false);
-                part->index = snapshot_map_key(p, key);
+                part->index = snapshot_fixed_array(p, key);
                 type = array_of(map->fields[1].type).element;
             } else if (array_type(type)) {
                 part->index = subscript_expression(p, at);
@@ -9357,7 +9358,7 @@ static void assign_indexed_map(VParser *p, VValue map, VLexer rhs, VToken oper, 
         update_map_path(p, map, key, rhs, oper, arithmetic);
         return;
     }
-    key = snapshot_map_key(p, key);
+    key = snapshot_fixed_array(p, key);
     p->lex = rhs;
     VValue before = arithmetic ? map_entry_value(p, map, key, false, oper.line) : (VValue){0};
     VValue value = oper.kind == V_INC || oper.kind == V_DEC ? constant(p, VT_INT, 1)
@@ -9898,6 +9899,7 @@ static void assignment(VParser *p, VAssignment context) {
             if (oper.kind == V_DECLARE) values[i] = narrow_option_member(p, values[i]);
         }
         if (count > 1 && record_type(values[i].type)) values[i] = snapshot_record(p, values[i]);
+        if (count > 1 && oper.kind == '=') values[i] = snapshot_fixed_array(p, values[i]);
     }
     for (unsigned i = 0; i < count; i++) {
         VToken name = names[i];
@@ -10016,6 +10018,13 @@ static void assignment(VParser *p, VAssignment context) {
             if (local->borrowed_array) replace_array_binding(p, binding, value);
             else store_array_binding(p, binding, value, p->array_scope);
             continue;
+        }
+        /* Fixed arrays own their elements. Rebinding the descriptor would alias
+         * a source field or a loop temporary and detach existing views. */
+        if (!field && oper.kind == '=' && array_type(target) && array_of(target).length) {
+            storage = (VField){.type = target, .inline_array = true};
+            field = &storage;
+            base = (VValue){.type = VT_POINTER, .wire = array_data(p, local_value(p, index))};
         }
         VType stored = field && field->inline_array ? array_of(target).element : target;
         bool map = map_type(target);
@@ -11067,7 +11076,7 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     }
     branch(p, OP_BRZ, test.wire, loop->end);
     if (keys.type && !cf_str_eq(index.text, CF_STR_LIT("_")))
-        store_local(p, index, false, snapshot_map_key(p, load_element(p, keys, current)));
+        store_local(p, index, false, load_element(p, keys, current));
     if (!range && !cf_str_eq(item.text, CF_STR_LIT("_"))) {
         if (reference_values) {
             VType element = array_of(source.type).element;

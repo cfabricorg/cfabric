@@ -70,6 +70,20 @@ struct FixedAlternatives {
 	second [2]int
 }
 
+fn test_fixed_array_assignment_copies_values() {
+	rows := [FixedAlternatives{first: [1, 2]!}, FixedAlternatives{first: [3, 4]!}]
+	mut last := [2]int{}
+	for i, row in rows {
+		assert last[0] == if i == 0 { 0 } else { 1 }
+		last = row.first
+	}
+	mut copy := last
+	copy[0] = 9
+	assert last == [3, 4]!
+	last, copy = copy, last
+	assert last == [9, 4]! && copy == [3, 4]!
+}
+
 fn test_fixed_array_branches_copy_the_selected_value() {
 	options := FixedAlternatives{first: [1, 2]!, second: [3, 4]!}
 	for index in 0 .. 2 {

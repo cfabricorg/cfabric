@@ -190,7 +190,8 @@ as its default. The literal is evaluated in the declaring module whenever
 construction omits the field. Struct literals enforce `@[required]` fields,
 including those in implicitly constructed nested structs. JSON field
 annotations can appear without affecting native layout.
-Arrays can be passed to functions and stored in local structs. Array slices
+Fixed array assignments copy the elements into the destination, including
+when the source is a field of a loop variable. Array slices
 borrow the original elements. Local array literals
 use the creating frame for storage. A returned flat dynamic array or slice
 keeps its backing storage when the caller already owns it, including inside
