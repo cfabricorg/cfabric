@@ -429,7 +429,10 @@ compiler/interpreter entirely.
   IC resolver. Repeated polymorphic/megamorphic sites avoid thrashing the
   per-site two-way entry while still resolving new classes correctly. The
   monomorphic cache check is inlined into call/operator dispatch, and
-  map/list-index fast paths bypass the general subscript helper. Numeric fast
+  map/list-index fast paths bypass the general subscript helper. Generated
+  runtime helpers marked `static inline` now carry an inlining hint through the
+  C frontend, letting hot call/closure/fiber/index helpers inline into their
+  callers (including `Fiber.call`/`Fiber.yield` root-switch paths). Numeric fast
   bodies elide field-tag guards after a numeric write or a previously guarded
   read on all paths, and omit pending-box checks when no mid-frame guard exists.
 - **Narrower root liveness and native fiber switching**: expression-tree

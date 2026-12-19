@@ -1915,6 +1915,7 @@ static void register_function_prototype(CfStr name, FnSig sig, DeclAttributes at
     int cid = cf_synth_find_symbol(SYM_CORE, name);
     if (cid >= 0) {
         g_cf.cores[cid].no_inline |= no_inline;
+        g_cf.cores[cid].inline_hint |= attrs.inline_hint;
         g_cf.cores[cid].weak |= weak;
         merge_function_nullability(&g_cf.cores[cid].nullability, &nullability);
     }
@@ -2548,6 +2549,7 @@ void cf_synth_program(bool check_overflow, bool generated_source) {
                         c->is_static   = 1;
                     }
                     g_cf.cores[cid].no_inline |= attrs.no_inline;
+                    g_cf.cores[cid].inline_hint |= attrs.inline_hint;
                     FnNullability nullability = function_nullability(sig, &attrs);
                     merge_function_nullability(&g_cf.cores[cid].nullability, &nullability);
                 }
@@ -2599,6 +2601,7 @@ void cf_synth_program(bool check_overflow, bool generated_source) {
                     sym_index_add(SYM_CORE, cid, name);
                 }
                 IPCore *c = &g_cf.cores[cid];
+                bool inline_hint = attrs.inline_hint || (cid >= 0 && c->inline_hint);
                 cf_reset_core(c);
                 cf_str_terminate(c->name, name);
                 c->ret_type    = ty;
@@ -2613,6 +2616,7 @@ void cf_synth_program(bool check_overflow, bool generated_source) {
                                  cf_str_eq(pnames[0], CF_STR_LIT(CF_TFORTH_RESULT_LENGTH));
                 c->visibility = visibility;
                 c->no_inline = no_inline;
+                c->inline_hint = inline_hint;
                 c->weak = attrs.weak || (eid >= 0 && g_cf.externs[eid].weak);
                 c->nullability = nullability;
 

@@ -15,6 +15,7 @@ typedef struct {
     uint8_t visibility;
     bool packed;
     bool no_inline;
+    bool inline_hint;
     bool weak;
     bool thread_local;
     bool dll_import;

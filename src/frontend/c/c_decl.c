@@ -361,6 +361,8 @@ void cf_parse_gnu_attributes(DeclAttributes *attrs) {
                 if (attrs) attrs->weak = true;
             } else if (cf_str_eq(name, CF_STR_LIT("noinline"))) {
                 if (attrs) attrs->no_inline = true;
+            } else if (cf_str_eq(name, CF_STR_LIT("always_inline"))) {
+                if (attrs) attrs->inline_hint = true;
             } else if (cf_str_eq(name, CF_STR_LIT("dllimport"))) {
                 if (attrs) attrs->dll_import = true;
             } else if (cf_str_eq(name, CF_STR_LIT("nonnull")) && attrs) {
@@ -967,7 +969,12 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
         /* MSVC: a dllimport object declaration is not a definition. */
         if (attrs && attrs->dll_import && out_is_extern) *out_is_extern = true;
         uint16_t k = peek_kind();
-        if (is_type_qualifier(k) || k == TOK_KW_INLINE || k == TOK_KW_REGISTER) {
+        if (k == TOK_KW_INLINE) {
+            if (attrs) attrs->inline_hint = true;
+            cf_token_pos++;
+            continue;
+        }
+        if (is_type_qualifier(k) || k == TOK_KW_REGISTER) {
             if (k == TOK_KW_VOLATILE) is_volatile = true;
             cf_token_pos++;
             continue;
