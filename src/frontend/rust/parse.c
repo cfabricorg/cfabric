@@ -3049,7 +3049,12 @@ static void parse_impl(RsParser *p) {
             advance(p);
         }
         if (cur(p)->kind != RS_TOK_FOR) {
-            /* Inherent generic impl like `impl Box<i32> { ... }`: restore <...>. */
+            if (impl_tp_count > 0) {
+                /* Uninstantiated inherent generic impl (e.g. impl<A: Array> ArrayVec<A>). */
+                skip_parser_item_tail(p);
+                return;
+            }
+            /* Inherent concrete generic impl like `impl Box<i32> { ... }`: restore <...>. */
             *p = saved;
         }
     }
