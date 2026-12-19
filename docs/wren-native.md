@@ -93,9 +93,12 @@ Supported:
 - Optional built-in module `meta`: `import "meta" for Meta` provides upstream
   `Meta.eval(source)`, `Meta.compile(source)`, `Meta.compileExpression(source)`
   and `Meta.getModuleVariables(module)`. Runtime-compiled source is compiled by
-  an embedded Wren lexer/parser/checker into a GC-aware prototype tier that
-  executes over the same `WrnVal`/`WrnObj` heap, class tables, method dispatch,
-  inline caches, collections, fibers and GC roots as compiled code. It covers
+  an embedded Wren lexer/parser/checker, then lowered into a compact stack
+  bytecode program (`RBcProto`: constants, variable/field/property/index ops,
+  calls, closures, environment scopes, loops, classes and returns) executed by
+  a rooted bytecode interpreter over the same `WrnVal`/`WrnObj` heap, class
+  tables, method dispatch, inline caches, collections, fibers and GC roots as
+  compiled code; the old tree-walk AST execution path has been removed. It covers
   the native slice: expressions and statements, locals/module variables,
   closures/upvalues, control flow, lists/maps/ranges, operators, subscripts,
   classes with fields/static fields/inheritance/`super`, constructors and
@@ -374,7 +377,7 @@ shared CORE GC unit:
   native profile itself.
 
 When a program imports `meta`, the generator also defines `WRN_FEAT_VM` and
-embeds the runtime source compiler and prototype interpreter. That tier emits
+embeds the runtime source compiler and compact bytecode interpreter. That tier emits
 module metadata (canonical module names, source-order module variable names and
 slots), a runtime symbol registry seeded from the compile-time method symbols,
 dynamic module variable/class slots, GC-traced closure environments/cells and a
@@ -544,9 +547,9 @@ execution time as the dominant AOT-total component. See
 
 ## Next steps
 
-1. Reuse the compact bytecode tier for runtime `meta`-compiled source as well
-   (replacing the prototype tree-walk interpreter) and extend deopt to full
-   mid-frame state transfer for arbitrary optimized code.
-2. Further performance work: inline/cache numeric getters, reuse deopt bytecode
-   for complex constructor/setter control flow, and keep the AOT link path and
-   generated-runtime fragments lean without changing observable Wren semantics.
+1. Share one bytecode instruction set/emitter between the dynamic `meta` VM
+   and the numeric deopt VM, and extend deopt to full mid-frame state transfer
+   for arbitrary optimized code.
+2. Further performance work: reuse deopt bytecode for complex constructor/setter
+   control flow, and keep the AOT link path and generated-runtime fragments lean
+   without changing observable Wren semantics.
