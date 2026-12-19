@@ -190,6 +190,37 @@ static Value wide_binary(Lower *l, RsBinaryOp op, Value a, Value b) {
 static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
     Type t = a.type;
     if (wide(t)) return wide_binary(l, op, a, b);
+    if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) &&
+        (t.kind == RS_TY_SLICE || t.kind == RS_TY_ARRAY) &&
+        (b.type.kind == RS_TY_SLICE || b.type.kind == RS_TY_ARRAY)) {
+        Wire len_a = (t.kind == RS_TY_SLICE) ? a.hi : num(t.len);
+        Wire len_b = (b.type.kind == RS_TY_SLICE) ? b.hi : num(b.type.len);
+        Type el = element(l, t);
+        if (el.kind == RS_TY_INFER) el = element(l, b.type);
+        Binding res = temporary(l, scalar(RS_TY_BOOL));
+        write_slot(res.value.w, num(0));
+        unsigned done = label(), loop = label();
+        branch(OP_BRZ, cmp(CC_EQ, len_a, len_b), done);
+        Binding idx = temporary(l, scalar(RS_TY_USIZE));
+        write_slot(idx.value.w, num(0));
+        mark(loop);
+        Wire i = read_slot(scalar(RS_TY_USIZE), idx.value.w);
+        unsigned eq_ok = label();
+        branch(OP_BRNZ, cmp(CC_LO, i, len_a), eq_ok);
+        write_slot(res.value.w, num(1));
+        jump(done);
+        mark(eq_ok);
+        Value va = fetch(l, el, indexed(l, a.w, el, i), 0);
+        Value vb = fetch(l, el, indexed(l, b.w, el, i), 0);
+        Wire elem_eq = binary(l, RS_BIN_EQ, va, vb).w;
+        branch(OP_BRZ, elem_eq, done);
+        write_slot(idx.value.w, op2(OP_ADD, i, num(1)));
+        jump(loop);
+        mark(done);
+        Wire out = read_slot(scalar(RS_TY_BOOL), res.value.w);
+        if (op == RS_BIN_NEQ) out = op1(OP_LNOT, out);
+        return value(scalar(RS_TY_BOOL), out);
+    }
     if (record(l, t) || record(l, b.type) || pair(b.type) || pair(t) ||
         a.w == WIRE_NONE || b.w == WIRE_NONE)
         cf_micro_diag_error_at(l->span.line, l->span.col, "expected scalar operands");
