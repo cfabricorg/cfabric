@@ -171,7 +171,6 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
     if (!count) { snprintf(err, errcap, "link: no input objects"); return false; }
 
     uint16_t machine = mods[0].machine;
-    bool is64 = mods[0].is64;
     for (uint32_t i = 1; i < count; i++) {
         if (mods[i].machine != machine) {
             snprintf(err, errcap, "link: mixed architectures (%u vs %u)",
@@ -184,7 +183,13 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
         snprintf(err, errcap, "link: no relocation support for ELF machine %u", machine);
         return false;
     }
-    (void)is64;
+    for (uint32_t i = 0; i < count; i++) {
+        if (mods[i].is64 != target->is64 || mods[i].big_endian != target->big_endian) {
+            snprintf(err, errcap, "link: %s: wrong ELF class or byte order for %s",
+                     mods[i].name, target->name);
+            return false;
+        }
+    }
 
     glob_reset();
 
@@ -210,7 +215,7 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
             } else if (rank == 1 && e->common) {
                 if (s->size > e->size) e->size = s->size;
                 if (s->value > e->alignv) e->alignv = s->value;
-            } else if (rank == e->rank && rank >= 2) {
+            } else if (rank == e->rank && rank == 3) {
                 snprintf(err, errcap, "link: multiple definition of '%s'", s->name);
                 glob_reset();
                 return false;
@@ -376,6 +381,11 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
         }
         if (e->common) { e->resolvable = true; continue; }
         CfLinkSymbol *s = &mods[e->module].symbols[e->sym];
+        if (s->shndx == CF_LINK_SHN_ABS) {
+            e->addr = s->value;
+            e->resolvable = true;
+            continue;
+        }
         CfLinkSection *sc = (s->shndx < mods[e->module].section_count)
                           ? &mods[e->module].sections[s->shndx] : NULL;
         if (!sc || sc->discarded) { e->resolvable = false; continue; }
@@ -432,21 +442,30 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
             CfLinkReloc *rl = &m->relocs[r];
             if (rl->sect >= m->section_count) continue;
             CfLinkSection *sc = &m->sections[rl->sect];
-            if (!sec_kept(sc)) continue;
+            if (!sec_kept(sc) || !rl->type) continue;
             if (rl->sym >= m->symbol_count) {
                 snprintf(err, errcap, "link: %s: relocation references symbol %u out of range",
                          m->name, rl->sym);
                 goto done;
             }
             CfLinkSymbol *sy = &m->symbols[rl->sym];
-            if (!sy->defined) {
-                if (sy->bind == CF_LINK_WEAK) continue;
+            bool relative = machine == CF_LINK_EM_S390 && rl->type == 12;
+            if (relative && rl->sym != 0) {
+                snprintf(err, errcap, "link: %s: R_390_RELATIVE requires symbol zero", m->name);
+                goto done;
+            }
+            if (!relative && !sy->defined && sy->bind != CF_LINK_WEAK) {
                 snprintf(err, errcap, "link: %s: undefined symbol '%s'",
                          m->name, sy->name[0] ? sy->name : "?");
                 goto done;
             }
-            uint64_t need = target->is64 ? 8u : 4u;
-            if (rl->offset + need > sc->size) {
+            uint64_t need = target->field_size ? target->field_size(rl->type) : (target->is64 ? 8u : 4u);
+            if (!need) {
+                snprintf(err, errcap, "link: %s: unsupported %s relocation type %u",
+                         m->name, target->name, rl->type);
+                goto done;
+            }
+            if (sc->type == CF_LINK_SEC_NOBITS || rl->offset > sc->size || need > sc->size - rl->offset) {
                 snprintf(err, errcap, "link: %s: relocation at %llu outside section",
                          m->name, (unsigned long long)rl->offset);
                 goto done;
@@ -459,9 +478,10 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
                         m->name, rl->sect, (unsigned long long)rl->offset, rl->sym,
                         sy->name, rl->type, (long long)rl->addend,
                         (unsigned long long)P, (unsigned long long)sy->resolved);
-            if (!target->apply(loc, rl->type, sy->resolved, rl->addend, P)) {
-                snprintf(err, errcap, "link: %s: unsupported %s relocation type %u",
-                         m->name, target->name, rl->type);
+            if (!target->apply(loc, rl->type, relative ? text_base : sy->resolved, rl->addend, P)) {
+                snprintf(err, errcap, "link: %s: %s %s relocation type %u",
+                         m->name, target->field_size ? "misaligned or out-of-range" : "unsupported",
+                         target->name, rl->type);
                 goto done;
             }
         }
@@ -500,9 +520,10 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
         for (uint32_t si = 0; si < mods[mi].symbol_count; si++) {
             CfLinkSymbol *s = &mods[mi].symbols[si];
             if (s->bind == CF_LINK_LOCAL || !s->defined || !s->name[0]) continue;
+            if (machine == CF_LINK_EM_S390 && s->shndx == CF_LINK_SHN_UNDEF) continue;
             bool dup = false;
             for (uint32_t k = 0; k < nouts; k++)
-                if (strcmp(outs[k].name, s->name) == 0) { dup = true; break; }
+                if (outs[k].bind != CF_LINK_LOCAL && strcmp(outs[k].name, s->name) == 0) { dup = true; break; }
             if (!dup) ADD_OUT(s->name, s->resolved, s->size, s->bind, s->type);
         }
     for (uint32_t i = 0; i < opts->ndefsyms; i++) {
@@ -515,6 +536,10 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
     CfLinkImage img;
     memset(&img, 0, sizeof(img));
     img.target = target;
+    if (machine == CF_LINK_EM_S390) {
+        img.osabi = mods[0].osabi;
+        for (uint32_t mi = 0; mi < count; mi++) img.flags |= mods[mi].flags;
+    }
     img.entry = entry;
     img.text_addr = text_base; img.text = text; img.text_size = text_size;
     img.data_addr = data_base; img.data = data; img.data_file_size = data_file_size;
@@ -596,6 +621,7 @@ int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
     memset(&opts, 0, sizeof(opts));
     switch (mods[0].machine) {
     case 3:   opts.text_base = 0x00100000; break;   /* EM_386   */
+    case CF_LINK_EM_S390: opts.text_base = 0x01000000; break;
     case 183: opts.text_base = 0x40000000; break;   /* EM_AARCH64 */
     case 243: opts.text_base = 0x80000000; break;   /* EM_RISCV */
     default:

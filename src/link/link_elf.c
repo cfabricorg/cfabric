@@ -1,24 +1,26 @@
 /* ============================================================================
  * CFabric - Universal linker: ELF32/ELF64 object and ar archive reader
  * ========================================================================== */
-#include "link.h"
+#include "link_private.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* --- Bounds-checked little-endian reads ------------------------------------ */
+/* --- Bounds-checked ELF reads ------------------------------------ */
 static bool need(size_t off, size_t len, size_t size) {
     return off <= size && len <= size - off;
 }
-static uint16_t rd16(const uint8_t *p) {
-    return (uint16_t)(p[0] | (p[1] << 8));
+static uint16_t rd16(const uint8_t *p, bool be) {
+    return be ? (uint16_t)((p[0] << 8) | p[1]) : (uint16_t)(p[0] | (p[1] << 8));
 }
-static uint32_t rd32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+static uint32_t rd32(const uint8_t *p, bool be) {
+    uint32_t a = rd16(p, be), b = rd16(p + 2, be);
+    return be ? (a << 16) | b : a | (b << 16);
 }
-static uint64_t rd64(const uint8_t *p) {
-    return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32);
+static uint64_t rd64(const uint8_t *p, bool be) {
+    uint64_t a = rd32(p, be), b = rd32(p + 4, be);
+    return be ? (a << 32) | b : a | (b << 32);
 }
 
 static char *dup_range(const char *p, size_t n) {
@@ -73,7 +75,8 @@ static bool parse_elf(const uint8_t *d, size_t size, const char *label, CfLinkMo
         return false;
     }
     if (d[4] != 1 && d[4] != 2) { snprintf(err, errcap, "%s: bad ELF class", label); return false; }
-    if (d[5] != 1) { snprintf(err, errcap, "%s: only little-endian ELF is supported", label); return false; }
+    if (d[5] != 1 && d[5] != 2) { snprintf(err, errcap, "%s: bad ELF byte order", label); return false; }
+    bool be = d[5] == 2;
     bool is64 = d[4] == 2;
 
     uint16_t machine;
@@ -81,23 +84,30 @@ static bool parse_elf(const uint8_t *d, size_t size, const char *label, CfLinkMo
     uint32_t shnum, shstrndx;
     if (is64) {
         if (!need(0, 64, size)) { snprintf(err, errcap, "%s: truncated ELF header", label); return false; }
-        machine  = rd16(d + 18);
-        shoff    = rd64(d + 40);
-        shentsize = rd16(d + 58);
-        shnum    = rd16(d + 60);
-        shstrndx = rd16(d + 62);
+        machine  = rd16(d + 18, be);
+        shoff    = rd64(d + 40, be);
+        shentsize = rd16(d + 58, be);
+        shnum    = rd16(d + 60, be);
+        shstrndx = rd16(d + 62, be);
     } else {
         if (!need(0, 52, size)) { snprintf(err, errcap, "%s: truncated ELF header", label); return false; }
-        machine  = rd16(d + 18);
-        shoff    = rd32(d + 32);
-        shentsize = rd16(d + 46);
-        shnum    = rd16(d + 48);
-        shstrndx = rd16(d + 50);
+        machine  = rd16(d + 18, be);
+        shoff    = rd32(d + 32, be);
+        shentsize = rd16(d + 46, be);
+        shnum    = rd16(d + 48, be);
+        shstrndx = rd16(d + 50, be);
     }
     if (shentsize < (is64 ? 64u : 40u) || shnum == 0) {
         snprintf(err, errcap, "%s: unsupported ELF section table", label);
         return false;
     }
+    if (rd16(d + 16, be) != 1) {
+        snprintf(err, errcap, "%s: expected a relocatable ELF object", label);
+        return false;
+    }
+    m->big_endian = be;
+    m->osabi = d[7];
+    m->flags = rd32(d + (is64 ? 48 : 36), be);
     m->machine = machine;
     m->is64 = is64;
     if (!need((size_t)shoff, (size_t)shentsize * shnum, size)) {
@@ -110,17 +120,17 @@ static bool parse_elf(const uint8_t *d, size_t size, const char *label, CfLinkMo
     for (uint32_t i = 0; i < shnum; i++) {
         const uint8_t *p = d + shoff + (size_t)i * shentsize;
         if (is64) {
-            sh[i].name = rd32(p); sh[i].type = rd32(p + 4);
-            sh[i].flags = rd64(p + 8); sh[i].addr = rd64(p + 16);
-            sh[i].offset = rd64(p + 24); sh[i].size = rd64(p + 32);
-            sh[i].link = rd32(p + 40); sh[i].info = rd32(p + 44);
-            sh[i].addralign = rd64(p + 48); sh[i].entsize = rd64(p + 56);
+            sh[i].name = rd32(p, be); sh[i].type = rd32(p + 4, be);
+            sh[i].flags = rd64(p + 8, be); sh[i].addr = rd64(p + 16, be);
+            sh[i].offset = rd64(p + 24, be); sh[i].size = rd64(p + 32, be);
+            sh[i].link = rd32(p + 40, be); sh[i].info = rd32(p + 44, be);
+            sh[i].addralign = rd64(p + 48, be); sh[i].entsize = rd64(p + 56, be);
         } else {
-            sh[i].name = rd32(p); sh[i].type = rd32(p + 4);
-            sh[i].flags = rd32(p + 8); sh[i].addr = rd32(p + 12);
-            sh[i].offset = rd32(p + 16); sh[i].size = rd32(p + 20);
-            sh[i].link = rd32(p + 24); sh[i].info = rd32(p + 28);
-            sh[i].addralign = rd32(p + 32); sh[i].entsize = rd32(p + 36);
+            sh[i].name = rd32(p, be); sh[i].type = rd32(p + 4, be);
+            sh[i].flags = rd32(p + 8, be); sh[i].addr = rd32(p + 12, be);
+            sh[i].offset = rd32(p + 16, be); sh[i].size = rd32(p + 20, be);
+            sh[i].link = rd32(p + 24, be); sh[i].info = rd32(p + 28, be);
+            sh[i].addralign = rd32(p + 32, be); sh[i].entsize = rd32(p + 36, be);
         }
     }
 
@@ -180,7 +190,7 @@ static bool parse_elf(const uint8_t *d, size_t size, const char *label, CfLinkMo
         }
         uint64_t entsz = is64 ? 24 : 16;
         if (st->entsize) entsz = st->entsize;
-        if (entsz == 0 || !need((size_t)st->offset, (size_t)st->size, size)) {
+        if (entsz < (is64 ? 24u : 16u) || st->size % entsz || !need((size_t)st->offset, (size_t)st->size, size)) {
             free(sh); snprintf(err, errcap, "%s: bad symbol table", label); return false;
         }
         uint32_t count = (uint32_t)(st->size / entsz);
@@ -191,11 +201,11 @@ static bool parse_elf(const uint8_t *d, size_t size, const char *label, CfLinkMo
             const uint8_t *p = d + st->offset + (size_t)i * entsz;
             Sym s;
             if (is64) {
-                s.name = rd32(p); s.info = p[4]; s.other = p[5]; s.shndx = rd16(p + 6);
-                s.value = rd64(p + 8); s.size = rd64(p + 16);
+                s.name = rd32(p, be); s.info = p[4]; s.other = p[5]; s.shndx = rd16(p + 6, be);
+                s.value = rd64(p + 8, be); s.size = rd64(p + 16, be);
             } else {
-                s.name = rd32(p); s.value = rd32(p + 4); s.size = rd32(p + 8);
-                s.info = p[12]; s.other = p[13]; s.shndx = rd16(p + 14);
+                s.name = rd32(p, be); s.value = rd32(p + 4, be); s.size = rd32(p + 8, be);
+                s.info = p[12]; s.other = p[13]; s.shndx = rd16(p + 14, be);
             }
             CfLinkSymbol *o = &m->symbols[i];
             o->name = (str && s.name < strsize) ? dup_str((const char *)str + s.name) : dup_str("");
@@ -216,8 +226,14 @@ static bool parse_elf(const uint8_t *d, size_t size, const char *label, CfLinkMo
         if (rs->type != SHT_REL && rs->type != SHT_RELA) continue;
         bool rela = rs->type == SHT_RELA;
         uint64_t entsz = is64 ? (rela ? 24 : 16) : (rela ? 12 : 8);
+        if ((rs->entsize && (rs->entsize < entsz || rs->size % rs->entsize)) ||
+            rs->info >= shnum || !need((size_t)rs->offset, (size_t)rs->size, size)) {
+            free(sh); free(rels); snprintf(err, errcap, "%s: bad relocation table", label); return false;
+        }
+        if (machine == CF_LINK_EM_S390 && !rela) {
+            free(sh); free(rels); snprintf(err, errcap, "%s: s390x requires RELA relocations", label); return false;
+        }
         if (rs->entsize) entsz = rs->entsize;
-        if (entsz == 0 || !need((size_t)rs->offset, (size_t)rs->size, size)) continue;
         uint32_t target = rs->info;   /* section the relocs apply to */
         uint32_t n = (uint32_t)(rs->size / entsz);
         for (uint32_t r = 0; r < n; r++) {
@@ -226,24 +242,24 @@ static bool parse_elf(const uint8_t *d, size_t size, const char *label, CfLinkMo
             memset(&rel, 0, sizeof(rel));
             rel.sect = (uint16_t)target;
             if (is64) {
-                rel.offset = rd64(p);
-                uint64_t info = rd64(p + 8);
+                rel.offset = rd64(p, be);
+                uint64_t info = rd64(p + 8, be);
                 rel.sym = (uint32_t)(info >> 32);
                 rel.type = (uint32_t)(info & 0xffffffffu);
-                rel.addend = rela ? (int64_t)rd64(p + 16) : 0;
+                rel.addend = rela ? (int64_t)rd64(p + 16, be) : 0;
             } else {
-                rel.offset = rd32(p);
-                uint32_t info = rd32(p + 4);
+                rel.offset = rd32(p, be);
+                uint32_t info = rd32(p + 4, be);
                 rel.sym = info >> 8;
                 rel.type = info & 0xffu;
-                rel.addend = rela ? (int32_t)rd32(p + 8) : 0;
+                rel.addend = rela ? (int32_t)rd32(p + 8, be) : 0;
             }
             /* REL addends live in the relocated field. */
             if (!rela && target < shnum && sh[target].type == SHT_PROGBITS &&
                 need((size_t)sh[target].offset, (size_t)sh[target].size, size) &&
                 rel.offset + (is64 ? 8u : 4u) <= sh[target].size) {
                 const uint8_t *f = d + sh[target].offset + rel.offset;
-                rel.addend = is64 ? (int64_t)rd64(f) : (int64_t)(int32_t)rd32(f);
+                rel.addend = is64 ? (int64_t)rd64(f, be) : (int64_t)(int32_t)rd32(f, be);
             }
             if (relcount == relcap) {
                 relcap = relcap ? relcap * 2 : 256;

@@ -4,6 +4,16 @@
 
 #include "link.h"
 
+#define CF_LINK_EM_S390 22u
+#define CF_LINK_OSABI_STANDALONE 255u
+
+static inline void link_store(uint8_t *p, uint64_t value, unsigned size, bool be) {
+    for (unsigned i = 0; i < size; i++) {
+        p[be ? size - 1 - i : i] = (uint8_t)value;
+        value >>= 8;
+    }
+}
+
 typedef struct {
     const char *name;
     uint64_t    addr;
@@ -14,6 +24,8 @@ typedef struct {
 
 typedef struct {
     const CfLinkTarget *target;
+    uint8_t             osabi;
+    uint32_t            flags;
     uint64_t            entry;
     uint64_t            text_addr;
     const uint8_t      *text;

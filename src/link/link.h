@@ -77,6 +77,9 @@ typedef struct {
     char          *name;   /* archive member / object name, for diagnostics */
     uint16_t       machine;/* ELF e_machine */
     bool           is64;
+    bool           big_endian;
+    uint8_t        osabi;
+    uint32_t       flags;  /* ELF e_flags */
     bool           from_archive; /* only pulled when it satisfies a reference */
     CfLinkSection *sections; uint32_t section_count;
     CfLinkSymbol  *symbols;  uint32_t symbol_count;
@@ -92,7 +95,9 @@ typedef struct {
     const char     *name;
     uint16_t        machine;   /* ELF e_machine */
     bool            is64;
+    bool            big_endian;
     CfLinkApplyFn   apply;
+    unsigned      (*field_size)(uint32_t type); /* NULL for word-sized fields */
 } CfLinkTarget;
 
 /* Linker-defined symbol (like ld --defsym).  `expr` selects a layout value:

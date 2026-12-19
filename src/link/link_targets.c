@@ -4,7 +4,7 @@
  * Each applier patches one relocated field.  The driver supplies S (resolved
  * symbol address), A (addend) and P (address of the field).
  * ========================================================================== */
-#include "link.h"
+#include "link_private.h"
 
 #include <string.h>
 
@@ -170,12 +170,57 @@ static bool apply_arm(uint8_t *loc, uint32_t type, uint64_t S, int64_t A, uint64
     }
 }
 
+/* --- s390x (big-endian ELF64, explicit addends) ---------------------------- */
+static unsigned s390x_field_size(uint32_t type) {
+    switch (type) {
+    case 1: return 1;                           /* R_390_8 */
+    case 3: case 16: case 17: case 18: return 2;
+    case 4: case 5: case 8: case 19: case 20: return 4;
+    case 10: case 11: case 12: case 22: case 23: case 25: return 8;
+    default: return 0;
+    }
+}
+
+static bool apply_s390x(uint8_t *loc, uint32_t type, uint64_t S, int64_t A, uint64_t P) {
+    unsigned size = s390x_field_size(type);
+    uint64_t value = S + (uint64_t)A;
+    switch (type) {
+    case 0: return true;
+    case 1: case 3: case 4:                 /* R_390_8/16/32 */
+        if (value >= (UINT64_C(1) << (8 * size))) return false;
+        break;
+    case 10: case 11:                       /* GLOB_DAT, JMP_SLOT (static binding) */
+    case 12:                                /* RELATIVE: driver supplies B as S */
+    case 22:                                /* R_390_64 */
+        break;
+    case 5: case 8: case 16:                /* PC32, PLT32, PC16 */
+    case 17: case 18: case 19: case 20:     /* PC/PLT16DBL, PC/PLT32DBL */
+    case 23: case 25: {                     /* PC64, PLT64 */
+        /* P is the address of the displacement. The instruction's +2
+         * correction is already present in A for BRASL, BRCL and LARL. */
+        int64_t delta = (int64_t)(value - P);
+        if (type >= 17 && type <= 20) {
+            if (delta % 2) return false;
+            delta /= 2;
+        }
+        if ((size == 4 && (delta < INT32_MIN || delta > INT32_MAX)) ||
+            (size == 2 && (delta < INT16_MIN || delta > INT16_MAX))) return false;
+        value = (uint64_t)delta;
+        break;
+    }
+    default: return false;
+    }
+    link_store(loc, value, size, true);
+    return true;
+}
+
 /* --- Target table ---------------------------------------------------------- */
 static const CfLinkTarget s_targets[] = {
-    { "i386",            3,   false, apply_x86   },
-    { "arm",             40,  false, apply_arm   },
-    { "aarch64",         183, true,  apply_arm64 },
-    { "riscv64",         243, true,  apply_rv64  },
+    { "i386",     3,               false, false, apply_x86,   NULL },
+    { "arm",      40,              false, false, apply_arm,   NULL },
+    { "aarch64",  183,             true,  false, apply_arm64, NULL },
+    { "riscv64",  243,             true,  false, apply_rv64,  NULL },
+    { "s390x",    CF_LINK_EM_S390, true,  true,  apply_s390x, s390x_field_size },
 };
 
 const CfLinkTarget *cf_link_target_for_machine(uint16_t machine) {
