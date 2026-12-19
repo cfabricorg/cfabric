@@ -58,8 +58,11 @@ static bool pass_loop_unroll(IPCore *core) {
                 const Node *kn = &g_cf.nodes[k];
                 if (kn->flags & FLAG_DEAD) continue;
                 uint8_t kop = kn->op;
-                if (kop == OP_BR_CMP && (uint32_t)kn->imm == hdr_lbl &&
-                    (kn->aux == CC_NE || kn->aux == CC_LT)) {
+                if ((kop == OP_BR_CMP && (uint32_t)kn->imm == hdr_lbl &&
+                     (kn->aux == CC_NE || kn->aux == CC_LT || kn->aux == CC_LO)) ||
+                    (kop == OP_BR_CMP_IMM && (uint32_t)kn->imm == hdr_lbl &&
+                     (kn->aux == CC_LT || kn->aux == CC_LO) &&
+                     (int16_t)kn->next >= 4)) {
                     back = k;
                     break;
                 }
@@ -81,42 +84,77 @@ static bool pass_loop_unroll(IPCore *core) {
             }
             if (ok && back > i + 1 && live_cnt >= 4) {
                 const Node *bn = &g_cf.nodes[back];
+                bool is_imm_bnd = (bn->op == OP_BR_CMP_IMM);
+                int32_t imm_bnd = is_imm_bnd ? (int32_t)(int16_t)bn->next : 0;
                 uint16_t lhs = bn->in0, rhs = bn->in1;
                 int iv_slot = -1, bnd_slot = -1;
+                bool iv_from_rd = false;
                 uint16_t iv_inc_w = lhs;
-                if (lhs > i && lhs < back && rhs != WIRE_NONE && rhs < back) {
+                if (lhs > i && lhs < back &&
+                    (is_imm_bnd || (rhs != WIRE_NONE && rhs < back))) {
                     const Node *ln = &g_cf.nodes[lhs];
-                    const Node *rn = &g_cf.nodes[rhs];
-                    if (ln->op == OP_SXTW && ln->in0 > i && ln->in0 < back) {
+                    if ((ln->op == OP_SXTW || ln->op == OP_UXTW) &&
+                        ln->in0 > i && ln->in0 < back) {
                         iv_inc_w = ln->in0;
                         ln = &g_cf.nodes[iv_inc_w];
                     }
-                    if (rn->op == OP_SXTW && rn->in0 != WIRE_NONE && rn->in0 < back) {
-                        rn = &g_cf.nodes[rn->in0];
-                    }
-                    if (ln->op == OP_ADD_IMM && ln->imm == 1 &&
-                        ln->in0 > i && ln->in0 < back &&
-                        g_cf.nodes[ln->in0].op == OP_FFLOP_RD &&
-                        rn->op == OP_FFLOP_RD) {
-                        iv_slot = g_cf.nodes[ln->in0].imm;
-                        bnd_slot = rn->imm;
+                    if (is_imm_bnd) {
+                        if (ln->op == OP_ADD_IMM && ln->imm == 1 &&
+                            ln->in0 > i && ln->in0 < back &&
+                            g_cf.nodes[ln->in0].op == OP_FFLOP_RD) {
+                            iv_slot = g_cf.nodes[ln->in0].imm;
+                        } else if (ln->op == OP_FFLOP_RD) {
+                            iv_slot = ln->imm;
+                            iv_from_rd = true;
+                        }
+                    } else {
+                        const Node *rn = &g_cf.nodes[rhs];
+                        if ((rn->op == OP_SXTW || rn->op == OP_UXTW) &&
+                            rn->in0 != WIRE_NONE && rn->in0 < back) {
+                            rn = &g_cf.nodes[rn->in0];
+                        }
+                        if (ln->op == OP_ADD_IMM && ln->imm == 1 &&
+                            ln->in0 > i && ln->in0 < back &&
+                            g_cf.nodes[ln->in0].op == OP_FFLOP_RD &&
+                            rn->op == OP_FFLOP_RD) {
+                            iv_slot = g_cf.nodes[ln->in0].imm;
+                            bnd_slot = rn->imm;
+                        }
                     }
                 }
-                if (iv_slot >= 0 && bnd_slot >= 0 && iv_slot != bnd_slot &&
-                    !core->slots[iv_slot].is_fp && !core->slots[bnd_slot].is_fp) {
+                if (iv_slot >= 0 && (is_imm_bnd || (bnd_slot >= 0 && iv_slot != bnd_slot)) &&
+                    !core->slots[iv_slot].is_fp && (is_imm_bnd || !core->slots[bnd_slot].is_fp)) {
                     int iv_wr = 0;
+                    uint32_t iv_wr_pos = 0;
                     for (uint32_t k = i + 1; k < back && ok; k++) {
                         const Node *kn = &g_cf.nodes[k];
                         if (kn->flags & FLAG_DEAD) continue;
                         if (kn->op == OP_FFLOP_WR) {
-                            if (kn->imm == bnd_slot) { ok = false; break; }
+                            if (!is_imm_bnd && kn->imm == bnd_slot) { ok = false; break; }
                             if (kn->imm == iv_slot) {
-                                if (kn->in0 != lhs && kn->in0 != iv_inc_w) { ok = false; break; }
+                                if (iv_from_rd) {
+                                    uint16_t vw = kn->in0;
+                                    if (vw == WIRE_NONE || vw <= i || vw >= k) { ok = false; break; }
+                                    const Node *vn = &g_cf.nodes[vw];
+                                    if ((vn->op == OP_SXTW || vn->op == OP_UXTW) &&
+                                        vn->in0 > i && vn->in0 < vw) {
+                                        vn = &g_cf.nodes[vn->in0];
+                                    }
+                                    if (vn->op != OP_ADD_IMM || vn->imm != 1 ||
+                                        vn->in0 <= i || vn->in0 >= back ||
+                                        g_cf.nodes[vn->in0].op != OP_FFLOP_RD ||
+                                        g_cf.nodes[vn->in0].imm != iv_slot) {
+                                        ok = false; break;
+                                    }
+                                } else if (kn->in0 != lhs && kn->in0 != iv_inc_w) {
+                                    ok = false; break;
+                                }
+                                iv_wr_pos = k;
                                 iv_wr++;
                             }
                         }
                     }
-                    if (ok && iv_wr == 1) {
+                    if (ok && iv_wr == 1 && (!iv_from_rd || lhs > iv_wr_pos)) {
                         for (uint32_t k = back + 1; k < end && ok; k++) {
                             const Node *kn = &g_cf.nodes[k];
                             if (kn->flags & FLAG_DEAD) continue;
@@ -134,11 +172,18 @@ static bool pass_loop_unroll(IPCore *core) {
                         uint32_t l_epi_chk = cf_new_label(0);
                         uint32_t l_done    = cf_new_label(0);
 
-                        uint16_t iv0  = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, iv_slot);
-                        uint16_t bnd0 = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, bnd_slot);
-                        uint16_t rem0 = inl_emit(&out_cnt, OP_SUB, FLAG_PURE, 0, bnd0, iv0, WIRE_NONE, 0);
-                        uint16_t c4_0 = inl_emit(&out_cnt, OP_CONST, FLAG_PURE | FLAG_NONNEG, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cf_add_const(4));
-                        inl_emit(&out_cnt, OP_BR_CMP, 0, CC_LT, rem0, c4_0, WIRE_NONE, (int32_t)l_epi_chk);
+                        uint8_t cmp_ge = (bn->aux == CC_LO) ? CC_HS : CC_GE;
+                        if (is_imm_bnd) {
+                            uint16_t iv0 = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, iv_slot);
+                            uint16_t b = inl_emit(&out_cnt, OP_BR_CMP_IMM, 0, cmp_ge, iv0, WIRE_NONE, WIRE_NONE, (int32_t)l_epi_chk);
+                            s_inl_buf[b].next = (uint16_t)(int16_t)(imm_bnd - 3);
+                        } else {
+                            uint16_t iv0  = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, iv_slot);
+                            uint16_t bnd0 = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, bnd_slot);
+                            uint16_t rem0 = inl_emit(&out_cnt, OP_SUB, FLAG_PURE, 0, bnd0, iv0, WIRE_NONE, 0);
+                            uint16_t c4_0 = inl_emit(&out_cnt, OP_CONST, FLAG_PURE | FLAG_NONNEG, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cf_add_const(4));
+                            inl_emit(&out_cnt, OP_BR_CMP, 0, (bn->aux == CC_LO) ? CC_LO : CC_LT, rem0, c4_0, WIRE_NONE, (int32_t)l_epi_chk);
+                        }
 
                         inl_emit(&out_cnt, OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_unroll);
                         for (int rep = 0; rep < 4; rep++) {
@@ -156,16 +201,28 @@ static bool pass_loop_unroll(IPCore *core) {
                                 rewrite_node(out_cnt++, kn, k);
                             }
                         }
-                        uint16_t iv1  = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, iv_slot);
-                        uint16_t bnd1 = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, bnd_slot);
-                        uint16_t rem1 = inl_emit(&out_cnt, OP_SUB, FLAG_PURE, 0, bnd1, iv1, WIRE_NONE, 0);
-                        uint16_t c4_1 = inl_emit(&out_cnt, OP_CONST, FLAG_PURE | FLAG_NONNEG, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cf_add_const(4));
-                        inl_emit(&out_cnt, OP_BR_CMP, 0, CC_GE, rem1, c4_1, WIRE_NONE, (int32_t)l_unroll);
+                        if (is_imm_bnd) {
+                            uint16_t iv1 = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, iv_slot);
+                            uint16_t b = inl_emit(&out_cnt, OP_BR_CMP_IMM, 0, bn->aux, iv1, WIRE_NONE, WIRE_NONE, (int32_t)l_unroll);
+                            s_inl_buf[b].next = (uint16_t)(int16_t)(imm_bnd - 3);
+                        } else {
+                            uint16_t iv1  = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, iv_slot);
+                            uint16_t bnd1 = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, bnd_slot);
+                            uint16_t rem1 = inl_emit(&out_cnt, OP_SUB, FLAG_PURE, 0, bnd1, iv1, WIRE_NONE, 0);
+                            uint16_t c4_1 = inl_emit(&out_cnt, OP_CONST, FLAG_PURE | FLAG_NONNEG, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cf_add_const(4));
+                            inl_emit(&out_cnt, OP_BR_CMP, 0, cmp_ge, rem1, c4_1, WIRE_NONE, (int32_t)l_unroll);
+                        }
 
                         inl_emit(&out_cnt, OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l_epi_chk);
-                        uint16_t iv2  = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, iv_slot);
-                        uint16_t bnd2 = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, bnd_slot);
-                        inl_emit(&out_cnt, OP_BR_CMP, 0, invert_cc(bn->aux), iv2, bnd2, WIRE_NONE, (int32_t)l_done);
+                        if (is_imm_bnd) {
+                            uint16_t iv2 = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, iv_slot);
+                            uint16_t b = inl_emit(&out_cnt, OP_BR_CMP_IMM, 0, invert_cc(bn->aux), iv2, WIRE_NONE, WIRE_NONE, (int32_t)l_done);
+                            s_inl_buf[b].next = (uint16_t)(int16_t)imm_bnd;
+                        } else {
+                            uint16_t iv2  = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, iv_slot);
+                            uint16_t bnd2 = inl_emit(&out_cnt, OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, bnd_slot);
+                            inl_emit(&out_cnt, OP_BR_CMP, 0, invert_cc(bn->aux), iv2, bnd2, WIRE_NONE, (int32_t)l_done);
+                        }
 
                         inl_emit(&out_cnt, OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)hdr_lbl);
                         for (uint32_t k = i + 1; k <= back; k++) {
