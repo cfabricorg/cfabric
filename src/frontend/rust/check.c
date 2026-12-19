@@ -800,6 +800,27 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         if (recv->type == RS_TY_SLICE &&
             e->u.method_call.args.count == 1 &&
+            recv->struct_id >= 0 && (size_t)recv->struct_id < ctx->mod->slice_count &&
+            ((e->u.method_call.name_len == 3 &&
+              memcmp(e->u.method_call.name, "get", 3) == 0) ||
+             (e->u.method_call.name_len == 7 &&
+              memcmp(e->u.method_call.name, "get_mut", 7) == 0))) {
+            const RsSliceDef *sl = &ctx->mod->slices[recv->struct_id];
+            bool is_mut = (e->u.method_call.name_len == 7);
+            char obuf[64];
+            int on = snprintf(obuf, sizeof(obuf), "Option__%s", rs_type_name(sl->elem_type));
+            int oeid = (on > 0) ? rs_find_enum(ctx->mod, obuf, (size_t)on) : -1;
+            if (oeid >= 0) {
+                e->type = RS_TY_ENUM;
+                e->struct_id = oeid;
+            } else {
+                e->type = RS_TY_PTR;
+                e->struct_id = rs_intern_ptr(ctx->mod, sl->elem_type, sl->elem_struct_id, is_mut);
+            }
+            break;
+        }
+        if (recv->type == RS_TY_SLICE &&
+            e->u.method_call.args.count == 1 &&
             ((e->u.method_call.name_len == 15 &&
               memcmp(e->u.method_call.name, "copy_from_slice", 15) == 0) ||
              (e->u.method_call.name_len == 16 &&
