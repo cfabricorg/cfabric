@@ -338,7 +338,14 @@ shared CORE GC unit:
   their prefix.
 - The native C runtime's boxed operator helpers are small static functions
   rather than branching macros, avoiding per-expression temporary-local growth
-  in very large functions while preserving numeric fast paths.
+  in very large functions while preserving numeric fast paths. Hot dispatch
+  and value paths are inlined: shadow-root push/pop and field/range-index
+  validation, `Fiber.call`/`Fiber.yield` and `Fiber.call` call-site lookup,
+  list `iterate`/`iteratorValue` fast paths used by generated `for-in` loops
+  and `Sequence` combinators, and fast acceptance of common value-type map
+  keys. GC-stress collection remains a full trace/sweep before allocations, so
+  the two upstream allocation-pathology tests still intentionally hit the
+  5-second stress timeout rather than weakening collection coverage.
 - `WrnObj` has a class pointer, field count and inline `WrnVal` field storage.
 - Module imports are resolved at compile time through the shared host path
   helpers in `src/frontend/module_path.c` (relative to the importer path, with
