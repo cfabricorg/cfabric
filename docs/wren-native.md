@@ -213,11 +213,11 @@ Explicitly outside this slice:
 - Underscore-prefixed member access (for example upstream's internal
   `String.byteCount_`/`String.byteAt_` primitives) remains reserved by the
   native slice: `_` names are treated as class-private fields/methods.
-- Active native guard deoptimization. The runtime prototype VM tier and its
-  call hooks are present and used by `meta`-compiled code, but compiled native
-  numeric/boxed guards still terminate with a `wren-native: runtime error: ...`
-  diagnostic and exit code 70 on failure instead of deoptimizing into the VM
-  in this pass.
+- Full mid-frame deoptimization of arbitrary optimized boxed code. Numeric
+  fast methods fall back to their compact bytecode prototypes, but other
+  compiled code is not relocated/resumed mid-frame; incompatible runtime
+  values raise the normal `wren-native: runtime error: ...` diagnostic and
+  exit code 70.
 - Verilog/HLS generation. Use MicroWren for synthesizable programs.
 
 ## Runtime, GC and dispatch
@@ -401,9 +401,13 @@ compiler/interpreter entirely.
   ternary expressions, compound assignments and direct static calls, and keeps exact
   runtime-error diagnostics. `CF_WREN_NATIVE_FORCE_DEOPT=1` forces optimized
   wrappers through the bytecode path for differential and GC-stress testing;
-  programs with no numeric fast methods omit the deopt runtime entirely, and
-  `meta` programs keep the prototype VM tier so the C frontend netlist budget is
-  not exceeded.
+  programs with no numeric fast methods omit the deopt runtime entirely.
+- **Shared bytecode runtime**: the dynamic `meta` prototype interpreter and the
+  numeric deopt interpreter live in one runtime source and share
+  `WrnBcProto`/`WrnBcExec` entry, root/stack lifecycle and runtime helpers;
+  `meta` programs now also keep their numeric fast methods/deopt tier, with the
+  shared root push/pop helpers emitted out of line to stay inside the C
+  frontend netlist node budget.
 - **Numeric instance methods and fields**: static methods, instance methods,
   getters, setters and field-only constructors specialize when their
   parameters/fields are numeric. Instance wrappers guard receiver class
@@ -495,8 +499,8 @@ includes:
   read/write and persistent runtime declarations, imported-module context,
   `Meta.getModuleVariables` ordering and runtime-added names, compile-error and
   wrong-type/missing-module error paths, runtime closure interop with compiled
-  code, GC stress and a standalone `-o` executable compiled/run without host
-  tooling,
+  code, numeric fast-path guard hit/miss and forced-deopt runs, GC stress and a
+  standalone `-o` executable compiled/run without host tooling,
 - inheritance/super constructors and methods, setters, and binary/prefix
   operator methods,
 - numeric-specialization guard fallback (`id(7)`, `id("text")`, numeric/string
@@ -547,9 +551,9 @@ execution time as the dominant AOT-total component. See
 
 ## Next steps
 
-1. Share one bytecode instruction set/emitter between the dynamic `meta` VM
-   and the numeric deopt VM, and extend deopt to full mid-frame state transfer
-   for arbitrary optimized code.
+1. Finish unifying the bytecode instruction encoding/emitter between the
+   dynamic `meta` VM and compact numeric deopt (one opcode set/decoder), and
+   extend deopt to full mid-frame state transfer for arbitrary optimized code.
 2. Further performance work: reuse deopt bytecode for complex constructor/setter
    control flow, and keep the AOT link path and generated-runtime fragments lean
    without changing observable Wren semantics.

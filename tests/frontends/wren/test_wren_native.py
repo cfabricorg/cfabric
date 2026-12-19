@@ -1669,6 +1669,8 @@ class MetaMod {
             'System.print("varsFull " + Meta.getModuleVariables("%s").toString)' % meta_main[:-5],
             'System.print("evalNull " + Meta.eval("g = g + 1").toString)',
             'System.print("gAfter " + g.toString)',
+            'var strBase = Base.new("str")',
+            'System.print("metaFastFallback " + strBase.x)',
             'var badExpr = Meta.compileExpression("1 +")',
             'System.print("badExpr " + badExpr.toString)',
             'var badName = Meta.compile("return nope")',
@@ -1693,6 +1695,13 @@ class MetaMod {
             print(f"FAIL meta GC stress: rc={rg.returncode} "
                   f"out={rg.stdout!r} err={rg.stderr!r}")
             return 1
+        rf = run([CFABRIC, "--lang=wren-native", meta_main],
+                 env={"CF_WREN_NATIVE_FORCE_DEOPT": "1",
+                      "CF_WREN_NATIVE_GC_STRESS": "1"})
+        if rf.returncode != 0 or rf.stdout != expected_meta:
+            print(f"FAIL meta forced deopt: rc={rf.returncode} "
+                  f"out={rf.stdout!r} exp={expected_meta!r} err={rf.stderr!r}")
+            return 1
         meta_exe = os.path.join(tmp, "meta_exe")
         rc = run([CFABRIC, "--lang=wren-native", "-o", meta_exe, meta_main],
                  env={"PATH": "/nonexistent"})
@@ -1706,7 +1715,13 @@ class MetaMod {
             print(f"FAIL meta standalone run: rc={rexe.returncode} "
                   f"out={rexe.stdout!r} err={rexe.stderr!r}")
             return 1
-        print("PASS optional meta module (eval/compile/VM/inheritance; GC stress; standalone -o)")
+        rfd = run([meta_exe], env={"PATH": "/nonexistent",
+                                   "CF_WREN_NATIVE_FORCE_DEOPT": "1"})
+        if rfd.returncode != 0 or rfd.stdout != expected_meta:
+            print(f"FAIL meta standalone forced deopt: rc={rfd.returncode} "
+                  f"out={rfd.stdout!r} err={rfd.stderr!r}")
+            return 1
+        print("PASS optional meta module (eval/compile/VM/inheritance; numeric fast/forced deopt; GC stress; standalone -o)")
 
         meta_errors = os.path.join(tmp, "meta_errors.wren")
         with open(meta_errors, "w") as f:

@@ -980,12 +980,16 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "typedef WrnVal (*WrnFn)(WrnVal, int, WrnVal *);\n"
         "typedef WrnVal (*WrnClosureFn)(WrnClosure *, int, WrnVal *);\n"
         "typedef struct WrnBcConst { int tag; int bval; double num; } WrnBcConst;\n"
+        "typedef struct WrnBcInsn {\n"
+        "    int op; int a, b, c; double d; const char *s; void *ptr;\n"
+        "} WrnBcInsn;\n"
         "typedef struct WrnBcProto {\n"
         "    const unsigned char *code; int ncode;\n"
         "    const WrnBcConst *consts; int nconsts;\n"
         "    const WrnFn *fns; int nfns;\n"
         "    int nlocals; int nparams; int is_instance;\n"
-        "} WrnBcProto;\n\n"
+        "    const WrnBcInsn *ins; int nins; int capins;\n"
+        "} WrnBcProto;\n"
         "struct WrnStr {\n"
         "    size_t length;\n"
         "    uint64_t hash;\n"
@@ -1056,7 +1060,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        WrnEntry *entry;\n"
         "        WrnEnv *env;\n"
         "    } u;\n"
-        "};\n\n"
+        "};\n"
+        "static WrnVal wrn_bc_exec_shared(WrnBcProto *p, void *frame, void *env,\n"
+        "                                 WrnVal self, int argc, WrnVal *argv);\n\n"
         "struct WrnFiber {\n"
         "    WrnVal fn;\n"
         "    WrnVal arg;\n"
@@ -1188,14 +1194,13 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    wrn_root_cap = f->root_cap;\n"
         "}\n"
         "#endif\n"
-        "#define wrn_root_push(slot) do { \\\n"
-        "    if (wrn_root_top >= wrn_root_cap) wrn_root_grow(); \\\n"
-        "    wrn_root_slots[wrn_root_top++] = (slot); \\\n"
-        "} while (0)\n"
-        "#define wrn_root_pop_to(base) do { \\\n"
-        "    size_t wrn_rb_ = (base); \\\n"
-        "    if (wrn_rb_ <= wrn_root_top) wrn_root_top = wrn_rb_; \\\n"
-        "} while (0)\n"
+        "static void wrn_root_push(WrnVal *slot) {\n"
+        "    if (wrn_root_top >= wrn_root_cap) wrn_root_grow();\n"
+        "    wrn_root_slots[wrn_root_top++] = slot;\n"
+        "}\n"
+        "static void wrn_root_pop_to(size_t base) {\n"
+        "    if (base <= wrn_root_top) wrn_root_top = base;\n"
+        "}\n"
         "static void wrn_gc_set_globals(WrnVal **roots, int count) {\n"
         "    wrn_gc_globals = roots;\n"
         "    wrn_gc_nglobals = count;\n"
@@ -3397,7 +3402,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "}\n"
         "static WrnVal wrn_print0(int newline) { if (newline) fputc('\\n', stdout); return wrn_null(); }\n\n");
     if (g->feat_vm) mb_puts(o, wrn_vm_runtime_src);
-    if (g->feat_deopt) mb_puts(o, wrn_bc_runtime_src);
+    if (g->feat_vm || g->feat_deopt) mb_puts(o, wrn_bc_runtime_src);
 }
 
 static const char *wrn_binop_fn(WBinOp op) {
@@ -5533,8 +5538,8 @@ static void wrn_emit_bytecode_data(WrnCodegen *g, WProgram *program) {
                 mb_printf(g->out, "wrn_bc_fns_%d, %d, ", m->id, b->nfns);
             else
                 mb_puts(g->out, "0, 0, ");
-            mb_printf(g->out, "%d, %d, %d };\n", b->next_temp_slot, b->nparams,
-                      b->is_instance);
+            mb_printf(g->out, "%d, %d, %d, 0, 0, 0 };\n", b->next_temp_slot,
+                      b->nparams, b->is_instance);
         }
     }
     mb_puts(g->out, "\n");
@@ -5570,16 +5575,7 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
         if (program->classes[i]->native_kind == WRN_CLASS_NATIVE_META)
             g.feat_vm = 1;
     }
-    if (g.feat_vm) {
-        for (int i = 0; i < program->nclasses; i++) {
-            WClass *c = program->classes[i];
-            for (int j = 0; j < c->nmethods; j++) {
-                c->methods[j].native_numeric_fast = false;
-                c->methods[j].native_bytecode = 0;
-            }
-        }
-    }
-    for (int i = 0; i < program->nclasses && !g.feat_vm; i++) {
+    for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
         for (int j = 0; j < c->nmethods; j++)
             if (c->methods[j].native_numeric_fast) g.feat_deopt = 1;
