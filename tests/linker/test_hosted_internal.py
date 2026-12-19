@@ -37,10 +37,10 @@ def rosetta_works():
     return run(["arch", "-x86_64", "/usr/bin/true"]).returncode == 0
 
 
-def run_exe(exe, arch=None):
+def run_exe(exe, arch=None, env=None):
     if arch == "x64" and host_arch() == "arm64":
-        return run(["arch", "-x86_64", exe])
-    return run([exe])
+        return run(["arch", "-x86_64", exe], env=env)
+    return run([exe], env=env)
 
 
 def check_macho(path, cpu_type, host_run_arch=None):
@@ -65,7 +65,8 @@ def check_elf(path, machine):
 
 
 def check_wren_output(out):
-    want = "hello 42\n[2, 4, 6]\n12\n42\ndone\nél\n"
+    want = ("hello 42\n[2, 4, 6]\n12\n42\ndone\nél\n"
+            "inner\nouter:inner-done\n1398\n5\n")
     assert out == want, repr(out)
 
 
@@ -81,6 +82,43 @@ var f = Fiber.new {|x|
 System.print(f.call(21))
 System.print(f.call())
 System.print("héllo"[1..3])
+var nested = Fiber.new {
+  var inner = Fiber.new {
+    Fiber.yield("inner")
+    return "inner-done"
+  }
+  Fiber.yield(inner.call())
+  return "outer:" + inner.call()
+}
+System.print(nested.call())
+System.print(nested.call())
+var stored = []
+var i = 0
+while (i < 12) {
+  var k = i
+  stored.add(Fiber.new {
+    Fiber.yield(k * 2)
+    return k + 100
+  })
+  i = i + 1
+}
+var total = 0
+for (sf in stored) {
+  total = total + sf.call()
+  total = total + sf.call()
+}
+System.print(total)
+class NumAcc {
+  construct new(v) { _v = v }
+  v { _v }
+  add(n) {
+    _v = _v + n
+    return _v
+  }
+}
+var na = NumAcc.new(2)
+na.add(3)
+System.print(na.v)
 '''
 
 C_CORE_SOURCE = r'''
@@ -114,6 +152,13 @@ def main():
         r = run([CF, "--lang=wren-native", "-o", exe, wren], env=NO_TOOLS)
         assert r.returncode == 0, r.stderr
         r = run_exe(exe)
+        assert r.returncode == 0, r.stderr
+        check_wren_output(r.stdout)
+        r = run_exe(exe, env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+        assert r.returncode == 0, r.stderr
+        check_wren_output(r.stdout)
+        r = run_exe(exe, env={"CF_WREN_NATIVE_GC_STRESS": "1",
+                              "CF_WREN_NATIVE_FORCE_DEOPT": "1"})
         assert r.returncode == 0, r.stderr
         check_wren_output(r.stdout)
         if sys.platform == "darwin":
@@ -150,6 +195,15 @@ def main():
             check_macho(x64exe, 0x01000007)
             if rosetta_works():
                 r = run_exe(x64exe, "x64")
+                assert r.returncode == 0, r.stderr
+                check_wren_output(r.stdout)
+                r = run_exe(x64exe, "x64",
+                            env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+                assert r.returncode == 0, r.stderr
+                check_wren_output(r.stdout)
+                r = run_exe(x64exe, "x64",
+                            env={"CF_WREN_NATIVE_GC_STRESS": "1",
+                                 "CF_WREN_NATIVE_FORCE_DEOPT": "1"})
                 assert r.returncode == 0, r.stderr
                 check_wren_output(r.stdout)
             x64core = os.path.join(td, "core-x64")

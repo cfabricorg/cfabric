@@ -377,7 +377,7 @@ shared CORE GC unit:
   native profile itself.
 
 When a program imports `meta`, the generator also defines `WRN_FEAT_VM` and
-embeds the runtime source compiler and compact bytecode interpreter. That tier emits
+embeds the runtime source compiler and shared bytecode interpreter. That tier emits
 module metadata (canonical module names, source-order module variable names and
 slots), a runtime symbol registry seeded from the compile-time method symbols,
 dynamic module variable/class slots, GC-traced closure environments/cells and a
@@ -526,7 +526,10 @@ includes:
 - standalone `-o` executable generation without external tools on `PATH`
   (including optional `random` and module programs), plus host/cross-target
   arm64/x64 Mach-O/ELF internal-link coverage, C CORE/TypeScript CORE linking,
-  ad-hoc signature/dyld checks and `--linker=system` fallback checks,
+  ad-hoc signature/dyld checks and `--linker=system` fallback checks; native
+  x64 executables exercise nested/stored fiber switching, GC stress and
+  forced-deopt runs via Rosetta where available, and the large `meta`
+  differential remains within the C frontend netlist node limit,
 - runtime errors returning exit code 70, including `Random` invalid seeds and
   empty samples,
 - compile diagnostics for unsupported constructs and duplicate signatures,
