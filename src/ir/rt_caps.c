@@ -156,6 +156,23 @@ static const char s_ic_core_unit[] =
 #include "ic_core_unit.inc"
 ;
 
+static const char s_wren_aux_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
+    "typedef unsigned long size_t;\n"
+    "#endif\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n";
+
+static const char s_wren_aux_core_unit[] =
+#include "wren_aux_core_unit.inc"
+;
+
 /* JSON is embedded whole: one unit defines both entry points, and binding by
  * symbol picks up both. Generated from ts_json.c (see tools/gen_ts_json_unit.py). */
 static const char s_ts_json_unit[] =
@@ -1740,6 +1757,128 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_FIBER,
     },
+    [CF_RT_CAP_WREN_BIND] = {
+        .name       = "cfrt_wren_bind",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Wren: bind auxiliary runtime hook table (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_WREN,
+        .source     = s_wren_aux_core_unit,
+    },
+    [CF_RT_CAP_WREN_SEQ_TO_LIST] = {
+        .name       = "cfrt_wren_seq_to_list",
+        .ret_base   = TY_U64,
+        .param_base = { TY_U64 },
+        .param_ptr  = { 0 },
+        .nparams    = 1,
+        .summary    = "Wren: materialize sequence into a list (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_WREN,
+    },
+    [CF_RT_CAP_WREN_SEQ_EACH] = {
+        .name       = "cfrt_wren_seq_each",
+        .ret_base   = TY_U64,
+        .param_base = { TY_U64, TY_U64 },
+        .param_ptr  = { 0, 0 },
+        .nparams    = 2,
+        .summary    = "Wren: Sequence.each helper (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_WREN,
+    },
+    [CF_RT_CAP_WREN_SEQ_ALL] = {
+        .name       = "cfrt_wren_seq_all",
+        .ret_base   = TY_U64,
+        .param_base = { TY_U64, TY_U64 },
+        .param_ptr  = { 0, 0 },
+        .nparams    = 2,
+        .summary    = "Wren: Sequence.all helper (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_WREN,
+    },
+    [CF_RT_CAP_WREN_SEQ_ANY] = {
+        .name       = "cfrt_wren_seq_any",
+        .ret_base   = TY_U64,
+        .param_base = { TY_U64, TY_U64 },
+        .param_ptr  = { 0, 0 },
+        .nparams    = 2,
+        .summary    = "Wren: Sequence.any helper (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_WREN,
+    },
+    [CF_RT_CAP_WREN_SEQ_COUNT_ALL] = {
+        .name       = "cfrt_wren_seq_count_all",
+        .ret_base   = TY_I32,
+        .param_base = { TY_U64 },
+        .param_ptr  = { 0 },
+        .nparams    = 1,
+        .summary    = "Wren: Sequence.count helper (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_WREN,
+    },
+    [CF_RT_CAP_WREN_SEQ_COUNT_FN] = {
+        .name       = "cfrt_wren_seq_count_fn",
+        .ret_base   = TY_I32,
+        .param_base = { TY_U64, TY_U64 },
+        .param_ptr  = { 0, 0 },
+        .nparams    = 2,
+        .summary    = "Wren: Sequence.count(fn) helper (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_WREN,
+    },
+    [CF_RT_CAP_WREN_SEQ_CONTAINS] = {
+        .name       = "cfrt_wren_seq_contains",
+        .ret_base   = TY_I32,
+        .param_base = { TY_U64, TY_U64 },
+        .param_ptr  = { 0, 0 },
+        .nparams    = 2,
+        .summary    = "Wren: Sequence.contains helper (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_WREN,
+    },
+    [CF_RT_CAP_WREN_SEQ_REDUCE1] = {
+        .name       = "cfrt_wren_seq_reduce1",
+        .ret_base   = TY_U64,
+        .param_base = { TY_U64, TY_U64 },
+        .param_ptr  = { 0, 0 },
+        .nparams    = 2,
+        .summary    = "Wren: Sequence.reduce(fn) helper (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_WREN,
+    },
+    [CF_RT_CAP_WREN_SEQ_REDUCE2] = {
+        .name       = "cfrt_wren_seq_reduce2",
+        .ret_base   = TY_U64,
+        .param_base = { TY_U64, TY_U64, TY_U64 },
+        .param_ptr  = { 0, 0, 0 },
+        .nparams    = 3,
+        .summary    = "Wren: Sequence.reduce(seed, fn) helper (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_WREN,
+    },
+    [CF_RT_CAP_WREN_SEQ_JOIN] = {
+        .name       = "cfrt_wren_seq_join",
+        .ret_base   = TY_U64,
+        .param_base = { TY_U64, TY_U64 },
+        .param_ptr  = { 0, 0 },
+        .nparams    = 2,
+        .summary    = "Wren: Sequence.join helper (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_WREN,
+    },
     [CF_RT_CAP_MAP_CREATE] = {
         .name       = "cfrt_omap_create",
         .ret_base   = TY_VOID,
@@ -1960,6 +2099,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_MAP] = s_map_core_prelude,
     [CF_RT_GROUP_STR] = s_utf8_core_prelude,
     [CF_RT_GROUP_IC] = s_ic_core_prelude,
+    [CF_RT_GROUP_WREN] = s_wren_aux_core_prelude,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

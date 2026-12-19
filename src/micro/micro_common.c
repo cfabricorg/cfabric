@@ -243,6 +243,7 @@ void micro_compile(CfLanguage lang, const char *src, const char *path) {
         if (strstr(out.data, "#define WRN_CORE_MAP 1")) groups |= (1u << CF_RT_GROUP_MAP);
         if (strstr(out.data, "#define WRN_CORE_STR 1")) groups |= (1u << CF_RT_GROUP_STR);
         if (strstr(out.data, "#define WRN_CORE_IC 1")) groups |= (1u << CF_RT_GROUP_IC);
+        groups |= (1u << CF_RT_GROUP_WREN);
         g_cf_wren_core_groups = groups;
         if (!(g_cf.cli_flags & CLI_HOSTED))
             cf_rt_core_prepare_groups(groups, "<wren runtime>");

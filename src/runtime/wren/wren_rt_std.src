@@ -1266,6 +1266,90 @@ static inline WrnVal wrn_iterator_value_fast(WrnVal seq, WrnVal iter) {
 #endif
     return wrn_iterator_value(seq, iter);
 }
+typedef struct WrnAuxHooks {
+    void (*fail)(const char *msg);
+    uint64_t (*iterate)(uint64_t seq, uint64_t iter);
+    uint64_t (*iterator_value)(uint64_t seq, uint64_t iter);
+    uint64_t (*call_fn)(uint64_t recv, int argc, uint64_t *args);
+    int (*truthy)(uint64_t v);
+    uint64_t (*eq)(uint64_t a, uint64_t b);
+    uint64_t (*add)(uint64_t a, uint64_t b);
+    uint64_t (*to_string)(uint64_t v);
+    uint64_t (*str)(const char *s);
+    int (*is_str)(uint64_t v);
+    uint64_t (*list_new)(int count, uint64_t *items);
+    uint64_t (*list_add)(uint64_t list, uint64_t value);
+    size_t (*root_top)(void);
+    void (*root_push)(uint64_t *slot);
+    void (*root_pop_to)(size_t base);
+} WrnAuxHooks;
+static WrnVal wrn_to_string_val(WrnVal v);
+static int wrn_aux_bound = 0;
+static uint64_t wrn_aux_iterate(uint64_t seq, uint64_t iter) { return wrn_iterate_fast(seq, iter); }
+static uint64_t wrn_aux_iterator_value(uint64_t seq, uint64_t iter) { return wrn_iterator_value_fast(seq, iter); }
+static uint64_t wrn_aux_call_fn(uint64_t recv, int argc, uint64_t *args) {
+#if WRN_FEAT_CLOSURE
+    return wrn_call_fn(recv, argc, args);
+#else
+    (void)recv; (void)argc; (void)args; wrn_fail("closures disabled"); return wrn_null();
+#endif
+}
+static int wrn_aux_truthy(uint64_t v) { return wrn_truthy(v); }
+static uint64_t wrn_aux_eq(uint64_t a, uint64_t b) { return wrn_eq(a, b); }
+static uint64_t wrn_aux_add(uint64_t a, uint64_t b) { return wrn_add(a, b); }
+static uint64_t wrn_aux_to_string(uint64_t v) { return wrn_to_string_val(v); }
+static uint64_t wrn_aux_str(const char *s) {
+#if WRN_CORE_STR
+    return wrn_str(s);
+#else
+    (void)s; wrn_fail("strings disabled"); return wrn_null();
+#endif
+}
+static int wrn_aux_is_str(uint64_t v) {
+#if WRN_CORE_STR
+    return wrn_v_tag(v) == WRV_STR;
+#else
+    (void)v; return 0;
+#endif
+}
+static uint64_t wrn_aux_list_new(int count, uint64_t *items) {
+#if WRN_FEAT_LIST
+    return wrn_list_new(count, items);
+#else
+    (void)count; (void)items; wrn_fail("lists disabled"); return wrn_null();
+#endif
+}
+static uint64_t wrn_aux_list_add(uint64_t list, uint64_t value) {
+#if WRN_FEAT_LIST
+    return wrn_list_add(list, value);
+#else
+    (void)list; (void)value; wrn_fail("lists disabled"); return wrn_null();
+#endif
+}
+static size_t wrn_aux_root_top(void) { return wrn_root_top; }
+static void wrn_aux_root_push(uint64_t *slot) { wrn_root_push(slot); }
+static void wrn_aux_root_pop_to(size_t base) { wrn_root_pop_to(base); }
+static WrnAuxHooks wrn_aux_hooks;
+static void wrn_aux_ensure_bound(void) {
+    if (wrn_aux_bound) return;
+    wrn_aux_hooks.fail = wrn_fail;
+    wrn_aux_hooks.iterate = wrn_aux_iterate;
+    wrn_aux_hooks.iterator_value = wrn_aux_iterator_value;
+    wrn_aux_hooks.call_fn = wrn_aux_call_fn;
+    wrn_aux_hooks.truthy = wrn_aux_truthy;
+    wrn_aux_hooks.eq = wrn_aux_eq;
+    wrn_aux_hooks.add = wrn_aux_add;
+    wrn_aux_hooks.to_string = wrn_aux_to_string;
+    wrn_aux_hooks.str = wrn_aux_str;
+    wrn_aux_hooks.is_str = wrn_aux_is_str;
+    wrn_aux_hooks.list_new = wrn_aux_list_new;
+    wrn_aux_hooks.list_add = wrn_aux_list_add;
+    wrn_aux_hooks.root_top = wrn_aux_root_top;
+    wrn_aux_hooks.root_push = wrn_aux_root_push;
+    wrn_aux_hooks.root_pop_to = wrn_aux_root_pop_to;
+    cfrt_wren_bind(&wrn_aux_hooks);
+    wrn_aux_bound = 1;
+}
 #if WRN_FEAT_SEQ
 static int wrn_seq_count_arg(WrnVal v) {
     if (!wrn_v_is_num(v)) wrn_fail("Count must be a non-negative integer.");
@@ -1274,154 +1358,18 @@ static int wrn_seq_count_arg(WrnVal v) {
         wrn_fail("Count must be a non-negative integer.");
     return (int)d;
 }
-static WrnVal wrn_seq_to_list(WrnVal seq) {
-    WrnVal result = wrn_list_new(0, 0);
-    size_t base = wrn_root_top;
-    wrn_root_push(&result);
-    WrnVal it = wrn_null();
-    for (;;) {
-        it = wrn_iterate_fast(seq, it);
-        if (!wrn_truthy(it)) break;
-        WrnVal v = wrn_iterator_value_fast(seq, it);
-        size_t vb = wrn_root_top;
-        wrn_root_push(&v);
-        wrn_list_add(result, v);
-        wrn_root_pop_to(vb);
-    }
-    wrn_root_pop_to(base);
-    return result;
-}
-static WrnVal wrn_seq_each(WrnVal seq, WrnVal fn) {
-    WrnVal it = wrn_null();
-    for (;;) {
-        it = wrn_iterate_fast(seq, it);
-        if (!wrn_truthy(it)) break;
-        WrnVal v = wrn_iterator_value_fast(seq, it);
-        WrnVal args[1]; args[0] = v;
-        (void)wrn_call_fn(fn, 1, args);
-    }
-    return wrn_null();
-}
-static WrnVal wrn_seq_all(WrnVal seq, WrnVal fn) {
-    WrnVal it = wrn_null();
-    WrnVal last = wrn_bool(1);
-    for (;;) {
-        it = wrn_iterate_fast(seq, it);
-        if (!wrn_truthy(it)) break;
-        WrnVal v = wrn_iterator_value_fast(seq, it);
-        WrnVal args[1]; args[0] = v;
-        WrnVal r = wrn_call_fn(fn, 1, args);
-        if (!wrn_truthy(r)) return r;
-        last = r;
-    }
-    return last;
-}
-static WrnVal wrn_seq_any(WrnVal seq, WrnVal fn) {
-    WrnVal it = wrn_null();
-    WrnVal last = wrn_bool(0);
-    for (;;) {
-        it = wrn_iterate_fast(seq, it);
-        if (!wrn_truthy(it)) break;
-        WrnVal v = wrn_iterator_value_fast(seq, it);
-        WrnVal args[1]; args[0] = v;
-        WrnVal r = wrn_call_fn(fn, 1, args);
-        if (wrn_truthy(r)) return r;
-        last = r;
-    }
-    return last;
-}
+static WrnVal wrn_seq_to_list(WrnVal seq) { wrn_aux_ensure_bound(); return cfrt_wren_seq_to_list(seq); }
+static WrnVal wrn_seq_each(WrnVal seq, WrnVal fn) { wrn_aux_ensure_bound(); return cfrt_wren_seq_each(seq, fn); }
+static WrnVal wrn_seq_all(WrnVal seq, WrnVal fn) { wrn_aux_ensure_bound(); return cfrt_wren_seq_all(seq, fn); }
+static WrnVal wrn_seq_any(WrnVal seq, WrnVal fn) { wrn_aux_ensure_bound(); return cfrt_wren_seq_any(seq, fn); }
 #endif
-static int wrn_seq_count_all_int(WrnVal seq) {
-    int n = 0;
-    WrnVal it = wrn_null();
-    for (;;) {
-        it = wrn_iterate_fast(seq, it);
-        if (!wrn_truthy(it)) break;
-        (void)wrn_iterator_value_fast(seq, it);
-        n = n + 1;
-    }
-    return n;
-}
+static int wrn_seq_count_all_int(WrnVal seq) { wrn_aux_ensure_bound(); return cfrt_wren_seq_count_all(seq); }
 #if WRN_FEAT_SEQ
-static int wrn_seq_count_fn_int(WrnVal seq, WrnVal fn) {
-    int n = 0;
-    WrnVal it = wrn_null();
-    for (;;) {
-        it = wrn_iterate_fast(seq, it);
-        if (!wrn_truthy(it)) break;
-        WrnVal v = wrn_iterator_value_fast(seq, it);
-        WrnVal args[1]; args[0] = v;
-        if (wrn_truthy(wrn_call_fn(fn, 1, args))) n = n + 1;
-    }
-    return n;
-}
-static int wrn_seq_contains_int(WrnVal seq, WrnVal value) {
-    WrnVal it = wrn_null();
-    for (;;) {
-        it = wrn_iterate_fast(seq, it);
-        if (!wrn_truthy(it)) break;
-        WrnVal v = wrn_iterator_value_fast(seq, it);
-        if (wrn_truthy(wrn_eq(v, value))) return 1;
-    }
-    return 0;
-}
-static WrnVal wrn_seq_reduce1(WrnVal seq, WrnVal fn) {
-    WrnVal it = wrn_iterate_fast(seq, wrn_null());
-    if (!wrn_truthy(it)) wrn_fail("Can't reduce an empty sequence.");
-    WrnVal acc = wrn_iterator_value_fast(seq, it);
-    size_t base = wrn_root_top;
-    wrn_root_push(&acc);
-    for (;;) {
-        it = wrn_iterate_fast(seq, it);
-        if (!wrn_truthy(it)) break;
-        WrnVal v = wrn_iterator_value_fast(seq, it);
-        WrnVal args[2]; args[0] = acc; args[1] = v;
-        acc = wrn_call_fn(fn, 2, args);
-    }
-    wrn_root_pop_to(base);
-    return acc;
-}
-static WrnVal wrn_seq_reduce2(WrnVal seq, WrnVal seed, WrnVal fn) {
-    WrnVal acc = seed;
-    size_t base = wrn_root_top;
-    wrn_root_push(&acc);
-    WrnVal it = wrn_null();
-    for (;;) {
-        it = wrn_iterate_fast(seq, it);
-        if (!wrn_truthy(it)) break;
-        WrnVal v = wrn_iterator_value_fast(seq, it);
-        WrnVal args[2]; args[0] = acc; args[1] = v;
-        acc = wrn_call_fn(fn, 2, args);
-    }
-    wrn_root_pop_to(base);
-    return acc;
-}
-static WrnVal wrn_seq_join(WrnVal seq, WrnVal sep) {
-    if (wrn_v_tag(sep) != WRV_STR) wrn_fail("Right operand must be a string.");
-    WrnVal result = wrn_str("");
-    size_t base = wrn_root_top;
-    wrn_root_push(&result);
-    wrn_root_push(&sep);
-    int first = 1;
-    WrnVal it = wrn_null();
-    for (;;) {
-        it = wrn_iterate_fast(seq, it);
-        if (!wrn_truthy(it)) break;
-        WrnVal v = wrn_iterator_value_fast(seq, it);
-        size_t vb = wrn_root_top;
-        wrn_root_push(&v);
-        if (!first) result = wrn_add(result, sep);
-        first = 0;
-        WrnVal s = wrn_to_string_val(v);
-        size_t sb = wrn_root_top;
-        wrn_root_push(&s);
-        result = wrn_add(result, s);
-        wrn_root_pop_to(sb);
-        wrn_root_pop_to(vb);
-    }
-    wrn_root_pop_to(base);
-    return result;
-}
+static int wrn_seq_count_fn_int(WrnVal seq, WrnVal fn) { wrn_aux_ensure_bound(); return cfrt_wren_seq_count_fn(seq, fn); }
+static int wrn_seq_contains_int(WrnVal seq, WrnVal value) { wrn_aux_ensure_bound(); return cfrt_wren_seq_contains(seq, value); }
+static WrnVal wrn_seq_reduce1(WrnVal seq, WrnVal fn) { wrn_aux_ensure_bound(); return cfrt_wren_seq_reduce1(seq, fn); }
+static WrnVal wrn_seq_reduce2(WrnVal seq, WrnVal seed, WrnVal fn) { wrn_aux_ensure_bound(); return cfrt_wren_seq_reduce2(seq, seed, fn); }
+static WrnVal wrn_seq_join(WrnVal seq, WrnVal sep) { wrn_aux_ensure_bound(); return cfrt_wren_seq_join(seq, sep); }
 #endif
 #if WRN_FEAT_COLL_MUT
 static int wrn_list_index_arg(WrnVal v, int count, int allow_end, const char *argname) {

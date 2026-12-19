@@ -131,6 +131,17 @@ typedef enum {
     CF_RT_CAP_FIBER_SWITCH_FN,/* return direct fast-switch function pointer */
     CF_RT_CAP_FIBER_DONE,  /* whether a fiber has completed */
     CF_RT_CAP_FIBER_FREE,  /* release a fiber's stack/context */
+    CF_RT_CAP_WREN_BIND,   /* bind Wren auxiliary runtime hook table */
+    CF_RT_CAP_WREN_SEQ_TO_LIST,
+    CF_RT_CAP_WREN_SEQ_EACH,
+    CF_RT_CAP_WREN_SEQ_ALL,
+    CF_RT_CAP_WREN_SEQ_ANY,
+    CF_RT_CAP_WREN_SEQ_COUNT_ALL,
+    CF_RT_CAP_WREN_SEQ_COUNT_FN,
+    CF_RT_CAP_WREN_SEQ_CONTAINS,
+    CF_RT_CAP_WREN_SEQ_REDUCE1,
+    CF_RT_CAP_WREN_SEQ_REDUCE2,
+    CF_RT_CAP_WREN_SEQ_JOIN,
     CF_RT_CAP_MAP_CREATE,  /* create an insertion-ordered byte-cell map */
     CF_RT_CAP_MAP_FREE,    /* free an ordered map */
     CF_RT_CAP_MAP_GET,     /* look up a key */
@@ -188,7 +199,8 @@ bool cf_rt_cap_keep_call(CfRtCap cap);
  * language rather than by a token in the source. */
 enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
        CF_RT_GROUP_GC = 3, CF_RT_GROUP_FIBER = 4, CF_RT_GROUP_MAP = 5,
-       CF_RT_GROUP_STR = 6, CF_RT_GROUP_IC = 7, CF_RT_GROUP_COUNT = 8 };
+       CF_RT_GROUP_STR = 6, CF_RT_GROUP_IC = 7, CF_RT_GROUP_WREN = 8,
+       CF_RT_GROUP_COUNT = 9 };
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name
  * unless the runtime already owns the symbol (the TypeScript runtime's helpers
