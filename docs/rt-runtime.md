@@ -894,10 +894,12 @@ the code:
 Frontend-owned runtimes select their CORE text explicitly: TypeScript uses
 `cf_rt_core_group_text(CF_RT_GROUP_TS)` (reduced with
 `cf_rt_core_symbols_text()` during hosted links), Wren native selects the GC,
-fiber, map, UTF-8/string and inline-cache groups with
+fiber, map, UTF-8/string, inline-cache and aux sequence-helper groups with
 `cf_rt_core_groups_text()` and only prepares the groups its program needs, and
 the shared runtime sources are generated into committed `.inc` units by
-`tools/gen_core_unit.py` with staleness checks in `test-rt`.
+`tools/gen_core_unit.py` (with `tools/gen_wren_rt.py` for the Wren standard
+runtime) and kept in sync by `test-rt` freshness checks on the generated core
+units.
 
 The scan reads the source, not the preprocessed text: a call produced by a macro
 in an included header is reported as an unresolved symbol rather than guessed at.

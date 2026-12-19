@@ -272,7 +272,8 @@ Explicitly outside this slice:
 
 The generated program pairs a Wren-specific translation unit with the shared
 CORE groups its program needs (GC always, plus fiber, ordered-map, UTF-8/string
-and inline-cache units as selected by the generated feature flags):
+and inline-cache units as selected by the generated feature flags, and the
+`CF_RT_GROUP_WREN` aux sequence-helper unit):
 
 - `WrnVal` is an 8-byte IEEE-754 NaN-boxed `uint64_t`: numbers are raw double
   bits, `null`/`false`/`true` use quiet-NaN singletons, GC heap objects store
@@ -455,17 +456,23 @@ and inline-cache units as selected by the generated feature flags):
   the general built-in dispatch table. A missing user-defined `==`/`!=` method
   falls back to Wren identity equality.
 - Wren value/method/GC-hook helpers are emitted alongside the program, while the
-  heap/collector, fibers, ordered maps, UTF-8/string helpers and inline-cache
-  entries live in shared CFabric CORE capability groups (`CF_RT_GROUP_GC`,
-  `CF_RT_GROUP_FIBER`, `CF_RT_GROUP_MAP`, `CF_RT_GROUP_STR`, `CF_RT_GROUP_IC`).
-  The JIT compiles and binds the combined core unit before the program. On
-  supported hosted executable targets (macOS arm64/x64 and Linux arm64/x64),
-  `-o`/`--exe` links the program and CORE unit in-process using the internal
-  self-contained writers: arm64 captures and merges in-memory Mach-O/ELF
-  objects, while x64 links image snapshots (or fuses the generated Wren C with
-  its CORE C unit) and writes the executable directly. No external
+  heap/collector, fibers, ordered maps, UTF-8/string helpers, inline-cache
+  entries and aux sequence-helper unit live in shared CFabric CORE capability
+  groups (`CF_RT_GROUP_GC`, `CF_RT_GROUP_FIBER`, `CF_RT_GROUP_MAP`,
+  `CF_RT_GROUP_STR`, `CF_RT_GROUP_IC`, `CF_RT_GROUP_WREN`). The aux unit moves
+  loop-heavy, non-inlined sequence helpers out of the generated program to keep
+  large units under the IR node limit; the two sides cross the boundary through
+  a table of NaN-boxed `uint64_t` values (`WrnAuxHooks`, bound once at startup
+  via `cfrt_wren_bind`). The table declaration is guarded by
+  `WRN_AUX_HOOKS_DEFINED` so the x86-64 fused translation unit does not see the
+  typedef twice. The JIT compiles and binds the combined core unit before the
+  program. On supported hosted executable targets (macOS arm64/x64 and Linux
+  arm64/x64), `-o`/`--exe` links the program and CORE unit in-process using the
+  internal self-contained writers: arm64 captures and merges in-memory
+  Mach-O/ELF objects, while x64 links image snapshots (or fuses the generated
+  Wren C with its CORE C unit) and writes the executable directly. No external
   `cc`/`ld`/assembler is spawned on that path. `--linker=system` forces the old
-  external toolchain path, and cases such as `-g`, shared output, package
+  external toolchain path, and cases such as shared output, package
   libraries/custom link flags, parallel runtimes or unsupported targets keep the
   external fallback. A `-c` object refers to those shared core symbols and
   therefore needs the core unit linked alongside it (use the JIT or `-o` for a

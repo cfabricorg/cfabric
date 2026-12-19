@@ -174,9 +174,10 @@ Source debugging is off by default. Put the options before the input file.
 
 `-g` embeds DWARF v4 line tables and function ranges in ELF or Mach-O output.
 `--debug-file=PATH` implies `-g` and puts the DWARF in a separate file.
-`-g0` cancels either option. All frontends use original source locations.
-Optimization stays enabled, so a line may have multiple addresses or no code.
-Local variables and types are not emitted.
+`-g0` cancels either option. All frontends emit original source locations
+(including the generated-C MicroWren and micro frontends, TypeScript, and the
+direct-IR frontends). Optimization stays enabled, so a line may have multiple
+addresses or no code. Local variables and types are not emitted.
 
 * With `-c`, the separate file is a matching relocatable object with debug
   sections and relocations. Use the debug object when linking with symbols.
@@ -187,7 +188,10 @@ Local variables and types are not emitted.
 * Bare-metal ELF kernels support both modes. Raw ARM64 kernels require
   `--debug-file=PATH` and produce an ELF companion at the kernel load address.
 
-JIT execution, the in-process linker and other output formats do not emit DWARF.
+JIT execution and non-native output formats (Verilog, wasm, JVM, GPU) do not
+emit DWARF. Hosted `--exe` builds that use the internal in-process linker
+forward the line table through the object/snapshot merge paths; the x86-64
+fused Wren-native/C CORE translation-unit path does not emit DWARF.
 
 ### 2. Embeddable Micro-JIT (`libcfabric`) & Meson Image Library
 ```c

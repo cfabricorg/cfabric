@@ -158,13 +158,15 @@ the executable; TypeScript CORE links and all arm64 links capture program and
 CORE objects/snapshots separately and merge them in memory.
 
 Fallback to the external `cc` path remains intentional for `--linker=system`,
-explicit `--link` object merges routed to the system linker, `-g`/debug output,
-shared libraries, package libraries or custom linker roots, parallel runtime
-mode, Vala/V link artifacts, Windows and unsupported cross targets. `--linker=cfabric`
-selects the internal hosted writer wherever supported. Tests live in
-`tests/linker/test_hosted_internal.py` (with `PATH=/nonexistent` to prove no
-external tools are spawned), alongside `test_macho_selfcontained.py` and
-`test_elf_selfcontained.py`.
+explicit `--link` object merges routed to the system linker, shared libraries,
+package libraries or custom linker roots, parallel runtime mode, Vala/V link
+artifacts, Windows and unsupported cross targets. Debug builds (`-g`) are
+carried through the arm64 object-merge and x86-64 snapshot paths, which forward
+the prebuilt DWARF into the final image; the x86-64 fused CORE translation-unit
+path does not emit DWARF. `--linker=cfabric` selects the internal hosted writer
+wherever supported. Tests live in `tests/linker/test_hosted_internal.py` (with
+`PATH=/nonexistent` to prove no external tools are spawned), alongside
+`test_macho_selfcontained.py` and `test_elf_selfcontained.py`.
 
 ## Testing
 
