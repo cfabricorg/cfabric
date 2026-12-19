@@ -56,7 +56,7 @@ static void store_spawn_value(VParser *p, VValue base, const VField *field, VVal
     if (borrows_array(value.type)) {
         /* Workers may still be using this snapshot after the spawning
          * function releases its local array storage. */
-        VValue copy = copy_array_value(p, value, application_allocations(p, at), false);
+        VValue copy = copy_array_value(p, value, application_allocations(p, at), V_RECORD_CLONE);
         store_field(p, base, field, copy);
         return;
     }

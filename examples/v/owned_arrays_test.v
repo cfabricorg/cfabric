@@ -89,3 +89,22 @@ fn test_array_clones() {
 	assert [[1, 2]].clone()[0][1] == 2
 	assert [1, 2]!.clone()[1] == 2
 }
+
+struct ByteView {
+	data []u8
+}
+
+fn byte_view(bytes []u8) !ByteView {
+	return ByteView{data: bytes}
+}
+
+fn test_returned_view_borrows_callers_array() {
+	mut bytes := [u8(1), 2]
+	view := byte_view(bytes)!
+	bytes[0] = 9
+	assert view.data[0] == 9
+	mut allocated := []u8{len: 3}
+	tail := byte_view(allocated[1..])!
+	allocated[1] = 7
+	assert tail.data[0] == 7
+}

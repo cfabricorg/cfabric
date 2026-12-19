@@ -192,8 +192,9 @@ including those in implicitly constructed nested structs. JSON field
 annotations can appear without affecting native layout.
 Arrays can be passed to functions and stored in local structs. Array slices
 borrow the original elements. Local array literals
-use the creating frame for storage. Returning an array or an array-bearing
-value copies the active data into storage owned by the caller. The caller
+use the creating frame for storage. A returned flat dynamic array or slice
+keeps its backing storage when the caller already owns it, including inside
+a returned struct. Callee-owned data is copied into the caller's scope. The caller
 releases that storage at function exit after its defers. This also applies
 to options, results, and calls through V function values. Mutable arrays
 support indexed writes. A `mut` array parameter or slice borrows the caller's
