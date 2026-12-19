@@ -2859,7 +2859,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     s->u.let_s.init->kind == RS_EXPR_ARRAY_LIT &&
                     s->u.let_s.init->u.array_lit.elems.count > 0) {
                     const RsExpr *e0 = s->u.let_s.init->u.array_lit.elems.items[0];
-                    let_ety = (e0->kind == RS_EXPR_INT) ? RS_TY_I32 : e0->type;
+                    let_ety = (e0->kind == RS_EXPR_INT) ? RS_TY_I64 : e0->type;
                     let_esid = e0->struct_id;
                 }
                 s_parse_locals[s_parse_local_count++] = (RsParseLocal){
@@ -2885,7 +2885,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     s->u.let_s.init->kind == RS_EXPR_ARRAY_LIT &&
                     s->u.let_s.init->u.array_lit.elems.count > 0) {
                     const RsExpr *e0 = s->u.let_s.init->u.array_lit.elems.items[0];
-                    let_ety = (e0->kind == RS_EXPR_INT) ? RS_TY_I32 : e0->type;
+                    let_ety = (e0->kind == RS_EXPR_INT) ? RS_TY_I64 : e0->type;
                     let_esid = e0->struct_id;
                 }
                 s_parse_locals[s_parse_local_count++] = (RsParseLocal){
@@ -3171,7 +3171,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     s->u.let_s.init->kind == RS_EXPR_ARRAY_LIT &&
                     s->u.let_s.init->u.array_lit.elems.count > 0) {
                     const RsExpr *e0 = s->u.let_s.init->u.array_lit.elems.items[0];
-                    let_ety = (e0->kind == RS_EXPR_INT) ? RS_TY_I32 : e0->type;
+                    let_ety = (e0->kind == RS_EXPR_INT) ? RS_TY_I64 : e0->type;
                     let_esid = e0->struct_id;
                 }
                 s_parse_locals[s_parse_local_count++] = (RsParseLocal){
