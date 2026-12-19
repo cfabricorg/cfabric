@@ -364,6 +364,10 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
 }
 
 static Value conditional(Lower *l, const RsExpr *e, Type t) {
+    if (!e->u.if_expr.has_else && e->u.if_expr.cond->kind == RS_EXPR_BOOL &&
+        e->u.if_expr.cond->u.bool_val) {
+        return block(l, &e->u.if_expr.then_blk, t);
+    }
     Wire cond = expression(l, e->u.if_expr.cond).w;
     Binding result = temporary(l, t);
     unsigned otherwise = label(), end = label();
