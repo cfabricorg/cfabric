@@ -205,144 +205,13 @@ static WrnVal wrn_str_repeat(WrnVal recv, WrnVal countv) {
 }
 #endif
 #if WRN_FEAT_STR_OPS
-static WrnVal wrn_str_split(WrnVal recv, WrnVal delim) {
-    if (wrn_v_tag(delim) != WRV_STR || !((WrnStr *)wrn_v_ptr(delim)) || ((WrnStr *)wrn_v_ptr(delim))->length == 0)
-        wrn_fail("Delimiter must be a non-empty string.");
-    WrnVal result = wrn_null();
-    size_t base = wrn_root_top;
-    wrn_root_push(&recv);
-    wrn_root_push(&delim);
-    wrn_root_push(&result);
-    WrnStr *s = ((WrnStr *)wrn_v_ptr(recv));
-    WrnStr *d = ((WrnStr *)wrn_v_ptr(delim));
-    result = wrn_list_new(0, 0);
-    size_t size = s->length;
-    size_t dlen = d->length;
-    size_t last = 0;
-    while (last < size) {
-        uint64_t idx = cfrt_str_find(s->chars + last,
-                                     (uint64_t)(size - last),
-                                     d->chars, (uint64_t)dlen);
-        if (idx == ~(uint64_t)0) break;
-        size_t at = last + (size_t)idx;
-        WrnRange r = {(double)last, (double)at, 0};
-        WrnVal piece = wrn_str_slice_range(s, &r);
-        size_t pb = wrn_root_top;
-        wrn_root_push(&piece);
-        wrn_list_add(result, piece);
-        wrn_root_pop_to(pb);
-        last = at + dlen;
-    }
-    WrnVal tail = wrn_null();
-    if (last < size) {
-        WrnRange r = {(double)last, -1.0, 1};
-        tail = wrn_str_slice_range(s, &r);
-    } else {
-        tail = wrn_str("");
-    }
-    size_t tb = wrn_root_top;
-    wrn_root_push(&tail);
-    wrn_list_add(result, tail);
-    wrn_root_pop_to(tb);
-    wrn_root_pop_to(base);
-    return result;
-}
-static WrnVal wrn_str_replace(WrnVal recv, WrnVal fromv, WrnVal tov) {
-    if (wrn_v_tag(fromv) != WRV_STR || !((WrnStr *)wrn_v_ptr(fromv)) || ((WrnStr *)wrn_v_ptr(fromv))->length == 0)
-        wrn_fail("From must be a non-empty string.");
-    if (wrn_v_tag(tov) != WRV_STR || !((WrnStr *)wrn_v_ptr(tov)))
-        wrn_fail("To must be a string.");
-    WrnVal result = wrn_null();
-    size_t base = wrn_root_top;
-    wrn_root_push(&recv);
-    wrn_root_push(&fromv);
-    wrn_root_push(&tov);
-    wrn_root_push(&result);
-    WrnStr *s = ((WrnStr *)wrn_v_ptr(recv));
-    WrnStr *f = ((WrnStr *)wrn_v_ptr(fromv));
-    result = wrn_str("");
-    size_t size = s->length;
-    size_t flen = f->length;
-    size_t last = 0;
-    while (last < size) {
-        uint64_t idx = cfrt_str_find(s->chars + last,
-                                     (uint64_t)(size - last),
-                                     f->chars, (uint64_t)flen);
-        if (idx == ~(uint64_t)0) break;
-        size_t at = last + (size_t)idx;
-        WrnRange r = {(double)last, (double)at, 0};
-        WrnVal piece = wrn_str_slice_range(s, &r);
-        size_t pb = wrn_root_top;
-        wrn_root_push(&piece);
-        result = wrn_add_slow(result, piece);
-        wrn_root_pop_to(pb);
-        result = wrn_add_slow(result, tov);
-        last = at + flen;
-    }
-    if (last < size) {
-        WrnRange r = {(double)last, -1.0, 1};
-        WrnVal tail = wrn_str_slice_range(s, &r);
-        size_t tb = wrn_root_top;
-        wrn_root_push(&tail);
-        result = wrn_add_slow(result, tail);
-        wrn_root_pop_to(tb);
-    }
-    wrn_root_pop_to(base);
-    return result;
-}
-static int wrn_str_trim_has(const char *chars, size_t length, int cp) {
-    if (length == 0) return 0;
-    size_t i = 0;
-    for (;;) {
-        int v = (int)cfrt_utf8_decode(chars + i, (uint64_t)(length - i));
-        if (v == cp) return 1;
-        i++;
-        while (i < length && (((unsigned char)chars[i] & 0xc0u) == 0x80u)) i++;
-        if (i >= length) return 0;
-    }
-}
+static void wrn_aux_ensure_bound(void);
+static WrnVal wrn_str_split(WrnVal recv, WrnVal delim) { wrn_aux_ensure_bound(); return cfrt_wren_str_split(recv, delim); }
+static WrnVal wrn_str_replace(WrnVal recv, WrnVal fromv, WrnVal tov) { wrn_aux_ensure_bound(); return cfrt_wren_str_replace(recv, fromv, tov); }
 static WrnVal wrn_str_trim_impl(WrnVal recv, const char *chars, size_t charlen,
                                 int do_start, int do_end) {
-    WrnStr *s = ((WrnStr *)wrn_v_ptr(recv));
-    size_t base = wrn_root_top;
-    wrn_root_push(&recv);
-    int start = 0;
-    if (do_start) {
-        if (s->length == 0) {
-            wrn_root_pop_to(base);
-            return wrn_str("");
-        }
-        size_t idx = 0;
-        for (;;) {
-            int cp = (int)wrn_str_code_point_num(s, (int)idx);
-            if (!wrn_str_trim_has(chars, charlen, cp)) break;
-            idx++;
-            while (idx < s->length &&
-                   (((unsigned char)s->chars[idx] & 0xc0u) == 0x80u)) idx++;
-            if (idx >= s->length) {
-                wrn_root_pop_to(base);
-                return wrn_str("");
-            }
-        }
-        start = (int)idx;
-    }
-    int end = -1;
-    if (do_end) {
-        end = (int)s->length - 1;
-        while (end >= start) {
-            int cp = (int)wrn_str_code_point_num(s, end);
-            if (cp != -1 && !wrn_str_trim_has(chars, charlen, cp)) break;
-            end--;
-        }
-        if (end < start) {
-            wrn_root_pop_to(base);
-            return wrn_str("");
-        }
-    }
-    WrnRange r = {(double)start, (double)end, 1};
-    WrnVal out = wrn_str_slice_range(s, &r);
-    wrn_root_pop_to(base);
-    return out;
+    wrn_aux_ensure_bound();
+    return cfrt_wren_str_trim(recv, chars, charlen, (do_start ? 1 : 0) | (do_end ? 2 : 0));
 }
 #endif
 #if WRN_CORE_MAP
@@ -1282,6 +1151,16 @@ typedef struct WrnAuxHooks {
     size_t (*root_top)(void);
     void (*root_push)(uint64_t *slot);
     void (*root_pop_to)(size_t base);
+    const char *(*str_chars)(uint64_t v, size_t *out_len);
+    uint64_t (*str_slice)(uint64_t recv, double start, double end, int inclusive);
+    uint64_t (*str_find)(const char *hay, uint64_t hlen, const char *needle, uint64_t nlen);
+    int (*utf8_decode)(const char *s, uint64_t len);
+    int (*str_cp_num)(uint64_t recv, int idx);
+    uint64_t (*add_slow)(uint64_t a, uint64_t b);
+    int (*list_count)(uint64_t list);
+    uint64_t (*list_get)(uint64_t list, int idx);
+    void (*list_set)(uint64_t list, int idx, uint64_t value);
+    int (*is_fn)(uint64_t v);
 } WrnAuxHooks;
 static WrnVal wrn_to_string_val(WrnVal v);
 static int wrn_aux_bound = 0;
@@ -1329,6 +1208,68 @@ static uint64_t wrn_aux_list_add(uint64_t list, uint64_t value) {
 static size_t wrn_aux_root_top(void) { return wrn_root_top; }
 static void wrn_aux_root_push(uint64_t *slot) { wrn_root_push(slot); }
 static void wrn_aux_root_pop_to(size_t base) { wrn_root_pop_to(base); }
+static const char *wrn_aux_str_chars(uint64_t v, size_t *out_len) {
+#if WRN_CORE_STR
+    WrnStr *s = (WrnStr *)wrn_v_ptr(v);
+    if (!s) { if (out_len) *out_len = 0; return 0; }
+    if (out_len) *out_len = s->length;
+    return s->chars;
+#else
+    (void)v; if (out_len) *out_len = 0; return 0;
+#endif
+}
+static uint64_t wrn_aux_str_slice(uint64_t recv, double start, double end, int inclusive) {
+#if WRN_CORE_STR
+    WrnRange r = {start, end, inclusive};
+    return wrn_str_slice_range((WrnStr *)wrn_v_ptr(recv), &r);
+#else
+    (void)recv; (void)start; (void)end; (void)inclusive; return wrn_null();
+#endif
+}
+static uint64_t wrn_aux_str_find(const char *hay, uint64_t hlen, const char *needle, uint64_t nlen) {
+#if WRN_CORE_STR
+    return cfrt_str_find(hay, hlen, needle, nlen);
+#else
+    (void)hay; (void)hlen; (void)needle; (void)nlen; return ~(uint64_t)0;
+#endif
+}
+static int wrn_aux_utf8_decode(const char *s, uint64_t len) {
+#if WRN_CORE_STR
+    return (int)cfrt_utf8_decode(s, len);
+#else
+    (void)s; (void)len; return -1;
+#endif
+}
+static int wrn_aux_str_cp_num(uint64_t recv, int idx) {
+#if WRN_CORE_STR
+    return (int)wrn_str_code_point_num((WrnStr *)wrn_v_ptr(recv), idx);
+#else
+    (void)recv; (void)idx; return -1;
+#endif
+}
+static uint64_t wrn_aux_add_slow(uint64_t a, uint64_t b) { return wrn_add_slow(a, b); }
+static int wrn_aux_list_count(uint64_t list) {
+#if WRN_FEAT_LIST
+    return ((WrnList *)wrn_v_ptr(list))->count;
+#else
+    (void)list; return 0;
+#endif
+}
+static uint64_t wrn_aux_list_get(uint64_t list, int idx) {
+#if WRN_FEAT_LIST
+    return ((WrnList *)wrn_v_ptr(list))->items[idx];
+#else
+    (void)list; (void)idx; return wrn_null();
+#endif
+}
+static void wrn_aux_list_set(uint64_t list, int idx, uint64_t value) {
+#if WRN_FEAT_LIST
+    ((WrnList *)wrn_v_ptr(list))->items[idx] = value;
+#else
+    (void)list; (void)idx; (void)value;
+#endif
+}
+static int wrn_aux_is_fn(uint64_t v) { return wrn_v_tag(v) == WRV_FN; }
 static WrnAuxHooks wrn_aux_hooks;
 static void wrn_aux_ensure_bound(void) {
     if (wrn_aux_bound) return;
@@ -1347,6 +1288,16 @@ static void wrn_aux_ensure_bound(void) {
     wrn_aux_hooks.root_top = wrn_aux_root_top;
     wrn_aux_hooks.root_push = wrn_aux_root_push;
     wrn_aux_hooks.root_pop_to = wrn_aux_root_pop_to;
+    wrn_aux_hooks.str_chars = wrn_aux_str_chars;
+    wrn_aux_hooks.str_slice = wrn_aux_str_slice;
+    wrn_aux_hooks.str_find = wrn_aux_str_find;
+    wrn_aux_hooks.utf8_decode = wrn_aux_utf8_decode;
+    wrn_aux_hooks.str_cp_num = wrn_aux_str_cp_num;
+    wrn_aux_hooks.add_slow = wrn_aux_add_slow;
+    wrn_aux_hooks.list_count = wrn_aux_list_count;
+    wrn_aux_hooks.list_get = wrn_aux_list_get;
+    wrn_aux_hooks.list_set = wrn_aux_list_set;
+    wrn_aux_hooks.is_fn = wrn_aux_is_fn;
     cfrt_wren_bind(&wrn_aux_hooks);
     wrn_aux_bound = 1;
 }
@@ -1442,25 +1393,8 @@ static WrnVal wrn_map_clear(WrnMap *map) {
 }
 #endif
 static void wrn_list_sort_with(WrnVal recv, WrnVal comparer) {
-    WrnList *l = ((WrnList *)wrn_v_ptr(recv));
-    for (int i = 1; i < l->count; i++) {
-        WrnVal value = l->items[i];
-        int j = i - 1;
-        while (j >= 0) {
-            WrnVal r;
-            if (wrn_v_tag(comparer) == WRV_FN) {
-                WrnVal args[2]; args[0] = value; args[1] = l->items[j];
-                r = wrn_call_fn(comparer, 2, args);
-            } else {
-                wrn_fail("Comparer must be a function.");
-                r = wrn_bool(0);
-            }
-            if (!wrn_truthy(r)) break;
-            l->items[j + 1] = l->items[j];
-            j = j - 1;
-        }
-        l->items[j + 1] = value;
-    }
+    wrn_aux_ensure_bound();
+    cfrt_wren_list_sort(recv, comparer);
 }
 
 

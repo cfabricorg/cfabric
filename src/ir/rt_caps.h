@@ -142,6 +142,10 @@ typedef enum {
     CF_RT_CAP_WREN_SEQ_REDUCE1,
     CF_RT_CAP_WREN_SEQ_REDUCE2,
     CF_RT_CAP_WREN_SEQ_JOIN,
+    CF_RT_CAP_WREN_STR_SPLIT,
+    CF_RT_CAP_WREN_STR_REPLACE,
+    CF_RT_CAP_WREN_STR_TRIM,
+    CF_RT_CAP_WREN_LIST_SORT,
     CF_RT_CAP_MAP_CREATE,  /* create an insertion-ordered byte-cell map */
     CF_RT_CAP_MAP_FREE,    /* free an ordered map */
     CF_RT_CAP_MAP_GET,     /* look up a key */
