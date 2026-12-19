@@ -91,11 +91,11 @@ int main(void) { putchar(msg[0]); return ch; }
 """
 
 
-def build(td, extra):
+def build(td, extra, source=SRC):
     src = os.path.join(td, "p.c")
     obj = os.path.join(td, "p.o")
     with open(src, "w") as f:
-        f.write(SRC)
+        f.write(source)
     r = subprocess.run([CFABRIC, "--arch=s390x"] + extra + ["-c", src, "-o", obj],
                        capture_output=True, text=True)
     if r.returncode != 0:
@@ -105,10 +105,76 @@ def build(td, extra):
         return Elf64(f.read())
 
 
+def check_image(td):
+    src = os.path.join(td, "image.c")
+    exe = os.path.join(td, "image")
+    with open(src, "w") as f:
+        f.write(SRC)
+    subprocess.run([CFABRIC, "--arch=s390x", src, "-o", exe], check=True)
+    assert os.access(exe, os.X_OK), "Linux image is not executable"
+    with open(exe, "rb") as f:
+        data = f.read()
+    phoff, = struct.unpack_from(">Q", data, 32)
+    entsize, count = struct.unpack_from(">HH", data, 54)
+    loads = []
+    for i in range(count):
+        kind, flags, off, va, _, size, _, align = struct.unpack_from(
+            ">IIQQQQQQ", data, phoff + entsize * i)
+        if kind == 1:  # Linux maps PT_LOAD segments at page granularity.
+            assert align == 4096 and off % align == va % align, (off, va, align)
+            assert off + size <= len(data)
+            loads.append(flags)
+    assert loads == [5, 6], loads
+    print("ok: executable image with aligned PT_LOAD segments")
+
+
+def check_references(td):
+    elf = build(td, [], """
+        extern int outside;
+        int x;
+        int *p = &x;
+        int x __attribute__((weak)) = 4;
+        static int y = 7;
+        int main(void) {
+            static void *dest[] = {&&there};
+            if (outside) goto *dest[0];
+            goto *&&there;
+        there: return outside + y + x;
+        }
+    """)
+    syms = elf.symbols()
+    first_global = elf.by_name(".symtab")["info"]
+    assert all((s["info"] >> 4 == 0) == (i < first_global) for i, s in enumerate(syms))
+    assert any(s["name"] == "y" for s in syms[:first_global])
+    text = elf.relocations()
+    data = elf.relocations(".rela.data")
+    assert any(r["type"] == R_390_64 and r["sym"]["name"] == "outside"
+               and r["sym"]["shndx"] == 0 for r in text), text
+    x = next(s for s in syms if s["name"] == "x")
+    assert x["info"] >> 4 == 2, "lost weak binding"
+    assert any(r["sym"] == x and r["addend"] == 0 for r in text), text
+    assert elf.section_data(".data")[x["value"]:x["value"] + 4] == b"\0\0\0\x04"
+    assert any(r["sym"] == x and r["addend"] == 0 for r in data), data
+    # Both &&there expressions must refer to the same instruction.
+    text_idx = elf.sections.index(elf.by_name(".text"))
+    label, = (r["addend"] for r in data if r["sym"]["shndx"] == text_idx)
+    assert 0 < label < elf.by_name(".text")["size"]
+    assert any(r["sym"]["shndx"] == text_idx and r["addend"] == label for r in text), text
+    print("ok: static data, tentative definitions, external and label references")
+
+    # One more pointer than the former fixed-size relocation table.
+    elf = build(td, [], "int x; int *a[] = {" + "&x," * 4097 + "};")
+    assert len(elf.relocations(".rela.data")) == 4097
+    print("ok: large pointer initializer table")
+
+
 def main():
     with tempfile.TemporaryDirectory() as td:
+        check_image(td)
+        check_references(td)
         elf = build(td, [])
         assert elf.type == 1 and elf.machine == 22, "expected ET_REL/EM_S390"
+        assert elf.data[7] == 0, "unexpected Linux OSABI"
         for sec in (".text", ".rodata", ".data", ".rela.text", ".symtab", ".strtab"):
             assert elf.by_name(sec), f"missing section {sec}"
         syms = elf.symbols()
@@ -127,16 +193,27 @@ def main():
 
         elf = build(td, ["--target=s390x-zos"])
         assert elf.type == 1 and elf.machine == 22
+        assert elf.data[7] == 255, "missing experimental z/OS ABI marker"
         assert elf.section_data(".rodata").startswith(b"\x88\x85\x93\x93\x96"), \
             elf.section_data(".rodata")
         assert b"\xc1" in elf.section_data(".data"), "char initializer is not EBCDIC"
         main_sym = next(s for s in elf.symbols() if s["name"] == "main")
         assert main_sym["value"] != 0 and main_sym["size"] > 0, \
             "z/OS main has no OS-linkage wrapper"
+        start = main_sym["value"]
+        wrapper = elf.section_data(".text")[start:start + main_sym["size"]]
+        assert wrapper[:2] == b"\xc0\xf0", "expected LARL r15"
+        assert b"\xe3\x20\x10\x00\x00\x04" not in wrapper, "main(void) reads argc"
+        pool = start + 2 * struct.unpack_from(">i", wrapper, 2)[0]
+        assert pool % 8 == 0 and pool + 8 <= elf.by_name(".text")["size"]
+        stack, = (r for r in elf.relocations() if r["off"] == pool)
+        assert stack["type"] == R_390_64
+        assert elf.sections[stack["sym"]["shndx"]]["name"] == ".bss"
+        assert 0 < stack["addend"] <= elf.by_name(".bss")["size"] - 160
         print("ok: z/OS object (EBCDIC literals, char initializer, OS-linkage main)")
 
         # The canonical z/OS hello world: the format string must be EBCDIC and
-        # puts must be a PLT relocation for the z/OS linker.
+        # puts must have a PLT relocation.
         hello = os.path.join(td, "hello.c")
         with open(hello, "w") as f:
             f.write('extern int puts(const char *);\n'

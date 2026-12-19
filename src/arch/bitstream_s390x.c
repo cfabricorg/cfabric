@@ -6,15 +6,15 @@
  * llvm-mc; this file owns the frame, the ABI and the literal pool.
  *
  * Linux (SysV s390x ABI) convention:
- *   r2-r6   integer arguments, further arguments at 0(r15) on entry
+ *   r2-r6   integer arguments, further arguments at 160(r15) on entry
  *   r2      result, r14 return address, r15 stack pointer, r11 frame pointer
- * Scratch registers are r0-r5 only, so no callee-saved register is touched.
+ * Scratch registers are r0-r5. Save r6 as well as the frame pointer.
  *
  * z/OS (OS linkage, non-XPLINK) convention for external calls:
  *   r1      parameter list of addresses, high bit set on the last entry
  *   r13     72-byte save area, r15 return code, r14 return address
- * Internal core-to-core calls still use the r2-r6 convention because both
- * sides are generated here.
+ * All calls carry r2-r6 arguments so separately compiled CFabric functions
+ * can use the same entry point as local functions.
  *
  * Addresses are materialised through an 8-byte literal pool appended to the
  * text: LARL+LG.  LARL is PC-relative, so the emitter can resolve it once the
@@ -38,13 +38,15 @@
 #define S3 5u
 
 /* Frame layout, positive offsets from the frame pointer:
- *   0                          outgoing stack arguments
- *   s_argbase                  argument staging (one 8-byte slot per argument)
+ *   0                          outgoing save area (moves with r15 for alloca)
+ *   CF_S390X_SAVE_AREA         outgoing stack arguments, also relative to r15
  *   s_outgoing                 saved r14, saved r11
- *   s_home                     r2-r6 home area (40 bytes) for va_list
+ *   s_argbase                  z/OS staging slots, address list and save area
  *   s_slot_base                wire slots
- *   s_local_base               alloca/local-memory area
- *   s_frame                    incoming stack arguments (the caller's frame)
+ *   s_local_base               fixed-size local objects
+ *   s_frame                    caller's save area
+ *   s_home                     r2-r6 home in the last 40 bytes of that area
+ *   s_frame+CF_S390X_SAVE_AREA incoming stack arguments
  */
 static uint8_t  *s_buf;
 static uint32_t  s_off;
@@ -159,7 +161,6 @@ static void m_agfi(unsigned r1, int32_t v) { i_c2(0x08, r1, v); }
 
 static void m_lg(unsigned r1, unsigned b2, int32_t d) { i_rxy(0x04, r1, 0, b2, d); }
 static void m_stg(unsigned r1, unsigned b2, int32_t d) { i_rxy(0x24, r1, 0, b2, d); }
-static void m_ly(unsigned r1, unsigned b2, int32_t d) { i_rxy(0x58, r1, 0, b2, d); }
 static void m_sty(unsigned r1, unsigned b2, int32_t d) { i_rxy(0x50, r1, 0, b2, d); }
 static void m_lay(unsigned r1, unsigned b2, int32_t d) { i_rxy(0x71, r1, 0, b2, d); }
 static void m_llgc(unsigned r1, unsigned b2, int32_t d) { i_rxy(0x90, r1, 0, b2, d); }
@@ -251,22 +252,6 @@ static void add_imm64(unsigned rd, int64_t v) {
     if (v == 0) return;
     if (v >= -32768 && v <= 32767) m_aghi(rd, (int32_t)v);
     else m_agfi(rd, (int32_t)v);
-}
-
-static bool s390x_produces_value(uint8_t op) {
-    switch (op) {
-    case OP_NOP: case OP_FFLOP_WR: case OP_MEM_ST: case OP_MEM_BLOCK:
-    case OP_ATOMIC_ST: case OP_VSTORE: case OP_LABEL: case OP_JMP:
-    case OP_JMP_IND: case OP_SWITCH_TBL: case OP_BRZ: case OP_BRNZ:
-    case OP_BR_CMP: case OP_BR_CMP_IMM: case OP_BR_FCMP: case OP_ARG:
-    case OP_CORE_TAIL: case OP_RET: case OP_POKE8: case OP_POKE32:
-    case OP_POKE64: case OP_OUTB: case OP_OUTW: case OP_WFI:
-    case OP_POWEROFF: case OP_ATOMIC_FENCE: case OP_COMPILER_BARRIER:
-    case OP_BREAKPOINT: case OP_ASM_FIXED:
-        return false;
-    default:
-        return true;
-    }
 }
 
 static uint32_t expr_slot(const IPCore *core, uint16_t wire) {
@@ -372,51 +357,37 @@ static void emit_compare(unsigned ra, unsigned rb, uint8_t cc) {
 /* ------------------------------------------------------------------------- */
 /* Arguments and calls                                                       */
 /* ------------------------------------------------------------------------- */
-static void flush_args(const IPCore *core) {
+static void flush_args(const IPCore *core, bool os_linkage) {
     uint32_t argc = s_argc;
+    s_argc = 0;
 
-    /* Stage every argument in memory first: computing a later argument may
-     * clobber the argument registers of an earlier one. */
-    for (uint32_t k = 0; k < argc; k++) {
-        load_wire(core, S0, s_args[k].wire);
-        m_stg(S0, S390X_FP, (int32_t)(s_argbase + 8u * k));
-    }
-
-    if (zos_mode()) {
+    if (os_linkage) {
         /* r1 -> list of parameter addresses; the last one has bit 0 set.
          * Non-XPLINK OS linkage passes a fullword int as the address of a
          * 4-byte word, so narrow scalars point at the low half of their
          * big-endian 8-byte staging slot. */
+        li64(S390X_R0, INT64_MIN);
+        if (!argc) m_stg(S390X_R0, S390X_FP, (int32_t)s_listbase);
         for (uint32_t k = 0; k < argc; k++) {
             uint32_t at = s_argbase + 8u * k;
-            if (s_args[k].size && s_args[k].size <= 4u) at += 4u;
+            load_wire(core, S0, s_args[k].wire);
+            m_stg(S0, S390X_FP, (int32_t)at);
+            if (s_args[k].size <= 4u) at += 4u;
             m_lay(S0, S390X_FP, (int32_t)at);
+            if (k + 1u == argc) m_ogr(S0, S390X_R0);
             m_stg(S0, S390X_FP, (int32_t)(s_listbase + 8u * k));
         }
-        if (argc == 0u) {
-            m_ly(S0, S390X_FP, (int32_t)s_listbase);
-            li64(S390X_R0, (int64_t)0x8000000000000000ull);
-            m_ogr(S0, S390X_R0);
-            m_stg(S0, S390X_FP, (int32_t)s_listbase);
-        } else {
-            m_ly(S0, S390X_FP, (int32_t)(s_listbase + 8u * (argc - 1u)));
-            li64(S390X_R0, (int64_t)0x8000000000000000ull);
-            m_ogr(S0, S390X_R0);
-            m_stg(S0, S390X_FP, (int32_t)(s_listbase + 8u * (argc - 1u)));
-        }
         m_lay(1, S390X_FP, (int32_t)s_listbase);
-        s_argc = 0;
-        return;
     }
 
-    /* Linux: five register arguments, the rest at 0(r15). */
-    for (uint32_t k = 0; k < 5u && k < argc; k++)
-        m_lg(2u + k, S390X_FP, (int32_t)(s_argbase + 8u * k));
+    /* All wires live in frame slots. Fill the stack first while r2 is
+     * still available as scratch, then load the five argument registers. */
     for (uint32_t k = 5u; k < argc; k++) {
-        m_lg(S0, S390X_FP, (int32_t)(s_argbase + 8u * k));
-        m_stg(S0, S390X_FP, (int32_t)(8u * (k - 5u)));
+        load_wire(core, S0, s_args[k].wire);
+        m_stg(S0, S390X_SP, (int32_t)(CF_S390X_SAVE_AREA + 8u * (k - 5u)));
     }
-    s_argc = 0;
+    for (uint32_t k = 0; k < 5u && k < argc; k++)
+        load_wire(core, 2u + k, s_args[k].wire);
 }
 
 static void store_call_result(const IPCore *core, uint32_t node_index) {
@@ -438,28 +409,25 @@ static void emit_syscall(unsigned nr) {
 /* Function frame                                                            */
 /* ------------------------------------------------------------------------- */
 static void emit_prologue(const IPCore *core, uint32_t slots, uint32_t max_args) {
-    uint32_t local_mem = core->local_mem_bytes;
-    uint32_t zos_extra = zos_mode() ? 88u : 0u;
-    uint32_t max_stack = (!zos_mode() && max_args > 5u) ? max_args - 5u : 0u;
-    s_argbase = 8u * max_stack;
-    s_listbase = s_argbase + 8u * max_args;
-    s_outgoing = s_listbase + 8u * max_args;
+    uint32_t max_stack = max_args > 5u ? max_args - 5u : 0u;
+    s_outgoing = (CF_S390X_SAVE_AREA + 8u * max_stack + 15u) & ~15u;
     s_slot_base = s_outgoing + 16u;
-    s_local_base = s_slot_base + slots * 8u;
-    s_frame = (s_local_base + local_mem + 40u + zos_extra + 15u) & ~15u;
+    if (zos_mode()) {
+        s_argbase = s_slot_base;
+        s_listbase = s_argbase + 8u * max_args;
+        s_zos_save = s_listbase + 8u * (max_args ? max_args : 1u);
+        s_zos_sp = s_zos_save + 80u;
+        s_slot_base = s_zos_sp + 8u;
+    }
+    s_local_base = (s_slot_base + slots * 8u + 15u) & ~15u;
+    uint64_t frame = (s_local_base + (uint64_t)core->local_mem_bytes + 15u) & ~UINT64_C(15);
+    uint32_t incoming = core->num_params > 5u ? core->num_params - 5u : 0u;
+    if (frame + CF_S390X_SAVE_AREA + 8u * incoming > 524287u)
+        cf_die(0, "s390x: stack frame and arguments exceed the 20-bit displacement range");
+    s_frame = (uint32_t)frame;
+    s_home = s_frame + CF_S390X_SAVE_AREA - 40u;
 
-    if (s_frame > 524287)
-        cf_die(0, "s390x: stack frame of %u bytes exceeds the 20-bit displacement range",
-               s_frame);
-
-    /* The r2-r6 home sits immediately below the incoming stack arguments so a
-     * va_list can walk both with one pointer.  The z/OS save area sits below
-     * the home block. */
-    s_home = s_frame - 40u;
-    s_zos_save = s_home - zos_extra;
-    s_zos_sp = s_zos_save + 80u;
-
-    if (s_frame) m_aghi(S390X_SP, -(int32_t)s_frame);
+    add_imm64(S390X_SP, -(int32_t)s_frame);
     m_stg(S390X_RA, S390X_SP, (int32_t)s_outgoing);
     m_stg(S390X_FP, S390X_SP, (int32_t)(s_outgoing + 8u));
     m_lgr(S390X_FP, S390X_SP);
@@ -480,18 +448,19 @@ static void emit_prologue(const IPCore *core, uint32_t slots, uint32_t max_args)
         const FlopSlot *f = &core->slots[p];
         if (f->is_fp)
             cf_die(0, "s390x: floating-point parameters are not implemented yet");
-        if (p < 5u) m_lg(S0, S390X_FP, (int32_t)(s_home + 8u * p));
-        else        m_lg(S0, S390X_FP, (int32_t)(s_frame + 8u * (p - 5u)));
+        m_lg(S0, S390X_FP, (int32_t)(s_home + 8u * p));
         store_local(core, (uint16_t)p, S0);
     }
 }
 
 static void emit_epilogue(void) {
     m_lgr(S390X_SP, S390X_FP);
+    m_lg(6, S390X_SP, (int32_t)(s_home + 32u));
     if (zos_mode()) m_lg(13, S390X_SP, (int32_t)(s_zos_save + 72u));
     m_lg(S390X_RA, S390X_SP, (int32_t)s_outgoing);
     m_lg(S390X_FP, S390X_SP, (int32_t)(s_outgoing + 8u));
-    if (s_frame) m_aghi(S390X_SP, (int32_t)s_frame);
+    if (zos_mode()) m_lgr(S390X_SP, S0); /* z/OS also returns the result in r15 */
+    else add_imm64(S390X_SP, (int32_t)s_frame);
     m_br(S390X_RA);
 }
 
@@ -716,15 +685,11 @@ static void emit_core(uint32_t core_index) {
     memset(s_lbl, 0xFF, sizeof s_lbl);
     uint32_t core_fix_start = s_fix_cnt;
 
-    uint32_t max_slot = 0;
+    uint32_t slots = core->num_extra_flops + core->num_spills;
     uint32_t max_args = 0, arg_run = 0;
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
-        if (n->next != WIRE_NONE && s390x_produces_value(n->op)) {
-            uint32_t s = core->num_extra_flops + (uint32_t)n->next;
-            if (s > max_slot) max_slot = s;
-        }
         if (n->op == OP_ARG) {
             if (++arg_run > max_args) max_args = arg_run;
         } else if (n->op == OP_CORE_CALL || n->op == OP_CORE_TAIL ||
@@ -732,7 +697,6 @@ static void emit_core(uint32_t core_index) {
             arg_run = 0;
         }
     }
-    uint32_t slots = max_slot + 1u;
     if (getenv("CF_S390X_DEBUG")) {
         fprintf(stderr, "[s390x] %s extra=%u spills=%u slots=%u max_args=%u\n",
                 core->name, core->num_extra_flops, core->num_spills, slots, max_args);
@@ -897,7 +861,8 @@ static void emit_core(uint32_t core_index) {
             m_lghi(S1, -16);
             m_ngr(S0, S1);
             m_sgr(S390X_SP, S0);
-            m_lgr(S0, S390X_SP);
+            /* Keep the save area and outgoing arguments below this object. */
+            m_lay(S0, S390X_SP, (int32_t)s_outgoing);
             store_wire(core, (uint16_t)i, S0);
             break;
         case OP_STR_ADDR:
@@ -909,7 +874,8 @@ static void emit_core(uint32_t core_index) {
             store_wire(core, (uint16_t)i, S0);
             break;
         case OP_CORE_ADDR:
-            addr_pool(S0, CF_S390X_FIX_POOL_CORE, (uint32_t)n->imm);
+            addr_pool(S0, n->aux ? CF_S390X_FIX_POOL_EXTERN : CF_S390X_FIX_POOL_CORE,
+                      (uint32_t)n->imm);
             store_wire(core, (uint16_t)i, S0);
             break;
         case OP_LABEL_ADDR:
@@ -965,63 +931,54 @@ static void emit_core(uint32_t core_index) {
             cf_die(0, "s390x: floating-point compares are not implemented yet");
             break;
         case OP_ARG:
-            if (s_argc < MAX_CALL_ARGS) {
-                s_args[s_argc].wire = n->in0;
-                s_args[s_argc].size = (uint8_t)(n->imm >= 1 && n->imm <= 8 ? n->imm : 8);
-                s_argc++;
-            }
+            if (s_argc >= MAX_CALL_ARGS) cf_die(0, "s390x: too many call arguments");
+            s_args[s_argc].wire = n->in0;
+            s_args[s_argc].size = (uint8_t)(n->imm >= 1 && n->imm <= 8 ? n->imm : 8);
+            s_argc++;
             break;
         case OP_CORE_CALL:
-        case OP_CORE_TAIL: {
-            flush_args(core);
-            uint32_t off = m_brasl(S390X_RA);
-            add_fixup(CF_S390X_FIX_CORE_CALL, off, (uint32_t)n->imm);
-            if (n->op == OP_CORE_TAIL) emit_epilogue();
-            else store_call_result(core, i);
-            break;
-        }
-        case OP_CALL_IND: {
-            flush_args(core);
-            load_wire(core, 1, n->in0);
-            m_basr(S390X_RA, 1);
-            store_call_result(core, i);
-            break;
-        }
+        case OP_CORE_TAIL:
+        case OP_CALL_IND:
         case OP_EXTERN_CALL: {
-            const char *fn = g_cf.externs[n->imm].name;
-            flush_args(core);
-            if (obj_mode()) {
-                /* z/OS OS linkage uses r15 for the return code and does not
-                 * preserve it as a stack pointer; keep our r15 in the frame
-                 * across the call. */
+            bool external = n->op == OP_EXTERN_CALL;
+            flush_args(core, external && zos_mode());
+            if (!external || obj_mode()) {
+                /* On z/OS r15 carries the result, even for calls between
+                 * CFabric objects. Save the current (possibly dynamic) SP. */
                 if (zos_mode()) m_stg(S390X_SP, S390X_FP, (int32_t)s_zos_sp);
-                uint32_t off = m_brasl(S390X_RA);
-                add_fixup(CF_S390X_FIX_EXTERN_CALL, off, (uint32_t)n->imm);
+                if (n->op == OP_CALL_IND) {
+                    load_wire(core, 1, n->in0);
+                    m_basr(S390X_RA, 1);
+                } else {
+                    uint8_t kind = external ? CF_S390X_FIX_EXTERN_CALL : CF_S390X_FIX_CORE_CALL;
+                    add_fixup(kind, m_brasl(S390X_RA), (uint32_t)n->imm);
+                }
                 if (zos_mode()) {
-                    m_lgr(S0, 15);   /* OS linkage returns in r15 */
+                    m_lgr(S0, S390X_SP);
                     m_lg(S390X_SP, S390X_FP, (int32_t)s_zos_sp);
                 }
-                store_call_result(core, i);
+                if (n->op == OP_CORE_TAIL) emit_epilogue();
+                else store_call_result(core, i);
                 break;
             }
+            const char *fn = g_cf.externs[n->imm].name;
             if (zos_mode())
                 cf_die(0, "s390x/zOS: external call '%s' requires -c and the z/OS "
                           "linker; the image writer has no z/OS C runtime", fn);
-            if (strcmp(fn, "putchar") == 0) {
-                /* write(1, &byte, 1); the byte lives in the outgoing area. */
-                m_lgr(S3, S0);
-                m_stc(S3, S390X_FP, 0);
-                m_lghi(2, 1);
-                m_lgr(3, S390X_FP);
+            if (strcmp(fn, "putchar") == 0 || strcmp(fn, "getchar") == 0) {
+                /* Return the unsigned byte on success and EOF on a short
+                 * transfer or error. The outgoing save area is scratch. */
+                bool write_byte = strcmp(fn, "putchar") == 0;
+                if (write_byte) m_stc(S0, S390X_SP, 0);
+                m_lghi(2, write_byte ? 1 : 0);
+                m_lgr(3, S390X_SP);
                 m_lghi(4, 1);
-                emit_syscall(CF_S390X_SYS_WRITE);
-                m_lgr(S0, S3);
-            } else if (strcmp(fn, "getchar") == 0) {
-                m_lghi(2, 0);
-                m_lgr(3, S390X_FP);
-                m_lghi(4, 1);
-                emit_syscall(CF_S390X_SYS_READ);
-                m_llgc(S0, S390X_FP, 0);
+                emit_syscall(write_byte ? CF_S390X_SYS_WRITE : CF_S390X_SYS_READ);
+                m_aghi(S0, -1);
+                m_lghi(S0, -1);
+                uint32_t eof = m_brcl(7);
+                m_llgc(S0, S390X_SP, 0);
+                patch32(eof, (uint32_t)((s_off - (eof - 2u)) >> 1));
             } else if (strcmp(fn, "write") == 0) {
                 emit_syscall(CF_S390X_SYS_WRITE);
             } else if (strcmp(fn, "read") == 0) {

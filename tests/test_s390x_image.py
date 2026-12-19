@@ -19,6 +19,33 @@ CFABRIC = os.path.join(ROOT, "cfabric")
 SIM = os.path.join(ROOT, "tests", "s390x_sim.py")
 
 PROGRAMS = {
+    "stack_args": r"""
+        long weighted(long a, long b, long c, long d, long e, long f, long g) {
+            return a + 2*e + 3*f + 4*g;
+        }
+        int main(int argc, char **argv) {
+            /* Keep this call indirect and its arguments live across alloca. */
+            long (*volatile fp)(long,long,long,long,long,long,long) = weighted;
+            volatile char fixed[40000];
+            char *p = __builtin_alloca(argc * 256);
+            fixed[39999] = argc;
+            p[0] = 11;
+            p[160] = 22;
+            long n = fp(argc, 2, 3, 4, 5, 6, 7);
+            return n + p[0] + p[160] + fixed[39999];
+        }
+    """,
+    "character_io": r"""
+        extern int putchar(int);
+        extern int getchar(void);
+        int main(void) {
+            if (putchar(256 + 'A') != 'A') return 11;
+            if (getchar() != 'a') return 12;
+            if (getchar() != 'b') return 13;
+            if (getchar() != -1) return 14;
+            return 42;
+        }
+    """,
     "arith": r"""
         extern int putchar(int);
         int main(void) {
@@ -99,7 +126,7 @@ PROGRAMS = {
             return s;
         }
         int main(void) {
-            int s = sumv(5, 1, 2, 3, 4, 5) + sumv(2, 40, 2);
+            int s = sumv(6, 1, 2, 3, 4, 5, 7) + sumv(2, 40, 2);
             putchar('A' + (s & 7));
             return s & 0xff;
         }
@@ -168,8 +195,9 @@ def main():
                 print(f"FAIL {name}: cfabric failed\n{r.stderr}")
                 failures += 1
                 continue
-            want = run([native])
-            got = run([sys.executable, SIM, image])
+            stdin = "ab" if name == "character_io" else ""
+            want = run([native], input=stdin)
+            got = run([sys.executable, SIM, image], input=stdin)
             # A simulator error also exits with status 1, a valid guest result.
             if got.stderr or (want.returncode, want.stdout) != (got.returncode, got.stdout):
                 print(f"FAIL {name}:")

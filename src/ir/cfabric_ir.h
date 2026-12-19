@@ -1926,6 +1926,7 @@ void     cf_bitstream_emit_ppc32(void);
 void     cf_bitstream_emit_mips32(void);
 void     cf_bitstream_emit_or1k(void);
 void     cf_bitstream_emit_s390x(void);
+#define CF_S390X_SAVE_AREA 160u /* caller-provided area before stack arguments */
 
 /* s390x fixup kinds.  BRANCH and RESOLVED are emitter-internal; the rest are
  * consumed by the ELF writer.  POOL_* fixups point at one 8-byte literal-pool
@@ -1940,6 +1941,7 @@ void     cf_bitstream_emit_s390x(void);
 #define CF_S390X_FIX_POOL_TEXT    7u
 #define CF_S390X_FIX_POOL_ZERO    8u
 #define CF_S390X_FIX_RESOLVED     9u
+#define CF_S390X_FIX_POOL_EXTERN 10u
 
 typedef struct {
     uint32_t off;

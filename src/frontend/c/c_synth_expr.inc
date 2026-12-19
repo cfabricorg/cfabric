@@ -387,7 +387,9 @@ static uint16_t emit_typed_arg(CType type, uint16_t wire, uint8_t *gp, uint8_t *
     else if (quad || (flags & FLAG_FLOAT)) index = (*fp)++;
     else index = (*gp)++;
     uint32_t size = 0;
-    if ((g_cf.target_arch == ARCH_LLVM || g_cf.target_arch == ARCH_CUDA || (cf_target_darwin() && g_cf.target_arch == ARCH_ARM64)) &&
+    if ((g_cf.target_arch == ARCH_LLVM || g_cf.target_arch == ARCH_CUDA ||
+         (g_cf.target_arch == ARCH_S390X && g_cf.target_os == CF_OS_ZOS) ||
+         (cf_target_darwin() && g_cf.target_arch == ARCH_ARM64)) &&
         !ty_is_struct(type))
         size = ty_is_ptr_or_arr(type) ? 8u : cf_type_size(type);
     /* IA-32 cdecl passes structs by value on the stack: tell the backend how
@@ -2400,10 +2402,11 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 &&
              g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_RV32 &&
              g_cf.target_arch != ARCH_PPC32 && g_cf.target_arch != ARCH_MIPS32 &&
-             g_cf.target_arch != ARCH_OR1K && g_cf.target_arch != ARCH_JVM &&
+             g_cf.target_arch != ARCH_OR1K && g_cf.target_arch != ARCH_S390X &&
+             g_cf.target_arch != ARCH_JVM &&
              g_cf.target_arch != ARCH_LLVM) ||
             (g_cf.cli_flags & CLI_VERILOG))
-            cf_die((int)line, "alloca requires the native ARM64, ARM32, RV32, PPC32, MIPS32, OR1K or x86-64 emitter, or the JVM or LLVM target");
+            cf_die((int)line, "alloca requires the native ARM64, ARM32, RV32, PPC32, MIPS32, OR1K, s390x or x86-64 emitter, or the JVM or LLVM target");
         ExprVal count = synth_assign();
         expect_tok(TOK_RPAREN, "')'");
         uint16_t size = coerce_wire(count.wire, count.type, make_type(TY_U64));
