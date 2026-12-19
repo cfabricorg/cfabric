@@ -389,19 +389,22 @@ collections, `toString`, `is`, fibers and errors reuse the same runtime helpers
 and exit-70 diagnostics. Programs that do not import `meta` omit the runtime
 compiler/interpreter entirely.
 
-- **Compact bytecode deopt tier**: numeric fast static/instance methods and
-  numeric getters are also lowered at compile time to a stack bytecode
-  prototype (`WRN_FEAT_DEOPT`, `WrnBcProto`/`WrnBcInsn`). The C wrapper guards argument tags,
-  receiver class ancestry and touched numeric field tags; guard hits run the
-  unboxed C body, and guard misses call `wrn_deopt_call` to execute the bytecode
-  prototype over the same `WrnVal`/`WrnObj` heap and runtime helpers. The
-  bytecode frame roots its locals and operand stack through the shadow-root
-  stack, binds parameters dynamically, supports fields, statements, loops
-  (`for` range iteration, `while`, `break`/`continue`), bitwise/unary/logical/
-  ternary expressions, compound assignments and direct static calls, and keeps exact
-  runtime-error diagnostics. `CF_WREN_NATIVE_FORCE_DEOPT=1` forces optimized
-  wrappers through the bytecode path for differential and GC-stress testing;
-  programs with no numeric fast methods omit the deopt runtime entirely.
+- **Mid-frame and compact bytecode deopt tier**: numeric fast static/instance
+  methods and numeric getters are also lowered at compile time to a stack
+  bytecode prototype (`WRN_FEAT_DEOPT`, `WrnBcProto`/`WrnBcInsn`). C wrappers
+  guard argument tags and receiver class ancestry; instance field reads check
+  the field tag at the access point, and on a miss snapshot the current
+  bytecode locals and operand stack (including `for` range/iterator temporaries)
+  to resume the bytecode prototype at the exact expression/PC without replaying
+  earlier side effects. Boxed resume results propagate back through the wrapper
+  via a pending-result slot. The bytecode frame roots its locals and operand
+  stack through the shadow-root stack, binds parameters dynamically, supports
+  fields, statements, loops (`for` range iteration, `while`,
+  `break`/`continue`), bitwise/unary/logical/ternary expressions, compound
+  assignments and direct static calls, and keeps exact runtime-error
+  diagnostics. `CF_WREN_NATIVE_FORCE_DEOPT=1` forces optimized wrappers through
+  the bytecode path for differential and GC-stress testing; programs with no
+  numeric fast methods omit the deopt runtime entirely.
 - **Shared bytecode runtime**: the dynamic `meta` prototype compiler and the
   numeric deopt compiler emit one `WrnBcInsn` instruction model with one shared
   opcode set (`WRN_OP_*`) and one interpreter dispatch loop in the same runtime
@@ -508,9 +511,12 @@ includes:
   `add` through the same method), including the compact bytecode deopt path and
   forced-deopt runs (`CF_WREN_NATIVE_FORCE_DEOPT=1`),
 - numeric instance methods/getters over fields, subclass receiver support and
-  non-numeric field fallback; megamorphic dispatch across many classes; bytecode
-  deopt of loops (`for`/`while`/`break`/`continue`), compound field/local
-  assignments, ternaries, static calls and recursion,
+  non-numeric field fallback; mid-frame field-guard deopt from nested
+  expressions, call arguments, ternaries, `while` and `for` loops with earlier
+  side effects, local/operand-stack snapshots, fibers and GC stress;
+  megamorphic dispatch across many classes; bytecode deopt of loops
+  (`for`/`while`/`break`/`continue`), compound field/local assignments,
+  ternaries, static calls and recursion,
 - guarded top-level numeric loops (ascending/descending, inclusive/exclusive,
   fractional bounds, nesting, `while`/`break`/`continue`, numeric static calls,
   and a non-numeric initial module variable forcing the boxed fallback),
@@ -552,8 +558,9 @@ execution time as the dominant AOT-total component. See
 
 ## Next steps
 
-1. Extend deopt to full mid-frame state transfer for arbitrary optimized code
-   (resume points and snapshots of live locals/upvalue cells).
+1. Extend mid-frame resume to captured upvalue cells if numeric optimization is
+   widened to closures, and measure guard/snapshot overhead in the benchmark
+   matrix.
 2. Further performance work: reuse deopt bytecode for complex constructor/setter
    control flow, and keep the AOT link path and generated-runtime fragments lean
    without changing observable Wren semantics.

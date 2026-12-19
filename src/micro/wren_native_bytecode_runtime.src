@@ -44,8 +44,9 @@ static void wrn_bc_spush(WrnVal *st, int *sp, int cap, WrnVal v) {
     st[(*sp)++] = v;
 }
 
-static WrnVal wrn_bc_exec_shared(WrnBcProto *p, void *frame, void *env,
-                                 WrnVal self, int argc, WrnVal *argv) {
+static WrnVal wrn_bc_exec_state(WrnBcProto *p, void *frame, void *env,
+                                WrnVal self, int argc, WrnVal *argv,
+                                int start_pc, const WrnVal *snap, int snap_sp) {
     if (!p || !p->ins) wrn_fail("invalid bytecode prototype");
     int is_deopt = p->is_deopt;
 #if !WRN_FEAT_DEOPT
@@ -69,14 +70,26 @@ static WrnVal wrn_bc_exec_shared(WrnBcProto *p, void *frame, void *env,
     if (!slots) wrn_fail("out of memory");
     for (int i = 0; i < cap; i++) slots[i] = wrn_null();
     size_t root_base = wrn_root_top;
+    WrnVal *stack = slots + nlocals;
+    int pc = start_pc, sp = snap_sp;
 #if WRN_FEAT_DEOPT
     WrnVal self_root = self;
     if (is_deopt) {
         wrn_root_push(&self_root);
         for (int i = 0; i < cap; i++) wrn_root_push(&slots[i]);
-        for (int i = 0; i < p->nparams; i++) {
-            WrnVal av = (i < argc && argv) ? argv[i] : wrn_null();
-            slots[i] = av;
+        if (snap) {
+            if (snap_sp < 0 || snap_sp > stack_cap) wrn_fail("invalid deopt snapshot");
+            for (int i = 0; i < nlocals; i++) slots[i] = snap[i];
+            for (int i = 0; i < snap_sp; i++) stack[i] = snap[nlocals + i];
+            pc = start_pc;
+            sp = snap_sp;
+        } else {
+            for (int i = 0; i < p->nparams; i++) {
+                WrnVal av = (i < argc && argv) ? argv[i] : wrn_null();
+                slots[i] = av;
+            }
+            pc = 0;
+            sp = 0;
         }
     }
 #endif
@@ -92,8 +105,7 @@ static WrnVal wrn_bc_exec_shared(WrnBcProto *p, void *frame, void *env,
     }
     (void)self; (void)argc; (void)argv;
 #endif
-    WrnVal *stack = slots + nlocals;
-    int pc = 0, sp = 0;
+    if (!is_deopt) { pc = 0; sp = 0; }
     WrnVal ret = wrn_null();
 #define RBC_PUSH(v) wrn_bc_spush(stack, &sp, stack_cap, (v))
 #define RBC_POP() (stack[--sp])
@@ -412,7 +424,34 @@ shared_done:;
 #undef RBC_POP
 }
 
+static WrnVal wrn_bc_exec_shared(WrnBcProto *p, void *frame, void *env,
+                                 WrnVal self, int argc, WrnVal *argv) {
+    return wrn_bc_exec_state(p, frame, env, self, argc, argv, 0, 0, 0);
+}
+
 #if WRN_FEAT_DEOPT
+static WrnVal wrn_deopt_box;
+static int wrn_deopt_box_set;
+
+static WrnVal wrn_bc_resume(WrnBcProto *p, WrnVal self, int start_pc,
+                            const WrnVal *snap, int sp) {
+    if (!p || !p->ins || !p->is_deopt) wrn_fail("invalid deopt resume");
+    return wrn_bc_exec_state(p, 0, 0, self, 0, 0, start_pc, snap, sp);
+}
+
+static WrnVal wrn_deopt_take_box(void) {
+    WrnVal v = wrn_deopt_box;
+    wrn_deopt_box_set = 0;
+    return v;
+}
+
+static double wrn_fast_deopt_result(WrnVal v) {
+    if (v.tag == WRV_NUM) return v.num;
+    wrn_deopt_box = v;
+    wrn_deopt_box_set = 1;
+    return 0.0;
+}
+
 static WrnVal wrn_deopt_call(const WrnBcProto *proto, WrnVal self,
                              int argc, WrnVal *argv) {
     return wrn_bc_exec_shared((WrnBcProto *)proto, 0, 0, self, argc, argv);

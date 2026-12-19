@@ -38,6 +38,7 @@ static WExpr *w_new_expr(WParser *p, WExprKind kind, const WToken *t) {
     e->line = t->line;
     e->col = t->col;
     e->type = w_type_unknown();
+    e->native_resume_pc = -1;
     return e;
 }
 

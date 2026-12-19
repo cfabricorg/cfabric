@@ -1171,6 +1171,56 @@ class Acc {
 class SubAcc is Acc {
   construct new(v) { super(v) }
 }
+class Mid {
+  construct new(a, b) {
+    _a = a
+    _b = b
+  }
+  a { _a }
+  b { _b }
+  calc(n) {
+    _a = _a + n
+    var t = n * 2
+    var same = (t == _b)
+    if (same) return 1
+    return 2
+  }
+  chain(x) {
+    _a = _a + 1
+    return Mid.helper(x, _b)
+  }
+  pick(n) {
+    _a = _a + 1
+    var t = n * 3
+    return (_b == t) ? 100 : 200
+  }
+  spin(k) {
+    var s = 0
+    var i = 0
+    while (i < k) {
+      s = s + i
+      i = i + 1
+      if (i == 2) {
+        if (i == _b) s = s + 1
+      }
+    }
+    return s
+  }
+  total(k) {
+    var s = 0
+    var eq = 0
+    for (i in 1..k) {
+      s = s + i
+      if (i == 1) {
+        if (i == _b) eq = 1
+      }
+    }
+    return s + eq
+  }
+  static helper(a, b) {
+    return a
+  }
+}
 var a = Acc.new(4)
 System.print(a.v)
 System.print(a.add(2))
@@ -1195,6 +1245,27 @@ var strAcc = Acc.new("x")
 System.print(strAcc.v)
 strAcc.v = "y"
 System.print(strAcc.v)
+var m1 = Mid.new(5, 10)
+System.print(m1.calc(3))
+System.print(m1.a)
+var m2 = Mid.new(5, "no")
+System.print(m2.calc(3))
+System.print(m2.a)
+System.print(Mid.new(5, "no").chain(7))
+var mp = Mid.new(3, "no")
+System.print(mp.pick(4))
+System.print(mp.a)
+var ms = Mid.new(0, "no")
+System.print(ms.spin(4))
+System.print(Mid.new(0, 2).total(5))
+System.print(Mid.new(0, "no").total(5))
+var mf = Fiber.new {
+  var fb = Mid.new(2, "no")
+  Fiber.yield(fb.total(4))
+  return fb.calc(1)
+}
+System.print(mf.call())
+System.print(mf.call())
 """
         deopt_path = os.path.join(tmp, "deopt_acc.wren")
         with open(deopt_path, "w") as f:

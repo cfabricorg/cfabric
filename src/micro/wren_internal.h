@@ -352,6 +352,7 @@ struct WExpr {
     WCallKind call_kind;
     int native_sym;      /* native dynamic profile: call/getter symbol */
     int native_ty;       /* native numeric fast path: 0 none, 1 Num, 2 Bool */
+    int native_resume_pc; /* numeric deopt bytecode resume instruction index */
     bool upval_ref;      /* native dynamic profile: variable is a closure upvalue */
     int upval_index;
 };
@@ -386,6 +387,8 @@ struct WStmt {
         struct { char *module; WImportName *names; int nnames;
                  WModule *native_dep; } import;
     } as;
+    int native_src_slot;  /* numeric deopt for-loop range temp local slot */
+    int native_it_slot;   /* numeric deopt for-loop iterator temp local slot */
 };
 
 typedef struct WProgram {
