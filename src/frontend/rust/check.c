@@ -701,6 +701,20 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
         }
+        if (recv->type == RS_TY_ARRAY &&
+            e->u.method_call.args.count == 0 &&
+            ((e->u.method_call.name_len == 8 &&
+              memcmp(e->u.method_call.name, "as_slice", 8) == 0) ||
+             (e->u.method_call.name_len == 12 &&
+              memcmp(e->u.method_call.name, "as_slice_mut", 12) == 0))) {
+            bool is_mut = (e->u.method_call.name_len == 12);
+            e->type = RS_TY_SLICE;
+            e->elem_type = recv->elem_type;
+            e->elem_struct_id = recv->elem_struct_id;
+            e->struct_id = rs_intern_slice(ctx->mod, recv->elem_type,
+                                           recv->elem_struct_id, is_mut);
+            break;
+        }
         if (recv->type == RS_TY_PTR &&
             e->u.method_call.args.count == 1 &&
             ((e->u.method_call.name_len == 3 && memcmp(e->u.method_call.name, "add", 3) == 0) ||
