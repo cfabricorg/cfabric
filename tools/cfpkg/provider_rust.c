@@ -142,8 +142,9 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
     }
 
     size_t target_flags = target ? target->flag_count : 0;
+    size_t extra_cfgs = request->extra_cfg_count;
     size_t capacity = 16 + profile->flag_count + target_flags +
-                      feature_count * 2;
+                      feature_count * 2 + extra_cfgs * 2;
     char **argv = (char **)calloc(capacity, sizeof(*argv));
     if (!argv) {
         for (size_t i = 0; i < feature_count; i++) free(feature_args[i]);
@@ -163,6 +164,10 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
     for (size_t i = 0; i < feature_count; i++) {
         argv[argc++] = (char *)"--cfg";
         argv[argc++] = feature_args[i];
+    }
+    for (size_t i = 0; i < extra_cfgs; i++) {
+        argv[argc++] = (char *)"--cfg";
+        argv[argc++] = (char *)request->extra_cfgs[i];
     }
     if (use_graph) {
         argv[argc++] = (char *)"--crate-graph";

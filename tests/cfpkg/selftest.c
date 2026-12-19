@@ -766,6 +766,43 @@ static void test_manifest(void) {
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\nedition = \"2021\"\n",
                   "unknown key 'package.edition'", 5);
+    CfPkgManifest *build_manifest = MANIFEST_OK(
+        "[package]\n"
+        "name = \"builder\"\n"
+        "version = \"0.1.0\"\n"
+        "language = \"rust\"\n"
+        "build = \"tools/gen.rs\"\n");
+    if (build_manifest) {
+        CHECK(build_manifest->build_disabled == 0);
+        CHECK(build_manifest->build_script_path != NULL);
+        if (build_manifest->build_script_path)
+            CHECK_STRING(build_manifest->build_script_path, 12,
+                         "tools/gen.rs");
+    }
+    cfpkg_manifest_free(build_manifest);
+    build_manifest = MANIFEST_OK(
+        "[package]\n"
+        "name = \"builder\"\n"
+        "version = \"0.1.0\"\n"
+        "language = \"rust\"\n"
+        "build = false\n");
+    if (build_manifest) {
+        CHECK(build_manifest->build_disabled == 1);
+        CHECK(build_manifest->build_script_path == NULL);
+    }
+    cfpkg_manifest_free(build_manifest);
+    MANIFEST_FAIL("[package]\n"
+                  "name = \"builder\"\n"
+                  "version = \"0.1.0\"\n"
+                  "language = \"rust\"\n"
+                  "build = \"../outside.rs\"\n",
+                  "invalid build script path", 5);
+    MANIFEST_FAIL("[package]\n"
+                  "name = \"builder\"\n"
+                  "version = \"0.1.0\"\n"
+                  "language = \"rust\"\n"
+                  "build = 1\n",
+                  "must be a relative path string or false", 5);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[unknown]\n",
                   "unknown top-level key 'unknown'", 5);

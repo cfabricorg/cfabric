@@ -1341,33 +1341,6 @@ static int convert_package(Conv *conv, ConvertCtx *ctx,
         return 0;
     }
 
-    /* Check package build scripts. */
-    char *build_rs = package_file_path(pkg_dir, "build.rs");
-    if (build_rs && cfpkg_is_regular_file(build_rs)) {
-        diag_issue(conv, src_file, package_entry->line,
-                   package_entry->column, 1,
-                   "build scripts (build.rs) are not supported yet");
-        if (conv->best_effort)
-            diag_warn(conv, src_file, package_entry->line,
-                      package_entry->column,
-                      "build.rs was not converted; add any needed flags manually");
-    }
-    free(build_rs);
-    const CfPkgTomlEntry *build_field = tfind(package, "build");
-    if (build_field) {
-        if (build_field->value->kind == CFPKG_TOML_BOOL &&
-            !build_field->value->as.boolean) {
-            /* explicitly disabled build script: fine */
-        } else if (build_field->value->kind == CFPKG_TOML_STRING &&
-                   !strcmp(build_field->value->as.string.data,
-                           "false")) {
-            /* fine */
-        } else {
-            diag_issue(conv, src_file, build_field->line,
-                       build_field->column, 1,
-                       "package.build scripts are not supported yet");
-        }
-    }
     for (size_t i = 0; i < package->as.table.count; i++) {
         const CfPkgTomlEntry *entry = &package->as.table.entries[i];
         static const char *ignored[] = {
@@ -1639,6 +1612,45 @@ static int convert_package(Conv *conv, ConvertCtx *ctx,
                    name);
     }
 
+    /* Build scripts: auto-detected build.rs works without a directive. */
+    int build_false = 0;
+    char *build_path_value = NULL;
+    const CfPkgTomlEntry *build_field = tfind(package, "build");
+    if (build_field) {
+        if (build_field->value->kind == CFPKG_TOML_BOOL) {
+            build_false = !build_field->value->as.boolean;
+        } else if (build_field->value->kind == CFPKG_TOML_STRING) {
+            char *raw = tget_string(conv, src_file, build_field->value,
+                                    "package.build", 1);
+            if (raw) {
+                int relative = raw[0] && raw[0] != '/';
+                const char *seg = raw;
+                while (relative) {
+                    const char *slash = strchr(seg, '/');
+                    size_t slen = slash ? (size_t)(slash - seg) : strlen(seg);
+                    if (slen == 2 && seg[0] == '.' && seg[1] == '.') {
+                        relative = 0;
+                        break;
+                    }
+                    if (!slash) break;
+                    seg = slash + 1;
+                }
+                if (!relative) {
+                    diag_error(conv, src_file, build_field->value->line,
+                               build_field->value->column,
+                               "package.build path '%s' must be relative and stay inside the package",
+                               raw);
+                    free(raw);
+                } else {
+                    build_path_value = raw;
+                }
+            }
+        } else {
+            diag_error(conv, src_file, build_field->value->line,
+                       build_field->value->column,
+                       "package.build must be a path string or false");
+        }
+    }
     /* Emit manifest. */
     emit_package_comment_header(out, src_file, conv->best_effort);
     istr_puts(out, "\n[package]\n");
@@ -1648,6 +1660,13 @@ static int convert_package(Conv *conv, ConvertCtx *ctx,
     istr_quote(out, version, strlen(version));
     istr_puts(out, "\nlanguage = \"rust\"\nkind = ");
     istr_puts(out, (lib_ok && bin_count == 0) ? "\"lib\"\n" : "\"bin\"\n");
+    if (build_false) {
+        istr_puts(out, "build = false\n");
+    } else if (build_path_value) {
+        istr_puts(out, "build = ");
+        istr_quote(out, build_path_value, strlen(build_path_value));
+        istr_puts(out, "\n");
+    }
     if (lib_ok) {
         istr_puts(out, "\n[lib]\nname = ");
         istr_quote(out, lib_name, strlen(lib_name));
@@ -1731,6 +1750,7 @@ static int convert_package(Conv *conv, ConvertCtx *ctx,
     free(lib_path);
     free(name);
     free(version);
+    free(build_path_value);
     return 0;
 }
 

@@ -2323,6 +2323,297 @@ static int build_feature_set(const CfPkgManifest *manifest,
     return 0;
 }
 
+#define CFPKG_SCRIPT_MAX_CFGS 64
+
+typedef struct {
+    char *items[CFPKG_SCRIPT_MAX_CFGS];
+    size_t count;
+} ScriptCfgList;
+
+static void script_cfg_list_free(ScriptCfgList *list) {
+    for (size_t i = 0; i < list->count; i++) free(list->items[i]);
+    list->count = 0;
+}
+
+static int script_cfg_add(ScriptCfgList *list, const char *value,
+                          char *error, size_t error_size) {
+    while (*value == ' ' || *value == '\t') value++;
+    size_t len = strlen(value);
+    while (len > 0 && (value[len - 1] == ' ' || value[len - 1] == '\t'))
+        len--;
+    if (!len) return 0;
+    for (size_t i = 0; i < list->count; i++) {
+        if (strlen(list->items[i]) == len &&
+            !memcmp(list->items[i], value, len))
+            return 0;
+    }
+    if (list->count >= CFPKG_SCRIPT_MAX_CFGS) {
+        snprintf(error, error_size, "too many build script cfg values");
+        return -1;
+    }
+    char *copy = dup_text(value, len);
+    if (!copy) {
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    list->items[list->count++] = copy;
+    return 0;
+}
+
+extern char **environ;
+
+static void clear_cargo_feature_env(void) {
+    for (;;) {
+        char key[256];
+        int found = 0;
+        for (char **entry = environ; entry && *entry; entry++) {
+            if (!strncmp(*entry, "CARGO_FEATURE_", 14)) {
+                const char *eq = strchr(*entry, '=');
+                size_t len = eq ? (size_t)(eq - *entry) : strlen(*entry);
+                if (len >= sizeof(key)) len = sizeof(key) - 1;
+                memcpy(key, *entry, len);
+                key[len] = '\0';
+                unsetenv(key);
+                found = 1;
+                break;
+            }
+        }
+        if (!found) break;
+    }
+}
+
+static void set_build_script_env(const CfPkgPackageNode *node,
+                                 const CfPkgProfile *profile,
+                                 const CfPkgTarget *target,
+                                 const char *out_dir) {
+    setenv("OUT_DIR", out_dir, 1);
+    setenv("CARGO_MANIFEST_DIR", node->root, 1);
+    setenv("CARGO_PKG_NAME", node->manifest->name, 1);
+    setenv("CARGO_PKG_VERSION", node->manifest->version, 1);
+    setenv("PROFILE", profile->name, 1);
+    setenv("DEBUG", profile->debug ? "true" : "false", 1);
+    setenv("OPT_LEVEL", profile->debug ? "0" : "2", 1);
+    setenv("TARGET", target->name ? target->name : "host", 1);
+    setenv("HOST", target->name ? target->name : "host", 1);
+    clear_cargo_feature_env();
+    for (size_t i = 0; i < node->feature_count; i++) {
+        const char *feature = node->features[i];
+        char name[256];
+        size_t out = 0;
+        const char prefix[] = "CARGO_FEATURE_";
+        memcpy(name, prefix, sizeof(prefix) - 1);
+        out = sizeof(prefix) - 1;
+        for (const char *p = feature; *p && out + 1 < sizeof(name); p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 'a' + 'A');
+            else if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+                c = '_';
+            name[out++] = (char)c;
+        }
+        name[out] = '\0';
+        setenv(name, "1", 1);
+    }
+}
+
+static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
+                                     const CfPkgProfile *profile,
+                                     const CfPkgTarget *target,
+                                     const char *target_dir,
+                                     const char *cfabric_path,
+                                     ScriptCfgList *out, char *error,
+                                     size_t error_size) {
+    char *build_root = join_path(target_dir, "cfg/build");
+    if (!build_root) {
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    for (size_t i = 0; i < graph->node_count; i++) {
+        const CfPkgPackageNode *node = &graph->nodes[i];
+        int duplicate_root = 0;
+        for (size_t k = 0; k < i; k++) {
+            if (!strcmp(graph->nodes[k].root, node->root)) {
+                duplicate_root = 1;
+                break;
+            }
+        }
+        if (duplicate_root) continue;
+        const CfPkgManifest *manifest = node->manifest;
+        if (!manifest || manifest->build_disabled) continue;
+        char *script_abs = NULL;
+        if (manifest->build_script_path) {
+            script_abs = resolve_relative_path(node->root,
+                                               manifest->build_script_path);
+            if (!script_abs) {
+                snprintf(error, error_size, "out of memory");
+                script_cfg_list_free(out);
+                free(build_root);
+                return -1;
+            }
+            if (!cfpkg_is_regular_file(script_abs)) {
+                snprintf(error, error_size,
+                         "build script '%s' for package '%s' not found",
+                         manifest->build_script_path, manifest->name);
+                free(script_abs);
+                script_cfg_list_free(out);
+                free(build_root);
+                return -1;
+            }
+        } else {
+            char *candidate = join_path(node->root, "build.rs");
+            if (!candidate) {
+                snprintf(error, error_size, "out of memory");
+                script_cfg_list_free(out);
+                free(build_root);
+                return -1;
+            }
+            if (!cfpkg_is_regular_file(candidate)) {
+                free(candidate);
+                continue;
+            }
+            script_abs = candidate;
+        }
+        if (cfpkg_mkdir_p(build_root, error, error_size) != 0) {
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
+        size_t path_len = strlen(build_root) + strlen(manifest->name) + 48;
+        char *bin_path = (char *)malloc(path_len);
+        char *out_dir = (char *)malloc(path_len);
+        if (!bin_path || !out_dir) {
+            snprintf(error, error_size, "out of memory");
+            free(bin_path);
+            free(out_dir);
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
+        snprintf(bin_path, path_len, "%s/%zu-%s-build", build_root, i,
+                 manifest->name);
+        snprintf(out_dir, path_len, "%s/%zu-%s-out", build_root, i,
+                 manifest->name);
+        cfpkg_remove_tree(out_dir, error, error_size);
+        if (cfpkg_mkdir_p(out_dir, error, error_size) != 0) {
+            free(bin_path);
+            free(out_dir);
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
+        char cwd[4096];
+        if (!getcwd(cwd, sizeof(cwd))) {
+            snprintf(error, error_size, "cannot determine current directory: %s",
+                     strerror(errno));
+            free(bin_path);
+            free(out_dir);
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
+        if (chdir(node->root) != 0) {
+            snprintf(error, error_size, "cannot enter package directory '%s': %s",
+                     node->root, strerror(errno));
+            free(bin_path);
+            free(out_dir);
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
+        char *compile_argv[] = {(char *)cfabric_path, (char *)"-o",
+                                bin_path, script_abs, NULL};
+        int rc = cfpkg_run_process(compile_argv);
+        if (rc != 0) {
+            snprintf(error, error_size,
+                     "failed to compile build script for package '%s' (exit %d)",
+                     manifest->name, rc);
+            chdir(cwd);
+            free(bin_path);
+            free(out_dir);
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
+        set_build_script_env(node, profile, target, out_dir);
+        char *output = NULL;
+        size_t output_len = 0;
+        char *run_argv[] = {bin_path, NULL};
+        rc = cfpkg_run_capture(run_argv, &output, &output_len);
+        clear_cargo_feature_env();
+        chdir(cwd);
+        if (rc != 0) {
+            snprintf(error, error_size,
+                     "build script for package '%s' failed (exit %d)",
+                     manifest->name, rc);
+            free(output);
+            free(bin_path);
+            free(out_dir);
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
+        if (output) {
+            char *cursor = output;
+            while (cursor && *cursor) {
+                char *line = cursor;
+                char *nl = strchr(cursor, '\n');
+                if (nl) {
+                    *nl = '\0';
+                    cursor = nl + 1;
+                } else {
+                    cursor = NULL;
+                }
+                size_t len = strlen(line);
+                while (len > 0 && line[len - 1] == '\r') line[--len] = '\0';
+                if (strncmp(line, "cargo:", 6) != 0) continue;
+                const char *directive = line + 6;
+                if (*directive == ':') directive++;
+                if (!strncmp(directive, "rustc-cfg=", 10)) {
+                    if (script_cfg_add(out, directive + 10, error,
+                                       error_size) != 0) {
+                        free(output);
+                        free(bin_path);
+                        free(out_dir);
+                        free(script_abs);
+                        script_cfg_list_free(out);
+                        free(build_root);
+                        return -1;
+                    }
+                } else if (!strncmp(directive, "warning=", 8)) {
+                    fprintf(stderr, "warning: %s: %s\n", manifest->name,
+                            directive + 8);
+                } else if (!strncmp(directive, "rerun-if-changed=", 17) ||
+                           !strncmp(directive, "rerun-if-env-changed=", 21) ||
+                           !strncmp(directive, "rustc-check-cfg=", 16)) {
+                    /* We run build scripts on every build. */
+                } else if (!strncmp(directive, "rustc-env=", 10) ||
+                           !strncmp(directive, "rustc-link-lib=", 15) ||
+                           !strncmp(directive, "rustc-link-search=", 18)) {
+                    fprintf(stderr,
+                            "warning: %s: build script directive '%.*s' is not supported\n",
+                            manifest->name,
+                            (int)(strchr(directive, '=') - directive + 1),
+                            directive);
+                }
+            }
+            free(output);
+        }
+        free(bin_path);
+        free(out_dir);
+        free(script_abs);
+    }
+    free(build_root);
+    if (out->count > 1)
+        qsort(out->items, out->count, sizeof(*out->items), cmp_strings);
+    return 0;
+}
+
 static void fp_kv(CfPkgSha256 *ctx, const char *key, const char *value) {
     sha_update_text(ctx, key);
     sha_update_text(ctx, value ? value : "");
@@ -2334,6 +2625,7 @@ static int compute_build_fingerprint(const CfPkgManifest *manifest,
                                      const CfPkgTarget *target,
                                      const FeatureSet *features,
                                      const BuildSpec *spec,
+                                     const ScriptCfgList *build_cfgs,
                                      const char *cfabric_path, int check_only,
                                      int test_mode, char hex[65], char *error,
                                      size_t error_size) {
@@ -2358,6 +2650,8 @@ static int compute_build_fingerprint(const CfPkgManifest *manifest,
         fp_kv(&ctx, "target.flag", target->flags[i]);
     for (size_t i = 0; i < features->count; i++)
         fp_kv(&ctx, "feature", features->names[i]);
+    for (size_t i = 0; i < build_cfgs->count; i++)
+        fp_kv(&ctx, "build.cfg", build_cfgs->items[i]);
     fp_kv(&ctx, "mode.check", check_only ? "1" : "0");
     fp_kv(&ctx, "mode.test", test_mode ? "1" : "0");
     struct stat st;
@@ -2467,12 +2761,23 @@ static int do_build(const CfPkgManifest *manifest,
         errorf("out of memory");
         return 1;
     }
-    char fingerprint[65];
-    if (compute_build_fingerprint(manifest, profile, graph, target,
-                                  &effective_features, spec, cfabric_path,
-                                  check_only, test_mode, fingerprint, error,
+    ScriptCfgList build_cfgs;
+    memset(&build_cfgs, 0, sizeof(build_cfgs));
+    if (collect_build_script_cfgs(graph, profile, target, target_dir,
+                                  cfabric_path, &build_cfgs, error,
                                   sizeof(error)) != 0) {
         errorf("%s", error);
+        script_cfg_list_free(&build_cfgs);
+        free(target_dir);
+        return 1;
+    }
+    char fingerprint[65];
+    if (compute_build_fingerprint(manifest, profile, graph, target,
+                                  &effective_features, spec, &build_cfgs,
+                                  cfabric_path, check_only, test_mode,
+                                  fingerprint, error, sizeof(error)) != 0) {
+        errorf("%s", error);
+        script_cfg_list_free(&build_cfgs);
         free(target_dir);
         return 1;
     }
@@ -2489,6 +2794,7 @@ static int do_build(const CfPkgManifest *manifest,
     char *artifact = NULL;
     if (!out_dir) {
         errorf("out of memory");
+        script_cfg_list_free(&build_cfgs);
         free(target_dir);
         return 1;
     }
@@ -2499,6 +2805,7 @@ static int do_build(const CfPkgManifest *manifest,
         artifact = (char *)malloc(name_len);
         if (!artifact) {
             errorf("out of memory");
+            script_cfg_list_free(&build_cfgs);
             free(out_dir);
             free(target_dir);
             return 1;
@@ -2519,6 +2826,7 @@ static int do_build(const CfPkgManifest *manifest,
     char *fp_path = (char *)malloc(fp_path_len);
     if (!fp_path) {
         errorf("out of memory");
+        script_cfg_list_free(&build_cfgs);
         free(out_dir);
         free(target_dir);
         free(artifact);
@@ -2533,6 +2841,7 @@ static int do_build(const CfPkgManifest *manifest,
         fprintf(stderr, "       Fresh %s v%s (%s)\n", manifest->name,
                 manifest->version, profile->name);
         free(fp_path);
+        script_cfg_list_free(&build_cfgs);
         free(out_dir);
         free(target_dir);
         if (artifact_out) *artifact_out = artifact;
@@ -2543,6 +2852,7 @@ static int do_build(const CfPkgManifest *manifest,
     if (!check_only && cfpkg_mkdir_p(out_dir, error, sizeof(error)) != 0) {
         errorf("%s", error);
         free(fp_path);
+        script_cfg_list_free(&build_cfgs);
         free(out_dir);
         free(target_dir);
         free(artifact);
@@ -2565,12 +2875,15 @@ static int do_build(const CfPkgManifest *manifest,
     request.build_kind = spec->is_lib ? "lib" : "bin";
     request.build_name = spec->name;
     request.build_path = spec->path;
+    request.extra_cfgs = (const char *const *)build_cfgs.items;
+    request.extra_cfg_count = build_cfgs.count;
     request.check_only = check_only;
     request.test_mode = test_mode;
     int status = provider->build(&request, error, sizeof(error));
     if (status != 0) {
         if (error[0]) errorf("%s", error);
         free(fp_path);
+        script_cfg_list_free(&build_cfgs);
         free(out_dir);
         free(target_dir);
         free(artifact);
@@ -2592,6 +2905,7 @@ static int do_build(const CfPkgManifest *manifest,
         free(fp_dir);
     }
     free(fp_path);
+    script_cfg_list_free(&build_cfgs);
     free(out_dir);
     free(target_dir);
     if (artifact_out)

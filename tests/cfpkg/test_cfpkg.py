@@ -1589,6 +1589,201 @@ def test_add_and_remove_commands():
         assert "unknown option" in res.stderr
 
 
+def test_build_scripts():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        app = tmp / "app"
+        manifest = (
+            "[package]\n"
+            'name = "app"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n'
+        )
+        write_project(
+            app,
+            manifest,
+            source=(
+                '#[cfg(from_build)]\n'
+                'fn main() -> i32 { println!("from"); 0 }\n'
+                '#[cfg(other_cfg)]\n'
+                'fn main() -> i32 { println!("other"); 0 }\n'
+                '#[cfg(not(any(from_build, other_cfg)))]\n'
+                'fn main() -> i32 { println!("none"); 0 }\n'
+            ),
+        )
+        (app / "build.rs").write_text(
+            "fn main() {\n"
+            '    println!("cargo:rerun-if-changed=src/main.rs");\n'
+            '    println!("cargo:rustc-check-cfg=cfg(from_build)");\n'
+            '    println!("cargo:rustc-cfg=from_build");\n'
+            '    println!("cargo:warning=hello from build");\n'
+            "}\n"
+        )
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "from\n"
+        assert "warning: app: hello from build" in res.stderr
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "from\n"
+        assert "Fresh app v0.1.0 (dev)" in res.stderr
+
+        # Changing build script cfg output invalidates the fingerprint.
+        (app / "build.rs").write_text(
+            'fn main() { println!("cargo:rustc-cfg=other_cfg"); }\n'
+        )
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "other\n"
+        assert "Compiling app v0.1.0 (dev)" in res.stderr
+        (app / "build.rs").write_text(
+            'fn main() { println!("cargo::warning=no cfg now"); }\n'
+        )
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "none\n"
+        assert "warning: app: no cfg now" in res.stderr
+
+        # build = false disables an existing build.rs.
+        (app / "cfabric.toml").write_text(manifest + "build = false\n")
+        (app / "build.rs").write_text(
+            'fn main() { println!("cargo:rustc-cfg=from_build"); }\n'
+        )
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "none\n"
+        assert "warning:" not in res.stderr
+
+        # Explicit build script paths.
+        (app / "tools").mkdir()
+        (app / "tools" / "gen.rs").write_text(
+            'fn main() { println!("cargo::rustc-cfg=other_cfg"); }\n'
+        )
+        (app / "cfabric.toml").write_text(
+            manifest + 'build = "tools/gen.rs"\n'
+        )
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "other\n"
+
+        # Compile and runtime failures surface as errors.
+        (app / "cfabric.toml").write_text(manifest + 'build = "bad.rs"\n')
+        (app / "bad.rs").write_text("not rust\n")
+        res = run(["build"], cwd=app)
+        assert res.returncode != 0
+        assert "failed to compile build script" in res.stderr
+        (app / "cfabric.toml").write_text(manifest)
+        (app / "build.rs").write_text("fn main() -> i32 { 7 }\n")
+        res = run(["build"], cwd=app)
+        assert res.returncode != 0
+        assert "build script for package 'app' failed (exit 7)" in res.stderr
+
+        # Build scripts run for path dependencies as well.
+        lib = tmp / "genlib"
+        write_lib(
+            lib,
+            "genlib",
+            '#[cfg(dep_cfg)]\n'
+            "pub fn value() -> i32 { 40 }\n"
+            '#[cfg(not(dep_cfg))]\n'
+            "pub fn value() -> i32 { 1 }\n",
+        )
+        (lib / "build.rs").write_text(
+            'fn main() { println!("cargo:rustc-cfg=dep_cfg"); }\n'
+        )
+        dep_app = tmp / "dep_app"
+        write_app(
+            dep_app,
+            "dep_app",
+            'fn main() -> i32 { println!("{}", genlib::value()); 0 }\n',
+            deps='\n[dependencies]\ngenlib = { path = "../genlib" }\n',
+        )
+        res = run(["run"], cwd=dep_app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "40\n"
+
+
+def test_import_cargo_build_scripts():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+
+        auto = tmp / "auto"
+        (auto / "src").mkdir(parents=True)
+        (auto / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "auto"\n'
+            'version = "0.1.0"\n'
+        )
+        (auto / "build.rs").write_text(
+            'fn main() { println!("cargo:rustc-cfg=from_build"); }\n'
+        )
+        (auto / "src" / "main.rs").write_text(
+            '#[cfg(from_build)]\n'
+            'fn main() -> i32 { println!("from"); 0 }\n'
+            '#[cfg(not(from_build))]\n'
+            'fn main() -> i32 { println!("off"); 0 }\n'
+        )
+        res = run(["import-cargo"], cwd=auto)
+        assert res.returncode == 0, res.stderr
+        auto_manifest = (auto / "cfabric.toml").read_text()
+        assert "build =" not in auto_manifest
+        res = run(["run"], cwd=auto)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "from\n"
+
+        custom = tmp / "custom"
+        (custom / "src").mkdir(parents=True)
+        (custom / "tools").mkdir()
+        (custom / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "custom"\n'
+            'version = "0.1.0"\n'
+            'build = "tools/gen.rs"\n'
+        )
+        (custom / "tools" / "gen.rs").write_text(
+            'fn main() { println!("cargo:rustc-cfg=custom_cfg"); }\n'
+        )
+        (custom / "src" / "main.rs").write_text(
+            '#[cfg(custom_cfg)]\n'
+            'fn main() -> i32 { println!("custom"); 0 }\n'
+            '#[cfg(not(custom_cfg))]\n'
+            'fn main() -> i32 { println!("off"); 0 }\n'
+        )
+        res = run(["import-cargo"], cwd=custom)
+        assert res.returncode == 0, res.stderr
+        manifest = (custom / "cfabric.toml").read_text()
+        assert 'build = "tools/gen.rs"' in manifest
+        res = run(["run"], cwd=custom)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "custom\n"
+
+        disabled = tmp / "disabled"
+        (disabled / "src").mkdir(parents=True)
+        (disabled / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "disabled"\n'
+            'version = "0.1.0"\n'
+            "build = false\n"
+        )
+        (disabled / "build.rs").write_text(
+            'fn main() { println!("cargo:rustc-cfg=from_build"); }\n'
+        )
+        (disabled / "src" / "main.rs").write_text(
+            '#[cfg(from_build)]\n'
+            'fn main() -> i32 { println!("from"); 0 }\n'
+            '#[cfg(not(from_build))]\n'
+            'fn main() -> i32 { println!("off"); 0 }\n'
+        )
+        res = run(["import-cargo"], cwd=disabled)
+        assert res.returncode == 0, res.stderr
+        manifest = (disabled / "cfabric.toml").read_text()
+        assert "build = false" in manifest
+        res = run(["run"], cwd=disabled)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "off\n"
+
+
 def test_import_cargo_basic():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -1918,11 +2113,13 @@ def main():
         test_dependency_feature_propagation,
         test_tree_and_metadata,
         test_add_and_remove_commands,
+        test_build_scripts,
         test_import_cargo_basic,
         test_import_cargo_workspace,
         test_import_cargo_unsupported_and_best_effort,
         test_import_cargo_multiple_and_mixed_targets,
         test_import_cargo_dependency_features,
+        test_import_cargo_build_scripts,
         test_profile_options,
         test_language_without_provider,
         test_cfabric_override_and_run_args,

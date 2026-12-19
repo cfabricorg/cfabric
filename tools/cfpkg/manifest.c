@@ -197,7 +197,8 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
         return 0;
     }
     const CfPkgTomlValue *package = package_entry->value;
-    static const char *allowed[] = {"name", "version", "language", "kind", NULL};
+    static const char *allowed[] = {"name", "version", "language", "kind",
+                                    "build", NULL};
     for (size_t i = 0; i < package->as.table.count; i++) {
         CfPkgTomlEntry *entry = &package->as.table.entries[i];
         int ok = 0;
@@ -267,6 +268,28 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
         manifest->kind = dup_string("bin", 3);
         if (!manifest->kind) {
             fail(ctx, 1, 1, "out of memory");
+            return 0;
+        }
+    }
+    CfPkgTomlEntry *build_entry = find_entry(package, "build");
+    if (build_entry) {
+        const CfPkgTomlValue *value = build_entry->value;
+        if (value->kind == CFPKG_TOML_BOOL) {
+            manifest->build_disabled = !value->as.boolean;
+        } else if (value->kind == CFPKG_TOML_STRING) {
+            char *path = take_string(ctx, value, "package.build");
+            if (!path) return 0;
+            if (!valid_relative_path(path)) {
+                fail(ctx, value->line, value->column,
+                     "invalid build script path '%s' (must be a relative path inside the package)",
+                     path);
+                free(path);
+                return 0;
+            }
+            manifest->build_script_path = path;
+        } else {
+            fail(ctx, value->line, value->column,
+                 "package.build must be a relative path string or false");
             return 0;
         }
     }
@@ -1300,6 +1323,7 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
     free(manifest->version);
     free(manifest->language);
     free(manifest->kind);
+    free(manifest->build_script_path);
     free(manifest->bin_name);
     free(manifest->bin_path);
     free(manifest->lib_name);

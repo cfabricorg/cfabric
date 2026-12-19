@@ -48,6 +48,8 @@ typedef struct CfPkgBuildRequest {
     const char *build_kind;  /* "bin" or "lib" */
     const char *build_name;  /* selected target name */
     const char *build_path;  /* selected target source path, relative to package */
+    const char *const *extra_cfgs; /* build-script --cfg values */
+    size_t extra_cfg_count;
     int check_only;
     int test_mode;
 } CfPkgBuildRequest;
