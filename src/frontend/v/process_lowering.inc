@@ -9,7 +9,7 @@ static VValue register_exit_callback(VParser *p, int at) {
     VType callback = callback_tag(VT_VOID, NULL, 0, (VParameterMask){0}, false, at);
     VValue args[MAX_CALL_ARGS];
     parse_args(p, &callback, 0, 1, (VParameterMask){0}, false, args);
-    if (g_cf.main_core_id < 0 && !p->tests) {
+    if (!has_runtime() && !p->tests) {
         cf_die(at, "V: at_exit requires a V application or test entry point");
     }
     if (p->exit_callbacks_offset == UINT32_MAX)

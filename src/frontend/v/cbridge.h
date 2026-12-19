@@ -7,6 +7,7 @@
 #include <sys/types.h>
 
 void v_reset_header_bridges(void);
+void v_add_library_hook(const char *name, bool startup);
 void v_group_header_bridges(const VProgram *program);
 void v_add_bridge_header(uint16_t file, const char *path, bool system, int line);
 void v_add_bridge_insert(uint16_t file, const char *path, int line);

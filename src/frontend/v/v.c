@@ -1759,9 +1759,13 @@ static VAddressedName *addressed_name(CfStr name) {
     return NULL;
 }
 
+static bool has_runtime(void) {
+    return g_cf.main_core_id >= 0 || (g_cf.cli_flags & CLI_SHARED);
+}
+
 static bool retain_local_record(VType type, const VAddressedName *addressed) {
     const VRecord *record = record_of(type);
-    return g_cf.main_core_id >= 0 &&
+    return has_runtime() &&
            (record->heap || (addressed && (addressed->field ||
                                        (addressed->explicit_address && underlying(type) != VT_ARRAY_VIEW))));
 }
@@ -1777,7 +1781,7 @@ static void init_scalar_local(VParser *p, uint16_t index, VValue value, bool exp
     local->scalar_offset = reserve_stack(p, size, size) + 1;
     VValue address = stack_value(p, VT_POINTER, local->scalar_offset - 1);
     store_field(p, address, &(VField){.type = value.type}, value);
-    if (explicit_address && g_cf.main_core_id >= 0) {
+    if (explicit_address && has_runtime()) {
         uint16_t storage = typed_slot(p, VT_POINTER);
         write_slot(p, storage, address);
         local->scalar_address_slot = storage + 1;
@@ -1871,7 +1875,7 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
         value = transfer_array_value(p, value, p->array_scope);
         p->array_scope_used = true;
     } else if (addressed && addressed->direct && array_type(value.type) &&
-               !array_of(value.type).length && g_cf.main_core_id >= 0) {
+               !array_of(value.type).length && has_runtime()) {
         /* The header itself may escape. Give each binding its own address
          * and use its owner for subsequent growth and replacement. */
         value = retain_local_array(p, value, name.line);
@@ -1894,7 +1898,7 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
         p->locals[index].addressable_record = retain;
         p->locals[index].stable_record = retain;
     }
-    if (byte_buffer_pointer(value.type) && g_cf.main_core_id >= 0) {
+    if (byte_buffer_pointer(value.type) && has_runtime()) {
         p->locals[index].buffer_slot = typed_slot(p, VT_POINTER) + 1;
         write_buffer_storage(p, p->locals[index].buffer_slot, value);
     }
@@ -2770,7 +2774,7 @@ static VValue allocate_linked(VParser *p, VValue head, VValue capacity, uint32_t
 
 /* Buffers that can escape their creating function live until application exit. */
 static VValue allocate_application(VParser *p, VValue capacity, uint32_t alignment, const char *what, int at) {
-    if (g_cf.main_core_id < 0) cf_die(at, "V: runtime %s require a V application or test entry point", what);
+    if (!has_runtime()) cf_die(at, "V: runtime %s require a V application or test entry point", what);
     return allocate_linked(p, application_allocations(p, at), capacity, alignment, "cannot allocate V application storage");
 }
 
@@ -2786,7 +2790,7 @@ static VValue retain_record_storage(VParser *p, VValue value, int at) {
 }
 
 static VValue string_allocations(VParser *p, int at) {
-    if (g_cf.main_core_id < 0) cf_die(at, "V: runtime strings require a V application or test entry point");
+    if (!has_runtime()) cf_die(at, "V: runtime strings require a V application or test entry point");
     if (p->strings_offset == UINT32_MAX) p->strings_offset = reserve_global_storage(VT_POINTER, 16, at);
     return shared_allocation_list(p, &p->strings_offset, at);
 }
@@ -2848,7 +2852,7 @@ static void lower_string_helper(VParser *p, int id) {
 }
 
 static VValue allocate_string(VParser *p, VValue capacity, int at) {
-    if (g_cf.main_core_id < 0) cf_die(at, "V: runtime strings require a V application or test entry point");
+    if (!has_runtime()) cf_die(at, "V: runtime strings require a V application or test entry point");
     return call(p, OP_CORE_CALL, string_helper(p, true, at), VT_STRING, &capacity, 1, 1);
 }
 
@@ -3726,7 +3730,7 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
             join->offset = reserve_stack(p, record->size, record->alignment);
         } else {
             if (join->slot == WIRE_NONE) join->slot = typed_slot(p, value.type);
-            if (byte_buffer_pointer(value.type) && g_cf.main_core_id >= 0)
+            if (byte_buffer_pointer(value.type) && has_runtime())
                 join->buffer_slot = typed_slot(p, VT_POINTER) + 1;
             if (underlying(value.type) == VT_STRING) join->string_size_slot = typed_slot(p, VT_INT) + 1;
         }
@@ -5578,7 +5582,7 @@ static VValue allocate_raw_bytes(VParser *p, VValue size) {
     VValue memory = native_call(p, "malloc", VT_POINTER, &size, 1, 1);
     VValue present = compare(p, CC_NE, memory, constant(p, VT_POINTER, 0));
     guard_or_panic(p, present.wire, "cannot allocate V byte buffer");
-    if (g_cf.main_core_id >= 0) {
+    if (has_runtime()) {
         VValue storage = stack_value(p, VT_POINTER, reserve_stack(p, 24, 8));
         store_field(p, storage, &raw_buffer_address, memory);
         store_field(p, storage, &raw_buffer_capacity, size);
@@ -6839,7 +6843,7 @@ static VValue mutable_field_address(VParser *p, VType type, int at) {
 
 static VValue addressable_array_field(VParser *p, VValue base, const VField *field, int at) {
     VValue value = load_field(p, base, field);
-    if (!array_of(field->type).length && g_cf.main_core_id >= 0) {
+    if (!array_of(field->type).length && has_runtime()) {
         /* Dynamic arrays in immutable fields and sum payloads can use a
          * shared, read-only empty header. A reference needs a private
          * binding so that writes through it reach the original field. */
@@ -6863,7 +6867,7 @@ static VValue field_address(VParser *p, bool indexed_fields, int at) {
         ? addressable_array_field(p, path.base, &field, at)
         : record_at(p, path.base, field.type, field.offset);
     if (!indexed_fields && take(p, '[')) return array_element_reference(p, value, at);
-    if (field.inline_array && g_cf.main_core_id >= 0) {
+    if (field.inline_array && has_runtime()) {
         VValue size = constant(p, VT_USIZE, V_ARRAY_HEADER);
         VValue storage = allocate_application(p, size, 8, "array field references", at);
         copy_bytes(p, storage, value, V_ARRAY_HEADER);
@@ -7882,7 +7886,7 @@ static bool reference_type_followed_by(const VParser *p, int end) {
 }
 
 static VValue new_array_reference(VParser *p, VType type, int at) {
-    if (g_cf.main_core_id < 0) cf_die(at, "V: array references require a V application or test entry point");
+    if (!has_runtime()) cf_die(at, "V: array references require a V application or test entry point");
     VValue value = sized_array_literal(p, type);
     VValue storage = transfer_array(p, value, application_allocations(p, at), V_RECORD_CLONE, true);
     storage.type = typed_pointer_tag(type, 1, at);
@@ -9428,7 +9432,7 @@ static void assign_indexed_array_reference(VParser *p, VValue array, VLexer rhs,
         value = coerce(p, field.type, value, oper.line, false);
         if (borrows_array(field.type)) {
             VValue owner = load_field(p, array, &array_field_owner);
-            if (g_cf.main_core_id >= 0) {
+            if (has_runtime()) {
                 VValue fallback = application_allocations(p, oper.line);
                 owner.wire = emit(p, OP_MUX, FLAG_PURE, 0, owner.wire, fallback.wire, owner.wire, 0);
             } else {
@@ -9746,7 +9750,7 @@ static void append_array_statement(VParser *p) {
         VValue owner = local->borrowed_array ? array_binding_owner(p, array) : p->array_scope;
         extend_array_binding(p, array, item, owner, false, name.line);
     } else {
-        if (g_cf.main_core_id < 0)
+        if (!has_runtime())
             cf_die(name.line, "V: appending to a global array requires an application or test entry point");
         VValue array = global_address(p, global);
         array.type = type;
@@ -9769,7 +9773,7 @@ static void assign_pointer(VParser *p, int at) {
     } else {
         value = coerce(p, type, value, at, false);
         if (borrows_array(type)) {
-            if (!option || g_cf.main_core_id < 0)
+            if (!option || !has_runtime())
                 cf_die(at, "V: cannot replace borrowed array storage");
             /* The option can outlive this function even when it was empty. */
             value = transfer_array_value(p, value, application_allocations(p, at));
@@ -10000,7 +10004,7 @@ static void assignment(VParser *p, VAssignment context) {
         if (field && (field->array_binding || (base.element_owner && array_type(target))) && oper.kind == '=') {
             VValue binding = field->array_binding ? record_at(p, base, field->type, field->offset)
                                                   : mutable_argument(p, load_field(p, base, field));
-            if (field->array_binding && g_cf.main_core_id >= 0) {
+            if (field->array_binding && has_runtime()) {
                 /* A record created by vcalloc_heap has no field initializers.
                  * Its first array assignment can outlive the assigning frame. */
                 uint32_t ready = label(p);
@@ -10039,7 +10043,7 @@ static void assignment(VParser *p, VAssignment context) {
                 VValue current = field ? load_field(p, base, field) : local_value(p, index);
                 value = transfer_array_value(p, value, map_allocation_owner(p, current));
             } else if (!local_array && borrows_array(stored)) {
-                if (retained_target && g_cf.main_core_id < 0)
+                if (retained_target && !has_runtime())
                     cf_die(oper.line, "V: replacing borrowed array storage requires an application entry point");
                 VValue owner = retained_target ? application_allocations(p, oper.line) : p->array_scope;
                 if (!retained_target) p->array_scope_used = true;
@@ -10145,7 +10149,7 @@ static void emit_return(VParser *p, VValue value) {
 
 static void retain_returned_array_reference(VParser *p, const VFunction *function) {
     VType target = returned_array_target(function->result);
-    if (!target || g_cf.main_core_id < 0) return;
+    if (!target || !has_runtime()) return;
     bool result = result_type(function->result);
     VType type = result ? result_payload_type(function->result) : function->result;
     uint32_t done = label(p);
@@ -13029,7 +13033,7 @@ static void prepare_globals(VParser *p) {
                 continue;
             }
         }
-        if ((global->initializer.kind || global_initializer_body(global)) && g_cf.main_core_id < 0 && !p->tests)
+        if ((global->initializer.kind || global_initializer_body(global)) && !has_runtime() && !p->tests)
             cf_die(global->line, "V: runtime global initializers need an application or test entry point");
         if (global->initializer.kind) {
             int id = find_function(p, global->module, global->initializer.text, VT_VOID);
@@ -13261,7 +13265,7 @@ static void prepare_constant_getters(VParser *p) {
         VToken initializer = value->initializer;
         if (!initializer.kind) continue;
         g_cf.diagnostic_file = p->program->files[value->file].path;
-        if (g_cf.main_core_id < 0 && !p->tests)
+        if (!has_runtime() && !p->tests)
             cf_die(initializer.line, "V: runtime constants need a V application or test entry point");
         int id = find_function(p, value->module, initializer.text, VT_VOID);
         if (id < 0 && cf_str_eq(initializer.text, CF_STR_LIT("arguments"))) {
@@ -13283,7 +13287,7 @@ static void prepare_constant_getters(VParser *p) {
         if (!runtime_constant(value)) continue;
         int at = value->expression.token.kind ? value->expression.token.line : value->initializer.line;
         g_cf.diagnostic_file = p->program->files[value->file].path;
-        if (g_cf.main_core_id < 0 && !p->tests)
+        if (!has_runtime() && !p->tests)
             cf_die(at, "V: runtime constants need a V application or test entry point");
         VType type = infer_constant_type(p, value);
         if (type == VT_VOID || result_type(type))
@@ -13399,7 +13403,7 @@ static void prepare_program_init(VParser *p) {
         needed = runtime_constant(&constants.data[i]);
     for (size_t i = 0; !needed && i < globals.count; i++)
         needed = globals.data[i].initializer.kind || global_initializer_body(&globals.data[i]);
-    if (!needed || (g_cf.main_core_id < 0 && !p->tests)) return;
+    if (!needed || (!has_runtime() && !p->tests)) return;
     if (g_cf.core_count == MAX_CORES) cf_die(0, "V: too many functions for module initialization");
     p->startup_core = (int)g_cf.core_count++;
     functions[p->startup_core] = (VFunction){0};
@@ -13631,6 +13635,34 @@ static void lower_test_entry(VParser *p, uint32_t id) {
     p->core->is_defined = true;
 }
 
+/* The native loader runs these hooks once per library lifetime. Give each
+ * input its own symbols when several V objects share a native link. */
+static void library_hook(VParser *p, IPCore *core, bool startup) {
+    uint32_t key = cf_str_hash(cf_str_cstr(p->program->files[0].path));
+    snprintf(core->name, sizeof(core->name), "__cf_v_%s_%08x", startup ? "init" : "fini", key);
+    core->is_static = false;
+    core->visibility = VIS_HIDDEN;
+    v_add_library_hook(core->name, startup);
+}
+
+static void lower_library(VParser *p) {
+    if (p->startup_core >= 0) library_hook(p, &g_cf.cores[p->startup_core], true);
+    if (p->allocations_offset == UINT32_MAX && p->strings_offset == UINT32_MAX &&
+        p->exit_callbacks_offset == UINT32_MAX) return;
+    if (g_cf.core_count == MAX_CORES) cf_die(0, "V: too many functions for library cleanup");
+    p->core = &g_cf.cores[g_cf.core_count++];
+    cf_reset_core(p->core);
+    library_hook(p, p->core, false);
+    p->core->ret_type = abi_type(VT_VOID);
+    p->core->start_node = g_cf.node_count;
+    run_exit_callbacks(p);
+    if (p->strings_offset != UINT32_MAX) release_owned_strings(p);
+    if (p->allocations_offset != UINT32_MAX) release_allocations(p, application_allocations(p, 0));
+    emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    p->core->end_node = g_cf.node_count;
+    p->core->is_defined = true;
+}
+
 static void wrap_entry(VParser *p) {
     bool arguments = p->arguments_offset != UINT32_MAX;
     bool allocations = p->allocations_offset != UINT32_MAX;
@@ -13817,7 +13849,8 @@ void v_compile_pipeline(const char *source, const char *path) {
     if (p.tests) lower_test_entry(&p, (uint32_t)g_cf.main_core_id);
     lower_program_failure(&p);
     lower_program_exit(&p);
-    wrap_entry(&p);
+    if (g_cf.main_core_id >= 0) wrap_entry(&p);
+    else if (g_cf.cli_flags & CLI_SHARED) lower_library(&p);
     v_check_output(&program, output_path);
     collect_c_header_bridges(&program);
     v_group_header_bridges(&program);

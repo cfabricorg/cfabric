@@ -697,6 +697,12 @@ ar rcs libvapi.a api.o
 In C, declare the symbol as `int v_add(int a, int b);` and link against
 either library. Use a `.so` suffix for a shared library on Linux.
 
+When compiling V source with `-shared` and no `main`, the native loader runs
+module initialization on load. On unload, it runs `at_exit` callbacks and
+releases runtime strings and other application-owned storage. Long-lived
+libraries can use `unsafe { text.free() }` to release a temporary string
+after its last use. Standalone `-c` objects lack these loader hooks.
+
 The [VTK smoke program](../../../examples/v/vtk_smoke.v) uses that path to
 render a headless frame. On macOS, point `sdk` at a VTK build directory
 containing `libvtk.dylib`.

@@ -4599,6 +4599,46 @@ fn main() {}
     assert failed.returncode and "unsupported C ABI type" in failed.stderr, failed
 
 
+def test_shared_library_runtime():
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        provider = directory / "runtime.v"
+        provider.write_text("""
+module runtime_api
+
+const label = make_label()
+fn make_label() string {
+    print('const ')
+    return 'value ' + 'is'
+}
+fn finish() { println('done') }
+fn init() {
+    print('init ')
+    at_exit(finish) or { panic(err.msg()) }
+}
+@[export: 'show_number']
+fn show_number(n int) {
+    text := '${label} ${n} '
+    print(text)
+    unsafe { text.free() }
+}
+""")
+        shared = directory / ("libruntime.dylib" if sys.platform == "darwin" else "libruntime.so")
+        run(CFABRIC, "-shared", "-o", shared, provider)
+        client = directory / "client.c"
+        client.write_text("""
+void show_number(int);
+int main(void) {
+    show_number(1);
+    show_number(2);
+    return 0;
+}
+""")
+        exe = directory / "client"
+        run("cc", "-o", exe, client, shared, f"-Wl,-rpath,{directory}")
+        assert run(exe).stdout == "const init value is 1 value is 2 done\n"
+
+
 def test_c_exports():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -4857,6 +4897,7 @@ def main():
     test_channel_handoff()
     test_c_callbacks()
     test_c_exports()
+    test_shared_library_runtime()
     if args.v3d:
         test_v3d(args.v3d)
     if args.vroot:

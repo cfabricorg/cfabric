@@ -32,11 +32,13 @@ static CF_VEC(VBridge) bridges;
 static uint16_t units[V_MAX_FILES];
 static size_t unit_count;
 static uint16_t file_modules[V_MAX_FILES];
+static char library_hooks[2][CF_IDENT_SIZE];
 
 void v_reset_header_bridges(void) {
     for (size_t i = 0; i < directives.count; i++) free(directives.data[i].text);
     for (size_t i = 0; i < bridges.count; i++) free(bridges.data[i].arguments);
     directives.count = bridges.count = unit_count = 0;
+    library_hooks[0][0] = library_hooks[1][0] = 0;
 }
 
 static void add_directive(uint16_t file, VDirectiveKind kind, CfStr text, int line) {
@@ -123,7 +125,13 @@ void v_use_c_global(uint16_t file, uint16_t external, CfStr type, CfStr initiali
     bridge->c_typedef = c_typedef;
 }
 
-size_t v_header_bridge_units(void) { return unit_count; }
+void v_add_library_hook(const char *name, bool startup) {
+    strcpy(library_hooks[startup ? 0 : 1], name);
+}
+
+size_t v_header_bridge_units(void) {
+    return unit_count + (library_hooks[0][0] || library_hooks[1][0]);
+}
 
 bool v_spawn_native_c(const char *source, const char *object, pid_t *pid) {
     size_t includes = g_cf.inc_dir_count, defines = g_cf.cli_def_count;
@@ -399,6 +407,16 @@ static bool write_directives(FILE *out, uint16_t id, bool module) {
 }
 
 bool v_write_header_bridges(FILE *out, size_t unit) {
+    if (unit == unit_count) {
+        for (unsigned i = 0; i < 2; i++) {
+            const char *name = library_hooks[i];
+            if (!*name) continue;
+            fprintf(out, "__attribute__((visibility(\"hidden\"))) extern void %s(void);\n"
+                         "__attribute__((%s)) static void hook_%u(void) { %s(); }\n",
+                    name, i ? "destructor" : "constructor", i, name);
+        }
+        return !ferror(out);
+    }
     uint16_t module = units[unit];
     standard_headers(out);
     for (size_t i = 0; i < bridges.count; i++) {
