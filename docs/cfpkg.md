@@ -302,5 +302,40 @@ unrepresentable dependency entries where possible.
 - The Rust frontend supports `env!("NAME")` but not `option_env!`.
 - `env!` values from all build scripts share the single compilation
   environment, like cfabric `--cfg` values.
+- External process environment values read directly by `env!` are not yet
+  included in fingerprints, so changing such a variable requires `cfpkg clean`
+  (or another fingerprint change) to force recompilation. Build-script
+  `rustc-env` values are tracked.
 - Package archives do not bundle path dependencies yet.
 - `cfpkg install` does not support `--workspace` or `-p` selection.
+
+## TODO / future work
+
+Possible next steps, roughly in priority order:
+
+- [ ] **Path-dependency packaging/vendoring (candidate next milestone):**
+  `cfpkg package` bundles transitive path dependencies (e.g. under
+  `vendor/`), rewrites/validates archived manifests, supports workspace
+  packaging, and verifies archives with dependencies. Extend
+  `cfpkg install` accordingly.
+- [ ] **Track `env!` dependencies in fingerprints:** have cfabric report
+  environment variables referenced by `env!` (for example through a
+  dep-info file consumed by the Rust provider) so cfpkg can include their
+  values in build fingerprints and rebuild automatically on external env
+  changes.
+- [ ] **Real `option_env!` support:** add an `Option`-compatible compile-time
+  environment expression to the Rust frontend (requires string/Option typing
+  in `env!`/`option_env!` contexts).
+- [ ] **Workspace/archive installation:** `cfpkg install --workspace`,
+  `cfpkg install -p <member>`, and installing from extracted source archives.
+- [ ] **Test ergonomics:** `cfpkg test <pattern>` filtering, `--list`, and
+  `--no-run`.
+- [ ] **Local registry/offline cache:** `cfpkg fetch`, `cfpkg update`,
+  `cfpkg publish --local`, and versioned non-path dependencies backed by a
+  local index/source cache.
+- [ ] **Per-crate cfg/config scoping:** avoid leaking feature/build-script cfg
+  values across crates in whole-graph single-TU builds where Cargo semantics
+  differ.
+- [ ] **Standalone library artifacts:** emit consumer-ready library outputs
+  if/when cfabric gains a stable Rust library artifact format.
+
