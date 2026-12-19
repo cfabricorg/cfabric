@@ -92,6 +92,7 @@ void micro_ada_to_c(const char *src, MicroBuf *out);
 void micro_mojo_to_c(const char *src, MicroBuf *out);
 void micro_wren_to_c(const char *src, MicroBuf *out);
 void micro_wren_native_to_c(const char *src, const char *path, MicroBuf *out);
+bool micro_wren_native_try_direct_ir(const char *src, const char *path);
 
 /* CORE capability group mask selected by the most recent wren-native compile. */
 extern uint32_t g_cf_wren_core_groups;

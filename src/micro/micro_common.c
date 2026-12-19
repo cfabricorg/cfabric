@@ -187,6 +187,8 @@ void micro_debug_at(const char *cursor) {
 }
 
 void micro_compile(CfLanguage lang, const char *src, const char *path) {
+    if (lang == CF_LANG_WRENNATIVE && micro_wren_native_try_direct_ir(src, path))
+        return;
     MicroBuf out;
     mb_init(&out);
     if (CF_DEBUG) {
