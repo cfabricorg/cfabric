@@ -194,7 +194,7 @@ endif
         test-rv32-qemu test-rv32-object test-ppc32-qemu test-ppc32-object \
         test-mips32-qemu test-mips32-object test-or1k-qemu \
         test-s390x test-s390x-enc test-s390x-image test-s390x-object test-s390x-link \
-        test-coverage test-coverage-run \
+        test-coverage test-coverage-run test-selfhost \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren test-wrenvm test-wren-native bench-wren \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
         test-windows test-macho test-elf-vm test-bsd-vm clean-bsd-vm clean-elf-vm test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
@@ -777,6 +777,27 @@ test-rust: all
 	python3 tests/frontends/micro/test_microrust.py
 test-cfpkg: $(CFPKG_TARGET) $(CFPKG_SELFTEST)
 	python3 tests/cfpkg/test_cfpkg.py
+
+# Self-hosting gate: compile every translation unit of the compiler with the
+# compiler itself (tests/selfhost/test_selfhost.py).  The flags mirror the ones
+# the C toolchain gets above, because a unit that only compiles with a different
+# set of -D/-I is not self-hosted.  A `--link` compile never sets CLI_HOSTED, so
+# the preprocessor's hosted block leaves __APPLE__/__MACH__ to the toolchain;
+# pass them here or src/main.c drops its whole POSIX half.
+SELFHOST_FLAGS := $(FRONTEND_FLAGS) -D_GNU_SOURCE \
+                  -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga \
+                  -Isrc/micro -Isrc/link -Iinclude -Ibuild
+ifeq ($(LEGACY_MICRO),1)
+    SELFHOST_FLAGS += -Ithird_party/wren/src/include -Ithird_party/wren/src/vm \
+                      -Ithird_party/wren/src/optional
+endif
+ifeq ($(UNAME_S),Darwin)
+    SELFHOST_FLAGS += -D__APPLE__=1 -D__MACH__=1
+endif
+test-selfhost: $(TARGET)
+	python3 tests/selfhost/test_selfhost.py --cc ./$(TARGET) \
+	    --cflags '$(SELFHOST_FLAGS)' --smoke tests/programs/01_arith_and_unsigned.c \
+	    $(CLI_SRCS)
 test-micro-q2: all
 	python3 tests/frontends/micro/test_micro_q2.py
 test-micro-malformed: all

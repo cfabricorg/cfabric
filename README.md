@@ -32,6 +32,7 @@ make                          # builds cfabric + libcfabric.so/.dylib
 make CC=clang check           # -Wall -Wextra -Werror build
 make test-portable            # portable C99 + differential suite
 make test-par                 # full macOS matrix run concurrently
+make test-selfhost            # the compiler compiles its own sources
 ```
 
 | Host | Builds | `make test` | `make test-portable` |
@@ -239,6 +240,7 @@ make doom-graph DOOM_SRC=/path/to/doomgeneric && open docs/netlist/doom.html
 make CC=clang check            # -Wall -Wextra -Werror build
 make test-portable             # portable differential & regression suites
 make test-par                  # full macOS matrix (concurrent)
+make test-selfhost             # the compiler compiles its own sources
 make test-bsd-vm               # optional: boot BSD ELF images under QEMU
 make test-elf-vm               # optional: boot Linux ELF images under QEMU
 make golden-check              # verify IR/Verilog/Wasm corpus unchanged

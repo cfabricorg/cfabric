@@ -77,6 +77,26 @@ jobs:
           make check
           make golden-check
 
+  # Self-hosting gate.  Every translation unit of the compiler is compiled with
+  # the compiler itself (`make test-selfhost`), which is the check that the C
+  # frontend, the synthesizer, every emitter and the object writer handle the
+  # code this project is actually written in -- not just the test programs.
+  # tests/selfhost/known_failures.<os>.txt lists the units that do not compile
+  # yet; a unit that regresses against it fails the job, and once the list is
+  # empty the gate goes on to link the self-hosted compiler and use it to build
+  # and run a program, comparing the output with the native build.
+  selfhost:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the compiler
+        run: make CC=clang
+
+      - name: Compile the compiler with the compiler
+        run: make CC=clang test-selfhost
+
   # The compiler itself under AddressSanitizer + UBSan. The JIT'd programs are
   # not instrumented (they run from an mmap'd slab by design), but every
   # compiler-side memory error in the preprocessor, synthesizer, optimizer, PnR
