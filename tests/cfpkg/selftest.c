@@ -786,7 +786,7 @@ static void test_manifest(void) {
                   "unknown feature 'missing'", 6);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[features]\nffi = [\"dep:other\"]\n",
-                  "feature dependencies", 6);
+                  "references unknown dependency 'other'", 6);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[features]\nffi = \"yes\"\n",
                   "must be an array of strings", 6);
@@ -857,6 +857,59 @@ static void test_manifest(void) {
                   "[dev-dependencies]\n"
                   "libb = { path = \"../libb\", version = \"1\" }\n",
                   "unknown key 'dev-dependencies.libb.version'", 6);
+    CfPkgManifest *depopts = MANIFEST_OK(
+        "[package]\n"
+        "name = \"demo\"\n"
+        "version = \"0.1.0\"\n"
+        "language = \"rust\"\n"
+        "[dependencies]\n"
+        "alias = { path = \"../real\", package = \"real\", optional = true, "
+        "default-features = false, features = [\"a\", \"b\"] }\n"
+        "[features]\n"
+        "default = [\"alias\", \"alias/b\"]\n");
+    if (depopts) {
+        CHECK(depopts->dependency_count == 1);
+        if (depopts->dependency_count == 1) {
+            const CfPkgDependency *d = &depopts->dependencies[0];
+            CHECK_STRING(d->name, 5, "alias");
+            CHECK_STRING(d->path, 7, "../real");
+            CHECK(d->package != NULL);
+            if (d->package) CHECK_STRING(d->package, 4, "real");
+            CHECK(d->optional == 1);
+            CHECK(d->default_features == 0);
+            CHECK(d->feature_count == 2);
+            if (d->feature_count == 2) {
+                CHECK_STRING(d->features[0], 1, "a");
+                CHECK_STRING(d->features[1], 1, "b");
+            }
+        }
+    }
+    cfpkg_manifest_free(depopts);
+    MANIFEST_FAIL("[package]\n"
+                  "name = \"demo\"\n"
+                  "version = \"0.1.0\"\n"
+                  "language = \"rust\"\n"
+                  "[dependencies]\n"
+                  "alias = { path = \"../real\", optional = \"yes\" }\n",
+                  "optional must be a boolean", 6);
+    MANIFEST_FAIL("[package]\n"
+                  "name = \"demo\"\n"
+                  "version = \"0.1.0\"\n"
+                  "language = \"rust\"\n"
+                  "[dependencies]\n"
+                  "alias = { path = \"../real\", default-features = 1 }\n",
+                  "default-features must be a boolean", 6);
+    MANIFEST_FAIL("[package]\n"
+                  "name = \"demo\"\n"
+                  "version = \"0.1.0\"\n"
+                  "language = \"rust\"\n"
+                  "[dependencies]\n"
+                  "real = { path = \"../real\" }\n"
+                  "[features]\n"
+                  "bad = [\"dep:real\"]\n",
+                  "references non-optional dependency 'real'", 8);
+
+
 
     CfPkgManifest *ws = MANIFEST_OK(
         "[workspace]\n"

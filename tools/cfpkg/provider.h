@@ -23,7 +23,10 @@ typedef struct CfPkgPackageNode {
     int is_lib;                /* library crate node (vs binary root) */
     const struct CfPkgManifest *manifest;
     const char *const *dep_names; /* normalized crate names of direct deps */
+    const char *const *dep_package_names; /* package names for direct deps */
+    const char **features; /* active feature names for this crate */
     size_t dep_count;
+    size_t feature_count;
 } CfPkgPackageNode;
 
 typedef struct CfPkgPackageGraph {

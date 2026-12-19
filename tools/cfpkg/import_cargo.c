@@ -823,6 +823,9 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
     const CfPkgTomlEntry *registry_entry = tfind(dep, "registry");
 
     int skip = 0;
+    char *package_name = NULL;
+    int optional = 0;
+    int default_features = 1;
     if (git_entry) {
         diag_issue(conv, file, effective_entry->line, effective_entry->column,
                    1,
@@ -840,36 +843,61 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
         skip = 1;
     }
     if (package_entry) {
-        diag_issue(conv, file, package_entry->line, package_entry->column, 1,
-                   "dependency '%s': package renames are not supported yet",
-                   name);
-        skip = 1;
-    }
-    if (optional_entry && optional_entry->value->kind == CFPKG_TOML_BOOL &&
-        optional_entry->value->as.boolean) {
-        diag_issue(conv, file, optional_entry->line, optional_entry->column,
-                   1, "dependency '%s': optional dependencies are not supported yet",
-                   name);
-        skip = 1;
-    }
-    if (features_entry) {
-        if (features_entry->value->kind != CFPKG_TOML_ARRAY ||
-            features_entry->value->as.array.count > 0) {
-            diag_issue(conv, file, features_entry->line,
-                       features_entry->column, 1,
-                       "dependency '%s': dependency features are not supported yet",
+        if (package_entry->value->kind != CFPKG_TOML_STRING) {
+            diag_issue(conv, file, package_entry->line, package_entry->column,
+                       1, "dependency '%s': package rename must be a string",
                        name);
             skip = 1;
+        } else {
+            package_name = tget_string(conv, file, package_entry->value,
+                                       "dependency package", 1);
+            if (!package_name) {
+                free((char *)name);
+                return;
+            }
+        }
+    }
+    if (optional_entry) {
+        if (optional_entry->value->kind != CFPKG_TOML_BOOL) {
+            diag_issue(conv, file, optional_entry->line,
+                       optional_entry->column, 1,
+                       "dependency '%s': optional must be a boolean", name);
+            skip = 1;
+        } else {
+            optional = optional_entry->value->as.boolean;
+        }
+    }
+    if (features_entry) {
+        if (features_entry->value->kind != CFPKG_TOML_ARRAY) {
+            diag_issue(conv, file, features_entry->line,
+                       features_entry->column, 1,
+                       "dependency '%s': features must be an array of strings",
+                       name);
+            skip = 1;
+        } else {
+            for (size_t fi = 0; fi < features_entry->value->as.array.count; fi++) {
+                const CfPkgTomlValue *item =
+                    features_entry->value->as.array.items[fi];
+                if (item->kind != CFPKG_TOML_STRING) {
+                    diag_issue(conv, file, item->line, item->column, 1,
+                               "dependency '%s': features must contain only strings",
+                               name);
+                    skip = 1;
+                    break;
+                }
+            }
         }
     }
     if (default_features_entry) {
         const CfPkgTomlValue *v = default_features_entry->value;
-        if (v->kind != CFPKG_TOML_BOOL || !v->as.boolean) {
+        if (v->kind != CFPKG_TOML_BOOL) {
             diag_issue(conv, file, default_features_entry->line,
                        default_features_entry->column, 1,
-                       "dependency '%s': default-features = false is not supported yet",
+                       "dependency '%s': default-features must be a boolean",
                        name);
             skip = 1;
+        } else {
+            default_features = v->as.boolean;
         }
     }
     if (version_entry && path_entry) {
@@ -881,6 +909,7 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
         char *raw_path = tget_string(conv, file, path_entry->value,
                                      "dependency path", 1);
         if (!raw_path) {
+            free(package_name);
             free((char *)name);
             return;
         }
@@ -894,6 +923,7 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
                        path_entry->value->column,
                        "dependency '%s' has an invalid path", name);
             free(path);
+            free(package_name);
             free((char *)name);
             return;
         }
@@ -903,6 +933,26 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
         istr_add(sec, key.data ? key.data : name, key.length);
         istr_puts(sec, " = { path = ");
         istr_quote(sec, path, strlen(path));
+        if (package_name) {
+            istr_puts(sec, ", package = ");
+            istr_quote(sec, package_name, strlen(package_name));
+        }
+        if (optional) istr_puts(sec, ", optional = true");
+        if (!default_features)
+            istr_puts(sec, ", default-features = false");
+        if (features_entry && features_entry->value->kind == CFPKG_TOML_ARRAY &&
+            features_entry->value->as.array.count > 0) {
+            istr_puts(sec, ", features = [");
+            for (size_t fi = 0; fi < features_entry->value->as.array.count;
+                 fi++) {
+                const CfPkgTomlValue *item =
+                    features_entry->value->as.array.items[fi];
+                if (fi) istr_puts(sec, ", ");
+                istr_quote(sec, item->as.string.data,
+                           item->as.string.length);
+            }
+            istr_puts(sec, "]");
+        }
         istr_puts(sec, " }\n");
         istr_free(&key);
         free(path);
@@ -931,6 +981,7 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
             comment_dep_line(sec, entry,
                              "dependency uses fields not supported by cfpkg");
     }
+    free(package_name);
     free((char *)name);
 }
 
@@ -957,7 +1008,7 @@ static void convert_dependency_section(Conv *conv, ConvertCtx *ctx, IStr *out,
     istr_free(&sec);
 }
 
-static void convert_features(Conv *conv, IStr *out,
+static void convert_features(Conv *conv, ConvertCtx *ctx, IStr *out,
                              const CfPkgTomlValue *doc, const char *file) {
     const CfPkgTomlEntry *entry = tfind(doc, "features");
     if (!entry) return;
@@ -1002,16 +1053,42 @@ static void convert_features(Conv *conv, IStr *out,
             if (!member) continue;
             int unsupported = 0;
             if (strchr(member, '/') || !strncmp(member, "dep:", 4)) {
-                diag_issue(conv, file, item->line, item->column, 1,
-                           "feature '%s': dependency feature '%s' is not supported yet",
-                           fname, member);
-                unsupported = 1;
+                /* dependency feature / optional dependency syntax */
             } else if (strcmp(member, "default") != 0 &&
                        !tfind(entry->value, member)) {
-                diag_issue(conv, file, item->line, item->column, 1,
-                           "feature '%s' references unknown feature '%s'",
-                           fname, member);
-                unsupported = 1;
+                int optional_dep = 0;
+                const CfPkgTomlEntry *deps = tfind(doc, "dependencies");
+                if (deps && deps->value->kind == CFPKG_TOML_TABLE) {
+                    const CfPkgTomlEntry *dep = tfind(deps->value, member);
+                    if (dep && dep->value->kind == CFPKG_TOML_TABLE) {
+                        const CfPkgTomlEntry *opt = tfind(dep->value, "optional");
+                        if (opt && opt->value->kind == CFPKG_TOML_BOOL &&
+                            opt->value->as.boolean)
+                            optional_dep = 1;
+                        const CfPkgTomlEntry *ws = tfind(dep->value, "workspace");
+                        if (!optional_dep && ws &&
+                            ws->value->kind == CFPKG_TOML_BOOL &&
+                            ws->value->as.boolean && ctx->ws_deps) {
+                            const CfPkgTomlEntry *ws_dep =
+                                tfind(ctx->ws_deps, member);
+                            if (ws_dep &&
+                                ws_dep->value->kind == CFPKG_TOML_TABLE) {
+                                const CfPkgTomlEntry *ws_opt =
+                                    tfind(ws_dep->value, "optional");
+                                if (ws_opt &&
+                                    ws_opt->value->kind == CFPKG_TOML_BOOL &&
+                                    ws_opt->value->as.boolean)
+                                    optional_dep = 1;
+                            }
+                        }
+                    }
+                }
+                if (!optional_dep) {
+                    diag_issue(conv, file, item->line, item->column, 1,
+                               "feature '%s' references unknown feature '%s'",
+                               fname, member);
+                    unsupported = 1;
+                }
             }
             if (unsupported) {
                 if (conv->best_effort)
@@ -1614,7 +1691,7 @@ static int convert_package(Conv *conv, ConvertCtx *ctx,
         }
     }
 
-    convert_features(conv, out, doc, src_file);
+    convert_features(conv, ctx, out, doc, src_file);
     convert_profiles(conv, out, doc, src_file);
     convert_target_specific_deps(conv, doc, src_file);
     convert_ignored_sections(conv, doc, src_file);

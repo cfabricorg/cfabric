@@ -1044,6 +1044,289 @@ def test_workspace_target_filters():
         assert res.stdout == "41\n"
 
 
+def test_dependency_renames_and_aliases():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        real = tmp / "real"
+        write_lib(real, "real", "pub fn value() -> i32 { 40 }\n")
+
+        app1 = tmp / "app1"
+        write_app(
+            app1,
+            "app1",
+            "use alias::value;\n"
+            'fn main() -> i32 { println!("{}", value()); 0 }\n',
+            deps='\n[dependencies]\nalias = { package = "real", path = "../real" }\n',
+        )
+        res = run(["run"], cwd=app1)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "40\n"
+        graph = (app1 / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "crate alias " in graph
+        assert "dep app1 alias" in graph
+        lock = (app1 / "cfpkg.lock").read_text()
+        assert 'name = "real"' in lock
+        assert 'deps = ["real"]' in lock
+
+        # A dependency key that differs from the package name needs package = "..." .
+        bad = tmp / "bad"
+        write_app(
+            bad,
+            "bad",
+            "use alias::value;\nfn main() -> i32 { println!(\"{}\", value()); 0 }\n",
+            deps='\n[dependencies]\nalias = { path = "../real" }\n',
+        )
+        res = run(["build"], cwd=bad)
+        assert res.returncode != 0
+        assert "use package = \"real\" to rename" in res.stderr
+
+        # The same package can be exposed through two aliases at once.
+        app2 = tmp / "app2"
+        write_app(
+            app2,
+            "app2",
+            "fn main() -> i32 { println!(\"{}\", foo::value() + bar::value()); 0 }\n",
+            deps=(
+                "\n[dependencies]\n"
+                'foo = { package = "real", path = "../real" }\n'
+                'bar = { package = "real", path = "../real" }\n'
+            ),
+        )
+        res = run(["run"], cwd=app2)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "80\n"
+        graph = (app2 / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "crate foo " in graph and "crate bar " in graph
+        assert "dep app2 foo" in graph and "dep app2 bar" in graph
+        lock = (app2 / "cfpkg.lock").read_text()
+        assert 'deps = ["real"]' in lock
+        assert '"real", "real"' not in lock
+
+
+def test_optional_dependencies_and_features():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        write_lib(tmp / "maybe", "maybe", "pub fn magic() -> i32 { 7 }\n")
+
+        opt = tmp / "opt"
+        write_project(
+            opt,
+            "[package]\n"
+            'name = "opt"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n'
+            "\n"
+            "[dependencies]\n"
+            'maybe = { path = "../maybe", optional = true }\n'
+            "\n"
+            "[features]\n"
+            'default = ["with-maybe"]\n'
+            'with-maybe = ["dep:maybe"]\n',
+            source=(
+                '#[cfg(feature = "with-maybe")]\n'
+                'fn main() -> i32 { println!("{}", maybe::magic()); 0 }\n'
+                '#[cfg(not(feature = "with-maybe"))]\n'
+                'fn main() -> i32 { println!("none"); 0 }\n'
+            ),
+        )
+        res = run(["run"], cwd=opt)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "7\n"
+        graph = (opt / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "crate maybe " in graph
+        assert "dep opt maybe" in graph
+
+        res = run(["run"], cwd=opt)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "7\n"
+        assert "Fresh opt v0.1.0 (dev)" in res.stderr
+
+        res = run(["run", "--no-default-features"], cwd=opt)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "none\n"
+        graph = (opt / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "crate maybe " not in graph
+        res = run(["run", "--no-default-features", "--features", "with-maybe"],
+                  cwd=opt)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "7\n"
+
+        # Optional dependencies also get an implicit feature of the same name.
+        implicit = tmp / "implicit"
+        write_project(
+            implicit,
+            "[package]\n"
+            'name = "implicit"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n'
+            "\n"
+            "[dependencies]\n"
+            'maybe = { path = "../maybe", optional = true }\n'
+            "\n"
+            "[features]\n"
+            'default = ["maybe"]\n',
+            source=(
+                '#[cfg(feature = "maybe")]\n'
+                'fn main() -> i32 { println!("{}", maybe::magic()); 0 }\n'
+                '#[cfg(not(feature = "maybe"))]\n'
+                'fn main() -> i32 { println!("none"); 0 }\n'
+            ),
+        )
+        res = run(["run"], cwd=implicit)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "7\n"
+        res = run(["run", "--no-default-features"], cwd=implicit)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "none\n"
+
+
+def test_dependency_feature_propagation():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        lib = tmp / "featlib"
+        write_lib(
+            lib,
+            "featlib",
+            '#[cfg(feature = "magic")]\n'
+            "pub fn value() -> i32 { 42 }\n"
+            '#[cfg(not(feature = "magic"))]\n'
+            "pub fn value() -> i32 { 1 }\n",
+            deps='\n[features]\ndefault = ["magic"]\nmagic = []\n',
+        )
+        main = 'fn main() -> i32 { println!("{}", featlib::value()); 0 }\n'
+
+        default_app = tmp / "default-app"
+        write_app(
+            default_app,
+            "default-app",
+            main,
+            deps='\n[dependencies]\nfeatlib = { path = "../featlib" }\n',
+        )
+        res = run(["run"], cwd=default_app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+        no_default = tmp / "no-default"
+        write_app(
+            no_default,
+            "no-default",
+            main,
+            deps=(
+                "\n[dependencies]\n"
+                'featlib = { path = "../featlib", default-features = false }\n'
+            ),
+        )
+        res = run(["run"], cwd=no_default)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "1\n"
+
+        explicit = tmp / "explicit"
+        write_app(
+            explicit,
+            "explicit",
+            main,
+            deps=(
+                "\n[dependencies]\n"
+                'featlib = { path = "../featlib", default-features = false, '
+                'features = ["magic"] }\n'
+            ),
+        )
+        res = run(["run"], cwd=explicit)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+        member = tmp / "member"
+        write_app(
+            member,
+            "member",
+            main,
+            deps=(
+                "\n[dependencies]\n"
+                'featlib = { path = "../featlib", default-features = false }\n'
+                "\n[features]\n"
+                'default = ["boost"]\n'
+                'boost = ["featlib/magic"]\n'
+            ),
+        )
+        res = run(["run"], cwd=member)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        res = run(["run", "--no-default-features"], cwd=member)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "1\n"
+
+
+def test_import_cargo_dependency_features():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        real = tmp / "real"
+        (real / "src").mkdir(parents=True)
+        (real / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "real"\n'
+            'version = "0.2.0"\n'
+            "\n"
+            "[features]\n"
+            'default = ["magic"]\n'
+            "magic = []\n"
+        )
+        (real / "src" / "lib.rs").write_text(
+            '#[cfg(feature = "magic")]\n'
+            "pub fn value() -> i32 { 42 }\n"
+            '#[cfg(not(feature = "magic"))]\n'
+            "pub fn value() -> i32 { 1 }\n"
+        )
+        maybe = tmp / "maybe"
+        (maybe / "src").mkdir(parents=True)
+        (maybe / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "maybe"\n'
+            'version = "0.1.0"\n'
+        )
+        (maybe / "src" / "lib.rs").write_text("pub fn magic() -> i32 { 7 }\n")
+
+        app = tmp / "app"
+        (app / "src").mkdir(parents=True)
+        (app / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "app"\n'
+            'version = "0.1.0"\n'
+            "\n"
+            "[dependencies]\n"
+            'alias = { package = "real", path = "../real", '
+            'default-features = false, features = ["magic"] }\n'
+            'maybe = { path = "../maybe", optional = true }\n'
+            "\n"
+            "[features]\n"
+            'default = ["with-maybe"]\n'
+            'with-maybe = ["dep:maybe"]\n'
+            'extra = ["alias/magic"]\n'
+        )
+        (app / "src" / "main.rs").write_text(
+            '#[cfg(feature = "with-maybe")]\n'
+            'fn main() -> i32 { println!("{} {}", alias::value(), maybe::magic()); 0 }\n'
+            '#[cfg(not(feature = "with-maybe"))]\n'
+            'fn main() -> i32 { println!("{}", alias::value()); 0 }\n'
+        )
+        for pkg in (real, maybe, app):
+            res = run(["import-cargo"], cwd=pkg)
+            assert res.returncode == 0, res.stderr
+        manifest = (app / "cfabric.toml").read_text()
+        assert 'alias = { path = "../real", package = "real", default-features = false, features = ["magic"] }' in manifest
+        assert 'maybe = { path = "../maybe", optional = true }' in manifest
+        assert 'with-maybe = ["dep:maybe"]' in manifest
+        assert 'extra = ["alias/magic"]' in manifest
+
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42 7\n"
+        res = run(["run", "--no-default-features"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+
 def test_import_cargo_basic():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -1368,10 +1651,14 @@ def main():
         test_multiple_binary_targets,
         test_mixed_library_and_binary_package,
         test_workspace_target_filters,
+        test_dependency_renames_and_aliases,
+        test_optional_dependencies_and_features,
+        test_dependency_feature_propagation,
         test_import_cargo_basic,
         test_import_cargo_workspace,
         test_import_cargo_unsupported_and_best_effort,
         test_import_cargo_multiple_and_mixed_targets,
+        test_import_cargo_dependency_features,
         test_profile_options,
         test_language_without_provider,
         test_cfabric_override_and_run_args,

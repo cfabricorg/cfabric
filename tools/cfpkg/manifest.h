@@ -14,6 +14,11 @@ typedef struct CfPkgProfile {
 typedef struct {
     char *name;
     char *path;
+    char *package; /* optional real package name (dependency rename) */
+    int optional;
+    int default_features;
+    char **features;
+    size_t feature_count;
 } CfPkgDependency;
 
 typedef struct {

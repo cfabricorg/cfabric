@@ -515,6 +515,22 @@ static int validate_lib(Ctx *ctx, const CfPkgTomlValue *root,
     return 1;
 }
 
+static int valid_list_name(const char *name, size_t len);
+static int extract_string_array(Ctx *ctx, const CfPkgTomlValue *value,
+                                const char *label, char ***out,
+                                size_t *out_count);
+
+static const CfPkgDependency *find_dependency(const CfPkgManifest *manifest,
+                                               const char *name, size_t length) {
+    for (size_t i = 0; i < manifest->dependency_count; i++) {
+        const CfPkgDependency *dep = &manifest->dependencies[i];
+        if (strlen(dep->name) == length &&
+            !memcmp(dep->name, name, length))
+            return dep;
+    }
+    return NULL;
+}
+
 static int validate_dependencies(Ctx *ctx, const CfPkgTomlValue *root,
                                  const char *table_key,
                                  CfPkgDependency **out_deps,
@@ -558,12 +574,22 @@ static int validate_dependencies(Ctx *ctx, const CfPkgTomlValue *root,
             goto fail_cleanup;
         }
         const CfPkgTomlValue *dep = entry->value;
+        static const char *allowed[] = {"path", "package", "optional",
+                                        "default-features", "features", NULL};
         for (size_t j = 0; j < dep->as.table.count; j++) {
             CfPkgTomlEntry *field = &dep->as.table.entries[j];
-            if (!(field->key_len == 4 && !memcmp(field->key, "path", 4))) {
+            int ok = 0;
+            for (size_t k = 0; allowed[k]; k++) {
+                if (field->key_len == strlen(allowed[k]) &&
+                    !memcmp(field->key, allowed[k], field->key_len)) {
+                    ok = 1;
+                    break;
+                }
+            }
+            if (!ok) {
                 fail(ctx, field->line, field->column,
-                     "unknown key '%s.%s.%.*s' (only path dependencies are supported)",
-                     table_key, dep_name, (int)field->key_len, field->key);
+                     "unknown key '%s.%s.%.*s'", table_key, dep_name,
+                     (int)field->key_len, field->key);
                 free(dep_name);
                 goto fail_cleanup;
             }
@@ -588,9 +614,92 @@ static int validate_dependencies(Ctx *ctx, const CfPkgTomlValue *root,
             free(path);
             goto fail_cleanup;
         }
-        list[count].name = dep_name;
-        list[count].path = path;
-        count++;
+        char *package = NULL;
+        CfPkgTomlEntry *package_entry = find_entry(dep, "package");
+        if (package_entry) {
+            package = take_string(ctx, package_entry->value,
+                                  "dependency package");
+            if (!package) {
+                free(dep_name);
+                free(path);
+                goto fail_cleanup;
+            }
+            if (!cfpkg_valid_package_name(package)) {
+                fail(ctx, package_entry->value->line,
+                     package_entry->value->column,
+                     "invalid dependency package name '%s'", package);
+                free(dep_name);
+                free(path);
+                free(package);
+                goto fail_cleanup;
+            }
+        }
+        int optional = 0;
+        CfPkgTomlEntry *optional_entry = find_entry(dep, "optional");
+        if (optional_entry) {
+            if (optional_entry->value->kind != CFPKG_TOML_BOOL) {
+                fail(ctx, optional_entry->value->line,
+                     optional_entry->value->column,
+                     "dependency '%s': optional must be a boolean", dep_name);
+                free(dep_name);
+                free(path);
+                free(package);
+                goto fail_cleanup;
+            }
+            optional = optional_entry->value->as.boolean;
+        }
+        int default_features = 1;
+        CfPkgTomlEntry *df_entry = find_entry(dep, "default-features");
+        if (df_entry) {
+            if (df_entry->value->kind != CFPKG_TOML_BOOL) {
+                fail(ctx, df_entry->value->line, df_entry->value->column,
+                     "dependency '%s': default-features must be a boolean",
+                     dep_name);
+                free(dep_name);
+                free(path);
+                free(package);
+                goto fail_cleanup;
+            }
+            default_features = df_entry->value->as.boolean;
+        }
+        char **feature_list = NULL;
+        size_t feature_count = 0;
+        CfPkgTomlEntry *features_entry = find_entry(dep, "features");
+        if (features_entry) {
+            char label[160];
+            snprintf(label, sizeof(label), "dependencies.%s.features", dep_name);
+            if (!extract_string_array(ctx, features_entry->value, label,
+                                      &feature_list, &feature_count)) {
+                free(dep_name);
+                free(path);
+                free(package);
+                goto fail_cleanup;
+            }
+            for (size_t j = 0; j < feature_count; j++) {
+                if (!valid_list_name(feature_list[j],
+                                     strlen(feature_list[j]))) {
+                    fail(ctx, features_entry->value->line,
+                         features_entry->value->column,
+                         "dependency '%s' has invalid feature name '%s'",
+                         dep_name, feature_list[j]);
+                    for (size_t k = 0; k < feature_count; k++)
+                        free(feature_list[k]);
+                    free(feature_list);
+                    free(dep_name);
+                    free(path);
+                    free(package);
+                    goto fail_cleanup;
+                }
+            }
+        }
+        CfPkgDependency *slot = &list[count++];
+        slot->name = dep_name;
+        slot->path = path;
+        slot->package = package;
+        slot->optional = optional;
+        slot->default_features = default_features;
+        slot->features = feature_list;
+        slot->feature_count = feature_count;
     }
     *out_deps = list;
     *out_count = count;
@@ -600,6 +709,10 @@ fail_cleanup:
     for (size_t i = 0; i < count; i++) {
         free(list[i].name);
         free(list[i].path);
+        free(list[i].package);
+        for (size_t j = 0; j < list[i].feature_count; j++)
+            free(list[i].features[j]);
+        free(list[i].features);
     }
     free(list);
     return 0;
@@ -778,18 +891,58 @@ static int validate_features(Ctx *ctx, const CfPkgTomlValue *root,
             const char *member = manifest->features[i].members[j];
             size_t mlen = strlen(member);
             const CfPkgTomlValue *item = fe->value->as.array.items[j];
-            if (!memchr(member, '/', mlen) && !strchr(member, '/') &&
-                !(mlen >= 4 && !memcmp(member, "dep:", 4))) {
-                /* valid member syntax */
-            } else {
+            if (mlen >= 4 && !memcmp(member, "dep:", 4)) {
+                const char *dep_name = member + 4;
+                const CfPkgDependency *dep =
+                    find_dependency(manifest, dep_name, strlen(dep_name));
+                if (!dep) {
+                    fail(ctx, item->line, item->column,
+                         "feature '%s' references unknown dependency '%s'",
+                         manifest->features[i].name, dep_name);
+                    return 0;
+                }
+                if (!dep->optional) {
+                    fail(ctx, item->line, item->column,
+                         "feature '%s' references non-optional dependency '%s'",
+                         manifest->features[i].name, dep_name);
+                    return 0;
+                }
+                continue;
+            }
+            const char *slash = strchr(member, '/');
+            if (slash) {
+                size_t dep_len = (size_t)(slash - member);
+                const char *feature_name = slash + 1;
+                const CfPkgDependency *dep =
+                    find_dependency(manifest, member, dep_len);
+                if (!dep) {
+                    fail(ctx, item->line, item->column,
+                         "feature '%s' references unknown dependency '%.*s'",
+                         manifest->features[i].name, (int)dep_len, member);
+                    return 0;
+                }
+                if (!valid_list_name(feature_name, strlen(feature_name))) {
+                    fail(ctx, item->line, item->column,
+                         "feature '%s' has invalid dependency feature '%s/%s'",
+                         manifest->features[i].name, dep->name, feature_name);
+                    return 0;
+                }
+                continue;
+            }
+            if (!valid_list_name(member, mlen)) {
                 fail(ctx, item->line, item->column,
-                     "feature dependencies ('%s') are not supported yet",
-                     member);
+                     "feature '%s' has invalid member '%s'",
+                     manifest->features[i].name, member);
                 return 0;
             }
             int found = !strcmp(member, "default");
             for (size_t k = 0; k < count && !found; k++) {
                 if (!strcmp(manifest->features[k].name, member)) found = 1;
+            }
+            if (!found) {
+                const CfPkgDependency *optional_dep =
+                    find_dependency(manifest, member, mlen);
+                if (optional_dep && optional_dep->optional) found = 1;
             }
             if (!found) {
                 fail(ctx, item->line, item->column,
@@ -1159,11 +1312,19 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
     for (size_t i = 0; i < manifest->dependency_count; i++) {
         free(manifest->dependencies[i].name);
         free(manifest->dependencies[i].path);
+        free(manifest->dependencies[i].package);
+        for (size_t j = 0; j < manifest->dependencies[i].feature_count; j++)
+            free(manifest->dependencies[i].features[j]);
+        free(manifest->dependencies[i].features);
     }
     free(manifest->dependencies);
     for (size_t i = 0; i < manifest->dev_dependency_count; i++) {
         free(manifest->dev_dependencies[i].name);
         free(manifest->dev_dependencies[i].path);
+        free(manifest->dev_dependencies[i].package);
+        for (size_t j = 0; j < manifest->dev_dependencies[i].feature_count; j++)
+            free(manifest->dev_dependencies[i].features[j]);
+        free(manifest->dev_dependencies[i].features);
     }
     free(manifest->dev_dependencies);
     for (size_t i = 0; i < manifest->feature_count; i++) {

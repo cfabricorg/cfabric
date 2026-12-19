@@ -557,6 +557,8 @@ static void graph_storage_free(GraphStorage *gs) {
         free((char *)gs->nodes[i].root);
         free((char *)gs->nodes[i].source_path);
         free((void *)gs->nodes[i].dep_names);
+        free((void *)gs->nodes[i].dep_package_names);
+        free((void *)gs->nodes[i].features);
     }
     free(gs->nodes);
     free(gs->states);
@@ -648,22 +650,267 @@ static char *crate_ident_dup(const char *package_name) {
     return ident;
 }
 
+#define CFPKG_ACT_TABLE_FEATURES 128
+#define CFPKG_ACT_FEATURES 256
+#define CFPKG_ACT_DEPENDENCIES 128
+#define CFPKG_ACT_DEP_SPECS 128
+
+typedef struct {
+    const char *features[CFPKG_ACT_FEATURES];
+    size_t feature_count;
+    const char *active_optional[CFPKG_ACT_DEPENDENCIES];
+    size_t active_optional_count;
+    const char *dep_feature_specs[CFPKG_ACT_DEP_SPECS];
+    size_t dep_feature_spec_count;
+} PackageActivation;
+
+typedef struct {
+    const CfPkgManifest *manifest;
+    PackageActivation *out;
+    unsigned char feature_enabled[CFPKG_ACT_TABLE_FEATURES];
+    unsigned char optional_active[CFPKG_ACT_DEPENDENCIES];
+    unsigned char implicit_feature[CFPKG_ACT_DEPENDENCIES];
+    int queue[CFPKG_ACT_TABLE_FEATURES];
+    size_t qhead;
+    size_t qtail;
+    char *error;
+    size_t error_size;
+    int failed;
+} ActivationState;
+
+typedef struct {
+    const char *const *requested;
+    size_t requested_count;
+    int include_default;
+    int include_all;
+} NodeFeatureRequest;
+
+static int find_manifest_dep_index(const CfPkgManifest *manifest,
+                                   const char *name, size_t length) {
+    for (size_t i = 0; i < manifest->dependency_count; i++) {
+        if (strlen(manifest->dependencies[i].name) == length &&
+            !memcmp(manifest->dependencies[i].name, name, length))
+            return (int)i;
+    }
+    return -1;
+}
+
+static int find_manifest_feature_index(const CfPkgManifest *manifest,
+                                       const char *name, size_t length) {
+    for (size_t i = 0; i < manifest->feature_count; i++) {
+        if (strlen(manifest->features[i].name) == length &&
+            !memcmp(manifest->features[i].name, name, length))
+            return (int)i;
+    }
+    return -1;
+}
+
+static int activation_optional_is_active(const PackageActivation *activation,
+                                         const char *name) {
+    for (size_t i = 0; i < activation->active_optional_count; i++) {
+        if (!strcmp(activation->active_optional[i], name)) return 1;
+    }
+    return 0;
+}
+
+static void act_fail(ActivationState *st, const char *fmt, ...) {
+    if (st->failed) return;
+    st->failed = 1;
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(st->error, st->error_size, fmt, args);
+    va_end(args);
+}
+
+static void act_enqueue(ActivationState *st, int index) {
+    if (index < 0 || (size_t)index >= st->manifest->feature_count) return;
+    if (st->feature_enabled[index]) return;
+    st->feature_enabled[index] = 1;
+    st->queue[st->qtail++] = index;
+}
+
+static void act_enable_optional(ActivationState *st, int dep_index,
+                                int implicit_feature) {
+    if (dep_index < 0 ||
+        (size_t)dep_index >= st->manifest->dependency_count)
+        return;
+    st->optional_active[dep_index] = 1;
+    if (implicit_feature) st->implicit_feature[dep_index] = 1;
+}
+
+static void act_seed_name(ActivationState *st, const char *name, size_t length) {
+    if (st->failed) return;
+    int idx = find_manifest_feature_index(st->manifest, name, length);
+    if (idx >= 0) {
+        act_enqueue(st, idx);
+        return;
+    }
+    int dep_idx = find_manifest_dep_index(st->manifest, name, length);
+    if (dep_idx >= 0 && st->manifest->dependencies[dep_idx].optional) {
+        act_enable_optional(st, dep_idx, 1);
+        return;
+    }
+    act_fail(st, "unknown feature '%.*s'", (int)length, name);
+}
+
+static void act_handle_member(ActivationState *st, const char *member) {
+    if (st->failed) return;
+    size_t mlen = strlen(member);
+    if (mlen >= 4 && !memcmp(member, "dep:", 4)) {
+        const char *dep_name = member + 4;
+        int dep_idx = find_manifest_dep_index(st->manifest, dep_name,
+                                              strlen(dep_name));
+        if (dep_idx < 0 || !st->manifest->dependencies[dep_idx].optional) {
+            act_fail(st, "feature references unknown optional dependency '%s'",
+                     dep_name);
+            return;
+        }
+        act_enable_optional(st, dep_idx, 0);
+        return;
+    }
+    const char *slash = strchr(member, '/');
+    if (slash) {
+        size_t dep_len = (size_t)(slash - member);
+        int dep_idx = find_manifest_dep_index(st->manifest, member, dep_len);
+        if (dep_idx < 0) {
+            act_fail(st, "feature references unknown dependency '%.*s'",
+                     (int)dep_len, member);
+            return;
+        }
+        if (st->manifest->dependencies[dep_idx].optional)
+            act_enable_optional(st, dep_idx, 0);
+        int seen = 0;
+        for (size_t i = 0; i < st->out->dep_feature_spec_count; i++) {
+            if (!strcmp(st->out->dep_feature_specs[i], member)) {
+                seen = 1;
+                break;
+            }
+        }
+        if (!seen) {
+            if (st->out->dep_feature_spec_count >= CFPKG_ACT_DEP_SPECS) {
+                act_fail(st, "too many dependency feature requests");
+                return;
+            }
+            st->out->dep_feature_specs[st->out->dep_feature_spec_count++] =
+                member;
+        }
+        return;
+    }
+    int idx = find_manifest_feature_index(st->manifest, member, mlen);
+    if (idx >= 0) {
+        act_enqueue(st, idx);
+        return;
+    }
+    int dep_idx = find_manifest_dep_index(st->manifest, member, mlen);
+    if (dep_idx >= 0 && st->manifest->dependencies[dep_idx].optional) {
+        act_enable_optional(st, dep_idx, 1);
+        return;
+    }
+    if (!strcmp(member, "default")) return;
+    act_fail(st, "unknown feature '%s'", member);
+}
+
+static int add_activation_feature(PackageActivation *out, const char *name) {
+    for (size_t i = 0; i < out->feature_count; i++) {
+        if (!strcmp(out->features[i], name)) return 0;
+    }
+    if (out->feature_count >= CFPKG_ACT_FEATURES) return -1;
+    out->features[out->feature_count++] = name;
+    return 0;
+}
+
+static int resolve_package_activation(const CfPkgManifest *manifest,
+                                      const char *const *seeds,
+                                      size_t seed_count,
+                                      int include_default,
+                                      int include_all,
+                                      PackageActivation *out, char *error,
+                                      size_t error_size) {
+    memset(out, 0, sizeof(*out));
+    if (manifest->feature_count > CFPKG_ACT_TABLE_FEATURES) {
+        snprintf(error, error_size, "too many features (max %d)",
+                 CFPKG_ACT_TABLE_FEATURES);
+        return -1;
+    }
+    if (manifest->dependency_count > CFPKG_ACT_DEPENDENCIES) {
+        snprintf(error, error_size, "too many dependencies (max %d)",
+                 CFPKG_ACT_DEPENDENCIES);
+        return -1;
+    }
+    ActivationState st;
+    memset(&st, 0, sizeof(st));
+    st.manifest = manifest;
+    st.out = out;
+    st.error = error;
+    st.error_size = error_size;
+    if (include_all) {
+        for (size_t i = 0; i < manifest->feature_count; i++)
+            act_enqueue(&st, (int)i);
+        for (size_t i = 0; i < manifest->dependency_count; i++) {
+            if (manifest->dependencies[i].optional)
+                act_enable_optional(&st, (int)i, 1);
+        }
+    } else {
+        if (include_default) {
+            int def = find_manifest_feature_index(manifest, "default", 7);
+            if (def >= 0) act_enqueue(&st, def);
+        }
+        for (size_t i = 0; i < seed_count && !st.failed; i++)
+            act_seed_name(&st, seeds[i], strlen(seeds[i]));
+    }
+    while (!st.failed && st.qhead < st.qtail) {
+        int idx = st.queue[st.qhead++];
+        const CfPkgFeature *feature = &manifest->features[idx];
+        for (size_t j = 0; j < feature->member_count && !st.failed; j++)
+            act_handle_member(&st, feature->members[j]);
+    }
+    if (st.failed) return -1;
+    out->feature_count = 0;
+    for (size_t i = 0; i < manifest->feature_count; i++) {
+        if (!st.feature_enabled[i]) continue;
+        if (add_activation_feature(out, manifest->features[i].name) != 0) {
+            snprintf(error, error_size, "too many active features");
+            return -1;
+        }
+    }
+    for (size_t i = 0; i < manifest->dependency_count; i++) {
+        if (!manifest->dependencies[i].optional || !st.optional_active[i] ||
+            !st.implicit_feature[i])
+            continue;
+        const char *name = manifest->dependencies[i].name;
+        int explicit = find_manifest_feature_index(manifest, name,
+                                                   strlen(name)) >= 0;
+        if (!explicit && add_activation_feature(out, name) != 0) {
+            snprintf(error, error_size, "too many active features");
+            return -1;
+        }
+    }
+    out->active_optional_count = 0;
+    for (size_t i = 0; i < manifest->dependency_count; i++) {
+        if (!manifest->dependencies[i].optional || !st.optional_active[i])
+            continue;
+        out->active_optional[out->active_optional_count++] =
+            manifest->dependencies[i].name;
+    }
+    return 0;
+}
+
 static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                           CfPkgManifest *manifest, int is_root, int is_lib,
                           int include_dev, const char *root_bin_name,
-                          const char *root_bin_path, int *out_index) {
+                          const char *root_bin_path,
+                          const char *forced_crate_name,
+                          const PackageActivation *forced_activation,
+                          int include_all_optional,
+                          NodeFeatureRequest feature_request,
+                          int *out_index) {
     GraphStorage *gs = &pkg->graph_storage;
-    for (size_t i = 0; i < gs->node_count; i++) {
-        if (!strcmp(gs->nodes[i].root, root_abs) &&
-            gs->nodes[i].is_lib == is_lib) {
-            *out_index = (int)i;
-            return 0;
-        }
-    }
-    const char *name_source = is_lib ? manifest->lib_name
-                                     : (is_root && root_bin_name
-                                            ? root_bin_name
-                                            : manifest->name);
+    const char *name_source = forced_crate_name
+                                  ? forced_crate_name
+                                  : (is_lib ? manifest->lib_name
+                                            : (is_root && root_bin_name
+                                                   ? root_bin_name
+                                                   : manifest->name));
     if (!name_source) name_source = manifest->name;
     char *crate_name = crate_ident_dup(name_source);
     if (!crate_name) {
@@ -692,12 +939,60 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         free(lib_ident);
     }
     for (size_t i = 0; i < gs->node_count; i++) {
+        if (!strcmp(gs->nodes[i].root, root_abs) &&
+            gs->nodes[i].is_lib == is_lib &&
+            !strcmp(gs->nodes[i].crate_name, crate_name)) {
+            free(crate_name);
+            if (!is_root && gs->states[i] == 1) {
+                errorf("dependency cycle detected involving '%s'",
+                       gs->nodes[i].crate_name);
+                return 1;
+            }
+            *out_index = (int)i;
+            return 0;
+        }
+    }
+    if (!is_root) {
+        for (size_t i = 0; i < gs->node_count; i++) {
+            if (!strcmp(gs->nodes[i].root, root_abs) &&
+                gs->nodes[i].is_lib && gs->states[i] == 1) {
+                errorf("dependency cycle detected involving '%s'",
+                       gs->nodes[i].crate_name);
+                free(crate_name);
+                return 1;
+            }
+        }
+    }
+    for (size_t i = 0; i < gs->node_count; i++) {
         if (!strcmp(gs->nodes[i].crate_name, crate_name)) {
             errorf("two packages provide crate name '%s' (%s and %s)",
                    crate_name, gs->nodes[i].root, root_abs);
             free(crate_name);
             return 1;
         }
+    }
+    PackageActivation local_activation;
+    const PackageActivation *active = forced_activation;
+    if (!active) {
+        NodeFeatureRequest effective_request = feature_request;
+        if (include_all_optional) {
+            effective_request.requested = NULL;
+            effective_request.requested_count = 0;
+            effective_request.include_default = 1;
+            effective_request.include_all = 1;
+        }
+        char activation_error[256];
+        if (resolve_package_activation(
+                manifest, effective_request.requested,
+                effective_request.requested_count,
+                effective_request.include_default,
+                effective_request.include_all, &local_activation,
+                activation_error, sizeof(activation_error)) != 0) {
+            errorf("package '%s': %s", manifest->name, activation_error);
+            free(crate_name);
+            return 1;
+        }
+        active = &local_activation;
     }
     const char *source_rel;
     if (is_lib)
@@ -750,29 +1045,50 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
     node->source_path = source_abs;
     node->manifest = manifest;
     node->is_lib = is_lib;
+    if (active->feature_count) {
+        node->features = (const char **)malloc(active->feature_count *
+                                                sizeof(*node->features));
+        if (!node->features) {
+            errorf("out of memory");
+            return 1;
+        }
+        for (size_t i = 0; i < active->feature_count; i++)
+            node->features[i] = active->features[i];
+        node->feature_count = active->feature_count;
+    }
     gs->states[index] = 1; /* visiting */
 
     size_t regular_deps = manifest->dependency_count;
-    size_t dep_count = regular_deps;
-    if (is_root && include_dev) dep_count += manifest->dev_dependency_count;
+    size_t upper_deps = regular_deps;
+    if (is_root && include_dev) upper_deps += manifest->dev_dependency_count;
     int self_lib = (!is_lib && is_root && manifest->has_lib) ? 1 : 0;
-    size_t total_deps = dep_count + (size_t)self_lib;
-    const char **dep_names = total_deps
-                                 ? (const char **)calloc(total_deps,
+    size_t capacity = upper_deps + (size_t)self_lib;
+    const char **dep_names = capacity
+                                 ? (const char **)calloc(capacity,
                                                          sizeof(*dep_names))
                                  : NULL;
-    if (total_deps && !dep_names) {
+    const char **dep_packages =
+        capacity ? (const char **)calloc(capacity, sizeof(*dep_packages))
+                 : NULL;
+    if (capacity && (!dep_names || !dep_packages)) {
         errorf("out of memory");
+        free(dep_names);
+        free(dep_packages);
         return 1;
     }
-    for (size_t i = 0; i < dep_count; i++) {
+    size_t actual_deps = 0;
+    for (size_t i = 0; i < upper_deps; i++) {
         const CfPkgDependency *dep = i < regular_deps
                                          ? &manifest->dependencies[i]
                                          : &manifest->dev_dependencies[i - regular_deps];
+        if (dep->optional && !include_all_optional &&
+            !activation_optional_is_active(active, dep->name))
+            continue;
         char *dep_root = resolve_relative_path(root_abs, dep->path);
         if (!dep_root) {
             errorf("out of memory");
             free(dep_names);
+            free(dep_packages);
             return 1;
         }
         if (!cfpkg_is_directory(dep_root)) {
@@ -780,158 +1096,227 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                    dep->path);
             free(dep_root);
             free(dep_names);
+            free(dep_packages);
             return 1;
         }
-        int dep_index = -1;
-        for (size_t j = 0; j < gs->node_count; j++) {
-            if (!strcmp(gs->nodes[j].root, dep_root) && gs->nodes[j].is_lib) {
-                dep_index = (int)j;
-                break;
-            }
+        char *dep_manifest_path = join_path(dep_root, "cfabric.toml");
+        if (!dep_manifest_path) {
+            errorf("out of memory");
+            free(dep_root);
+            free(dep_names);
+            free(dep_packages);
+            return 1;
         }
-        if (dep_index >= 0) {
-            if (gs->states[dep_index] == 1) {
-                errorf("dependency cycle detected involving '%s'",
-                       gs->nodes[dep_index].crate_name);
+        char *source = NULL;
+        size_t source_len = 0;
+        char error[512];
+        if (cfpkg_read_file(dep_manifest_path, &source, &source_len, error,
+                            sizeof(error)) != 0) {
+            errorf("dependency '%s': %s", dep->name, error);
+            free(dep_manifest_path);
+            free(dep_root);
+            free(dep_names);
+            free(dep_packages);
+            return 1;
+        }
+        CfPkgManifest *dep_manifest = NULL;
+        CfPkgManifestError merr;
+        if (cfpkg_manifest_parse(source, source_len, &dep_manifest, &merr) != 0) {
+            fprintf(stderr, "%s:%d:%d: error: %s\n", dep_manifest_path,
+                    merr.line, merr.column, merr.message);
+            free(source);
+            free(dep_manifest_path);
+            free(dep_root);
+            free(dep_names);
+            free(dep_packages);
+            return 1;
+        }
+        free(source);
+        if (dep->package) {
+            if (strcmp(dep_manifest->name, dep->package) != 0) {
+                errorf("dependency '%s': package '%s' does not match manifest package '%s'",
+                       dep->name, dep->package, dep_manifest->name);
+                cfpkg_manifest_free(dep_manifest);
+                free(dep_manifest_path);
                 free(dep_root);
                 free(dep_names);
+                free(dep_packages);
                 return 1;
             }
+        } else {
             char *key_ident = crate_ident_dup(dep->name);
-            if (!key_ident) {
+            char *pkg_ident = crate_ident_dup(dep_manifest->name);
+            if (!key_ident || !pkg_ident) {
                 errorf("out of memory");
-                free(dep_root);
-                free(dep_names);
-                return 1;
-            }
-            char *pkg_ident = crate_ident_dup(gs->nodes[dep_index].package_name);
-            if (!pkg_ident || strcmp(key_ident, pkg_ident) != 0) {
-                errorf("dependency '%s' points to package '%s' (rename dependencies are not supported yet)",
-                       dep->name, gs->nodes[dep_index].package_name);
                 free(key_ident);
                 free(pkg_ident);
+                cfpkg_manifest_free(dep_manifest);
+                free(dep_manifest_path);
                 free(dep_root);
                 free(dep_names);
+                free(dep_packages);
+                return 1;
+            }
+            if (strcmp(key_ident, pkg_ident) != 0) {
+                errorf("dependency '%s' points to package '%s' (use package = \"%s\" to rename)",
+                       dep->name, dep_manifest->name, dep_manifest->name);
+                free(key_ident);
+                free(pkg_ident);
+                cfpkg_manifest_free(dep_manifest);
+                free(dep_manifest_path);
+                free(dep_root);
+                free(dep_names);
+                free(dep_packages);
                 return 1;
             }
             free(key_ident);
             free(pkg_ident);
-        } else {
-            char *dep_manifest_path = join_path(dep_root, "cfabric.toml");
-            if (!dep_manifest_path) {
-                errorf("out of memory");
-                free(dep_root);
-                free(dep_names);
-                return 1;
-            }
-            char *source = NULL;
-            size_t source_len = 0;
-            char error[512];
-            if (cfpkg_read_file(dep_manifest_path, &source, &source_len, error,
-                                sizeof(error)) != 0) {
-                errorf("dependency '%s': %s", dep->name, error);
-                free(dep_manifest_path);
-                free(dep_root);
-                free(dep_names);
-                return 1;
-            }
-            CfPkgManifest *dep_manifest = NULL;
-            CfPkgManifestError merr;
-            if (cfpkg_manifest_parse(source, source_len, &dep_manifest,
-                                     &merr) != 0) {
-                fprintf(stderr, "%s:%d:%d: error: %s\n", dep_manifest_path,
-                        merr.line, merr.column, merr.message);
-                free(source);
-                free(dep_manifest_path);
-                free(dep_root);
-                free(dep_names);
-                return 1;
-            }
-            free(source);
-            if (!dep_manifest->has_lib) {
-                errorf("dependency '%s' must be a library package (kind = \"lib\" or [lib])",
-                       dep->name);
-                cfpkg_manifest_free(dep_manifest);
-                free(dep_manifest_path);
-                free(dep_root);
-                free(dep_names);
-                return 1;
-            }
-            if (strcmp(dep_manifest->language, "rust") != 0) {
-                errorf("dependency '%s' uses language '%s' (only Rust path dependencies are supported yet)",
-                       dep->name, dep_manifest->language);
-                cfpkg_manifest_free(dep_manifest);
-                free(dep_manifest_path);
-                free(dep_root);
-                free(dep_names);
-                return 1;
-            }
-            char *key_ident = crate_ident_dup(dep->name);
-            char *dep_ident = crate_ident_dup(dep_manifest->name);
-            if (!key_ident || !dep_ident) {
-                errorf("out of memory");
-                free(key_ident);
-                free(dep_ident);
-                cfpkg_manifest_free(dep_manifest);
-                free(dep_manifest_path);
-                free(dep_root);
-                free(dep_names);
-                return 1;
-            }
-            if (strcmp(key_ident, dep_ident) != 0) {
-                errorf("dependency '%s' points to package '%s' (rename dependencies are not supported yet)",
-                       dep->name, dep_manifest->name);
-                free(key_ident);
-                free(dep_ident);
-                cfpkg_manifest_free(dep_manifest);
-                free(dep_manifest_path);
-                free(dep_root);
-                free(dep_names);
-                return 1;
-            }
-            free(key_ident);
-            free(dep_ident);
-            if (gs->owned_count == gs->owned_cap) {
-                size_t cap = gs->owned_cap ? gs->owned_cap * 2 : 8;
-                CfPkgManifest **owned = (CfPkgManifest **)realloc(
-                    gs->owned, cap * sizeof(*owned));
-                if (!owned) {
-                    errorf("out of memory");
-                    cfpkg_manifest_free(dep_manifest);
-                    free(dep_manifest_path);
-                    free(dep_root);
-                    free(dep_names);
-                    return 1;
-                }
-                gs->owned = owned;
-                gs->owned_cap = cap;
-            }
-            gs->owned[gs->owned_count++] = dep_manifest;
-            if (graph_add_node(pkg, dep_root, dep_manifest, 0, 1, 0, NULL,
-                               NULL, &dep_index) != 0) {
-                free(dep_manifest_path);
-                free(dep_root);
-                free(dep_names);
-                return 1;
-            }
-            free(dep_manifest_path);
         }
-        dep_names[i] = gs->nodes[dep_index].crate_name;
+        if (!dep_manifest->has_lib) {
+            errorf("dependency '%s' must be a library package (kind = \"lib\" or [lib])",
+                   dep->name);
+            cfpkg_manifest_free(dep_manifest);
+            free(dep_manifest_path);
+            free(dep_root);
+            free(dep_names);
+            free(dep_packages);
+            return 1;
+        }
+        if (strcmp(dep_manifest->language, "rust") != 0) {
+            errorf("dependency '%s' uses language '%s' (only Rust path dependencies are supported yet)",
+                   dep->name, dep_manifest->language);
+            cfpkg_manifest_free(dep_manifest);
+            free(dep_manifest_path);
+            free(dep_root);
+            free(dep_names);
+            free(dep_packages);
+            return 1;
+        }
+        char *forced_crate;
+        if (dep->package)
+            forced_crate = crate_ident_dup(dep->name);
+        else
+            forced_crate = crate_ident_dup(dep_manifest->lib_name
+                                               ? dep_manifest->lib_name
+                                               : dep_manifest->name);
+        if (!forced_crate) {
+            errorf("out of memory");
+            cfpkg_manifest_free(dep_manifest);
+            free(dep_manifest_path);
+            free(dep_root);
+            free(dep_names);
+            free(dep_packages);
+            return 1;
+        }
+        if (gs->owned_count == gs->owned_cap) {
+            size_t cap = gs->owned_cap ? gs->owned_cap * 2 : 8;
+            CfPkgManifest **owned = (CfPkgManifest **)realloc(
+                gs->owned, cap * sizeof(*owned));
+            if (!owned) {
+                errorf("out of memory");
+                free(forced_crate);
+                cfpkg_manifest_free(dep_manifest);
+                free(dep_manifest_path);
+                free(dep_root);
+                free(dep_names);
+                free(dep_packages);
+                return 1;
+            }
+            gs->owned = owned;
+            gs->owned_cap = cap;
+        }
+        gs->owned[gs->owned_count++] = dep_manifest;
+        size_t req_cap = dep->feature_count + active->dep_feature_spec_count;
+        const char **dep_req = req_cap
+                                   ? (const char **)calloc(req_cap,
+                                                           sizeof(*dep_req))
+                                   : NULL;
+        if (req_cap && !dep_req) {
+            errorf("out of memory");
+            free(forced_crate);
+            free(dep_manifest_path);
+            free(dep_root);
+            free(dep_names);
+            free(dep_packages);
+            return 1;
+        }
+        size_t dep_req_count = 0;
+        for (size_t f = 0; f < dep->feature_count; f++) {
+            int seen = 0;
+            for (size_t k = 0; k < dep_req_count; k++) {
+                if (!strcmp(dep_req[k], dep->features[f])) {
+                    seen = 1;
+                    break;
+                }
+            }
+            if (!seen) dep_req[dep_req_count++] = dep->features[f];
+        }
+        size_t dep_name_len = strlen(dep->name);
+        for (size_t sp = 0; sp < active->dep_feature_spec_count; sp++) {
+            const char *spec = active->dep_feature_specs[sp];
+            const char *slash = strchr(spec, '/');
+            if (!slash || (size_t)(slash - spec) != dep_name_len ||
+                memcmp(spec, dep->name, dep_name_len) != 0)
+                continue;
+            const char *feature_name = slash + 1;
+            int seen = 0;
+            for (size_t k = 0; k < dep_req_count; k++) {
+                if (!strcmp(dep_req[k], feature_name)) {
+                    seen = 1;
+                    break;
+                }
+            }
+            if (!seen) dep_req[dep_req_count++] = feature_name;
+        }
+        NodeFeatureRequest dep_request = {dep_req, dep_req_count,
+                                          dep->default_features, 0};
+        int dep_index = -1;
+        int add_status = graph_add_node(
+            pkg, dep_root, dep_manifest, 0, 1, 0, NULL, NULL, forced_crate,
+            NULL, include_all_optional, dep_request, &dep_index);
+        free(dep_req);
+        free(forced_crate);
+        free(dep_manifest_path);
         free(dep_root);
+        if (add_status != 0) {
+            free(dep_names);
+            free(dep_packages);
+            return 1;
+        }
+        dep_names[actual_deps] = gs->nodes[dep_index].crate_name;
+        dep_packages[actual_deps] = gs->nodes[dep_index].package_name;
+        actual_deps++;
     }
     if (self_lib) {
         int lib_index = -1;
-        if (graph_add_node(pkg, root_abs, manifest, 0, 1, 0, NULL, NULL,
-                           &lib_index) != 0) {
+        char *lib_crate = crate_ident_dup(manifest->lib_name
+                                              ? manifest->lib_name
+                                              : manifest->name);
+        if (!lib_crate) {
+            errorf("out of memory");
             free(dep_names);
+            free(dep_packages);
             return 1;
         }
-        dep_names[dep_count] = gs->nodes[lib_index].crate_name;
+        NodeFeatureRequest lib_request = {NULL, 0, 0, 0};
+        int add_status = graph_add_node(
+            pkg, root_abs, manifest, 0, 1, 0, NULL, NULL, lib_crate,
+            active, include_all_optional, lib_request, &lib_index);
+        free(lib_crate);
+        if (add_status != 0) {
+            free(dep_names);
+            free(dep_packages);
+            return 1;
+        }
+        dep_names[actual_deps] = gs->nodes[lib_index].crate_name;
+        dep_packages[actual_deps] = gs->nodes[lib_index].package_name;
+        actual_deps++;
     }
     /* The node array may have moved while loading dependencies. */
     node = &gs->nodes[index];
     node->dep_names = dep_names;
-    node->dep_count = total_deps;
+    node->dep_package_names = dep_packages;
+    node->dep_count = actual_deps;
     gs->states[index] = 2; /* loaded */
     if (is_root) pkg->graph.root_index = (size_t)index;
     *out_index = index;
@@ -940,16 +1325,20 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
 
 static int build_package_graph(LoadedPackage *pkg, int include_dev,
                                int root_is_lib, const char *root_bin_name,
-                               const char *root_bin_path) {
+                               const char *root_bin_path,
+                               const PackageActivation *root_activation,
+                               int include_all_optional) {
     char *root_abs = normalize_abs_path(pkg->root);
     if (!root_abs) {
         errorf("out of memory");
         return 1;
     }
     int root_index = -1;
+    NodeFeatureRequest root_request = {NULL, 0, 1, 0};
     int status = graph_add_node(pkg, root_abs, pkg->manifest, 1, root_is_lib,
                                 include_dev, root_bin_name, root_bin_path,
-                                &root_index);
+                                NULL, root_activation, include_all_optional,
+                                root_request, &root_index);
     free(root_abs);
     if (status != 0) return 1;
     pkg->graph.nodes = pkg->graph_storage.nodes;
@@ -966,13 +1355,13 @@ static void reset_package_graph(LoadedPackage *pkg) {
 static int build_lock_graph(LoadedPackage *pkg, int include_dev) {
     reset_package_graph(pkg);
     if (pkg->manifest->has_lib)
-        return build_package_graph(pkg, include_dev, 1, NULL, NULL);
+        return build_package_graph(pkg, include_dev, 1, NULL, NULL, NULL, 1);
     const CfPkgBinary *bin = pkg->manifest->bin_count > 0
                                  ? &pkg->manifest->bins[0]
                                  : NULL;
     return build_package_graph(pkg, include_dev, 0,
                                bin ? bin->name : NULL,
-                               bin ? bin->path : NULL);
+                               bin ? bin->path : NULL, NULL, 1);
 }
 
 static void free_loaded(LoadedPackage *pkg) {
@@ -1515,8 +1904,10 @@ static int lock_collect_node(LockEntries *list, const CfPkgPackageNode *node,
             return -1;
         }
         for (size_t i = 0; i < node->dep_count; i++) {
-            entry->deps[i] = dup_text(node->dep_names[i],
-                                      strlen(node->dep_names[i]));
+            const char *dep_name = node->dep_package_names
+                                       ? node->dep_package_names[i]
+                                       : node->dep_names[i];
+            entry->deps[i] = dup_text(dep_name, strlen(dep_name));
             if (!entry->deps[i]) {
                 snprintf(error, error_size, "out of memory");
                 return -1;
@@ -1524,6 +1915,15 @@ static int lock_collect_node(LockEntries *list, const CfPkgPackageNode *node,
             entry->dep_count++;
         }
         qsort(entry->deps, entry->dep_count, sizeof(*entry->deps), cmp_names);
+        size_t unique = 0;
+        for (size_t i = 0; i < entry->dep_count; i++) {
+            if (unique > 0 && !strcmp(entry->deps[unique - 1], entry->deps[i])) {
+                free(entry->deps[i]);
+                continue;
+            }
+            entry->deps[unique++] = entry->deps[i];
+        }
+        entry->dep_count = unique;
     }
     return 0;
 }
@@ -1833,8 +2233,9 @@ static int resolve_profile(const CfPkgManifest *manifest, const char *name,
 static const CfPkgTarget k_host_target = {"host", "native", NULL, 0, NULL, 0};
 
 typedef struct {
-    const char *names[64];
+    const char *names[256];
     size_t count;
+    PackageActivation activation;
 } FeatureSet;
 
 typedef struct {
@@ -1870,33 +2271,19 @@ static const CfPkgTarget *resolve_target(const CfPkgManifest *manifest,
     return NULL;
 }
 
-static int feature_index(const CfPkgManifest *manifest, const char *name,
-                         size_t len) {
-    for (size_t i = 0; i < manifest->feature_count; i++) {
-        if (strlen(manifest->features[i].name) == len &&
-            memcmp(manifest->features[i].name, name, len) == 0)
-            return (int)i;
-    }
-    return -1;
-}
-
 static int build_feature_set(const CfPkgManifest *manifest,
                              const BuildOptions *opts, FeatureSet *out,
                              char *error, size_t error_size) {
     memset(out, 0, sizeof(*out));
-    if (manifest->feature_count > 64) {
-        snprintf(error, error_size, "too many features (max 64)");
-        return -1;
-    }
-    unsigned char enabled[64];
-    memset(enabled, 0, sizeof(enabled));
     if (opts->all_features) {
-        for (size_t i = 0; i < manifest->feature_count; i++) enabled[i] = 1;
+        if (resolve_package_activation(manifest, NULL, 0, 0, 1,
+                                       &out->activation, error,
+                                       error_size) != 0)
+            return -1;
     } else {
-        if (!opts->no_default_features) {
-            int def = feature_index(manifest, "default", 7);
-            if (def >= 0) enabled[def] = 1;
-        }
+        char seed_buf[256][128];
+        const char *seeds[256];
+        size_t seed_count = 0;
         for (size_t a = 0; a < opts->feature_arg_count; a++) {
             const char *text = opts->feature_args[a];
             while (*text) {
@@ -1906,41 +2293,32 @@ static int build_feature_set(const CfPkgManifest *manifest,
                 while (*text && *text != ',' && *text != ' ' && *text != '\t')
                     text++;
                 size_t len = (size_t)(text - start);
-                if (len >= 64) {
+                if (len >= 128) {
                     snprintf(error, error_size, "feature name is too long");
                     return -1;
                 }
-                char name[64];
-                memcpy(name, start, len);
-                name[len] = '\0';
-                int idx = feature_index(manifest, name, len);
-                if (idx < 0) {
-                    snprintf(error, error_size, "unknown feature '%s'", name);
+                if (seed_count >= 256) {
+                    snprintf(error, error_size, "too many features");
                     return -1;
                 }
-                enabled[idx] = 1;
+                memcpy(seed_buf[seed_count], start, len);
+                seed_buf[seed_count][len] = '\0';
+                seeds[seed_count] = seed_buf[seed_count];
+                seed_count++;
             }
         }
+        if (resolve_package_activation(manifest, seeds, seed_count,
+                                       !opts->no_default_features, 0,
+                                       &out->activation, error,
+                                       error_size) != 0)
+            return -1;
     }
-    /* Transitively enable feature members. */
-    int changed = 1;
-    while (changed) {
-        changed = 0;
-        for (size_t i = 0; i < manifest->feature_count; i++) {
-            if (!enabled[i]) continue;
-            const CfPkgFeature *feature = &manifest->features[i];
-            for (size_t j = 0; j < feature->member_count; j++) {
-                const char *member = feature->members[j];
-                int idx = feature_index(manifest, member, strlen(member));
-                if (idx >= 0 && !enabled[idx]) {
-                    enabled[idx] = 1;
-                    changed = 1;
-                }
-            }
+    for (size_t i = 0; i < out->activation.feature_count; i++) {
+        if (out->count >= 256) {
+            snprintf(error, error_size, "too many active features");
+            return -1;
         }
-    }
-    for (size_t i = 0; i < manifest->feature_count; i++) {
-        if (enabled[i]) out->names[out->count++] = manifest->features[i].name;
+        out->names[out->count++] = out->activation.features[i];
     }
     return 0;
 }
@@ -2010,6 +2388,8 @@ static int compute_build_fingerprint(const CfPkgManifest *manifest,
         fp_kv(&ctx, "node.is_lib", node->is_lib ? "1" : "0");
         for (size_t j = 0; j < node->dep_count; j++)
             fp_kv(&ctx, "node.dep", node->dep_names[j]);
+        for (size_t j = 0; j < node->feature_count; j++)
+            fp_kv(&ctx, "node.feature", node->features[j]);
         char checksum[65];
         if (package_tree_checksum(node->root, checksum, error, error_size) != 0)
             return -1;
@@ -2053,6 +2433,22 @@ static int do_build(const CfPkgManifest *manifest,
                manifest->language);
         return 1;
     }
+    FeatureSet effective_features = *features;
+    for (size_t n = 0; n < graph->node_count; n++) {
+        const CfPkgPackageNode *node = &graph->nodes[n];
+        for (size_t f = 0; f < node->feature_count; f++) {
+            const char *name = node->features[f];
+            int present = 0;
+            for (size_t k = 0; k < effective_features.count; k++) {
+                if (!strcmp(effective_features.names[k], name)) {
+                    present = 1;
+                    break;
+                }
+            }
+            if (!present && effective_features.count < 256)
+                effective_features.names[effective_features.count++] = name;
+        }
+    }
     char error[512];
     error[0] = '\0';
     if (provider->validate(manifest, test_mode || check_only, error,
@@ -2072,9 +2468,10 @@ static int do_build(const CfPkgManifest *manifest,
         return 1;
     }
     char fingerprint[65];
-    if (compute_build_fingerprint(manifest, profile, graph, target, features,
-                                  spec, cfabric_path, check_only, test_mode,
-                                  fingerprint, error, sizeof(error)) != 0) {
+    if (compute_build_fingerprint(manifest, profile, graph, target,
+                                  &effective_features, spec, cfabric_path,
+                                  check_only, test_mode, fingerprint, error,
+                                  sizeof(error)) != 0) {
         errorf("%s", error);
         free(target_dir);
         return 1;
@@ -2159,8 +2556,8 @@ static int do_build(const CfPkgManifest *manifest,
     request.manifest = manifest;
     request.profile = profile;
     request.graph = graph;
-    request.features = features->names;
-    request.feature_count = features->count;
+    request.features = effective_features.names;
+    request.feature_count = effective_features.count;
     request.target = target;
     request.cfabric_path = cfabric_path;
     request.target_dir = target_dir;
@@ -2236,11 +2633,12 @@ static int resolve_target_selection(const CfPkgManifest *manifest,
 }
 
 static int ensure_target_graph(LoadedPackage *pkg, const BuildSpec *spec,
-                               int include_dev) {
+                               int include_dev, const FeatureSet *features) {
     reset_package_graph(pkg);
     return build_package_graph(pkg, include_dev, spec->is_lib,
                                spec->is_lib ? NULL : spec->name,
-                               spec->is_lib ? NULL : spec->path);
+                               spec->is_lib ? NULL : spec->path,
+                               &features->activation, 0);
 }
 
 static int prepare_build(const BuildOptions *opts, const char *argv0,
@@ -2319,7 +2717,7 @@ static int single_build(const BuildOptions *opts, const char *argv0) {
         status = 1;
     } else if (selected_bin) {
         BuildSpec spec = {0, selected_bin->name, selected_bin->path};
-        if (ensure_target_graph(&pkg, &spec, 0) != 0) {
+        if (ensure_target_graph(&pkg, &spec, 0, &features) != 0) {
             status = 1;
         } else {
             status = do_build(pkg.manifest, &profile, &pkg.graph,
@@ -2334,7 +2732,7 @@ static int single_build(const BuildOptions *opts, const char *argv0) {
         for (size_t i = 0; i < pkg.manifest->bin_count; i++) {
             BuildSpec spec = {0, pkg.manifest->bins[i].name,
                               pkg.manifest->bins[i].path};
-            if (ensure_target_graph(&pkg, &spec, 0) != 0) {
+            if (ensure_target_graph(&pkg, &spec, 0, &features) != 0) {
                 status = 1;
                 break;
             }
@@ -2464,7 +2862,7 @@ static int single_run(int argc, char **argv, const BuildOptions *opts,
     }
     BuildSpec run_spec = {0, chosen_bin->name, chosen_bin->path};
     char *artifact = NULL;
-    if (ensure_target_graph(&pkg, &run_spec, 0) != 0) {
+    if (ensure_target_graph(&pkg, &run_spec, 0, &features) != 0) {
         free(cfabric_path);
         free_loaded(&pkg);
         return 1;
@@ -2662,7 +3060,7 @@ static int single_check(const BuildOptions *opts, const char *argv0) {
     }
     status = 0;
     for (size_t i = 0; i < spec_count; i++) {
-        if (ensure_target_graph(&pkg, &specs[i], 0) != 0) {
+        if (ensure_target_graph(&pkg, &specs[i], 0, &features) != 0) {
             status = 1;
             break;
         }
@@ -2807,7 +3205,7 @@ static int single_test(const BuildOptions *opts, const char *argv0) {
     size_t passed = 0, failed = 0;
     status = 0;
     for (size_t i = 0; i < spec_count; i++) {
-        if (ensure_target_graph(&pkg, &specs[i], 1) != 0) {
+        if (ensure_target_graph(&pkg, &specs[i], 1, &features) != 0) {
             status = 1;
             break;
         }
