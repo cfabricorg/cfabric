@@ -572,12 +572,19 @@ static WExpr *w_parse_postfix(WParser *p) {
                     if (!w_match(p, T_COMMA)) break;
                 }
             } else {
+                bool index_limit_reported = false;
                 for (;;) {
                     w_skip_lines(p);
-                    if (nindices >= 16)
-                        w_error(w_peek(p)->line, w_peek(p)->col,
-                                "Methods cannot have more than 16 parameters.");
-                    indices[nindices++] = w_parse_expression(p);
+                    if (nindices >= 16) {
+                        if (!index_limit_reported) {
+                            w_error_collect(w_peek(p)->line, w_peek(p)->col,
+                                            "Methods cannot have more than 16 parameters.");
+                            index_limit_reported = true;
+                        }
+                        (void)w_parse_expression(p);
+                    } else {
+                        indices[nindices++] = w_parse_expression(p);
+                    }
                     if (!w_match(p, T_COMMA)) break;
                 }
                 w_skip_lines(p);
@@ -1279,9 +1286,16 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
             m->kind = WM_METHOD;
         }
         if (!is_foreign && m->kind != WM_SETTER &&
-            !w_at(p, T_LPAREN) && !w_at(p, T_LBRACE))
+            !w_at(p, T_LPAREN) && !w_at(p, T_LBRACE)) {
+            if (p->native_mode && w_native_diag) {
+                const WToken *t = w_peek(p);
+                w_native_lex_error_cap(t->line);
+                w_error(t->line, t->col,
+                        "expected '(' or '{' after method name");
+            }
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "expected '(' or '{' after method name");
+        }
     }
 
     if (m->kind != WM_GETTER) {
@@ -1681,6 +1695,9 @@ static WStmt *w_parse_class_stmt(WParser *p, WAttrList *class_attrs, bool nested
     if (p->native_mode && w_at(p, T_FOREIGN)) { is_foreign_class = true; w_take(p); }
     w_expect(p, T_CLASS, "'class'");
     const WToken *name = w_peek(p);
+    if (!w_at(p, T_IDENT) && p->native_mode && w_native_diag &&
+        p->pos + 1 < p->count && p->tokens[p->pos + 1].kind == T_DOT)
+        w_native_lex_error_cap(name->line);
     w_expect(p, T_IDENT, "a class name");
     if (name->len > 64)
         w_name_too_long(p, name, "Variable");
@@ -1890,7 +1907,7 @@ static WProgram *w_parse_seeded(const char *src, WArena *arena, bool native_mode
             w_error(t->line, t->col, "expected end of file");
         }
     }
-    if (native_mode && w_native_diag_errors) exit(65);
+    if (native_mode && w_native_diag_errors) { w_flush_lex_diags(); exit(65); }
     if (next_local) *next_local = pr->next_local_id;
     if (next_method) *next_method = pr->next_method_id;
     if (next_closure) *next_closure = pr->next_closure_id;

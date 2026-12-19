@@ -529,16 +529,22 @@ python3 tests/frontends/wren/run_upstream_suite.py --wren-repo /tmp/wren-src --p
 python3 tests/frontends/wren/run_upstream_suite.py --wren-repo /tmp/wren-src --profile wren-native --suite limit
 python3 tests/frontends/wren/run_upstream_suite.py --wren-repo /tmp/wren-src --profile wren-native --suite meta
 python3 tests/frontends/wren/run_upstream_suite.py --wren-repo /tmp/wren-src --profile wren-native --suite random
+python3 tests/frontends/wren/run_upstream_suite.py --wren-repo /tmp/wren-src --profile wren-native --suite regression
 ```
 
 The upstream harness supports `--profile wren-native` (and `--gc-stress`) for
 triaging conformance. The pinned upstream `language` (365), `core` (418),
-`limit` (17), `meta` (6) and `random` (19) suites pass through the native
-profile. Native compile errors use Wren's `[file line N] Error` format and
-exit code 65; runtime errors use Wren's exact `... does not implement '...'` /
-inheritance messages with `[file line N] in (script)` stack frames and exit
-code 70, including deferred module load/compile failures and fiber unwind
-errors.
+`limit` (17), `meta` (6), `random` (19) and `regression` (21) suites pass
+through the native profile. Native compile errors use Wren's `[file line N]
+Error` format and exit code 65; runtime errors use Wren's exact `... does not
+implement '...'` / inheritance messages with `[file line N] in (script)`
+stack frames and exit code 70, including deferred module load/compile failures
+and fiber unwind errors. Lexer invalid-byte diagnostics are emitted as ASCII
+escaped byte values (valid UTF-8 output), and deferred/capped so fuzzer
+regression fixtures report the same error-line sets as upstream. Under
+`--gc-stress`, `core` (after rooting list concatenation/repetition operands),
+`limit`, `meta` and `random` pass; `language` passes except for its two
+allocation-pathology tests that hit upstream's 5-second stress timeout.
 
 The test runs each differential program through both `--lang=wrenvm` (hosted
 upstream VM) and `--lang=wren-native` and requires identical stdout. Coverage
@@ -551,6 +557,8 @@ includes:
 - chained constructor/method/getter calls and field updates,
 - control flow, strings, `null`, booleans, ternary and output helpers,
 - left-to-right side effects in a method call's arguments,
+- list concatenation/repetition under GC stress and side-effect-free large
+  constant/global layouts,
 - primitive number/string/boolean built-ins, string interpolation and `is`
   type tests across built-ins, user classes and inheritance,
 - list/map literals, indexing/assignment, list and range iteration, map

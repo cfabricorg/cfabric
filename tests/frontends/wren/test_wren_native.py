@@ -527,6 +527,14 @@ var g = Fiber.new {
 System.print(g.try())
 System.print(g.error)
 """),
+    ("list_plus_multiply_gc", '[1, 2, 3, a, b, c]\n[1, 2, 3, 1, 2, 3, 1, 2, 3]\n[1, 2, 3, 4]\n[1, 2, 3]\n', r"""
+System.print([1, 2, 3] + "abc")
+System.print([1, 2, 3] * 3)
+System.print([1, 2] + [3, 4])
+var xs = [1, 2, 3]
+var y = xs * 2
+System.print(xs)
+"""),
     ("is_type_tests", '[true, true, true, true, true, true]\n[true, true, true, true, false]\n[true, false, true, true, true, true, true, true, false, true]\n[true, true, false, false, false, false, false]\n[true, true, true, true, true, false, false]\n[true, true, true, true]\n[true, true, true, true, true, true, true]\n[true, true, false, Num]\n[true, true, yes]\n[true, false, true, false]\n', r"""
 class A { construct new() {} }
 class B is A { construct new() {} }

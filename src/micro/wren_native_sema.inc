@@ -990,10 +990,17 @@ static void wrns_resolve_stmt(WrnSema *s, WStmt *st) {
                 wrns_resolve_expr(s, st->as.fors.end);
             }
             wrns_scope_push(s);
+            if (s->native_nlocals + 2 > 256)
+                w_error(st->line, st->col,
+                        "Cannot declare more than 255 variables in one scope. "
+                        "(Not enough space for for-loops internal variables)");
+            s->native_nlocals += 2;
+            wrns_scope_push(s);
             wrns_scope_declare(s, st->as.fors.local);
             s->loop_depth++;
             wrns_resolve_stmt(s, st->as.fors.body);
             s->loop_depth--;
+            wrns_scope_pop(s);
             wrns_scope_pop(s);
             return;
         case WS_BREAK:

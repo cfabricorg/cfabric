@@ -4,6 +4,43 @@ static bool w_native_diag = false;
 static const char *w_native_diag_path = NULL;
 static int w_native_diag_errors = 0;
 
+typedef struct { int line, col; char msg[128]; } WLexDiag;
+static WLexDiag s_lex_diags[4096];
+static int s_lex_ndiag;
+static int s_lex_diag_cap_line;
+
+static void w_flush_lex_diags(void) {
+    for (int i = 0; i < s_lex_ndiag; i++) {
+        if (s_lex_diag_cap_line > 0 && s_lex_diags[i].line > s_lex_diag_cap_line)
+            continue;
+        fprintf(stderr, "[%s line %d] Error at column %d: %s\n",
+                w_native_diag_path ? w_native_diag_path : "wren",
+                s_lex_diags[i].line, s_lex_diags[i].col, s_lex_diags[i].msg);
+    }
+    s_lex_ndiag = 0;
+    s_lex_diag_cap_line = 0;
+}
+
+static void w_native_lex_error(int line, int col, const char *fmt, ...) {
+    char msg[128];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    if (s_lex_ndiag < (int)(sizeof(s_lex_diags) / sizeof(s_lex_diags[0]))) {
+        s_lex_diags[s_lex_ndiag].line = line;
+        s_lex_diags[s_lex_ndiag].col = col;
+        snprintf(s_lex_diags[s_lex_ndiag].msg, sizeof(s_lex_diags[s_lex_ndiag].msg),
+                 "%s", msg);
+        s_lex_ndiag++;
+    }
+    w_native_diag_errors++;
+}
+
+static void w_native_lex_error_cap(int line) {
+    s_lex_diag_cap_line = line;
+}
+
 static void w_error(int line, int col, const char *fmt, ...) __attribute__((noreturn));
 
 static void w_error(int line, int col, const char *fmt, ...) {
@@ -13,6 +50,7 @@ static void w_error(int line, int col, const char *fmt, ...) {
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
     if (w_native_diag) {
+        w_flush_lex_diags();
         fprintf(stderr, "[%s line %d] Error at column %d: %s\n",
                 w_native_diag_path ? w_native_diag_path : "wren", line, col, msg);
         exit(65);
@@ -346,8 +384,12 @@ static void w_lex_number(WLexer *l) {
             l->pos++; l->col++;
         }
         if (overflow) w_error(line, col, "Number literal was too large");
-        if (w_is_ident_continue((unsigned char)l->src[l->pos]))
-            w_error(line, col, "invalid suffix on numeric literal");
+        if (w_is_ident_continue((unsigned char)l->src[l->pos])) {
+            if (w_native_diag)
+                w_native_lex_error(line, col, "invalid suffix on numeric literal");
+            else
+                w_error(line, col, "invalid suffix on numeric literal");
+        }
     } else {
         while (isdigit((unsigned char)l->src[l->pos]) || l->src[l->pos] == '_') {
             if (isdigit((unsigned char)l->src[l->pos]))
@@ -372,8 +414,12 @@ static void w_lex_number(WLexer *l) {
                 w_error(line, col, "missing exponent in numeric literal");
             while (isdigit((unsigned char)l->src[l->pos])) { l->pos++; l->col++; }
         }
-        if (w_is_ident_continue((unsigned char)l->src[l->pos]))
-            w_error(line, col, "invalid suffix on numeric literal");
+        if (w_is_ident_continue((unsigned char)l->src[l->pos])) {
+            if (w_native_diag)
+                w_native_lex_error(line, col, "invalid suffix on numeric literal");
+            else
+                w_error(line, col, "invalid suffix on numeric literal");
+        }
     }
     WToken t;
     memset(&t, 0, sizeof(t));
@@ -435,6 +481,7 @@ static void w_lex_punct(WLexer *l, WTokenKind kind, size_t n) {
 }
 
 static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count, bool allow_interp, bool emit_lines) {
+    if (w_native_diag) { s_lex_ndiag = 0; s_lex_diag_cap_line = 0; }
     WLexer l;
     memset(&l, 0, sizeof(l));
     l.arena = arena;
@@ -574,6 +621,15 @@ static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_
                 else w_lex_punct(&l, T_PIPE, 1);
                 continue;
             default:
+                if (w_native_diag) {
+                    unsigned char uc = (unsigned char)c;
+                    if (uc >= 0x80 || !isprint(uc))
+                        w_native_lex_error(l.line, l.col, "Invalid byte 0x%02x.", uc);
+                    else
+                        w_native_lex_error(l.line, l.col, "Invalid character '%c'.", c);
+                    w_lex_advance(&l);
+                    continue;
+                }
                 w_error(l.line, l.col, "unexpected character '%c'", c);
         }
     }
