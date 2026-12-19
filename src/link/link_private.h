@@ -20,6 +20,7 @@ typedef struct {
     uint64_t    size;
     uint8_t     bind;
     uint8_t     type;
+    uint8_t     visibility;
 } CfLinkOutSym;
 
 typedef struct {
@@ -42,6 +43,8 @@ typedef struct {
 bool cf_link_write_elf_image(const CfLinkImage *img, const char *out_path,
                              char *err, size_t errcap);
 
+const char *cf_link_s390x_archive_root(const CfLinkModule *mods, uint32_t count,
+                                       const char *entry, bool nostdlib);
 bool cf_link_s390x(CfLinkModule *mods, uint32_t count, CfLinkOptions *opts,
                    bool zos, bool nostdlib, const char *path, char *err, size_t errcap);
 

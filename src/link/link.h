@@ -56,6 +56,7 @@ typedef struct {
     char     *name;
     uint8_t   bind;        /* CfLinkBind */
     uint8_t   type;        /* CfLinkSymType */
+    uint8_t   visibility;  /* ELF st_other visibility */
     uint16_t  shndx;       /* section index, or SHN_* */
     uint64_t  value;       /* section-relative offset for ET_REL */
     uint64_t  size;

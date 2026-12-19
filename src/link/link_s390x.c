@@ -18,6 +18,14 @@ static bool has_symbol(const CfLinkModule *mods, uint32_t count, const char *nam
     return false;
 }
 
+/* A synthesized Linux _start references main after archive selection. */
+const char *cf_link_s390x_archive_root(const CfLinkModule *mods, uint32_t count,
+                                       const char *entry, bool nostdlib) {
+    if (mods[0].osabi == CF_LINK_OSABI_STANDALONE) return entry ? entry : "main";
+    if (entry && strcmp(entry, "_start")) return entry;
+    return nostdlib || has_symbol(mods, count, "_start", true) ? "_start" : "main";
+}
+
 bool cf_link_s390x(CfLinkModule *mods, uint32_t count, CfLinkOptions *opts,
                    bool zos, bool nostdlib, const char *path, char *err, size_t errcap) {
     for (uint32_t i = 0; i < count; i++) {

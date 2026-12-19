@@ -212,6 +212,7 @@ static bool parse_elf(const uint8_t *d, size_t size, const char *label, CfLinkMo
             if (!o->name) { free(sh); snprintf(err, errcap, "%s: out of memory", label); return false; }
             o->bind = (uint8_t)(s.info >> 4);
             o->type = (uint8_t)(s.info & 0xf);
+            o->visibility = s.other & 3;
             o->shndx = s.shndx;
             o->value = s.value;
             o->size = s.size;

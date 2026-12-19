@@ -66,7 +66,7 @@ def check_elf(image, zos):
         if not i:
             assert addr == 0x1000000 and addr <= entry < addr + filesz
         elif zos:
-            assert memsz - filesz >= 1 << 20
+            assert filesz % 16 == 0 and memsz - filesz == 1 << 20
     return elf
 
 
@@ -83,6 +83,9 @@ def check_linux(td, sources, objects):
         # members itself and does not require the archive symbol index.
         run("ar", "rcS", lib, objects[1])
         cases.append(("--link", objects[0], lib))
+        archive = td / "program.a"
+        run("ar", "rcS", archive, *reversed(objects))
+        cases.append(("--link", archive))
     image = td / "prog"
     for args in cases:
         run(CFABRIC, "--arch=s390x", *args, "-o", image)
@@ -135,6 +138,47 @@ def check_program(td):
     assert not out.exists()
 
 
+def check_entry(td):
+    weak, strong, image = td / "weak.c", td / "strong.c", td / "entry"
+    weak.write_text('__attribute__((weak)) int handler(void) { return 1; }')
+    strong.write_text('__attribute__((visibility("hidden"))) int handler(void) { return 2; }')
+    run(CFABRIC, "--zos", "--link", "--entry", "handler", "--gc-sections",
+        weak, strong, "-o", image)
+    elf = Elf64(image.read_bytes())
+    entry, = struct.unpack_from(">Q", elf.data, 24)
+    handler, = [s for s in elf.symbols() if s["name"] == "handler"]
+    assert handler["info"] == 0x12 and handler["visibility"] == 2
+    assert handler["value"] == entry == 0x1000000
+    print("ok: explicit z/OS entry, strong definition over weak and hidden visibility")
+
+
+def check_slots(td):
+    src, obj, image = td / "slots.c", td / "slots.o", td / "slots"
+    src.write_text("int a=123; int *slots[]={&a,&a,&a}; int main(void) { return 0; }")
+    run(CFABRIC, "--arch=s390x", "-c", src, "-o", obj)
+    data = bytearray(obj.read_bytes())
+    elf = Elf64(data)
+    rela = elf.by_name(".rela.data")
+    assert rela["size"] == 3 * 24
+    for i, typ in enumerate((10, 11, 12)):  # GLOB_DAT, JMP_SLOT and RELATIVE
+        at = rela["off"] + i * 24
+        sym, = struct.unpack_from(">I", data, at + 8)
+        struct.pack_into(">IIq", data, at + 8, 0 if typ == 12 else sym, typ, i * 8)
+    obj.write_bytes(data)
+    run(CFABRIC, "--arch=s390x", "--link", obj, "-o", image)
+    linked = Elf64(image.read_bytes())
+    syms = {s["name"]: s["value"] for s in linked.symbols()}
+    base, = struct.unpack_from(">Q", linked.data, 64 + 56 + 16)
+    assert struct.unpack_from(">QQQ", linked.section_data(".data"), syms["slots"] - base) == (
+        syms["a"], syms["a"] + 8, 0x1000010)
+    struct.pack_into(">I", data, rela["off"] + 8, sym)
+    struct.pack_into(">I", data, rela["off"] + 12, 12)
+    obj.write_bytes(data)
+    fails("requires symbol zero", "--arch=s390x", "--link", obj, "-o", image)
+    assert image.read_bytes() == linked.data
+    print("ok: static s390x slot relocations, relative base and failed link preserves output")
+
+
 def check_llvm_objects(td):
     mc = find_mc()
     if not mc:
@@ -181,6 +225,9 @@ def check_llvm_objects(td):
     assert syms["_start"] + 12 + disp * 2 == syms["mydata"]
     r = subprocess.run([sys.executable, SIM, image], input=b"", capture_output=True)
     assert r.returncode == 42 and not r.stderr, r
+    fails("out-of-range", "--arch=s390x", "--link", "--defsym=small=256", helper, start, "-o", image)
+    fails("misaligned", "--arch=s390x", "--link", "--defsym=helper=1",
+          "--defsym=small=1", "--defsym=mydata=2", start, "-o", image)
     print("ok: LLVM s390x relocations and explicit _start")
 
 
@@ -188,6 +235,8 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         td = Path(d)
         check_program(td)
+        check_entry(td)
+        check_slots(td)
         check_llvm_objects(td)
 
 
