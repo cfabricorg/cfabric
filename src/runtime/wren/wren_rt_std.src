@@ -822,19 +822,19 @@ static WrnVal wrn_is(WrnVal value, WrnVal rhs) {
     }
     return wrn_bool(0);
 }
-static WrnVal wrn_add(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num(wrn_v_dbl(a) + wrn_v_dbl(b)); return wrn_add_slow(a, b); }
-static WrnVal wrn_sub(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num(wrn_v_dbl(a) - wrn_v_dbl(b)); return wrn_sub_slow(a, b); }
-static WrnVal wrn_mul(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num(wrn_v_dbl(a) * wrn_v_dbl(b)); return wrn_mul_slow(a, b); }
-static WrnVal wrn_div(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num(wrn_v_dbl(a) / wrn_v_dbl(b)); return wrn_div_slow(a, b); }
-static WrnVal wrn_mod(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num(wrn_v_dbl(a) - (double)(long long)(wrn_v_dbl(a) / wrn_v_dbl(b)) * wrn_v_dbl(b)); return wrn_mod_slow(a, b); }
-static WrnVal wrn_neg(WrnVal a) { if (wrn_v_is_num(a)) return wrn_num(-wrn_v_dbl(a)); return wrn_neg_slow(a); }
-static WrnVal wrn_not(WrnVal a) { if (wrn_v_tag(a) == WRV_BOOL) return wrn_bool(!wrn_v_bool(a)); return wrn_not_slow(a); }
-static WrnVal wrn_lt(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_bool(wrn_v_dbl(a) < wrn_v_dbl(b)); return wrn_lt_slow(a, b); }
-static WrnVal wrn_le(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_bool(wrn_v_dbl(a) <= wrn_v_dbl(b)); return wrn_le_slow(a, b); }
-static WrnVal wrn_gt(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_bool(wrn_v_dbl(a) > wrn_v_dbl(b)); return wrn_gt_slow(a, b); }
-static WrnVal wrn_ge(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_bool(wrn_v_dbl(a) >= wrn_v_dbl(b)); return wrn_ge_slow(a, b); }
-static WrnVal wrn_eq(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_bool(wrn_v_dbl(a) == wrn_v_dbl(b)); if (((a) == WRN_VAL_NULL)) return wrn_bool(((b) == WRN_VAL_NULL)); if (((b) == WRN_VAL_NULL) && wrn_v_tag(a) != WRV_OBJ && !wrn_v_is_cls(a)) return wrn_bool(0); return wrn_eq_slow(a, b); }
-static WrnVal wrn_ne(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_bool(wrn_v_dbl(a) != wrn_v_dbl(b)); if (((a) == WRN_VAL_NULL)) return wrn_bool(((b) != WRN_VAL_NULL)); if (((b) == WRN_VAL_NULL) && wrn_v_tag(a) != WRV_OBJ && !wrn_v_is_cls(a)) return wrn_bool(1); return wrn_ne_slow(a, b); }
+static inline WrnVal wrn_add(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num(wrn_v_dbl(a) + wrn_v_dbl(b)); return wrn_add_slow(a, b); }
+static inline WrnVal wrn_sub(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num(wrn_v_dbl(a) - wrn_v_dbl(b)); return wrn_sub_slow(a, b); }
+static inline WrnVal wrn_mul(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num(wrn_v_dbl(a) * wrn_v_dbl(b)); return wrn_mul_slow(a, b); }
+static inline WrnVal wrn_div(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num(wrn_v_dbl(a) / wrn_v_dbl(b)); return wrn_div_slow(a, b); }
+static inline WrnVal wrn_mod(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num(wrn_v_dbl(a) - (double)(long long)(wrn_v_dbl(a) / wrn_v_dbl(b)) * wrn_v_dbl(b)); return wrn_mod_slow(a, b); }
+static inline WrnVal wrn_neg(WrnVal a) { if (wrn_v_is_num(a)) return wrn_num(-wrn_v_dbl(a)); return wrn_neg_slow(a); }
+static inline WrnVal wrn_not(WrnVal a) { if (a == WRN_VAL_TRUE || a == WRN_VAL_FALSE) return a == WRN_VAL_TRUE ? WRN_VAL_FALSE : WRN_VAL_TRUE; return wrn_not_slow(a); }
+static inline WrnVal wrn_lt(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_bool(wrn_v_dbl(a) < wrn_v_dbl(b)); return wrn_lt_slow(a, b); }
+static inline WrnVal wrn_le(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_bool(wrn_v_dbl(a) <= wrn_v_dbl(b)); return wrn_le_slow(a, b); }
+static inline WrnVal wrn_gt(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_bool(wrn_v_dbl(a) > wrn_v_dbl(b)); return wrn_gt_slow(a, b); }
+static inline WrnVal wrn_ge(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_bool(wrn_v_dbl(a) >= wrn_v_dbl(b)); return wrn_ge_slow(a, b); }
+static inline WrnVal wrn_eq(WrnVal a, WrnVal b) { if (wrn_v_is_num(a)) return wrn_bool(wrn_v_is_num(b) && wrn_v_dbl(a) == wrn_v_dbl(b)); if (a == WRN_VAL_NULL) return wrn_bool(b == WRN_VAL_NULL); if (b == WRN_VAL_NULL && !wrn_v_is_cls(a) && wrn_v_tag(a) != WRV_OBJ) return wrn_bool(0); return wrn_eq_slow(a, b); }
+static inline WrnVal wrn_ne(WrnVal a, WrnVal b) { if (wrn_v_is_num(a)) return wrn_bool(!wrn_v_is_num(b) || wrn_v_dbl(a) != wrn_v_dbl(b)); if (a == WRN_VAL_NULL) return wrn_bool(b != WRN_VAL_NULL); if (b == WRN_VAL_NULL && !wrn_v_is_cls(a) && wrn_v_tag(a) != WRV_OBJ) return wrn_bool(1); return wrn_ne_slow(a, b); }
 static WrnVal wrn_bitand(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num((double)(wrn_bit_u32(wrn_v_dbl(a)) & wrn_bit_u32(wrn_v_dbl(b)))); return wrn_bitand_slow(a, b); }
 static WrnVal wrn_bitor(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num((double)(wrn_bit_u32(wrn_v_dbl(a)) | wrn_bit_u32(wrn_v_dbl(b)))); return wrn_bitor_slow(a, b); }
 static WrnVal wrn_bitxor(WrnVal a, WrnVal b) { if (wrn_v_is_num(a) && wrn_v_is_num(b)) return wrn_num((double)(wrn_bit_u32(wrn_v_dbl(a)) ^ wrn_bit_u32(wrn_v_dbl(b)))); return wrn_bitxor_slow(a, b); }
@@ -2065,6 +2065,17 @@ static WrnVal wrn_call_ic(WrnIC *ic, WrnVal recv, int sym, int argc, WrnVal *arg
     }
     return wrn_method_invoke(m, recv, argc, args);
 }
+
+#if WRN_FEAT_FIBER
+static inline WrnVal wrn_call_0_ic(WrnIC *ic, WrnVal recv, int sym) {
+    if (wrn_v_is_gc(recv)) {
+        WrnFiber *f = (WrnFiber *)wrn_v_ptr(recv);
+        if (f && (((((CfGcHeader *)f)[-1].kind_flags) & CF_GC_KIND_MASK) == WRN_GC_FIBER))
+            return wrn_fiber_call_ptr(f, 0, 0);
+    }
+    return wrn_call_ic(ic, recv, sym, 0, 0);
+}
+#endif
 
 static int wrn_tostring_sym = -1;
 static void wrn_print_value(WrnVal v) {

@@ -257,13 +257,24 @@ static void wrn_vm_register_modules(WrnModuleRt **mods, int count);
 
 typedef CfRtICEntry WrnIC;
 
+static struct {
+    WrnVal **root_slots;
+    size_t root_top;
+    size_t root_cap;
+    WrnFiber *current_fiber;
+    void *(*switch_fn)(void *, void *);
+    int err_line;
+} wrn_fib = {0, 0, 0, 0, 0, 1};
+#define wrn_root_slots wrn_fib.root_slots
+#define wrn_root_top wrn_fib.root_top
+#define wrn_root_cap wrn_fib.root_cap
+#define wrn_current_fiber wrn_fib.current_fiber
+#define wrn_err_line wrn_fib.err_line
 static const char *wrn_err_file = "<unknown>";
-static int wrn_err_line = 1;
 static const char *wrn_err_func = "(script)";
 static const char *const *wrn_err_sym_names = 0;
 static int wrn_err_sym_count = 0;
 static WrnVal wrn_class_attributes(WrnClass *cls);
-static WrnFiber *wrn_current_fiber = 0;
 static WrnFiber *wrn_all_fibers = 0;
 #if WRN_FEAT_FIBER
 static void wrn_raise_message(const char *msg);
@@ -288,9 +299,6 @@ static int wrn_truthy(WrnVal v);
 
 static WrnVal **wrn_gc_globals = 0;
 static int wrn_gc_nglobals = 0;
-static WrnVal **wrn_root_slots = 0;
-static size_t wrn_root_top = 0;
-static size_t wrn_root_cap = 0;
 static void *wrn_gc_heap = 0;
 static void wrn_root_grow(void) {
     size_t ncap = wrn_root_cap ? wrn_root_cap * 2 : 64;
@@ -726,7 +734,7 @@ static inline WrnVal wrn_call_fn(WrnVal recv, int argc, WrnVal *args) {
 static int wrn_fiber_has_error(WrnFiber *f) {
     return f && ((f->error) != WRN_VAL_NULL);
 }
-static inline WrnVal wrn_fiber_switch_to(WrnFiber *to, WrnVal value) {
+static WrnVal wrn_fiber_switch_to(WrnFiber *to, WrnVal value) {
     WrnFiber *from = wrn_current_fiber;
     if (!from || !to) wrn_fail("invalid fiber switch");
     if (to == from) return value;
@@ -735,16 +743,18 @@ static inline WrnVal wrn_fiber_switch_to(WrnFiber *to, WrnVal value) {
         to->start_value = value;
     }
     if (wrn_v_is_gc(value)) to->deliver = value;
-    from->root_slots = wrn_root_slots;
-    from->root_top = wrn_root_top;
-    from->root_cap = wrn_root_cap;
+    if (wrn_root_slots || to->root_slots) {
+        from->root_slots = wrn_root_slots;
+        from->root_top = wrn_root_top;
+        from->root_cap = wrn_root_cap;
+        wrn_root_slots = to->root_slots;
+        wrn_root_top = to->root_top;
+        wrn_root_cap = to->root_cap;
+    }
     from->err_line = wrn_err_line;
-    wrn_root_slots = to->root_slots;
-    wrn_root_top = to->root_top;
-    wrn_root_cap = to->root_cap;
     wrn_err_line = to->err_line;
     wrn_current_fiber = to;
-    void *got = cfrt_fiber_switch(to->is_root ? 0 : to->ctx, (void *)(uintptr_t)value);
+    void *got = cfrt_fiber_switch(to->ctx, (void *)(uintptr_t)value);
     wrn_current_fiber = from;
     return (WrnVal)(uintptr_t)got;
 }
@@ -808,6 +818,7 @@ static WrnVal wrn_fiber_new(WrnVal fn) {
     WrnFiber *f = wrn_fiber_alloc(fn, 0);
     f->ctx = cfrt_fiber_create((void *)wrn_fiber_entry, f, 0);
     if (!f->ctx) wrn_fail("out of memory creating fiber");
+    if (!wrn_fib.switch_fn) wrn_fib.switch_fn = (void *(*)(void *, void *))cfrt_fiber_switch_fn();
     return wrn_fiber_val(f);
 }
 static void wrn_print_error_value(WrnVal error) {
@@ -885,9 +896,29 @@ static inline WrnVal wrn_fiber_call_ptr(WrnFiber *f, int argc, WrnVal *args) {
     if (((f->error) != WRN_VAL_NULL)) wrn_fail("Cannot call an aborted fiber.");
     if (f->caller) wrn_fail("Fiber has already been called.");
     if (f->is_root) wrn_fail("Cannot call root fiber.");
-    f->caller = wrn_current_fiber;
+    WrnFiber *from = wrn_current_fiber;
+    f->caller = from;
     if (f->done) wrn_fail("Cannot call a finished fiber.");
-    return wrn_fiber_switch_to(f, argc > 0 ? args[0] : wrn_null());
+    WrnVal value = argc > 0 ? args[0] : wrn_null();
+    if (!f->started) {
+        f->started = 1;
+        f->start_value = value;
+    }
+    if (wrn_v_is_gc(value)) f->deliver = value;
+    if (wrn_root_slots || f->root_slots) {
+        from->root_slots = wrn_root_slots;
+        from->root_top = wrn_root_top;
+        from->root_cap = wrn_root_cap;
+        wrn_root_slots = f->root_slots;
+        wrn_root_top = f->root_top;
+        wrn_root_cap = f->root_cap;
+    }
+    from->err_line = wrn_err_line;
+    wrn_err_line = f->err_line;
+    wrn_current_fiber = f;
+    void *got = wrn_fib.switch_fn(f->ctx, (void *)(uintptr_t)value);
+    wrn_current_fiber = from;
+    return (WrnVal)(uintptr_t)got;
 }
 static inline WrnVal wrn_fiber_call(WrnVal recv, int argc, WrnVal *args) {
     if (wrn_v_tag(recv) != WRV_FIBER || !((WrnFiber *)wrn_v_ptr(recv))) wrn_fail("Fiber expected");
@@ -919,7 +950,21 @@ static inline WrnVal wrn_fiber_yield(WrnVal value) {
         fflush(stdout);
         exit(0);
     }
-    return wrn_fiber_switch_to(caller, value);
+    if (wrn_v_is_gc(value)) caller->deliver = value;
+    if (wrn_root_slots || caller->root_slots) {
+        f->root_slots = wrn_root_slots;
+        f->root_top = wrn_root_top;
+        f->root_cap = wrn_root_cap;
+        wrn_root_slots = caller->root_slots;
+        wrn_root_top = caller->root_top;
+        wrn_root_cap = caller->root_cap;
+    }
+    f->err_line = wrn_err_line;
+    wrn_err_line = caller->err_line;
+    wrn_current_fiber = caller;
+    void *got = wrn_fib.switch_fn(caller->ctx, (void *)(uintptr_t)value);
+    wrn_current_fiber = f;
+    return (WrnVal)(uintptr_t)got;
 }
 #endif
 static inline WrnVal wrn_field_get(WrnVal self, int slot) {

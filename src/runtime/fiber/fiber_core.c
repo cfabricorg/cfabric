@@ -37,26 +37,41 @@ struct CfFiber {
     uint32_t done;
 };
 
-static CfFiber *cf_fiber_current = 0;
-static CfFiberSwitchFn cf_fiber_switch_fn = 0;
-static int cf_fiber_native_mode = -1;
+static struct {
+    CfFiber *current;
+    CfFiberSwitchFn switch_fn;
+    void *main_sp;
+    void *main_arg;
+    int native_mode;
+    void *fast_switch_fn;
+} cf_fib = {0, 0, 0, 0, -1, 0};
+#define cf_fiber_current cf_fib.current
+#define cf_fiber_switch_fn cf_fib.switch_fn
+#define cf_fiber_native_mode cf_fib.native_mode
+#define cf_fiber_main_sp cf_fib.main_sp
+#define cf_fiber_main_arg cf_fib.main_arg
+static CfFiberJmp cf_fiber_main_jb;
 
 #define CF_FIBER_CTX_SIZE 16384u
 #define CF_FIBER_STACK_DEFAULT (256u * 1024u)
 
 static void cf_fiber_trampoline(void);
+void *cfrt_fiber_switch(void *handle, void *arg);
 
 static int cf_fiber_native_init(void) {
     if (cf_fiber_native_mode >= 0) return cf_fiber_native_mode;
     cf_fiber_native_mode = 0;
 #if defined(__aarch64__)
     static const unsigned int arm64_words[] = {
-        0xa9bf53f3u, 0xa9bf5bf5u, 0xa9bf63f7u, 0xa9bf6bf9u,
-        0xa9bf73fbu, 0xa9bf7bfdu, 0x6dbf27e8u, 0x6dbf2feau,
-        0x6dbf37ecu, 0x6dbf3feeu, 0x910003e2u, 0xf9000002u,
-        0x9100003fu, 0x6cc13feeu, 0x6cc137ecu, 0x6cc12feau,
-        0x6cc127e8u, 0xa8c17bfdu, 0xa8c173fbu, 0xa8c16bf9u,
-        0xa8c163f7u, 0xa8c15bf5u, 0xa8c153f3u, 0xd65f03c0u
+        0xd10283ffu, 0xa90953f3u, 0xa9085bf5u, 0xa90763f7u,
+        0xa9066bf9u, 0xa90573fbu, 0xa9047bfdu, 0x6d0327e8u,
+        0x6d022feau, 0x6d0137ecu, 0x6d003feeu, 0x910003e2u,
+        0xf9000002u, 0x9100003fu, 0x6d403feeu, 0x6d4137ecu,
+        0x6d422feau, 0x6d4327e8u, 0xa9447bfdu, 0xa94573fbu,
+        0xa9466bf9u, 0xa94763f7u, 0xa9485bf5u, 0xa94953f3u,
+        0x910283ffu, 0x580000eau, 0xf940014bu, 0xb400006bu,
+        0xf9401960u, 0xd65f03c0u, 0xf9400d40u, 0xd65f03c0u,
+        0x00000000u, 0x00000000u
     };
 #ifdef CF_RT_FIBER_DARWIN
     int map_anon = 0x1000;
@@ -73,8 +88,42 @@ static int cf_fiber_native_init(void) {
         dst[i * 4 + 2] = (unsigned char)((w >> 16) & 0xffu);
         dst[i * 4 + 3] = (unsigned char)((w >> 24) & 0xffu);
     }
+    uintptr_t p_fib = (uintptr_t)(void *)&cf_fib;
+    for (unsigned int i = 0; i < 8; i++) {
+        dst[0x80 + i] = (unsigned char)((p_fib >> (i * 8)) & 0xffu);
+    }
+    static const unsigned int arm64_fast_words[] = {
+        0x5800068au, 0xf940014bu, 0xb4000160u, 0xb9426009u,
+        0x340005c9u, 0xf9001801u, 0xf9000140u, 0xf941280du,
+        0xb400006bu, 0x9109416cu, 0x14000008u, 0x9100414cu,
+        0x14000006u, 0xb40004abu, 0xf9000d41u, 0xf900015fu,
+        0x9109416cu, 0xf940094du, 0xd10283ffu, 0xa90953f3u,
+        0xa9085bf5u, 0xa90763f7u, 0xa9066bf9u, 0xa90573fbu,
+        0xa9047bfdu, 0x6d0327e8u, 0x6d022feau, 0x6d0137ecu,
+        0x6d003feeu, 0x910003eeu, 0xf900018eu, 0x910001bfu,
+        0x6d403feeu, 0x6d4137ecu, 0x6d422feau, 0x6d4327e8u,
+        0xa9447bfdu, 0xa94573fbu, 0xa9466bf9u, 0xa94763f7u,
+        0xa9485bf5u, 0xa94953f3u, 0x910283ffu, 0x5800012au,
+        0xf940014bu, 0xb400006bu, 0xf9401960u, 0xd65f03c0u,
+        0xf9400d40u, 0xd65f03c0u, 0x58000090u, 0xd61f0200u,
+        0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u
+    };
+    unsigned char *fdst = dst + 256;
+    for (unsigned int i = 0; i < sizeof(arm64_fast_words) / sizeof(arm64_fast_words[0]); i++) {
+        unsigned int w = arm64_fast_words[i];
+        fdst[i * 4 + 0] = (unsigned char)(w & 0xffu);
+        fdst[i * 4 + 1] = (unsigned char)((w >> 8) & 0xffu);
+        fdst[i * 4 + 2] = (unsigned char)((w >> 16) & 0xffu);
+        fdst[i * 4 + 3] = (unsigned char)((w >> 24) & 0xffu);
+    }
+    uintptr_t p_slow = (uintptr_t)(void *)cfrt_fiber_switch;
+    for (unsigned int i = 0; i < 8; i++) {
+        fdst[0xd0 + i] = (unsigned char)((p_fib >> (i * 8)) & 0xffu);
+        fdst[0xd8 + i] = (unsigned char)((p_slow >> (i * 8)) & 0xffu);
+    }
     if (mprotect(mem, 4096, 5) != 0) return 0;
     cf_fiber_switch_fn = (CfFiberSwitchFn)mem;
+    cf_fib.fast_switch_fn = (void *)fdst;
     cf_fiber_native_mode = 1;
 #elif defined(__x86_64__)
     static const unsigned char x64_code[] = {
@@ -229,10 +278,6 @@ void *cfrt_fiber_yield(void *value) {
 }
 
 
-static void *cf_fiber_main_sp = 0;
-static CfFiberJmp cf_fiber_main_jb;
-static void *cf_fiber_main_arg = 0;
-
 /* Symmetric switch into [handle], passing [arg] to the target. A null target
  * switches back to the original (main) context. Unlike resume/yield, this
  * keeps each fiber's own resume stack, so fibers can transfer to each other
@@ -241,6 +286,22 @@ void *cfrt_fiber_switch(void *handle, void *arg) {
     CfFiber *target = (CfFiber *)handle;
     CfFiber *self = cf_fiber_current;
     if (cf_fiber_native_mode == 1) {
+        if (target && target->started) {
+            target->resume_arg = arg;
+            cf_fiber_current = target;
+            if (self) {
+                cf_fiber_switch_fn(&self->yield_sp, target->yield_sp);
+                return self->resume_arg;
+            }
+            cf_fiber_switch_fn(&cf_fiber_main_sp, target->yield_sp);
+            return cf_fiber_main_arg;
+        }
+        if (!target && self) {
+            cf_fiber_main_arg = arg;
+            cf_fiber_current = 0;
+            cf_fiber_switch_fn(&self->yield_sp, cf_fiber_main_sp);
+            return self->resume_arg;
+        }
         if (target) {
             target->resume_arg = arg;
             void *tsp = target->started ? target->yield_sp : target->native_sp;
@@ -296,6 +357,10 @@ void *cfrt_fiber_switch(void *handle, void *arg) {
         abort();
     }
     return cf_fiber_main_arg;
+}
+
+void *cfrt_fiber_switch_fn(void) {
+    return cf_fib.fast_switch_fn ? cf_fib.fast_switch_fn : (void *)cfrt_fiber_switch;
 }
 
 uint32_t cfrt_fiber_done(void *handle) {

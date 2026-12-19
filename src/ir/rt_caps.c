@@ -1708,6 +1708,16 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_FIBER,
     },
+    [CF_RT_CAP_FIBER_SWITCH_FN] = {
+        .name       = "cfrt_fiber_switch_fn",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .nparams    = 0,
+        .summary    = "Fiber: return direct fast-switch function pointer (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_FIBER,
+    },
     [CF_RT_CAP_FIBER_DONE] = {
         .name       = "cfrt_fiber_done",
         .ret_base   = TY_U32,

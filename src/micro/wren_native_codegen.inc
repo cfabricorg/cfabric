@@ -1990,14 +1990,23 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                     any = true;
                 }
                 if (any) mb_puts(g->out, ", ");
+                bool use_call0_ic = !e->method && g->feat_fiber &&
+                                    e->as.call.nargs == 0 &&
+                                    e->native_sym == wrn_sym_id(g->info, "m:call/0");
                 if (e->method) {
                     mb_printf(g->out, "%s(", wrn_fn_c(g, e->method));
+                } else if (use_call0_ic) {
+                    mb_printf(g->out, "wrn_call_0_ic(&wrn_ic_pool[%d], ", ic);
                 } else {
                     mb_printf(g->out, "wrn_call_ic(&wrn_ic_pool[%d], ", ic);
                 }
                 if (rt >= 0) mb_printf(g->out, "wrn_t%d", rt);
                 else if (direct_recv) wrn_emit_expr(g, e->receiver);
                 else mb_puts(g->out, "self");
+                if (use_call0_ic) {
+                    mb_printf(g->out, ", %d))", e->native_sym);
+                    break;
+                }
                 if (e->method)
                     mb_printf(g->out, ", %d, ", e->as.call.nargs);
                 else
