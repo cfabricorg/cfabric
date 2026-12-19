@@ -253,6 +253,7 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
         return a;
     }
     if (named(name, len, "abs")) w = uns(t) ? x : op1(OP_ABS, x);
+    else if (named(name, len, "clone")) return a;
     else if (named(name, len, "wrapping_neg")) w = op1(OP_NEG, x);
     else if (named(name, len, "swap_bytes")) w = swap_bytes(x, bits);
     else if (e->type == RS_TY_ARRAY) {

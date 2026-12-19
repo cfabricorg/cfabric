@@ -909,6 +909,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             if ((ml == 12 && memcmp(mn, "wrapping_neg", 12) == 0) ||
                 (ml == 10 && memcmp(mn, "swap_bytes", 10) == 0) ||
+                (ml == 5 && memcmp(mn, "clone", 5) == 0) ||
                 (ml == 3 && memcmp(mn, "abs", 3) == 0)) {
                 e->type = recv->type;
                 e->struct_id = -1;
