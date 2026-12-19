@@ -1,0 +1,15 @@
+[package]
+name = "checksum"
+version = "0.1.0"
+language = "rust"
+kind = "lib"
+
+[lib]
+name = "sums"
+path = "src/lib.rs"
+
+[features]
+default = ["crc32"]
+crc32 = []
+adler32 = []
+fnv1a = []

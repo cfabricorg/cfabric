@@ -64,7 +64,9 @@ metadata, source packing, and binary installation.
 
 See [`docs/cfpkg.md`](docs/cfpkg.md) for the full guide, manifest reference,
 known limitations, and the TODO/future-work list (including path-dependency
-packaging/vendoring).
+packaging/vendoring). Checked-in examples live in
+[`examples/cfpkg-demo`](examples/cfpkg-demo) and
+[`examples/cargo-import-demo`](examples/cargo-import-demo).
 
 ---
 

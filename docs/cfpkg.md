@@ -15,6 +15,27 @@ make cfpkg
 `cfpkg` looks for `cfabric` via `--cfabric <path>`, `$CFABRIC`, a sibling of the
 `cfpkg` executable, or `PATH`.
 
+## Checked-in examples
+
+Two real workspaces live under `examples/`:
+
+- `examples/cfpkg-demo/` — a multi-crate checksum/codec workspace (CRC32,
+  Adler32, FNV-1a, Base64, LZ77) using fixed byte buffers because the cfabric
+  Rust frontend has no `std`/alloc or runtime I/O yet. It exercises
+  `default-members`, custom `[lib]` names, renamed optional dependencies,
+  feature propagation, build scripts/caching, tests, `tree`, and `metadata`.
+  See [`examples/cfpkg-demo/README.md`](../examples/cfpkg-demo/README.md).
+- `examples/cargo-import-demo/` — a Cargo workspace with `default-members`,
+  workspace inheritance, build scripts, optional/renamed dependencies, and
+  features, intended for `cfpkg import-cargo --workspace`. Only Cargo files are
+  checked in; run conversion on a temporary copy as shown in
+  [`examples/cargo-import-demo/README.md`](../examples/cargo-import-demo/README.md).
+
+Run the manual smoke sequence in a disposable copy of `examples/cfpkg-demo`,
+or simply run `make test-cfpkg`, whose tests copy both examples to temporary
+directories and verify their outputs without leaving generated files in the
+source tree.
+
 ## Project layouts
 
 ### Binary package

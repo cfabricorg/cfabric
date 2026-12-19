@@ -1,0 +1,13 @@
+[package]
+name = "checksum"
+version = { workspace = true }
+edition = { workspace = true }
+
+[lib]
+name = "digest"
+path = "src/lib.rs"
+
+[features]
+default = ["crc32"]
+crc32 = []
+adler32 = []

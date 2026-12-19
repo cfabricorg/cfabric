@@ -42,6 +42,17 @@ def simple_manifest(name="demo", extra=""):
     )
 
 
+def copy_example(name, dest, ignore_generated_manifests=False):
+    patterns = ["target", "cfpkg.lock"]
+    if ignore_generated_manifests:
+        patterns.append("cfabric.toml")
+    shutil.copytree(
+        ROOT / "examples" / name,
+        dest,
+        ignore=shutil.ignore_patterns(*patterns),
+    )
+
+
 def test_version():
     for flag in ("--version", "-V", "version"):
         res = run([flag])
@@ -2789,6 +2800,201 @@ def test_import_cargo_unsupported_and_best_effort():
         assert (tmp / "Cargo.toml").read_text() == cargo_before
 
 
+def test_examples_cfpkg_demo():
+    with tempfile.TemporaryDirectory() as tmp:
+        demo = Path(tmp) / "cfpkg-demo"
+        copy_example("cfpkg-demo", demo)
+
+        res = run(["build"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert "Compiling app v0.1.0 (dev)" in res.stderr
+        assert "warning: checksum: checksum build script ran" in res.stderr
+        assert (demo / "target" / "host" / "dev" / "bin" / "app").is_file()
+        assert not (demo / "target" / "host" / "dev" / "bin" / "tools").exists()
+        lock = (demo / "cfpkg.lock").read_text()
+        for name in ('"app"', '"checksum"', '"codec"', '"testkit"', '"tools"'):
+            assert f"name = {name}" in lock
+
+        expected_default = (
+            "payload-len: 9\n"
+            "crc32: 3421780262\n"
+            "build-tag: cfpkg-demo\n"
+            "build-script: yes\n"
+            "base64-len: 12\n"
+            "base64-prefix: 77 84 73 122\n"
+        )
+        res = run(["run"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == expected_default
+        assert "Fresh app v0.1.0 (dev)" in res.stderr
+        assert "checksum build script ran" not in res.stderr
+
+        res = run(["run"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == expected_default
+        assert "Fresh app v0.1.0 (dev)" in res.stderr
+
+        # rerun-if-env-changed and rerun-if-changed rerun the script while
+        # preserving cached outputs/warnings behavior.
+        env = os.environ.copy()
+        env.pop("CFPKG_DEMO_REBUILD", None)
+        env["CFPKG_DEMO_REBUILD"] = "one"
+        res = run(["run"], cwd=demo, env=env)
+        assert res.returncode == 0, res.stderr
+        assert "checksum build script ran" in res.stderr
+        assert res.stdout == expected_default
+        res = run(["run"], cwd=demo, env=env)
+        assert res.returncode == 0, res.stderr
+        assert "checksum build script ran" not in res.stderr
+        env["CFPKG_DEMO_REBUILD"] = "two"
+        res = run(["run"], cwd=demo, env=env)
+        assert res.returncode == 0, res.stderr
+        assert "checksum build script ran" in res.stderr
+
+        lib = demo / "crates" / "checksum" / "src" / "lib.rs"
+        lib.write_text(lib.read_text() + "\n// watched source change\n")
+        res = run(["build"], cwd=demo, env=env)
+        assert res.returncode == 0, res.stderr
+        assert "checksum build script ran" in res.stderr
+
+        res = run(["run", "--no-default-features"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "payload-len: 9\n"
+
+        res = run(["run", "--no-default-features", "--features", "extended"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == (
+            "payload-len: 9\n"
+            "crc32: 3421780262\n"
+            "adler32: 152961502\n"
+            "fnv1a64: 492395637191921148\n"
+            "build-tag: cfpkg-demo\n"
+            "build-script: yes\n"
+        )
+
+        res = run(["run", "--features", "compress"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert "lz77-sum: 345\n" in res.stdout
+        assert "base64-len: 12\n" in res.stdout
+
+        expected_tools = (
+            "checksum vectors: ok\n"
+            "base64 prefix: 77 84 73 122\n"
+            "lz77 sum: 345\n"
+            "build-tag: cfpkg-demo\n"
+        )
+        res = run(["run", "-p", "tools"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == expected_tools
+        assert (demo / "target" / "host" / "dev" / "bin" / "tools").is_file()
+
+        res = run(["test"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert "crc32_matches_testkit" in res.stdout
+        assert "base64_encodes_known_prefix" in res.stdout
+        assert "test result: ok." in res.stdout
+
+        res = run(["test", "--workspace", "--all-features"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        for name in ("adler32_vector", "fnv1a64_vector", "lz77_vectors",
+                     "extended_digests_match_testkit"):
+            assert name in res.stdout
+
+        res = run(["build", "--workspace"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert "Checking checksum v0.1.0 (dev)" in res.stderr
+
+        res = run(["tree", "--workspace"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        for name in ("app v0.1.0", "checksum v0.1.0", "codec v0.1.0",
+                     "testkit v0.1.0", "tools v0.1.0"):
+            assert name in res.stdout
+
+        res = run(["metadata"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        meta = json.loads(res.stdout)
+        assert len(meta["workspace_members"]) == 5
+        assert sorted(p["name"] for p in meta["packages"]) == [
+            "app", "checksum", "codec", "testkit", "tools"
+        ]
+
+        res = run(["clean"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert not (demo / "target").exists()
+
+
+def test_examples_cargo_import_demo():
+    with tempfile.TemporaryDirectory() as tmp:
+        demo = Path(tmp) / "cargo-import-demo"
+        copy_example("cargo-import-demo", demo, ignore_generated_manifests=True)
+        assert not list(demo.rglob("cfabric.toml"))
+
+        res = run(["import-cargo", "--workspace"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert "ignored package.edition" in res.stderr
+        root = (demo / "cfabric.toml").read_text()
+        assert "[workspace]" in root
+        assert 'members = ["crates/*"]' in root
+        assert 'default-members = ["crates/app"]' in root
+
+        app = (demo / "crates" / "app" / "cfabric.toml").read_text()
+        assert 'version = "0.2.0"' in app
+        assert 'checksum = { path = "../checksum" }' in app
+        assert ('fancy = { path = "../extra", package = "extra", '
+                'optional = true }') in app
+        assert 'default = ["with-fancy"]' in app
+        assert 'with-fancy = ["dep:fancy", "fancy/double"]' in app
+
+        checksum = (demo / "crates" / "checksum" / "cfabric.toml").read_text()
+        assert 'kind = "lib"' in checksum
+        assert "[lib]" in checksum
+        assert 'name = "digest"' in checksum
+        assert "adler32 = []" in checksum
+        extra = (demo / "crates" / "extra" / "cfabric.toml").read_text()
+        assert "double = []" in extra
+        assert (demo / "crates" / "tools" / "cfabric.toml").is_file()
+
+        expected_default = (
+            "crc32: 3421780262\n"
+            "adjusted: 160525\n"
+            "build-script: yes\n"
+            "build-tag: import-demo\n"
+        )
+        res = run(["run"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == expected_default
+        assert "warning: checksum: import demo build script ran" in res.stderr
+        res = run(["run"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == expected_default
+        assert "Fresh app v0.2.0 (dev)" in res.stderr
+        assert "import demo build script ran" not in res.stderr
+
+        res = run(["run", "--no-default-features"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "crc32: 3421780262\nbuild-tag: import-demo\n"
+
+        res = run(["test"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert "crc32_vector" in res.stdout
+        assert "adjusted_crc32" in res.stdout
+
+        res = run(["build", "--workspace"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert (demo / "target" / "host" / "dev" / "bin" / "tools").is_file()
+        res = run(["run", "-p", "tools"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "tools crc32: 3421780262\nbuild-tag: import-demo\n"
+
+        res = run(["metadata"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        meta = json.loads(res.stdout)
+        assert len(meta["workspace_members"]) == 4
+        assert sorted(p["name"] for p in meta["packages"]) == [
+            "app", "checksum", "extra", "tools"
+        ]
+
+
 def test_profile_options():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -2901,6 +3107,8 @@ def main():
         test_import_cargo_dependency_features,
         test_import_cargo_target_specific_deps_and_default_members,
         test_import_cargo_build_scripts,
+        test_examples_cfpkg_demo,
+        test_examples_cargo_import_demo,
         test_profile_options,
         test_language_without_provider,
         test_cfabric_override_and_run_args,

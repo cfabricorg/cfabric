@@ -1,0 +1,10 @@
+[package]
+name = "codec"
+version = "0.1.0"
+language = "rust"
+kind = "lib"
+
+[features]
+default = ["base64"]
+base64 = []
+lz77 = []

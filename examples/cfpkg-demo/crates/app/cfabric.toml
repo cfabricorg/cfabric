@@ -1,0 +1,19 @@
+[package]
+name = "app"
+version = "0.1.0"
+language = "rust"
+kind = "bin"
+
+[dependencies]
+digest = { package = "checksum", path = "../checksum", optional = true, default-features = false }
+codec = { path = "../codec", default-features = false }
+
+[dev-dependencies]
+testkit = { path = "../testkit" }
+
+[features]
+default = ["with-digest", "with-codec"]
+with-digest = ["dep:digest", "digest/crc32"]
+with-codec = ["codec/base64"]
+extended = ["with-digest", "digest/adler32", "digest/fnv1a"]
+compress = ["codec/lz77"]

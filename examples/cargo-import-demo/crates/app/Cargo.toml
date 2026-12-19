@@ -1,0 +1,12 @@
+[package]
+name = "app"
+version = { workspace = true }
+edition = { workspace = true }
+
+[dependencies]
+checksum = { workspace = true }
+fancy = { package = "extra", path = "../extra", optional = true }
+
+[features]
+default = ["with-fancy"]
+with-fancy = ["dep:fancy", "fancy/double"]

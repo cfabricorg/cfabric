@@ -25,6 +25,11 @@ tigr_sdl
 wads/
 doom_frame.ppm
 doom_mac
+# cfpkg example build outputs (sample sources are checked in)
+examples/cfpkg-demo/target/
+examples/cfpkg-demo/cfpkg.lock
+examples/cargo-import-demo/target/
+examples/cargo-import-demo/cfpkg.lock
 # Root-level outputs written by `make demo-tigr`, the README's wasm example and
 # tests/integration/test_hosted.py -- none of these are source, but none were ignored either,
 # so a normal `make test` left the tree dirty.

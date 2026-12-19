@@ -1,0 +1,9 @@
+[package]
+name = "tools"
+version = "0.1.0"
+language = "rust"
+kind = "bin"
+
+[dependencies]
+checksum = { path = "../checksum", features = ["adler32", "fnv1a"] }
+codec = { path = "../codec", features = ["lz77"] }
