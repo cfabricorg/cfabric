@@ -116,9 +116,11 @@ static void w_block_add(WParser *p, WStmt *block, WStmt *s) {
     block->as.block.items[block->as.block.n++] = s;
 }
 
+typedef struct WAttrList WAttrList;
 static WExpr *w_parse_expression(WParser *p);
 static WExpr *w_parse_unary(WParser *p);
 static WStmt *w_parse_statement_internal(WParser *p);
+static WStmt *w_parse_class_stmt(WParser *p, WAttrList *class_attrs, bool nested);
 static WExpr *w_parse_interpolated_string(WParser *p, const WToken *t);
 static WExpr *w_parse_closure_expr(WParser *p, const WToken *at);
 
@@ -744,12 +746,8 @@ static WStmt *w_parse_block_after_open(WParser *p, const WToken *open) {
         if (w_at(p, T_EOF))
             w_error(open->line, open->col, "unterminated block (missing '}')");
         if (!p->native_mode && w_match(p, T_SEMI)) continue;
-        WStmt *s = NULL;
-        if (w_at(p, T_CLASS))
-            w_error(w_peek(p)->line, w_peek(p)->col,
-                    "class declarations are only supported at module scope in this Wren profile");
         /* Parse one statement through the shared statement parser. */
-        s = w_parse_statement_internal(p);
+        WStmt *s = w_parse_statement_internal(p);
         w_block_add(p, block, s);
     }
     w_expect(p, T_RBRACE, "'}'");
@@ -935,6 +933,8 @@ static WStmt *w_parse_statement_internal(WParser *p) {
                         ? "import statements are only supported at module scope"
                         : "modules and import are outside the supported Wren subset");
         case T_CLASS:
+            if (p->native_mode)
+                return w_parse_class_stmt(p, NULL, true);
             w_error(t->line, t->col,
                     "class declarations are only supported at module scope in this Wren profile");
         default: {
@@ -1202,12 +1202,12 @@ typedef struct WAttrEntry {
     int line, col;
 } WAttrEntry;
 
-typedef struct WAttrList {
+struct WAttrList {
     WAttrEntry *items;
     int n, cap;
     int seen;
     int line, col;
-} WAttrList;
+};
 
 typedef struct WAttrMethod {
     char *key;
@@ -1476,7 +1476,7 @@ static char *w_method_attr_key(WArena *a, WMethod *m) {
     return out;
 }
 
-static WStmt *w_parse_class_stmt(WParser *p, WAttrList *class_attrs) {
+static WStmt *w_parse_class_stmt(WParser *p, WAttrList *class_attrs, bool nested) {
     const WToken *kw = w_peek(p);
     bool is_foreign_class = false;
     if (p->native_mode && w_at(p, T_FOREIGN)) { is_foreign_class = true; w_take(p); }
@@ -1509,6 +1509,8 @@ static WStmt *w_parse_class_stmt(WParser *p, WAttrList *class_attrs) {
     c->col = name->col;
     c->is_foreign = is_foreign_class;
     c->native_parent_nonclass = parent_nonclass;
+    c->native_nested = nested;
+    if (nested) c->native_local = w_new_local(p, name, name->line, name->col);
     c->native_attrs_self = w_attrs_build_map(p, class_attrs);
     c->id = p->program->next_class_id++;
     WAttrMethod *method_attrs = NULL;
@@ -1640,7 +1642,7 @@ static WProgram *w_parse_seeded(const char *src, WArena *arena, bool native_mode
         if (had_attrs) w_parse_attributes(&p, &attrs);
         WStmt *s;
         if (w_at(&p, T_CLASS) || (native_mode && w_at(&p, T_FOREIGN))) {
-            s = w_parse_class_stmt(&p, &attrs);
+            s = w_parse_class_stmt(&p, &attrs, false);
         } else if (had_attrs) {
             w_error(attrs.line, attrs.col,
                     "Attributes can only specified before a class or a method");

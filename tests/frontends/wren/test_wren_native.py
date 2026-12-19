@@ -998,6 +998,42 @@ var r3 = Random.new([5, 6, 7])
 System.print(r3.int(1000))
 System.print(r3.float())
 """),
+    ("nested_classes",
+     "outer getter\ninner getter\ninner field\nouter field\nlocal captured\n", r"""
+class Outer {
+  construct new() {}
+  getter { "outer getter" }
+  method {
+    System.print(getter)
+    _field = "outer field"
+    class Inner {
+      construct new() {}
+      getter { "inner getter" }
+      method {
+        _field = "inner field"
+        System.print(getter)
+        System.print(_field)
+      }
+    }
+    Inner.new().method
+    System.print(_field)
+  }
+  instance { method }
+}
+Outer.new().instance
+class Wrapper {
+  construct new() {}
+  make {
+    var captured = "captured"
+    class Local {
+      construct new() {}
+      value { "local" }
+    }
+    return Fn.new { Local.new().value + " " + captured }
+  }
+}
+System.print(Wrapper.new().make.call())
+"""),
     ("class_attributes",
      "true\n1\nnull\n[one, 2]\n2\n[null]\n[two]\n2\n[null]\n[5]\ntrue\n", r"""
 #name = ignored
@@ -1728,6 +1764,14 @@ System.print(total)
             ("invalid_attribute_toplevel",
              "#bad\nvar a = 1\n",
              "Attributes can only specified"),
+            ("nested_break_in_method",
+             "var done = false\nwhile (!done) {\n  class Foo {\n    method {\n"
+             "      break\n    }\n  }\n  done = true\n}\n",
+             "outside a loop"),
+            ("nested_static_field",
+             "class Outer {\n  foo {\n    class Inner {\n      static bar {\n"
+             "        _field = 1\n      }\n    }\n  }\n}\n",
+             "static methods"),
         ]
         for name, source, needle in diagnostics:
             src = os.path.join(tmp, name + ".wren")

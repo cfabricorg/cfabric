@@ -53,7 +53,10 @@ Supported:
 - Classes, scalar instance fields, constructors, getters (expression- or
   statement-bodied), instance/static methods, overloading by arity, `this`,
   private `_field` access. Bare lowercase getters, methods and setters resolve
-  through the implicit receiver, matching upstream Wren.
+  through the implicit receiver, matching upstream Wren. Classes may also be
+  declared inside blocks, methods and closures as locally scoped class
+  bindings; nested classes keep their own instance/static fields, `this`,
+  implicit-receiver scope, and method loop diagnostics.
 - Single inheritance (`class Sub is Base`): subclass fields are laid out after
   inherited fields, instance method/getter lookup walks the parent chain, while
   static methods and constructors are not inherited. `super(...)`,

@@ -4391,7 +4391,7 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
     switch (st->kind) {
         case WS_CLASS: {
             WClass *c = st->as.cls;
-            if (g->current_module && c && c->native_export) {
+            if (g->current_module && c && (c->native_export || c->native_local)) {
                 char msg[512];
                 if (c->native_parent_nonclass) {
                     snprintf(msg, sizeof(msg),
@@ -4474,9 +4474,26 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
                     else mb_puts(g->out, "wrn_null()");
                     mb_puts(g->out, "));\n");
                 }
-                wrn_indent(g, indent);
-                mb_printf(g->out, "%s = wrn_class_val(&%s);\n",
-                          wrn_local_c(g, c->native_export), wrn_class_c(g, c));
+                if (c->native_local) {
+                    wrn_add_func_local(g, c->native_local);
+                    if (c->native_local->native_captured) {
+                        int vt = wrn_new_temp_kind(g, 1);
+                        wrn_indent(g, indent);
+                        mb_printf(g->out, "wrn_t%d = wrn_class_val(&%s);\n",
+                                  vt, wrn_class_c(g, c));
+                        wrn_indent(g, indent);
+                        mb_printf(g->out, "%s = wrn_cell_new(wrn_t%d);\n",
+                                  wrn_local_c(g, c->native_local), vt);
+                    } else {
+                        wrn_indent(g, indent);
+                        mb_printf(g->out, "%s = wrn_class_val(&%s);\n",
+                                  wrn_local_c(g, c->native_local), wrn_class_c(g, c));
+                    }
+                } else {
+                    wrn_indent(g, indent);
+                    mb_printf(g->out, "%s = wrn_class_val(&%s);\n",
+                              wrn_local_c(g, c->native_export), wrn_class_c(g, c));
+                }
             }
             return;
         }
@@ -6867,11 +6884,20 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     }
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
-        for (int j = 0; j < c->nmethods; j++)
+        for (int j = 0; j < c->nmethods; j++) {
+            g.current_module = c->module;
             wrn_emit_method(&g, &c->methods[j]);
+        }
     }
-    for (int i = 0; i < program->nclosures; i++)
-        wrn_emit_closure(&g, program->closures[i]);
+    for (int i = 0; i < program->nclosures; i++) {
+        WClosure *cl = program->closures[i];
+        g.current_module = cl->native_module;
+        if (!g.current_module && cl->owner_class)
+            g.current_module = cl->owner_class->module;
+        if (!g.current_module && cl->owner_method && cl->owner_method->owner)
+            g.current_module = cl->owner_method->owner->module;
+        wrn_emit_closure(&g, cl);
+    }
 
     g.current_class = NULL;
     g.current_method = NULL;

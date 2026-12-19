@@ -241,6 +241,8 @@ struct WClass {
     bool native_parent_nonclass; /* superclass expression is a non-class literal */
     bool native_parent_builtin;  /* superclass name is a built-in class */
     bool native_parent_dynamic;  /* superclass name is a module variable */
+    bool native_nested;          /* class declared inside a block/function */
+    WLocal *native_local;        /* local binding for a nested class */
     int native_kind;      /* native profile: optional/built-in synthetic class */
     int native_total_fields;
     int id;

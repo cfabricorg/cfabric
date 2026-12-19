@@ -189,6 +189,7 @@ static void wrns_scope_declare(WrnSema *s, WLocal *l) {
 static WClass *wrns_find_class_in_depth(WModule *mod, const char *name, int depth) {
     if (!mod || depth > 32) return NULL;
     for (int i = 0; i < mod->nclasses; i++) {
+        if (mod->classes[i]->native_nested) continue;
         if (strcmp(mod->classes[i]->name, name) == 0) return mod->classes[i];
     }
     WModule *dep = NULL;
@@ -898,6 +899,9 @@ static void wrns_resolve_stmt(WrnSema *s, WStmt *st) {
     if (!st) return;
     switch (st->kind) {
         case WS_CLASS:
+            if (st->as.cls && st->as.cls->native_nested &&
+                st->as.cls->native_local)
+                wrns_scope_declare(s, st->as.cls->native_local);
             return;
         case WS_BLOCK:
             wrns_scope_push(s);
@@ -978,10 +982,12 @@ static void wrns_prepare(WrnSema *s) {
         WClass *c = p->classes[i];
         if (!c->module)
             w_error(c->line, c->col, "internal error: class has no module");
+        if (c->native_nested) continue;
         if (strcmp(c->name, "System") == 0)
             w_error(c->line, c->col, "class name 'System' is reserved");
         for (int j = 0; j < i; j++) {
             if (p->classes[j]->module == c->module &&
+                !p->classes[j]->native_nested &&
                 strcmp(p->classes[j]->name, c->name) == 0)
                 w_error(c->line, c->col, "duplicate class '%s'", c->name);
         }
@@ -1091,6 +1097,7 @@ static void wrns_prepare(WrnSema *s) {
         }
         for (int k = 0; k < mod->nclasses; k++) {
             WClass *c = mod->classes[k];
+            if (c->native_nested) continue;
             c->native_export = wrns_new_module_local(s, c->name, c->line, c->col);
             wrns_push_global(s, mod, c->native_export);
         }
