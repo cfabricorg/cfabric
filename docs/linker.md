@@ -155,7 +155,12 @@ binaries compact without relying on a system `--dead_strip`. On x86-64,
 Wren-native and C programs with a CORE unit keep the direct image-fixup mode and
 fuse the selected CORE C source into the program translation unit before writing
 the executable; TypeScript CORE links and all arm64 links capture program and
-CORE objects/snapshots separately and merge them in memory.
+CORE objects/snapshots separately and merge them in memory. Self-contained
+Linux ELF images declare `DT_NEEDED` for `libc.so.6` and add `libm.so.6` when
+any imported symbol is a math entry point (`trunc`, `floor`, `ceil`, `sin`,
+`pow`, ...); this is required by the Wren-native runtime and C programs calling
+math functions on glibc. macOS images resolve math through libSystem. The BSD
+ELF writers keep their platform libc soname and do not add a libm dependency.
 
 Fallback to the external `cc` path remains intentional for `--linker=system`,
 explicit `--link` object merges routed to the system linker, shared libraries,

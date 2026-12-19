@@ -476,8 +476,10 @@ and inline-cache units as selected by the generated feature flags, and the
   libraries/custom link flags, parallel runtimes or unsupported targets keep the
   external fallback. A `-c` object refers to those shared core symbols and
   therefore needs the core unit linked alongside it (use the JIT or `-o` for a
-  directly runnable binary). The CORE units are native-only, like the Wren
-  native profile itself.
+  directly runnable binary). On Linux the runtime's `trunc`/`floor`/`ceil`/trig
+  and `pow` imports are satisfied by the `libm.so.6` `DT_NEEDED` that the
+  self-contained ELF writers add when a math symbol is imported. The CORE
+  units are native-only, like the Wren native profile itself.
 
 When a program imports `meta`, the generator also defines `WRN_FEAT_VM` and
 embeds the runtime source compiler and shared bytecode interpreter. That tier emits

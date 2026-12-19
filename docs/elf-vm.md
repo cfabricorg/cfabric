@@ -56,6 +56,13 @@ The runtime suite covers:
   in both PIC and non-PIC builds. These optional interoperability checks skip
   cleanly if the host `clang` cannot target the architecture.
 
+The Linux writers emit `DT_NEEDED` entries for `libc.so.6`, plus `libm.so.6`
+when the imported symbol set contains math functions (`trunc`, `floor`,
+`ceil`, `sin`, `pow`, ...). That matters for generated Wren-native executables
+(whose runtime validation and `Math` helpers import libm) and for C programs
+calling `<math.h>` functions on glibc, where libm is a separate shared object
+from libc.
+
 Architectures exercised:
 
 | Architecture | QEMU machine | Kernel / userland |
