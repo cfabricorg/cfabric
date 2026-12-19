@@ -1393,6 +1393,33 @@ def test_cfg_and_test_mode():
         assert "assertion failed" in (bad.stdout + bad.stderr), bad.stdout + bad.stderr
 
 
+def test_env_macro():
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "env.rs")
+        with open(src, "w") as f:
+            f.write(
+                "fn main() -> i32 {\n"
+                '    if env!("MICRO_ENV") == "value" { println!("ok"); }\n'
+                '    else { println!("bad"); }\n'
+                "    0\n"
+                "}\n"
+            )
+        env = os.environ.copy()
+        env.pop("MICRO_ENV", None)
+        res = subprocess.run([CF, src], capture_output=True, text=True, env=env)
+        assert res.returncode != 0
+        assert "environment variable 'MICRO_ENV' is not defined" in res.stderr
+        env["MICRO_ENV"] = "value"
+        res = subprocess.run([CF, src], capture_output=True, text=True, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout.strip() == "ok", res.stdout
+        with open(src, "w") as f:
+            f.write('fn main() -> i32 { println!("{}", option_env!("MICRO_ENV")); 0 }\n')
+        res = subprocess.run([CF, src], capture_output=True, text=True, env=env)
+        assert res.returncode != 0
+        assert "option_env! is not supported yet" in res.stderr
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1416,6 +1443,7 @@ def main():
     test_tier22_i128_u128()
     test_modules_and_use()
     test_cfg_and_test_mode()
+    test_env_macro()
     test_diagnostics()
     test_verilog()
     print("microrust/rust Tiers 1-22: all tests passed")

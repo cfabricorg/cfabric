@@ -50,6 +50,9 @@ typedef struct CfPkgBuildRequest {
     const char *build_path;  /* selected target source path, relative to package */
     const char *const *extra_cfgs; /* build-script --cfg values */
     size_t extra_cfg_count;
+    const char *const *env_names;  /* build-script rustc-env values */
+    const char *const *env_values;
+    size_t env_count;
     int check_only;
     int test_mode;
 } CfPkgBuildRequest;

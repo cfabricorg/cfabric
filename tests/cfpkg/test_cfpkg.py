@@ -2454,6 +2454,109 @@ def test_install_command():
         assert "unknown option" in res.stderr
 
 
+def test_env_macro_and_rustc_env():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        app = tmp / "app"
+        write_project(
+            app,
+            "[package]\n"
+            'name = "app"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n',
+            source=(
+                "fn main() -> i32 {\n"
+                '    if env!("GREETING") == "hello world" {\n'
+                '        println!("match");\n'
+                "    } else {\n"
+                '        println!("mismatch");\n'
+                "    }\n"
+                "    0\n"
+                "}\n"
+            ),
+        )
+        (app / "build.rs").write_text(
+            "fn main() {\n"
+            '    println!("cargo:rustc-env=GREETING=hello world");\n'
+            '    println!("cargo:warning=env script");\n'
+            "}\n"
+        )
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "match\n"
+        assert "warning: app: env script" in res.stderr
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "match\n"
+        assert "Fresh app v0.1.0 (dev)" in res.stderr
+        assert "env script" not in res.stderr
+
+        # Changing rustc-env value invalidates the build fingerprint.
+        (app / "build.rs").write_text(
+            'fn main() { println!("cargo:rustc-env=GREETING=other"); }\n'
+        )
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "mismatch\n"
+        assert "Compiling app v0.1.0 (dev)" in res.stderr
+
+        # env! reads the process environment during compilation as well.
+        external = tmp / "external"
+        write_project(
+            external,
+            "[package]\n"
+            'name = "external"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n',
+            source=(
+                "fn main() -> i32 {\n"
+                '    if env!("EXTERNAL_VALUE") == "xyz" {\n'
+                '        println!("ext");\n'
+                "    } else {\n"
+                '        println!("no");\n'
+                "    }\n"
+                "    0\n"
+                "}\n"
+            ),
+        )
+        env = os.environ.copy()
+        env.pop("EXTERNAL_VALUE", None)
+        env["EXTERNAL_VALUE"] = "xyz"
+        res = run(["run"], cwd=external, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "ext\n"
+        env.pop("EXTERNAL_VALUE", None)
+        run(["clean"], cwd=external)
+        res = run(["build"], cwd=external, env=env)
+        assert res.returncode != 0
+        assert "environment variable 'EXTERNAL_VALUE' is not defined" in res.stderr
+
+        # Dependency build-script rustc-env values are available too.
+        lib = tmp / "envlib"
+        write_lib(
+            lib,
+            "envlib",
+            "pub fn value() -> i32 {\n"
+            '    if env!("DEP_VALUE") == "40" { 40 } else { 1 }\n'
+            "}\n",
+        )
+        (lib / "build.rs").write_text(
+            'fn main() { println!("cargo:rustc-env=DEP_VALUE=40"); }\n'
+        )
+        dep_app = tmp / "dep_app"
+        write_app(
+            dep_app,
+            "dep_app",
+            'fn main() -> i32 { println!("{}", envlib::value()); 0 }\n',
+            deps='\n[dependencies]\nenvlib = { path = "../envlib" }\n',
+        )
+        res = run(["run"], cwd=dep_app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "40\n"
+
+
 def test_import_cargo_basic():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -2790,6 +2893,7 @@ def main():
         test_install_command,
         test_build_scripts,
         test_build_script_cache_and_rerun_directives,
+        test_env_macro_and_rustc_env,
         test_import_cargo_basic,
         test_import_cargo_workspace,
         test_import_cargo_unsupported_and_best_effort,

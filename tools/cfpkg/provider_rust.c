@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "provider_rust.h"
 
 #include "manifest.h"
@@ -192,7 +194,38 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
         argv[argc++] = manifest->bin_path;
     argv[argc] = NULL;
 
+    size_t env_count = request->env_count;
+    char **saved_env = NULL;
+    if (env_count) {
+        saved_env = (char **)calloc(env_count, sizeof(*saved_env));
+        if (!saved_env) {
+            free(argv);
+            for (size_t i = 0; i < feature_count; i++) free(feature_args[i]);
+            free(feature_args);
+            if (error && error_size) snprintf(error, error_size, "out of memory");
+            return 1;
+        }
+        for (size_t i = 0; i < env_count; i++) {
+            const char *old_value = getenv(request->env_names[i]);
+            if (old_value) {
+                size_t len = strlen(old_value);
+                saved_env[i] = (char *)malloc(len + 1);
+                if (saved_env[i]) memcpy(saved_env[i], old_value, len + 1);
+            }
+            if (request->env_values[i])
+                setenv(request->env_names[i], request->env_values[i], 1);
+        }
+    }
     int status = cfpkg_run_process(argv);
+    for (size_t i = 0; i < env_count; i++) {
+        if (saved_env[i]) {
+            setenv(request->env_names[i], saved_env[i], 1);
+            free(saved_env[i]);
+        } else {
+            unsetenv(request->env_names[i]);
+        }
+    }
+    free(saved_env);
     free(argv);
     for (size_t i = 0; i < feature_count; i++) free(feature_args[i]);
     free(feature_args);

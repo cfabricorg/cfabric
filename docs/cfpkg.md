@@ -191,13 +191,18 @@ active path dependencies. They receive `OUT_DIR`, `CARGO_MANIFEST_DIR`,
 Supported output directives (both `cargo:` and `cargo::` prefixes):
 
 - `cargo:rustc-cfg=<cfg>` — passed to cfabric as `--cfg <cfg>`
+- `cargo:rustc-env=<NAME>=<VALUE>` — exported while compiling and cached
 - `cargo:warning=<message>` — printed on script runs
 - `cargo:rerun-if-changed=<path>` — file/directory content checksum
 - `cargo:rerun-if-env-changed=<VAR>` — environment value hash
 - `cargo:rustc-check-cfg=<cfg>` — accepted and ignored
 
-Unsupported directives such as `rustc-env`, `rustc-link-lib`, and
-`rustc-link-search` emit warnings.
+Unsupported directives such as `rustc-link-lib` and `rustc-link-search` emit
+warnings. Cached `rustc-env` values are part of the build fingerprint.
+
+Rust sources can read compile-time environment values with `env!("NAME")`,
+which errors at compile time when the variable is missing. `option_env!` is not
+supported by the cfabric Rust frontend yet.
 
 Build-script binaries, outputs, and cached state live under
 `target/cfg/build/<hash>/`. A cached script is rerun only when the script,
@@ -293,6 +298,9 @@ unrepresentable dependency entries where possible.
   cfabric `--cfg` flags.
 - Library targets have no standalone artifact; they are type-checked/tested and
   consumed by dependent binaries.
-- Build scripts do not support `rustc-env` or linker directives.
+- Build scripts do not support linker directives.
+- The Rust frontend supports `env!("NAME")` but not `option_env!`.
+- `env!` values from all build scripts share the single compilation
+  environment, like cfabric `--cfg` values.
 - Package archives do not bundle path dependencies yet.
 - `cfpkg install` does not support `--workspace` or `-p` selection.

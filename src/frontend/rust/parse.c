@@ -1204,6 +1204,69 @@ static RsExpr *parse_primary(RsParser *p) {
             return sz;
         }
         if (cur(p)->kind == RS_TOK_BANG &&
+            tok.text_len == 3 && memcmp(tok.text, "env", 3) == 0) {
+            advance(p);
+            expect(p, RS_TOK_LPAREN);
+            RsTok key_tok = expect(p, RS_TOK_STR);
+            (void)match(p, RS_TOK_COMMA);
+            expect(p, RS_TOK_RPAREN);
+            char key[256];
+            if (key_tok.text_len >= sizeof(key)) {
+                cf_micro_diag_error_at(key_tok.span.line, key_tok.span.col,
+                                       "environment variable name is too long");
+                key[0] = '\0';
+            } else {
+                memcpy(key, key_tok.text, key_tok.text_len);
+                key[key_tok.text_len] = '\0';
+            }
+            const char *env_val = key[0] ? getenv(key) : NULL;
+            if (!env_val) {
+                cf_micro_diag_error_at(key_tok.span.line, key_tok.span.col,
+                                       "environment variable '%s' is not defined",
+                                       key);
+                env_val = "";
+            }
+            size_t vlen = strlen(env_val);
+            char *escaped = (char *)rs_alloc(&p->mod->arena, vlen * 4 + 1);
+            size_t elen = 0;
+            for (size_t i = 0; i < vlen; i++) {
+                unsigned char c = (unsigned char)env_val[i];
+                if (c == '\\' || c == '"') {
+                    escaped[elen++] = '\\';
+                    escaped[elen++] = (char)c;
+                } else if (c == '\n') {
+                    escaped[elen++] = '\\'; escaped[elen++] = 'n';
+                } else if (c == '\r') {
+                    escaped[elen++] = '\\'; escaped[elen++] = 'r';
+                } else if (c == '\t') {
+                    escaped[elen++] = '\\'; escaped[elen++] = 't';
+                } else if (c < 0x20 || c == 0x7f) {
+                    elen += (size_t)snprintf(escaped + elen, 5, "\\%03o", c);
+                } else {
+                    escaped[elen++] = (char)c;
+                }
+            }
+            escaped[elen] = '\0';
+            RsExpr *ev = rs_new_expr(&p->mod->arena, RS_EXPR_STR, tok.span);
+            ev->u.str_lit.ptr = escaped;
+            ev->u.str_lit.len = elen;
+            return ev;
+        }
+        if (cur(p)->kind == RS_TOK_BANG &&
+            tok.text_len == 10 && memcmp(tok.text, "option_env", 10) == 0) {
+            cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                   "option_env! is not supported yet");
+            advance(p);
+            while (cur(p)->kind != RS_TOK_RPAREN &&
+                   cur(p)->kind != RS_TOK_EOF)
+                advance(p);
+            (void)match(p, RS_TOK_RPAREN);
+            RsExpr *ev = rs_new_expr(&p->mod->arena, RS_EXPR_STR, tok.span);
+            ev->u.str_lit.ptr = "";
+            ev->u.str_lit.len = 0;
+            return ev;
+        }
+        if (cur(p)->kind == RS_TOK_BANG &&
             ((tok.text_len == 7 && memcmp(tok.text, "println", 7) == 0) ||
              (tok.text_len == 5 && memcmp(tok.text, "print", 5) == 0))) {
             bool no_nl = (tok.text_len == 5);
