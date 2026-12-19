@@ -1700,10 +1700,11 @@ static void emit_one_core_arm64(IPCore *core) {
             s_core_wire_uses[kn->in0] == 1) {
             const Node *sn = &g_cf.nodes[kn->in0];
             if (!(sn->flags & FLAG_FLOAT) &&
-                (sn->op == OP_ADD || sn->op == OP_SUB || sn->op == OP_MUL ||
-                 sn->op == OP_AND || sn->op == OP_OR || sn->op == OP_XOR) &&
-                sn->in0 != WIRE_NONE && sn->in1 != WIRE_NONE &&
-                !arm64_is_ror32_node(sn)) {
+                ((sn->op == OP_SHL_IMM && sn->in0 != WIRE_NONE && (sn->aux & 63u) >= 1u && (sn->aux & 63u) <= 31u) ||
+                 ((sn->op == OP_ADD || sn->op == OP_SUB || sn->op == OP_MUL ||
+                   sn->op == OP_AND || sn->op == OP_OR || sn->op == OP_XOR) &&
+                  sn->in0 != WIRE_NONE && sn->in1 != WIRE_NONE &&
+                  !arm64_is_ror32_node(sn)))) {
                 bool safe_fuse = true;
                 for (uint32_t m = (uint32_t)kn->in0 + 1; m < k; m++) {
                     uint8_t mop = g_cf.nodes[m].op;
@@ -2212,6 +2213,19 @@ static void emit_one_core_arm64(IPCore *core) {
                     break;
                 }
                 if (s_arm_skip_emit[n->in0] && !(src->flags & FLAG_FLOAT) &&
+                    src->op == OP_SHL_IMM && src->in0 != WIRE_NONE &&
+                    (src->aux & 63u) >= 1u && (src->aux & 63u) <= 31u) {
+                    uint32_t rn = load_int_op(src->in0, 8);
+                    uint32_t rd = dst_int_reg(n, 8);
+                    uint32_t k  = src->aux & 31u;
+                    uint32_t immr = (32u - k) & 31u;
+                    uint32_t imms = 31u - k;
+                    /* lsl wd, wn, #k (UBFM 32-bit) */
+                    emit32(0x53000000u | (immr << 16) | (imms << 10) | (rn << 5) | rd);
+                    store_int_dst(n, rd);
+                    break;
+                }
+                if (s_arm_skip_emit[n->in0] && !(src->flags & FLAG_FLOAT) &&
                     src->in0 != WIRE_NONE && src->in1 != WIRE_NONE &&
                     (src->op == OP_ADD || src->op == OP_SUB || src->op == OP_MUL ||
                      src->op == OP_AND || src->op == OP_OR || src->op == OP_XOR) &&
@@ -2258,6 +2272,18 @@ static void emit_one_core_arm64(IPCore *core) {
             break;
         }
         case OP_CMP_IMM: {
+            if (n->in0 != WIRE_NONE && n->imm == 0 && n->aux == CC_NE &&
+                s_flag_wire == (int32_t)n->in0) {
+                uint32_t cc = s_flag_cc;
+                if (!s_cmp_flags_only[i]) {
+                    uint32_t rd = dst_int_reg(n, 8);
+                    emit32(0x9A9F07E0u | ((cc ^ 1u) << 12) | rd);
+                    store_int_dst(n, rd);
+                }
+                s_flag_wire = (int32_t)i;
+                s_flag_cc   = cc;
+                break;
+            }
             uint32_t rn = load_int_op(n->in0, 8);
             uint32_t cc = arm64_int_cc(n->aux);
             uint32_t imm = (uint32_t)n->imm;
