@@ -817,6 +817,89 @@ static int validate_targets(Ctx *ctx, const CfPkgTomlValue *root,
     return 1;
 }
 
+
+static int validate_workspace_pattern(Ctx *ctx, const CfPkgTomlValue *item,
+                                      const char *pattern) {
+    if (!pattern[0]) {
+        fail(ctx, item->line, item->column, "workspace path must not be empty");
+        return 0;
+    }
+    if (pattern[0] == '/') {
+        fail(ctx, item->line, item->column,
+             "workspace path '%s' must be relative", pattern);
+        return 0;
+    }
+    const char *start = pattern;
+    for (const char *p = pattern;; p++) {
+        if (*p != '/' && *p != '\0') continue;
+        size_t len = (size_t)(p - start);
+        if (len == 2 && start[0] == '.' && start[1] == '.') {
+            fail(ctx, item->line, item->column,
+                 "workspace path '%s' must stay inside the workspace", pattern);
+            return 0;
+        }
+        if (*p == '\0') break;
+        start = p + 1;
+    }
+    return 1;
+}
+
+static int validate_workspace(Ctx *ctx, const CfPkgTomlValue *root,
+                              CfPkgManifest *manifest) {
+    CfPkgTomlEntry *entry = find_entry(root, "workspace");
+    if (!entry) return 1;
+    if (entry->value->kind != CFPKG_TOML_TABLE) {
+        fail(ctx, entry->line, entry->column, "workspace must be a table");
+        return 0;
+    }
+    const CfPkgTomlValue *ws = entry->value;
+    for (size_t i = 0; i < ws->as.table.count; i++) {
+        CfPkgTomlEntry *field = &ws->as.table.entries[i];
+        if (!(field->key_len == 7 && !memcmp(field->key, "members", 7)) &&
+            !(field->key_len == 7 && !memcmp(field->key, "exclude", 7))) {
+            fail(ctx, field->line, field->column,
+                 "unknown key 'workspace.%.*s'", (int)field->key_len,
+                 field->key);
+            return 0;
+        }
+    }
+    CfPkgTomlEntry *members = find_entry(ws, "members");
+    if (!members) {
+        fail(ctx, entry->line, entry->column,
+             "workspace is missing required key 'workspace.members'");
+        return 0;
+    }
+    if (!extract_string_array(ctx, members->value, "workspace.members",
+                              &manifest->workspace.members,
+                              &manifest->workspace.member_count))
+        return 0;
+    if (!manifest->workspace.member_count) {
+        fail(ctx, members->value->line, members->value->column,
+             "workspace.members must not be empty");
+        return 0;
+    }
+    for (size_t i = 0; i < manifest->workspace.member_count; i++) {
+        const CfPkgTomlValue *item = members->value->as.array.items[i];
+        if (!validate_workspace_pattern(ctx, item,
+                                        manifest->workspace.members[i]))
+            return 0;
+    }
+    CfPkgTomlEntry *exclude = find_entry(ws, "exclude");
+    if (exclude) {
+        if (!extract_string_array(ctx, exclude->value, "workspace.exclude",
+                                  &manifest->workspace.exclude,
+                                  &manifest->workspace.exclude_count))
+            return 0;
+        for (size_t i = 0; i < manifest->workspace.exclude_count; i++) {
+            const CfPkgTomlValue *item = exclude->value->as.array.items[i];
+            if (!validate_workspace_pattern(ctx, item,
+                                            manifest->workspace.exclude[i]))
+                return 0;
+        }
+    }
+    return 1;
+}
+
 static int validate_profiles(Ctx *ctx, const CfPkgTomlValue *root,
                              CfPkgManifest *manifest) {
     CfPkgTomlEntry *profile_entry = find_entry(root, "profile");
@@ -889,7 +972,8 @@ int cfpkg_manifest_parse(const char *source, size_t length,
     }
     static const char *allowed_root[] = {"package", "bin", "lib",
                                          "dependencies", "features",
-                                         "profile", "target", NULL};
+                                         "profile", "target", "workspace",
+                                         NULL};
     for (size_t i = 0; i < root->as.table.count && !ctx.failed; i++) {
         CfPkgTomlEntry *entry = &root->as.table.entries[i];
         int ok = 0;
@@ -906,9 +990,16 @@ int cfpkg_manifest_parse(const char *source, size_t length,
                  entry->key);
         }
     }
-    if (!ctx.failed)
+    manifest->has_package = find_entry(root, "package") != NULL;
+    manifest->has_workspace = find_entry(root, "workspace") != NULL;
+    if (!ctx.failed && !manifest->has_package && !manifest->has_workspace) {
+        fail(&ctx, 1, 1, "missing required [package] table (or [workspace])");
+    }
+    if (!ctx.failed && manifest->has_workspace)
+        validate_workspace(&ctx, root, manifest);
+    if (!ctx.failed && manifest->has_package)
         validate_package(&ctx, root, manifest);
-    if (!ctx.failed) {
+    if (!ctx.failed && manifest->has_package) {
         if (strcmp(manifest->kind, "lib") == 0) {
             if (find_entry(root, "bin")) {
                 CfPkgTomlEntry *bin_entry = find_entry(root, "bin");
@@ -926,15 +1017,25 @@ int cfpkg_manifest_parse(const char *source, size_t length,
                 validate_bin(&ctx, root, manifest);
             }
         }
+        if (!ctx.failed)
+            validate_dependencies(&ctx, root, manifest);
+        if (!ctx.failed)
+            validate_features(&ctx, root, manifest);
+        if (!ctx.failed)
+            validate_targets(&ctx, root, manifest);
+        if (!ctx.failed)
+            validate_profiles(&ctx, root, manifest);
+    } else if (!ctx.failed && manifest->has_workspace && !manifest->has_package) {
+        for (size_t i = 0; i < root->as.table.count; i++) {
+            CfPkgTomlEntry *entry = &root->as.table.entries[i];
+            if (!(entry->key_len == 9 && !memcmp(entry->key, "workspace", 9))) {
+                fail(&ctx, entry->line, entry->column,
+                     "virtual workspace manifests only support [workspace] (found '%.*s')",
+                     (int)entry->key_len, entry->key);
+                break;
+            }
+        }
     }
-    if (!ctx.failed)
-        validate_dependencies(&ctx, root, manifest);
-    if (!ctx.failed)
-        validate_features(&ctx, root, manifest);
-    if (!ctx.failed)
-        validate_targets(&ctx, root, manifest);
-    if (!ctx.failed)
-        validate_profiles(&ctx, root, manifest);
     cfpkg_toml_free(root);
     if (ctx.failed) {
         cfpkg_manifest_free(manifest);
@@ -977,6 +1078,12 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
         free(manifest->targets[i].runner);
     }
     free(manifest->targets);
+    for (size_t i = 0; i < manifest->workspace.member_count; i++)
+        free(manifest->workspace.members[i]);
+    free(manifest->workspace.members);
+    for (size_t i = 0; i < manifest->workspace.exclude_count; i++)
+        free(manifest->workspace.exclude[i]);
+    free(manifest->workspace.exclude);
     for (size_t i = 0; i < manifest->profile_count; i++)
         free_profile(&manifest->profiles[i]);
     free(manifest->profiles);

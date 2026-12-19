@@ -1,5 +1,6 @@
 #include "manifest.h"
 #include "provider.h"
+#include "sha256.h"
 #include "toml.h"
 
 #include <stdint.h>
@@ -519,6 +520,32 @@ static void manifest_fail_at(const char *source, const char *needle,
 #define MANIFEST_FAIL(source, needle, line) \
     manifest_fail_at((source), (needle), (line), __LINE__)
 
+static void sha_hex_string(const char *text, char out[65]) {
+    CfPkgSha256 ctx;
+    cfpkg_sha256_init(&ctx);
+    cfpkg_sha256_update(&ctx, text, strlen(text));
+    unsigned char digest[32];
+    cfpkg_sha256_final(&ctx, digest);
+    cfpkg_sha256_hex(digest, out);
+}
+
+static void test_sha256(void) {
+    char hex[65];
+    sha_hex_string("abc", hex);
+    CHECK(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+    sha_hex_string("", hex);
+    CHECK(strcmp(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0);
+    CfPkgSha256 ctx;
+    cfpkg_sha256_init(&ctx);
+    cfpkg_sha256_update(&ctx, "a", 1);
+    cfpkg_sha256_update(&ctx, "b", 1);
+    cfpkg_sha256_update(&ctx, "c", 1);
+    unsigned char digest[32];
+    cfpkg_sha256_final(&ctx, digest);
+    cfpkg_sha256_hex(digest, hex);
+    CHECK(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+}
+
 static void test_manifest(void) {
     CHECK(cfpkg_valid_package_name("demo"));
     CHECK(cfpkg_valid_package_name("demo-app_2"));
@@ -759,6 +786,46 @@ static void test_manifest(void) {
                   "not allowed in a library package", 6);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \n",
                   "expected a value", 3);
+
+    CfPkgManifest *ws = MANIFEST_OK(
+        "[workspace]\n"
+        "members = [\"crates/*\", \"tools/app\"]\n"
+        "exclude = [\"crates/old\"]\n");
+    if (ws) {
+        CHECK(ws->has_workspace && !ws->has_package);
+        CHECK(ws->workspace.member_count == 2);
+        CHECK(ws->workspace.exclude_count == 1);
+        if (ws->workspace.member_count == 2)
+            CHECK_STRING(ws->workspace.members[0],
+                         strlen(ws->workspace.members[0]), "crates/*");
+    }
+    cfpkg_manifest_free(ws);
+
+    ws = MANIFEST_OK(
+        "[package]\n"
+        "name = \"rootpkg\"\n"
+        "version = \"0.1.0\"\n"
+        "language = \"rust\"\n"
+        "[workspace]\n"
+        "members = [\"crates/*\"]\n");
+    if (ws) {
+        CHECK(ws->has_workspace && ws->has_package);
+        CHECK_STRING(ws->name, strlen(ws->name), "rootpkg");
+        CHECK(ws->workspace.member_count == 1);
+    }
+    cfpkg_manifest_free(ws);
+
+    MANIFEST_FAIL("[workspace]\n", "missing required key 'workspace.members'", 1);
+    MANIFEST_FAIL("[workspace]\nmembers = []\n",
+                  "workspace.members must not be empty", 2);
+    MANIFEST_FAIL("[workspace]\nmembers = [\"/abs\"]\n",
+                  "must be relative", 2);
+    MANIFEST_FAIL("[workspace]\nmembers = [\"../up\"]\n",
+                  "must stay inside the workspace", 2);
+    MANIFEST_FAIL("[workspace]\nmembers = [\"crates/*\"]\nfoo = 1\n",
+                  "unknown key 'workspace.foo'", 3);
+    MANIFEST_FAIL("[workspace]\nmembers = [\"crates/*\"]\n[features]\nffi = []\n",
+                  "virtual workspace manifests only support [workspace]", 3);
 }
 
 int main(void) {
@@ -767,6 +834,7 @@ int main(void) {
     test_toml_errors();
     test_toml_builder();
     test_provider_registry();
+    test_sha256();
     test_manifest();
     if (checks_failed) {
         fprintf(stderr, "cfpkg selftest: %d of %d checks failed\n", checks_failed,

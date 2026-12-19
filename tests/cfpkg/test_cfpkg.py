@@ -129,10 +129,22 @@ def test_new_build_run_clean():
         assert direct.returncode == 0
         assert direct.stdout.strip() == "Hello, world!"
 
+        lock = (demo / "cfpkg.lock").read_text()
+        assert 'name = "demo"' in lock
+        assert 'path = "."' in lock
+        assert re.search(r'checksum = "[0-9a-f]{64}"', lock)
+
         res = run(["run"], cwd=demo)
         assert res.returncode == 0, res.stderr
         assert res.stdout == "Hello, world!\n", repr(res.stdout)
-        assert "Compiling demo v0.1.0 (dev)" in res.stderr
+        assert "Fresh demo v0.1.0 (dev)" in res.stderr
+        assert "Compiling" not in res.stderr
+
+        mtime = dev_bin.stat().st_mtime_ns
+        res = run(["build"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert "Fresh demo v0.1.0 (dev)" in res.stderr
+        assert dev_bin.stat().st_mtime_ns == mtime
 
         res = run(["run", "--release"], cwd=demo)
         assert res.returncode == 0, res.stderr
@@ -621,6 +633,168 @@ fn main() -> i32 {
             assert res.stdout == "wasm says 42\n", res.stdout
 
 
+def test_cache_lockfile_and_dep_rebuild():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        write_lib(
+            tmp / "base",
+            "base",
+            "pub fn value() -> i32 { 10 }\n",
+        )
+        app = tmp / "app"
+        write_app(
+            app,
+            "app",
+            "use base::value;\nfn main() -> i32 { println!(\"{}\", value()); 0 }\n",
+            deps='\n[dependencies]\nbase = { path = "../base" }\n',
+        )
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "10\n"
+        assert "Compiling app v0.1.0 (dev)" in res.stderr
+        artifact = app / "target" / "host" / "dev" / "bin" / "app"
+        mtime = artifact.stat().st_mtime_ns
+        lock_path = app / "cfpkg.lock"
+        lock_before = lock_path.read_text()
+        assert 'name = "base"' in lock_before
+        assert 'path = "../base"' in lock_before
+        assert re.search(r'checksum = "[0-9a-f]{64}"', lock_before)
+
+        res = run(["build"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "Fresh app v0.1.0 (dev)" in res.stderr
+        assert "Compiling" not in res.stderr
+        assert artifact.stat().st_mtime_ns == mtime
+        assert lock_path.read_text() == lock_before
+
+        # Editing the path dependency changes its checksum, rebuilds, and
+        # updates the lockfile.
+        (tmp / "base" / "src" / "lib.rs").write_text("pub fn value() -> i32 { 55 }\n")
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "55\n"
+        assert "Compiling app v0.1.0 (dev)" in res.stderr
+        assert artifact.stat().st_mtime_ns != mtime
+        lock_after = lock_path.read_text()
+        assert lock_after != lock_before
+        assert 'name = "base"' in lock_after
+
+        res = run(["check"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        res = run(["check"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "Fresh app v0.1.0 (dev)" in res.stderr
+
+
+def test_workspaces():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "cfabric.toml").write_text(
+            "[workspace]\n"
+            'members = ["crates/*"]\n'
+            'exclude = ["crates/ignored"]\n'
+        )
+        shared = tmp / "crates" / "shared"
+        app1 = tmp / "crates" / "app1"
+        app2 = tmp / "crates" / "app2"
+        ignored = tmp / "crates" / "ignored"
+        write_lib(
+            shared,
+            "shared",
+            "pub fn value() -> i32 { 40 }\n"
+            "#[test]\nfn shared_test() { assert_eq!(value(), 40); }\n",
+        )
+        dep = '\n[dependencies]\nshared = { path = "../shared" }\n'
+        write_app(
+            app1,
+            "app1",
+            "use shared::value;\n"
+            "#[test]\nfn app1_test() { assert!(value() > 0); }\n"
+            "fn main() -> i32 { println!(\"{}\", value() + 1); 0 }\n",
+            deps=dep,
+        )
+        write_app(
+            app2,
+            "app2",
+            "use shared::value;\n"
+            "#[test]\nfn app2_test() { assert!(value() > 0); }\n"
+            "fn main() -> i32 { println!(\"{}\", value() + 2); 0 }\n",
+            deps=dep,
+        )
+        write_app(ignored, "ignored", "fn main() -> i32 { 0 }\n")
+        ignored_manifest = (ignored / "cfabric.toml").read_text()
+        (ignored / "cfabric.toml").write_text(ignored_manifest + dep)
+
+        # Build every member from the workspace root using the shared target dir.
+        res = run(["build"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        bin1 = tmp / "target" / "host" / "dev" / "bin" / "app1"
+        bin2 = tmp / "target" / "host" / "dev" / "bin" / "app2"
+        assert bin1.is_file() and bin2.is_file()
+        assert not (tmp / "target" / "host" / "dev" / "bin" / "ignored").exists()
+        assert "Compiling app1 v0.1.0 (dev)" in res.stderr
+        assert "Compiling app2 v0.1.0 (dev)" in res.stderr
+        assert "Checking shared v0.1.0 (dev)" in res.stderr
+
+        lock = (tmp / "cfpkg.lock").read_text()
+        for name in ('"app1"', '"app2"', '"shared"'):
+            assert f"name = {name}" in lock
+        assert "ignored" not in lock
+
+        # Shared workspace lockfile -> no-op rebuild is fresh.
+        res = run(["build"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stderr.count("Fresh") == 3, res.stderr
+
+        # Package selection and workspace run.
+        res = run(["run", "-p", "app1"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "41\n"
+        res = run(["run"], cwd=tmp)
+        assert res.returncode != 0
+        assert "multiple binaries" in res.stderr
+        res = run(["run", "--package=app2"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        res = run(["run", "-p", "missing"], cwd=tmp)
+        assert res.returncode != 0
+        assert "not a member" in res.stderr
+
+        # Building inside a member uses the workspace target directory.
+        res = run(["build"], cwd=app1)
+        assert res.returncode == 0, res.stderr
+        assert "Fresh app1 v0.1.0 (dev)" in res.stderr
+        assert not (app1 / "target").exists()
+        assert bin1.is_file()
+
+        # Editing a shared library rebuilds both dependent members.
+        (shared / "src" / "lib.rs").write_text(
+            "pub fn value() -> i32 { 50 }\n"
+            "#[test]\nfn shared_test() { assert_eq!(value(), 50); }\n"
+        )
+        res = run(["build"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "Compiling app1 v0.1.0 (dev)" in res.stderr
+        assert "Compiling app2 v0.1.0 (dev)" in res.stderr
+        res = run(["run", "-p", "app1"], cwd=tmp)
+        assert res.stdout == "51\n"
+
+        # Workspace tests run for every member.
+        res = run(["test"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "shared::shared_test ... ok" in res.stdout
+        assert "app1::app1_test ... ok" in res.stdout
+        assert "app2::app2_test ... ok" in res.stdout
+        res = run(["test", "-p", "app1"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "app1::app1_test ... ok" in res.stdout
+        assert "app2::app2_test" not in res.stdout
+
+        res = run(["clean"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert not (tmp / "target").exists()
+
+
 def test_profile_options():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -708,6 +882,8 @@ def main():
         test_check_features,
         test_test_harness,
         test_targets_wasm_and_verilog,
+        test_cache_lockfile_and_dep_rebuild,
+        test_workspaces,
         test_profile_options,
         test_language_without_provider,
         test_cfabric_override_and_run_args,

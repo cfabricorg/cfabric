@@ -31,6 +31,13 @@ typedef struct CfPkgTarget {
     size_t runner_count;
 } CfPkgTarget;
 
+typedef struct {
+    char **members;
+    size_t member_count;
+    char **exclude;
+    size_t exclude_count;
+} CfPkgWorkspace;
+
 typedef struct CfPkgManifest {
     char *name;
     char *version;
@@ -48,6 +55,9 @@ typedef struct CfPkgManifest {
     size_t target_count;
     CfPkgProfile *profiles;
     size_t profile_count;
+    int has_package;
+    int has_workspace;
+    CfPkgWorkspace workspace;
 } CfPkgManifest;
 
 typedef struct CfPkgManifestError {

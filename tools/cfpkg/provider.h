@@ -39,6 +39,7 @@ typedef struct CfPkgBuildRequest {
     size_t feature_count;
     const struct CfPkgTarget *target;
     const char *cfabric_path;
+    const char *target_dir;  /* absolute package/workspace target directory */
     const char *output_path; /* NULL when check_only is set */
     int check_only;
     int test_mode;

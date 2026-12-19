@@ -100,19 +100,23 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
     const CfPkgTarget *target = request->target;
     const char *backend = target && target->backend ? target->backend : "native";
     int test_mode = request->test_mode;
-    if (!test_mode && strcmp(manifest->kind, "bin") != 0) {
+    if (!test_mode && !request->check_only &&
+        strcmp(manifest->kind, "bin") != 0) {
         if (error && error_size)
             snprintf(error, error_size,
                      "cannot build a library package as the root yet (use it as a path dependency)");
         return 1;
     }
 
-    char graph_path[512];
+    char graph_path[1024];
     graph_path[0] = '\0';
     int use_graph = graph && graph->node_count > 0;
     if (use_graph) {
-        if (cfpkg_mkdir_p("target/cfg", error, error_size) != 0) return 1;
-        snprintf(graph_path, sizeof(graph_path), "target/cfg/rust-crates.txt");
+        const char *base = request->target_dir ? request->target_dir : "target";
+        char cfg_dir[1024];
+        snprintf(cfg_dir, sizeof(cfg_dir), "%s/cfg", base);
+        if (cfpkg_mkdir_p(cfg_dir, error, error_size) != 0) return 1;
+        snprintf(graph_path, sizeof(graph_path), "%s/cfg/rust-crates.txt", base);
         if (write_crate_graph(graph, graph_path, error, error_size) != 0)
             return 1;
     }
