@@ -2275,9 +2275,10 @@ void cf_opt_netlist(void) {
         OPT_PASS(P_NULL, pass_null_checks(core, has_result_contracts));
         RUN_CAS_IF_DIRTY(core);
         if (!core->label_addresses) {
-            bool sroa_ch = false;
-            OPT_PASS(P_SROA, sroa_ch = pass_sroa(core));
-            if (sroa_ch) {
+            for (int si = 0; si < 4; si++) {
+                bool sroa_ch = false;
+                OPT_PASS(P_SROA, sroa_ch = pass_sroa(core));
+                if (!sroa_ch) break;
                 cf_core_mark_dirty(core);
                 RUN_CAS_IF_DIRTY(core);
             }
@@ -2341,9 +2342,10 @@ void cf_opt_netlist(void) {
                     continue;
                 }
                 RUN_CAS_IF_DIRTY(core);
-                bool sroa_ch = false;
-                OPT_PASS(P_SROA, sroa_ch = pass_sroa(core));
-                if (sroa_ch) {
+                for (int si = 0; si < 4; si++) {
+                    bool sroa_ch = false;
+                    OPT_PASS(P_SROA, sroa_ch = pass_sroa(core));
+                    if (!sroa_ch) break;
                     cf_core_mark_dirty(core);
                     RUN_CAS_IF_DIRTY(core);
                 }

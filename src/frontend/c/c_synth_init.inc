@@ -11,7 +11,7 @@ static void emit_zero_stack_bytes(uint32_t stack_off, uint32_t sz) {
         emit_node(OP_MEM_BLOCK, 0, 0, base, WIRE_NONE, WIRE_NONE, (int32_t)sz);
         return;
     }
-    if (cf_batches_object_ir() && sz > 4) {
+    if (cf_batches_object_ir() && sz > 64) {
         emit_node(OP_MEM_BLOCK, 0, 0, base, WIRE_NONE, WIRE_NONE, (int32_t)sz);
         return;
     }

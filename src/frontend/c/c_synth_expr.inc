@@ -227,7 +227,7 @@ static void emit_object_copy(uint16_t dst_addr, uint16_t src_addr, uint32_t byte
         emit_node(OP_MEM_BLOCK, 0, 0, dst_addr, src_addr, WIRE_NONE, (int32_t)bytes);
         return;
     }
-    if (ordinary && cf_batches_object_ir() && bytes > 4) {
+    if (ordinary && cf_batches_object_ir() && bytes > 64) {
         emit_node(OP_MEM_BLOCK, 0, 0, dst_addr, src_addr, WIRE_NONE, (int32_t)bytes);
         return;
     }
