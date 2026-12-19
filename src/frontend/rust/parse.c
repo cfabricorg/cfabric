@@ -65,6 +65,8 @@ typedef struct {
 static RsTypeAlias s_type_aliases[64];
 static size_t s_type_alias_count = 0;
 static const char *s_impl_self_name = NULL;
+static const RsTypeParam *s_active_tps = NULL;
+static size_t s_active_tp_count = 0;
 
 typedef struct {
     const char *name;
@@ -346,6 +348,22 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         return RS_TY_ARRAY;
     }
     RsTok id = expect(p, RS_TOK_ID);
+    if (s_active_tps && s_active_tp_count > 0) {
+        for (size_t i = 0; i < s_active_tp_count; i++) {
+            if (!s_active_tps[i].is_const &&
+                s_active_tps[i].len == id.text_len &&
+                memcmp(s_active_tps[i].name, id.text, id.text_len) == 0) {
+                if (match(p, RS_TOK_COLONCOLON)) {
+                    while (cur(p)->kind == RS_TOK_ID) {
+                        advance(p);
+                        if (!match(p, RS_TOK_COLONCOLON)) break;
+                    }
+                }
+                if (out_struct_id) *out_struct_id = -1;
+                return RS_TY_INFER;
+            }
+        }
+    }
     bool is_self_type = false;
     if ((s_impl_self_name || s_in_trait_body) &&
         id.text_len == 4 && memcmp(id.text, "Self", 4) == 0) {
@@ -2732,6 +2750,10 @@ static void parse_struct(RsParser *p) {
 
     RsStructField tmp[64];
     size_t count = 0;
+    const RsTypeParam *saved_tps = s_active_tps;
+    size_t saved_tp_count = s_active_tp_count;
+    s_active_tps = tp_count > 0 ? tps : NULL;
+    s_active_tp_count = tp_count;
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
         if (count >= 64) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
@@ -2808,6 +2830,8 @@ static void parse_struct(RsParser *p) {
         if (!match(p, RS_TOK_COMMA)) break;
     }
     expect(p, RS_TOK_RBRACE);
+    s_active_tps = saved_tps;
+    s_active_tp_count = saved_tp_count;
 
     RsStructDef sd;
     memset(&sd, 0, sizeof(sd));
