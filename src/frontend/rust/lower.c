@@ -380,6 +380,41 @@ static void assignment(Lower *l, const RsStmt *s) {
             t = field_type(&l->mod->structs[t.id].fields[index]);
         }
         if (s->u.assign_s.index) {
+            if (t.kind == RS_TY_STRUCT && t.id >= 0 && (size_t)t.id < l->mod->struct_count) {
+                const RsStructDef *sd = &l->mod->structs[t.id];
+                char dm[192];
+                size_t ctl = sd->name_len < 80 ? sd->name_len : 80;
+                static const char *const k_deref[2] = { "deref_mut", "deref" };
+                for (int di = 0; di < 2; di++) {
+                    size_t dnl = strlen(k_deref[di]);
+                    memcpy(dm, sd->name, ctl);
+                    dm[ctl] = '_';
+                    dm[ctl + 1] = '_';
+                    memcpy(dm + ctl + 2, k_deref[di], dnl);
+                    int dcid = -1;
+                    for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
+                        if (l->mod->fns[fi].name_len == ctl + 2 + dnl &&
+                            !memcmp(l->mod->fns[fi].name, dm, ctl + 2 + dnl)) {
+                            dcid = (int)fi;
+                            break;
+                        }
+                    }
+                    if (dcid >= 0) {
+                        const RsFn *dfn = &l->mod->fns[dcid];
+                        Type dret = type(dfn->ret_type, dfn->ret_struct_id);
+                        if (dret.kind == RS_TY_SLICE) {
+                            Wire dst = frame(l, dret);
+                            Wire args[2] = { dst, offset(addr, off) };
+                            call(l, false, dcid, scalar(RS_TY_VOID), args, 2);
+                            Value sl = fetch(l, dret, dst, 0);
+                            addr = sl.w;
+                            off = 0;
+                            t = dret;
+                            break;
+                        }
+                    }
+                }
+            }
             t = element(l, t);
             addr = indexed(l, offset(addr, off), t, expression(l, s->u.assign_s.index).w);
             off = 0;
