@@ -754,6 +754,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = recv->struct_id;
             break;
         }
+        if (recv->type == RS_TY_SLICE &&
+            e->u.method_call.args.count == 1 &&
+            ((e->u.method_call.name_len == 15 &&
+              memcmp(e->u.method_call.name, "copy_from_slice", 15) == 0) ||
+             (e->u.method_call.name_len == 16 &&
+              memcmp(e->u.method_call.name, "clone_from_slice", 16) == 0))) {
+            e->type = RS_TY_VOID;
+            e->struct_id = -1;
+            break;
+        }
         if (recv->type == RS_TY_ARRAY &&
             e->u.method_call.args.count == 0 &&
             ((e->u.method_call.name_len == 8 &&
