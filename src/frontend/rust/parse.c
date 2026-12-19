@@ -1394,6 +1394,27 @@ static RsExpr *parse_primary(RsParser *p) {
         } else {
             fn.body.tail = parse_expr(p);
         }
+        const char *cap_names[4] = {0};
+        size_t cap_lens[4] = {0};
+        RsTypeKind cap_types[4] = {0};
+        int cap_sids[4] = {0};
+        size_t cap_count = 0;
+        collect_captures_block(&fn.body, tmp, pcount, cap_names, cap_lens,
+                               cap_types, cap_sids, &cap_count);
+        for (size_t ci = 0; ci < cap_count && pcount < 16; ci++) {
+            tmp[pcount++] = (RsParam){
+                .name = cap_names[ci],
+                .name_len = cap_lens[ci],
+                .type = (cap_types[ci] == RS_TY_INFER) ? RS_TY_I64 : cap_types[ci],
+                .struct_id = cap_sids[ci],
+                .span = tok.span
+            };
+        }
+        fn.param_count = pcount;
+        if (pcount > 0) {
+            fn.params = (RsParam *)rs_alloc(&p->mod->arena, pcount * sizeof(RsParam));
+            memcpy(fn.params, tmp, pcount * sizeof(RsParam));
+        }
         s_parse_local_count = saved_locals;
         push_fn(p->mod, fn);
         RsExpr *ref = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);

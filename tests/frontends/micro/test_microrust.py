@@ -2154,6 +2154,19 @@ def test_method_closure_param_mono():
     """, expect_out="42")
 
 
+def test_capturing_inline_closure_mono():
+    run_rs("""
+        fn apply<F>(f: F, x: i32) -> i32 {
+            f(x) as i32
+        }
+        fn main() -> i32 {
+            let bias: i32 = 2;
+            println!("{}", apply(|v: i32| -> i32 { v * 2 + bias }, 20));
+            0
+        }
+    """, expect_out="42")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2200,6 +2213,7 @@ def main():
     test_checked_arith_methods()
     test_closure_param_monomorphization()
     test_method_closure_param_mono()
+    test_capturing_inline_closure_mono()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
