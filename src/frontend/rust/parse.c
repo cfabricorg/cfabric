@@ -67,6 +67,8 @@ static size_t s_type_alias_count = 0;
 static const char *s_impl_self_name = NULL;
 static const RsTypeParam *s_active_tps = NULL;
 static size_t s_active_tp_count = 0;
+static const RsTypeParam *s_active_fn_tps = NULL;
+static size_t s_active_fn_tp_count = 0;
 
 typedef struct {
     int struct_id;
@@ -422,6 +424,22 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         return RS_TY_ARRAY;
     }
     RsTok id = expect(p, RS_TOK_ID);
+    if (s_active_fn_tps && s_active_fn_tp_count > 0) {
+        for (size_t i = 0; i < s_active_fn_tp_count; i++) {
+            if (!s_active_fn_tps[i].is_const &&
+                s_active_fn_tps[i].len == id.text_len &&
+                memcmp(s_active_fn_tps[i].name, id.text, id.text_len) == 0) {
+                if (match(p, RS_TOK_COLONCOLON)) {
+                    while (cur(p)->kind == RS_TOK_ID) {
+                        advance(p);
+                        if (!match(p, RS_TOK_COLONCOLON)) break;
+                    }
+                }
+                if (out_struct_id) *out_struct_id = -1;
+                return RS_TY_INFER;
+            }
+        }
+    }
     if (s_active_tps && s_active_tp_count > 0) {
         for (size_t i = 0; i < s_active_tp_count; i++) {
             if (!s_active_tps[i].is_const &&
@@ -3756,6 +3774,13 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     }
     expect(p, RS_TOK_LPAREN);
 
+    const RsTypeParam *saved_fn_tps = s_active_fn_tps;
+    size_t saved_fn_tp_count = s_active_fn_tp_count;
+    if (tp_count > 0) {
+        s_active_fn_tps = tps;
+        s_active_fn_tp_count = tp_count;
+    }
+
     RsParam tmp[64];
     size_t param_count = 0;
     if (cur(p)->kind != RS_TOK_RPAREN) {
@@ -3838,6 +3863,24 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
             const char *resolved_trait = wtrait.text;
             size_t resolved_trait_len = wtrait.text_len;
             resolve_trait_bound(wtrait, &resolved_trait, &resolved_trait_len);
+            if (cur(p)->kind == RS_TOK_LT) {
+                int adepth = 1;
+                advance(p);
+                while (adepth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                    if (cur(p)->kind == RS_TOK_LT) adepth++;
+                    else if (cur(p)->kind == RS_TOK_GT) adepth--;
+                    else if (cur(p)->kind == RS_TOK_SHR) {
+                        if (adepth >= 2) adepth -= 2;
+                        else {
+                            p->lex.cur.kind = RS_TOK_GT;
+                            p->lex.cur.text_len = 1;
+                            adepth = 0;
+                            break;
+                        }
+                    }
+                    advance(p);
+                }
+            }
             int idx = find_type_param(tps, tp_count, wtp.text, wtp.text_len);
             if (idx >= 0) {
                 tps[idx].trait_bound = resolved_trait;
@@ -3845,6 +3888,13 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
             }
             if (!match(p, RS_TOK_COMMA)) break;
         }
+    }
+
+    if (tp_count > 0 && prefix && prefix_len > 0) {
+        skip_parser_braces(p);
+        s_active_fn_tps = saved_fn_tps;
+        s_active_fn_tp_count = saved_fn_tp_count;
+        return;
     }
 
     RsFn fn;
@@ -3888,6 +3938,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     }
     parse_block(p, &fn.body);
     s_parse_local_count = saved_locals;
+    s_active_fn_tps = saved_fn_tps;
+    s_active_fn_tp_count = saved_fn_tp_count;
     push_fn(p->mod, fn);
 }
 
