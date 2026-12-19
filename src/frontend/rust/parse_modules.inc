@@ -1027,6 +1027,15 @@ static void mg_resolve_imports(RsModule *mod) {
         for (int i = 0; i < s_mg.use_count; i++) {
             RsMgUse *use = &s_mg.uses[i];
             if (use->resolved) continue;
+            if (use->seg_count > 0 &&
+                (mg_text_eq(use->segs[0], use->lens[0], "core") ||
+                 (mg_text_eq(use->segs[0], use->lens[0], "alloc") &&
+                  !(g_cf.cli_flags & CLI_VERILOG)))) {
+                use->resolved = 1;
+                progress++;
+                remaining--;
+                continue;
+            }
             char error[192];
             error[0] = '\0';
             RsMgResolved target;

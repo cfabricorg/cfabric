@@ -1782,6 +1782,25 @@ def test_macro_rules_nested_parens():
     )
 
 
+def test_use_core_and_alloc_imports():
+    run_rs(
+        """
+        use core::{
+            cmp::PartialEq,
+            default::Default,
+            mem::{replace, swap},
+        };
+        use alloc::vec::Vec;
+
+        fn main() -> i32 {
+            println!("ok");
+            0
+        }
+        """,
+        expect_out="ok",
+    )
+
+
 def test_direct_ir():
     # C keywords are ordinary Rust identifiers. Neither the C lexer nor
     # the C synthesizer should run for any of the Rust language aliases.
@@ -1925,6 +1944,7 @@ def main():
     test_lifetime_syntax_erasure()
     test_array_trait_impl_parse()
     test_macro_rules_nested_parens()
+    test_use_core_and_alloc_imports()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
