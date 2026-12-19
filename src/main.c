@@ -1424,11 +1424,19 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
     if ((g_cf.cli_flags & CLI_HOSTED_EXE) && !cf_target_windows() &&
         (g_cf.target_arch != ARCH_ARM64 || uses_macho_objects() ||
          (g_cf.cli_flags & CLI_GC_FUNCTIONS) || self_contained_elf_arm64_exe())) {
-        bool self_x64 = hosted_image_language(lang) && !rt_core && !g_self_contained_shared &&
-                        ((self_contained_macho_x64_exe() &&
-                          !(g_cf.cli_flags & CLI_GC_FUNCTIONS)) ||
-                         self_contained_elf_x64_exe()) &&
-                        !(g_cf.par_threads > 0 && !g_cf.par_unroll);
+        bool internal_x64 = rt_core && !g_linker_force_system &&
+                            !g_self_contained_shared &&
+                            !(g_cf.par_threads > 0 && !g_cf.par_unroll) &&
+                            (lang == CF_LANG_C || lang == CF_LANG_TS ||
+                             lang == CF_LANG_WRENNATIVE) &&
+                            (self_contained_macho_x64_exe() ||
+                             self_contained_elf_x64_exe());
+        bool self_x64 = (hosted_image_language(lang) && !rt_core && !g_self_contained_shared &&
+                         ((self_contained_macho_x64_exe() &&
+                           !(g_cf.cli_flags & CLI_GC_FUNCTIONS)) ||
+                          self_contained_elf_x64_exe()) &&
+                         !(g_cf.par_threads > 0 && !g_cf.par_unroll)) ||
+                        internal_x64;
         if (!self_x64) {
             g_cf.cli_flags &= ~CLI_HOSTED_EXE;
             g_cf.cli_flags |= CLI_HOSTED_OBJ;
@@ -1720,8 +1728,10 @@ static int write_hosted(const char *input, const char *output, bool object,
     bool elf_image = !object && self_ok && self_contained_elf_arm64_exe() && !shared_image && !elf_shared &&
                      !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     /* Match the fixup mode selected by hosted_pending_begin. */
-    bool x64_image = !object && (g_cf.cli_flags & CLI_HOSTED_EXE) && self_contained_macho_x64_exe();
-    bool elf_x64 = !object && (g_cf.cli_flags & CLI_HOSTED_EXE) && self_contained_elf_x64_exe();
+    bool x64_image = !object && !internal_core && (g_cf.cli_flags & CLI_HOSTED_EXE) &&
+                     self_contained_macho_x64_exe();
+    bool elf_x64 = !object && !internal_core && (g_cf.cli_flags & CLI_HOSTED_EXE) &&
+                   self_contained_elf_x64_exe();
     bool macho_image = !object && self_ok && self_contained_macho_exe() &&
                        !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     if (!object && !shared_image && !x64_shared_image && !x64_image && !elf_image &&
@@ -1848,6 +1858,9 @@ static int write_hosted(const char *input, const char *output, bool object,
         if ((internal_kind == HOST_OBJ_X64_MACHO || internal_kind == HOST_OBJ_X64_ELF) &&
             (host_lang == CF_LANG_WRENNATIVE || host_lang == CF_LANG_C)) {
 #if CF_LEGACY_MICRO
+            uint32_t saved_flags = g_cf.cli_flags;
+            g_cf.cli_flags = (g_cf.cli_flags & ~(CLI_HOSTED_OBJ | CLI_DEBUG | CLI_GC_FUNCTIONS)) |
+                             CLI_HOSTED_EXE;
             rc = compile_core_fused(input, host_lang);
             if (rc == 0) {
                 if (internal_kind == HOST_OBJ_X64_MACHO) {
@@ -1860,6 +1873,7 @@ static int write_hosted(const char *input, const char *output, bool object,
                 }
                 if (rc == 0) chmod(binary, 0755);
             }
+            g_cf.cli_flags = saved_flags;
 #else
             rc = 1;
 #endif
