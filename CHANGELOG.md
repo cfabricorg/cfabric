@@ -22,6 +22,13 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **s390x target (IBM z/Architecture, Linux and z/OS)**:
+  - Added `--arch=s390x`/`--arch=s390`/`--arch=systemz`, `--target=s390x-linux` and `--target=s390x-zos`, a big-endian LP64 data model, and spill-all register partitioning.
+  - Added `src/arch/s390x_enc.c` (RR/RRE/RX/RXY/RSY/RI/RIL/SS/RISBG encoders, diffed byte-for-byte against `llvm-mc` for 51 instructions) and `src/arch/bitstream_s390x.c` (integer netlist emitter, literal-pool addressing, `r2`-`r6` calling convention, variadic `va_list`, 8/16/32/64-bit memory, switches, alloca, bulk copies).
+  - Added `src/arch/elf64_s390x.c`: static Linux ELF64 `ET_EXEC` images with a syscall `_start`, `ET_REL` objects with `.rela.text`/`.rela.data`, initialised `.data`, `R_390_64`/`R_390_PLT32DBL` relocations, and z/OS non-XPLINK OS-linkage objects with an OS-linkage `main` wrapper.
+  - z/OS narrow character and string literals are translated to EBCDIC (IBM-1047) at lex time (`src/arch/s390x_ebcdic.h`), so `"Hello, world!"` becomes `C8 85 93 93 96 6B 40 A6 96 99 93 84 5A` and `'A'` becomes `0xC1`; `char` is unsigned. Wide strings keep UTF.
+  - Added `tests/s390x_sim.py` (interpreter for the emitted subset), `tests/test_s390x_enc.py`, `tests/test_s390x_object.py`, `tests/test_s390x_image.py`, and `make test-s390x`; documented in `docs/s390x-target.md` and the target roadmap. Floating point, SIMD, atomics, TLS, register allocation, dynamic linking and z/OS XPLINK remain future work.
+
 - **IA-32 MS-DOS protected-mode target (`--target=i386-dos`)**:
   - Added a compact MZ `.EXE` writer and real-mode startup stub (`src/arch/bm_x86.c`, `src/arch/dos32_stub.asm`/`.inc`, `tools/gen_dos32_stub.py`) that loads a command-line ROM file (default `GAME.GB`) into a reserved 64 KiB conventional-memory window, patches a GDT whose selector bases equal the load-segment linear address, performs a direct ring-0 `CR0.PE` switch (no DPMI host required), enters 32-bit protected mode at offset `0x700`, and cleanly returns to real mode to restore VGA text mode and terminate via `INT 21h AH=4Ch`.
   - Added DOS32 fixup relocation support to the IA-32 emitter so code, string-pool, data-arena and absolute labels are patched as offsets relative to the load base.

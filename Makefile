@@ -83,6 +83,9 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/bitstream_or1k.c \
              src/arch/bm_or1k.c \
              src/arch/elf32_or1k.c \
+             src/arch/bitstream_s390x.c \
+             src/arch/s390x_enc.c \
+             src/arch/elf64_s390x.c \
              src/arch/elf32_riscv.c \
              src/arch/bitstream_xtensa.c \
              src/arch/xtensa_enc.c \
@@ -173,6 +176,7 @@ endif
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
         test-rv32-qemu test-rv32-object test-ppc32-qemu test-ppc32-object \
         test-mips32-qemu test-mips32-object test-or1k-qemu \
+        test-s390x test-s390x-enc test-s390x-image test-s390x-object \
         test-coverage test-coverage-run \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren test-wrenvm test-wren-native bench-wren \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
@@ -417,6 +421,20 @@ test-arm32-object: $(TARGET)
 	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
 
 test-arm32: test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object
+
+# s390x: encoder diff against llvm-mc, ELF64 object structure, and image runs
+# under the in-tree interpreter (no qemu-s390x user mode on macOS).
+test-s390x-enc: $(TARGET)
+	@python3 tests/test_s390x_enc.py; rc=$$?; \
+	if [ $$rc -ne 0 ] && [ $$rc -ne 77 ]; then exit $$rc; fi
+
+test-s390x-object: $(TARGET)
+	@python3 tests/test_s390x_object.py
+
+test-s390x-image: $(TARGET)
+	@python3 tests/test_s390x_image.py
+
+test-s390x: test-s390x-enc test-s390x-object test-s390x-image
 
 # Cross-target coverage matrix (tests/coverage/target_matrix.py): compile every
 # tests/programs program on every 32-bit target, or run them under QEMU with

@@ -19,7 +19,7 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | Xtensa | Xtensa LX6/LX7 | experimental |
 | PowerPC | **PPC32** | experimental - bare-metal, FP, object output, atomics (see [`ppc32-target.md`](ppc32-target.md)) |
 | MIPS | **MIPS32** | experimental - bare-metal, FP, object output, atomics (see [`mips32-target.md`](mips32-target.md)) |
-| s390x | - | not started |
+| s390x | **s390x (Linux and z/OS)** | experimental - ELF64 Linux image/object, z/OS OS-linkage object, integer subset (see [`s390x-target.md`](s390x-target.md)) |
 | SPARC32 / SPARC64 | - | not started |
 | LoongArch | - | not started |
 | OpenRISC | **OpenRISC 1000 (or1k)** | experimental - bare-metal, FP, object output, atomics (see [`or1k-target.md`](or1k-target.md)) |
@@ -138,6 +138,22 @@ Remaining:
 - [ ] Register allocation for double-precision FP wires (Flip-Flops and f32
       wires are coloured; the FPU shares the GPR file).
 
+## s390x backlog
+
+Done: integer emitter, spill-all framing, internal `r2`-`r6` calling
+convention, Linux static ELF64 image with a syscall `_start`, ET_REL object
+with `.rela.text`/`.rela.data`, literal-pool address materialisation,
+variadic `va_list`, z/OS OS-linkage external calls and IBM-1047 EBCDIC
+conversion of narrow character/string literals.
+
+Remaining:
+- [ ] Floating point (f32/f64 arithmetic, conversions, FP `printf`).
+- [ ] SIMD/vector facility, 128-bit integers, inline assembly, TLS.
+- [ ] Atomics (`CS`/`CSG`, `LAAG`, ...).
+- [ ] Register allocation (the emitter is spill-all).
+- [ ] Dynamic linking (`PT_INTERP`, PLT/GOT, `__libc_start_main`); use `-c`.
+- [ ] z/OS XPLINK linkage and `CEESTART`/`EDCXPRLG` startup.
+
 ## Current focus
 
 All five 32-bit QEMU targets - ARM32 (A32 and Thumb), RV32, PPC32, MIPS32 and
@@ -156,7 +172,9 @@ reports.
 3. **MIPS32** - done for the first pass (bare-metal, FP, object output,
    atomics).
 4. **OpenRISC 1000** - done for the first pass (bare-metal, FP, object
-   output, atomics); next **MIPS64, PPC64, SPARC32/64, s390x, LoongArch64**.
+   output, atomics); **s390x** - done for the first pass (Linux/z\/OS ELF64
+   images and objects, EBCDIC literals); next **MIPS64, PPC64, SPARC32/64,
+   LoongArch64**.
 4. **AVR, SH4** and the legacy targets only when a concrete use case appears.
 
 ## Adding a target - the checklist

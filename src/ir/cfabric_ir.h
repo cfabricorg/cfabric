@@ -210,6 +210,7 @@
 #define ARCH_OR1K         18  /* OpenRISC 1000 (big-endian): ILP32 */
 #define ARCH_JVM          19  /* JVM: classfile v49, shadow-heap C99 subset */
 #define ARCH_LLVM         20  /* Readable LP64 LLVM IR for Clang. */
+#define ARCH_S390X        21  /* IBM z/Architecture (big-endian LP64): Linux, z/OS */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -243,6 +244,7 @@ enum CfTargetOs {
     CF_OS_OPENBSD,
     CF_OS_DRAGONFLY,
     CF_OS_DOS,
+    CF_OS_ZOS,       /* z/OS UNIX System Services (ELF64, OS linkage) */
 };
 
 #if defined(__APPLE__)
@@ -1233,7 +1235,8 @@ static inline bool cf_target_ilp32(void) {
 /* Byte order of the target's multi-byte scalars. */
 static inline bool cf_target_big_endian(void) {
     return g_cf.target_arch == ARCH_M68K || g_cf.target_arch == ARCH_PPC32 ||
-           g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K;
+           g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K ||
+           g_cf.target_arch == ARCH_S390X;
 }
 
 /* Integers wider than the target's native word are lowered to a small
@@ -1312,6 +1315,7 @@ static inline const char *cf_elf_interp_path(void) {
         if (g_cf.target_arch == ARCH_PPC32) return "/lib/ld.so.1";
         if (g_cf.target_arch == ARCH_MIPS32) return "/lib/ld.so.1";
         if (g_cf.target_arch == ARCH_OR1K) return "/lib/ld.so.1";
+        if (g_cf.target_arch == ARCH_S390X) return "/lib/ld64.so.1";
         return "/lib64/ld-linux-x86-64.so.2";
     }
 }
@@ -1342,7 +1346,11 @@ static inline bool cf_wchar_is_unsigned(void) {
 static inline bool cf_wint_is_unsigned(void) {
     return g_cf.target_os != CF_OS_DARWIN;
 }
-static inline bool cf_char_is_unsigned(void) { return cf_target_ilp32() || cf_target_aapcs64_unsigned(); }
+static inline bool cf_char_is_unsigned(void) {
+    /* s390x Linux and z/OS both define plain char as unsigned. */
+    if (g_cf.target_arch == ARCH_S390X) return true;
+    return cf_target_ilp32() || cf_target_aapcs64_unsigned();
+}
 
 static inline bool cf_batches_object_ir(void) {
     if (!(g_cf.cli_flags & CLI_HOSTED_OBJ) || g_cf.par_threads) return false;
@@ -1371,7 +1379,7 @@ static inline bool cf_bulk_mem_ok(void) {
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
            g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_LLVM || g_cf.target_arch == ARCH_ARM32 ||
            g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 ||
-           g_cf.target_arch == ARCH_OR1K;
+           g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_S390X;
 }
 
 /* Computed goto (`&&label`, `goto *p`) needs the backend to materialise a code
@@ -1382,6 +1390,7 @@ static inline bool cf_computed_goto_ok(void) {
            g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_ARM32 ||
            g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_MIPS32 ||
            g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_OR1K ||
+           g_cf.target_arch == ARCH_S390X ||
            g_cf.target_arch == ARCH_JVM || g_cf.target_arch == ARCH_LLVM;
 }
 
@@ -1916,6 +1925,40 @@ void     cf_bitstream_emit_rv32(void);
 void     cf_bitstream_emit_ppc32(void);
 void     cf_bitstream_emit_mips32(void);
 void     cf_bitstream_emit_or1k(void);
+void     cf_bitstream_emit_s390x(void);
+
+/* s390x fixup kinds.  BRANCH and RESOLVED are emitter-internal; the rest are
+ * consumed by the ELF writer.  POOL_* fixups point at one 8-byte literal-pool
+ * slot holding an address, CALL_* at a BRASL displacement field. */
+#define CF_S390X_FIX_BRANCH       0u
+#define CF_S390X_FIX_CORE_CALL    1u
+#define CF_S390X_FIX_EXTERN_CALL  2u
+#define CF_S390X_FIX_POOL_STR     3u
+#define CF_S390X_FIX_POOL_GLOB    4u
+#define CF_S390X_FIX_POOL_CORE    5u
+#define CF_S390X_FIX_POOL_LABEL   6u
+#define CF_S390X_FIX_POOL_TEXT    7u
+#define CF_S390X_FIX_POOL_ZERO    8u
+#define CF_S390X_FIX_RESOLVED     9u
+
+typedef struct {
+    uint32_t off;
+    uint32_t target;
+    uint8_t  kind;
+} CfS390xFixup;
+
+typedef struct { uint16_t wire; uint8_t size; } S390xArg;
+typedef struct { uint32_t off; uint32_t slot; } S390xLarl;
+typedef struct { uint32_t off; uint32_t target; uint8_t kind; } S390xPool;
+
+uint32_t cf_s390x_fixup_count(void);
+void     cf_s390x_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind,
+                            uint32_t *target);
+uint32_t cf_s390x_label_offset(uint32_t id);
+int      cf_s390x_write_elf_object(const char *path);
+void     cf_bm_s390x_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
+                               uint32_t entry_off, uint32_t init_off, bool has_init,
+                               const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
 /* OpenRISC fixup records, consumed by the ELF32 OR1K object writer. */
 enum CfOr1kFixup {
     CF_OR1K_FIX_BRANCH = 0, /* intra-core l.bf/l.bnf, resolved by the emitter */

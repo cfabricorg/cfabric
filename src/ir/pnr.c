@@ -1394,9 +1394,9 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                target_arch == ARCH_I8086 || target_arch == ARCH_PDP11 ||
                target_arch == ARCH_ARM32 || target_arch == ARCH_RV32 ||
                target_arch == ARCH_PPC32 || target_arch == ARCH_MIPS32 ||
-               target_arch == ARCH_OR1K) {
-        /* 8-bit targets (Z80/6502), M68K, 8086, PDP-11 and the first ARM32 and
-         * RV32 milestones: spill all locals to frame slots. */
+               target_arch == ARCH_OR1K || target_arch == ARCH_S390X) {
+        /* 8-bit targets (Z80/6502), M68K, 8086, PDP-11, s390x and the first
+         * ARM32/RV32 milestones: spill all locals to frame slots. */
         for (uint16_t idx = 0; idx < core->num_locals; idx++) {
             uint16_t s = slot_order[idx];
             if (!slot_used[s]) continue;

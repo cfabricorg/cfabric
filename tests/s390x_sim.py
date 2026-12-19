@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Minimal s390x user-mode interpreter for CFabric's ELF64 images.
+
+This is a test harness, not an emulator: it implements exactly the integer
+instruction subset the s390x bitstream emitter produces, plus the Linux
+syscalls used by the freestanding entry stub (read/write/exit_group).  It lets
+the backend be exercised on hosts without qemu-s390x (macOS has no user-mode
+QEMU build) and doubles as executable documentation of the ABI.
+
+Usage: s390x_sim.py <elf> [args...]
+Exit status is the guest exit code; guest stdout goes to stdout.
+"""
+import struct
+import sys
+
+MASK64 = (1 << 64) - 1
+MEMSIZE = 128 << 20
+MASKMEM = MEMSIZE - 1
+
+
+def s64(v):
+    v &= MASK64
+    return v - (1 << 64) if v & (1 << 63) else v
+
+
+class CPU:
+    def __init__(self, image, argv):
+        self.mem = bytearray(MEMSIZE)
+        self.r = [0] * 16
+        self.cc = 0
+        self.pc = 0
+        self.out = bytearray()
+        self.stdin = b""
+        self.load(image)
+        sp = 0x800000
+        argc = len(argv)
+        self.store64(sp, argc)
+        for i, a in enumerate(argv):
+            self.store64(sp + 8 + 8 * i, self.alloc(a.encode() + b"\0"))
+        self.store64(sp + 8 + 8 * argc, 0)
+        self.r[15] = sp
+
+    # ---- memory ---------------------------------------------------------
+    def alloc(self, data):
+        addr = getattr(self, "heap", 0x4000000)
+        self.mem[addr:addr + len(data)] = data
+        self.heap = addr + len(data) + 16
+        return addr
+
+    def load(self, data):
+        if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 2:
+            raise SystemExit("not a big-endian ELF64 image")
+        e_entry, e_phoff, e_shoff, = struct.unpack_from(">QQQ", data, 24)
+        e_phnum = struct.unpack_from(">H", data, 56)[0]
+        self.pc = e_entry
+        for i in range(e_phnum):
+            off = e_phoff + i * 56
+            p_type, _, p_offset, p_vaddr, _, p_filesz, p_memsz, _ = \
+                struct.unpack_from(">IIQQQQQQ", data, off)
+            if p_type == 1 and p_filesz:
+                self.mem[p_vaddr:p_vaddr + p_filesz] = data[p_offset:p_offset + p_filesz]
+            if p_type == 1 and p_memsz > p_filesz:
+                self.mem[p_vaddr + p_filesz:p_vaddr + p_memsz] = b"\0" * (p_memsz - p_filesz)
+
+    def load8(self, a): return self.mem[a & MASKMEM]
+    def load16(self, a):
+        a &= MASKMEM
+        return (self.mem[a] << 8) | self.mem[a + 1]
+    def load32(self, a):
+        a &= MASKMEM
+        return int.from_bytes(self.mem[a:a + 4], "big")
+    def load64(self, a):
+        a &= MASKMEM
+        return int.from_bytes(self.mem[a:a + 8], "big")
+    def store8(self, a, v):
+        self.mem[a & MASKMEM] = v & 0xFF
+    def store16(self, a, v):
+        a &= MASKMEM
+        self.mem[a:a + 2] = (v & 0xFFFF).to_bytes(2, "big")
+    def store32(self, a, v):
+        a &= MASKMEM
+        self.mem[a:a + 4] = (v & 0xFFFFFFFF).to_bytes(4, "big")
+    def store64(self, a, v):
+        a &= MASKMEM
+        self.mem[a:a + 8] = (v & MASK64).to_bytes(8, "big")
+
+    # ---- instruction fetch ----------------------------------------------
+    def insn(self):
+        a = self.pc
+        op = self.load8(a)
+        if op in (0xA7, 0x07, 0x0D, 0x0A):
+            return op, a, self.load16(a + 2)
+        if op == 0xB9:
+            return op, a, self.load16(a + 2)
+        if op in (0xE3, 0xEB):
+            return op, a, self.load32(a + 2)
+        if op in (0xC0, 0xC2):
+            return op, a, self.load32(a + 2)
+        if op == 0xD2:
+            return op, a, self.load32(a + 2)
+        return op, a, 0
+
+    @staticmethod
+    def rxy_disp(lo):
+        b = (lo >> 12) & 0xFF
+        return b & 0xF, (b >> 4), ((lo >> 16) & 0xFF), lo & 0xFF
+
+    def run(self):
+        steps = 0
+        while True:
+            steps += 1
+            if steps > 20_000_000:
+                raise SystemExit("s390x_sim: instruction limit")
+            pc = self.pc
+            op = self.load8(pc)
+            if op == 0xA7:
+                self.c0_imm = None
+                self.exec_a7()
+            elif op == 0xB9:
+                self.exec_b9()
+            elif op == 0xE3:
+                self.exec_e3()
+            elif op == 0xEB:
+                self.exec_eb()
+            elif op == 0xC0:
+                self.exec_c0()
+            elif op == 0xC2:
+                self.exec_c2()
+            elif op == 0x07:
+                m = self.load8(pc + 1) >> 4
+                r = self.load8(pc + 1) & 15
+                self.pc += 2
+                if self.cond(m):
+                    self.pc = self.r[r]
+            elif op == 0x0D:
+                b = self.load8(pc + 1)
+                r1, r2 = b >> 4, b & 15
+                self.r[r1] = self.pc + 2
+                self.pc = self.r[r2]
+            elif op == 0x0A:
+                self.pc += 2
+                if not self.svc():
+                    return self.r[2] & 0xFF
+            else:
+                raise SystemExit(f"s390x_sim: unknown opcode {op:02x} at {pc:x}")
+
+    def svc(self):
+        nr = self.r[1]
+        if nr == 4:
+            self.out += bytes(self.mem[self.r[3]:self.r[3] + self.r[4]])
+            self.r[2] = self.r[4]
+            return True
+        if nr == 3:
+            n = self.r[4]
+            data = self.stdin[:n]
+            self.mem[self.r[3]:self.r[3] + len(data)] = data
+            self.r[2] = len(data)
+            return True
+        if nr in (1, 248):
+            return False
+        raise SystemExit(f"s390x_sim: syscall {nr} not implemented")
+
+    # ---- conditions -------------------------------------------------------
+    def cond(self, m):
+        cc = self.cc
+        return bool(m & (1 << (3 - cc)))
+
+    def setcc(self, v):
+        self.cc = v
+
+    # ---- RI (A7) ----------------------------------------------------------
+    def exec_a7(self):
+        pc = self.pc
+        b1 = self.load8(pc + 1)
+        r1, op2 = b1 >> 4, b1 & 15
+        imm = self.load16(pc + 2)
+        simm = imm - 0x10000 if imm & 0x8000 else imm
+        self.pc += 4
+        if op2 == 0x09: self.r[r1] = simm & MASK64
+        elif op2 == 0x0B:
+            self.r[r1] = (self.r[r1] + simm) & MASK64
+            self.setcc(0 if self.r[r1] == 0 else (1 if s64(self.r[r1]) < 0 else 2))
+        elif op2 == 0x0E:
+            self.setcc(0 if s64(self.r[r1]) == simm else (1 if s64(self.r[r1]) < simm else 2))
+        else:
+            raise SystemExit(f"s390x_sim: A7/{op2:x} not implemented")
+
+    # ---- RRE (B9) ---------------------------------------------------------
+    def exec_b9(self):
+        pc = self.pc
+        op2 = self.load8(pc + 1)
+        r1, r2 = self.load8(pc + 3) >> 4, self.load8(pc + 3) & 15
+        a, b = self.r[r1], self.r[r2]
+        self.pc += 4
+        if op2 == 0x04: self.r[r1] = b
+        elif op2 == 0x02: self.setcc(0 if a == 0 else 1); self.r[r1] = a
+        elif op2 == 0x08: self.r[r1] = (a + b) & MASK64
+        elif op2 == 0x09: self.r[r1] = (a - b) & MASK64
+        elif op2 == 0x0A: self.r[r1] = (a + b) & MASK64
+        elif op2 == 0x0B: self.r[r1] = (a - b) & MASK64
+        elif op2 == 0x0C: self.r[r1] = (s64(a) * s64(b)) & MASK64
+        elif op2 == 0x0D:
+            q, rem = divmod(s64(a), s64(b))
+            self.r[r1] = q & MASK64
+            self.r[0] = rem & MASK64
+        elif op2 == 0x87:
+            q, rem = divmod(a, b)
+            self.r[r1] = q & MASK64
+            self.r[0] = rem & MASK64
+        elif op2 == 0x86:
+            prod = self.r[r1 + 1] * b
+            self.r[r1] = (prod >> 64) & MASK64
+            self.r[r1 + 1] = prod & MASK64
+        elif op2 == 0x80: self.r[r1] = a & b
+        elif op2 == 0x81: self.r[r1] = a | b
+        elif op2 == 0x82: self.r[r1] = a ^ b
+        elif op2 == 0x20: self.setcc(0 if s64(a) == s64(b) else (1 if s64(a) < s64(b) else 2))
+        elif op2 == 0x21: self.setcc(0 if a == b else (1 if a < b else 2))
+        elif op2 == 0x14: self.r[r1] = s64(a) & 0xFFFFFFFF
+        elif op2 == 0x16: self.r[r1] = a & 0xFFFFFFFF
+        elif op2 == 0x06: self.r[r1] = ((a & 0xFF) ^ 0x80) - 0x80 & MASK64
+        elif op2 == 0x84: self.r[r1] = a & 0xFF
+        elif op2 == 0x07: self.r[r1] = ((a & 0xFFFF) ^ 0x8000) - 0x8000 & MASK64
+        elif op2 == 0x85: self.r[r1] = a & 0xFFFF
+        elif op2 == 0x83:
+            self.r[r1] = 64 if a == 0 else 63 - (a.bit_length() - 1)
+            self.setcc(0 if a == 0 else 1)
+        else:
+            raise SystemExit(f"s390x_sim: B9/{op2:02x} not implemented")
+
+    # ---- RXY (E3) ---------------------------------------------------------
+    def exec_e3(self):
+        pc = self.pc
+        op2 = self.load8(pc + 5)
+        r1, x2 = self.load8(pc + 1) >> 4, self.load8(pc + 1) & 15
+        lo = self.load32(pc + 2)
+        b = (lo >> 24) & 0xFF
+        b2 = b >> 4
+        d = ((b & 15) << 8) | ((lo >> 16) & 0xFF) | (((lo >> 8) & 0xFF) << 12)
+        if d & 0x80000: d -= 0x100000
+        addr = ((self.r[b2] if b2 else 0) + (self.r[x2] if x2 else 0) + d) & MASK64
+        self.pc += 6
+        if op2 == 0x04: self.r[r1] = self.load64(addr)
+        elif op2 == 0x24: self.store64(addr, self.r[r1])
+        elif op2 == 0x58: self.r[r1] = self.load32(addr)
+        elif op2 == 0x50: self.store32(addr, self.r[r1])
+        elif op2 == 0x90: self.r[r1] = self.load8(addr)
+        elif op2 == 0x91: self.r[r1] = self.load16(addr)
+        elif op2 == 0x77:
+            v = self.load8(addr); self.r[r1] = (v ^ 0x80) - 0x80 & MASK64
+        elif op2 == 0x15:
+            v = self.load16(addr); self.r[r1] = (v ^ 0x8000) - 0x8000 & MASK64
+        elif op2 == 0x14:
+            v = self.load32(addr); self.r[r1] = (v ^ 0x80000000) - 0x80000000 & MASK64
+        elif op2 == 0x16: self.r[r1] = self.load32(addr)
+        elif op2 == 0x72: self.store8(addr, self.r[r1])
+        elif op2 == 0x70: self.store16(addr, self.r[r1])
+        elif op2 == 0x71: self.r[r1] = addr
+        else:
+            raise SystemExit(f"s390x_sim: E3/{op2:02x} not implemented")
+
+    # ---- RSY (EB) ---------------------------------------------------------
+    def exec_eb(self):
+        pc = self.pc
+        op2 = self.load8(pc + 5)
+        b = self.load8(pc + 1)
+        r1, r3 = b >> 4, b & 15
+        lo = self.load32(pc + 2)
+        b2 = (lo >> 28) & 15
+        d = (((lo >> 24) & 15) << 8) | ((lo >> 16) & 0xFF) | (((lo >> 8) & 0xFF) << 12)
+        addr = ((self.r[b2] if b2 else 0) + d) & MASK64
+        self.pc += 6
+        sh = (self.r[b2] + d) & 63
+        val = self.r[r3]
+        if op2 == 0x0D: self.r[r1] = (val << sh) & MASK64
+        elif op2 == 0x0C: self.r[r1] = val >> sh
+        elif op2 == 0x0A: self.r[r1] = (s64(val) >> sh) & MASK64
+        else:
+            raise SystemExit(f"s390x_sim: EB/{op2:02x} not implemented")
+
+    # ---- RIL (C0/C2) ------------------------------------------------------
+    def exec_c0(self):
+        pc = self.pc
+        b1 = self.load8(pc + 1)
+        r1, op2 = b1 >> 4, b1 & 15
+        imm = self.load32(pc + 2)
+        self.pc += 6
+        if op2 == 0x01: self.r[r1] = s64(imm)
+        elif op2 == 0x08: self.r[r1] = (self.r[r1] & 0xFFFFFFFF) | (imm << 32)
+        elif op2 == 0x09: self.r[r1] = (self.r[r1] & 0xFFFFFFFF00000000) | imm
+        elif op2 == 0x00:
+            d = imm - (1 << 32) if imm & 0x80000000 else imm
+            self.r[r1] = (pc + 2 * d) & MASK64
+        elif op2 == 0x04:
+            d = imm - (1 << 32) if imm & 0x80000000 else imm
+            if self.cond(r1):
+                self.pc = pc + 2 * d
+        elif op2 == 0x05:
+            d = imm - (1 << 32) if imm & 0x80000000 else imm
+            self.r[r1] = pc + 6
+            self.pc = pc + 2 * d
+        else:
+            raise SystemExit(f"s390x_sim: C0/{op2:x} not implemented")
+
+    def exec_c2(self):
+        pc = self.pc
+        b1 = self.load8(pc + 1)
+        r1, op2 = b1 >> 4, b1 & 15
+        imm = self.load32(pc + 2)
+        simm = imm - (1 << 32) if imm & 0x80000000 else imm
+        self.pc += 6
+        if op2 == 0x08:
+            self.r[r1] = (self.r[r1] + simm) & MASK64
+            self.setcc(0 if self.r[r1] == 0 else (1 if s64(self.r[r1]) < 0 else 2))
+        elif op2 == 0x0C:
+            self.setcc(0 if s64(self.r[r1]) == simm else (1 if s64(self.r[r1]) < simm else 2))
+        elif op2 == 0x0E:
+            self.setcc(0 if self.r[r1] == (imm & MASK64) else (1 if self.r[r1] < imm else 2))
+        else:
+            raise SystemExit(f"s390x_sim: C2/{op2:x} not implemented")
+
+
+def main():
+    if len(sys.argv) < 2:
+        raise SystemExit(__doc__)
+    with open(sys.argv[1], "rb") as f:
+        cpu = CPU(f.read(), sys.argv[1:])
+    if hasattr(sys.stdin, "buffer"):
+        cpu.stdin = sys.stdin.buffer.read()
+    rc = cpu.run()
+    sys.stdout.buffer.write(cpu.out)
+    sys.stdout.flush()
+    raise SystemExit(rc)
+
+
+if __name__ == "__main__":
+    main()

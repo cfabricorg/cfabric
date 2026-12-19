@@ -141,9 +141,11 @@ uint16_t cf_ir_va_start(IPCore *core, uint16_t storage, int line) {
         }
         return va_base(VA_STACK, words * 2u);
     }
-    if (cf_target_windows()) {
-        /* Windows: va_list points at 8-byte argument slots, the homed
-         * register arguments first; the named parameters take the first. */
+    if (cf_target_windows() || g_cf.target_arch == ARCH_S390X) {
+        /* Windows and s390x: va_list points at 8-byte argument slots, the
+         * homed register arguments first and the caller's stack arguments
+         * directly after them (home+40 is slot 5).  The named parameters
+         * take the first slots, so the first vararg is at 8*num_params. */
         core->uses_va_start = true;
         return va_base(VA_STACK, 8u * core->num_params);
     }
@@ -235,6 +237,15 @@ uint16_t cf_ir_va_copy(IPCore *core, uint16_t storage, uint16_t source, int line
 uint16_t cf_ir_va_arg(uint16_t list, CType type, uint16_t *next_list, int line) {
     check_va_space(22, line);
     *next_list = WIRE_NONE;
+    if (g_cf.target_arch == ARCH_S390X) {
+        /* s390x variadic slots are eight bytes and the argument registers
+         * are homed in that same layout.  Big-endian: a 32-bit value sits in
+         * the low half of its slot (the high address), while a 64-bit value
+         * and a pointer occupy the whole slot. */
+        *next_list = va_add(list, va_int(8));
+        if (cf_type_size(type) <= 4u) return va_add(list, va_int(4));
+        return list;
+    }
     if (g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_MIPS32 ||
         g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
         g_cf.target_arch == ARCH_OR1K) {

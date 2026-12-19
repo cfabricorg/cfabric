@@ -87,6 +87,7 @@ static const char *arch_label(int arch) {
     if (arch == ARCH_PPC32) return "PPC32";
     if (arch == ARCH_MIPS32) return "MIPS32";
     if (arch == ARCH_OR1K) return "OpenRISC";
+    if (arch == ARCH_S390X) return "s390x";
     if (arch == ARCH_XTENSA) return "Xtensa/ESP32";
     if (arch == ARCH_Z80)    return "Z80";
     if (arch == ARCH_6502)   return "6502";
@@ -484,6 +485,7 @@ static const char *target_arch_name(int arch) {
     case ARCH_PPC32: return "powerpc";
     case ARCH_MIPS32: return "mips";
     case ARCH_OR1K: return "or1k";
+    case ARCH_S390X: return "s390x";
     case ARCH_WASM: return "wasm32";
     case ARCH_LLVM: return "llvm";
     case ARCH_XTENSA: return "xtensa";
@@ -502,6 +504,7 @@ static const char *target_os_name(int os) {
     case CF_OS_OPENBSD: return "openbsd";
     case CF_OS_DRAGONFLY: return "dragonfly";
     case CF_OS_DOS: return "dos";
+    case CF_OS_ZOS: return "zos";
     default: return "unknown";
     }
 }
@@ -538,6 +541,10 @@ static bool parse_arch_token(const char *s, int *arch, int *cpu) {
     }
     if (!strcmp(s, "or1k") || !strcmp(s, "openrisc")) {
         *arch = ARCH_OR1K; return true;
+    }
+    if (!strcmp(s, "s390x") || !strcmp(s, "s390") || !strcmp(s, "zarch") ||
+        !strcmp(s, "systemz")) {
+        *arch = ARCH_S390X; return true;
     }
     if (!strcmp(s, "wasm32") || !strcmp(s, "wasm")) {
         *arch = ARCH_WASM; return true;
@@ -579,6 +586,9 @@ static bool parse_os_token(const char *s, int *os, int *sel) {
     if (!strcmp(s, "dos") || !strcmp(s, "msdos")) {
         *os = CF_OS_DOS; *sel = OS_SEL_HOST; return true;
     }
+    if (!strcmp(s, "zos") || !strcmp(s, "z/os") || !strcmp(s, "os390")) {
+        *os = CF_OS_ZOS; *sel = OS_SEL_HOST; return true;
+    }
     return false;
 }
 
@@ -587,7 +597,7 @@ static void select_arch(int arch, int cpu) {
     if (arch == ARCH_X86)
         g_cf.target_cpu = cpu == CF_CPU_DEFAULT ? CF_CPU_X86_I386 : cpu;
     if (arch == ARCH_OR1K || arch == ARCH_MIPS32 || arch == ARCH_PPC32 ||
-        arch == ARCH_RV32 || arch == ARCH_ARM32)
+        arch == ARCH_RV32 || arch == ARCH_ARM32 || arch == ARCH_S390X)
         g_cf.cli_flags |= CLI_BARE_METAL;
 }
 
@@ -707,6 +717,7 @@ static bool native_object_target(void) {
            g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
            g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
            g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K ||
+           g_cf.target_arch == ARCH_S390X ||
            (g_cf.target_arch == ARCH_RV64 && !uses_macho_objects());
 }
 
@@ -1299,6 +1310,7 @@ static int write_hosted_object(const char *path) {
                : g_cf.target_arch == ARCH_PPC32 ? write_ppc32_object(path)
                : g_cf.target_arch == ARCH_MIPS32 ? write_mips32_object(path)
                : g_cf.target_arch == ARCH_OR1K ? write_or1k_object(path)
+               : g_cf.target_arch == ARCH_S390X ? cf_s390x_write_elf_object(path)
                : g_cf.target_arch == ARCH_RV64 && !uses_macho_objects()
                  ? cf_rv64_write_elf_object(path)
                : assemble_hosted_object(path);
@@ -2814,6 +2826,18 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--os=android") == 0) {
             g_cf.target_os = CF_OS_LINUX; g_os_sel = OS_SEL_ANDROID; continue;
         }
+        if (strcmp(a, "--arch=s390x") == 0 || strcmp(a, "--arch=s390") == 0 ||
+            strcmp(a, "--arch=systemz") == 0 ||
+            strcmp(a, "--target=s390x-linux") == 0 ||
+            strcmp(a, "--target=s390x-zos") == 0 ||
+            strcmp(a, "--target=s390x-ibm-zos") == 0) {
+            g_cf.target_arch = ARCH_S390X;
+            if (strstr(a, "zos") != NULL) g_cf.target_os = CF_OS_ZOS;
+            else if (g_cf.target_os != CF_OS_ZOS)
+                g_cf.target_os = CF_OS_LINUX;   /* s390x default: Linux */
+            g_cf.cli_flags |= CLI_BARE_METAL;
+            continue;
+        }
         if (strcmp(a, "--arch=or1k") == 0 || strcmp(a, "--arch=openrisc") == 0 ||
             strcmp(a, "--target=or1k-bare") == 0) {
             g_cf.target_arch = ARCH_OR1K;
@@ -3080,7 +3104,7 @@ int main(int argc, char **argv) {
      * object. */
     if ((g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
          g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 ||
-         g_cf.target_arch == ARCH_OR1K) &&
+         g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_S390X) &&
         ((g_cf.cli_flags & CLI_HOSTED) || shared))
         g_cf.cli_flags &= ~CLI_BARE_METAL;
     if (g_cf.target_os == CF_OS_DOS) {
@@ -3088,6 +3112,10 @@ int main(int argc, char **argv) {
             cf_die(0, "MS-DOS target requires --arch=i686 (IA-32 protected mode)");
         g_cf.cli_flags |= CLI_BARE_METAL;
     }
+    if (g_cf.target_os == CF_OS_ZOS && g_cf.target_arch == ARCH_S390X &&
+        !(g_cf.cli_flags & CLI_HOSTED_OBJ) && !parse_only)
+        cf_die(0, "z/OS output is an ELF64 object; use -c and link it with the "
+                  "z/OS C runtime (there is no standalone z/OS image startup)");
     bool special_output = gpu_mode || g_cf.target_arch == ARCH_WASM ||
                           g_cf.target_arch == ARCH_LLVM ||
                           g_cf.target_arch == ARCH_JVM ||
@@ -3917,6 +3945,13 @@ int main(int argc, char **argv) {
             if (g_cf.main_core_id < 0) cf_die(0, "--arch=arm32 requires main() or kmain()");
             uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;
             cf_bm_arm32_write_elf(out_path, g_cf.jit_buf, g_cf.jit_len,
+                                  g_cf.cores[g_cf.main_core_id].jit_offset,
+                                  init_off, g_cf.init_core_id >= 0,
+                                  (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
+        } else if (g_cf.target_arch == ARCH_S390X) {
+            if (g_cf.main_core_id < 0) cf_die(0, "--arch=s390x requires main() or kmain()");
+            uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;
+            cf_bm_s390x_write_elf(out_path, g_cf.jit_buf, g_cf.jit_len,
                                   g_cf.cores[g_cf.main_core_id].jit_offset,
                                   init_off, g_cf.init_core_id >= 0,
                                   (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);

@@ -8,6 +8,7 @@
  * ============================================================================ */
 #include "c_preprocess.h"
 #include "c_virtual_decls.h"
+#include "s390x_ebcdic.h"
 #include "util.h"
 
 #include <ctype.h>
@@ -2776,6 +2777,9 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
                 cf_die((int)line, "unterminated character literal");
             }
             p++;
+            /* z/OS executes in EBCDIC: 'A' is 0xC1, '\n' is 0x15. */
+            if (g_cf.target_os == CF_OS_ZOS)
+                val = cf_s390x_to_ebcdic((uint8_t)val);
             if (!cf_char_is_unsigned()) val = (signed char)val;
             emit_tok(TOK_CHAR, 1, line, (int64_t)val);
             continue;
@@ -2827,6 +2831,13 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
                 }
             }
             if (lit_len > UINT16_MAX) cf_die((int)line, "string literal exceeds %u bytes", (unsigned)UINT16_MAX);
+            /* Translate narrow literals once, before deduplication, so z/OS
+             * programs carry EBCDIC bytes in .rodata.  Wide strings and
+             * other literal objects keep their source encoding. */
+            if (g_cf.target_os == CF_OS_ZOS) {
+                for (uint32_t i = 0; i < lit_len; i++)
+                    g_cf.str_pool[off + i] = (char)cf_s390x_to_ebcdic((uint8_t)g_cf.str_pool[off + i]);
+            }
             /* Identical literals share one pool slot (and one runtime address,
              * which C permits).  The duplicate bytes are the tail of the pool,
              * so rolling str_used back is safe: nothing refers to them yet. */
