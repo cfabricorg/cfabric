@@ -1448,6 +1448,12 @@ static RsExpr *parse_primary(RsParser *p) {
         ref->struct_id = -1;
         return ref;
     }
+    if (tok.kind == RS_TOK_LBRACE) {
+        RsExpr *blk = cp_unit(&p->mod->arena, tok.span);
+        blk->type = RS_TY_INFER;
+        parse_block(p, &blk->u.if_expr.then_blk);
+        return blk;
+    }
     if (tok.kind == RS_TOK_RETURN) {
         advance(p);
         RsStmt *rs = rs_new_stmt(&p->mod->arena, RS_STMT_RETURN, tok.span);
@@ -4298,7 +4304,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         }
     }
 
-    if (tp_count > 0 && prefix && prefix_len > 0 && s_active_subst) {
+    if (tp_count > 0 && prefix && prefix_len > 0 && s_active_subst &&
+        !(name.text_len == 11 && memcmp(name.text, "resize_with", 11) == 0)) {
         skip_parser_braces(p);
         s_active_fn_tps = saved_fn_tps;
         s_active_fn_tp_count = saved_fn_tp_count;
