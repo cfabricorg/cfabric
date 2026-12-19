@@ -2098,6 +2098,30 @@ def test_arrayvec_end_to_end():
     """, expect_out="2 10 32")
 
 
+def test_checked_arith_methods():
+    run_rs("""
+        fn main() -> i32 {
+            let a: usize = 10;
+            let b: usize = 4;
+            let c: usize = 12;
+            let r1: usize = match a.checked_sub(b) {
+                Some(v) => v,
+                None => 99,
+            };
+            let r2: usize = match a.checked_sub(c) {
+                Some(v) => v,
+                None => 99,
+            };
+            let r3: usize = match a.checked_div(0) {
+                Some(v) => v,
+                None => 7,
+            };
+            println!("{} {} {}", r1, r2, r3);
+            0
+        }
+    """, expect_out="6 99 7")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2141,6 +2165,7 @@ def main():
     test_primitive_minmax_consts()
     test_bare_prelude_match_patterns()
     test_arrayvec_end_to_end()
+    test_checked_arith_methods()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

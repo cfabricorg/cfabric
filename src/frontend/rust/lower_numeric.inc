@@ -271,6 +271,39 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
         return value(scalar(RS_TY_U32), w);
     } else {
         Wire y = convert(l, t, args[0]).w;
+        if (named(name, len, "checked_add") || named(name, len, "checked_sub") ||
+            named(name, len, "checked_mul") || named(name, len, "checked_div")) {
+            Type ot = expr_type(e);
+            Wire dest = frame(l, ot);
+            Wire r = x, ok = num(1);
+            if (named(name, len, "checked_sub")) {
+                r = narrow(t, op2(OP_SUB, x, y));
+                if (uns(t)) ok = cmp(CC_HS, x, y);
+                else {
+                    Wire ov = op2(OP_AND, op2(OP_XOR, x, y), op2(OP_XOR, x, r));
+                    ok = cmp(CC_EQ, op2(OP_AND, ov, num(UINT64_C(1) << (bits - 1))), num(0));
+                }
+            } else if (named(name, len, "checked_add")) {
+                r = narrow(t, op2(OP_ADD, x, y));
+                if (uns(t)) ok = cmp(CC_HS, r, x);
+                else {
+                    Wire ov = op2(OP_AND, op2(OP_XOR, r, x), op2(OP_XOR, r, y));
+                    ok = cmp(CC_EQ, op2(OP_AND, ov, num(UINT64_C(1) << (bits - 1))), num(0));
+                }
+            } else if (named(name, len, "checked_mul")) {
+                r = narrow(t, op2(OP_MUL, x, y));
+                Wire safe_x = mux(cmp(CC_NE, x, num(0)), x, num(1));
+                ok = op2(OP_OR, cmp(CC_EQ, x, num(0)),
+                         cmp(CC_EQ, op2(uns(t) ? OP_UDIV : OP_SDIV, r, safe_x), y));
+            } else {
+                ok = cmp(CC_NE, y, num(0));
+                Wire safe_y = mux(ok, y, num(1));
+                r = narrow(t, mux(ok, op2(uns(t) ? OP_UDIV : OP_SDIV, x, safe_y), num(0)));
+            }
+            store(scalar(RS_TY_I32), dest, 0, mux(ok, num(1), num(0)));
+            store(t, dest, layout(l, ot).offsets[0], r);
+            return value(ot, dest);
+        }
         if (named(name, len, "wrapping_add")) w = op2(OP_ADD, x, y);
         else if (named(name, len, "wrapping_sub")) w = op2(OP_SUB, x, y);
         else if (named(name, len, "wrapping_mul")) w = op2(OP_MUL, x, y);

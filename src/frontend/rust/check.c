@@ -956,6 +956,44 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = -1;
                 break;
             }
+            bool is_checked =
+                recv->type >= RS_TY_I8 && recv->type <= RS_TY_USIZE &&
+                ((ml == 11 && memcmp(mn, "checked_add", 11) == 0) ||
+                 (ml == 11 && memcmp(mn, "checked_sub", 11) == 0) ||
+                 (ml == 11 && memcmp(mn, "checked_mul", 11) == 0) ||
+                 (ml == 11 && memcmp(mn, "checked_div", 11) == 0));
+            if (is_checked) {
+                RsModule *mod = ctx->mod;
+                char obuf[64];
+                int on = snprintf(obuf, sizeof(obuf), "Option__%s", rs_type_name(recv->type));
+                int oeid = (on > 0) ? rs_find_enum(mod, obuf, (size_t)on) : -1;
+                if (oeid < 0 && on > 0) {
+                    if (mod->enum_count == mod->enum_cap) {
+                        size_t ncap = mod->enum_cap ? mod->enum_cap * 2 : 8;
+                        mod->enums = (RsEnumDef *)realloc(mod->enums, ncap * sizeof(RsEnumDef));
+                        mod->enum_cap = ncap;
+                    }
+                    char *nm = (char *)rs_alloc(&mod->arena, (size_t)on + 1);
+                    memcpy(nm, obuf, (size_t)on + 1);
+                    RsEnumDef ed;
+                    memset(&ed, 0, sizeof(ed));
+                    ed.name = nm;
+                    ed.name_len = (size_t)on;
+                    ed.has_any_payload = true;
+                    ed.variant_count = 2;
+                    ed.variants = (RsEnumVariant *)rs_alloc(&mod->arena, 2 * sizeof(RsEnumVariant));
+                    ed.variants[0] = (RsEnumVariant){ .name = "None", .name_len = 4 };
+                    ed.variants[1] = (RsEnumVariant){
+                        .name = "Some", .name_len = 4, .has_payload = true,
+                        .payload_type = recv->type, .payload_struct_id = -1
+                    };
+                    oeid = (int)mod->enum_count;
+                    mod->enums[mod->enum_count++] = ed;
+                }
+                e->type = RS_TY_ENUM;
+                e->struct_id = oeid;
+                break;
+            }
         }
         if (recv->type == RS_TY_ENUM && recv->struct_id >= 0 &&
             (size_t)recv->struct_id < ctx->mod->enum_count &&
