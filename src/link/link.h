@@ -124,7 +124,10 @@ typedef struct {
     int          verbose;
     const CfLinkDefSym *defsyms; uint32_t ndefsyms;
     const char *const  *keep_sections; uint32_t nkeep; /* GC roots by name prefix */
+    struct CfLinkImports *imports; /* optional z/OS side-deck declarations */
 } CfLinkOptions;
+
+bool cf_link_is_side_deck(const char *path);
 
 /* Read one ELF object / archive into modules (appends to *mods). */
 bool cf_link_read_file(const char *path, CfLinkModule **mods, uint32_t *count,

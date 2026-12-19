@@ -23,6 +23,26 @@ typedef struct {
     uint8_t     visibility;
 } CfLinkOutSym;
 
+typedef struct CfLinkImports {
+    struct CfLinkImport *head;
+    CfLinkReloc *relocs;
+    uint32_t nsym, nrel, capacity;
+    bool textrel;
+} CfLinkImports;
+
+/* ELF64 import tables, in order within a single loadable segment. */
+typedef struct {
+    uint8_t *bytes;
+    uint64_t addr, str, hash, rela, dynamic, end;
+} CfLinkDynamic;
+
+uint8_t *cf_link_read_bytes(const char *path, size_t *size, char *err, size_t errcap);
+bool cf_link_read_side_deck(CfLinkImports *imports, const char *path, char *err, size_t errcap);
+void cf_link_free_imports(CfLinkImports *imports);
+bool cf_link_import_reloc(CfLinkImports *imports, const CfLinkSymbol *sym, const CfLinkReloc *r,
+                          uint64_t addr, bool text, char *err, size_t errcap);
+bool cf_link_build_dynamic(const CfLinkImports *imports, CfLinkDynamic *out);
+
 typedef struct {
     const CfLinkTarget *target;
     uint8_t             osabi;
@@ -38,6 +58,7 @@ typedef struct {
     uint64_t            bss_size;
     const CfLinkOutSym *syms;
     uint32_t            nsyms;
+    const CfLinkImports *imports;
 } CfLinkImage;
 
 bool cf_link_write_elf_image(const CfLinkImage *img, const char *out_path,

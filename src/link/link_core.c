@@ -455,11 +455,6 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
                 snprintf(err, errcap, "link: %s: R_390_RELATIVE requires symbol zero", m->name);
                 goto done;
             }
-            if (!relative && !sy->defined && sy->bind != CF_LINK_WEAK) {
-                snprintf(err, errcap, "link: %s: undefined symbol '%s'",
-                         m->name, sy->name[0] ? sy->name : "?");
-                goto done;
-            }
             uint64_t need = target->field_size ? target->field_size(rl->type) : (target->is64 ? 8u : 4u);
             if (!need) {
                 snprintf(err, errcap, "link: %s: unsupported %s relocation type %u",
@@ -472,6 +467,16 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
                 goto done;
             }
             uint64_t P = sc->out_addr + rl->offset;
+            if (!relative && !sy->defined && sy->bind != CF_LINK_WEAK) {
+                if (opts->imports && sy->bind == CF_LINK_GLOBAL) {
+                    if (!cf_link_import_reloc(opts->imports, sy, rl, P, sec_is_text(sc),
+                                              err, errcap)) goto done;
+                    continue;
+                }
+                snprintf(err, errcap, "link: %s: undefined symbol '%s'",
+                         m->name, sy->name[0] ? sy->name : "?");
+                goto done;
+            }
             uint8_t *loc = (sec_is_text(sc) ? text + (sc->out_addr - text_base)
                                            : data + (sc->out_addr - data_base)) + rl->offset;
             if (getenv("CF_LINK_DEBUG"))
@@ -551,6 +556,7 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
     img.data_addr = data_base; img.data = data; img.data_file_size = data_file_size;
     img.bss_addr = bss_start; img.bss_size = bss_size;
     img.syms = outs; img.nsyms = nouts;
+    if (opts->imports && opts->imports->nrel) img.imports = opts->imports;
     ok = cf_link_write_elf_image(&img, out_path, err, errcap);
     free(outs);
 
@@ -564,6 +570,8 @@ done:
 int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
     char err[512] = {0};
     CfLinkModule *mods = NULL; uint32_t nmods = 0;
+    CfLinkImports imports = {0};
+    bool ok = false, side_decks = false;
     CfLinkDefSym defs[32];
     char defnames[32][128];
     uint32_t ndefs = 0;
@@ -608,29 +616,26 @@ int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
         if ((ilen > 3 && !strcmp(inputs[i] + ilen - 3, ".ld")) ||
             (ilen > 4 && !strcmp(inputs[i] + ilen - 4, ".lds")) ||
             (ilen > 4 && !strcmp(inputs[i] + ilen - 4, ".map"))) continue;
-        if (!cf_link_read_file(inputs[i], &mods, &nmods, err, sizeof(err))) {
-            fprintf(stderr, "cfabric: %s\n", err);
-            cf_link_free_modules(mods, nmods);
-            return 1;
-        }
+        if (cf_link_is_side_deck(inputs[i])) {
+            side_decks = true;
+            if (!cf_link_read_side_deck(&imports, inputs[i], err, sizeof(err))) goto done;
+        } else if (!cf_link_read_file(inputs[i], &mods, &nmods, err, sizeof(err))) goto done;
     }
     if (!nmods) {
-        fprintf(stderr, "cfabric: --linker=cfabric: no object inputs\n");
-        return 1;
+        snprintf(err, sizeof(err), "--linker=cfabric: no object inputs");
+        goto done;
     }
     const char *root = entry;
     if (mods[0].machine == CF_LINK_EM_S390)
         root = cf_link_s390x_archive_root(mods, nmods, entry, nostdlib);
     select_archive_members(&mods, &nmods, root);
     if (!nmods) {
-        fprintf(stderr, "cfabric: --linker=cfabric: no object inputs after archive selection\n");
-        free(mods);
-        return 1;
+        snprintf(err, sizeof(err), "--linker=cfabric: no object inputs after archive selection");
+        goto done;
     }
     if (g_cf.target_arch == ARCH_S390X && mods[0].machine != CF_LINK_EM_S390) {
-        fprintf(stderr, "cfabric: link: expected an s390x object, got ELF machine %u\n", mods[0].machine);
-        cf_link_free_modules(mods, nmods);
-        return 1;
+        snprintf(err, sizeof(err), "link: expected an s390x object, got ELF machine %u", mods[0].machine);
+        goto done;
     }
     if (getenv("CF_LINK_DEBUG"))
         for (uint32_t i = 0; i < nmods; i++)
@@ -644,9 +649,8 @@ int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
     case 183: opts.text_base = 0x40000000; break;   /* EM_AARCH64 */
     case 243: opts.text_base = 0x80000000; break;   /* EM_RISCV */
     default:
-        fprintf(stderr, "cfabric: --linker=cfabric: unsupported ELF machine %u\n", mods[0].machine);
-        cf_link_free_modules(mods, nmods);
-        return 1;
+        snprintf(err, sizeof(err), "--linker=cfabric: unsupported ELF machine %u", mods[0].machine);
+        goto done;
     }
     opts.gc = gc_sections || (g_cf.cli_flags & CLI_GC_FUNCTIONS) != 0;
     opts.entry_name = entry;
@@ -654,7 +658,13 @@ int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
     opts.ndefsyms = ndefs;
     opts.keep_sections = keeps;
     opts.nkeep = nkeeps;
-    bool ok;
+    if (side_decks) {
+        if (mods[0].machine != CF_LINK_EM_S390 || mods[0].osabi != CF_LINK_OSABI_STANDALONE) {
+            snprintf(err, sizeof(err), "link: side decks require s390x-zos objects");
+            goto done;
+        }
+        opts.imports = &imports;
+    }
     if (mods[0].machine == CF_LINK_EM_S390) {
         bool zos = g_cf.target_arch == ARCH_S390X ? g_cf.target_os == CF_OS_ZOS
                                                   : mods[0].osabi == CF_LINK_OSABI_STANDALONE;
@@ -662,7 +672,9 @@ int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
     } else {
         ok = cf_link_run(mods, nmods, &opts, out_path, err, sizeof(err));
     }
+done:
     if (!ok) fprintf(stderr, "cfabric: %s\n", err);
+    cf_link_free_imports(&imports);
     cf_link_free_modules(mods, nmods);
     return ok ? 0 : 1;
 }

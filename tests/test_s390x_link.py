@@ -101,8 +101,17 @@ def check_zos(td, objects):
     elf = check_elf(image, True)
     assert b"\xc1\xc2\x00" in elf.section_data(".text")
     assert "_start" not in {s["name"] for s in elf.symbols()}
+    run_zos(elf)
+    print("ok: z/OS parameter list, static stack, cross-object call and return in r15")
+
+
+def run_zos(elf, libraries=None):
     # Model the OS caller. No initial stack pointer or Linux syscalls.
     cpu = CPU(elf.data, ["program", "arg"])
+    if libraries is not None:
+        cpu.bind_imports(libraries)
+    else:
+        assert cpu.dynamic is None
     argv = cpu.r[15] + 8
     cpu.r[15] = 0
     cpu.r[1] = 0x1000
@@ -114,7 +123,39 @@ def check_zos(td, objects):
     cpu.r[2:15] = saved
     assert cpu.run(return_pc=saved[-1]) == 42
     assert cpu.r[2:15] == saved
-    print("ok: z/OS parameter list, static stack, cross-object call and return in r15")
+
+
+def check_decks(td, objects):
+    image, provider = td / "import", td / "provider.c"
+    # Give the implementation separate names, so the static linker can't
+    # accidentally bind the imports. The test loader supplies their addresses.
+    provider.write_text(LIB.replace("sum", "dll_sum").replace("total", "dll_total"))
+    records = [" IMPORT CODE64,'MATH','sum'", " IMPORT DATA64,MATH,total",
+               " IMPORT CODE64,'UNUSED','unused'"]
+    text, binary = td / "math.x", td / "math.b"
+    text.write_text("* math exports\n" + "\n".join(records) + "\n")
+    binary.write_bytes("".join(s.ljust(80) for s in records).encode("cp037"))
+    for deck in (text, binary):
+        run(CFABRIC, "--zos", "--link", objects[0], provider, deck, "-o", image)
+        elf = Elf64(image.read_bytes())
+        assert b"UNUSED" not in elf.section_data(".dynstr")
+        tags = list(struct.iter_unpack(">QQ", elf.section_data(".dynamic")))
+        assert sum(t == 1 for t, _ in tags) == 1 and (22, 0) in tags
+        assert sorted(t for _, _, t, _ in struct.iter_unpack(
+            ">QIIq", elf.section_data(".rela.dyn"))) == [19, 22]
+        syms = {s["name"]: s["value"] for s in elf.symbols()}
+        assert "sum" not in syms and "total" not in syms
+        run_zos(elf, {"MATH": {"sum": syms["dll_sum"], "total": syms["dll_total"]}})
+    # Static providers take precedence. No loader tables are needed.
+    run(CFABRIC, "--zos", "--link", *objects, text, "-o", image)
+    run_zos(Elf64(image.read_bytes()))
+    fails("side decks require", "--arch=s390x", "--link", td / "main-linux.o", text, "-o", image)
+    text.write_text(" IMPORT DATA64,MATH,sum\n IMPORT DATA64,MATH,total\n")
+    fails("incompatible IMPORT", "--zos", "--link", objects[0], text, "-o", image)
+    fails("conflicting IMPORT", "--zos", "--link", objects[0], text, binary, "-o", image)
+    text.write_text(" IMPORT CODE,MATH,sum\n")
+    fails("expected IMPORT CODE64", "--zos", "--link", objects[0], text, "-o", image)
+    print("ok: ASCII and EBCDIC side decks, simulated DLL binding, static overrides and errors")
 
 
 def check_program(td):
@@ -130,6 +171,7 @@ def check_program(td):
             objects[os_name].append(obj)
     check_linux(td, sources, objects["linux"])
     check_zos(td, objects["zos"])
+    check_decks(td, objects["zos"])
     out = td / "bad"
     fails("undefined symbol", "--arch=s390x", "--link", objects["linux"][0], "-o", out)
     fails("missing", "--arch=s390x", "--link", "--entry=missing", *objects["linux"], "-o", out)

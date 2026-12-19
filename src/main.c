@@ -2276,7 +2276,8 @@ static int link_native(char *const inputs[], int count, const char *output, bool
             can_overlap = false;
 #endif
         if (link_option_has_arg(inputs[i])) { i++; continue; }
-        if (inputs[i][0] == '-' || is_link_artifact(inputs[i])) continue;
+        if (inputs[i][0] == '-' || is_link_artifact(inputs[i]) ||
+            (g_cf.target_os == CF_OS_ZOS && cf_link_is_side_deck(inputs[i]))) continue;
         const char *suffix = strrchr(inputs[i], '.');
         bool c_source = suffix && (!strcmp(suffix, ".c") || !strcmp(suffix, ".i"));
         CfLanguage language = input_language(inputs[i]);

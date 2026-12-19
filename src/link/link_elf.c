@@ -363,21 +363,29 @@ static bool parse_archive(const uint8_t *d, size_t size, const char *label,
     return true;
 }
 
-bool cf_link_read_file(const char *path, CfLinkModule **mods, uint32_t *count,
-                       char *err, size_t errcap) {
+uint8_t *cf_link_read_bytes(const char *path, size_t *size, char *err, size_t errcap) {
     FILE *f = fopen(path, "rb");
-    if (!f) { snprintf(err, errcap, "%s: cannot open", path); return false; }
+    if (!f) { snprintf(err, errcap, "%s: cannot open", path); return NULL; }
     fseek(f, 0, SEEK_END);
     long len = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (len < 0) { fclose(f); snprintf(err, errcap, "%s: cannot stat", path); return false; }
-    uint8_t *buf = malloc((size_t)len ? (size_t)len : 1);
-    if (!buf) { fclose(f); snprintf(err, errcap, "%s: out of memory", path); return false; }
+    if (len < 0) { fclose(f); snprintf(err, errcap, "%s: cannot stat", path); return NULL; }
+    uint8_t *buf = malloc((size_t)len + 1);
+    if (!buf) { fclose(f); snprintf(err, errcap, "%s: out of memory", path); return NULL; }
     if (len && fread(buf, 1, (size_t)len, f) != (size_t)len) {
-        fclose(f); free(buf); snprintf(err, errcap, "%s: read error", path); return false;
+        fclose(f); free(buf); snprintf(err, errcap, "%s: read error", path); return NULL;
     }
     fclose(f);
+    *size = (size_t)len;
+    buf[len] = 0;
+    return buf;
+}
 
+bool cf_link_read_file(const char *path, CfLinkModule **mods, uint32_t *count,
+                       char *err, size_t errcap) {
+    size_t len;
+    uint8_t *buf = cf_link_read_bytes(path, &len, err, errcap);
+    if (!buf) return false;
     bool ok;
     if (len >= 8 && memcmp(buf, "!<arch>\n", 8) == 0) {
         ok = parse_archive(buf, (size_t)len, path, mods, count, err, errcap);

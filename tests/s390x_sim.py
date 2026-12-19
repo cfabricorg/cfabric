@@ -58,6 +58,7 @@ class CPU:
         e_entry, e_phoff, e_shoff, = struct.unpack_from(">QQQ", data, 24)
         e_phnum = struct.unpack_from(">H", data, 56)[0]
         self.pc = e_entry
+        self.dynamic = None
         for i in range(e_phnum):
             off = e_phoff + i * 56
             p_type, _, p_offset, p_vaddr, _, p_filesz, p_memsz, _ = \
@@ -66,6 +67,47 @@ class CPU:
                 self.mem[p_vaddr:p_vaddr + p_filesz] = data[p_offset:p_offset + p_filesz]
             if p_type == 1 and p_memsz > p_filesz:
                 self.mem[p_vaddr + p_filesz:p_vaddr + p_memsz] = b"\0" * (p_memsz - p_filesz)
+            if p_type == 2:
+                self.dynamic = (p_vaddr, p_filesz)
+
+    def bind_imports(self, libraries):
+        """Bind side-deck imports using {DLL: {name: guest address}}."""
+        if self.dynamic is None:
+            return
+        start, size = self.dynamic
+        tags, needed = {}, []
+        for p in range(start, start + size, 16):
+            tag, value = struct.unpack_from(">QQ", self.mem, p)
+            if not tag:
+                break
+            if tag == 1:
+                needed.append(value)
+            else:
+                tags[tag] = value
+
+        def name(offset):
+            pos = tags[5] + offset
+            return self.mem[pos:self.mem.index(0, pos, tags[5] + tags[10])].decode("ascii")
+
+        exports = {}
+        for dll in needed:
+            for symbol, address in libraries[name(dll)].items():
+                exports.setdefault(symbol, address)
+        if tags[9] != 24 or tags[11] != 24 or tags[8] % 24:
+            raise ValueError("invalid ELF64 dynamic table")
+        for p in range(tags[7], tags[7] + tags[8], 24):
+            addr, symbol, kind, addend = struct.unpack_from(">QIIq", self.mem, p)
+            offset = self.load32(tags[6] + 24 * symbol)
+            value = exports[name(offset)] + addend
+            if kind == 22:  # R_390_64
+                self.store64(addr, value)
+            elif kind == 19:  # R_390_PC32DBL
+                delta = value - addr
+                if delta % 2 or not -(1 << 32) <= delta < (1 << 32):
+                    raise ValueError("invalid R_390_PC32DBL displacement")
+                self.store32(addr, delta // 2)
+            else:
+                raise ValueError(f"unsupported runtime relocation {kind}")
 
     def load8(self, a): return self.mem[a & MASKMEM]
     def load16(self, a):
