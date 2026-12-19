@@ -84,6 +84,8 @@ static bool s_active_subst = false;
 static RsTypeKind s_active_subst_types[4];
 static int s_active_subst_sids[4];
 static size_t s_active_subst_consts[4];
+static size_t s_active_subst_arr_lens[4];
+static size_t s_last_arg_arr_lens[4];
 
 static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len);
 static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
@@ -137,13 +139,16 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[4],
                                    "too many generic type arguments (max 4)");
         }
         out_sids[count] = -1;
+        s_last_arg_arr_lens[count] = 0;
         if (out_consts) out_consts[count] = 0;
         if (cur(p)->kind == RS_TOK_INT) {
             if (out_consts) out_consts[count] = (size_t)cur(p)->int_val;
             out_types[count] = RS_TY_USIZE;
             advance(p);
         } else {
-            out_types[count] = parse_type_full(p, &out_sids[count], NULL, NULL, NULL);
+            size_t alen = 0;
+            out_types[count] = parse_type_full(p, &out_sids[count], NULL, NULL, &alen);
+            s_last_arg_arr_lens[count] = alen;
         }
         count++;
         if (!match(p, RS_TOK_COMMA)) break;
@@ -1067,6 +1072,46 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                                raw);
     }
     if (path->count >= 2) {
+        if (s_active_tps && s_active_tp_count > 0 && s_active_subst) {
+            for (size_t i = 0; i < s_active_tp_count; i++) {
+                if (!s_active_tps[i].is_const &&
+                    s_active_tps[i].len == path->lens[0] &&
+                    memcmp(s_active_tps[i].name, path->segs[0], path->lens[0]) == 0) {
+                    if (s_active_subst_types[i] == RS_TY_ARRAY &&
+                        path->count == 2 &&
+                        mg_text_eq(path->segs[1], path->lens[1], "CAPACITY")) {
+                        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_INT, span);
+                        e->type = RS_TY_USIZE;
+                        e->u.int_lit.val = (int64_t)s_active_subst_arr_lens[i];
+                        e->u.int_lit.suffix = RS_TY_USIZE;
+                        return e;
+                    }
+                    if ((s_active_subst_types[i] == RS_TY_STRUCT ||
+                         s_active_subst_types[i] == RS_TY_ENUM) &&
+                        s_active_subst_sids[i] >= 0) {
+                        int sid = s_active_subst_sids[i];
+                        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
+                        e->struct_id = -1;
+                        if (s_active_subst_types[i] == RS_TY_STRUCT) {
+                            e->u.path.type_name = p->mod->structs[sid].name;
+                            e->u.path.type_len = p->mod->structs[sid].name_len;
+                        } else {
+                            e->u.path.type_name = p->mod->enums[sid].name;
+                            e->u.path.type_len = p->mod->enums[sid].name_len;
+                        }
+                        e->u.path.member = path->segs[path->count - 1];
+                        e->u.path.member_len = path->lens[path->count - 1];
+                        if (cur(p)->kind == RS_TOK_LPAREN) {
+                            advance(p);
+                            e->u.path.is_call = true;
+                            parse_call_args_list(p, &e->u.path.args);
+                        }
+                        return e;
+                    }
+                    break;
+                }
+            }
+        }
         MgPath prefix = *path;
         prefix.count--;
         const char *tname = NULL;
@@ -3538,6 +3583,14 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
         RsGenericImplTpl *tpl = &s_generic_impls[i];
         if (tpl->struct_id != tpl_sid || tpl->active) continue;
         if (tpl->tp_count != arg_count) continue;
+        bool has_infer = false;
+        for (size_t k = 0; k < arg_count; k++) {
+            if (!tpl->tps[k].is_const && args[k] == RS_TY_INFER) {
+                has_infer = true;
+                break;
+            }
+        }
+        if (has_infer) continue;
 
         tpl->active = true;
         const RsTypeParam *saved_tps = s_active_tps;
@@ -3546,9 +3599,11 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
         RsTypeKind saved_stypes[4];
         int saved_ssids[4];
         size_t saved_sconsts[4];
+        size_t saved_salens[4];
         memcpy(saved_stypes, s_active_subst_types, sizeof(saved_stypes));
         memcpy(saved_ssids, s_active_subst_sids, sizeof(saved_ssids));
         memcpy(saved_sconsts, s_active_subst_consts, sizeof(saved_sconsts));
+        memcpy(saved_salens, s_active_subst_arr_lens, sizeof(saved_salens));
         int saved_module = s_parse_module_id;
         size_t saved_locals = s_parse_local_count;
 
@@ -3559,6 +3614,7 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
             s_active_subst_types[k] = args[k];
             s_active_subst_sids[k] = arg_sids[k];
             s_active_subst_consts[k] = const_args ? const_args[k] : 0;
+            s_active_subst_arr_lens[k] = s_last_arg_arr_lens[k];
         }
         s_parse_module_id = tpl->module_id;
         s_parse_local_count = 0;
@@ -3569,6 +3625,7 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
 
         s_parse_local_count = saved_locals;
         s_parse_module_id = saved_module;
+        memcpy(s_active_subst_arr_lens, saved_salens, sizeof(saved_salens));
         memcpy(s_active_subst_consts, saved_sconsts, sizeof(saved_sconsts));
         memcpy(s_active_subst_sids, saved_ssids, sizeof(saved_ssids));
         memcpy(s_active_subst_types, saved_stypes, sizeof(saved_stypes));

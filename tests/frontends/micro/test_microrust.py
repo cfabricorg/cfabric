@@ -1947,6 +1947,31 @@ def test_assert_message_args():
     """, expect_out="10")
 
 
+def test_generic_assoc_const():
+    run_rs("""
+        struct Tag { v: i32 }
+        impl Tag {
+            const CAP: usize = 7;
+        }
+        struct Holder<T> { dummy: i32 }
+        impl<T> Holder<T> {
+            fn cap() -> usize {
+                T::CAP
+            }
+        }
+        struct ArrHolder<A> { dummy: i32 }
+        impl<A> ArrHolder<A> {
+            fn cap() -> usize {
+                A::CAPACITY
+            }
+        }
+        fn main() -> i32 {
+            println!("{}", Holder::<Tag>::cap() + ArrHolder::<[i32; 4]>::cap());
+            0
+        }
+    """, expect_out="11")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1983,6 +2008,7 @@ def main():
     test_use_core_and_alloc_imports()
     test_generic_impl_instantiation()
     test_assert_message_args()
+    test_generic_assoc_const()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
