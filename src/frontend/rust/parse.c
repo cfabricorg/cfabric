@@ -310,8 +310,12 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
             if (out_struct_id) *out_struct_id = sl_id;
             return RS_TY_SLICE;
         }
-        cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
-                               "expected '[' after '&' in slice type");
+        int isid = -1;
+        RsTypeKind ity = parse_type_full(p, &isid, out_elem_type, out_elem_sid,
+                                         out_arr_len);
+        int pid = rs_intern_ptr(p->mod, ity, isid, is_mut_slice);
+        if (out_struct_id) *out_struct_id = pid;
+        return RS_TY_PTR;
     }
     if (match(p, RS_TOK_STAR)) {
         bool is_mut_ptr = false;
