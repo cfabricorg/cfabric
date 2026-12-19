@@ -248,11 +248,20 @@ Across 15 unmodified `no_std` Rust benchmarks vs. `rustc 1.100.1 -O` (5-run medi
 - **Capacity ceilings** are static (65,534 nodes, 512 locals/function, etc.).
 - Micro-languages and several retro/embedded backends are explicitly experimental.
 - **32-bit MS-DOS target** uses flat ring-0 segments with a 64 KiB ROM window; it has no DPMI, hosted DOS C runtime, x87 lowering, far/huge memory model or file/network API layer beyond the real-mode stub. See [`dos32-target.md`](dos32-target.md).
-- A channel has one consumer and up to four producers (the RTL arbiter grants
-  one writer per cycle). There is no shared-queue fan-out: subscribers each own
-  a separate channel and the producer writes each (tested by `make test-fifo`).
-  Pipeline kernels take no parameters and use no external memory, since
-  concurrent machines share no memory bus.
+- A channel has one consumer and up to four producers (`VFIFO_MAX_PRODUCERS = 4`,
+  supported both natively with threads and in RTL). In RTL, the arbiter is
+  **rotating round-robin** (`src/fpga/verilog.c`: scans one-hot masks from the
+  last winner and presents `full` to losing writers so their retry loop backs
+  off). Topology is static (no late-joining subscribers), and each accepted
+  write is delivered once to its channel. There is no shared-queue fan-out:
+  subscribers each own a separate channel and the producer writes to each; if
+  the producer writes sequentially with blocking retries, a full slow
+  subscriber causes head-of-line blocking for the remaining writes until it
+  drains. Both **fan-in** (up to 4 producers, native threads + RTL + Yosys) and
+  **fan-out** (separate channels, native threads + RTL + Yosys) are covered by
+  `make test-fifo` (`tests/backends/fpga/test_fifo.py`). Pipeline kernels take
+  no parameters and use no external memory, since concurrent machines share no
+  memory bus.
 
 ---
 
