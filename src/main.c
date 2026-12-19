@@ -2092,7 +2092,7 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
 #endif
     CfLanguage language = input_language(source);
 #if CF_FRONTEND_V
-    if (language == CF_LANG_V) v_set_output_path(object, false);
+    if (language == CF_LANG_V) v_set_output_path(object, false, true);
 #endif
     const char *text = language == CF_LANG_V ? NULL : cf_load_source(source);
     if (!text && language != CF_LANG_V) {
@@ -3626,7 +3626,10 @@ int main(int argc, char **argv) {
             cf_die(0, "cannot reserve stdout for LLVM IR: %s", strerror(errno));
     }
 #if CF_FRONTEND_V
-    if (lang == CF_LANG_V) v_set_output_path(out_path, object);
+    if (lang == CF_LANG_V) {
+        v_set_output_path(out_path, object, false);
+        atexit(v_cleanup_link_source_compiles);
+    }
 #endif
 #if CF_FRONTEND_VALA
     if (vala_input_count) {

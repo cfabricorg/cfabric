@@ -674,6 +674,16 @@ shared CFabric package resolver to supply C and linker flags. It accepts
 `--cflags`, `--libs`, and `--static`, and `$pkgconfig('name')` tests package
 availability. When running a V app directly, CFabric links and runs a
 temporary native executable if the source declares a linker input.
+
+Single-program builds cache compiled C helpers in a private per-user directory
+under `TMPDIR` (default `/tmp`). Set `CF_V_CACHE` to an absolute, private
+directory to choose a different location or to `0` to disable reuse.
+`CF_LINK_TRACE=1` reports cache hits and misses. Entries depend on the input,
+target, compiler, flags, working directory and compiler-reported headers,
+including SDK headers. CFabric checks file identities, sizes and timestamps
+and replaces entries atomically. Use a fresh cache or disable it for builds
+that depend on external state invisible to compiler dependency files.
+
 `c'...'` gives a pointer to a static NUL-terminated literal. Opaque native
 handles can be paired with their release functions using `defer`.
 

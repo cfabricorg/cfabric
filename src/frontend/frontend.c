@@ -84,6 +84,7 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
             "  --exe -o <path>          Emit a native executable\n"
             "  -c -o <path>             Emit a native object (can be archived with ar)\n"
             "  -shared -o <path>        Link a native shared library\n"
+            "  CF_V_CACHE               Private absolute C object cache directory, or 0 to disable\n"
             "\n"
             "Standard library lookup after project modules:\n"
             "  VLIBROOT                 Use this directory as vlib\n"

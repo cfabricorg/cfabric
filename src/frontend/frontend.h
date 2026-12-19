@@ -70,7 +70,7 @@ void vala_prepare_bindings(bool posix);
 #endif
 #if CF_FRONTEND_V
 bool v_is_source_directory(const char *path);
-void v_set_output_path(const char *path, bool object);
+void v_set_output_path(const char *path, bool object, bool worker);
 char *const *v_link_artifacts(size_t *count);
 char *const *v_source_cflags(size_t *count);
 void v_start_link_source_compiles(void);

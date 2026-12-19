@@ -424,7 +424,7 @@ static CF_VEC(VChannelType) channels;
 static CF_VEC(VPointerType) pointer_types;
 static uint32_t empty_array_offset, empty_string_offset;
 static const char *output_path;
-static bool cli_input, cli_object;
+static bool cli_input, cli_object, cli_worker;
 static CF_VEC(char *) link_artifacts;
 static size_t link_object_count;
 static CF_VEC(char *) source_cflags;
@@ -443,10 +443,11 @@ typedef struct {
 } VCIntegerConstant;
 static CF_VEC(VCIntegerConstant) c_integer_constants;
 
-void v_set_output_path(const char *path, bool object) {
+void v_set_output_path(const char *path, bool object, bool worker) {
     output_path = path;
     cli_input = true;
     cli_object = object;
+    cli_worker = worker;
 }
 
 char *const *v_link_artifacts(size_t *count) {
@@ -13818,7 +13819,9 @@ void v_compile_pipeline(const char *source, const char *path) {
                 layout_record(&p, record_of(type));
         }
     }
-    if (output_path && !cli_object) v_start_link_source_compiles();
+    /* Link workers hand their source inputs to the parent via the manifest. */
+    if (cli_input && !cli_object && !cli_worker && link_artifacts.count && !(g_cf.cli_flags & CLI_EMIT_ONLY))
+        v_start_link_source_compiles();
     if (link_artifacts.count && !(g_cf.cli_flags & CLI_HOSTED)) g_cf.cli_flags |= CLI_HOSTED_OBJ;
     int64_t parsed = cf_now_ns();
     p.load_builtin_declarations = true;

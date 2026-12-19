@@ -3812,6 +3812,52 @@ fn main() {
         assert result.returncode and diagnostic in result.stderr, result
 
 
+def test_native_object_cache():
+    with tempfile.TemporaryDirectory(prefix="cf v ") as tmp:
+        root = Path(tmp)
+        source = root / "probe.v"
+        helper = root / "value.c"
+        header = root / "my value.h"
+        cache = root / "cache"
+        exe = root / "app"
+        env = {**os.environ, "CF_V_CACHE": str(cache), "CF_LINK_TRACE": "1"}
+        helper.write_text('#include "my value.h"\nint read_value(void) { return VALUE + ADD; }\n')
+        header.write_text("#define VALUE 40\n")
+        source.write_text("""#flag -DADD=2
+#flag -I "@DIR/optional"
+#flag "@DIR/value.c"
+fn C.read_value() int
+fn main() { println(C.read_value()) }
+""")
+
+        def build(answer, event):
+            result = run(CFABRIC, "-o", exe, source, env=env)
+            assert f"[v cache] {event}" in result.stderr, result
+            assert run(exe).stdout == f"{answer}\n"
+
+        build(42, "miss")
+        build(42, "hit")
+        assert "[v cache] hit" in run(CFABRIC, source, env=env).stderr
+        entry, = cache.iterdir()
+        entry.write_bytes(entry.read_bytes()[:-1])
+        build(42, "miss")
+        header.write_text("#define VALUE 44\n")
+        build(46, "miss")
+        source.write_text(source.read_text().replace("ADD=2", "ADD=3"))
+        build(47, "miss")
+        helper.write_text(helper.read_text().replace("VALUE +", "VALUE -"))
+        build(41, "miss")
+        build(41, "hit")
+        for setting in ("0", str(helper)):
+            result = run(CFABRIC, "-o", exe, source, env={**env, "CF_V_CACHE": setting})
+            assert "[v cache]" not in result.stderr, result
+            assert run(exe).stdout == "41\n"
+        header.unlink()
+        failed = run(CFABRIC, "-o", exe, source, check=False, env=env)
+        assert failed.returncode and "my value.h" in failed.stderr, failed
+        assert run(exe).stdout == "41\n"
+
+
 def test_source_linker_inputs():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -4957,6 +5003,7 @@ def main():
     test_conditional_functions()
     test_noreturn_functions()
     test_source_linker_inputs()
+    test_native_object_cache()
     test_global_array_storage()
     test_scalar_global_storage()
     test_runtime_struct_global_storage()

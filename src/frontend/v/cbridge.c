@@ -1,4 +1,5 @@
 #include "cbridge.h"
+#include "ccache.h"
 #include "cf_vec.h"
 #include "cfabric_ir.h"
 #include "module.h"
@@ -185,7 +186,7 @@ bool v_compile_native_c(const char *source, const char *object) {
 
 typedef struct {
     char *source, *object;
-    pid_t pid;
+    VCCJob job;
     uint64_t flags;
     bool ok;
 } VLinkSourceCompile;
@@ -195,7 +196,10 @@ static CF_VEC(VLinkSourceCompile) link_source_compiles;
 static uint64_t hash_flags(char *const *flags, size_t count) {
     uint64_t hash = 1469598103934665603ull;
     for (size_t i = 0; i < count; i++)
-        for (const char *c = flags[i]; *c; c++) hash = (hash ^ (unsigned char)*c) * 1099511628211ull;
+        for (const char *c = flags[i];; c++) {
+            hash = (hash ^ (unsigned char)*c) * 1099511628211ull;
+            if (!*c) break;
+        }
     return hash;
 }
 
@@ -225,14 +229,10 @@ void v_start_link_source_compiles(void) {
         if (fd < 0) continue;
         close(fd);
         snprintf(object, sizeof(object), "%s", pattern);
-        char **args = calloc(8 + flags, sizeof(*args));
+        char **args = calloc(13 + flags, sizeof(*args));
         if (!args) cf_die(0, "cannot allocate V C link source arguments");
         size_t argc = 0;
         args[argc++] = "cc";
-        args[argc++] = "-c";
-        args[argc++] = (char *)source;
-        args[argc++] = "-o";
-        args[argc++] = object;
         for (size_t f = 0; f < flags; f++) args[argc++] = cflags[f];
 #ifdef __APPLE__
         if (g_cf.target_arch == ARCH_X64) {
@@ -240,16 +240,16 @@ void v_start_link_source_compiles(void) {
             args[argc++] = "x86_64";
         }
 #endif
-        pid_t pid;
-        int error = posix_spawnp(&pid, args[0], NULL, NULL, args, environ);
+        VCCJob job;
+        bool started = v_start_cc(&job, args, argc, source, object, false);
         free(args);
-        if (error) { unlink(object); continue; }
+        if (!started) { unlink(object); continue; }
         VLinkSourceCompile *data = cf_vec_reserve(link_source_compiles.data, &link_source_compiles.capacity,
                                                   link_source_compiles.count + 1, sizeof(*data));
         if (!data) cf_die(0, "V: cannot track compiled C link sources");
         link_source_compiles.data = data;
         data[link_source_compiles.count++] = (VLinkSourceCompile){
-            .source = strdup(source), .object = strdup(object), .pid = pid, .flags = flag_hash,
+            .source = strdup(source), .object = strdup(object), .job = job, .flags = flag_hash,
         };
     }
 }
@@ -261,11 +261,7 @@ bool v_wait_link_source_compiles(void) {
     bool all = true;
     for (size_t i = 0; i < link_source_compiles.count; i++) {
         VLinkSourceCompile *compile = &link_source_compiles.data[i];
-        if (compile->pid > 0) {
-            compile->ok = cf_wait_child(compile->pid);
-            compile->pid = 0;
-        }
-        if (compile->flags != flag_hash) compile->ok = false;
+        compile->ok = v_finish_cc(&compile->job) && compile->flags == flag_hash;
         if (!compile->ok) all = false;
     }
     return all;
@@ -280,6 +276,7 @@ const char *v_link_source_object(const char *source) {
 
 void v_cleanup_link_source_compiles(void) {
     for (size_t i = 0; i < link_source_compiles.count; i++) {
+        v_finish_cc(&link_source_compiles.data[i].job);
         unlink(link_source_compiles.data[i].object);
         free(link_source_compiles.data[i].source);
         free(link_source_compiles.data[i].object);
