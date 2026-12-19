@@ -915,6 +915,38 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = -1;
                 break;
             }
+            if (ml == 8 && memcmp(mn, "try_into", 8) == 0) {
+                RsModule *mod = ctx->mod;
+                char rbuf[64];
+                int rn = snprintf(rbuf, sizeof(rbuf), "Result__%s", rs_type_name(recv->type));
+                int reid = (rn > 0) ? rs_find_enum(mod, rbuf, (size_t)rn) : -1;
+                if (reid < 0 && rn > 0) {
+                    if (mod->enum_count == mod->enum_cap) {
+                        size_t ncap = mod->enum_cap ? mod->enum_cap * 2 : 8;
+                        mod->enums = (RsEnumDef *)realloc(mod->enums, ncap * sizeof(RsEnumDef));
+                        mod->enum_cap = ncap;
+                    }
+                    char *nm = (char *)rs_alloc(&mod->arena, (size_t)rn + 1);
+                    memcpy(nm, rbuf, (size_t)rn + 1);
+                    RsEnumDef ed;
+                    memset(&ed, 0, sizeof(ed));
+                    ed.name = nm;
+                    ed.name_len = (size_t)rn;
+                    ed.has_any_payload = true;
+                    ed.variant_count = 2;
+                    ed.variants = (RsEnumVariant *)rs_alloc(&mod->arena, 2 * sizeof(RsEnumVariant));
+                    ed.variants[0] = (RsEnumVariant){ .name = "Err", .name_len = 3 };
+                    ed.variants[1] = (RsEnumVariant){
+                        .name = "Ok", .name_len = 2, .has_payload = true,
+                        .payload_type = recv->type, .payload_struct_id = -1
+                    };
+                    reid = (int)mod->enum_count;
+                    mod->enums[mod->enum_count++] = ed;
+                }
+                e->type = RS_TY_ENUM;
+                e->struct_id = reid;
+                break;
+            }
             if ((recv->type == RS_TY_U32 || recv->type == RS_TY_U64) &&
                 ((ml == 11 && memcmp(mn, "to_le_bytes", 11) == 0) ||
                  (ml == 11 && memcmp(mn, "to_be_bytes", 11) == 0))) {
@@ -1023,6 +1055,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     break;
                 }
                 if (pv >= 0 && ((ml == 6 && memcmp(mn, "unwrap", 6) == 0 && ac == 0) ||
+                                (ml == 6 && memcmp(mn, "expect", 6) == 0 && ac == 1) ||
                                 (ml == 9 && memcmp(mn, "unwrap_or", 9) == 0 && ac == 1))) {
                     e->type = ed->variants[pv].payload_type;
                     e->struct_id = ed->variants[pv].payload_struct_id;
