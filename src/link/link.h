@@ -125,6 +125,7 @@ typedef struct {
     const CfLinkDefSym *defsyms; uint32_t ndefsyms;
     const char *const  *keep_sections; uint32_t nkeep; /* GC roots by name prefix */
     struct CfLinkImports *imports; /* optional z/OS side-deck declarations */
+    const char *export_dll; /* write an IMPORT side deck instead of an image */
 } CfLinkOptions;
 
 bool cf_link_is_side_deck(const char *path);

@@ -19,6 +19,39 @@ bool cf_link_is_side_deck(const char *path) {
     return ext && (!strcmp(ext, ".x") || !strcmp(ext, ".b"));
 }
 
+static bool deck_name(const char *name) {
+    if (!name[0]) return false;
+    for (const unsigned char *p = (const unsigned char *)name; *p; p++)
+        if (*p < 32 || *p > 126 || *p == '\'') return false;
+    return true;
+}
+
+bool cf_link_write_side_deck(const char *dll, const CfLinkSymbol *const *symbols, uint32_t count,
+                             const char *path, char *err, size_t errcap) {
+    if (!deck_name(dll)) {
+        snprintf(err, errcap, "link: invalid side-deck DLL name");
+        return false;
+    }
+    FILE *f = fopen(path, "wb");
+    if (!f) { snprintf(err, errcap, "link: cannot open '%s' for writing", path); return false; }
+    bool ok = true;
+    for (uint32_t i = 0; i < count; i++) {
+        const CfLinkSymbol *s = symbols[i];
+        if (s->visibility == 1 || s->visibility == 2) continue; /* internal or hidden */
+        if (s->type != CF_LINK_FUNC && s->type != CF_LINK_OBJECT && s->type != CF_LINK_COMMON) continue;
+        if (!deck_name(s->name)) {
+            snprintf(err, errcap, "link: invalid side-deck export '%s'", s->name);
+            fclose(f);
+            return false;
+        }
+        if (fprintf(f, " IMPORT %s,'%s','%s'\n", s->type == CF_LINK_FUNC ? "CODE64" : "DATA64",
+                    dll, s->name) < 0) { ok = false; break; }
+    }
+    if (fclose(f) != 0) ok = false;
+    if (!ok) snprintf(err, errcap, "link: cannot write side deck '%s'", path);
+    return ok;
+}
+
 static Import *find_import(const CfLinkImports *in, const char *name) {
     for (Import *s = in->head; s; s = s->next)
         if (!strcmp(name, s->name)) return s;
@@ -90,13 +123,13 @@ bool cf_link_read_side_deck(CfLinkImports *in, const char *path, char *err, size
         char *stop = fixed ? start + 80 : strchr(start, '\n');
         if (!stop) stop = (char *)bytes + size;
         size_t len = (size_t)(stop - start);
-        if (memchr(start, 0, len) || (len == 80 && start[71] != ' ')) {
+        if (memchr(start, 0, len) || (fixed && start[71] != ' ')) {
             snprintf(err, errcap, "%s:%u: invalid or continued IMPORT record", path, line);
             goto done;
         }
         char saved = *stop;
         *stop = 0;
-        if (len == 80) start[71] = 0; /* skip sequence numbers */
+        if (fixed) start[71] = 0; /* skip sequence numbers */
         const char *error = parse_record(in, start);
         if (error) {
             snprintf(err, errcap, "%s:%u: %s", path, line, error);

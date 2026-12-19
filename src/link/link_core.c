@@ -228,6 +228,20 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
         }
     }
 
+    /* A provider's deck describes every externally visible definition.
+     * It needs neither a program entry nor a final memory layout. */
+    if (opts->export_dll) {
+        const CfLinkSymbol **symbols = calloc(g_nglob ? g_nglob : 1, sizeof(*symbols));
+        if (symbols) {
+            for (uint32_t i = 0; i < g_nglob; i++)
+                symbols[i] = &mods[g_glob[i].module].symbols[g_glob[i].sym];
+            ok = cf_link_write_side_deck(opts->export_dll, symbols, g_nglob, out_path, err, errcap);
+            free(symbols);
+        } else snprintf(err, errcap, "link: out of memory");
+        glob_reset();
+        return ok;
+    }
+
     /* 2. Optional garbage collection: drop sections unreachable from the entry. */
     if (opts->gc) {
         const char *entry = opts->entry_name ? opts->entry_name : "_start";
@@ -579,9 +593,10 @@ int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
     char keepnames[32][128];
     uint32_t nkeeps = 0;
     bool gc_sections = false, nostdlib = false;
-    const char *entry = NULL;
+    const char *entry = NULL, *export_dll = NULL;
     for (int i = 0; i < count; i++) {
         if (!inputs[i]) continue;
+        if (!strncmp(inputs[i], "--side-deck=", 12)) { export_dll = inputs[i] + 12; continue; }
         if (!strcmp(inputs[i], "-nostdlib")) { nostdlib = true; continue; }
         if (!strncmp(inputs[i], "--entry=", 8)) { entry = inputs[i] + 8; continue; }
         if (!strcmp(inputs[i], "--entry") && i + 1 < count) { entry = inputs[++i]; continue; }
@@ -628,7 +643,7 @@ int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
     const char *root = entry;
     if (mods[0].machine == CF_LINK_EM_S390)
         root = cf_link_s390x_archive_root(mods, nmods, entry, nostdlib);
-    select_archive_members(&mods, &nmods, root);
+    if (!export_dll) select_archive_members(&mods, &nmods, root);
     if (!nmods) {
         snprintf(err, sizeof(err), "--linker=cfabric: no object inputs after archive selection");
         goto done;
@@ -658,12 +673,17 @@ int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
     opts.ndefsyms = ndefs;
     opts.keep_sections = keeps;
     opts.nkeep = nkeeps;
-    if (side_decks) {
+    if (side_decks || export_dll) {
         if (mods[0].machine != CF_LINK_EM_S390 || mods[0].osabi != CF_LINK_OSABI_STANDALONE) {
             snprintf(err, sizeof(err), "link: side decks require s390x-zos objects");
             goto done;
         }
-        opts.imports = &imports;
+        if (side_decks && export_dll) {
+            snprintf(err, sizeof(err), "link: --side-deck expects provider objects or archives");
+            goto done;
+        }
+        if (side_decks) opts.imports = &imports;
+        opts.export_dll = export_dll;
     }
     if (mods[0].machine == CF_LINK_EM_S390) {
         bool zos = g_cf.target_arch == ARCH_S390X ? g_cf.target_os == CF_OS_ZOS

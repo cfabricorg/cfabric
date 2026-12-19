@@ -287,6 +287,7 @@ static void print_usage(void) {
         "  --emit-only            Compile and emit, then stop before running (native)\n"
         "  --link a.c b.s ...     Compile each file separately and link them (native, Windows or s390x)\n"
         "  --entry=SYMBOL         Set the static ELF linker's entry point\n"
+        "  --side-deck=DLL        Write a z/OS IMPORT deck for public definitions\n"
         "  --jobs[=N]             Compile TUs concurrently for hosted links and --link\n"
         "  --gc-functions        Discard unreachable functions from generated programs\n"
         "  --keep-function=NAME  Keep a function and its dependencies with --gc-functions\n"
@@ -326,6 +327,7 @@ static bool is_link_option(const char *arg) {
     return !strncmp(arg, "-l", 2) || !strncmp(arg, "-L", 2) || !strncmp(arg, "-Wl,", 4) ||
            !strncmp(arg, "--defsym=", 9) || !strncmp(arg, "--keep-section=", 15) ||
            !strcmp(arg, "--gc-sections") || !strcmp(arg, "--entry") || !strncmp(arg, "--entry=", 8) ||
+           !strncmp(arg, "--side-deck=", 12) ||
            !strcmp(arg, "--no-warn-rwx-segments") || !strcmp(arg, "-T") ||
            !strcmp(arg, "-Xlinker") || !strcmp(arg, "-pthread") || !strcmp(arg, "-rdynamic") ||
            !strcmp(arg, "-nostdlib") || !strcmp(arg, "-nodefaultlibs") || !strcmp(arg, "-pie") ||
@@ -2571,6 +2573,7 @@ int main(int argc, char **argv) {
         }
         if (link_mode && strcmp(a, "--") == 0) { prog_arg_start = i + 1; break; }
         if (link_mode && (a[0] != '-' || !strcmp(a, "--gc-sections") ||
+                          !strncmp(a, "--side-deck=", 12) ||
                           !strncmp(a, "--keep-section=", 15) || !strncmp(a, "--defsym=", 9) ||
                           !strcmp(a, "-nostdlib") || !strncmp(a, "--entry=", 8) || !strcmp(a, "--entry"))) {
             if (link_count >= 256) {
