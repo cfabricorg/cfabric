@@ -11,6 +11,7 @@
  *     hardware math (sqrt/fabs/floor/abs) & bare-metal MMIO intrinsics
  * ============================================================================ */
 #include "c_synth_internal.h"
+#include "c_preprocess.h"
 #include "c_virtual_decls.h"
 #include "rt_caps.h"
 #include "rt_core.h"

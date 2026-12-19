@@ -227,8 +227,12 @@ static inline uint32_t string_unit(const Token *t, uint32_t i) {
     const uint8_t *units = (const uint8_t *)g_cf.str_pool + string_pool_offset(t);
     if (t->kind == TOK_STR) return units[i];
     uint32_t size = cf_type_size(string_element_type(t));
+    units += (size_t)i * size;
     uint32_t value = 0;
-    memcpy(&value, units + (size_t)i * size, size);
+    for (uint32_t j = 0; j < size; j++) {
+        uint32_t byte = cf_target_big_endian() ? size - 1u - j : j;
+        value |= (uint32_t)units[byte] << (8u * j);
+    }
     return value;
 }
 

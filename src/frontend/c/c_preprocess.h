@@ -4,6 +4,7 @@
 #include "cfabric_ir.h"
 
 void cf_pp_emit_str(const char *text);
+uint32_t cf_c_store_text(const char *text, size_t length);
 void cf_pp_define_macro(CfStr name, CfStr body, const CfStr *params, int nparams,
                         bool variadic, bool stable);
 void cf_pp_define_byte_initializer(CfStr name, const void *value, size_t size);

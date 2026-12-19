@@ -430,6 +430,7 @@ test-s390x-enc: $(TARGET)
 
 test-s390x-object: $(TARGET)
 	@python3 tests/test_s390x_object.py
+	@python3 tests/test_s390x_literals.py
 
 test-s390x-image: $(TARGET)
 	@python3 tests/test_s390x_image.py

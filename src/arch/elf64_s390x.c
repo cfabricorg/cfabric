@@ -618,7 +618,7 @@ int cf_s390x_write_elf_object(const char *path) {
     put64(out, &p, str_len);
     put32(out, &p, 0);
     put32(out, &p, 0);
-    put64(out, &p, 1);
+    put64(out, &p, 8);          /* string pool includes wide literals */
     put64(out, &p, 0);
 
     /* 3: .data */

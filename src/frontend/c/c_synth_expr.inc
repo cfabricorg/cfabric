@@ -1248,10 +1248,10 @@ static LVal synth_compound_literal(CType type);
 static LVal function_name_literal(void) {
     uint32_t len = (uint32_t)strlen(s_cur_core->name) + 1;
     uint32_t *saved = &s_cur_core->name_literal;
-    if (!*saved) *saved = cf_store_literal(s_cur_core->name, len) + 1;
+    if (!*saved) *saved = cf_c_store_text(s_cur_core->name, len) + 1;
     uint16_t addr = emit_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                               (int32_t)(*saved - 1));
-    CType array = make_type(TY_I8);
+    CType array = make_type(cf_char_is_unsigned() ? TY_U8 : TY_I8);
     cf_decl_apply_dims(&array, len);
     return (LVal){LV_MEM, 0, addr, WIRE_NONE, 0, 0, array};
 }
