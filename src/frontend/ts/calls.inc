@@ -295,7 +295,13 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
             prefix = 0;
             break;
         }
-        value = get_property(p, object, key, access.line);
+        /* A direct typed read can copy the number while the array owns
+         * its element. A comma can discard the result without checking it. */
+        if (expected == TY_F64 && key.type == TY_F64 && result == WIRE_NONE &&
+            (p->lex.token.kind == ';' || p->lex.token.kind == '}')) {
+            TsValue args[] = {object, key};
+            value = runtime_call(p, CF_STR_LIT("__cf_ts_get_number"), TY_F64, args, 2);
+        } else value = get_property(p, object, key, access.line);
         release_value(p, object);
     }
     if (prefix) ts_die(p->lex.token.line, "invalid update target");

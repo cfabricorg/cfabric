@@ -81,6 +81,7 @@ void __cf_ts_object_set(CfTsAny *object, CfTsString *key, CfTsAny *value);
 CfTsAny *__cf_ts_any_get(const CfTsAny *value, const CfTsAny *key);
 CfTsAny *__cf_ts_get_name(const CfTsAny *value, const CfTsString *key);
 CfTsAny *__cf_ts_get_index(const CfTsAny *value, double index);
+double __cf_ts_get_number(const CfTsAny *value, double index);
 CfTsAny *__cf_ts_json_parse(const CfTsString *text);
 CfTsAny *__cf_ts_json_stringify(const CfTsAny *value);
 

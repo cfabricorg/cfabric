@@ -343,7 +343,8 @@ static bool lower_statement(TsParser *p) {
             (tok.line == p->lex.token.line || !js_class_file(files[p->file].path))) {
             if (tok.line != p->lex.token.line)
                 ts_die(tok.line, "a return value must start on the same line as 'return'");
-            value = take(p, TS_YIELD) ? yield_expression(p) : sequence_for(p, p->core->ret_type.base);
+            uint8_t expected = p->callback ? TY_VOID : p->core->ret_type.base;
+            value = take(p, TS_YIELD) ? yield_expression(p) : sequence_for(p, expected);
         }
         if (p->callback) {
             syntax_end(p);

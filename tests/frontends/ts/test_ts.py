@@ -1466,6 +1466,19 @@ def test_conditional_expressions():
 
 
 def test_native_property_keys():
+    number = "function item(a: any, i: number): number { return a[i]; }"
+    ir = subprocess.check_output(
+        [COMPILER, "--netlist", "--emit-only", "--lang=ts", "-e", number],
+        text=True, stderr=subprocess.STDOUT)
+    assert "extern=__cf_ts_get_number" in ir and "extern=__cf_ts_any_expect_number" not in ir, ir
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", number + """
+            function discard(a: any): number { return a[0], 42; }
+            console.log(item([7], -0), item({"1.5": 3}, 1.5), discard(["skip"]));
+        """, no_opt=no_opt, stdout="7 3 42\n")
+        for array in ('["wrong"]', '[]'):
+            run("--lang=ts", "-e", number + f"item({array}, 0);", no_opt=no_opt,
+                expected=1, error="expected number")
     strings = r"""
         function length(s: string): number { return s.length; }
         function nonempty(s: string): boolean { return !!s; }
