@@ -640,7 +640,9 @@ const char *rs_tok_name(RsTokKind kind);
 
 /* Parser (parse.c) */
 void rs_set_parse_path(const char *path);
+void rs_set_crate_graph_path(const char *path);
 void rs_parse_module(const char *src, RsModule *mod);
+void rs_parse_program(const char *source, const char *path, RsModule *mod);
 
 /* Generic function monomorphization (mono.c) */
 void rs_mono_module(RsModule *mod);

@@ -9,6 +9,10 @@
  * object output, and --verilog HLS all share the same verified pipeline.
  * Phase B2 can swap rs_emit_c() for a direct netlist IR lowerer (rs_lower.c).
  */
+void rust_set_crate_graph_path(const char *path) {
+    rs_set_crate_graph_path(path);
+}
+
 void rust_compile_pipeline(const char *source, const char *path) {
     cf_micro_diag_set_source("rust", path, source);
 
@@ -21,7 +25,7 @@ void rust_compile_pipeline(const char *source, const char *path) {
     RsModule mod;
     rs_module_init(&mod);
     rs_set_parse_path(path);
-    rs_parse_module(source, &mod);
+    rs_parse_program(source, path, &mod);
     rs_mono_module(&mod);
     rs_check_module(&mod);
     rs_borrow_check_module(&mod);

@@ -420,7 +420,7 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *w
         const char *arg = argv[i];
         if (!strcmp(arg, "--")) break;
         if (!files && !strcmp(arg, "-M")) return false;
-        if (!strcmp(arg, "-MT") || !strcmp(arg, "--pkg") || cf_frontend_option_has_arg(arg)) { i++; continue; }
+        if (!strcmp(arg, "-MT") || !strcmp(arg, "--pkg") || !strcmp(arg, "--crate-graph") || cf_frontend_option_has_arg(arg)) { i++; continue; }
         if (!strcmp(arg, "-c")) { *compile_only = true; return false; }
         if (!strcmp(arg, "-e") || !strcmp(arg, "--link")) return false;
         if (is_shared_option(arg) && (!files || output || artifact)) return true;
@@ -464,6 +464,10 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *w
            (output && (artifact || ((vala_source || v_source) && c_source) ||
                        ((jobs || gc_functions || ts_source || typed_forth_source || holyc_source || asm_source) && files > 1)));
 }
+
+#if CF_FRONTEND_RUST
+static const char *g_rust_crate_graph = NULL;
+#endif
 
 static enum {
     OS_SEL_HOST, OS_SEL_LINUX, OS_SEL_MACOS,
@@ -2137,6 +2141,9 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
         fprintf(stderr, "%s\n", g_cf.last_err);
         _exit(1);
     }
+#if CF_FRONTEND_RUST
+    rust_set_crate_graph_path(g_rust_crate_graph);
+#endif
     cf_frontend_compile(language, text, source);
 #if CF_FRONTEND_V
     if (language == CF_LANG_V) {
@@ -2686,6 +2693,14 @@ int main(int argc, char **argv) {
             cf_pkg_config_add(g_cf.packages, name);
             continue;
         }
+#if CF_FRONTEND_RUST
+        if (!strcmp(a, "--crate-graph") || !strncmp(a, "--crate-graph=", 14)) {
+            const char *value = a[13] == '=' ? a + 14 : (i + 1 < argc ? argv[++i] : "");
+            if (!*value) cf_die(0, "--crate-graph requires a path");
+            g_rust_crate_graph = value;
+            continue;
+        }
+#endif
         CfFrontendOption frontend_option = cf_frontend_option(argc, argv, &i);
         if (frontend_option == CF_FRONTEND_EXIT) {
             free(native_inputs);
@@ -3708,6 +3723,9 @@ int main(int argc, char **argv) {
 #if CF_FRONTEND_TS
         if (ts_jit)
             cf_rt_core_prepare_group(CF_RT_GROUP_TS, "<ts runtime>");
+#endif
+#if CF_FRONTEND_RUST
+        rust_set_crate_graph_path(g_rust_crate_graph);
 #endif
         cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL :
                             stdin_source ? "<stdin>" : input_arg);

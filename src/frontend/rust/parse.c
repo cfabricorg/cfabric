@@ -5,6 +5,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+static const char *expand_macro_rules(const char *src, RsArena *arena);
+#include "parse_modules.inc"
+
+static void rs_join_path(char *out, size_t cap, const char *const *segs,
+                         const size_t *lens, size_t count) {
+    size_t used = 0;
+    if (cap) out[0] = '\0';
+    for (size_t i = 0; i < count && used + 4 < cap; i++) {
+        int n = snprintf(out + used, cap - used, "%s%.*s", i ? "::" : "",
+                         (int)lens[i], segs[i]);
+        if (n < 0) break;
+        used += (size_t)n;
+        if (used >= cap) used = cap - 1;
+    }
+}
+
 static const RsTok *cur(const RsParser *p) {
     return &p->lex.cur;
 }
@@ -306,23 +322,87 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         return RS_TY_ARRAY;
     }
     RsTok id = expect(p, RS_TOK_ID);
-    if (s_impl_self_name && id.text_len == 4 && memcmp(id.text, "Self", 4) == 0) {
-        id.text = s_impl_self_name;
-        id.text_len = s_impl_self_len;
-    }
-    for (size_t ai = 0; ai < s_type_alias_count; ai++) {
-        if (s_type_aliases[ai].len == id.text_len &&
-            memcmp(s_type_aliases[ai].name, id.text, id.text_len) == 0) {
-            if (out_struct_id) *out_struct_id = s_type_aliases[ai].struct_id;
-            if (out_elem_type) *out_elem_type = s_type_aliases[ai].elem_type;
-            if (out_elem_sid) *out_elem_sid = s_type_aliases[ai].elem_struct_id;
-            if (out_arr_len) *out_arr_len = s_type_aliases[ai].array_len;
-            return s_type_aliases[ai].type;
+    bool is_self_type = false;
+    if (s_impl_self_name && id.text_len == 4 && memcmp(id.text, "Self", 4) == 0)
+        is_self_type = true;
+    MgPath path;
+    memset(&path, 0, sizeof(path));
+    path.segs[0] = id.text;
+    path.lens[0] = id.text_len;
+    path.count = 1;
+    if (!is_self_type) {
+        while (cur(p)->kind == RS_TOK_COLONCOLON) {
+            advance(p);
+            if (cur(p)->kind != RS_TOK_ID)
+                cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                       "expected type name after '::'");
+            if (path.count >= RS_MG_MAX_PATH)
+                cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                       "type path is too long (max %d segments)",
+                                       RS_MG_MAX_PATH);
+            path.segs[path.count] = cur(p)->text;
+            path.lens[path.count] = cur(p)->text_len;
+            path.count++;
+            advance(p);
         }
     }
-    RsTypeKind kind = rs_parse_type_name(id.text, id.text_len);
-    if (kind != RS_TY_INFER) return kind;
-    int sid = rs_find_struct(p->mod, id.text, id.text_len);
+    char raw_path[256];
+    rs_join_path(raw_path, sizeof(raw_path), path.segs, path.lens, path.count);
+    const char *resolved_name = NULL;
+    size_t resolved_len = 0;
+    int resolved_kind = 0; /* RS_MG_ITEM_ALIAS when an alias */
+    if (is_self_type) {
+        resolved_name = s_impl_self_name;
+        resolved_len = s_impl_self_len;
+        resolved_kind = RS_MG_ITEM_STRUCT;
+    } else {
+        RsMgResolved res;
+        char err[192];
+        err[0] = '\0';
+        int rc = mg_lookup_path(s_parse_module_id, path.segs, path.lens,
+                                path.count, &res, err, sizeof(err));
+        if (rc < 0)
+            cf_micro_diag_error_at(id.span.line, id.span.col, "%s",
+                                   err[0] ? err : "invalid type path");
+        if (rc > 0) {
+            if (res.kind == RS_MG_ITEM_ALIAS ||
+                res.kind == RS_MG_ITEM_STRUCT ||
+                res.kind == RS_MG_ITEM_ENUM) {
+                resolved_name = res.mangled;
+                resolved_len = res.mlen;
+                resolved_kind = res.kind;
+            } else {
+                cf_micro_diag_error_at(id.span.line, id.span.col,
+                                       "'%s' is not a type", raw_path);
+            }
+        }
+    }
+    if (resolved_kind == RS_MG_ITEM_ALIAS) {
+        for (size_t ai = 0; ai < s_type_alias_count; ai++) {
+            if (s_type_aliases[ai].len == resolved_len &&
+                memcmp(s_type_aliases[ai].name, resolved_name,
+                       resolved_len) == 0) {
+                if (out_struct_id) *out_struct_id = s_type_aliases[ai].struct_id;
+                if (out_elem_type) *out_elem_type = s_type_aliases[ai].elem_type;
+                if (out_elem_sid) *out_elem_sid = s_type_aliases[ai].elem_struct_id;
+                if (out_arr_len) *out_arr_len = s_type_aliases[ai].array_len;
+                return s_type_aliases[ai].type;
+            }
+        }
+        cf_micro_diag_error_at(id.span.line, id.span.col,
+                               "type alias '%s' is not defined", raw_path);
+    }
+    if (!resolved_name && !is_self_type) {
+        RsTypeKind prim = rs_parse_type_name(id.text, id.text_len);
+        if (prim != RS_TY_INFER) return prim;
+        /* Prelude enums and legacy raw declarations. */
+        resolved_name = id.text;
+        resolved_len = id.text_len;
+    }
+    if (!resolved_name)
+        cf_micro_diag_error_at(id.span.line, id.span.col,
+                               "unknown type '%s'", raw_path);
+    int sid = rs_find_struct(p->mod, resolved_name, resolved_len);
     if (sid >= 0) {
         if (p->mod->structs[sid].type_param_count > 0) {
             RsTypeKind args[4];
@@ -334,7 +414,7 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         if (out_struct_id) *out_struct_id = sid;
         return RS_TY_STRUCT;
     }
-    int eid = rs_find_enum(p->mod, id.text, id.text_len);
+    int eid = rs_find_enum(p->mod, resolved_name, resolved_len);
     if (eid >= 0) {
         if (p->mod->enums[eid].type_param_count > 0) {
             RsTypeKind args[4];
@@ -346,8 +426,7 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         return RS_TY_ENUM;
     }
     cf_micro_diag_error_at(id.span.line, id.span.col,
-                           "unknown type '%.*s'",
-                           (int)id.text_len, id.text);
+                           "unknown type '%s'", raw_path);
 }
 
 static RsTypeKind parse_type(RsParser *p, int *out_struct_id) {
@@ -632,6 +711,297 @@ static RsExpr *parse_struct_lit_body(RsParser *p, int sid, const char *tname,
     return e;
 }
 
+static bool parse_local_shadowed(const char *name, size_t len) {
+    for (size_t i = s_parse_local_count; i > 0; i--) {
+        if (s_parse_locals[i - 1].len == len &&
+            memcmp(s_parse_locals[i - 1].name, name, len) == 0)
+            return true;
+    }
+    return false;
+}
+
+static void parse_call_args_list(RsParser *p, RsExprList *args) {
+    if (cur(p)->kind != RS_TOK_RPAREN) {
+        for (;;) {
+            rs_expr_list_push(&p->mod->arena, args, parse_expr(p));
+            if (!match(p, RS_TOK_COMMA)) break;
+            if (cur(p)->kind == RS_TOK_RPAREN) break;
+        }
+    }
+    expect(p, RS_TOK_RPAREN);
+}
+
+/* Resolve a path used as a type prefix in an expression (enum variants,
+ * associated functions/constants). Returns 1 for a type, 0 otherwise. */
+static int resolve_type_prefix(RsParser *p, MgPath *path, RsSpan span,
+                               const char **out_name, size_t *out_len,
+                               RsTypeKind *out_kind, int *out_sid) {
+    RsMgResolved res;
+    char err[192];
+    err[0] = '\0';
+    int rc = mg_lookup_path(s_parse_module_id, path->segs, path->lens,
+                            path->count, &res, err, sizeof(err));
+    if (rc < 0)
+        cf_micro_diag_error_at(span.line, span.col, "%s",
+                               err[0] ? err : "invalid type path");
+    if (rc > 0) {
+        if (res.kind == RS_MG_ITEM_STRUCT) {
+            int sid = rs_find_struct(p->mod, res.mangled, res.mlen);
+            if (sid < 0) return 0;
+            *out_kind = RS_TY_STRUCT;
+            *out_sid = sid;
+            *out_name = p->mod->structs[sid].name;
+            *out_len = p->mod->structs[sid].name_len;
+            return 1;
+        }
+        if (res.kind == RS_MG_ITEM_ENUM) {
+            int eid = rs_find_enum(p->mod, res.mangled, res.mlen);
+            if (eid < 0) return 0;
+            *out_kind = RS_TY_ENUM;
+            *out_sid = eid;
+            *out_name = p->mod->enums[eid].name;
+            *out_len = p->mod->enums[eid].name_len;
+            return 1;
+        }
+        if (res.kind == RS_MG_ITEM_ALIAS) {
+            for (size_t ai = 0; ai < s_type_alias_count; ai++) {
+                if (s_type_aliases[ai].len != res.mlen ||
+                    memcmp(s_type_aliases[ai].name, res.mangled, res.mlen) != 0)
+                    continue;
+                RsTypeKind kind = s_type_aliases[ai].type;
+                int sid = s_type_aliases[ai].struct_id;
+                *out_kind = kind;
+                *out_sid = sid;
+                if (kind == RS_TY_STRUCT && sid >= 0 &&
+                    (size_t)sid < p->mod->struct_count) {
+                    *out_name = p->mod->structs[sid].name;
+                    *out_len = p->mod->structs[sid].name_len;
+                } else if (kind == RS_TY_ENUM && sid >= 0 &&
+                           (size_t)sid < p->mod->enum_count) {
+                    *out_name = p->mod->enums[sid].name;
+                    *out_len = p->mod->enums[sid].name_len;
+                } else {
+                    const char *tn = rs_type_name(kind);
+                    *out_name = tn;
+                    *out_len = strlen(tn);
+                }
+                return 1;
+            }
+            return 0;
+        }
+        return 0;
+    }
+    if (path->count == 1) {
+        const char *name = path->segs[0];
+        size_t len = path->lens[0];
+        RsTypeKind prim = rs_parse_type_name(name, len);
+        if (prim != RS_TY_INFER) {
+            *out_name = name;
+            *out_len = len;
+            *out_kind = prim;
+            *out_sid = -1;
+            return 1;
+        }
+        if (s_impl_self_name && len == 4 && memcmp(name, "Self", 4) == 0) {
+            int sid = rs_find_struct(p->mod, s_impl_self_name, s_impl_self_len);
+            if (sid >= 0) {
+                *out_name = p->mod->structs[sid].name;
+                *out_len = p->mod->structs[sid].name_len;
+                *out_kind = RS_TY_STRUCT;
+                *out_sid = sid;
+                return 1;
+            }
+            int eid = rs_find_enum(p->mod, s_impl_self_name, s_impl_self_len);
+            if (eid >= 0) {
+                *out_name = p->mod->enums[eid].name;
+                *out_len = p->mod->enums[eid].name_len;
+                *out_kind = RS_TY_ENUM;
+                *out_sid = eid;
+                return 1;
+            }
+        }
+        int sid = rs_find_struct(p->mod, name, len);
+        if (sid >= 0) {
+            *out_name = p->mod->structs[sid].name;
+            *out_len = p->mod->structs[sid].name_len;
+            *out_kind = RS_TY_STRUCT;
+            *out_sid = sid;
+            return 1;
+        }
+        int eid = rs_find_enum(p->mod, name, len);
+        if (eid >= 0) {
+            *out_name = p->mod->enums[eid].name;
+            *out_len = p->mod->enums[eid].name_len;
+            *out_kind = RS_TY_ENUM;
+            *out_sid = eid;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
+    char raw[256];
+    rs_join_path(raw, sizeof(raw), path->segs, path->lens, path->count);
+    if (path->count == 1) {
+        const char *name = path->segs[0];
+        size_t len = path->lens[0];
+        if (parse_local_shadowed(name, len)) {
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
+            e->u.var.name = name;
+            e->u.var.len = len;
+            e->struct_id = -1;
+            return e;
+        }
+        if (s_impl_self_name && len == 4 && memcmp(name, "Self", 4) == 0) {
+            int sid = rs_find_struct(p->mod, s_impl_self_name, s_impl_self_len);
+            if (sid >= 0 && cur(p)->kind == RS_TOK_LBRACE)
+                return parse_struct_lit_body(p, sid, s_impl_self_name,
+                                             s_impl_self_len, span);
+        }
+    }
+    RsMgResolved full;
+    char err[192];
+    err[0] = '\0';
+    int rc = mg_lookup_path(s_parse_module_id, path->segs, path->lens,
+                            path->count, &full, err, sizeof(err));
+    if (rc < 0)
+        cf_micro_diag_error_at(span.line, span.col, "%s",
+                               err[0] ? err : "invalid path");
+    if (rc > 0) {
+        if (full.kind == RS_MG_ITEM_FN) {
+            if (cur(p)->kind == RS_TOK_LPAREN) {
+                advance(p);
+                RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+                e->u.call.name = full.mangled;
+                e->u.call.name_len = full.mlen;
+                parse_call_args_list(p, &e->u.call.args);
+                return e;
+            }
+            if (path->count == 1) {
+                RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
+                e->u.var.name = path->segs[0];
+                e->u.var.len = path->lens[0];
+                e->struct_id = -1;
+                return e;
+            }
+            cf_micro_diag_error_at(span.line, span.col,
+                                   "function '%s' cannot be used as a value",
+                                   raw);
+        }
+        if (full.kind == RS_MG_ITEM_CONST) {
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
+            e->u.var.name = full.mangled;
+            e->u.var.len = full.mlen;
+            e->struct_id = -1;
+            return e;
+        }
+        if (full.kind == RS_MG_ITEM_STRUCT) {
+            if (cur(p)->kind == RS_TOK_LBRACE) {
+                int sid = rs_find_struct(p->mod, full.mangled, full.mlen);
+                if (sid < 0)
+                    cf_micro_diag_error_at(span.line, span.col,
+                                           "unknown struct '%s'", raw);
+                return parse_struct_lit_body(p, sid, full.mangled, full.mlen,
+                                             span);
+            }
+            cf_micro_diag_error_at(span.line, span.col,
+                                   "expected '{' after struct name '%s'", raw);
+        }
+        cf_micro_diag_error_at(span.line, span.col, "'%s' is not a value",
+                               raw);
+    }
+    if (path->count >= 2) {
+        MgPath prefix = *path;
+        prefix.count--;
+        const char *tname = NULL;
+        size_t tlen = 0;
+        RsTypeKind tkind = RS_TY_INFER;
+        int tsid = -1;
+        if (resolve_type_prefix(p, &prefix, span, &tname, &tlen, &tkind,
+                                &tsid)) {
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
+            e->struct_id = -1;
+            e->u.path.type_name = tname;
+            e->u.path.type_len = tlen;
+            e->u.path.member = path->segs[path->count - 1];
+            e->u.path.member_len = path->lens[path->count - 1];
+            if (cur(p)->kind == RS_TOK_LPAREN) {
+                advance(p);
+                e->u.path.is_call = true;
+                parse_call_args_list(p, &e->u.path.args);
+            }
+            return e;
+        }
+        cf_micro_diag_error_at(span.line, span.col, "unknown path '%s'", raw);
+    }
+    if (cur(p)->kind == RS_TOK_LPAREN) {
+        advance(p);
+        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+        e->u.call.name = path->segs[0];
+        e->u.call.name_len = path->lens[0];
+        parse_call_args_list(p, &e->u.call.args);
+        return e;
+    }
+    RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
+    e->u.var.name = path->segs[0];
+    e->u.var.len = path->lens[0];
+    e->struct_id = -1;
+    return e;
+}
+
+static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
+    char raw[256];
+    rs_join_path(raw, sizeof(raw), base->segs, base->lens, base->count);
+    const char *tname = NULL;
+    size_t tlen = 0;
+    RsTypeKind tkind = RS_TY_INFER;
+    int tsid = -1;
+    if (!resolve_type_prefix(p, base, span, &tname, &tlen, &tkind, &tsid) ||
+        (tkind != RS_TY_STRUCT && tkind != RS_TY_ENUM)) {
+        cf_micro_diag_error_at(span.line, span.col,
+                               "'%s' is not a generic struct or enum", raw);
+    }
+    RsTypeKind args[4];
+    int arg_sids[4];
+    size_t const_args[4] = {0};
+    size_t ac = parse_type_arg_list(p, args, arg_sids, const_args);
+    if (tkind == RS_TY_STRUCT) {
+        if (tsid < 0 || (size_t)tsid >= p->mod->struct_count ||
+            p->mod->structs[tsid].type_param_count == 0)
+            cf_micro_diag_error_at(span.line, span.col,
+                                   "'%s' is not a generic struct", raw);
+        int sid = instantiate_generic_struct(p->mod, tsid, args, arg_sids,
+                                             const_args, ac, span);
+        tname = p->mod->structs[sid].name;
+        tlen = p->mod->structs[sid].name_len;
+        if (cur(p)->kind == RS_TOK_LBRACE)
+            return parse_struct_lit_body(p, sid, tname, tlen, span);
+    } else {
+        if (tsid < 0 || (size_t)tsid >= p->mod->enum_count ||
+            p->mod->enums[tsid].type_param_count == 0)
+            cf_micro_diag_error_at(span.line, span.col,
+                                   "'%s' is not a generic enum", raw);
+        int eid = instantiate_generic_enum(p->mod, tsid, args, arg_sids, ac,
+                                           span);
+        tname = p->mod->enums[eid].name;
+        tlen = p->mod->enums[eid].name_len;
+    }
+    expect(p, RS_TOK_COLONCOLON);
+    RsTok member = expect(p, RS_TOK_ID);
+    RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
+    e->struct_id = -1;
+    e->u.path.type_name = tname;
+    e->u.path.type_len = tlen;
+    e->u.path.member = member.text;
+    e->u.path.member_len = member.text_len;
+    if (match(p, RS_TOK_LPAREN)) {
+        e->u.path.is_call = true;
+        parse_call_args_list(p, &e->u.path.args);
+    }
+    return e;
+}
+
 static RsExpr *parse_primary(RsParser *p) {
     RsTok tok = *cur(p);
     if (tok.kind == RS_TOK_INT) {
@@ -832,54 +1202,6 @@ static RsExpr *parse_primary(RsParser *p) {
             sz->array_len = talen;
             return sz;
         }
-        if (match(p, RS_TOK_COLONCOLON)) {
-            const char *tname = tok.text;
-            size_t tlen = tok.text_len;
-            if (cur(p)->kind == RS_TOK_LT) {
-                RsTypeKind args[4];
-                int arg_sids[4];
-                size_t const_args[4] = {0};
-                size_t ac = parse_type_arg_list(p, args, arg_sids, const_args);
-                int gsid = rs_find_struct(p->mod, tname, tlen);
-                int geid = rs_find_enum(p->mod, tname, tlen);
-                if (gsid >= 0 && p->mod->structs[gsid].type_param_count > 0) {
-                    int sid = instantiate_generic_struct(p->mod, gsid, args, arg_sids, const_args, ac, tok.span);
-                    tname = p->mod->structs[sid].name;
-                    tlen = p->mod->structs[sid].name_len;
-                    if (cur(p)->kind == RS_TOK_LBRACE) {
-                        return parse_struct_lit_body(p, sid, tname, tlen, tok.span);
-                    }
-                } else if (geid >= 0 && p->mod->enums[geid].type_param_count > 0) {
-                    int eid = instantiate_generic_enum(p->mod, geid, args, arg_sids, ac, tok.span);
-                    tname = p->mod->enums[eid].name;
-                    tlen = p->mod->enums[eid].name_len;
-                } else {
-                    cf_micro_diag_error_at(tok.span.line, tok.span.col,
-                                           "'%.*s' is not a generic struct or enum",
-                                           (int)tlen, tname);
-                }
-                expect(p, RS_TOK_COLONCOLON);
-            }
-            RsTok member = expect(p, RS_TOK_ID);
-            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, tok.span);
-            e->struct_id = -1;
-            e->u.path.type_name = tname;
-            e->u.path.type_len = tlen;
-            e->u.path.member = member.text;
-            e->u.path.member_len = member.text_len;
-            if (match(p, RS_TOK_LPAREN)) {
-                e->u.path.is_call = true;
-                if (cur(p)->kind != RS_TOK_RPAREN) {
-                    for (;;) {
-                        rs_expr_list_push(&p->mod->arena, &e->u.path.args, parse_expr(p));
-                        if (!match(p, RS_TOK_COMMA)) break;
-                        if (cur(p)->kind == RS_TOK_RPAREN) break;
-                    }
-                }
-                expect(p, RS_TOK_RPAREN);
-            }
-            return e;
-        }
         if (cur(p)->kind == RS_TOK_BANG &&
             ((tok.text_len == 7 && memcmp(tok.text, "println", 7) == 0) ||
              (tok.text_len == 5 && memcmp(tok.text, "print", 5) == 0))) {
@@ -1010,25 +1332,14 @@ static RsExpr *parse_primary(RsParser *p) {
             e->u.assert_expr.cond = f;
             return e;
         }
-        if (match(p, RS_TOK_LPAREN)) {
-            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, tok.span);
+        if (cur(p)->kind == RS_TOK_LPAREN) {
             const RsClosureAlias *ca = find_closure_alias(tok.text, tok.text_len);
             if (ca) {
+                advance(p); /* '(' */
+                RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, tok.span);
                 e->u.call.name = ca->fn_name;
                 e->u.call.name_len = ca->fn_len;
-            } else {
-                e->u.call.name = tok.text;
-                e->u.call.name_len = tok.text_len;
-            }
-            if (cur(p)->kind != RS_TOK_RPAREN) {
-                for (;;) {
-                    rs_expr_list_push(&p->mod->arena, &e->u.call.args, parse_expr(p));
-                    if (!match(p, RS_TOK_COMMA)) break;
-                    if (cur(p)->kind == RS_TOK_RPAREN) break;
-                }
-            }
-            expect(p, RS_TOK_RPAREN);
-            if (ca) {
+                parse_call_args_list(p, &e->u.call.args);
                 for (size_t ci = 0; ci < ca->cap_count; ci++) {
                     RsExpr *ce = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
                     ce->u.var.name = ca->cap_names[ci];
@@ -1036,25 +1347,31 @@ static RsExpr *parse_primary(RsParser *p) {
                     ce->struct_id = -1;
                     rs_expr_list_push(&p->mod->arena, &e->u.call.args, ce);
                 }
+                return e;
             }
-            return e;
         }
-        if (cur(p)->kind == RS_TOK_LBRACE &&
-            s_impl_self_name && tok.text_len == 4 && memcmp(tok.text, "Self", 4) == 0 &&
-            rs_find_struct(p->mod, s_impl_self_name, s_impl_self_len) >= 0) {
-            int sid = rs_find_struct(p->mod, s_impl_self_name, s_impl_self_len);
-            return parse_struct_lit_body(p, sid, s_impl_self_name, s_impl_self_len, tok.span);
+        MgPath path;
+        memset(&path, 0, sizeof(path));
+        path.segs[0] = tok.text;
+        path.lens[0] = tok.text_len;
+        path.count = 1;
+        while (cur(p)->kind == RS_TOK_COLONCOLON) {
+            advance(p);
+            if (cur(p)->kind == RS_TOK_LT)
+                return finish_turbofish_path(p, &path, tok.span);
+            if (cur(p)->kind != RS_TOK_ID)
+                cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                       "expected identifier after '::'");
+            if (path.count >= RS_MG_MAX_PATH)
+                cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                       "path is too long (max %d segments)",
+                                       RS_MG_MAX_PATH);
+            path.segs[path.count] = cur(p)->text;
+            path.lens[path.count] = cur(p)->text_len;
+            path.count++;
+            advance(p);
         }
-        if (cur(p)->kind == RS_TOK_LBRACE &&
-            rs_find_struct(p->mod, tok.text, tok.text_len) >= 0) {
-            int sid = rs_find_struct(p->mod, tok.text, tok.text_len);
-            return parse_struct_lit_body(p, sid, tok.text, tok.text_len, tok.span);
-        }
-        RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
-        e->u.var.name = tok.text;
-        e->u.var.len = tok.text_len;
-        e->struct_id = -1;
-        return e;
+        return finish_path_expr(p, &path, tok.span);
     }
 
     cf_micro_diag_error_at(tok.span.line, tok.span.col,
@@ -1323,33 +1640,82 @@ static RsExpr *parse_let_pat_path(RsParser *p, const char **out_bind, size_t *ou
     *out_bind_len = 0;
     *out_bty = RS_TY_I64;
     *out_bsid = -1;
-    RsTok id = expect(p, RS_TOK_ID);
-    if (s_impl_self_name && id.text_len == 4 && memcmp(id.text, "Self", 4) == 0) {
-        id.text = s_impl_self_name;
-        id.text_len = s_impl_self_len;
-    }
-    const char *tname = id.text;
-    size_t tlen = id.text_len;
-    expect(p, RS_TOK_COLONCOLON);
-    if (cur(p)->kind == RS_TOK_LT) {
-        RsTypeKind args[4];
-        int arg_sids[4];
-        size_t ac = parse_type_arg_list(p, args, arg_sids, NULL);
-        int geid = rs_find_enum(p->mod, tname, tlen);
-        if (geid >= 0 && p->mod->enums[geid].type_param_count > 0) {
-            int eid = instantiate_generic_enum(p->mod, geid, args, arg_sids, ac, id.span);
+    RsTok first = expect(p, RS_TOK_ID);
+    MgPath base;
+    memset(&base, 0, sizeof(base));
+    base.segs[0] = first.text;
+    base.lens[0] = first.text_len;
+    base.count = 1;
+    const char *tname = NULL;
+    size_t tlen = 0;
+    const char *member_name = NULL;
+    size_t member_len = 0;
+    for (;;) {
+        if (cur(p)->kind != RS_TOK_COLONCOLON) {
+            if (base.count < 2)
+                cf_micro_diag_error_at(first.span.line, first.span.col,
+                                       "expected '::' in enum pattern");
+            member_name = base.segs[base.count - 1];
+            member_len = base.lens[base.count - 1];
+            base.count--;
+            const char *tn = NULL;
+            size_t tl = 0;
+            RsTypeKind tk = RS_TY_INFER;
+            int tsid = -1;
+            if (!resolve_type_prefix(p, &base, first.span, &tn, &tl, &tk,
+                                     &tsid) ||
+                tk != RS_TY_ENUM)
+                cf_micro_diag_error_at(first.span.line, first.span.col,
+                                       "expected an enum type in pattern");
+            tname = tn;
+            tlen = tl;
+            break;
+        }
+        advance(p); /* '::' */
+        if (cur(p)->kind == RS_TOK_LT) {
+            const char *tn = NULL;
+            size_t tl = 0;
+            RsTypeKind tk = RS_TY_INFER;
+            int tsid = -1;
+            if (!resolve_type_prefix(p, &base, first.span, &tn, &tl, &tk,
+                                     &tsid) ||
+                tk != RS_TY_ENUM)
+                cf_micro_diag_error_at(first.span.line, first.span.col,
+                                       "expected a generic enum type in pattern");
+            RsTypeKind args[4];
+            int arg_sids[4];
+            size_t ac = parse_type_arg_list(p, args, arg_sids, NULL);
+            if (tsid < 0 || (size_t)tsid >= p->mod->enum_count ||
+                p->mod->enums[tsid].type_param_count == 0)
+                cf_micro_diag_error_at(first.span.line, first.span.col,
+                                       "enum in pattern is not generic");
+            int eid = instantiate_generic_enum(p->mod, tsid, args, arg_sids,
+                                               ac, first.span);
             tname = p->mod->enums[eid].name;
             tlen = p->mod->enums[eid].name_len;
+            expect(p, RS_TOK_COLONCOLON);
+            RsTok member = expect(p, RS_TOK_ID);
+            member_name = member.text;
+            member_len = member.text_len;
+            break;
         }
-        expect(p, RS_TOK_COLONCOLON);
+        if (cur(p)->kind != RS_TOK_ID)
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                   "expected identifier after '::'");
+        if (base.count >= RS_MG_MAX_PATH)
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                   "pattern path is too long");
+        base.segs[base.count] = cur(p)->text;
+        base.lens[base.count] = cur(p)->text_len;
+        base.count++;
+        advance(p);
     }
-    RsTok member = expect(p, RS_TOK_ID);
-    RsExpr *path = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, id.span);
+    RsExpr *path = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, first.span);
     path->struct_id = -1;
     path->u.path.type_name = tname;
     path->u.path.type_len = tlen;
-    path->u.path.member = member.text;
-    path->u.path.member_len = member.text_len;
+    path->u.path.member = member_name;
+    path->u.path.member_len = member_len;
     if (match(p, RS_TOK_LPAREN)) {
         RsTok b = expect(p, RS_TOK_ID);
         expect(p, RS_TOK_RPAREN);
@@ -1358,7 +1724,8 @@ static RsExpr *parse_let_pat_path(RsParser *p, const char **out_bind, size_t *ou
             *out_bind_len = b.text_len;
             int eid = rs_find_enum(p->mod, tname, tlen);
             if (eid >= 0) {
-                int vid = rs_find_enum_variant(&p->mod->enums[eid], member.text, member.text_len);
+                int vid = rs_find_enum_variant(&p->mod->enums[eid], member_name,
+                                               member_len);
                 if (vid >= 0 && p->mod->enums[eid].variants[vid].has_payload) {
                     *out_bty = p->mod->enums[eid].variants[vid].payload_type;
                     *out_bsid = p->mod->enums[eid].variants[vid].payload_struct_id;
@@ -1958,6 +2325,15 @@ static void parse_struct(RsParser *p) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many struct fields (max 64)");
         }
+        if (match(p, RS_TOK_PUB)) {
+            if (match(p, RS_TOK_LPAREN)) {
+                (void)expect(p, RS_TOK_ID);
+                while (cur(p)->kind != RS_TOK_RPAREN &&
+                       cur(p)->kind != RS_TOK_EOF)
+                    advance(p);
+                expect(p, RS_TOK_RPAREN);
+            }
+        }
         RsTok fname = expect(p, RS_TOK_ID);
         expect(p, RS_TOK_COLON);
         int fsid = -1;
@@ -2023,8 +2399,8 @@ static void parse_struct(RsParser *p) {
 
     RsStructDef sd;
     memset(&sd, 0, sizeof(sd));
-    sd.name = name.text;
-    sd.name_len = name.text_len;
+    sd.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text, name.text_len,
+                             &sd.name_len);
     memcpy(sd.type_params, tps, tp_count * sizeof(RsTypeParam));
     sd.type_param_count = tp_count;
     sd.field_count = count;
@@ -2104,8 +2480,8 @@ static void parse_enum(RsParser *p) {
 
     RsEnumDef ed;
     memset(&ed, 0, sizeof(ed));
-    ed.name = name.text;
-    ed.name_len = name.text_len;
+    ed.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text, name.text_len,
+                             &ed.name_len);
     memcpy(ed.type_params, tps, tp_count * sizeof(RsTypeParam));
     ed.type_param_count = tp_count;
     ed.variant_count = count;
@@ -2183,8 +2559,8 @@ static void parse_trait(RsParser *p) {
 
     RsTraitDef td;
     memset(&td, 0, sizeof(td));
-    td.name = name.text;
-    td.name_len = name.text_len;
+    td.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text, name.text_len,
+                             &td.name_len);
     td.method_count = count;
     td.span = ttok.span;
     if (count > 0) {
@@ -2194,18 +2570,87 @@ static void parse_trait(RsParser *p) {
     push_trait(p->mod, td);
 }
 
+static void parse_qualified_name(RsParser *p, MgPath *path) {
+    memset(path, 0, sizeof(*path));
+    RsTok first = expect(p, RS_TOK_ID);
+    path->segs[0] = first.text;
+    path->lens[0] = first.text_len;
+    path->count = 1;
+    while (cur(p)->kind == RS_TOK_COLONCOLON) {
+        advance(p);
+        if (cur(p)->kind != RS_TOK_ID)
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                   "expected identifier after '::'");
+        if (path->count >= RS_MG_MAX_PATH)
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                   "path is too long (max %d segments)",
+                                   RS_MG_MAX_PATH);
+        path->segs[path->count] = cur(p)->text;
+        path->lens[path->count] = cur(p)->text_len;
+        path->count++;
+        advance(p);
+    }
+}
+
 static void parse_impl(RsParser *p) {
     RsTok itok = expect(p, RS_TOK_IMPL);
-    RsTok first = expect(p, RS_TOK_ID);
-    const char *tname_ptr = first.text;
-    size_t tname_len = first.text_len;
+    MgPath first_path;
+    parse_qualified_name(p, &first_path);
+    MgPath target_path;
     bool is_trait_impl = false;
+    const char *trait_name = NULL;
+    size_t trait_len = 0;
     if (match(p, RS_TOK_FOR)) {
         is_trait_impl = true;
-        RsTok target = expect(p, RS_TOK_ID);
-        tname_ptr = target.text;
-        tname_len = target.text_len;
+        char raw_trait[256];
+        rs_join_path(raw_trait, sizeof(raw_trait), first_path.segs,
+                     first_path.lens, first_path.count);
+        RsMgResolved trait_res;
+        char terr[192];
+        terr[0] = '\0';
+        int trc = mg_lookup_path(s_parse_module_id, first_path.segs,
+                                 first_path.lens, first_path.count, &trait_res,
+                                 terr, sizeof(terr));
+        if (trc < 0)
+            cf_micro_diag_error_at(itok.span.line, itok.span.col, "%s",
+                                   terr[0] ? terr : "invalid trait");
+        if (trc > 0 && trait_res.kind == RS_MG_ITEM_TRAIT) {
+            trait_name = trait_res.mangled;
+            trait_len = trait_res.mlen;
+        } else if (first_path.count == 1 &&
+                   mg_text_eq(first_path.segs[0], first_path.lens[0], "Drop")) {
+            trait_name = first_path.segs[0];
+            trait_len = first_path.lens[0];
+        } else if (trc == 0) {
+            cf_micro_diag_error_at(itok.span.line, itok.span.col,
+                                   "unknown trait '%s'", raw_trait);
+        } else {
+            cf_micro_diag_error_at(itok.span.line, itok.span.col,
+                                   "'%s' is not a trait", raw_trait);
+        }
+        parse_qualified_name(p, &target_path);
+    } else {
+        target_path = first_path;
     }
+    char raw_target[256];
+    rs_join_path(raw_target, sizeof(raw_target), target_path.segs,
+                 target_path.lens, target_path.count);
+    RsMgResolved target;
+    char err[192];
+    err[0] = '\0';
+    int trc = mg_lookup_path(s_parse_module_id, target_path.segs,
+                             target_path.lens, target_path.count, &target, err,
+                             sizeof(err));
+    if (trc < 0)
+        cf_micro_diag_error_at(itok.span.line, itok.span.col, "%s",
+                               err[0] ? err : "invalid impl type");
+    if (trc == 0 ||
+        (target.kind != RS_MG_ITEM_STRUCT && target.kind != RS_MG_ITEM_ENUM))
+        cf_micro_diag_error_at(itok.span.line, itok.span.col,
+                               "impl target '%s' is not a struct or enum",
+                               raw_target);
+    const char *tname_ptr = target.mangled;
+    size_t tname_len = target.mlen;
     if (cur(p)->kind == RS_TOK_LT) {
         RsTypeKind args[4];
         int arg_sids[4];
@@ -2223,14 +2668,14 @@ static void parse_impl(RsParser *p) {
             tname_len = p->mod->enums[eid].name_len;
         } else {
             cf_micro_diag_error_at(itok.span.line, itok.span.col,
-                                   "'%.*s' is not a generic struct or enum",
-                                   (int)tname_len, tname_ptr);
+                                   "'%s' is not a generic struct or enum",
+                                   raw_target);
         }
     }
     if (is_trait_impl) {
         push_trait_impl(p->mod, (RsTraitImpl){
-            .trait_name = first.text,
-            .trait_len = first.text_len,
+            .trait_name = trait_name,
+            .trait_len = trait_len,
             .type_name = tname_ptr,
             .type_len = tname_len,
             .span = itok.span
@@ -2243,7 +2688,15 @@ static void parse_impl(RsParser *p) {
     expect(p, RS_TOK_LBRACE);
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
         RsAttr *attrs = parse_attrs(p);
-        (void)match(p, RS_TOK_PUB);
+        if (match(p, RS_TOK_PUB)) {
+            if (match(p, RS_TOK_LPAREN)) {
+                (void)expect(p, RS_TOK_ID);
+                while (cur(p)->kind != RS_TOK_RPAREN &&
+                       cur(p)->kind != RS_TOK_EOF)
+                    advance(p);
+                expect(p, RS_TOK_RPAREN);
+            }
+        }
         if (cur(p)->kind == RS_TOK_CONST) {
             RsTok ctok = *cur(p);
             RsParser save = *p;
@@ -2300,6 +2753,30 @@ static int find_type_param(const RsTypeParam *tps, size_t count, const char *s, 
     return -1;
 }
 
+static void resolve_trait_bound(RsTok token, const char **out,
+                                size_t *out_len) {
+    MgPath path;
+    memset(&path, 0, sizeof(path));
+    path.segs[0] = token.text;
+    path.lens[0] = token.text_len;
+    path.count = 1;
+    RsMgResolved res;
+    char err[160];
+    err[0] = '\0';
+    int rc = mg_lookup_path(s_parse_module_id, path.segs, path.lens, 1, &res,
+                            err, sizeof(err));
+    if (rc < 0)
+        cf_micro_diag_error_at(token.span.line, token.span.col, "%s",
+                               err[0] ? err : "invalid trait bound");
+    if (rc > 0 && res.kind == RS_MG_ITEM_TRAIT) {
+        *out = res.mangled;
+        *out_len = res.mlen;
+        return;
+    }
+    *out = token.text;
+    *out_len = token.text_len;
+}
+
 static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
                                  const char *prefix, size_t prefix_len) {
     RsTok fn_tok = expect(p, RS_TOK_FN);
@@ -2317,8 +2794,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
             size_t tb_len = 0;
             if (match(p, RS_TOK_COLON)) {
                 RsTok btok = expect(p, RS_TOK_ID);
-                tb = btok.text;
-                tb_len = btok.text_len;
+                resolve_trait_bound(btok, &tb, &tb_len);
             }
             tps[tp_count++] = (RsTypeParam){ tp.text, tp.text_len, tb, tb_len, false };
             if (!match(p, RS_TOK_COMMA)) break;
@@ -2406,10 +2882,13 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
             advance(p);
             expect(p, RS_TOK_COLON);
             RsTok wtrait = expect(p, RS_TOK_ID);
+            const char *resolved_trait = wtrait.text;
+            size_t resolved_trait_len = wtrait.text_len;
+            resolve_trait_bound(wtrait, &resolved_trait, &resolved_trait_len);
             int idx = find_type_param(tps, tp_count, wtp.text, wtp.text_len);
             if (idx >= 0) {
-                tps[idx].trait_bound = wtrait.text;
-                tps[idx].trait_bound_len = wtrait.text_len;
+                tps[idx].trait_bound = resolved_trait;
+                tps[idx].trait_bound_len = resolved_trait_len;
             }
             if (!match(p, RS_TOK_COMMA)) break;
         }
@@ -2428,8 +2907,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs,
         fn.name = mangled;
         fn.name_len = full_len;
     } else {
-        fn.name = name.text;
-        fn.name_len = name.text_len;
+        fn.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text,
+                                 name.text_len, &fn.name_len);
     }
     fn.param_count = param_count;
     fn.type_param_count = tp_count;
@@ -2462,35 +2941,24 @@ void rs_set_parse_path(const char *path) {
     s_parse_path = path;
 }
 
-static char *read_mod_file(RsArena *arena, const char *base_path,
-                           const char *mod_name, size_t mod_len,
-                           char out_path[512]) {
-    size_t dlen = 0;
-    if (base_path) {
-        const char *slash = strrchr(base_path, '/');
-        if (slash) dlen = (size_t)(slash - base_path + 1);
-    }
-    if (dlen + mod_len + 4 >= 512) return NULL;
-    if (dlen > 0) memcpy(out_path, base_path, dlen);
-    memcpy(out_path + dlen, mod_name, mod_len);
-    memcpy(out_path + dlen + mod_len, ".rs", 4);
-    FILE *f = fopen(out_path, "rb");
-    if (!f) return NULL;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz < 0) { fclose(f); return NULL; }
-    char *buf = (char *)rs_alloc(arena, (size_t)sz + 1);
-    size_t rd = fread(buf, 1, (size_t)sz, f);
-    fclose(f);
-    buf[rd] = '\0';
-    return buf;
+void rs_set_crate_graph_path(const char *path) {
+    s_crate_graph_file = path;
 }
+
+static void parse_module_tree(RsModule *mod, int module_id);
 
 static void parse_top_items_until(RsParser *p, RsTokKind stop) {
     while (cur(p)->kind != stop && cur(p)->kind != RS_TOK_EOF) {
         RsAttr *attrs = parse_attrs(p);
-        (void)match(p, RS_TOK_PUB);
+        if (match(p, RS_TOK_PUB)) {
+            if (match(p, RS_TOK_LPAREN)) {
+                (void)expect(p, RS_TOK_ID);
+                while (cur(p)->kind != RS_TOK_RPAREN &&
+                       cur(p)->kind != RS_TOK_EOF)
+                    advance(p);
+                expect(p, RS_TOK_RPAREN);
+            }
+        }
         if (cur(p)->kind == RS_TOK_USE) {
             while (cur(p)->kind != RS_TOK_SEMI && cur(p)->kind != RS_TOK_EOF) advance(p);
             expect(p, RS_TOK_SEMI);
@@ -2499,29 +2967,34 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
         if (cur(p)->kind == RS_TOK_MOD) {
             advance(p);
             RsTok mname = expect(p, RS_TOK_ID);
+            int child = mg_find_child_module(s_parse_module_id, mname.text,
+                                             mname.text_len);
+            if (child < 0) {
+                cf_micro_diag_error_at(mname.span.line, mname.span.col,
+                                       "internal error: module '%.*s' was not loaded",
+                                       (int)mname.text_len, mname.text);
+            }
             if (match(p, RS_TOK_SEMI)) {
-                char mpath[512];
-                char *msrc = read_mod_file(&p->mod->arena, s_parse_path,
-                                           mname.text, mname.text_len, mpath);
-                if (!msrc) {
-                    cf_micro_diag_error_at(mname.span.line, mname.span.col,
-                                           "cannot open module file '%.*s.rs'",
-                                           (int)mname.text_len, mname.text);
-                }
-                const char *saved_path = s_parse_path;
-                s_parse_path = mpath;
-                RsParser sub;
-                memset(&sub, 0, sizeof(sub));
-                sub.mod = p->mod;
-                rs_lex_init(&sub.lex, msrc);
-                parse_top_items_until(&sub, RS_TOK_EOF);
-                s_parse_path = saved_path;
+                parse_module_tree(p->mod, child);
                 continue;
             }
-            expect(p, RS_TOK_LBRACE);
-            parse_top_items_until(p, RS_TOK_RBRACE);
-            expect(p, RS_TOK_RBRACE);
-            continue;
+            if (cur(p)->kind == RS_TOK_LBRACE) {
+                advance(p);
+                int depth = 1;
+                while (depth > 0) {
+                    if (cur(p)->kind == RS_TOK_EOF)
+                        cf_micro_diag_error_at(mname.span.line, mname.span.col,
+                                               "unterminated module '%.*s'",
+                                               (int)mname.text_len, mname.text);
+                    if (cur(p)->kind == RS_TOK_LBRACE) depth++;
+                    else if (cur(p)->kind == RS_TOK_RBRACE) depth--;
+                    advance(p);
+                }
+                parse_module_tree(p->mod, child);
+                continue;
+            }
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                   "expected ';' or '{' after module name");
         }
         if (cur(p)->kind == RS_TOK_CONST) {
             advance(p);
@@ -2536,8 +3009,12 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             expect(p, RS_TOK_EQ);
             RsExpr *cval = parse_expr(p);
             expect(p, RS_TOK_SEMI);
+            size_t cmlen = 0;
+            const char *cmangled = mg_mangle_decl(p->mod, s_parse_module_id,
+                                                  cname.text, cname.text_len,
+                                                  &cmlen);
             push_const(p->mod, (RsConstDef){
-                .name = cname.text, .name_len = cname.text_len,
+                .name = cmangled, .name_len = cmlen,
                 .type = cty, .struct_id = csid, .value = cval, .span = cname.span
             });
             continue;
@@ -2553,8 +3030,12 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             expect(p, RS_TOK_EQ);
             RsExpr *sval = parse_expr(p);
             expect(p, RS_TOK_SEMI);
+            size_t smlen = 0;
+            const char *smangled = mg_mangle_decl(p->mod, s_parse_module_id,
+                                                  sname.text, sname.text_len,
+                                                  &smlen);
             push_const(p->mod, (RsConstDef){
-                .name = sname.text, .name_len = sname.text_len,
+                .name = smangled, .name_len = smlen,
                 .type = sty, .struct_id = ssid, .value = sval, .span = sname.span
             });
             continue;
@@ -2570,8 +3051,12 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             RsTypeKind aty = parse_type_full(p, &asid, &aety, &aesid, &aalen);
             expect(p, RS_TOK_SEMI);
             if (s_type_alias_count < 64) {
+                size_t amlen = 0;
+                const char *amangled = mg_mangle_decl(p->mod, s_parse_module_id,
+                                                      aname.text, aname.text_len,
+                                                      &amlen);
                 s_type_aliases[s_type_alias_count++] = (RsTypeAlias){
-                    aname.text, aname.text_len, aty, asid, aety, aesid, aalen
+                    amangled, amlen, aty, asid, aety, aesid, aalen
                 };
             }
             continue;
@@ -2821,16 +3306,51 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
     return cur_src;
 }
 
-void rs_parse_module(const char *src, RsModule *mod) {
+static void reset_parse_state(void) {
     s_closure_count = 0;
     s_closure_seq = 0;
     s_parse_local_count = 0;
     s_type_alias_count = 0;
-    src = expand_macro_rules(src, &mod->arena);
-    register_prelude_enums(mod, src);
+    s_impl_self_name = NULL;
+    s_impl_self_len = 0;
+}
+
+static void parse_module_tree(RsModule *mod, int module_id) {
+    if (module_id < 0 || module_id >= s_mg.module_count) return;
+    RsMgModule *module = &s_mg.modules[module_id];
+    if (module->parsed) return;
+    module->parsed = 1;
+    int saved_module = s_parse_module_id;
+    s_parse_module_id = module_id;
     RsParser p;
     memset(&p, 0, sizeof(p));
     p.mod = mod;
-    rs_lex_init(&p.lex, src);
+    rs_lex_init(&p.lex, module->source);
     parse_top_items_until(&p, RS_TOK_EOF);
+    s_parse_module_id = saved_module;
+}
+
+static void parse_program_common(const char *source, const char *path,
+                                 RsModule *mod) {
+    reset_parse_state();
+    if (s_crate_graph_file && s_crate_graph_file[0])
+        mg_build_graph(mod, s_crate_graph_file, path);
+    else
+        mg_build_single(mod, source, path);
+    mg_resolve_imports(mod);
+    const char *root_source = s_mg.modules[s_mg.root_module].source;
+    register_prelude_enums(mod, root_source ? root_source : "");
+    for (int i = 0; i < s_mg.crate_count; i++)
+        parse_module_tree(mod, s_mg.crates[s_mg.order[i]].root_module);
+}
+
+void rs_parse_program(const char *source, const char *path, RsModule *mod) {
+    parse_program_common(source, path, mod);
+}
+
+void rs_parse_module(const char *src, RsModule *mod) {
+    const char *saved = s_crate_graph_file;
+    s_crate_graph_file = NULL;
+    parse_program_common(src, s_parse_path, mod);
+    s_crate_graph_file = saved;
 }

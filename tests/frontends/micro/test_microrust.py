@@ -615,7 +615,7 @@ def test_tier5_roadmap():
                 (s[0] as u32) + (s.len() as u32)
             }
         }
-        use bytes;
+        use bytes::first_and_len;
         fn main() -> i32 {
             let s: &[u8] = b"hello";
             println!("{}", first_and_len(s));
@@ -854,6 +854,7 @@ def test_tier8_to_11_ergonomics():
         with open(main_rs, "w") as f:
             f.write(
                 "mod helper;\n"
+                "use helper::add_bias;\n"
                 "fn main() -> i32 {\n"
                 "    let b: u8 = b'A';\n"
                 "    let flag: bool = true;\n"
@@ -1241,6 +1242,115 @@ def test_tier22_i128_u128():
     )
 
 
+def test_modules_and_use():
+    # Inline modules, qualified paths, use aliases/groups/globs, and
+    # collision-free items across modules.
+    run_rs(
+        """
+        mod a {
+            pub fn f() -> i32 { 10 }
+            pub struct Item { pub v: i32 }
+            pub const K: i32 = 1;
+            pub enum E { A, B(i32) }
+        }
+        mod b {
+            pub fn f() -> i32 { 20 }
+            pub struct Item { pub v: i32 }
+        }
+        use a::f as af;
+        use a::{Item as AItem, K, E};
+        use b::f as bf;
+        fn f() -> i32 { 5 }
+        fn main() -> i32 {
+            let x: AItem = AItem { v: 2 };
+            let y: b::Item = b::Item { v: 3 };
+            let e: E = E::B(4);
+            let z: i32 = match e { E::A => 0, E::B(n) => n };
+            println!("{}", af() + bf() + f() + K + x.v + y.v + z);
+            0
+        }
+        """,
+        expect_out="45",
+    )
+
+    # super::, self:: and crate:: paths.
+    run_rs(
+        """
+        const BASE: i32 = 100;
+        mod outer {
+            pub mod inner {
+                pub fn calc(x: i32) -> i32 {
+                    super::helper(x) + self::local(x) + crate::BASE
+                }
+                fn local(x: i32) -> i32 { x * 2 }
+            }
+            pub fn helper(x: i32) -> i32 { x + 1 }
+        }
+        use outer::inner::calc;
+        fn main() -> i32 {
+            println!("{}", calc(5));
+            0
+        }
+        """,
+        expect_out="116",
+    )
+
+    # pub(crate) visibility across sibling modules and private child access.
+    run_rs(
+        """
+        mod a {
+            pub(crate) fn shared() -> i32 { 7 }
+            fn hidden() -> i32 { 8 }
+            pub fn call_hidden() -> i32 { self::hidden() }
+        }
+        mod b {
+            use crate::a::shared;
+            pub fn go() -> i32 { shared() + crate::a::call_hidden() }
+        }
+        use b::go;
+        fn main() -> i32 {
+            println!("{}", go());
+            0
+        }
+        """,
+        expect_out="15",
+    )
+
+    # Private items cannot be imported by a sibling module.
+    err = run_rs(
+        """
+        mod a {
+            fn hidden() -> i32 { 8 }
+        }
+        use a::hidden;
+        fn main() -> i32 { println!("{}", hidden()); 0 }
+        """,
+        expect_fail=True,
+    )
+    assert "private" in err, f"expected privacy diagnostic, got: {err!r}"
+
+    # Hierarchical file modules: outer/mod.rs + outer/inner.rs.
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(os.path.join(tmp, "outer"))
+        with open(os.path.join(tmp, "outer", "mod.rs"), "w") as f:
+            f.write(
+                "pub mod inner;\n"
+                "pub fn top() -> i32 { inner::val() + 1 }\n"
+            )
+        with open(os.path.join(tmp, "outer", "inner.rs"), "w") as f:
+            f.write("pub fn val() -> i32 { 41 }\n")
+        main_rs = os.path.join(tmp, "main.rs")
+        with open(main_rs, "w") as f:
+            f.write(
+                "mod outer;\n"
+                "use outer::top;\n"
+                "fn main() -> i32 { println!(\"{}\", top()); 0 }\n"
+            )
+        res = subprocess.run([CF, main_rs], capture_output=True, text=True)
+        assert res.returncode == 0, f"nested file modules failed:\n{res.stderr}"
+        assert res.stdout.strip() == "42", res.stdout
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1262,6 +1372,7 @@ def main():
     test_tier20_self_where_assoc()
     test_tier21_core_methods()
     test_tier22_i128_u128()
+    test_modules_and_use()
     test_diagnostics()
     test_verilog()
     print("microrust/rust Tiers 1-22: all tests passed")

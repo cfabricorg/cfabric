@@ -94,6 +94,7 @@ void swift_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_FRONTEND_RUST
 void rust_compile_pipeline(const char *source, const char *path);
+void rust_set_crate_graph_path(const char *path);
 #endif
 #if CF_FRONTEND_HOLYC
 void holyc_compile_pipeline(const char *source, const char *path);
