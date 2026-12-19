@@ -167,6 +167,7 @@ struct WMethod {
     bool native_numeric_fast; /* numeric method/getter has an unboxed body */
     bool native_midframe_guard; /* emitted fast body has mid-frame deopt guards */
     void *native_bytecode;    /* generator-owned bytecode prototype */
+    WExpr *native_attrs_map;  /* method attribute group map expression */
     bool saw_value_return;
     bool saw_any_return;
 };
@@ -249,6 +250,9 @@ struct WClass {
     int nfields, capfields;
     char **sfields;
     int nsfields, capsfields;
+    WExpr *native_attrs_self;    /* class attribute group map expression */
+    WExpr *native_attrs_methods; /* method attribute map expression */
+    WLocal *native_attrs_local;  /* hidden global holding ClassAttributes */
     WLocal *native_export; /* native profile: runtime module variable for class value */
     WLocal *native_parent_slot; /* runtime slot holding inherited class value */
     int line, col;
@@ -448,6 +452,7 @@ typedef enum {
     T_THIS,
     T_IS,
     T_IMPORT,
+    T_HASH,
     T_LPAREN,
     T_RPAREN,
     T_LBRACE,

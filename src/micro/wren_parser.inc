@@ -1195,7 +1195,288 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
     return m;
 }
 
-static WStmt *w_parse_class_stmt(WParser *p) {
+typedef struct WAttrEntry {
+    char *group;   /* NULL for ungrouped attributes */
+    char *key;
+    WExpr *value;
+    int line, col;
+} WAttrEntry;
+
+typedef struct WAttrList {
+    WAttrEntry *items;
+    int n, cap;
+    int seen;
+    int line, col;
+} WAttrList;
+
+typedef struct WAttrMethod {
+    char *key;
+    WExpr *map;
+} WAttrMethod;
+
+static WExpr *w_attr_new_expr(WParser *p, WExprKind kind, int line, int col) {
+    WToken t;
+    memset(&t, 0, sizeof(t));
+    t.line = line;
+    t.col = col;
+    return w_new_expr(p, kind, &t);
+}
+
+static WExpr *w_attr_string_expr(WParser *p, const char *s, size_t len,
+                                 int line, int col) {
+    WExpr *e = w_attr_new_expr(p, WE_STRING, line, col);
+    e->as.sval = w_strndup(p->arena, s, len);
+    e->slen = len;
+    return e;
+}
+
+static WExpr *w_attr_null_expr(WParser *p, int line, int col) {
+    return w_attr_new_expr(p, WE_NULL, line, col);
+}
+
+static WExpr *w_take_lit_token(WParser *p, const WToken *t) {
+    WExpr *e = NULL;
+    switch (t->kind) {
+        case T_TRUE:
+            e = w_attr_new_expr(p, WE_BOOL, t->line, t->col);
+            e->as.bval = true;
+            break;
+        case T_FALSE:
+            e = w_attr_new_expr(p, WE_BOOL, t->line, t->col);
+            e->as.bval = false;
+            break;
+        case T_NULL:
+            e = w_attr_null_expr(p, t->line, t->col);
+            break;
+        case T_INT:
+            e = w_attr_new_expr(p, WE_INT, t->line, t->col);
+            e->as.ival = t->ival;
+            break;
+        case T_FLOAT:
+            e = w_attr_new_expr(p, WE_FLOAT, t->line, t->col);
+            e->as.fval = t->fval;
+            break;
+        case T_STRING:
+            e = w_attr_new_expr(p, WE_STRING, t->line, t->col);
+            e->as.sval = t->sval;
+            e->slen = t->slen;
+            break;
+        case T_IDENT:
+            e = w_attr_string_expr(p, t->text, t->len, t->line, t->col);
+            break;
+        default:
+            w_error(t->line, t->col,
+                    "Expect a Bool, Num, String or Identifier literal for an attribute value.");
+    }
+    return e;
+}
+
+static WExpr *w_parse_attr_value(WParser *p) {
+    const WToken *t = w_peek(p);
+    if (t->kind != T_TRUE && t->kind != T_FALSE && t->kind != T_NULL &&
+        t->kind != T_INT && t->kind != T_FLOAT && t->kind != T_STRING &&
+        t->kind != T_IDENT)
+        w_error(t->line, t->col,
+                "Expect a Bool, Num, String or Identifier literal for an attribute value.");
+    w_take(p);
+    return w_take_lit_token(p, t);
+}
+
+static void w_attr_list_add(WParser *p, WAttrList *l, char *group, char *key,
+                            WExpr *value, int line, int col) {
+    if (l->n == l->cap) {
+        int ncap = l->cap ? l->cap * 2 : 8;
+        l->items = (WAttrEntry *)w_array_grow(p->arena, l->items,
+                                              (size_t)l->n, (size_t)ncap,
+                                              sizeof(WAttrEntry));
+        l->cap = ncap;
+    }
+    l->items[l->n].group = group;
+    l->items[l->n].key = key;
+    l->items[l->n].value = value;
+    l->items[l->n].line = line;
+    l->items[l->n].col = col;
+    l->n++;
+}
+
+static void w_parse_attributes(WParser *p, WAttrList *list) {
+    memset(list, 0, sizeof(*list));
+    while (w_at(p, T_HASH)) {
+        const WToken *hash = w_peek(p);
+        if (list->seen == 0) { list->line = hash->line; list->col = hash->col; }
+        w_take(p);
+        list->seen++;
+        bool runtime = w_match(p, T_BANG);
+        const WToken *name = w_peek(p);
+        w_expect(p, T_IDENT, "an attribute name after '#'");
+        char *first_name = w_tok_text(p->arena, name);
+        if (w_at(p, T_LPAREN)) {
+            w_take(p);
+            if (w_at(p, T_RPAREN))
+                w_error(w_peek(p)->line, w_peek(p)->col,
+                        "Expected attributes in group, group cannot be empty.");
+            for (;;) {
+                const WToken *key = w_peek(p);
+                w_expect(p, T_IDENT, "a name for an attribute");
+                WExpr *val = NULL;
+                if (w_match(p, T_ASSIGN))
+                    val = w_parse_attr_value(p);
+                else
+                    val = w_attr_null_expr(p, key->line, key->col);
+                if (runtime)
+                    w_attr_list_add(p, list, first_name,
+                                    w_tok_text(p->arena, key), val,
+                                    key->line, key->col);
+                if (!w_match(p, T_COMMA)) break;
+            }
+            w_expect(p, T_RPAREN, "')' after grouped attributes");
+        } else {
+            WExpr *val = NULL;
+            if (w_match(p, T_ASSIGN))
+                val = w_parse_attr_value(p);
+            else
+                val = w_attr_null_expr(p, name->line, name->col);
+            if (runtime)
+                w_attr_list_add(p, list, NULL, first_name, val,
+                                name->line, name->col);
+        }
+    }
+}
+
+static bool w_attr_group_eq(const char *a, const char *b) {
+    if (!a || !b) return a == b;
+    return strcmp(a, b) == 0;
+}
+
+static WExpr *w_attrs_build_map(WParser *p, WAttrList *list) {
+    if (!list || list->n == 0) return NULL;
+    int n = list->n;
+    WExpr **outer_keys = (WExpr **)w_alloc(p->arena, (size_t)n * sizeof(WExpr *));
+    WExpr **outer_vals = (WExpr **)w_alloc(p->arena, (size_t)n * sizeof(WExpr *));
+    int non = 0;
+    for (int i = 0; i < n; i++) {
+        WAttrEntry *e = &list->items[i];
+        bool first_group = true;
+        for (int j = 0; j < i; j++) {
+            if (w_attr_group_eq(list->items[j].group, e->group)) {
+                first_group = false;
+                break;
+            }
+        }
+        if (!first_group) continue;
+        WExpr **inner_keys = (WExpr **)w_alloc(p->arena, (size_t)n * sizeof(WExpr *));
+        WExpr **inner_vals = (WExpr **)w_alloc(p->arena, (size_t)n * sizeof(WExpr *));
+        int ninner = 0;
+        for (int k = i; k < n; k++) {
+            WAttrEntry *ke = &list->items[k];
+            if (!w_attr_group_eq(ke->group, e->group)) continue;
+            bool first_key = true;
+            for (int q = i; q < k; q++) {
+                WAttrEntry *pe = &list->items[q];
+                if (w_attr_group_eq(pe->group, e->group) &&
+                    strcmp(pe->key, ke->key) == 0) {
+                    first_key = false;
+                    break;
+                }
+            }
+            if (!first_key) continue;
+            WExpr **vals = (WExpr **)w_alloc(p->arena, (size_t)n * sizeof(WExpr *));
+            int nvals = 0;
+            for (int q = k; q < n; q++) {
+                WAttrEntry *ve = &list->items[q];
+                if (w_attr_group_eq(ve->group, e->group) &&
+                    strcmp(ve->key, ke->key) == 0)
+                    vals[nvals++] = ve->value;
+            }
+            WExpr *list_expr = w_attr_new_expr(p, WE_LIST, ke->line, ke->col);
+            list_expr->as.list.items = vals;
+            list_expr->as.list.count = nvals;
+            inner_keys[ninner] = w_attr_string_expr(p, ke->key, strlen(ke->key),
+                                                    ke->line, ke->col);
+            inner_vals[ninner] = list_expr;
+            ninner++;
+        }
+        WExpr *inner_map = w_attr_new_expr(p, WE_MAP, e->line, e->col);
+        inner_map->as.map.keys = inner_keys;
+        inner_map->as.map.vals = inner_vals;
+        inner_map->as.map.count = ninner;
+        if (e->group)
+            outer_keys[non] = w_attr_string_expr(p, e->group, strlen(e->group),
+                                                 e->line, e->col);
+        else
+            outer_keys[non] = w_attr_null_expr(p, e->line, e->col);
+        outer_vals[non] = inner_map;
+        non++;
+    }
+    WExpr *outer = w_attr_new_expr(p, WE_MAP, list->line, list->col);
+    outer->as.map.keys = outer_keys;
+    outer->as.map.vals = outer_vals;
+    outer->as.map.count = non;
+    return outer;
+}
+
+static WExpr *w_methods_build_map(WParser *p, WAttrMethod *methods, int n,
+                                  int line, int col) {
+    if (n == 0) return NULL;
+    WExpr **keys = (WExpr **)w_alloc(p->arena, (size_t)n * sizeof(WExpr *));
+    WExpr **vals = (WExpr **)w_alloc(p->arena, (size_t)n * sizeof(WExpr *));
+    for (int i = 0; i < n; i++) {
+        keys[i] = w_attr_string_expr(p, methods[i].key,
+                                     strlen(methods[i].key), line, col);
+        vals[i] = methods[i].map;
+    }
+    WExpr *map = w_attr_new_expr(p, WE_MAP, line, col);
+    map->as.map.keys = keys;
+    map->as.map.vals = vals;
+    map->as.map.count = n;
+    return map;
+}
+
+static char *w_method_attr_str(WArena *a, const char *prefix,
+                                const char *name, const char *suffix) {
+    size_t n = strlen(prefix) + strlen(name) + (suffix ? strlen(suffix) : 0) + 1;
+    char *out = (char *)w_alloc(a, n);
+    snprintf(out, n, "%s%s%s", prefix, name, suffix ? suffix : "");
+    return out;
+}
+
+static char *w_method_attr_key(WArena *a, WMethod *m) {
+    const char *prefix = m->is_static ? "static " : "";
+    if (m->kind == WM_CTOR) prefix = "init ";
+    if (m->kind == WM_GETTER)
+        return w_method_attr_str(a, prefix, m->name, NULL);
+    if (m->kind == WM_SETTER)
+        return w_method_attr_str(a, prefix, m->name, "=(_)");
+    if (strcmp(m->name, "[]") == 0 || strcmp(m->name, "[]=") == 0) {
+        int idx = m->nparams - (strcmp(m->name, "[]=") == 0 ? 1 : 0);
+        const char *eqs = strcmp(m->name, "[]=") == 0 ? "=(_)" : "";
+        size_t cap = strlen(m->name) + (size_t)idx * 2 + 16;
+        char *out = (char *)w_alloc(a, cap);
+        size_t at = 0;
+        for (const char *q = prefix; *q; q++) out[at++] = *q;
+        out[at++] = '[';
+        for (int i = 0; i < idx; i++) { if (i) out[at++] = ','; out[at++] = '_'; }
+        out[at++] = ']';
+        for (const char *q = eqs; *q; q++) out[at++] = *q;
+        out[at] = '\0';
+        return out;
+    }
+    size_t cap = strlen(prefix) + strlen(m->name) + (size_t)m->nparams * 2 + 8;
+    char *out = (char *)w_alloc(a, cap);
+    size_t at = 0;
+    for (const char *q = prefix; *q; q++) out[at++] = *q;
+    for (const char *q = m->name; *q; q++) out[at++] = *q;
+    out[at++] = '(';
+    for (int i = 0; i < m->nparams; i++) {
+        if (i) out[at++] = ',';
+        out[at++] = '_';
+    }
+    out[at++] = ')';
+    out[at] = '\0';
+    return out;
+}
+
+static WStmt *w_parse_class_stmt(WParser *p, WAttrList *class_attrs) {
     const WToken *kw = w_peek(p);
     bool is_foreign_class = false;
     if (p->native_mode && w_at(p, T_FOREIGN)) { is_foreign_class = true; w_take(p); }
@@ -1228,12 +1509,22 @@ static WStmt *w_parse_class_stmt(WParser *p) {
     c->col = name->col;
     c->is_foreign = is_foreign_class;
     c->native_parent_nonclass = parent_nonclass;
+    c->native_attrs_self = w_attrs_build_map(p, class_attrs);
     c->id = p->program->next_class_id++;
+    WAttrMethod *method_attrs = NULL;
+    int nmethod_attrs = 0, capmethod_attrs = 0;
     w_expect(p, T_LBRACE, "'{' after class name");
     while (!w_at(p, T_RBRACE)) {
         if (w_at(p, T_EOF))
             w_error(c->line, c->col, "unterminated class '%s'", c->name);
         if (!p->native_mode && w_match(p, T_SEMI)) continue;
+        bool had_mattrs = p->native_mode && w_at(p, T_HASH);
+        WAttrList mattrs;
+        memset(&mattrs, 0, sizeof(mattrs));
+        if (had_mattrs) w_parse_attributes(p, &mattrs);
+        if (had_mattrs && (w_at(p, T_RBRACE) || w_at(p, T_EOF)))
+            w_error(mattrs.line, mattrs.col,
+                    "Attributes can only specified before a class or a method");
         if (!p->native_mode && w_at(p, T_FOREIGN))
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "foreign classes and methods are outside the supported Wren subset");
@@ -1246,8 +1537,29 @@ static WStmt *w_parse_class_stmt(WParser *p) {
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "foreign methods are outside the supported Wren subset");
         WMethod *m = w_parse_method(p, c, is_static, is_foreign);
+        if (mattrs.n > 0) {
+            m->native_attrs_map = w_attrs_build_map(p, &mattrs);
+            if (m->native_attrs_map) {
+                if (nmethod_attrs == capmethod_attrs) {
+                    int ncap = capmethod_attrs ? capmethod_attrs * 2 : 4;
+                    method_attrs = (WAttrMethod *)w_array_grow(p->arena,
+                                                               method_attrs,
+                                                               (size_t)nmethod_attrs,
+                                                               (size_t)ncap,
+                                                               sizeof(WAttrMethod));
+                    capmethod_attrs = ncap;
+                }
+                method_attrs[nmethod_attrs].key = w_method_attr_key(p->arena, m);
+                method_attrs[nmethod_attrs].map = m->native_attrs_map;
+                nmethod_attrs++;
+            }
+        }
         w_class_add_method(p, c, m);
     }
+    if (nmethod_attrs > 0)
+        c->native_attrs_methods = w_methods_build_map(p, method_attrs,
+                                                      nmethod_attrs,
+                                                      c->line, c->col);
     w_expect(p, T_RBRACE, "'}' after class body");
     w_program_add_class(p, c);
     WStmt *s = w_new_stmt(p, WS_CLASS, kw);
@@ -1322,9 +1634,17 @@ static WProgram *w_parse_seeded(const char *src, WArena *arena, bool native_mode
 
     while (!w_at(&p, T_EOF)) {
         if (!native_mode && w_match(&p, T_SEMI)) continue;
+        WAttrList attrs;
+        memset(&attrs, 0, sizeof(attrs));
+        bool had_attrs = native_mode && w_at(&p, T_HASH);
+        if (had_attrs) w_parse_attributes(&p, &attrs);
         WStmt *s;
         if (w_at(&p, T_CLASS) || (native_mode && w_at(&p, T_FOREIGN))) {
-            s = w_parse_class_stmt(&p);
+            s = w_parse_class_stmt(&p, &attrs);
+        } else if (had_attrs) {
+            w_error(attrs.line, attrs.col,
+                    "Attributes can only specified before a class or a method");
+            return pr;
         } else if (w_at(&p, T_IMPORT)) {
             if (!native_mode)
                 w_error(w_peek(&p)->line, w_peek(&p)->col,

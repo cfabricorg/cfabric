@@ -998,6 +998,35 @@ var r3 = Random.new([5, 6, 7])
 System.print(r3.int(1000))
 System.print(r3.float())
 """),
+    ("class_attributes",
+     "true\n1\nnull\n[one, 2]\n2\n[null]\n[two]\n2\n[null]\n[5]\ntrue\n", r"""
+#name = ignored
+class Plain {}
+System.print(Plain.attributes == null)
+#!key
+#!dup = one
+#!dup = 2
+#!group(a, b=two)
+class C {}
+var a = C.attributes.self
+System.print(a[null]["key"].count)
+System.print(a[null]["key"][0])
+System.print(a[null]["dup"])
+System.print(a["group"].count)
+System.print(a["group"]["a"])
+System.print(a["group"]["b"])
+class M {
+  #!top
+  get { 1 }
+  #!x = 5
+  static go(a, b) {}
+}
+var ma = M.attributes.methods
+System.print(ma.count)
+System.print(ma["get"][null]["top"])
+System.print(ma["static go(_,_)"][null]["x"])
+System.print(ma["get()"] == null)
+"""),
     ("strings_literals_and_is_operator",
      "custom x\nA😃\n0\n18\n255\nraw \\] string\n"
      "  line one\n  line two\n", r'''
@@ -1690,6 +1719,15 @@ System.print(total)
             ("duplicate_method_errors",
              "class A {\n  f() {}\n  f() {}\n  static g() {}\n  static g() {}\n}\n",
              "duplicate method signature"),
+            ("invalid_attribute_expression",
+             "class A {\n  f() {\n    return #bad 1\n  }\n}\n",
+             "expected an expression"),
+            ("invalid_attribute_scope",
+             "class A {\n  f() {\n    #bad\n    var a = 1\n  }\n}\n",
+             "expected an expression"),
+            ("invalid_attribute_toplevel",
+             "#bad\nvar a = 1\n",
+             "Attributes can only specified"),
         ]
         for name, source, needle in diagnostics:
             src = os.path.join(tmp, name + ".wren")

@@ -942,6 +942,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_SYM_COUNT %d\n", wrn_sym_id(g->info, "g:count"));
     mb_printf(o, "#define WRN_SYM_TOSTRING %d\n", wrn_sym_id(g->info, "g:toString"));
     mb_printf(o, "#define WRN_SYM_TYPE %d\n", wrn_sym_id(g->info, "g:type"));
+    mb_printf(o, "#define WRN_SYM_ATTRIBUTES %d\n", wrn_sym_id(g->info, "g:attributes"));
+    mb_printf(o, "#define WRN_SYM_SELF %d\n", wrn_sym_id(g->info, "g:self"));
+    mb_printf(o, "#define WRN_SYM_METHODS %d\n", wrn_sym_id(g->info, "g:methods"));
     mb_printf(o, "#define WRN_SYM_ARITY %d\n", wrn_sym_id(g->info, "g:arity"));
     mb_printf(o, "#define WRN_SYM_ISDONE %d\n", wrn_sym_id(g->info, "g:isDone"));
     mb_printf(o, "#define WRN_SYM_FROM %d\n", wrn_sym_id(g->info, "g:from"));
@@ -1125,6 +1128,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#define WRN_NATIVE_KIND_RANDOM 1\n"
         "static WrnClass wrn_builtin_object = {\"Object\", 0, 0, 0, 0};\n"
         "static WrnClass wrn_builtin_class = {\"Class\", &wrn_builtin_object, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_class_attrs = {\"ClassAttributes\", &wrn_builtin_object, 2, 0, 0};\n"
         "static WrnClass wrn_builtin_sequence = {\"Sequence\", &wrn_builtin_object, 0, 0, 0};\n"
         "static WrnClass wrn_builtin_num = {\"Num\", &wrn_builtin_object, 0, 0, 0};\n"
         "static WrnClass wrn_builtin_string = {\"String\", &wrn_builtin_sequence, 0, 0, 0};\n"
@@ -1257,6 +1261,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static const char *wrn_err_func = \"(script)\";\n"
         "static const char *const *wrn_err_sym_names = 0;\n"
         "static int wrn_err_sym_count = 0;\n"
+        "static WrnVal wrn_class_attributes(WrnClass *cls);\n"
         "static void wrn_fail(const char *msg) {\n"
         "    fprintf(stderr, \"%s\\n\", msg);\n"
         "    fprintf(stderr, \"[%s line %d] in %s\\n\", wrn_err_file, wrn_err_line, wrn_err_func);\n"
@@ -1500,6 +1505,14 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (cls->native_kind == WRN_NATIVE_KIND_RANDOM && cls->nfields > 16)\n"
         "        obj->fields[16] = wrn_num(0);\n"
         "    return wrn_obj_val(obj);\n"
+        "}\n"
+        "static WrnVal wrn_attrs_new(WrnVal self_map, WrnVal methods_map) {\n"
+        "    WrnVal out = wrn_new_obj(&wrn_builtin_class_attrs);\n"
+        "    if (out.tag == WRV_OBJ && out.u.obj && out.u.obj->nfields >= 2) {\n"
+        "        out.u.obj->fields[0] = self_map;\n"
+        "        out.u.obj->fields[1] = methods_map;\n"
+        "    }\n"
+        "    return out;\n"
         "}\n\n"
         "#if WRN_FEAT_RANDOM\n"
         "static WrnObj *wrn_random_obj(WrnVal self) {\n"
@@ -3284,6 +3297,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "}\n"
         "static WrnVal wrn_builtin_call(WrnVal recv, int sym, int argc, WrnVal *args) {\n"
         "    if (argc == 0 && sym == WRN_SYM_TYPE) return wrn_class_val(wrn_value_class(recv));\n"
+        "    if (argc == 0 && sym == WRN_SYM_ATTRIBUTES) return wrn_null();\n"
         "    if (recv.tag == WRV_CLASS && recv.u.cls && wrn_is_builtin_class(recv.u.cls)) {\n"
         "        WrnVal out = wrn_null();\n"
         "        if (wrn_builtin_static_call(recv.u.cls, sym, argc, args, &out)) return out;\n"
@@ -3523,6 +3537,12 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    return wrn_missing_method(recv, sym, argc);\n"
         "}\n\n"
         "static WrnVal wrn_call_ic(WrnIC *ic, WrnVal recv, int sym, int argc, WrnVal *args) {\n"
+        "    if (argc == 0 && sym == WRN_SYM_ATTRIBUTES && recv.tag == WRV_CLASS && recv.u.cls)\n"
+        "        return wrn_class_attributes(recv.u.cls);\n"
+        "    if (recv.tag == WRV_OBJ && recv.u.obj && recv.u.obj->cls == &wrn_builtin_class_attrs && argc == 0) {\n"
+        "        if (sym == WRN_SYM_SELF) return recv.u.obj->fields[0];\n"
+        "        if (sym == WRN_SYM_METHODS) return recv.u.obj->fields[1];\n"
+        "    }\n"
         "    if (recv.tag != WRV_OBJ && recv.tag != WRV_CLASS) {\n"
         "        if (recv.tag == WRV_FN && recv.u.fn) {\n"
         "            WrnClosure *cl = recv.u.fn;\n"
@@ -4426,6 +4446,33 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
                         mb_printf(g->out, ", %d);\n", m->line);
                         return;
                     }
+                }
+                if (c->native_attrs_local) {
+                    int st = -1, mt = -1;
+                    if (c->native_attrs_self)
+                        st = wrn_new_temp_for(g, c->native_attrs_self);
+                    if (c->native_attrs_methods)
+                        mt = wrn_new_temp_for(g, c->native_attrs_methods);
+                    wrn_indent(g, indent);
+                    mb_printf(g->out, "%s = (",
+                              wrn_local_c(g, c->native_attrs_local));
+                    if (st >= 0) {
+                        mb_printf(g->out, "wrn_t%d = ", st);
+                        wrn_emit_expr(g, c->native_attrs_self);
+                        mb_puts(g->out, ", ");
+                    }
+                    if (mt >= 0) {
+                        mb_printf(g->out, "wrn_t%d = ", mt);
+                        wrn_emit_expr(g, c->native_attrs_methods);
+                        mb_puts(g->out, ", ");
+                    }
+                    mb_puts(g->out, "wrn_attrs_new(");
+                    if (st >= 0) mb_printf(g->out, "wrn_t%d", st);
+                    else mb_puts(g->out, "wrn_null()");
+                    mb_puts(g->out, ", ");
+                    if (mt >= 0) mb_printf(g->out, "wrn_t%d", mt);
+                    else mb_puts(g->out, "wrn_null()");
+                    mb_puts(g->out, "));\n");
                 }
                 wrn_indent(g, indent);
                 mb_printf(g->out, "%s = wrn_class_val(&%s);\n",
@@ -6639,8 +6686,14 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
 
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
+        if (c->native_attrs_self)
+            wrn_collect_lits_expr(&g, c->native_attrs_self);
+        if (c->native_attrs_methods)
+            wrn_collect_lits_expr(&g, c->native_attrs_methods);
         for (int j = 0; j < c->nmethods; j++) {
             WMethod *m = &c->methods[j];
+            if (m->native_attrs_map)
+                wrn_collect_lits_expr(&g, m->native_attrs_map);
             if (m->kind == WM_GETTER && m->getter_expr)
                 wrn_collect_lits_expr(&g, m->getter_expr);
             else
@@ -6783,6 +6836,14 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
         }
         mb_puts(out, "};\n");
     }
+    mb_puts(out, "static WrnVal wrn_class_attributes(WrnClass *cls) {\n");
+    for (int i = 0; i < program->nclasses; i++) {
+        WClass *c = program->classes[i];
+        if (!c->native_attrs_local) continue;
+        mb_printf(out, "    if (cls == &%s) return %s;\n",
+                  wrn_class_c(&g, c), wrn_local_c(&g, c->native_attrs_local));
+    }
+    mb_puts(out, "    return wrn_null();\n}\n\n");
     if (g.feat_vm)
         wrn_emit_vm_module_metadata(&g, program, info);
     if (info->nsymbols > 0) {

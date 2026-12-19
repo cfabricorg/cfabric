@@ -140,6 +140,10 @@ Supported:
 - Wren validation limits: 16 method/subscript parameters, 64-character method
   and variable names, duplicate/static constructor diagnostics, semicolon
   rejection, and operator `is(_)` dispatch.
+- Class and method attributes: `#!name`, `#!name = literal`,
+  `#!group(key = literal, ...)` and compile-only `#name` directives, exposed
+  through `Class.attributes.self` and `Class.attributes.methods` with Wren's
+  grouped-map, duplicate-key list, and method-signature semantics.
 - String interpolation `%(expr)` in native mode, lowered to concatenation with
   dynamic `toString` dispatch; nested interpolation, nested parentheses, quoted
   expressions, comments and `\%` escapes are supported.

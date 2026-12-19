@@ -448,9 +448,6 @@ static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_
         (unsigned char)src[1] == 0xBB && (unsigned char)src[2] == 0xBF) {
         l.pos = 3;
     }
-    if (l.src[l.pos] == '#' && l.src[l.pos + 1] == '!') {
-        while (l.src[l.pos] && l.src[l.pos] != '\n') w_lex_advance(&l);
-    }
     for (;;) {
         char c = l.src[l.pos];
         if (c == '\0') break;
@@ -496,6 +493,14 @@ static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_
             continue;
         }
         switch (c) {
+            case '#':
+                if (l.line == 1 && l.src[l.pos + 1] == '!' &&
+                    l.src[l.pos + 2] == '/') {
+                    while (l.src[l.pos] && l.src[l.pos] != '\n') w_lex_advance(&l);
+                    continue;
+                }
+                w_lex_punct(&l, T_HASH, 1);
+                continue;
             case '(': w_lex_punct(&l, T_LPAREN, 1); continue;
             case ')': w_lex_punct(&l, T_RPAREN, 1); continue;
             case '{': w_lex_punct(&l, T_LBRACE, 1); continue;

@@ -1136,6 +1136,20 @@ static void wrns_prepare(WrnSema *s) {
             !c->native_parent_slot)
             c->native_parent_slot = wrns_find_global_in(c->module,
                                                         c->parent_name);
+        if (c->native_attrs_self || c->native_attrs_methods) {
+            WLocal *al = wrns_new_module_local(s, "attrs", c->line, c->col);
+            if (s->info->nglobals == s->info->capglobals) {
+                int ncap = s->info->capglobals ? s->info->capglobals * 2 : 16;
+                s->info->globals = (WLocal **)w_array_grow(s->arena,
+                                                           s->info->globals,
+                                                           (size_t)s->info->nglobals,
+                                                           (size_t)ncap,
+                                                           sizeof(WLocal *));
+                s->info->capglobals = ncap;
+            }
+            s->info->globals[s->info->nglobals++] = al;
+            c->native_attrs_local = al;
+        }
     }
 }
 
@@ -1459,7 +1473,7 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
         "isInteger", "isInfinity", "isNan", "count", "toString", "arity",
         "isDone", "from", "to", "min", "max", "isInclusive",
         "toList", "isEmpty", "keys", "values", "key", "value",
-        "bytes", "codePoints", "type"
+        "bytes", "codePoints", "type", "attributes", "self", "methods"
     };
     static const char *methods[][2] = {
         {"contains", "1"}, {"startsWith", "1"}, {"endsWith", "1"},
