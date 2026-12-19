@@ -104,6 +104,8 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
                                       size_t arg_count);
 
 typedef struct {
+    const char *self_name;
+    size_t self_len;
     const char *name;
     size_t name_len;
     RsTypeKind type;
@@ -113,7 +115,7 @@ typedef struct {
     size_t array_len;
 } RsImplAssocType;
 
-static RsImplAssocType s_impl_assoc_types[16];
+static RsImplAssocType s_impl_assoc_types[64];
 static size_t s_impl_assoc_count = 0;
 static bool s_in_trait_body = false;
 static size_t s_impl_self_len = 0;
@@ -504,7 +506,10 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
             if (s_in_trait_body) return RS_TY_INFER;
             for (size_t i = s_impl_assoc_count; i-- > 0;) {
                 const RsImplAssocType *at = &s_impl_assoc_types[i];
-                if (at->name_len == aname.text_len &&
+                if (at->self_len == s_impl_self_len &&
+                    at->self_name && s_impl_self_name &&
+                    memcmp(at->self_name, s_impl_self_name, s_impl_self_len) == 0 &&
+                    at->name_len == aname.text_len &&
                     memcmp(at->name, aname.text, aname.text_len) == 0) {
                     if (out_struct_id) *out_struct_id = at->struct_id;
                     if (out_elem_type) *out_elem_type = at->elem_type;
@@ -3749,6 +3754,8 @@ static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len
             expect(p, RS_TOK_SEMI);
             if (s_impl_assoc_count < sizeof(s_impl_assoc_types) / sizeof(s_impl_assoc_types[0])) {
                 s_impl_assoc_types[s_impl_assoc_count++] = (RsImplAssocType){
+                    .self_name = tname_ptr,
+                    .self_len = tname_len,
                     .name = aname.text,
                     .name_len = aname.text_len,
                     .type = aty,
@@ -3796,7 +3803,7 @@ static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len
     expect(p, RS_TOK_RBRACE);
     s_impl_self_name = saved_self_name;
     s_impl_self_len = saved_self_len;
-    s_impl_assoc_count = saved_assoc_count;
+    (void)saved_assoc_count;
 }
 
 static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len);
@@ -4654,6 +4661,7 @@ static void reset_parse_state(void) {
     s_closure_seq = 0;
     s_parse_local_count = 0;
     s_type_alias_count = 0;
+    s_impl_assoc_count = 0;
     s_impl_self_name = NULL;
     s_impl_self_len = 0;
     s_generic_impl_count = 0;
