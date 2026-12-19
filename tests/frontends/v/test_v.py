@@ -937,6 +937,12 @@ fn main() {
     println(source)
     println(dependency.location)
     println(dependency.source())
+    assert after_body() == '16'
+}
+/* A comment with } and a newline
+   between two declarations. */
+fn after_body() string {
+    return @LINE
 }
 """)
         assert run(CFABRIC, main).stdout.splitlines() == [str(main), str(dependency), str(dependency / "dep.v")]

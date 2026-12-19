@@ -20,6 +20,29 @@ typedef struct {
 
 static CF_VEC(VGenericFunction) generic_functions;
 
+/* Both declaration passes visit functions in source order. Remember where
+ * the first pass landed so the second need only parse the signature.
+ * A specialization or a lazily loaded builtin can interrupt that order. */
+typedef struct {
+    const char *open;
+    VLexer after;
+} VBodyEnd;
+static CF_VEC(VBodyEnd) body_ends;
+static size_t next_body;
+
+static void skip_declared_body(VParser *p) {
+    const char *open = p->lex.next;
+    if (!p->declaring_records && next_body < body_ends.count && body_ends.data[next_body].open == open) {
+        p->lex = body_ends.data[next_body++].after;
+        return;
+    }
+    skip_block(&p->lex);
+    if (p->declaring_records) {
+        V_RESERVE(body_ends, body_ends.count + 1, line(p), "V: cannot allocate function positions");
+        body_ends.data[body_ends.count++] = (VBodyEnd){open, p->lex};
+    }
+}
+
 static CfStr attribute_string(VParser *p) {
     VToken value = expect(p, V_STRING, "an attribute string");
     return cf_str(value.text.ptr + 1, value.text.len - 2);
@@ -309,7 +332,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
         function_next[id] = function_heads[bucket];
         function_heads[bucket] = (uint16_t)(id + 1);
     }
-    skip_block(&p->lex);
+    skip_declared_body(p);
     return (uint16_t)id;
 }
 
@@ -481,7 +504,7 @@ static void skip_function_body(VParser *p) {
         }
     }
     if (kind(p) != '{') cf_die(line(p), "V: expected a function body");
-    skip_block(&p->lex);
+    skip_declared_body(p);
 }
 
 static bool register_generic_function(VParser *p, bool public, VAttributes attrs) {

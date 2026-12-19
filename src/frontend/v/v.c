@@ -13793,6 +13793,7 @@ void v_compile_pipeline(const char *source, const char *path) {
     channels.count = 0;
     pointer_types.count = 0;
     generic_functions.count = 0;
+    body_ends.count = next_body = 0;
     comptime_type_functions.count = 0;
     computed_types.count = 0;
     for (size_t i = 0; i < generated_field_names.count; i++) free(generated_field_names.data[i]);
