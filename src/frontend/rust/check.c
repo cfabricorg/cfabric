@@ -1388,6 +1388,19 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
         int esid = s->u.let_s.elem_struct_id;
         size_t alen = s->u.let_s.array_len;
         if (s->u.let_s.init) {
+            if (ty == RS_TY_STRUCT && sid >= 0 &&
+                (size_t)sid < ctx->mod->struct_count &&
+                s->u.let_s.init->kind == RS_EXPR_PATH &&
+                s->u.let_s.init->u.path.is_call) {
+                const RsStructDef *sd = &ctx->mod->structs[sid];
+                size_t pl = s->u.let_s.init->u.path.type_len;
+                if (sd->name_len > pl + 2 &&
+                    memcmp(sd->name, s->u.let_s.init->u.path.type_name, pl) == 0 &&
+                    sd->name[pl] == '_' && sd->name[pl + 1] == '_') {
+                    s->u.let_s.init->u.path.type_name = sd->name;
+                    s->u.let_s.init->u.path.type_len = sd->name_len;
+                }
+            }
             check_expr(ctx, s->u.let_s.init);
             if (ty == RS_TY_INFER) {
                 ty = s->u.let_s.init->type;
