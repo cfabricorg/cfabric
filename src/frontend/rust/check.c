@@ -16,6 +16,7 @@ typedef struct {
 
 typedef struct {
     RsModule *mod;
+    const RsFn *fn;
     RsSym syms[256];
     size_t sym_count;
 } RsCheckCtx;
@@ -151,6 +152,23 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = ctx->mod->consts[cid].struct_id;
                 break;
             }
+            if (e->u.var.len == 4 && memcmp(e->u.var.name, "None", 4) == 0 &&
+                ctx->fn && ctx->fn->ret_type == RS_TY_ENUM &&
+                ctx->fn->ret_struct_id >= 0 &&
+                (size_t)ctx->fn->ret_struct_id < ctx->mod->enum_count) {
+                const RsEnumDef *ed = &ctx->mod->enums[ctx->fn->ret_struct_id];
+                if (rs_find_enum_variant(ed, "None", 4) >= 0) {
+                    e->kind = RS_EXPR_PATH;
+                    e->u.path.type_name = ed->name;
+                    e->u.path.type_len = ed->name_len;
+                    e->u.path.member = "None";
+                    e->u.path.member_len = 4;
+                    e->u.path.is_call = false;
+                    e->type = RS_TY_ENUM;
+                    e->struct_id = ctx->fn->ret_struct_id;
+                    break;
+                }
+            }
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "undefined variable '%.*s'",
                                    (int)e->u.var.len, e->u.var.name);
@@ -255,6 +273,29 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                    memcmp(e->u.call.name, "__cf_dealloc_bytes", 18) == 0) {
             e->type = RS_TY_VOID;
         } else if (!is_hls_helper(e->u.call.name, e->u.call.name_len)) {
+            if (ctx->fn && ctx->fn->ret_type == RS_TY_ENUM &&
+                ctx->fn->ret_struct_id >= 0 &&
+                (size_t)ctx->fn->ret_struct_id < ctx->mod->enum_count &&
+                ((e->u.call.name_len == 4 && memcmp(e->u.call.name, "Some", 4) == 0) ||
+                 (e->u.call.name_len == 2 && memcmp(e->u.call.name, "Ok", 2) == 0) ||
+                 (e->u.call.name_len == 3 && memcmp(e->u.call.name, "Err", 3) == 0))) {
+                const RsEnumDef *ed = &ctx->mod->enums[ctx->fn->ret_struct_id];
+                if (rs_find_enum_variant(ed, e->u.call.name, e->u.call.name_len) >= 0) {
+                    const char *mname = e->u.call.name;
+                    size_t mlen = e->u.call.name_len;
+                    RsExprList args = e->u.call.args;
+                    e->kind = RS_EXPR_PATH;
+                    e->u.path.type_name = ed->name;
+                    e->u.path.type_len = ed->name_len;
+                    e->u.path.member = mname;
+                    e->u.path.member_len = mlen;
+                    e->u.path.is_call = true;
+                    e->u.path.args = args;
+                    e->type = RS_TY_ENUM;
+                    e->struct_id = ctx->fn->ret_struct_id;
+                    break;
+                }
+            }
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "undefined function '%.*s'",
                                    (int)e->u.call.name_len, e->u.call.name);
@@ -1116,6 +1157,7 @@ void rs_check_module(RsModule *mod) {
         RsCheckCtx ctx;
         memset(&ctx, 0, sizeof(ctx));
         ctx.mod = mod;
+        ctx.fn = fn;
         for (size_t j = 0; j < fn->param_count; j++) {
             const RsParam *p = &fn->params[j];
             bool can_mut = p->is_mut;
