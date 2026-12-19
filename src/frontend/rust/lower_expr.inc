@@ -437,6 +437,7 @@ static Value expression(Lower *l, const RsExpr *e) {
     case RS_EXPR_UNARY: {
         Value v = expression(l, e->u.unary.operand);
         if (e->u.unary.op == RS_UN_DEREF) {
+            if (v.type.kind == RS_TY_SLICE) return v;
             if (v.type.kind != RS_TY_PTR)
                 cf_micro_diag_error_at(e->span.line, e->span.col, "expected pointer");
             return fetch(l, t, v.w, 0);
