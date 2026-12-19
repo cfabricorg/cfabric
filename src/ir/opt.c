@@ -1985,7 +1985,37 @@ static uint32_t s_dce_wr_head[MAX_LOCALS];
 static CF_SCRATCH(uint32_t, s_dce_wr_next, MAX_NODES);
 static CF_SCRATCH(uint32_t, s_dce_stack, MAX_NODES);
 
+static bool is_opt_branch(uint8_t op);
 static void pass_dce(uint32_t start, uint32_t end) {
+    /* Local dead-store elimination for Flip-Flop slots: within a single basic
+     * block, an OP_FFLOP_WR(s) overwritten by a later OP_FFLOP_WR(s) with no
+     * intervening OP_FFLOP_RD(s) is unconditionally dead. */
+    uint32_t last_wr[MAX_LOCALS];
+    for (int k = 0; k < MAX_LOCALS; k++) last_wr[k] = WIRE_NONE;
+    for (uint32_t i = start; i < end; i++) {
+        Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        uint8_t op = n->op;
+        if (op == OP_LABEL || is_opt_branch(op) || op == OP_JMP_IND ||
+            op == OP_RET || op == OP_CORE_TAIL ||
+            op == OP_CORE_CALL || op == OP_EXTERN_CALL || op == OP_CALL_IND) {
+            for (int k = 0; k < MAX_LOCALS; k++) last_wr[k] = WIRE_NONE;
+            continue;
+        }
+        if (op == OP_FFLOP_RD && n->imm >= 0 && n->imm < MAX_LOCALS) {
+            last_wr[n->imm] = WIRE_NONE;
+        } else if (op == OP_FFLOP_WR && n->imm >= 0 && n->imm < MAX_LOCALS) {
+            uint32_t prev = last_wr[n->imm];
+            if (prev != WIRE_NONE) {
+                Node *pn = &g_cf.nodes[prev];
+                pn->op = OP_NOP;
+                pn->in0 = pn->in1 = pn->in2 = WIRE_NONE;
+                pn->flags |= FLAG_DEAD;
+            }
+            last_wr[n->imm] = i;
+        }
+    }
+
     /* Exact fixed-point DCE including dead Flip-Flop store elimination:
      * OP_FFLOP_WR(slot) is only live if at least one live OP_FFLOP_RD(slot) exists! */
     uint8_t flop_live[MAX_LOCALS];

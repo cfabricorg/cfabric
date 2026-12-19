@@ -42,31 +42,30 @@ All 15 unmodified zero-crate workloads in `bench/rust/` produce byte-for-byte id
 
 | Workload | Output | `cfabric` compile | `rustc -O` compile | `cfabric` run | `rustc -O` run | Ratio (`cf/rsO`) | `cf` / `rsO` bin |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| `crc32.rs` | `2611773908` | 64.6 ms | 148.2 ms | 13.0 ms | 7.5 ms | 1.73× | 48 KB / 426 KB |
-| `chacha20.rs` | `2260440712` | 65.3 ms | 163.2 ms | 79.3 ms | 44.0 ms | 1.80× | 48 KB / 426 KB |
-| `bf.rs` | `22000` | 64.7 ms | 155.5 ms | 5.5 ms | 7.4 ms | 0.75× | 48 KB / 426 KB |
-| `fnv1a.rs` | `2128` | 65.1 ms | 155.9 ms | 5.2 ms | 7.1 ms | 0.74× | 48 KB / 426 KB |
-| `adler32.rs` | `14416` | 62.9 ms | 155.4 ms | 5.0 ms | 7.2 ms | 0.70× | 48 KB / 426 KB |
-| `sha256.rs` | `451577199` | 65.4 ms | 177.2 ms | 38.9 ms | 34.6 ms | 1.12× | 48 KB / 426 KB |
-| `micro_grep.rs` | `10000` | 64.4 ms | 152.1 ms | 5.8 ms | 6.8 ms | 0.85× | 48 KB / 426 KB |
-| `lz77_mini.rs` | `9275000` | 64.9 ms | 158.3 ms | 7.9 ms | 7.1 ms | 1.10× | 32 KB / 426 KB |
-| `base64.rs` | `3713215344` | 64.2 ms | 149.6 ms | 6.3 ms | 6.5 ms | 0.97× | 32 KB / 426 KB |
-| `md5.rs` | `3147008614` | 64.8 ms | 169.7 ms | 9.7 ms | 9.6 ms | 1.01× | 48 KB / 426 KB |
-| `quicksort.rs` | `1918917466` | 66.0 ms | 161.0 ms | 9.8 ms | 10.5 ms | 0.93× | 32 KB / 426 KB |
-| `le_codec.rs` | `1712029248` | 66.3 ms | 158.7 ms | 10.1 ms | 6.2 ms | 1.64× | 32 KB / 426 KB |
-| `siphash.rs` | `3408277992` | 65.7 ms | 179.5 ms | 6.0 ms | 8.3 ms | 0.73× | 32 KB / 426 KB |
-| `poly1305.rs` | `178284247` | 66.4 ms | 176.9 ms | 5.7 ms | 6.7 ms | 0.84× | 32 KB / 426 KB |
-| `xoshiro256.rs` | `121605176` | 65.6 ms | 151.0 ms | 8.0 ms | 7.1 ms | 1.13× | 32 KB / 426 KB |
+| `crc32.rs` | `2611773908` | 45.1 ms | 243.5 ms | 11.6 ms | 4.5 ms | 2.54× | 48 KB / 426 KB |
+| `chacha20.rs` | `2260440712` | 49.4 ms | 118.4 ms | 51.9 ms | 28.8 ms | 1.81× | 48 KB / 426 KB |
+| `bf.rs` | `22000` | 47.3 ms | 125.0 ms | 3.7 ms | 3.6 ms | 1.02× | 48 KB / 426 KB |
+| `fnv1a.rs` | `2128` | 51.7 ms | 115.9 ms | 3.0 ms | 3.4 ms | 0.88× | 48 KB / 426 KB |
+| `adler32.rs` | `14416` | 46.8 ms | 114.2 ms | 3.5 ms | 3.6 ms | 0.97× | 48 KB / 426 KB |
+| `sha256.rs` | `451577199` | 45.7 ms | 123.7 ms | 25.2 ms | 22.8 ms | 1.10× | 48 KB / 426 KB |
+| `micro_grep.rs` | `10000` | 44.4 ms | 109.3 ms | 2.9 ms | 3.0 ms | 0.97× | 48 KB / 426 KB |
+| `lz77_mini.rs` | `9275000` | 47.1 ms | 116.6 ms | 4.6 ms | 3.9 ms | 1.19× | 32 KB / 426 KB |
+| `base64.rs` | `3713215344` | 46.5 ms | 107.0 ms | 3.4 ms | 3.2 ms | 1.07× | 32 KB / 426 KB |
+| `md5.rs` | `3147008614` | 45.6 ms | 120.0 ms | 6.4 ms | 5.8 ms | 1.10× | 48 KB / 426 KB |
+| `quicksort.rs` | `1918917466` | 44.9 ms | 112.4 ms | 6.5 ms | 6.7 ms | 0.97× | 32 KB / 426 KB |
+| `le_codec.rs` | `1712029248` | 46.3 ms | 111.1 ms | 6.3 ms | 3.2 ms | 1.94× | 32 KB / 426 KB |
+| `siphash.rs` | `3408277992` | 47.0 ms | 121.6 ms | 3.9 ms | 4.7 ms | 0.83× | 32 KB / 426 KB |
+| `poly1305.rs` | `178284247` | 46.1 ms | 125.4 ms | 3.8 ms | 3.7 ms | 1.03× | 32 KB / 426 KB |
+| `xoshiro256.rs` | `121605176` | 47.4 ms | 105.1 ms | 4.4 ms | 4.9 ms | 0.90× | 32 KB / 426 KB |
 
-### Optimization Notes (Remaining 3 Gaps > 1.13×)
+### Optimization Notes
 
-- **`siphash.rs` (`0.73×`), `poly1305.rs` (`0.84×`), `xoshiro256.rs` (`1.13×`)** were closed in `c08da8f5` by iterating `pass_sroa` up to 4 times in `src/ir/opt.c` and bumping the `cf_batches_object_ir()` `OP_MEM_BLOCK` threshold from `> 4` to `> 64` bytes in `src/frontend/c/c_synth_expr.inc` and `src/frontend/c/c_synth_init.inc` (un-blocking SROA in `-o` binaries on ARM64).
-- **`chacha20.rs` (`1.80×`, `79.3 ms` vs `44.0 ms`)**:
-  - *Do not* promote `s[16]` ahead of `Quarter q`: changing `emit_zero_stack_bytes` to emit `MEM_U32` zero-inits lets `pass_sroa` promote all 16 words of `s[16]`, which spills `q` (`a, b, c, d`) out of caller-saved registers `x2..x5` to `[sp, #0xa0..#0xac]` and slows `chacha20.rs` from `79.3 ms` to `487.5 ms` (or `340.6 ms` with 4 words promoted).
-  - *Real bottleneck*: each inlined `rotl32(d ^ a, imm)` emits `eor x15, x4, x3; mov w15, w15; ror w9, w15, #imm; mov x15, x9; mov w4, w15` (a dead `FFLOP_WR` of `v` back to its own `x15` slot sits between `ror w9` and the return `FFLOP_WR` to `x15`, followed by `OP_UXTW` into `w4`). Eliminating the dead self-write in IR or folding the `ror`/`mov`/`mov w` sequence in ARM64 codegen is the clean target.
-- **`crc32.rs` (`1.73×`, `13.0 ms` vs `7.5 ms`)**: inner loop is already a 9-instruction branchless `csel` loop; `rustc -O` wins by unrolling the 8-iteration bit loop.
-- **`le_codec.rs` (`1.64×`, `10.1 ms` vs `6.2 ms`)**: contiguous 4-byte/8-byte LE/BE loads are fused into unaligned `ldr` (+ `rev`); remaining gap is shared C/IR/ARM64 backend overhead.
-- **SROA register-pool budget**: `pass_sroa` uses a per-pass cap (`sroa_int_bud`/`sroa_fp_bud` in `src/ir/opt_sroa.inc`). Subtracting *all* live `OP_FFLOP_RD`/`OP_FFLOP_WR` slots regresses `siphash24` (`6.0 ms` → `9.6 ms`, `promoted=0`) because it already has ≥6 live locals before SROA runs; any future cumulative cap should track only *SROA-added live* slots.
+- **`siphash.rs` (`0.83×`), `poly1305.rs` (`1.03×`), `xoshiro256.rs` (`0.90×`)** were closed in `c08da8f5` by iterating `pass_sroa` up to 4 times in `src/ir/opt.c` and bumping the `cf_batches_object_ir()` `OP_MEM_BLOCK` threshold from `> 4` to `> 64` bytes in `src/frontend/c/c_synth_expr.inc` and `src/frontend/c/c_synth_init.inc` (un-blocking SROA in `-o` binaries on ARM64).
+- **Local dead-`OP_FFLOP_WR` elimination** in `pass_dce` (`src/ir/opt.c`) removes unconditionally overwritten Flip-Flop slot writes within a basic block (no intervening `OP_FFLOP_RD`, branch, label, or call). This also shrunk generated FPGA Verilog by 27% on `rs_sum_sq`/`py_sum_sq`/`d_sum_sq`/`mojo_sum_sq` (`3987B` → `2904B`).
+- **`chacha20.rs` (`1.81×`)**: do *not* promote `s[16]` ahead of `Quarter q` (spills `q` from `x2..x5` to the stack and regresses badly).
+- **`crc32.rs` (`2.54×`)**: inner loop is already a 9-instruction branchless `csel` loop; `rustc -O` wins by unrolling the 8-iteration bit loop.
+- **`le_codec.rs` (`1.94×`)**: contiguous 4-byte/8-byte LE/BE loads are fused into unaligned `ldr` (+ `rev`); remaining gap is shared C/IR/ARM64 backend overhead.
+- **SROA register-pool budget**: `pass_sroa` uses a per-pass cap (`sroa_int_bud`/`sroa_fp_bud` in `src/ir/opt_sroa.inc`). Subtracting *all* live `OP_FFLOP_RD`/`OP_FFLOP_WR` slots regresses `siphash24` (`promoted=0`) because it already has ≥6 live locals before SROA runs; any future cumulative cap should track only *SROA-added live* slots.
 
 ## Limitations
 
