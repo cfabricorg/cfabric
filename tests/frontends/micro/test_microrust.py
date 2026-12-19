@@ -2167,6 +2167,61 @@ def test_capturing_inline_closure_mono():
     """, expect_out="42")
 
 
+def test_slice_borrow_elem_and_arrayvec_ops():
+    run_rs("""
+        struct ArrayVec<A> {
+            len: usize,
+            data: A,
+        }
+        impl<A> ArrayVec<A> {
+            fn new() -> Self {
+                Self { len: 0, data: A::default() }
+            }
+            fn len(&self) -> usize {
+                self.len
+            }
+            fn push(&mut self, val: A::Item) {
+                match self.data.as_slice_mut().get_mut(self.len) {
+                    None => assert!(false, "capacity overflow"),
+                    Some(slot) => {
+                        *slot = val;
+                        self.len += 1;
+                    }
+                }
+            }
+            fn pop(&mut self) -> Option<A::Item> {
+                if self.len > 0 {
+                    self.len -= 1;
+                    let out = core::mem::take(&mut self.data.as_slice_mut()[self.len]);
+                    Some(out)
+                } else {
+                    None
+                }
+            }
+            fn swap_remove(&mut self, index: usize) -> A::Item {
+                assert!(index < self.len, "oob");
+                if index == self.len - 1 {
+                    self.pop().unwrap()
+                } else {
+                    let i = self.pop().unwrap();
+                    replace(&mut self.data.as_slice_mut()[index], i)
+                }
+            }
+        }
+        fn main() -> i32 {
+            let mut av: ArrayVec<[i32; 4]> = ArrayVec::<[i32; 4]>::new();
+            av.push(10);
+            av.push(20);
+            av.push(30);
+            let popped = av.pop().unwrap();
+            av.push(40);
+            let sr = av.swap_remove(0);
+            println!("{} {} {} {}", popped, sr, av.data[0], av.len());
+            0
+        }
+    """, expect_out="30 10 40 2")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2214,6 +2269,7 @@ def main():
     test_closure_param_monomorphization()
     test_method_closure_param_mono()
     test_capturing_inline_closure_mono()
+    test_slice_borrow_elem_and_arrayvec_ops()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
