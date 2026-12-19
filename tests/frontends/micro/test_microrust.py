@@ -1351,6 +1351,48 @@ def test_modules_and_use():
         assert res.stdout.strip() == "42", res.stdout
 
 
+def test_cfg_and_test_mode():
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "cfg.rs")
+        with open(src, "w") as f:
+            f.write(
+                '#[cfg(feature = "foo")]\nfn which() -> i32 { 10 }\n'
+                '#[cfg(not(feature = "foo"))]\nfn which() -> i32 { 20 }\n'
+                '#[cfg(all(feature = "foo", test))]\nconst BONUS: i32 = 5;\n'
+                '#[cfg(not(test))]\nconst BONUS: i32 = 0;\n'
+                'fn main() -> i32 { println!("{}", which() + BONUS); 0 }\n'
+            )
+        for args, expect in [
+            ([], "20"),
+            (["--cfg", 'feature="foo"'], "10"),
+            (["--cfg", 'feature="foo"', "--cfg", "test"], "15"),
+        ]:
+            res = subprocess.run([CF, *args, src], capture_output=True, text=True)
+            assert res.returncode == 0, f"cfg {args} failed:\n{res.stderr}"
+            assert res.stdout.strip() == expect, f"cfg {args}: {res.stdout!r}"
+
+        test_src = os.path.join(tmp, "tests.rs")
+        with open(test_src, "w") as f:
+            f.write(
+                "fn main() -> i32 { 0 }\n"
+                "#[test]\nfn passes() { assert_eq!(2 + 2, 4); }\n"
+                "#[test]\nfn fails() { assert_eq!(1, 2); }\n"
+            )
+        binary = os.path.join(tmp, "test_bin")
+        res = subprocess.run([CF, "--rust-test", "-o", binary, test_src],
+                             capture_output=True, text=True)
+        assert res.returncode == 0, f"test harness build failed:\n{res.stderr}"
+        listed = subprocess.run([binary, "--list"], capture_output=True, text=True)
+        assert listed.returncode == 0, listed.stderr
+        names = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+        assert names == ["main::passes", "main::fails"], names
+        ok = subprocess.run([binary, "main::passes"], capture_output=True, text=True)
+        bad = subprocess.run([binary, "main::fails"], capture_output=True, text=True)
+        assert ok.returncode == 0, ok.stderr
+        assert bad.returncode != 0
+        assert "assertion failed" in (bad.stdout + bad.stderr), bad.stdout + bad.stderr
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1373,6 +1415,7 @@ def main():
     test_tier21_core_methods()
     test_tier22_i128_u128()
     test_modules_and_use()
+    test_cfg_and_test_mode()
     test_diagnostics()
     test_verilog()
     print("microrust/rust Tiers 1-22: all tests passed")

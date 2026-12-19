@@ -325,28 +325,89 @@ static RsTok mexpect_tok(RsLexer *lex, RsTokKind kind, const char *what) {
     return tok;
 }
 
-static void mskip_attributes(RsLexer *lex) {
+static void mskip_braces(RsLexer *lex);
+static void mskip_to_semi(RsLexer *lex);
+static void mskip_item(RsLexer *lex);
+
+static int mskip_attributes(RsLexer *lex) {
+    int enabled = 1;
     while (mcur(lex)->kind == RS_TOK_HASH) {
         madv(lex);
         if (mcur(lex)->kind == RS_TOK_BANG) madv(lex);
         if (mcur(lex)->kind != RS_TOK_LBRACKET)
             cf_micro_diag_error_at(mcur(lex)->span.line, mcur(lex)->span.col,
                                    "expected '[' after '#'");
-        int depth = 0;
-        for (;;) {
+        madv(lex);
+        RsTok toks[64];
+        size_t count = 0;
+        int depth = 1;
+        while (depth > 0) {
             if (mcur(lex)->kind == RS_TOK_EOF)
                 cf_micro_diag_error_at(mcur(lex)->span.line, mcur(lex)->span.col,
                                        "unterminated attribute");
             if (mcur(lex)->kind == RS_TOK_LBRACKET) depth++;
             else if (mcur(lex)->kind == RS_TOK_RBRACKET) {
                 depth--;
-                madv(lex);
-                if (depth == 0) break;
-                continue;
+                if (depth == 0) {
+                    madv(lex);
+                    break;
+                }
             }
+            if (depth > 0 && count < sizeof(toks) / sizeof(toks[0]))
+                toks[count++] = *mcur(lex);
             madv(lex);
         }
+        if (count >= 2 && toks[0].kind == RS_TOK_ID &&
+            mg_text_eq(toks[0].text, toks[0].text_len, "cfg")) {
+            if (!rs_cfg_eval_tokens(toks + 1, count - 1)) enabled = 0;
+        }
     }
+    return enabled;
+}
+
+static void mskip_disabled_item(RsLexer *lex, RsTokKind kind) {
+    if (kind == RS_TOK_MOD) {
+        madv(lex);
+        (void)mexpect_tok(lex, RS_TOK_ID, "module name");
+        if (mmatch(lex, RS_TOK_SEMI)) return;
+        if (mcur(lex)->kind == RS_TOK_LBRACE) {
+            mskip_braces(lex);
+            return;
+        }
+        cf_micro_diag_error_at(mcur(lex)->span.line, mcur(lex)->span.col,
+                               "expected ';' or '{' after module name");
+    }
+    if (kind == RS_TOK_USE) {
+        madv(lex);
+        mskip_to_semi(lex);
+        return;
+    }
+    if (kind == RS_TOK_FN || kind == RS_TOK_STRUCT || kind == RS_TOK_ENUM ||
+        kind == RS_TOK_TRAIT || kind == RS_TOK_IMPL) {
+        madv(lex);
+        mskip_item(lex);
+        return;
+    }
+    if (kind == RS_TOK_CONST) {
+        madv(lex);
+        if (mcur(lex)->kind == RS_TOK_FN) {
+            madv(lex);
+            mskip_item(lex);
+        } else {
+            mskip_to_semi(lex);
+        }
+        return;
+    }
+    if (kind == RS_TOK_ID &&
+        (mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "static") ||
+         mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "type"))) {
+        madv(lex);
+        mskip_to_semi(lex);
+        return;
+    }
+    cf_micro_diag_error_at(mcur(lex)->span.line, mcur(lex)->span.col,
+                           "unexpected token %s at module scope",
+                           rs_tok_name(kind));
 }
 
 static unsigned mparse_visibility(RsLexer *lex) {
@@ -600,9 +661,13 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     RsLexer lex;
     rs_lex_init(&lex, module->source);
     while (mcur(&lex)->kind != RS_TOK_EOF) {
-        mskip_attributes(&lex);
+        int attr_enabled = mskip_attributes(&lex);
         unsigned vis = mparse_visibility(&lex);
         RsTok tok = *mcur(&lex);
+        if (!attr_enabled) {
+            mskip_disabled_item(&lex, tok.kind);
+            continue;
+        }
         if (tok.kind == RS_TOK_FN) {
             madv(&lex);
             RsTok name = mexpect_tok(&lex, RS_TOK_ID, "function name");

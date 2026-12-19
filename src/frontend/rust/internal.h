@@ -146,7 +146,8 @@ typedef enum {
     RS_ATTR_HW = 1,
     RS_ATTR_PIPELINE,
     RS_ATTR_UNROLL,
-    RS_ATTR_STREAM
+    RS_ATTR_STREAM,
+    RS_ATTR_TEST
 } RsAttrKind;
 
 typedef struct RsAttr {
@@ -473,6 +474,9 @@ typedef struct {
     RsAttr *attrs;
     RsBlock body;
     RsSpan span;
+    bool is_test;
+    const char *test_name;    /* readable module/crate display path */
+    size_t test_name_len;
 } RsFn;
 
 typedef struct {
@@ -605,6 +609,7 @@ typedef struct {
     RsFn *fns;
     size_t fn_count;
     size_t fn_cap;
+    bool test_mode;
 } RsModule;
 
 typedef struct {
@@ -641,6 +646,8 @@ const char *rs_tok_name(RsTokKind kind);
 /* Parser (parse.c) */
 void rs_set_parse_path(const char *path);
 void rs_set_crate_graph_path(const char *path);
+void rs_set_cfg_specs(const char *const *specs, size_t count);
+void rs_set_test_mode(int enabled);
 void rs_parse_module(const char *src, RsModule *mod);
 void rs_parse_program(const char *source, const char *path, RsModule *mod);
 

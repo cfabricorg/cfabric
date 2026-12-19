@@ -2008,4 +2008,28 @@ void rs_emit_c(const RsModule *mod, MicroBuf *out) {
         }
         mb_puts(out, "}\n\n");
     }
+    if (mod->test_mode) {
+        mb_puts(out, "extern int strcmp(const char *, const char *);\n");
+        mb_puts(out, "int main(int argc, char **argv) {\n");
+        mb_puts(out, "    if (argc < 2 || strcmp(argv[1], \"--list\") == 0) {\n");
+        for (size_t i = 0; i < mod->fn_count; i++) {
+            const RsFn *fn = &mod->fns[i];
+            if (!fn->is_test) continue;
+            const char *tn = fn->test_name ? fn->test_name : fn->name;
+            size_t tl = fn->test_name ? fn->test_name_len : fn->name_len;
+            mb_printf(out, "        printf(\"%.*s\\n\");\n", (int)tl, tn);
+        }
+        mb_puts(out, "        return 0;\n    }\n");
+        mb_puts(out, "    const char *name = argv[1];\n");
+        for (size_t i = 0; i < mod->fn_count; i++) {
+            const RsFn *fn = &mod->fns[i];
+            if (!fn->is_test) continue;
+            const char *tn = fn->test_name ? fn->test_name : fn->name;
+            size_t tl = fn->test_name ? fn->test_name_len : fn->name_len;
+            mb_printf(out, "    if (strcmp(name, \"%.*s\") == 0) { %.*s(); return 0; }\n",
+                      (int)tl, tn, (int)fn->name_len, fn->name);
+        }
+        mb_puts(out, "    printf(\"unknown test: %s\\n\", name);\n");
+        mb_puts(out, "    return 2;\n}\n");
+    }
 }

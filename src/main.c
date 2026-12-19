@@ -420,7 +420,7 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *w
         const char *arg = argv[i];
         if (!strcmp(arg, "--")) break;
         if (!files && !strcmp(arg, "-M")) return false;
-        if (!strcmp(arg, "-MT") || !strcmp(arg, "--pkg") || !strcmp(arg, "--crate-graph") || cf_frontend_option_has_arg(arg)) { i++; continue; }
+        if (!strcmp(arg, "-MT") || !strcmp(arg, "--pkg") || !strcmp(arg, "--crate-graph") || !strcmp(arg, "--cfg") || cf_frontend_option_has_arg(arg)) { i++; continue; }
         if (!strcmp(arg, "-c")) { *compile_only = true; return false; }
         if (!strcmp(arg, "-e") || !strcmp(arg, "--link")) return false;
         if (is_shared_option(arg) && (!files || output || artifact)) return true;
@@ -467,6 +467,9 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *w
 
 #if CF_FRONTEND_RUST
 static const char *g_rust_crate_graph = NULL;
+static const char *g_rust_cfg_specs[64];
+static size_t g_rust_cfg_count = 0;
+static int g_rust_test_mode = 0;
 #endif
 
 static enum {
@@ -2143,6 +2146,8 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
     }
 #if CF_FRONTEND_RUST
     rust_set_crate_graph_path(g_rust_crate_graph);
+    rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
+    rust_set_test_mode(g_rust_test_mode);
 #endif
     cf_frontend_compile(language, text, source);
 #if CF_FRONTEND_V
@@ -2698,6 +2703,17 @@ int main(int argc, char **argv) {
             const char *value = a[13] == '=' ? a + 14 : (i + 1 < argc ? argv[++i] : "");
             if (!*value) cf_die(0, "--crate-graph requires a path");
             g_rust_crate_graph = value;
+            continue;
+        }
+        if (!strcmp(a, "--cfg") || !strncmp(a, "--cfg=", 6)) {
+            const char *value = a[5] == '=' ? a + 6 : (i + 1 < argc ? argv[++i] : "");
+            if (!*value) cf_die(0, "--cfg requires a name[=value]");
+            if (g_rust_cfg_count < sizeof(g_rust_cfg_specs) / sizeof(g_rust_cfg_specs[0]))
+                g_rust_cfg_specs[g_rust_cfg_count++] = value;
+            continue;
+        }
+        if (!strcmp(a, "--rust-test")) {
+            g_rust_test_mode = 1;
             continue;
         }
 #endif
@@ -3726,6 +3742,8 @@ int main(int argc, char **argv) {
 #endif
 #if CF_FRONTEND_RUST
         rust_set_crate_graph_path(g_rust_crate_graph);
+        rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
+        rust_set_test_mode(g_rust_test_mode);
 #endif
         cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL :
                             stdin_source ? "<stdin>" : input_arg);

@@ -13,6 +13,14 @@ void rust_set_crate_graph_path(const char *path) {
     rs_set_crate_graph_path(path);
 }
 
+void rust_set_cfg(const char *const *specs, size_t count) {
+    rs_set_cfg_specs(specs, count);
+}
+
+void rust_set_test_mode(int enabled) {
+    rs_set_test_mode(enabled);
+}
+
 void rust_compile_pipeline(const char *source, const char *path) {
     cf_micro_diag_set_source("rust", path, source);
 
