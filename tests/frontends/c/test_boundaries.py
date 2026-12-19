@@ -54,6 +54,29 @@ def cases():
         inner = "(x ? %d : %s)" % (i, inner)
     out["ternary_chain_100"] = (
         "#include <stdio.h>\nint main(void){int x=5;printf(\"%d\\n\", " + inner + ");return 0;}")
+    out["ternary_null_ptr_arms"] = (
+        "#include <stdio.h>\n"
+        "#include <stdint.h>\n"
+        "typedef struct { int (*pred)(int); const char *(*get)(int, int *); } Hooks;\n"
+        "static uint64_t g_val = 42;\n"
+        "static uint64_t *get_p(int x) { g_val = (uint64_t)x; return &g_val; }\n"
+        "static int pred_fn(int v) { return v != 0; }\n"
+        "static const char *get_str(int v, int *out) { *out = v; return \"ok\"; }\n"
+        "int main(void) {\n"
+        "    Hooks h = { pred_fn, get_str };\n"
+        "    uint64_t *p1 = 1 ? 0 : get_p(10);\n"
+        "    uint64_t *p2 = 0 ? 0 : get_p(20);\n"
+        "    uint64_t *p3 = 1 ? get_p(30) : 0;\n"
+        "    uint64_t *p4 = 0 ? &g_val : 0;\n"
+        "    uint64_t *p5 = 0 ? 0 : &g_val;\n"
+        "    int n1 = 0, n2 = 0;\n"
+        "    const char *s1 = h.pred(1) ? h.get(7, &n1) : 0;\n"
+        "    const char *s2 = h.pred(0) ? 0 : h.get(9, &n2);\n"
+        "    printf(\"%d %llu %llu %d %llu %s:%d %s:%d\\n\",\n"
+        "           p1 == 0, (unsigned long long)*p2, (unsigned long long)*p3,\n"
+        "           p4 == 0, (unsigned long long)*p5, s1, n1, s2, n2);\n"
+        "    return 0;\n"
+        "}")
     out["recursion_1000"] = (
         "#include <stdio.h>\n"
         "static long f(long n) { return n <= 0 ? 0 : n + f(n - 1); }\n"
