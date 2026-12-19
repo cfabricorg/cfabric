@@ -985,22 +985,83 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
     free((char *)name);
 }
 
+static int dep_name_already_seen(DirList *seen,
+                                 const CfPkgTomlEntry *dep) {
+    for (size_t i = 0; i < seen->count; i++) {
+        if (strlen(seen->items[i]) == dep->key_len &&
+            !memcmp(seen->items[i], dep->key, dep->key_len))
+            return 1;
+    }
+    char *copy = ic_dup(dep->key, dep->key_len);
+    if (!copy) return -1;
+    if (dirlist_add(seen, copy) != 0) {
+        free(copy);
+        return -1;
+    }
+    free(copy);
+    return 0;
+}
+
 static void convert_dependency_section(Conv *conv, ConvertCtx *ctx, IStr *out,
                                        const CfPkgTomlValue *doc,
                                        const char *section, const char *file) {
-    const CfPkgTomlEntry *entry = tfind(doc, section);
-    if (!entry) return;
-    if (entry->value->kind != CFPKG_TOML_TABLE) {
-        diag_error(conv, file, entry->line, entry->column,
-                   "[%s] must be a table", section);
-        return;
-    }
     IStr sec;
     istr_init(&sec);
-    for (size_t i = 0; i < entry->value->as.table.count; i++) {
-        const CfPkgTomlEntry *dep = &entry->value->as.table.entries[i];
-        convert_dependency_entry(conv, ctx, &sec, dep, file, 0);
+    DirList seen;
+    memset(&seen, 0, sizeof(seen));
+    const CfPkgTomlEntry *entry = tfind(doc, section);
+    if (entry) {
+        if (entry->value->kind != CFPKG_TOML_TABLE) {
+            diag_error(conv, file, entry->line, entry->column,
+                       "[%s] must be a table", section);
+        } else {
+            for (size_t i = 0; i < entry->value->as.table.count; i++) {
+                const CfPkgTomlEntry *dep =
+                    &entry->value->as.table.entries[i];
+                if (dep_name_already_seen(&seen, dep) != 0) continue;
+                convert_dependency_entry(conv, ctx, &sec, dep, file, 0);
+            }
+        }
     }
+    const CfPkgTomlEntry *target = tfind(doc, "target");
+    if (target && target->value->kind == CFPKG_TOML_TABLE) {
+        for (size_t i = 0; i < target->value->as.table.count; i++) {
+            const CfPkgTomlEntry *tentry =
+                &target->value->as.table.entries[i];
+            if (tentry->value->kind != CFPKG_TOML_TABLE) continue;
+            const CfPkgTomlEntry *tdeps = tfind(tentry->value, section);
+            if (!tdeps) continue;
+            if (tdeps->value->kind != CFPKG_TOML_TABLE) {
+                diag_error(conv, file, tdeps->line, tdeps->column,
+                           "[target.%.*s.%s] must be a table",
+                           (int)tentry->key_len, tentry->key, section);
+                continue;
+            }
+            if (tdeps->value->as.table.count > 0) {
+                diag_warn(conv, file, tentry->line, tentry->column,
+                          "target-specific [%s] under [target.%.*s] applied unconditionally (target conditions are not supported by cfabric.toml)",
+                          section, (int)tentry->key_len, tentry->key);
+            }
+            for (size_t j = 0; j < tdeps->value->as.table.count; j++) {
+                const CfPkgTomlEntry *dep =
+                    &tdeps->value->as.table.entries[j];
+                int seen_state = dep_name_already_seen(&seen, dep);
+                if (seen_state < 0) {
+                    diag_error(conv, file, dep->line, dep->column,
+                               "out of memory");
+                    continue;
+                }
+                if (seen_state > 0) {
+                    diag_warn(conv, file, dep->line, dep->column,
+                              "ignoring duplicate target-specific dependency '%.*s'",
+                              (int)dep->key_len, dep->key);
+                    continue;
+                }
+                convert_dependency_entry(conv, ctx, &sec, dep, file, 0);
+            }
+        }
+    }
+    dirlist_free(&seen);
     if (sec.length) {
         istr_printf(out, "\n[%s]\n", section);
         istr_add(out, sec.data, sec.length);
@@ -1235,14 +1296,15 @@ static void convert_target_specific_deps(Conv *conv, const CfPkgTomlValue *doc,
     for (size_t i = 0; i < target->value->as.table.count; i++) {
         const CfPkgTomlEntry *entry = &target->value->as.table.entries[i];
         if (entry->value->kind != CFPKG_TOML_TABLE) continue;
-        const CfPkgTomlEntry *deps = tfind(entry->value, "dependencies");
-        const CfPkgTomlEntry *dev = tfind(entry->value, "dev-dependencies");
         const CfPkgTomlEntry *build =
             tfind(entry->value, "build-dependencies");
-        if (!deps && !dev && !build) continue;
-        diag_issue(conv, file, entry->line, entry->column, 1,
-                   "target-specific dependencies under [target.'%.*s'] are not representable in cfabric.toml",
-                   (int)entry->key_len, entry->key);
+        if (!build) continue;
+        if (build->value->kind != CFPKG_TOML_TABLE ||
+            build->value->as.table.count > 0) {
+            diag_issue(conv, file, entry->line, entry->column, 1,
+                       "target-specific build-dependencies under [target.'%.*s'] are not supported yet",
+                       (int)entry->key_len, entry->key);
+        }
     }
 }
 
@@ -1739,6 +1801,21 @@ static int convert_package(Conv *conv, ConvertCtx *ctx,
             }
             istr_puts(out, "]\n");
         }
+        const CfPkgTomlEntry *default_members =
+            tfind(workspace_table, "default-members");
+        if (default_members &&
+            default_members->value->kind == CFPKG_TOML_ARRAY) {
+            istr_puts(out, "default-members = [");
+            for (size_t i = 0; i < default_members->value->as.array.count;
+                 i++) {
+                const CfPkgTomlValue *item =
+                    default_members->value->as.array.items[i];
+                if (item->kind != CFPKG_TOML_STRING) continue;
+                if (i) istr_puts(out, ", ");
+                istr_quote(out, item->as.string.data, item->as.string.length);
+            }
+            istr_puts(out, "]\n");
+        }
     }
 
     for (size_t i = 0; i < bin_count; i++) {
@@ -1776,6 +1853,19 @@ static int emit_workspace_only_manifest(Conv *conv, const CfPkgTomlValue *ws,
         istr_puts(out, "exclude = [");
         for (size_t i = 0; i < exclude->value->as.array.count; i++) {
             const CfPkgTomlValue *item = exclude->value->as.array.items[i];
+            if (item->kind != CFPKG_TOML_STRING) continue;
+            if (i) istr_puts(out, ", ");
+            istr_quote(out, item->as.string.data, item->as.string.length);
+        }
+        istr_puts(out, "]\n");
+    }
+    const CfPkgTomlEntry *default_members = tfind(ws, "default-members");
+    if (default_members &&
+        default_members->value->kind == CFPKG_TOML_ARRAY) {
+        istr_puts(out, "default-members = [");
+        for (size_t i = 0; i < default_members->value->as.array.count; i++) {
+            const CfPkgTomlValue *item =
+                default_members->value->as.array.items[i];
             if (item->kind != CFPKG_TOML_STRING) continue;
             if (i) istr_puts(out, ", ");
             istr_quote(out, item->as.string.data, item->as.string.length);
@@ -1994,6 +2084,8 @@ int cfpkg_cmd_import_cargo(int argc, char **argv) {
                 const CfPkgTomlEntry *field = &ws_table->as.table.entries[i];
                 if ((field->key_len == 7 && !memcmp(field->key, "members", 7)) ||
                     (field->key_len == 7 && !memcmp(field->key, "exclude", 7)) ||
+                    (field->key_len == 15 &&
+                     !memcmp(field->key, "default-members", 15)) ||
                     (field->key_len == 7 && !memcmp(field->key, "package", 7)) ||
                     (field->key_len == 12 &&
                      !memcmp(field->key, "dependencies", 12)))

@@ -934,8 +934,16 @@ static int validate_features(Ctx *ctx, const CfPkgTomlValue *root,
             }
             const char *slash = strchr(member, '/');
             if (slash) {
-                size_t dep_len = (size_t)(slash - member);
+                int weak = slash > member && slash[-1] == '?';
+                size_t dep_len = (size_t)(slash - member) -
+                                 (weak ? (size_t)1 : (size_t)0);
                 const char *feature_name = slash + 1;
+                if (!dep_len) {
+                    fail(ctx, item->line, item->column,
+                         "feature '%s' has invalid dependency feature '%s'",
+                         manifest->features[i].name, member);
+                    return 0;
+                }
                 const CfPkgDependency *dep =
                     find_dependency(manifest, member, dep_len);
                 if (!dep) {
@@ -1137,7 +1145,9 @@ static int validate_workspace(Ctx *ctx, const CfPkgTomlValue *root,
     for (size_t i = 0; i < ws->as.table.count; i++) {
         CfPkgTomlEntry *field = &ws->as.table.entries[i];
         if (!(field->key_len == 7 && !memcmp(field->key, "members", 7)) &&
-            !(field->key_len == 7 && !memcmp(field->key, "exclude", 7))) {
+            !(field->key_len == 7 && !memcmp(field->key, "exclude", 7)) &&
+            !(field->key_len == 15 &&
+              !memcmp(field->key, "default-members", 15))) {
             fail(ctx, field->line, field->column,
                  "unknown key 'workspace.%.*s'", (int)field->key_len,
                  field->key);
@@ -1175,6 +1185,27 @@ static int validate_workspace(Ctx *ctx, const CfPkgTomlValue *root,
             const CfPkgTomlValue *item = exclude->value->as.array.items[i];
             if (!validate_workspace_pattern(ctx, item,
                                             manifest->workspace.exclude[i]))
+                return 0;
+        }
+    }
+    CfPkgTomlEntry *default_members = find_entry(ws, "default-members");
+    if (default_members) {
+        if (!extract_string_array(ctx, default_members->value,
+                                  "workspace.default-members",
+                                  &manifest->workspace.default_members,
+                                  &manifest->workspace.default_member_count))
+            return 0;
+        if (!manifest->workspace.default_member_count) {
+            fail(ctx, default_members->value->line,
+                 default_members->value->column,
+                 "workspace.default-members must not be empty");
+            return 0;
+        }
+        for (size_t i = 0; i < manifest->workspace.default_member_count; i++) {
+            const CfPkgTomlValue *item =
+                default_members->value->as.array.items[i];
+            if (!validate_workspace_pattern(
+                    ctx, item, manifest->workspace.default_members[i]))
                 return 0;
         }
     }
@@ -1375,6 +1406,9 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
     for (size_t i = 0; i < manifest->workspace.exclude_count; i++)
         free(manifest->workspace.exclude[i]);
     free(manifest->workspace.exclude);
+    for (size_t i = 0; i < manifest->workspace.default_member_count; i++)
+        free(manifest->workspace.default_members[i]);
+    free(manifest->workspace.default_members);
     for (size_t i = 0; i < manifest->profile_count; i++)
         free_profile(&manifest->profiles[i]);
     free(manifest->profiles);

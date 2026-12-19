@@ -46,6 +46,8 @@ typedef struct {
     size_t member_count;
     char **exclude;
     size_t exclude_count;
+    char **default_members;
+    size_t default_member_count;
 } CfPkgWorkspace;
 
 typedef struct CfPkgManifest {

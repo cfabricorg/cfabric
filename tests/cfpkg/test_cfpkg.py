@@ -1940,6 +1940,227 @@ def test_import_cargo_build_scripts():
         assert res.stdout == "off\n"
 
 
+def test_weak_dependency_features():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        lib = tmp / "featlib"
+        write_lib(
+            lib,
+            "featlib",
+            '#[cfg(feature = "magic")]\n'
+            "pub fn value() -> i32 { 42 }\n"
+            '#[cfg(not(feature = "magic"))]\n'
+            "pub fn value() -> i32 { 1 }\n",
+            deps='\n[features]\nmagic = []\n',
+        )
+
+        # Weak reference on a non-optional dependency applies its feature.
+        plain = tmp / "plain"
+        write_app(
+            plain,
+            "plain",
+            'fn main() -> i32 { println!("{}", featlib::value()); 0 }\n',
+            deps=(
+                "\n[dependencies]\n"
+                'featlib = { path = "../featlib", default-features = false }\n'
+                "\n[features]\n"
+                'default = ["boost"]\n'
+                'boost = ["featlib?/magic"]\n'
+            ),
+        )
+        res = run(["run"], cwd=plain)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        res = run(["run", "--no-default-features"], cwd=plain)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "1\n"
+
+        # A weak reference does not activate an optional dependency by itself.
+        optional = tmp / "optional"
+        write_app(
+            optional,
+            "optional",
+            '#[cfg(feature = "with-lib")]\n'
+            'fn main() -> i32 { println!("{}", featlib::value()); 0 }\n'
+            '#[cfg(not(feature = "with-lib"))]\n'
+            'fn main() -> i32 { println!("none"); 0 }\n',
+            deps=(
+                "\n[dependencies]\n"
+                'featlib = { path = "../featlib", optional = true, '
+                'default-features = false }\n'
+                "\n[features]\n"
+                'default = ["with-lib"]\n'
+                'with-lib = ["dep:featlib", "featlib?/magic"]\n'
+                'boost = ["featlib?/magic"]\n'
+            ),
+        )
+        res = run(["run"], cwd=optional)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        res = run(["run", "--no-default-features", "--features", "boost"],
+                  cwd=optional)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "none\n"
+        graph = (optional / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "crate featlib " not in graph
+        res = run(["run", "--no-default-features", "--features",
+                   "boost,with-lib"], cwd=optional)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+
+def test_workspace_default_members():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "cfabric.toml").write_text(
+            "[workspace]\n"
+            'members = ["crates/*"]\n'
+            'default-members = ["crates/app1"]\n'
+        )
+        core = tmp / "crates" / "core"
+        write_lib(core, "core", "pub fn base() -> i32 { 10 }\n")
+        app1 = tmp / "crates" / "app1"
+        write_app(
+            app1,
+            "app1",
+            "use core::base;\n"
+            'fn main() -> i32 { println!("{}", base() + 1); 0 }\n',
+            deps='\n[dependencies]\ncore = { path = "../core" }\n',
+        )
+        app2 = tmp / "crates" / "app2"
+        write_app(
+            app2,
+            "app2",
+            "use core::base;\n"
+            'fn main() -> i32 { println!("{}", base() + 2); 0 }\n',
+            deps='\n[dependencies]\ncore = { path = "../core" }\n',
+        )
+
+        res = run(["build"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        bin1 = tmp / "target" / "host" / "dev" / "bin" / "app1"
+        bin2 = tmp / "target" / "host" / "dev" / "bin" / "app2"
+        assert bin1.is_file()
+        assert not bin2.exists()
+        assert "Compiling app1 v0.1.0 (dev)" in res.stderr
+        assert "app2" not in res.stderr
+        lock = (tmp / "cfpkg.lock").read_text()
+        for name in ('"app1"', '"app2"', '"core"'):
+            assert f"name = {name}" in lock
+
+        res = run(["run"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "11\n"
+
+        res = run(["check"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "app1" in res.stderr
+        assert "app2" not in res.stderr
+
+        res = run(["build", "--workspace"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert bin1.is_file() and bin2.is_file()
+        assert "app2" in res.stderr
+
+        res = run(["check", "--workspace"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "app1" in res.stderr and "app2" in res.stderr
+        assert "core" in res.stderr
+
+        # Running from a member still builds that member, while --workspace
+        # selects the whole workspace.
+        run(["clean"], cwd=tmp)
+        res = run(["build"], cwd=app2)
+        assert res.returncode == 0, res.stderr
+        assert bin2.is_file() and not bin1.exists()
+        run(["clean"], cwd=tmp)
+        res = run(["build", "--workspace"], cwd=app2)
+        assert res.returncode == 0, res.stderr
+        assert bin1.is_file() and bin2.is_file()
+
+        res = run(["build", "--bin", "app2"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "app2" in res.stderr
+
+        res = run(["metadata"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        meta = json.loads(res.stdout)
+        assert len(meta["workspace_members"]) == 3
+
+        res = run(["tree"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "app1 v0.1.0 " in res.stdout
+        assert "app2 v0.1.0 " not in res.stdout
+        res = run(["tree", "--workspace"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "app1 v0.1.0 " in res.stdout
+        assert "app2 v0.1.0 " in res.stdout
+
+
+def test_import_cargo_target_specific_deps_and_default_members():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "Cargo.toml").write_text(
+            "[workspace]\n"
+            'members = ["crates/*"]\n'
+            'default-members = ["crates/app"]\n'
+        )
+        base = tmp / "crates" / "base"
+        (base / "src").mkdir(parents=True)
+        (base / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "base"\n'
+            'version = "0.1.0"\n'
+            "\n"
+            "[features]\n"
+            "magic = []\n"
+        )
+        (base / "src" / "lib.rs").write_text(
+            '#[cfg(feature = "magic")]\n'
+            "pub fn value() -> i32 { 40 }\n"
+            '#[cfg(not(feature = "magic"))]\n'
+            "pub fn value() -> i32 { 1 }\n"
+        )
+        app = tmp / "crates" / "app"
+        (app / "src").mkdir(parents=True)
+        (app / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "app"\n'
+            'version = "0.1.0"\n'
+            "\n"
+            "[target.'cfg(unix)'.dependencies]\n"
+            'base = { path = "../base" }\n'
+            "\n"
+            "[target.x86_64-unknown-linux-gnu.dependencies]\n"
+            'base = { path = "../base" }\n'
+            "\n"
+            "[features]\n"
+            'default = ["boost"]\n'
+            'boost = ["base?/magic"]\n'
+        )
+        (app / "src" / "main.rs").write_text(
+            "use base::value;\n"
+            'fn main() -> i32 { println!("{}", value() + 2); 0 }\n'
+        )
+        res = run(["import-cargo", "--workspace"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "target-specific [dependencies] under [target.cfg(unix)] applied unconditionally" in res.stderr
+        assert "ignoring duplicate target-specific dependency 'base'" in res.stderr
+        root = (tmp / "cfabric.toml").read_text()
+        assert 'default-members = ["crates/app"]' in root
+        app_manifest = (app / "cfabric.toml").read_text()
+        assert 'base = { path = "../base" }' in app_manifest
+        assert app_manifest.count("base = {") == 1
+        assert 'boost = ["base?/magic"]' in app_manifest
+
+        res = run(["build"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert (tmp / "target" / "host" / "dev" / "bin" / "app").is_file()
+        res = run(["run"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+
 def test_import_cargo_basic():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -2267,6 +2488,8 @@ def main():
         test_dependency_renames_and_aliases,
         test_optional_dependencies_and_features,
         test_dependency_feature_propagation,
+        test_weak_dependency_features,
+        test_workspace_default_members,
         test_tree_and_metadata,
         test_add_and_remove_commands,
         test_build_scripts,
@@ -2276,6 +2499,7 @@ def main():
         test_import_cargo_unsupported_and_best_effort,
         test_import_cargo_multiple_and_mixed_targets,
         test_import_cargo_dependency_features,
+        test_import_cargo_target_specific_deps_and_default_members,
         test_import_cargo_build_scripts,
         test_profile_options,
         test_language_without_provider,

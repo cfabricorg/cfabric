@@ -38,6 +38,7 @@ static const char *const build_help =
     "  --release          Shorthand for --profile release\n"
     "  --target <name>    Build target (default: host)\n"
     "  --bin <name>       Build only the named binary target\n"
+    "  --workspace        Build all workspace members\n"
     "  --cfabric <path>   Path to the cfabric executable\n"
     "  -h, --help         Show this help\n";
 
@@ -52,6 +53,7 @@ static const char *const run_help =
     "  --target <name>    Build target (default: host)\n"
     "  --bin <name>       Run the named binary target\n"
     "  --lib              Select the library target (cannot be run)\n"
+    "  --workspace        Select across all workspace members\n"
     "  --cfabric <path>   Path to the cfabric executable\n"
     "  -h, --help         Show this help\n"
     "\n"
@@ -73,6 +75,7 @@ static const char *const check_help =
     "  --target <name>         Target name (default: host)\n"
     "  --bin <name>            Check only the named binary target\n"
     "  --lib                   Check only the library target\n"
+    "  --workspace             Check all workspace members\n"
     "  --features <list>       Enable comma- or space-separated features\n"
     "  --no-default-features   Disable the default feature set\n"
     "  --all-features          Enable every feature\n"
@@ -89,6 +92,7 @@ static const char *const test_help =
     "  --release               Shorthand for --profile release\n"
     "  --bin <name>            Test only the named binary target\n"
     "  --lib                   Test only the library target\n"
+    "  --workspace             Test all workspace members\n"
     "  --features <list>       Enable comma- or space-separated features\n"
     "  --no-default-features   Disable the default feature set\n"
     "  --all-features          Enable every feature\n"
@@ -372,6 +376,7 @@ typedef struct {
     const char *package;
     const char *bin;
     int lib_requested;
+    int workspace;
     const char *feature_args[32];
     size_t feature_arg_count;
     int no_default_features;
@@ -438,6 +443,10 @@ static int parse_build_options(int argc, char **argv, int run_mode,
         }
         if (!strcmp(arg, "--lib")) {
             opts->lib_requested = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--workspace")) {
+            opts->workspace = 1;
             continue;
         }
         if (!strcmp(arg, "--no-default-features")) {
@@ -770,14 +779,19 @@ static void act_handle_member(ActivationState *st, const char *member) {
     }
     const char *slash = strchr(member, '/');
     if (slash) {
-        size_t dep_len = (size_t)(slash - member);
+        int weak = slash > member && slash[-1] == '?';
+        size_t dep_len = (size_t)(slash - member) - (weak ? (size_t)1 : 0);
+        if (!dep_len) {
+            act_fail(st, "feature has invalid dependency feature '%s'", member);
+            return;
+        }
         int dep_idx = find_manifest_dep_index(st->manifest, member, dep_len);
         if (dep_idx < 0) {
             act_fail(st, "feature references unknown dependency '%.*s'",
                      (int)dep_len, member);
             return;
         }
-        if (st->manifest->dependencies[dep_idx].optional)
+        if (!weak && st->manifest->dependencies[dep_idx].optional)
             act_enable_optional(st, dep_idx, 0);
         int seen = 0;
         for (size_t i = 0; i < st->out->dep_feature_spec_count; i++) {
@@ -1255,7 +1269,12 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         for (size_t sp = 0; sp < active->dep_feature_spec_count; sp++) {
             const char *spec = active->dep_feature_specs[sp];
             const char *slash = strchr(spec, '/');
-            if (!slash || (size_t)(slash - spec) != dep_name_len ||
+            int weak = slash && slash > spec && slash[-1] == '?';
+            size_t spec_dep_len = slash
+                                      ? (size_t)(slash - spec) -
+                                            (weak ? (size_t)1 : (size_t)0)
+                                      : 0;
+            if (!slash || spec_dep_len != dep_name_len ||
                 memcmp(spec, dep->name, dep_name_len) != 0)
                 continue;
             const char *feature_name = slash + 1;
@@ -1651,6 +1670,87 @@ static int expand_workspace_members(const char *ws_root_abs,
     free(root);
     *out_dirs = filtered.items;
     *out_count = filtered.count;
+    return 0;
+}
+
+static int workspace_select_dirs(const char *ws_root_abs,
+                                  const CfPkgManifest *ws, int use_defaults,
+                                  char ***out_dirs, size_t *out_count,
+                                  char *error, size_t error_size) {
+    char *root = normalize_abs_path(ws_root_abs);
+    if (!root) {
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    char **expanded = NULL;
+    size_t expanded_count = 0;
+    if (expand_workspace_members(ws_root_abs, ws, &expanded, &expanded_count,
+                                 error, error_size) != 0) {
+        free(root);
+        return -1;
+    }
+    DirList candidates;
+    memset(&candidates, 0, sizeof(candidates));
+    for (size_t i = 0; i < expanded_count; i++) {
+        if (dirlist_add(&candidates, expanded[i]) != 0) {
+            snprintf(error, error_size, "out of memory");
+            for (size_t j = 0; j < expanded_count; j++) free(expanded[j]);
+            free(expanded);
+            dirlist_free(&candidates);
+            free(root);
+            return -1;
+        }
+        free(expanded[i]);
+    }
+    free(expanded);
+    if (ws->has_package && dirlist_add(&candidates, root) != 0) {
+        snprintf(error, error_size, "out of memory");
+        dirlist_free(&candidates);
+        free(root);
+        return -1;
+    }
+    int filter = use_defaults && ws->workspace.default_member_count > 0;
+    DirList selected;
+    memset(&selected, 0, sizeof(selected));
+    for (size_t i = 0; i < candidates.count; i++) {
+        int keep = !filter;
+        char *rel = NULL;
+        if (filter) {
+            rel = path_relative_to(root, candidates.items[i]);
+            if (!rel) {
+                snprintf(error, error_size, "out of memory");
+                dirlist_free(&candidates);
+                dirlist_free(&selected);
+                free(root);
+                return -1;
+            }
+            for (size_t p = 0; p < ws->workspace.default_member_count; p++) {
+                if (wildcard_match(ws->workspace.default_members[p], rel)) {
+                    keep = 1;
+                    break;
+                }
+            }
+            free(rel);
+        }
+        if (keep && dirlist_add(&selected, candidates.items[i]) != 0) {
+            snprintf(error, error_size, "out of memory");
+            dirlist_free(&candidates);
+            dirlist_free(&selected);
+            free(root);
+            return -1;
+        }
+    }
+    dirlist_free(&candidates);
+    dirlist_sort(&selected);
+    free(root);
+    if (selected.count == 0) {
+        snprintf(error, error_size,
+                 "workspace default-members did not match any member packages");
+        dirlist_free(&selected);
+        return -1;
+    }
+    *out_dirs = selected.items;
+    *out_count = selected.count;
     return 0;
 }
 
@@ -4164,6 +4264,23 @@ static int dispatch_workspace_command(CmdKind kind, int argc, char **argv,
             *handled = 1;
             return 1;
         }
+    } else if (opts->workspace) {
+        char *discovered = discover_workspace_root(local_abs, local);
+        if (discovered) {
+            ws_root = discovered;
+            ws_display = dup_text(ws_root, strlen(ws_root));
+            if (!ws_display ||
+                load_manifest_at(ws_root, &ws, error, sizeof(error)) != 0) {
+                errorf("%s", ws_display ? error : "out of memory");
+                free(ws_display);
+                free(ws_root);
+                free(local_abs);
+                free(local_root);
+                cfpkg_manifest_free(local);
+                *handled = 1;
+                return 1;
+            }
+        }
     }
     if (!ws) {
         free(local_abs);
@@ -4186,8 +4303,8 @@ static int dispatch_workspace_command(CmdKind kind, int argc, char **argv,
     } else if (opts->bin || opts->lib_requested) {
         char **dirs = NULL;
         size_t count = 0;
-        if (expand_workspace_members(ws_root, ws, &dirs, &count, error,
-                                     sizeof(error)) != 0) {
+        if (workspace_select_dirs(ws_root, ws, 0, &dirs, &count, error,
+                                  sizeof(error)) != 0) {
             errorf("%s", error);
             status = 1;
         } else {
@@ -4242,8 +4359,9 @@ static int dispatch_workspace_command(CmdKind kind, int argc, char **argv,
     } else if (kind == CMD_RUN) {
         char **dirs = NULL;
         size_t count = 0;
-        if (expand_workspace_members(ws_root, ws, &dirs, &count, error,
-                                     sizeof(error)) != 0) {
+        if (workspace_select_dirs(ws_root, ws, opts->workspace ? 0 : 1,
+                                  &dirs, &count, error,
+                                  sizeof(error)) != 0) {
             errorf("%s", error);
             status = 1;
         } else {
@@ -4280,8 +4398,9 @@ static int dispatch_workspace_command(CmdKind kind, int argc, char **argv,
     } else {
         char **dirs = NULL;
         size_t count = 0;
-        if (expand_workspace_members(ws_root, ws, &dirs, &count, error,
-                                     sizeof(error)) != 0) {
+        if (workspace_select_dirs(ws_root, ws, opts->workspace ? 0 : 1,
+                                  &dirs, &count, error,
+                                  sizeof(error)) != 0) {
             errorf("%s", error);
             status = 1;
         } else {
@@ -4746,44 +4865,20 @@ int cfpkg_cmd_tree(int argc, char **argv) {
                     free(member_dir);
                 }
             } else {
-                DirList dirs;
-                memset(&dirs, 0, sizeof(dirs));
-                if (ws->has_package) {
-                    if (dirlist_add(&dirs, ws_root) != 0) {
-                        errorf("out of memory");
-                        status = 1;
-                    }
-                }
                 char **members = NULL;
                 size_t member_count = 0;
-                if (status == 0 &&
-                    expand_workspace_members(ws_root, ws, &members,
-                                             &member_count, error,
-                                             sizeof(error)) != 0) {
+                if (workspace_select_dirs(ws_root, ws, workspace_flag ? 0 : 1,
+                                          &members, &member_count, error,
+                                          sizeof(error)) != 0) {
                     errorf("%s", error);
                     status = 1;
                 }
-                if (status == 0) {
-                    for (size_t i = 0; i < member_count; i++) {
-                        if (dirlist_add(&dirs, members[i]) != 0) {
-                            errorf("out of memory");
-                            status = 1;
-                            break;
-                        }
-                    }
-                    for (size_t i = 0; i < member_count; i++)
-                        free(members[i]);
-                    free(members);
-                }
-                if (status == 0 && dirs.count == 0) {
-                    errorf("workspace '%s' has no member packages", ws_root);
-                    status = 1;
-                }
-                for (size_t i = 0; status == 0 && i < dirs.count; i++) {
+                for (size_t i = 0; status == 0 && i < member_count; i++) {
                     if (i > 0) printf("\n");
-                    status = tree_print_dir(dirs.items[i], &opts, max_depth);
+                    status = tree_print_dir(members[i], &opts, max_depth);
                 }
-                dirlist_free(&dirs);
+                for (size_t i = 0; i < member_count; i++) free(members[i]);
+                free(members);
             }
         } else {
             status = tree_print_dir(local_root, &opts, max_depth);

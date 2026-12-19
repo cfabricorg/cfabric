@@ -948,6 +948,48 @@ static void test_manifest(void) {
 
 
 
+    CfPkgManifest *weak = MANIFEST_OK(
+        "[package]\n"
+        "name = \"weak\"\n"
+        "version = \"0.1.0\"\n"
+        "language = \"rust\"\n"
+        "[dependencies]\n"
+        "lib = { path = \"../lib\", optional = true }\n"
+        "[features]\n"
+        "default = [\"lib?/magic\"]\n");
+    if (weak) {
+        CHECK(weak->feature_count == 1);
+        if (weak->feature_count == 1 &&
+            weak->features[0].member_count == 1)
+            CHECK_STRING(weak->features[0].members[0], strlen(weak->features[0].members[0]),
+                         "lib?/magic");
+    }
+    cfpkg_manifest_free(weak);
+    MANIFEST_FAIL("[package]\nname = \"weak\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[features]\n"
+                  "default = [\"missing?/magic\"]\n",
+                  "references unknown dependency 'missing'", 6);
+    CfPkgManifest *ws_defaults = MANIFEST_OK(
+        "[workspace]\n"
+        "members = [\"crates/*\"]\n"
+        "default-members = [\"crates/app\", \"tools/*\"]\n");
+    if (ws_defaults) {
+        CHECK(ws_defaults->workspace.default_member_count == 2);
+        if (ws_defaults->workspace.default_member_count == 2) {
+            CHECK_STRING(ws_defaults->workspace.default_members[0], 10,
+                         "crates/app");
+            CHECK_STRING(ws_defaults->workspace.default_members[1], 7,
+                         "tools/*");
+        }
+    }
+    cfpkg_manifest_free(ws_defaults);
+    MANIFEST_FAIL("[workspace]\nmembers = [\"crates/*\"]\n"
+                  "default-members = [\"../outside\"]\n",
+                  "must stay inside the workspace", 3);
+    MANIFEST_FAIL("[workspace]\nmembers = [\"crates/*\"]\n"
+                  "default-members = []\n",
+                  "must not be empty", 3);
+
     CfPkgManifest *ws = MANIFEST_OK(
         "[workspace]\n"
         "members = [\"crates/*\", \"tools/app\"]\n"
