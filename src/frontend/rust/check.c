@@ -860,6 +860,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->u.method_call.args.count == 1 &&
             ((e->u.method_call.name_len == 15 &&
               memcmp(e->u.method_call.name, "copy_from_slice", 15) == 0) ||
+             (e->u.method_call.name_len == 15 &&
+              memcmp(e->u.method_call.name, "swap_with_slice", 15) == 0) ||
              (e->u.method_call.name_len == 16 &&
               memcmp(e->u.method_call.name, "clone_from_slice", 16) == 0))) {
             e->type = RS_TY_VOID;
