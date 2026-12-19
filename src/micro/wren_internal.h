@@ -217,6 +217,10 @@ struct WClosure {
     WModule *native_module; /* module owning this closure */
     WUpval *upvals;
     int nupvals, capupvals;
+    bool native_numeric_fast; /* numeric body has an unboxed fast path */
+    bool native_midframe_guard; /* fast body emitted mid-frame deopt guards */
+    bool native_fast_uses_fields; /* fast body reads/writes self fields */
+    void *native_bytecode;  /* generator-owned bytecode prototype */
 };
 
 #define WRN_CLASS_NATIVE_RANDOM 1

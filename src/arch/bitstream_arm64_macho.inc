@@ -31,13 +31,40 @@ typedef struct {
     struct nlist_64 *symbols;
     uint32_t *symbol_index;
     uint32_t symbol_count;
+    uint32_t symbol_cap;
     uint32_t index_cap;
     char *strings;
     size_t strings_cap;
     uint32_t strings_size;
 } MachObject;
 
+static void macho_symbol_rehash(MachObject *obj, uint32_t new_cap) {
+    uint32_t *next = calloc(new_cap, sizeof(*next));
+    if (!next) cf_die(0, "cannot allocate Mach-O symbol index");
+    for (uint32_t id = 0; id < obj->symbol_count; id++) {
+        const char *key = obj->strings + obj->symbols[id].n_un.n_strx;
+        uint32_t hash = 2166136261u;
+        for (size_t i = 0; key[i]; i++) hash = (hash ^ (uint8_t)key[i]) * 16777619u;
+        uint32_t slot = hash & (new_cap - 1);
+        while (next[slot]) slot = (slot + 1) & (new_cap - 1);
+        next[slot] = id + 1;
+    }
+    free(obj->symbol_index);
+    obj->symbol_index = next;
+    obj->index_cap = new_cap;
+}
+
 static uint32_t macho_symbol(MachObject *obj, const char *prefix, const char *name) {
+    if ((size_t)(obj->symbol_count + 1) * 2 >= obj->index_cap)
+        macho_symbol_rehash(obj, obj->index_cap * 2);
+    if (obj->symbol_count >= obj->symbol_cap) {
+        uint32_t next_cap = obj->symbol_cap ? obj->symbol_cap * 2 : 64;
+        struct nlist_64 *next = realloc(obj->symbols,
+                                        (size_t)next_cap * sizeof(*next));
+        if (!next) cf_die(0, "cannot grow Mach-O symbol table");
+        obj->symbols = next;
+        obj->symbol_cap = next_cap;
+    }
     size_t prefix_len = strlen(prefix), name_len = strlen(name);
     uint32_t hash = 2166136261u;
     for (size_t i = 0; i < prefix_len; i++) hash = (hash ^ (uint8_t)prefix[i]) * 16777619u;
@@ -486,7 +513,8 @@ static bool macho_build_object(MachObject *obj) {
     obj->index_cap = 16;
     while (obj->index_cap < 2 * sym_limit) obj->index_cap *= 2;
     obj->symbol_index = calloc(obj->index_cap, sizeof(*obj->symbol_index));
-    obj->symbols = malloc(sym_limit * sizeof(*obj->symbols));
+    obj->symbol_cap = (uint32_t)sym_limit;
+    obj->symbols = malloc((size_t)obj->symbol_cap * sizeof(*obj->symbols));
     if (!obj->symbol_index || !obj->symbols) cf_die(0, "cannot allocate Mach-O symbols");
     obj->strings = object_reserve(NULL, &obj->strings_cap, 1, 1);
     obj->strings[0] = 0;

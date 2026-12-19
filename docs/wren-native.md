@@ -390,21 +390,25 @@ and exit-70 diagnostics. Programs that do not import `meta` omit the runtime
 compiler/interpreter entirely.
 
 - **Mid-frame and compact bytecode deopt tier**: numeric fast static/instance
-  methods and numeric getters are also lowered at compile time to a stack
-  bytecode prototype (`WRN_FEAT_DEOPT`, `WrnBcProto`/`WrnBcInsn`). C wrappers
-  guard argument tags and receiver class ancestry; instance field reads check
-  the field tag at the access point, and on a miss snapshot the current
-  bytecode locals and operand stack (including `for` range/iterator temporaries)
-  to resume the bytecode prototype at the exact expression/PC without replaying
-  earlier side effects. Boxed resume results propagate back through the wrapper
-  via a pending-result slot. The bytecode frame roots its locals and operand
-  stack through the shadow-root stack, binds parameters dynamically, supports
-  fields, statements, loops (`for` range iteration, `while`,
-  `break`/`continue`), bitwise/unary/logical/ternary expressions, compound
-  assignments and direct static calls, and keeps exact runtime-error
-  diagnostics. `CF_WREN_NATIVE_FORCE_DEOPT=1` forces optimized wrappers through
-  the bytecode path for differential and GC-stress testing; programs with no
-  numeric fast methods omit the deopt runtime entirely.
+  methods, numeric getters and eligible numeric closures are also lowered at
+  compile time to a stack bytecode prototype (`WRN_FEAT_DEOPT`,
+  `WrnBcProto`/`WrnBcInsn`). C wrappers guard argument tags and receiver class
+  ancestry; instance field reads and captured upvalue-cell reads check the tag
+  at the access point, and on a miss snapshot the current bytecode locals and
+  operand stack (including `for` range/iterator temporaries) to resume the
+  bytecode prototype at the exact expression/PC without replaying earlier side
+  effects. Captured cells are shared heap objects whose writes apply in place;
+  closure resume prototypes use dedicated upvalue load/store opcodes and the
+  wrapper passes the live `WrnClosure` into the resumed frame. Boxed resume
+  results propagate back through the wrapper via a pending-result slot. The
+  bytecode frame roots its locals and operand stack through the shadow-root
+  stack, binds parameters dynamically, supports fields, upvalues, statements,
+  loops (`for` range iteration, `while`, `break`/`continue`),
+  bitwise/unary/logical/ternary expressions, compound assignments and direct
+  static calls, and keeps exact runtime-error diagnostics.
+  `CF_WREN_NATIVE_FORCE_DEOPT=1` forces optimized wrappers through the bytecode
+  path for differential and GC-stress testing; programs with no numeric fast
+  methods omit the deopt runtime entirely.
 - **Shared bytecode runtime**: the dynamic `meta` prototype compiler and the
   numeric deopt compiler emit one `WrnBcInsn` instruction model with one shared
   opcode set (`WRN_OP_*`) and one interpreter dispatch loop in the same runtime
@@ -413,12 +417,12 @@ compiler/interpreter entirely.
   numeric fast methods/deopt tier, with the shared root push/pop helpers emitted
   out of line to stay inside the C frontend netlist node budget.
 - **Numeric instance methods and fields**: static methods, instance methods,
-  getters, setters and field-only constructors specialize when their
-  parameters/fields are numeric. Instance wrappers guard receiver class
-  ancestry and touched field tags; fast functions take `WrnObj *`/unboxed
-  doubles and read/write field `.num` slots (constructors stamp `WRV_NUM` tags
-  on newly initialized fields), while guard misses deopt to the bytecode
-  prototype. Direct numeric field getters additionally take an inline
+  getters, setters, field-only constructors and eligible closures specialize
+  when their parameters/fields/captured cells are numeric. Instance wrappers
+  guard receiver class ancestry; fast functions take `WrnObj *`/unboxed doubles
+  and read/write field `.num` slots and upvalue cell values (constructors stamp
+  `WRV_NUM` tags on newly initialized fields), while guard misses deopt to the
+  bytecode prototype. Direct numeric field getters additionally take an inline
   fast-cache path (`WrnMethod.fast_slot`) that returns the tagged field after
   receiver ancestry and field-tag checks without an indirect call; forced-deopt
   runs bypass it. Subclasses, non-numeric fields, mixed constructor arguments
@@ -518,9 +522,10 @@ includes:
   `add` through the same method), including the compact bytecode deopt path and
   forced-deopt runs (`CF_WREN_NATIVE_FORCE_DEOPT=1`),
 - numeric instance methods/getters over fields, subclass receiver support and
-  non-numeric field fallback; mid-frame field-guard deopt from nested
-  expressions, call arguments, ternaries, `while` and `for` loops with earlier
-  side effects, local/operand-stack snapshots, fibers and GC stress;
+  non-numeric field fallback; numeric closure fast paths with captured cells,
+  mid-frame field/upvalue guard deopt from nested expressions, call arguments,
+  ternaries, `while` and `for` loops with earlier side effects,
+  local/operand-stack snapshots, fibers and GC stress;
   megamorphic dispatch across many classes; bytecode deopt of loops
   (`for`/`while`/`break`/`continue`), compound field/local assignments,
   ternaries, static calls and recursion,
@@ -533,7 +538,8 @@ includes:
 - standalone `-o` executable generation without external tools on `PATH`
   (including optional `random` and module programs), plus host/cross-target
   arm64/x64 Mach-O/ELF internal-link coverage, C CORE/TypeScript CORE linking,
-  ad-hoc signature/dyld checks and `--linker=system` fallback checks; native
+  ad-hoc signature/dyld checks and `--linker=system` fallback checks (internal
+  Mach-O executables also handle data sections larger than one page); native
   x64 executables exercise nested/stored fiber switching, GC stress and
   forced-deopt runs via Rosetta where available, and the large `meta`
   differential remains within the C frontend netlist node limit,
@@ -568,9 +574,9 @@ execution time as the dominant AOT-total component. See
 
 ## Next steps
 
-1. Extend mid-frame resume to captured upvalue cells if numeric optimization is
-   widened to closures, and measure guard/snapshot overhead in the benchmark
-   matrix.
+1. Measure guard/snapshot overhead and the closure fast tier in the benchmark
+   matrix, and consider outlining colder deopt snapshot blocks if code size or
+   compile time becomes a constraint.
 2. Further performance work: reuse deopt bytecode for complex constructor/setter
    control flow, and keep the AOT link path and generated-runtime fragments lean
    without changing observable Wren semantics.

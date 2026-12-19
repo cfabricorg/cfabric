@@ -1061,6 +1061,10 @@ static int wrns_num_expr_type(WExpr *e) {
             t = 2;
             break;
         case WE_VAR:
+            if (e->upval_ref) {
+                t = 1;
+                break;
+            }
             if (!e->local || e->local->native_ty == 0) return 0;
             t = e->local->native_ty;
             break;
@@ -1118,6 +1122,11 @@ static int wrns_num_expr_type(WExpr *e) {
             WExpr *target = e->as.assign.target;
             int rt = wrns_num_expr_type(e->as.assign.value);
             if (rt == 0) return 0;
+            if (target->kind == WE_VAR && target->upval_ref) {
+                if (rt != 1) return 0;
+                t = 1;
+                break;
+            }
             if (target->kind == WE_VAR && target->local &&
                 target->local->native_ty != 0 &&
                 rt == target->local->native_ty) {
@@ -1139,6 +1148,7 @@ static int wrns_num_expr_type(WExpr *e) {
                 e->as.assign.op != WB_MOD)
                 return 0;
             bool ok_target = false;
+            if (target->kind == WE_VAR && target->upval_ref) ok_target = true;
             if (target->kind == WE_VAR && target->local &&
                 target->local->native_ty == 1) ok_target = true;
             if (target->kind == WE_FIELD && target->field &&
@@ -1339,6 +1349,15 @@ static void wrns_compute_numeric_fast(WProgram *program) {
                 }
             }
         }
+    }
+    for (int i = 0; i < program->nclosures; i++) {
+        WClosure *cl = program->closures[i];
+        cl->native_numeric_fast = false;
+        for (int k = 0; k < cl->nparams; k++)
+            cl->params[k].local->native_ty = 1;
+        bool ok = cl->body && wrns_num_check_stmt(cl->body) &&
+                  wrns_num_all_returns(cl->body);
+        if (ok) cl->native_numeric_fast = true;
     }
 }
 

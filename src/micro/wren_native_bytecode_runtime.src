@@ -42,10 +42,15 @@ static void wrn_bc_spush(WrnVal *st, int *sp, int cap, WrnVal v) {
 }
 
 static WrnVal wrn_bc_exec_state(WrnBcProto *p, void *frame, void *env,
-                                WrnVal self, int argc, WrnVal *argv,
+                                void *closure, WrnVal self, int argc, WrnVal *argv,
                                 int start_pc, const WrnVal *snap, int snap_sp) {
     if (!p || !p->ins) wrn_fail("invalid bytecode prototype");
     int is_deopt = p->is_deopt;
+#if WRN_FEAT_DEOPT
+    WrnClosure *wrn_cl = (WrnClosure *)closure;
+#else
+    (void)closure;
+#endif
 #if !WRN_FEAT_DEOPT
     if (is_deopt) wrn_fail("deopt bytecode unavailable");
 #endif
@@ -404,6 +409,20 @@ static WrnVal wrn_bc_exec_state(WrnBcProto *p, void *frame, void *env,
                 stack[sp++] = r;
                 break;
             }
+            case WRN_OP_PUSH_UPVAL:
+                if (!wrn_cl || in->a < 0 || in->a >= wrn_cl->nupvals ||
+                    !wrn_cl->upvals[in->a])
+                    wrn_fail("invalid upvalue access");
+                RBC_PUSH(wrn_cl->upvals[in->a]->value);
+                break;
+            case WRN_OP_STORE_UPVAL: {
+                if (!wrn_cl || in->a < 0 || in->a >= wrn_cl->nupvals ||
+                    !wrn_cl->upvals[in->a] || sp < 1)
+                    wrn_fail("invalid upvalue assignment");
+                WrnVal v = RBC_POP();
+                wrn_cl->upvals[in->a]->value = v;
+                break;
+            }
 #endif
             default:
                 wrn_fail("unknown bytecode opcode");
@@ -423,17 +442,22 @@ shared_done:;
 
 static WrnVal wrn_bc_exec_shared(WrnBcProto *p, void *frame, void *env,
                                  WrnVal self, int argc, WrnVal *argv) {
-    return wrn_bc_exec_state(p, frame, env, self, argc, argv, 0, 0, 0);
+    return wrn_bc_exec_state(p, frame, env, 0, self, argc, argv, 0, 0, 0);
 }
 
 #if WRN_FEAT_DEOPT
 static WrnVal wrn_deopt_box;
 static int wrn_deopt_box_set;
 
+static WrnVal wrn_bc_resume_cl(WrnBcProto *p, void *closure, WrnVal self,
+                               int start_pc, const WrnVal *snap, int sp) {
+    if (!p || !p->ins || !p->is_deopt) wrn_fail("invalid deopt resume");
+    return wrn_bc_exec_state(p, 0, 0, closure, self, 0, 0, start_pc, snap, sp);
+}
+
 static WrnVal wrn_bc_resume(WrnBcProto *p, WrnVal self, int start_pc,
                             const WrnVal *snap, int sp) {
-    if (!p || !p->ins || !p->is_deopt) wrn_fail("invalid deopt resume");
-    return wrn_bc_exec_state(p, 0, 0, self, 0, 0, start_pc, snap, sp);
+    return wrn_bc_resume_cl(p, 0, self, start_pc, snap, sp);
 }
 
 static WrnVal wrn_deopt_take_box(void) {
@@ -449,8 +473,14 @@ static double wrn_fast_deopt_result(WrnVal v) {
     return 0.0;
 }
 
+static WrnVal wrn_deopt_call_cl(const WrnBcProto *proto, void *closure,
+                                WrnVal self, int argc, WrnVal *argv) {
+    return wrn_bc_exec_state((WrnBcProto *)proto, 0, 0, closure,
+                             self, argc, argv, 0, 0, 0);
+}
+
 static WrnVal wrn_deopt_call(const WrnBcProto *proto, WrnVal self,
                              int argc, WrnVal *argv) {
-    return wrn_bc_exec_shared((WrnBcProto *)proto, 0, 0, self, argc, argv);
+    return wrn_deopt_call_cl(proto, 0, self, argc, argv);
 }
 #endif

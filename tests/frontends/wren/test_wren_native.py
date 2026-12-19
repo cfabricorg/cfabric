@@ -1171,6 +1171,52 @@ class Acc {
 class SubAcc is Acc {
   construct new(v) { super(v) }
 }
+class Clo {
+  construct new(v, w) {
+    _v = v
+    _w = w
+  }
+  w { _w }
+  make(start) {
+    var n = start
+    return Fn.new {|k|
+      n = n + k
+      _w = _w + 1
+      if (_v == k) return 100
+      return n + _w
+    }
+  }
+  makeCell(tag) {
+    var cell = tag
+    return Fn.new {|k|
+      _w = _w + 1
+      if (cell == k) return 100
+      return _w
+    }
+  }
+  makeInc(start) {
+    var c = start
+    return Fn.new {|k|
+      c = c + k
+      _w = _w + c
+      return c + _w
+    }
+  }
+  makeLoop(start) {
+    var c = start
+    return Fn.new {|k|
+      var s = 0
+      for (i in 1..k) {
+        s = s + i
+        c = c + i
+        if (i == 2) {
+          if (_v == i) s = s + 100
+        }
+      }
+      return s + c + _w
+    }
+  }
+}
 class Mid {
   construct new(a, b) {
     _a = a
@@ -1266,6 +1312,37 @@ var mf = Fiber.new {
 }
 System.print(mf.call())
 System.print(mf.call())
+var c1 = Clo.new(3, 10)
+var cf1 = c1.make(1)
+System.print(cf1.call(2))
+System.print(cf1.call(1))
+var c2 = Clo.new("x", 10)
+var cf2 = c2.make(1)
+System.print(cf2.call(2))
+System.print(cf2.call(1))
+var c3 = Clo.new(0, 10)
+var cf3 = c3.makeCell("x")
+System.print(cf3.call(2))
+System.print(cf3.call(3))
+var c4 = Clo.new(0, 5)
+var cf4 = c4.makeInc(2)
+System.print(cf4.call(3))
+System.print(cf4.call(1))
+var c5 = Clo.new("x", 10)
+var cf5 = c5.makeLoop(1)
+System.print(cf5.call(4))
+System.print(cf5.call(2))
+System.print(c5.w)
+var c6 = Clo.new(2, 10)
+var cf6 = c6.makeLoop(1)
+System.print(cf6.call(4))
+var cfib = Fiber.new {
+  var inner = Fn.new {|x| x + 1 }
+  Fiber.yield(inner.call(4))
+  return inner.call(5)
+}
+System.print(cfib.call())
+System.print(cfib.call())
 """
         deopt_path = os.path.join(tmp, "deopt_acc.wren")
         with open(deopt_path, "w") as f:
