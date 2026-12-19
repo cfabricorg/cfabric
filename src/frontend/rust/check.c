@@ -1,6 +1,7 @@
 #include "internal.h"
 #include "diag.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
@@ -665,7 +666,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             if (arm->guard) check_expr(ctx, arm->guard);
             check_expr(ctx, arm->body);
             ctx->sym_count = saved;
-            if (res_ty == RS_TY_INFER) {
+            if (res_ty == RS_TY_INFER ||
+                (res_ty == RS_TY_VOID && arm->body->type != RS_TY_VOID &&
+                 arm->body->type != RS_TY_INFER)) {
                 res_ty = arm->body->type;
                 res_sid = arm->body->struct_id;
             }
@@ -807,16 +810,37 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
               memcmp(e->u.method_call.name, "get_mut", 7) == 0))) {
             const RsSliceDef *sl = &ctx->mod->slices[recv->struct_id];
             bool is_mut = (e->u.method_call.name_len == 7);
-            char obuf[64];
-            int on = snprintf(obuf, sizeof(obuf), "Option__%s", rs_type_name(sl->elem_type));
+            int pid = rs_intern_ptr(ctx->mod, sl->elem_type, sl->elem_struct_id, is_mut);
+            char obuf[96];
+            int on = snprintf(obuf, sizeof(obuf), "Option__%s__%d",
+                              is_mut ? "ptr_mut" : "ptr", pid);
             int oeid = (on > 0) ? rs_find_enum(ctx->mod, obuf, (size_t)on) : -1;
-            if (oeid >= 0) {
-                e->type = RS_TY_ENUM;
-                e->struct_id = oeid;
-            } else {
-                e->type = RS_TY_PTR;
-                e->struct_id = rs_intern_ptr(ctx->mod, sl->elem_type, sl->elem_struct_id, is_mut);
+            if (oeid < 0 && on > 0) {
+                RsModule *mod = ctx->mod;
+                if (mod->enum_count == mod->enum_cap) {
+                    size_t ncap = mod->enum_cap ? mod->enum_cap * 2 : 8;
+                    mod->enums = (RsEnumDef *)realloc(mod->enums, ncap * sizeof(RsEnumDef));
+                    mod->enum_cap = ncap;
+                }
+                char *nm = (char *)rs_alloc(&mod->arena, (size_t)on + 1);
+                memcpy(nm, obuf, (size_t)on + 1);
+                RsEnumDef ed;
+                memset(&ed, 0, sizeof(ed));
+                ed.name = nm;
+                ed.name_len = (size_t)on;
+                ed.has_any_payload = true;
+                ed.variant_count = 2;
+                ed.variants = (RsEnumVariant *)rs_alloc(&mod->arena, 2 * sizeof(RsEnumVariant));
+                ed.variants[0] = (RsEnumVariant){ .name = "None", .name_len = 4 };
+                ed.variants[1] = (RsEnumVariant){
+                    .name = "Some", .name_len = 4, .has_payload = true,
+                    .payload_type = RS_TY_PTR, .payload_struct_id = pid
+                };
+                oeid = (int)mod->enum_count;
+                mod->enums[mod->enum_count++] = ed;
             }
+            e->type = RS_TY_ENUM;
+            e->struct_id = oeid;
             break;
         }
         if (recv->type == RS_TY_SLICE &&
