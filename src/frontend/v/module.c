@@ -804,7 +804,50 @@ static bool search_builtin_conditional(VLexer *lex, const VBuiltinSearch *search
     return false;
 }
 
-static bool search_builtin_scope(VLexer lex, const VBuiltinSearch *search, VLexer *declaration, unsigned depth) {
+/* Keep the lexer position before attributes, leaving receiver matching,
+ * access checks and parsing to the normal declaration reader. */
+typedef struct {
+    VLexer start;
+    size_t next;
+} VBuiltinCandidate;
+
+enum { BUILTIN_BUCKETS = 64 };
+typedef struct VBuiltinIndex {
+    VLexer cursor;
+    size_t heads[BUILTIN_BUCKETS];
+    CF_VEC(VBuiltinCandidate) candidates;
+} VBuiltinIndex;
+
+static void index_builtin(VBuiltinIndex *index, VLexer start, VLexer head) {
+    int kind = head.token.kind;
+    if (kind != V_FN && kind != V_STRUCT && kind != V_ENUM && kind != V_CONST) return;
+    v_advance(&head);
+    if (kind == V_FN && head.token.kind == '(') v_skip_group(&head, '(');
+    if (head.token.kind != V_NAME) return;
+    size_t bucket = cf_str_hash(head.token.text) % BUILTIN_BUCKETS;
+    VBuiltinCandidate *items = cf_vec_reserve(index->candidates.data, &index->candidates.capacity,
+                                             index->candidates.count + 1, sizeof(*items));
+    if (!items) cf_die(start.token.line, "V: cannot index builtin declarations");
+    index->candidates.data = items;
+    items[index->candidates.count++] = (VBuiltinCandidate){start, index->heads[bucket]};
+    index->heads[bucket] = index->candidates.count;
+}
+
+static bool builtin_matches(VLexer head, const VBuiltinSearch *search) {
+    int kind = search->kind;
+    if (kind == V_FN) return matching_builtin_function(head, search->name, search->receiver);
+    return take(&head, kind) && head.token.kind == V_NAME && cf_str_eq(head.token.text, search->name) &&
+           take(&head, V_NAME) && (kind == V_CONST ? head.token.kind == '=' : head.token.kind == '{' ||
+                                   (kind == V_ENUM && head.token.kind == V_AS));
+}
+
+static bool builtin_head(VLexer *lex) {
+    while (take(lex, '@') && lex->token.kind == '[') v_skip_group(lex, '[');
+    return take(lex, V_PUB);
+}
+
+static bool scan_builtin_scope(VLexer lex, const VBuiltinSearch *search, VLexer *declaration,
+                               unsigned depth, VBuiltinIndex *index) {
     while (lex.token.kind && lex.token.kind != '}') {
         if (lex.token.kind == V_CT_IF && search->test_condition) {
             if (search_builtin_conditional(&lex, search, declaration, depth)) return true;
@@ -815,20 +858,47 @@ static bool search_builtin_scope(VLexer lex, const VBuiltinSearch *search, VLexe
             continue;
         }
         VLexer start = lex;
-        while (take(&lex, '@') && lex.token.kind == '[') v_skip_group(&lex, '[');
-        bool public = take(&lex, V_PUB);
-        VLexer head = lex;
-        int kind = search->kind;
-        bool matches = kind == V_FN ? matching_builtin_function(head, search->name, search->receiver)
-            : take(&head, kind) && head.token.kind == V_NAME && cf_str_eq(head.token.text, search->name) &&
-              take(&head, V_NAME) &&
-              (kind == V_CONST ? head.token.kind == '=' : head.token.kind == '{' ||
-               (kind == V_ENUM && head.token.kind == V_AS));
-        if ((public || search->local) && matches) {
+        bool public = builtin_head(&lex);
+        if (index) index_builtin(index, start, lex);
+        bool match = (public || search->local) && builtin_matches(lex, search);
+        if (lex.token.kind && lex.token.text.ptr == start.token.text.ptr) v_advance(&lex);
+        if (match) {
             if (declaration) *declaration = start;
+            if (index) index->cursor = lex;
             return true;
         }
-        if (lex.token.kind && lex.token.text.ptr == start.token.text.ptr) v_advance(&lex);
+    }
+    if (index) index->cursor = lex;
+    return false;
+}
+
+static bool search_builtin_scope(VLexer lex, const VBuiltinSearch *search, VLexer *declaration, unsigned depth) {
+    return scan_builtin_scope(lex, search, declaration, depth, NULL);
+}
+
+static bool search_builtin_index(VBuiltinIndex *index, const VBuiltinSearch *search, VLexer *declaration) {
+    size_t bucket = cf_str_hash(search->name) % BUILTIN_BUCKETS;
+    const VBuiltinCandidate *first = NULL;
+    /* Chains run backwards. Keep the earliest matching declaration. */
+    for (size_t i = index->heads[bucket]; i;) {
+        const VBuiltinCandidate *candidate = &index->candidates.data[i - 1];
+        VLexer head = candidate->start;
+        if ((builtin_head(&head) || search->local) && builtin_matches(head, search)) first = candidate;
+        i = candidate->next;
+    }
+    if (first) {
+        if (declaration) *declaration = first->start;
+        return true;
+    }
+    /* Stop at a match. Unused portions of a builtin may use syntax outside
+     * the frontend's subset, so indexing must stay as lazy as lookup. */
+    return scan_builtin_scope(index->cursor, search, declaration, 0, index);
+}
+
+static bool contains_symbol(const char *source, const char *symbol, size_t len) {
+    for (const char *match = source; (match = strstr(match, symbol)); match++) {
+        if ((match == source || !v_name_char((unsigned char)match[-1])) &&
+            !v_name_char((unsigned char)match[len])) return true;
     }
     return false;
 }
@@ -843,24 +913,26 @@ static int find_builtin_in_file(VProgram *program, VBuiltinEntry *entry, const c
     int id = entry->file;
     bool loaded = id >= 0;
     char *source = loaded ? program->files[id].owned_source : entry->source;
-    if (!source) return -1;
-    /* A substring of a longer identifier cannot name a declaration. */
-    if (!search->name.len) return -1;
-    const char *match = source;
-    size_t len = search->name.len;
-    for (;;) {
-        match = strstr(match, symbol);
-        if (!match) return -1;
-        if ((match == source || !v_name_char((unsigned char)match[-1])) &&
-            !v_name_char((unsigned char)match[len])) break;
-        match++;
-    }
-
+    if (!source || !search->name.len) return -1;
+    /* Conditional C declarations need the active branch for each lookup. */
+    VBuiltinIndex *index = search->test_condition ? NULL : entry->index;
+    if ((!index || index->cursor.token.kind) && !contains_symbol(source, symbol, search->name.len)) return -1;
     const char *saved = g_cf.diagnostic_file;
     g_cf.diagnostic_file = path;
-    VLexer lex = {.next = source, .token.line = 1};
-    v_advance(&lex);
-    bool found = search_builtin_scope(lex, search, declaration, 0);
+    bool found;
+    if (search->test_condition) {
+        VLexer lex = {.next = source, .token.line = 1};
+        v_advance(&lex);
+        found = search_builtin_scope(lex, search, declaration, 0);
+    } else {
+        if (!index) {
+            index = entry->index = calloc(1, sizeof(*index));
+            if (!index) cf_die(0, "V: cannot allocate builtin index");
+            index->cursor = (VLexer){.next = source, .token.line = 1};
+            v_advance(&index->cursor);
+        }
+        found = search_builtin_index(index, search, declaration);
+    }
     if (!loaded && found) {
         if (program->file_count == V_MAX_FILES) cf_die(0, "V: too many source files");
         id = program->file_count++;
@@ -1085,6 +1157,13 @@ void v_check_output(const VProgram *program, const char *path) {
     }
 }
 
+static void free_builtin_entry(VBuiltinEntry *entry) {
+    if (entry->index) free(entry->index->candidates.data);
+    free(entry->index);
+    free(entry->source);
+    free(entry->path);
+}
+
 void v_free_program(VProgram *program) {
     for (uint16_t i = 0; i < program->file_count; i++) {
         free(program->files[i].path);
@@ -1095,13 +1174,9 @@ void v_free_program(VProgram *program) {
     for (size_t i = 0; i < program->manifest_count; i++) free(program->manifests[i].path);
     free(program->manifests);
     VBuiltinCache *builtin = &program->builtin;
-    for (size_t i = 0; i < builtin->entry_count; i++) {
-        free(builtin->entries[i].path);
-        free(builtin->entries[i].source);
-    }
+    for (size_t i = 0; i < builtin->entry_count; i++) free_builtin_entry(&builtin->entries[i]);
     free(builtin->entries);
     free(builtin->matches);
-    free(builtin->c_functions.path);
-    free(builtin->c_functions.source);
+    free_builtin_entry(&builtin->c_functions);
     *program = (VProgram){0};
 }

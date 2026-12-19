@@ -1493,6 +1493,31 @@ fn main() {
         failed = run(CFABRIC, builtin_calls, env=env, check=False)
         assert failed.returncode == 1 and failed.stderr == "malloc(-1)\nV panic: memory allocation failure\n", failed
 
+        # A late lookup indexes earlier declarations. Keep overloads, private
+        # helpers, attributes and source precedence when revisiting them.
+        builtin = checkout / "vlib/builtin"
+        (builtin / "probe.v").write_text("module builtin\npub fn test_late() int { return -1 }\n")
+        (builtin / "probe.c.v").write_text("""
+module builtin
+fn test_private() int { return 7 }
+@[inline]
+pub fn (v int) probe_number() int { return v + test_private() }
+pub fn (v u8) probe_number() int { return int(v) * 2 }
+pub const probe_answer = 42
+pub fn test_late() int { return 35 }
+""")
+        builtin_calls.write_text("""
+fn main() {
+    value := test_late()
+    assert value.probe_number() == probe_answer
+    assert u8(21).probe_number() == probe_answer
+}
+""")
+        run(CFABRIC, builtin_calls, env=env)
+        builtin_calls.write_text("fn main() { test_late(); test_private() }\n")
+        failed = run(CFABRIC, builtin_calls, env=env, check=False)
+        assert failed.returncode and "test_private" in failed.stderr, failed
+
 
 def test_floats():
     failed = run(CFABRIC, "--lang=v", "-e", "fn main() { println(+true) }", check=False)

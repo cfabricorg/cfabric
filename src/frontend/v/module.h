@@ -41,6 +41,7 @@ typedef struct {
     char *path;
     char *source;
     int file;
+    struct VBuiltinIndex *index;
 } VBuiltinEntry;
 
 typedef struct {
