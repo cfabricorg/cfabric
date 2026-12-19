@@ -3211,7 +3211,9 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
                  (id.text_len == 6 && memcmp(id.text, "derive", 6) == 0) ||
                  (id.text_len == 6 && memcmp(id.text, "inline", 6) == 0) ||
                  (id.text_len == 4 && memcmp(id.text, "cold", 4) == 0) ||
-                 (id.text_len == 8 && memcmp(id.text, "must_use", 8) == 0)) {
+                 (id.text_len == 8 && memcmp(id.text, "must_use", 8) == 0) ||
+                 (id.text_len == 12 && memcmp(id.text, "should_panic", 12) == 0) ||
+                 (id.text_len == 6 && memcmp(id.text, "ignore", 6) == 0)) {
             int depth_b = 1;
             while (depth_b > 0 && cur(p)->kind != RS_TOK_EOF) {
                 if (cur(p)->kind == RS_TOK_LBRACKET) depth_b++;
