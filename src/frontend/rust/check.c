@@ -408,18 +408,31 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             if (desugar_op_call(ctx, e, fn, e->u.index.base, e->u.index.index))
                 break;
         }
-        if (e->u.index.base->type != RS_TY_ARRAY && e->u.index.base->type != RS_TY_SLICE) {
+        RsTypeKind base_ty = e->u.index.base->type;
+        RsTypeKind base_ety = e->u.index.base->elem_type;
+        int base_esid = e->u.index.base->elem_struct_id;
+        if (base_ty == RS_TY_PTR && e->u.index.base->struct_id >= 0 &&
+            (size_t)e->u.index.base->struct_id < ctx->mod->ptr_count &&
+            ctx->mod->ptrs[e->u.index.base->struct_id].elem_type == RS_TY_SLICE) {
+            int sid = ctx->mod->ptrs[e->u.index.base->struct_id].elem_struct_id;
+            base_ty = RS_TY_SLICE;
+            if (sid >= 0 && (size_t)sid < ctx->mod->slice_count) {
+                base_ety = ctx->mod->slices[sid].elem_type;
+                base_esid = ctx->mod->slices[sid].elem_struct_id;
+            }
+        }
+        if (base_ty != RS_TY_ARRAY && base_ty != RS_TY_SLICE) {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "indexing non-array/slice value");
         }
         if (e->u.index.is_range) {
             e->type = RS_TY_SLICE;
-            e->elem_type = e->u.index.base->elem_type;
-            e->elem_struct_id = e->u.index.base->elem_struct_id;
+            e->elem_type = base_ety;
+            e->elem_struct_id = base_esid;
             e->struct_id = rs_intern_slice(ctx->mod, e->elem_type, e->elem_struct_id, false);
         } else {
-            e->type = e->u.index.base->elem_type;
-            e->struct_id = e->u.index.base->elem_struct_id;
+            e->type = base_ety;
+            e->struct_id = base_esid;
         }
         break;
     case RS_EXPR_PATH: {
