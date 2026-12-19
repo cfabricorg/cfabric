@@ -1226,8 +1226,13 @@ def test_tier22_i128_u128():
             assert_eq!(hi, 1);
             let p: u128 = (6 as u128) * (7 as u128);
             assert_eq!(p as i32, 42);
+            let q: u128 = ((1 as u128) << 64) / (1000000000 as u128);
+            assert_eq!(q as u64, 18446744073);
+            let r: u128 = ((1 as u128) << 64) % (1000000000 as u128);
+            assert_eq!(r as u64, 709551616);
             let neg: i128 = -10 as i128;
             let pos: i128 = 52 as i128;
+            assert_eq!(((-84 as i128) / (2 as i128)) as i32, -42);
             println!("{}", (neg + pos) as i32);
             0
         }

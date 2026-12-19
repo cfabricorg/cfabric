@@ -273,6 +273,8 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             case RS_BIN_ADD:    fn = "rs_u128_add"; break;
             case RS_BIN_SUB:    fn = "rs_u128_sub"; break;
             case RS_BIN_MUL:    fn = "rs_u128_mul"; break;
+            case RS_BIN_DIV:    fn = (lt == RS_TY_I128) ? "rs_i128_div" : "rs_u128_div"; break;
+            case RS_BIN_MOD:    fn = (lt == RS_TY_I128) ? "rs_i128_mod" : "rs_u128_mod"; break;
             case RS_BIN_BITAND: fn = "rs_u128_and"; break;
             case RS_BIN_BITOR:  fn = "rs_u128_or";  break;
             case RS_BIN_BITXOR: fn = "rs_u128_xor"; break;
@@ -1795,7 +1797,38 @@ static void emit_128_runtime(MicroBuf *out) {
         "static inline int rs_u128_lt(rs_u128 a, rs_u128 b) { return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo); }\n"
         "static inline int rs_u128_le(rs_u128 a, rs_u128 b) { return a.hi < b.hi || (a.hi == b.hi && a.lo <= b.lo); }\n"
         "static inline int rs_u128_gt(rs_u128 a, rs_u128 b) { return rs_u128_lt(b, a); }\n"
-        "static inline int rs_u128_ge(rs_u128 a, rs_u128 b) { return rs_u128_le(b, a); }\n\n");
+        "static inline int rs_u128_ge(rs_u128 a, rs_u128 b) { return rs_u128_le(b, a); }\n"
+        "static inline rs_u128 rs_u128_divmod(rs_u128 a, rs_u128 b, rs_u128 *out_rem) {\n"
+        "    rs_u128 q = {0, 0}, r = {0, 0};\n"
+        "    for (int i = 127; i >= 0; i--) {\n"
+        "        r = rs_u128_shl(r, 1);\n"
+        "        uint64_t bit = (i >= 64) ? ((a.hi >> (i - 64)) & 1ull) : ((a.lo >> i) & 1ull);\n"
+        "        r.lo |= bit;\n"
+        "        if (rs_u128_ge(r, b)) {\n"
+        "            r = rs_u128_sub(r, b);\n"
+        "            if (i >= 64) q.hi |= (1ull << (i - 64));\n"
+        "            else q.lo |= (1ull << i);\n"
+        "        }\n"
+        "    }\n"
+        "    if (out_rem) *out_rem = r;\n"
+        "    return q;\n"
+        "}\n"
+        "static inline rs_u128 rs_u128_div(rs_u128 a, rs_u128 b) { return rs_u128_divmod(a, b, (rs_u128 *)0); }\n"
+        "static inline rs_u128 rs_u128_mod(rs_u128 a, rs_u128 b) { rs_u128 r; (void)rs_u128_divmod(a, b, &r); return r; }\n"
+        "static inline rs_u128 rs_i128_div(rs_u128 a, rs_u128 b) {\n"
+        "    int na = (a.hi >> 63) != 0, nb = (b.hi >> 63) != 0;\n"
+        "    if (na) a = rs_u128_sub(rs_u128_from_u64(0), a);\n"
+        "    if (nb) b = rs_u128_sub(rs_u128_from_u64(0), b);\n"
+        "    rs_u128 q = rs_u128_div(a, b);\n"
+        "    return (na ^ nb) ? rs_u128_sub(rs_u128_from_u64(0), q) : q;\n"
+        "}\n"
+        "static inline rs_u128 rs_i128_mod(rs_u128 a, rs_u128 b) {\n"
+        "    int na = (a.hi >> 63) != 0, nb = (b.hi >> 63) != 0;\n"
+        "    if (na) a = rs_u128_sub(rs_u128_from_u64(0), a);\n"
+        "    if (nb) b = rs_u128_sub(rs_u128_from_u64(0), b);\n"
+        "    rs_u128 r = rs_u128_mod(a, b);\n"
+        "    return na ? rs_u128_sub(rs_u128_from_u64(0), r) : r;\n"
+        "}\n\n");
 }
 
 void rs_emit_c(const RsModule *mod, MicroBuf *out) {
