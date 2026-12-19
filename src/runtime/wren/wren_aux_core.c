@@ -8,6 +8,8 @@
  * cfrt_wren_bind(); all values cross the boundary as 8-byte NaN-boxed
  * uint64_t (WrnVal) with zero struct layout coupling. */
 
+#ifndef WRN_AUX_HOOKS_DEFINED
+#define WRN_AUX_HOOKS_DEFINED
 typedef struct WrnAuxHooks {
     void (*fail)(const char *msg);
     uint64_t (*iterate)(uint64_t seq, uint64_t iter);
@@ -35,6 +37,7 @@ typedef struct WrnAuxHooks {
     void (*list_set)(uint64_t list, int idx, uint64_t value);
     int (*is_fn)(uint64_t v);
 } WrnAuxHooks;
+#endif
 
 #define WRN_AUX_NULL  0x7ffc000000000001ULL
 #define WRN_AUX_FALSE 0x7ffc000000000002ULL

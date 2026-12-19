@@ -1135,6 +1135,8 @@ static inline WrnVal wrn_iterator_value_fast(WrnVal seq, WrnVal iter) {
 #endif
     return wrn_iterator_value(seq, iter);
 }
+#ifndef WRN_AUX_HOOKS_DEFINED
+#define WRN_AUX_HOOKS_DEFINED
 typedef struct WrnAuxHooks {
     void (*fail)(const char *msg);
     uint64_t (*iterate)(uint64_t seq, uint64_t iter);
@@ -1162,6 +1164,7 @@ typedef struct WrnAuxHooks {
     void (*list_set)(uint64_t list, int idx, uint64_t value);
     int (*is_fn)(uint64_t v);
 } WrnAuxHooks;
+#endif
 static WrnVal wrn_to_string_val(WrnVal v);
 static int wrn_aux_bound = 0;
 static uint64_t wrn_aux_iterate(uint64_t seq, uint64_t iter) { return wrn_iterate_fast(seq, iter); }
