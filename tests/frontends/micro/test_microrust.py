@@ -1933,6 +1933,20 @@ def test_generic_impl_instantiation():
     """, expect_out="42")
 
 
+def test_assert_message_args():
+    run_rs("""
+        fn main() -> i32 {
+            let x: i32 = 10;
+            assert!(x == 10, "expected ten, got {}", x);
+            assert_eq!(x + 2, 12, "bad sum: {}", x);
+            assert_ne!(x, 9, "should differ");
+            debug_assert!(x > 0, "positive: {}", x);
+            println!("{}", x);
+            0
+        }
+    """, expect_out="10")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1968,6 +1982,7 @@ def main():
     test_macro_rules_nested_parens()
     test_use_core_and_alloc_imports()
     test_generic_impl_instantiation()
+    test_assert_message_args()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

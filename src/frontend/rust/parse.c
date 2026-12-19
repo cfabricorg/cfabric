@@ -1499,10 +1499,24 @@ static RsExpr *parse_primary(RsParser *p) {
             return me;
         }
         if (cur(p)->kind == RS_TOK_BANG &&
-            tok.text_len == 6 && memcmp(tok.text, "assert", 6) == 0) {
+            ((tok.text_len == 6 && memcmp(tok.text, "assert", 6) == 0) ||
+             (tok.text_len == 12 && memcmp(tok.text, "debug_assert", 12) == 0))) {
             advance(p);
             expect(p, RS_TOK_LPAREN);
             RsExpr *cond = parse_expr(p);
+            if (match(p, RS_TOK_COMMA)) {
+                int depth = 0;
+                while (cur(p)->kind != RS_TOK_EOF) {
+                    if (depth == 0 && cur(p)->kind == RS_TOK_RPAREN) break;
+                    if (cur(p)->kind == RS_TOK_LPAREN ||
+                        cur(p)->kind == RS_TOK_LBRACKET ||
+                        cur(p)->kind == RS_TOK_LBRACE) depth++;
+                    else if ((cur(p)->kind == RS_TOK_RPAREN ||
+                              cur(p)->kind == RS_TOK_RBRACKET ||
+                              cur(p)->kind == RS_TOK_RBRACE) && depth > 0) depth--;
+                    advance(p);
+                }
+            }
             expect(p, RS_TOK_RPAREN);
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_ASSERT, tok.span);
             e->type = RS_TY_VOID;
@@ -1510,13 +1524,26 @@ static RsExpr *parse_primary(RsParser *p) {
             return e;
         }
         if (cur(p)->kind == RS_TOK_BANG &&
-            tok.text_len == 9 && memcmp(tok.text, "assert_eq", 9) == 0) {
+            ((tok.text_len == 9 && memcmp(tok.text, "assert_eq", 9) == 0) ||
+             (tok.text_len == 15 && memcmp(tok.text, "debug_assert_eq", 15) == 0))) {
             advance(p);
             expect(p, RS_TOK_LPAREN);
             RsExpr *lhs = parse_expr(p);
             expect(p, RS_TOK_COMMA);
             RsExpr *rhs = parse_expr(p);
-            (void)match(p, RS_TOK_COMMA);
+            if (match(p, RS_TOK_COMMA)) {
+                int depth = 0;
+                while (cur(p)->kind != RS_TOK_EOF) {
+                    if (depth == 0 && cur(p)->kind == RS_TOK_RPAREN) break;
+                    if (cur(p)->kind == RS_TOK_LPAREN ||
+                        cur(p)->kind == RS_TOK_LBRACKET ||
+                        cur(p)->kind == RS_TOK_LBRACE) depth++;
+                    else if ((cur(p)->kind == RS_TOK_RPAREN ||
+                              cur(p)->kind == RS_TOK_RBRACKET ||
+                              cur(p)->kind == RS_TOK_RBRACE) && depth > 0) depth--;
+                    advance(p);
+                }
+            }
             expect(p, RS_TOK_RPAREN);
             RsExpr *eq = rs_new_expr(&p->mod->arena, RS_EXPR_BINARY, tok.span);
             eq->u.binary.op = RS_BIN_EQ;
@@ -1528,13 +1555,26 @@ static RsExpr *parse_primary(RsParser *p) {
             return e;
         }
         if (cur(p)->kind == RS_TOK_BANG &&
-            tok.text_len == 9 && memcmp(tok.text, "assert_ne", 9) == 0) {
+            ((tok.text_len == 9 && memcmp(tok.text, "assert_ne", 9) == 0) ||
+             (tok.text_len == 15 && memcmp(tok.text, "debug_assert_ne", 15) == 0))) {
             advance(p);
             expect(p, RS_TOK_LPAREN);
             RsExpr *lhs = parse_expr(p);
             expect(p, RS_TOK_COMMA);
             RsExpr *rhs = parse_expr(p);
-            (void)match(p, RS_TOK_COMMA);
+            if (match(p, RS_TOK_COMMA)) {
+                int depth = 0;
+                while (cur(p)->kind != RS_TOK_EOF) {
+                    if (depth == 0 && cur(p)->kind == RS_TOK_RPAREN) break;
+                    if (cur(p)->kind == RS_TOK_LPAREN ||
+                        cur(p)->kind == RS_TOK_LBRACKET ||
+                        cur(p)->kind == RS_TOK_LBRACE) depth++;
+                    else if ((cur(p)->kind == RS_TOK_RPAREN ||
+                              cur(p)->kind == RS_TOK_RBRACKET ||
+                              cur(p)->kind == RS_TOK_RBRACE) && depth > 0) depth--;
+                    advance(p);
+                }
+            }
             expect(p, RS_TOK_RPAREN);
             RsExpr *ne = rs_new_expr(&p->mod->arena, RS_EXPR_BINARY, tok.span);
             ne->u.binary.op = RS_BIN_NEQ;
