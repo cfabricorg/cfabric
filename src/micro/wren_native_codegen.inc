@@ -1361,8 +1361,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "struct WrnVal {\n"
         "    int tag;\n"
         "    int boolean;\n"
-        "    double num;\n"
         "    union {\n"
+        "        double num;\n"
         "        WrnStr *str;\n"
         "        WrnObj *obj;\n"
         "        WrnClass *cls;\n"
@@ -1716,8 +1716,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#define wrn_gc_alloc(bytes, kind) cf_gc_alloc_fast((CfGcHeap *)wrn_gc_heap, (size_t)(bytes), (uint32_t)(kind))\n"
         "static WrnVal wrn_gc_run(void) { if (wrn_gc_heap) cfrt_gc_collect(wrn_gc_heap); WrnVal v; memset(&v, 0, sizeof(v)); return v; }\n\n"
         "#define wrn_null() ((WrnVal){0})\n"
-        "#define wrn_num(x) ((WrnVal){WRV_NUM, 0, (double)(x), {0}})\n"
-        "#define wrn_bool(x) ((WrnVal){WRV_BOOL, (x) != 0, 0.0, {0}})\n"
+        "#define wrn_num(x) ((WrnVal){WRV_NUM, 0, {(double)(x)}})\n"
+        "#define wrn_bool(x) ((WrnVal){WRV_BOOL, (x) != 0, {0.0}})\n"
         "static WrnVal wrn_str_n(const char *s, size_t len) {\n"
         "    size_t bytes = sizeof(WrnStr) + len + 1;\n"
         "    WrnStr *str = (WrnStr *)wrn_gc_alloc(bytes, WRN_GC_STR);\n"
@@ -1781,7 +1781,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "}\n"
         "static int wrn_range_contains(WrnRange *r, WrnVal value) {\n"
         "    if (value.tag != WRV_NUM) return 0;\n"
-        "    double x = value.num, from = r->from, to = r->to;\n"
+        "    double x = value.u.num, from = r->from, to = r->to;\n"
         "    if (from <= to) {\n"
         "        if (x < from) return 0;\n"
         "        if (r->inclusive ? x > to : x >= to) return 0;\n"
@@ -1802,7 +1802,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (from.tag != WRV_NUM) wrn_fail(\"Left hand side of range must be a number.\");\n"
         "    if (to.tag != WRV_NUM) wrn_fail(\"Right hand side of range must be a number.\");\n"
         "    WrnRange *r = (WrnRange *)wrn_gc_alloc(sizeof(WrnRange), WRN_GC_RANGE);\n"
-        "    r->from = from.num; r->to = to.num; r->inclusive = inclusive;\n"
+        "    r->from = from.u.num; r->to = to.u.num; r->inclusive = inclusive;\n"
         "    return wrn_range_val(r);\n"
         "}\n"
         "static WrnVal wrn_range_incl(WrnVal a, WrnVal b) { return wrn_range_new(a, b, 1); }\n"
@@ -1833,23 +1833,23 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "}\n"
         "static void wrn_random_state_set(WrnObj *o, int i, uint32_t v) {\n"
         "    o->fields[i].tag = WRV_NUM;\n"
-        "    o->fields[i].num = (double)v;\n"
+        "    o->fields[i].u.num = (double)v;\n"
         "}\n"
         "static uint32_t wrn_random_advance(WrnObj *o) {\n"
         "    uint32_t a, b, c, d;\n"
-        "    uint32_t idx = (uint32_t)o->fields[16].num;\n"
-        "    a = (uint32_t)o->fields[idx].num;\n"
-        "    c = (uint32_t)o->fields[(idx + 13) & 15].num;\n"
+        "    uint32_t idx = (uint32_t)o->fields[16].u.num;\n"
+        "    a = (uint32_t)o->fields[idx].u.num;\n"
+        "    c = (uint32_t)o->fields[(idx + 13) & 15].u.num;\n"
         "    b = a ^ c ^ (a << 16) ^ (c << 15);\n"
-        "    c = (uint32_t)o->fields[(idx + 9) & 15].num;\n"
+        "    c = (uint32_t)o->fields[(idx + 9) & 15].u.num;\n"
         "    c ^= (c >> 11);\n"
         "    a = b ^ c;\n"
         "    wrn_random_state_set(o, (int)idx, a);\n"
         "    d = a ^ ((a << 5) & 0xda442d24U);\n"
         "    idx = (idx + 15) & 15;\n"
         "    o->fields[16].tag = WRV_NUM;\n"
-        "    o->fields[16].num = (double)idx;\n"
-        "    a = (uint32_t)o->fields[idx].num;\n"
+        "    o->fields[16].u.num = (double)idx;\n"
+        "    a = (uint32_t)o->fields[idx].u.num;\n"
         "    uint32_t nv = a ^ b ^ d ^ (a << 2) ^ (b << 18) ^ (c << 28);\n"
         "    wrn_random_state_set(o, (int)idx, nv);\n"
         "    return nv;\n"
@@ -1863,7 +1863,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static WrnVal wrn_random_seed1(WrnVal self, WrnVal seed) {\n"
         "    if (seed.tag != WRV_NUM) wrn_fail(\"Seed must be a number.\");\n"
         "    WrnObj *o = wrn_random_obj(self);\n"
-        "    srand((uint32_t)seed.num);\n"
+        "    srand((uint32_t)seed.u.num);\n"
         "    for (int i = 0; i < 16; i++) wrn_random_state_set(o, i, (uint32_t)rand());\n"
         "    return self;\n"
         "}\n"
@@ -1871,7 +1871,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    WrnObj *o = wrn_random_obj(self);\n"
         "    for (int i = 0; i < 16; i++) {\n"
         "        if (argv[i].tag != WRV_NUM) wrn_fail(\"Seed element must be a number.\");\n"
-        "        wrn_random_state_set(o, i, (uint32_t)argv[i].num);\n"
+        "        wrn_random_state_set(o, i, (uint32_t)argv[i].u.num);\n"
         "    }\n"
         "    return self;\n"
         "}\n"
@@ -2174,8 +2174,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        case WRV_NULL: return 1;\n"
         "        case WRV_NUM: {\n"
         "            uint64_t ab = 0, bb = 0;\n"
-        "            memcpy(&ab, &a.num, sizeof(ab));\n"
-        "            memcpy(&bb, &b.num, sizeof(bb));\n"
+        "            memcpy(&ab, &a.u.num, sizeof(ab));\n"
+        "            memcpy(&bb, &b.u.num, sizeof(bb));\n"
         "            return ab == bb;\n"
         "        }\n"
         "        case WRV_BOOL: return a.boolean == b.boolean;\n"
@@ -2203,7 +2203,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    uintptr_t bits = 0;\n"
         "    if (v.tag == WRV_NUM) {\n"
         "        uint64_t raw = 0;\n"
-        "        memcpy(&raw, &v.num, sizeof(raw));\n"
+        "        memcpy(&raw, &v.u.num, sizeof(raw));\n"
         "        bits = (uintptr_t)((uint32_t)raw ^ (uint32_t)(raw >> 32));\n"
         "    } else if (v.tag == WRV_BOOL) {\n"
         "        bits = (uintptr_t)(v.boolean + 3);\n"
@@ -2290,7 +2290,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        snprintf(buf, sizeof(buf), \"%s must be a number.\", argname);\n"
         "        wrn_fail(buf);\n"
         "    }\n"
-        "    return wrn_validate_index_d(v.num, count, argname);\n"
+        "    return wrn_validate_index_d(v.u.num, count, argname);\n"
         "}\n"
         "static void wrn_validate_arg_int(WrnVal v, const char *argname) {\n"
         "    if (v.tag != WRV_NUM) {\n"
@@ -2298,11 +2298,11 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        snprintf(buf, sizeof(buf), \"%s must be a number.\", argname);\n"
         "        wrn_fail(buf);\n"
         "    }\n"
-        "    (void)wrn_validate_int_d(v.num, argname);\n"
+        "    (void)wrn_validate_int_d(v.u.num, argname);\n"
         "}\n"
         "static int wrn_count_arg(WrnVal v) {\n"
         "    if (v.tag != WRV_NUM) wrn_fail(\"Count must be a non-negative integer.\");\n"
-        "    double d = v.num;\n"
+        "    double d = v.u.num;\n"
         "    if (!(d >= 0.0) || trunc(d) != d || d > 2147483647.0)\n"
         "        wrn_fail(\"Count must be a non-negative integer.\");\n"
         "    return (int)d;\n"
@@ -2389,7 +2389,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        return wrn_num(0.0);\n"
         "    }\n"
         "    if (iter.tag != WRV_NUM) wrn_fail(\"Iterator must be a number.\");\n"
-        "    double d = iter.num;\n"
+        "    double d = iter.u.num;\n"
         "    if (trunc(d) != d) wrn_fail(\"Iterator must be an integer.\");\n"
         "    if (d < 0.0) return wrn_bool(0);\n"
         "    d += 1.0;\n"
@@ -2748,7 +2748,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    return 0.0;\n"
         "}\n"
         "static int wrn_as_bool(WrnVal v) { if (v.tag == WRV_BOOL) return v.boolean; return wrn_as_bool_slow(v); }\n"
-        "static double wrn_as_num(WrnVal v) { if (v.tag == WRV_NUM) return v.num; return wrn_as_num_slow(v); }\n"
+        "static double wrn_as_num(WrnVal v) { if (v.tag == WRV_NUM) return v.u.num; return wrn_as_num_slow(v); }\n"
         "static WrnVal wrn_add_slow(WrnVal a, WrnVal b) {\n"
         "#if WRN_CORE_STR\n"
         "    if (a.tag == WRV_STR) {\n"
@@ -2798,7 +2798,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    }\n"
         "    if (a.tag == WRV_NUM) {\n"
         "        if (b.tag != WRV_NUM) wrn_fail(\"Right operand must be a number.\");\n"
-        "        return wrn_num(a.num + b.num);\n"
+        "        return wrn_num(a.u.num + b.u.num);\n"
         "    }\n"
         "    return wrn_missing_method(a, WRN_SYM_OP_ADD, 1);\n"
         "}\n"
@@ -2814,7 +2814,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#if WRN_FEAT_LIST\n"
         "    if (a.tag == WRV_LIST && a.u.list) {\n"
         "        if (b.tag != WRV_NUM) wrn_fail(\"Count must be a non-negative integer.\");\n"
-        "        double d = b.num;\n"
+        "        double d = b.u.num;\n"
         "        if (!(d >= 0.0) || d != floor(d) || d > 2147483647.0)\n"
         "            wrn_fail(\"Count must be a non-negative integer.\");\n"
         "        int count = (int)d;\n"
@@ -2866,36 +2866,36 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_AND, 1, args); }\n"
         "    if (a.tag == WRV_NUM && b.tag != WRV_NUM) wrn_fail(\"Right operand must be a number.\");\n"
         "    if (a.tag != WRV_NUM) wrn_fail(\"operator '&' expects numeric operands\");\n"
-        "    return wrn_num((double)(wrn_bit_u32(a.num) & wrn_bit_u32(b.num)));\n"
+        "    return wrn_num((double)(wrn_bit_u32(a.u.num) & wrn_bit_u32(b.u.num)));\n"
         "}\n"
         "static WrnVal wrn_bitor_slow(WrnVal a, WrnVal b) {\n"
         "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_OR, 1, args); }\n"
         "    if (a.tag == WRV_NUM && b.tag != WRV_NUM) wrn_fail(\"Right operand must be a number.\");\n"
         "    if (a.tag != WRV_NUM) wrn_fail(\"operator '|' expects numeric operands\");\n"
-        "    return wrn_num((double)(wrn_bit_u32(a.num) | wrn_bit_u32(b.num)));\n"
+        "    return wrn_num((double)(wrn_bit_u32(a.u.num) | wrn_bit_u32(b.u.num)));\n"
         "}\n"
         "static WrnVal wrn_bitxor_slow(WrnVal a, WrnVal b) {\n"
         "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_XOR, 1, args); }\n"
         "    if (a.tag == WRV_NUM && b.tag != WRV_NUM) wrn_fail(\"Right operand must be a number.\");\n"
         "    if (a.tag != WRV_NUM) wrn_fail(\"operator '^' expects numeric operands\");\n"
-        "    return wrn_num((double)(wrn_bit_u32(a.num) ^ wrn_bit_u32(b.num)));\n"
+        "    return wrn_num((double)(wrn_bit_u32(a.u.num) ^ wrn_bit_u32(b.u.num)));\n"
         "}\n"
         "static WrnVal wrn_shl_slow(WrnVal a, WrnVal b) {\n"
         "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_SHL, 1, args); }\n"
         "    if (a.tag == WRV_NUM && b.tag != WRV_NUM) wrn_fail(\"Right operand must be a number.\");\n"
         "    if (a.tag != WRV_NUM) wrn_fail(\"operator '<<' expects numeric operands\");\n"
-        "    return wrn_num((double)(wrn_bit_u32(a.num) << (wrn_bit_u32(b.num) & 31u)));\n"
+        "    return wrn_num((double)(wrn_bit_u32(a.u.num) << (wrn_bit_u32(b.u.num) & 31u)));\n"
         "}\n"
         "static WrnVal wrn_shr_slow(WrnVal a, WrnVal b) {\n"
         "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_SHR, 1, args); }\n"
         "    if (a.tag == WRV_NUM && b.tag != WRV_NUM) wrn_fail(\"Right operand must be a number.\");\n"
         "    if (a.tag != WRV_NUM) wrn_fail(\"operator '>>' expects numeric operands\");\n"
-        "    return wrn_num((double)(wrn_bit_u32(a.num) >> (wrn_bit_u32(b.num) & 31u)));\n"
+        "    return wrn_num((double)(wrn_bit_u32(a.u.num) >> (wrn_bit_u32(b.u.num) & 31u)));\n"
         "}\n"
         "static WrnVal wrn_bitnot_slow(WrnVal a) {\n"
         "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) return wrn_call_op(a, WRN_SYM_OP_BITNOT, 0, 0);\n"
         "    if (a.tag != WRV_NUM) wrn_fail(\"operator '~' expects a numeric operand\");\n"
-        "    return wrn_num((double)(~wrn_bit_u32(a.num)));\n"
+        "    return wrn_num((double)(~wrn_bit_u32(a.u.num)));\n"
         "}\n"
         "static WrnVal wrn_lt_slow(WrnVal a, WrnVal b) {\n"
         "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_LT, 1, args); }\n"
@@ -2918,7 +2918,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (a.tag != b.tag) return wrn_bool(0);\n"
         "    switch (a.tag) {\n"
         "        case WRV_NULL: return wrn_bool(1);\n"
-        "        case WRV_NUM: return wrn_bool(a.num == b.num);\n"
+        "        case WRV_NUM: return wrn_bool(a.u.num == b.u.num);\n"
         "        case WRV_BOOL: return wrn_bool(a.boolean == b.boolean);\n"
         "        case WRV_STR: return wrn_bool(a.u.str->length == b.u.str->length && memcmp(a.u.str->chars, b.u.str->chars, a.u.str->length) == 0);\n"
         "        case WRV_OBJ: return wrn_bool(a.u.obj == b.u.obj);\n"
@@ -3060,25 +3060,25 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    }\n"
         "    return wrn_bool(0);\n"
         "}\n"
-        "static WrnVal wrn_add(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.num + b.num); return wrn_add_slow(a, b); }\n"
-        "static WrnVal wrn_sub(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.num - b.num); return wrn_sub_slow(a, b); }\n"
-        "static WrnVal wrn_mul(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.num * b.num); return wrn_mul_slow(a, b); }\n"
-        "static WrnVal wrn_div(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.num / b.num); return wrn_div_slow(a, b); }\n"
-        "static WrnVal wrn_mod(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.num - (double)(long long)(a.num / b.num) * b.num); return wrn_mod_slow(a, b); }\n"
-        "static WrnVal wrn_neg(WrnVal a) { if (a.tag == WRV_NUM) return wrn_num(-a.num); return wrn_neg_slow(a); }\n"
+        "static WrnVal wrn_add(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.u.num + b.u.num); return wrn_add_slow(a, b); }\n"
+        "static WrnVal wrn_sub(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.u.num - b.u.num); return wrn_sub_slow(a, b); }\n"
+        "static WrnVal wrn_mul(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.u.num * b.u.num); return wrn_mul_slow(a, b); }\n"
+        "static WrnVal wrn_div(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.u.num / b.u.num); return wrn_div_slow(a, b); }\n"
+        "static WrnVal wrn_mod(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.u.num - (double)(long long)(a.u.num / b.u.num) * b.u.num); return wrn_mod_slow(a, b); }\n"
+        "static WrnVal wrn_neg(WrnVal a) { if (a.tag == WRV_NUM) return wrn_num(-a.u.num); return wrn_neg_slow(a); }\n"
         "static WrnVal wrn_not(WrnVal a) { if (a.tag == WRV_BOOL) return wrn_bool(!a.boolean); return wrn_not_slow(a); }\n"
-        "static WrnVal wrn_lt(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.num < b.num); return wrn_lt_slow(a, b); }\n"
-        "static WrnVal wrn_le(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.num <= b.num); return wrn_le_slow(a, b); }\n"
-        "static WrnVal wrn_gt(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.num > b.num); return wrn_gt_slow(a, b); }\n"
-        "static WrnVal wrn_ge(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.num >= b.num); return wrn_ge_slow(a, b); }\n"
-        "static WrnVal wrn_eq(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.num == b.num); if (a.tag == WRV_NULL) return wrn_bool(b.tag == WRV_NULL); if (b.tag == WRV_NULL && a.tag != WRV_OBJ && a.tag != WRV_CLASS) return wrn_bool(0); return wrn_eq_slow(a, b); }\n"
-        "static WrnVal wrn_ne(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.num != b.num); if (a.tag == WRV_NULL) return wrn_bool(b.tag != WRV_NULL); if (b.tag == WRV_NULL && a.tag != WRV_OBJ && a.tag != WRV_CLASS) return wrn_bool(1); return wrn_ne_slow(a, b); }\n"
-        "static WrnVal wrn_bitand(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.num) & wrn_bit_u32(b.num))); return wrn_bitand_slow(a, b); }\n"
-        "static WrnVal wrn_bitor(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.num) | wrn_bit_u32(b.num))); return wrn_bitor_slow(a, b); }\n"
-        "static WrnVal wrn_bitxor(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.num) ^ wrn_bit_u32(b.num))); return wrn_bitxor_slow(a, b); }\n"
-        "static WrnVal wrn_shl(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.num) << (wrn_bit_u32(b.num) & 31u))); return wrn_shl_slow(a, b); }\n"
-        "static WrnVal wrn_shr(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.num) >> (wrn_bit_u32(b.num) & 31u))); return wrn_shr_slow(a, b); }\n"
-        "static WrnVal wrn_bitnot(WrnVal a) { if (a.tag == WRV_NUM) return wrn_num((double)(~wrn_bit_u32(a.num))); return wrn_bitnot_slow(a); }\n\n"
+        "static WrnVal wrn_lt(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.u.num < b.u.num); return wrn_lt_slow(a, b); }\n"
+        "static WrnVal wrn_le(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.u.num <= b.u.num); return wrn_le_slow(a, b); }\n"
+        "static WrnVal wrn_gt(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.u.num > b.u.num); return wrn_gt_slow(a, b); }\n"
+        "static WrnVal wrn_ge(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.u.num >= b.u.num); return wrn_ge_slow(a, b); }\n"
+        "static WrnVal wrn_eq(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.u.num == b.u.num); if (a.tag == WRV_NULL) return wrn_bool(b.tag == WRV_NULL); if (b.tag == WRV_NULL && a.tag != WRV_OBJ && a.tag != WRV_CLASS) return wrn_bool(0); return wrn_eq_slow(a, b); }\n"
+        "static WrnVal wrn_ne(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.u.num != b.u.num); if (a.tag == WRV_NULL) return wrn_bool(b.tag != WRV_NULL); if (b.tag == WRV_NULL && a.tag != WRV_OBJ && a.tag != WRV_CLASS) return wrn_bool(1); return wrn_ne_slow(a, b); }\n"
+        "static WrnVal wrn_bitand(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.u.num) & wrn_bit_u32(b.u.num))); return wrn_bitand_slow(a, b); }\n"
+        "static WrnVal wrn_bitor(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.u.num) | wrn_bit_u32(b.u.num))); return wrn_bitor_slow(a, b); }\n"
+        "static WrnVal wrn_bitxor(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.u.num) ^ wrn_bit_u32(b.u.num))); return wrn_bitxor_slow(a, b); }\n"
+        "static WrnVal wrn_shl(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.u.num) << (wrn_bit_u32(b.u.num) & 31u))); return wrn_shl_slow(a, b); }\n"
+        "static WrnVal wrn_shr(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.u.num) >> (wrn_bit_u32(b.u.num) & 31u))); return wrn_shr_slow(a, b); }\n"
+        "static WrnVal wrn_bitnot(WrnVal a) { if (a.tag == WRV_NUM) return wrn_num((double)(~wrn_bit_u32(a.u.num))); return wrn_bitnot_slow(a); }\n\n"
         "static const WrnMethod *wrn_lookup(WrnClass *cls, int sym, int recv_tag) {\n"
         "    if (!cls) return 0;\n"
         "    for (WrnClass *k = cls; k; k = k->parent) {\n"
@@ -3207,7 +3207,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            return wrn_num(0.0);\n"
         "        }\n"
         "        if (iter.tag != WRV_NUM) wrn_fail(\"Iterator must be a number.\");\n"
-        "        double d = iter.num;\n"
+        "        double d = iter.u.num;\n"
         "        int i = (int)d;\n"
         "        if ((double)i != d) wrn_fail(\"Iterator must be an integer.\");\n"
         "        if (i < 0 || i >= l->count - 1) return wrn_bool(0);\n"
@@ -3219,7 +3219,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if (r->from == r->to && !r->inclusive) return wrn_bool(0);\n"
         "        if (iter.tag == WRV_NULL) return wrn_num(r->from);\n"
         "        if (iter.tag != WRV_NUM) wrn_fail(\"Iterator must be a number.\");\n"
-        "        double it = iter.num;\n"
+        "        double it = iter.u.num;\n"
         "        if (r->from < r->to) {\n"
         "            it += 1.0;\n"
         "            if (it > r->to) return wrn_bool(0);\n"
@@ -3236,7 +3236,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if (n == 0) return wrn_bool(0);\n"
         "        if (iter.tag == WRV_NULL) return wrn_num(1.0);\n"
         "        if (iter.tag != WRV_NUM) wrn_fail(\"Iterator must be a number.\");\n"
-        "        double d = iter.num;\n"
+        "        double d = iter.u.num;\n"
         "        int i = (int)d;\n"
         "        if ((double)i != d) wrn_fail(\"Iterator must be an integer.\");\n"
         "        if (i < 0) return wrn_bool(0);\n"
@@ -3308,7 +3308,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (seq.tag == WRV_MAP && seq.u.map) {\n"
         "        int count = (int)cfrt_omap_count(seq.u.map->omap);\n"
         "        if (iter.tag != WRV_NUM) wrn_fail(\"Iterator must be a number.\");\n"
-        "        double id = iter.num;\n"
+        "        double id = iter.u.num;\n"
         "        int i = (int)id - 1;\n"
         "        if (trunc(id) != id) wrn_fail(\"Iterator must be an integer.\");\n"
         "        if (i < 0 || i >= count) wrn_fail(\"Iterator out of bounds.\");\n"
@@ -3342,7 +3342,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            WrnVal mapv = s->source;\n"
         "            int count = (int)cfrt_omap_count(mapv.u.map->omap);\n"
         "            if (iter.tag != WRV_NUM) wrn_fail(\"Iterator must be a number.\");\n"
-        "            double id = iter.num;\n"
+        "            double id = iter.u.num;\n"
         "            int i = (int)id - 1;\n"
         "            if (trunc(id) != id) wrn_fail(\"Iterator must be an integer.\");\n"
         "            if (i < 0 || i >= count) wrn_fail(\"Iterator out of bounds.\");\n"
@@ -3366,7 +3366,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        case WRV_BOOL: return wrn_str(v.boolean ? \"true\" : \"false\");\n"
         "        case WRV_NUM: {\n"
         "            char buf[64];\n"
-        "            wrn_format_num(v.num, buf, sizeof(buf));\n"
+        "            wrn_format_num(v.u.num, buf, sizeof(buf));\n"
         "            return wrn_str(buf);\n"
         "        }\n"
         "        case WRV_STR: return v;\n"
@@ -3469,7 +3469,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        return 1;\n"
         "    }\n"
         "    if (iter.tag == WRV_NUM) {\n"
-        "        double d = iter.num;\n"
+        "        double d = iter.u.num;\n"
         "        int i = (int)d;\n"
         "        if ((double)i != d) return 0;\n"
         "        *out = (i < 0 || i >= l->count - 1) ? wrn_bool(0) : wrn_num((double)(i + 1));\n"
@@ -3479,7 +3479,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "}\n"
         "static inline int wrn_list_iterator_value_fast(WrnVal seq, WrnVal iter, WrnVal *out) {\n"
         "    if (seq.tag != WRV_LIST || !seq.u.list || iter.tag != WRV_NUM) return 0;\n"
-        "    double d = iter.num;\n"
+        "    double d = iter.u.num;\n"
         "    int i = (int)d;\n"
         "    if ((double)i != d || i < 0 || i >= seq.u.list->count) return 0;\n"
         "    *out = seq.u.list->items[i];\n"
@@ -3503,7 +3503,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#if WRN_FEAT_SEQ\n"
         "static int wrn_seq_count_arg(WrnVal v) {\n"
         "    if (v.tag != WRV_NUM) wrn_fail(\"Count must be a non-negative integer.\");\n"
-        "    double d = v.num;\n"
+        "    double d = v.u.num;\n"
         "    if (!(d >= 0.0) || d != floor(d) || d > 2147483647.0)\n"
         "        wrn_fail(\"Count must be a non-negative integer.\");\n"
         "    return (int)d;\n"
@@ -3810,7 +3810,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (cls == &wrn_builtin_string) {\n"
         "        if (argc == 1 && sym == WRN_SYM_FROMCODEPOINT) {\n"
         "            wrn_validate_arg_int(args[0], \"Code point\");\n"
-        "            double d = args[0].num;\n"
+        "            double d = args[0].u.num;\n"
         "            if (d < 0.0) wrn_fail(\"Code point cannot be negative.\");\n"
         "            if (d > 1114111.0) wrn_fail(\"Code point cannot be greater than 0x10ffff.\");\n"
         "            char buf[4];\n"
@@ -3820,7 +3820,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        }\n"
         "        if (argc == 1 && sym == WRN_SYM_FROMBYTE) {\n"
         "            wrn_validate_arg_int(args[0], \"Byte\");\n"
-        "            double d = args[0].num;\n"
+        "            double d = args[0].u.num;\n"
         "            if (d < 0.0) wrn_fail(\"Byte cannot be negative.\");\n"
         "            if (d > 255.0) wrn_fail(\"Byte cannot be greater than 0xff.\");\n"
         "            char b = (char)(int)d;\n"
@@ -3837,7 +3837,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        }\n"
         "        if (argc == 2 && sym == WRN_SYM_FILLED) {\n"
         "            wrn_validate_arg_int(args[0], \"Size\");\n"
-        "            double d = args[0].num;\n"
+        "            double d = args[0].u.num;\n"
         "            if (d < 0.0) wrn_fail(\"Size cannot be negative.\");\n"
         "            if (d > 2147483647.0) wrn_fail(\"out of memory\");\n"
         "            int count = (int)d;\n"
@@ -4044,7 +4044,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#endif\n"
         "#if WRN_FEAT_NUM_OPS\n"
         "    if (recv.tag == WRV_NUM) {\n"
-        "        double x = recv.num;\n"
+        "        double x = recv.u.num;\n"
         "        if (argc == 0) {\n"
         "            if (sym == WRN_SYM_ABS) return wrn_num(fabs(x));\n"
         "            if (sym == WRN_SYM_FLOOR) return wrn_num(floor(x));\n"
@@ -4075,24 +4075,24 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        }\n"
         "        if (argc == 1 && sym == WRN_SYM_ATAN_M) {\n"
         "            if (args[0].tag != WRV_NUM) wrn_fail(\"x value must be a number.\");\n"
-        "            return wrn_num(atan2(x, args[0].num));\n"
+        "            return wrn_num(atan2(x, args[0].u.num));\n"
         "        }\n"
         "        if (argc == 1 && sym == WRN_SYM_MIN_M) {\n"
         "            if (args[0].tag != WRV_NUM) wrn_fail(\"Other value must be a number.\");\n"
-        "            return wrn_num(x < args[0].num ? x : args[0].num);\n"
+        "            return wrn_num(x < args[0].u.num ? x : args[0].u.num);\n"
         "        }\n"
         "        if (argc == 1 && sym == WRN_SYM_MAX_M) {\n"
         "            if (args[0].tag != WRV_NUM) wrn_fail(\"Other value must be a number.\");\n"
-        "            return wrn_num(x > args[0].num ? x : args[0].num);\n"
+        "            return wrn_num(x > args[0].u.num ? x : args[0].u.num);\n"
         "        }\n"
         "        if (argc == 1 && sym == WRN_SYM_POW) {\n"
         "            if (args[0].tag != WRV_NUM) wrn_fail(\"Power value must be a number.\");\n"
-        "            return wrn_num(pow(x, args[0].num));\n"
+        "            return wrn_num(pow(x, args[0].u.num));\n"
         "        }\n"
         "        if (argc == 2 && sym == WRN_SYM_CLAMP) {\n"
         "            if (args[0].tag != WRV_NUM) wrn_fail(\"Min value must be a number.\");\n"
         "            if (args[1].tag != WRV_NUM) wrn_fail(\"Max value must be a number.\");\n"
-        "            double r = x < args[0].num ? args[0].num : (x > args[1].num ? args[1].num : x);\n"
+        "            double r = x < args[0].u.num ? args[0].u.num : (x > args[1].u.num ? args[1].u.num : x);\n"
         "            return wrn_num(r);\n"
         "        }\n"
         "        return wrn_missing_method(recv, sym, argc);\n"
@@ -4301,7 +4301,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (v.tag == WRV_NULL) { fputs(\"null\", stdout); return; }\n"
         "    if (v.tag == WRV_NUM) {\n"
         "        char buf[64];\n"
-        "        wrn_format_num(v.num, buf, sizeof(buf));\n"
+        "        wrn_format_num(v.u.num, buf, sizeof(buf));\n"
         "        fputs(buf, stdout); return;\n"
         "    }\n"
         "    if (v.tag == WRV_BOOL) { fputs(v.boolean ? \"true\" : \"false\", stdout); return; }\n"
@@ -5913,7 +5913,7 @@ static void wrn_emit_fast_expr(WrnCodegen *g, WExpr *e) {
             break;
         case WE_FIELD:
             if (!e->field) cf_die(0, "wren-native: unresolved numeric field");
-            mb_printf(g->out, "(wrn_self->fields[%d].num)", e->field->slot);
+            mb_printf(g->out, "(wrn_self->fields[%d].u.num)", e->field->slot);
             break;
         case WE_BINARY: {
             WBinOp op = e->as.binary.op;
@@ -5970,7 +5970,7 @@ static void wrn_emit_fast_expr(WrnCodegen *g, WExpr *e) {
                 e->as.assign.target->field) {
                 int slot = e->as.assign.target->field->slot;
                 mb_printf(g->out, "(wrn_self->fields[%d].tag = WRV_NUM, ", slot);
-                mb_printf(g->out, "wrn_self->fields[%d].num = ", slot);
+                mb_printf(g->out, "wrn_self->fields[%d].u.num = ", slot);
                 wrn_emit_fast_expr(g, e->as.assign.value);
                 mb_putc(g->out, ')');
             } else {
@@ -5993,7 +5993,7 @@ static void wrn_emit_fast_expr(WrnCodegen *g, WExpr *e) {
                 e->as.assign.target->field) {
                 int slot = e->as.assign.target->field->slot;
                 mb_printf(g->out, "wrn_self->fields[%d].tag = WRV_NUM, ", slot);
-                mb_printf(g->out, "wrn_self->fields[%d].num = ", slot);
+                mb_printf(g->out, "wrn_self->fields[%d].u.num = ", slot);
             } else {
                 wrn_emit_fast_read(g, e->as.assign.target);
                 mb_puts(g->out, " = ");
@@ -6272,7 +6272,7 @@ static bool wrn_try_emit_top_numeric_for(WrnCodegen *g, WStmt *st, int indent) {
     mb_puts(g->out, ") {\n");
     for (int i = 0; i < nglobals; i++) {
         wrn_indent(g, indent + 1);
-        mb_printf(g->out, "double %s = %s.num;\n",
+        mb_printf(g->out, "double %s = %s.u.num;\n",
                   wrn_local_c(g, clones[i]), wrn_local_c(g, globals[i]));
     }
     for (int i = 0; i < nfl; i++) {
@@ -6335,7 +6335,7 @@ static void wrn_emit_fast_signature(WrnCodegen *g, WMethod *m, bool names) {
 
 static void wrn_emit_fast_read(WrnCodegen *g, WExpr *t) {
     if (t->kind == WE_FIELD && t->field) {
-        mb_printf(g->out, "(wrn_self->fields[%d].num)", t->field->slot);
+        mb_printf(g->out, "(wrn_self->fields[%d].u.num)", t->field->slot);
     } else if (t->kind == WE_VAR && t->local) {
         mb_puts(g->out, wrn_fast_var_c(g, t->local));
     } else {
@@ -6367,7 +6367,7 @@ static void wrn_emit_fast_call_args(WrnCodegen *g, WMethod *m) {
     for (int i = 0; i < m->nparams; i++) {
         if (!first) mb_puts(g->out, ", ");
         first = false;
-        mb_printf(g->out, "argv[%d].num", i);
+        mb_printf(g->out, "argv[%d].u.num", i);
     }
 }
 
@@ -6544,7 +6544,7 @@ static int wrn_emit_fast_field_load_new(WrnCodegen *g, WExpr *e, int indent) {
     wrn_emit_fast_field_guard(g, e, indent);
     int t = wrn_fast_new_val_temp(g, 1);
     wrn_fast_emit_temp_assign(g, indent, t);
-    mb_printf(g->out, "wrn_self->fields[%d].num;\n", e->field->slot);
+    mb_printf(g->out, "wrn_self->fields[%d].u.num;\n", e->field->slot);
     wrn_fast_vpush(g, t);
     return t;
 }
@@ -6598,7 +6598,7 @@ static int wrn_emit_fast_expr_new(WrnCodegen *g, WExpr *e, int indent) {
                 wrn_emit_fast_upval_guard(g, e, indent);
                 int t = wrn_fast_new_val_temp(g, 1);
                 wrn_fast_emit_temp_assign(g, indent, t);
-                mb_printf(g->out, "wrn_cl->upvals[%d]->value.num;\n", e->upval_index);
+                mb_printf(g->out, "wrn_cl->upvals[%d]->value.u.num;\n", e->upval_index);
                 wrn_fast_vpush(g, t);
                 return t;
             }
@@ -6696,13 +6696,13 @@ static int wrn_emit_fast_expr_new(WrnCodegen *g, WExpr *e, int indent) {
             if (tgt->kind == WE_FIELD && tgt->field) {
                 wrn_indent(g, indent);
                 mb_printf(g->out,
-                          "wrn_self->fields[%d].tag = WRV_NUM; wrn_self->fields[%d].num = wrn_ft%d;\n",
+                          "wrn_self->fields[%d].tag = WRV_NUM; wrn_self->fields[%d].u.num = wrn_ft%d;\n",
                           tgt->field->slot, tgt->field->slot, v);
                 wrn_fast_mark_field(g, tgt->field->slot);
             } else if (tgt->kind == WE_VAR && tgt->upval_ref) {
                 wrn_indent(g, indent);
                 mb_printf(g->out,
-                          "wrn_cl->upvals[%d]->value.tag = WRV_NUM; wrn_cl->upvals[%d]->value.num = wrn_ft%d;\n",
+                          "wrn_cl->upvals[%d]->value.tag = WRV_NUM; wrn_cl->upvals[%d]->value.u.num = wrn_ft%d;\n",
                           tgt->upval_index, tgt->upval_index, v);
             } else if (tgt->kind == WE_VAR && tgt->local) {
                 wrn_indent(g, indent);
@@ -6721,12 +6721,12 @@ static int wrn_emit_fast_expr_new(WrnCodegen *g, WExpr *e, int indent) {
                 wrn_emit_fast_field_guard(g, tgt, indent);
                 old = wrn_fast_new_val_temp(g, 1);
                 wrn_fast_emit_temp_assign(g, indent, old);
-                mb_printf(g->out, "wrn_self->fields[%d].num;\n", tgt->field->slot);
+                mb_printf(g->out, "wrn_self->fields[%d].u.num;\n", tgt->field->slot);
             } else if (tgt->kind == WE_VAR && tgt->upval_ref) {
                 wrn_emit_fast_upval_guard(g, tgt, indent);
                 old = wrn_fast_new_val_temp(g, 1);
                 wrn_fast_emit_temp_assign(g, indent, old);
-                mb_printf(g->out, "wrn_cl->upvals[%d]->value.num;\n", tgt->upval_index);
+                mb_printf(g->out, "wrn_cl->upvals[%d]->value.u.num;\n", tgt->upval_index);
             } else if (tgt->kind == WE_VAR && tgt->local) {
                 old = wrn_fast_new_val_temp(g, 1);
                 wrn_fast_emit_temp_assign(g, indent, old);
@@ -6747,13 +6747,13 @@ static int wrn_emit_fast_expr_new(WrnCodegen *g, WExpr *e, int indent) {
             if (tgt->kind == WE_FIELD && tgt->field) {
                 wrn_indent(g, indent);
                 mb_printf(g->out,
-                          "wrn_self->fields[%d].tag = WRV_NUM; wrn_self->fields[%d].num = wrn_ft%d;\n",
+                          "wrn_self->fields[%d].tag = WRV_NUM; wrn_self->fields[%d].u.num = wrn_ft%d;\n",
                           tgt->field->slot, tgt->field->slot, out);
                 wrn_fast_mark_field(g, tgt->field->slot);
             } else if (tgt->kind == WE_VAR && tgt->upval_ref) {
                 wrn_indent(g, indent);
                 mb_printf(g->out,
-                          "wrn_cl->upvals[%d]->value.tag = WRV_NUM; wrn_cl->upvals[%d]->value.num = wrn_ft%d;\n",
+                          "wrn_cl->upvals[%d]->value.tag = WRV_NUM; wrn_cl->upvals[%d]->value.u.num = wrn_ft%d;\n",
                           tgt->upval_index, tgt->upval_index, out);
             } else {
                 wrn_indent(g, indent);
@@ -7400,7 +7400,7 @@ static void wrn_emit_closure(WrnCodegen *g, WClosure *cl) {
             mb_printf(g->out, "        double wrn_fres = wrn_fastcl_%d(wrn_cl, %s",
                       cl->id, cl->native_fast_uses_fields ? "wrn_cl->self.u.obj" : "0");
             for (int i = 0; i < cl->nparams; i++)
-                mb_printf(g->out, ", argv[%d].num", i);
+                mb_printf(g->out, ", argv[%d].u.num", i);
             mb_puts(g->out, ");\n");
             mb_puts(g->out, "        if (wrn_deopt_box_set) return wrn_deopt_take_box();\n");
             mb_puts(g->out, "        return wrn_num(wrn_fres);\n    }\n");
@@ -7408,7 +7408,7 @@ static void wrn_emit_closure(WrnCodegen *g, WClosure *cl) {
             mb_printf(g->out, "        return wrn_num(wrn_fastcl_%d(wrn_cl, %s",
                       cl->id, cl->native_fast_uses_fields ? "wrn_cl->self.u.obj" : "0");
             for (int i = 0; i < cl->nparams; i++)
-                mb_printf(g->out, ", argv[%d].num", i);
+                mb_printf(g->out, ", argv[%d].u.num", i);
             mb_puts(g->out, "));\n    }\n");
         }
         mb_puts(g->out, "    WrnVal self = wrn_cl ? wrn_cl->self : wrn_null();\n");

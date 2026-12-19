@@ -560,7 +560,7 @@ static const char *wrn_bc_runtime_src =
 "}\n"
 "\n"
 "static double wrn_fast_deopt_result(WrnVal v) {\n"
-"    if (v.tag == WRV_NUM) return v.num;\n"
+"    if (v.tag == WRV_NUM) return v.u.num;\n"
 "    wrn_deopt_box = v;\n"
 "    wrn_deopt_box_set = 1;\n"
 "    return 0.0;\n"
