@@ -560,6 +560,7 @@ static void test_manifest(void) {
         "name = \"tool-name\"\n"
         "path = \"src/tool.rs\"\n"
         "[dependencies]\n"
+        "util = { path = \"../util\" }\n"
         "[features]\n"
         "[profile.dev]\n"
         "debug = false\n"
@@ -573,6 +574,13 @@ static void test_manifest(void) {
                      "tool-name");
         CHECK_STRING(manifest->bin_path, strlen(manifest->bin_path),
                      "src/tool.rs");
+        CHECK(manifest->dependency_count == 1);
+        if (manifest->dependency_count == 1) {
+            CHECK_STRING(manifest->dependencies[0].name,
+                         strlen(manifest->dependencies[0].name), "util");
+            CHECK_STRING(manifest->dependencies[0].path,
+                         strlen(manifest->dependencies[0].path), "../util");
+        }
         CHECK(manifest->profile_count == 3);
         const CfPkgProfile *dev = cfpkg_manifest_find_profile(manifest, "dev");
         CHECK(dev && dev->debug_set && dev->debug == 0 && dev->flag_count == 2);
@@ -604,6 +612,31 @@ static void test_manifest(void) {
     }
     cfpkg_manifest_free(manifest);
 
+    manifest = MANIFEST_OK(
+        "[package]\n"
+        "name = \"mylib\"\n"
+        "version = \"0.2.0\"\n"
+        "language = \"rust\"\n"
+        "kind = \"lib\"\n"
+        "[lib]\n"
+        "name = \"mylib\"\n"
+        "path = \"lib/lib.rs\"\n");
+    if (manifest) {
+        CHECK_STRING(manifest->kind, strlen(manifest->kind), "lib");
+        CHECK_STRING(manifest->lib_name, strlen(manifest->lib_name), "mylib");
+        CHECK_STRING(manifest->lib_path, strlen(manifest->lib_path),
+                     "lib/lib.rs");
+        CHECK(manifest->bin_name == NULL);
+    }
+    cfpkg_manifest_free(manifest);
+
+    MANIFEST_OK(
+        "[package]\n"
+        "name = \"defaultlib\"\n"
+        "version = \"0.1.0\"\n"
+        "language = \"rust\"\n"
+        "kind = \"lib\"\n");
+
     MANIFEST_FAIL("", "missing required [package]", 1);
     MANIFEST_FAIL("[package]\nversion = \"0.1.0\"\nlanguage = \"rust\"\n",
                   "missing required key 'package.name'", 1);
@@ -617,8 +650,8 @@ static void test_manifest(void) {
                   "language = \"python\"\n",
                   "unsupported language", 4);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
-                  "language = \"rust\"\nkind = \"lib\"\n",
-                  "not supported yet", 5);
+                  "language = \"rust\"\nkind = \"dylib\"\n",
+                  "invalid package kind", 5);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\nedition = \"2021\"\n",
                   "unknown key 'package.edition'", 5);
@@ -627,8 +660,16 @@ static void test_manifest(void) {
                   "unknown top-level key 'target'", 5);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[dependencies]\n"
-                  "util = { path = \"../util\" }\n",
-                  "dependencies are not supported yet", 6);
+                  "util = { path = \"../util\", version = \"1\" }\n",
+                  "unknown key 'dependencies.util.version'", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[dependencies]\n"
+                  "util = \"../util\"\n",
+                  "must be a table with a path key", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[dependencies]\n"
+                  "util = { }\n",
+                  "is missing a path", 6);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[features]\nffi = []\n",
                   "features are not supported yet", 6);
@@ -658,7 +699,11 @@ static void test_manifest(void) {
                   "unknown key 'bin.unknown'", 7);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[lib]\nname = \"demo\"\n",
-                  "library packages are not supported yet", 5);
+                  "[lib] requires kind = \"lib\"", 5);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\nkind = \"lib\"\n"
+                  "[[bin]]\nname = \"demo\"\n",
+                  "not allowed in a library package", 6);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \n",
                   "expected a value", 3);
 }

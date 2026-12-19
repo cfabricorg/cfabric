@@ -11,6 +11,11 @@ typedef struct CfPkgProfile {
     size_t flag_count;
 } CfPkgProfile;
 
+typedef struct {
+    char *name;
+    char *path;
+} CfPkgDependency;
+
 typedef struct CfPkgManifest {
     char *name;
     char *version;
@@ -18,6 +23,10 @@ typedef struct CfPkgManifest {
     char *kind;
     char *bin_name;
     char *bin_path;
+    char *lib_name;
+    char *lib_path;
+    CfPkgDependency *dependencies;
+    size_t dependency_count;
     CfPkgProfile *profiles;
     size_t profile_count;
 } CfPkgManifest;

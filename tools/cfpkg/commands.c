@@ -418,17 +418,385 @@ static int parse_build_options(int argc, char **argv, int run_mode,
     return 0;
 }
 
+static char *path_normalize(const char *path);
+
+typedef struct {
+    CfPkgPackageNode *nodes;
+    size_t node_count;
+    size_t node_cap;
+    unsigned char *states;
+    CfPkgManifest **owned;
+    size_t owned_count;
+    size_t owned_cap;
+} GraphStorage;
+
 typedef struct {
     char *root;
     CfPkgManifest *manifest;
+    GraphStorage graph_storage;
+    CfPkgPackageGraph graph;
 } LoadedPackage;
 
+static void graph_storage_free(GraphStorage *gs) {
+    for (size_t i = 0; i < gs->node_count; i++) {
+        free((char *)gs->nodes[i].crate_name);
+        free((char *)gs->nodes[i].root);
+        free((char *)gs->nodes[i].source_path);
+        free((void *)gs->nodes[i].dep_names);
+    }
+    free(gs->nodes);
+    free(gs->states);
+    for (size_t i = 0; i < gs->owned_count; i++)
+        cfpkg_manifest_free(gs->owned[i]);
+    free(gs->owned);
+    memset(gs, 0, sizeof(*gs));
+}
+
+static char *normalize_abs_path(const char *raw) {
+    char cwd[4096];
+    char *full = NULL;
+    if (raw[0] == '/') {
+        full = dup_text(raw, strlen(raw));
+    } else {
+        if (!getcwd(cwd, sizeof(cwd))) return NULL;
+        char *joined = join_path(cwd, raw);
+        if (!joined) return NULL;
+        full = path_normalize(joined);
+        free(joined);
+        return full;
+    }
+    if (!full) return NULL;
+    char *normalized = path_normalize(full);
+    free(full);
+    return normalized;
+}
+
+static char *path_normalize(const char *path) {
+    size_t len = strlen(path);
+    char *copy = dup_text(path, len);
+    if (!copy) return NULL;
+    char **parts = (char **)malloc((len / 2 + 3) * sizeof(char *));
+    if (!parts) {
+        free(copy);
+        return NULL;
+    }
+    size_t count = 0;
+    char *cursor = copy;
+    while (*cursor) {
+        while (*cursor == '/') cursor++;
+        if (!*cursor) break;
+        char *start = cursor;
+        while (*cursor && *cursor != '/') cursor++;
+        if (*cursor) *cursor++ = '\0';
+        if (!strcmp(start, ".")) continue;
+        if (!strcmp(start, "..")) {
+            if (count) count--;
+            continue;
+        }
+        parts[count++] = start;
+    }
+    size_t out_len = 1;
+    for (size_t i = 0; i < count; i++) out_len += strlen(parts[i]) + 1;
+    char *result = (char *)malloc(out_len + 1);
+    if (!result) {
+        free(parts);
+        free(copy);
+        return NULL;
+    }
+    char *out = result;
+    *out++ = '/';
+    for (size_t i = 0; i < count; i++) {
+        size_t plen = strlen(parts[i]);
+        memcpy(out, parts[i], plen);
+        out += plen;
+        if (i + 1 < count) *out++ = '/';
+    }
+    *out = '\0';
+    free(parts);
+    free(copy);
+    return result;
+}
+
+static char *resolve_relative_path(const char *base, const char *path) {
+    if (path[0] == '/') return normalize_abs_path(path);
+    char *joined = join_path(base, path);
+    if (!joined) return NULL;
+    char *normalized = normalize_abs_path(joined);
+    free(joined);
+    return normalized;
+}
+
+static char *crate_ident_dup(const char *package_name) {
+    char *ident = dup_text(package_name, strlen(package_name));
+    if (!ident) return NULL;
+    for (char *p = ident; *p; p++)
+        if (*p == '-') *p = '_';
+    return ident;
+}
+
+static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
+                          CfPkgManifest *manifest, int is_root,
+                          int *out_index) {
+    GraphStorage *gs = &pkg->graph_storage;
+    for (size_t i = 0; i < gs->node_count; i++) {
+        if (!strcmp(gs->nodes[i].root, root_abs)) {
+            *out_index = (int)i;
+            return 0;
+        }
+    }
+    char *crate_name = crate_ident_dup(manifest->name);
+    if (!crate_name) {
+        errorf("out of memory");
+        return 1;
+    }
+    for (size_t i = 0; i < gs->node_count; i++) {
+        if (!strcmp(gs->nodes[i].crate_name, crate_name)) {
+            errorf("two packages provide crate name '%s' (%s and %s)",
+                   crate_name, gs->nodes[i].root, root_abs);
+            free(crate_name);
+            return 1;
+        }
+    }
+    const char *source_rel =
+        !strcmp(manifest->kind, "lib") ? manifest->lib_path : manifest->bin_path;
+    char *source_abs = source_rel ? resolve_relative_path(root_abs, source_rel)
+                                  : NULL;
+    char *root_copy = dup_text(root_abs, strlen(root_abs));
+    if (!source_abs || !root_copy) {
+        errorf("out of memory");
+        free(crate_name);
+        free(source_abs);
+        free(root_copy);
+        return 1;
+    }
+    if (gs->node_count == gs->node_cap) {
+        size_t cap = gs->node_cap ? gs->node_cap * 2 : 8;
+        CfPkgPackageNode *nodes = (CfPkgPackageNode *)realloc(
+            gs->nodes, cap * sizeof(*nodes));
+        if (!nodes) {
+            errorf("out of memory");
+            free(crate_name);
+            free(source_abs);
+            free(root_copy);
+            return 1;
+        }
+        gs->nodes = nodes;
+        unsigned char *states = (unsigned char *)realloc(gs->states, cap);
+        if (!states) {
+            errorf("out of memory");
+            free(crate_name);
+            free(source_abs);
+            free(root_copy);
+            return 1;
+        }
+        gs->states = states;
+        gs->node_cap = cap;
+    }
+    int index = (int)gs->node_count++;
+    CfPkgPackageNode *node = &gs->nodes[index];
+    memset(node, 0, sizeof(*node));
+    node->crate_name = crate_name;
+    node->package_name = manifest->name;
+    node->version = manifest->version;
+    node->language = manifest->language;
+    node->root = root_copy;
+    node->source_path = source_abs;
+    node->manifest = manifest;
+    gs->states[index] = 1; /* visiting */
+
+    size_t dep_count = manifest->dependency_count;
+    const char **dep_names = dep_count
+                                 ? (const char **)calloc(dep_count,
+                                                         sizeof(*dep_names))
+                                 : NULL;
+    if (dep_count && !dep_names) {
+        errorf("out of memory");
+        return 1;
+    }
+    for (size_t i = 0; i < dep_count; i++) {
+        const CfPkgDependency *dep = &manifest->dependencies[i];
+        char *dep_root = resolve_relative_path(root_abs, dep->path);
+        if (!dep_root) {
+            errorf("out of memory");
+            free(dep_names);
+            return 1;
+        }
+        if (!cfpkg_is_directory(dep_root)) {
+            errorf("dependency '%s' path '%s' is not a directory", dep->name,
+                   dep->path);
+            free(dep_root);
+            free(dep_names);
+            return 1;
+        }
+        int dep_index = -1;
+        for (size_t j = 0; j < gs->node_count; j++) {
+            if (!strcmp(gs->nodes[j].root, dep_root)) {
+                dep_index = (int)j;
+                break;
+            }
+        }
+        if (dep_index >= 0) {
+            if (gs->states[dep_index] == 1) {
+                errorf("dependency cycle detected involving '%s'",
+                       gs->nodes[dep_index].crate_name);
+                free(dep_root);
+                free(dep_names);
+                return 1;
+            }
+            char *key_ident = crate_ident_dup(dep->name);
+            if (!key_ident) {
+                errorf("out of memory");
+                free(dep_root);
+                free(dep_names);
+                return 1;
+            }
+            if (strcmp(key_ident, gs->nodes[dep_index].crate_name) != 0) {
+                errorf("dependency '%s' points to package '%s' (rename dependencies are not supported yet)",
+                       dep->name, gs->nodes[dep_index].package_name);
+                free(key_ident);
+                free(dep_root);
+                free(dep_names);
+                return 1;
+            }
+            free(key_ident);
+        } else {
+            char *dep_manifest_path = join_path(dep_root, "cfabric.toml");
+            if (!dep_manifest_path) {
+                errorf("out of memory");
+                free(dep_root);
+                free(dep_names);
+                return 1;
+            }
+            char *source = NULL;
+            size_t source_len = 0;
+            char error[512];
+            if (cfpkg_read_file(dep_manifest_path, &source, &source_len, error,
+                                sizeof(error)) != 0) {
+                errorf("dependency '%s': %s", dep->name, error);
+                free(dep_manifest_path);
+                free(dep_root);
+                free(dep_names);
+                return 1;
+            }
+            CfPkgManifest *dep_manifest = NULL;
+            CfPkgManifestError merr;
+            if (cfpkg_manifest_parse(source, source_len, &dep_manifest,
+                                     &merr) != 0) {
+                fprintf(stderr, "%s:%d:%d: error: %s\n", dep_manifest_path,
+                        merr.line, merr.column, merr.message);
+                free(source);
+                free(dep_manifest_path);
+                free(dep_root);
+                free(dep_names);
+                return 1;
+            }
+            free(source);
+            if (strcmp(dep_manifest->kind, "lib") != 0) {
+                errorf("dependency '%s' must be a library package (kind = \"lib\")",
+                       dep->name);
+                cfpkg_manifest_free(dep_manifest);
+                free(dep_manifest_path);
+                free(dep_root);
+                free(dep_names);
+                return 1;
+            }
+            if (strcmp(dep_manifest->language, "rust") != 0) {
+                errorf("dependency '%s' uses language '%s' (only Rust path dependencies are supported yet)",
+                       dep->name, dep_manifest->language);
+                cfpkg_manifest_free(dep_manifest);
+                free(dep_manifest_path);
+                free(dep_root);
+                free(dep_names);
+                return 1;
+            }
+            char *key_ident = crate_ident_dup(dep->name);
+            char *dep_ident = crate_ident_dup(dep_manifest->name);
+            if (!key_ident || !dep_ident) {
+                errorf("out of memory");
+                free(key_ident);
+                free(dep_ident);
+                cfpkg_manifest_free(dep_manifest);
+                free(dep_manifest_path);
+                free(dep_root);
+                free(dep_names);
+                return 1;
+            }
+            if (strcmp(key_ident, dep_ident) != 0) {
+                errorf("dependency '%s' points to package '%s' (rename dependencies are not supported yet)",
+                       dep->name, dep_manifest->name);
+                free(key_ident);
+                free(dep_ident);
+                cfpkg_manifest_free(dep_manifest);
+                free(dep_manifest_path);
+                free(dep_root);
+                free(dep_names);
+                return 1;
+            }
+            free(key_ident);
+            free(dep_ident);
+            if (gs->owned_count == gs->owned_cap) {
+                size_t cap = gs->owned_cap ? gs->owned_cap * 2 : 8;
+                CfPkgManifest **owned = (CfPkgManifest **)realloc(
+                    gs->owned, cap * sizeof(*owned));
+                if (!owned) {
+                    errorf("out of memory");
+                    cfpkg_manifest_free(dep_manifest);
+                    free(dep_manifest_path);
+                    free(dep_root);
+                    free(dep_names);
+                    return 1;
+                }
+                gs->owned = owned;
+                gs->owned_cap = cap;
+            }
+            gs->owned[gs->owned_count++] = dep_manifest;
+            if (graph_add_node(pkg, dep_root, dep_manifest, 0, &dep_index) != 0) {
+                free(dep_manifest_path);
+                free(dep_root);
+                free(dep_names);
+                return 1;
+            }
+            free(dep_manifest_path);
+        }
+        dep_names[i] = gs->nodes[dep_index].crate_name;
+        free(dep_root);
+    }
+    /* The node array may have moved while loading dependencies. */
+    node = &gs->nodes[index];
+    node->dep_names = dep_names;
+    node->dep_count = dep_count;
+    gs->states[index] = 2; /* loaded */
+    if (is_root) pkg->graph.root_index = (size_t)index;
+    *out_index = index;
+    return 0;
+}
+
+static int build_package_graph(LoadedPackage *pkg) {
+    char *root_abs = normalize_abs_path(pkg->root);
+    if (!root_abs) {
+        errorf("out of memory");
+        return 1;
+    }
+    int root_index = -1;
+    int status = graph_add_node(pkg, root_abs, pkg->manifest, 1, &root_index);
+    free(root_abs);
+    if (status != 0) return 1;
+    pkg->graph.nodes = pkg->graph_storage.nodes;
+    pkg->graph.node_count = pkg->graph_storage.node_count;
+    pkg->graph.root_index = (size_t)root_index;
+    return 0;
+}
+
 static void free_loaded(LoadedPackage *pkg) {
+    graph_storage_free(&pkg->graph_storage);
     free(pkg->root);
     cfpkg_manifest_free(pkg->manifest);
     pkg->root = NULL;
     pkg->manifest = NULL;
+    memset(&pkg->graph, 0, sizeof(pkg->graph));
 }
+
+
 
 static int load_package(LoadedPackage *out) {
     memset(out, 0, sizeof(*out));
@@ -498,7 +866,8 @@ static int resolve_profile(const CfPkgManifest *manifest, const char *name,
 }
 
 static int do_build(const CfPkgManifest *manifest,
-                    const CfPkgProfile *profile, const char *cfabric_path,
+                    const CfPkgProfile *profile,
+                    const CfPkgPackageGraph *graph, const char *cfabric_path,
                     char **artifact_out) {
     const CfPkgProvider *provider = cfpkg_provider_find(manifest->language);
     if (!provider) {
@@ -540,8 +909,8 @@ static int do_build(const CfPkgManifest *manifest,
     }
     fprintf(stderr, "   Compiling %s v%s (%s)\n", manifest->name,
             manifest->version, profile->name);
-    int status = provider->build(manifest, profile, cfabric_path, artifact,
-                                 error, sizeof(error));
+    int status = provider->build(manifest, profile, graph, cfabric_path,
+                                 artifact, error, sizeof(error));
     if (status != 0) {
         if (error[0]) errorf("%s", error);
         free(bin_dir);
@@ -560,9 +929,13 @@ static int prepare_build(const BuildOptions *opts, const char *argv0,
                          LoadedPackage *pkg, CfPkgProfile *profile,
                          char **cfabric_path) {
     if (load_package(pkg) != 0) return 1;
+    char error[512];
+    if (build_package_graph(pkg) != 0) {
+        free_loaded(pkg);
+        return 1;
+    }
     const char *profile_name =
         opts->profile ? opts->profile : (opts->release ? "release" : "dev");
-    char error[512];
     if (resolve_profile(pkg->manifest, profile_name, profile, error,
                         sizeof(error)) != 0) {
         errorf("%s", error);
@@ -603,7 +976,7 @@ int cfpkg_cmd_build(int argc, char **argv, const char *argv0) {
     char *cfabric_path = NULL;
     int status = prepare_build(&opts, argv0, &pkg, &profile, &cfabric_path);
     if (status != 0) return status;
-    status = do_build(pkg.manifest, &profile, cfabric_path, NULL);
+    status = do_build(pkg.manifest, &profile, &pkg.graph, cfabric_path, NULL);
     free(cfabric_path);
     free_loaded(&pkg);
     return status;
@@ -630,7 +1003,8 @@ int cfpkg_cmd_run(int argc, char **argv, const char *argv0) {
     int status = prepare_build(&opts, argv0, &pkg, &profile, &cfabric_path);
     if (status != 0) return status;
     char *artifact = NULL;
-    status = do_build(pkg.manifest, &profile, cfabric_path, &artifact);
+    status = do_build(pkg.manifest, &profile, &pkg.graph, cfabric_path,
+                      &artifact);
     free(cfabric_path);
     free_loaded(&pkg);
     if (status != 0) return status;

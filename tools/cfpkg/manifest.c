@@ -256,14 +256,11 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
     if (kind_entry) {
         manifest->kind = take_string(ctx, kind_entry->value, "package.kind");
         if (!manifest->kind) return 0;
-        if (strcmp(manifest->kind, "bin") != 0) {
-            if (strcmp(manifest->kind, "lib") == 0)
-                fail(ctx, kind_entry->value->line, kind_entry->value->column,
-                     "package kind 'lib' is not supported yet (library packages arrive in M2)");
-            else
-                fail(ctx, kind_entry->value->line, kind_entry->value->column,
-                     "invalid package kind '%s' (expected 'bin')",
-                     manifest->kind);
+        if (strcmp(manifest->kind, "bin") != 0 &&
+            strcmp(manifest->kind, "lib") != 0) {
+            fail(ctx, kind_entry->value->line, kind_entry->value->column,
+                 "invalid package kind '%s' (expected 'bin' or 'lib')",
+                 manifest->kind);
             return 0;
         }
     } else {
@@ -362,6 +359,145 @@ static int validate_bin(Ctx *ctx, const CfPkgTomlValue *root,
     fail(ctx, bin_entry->line, bin_entry->column,
          "bin must be a table ([bin]) or an array of tables ([[bin]])");
     return 0;
+}
+
+
+static int validate_lib(Ctx *ctx, const CfPkgTomlValue *root,
+                        CfPkgManifest *manifest) {
+    manifest->lib_name = dup_string(manifest->name, strlen(manifest->name));
+    manifest->lib_path = dup_string("src/lib.rs", strlen("src/lib.rs"));
+    if (!manifest->lib_name || !manifest->lib_path) {
+        fail(ctx, 1, 1, "out of memory");
+        return 0;
+    }
+    CfPkgTomlEntry *lib_entry = find_entry(root, "lib");
+    if (!lib_entry) return 1;
+    if (lib_entry->value->kind != CFPKG_TOML_TABLE) {
+        fail(ctx, lib_entry->line, lib_entry->column, "[lib] must be a table");
+        return 0;
+    }
+    const CfPkgTomlValue *lib = lib_entry->value;
+    static const char *allowed[] = {"name", "path", NULL};
+    for (size_t i = 0; i < lib->as.table.count; i++) {
+        CfPkgTomlEntry *entry = &lib->as.table.entries[i];
+        int ok = 0;
+        for (size_t j = 0; allowed[j]; j++) {
+            if (entry->key_len == strlen(allowed[j]) &&
+                !memcmp(entry->key, allowed[j], entry->key_len)) {
+                ok = 1;
+                break;
+            }
+        }
+        if (!ok) {
+            fail(ctx, entry->line, entry->column, "unknown key 'lib.%.*s'",
+                 (int)entry->key_len, entry->key);
+            return 0;
+        }
+    }
+    CfPkgTomlEntry *name_entry = find_entry(lib, "name");
+    if (name_entry) {
+        char *name = take_string(ctx, name_entry->value, "lib.name");
+        if (!name) return 0;
+        if (!cfpkg_valid_package_name(name)) {
+            fail(ctx, name_entry->value->line, name_entry->value->column,
+                 "invalid library name '%s'", name);
+            free(name);
+            return 0;
+        }
+        free(manifest->lib_name);
+        manifest->lib_name = name;
+    }
+    CfPkgTomlEntry *path_entry = find_entry(lib, "path");
+    if (path_entry) {
+        char *path = take_string(ctx, path_entry->value, "lib.path");
+        if (!path) return 0;
+        if (!valid_relative_path(path)) {
+            fail(ctx, path_entry->value->line, path_entry->value->column,
+                 "invalid library path '%s' (must be a relative path inside the package)",
+                 path);
+            free(path);
+            return 0;
+        }
+        free(manifest->lib_path);
+        manifest->lib_path = path;
+    }
+    return 1;
+}
+
+static int validate_dependencies(Ctx *ctx, const CfPkgTomlValue *root,
+                                 CfPkgManifest *manifest) {
+    CfPkgTomlEntry *deps_entry = find_entry(root, "dependencies");
+    if (!deps_entry) return 1;
+    if (deps_entry->value->kind != CFPKG_TOML_TABLE) {
+        fail(ctx, deps_entry->line, deps_entry->column,
+             "dependencies must be a table");
+        return 0;
+    }
+    const CfPkgTomlValue *deps = deps_entry->value;
+    if (!deps->as.table.count) return 1;
+    manifest->dependencies = (CfPkgDependency *)calloc(
+        deps->as.table.count, sizeof(*manifest->dependencies));
+    if (!manifest->dependencies) {
+        fail(ctx, 1, 1, "out of memory");
+        return 0;
+    }
+    for (size_t i = 0; i < deps->as.table.count; i++) {
+        CfPkgTomlEntry *entry = &deps->as.table.entries[i];
+        char *dep_name = dup_string(entry->key, entry->key_len);
+        if (!dep_name) {
+            fail(ctx, 1, 1, "out of memory");
+            return 0;
+        }
+        if (!cfpkg_valid_package_name(dep_name)) {
+            fail(ctx, entry->line, entry->column,
+                 "invalid dependency name '%.*s'", (int)entry->key_len,
+                 entry->key);
+            free(dep_name);
+            return 0;
+        }
+        if (entry->value->kind != CFPKG_TOML_TABLE) {
+            fail(ctx, entry->line, entry->column,
+                 "dependency '%s' must be a table with a path key", dep_name);
+            free(dep_name);
+            return 0;
+        }
+        const CfPkgTomlValue *dep = entry->value;
+        for (size_t j = 0; j < dep->as.table.count; j++) {
+            CfPkgTomlEntry *field = &dep->as.table.entries[j];
+            if (!(field->key_len == 4 && !memcmp(field->key, "path", 4))) {
+                fail(ctx, field->line, field->column,
+                     "unknown key 'dependencies.%s.%.*s' (only path dependencies are supported)",
+                     dep_name, (int)field->key_len, field->key);
+                free(dep_name);
+                return 0;
+            }
+        }
+        CfPkgTomlEntry *path_entry = find_entry(dep, "path");
+        if (!path_entry) {
+            fail(ctx, entry->line, entry->column,
+                 "dependency '%s' is missing a path", dep_name);
+            free(dep_name);
+            return 0;
+        }
+        char *path = take_string(ctx, path_entry->value,
+                                 "dependency path");
+        if (!path) {
+            free(dep_name);
+            return 0;
+        }
+        if (!path[0]) {
+            fail(ctx, path_entry->value->line, path_entry->value->column,
+                 "dependency '%s' has an empty path", dep_name);
+            free(dep_name);
+            free(path);
+            return 0;
+        }
+        CfPkgDependency *slot =
+            &manifest->dependencies[manifest->dependency_count++];
+        slot->name = dep_name;
+        slot->path = path;
+    }
+    return 1;
 }
 
 static int validate_profile_table(Ctx *ctx, const char *profile_name,
@@ -527,28 +663,29 @@ int cfpkg_manifest_parse(const char *source, size_t length,
                  entry->key);
         }
     }
-    CfPkgTomlEntry *lib_entry = find_entry(root, "lib");
-    if (!ctx.failed && lib_entry) {
-        fail(&ctx, lib_entry->line, lib_entry->column,
-             "library packages are not supported yet (library packages arrive in M2)");
-    }
     if (!ctx.failed)
         validate_package(&ctx, root, manifest);
-    if (!ctx.failed)
-        validate_bin(&ctx, root, manifest);
     if (!ctx.failed) {
-        CfPkgTomlEntry *deps = find_entry(root, "dependencies");
-        if (deps) {
-            if (deps->value->kind != CFPKG_TOML_TABLE) {
-                fail(&ctx, deps->line, deps->column,
-                     "dependencies must be a table");
-            } else if (deps->value->as.table.count) {
-                CfPkgTomlEntry *first = &deps->value->as.table.entries[0];
-                fail(&ctx, first->line, first->column,
-                     "dependencies are not supported yet (path dependencies arrive in M2)");
+        if (strcmp(manifest->kind, "lib") == 0) {
+            if (find_entry(root, "bin")) {
+                CfPkgTomlEntry *bin_entry = find_entry(root, "bin");
+                fail(&ctx, bin_entry->line, bin_entry->column,
+                     "bin entries are not allowed in a library package");
+            } else {
+                validate_lib(&ctx, root, manifest);
+            }
+        } else {
+            if (find_entry(root, "lib")) {
+                CfPkgTomlEntry *lib_entry = find_entry(root, "lib");
+                fail(&ctx, lib_entry->line, lib_entry->column,
+                     "[lib] requires kind = \"lib\"");
+            } else {
+                validate_bin(&ctx, root, manifest);
             }
         }
     }
+    if (!ctx.failed)
+        validate_dependencies(&ctx, root, manifest);
     if (!ctx.failed) {
         CfPkgTomlEntry *features = find_entry(root, "features");
         if (features) {
@@ -581,6 +718,13 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
     free(manifest->kind);
     free(manifest->bin_name);
     free(manifest->bin_path);
+    free(manifest->lib_name);
+    free(manifest->lib_path);
+    for (size_t i = 0; i < manifest->dependency_count; i++) {
+        free(manifest->dependencies[i].name);
+        free(manifest->dependencies[i].path);
+    }
+    free(manifest->dependencies);
     for (size_t i = 0; i < manifest->profile_count; i++)
         free_profile(&manifest->profiles[i]);
     free(manifest->profiles);

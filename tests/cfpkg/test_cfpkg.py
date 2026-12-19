@@ -235,11 +235,13 @@ def test_build_failures():
          "invalid package version"),
         ("[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlanguage = \"python\"\n",
          "unsupported language"),
-        ("[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlanguage = \"rust\"\nkind = \"lib\"\n",
-         "not supported yet"),
         (simple_manifest(extra="edition = \"2021\"\n"), "unknown key 'package.edition'"),
-        (simple_manifest(extra="[dependencies]\nutil = { path = \"../util\" }\n"),
-         "dependencies are not supported yet"),
+        (simple_manifest(extra="[lib]\nname = \"demo\"\n"),
+         "[lib] requires kind = \"lib\""),
+        (simple_manifest(extra="[dependencies]\nutil = { path = \"../util\", version = \"1\" }\n"),
+         "unknown key 'dependencies.util.version'"),
+        (simple_manifest(extra="[dependencies]\nutil = \"../util\"\n"),
+         "must be a table with a path key"),
         (simple_manifest(extra="[features]\nffi = []\n"), "features are not supported yet"),
         (simple_manifest(extra="[profile.dev]\nopt = 1\n"), "unknown key 'profile.dev.opt'"),
         (simple_manifest("demo", "[[bin]]\npath = \"../main.rs\"\n"),
@@ -272,6 +274,134 @@ def test_build_failures():
         assert res.returncode != 0
         assert res.stderr, "expected compiler diagnostics"
         assert not (tmp / "target" / "host" / "dev" / "bin" / "demo").exists()
+
+
+def write_lib(root, name, source, deps=""):
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "src").mkdir(exist_ok=True)
+    manifest = (
+        "[package]\n"
+        f'name = "{name}"\n'
+        'version = "0.1.0"\n'
+        'language = "rust"\n'
+        'kind = "lib"\n'
+        + deps
+    )
+    (root / "cfabric.toml").write_text(manifest)
+    (root / "src" / "lib.rs").write_text(source)
+
+
+def write_app(root, name, source, deps=""):
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "src").mkdir(exist_ok=True)
+    manifest = (
+        "[package]\n"
+        f'name = "{name}"\n'
+        'version = "0.1.0"\n'
+        'language = "rust"\n'
+        'kind = "bin"\n'
+        + deps
+    )
+    (root / "cfabric.toml").write_text(manifest)
+    (root / "src" / "main.rs").write_text(source)
+
+
+def test_path_dependencies_and_crate_namespaces():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        base = tmp / "base"
+        util = tmp / "util"
+        app = tmp / "app"
+        write_lib(
+            base,
+            "base",
+            """
+pub fn shared() -> i32 { 2 }
+pub mod inner {
+    pub fn val() -> i32 { 3 }
+}
+fn secret() -> i32 { 99 }
+""",
+        )
+        write_lib(
+            util,
+            "util",
+            """
+use base::inner::val;
+pub fn shared() -> i32 { 7 }
+pub fn combine(x: i32) -> i32 { x + val() + base::shared() + self::shared() }
+""",
+            deps='\n[dependencies]\nbase = { path = "../base" }\n',
+        )
+        write_app(
+            app,
+            "app",
+            """
+use util::combine;
+use util::shared as util_shared;
+fn main() -> i32 {
+    println!("{}", combine(10) + base::shared() + util_shared());
+    0
+}
+""",
+            deps='\n[dependencies]\nutil = { path = "../util" }\nbase = { path = "../base" }\n',
+        )
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "31\n", repr(res.stdout)
+        graph = app / "target" / "cfg" / "rust-crates.txt"
+        assert graph.is_file()
+        graph_text = graph.read_text()
+        assert "root app" in graph_text
+        assert "dep util base" in graph_text
+        assert "dep app util" in graph_text
+
+        # Library packages cannot be built as the root entry.
+        res = run(["build"], cwd=base)
+        assert res.returncode != 0
+        assert "cannot build a library package as the root" in res.stderr
+
+        # Cross-crate privacy.
+        write_app(
+            app,
+            "app",
+            "use base::secret;\nfn main() -> i32 { println!(\"{}\", secret()); 0 }\n",
+            deps='\n[dependencies]\nbase = { path = "../base" }\n',
+        )
+        res = run(["build"], cwd=app)
+        assert res.returncode != 0
+        assert "private" in res.stderr, res.stderr
+
+        # Transitive crates are not directly importable.
+        write_app(
+            app,
+            "app",
+            "use base::shared;\nfn main() -> i32 { println!(\"{}\", shared()); 0 }\n",
+            deps='\n[dependencies]\nutil = { path = "../util" }\n',
+        )
+        res = run(["build"], cwd=app)
+        assert res.returncode != 0
+        assert "not a dependency" in res.stderr, res.stderr
+
+        # Invalid dependency path.
+        write_app(
+            app,
+            "app",
+            "fn main() -> i32 { 0 }\n",
+            deps='\n[dependencies]\nbase = { path = "../missing" }\n',
+        )
+        res = run(["build"], cwd=app)
+        assert res.returncode != 0
+        assert "is not a directory" in res.stderr, res.stderr
+
+        # Dependency cycles are diagnosed.
+        write_lib(base, "base", "pub fn shared() -> i32 { 2 }\n",
+                  deps='\n[dependencies]\nutil = { path = "../util" }\n')
+        write_app(app, "app", "fn main() -> i32 { 0 }\n",
+                  deps='\n[dependencies]\nutil = { path = "../util" }\n')
+        res = run(["build"], cwd=app)
+        assert res.returncode != 0
+        assert "cycle" in res.stderr, res.stderr
 
 
 def test_profile_options():
@@ -357,6 +487,7 @@ def main():
         test_init_preserves_source,
         test_build_from_subdirectory,
         test_build_failures,
+        test_path_dependencies_and_crate_namespaces,
         test_profile_options,
         test_language_without_provider,
         test_cfabric_override_and_run_args,
