@@ -1776,6 +1776,74 @@ static RsExpr *parse_primary(RsParser *p) {
             return blk;
         }
         if (cur(p)->kind == RS_TOK_BANG &&
+            tok.text_len == 9 && memcmp(tok.text, "array_vec", 9) == 0) {
+            RsArena *arena = &p->mod->arena;
+            advance(p);
+            RsTokKind close = (cur(p)->kind == RS_TOK_LBRACKET) ? RS_TOK_RBRACKET : RS_TOK_RPAREN;
+            if (close == RS_TOK_RBRACKET) advance(p);
+            else expect(p, RS_TOK_LPAREN);
+            int av_sid = -1, av_esid = -1;
+            RsTypeKind av_ety = RS_TY_INFER;
+            size_t av_alen = 0;
+            RsTypeKind av_ty = parse_type_full(p, &av_sid, &av_ety, &av_esid, &av_alen);
+            const char *av_tmp = cp_temp_name(arena, "av");
+            RsExpr *blk = cp_unit(arena, tok.span);
+            blk->type = RS_TY_INFER;
+            /* Resolve ArrayVec<[T; N]>::new() */
+            int tpl_sid = rs_find_struct(p->mod, "ArrayVec", 8);
+            if (tpl_sid < 0) {
+                RsMgResolved r;
+                char err[192];
+                const char *segs[1] = { "ArrayVec" };
+                size_t lens[1] = { 8 };
+                if (mg_lookup_path(s_parse_module_id, segs, lens, 1, &r, err, sizeof(err)) > 0 &&
+                    r.kind == RS_MG_ITEM_STRUCT)
+                    tpl_sid = rs_find_struct(p->mod, r.mangled, r.mlen);
+            }
+            int inst_sid = tpl_sid;
+            if (tpl_sid >= 0 && p->mod->structs[tpl_sid].type_param_count == 1) {
+                RsTypeKind a0[1] = { av_ty };
+                int s0[1] = { av_sid };
+                size_t c0[1] = { 0 };
+                s_last_arg_arr_lens[0] = av_alen;
+                s_last_arg_elem_types[0] = av_ety;
+                s_last_arg_elem_sids[0] = av_esid;
+                inst_sid = instantiate_generic_struct(p->mod, tpl_sid, a0, s0, c0, 1, tok.span);
+            }
+            RsExpr *new_call = rs_new_expr(arena, RS_EXPR_PATH, tok.span);
+            new_call->u.path.type_name = (inst_sid >= 0) ? p->mod->structs[inst_sid].name : "ArrayVec";
+            new_call->u.path.type_len = (inst_sid >= 0) ? p->mod->structs[inst_sid].name_len : 8;
+            new_call->u.path.member = "new";
+            new_call->u.path.member_len = 3;
+            new_call->u.path.is_call = true;
+            new_call->struct_id = -1;
+            RsStmt *let_s = cp_let_stmt(arena, av_tmp, new_call, tok.span);
+            let_s->u.let_s.is_mut = true;
+            if (inst_sid >= 0) {
+                let_s->u.let_s.type = RS_TY_STRUCT;
+                let_s->u.let_s.struct_id = inst_sid;
+            }
+            rs_block_push(arena, &blk->u.if_expr.then_blk, let_s);
+            if (match(p, RS_TOK_FATARROW)) {
+                while (cur(p)->kind != close && cur(p)->kind != RS_TOK_EOF) {
+                    RsExpr *elem = parse_expr(p);
+                    RsExpr *pc = rs_new_expr(arena, RS_EXPR_METHOD_CALL, tok.span);
+                    pc->u.method_call.receiver = cp_var_expr(arena, av_tmp, tok.span);
+                    pc->u.method_call.name = "push";
+                    pc->u.method_call.name_len = 4;
+                    pc->u.method_call.recv_struct_id = -1;
+                    rs_expr_list_push(arena, &pc->u.method_call.args, elem);
+                    RsStmt *ps = rs_new_stmt(arena, RS_STMT_EXPR, tok.span);
+                    ps->u.expr = pc;
+                    rs_block_push(arena, &blk->u.if_expr.then_blk, ps);
+                    if (!match(p, RS_TOK_COMMA)) break;
+                }
+            }
+            expect(p, close);
+            blk->u.if_expr.then_blk.tail = cp_var_expr(arena, av_tmp, tok.span);
+            return blk;
+        }
+        if (cur(p)->kind == RS_TOK_BANG &&
             tok.text_len == 3 && memcmp(tok.text, "env", 3) == 0) {
             advance(p);
             expect(p, RS_TOK_LPAREN);
@@ -4799,7 +4867,10 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                             break;
                         }
                     }
-                    if (matched < 0) continue;
+                    if (matched < 0) {
+                        mb_grow_copy(&out, &olen, &ocap, is, (size_t)(p - is));
+                        continue;
+                    }
                     const RsMacroRule *r = &rules[matched];
                     /* Expand body substituting $param -> arg */
                     const char *bp = r->body;
