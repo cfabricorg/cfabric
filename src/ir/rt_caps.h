@@ -125,6 +125,7 @@ typedef enum {
     CF_RT_CAP_FIBER_CREATE,/* create a fiber over an owned stack/context */
     CF_RT_CAP_FIBER_RESUME,/* switch into a fiber */
     CF_RT_CAP_FIBER_YIELD, /* switch back to the resumer */
+    CF_RT_CAP_FIBER_SWITCH,/* symmetric switch to a fiber (or main) */
     CF_RT_CAP_FIBER_DONE,  /* whether a fiber has completed */
     CF_RT_CAP_FIBER_FREE,  /* release a fiber's stack/context */
     CF_RT_CAP_MAP_CREATE,  /* create an insertion-ordered byte-cell map */

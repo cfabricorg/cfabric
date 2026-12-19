@@ -143,9 +143,14 @@ Supported:
   explicit lengths.
 - Custom `toString` getters used by printing objects and string interpolation;
   a static `toString` is used when printing a class value.
-- Wren validation limits: 16 method/subscript parameters, 64-character method
-  and variable names, duplicate/static constructor diagnostics, semicolon
-  rejection, and operator `is(_)` dispatch.
+- Wren validation limits: 16 method/subscript parameters, 64-character method,
+  variable and class names (reported on every offending declaration), 255
+  fields per class including inherited fields (`Class 'X' may not have more
+  than 255 fields, including inherited ones.` at class definition), 65,536
+  unique constants per function, 8 interpolation nesting levels, and Wren's
+  `Too much code to jump over.` jump-distance diagnostic for oversized
+  `if`/`while`/`for` bodies; duplicate/static constructor diagnostics,
+  semicolon rejection, and operator `is(_)` dispatch.
 - Class and method attributes: `#!name`, `#!name = literal`,
   `#!group(key = literal, ...)` and compile-only `#name` directives, exposed
   through `Class.attributes.self` and `Class.attributes.methods` with Wren's
@@ -158,10 +163,17 @@ Supported:
   `List.add(_)` / `count`, and `Map.containsKey(_)` / `count`. Map keys support
   numbers, strings, booleans, `null` and identity; map order is insertion order.
 - Fibers: `Fiber.new {|arg| ... }` (zero or one parameter), `Fiber.yield(value)`
-  / `Fiber.yield()`, `fiber.call(...)`, `fiber.isDone`, and `instance of Fiber`
-  printing. Yielded/resumed values and completion (`null` on finish after the
-  final value) follow hosted Wren; calling a finished fiber or yielding outside
-  a fiber is a runtime error (exit 70). `Fiber.abort` is outside the slice.
+  / `Fiber.yield()`, `Fiber.current`, `Fiber.suspend()`, `fiber.call(...)`,
+  `fiber.try(...)`, `fiber.transfer(...)`, `fiber.transferError(_)`,
+  `fiber.isDone`, `fiber.error`, and `instance of Fiber` printing. Yielded,
+  transferred, resumed and completion values follow hosted Wren, including
+  direct/indirect re-entry errors, aborted/finished fiber checks, root-fiber
+  restrictions, transfer chains that stop cleanly when an uncalled fiber
+  completes, and `try` catching errors returned through a nested call or
+  transfer chain while intermediate fibers are marked aborted. `Fiber.abort`
+  accepts arbitrary error values (`null` does not abort); uncaught errors keep
+  Wren's `[error object]` representation. `Fiber.yield` from the root fiber and
+  `Fiber.suspend` stop the program cleanly (exit 0), matching upstream.
 - Closures and upvalues: `Fn.new {|params| ... }` creates a closure; `f.call(...)`
   invokes it (up to 16 arguments, matching Wren's `Fn.call` arities) and
   `f.arity` reports its parameter count. Method calls accept a trailing block
@@ -201,9 +213,10 @@ Supported:
   captured naturally by closures created inside the class. A subclass method
   using the same name gets its own class-scoped field; inherited methods keep
   accessing the defining class's field.
-- `Fiber.abort(error)`: aborts with exit code 70 and the supplied error message
-  (or `[error object]` for non-string values); `Fiber.abort(null)` returns the
-  `Fiber` class value without aborting, matching Wren.
+- Fiber errors and unwinding: runtime failures and `Fiber.abort(error)` raise
+  a value through `Fiber.try`/`transferError`/caller chains; uncaught errors
+  print the supplied string (or `[error object]` for non-string values) with
+  the originating source line and exit 70.
 - First-class ranges `a..b` / `a...b` backed by GC-managed `Range` values:
   `from`, `to`, `min`, `max`, `isInclusive`, `contains(_)`, `count`,
   `toString`/interpolation, value equality/hash for map keys, ascending or
@@ -282,20 +295,20 @@ shared CORE GC unit:
   languages. There are no finalizers or generational barriers yet.
 - Fibers are GC-managed `WrnFiber` objects and use the shared CFabric fiber
   CORE runtime (`CF_RT_GROUP_FIBER`, `cfrt_fiber_*`): creation owns a stack and
-  context, resume/yield switch execution, and cleanup releases the stack/context.
-  Each fiber carries its own dynamic shadow-root stack; switching saves/restores
-  the active root stack and marks the current fiber as a GC root. Suspended
-  fibers keep their root slots, closure, transfer values and caller chain
-  traceable, and residues are scanned both while active and while suspended.
-  Each fiber's initial stack entry uses host POSIX `ucontext` over owned
-  stacks, but steady-state yield/resume switching uses host
-  `_setjmp`/`_longjmp` non-local jumps rather than per-switch `swapcontext`,
-  avoiding the signal-mask/full-context cost (native host only; a custom
-  assembly backend is a later optimization). The runtime wrapper keeps the
-  current fiber as a GC-marked pointer, switches root stacks inline, avoids
-  redundant `cfrt_fiber_done` polls (the fiber entry marks completion before
-  returning), and gives `Fiber.call`/`Fn.call` fast call-site paths in the
-  shared dispatch helper.
+  context, symmetric `cfrt_fiber_switch` switches between called/transferred
+  fibers and the root/main context, and cleanup releases the stack/context.
+  Each fiber carries its own dynamic shadow-root stack, source line, error
+  value, caller link and transfer/start values; switching saves/restores the
+  active root stack and line and marks the current fiber as a GC root. All
+  suspended fibers stay traceable through the fiber registry, and residues are
+  scanned both while active and while suspended. Error propagation walks the
+  Wren caller chain until a `try` fiber catches the value, abandoning the
+  errored stacks without unwinding through C frames. Native host arm64/x64
+  switching uses a compact register/stack stub with pre-seeded stacks; other
+  targets retain the ucontext/setjmp fallback. The runtime wrapper keeps the
+  current fiber as a GC-marked pointer, switches root stacks and line state
+  inline, and gives `Fiber.call`/`Fn.call` fast call-site paths in the shared
+  dispatch helper.
 - Methods and closures whose bodies are proven not to allocate or call code
   (for example field getters/setters and simple literal getters) omit the
   shadow-root prologue/epilogue entirely; bodies that can trigger GC keep the
@@ -314,9 +327,15 @@ shared CORE GC unit:
 - Large generated programs stay within the C frontend's per-unit netlist node
   limit: literal getters share deduplicated constant functions, very large
   method tables are initialized from compact scalar metadata at startup, the
-  symbol-name table is packed into one string blob parsed at startup, and
+  symbol-name table is packed into one string blob parsed at startup,
   expression root temporaries are recycled across statements and branches of a
-  function.
+  function, side-effect-free literal expression statements are omitted, large
+  modules are split into sequential init functions, and very large global sets
+  (`>1024` globals) use one contiguous root-scanned global array with numeric
+  initializer runs collapsed into a loop over a compact constant table. The C
+  preprocessor buffer-growth path preserves already-emitted static-slice text
+  when switching to heap mode so multi-megabyte generated units do not lose
+  their prefix.
 - The native C runtime's boxed operator helpers are small static functions
   rather than branching macros, avoiding per-expression temporary-local growth
   in very large functions while preserving numeric fast paths.
@@ -506,16 +525,20 @@ make test-wren-native
 python3 tests/frontends/wren/test_wren_native.py
 python3 tests/linker/test_hosted_internal.py
 python3 tests/frontends/wren/run_upstream_suite.py --wren-repo /tmp/wren-src --profile wren-native --suite language
+python3 tests/frontends/wren/run_upstream_suite.py --wren-repo /tmp/wren-src --profile wren-native --suite core
+python3 tests/frontends/wren/run_upstream_suite.py --wren-repo /tmp/wren-src --profile wren-native --suite limit
+python3 tests/frontends/wren/run_upstream_suite.py --wren-repo /tmp/wren-src --profile wren-native --suite meta
+python3 tests/frontends/wren/run_upstream_suite.py --wren-repo /tmp/wren-src --profile wren-native --suite random
 ```
 
 The upstream harness supports `--profile wren-native` (and `--gc-stress`) for
-triaging conformance. Native compile errors use Wren's `[file line N] Error`
-format and exit code 65; runtime errors use Wren's exact `... does not
-implement '...'` / inheritance messages with `[file line N] in (script)`
-stack frames and exit code 70, including deferred module load/compile failures.
-Remaining upstream failures are slice differences (newline-sensitive grammar,
-nested classes, attributes, strict `if`/`while` bool conditions) or broader
-runtime features.
+triaging conformance. The pinned upstream `language` (365), `core` (418),
+`limit` (17), `meta` (6) and `random` (19) suites pass through the native
+profile. Native compile errors use Wren's `[file line N] Error` format and
+exit code 65; runtime errors use Wren's exact `... does not implement '...'` /
+inheritance messages with `[file line N] in (script)` stack frames and exit
+code 70, including deferred module load/compile failures and fiber unwind
+errors.
 
 The test runs each differential program through both `--lang=wrenvm` (hosted
 upstream VM) and `--lang=wren-native` and requires identical stdout. Coverage
@@ -553,7 +576,9 @@ includes:
   closure identity/arity/printing and interpolation inside closure bodies,
 - a closure/cell allocation and retention loop under GC stress,
 - fiber semantics: yield/resume arguments, completion, nested fibers, fibers
-  stored in lists, finished-fiber/outside-fiber runtime errors, and fibers
+  stored in lists, `try` catching runtime errors, aborts carrying arbitrary
+  values, `error`/`isDone`, cross-fiber `transfer` and `transferError`,
+  finished/aborted/re-entry runtime errors, clean root-fiber yield, and fibers
   repeated under GC stress,
 - optional `random` module determinism, ranges, sequence seeding, sampling,
   shuffling, identity equality and standalone `-o` execution,
@@ -599,7 +624,10 @@ includes:
   differential remains within the C frontend netlist node limit,
 - runtime errors returning exit code 70, including `Random` invalid seeds and
   empty samples,
-- compile diagnostics for unsupported constructs and duplicate signatures,
+- compile diagnostics for unsupported constructs, duplicate signatures and
+  Wren frontend limits (long names on every declaration, interpolation nesting,
+  255 fields, oversized jump bodies and function constant limits), plus runtime
+  inherited-field validation and compact large constant/global layouts,
 - rejection of non-native output modes.
 
 Debugging: `CF_WREN_NATIVE_DUMP_C=1 ./cfabric --lang=wren-native file.wren`

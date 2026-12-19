@@ -107,8 +107,64 @@ static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
                                 const char *source, bool is_root,
                                 int line, int col);
 
-static void wrn_mod_load_nested_imports(WrnModuleLoader *l, WModule *mod,
-                                        WStmt *st) {
+static void wrn_mod_load_nested_imports_stmt(WrnModuleLoader *l, WModule *mod,
+                                            WStmt *st);
+
+static void wrn_mod_load_nested_imports_expr(WrnModuleLoader *l, WModule *mod,
+                                             WExpr *e) {
+    if (!e) return;
+    switch (e->kind) {
+        case WE_FN:
+            if (e->as.fn)
+                wrn_mod_load_nested_imports_stmt(l, mod, e->as.fn->body);
+            break;
+        case WE_ASSIGN:
+        case WE_COMPOUND:
+            wrn_mod_load_nested_imports_expr(l, mod, e->as.assign.target);
+            wrn_mod_load_nested_imports_expr(l, mod, e->as.assign.value);
+            break;
+        case WE_BINARY:
+            wrn_mod_load_nested_imports_expr(l, mod, e->as.binary.left);
+            wrn_mod_load_nested_imports_expr(l, mod, e->as.binary.right);
+            break;
+        case WE_UNARY:
+            wrn_mod_load_nested_imports_expr(l, mod, e->as.unary.operand);
+            break;
+        case WE_TERNARY:
+            wrn_mod_load_nested_imports_expr(l, mod, e->as.ternary.cond);
+            wrn_mod_load_nested_imports_expr(l, mod, e->as.ternary.then_e);
+            wrn_mod_load_nested_imports_expr(l, mod, e->as.ternary.else_e);
+            break;
+        case WE_MEMBER:
+            wrn_mod_load_nested_imports_expr(l, mod, e->as.member.obj);
+            break;
+        case WE_CALL:
+            wrn_mod_load_nested_imports_expr(l, mod, e->as.call.callee);
+            for (int i = 0; i < e->as.call.nargs; i++)
+                wrn_mod_load_nested_imports_expr(l, mod, e->as.call.args[i]);
+            break;
+        case WE_LIST:
+            for (int i = 0; i < e->as.list.count; i++)
+                wrn_mod_load_nested_imports_expr(l, mod, e->as.list.items[i]);
+            break;
+        case WE_MAP:
+            for (int i = 0; i < e->as.map.count; i++) {
+                wrn_mod_load_nested_imports_expr(l, mod, e->as.map.keys[i]);
+                wrn_mod_load_nested_imports_expr(l, mod, e->as.map.vals[i]);
+            }
+            break;
+        case WE_INDEX:
+            wrn_mod_load_nested_imports_expr(l, mod, e->as.index.obj);
+            for (int i = 0; i < e->as.index.nindices; i++)
+                wrn_mod_load_nested_imports_expr(l, mod, e->as.index.indices[i]);
+            break;
+        default:
+            break;
+    }
+}
+
+static void wrn_mod_load_nested_imports_stmt(WrnModuleLoader *l, WModule *mod,
+                                            WStmt *st) {
     if (!st) return;
     switch (st->kind) {
         case WS_IMPORT: {
@@ -123,28 +179,52 @@ static void wrn_mod_load_nested_imports(WrnModuleLoader *l, WModule *mod,
         }
         case WS_BLOCK:
             for (int i = 0; i < st->as.block.n; i++)
-                wrn_mod_load_nested_imports(l, mod, st->as.block.items[i]);
+                wrn_mod_load_nested_imports_stmt(l, mod, st->as.block.items[i]);
+            return;
+        case WS_VAR:
+            wrn_mod_load_nested_imports_expr(l, mod, st->as.var.init);
+            return;
+        case WS_EXPR:
+            wrn_mod_load_nested_imports_expr(l, mod, st->as.expr.expr);
             return;
         case WS_IF:
-            wrn_mod_load_nested_imports(l, mod, st->as.ifs.then_s);
-            wrn_mod_load_nested_imports(l, mod, st->as.ifs.else_s);
+            wrn_mod_load_nested_imports_expr(l, mod, st->as.ifs.cond);
+            wrn_mod_load_nested_imports_stmt(l, mod, st->as.ifs.then_s);
+            wrn_mod_load_nested_imports_stmt(l, mod, st->as.ifs.else_s);
             return;
         case WS_WHILE:
-            wrn_mod_load_nested_imports(l, mod, st->as.whiles.body);
+            wrn_mod_load_nested_imports_expr(l, mod, st->as.whiles.cond);
+            wrn_mod_load_nested_imports_stmt(l, mod, st->as.whiles.body);
             return;
         case WS_FOR:
-            wrn_mod_load_nested_imports(l, mod, st->as.fors.body);
+            if (st->as.fors.collection)
+                wrn_mod_load_nested_imports_expr(l, mod, st->as.fors.iterable);
+            else {
+                wrn_mod_load_nested_imports_expr(l, mod, st->as.fors.start);
+                wrn_mod_load_nested_imports_expr(l, mod, st->as.fors.end);
+            }
+            wrn_mod_load_nested_imports_stmt(l, mod, st->as.fors.body);
+            return;
+        case WS_RETURN:
+            wrn_mod_load_nested_imports_expr(l, mod, st->as.ret);
             return;
         case WS_CLASS: {
             WClass *c = st->as.cls;
             if (!c) return;
-            for (int i = 0; i < c->nmethods; i++)
-                wrn_mod_load_nested_imports(l, mod, c->methods[i].body);
+            for (int i = 0; i < c->nmethods; i++) {
+                wrn_mod_load_nested_imports_expr(l, mod, c->methods[i].getter_expr);
+                wrn_mod_load_nested_imports_stmt(l, mod, c->methods[i].body);
+            }
             return;
         }
         default:
             return;
     }
+}
+
+static void wrn_mod_load_nested_imports(WrnModuleLoader *l, WModule *mod,
+                                        WStmt *st) {
+    wrn_mod_load_nested_imports_stmt(l, mod, st);
 }
 
 static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,

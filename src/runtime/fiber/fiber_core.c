@@ -226,6 +226,76 @@ void *cfrt_fiber_yield(void *value) {
     return self->resume_arg;
 }
 
+
+static void *cf_fiber_main_sp = 0;
+static CfFiberJmp cf_fiber_main_jb;
+static void *cf_fiber_main_arg = 0;
+
+/* Symmetric switch into [handle], passing [arg] to the target. A null target
+ * switches back to the original (main) context. Unlike resume/yield, this
+ * keeps each fiber's own resume stack, so fibers can transfer to each other
+ * without maintaining an asymmetric caller tree. */
+void *cfrt_fiber_switch(void *handle, void *arg) {
+    CfFiber *target = (CfFiber *)handle;
+    CfFiber *self = cf_fiber_current;
+    if (cf_fiber_native_mode == 1) {
+        if (target) {
+            target->resume_arg = arg;
+            void *tsp = target->started ? target->yield_sp : target->native_sp;
+            target->started = 1u;
+            cf_fiber_current = target;
+            if (self) {
+                cf_fiber_switch_fn(&self->yield_sp, tsp);
+            } else {
+                cf_fiber_switch_fn(&cf_fiber_main_sp, tsp);
+            }
+        } else {
+            cf_fiber_main_arg = arg;
+            cf_fiber_current = 0;
+            if (!self) abort();
+            cf_fiber_switch_fn(&self->yield_sp, cf_fiber_main_sp);
+        }
+        if (self) return self->resume_arg;
+        return cf_fiber_main_arg;
+    }
+    if (self) {
+        if (_setjmp(&self->yield_jb) == 0) {
+            if (target) {
+                target->resume_arg = arg;
+                cf_fiber_current = target;
+                if (!target->started) {
+                    target->started = 1u;
+                    setcontext(target->ctx);
+                    abort();
+                }
+                _longjmp(&target->yield_jb, 1);
+                abort();
+            } else {
+                cf_fiber_main_arg = arg;
+                cf_fiber_current = 0;
+                _longjmp(&cf_fiber_main_jb, 1);
+                abort();
+            }
+        }
+        return self->resume_arg;
+    }
+    if (_setjmp(&cf_fiber_main_jb) == 0) {
+        if (target) {
+            target->resume_arg = arg;
+            cf_fiber_current = target;
+            if (!target->started) {
+                target->started = 1u;
+                setcontext(target->ctx);
+                abort();
+            }
+            _longjmp(&target->yield_jb, 1);
+            abort();
+        }
+        abort();
+    }
+    return cf_fiber_main_arg;
+}
+
 uint32_t cfrt_fiber_done(void *handle) {
     CfFiber *f = (CfFiber *)handle;
     return f ? f->done : 1u;

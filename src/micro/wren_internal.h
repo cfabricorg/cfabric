@@ -243,6 +243,7 @@ struct WClass {
     bool is_foreign;      /* explicit foreign class declaration */
     bool native_parent_nonclass; /* superclass expression is a non-class literal */
     bool native_parent_builtin;  /* superclass name is a built-in class */
+    bool native_parent_sequence; /* user class inherits built-in Sequence */
     bool native_parent_dynamic;  /* superclass name is a module variable */
     bool native_nested;          /* class declared inside a block/function */
     WLocal *native_local;        /* local binding for a nested class */
@@ -330,6 +331,8 @@ typedef enum {
     WCALL_CTOR,
     WCALL_PRINT,
     WCALL_WRITE,
+    WCALL_PRINTALL,
+    WCALL_WRITEALL,
     WCALL_GC,
     WCALL_SUPER,
     WCALL_FN_NEW,
@@ -413,6 +416,7 @@ struct WStmt {
     } as;
     int native_src_slot;  /* numeric deopt for-loop range temp local slot */
     int native_it_slot;   /* numeric deopt for-loop iterator temp local slot */
+    int native_end_line;  /* line of the closing brace for a block statement */
 };
 
 typedef struct WProgram {
@@ -533,6 +537,7 @@ typedef struct WParser {
     int pos;
     WClass *current_class;
     int loop_depth;
+    int interp_depth;
     bool native_mode;    /* profile-aware parsing for --lang=wren-native */
 } WParser;
 

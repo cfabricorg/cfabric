@@ -498,6 +498,35 @@ System.print(total)
 System.print(fs[5].isDone)
 System.print(fs[5].toString)
 """),
+    ("fibers_try_transfer_errors", 'f start\ny1\nfalse\nnull\nf got 9\n123\ntrue\n123\nw start\nto-main\nw got resume\n7\ng start\nString does not implement \'nope\'.\nString does not implement \'nope\'.\n', r"""
+var f = Fiber.new {
+  System.print("f start")
+  var v = Fiber.yield("y1")
+  System.print("f got " + v.toString)
+  Fiber.abort(123)
+}
+System.print(f.try())
+System.print(f.isDone)
+System.print(f.error)
+System.print(f.try(9))
+System.print(f.isDone)
+System.print(f.error)
+var main = Fiber.current
+var w = Fiber.new {
+  System.print("w start")
+  var got = main.transfer("to-main")
+  System.print("w got " + got.toString)
+  return 7
+}
+System.print(w.transfer())
+System.print(w.call("resume"))
+var g = Fiber.new {
+  System.print("g start")
+  "s".nope
+}
+System.print(g.try())
+System.print(g.error)
+"""),
     ("is_type_tests", '[true, true, true, true, true, true]\n[true, true, true, true, false]\n[true, false, true, true, true, true, true, true, false, true]\n[true, true, false, false, false, false, false]\n[true, true, true, true, true, false, false]\n[true, true, true, true]\n[true, true, true, true, true, true, true]\n[true, true, false, Num]\n[true, true, yes]\n[true, false, true, false]\n', r"""
 class A { construct new() {} }
 class B is A { construct new() {} }
@@ -1662,11 +1691,10 @@ System.print(total)
 
         # Runtime errors use exit 70, like Wren runtime failures.
         runtime_errors = [
-            ('System.print(1 + "x")\n', "operator '+'"),
+            ('System.print(1 + "x")\n', "Right operand must be a number."),
             ("class A { f() {} }\nvar a = 1\na.nope()\n", "does not implement 'nope()'"),
-            ("var f = Fn.new {|x| x}\nf.call()\n", "wrong argument count"),
+            ("var f = Fn.new {|x| x}\nf.call()\n", "Function expects more arguments."),
             ("var f = Fiber.new { 1 }\nSystem.print(f.call())\nf.call()\n", "finished fiber"),
-            ("Fiber.yield(1)\n", "outside a fiber"),
             ("var x = 1\nvar y = 2\nSystem.print(x is y)\n",
              "Right operand must be a class"),
             ('System.print(1.."x")\n', "Right hand side of range must be a number"),
@@ -1719,6 +1747,14 @@ System.print(total)
             if r.returncode != 70 or needle not in r.stderr:
                 print(f"FAIL runtime error: rc={r.returncode} err={r.stderr!r}")
                 return 1
+        # Upstream Wren semantics: yielding from the root fiber stops cleanly.
+        yield_src = os.path.join(tmp, "yield_main.wren")
+        with open(yield_src, "w") as f:
+            f.write("Fiber.yield(1)\nSystem.print(\"unreachable\")\n")
+        ry = run([CFABRIC, "--lang=wren-native", yield_src])
+        if ry.returncode != 0 or ry.stdout != "" or ry.stderr != "":
+            print(f"FAIL yield from main: rc={ry.returncode} out={ry.stdout!r} err={ry.stderr!r}")
+            return 1
         # Runtime diagnostics use Wren's message line and stack-trace format.
         fmt_src = os.path.join(tmp, "runtime_format.wren")
         with open(fmt_src, "w") as f:
@@ -1729,6 +1765,21 @@ System.print(total)
                 not rf.stderr.startswith("Foo does not implement 'missing(_)'.\n") or
                 "runtime_format line 4] in" not in rf.stderr):
             print(f"FAIL runtime error format: rc={rf.returncode} err={rf.stderr!r}")
+            return 1
+        inherited_src = (
+            "class Foo {\n  construct new() {\n" +
+            "".join("    _f%d = %d\n" % (i, i) for i in range(1, 129)) +
+            "  }\n}\nclass Bar is Foo {\n  construct new() {\n    super()\n" +
+            "".join("    _g%d = %d\n" % (i, i) for i in range(1, 129)) +
+            "  }\n}\nvar b = Bar.new()\n")
+        inh_path = os.path.join(tmp, "inherited_fields.wren")
+        with open(inh_path, "w") as f:
+            f.write(inherited_src)
+        ri = run([CFABRIC, "--lang=wren-native", inh_path])
+        if (ri.returncode != 70 or
+                "Class 'Bar' may not have more than 255 fields, including inherited ones."
+                not in ri.stderr):
+            print(f"FAIL inherited field limit: rc={ri.returncode} err={ri.stderr!r}")
             return 1
         print("PASS runtime errors (exit 70)")
 
@@ -1769,6 +1820,14 @@ System.print(total)
             ("method_name_too_long",
              "class Foo {\n  " + "m" * 65 + " { 1 }\n}\n",
              "longer than 64"),
+            ("interpolation_too_deep",
+             'System.print("0 %("1 %("2 %("3 %("4 %("5 %("6 %("7 %("8 %(9)")")")")")")")")")' + "\n",
+             "Interpolation may only nest 8"),
+            ("too_many_fields",
+             "class Foo {\n  construct new() {\n" +
+             "".join("    _f%d = %d\n" % (i, i) for i in range(1, 257)) +
+             "  }\n}\n",
+             "A class can only have 255 fields."),
             ("call_name_too_long",
              "if (false) {\n  0." + "m" * 65 + "\n}\n",
              "longer than 64"),
@@ -1845,6 +1904,9 @@ System.print(total)
             ("super_top_level",
              "super.foo\nsuper\nsuper.foo(\"bar\")\nsuper(\"foo\")\n",
              (1, 2, 3, 4)),
+            ("long_names",
+             "var " + "i" * 65 + " = 1\nclass " + "c" * 65 + " {}\n",
+             (1, 2)),
         ):
             msrc = os.path.join(tmp, label + ".wren")
             with open(msrc, "w") as f:
@@ -1872,6 +1934,31 @@ System.print(total)
                   f"out={rm.stdout!r} err={rm.stderr!r}")
             return 1
         print("PASS disjoint local scopes")
+
+        # Large numeric global initializers and side-effect-free literal
+        # statements stay compact enough for the native backend.
+        many_vars = "".join("var g%d = %d\n" % (i, i) for i in range(1, 1201))
+        many_vars += "System.print(g1200)\n"
+        mv_path = os.path.join(tmp, "many_numeric_globals.wren")
+        with open(mv_path, "w") as f:
+            f.write(many_vars)
+        rv = run([CFABRIC, "--lang=wren-native", mv_path])
+        if rv.returncode != 0 or rv.stdout != "1200\n":
+            print(f"FAIL many numeric globals: rc={rv.returncode} "
+                  f"out={rv.stdout!r} err={rv.stderr!r}")
+            return 1
+        many_lits = "var f = Fn.new {\n" + "".join(
+            "%d\n" % i for i in range(1, 2001)) + "  System.print(77)\n}\n"
+        many_lits += "f.call()\n"
+        ml_path = os.path.join(tmp, "many_literals.wren")
+        with open(ml_path, "w") as f:
+            f.write(many_lits)
+        rl = run([CFABRIC, "--lang=wren-native", ml_path])
+        if rl.returncode != 0 or rl.stdout != "77\n":
+            print(f"FAIL many literal statements: rc={rl.returncode} "
+                  f"out={rl.stdout!r} err={rl.stderr!r}")
+            return 1
+        print("PASS large constant/global layout")
 
         # Native profile is hosted-native only; HLS/Verilog belongs to MicroWren.
         src = os.path.join(tmp, "one.wren")

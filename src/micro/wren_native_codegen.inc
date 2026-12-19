@@ -53,6 +53,7 @@ typedef struct WrnCodegen {
     bool suppress_top_fast;
     int feat_fiber, feat_str_ops, feat_seq, feat_coll_mut, feat_random;
     int feat_vm;
+    int global_array_mode;
     int feat_deopt;
     int emit_mod_id;       /* module id for VM caller-module tracking */
     int emit_vm_track;     /* emit enter/leave around the current function */
@@ -128,8 +129,10 @@ static const char *wrn_init_c(WrnCodegen *g, WMethod *m) {
     return wrng_fmt(g->arena, "wrn_init_%d", m->id);
 }
 static const char *wrn_local_c(WrnCodegen *g, WLocal *l) {
-    return l->is_global ? wrng_fmt(g->arena, "wrn_g%d", l->id)
-                        : wrng_fmt(g->arena, "wrn_v%d", l->id);
+    if (l->is_global)
+        return g->global_array_mode ? wrng_fmt(g->arena, "wrn_gv[%d]", l->id)
+                                    : wrng_fmt(g->arena, "wrn_g%d", l->id);
+    return wrng_fmt(g->arena, "wrn_v%d", l->id);
 }
 
 static void wrn_fast_alias_add(WrnCodegen *g, WLocal *src, WLocal *dst) {
@@ -931,6 +934,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_FEAT_RANDOM %d\n", g->feat_random ? 1 : 0);
     mb_printf(o, "#define WRN_FEAT_VM %d\n", g->feat_vm ? 1 : 0);
     mb_printf(o, "#define WRN_FEAT_DEOPT %d\n", g->feat_deopt ? 1 : 0);
+    mb_printf(o, "#define WRN_PROG_GLOBALS %d\n", g->global_array_mode ? 1 : 0);
     mb_puts(o, "enum {\n");
     for (int i = 0; i < WRN_OP_COUNT; i++)
         mb_printf(o, "    %s = %d,\n", wrn_bc_op_names[i], i);
@@ -1012,6 +1016,43 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_SYM_YIELD_0 %d\n", wrn_sym_id(g->info, "m:yield/0"));
     mb_printf(o, "#define WRN_SYM_YIELD_1 %d\n", wrn_sym_id(g->info, "m:yield/1"));
     mb_printf(o, "#define WRN_SYM_ABORT %d\n", wrn_sym_id(g->info, "m:abort/1"));
+    mb_printf(o, "#define WRN_SYM_CURRENT %d\n", wrn_sym_id(g->info, "g:current"));
+    mb_printf(o, "#define WRN_SYM_ERROR %d\n", wrn_sym_id(g->info, "g:error"));
+    mb_printf(o, "#define WRN_SYM_SUSPEND %d\n", wrn_sym_id(g->info, "m:suspend/0"));
+    mb_printf(o, "#define WRN_SYM_TRY_0 %d\n", wrn_sym_id(g->info, "m:try/0"));
+    mb_printf(o, "#define WRN_SYM_TRY_1 %d\n", wrn_sym_id(g->info, "m:try/1"));
+    mb_printf(o, "#define WRN_SYM_TRANSFER_0 %d\n", wrn_sym_id(g->info, "m:transfer/0"));
+    mb_printf(o, "#define WRN_SYM_TRANSFER_1 %d\n", wrn_sym_id(g->info, "m:transfer/1"));
+    mb_printf(o, "#define WRN_SYM_TRANSFERERROR %d\n", wrn_sym_id(g->info, "m:transferError/1"));
+    mb_printf(o, "#define WRN_SYM_ACOS %d\n", wrn_sym_id(g->info, "g:acos"));
+    mb_printf(o, "#define WRN_SYM_ASIN %d\n", wrn_sym_id(g->info, "g:asin"));
+    mb_printf(o, "#define WRN_SYM_ATAN %d\n", wrn_sym_id(g->info, "g:atan"));
+    mb_printf(o, "#define WRN_SYM_CBRT %d\n", wrn_sym_id(g->info, "g:cbrt"));
+    mb_printf(o, "#define WRN_SYM_COS %d\n", wrn_sym_id(g->info, "g:cos"));
+    mb_printf(o, "#define WRN_SYM_EXP %d\n", wrn_sym_id(g->info, "g:exp"));
+    mb_printf(o, "#define WRN_SYM_FRACTION %d\n", wrn_sym_id(g->info, "g:fraction"));
+    mb_printf(o, "#define WRN_SYM_LOG %d\n", wrn_sym_id(g->info, "g:log"));
+    mb_printf(o, "#define WRN_SYM_LOG2 %d\n", wrn_sym_id(g->info, "g:log2"));
+    mb_printf(o, "#define WRN_SYM_SIN %d\n", wrn_sym_id(g->info, "g:sin"));
+    mb_printf(o, "#define WRN_SYM_SQRT %d\n", wrn_sym_id(g->info, "g:sqrt"));
+    mb_printf(o, "#define WRN_SYM_TAN %d\n", wrn_sym_id(g->info, "g:tan"));
+    mb_printf(o, "#define WRN_SYM_PI %d\n", wrn_sym_id(g->info, "g:pi"));
+    mb_printf(o, "#define WRN_SYM_LARGEST %d\n", wrn_sym_id(g->info, "g:largest"));
+    mb_printf(o, "#define WRN_SYM_SMALLEST %d\n", wrn_sym_id(g->info, "g:smallest"));
+    mb_printf(o, "#define WRN_SYM_MINSAME %d\n", wrn_sym_id(g->info, "g:minSafeInteger"));
+    mb_printf(o, "#define WRN_SYM_MAXSAME %d\n", wrn_sym_id(g->info, "g:maxSafeInteger"));
+    mb_printf(o, "#define WRN_SYM_NAME %d\n", wrn_sym_id(g->info, "g:name"));
+    mb_printf(o, "#define WRN_SYM_SUPERTYPE %d\n", wrn_sym_id(g->info, "g:supertype"));
+    mb_printf(o, "#define WRN_SYM_ATAN_M %d\n", wrn_sym_id(g->info, "m:atan/1"));
+    mb_printf(o, "#define WRN_SYM_CLAMP %d\n", wrn_sym_id(g->info, "m:clamp/2"));
+    mb_printf(o, "#define WRN_SYM_MIN_M %d\n", wrn_sym_id(g->info, "m:min/1"));
+    mb_printf(o, "#define WRN_SYM_MAX_M %d\n", wrn_sym_id(g->info, "m:max/1"));
+    mb_printf(o, "#define WRN_SYM_POW %d\n", wrn_sym_id(g->info, "m:pow/1"));
+    mb_printf(o, "#define WRN_SYM_SAME %d\n", wrn_sym_id(g->info, "m:same/2"));
+    mb_printf(o, "#define WRN_SYM_FROMSTRING %d\n", wrn_sym_id(g->info, "m:fromString/1"));
+    mb_printf(o, "#define WRN_SYM_PRINTALL %d\n", wrn_sym_id(g->info, "m:printAll/1"));
+    mb_printf(o, "#define WRN_SYM_WRITEALL %d\n", wrn_sym_id(g->info, "m:writeAll/1"));
+    mb_printf(o, "#define WRN_SYM_NEW_2 %d\n", wrn_sym_id(g->info, "m:new/2"));
     mb_printf(o, "#define WRN_SYM_NEW_1 %d\n", wrn_sym_id(g->info, "m:new/1"));
     mb_printf(o, "#define WRN_SYM_NEW %d\n", wrn_sym_id(g->info, "m:new/0"));
     mb_printf(o, "#define WRN_SYM_FILLED %d\n", wrn_sym_id(g->info, "m:filled/2"));
@@ -1135,6 +1176,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    int native_kind;\n"
         "    const char **field_names;\n"
         "    void *dyn;\n"
+        "    WrnClass *meta;\n"
         "};\n\n"
         "#define WRN_NATIVE_KIND_RANDOM 1\n"
         "static WrnClass wrn_builtin_object = {\"Object\", 0, 0, 0, 0};\n"
@@ -1159,7 +1201,56 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static WrnClass wrn_builtin_map_value_sequence = {\"MapValueSequence\", &wrn_builtin_sequence, 0, 0, 0};\n"
         "static WrnClass wrn_builtin_map_entry = {\"MapEntry\", &wrn_builtin_object, 0, 0, 0};\n"
         "static WrnClass wrn_builtin_string_byte_sequence = {\"StringByteSequence\", &wrn_builtin_sequence, 0, 0, 0};\n"
-        "static WrnClass wrn_builtin_string_codepoint_sequence = {\"StringCodePointSequence\", &wrn_builtin_sequence, 0, 0, 0};\n\n"
+        "static WrnClass wrn_builtin_string_codepoint_sequence = {\"StringCodePointSequence\", &wrn_builtin_sequence, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_object_meta = {\"Object metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_class_meta = {\"Class metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_class_attrs_meta = {\"ClassAttributes metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_sequence_meta = {\"Sequence metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_num_meta = {\"Num metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_string_meta = {\"String metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_bool_meta = {\"Bool metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_null_meta = {\"Null metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_list_meta = {\"List metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_map_meta = {\"Map metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_range_meta = {\"Range metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_fn_meta = {\"Fn metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_fiber_meta = {\"Fiber metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_system_meta = {\"System metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_map_sequence_meta = {\"MapSequence metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_skip_sequence_meta = {\"SkipSequence metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_take_sequence_meta = {\"TakeSequence metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_where_sequence_meta = {\"WhereSequence metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_map_key_sequence_meta = {\"MapKeySequence metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_map_value_sequence_meta = {\"MapValueSequence metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_map_entry_meta = {\"MapEntry metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_string_byte_sequence_meta = {\"StringByteSequence metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static WrnClass wrn_builtin_string_codepoint_sequence_meta = {\"StringCodePointSequence metaclass\", &wrn_builtin_class, 0, 0, 0};\n"
+        "static void wrn_init_metaclasses(void) {\n"
+        "    wrn_builtin_object.meta = &wrn_builtin_object_meta;\n"
+        "    wrn_builtin_class.meta = &wrn_builtin_class_meta;\n"
+        "    wrn_builtin_class_attrs.meta = &wrn_builtin_class_attrs_meta;\n"
+        "    wrn_builtin_sequence.meta = &wrn_builtin_sequence_meta;\n"
+        "    wrn_builtin_num.meta = &wrn_builtin_num_meta;\n"
+        "    wrn_builtin_string.meta = &wrn_builtin_string_meta;\n"
+        "    wrn_builtin_bool.meta = &wrn_builtin_bool_meta;\n"
+        "    wrn_builtin_null.meta = &wrn_builtin_null_meta;\n"
+        "    wrn_builtin_list.meta = &wrn_builtin_list_meta;\n"
+        "    wrn_builtin_map.meta = &wrn_builtin_map_meta;\n"
+        "    wrn_builtin_range.meta = &wrn_builtin_range_meta;\n"
+        "    wrn_builtin_fn.meta = &wrn_builtin_fn_meta;\n"
+        "    wrn_builtin_fiber.meta = &wrn_builtin_fiber_meta;\n"
+        "    wrn_builtin_system.meta = &wrn_builtin_system_meta;\n"
+        "    wrn_builtin_map_sequence.meta = &wrn_builtin_map_sequence_meta;\n"
+        "    wrn_builtin_skip_sequence.meta = &wrn_builtin_skip_sequence_meta;\n"
+        "    wrn_builtin_take_sequence.meta = &wrn_builtin_take_sequence_meta;\n"
+        "    wrn_builtin_where_sequence.meta = &wrn_builtin_where_sequence_meta;\n"
+        "    wrn_builtin_map_key_sequence.meta = &wrn_builtin_map_key_sequence_meta;\n"
+        "    wrn_builtin_map_value_sequence.meta = &wrn_builtin_map_value_sequence_meta;\n"
+        "    wrn_builtin_map_entry.meta = &wrn_builtin_map_entry_meta;\n"
+        "    wrn_builtin_string_byte_sequence.meta = &wrn_builtin_string_byte_sequence_meta;\n"
+        "    wrn_builtin_string_codepoint_sequence.meta = &wrn_builtin_string_codepoint_sequence_meta;\n"
+        "}\n"
+        "static WrnClass *wrn_metaclass_of(WrnClass *cls) { if (cls == &wrn_builtin_class) return &wrn_builtin_class; if (cls && cls->meta) return cls->meta; return &wrn_builtin_class; }\n\n"
         "struct WrnObj {\n"
         "    WrnClass *cls;\n"
         "    int nfields;\n"
@@ -1188,15 +1279,23 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "                                 WrnVal self, int argc, WrnVal *argv);\n\n"
         "struct WrnFiber {\n"
         "    WrnVal fn;\n"
-        "    WrnVal arg;\n"
         "    WrnVal result;\n"
+        "    WrnVal error;\n"
+        "    WrnVal start_value;\n"
+        "    WrnVal deliver;\n"
         "    WrnVal **root_slots;\n"
         "    size_t root_top;\n"
         "    size_t root_cap;\n"
         "    void *ctx;\n"
         "    int done;\n"
+        "    int started;\n"
+        "    int state;\n"
+        "    int is_root;\n"
+        "    int err_line;\n"
         "    WrnFiber *caller;\n"
-        "};\n\n"
+        "    WrnFiber *all_next;\n"
+        "};\n"
+
         "struct WrnCell {\n"
         "    WrnVal value;\n"
         "};\n\n"
@@ -1273,7 +1372,15 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static const char *const *wrn_err_sym_names = 0;\n"
         "static int wrn_err_sym_count = 0;\n"
         "static WrnVal wrn_class_attributes(WrnClass *cls);\n"
+        "static WrnFiber *wrn_current_fiber = 0;\n"
+        "static WrnFiber *wrn_all_fibers = 0;\n"
+        "#if WRN_FEAT_FIBER\n"
+        "static void wrn_raise_message(const char *msg);\n"
+        "#endif\n"
         "static void wrn_fail(const char *msg) {\n"
+        "#if WRN_FEAT_FIBER\n"
+        "    if (wrn_current_fiber) { wrn_raise_message(msg); return; }\n"
+        "#endif\n"
         "    fprintf(stderr, \"%s\\n\", msg);\n"
         "    fprintf(stderr, \"[%s line %d] in %s\\n\", wrn_err_file, wrn_err_line, wrn_err_func);\n"
         "    exit(70);\n"
@@ -1284,6 +1391,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "}\n"
 
         "static WrnVal wrn_call_op(WrnVal recv, int sym, int argc, WrnVal *args);\n"
+        "static WrnVal wrn_missing_method(WrnVal recv, int sym, int argc);\n"
         "static WrnVal wrn_iterate(WrnVal seq, WrnVal iter);\n"
         "static WrnVal wrn_iterator_value(WrnVal seq, WrnVal iter);\n"
         "static int wrn_truthy(WrnVal v);\n\n"
@@ -1292,11 +1400,6 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static WrnVal **wrn_root_slots = 0;\n"
         "static size_t wrn_root_top = 0;\n"
         "static size_t wrn_root_cap = 0;\n"
-        "static WrnVal **wrn_main_root_slots = 0;\n"
-        "static size_t wrn_main_root_top = 0;\n"
-        "static size_t wrn_main_root_cap = 0;\n"
-        "static int wrn_main_roots_saved = 0;\n"
-        "static WrnFiber *wrn_current_fiber = 0;\n"
         "static void *wrn_gc_heap = 0;\n"
         "static void wrn_root_grow(void) {\n"
         "    size_t ncap = wrn_root_cap ? wrn_root_cap * 2 : 64;\n"
@@ -1307,30 +1410,6 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    wrn_root_slots = ns;\n"
         "    wrn_root_cap = ncap;\n"
         "}\n"
-        "#if WRN_FEAT_FIBER\n"
-        "static void wrn_roots_save_main(void) {\n"
-        "    wrn_main_root_slots = wrn_root_slots;\n"
-        "    wrn_main_root_top = wrn_root_top;\n"
-        "    wrn_main_root_cap = wrn_root_cap;\n"
-        "    wrn_main_roots_saved = 1;\n"
-        "}\n"
-        "static void wrn_roots_load_main(void) {\n"
-        "    wrn_root_slots = wrn_main_root_slots;\n"
-        "    wrn_root_top = wrn_main_root_top;\n"
-        "    wrn_root_cap = wrn_main_root_cap;\n"
-        "    wrn_main_roots_saved = 0;\n"
-        "}\n"
-        "static void wrn_roots_save_fiber(WrnFiber *f) {\n"
-        "    f->root_slots = wrn_root_slots;\n"
-        "    f->root_top = wrn_root_top;\n"
-        "    f->root_cap = wrn_root_cap;\n"
-        "}\n"
-        "static void wrn_roots_load_fiber(WrnFiber *f) {\n"
-        "    wrn_root_slots = f->root_slots;\n"
-        "    wrn_root_top = f->root_top;\n"
-        "    wrn_root_cap = f->root_cap;\n"
-        "}\n"
-        "#endif\n"
         "static void wrn_root_push(WrnVal *slot) {\n"
         "    if (wrn_root_top >= wrn_root_cap) wrn_root_grow();\n"
         "    wrn_root_slots[wrn_root_top++] = slot;\n"
@@ -1342,6 +1421,14 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    wrn_gc_globals = roots;\n"
         "    wrn_gc_nglobals = count;\n"
         "}\n"
+        "#if WRN_PROG_GLOBALS\n"
+        "static WrnVal *wrn_prog_globals = 0;\n"
+        "static int wrn_prog_nglobals = 0;\n"
+        "static void wrn_gc_set_prog_globals(WrnVal *globals, int count) {\n"
+        "    wrn_prog_globals = globals;\n"
+        "    wrn_prog_nglobals = count;\n"
+        "}\n"
+        "#endif\n"
         "static void wrn_gc_mark_val(WrnVal v) {\n"
         "    if (v.tag == WRV_OBJ && v.u.obj) cfrt_gc_mark(wrn_gc_heap, v.u.obj);\n"
         "    else if (v.tag == WRV_STR && v.u.str) cfrt_gc_mark(wrn_gc_heap, v.u.str);\n"
@@ -1385,11 +1472,19 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    } else if (kind == WRN_GC_FIBER) {\n"
         "        WrnFiber *f = (WrnFiber *)obj;\n"
         "        wrn_gc_mark_val(f->fn);\n"
-        "        wrn_gc_mark_val(f->arg);\n"
         "        wrn_gc_mark_val(f->result);\n"
+        "        wrn_gc_mark_val(f->error);\n"
+        "        wrn_gc_mark_val(f->start_value);\n"
+        "        wrn_gc_mark_val(f->deliver);\n"
         "        if (f->caller) cfrt_gc_mark(wrn_gc_heap, f->caller);\n"
-        "        for (size_t i = 0; i < f->root_top; i++) {\n"
-        "            if (f->root_slots[i]) wrn_gc_mark_val(*f->root_slots[i]);\n"
+        "        if (f == wrn_current_fiber) {\n"
+        "            for (size_t i = 0; i < wrn_root_top; i++) {\n"
+        "                if (wrn_root_slots[i]) wrn_gc_mark_val(*wrn_root_slots[i]);\n"
+        "            }\n"
+        "        } else {\n"
+        "            for (size_t i = 0; i < f->root_top; i++) {\n"
+        "                if (f->root_slots[i]) wrn_gc_mark_val(*f->root_slots[i]);\n"
+        "            }\n"
         "        }\n"
         "    } else if (kind == WRN_GC_SEQ) {\n"
         "        WrnSeq *s = (WrnSeq *)obj;\n"
@@ -1427,12 +1522,15 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static void wrn_gc_scan_roots(void *ctx) {\n"
         "    (void)ctx;\n"
         "    for (int i = 0; i < wrn_gc_nglobals; i++) wrn_gc_mark_val(*wrn_gc_globals[i]);\n"
-        "    for (size_t i = 0; i < wrn_root_top; i++) wrn_gc_mark_val(*wrn_root_slots[i]);\n"
-        "    if (wrn_main_roots_saved) {\n"
-        "        for (size_t i = 0; i < wrn_main_root_top; i++)\n"
-        "            wrn_gc_mark_val(*wrn_main_root_slots[i]);\n"
+        "#if WRN_PROG_GLOBALS\n"
+        "    for (int i = 0; i < wrn_prog_nglobals; i++) wrn_gc_mark_val(wrn_prog_globals[i]);\n"
+        "#endif\n"
+        "    for (size_t i = 0; i < wrn_root_top; i++) {\n"
+        "        if (wrn_root_slots[i]) wrn_gc_mark_val(*wrn_root_slots[i]);\n"
         "    }\n"
         "    if (wrn_current_fiber) cfrt_gc_mark(wrn_gc_heap, wrn_current_fiber);\n"
+        "    for (WrnFiber *wf = wrn_all_fibers; wf; wf = wf->all_next)\n"
+        "        cfrt_gc_mark(wrn_gc_heap, wf);\n"
         "#if WRN_FEAT_VM\n"
         "    wrn_vm_scan_roots();\n"
         "#endif\n"
@@ -1460,6 +1558,36 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    WrnVal v = wrn_null(); v.tag = WRV_STR; v.u.str = str; return v;\n"
         "}\n"
         "static WrnVal wrn_str(const char *s) { return wrn_str_n(s, strlen(s)); }\n"
+        "static void wrn_format_num(double x, char *buf, size_t cap) {\n"
+        "    if (isnan(x)) snprintf(buf, cap, \"nan\");\n"
+        "    else if (isinf(x)) snprintf(buf, cap, x < 0 ? \"-infinity\" : \"infinity\");\n"
+        "    else snprintf(buf, cap, \"%.14g\", x);\n"
+        "}\n"
+        "static WrnVal wrn_num_from_string(WrnVal v) {\n"
+        "    if (v.tag != WRV_STR || !v.u.str) wrn_fail(\"Argument must be a string.\");\n"
+        "    const char *s = v.u.str->chars; size_t n = v.u.str->length;\n"
+        "    size_t a = 0, b = n;\n"
+        "    while (a < b && (s[a] == ' ' || s[a] == '\\t' || s[a] == '\\r' || s[a] == '\\n')) a++;\n"
+        "    while (b > a && (s[b-1] == ' ' || s[b-1] == '\\t' || s[b-1] == '\\r' || s[b-1] == '\\n')) b--;\n"
+        "    if (a >= b) return wrn_null();\n"
+        "    size_t len = b - a;\n"
+        "    size_t i = 0; bool digits = false;\n"
+        "    if (s[a+i] == '+' || s[a+i] == '-') i++;\n"
+        "    while (i < len && s[a+i] >= '0' && s[a+i] <= '9') { digits = true; i++; }\n"
+        "    if (i < len && s[a+i] == '.') { i++; while (i < len && s[a+i] >= '0' && s[a+i] <= '9') { digits = true; i++; } }\n"
+        "    if (!digits) return wrn_null();\n"
+        "    if (i < len && (s[a+i] == 'e' || s[a+i] == 'E')) {\n"
+        "        i++; if (i < len && (s[a+i] == '+' || s[a+i] == '-')) i++;\n"
+        "        size_t ed = i; while (i < len && s[a+i] >= '0' && s[a+i] <= '9') i++;\n"
+        "        if (i == ed) return wrn_null();\n"
+        "    }\n"
+        "    if (i != len) return wrn_null();\n"
+        "    char *tmp = (char *)malloc(len + 1); if (!tmp) wrn_fail(\"out of memory\");\n"
+        "    memcpy(tmp, s + a, len); tmp[len] = '\\0';\n"
+        "    double d = strtod(tmp, 0); free(tmp);\n"
+        "    if (!isfinite(d)) wrn_fail(\"Number literal is too large.\");\n"
+        "    return wrn_num(d);\n"
+        "}\n"
         "static WrnVal wrn_obj_val(WrnObj *obj) { WrnVal v = {0}; v.tag = WRV_OBJ; v.u.obj = obj; return v; }\n"
         "static WrnVal wrn_class_val(WrnClass *cls) { WrnVal v = {0}; v.tag = WRV_CLASS; v.u.cls = cls; return v; }\n"
         "static WrnVal wrn_list_val(WrnList *l) { WrnVal v = {0}; v.tag = WRV_LIST; v.u.list = l; return v; }\n"
@@ -1613,7 +1741,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    WrnVal v = {0}; v.tag = WRV_FN; v.u.fn = cl; return v;\n"
         "}\n"
         "static WrnVal wrn_fn_as(WrnVal v) {\n"
-        "    if (v.tag != WRV_FN || !v.u.fn) wrn_fail(\"Fn argument expected\");\n"
+        "    if (v.tag != WRV_FN || !v.u.fn) wrn_fail(\"Argument must be a function.\");\n"
         "    return v;\n"
         "}\n"
         "static inline WrnVal wrn_closure_invoke(WrnClosure *cl, int argc, WrnVal *args) {\n"
@@ -1637,17 +1765,49 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    cl->upvals[idx]->value = value; return value;\n"
         "}\n"
         "static inline WrnVal wrn_call_fn(WrnVal recv, int argc, WrnVal *args) {\n"
-        "    if (recv.tag != WRV_FN || !recv.u.fn) wrn_fail(\"Fn expected\");\n"
+        "    if (recv.tag != WRV_FN || !recv.u.fn) {\n"
+        "        int sym = wrn_call_syms[argc <= 16 ? argc : 1];\n"
+        "        return wrn_missing_method(recv, sym, argc);\n"
+        "    }\n"
         "    WrnClosure *cl = recv.u.fn;\n"
-        "    if (argc != cl->arity) wrn_fail(\"function called with wrong argument count\");\n"
+        "    if (argc < cl->arity) wrn_fail(\"Function expects more arguments.\");\n"
         "    size_t wrn_base = wrn_root_top;\n"
         "    wrn_root_push(&recv);\n"
-        "    for (int wrn_ai = 0; wrn_ai < argc; wrn_ai++) wrn_root_push(&args[wrn_ai]);\n"
-        "    WrnVal r = wrn_closure_invoke(cl, argc, args);\n"
+        "    for (int wrn_ai = 0; wrn_ai < cl->arity; wrn_ai++) wrn_root_push(&args[wrn_ai]);\n"
+        "    WrnVal r = wrn_closure_invoke(cl, cl->arity, args);\n"
         "    wrn_root_pop_to(wrn_base);\n"
         "    return r;\n"
         "}\n\n"
         "#if WRN_FEAT_FIBER\n"
+        "#define WRN_FIBER_OTHER 0\n"
+        "#define WRN_FIBER_ROOT 1\n"
+        "#define WRN_FIBER_TRY 2\n"
+        "static int wrn_fiber_has_error(WrnFiber *f) {\n"
+        "    return f && f->error.tag != WRV_NULL;\n"
+        "}\n"
+        "static WrnVal wrn_fiber_switch_to(WrnFiber *to, WrnVal value) {\n"
+        "    WrnFiber *from = wrn_current_fiber;\n"
+        "    if (!from || !to) wrn_fail(\"invalid fiber switch\");\n"
+        "    if (to == from) return value;\n"
+        "    if (!to->started && !to->is_root) {\n"
+        "        to->started = 1;\n"
+        "        to->start_value = value;\n"
+        "    }\n"
+        "    to->deliver = value;\n"
+        "    from->root_slots = wrn_root_slots;\n"
+        "    from->root_top = wrn_root_top;\n"
+        "    from->root_cap = wrn_root_cap;\n"
+        "    from->err_line = wrn_err_line;\n"
+        "    wrn_root_slots = to->root_slots;\n"
+        "    wrn_root_top = to->root_top;\n"
+        "    wrn_root_cap = to->root_cap;\n"
+        "    wrn_err_line = to->err_line;\n"
+        "    wrn_current_fiber = to;\n"
+        "    void *sent = &to->deliver;\n"
+        "    void *got = cfrt_fiber_switch(to->is_root ? 0 : to->ctx, sent);\n"
+        "    wrn_current_fiber = from;\n"
+        "    return got ? *(WrnVal *)got : wrn_null();\n"
+        "}\n"
         "static void *wrn_fiber_entry(void *arg) {\n"
         "    WrnFiber *f = (WrnFiber *)arg;\n"
         "    WrnVal ret = wrn_null();\n"
@@ -1656,7 +1816,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if (arity == 0) {\n"
         "            ret = wrn_call_fn(f->fn, 0, 0);\n"
         "        } else if (arity == 1) {\n"
-        "            WrnVal args[1]; args[0] = f->arg;\n"
+        "            WrnVal args[1];\n"
+        "            args[0] = f->start_value;\n"
         "            ret = wrn_call_fn(f->fn, 1, args);\n"
         "        } else {\n"
         "            wrn_fail(\"Function cannot take more than one parameter.\");\n"
@@ -1664,74 +1825,152 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    }\n"
         "    f->result = ret;\n"
         "    f->done = 1;\n"
-        "    wrn_roots_save_fiber(f);\n"
-        "    return (void *)&f->result;\n"
+        "    WrnFiber *caller = f->caller;\n"
+        "    if (caller) {\n"
+        "        f->caller = 0;\n"
+        "        wrn_fiber_switch_to(caller, ret);\n"
+        "        abort();\n"
+        "    }\n"
+        "    fflush(stdout);\n"
+        "    exit(0);\n"
+        "    return 0;\n"
+        "}\n"
+        "static WrnFiber *wrn_fiber_alloc(WrnVal fn, int is_root) {\n"
+        "    WrnFiber *f = (WrnFiber *)wrn_gc_alloc(sizeof(WrnFiber), WRN_GC_FIBER);\n"
+        "    memset(f, 0, sizeof(WrnFiber));\n"
+        "    f->fn = fn;\n"
+        "    f->result = wrn_null();\n"
+        "    f->error = wrn_null();\n"
+        "    f->start_value = wrn_null();\n"
+        "    f->deliver = wrn_null();\n"
+        "    f->root_slots = 0;\n"
+        "    f->root_top = 0;\n"
+        "    f->root_cap = 0;\n"
+        "    f->ctx = 0;\n"
+        "    f->done = 0;\n"
+        "    f->started = is_root ? 1 : 0;\n"
+        "    f->state = is_root ? WRN_FIBER_ROOT : WRN_FIBER_OTHER;\n"
+        "    f->is_root = is_root;\n"
+        "    f->err_line = 1;\n"
+        "    f->caller = 0;\n"
+        "    f->all_next = wrn_all_fibers;\n"
+        "    wrn_all_fibers = f;\n"
+        "    return f;\n"
+        "}\n"
+        "static void wrn_fiber_init_root(void) {\n"
+        "    WrnFiber *f = wrn_fiber_alloc(wrn_null(), 1);\n"
+        "    wrn_current_fiber = f;\n"
+        "    wrn_err_line = f->err_line;\n"
         "}\n"
         "static WrnVal wrn_fiber_new(WrnVal fn) {\n"
-        "    if (fn.tag != WRV_FN || !fn.u.fn) wrn_fail(\"Fiber.new expects a function.\");\n"
+        "    if (fn.tag != WRV_FN || !fn.u.fn) wrn_fail(\"Argument must be a function.\");\n"
         "    if (fn.u.fn->arity > 1) wrn_fail(\"Function cannot take more than one parameter.\");\n"
-        "    WrnFiber *f = (WrnFiber *)wrn_gc_alloc(sizeof(WrnFiber), WRN_GC_FIBER);\n"
-        "    f->fn = fn; f->arg = wrn_null(); f->result = wrn_null();\n"
-        "    f->root_top = 0; f->root_cap = 16;\n"
-        "    f->root_slots = (WrnVal **)malloc(sizeof(WrnVal *) * 16);\n"
-        "    if (!f->root_slots) wrn_fail(\"out of memory\");\n"
-        "    f->ctx = 0; f->done = 0; f->caller = 0;\n"
+        "    WrnFiber *f = wrn_fiber_alloc(fn, 0);\n"
         "    f->ctx = cfrt_fiber_create((void *)wrn_fiber_entry, f, 0);\n"
         "    if (!f->ctx) wrn_fail(\"out of memory creating fiber\");\n"
         "    return wrn_fiber_val(f);\n"
         "}\n"
-        "static inline WrnVal wrn_fiber_call(WrnVal recv, int argc, WrnVal *args) {\n"
-        "    if (recv.tag != WRV_FIBER || !recv.u.fiber) wrn_fail(\"Fiber expected\");\n"
-        "    WrnFiber *f = recv.u.fiber;\n"
-        "    if (argc > 1) wrn_fail(\"Fiber.call takes at most one argument\");\n"
-        "    if (f->done) wrn_fail(\"Cannot call a finished fiber.\");\n"
-        "    WrnFiber *caller = wrn_current_fiber;\n"
-        "    f->arg = argc > 0 ? args[0] : wrn_null();\n"
-        "    if (!caller) {\n"
-        "        wrn_main_root_slots = wrn_root_slots;\n"
-        "        wrn_main_root_top = wrn_root_top;\n"
-        "        wrn_main_root_cap = wrn_root_cap;\n"
-        "        wrn_main_roots_saved = 1;\n"
+        "static void wrn_print_error_value(WrnVal error) {\n"
+        "    if (error.tag == WRV_STR && error.u.str) {\n"
+        "        fwrite(error.u.str->chars, 1, error.u.str->length, stderr);\n"
+        "        fputc('\\n', stderr);\n"
         "    } else {\n"
-        "        caller->root_slots = wrn_root_slots;\n"
-        "        caller->root_top = wrn_root_top;\n"
-        "        caller->root_cap = wrn_root_cap;\n"
+        "        fprintf(stderr, \"[error object]\\n\");\n"
         "    }\n"
-        "    wrn_root_slots = f->root_slots;\n"
-        "    wrn_root_top = f->root_top;\n"
-        "    wrn_root_cap = f->root_cap;\n"
-        "    f->caller = caller;\n"
-        "    wrn_current_fiber = f;\n"
-        "    void *out = cfrt_fiber_resume(f->ctx, (void *)&f->arg);\n"
-        "    wrn_current_fiber = caller;\n"
-        "    if (caller) {\n"
-        "        wrn_root_slots = caller->root_slots;\n"
-        "        wrn_root_top = caller->root_top;\n"
-        "        wrn_root_cap = caller->root_cap;\n"
-        "    } else {\n"
-        "        wrn_root_slots = wrn_main_root_slots;\n"
-        "        wrn_root_top = wrn_main_root_top;\n"
-        "        wrn_root_cap = wrn_main_root_cap;\n"
-        "        wrn_main_roots_saved = 0;\n"
-        "    }\n"
-        "    return out ? *(WrnVal *)out : wrn_null();\n"
         "}\n"
-        "static inline WrnVal wrn_fiber_yield(WrnVal value) {\n"
-        "    WrnFiber *f = wrn_current_fiber;\n"
-        "    if (!f) wrn_fail(\"Fiber.yield called outside a fiber\");\n"
-        "    f->root_slots = wrn_root_slots;\n"
-        "    f->root_top = wrn_root_top;\n"
-        "    f->root_cap = wrn_root_cap;\n"
-        "    f->result = value;\n"
-        "    void *next = cfrt_fiber_yield((void *)&f->result);\n"
-        "    return next ? *(WrnVal *)next : wrn_null();\n"
+        "static void wrn_fiber_throw_from(WrnFiber *origin, WrnVal error, int line) {\n"
+        "    WrnFiber *cur = origin;\n"
+        "    while (cur) {\n"
+        "        cur->error = error;\n"
+        "        if (cur->state == WRN_FIBER_TRY) {\n"
+        "            WrnFiber *catcher = cur->caller;\n"
+        "            if (catcher) {\n"
+        "                wrn_fiber_switch_to(catcher, error);\n"
+        "                abort();\n"
+        "            }\n"
+        "        }\n"
+        "        WrnFiber *caller = cur->caller;\n"
+        "        cur->caller = 0;\n"
+        "        cur = caller;\n"
+        "    }\n"
+        "    wrn_print_error_value(error);\n"
+        "    fprintf(stderr, \"[%s line %d] in %s\\n\", wrn_err_file, line, wrn_err_func);\n"
+        "    fflush(stdout);\n"
+        "    exit(70);\n"
+        "}\n"
+        "static void wrn_fiber_raise_val(WrnVal error) {\n"
+        "    WrnFiber *origin = wrn_current_fiber;\n"
+        "    int line = wrn_err_line;\n"
+        "    if (!origin) {\n"
+        "        wrn_print_error_value(error);\n"
+        "        fprintf(stderr, \"[%s line %d] in %s\\n\", wrn_err_file, line, wrn_err_func);\n"
+        "        fflush(stdout);\n"
+        "        exit(70);\n"
+        "    }\n"
+        "    wrn_fiber_throw_from(origin, error, line);\n"
+        "}\n"
+        "static void wrn_raise_message(const char *msg) {\n"
+        "    wrn_fiber_raise_val(wrn_str(msg));\n"
         "}\n"
         "static WrnVal wrn_fiber_abort(WrnVal arg) {\n"
         "    if (arg.tag == WRV_NULL) return wrn_class_val(&wrn_builtin_fiber);\n"
-        "    if (arg.tag == WRV_STR) wrn_fail(arg.u.str->chars);\n"
-        "    wrn_fail(\"[error object]\");\n"
+        "    wrn_fiber_raise_val(arg);\n"
         "    return wrn_null();\n"
-        "}\n\n"
+        "}\n"
+        "static WrnVal wrn_fiber_enter(WrnVal recv, int argc, WrnVal *args, int is_call, int is_try, const char *verb) {\n"
+        "    if (recv.tag != WRV_FIBER || !recv.u.fiber) wrn_fail(\"Fiber expected\");\n"
+        "    WrnFiber *f = recv.u.fiber;\n"
+        "    if (argc > 1) wrn_fail(\"Fiber method takes at most one argument\");\n"
+        "    WrnVal value = argc > 0 ? args[0] : wrn_null();\n"
+        "    if (wrn_fiber_has_error(f)) {\n"
+        "        char msg[128];\n"
+        "        snprintf(msg, sizeof(msg), \"Cannot %s an aborted fiber.\", verb);\n"
+        "        wrn_fail(msg);\n"
+        "    }\n"
+        "    if (is_call) {\n"
+        "        if (f->caller) wrn_fail(\"Fiber has already been called.\");\n"
+        "        if (f->is_root) wrn_fail(\"Cannot call root fiber.\");\n"
+        "        f->caller = wrn_current_fiber;\n"
+        "    }\n"
+        "    if (f->done) {\n"
+        "        char msg[128];\n"
+        "        snprintf(msg, sizeof(msg), \"Cannot %s a finished fiber.\", verb);\n"
+        "        wrn_fail(msg);\n"
+        "    }\n"
+        "    if (is_try) f->state = WRN_FIBER_TRY;\n"
+        "    return wrn_fiber_switch_to(f, value);\n"
+        "}\n"
+        "static WrnVal wrn_fiber_call(WrnVal recv, int argc, WrnVal *args) {\n"
+        "    return wrn_fiber_enter(recv, argc, args, 1, 0, \"call\");\n"
+        "}\n"
+        "static WrnVal wrn_fiber_try(WrnVal recv, int argc, WrnVal *args) {\n"
+        "    return wrn_fiber_enter(recv, argc, args, 1, 1, \"try\");\n"
+        "}\n"
+        "static WrnVal wrn_fiber_transfer(WrnVal recv, int argc, WrnVal *args) {\n"
+        "    return wrn_fiber_enter(recv, argc, args, 0, 0, \"transfer to\");\n"
+        "}\n"
+        "static WrnVal wrn_fiber_transfer_error(WrnVal recv, WrnVal error) {\n"
+        "    if (recv.tag != WRV_FIBER || !recv.u.fiber) wrn_fail(\"Fiber expected\");\n"
+        "    WrnFiber *f = recv.u.fiber;\n"
+        "    if (wrn_fiber_has_error(f) || f->done) {\n"
+        "        wrn_fiber_raise_val(error);\n"
+        "        return wrn_null();\n"
+        "    }\n"
+        "    wrn_fiber_throw_from(f, error, wrn_err_line);\n"
+        "    return wrn_null();\n"
+        "}\n"
+        "static WrnVal wrn_fiber_yield(WrnVal value) {\n"
+        "    WrnFiber *f = wrn_current_fiber;\n"
+        "    if (!f) wrn_fail(\"Fiber.yield called outside a fiber\");\n"
+        "    WrnFiber *caller = f->caller;\n"
+        "    f->caller = 0;\n"
+        "    f->state = WRN_FIBER_OTHER;\n"
+        "    if (!caller) {\n"
+        "        fflush(stdout);\n"
+        "        exit(0);\n"
+        "    }\n"
+        "    return wrn_fiber_switch_to(caller, value);\n"
+        "}\n"
         "#endif\n"
         "static WrnVal wrn_field_get(WrnVal self, int slot) {\n"
         "    if (self.tag != WRV_OBJ || !self.u.obj) wrn_fail(\"field access on a non-instance\");\n"
@@ -2159,12 +2398,20 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static int wrn_omap_eq_cb(const void *a, const void *b) {\n"
         "    return wrn_key_eq(*(const WrnVal *)a, *(const WrnVal *)b);\n"
         "}\n"
+        "static void wrn_validate_map_key(WrnVal key) {\n"
+        "    if (key.tag == WRV_LIST || key.tag == WRV_MAP || key.tag == WRV_OBJ ||\n"
+        "        key.tag == WRV_FN || key.tag == WRV_FIBER || key.tag == WRV_SEQ ||\n"
+        "        key.tag == WRV_ENTRY || key.tag == WRV_CELL)\n"
+        "        wrn_fail(\"Key must be a value type.\");\n"
+        "}\n"
         "static inline WrnVal wrn_map_get(WrnMap *map, WrnVal key) {\n"
+        "    wrn_validate_map_key(key);\n"
         "    if (!map || !map->omap) wrn_fail(\"internal error: invalid map\");\n"
         "    WrnVal *v = (WrnVal *)cfrt_omap_get(map->omap, (void *)&key);\n"
         "    return v ? *v : wrn_null();\n"
         "}\n"
         "static inline WrnVal wrn_map_set(WrnVal recv, WrnVal key, WrnVal value) {\n"
+        "    wrn_validate_map_key(key);\n"
         "    if (recv.tag != WRV_MAP || !recv.u.map) wrn_fail(\"map receiver expected\");\n"
         "    WrnMap *map = recv.u.map;\n"
         "    if (!map->omap) wrn_fail(\"internal error: invalid map\");\n"
@@ -2276,13 +2523,14 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "}\n"
         "static double wrn_as_num_slow(WrnVal v) {\n"
         "    (void)v;\n"
-        "    wrn_fail(\"numeric operand expected\");\n"
+        "    wrn_fail(\"Right operand must be a number.\");\n"
         "    return 0.0;\n"
         "}\n"
         "static int wrn_as_bool(WrnVal v) { if (v.tag == WRV_BOOL) return v.boolean; return wrn_as_bool_slow(v); }\n"
         "static double wrn_as_num(WrnVal v) { if (v.tag == WRV_NUM) return v.num; return wrn_as_num_slow(v); }\n"
         "static WrnVal wrn_add_slow(WrnVal a, WrnVal b) {\n"
-        "    if (a.tag == WRV_STR && b.tag == WRV_STR) {\n"
+        "    if (a.tag == WRV_STR) {\n"
+        "        if (b.tag != WRV_STR) wrn_fail(\"Right operand must be a string.\");\n"
         "        size_t base = wrn_root_top;\n"
         "        wrn_root_push(&a);\n"
         "        wrn_root_push(&b);\n"
@@ -2320,8 +2568,11 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        WrnVal args[1]; args[0] = b;\n"
         "        return wrn_call_op(a, WRN_SYM_OP_ADD, 1, args);\n"
         "    }\n"
-        "    wrn_fail(\"operator '+' expects two numbers or two strings\");\n"
-        "    return wrn_null();\n"
+        "    if (a.tag == WRV_NUM) {\n"
+        "        if (b.tag != WRV_NUM) wrn_fail(\"Right operand must be a number.\");\n"
+        "        return wrn_num(a.num + b.num);\n"
+        "    }\n"
+        "    return wrn_missing_method(a, WRN_SYM_OP_ADD, 1);\n"
         "}\n"
         "static WrnVal wrn_sub_slow(WrnVal a, WrnVal b) {\n"
         "    if (a.tag == WRV_OBJ || a.tag == WRV_CLASS) { WrnVal args[1]; args[0] = b; return wrn_call_op(a, WRN_SYM_OP_SUB, 1, args); }\n"
@@ -2481,6 +2732,10 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        default: return &wrn_builtin_object;\n"
         "    }\n"
         "}\n"
+        "static WrnClass *wrn_type_of(WrnVal v) {\n"
+        "    if (v.tag == WRV_CLASS && v.u.cls) return wrn_metaclass_of(v.u.cls);\n"
+        "    return wrn_value_class(v);\n"
+        "}\n"
         "static void wrn_sym_signature(int sym, char *out, size_t cap) {\n"
         "    const char *key = (wrn_err_sym_names && sym >= 0 && sym < wrn_err_sym_count) ? wrn_err_sym_names[sym] : \"\";\n"
         "    char kind = (key && key[0]) ? key[0] : 'm';\n"
@@ -2510,7 +2765,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    *meta = 0;\n"
         "    switch (recv.tag) {\n"
         "        case WRV_OBJ: return (recv.u.obj && recv.u.obj->cls) ? recv.u.obj->cls->name : \"Object\";\n"
-        "        case WRV_CLASS: *meta = 1; return recv.u.cls ? recv.u.cls->name : \"Class\";\n"
+        "        case WRV_CLASS: if (recv.u.cls == &wrn_builtin_class) { *meta = 0; return \"Class\"; } *meta = 1; return recv.u.cls ? recv.u.cls->name : \"Class\";\n"
         "        case WRV_NUM: return \"Num\";\n"
         "        case WRV_BOOL: return \"Bool\";\n"
         "        case WRV_STR: return \"String\";\n"
@@ -2672,6 +2927,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "                eq = recv.u.cls == args[0].u.cls;\n"
         "            return wrn_bool(sym == WRN_SYM_OP_NE ? !eq : eq);\n"
         "        }\n"
+        "        if (sym == WRN_SYM_OP_NOT) return wrn_bool(0);\n"
         "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
         "    return wrn_method_invoke(m, recv, argc, args);\n"
@@ -2747,12 +3003,13 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (seq.tag == WRV_MAP && seq.u.map) {\n"
         "        uint64_t n = cfrt_omap_count(seq.u.map->omap);\n"
         "        if (n == 0) return wrn_bool(0);\n"
-        "        if (iter.tag == WRV_NULL) return wrn_num(0.0);\n"
+        "        if (iter.tag == WRV_NULL) return wrn_num(1.0);\n"
         "        if (iter.tag != WRV_NUM) wrn_fail(\"Iterator must be a number.\");\n"
         "        double d = iter.num;\n"
         "        int i = (int)d;\n"
-        "        if ((double)i != d || i < 0) wrn_fail(\"Iterator must be an integer.\");\n"
-        "        if ((uint64_t)i + 1 >= n) return wrn_bool(0);\n"
+        "        if ((double)i != d) wrn_fail(\"Iterator must be an integer.\");\n"
+        "        if (i < 0) return wrn_bool(0);\n"
+        "        if ((uint64_t)i >= n) return wrn_bool(0);\n"
         "        return wrn_num((double)(i + 1));\n"
         "    }\n"
         "    if (seq.tag == WRV_SEQ && seq.u.seq) {\n"
@@ -2797,8 +3054,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        WrnVal args[1]; args[0] = iter;\n"
         "        return wrn_call_op(seq, WRN_SYM_ITERATE, 1, args);\n"
         "    }\n"
-        "    wrn_fail(\"value is not iterable\");\n"
-        "    return wrn_null();\n"
+        "    return wrn_missing_method(seq, WRN_SYM_ITERATE, 1);\n"
         "}\n"
         "static WrnVal wrn_iterator_value(WrnVal seq, WrnVal iter) {\n"
         "    if (seq.tag == WRV_STR && seq.u.str) {\n"
@@ -2812,7 +3068,11 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (seq.tag == WRV_RANGE && seq.u.range) return iter;\n"
         "    if (seq.tag == WRV_MAP && seq.u.map) {\n"
         "        int count = (int)cfrt_omap_count(seq.u.map->omap);\n"
-        "        int i = wrn_iter_index(iter, count);\n"
+        "        if (iter.tag != WRV_NUM) wrn_fail(\"Iterator must be a number.\");\n"
+        "        double id = iter.num;\n"
+        "        int i = (int)id - 1;\n"
+        "        if (trunc(id) != id) wrn_fail(\"Iterator must be an integer.\");\n"
+        "        if (i < 0 || i >= count) wrn_fail(\"Iterator out of bounds.\");\n"
         "        WrnVal *k = (WrnVal *)cfrt_omap_key_at(seq.u.map->omap, (uint64_t)i);\n"
         "        WrnVal *v = (WrnVal *)cfrt_omap_val_at(seq.u.map->omap, (uint64_t)i);\n"
         "        return wrn_entry_new(k ? *k : wrn_null(), v ? *v : wrn_null());\n"
@@ -2838,7 +3098,11 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if (s->kind == WRN_SEQ_KEYS || s->kind == WRN_SEQ_VALUES) {\n"
         "            WrnVal mapv = s->source;\n"
         "            int count = (int)cfrt_omap_count(mapv.u.map->omap);\n"
-        "            int i = wrn_iter_index(iter, count);\n"
+        "            if (iter.tag != WRV_NUM) wrn_fail(\"Iterator must be a number.\");\n"
+        "            double id = iter.num;\n"
+        "            int i = (int)id - 1;\n"
+        "            if (trunc(id) != id) wrn_fail(\"Iterator must be an integer.\");\n"
+        "            if (i < 0 || i >= count) wrn_fail(\"Iterator out of bounds.\");\n"
         "            WrnVal *k = (WrnVal *)cfrt_omap_key_at(mapv.u.map->omap, (uint64_t)i);\n"
         "            WrnVal *v = (WrnVal *)cfrt_omap_val_at(mapv.u.map->omap, (uint64_t)i);\n"
         "            if (s->kind == WRN_SEQ_KEYS) return k ? *k : wrn_null();\n"
@@ -2849,8 +3113,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        WrnVal args[1]; args[0] = iter;\n"
         "        return wrn_call_op(seq, WRN_SYM_ITERATORVALUE, 1, args);\n"
         "    }\n"
-        "    wrn_fail(\"invalid iterator value\");\n"
-        "    return wrn_null();\n"
+        "    return wrn_missing_method(seq, WRN_SYM_ITERATORVALUE, 1);\n"
         "}\n"
         "static WrnVal wrn_to_string_val(WrnVal v) {\n"
         "    switch (v.tag) {\n"
@@ -2858,7 +3121,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        case WRV_BOOL: return wrn_str(v.boolean ? \"true\" : \"false\");\n"
         "        case WRV_NUM: {\n"
         "            char buf[64];\n"
-        "            snprintf(buf, sizeof(buf), \"%.14g\", v.num);\n"
+        "            wrn_format_num(v.num, buf, sizeof(buf));\n"
         "            return wrn_str(buf);\n"
         "        }\n"
         "        case WRV_STR: return v;\n"
@@ -2985,6 +3248,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "}\n"
         "static WrnVal wrn_seq_all(WrnVal seq, WrnVal fn) {\n"
         "    WrnVal it = wrn_null();\n"
+        "    WrnVal last = wrn_bool(1);\n"
         "    for (;;) {\n"
         "        it = wrn_iterate(seq, it);\n"
         "        if (!wrn_truthy(it)) break;\n"
@@ -2992,11 +3256,13 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        WrnVal args[1]; args[0] = v;\n"
         "        WrnVal r = wrn_call_fn(fn, 1, args);\n"
         "        if (!wrn_truthy(r)) return r;\n"
+        "        last = r;\n"
         "    }\n"
-        "    return wrn_bool(1);\n"
+        "    return last;\n"
         "}\n"
         "static WrnVal wrn_seq_any(WrnVal seq, WrnVal fn) {\n"
         "    WrnVal it = wrn_null();\n"
+        "    WrnVal last = wrn_bool(0);\n"
         "    for (;;) {\n"
         "        it = wrn_iterate(seq, it);\n"
         "        if (!wrn_truthy(it)) break;\n"
@@ -3004,8 +3270,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        WrnVal args[1]; args[0] = v;\n"
         "        WrnVal r = wrn_call_fn(fn, 1, args);\n"
         "        if (wrn_truthy(r)) return r;\n"
+        "        last = r;\n"
         "    }\n"
-        "    return wrn_bool(0);\n"
+        "    return last;\n"
         "}\n"
         "#endif\n"
         "static int wrn_seq_count_all_int(WrnVal seq) {\n"
@@ -3074,6 +3341,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    return acc;\n"
         "}\n"
         "static WrnVal wrn_seq_join(WrnVal seq, WrnVal sep) {\n"
+        "    if (sep.tag != WRV_STR) wrn_fail(\"Right operand must be a string.\");\n"
         "    WrnVal result = wrn_str(\"\");\n"
         "    size_t base = wrn_root_top;\n"
         "    wrn_root_push(&result);\n"
@@ -3141,6 +3409,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    return other;\n"
         "}\n"
         "static WrnVal wrn_map_remove(WrnMap *map, WrnVal key) {\n"
+        "    wrn_validate_map_key(key);\n"
         "    WrnVal *found = (WrnVal *)cfrt_omap_get(map->omap, (void *)&key);\n"
         "    if (!found) return wrn_null();\n"
         "    WrnVal removed = *found;\n"
@@ -3236,6 +3505,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    }\n"
         "#if WRN_FEAT_FIBER\n"
         "    if (cls == &wrn_builtin_fiber) {\n"
+        "        if (argc == 0 && sym == WRN_SYM_CURRENT) { *out = wrn_fiber_val(wrn_current_fiber); return 1; }\n"
+        "        if (argc == 0 && sym == WRN_SYM_SUSPEND) { fflush(stdout); exit(0); }\n"
         "        if (argc == 1 && sym == WRN_SYM_NEW_1) { *out = wrn_fiber_new(args[0]); return 1; }\n"
         "        if (argc == 0 && sym == WRN_SYM_YIELD_0) { *out = wrn_fiber_yield(wrn_null()); return 1; }\n"
         "        if (argc == 1 && sym == WRN_SYM_YIELD_1) { *out = wrn_fiber_yield(args[0]); return 1; }\n"
@@ -3247,6 +3518,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if (argc == 1 && sym == WRN_SYM_PRINT_1) { *out = wrn_print(args[0], 1); return 1; }\n"
         "        if (argc == 0 && sym == WRN_SYM_WRITE_0) { *out = wrn_print0(0); return 1; }\n"
         "        if (argc == 1 && sym == WRN_SYM_WRITE_1) { *out = wrn_print(args[0], 0); return 1; }\n"
+        "        if (argc == 1 && sym == WRN_SYM_PRINTALL) { *out = wrn_print_all(args[0], 1); return 1; }\n"
+        "        if (argc == 1 && sym == WRN_SYM_WRITEALL) { *out = wrn_print_all(args[0], 0); return 1; }\n"
         "    }\n"
         "    if (cls == &wrn_builtin_string) {\n"
         "        if (argc == 1 && sym == WRN_SYM_FROMCODEPOINT) {\n"
@@ -3300,6 +3573,20 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            return 1;\n"
         "        }\n"
         "    }\n"
+        "    if (cls == &wrn_builtin_map_entry) {\n"
+        "        if (argc == 2 && sym == WRN_SYM_NEW_2) { *out = wrn_entry_new(args[0], args[1]); return 1; }\n"
+        "    }\n"
+        "    if (cls == &wrn_builtin_object) {\n"
+        "        if (argc == 2 && sym == WRN_SYM_SAME) { *out = wrn_bool(wrn_key_eq(args[0], args[1])); return 1; }\n"
+        "    }\n"
+        "    if (cls == &wrn_builtin_num) {\n"
+        "        if (argc == 0 && sym == WRN_SYM_PI) { *out = wrn_num(3.14159265358979323846); return 1; }\n"
+        "        if (argc == 0 && sym == WRN_SYM_LARGEST) { *out = wrn_num(1.7976931348623157e308); return 1; }\n"
+        "        if (argc == 0 && sym == WRN_SYM_SMALLEST) { *out = wrn_num(2.2250738585072014e-308); return 1; }\n"
+        "        if (argc == 0 && sym == WRN_SYM_MAXSAME) { *out = wrn_num(9007199254740991.0); return 1; }\n"
+        "        if (argc == 0 && sym == WRN_SYM_MINSAME) { *out = wrn_num(-9007199254740991.0); return 1; }\n"
+        "        if (argc == 1 && sym == WRN_SYM_FROMSTRING) { *out = wrn_num_from_string(args[0]); return 1; }\n"
+        "    }\n"
         "    if (argc == 0 && sym == WRN_SYM_TOSTRING) {\n"
         "        *out = wrn_str(cls ? cls->name : \"Class\");\n"
         "        return 1;\n"
@@ -3307,7 +3594,11 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    return 0;\n"
         "}\n"
         "static WrnVal wrn_builtin_call(WrnVal recv, int sym, int argc, WrnVal *args) {\n"
-        "    if (argc == 0 && sym == WRN_SYM_TYPE) return wrn_class_val(wrn_value_class(recv));\n"
+        "    if (recv.tag == WRV_CLASS && recv.u.cls && argc == 0 && sym == WRN_SYM_NAME)\n"
+        "        return wrn_str(recv.u.cls->name);\n"
+        "    if (recv.tag == WRV_CLASS && recv.u.cls && argc == 0 && sym == WRN_SYM_SUPERTYPE)\n"
+        "        return recv.u.cls->parent ? wrn_class_val(recv.u.cls->parent) : wrn_null();\n"
+        "    if (argc == 0 && sym == WRN_SYM_TYPE) return wrn_class_val(wrn_type_of(recv));\n"
         "    if (argc == 0 && sym == WRN_SYM_ATTRIBUTES) return wrn_null();\n"
         "    if (recv.tag == WRV_CLASS && recv.u.cls && wrn_is_builtin_class(recv.u.cls)) {\n"
         "        WrnVal out = wrn_null();\n"
@@ -3323,9 +3614,15 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    }\n"
         "#if WRN_FEAT_FIBER\n"
         "    if (recv.tag == WRV_FIBER && recv.u.fiber) {\n"
-        "        if (argc == 0 && sym == WRN_SYM_ISDONE) return wrn_bool(recv.u.fiber->done);\n"
+        "        if (argc == 0 && sym == WRN_SYM_ISDONE) return wrn_bool(recv.u.fiber->done || wrn_fiber_has_error(recv.u.fiber));\n"
+        "        if (argc == 0 && sym == WRN_SYM_ERROR) return recv.u.fiber->error;\n"
         "        if (argc == 0 && sym == wrn_call_syms[0]) return wrn_fiber_call(recv, 0, 0);\n"
         "        if (argc == 1 && sym == wrn_call_syms[1]) return wrn_fiber_call(recv, 1, args);\n"
+        "        if (argc == 0 && sym == WRN_SYM_TRY_0) return wrn_fiber_try(recv, 0, 0);\n"
+        "        if (argc == 1 && sym == WRN_SYM_TRY_1) return wrn_fiber_try(recv, 1, args);\n"
+        "        if (argc == 0 && sym == WRN_SYM_TRANSFER_0) return wrn_fiber_transfer(recv, 0, 0);\n"
+        "        if (argc == 1 && sym == WRN_SYM_TRANSFER_1) return wrn_fiber_transfer(recv, 1, args);\n"
+        "        if (argc == 1 && sym == WRN_SYM_TRANSFERERROR) return wrn_fiber_transfer_error(recv, args[0]);\n"
         "        if (argc == 0 && sym == WRN_SYM_TOSTRING) return wrn_str(\"instance of Fiber\");\n"
         "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
@@ -3403,7 +3700,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#if WRN_FEAT_SEQ\n"
         "    if (recv.tag == WRV_LIST || recv.tag == WRV_RANGE ||\n"
         "        recv.tag == WRV_MAP || recv.tag == WRV_SEQ ||\n"
-        "        recv.tag == WRV_STR) {\n"
+        "        recv.tag == WRV_STR ||\n"
+        "        (recv.tag == WRV_OBJ && recv.u.obj && recv.u.obj->cls &&\n"
+        "         wrn_class_is_a(recv.u.obj->cls, &wrn_builtin_sequence))) {\n"
         "        if (argc == 0 && sym == WRN_SYM_TOSTRING) return wrn_to_string_val(recv);\n"
         "        if (argc == 0 && sym == WRN_SYM_TOLIST) return wrn_seq_to_list(recv);\n"
         "        if (argc == 0 && sym == WRN_SYM_ISEMPTY)\n"
@@ -3432,14 +3731,14 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if (argc == 2 && sym == WRN_SYM_REDUCE_2) return wrn_seq_reduce2(recv, args[0], args[1]);\n"
         "        if (argc == 0 && sym == WRN_SYM_JOIN_0) return wrn_seq_join(recv, wrn_str(\"\"));\n"
         "        if (argc == 1 && sym == WRN_SYM_JOIN_1) return wrn_seq_join(recv, args[0]);\n"
-        "        if (recv.tag == WRV_SEQ && argc == 0 && sym == WRN_SYM_COUNT)\n"
+        "        if ((recv.tag == WRV_SEQ || recv.tag == WRV_OBJ) && argc == 0 && sym == WRN_SYM_COUNT)\n"
         "            return wrn_num((double)wrn_seq_count_all_int(recv));\n"
         "    }\n"
         "#endif\n"
         "    if (recv.tag == WRV_NUM) {\n"
         "        double x = recv.num;\n"
         "        if (argc == 0) {\n"
-        "            if (sym == WRN_SYM_ABS) return wrn_num(x < 0 ? -x : x);\n"
+        "            if (sym == WRN_SYM_ABS) return wrn_num(fabs(x));\n"
         "            if (sym == WRN_SYM_FLOOR) return wrn_num(floor(x));\n"
         "            if (sym == WRN_SYM_CEIL) return wrn_num(ceil(x));\n"
         "            if (sym == WRN_SYM_ROUND) return wrn_num(round(x));\n"
@@ -3448,11 +3747,45 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            if (sym == WRN_SYM_ISINTEGER) return wrn_bool(isfinite(x) && floor(x) == x);\n"
         "            if (sym == WRN_SYM_ISINFINITY) return wrn_bool(isinf(x) != 0);\n"
         "            if (sym == WRN_SYM_ISNAN) return wrn_bool(isnan(x) != 0);\n"
+        "            if (sym == WRN_SYM_ACOS) return wrn_num(acos(x));\n"
+        "            if (sym == WRN_SYM_ASIN) return wrn_num(asin(x));\n"
+        "            if (sym == WRN_SYM_ATAN) return wrn_num(atan(x));\n"
+        "            if (sym == WRN_SYM_CBRT) return wrn_num(cbrt(x));\n"
+        "            if (sym == WRN_SYM_COS) return wrn_num(cos(x));\n"
+        "            if (sym == WRN_SYM_EXP) return wrn_num(exp(x));\n"
+        "            if (sym == WRN_SYM_FRACTION) { double ip = 0.0; return wrn_num(modf(x, &ip)); }\n"
+        "            if (sym == WRN_SYM_LOG) return wrn_num(log(x));\n"
+        "            if (sym == WRN_SYM_LOG2) return wrn_num(log2(x));\n"
+        "            if (sym == WRN_SYM_SIN) return wrn_num(sin(x));\n"
+        "            if (sym == WRN_SYM_SQRT) return wrn_num(sqrt(x));\n"
+        "            if (sym == WRN_SYM_TAN) return wrn_num(tan(x));\n"
         "            if (sym == WRN_SYM_TOSTRING) {\n"
         "                char buf[64];\n"
-        "                snprintf(buf, sizeof(buf), \"%.14g\", x);\n"
+        "                wrn_format_num(x, buf, sizeof(buf));\n"
         "                return wrn_str_n(buf, strlen(buf));\n"
         "            }\n"
+        "        }\n"
+        "        if (argc == 1 && sym == WRN_SYM_ATAN_M) {\n"
+        "            if (args[0].tag != WRV_NUM) wrn_fail(\"x value must be a number.\");\n"
+        "            return wrn_num(atan2(x, args[0].num));\n"
+        "        }\n"
+        "        if (argc == 1 && sym == WRN_SYM_MIN_M) {\n"
+        "            if (args[0].tag != WRV_NUM) wrn_fail(\"Other value must be a number.\");\n"
+        "            return wrn_num(x < args[0].num ? x : args[0].num);\n"
+        "        }\n"
+        "        if (argc == 1 && sym == WRN_SYM_MAX_M) {\n"
+        "            if (args[0].tag != WRV_NUM) wrn_fail(\"Other value must be a number.\");\n"
+        "            return wrn_num(x > args[0].num ? x : args[0].num);\n"
+        "        }\n"
+        "        if (argc == 1 && sym == WRN_SYM_POW) {\n"
+        "            if (args[0].tag != WRV_NUM) wrn_fail(\"Power value must be a number.\");\n"
+        "            return wrn_num(pow(x, args[0].num));\n"
+        "        }\n"
+        "        if (argc == 2 && sym == WRN_SYM_CLAMP) {\n"
+        "            if (args[0].tag != WRV_NUM) wrn_fail(\"Min value must be a number.\");\n"
+        "            if (args[1].tag != WRV_NUM) wrn_fail(\"Max value must be a number.\");\n"
+        "            double r = x < args[0].num ? args[0].num : (x > args[1].num ? args[1].num : x);\n"
+        "            return wrn_num(r);\n"
         "        }\n"
         "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
@@ -3525,8 +3858,10 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    }\n"
         "    if (recv.tag == WRV_MAP && recv.u.map) {\n"
         "        if (argc == 0 && sym == WRN_SYM_COUNT) return wrn_num((double)cfrt_omap_count(recv.u.map->omap));\n"
-        "        if (argc == 1 && sym == WRN_SYM_CONTAINSKEY)\n"
+        "        if (argc == 1 && sym == WRN_SYM_CONTAINSKEY) {\n"
+        "            wrn_validate_map_key(args[0]);\n"
         "            return wrn_bool(cfrt_omap_get(recv.u.map->omap, (void *)&args[0]) != 0);\n"
+        "        }\n"
         "        if (argc == 0 && sym == WRN_SYM_KEYS)\n"
         "            return wrn_seq_new(WRN_SEQ_KEYS, recv, wrn_null(), 0);\n"
         "        if (argc == 0 && sym == WRN_SYM_VALUES)\n"
@@ -3556,19 +3891,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    }\n"
         "    if (recv.tag != WRV_OBJ && recv.tag != WRV_CLASS) {\n"
         "        if (recv.tag == WRV_FN && recv.u.fn) {\n"
-        "            WrnClosure *cl = recv.u.fn;\n"
-        "            if (argc <= 16 && sym == wrn_call_syms[argc]) {\n"
-        "                if (argc != cl->arity)\n"
-        "                    wrn_fail(\"function called with wrong argument count\");\n"
-        "                return wrn_closure_invoke(cl, argc, args);\n"
-        "            }\n"
+        "            if (argc <= 16 && sym == wrn_call_syms[argc])\n"
+        "                return wrn_call_fn(recv, argc, args);\n"
         "        }\n"
-        "#if WRN_FEAT_FIBER\n"
-        "        if (recv.tag == WRV_FIBER && recv.u.fiber) {\n"
-        "            if (argc == 0 && sym == wrn_call_syms[0]) return wrn_fiber_call(recv, 0, 0);\n"
-        "            if (argc == 1 && sym == wrn_call_syms[1]) return wrn_fiber_call(recv, 1, args);\n"
-        "        }\n"
-        "#endif\n"
         "        if (recv.tag == WRV_LIST && recv.u.list) {\n"
         "            if (argc == 1 && sym == WRN_SYM_ADD) return wrn_list_add(recv, args[0]);\n"
         "            if (argc == 0 && sym == WRN_SYM_COUNT)\n"
@@ -3577,8 +3902,10 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if (recv.tag == WRV_MAP && recv.u.map) {\n"
         "            if (argc == 0 && sym == WRN_SYM_COUNT)\n"
         "                return wrn_num((double)cfrt_omap_count(recv.u.map->omap));\n"
-        "            if (argc == 1 && sym == WRN_SYM_CONTAINSKEY)\n"
+        "            if (argc == 1 && sym == WRN_SYM_CONTAINSKEY) {\n"
+        "                wrn_validate_map_key(args[0]);\n"
         "                return wrn_bool(cfrt_omap_get(recv.u.map->omap, (void *)&args[0]) != 0);\n"
+        "            }\n"
         "        }\n"
         "        if (recv.tag == WRV_STR && recv.u.str) {\n"
         "            if (argc == 0 && sym == WRN_SYM_COUNT)\n"
@@ -3610,7 +3937,15 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#endif\n"
         "    }\n"
         "    if (!m) {\n"
-        "        if (argc == 0 && sym == WRN_SYM_TYPE) return wrn_class_val(wrn_value_class(recv));\n"
+        "        if (argc == 0 && sym == WRN_SYM_TYPE) return wrn_class_val(wrn_type_of(recv));\n"
+        "        if (recv.tag == WRV_CLASS && recv.u.cls && argc == 0 && sym == WRN_SYM_NAME)\n"
+        "            return wrn_str(recv.u.cls->name);\n"
+        "        if (recv.tag == WRV_CLASS && recv.u.cls && argc == 0 && sym == WRN_SYM_SUPERTYPE)\n"
+        "            return recv.u.cls->parent ? wrn_class_val(recv.u.cls->parent) : wrn_null();\n"
+        "        if (argc == 0 && sym == WRN_SYM_OP_NOT) return wrn_bool(0);\n"
+        "        if (recv.tag == WRV_OBJ && recv.u.obj && recv.u.obj->cls &&\n"
+        "            wrn_class_is_a(recv.u.obj->cls, &wrn_builtin_sequence))\n"
+        "            return wrn_builtin_call(recv, sym, argc, args);\n"
         "        if (recv.tag == WRV_OBJ && recv.u.obj && sym == WRN_SYM_TOSTRING) {\n"
         "            char buf[256];\n"
         "            snprintf(buf, sizeof(buf), \"instance of %s\", recv.u.obj->cls->name);\n"
@@ -3639,16 +3974,17 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    if (v.tag == WRV_NULL) { fputs(\"null\", stdout); return; }\n"
         "    if (v.tag == WRV_NUM) {\n"
         "        char buf[64];\n"
-        "        snprintf(buf, sizeof(buf), \"%.14g\", v.num);\n"
+        "        wrn_format_num(v.num, buf, sizeof(buf));\n"
         "        fputs(buf, stdout); return;\n"
         "    }\n"
         "    if (v.tag == WRV_BOOL) { fputs(v.boolean ? \"true\" : \"false\", stdout); return; }\n"
-        "    if (v.tag == WRV_STR) { fwrite(v.u.str->chars, 1, v.u.str->length, stdout); return; }\n"
+        "    if (v.tag == WRV_STR) { fputs(v.u.str->chars, stdout); return; }\n"
         "    if (v.tag == WRV_CLASS && v.u.cls) {\n"
         "        const WrnMethod *m = wrn_lookup(v.u.cls, wrn_tostring_sym, WRV_CLASS);\n"
         "        if (m) {\n"
         "            WrnVal s = wrn_method_invoke(m, v, 0, 0);\n"
         "            if (s.tag == WRV_STR) { fputs(s.u.str->chars, stdout); return; }\n"
+        "            fputs(\"[invalid toString]\", stdout); return;\n"
         "        }\n"
         "        fputs(v.u.cls->name, stdout); return;\n"
         "    }\n"
@@ -3662,6 +3998,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if (m) {\n"
         "            WrnVal s = wrn_method_invoke(m, v, 0, 0);\n"
         "            if (s.tag == WRV_STR) { fputs(s.u.str->chars, stdout); return; }\n"
+        "            fputs(\"[invalid toString]\", stdout); return;\n"
         "        }\n"
         "        printf(\"instance of %s\", v.u.obj->cls->name);\n"
         "        return;\n"
@@ -3697,6 +4034,17 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    return v;\n"
         "}\n"
         "static WrnVal wrn_print0(int newline) { if (newline) fputc('\\n', stdout); return wrn_null(); }\n"
+        "static WrnVal wrn_print_all(WrnVal seq, int newline) {\n"
+        "    WrnVal it = wrn_null();\n"
+        "    for (;;) {\n"
+        "        it = wrn_iterate(seq, it);\n"
+        "        if (!wrn_truthy(it)) break;\n"
+        "        WrnVal v = wrn_iterator_value(seq, it);\n"
+        "        wrn_print_value(v);\n"
+        "    }\n"
+        "    if (newline) fputc('\\n', stdout);\n"
+        "    return wrn_null();\n"
+        "}\n"
         "static WrnVal wrn_default_tostring(WrnVal v) {\n"
         "    if (v.tag == WRV_CLASS && v.u.cls) return wrn_str(v.u.cls->name);\n"
         "    if (v.tag == WRV_OBJ && v.u.obj) {\n"
@@ -3829,7 +4177,8 @@ static bool wrn_may_ref_g(WrnCodegen *g, WExpr *e) {
             return wrn_may_ref_g(g, e->as.ternary.then_e) ||
                    wrn_may_ref_g(g, e->as.ternary.else_e);
         case WE_CALL:
-            return e->call_kind != WCALL_PRINT && e->call_kind != WCALL_WRITE;
+            return e->call_kind != WCALL_PRINT && e->call_kind != WCALL_WRITE &&
+                   e->call_kind != WCALL_PRINTALL && e->call_kind != WCALL_WRITEALL;
         case WE_LIST:
         case WE_MAP:
         case WE_INDEX:
@@ -4376,6 +4725,13 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                 mb_puts(g->out, "wrn_gc_run()");
                 break;
             }
+            if (e->call_kind == WCALL_PRINTALL || e->call_kind == WCALL_WRITEALL) {
+                int nl = e->call_kind == WCALL_PRINTALL ? 1 : 0;
+                mb_putc(g->out, '(');
+                int at = wrn_emit_temp_assign(g, e->as.call.args[0]);
+                mb_printf(g->out, ", wrn_print_all(wrn_t%d, %d))", at, nl);
+                break;
+            }
             if (e->call_kind == WCALL_PRINT || e->call_kind == WCALL_WRITE) {
                 int nl = e->call_kind == WCALL_PRINT ? 1 : 0;
                 if (e->as.call.nargs == 0) {
@@ -4482,8 +4838,22 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
     }
 }
 
+static bool wrn_optional_module(WrnCodegen *g) {
+    return g->current_module && g->current_module->name &&
+           (strcmp(g->current_module->name, "random") == 0 ||
+            strcmp(g->current_module->name, "meta") == 0);
+}
+
+static bool wrn_expr_is_pure_literal(WExpr *e) {
+    if (!e) return false;
+    return e->kind == WE_INT || e->kind == WE_FLOAT || e->kind == WE_BOOL ||
+           e->kind == WE_NULL || e->kind == WE_STRING;
+}
+
 static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
-    if (st->line > 0 && st->kind != WS_BLOCK) {
+    if (st->kind == WS_EXPR && wrn_expr_is_pure_literal(st->as.expr.expr))
+        return;
+    if (st->line > 0 && st->kind != WS_BLOCK && !wrn_optional_module(g)) {
         wrn_indent(g, indent);
         mb_printf(g->out, "wrn_err_line = %d;\n", st->line);
     }
@@ -4520,6 +4890,16 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
                         mb_printf(g->out, ", &%s);\n", wrn_class_c(g, c->parent));
                     else
                         mb_puts(g->out, ", 0);\n");
+                }
+                if (c->native_kind == 0 && c->parent && c->native_total_fields > 255) {
+                    snprintf(msg, sizeof(msg),
+                             "Class '%s' may not have more than 255 fields, including inherited ones.",
+                             c->name);
+                    wrn_indent(g, indent);
+                    mb_puts(g->out, "wrn_fail(");
+                    wrn_c_string(g, msg);
+                    mb_puts(g->out, ");\n");
+                    return;
                 }
                 if (c->is_foreign && c->parent && c->parent->native_total_fields > 0) {
                     snprintf(msg, sizeof(msg),
@@ -6395,7 +6775,8 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
     MicroBuf *saved_out = g->out;
     g->out = &body;
     if (m->kind == WM_GETTER && m->getter_expr) {
-        mb_printf(&body, "    wrn_err_line = %d;\n", m->line);
+        if (!wrn_optional_module(g))
+            mb_printf(&body, "    wrn_err_line = %d;\n", m->line);
         mb_puts(&body, "    wrn_ret = ");
         wrn_emit_expr(g, m->getter_expr);
         mb_puts(&body, ";\n");
@@ -6526,6 +6907,117 @@ static void wrn_emit_fast_closure(WrnCodegen *g, WClosure *cl) {
     g->current_closure = saved_cl;
 }
 
+
+#define WRN_NATIVE_CHUNK_STMTS 512
+
+static bool wrn_chunk_expr_ok(WExpr *e) {
+    if (!e) return true;
+    switch (e->kind) {
+        case WE_INT:
+        case WE_FLOAT:
+        case WE_BOOL:
+        case WE_STRING:
+        case WE_NULL:
+            return true;
+        case WE_VAR:
+            if (e->upval_ref) return false;
+            return e->local && e->local->is_global;
+        case WE_MEMBER:
+            return wrn_chunk_expr_ok(e->as.member.obj);
+        case WE_BINARY:
+            return wrn_chunk_expr_ok(e->as.binary.left) &&
+                   wrn_chunk_expr_ok(e->as.binary.right);
+        case WE_UNARY:
+            return wrn_chunk_expr_ok(e->as.unary.operand);
+        case WE_TERNARY:
+            return wrn_chunk_expr_ok(e->as.ternary.cond) &&
+                   wrn_chunk_expr_ok(e->as.ternary.then_e) &&
+                   wrn_chunk_expr_ok(e->as.ternary.else_e);
+        case WE_CALL:
+            if (e->call_kind == WCALL_SUPER ||
+                e->call_kind == WCALL_FIBER_NEW ||
+                e->call_kind == WCALL_FIBER_YIELD ||
+                e->call_kind == WCALL_FIBER_ABORT)
+                return false;
+            if (e->call_kind == WCALL_INSTANCE && e->receiver == NULL)
+                return false;
+            for (int i = 0; i < e->as.call.nargs; i++)
+                if (!wrn_chunk_expr_ok(e->as.call.args[i])) return false;
+            return wrn_chunk_expr_ok(e->as.call.callee);
+        case WE_LIST:
+            for (int i = 0; i < e->as.list.count; i++)
+                if (!wrn_chunk_expr_ok(e->as.list.items[i])) return false;
+            return true;
+        case WE_MAP:
+            for (int i = 0; i < e->as.map.count; i++)
+                if (!wrn_chunk_expr_ok(e->as.map.keys[i]) ||
+                    !wrn_chunk_expr_ok(e->as.map.vals[i])) return false;
+            return true;
+        case WE_INDEX:
+            if (!wrn_chunk_expr_ok(e->as.index.obj)) return false;
+            for (int i = 0; i < e->as.index.nindices; i++)
+                if (!wrn_chunk_expr_ok(e->as.index.indices[i])) return false;
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool wrn_closure_chunkable(WClosure *cl) {
+    if (!cl || cl->nparams != 0 || cl->nupvals != 0 ||
+        cl->owner_class || cl->owner_method)
+        return false;
+    if (!cl->body || cl->body->kind != WS_BLOCK) return false;
+    int effective = 0;
+    for (int i = 0; i < cl->body->as.block.n; i++) {
+        WStmt *st = cl->body->as.block.items[i];
+        if (!st) return false;
+        if (st->kind == WS_EXPR && wrn_expr_is_pure_literal(st->as.expr.expr))
+            continue;
+        if (st->kind != WS_EXPR) return false;
+        if (!wrn_chunk_expr_ok(st->as.expr.expr)) return false;
+        effective++;
+    }
+    return effective > WRN_NATIVE_CHUNK_STMTS;
+}
+
+static void wrn_emit_closure_chunked(WrnCodegen *g, WClosure *cl) {
+    WStmt *body = cl->body;
+    int n = body->as.block.n;
+    int nchunks = 0;
+    for (int start = 0; start < n; start += WRN_NATIVE_CHUNK_STMTS) {
+        int end = start + WRN_NATIVE_CHUNK_STMTS;
+        if (end > n) end = n;
+        wrn_begin_function(g);
+        MicroBuf cb;
+        mb_init(&cb);
+        MicroBuf *saved_out = g->out;
+        g->out = &cb;
+        for (int i = start; i < end; i++)
+            wrn_emit_scoped_stmt(g, body->as.block.items[i], 1);
+        g->out = saved_out;
+        mb_printf(g->out, "static void wrn_clchunk_%d_%d(void) {\n",
+                  cl->id, nchunks);
+        mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
+        wrn_emit_root_decls(g);
+        wrn_emit_root_pushes(g);
+        if (cb.len) mb_puts(g->out, cb.data);
+        mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n}\n\n");
+        mb_free(&cb);
+        nchunks++;
+    }
+    mb_printf(g->out, "static WrnVal wrn_clfn_%d(WrnClosure *wrn_cl, int argc, WrnVal *argv) {\n",
+              cl->id);
+    if (g->feat_vm && g->emit_vm_track)
+        mb_printf(g->out, "    wrn_vm_mod_enter(%d);\n", g->emit_mod_id);
+    mb_puts(g->out, "    (void)wrn_cl; (void)argc; (void)argv;\n");
+    for (int k = 0; k < nchunks; k++)
+        mb_printf(g->out, "    wrn_clchunk_%d_%d();\n", cl->id, k);
+    if (g->feat_vm && g->emit_vm_track)
+        mb_puts(g->out, "    wrn_vm_mod_leave();\n");
+    mb_puts(g->out, "    return wrn_null();\n}\n\n");
+}
+
 static void wrn_emit_closure(WrnCodegen *g, WClosure *cl) {
     WClass *saved_c = g->current_class;
     WMethod *saved_m = g->current_method;
@@ -6546,6 +7038,7 @@ static void wrn_emit_closure(WrnCodegen *g, WClosure *cl) {
         wrn_emit_fast_closure(g, cl);
         mb_printf(g->out, "static WrnVal wrn_clfn_%d(WrnClosure *wrn_cl, int argc, WrnVal *argv) {\n",
                   cl->id);
+        mb_printf(g->out, "    wrn_err_line = %d;\n", cl->line);
         mb_puts(g->out, "    if (!wrn_deopt_forced() && (wrn_cl != 0");
         if (cl->nparams == 0) {
             mb_puts(g->out, " && argc == 0");
@@ -6588,6 +7081,15 @@ static void wrn_emit_closure(WrnCodegen *g, WClosure *cl) {
         return;
     }
 
+    if (wrn_closure_chunkable(cl)) {
+        wrn_emit_closure_chunked(g, cl);
+        g->current_class = saved_c;
+        g->current_method = saved_m;
+        g->current_closure = saved_closure;
+        g->emit_mod_id = saved_mod_id;
+        g->emit_vm_track = saved_vm_track;
+        return;
+    }
     wrn_begin_function(g);
     for (int i = 0; i < cl->nparams; i++)
         wrn_add_func_local(g, cl->params[i].local);
@@ -6646,6 +7148,87 @@ static const char *wrn_kind_c(WMethod *m) {
     return m->is_static ? "WRN_STATIC" : "WRN_INSTANCE";
 }
 
+
+
+static int wrn_numeric_global_chunk(WModule *mod, int start, int end, int *base_out) {
+    int base = 0;
+    for (int i = start; i < end; i++) {
+        WStmt *st = mod->top[i];
+        if (!st || st->kind != WS_VAR || !st->as.var.local ||
+            !st->as.var.local->is_global || st->as.var.local->native_captured)
+            return 0;
+        WExpr *e = st->as.var.init;
+        if (!e || (e->kind != WE_INT && e->kind != WE_FLOAT)) return 0;
+        int id = st->as.var.local->id;
+        if (i == start) base = id;
+        else if (id != base + (i - start)) return 0;
+    }
+    if (end - start < 32) return 0;
+    *base_out = base;
+    return 1;
+}
+
+static void wrn_emit_module_init_chunked(WrnCodegen *g, WModule *mod) {
+    int n = mod->ntop;
+    int nchunks = 0;
+    for (int start = 0; start < n; start += WRN_NATIVE_CHUNK_STMTS) {
+        int end = start + WRN_NATIVE_CHUNK_STMTS;
+        if (end > n) end = n;
+        int num_base = 0;
+        int numeric = g->global_array_mode &&
+                      wrn_numeric_global_chunk(mod, start, end, &num_base);
+        if (numeric) {
+            mb_printf(g->out, "static const double wrn_ginit_%d_%d[%d] = {\n",
+                      mod->native_id, nchunks, end - start);
+            for (int q = start; q < end; q++) {
+                if ((q - start) % 8 == 0) mb_puts(g->out, "    ");
+                WExpr *e = mod->top[q]->as.var.init;
+                double d = e->kind == WE_INT ? (double)e->as.ival : e->as.fval;
+                char buf[64];
+                snprintf(buf, sizeof(buf), "%.17g", d);
+                if (!strpbrk(buf, ".eE")) {
+                    size_t bl = strlen(buf);
+                    if (bl + 3 < sizeof(buf)) { buf[bl++] = '.'; buf[bl++] = '0'; buf[bl] = '\0'; }
+                }
+                mb_printf(g->out, "%s%s", buf, q + 1 == end ? "" : ",");
+                if ((q - start) % 8 == 7 && q + 1 < end) mb_puts(g->out, "\n");
+            }
+            mb_puts(g->out, "\n};\n");
+        }
+        wrn_begin_function(g);
+        MicroBuf cb;
+        mb_init(&cb);
+        MicroBuf *saved_out = g->out;
+        g->out = &cb;
+        if (numeric) {
+            mb_printf(g->out,
+                      "for (int wrn_gi = 0; wrn_gi < %d; wrn_gi++) wrn_gv[%d + wrn_gi] = wrn_num(wrn_ginit_%d_%d[wrn_gi]);\n",
+                      end - start, num_base, mod->native_id, nchunks);
+        } else {
+            for (int i = start; i < end; i++)
+                wrn_emit_scoped_stmt(g, mod->top[i], 1);
+        }
+        g->out = saved_out;
+        mb_printf(g->out, "static void wrn_modchunk_%d_%d(void) {\n",
+                  mod->native_id, nchunks);
+        mb_puts(g->out, "    size_t wrn_gc_base = wrn_root_top;\n");
+        wrn_emit_root_decls(g);
+        wrn_emit_root_pushes(g);
+        if (cb.len) mb_puts(g->out, cb.data);
+        mb_puts(g->out, "    wrn_root_pop_to(wrn_gc_base);\n}\n\n");
+        mb_free(&cb);
+        nchunks++;
+    }
+    mb_printf(g->out, "static void wrn_mod_init_%d(void) {\n", mod->native_id);
+    if (g->feat_vm && g->emit_vm_track)
+        mb_printf(g->out, "    wrn_vm_mod_enter(%d);\n", mod->native_id);
+    for (int k = 0; k < nchunks; k++)
+        mb_printf(g->out, "    wrn_modchunk_%d_%d();\n", mod->native_id, k);
+    if (g->feat_vm && g->emit_vm_track)
+        mb_puts(g->out, "    wrn_vm_mod_leave();\n");
+    mb_puts(g->out, "}\n\n");
+}
+
 static void wrn_emit_module_init(WrnCodegen *g, WModule *mod) {
     WClass *saved_c = g->current_class;
     WMethod *saved_m = g->current_method;
@@ -6661,6 +7244,18 @@ static void wrn_emit_module_init(WrnCodegen *g, WModule *mod) {
     g->emit_vm_track = g->feat_vm;
     g->current_needs_roots = true;
     g->in_module_init = true;
+    if (!mod->native_load_failed && !mod->native_compile_failed &&
+        mod->ntop > WRN_NATIVE_CHUNK_STMTS) {
+        wrn_emit_module_init_chunked(g, mod);
+        g->in_module_init = false;
+        g->current_class = saved_c;
+        g->current_method = saved_m;
+        g->current_closure = saved_cl;
+        g->current_module = saved_mod;
+        g->emit_mod_id = saved_mod_id;
+        g->emit_vm_track = saved_vm_track;
+        return;
+    }
     wrn_begin_function(g);
     MicroBuf body;
     mb_init(&body);
@@ -6812,6 +7407,7 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     g.arena = arena;
     g.info = info;
     g.out = out;
+    g.global_array_mode = info->nglobals > 1024;
     g.current_needs_roots = true;
 
     for (int i = 0; i < program->nclasses; i++) {
@@ -6922,6 +7518,8 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
         }
     }
 
+    for (int i = 0; i < program->nclasses; i++)
+        if (program->classes[i]->native_parent_sequence) g.feat_seq = 1;
     wrn_emit_runtime(&g);
 
     for (int k = 0; k < nconst_getters; k++) {
@@ -7071,20 +7669,34 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
             }
             mb_puts(out, "};\n");
         }
+        char metabuf[512];
+        snprintf(metabuf, sizeof(metabuf), "%s metaclass", c->name);
+        mb_printf(out, "static WrnClass wrn_meta_%d = {", c->id);
+        wrn_c_string(&g, metabuf);
+        mb_puts(out, ", &wrn_builtin_class, 0, 0, 0};\n");
         mb_printf(out, "static WrnClass %s = {", wrn_class_c(&g, c));
         wrn_c_string(&g, c->name);
         if (c->parent) mb_printf(out, ", &%s", wrn_class_c(&g, c->parent));
+        else if (c->native_parent_sequence) mb_puts(out, ", &wrn_builtin_sequence");
         else mb_puts(out, ", &wrn_builtin_object");
         mb_printf(out, ", %d, ", c->native_total_fields);
         if (c->nmethods > 0) mb_printf(out, "wrn_methods_%d, %d", c->id, c->nmethods);
         else mb_puts(out, "0, 0");
         mb_printf(out, ", %d", c->native_kind);
-        mb_puts(out, ", 0, 0};\n");
+        mb_printf(out, ", 0, 0, &wrn_meta_%d};\n", c->id);
     }
     mb_puts(out, "\n");
 
+    int wrn_max_gid = 0;
     for (int i = 0; i < info->nglobals; i++) {
-        mb_printf(out, "static WrnVal %s;\n", wrn_local_c(&g, info->globals[i]));
+        if (info->globals[i]->id > wrn_max_gid) wrn_max_gid = info->globals[i]->id;
+    }
+    if (g.global_array_mode) {
+        mb_printf(out, "static WrnVal wrn_gv[%d];\n", wrn_max_gid + 1);
+    } else {
+        for (int i = 0; i < info->nglobals; i++) {
+            mb_printf(out, "static WrnVal %s;\n", wrn_local_c(&g, info->globals[i]));
+        }
     }
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
@@ -7100,13 +7712,15 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     int wrn_nsfields = 0;
     for (int i = 0; i < program->nclasses; i++)
         wrn_nsfields += program->classes[i]->nsfields;
-    int wrn_nroots = info->nglobals + g.nlits + wrn_nsfields;
+    int wrn_nroots = (g.global_array_mode ? 0 : info->nglobals) + g.nlits + wrn_nsfields;
     if (wrn_nroots > 0) {
         mb_puts(out, "static WrnVal *wrn_global_roots[] = {");
         int wrn_rn = 0;
-        for (int i = 0; i < info->nglobals; i++) {
-            if (wrn_rn++) mb_puts(out, ", ");
-            mb_printf(out, "&%s", wrn_local_c(&g, info->globals[i]));
+        if (!g.global_array_mode) {
+            for (int i = 0; i < info->nglobals; i++) {
+                if (wrn_rn++) mb_puts(out, ", ");
+                mb_printf(out, "&%s", wrn_local_c(&g, info->globals[i]));
+            }
         }
         for (int i = 0; i < g.nlits; i++) {
             if (wrn_rn++) mb_puts(out, ", ");
@@ -7192,10 +7806,14 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     mb_puts(out, "int main(void) {\n");
     mb_puts(out, "    size_t wrn_gc_base = wrn_root_top;\n");
     mb_puts(out, "    wrn_gc_begin();\n");
+    if (g.feat_fiber) mb_puts(out, "    wrn_fiber_init_root();\n");
+    mb_puts(out, "    wrn_init_metaclasses();\n");
     if (wrn_nroots > 0)
         mb_printf(out, "    wrn_gc_set_globals(wrn_global_roots, %d);\n", wrn_nroots);
     else
         mb_puts(out, "    wrn_gc_set_globals(0, 0);\n");
+    if (g.global_array_mode)
+        mb_printf(out, "    wrn_gc_set_prog_globals(wrn_gv, %d);\n", wrn_max_gid + 1);
     if (info->nsymbols > 0) {
         mb_puts(out, "    wrn_init_symbols();\n");
         mb_puts(out, "    wrn_err_sym_names = wrn_all_symbols;\n");

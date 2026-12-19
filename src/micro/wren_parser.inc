@@ -61,10 +61,18 @@ static WStmt *w_new_stmt(WParser *p, WStmtKind kind, const WToken *t) {
     return s;
 }
 
+static void w_name_too_long(WParser *p, const WToken *name, const char *kind) {
+    if (p->native_mode && w_native_diag)
+        w_error_collect(name->line, name->col,
+                        "%s name cannot be longer than 64 characters.", kind);
+    else
+        w_error(name->line, name->col,
+                "%s name cannot be longer than 64 characters.", kind);
+}
+
 static WLocal *w_new_local(WParser *p, const WToken *name, int line, int col) {
     if (name->len > 64)
-        w_error(name->line, name->col,
-                "Variable name cannot be longer than 64 characters.");
+        w_name_too_long(p, name, "Variable");
     WLocal *l = (WLocal *)w_alloc(p->arena, sizeof(*l));
     l->name = w_tok_text(p->arena, name);
     l->id = p->program->next_local_id++;
@@ -258,6 +266,7 @@ static WExpr *w_parse_interp_subexpr(WParser *p, const char *text, size_t len,
     sp.tokens = tokens;
     sp.count = ntokens;
     sp.native_mode = true;
+    sp.interp_depth = p->interp_depth;
     WExpr *e = w_parse_expression(&sp);
     if (w_peek(&sp)->kind != T_EOF)
         w_error(owner->line, owner->col, "unexpected token in string interpolation");
@@ -316,8 +325,12 @@ static WExpr *w_parse_interpolated_string(WParser *p, const WToken *t) {
                         "empty string interpolation expression");
             int el = t->line, ec = t->col + 1;
             w_raw_advance_pos(raw, expr_start, &el, &ec);
+            if (p->interp_depth >= 8)
+                w_error(t->line, t->col, "Interpolation may only nest 8 levels deep.");
+            p->interp_depth++;
             WExpr *expr = w_parse_interp_subexpr(p, raw + expr_start,
                                                  expr_end - expr_start, el, ec, t);
+            p->interp_depth--;
             WExpr *getter = w_new_expr(p, WE_MEMBER, t);
             getter->line = el;
             getter->col = ec;
@@ -527,8 +540,7 @@ static WExpr *w_parse_postfix(WParser *p) {
                         "expected a method or getter name after '.'");
             }
             if (name->kind == T_IDENT && name->len > 64)
-                w_error(name->line, name->col,
-                        "Method name cannot be longer than 64 characters.");
+                w_name_too_long(p, name, "Method");
             w_take(p);
             WExpr *m = w_new_expr(p, WE_MEMBER, dot);
             m->as.member.obj = e;
@@ -842,11 +854,13 @@ static WStmt *w_parse_block_after_open(WParser *p, const WToken *open) {
     WStmt *block = w_new_stmt(p, WS_BLOCK, open);
     if (p->native_mode) {
         if (w_at(p, T_RBRACE)) {
+            block->native_end_line = w_peek(p)->line;
             w_take(p);
             return block;
         }
         if (w_match_lines(p)) {
             if (w_at(p, T_RBRACE)) {
+                block->native_end_line = w_peek(p)->line;
                 w_take(p);
                 return block;
             }
@@ -861,6 +875,7 @@ static WStmt *w_parse_block_after_open(WParser *p, const WToken *open) {
                 }
                 w_skip_lines(p);
             }
+            block->native_end_line = w_peek(p)->line;
             w_expect(p, T_RBRACE, "'}'");
             return block;
         }
@@ -868,6 +883,7 @@ static WStmt *w_parse_block_after_open(WParser *p, const WToken *open) {
         WStmt *s = w_new_stmt(p, WS_EXPR, w_peek(p));
         s->as.expr.expr = w_parse_expression(p);
         w_block_add(p, block, s);
+        block->native_end_line = w_peek(p)->line;
         w_expect(p, T_RBRACE, "'}' after expression block");
         return block;
     }
@@ -879,6 +895,7 @@ static WStmt *w_parse_block_after_open(WParser *p, const WToken *open) {
         WStmt *s = w_parse_statement_internal(p);
         w_block_add(p, block, s);
     }
+    block->native_end_line = w_peek(p)->line;
     w_expect(p, T_RBRACE, "'}'");
     return block;
 }
@@ -1142,8 +1159,7 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
         const WToken *name = w_peek(p);
         w_expect(p, T_IDENT, "a constructor name after 'construct'");
         if (name->len > 64)
-            w_error(name->line, name->col,
-                    "Variable name cannot be longer than 64 characters.");
+            w_name_too_long(p, name, "Variable");
         m->kind = WM_CTOR;
         m->name = w_tok_text(p->arena, name);
     } else if (p->native_mode && w_at(p, T_LBRACKET)) {
@@ -1246,8 +1262,7 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
                     "operator methods are outside the supported Wren subset");
         w_take(p);
         if (name->len > 64)
-            w_error(name->line, name->col,
-                    "Method name cannot be longer than 64 characters.");
+            w_name_too_long(p, name, "Method");
         m->name = w_tok_text(p->arena, name);
         if (w_at(p, T_ASSIGN)) {
             if (!p->native_mode)
@@ -1667,6 +1682,8 @@ static WStmt *w_parse_class_stmt(WParser *p, WAttrList *class_attrs, bool nested
     w_expect(p, T_CLASS, "'class'");
     const WToken *name = w_peek(p);
     w_expect(p, T_IDENT, "a class name");
+    if (name->len > 64)
+        w_name_too_long(p, name, "Variable");
     char *parent_name = NULL;
     bool parent_nonclass = false;
     if (w_at(p, T_IS)) {

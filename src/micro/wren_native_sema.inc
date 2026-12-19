@@ -248,6 +248,10 @@ static int wrns_add_sfield(WrnSema *s, WClass *c, const char *name,
 static void wrns_add_field(WrnSema *s, WClass *c, const char *name,
                            int line, int col) {
     if (wrns_find_field(c, name)) return;
+    if (c->nfields >= 255) {
+        w_error_collect(line, col, "A class can only have 255 fields.");
+        return;
+    }
     if (c->nfields == c->capfields) {
         int ncap = c->capfields ? c->capfields * 2 : 8;
         c->fields = (WField *)w_array_grow(s->arena, c->fields,
@@ -641,7 +645,13 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
             e->method = NULL;
             return;
         }
-        w_error(e->line, e->col, "Fiber.%s is outside the native slice", name);
+        if (strcmp(name, "current") == 0 || strcmp(name, "suspend") == 0) {
+            if (argc != 0)
+                w_error(e->line, e->col, "Fiber.%s takes no arguments", name);
+            /* Fall through to normal dispatch on the built-in Fiber class. */
+        } else {
+            w_error(e->line, e->col, "Fiber.%s is outside the native slice", name);
+        }
     }
 
     if (obj->kind == WE_VAR && strcmp(obj->as.name, "Fn") == 0 &&
@@ -660,15 +670,22 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
         !wrns_shadowed(s, obj->as.name)) {
         bool is_print = strcmp(name, "print") == 0;
         bool is_write = strcmp(name, "write") == 0;
+        bool is_print_all = strcmp(name, "printAll") == 0;
+        bool is_write_all = strcmp(name, "writeAll") == 0;
         bool is_gc = strcmp(name, "gc") == 0;
-        if (!is_print && !is_write && !is_gc)
+        if (!is_print && !is_write && !is_print_all && !is_write_all && !is_gc)
             w_error(e->line, e->col, "System.%s is outside the native vertical slice", name);
         if (is_gc && argc != 0)
             w_error(e->line, e->col, "System.gc takes no arguments");
-        if (!is_gc && argc > 1)
+        if ((is_print_all || is_write_all) && argc != 1)
+            w_error(e->line, e->col, "System.%s takes one argument", name);
+        if ((is_print || is_write) && argc > 1)
             w_error(e->line, e->col, "System.%s takes at most one argument", name);
         wrns_resolve_args(s, e);
-        e->call_kind = is_gc ? WCALL_GC : (is_print ? WCALL_PRINT : WCALL_WRITE);
+        e->call_kind = is_gc ? WCALL_GC :
+                       (is_print ? WCALL_PRINT :
+                        (is_write ? WCALL_WRITE :
+                         (is_print_all ? WCALL_PRINTALL : WCALL_WRITEALL)));
         e->receiver = obj;
         e->native_sym = 0;
         return;
@@ -1010,7 +1027,61 @@ static int wrns_class_depth(WClass *c) {
     return d;
 }
 
-static void wrns_resolve_nested_import_sources(WModule *mod, WStmt *st) {
+static void wrns_resolve_nested_import_sources_stmt(WModule *mod, WStmt *st);
+
+static void wrns_resolve_nested_import_sources_expr(WModule *mod, WExpr *e) {
+    if (!e) return;
+    switch (e->kind) {
+        case WE_FN:
+            if (e->as.fn)
+                wrns_resolve_nested_import_sources_stmt(mod, e->as.fn->body);
+            break;
+        case WE_ASSIGN:
+        case WE_COMPOUND:
+            wrns_resolve_nested_import_sources_expr(mod, e->as.assign.target);
+            wrns_resolve_nested_import_sources_expr(mod, e->as.assign.value);
+            break;
+        case WE_BINARY:
+            wrns_resolve_nested_import_sources_expr(mod, e->as.binary.left);
+            wrns_resolve_nested_import_sources_expr(mod, e->as.binary.right);
+            break;
+        case WE_UNARY:
+            wrns_resolve_nested_import_sources_expr(mod, e->as.unary.operand);
+            break;
+        case WE_TERNARY:
+            wrns_resolve_nested_import_sources_expr(mod, e->as.ternary.cond);
+            wrns_resolve_nested_import_sources_expr(mod, e->as.ternary.then_e);
+            wrns_resolve_nested_import_sources_expr(mod, e->as.ternary.else_e);
+            break;
+        case WE_MEMBER:
+            wrns_resolve_nested_import_sources_expr(mod, e->as.member.obj);
+            break;
+        case WE_CALL:
+            wrns_resolve_nested_import_sources_expr(mod, e->as.call.callee);
+            for (int i = 0; i < e->as.call.nargs; i++)
+                wrns_resolve_nested_import_sources_expr(mod, e->as.call.args[i]);
+            break;
+        case WE_LIST:
+            for (int i = 0; i < e->as.list.count; i++)
+                wrns_resolve_nested_import_sources_expr(mod, e->as.list.items[i]);
+            break;
+        case WE_MAP:
+            for (int i = 0; i < e->as.map.count; i++) {
+                wrns_resolve_nested_import_sources_expr(mod, e->as.map.keys[i]);
+                wrns_resolve_nested_import_sources_expr(mod, e->as.map.vals[i]);
+            }
+            break;
+        case WE_INDEX:
+            wrns_resolve_nested_import_sources_expr(mod, e->as.index.obj);
+            for (int i = 0; i < e->as.index.nindices; i++)
+                wrns_resolve_nested_import_sources_expr(mod, e->as.index.indices[i]);
+            break;
+        default:
+            break;
+    }
+}
+
+static void wrns_resolve_nested_import_sources_stmt(WModule *mod, WStmt *st) {
     if (!st) return;
     switch (st->kind) {
         case WS_IMPORT: {
@@ -1033,27 +1104,439 @@ static void wrns_resolve_nested_import_sources(WModule *mod, WStmt *st) {
         }
         case WS_BLOCK:
             for (int i = 0; i < st->as.block.n; i++)
-                wrns_resolve_nested_import_sources(mod, st->as.block.items[i]);
+                wrns_resolve_nested_import_sources_stmt(mod, st->as.block.items[i]);
+            return;
+        case WS_VAR:
+            wrns_resolve_nested_import_sources_expr(mod, st->as.var.init);
+            return;
+        case WS_EXPR:
+            wrns_resolve_nested_import_sources_expr(mod, st->as.expr.expr);
             return;
         case WS_IF:
-            wrns_resolve_nested_import_sources(mod, st->as.ifs.then_s);
-            wrns_resolve_nested_import_sources(mod, st->as.ifs.else_s);
+            wrns_resolve_nested_import_sources_expr(mod, st->as.ifs.cond);
+            wrns_resolve_nested_import_sources_stmt(mod, st->as.ifs.then_s);
+            wrns_resolve_nested_import_sources_stmt(mod, st->as.ifs.else_s);
             return;
         case WS_WHILE:
-            wrns_resolve_nested_import_sources(mod, st->as.whiles.body);
+            wrns_resolve_nested_import_sources_expr(mod, st->as.whiles.cond);
+            wrns_resolve_nested_import_sources_stmt(mod, st->as.whiles.body);
             return;
         case WS_FOR:
-            wrns_resolve_nested_import_sources(mod, st->as.fors.body);
+            if (st->as.fors.collection)
+                wrns_resolve_nested_import_sources_expr(mod, st->as.fors.iterable);
+            else {
+                wrns_resolve_nested_import_sources_expr(mod, st->as.fors.start);
+                wrns_resolve_nested_import_sources_expr(mod, st->as.fors.end);
+            }
+            wrns_resolve_nested_import_sources_stmt(mod, st->as.fors.body);
+            return;
+        case WS_RETURN:
+            wrns_resolve_nested_import_sources_expr(mod, st->as.ret);
             return;
         case WS_CLASS: {
             WClass *c = st->as.cls;
             if (!c) return;
-            for (int i = 0; i < c->nmethods; i++)
-                wrns_resolve_nested_import_sources(mod, c->methods[i].body);
+            for (int i = 0; i < c->nmethods; i++) {
+                wrns_resolve_nested_import_sources_expr(mod, c->methods[i].getter_expr);
+                wrns_resolve_nested_import_sources_stmt(mod, c->methods[i].body);
+            }
             return;
         }
         default:
             return;
+    }
+}
+
+static void wrns_resolve_nested_import_sources(WModule *mod, WStmt *st) {
+    wrns_resolve_nested_import_sources_stmt(mod, st);
+}
+
+
+/* --------------------------------------------- Wren source limits */
+/* Wren's bytecode compiler enforces per-function constant and jump limits.
+ * The native backend compiles directly to C, but the language front-end still
+ * reports the same diagnostics at the same source lines. */
+
+typedef struct WrnLimitConst {
+    int used;
+    int kind;
+    uint64_t bits;
+    const char *s;
+    size_t len;
+} WrnLimitConst;
+
+typedef struct WrnLimitCtx {
+    WrnLimitConst *slots;
+    size_t cap;
+    size_t count;
+    int overflow;
+} WrnLimitCtx;
+
+static uint64_t wrns_limit_hash(int kind, uint64_t bits, const char *s, size_t len) {
+    uint64_t h = bits ^ (uint64_t)kind * 0x9e3779b97f4a7c15ULL;
+    if (kind == 2) {
+        h = 1469598103934665603ULL;
+        for (size_t i = 0; i < len; i++) {
+            h ^= (unsigned char)s[i];
+            h *= 1099511628211ULL;
+        }
+    }
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
+    return h;
+}
+
+static int wrns_limit_const_insert(WrnLimitCtx *ctx, int kind, uint64_t bits,
+                                   const char *s, size_t len) {
+    if (ctx->count == 65536) return 0;
+    if (ctx->cap == 0) {
+        ctx->cap = 256;
+        ctx->slots = (WrnLimitConst *)calloc(ctx->cap, sizeof(WrnLimitConst));
+        if (!ctx->slots) cf_die(0, "wren-native: out of memory checking constants");
+    }
+    if ((ctx->count + 1) * 10 >= ctx->cap * 7) {
+        size_t ncap = ctx->cap * 2;
+        WrnLimitConst *ns = (WrnLimitConst *)calloc(ncap, sizeof(WrnLimitConst));
+        if (!ns) cf_die(0, "wren-native: out of memory checking constants");
+        for (size_t i = 0; i < ctx->cap; i++) {
+            if (!ctx->slots[i].used) continue;
+            WrnLimitConst *e = &ctx->slots[i];
+            uint64_t h = wrns_limit_hash(e->kind, e->bits, e->s, e->len);
+            size_t at = (size_t)h & (ncap - 1);
+            while (ns[at].used) at = (at + 1) & (ncap - 1);
+            ns[at] = *e;
+        }
+        free(ctx->slots);
+        ctx->slots = ns;
+        ctx->cap = ncap;
+    }
+    uint64_t h = wrns_limit_hash(kind, bits, s, len);
+    size_t at = (size_t)h & (ctx->cap - 1);
+    while (ctx->slots[at].used) {
+        WrnLimitConst *e = &ctx->slots[at];
+        if (e->kind == kind && e->bits == bits &&
+            (kind != 2 || (e->len == len && memcmp(e->s, s, len) == 0)))
+            return 1; /* already present */
+        at = (at + 1) & (ctx->cap - 1);
+    }
+    WrnLimitConst *e = &ctx->slots[at];
+    e->used = 1;
+    e->kind = kind;
+    e->bits = bits;
+    e->s = s;
+    e->len = len;
+    ctx->count++;
+    return 2; /* added */
+}
+
+static void wrns_limit_const_expr(WrnLimitCtx *ctx, WExpr *e);
+
+static void wrns_limit_const_add(WrnLimitCtx *ctx, WExpr *e, int kind,
+                                 uint64_t bits, const char *s, size_t len) {
+    if (ctx->overflow) return;
+    int r = wrns_limit_const_insert(ctx, kind, bits, s, len);
+    if (r == 0) {
+        w_error_collect(e->line, e->col,
+                        "A function may only contain 65536 unique constants.");
+        ctx->overflow = 1;
+    }
+}
+
+static void wrns_limit_const_expr(WrnLimitCtx *ctx, WExpr *e) {
+    if (!e || ctx->overflow) return;
+    switch (e->kind) {
+        case WE_INT: {
+            double d = (double)e->as.ival;
+            uint64_t bits = 0;
+            if (d != 0.0) memcpy(&bits, &d, sizeof(bits));
+            wrns_limit_const_add(ctx, e, 1, bits, NULL, 0);
+            break;
+        }
+        case WE_FLOAT: {
+            double d = e->as.fval;
+            uint64_t bits = 0;
+            if (d != 0.0) memcpy(&bits, &d, sizeof(bits));
+            wrns_limit_const_add(ctx, e, 1, bits, NULL, 0);
+            break;
+        }
+        case WE_STRING:
+            wrns_limit_const_add(ctx, e, 2, 0, e->as.sval ? e->as.sval : "",
+                                 e->slen);
+            break;
+        case WE_FN:
+            break; /* nested closures are checked as their own functions */
+        case WE_ASSIGN:
+        case WE_COMPOUND:
+            wrns_limit_const_expr(ctx, e->as.assign.target);
+            wrns_limit_const_expr(ctx, e->as.assign.value);
+            break;
+        case WE_BINARY:
+            wrns_limit_const_expr(ctx, e->as.binary.left);
+            wrns_limit_const_expr(ctx, e->as.binary.right);
+            break;
+        case WE_UNARY:
+            wrns_limit_const_expr(ctx, e->as.unary.operand);
+            break;
+        case WE_TERNARY:
+            wrns_limit_const_expr(ctx, e->as.ternary.cond);
+            wrns_limit_const_expr(ctx, e->as.ternary.then_e);
+            wrns_limit_const_expr(ctx, e->as.ternary.else_e);
+            break;
+        case WE_MEMBER:
+            wrns_limit_const_expr(ctx, e->as.member.obj);
+            break;
+        case WE_CALL:
+            wrns_limit_const_expr(ctx, e->as.call.callee);
+            for (int i = 0; i < e->as.call.nargs; i++)
+                wrns_limit_const_expr(ctx, e->as.call.args[i]);
+            break;
+        case WE_LIST:
+            for (int i = 0; i < e->as.list.count; i++)
+                wrns_limit_const_expr(ctx, e->as.list.items[i]);
+            break;
+        case WE_MAP:
+            for (int i = 0; i < e->as.map.count; i++) {
+                wrns_limit_const_expr(ctx, e->as.map.keys[i]);
+                wrns_limit_const_expr(ctx, e->as.map.vals[i]);
+            }
+            break;
+        case WE_INDEX:
+            wrns_limit_const_expr(ctx, e->as.index.obj);
+            for (int i = 0; i < e->as.index.nindices; i++)
+                wrns_limit_const_expr(ctx, e->as.index.indices[i]);
+            break;
+        default:
+            break;
+    }
+}
+
+static int64_t wrns_wren_size_expr(WExpr *e);
+static int64_t wrns_wren_size_stmt(WStmt *st);
+
+static int64_t wrns_wren_size_expr(WExpr *e) {
+    if (!e) return 0;
+    switch (e->kind) {
+        case WE_INT:
+        case WE_FLOAT:
+        case WE_STRING:
+            return 3;
+        case WE_BOOL:
+        case WE_NULL:
+        case WE_THIS:
+            return 1;
+        case WE_VAR:
+            return 3;
+        case WE_FIELD:
+            return 2;
+        case WE_SUPER:
+            return 4;
+        case WE_ASSIGN:
+        case WE_COMPOUND:
+            return wrns_wren_size_expr(e->as.assign.target) +
+                   wrns_wren_size_expr(e->as.assign.value) + 2;
+        case WE_BINARY:
+            return wrns_wren_size_expr(e->as.binary.left) +
+                   wrns_wren_size_expr(e->as.binary.right) + 3;
+        case WE_UNARY:
+            return wrns_wren_size_expr(e->as.unary.operand) + 3;
+        case WE_TERNARY:
+            return wrns_wren_size_expr(e->as.ternary.cond) +
+                   wrns_wren_size_expr(e->as.ternary.then_e) +
+                   wrns_wren_size_expr(e->as.ternary.else_e) + 6;
+        case WE_MEMBER:
+            return wrns_wren_size_expr(e->as.member.obj) + 3;
+        case WE_CALL: {
+            int64_t n = wrns_wren_size_expr(e->as.call.callee) + 3;
+            for (int i = 0; i < e->as.call.nargs; i++)
+                n += wrns_wren_size_expr(e->as.call.args[i]);
+            return n;
+        }
+        case WE_LIST: {
+            int64_t n = 3;
+            for (int i = 0; i < e->as.list.count; i++)
+                n += wrns_wren_size_expr(e->as.list.items[i]);
+            return n;
+        }
+        case WE_MAP: {
+            int64_t n = 3;
+            for (int i = 0; i < e->as.map.count; i++)
+                n += wrns_wren_size_expr(e->as.map.keys[i]) +
+                     wrns_wren_size_expr(e->as.map.vals[i]);
+            return n;
+        }
+        case WE_INDEX: {
+            int64_t n = wrns_wren_size_expr(e->as.index.obj);
+            for (int i = 0; i < e->as.index.nindices; i++)
+                n += wrns_wren_size_expr(e->as.index.indices[i]);
+            return n + 3;
+        }
+        case WE_FN:
+            return 3;
+        default:
+            return 1;
+    }
+}
+
+static int wrns_limit_end_line(WStmt *s) {
+    if (s && s->kind == WS_BLOCK && s->native_end_line > 0)
+        return s->native_end_line;
+    return s ? s->line : 0;
+}
+
+static int64_t wrns_wren_size_stmt(WStmt *st) {
+    if (!st) return 0;
+    switch (st->kind) {
+        case WS_BLOCK: {
+            int64_t n = 0;
+            for (int i = 0; i < st->as.block.n; i++)
+                n += wrns_wren_size_stmt(st->as.block.items[i]);
+            return n;
+        }
+        case WS_VAR:
+            return wrns_wren_size_expr(st->as.var.init) + 3;
+        case WS_EXPR:
+            return wrns_wren_size_expr(st->as.expr.expr) + 1;
+        case WS_IF:
+            return wrns_wren_size_expr(st->as.ifs.cond) + 3 +
+                   wrns_wren_size_stmt(st->as.ifs.then_s) +
+                   (st->as.ifs.else_s ? wrns_wren_size_stmt(st->as.ifs.else_s) + 3 : 0);
+        case WS_WHILE:
+            return wrns_wren_size_expr(st->as.whiles.cond) + 3 +
+                   wrns_wren_size_stmt(st->as.whiles.body) + 3;
+        case WS_FOR: {
+            int64_t e = st->as.fors.collection
+                ? wrns_wren_size_expr(st->as.fors.iterable)
+                : wrns_wren_size_expr(st->as.fors.start) +
+                  wrns_wren_size_expr(st->as.fors.end);
+            return e + wrns_wren_size_stmt(st->as.fors.body) + 12;
+        }
+        case WS_RETURN:
+            return wrns_wren_size_expr(st->as.ret) + 1;
+        case WS_CLASS:
+            return 0;
+        case WS_IMPORT:
+            return 0;
+        default:
+            return 3;
+    }
+}
+
+static void wrns_limit_stmt(WrnLimitCtx *ctx, WStmt *st) {
+    if (!st || ctx->overflow) return;
+    switch (st->kind) {
+        case WS_BLOCK:
+            for (int i = 0; i < st->as.block.n; i++)
+                wrns_limit_stmt(ctx, st->as.block.items[i]);
+            break;
+        case WS_VAR:
+            break;
+        case WS_EXPR:
+            break;
+        case WS_IF: {
+            int64_t t = wrns_wren_size_stmt(st->as.ifs.then_s);
+            if (t + (st->as.ifs.else_s ? 3 : 0) > 65536)
+                w_error_collect(wrns_limit_end_line(st->as.ifs.then_s), 1,
+                                "Too much code to jump over.");
+            wrns_limit_stmt(ctx, st->as.ifs.then_s);
+            wrns_limit_stmt(ctx, st->as.ifs.else_s);
+            break;
+        }
+        case WS_WHILE: {
+            int64_t b = wrns_wren_size_stmt(st->as.whiles.body);
+            if (b + 3 > 65536)
+                w_error_collect(wrns_limit_end_line(st->as.whiles.body), 1,
+                                "Too much code to jump over.");
+            wrns_limit_stmt(ctx, st->as.whiles.body);
+            break;
+        }
+        case WS_FOR: {
+            int64_t b = wrns_wren_size_stmt(st->as.fors.body);
+            if (b + 16 > 65536)
+                w_error_collect(wrns_limit_end_line(st->as.fors.body), 1,
+                                "Too much code to jump over.");
+            wrns_limit_stmt(ctx, st->as.fors.body);
+            break;
+        }
+        case WS_RETURN:
+            break;
+        default:
+            break;
+    }
+}
+
+static void wrns_limit_stmt_consts(WrnLimitCtx *ctx, WStmt *st) {
+    if (!st || ctx->overflow) return;
+    switch (st->kind) {
+        case WS_BLOCK:
+            for (int i = 0; i < st->as.block.n; i++)
+                wrns_limit_stmt_consts(ctx, st->as.block.items[i]);
+            break;
+        case WS_VAR: wrns_limit_const_expr(ctx, st->as.var.init); break;
+        case WS_EXPR: wrns_limit_const_expr(ctx, st->as.expr.expr); break;
+        case WS_IF:
+            wrns_limit_const_expr(ctx, st->as.ifs.cond);
+            wrns_limit_stmt_consts(ctx, st->as.ifs.then_s);
+            wrns_limit_stmt_consts(ctx, st->as.ifs.else_s);
+            break;
+        case WS_WHILE:
+            wrns_limit_const_expr(ctx, st->as.whiles.cond);
+            wrns_limit_stmt_consts(ctx, st->as.whiles.body);
+            break;
+        case WS_FOR:
+            if (st->as.fors.collection)
+                wrns_limit_const_expr(ctx, st->as.fors.iterable);
+            else {
+                wrns_limit_const_expr(ctx, st->as.fors.start);
+                wrns_limit_const_expr(ctx, st->as.fors.end);
+            }
+            wrns_limit_stmt_consts(ctx, st->as.fors.body);
+            break;
+        case WS_RETURN: wrns_limit_const_expr(ctx, st->as.ret); break;
+        default: break;
+    }
+}
+
+static void wrns_check_limits(WProgram *p) {
+    for (int mi = 0; mi < p->nmodules; mi++) {
+        WModule *mod = p->modules[mi];
+        if (mod->native_load_failed || mod->native_compile_failed) continue;
+        WrnLimitCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        for (int i = 0; i < mod->ntop; i++) {
+            wrns_limit_stmt_consts(&ctx, mod->top[i]);
+            if (ctx.overflow) break;
+        }
+        if (!ctx.overflow) {
+            for (int i = 0; i < mod->ntop && !ctx.overflow; i++)
+                wrns_limit_stmt(&ctx, mod->top[i]);
+        }
+        free(ctx.slots);
+    }
+    for (int ci = 0; ci < p->nclasses; ci++) {
+        WClass *c = p->classes[ci];
+        if (c->module && (c->module->native_load_failed ||
+                          c->module->native_compile_failed)) continue;
+        for (int j = 0; j < c->nmethods; j++) {
+            WMethod *m = &c->methods[j];
+            if (m->is_foreign) continue;
+            WrnLimitCtx ctx;
+            memset(&ctx, 0, sizeof(ctx));
+            if (m->kind == WM_GETTER && m->getter_expr)
+                wrns_limit_const_expr(&ctx, m->getter_expr);
+            else
+                wrns_limit_stmt_consts(&ctx, m->body);
+            if (!ctx.overflow && m->body) wrns_limit_stmt(&ctx, m->body);
+            free(ctx.slots);
+        }
+    }
+    for (int i = 0; i < p->nclosures; i++) {
+        WClosure *cl = p->closures[i];
+        WrnLimitCtx ctx;
+        memset(&ctx, 0, sizeof(ctx));
+        wrns_limit_stmt_consts(&ctx, cl->body);
+        if (!ctx.overflow && cl->body) wrns_limit_stmt(&ctx, cl->body);
+        free(ctx.slots);
     }
 }
 
@@ -1081,6 +1564,10 @@ static void wrns_prepare(WrnSema *s) {
             if (parent == c)
                 w_error(c->line, c->col, "class '%s' cannot inherit from itself", c->name);
             c->parent = parent;
+            continue;
+        }
+        if (strcmp(c->parent_name, "Sequence") == 0) {
+            c->native_parent_sequence = true;
             continue;
         }
         if (wrns_builtin_class_id(c->parent_name)) {
@@ -1244,6 +1731,7 @@ static void wrns_prepare(WrnSema *s) {
             c->native_attrs_local = al;
         }
     }
+    wrns_check_limits(p);
 }
 
 /* ------------------------------------------- numeric fast-path analysis */
@@ -1359,6 +1847,7 @@ static int wrns_num_expr_type(WExpr *e) {
         }
         case WE_CALL: {
             if (e->call_kind == WCALL_PRINT || e->call_kind == WCALL_WRITE ||
+                e->call_kind == WCALL_PRINTALL || e->call_kind == WCALL_WRITEALL ||
                 !e->method)
                 return 0;
             WMethod *m = e->method;
@@ -1575,7 +2064,10 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
         "isInteger", "isInfinity", "isNan", "count", "toString", "arity",
         "isDone", "from", "to", "min", "max", "isInclusive",
         "toList", "isEmpty", "keys", "values", "key", "value",
-        "bytes", "codePoints", "type", "attributes", "self", "methods"
+        "bytes", "codePoints", "type", "attributes", "self", "methods",
+        "acos", "asin", "atan", "cbrt", "cos", "exp", "fraction",
+        "log", "log2", "sin", "sqrt", "tan", "pi", "largest", "smallest",
+        "minSafeInteger", "maxSafeInteger", "name", "supertype"
     };
     static const char *methods[][2] = {
         {"contains", "1"}, {"startsWith", "1"}, {"endsWith", "1"},
@@ -1595,7 +2087,10 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
         {"print", "0"}, {"print", "1"}, {"write", "0"}, {"write", "1"},
         {"yield", "0"}, {"yield", "1"}, {"abort", "1"},
         {"eval", "1"}, {"compile", "1"}, {"compileExpression", "1"},
-        {"getModuleVariables", "1"}
+        {"getModuleVariables", "1"},
+        {"atan", "1"}, {"clamp", "2"}, {"max", "1"}, {"min", "1"},
+        {"pow", "1"}, {"same", "2"}, {"fromString", "1"},
+        {"printAll", "1"}, {"writeAll", "1"}, {"new", "2"}
     };
     static const char *binops[] = {
         "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=",

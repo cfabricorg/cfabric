@@ -1654,6 +1654,18 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_FIBER,
     },
+    [CF_RT_CAP_FIBER_SWITCH] = {
+        .name       = "cfrt_fiber_switch",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "Fiber: symmetric switch to a fiber or main (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_FIBER,
+    },
     [CF_RT_CAP_FIBER_DONE] = {
         .name       = "cfrt_fiber_done",
         .ret_base   = TY_U32,

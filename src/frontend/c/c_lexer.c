@@ -134,16 +134,22 @@ static bool pp_try_reserve(PpBuffer *buf, size_t extra) {
         }
         return need <= buf->cap;
     }
-    /* Switching to growth mode must not realloc a pointer into the arena. */
-    if (buf->data && pp_is_static(buf->data)) {
-        buf->data = NULL;
-        buf->len = 0;
-        buf->cap = 0;
-        buf->on_heap = false;
-    }
     size_t cap = buf->cap ? buf->cap : 256;
     while (cap < need && cap <= SIZE_MAX / 2) cap *= 2;
     if (cap < need) cap = need;
+    /* Switching to growth mode must not realloc a pointer into the arena, and
+     * must keep the text already accumulated there. */
+    if (buf->data && pp_is_static(buf->data)) {
+        size_t keep = buf->len;
+        char *copy = malloc(cap);
+        if (!copy) return false;
+        if (keep) memcpy(copy, buf->data, keep);
+        buf->data = copy;
+        buf->len = keep;
+        buf->cap = cap;
+        buf->on_heap = true;
+        return true;
+    }
     char *data = realloc(buf->data, cap);
     if (!data) return false;
     buf->data = data;

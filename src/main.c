@@ -3503,6 +3503,7 @@ int main(int argc, char **argv) {
     }
 
     CfLanguage lang = input_language(input_arg);
+    if (lang == CF_LANG_WRENNATIVE) g_cf.allow_buffer_growth = true;
     const char *source = input_arg;
     if (lang == CF_LANG_V && !(g_cf.cli_flags & CLI_INLINE_CODE)) {
         source = NULL; /* The V loader owns its files and accepts directories. */
