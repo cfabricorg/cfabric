@@ -1478,6 +1478,43 @@ def test_cfg_skip_and_extern_crate():
         assert "unknown extern crate 'nope'" in res.stderr
 
 
+def test_core_mem_ptr_marker_cmp():
+    run_rs(
+        """
+        extern crate core;
+
+        fn main() -> i32 {
+            let sz: usize = core::mem::size_of::<u64>();
+            let al: usize = core::mem::align_of::<u32>();
+            let nd: bool = core::mem::needs_drop::<i32>();
+            let mut x: i32 = 10;
+            let mut y: i32 = 20;
+            let old: i32 = core::mem::replace(&mut x, 30);
+            core::mem::swap(&mut x, &mut y);
+            core::mem::forget(42);
+            let mn: i32 = core::cmp::min(x, y);
+            let mx: i32 = core::cmp::max(x, y);
+            let p: *const i32 = core::ptr::null::<i32>();
+            let mut q: *mut i32 = core::ptr::null_mut::<i32>();
+            let mut arr: [i32; 2] = [7, 8];
+            let s: &mut [i32] = &mut arr;
+            unsafe {
+                let q: *mut i32 = s.as_mut_ptr();
+                core::ptr::write(q, 99);
+                let rv: i32 = core::ptr::read(q);
+                println!("{} {} {} {} {} {} {} {} {}",
+                         sz, al, if nd { 1 } else { 0 }, old, x, y, mn, mx, rv);
+            }
+            if p == core::ptr::null::<i32>() {
+                println!("null-ok");
+            }
+            0
+        }
+        """,
+        expect_out="8 4 0 10 20 30 20 30 99\nnull-ok",
+    )
+
+
 def test_direct_ir():
     # C keywords are ordinary Rust identifiers. Neither the C lexer nor
     # the C synthesizer should run for any of the Rust language aliases.
@@ -1613,6 +1650,7 @@ def main():
     test_cfg_and_test_mode()
     test_env_macro()
     test_cfg_skip_and_extern_crate()
+    test_core_mem_ptr_marker_cmp()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

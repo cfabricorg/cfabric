@@ -1,0 +1,313 @@
+/* Virtual `core::*` prelude intrinsics for Tier 26 (HLS-safe, zero heap).
+ * Included by parse.c. Lowers directly to existing AST nodes so borrow,
+ * mono, fold, and direct-IR lowering all handle them with zero extra IR ops. */
+
+static RsExpr *cp_unit(RsArena *arena, RsSpan span) {
+    RsExpr *e = rs_new_expr(arena, RS_EXPR_IF, span);
+    RsExpr *c = rs_new_expr(arena, RS_EXPR_BOOL, span);
+    c->type = RS_TY_BOOL;
+    c->u.bool_val = true;
+    e->type = RS_TY_VOID;
+    e->u.if_expr.cond = c;
+    e->u.if_expr.has_else = false;
+    return e;
+}
+
+static size_t cp_align_of_type(const RsModule *mod, RsTypeKind ty, int sid,
+                               RsTypeKind elem_ty) {
+    switch (ty) {
+    case RS_TY_VOID:
+    case RS_TY_BOOL:
+    case RS_TY_I8:
+    case RS_TY_U8:
+        return 1;
+    case RS_TY_I16:
+    case RS_TY_U16:
+        return 2;
+    case RS_TY_I32:
+    case RS_TY_U32:
+    case RS_TY_F32:
+        return 4;
+    case RS_TY_I64:
+    case RS_TY_U64:
+    case RS_TY_F64:
+    case RS_TY_ISIZE:
+    case RS_TY_USIZE:
+    case RS_TY_PTR:
+    case RS_TY_SLICE:
+    case RS_TY_I128:
+    case RS_TY_U128:
+        return 8;
+    case RS_TY_ARRAY:
+        return cp_align_of_type(mod, elem_ty, sid, RS_TY_INFER);
+    default:
+        return 8;
+    }
+}
+
+static const char *cp_temp_name(RsArena *arena, const char *prefix) {
+    static unsigned s_cp_seq = 0;
+    char *buf = (char *)rs_alloc(arena, 48);
+    snprintf(buf, 48, "__cf_cp_%s_%u", prefix, ++s_cp_seq);
+    return buf;
+}
+
+static RsStmt *cp_let_stmt(RsArena *arena, const char *name, RsExpr *init,
+                           RsSpan span) {
+    RsStmt *st = rs_new_stmt(arena, RS_STMT_LET, span);
+    st->u.let_s.name = name;
+    st->u.let_s.name_len = strlen(name);
+    st->u.let_s.is_mut = false;
+    st->u.let_s.type = RS_TY_INFER;
+    st->u.let_s.struct_id = -1;
+    st->u.let_s.elem_type = RS_TY_INFER;
+    st->u.let_s.elem_struct_id = -1;
+    st->u.let_s.init = init;
+    return st;
+}
+
+static RsExpr *cp_var_expr(RsArena *arena, const char *name, RsSpan span) {
+    RsExpr *v = rs_new_expr(arena, RS_EXPR_VAR, span);
+    v->u.var.name = name;
+    v->u.var.len = strlen(name);
+    return v;
+}
+
+static RsStmt *cp_assign_from_expr(RsArena *arena, RsExpr *target,
+                                   RsExpr *value, RsSpan span) {
+    RsStmt *st = rs_new_stmt(arena, RS_STMT_ASSIGN, span);
+    st->u.assign_s.op = RS_ASSIGN_EQ;
+    st->u.assign_s.value = value;
+    if (target->kind == RS_EXPR_BORROW) target = target->u.borrow.expr;
+    if (target->kind == RS_EXPR_VAR) {
+        st->u.assign_s.name = target->u.var.name;
+        st->u.assign_s.name_len = target->u.var.len;
+    } else if (target->kind == RS_EXPR_FIELD &&
+               target->u.field.base->kind == RS_EXPR_VAR) {
+        st->u.assign_s.name = target->u.field.base->u.var.name;
+        st->u.assign_s.name_len = target->u.field.base->u.var.len;
+        st->u.assign_s.field = target->u.field.name;
+        st->u.assign_s.field_len = target->u.field.name_len;
+    } else if (target->kind == RS_EXPR_INDEX &&
+               target->u.index.base->kind == RS_EXPR_VAR) {
+        st->u.assign_s.name = target->u.index.base->u.var.name;
+        st->u.assign_s.name_len = target->u.index.base->u.var.len;
+        st->u.assign_s.index = target->u.index.index;
+    } else if (target->kind == RS_EXPR_UNARY &&
+               target->u.unary.op == RS_UN_DEREF) {
+        st->u.assign_s.is_deref = true;
+        st->u.assign_s.deref_target = target->u.unary.operand;
+    } else {
+        cf_micro_diag_error_at(span.line, span.col,
+                               "core::mem target must be a variable, field, index, or deref");
+    }
+    return st;
+}
+
+static RsExpr *cp_unwrap_borrow(RsExpr *e) {
+    return (e && e->kind == RS_EXPR_BORROW) ? e->u.borrow.expr : e;
+}
+
+/* Called after consuming identifier "core" when next token is `::`. */
+static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
+    RsArena *arena = &p->mod->arena;
+    expect(p, RS_TOK_COLONCOLON);
+    RsTok mod_tok = expect(p, RS_TOK_ID);
+    expect(p, RS_TOK_COLONCOLON);
+    RsTok fn_tok = expect(p, RS_TOK_ID);
+    bool is_mem = (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "mem", 3));
+    bool is_ptr = (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "ptr", 3));
+    bool is_cmp = (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "cmp", 3));
+    bool is_marker = (mod_tok.text_len == 6 && !memcmp(mod_tok.text, "marker", 6));
+
+    /* core::mem::size_of::<T>() / align_of::<T>() / needs_drop::<T>() */
+    if (is_mem && cur(p)->kind == RS_TOK_COLONCOLON) {
+        bool is_sz = (fn_tok.text_len == 7 && !memcmp(fn_tok.text, "size_of", 7));
+        bool is_al = (fn_tok.text_len == 8 && !memcmp(fn_tok.text, "align_of", 8));
+        bool is_nd = (fn_tok.text_len == 10 && !memcmp(fn_tok.text, "needs_drop", 10));
+        if (is_sz || is_al || is_nd) {
+            advance(p); /* :: */
+            expect(p, RS_TOK_LT);
+            int tsid = -1, tesid = -1;
+            RsTypeKind tety = RS_TY_INFER;
+            size_t talen = 0;
+            RsTypeKind tty = parse_type_full(p, &tsid, &tety, &tesid, &talen);
+            expect(p, RS_TOK_GT);
+            expect(p, RS_TOK_LPAREN);
+            expect(p, RS_TOK_RPAREN);
+            if (is_sz) {
+                RsExpr *sz = rs_new_expr(arena, RS_EXPR_SIZEOF, core_tok.span);
+                sz->type = RS_TY_USIZE;
+                sz->struct_id = tsid;
+                sz->u.sizeof_elem = tety;
+                sz->elem_type = tty;
+                sz->elem_struct_id = tesid;
+                sz->array_len = talen;
+                return sz;
+            }
+            if (is_al) {
+                RsExpr *al = rs_new_expr(arena, RS_EXPR_INT, core_tok.span);
+                al->type = RS_TY_USIZE;
+                al->u.int_lit.val = cp_align_of_type(p->mod, tty, tsid, tety);
+                al->u.int_lit.suffix = RS_TY_USIZE;
+                return al;
+            }
+            /* needs_drop: true only for structs with a Drop impl (checked conservatively) */
+            RsExpr *nd = rs_new_expr(arena, RS_EXPR_BOOL, core_tok.span);
+            nd->type = RS_TY_BOOL;
+            nd->u.bool_val = false;
+            if (tty == RS_TY_STRUCT && tsid >= 0) {
+                const RsStructDef *sd = &p->mod->structs[tsid];
+                char dname[160];
+                snprintf(dname, sizeof(dname), "%.*s__drop", (int)sd->name_len, sd->name);
+                for (size_t i = 0; i < p->mod->fn_count; i++) {
+                    const RsFn *f = &p->mod->fns[i];
+                    if (f->name_len == strlen(dname) &&
+                        !memcmp(f->name, dname, f->name_len)) {
+                        nd->u.bool_val = true;
+                        break;
+                    }
+                }
+            }
+            return nd;
+        }
+    }
+
+    /* core::ptr::null::<T>() / null_mut::<T>() */
+    if (is_ptr && cur(p)->kind == RS_TOK_COLONCOLON &&
+        ((fn_tok.text_len == 4 && !memcmp(fn_tok.text, "null", 4)) ||
+         (fn_tok.text_len == 8 && !memcmp(fn_tok.text, "null_mut", 8)))) {
+        bool is_mut = (fn_tok.text_len == 8);
+        advance(p); /* :: */
+        expect(p, RS_TOK_LT);
+        int tsid = -1, tesid = -1;
+        RsTypeKind tety = RS_TY_INFER;
+        size_t talen = 0;
+        RsTypeKind tty = parse_type_full(p, &tsid, &tety, &tesid, &talen);
+        expect(p, RS_TOK_GT);
+        expect(p, RS_TOK_LPAREN);
+        expect(p, RS_TOK_RPAREN);
+        int pid = rs_intern_ptr(p->mod, tty, tsid, is_mut);
+        RsExpr *zero = rs_new_expr(arena, RS_EXPR_INT, core_tok.span);
+        zero->type = RS_TY_USIZE;
+        zero->u.int_lit.val = 0;
+        RsExpr *cast = rs_new_expr(arena, RS_EXPR_CAST, core_tok.span);
+        cast->type = RS_TY_PTR;
+        cast->struct_id = pid;
+        cast->u.cast.expr = zero;
+        cast->u.cast.target = RS_TY_PTR;
+        cast->u.cast.target_struct_id = pid;
+        return cast;
+    }
+
+    /* core::marker::PhantomData::<T> */
+    if (is_marker && fn_tok.text_len == 11 &&
+        !memcmp(fn_tok.text, "PhantomData", 11)) {
+        if (match(p, RS_TOK_COLONCOLON)) {
+            expect(p, RS_TOK_LT);
+            int tsid = -1, tesid = -1;
+            RsTypeKind tety = RS_TY_INFER;
+            size_t talen = 0;
+            (void)parse_type_full(p, &tsid, &tety, &tesid, &talen);
+            expect(p, RS_TOK_GT);
+        }
+        return cp_unit(arena, core_tok.span);
+    }
+
+    /* Call-form core intrinsics */
+    expect(p, RS_TOK_LPAREN);
+    RsExpr *a = NULL, *b = NULL;
+    if (cur(p)->kind != RS_TOK_RPAREN) {
+        a = parse_expr(p);
+        if (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN) {
+            b = parse_expr(p);
+            (void)match(p, RS_TOK_COMMA);
+        }
+    }
+    expect(p, RS_TOK_RPAREN);
+
+    if (is_mem && fn_tok.text_len == 6 && !memcmp(fn_tok.text, "forget", 6) && a) {
+        RsExpr *blk = cp_unit(arena, core_tok.span);
+        rs_block_push(arena, &blk->u.if_expr.then_blk,
+                      cp_let_stmt(arena, cp_temp_name(arena, "fg"), a, core_tok.span));
+        return blk;
+    }
+    if (is_mem && fn_tok.text_len == 7 && !memcmp(fn_tok.text, "replace", 7) && a && b) {
+        RsExpr *dst = cp_unwrap_borrow(a);
+        const char *old_name = cp_temp_name(arena, "old");
+        RsExpr *blk = cp_unit(arena, core_tok.span);
+        blk->type = RS_TY_INFER;
+        rs_block_push(arena, &blk->u.if_expr.then_blk,
+                      cp_let_stmt(arena, old_name, dst, core_tok.span));
+        rs_block_push(arena, &blk->u.if_expr.then_blk,
+                      cp_assign_from_expr(arena, dst, b, core_tok.span));
+        RsExpr *old_ref = cp_var_expr(arena, old_name, core_tok.span);
+        blk->u.if_expr.then_blk.tail = old_ref;
+        blk->u.if_expr.has_else = true;
+        blk->u.if_expr.else_blk.tail = b;
+        return blk;
+    }
+    if (is_mem && fn_tok.text_len == 4 && !memcmp(fn_tok.text, "swap", 4) && a && b) {
+        RsExpr *lhs = cp_unwrap_borrow(a);
+        RsExpr *rhs = cp_unwrap_borrow(b);
+        const char *tmp_name = cp_temp_name(arena, "swp");
+        RsExpr *blk = cp_unit(arena, core_tok.span);
+        rs_block_push(arena, &blk->u.if_expr.then_blk,
+                      cp_let_stmt(arena, tmp_name, lhs, core_tok.span));
+        rs_block_push(arena, &blk->u.if_expr.then_blk,
+                      cp_assign_from_expr(arena, lhs, rhs, core_tok.span));
+        rs_block_push(arena, &blk->u.if_expr.then_blk,
+                      cp_assign_from_expr(arena, rhs, cp_var_expr(arena, tmp_name, core_tok.span),
+                                          core_tok.span));
+        return blk;
+    }
+    if (is_ptr && fn_tok.text_len == 4 && !memcmp(fn_tok.text, "read", 4) && a) {
+        RsExpr *d = rs_new_expr(arena, RS_EXPR_UNARY, core_tok.span);
+        d->u.unary.op = RS_UN_DEREF;
+        d->u.unary.operand = a;
+        return d;
+    }
+    if (is_ptr && fn_tok.text_len == 5 && !memcmp(fn_tok.text, "write", 5) && a && b) {
+        RsStmt *st = rs_new_stmt(arena, RS_STMT_ASSIGN, core_tok.span);
+        st->u.assign_s.is_deref = true;
+        st->u.assign_s.deref_target = a;
+        st->u.assign_s.op = RS_ASSIGN_EQ;
+        st->u.assign_s.value = b;
+        RsExpr *blk = cp_unit(arena, core_tok.span);
+        rs_block_push(arena, &blk->u.if_expr.then_blk, st);
+        return blk;
+    }
+    if (is_cmp && ((fn_tok.text_len == 3 && !memcmp(fn_tok.text, "min", 3)) ||
+                   (fn_tok.text_len == 3 && !memcmp(fn_tok.text, "max", 3))) && a && b) {
+        bool is_min = (fn_tok.text[1] == 'i');
+        const char *na = cp_temp_name(arena, "a");
+        const char *nb = cp_temp_name(arena, "b");
+        RsExpr *cond = rs_new_expr(arena, RS_EXPR_BINARY, core_tok.span);
+        cond->type = RS_TY_BOOL;
+        cond->u.binary.op = is_min ? RS_BIN_LT : RS_BIN_GT;
+        cond->u.binary.lhs = cp_var_expr(arena, na, core_tok.span);
+        cond->u.binary.rhs = cp_var_expr(arena, nb, core_tok.span);
+        RsExpr *sel = rs_new_expr(arena, RS_EXPR_IF, core_tok.span);
+        sel->type = RS_TY_INFER;
+        sel->u.if_expr.cond = cond;
+        sel->u.if_expr.has_else = true;
+        sel->u.if_expr.then_blk.tail = cp_var_expr(arena, na, core_tok.span);
+        sel->u.if_expr.else_blk.tail = cp_var_expr(arena, nb, core_tok.span);
+        RsExpr *blk = cp_unit(arena, core_tok.span);
+        blk->type = RS_TY_INFER;
+        rs_block_push(arena, &blk->u.if_expr.then_blk,
+                      cp_let_stmt(arena, na, a, core_tok.span));
+        rs_block_push(arena, &blk->u.if_expr.then_blk,
+                      cp_let_stmt(arena, nb, b, core_tok.span));
+        blk->u.if_expr.then_blk.tail = sel;
+        blk->u.if_expr.has_else = true;
+        blk->u.if_expr.else_blk.tail = a;
+        return blk;
+    }
+
+    cf_micro_diag_error_at(fn_tok.span.line, fn_tok.span.col,
+                           "unsupported core::%.*s::%.*s",
+                           (int)mod_tok.text_len, mod_tok.text,
+                           (int)fn_tok.text_len, fn_tok.text);
+    return cp_unit(arena, core_tok.span);
+}

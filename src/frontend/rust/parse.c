@@ -1003,6 +1003,8 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
     return e;
 }
 
+#include "core_prelude.inc"
+
 static RsExpr *parse_primary(RsParser *p) {
     RsTok tok = *cur(p);
     if (tok.kind == RS_TOK_INT) {
@@ -1183,6 +1185,10 @@ static RsExpr *parse_primary(RsParser *p) {
     }
     if (tok.kind == RS_TOK_ID) {
         advance(p);
+        if (tok.text_len == 4 && memcmp(tok.text, "core", 4) == 0 &&
+            cur(p)->kind == RS_TOK_COLONCOLON) {
+            return try_parse_core_prelude(p, tok);
+        }
         if (tok.text_len == 7 && memcmp(tok.text, "size_of", 7) == 0 &&
             cur(p)->kind == RS_TOK_COLONCOLON) {
             advance(p);
