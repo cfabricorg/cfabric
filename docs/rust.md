@@ -42,23 +42,26 @@ All 15 unmodified zero-crate workloads in `bench/rust/` produce byte-for-byte id
 
 | Workload | Output | `cfabric` compile | `rustc -O` compile | `cfabric` run | `rustc -O` run | Ratio (`cf/rsO`) | `cf` / `rsO` bin |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| `crc32.rs` | `2611773908` | 45.1 ms | 243.5 ms | 11.6 ms | 4.5 ms | 2.54× | 48 KB / 426 KB |
-| `chacha20.rs` | `2260440712` | 49.4 ms | 118.4 ms | 51.9 ms | 28.8 ms | 1.81× | 48 KB / 426 KB |
-| `bf.rs` | `22000` | 47.3 ms | 125.0 ms | 3.7 ms | 3.6 ms | 1.02× | 48 KB / 426 KB |
-| `fnv1a.rs` | `2128` | 51.7 ms | 115.9 ms | 3.0 ms | 3.4 ms | 0.88× | 48 KB / 426 KB |
-| `adler32.rs` | `14416` | 46.8 ms | 114.2 ms | 3.5 ms | 3.6 ms | 0.97× | 48 KB / 426 KB |
-| `sha256.rs` | `451577199` | 45.7 ms | 123.7 ms | 25.2 ms | 22.8 ms | 1.10× | 48 KB / 426 KB |
-| `micro_grep.rs` | `10000` | 44.4 ms | 109.3 ms | 2.9 ms | 3.0 ms | 0.97× | 48 KB / 426 KB |
-| `lz77_mini.rs` | `9275000` | 47.1 ms | 116.6 ms | 4.6 ms | 3.9 ms | 1.19× | 32 KB / 426 KB |
-| `base64.rs` | `3713215344` | 46.5 ms | 107.0 ms | 3.4 ms | 3.2 ms | 1.07× | 32 KB / 426 KB |
-| `md5.rs` | `3147008614` | 45.6 ms | 120.0 ms | 6.4 ms | 5.8 ms | 1.10× | 48 KB / 426 KB |
-| `quicksort.rs` | `1918917466` | 44.9 ms | 112.4 ms | 6.5 ms | 6.7 ms | 0.97× | 32 KB / 426 KB |
-| `le_codec.rs` | `1712029248` | 46.3 ms | 111.1 ms | 6.3 ms | 3.2 ms | 1.94× | 32 KB / 426 KB |
-| `siphash.rs` | `3408277992` | 47.0 ms | 121.6 ms | 3.9 ms | 4.7 ms | 0.83× | 32 KB / 426 KB |
-| `poly1305.rs` | `178284247` | 46.1 ms | 125.4 ms | 3.8 ms | 3.7 ms | 1.03× | 32 KB / 426 KB |
-| `xoshiro256.rs` | `121605176` | 47.4 ms | 105.1 ms | 4.4 ms | 4.9 ms | 0.90× | 32 KB / 426 KB |
+| `crc32.rs` | `2611773908` | 5.9 ms | 104.9 ms | 8.7 ms | 4.6 ms | 1.87× | 48 KB / 426 KB |
+| `chacha20.rs` | `2260440712` | 6.3 ms | 119.2 ms | 50.7 ms | 28.4 ms | 1.79× | 48 KB / 426 KB |
+| `bf.rs` | `22000` | 5.7 ms | 114.1 ms | 3.2 ms | 3.6 ms | 0.89× | 48 KB / 426 KB |
+| `fnv1a.rs` | `2128` | 5.6 ms | 107.9 ms | 3.5 ms | 3.4 ms | 1.02× | 48 KB / 426 KB |
+| `adler32.rs` | `14416` | 5.4 ms | 116.0 ms | 3.8 ms | 3.6 ms | 1.05× | 48 KB / 426 KB |
+| `sha256.rs` | `451577199` | 5.7 ms | 122.9 ms | 25.9 ms | 22.8 ms | 1.14× | 48 KB / 426 KB |
+| `micro_grep.rs` | `10000` | 5.7 ms | 107.8 ms | 3.2 ms | 3.5 ms | 0.90× | 48 KB / 426 KB |
+| `lz77_mini.rs` | `9275000` | 6.0 ms | 117.0 ms | 4.7 ms | 4.1 ms | 1.16× | 32 KB / 426 KB |
+| `base64.rs` | `3713215344` | 6.1 ms | 110.6 ms | 3.2 ms | 3.3 ms | 0.99× | 32 KB / 426 KB |
+| `md5.rs` | `3147008614` | 6.0 ms | 117.8 ms | 6.5 ms | 5.8 ms | 1.12× | 48 KB / 426 KB |
+| `quicksort.rs` | `1918917466` | 6.0 ms | 111.6 ms | 6.7 ms | 7.5 ms | 0.89× | 32 KB / 426 KB |
+| `le_codec.rs` | `1712029248` | 6.0 ms | 113.1 ms | 6.6 ms | 3.0 ms | 2.20× | 32 KB / 426 KB |
+| `siphash.rs` | `3408277992` | 6.5 ms | 121.2 ms | 4.2 ms | 4.7 ms | 0.89× | 32 KB / 426 KB |
+| `poly1305.rs` | `178284247` | 6.3 ms | 121.4 ms | 4.0 ms | 3.5 ms | 1.15× | 32 KB / 426 KB |
+| `xoshiro256.rs` | `121605176` | 5.6 ms | 107.9 ms | 4.7 ms | 4.7 ms | 1.00× | 32 KB / 426 KB |
 
 ### Optimization Notes
+
+- **Self-contained executables for Rust** (`hosted_image_language()` in `src/main.c`): adding `CF_LANG_RUST` alongside `CF_LANG_C` bypasses external `clang` / `ld64` / `codesign` and uses CFabric's built-in Mach-O/ELF emitter + ad-hoc `mx_codesign`, cutting `-o` compile time from **`43–48 ms` → `5.4–6.5 ms`** (**~8× faster**, **18–21× faster than `rustc -O`**).
+- **`crc32.rs` (`1.87×`, `8.7 ms`)**: `c5b12c8b` extended `pass_loop_unroll` in `src/ir/opt_unroll.inc` to handle `OP_BR_CMP_IMM`, `CC_LO`/`CC_HS`, `OP_UXTW` `u32` counters, and bottom-tested `OP_FFLOP_RD` latches (**−26%** from `11.6 ms`).
 
 - **`siphash.rs` (`0.83×`), `poly1305.rs` (`1.03×`), `xoshiro256.rs` (`0.90×`)** were closed in `c08da8f5` by iterating `pass_sroa` up to 4 times in `src/ir/opt.c` and bumping the `cf_batches_object_ir()` `OP_MEM_BLOCK` threshold from `> 4` to `> 64` bytes in `src/frontend/c/c_synth_expr.inc` and `src/frontend/c/c_synth_init.inc` (un-blocking SROA in `-o` binaries on ARM64).
 - **Local dead-`OP_FFLOP_WR` elimination** in `pass_dce` (`src/ir/opt.c`) removes unconditionally overwritten Flip-Flop slot writes within a basic block (no intervening `OP_FFLOP_RD`, branch, label, or call). This also shrunk generated FPGA Verilog by 27% on `rs_sum_sq`/`py_sum_sq`/`d_sum_sq`/`mojo_sum_sq` (`3987B` → `2904B`).

@@ -1396,7 +1396,7 @@ static bool has_package_libs(void) {
 /* Lisp has no companion object, even on the LOWERED VM path. Opt in to the
  * smaller ELF64 writer with --density, keeping normal host links PIE. */
 static bool hosted_image_language(CfLanguage lang) {
-    if (lang == CF_LANG_C) return !has_package_libs();
+    if (lang == CF_LANG_C || lang == CF_LANG_RUST) return !has_package_libs();
     return lang == CF_LANG_LISP && (g_cf.cli_flags & CLI_DENSITY) &&
            !(g_cf.cli_flags & (CLI_PIC | CLI_GC_FUNCTIONS)) &&
            !g_cf.packages && !native_root_count() &&
