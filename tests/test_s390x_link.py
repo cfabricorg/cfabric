@@ -2,11 +2,13 @@
 """Exercise the static linker with s390x ELF64 objects."""
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 
+from s390x_sim import CPU
 from test_s390x_enc import find_mc
 from test_s390x_object import CFABRIC, Elf64
 
@@ -17,6 +19,120 @@ def run(*args, **kwargs):
     r = subprocess.run(args, capture_output=True, **kwargs)
     assert r.returncode == 0, (args, r.stderr)
     return r.stdout
+
+
+def fails(message, *args):
+    r = subprocess.run([CFABRIC, *args], capture_output=True)
+    assert r.returncode != 0 and message in r.stderr.decode(), r
+
+
+MAIN = r"""
+    extern int total;
+    extern int sum(int, int, int, int, int, int, int);
+    static int local = 1;
+    int *p = &total;
+    const char *msg = "AB";
+    int main(int argc, char **argv) {
+        if (argc != 2 || !argv[1] || argv[2]) return 99;
+#ifndef __MVS__
+        extern int putchar(int);
+        putchar(msg[0]);
+#endif
+        return sum(argc, 2, 3, 4, 5, 6, 7) + *p + local + msg[1] - 'B';
+    }
+"""
+LIB = r"""
+    static int local = 2;
+    int total = 10;
+    int sum(int a,int b,int c,int d,int e,int f,int g) {
+        return a+b+c+d+e+f+g+local;
+    }
+"""
+
+
+def check_elf(image, zos):
+    elf = Elf64(image.read_bytes())
+    assert (elf.type, elf.machine, elf.data[7]) == (2, 22, 255 if zos else 0)
+    assert os.access(image, os.X_OK)
+    entry, phoff = struct.unpack_from(">QQ", elf.data, 24)
+    syms = {s["name"]: s for s in elf.symbols()}
+    assert entry == syms["main" if zos else "_start"]["value"]
+    assert syms["total"]["size"] == 4 and syms["total"]["shndx"] == 2
+    assert syms["sum"]["shndx"] == 1
+    for i, flags in enumerate((5, 6)):
+        typ, prot, off, addr, _, filesz, memsz, align = struct.unpack_from(
+            ">IIQQQQQQ", elf.data, phoff + 56 * i)
+        assert typ == 1 and prot == flags and off % align == addr % align
+        if not i:
+            assert addr == 0x1000000 and addr <= entry < addr + filesz
+        elif zos:
+            assert memsz - filesz >= 1 << 20
+    return elf
+
+
+def check_linux(td, sources, objects):
+    native = td / "native"
+    run(os.environ.get("CC", "cc"), *sources, "-o", native)
+    want = subprocess.run([native, "arg"], capture_output=True)
+    assert (want.returncode, want.stdout) == (42, b"A")
+    cases = [("--link", *objects), ("--linker=cfabric", *reversed(objects)),
+             ("--link", "--gc-sections", *sources)]
+    if shutil.which("ar"):
+        lib = td / "libsum.a"
+        # Darwin ranlib discards non-Mach-O members. The linker scans
+        # members itself and does not require the archive symbol index.
+        run("ar", "rcS", lib, objects[1])
+        cases.append(("--link", objects[0], lib))
+    image = td / "prog"
+    for args in cases:
+        run(CFABRIC, "--arch=s390x", *args, "-o", image)
+        check_elf(image, False)
+        got = subprocess.run([sys.executable, SIM, image, "arg"], capture_output=True, input=b"")
+        assert not got.stderr and (got.returncode, got.stdout) == (want.returncode, want.stdout), got
+    print("ok: Linux source, object and static library links match the host")
+
+
+def check_zos(td, objects):
+    image = td / "zos"
+    run(CFABRIC, "--target=s390x-zos", "--link", "--gc-sections", *objects, "-o", image)
+    elf = check_elf(image, True)
+    assert b"\xc1\xc2\x00" in elf.section_data(".text")
+    assert "_start" not in {s["name"] for s in elf.symbols()}
+    # Model the OS caller. No initial stack pointer or Linux syscalls.
+    cpu = CPU(elf.data, ["program", "arg"])
+    argv = cpu.r[15] + 8
+    cpu.r[15] = 0
+    cpu.r[1] = 0x1000
+    cpu.store64(0x1000, 0x1100)
+    cpu.store64(0x1008, (1 << 63) | 0x1108)
+    cpu.store32(0x1100, 2)
+    cpu.store64(0x1108, argv)
+    saved = list(range(0x2000, 0x200d))
+    cpu.r[2:15] = saved
+    assert cpu.run(return_pc=saved[-1]) == 42
+    assert cpu.r[2:15] == saved
+    print("ok: z/OS parameter list, static stack, cross-object call and return in r15")
+
+
+def check_program(td):
+    sources = [td / "main.c", td / "sum.c"]
+    for path, code in zip(sources, [MAIN, LIB]):
+        path.write_text(code)
+    objects = {}
+    for os_name in ("linux", "zos"):
+        objects[os_name] = []
+        for source in sources:
+            obj = td / (source.stem + "-" + os_name + ".o")
+            run(CFABRIC, "--target=s390x-" + os_name, "-c", source, "-o", obj)
+            objects[os_name].append(obj)
+    check_linux(td, sources, objects["linux"])
+    check_zos(td, objects["zos"])
+    out = td / "bad"
+    fails("undefined symbol", "--arch=s390x", "--link", objects["linux"][0], "-o", out)
+    fails("missing", "--arch=s390x", "--link", "--entry=missing", *objects["linux"], "-o", out)
+    fails("expected an s390x-zos", "--zos", "--link", *objects["linux"], "-o", out)
+    fails("expected an s390x-linux", "--arch=s390x", "--link", *objects["zos"], "-o", out)
+    assert not out.exists()
 
 
 def check_llvm_objects(td):
@@ -71,6 +187,7 @@ def check_llvm_objects(td):
 def main():
     with tempfile.TemporaryDirectory() as d:
         td = Path(d)
+        check_program(td)
         check_llvm_objects(td)
 
 

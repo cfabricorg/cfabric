@@ -42,4 +42,7 @@ typedef struct {
 bool cf_link_write_elf_image(const CfLinkImage *img, const char *out_path,
                              char *err, size_t errcap);
 
+bool cf_link_s390x(CfLinkModule *mods, uint32_t count, CfLinkOptions *opts,
+                   bool zos, bool nostdlib, const char *path, char *err, size_t errcap);
+
 #endif /* CF_LINK_PRIVATE_H */

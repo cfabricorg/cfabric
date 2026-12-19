@@ -60,6 +60,7 @@ endif
 
 CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $(FRONTEND_SRCS) \
              src/link/link_core.c src/link/link_elf.c src/link/link_image.c src/link/link_targets.c \
+             src/link/link_s390x.c \
              src/ir/builder.c src/ir/codegen.c src/ir/debug_lines.c src/arch/dwarf.c src/ir/function_gc.c src/ir/types.c \
              src/ir/rt_caps.c src/rt_core.c \
              $(if $(filter 1,$(CHECKED_C)),src/ir/checked.c) \
@@ -192,7 +193,7 @@ endif
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
         test-rv32-qemu test-rv32-object test-ppc32-qemu test-ppc32-object \
         test-mips32-qemu test-mips32-object test-or1k-qemu \
-        test-s390x test-s390x-enc test-s390x-image test-s390x-object \
+        test-s390x test-s390x-enc test-s390x-image test-s390x-object test-s390x-link \
         test-coverage test-coverage-run \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren test-wrenvm test-wren-native bench-wren \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
@@ -458,7 +459,10 @@ test-s390x-object: $(TARGET)
 test-s390x-image: $(TARGET)
 	@python3 tests/test_s390x_image.py
 
-test-s390x: test-s390x-enc test-s390x-object test-s390x-image
+test-s390x-link: $(TARGET)
+	@python3 tests/test_s390x_link.py
+
+test-s390x: test-s390x-enc test-s390x-object test-s390x-image test-s390x-link
 
 # Cross-target coverage matrix (tests/coverage/target_matrix.py): compile every
 # tests/programs program on every 32-bit target, or run them under QEMU with

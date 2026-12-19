@@ -492,7 +492,7 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
     {
         const char *cands[5]; int nc = 0;
         if (opts->entry_name) cands[nc++] = opts->entry_name;
-        cands[nc++] = "_start"; cands[nc++] = "kmain"; cands[nc++] = "main";
+        else { cands[nc++] = "_start"; cands[nc++] = "kmain"; cands[nc++] = "main"; }
         for (int c = 0; c < nc && !entry; c++) {
             int gi = glob_find(cands[c]);
             if (gi >= 0 && g_glob[gi].resolvable) entry = g_glob[gi].addr;
@@ -564,9 +564,13 @@ int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
     const char *keeps[32];
     char keepnames[32][128];
     uint32_t nkeeps = 0;
-    bool gc_sections = false;
+    bool gc_sections = false, nostdlib = false;
+    const char *entry = NULL;
     for (int i = 0; i < count; i++) {
         if (!inputs[i]) continue;
+        if (!strcmp(inputs[i], "-nostdlib")) { nostdlib = true; continue; }
+        if (!strncmp(inputs[i], "--entry=", 8)) { entry = inputs[i] + 8; continue; }
+        if (!strcmp(inputs[i], "--entry") && i + 1 < count) { entry = inputs[++i]; continue; }
         if (!strcmp(inputs[i], "--gc-sections")) { gc_sections = true; continue; }
         if (strncmp(inputs[i], "--keep-section=", 15) == 0 && nkeeps < 32) {
             snprintf(keepnames[nkeeps], sizeof(keepnames[nkeeps]), "%s", inputs[i] + 15);
@@ -611,6 +615,12 @@ int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
     cf_link_select_archive_members(&mods, &nmods);
     if (!nmods) {
         fprintf(stderr, "cfabric: --linker=cfabric: no object inputs after archive selection\n");
+        free(mods);
+        return 1;
+    }
+    if (g_cf.target_arch == ARCH_S390X && mods[0].machine != CF_LINK_EM_S390) {
+        fprintf(stderr, "cfabric: link: expected an s390x object, got ELF machine %u\n", mods[0].machine);
+        cf_link_free_modules(mods, nmods);
         return 1;
     }
     if (getenv("CF_LINK_DEBUG"))
@@ -630,11 +640,19 @@ int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
         return 1;
     }
     opts.gc = gc_sections || (g_cf.cli_flags & CLI_GC_FUNCTIONS) != 0;
+    opts.entry_name = entry;
     opts.defsyms = defs;
     opts.ndefsyms = ndefs;
     opts.keep_sections = keeps;
     opts.nkeep = nkeeps;
-    bool ok = cf_link_run(mods, nmods, &opts, out_path, err, sizeof(err));
+    bool ok;
+    if (mods[0].machine == CF_LINK_EM_S390) {
+        bool zos = g_cf.target_arch == ARCH_S390X ? g_cf.target_os == CF_OS_ZOS
+                                                  : mods[0].osabi == CF_LINK_OSABI_STANDALONE;
+        ok = cf_link_s390x(mods, nmods, &opts, zos, nostdlib, out_path, err, sizeof(err));
+    } else {
+        ok = cf_link_run(mods, nmods, &opts, out_path, err, sizeof(err));
+    }
     if (!ok) fprintf(stderr, "cfabric: %s\n", err);
     cf_link_free_modules(mods, nmods);
     return ok ? 0 : 1;

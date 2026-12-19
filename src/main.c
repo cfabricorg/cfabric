@@ -232,7 +232,7 @@ static void print_usage(void) {
         "  --target=x86_64-windows   Cross-compile Windows x64 (PE32+/COFF)\n"
         "  --target=i386-dos         MS-DOS MZ .EXE (direct console or IA-32 protected mode)\n"
         "  --target=<arch>-<os>[-abi] Select a target triple (e.g. aarch64-freebsd)\n"
-        "  --os=windows|linux|macos|freebsd|netbsd|openbsd|dragonfly|dos\n"
+        "  --os=windows|linux|macos|freebsd|netbsd|openbsd|dragonfly|dos|zos\n"
         "                            Target the named operating system ABI\n"
         "  --print-target            Print the resolved architecture and OS\n"
         "  --arch=xtensa           ESP32/S2/S3 (Xtensa LX6/LX7); requires --bare-metal\n"
@@ -246,6 +246,8 @@ static void print_usage(void) {
         "  --arch=ppc32            PowerPC 32-bit (big-endian ILP32); requires --bare-metal\n"
         "  --arch=mips32           MIPS32 (big-endian O32); requires --bare-metal\n"
         "  --arch=or1k             OpenRISC 1000 (big-endian); requires --bare-metal\n"
+        "  --arch=s390x            Linux s390x ELF64 image, object (-c) or static link (--link)\n"
+        "  --target=s390x-zos     Experimental EBCDIC ELF64 objects and static links (--zos)\n"
         "  --jvm                   Emit one CFProgram.class through the typed stack IR\n"
         "  --gpu=cuda|hip|metal    Emit PTX, HIP C or MSL kernel source (in-process)\n"
         "  --gpu-dump=<path>       Write GPU source to a file (default: stdout or -o)\n"
@@ -283,7 +285,8 @@ static void print_usage(void) {
         "  --tforth-direct        Lower the supported Typed Forth subset directly\n"
         "  --parse-only           Check TypeScript syntax without loading imports or generating code\n"
         "  --emit-only            Compile and emit, then stop before running (native)\n"
-        "  --link a.c b.s ...     Compile each file separately and link them (native or Windows x64)\n"
+        "  --link a.c b.s ...     Compile each file separately and link them (native, Windows or s390x)\n"
+        "  --entry=SYMBOL         Set the static ELF linker's entry point\n"
         "  --jobs[=N]             Compile TUs concurrently for hosted links and --link\n"
         "  --gc-functions        Discard unreachable functions from generated programs\n"
         "  --keep-function=NAME  Keep a function and its dependencies with --gc-functions\n"
@@ -313,7 +316,7 @@ static bool link_option_has_arg(const char *arg) {
     if (strcmp(arg, "-install_name") == 0) return true;
 #endif
     return strcmp(arg, "-L") == 0 || strcmp(arg, "-l") == 0 || strcmp(arg, "-Xlinker") == 0 ||
-           strcmp(arg, "-T") == 0;
+           strcmp(arg, "-T") == 0 || !strcmp(arg, "--entry");
 }
 
 static bool is_link_option(const char *arg) {
@@ -322,7 +325,7 @@ static bool is_link_option(const char *arg) {
 #endif
     return !strncmp(arg, "-l", 2) || !strncmp(arg, "-L", 2) || !strncmp(arg, "-Wl,", 4) ||
            !strncmp(arg, "--defsym=", 9) || !strncmp(arg, "--keep-section=", 15) ||
-           !strcmp(arg, "--gc-sections") ||
+           !strcmp(arg, "--gc-sections") || !strcmp(arg, "--entry") || !strncmp(arg, "--entry=", 8) ||
            !strcmp(arg, "--no-warn-rwx-segments") || !strcmp(arg, "-T") ||
            !strcmp(arg, "-Xlinker") || !strcmp(arg, "-pthread") || !strcmp(arg, "-rdynamic") ||
            !strcmp(arg, "-nostdlib") || !strcmp(arg, "-nodefaultlibs") || !strcmp(arg, "-pie") ||
@@ -475,7 +478,7 @@ static int g_rust_test_mode = 0;
 static enum {
     OS_SEL_HOST, OS_SEL_LINUX, OS_SEL_MACOS,
     OS_SEL_FREEBSD, OS_SEL_NETBSD, OS_SEL_OPENBSD, OS_SEL_ANDROID, OS_SEL_IOS,
-    OS_SEL_DRAGONFLY
+    OS_SEL_DRAGONFLY, OS_SEL_ZOS
 } g_os_sel = OS_SEL_HOST;
 
 /* Target triples.  Canonical triples and common vendor spellings accepted by
@@ -594,7 +597,7 @@ static bool parse_os_token(const char *s, int *os, int *sel) {
         *os = CF_OS_DOS; *sel = OS_SEL_HOST; return true;
     }
     if (!strcmp(s, "zos") || !strcmp(s, "z/os") || !strcmp(s, "os390")) {
-        *os = CF_OS_ZOS; *sel = OS_SEL_HOST; return true;
+        *os = CF_OS_ZOS; *sel = OS_SEL_ZOS; return true;
     }
     return false;
 }
@@ -2258,7 +2261,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
     if (!vala_paths) cf_die(0, "cannot allocate Vala linker inputs");
 #ifdef __APPLE__
     int source_index = 0;
-    bool can_overlap = pkg_count == 0;
+    bool can_overlap = pkg_count == 0 && g_cf.target_arch != ARCH_S390X;
 #endif
     for (int i = 0; i < count && rc == 0; i++) {
 #ifdef __APPLE__
@@ -2355,7 +2358,9 @@ static int link_native(char *const inputs[], int count, const char *output, bool
 #ifdef __APPLE__
     if (link.pid) linked = wait_native_link(link, args[source_index], rc == 0);
 #endif
-    if (rc == 0 && !linked && vala_count <= 1 && !v_arg_count) {
+    if (rc == 0 && g_cf.target_arch == ARCH_S390X) {
+        rc = cf_link_objects_cli(args + first, count, binary);
+    } else if (rc == 0 && !linked && vala_count <= 1 && !v_arg_count) {
         rc = link_program(args, shared ? "link shared library" : "link executable", temp_dir);
     } else if (rc == 0 && !linked) {
         char **link_args = calloc((size_t)link_arg_count + v_arg_count + 1, sizeof(*link_args));
@@ -2564,12 +2569,18 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (link_mode && strcmp(a, "--") == 0) { prog_arg_start = i + 1; break; }
-        if (link_mode && a[0] != '-') {
+        if (link_mode && (a[0] != '-' || !strcmp(a, "--gc-sections") ||
+                          !strncmp(a, "--keep-section=", 15) || !strncmp(a, "--defsym=", 9) ||
+                          !strcmp(a, "-nostdlib") || !strncmp(a, "--entry=", 8) || !strcmp(a, "--entry"))) {
             if (link_count >= 256) {
                 fprintf(stderr, "cfabric: too many input files (max 256)\n");
                 return 1;
             }
             link_inputs[link_count++] = argv[i];
+            if (!strcmp(a, "--entry")) {
+                if (i + 1 >= argc || link_count == 256) cf_die(0, "--entry requires a symbol");
+                link_inputs[link_count++] = argv[++i];
+            }
             continue;
         }
         if (input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE) &&
@@ -2857,16 +2868,17 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--os=android") == 0) {
             g_cf.target_os = CF_OS_LINUX; g_os_sel = OS_SEL_ANDROID; continue;
         }
-        if (strcmp(a, "--arch=s390x") == 0 || strcmp(a, "--arch=s390") == 0 ||
-            strcmp(a, "--arch=systemz") == 0 ||
-            strcmp(a, "--target=s390x-linux") == 0 ||
-            strcmp(a, "--target=s390x-zos") == 0 ||
-            strcmp(a, "--target=s390x-ibm-zos") == 0) {
-            g_cf.target_arch = ARCH_S390X;
-            if (strstr(a, "zos") != NULL) g_cf.target_os = CF_OS_ZOS;
-            else if (g_cf.target_os != CF_OS_ZOS)
-                g_cf.target_os = CF_OS_LINUX;   /* s390x default: Linux */
-            g_cf.cli_flags |= CLI_BARE_METAL;
+        if (!strcmp(a, "--zos")) { apply_target_triple("s390x-zos"); continue; }
+        if (!strcmp(a, "--os=zos")) {
+            g_cf.target_os = CF_OS_ZOS; g_os_sel = OS_SEL_ZOS; continue;
+        }
+        if (!strcmp(a, "--arch=s390x") || !strcmp(a, "--arch=s390") ||
+            !strcmp(a, "--arch=systemz") || !strcmp(a, "--arch=zarch")) {
+            select_arch(ARCH_S390X, CF_CPU_DEFAULT);
+            if (g_os_sel == OS_SEL_HOST) {
+                g_cf.target_os = CF_OS_LINUX;
+                g_os_sel = OS_SEL_LINUX;
+            }
             continue;
         }
         if (strcmp(a, "--arch=or1k") == 0 || strcmp(a, "--arch=openrisc") == 0 ||
@@ -3062,11 +3074,16 @@ int main(int argc, char **argv) {
         [OS_SEL_LINUX] = "linux", [OS_SEL_MACOS] = "macos", [OS_SEL_IOS] = "ios",
         [OS_SEL_FREEBSD] = "freebsd", [OS_SEL_NETBSD] = "netbsd", [OS_SEL_OPENBSD] = "openbsd",
         [OS_SEL_ANDROID] = "android", [OS_SEL_DRAGONFLY] = "dragonfly",
+        [OS_SEL_ZOS] = "zos",
     };
     g_cf.target_platform = cf_target_windows() ? "windows" : platform_names[g_os_sel];
 #endif
     if (g_cf.target_os == CF_OS_DOS && g_cf.target_arch != ARCH_X86)
         cf_die(0, "MS-DOS 32-bit target requires IA-32 (use --target=i386-dos)");
+    if (g_cf.target_os == CF_OS_ZOS && g_cf.target_arch != ARCH_S390X)
+        cf_die(0, "z/OS requires s390x (use --target=s390x-zos)");
+    if (g_cf.target_arch == ARCH_S390X && g_os_sel != OS_SEL_LINUX && g_os_sel != OS_SEL_ZOS)
+        cf_die(0, "s390x supports Linux and experimental z/OS ELF output");
     if (print_target) {
         printf("target=%s-%s\n", target_arch_name(g_cf.target_arch),
                target_os_name(g_cf.target_os));
@@ -3143,10 +3160,14 @@ int main(int argc, char **argv) {
             cf_die(0, "MS-DOS target requires --arch=i686 (IA-32 protected mode)");
         g_cf.cli_flags |= CLI_BARE_METAL;
     }
-    if (g_cf.target_os == CF_OS_ZOS && g_cf.target_arch == ARCH_S390X &&
-        !(g_cf.cli_flags & CLI_HOSTED_OBJ) && !parse_only)
-        cf_die(0, "z/OS output is an ELF64 object; use -c and link it with the "
-                  "z/OS C runtime (there is no standalone z/OS image startup)");
+    bool s390x_link = g_cf.target_arch == ARCH_S390X && (link_mode || native_inputs);
+    if (s390x_link) {
+        if (g_linker_force_system || shared || g_cf.par_threads || (g_cf.cli_flags &
+            (CLI_HOSTED_OBJ | CLI_VERILOG | CLI_INLINE_CODE | CLI_EMIT_ONLY | CLI_DEBUG)))
+            cf_die(0, "s390x linking requires static ELF output with the built-in linker");
+        g_cf.cli_flags &= ~CLI_BARE_METAL;
+    } else if (g_cf.target_os == CF_OS_ZOS && !(g_cf.cli_flags & CLI_HOSTED_OBJ) && !parse_only)
+        cf_die(0, "use -c for a z/OS ELF object or --link for an experimental static ELF image");
     bool special_output = gpu_mode || g_cf.target_arch == ARCH_WASM ||
                           g_cf.target_arch == ARCH_LLVM ||
                           g_cf.target_arch == ARCH_JVM ||
@@ -3398,6 +3419,17 @@ int main(int argc, char **argv) {
         g_self_contained_shared = true;
         g_cf.cli_flags |= CLI_PIC | CLI_SHARED;
         if (!out_path) out_path = "a.out";
+    }
+    if (s390x_link) {
+#ifdef CF_HOSTED_POSIX
+        int rc = link_native(link_mode ? link_inputs : native_inputs,
+                             link_mode ? link_count : native_count,
+                             out_path ? out_path : "a.out", false, link_jobs);
+        free(native_inputs);
+        return rc;
+#else
+        cf_die(0, "s390x linking requires a Linux or macOS build host");
+#endif
     }
     if (native_inputs) {
         if (link_mode || special_output || (g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_INLINE_CODE | CLI_EMIT_ONLY)) ||

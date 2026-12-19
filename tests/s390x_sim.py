@@ -90,9 +90,11 @@ class CPU:
         self.mem[a:a + 8] = (v & MASK64).to_bytes(8, "big")
 
     # ---- instruction fetch ----------------------------------------------
-    def run(self):
+    def run(self, return_pc=None):
         steps = 0
         while True:
+            if self.pc == return_pc:
+                return self.r[15]  # experimental z/OS wrapper returned to caller
             steps += 1
             if steps > 20_000_000:
                 raise SystemExit("s390x_sim: instruction limit")
