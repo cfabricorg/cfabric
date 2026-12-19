@@ -399,6 +399,11 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         int isid = -1;
         RsTypeKind ity = parse_type_full(p, &isid, out_elem_type, out_elem_sid,
                                          out_arr_len);
+        if (ity == RS_TY_SLICE && out_elem_type && *out_elem_type != RS_TY_INFER) {
+            int esid = out_elem_sid ? *out_elem_sid : -1;
+            if (out_struct_id) *out_struct_id = rs_intern_slice(p->mod, *out_elem_type, esid, is_mut_slice);
+            return RS_TY_SLICE;
+        }
         int pid = rs_intern_ptr(p->mod, ity, isid, is_mut_slice);
         if (out_struct_id) *out_struct_id = pid;
         return RS_TY_PTR;
@@ -423,6 +428,12 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
     if (match(p, RS_TOK_LBRACKET)) {
         int esid = -1;
         RsTypeKind ety = parse_type_full(p, &esid, NULL, NULL, NULL);
+        if (match(p, RS_TOK_RBRACKET)) {
+            if (out_elem_type) *out_elem_type = ety;
+            if (out_elem_sid) *out_elem_sid = esid;
+            if (out_struct_id) *out_struct_id = rs_intern_slice(p->mod, ety, esid, false);
+            return RS_TY_SLICE;
+        }
         expect(p, RS_TOK_SEMI);
         RsTok len_tok = expect(p, RS_TOK_INT);
         expect(p, RS_TOK_RBRACKET);
