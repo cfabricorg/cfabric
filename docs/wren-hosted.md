@@ -122,12 +122,17 @@ still selects MicroWren.
 
 ## Native profile
 
-The first native vertical slice is now available as `--lang=wren-native`; see
-[the native guide](wren-native.md). It compiles closed-world classes/methods to
-native code with boxed values, heap objects, a precise mark-sweep collector,
-shadow-rooted frames, left-to-right call arguments and monomorphic inline
-caches, and is tested differentially against this hosted VM. The native profile
-also embeds a runtime Wren source compiler and prototype interpreter over the
-same heap/class model for the optional `meta` module (runtime evaluation of the
-full native subset); wiring compiled native guard failures into that tier for
-automatic deoptimization is the next native milestone.
+`--lang=wren-native` is the dynamic native profile; see
+[the native guide](wren-native.md). It compiles closed-world Wren classes and
+methods to native code with boxed values, heap objects, shared identity, a
+precise shared CORE mark-sweep GC, shadow-rooted frames, stackful fibers and
+monomorphic/two-way inline caches. Numeric fast paths guard argument tags and
+deopt to compact bytecode prototypes, including mid-frame snapshots for
+closures, fields and loops; an optional embedded Wren source compiler and
+bytecode VM implements the `meta` module over the same heap/class model. The
+native profile is tested differentially against this hosted VM and passes the
+pinned upstream `language` (365), `core` (418), `limit` (17), `meta` (6),
+`random` (19) and `regression` (21) suites, with differential cases repeated
+under GC stress and forced-deopt runs. Supported hosted targets also link the
+selected shared CORE groups and runtime in-process for `-o`/`--exe`, with
+`--linker=system` keeping the external toolchain fallback.

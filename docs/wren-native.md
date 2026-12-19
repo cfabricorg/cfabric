@@ -1,4 +1,4 @@
-# Native Wren vertical slice (`--lang=wren-native`)
+# Native Wren (`--lang=wren-native`)
 
 CFabric now has three Wren profiles:
 
@@ -8,12 +8,12 @@ CFabric now has three Wren profiles:
 | **Hosted Wren** | `--lang=wrenvm` | Complete Wren on the pinned upstream VM | Direct host run (semantic oracle/fallback) |
 | **Native Wren** | `--lang=wren-native` | Closed-world dynamic Wren slice with boxed values and heap objects | Native direct JIT, `-o` executable, `-c` object |
 
-The native profile is the first native-code tier for real Wren semantics: numbers
+The native profile is the native-code tier for real Wren semantics: numbers
 are doubles, instances have reference identity, `toString` is honoured by
 `System.print`, and dispatch is dynamic across class values. It lowers to C99
 that is compiled through CFabric's ordinary C pipeline, so it works with the
-direct JIT and native executable/object output. It does not invent a second
-backend.
+direct JIT, hosted executable and native object output. It does not invent a
+second backend.
 
 ```sh
 make
@@ -22,8 +22,8 @@ make
 ```
 
 `--verilog`, `--wasm`, `--jvm` and other non-native output modes are rejected:
-the static/HLS profile is MicroWren. The native profile currently targets
-hosted native runs/objects.
+the static/HLS profile is MicroWren. The native profile targets hosted native
+runs, native objects and supported hosted executable targets.
 
 ## Accepted slice
 
@@ -270,8 +270,9 @@ Explicitly outside this slice:
 
 ## Runtime, GC and dispatch
 
-The generated program pairs a Wren-specific translation unit with CFabric's
-shared CORE GC unit:
+The generated program pairs a Wren-specific translation unit with the shared
+CORE groups its program needs (GC always, plus fiber, ordered-map, UTF-8/string
+and inline-cache units as selected by the generated feature flags):
 
 - `WrnVal` is a compact 24-byte tagged struct (`tag`, `boolean`, `num`, and a
   union of payload pointers for `STR`, `OBJ`, `CLASS`, `LIST` and `MAP`). This

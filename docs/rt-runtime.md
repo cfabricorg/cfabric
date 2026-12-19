@@ -779,6 +779,12 @@ program rather than ahead of time.
 | `cfrt_actor_recv` | `u32(u32 *chan)` | Dequeues one message; check `cfrt_actor_ready` first. **PORT** (same channel as FIFO). |
 | `cfrt_actor_ready` | `u32(u32 *chan)` | Whether the mailbox has a message (`count != 0`). **PORT**. |
 | `cfrt_actor_next` | `u32(u32 ready, u32 cursor)` | Round-robin next ready actor; actor-facing alias of `cfrt_sched_next`. **LOWERED**. |
+| `cfrt_gc_init`, `cfrt_gc_set_trace`, `cfrt_gc_set_root`, `cfrt_gc_set_stress`, `cfrt_gc_alloc`, `cfrt_gc_mark`, `cfrt_gc_collect` | `void *(void)`, `void(void *, void *, void *, void *)`, `void(void *, void *)`, `void(void *, u32)`, `void *(void *, u64, u32)`, `void(void *, void *)`, `void(void *)` | Shared precise mark-sweep tracing GC: heap creation, trace/cleanup/root hooks, stress switch, sized allocation, marking and collection. **CORE**; see [The shared tracing GC core](#the-shared-tracing-gc-core). |
+| `cfrt_fiber_create`, `cfrt_fiber_resume`, `cfrt_fiber_yield`, `cfrt_fiber_switch`, `cfrt_fiber_done`, `cfrt_fiber_free` | `void *(void *, void *, u64)`, `void *(void *, void *)`, `void *(void *)`, `void(void *, void *)`, `u32(void *)`, `void(void *)` | Shared stackful fiber runtime with native arm64/x64 context switches, symmetric transfer and portable host fallback. **CORE**; see [The shared fiber/context runtime](#the-shared-fibercontext-runtime). |
+| `cfrt_omap_create`, `cfrt_omap_free`, `cfrt_omap_get`, `cfrt_omap_set`, `cfrt_omap_count`, `cfrt_omap_key_at`, `cfrt_omap_val_at` | `void *(u64, u64, void *, void *)`, `void(void *)`, `void *(void *, void *)`, `void *(void *, void *, void *)`, `u64(void *)`, `void *(void *, u64)`, `void *(void *, u64)` | Shared insertion-ordered hash map over caller hashing/equality callbacks and cached key hashes. **CORE**; see [The shared ordered map core](#the-shared-ordered-map-core). |
+| `cfrt_utf8_count`, `cfrt_utf8_decode_len`, `cfrt_utf8_decode`, `cfrt_utf8_encode_len`, `cfrt_utf8_encode`, `cfrt_utf8_cp_to_byte`, `cfrt_str_hash`, `cfrt_str_find`, `cfrt_str_contains` | `u64(void *, u64)`, `u64(u8)`, `i32(void *, u64)`, `u64(i32)`, `u64(i32, void *)`, `u64(void *, u64, u64)`, `u64(void *, u64)`, `u64(void *, u64, void *, u64)`, `u32(void *, u64, void *, u64)` | Shared UTF-8 code-point/byte helpers and FNV-1a/substring string primitives. **CORE**; see [The shared UTF-8 and string helpers](#the-shared-utf-8-and-string-helpers). |
+| `cfrt_ic_get`, `cfrt_ic_clear` | `void *(void *, u64, u64, void *)`, `void(void *)` | Shared two-way inline-cache lookup/resolve/clear protocol. **CORE**; see [The shared inline-cache core](#the-shared-inline-cache-core). |
+| `cfrt_ts_*` (26 helpers) | boxed values, strings, arrays, objects, JSON, bigint and host modules | The complete TypeScript runtime as catalog text. **CORE**; see [One runtime, compiled on demand](#one-runtime-compiled-on-demand). |
 | `cfrt_lisp_init` | `u32(u32 *heap, u32 cells)` | Resets a caller-owned Lisp cell heap. **CORE**. |
 | `cfrt_lisp_eval` | `u32(u32 *heap, void *text)` | Reads and evaluates one form in the heap. **CORE**. |
 | `cfrt_lisp_compile` | `u32(u32 *heap, void *text, u32 *code, u32 cap)` | Reads a program and emits bytecode; returns the word count, or 0 outside the subset. **CORE**. |
@@ -831,7 +837,9 @@ Three edits, all in one place plus its callers' expectations:
 A `CORE` capability replaces step 3: the entry sets `kind = CF_RT_KIND_CORE` and
 carries the C source in `.source`, and nothing is emitted. The frontend registers
 the signature as an ordinary prototype and the unit's code is bound to it by
-address.
+address. Nontrivial CORE runtimes are written as ordinary C under
+`src/runtime/` and generated into their committed `.inc` unit with
+`tools/gen_core_unit.py`; `test-rt` fails if the generated file is stale.
 
 The registration in `src/frontend/c/c_synth.c` is generic: it reads the
 signature, allocates one Flip-Flop per parameter (parameters occupy slots
@@ -851,8 +859,9 @@ Rules the emitters follow:
 
 A capability declares whether it has an RTL form. A capability without one is
 reported rather than silently miscompiled when a Verilog kernel requests it, and
-the same rule keeps a tracing collector off the retro targets. Nothing in the
-catalog so far is native-only.
+the same rule keeps a tracing collector off the retro targets. `CORE`
+capabilities are native-only by construction; `--rt-list` marks them `[native
+only: compiled C]`.
 
 ## CORE: capabilities the netlist cannot carry
 
@@ -878,9 +887,17 @@ the code:
 
 | Output | How the unit is bound |
 | :--- | :--- |
-| JIT | `cf_rt_core_prepare()` compiles it into a fresh slice at the top of the slab, advances the cursor, and registers each entry point with `cf_add_symbol()` — the table the resolver consults first. |
+| JIT | `cf_rt_core_prepare()` (or the group variants `cf_rt_core_prepare_group()`/`cf_rt_core_prepare_groups()`) compiles catalog text into a fresh slice at the top of the slab, advances the cursor, and registers each entry point with `cf_add_symbol()` — the table the resolver consults first. |
 | `--exe` | on supported hosted targets (macOS arm64/x64, Linux arm64/x64) CFabric links the program and CORE unit in-process with its self-contained Mach-O/ELF writers (in-memory object/snapshot merge, or C unit fusion on x64); `--linker=system` and unsupported link shapes fall back to the external `cc` path with `cf_rt_core.o` as a second object. |
 | `--link` | it is one more translation unit in the in-process link; the references are already recorded as relocations, so the unit can be compiled last and `cf_link_finalize()` resolves it. |
+
+Frontend-owned runtimes select their CORE text explicitly: TypeScript uses
+`cf_rt_core_group_text(CF_RT_GROUP_TS)` (reduced with
+`cf_rt_core_symbols_text()` during hosted links), Wren native selects the GC,
+fiber, map, UTF-8/string and inline-cache groups with
+`cf_rt_core_groups_text()` and only prepares the groups its program needs, and
+the shared runtime sources are generated into committed `.inc` units by
+`tools/gen_core_unit.py` with staleness checks in `test-rt`.
 
 The scan reads the source, not the preprocessed text: a call produced by a macro
 in an included header is reported as an unresolved symbol rather than guessed at.
@@ -890,9 +907,12 @@ It is **native-only by construction**, and that is the rule to keep:
 > A capability that a hardware kernel can call must be `INLINE`, `LOWERED` or
 > `PORT`. `CORE` is for what has no circuit.
 
-`-c` is the one native mode that cannot carry it — one object is one unit, and a
-CORE capability is a second one — and `--verilog` has no link step at all. Both
-say so at the call site rather than leaving a symbol for a backend to trip over:
+`-c` is the one native mode that cannot carry a general CORE unit — one object
+is one unit, and a CORE capability is a second one — and `--verilog` has no link
+step at all. Both say so at the call site rather than leaving a symbol for a
+backend to trip over. Wren-native `-c` is the deliberate exception: it emits an
+object that references its selected CORE symbols so the caller can link the
+matching CORE object alongside it. The diagnostic is:
 
 ```
 cfabric: line 3: runtime capability 'cfrt_mix32' is CORE: it is compiled C with
@@ -900,10 +920,11 @@ no netlist body, so it needs a native link step (JIT, --exe or --link); not -c
 or --verilog
 ```
 
-`cfrt_mix32` is the first capability on this path. It is deliberately small: the
-mechanism is what is being proven, and the bytes are the measurement — 96 bytes
-of machine code for the unit, with no archive staged and no `-l` on any link
-line. The TypeScript runtime is next; see [`rt-roadmap.md`](rt-roadmap.md).
+`cfrt_mix32` was the first capability on this path. It is deliberately small:
+the mechanism is what was being proven, and the bytes are the measurement — 96
+bytes of machine code for the unit, with no archive staged and no `-l` on any
+link line. The TypeScript runtime, Lisp runtime and shared Wren runtime groups
+followed the same path; see [`rt-roadmap.md`](rt-roadmap.md) for the sequence.
 
 ### One runtime, compiled on demand
 
@@ -1064,6 +1085,9 @@ cfrt_fiber_free(f);
 - `cfrt_fiber_yield` returns from the running fiber and later resumes with the
   next resume argument; fiber completion returns the entry's result and marks
   `cfrt_fiber_done` true.
+- `cfrt_fiber_switch` saves the current context and resumes another fiber or
+  main directly; it backs Wren's symmetric `transfer`/`transferError` paths in
+  addition to the create/resume/yield bookkeeping.
 - Wren's `WrnFiber` objects wrap the handles, save/restore per-fiber shadow-root
   stacks and mark suspended roots through the shared GC hooks.
 - On arm64 and x86-64 hosts the switch primitive is a small native
@@ -1339,7 +1363,9 @@ behaviour, the shared pool8/block-copy/block-fill helpers, the actor mailbox
 edges and both scheduler spellings, the Lisp
 differential (eleven expressions and eight programs, three ways each), the
 scheduler's decision, and — when `verilator` is installed — that the same code
-produces the same values in RTL as in the JIT.
+produces the same values in RTL as in the JIT. It also checks that the committed
+GC, fiber, ordered-map, UTF-8, inline-cache, scheduler and Lisp `.inc` units are
+byte-identical to `tools/gen_core_unit.py` output.
 
 ## RTL scalability notes
 

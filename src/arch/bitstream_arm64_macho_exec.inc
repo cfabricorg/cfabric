@@ -2901,6 +2901,10 @@ void cf_arm64_release_object(void *object) {
     free(obj);
 }
 
+/* Merge captured arm64 Mach-O/ELF object aggregates into one image. The ELF
+ * path writes an ELF64 object/executable through the shared writer; the Darwin
+ * path writes a Mach-O executable or dylib with the normal relocations and
+ * ad-hoc signature handling. */
 int cf_arm64_link_objects(void *const *objects, int count, const char *out_path,
                           const char *identifier, bool shared, bool elf) {
     if (!out_path || count <= 0) {

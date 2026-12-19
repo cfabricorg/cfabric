@@ -47,16 +47,23 @@ looking hard enough, and that needs its own explanation.
 | Capability | Form | Native | RTL | Cost |
 | :--- | :--- | :---: | :---: | :--- |
 | `cfrt_crc32`, `cfrt_sat_add_i16` | `INLINE` | ✅ | ✅ | nodes in the caller |
-| `cfrt_ring_*`, `cfrt_pool_*` | `INLINE` | ✅ | ✅ | caller's array |
+| `cfrt_ring_*`, `cfrt_pool_*`, `cfrt_pool8_alloc`, `cfrt_block_copy8`, `cfrt_block_fill8` | `INLINE` | ✅ | ✅ | caller's array |
 | `cfrt_fifo_*` | `PORT` | ✅ SPSC | ✅ module | 280 LUTs / 2 BRAM (depth 16) |
 | `cfrt_actor_*` | `PORT` + `LOWERED` | ✅ SPSC | ✅ same channel | 311 LUTs / 2 BRAM (one mailbox) |
-| `cfrt_mix32` | `CORE` | ✅ JIT, `--exe`, `--link` | — | 96 B, no archive |
-| `cfrt_ts_*` (26) | `CORE` | ✅ JIT, `--exe`, `--link` | — | 17,816 B, 4.7 ms |
+| `cfrt_sched_next`, `cfrt_actor_next` | `LOWERED` | ✅ | ✅ | shared scheduler body |
+| `cfrt_lisp_compile`, `cfrt_lisp_captures` | `CORE` | ✅ JIT, in-process `--exe`, `--link` | — | see `rt-runtime.md` |
+| `cfrt_lisp_vm`, `cfrt_lisp_vm_capture` | `LOWERED` | ✅ | ✅ | see `rt-runtime.md` area table |
+| `cfrt_mix32` | `CORE` | ✅ JIT, in-process `--exe`, `--link` | — | 96 B, no archive |
+| `cfrt_gc_*`, `cfrt_fiber_*`, `cfrt_omap_*`, `cfrt_utf8_*`/`cfrt_str_*`, `cfrt_ic_*` | `CORE` | ✅ JIT, in-process `--exe`, `--link` | — | group-selected shared runtimes |
+| `cfrt_ts_*` (26) | `CORE` | ✅ JIT, in-process `--exe`, `--link` | — | 17,816 B, 4.7 ms |
+| `cfrt_lisp_init`, `cfrt_lisp_eval`, `cfrt_lisp_to_int`, `cfrt_lisp_print` | `CORE` | ✅ JIT, in-process `--exe`, `--link` | — | see `rt-runtime.md` |
 
-The first three rows are `INLINE` or `PORT`: netlist nodes, one body, every
-backend. That is the property [`rt-runtime.md`](rt-runtime.md) defends, and it
-is what the next phase has to preserve rather than replace. The last row is the
-escape hatch, and it is native-only on purpose.
+The `INLINE`, `PORT` and `LOWERED` rows are netlist nodes or lowered C bodies:
+one body, every backend. That is the property [`rt-runtime.md`](rt-runtime.md)
+defends. The `CORE` rows are the native-only escape hatch for runtimes with
+allocation, parsing, callbacks or hash tables; `tools/gen_core_unit.py` turns
+their ordinary C sources into committed `.inc` units, and `make test-rt` checks
+the generated files are current.
 
 ## Phase E — `RT_CORE`, and the TypeScript port
 
@@ -93,21 +100,26 @@ targets where a link step exists.
 
 ### State of the mechanism
 
-`CF_RT_KIND_CORE` is declared in `src/ir/rt_caps.h` and **implemented nowhere**:
-no emitter returns it, no lowering reads it, no test covers it. The header
-therefore describes behavior the compiler does not have. E1's first job is to
-make that comment true.
+`CF_RT_KIND_CORE` is implemented in `src/ir/rt_caps.c` and hosted by
+`src/rt_core.c`. Nontrivial runtimes are authored as C under `src/runtime/`
+(GC, fiber, ordered map, UTF-8/string, inline cache, Lisp) and generated into
+committed `.inc` units by `tools/gen_core_unit.py`; `make test-rt` checks those
+units for staleness. A program can name a CORE capability directly (`cfrt_mix32`)
+or a frontend can select a whole group with `cf_rt_core_group_text()` /
+`cf_rt_core_groups_text()`; hosted links can prune a group to the referenced
+helpers and their transitive dependencies with `cf_rt_core_symbols_text()`.
 
-The two halves of "compile and bind" already exist; the middle does not:
+The three binding paths are live:
 
-| Step | Existing machinery | Gap |
-| :--- | :--- | :--- |
-| Source text → code | `-e` / `CLI_INLINE_CODE` (`src/main.c`) | JIT only |
-| Bind name → address | `cf_add_symbol()` in `src/api.c`, checked **first** by the resolver in `src/runtime.c`, `MAX_USER_SYMS` = 256 | exists |
-| Object → link set | `cf_link_sources()` | takes **paths**, not source text |
+| Step | Implementation |
+| :--- | :--- |
+| Source text → code | the compiler's C frontend compiles the selected catalog text into the JIT slab, object model or fused translation unit |
+| Bind name → address | `cf_add_symbol()` for the JIT; in-process image/object merge for supported `--exe` targets; relocation resolution for `--link` |
+| Object → link set | supported hosted `--exe` targets capture and merge program + CORE in-process (or fuse CORE C source on x64), with `--linker=system` and unsupported shapes falling back to `cf_rt_core.o` on the external `cc` line |
 
-So E1 is smaller than "a mechanism": it is *string → translation unit → in the
-link set*, plus registering the entry points. That is the missing middle.
+`-c` refuses general CORE units because one object is one unit; Wren-native `-c`
+is the documented exception that emits an object referencing its selected CORE
+symbols so the caller can link the matching CORE object.
 
 ### Slices
 
@@ -249,7 +261,8 @@ never does). The second is smaller and has a test: the JSON corpus already pins
 `cfabric` no longer carries a TypeScript runtime: no `libcf_ts_runtime.a`, no
 `cf_ts_runtime.inc`, no `cf_ts_resolve_runtime()`, no `CF_RUNTIME_TS`. What is
 left is 26 capabilities (17,816 bytes, 4.7 ms to compile) that reach the JIT by
-address, `--exe` as a second object, and `--link` as one more translation unit.
+address, `--exe` through the in-process hosted linker (or a second object on the
+system-linker fallback), and `--link` as one more translation unit.
 `ts_runtime.c` and the vendored ryu are deleted; `ts_json.c` remains as the
 generator's input, and the headers remain as the layouts the prelude is derived
 from. `-c` refuses, because one object is one unit.

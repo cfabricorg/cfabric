@@ -134,7 +134,11 @@ programs and their selected CORE runtime sources, and eligible single-object
 frontends (Fab, Typed Forth, Lisp, Swift, legacy Micro frontends, C). A CORE
 runtime unit compiled for an in-process link is source-selected to the helpers
 the program references and their transitive dependencies, keeping small AOT
-binaries compact without relying on a system `--dead_strip`.
+binaries compact without relying on a system `--dead_strip`. On x86-64,
+Wren-native and C programs with a CORE unit keep the direct image-fixup mode and
+fuse the selected CORE C source into the program translation unit before writing
+the executable; TypeScript CORE links and all arm64 links capture program and
+CORE objects/snapshots separately and merge them in memory.
 
 Fallback to the external `cc` path remains intentional for `--linker=system`,
 explicit `--link` object merges routed to the system linker, `-g`/debug output,

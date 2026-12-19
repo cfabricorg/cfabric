@@ -13,12 +13,14 @@
  * step on --verilog.
  *
  * Hosts compile the unit:
- *   - the single-TU JIT, where cf_rt_core_prepare() compiles it into the slab
- *     ahead of the program and binds it with cf_add_symbol();
+ *   - the single-TU JIT, where cf_rt_core_prepare() or the group variants
+ *     compile catalog text into the slab ahead of the program and bind it
+ *     with cf_add_symbol();
  *   - --exe, where supported hosted targets link it in-process with the
- *     program (the external host link line remains the fallback), and --link,
- *     where it is one more translation unit in the in-process link and the
- *     finalizer resolves the recorded relocations.
+ *     program (in-memory object/snapshot merge or CORE-source fusion, with the
+ *     external host link line as the fallback), and --link, where it is one
+ *     more translation unit in the in-process link and the finalizer resolves
+ *     the recorded relocations.
  *
  * The capability text is fixed and lives in the catalog, so a failure here is a
  * compiler bug, never a user's syntax error. */
@@ -45,7 +47,9 @@ char *cf_rt_cap_lowered_text(const char *source);
  * program calls its helpers by name, so there is no token to scan for. */
 char *cf_rt_core_group_text(int group);
 
-/* Several CORE groups compiled into one unit (bit mask of 1u << group). */
+/* Several CORE groups compiled into one unit (bit mask of 1u << group).
+ * Frontend-owned runtimes such as Wren native select only the groups they need;
+ * hosted in-process links use the same selection for their embedded CORE text. */
 char *cf_rt_core_groups_text(uint32_t groups);
 
 /* A reduced translation unit for a frontend-owned runtime group: only the

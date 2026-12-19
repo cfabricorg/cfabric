@@ -125,30 +125,36 @@ compiles itself and binds into the image, on the native targets only.
 | `cfrt_sat_add_i16` | Branch-free saturating 16-bit add | ✅ | ✅ |
 | `cfrt_ring_*` | Caller-owned ring buffer: init/push/pop/count | ✅ | ✅ |
 | `cfrt_pool_*` | Caller-owned bump allocator: init/alloc/used/reset | ✅ | ✅ |
+| `cfrt_pool8_alloc`, `cfrt_block_copy8`, `cfrt_block_fill8` | Shared 8-byte aligned bounded arena bump allocation and 64-bit word copy/fill helpers | ✅ | ✅ |
 | `cfrt_fifo_*` | Channel between FSMDs (1 consumer, ≤4 producers): init/push/pop/count | ✅ ≤4 producers | ✅ module |
 | `cfrt_sched_next` | Which ready actor runs next: round-robin over a mask | ✅ | ✅ |
+| `cfrt_actor_*` | Actor mailbox aliases over FIFO channels and lowered scheduler (`init/send/recv/ready/next`) | ✅ SPSC | ✅ same channel |
 | `cfrt_mix32` | 32-bit hash combine | ✅ | — |
 | `cfrt_gc_*` | Shared precise mark-sweep GC core: init/hooks/alloc/mark/collect/stress | ✅ | — |
-| `cfrt_fiber_*` | Shared stackful fiber runtime: create/resume/yield/done/free | ✅ | — |
+| `cfrt_fiber_*` | Shared stackful fiber runtime: create/resume/yield/symmetric switch/done/free | ✅ | — |
 | `cfrt_omap_*` | Shared insertion-ordered hash map with cached key hashes and caller callbacks | ✅ | — |
 | `cfrt_utf8_*`, `cfrt_str_*` | Shared UTF-8 count/decode/encode/offset and string hash/find/contains helpers | ✅ | — |
-| `cfrt_ic_*` | Shared monomorphic inline-cache lookup/resolve/clear | ✅ | — |
+| `cfrt_ic_*` | Shared two-way inline-cache lookup/resolve/clear/promote | ✅ | — |
 | `cfrt_ts_*` | The TypeScript runtime (26 helpers) | ✅ | — |
 | `cfrt_lisp_*` | A Lisp reader/evaluator over a caller-owned heap | ✅ | — |
 | `cfrt_lisp_compile` | Source in, bytecode out: the reader and compiler, on the host | ✅ | — |
 | `cfrt_lisp_vm` | The evaluator as a bytecode VM (variables, calls, recursion), from a C body (`LOWERED`) | ✅ | ✅ |
+| `cfrt_lisp_vm_capture` | The tagged bytecode VM with a 16-word closure environment (`LOWERED`) | ✅ | ✅ |
+| `cfrt_lisp_captures` | Whether the last `cfrt_lisp_compile` needs the capture evaluator | ✅ | — |
 
 - `cfrt_` is a reserved namespace; an unknown name is a compile error that names `--rt-list`.
 - `CORE` capabilities are C source the catalog carries: the compiler compiles it
-  with its own frontend and binds it into the image — by address in the JIT, as
-  a second object under `--exe`, as one more translation unit under `--link`.
+  with its own frontend and binds it into the image — by address in the JIT,
+  through per-program or per-group source selection (`cf_rt_core_groups_text`,
+  `cf_rt_core_symbols_text`), in-process object/snapshot merging under `--exe`
+  on supported hosted targets, or as one more translation unit under `--link`.
   `cfrt_mix32`, the TypeScript runtime, the shared `cfrt_gc_*` tracing GC,
   fibers, ordered maps, UTF-8/string helpers and inline caches are `CORE`; that
   path is native-only, so `--verilog` refuses it by name. The C
   frontend refuses CORE under `-c` because one object is one unit; Wren native
-  `-c` emits an object referencing the GC core symbols that must be linked with
-  that core unit. `--exe`/`--link`/JIT bind the core automatically. A capability
-  a hardware kernel can call must stay a node.
+  `-c` emits an object referencing its selected CORE symbols that must be
+  linked with the matching CORE unit. `--exe`/`--link`/JIT bind the core
+  automatically. A capability a hardware kernel can call must stay a node.
 - The caller owns the storage for the ring, arena and channel, so the frontend
   can state a bound the hardware can size.
 - A channel is the one capability that is not a circuit: it becomes handshake

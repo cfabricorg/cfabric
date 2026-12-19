@@ -1420,7 +1420,10 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
     p->rt_core = rt_core;
     p->lang = lang;
     /* Only the self-contained x86-64 executable writers apply image fixups.
-     * Programs sent to the host linker need relocatable references instead. */
+     * Programs sent to the host linker need relocatable references instead.
+     * Internal CORE links for Wren-native/C/TS keep image mode because x64
+     * snapshots and CORE-source fusion consume fixed-up code before merging the
+     * runtime in-process. */
     if ((g_cf.cli_flags & CLI_HOSTED_EXE) && !cf_target_windows() &&
         (g_cf.target_arch != ARCH_ARM64 || uses_macho_objects() ||
          (g_cf.cli_flags & CLI_GC_FUNCTIONS) || self_contained_elf_arm64_exe())) {
@@ -1470,6 +1473,9 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
 #endif
 }
 
+/* In-process hosted linking: capture the current frontend image as an opaque
+ * object (arm64 Mach-O/ELF object aggregate or x86-64 image snapshot), merge
+ * one or more captured objects, and write the final Mach-O/ELF image. */
 enum {
     HOST_OBJ_NONE = 0,
     HOST_OBJ_ARM64_MACHO,
@@ -1533,7 +1539,10 @@ static int internal_host_link_objects(int kind, void *const *objects, int count,
     }
 }
 
-static char *core_runtime_text(const char *input, CfLanguage lang) {
+/* Select the CORE source for a frontend-owned runtime group. TypeScript and
+ * Wren-native link their runtime groups explicitly; C programs still scan
+ * their source for cfrt_* capability mentions. */
+static char *core_runtime_text(const char *input, const char *source_text, CfLanguage lang) {
     if (lang == CF_LANG_TS) return cf_rt_core_group_text(CF_RT_GROUP_TS);
     if (lang == CF_LANG_WRENNATIVE) {
         return cf_rt_core_groups_text((1u << CF_RT_GROUP_GC) |
@@ -1542,7 +1551,8 @@ static char *core_runtime_text(const char *input, CfLanguage lang) {
                                       (1u << CF_RT_GROUP_STR) |
                                       (1u << CF_RT_GROUP_IC));
     }
-    const char *source = (g_cf.cli_flags & CLI_INLINE_CODE) ? input : cf_load_source(input);
+    const char *source = source_text;
+    if (!source && !(g_cf.cli_flags & CLI_INLINE_CODE)) source = cf_load_source(input);
     if (!source) return NULL;
     return cf_rt_core_unit_text(source);
 }
@@ -1550,8 +1560,8 @@ static char *core_runtime_text(const char *input, CfLanguage lang) {
 /* Compile the selected language's CORE C unit and capture it as an in-memory
  * hosted object. The caller must have captured the program object first since
  * compiling this unit resets CFabric's frontend state. */
-static int capture_core_object(const char *input, CfLanguage lang, int kind,
-                               void **out_object) {
+static int capture_core_object(const char *input, const char *source_text,
+                               CfLanguage lang, int kind, void **out_object) {
     *out_object = NULL;
     char *unit = NULL;
     if (lang == CF_LANG_TS) {
@@ -1565,13 +1575,15 @@ static int capture_core_object(const char *input, CfLanguage lang, int kind,
         free(names);
         if (!unit) unit = cf_rt_core_group_text(CF_RT_GROUP_TS);
     } else {
-        unit = core_runtime_text(input, lang);
+        unit = core_runtime_text(input, source_text, lang);
     }
     if (cf_fabric_init() != 0) return 1;
     if (!unit) return 1;
     int saved_main = g_cf.main_core_id;
     uint32_t saved_libs = g_cf.required_libraries;
     uint32_t saved_flags = g_cf.cli_flags;
+    /* x64 captures image snapshots, so emit fixed-up image code; arm64
+     * captures relocatable object aggregates instead. */
     bool x64_snapshot = kind == HOST_OBJ_X64_MACHO || kind == HOST_OBJ_X64_ELF;
     if (x64_snapshot)
         g_cf.cli_flags = (g_cf.cli_flags & ~(CLI_HOSTED_OBJ | CLI_DEBUG | CLI_GC_FUNCTIONS)) | CLI_HOSTED_EXE;
@@ -1635,8 +1647,9 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
  * unit. The program and CORE definitions share the same IR state, so the
  * direct Mach-O/ELF image writers resolve all calls and data references
  * internally without an object model or external assembler/linker. */
-static int compile_core_fused(const char *input, CfLanguage lang) {
-    const char *source = (g_cf.cli_flags & CLI_INLINE_CODE) ? input : cf_load_source(input);
+static int compile_core_fused(const char *input, const char *source_text, CfLanguage lang) {
+    const char *source = source_text;
+    if (!source && !(g_cf.cli_flags & CLI_INLINE_CODE)) source = cf_load_source(input);
     if (!source) return 1;
     if (cf_fabric_init() != 0) return 1;
     MicroBuf generated;
@@ -1652,7 +1665,7 @@ static int compile_core_fused(const char *input, CfLanguage lang) {
         mb_free(&generated);
         return 1;
     }
-    char *core = core_runtime_text(input, lang);
+    char *core = core_runtime_text(input, source, lang);
     if (!core) {
         mb_free(&generated);
         return 1;
@@ -1855,13 +1868,16 @@ static int write_hosted(const char *input, const char *output, bool object,
         }
     } else if (internal_core) {
         rc = 0;
+        /* x86-64 Wren/C links fuse the CORE C unit into the program translation
+         * unit and write the image directly; TypeScript and arm64 links capture
+         * program and CORE as separate in-memory objects and merge them here. */
         if ((internal_kind == HOST_OBJ_X64_MACHO || internal_kind == HOST_OBJ_X64_ELF) &&
             (host_lang == CF_LANG_WRENNATIVE || host_lang == CF_LANG_C)) {
 #if CF_LEGACY_MICRO
             uint32_t saved_flags = g_cf.cli_flags;
             g_cf.cli_flags = (g_cf.cli_flags & ~(CLI_HOSTED_OBJ | CLI_DEBUG | CLI_GC_FUNCTIONS)) |
                              CLI_HOSTED_EXE;
-            rc = compile_core_fused(input, host_lang);
+            rc = compile_core_fused(input, pending ? pending->source : NULL, host_lang);
             if (rc == 0) {
                 if (internal_kind == HOST_OBJ_X64_MACHO) {
                     const char *ident = strrchr(output, '/');
@@ -1884,7 +1900,9 @@ static int write_hosted(const char *input, const char *output, bool object,
             if (!objects[nobj]) rc = 1;
             else nobj++;
             void *core_obj = NULL;
-            if (rc == 0 && capture_core_object(input, host_lang, internal_kind, &core_obj) != 0)
+            if (rc == 0 &&
+                capture_core_object(input, pending ? pending->source : NULL, host_lang,
+                                    internal_kind, &core_obj) != 0)
                 rc = 1;
             if (rc == 0) objects[nobj++] = core_obj;
             if (rc == 0) {

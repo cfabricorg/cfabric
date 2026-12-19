@@ -3507,6 +3507,11 @@ typedef struct {
     uint32_t init_offset;
 } X64SnapObject;
 
+/* Copy the current x64 image into a heap snapshot. Kept fixups are limited to
+ * section-relative data/string references, extern/GOT relocations and
+ * image-relative code references that a later multi-object image merge can
+ * rebind; the merge in cf_x64_link_objects() adjusts them against the new
+ * text/const/data bases and writes the final Mach-O/ELF executable. */
 void *cf_x64_capture_object(void) {
     X64SnapObject *obj = (X64SnapObject *)calloc(1, sizeof(*obj));
     if (!obj) cf_die(0, "cannot allocate x86-64 snapshot");
@@ -3614,6 +3619,9 @@ static const X64SnapSym *x64_snap_find_sym(const X64SnapSym *syms, uint32_t coun
     return NULL;
 }
 
+/* Merge captured x64 program/CORE snapshots into one image: lay out the
+ * text/const/data sections, build one initializer stub, resolve symbol
+ * references and rebind fixups before handing off to the image writer. */
 int cf_x64_link_objects(void *const *objects, int count, const char *out_path,
                         const char *identifier, bool shared, bool elf) {
     if (!out_path || count <= 0 || shared) {

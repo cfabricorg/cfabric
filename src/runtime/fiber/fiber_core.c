@@ -2,10 +2,12 @@
  *
  * The fiber scheduler and ABI are shared CORE infrastructure: frontends get
  * allocation-owned stacks, context switching and yield/resume plumbing without
- * writing target-specific stack switching themselves.  A new fiber is entered
- * once through a host ucontext trampoline; every subsequent switch uses the
- * host non-local jump primitives, avoiding the per-switch signal-mask and full
- * context save/restore cost of swapcontext(). */
+ * writing target-specific stack switching themselves. On arm64 and x86-64 hosts
+ * a compact register/stack context-switch stub is copied into an executable
+ * mapping and entered through cfrt_fiber_switch(); the symmetric switch path
+ * saves the current stack pointer and resumes the target fiber or main. Other
+ * targets fall back to host ucontext / non-local jump primitives, avoiding the
+ * per-switch signal-mask and full context save/restore cost of swapcontext(). */
 
 typedef struct CfFiber CfFiber;
 typedef void *(*CfFiberEntry)(void *arg);
