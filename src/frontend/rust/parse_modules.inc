@@ -679,8 +679,18 @@ static int mg_find_child_module(int parent, const char *name, size_t len) {
     return -1;
 }
 
+static const char *s_mg_diag_path = NULL;
+static const char *s_mg_diag_source = NULL;
+
 static void mg_scan_module(RsModule *mod, int module_id) {
     RsMgModule *module = &s_mg.modules[module_id];
+    const char *prev_path = s_mg_diag_path;
+    const char *prev_source = s_mg_diag_source;
+    if (module->path && module->source) {
+        s_mg_diag_path = module->path;
+        s_mg_diag_source = module->source;
+        cf_micro_diag_set_source("rust", module->path, module->source);
+    }
     RsLexer lex;
     rs_lex_init(&lex, module->source);
     while (mcur(&lex)->kind != RS_TOK_EOF) {
@@ -824,6 +834,10 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                                "unexpected token %s at module scope",
                                rs_tok_name(tok.kind));
     }
+    s_mg_diag_path = prev_path;
+    s_mg_diag_source = prev_source;
+    if (prev_path && prev_source)
+        cf_micro_diag_set_source("rust", prev_path, prev_source);
 }
 
 /* ------------------------------------------------------------------ */
