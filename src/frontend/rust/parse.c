@@ -135,7 +135,8 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[4],
                                   int out_sids[4], size_t out_consts[4]) {
     expect(p, RS_TOK_LT);
     size_t count = 0;
-    while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_EOF) {
+    while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_SHR &&
+           cur(p)->kind != RS_TOK_EOF) {
         if (match(p, RS_TOK_LABEL)) {
             if (!match(p, RS_TOK_COMMA)) break;
             continue;
@@ -165,7 +166,12 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[4],
         count++;
         if (!match(p, RS_TOK_COMMA)) break;
     }
-    expect(p, RS_TOK_GT);
+    if (cur(p)->kind == RS_TOK_SHR) {
+        p->lex.cur.kind = RS_TOK_GT;
+        p->lex.cur.text_len = 1;
+    } else {
+        expect(p, RS_TOK_GT);
+    }
     return count;
 }
 
@@ -537,7 +543,8 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         if (out_struct_id) *out_struct_id = -1;
         return RS_TY_INFER;
     }
-    if (s_active_tps && s_active_tp_count > 0 && !s_active_subst && path.count >= 2 &&
+    if (((s_active_tps && s_active_tp_count > 0 && !s_active_subst) ||
+         (s_active_fn_tps && s_active_fn_tp_count > 0)) && path.count >= 2 &&
         (mg_text_eq(path.segs[0], path.lens[0], "core") ||
          mg_text_eq(path.segs[0], path.lens[0], "slice") ||
          (mg_text_eq(path.segs[0], path.lens[0], "alloc") &&
@@ -2912,7 +2919,8 @@ static void push_struct(RsModule *mod, RsStructDef sd) {
 static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
     size_t count = 0;
     if (!match(p, RS_TOK_LT)) return 0;
-    while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_EOF) {
+    while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_SHR &&
+           cur(p)->kind != RS_TOK_EOF) {
         if (match(p, RS_TOK_LABEL)) {
             if (match(p, RS_TOK_COLON)) {
                 int adepth = 0;
@@ -2983,7 +2991,12 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
         count++;
         if (!match(p, RS_TOK_COMMA)) break;
     }
-    expect(p, RS_TOK_GT);
+    if (cur(p)->kind == RS_TOK_SHR) {
+        p->lex.cur.kind = RS_TOK_GT;
+        p->lex.cur.text_len = 1;
+    } else {
+        expect(p, RS_TOK_GT);
+    }
     return count;
 }
 
