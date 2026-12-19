@@ -4431,8 +4431,12 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         }
     }
 
+    bool is_retain_mut = (tp_count > 0 && prefix && prefix_len > 0 && s_active_subst &&
+                          name.text_len == 10 && memcmp(name.text, "retain_mut", 10) == 0 &&
+                          param_count == 2);
     if (tp_count > 0 && prefix && prefix_len > 0 && s_active_subst &&
-        !(name.text_len == 11 && memcmp(name.text, "resize_with", 11) == 0)) {
+        !(name.text_len == 11 && memcmp(name.text, "resize_with", 11) == 0) &&
+        !is_retain_mut) {
         skip_parser_braces(p);
         s_active_fn_tps = saved_fn_tps;
         s_active_fn_tp_count = saved_fn_tp_count;
@@ -4463,6 +4467,109 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         memcpy(fn.params, tmp, param_count * sizeof(RsParam));
     }
     fn.ret_type = ret_type;
+    if (is_retain_mut) {
+        RsArena *arena = &p->mod->arena;
+        skip_parser_braces(p);
+        /* Lower retain_mut without panic-unwind JoinOnDrop guard:
+         *   let _rm_len = self.len;
+         *   let mut _rm_done = 0usize;
+         *   for _rm_i in 0.._rm_len {
+         *     if acceptable(self.data[_rm_i]) {
+         *       self.data.as_slice_mut().swap(_rm_done, _rm_i);
+         *       _rm_done += 1;
+         *     }
+         *   }
+         *   self.len = _rm_done;
+         */
+        RsExpr *self_len = rs_new_expr(arena, RS_EXPR_FIELD, name.span);
+        self_len->u.field.base = cp_var_expr(arena, "self", name.span);
+        self_len->u.field.name = "len";
+        self_len->u.field.name_len = 3;
+        RsStmt *s_len = cp_let_stmt(arena, "_rm_len", self_len, name.span);
+        s_len->u.let_s.type = RS_TY_USIZE;
+        rs_block_push(arena, &fn.body, s_len);
+
+        RsExpr *z0 = rs_new_expr(arena, RS_EXPR_INT, name.span);
+        z0->type = RS_TY_USIZE;
+        z0->u.int_lit.val = 0;
+        RsStmt *s_done = cp_let_stmt(arena, "_rm_done", z0, name.span);
+        s_done->u.let_s.is_mut = true;
+        s_done->u.let_s.type = RS_TY_USIZE;
+        rs_block_push(arena, &fn.body, s_done);
+
+        RsStmt *fl = rs_new_stmt(arena, RS_STMT_FOR, name.span);
+        fl->u.for_s.var = "_rm_i";
+        fl->u.for_s.var_len = 5;
+        fl->u.for_s.start = z0;
+        fl->u.for_s.end = cp_var_expr(arena, "_rm_len", name.span);
+        fl->u.for_s.inclusive = false;
+
+        RsExpr *self_data = rs_new_expr(arena, RS_EXPR_FIELD, name.span);
+        self_data->u.field.base = cp_var_expr(arena, "self", name.span);
+        self_data->u.field.name = "data";
+        self_data->u.field.name_len = 4;
+        RsExpr *elem_e = rs_new_expr(arena, RS_EXPR_INDEX, name.span);
+        elem_e->u.index.base = self_data;
+        elem_e->u.index.index = cp_var_expr(arena, "_rm_i", name.span);
+        elem_e->struct_id = -1;
+
+        RsExpr *pred_call = rs_new_expr(arena, RS_EXPR_CALL, name.span);
+        pred_call->u.call.name = fn.params[1].name;
+        pred_call->u.call.name_len = fn.params[1].name_len;
+        rs_expr_list_push(arena, &pred_call->u.call.args, elem_e);
+
+        RsStmt *ifs = rs_new_stmt(arena, RS_STMT_IF, name.span);
+        ifs->u.if_s.cond = pred_call;
+
+        RsExpr *as_mut = rs_new_expr(arena, RS_EXPR_METHOD_CALL, name.span);
+        as_mut->u.method_call.receiver = self_data;
+        as_mut->u.method_call.name = "as_slice_mut";
+        as_mut->u.method_call.name_len = 12;
+        as_mut->u.method_call.recv_struct_id = -1;
+        RsExpr *sw = rs_new_expr(arena, RS_EXPR_METHOD_CALL, name.span);
+        sw->u.method_call.receiver = as_mut;
+        sw->u.method_call.name = "swap";
+        sw->u.method_call.name_len = 4;
+        sw->u.method_call.recv_struct_id = -1;
+        rs_expr_list_push(arena, &sw->u.method_call.args, cp_var_expr(arena, "_rm_done", name.span));
+        rs_expr_list_push(arena, &sw->u.method_call.args, cp_var_expr(arena, "_rm_i", name.span));
+        RsStmt *sws = rs_new_stmt(arena, RS_STMT_EXPR, name.span);
+        sws->u.expr = sw;
+        rs_block_push(arena, &ifs->u.if_s.then_blk, sws);
+
+        RsExpr *one = rs_new_expr(arena, RS_EXPR_INT, name.span);
+        one->type = RS_TY_USIZE;
+        one->u.int_lit.val = 1;
+        RsStmt *inc = rs_new_stmt(arena, RS_STMT_ASSIGN, name.span);
+        inc->u.assign_s.name = "_rm_done";
+        inc->u.assign_s.name_len = 8;
+        inc->u.assign_s.op = RS_ASSIGN_ADD;
+        inc->u.assign_s.value = one;
+        rs_block_push(arena, &ifs->u.if_s.then_blk, inc);
+
+        rs_block_push(arena, &fl->u.for_s.body, ifs);
+        rs_block_push(arena, &fn.body, fl);
+
+        RsStmt *set_len = rs_new_stmt(arena, RS_STMT_ASSIGN, name.span);
+        set_len->u.assign_s.name = "self";
+        set_len->u.assign_s.name_len = 4;
+        set_len->u.assign_s.field = "len";
+        set_len->u.assign_s.field_len = 3;
+        set_len->u.assign_s.op = RS_ASSIGN_EQ;
+        set_len->u.assign_s.value = cp_var_expr(arena, "_rm_done", name.span);
+        rs_block_push(arena, &fn.body, set_len);
+
+        fn.ret_struct_id = ret_struct_id;
+        fn.ret_type_param = ret_tp;
+        fn.ret_type_param_len = ret_tp_len;
+        fn.is_public = is_public;
+        fn.attrs = attrs;
+        fn.span = fn_tok.span;
+        push_fn(p->mod, fn);
+        s_active_fn_tps = saved_fn_tps;
+        s_active_fn_tp_count = saved_fn_tp_count;
+        return;
+    }
     fn.ret_struct_id = ret_struct_id;
     fn.ret_type_param = ret_tp;
     fn.ret_type_param_len = ret_tp_len;
