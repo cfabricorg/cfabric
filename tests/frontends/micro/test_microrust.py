@@ -1189,6 +1189,10 @@ def test_tier21_core_methods():
             assert_eq!(le, 0x04030201);
             assert_eq!(be, 0x01020304);
             assert_eq!(le.swap_bytes(), be);
+            let le_b: [u8; 4] = le.to_le_bytes();
+            let be_b: [u8; 4] = be.to_be_bytes();
+            assert_eq!(u32::from_le_bytes(le_b), le);
+            assert_eq!(u32::from_be_bytes(be_b), be);
             let s1: u8 = (250 as u8).saturating_add(10);
             let s2: u8 = (5 as u8).saturating_sub(10);
             assert_eq!(s1, 255);

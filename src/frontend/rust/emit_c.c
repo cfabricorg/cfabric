@@ -1048,6 +1048,27 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
             emit_type_c(ctx->mod, out, ty, s->u.let_s.struct_id);
             mb_printf(out, " %s = _rs_try_%zu.data.%.*s;\n",
                       out_name, tid, (int)ev->name_len, ev->name);
+        } else if (s->u.let_s.init && s->u.let_s.init->kind == RS_EXPR_METHOD_CALL &&
+            s->u.let_s.init->u.method_call.args.count == 0 &&
+            (s->u.let_s.init->u.method_call.receiver->type == RS_TY_U32 ||
+             s->u.let_s.init->u.method_call.receiver->type == RS_TY_U64) &&
+            s->u.let_s.init->u.method_call.name_len == 11 &&
+            (memcmp(s->u.let_s.init->u.method_call.name, "to_le_bytes", 11) == 0 ||
+             memcmp(s->u.let_s.init->u.method_call.name, "to_be_bytes", 11) == 0)) {
+            const RsExpr *mc = s->u.let_s.init;
+            const RsExpr *rv = mc->u.method_call.receiver;
+            bool is64 = (rv->type == RS_TY_U64);
+            bool is_le = (mc->u.method_call.name[3] == 'l');
+            int nbytes = is64 ? 8 : 4;
+            mb_puts(out, " = { ");
+            for (int bi = 0; bi < nbytes; bi++) {
+                if (bi) mb_puts(out, ", ");
+                int sh = is_le ? (bi * 8) : ((nbytes - 1 - bi) * 8);
+                mb_puts(out, "(uint8_t)(((");
+                emit_expr(ctx, rv);
+                mb_printf(out, ") >> %d) & 0xffu)", sh);
+            }
+            mb_puts(out, " };\n");
         } else if (s->u.let_s.init && s->u.let_s.init->kind == RS_EXPR_TUPLE_LIT) {
             const RsExpr *lit = s->u.let_s.init;
             mb_puts(out, ";\n");

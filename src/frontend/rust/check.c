@@ -561,6 +561,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = -1;
                 break;
             }
+            if ((recv->type == RS_TY_U32 || recv->type == RS_TY_U64) &&
+                ((ml == 11 && memcmp(mn, "to_le_bytes", 11) == 0) ||
+                 (ml == 11 && memcmp(mn, "to_be_bytes", 11) == 0))) {
+                e->type = RS_TY_ARRAY;
+                e->elem_type = RS_TY_U8;
+                e->elem_struct_id = -1;
+                e->array_len = (recv->type == RS_TY_U64) ? 8 : 4;
+                e->struct_id = -1;
+                break;
+            }
         }
         if (((recv->type >= RS_TY_I8 && recv->type <= RS_TY_USIZE) ||
              recv->type == RS_TY_F32 || recv->type == RS_TY_F64) &&
