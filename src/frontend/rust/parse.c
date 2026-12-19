@@ -2746,7 +2746,6 @@ static void parse_struct(RsParser *p) {
     RsTok name = expect(p, RS_TOK_ID);
     RsTypeParam tps[4];
     size_t tp_count = parse_type_param_list(p, tps);
-    expect(p, RS_TOK_LBRACE);
 
     RsStructField tmp[64];
     size_t count = 0;
@@ -2754,6 +2753,58 @@ static void parse_struct(RsParser *p) {
     size_t saved_tp_count = s_active_tp_count;
     s_active_tps = tp_count > 0 ? tps : NULL;
     s_active_tp_count = tp_count;
+    if (match(p, RS_TOK_LPAREN)) {
+        while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
+            if (count >= 64) {
+                cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                       "too many struct fields (max 64)");
+            }
+            if (match(p, RS_TOK_PUB)) {
+                if (match(p, RS_TOK_LPAREN)) {
+                    (void)expect(p, RS_TOK_ID);
+                    while (cur(p)->kind != RS_TOK_RPAREN &&
+                           cur(p)->kind != RS_TOK_EOF)
+                        advance(p);
+                    expect(p, RS_TOK_RPAREN);
+                }
+            }
+            int fsid = -1, fesid = -1;
+            RsTypeKind fety = RS_TY_INFER;
+            size_t falen = 0;
+            RsTypeKind fty = parse_type_full(p, &fsid, &fety, &fesid, &falen);
+            char *fname = (char *)rs_alloc(&p->mod->arena, 16);
+            snprintf(fname, 16, "_%zu", count);
+            tmp[count++] = (RsStructField){
+                .name = fname,
+                .name_len = strlen(fname),
+                .type = fty,
+                .struct_id = fsid,
+                .elem_type = fety,
+                .elem_struct_id = fesid,
+                .array_len = falen,
+            };
+            if (!match(p, RS_TOK_COMMA)) break;
+        }
+        expect(p, RS_TOK_RPAREN);
+        expect(p, RS_TOK_SEMI);
+        s_active_tps = saved_tps;
+        s_active_tp_count = saved_tp_count;
+        RsStructDef sd;
+        memset(&sd, 0, sizeof(sd));
+        sd.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text,
+                                 name.text_len, &sd.name_len);
+        sd.type_param_count = tp_count;
+        if (tp_count > 0) memcpy(sd.type_params, tps, tp_count * sizeof(RsTypeParam));
+        sd.field_count = count;
+        sd.span = stok.span;
+        if (count > 0) {
+            sd.fields = (RsStructField *)rs_alloc(&p->mod->arena, count * sizeof(RsStructField));
+            memcpy(sd.fields, tmp, count * sizeof(RsStructField));
+        }
+        push_struct(p->mod, sd);
+        return;
+    }
+    expect(p, RS_TOK_LBRACE);
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
         if (count >= 64) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
