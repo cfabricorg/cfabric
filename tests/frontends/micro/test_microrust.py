@@ -1754,6 +1754,34 @@ def test_array_trait_impl_parse():
     )
 
 
+def test_macro_rules_nested_parens():
+    # Ensure #[macro_export] macro_rules! with nested $(...)* matchers and
+    # nested { ... } bodies does not leak stray braces at module scope.
+    run_rs(
+        """
+        #[macro_export]
+        macro_rules! complex_vec {
+            ($t:ty => $($elem:expr),* $(,)?) => {
+                {
+                    let mut x = 0;
+                    $( x = x + $elem; )*
+                    x
+                }
+            };
+            () => {
+                0
+            };
+        }
+
+        fn main() -> i32 {
+            println!("ok");
+            0
+        }
+        """,
+        expect_out="ok",
+    )
+
+
 def test_direct_ir():
     # C keywords are ordinary Rust identifiers. Neither the C lexer nor
     # the C synthesizer should run for any of the Rust language aliases.
@@ -1896,6 +1924,7 @@ def main():
     test_opt_in_alloc_and_drop()
     test_lifetime_syntax_erasure()
     test_array_trait_impl_parse()
+    test_macro_rules_nested_parens()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

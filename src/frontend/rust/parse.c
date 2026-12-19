@@ -2536,7 +2536,8 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             (id.text_len == 4 && memcmp(id.text, "cold", 4) == 0) ||
             (id.text_len == 12 && memcmp(id.text, "track_caller", 12) == 0) ||
             (id.text_len == 8 && memcmp(id.text, "cfg_attr", 8) == 0) ||
-            (id.text_len == 10 && memcmp(id.text, "deprecated", 10) == 0);
+            (id.text_len == 10 && memcmp(id.text, "deprecated", 10) == 0) ||
+            (id.text_len == 12 && memcmp(id.text, "macro_export", 12) == 0);
         if (skip_attr) {
             int depth_b = 1;
             while (depth_b > 0 && cur(p)->kind != RS_TOK_EOF) {
@@ -3610,6 +3611,34 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
         bool did_expand = false;
         const char *p = cur_src;
     while (*p) {
+        if (p[0] == '/' && p[1] == '/') {
+            const char *cs = p;
+            while (*p && *p != '\n') p++;
+            mb_grow_copy(&out, &olen, &ocap, cs, (size_t)(p - cs));
+            continue;
+        }
+        if (p[0] == '/' && p[1] == '*') {
+            const char *cs = p;
+            int cdepth = 1;
+            p += 2;
+            while (*p && cdepth > 0) {
+                if (p[0] == '/' && p[1] == '*') { cdepth++; p += 2; }
+                else if (p[0] == '*' && p[1] == '/') { cdepth--; p += 2; }
+                else p++;
+            }
+            mb_grow_copy(&out, &olen, &ocap, cs, (size_t)(p - cs));
+            continue;
+        }
+        if (*p == '"') {
+            const char *ss = p++;
+            while (*p && *p != '"') {
+                if (*p == '\\' && p[1]) p += 2;
+                else p++;
+            }
+            if (*p == '"') p++;
+            mb_grow_copy(&out, &olen, &ocap, ss, (size_t)(p - ss));
+            continue;
+        }
         if (strncmp(p, "macro_rules!", 12) == 0 && rule_count < 32) {
             p += 12;
             while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
@@ -3628,19 +3657,36 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                 memset(&r, 0, sizeof(r));
                 r.name = ns;
                 r.name_len = nl;
-                while (*p && *p != ')') {
-                    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',') p++;
-                    if (*p == ')') break;
-                    if (*p == '$') {
+                int pdepth = 1;
+                while (*p && pdepth > 0) {
+                    while (pdepth == 1 && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',')) p++;
+                    if (*p == '(') {
+                        pdepth++;
+                        p++;
+                        continue;
+                    }
+                    if (*p == ')') {
+                        pdepth--;
+                        if (pdepth > 0) p++;
+                        continue;
+                    }
+                    if (pdepth == 1 && *p == '$') {
                         p++;
                         const char *ps = p;
                         while (isalnum((unsigned char)*p) || *p == '_') p++;
-                        if (r.param_count < 8) {
+                        if (r.param_count < 8 && (size_t)(p - ps) > 0) {
                             r.params[r.param_count] = ps;
                             r.param_lens[r.param_count] = (size_t)(p - ps);
                             r.param_count++;
                         }
-                        while (*p && *p != ',' && *p != ')') p++;
+                        while (*p && pdepth > 0 && !(*p == ',' && pdepth == 1)) {
+                            if (*p == '(') pdepth++;
+                            else if (*p == ')') {
+                                pdepth--;
+                                if (pdepth == 0) break;
+                            }
+                            p++;
+                        }
                     } else {
                         p++;
                     }
