@@ -214,6 +214,17 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return cp_unit(arena, core_tok.span);
     }
 
+    /* Value-form core::mem::take (e.g. .map(core::mem::take)) */
+    if (is_mem && fn_tok.text_len == 4 && !memcmp(fn_tok.text, "take", 4) &&
+        cur(p)->kind != RS_TOK_LPAREN) {
+        RsExpr *fn_val = rs_new_expr(arena, RS_EXPR_VAR, core_tok.span);
+        fn_val->u.var.name = "core::mem::take";
+        fn_val->u.var.len = 15;
+        fn_val->type = RS_TY_INFER;
+        fn_val->struct_id = -1;
+        return fn_val;
+    }
+
     /* Call-form core intrinsics */
     expect(p, RS_TOK_LPAREN);
     RsExpr *a = NULL, *b = NULL;
@@ -226,6 +237,23 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     }
     expect(p, RS_TOK_RPAREN);
 
+    if (is_mem && fn_tok.text_len == 4 && !memcmp(fn_tok.text, "take", 4) && a) {
+        RsExpr *dst = cp_unwrap_borrow(a);
+        const char *old_name = cp_temp_name(arena, "take");
+        RsExpr *zero = rs_new_expr(arena, RS_EXPR_INT, core_tok.span);
+        zero->type = RS_TY_INFER;
+        zero->u.int_lit.val = 0;
+        RsExpr *blk = cp_unit(arena, core_tok.span);
+        blk->type = RS_TY_INFER;
+        rs_block_push(arena, &blk->u.if_expr.then_blk,
+                      cp_let_stmt(arena, old_name, dst, core_tok.span));
+        rs_block_push(arena, &blk->u.if_expr.then_blk,
+                      cp_assign_from_expr(arena, dst, zero, core_tok.span));
+        blk->u.if_expr.then_blk.tail = cp_var_expr(arena, old_name, core_tok.span);
+        blk->u.if_expr.has_else = true;
+        blk->u.if_expr.else_blk.tail = zero;
+        return blk;
+    }
     if (is_mem && fn_tok.text_len == 6 && !memcmp(fn_tok.text, "forget", 6) && a) {
         RsExpr *blk = cp_unit(arena, core_tok.span);
         rs_block_push(arena, &blk->u.if_expr.then_blk,

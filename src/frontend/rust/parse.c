@@ -85,7 +85,11 @@ static RsTypeKind s_active_subst_types[4];
 static int s_active_subst_sids[4];
 static size_t s_active_subst_consts[4];
 static size_t s_active_subst_arr_lens[4];
+static RsTypeKind s_active_subst_elem_types[4];
+static int s_active_subst_elem_sids[4];
 static size_t s_last_arg_arr_lens[4];
+static RsTypeKind s_last_arg_elem_types[4];
+static int s_last_arg_elem_sids[4];
 
 static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len);
 static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
@@ -140,6 +144,8 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[4],
         }
         out_sids[count] = -1;
         s_last_arg_arr_lens[count] = 0;
+        s_last_arg_elem_types[count] = RS_TY_INFER;
+        s_last_arg_elem_sids[count] = -1;
         if (out_consts) out_consts[count] = 0;
         if (cur(p)->kind == RS_TOK_INT) {
             if (out_consts) out_consts[count] = (size_t)cur(p)->int_val;
@@ -147,8 +153,12 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[4],
             advance(p);
         } else {
             size_t alen = 0;
-            out_types[count] = parse_type_full(p, &out_sids[count], NULL, NULL, &alen);
+            RsTypeKind ety = RS_TY_INFER;
+            int esid = -1;
+            out_types[count] = parse_type_full(p, &out_sids[count], &ety, &esid, &alen);
             s_last_arg_arr_lens[count] = alen;
+            s_last_arg_elem_types[count] = ety;
+            s_last_arg_elem_sids[count] = esid;
         }
         count++;
         if (!match(p, RS_TOK_COMMA)) break;
@@ -418,7 +428,24 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
                 s_active_tps[i].len == id.text_len &&
                 memcmp(s_active_tps[i].name, id.text, id.text_len) == 0) {
                 if (s_active_subst) {
+                    if (match(p, RS_TOK_COLONCOLON)) {
+                        RsTok aname = expect(p, RS_TOK_ID);
+                        if (s_active_subst_types[i] == RS_TY_ARRAY &&
+                            mg_text_eq(aname.text, aname.text_len, "Item")) {
+                            if (out_struct_id) *out_struct_id = s_active_subst_elem_sids[i];
+                            return s_active_subst_elem_types[i];
+                        }
+                        while (match(p, RS_TOK_COLONCOLON)) {
+                            if (cur(p)->kind != RS_TOK_ID) break;
+                            advance(p);
+                        }
+                        if (out_struct_id) *out_struct_id = -1;
+                        return RS_TY_INFER;
+                    }
                     if (out_struct_id) *out_struct_id = s_active_subst_sids[i];
+                    if (out_elem_type) *out_elem_type = s_active_subst_elem_types[i];
+                    if (out_elem_sid) *out_elem_sid = s_active_subst_elem_sids[i];
+                    if (out_arr_len) *out_arr_len = s_active_subst_arr_lens[i];
                     return s_active_subst_types[i];
                 }
                 if (match(p, RS_TOK_COLONCOLON)) {
@@ -3600,10 +3627,14 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
         int saved_ssids[4];
         size_t saved_sconsts[4];
         size_t saved_salens[4];
+        RsTypeKind saved_setypes[4];
+        int saved_sesids[4];
         memcpy(saved_stypes, s_active_subst_types, sizeof(saved_stypes));
         memcpy(saved_ssids, s_active_subst_sids, sizeof(saved_ssids));
         memcpy(saved_sconsts, s_active_subst_consts, sizeof(saved_sconsts));
         memcpy(saved_salens, s_active_subst_arr_lens, sizeof(saved_salens));
+        memcpy(saved_setypes, s_active_subst_elem_types, sizeof(saved_setypes));
+        memcpy(saved_sesids, s_active_subst_elem_sids, sizeof(saved_sesids));
         int saved_module = s_parse_module_id;
         const char *prev_diag_path = s_mg_diag_path;
         const char *prev_diag_source = s_mg_diag_source;
@@ -3617,6 +3648,8 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
             s_active_subst_sids[k] = arg_sids[k];
             s_active_subst_consts[k] = const_args ? const_args[k] : 0;
             s_active_subst_arr_lens[k] = s_last_arg_arr_lens[k];
+            s_active_subst_elem_types[k] = s_last_arg_elem_types[k];
+            s_active_subst_elem_sids[k] = s_last_arg_elem_sids[k];
         }
         s_parse_module_id = tpl->module_id;
         if (tpl->module_id >= 0 && tpl->module_id < s_mg.module_count) {
@@ -3639,6 +3672,8 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
         s_mg_diag_source = prev_diag_source;
         if (prev_diag_path && prev_diag_source)
             cf_micro_diag_set_source("rust", prev_diag_path, prev_diag_source);
+        memcpy(s_active_subst_elem_sids, saved_sesids, sizeof(saved_sesids));
+        memcpy(s_active_subst_elem_types, saved_setypes, sizeof(saved_setypes));
         memcpy(s_active_subst_arr_lens, saved_salens, sizeof(saved_salens));
         memcpy(s_active_subst_consts, saved_sconsts, sizeof(saved_sconsts));
         memcpy(s_active_subst_sids, saved_ssids, sizeof(saved_ssids));

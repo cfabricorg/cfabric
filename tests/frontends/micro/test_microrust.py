@@ -1972,6 +1972,24 @@ def test_generic_assoc_const():
     """, expect_out="11")
 
 
+def test_core_mem_take_and_array_item():
+    run_rs("""
+        struct ArrBox<A> { dummy: i32 }
+        impl<A> ArrBox<A> {
+            fn pick(v: A::Item) -> A::Item {
+                v
+            }
+        }
+        fn main() -> i32 {
+            let mut x: i32 = 42;
+            let old: i32 = core::mem::take(&mut x);
+            let y: i32 = ArrBox::<[i32; 4]>::pick(old);
+            println!("{} {}", y, x);
+            0
+        }
+    """, expect_out="42 0")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2009,6 +2027,7 @@ def main():
     test_generic_impl_instantiation()
     test_assert_message_args()
     test_generic_assoc_const()
+    test_core_mem_take_and_array_item()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
