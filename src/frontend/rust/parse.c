@@ -1251,6 +1251,21 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
 
 static RsExpr *parse_primary(RsParser *p) {
     RsTok tok = *cur(p);
+    if (tok.kind == RS_TOK_RETURN) {
+        advance(p);
+        RsStmt *rs = rs_new_stmt(&p->mod->arena, RS_STMT_RETURN, tok.span);
+        if (cur(p)->kind != RS_TOK_COMMA &&
+            cur(p)->kind != RS_TOK_RBRACE &&
+            cur(p)->kind != RS_TOK_SEMI &&
+            cur(p)->kind != RS_TOK_RPAREN &&
+            cur(p)->kind != RS_TOK_EOF) {
+            rs->u.ret_expr = parse_expr(p);
+        }
+        RsExpr *blk = cp_unit(&p->mod->arena, tok.span);
+        blk->type = RS_TY_INFER;
+        rs_block_push(&p->mod->arena, &blk->u.if_expr.then_blk, rs);
+        return blk;
+    }
     if (tok.kind == RS_TOK_INT) {
         advance(p);
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_INT, tok.span);
