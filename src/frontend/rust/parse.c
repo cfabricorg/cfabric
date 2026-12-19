@@ -1507,6 +1507,52 @@ static RsExpr *parse_primary(RsParser *p) {
             sz->array_len = talen;
             return sz;
         }
+        if (tok.text_len == 8 && memcmp(tok.text, "align_of", 8) == 0 &&
+            cur(p)->kind == RS_TOK_COLONCOLON) {
+            advance(p);
+            expect(p, RS_TOK_LT);
+            int tsid = -1, tesid = -1;
+            RsTypeKind tety = RS_TY_INFER;
+            size_t talen = 0;
+            RsTypeKind tty = parse_type_full(p, &tsid, &tety, &tesid, &talen);
+            expect(p, RS_TOK_GT);
+            expect(p, RS_TOK_LPAREN);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *al = rs_new_expr(&p->mod->arena, RS_EXPR_INT, tok.span);
+            al->type = RS_TY_USIZE;
+            al->u.int_lit.val = (int64_t)cp_align_of_type(p->mod, tty, tsid, tety);
+            al->u.int_lit.suffix = RS_TY_USIZE;
+            return al;
+        }
+        if (tok.text_len == 10 && memcmp(tok.text, "needs_drop", 10) == 0 &&
+            cur(p)->kind == RS_TOK_COLONCOLON) {
+            advance(p);
+            expect(p, RS_TOK_LT);
+            int tsid = -1, tesid = -1;
+            RsTypeKind tety = RS_TY_INFER;
+            size_t talen = 0;
+            RsTypeKind tty = parse_type_full(p, &tsid, &tety, &tesid, &talen);
+            expect(p, RS_TOK_GT);
+            expect(p, RS_TOK_LPAREN);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *nd = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
+            nd->type = RS_TY_BOOL;
+            nd->u.bool_val = false;
+            if (tty == RS_TY_STRUCT && tsid >= 0) {
+                const RsStructDef *sd = &p->mod->structs[tsid];
+                char dname[160];
+                snprintf(dname, sizeof(dname), "%.*s__drop", (int)sd->name_len, sd->name);
+                size_t dlen = strlen(dname);
+                for (size_t i = 0; i < p->mod->fn_count; i++) {
+                    const RsFn *f = &p->mod->fns[i];
+                    if (f->name_len == dlen && !memcmp(f->name, dname, dlen)) {
+                        nd->u.bool_val = true;
+                        break;
+                    }
+                }
+            }
+            return nd;
+        }
         if (cur(p)->kind == RS_TOK_BANG &&
             tok.text_len == 3 && memcmp(tok.text, "env", 3) == 0) {
             advance(p);
