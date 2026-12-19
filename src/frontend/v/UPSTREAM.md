@@ -447,6 +447,8 @@ Reference V `0ec6ccb98a` compiles and passes the original assertion with Clang.
 
 ## A checkout rename can break imports of its own package
 
+**Verified fixed on reference V `3de7162201`**
+
 With reference V 0.5.3 (`3845720`) on macOS ARM64, a project that imports its
 own package can fail to build when the checkout directory is renamed. This
 was observed in VTK at `a2e66a9`. The same sources built successfully in a
@@ -467,6 +469,8 @@ layout relative to `v.mod` are otherwise identical. CFabric resolves this
 self-import using the manifest's `name` and `base_url`.
 
 ## Repeated `defer(fn)` registrations are grouped by source site
+
+**Upstream documentation proposed in https://github.com/vlang/v/pull/35062**
 
 With reference V 0.5.3 (`3845720`), multiple function-scope defer sites in
 one loop run in reverse source order, once per registration. They do not
@@ -497,11 +501,25 @@ should keep diagnostics offline.
 
 ## The reference ARM64 backend stops on C constants used by VTK
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/35070**
+
 Reference V 0.5.3 (`3845720`) cannot build VTK's desktop with
 `v -b native -gc none -o /tmp/vtk-desktop app/desktop.v` on macOS ARM64.
 It reports unresolved C constants including `C.SIGSTOP` in
 `os/process_nix.c.v` and `C.BRKINT` in VTK's `lib/platform_nix.c.v`.
 The build also emits `build_expr: unsupported expr kind: assoc` diagnostics.
+
+## Native ARM64 C constant probing depends on output mode
+
+**Upstream documentation proposed in https://github.com/vlang/v/pull/35073**
+
+On reference V `3de7162201`, a macOS ARM64 executable can resolve an
+additional constant from a C header through the C toolchain. A `.c.v`
+file including `<limits.h>` accepts `C.CHAR_BIT` for an executable but
+reports an unresolved constant when built as a standalone native object.
+The full VTK native build can also still fail on other third-party C
+constants. These are separate from the target values of `C.SIGSTOP`
+and `C.BRKINT`.
 
 ## The reference ARM64 backend mispasses `f32` to a C variadic call
 
@@ -522,6 +540,10 @@ The C backend prints `V 7 1.5`. The native backend prints `V 7 0.0`.
 The C variadic ABI requires promoting the `f32` argument to `f64`.
 
 ## Implicit `int` literals use a narrower range than `int` storage
+
+**Fixed in https://github.com/vlang/v/pull/33162**
+
+Current reference V `3de7162201` accepts the inferred literal on macOS ARM64.
 
 On macOS ARM64, both reference V 0.5.3 (`3845720`) backends report
 `sizeof(int)` as 8 and print `2147483648` for the value in this program.
@@ -660,7 +682,7 @@ expression can also return a reference that stays valid in the caller.
 
 ## Borrowed strings and owned clones share the same type
 
-**Upstream documentation proposed in https://github.com/vlang/v/pull/34917**
+**Documented in https://github.com/vlang/v/pull/34917**
 
 Reference V 0.5.3 (`3845720`) on macOS ARM64 compiles this program with
 `v -cc clang -gc none`. It aborts when `free()` tries to release the stack
@@ -783,7 +805,7 @@ spelling.
 
 ## `\e` decodes differently in strings and runes
 
-**Upstream documentation proposed in https://github.com/vlang/v/pull/34919**
+**Documented in https://github.com/vlang/v/pull/34919**
 
 On macOS ARM64, reference V 0.5.3 (`3845720`) preserves the two bytes of
 `'\e'` in both the C and native backends. The rune literal decodes to
@@ -823,6 +845,8 @@ both endpoints using the fixed array's element type and length.
 
 ## Array predicates evaluate differently across backends
 
+**Upstream documentation proposed in https://github.com/vlang/v/pull/35063**
+
 On V 0.5.3 (`3845720`) on macOS ARM64, the default C backend evaluates
 every predicate in `array.any` and `array.all`. The `-b fastc` backend
 stops after the first match for `any` and the first rejection for `all`.
@@ -844,6 +868,8 @@ Adding `-b fastc` omits both prints. CFabric follows the default backend's
 predicate evaluation order.
 
 ## The C backend can leave an option field wrapped on the right of `||`
+
+**Verified fixed on reference V `3de7162201`**
 
 Reference V 0.5.3 (`3845720`) accepts this option check. On macOS ARM64,
 `v -cc clang -gc none` fails to compile the generated C because it reads
@@ -896,6 +922,8 @@ on macOS ARM64.
 
 ## Implicit borrowing of a struct constant can return a stack address
 
+**Upstream fix proposed in https://github.com/vlang/v/pull/35071**
+
 V 0.5.3 (`3845720`) accepts this program with `-cc clang -gc none`:
 
 ```v
@@ -922,11 +950,16 @@ In the default C backend, `table_ref` copies the global `table` to an
 automatic local named `__ref_arg_0` and returns the address of that copy
 through `borrow`. The copy's lifetime ends when `table_ref` returns.
 CFabric borrows the constant directly from application storage.
-The same escape occurs with an ordinary local. Replacing the body of
-`table_ref` with `local := Table{values: [3, 5, 7]}` followed by
-`return borrow(local)` produces `return borrow(&local)` in C, where
-`local` has automatic storage. CFabric retains a copy for a call that
-can return the reference.
+
+## Implicit borrowing of a local struct can return a stack address
+
+**Upstream fix proposed in https://github.com/vlang/v/pull/35072**
+
+The implicit reference can also escape from an ordinary local. Replacing
+the preceding example's `table_ref` body with
+`local := Table{values: [3, 5, 7]}` followed by `return borrow(local)`
+produces `return borrow(&local)` in C, where `local` has automatic
+storage. CFabric retains a copy for a call that can return the reference.
 
 ## Address-taking can discard a local struct's static storage
 
@@ -988,7 +1021,7 @@ descriptor is invalid. The test reuses the terminal's existing settings.
 
 ## Compile-time `is` and `$match` can ignore `.pointee_type`
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34922**
+**Fixed in https://github.com/vlang/v/pull/34922**
 
 On V 0.5.3 (`3845720`) with `-cc clang -gc none`, the type accessor below
 prints `true` and the compile-time condition prints `false`.
@@ -1015,7 +1048,7 @@ CFabric selects the same pointee type in both compile-time constructs.
 
 ## A plus flag silently changes hexadecimal interpolation to decimal
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34916**
+**Fixed in https://github.com/vlang/v/pull/34916**
 
 V 0.5.3 (`3845720`) with `-cc clang -gc none` prints `[42]` for
 `'[${value:+6x}]'` with `value := 42`. It accepts the format and drops
@@ -1033,6 +1066,8 @@ V 0.5.3 (`3845720`) with `-cc clang -gc none` rejects
 the preceding element. The two forms use the same offset and address.
 
 ## A channel send shares nested array storage with the sender
+
+**Upstream documentation proposed in https://github.com/vlang/v/pull/35064**
 
 V 0.5.3 (`3845720`) prints `9` with `-cc clang -gc none`, also
 with `-autofree`.
@@ -1099,6 +1134,8 @@ struct or rebind its local loop variable.
 
 ## Integer interpolation ignores precision without a conversion specifier
 
+**Upstream documentation proposed in https://github.com/vlang/v/pull/35065**
+
 V 0.5.3 (`3845720`) formats the integer `5` as `05` with
 `${value:02.0}` and as `5` with `${value:.3}`. The same precision
 with an explicit decimal conversion, as in `${value:.3d}`, is rejected.
@@ -1136,7 +1173,7 @@ CFabric compares both values in the enum's unsigned representation.
 
 ## Result propagation into an option-returning test loses the error message
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34924**
+**Fixed in https://github.com/vlang/v/pull/34924**
 
 Reference V 0.5.3 (`54228a4`) on macOS ARM64 accepts this file as
 `propagation_test.v` and reports `failed propagation with error: none`
@@ -1159,6 +1196,8 @@ marker reports `V panic: result sentinel`. The option-returning test
 accepts the Result propagation but discards its diagnostic.
 
 ## Array stringification can hide element boundaries
+
+**Upstream documentation proposed in https://github.com/vlang/v/pull/35066**
 
 Reference V 0.5.3 (`54228a4`) on macOS ARM64 prints lengths `1` and `2`,
 then renders both arrays as `['a', 'b']` and prints `true`.
@@ -1218,7 +1257,7 @@ comparison.
 
 ## Imports of same-named sibling modules can resolve to the same module
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34923**
+**Fixed in https://github.com/vlang/v/pull/34923**
 
 Reference V 0.5.3 (`54228a4` and `70be23c`) on macOS ARM64 prints `11` twice
 with `v -gc none -cc clang run main.v` in the project below. CFabric prints
@@ -1323,7 +1362,7 @@ type in both callback forms.
 
 ## Assigning a field through a missing outer map key discards the update
 
-**Upstream documentation proposed in https://github.com/vlang/v/pull/34920**
+**Documented in https://github.com/vlang/v/pull/34920**
 
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints `0`
 then `1` with `v -gc none -cc clang run main.v`.
@@ -1503,6 +1542,8 @@ entries.
 
 ## Mutable iteration over a map reference copies option values
 
+**Upstream documentation proposed in https://github.com/vlang/v/pull/35067**
+
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
 `Option(41)` and `Option(43)` with `v -nocache -gc none -cc clang run main.v`.
 
@@ -1527,7 +1568,7 @@ follows this distinction for compatibility.
 
 ## Casting a returned map reference can leave it on the stack
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34925**
+**Fixed in https://github.com/vlang/v/pull/34925**
 
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 segfaults
 with `v -nocache -gc none -cc clang run main.v`.
@@ -1695,7 +1736,7 @@ The explicit break limits the output if the counter wraps.
 
 ## The ARM64 backend overflows its stack on a recursive interface field
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34914**
+**Fixed in https://github.com/vlang/v/pull/34914**
 
 Reference V `0ec6ccb98a` on macOS ARM64 fails during compilation with
 `v -gc none -b arm64 run main.v`. The compiler reports a stack overflow
@@ -1723,7 +1764,7 @@ optional reference is empty, so this program never follows a link.
 
 ## The ARM64 backend prints a spurious number for a successful void option
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34915**
+**Fixed in https://github.com/vlang/v/pull/34915**
 
 Reference V `0ec6ccb98a` on macOS ARM64 prints `Option(4294967297)` with
 `v -gc none -b arm64 run main.v`. Both `v -gc none -cc clang run main.v`
