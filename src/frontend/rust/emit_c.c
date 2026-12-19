@@ -9,6 +9,7 @@ typedef struct {
     RsTypeKind type;
     int struct_id;
     bool is_ref;
+    bool is_scalar_slice;
     char drop_flag[32];
 } RsLocal;
 
@@ -41,6 +42,7 @@ static const RsLocal *push_local_ref(RsEmitCtx *ctx, const char *name, size_t le
     l->len = len;
     l->type = type;
     l->is_ref = is_ref;
+    l->is_scalar_slice = false;
     if (shadowed) {
         snprintf(l->c_name, sizeof(l->c_name), "_rs_%.*s_%zu",
                  (int)(len < 48 ? len : 48), name, ++ctx->shadow_seq);
@@ -173,6 +175,24 @@ static void emit_type_c(const RsModule *mod, MicroBuf *out, RsTypeKind kind, int
 
 static const RsExpr *find_byte_arr_lit(const char *name, size_t len);
 static void emit_expr(RsEmitCtx *ctx, const RsExpr *e);
+
+static void emit_slice_ptr(RsEmitCtx *ctx, const RsExpr *e) {
+    if (e->kind == RS_EXPR_VAR) {
+        const RsLocal *l = find_local(ctx, e->u.var.name, e->u.var.len);
+        if (l && l->is_scalar_slice) { mb_printf(ctx->out, "%s_p", l->c_name); return; }
+    }
+    emit_expr(ctx, e);
+    mb_puts(ctx->out, ".ptr");
+}
+
+static void emit_slice_len(RsEmitCtx *ctx, const RsExpr *e) {
+    if (e->kind == RS_EXPR_VAR) {
+        const RsLocal *l = find_local(ctx, e->u.var.name, e->u.var.len);
+        if (l && l->is_scalar_slice) { mb_printf(ctx->out, "%s_l", l->c_name); return; }
+    }
+    emit_expr(ctx, e);
+    mb_puts(ctx->out, ".len");
+}
 
 static void emit_println(RsEmitCtx *ctx, const RsExpr *e) {
     MicroBuf *out = ctx->out;
@@ -419,15 +439,19 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
     case RS_EXPR_INDEX:
         if (e->u.index.is_range) {
             mb_printf(out, "((RsSlice%d){ .ptr = (", e->struct_id);
-            emit_expr(ctx, e->u.index.base);
-            mb_puts(out, e->u.index.base->type == RS_TY_SLICE ? ".ptr + (" : " + (");
+            if (e->u.index.base->type == RS_TY_SLICE) {
+                emit_slice_ptr(ctx, e->u.index.base);
+                mb_puts(out, " + (");
+            } else {
+                emit_expr(ctx, e->u.index.base);
+                mb_puts(out, " + (");
+            }
             if (e->u.index.index) emit_expr(ctx, e->u.index.index); else mb_putc(out, '0');
             mb_puts(out, ")), .len = (size_t)((");
             if (e->u.index.hi) {
                 emit_expr(ctx, e->u.index.hi);
             } else if (e->u.index.base->type == RS_TY_SLICE) {
-                emit_expr(ctx, e->u.index.base);
-                mb_puts(out, ".len");
+                emit_slice_len(ctx, e->u.index.base);
             } else {
                 mb_printf(out, "%zu", e->u.index.base->array_len);
             }
@@ -436,8 +460,8 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             mb_puts(out, ")) })");
         } else if (e->u.index.base->type == RS_TY_SLICE) {
             mb_putc(out, '(');
-            emit_expr(ctx, e->u.index.base);
-            mb_puts(out, ".ptr)[");
+            emit_slice_ptr(ctx, e->u.index.base);
+            mb_puts(out, ")[");
             emit_expr(ctx, e->u.index.index);
             mb_putc(out, ']');
         } else {
@@ -724,14 +748,14 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             size_t ml = e->u.method_call.name_len;
             if (ml == 3 && memcmp(mn, "len", 3) == 0) {
                 mb_putc(out, '(');
-                emit_expr(ctx, e->u.method_call.receiver);
-                mb_puts(out, ".len)");
+                emit_slice_len(ctx, e->u.method_call.receiver);
+                mb_putc(out, ')');
                 break;
             }
             if (ml == 8 && memcmp(mn, "is_empty", 8) == 0) {
                 mb_putc(out, '(');
-                emit_expr(ctx, e->u.method_call.receiver);
-                mb_puts(out, ".len == 0)");
+                emit_slice_len(ctx, e->u.method_call.receiver);
+                mb_puts(out, " == 0)");
                 break;
             }
             if ((ml == 5 && memcmp(mn, "first", 5) == 0) ||
@@ -742,31 +766,31 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
                 if (e->type == RS_TY_ENUM && e->struct_id >= 0) {
                     const RsEnumDef *ed = &ctx->mod->enums[e->struct_id];
                     mb_putc(out, '(');
-                    emit_expr(ctx, rv);
-                    mb_printf(out, ".len == 0 ? ((%.*s){ .tag = %.*s_None }) : ((%.*s){ .tag = %.*s_Some, .data.Some = ",
+                    emit_slice_len(ctx, rv);
+                    mb_printf(out, " == 0 ? ((%.*s){ .tag = %.*s_None }) : ((%.*s){ .tag = %.*s_Some, .data.Some = ",
                               (int)ed->name_len, ed->name, (int)ed->name_len, ed->name,
                               (int)ed->name_len, ed->name, (int)ed->name_len, ed->name);
-                    emit_expr(ctx, rv);
+                    emit_slice_ptr(ctx, rv);
                     if (is_first) {
-                        mb_puts(out, ".ptr[0] }))");
+                        mb_puts(out, "[0] }))");
                     } else {
-                        mb_puts(out, ".ptr[");
-                        emit_expr(ctx, rv);
-                        mb_puts(out, ".len - 1] }))");
+                        mb_putc(out, '[');
+                        emit_slice_len(ctx, rv);
+                        mb_puts(out, " - 1] }))");
                     }
                 } else {
                     (void)sl;
-                    emit_expr(ctx, rv);
-                    if (is_first) mb_puts(out, ".ptr[0]");
-                    else { mb_puts(out, ".ptr["); emit_expr(ctx, rv); mb_puts(out, ".len - 1]"); }
+                    emit_slice_ptr(ctx, rv);
+                    if (is_first) mb_puts(out, "[0]");
+                    else { mb_putc(out, '['); emit_slice_len(ctx, rv); mb_puts(out, " - 1]"); }
                 }
                 break;
             }
             if ((ml == 6 && memcmp(mn, "as_ptr", 6) == 0) ||
                 (ml == 10 && memcmp(mn, "as_mut_ptr", 10) == 0)) {
                 mb_putc(out, '(');
-                emit_expr(ctx, e->u.method_call.receiver);
-                mb_puts(out, ".ptr)");
+                emit_slice_ptr(ctx, e->u.method_call.receiver);
+                mb_putc(out, ')');
                 break;
             }
         }
@@ -792,10 +816,10 @@ static void emit_expr(RsEmitCtx *ctx, const RsExpr *e) {
             mb_puts(out, "{ ");
             emit_type_c(ctx->mod, out, sl->elem_type, sl->elem_struct_id);
             mb_puts(out, " _rs_sw = ");
-            emit_expr(ctx, rv); mb_puts(out, ".ptr["); emit_expr(ctx, a0); mb_puts(out, "]; ");
-            emit_expr(ctx, rv); mb_puts(out, ".ptr["); emit_expr(ctx, a0); mb_puts(out, "] = ");
-            emit_expr(ctx, rv); mb_puts(out, ".ptr["); emit_expr(ctx, a1); mb_puts(out, "]; ");
-            emit_expr(ctx, rv); mb_puts(out, ".ptr["); emit_expr(ctx, a1); mb_puts(out, "] = _rs_sw; }");
+            emit_slice_ptr(ctx, rv); mb_putc(out, '['); emit_expr(ctx, a0); mb_puts(out, "]; ");
+            emit_slice_ptr(ctx, rv); mb_putc(out, '['); emit_expr(ctx, a0); mb_puts(out, "] = ");
+            emit_slice_ptr(ctx, rv); mb_putc(out, '['); emit_expr(ctx, a1); mb_puts(out, "]; ");
+            emit_slice_ptr(ctx, rv); mb_putc(out, '['); emit_expr(ctx, a1); mb_puts(out, "] = _rs_sw; }");
             break;
         }
         if (e->u.method_call.receiver->type >= RS_TY_I8 &&
@@ -1254,7 +1278,11 @@ static void emit_stmt(RsEmitCtx *ctx, const RsStmt *s, int depth) {
         }
         if (s->u.assign_s.index) {
             const RsLocal *l = find_local(ctx, s->u.assign_s.name, s->u.assign_s.name_len);
-            mb_puts(out, (!s->u.assign_s.field && l && l->type == RS_TY_SLICE) ? ".ptr[" : "[");
+            if (!s->u.assign_s.field && l && l->is_scalar_slice) {
+                mb_puts(out, "_p[");
+            } else {
+                mb_puts(out, (!s->u.assign_s.field && l && l->type == RS_TY_SLICE) ? ".ptr[" : "[");
+            }
             emit_expr(ctx, s->u.assign_s.index);
             mb_putc(out, ']');
         }
@@ -1952,7 +1980,17 @@ void rs_emit_c(const RsModule *mod, MicroBuf *out) {
             push_local_ref(&ctx, fn->params[j].name, fn->params[j].name_len,
                            fn->params[j].type, fn->params[j].is_ref);
             if (ctx.local_count > 0) {
-                ctx.locals[ctx.local_count - 1].struct_id = fn->params[j].struct_id;
+                RsLocal *pl = &ctx.locals[ctx.local_count - 1];
+                pl->struct_id = fn->params[j].struct_id;
+                if (pl->type == RS_TY_SLICE && !pl->is_ref &&
+                    pl->struct_id >= 0 && (size_t)pl->struct_id < mod->slice_count) {
+                    const RsSliceDef *sd = &mod->slices[pl->struct_id];
+                    pl->is_scalar_slice = true;
+                    mb_printf(out, "    %s", sd->is_mut ? "" : "const ");
+                    emit_type_c(mod, out, sd->elem_type, sd->elem_struct_id);
+                    mb_printf(out, " *%s_p = %s.ptr;\n", pl->c_name, pl->c_name);
+                    mb_printf(out, "    size_t %s_l = %s.len;\n", pl->c_name, pl->c_name);
+                }
             }
         }
 
