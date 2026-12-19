@@ -475,6 +475,7 @@ typedef struct RsFn {
     size_t type_param_count;
     RsParam *params;
     size_t param_count;
+    size_t closure_cap_count; /* trailing captured params on inline closures */
     RsTypeKind ret_type;
     int ret_struct_id;
     const char *ret_type_param;

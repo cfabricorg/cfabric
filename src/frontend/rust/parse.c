@@ -1435,6 +1435,7 @@ static RsExpr *parse_primary(RsParser *p) {
             };
         }
         fn.param_count = pcount;
+        fn.closure_cap_count = cap_count;
         if (pcount > 0) {
             fn.params = (RsParam *)rs_alloc(&p->mod->arena, pcount * sizeof(RsParam));
             memcpy(fn.params, tmp, pcount * sizeof(RsParam));
