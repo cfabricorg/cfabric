@@ -706,12 +706,15 @@ void rs_lower_module(RsModule *mod, const char *path) {
             if (!fn->is_test) continue;
             const char *tn = fn->test_name ? fn->test_name : fn->name;
             size_t tl = fn->test_name ? fn->test_name_len : fn->name_len;
-            char *line = rs_alloc(&mod->arena, tl + 2);
+            const char *tag_s = fn->is_should_panic ? " [should_panic]" : "";
+            size_t tag_l = fn->is_should_panic ? 15 : 0;
+            char *line = rs_alloc(&mod->arena, tl + tag_l + 2);
             memcpy(line, tn, tl);
-            line[tl] = '\n';
-            line[tl + 1] = '\0';
+            if (tag_l) memcpy(line + tl, tag_s, tag_l);
+            line[tl + tag_l] = '\n';
+            line[tl + tag_l + 1] = '\0';
             Wire str_w = node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
-                              cf_store_literal(line, tl + 2));
+                              cf_store_literal(line, tl + tag_l + 2));
             call(&l, true, printf_id, scalar(RS_TY_I32), &str_w, 1);
         }
         return_value(&l, value(scalar(RS_TY_I32), num(0)));

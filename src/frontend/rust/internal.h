@@ -147,7 +147,8 @@ typedef enum {
     RS_ATTR_PIPELINE,
     RS_ATTR_UNROLL,
     RS_ATTR_STREAM,
-    RS_ATTR_TEST
+    RS_ATTR_TEST,
+    RS_ATTR_SHOULD_PANIC
 } RsAttrKind;
 
 typedef struct RsAttr {
@@ -488,6 +489,7 @@ typedef struct RsFn {
     RsBlock body;
     RsSpan span;
     bool is_test;
+    bool is_should_panic;
     const char *test_name;    /* readable module/crate display path */
     size_t test_name_len;
 } RsFn;

@@ -3278,6 +3278,20 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
         else if (id.text_len == 8 && memcmp(id.text, "pipeline", 8) == 0) attr->kind = RS_ATTR_PIPELINE;
         else if (id.text_len == 6 && memcmp(id.text, "unroll", 6) == 0) attr->kind = RS_ATTR_UNROLL;
         else if (id.text_len == 6 && memcmp(id.text, "stream", 6) == 0) attr->kind = RS_ATTR_STREAM;
+        else if (id.text_len == 12 && memcmp(id.text, "should_panic", 12) == 0) {
+            attr->kind = RS_ATTR_SHOULD_PANIC;
+            int depth_b = 1;
+            while (depth_b > 0 && cur(p)->kind != RS_TOK_EOF) {
+                if (cur(p)->kind == RS_TOK_LBRACKET) depth_b++;
+                else if (cur(p)->kind == RS_TOK_RBRACKET) depth_b--;
+                if (depth_b > 0) advance(p);
+            }
+            expect(p, RS_TOK_RBRACKET);
+            attr->next = NULL;
+            *tail = attr;
+            tail = &attr->next;
+            continue;
+        }
         else if ((id.text_len == 5 && memcmp(id.text, "allow", 5) == 0) ||
                  (id.text_len == 4 && memcmp(id.text, "warn", 4) == 0) ||
                  (id.text_len == 4 && memcmp(id.text, "deny", 4) == 0) ||
@@ -3285,7 +3299,6 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
                  (id.text_len == 6 && memcmp(id.text, "inline", 6) == 0) ||
                  (id.text_len == 4 && memcmp(id.text, "cold", 4) == 0) ||
                  (id.text_len == 8 && memcmp(id.text, "must_use", 8) == 0) ||
-                 (id.text_len == 12 && memcmp(id.text, "should_panic", 12) == 0) ||
                  (id.text_len == 6 && memcmp(id.text, "ignore", 6) == 0)) {
             int depth_b = 1;
             while (depth_b > 0 && cur(p)->kind != RS_TOK_EOF) {
@@ -4672,8 +4685,10 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     fn.ret_type_param_len = ret_tp_len;
     fn.is_public = is_public;
     fn.attrs = attrs;
-    for (const RsAttr *a = attrs; a; a = a->next)
+    for (const RsAttr *a = attrs; a; a = a->next) {
         if (a->kind == RS_ATTR_TEST) fn.is_test = true;
+        if (a->kind == RS_ATTR_SHOULD_PANIC) fn.is_should_panic = true;
+    }
     fn.span = fn_tok.span;
     size_t saved_locals = s_parse_local_count;
     for (size_t i = 0; i < param_count && s_parse_local_count < 128; i++) {

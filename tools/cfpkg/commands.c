@@ -4486,11 +4486,23 @@ static int run_test_artifact(char *artifact, size_t *passed_total,
 
     printf("running %zu test%s\n", name_count, name_count == 1 ? "" : "s");
     for (size_t i = 0; i < name_count; i++) {
+        int expect_panic = 0;
+        size_t nlen = strlen(names[i]);
+        static const char sp_suf[] = " [should_panic]";
+        size_t sp_len = sizeof(sp_suf) - 1;
+        if (nlen > sp_len && strcmp(names[i] + nlen - sp_len, sp_suf) == 0) {
+            names[i][nlen - sp_len] = '\0';
+            expect_panic = 1;
+        }
         char *test_argv[] = {artifact, names[i], NULL};
         int rc = cfpkg_run_process(test_argv);
-        if (rc == 0) {
-            printf("test %s ... ok\n", names[i]);
+        if (expect_panic ? (rc != 0) : (rc == 0)) {
+            printf("test %s ... ok%s\n", names[i],
+                   expect_panic ? " - should panic" : "");
             (*passed_total)++;
+        } else if (expect_panic) {
+            printf("test %s ... FAILED (did not panic)\n", names[i]);
+            (*failed_total)++;
         } else {
             printf("test %s ... FAILED (exit %d)\n", names[i], rc);
             (*failed_total)++;
