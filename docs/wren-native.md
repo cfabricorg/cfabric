@@ -334,6 +334,19 @@ shared CORE GC unit:
   the GC group (1280 B instead of the 7556 B all-group runtime) while fiber,
   map, string/UTF-8 and inline-cache units are linked only when reachable;
   meta/VM programs conservatively select every group.
+- The generated runtime also tracks narrower feature groups
+  (`WRN_FEAT_LIST/PRINTALL/SAME/NUM_OPS/RANGE/ENTRY/CLOSURE`) and scans the
+  emitted numeric-deopt bytecode prototypes to emit exact per-program opcode,
+  binary-operator and unary-operator bitmasks (`WRN_BC_OP_MASK`,
+  `WRN_BC_ROP_MASK`, `WRN_BC_UOP_MASK`). Disabled dispatch cases and the
+  builtin method/GC/fiber/sequence helpers they alone kept reachable are
+  omitted before the C frontend. Generic operator and iteration fallback also
+  resolves methods directly instead of through the inline-cache CORE, and
+  `wrn_is_builtin_class` uses a class flag rather than a pointer chain. A
+  numeric fast `fib` program now compiles the GC+IC CORE unit (1636 B) with no
+  map/string/list helpers, shrinking its generated netlist from ~65k nodes to
+  ~29k nodes and its measured JIT compile from ~20ms to ~6–10ms on the
+  development host while preserving forced-deopt semantics.
 - Large generated programs stay within the C frontend's per-unit netlist node
   limit: literal getters share deduplicated constant functions, very large
   method tables are initialized from compact scalar metadata at startup, the
@@ -431,8 +444,9 @@ shared CORE GC unit:
   runtime helpers. Optional fragments for fibers, `String` split/replace/trim
   helpers, sequence operations and collection mutation helpers are wrapped in
   preprocessor guards so CFabric does not parse/compile them for programs that
-  do not use them; the shared CORE units stay unchanged. The optional `random`
-  module similarly gates its WELL512a seed/advance helpers behind
+  do not use them; the optional CORE groups are selected per program. The
+  optional `random` module similarly gates its WELL512a seed/advance helpers
+  behind
   `WRN_FEAT_RANDOM`. Frequent dynamic built-in operations (`Fn.call`,
   `Fiber.call`, `List.add`/`count`, `Map` `count`/`containsKey`,
   `String.count`/`toString`) are handled directly in the call-site helper before
