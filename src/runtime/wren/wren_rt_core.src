@@ -1,0 +1,979 @@
+typedef struct WrnClass WrnClass;
+typedef uint64_t WrnVal;
+typedef struct WrnObj WrnObj;
+typedef struct WrnStr WrnStr;
+typedef struct WrnList WrnList;
+typedef struct WrnMap WrnMap;
+typedef struct WrnCell WrnCell;
+typedef struct WrnClosure WrnClosure;
+typedef struct WrnFiber WrnFiber;
+typedef struct WrnRange WrnRange;
+typedef struct WrnSeq WrnSeq;
+typedef struct WrnEntry WrnEntry;
+typedef struct WrnEnv WrnEnv;
+typedef struct WrnProto WrnProto;
+typedef struct WrnModuleRt WrnModuleRt;
+typedef WrnVal (*WrnFn)(WrnVal, int, WrnVal *);
+typedef WrnVal (*WrnClosureFn)(WrnClosure *, int, WrnVal *);
+typedef struct WrnBcInsn {
+    int op; int a, b, c; double d; const char *s; void *ptr;
+} WrnBcInsn;
+typedef struct WrnBcProto {
+    const WrnFn *fns; int nfns;
+    int nlocals; int nparams; int is_instance;
+    const WrnBcInsn *ins; int nins; int capins; int is_deopt;
+} WrnBcProto;
+struct WrnStr {
+    size_t length;
+    uint64_t hash;
+    char *chars;
+};
+
+typedef struct WrnMethod {
+    int sym;
+    int kind;
+    WrnFn fn;
+    WrnProto *proto;
+    WrnClass *owner;
+    WrnFn init_fn;
+    int fast_slot;
+} WrnMethod;
+
+struct WrnClass {
+    const char *name;
+    WrnClass *parent;
+    int nfields;
+    const WrnMethod *methods;
+    int nmethods;
+    int native_kind;
+    const char **field_names;
+    void *dyn;
+    WrnClass *meta;
+    int builtin;
+};
+
+#define WRN_NATIVE_KIND_RANDOM 1
+static WrnClass wrn_builtin_object = {"Object", 0, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_class = {"Class", &wrn_builtin_object, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_class_attrs = {"ClassAttributes", &wrn_builtin_object, 2, 0, 0};
+static WrnClass wrn_builtin_sequence = {"Sequence", &wrn_builtin_object, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_num = {"Num", &wrn_builtin_object, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_string = {"String", &wrn_builtin_sequence, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_bool = {"Bool", &wrn_builtin_object, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_null = {"Null", &wrn_builtin_object, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_list = {"List", &wrn_builtin_sequence, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_map = {"Map", &wrn_builtin_sequence, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_range = {"Range", &wrn_builtin_sequence, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_fn = {"Fn", &wrn_builtin_object, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_fiber = {"Fiber", &wrn_builtin_object, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_system = {"System", &wrn_builtin_object, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_map_sequence = {"MapSequence", &wrn_builtin_sequence, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_skip_sequence = {"SkipSequence", &wrn_builtin_sequence, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_take_sequence = {"TakeSequence", &wrn_builtin_sequence, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_where_sequence = {"WhereSequence", &wrn_builtin_sequence, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_map_key_sequence = {"MapKeySequence", &wrn_builtin_sequence, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_map_value_sequence = {"MapValueSequence", &wrn_builtin_sequence, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_map_entry = {"MapEntry", &wrn_builtin_object, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_string_byte_sequence = {"StringByteSequence", &wrn_builtin_sequence, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_string_codepoint_sequence = {"StringCodePointSequence", &wrn_builtin_sequence, 0, 0, 0, 0, 0, 0, 0, 1};
+static WrnClass wrn_builtin_object_meta = {"Object metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_class_meta = {"Class metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_class_attrs_meta = {"ClassAttributes metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_sequence_meta = {"Sequence metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_num_meta = {"Num metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_string_meta = {"String metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_bool_meta = {"Bool metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_null_meta = {"Null metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_list_meta = {"List metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_map_meta = {"Map metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_range_meta = {"Range metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_fn_meta = {"Fn metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_fiber_meta = {"Fiber metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_system_meta = {"System metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_map_sequence_meta = {"MapSequence metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_skip_sequence_meta = {"SkipSequence metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_take_sequence_meta = {"TakeSequence metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_where_sequence_meta = {"WhereSequence metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_map_key_sequence_meta = {"MapKeySequence metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_map_value_sequence_meta = {"MapValueSequence metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_map_entry_meta = {"MapEntry metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_string_byte_sequence_meta = {"StringByteSequence metaclass", &wrn_builtin_class, 0, 0, 0};
+static WrnClass wrn_builtin_string_codepoint_sequence_meta = {"StringCodePointSequence metaclass", &wrn_builtin_class, 0, 0, 0};
+static void wrn_init_metaclasses(void) {
+    wrn_builtin_object.meta = &wrn_builtin_object_meta;
+    wrn_builtin_class.meta = &wrn_builtin_class_meta;
+    wrn_builtin_class_attrs.meta = &wrn_builtin_class_attrs_meta;
+    wrn_builtin_sequence.meta = &wrn_builtin_sequence_meta;
+    wrn_builtin_num.meta = &wrn_builtin_num_meta;
+    wrn_builtin_string.meta = &wrn_builtin_string_meta;
+    wrn_builtin_bool.meta = &wrn_builtin_bool_meta;
+    wrn_builtin_null.meta = &wrn_builtin_null_meta;
+    wrn_builtin_list.meta = &wrn_builtin_list_meta;
+    wrn_builtin_map.meta = &wrn_builtin_map_meta;
+    wrn_builtin_range.meta = &wrn_builtin_range_meta;
+    wrn_builtin_fn.meta = &wrn_builtin_fn_meta;
+    wrn_builtin_fiber.meta = &wrn_builtin_fiber_meta;
+    wrn_builtin_system.meta = &wrn_builtin_system_meta;
+    wrn_builtin_map_sequence.meta = &wrn_builtin_map_sequence_meta;
+    wrn_builtin_skip_sequence.meta = &wrn_builtin_skip_sequence_meta;
+    wrn_builtin_take_sequence.meta = &wrn_builtin_take_sequence_meta;
+    wrn_builtin_where_sequence.meta = &wrn_builtin_where_sequence_meta;
+    wrn_builtin_map_key_sequence.meta = &wrn_builtin_map_key_sequence_meta;
+    wrn_builtin_map_value_sequence.meta = &wrn_builtin_map_value_sequence_meta;
+    wrn_builtin_map_entry.meta = &wrn_builtin_map_entry_meta;
+    wrn_builtin_string_byte_sequence.meta = &wrn_builtin_string_byte_sequence_meta;
+    wrn_builtin_string_codepoint_sequence.meta = &wrn_builtin_string_codepoint_sequence_meta;
+}
+static WrnClass *wrn_metaclass_of(WrnClass *cls) { if (cls == &wrn_builtin_class) return &wrn_builtin_class; if (cls && cls->meta) return cls->meta; return &wrn_builtin_class; }
+
+struct WrnObj {
+    WrnClass *cls;
+    int nfields;
+    WrnVal *fields;
+};
+
+#define WRN_QNAN      0x7ffc000000000000ULL
+#define WRN_SIGN_BIT  0x8000000000000000ULL
+#define WRN_TAG_PTR   0xfffc000000000000ULL
+#define WRN_PTR_MASK  0x0000fffffffffffcULL
+#define WRN_VAL_NULL  (WRN_QNAN | 1ULL)
+#define WRN_VAL_FALSE (WRN_QNAN | 2ULL)
+#define WRN_VAL_TRUE  (WRN_QNAN | 3ULL)
+static inline int wrn_v_is_num(WrnVal v) { return (v & WRN_QNAN) != WRN_QNAN; }
+static inline int wrn_v_is_gc(WrnVal v)  { return (v & (WRN_TAG_PTR | 1ULL)) == WRN_TAG_PTR; }
+static inline int wrn_v_is_cls(WrnVal v) { return (v & (WRN_TAG_PTR | 1ULL)) == (WRN_TAG_PTR | 1ULL); }
+static inline void *wrn_v_ptr(WrnVal v)  { return (void *)(uintptr_t)(v & WRN_PTR_MASK); }
+static inline int wrn_v_bool(WrnVal v)   { return v == WRN_VAL_TRUE; }
+static inline double wrn_v_dbl(WrnVal v) { union { uint64_t u; double d; } x; x.u = v; return x.d; }
+static inline WrnVal wrn_v_from_dbl(double d) { union { uint64_t u; double d; } x; x.d = d; return (x.u & WRN_QNAN) == WRN_QNAN ? WRN_QNAN : x.u; }
+static inline WrnVal wrn_v_gc(const void *p)  { return p ? (WRN_TAG_PTR | (uint64_t)(uintptr_t)p) : WRN_VAL_NULL; }
+static inline WrnVal wrn_v_cls(const void *c) { return c ? (WRN_TAG_PTR | 1ULL | (uint64_t)(uintptr_t)c) : WRN_VAL_NULL; }
+static inline int wrn_v_tag(WrnVal v) {
+    if ((v & WRN_QNAN) != WRN_QNAN) return WRV_NUM;
+    if ((v & WRN_TAG_PTR) == WRN_TAG_PTR) {
+        if (v & 1ULL) return WRV_CLASS;
+        uint32_t k = (((CfGcHeader *)(uintptr_t)(v & WRN_PTR_MASK))[-1].kind_flags) & CF_GC_KIND_MASK;
+        return k <= 2u ? (int)(k + 2u) : (int)(k + 3u);
+    }
+    return v == WRN_VAL_NULL ? WRV_NULL : WRV_BOOL;
+}
+static WrnVal wrn_bc_exec_shared(WrnBcProto *p, void *frame, void *env,
+                                 WrnVal self, int argc, WrnVal *argv);
+
+struct WrnFiber {
+    WrnVal fn;
+    WrnVal result;
+    WrnVal error;
+    WrnVal start_value;
+    WrnVal deliver;
+    WrnVal **root_slots;
+    size_t root_top;
+    size_t root_cap;
+    void *ctx;
+    int done;
+    int started;
+    int state;
+    int is_root;
+    int err_line;
+    WrnFiber *caller;
+    WrnFiber *all_next;
+};
+struct WrnCell {
+    WrnVal value;
+};
+
+struct WrnClosure {
+    WrnClosureFn fn;
+    WrnVal self;
+    int arity;
+    int nupvals;
+    WrnCell **upvals;
+    WrnProto *proto;
+    WrnEnv *env;
+    WrnClass *owner_class;
+    const char *method_name;
+    int method_kind;
+    int is_static;
+    WrnModuleRt *module;
+};
+
+struct WrnList {
+    int count;
+    int cap;
+    WrnVal *items;
+};
+
+struct WrnMap {
+    void *omap;
+};
+
+struct WrnRange {
+    double from;
+    double to;
+    int inclusive;
+};
+
+struct WrnSeq {
+    int kind;
+    int count;
+    int taken;
+    WrnVal source;
+    WrnVal fn;
+};
+
+struct WrnEntry {
+    WrnVal key;
+    WrnVal value;
+};
+
+typedef struct WrnModVar { const char *name; WrnVal *slot; } WrnModVar;
+typedef struct WrnModDynVar { const char *name; WrnVal *slot; } WrnModDynVar;
+struct WrnModuleRt {
+    const char *name;
+    const WrnModVar *vars;
+    int nvars;
+    WrnModDynVar *dyn;
+    int ndyn, capdyn;
+};
+typedef struct WrnEnvEntry { const char *name; WrnCell *cell; } WrnEnvEntry;
+struct WrnEnv { WrnEnv *parent; WrnEnvEntry *entries; int count, cap; };
+#if WRN_FEAT_DEOPT
+static int wrn_deopt_forced_flag = -1;
+static int wrn_deopt_forced_init(void);
+#define wrn_deopt_forced() (wrn_deopt_forced_flag >= 0 ? wrn_deopt_forced_flag : wrn_deopt_forced_init())
+#endif
+#if WRN_FEAT_VM
+static WrnVal wrn_vm_call_closure(WrnClosure *cl, int argc, WrnVal *args);
+static WrnVal wrn_vm_invoke_method(const WrnMethod *m, WrnVal recv, int argc, WrnVal *args);
+static void wrn_vm_scan_roots(void);
+static void wrn_vm_sym_init(const char **names, int count);
+static void wrn_vm_mod_enter(int id);
+static void wrn_vm_mod_leave(void);
+static WrnModuleRt *wrn_vm_caller_module(void);
+static WrnVal wrn_meta_compile(WrnVal source, WrnVal is_expr, WrnVal print_errors);
+static WrnVal wrn_meta_get_module_variables(WrnVal name);
+static void wrn_vm_register_modules(WrnModuleRt **mods, int count);
+#endif
+
+typedef CfRtICEntry WrnIC;
+
+static const char *wrn_err_file = "<unknown>";
+static int wrn_err_line = 1;
+static const char *wrn_err_func = "(script)";
+static const char *const *wrn_err_sym_names = 0;
+static int wrn_err_sym_count = 0;
+static WrnVal wrn_class_attributes(WrnClass *cls);
+static WrnFiber *wrn_current_fiber = 0;
+static WrnFiber *wrn_all_fibers = 0;
+#if WRN_FEAT_FIBER
+static void wrn_raise_message(const char *msg);
+#endif
+static void wrn_fail(const char *msg) {
+#if WRN_FEAT_FIBER
+    if (wrn_current_fiber) { wrn_raise_message(msg); return; }
+#endif
+    fprintf(stderr, "%s\n", msg);
+    fprintf(stderr, "[%s line %d] in %s\n", wrn_err_file, wrn_err_line, wrn_err_func);
+    exit(70);
+}
+static void wrn_fail_at(const char *msg, int line) {
+    wrn_err_line = line;
+    wrn_fail(msg);
+}
+static WrnVal wrn_call_op(WrnVal recv, int sym, int argc, WrnVal *args);
+static WrnVal wrn_missing_method(WrnVal recv, int sym, int argc);
+static WrnVal wrn_iterate(WrnVal seq, WrnVal iter);
+static WrnVal wrn_iterator_value(WrnVal seq, WrnVal iter);
+static int wrn_truthy(WrnVal v);
+
+static WrnVal **wrn_gc_globals = 0;
+static int wrn_gc_nglobals = 0;
+static WrnVal **wrn_root_slots = 0;
+static size_t wrn_root_top = 0;
+static size_t wrn_root_cap = 0;
+static void *wrn_gc_heap = 0;
+static void wrn_root_grow(void) {
+    size_t ncap = wrn_root_cap ? wrn_root_cap * 2 : 64;
+    if (ncap > WRN_MAX_ROOTS) ncap = WRN_MAX_ROOTS;
+    if (ncap <= wrn_root_top) wrn_fail("shadow root stack overflow");
+    WrnVal **ns = (WrnVal **)realloc(wrn_root_slots, ncap * sizeof(WrnVal *));
+    if (!ns) wrn_fail("out of memory growing shadow root stack");
+    wrn_root_slots = ns;
+    wrn_root_cap = ncap;
+}
+static inline void wrn_root_push(WrnVal *slot) {
+    if (wrn_root_top >= wrn_root_cap) wrn_root_grow();
+    wrn_root_slots[wrn_root_top++] = slot;
+}
+static inline void wrn_root_pop_to(size_t base) {
+    if (base <= wrn_root_top) wrn_root_top = base;
+}
+static void wrn_gc_set_globals(WrnVal **roots, int count) {
+    wrn_gc_globals = roots;
+    wrn_gc_nglobals = count;
+}
+#if WRN_PROG_GLOBALS
+static WrnVal *wrn_prog_globals = 0;
+static int wrn_prog_nglobals = 0;
+static void wrn_gc_set_prog_globals(WrnVal *globals, int count) {
+    wrn_prog_globals = globals;
+    wrn_prog_nglobals = count;
+}
+#endif
+typedef struct WrnRtConfig {
+    WrnVal **gc_globals;
+    int gc_nglobals;
+    WrnVal *prog_globals;
+    int prog_nglobals;
+    const char **sym_names;
+    int nsymbols;
+    const char *err_file;
+    int tostring_sym;
+} WrnRtConfig;
+static void wrn_rt_configure(const WrnRtConfig *cfg) {
+    if (!cfg) return;
+    wrn_gc_set_globals(cfg->gc_globals, cfg->gc_nglobals);
+#if WRN_PROG_GLOBALS
+    wrn_gc_set_prog_globals(cfg->prog_globals, cfg->prog_nglobals);
+#endif
+    if (cfg->sym_names && cfg->nsymbols > 0) {
+        wrn_err_sym_names = cfg->sym_names;
+        wrn_err_sym_count = cfg->nsymbols;
+    }
+    if (cfg->err_file) wrn_err_file = cfg->err_file;
+    wrn_tostring_sym = cfg->tostring_sym;
+}
+static void wrn_gc_mark_val(WrnVal v) {
+    if (wrn_v_is_gc(v)) cfrt_gc_mark(wrn_gc_heap, wrn_v_ptr(v));
+}
+static void wrn_gc_trace(void *ctx, void *obj, unsigned int kind) {
+    (void)ctx;
+    if (kind == WRN_GC_OBJ) {
+        WrnObj *o = (WrnObj *)obj;
+        for (int i = 0; i < o->nfields; i++) wrn_gc_mark_val(o->fields[i]);
+    } else if (kind == WRN_GC_LIST) {
+#if WRN_FEAT_LIST
+        WrnList *list = (WrnList *)obj;
+        for (int i = 0; i < list->count; i++) wrn_gc_mark_val(list->items[i]);
+#endif
+#if WRN_CORE_MAP
+    } else if (kind == WRN_GC_MAP) {
+        WrnMap *map = (WrnMap *)obj;
+        uint64_t count = cfrt_omap_count(map->omap);
+        for (uint64_t i = 0; i < count; i++) {
+            WrnVal *k = (WrnVal *)cfrt_omap_key_at(map->omap, i);
+            WrnVal *v = (WrnVal *)cfrt_omap_val_at(map->omap, i);
+            if (k) wrn_gc_mark_val(*k);
+            if (v) wrn_gc_mark_val(*v);
+        }
+#endif
+    } else if (kind == WRN_GC_FN) {
+#if WRN_FEAT_CLOSURE
+        WrnClosure *fn = (WrnClosure *)obj;
+        wrn_gc_mark_val(fn->self);
+        for (int i = 0; i < fn->nupvals; i++) {
+            if (fn->upvals[i]) cfrt_gc_mark(wrn_gc_heap, fn->upvals[i]);
+        }
+        if (fn->env) cfrt_gc_mark(wrn_gc_heap, fn->env);
+#endif
+    } else if (kind == WRN_GC_CELL) {
+#if WRN_FEAT_CLOSURE
+        WrnCell *cell = (WrnCell *)obj;
+        wrn_gc_mark_val(cell->value);
+#endif
+    } else if (kind == WRN_GC_FIBER) {
+#if WRN_FEAT_FIBER
+        WrnFiber *f = (WrnFiber *)obj;
+        wrn_gc_mark_val(f->fn);
+        wrn_gc_mark_val(f->result);
+        wrn_gc_mark_val(f->error);
+        wrn_gc_mark_val(f->start_value);
+        wrn_gc_mark_val(f->deliver);
+        if (f->caller) cfrt_gc_mark(wrn_gc_heap, f->caller);
+        if (f == wrn_current_fiber) {
+            for (size_t i = 0; i < wrn_root_top; i++) {
+                if (wrn_root_slots[i]) wrn_gc_mark_val(*wrn_root_slots[i]);
+            }
+        } else {
+            for (size_t i = 0; i < f->root_top; i++) {
+                if (f->root_slots[i]) wrn_gc_mark_val(*f->root_slots[i]);
+            }
+        }
+#endif
+    } else if (kind == WRN_GC_SEQ) {
+#if WRN_FEAT_SEQ || WRN_CORE_STR || WRN_CORE_MAP
+        WrnSeq *s = (WrnSeq *)obj;
+        wrn_gc_mark_val(s->source);
+        wrn_gc_mark_val(s->fn);
+#endif
+    } else if (kind == WRN_GC_ENTRY) {
+#if WRN_FEAT_ENTRY || WRN_CORE_MAP
+        WrnEntry *e = (WrnEntry *)obj;
+        wrn_gc_mark_val(e->key);
+        wrn_gc_mark_val(e->value);
+#endif
+    } else if (kind == WRN_GC_ENV) {
+#if WRN_FEAT_VM
+        WrnEnv *en = (WrnEnv *)obj;
+        if (en->parent) cfrt_gc_mark(wrn_gc_heap, en->parent);
+        for (int i = 0; i < en->count; i++) {
+            if (en->entries[i].cell) cfrt_gc_mark(wrn_gc_heap, en->entries[i].cell);
+        }
+#endif
+    }
+}
+static void wrn_gc_cleanup(void *ctx, void *obj, unsigned int kind) {
+    (void)ctx;
+    if (kind == WRN_GC_LIST) {
+#if WRN_FEAT_LIST
+        free(((WrnList *)obj)->items);
+#endif
+#if WRN_CORE_MAP
+    } else if (kind == WRN_GC_MAP) {
+        WrnMap *map = (WrnMap *)obj;
+        cfrt_omap_free(map->omap);
+#endif
+    } else if (kind == WRN_GC_FN) {
+#if WRN_FEAT_CLOSURE
+        free(((WrnClosure *)obj)->upvals);
+#endif
+#if WRN_CORE_FIBER
+    } else if (kind == WRN_GC_FIBER) {
+        WrnFiber *f = (WrnFiber *)obj;
+        if (f->ctx) cfrt_fiber_free(f->ctx);
+        free(f->root_slots);
+#endif
+    } else if (kind == WRN_GC_ENV) {
+#if WRN_FEAT_VM
+        free(((WrnEnv *)obj)->entries);
+#endif
+    }
+}
+static void wrn_gc_scan_roots(void *ctx) {
+    (void)ctx;
+    for (int i = 0; i < wrn_gc_nglobals; i++) wrn_gc_mark_val(*wrn_gc_globals[i]);
+#if WRN_PROG_GLOBALS
+    for (int i = 0; i < wrn_prog_nglobals; i++) wrn_gc_mark_val(wrn_prog_globals[i]);
+#endif
+    for (size_t i = 0; i < wrn_root_top; i++) {
+        if (wrn_root_slots[i]) wrn_gc_mark_val(*wrn_root_slots[i]);
+    }
+#if WRN_FEAT_FIBER
+    if (wrn_current_fiber) cfrt_gc_mark(wrn_gc_heap, wrn_current_fiber);
+    for (WrnFiber *wf = wrn_all_fibers; wf; wf = wf->all_next)
+        cfrt_gc_mark(wrn_gc_heap, wf);
+#endif
+#if WRN_FEAT_VM
+    wrn_vm_scan_roots();
+#endif
+}
+static void wrn_gc_begin(void) {
+    wrn_gc_heap = cfrt_gc_init();
+    cfrt_gc_set_trace(wrn_gc_heap, (void *)wrn_gc_trace, (void *)wrn_gc_cleanup, wrn_gc_heap);
+    cfrt_gc_set_root(wrn_gc_heap, (void *)wrn_gc_scan_roots, wrn_gc_heap);
+    const char *s = getenv("CF_WREN_NATIVE_GC_STRESS");
+    if (s && s[0] && strcmp(s, "0") != 0) cfrt_gc_set_stress(wrn_gc_heap, 1);
+}
+#define wrn_gc_alloc(bytes, kind) cf_gc_alloc_fast((CfGcHeap *)wrn_gc_heap, (size_t)(bytes), (uint32_t)(kind))
+static WrnVal wrn_gc_run(void) { if (wrn_gc_heap) cfrt_gc_collect(wrn_gc_heap); return WRN_VAL_NULL; }
+
+#define wrn_null() (WRN_VAL_NULL)
+#define wrn_num(x) (wrn_v_from_dbl((double)(x)))
+#define wrn_bool(x) ((x) ? WRN_VAL_TRUE : WRN_VAL_FALSE)
+static WrnVal wrn_str_n(const char *s, size_t len) {
+    size_t bytes = sizeof(WrnStr) + len + 1;
+    WrnStr *str = (WrnStr *)wrn_gc_alloc(bytes, WRN_GC_STR);
+    str->length = len;
+    str->hash = 0;
+    str->chars = (char *)(str + 1);
+    if (len) memcpy(str->chars, s, len);
+    str->chars[len] = '\0';
+    return wrn_v_gc(str);
+}
+static WrnVal wrn_str(const char *s) { return wrn_str_n(s, strlen(s)); }
+static void wrn_format_num(double x, char *buf, size_t cap) {
+    if (isnan(x)) snprintf(buf, cap, "nan");
+    else if (isinf(x)) snprintf(buf, cap, x < 0 ? "-infinity" : "infinity");
+    else snprintf(buf, cap, "%.14g", x);
+}
+#if WRN_FEAT_NUM_OPS
+static WrnVal wrn_num_from_string(WrnVal v) {
+    if (wrn_v_tag(v) != WRV_STR || !((WrnStr *)wrn_v_ptr(v))) wrn_fail("Argument must be a string.");
+    const char *s = ((WrnStr *)wrn_v_ptr(v))->chars; size_t n = ((WrnStr *)wrn_v_ptr(v))->length;
+    size_t a = 0, b = n;
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) a++;
+    while (b > a && (s[b-1] == ' ' || s[b-1] == '\t' || s[b-1] == '\r' || s[b-1] == '\n')) b--;
+    if (a >= b) return wrn_null();
+    size_t len = b - a;
+    size_t i = 0; bool digits = false;
+    if (s[a+i] == '+' || s[a+i] == '-') i++;
+    while (i < len && s[a+i] >= '0' && s[a+i] <= '9') { digits = true; i++; }
+    if (i < len && s[a+i] == '.') { i++; while (i < len && s[a+i] >= '0' && s[a+i] <= '9') { digits = true; i++; } }
+    if (!digits) return wrn_null();
+    if (i < len && (s[a+i] == 'e' || s[a+i] == 'E')) {
+        i++; if (i < len && (s[a+i] == '+' || s[a+i] == '-')) i++;
+        size_t ed = i; while (i < len && s[a+i] >= '0' && s[a+i] <= '9') i++;
+        if (i == ed) return wrn_null();
+    }
+    if (i != len) return wrn_null();
+    char *tmp = (char *)malloc(len + 1); if (!tmp) wrn_fail("out of memory");
+    memcpy(tmp, s + a, len); tmp[len] = '\0';
+    double d = strtod(tmp, 0); free(tmp);
+    if (!isfinite(d)) wrn_fail("Number literal is too large.");
+    return wrn_num(d);
+}
+#endif
+static WrnVal wrn_obj_val(WrnObj *obj) { return wrn_v_gc(obj); }
+static WrnVal wrn_class_val(WrnClass *cls) { return wrn_v_cls(cls); }
+static WrnVal wrn_list_val(WrnList *l) { return wrn_v_gc(l); }
+static WrnVal wrn_map_val(WrnMap *m) { return wrn_v_gc(m); }
+#if WRN_FEAT_FIBER
+static WrnVal wrn_fiber_val(WrnFiber *f) { return wrn_v_gc(f); }
+#endif
+static WrnVal wrn_range_val(WrnRange *r) { return wrn_v_gc(r); }
+static WrnVal wrn_seq_val(WrnSeq *s) { return wrn_v_gc(s); }
+static WrnVal wrn_entry_val(WrnEntry *e) { return wrn_v_gc(e); }
+static void wrn_range_fmt(WrnRange *r, char *buf, size_t cap) {
+    snprintf(buf, cap, "%.14g%s%.14g", r->from, r->inclusive ? ".." : "...", r->to);
+}
+static WrnVal wrn_range_to_string(WrnRange *r) {
+    char buf[96];
+    wrn_range_fmt(r, buf, sizeof(buf));
+    return wrn_str(buf);
+}
+static int wrn_range_contains(WrnRange *r, WrnVal value) {
+    if (!wrn_v_is_num(value)) return 0;
+    double x = wrn_v_dbl(value), from = r->from, to = r->to;
+    if (from <= to) {
+        if (x < from) return 0;
+        if (r->inclusive ? x > to : x >= to) return 0;
+    } else {
+        if (x > from) return 0;
+        if (r->inclusive ? x < to : x <= to) return 0;
+    }
+    double diff = x - from;
+    return floor(diff) == diff;
+}
+static int wrn_range_count(WrnRange *r) {
+    double diff = r->from <= r->to ? r->to - r->from : r->from - r->to;
+    if (diff < 0.0) return 0;
+    if (r->inclusive) return (int)floor(diff) + 1;
+    return (int)ceil(diff);
+}
+static WrnVal wrn_range_new(WrnVal from, WrnVal to, int inclusive) {
+    if (!wrn_v_is_num(from)) wrn_fail("Left hand side of range must be a number.");
+    if (!wrn_v_is_num(to)) wrn_fail("Right hand side of range must be a number.");
+    WrnRange *r = (WrnRange *)wrn_gc_alloc(sizeof(WrnRange), WRN_GC_RANGE);
+    r->from = wrn_v_dbl(from); r->to = wrn_v_dbl(to); r->inclusive = inclusive;
+    return wrn_range_val(r);
+}
+static WrnVal wrn_range_incl(WrnVal a, WrnVal b) { return wrn_range_new(a, b, 1); }
+static WrnVal wrn_range_excl(WrnVal a, WrnVal b) { return wrn_range_new(a, b, 0); }
+
+static WrnVal wrn_new_obj(WrnClass *cls) {
+    size_t bytes = sizeof(WrnObj) + (size_t)cls->nfields * sizeof(WrnVal);
+    WrnObj *obj = (WrnObj *)wrn_gc_alloc(bytes, WRN_GC_OBJ);
+    obj->cls = cls;
+    obj->nfields = cls->nfields;
+    obj->fields = (WrnVal *)(obj + 1);
+    for (int i = 0; i < cls->nfields; i++) obj->fields[i] = wrn_null();
+    if (cls->native_kind == WRN_NATIVE_KIND_RANDOM && cls->nfields > 16)
+        obj->fields[16] = wrn_num(0);
+    return wrn_obj_val(obj);
+}
+static WrnVal wrn_attrs_new(WrnVal self_map, WrnVal methods_map) {
+    WrnVal out = wrn_new_obj(&wrn_builtin_class_attrs);
+    if (wrn_v_tag(out) == WRV_OBJ && ((WrnObj *)wrn_v_ptr(out)) && ((WrnObj *)wrn_v_ptr(out))->nfields >= 2) {
+        ((WrnObj *)wrn_v_ptr(out))->fields[0] = self_map;
+        ((WrnObj *)wrn_v_ptr(out))->fields[1] = methods_map;
+    }
+    return out;
+}
+
+#if WRN_FEAT_RANDOM
+static WrnObj *wrn_random_obj(WrnVal self) {
+    if (wrn_v_tag(self) != WRV_OBJ || !((WrnObj *)wrn_v_ptr(self))) wrn_fail("Random receiver expected");
+    return ((WrnObj *)wrn_v_ptr(self));
+}
+static void wrn_random_state_set(WrnObj *o, int i, uint32_t v) {
+    o->fields[i] = wrn_num((double)v);
+}
+static uint32_t wrn_random_advance(WrnObj *o) {
+    uint32_t a, b, c, d;
+    uint32_t idx = (uint32_t)wrn_v_dbl(o->fields[16]);
+    a = (uint32_t)wrn_v_dbl(o->fields[idx]);
+    c = (uint32_t)wrn_v_dbl(o->fields[(idx + 13) & 15]);
+    b = a ^ c ^ (a << 16) ^ (c << 15);
+    c = (uint32_t)wrn_v_dbl(o->fields[(idx + 9) & 15]);
+    c ^= (c >> 11);
+    a = b ^ c;
+    wrn_random_state_set(o, (int)idx, a);
+    d = a ^ ((a << 5) & 0xda442d24U);
+    idx = (idx + 15) & 15;
+    o->fields[16] = wrn_num((double)idx);
+    a = (uint32_t)wrn_v_dbl(o->fields[idx]);
+    uint32_t nv = a ^ b ^ d ^ (a << 2) ^ (b << 18) ^ (c << 28);
+    wrn_random_state_set(o, (int)idx, nv);
+    return nv;
+}
+static WrnVal wrn_random_seed0(WrnVal self) {
+    WrnObj *o = wrn_random_obj(self);
+    srand((uint32_t)time(NULL));
+    for (int i = 0; i < 16; i++) wrn_random_state_set(o, i, (uint32_t)rand());
+    return self;
+}
+static WrnVal wrn_random_seed1(WrnVal self, WrnVal seed) {
+    if (!wrn_v_is_num(seed)) wrn_fail("Seed must be a number.");
+    WrnObj *o = wrn_random_obj(self);
+    srand((uint32_t)wrn_v_dbl(seed));
+    for (int i = 0; i < 16; i++) wrn_random_state_set(o, i, (uint32_t)rand());
+    return self;
+}
+static WrnVal wrn_random_seed16(WrnVal self, WrnVal *argv) {
+    WrnObj *o = wrn_random_obj(self);
+    for (int i = 0; i < 16; i++) {
+        if (!wrn_v_is_num(argv[i])) wrn_fail("Seed element must be a number.");
+        wrn_random_state_set(o, i, (uint32_t)wrn_v_dbl(argv[i]));
+    }
+    return self;
+}
+static WrnVal wrn_random_float(WrnVal self) {
+    WrnObj *o = wrn_random_obj(self);
+    double result = (double)wrn_random_advance(o) * (1 << 21);
+    result += (double)(wrn_random_advance(o) & ((1 << 21) - 1));
+    result /= 9007199254740992.0;
+    return wrn_num(result);
+}
+static WrnVal wrn_random_int0(WrnVal self) {
+    WrnObj *o = wrn_random_obj(self);
+    return wrn_num((double)wrn_random_advance(o));
+}
+#endif
+
+static WrnVal wrn_cell_new(WrnVal value) {
+    WrnCell *cell = (WrnCell *)wrn_gc_alloc(sizeof(WrnCell), WRN_GC_CELL);
+    cell->value = value;
+    return wrn_v_gc(cell);
+}
+static WrnCell *wrn_cell_ptr(WrnVal v) {
+    if (wrn_v_tag(v) != WRV_CELL || !((WrnCell *)wrn_v_ptr(v))) wrn_fail("internal error: invalid upvalue cell");
+    return ((WrnCell *)wrn_v_ptr(v));
+}
+static WrnVal wrn_cell_get(WrnVal cellv) { return wrn_cell_ptr(cellv)->value; }
+static WrnVal wrn_cell_set(WrnVal cellv, WrnVal value) {
+    wrn_cell_ptr(cellv)->value = value; return value;
+}
+static WrnVal wrn_fn_new(WrnClosureFn fn, WrnVal self, int arity, int nupvals, WrnCell **upvals) {
+    WrnClosure *cl = (WrnClosure *)wrn_gc_alloc(sizeof(WrnClosure), WRN_GC_FN);
+    cl->fn = fn; cl->self = self; cl->arity = arity; cl->nupvals = nupvals;
+    cl->proto = 0; cl->env = 0; cl->owner_class = 0; cl->method_name = 0;
+    cl->method_kind = 0; cl->is_static = 0; cl->module = 0;
+    cl->upvals = 0;
+    if (nupvals > 0) {
+        cl->upvals = (WrnCell **)malloc(sizeof(WrnCell *) * (size_t)nupvals);
+        if (!cl->upvals) wrn_fail("out of memory");
+        for (int i = 0; i < nupvals; i++) cl->upvals[i] = upvals[i];
+    }
+    return wrn_v_gc(cl);
+}
+static WrnVal wrn_fn_as(WrnVal v) {
+    if (wrn_v_tag(v) != WRV_FN || !((WrnClosure *)wrn_v_ptr(v))) wrn_fail("Argument must be a function.");
+    return v;
+}
+static inline WrnVal wrn_closure_invoke(WrnClosure *cl, int argc, WrnVal *args) {
+#if WRN_FEAT_VM
+    if (!cl->fn) return wrn_vm_call_closure(cl, argc, args);
+#endif
+    return cl->fn(cl, argc, args);
+}
+static inline WrnVal wrn_method_invoke(const WrnMethod *m, WrnVal recv, int argc, WrnVal *args) {
+#if WRN_FEAT_VM
+    if (!m->fn) return wrn_vm_invoke_method(m, recv, argc, args);
+#endif
+    return m->fn(recv, argc, args);
+}
+static WrnVal wrn_upval_get(WrnClosure *cl, int idx) {
+    if (!cl || idx < 0 || idx >= cl->nupvals || !cl->upvals[idx]) wrn_fail("invalid upvalue access");
+    return cl->upvals[idx]->value;
+}
+static WrnVal wrn_upval_set(WrnClosure *cl, int idx, WrnVal value) {
+    if (!cl || idx < 0 || idx >= cl->nupvals || !cl->upvals[idx]) wrn_fail("invalid upvalue assignment");
+    cl->upvals[idx]->value = value; return value;
+}
+static inline WrnVal wrn_call_fn(WrnVal recv, int argc, WrnVal *args) {
+    if (wrn_v_tag(recv) != WRV_FN || !((WrnClosure *)wrn_v_ptr(recv))) {
+        int sym = wrn_call_syms[argc <= 16 ? argc : 1];
+        return wrn_missing_method(recv, sym, argc);
+    }
+    WrnClosure *cl = ((WrnClosure *)wrn_v_ptr(recv));
+    if (argc < cl->arity) wrn_fail("Function expects more arguments.");
+    size_t wrn_base = wrn_root_top;
+    wrn_root_push(&recv);
+    for (int wrn_ai = 0; wrn_ai < cl->arity; wrn_ai++) {
+        WrnVal *wrn_av = &args[wrn_ai];
+        if (!wrn_v_is_gc(*wrn_av)) continue;
+        wrn_root_push(wrn_av);
+    }
+    WrnVal r = wrn_closure_invoke(cl, cl->arity, args);
+    wrn_root_pop_to(wrn_base);
+    return r;
+}
+
+#if WRN_FEAT_FIBER
+#define WRN_FIBER_OTHER 0
+#define WRN_FIBER_ROOT 1
+#define WRN_FIBER_TRY 2
+static int wrn_fiber_has_error(WrnFiber *f) {
+    return f && ((f->error) != WRN_VAL_NULL);
+}
+static inline WrnVal wrn_fiber_switch_to(WrnFiber *to, WrnVal value) {
+    WrnFiber *from = wrn_current_fiber;
+    if (!from || !to) wrn_fail("invalid fiber switch");
+    if (to == from) return value;
+    if (!to->started && !to->is_root) {
+        to->started = 1;
+        to->start_value = value;
+    }
+    if (wrn_v_is_gc(value)) to->deliver = value;
+    from->root_slots = wrn_root_slots;
+    from->root_top = wrn_root_top;
+    from->root_cap = wrn_root_cap;
+    from->err_line = wrn_err_line;
+    wrn_root_slots = to->root_slots;
+    wrn_root_top = to->root_top;
+    wrn_root_cap = to->root_cap;
+    wrn_err_line = to->err_line;
+    wrn_current_fiber = to;
+    void *got = cfrt_fiber_switch(to->is_root ? 0 : to->ctx, (void *)(uintptr_t)value);
+    wrn_current_fiber = from;
+    return (WrnVal)(uintptr_t)got;
+}
+static void *wrn_fiber_entry(void *arg) {
+    WrnFiber *f = (WrnFiber *)arg;
+    WrnVal ret = wrn_null();
+    if (wrn_v_tag(f->fn) == WRV_FN && ((WrnClosure *)wrn_v_ptr(f->fn))) {
+        int arity = ((WrnClosure *)wrn_v_ptr(f->fn))->arity;
+        if (arity == 0) {
+            ret = wrn_call_fn(f->fn, 0, 0);
+        } else if (arity == 1) {
+            WrnVal args[1];
+            args[0] = f->start_value;
+            ret = wrn_call_fn(f->fn, 1, args);
+        } else {
+            wrn_fail("Function cannot take more than one parameter.");
+        }
+    }
+    f->result = ret;
+    f->done = 1;
+    WrnFiber *caller = f->caller;
+    if (caller) {
+        f->caller = 0;
+        wrn_fiber_switch_to(caller, ret);
+        abort();
+    }
+    fflush(stdout);
+    exit(0);
+    return 0;
+}
+static WrnFiber *wrn_fiber_alloc(WrnVal fn, int is_root) {
+    WrnFiber *f = (WrnFiber *)wrn_gc_alloc(sizeof(WrnFiber), WRN_GC_FIBER);
+    memset(f, 0, sizeof(WrnFiber));
+    f->fn = fn;
+    f->result = wrn_null();
+    f->error = wrn_null();
+    f->start_value = wrn_null();
+    f->deliver = wrn_null();
+    f->root_slots = 0;
+    f->root_top = 0;
+    f->root_cap = 0;
+    f->ctx = 0;
+    f->done = 0;
+    f->started = is_root ? 1 : 0;
+    f->state = is_root ? WRN_FIBER_ROOT : WRN_FIBER_OTHER;
+    f->is_root = is_root;
+    f->err_line = 1;
+    f->caller = 0;
+    f->all_next = wrn_all_fibers;
+    wrn_all_fibers = f;
+    return f;
+}
+static void wrn_fiber_init_root(void) {
+    WrnFiber *f = wrn_fiber_alloc(wrn_null(), 1);
+    wrn_current_fiber = f;
+    wrn_err_line = f->err_line;
+}
+static WrnVal wrn_fiber_new(WrnVal fn) {
+    if (wrn_v_tag(fn) != WRV_FN || !((WrnClosure *)wrn_v_ptr(fn))) wrn_fail("Argument must be a function.");
+    if (((WrnClosure *)wrn_v_ptr(fn))->arity > 1) wrn_fail("Function cannot take more than one parameter.");
+    WrnFiber *f = wrn_fiber_alloc(fn, 0);
+    f->ctx = cfrt_fiber_create((void *)wrn_fiber_entry, f, 0);
+    if (!f->ctx) wrn_fail("out of memory creating fiber");
+    return wrn_fiber_val(f);
+}
+static void wrn_print_error_value(WrnVal error) {
+    if (wrn_v_tag(error) == WRV_STR && ((WrnStr *)wrn_v_ptr(error))) {
+        fwrite(((WrnStr *)wrn_v_ptr(error))->chars, 1, ((WrnStr *)wrn_v_ptr(error))->length, stderr);
+        fputc('\n', stderr);
+    } else {
+        fprintf(stderr, "[error object]\n");
+    }
+}
+static void wrn_fiber_throw_from(WrnFiber *origin, WrnVal error, int line) {
+    WrnFiber *cur = origin;
+    while (cur) {
+        cur->error = error;
+        if (cur->state == WRN_FIBER_TRY) {
+            WrnFiber *catcher = cur->caller;
+            if (catcher) {
+                wrn_fiber_switch_to(catcher, error);
+                abort();
+            }
+        }
+        WrnFiber *caller = cur->caller;
+        cur->caller = 0;
+        cur = caller;
+    }
+    wrn_print_error_value(error);
+    fprintf(stderr, "[%s line %d] in %s\n", wrn_err_file, line, wrn_err_func);
+    fflush(stdout);
+    exit(70);
+}
+static void wrn_fiber_raise_val(WrnVal error) {
+    WrnFiber *origin = wrn_current_fiber;
+    int line = wrn_err_line;
+    if (!origin) {
+        wrn_print_error_value(error);
+        fprintf(stderr, "[%s line %d] in %s\n", wrn_err_file, line, wrn_err_func);
+        fflush(stdout);
+        exit(70);
+    }
+    wrn_fiber_throw_from(origin, error, line);
+}
+static void wrn_raise_message(const char *msg) {
+    wrn_fiber_raise_val(wrn_str(msg));
+}
+static WrnVal wrn_fiber_abort(WrnVal arg) {
+    if (((arg) == WRN_VAL_NULL)) return wrn_class_val(&wrn_builtin_fiber);
+    wrn_fiber_raise_val(arg);
+    return wrn_null();
+}
+static WrnVal wrn_fiber_enter(WrnVal recv, int argc, WrnVal *args, int is_call, int is_try, const char *verb) {
+    if (wrn_v_tag(recv) != WRV_FIBER || !((WrnFiber *)wrn_v_ptr(recv))) wrn_fail("Fiber expected");
+    WrnFiber *f = ((WrnFiber *)wrn_v_ptr(recv));
+    if (argc > 1) wrn_fail("Fiber method takes at most one argument");
+    WrnVal value = argc > 0 ? args[0] : wrn_null();
+    if (wrn_fiber_has_error(f)) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Cannot %s an aborted fiber.", verb);
+        wrn_fail(msg);
+    }
+    if (is_call) {
+        if (f->caller) wrn_fail("Fiber has already been called.");
+        if (f->is_root) wrn_fail("Cannot call root fiber.");
+        f->caller = wrn_current_fiber;
+    }
+    if (f->done) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "Cannot %s a finished fiber.", verb);
+        wrn_fail(msg);
+    }
+    if (is_try) f->state = WRN_FIBER_TRY;
+    return wrn_fiber_switch_to(f, value);
+}
+static inline WrnVal wrn_fiber_call_ptr(WrnFiber *f, int argc, WrnVal *args) {
+    if (argc > 1) wrn_fail("Fiber method takes at most one argument");
+    if (((f->error) != WRN_VAL_NULL)) wrn_fail("Cannot call an aborted fiber.");
+    if (f->caller) wrn_fail("Fiber has already been called.");
+    if (f->is_root) wrn_fail("Cannot call root fiber.");
+    f->caller = wrn_current_fiber;
+    if (f->done) wrn_fail("Cannot call a finished fiber.");
+    return wrn_fiber_switch_to(f, argc > 0 ? args[0] : wrn_null());
+}
+static inline WrnVal wrn_fiber_call(WrnVal recv, int argc, WrnVal *args) {
+    if (wrn_v_tag(recv) != WRV_FIBER || !((WrnFiber *)wrn_v_ptr(recv))) wrn_fail("Fiber expected");
+    return wrn_fiber_call_ptr((WrnFiber *)wrn_v_ptr(recv), argc, args);
+}
+static WrnVal wrn_fiber_try(WrnVal recv, int argc, WrnVal *args) {
+    return wrn_fiber_enter(recv, argc, args, 1, 1, "try");
+}
+static WrnVal wrn_fiber_transfer(WrnVal recv, int argc, WrnVal *args) {
+    return wrn_fiber_enter(recv, argc, args, 0, 0, "transfer to");
+}
+static WrnVal wrn_fiber_transfer_error(WrnVal recv, WrnVal error) {
+    if (wrn_v_tag(recv) != WRV_FIBER || !((WrnFiber *)wrn_v_ptr(recv))) wrn_fail("Fiber expected");
+    WrnFiber *f = ((WrnFiber *)wrn_v_ptr(recv));
+    if (wrn_fiber_has_error(f) || f->done) {
+        wrn_fiber_raise_val(error);
+        return wrn_null();
+    }
+    wrn_fiber_throw_from(f, error, wrn_err_line);
+    return wrn_null();
+}
+static inline WrnVal wrn_fiber_yield(WrnVal value) {
+    WrnFiber *f = wrn_current_fiber;
+    if (!f) wrn_fail("Fiber.yield called outside a fiber");
+    WrnFiber *caller = f->caller;
+    f->caller = 0;
+    f->state = WRN_FIBER_OTHER;
+    if (!caller) {
+        fflush(stdout);
+        exit(0);
+    }
+    return wrn_fiber_switch_to(caller, value);
+}
+#endif
+static inline WrnVal wrn_field_get(WrnVal self, int slot) {
+    if (wrn_v_tag(self) != WRV_OBJ || !((WrnObj *)wrn_v_ptr(self))) wrn_fail("field access on a non-instance");
+    if (slot < 0 || slot >= ((WrnObj *)wrn_v_ptr(self))->nfields) wrn_fail("invalid field slot");
+    return ((WrnObj *)wrn_v_ptr(self))->fields[slot];
+}
+static inline WrnVal wrn_field_set(WrnVal self, int slot, WrnVal value) {
+    if (wrn_v_tag(self) != WRV_OBJ || !((WrnObj *)wrn_v_ptr(self))) wrn_fail("field assignment on a non-instance");
+    if (slot < 0 || slot >= ((WrnObj *)wrn_v_ptr(self))->nfields) wrn_fail("invalid field slot");
+    ((WrnObj *)wrn_v_ptr(self))->fields[slot] = value;
+    return value;
+}
+
+static inline int wrn_key_eq(WrnVal a, WrnVal b) {
+    if (a == b) return 1;
+    if (!wrn_v_is_gc(a) || !wrn_v_is_gc(b)) return 0;
+    uint32_t ka = (((CfGcHeader *)wrn_v_ptr(a))[-1].kind_flags) & CF_GC_KIND_MASK;
+    uint32_t kb = (((CfGcHeader *)wrn_v_ptr(b))[-1].kind_flags) & CF_GC_KIND_MASK;
+    if (ka != kb) return 0;
+    if (ka == WRN_GC_STR) {
+        WrnStr *sa = (WrnStr *)wrn_v_ptr(a), *sb = (WrnStr *)wrn_v_ptr(b);
+        return sa->length == sb->length && memcmp(sa->chars, sb->chars, sa->length) == 0;
+    }
+    if (ka == WRN_GC_RANGE) {
+        WrnRange *ra = (WrnRange *)wrn_v_ptr(a), *rb = (WrnRange *)wrn_v_ptr(b);
+        return ra->from == rb->from && ra->to == rb->to && ra->inclusive == rb->inclusive;
+    }
+    return 0;
+}
+static inline unsigned int wrn_hash_val(WrnVal v) {
+    if (wrn_v_is_gc(v)) {
+        uint32_t k = (((CfGcHeader *)wrn_v_ptr(v))[-1].kind_flags) & CF_GC_KIND_MASK;
+#if WRN_CORE_STR
+        if (k == WRN_GC_STR) {
+            WrnStr *s = (WrnStr *)wrn_v_ptr(v);
+            if (s->hash == 0) s->hash = cfrt_str_hash(s->chars, (uint64_t)s->length);
+            return (unsigned int)s->hash;
+        }
+#endif
+        if (k == WRN_GC_RANGE) {
+            WrnRange *r = (WrnRange *)wrn_v_ptr(v);
+            uint64_t fb = 0, tb = 0;
+            double f = r->from == 0.0 ? 0.0 : r->from;
+            double t = r->to == 0.0 ? 0.0 : r->to;
+            memcpy(&fb, &f, sizeof(fb));
+            memcpy(&tb, &t, sizeof(tb));
+            uint64_t b = fb ^ (tb * 1099511628211ULL) ^ (uint64_t)(uint32_t)r->inclusive;
+            unsigned int x = (unsigned int)(b ^ (b >> 32));
+            x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+            return x;
+        }
+    }
+    unsigned int x = (unsigned int)(v ^ (v >> 32));
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
