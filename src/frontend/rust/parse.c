@@ -3139,6 +3139,19 @@ static void parse_impl(RsParser *p) {
                     mg_text_eq(first_path.segs[0], first_path.lens[0], "Iterator") ||
                     mg_text_eq(first_path.segs[0], first_path.lens[0], "IntoIterator") ||
                     mg_text_eq(first_path.segs[0], first_path.lens[0], "FromIterator") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "ExactSizeIterator") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "DoubleEndedIterator") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "FusedIterator") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Binary") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "LowerHex") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "UpperHex") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Octal") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "LowerExp") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "UpperExp") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Pointer") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Write") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Send") ||
+                    mg_text_eq(first_path.segs[0], first_path.lens[0], "Sync") ||
                     mg_text_eq(first_path.segs[0], first_path.lens[0], "Extend"))) {
             trait_name = first_path.segs[0];
             trait_len = first_path.lens[0];
