@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "cfabric_ir.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -1629,10 +1630,12 @@ static void emit_block(RsEmitCtx *ctx, const RsBlock *blk, int depth, bool is_fn
             s_byte_arr_count++;
             continue;
         }
+        if (CF_DEBUG) mb_printf(ctx->out, CF_DEBUG_MARK, 1u, (unsigned)st->span.line);
         emit_stmt(ctx, st, depth);
     }
     (void)s_skip_byte_arr;
     if (blk->tail) {
+        if (CF_DEBUG) mb_printf(ctx->out, CF_DEBUG_MARK, 1u, (unsigned)blk->tail->span.line);
         if (blk->tail->kind == RS_EXPR_IF &&
             !(is_fn_body && (ctx->cur_ret != RS_TY_VOID || ctx->is_main) &&
               blk->tail->u.if_expr.then_blk.count == 0 &&
@@ -1965,6 +1968,7 @@ void rs_emit_c(const RsModule *mod, MicroBuf *out) {
         for (const RsAttr *a = fn->attrs; a; a = a->next) {
             micro_emit_hls_directive(out, a->raw, a->raw_len);
         }
+        if (CF_DEBUG) mb_printf(out, CF_DEBUG_MARK, 1u, (unsigned)fn->span.line);
         emit_fn_sig(mod, out, fn, true);
         mb_puts(out, " {\n");
 
