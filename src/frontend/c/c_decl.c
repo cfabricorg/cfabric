@@ -1,5 +1,6 @@
 /* C types, declarators and declaration attributes. */
 #include "c_synth_internal.h"
+#include "c_preprocess.h"
 #include "c_virtual_decls.h"
 
 #include <stdio.h>
@@ -235,7 +236,7 @@ uint8_t cf_merge_visibility(uint8_t old, uint8_t next) {
 static uint8_t parse_visibility(void) {
     expect_tok(TOK_LPAREN, "'(' after visibility");
     if (peek_kind() != TOK_STR) cf_die((int)cur_line(), "visibility expects a string");
-    CfStr name = cf_str(g_cf.str_pool + cur_tok()->val, cur_tok()->len);
+    CfStr name = cf_c_metadata_text(cur_tok());
     cf_token_pos++;
     expect_tok(TOK_RPAREN, "')' after visibility");
     if (cf_str_eq(name, CF_STR_LIT("default"))) return VIS_DEFAULT;
@@ -871,7 +872,7 @@ void cf_parse_static_assert(void) {
         if (peek_kind() != TOK_STR)
             cf_die((int)cur_line(), "static assertion requires a string literal");
         const Token *text = cur_tok();
-        message = cf_str(g_cf.str_pool + text->val, text->len);
+        if (!condition) message = cf_c_metadata_text(text);
         cf_token_pos++;
         /* Adjacent string literals are concatenated; only the message is
          * needed, so consume the rest without rebuilding the text. */

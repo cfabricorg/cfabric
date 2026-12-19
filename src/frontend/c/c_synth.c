@@ -1849,8 +1849,8 @@ static uint32_t parse_function_asm_label(void) {
         cf_die((int)cur_line(), "function assembler labels require native object output");
     cf_token_pos++;
     expect_tok(TOK_LPAREN, "'(' before function assembler label");
-    uint32_t label = (uint32_t)cur_tok()->val + 1;
     CfStr text = asm_string();
+    uint32_t label = (uint32_t)(text.ptr - g_cf.str_pool) + 1;
     if (!text.len || isdigit((unsigned char)text.ptr[0]))
         cf_die((int)cur_line(), "invalid function assembler label");
     for (size_t i = 0; i < text.len; i++) {

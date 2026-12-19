@@ -67,7 +67,7 @@ class Elf64:
             name, info, other, shndx = struct.unpack_from(">IBBH", self.data, off)
             value, size = struct.unpack_from(">QQ", self.data, off + 8)
             out.append(dict(name=self._str(names, name) if name else "",
-                            info=info, shndx=shndx, value=value, size=size))
+                            info=info, visibility=other & 3, shndx=shndx, value=value, size=size))
         return out
 
     def relocations(self, section=".rela.text"):
@@ -162,6 +162,26 @@ def check_references(td):
     assert any(r["sym"]["shndx"] == text_idx and r["addend"] == label for r in text), text
     print("ok: static data, tentative definitions, external and label references")
 
+    # This static function has no callers, but its label addresses are
+    # still referenced by the jump table in .data.
+    for flags in ([], ["--gc-functions"]):
+        elf = build(td, flags, """
+            static int f(int n) {
+                static void *dest[] = {&&a, &&b};
+                goto *dest[n];
+            a: return 34;
+            b: return 99;
+            }
+            int main(void) { return 42; }
+        """)
+        syms = {s["name"]: s for s in elf.symbols()}
+        labels = elf.relocations(".rela.data")
+        assert len({r["addend"] for r in labels}) == 2, labels
+        assert all(r["type"] == R_390_64 and r["sym"]["shndx"] == syms["f"]["shndx"]
+                   and syms["f"]["value"] <= r["addend"] < syms["main"]["value"]
+                   for r in labels), labels
+    print("ok: jump table in an uncalled static function")
+
     # One more pointer than the former fixed-size relocation table.
     elf = build(td, [], "int x; int *a[] = {" + "&x," * 4097 + "};")
     assert len(elf.relocations(".rela.data")) == 4097
@@ -211,6 +231,22 @@ def main():
         assert elf.sections[stack["sym"]["shndx"]]["name"] == ".bss"
         assert 0 < stack["addend"] <= elf.by_name(".bss")["size"] - 160
         print("ok: z/OS object (EBCDIC literals, char initializer, OS-linkage main)")
+
+        weak = build(td, ["--target=s390x-zos"], """
+            extern int alias(const char *) __asm__("real_name");
+            __attribute__((weak, visibility("hidden"))) int main(void) {
+                return alias("hidden");
+            }
+        """)
+        entry = next(s for s in weak.symbols() if s["name"] == "main")
+        assert entry["info"] >> 4 == 2 and entry["visibility"] == 2, entry
+        assert any(r["sym"]["name"] == "real_name" and r["type"] == R_390_PLT32DBL
+                   for r in weak.relocations())
+        # The runtime argument shares its spelling with the attribute.
+        rodata_idx = weak.sections.index(weak.by_name(".rodata"))
+        arg, = (r["addend"] for r in weak.relocations() if r["sym"]["shndx"] == rodata_idx)
+        assert weak.section_data(".rodata")[arg:arg+7] == b"\x88\x89\x84\x84\x85\x95\0"
+        print("ok: z/OS weak main, hidden visibility and assembler labels")
 
         # The canonical z/OS hello world: the format string must be EBCDIC and
         # puts must have a PLT relocation.

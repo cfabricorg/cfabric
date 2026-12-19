@@ -424,11 +424,15 @@ int cf_s390x_write_elf_object(const char *path) {
             };
         }
     }
-    if (wrapper_len)
+    if (wrapper_len) {
+        const IPCore *main_core = &g_cf.cores[g_cf.main_core_id];
         syms[table.count++] = (S390xSym){
             .name = "main", .value = g_cf.jit_len, .size = wrapper_len,
-            .shndx = S390X_SEC_TEXT, .info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC)
+            .shndx = S390X_SEC_TEXT,
+            .info = ELF64_ST_INFO(main_core->weak ? STB_WEAK : STB_GLOBAL, STT_FUNC),
+            .visibility = symbol_visibility(main_core->visibility)
         };
+    }
 
     /* Apply the frontend's global initializers to .data.  Scalar values are
      * byte-swapped for the big-endian file; pointers become R_390_64

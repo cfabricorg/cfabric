@@ -113,7 +113,7 @@ static CfStr asm_string(void) {
     if (peek_kind() != TOK_STR) cf_die((int)cur_line(), "expected assembly string");
     const Token *t = cur_tok();
     cf_token_pos++;
-    return cf_str(g_cf.str_pool + t->val, t->len);
+    return cf_c_metadata_text(t);
 }
 
 #include "c_inline_asm.inc"

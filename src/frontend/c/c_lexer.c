@@ -2090,6 +2090,23 @@ uint32_t cf_c_store_text(const char *text, size_t length) {
     return off;
 }
 
+/* Attributes and assembler names are read by the compiler and linker.
+ * Decode a separate copy because an identical runtime literal can share
+ * the original pool slot, and assembler labels retain their pool offset. */
+CfStr cf_c_metadata_text(const Token *token) {
+    uint32_t src = (uint32_t)token->val;
+    if (g_cf.target_os != CF_OS_ZOS) return cf_str(g_cf.str_pool + src, token->len);
+    uint8_t ascii[256] = {0};
+    for (unsigned c = 0; c < 128; c++) ascii[cf_s390x_to_ebcdic(c)] = (uint8_t)c;
+    uint32_t dst = cf_reserve_literal(token->len + 1u);
+    for (uint32_t i = 0; i < token->len; i++) {
+        uint8_t byte = (uint8_t)g_cf.str_pool[src + i];
+        g_cf.str_pool[dst + i] = (char)(ascii[byte] ? ascii[byte] : byte);
+    }
+    g_cf.str_pool[dst + token->len] = 0;
+    return cf_str(g_cf.str_pool + dst, token->len);
+}
+
 /* \u or \U, at the u or U. */
 static uint32_t parse_universal_character(const char **pp, uint32_t line) {
     const char *p = *pp;
