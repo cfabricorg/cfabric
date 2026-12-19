@@ -394,12 +394,6 @@ static void store_call_result(const IPCore *core, uint32_t node_index) {
     store_wire(core, (uint16_t)node_index, S0);
 }
 
-/* Linux syscall numbers used by the freestanding image. */
-#define CF_S390X_SYS_READ   3
-#define CF_S390X_SYS_WRITE  4
-#define CF_S390X_SYS_EXIT   1
-#define CF_S390X_SYS_EXIT_GROUP 248
-
 static void emit_syscall(unsigned nr) {
     m_lghi(1, (int32_t)nr);
     m_svc(0);
@@ -962,36 +956,12 @@ static void emit_core(uint32_t core_index) {
                 break;
             }
             const char *fn = g_cf.externs[n->imm].name;
-            if (zos_mode())
-                cf_die(0, "s390x/zOS: external call '%s' requires -c and the z/OS "
-                          "linker; the image writer has no z/OS C runtime", fn);
-            if (strcmp(fn, "putchar") == 0 || strcmp(fn, "getchar") == 0) {
-                /* Return the unsigned byte on success and EOF on a short
-                 * transfer or error. The outgoing save area is scratch. */
-                bool write_byte = strcmp(fn, "putchar") == 0;
-                if (write_byte) m_stc(S0, S390X_SP, 0);
-                m_lghi(2, write_byte ? 1 : 0);
-                m_lgr(3, S390X_SP);
-                m_lghi(4, 1);
-                emit_syscall(write_byte ? CF_S390X_SYS_WRITE : CF_S390X_SYS_READ);
-                m_aghi(S0, -1);
-                m_lghi(S0, -1);
-                uint32_t eof = m_brcl(7);
-                m_llgc(S0, S390X_SP, 0);
-                patch32(eof, (uint32_t)((s_off - (eof - 2u)) >> 1));
-            } else if (strcmp(fn, "write") == 0) {
-                emit_syscall(CF_S390X_SYS_WRITE);
-            } else if (strcmp(fn, "read") == 0) {
-                emit_syscall(CF_S390X_SYS_READ);
-            } else if (strcmp(fn, "exit") == 0 || strcmp(fn, "_exit") == 0 ||
-                       strcmp(fn, "abort") == 0) {
-                if (strcmp(fn, "abort") == 0) m_lghi(2, 134);
-                emit_syscall(CF_S390X_SYS_EXIT_GROUP);
-                m_nop();
-            } else {
+            uint8_t buf[CF_S390X_SYSCALL_MAX];
+            uint32_t len = zos_mode() ? 0 : cf_s390x_linux_syscall(buf, fn);
+            if (!len)
                 cf_die(0, "s390x: extern call '%s' is not available in image mode; "
-                          "build an object with -c and link it with an s390x toolchain", fn);
-            }
+                          "use --link with its definition or emit an object with -c", fn);
+            put(buf, len);
             store_call_result(core, i);
             break;
         }

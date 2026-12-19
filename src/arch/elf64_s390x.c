@@ -103,6 +103,37 @@ static void s390x_patch_image(uint8_t *code, uint32_t code_len,
     }
 }
 
+uint32_t cf_s390x_linux_syscall(uint8_t *buf, const char *name) {
+    uint32_t p = 0;
+    bool put = !strcmp(name, "putchar");
+    bool single = put || !strcmp(name, "getchar");
+    unsigned nr;
+    if (single) {
+        /* Use one byte of our caller-provided save area. */
+        if (put) p += cf_s390x_enc_rxy(buf + p, 0x72, 2, 0, 15, 0);
+        p += cf_s390x_enc_ri(buf + p, 0x09, 2, put ? 1 : 0);
+        p += cf_s390x_enc_rre(buf + p, 0x04, 3, 15);
+        p += cf_s390x_enc_ri(buf + p, 0x09, 4, 1);
+        nr = put ? 4 : 3;
+    } else if (!strcmp(name, "write")) nr = 4;
+    else if (!strcmp(name, "read")) nr = 3;
+    else if (!strcmp(name, "exit") || !strcmp(name, "_exit")) nr = CF_S390X_SYS_EXIT_GROUP;
+    else if (!strcmp(name, "abort")) {
+        p += cf_s390x_enc_ri(buf + p, 0x09, 2, 134);
+        nr = CF_S390X_SYS_EXIT_GROUP;
+    } else return 0;
+    p += cf_s390x_enc_ri(buf + p, 0x09, 1, nr);
+    p += cf_s390x_enc_rr(buf + p, 0x0A, 0, 0);
+    if (single) {
+        /* Return the unsigned byte on success and EOF on a short transfer. */
+        p += cf_s390x_enc_ri(buf + p, 0x0B, 2, -1);
+        p += cf_s390x_enc_ri(buf + p, 0x09, 2, -1);
+        p += cf_s390x_enc_c0(buf + p, 0x04, 7, 6); /* nonzero: skip LLGC */
+        p += cf_s390x_enc_rxy(buf + p, 0x90, 2, 0, 15, 0);
+    }
+    return p;
+}
+
 /* Reserve the callee save area before either call. The kernel's initial
  * stack (argc, argv[], NULL, envp[]) then starts at SAVE_AREA(%r15). */
 uint32_t cf_s390x_linux_stub(uint8_t *stub, uint32_t main_off, uint32_t init_off,
@@ -117,7 +148,7 @@ uint32_t cf_s390x_linux_stub(uint8_t *stub, uint32_t main_off, uint32_t init_off
     p += cf_s390x_enc_rxy(stub + p, 0x71, 4, 4, 3, 8);
     if (call_off) *call_off = p + 2;
     p += cf_s390x_enc_c0(stub + p, 0x05, 14, ((int32_t)main_off - (int32_t)p) / 2);
-    p += cf_s390x_enc_ri(stub + p, 0x09, 1, 248); /* exit_group */
+    p += cf_s390x_enc_ri(stub + p, 0x09, 1, CF_S390X_SYS_EXIT_GROUP); /* exit_group */
     p += cf_s390x_enc_rr(stub + p, 0x0A, 0, 0);   /* svc 0 */
     return p;
 }

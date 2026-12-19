@@ -38,6 +38,12 @@ uint32_t cf_s390x_enc_ss(uint8_t *p, uint8_t op, unsigned len,
 uint32_t cf_s390x_enc_risbg(uint8_t *p, unsigned r1, unsigned r2,
                             unsigned i3, unsigned i4, unsigned i5);
 
+/* The same syscall sequence can be inlined by the image emitter or
+ * followed by BR r14 to provide a function in a linked program. */
+#define CF_S390X_SYSCALL_MAX 48u
+#define CF_S390X_SYS_EXIT_GROUP 248
+uint32_t cf_s390x_linux_syscall(uint8_t *buf, const char *name);
+
 /* Linux _start, at most 50 bytes. Entry offsets are relative to the stub.
  * If requested, call_off receives the main BRASL displacement field. */
 uint32_t cf_s390x_linux_stub(uint8_t *stub, uint32_t main_off, uint32_t init_off,
