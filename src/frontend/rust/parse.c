@@ -3163,6 +3163,12 @@ static void parse_impl(RsParser *p) {
         if (trc > 0 && trait_res.kind == RS_MG_ITEM_TRAIT) {
             trait_name = trait_res.mangled;
             trait_len = trait_res.mlen;
+        } else if (first_path.count > 1 &&
+                   (mg_text_eq(first_path.segs[0], first_path.lens[0], "core") ||
+                    (mg_text_eq(first_path.segs[0], first_path.lens[0], "alloc") &&
+                     !(g_cf.cli_flags & CLI_VERILOG)))) {
+            skip_parser_item_tail(p);
+            return;
         } else if (first_path.count == 1 &&
                    (mg_text_eq(first_path.segs[0], first_path.lens[0], "Drop") ||
                     mg_text_eq(first_path.segs[0], first_path.lens[0], "Clone") ||
