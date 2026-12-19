@@ -3954,6 +3954,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                     multi_seg = true;
                     if (cur(p)->kind == RS_TOK_ID) advance(p);
                 }
+                bool is_fn_bound = false;
                 if (cur(p)->kind == RS_TOK_LT) {
                     int adepth = 1;
                     advance(p);
@@ -3971,8 +3972,34 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                         }
                         advance(p);
                     }
+                } else if (cur(p)->kind == RS_TOK_LPAREN) {
+                    is_fn_bound = true;
+                    int pdepth = 1;
+                    advance(p);
+                    while (pdepth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                        if (cur(p)->kind == RS_TOK_LPAREN) pdepth++;
+                        else if (cur(p)->kind == RS_TOK_RPAREN) pdepth--;
+                        advance(p);
+                    }
+                    if (match(p, RS_TOK_ARROW)) {
+                        int depth = 0;
+                        while (cur(p)->kind != RS_TOK_EOF) {
+                            if (depth == 0 &&
+                                (cur(p)->kind == RS_TOK_COMMA ||
+                                 cur(p)->kind == RS_TOK_PLUS ||
+                                 cur(p)->kind == RS_TOK_LBRACE))
+                                break;
+                            if (cur(p)->kind == RS_TOK_LT ||
+                                cur(p)->kind == RS_TOK_LPAREN ||
+                                cur(p)->kind == RS_TOK_LBRACKET) depth++;
+                            else if ((cur(p)->kind == RS_TOK_GT ||
+                                      cur(p)->kind == RS_TOK_RPAREN ||
+                                      cur(p)->kind == RS_TOK_RBRACKET) && depth > 0) depth--;
+                            advance(p);
+                        }
+                    }
                 }
-                if (!has_assoc && !multi_seg) {
+                if (!has_assoc && !multi_seg && !is_fn_bound) {
                     const char *resolved_trait = wtrait.text;
                     size_t resolved_trait_len = wtrait.text_len;
                     resolve_trait_bound(wtrait, &resolved_trait, &resolved_trait_len);
