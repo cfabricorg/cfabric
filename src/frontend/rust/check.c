@@ -916,6 +916,18 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         if (recv->type == RS_TY_SLICE &&
             e->u.method_call.args.count == 1 &&
+            ((e->u.method_call.name_len == 8 &&
+              memcmp(e->u.method_call.name, "split_at", 8) == 0) ||
+             (e->u.method_call.name_len == 12 &&
+              memcmp(e->u.method_call.name, "split_at_mut", 12) == 0))) {
+            RsTypeKind tt[2] = { RS_TY_SLICE, RS_TY_SLICE };
+            int ts[2] = { recv->struct_id, recv->struct_id };
+            e->type = RS_TY_TUPLE;
+            e->struct_id = rs_intern_tuple(ctx->mod, tt, ts, 2);
+            break;
+        }
+        if (recv->type == RS_TY_SLICE &&
+            e->u.method_call.args.count == 1 &&
             ((e->u.method_call.name_len == 15 &&
               memcmp(e->u.method_call.name, "copy_from_slice", 15) == 0) ||
              (e->u.method_call.name_len == 15 &&

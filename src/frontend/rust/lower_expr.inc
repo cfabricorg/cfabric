@@ -180,6 +180,15 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
         mark(done);
         return value(t, dest);
     }
+    if ((named(name, n, "split_at") || named(name, n, "split_at_mut")) &&
+        e->u.method_call.args.count == 1 && t.kind == RS_TY_TUPLE) {
+        Wire at = args[0].w;
+        Wire dest = frame(l, t);
+        Layout r = layout(l, t);
+        put(l, dest, r.offsets[0], (Value){s.type, s.w, at});
+        put(l, dest, r.offsets[1], (Value){s.type, indexed(l, s.w, el, at), op2(OP_SUB, s.hi, at)});
+        return value(t, dest);
+    }
     if (t.kind == RS_TY_PTR) return value(t, s.w);
     if (named(name, n, "swap")) {
         Wire a = indexed(l, s.w, el, args[0].w);
