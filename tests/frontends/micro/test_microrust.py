@@ -2030,6 +2030,15 @@ def test_generic_trait_impl_instantiation():
     """, expect_out="42")
 
 
+def test_primitive_minmax_consts():
+    run_rs("""
+        fn main() -> i32 {
+            println!("{} {} {} {}", u8::MAX, u16::MAX, i8::MIN, i8::MAX);
+            0
+        }
+    """, expect_out="255 65535 -128 127")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2070,6 +2079,7 @@ def main():
     test_core_mem_take_and_array_item()
     test_deref_method_resolution()
     test_generic_trait_impl_instantiation()
+    test_primitive_minmax_consts()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

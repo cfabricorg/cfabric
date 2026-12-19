@@ -501,6 +501,32 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = ctx->mod->consts[cid].struct_id;
                 break;
             }
+            if ((e->u.path.member_len == 3 && memcmp(e->u.path.member, "MIN", 3) == 0) ||
+                (e->u.path.member_len == 3 && memcmp(e->u.path.member, "MAX", 3) == 0)) {
+                bool is_max = (e->u.path.member[1] == 'A');
+                const char *tn = e->u.path.type_name;
+                size_t tl = e->u.path.type_len;
+                RsTypeKind pty = RS_TY_INFER;
+                int64_t val = 0;
+                if (tl == 2 && !memcmp(tn, "u8", 2)) { pty = RS_TY_U8; val = is_max ? 255 : 0; }
+                else if (tl == 3 && !memcmp(tn, "u16", 3)) { pty = RS_TY_U16; val = is_max ? 65535 : 0; }
+                else if (tl == 3 && !memcmp(tn, "u32", 3)) { pty = RS_TY_U32; val = is_max ? 4294967295LL : 0; }
+                else if (tl == 3 && !memcmp(tn, "u64", 3)) { pty = RS_TY_U64; val = is_max ? (int64_t)UINT64_MAX : 0; }
+                else if (tl == 5 && !memcmp(tn, "usize", 5)) { pty = RS_TY_USIZE; val = is_max ? (int64_t)UINT64_MAX : 0; }
+                else if (tl == 2 && !memcmp(tn, "i8", 2)) { pty = RS_TY_I8; val = is_max ? 127 : -128; }
+                else if (tl == 3 && !memcmp(tn, "i16", 3)) { pty = RS_TY_I16; val = is_max ? 32767 : -32768; }
+                else if (tl == 3 && !memcmp(tn, "i32", 3)) { pty = RS_TY_I32; val = is_max ? 2147483647LL : -2147483648LL; }
+                else if (tl == 3 && !memcmp(tn, "i64", 3)) { pty = RS_TY_I64; val = is_max ? INT64_MAX : INT64_MIN; }
+                else if (tl == 5 && !memcmp(tn, "isize", 5)) { pty = RS_TY_ISIZE; val = is_max ? INT64_MAX : INT64_MIN; }
+                if (pty != RS_TY_INFER) {
+                    e->kind = RS_EXPR_INT;
+                    e->type = pty;
+                    e->struct_id = -1;
+                    e->u.int_lit.val = val;
+                    e->u.int_lit.suffix = pty;
+                    break;
+                }
+            }
             int eid = rs_find_enum(ctx->mod, e->u.path.type_name, e->u.path.type_len);
             if (eid < 0) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
