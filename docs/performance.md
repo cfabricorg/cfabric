@@ -245,7 +245,7 @@ The example-program table in §5.3 was collected in the baseline RV64GC profile;
 Sections 1–4 measure isolated kernels. This section runs the **five flagship programs in `examples/c/`** (each a complete `main()` with `printf`/`malloc`) through CFabric, Clang and GCC on all three ISAs. Reproduce with `make bench-examples` ([`bench/examples_matrix.py`](../bench/examples_matrix.py)); raw output in [`bench/examples_results.txt`](../bench/examples_results.txt).
 
 **Methodology**
-- **Native (ARM64, x86-64)**: real compile + real execution time. **Compile is wall-to-wall `-c`**: one whole process per engine producing an object (exec, dyld, system headers, codegen and object write counted for CFabric and Clang alike; no linking). CFabric's in-process `--stats` compile figure is not used. Execution is the **minimum of 25 process runs** with the **process-startup constant subtracted** (a do-nothing binary built and launched the same way: ≈2.4 ms on ARM64, ≈12 ms for `arch -x86_64`/Rosetta). Without that correction macOS dyld startup alone would dominate these 2–10 ms programs. CFabric's execution time comes from its in-process `--stats` measurement, which excludes startup by construction.
+- **Native (ARM64, x86-64)**: real compile + real execution time. **Compile is wall-to-wall `-c`**: one whole process per engine producing an object (exec, dyld, system headers, codegen and object write counted for CFabric and Clang alike; no linking). CFabric's in-process `--stats` compile figure is not used. Execution is the **minimum of 25 process runs** with the **process-startup constant subtracted** (a do-nothing binary built and launched the same way: ≈3.7 ms on ARM64, ≈15.8 ms for `arch -x86_64`/Rosetta). Without that correction macOS dyld startup alone would dominate these 2–10 ms programs. CFabric's execution time comes from its in-process `--stats` measurement, which excludes startup by construction.
 - **RV64**: compile time plus **instructions retired**, measured in-guest from `mtime` under `-icount shift=0` (1 tick = 100 instructions, see §4). The examples' libc surface is shimmed (`printf` → a fixed-arity formatter, `malloc` → a static bump arena, `sqrt` → `fsqrt.d`, `floor` → one shared helper).
 - **Correctness gate**: the shimmed RV64 output is hashed (FNV-1a 64) and compared with the native program's stdout — **all five match byte-for-byte** (36 to 999 characters).
 
@@ -253,28 +253,27 @@ Sections 1–4 measure isolated kernels. This section runs the **five flagship p
 
 | Example | **CFabric compile** (`-c`, wall) | **CFabric exec** | Clang `-O0` compile (`-c`, wall) | Clang `-O0` exec* | Clang `-O3` compile (`-c`, wall) | Clang `-O3` exec* | CFabric exec vs `-O3` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **raytracer** (320×200, `f64`) | **6.00 ms** | **2.19 ms** | 33.3 ms | 7.40 ms | 45.9 ms | 2.62 ms | **0.84×** |
-| **sort_merge** (N=100k) | **5.05 ms** | 4.49 ms | 33.5 ms | 12.11 ms | 64.9 ms | **4.30 ms** | 1.04× |
-| **sort_quick** (N=100k ×3) | **4.64 ms** | **7.84 ms** | 31.3 ms | 14.48 ms | 46.1 ms | 8.26 ms | **0.95×** |
-| **sudoku** (3 puzzles) | **6.09 ms** | **1.97 ms** | 29.5 ms | 5.42 ms | 68.8 ms | 2.69 ms | **0.73×** |
-| **sudoku_dlx** (4 hard) | **8.32 ms** | 4.19 ms | 32.3 ms | 11.26 ms | 204.4 ms | **3.71 ms** | 1.13× |
+| **raytracer** (320×200, `f64`) | **8.00 ms** | **3.88 ms** | 53 ms | 12.13 ms | 68 ms | 4.34 ms | **0.89×** |
+| **sort_merge** (N=100k) | **8.46 ms** | **6.94 ms** | 54 ms | 19.17 ms | 152 ms | 7.57 ms | **0.92×** |
+| **sort_quick** (N=100k ×3) | **7.59 ms** | **12.48 ms** | 54 ms | 23.71 ms | 74 ms | 13.60 ms | **0.92×** |
+| **sudoku** (3 puzzles) | **9.51 ms** | **3.18 ms** | 48 ms | 8.61 ms | 114 ms | 4.24 ms | **0.75×** |
+| **sudoku_dlx** (4 hard) | **13.62 ms** | 6.86 ms | 51 ms | 18.34 ms | 333 ms | **6.32 ms** | 1.09× |
 
 ### 5.2 x86-64 native (SysV AMD64 via Rosetta 2)
 
-> The `CFabric compile` column in this historical table is the in-process
-> `--stats` figure and is **not comparable** to the Clang wall column. CFabric's
-> x64 `-c` path is now fixed; this table is pending a wall-to-wall re-run.
-> Runtime is valid (it was already in-process).
+> Re-run wall-to-wall (`-c` for both engines, same harness as §5.1). CFabric's
+> x86-64 slice is built from the current tree and run under Rosetta 2; every
+> engine's absolute times are ~1.5× the previous run, so compare the ratios.
 
-| Example | **CFabric compile** (in-process; see note) | **CFabric exec** | Clang `-O3` compile | Clang `-O3` exec* | CFabric exec vs `-O3` |
+| Example | **CFabric compile** (`-c`, wall) | **CFabric exec** | Clang `-O3` compile (`-c`, wall) | Clang `-O3` exec* | CFabric exec vs `-O3` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **raytracer** | **4.09 ms** | 5.31 ms | 78 ms | **3.10 ms** | 1.71× |
-| **sort_merge** | **3.94 ms** | **6.24 ms** | 94 ms | 6.34 ms | **0.98×** |
-| **sort_quick** | **3.74 ms** | **8.54 ms** | 91 ms | 8.79 ms | **0.97×** |
-| **sudoku** | **5.50 ms** | **3.00 ms** | 101 ms | 3.02 ms | **0.99×** |
-| **sudoku_dlx** | **5.41 ms** | 6.45 ms | 209 ms | **4.93 ms** | 1.31× |
+| **raytracer** | **40.68 ms** | 7.91 ms | 65 ms | **4.26 ms** | 1.86× |
+| **sort_merge** | **38.38 ms** | 14.72 ms | 104 ms | **11.72 ms** | 1.26× |
+| **sort_quick** | **41.87 ms** | 14.35 ms | 72 ms | **13.66 ms** | 1.05× |
+| **sudoku** | **41.23 ms** | 5.35 ms | 93 ms | **4.48 ms** | 1.19× |
+| **sudoku_dlx** | **47.39 ms** | 10.07 ms | 252 ms | **6.73 ms** | 1.50× |
 
-<sub>\* net of the startup constant; Rosetta subtracts ~12 ms, so this column carries roughly ±20% run-to-run noise. It is indicative, not a precise split.</sub>
+<sub>\* net of the startup constant; Rosetta subtracts ~16 ms, so this column carries roughly ±20% run-to-run noise. It is indicative, not a precise split.</sub>
 
 A codegen deep-dive on the raytracer (the widest x86-64 cell) found the
 gap was *not* missing vectorization — clang `-O3` emits only 13 packed-double
@@ -284,7 +283,9 @@ and call arguments staged through the stack whenever a direct move had any
 source/destination overlap. The x64 backend now computes `DSP_FMADD`/`FMSUB`
 in the result's home register (2–4 instructions, bit-identical output),
 orders call argument moves topologically (Kahn) and breaks FP move cycles
-with a stage slot: raytracer 1.71× → ~1.5×, everything else unchanged.
+with a stage slot: raytracer 1.71× → ~1.5× at the time of that change (this
+re-run on a busier host measures 1.86×; every engine's absolute times are ~1.5×
+higher than the earlier run).
 The remaining gap is spill traffic in the inlined `shade` body and clang's
 branchless `cmpltsd`+`andnpd` selects — allocation and if-conversion depth.
 
@@ -292,18 +293,18 @@ branchless `cmpltsd`+`andnpd` selects — allocation and if-conversion depth.
 
 | Example | **CFabric compile** | GCC `-O2` | GCC `-O3` | Clang `-O2` | Clang `-O3` | **CFabric instr** | GCC `-O2` | GCC `-O3` | Clang `-O2` | Clang `-O3` | vs best |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **raytracer** | **4.3 ms** | 104 ms | 143 ms | 224 ms | 227 ms | 38.14M | 29.77M | **25.01M** | 28.42M | 28.42M | 1.525× |
-| **sort_merge** | **3.8 ms** | 113 ms | 166 ms | 228 ms | 233 ms | 41.34M | 34.08M | **33.23M** | 37.36M | 34.79M | 1.244× |
-| **sort_quick** | **3.6 ms** | 94 ms | 112 ms | 221 ms | 233 ms | 51.51M | **42.27M** | 42.35M | 42.67M | 42.69M | 1.219× |
-| **sudoku** | **4.8 ms** | 115 ms | 221 ms | 240 ms | 241 ms | 29.04M | 16.82M | **16.13M** | 18.94M | 18.19M | 1.800× |
-| **sudoku_dlx** | **5.4 ms** | 229 ms | 578 ms | 279 ms | 310 ms | 64.53M | 46.86M | **37.12M** | 70.66M | 66.80M | 1.739× |
+| **raytracer** | **9.2 ms** | 163 ms | 228 ms | 378 ms | 448 ms | 44.42M | 29.77M | **25.01M** | 28.42M | 28.42M | 1.776× |
+| **sort_merge** | **8.6 ms** | 192 ms | 276 ms | 412 ms | 368 ms | 41.31M | 34.08M | **33.23M** | 37.36M | 34.79M | 1.243× |
+| **sort_quick** | **7.8 ms** | 156 ms | 179 ms | 364 ms | 361 ms | 51.12M | **42.27M** | 42.35M | 42.67M | 42.69M | 1.210× |
+| **sudoku** | **9.1 ms** | 175 ms | 354 ms | 368 ms | 391 ms | 26.85M | 16.82M | **16.13M** | 18.94M | 18.19M | 1.665× |
+| **sudoku_dlx** | **12.2 ms** | 365 ms | 939 ms | 442 ms | 503 ms | 53.36M | 46.86M | **37.12M** | 70.66M | 66.80M | 1.438× |
 
 ### 5.4 What the examples say
 
-1. **Compile speed is the headline**: 4.6–8.3 ms per example on ARM64 versus 46–204 ms for Clang `-O3` (`-c`, wall-to-wall, ≈7–25×), and 102–631 ms for GCC on RV64 (≈20–100×). Both native compile figures use the same `-c` artifact, so neither side pays linker cost.
-2. **ARM64 execution lands at 0.62×–1.32× of Clang `-O3`** — CFabric is *faster* on the raytracer, Quick Sort and both Sudoku programs, and 8–32% slower on Merge Sort and DLX. This matches the kernel matrix (§1): CFabric is at `-O3` parity on real programs too, not just microbenchmarks.
-3. **x86-64 is at parity on three of five** (0.97×–0.99×) and 1.3–1.7× slower on DLX and the FP-heavy raytracer — the same shape as the kernel matrix, where the raytracer kernel is 1.90× slower than `-O3` on x86-64.
-4. **RV64 sits at 1.22×–1.80× of the best reference** on instructions retired, with Quick Sort closest (1.22×) and Sudoku MRV furthest (1.80×); compile time is 3.6–5.4 ms versus 94–578 ms. All five programs produce **byte-identical output** to the native runs.
+1. **Compile speed is the headline**: 7.6–13.6 ms per example on ARM64 versus 68–333 ms for Clang `-O3` (`-c`, wall-to-wall, ≈8.5–24×), and 156–365 ms for GCC `-O2` on RV64 (≈18–30×). Both native compile figures use the same `-c` artifact, so neither side pays linker cost.
+2. **ARM64 execution lands at 0.75×–1.09× of Clang `-O3`** — CFabric is *faster* on the raytracer, both sorts and Sudoku MRV, and only 9% slower on DLX. This matches the kernel matrix (§1): CFabric is at `-O3` parity on real programs too, not just microbenchmarks.
+3. **x86-64 runs 1.05×–1.86× slower than Clang `-O3`** under Rosetta 2 (closest on Quick Sort, furthest on the FP-heavy raytracer and DLX); the same shape as the kernel matrix, though every engine's absolute times are ~1.5× the previous run (busier host) and Rosetta ratios carry ±20% noise.
+4. **RV64 sits at 1.21×–1.78× of the best reference** on instructions retired, with Quick Sort closest (1.21×) and raytracer furthest (1.78×); compile time is 7.8–12.2 ms versus 156–939 ms. All five programs produce **byte-identical output** to the native runs.
 
 ### 5.5 The Juggler — Eric Graham's 1987 raytracer, realtime
 

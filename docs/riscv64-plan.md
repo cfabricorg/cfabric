@@ -146,7 +146,7 @@ be lowered correctly on any target; kernel 16 pins the `stdlib.h` FFI surface.
 - Compile+link: **3.7 ms** vs 78.6 ms (GCC `-O2`) and 222.8 ms (Clang `-O2`).
 - All five engines produced **bit-identical checksums on 9/9 benchmarks**, which additionally cross-validates this backend against two independent compilers.
 
-The five **example programs** were benchmarked the same way: 1.22×–1.80× of the best GCC/Clang RV64 build on instructions retired (Quick Sort closest at 1.22×, Sudoku MRV furthest at 1.80×), 3.6–5.4 ms compile time, and byte-identical output for all five. See `bench/examples_matrix.py` (`make bench-examples`).
+The five **example programs** were benchmarked the same way: 1.21×–1.78× of the best GCC/Clang RV64 build on instructions retired (Quick Sort closest at 1.21×, raytracer furthest at 1.78×), 7.8–12.2 ms compile time, and byte-identical output for all five. See `bench/examples_matrix.py` (`make bench-examples`).
 
 With `--zbb` (`-march=rv64gc_zbb` for the references) a `popcount`+`ctz` probe drops from 12.00M to **3.59M** instructions (−70%), i.e. below the ARM64 build of the same source; the 9-kernel geomean moves 31.12M → 30.44M. The *relative* gap is unchanged because GCC and Clang also emit `cpop` in that profile.
 
