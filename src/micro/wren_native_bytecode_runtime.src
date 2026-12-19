@@ -4,13 +4,10 @@
  * deopt uses local/field-slot ops over the same stack and root lifecycle. */
 
 #if WRN_FEAT_DEOPT
-static int wrn_deopt_forced(void) {
-    static int forced = -1;
-    if (forced < 0) {
-        const char *s = getenv("CF_WREN_NATIVE_FORCE_DEOPT");
-        forced = (s && s[0] && strcmp(s, "0") != 0) ? 1 : 0;
-    }
-    return forced;
+static int wrn_deopt_forced_init(void) {
+    const char *s = getenv("CF_WREN_NATIVE_FORCE_DEOPT");
+    wrn_deopt_forced_flag = (s && s[0] && strcmp(s, "0") != 0) ? 1 : 0;
+    return wrn_deopt_forced_flag;
 }
 #endif
 

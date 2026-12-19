@@ -163,6 +163,7 @@ struct WMethod {
     WClass *owner;
     int native_sym;      /* native dynamic profile: runtime method symbol */
     bool native_numeric_fast; /* numeric method/getter has an unboxed body */
+    bool native_midframe_guard; /* emitted fast body has mid-frame deopt guards */
     void *native_bytecode;    /* generator-owned bytecode prototype */
     bool saw_value_return;
     bool saw_any_return;
