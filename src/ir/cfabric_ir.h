@@ -1805,6 +1805,7 @@ bool     cf_arm64_write_elf(FILE *out);
 bool     cf_arm64_write_elf_osabi(FILE *out, uint8_t osabi);
 bool     cf_arm64_write_macho(FILE *out);
 bool     cf_arm64_write_macho_platform(FILE *out, uint32_t platform);
+void     cf_arm64_referenced_externs(bool used[MAX_EXTERNS]);
 bool     cf_arm64_write_macho_executable(const char *path, const char *identifier);
 bool     cf_arm64_write_macho_dylib(const char *path, const char *identifier,
                                     const char *install_name);

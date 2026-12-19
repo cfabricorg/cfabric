@@ -4590,6 +4590,22 @@ static ArmSymbolRef pointer_init_symbol(const GlobalInit *init, char local[32]) 
     return target;
 }
 
+/* Only relocations and static initializers create imports. An unused
+ * declaration in a source module need not be provided by the system. */
+void cf_arm64_referenced_externs(bool used[MAX_EXTERNS]) {
+    memset(used, 0, g_cf.extern_count * sizeof(*used));
+    for (uint32_t i = 0; i < s_reloc_count; i++) {
+        char local[32];
+        bool got;
+        ArmSymbolRef ref = arm_reloc_symbol(&s_relocs[i], local, &got);
+        if (ref.external) used[ref.external - g_cf.externs] = true;
+    }
+    uint32_t count;
+    const GlobalInit *inits = cf_global_initializers(&count);
+    for (uint32_t i = 0; i < count; i++)
+        if (inits[i].sym_kind == INIT_EXTERN) used[inits[i].sym_id] = true;
+}
+
 static void *object_reserve(void *old, size_t *capacity, size_t count, size_t item_size) {
     if (count <= *capacity) return old;
     if (count > SIZE_MAX / item_size) cf_die(0, "native object buffer overflow");

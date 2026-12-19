@@ -1728,9 +1728,11 @@ static bool v_macho_executable(void) {
         if (strcmp(inputs[i], "-lm")) return false;
     void *lib = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_LOCAL);
     if (!lib) return false;
+    bool used[MAX_EXTERNS];
+    cf_arm64_referenced_externs(used);
     bool ok = true;
     for (uint32_t i = 0; ok && i < g_cf.extern_count; i++)
-        ok = dlsym(lib, g_cf.externs[i].name) != NULL;
+        if (used[i]) ok = dlsym(lib, g_cf.externs[i].name) != NULL;
     dlclose(lib);
     return ok;
 }

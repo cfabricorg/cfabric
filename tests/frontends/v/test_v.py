@@ -470,7 +470,8 @@ def test_macho_executable():
         run(CFABRIC, "-o", exe, HELLO, env=env)
         assert run(exe).stdout == "Hello, world!\n"
         source = root / "probe.v"
-        source.write_text("#flag -lm\nfn C.sqrt(x f64) f64\nfn main() { assert C.sqrt(81) == 9 }\n")
+        source.write_text("#flag -lm\nfn C.sqrt(x f64) f64\nfn C.missing_v_symbol()\n"
+                          "fn main() { assert C.sqrt(81) == 9 }\n")
         run(CFABRIC, "-o", exe, source, env=env)
         run(exe)
         for flag in ("--linker=system", "-g"):
