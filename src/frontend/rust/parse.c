@@ -2980,6 +2980,9 @@ static void parse_qualified_name(RsParser *p, MgPath *path) {
 
 static void parse_impl(RsParser *p) {
     RsTok itok = expect(p, RS_TOK_IMPL);
+    RsTypeParam impl_tps[4];
+    size_t impl_tp_count = parse_type_param_list(p, impl_tps);
+    (void)impl_tp_count;
     MgPath first_path;
     parse_qualified_name(p, &first_path);
     MgPath target_path;
@@ -2987,6 +2990,11 @@ static void parse_impl(RsParser *p) {
     const char *trait_name = NULL;
     size_t trait_len = 0;
     if (match(p, RS_TOK_FOR)) {
+        if (cur(p)->kind == RS_TOK_LBRACKET) {
+            /* Generic/const-generic array trait impl (e.g. impl<T, const N: usize> Trait for [T; N]). */
+            skip_parser_item_tail(p);
+            return;
+        }
         is_trait_impl = true;
         char raw_trait[256];
         rs_join_path(raw_trait, sizeof(raw_trait), first_path.segs,

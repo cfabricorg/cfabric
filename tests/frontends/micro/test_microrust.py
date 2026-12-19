@@ -1728,6 +1728,32 @@ def test_lifetime_syntax_erasure():
     )
 
 
+def test_array_trait_impl_parse():
+    run_rs(
+        """
+        trait Array {
+            type Item;
+            const CAPACITY: usize;
+            fn as_slice(&self) -> &[Self::Item];
+        }
+
+        impl<T, const N: usize> Array for [T; N] {
+            type Item = T;
+            const CAPACITY: usize = N;
+            fn as_slice(&self) -> &[T] {
+                &*self
+            }
+        }
+
+        fn main() -> i32 {
+            println!("ok");
+            0
+        }
+        """,
+        expect_out="ok",
+    )
+
+
 def test_direct_ir():
     # C keywords are ordinary Rust identifiers. Neither the C lexer nor
     # the C synthesizer should run for any of the Rust language aliases.
@@ -1869,6 +1895,7 @@ def main():
     test_slice_or_range_patterns()
     test_opt_in_alloc_and_drop()
     test_lifetime_syntax_erasure()
+    test_array_trait_impl_parse()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
