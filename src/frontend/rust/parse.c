@@ -409,6 +409,20 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
             advance(p);
         }
     }
+    if (s_active_tps && s_active_tp_count > 0 && path.count >= 2 &&
+        (mg_text_eq(path.segs[0], path.lens[0], "core") ||
+         mg_text_eq(path.segs[0], path.lens[0], "slice") ||
+         (mg_text_eq(path.segs[0], path.lens[0], "alloc") &&
+          !(g_cf.cli_flags & CLI_VERILOG)))) {
+        if (cur(p)->kind == RS_TOK_LT) {
+            RsTypeKind _t[4];
+            int _s[4];
+            size_t _c[4];
+            (void)parse_type_arg_list(p, _t, _s, _c);
+        }
+        if (out_struct_id) *out_struct_id = -1;
+        return RS_TY_INFER;
+    }
     char raw_path[256];
     rs_join_path(raw_path, sizeof(raw_path), path.segs, path.lens, path.count);
     const char *resolved_name = NULL;
