@@ -27,7 +27,8 @@ static Value convert(Lower *l, Type t, Value v) {
         cf_micro_diag_error_at(l->span.line, l->span.col, "expected a value");
     if (t.kind == RS_TY_SLICE && from.kind == RS_TY_SLICE) {
         const RsSliceDef *dst = &l->mod->slices[t.id], *src = &l->mod->slices[from.id];
-        if (dst->elem_type != src->elem_type || dst->elem_struct_id != src->elem_struct_id)
+        if (src->elem_type != RS_TY_INFER && dst->elem_type != RS_TY_INFER &&
+            (dst->elem_type != src->elem_type || dst->elem_struct_id != src->elem_struct_id))
             cf_micro_diag_error_at(l->span.line, l->span.col, "slice element type mismatch");
         if (dst->is_mut && !src->is_mut)
             cf_micro_diag_error_at(l->span.line, l->span.col, "expected mutable slice");
