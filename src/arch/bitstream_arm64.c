@@ -901,6 +901,106 @@ static bool arm64_match_bswap64(const Node *n, uint16_t *out_src) {
     return true;
 }
 
+static bool arm64_ld_base_idx(uint16_t ld_w, uint16_t *out_base, uint16_t *out_idx_base, int64_t *out_delta) {
+    if (ld_w == WIRE_NONE) return false;
+    const Node *ln = &g_cf.nodes[ld_w];
+    if (ln->op != OP_MEM_LD || cf_mem_is_volatile(ln)) return false;
+    if (MEM_AUX_KIND(ln->aux) != MEM_U8 || MEM_AUX_SCALE(ln->aux) != 0) return false;
+    if (ln->in0 == WIRE_NONE || ln->in1 == WIRE_NONE) return false;
+    *out_base = ln->in0;
+    const Node *ix = &g_cf.nodes[ln->in1];
+    if (ix->op == OP_ADD_IMM && ix->in0 != WIRE_NONE) {
+        *out_idx_base = ix->in0;
+        *out_delta = (int64_t)ix->imm + (int64_t)ln->imm;
+    } else {
+        *out_idx_base = ln->in1;
+        *out_delta = (int64_t)ln->imm;
+    }
+    return true;
+}
+
+static bool arm64_match_lebe32_load(const Node *n, uint16_t *out_base,
+                                    uint16_t *out_idx, int64_t *out_off0,
+                                    bool *out_be, bool *out_ok_skip,
+                                    uint16_t skip_out[16], int *out_nskip) {
+    if (n->op != OP_OR || n->in0 == WIRE_NONE || n->in1 == WIRE_NONE) return false;
+    uint16_t terms[4];
+    int nt = 0;
+    uint16_t stack[8];
+    int sp = 0;
+    int nsk = 0;
+    stack[sp++] = n->in0;
+    stack[sp++] = n->in1;
+    while (sp > 0) {
+        uint16_t cur = stack[--sp];
+        while (cur != WIRE_NONE &&
+               (g_cf.nodes[cur].op == OP_UXTW || g_cf.nodes[cur].op == OP_COPY) &&
+               g_cf.nodes[cur].in0 != WIRE_NONE) {
+            if (nsk < 16) skip_out[nsk++] = cur;
+            cur = g_cf.nodes[cur].in0;
+        }
+        if (cur == WIRE_NONE) return false;
+        const Node *cn = &g_cf.nodes[cur];
+        if (cn->op == OP_OR && cn->in0 != WIRE_NONE && cn->in1 != WIRE_NONE && nt + sp < 6) {
+            if (nsk < 16) skip_out[nsk++] = cur;
+            stack[sp++] = cn->in0;
+            stack[sp++] = cn->in1;
+        } else {
+            if (nt >= 4) return false;
+            terms[nt++] = cur;
+        }
+    }
+    if (nt != 4) return false;
+
+    uint16_t base = WIRE_NONE, idx = WIRE_NONE;
+    int64_t deltas[4] = {0};
+    int shifts[4] = {0};
+    for (int t = 0; t < 4; t++) {
+        uint16_t tw = terms[t];
+        const Node *tn = &g_cf.nodes[tw];
+        uint16_t ld_w = tw;
+        int sh = 0;
+        if (tn->op == OP_SHL_IMM && tn->in0 != WIRE_NONE) {
+            sh = (int)(tn->aux & 63u);
+            if (sh != 8 && sh != 16 && sh != 24) return false;
+            if (nsk < 16) skip_out[nsk++] = tw;
+            ld_w = arm64_unwrap_u32(tn->in0);
+        }
+        if (ld_w == WIRE_NONE) return false;
+        uint16_t tb = WIRE_NONE, ti = WIRE_NONE;
+        int64_t td = 0;
+        if (!arm64_ld_base_idx(ld_w, &tb, &ti, &td)) return false;
+        if (t == 0) { base = tb; idx = ti; }
+        else if (tb != base || ti != idx) return false;
+        deltas[t] = td;
+        shifts[t] = sh;
+        if (nsk < 16) skip_out[nsk++] = ld_w;
+        if (g_cf.nodes[g_cf.nodes[ld_w].in1].op == OP_ADD_IMM && nsk < 16) {
+            skip_out[nsk++] = g_cf.nodes[ld_w].in1;
+        }
+    }
+    int64_t min_d = deltas[0];
+    for (int t = 1; t < 4; t++) if (deltas[t] < min_d) min_d = deltas[t];
+    if (min_d < 0 || min_d > 4088) return false;
+    bool is_le = true, is_be = true;
+    unsigned seen = 0;
+    for (int t = 0; t < 4; t++) {
+        int64_t rel = deltas[t] - min_d;
+        if (rel < 0 || rel > 3) return false;
+        seen |= (1u << (unsigned)rel);
+        if (shifts[t] != (int)(rel * 8)) is_le = false;
+        if (shifts[t] != (int)((3 - rel) * 8)) is_be = false;
+    }
+    if (seen != 0xFu || (!is_le && !is_be)) return false;
+    *out_base = base;
+    *out_idx = idx;
+    *out_off0 = min_d;
+    *out_be = is_be;
+    if (out_ok_skip) *out_ok_skip = true;
+    if (out_nskip) *out_nskip = nsk;
+    return true;
+}
+
 static bool arm64_is_fp_zero(uint16_t w) {
     if (w == WIRE_NONE) return false;
     const Node *n = &g_cf.nodes[w];
@@ -1966,6 +2066,19 @@ static void emit_one_core_arm64(IPCore *core) {
                 }
             }
         }
+        if (kn->op == OP_OR && !(kn->flags & FLAG_FLOAT)) {
+            uint16_t lb_base = WIRE_NONE, lb_idx = WIRE_NONE, lb_sk[16];
+            int64_t lb_off0 = 0;
+            int lb_nsk = 0;
+            bool lb_be = false, lb_ok = false;
+            if (arm64_match_lebe32_load(kn, &lb_base, &lb_idx, &lb_off0, &lb_be, &lb_ok, lb_sk, &lb_nsk)) {
+                for (int si = 0; si < lb_nsk; si++) {
+                    uint16_t sw = lb_sk[si];
+                    if (sw >= core->start_node && sw < k && s_core_wire_uses[sw] == 1)
+                        s_arm_skip_emit[sw] = 1;
+                }
+            }
+        }
         if (kn->op == OP_ADD && !(kn->flags & FLAG_FLOAT)) {
             uint16_t cands[2] = { kn->in1, kn->in0 };
             for (int side = 0; side < 2; side++) {
@@ -2252,6 +2365,29 @@ static void emit_one_core_arm64(IPCore *core) {
             }
             if (op == OP_OR && n->in0 != WIRE_NONE && n->in1 != WIRE_NONE) {
                 uint16_t bsw_src = WIRE_NONE;
+                uint16_t lb_base = WIRE_NONE, lb_idx = WIRE_NONE, lb_sk[16];
+                int64_t lb_off0 = 0;
+                int lb_nsk = 0;
+                bool lb_be = false, lb_ok = false;
+                if (arm64_match_lebe32_load(n, &lb_base, &lb_idx, &lb_off0, &lb_be, &lb_ok, lb_sk, &lb_nsk)) {
+                    uint32_t rb = load_int_op(lb_base, 8);
+                    uint32_t ri = load_int_op(lb_idx, 16);
+                    uint32_t rd = dst_int_reg(n, 8);
+                    uint32_t off_reg = ri;
+                    if (lb_off0 != 0) {
+                        /* add x17, ri, #lb_off0 */
+                        a_add_imm(17u, ri, (uint32_t)lb_off0);
+                        off_reg = 17u;
+                    }
+                    /* ldr wd, [rb, off_reg] (unaligned 32-bit LE load) */
+                    emit32(0xB8606800u | (off_reg << 16) | (rb << 5) | rd);
+                    if (lb_be) {
+                        /* rev wd, wd */
+                        emit32(0x5AC00800u | (rd << 5) | rd);
+                    }
+                    store_int_dst(n, rd);
+                    break;
+                }
                 if (arm64_match_bswap32(n, &bsw_src)) {
                     uint32_t rn = load_int_op(bsw_src, 8);
                     uint32_t rd = dst_int_reg(n, 8);

@@ -42,21 +42,21 @@ All 15 unmodified zero-crate workloads in `bench/rust/` produce byte-for-byte id
 
 | Workload | Output | `cfabric` compile | `rustc -O` compile | `cfabric` run | `rustc -O` run | Ratio (`cf/rsO`) | `cf` / `rsO` bin |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| `crc32.rs` | `2611773908` | 65.2 ms | 154.2 ms | 13.5 ms | 6.7 ms | 2.01× | 48 KB / 426 KB |
-| `chacha20.rs` | `2260440712` | 66.2 ms | 173.5 ms | 79.9 ms | 43.6 ms | 1.83× | 48 KB / 426 KB |
-| `bf.rs` | `22000` | 64.3 ms | 161.6 ms | 4.7 ms | 5.1 ms | 0.92× | 48 KB / 426 KB |
-| `fnv1a.rs` | `2128` | 67.0 ms | 154.0 ms | 4.5 ms | 4.6 ms | 0.99× | 48 KB / 426 KB |
-| `adler32.rs` | `14416` | 63.8 ms | 225.4 ms | 5.5 ms | 5.6 ms | 0.98× | 48 KB / 426 KB |
-| `sha256.rs` | `451577199` | 81.1 ms | 222.6 ms | 39.6 ms | 35.0 ms | 1.13× | 48 KB / 426 KB |
-| `micro_grep.rs` | `10000` | 80.7 ms | 157.0 ms | 4.3 ms | 4.4 ms | 0.96× | 48 KB / 426 KB |
-| `lz77_mini.rs` | `9275000` | 65.7 ms | 178.5 ms | 7.6 ms | 7.0 ms | 1.10× | 32 KB / 426 KB |
-| `base64.rs` | `3713215344` | 91.6 ms | 160.1 ms | 4.7 ms | 4.6 ms | 1.02× | 32 KB / 426 KB |
-| `md5.rs` | `3147008614` | 66.4 ms | 174.6 ms | 9.9 ms | 9.2 ms | 1.07× | 48 KB / 426 KB |
-| `quicksort.rs` | `1918917466` | 74.1 ms | 204.7 ms | 10.7 ms | 10.4 ms | 1.03× | 32 KB / 426 KB |
-| `le_codec.rs` | `1712029248` | 65.7 ms | 222.9 ms | 11.9 ms | 5.1 ms | 2.33× | 32 KB / 426 KB |
-| `siphash.rs` | `3408277992` | 70.8 ms | 188.8 ms | 16.2 ms | 7.0 ms | 2.31× | 32 KB / 426 KB |
-| `poly1305.rs` | `178284247` | 66.1 ms | 225.7 ms | 7.1 ms | 5.3 ms | 1.34× | 32 KB / 426 KB |
-| `xoshiro256.rs` | `121605176` | 83.6 ms | 152.6 ms | 17.4 ms | 7.1 ms | 2.46× | 32 KB / 426 KB |
+| `crc32.rs` | `2611773908` | 66.6 ms | 152.6 ms | 13.5 ms | 9.1 ms | 1.49× | 48 KB / 426 KB |
+| `chacha20.rs` | `2260440712` | 67.0 ms | 169.8 ms | 79.5 ms | 44.3 ms | 1.79× | 48 KB / 426 KB |
+| `bf.rs` | `22000` | 66.9 ms | 160.8 ms | 6.5 ms | 8.5 ms | 0.76× | 48 KB / 426 KB |
+| `fnv1a.rs` | `2128` | 66.4 ms | 156.1 ms | 6.7 ms | 7.1 ms | 0.95× | 48 KB / 426 KB |
+| `adler32.rs` | `14416` | 66.4 ms | 159.1 ms | 6.3 ms | 7.9 ms | 0.80× | 48 KB / 426 KB |
+| `sha256.rs` | `451577199` | 67.3 ms | 181.2 ms | 40.1 ms | 35.2 ms | 1.14× | 48 KB / 426 KB |
+| `micro_grep.rs` | `10000` | 66.6 ms | 154.7 ms | 6.6 ms | 7.6 ms | 0.88× | 48 KB / 426 KB |
+| `lz77_mini.rs` | `9275000` | 67.3 ms | 164.3 ms | 8.7 ms | 8.3 ms | 1.04× | 32 KB / 426 KB |
+| `base64.rs` | `3713215344` | 65.9 ms | 153.7 ms | 6.5 ms | 7.5 ms | 0.88× | 32 KB / 426 KB |
+| `md5.rs` | `3147008614` | 66.7 ms | 174.0 ms | 11.7 ms | 11.9 ms | 0.98× | 48 KB / 426 KB |
+| `quicksort.rs` | `1918917466` | 66.4 ms | 172.3 ms | 13.0 ms | 11.9 ms | 1.09× | 32 KB / 426 KB |
+| `le_codec.rs` | `1712029248` | 67.2 ms | 159.0 ms | 11.2 ms | 6.7 ms | 1.67× | 32 KB / 426 KB |
+| `siphash.rs` | `3408277992` | 67.7 ms | 177.5 ms | 15.9 ms | 9.2 ms | 1.73× | 32 KB / 426 KB |
+| `poly1305.rs` | `178284247` | 68.5 ms | 183.1 ms | 10.4 ms | 7.7 ms | 1.36× | 32 KB / 426 KB |
+| `xoshiro256.rs` | `121605176` | 66.5 ms | 153.2 ms | 17.8 ms | 9.1 ms | 1.96× | 32 KB / 426 KB |
 
 ## Limitations
 
