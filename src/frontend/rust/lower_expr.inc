@@ -325,7 +325,10 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
             bind(l, direct(payload(l, subject, vid)), false, true);
         }
         if (arm->guard) branch(OP_BRZ, expression(l, arm->guard).w, next);
-        set(l, result, typed_expr(l, arm->body, t));
+        if (arm->body->type == RS_TY_VOID && t.kind != RS_TY_VOID)
+            (void)expression(l, arm->body);
+        else
+            set(l, result, typed_expr(l, arm->body, t));
         l->count = saved;
         jump(end);
         mark(next);
