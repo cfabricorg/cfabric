@@ -1,5 +1,4 @@
 #include "cbridge.h"
-#include "ccache.h"
 #include "cf_vec.h"
 #include "cfabric_ir.h"
 #include "module.h"
@@ -7,10 +6,7 @@
 #include "pkgconfig/pkgconfig.h"
 #include "util.h"
 
-#include <spawn.h>
 #include <unistd.h>
-
-extern char **environ;
 
 typedef enum { V_QUOTED_HEADER, V_SYSTEM_HEADER, V_DEFINE, V_INSERT } VDirectiveKind;
 
@@ -134,12 +130,12 @@ size_t v_header_bridge_units(void) {
     return unit_count + (library_hooks[0][0] || library_hooks[1][0]);
 }
 
-bool v_spawn_native_c(const char *source, const char *object, pid_t *pid) {
+bool v_spawn_native_c(const char *source, const char *object, VCCJob *job) {
     size_t includes = g_cf.inc_dir_count, defines = g_cf.cli_def_count;
     size_t flag_count, pkg_count;
     char *const *flags = v_source_cflags(&flag_count);
     char *const *pkg_flags = cf_pkg_config_cflags(g_cf.packages, &pkg_count);
-    char **args = calloc(12 + includes * 2 + defines + flag_count + pkg_count, sizeof(*args));
+    char **args = calloc(16 + includes * 2 + defines + flag_count + pkg_count, sizeof(*args));
     if (!args) cf_die(0, "cannot allocate V C header compiler arguments");
     size_t argc = 0;
     args[argc++] = "cc";
@@ -166,22 +162,14 @@ bool v_spawn_native_c(const char *source, const char *object, pid_t *pid) {
     argc += pkg_count;
     if (flag_count) memcpy(args + argc, flags, flag_count * sizeof(*args));
     argc += flag_count;
-    args[argc++] = "-c";
-    args[argc++] = (char *)source;
-    args[argc++] = "-o";
-    args[argc++] = (char *)object;
-    int error = posix_spawnp(pid, args[0], NULL, NULL, args, environ);
+    bool started = v_start_cc(job, args, argc, source, object, true);
     free(args);
-    return error == 0;
-}
-
-bool v_wait_native_c(pid_t pid) {
-    return cf_wait_child(pid);
+    return started;
 }
 
 bool v_compile_native_c(const char *source, const char *object) {
-    pid_t pid;
-    return v_spawn_native_c(source, object, &pid) && v_wait_native_c(pid);
+    VCCJob job;
+    return v_spawn_native_c(source, object, &job) && v_finish_cc(&job);
 }
 
 typedef struct {

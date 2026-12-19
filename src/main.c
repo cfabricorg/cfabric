@@ -1099,27 +1099,21 @@ static int merge_v_header_bridges(const char *path, size_t count) {
     }
     /* The bridge units are independent: compile them concurrently. */
     enum { BRIDGE_JOBS = 8 };
-    pid_t pids[BRIDGE_JOBS];
+    VCCJob jobs[BRIDGE_JOBS];
     size_t active = 0, next = 0;
-    while (result == 0 && (next < written || active)) {
-        while (result == 0 && next < written && active < BRIDGE_JOBS) {
+    while ((!result && next < written) || active) {
+        while (!result && next < written && active < BRIDGE_JOBS) {
             char source[PATH_MAX + 32];
             snprintf(source, sizeof(source), "%s/headers_%zu.c", directory, next);
-            pid_t pid;
-            if (!v_spawn_native_c(source, objects[next], &pid)) result = 1;
-            else pids[active++] = pid;
+            if (!v_spawn_native_c(source, objects[next], &jobs[active])) result = 1;
+            else active++;
             next++;
         }
         if (active) {
-            if (!v_wait_native_c(pids[0])) result = 1;
-            memmove(pids, pids + 1, (active - 1) * sizeof(*pids));
+            if (!v_finish_cc(&jobs[0])) result = 1;
+            memmove(jobs, jobs + 1, (active - 1) * sizeof(*jobs));
             active--;
         }
-    }
-    while (active) {
-        v_wait_native_c(pids[0]);
-        memmove(pids, pids + 1, (active - 1) * sizeof(*pids));
-        active--;
     }
     for (size_t i = 0; i < written; i++) {
         char source[PATH_MAX + 32];

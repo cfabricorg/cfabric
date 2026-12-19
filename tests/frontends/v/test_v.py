@@ -3858,6 +3858,36 @@ fn main() { println(C.read_value()) }
         assert run(exe).stdout == "41\n"
 
 
+def test_header_bridge_cache():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        source = root / "probe.c.v"
+        header = root / "my header.h"
+        exe = root / "app"
+        env = {**os.environ, "CF_V_CACHE": str(root / "cache"), "CF_LINK_TRACE": "1"}
+        header.write_text("#define BASE 40\n")
+        source.write_text("""#include "@DIR/my header.h"
+#define VALUE() (BASE + EXTRA)
+fn C.VALUE() int
+fn main() { println(C.VALUE()) }
+""")
+
+        def build(answer, event, extra=2):
+            result = run(CFABRIC, f"-DEXTRA={extra}", "-o", exe, source, env=env)
+            assert any(f"[v cache] {event}" in line and "headers_0.c" in line
+                       for line in result.stderr.splitlines()), result
+            assert run(exe).stdout == f"{answer}\n"
+
+        build(42, "miss")
+        build(42, "hit")
+        header.write_text("#define BASE 41\n")
+        build(43, "miss")
+        build(44, "miss", extra=3)
+        source.write_text(source.read_text().replace("BASE +", "BASE -"))
+        build(39, "miss")
+        build(39, "hit")
+
+
 def test_source_linker_inputs():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -5004,6 +5034,7 @@ def main():
     test_noreturn_functions()
     test_source_linker_inputs()
     test_native_object_cache()
+    test_header_bridge_cache()
     test_global_array_storage()
     test_scalar_global_storage()
     test_runtime_struct_global_storage()

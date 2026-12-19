@@ -1,6 +1,7 @@
 #ifndef CF_V_CBRIDGE_H
 #define CF_V_CBRIDGE_H
 
+#include "ccache.h"
 #include "cf_str.h"
 #include "module.h"
 #include <stdio.h>
@@ -21,8 +22,7 @@ void v_use_header_bridge(uint16_t file, uint16_t external, CfStr name, bool cons
 void v_use_c_global(uint16_t file, uint16_t external, CfStr type, CfStr initializer, bool c_typedef, int line);
 size_t v_header_bridge_units(void);
 bool v_write_header_bridges(FILE *out, size_t unit);
-bool v_spawn_native_c(const char *source, const char *object, pid_t *pid);
-bool v_wait_native_c(pid_t pid);
+bool v_spawn_native_c(const char *source, const char *object, VCCJob *job);
 bool v_compile_native_c(const char *source, const char *object);
 
 typedef struct {
