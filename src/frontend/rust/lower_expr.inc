@@ -501,7 +501,15 @@ static Value expression(Lower *l, const RsExpr *e) {
         return (Value){t, addr, op2(OP_SUB, hi, i)};
     }
     case RS_EXPR_BORROW: {
-        Value v = expression(l, e->u.borrow.expr);
+        const RsExpr *inner = e->u.borrow.expr;
+        if (inner->kind == RS_EXPR_INDEX && !inner->u.index.is_range) {
+            Value base = expression(l, inner->u.index.base);
+            Wire i = inner->u.index.index ? expression(l, inner->u.index.index).w : num(0);
+            Type el = element(l, base.type);
+            Wire addr = indexed(l, base.w, el, i);
+            return value(t, addr);
+        }
+        Value v = expression(l, inner);
         return (Value){t, v.w, v.type.kind == RS_TY_ARRAY ? num(v.type.len) : v.hi};
     }
     case RS_EXPR_PATH: return path_expr(l, e);
