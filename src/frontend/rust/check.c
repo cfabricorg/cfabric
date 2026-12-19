@@ -1473,9 +1473,10 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
         if (s->u.assign_s.index) {
             if (s->u.assign_s.field) {
                 unsigned fid = s->u.assign_s.field_index;
-                if (ctx->mod->structs[sym->struct_id].fields[fid].type != RS_TY_ARRAY) {
+                RsTypeKind fty = ctx->mod->structs[sym->struct_id].fields[fid].type;
+                if (fty != RS_TY_ARRAY && fty != RS_TY_SLICE) {
                     cf_micro_diag_error_at(s->span.line, s->span.col,
-                                           "index assignment on non-array field '%.*s'",
+                                           "index assignment on non-array/slice field '%.*s'",
                                            (int)s->u.assign_s.field_len, s->u.assign_s.field);
                 }
             } else if (sym->type != RS_TY_ARRAY && sym->type != RS_TY_SLICE) {
