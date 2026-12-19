@@ -405,6 +405,29 @@ static void mskip_disabled_item(RsLexer *lex, RsTokKind kind) {
         mskip_to_semi(lex);
         return;
     }
+    if (kind == RS_TOK_ID &&
+        mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "extern")) {
+        madv(lex);
+        if (mcur(lex)->kind == RS_TOK_STR) madv(lex);
+        if (mcur(lex)->kind == RS_TOK_LBRACE) mskip_braces(lex);
+        else mskip_to_semi(lex);
+        return;
+    }
+    if (kind == RS_TOK_ID &&
+        mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "macro_rules")) {
+        madv(lex);
+        if (mmatch(lex, RS_TOK_BANG)) {
+            if (mcur(lex)->kind == RS_TOK_ID) madv(lex);
+        }
+        mskip_item(lex);
+        return;
+    }
+    if (kind == RS_TOK_ID &&
+        mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "union")) {
+        madv(lex);
+        mskip_item(lex);
+        return;
+    }
     cf_micro_diag_error_at(mcur(lex)->span.line, mcur(lex)->span.col,
                            "unexpected token %s at module scope",
                            rs_tok_name(kind));
@@ -755,6 +778,35 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             RsTok name = mexpect_tok(&lex, RS_TOK_ID, "module name");
             mg_scan_handle_mod(mod, &lex, module_id, vis, name);
             continue;
+        }
+        if (tok.kind == RS_TOK_ID && mg_text_eq(tok.text, tok.text_len, "extern")) {
+            madv(&lex);
+            if (mcur(&lex)->kind == RS_TOK_ID &&
+                mg_text_eq(mcur(&lex)->text, mcur(&lex)->text_len, "crate")) {
+                madv(&lex);
+                RsTok cname = mexpect_tok(&lex, RS_TOK_ID, "crate name");
+                int is_core = mg_text_eq(cname.text, cname.text_len, "core");
+                int is_alloc = mg_text_eq(cname.text, cname.text_len, "alloc");
+                if (is_alloc && (g_cf.cli_flags & CLI_VERILOG)) {
+                    cf_micro_diag_error_at(
+                        cname.span.line, cname.span.col,
+                        "extern crate alloc is not supported with --verilog");
+                }
+                if (!is_core && !is_alloc &&
+                    mg_find_crate(cname.text, cname.text_len) < 0) {
+                    cf_micro_diag_error_at(cname.span.line, cname.span.col,
+                                           "unknown extern crate '%.*s'",
+                                           (int)cname.text_len, cname.text);
+                }
+                if (mmatch(&lex, RS_TOK_AS)) {
+                    (void)mexpect_tok(&lex, RS_TOK_ID, "crate alias");
+                }
+                mexpect_tok(&lex, RS_TOK_SEMI, "';' after extern crate");
+                continue;
+            }
+            cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                   "unexpected token %s at module scope",
+                                   rs_tok_name(tok.kind));
         }
         if (tok.kind == RS_TOK_ID && mg_text_eq(tok.text, tok.text_len, "macro_rules")) {
             madv(&lex);

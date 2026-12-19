@@ -1420,6 +1420,64 @@ def test_env_macro():
         assert "option_env! is not supported yet" in res.stderr
 
 
+def test_cfg_skip_and_extern_crate():
+    # Disabled extern crate / extern "C" / macro_rules! / union under #[cfg]
+    # must be skipped cleanly; active extern crate core/alloc are accepted
+    # (alloc rejected under --verilog; unknown crates rejected).
+    run_rs(
+        """
+        #[cfg(feature = "alloc")]
+        #[doc(hidden)]
+        pub extern crate alloc;
+
+        #[cfg(feature = "never")]
+        extern "C" {
+            fn missing_symbol();
+        }
+
+        #[cfg(feature = "never")]
+        macro_rules! skipped_macro {
+            () => { 1 };
+        }
+
+        #[cfg(feature = "never")]
+        union SkippedUnion {
+            a: i32,
+            b: f32,
+        }
+
+        extern crate core;
+
+        fn main() -> i32 {
+            println!("ok");
+            0
+        }
+        """,
+        expect_out="ok",
+    )
+    run_rs(
+        """
+        pub extern crate alloc;
+        fn main() -> i32 { println!("alloc"); 0 }
+        """,
+        expect_out="alloc",
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "alloc_hls.rs")
+        with open(src, "w") as f:
+            f.write("pub extern crate alloc;\nfn main() -> i32 { 0 }\n")
+        res = subprocess.run([CF, "--verilog", src], capture_output=True, text=True)
+        assert res.returncode != 0
+        assert "extern crate alloc is not supported with --verilog" in res.stderr
+
+        bad = os.path.join(tmp, "bad_crate.rs")
+        with open(bad, "w") as f:
+            f.write("extern crate nope;\nfn main() -> i32 { 0 }\n")
+        res = subprocess.run([CF, bad], capture_output=True, text=True)
+        assert res.returncode != 0
+        assert "unknown extern crate 'nope'" in res.stderr
+
+
 def test_direct_ir():
     # C keywords are ordinary Rust identifiers. Neither the C lexer nor
     # the C synthesizer should run for any of the Rust language aliases.
@@ -1554,6 +1612,7 @@ def main():
     test_modules_and_use()
     test_cfg_and_test_mode()
     test_env_macro()
+    test_cfg_skip_and_extern_crate()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

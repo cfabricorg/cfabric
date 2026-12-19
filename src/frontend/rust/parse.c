@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "diag.h"
+#include "cfabric_ir.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1962,6 +1963,27 @@ static void skip_disabled_top_item(RsParser *p) {
         skip_parser_until_semi(p);
         return;
     }
+    if (kind == RS_TOK_ID && cur(p)->text_len == 6 &&
+        memcmp(cur(p)->text, "extern", 6) == 0) {
+        advance(p);
+        if (cur(p)->kind == RS_TOK_STR) advance(p);
+        if (cur(p)->kind == RS_TOK_LBRACE) skip_parser_braces(p);
+        else skip_parser_until_semi(p);
+        return;
+    }
+    if (kind == RS_TOK_ID && cur(p)->text_len == 11 &&
+        memcmp(cur(p)->text, "macro_rules", 11) == 0) {
+        advance(p);
+        if (cur(p)->kind == RS_TOK_BANG) advance(p);
+        skip_parser_item_tail(p);
+        return;
+    }
+    if (kind == RS_TOK_ID && cur(p)->text_len == 5 &&
+        memcmp(cur(p)->text, "union", 5) == 0) {
+        advance(p);
+        skip_parser_item_tail(p);
+        return;
+    }
     cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                            "unexpected token %s at item scope",
                            rs_tok_name(kind));
@@ -2451,6 +2473,31 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             expect(p, RS_TOK_RBRACKET);
             if (!rs_cfg_eval_tokens(toks, count) && out_enabled)
                 *out_enabled = 0;
+            continue;
+        }
+        int skip_attr = (out_enabled && !*out_enabled) ||
+            (id.text_len == 3 && memcmp(id.text, "doc", 3) == 0) ||
+            (id.text_len == 6 && memcmp(id.text, "inline", 6) == 0) ||
+            (id.text_len == 5 && memcmp(id.text, "allow", 5) == 0) ||
+            (id.text_len == 4 && memcmp(id.text, "warn", 4) == 0) ||
+            (id.text_len == 4 && memcmp(id.text, "deny", 4) == 0) ||
+            (id.text_len == 6 && memcmp(id.text, "forbid", 6) == 0) ||
+            (id.text_len == 8 && memcmp(id.text, "must_use", 8) == 0) ||
+            (id.text_len == 4 && memcmp(id.text, "cold", 4) == 0) ||
+            (id.text_len == 12 && memcmp(id.text, "track_caller", 12) == 0) ||
+            (id.text_len == 8 && memcmp(id.text, "cfg_attr", 8) == 0) ||
+            (id.text_len == 10 && memcmp(id.text, "deprecated", 10) == 0);
+        if (skip_attr) {
+            int depth_b = 1;
+            while (depth_b > 0 && cur(p)->kind != RS_TOK_EOF) {
+                if (cur(p)->kind == RS_TOK_LBRACKET) depth_b++;
+                else if (cur(p)->kind == RS_TOK_RBRACKET) {
+                    depth_b--;
+                    if (depth_b == 0) break;
+                }
+                advance(p);
+            }
+            expect(p, RS_TOK_RBRACKET);
             continue;
         }
         if (id.text_len == 4 && memcmp(id.text, "test", 4) == 0) {
@@ -3228,6 +3275,18 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             while (cur(p)->kind != RS_TOK_SEMI && cur(p)->kind != RS_TOK_EOF) advance(p);
             expect(p, RS_TOK_SEMI);
             continue;
+        }
+        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 6 &&
+            memcmp(cur(p)->text, "extern", 6) == 0) {
+            advance(p);
+            if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 5 &&
+                memcmp(cur(p)->text, "crate", 5) == 0) {
+                while (cur(p)->kind != RS_TOK_SEMI &&
+                       cur(p)->kind != RS_TOK_EOF)
+                    advance(p);
+                expect(p, RS_TOK_SEMI);
+                continue;
+            }
         }
         if (cur(p)->kind == RS_TOK_MOD) {
             advance(p);
