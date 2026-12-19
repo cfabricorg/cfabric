@@ -853,8 +853,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (recv->type == RS_TY_SLICE &&
             e->u.method_call.args.count == 1 &&
             recv->struct_id >= 0 && (size_t)recv->struct_id < ctx->mod->slice_count &&
-            e->u.method_call.name_len == 3 &&
-            memcmp(e->u.method_call.name, "map", 3) == 0) {
+            ((e->u.method_call.name_len == 3 &&
+              memcmp(e->u.method_call.name, "map", 3) == 0) ||
+             (e->u.method_call.name_len == 5 &&
+              memcmp(e->u.method_call.name, "drain", 5) == 0))) {
             const RsSliceDef *sl = &ctx->mod->slices[recv->struct_id];
             e->type = RS_TY_SLICE;
             e->elem_type = sl->elem_type;
@@ -1188,8 +1190,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         rty = RS_TY_USIZE; matched = true;
                     } else if (ac == 0 && ml == 8 && memcmp(mn, "is_empty", 8) == 0) {
                         rty = RS_TY_BOOL; matched = true;
-                    } else if (ac == 0 && ((ml == 4 && memcmp(mn, "iter", 4) == 0) ||
-                                           (ml == 8 && memcmp(mn, "iter_mut", 8) == 0))) {
+                    } else if ((ac == 0 && ((ml == 4 && memcmp(mn, "iter", 4) == 0) ||
+                                            (ml == 8 && memcmp(mn, "iter_mut", 8) == 0))) ||
+                               (ac == 1 && ml == 5 && memcmp(mn, "drain", 5) == 0)) {
                         rty = RS_TY_SLICE; rsid = dsid; matched = true;
                     } else if (ac == 0 && ((ml == 6 && memcmp(mn, "as_ptr", 6) == 0) ||
                                            (ml == 10 && memcmp(mn, "as_mut_ptr", 10) == 0))) {
