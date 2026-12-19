@@ -58,6 +58,14 @@ static void w_indent(WCodegen *g, int n) {
     for (int i = 0; i < n; i++) mb_puts(g->out, "    ");
 }
 
+/* Emit a source-line marker consumed by the C frontend when -g is active.
+ * The generated TU is compiled with CF_DEBUG->generated set, so file id 1 is
+ * the original .wren source registered by cf_debug_begin(). */
+static void w_emit_line(WCodegen *g, int line) {
+    if (CF_DEBUG && line > 0)
+        mb_printf(g->out, CF_DEBUG_MARK, 1u, (unsigned)line);
+}
+
 static void w_emit_c_string(WCodegen *g, const char *s) {
     mb_putc(g->out, '"');
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
@@ -333,6 +341,8 @@ static void w_emit_body_contents(WCodegen *g, WStmt *body, int indent) {
 }
 
 static void w_emit_stmt(WCodegen *g, WStmt *st, int indent) {
+    if (st->kind != WS_CLASS && st->kind != WS_IMPORT)
+        w_emit_line(g, st->line);
     switch (st->kind) {
         case WS_CLASS:
             return;
@@ -479,6 +489,7 @@ static void w_emit_method(WCodegen *g, WMethod *m) {
         w_emit_body_contents(g, m->body, 1);
         mb_puts(g->out, "    return self;\n");
     } else if (m->kind == WM_GETTER) {
+        w_emit_line(g, m->line);
         mb_puts(g->out, "    return ");
         w_emit_expr(g, m->getter_expr);
         mb_puts(g->out, ";\n");

@@ -1825,10 +1825,12 @@ int      cf_arm64_write_elf_shared(const char *path, const char *soname);
 int      cf_arm64_link_elf_files(const char *const *paths, int count, const char *out_path,
                                  bool shared);
 /* In-memory hosted object capture and multi-object linking (arm64 Mach-O/ELF). */
+struct CfDwarf;
 void    *cf_arm64_capture_object(void);
 void     cf_arm64_release_object(void *object);
 int      cf_arm64_link_objects(void *const *objects, int count, const char *out_path,
-                               const char *identifier, bool shared, bool elf);
+                               const char *identifier, bool shared, bool elf,
+                               struct CfDwarf *dbg);
 const GlobalInit *cf_global_initializers(uint32_t *count);
 void     cf_bitstream_emit_x64(void);
 void     cf_x64_emit_start(void);

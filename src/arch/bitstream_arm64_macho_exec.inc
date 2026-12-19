@@ -2906,7 +2906,7 @@ void cf_arm64_release_object(void *object) {
  * path writes a Mach-O executable or dylib with the normal relocations and
  * ad-hoc signature handling. */
 int cf_arm64_link_objects(void *const *objects, int count, const char *out_path,
-                          const char *identifier, bool shared, bool elf) {
+                          const char *identifier, bool shared, bool elf, CfDwarf *dbg) {
     if (!out_path || count <= 0) {
         fprintf(stderr, "cfabric: no hosted objects to link for '%s'\n",
                 out_path ? out_path : "");
@@ -2927,7 +2927,7 @@ int cf_arm64_link_objects(void *const *objects, int count, const char *out_path,
     }
     int rc;
     if (elf) {
-        rc = elf_arm64_write_object(&acc, out_path, shared, shared ? out_path : NULL, NULL);
+        rc = elf_arm64_write_object(&acc, out_path, shared, shared ? out_path : NULL, dbg);
     } else {
         const char *ident = identifier;
         if (!ident || !*ident) {
@@ -2935,8 +2935,18 @@ int cf_arm64_link_objects(void *const *objects, int count, const char *out_path,
             ident = ident ? ident + 1 : out_path;
             if (!ident[0]) ident = "a.out";
         }
-        bool ok = macho_link_image(&acc, out_path, ident, shared,
-                                   shared ? out_path : NULL, NULL, false, false);
+        bool ok;
+        const char *dpath = cf_debug_file_path();
+        if (dbg && dpath && *dpath) {
+            ok = macho_link_image(&acc, out_path, ident, shared,
+                                  shared ? out_path : NULL, NULL, false, false);
+            if (ok)
+                ok = macho_link_image(&acc, dpath, ident, shared,
+                                      shared ? out_path : NULL, dbg, true, true);
+        } else {
+            ok = macho_link_image(&acc, out_path, ident, shared,
+                                  shared ? out_path : NULL, dbg, dbg != NULL, dbg != NULL);
+        }
         rc = ok ? 0 : 1;
     }
     mx_merge_free(&acc);

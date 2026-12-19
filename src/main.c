@@ -1577,12 +1577,12 @@ static void internal_host_release_object(int kind, void *object) {
 
 static int internal_host_link_objects(int kind, void *const *objects, int count,
                                       const char *path, const char *identifier,
-                                      bool shared) {
+                                      bool shared, CfDwarf *dbg) {
     switch (kind) {
         case HOST_OBJ_ARM64_MACHO:
         case HOST_OBJ_ARM64_ELF:
             return cf_arm64_link_objects(objects, count, path, identifier, shared,
-                                         kind == HOST_OBJ_ARM64_ELF);
+                                         kind == HOST_OBJ_ARM64_ELF, dbg);
         case HOST_OBJ_X64_MACHO:
         case HOST_OBJ_X64_ELF:
             return cf_x64_link_objects(objects, count, path, identifier, shared,
@@ -1995,6 +1995,15 @@ static int write_hosted(const char *input, const char *output, bool object,
             objects[nobj] = internal_host_capture_object(internal_kind);
             if (!objects[nobj]) rc = 1;
             else nobj++;
+            /* Snapshot the program's line table before compiling the CORE
+             * runtime, whose compilation reuses CF_DEBUG and g_cf.cores. */
+            CfDwarf program_dbg;
+            cf_dwarf_init(&program_dbg);
+            bool arm64_link = internal_kind == HOST_OBJ_ARM64_MACHO ||
+                              internal_kind == HOST_OBJ_ARM64_ELF;
+            bool program_debug = rc == 0 && CF_DEBUG && arm64_link;
+            if (program_debug)
+                cf_dwarf_build(&program_dbg, 0);
             void *core_obj = NULL;
             if (rc == 0 &&
                 capture_core_object(input, pending ? pending->source : NULL, host_lang,
@@ -2006,8 +2015,10 @@ static int write_hosted(const char *input, const char *output, bool object,
                 ident = ident ? ident + 1 : output;
                 if (!ident[0]) ident = "a.out";
                 rc = internal_host_link_objects(internal_kind, objects, nobj, binary,
-                                                ident, false);
+                                                ident, false,
+                                                program_debug ? &program_dbg : NULL);
             }
+            if (program_debug) cf_dwarf_free(&program_dbg);
             for (int i = 0; i < nobj; i++)
                 internal_host_release_object(internal_kind, objects[i]);
         }

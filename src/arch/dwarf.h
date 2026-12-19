@@ -14,7 +14,7 @@ typedef struct {
     DwarfRef *refs;
     uint32_t count, ref_capacity;
 } DwarfSection;
-typedef struct {
+typedef struct CfDwarf {
     DwarfSection section[DW_SECTIONS];
 } CfDwarf;
 
