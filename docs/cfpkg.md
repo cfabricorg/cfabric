@@ -1,0 +1,298 @@
+# cfpkg — cfabric package and build tool
+
+`cfpkg` is a zero-dependency C99 build tool for cfabric packages. It provides a
+Cargo-style manifest, path dependencies, workspaces, lockfiles, deterministic
+fingerprint caching, build scripts, targets/profiles, a Cargo manifest importer,
+dependency inspection, source archives, and binary installation.
+
+Build it standalone:
+
+```sh
+make cfpkg
+./cfpkg --version
+```
+
+`cfpkg` looks for `cfabric` via `--cfabric <path>`, `$CFABRIC`, a sibling of the
+`cfpkg` executable, or `PATH`.
+
+## Project layouts
+
+### Binary package
+
+```sh
+cfpkg new demo
+cd demo
+cfpkg run
+```
+
+`cfpkg new` creates `cfabric.toml` and `src/main.rs`. Options:
+
+- `--lib` — create a library package with `src/lib.rs`
+- `--bin` — create a binary package (default)
+- `--name <name>` — override the package name derived from the directory
+- `--workspace` — create a virtual workspace with `members = ["crates/*"]`
+
+`cfpkg init [path]` accepts the same `--lib`, `--bin`, `--name`, and
+`--workspace` options in an existing or new directory. Existing source files
+are preserved.
+
+### Package manifest (`cfabric.toml`)
+
+```toml
+[package]
+name = "demo"
+version = "0.1.0"
+language = "rust"
+kind = "bin"          # "bin" or "lib"; defaults to "bin"
+build = "build.rs"    # optional; false disables auto-detected build.rs
+
+[[bin]]
+name = "demo"
+path = "src/main.rs"
+
+[lib]
+name = "demo"
+path = "src/lib.rs"
+
+[dependencies]
+util = { path = "../util" }
+alias = { package = "real", path = "../real", optional = true,
+          default-features = false, features = ["magic"] }
+
+[dev-dependencies]
+testutil = { path = "../testutil" }
+
+[features]
+default = ["extra"]
+extra = ["dep:alias", "util/feature-name", "util?/optional-feature"]
+
+[profile.ci]
+debug = false
+flags = ["-g0"]
+
+[target.wasm]
+backend = "wasm"
+runner = ["node", "runner.js", "{artifact}"]
+
+[target.fpga]
+backend = "verilog"
+```
+
+Key rules:
+
+- `name` must be a valid package identifier (1–64 letters, digits, `_`, `-`,
+  not starting with `-`).
+- `version` must be `MAJOR.MINOR.PATCH` with optional `-prerelease`/`+build`.
+- A package has one library target (`[lib]` or `kind = "lib"`) and/or one or
+  more binary targets (`[[bin]]` or implicit `src/main.rs`).
+- Binary and library target paths must be relative and stay inside the package.
+- Only path dependencies are supported.
+
+## Commands
+
+| Command | Purpose |
+| :--- | :--- |
+| `cfpkg new [options] <path>` | Create a binary/library package or workspace |
+| `cfpkg init [options] [path]` | Initialize a package/workspace in an existing directory |
+| `cfpkg build [options]` | Build package binaries (library-only members are checked) |
+| `cfpkg run [options] [-- args...]` | Build and run a binary |
+| `cfpkg check [options]` | Type-check targets without emitting artifacts |
+| `cfpkg test [options]` | Run `#[test]` functions across targets |
+| `cfpkg clean` | Remove the workspace/package `target/` directory |
+| `cfpkg tree [options]` | Print the resolved dependency tree |
+| `cfpkg metadata [options]` | Print Cargo-style JSON metadata |
+| `cfpkg add <dep> --path <dir>` | Add/update a path dependency |
+| `cfpkg remove <dep>` | Remove a dependency |
+| `cfpkg package [options]` | Create a deterministic `.tar` source archive |
+| `cfpkg install [options]` | Build and install package binaries |
+| `cfpkg import-cargo [options]` | Convert Cargo manifests to `cfabric.toml` |
+| `cfpkg help <command>` | Show command help |
+
+Common build options:
+
+- `--profile <name>` / `--release`
+- `--target <name>` (default `host`)
+- `--bin <name>` — select one binary target
+- `--lib` — select the library target
+- `-p, --package <name>` — select a workspace member
+- `--workspace` — select all workspace members
+- `--features <list>` / `--no-default-features` / `--all-features`
+- `--cfabric <path>`
+
+### Dependency features
+
+Dependencies support:
+
+- `path` — local package directory
+- `package` — real package name when the dependency key is a rename
+- `optional = true` — include only when activated by a feature
+- `default-features = false` — do not enable the dependency's `default` feature
+- `features = [...]` — features to enable on the dependency
+
+Feature members support:
+
+- `"other-feature"` — nested feature
+- `"dep:<dependency>"` — activate an optional dependency
+- `"<dependency>/<feature>"` — enable a dependency feature and activate it if
+  optional
+- `"<dependency>?/<feature>"` — weak dependency feature; only applies if the
+  dependency is enabled by something else
+
+Optional dependencies also have an implicit feature of the same name.
+
+### Workspaces
+
+Virtual workspace root:
+
+```toml
+[workspace]
+members = ["crates/*"]
+exclude = ["crates/old"]
+default-members = ["crates/app"]
+```
+
+- Members are expanded from glob patterns and sorted deterministically.
+- Workspace members share `<workspace>/target/` and `<workspace>/cfpkg.lock`.
+- `default-members` limits the packages selected by root workspace commands
+  unless `--workspace` or `-p` is passed.
+- Selecting a member with `-p` works from the workspace root or member dirs.
+- `cfpkg build` builds binary members and checks library-only members.
+- `cfpkg run` requires a single binary or an explicit `-p`/`--bin`.
+
+## Lockfile and cache
+
+`cfpkg.lock` is generated at the package/workspace root. It contains one
+`[[package]]` entry per workspace member and transitive path dependency with
+`sorted` names, versions, relative paths, SHA-256 package tree checksums, and
+sorted dependency package names.
+
+Build fingerprints cover:
+
+- cfpkg version
+- manifest, profile, target, feature, and mode settings
+- cfabric binary identity
+- each package graph node's source path and package tree checksum
+- active dependency features and build-script cfg output
+
+On a cache hit `cfpkg` prints `Fresh <package> v<version> (<profile>)` and does
+not rerun compilation or build scripts. Package tree checksums include all
+files except root `target/`, root `cfpkg.lock`, and `.git`.
+
+## Build scripts
+
+`build.rs` is detected automatically, or configured with
+`[package] build = "path.rs"`. `build = false` disables scripts.
+
+Build scripts are compiled with cfabric and executed for the root package and
+active path dependencies. They receive `OUT_DIR`, `CARGO_MANIFEST_DIR`,
+`CARGO_PKG_NAME`, `CARGO_PKG_VERSION`, `PROFILE`, `DEBUG`, `OPT_LEVEL`, `TARGET`,
+`HOST`, and `CARGO_FEATURE_*` variables.
+
+Supported output directives (both `cargo:` and `cargo::` prefixes):
+
+- `cargo:rustc-cfg=<cfg>` — passed to cfabric as `--cfg <cfg>`
+- `cargo:warning=<message>` — printed on script runs
+- `cargo:rerun-if-changed=<path>` — file/directory content checksum
+- `cargo:rerun-if-env-changed=<VAR>` — environment value hash
+- `cargo:rustc-check-cfg=<cfg>` — accepted and ignored
+
+Unsupported directives such as `rustc-env`, `rustc-link-lib`, and
+`rustc-link-search` emit warnings.
+
+Build-script binaries, outputs, and cached state live under
+`target/cfg/build/<hash>/`. A cached script is rerun only when the script,
+manifest, cfabric, watched inputs, or watched env vars change. Without
+`rerun-if-changed`, package tree changes trigger a rerun. Cached warnings are
+not replayed on hits.
+
+## Targets and profiles
+
+Built-in profiles are `dev` and `release`. Custom `[profile.<name>]` tables can
+set `debug` and append raw `flags`.
+
+Built-in target `host` uses the native backend. Custom `[target.<name>]` tables
+support:
+
+- `backend = "native" | "wasm" | "verilog"`
+- `flags = [...]`
+- `runner = [...]` — `{artifact}` is replaced with the built artifact path
+
+Native targets produce `target/<target>/<profile>/bin/<name>`. Wasm targets
+produce `.wasm` files and use the generated Node runner. Verilog targets
+produce `.v` files under `rtl/` and cannot be run directly.
+
+## Inspection and editing
+
+- `cfpkg tree [--depth n] [-p pkg] [--workspace] [features...]`
+- `cfpkg metadata [--no-deps] [--format-version 1]`
+  - JSON includes `packages`, `workspace_members`, `workspace_root`,
+    `target_directory`, `version`, `cfpkg_version`, and `resolve`.
+- `cfpkg add <name> --path <dir> [--dev] [--optional] [--no-default-features]
+  [--features a,b] [--package <real>]`
+  - preserves unrelated manifest lines and comments
+  - validates the dependency package name and resulting manifest
+- `cfpkg remove <name> [--dev]`
+  - refuses to remove a dependency still referenced by a feature
+
+## Packaging and installation
+
+### `cfpkg package`
+
+- Creates `target/package/<name>-<version>.tar` by default.
+- `--output <path>` writes elsewhere; `--list` prints files only.
+- POSIX ustar archive, deterministic, preserving executable modes.
+- Excludes `target/`, `cfpkg.lock`, `.git/`.
+- Currently limited to standalone packages without path dependencies;
+  workspace manifests are rejected.
+
+### `cfpkg install`
+
+- Builds binaries using the `release` profile by default.
+- Installs to `<root>/bin/<name>`; default root is `$HOME/.local`.
+- Supports `--root <dir>`, `--profile`, `--bin`, `--target`, `--features`,
+  `--no-default-features`, `--all-features`, `--cfabric`.
+- Only native targets are supported; library targets cannot be installed.
+
+## Cargo import (`import-cargo`)
+
+```sh
+cfpkg import-cargo [--workspace] [--dry-run|--print] [--force]
+                   [--best-effort] [Cargo.toml]
+```
+
+Converts Cargo manifests (including workspace roots/members) to
+`cfabric.toml` without modifying Cargo files or sources.
+
+Supported conversions:
+
+- package name/version, workspace inheritance for `version`
+- `[[bin]]`, `[lib]`, auto-discovery of `src/lib.rs`, `src/main.rs`,
+  `src/bin/*.rs`
+- path dependencies, renames, optional dependencies, default-features,
+  dependency features
+- features including `dep:` and dependency feature syntax (including weak
+  `dep?/feature`)
+- `[workspace]` members/exclude/default-members, workspace dependencies
+- `[target.<...>.dependencies]` and dev-dependencies (merged with a warning
+  that target conditions are not preserved)
+- profiles' `debug` settings
+- build scripts (`build.rs`, custom `package.build`, `build = false`)
+
+Unsupported crates.io/git/registry dependencies and build-dependencies fail by
+default.
+`--best-effort` turns skippable errors into warnings and comments out
+unrepresentable dependency entries where possible.
+
+## Known limitations
+
+- Path dependencies only; crates.io/git/registry resolution is not implemented.
+- Whole-graph Rust compilation uses cfabric's single compilation unit:
+  feature cfg flags and build-script cfg output are global to the compiler
+  invocation, so same-named cfg values can be visible across crates in one
+  graph. Dependency features are propagated in graph resolution and passed as
+  cfabric `--cfg` flags.
+- Library targets have no standalone artifact; they are type-checked/tested and
+  consumed by dependent binaries.
+- Build scripts do not support `rustc-env` or linker directives.
+- Package archives do not bundle path dependencies yet.
+- `cfpkg install` does not support `--workspace` or `-p` selection.

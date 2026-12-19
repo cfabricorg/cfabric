@@ -69,6 +69,19 @@ def test_help_command():
         assert res.returncode == 0, f"{command} --help failed: {res.stderr!r}"
         assert res.stdout.startswith(f"Usage: cfpkg {command}"), res.stdout
         assert res.stderr == ""
+        res = run(["help", command])
+        assert res.returncode == 0, f"help {command} failed: {res.stderr!r}"
+        assert res.stdout.startswith(f"Usage: cfpkg {command}"), res.stdout
+        assert res.stderr == ""
+    res = run(["help", "version"])
+    assert res.returncode == 0
+    assert res.stdout.strip() == f"cfpkg {re.search(r'cfpkg (\S+)', run(['--version']).stdout).group(1)}"
+    res = run(["help", "frobnicate"])
+    assert res.returncode == 2
+    assert "unknown command 'frobnicate'" in res.stderr
+    res = run(["help", "build", "extra"])
+    assert res.returncode == 2
+    assert "unexpected argument" in res.stderr
 
 
 def test_no_arguments():

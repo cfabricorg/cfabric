@@ -42,6 +42,30 @@ make test-par                 # full macOS matrix run concurrently
 
 ---
 
+## Package tool (`cfpkg`)
+
+CFabric includes `cfpkg`, a standalone zero-dependency C99 package/build tool for
+cfabric packages and the Rust frontend:
+
+```sh
+make cfpkg
+./cfpkg new demo && cd demo
+../cfpkg run
+../cfpkg test
+../cfpkg tree
+../cfpkg import-cargo --workspace ../some-cargo-workspace
+```
+
+It supports Cargo-style manifests, path dependencies (with renames, optional
+dependencies, and features), multi-target packages, profiles and custom targets,
+workspaces with `default-members`, deterministic lockfiles and fingerprint
+caching, build scripts with rerun directives, Cargo manifest import, JSON
+metadata, source packing, and binary installation.
+
+See [`docs/cfpkg.md`](docs/cfpkg.md) for the full guide and manifest reference.
+
+---
+
 ## Targets at a Glance
 
 | Tier | Targets | Status & Notes | Docs |

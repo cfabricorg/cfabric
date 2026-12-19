@@ -52,7 +52,55 @@ int main(int argc, char **argv) {
         return 2;
     }
     const char *arg = argv[1];
-    if (!strcmp(arg, "help") || !strcmp(arg, "-h") || !strcmp(arg, "--help")) {
+    if (!strcmp(arg, "help")) {
+        if (argc == 2) {
+            print_help(stdout);
+            return 0;
+        }
+        if (argc != 3) {
+            fprintf(stderr, "cfpkg: error: unexpected argument '%s' for 'help'\n",
+                    argv[3]);
+            return 2;
+        }
+        const char *cmd = argv[2];
+        if (!strcmp(cmd, "help")) {
+            print_help(stdout);
+            return 0;
+        }
+        if (!strcmp(cmd, "version")) {
+            printf("%s %s\n", CFPKG_NAME, CFPKG_VERSION);
+            return 0;
+        }
+        char *sub_argv[4] = {argv[0], (char *)cmd, (char *)"--help", NULL};
+        int sub_argc = 3;
+        if (!strcmp(cmd, "new")) return cfpkg_cmd_new(sub_argc, sub_argv);
+        if (!strcmp(cmd, "init")) return cfpkg_cmd_init(sub_argc, sub_argv);
+        if (!strcmp(cmd, "build"))
+            return cfpkg_cmd_build(sub_argc, sub_argv, argv[0]);
+        if (!strcmp(cmd, "run"))
+            return cfpkg_cmd_run(sub_argc, sub_argv, argv[0]);
+        if (!strcmp(cmd, "check"))
+            return cfpkg_cmd_check(sub_argc, sub_argv, argv[0]);
+        if (!strcmp(cmd, "test"))
+            return cfpkg_cmd_test(sub_argc, sub_argv, argv[0]);
+        if (!strcmp(cmd, "clean")) return cfpkg_cmd_clean(sub_argc, sub_argv);
+        if (!strcmp(cmd, "tree")) return cfpkg_cmd_tree(sub_argc, sub_argv);
+        if (!strcmp(cmd, "metadata"))
+            return cfpkg_cmd_metadata(sub_argc, sub_argv);
+        if (!strcmp(cmd, "add")) return cfpkg_cmd_add(sub_argc, sub_argv);
+        if (!strcmp(cmd, "remove")) return cfpkg_cmd_remove(sub_argc, sub_argv);
+        if (!strcmp(cmd, "package"))
+            return cfpkg_cmd_package(sub_argc, sub_argv);
+        if (!strcmp(cmd, "install"))
+            return cfpkg_cmd_install(sub_argc, sub_argv, argv[0]);
+        if (!strcmp(cmd, "import-cargo"))
+            return cfpkg_cmd_import_cargo(sub_argc, sub_argv);
+        fprintf(stderr, "cfpkg: error: unknown command '%s'\n"
+                        "Try 'cfpkg --help'.\n",
+                cmd);
+        return 2;
+    }
+    if (!strcmp(arg, "-h") || !strcmp(arg, "--help")) {
         if (extra_argument(arg, argc, argv)) return 2;
         print_help(stdout);
         return 0;
