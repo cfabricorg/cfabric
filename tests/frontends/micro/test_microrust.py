@@ -2039,6 +2039,29 @@ def test_primitive_minmax_consts():
     """, expect_out="255 65535 -128 127")
 
 
+def test_bare_prelude_match_patterns():
+    run_rs("""
+        fn check_ok(v: i32) -> Result<i32, i32> {
+            if v > 0 { Ok(v * 2) } else { Err(-1) }
+        }
+        fn maybe(v: i32) -> Option<i32> {
+            if v > 0 { Some(v) } else { None }
+        }
+        fn main() -> i32 {
+            let a: i32 = match check_ok(10) {
+                Ok(x) => x,
+                Err(_) => 0,
+            };
+            let b: i32 = match maybe(22) {
+                Some(y) => y,
+                None => 0,
+            };
+            println!("{}", a + b);
+            0
+        }
+    """, expect_out="42")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2080,6 +2103,7 @@ def main():
     test_deref_method_resolution()
     test_generic_trait_impl_instantiation()
     test_primitive_minmax_consts()
+    test_bare_prelude_match_patterns()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

@@ -555,6 +555,48 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             for (size_t j = 0; j < arm->pat_count; j++) {
                 RsMatchPat *pat = &arm->pats[j];
                 if (!pat->is_wildcard) {
+                    if (pat->lo && e->u.match_expr.subject->type == RS_TY_ENUM &&
+                        e->u.match_expr.subject->struct_id >= 0 &&
+                        (size_t)e->u.match_expr.subject->struct_id < ctx->mod->enum_count) {
+                        const RsEnumDef *sed = &ctx->mod->enums[e->u.match_expr.subject->struct_id];
+                        if (pat->lo->kind == RS_EXPR_CALL &&
+                            pat->lo->u.call.args.count == 1 &&
+                            pat->lo->u.call.args.items[0]->kind == RS_EXPR_VAR &&
+                            ((pat->lo->u.call.name_len == 4 && !memcmp(pat->lo->u.call.name, "Some", 4)) ||
+                             (pat->lo->u.call.name_len == 2 && !memcmp(pat->lo->u.call.name, "Ok", 2)) ||
+                             (pat->lo->u.call.name_len == 3 && !memcmp(pat->lo->u.call.name, "Err", 3)))) {
+                            int vid = rs_find_enum_variant(sed, pat->lo->u.call.name, pat->lo->u.call.name_len);
+                            if (vid >= 0) {
+                                const char *mname = pat->lo->u.call.name;
+                                size_t mlen = pat->lo->u.call.name_len;
+                                RsExpr *bvar = pat->lo->u.call.args.items[0];
+                                RsExprList args = pat->lo->u.call.args;
+                                pat->lo->kind = RS_EXPR_PATH;
+                                pat->lo->u.path.type_name = sed->name;
+                                pat->lo->u.path.type_len = sed->name_len;
+                                pat->lo->u.path.member = mname;
+                                pat->lo->u.path.member_len = mlen;
+                                pat->lo->u.path.is_call = true;
+                                pat->lo->u.path.args = args;
+                                pat->lo->type = RS_TY_ENUM;
+                                pat->lo->struct_id = e->u.match_expr.subject->struct_id;
+                                pat->bind_name = bvar->u.var.name;
+                                pat->bind_len = bvar->u.var.len;
+                            }
+                        } else if (pat->lo->kind == RS_EXPR_VAR &&
+                                   pat->lo->u.var.len == 4 &&
+                                   !memcmp(pat->lo->u.var.name, "None", 4) &&
+                                   rs_find_enum_variant(sed, "None", 4) >= 0) {
+                            pat->lo->kind = RS_EXPR_PATH;
+                            pat->lo->u.path.type_name = sed->name;
+                            pat->lo->u.path.type_len = sed->name_len;
+                            pat->lo->u.path.member = "None";
+                            pat->lo->u.path.member_len = 4;
+                            pat->lo->u.path.is_call = false;
+                            pat->lo->type = RS_TY_ENUM;
+                            pat->lo->struct_id = e->u.match_expr.subject->struct_id;
+                        }
+                    }
                     if (pat->bind_name && pat->lo && pat->lo->kind == RS_EXPR_PATH) {
                         int eid = rs_find_enum(ctx->mod, pat->lo->u.path.type_name, pat->lo->u.path.type_len);
                         if (eid < 0) {
@@ -571,8 +613,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                                    (int)pat->lo->u.path.member_len, pat->lo->u.path.member);
                         }
                         const RsEnumVariant *ev = &ctx->mod->enums[eid].variants[vid];
-                        push_sym(ctx, pat->bind_name, pat->bind_len, false,
-                                 ev->payload_type, ev->payload_struct_id, pat->lo->span);
+                        if (!(pat->bind_len == 1 && pat->bind_name[0] == '_')) {
+                            push_sym(ctx, pat->bind_name, pat->bind_len, false,
+                                     ev->payload_type, ev->payload_struct_id, pat->lo->span);
+                        }
                     } else if (pat->lo && pat->lo->kind == RS_EXPR_ARRAY_LIT &&
                                (e->u.match_expr.subject->type == RS_TY_ARRAY ||
                                 e->u.match_expr.subject->type == RS_TY_SLICE)) {
