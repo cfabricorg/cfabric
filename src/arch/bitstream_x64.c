@@ -166,15 +166,22 @@ static inline void e64(uint64_t v) {
 }
 
 static inline void x_movabs_opcode(int dst);
-static void record_xfix(uint32_t kind, uint32_t target_id) {
-    if (s_fix_cnt == s_fix_capacity) {
-        size_t capacity = s_fix_capacity ? 2 * s_fix_capacity : 1024;
-        if (capacity > SIZE_MAX / sizeof(*s_fixups)) cf_die(0, "x86-64 fixup overflow");
-        X64Fixup *fixups = realloc(s_fixups, capacity * sizeof(*fixups));
-        if (!fixups) cf_die(0, "cannot grow x86-64 fixup table");
-        s_fixups = fixups;
-        s_fix_capacity = capacity;
+static void reserve_xfix(size_t need) {
+    if (need <= s_fix_capacity) return;
+    size_t capacity = s_fix_capacity ? s_fix_capacity : 1024;
+    while (capacity < need) {
+        if (capacity > SIZE_MAX / 2) cf_die(0, "x86-64 fixup overflow");
+        capacity *= 2;
     }
+    if (capacity > SIZE_MAX / sizeof(*s_fixups)) cf_die(0, "x86-64 fixup overflow");
+    X64Fixup *fixups = realloc(s_fixups, capacity * sizeof(*fixups));
+    if (!fixups) cf_die(0, "cannot grow x86-64 fixup table");
+    s_fixups = fixups;
+    s_fix_capacity = capacity;
+}
+
+static void record_xfix(uint32_t kind, uint32_t target_id) {
+    reserve_xfix((size_t)s_fix_cnt + 1);
     X64Fixup *fix = &s_fixups[s_fix_cnt++];
     fix->patch_off = s_off;
     fix->kind = kind;
@@ -397,7 +404,7 @@ static void x_mov_extern(int dst, ExternFn *ef) {
             if (s_image) {
                 /* External data lives in a GOT slot bound by the image writer;
                  * load the pointer through RIP-relative addressing. */
-                if (s_fix_cnt >= MAX_FIXUPS) cf_die(0, "x86-64 fixup overflow");
+                reserve_xfix((size_t)s_fix_cnt + 1);
                 rex(true, dst, 0, 0);
                 eb(0x8B);
                 eb((uint8_t)(0x05u | ((dst & 7) << 3)));
@@ -3750,10 +3757,6 @@ int cf_x64_link_objects(void *const *objects, int count, const char *out_path,
             merged_fix[nfix++] = fx;
         }
     }
-    if (nfix > MAX_FIXUPS) {
-        fprintf(stderr, "cfabric: x86-64 merged fixup overflow\n");
-        return 1;
-    }
 
     uint8_t *save_jit_buf = g_cf.jit_buf;
     uint32_t save_jit_len = g_cf.jit_len;
@@ -3828,6 +3831,7 @@ int cf_x64_link_objects(void *const *objects, int count, const char *out_path,
     g_cf.global_count = fake_globals;
     g_cf.main_core_id = main_idx;
     g_cf.init_core_id = init_idx;
+    reserve_xfix(nfix);
     for (uint32_t i = 0; i < nfix; i++) s_fixups[i] = merged_fix[i];
     s_fix_cnt = nfix;
 
