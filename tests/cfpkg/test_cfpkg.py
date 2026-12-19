@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cfpkg M0/M1 tests: CLI skeleton, TOML/selftest, manifest/build/run."""
+"""cfpkg tests: CLI, manifest/build/run, deps/tests/targets, workspaces/cache, cargo import."""
 import os
 import re
 import shutil
@@ -62,7 +62,7 @@ def test_help():
 
 
 def test_help_command():
-    for command in ("new", "init", "build", "run", "check", "test", "clean"):
+    for command in ("new", "init", "build", "run", "check", "test", "clean", "import-cargo"):
         res = run([command, "--help"])
         assert res.returncode == 0, f"{command} --help failed: {res.stderr!r}"
         assert res.stdout.startswith(f"Usage: cfpkg {command}"), res.stdout
@@ -795,6 +795,238 @@ def test_workspaces():
         assert not (tmp / "target").exists()
 
 
+def test_import_cargo_basic():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        lib = tmp / "lib"
+        (lib / "src").mkdir(parents=True)
+        lib_cargo = (
+            "[package]\n"
+            'name = "shared"\n'
+            'version = "0.1.0"\n'
+            'edition = "2021"\n'
+            "\n"
+            "[lib]\n"
+            'path = "src/lib.rs"\n'
+        )
+        (lib / "Cargo.toml").write_text(lib_cargo)
+        (lib / "src" / "lib.rs").write_text("pub fn value() -> i32 { 40 }\n")
+
+        app = tmp / "app"
+        (app / "src").mkdir(parents=True)
+        app_cargo = (
+            "[package]\n"
+            'name = "demo-app"\n'
+            'version = "0.2.0"\n'
+            'edition = "2021"\n'
+            "\n"
+            "[dependencies]\n"
+            'shared = { path = "../lib", version = "0.1.0" }\n'
+            "\n"
+            "[dev-dependencies]\n"
+            'shared = { path = "../lib" }\n'
+            "\n"
+            "[features]\n"
+            'default = ["extra"]\n'
+            "extra = []\n"
+            "\n"
+            "[profile.dev]\n"
+            "debug = true\n"
+        )
+        (app / "Cargo.toml").write_text(app_cargo)
+        main_rs = (
+            "use shared::value;\n"
+            'fn main() -> i32 { println!("{}", value() + 2); 0 }\n'
+        )
+        (app / "src" / "main.rs").write_text(main_rs)
+
+        res = run(["import-cargo", "--dry-run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "===" in res.stdout
+        assert '[package]' in res.stdout
+        assert 'name = "demo-app"' in res.stdout
+        assert 'version = "0.2.0"' in res.stdout
+        assert 'kind = "bin"' in res.stdout
+        assert '[[bin]]' in res.stdout
+        assert 'path = "src/main.rs"' in res.stdout
+        assert 'shared = { path = "../lib" }' in res.stdout
+        assert "[dev-dependencies]" in res.stdout
+        assert "[features]" in res.stdout
+        assert "[profile.dev]" in res.stdout
+        assert "debug = true" in res.stdout
+        assert "ignored package.edition" in res.stderr
+        assert "ignored version field for path dependency" in res.stderr
+        assert not (app / "cfabric.toml").exists()
+        assert (app / "Cargo.toml").read_text() == app_cargo
+        assert (app / "src" / "main.rs").read_text() == main_rs
+
+        # Convert the library manifest explicitly and the app package.
+        res = run(["import-cargo"], cwd=lib)
+        assert res.returncode == 0, res.stderr
+        assert "Wrote " in res.stdout
+        lib_cfabric = (lib / "cfabric.toml").read_text()
+        assert 'name = "shared"' in lib_cfabric
+        assert 'kind = "lib"' in lib_cfabric
+        assert '[lib]' in lib_cfabric
+        assert 'path = "src/lib.rs"' in lib_cfabric
+        assert (lib / "Cargo.toml").read_text() == lib_cargo
+
+        res = run(["import-cargo", "Cargo.toml"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        manifest = (app / "cfabric.toml").read_text()
+        assert 'name = "demo-app"' in manifest
+        assert "shared = { path = \"../lib\" }" in manifest
+
+        # Refuses to overwrite without --force; --force rewrites.
+        res = run(["import-cargo"], cwd=app)
+        assert res.returncode != 0
+        assert "already exists (use --force to overwrite)" in res.stderr
+        res = run(["import-cargo", "--force"], cwd=app)
+        assert res.returncode == 0, res.stderr
+
+        # The generated manifests are directly buildable and runnable.
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+        # Error cases.
+        res = run(["import-cargo", "--bogus"], cwd=app)
+        assert res.returncode == 2
+        assert "unknown option '--bogus'" in res.stderr
+        res = run(["import-cargo", "one", "two"], cwd=app)
+        assert res.returncode == 2
+        assert "unexpected argument 'two'" in res.stderr
+        res = run(["import-cargo"], cwd=tmp)
+        assert res.returncode != 0
+        assert "could not find Cargo.toml" in res.stderr
+
+
+def test_import_cargo_workspace():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "Cargo.toml").write_text(
+            "[workspace]\n"
+            'members = ["crates/*"]\n'
+            'exclude = ["crates/old"]\n'
+            "\n"
+            "[workspace.package]\n"
+            'version = "0.3.0"\n'
+            "\n"
+            "[workspace.dependencies]\n"
+            'shared = { path = "crates/shared" }\n'
+        )
+        shared = tmp / "crates" / "shared"
+        app = tmp / "crates" / "app"
+        old = tmp / "crates" / "old"
+        for d in (shared, app, old):
+            (d / "src").mkdir(parents=True)
+        (shared / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "shared"\n'
+            "version = { workspace = true }\n"
+            "\n"
+            "[lib]\n"
+            'path = "src/lib.rs"\n'
+        )
+        (shared / "src" / "lib.rs").write_text("pub fn answer() -> i32 { 41 }\n")
+        (app / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "app"\n'
+            "version = { workspace = true }\n"
+            "\n"
+            "[dependencies]\n"
+            "shared = { workspace = true }\n"
+        )
+        (app / "src" / "main.rs").write_text(
+            "use shared::answer;\n"
+            'fn main() -> i32 { println!("{}", answer() + 1); 0 }\n'
+        )
+        (old / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "old"\n'
+            'version = "0.1.0"\n'
+        )
+        (old / "src" / "main.rs").write_text("fn main() -> i32 { 0 }\n")
+
+        res = run(["import-cargo", "--workspace"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        root = (tmp / "cfabric.toml").read_text()
+        assert "[workspace]" in root
+        assert 'members = ["crates/*"]' in root
+        assert 'exclude = ["crates/old"]' in root
+        assert root.count("Generated by cfpkg import-cargo") == 1
+        assert (app / "cfabric.toml").is_file()
+        assert (shared / "cfabric.toml").is_file()
+        assert not (old / "cfabric.toml").exists()
+        app_manifest = (app / "cfabric.toml").read_text()
+        assert 'version = "0.3.0"' in app_manifest
+        assert 'shared = { path = "../shared" }' in app_manifest
+        shared_manifest = (shared / "cfabric.toml").read_text()
+        assert 'version = "0.3.0"' in shared_manifest
+        assert 'kind = "lib"' in shared_manifest
+
+        res = run(["run", "-p", "app"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+        # Virtual workspace requires --workspace.
+        for d in (app / "cfabric.toml", shared / "cfabric.toml"):
+            d.unlink()
+        (tmp / "cfabric.toml").unlink()
+        res = run(["import-cargo"], cwd=tmp)
+        assert res.returncode != 0
+        assert "virtual Cargo workspace" in res.stderr
+        assert "--workspace" in res.stderr
+
+
+def test_import_cargo_unsupported_and_best_effort():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "src").mkdir()
+        (tmp / "src" / "main.rs").write_text("fn main() -> i32 { 0 }\n")
+        (tmp / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "netapp"\n'
+            'version = "0.1.0"\n'
+            "\n"
+            "[dependencies]\n"
+            'serde = "1.0"\n'
+            'gitdep = { git = "https://example.com/gitdep.git" }\n'
+            'local = { path = "../local" }\n'
+            "\n"
+            "[dev-dependencies]\n"
+            'tokio = "1"\n'
+            "\n"
+            "[build-dependencies]\n"
+            'cc = "1"\n'
+        )
+        cargo_before = (tmp / "Cargo.toml").read_text()
+        res = run(["import-cargo"], cwd=tmp)
+        assert res.returncode != 0
+        assert "crates.io dependency 'serde' is not supported" in res.stderr
+        assert "git dependencies are not supported" in res.stderr
+        assert "crates.io dependency 'tokio' is not supported" in res.stderr
+        assert "build-dependencies are not supported" in res.stderr
+        assert not (tmp / "cfabric.toml").exists()
+
+        res = run(["import-cargo", "--dry-run", "--best-effort"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert '# serde = "1.0"  # TODO:' in res.stdout
+        assert '# gitdep = { ... }  # TODO:' in res.stdout
+        assert 'local = { path = "../local" }' in res.stdout
+        assert '# tokio = "1"  # TODO:' in res.stdout
+        assert "# TODO: build-dependencies are not supported yet" in res.stdout
+        assert "warning:" in res.stderr
+        assert not (tmp / "cfabric.toml").exists()
+
+        res = run(["import-cargo", "--best-effort"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        manifest = (tmp / "cfabric.toml").read_text()
+        assert "Best-effort conversion" in manifest
+        assert '# serde = "1.0"  # TODO:' in manifest
+        assert (tmp / "Cargo.toml").read_text() == cargo_before
+
+
 def test_profile_options():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -884,6 +1116,9 @@ def main():
         test_targets_wasm_and_verilog,
         test_cache_lockfile_and_dep_rebuild,
         test_workspaces,
+        test_import_cargo_basic,
+        test_import_cargo_workspace,
+        test_import_cargo_unsupported_and_best_effort,
         test_profile_options,
         test_language_without_provider,
         test_cfabric_override_and_run_args,

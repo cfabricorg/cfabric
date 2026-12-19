@@ -1,5 +1,6 @@
 #include "cfpkg.h"
 #include "commands.h"
+#include "import_cargo.h"
 #include "provider.h"
 #include "provider_rust.h"
 
@@ -17,6 +18,7 @@ static void print_help(FILE *out) {
           "  check            Type-check the package without building an artifact\n"
           "  test             Build and run the package's tests\n"
           "  clean            Remove the package's target directory\n"
+          "  import-cargo     Convert a Cargo.toml manifest to cfabric.toml\n"
           "  help             Show this help\n"
           "  version          Print the cfpkg version\n"
           "\n"
@@ -62,6 +64,7 @@ int main(int argc, char **argv) {
     if (!strcmp(arg, "check")) return cfpkg_cmd_check(argc, argv, argv[0]);
     if (!strcmp(arg, "test")) return cfpkg_cmd_test(argc, argv, argv[0]);
     if (!strcmp(arg, "clean")) return cfpkg_cmd_clean(argc, argv);
+    if (!strcmp(arg, "import-cargo")) return cfpkg_cmd_import_cargo(argc, argv);
     if (arg[0] == '-') {
         fprintf(stderr, "cfpkg: error: unknown option '%s'\n"
                         "Try 'cfpkg --help'.\n",

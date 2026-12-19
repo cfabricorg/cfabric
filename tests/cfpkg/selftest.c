@@ -787,6 +787,34 @@ static void test_manifest(void) {
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \n",
                   "expected a value", 3);
 
+    CfPkgManifest *devdeps = MANIFEST_OK(
+        "[package]\n"
+        "name = \"devdeps\"\n"
+        "version = \"0.1.0\"\n"
+        "language = \"rust\"\n"
+        "[dependencies]\n"
+        "liba = { path = \"../liba\" }\n"
+        "[dev-dependencies]\n"
+        "libb = { path = \"../libb\" }\n");
+    if (devdeps) {
+        CHECK(devdeps->dependency_count == 1);
+        CHECK(devdeps->dev_dependency_count == 1);
+        if (devdeps->dependency_count == 1)
+            CHECK_STRING(devdeps->dependencies[0].name, 4, "liba");
+        if (devdeps->dev_dependency_count == 1) {
+            CHECK_STRING(devdeps->dev_dependencies[0].name, 4, "libb");
+            CHECK_STRING(devdeps->dev_dependencies[0].path, 7, "../libb");
+        }
+    }
+    cfpkg_manifest_free(devdeps);
+    MANIFEST_FAIL("[package]\n"
+                  "name = \"devdeps\"\n"
+                  "version = \"0.1.0\"\n"
+                  "language = \"rust\"\n"
+                  "[dev-dependencies]\n"
+                  "libb = { path = \"../libb\", version = \"1\" }\n",
+                  "unknown key 'dev-dependencies.libb.version'", 6);
+
     CfPkgManifest *ws = MANIFEST_OK(
         "[workspace]\n"
         "members = [\"crates/*\", \"tools/app\"]\n"

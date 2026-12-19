@@ -620,7 +620,7 @@ static char *crate_ident_dup(const char *package_name) {
 
 static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                           CfPkgManifest *manifest, int is_root,
-                          int *out_index) {
+                          int include_dev, int *out_index) {
     GraphStorage *gs = &pkg->graph_storage;
     for (size_t i = 0; i < gs->node_count; i++) {
         if (!strcmp(gs->nodes[i].root, root_abs)) {
@@ -688,7 +688,9 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
     node->manifest = manifest;
     gs->states[index] = 1; /* visiting */
 
-    size_t dep_count = manifest->dependency_count;
+    size_t regular_deps = manifest->dependency_count;
+    size_t dep_count = regular_deps;
+    if (is_root && include_dev) dep_count += manifest->dev_dependency_count;
     const char **dep_names = dep_count
                                  ? (const char **)calloc(dep_count,
                                                          sizeof(*dep_names))
@@ -698,7 +700,9 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         return 1;
     }
     for (size_t i = 0; i < dep_count; i++) {
-        const CfPkgDependency *dep = &manifest->dependencies[i];
+        const CfPkgDependency *dep = i < regular_deps
+                                         ? &manifest->dependencies[i]
+                                         : &manifest->dev_dependencies[i - regular_deps];
         char *dep_root = resolve_relative_path(root_abs, dep->path);
         if (!dep_root) {
             errorf("out of memory");
@@ -834,7 +838,7 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                 gs->owned_cap = cap;
             }
             gs->owned[gs->owned_count++] = dep_manifest;
-            if (graph_add_node(pkg, dep_root, dep_manifest, 0, &dep_index) != 0) {
+            if (graph_add_node(pkg, dep_root, dep_manifest, 0, 0, &dep_index) != 0) {
                 free(dep_manifest_path);
                 free(dep_root);
                 free(dep_names);
@@ -855,14 +859,14 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
     return 0;
 }
 
-static int build_package_graph(LoadedPackage *pkg) {
+static int build_package_graph(LoadedPackage *pkg, int include_dev) {
     char *root_abs = normalize_abs_path(pkg->root);
     if (!root_abs) {
         errorf("out of memory");
         return 1;
     }
     int root_index = -1;
-    int status = graph_add_node(pkg, root_abs, pkg->manifest, 1, &root_index);
+    int status = graph_add_node(pkg, root_abs, pkg->manifest, 1, include_dev, &root_index);
     free(root_abs);
     if (status != 0) return 1;
     pkg->graph.nodes = pkg->graph_storage.nodes;
@@ -1603,7 +1607,7 @@ static int write_workspace_lockfile(const char *ws_root_abs, char *error,
             chdir(cwd);
             break;
         }
-        if (build_package_graph(&member) != 0) {
+        if (build_package_graph(&member, 1) != 0) {
             status = -1;
             free_loaded(&member);
             chdir(cwd);
@@ -2086,10 +2090,10 @@ static int do_build(const CfPkgManifest *manifest,
 static int prepare_build(const BuildOptions *opts, const char *argv0,
                          LoadedPackage *pkg, CfPkgProfile *profile,
                          const CfPkgTarget **target_out, FeatureSet *features,
-                         char **cfabric_path) {
+                         char **cfabric_path, int include_dev) {
     if (load_package(pkg) != 0) return 1;
     char error[512];
-    if (build_package_graph(pkg) != 0) {
+    if (build_package_graph(pkg, include_dev) != 0) {
         free_loaded(pkg);
         return 1;
     }
@@ -2142,7 +2146,7 @@ static int single_build(const BuildOptions *opts, const char *argv0) {
     FeatureSet features;
     char *cfabric_path = NULL;
     int status = prepare_build(opts, argv0, &pkg, &profile, &target,
-                               &features, &cfabric_path);
+                               &features, &cfabric_path, 0);
     if (status != 0) return status;
     status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
                       target, &features, cfabric_path, 0, 0, NULL);
@@ -2228,7 +2232,7 @@ static int single_run(int argc, char **argv, const BuildOptions *opts,
     FeatureSet features;
     char *cfabric_path = NULL;
     int status = prepare_build(opts, argv0, &pkg, &profile, &target,
-                               &features, &cfabric_path);
+                               &features, &cfabric_path, 0);
     if (status != 0) return status;
     char *artifact = NULL;
     status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
@@ -2375,7 +2379,7 @@ static int single_check(const BuildOptions *opts, const char *argv0) {
     FeatureSet features;
     char *cfabric_path = NULL;
     int status = prepare_build(opts, argv0, &pkg, &profile, &target,
-                               &features, &cfabric_path);
+                               &features, &cfabric_path, 0);
     if (status != 0) return status;
     status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
                       target, &features, cfabric_path, 1, 0, NULL);
@@ -2391,7 +2395,7 @@ static int single_test(const BuildOptions *opts, const char *argv0) {
     FeatureSet features;
     char *cfabric_path = NULL;
     int status = prepare_build(opts, argv0, &pkg, &profile, &target,
-                               &features, &cfabric_path);
+                               &features, &cfabric_path, 1);
     if (status != 0) return status;
     const char *backend = target->backend ? target->backend : "native";
     if (strcmp(backend, "native") != 0) {

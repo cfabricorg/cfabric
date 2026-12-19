@@ -49,6 +49,8 @@ typedef struct CfPkgManifest {
     char *lib_path;
     CfPkgDependency *dependencies;
     size_t dependency_count;
+    CfPkgDependency *dev_dependencies;
+    size_t dev_dependency_count;
     CfPkgFeature *features;
     size_t feature_count;
     CfPkgTarget *targets;

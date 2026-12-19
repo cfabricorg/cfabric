@@ -425,51 +425,56 @@ static int validate_lib(Ctx *ctx, const CfPkgTomlValue *root,
 }
 
 static int validate_dependencies(Ctx *ctx, const CfPkgTomlValue *root,
-                                 CfPkgManifest *manifest) {
-    CfPkgTomlEntry *deps_entry = find_entry(root, "dependencies");
+                                 const char *table_key,
+                                 CfPkgDependency **out_deps,
+                                 size_t *out_count) {
+    CfPkgTomlEntry *deps_entry = find_entry(root, table_key);
+    *out_deps = NULL;
+    *out_count = 0;
     if (!deps_entry) return 1;
     if (deps_entry->value->kind != CFPKG_TOML_TABLE) {
         fail(ctx, deps_entry->line, deps_entry->column,
-             "dependencies must be a table");
+             "%s must be a table", table_key);
         return 0;
     }
     const CfPkgTomlValue *deps = deps_entry->value;
     if (!deps->as.table.count) return 1;
-    manifest->dependencies = (CfPkgDependency *)calloc(
-        deps->as.table.count, sizeof(*manifest->dependencies));
-    if (!manifest->dependencies) {
+    CfPkgDependency *list = (CfPkgDependency *)calloc(deps->as.table.count,
+                                                       sizeof(*list));
+    if (!list) {
         fail(ctx, 1, 1, "out of memory");
         return 0;
     }
+    size_t count = 0;
     for (size_t i = 0; i < deps->as.table.count; i++) {
         CfPkgTomlEntry *entry = &deps->as.table.entries[i];
         char *dep_name = dup_string(entry->key, entry->key_len);
         if (!dep_name) {
             fail(ctx, 1, 1, "out of memory");
-            return 0;
+            goto fail_cleanup;
         }
         if (!cfpkg_valid_package_name(dep_name)) {
             fail(ctx, entry->line, entry->column,
                  "invalid dependency name '%.*s'", (int)entry->key_len,
                  entry->key);
             free(dep_name);
-            return 0;
+            goto fail_cleanup;
         }
         if (entry->value->kind != CFPKG_TOML_TABLE) {
             fail(ctx, entry->line, entry->column,
                  "dependency '%s' must be a table with a path key", dep_name);
             free(dep_name);
-            return 0;
+            goto fail_cleanup;
         }
         const CfPkgTomlValue *dep = entry->value;
         for (size_t j = 0; j < dep->as.table.count; j++) {
             CfPkgTomlEntry *field = &dep->as.table.entries[j];
             if (!(field->key_len == 4 && !memcmp(field->key, "path", 4))) {
                 fail(ctx, field->line, field->column,
-                     "unknown key 'dependencies.%s.%.*s' (only path dependencies are supported)",
-                     dep_name, (int)field->key_len, field->key);
+                     "unknown key '%s.%s.%.*s' (only path dependencies are supported)",
+                     table_key, dep_name, (int)field->key_len, field->key);
                 free(dep_name);
-                return 0;
+                goto fail_cleanup;
             }
         }
         CfPkgTomlEntry *path_entry = find_entry(dep, "path");
@@ -477,27 +482,36 @@ static int validate_dependencies(Ctx *ctx, const CfPkgTomlValue *root,
             fail(ctx, entry->line, entry->column,
                  "dependency '%s' is missing a path", dep_name);
             free(dep_name);
-            return 0;
+            goto fail_cleanup;
         }
         char *path = take_string(ctx, path_entry->value,
                                  "dependency path");
         if (!path) {
             free(dep_name);
-            return 0;
+            goto fail_cleanup;
         }
         if (!path[0]) {
             fail(ctx, path_entry->value->line, path_entry->value->column,
                  "dependency '%s' has an empty path", dep_name);
             free(dep_name);
             free(path);
-            return 0;
+            goto fail_cleanup;
         }
-        CfPkgDependency *slot =
-            &manifest->dependencies[manifest->dependency_count++];
-        slot->name = dep_name;
-        slot->path = path;
+        list[count].name = dep_name;
+        list[count].path = path;
+        count++;
     }
+    *out_deps = list;
+    *out_count = count;
     return 1;
+
+fail_cleanup:
+    for (size_t i = 0; i < count; i++) {
+        free(list[i].name);
+        free(list[i].path);
+    }
+    free(list);
+    return 0;
 }
 
 static int validate_profile_table(Ctx *ctx, const char *profile_name,
@@ -971,9 +985,9 @@ int cfpkg_manifest_parse(const char *source, size_t length,
         return -1;
     }
     static const char *allowed_root[] = {"package", "bin", "lib",
-                                         "dependencies", "features",
-                                         "profile", "target", "workspace",
-                                         NULL};
+                                         "dependencies", "dev-dependencies",
+                                         "features", "profile", "target",
+                                         "workspace", NULL};
     for (size_t i = 0; i < root->as.table.count && !ctx.failed; i++) {
         CfPkgTomlEntry *entry = &root->as.table.entries[i];
         int ok = 0;
@@ -1018,7 +1032,13 @@ int cfpkg_manifest_parse(const char *source, size_t length,
             }
         }
         if (!ctx.failed)
-            validate_dependencies(&ctx, root, manifest);
+            validate_dependencies(&ctx, root, "dependencies",
+                                  &manifest->dependencies,
+                                  &manifest->dependency_count);
+        if (!ctx.failed)
+            validate_dependencies(&ctx, root, "dev-dependencies",
+                                  &manifest->dev_dependencies,
+                                  &manifest->dev_dependency_count);
         if (!ctx.failed)
             validate_features(&ctx, root, manifest);
         if (!ctx.failed)
@@ -1060,6 +1080,11 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
         free(manifest->dependencies[i].path);
     }
     free(manifest->dependencies);
+    for (size_t i = 0; i < manifest->dev_dependency_count; i++) {
+        free(manifest->dev_dependencies[i].name);
+        free(manifest->dev_dependencies[i].path);
+    }
+    free(manifest->dev_dependencies);
     for (size_t i = 0; i < manifest->feature_count; i++) {
         free(manifest->features[i].name);
         for (size_t j = 0; j < manifest->features[i].member_count; j++)
