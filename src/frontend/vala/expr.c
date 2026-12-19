@@ -327,7 +327,11 @@ static VExpr signal_access(VParser *p, VExpr receiver, VNativeSignal signal) {
 static VExpr initialize_struct(VParser *p, uint16_t record, VExpr value) {
     if (!vala_take(p, '{')) return value;
     uint32_t count = p->unit->records[record].field_count;
-    bool initialized[count ? count : 1];
+    /* Native aliases take the field count from the C frontend, so this stays a
+     * bound check rather than an assumption. */
+    if (count > V_MAX_RECORD_FIELDS)
+        cf_die(vala_line(p), "Vala: too many fields in one type (max %d)", V_MAX_RECORD_FIELDS);
+    bool initialized[V_MAX_RECORD_FIELDS];
     memset(initialized, 0, sizeof(initialized));
     VTemporary temporary;
     track_temporary(p, &temporary, &value);

@@ -110,14 +110,19 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
     }
 
     const char *base = request->target_dir ? request->target_dir : "target";
-    size_t base_len = strlen(base);
-    char graph_path[base_len + sizeof("/cfg/rust-crates.txt")];
+    /* Fixed buffers: the target directory is user input, so it must not decide
+     * a stack frame size.  An over-long path is an error. */
+    char graph_path[CFPKG_PATH_MAX];
     int use_graph = graph && graph->node_count > 0;
     if (use_graph) {
-        char cfg_dir[base_len + sizeof("/cfg")];
-        snprintf(cfg_dir, sizeof(cfg_dir), "%s/cfg", base);
+        char cfg_dir[CFPKG_PATH_MAX];
+        if ((size_t)snprintf(cfg_dir, sizeof(cfg_dir), "%s/cfg", base) >= sizeof(cfg_dir) ||
+            (size_t)snprintf(graph_path, sizeof(graph_path), "%s/cfg/rust-crates.txt", base) >=
+                sizeof(graph_path)) {
+            if (error && error_size) snprintf(error, error_size, "target directory path is too long");
+            return 1;
+        }
         if (cfpkg_mkdir_p(cfg_dir, error, error_size) != 0) return 1;
-        snprintf(graph_path, sizeof(graph_path), "%s/cfg/rust-crates.txt", base);
         if (write_crate_graph(graph, graph_path, error, error_size) != 0)
             return 1;
     }

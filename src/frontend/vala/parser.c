@@ -1542,6 +1542,8 @@ static void declare_member(VParser *p, VRecord *record, VAttributes attr, uint16
         }
         vala_expect(p, ';', "';' after field declaration");
     }
+    if (record->field_count == V_MAX_RECORD_FIELDS)
+        cf_die(vala_line(p), "Vala: too many fields in one type (max %d)", V_MAX_RECORD_FIELDS);
     p->unit->fields = vala_grow(p->unit->fields, &p->unit->field_capacity,
                                sizeof(*p->unit->fields), p->unit->field_count + 1);
     p->unit->fields[p->unit->field_count++] = field;

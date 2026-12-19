@@ -1097,9 +1097,9 @@ static bool verify(const CfCheckedFunction *fn, CfCheckedScratch *scratch,
 
 static __attribute__((noinline)) bool verify_borrows(const CfCheckedFunction *fn, CfCheckedScratch *scratch,
                                                      CleanupFacts *cleanup, CfCheckedError *error) {
-    /* Structure validation diagnoses malformed counts before accessing inputs. */
-    unsigned blocks = fn->block_count > 0 && fn->block_count <= CF_CHECKED_MAX_BLOCKS ? fn->block_count : 1;
-    BorrowState inputs[blocks];
+    /* Structure validation diagnoses malformed counts before accessing inputs,
+     * so the array is a fixed maximum rather than a count-sized frame. */
+    BorrowState inputs[CF_CHECKED_MAX_BLOCKS];
     BorrowFacts borrows = {.inputs = inputs};
     return verify(fn, scratch, cleanup, &borrows, error);
 }

@@ -69,6 +69,9 @@ typedef struct {
 #define VP(base_type) ((VType){.base = (base_type), .stars = 1})
 #define V_NO_RECORD UINT16_MAX
 #define V_MAX_ARRAY_RANK 16
+/* Fields in one record/class.  Bounded so the per-field initializer bitmap is
+ * a fixed stack array instead of a count-sized one. */
+#define V_MAX_RECORD_FIELDS 512
 /* Imported VAPI functions occupy declarations without requiring an IR core. */
 #define V_MAX_FUNCTIONS (MAX_CORES + MAX_EXTERNS)
 enum { V_FUNCTION_BUCKETS = 512 };

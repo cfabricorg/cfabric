@@ -3,6 +3,10 @@
 
 #include <stddef.h>
 
+/* Longest path cfpkg builds in a fixed buffer.  Paths longer than this are
+ * rejected instead of sizing a stack frame from user input. */
+#define CFPKG_PATH_MAX 4096
+
 /* Reads a whole file and appends a NUL terminator. Caller frees *data. */
 int cfpkg_read_file(const char *path, char **data, size_t *length,
                     char *error, size_t error_size);
