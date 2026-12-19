@@ -704,10 +704,46 @@ static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, in
     return format_string(p, map ? "{%s}" : "[%s]", args, 4, at);
 }
 
+/* Keep messages containing only literal text and decimal int constants in
+ * static storage. In particular, repeated failures in a shared library
+ * should not retain an identical error and formatted string until unload. */
+static VValue literal_interpolation(VParser *p, const VInterpolation *parts) {
+    size_t size = 0;
+    const char *format = parts->format;
+    for (unsigned i = 3; i < parts->count; i++, format += 2) {
+        VValue arg = parts->args[i];
+        const Node *node = &g_cf.nodes[arg.wire];
+        if (format[0] != '%') return (VValue){0};
+        if (format[1] == 's' && node->op == OP_STR_ADDR && !arg.string_size)
+            size += strlen(g_cf.str_pool + node->imm);
+        else if (format[1] == 'd' && node->op == OP_CONST && arg.type == VT_INT)
+            size += snprintf(NULL, 0, "%d", (int32_t)g_cf.consts[node->imm]);
+        else return (VValue){0};
+    }
+    if (*format) return (VValue){0};
+    uint32_t offset = cf_reserve_literal(size + 1);
+    char *out = g_cf.str_pool + offset;
+    for (unsigned i = 3; i < parts->count; i++) {
+        const Node *node = &g_cf.nodes[parts->args[i].wire];
+        if (node->op == OP_STR_ADDR) {
+            const char *text = g_cf.str_pool + node->imm;
+            size_t length = strlen(text);
+            memcpy(out, text, length);
+            out += length;
+        } else {
+            size_t remaining = size + 1 - (size_t)(out - (g_cf.str_pool + offset));
+            out += snprintf(out, remaining, "%d", (int32_t)g_cf.consts[node->imm]);
+        }
+    }
+    *out = 0;
+    return literal(p, offset);
+}
+
 static VValue flush_interpolation(VParser *p, VInterpolation *parts, VValue prefix, int at) {
     if (parts->count == 3) return prefix;
     parts->format[parts->format_len] = '\0';
-    VValue text = format_string(p, parts->format, parts->args, parts->count, at);
+    VValue text = literal_interpolation(p, parts);
+    if (!text.type) text = format_string(p, parts->format, parts->args, parts->count, at);
     parts->count = 3;
     parts->format_len = 0;
     return prefix.type ? concatenate_strings(p, prefix, text, at) : text;

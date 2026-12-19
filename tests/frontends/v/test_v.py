@@ -4646,6 +4646,13 @@ def test_c_exports():
         provider.write_text("""
 module native_api
 
+const limit = 4096
+
+@[export: 'cf_v_limit']
+fn limit_message() &char {
+    return &char('limit: ${limit} pixels'.str)
+}
+
 @[export: 'cf_v_add']
 pub fn add(a int, b int) int { return a + b }
 
@@ -4692,6 +4699,7 @@ fn alloc_bytes(size int) &u8 {
 #include <stdlib.h>
 #include <string.h>
 
+const char *cf_v_limit(void);
 int cf_v_add(int a, int b);
 bool cf_v_toggle(bool value);
 double cf_v_affine(float gain, int delta, double base);
@@ -4702,6 +4710,7 @@ unsigned char *cf_v_alloc_bytes(int size);
 
 int main(void) {
     int payload = 42;
+    assert(strcmp(cf_v_limit(), "limit: 4096 pixels") == 0);
     assert(cf_v_add(-8, 50) == 42);
     assert(cf_v_toggle(false) && !cf_v_toggle(true));
     assert(cf_v_affine(1.25f, 4, 0.5) == 5.5);
