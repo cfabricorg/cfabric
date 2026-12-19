@@ -225,6 +225,11 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
                                tpl->fields[i].type_param_len) == 0) {
                         inst.fields[i].type = args[k];
                         inst.fields[i].struct_id = arg_sids[k];
+                        if (args[k] == RS_TY_ARRAY) {
+                            inst.fields[i].elem_type = s_last_arg_elem_types[k];
+                            inst.fields[i].elem_struct_id = s_last_arg_elem_sids[k];
+                            inst.fields[i].array_len = s_last_arg_arr_lens[k];
+                        }
                         inst.fields[i].type_param = NULL;
                         inst.fields[i].type_param_len = 0;
                         break;

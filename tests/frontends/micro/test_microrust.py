@@ -2062,6 +2062,42 @@ def test_bare_prelude_match_patterns():
     """, expect_out="42")
 
 
+def test_arrayvec_end_to_end():
+    run_rs("""
+        struct ArrayVec<A> {
+            len: usize,
+            data: A,
+        }
+        impl<A> ArrayVec<A> {
+            fn new() -> Self {
+                Self { len: 0, data: A::default() }
+            }
+            fn len(&self) -> usize {
+                self.len
+            }
+            fn try_push(&mut self, val: A::Item) -> Option<A::Item> {
+                if self.len >= A::CAPACITY {
+                    return Some(val);
+                }
+                self.data[self.len] = val;
+                self.len += 1;
+                None
+            }
+            fn push(&mut self, val: A::Item) {
+                let x = self.try_push(val);
+                assert!(x.is_none(), "capacity overflow");
+            }
+        }
+        fn main() -> i32 {
+            let mut av: ArrayVec<[i32; 4]> = ArrayVec::<[i32; 4]>::new();
+            av.push(10);
+            av.push(32);
+            println!("{} {} {}", av.len(), av.data[0], av.data[1]);
+            0
+        }
+    """, expect_out="2 10 32")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2104,6 +2140,7 @@ def main():
     test_generic_trait_impl_instantiation()
     test_primitive_minmax_consts()
     test_bare_prelude_match_patterns()
+    test_arrayvec_end_to_end()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
