@@ -2651,6 +2651,12 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
             RsTok tp = expect(p, RS_TOK_ID);
             out[count].name = tp.text;
             out[count].len = tp.text_len;
+            if (match(p, RS_TOK_COLON)) {
+                while (cur(p)->kind != RS_TOK_COMMA &&
+                       cur(p)->kind != RS_TOK_GT &&
+                       cur(p)->kind != RS_TOK_EOF)
+                    advance(p);
+            }
         }
         count++;
         if (!match(p, RS_TOK_COMMA)) break;
@@ -3814,13 +3820,24 @@ static void parse_module_tree(RsModule *mod, int module_id) {
     if (module->parsed) return;
     module->parsed = 1;
     int saved_module = s_parse_module_id;
+    const char *prev_diag_path = s_mg_diag_path;
+    const char *prev_diag_source = s_mg_diag_source;
     s_parse_module_id = module_id;
+    if (module->path && module->source) {
+        s_mg_diag_path = module->path;
+        s_mg_diag_source = module->source;
+        cf_micro_diag_set_source("rust", module->path, module->source);
+    }
     RsParser p;
     memset(&p, 0, sizeof(p));
     p.mod = mod;
     rs_lex_init(&p.lex, module->source);
     parse_top_items_until(&p, RS_TOK_EOF);
     s_parse_module_id = saved_module;
+    s_mg_diag_path = prev_diag_path;
+    s_mg_diag_source = prev_diag_source;
+    if (prev_diag_path && prev_diag_source)
+        cf_micro_diag_set_source("rust", prev_diag_path, prev_diag_source);
 }
 
 static const char *mg_test_display(RsArena *arena, const char *mangled,
