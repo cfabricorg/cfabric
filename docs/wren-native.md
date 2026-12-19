@@ -324,6 +324,11 @@ shared CORE GC unit:
 - `CF_WREN_NATIVE_GC_STRESS=1` enables the core's collect-before-every-allocation
   mode. The differential suite runs under this mode, including allocation-heavy
   loops with nested getters, closures and string concatenation.
+- The native profile enables the C frontend's reachability-based function
+  pruning (`CLI_GC_FUNCTIONS`) before optimization/code generation. Unused
+  generated runtime helpers are discarded instead of being lowered and
+  optimized, cutting a minimal program's netlist from ~64k nodes to ~24k nodes
+  and its generated JIT compile from ~29ms to ~9ms on the development host.
 - Large generated programs stay within the C frontend's per-unit netlist node
   limit: literal getters share deduplicated constant functions, very large
   method tables are initialized from compact scalar metadata at startup, the
