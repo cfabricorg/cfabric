@@ -221,7 +221,10 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         bool is_ref = e->u.method_call.recv_is_ref;
         bool need_mut = is_ref && e->callee && e->callee->params[0].is_mut;
         if (need_mut && recv->kind == RS_EXPR_VAR) {
-            if (recv->constant || !ctx->slots[recv->binding].is_mut) {
+            bool recv_mut_ptr = (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                                 (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                                 ctx->mod->ptrs[recv->struct_id].is_mut);
+            if (!recv_mut_ptr && (recv->constant || !ctx->slots[recv->binding].is_mut)) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
                                        "cannot borrow immutable variable '%.*s' as mutable",
                                        (int)recv->u.var.len, recv->u.var.name);
@@ -255,6 +258,9 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
             base = base->kind == RS_EXPR_INDEX ? base->u.index.base : base->u.field.base;
         if (e->u.borrow.is_mut && base->kind == RS_EXPR_VAR) {
             bool mutable = base->type == RS_TY_SLICE ? ctx->mod->slices[base->struct_id].is_mut :
+                           base->type == RS_TY_PTR ? (base->struct_id >= 0 &&
+                                                      (size_t)base->struct_id < ctx->mod->ptr_count &&
+                                                      ctx->mod->ptrs[base->struct_id].is_mut) :
                            !base->constant && ctx->slots[base->binding].is_mut;
             if (!mutable)
                 cf_micro_diag_error_at(e->span.line, e->span.col, "cannot borrow immutable variable as mutable");
@@ -372,7 +378,7 @@ void rs_borrow_check_module(RsModule *mod) {
         ctx.mod = mod;
         for (size_t j = 0; j < fn->param_count; j++) {
             const RsParam *p = &fn->params[j];
-            push_slot(&ctx, p->is_mut, p->type, RS_STATE_INIT);
+            push_slot(&ctx, p->is_mut, p->is_ref ? RS_TY_PTR : p->type, RS_STATE_INIT);
         }
         borrow_block(&ctx, &fn->body, true);
     }
