@@ -45,6 +45,9 @@ static Value convert(Lower *l, Type t, Value v) {
         (t.elem == RS_TY_INFER || from.elem == RS_TY_INFER)) {
         return from.elem != RS_TY_INFER ? v : (Value){t, v.w, v.hi};
     }
+    if (t.kind == RS_TY_SLICE && from.kind >= RS_TY_I8 && from.kind <= RS_TY_USIZE) {
+        return (Value){t, v.w, num(0)};
+    }
     if (t.kind == RS_TY_PTR && from.kind == RS_TY_SLICE) {
         return value(t, v.w);
     }
