@@ -899,7 +899,10 @@ fiber, map, UTF-8/string, inline-cache and aux sequence-helper groups with
 the shared runtime sources are generated into committed `.inc` units by
 `tools/gen_core_unit.py` (with `tools/gen_wren_rt.py` for the Wren standard
 runtime) and kept in sync by `test-rt` freshness checks on the generated core
-units.
+units. Reduced CORE units rely on the optimizer's root-reachability dead static
+pruning: a prelude helper that is not reachable from the selected capability
+roots is discarded together with its callees, so optional capability symbols
+(such as TypeScript BigInt formatting) do not leak as undefined imports.
 
 The scan reads the source, not the preprocessed text: a call produced by a macro
 in an included header is reported as an unresolved symbol rather than guessed at.
