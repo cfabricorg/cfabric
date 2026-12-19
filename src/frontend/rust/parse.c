@@ -675,6 +675,19 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         if (out_struct_id) *out_struct_id = eid;
         return RS_TY_ENUM;
     }
+    if (s_active_fn_tps && s_active_fn_tp_count > 0) {
+        if (match(p, RS_TOK_LT)) {
+            int depth = 1;
+            while (depth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                if (cur(p)->kind == RS_TOK_LT) depth++;
+                else if (cur(p)->kind == RS_TOK_GT) depth--;
+                else if (cur(p)->kind == RS_TOK_SHR) depth -= 2;
+                advance(p);
+            }
+        }
+        if (out_struct_id) *out_struct_id = -1;
+        return RS_TY_INFER;
+    }
     cf_micro_diag_error_at(id.span.line, id.span.col,
                            "unknown type '%s'", raw_path);
 }
