@@ -249,9 +249,10 @@ Across 15 unmodified `no_std` Rust benchmarks vs. `rustc 1.100.1 -O` (5-run medi
 - Micro-languages and several retro/embedded backends are explicitly experimental.
 - **32-bit MS-DOS target** uses flat ring-0 segments with a 64 KiB ROM window; it has no DPMI, hosted DOS C runtime, x87 lowering, far/huge memory model or file/network API layer beyond the real-mode stub. See [`dos32-target.md`](dos32-target.md).
 - A channel has one consumer and up to four producers (the RTL arbiter grants
-  one writer per cycle). Fan-out — one producer, several consumers — still
-  needs a delivery guarantee and does not exist. Pipeline kernels take no parameters and use
-  no external memory, since concurrent machines share no memory bus.
+  one writer per cycle). There is no shared-queue fan-out: subscribers each own
+  a separate channel and the producer writes each (tested by `make test-fifo`).
+  Pipeline kernels take no parameters and use no external memory, since
+  concurrent machines share no memory bus.
 
 ---
 
