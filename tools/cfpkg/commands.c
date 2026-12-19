@@ -18,15 +18,29 @@
 #include <unistd.h>
 
 static const char *const new_help =
-    "Usage: cfpkg new <path>\n"
+    "Usage: cfpkg new [options] <path>\n"
     "\n"
-    "Create a new binary package directory with cfabric.toml and src/main.rs.\n";
+    "Create a new package directory with cfabric.toml and a starter source.\n"
+    "\n"
+    "Options:\n"
+    "  --lib              Create a library package (default: binary)\n"
+    "  --bin              Create a binary package\n"
+    "  --name <name>      Override the package name\n"
+    "  --workspace        Create a virtual workspace directory\n"
+    "  -h, --help         Show this help\n";
 
 static const char *const init_help =
-    "Usage: cfpkg init [path]\n"
+    "Usage: cfpkg init [options] [path]\n"
     "\n"
-    "Create cfabric.toml and src/main.rs in an existing directory (default: .).\n"
-    "Existing source files are left untouched.\n";
+    "Create cfabric.toml and a starter source in an existing directory (default: .).\n"
+    "Existing source files are left untouched.\n"
+    "\n"
+    "Options:\n"
+    "  --lib              Create a library package (default: binary)\n"
+    "  --bin              Create a binary package\n"
+    "  --name <name>      Override the package name\n"
+    "  --workspace        Initialize a virtual workspace\n"
+    "  -h, --help         Show this help\n";
 
 static const char *const build_help =
     "Usage: cfpkg build [options]\n"
@@ -140,56 +154,168 @@ static const char *base_name(const char *path) {
     return slash ? slash + 1 : path;
 }
 
-static int manifest_template(char *buffer, size_t size, const char *name) {
+static int manifest_template(char *buffer, size_t size, const char *name,
+                             const char *kind) {
     int written = snprintf(buffer, size,
                            "[package]\n"
                            "name = \"%s\"\n"
                            "version = \"0.1.0\"\n"
                            "language = \"rust\"\n"
-                           "kind = \"bin\"\n",
-                           name);
+                           "kind = \"%s\"\n",
+                           name, kind);
     return written > 0 && (size_t)written < size;
 }
 
-/* ------------------------------------------------------------------ */
-/* new / init                                                          */
-/* ------------------------------------------------------------------ */
+static const char *const lib_template_source =
+    "pub fn add(left: i32, right: i32) -> i32 {\n"
+    "    left + right\n"
+    "}\n"
+    "\n"
+    "#[test]\n"
+    "fn it_works() {\n"
+    "    assert_eq!(add(2, 2), 4);\n"
+    "}\n";
 
-int cfpkg_cmd_new(int argc, char **argv) {
-    const char *path = NULL;
+static const char *const workspace_template_manifest =
+    "[workspace]\n"
+    "members = [\"crates/*\"]\n";
+
+typedef struct {
+    const char *path;
+    const char *name;
+    int lib;
+    int bin;
+    int workspace;
+    int help;
+} ScaffoldOptions;
+
+static int parse_scaffold_options(int argc, char **argv,
+                                  ScaffoldOptions *opts) {
+    memset(opts, 0, sizeof(*opts));
     for (int i = 2; i < argc; i++) {
         const char *arg = argv[i];
         if (!strcmp(arg, "-h") || !strcmp(arg, "--help")) {
-            fputs(new_help, stdout);
+            opts->help = 1;
             return 0;
+        }
+        if (!strcmp(arg, "--lib")) {
+            opts->lib = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--bin")) {
+            opts->bin = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--workspace")) {
+            opts->workspace = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--name")) {
+            if (i + 1 >= argc) {
+                errorf("--name requires a package name");
+                return -1;
+            }
+            opts->name = argv[++i];
+            continue;
+        }
+        if (!strncmp(arg, "--name=", 7)) {
+            if (!arg[7]) {
+                errorf("--name requires a package name");
+                return -1;
+            }
+            opts->name = arg + 7;
+            continue;
         }
         if (arg[0] == '-' && arg[1] != '\0') {
             errorf("unknown option '%s'", arg);
-            return 2;
+            return -1;
         }
-        if (path) {
+        if (opts->path) {
             errorf("unexpected argument '%s'", arg);
-            return 2;
+            return -1;
         }
-        path = arg;
+        opts->path = arg;
     }
-    if (!path) {
-        errorf("missing package path (usage: cfpkg new <path>)");
+    if (opts->lib && opts->bin) {
+        errorf("--lib cannot be combined with --bin");
+        return -1;
+    }
+    if (opts->workspace &&
+        (opts->lib || opts->bin || opts->name)) {
+        errorf("--workspace cannot be combined with --lib, --bin or --name");
+        return -1;
+    }
+    if (opts->name && !cfpkg_valid_package_name(opts->name)) {
+        errorf("invalid package name '%s' (expected 1-64 characters: letters, digits, '_' or '-', not starting with '-')",
+               opts->name);
+        return -1;
+    }
+    return 0;
+}
+
+static int write_scaffold_manifest(const char *dir, const char *name,
+                                   const char *kind, const char *source_name,
+                                   const char *source_text, int preserve_source,
+                                   char *error, size_t error_size) {
+    char *manifest_path = join_path(dir, "cfabric.toml");
+    char *src_dir = join_path(dir, "src");
+    char *source_path = src_dir ? join_path(src_dir, source_name) : NULL;
+    if (!manifest_path || !src_dir || !source_path) {
+        snprintf(error, error_size, "out of memory");
+        free(manifest_path);
+        free(src_dir);
+        free(source_path);
+        return -1;
+    }
+    char manifest[256];
+    if (!manifest_template(manifest, sizeof(manifest), name, kind)) {
+        snprintf(error, error_size, "package name is too long");
+        free(manifest_path);
+        free(src_dir);
+        free(source_path);
+        return -1;
+    }
+    if (cfpkg_mkdir_p(src_dir, error, error_size) != 0 ||
+        cfpkg_write_file(manifest_path, manifest, strlen(manifest), error,
+                         error_size) != 0) {
+        free(manifest_path);
+        free(src_dir);
+        free(source_path);
+        return -1;
+    }
+    int status = 0;
+    if (preserve_source && cfpkg_path_exists(source_path)) {
+        if (!cfpkg_is_regular_file(source_path)) {
+            snprintf(error, error_size,
+                     "'%s' exists and is not a regular file", source_path);
+            status = -1;
+        }
+    } else if (cfpkg_write_file(source_path, source_text, strlen(source_text),
+                                error, error_size) != 0) {
+        status = -1;
+    }
+    free(manifest_path);
+    free(src_dir);
+    free(source_path);
+    return status;
+}
+
+int cfpkg_cmd_new(int argc, char **argv) {
+    ScaffoldOptions opts;
+    if (parse_scaffold_options(argc, argv, &opts) != 0) return 2;
+    if (opts.help) {
+        fputs(new_help, stdout);
+        return 0;
+    }
+    if (!opts.path) {
+        errorf("missing package path (usage: cfpkg new [options] <path>)");
         return 2;
     }
-
-    size_t path_len = strlen(path);
-    while (path_len > 1 && path[path_len - 1] == '/') path_len--;
-    char *dir = dup_text(path, path_len);
+    size_t path_len = strlen(opts.path);
+    while (path_len > 1 && opts.path[path_len - 1] == '/') path_len--;
+    char *dir = dup_text(opts.path, path_len);
     if (!dir) {
         errorf("out of memory");
-        return 1;
-    }
-    const char *name = base_name(dir);
-    if (!cfpkg_valid_package_name(name)) {
-        errorf("invalid package name '%s' (expected 1-64 characters: letters, digits, '_' or '-', not starting with '-')",
-               name);
-        free(dir);
         return 1;
     }
     if (cfpkg_path_exists(dir)) {
@@ -197,45 +323,58 @@ int cfpkg_cmd_new(int argc, char **argv) {
         free(dir);
         return 1;
     }
-
+    if (opts.workspace) {
+        char error[512];
+        if (cfpkg_mkdir_p(dir, error, sizeof(error)) != 0) {
+            errorf("%s", error);
+            free(dir);
+            return 1;
+        }
+        char *manifest_path = join_path(dir, "cfabric.toml");
+        char *crates_dir = join_path(dir, "crates");
+        int status = 0;
+        if (!manifest_path || !crates_dir ||
+            cfpkg_mkdir_p(crates_dir, error, sizeof(error)) != 0 ||
+            cfpkg_write_file(manifest_path, workspace_template_manifest,
+                             strlen(workspace_template_manifest), error,
+                             sizeof(error)) != 0) {
+            errorf("%s", manifest_path && crates_dir ? error : "out of memory");
+            status = 1;
+        } else {
+            printf("Created workspace at %s\n", dir);
+        }
+        free(manifest_path);
+        free(crates_dir);
+        free(dir);
+        return status;
+    }
+    const char *name = opts.name ? opts.name : base_name(dir);
+    if (!cfpkg_valid_package_name(name)) {
+        errorf("invalid package name '%s' (expected 1-64 characters: letters, digits, '_' or '-', not starting with '-')",
+               name);
+        free(dir);
+        return 1;
+    }
     char error[512];
     if (cfpkg_mkdir_p(dir, error, sizeof(error)) != 0) {
         errorf("%s", error);
         free(dir);
         return 1;
     }
-    char *src_dir = join_path(dir, "src");
-    char *main_path = src_dir ? join_path(src_dir, "main.rs") : NULL;
-    char *manifest_path = join_path(dir, "cfabric.toml");
-    char manifest[256];
-    int ok = src_dir && main_path && manifest_path &&
-             manifest_template(manifest, sizeof(manifest), name);
-    if (!ok) {
-        errorf("out of memory");
-        free(dir);
-        free(src_dir);
-        free(main_path);
-        free(manifest_path);
-        return 1;
-    }
-    if (cfpkg_mkdir_p(src_dir, error, sizeof(error)) != 0 ||
-        cfpkg_write_file(manifest_path, manifest, strlen(manifest), error,
-                         sizeof(error)) != 0 ||
-        cfpkg_write_file(main_path, manifest_template_source,
-                         strlen(manifest_template_source), error,
-                         sizeof(error)) != 0) {
+    int is_lib = opts.lib;
+    const char *kind = is_lib ? "lib" : "bin";
+    const char *source_name = is_lib ? "lib.rs" : "main.rs";
+    const char *source_text = is_lib ? lib_template_source
+                                     : manifest_template_source;
+    if (write_scaffold_manifest(dir, name, kind, source_name, source_text, 0,
+                                error, sizeof(error)) != 0) {
         errorf("%s", error);
         free(dir);
-        free(src_dir);
-        free(main_path);
-        free(manifest_path);
         return 1;
     }
-    printf("Created binary package '%s' at %s\n", name, dir);
+    printf("Created %s package '%s' at %s\n",
+           is_lib ? "library" : "binary", name, dir);
     free(dir);
-    free(src_dir);
-    free(main_path);
-    free(manifest_path);
     return 0;
 }
 
@@ -252,25 +391,13 @@ static int cwd_basename(char *out, size_t out_size) {
 }
 
 int cfpkg_cmd_init(int argc, char **argv) {
-    const char *path = NULL;
-    for (int i = 2; i < argc; i++) {
-        const char *arg = argv[i];
-        if (!strcmp(arg, "-h") || !strcmp(arg, "--help")) {
-            fputs(init_help, stdout);
-            return 0;
-        }
-        if (arg[0] == '-' && arg[1] != '\0') {
-            errorf("unknown option '%s'", arg);
-            return 2;
-        }
-        if (path) {
-            errorf("unexpected argument '%s'", arg);
-            return 2;
-        }
-        path = arg;
+    ScaffoldOptions opts;
+    if (parse_scaffold_options(argc, argv, &opts) != 0) return 2;
+    if (opts.help) {
+        fputs(init_help, stdout);
+        return 0;
     }
-    if (!path) path = ".";
-
+    const char *path = opts.path ? opts.path : ".";
     char error[512];
     if (!cfpkg_path_exists(path)) {
         if (cfpkg_mkdir_p(path, error, sizeof(error)) != 0) {
@@ -281,7 +408,6 @@ int cfpkg_cmd_init(int argc, char **argv) {
         errorf("'%s' is not a directory", path);
         return 1;
     }
-
     size_t path_len = strlen(path);
     while (path_len > 1 && path[path_len - 1] == '/') path_len--;
     char *dir = dup_text(path, path_len);
@@ -289,11 +415,43 @@ int cfpkg_cmd_init(int argc, char **argv) {
         errorf("out of memory");
         return 1;
     }
+    char *manifest_path = join_path(dir, "cfabric.toml");
+    if (!manifest_path) {
+        errorf("out of memory");
+        free(dir);
+        return 1;
+    }
+    if (cfpkg_path_exists(manifest_path)) {
+        errorf("cfabric.toml already exists in '%s'", dir);
+        free(manifest_path);
+        free(dir);
+        return 1;
+    }
+    if (opts.workspace) {
+        char *crates_dir = join_path(dir, "crates");
+        int status = 0;
+        if (!crates_dir ||
+            cfpkg_mkdir_p(crates_dir, error, sizeof(error)) != 0 ||
+            cfpkg_write_file(manifest_path, workspace_template_manifest,
+                             strlen(workspace_template_manifest), error,
+                             sizeof(error)) != 0) {
+            errorf("%s", crates_dir ? error : "out of memory");
+            status = 1;
+        } else {
+            printf("Initialized workspace at %s\n", dir);
+        }
+        free(crates_dir);
+        free(manifest_path);
+        free(dir);
+        return status;
+    }
     char name_buffer[256];
-    const char *name = base_name(dir);
-    if (!strcmp(name, ".") || !strcmp(name, "..") || !name[0]) {
+    const char *name = opts.name ? opts.name : base_name(dir);
+    if (!opts.name &&
+        (!strcmp(name, ".") || !strcmp(name, "..") || !name[0])) {
         if (!cwd_basename(name_buffer, sizeof(name_buffer))) {
             errorf("cannot determine package name for '%s'", path);
+            free(manifest_path);
             free(dir);
             return 1;
         }
@@ -301,67 +459,27 @@ int cfpkg_cmd_init(int argc, char **argv) {
     }
     if (!cfpkg_valid_package_name(name)) {
         errorf("invalid package name '%s' for directory '%s'", name, dir);
-        free(dir);
-        return 1;
-    }
-
-    char *manifest_path = join_path(dir, "cfabric.toml");
-    char *src_dir = join_path(dir, "src");
-    char *main_path = src_dir ? join_path(src_dir, "main.rs") : NULL;
-    if (!manifest_path || !src_dir || !main_path) {
-        errorf("out of memory");
-        free(dir);
         free(manifest_path);
-        free(src_dir);
-        free(main_path);
-        return 1;
-    }
-    if (cfpkg_path_exists(manifest_path)) {
-        errorf("cfabric.toml already exists in '%s'", dir);
         free(dir);
-        free(manifest_path);
-        free(src_dir);
-        free(main_path);
         return 1;
     }
-    char manifest[256];
-    if (!manifest_template(manifest, sizeof(manifest), name)) {
-        errorf("package name is too long");
-        free(dir);
-        free(manifest_path);
-        free(src_dir);
-        free(main_path);
-        return 1;
-    }
-    if (cfpkg_mkdir_p(src_dir, error, sizeof(error)) != 0 ||
-        cfpkg_write_file(manifest_path, manifest, strlen(manifest), error,
-                         sizeof(error)) != 0) {
+    int is_lib = opts.lib;
+    const char *kind = is_lib ? "lib" : "bin";
+    const char *source_name = is_lib ? "lib.rs" : "main.rs";
+    const char *source_text = is_lib ? lib_template_source
+                                     : manifest_template_source;
+    if (write_scaffold_manifest(dir, name, kind, source_name, source_text, 1,
+                                error, sizeof(error)) != 0) {
         errorf("%s", error);
-        free(dir);
         free(manifest_path);
-        free(src_dir);
-        free(main_path);
+        free(dir);
         return 1;
     }
-    int status = 0;
-    if (cfpkg_path_exists(main_path)) {
-        if (!cfpkg_is_regular_file(main_path)) {
-            errorf("'%s' exists and is not a regular file", main_path);
-            status = 1;
-        }
-    } else if (cfpkg_write_file(main_path, manifest_template_source,
-                                strlen(manifest_template_source), error,
-                                sizeof(error)) != 0) {
-        errorf("%s", error);
-        status = 1;
-    }
-    if (status == 0)
-        printf("Initialized binary package '%s' at %s\n", name, dir);
-    free(dir);
+    printf("Initialized %s package '%s' at %s\n",
+           is_lib ? "library" : "binary", name, dir);
     free(manifest_path);
-    free(src_dir);
-    free(main_path);
-    return status;
+    free(dir);
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */

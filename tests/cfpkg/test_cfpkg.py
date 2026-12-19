@@ -179,6 +179,113 @@ def test_new_existing_path_fails():
         assert "missing package path" in res.stderr
 
 
+def test_scaffold_variants():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+
+        res = run(["new", "--lib", "libpkg"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "Created library package 'libpkg'" in res.stdout
+        libpkg = tmp / "libpkg"
+        manifest = (libpkg / "cfabric.toml").read_text()
+        assert 'kind = "lib"' in manifest
+        assert (libpkg / "src" / "lib.rs").is_file()
+        assert not (libpkg / "src" / "main.rs").exists()
+        res = run(["test"], cwd=libpkg)
+        assert res.returncode == 0, res.stderr
+        assert "test result: ok. 1 passed" in res.stdout
+        res = run(["check"], cwd=libpkg)
+        assert res.returncode == 0, res.stderr
+        res = run(["build"], cwd=libpkg)
+        assert res.returncode != 0
+        assert "cannot build a library package as the root" in res.stderr
+
+        res = run(["new", "--bin", "binpkg"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "Created binary package 'binpkg'" in res.stdout
+        assert (tmp / "binpkg" / "src" / "main.rs").is_file()
+
+        res = run(["new", "--name", "custom-name", "weird-dir"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        custom = tmp / "weird-dir"
+        assert 'name = "custom-name"' in (custom / "cfabric.toml").read_text()
+        res = run(["run"], cwd=custom)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "Hello, world!\n"
+
+        # init --lib preserves existing library source.
+        existing = tmp / "existing-lib"
+        (existing / "src").mkdir(parents=True)
+        (existing / "src" / "lib.rs").write_text(
+            "pub fn value() -> i32 { 7 }\n"
+        )
+        res = run(["init", "--lib"], cwd=existing)
+        assert res.returncode == 0, res.stderr
+        assert "Initialized library package 'existing-lib'" in res.stdout
+        assert 'kind = "lib"' in (existing / "cfabric.toml").read_text()
+        assert (existing / "src" / "lib.rs").read_text() == (
+            "pub fn value() -> i32 { 7 }\n"
+        )
+
+        res = run(["init", "--name", "renamed", "another"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert (tmp / "another" / "src" / "main.rs").is_file()
+        assert 'name = "renamed"' in (
+            tmp / "another" / "cfabric.toml"
+        ).read_text()
+
+        # Workspace scaffolding for new and init.
+        res = run(["new", "--workspace", "ws"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "Created workspace at ws" in res.stdout
+        ws = tmp / "ws"
+        assert (ws / "crates").is_dir()
+        assert 'members = ["crates/*"]' in (ws / "cfabric.toml").read_text()
+        res = run(["new", "--name", "member", "crates/app"], cwd=ws)
+        assert res.returncode == 0, res.stderr
+        res = run(["run"], cwd=ws)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "Hello, world!\n"
+
+        existing_ws = tmp / "existing-ws"
+        existing_ws.mkdir()
+        (existing_ws / "README.md").write_text("keep me\n")
+        res = run(["init", "--workspace"], cwd=existing_ws)
+        assert res.returncode == 0, res.stderr
+        assert "Initialized workspace at ." in res.stdout
+        assert (existing_ws / "README.md").read_text() == "keep me\n"
+        assert 'members = ["crates/*"]' in (
+            existing_ws / "cfabric.toml"
+        ).read_text()
+        assert (existing_ws / "crates").is_dir()
+        res = run(["new", "crates/app"], cwd=existing_ws)
+        assert res.returncode == 0, res.stderr
+        res = run(["build"], cwd=existing_ws)
+        assert res.returncode == 0, res.stderr
+        assert (existing_ws / "target" / "host" / "dev" / "bin" / "app").is_file()
+
+        res = run(["init", "--workspace"], cwd=existing_ws)
+        assert res.returncode != 0
+        assert "already exists" in res.stderr
+
+        # Option validation.
+        res = run(["new", "--lib", "--bin", "bad"], cwd=tmp)
+        assert res.returncode == 2
+        assert "cannot be combined" in res.stderr
+        res = run(["new", "--workspace", "--lib", "bad2"], cwd=tmp)
+        assert res.returncode == 2
+        assert "cannot be combined" in res.stderr
+        res = run(["new", "--name", "bad.name", "bad3"], cwd=tmp)
+        assert res.returncode == 2
+        assert "invalid package name" in res.stderr
+        res = run(["new", "--name"], cwd=tmp)
+        assert res.returncode == 2
+        assert "--name requires a package name" in res.stderr
+        res = run(["init", "--bad-option"], cwd=tmp)
+        assert res.returncode == 2
+        assert "unknown option" in res.stderr
+
+
 def test_init_preserves_source():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -2647,6 +2754,7 @@ def main():
         test_new_build_run_clean,
         test_new_existing_path_fails,
         test_init_preserves_source,
+        test_scaffold_variants,
         test_build_from_subdirectory,
         test_build_failures,
         test_path_dependencies_and_crate_namespaces,
