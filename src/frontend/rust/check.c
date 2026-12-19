@@ -153,8 +153,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = ctx->mod->consts[cid].struct_id;
                 break;
             }
-            if (e->u.var.len == 15 &&
-                memcmp(e->u.var.name, "core::mem::take", 15) == 0) {
+            if ((e->u.var.len == 15 &&
+                 memcmp(e->u.var.name, "core::mem::take", 15) == 0) ||
+                (e->u.var.len == 4 &&
+                 memcmp(e->u.var.name, "drop", 4) == 0)) {
                 e->type = RS_TY_PTR;
                 e->struct_id = -1;
                 break;
@@ -858,6 +860,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->elem_type = sl->elem_type;
             e->elem_struct_id = sl->elem_struct_id;
             e->struct_id = recv->struct_id;
+            break;
+        }
+        if (recv->type == RS_TY_SLICE &&
+            e->u.method_call.args.count == 1 &&
+            e->u.method_call.name_len == 8 &&
+            memcmp(e->u.method_call.name, "for_each", 8) == 0) {
+            e->type = RS_TY_VOID;
+            e->struct_id = -1;
             break;
         }
         if (recv->type == RS_TY_SLICE &&
