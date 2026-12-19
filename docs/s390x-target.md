@@ -1,31 +1,64 @@
 # s390x target (IBM z/Architecture)
 
-CFabric emits big-endian LP64 s390x code for two system conventions:
+CFabric emits big-endian LP64 s390x objects and executable images. The
+integer backend and the z/OS calling convention are experimental.
 
-| `--target=` | Output | ABI |
+| Target | Object output | Linked image |
 | :--- | :--- | :--- |
-| `s390x-linux` (default with `--arch=s390x`) | ELF64 executable or `-c` object | Linux SysV s390x |
-| `s390x-zos` | ELF64 `-c` object | z/OS UNIX, non-XPLINK OS linkage |
+| `--arch=s390x` or `--target=s390x-linux` | ELF64 `ET_REL` for Linux | Static ELF64 with a syscall `_start` |
+| `--zos` or `--target=s390x-zos` | CFabric standalone ELF64 `ET_REL` | CFabric standalone ELF64 with a `main` wrapper |
 
-`--arch=s390x`, `--arch=s390`, `--arch=systemz` and
-`--target=s390x-ibm-zos` are accepted aliases.
+`--arch=s390`, `--arch=systemz`, `--arch=zarch` and `--target=s390x-ibm-zos`
+are also accepted.
+
+**Native z/OS compatibility.** IBM's [LP64 compiler
+requirements](https://www.ibm.com/docs/en/zos/3.2.0?topic=options-lp64-ilp32)
+include GOFF and XPLINK. CFabric models a parameter-list entry point in ELF
+for development and simulation. The IBM binder cannot consume these objects
+as native GOFF input. A native z/OS program object and Language Environment
+startup remain future work.
+
+## Compile, link and run
+
+These examples use self-contained C files with a definition of `main` in
+`main.c`. The z/OS example requires implementations of all external calls.
+
+```sh
+cfabric --arch=s390x -c main.c -o main.o
+cfabric --arch=s390x -c helper.c -o helper.o
+cfabric --arch=s390x --link main.o helper.o -o linux.elf
+python3 tests/s390x_sim.py linux.elf arg
+
+cfabric --zos --link main.c helper.c -o zos.elf
+llvm-readelf -h -l -s zos.elf
+python3 tests/s390x_sim.py zos.elf arg
+```
+
+`--link` accepts C sources, objects and `ar` archives in either mode.
+`--linker=cfabric` also selects the in-tree linker. It places text at
+`0x01000000`, resolves symbols, applies big-endian relocations and writes
+an `ET_EXEC` image. Use `--entry=NAME` to choose another entry point.
+`--gc-sections` follows relocations from that symbol. Mixing Linux and
+standalone z/OS objects is an error.
 
 ## Backend shape
 
-The backend is a spill-all emitter (`src/arch/bitstream_s390x.c`): every wire
-lives in an 8-byte frame slot off `%r11`.  `%r0`/`%r1` and `%r2`-`%r5` are the
-scratch registers and `%r2`-`%r6` carry arguments; no callee-saved register is
-touched, so there is no register-allocation pass yet.
+The spill-all emitter (`src/arch/bitstream_s390x.c`) gives every wire an
+8-byte frame slot off `%r11`. It uses `%r0`-`%r5` as scratch registers and
+preserves `%r6` across calls.
 
 * `%r15` stack pointer, `%r11` frame pointer, `%r14` return address.
-* `%r2`-`%r6` integer arguments (five), further arguments at `0(%r15)`.
+* The first five integer arguments use `%r2`-`%r6`. Further arguments start at
+  `160(%r15)`, after the caller-provided save area. A dynamic allocation
+  (`__builtin_alloca`) leaves space below it for both the save area and
+  outgoing arguments.
 * `%r2` result.
-* The five argument registers are homed in a contiguous 40-byte block that
-  sits immediately below the incoming stack arguments, so `va_list` is a plain
-  pointer into registers-then-stack and no register-save record is needed.
+* The function saves `%r2`-`%r6` in the last 40 bytes of the caller's save
+  area, immediately below the incoming stack arguments. CFabric's integer
+  `va_list` is a pointer into this sequence of 8-byte slots.
 
 Every address is materialised through an 8-byte literal pool appended to the
-text: `LARL` + `LG`. `LARL` is resolved by the emitter once the pool position
+text using `LARL` and `LG`. `LARL` is resolved by the emitter once the pool position
 is known, and each pool slot carries exactly one `R_390_64` relocation in
 object mode. Calls are `BRASL` and become `R_390_PLT32DBL` relocations.
 
@@ -35,16 +68,21 @@ The instruction encoders live in `src/arch/s390x_enc.c`.
 
 ## Linux images
 
-`cfabric --arch=s390x prog.c -o prog` writes a static ELF64 `ET_EXEC`:
+`cfabric --arch=s390x -o prog prog.c` writes a static ELF64 `ET_EXEC`.
 
-* `PT_LOAD` text (R+X: a 256-byte entry stub, code, string pool) and data
-  (R+W: the `g_cf.data_arena` image).
+* The RX segment holds a 256-byte entry slot, code and string pool.
+  The RW segment holds the global data.
 * The `_start` stub reads `argc`/`argv`/`envp` from the initial stack, runs the
   initializer core when one exists, calls `main`, then issues
   `exit_group(248)`.
 * There is no interpreter and no libc. `putchar`, `getchar`, `write`, `read`,
-  `exit`, `_exit` and `abort` are lowered to Linux s390x syscalls; any other
-  external call is rejected with a diagnostic pointing at `-c`.
+  `exit`, `_exit` and `abort` are lowered to Linux s390x syscalls. Any other
+  external call needs a definition at link time.
+
+For a multi-file Linux link, the linker supplies `_start` if the inputs
+do not define it. It adds syscall helpers only for unresolved references.
+`-nostdlib` disables both facilities, so the inputs must supply the entry
+point. A custom `--entry` also bypasses the generated startup code.
 
 `-c` writes an `ET_REL` object with `.text`, `.rodata`, `.data`,
 `.rela.text`, `.rela.data`, `.symtab`, `.strtab` and `.shstrtab` for a real
@@ -52,62 +90,86 @@ s390x toolchain. Global initializers are applied to `.data` (byte-swapped) or
 emitted as `R_390_64` relocations when they name a string, object, function or
 label.
 
-## z/OS
+## Experimental z/OS images
 
-`--target=s390x-zos -c` emits an ELF64 relocatable object using non-XPLINK OS
-linkage. A standalone z/OS image is not emitted: z/OS has no Linux-style
-`_start`/stack, and a program needs the z/OS C runtime (`CEESTART`, the
-save-area chain and the runtime stack). Link the object on z/OS with the C
-runtime instead.
+`--zos -c` marks standalone objects with `EI_OSABI = 255`. The linker
+preserves this marker, selects the exported `main` wrapper by default and
+keeps the wrapper's stack in zero-filled `.bss`. There is no Linux startup
+or syscall code. A custom entry must handle its own initial register state.
 
-* External calls build an `%r1` parameter list of 8-byte argument addresses
-  with bit 0 set on the last entry, and keep a 72-byte save area at `%r13`
-  inside the frame. The result comes back in `%r15`.
+* Calls between CFabric functions use the same integer argument registers and
+  stack slots across translation units. Functions return the result in both
+  `%r2` and `%r15`. Each caller saves its stack pointer before a call and
+  restores it after reading the result.
+* Direct external calls also build a parameter list at `%r1` containing 8-byte
+  argument addresses with the high bit set on the final entry. A 72-byte
+  save area at `%r13` sits inside the frame. Indirect calls expect CFabric
+  functions.
 * `-c` exports `main` through a small OS-linkage wrapper (parameter list in
-  `%r1`, `argc`/`argv`/`envp` extracted from it, result in `%r15`), so the
-  z/OS C runtime can start the program. The wrapper establishes `%r15` from
-  a 1 MiB static stack in `.bss`, because OS linkage has no stack-pointer
-  register. Other exported functions use the internal `%r2`-`%r6` convention.
-* Around an external call the wrapper keeps our `%r15` stack pointer in the
-  frame, because OS linkage returns in `%r15` and does not preserve it.
+  `%r1`, `argc`/`argv`/`envp` extracted from it, result in `%r15`).
+  The wrapper establishes `%r15` from a 1 MiB static stack, preserves
+  `%r2`-`%r14` and returns through `%r14`. This entry is non-reentrant.
+  Other exported functions use the internal `%r2`-`%r6` convention.
 * Narrow character and string literals are translated at lex time to
-  EBCDIC (IBM-1047, the z/OS UNIX execution character set): `'A'` becomes
+  IBM-1047 EBCDIC. `'A'` becomes
   0xC1, `'\n'` becomes 0x15, and `"Hello, world!"` lands in `.rodata` as
   `C8 85 93 93 96 6B 40 A6 96 99 93 84 5A`. Character arrays and scalar
   `char` initializers in `.data` therefore get EBCDIC bytes too.
-* Wide strings (`L"..."`, `u"..."`, `U"..."`) keep their UTF encoding, and
-  symbol names in the ELF string table stay ASCII, as z/OS expects.
+* Numeric escapes specify raw bytes. UTF literals keep their encoding,
+  and compiler metadata such as assembler names and visibility attributes
+  stays ASCII.
 * Non-XPLINK OS linkage passes a fullword `int` as the address of a 4-byte
-  word; CFabric points narrow scalar parameters at the low half of their
+  word. CFabric points narrow scalar parameters at the low half of their
   big-endian 8-byte staging slot, while pointers and 64-bit values use the
   whole slot.
 
-XPLINK linkage, the `CEESTART`/`EDCXPRLG` environment prologue and z/OS DLL
-resolution are not implemented; z/OS output currently targets non-XPLINK
-program linkage and object files for the z/OS linker.
+### DLL side decks
+
+Generate a text side deck from the visible global function and data
+definitions in provider objects or archives. Pass the resulting `.x` or `.b`
+file to a consumer link.
+
+```sh
+cfabric --zos -c helper.c -o helper-zos.o
+cfabric --zos --link --side-deck=MATH helper-zos.o -o math.x
+cfabric --zos --link main.c math.x -o consumer.elf
+llvm-readelf -d --dyn-syms -r consumer.elf
+```
+
+The reader accepts a subset of IBM's [IMPORT
+statement](https://www.ibm.com/docs/en/zos/3.2.0?topic=reference-import-statement).
+Use one `IMPORT CODE64,'MATH','sum'` or `IMPORT DATA64,'MATH','total'`
+per line, in ASCII or the IBM-1047 encoding of ASCII characters. Fixed
+80-byte records are supported. Offsets and continuation records are
+unsupported. The generator writes ASCII and skips local, internal and hidden
+symbols. Generating a deck describes the provider's interface. It produces
+no DLL code.
+
+A static definition takes precedence. Live imports produce `DT_NEEDED`,
+`.dynsym` and `.rela.dyn` entries. A loader must bind them **before entry**
+using `R_390_64` for addresses and `R_390_PC32DBL` for direct calls. Direct
+targets must be halfword-aligned and within the signed 32-bit halfword
+range. Patching the literal pool or calls requires text relocations. There
+is no system interpreter, lazy binding or native z/OS DLL loader. The
+simulator's `CPU.bind_imports({DLL: {symbol: guest_address}})` models eager
+binding for tests. The command-line simulator runs self-contained images.
 
 ## Verification
 
-`tests/s390x_sim.py` is a compact interpreter for the emitted instruction
-subset and the Linux syscalls used by the stub. `tests/test_s390x_image.py`
-compiles five programs (integer arithmetic, recursion/7 arguments, dense
-switches and loops, bitfields/unions/strings, variadic `va_list`) natively and
-with CFabric, then compares exit status and `putchar` output under the
-interpreter. `tests/test_s390x_object.py` parses the object file and checks the
-machine, sections, symbols, `R_390_PLT32DBL`/`R_390_64` relocations and the
-EBCDIC conversion.
-
-No `qemu-s390x` user-mode build exists for macOS hosts, so runtime coverage is
-interpreter-based. Linux images also boot in a real kernel/rootfs with the same
-instructions; z/OS output needs a z/OS system for final validation.
+Run `make test-s390x` for instruction encoding, object, execution, literal
+and linker checks. `make test-s390x-link` compares a two-file Linux program
+with a host build and exercises LLVM-assembled objects when `llvm-mc` is
+available. It also checks the z/OS parameter list, EBCDIC arguments, stack,
+cross-object calls, register preservation and side-deck binding under
+`tests/s390x_sim.py`. These tests exercise the emitted instructions in the
+interpreter. Native z/OS execution remains unverified.
 
 ## Not implemented yet
 
 * Floating point (f32/f64 arithmetic, conversions, `printf` of floats).
 * SIMD/vector facility, 128-bit integers, inline assembly, TLS.
-* Atomics (`CS`/`CSG`, `LAAG`, ...): `OP_ATOMIC_*` is rejected.
+* Atomic instructions including `CS`, `CSG` and `LAAG`.
 * Register allocation (spill-all only).
-* Dynamic linking (`PT_INTERP`, PLT/GOT, `__libc_start_main`); the object
-  output is the supported way to use libc today.
-* z/OS XPLINK and the EBCDIC translation of character constants outside the
-  string pool.
+* Linux dynamic linking (`PT_INTERP`, PLT/GOT and `__libc_start_main`).
+  Use `-c` with a Linux s390x toolchain for libc.
+* Native z/OS GOFF, XPLINK, Language Environment startup and DLL loading.

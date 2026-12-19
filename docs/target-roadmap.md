@@ -19,7 +19,7 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | Xtensa | Xtensa LX6/LX7 | experimental |
 | PowerPC | **PPC32** | experimental - bare-metal, FP, object output, atomics (see [`ppc32-target.md`](ppc32-target.md)) |
 | MIPS | **MIPS32** | experimental - bare-metal, FP, object output, atomics (see [`mips32-target.md`](mips32-target.md)) |
-| s390x | **s390x (Linux and z/OS)** | experimental - ELF64 Linux image/object, z/OS OS-linkage object, integer subset (see [`s390x-target.md`](s390x-target.md)) |
+| s390x | **s390x (Linux and z/OS)** | experimental - ELF64 objects and linking for Linux and simulated z/OS, integer subset (see [`s390x-target.md`](s390x-target.md)) |
 | SPARC32 / SPARC64 | - | not started |
 | LoongArch | - | not started |
 | OpenRISC | **OpenRISC 1000 (or1k)** | experimental - bare-metal, FP, object output, atomics (see [`or1k-target.md`](or1k-target.md)) |
@@ -143,8 +143,9 @@ Remaining:
 Done: integer emitter, spill-all framing, internal `r2`-`r6` calling
 convention, Linux static ELF64 image with a syscall `_start`, ET_REL object
 with `.rela.text`/`.rela.data`, literal-pool address materialisation,
-variadic `va_list`, z/OS OS-linkage external calls and IBM-1047 EBCDIC
-conversion of narrow character/string literals.
+variadic `va_list` and big-endian ELF64 linking. Experimental z/OS images
+support a parameter-list entry point, IBM-1047 narrow literals and
+side-deck import binding under the simulator.
 
 Remaining:
 - [ ] Floating point (f32/f64 arithmetic, conversions, FP `printf`).
@@ -152,7 +153,7 @@ Remaining:
 - [ ] Atomics (`CS`/`CSG`, `LAAG`, ...).
 - [ ] Register allocation (the emitter is spill-all).
 - [ ] Dynamic linking (`PT_INTERP`, PLT/GOT, `__libc_start_main`); use `-c`.
-- [ ] z/OS XPLINK linkage and `CEESTART`/`EDCXPRLG` startup.
+- [ ] Native z/OS GOFF, XPLINK, Language Environment startup and DLL loading.
 
 ## Current focus
 
@@ -172,7 +173,7 @@ reports.
 3. **MIPS32** - done for the first pass (bare-metal, FP, object output,
    atomics).
 4. **OpenRISC 1000** - done for the first pass (bare-metal, FP, object
-   output, atomics); **s390x** - done for the first pass (Linux/z\/OS ELF64
+   output, atomics); **s390x** - done for the first pass (Linux/z/OS ELF64
    images and objects, EBCDIC literals); next **MIPS64, PPC64, SPARC32/64,
    LoongArch64**.
 4. **AVR, SH4** and the legacy targets only when a concrete use case appears.

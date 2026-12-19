@@ -16,7 +16,7 @@ below.
 ## Why
 
 Object emission is already multi-target: CFabric writes ELF32 (IA-32),
-ELF64 (ARM64, RV64), Mach-O, COFF and wasm objects. Linking was the part that
+ELF64 (ARM64, RV64, s390x), Mach-O, COFF and wasm objects. Linking was the part that
 was outsourced per platform. The universal linker gives every target the same
 static link path, so a cross build no longer needs a target `ld`.
 
@@ -28,18 +28,19 @@ Three layers, one core (`src/link/`):
 |---|---|---|
 | Neutral model + driver | `link.h`, `link_core.c` | Symbol resolution, archive handling, `--gc-functions` reachability, section layout, relocation loop |
 | Format I/O | `link_elf.c`, `link_image.c` | ELF32/ELF64 + `ar` reader; static ELF `ET_EXEC` writer |
-| Target appliers | `link_targets.c` | `CfLinkTarget` descriptor: machine, ELF class, `apply()` per relocation type |
+| Target appliers | `link_targets.c` | Machine, ELF class, byte order, field size and relocation function |
+| s390x startup and imports | `link_s390x.c`, `link_zos.c` | Linux startup and syscall helpers, z/OS side decks and ELF import tables |
 
-The driver is target-independent. A target contributes only a relocation
-applier; the reader and writer are shared.
+The driver shares the reader, symbol resolution, layout and image writer across targets.
 
 ### Link model
 
 - `CfLinkModule` - one input object: sections (index-preserving, so symbol and
   relocation section references stay valid), symbols and relocations.
-- `CfLinkTarget` - `{ name, machine, is64, apply }`.
+- `CfLinkTarget` - `{ name, machine, is64, big_endian, apply, field_size }`.
 - Layout: an RX segment (executable and read-only alloc sections) followed by
   an RW segment (writable `PROGBITS`, then `NOBITS`, then `COMMON` symbols).
+  Standalone images with z/OS imports add a read-only segment for the loader tables.
 - Symbol ranking: strong definition > weak definition > common; duplicate
   strong definitions are an error.
 - Archive members are pulled **lazily**: a member is linked only when it defines
@@ -91,10 +92,26 @@ link line (`$(LD) -T linker.ld -nostdlib --no-warn-rwx-segments --gc-sections
 | IA-32 | `EM_386` (3) | `R_386_32`, `R_386_PC32`, `R_386_PLT32`, `R_386_16`, `R_386_8` |
 | AArch64 | `EM_AARCH64` (183) | `ABS64/32/16`, `PREL64/32`, `ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC`, `LDST{8,16,32,64}_ABS_LO12_NC`, `JUMP26`, `CALL26` |
 | RISC-V 64 | `EM_RISCV` (243) | `32`, `64`, `BRANCH`, `JAL`, `CALL`, `CALL_PLT`, `PCREL_HI20`, `HI20`, `LO12_I`, `LO12_S`, `ALIGN`, `RELAX` |
+| s390x | `EM_S390` (22) | `R_390_8/16/32/64`, `PC16/32/64`, `PLT32/64`, `PC16DBL/32DBL`, `PLT16DBL/32DBL`, `GLOB_DAT`, `JMP_SLOT`, `RELATIVE` |
 
 Unsupported relocation types are reported as errors with the object, target
 and type, never patched silently. `R_RISCV_PCREL_LO12_*` needs the paired
 `HI20` relocation to resolve and is not implemented yet.
+
+## s390x linking
+
+```sh
+cfabric --arch=s390x --link main.c helpers.c -o linux.elf
+cfabric --zos --link main.c helpers.c -o zos.elf
+```
+
+Both modes accept big-endian ELF64 objects and archives and default to
+a text base of `0x01000000`. Linux uses `_start` and supplies one that calls
+`main` when needed. Use `-nostdlib` for your own startup and system calls.
+Experimental z/OS images enter through the object's `main` wrapper and
+use `ELFOSABI_STANDALONE`. `--entry=NAME` overrides the default in either
+mode. See [s390x](s390x-target.md) for the simulator, side-deck inputs
+and the limits of this ELF model on native z/OS.
 
 ## What is not covered yet
 
@@ -155,3 +172,7 @@ external tools are spawned), alongside `test_macho_selfcontained.py` and
 `cfabric --linker=cfabric` (plain objects and an `ar` archive), boots the
 image under QEMU and checks the exit code. It also checks that an unresolved
 symbol is diagnosed instead of being zero-filled.
+
+`tests/test_s390x_link.py` covers linked s390x programs, including
+cross-object calls, data relocations, archive lookup, explicit entry points,
+the experimental z/OS wrapper and simulated DLL imports.
