@@ -1394,6 +1394,7 @@ static RsExpr *parse_primary(RsParser *p) {
                         cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                                "too many closure parameters (max 16)");
                     }
+                    (void)match(p, RS_TOK_AMP);
                     bool is_mut = match(p, RS_TOK_MUT);
                     RsTok pname = expect(p, RS_TOK_ID);
                     int psid = -1;
