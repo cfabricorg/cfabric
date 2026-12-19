@@ -2831,12 +2831,10 @@ static void r_bc_compile_expr(RBcBuild *g, RExpr *e) {
             int op = e->as.binary.op;
             if (op == ROP_AND || op == ROP_OR) {
                 r_bc_compile_expr(g, e->as.binary.left);
-                r_bc_e(g, WRN_OP_TOBOOL);
                 r_bc_e(g, WRN_OP_DUP);
-                int j = r_bc_jump(g, op == ROP_AND ? WRN_OP_JZ : WRN_OP_JT);
+                int j = r_bc_jump(g, op == ROP_AND ? WRN_OP_TRUTHY_JZ : WRN_OP_TRUTHY_JT);
                 r_bc_e(g, WRN_OP_POP);
                 r_bc_compile_expr(g, e->as.binary.right);
-                r_bc_e(g, WRN_OP_TOBOOL);
                 r_bc_patch(g, j);
                 return;
             }
@@ -2847,7 +2845,7 @@ static void r_bc_compile_expr(RBcBuild *g, RExpr *e) {
         }
         case RE_TERNARY: {
             r_bc_compile_expr(g, e->as.ternary.cond);
-            int jz = r_bc_jump(g, WRN_OP_JZ);
+            int jz = r_bc_jump(g, WRN_OP_TRUTHY_JZ);
             r_bc_compile_expr(g, e->as.ternary.then_e);
             int jmp = r_bc_jump(g, WRN_OP_JMP);
             r_bc_patch(g, jz);

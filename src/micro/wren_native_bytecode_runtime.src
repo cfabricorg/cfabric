@@ -168,6 +168,11 @@ static WrnVal wrn_bc_exec_state(WrnBcProto *p, void *frame, void *env,
                 if (!wrn_truthy(a)) pc = in->a;
                 break;
             }
+            case WRN_OP_TRUTHY_JT: {
+                WrnVal a = RBC_POP();
+                if (wrn_truthy(a)) pc = in->a;
+                break;
+            }
             case WRN_OP_ITERATE: {
                 WrnVal it = RBC_POP();
                 WrnVal src = RBC_POP();

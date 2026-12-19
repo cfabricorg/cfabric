@@ -312,6 +312,7 @@ typedef enum {
     WCALL_CTOR,
     WCALL_PRINT,
     WCALL_WRITE,
+    WCALL_GC,
     WCALL_SUPER,
     WCALL_FN_NEW,
     WCALL_FIBER_NEW,

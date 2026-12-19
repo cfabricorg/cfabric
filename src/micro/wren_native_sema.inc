@@ -636,12 +636,15 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
         !wrns_shadowed(s, obj->as.name)) {
         bool is_print = strcmp(name, "print") == 0;
         bool is_write = strcmp(name, "write") == 0;
-        if (!is_print && !is_write)
+        bool is_gc = strcmp(name, "gc") == 0;
+        if (!is_print && !is_write && !is_gc)
             w_error(e->line, e->col, "System.%s is outside the native vertical slice", name);
-        if (argc > 1)
+        if (is_gc && argc != 0)
+            w_error(e->line, e->col, "System.gc takes no arguments");
+        if (!is_gc && argc > 1)
             w_error(e->line, e->col, "System.%s takes at most one argument", name);
         wrns_resolve_args(s, e);
-        e->call_kind = is_print ? WCALL_PRINT : WCALL_WRITE;
+        e->call_kind = is_gc ? WCALL_GC : (is_print ? WCALL_PRINT : WCALL_WRITE);
         e->receiver = obj;
         e->native_sym = 0;
         return;
@@ -676,6 +679,8 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
     wrns_resolve_args(s, e);
 }
 
+static void wrns_resolve_body(WrnSema *s, WStmt *body);
+
 static void wrns_resolve_closure(WrnSema *s, WClosure *cl) {
     cl->owner_class = s->current_class;
     cl->owner_method = s->current_method;
@@ -691,7 +696,7 @@ static void wrns_resolve_closure(WrnSema *s, WClosure *cl) {
     wrns_scope_push(s);
     for (int i = 0; i < cl->nparams; i++)
         wrns_scope_declare(s, cl->params[i].local);
-    wrns_resolve_stmt(s, cl->body);
+    wrns_resolve_body(s, cl->body);
     wrns_scope_pop(s);
     s->current_fn = saved_fn;
     s->current_closure = saved_closure;
@@ -725,9 +730,8 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
                 w_error(e->line, e->col, "'super' requires a superclass method context");
             if (s->current_method->is_static)
                 w_error(e->line, e->col, "'super' is not available in a static method");
-            WMethodKind kind = s->current_method->kind == WM_GETTER ? WM_GETTER : WM_METHOD;
             WMethod *target = wrns_visible_super_method(s, s->current_method->name,
-                                                       0, kind, false);
+                                                       0, WM_GETTER, false);
             if (!target)
                 w_error(e->line, e->col, "superclass has no matching 'super' member for '%s'",
                         s->current_method->name);
@@ -738,6 +742,27 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
         }
         case WE_ASSIGN:
         case WE_COMPOUND:
+            if (e->kind == WE_ASSIGN &&
+                e->as.assign.target->kind == WE_VAR &&
+                s->current_class && s->current_method &&
+                !wrns_scope_find(s, e->as.assign.target->as.name) &&
+                wrns_is_local_name(e->as.assign.target->as.name)) {
+                WExpr *target = e->as.assign.target;
+                WMethod *m = wrns_visible_bare_method(s, target->as.name, 1,
+                                                      WM_SETTER);
+                if (m) {
+                    char *name = target->as.name;
+                    target->kind = WE_MEMBER;
+                    target->as.member.name = name;
+                    target->as.member.obj = NULL;
+                    target->call_kind = WCALL_INSTANCE;
+                    target->receiver = NULL;
+                    target->native_sym = wrn_setter_symbol(s->arena, s->info, name);
+                    target->method = m->is_static ? m : NULL;
+                    wrns_resolve_expr(s, e->as.assign.value);
+                    return;
+                }
+            }
             if (e->as.assign.target->kind == WE_INDEX) {
                 if (e->kind == WE_COMPOUND)
                     w_error(e->line, e->col, "compound indexed assignment is outside the native slice");
@@ -806,6 +831,13 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
                     w_error(e->line, e->col, "'super' is only available in an instance method");
                 WMethod *target = wrns_visible_super_method(s, e->as.member.name, 0,
                                                             WM_GETTER, false);
+                if (!target && strcmp(e->as.member.name, "toString") == 0) {
+                    e->call_kind = WCALL_SUPER;
+                    e->receiver = e->as.member.obj;
+                    e->native_sym = wrn_getter_symbol(s->arena, s->info, "toString");
+                    e->method = NULL;
+                    return;
+                }
                 if (!target)
                     w_error(e->line, e->col, "superclass has no getter '%s'",
                             e->as.member.name);
@@ -832,6 +864,17 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
             wrns_resolve_closure(s, e->as.fn);
             return;
     }
+}
+
+static void wrns_resolve_stmt(WrnSema *s, WStmt *st);
+static void wrns_resolve_body(WrnSema *s, WStmt *body) {
+    if (!body) return;
+    if (body->kind == WS_BLOCK) {
+        for (int i = 0; i < body->as.block.n; i++)
+            wrns_resolve_stmt(s, body->as.block.items[i]);
+        return;
+    }
+    wrns_resolve_stmt(s, body);
 }
 
 static void wrns_resolve_stmt(WrnSema *s, WStmt *st) {
@@ -949,7 +992,8 @@ static void wrns_prepare(WrnSema *s) {
             }
             for (int k = 0; k < j; k++) {
                 WMethod *o = &c->methods[k];
-                if (o->native_sym == m->native_sym) {
+                if (o->native_sym == m->native_sym &&
+                    o->is_static == m->is_static) {
                     w_error(m->line, m->col,
                             "duplicate method signature '%s' in class '%s' (native profile overloads by arity only)",
                             m->name, c->name);
@@ -960,8 +1004,10 @@ static void wrns_prepare(WrnSema *s) {
                 c->native_kind != WRN_CLASS_NATIVE_META)
                 w_error(m->line, m->col,
                         "foreign methods are outside the supported Wren subset");
-            if (m->kind == WM_GETTER) wrns_collect_expr(s, c, m->getter_expr);
-            else wrns_collect_stmt(s, c, m->body);
+            if (m->kind == WM_GETTER && m->getter_expr)
+                wrns_collect_expr(s, c, m->getter_expr);
+            else
+                wrns_collect_stmt(s, c, m->body);
         }
     }
     /* Field offsets place subclass fields after the full inherited prefix. */
@@ -1332,7 +1378,7 @@ static void wrns_compute_numeric_fast(WProgram *program) {
                 for (int k = 0; k < m->nparams; k++)
                     m->params[k].local->native_ty = 1;
                 bool ok;
-                if (m->kind == WM_GETTER)
+                if (m->kind == WM_GETTER && m->getter_expr)
                     ok = wrns_num_expr_type(m->getter_expr) == 1;
                 else if (m->kind == WM_CTOR)
                     ok = wrns_num_ctor_stmt_ok(m->body) &&
@@ -1444,10 +1490,10 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
             wrns_scope_push(&s);
             for (int k = 0; k < m->nparams; k++)
                 wrns_scope_declare(&s, m->params[k].local);
-            if (m->kind == WM_GETTER)
+            if (m->kind == WM_GETTER && m->getter_expr)
                 wrns_resolve_expr(&s, m->getter_expr);
             else
-                wrns_resolve_stmt(&s, m->body);
+                wrns_resolve_body(&s, m->body);
             wrns_scope_pop(&s);
         }
     }

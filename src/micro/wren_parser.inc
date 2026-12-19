@@ -799,12 +799,15 @@ static WStmt *w_parse_statement_internal(WParser *p) {
             w_take(p);
             const WToken *name = w_peek(p);
             w_expect(p, T_IDENT, "a variable name after 'var'");
+            if (p->native_mode && name->len > 0 && name->text[0] == '_')
+                w_error(name->line, name->col,
+                        "field names starting with '_' cannot be used as variables");
             WStmt *s = w_new_stmt(p, WS_VAR, t);
             s->as.var.local = w_new_local(p, name, name->line, name->col);
-            if (!w_match(p, T_ASSIGN))
-                w_error(name->line, name->col,
-                        "variables in this Wren profile need an initializer ('var x = ...')");
-            s->as.var.init = w_parse_expression(p);
+            if (w_match(p, T_ASSIGN))
+                s->as.var.init = w_parse_expression(p);
+            else
+                s->as.var.init = w_new_expr(p, WE_NULL, name);
             w_match(p, T_SEMI);
             return s;
         }
@@ -1089,9 +1092,28 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
     } else {
         if (is_foreign)
             w_error(m->line, m->col, "foreign getters are outside the supported Wren subset");
+        const WToken *open = w_peek(p);
         w_expect(p, T_LBRACE, "'{'");
-        m->getter_expr = w_parse_expression(p);
-        w_expect(p, T_RBRACE, "'}' after getter expression");
+        if (w_at(p, T_RBRACE)) {
+            w_take(p);
+            m->getter_expr = w_new_expr(p, WE_NULL, start);
+            return m;
+        }
+        uint16_t k = w_peek(p)->kind;
+        bool stmt_body = (k == T_RETURN || k == T_VAR || k == T_IF ||
+                          k == T_WHILE || k == T_FOR || k == T_BREAK ||
+                          k == T_CONTINUE || k == T_CLASS || k == T_IMPORT);
+        if (!stmt_body) {
+            int saved = p->pos;
+            WExpr *expr = w_parse_expression(p);
+            if (w_at(p, T_RBRACE)) {
+                w_take(p);
+                m->getter_expr = expr;
+                return m;
+            }
+            p->pos = saved;
+        }
+        m->body = w_parse_block_after_open(p, open);
     }
     return m;
 }

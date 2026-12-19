@@ -998,6 +998,67 @@ var r3 = Random.new([5, 6, 7])
 System.print(r3.int(1000))
 System.print(r3.float())
 """),
+    ("language_conformance_slice",
+     "null\n1\n2\n6\nCounter!\nok\nfalse\nfallback\ntruthy\nfalse\n"
+     "value\n20100\nShown\n70\n70\n", r"""#!/usr/bin/env wren
+class Counter {
+  construct new(v) { _v = v }
+  value { _v }
+  next {
+    _v = _v + 1
+    return _v
+  }
+  bump(n) {
+    _v = _v + n
+    return _v
+  }
+  static label { "Counter" }
+  static shout { label + "!" }
+}
+class Iter {
+  construct new(value) { _value = value }
+  iterate(it) { _value }
+  iteratorValue(it) { "value" }
+}
+var unset
+System.print(unset)
+var c = Counter.new(1)
+System.print(c.value)
+System.print(c.next)
+System.print(c.bump(4))
+System.print(Counter.shout)
+System.gc()
+System.print(1 && "ok")
+System.print(false && "bad")
+System.print(null || "fallback")
+System.print(0 ? "truthy" : "falsey")
+System.print(!0)
+var seen = ""
+for (v in Iter.new(true)) {
+  seen = v
+  break
+}
+System.print(seen)
+var total = 0
+for (i in 1..200) {
+  total = total + i
+}
+System.print(total)
+class Show {
+  static toString { "Shown" }
+}
+System.print(Show)
+var big = []
+var m = {}
+var i = 0
+while (i < 70) {
+  big.add(i)
+  m["k" + i.toString] = i
+  i = i + 1
+}
+System.print(big.count)
+System.print(m.count)
+"""),
 ]
 
 
@@ -1037,6 +1098,27 @@ def main():
             print(f"FAIL native executable output: {r.stdout!r}")
             return 1
         print("PASS native executable (-o)")
+
+        # Very large list and map literals are emitted safely beyond old fixed
+        # codegen stack arrays and run under GC stress.
+        lit_items = ",".join(str(i) for i in range(200))
+        lit_map = ",".join('"k%d":%d' % (i, i) for i in range(70))
+        lit_src = ("var xs = [" + lit_items + "]\n"
+                   "var m = {" + lit_map + "}\n"
+                   "System.print(xs.count)\n"
+                   "System.print(xs[127])\n"
+                   "System.print(m.count)\n"
+                   "System.print(m[\"k69\"])\n")
+        lit_path = os.path.join(tmp, "large_literals.wren")
+        with open(lit_path, "w") as f:
+            f.write(lit_src)
+        rl = run([CFABRIC, "--lang=wren-native", lit_path],
+                 env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+        if rl.returncode != 0 or rl.stdout != "200\n127\n70\n69\n":
+            print(f"FAIL large literals: rc={rl.returncode} "
+                  f"out={rl.stdout!r} err={rl.stderr!r}")
+            return 1
+        print("PASS large list/map literals (GC stress)")
 
         random_src = os.path.join(tmp, "optional_random_module.wren")
         random_exe = os.path.join(tmp, "random_exe")
@@ -1515,15 +1597,32 @@ System.print(total)
             ("this_top", "System.print(this)", "only available inside"),
             ("property_set_missing", "class A { construct new() { _x = 1 } x { _x } }\nvar a = A.new()\na.x = 2\n", "method not found"),
             ("duplicate_method", "class A { f() {} f() {} }", "duplicate method signature"),
+            ("field_as_var", "var _x = 1\n", "cannot be used as variables"),
+            ("duplicate_param_local", "class A {\n  f(a) {\n    var a = 1\n  }\n}\n", "already declared"),
+            ("function_param_local", "Fn.new {|a|\n  var a = 1\n}\n", "already declared"),
+            ("number_too_large", "var x = " + "9" * 309 + "\n", "too large"),
+            ("hex_too_large", "var x = 0x" + "f" * 20 + "\n", "too large"),
+            ("unterminated_block_comment", "var x = 1 /* /*\n*/\n",
+             "unterminated block comment"),
         ]
         for name, source, needle in diagnostics:
             src = os.path.join(tmp, name + ".wren")
             with open(src, "w") as f:
                 f.write(source)
             r = run([CFABRIC, "--lang=wren-native", src])
-            if r.returncode == 0 or needle not in r.stderr:
+            expected_rc = 70 if name == "property_set_missing" else 65
+            if r.returncode != expected_rc or needle not in r.stderr:
                 print(f"FAIL diagnostic {name}: rc={r.returncode} err={r.stderr!r}")
                 return 1
+        # Native compile diagnostics follow Wren's exit code and line format so
+        # upstream diagnostics can be compared directly.
+        diag_src = os.path.join(tmp, "diag_format.wren")
+        with open(diag_src, "w") as f:
+            f.write("System.print(nope)\n")
+        rd = run([CFABRIC, "--lang=wren-native", diag_src])
+        if (rd.returncode != 65 or "diag_format.wren line 1] Error" not in rd.stderr):
+            print(f"FAIL diagnostic format: rc={rd.returncode} err={rd.stderr!r}")
+            return 1
         print("PASS compile diagnostics")
 
         # Native profile is hosted-native only; HLS/Verilog belongs to MicroWren.

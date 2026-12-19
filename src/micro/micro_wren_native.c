@@ -22,6 +22,8 @@
 #include "wren_native_codegen.inc"
 
 void micro_wren_native_to_c(const char *src, const char *path, MicroBuf *out) {
+    w_native_diag = true;
+    w_native_diag_path = path;
     WArena arena;
     memset(&arena, 0, sizeof(arena));
     WProgram *program = (WProgram *)w_alloc(&arena, sizeof(*program));

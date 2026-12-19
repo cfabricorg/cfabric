@@ -1,5 +1,8 @@
 /* MicroWren lexer.  Included by micro_wren.c after wren_internal.h. */
 
+static bool w_native_diag = false;
+static const char *w_native_diag_path = NULL;
+
 static void w_error(int line, int col, const char *fmt, ...) __attribute__((noreturn));
 
 static void w_error(int line, int col, const char *fmt, ...) {
@@ -8,6 +11,11 @@ static void w_error(int line, int col, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
+    if (w_native_diag) {
+        fprintf(stderr, "[%s line %d] Error at column %d: %s\n",
+                w_native_diag_path ? w_native_diag_path : "wren", line, col, msg);
+        exit(65);
+    }
     cf_die(line, "wren: column %d: %s", col, msg);
 }
 
@@ -207,14 +215,22 @@ static void w_lex_number(WLexer *l) {
     int line = l->line, col = l->col;
     size_t start = l->pos;
     bool is_float = false;
+    bool is_hex = false;
     unsigned long long iv = 0;
     if (l->src[l->pos] == '0' && (l->src[l->pos + 1] == 'x' || l->src[l->pos + 1] == 'X')) {
+        is_hex = true;
         l->pos += 2; l->col += 2;
         if (w_hex_digit(l->src[l->pos]) < 0) w_error(line, col, "invalid hex literal");
+        bool overflow = false;
         while (w_hex_digit(l->src[l->pos]) >= 0) {
-            iv = iv * 16u + (unsigned)w_hex_digit(l->src[l->pos]);
+            unsigned d = (unsigned)w_hex_digit(l->src[l->pos]);
+            if (iv > (9223372036854775807ULL - (unsigned long long)d) / 16ULL)
+                overflow = true;
+            else
+                iv = iv * 16u + d;
             l->pos++; l->col++;
         }
+        if (overflow) w_error(line, col, "Number literal was too large");
         if (w_is_ident_continue((unsigned char)l->src[l->pos]))
             w_error(line, col, "invalid suffix on numeric literal");
     } else {
@@ -251,21 +267,27 @@ static void w_lex_number(WLexer *l) {
     t.len = l->pos - start;
     t.line = line;
     t.col = col;
-    if (is_float) {
+    if (!is_hex) {
         char *tmp = (char *)malloc(t.len + 1);
         if (!tmp) cf_die(0, "wren: out of memory");
-        memcpy(tmp, t.text, t.len);
-        tmp[t.len] = '\0';
+        size_t tl = 0;
+        for (size_t i = 0; i < t.len; i++)
+            if (t.text[i] != '_') tmp[tl++] = t.text[i];
+        tmp[tl] = '\0';
         char *endp = NULL;
-        t.fval = strtod(tmp, &endp);
+        double dv = strtod(tmp, &endp);
         if (!endp || *endp) {
             free(tmp);
-            w_error(line, col, "invalid floating-point literal");
+            w_error(line, col, is_float ? "invalid floating-point literal"
+                                        : "invalid numeric literal");
         }
+        bool too_large = !(dv >= -1.7976931348623157e308 &&
+                           dv <= 1.7976931348623157e308);
+        if (is_float) t.fval = dv;
         free(tmp);
-    } else {
-        t.ival = (long long)iv;
+        if (too_large) w_error(line, col, "Number literal was too large");
     }
+    if (!is_float) t.ival = (long long)iv;
     w_lex_push(l, t);
 }
 
@@ -307,6 +329,9 @@ static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_
     l.pos = 0;
     l.line = 1;
     l.col = 1;
+    if (l.srclen >= 2 && src[0] == '#' && src[1] == '!') {
+        while (l.src[l.pos] && l.src[l.pos] != '\n') w_lex_advance(&l);
+    }
     for (;;) {
         char c = l.src[l.pos];
         if (c == '\0') break;
@@ -336,7 +361,7 @@ static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_
                     w_lex_advance(&l);
                 }
             }
-            if (depth != 0) w_error(line, col, "unterminated block comment");
+            if (depth != 0) w_error(l.line, l.col, "unterminated block comment");
             continue;
         }
         if (c == '"') {

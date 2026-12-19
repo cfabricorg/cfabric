@@ -50,8 +50,10 @@ System.print(7 / 2)     // 3.5: all numbers are doubles
 
 Supported:
 
-- Classes, scalar instance fields, constructors, getters, instance/static
-  methods, overloading by arity, `this`, private `_field` access.
+- Classes, scalar instance fields, constructors, getters (expression- or
+  statement-bodied), instance/static methods, overloading by arity, `this`,
+  private `_field` access. Bare lowercase getters, methods and setters resolve
+  through the implicit receiver, matching upstream Wren.
 - Single inheritance (`class Sub is Base`): subclass fields are laid out after
   inherited fields, instance method/getter lookup walks the parent chain, while
   static methods and constructors are not inherited. `super(...)`,
@@ -61,7 +63,9 @@ Supported:
 - Operator methods for `+ - * / % < <= > >= == !=` and prefix `-`/`!`, with a
   numeric fast path first and object operator dispatch for non-primitives.
 - Single-line expression-bodied methods (`f(x) { expr }`) return `expr`, as in
-  Wren; multiline method bodies still use explicit `return`.
+  Wren; multiline method and getter bodies use explicit `return`. Getters with
+  multiple statements are also supported. `var x` without an initializer
+  defaults to `null`, and a leading shebang line is ignored.
 - First-class class values in variables (`var cls = Counter`,
   `cls.new(...)`); constructor/static/instance dispatch is resolved at runtime.
 - Module-level `var` variables in top-level code, plus runtime module slots for
@@ -117,11 +121,16 @@ Supported:
   names followed by the module's variables/classes/imports in compile order
   plus runtime-added names.
 - `if`/`else`, `while`, inclusive `for (i in a..b)`, exclusive
-  `for (i in a...b)`, `break`, `continue`, `return`.
+  `for (i in a...b)`, `break`, `continue`, `return`. `for` also accepts custom
+  iterables implementing `iterate(_)`/`iteratorValue(_)`.
 - Arithmetic (`+ - * / %`), comparisons (`== != < <= > >=`), logical
-  `! && ||`, ternary `?:`, unary `-`, string concatenation with `+`.
+  `! && ||`, ternary `?:`, unary `-`, string concatenation with `+`. Logical
+  operators, `!` and `?:` follow Wren truthiness (only `false`/`null` are
+  falsey) and `&&`/`||` evaluate to their operands; `if`/`while` conditions in
+  this profile still require a `Bool`.
 - Booleans, `null`, strings, doubles; `System.print` / `System.write`.
-- Custom `toString` getters used by printing objects and string interpolation.
+- Custom `toString` getters used by printing objects and string interpolation;
+  a static `toString` is used when printing a class value.
 - String interpolation `%(expr)` in native mode, lowered to concatenation with
   dynamic `toString` dispatch; nested interpolation, nested parentheses, quoted
   expressions, comments and `\%` escapes are supported.
@@ -461,7 +470,14 @@ root-push cost on every numeric operation.
 make test-wren-native
 python3 tests/frontends/wren/test_wren_native.py
 python3 tests/linker/test_hosted_internal.py
+python3 tests/frontends/wren/run_upstream_suite.py --wren-repo /tmp/wren-src --profile wren-native --suite language
 ```
+
+The upstream harness supports `--profile wren-native` (and `--gc-stress`) for
+triaging conformance. Native compile errors use Wren's `[file line N] Error`
+format and exit code 65 so diagnostics compare directly; remaining upstream
+failures are slice differences (newline-sensitive grammar, nested classes,
+attributes, strict `if`/`while` bool conditions) or broader runtime features.
 
 The test runs each differential program through both `--lang=wrenvm` (hosted
 upstream VM) and `--lang=wren-native` and requires identical stdout. Coverage

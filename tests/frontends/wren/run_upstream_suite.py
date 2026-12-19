@@ -66,7 +66,10 @@ def main():
     ap.add_argument("--suite", default="language",
                     help="upstream test.py suite argument (default: language)")
     ap.add_argument("--gc-stress", action="store_true",
-                    help="set CF_WREN_GC_STRESS=1 (collect on every allocation)")
+                    help="collect on every allocation (profile-specific env)")
+    ap.add_argument("--profile", choices=("wrenvm", "wren-native"),
+                    default="wrenvm",
+                    help="CFabric Wren profile to run the suite through")
     ap.add_argument("--fetch", action="store_true",
                     help="fetch the pinned upstream revision into a temp checkout")
     args = ap.parse_args()
@@ -102,12 +105,15 @@ def main():
         wrapper = os.path.join(harness, "bin", "wren_test")
         with open(wrapper, "w") as f:
             f.write("#!/bin/sh\nexec " + shlex.quote(CFABRIC) +
-                    " --lang=wrenvm \"$@\"\n")
+                    " --lang=" + args.profile + " \"$@\"\n")
         os.chmod(wrapper, 0o755)
 
         env = os.environ.copy()
         if args.gc_stress:
-            env["CF_WREN_GC_STRESS"] = "1"
+            if args.profile == "wren-native":
+                env["CF_WREN_NATIVE_GC_STRESS"] = "1"
+            else:
+                env["CF_WREN_GC_STRESS"] = "1"
         r = subprocess.run([sys.executable, os.path.join(harness, "util", "test.py"),
                             args.suite],
                            cwd=harness, env=env, stdout=subprocess.PIPE,
@@ -115,7 +121,7 @@ def main():
         summary = clean_output(r.stdout)
         if summary:
             print(summary)
-        if args.gc_stress:
+        if args.gc_stress and args.profile == "wrenvm":
             print("Note: upstream GC-stress currently exposes known VM root bugs "
                   "(attribute tests) and two 5s timeouts on this workload.")
         return r.returncode
