@@ -4326,6 +4326,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                                        "too many parameters (max 64)");
             }
             bool is_ref = match(p, RS_TOK_AMP);
+            (void)match(p, RS_TOK_LABEL);
             bool is_mut = match(p, RS_TOK_MUT);
             RsTok pname = expect(p, RS_TOK_ID);
             int psid = -1, pesid = -1;
