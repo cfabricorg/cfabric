@@ -3571,7 +3571,10 @@ static void parse_impl(RsParser *p) {
                     mg_text_eq(first_path.segs[0], first_path.lens[0], "Extend"))) {
             trait_name = first_path.segs[0];
             trait_len = first_path.lens[0];
-            if (impl_tp_count > 0) {
+            if (impl_tp_count > 0 &&
+                !mg_text_eq(trait_name, trait_len, "Default") &&
+                !mg_text_eq(trait_name, trait_len, "Deref") &&
+                !mg_text_eq(trait_name, trait_len, "DerefMut")) {
                 skip_parser_item_tail(p);
                 return;
             }
