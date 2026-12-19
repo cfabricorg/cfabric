@@ -707,6 +707,10 @@ static RsClosureAlias s_closures[64];
 static size_t s_closure_count = 0;
 static size_t s_closure_seq = 0;
 
+static void collect_captures_block(const RsBlock *blk, const RsParam *params, size_t pcount,
+                                   const char *cap_names[4], size_t cap_lens[4],
+                                   RsTypeKind cap_types[4], int cap_sids[4], size_t *cap_count);
+
 static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcount,
                              const char *cap_names[4], size_t cap_lens[4],
                              RsTypeKind cap_types[4], int cap_sids[4], size_t *cap_count) {
@@ -740,6 +744,26 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
     case RS_EXPR_CALL:
         for (size_t i = 0; i < e->u.call.args.count; i++)
             collect_captures(e->u.call.args.items[i], params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_METHOD_CALL:
+        collect_captures(e->u.method_call.receiver, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            collect_captures(e->u.method_call.args.items[i], params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_BORROW:
+        collect_captures(e->u.borrow.expr, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_IF:
+        collect_captures(e->u.if_expr.cond, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        collect_captures_block(&e->u.if_expr.then_blk, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        if (e->u.if_expr.has_else)
+            collect_captures_block(&e->u.if_expr.else_blk, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_PATH:
+        if (e->u.path.is_call) {
+            for (size_t i = 0; i < e->u.path.args.count; i++)
+                collect_captures(e->u.path.args.items[i], params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        }
         break;
     case RS_EXPR_FIELD: collect_captures(e->u.field.base, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count); break;
     case RS_EXPR_INDEX:
