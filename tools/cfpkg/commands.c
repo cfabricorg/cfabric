@@ -55,6 +55,35 @@ static const char *const clean_help =
     "\n"
     "Remove the package's target directory.\n";
 
+static const char *const check_help =
+    "Usage: cfpkg check [options]\n"
+    "\n"
+    "Type-check the package without emitting an executable.\n"
+    "\n"
+    "Options:\n"
+    "  --profile <name>        Use profile <name> (default: dev)\n"
+    "  --release               Shorthand for --profile release\n"
+    "  --target <name>         Target name (default: host)\n"
+    "  --features <list>       Enable comma- or space-separated features\n"
+    "  --no-default-features   Disable the default feature set\n"
+    "  --all-features          Enable every feature\n"
+    "  --cfabric <path>        Path to the cfabric executable\n"
+    "  -h, --help              Show this help\n";
+
+static const char *const test_help =
+    "Usage: cfpkg test [options]\n"
+    "\n"
+    "Build and run the package's #[test] functions on the host target.\n"
+    "\n"
+    "Options:\n"
+    "  --profile <name>        Use profile <name> (default: dev)\n"
+    "  --release               Shorthand for --profile release\n"
+    "  --features <list>       Enable comma- or space-separated features\n"
+    "  --no-default-features   Disable the default feature set\n"
+    "  --all-features          Enable every feature\n"
+    "  --cfabric <path>        Path to the cfabric executable\n"
+    "  -h, --help              Show this help\n";
+
 static const char *const manifest_template_source =
     "fn main() -> i32 {\n"
     "    println!(\"Hello, world!\");\n"
@@ -329,6 +358,10 @@ typedef struct {
     int release;
     const char *target;
     const char *cfabric;
+    const char *feature_args[32];
+    size_t feature_arg_count;
+    int no_default_features;
+    int all_features;
     int help;
     int arg_start;
 } BuildOptions;
@@ -359,6 +392,34 @@ static int parse_build_options(int argc, char **argv, int run_mode,
         }
         if (!strcmp(arg, "--release")) {
             opts->release = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--no-default-features")) {
+            opts->no_default_features = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--all-features")) {
+            opts->all_features = 1;
+            continue;
+        }
+        if (!strncmp(arg, "--features=", 11)) {
+            if (!arg[11])
+                return option_error(error, error_size,
+                                    "--features requires a value");
+            if (opts->feature_arg_count >= 32)
+                return option_error(error, error_size,
+                                    "too many --features arguments");
+            opts->feature_args[opts->feature_arg_count++] = arg + 11;
+            continue;
+        }
+        if (!strcmp(arg, "--features")) {
+            if (i + 1 >= argc)
+                return option_error(error, error_size,
+                                    "--features requires a value");
+            if (opts->feature_arg_count >= 32)
+                return option_error(error, error_size,
+                                    "too many --features arguments");
+            opts->feature_args[opts->feature_arg_count++] = argv[++i];
             continue;
         }
         if (!strncmp(arg, "--profile=", 10)) {
@@ -865,9 +926,120 @@ static int resolve_profile(const CfPkgManifest *manifest, const char *name,
     return 0;
 }
 
+static const CfPkgTarget k_host_target = {"host", "native", NULL, 0, NULL, 0};
+
+typedef struct {
+    const char *names[64];
+    size_t count;
+} FeatureSet;
+
+static const CfPkgTarget *resolve_target(const CfPkgManifest *manifest,
+                                         const char *name, char *error,
+                                         size_t error_size) {
+    const CfPkgTarget *configured = cfpkg_manifest_find_target(manifest, name);
+    if (configured) return configured;
+    if (!strcmp(name, "host")) return &k_host_target;
+    if (manifest->target_count) {
+        size_t used = (size_t)snprintf(error, error_size,
+                                       "unknown target '%s' (available: host",
+                                       name);
+        for (size_t i = 0; i < manifest->target_count &&
+                           used + 4 < error_size; i++) {
+            int n = snprintf(error + used, error_size - used, ", %s",
+                             manifest->targets[i].name);
+            if (n > 0) used += (size_t)n;
+            if (used >= error_size) used = error_size - 1;
+        }
+        if (used + 2 < error_size) {
+            snprintf(error + used, error_size - used, ")");
+        }
+    } else {
+        snprintf(error, error_size, "unknown target '%s' (available: host)",
+                 name);
+    }
+    return NULL;
+}
+
+static int feature_index(const CfPkgManifest *manifest, const char *name,
+                         size_t len) {
+    for (size_t i = 0; i < manifest->feature_count; i++) {
+        if (strlen(manifest->features[i].name) == len &&
+            memcmp(manifest->features[i].name, name, len) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
+static int build_feature_set(const CfPkgManifest *manifest,
+                             const BuildOptions *opts, FeatureSet *out,
+                             char *error, size_t error_size) {
+    memset(out, 0, sizeof(*out));
+    if (manifest->feature_count > 64) {
+        snprintf(error, error_size, "too many features (max 64)");
+        return -1;
+    }
+    unsigned char enabled[64];
+    memset(enabled, 0, sizeof(enabled));
+    if (opts->all_features) {
+        for (size_t i = 0; i < manifest->feature_count; i++) enabled[i] = 1;
+    } else {
+        if (!opts->no_default_features) {
+            int def = feature_index(manifest, "default", 7);
+            if (def >= 0) enabled[def] = 1;
+        }
+        for (size_t a = 0; a < opts->feature_arg_count; a++) {
+            const char *text = opts->feature_args[a];
+            while (*text) {
+                while (*text == ',' || *text == ' ' || *text == '\t') text++;
+                if (!*text) break;
+                const char *start = text;
+                while (*text && *text != ',' && *text != ' ' && *text != '\t')
+                    text++;
+                size_t len = (size_t)(text - start);
+                if (len >= 64) {
+                    snprintf(error, error_size, "feature name is too long");
+                    return -1;
+                }
+                char name[64];
+                memcpy(name, start, len);
+                name[len] = '\0';
+                int idx = feature_index(manifest, name, len);
+                if (idx < 0) {
+                    snprintf(error, error_size, "unknown feature '%s'", name);
+                    return -1;
+                }
+                enabled[idx] = 1;
+            }
+        }
+    }
+    /* Transitively enable feature members. */
+    int changed = 1;
+    while (changed) {
+        changed = 0;
+        for (size_t i = 0; i < manifest->feature_count; i++) {
+            if (!enabled[i]) continue;
+            const CfPkgFeature *feature = &manifest->features[i];
+            for (size_t j = 0; j < feature->member_count; j++) {
+                const char *member = feature->members[j];
+                int idx = feature_index(manifest, member, strlen(member));
+                if (idx >= 0 && !enabled[idx]) {
+                    enabled[idx] = 1;
+                    changed = 1;
+                }
+            }
+        }
+    }
+    for (size_t i = 0; i < manifest->feature_count; i++) {
+        if (enabled[i]) out->names[out->count++] = manifest->features[i].name;
+    }
+    return 0;
+}
+
 static int do_build(const CfPkgManifest *manifest,
                     const CfPkgProfile *profile,
-                    const CfPkgPackageGraph *graph, const char *cfabric_path,
+                    const CfPkgPackageGraph *graph,
+                    const CfPkgTarget *target, const FeatureSet *features,
+                    const char *cfabric_path, int check_only, int test_mode,
                     char **artifact_out) {
     const CfPkgProvider *provider = cfpkg_provider_find(manifest->language);
     if (!provider) {
@@ -881,43 +1053,75 @@ static int do_build(const CfPkgManifest *manifest,
     }
     char error[512];
     error[0] = '\0';
-    if (provider->validate(manifest, error, sizeof(error)) != 0) {
+    if (provider->validate(manifest, test_mode, error, sizeof(error)) != 0) {
         errorf("%s", error[0] ? error : "manifest validation failed");
         return 1;
     }
-    if (!cfpkg_is_regular_file(manifest->bin_path)) {
-        errorf("source file '%s' not found", manifest->bin_path);
+    const char *source_rel =
+        strcmp(manifest->kind, "lib") == 0 ? manifest->lib_path
+                                           : manifest->bin_path;
+    if (!source_rel || !cfpkg_is_regular_file(source_rel)) {
+        errorf("source file '%s' not found", source_rel ? source_rel : "(none)");
         return 1;
     }
-    size_t dir_len = strlen("target/host//bin") + strlen(profile->name) + 1;
-    char *bin_dir = (char *)malloc(dir_len);
-    if (!bin_dir) {
-        errorf("out of memory");
-        return 1;
+    const char *backend = target->backend ? target->backend : "native";
+    char *artifact = NULL;
+    if (!check_only) {
+        const char *base_name =
+            manifest->bin_name ? manifest->bin_name : manifest->name;
+        const char *subdir = !strcmp(backend, "verilog") ? "rtl" : "bin";
+        size_t dir_len = strlen("target//") + strlen(target->name) + 1 +
+                         strlen(profile->name) + 1 + strlen(subdir) + 1;
+        char *out_dir = (char *)malloc(dir_len);
+        if (!out_dir) {
+            errorf("out of memory");
+            return 1;
+        }
+        snprintf(out_dir, dir_len, "target/%s/%s/%s", target->name,
+                 profile->name, subdir);
+        if (cfpkg_mkdir_p(out_dir, error, sizeof(error)) != 0) {
+            errorf("%s", error);
+            free(out_dir);
+            return 1;
+        }
+        size_t name_len = strlen(base_name) + strlen(out_dir) + 32;
+        artifact = (char *)malloc(name_len);
+        if (!artifact) {
+            errorf("out of memory");
+            free(out_dir);
+            return 1;
+        }
+        if (test_mode)
+            snprintf(artifact, name_len, "%s/%s-test", out_dir, base_name);
+        else if (!strcmp(backend, "wasm"))
+            snprintf(artifact, name_len, "%s/%s.wasm", out_dir, base_name);
+        else if (!strcmp(backend, "verilog"))
+            snprintf(artifact, name_len, "%s/%s.v", out_dir, base_name);
+        else
+            snprintf(artifact, name_len, "%s/%s", out_dir, base_name);
+        free(out_dir);
     }
-    snprintf(bin_dir, dir_len, "target/host/%s/bin", profile->name);
-    if (cfpkg_mkdir_p(bin_dir, error, sizeof(error)) != 0) {
-        errorf("%s", error);
-        free(bin_dir);
-        return 1;
-    }
-    char *artifact = join_path(bin_dir, manifest->bin_name);
-    if (!artifact) {
-        errorf("out of memory");
-        free(bin_dir);
-        return 1;
-    }
-    fprintf(stderr, "   Compiling %s v%s (%s)\n", manifest->name,
-            manifest->version, profile->name);
-    int status = provider->build(manifest, profile, graph, cfabric_path,
-                                 artifact, error, sizeof(error));
+    fprintf(stderr, "%s %s v%s (%s)\n", check_only ? "    Checking"
+                                                    : "   Compiling",
+            manifest->name, manifest->version, profile->name);
+    CfPkgBuildRequest request;
+    memset(&request, 0, sizeof(request));
+    request.manifest = manifest;
+    request.profile = profile;
+    request.graph = graph;
+    request.features = features->names;
+    request.feature_count = features->count;
+    request.target = target;
+    request.cfabric_path = cfabric_path;
+    request.output_path = artifact;
+    request.check_only = check_only;
+    request.test_mode = test_mode;
+    int status = provider->build(&request, error, sizeof(error));
     if (status != 0) {
         if (error[0]) errorf("%s", error);
-        free(bin_dir);
         free(artifact);
         return status;
     }
-    free(bin_dir);
     if (artifact_out)
         *artifact_out = artifact;
     else
@@ -927,6 +1131,7 @@ static int do_build(const CfPkgManifest *manifest,
 
 static int prepare_build(const BuildOptions *opts, const char *argv0,
                          LoadedPackage *pkg, CfPkgProfile *profile,
+                         const CfPkgTarget **target_out, FeatureSet *features,
                          char **cfabric_path) {
     if (load_package(pkg) != 0) return 1;
     char error[512];
@@ -942,6 +1147,20 @@ static int prepare_build(const BuildOptions *opts, const char *argv0,
         free_loaded(pkg);
         return 1;
     }
+    const char *target_name = opts->target ? opts->target : "host";
+    const CfPkgTarget *target =
+        resolve_target(pkg->manifest, target_name, error, sizeof(error));
+    if (!target) {
+        errorf("%s", error);
+        free_loaded(pkg);
+        return 2;
+    }
+    if (build_feature_set(pkg->manifest, opts, features, error,
+                          sizeof(error)) != 0) {
+        errorf("%s", error);
+        free_loaded(pkg);
+        return 1;
+    }
     *cfabric_path = cfpkg_find_cfabric(opts->cfabric, argv0, error,
                                        sizeof(error));
     if (!*cfabric_path) {
@@ -949,11 +1168,12 @@ static int prepare_build(const BuildOptions *opts, const char *argv0,
         free_loaded(pkg);
         return 1;
     }
+    *target_out = target;
     return 0;
 }
 
 /* ------------------------------------------------------------------ */
-/* build / run / clean                                                 */
+/* build / run / check / test / clean                                  */
 /* ------------------------------------------------------------------ */
 
 int cfpkg_cmd_build(int argc, char **argv, const char *argv0) {
@@ -967,19 +1187,84 @@ int cfpkg_cmd_build(int argc, char **argv, const char *argv0) {
         fputs(build_help, stdout);
         return 0;
     }
-    if (strcmp(opts.target, "host") != 0) {
-        errorf("unknown target '%s' (available: host)", opts.target);
-        return 2;
-    }
     LoadedPackage pkg;
     CfPkgProfile profile;
+    const CfPkgTarget *target = NULL;
+    FeatureSet features;
     char *cfabric_path = NULL;
-    int status = prepare_build(&opts, argv0, &pkg, &profile, &cfabric_path);
+    int status = prepare_build(&opts, argv0, &pkg, &profile, &target,
+                               &features, &cfabric_path);
     if (status != 0) return status;
-    status = do_build(pkg.manifest, &profile, &pkg.graph, cfabric_path, NULL);
+    status = do_build(pkg.manifest, &profile, &pkg.graph, target, &features,
+                      cfabric_path, 0, 0, NULL);
     free(cfabric_path);
     free_loaded(&pkg);
     return status;
+}
+
+static int write_wasm_runner(char *error, size_t error_size) {
+    static const char script[] =
+        "const fs = require('fs');\n"
+        "const wasmPath = process.argv[2];\n"
+        "let inst = null;\n"
+        "let mem = null;\n"
+        "function bytes() { if (!mem) mem = new Uint8Array(inst.exports.memory.buffer); return mem; }\n"
+        "function cstr(ptr) {\n"
+        "  const p = Number(ptr);\n"
+        "  if (p <= 0) return '(null)';\n"
+        "  const b = bytes(); let out = ''; let i = p;\n"
+        "  while (i < b.length && b[i] !== 0) out += String.fromCharCode(b[i++]);\n"
+        "  return out;\n"
+        "}\n"
+        "let stdout = '';\n"
+        "function emit(s) { stdout += s; }\n"
+        "function fmtPrintf(fmtPtr, args) {\n"
+        "  const fmt = cstr(fmtPtr); let out = ''; let ai = 0;\n"
+        "  for (let i = 0; i < fmt.length; i++) {\n"
+        "    const ch = fmt[i];\n"
+        "    if (ch !== '%') { out += ch; continue; }\n"
+        "    i++; if (i >= fmt.length) break;\n"
+        "    if (fmt[i] === '%') { out += '%'; continue; }\n"
+        "    let left = false;\n"
+        "    if (fmt[i] === '-') { left = true; i++; }\n"
+        "    let width = 0;\n"
+        "    while (i < fmt.length && fmt[i] >= '0' && fmt[i] <= '9') { width = width * 10 + (fmt.charCodeAt(i) - 48); i++; }\n"
+        "    let prec = -1;\n"
+        "    if (fmt[i] === '.') { i++; prec = 0; while (i < fmt.length && fmt[i] >= '0' && fmt[i] <= '9') { prec = prec * 10 + (fmt.charCodeAt(i) - 48); i++; } }\n"
+        "    let len = 0;\n"
+        "    while (i < fmt.length && 'lhz'.includes(fmt[i])) { if (fmt[i] === 'l') len++; i++; }\n"
+        "    const spec = fmt[i];\n"
+        "    const val = args[ai++]; let text = '';\n"
+        "    if (spec === 's') { let s = cstr(val); if (prec >= 0 && s.length > prec) s = s.slice(0, prec); text = s; }\n"
+        "    else if (spec === 'c') { const code = Number(BigInt.asUintN(32, BigInt(val))) & 0xff; text = String.fromCharCode(code); }\n"
+        "    else if (spec === 'd' || spec === 'i') { text = BigInt.asIntN(len >= 2 ? 64 : 32, BigInt(val)).toString(); }\n"
+        "    else if (spec === 'u') { text = BigInt.asUintN(len >= 2 ? 64 : 32, BigInt(val)).toString(); }\n"
+        "    else if (spec === 'x' || spec === 'X') { let h = BigInt.asUintN(len >= 2 ? 64 : 32, BigInt(val)).toString(16); if (spec === 'X') h = h.toUpperCase(); text = h; }\n"
+        "    else if (spec === 'p') { text = '0x' + BigInt.asUintN(32, BigInt(val)).toString(16); }\n"
+        "    else if (spec === 'f' || spec === 'g' || spec === 'e') { const n = Number(val); text = spec === 'f' ? n.toFixed(prec >= 0 ? prec : 6) : String(n); }\n"
+        "    else { text = String(val); }\n"
+        "    while (text.length < width) text = left ? text + ' ' : ' ' + text;\n"
+        "    out += text;\n"
+        "  }\n"
+        "  emit(out); return BigInt(out.length);\n"
+        "}\n"
+        "const imports = { env: {\n"
+        "  printf(ptr, ...args) { return fmtPrintf(ptr, args); },\n"
+        "  putchar(c) { emit(String.fromCharCode(Number(c) & 0xff)); return BigInt(c); },\n"
+        "  puts(ptr) { emit(cstr(ptr) + '\\n'); return 0n; },\n"
+        "  fflush() { return 0n; }\n"
+        "} };\n"
+        "const mod = new WebAssembly.Module(fs.readFileSync(wasmPath));\n"
+        "inst = new WebAssembly.Instance(mod, imports);\n"
+        "let rc = 0;\n"
+        "if (inst.exports.main) rc = inst.exports.main();\n"
+        "process.stdout.write(stdout);\n"
+        "process.exit(Number(rc || 0) & 0xff);\n";
+    if (cfpkg_mkdir_p("target/cfg", error, error_size) != 0) return -1;
+    if (cfpkg_write_file("target/cfg/wasm-runner.js", script,
+                         strlen(script), error, error_size) != 0)
+        return -1;
+    return 0;
 }
 
 int cfpkg_cmd_run(int argc, char **argv, const char *argv0) {
@@ -993,28 +1278,137 @@ int cfpkg_cmd_run(int argc, char **argv, const char *argv0) {
         fputs(run_help, stdout);
         return 0;
     }
-    if (strcmp(opts.target, "host") != 0) {
-        errorf("unknown target '%s' (available: host)", opts.target);
-        return 2;
-    }
     LoadedPackage pkg;
     CfPkgProfile profile;
+    const CfPkgTarget *target = NULL;
+    FeatureSet features;
     char *cfabric_path = NULL;
-    int status = prepare_build(&opts, argv0, &pkg, &profile, &cfabric_path);
+    int status = prepare_build(&opts, argv0, &pkg, &profile, &target,
+                               &features, &cfabric_path);
     if (status != 0) return status;
     char *artifact = NULL;
-    status = do_build(pkg.manifest, &profile, &pkg.graph, cfabric_path,
-                      &artifact);
-    free(cfabric_path);
-    free_loaded(&pkg);
-    if (status != 0) return status;
+    status = do_build(pkg.manifest, &profile, &pkg.graph, target, &features,
+                      cfabric_path, 0, 0, &artifact);
+    if (status != 0) {
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return status;
+    }
 
     int program_argc = argc - opts.arg_start;
-    char **run_argv = (char **)calloc((size_t)program_argc + 2,
-                                      sizeof(*run_argv));
+    char **run_argv = NULL;
+    const char *backend = target->backend ? target->backend : "native";
+    char runner_path[512];
+    runner_path[0] = '\0';
+    if (target->runner_count > 0) {
+        run_argv = (char **)calloc((size_t)target->runner_count +
+                                       (size_t)program_argc + 2,
+                                   sizeof(*run_argv));
+        if (!run_argv) {
+            errorf("out of memory");
+            free(artifact);
+            free(cfabric_path);
+            free_loaded(&pkg);
+            return 1;
+        }
+        char **expanded_args = (char **)calloc(target->runner_count,
+                                               sizeof(*expanded_args));
+        if (!expanded_args) {
+            errorf("out of memory");
+            free(run_argv);
+            free(artifact);
+            free(cfabric_path);
+            free_loaded(&pkg);
+            return 1;
+        }
+        size_t expanded_count = 0;
+        int used = 0;
+        int inserted = 0;
+        for (size_t i = 0; i < target->runner_count; i++) {
+            const char *arg = target->runner[i];
+            const char *ph = strstr(arg, "{artifact}");
+            if (!ph) {
+                run_argv[used++] = (char *)arg;
+                continue;
+            }
+            size_t prefix = (size_t)(ph - arg);
+            size_t suffix = strlen(ph + 10);
+            char *expanded = (char *)malloc(prefix + strlen(artifact) +
+                                            suffix + 1);
+            if (!expanded) {
+                errorf("out of memory");
+                for (size_t k = 0; k < expanded_count; k++)
+                    free(expanded_args[k]);
+                free(expanded_args);
+                free(run_argv);
+                free(artifact);
+                free(cfabric_path);
+                free_loaded(&pkg);
+                return 1;
+            }
+            memcpy(expanded, arg, prefix);
+            strcpy(expanded + prefix, artifact);
+            strcpy(expanded + prefix + strlen(artifact), ph + 10);
+            expanded_args[expanded_count++] = expanded;
+            run_argv[used++] = expanded;
+            inserted = 1;
+        }
+        if (!inserted) run_argv[used++] = artifact;
+        for (int i = 0; i < program_argc; i++)
+            run_argv[used++] = argv[opts.arg_start + i];
+        run_argv[used] = NULL;
+        status = cfpkg_run_process(run_argv);
+        for (size_t k = 0; k < expanded_count; k++) free(expanded_args[k]);
+        free(expanded_args);
+        free(run_argv);
+        free(artifact);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return status;
+    }
+    if (!strcmp(backend, "wasm")) {
+        if (write_wasm_runner(error, sizeof(error)) != 0) {
+            errorf("%s", error);
+            free(artifact);
+            free(cfabric_path);
+            free_loaded(&pkg);
+            return 1;
+        }
+        snprintf(runner_path, sizeof(runner_path), "target/cfg/wasm-runner.js");
+        run_argv = (char **)calloc((size_t)program_argc + 4, sizeof(*run_argv));
+        if (!run_argv) {
+            errorf("out of memory");
+            free(artifact);
+            free(cfabric_path);
+            free_loaded(&pkg);
+            return 1;
+        }
+        run_argv[0] = (char *)"node";
+        run_argv[1] = runner_path;
+        run_argv[2] = artifact;
+        for (int i = 0; i < program_argc; i++)
+            run_argv[3 + i] = argv[opts.arg_start + i];
+        status = cfpkg_run_process(run_argv);
+        free(run_argv);
+        free(artifact);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return status;
+    }
+    if (!strcmp(backend, "verilog")) {
+        errorf("target '%s' produces Verilog RTL and cannot be run directly",
+               target->name);
+        free(artifact);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 1;
+    }
+    run_argv = (char **)calloc((size_t)program_argc + 2, sizeof(*run_argv));
     if (!run_argv) {
         errorf("out of memory");
         free(artifact);
+        free(cfabric_path);
+        free_loaded(&pkg);
         return 1;
     }
     run_argv[0] = artifact;
@@ -1024,7 +1418,133 @@ int cfpkg_cmd_run(int argc, char **argv, const char *argv0) {
     status = cfpkg_run_process(run_argv);
     free(run_argv);
     free(artifact);
+    free(cfabric_path);
+    free_loaded(&pkg);
     return status;
+}
+
+int cfpkg_cmd_check(int argc, char **argv, const char *argv0) {
+    BuildOptions opts;
+    char error[512];
+    if (parse_build_options(argc, argv, 0, &opts, error, sizeof(error)) != 0) {
+        errorf("%s", error);
+        return 2;
+    }
+    if (opts.help) {
+        fputs(check_help, stdout);
+        return 0;
+    }
+    LoadedPackage pkg;
+    CfPkgProfile profile;
+    const CfPkgTarget *target = NULL;
+    FeatureSet features;
+    char *cfabric_path = NULL;
+    int status = prepare_build(&opts, argv0, &pkg, &profile, &target,
+                               &features, &cfabric_path);
+    if (status != 0) return status;
+    status = do_build(pkg.manifest, &profile, &pkg.graph, target, &features,
+                      cfabric_path, 1, 0, NULL);
+    free(cfabric_path);
+    free_loaded(&pkg);
+    return status;
+}
+
+int cfpkg_cmd_test(int argc, char **argv, const char *argv0) {
+    BuildOptions opts;
+    char error[512];
+    if (parse_build_options(argc, argv, 0, &opts, error, sizeof(error)) != 0) {
+        errorf("%s", error);
+        return 2;
+    }
+    if (opts.help) {
+        fputs(test_help, stdout);
+        return 0;
+    }
+    LoadedPackage pkg;
+    CfPkgProfile profile;
+    const CfPkgTarget *target = NULL;
+    FeatureSet features;
+    char *cfabric_path = NULL;
+    int status = prepare_build(&opts, argv0, &pkg, &profile, &target,
+                               &features, &cfabric_path);
+    if (status != 0) return status;
+    const char *backend = target->backend ? target->backend : "native";
+    if (strcmp(backend, "native") != 0) {
+        errorf("cfpkg test only supports native targets (target '%s' uses %s)",
+               target->name, backend);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return 2;
+    }
+    char *artifact = NULL;
+    status = do_build(pkg.manifest, &profile, &pkg.graph, target, &features,
+                      cfabric_path, 0, 1, &artifact);
+    free(cfabric_path);
+    free_loaded(&pkg);
+    if (status != 0) return status;
+
+    char *list_argv[] = {artifact, (char *)"--list", NULL};
+    char *listing = NULL;
+    size_t listing_len = 0;
+    status = cfpkg_run_capture(list_argv, &listing, &listing_len);
+    if (status != 0) {
+        errorf("test binary failed to list tests (exit %d)", status);
+        free(listing);
+        free(artifact);
+        return 1;
+    }
+    char *names[256];
+    size_t name_count = 0;
+    char *cursor = listing;
+    while (cursor && *cursor && name_count < 256) {
+        char *line = cursor;
+        char *nl = strchr(cursor, '\n');
+        if (nl) {
+            *nl = '\0';
+            cursor = nl + 1;
+        } else {
+            cursor = NULL;
+        }
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' '))
+            line[--len] = '\0';
+        if (!len) continue;
+        names[name_count] = (char *)malloc(len + 1);
+        if (!names[name_count]) {
+            errorf("out of memory");
+            for (size_t i = 0; i < name_count; i++) free(names[i]);
+            free(listing);
+            free(artifact);
+            return 1;
+        }
+        memcpy(names[name_count], line, len + 1);
+        name_count++;
+    }
+    free(listing);
+
+    size_t passed = 0;
+    size_t failed = 0;
+    printf("running %zu test%s\n", name_count, name_count == 1 ? "" : "s");
+    for (size_t i = 0; i < name_count; i++) {
+        char *test_argv[] = {artifact, names[i], NULL};
+        int rc = cfpkg_run_process(test_argv);
+        if (rc == 0) {
+            printf("test %s ... ok\n", names[i]);
+            passed++;
+        } else {
+            printf("test %s ... FAILED (exit %d)\n", names[i], rc);
+            failed++;
+        }
+        fflush(stdout);
+        free(names[i]);
+    }
+    free(artifact);
+    if (failed) {
+        printf("test result: FAILED. %zu passed; %zu failed\n", passed, failed);
+        return 1;
+    }
+    printf("test result: ok. %zu passed; 0 failed\n", passed);
+    return 0;
 }
 
 int cfpkg_cmd_clean(int argc, char **argv) {

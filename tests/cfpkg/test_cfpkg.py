@@ -2,6 +2,7 @@
 """cfpkg M0/M1 tests: CLI skeleton, TOML/selftest, manifest/build/run."""
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,7 +62,7 @@ def test_help():
 
 
 def test_help_command():
-    for command in ("new", "init", "build", "run", "clean"):
+    for command in ("new", "init", "build", "run", "check", "test", "clean"):
         res = run([command, "--help"])
         assert res.returncode == 0, f"{command} --help failed: {res.stderr!r}"
         assert res.stdout.startswith(f"Usage: cfpkg {command}"), res.stdout
@@ -242,7 +243,10 @@ def test_build_failures():
          "unknown key 'dependencies.util.version'"),
         (simple_manifest(extra="[dependencies]\nutil = \"../util\"\n"),
          "must be a table with a path key"),
-        (simple_manifest(extra="[features]\nffi = []\n"), "features are not supported yet"),
+        (simple_manifest(extra="[features]\nffi = [\"missing\"]\n"),
+         "unknown feature 'missing'"),
+        (simple_manifest(extra="[target.wasm]\nbackend = \"jvm\"\n"),
+         "invalid target.wasm.backend"),
         (simple_manifest(extra="[profile.dev]\nopt = 1\n"), "unknown key 'profile.dev.opt'"),
         (simple_manifest("demo", "[[bin]]\npath = \"../main.rs\"\n"),
          "invalid binary path"),
@@ -404,6 +408,219 @@ fn main() -> i32 {
         assert "cycle" in res.stderr, res.stderr
 
 
+def feature_manifest(name, features, extra=""):
+    return (
+        "[package]\n"
+        f'name = "{name}"\n'
+        'version = "0.1.0"\n'
+        'language = "rust"\n'
+        'kind = "bin"\n'
+        + extra
+        + features
+    )
+
+
+def test_check_features():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        manifest = feature_manifest(
+            "demo",
+            "[features]\n"
+            "default = [\"ffi\"]\n"
+            "ffi = []\n"
+            "extra = [\"ffi\"]\n",
+        )
+        source = """
+#[cfg(feature = "ffi")]
+const BASE: i32 = 100;
+#[cfg(not(feature = "ffi"))]
+const BASE: i32 = 200;
+#[cfg(feature = "extra")]
+fn extra() -> i32 { 7 }
+#[cfg(not(feature = "extra"))]
+fn extra() -> i32 { 0 }
+fn main() -> i32 {
+    println!("{}", BASE + extra());
+    0
+}
+"""
+        write_project(tmp, manifest, source=source)
+        res = run(["run"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "100\n", res.stdout
+
+        res = run(["run", "--no-default-features"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "200\n", res.stdout
+
+        res = run(["run", "--no-default-features", "--features", "extra"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "107\n", res.stdout
+
+        res = run(["build", "--all-features"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        res = run(["run", "--features=missing"], cwd=tmp)
+        assert res.returncode != 0
+        assert "unknown feature 'missing'" in res.stderr
+
+        # check type-checks without emitting an artifact.
+        (tmp / "target" / "host" / "dev" / "bin" / "demo").unlink(missing_ok=True)
+        res = run(["check"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "Checking demo v0.1.0 (dev)" in res.stderr
+        assert not (tmp / "target" / "host" / "dev" / "bin" / "demo").exists()
+
+        write_project(tmp, manifest, source="fn main() -> i32 { missing + 1 }\n")
+        res = run(["check"], cwd=tmp)
+        assert res.returncode != 0
+        assert "undefined" in res.stderr, res.stderr
+
+
+def test_test_harness():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        manifest = feature_manifest(
+            "tests",
+            "[features]\n"
+            "default = []\n"
+            "extra = []\n",
+        )
+        source = """
+fn main() -> i32 { 0 }
+#[test]
+fn passes() { assert_eq!(2 + 2, 4); }
+#[test]
+fn fails() { assert_eq!(1, 2); }
+#[cfg(feature = "extra")]
+#[test]
+fn extra_test() { assert!(true); }
+#[cfg(not(feature = "extra"))]
+#[test]
+fn no_extra() { assert!(true); }
+"""
+        write_project(tmp, manifest, source=source)
+        res = run(["test"], cwd=tmp)
+        assert res.returncode != 0, "failing test should fail the suite"
+        assert "running 3 tests" in res.stdout, res.stdout
+        assert "tests::passes ... ok" in res.stdout, res.stdout
+        assert "tests::fails ... FAILED" in res.stdout, res.stdout
+        assert "tests::no_extra ... ok" in res.stdout, res.stdout
+        assert "2 passed; 1 failed" in res.stdout, res.stdout
+
+        # Remove the failing test and check feature gating of test functions.
+        write_project(tmp, manifest, source=source.replace(
+            "#[test]\nfn fails() { assert_eq!(1, 2); }\n", ""))
+        res = run(["test"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "running 2 tests" in res.stdout
+        assert "tests::extra_test" not in res.stdout
+        assert "2 passed; 0 failed" in res.stdout
+
+        res = run(["test", "--features", "extra"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "tests::extra_test ... ok" in res.stdout
+        assert "tests::no_extra" not in res.stdout
+
+    # Library packages can run their tests without a binary entry point.
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        write_lib(
+            tmp,
+            "mathlib",
+            """
+pub fn add(a: i32, b: i32) -> i32 { a + b }
+#[test]
+fn adds() { assert_eq!(add(2, 3), 5); }
+""",
+        )
+        res = run(["test"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "mathlib::adds ... ok" in res.stdout
+        assert "1 passed; 0 failed" in res.stdout
+
+
+def test_targets_wasm_and_verilog():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        manifest = (
+            "[package]\n"
+            'name = "wasm-demo"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n'
+            "[target.wasm]\n"
+            'backend = "wasm"\n'
+            "[target.fpga]\n"
+            'backend = "verilog"\n'
+            'flags = ["--gc-functions"]\n'
+        )
+        source = """
+#[hw]
+fn add(a: i32, b: i32) -> i32 { a + b }
+fn main() -> i32 {
+    add(20, 22)
+}
+"""
+        write_project(tmp, manifest, source=source)
+        res = run(["build", "--target", "wasm"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        wasm = tmp / "target" / "wasm" / "dev" / "bin" / "wasm-demo.wasm"
+        assert wasm.is_file()
+        assert wasm.read_bytes()[:4] == b"\x00asm"
+        if shutil.which("node"):
+            res = run(["run", "--target", "wasm"], cwd=tmp)
+            assert res.returncode == 42, (res.returncode, res.stderr)
+
+        res = run(["build", "--target", "fpga"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        verilog = tmp / "target" / "fpga" / "dev" / "rtl" / "wasm-demo.v"
+        assert verilog.is_file()
+        assert "module add" in verilog.read_text()
+        res = run(["run", "--target", "fpga"], cwd=tmp)
+        assert res.returncode != 0
+        assert "cannot be run directly" in res.stderr
+
+        # Custom runner substitutes {artifact}.
+        runner = tmp / "runner.js"
+        runner.write_text("process.exit(0)\n")
+        manifest2 = manifest + 'runner = ["node", "' + str(runner) + '", "{artifact}"]\n'
+        # Attach runner to wasm target by replacing target section.
+        manifest2 = (
+            "[package]\n"
+            'name = "wasm-demo"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n'
+            "[target.wasm]\n"
+            'backend = "wasm"\n'
+            'runner = ["node", "' + str(runner) + '", "{artifact}"]\n'
+        )
+        write_project(tmp, manifest2, source=source)
+        res = run(["run", "--target", "wasm"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+
+    if shutil.which("node"):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            manifest = (
+                "[package]\n"
+                'name = "wasm-print"\n'
+                'version = "0.1.0"\n'
+                'language = "rust"\n'
+                'kind = "bin"\n'
+                "[target.wasm]\n"
+                'backend = "wasm"\n'
+            )
+            write_project(
+                tmp,
+                manifest,
+                source='fn main() -> i32 { println!("wasm says {}", 42); 0 }\n',
+            )
+            res = run(["run", "--target", "wasm"], cwd=tmp)
+            assert res.returncode == 0, res.stderr
+            assert res.stdout == "wasm says 42\n", res.stdout
+
+
 def test_profile_options():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -488,6 +705,9 @@ def main():
         test_build_from_subdirectory,
         test_build_failures,
         test_path_dependencies_and_crate_namespaces,
+        test_check_features,
+        test_test_harness,
+        test_targets_wasm_and_verilog,
         test_profile_options,
         test_language_without_provider,
         test_cfabric_override_and_run_args,

@@ -46,9 +46,9 @@ static void text_append(TextBuf *buf, const char *fmt, ...) {
     va_end(args);
 }
 
-static int rust_validate(const CfPkgManifest *manifest, char *error,
-                         size_t error_size) {
-    if (strcmp(manifest->kind, "bin") != 0) {
+static int rust_validate(const CfPkgManifest *manifest, int test_mode,
+                         char *error, size_t error_size) {
+    if (!test_mode && strcmp(manifest->kind, "bin") != 0) {
         if (error && error_size)
             snprintf(error, error_size,
                      "cannot build a library package as the root yet (use it as a path dependency)");
@@ -92,10 +92,21 @@ static int write_crate_graph(const CfPkgPackageGraph *graph,
     return 0;
 }
 
-static int rust_build(const CfPkgManifest *manifest, const CfPkgProfile *profile,
-                      const CfPkgPackageGraph *graph,
-                      const char *cfabric_path, const char *output_path,
-                      char *error, size_t error_size) {
+static int rust_build(const CfPkgBuildRequest *request, char *error,
+                      size_t error_size) {
+    const CfPkgManifest *manifest = request->manifest;
+    const CfPkgProfile *profile = request->profile;
+    const CfPkgPackageGraph *graph = request->graph;
+    const CfPkgTarget *target = request->target;
+    const char *backend = target && target->backend ? target->backend : "native";
+    int test_mode = request->test_mode;
+    if (!test_mode && strcmp(manifest->kind, "bin") != 0) {
+        if (error && error_size)
+            snprintf(error, error_size,
+                     "cannot build a library package as the root yet (use it as a path dependency)");
+        return 1;
+    }
+
     char graph_path[512];
     graph_path[0] = '\0';
     int use_graph = graph && graph->node_count > 0;
@@ -106,39 +117,86 @@ static int rust_build(const CfPkgManifest *manifest, const CfPkgProfile *profile
             return 1;
     }
 
-    size_t capacity = 10 + profile->flag_count;
+    size_t feature_count = request->feature_count;
+    char **feature_args = feature_count
+                              ? (char **)calloc(feature_count, sizeof(*feature_args))
+                              : NULL;
+    if (feature_count && !feature_args) {
+        if (error && error_size) snprintf(error, error_size, "out of memory");
+        return 1;
+    }
+    for (size_t i = 0; i < feature_count; i++) {
+        const char *name = request->features[i];
+        size_t need = strlen(name) + 16;
+        feature_args[i] = (char *)malloc(need);
+        if (!feature_args[i]) {
+            for (size_t j = 0; j < i; j++) free(feature_args[j]);
+            free(feature_args);
+            if (error && error_size) snprintf(error, error_size, "out of memory");
+            return 1;
+        }
+        snprintf(feature_args[i], need, "feature=\"%s\"", name);
+    }
+
+    size_t target_flags = target ? target->flag_count : 0;
+    size_t capacity = 16 + profile->flag_count + target_flags +
+                      feature_count * 2;
     char **argv = (char **)calloc(capacity, sizeof(*argv));
     if (!argv) {
+        for (size_t i = 0; i < feature_count; i++) free(feature_args[i]);
+        free(feature_args);
         if (error && error_size) snprintf(error, error_size, "out of memory");
         return 1;
     }
     size_t argc = 0;
-    argv[argc++] = (char *)cfabric_path;
-    if (profile->debug) argv[argc++] = (char *)"-g";
+    argv[argc++] = (char *)request->cfabric_path;
+    if (profile->debug && !request->check_only &&
+        !strcmp(backend, "native"))
+        argv[argc++] = (char *)"-g";
     for (size_t i = 0; i < profile->flag_count; i++)
         argv[argc++] = profile->flags[i];
+    for (size_t i = 0; i < target_flags; i++)
+        argv[argc++] = target->flags[i];
+    for (size_t i = 0; i < feature_count; i++) {
+        argv[argc++] = (char *)"--cfg";
+        argv[argc++] = feature_args[i];
+    }
     if (use_graph) {
         argv[argc++] = (char *)"--crate-graph";
         argv[argc++] = graph_path;
     }
-    argv[argc++] = (char *)"-o";
-    argv[argc++] = (char *)output_path;
-    argv[argc++] = manifest->bin_path;
+    if (test_mode) argv[argc++] = (char *)"--rust-test";
+    if (request->check_only) {
+        argv[argc++] = (char *)"--emit-only";
+    } else if (!request->test_mode) {
+        if (!strcmp(backend, "wasm")) argv[argc++] = (char *)"--wasm";
+        else if (!strcmp(backend, "verilog")) argv[argc++] = (char *)"--verilog";
+    }
+    if (!request->check_only) {
+        argv[argc++] = (char *)"-o";
+        argv[argc++] = (char *)request->output_path;
+    }
+    if (strcmp(manifest->kind, "lib") == 0)
+        argv[argc++] = manifest->lib_path;
+    else
+        argv[argc++] = manifest->bin_path;
     argv[argc] = NULL;
 
     int status = cfpkg_run_process(argv);
     free(argv);
+    for (size_t i = 0; i < feature_count; i++) free(feature_args[i]);
+    free(feature_args);
     if (status < 0) {
         if (error && error_size)
             snprintf(error, error_size, "failed to start cfabric");
         return 1;
     }
     if (status != 0) return status;
-    if (!cfpkg_is_regular_file(output_path)) {
+    if (!request->check_only && !cfpkg_is_regular_file(request->output_path)) {
         if (error && error_size)
             snprintf(error, error_size,
                      "cfabric reported success but did not produce '%s'",
-                     output_path);
+                     request->output_path);
         return 1;
     }
     return 0;

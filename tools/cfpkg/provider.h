@@ -11,6 +11,7 @@
 
 struct CfPkgManifest;
 struct CfPkgProfile;
+struct CfPkgTarget;
 
 typedef struct CfPkgPackageNode {
     const char *crate_name;    /* normalized Rust identifier (dash -> underscore) */
@@ -30,20 +31,31 @@ typedef struct CfPkgPackageGraph {
     size_t root_index;
 } CfPkgPackageGraph;
 
+typedef struct CfPkgBuildRequest {
+    const struct CfPkgManifest *manifest;
+    const struct CfPkgProfile *profile;
+    const CfPkgPackageGraph *graph;
+    const char *const *features;
+    size_t feature_count;
+    const struct CfPkgTarget *target;
+    const char *cfabric_path;
+    const char *output_path; /* NULL when check_only is set */
+    int check_only;
+    int test_mode;
+} CfPkgBuildRequest;
+
 typedef struct CfPkgProvider {
     const char *language;    /* stable lowercase id: "rust", "vala", "v" */
     const char *description; /* human-readable summary */
     /* Validate language-specific manifest constraints. Returns 0 on success,
      * -1 with a message in error on failure. */
-    int (*validate)(const struct CfPkgManifest *manifest, char *error,
-                    size_t error_size);
-    /* Build an executable at output_path (relative to the package root).
-     * Returns 0 on success; returns the compiler's exit status on failure, or
-     * 1 with error set for tool errors. */
-    int (*build)(const struct CfPkgManifest *manifest,
-                 const struct CfPkgProfile *profile,
-                 const CfPkgPackageGraph *graph, const char *cfabric_path,
-                 const char *output_path, char *error, size_t error_size);
+    int (*validate)(const struct CfPkgManifest *manifest, int test_mode,
+                    char *error, size_t error_size);
+    /* Build an executable at output_path (relative to the package root), or
+     * typecheck when check_only is set. Returns 0 on success; returns the
+     * compiler's exit status on failure, or 1 with error set for tool errors. */
+    int (*build)(const CfPkgBuildRequest *request, char *error,
+                 size_t error_size);
 } CfPkgProvider;
 
 #define CFPKG_PROVIDER_MAX 16

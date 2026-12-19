@@ -14,6 +14,8 @@ static void print_help(FILE *out) {
           "  init [path]      Create a package in an existing directory\n"
           "  build            Build the package\n"
           "  run              Build and run the executable\n"
+          "  check            Type-check the package without building an artifact\n"
+          "  test             Build and run the package's tests\n"
           "  clean            Remove the package's target directory\n"
           "  help             Show this help\n"
           "  version          Print the cfpkg version\n"
@@ -57,6 +59,8 @@ int main(int argc, char **argv) {
     if (!strcmp(arg, "init")) return cfpkg_cmd_init(argc, argv);
     if (!strcmp(arg, "build")) return cfpkg_cmd_build(argc, argv, argv[0]);
     if (!strcmp(arg, "run")) return cfpkg_cmd_run(argc, argv, argv[0]);
+    if (!strcmp(arg, "check")) return cfpkg_cmd_check(argc, argv, argv[0]);
+    if (!strcmp(arg, "test")) return cfpkg_cmd_test(argc, argv, argv[0]);
     if (!strcmp(arg, "clean")) return cfpkg_cmd_clean(argc, argv);
     if (arg[0] == '-') {
         fprintf(stderr, "cfpkg: error: unknown option '%s'\n"

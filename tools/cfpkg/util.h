@@ -29,4 +29,8 @@ char *cfpkg_find_cfabric(const char *override_path, const char *argv0,
  * when killed), or -1 if the process could not be started. */
 int cfpkg_run_process(char *const argv[]);
 
+/* Runs argv[0] capturing its stdout into a malloc'd NUL-terminated buffer
+ * (stderr stays inherited). Returns the exit status or -1 on tool failure. */
+int cfpkg_run_capture(char *const argv[], char **output, size_t *length);
+
 #endif

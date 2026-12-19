@@ -339,7 +339,7 @@ int cfpkg_run_process(char *const argv[]) {
         return -1;
     }
     if (pid == 0) {
-        execv(argv[0], argv);
+        execvp(argv[0], argv);
         fprintf(stderr, "cfpkg: error: cannot execute '%s': %s\n", argv[0],
                 strerror(errno));
         _exit(127);
@@ -350,6 +350,80 @@ int cfpkg_run_process(char *const argv[]) {
         fprintf(stderr, "cfpkg: error: wait failed: %s\n", strerror(errno));
         return -1;
     }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
+}
+
+int cfpkg_run_capture(char *const argv[], char **output, size_t *length) {
+    if (!output) return -1;
+    *output = NULL;
+    if (length) *length = 0;
+    int fds[2];
+    if (pipe(fds) != 0) {
+        fprintf(stderr, "cfpkg: error: cannot create pipe: %s\n",
+                strerror(errno));
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        fprintf(stderr, "cfpkg: error: cannot start process: %s\n",
+                strerror(errno));
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(fds[0]);
+        if (dup2(fds[1], STDOUT_FILENO) < 0) _exit(127);
+        close(fds[1]);
+        execvp(argv[0], argv);
+        fprintf(stderr, "cfpkg: error: cannot execute '%s': %s\n", argv[0],
+                strerror(errno));
+        _exit(127);
+    }
+    close(fds[1]);
+    size_t cap = 256;
+    size_t used = 0;
+    char *buffer = (char *)malloc(cap);
+    if (!buffer) {
+        close(fds[0]);
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        return -1;
+    }
+    for (;;) {
+        if (used + 128 + 1 > cap) {
+            size_t next = cap * 2;
+            char *grown = (char *)realloc(buffer, next);
+            if (!grown) {
+                free(buffer);
+                close(fds[0]);
+                int st = 0;
+                while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+                return -1;
+            }
+            buffer = grown;
+            cap = next;
+        }
+        ssize_t got = read(fds[0], buffer + used, cap - used - 1);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (got == 0) break;
+        used += (size_t)got;
+    }
+    buffer[used] = '\0';
+    close(fds[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno == EINTR) continue;
+        free(buffer);
+        return -1;
+    }
+    *output = buffer;
+    if (length) *length = used;
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;

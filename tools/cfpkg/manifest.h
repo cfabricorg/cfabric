@@ -16,6 +16,21 @@ typedef struct {
     char *path;
 } CfPkgDependency;
 
+typedef struct {
+    char *name;
+    char **members;
+    size_t member_count;
+} CfPkgFeature;
+
+typedef struct CfPkgTarget {
+    char *name;
+    char *backend;
+    char **flags;
+    size_t flag_count;
+    char **runner;
+    size_t runner_count;
+} CfPkgTarget;
+
 typedef struct CfPkgManifest {
     char *name;
     char *version;
@@ -27,6 +42,10 @@ typedef struct CfPkgManifest {
     char *lib_path;
     CfPkgDependency *dependencies;
     size_t dependency_count;
+    CfPkgFeature *features;
+    size_t feature_count;
+    CfPkgTarget *targets;
+    size_t target_count;
     CfPkgProfile *profiles;
     size_t profile_count;
 } CfPkgManifest;
@@ -46,6 +65,10 @@ void cfpkg_manifest_free(CfPkgManifest *manifest);
 
 const CfPkgProfile *cfpkg_manifest_find_profile(const CfPkgManifest *manifest,
                                                 const char *name);
+const CfPkgFeature *cfpkg_manifest_find_feature(const CfPkgManifest *manifest,
+                                                const char *name);
+const CfPkgTarget *cfpkg_manifest_find_target(const CfPkgManifest *manifest,
+                                              const char *name);
 
 int cfpkg_valid_package_name(const char *name);
 int cfpkg_valid_semver(const char *version);

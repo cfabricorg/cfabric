@@ -637,6 +637,44 @@ static void test_manifest(void) {
         "language = \"rust\"\n"
         "kind = \"lib\"\n");
 
+    manifest = MANIFEST_OK(
+        "[package]\n"
+        "name = \"featured\"\n"
+        "version = \"0.1.0\"\n"
+        "language = \"rust\"\n"
+        "[features]\n"
+        "default = [\"ffi\"]\n"
+        "ffi = []\n"
+        "extra = [\"ffi\"]\n"
+        "[target.wasm]\n"
+        "backend = \"wasm\"\n"
+        "runner = [\"node\", \"runner.js\", \"{artifact}\"]\n"
+        "[target.fpga]\n"
+        "backend = \"verilog\"\n"
+        "flags = [\"--verilog-comb-div\"]\n"
+        "[target.host]\n"
+        "flags = [\"-g0\"]\n");
+    if (manifest) {
+        CHECK(manifest->feature_count == 3);
+        const CfPkgFeature *def =
+            cfpkg_manifest_find_feature(manifest, "default");
+        CHECK(def && def->member_count == 1);
+        if (def && def->member_count == 1)
+            CHECK_STRING(def->members[0], strlen(def->members[0]), "ffi");
+        const CfPkgTarget *wasm =
+            cfpkg_manifest_find_target(manifest, "wasm");
+        CHECK(wasm && wasm->backend && !strcmp(wasm->backend, "wasm"));
+        CHECK(wasm && wasm->runner_count == 3);
+        const CfPkgTarget *fpga =
+            cfpkg_manifest_find_target(manifest, "fpga");
+        CHECK(fpga && fpga->flag_count == 1);
+        const CfPkgTarget *host =
+            cfpkg_manifest_find_target(manifest, "host");
+        CHECK(host && host->backend && !strcmp(host->backend, "native"));
+        CHECK(cfpkg_manifest_find_target(manifest, "missing") == NULL);
+    }
+    cfpkg_manifest_free(manifest);
+
     MANIFEST_FAIL("", "missing required [package]", 1);
     MANIFEST_FAIL("[package]\nversion = \"0.1.0\"\nlanguage = \"rust\"\n",
                   "missing required key 'package.name'", 1);
@@ -656,8 +694,8 @@ static void test_manifest(void) {
                   "language = \"rust\"\nedition = \"2021\"\n",
                   "unknown key 'package.edition'", 5);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
-                  "language = \"rust\"\n[target.host]\n",
-                  "unknown top-level key 'target'", 5);
+                  "language = \"rust\"\n[unknown]\n",
+                  "unknown top-level key 'unknown'", 5);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[dependencies]\n"
                   "util = { path = \"../util\", version = \"1\" }\n",
@@ -671,8 +709,23 @@ static void test_manifest(void) {
                   "util = { }\n",
                   "is missing a path", 6);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
-                  "language = \"rust\"\n[features]\nffi = []\n",
-                  "features are not supported yet", 6);
+                  "language = \"rust\"\n[features]\nffi = [\"missing\"]\n",
+                  "unknown feature 'missing'", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[features]\nffi = [\"dep:other\"]\n",
+                  "feature dependencies", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[features]\nffi = \"yes\"\n",
+                  "must be an array of strings", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[target.wasm]\nbackend = \"jvm\"\n",
+                  "invalid target.wasm.backend", 6);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[target.fpga]\n",
+                  "missing required key 'backend'", 5);
+    MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+                  "language = \"rust\"\n[target.wasm]\nbackend = \"wasm\"\nopt = 1\n",
+                  "unknown key 'target.wasm.opt'", 7);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[profile.dev]\nopt = 1\n",
                   "unknown key 'profile.dev.opt'", 6);
