@@ -1001,6 +1001,92 @@ static bool arm64_match_lebe32_load(const Node *n, uint16_t *out_base,
     return true;
 }
 
+static bool arm64_match_lebe64_load(const Node *n, uint16_t *out_base,
+                                    uint16_t *out_idx, int64_t *out_off0,
+                                    bool *out_be, uint16_t skip_out[32], int *out_nskip) {
+    if (n->op != OP_OR || n->in0 == WIRE_NONE || n->in1 == WIRE_NONE) return false;
+    uint16_t terms[8];
+    int nt = 0;
+    uint16_t stack[16];
+    int sp = 0;
+    int nsk = 0;
+    stack[sp++] = n->in0;
+    stack[sp++] = n->in1;
+    while (sp > 0) {
+        uint16_t cur = stack[--sp];
+        while (cur != WIRE_NONE && g_cf.nodes[cur].op == OP_COPY &&
+               g_cf.nodes[cur].in0 != WIRE_NONE) {
+            if (nsk < 32) skip_out[nsk++] = cur;
+            cur = g_cf.nodes[cur].in0;
+        }
+        if (cur == WIRE_NONE) return false;
+        const Node *cn = &g_cf.nodes[cur];
+        if (cn->op == OP_OR && cn->in0 != WIRE_NONE && cn->in1 != WIRE_NONE && nt + sp < 14) {
+            if (nsk < 32) skip_out[nsk++] = cur;
+            stack[sp++] = cn->in0;
+            stack[sp++] = cn->in1;
+        } else {
+            if (nt >= 8) return false;
+            terms[nt++] = cur;
+        }
+    }
+    if (nt != 8) return false;
+
+    uint16_t base = WIRE_NONE, idx = WIRE_NONE;
+    int64_t deltas[8] = {0};
+    int shifts[8] = {0};
+    for (int t = 0; t < 8; t++) {
+        uint16_t tw = terms[t];
+        const Node *tn = &g_cf.nodes[tw];
+        uint16_t ld_w = tw;
+        int sh = 0;
+        if (tn->op == OP_SHL_IMM && tn->in0 != WIRE_NONE) {
+            sh = (int)(tn->aux & 63u);
+            if (sh != 8 && sh != 16 && sh != 24 && sh != 32 && sh != 40 && sh != 48 && sh != 56)
+                return false;
+            if (nsk < 32) skip_out[nsk++] = tw;
+            ld_w = tn->in0;
+            while (ld_w != WIRE_NONE &&
+                   (g_cf.nodes[ld_w].op == OP_COPY || g_cf.nodes[ld_w].op == OP_UXTW) &&
+                   g_cf.nodes[ld_w].in0 != WIRE_NONE) {
+                if (nsk < 32) skip_out[nsk++] = ld_w;
+                ld_w = g_cf.nodes[ld_w].in0;
+            }
+        }
+        if (ld_w == WIRE_NONE) return false;
+        uint16_t tb = WIRE_NONE, ti = WIRE_NONE;
+        int64_t td = 0;
+        if (!arm64_ld_base_idx(ld_w, &tb, &ti, &td)) return false;
+        if (t == 0) { base = tb; idx = ti; }
+        else if (tb != base || ti != idx) return false;
+        deltas[t] = td;
+        shifts[t] = sh;
+        if (nsk < 32) skip_out[nsk++] = ld_w;
+        if (g_cf.nodes[g_cf.nodes[ld_w].in1].op == OP_ADD_IMM && nsk < 32) {
+            skip_out[nsk++] = g_cf.nodes[ld_w].in1;
+        }
+    }
+    int64_t min_d = deltas[0];
+    for (int t = 1; t < 8; t++) if (deltas[t] < min_d) min_d = deltas[t];
+    if (min_d < 0 || min_d > 4088) return false;
+    bool is_le = true, is_be = true;
+    unsigned seen = 0;
+    for (int t = 0; t < 8; t++) {
+        int64_t rel = deltas[t] - min_d;
+        if (rel < 0 || rel > 7) return false;
+        seen |= (1u << (unsigned)rel);
+        if (shifts[t] != (int)(rel * 8)) is_le = false;
+        if (shifts[t] != (int)((7 - rel) * 8)) is_be = false;
+    }
+    if (seen != 0xFFu || (!is_le && !is_be)) return false;
+    *out_base = base;
+    *out_idx = idx;
+    *out_off0 = min_d;
+    *out_be = is_be;
+    if (out_nskip) *out_nskip = nsk;
+    return true;
+}
+
 static bool arm64_is_fp_zero(uint16_t w) {
     if (w == WIRE_NONE) return false;
     const Node *n = &g_cf.nodes[w];
@@ -2077,6 +2163,16 @@ static void emit_one_core_arm64(IPCore *core) {
                     if (sw >= core->start_node && sw < k && s_core_wire_uses[sw] == 1)
                         s_arm_skip_emit[sw] = 1;
                 }
+            } else {
+                uint16_t lb64_sk[32];
+                int lb64_nsk = 0;
+                if (arm64_match_lebe64_load(kn, &lb_base, &lb_idx, &lb_off0, &lb_be, lb64_sk, &lb64_nsk)) {
+                    for (int si = 0; si < lb64_nsk; si++) {
+                        uint16_t sw = lb64_sk[si];
+                        if (sw >= core->start_node && sw < k && s_core_wire_uses[sw] == 1)
+                            s_arm_skip_emit[sw] = 1;
+                    }
+                }
             }
         }
         if (kn->op == OP_ADD && !(kn->flags & FLAG_FLOAT)) {
@@ -2387,6 +2483,28 @@ static void emit_one_core_arm64(IPCore *core) {
                     }
                     store_int_dst(n, rd);
                     break;
+                }
+                {
+                    uint16_t lb64_sk[32];
+                    int lb64_nsk = 0;
+                    if (arm64_match_lebe64_load(n, &lb_base, &lb_idx, &lb_off0, &lb_be, lb64_sk, &lb64_nsk)) {
+                        uint32_t rb = load_int_op(lb_base, 8);
+                        uint32_t ri = load_int_op(lb_idx, 16);
+                        uint32_t rd = dst_int_reg(n, 8);
+                        uint32_t off_reg = ri;
+                        if (lb_off0 != 0) {
+                            a_add_imm(17u, ri, (uint32_t)lb_off0);
+                            off_reg = 17u;
+                        }
+                        /* ldr xd, [rb, off_reg] (unaligned 64-bit LE load) */
+                        emit32(0xF8606800u | (off_reg << 16) | (rb << 5) | rd);
+                        if (lb_be) {
+                            /* rev xd, xd */
+                            emit32(0xDAC00C00u | (rd << 5) | rd);
+                        }
+                        store_int_dst(n, rd);
+                        break;
+                    }
                 }
                 if (arm64_match_bswap32(n, &bsw_src)) {
                     uint32_t rn = load_int_op(bsw_src, 8);
