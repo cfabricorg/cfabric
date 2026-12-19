@@ -244,6 +244,12 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
                                tpl->fields[i].elem_type_param_len) == 0) {
                         inst.fields[i].elem_type = args[k];
                         inst.fields[i].elem_struct_id = arg_sids[k];
+                        if (inst.fields[i].type == RS_TY_SLICE) {
+                            bool is_mut_sl = (inst.fields[i].struct_id >= 0 &&
+                                              (size_t)inst.fields[i].struct_id < mod->slice_count)
+                                             ? mod->slices[inst.fields[i].struct_id].is_mut : false;
+                            inst.fields[i].struct_id = rs_intern_slice(mod, args[k], arg_sids[k], is_mut_sl);
+                        }
                         inst.fields[i].elem_type_param = NULL;
                         inst.fields[i].elem_type_param_len = 0;
                         break;
@@ -3516,7 +3522,30 @@ static void parse_struct(RsParser *p) {
         const char *falp = NULL;
         size_t falp_len = 0;
         RsTypeKind fty = RS_TY_INFER;
-        if (cur(p)->kind == RS_TOK_LBRACKET && tp_count > 0) {
+        if (cur(p)->kind == RS_TOK_AMP && tp_count > 0) {
+            RsLexer save = p->lex;
+            advance(p);
+            (void)match(p, RS_TOK_LABEL);
+            bool is_mut_sl = match(p, RS_TOK_MUT);
+            if (cur(p)->kind == RS_TOK_LBRACKET) {
+                advance(p);
+                if (cur(p)->kind == RS_TOK_ID &&
+                    is_type_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len)) {
+                    fetp = cur(p)->text;
+                    fetp_len = cur(p)->text_len;
+                    advance(p);
+                    expect(p, RS_TOK_RBRACKET);
+                    fty = RS_TY_SLICE;
+                    fsid = rs_intern_slice(p->mod, RS_TY_INFER, -1, is_mut_sl);
+                } else {
+                    p->lex = save;
+                    fty = parse_type_full(p, &fsid, &fety, &fesid, &falen);
+                }
+            } else {
+                p->lex = save;
+                fty = parse_type_full(p, &fsid, &fety, &fesid, &falen);
+            }
+        } else if (cur(p)->kind == RS_TOK_LBRACKET && tp_count > 0) {
             advance(p);
             fty = RS_TY_ARRAY;
             if (cur(p)->kind == RS_TOK_ID &&

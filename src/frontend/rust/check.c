@@ -390,7 +390,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->elem_type = e->u.array_lit.elems.items[0]->type;
             e->elem_struct_id = e->u.array_lit.elems.items[0]->struct_id;
         } else {
-            e->elem_type = RS_TY_I64;
+            e->elem_type = RS_TY_INFER;
             e->elem_struct_id = -1;
         }
         break;
