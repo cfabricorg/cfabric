@@ -274,10 +274,11 @@ The generated program pairs a Wren-specific translation unit with the shared
 CORE groups its program needs (GC always, plus fiber, ordered-map, UTF-8/string
 and inline-cache units as selected by the generated feature flags):
 
-- `WrnVal` is a compact 24-byte tagged struct (`tag`, `boolean`, `num`, and a
-  union of payload pointers for `STR`, `OBJ`, `CLASS`, `LIST` and `MAP`). This
-  avoids NaN-tagging while keeping value copies and field/collection storage
-  small; specializing/unboxing locals further is a later optimization.
+- `WrnVal` is an 8-byte IEEE-754 NaN-boxed `uint64_t`: numbers are raw double
+  bits, `null`/`false`/`true` use quiet-NaN singletons, GC heap objects store
+  their pointer under `WRN_TAG_PTR` (reading exact kind from the 16-byte
+  `CfGcHeader`), and `WrnClass *` sets bit 0. Values pass in one 64-bit register
+  and collections/fields store one word per entry.
 - Wren objects (`WrnStr`, `WrnObj`, `WrnList`, `WrnMap`, `WrnClosure` and
   `WrnCell`) are allocated from CFabric's shared tracing **GC core**
   (`CF_RT_GROUP_GC`, `cfrt_gc_*`). The core owns the internal object headers,

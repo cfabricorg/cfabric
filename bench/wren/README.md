@@ -65,9 +65,9 @@ engines.
 - `noop` shows that process startup itself is a large fraction of short runs.
 - Native arithmetic uses inline numeric fast-path macros, known targets call
   directly, and only reference-capable temporaries enter the shadow root stack.
-  Methods still use a conservative per-frame root base and boxed `WrnVal`
-  storage, so the matrix is intended to show where further root-liveness and
-  unboxing work pays off.
+  Methods still use a conservative per-frame root base and 8-byte NaN-boxed
+  `WrnVal` storage, so the matrix is intended to show where further
+  root-liveness, fiber-switching and unboxing work pays off.
 - `interp` and `builtins` exercise dynamic primitive/`toString` dispatch and
   string allocation; `lists`, `maps`, `inherit` and `closures` exercise
   GC-managed collections, inheritance/`super`, setters, operator methods and
