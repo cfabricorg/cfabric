@@ -3762,6 +3762,7 @@ def test_source_linker_inputs():
 #flag windows @VMODROOT/missing.o
 #flag -DANSWER=42
 #flag "@VMODROOT/c helper.o"
+#flag -lm
 fn C.answer() int
 
 fn main() {
@@ -3773,7 +3774,8 @@ fn main() {
         exe = root / "app"
         direct = run(CFABRIC, main, "argument", check=False)
         assert direct.returncode == 7 and direct.stdout == "42\n", direct
-        run(CFABRIC, "-o", exe, main)
+        linked = run(CFABRIC, "-o", exe, main)
+        assert "duplicate libraries: '-lm'" not in linked.stderr, linked
         hosted = run(exe, "argument", check=False)
         assert hosted.returncode == 7 and hosted.stdout == "42\n", hosted
 

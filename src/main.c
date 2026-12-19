@@ -1346,12 +1346,14 @@ static int link_hosted(char *const base[], const char *dir) {
     memcpy(args, base, first_lib * sizeof(*args));
 #if CF_FRONTEND_V
     if (cflags) memcpy(args + first_lib, v_flags, cflags * sizeof(*args));
-    if (artifacts) {
-        for (size_t i = 0; i < artifacts; i++) {
-            const char *object = v_link_source_object(v_inputs[i]);
-            args[first_lib + cflags + i] = (char *)(object ? object : v_inputs[i]);
-        }
+    size_t used = 0;
+    for (size_t i = 0; i < artifacts; i++) {
+        /* V's math module also requests the driver's default math library. */
+        if (first_lib < argc && !strcmp(v_inputs[i], "-lm")) continue;
+        const char *object = v_link_source_object(v_inputs[i]);
+        args[first_lib + cflags + used++] = (char *)(object ? object : v_inputs[i]);
     }
+    artifacts = used;
 #endif
     memcpy(args + first_lib + cflags + artifacts, base + first_lib, (argc - first_lib) * sizeof(*args));
     argc += cflags + artifacts;
