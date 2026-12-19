@@ -525,6 +525,8 @@ static int compile_unit(char *text, const char *unit_name) {
     uint8_t *saved_unit  = g_cf.jit_unit_data;
     int      saved_data0 = g_cf.data_base;
     uint8_t *saved_buf   = g_cf.jit_buf;
+    int      saved_par   = g_cf.par_threads;
+    int      saved_unr   = g_cf.par_unroll;
     jmp_buf  saved_jmp;
     memcpy(&saved_jmp, &g_cf.err_jmpbuf, sizeof(jmp_buf));
 
@@ -543,6 +545,8 @@ static int compile_unit(char *text, const char *unit_name) {
         g_cf.lib_mode      = saved_lib;
         g_cf.cli_flags     = saved_flags;
         g_cf.data_base     = saved_data0;
+        g_cf.par_threads   = saved_par;
+        g_cf.par_unroll    = saved_unr;
         memcpy(&g_cf.err_jmpbuf, &saved_jmp, sizeof(jmp_buf));
         cf_die(0, "the CORE runtime unit does not compile: %s", *detail ? detail : "syntax error");
     }
@@ -556,6 +560,8 @@ static int compile_unit(char *text, const char *unit_name) {
      * those callers can bind it, even when pruning the user's own program. */
     g_cf.cli_flags    &= ~(CLI_VERILOG | CLI_BARE_METAL | CLI_HOSTED |
                            CLI_EMIT_ONLY | CLI_GPU_DUMP | CLI_GC_FUNCTIONS);
+    g_cf.par_threads   = 0;
+    g_cf.par_unroll    = 0;
 
     if (getenv("CF_RT_CORE_DUMP")) {
         FILE *dump = fopen(getenv("CF_RT_CORE_DUMP"), "w");
@@ -588,6 +594,8 @@ static int compile_unit(char *text, const char *unit_name) {
     g_cf.lib_mode      = saved_lib;
     g_cf.cli_flags     = saved_flags;
     g_cf.data_base     = saved_data0;
+    g_cf.par_threads   = saved_par;
+    g_cf.par_unroll    = saved_unr;
     memcpy(&g_cf.err_jmpbuf, &saved_jmp, sizeof(jmp_buf));
     return 1;
 }

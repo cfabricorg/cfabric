@@ -1598,6 +1598,8 @@ static int capture_core_object(const char *input, const char *source_text,
     int saved_main = g_cf.main_core_id;
     uint32_t saved_libs = g_cf.required_libraries;
     uint32_t saved_flags = g_cf.cli_flags;
+    int saved_par = g_cf.par_threads;
+    int saved_unr = g_cf.par_unroll;
     /* x64 captures image snapshots, so emit fixed-up image code; arm64
      * captures relocatable object aggregates instead. */
     bool x64_snapshot = kind == HOST_OBJ_X64_MACHO || kind == HOST_OBJ_X64_ELF;
@@ -1605,10 +1607,14 @@ static int capture_core_object(const char *input, const char *source_text,
         g_cf.cli_flags = (g_cf.cli_flags & ~(CLI_HOSTED_OBJ | CLI_DEBUG | CLI_GC_FUNCTIONS)) | CLI_HOSTED_EXE;
     else
         g_cf.cli_flags = (g_cf.cli_flags & ~(CLI_HOSTED_EXE | CLI_DEBUG)) | CLI_HOSTED_OBJ;
+    g_cf.par_threads = 0;
+    g_cf.par_unroll = 0;
     cf_frontend_compile(CF_LANG_C, unit, "<cfrt core>");
     free(unit);
     void *obj = internal_host_capture_object(kind);
     g_cf.cli_flags = saved_flags;
+    g_cf.par_threads = saved_par;
+    g_cf.par_unroll = saved_unr;
     g_cf.main_core_id = saved_main;
     g_cf.required_libraries = saved_libs;
     if (!obj) return 1;
@@ -1648,11 +1654,17 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
     /* Keep object mode through emission. The assembler writer still needs it
      * to select GOT references for preemptible functions in shared libraries. */
     uint32_t saved_flags = g_cf.cli_flags;
+    int saved_par = g_cf.par_threads;
+    int saved_unr = g_cf.par_unroll;
     g_cf.cli_flags = (g_cf.cli_flags & ~(CLI_HOSTED_EXE | CLI_DEBUG)) | CLI_HOSTED_OBJ;
+    g_cf.par_threads = 0;
+    g_cf.par_unroll = 0;
     cf_frontend_compile(CF_LANG_C, unit, "<cfrt core>");
     free(unit);
     int rc = write_hosted_object(path);
     g_cf.cli_flags = saved_flags;
+    g_cf.par_threads = saved_par;
+    g_cf.par_unroll = saved_unr;
     g_cf.main_core_id = saved_main;   /* the program's entry, for anything later */
     g_cf.required_libraries = saved_libs;
     return rc;
