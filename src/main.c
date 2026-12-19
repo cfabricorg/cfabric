@@ -1056,30 +1056,16 @@ static bool read_v_link_manifest(const char *object, NativeLinkArgs *args) {
     return ok;
 }
 
-static int merge_v_header_bridges(const char *path, size_t count) {
-    char directory[PATH_MAX];
-    stage_output(path, directory);
-    char output[PATH_MAX + sizeof("/merged.o")];
-    snprintf(output, sizeof(output), "%s/merged.o", directory);
-    char **args = calloc(count + 10, sizeof(*args));
-    if (!args) cf_die(0, "cannot allocate V C header linker arguments");
-    size_t argc = 0;
-    args[argc++] = "cc";
-    args[argc++] = "-nostdlib";
-#ifdef __APPLE__
-    if (g_cf.target_arch == ARCH_X64) {
-        args[argc++] = "-arch";
-        args[argc++] = "x86_64";
+static void remove_v_bridges(char **objects, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        if (!objects[i]) continue;
+        unlink(objects[i]);
+        free(objects[i]);
     }
-#else
-    args[argc++] = "-no-pie";
-#endif
-    args[argc++] = "-Wl,-r";
-    args[argc++] = (char *)path;
-    size_t first_object = argc;
+}
+
+static int compile_v_bridges(const char *directory, size_t count, char **objects) {
     int result = 0;
-    char **objects = calloc(count, sizeof(*objects));
-    if (!objects) cf_die(0, "cannot allocate V C header object paths");
     size_t written = 0;
     for (; written < count; written++) {
         char source[PATH_MAX + 32], object[PATH_MAX + 32];
@@ -1121,21 +1107,40 @@ static int merge_v_header_bridges(const char *path, size_t count) {
         unlink(source);
     }
     if (result) fprintf(stderr, "cfabric: could not compile a V C header bridge\n");
-    for (size_t i = 0; i < written; i++) {
-        if (!objects[i]) continue;
-        args[argc++] = objects[i];
+    return result;
+}
+
+/* Object output and link workers must deliver one relocatable object.
+ * A direct executable link can consume the bridge objects as they are. */
+static int merge_v_header_bridges(const char *path, size_t count) {
+    char directory[PATH_MAX];
+    stage_output(path, directory);
+    char output[PATH_MAX + sizeof("/merged.o")];
+    snprintf(output, sizeof(output), "%s/merged.o", directory);
+    char **args = calloc(count + 10, sizeof(*args));
+    if (!args) cf_die(0, "cannot allocate V C header linker arguments");
+    size_t argc = 0;
+    args[argc++] = "cc";
+    args[argc++] = "-nostdlib";
+#ifdef __APPLE__
+    if (g_cf.target_arch == ARCH_X64) {
+        args[argc++] = "-arch";
+        args[argc++] = "x86_64";
     }
-    free(objects);
-    size_t object_end = argc;
+#else
+    args[argc++] = "-no-pie";
+#endif
+    args[argc++] = "-Wl,-r";
+    args[argc++] = (char *)path;
+    size_t first_object = argc;
+    int result = compile_v_bridges(directory, count, args + first_object);
+    argc += count;
     if (!result) {
         args[argc++] = "-o";
         args[argc++] = output;
         result = publish_output(run_cc(args, "merge V C header bridges"), output, path);
     }
-    for (size_t i = first_object; i < object_end; i++) {
-        unlink(args[i]);
-        free(args[i]);
-    }
+    remove_v_bridges(args + first_object, count);
     free(args);
     unlink(output);
     rmdir(directory);
@@ -1300,6 +1305,11 @@ static int write_hosted_object(const char *path) {
 #if CF_FRONTEND_VALA
     if (!result && vala_has_header_bridges()) return merge_vala_header_bridges(path);
 #endif
+    return result;
+}
+
+static int write_standalone_object(const char *path) {
+    int result = write_hosted_object(path);
 #if CF_FRONTEND_V
     size_t bridges = v_header_bridge_units();
     if (!result && bridges) return merge_v_header_bridges(path, bridges);
@@ -1331,25 +1341,32 @@ static int link_hosted(char *const base[], const char *dir) {
     if (g_cf.required_libraries & CF_RUNTIME_GLIB) require_native_package("glib-2.0");
     size_t count;
     char *const *libs = cf_pkg_config_libs(g_cf.packages, &count);
-    size_t artifacts = 0, cflags = 0;
+    size_t artifacts = 0, cflags = 0, bridges = 0;
 #if CF_FRONTEND_V
-    v_wait_link_source_compiles();
+    bridges = v_header_bridge_units();
     char *const *v_inputs = v_link_artifacts(&artifacts);
     char *const *v_flags = v_cflags_for_link(v_inputs, artifacts, &cflags);
 #endif
     (void)dir;
     unsigned roots = native_root_count();
-    if (!count && !roots && !artifacts) return link_program(base, "link executable", dir);
+    if (!count && !roots && !artifacts && !bridges) return link_program(base, "link executable", dir);
     size_t argc = 0;
     while (base[argc]) argc++;
-    char **args = calloc(argc + artifacts + cflags + count + roots + 2, sizeof(*args));
+    char **args = calloc(argc + artifacts + cflags + count + roots + bridges + 2, sizeof(*args));
     if (!args) cf_die(0, "cannot allocate package linker arguments");
     size_t first_lib = 0;
     while (first_lib < argc && strcmp(base[first_lib], "-lm")) first_lib++;
     memcpy(args, base, first_lib * sizeof(*args));
 #if CF_FRONTEND_V
     if (cflags) memcpy(args + first_lib, v_flags, cflags * sizeof(*args));
-    size_t used = 0;
+    char **bridge_inputs = args + first_lib + cflags;
+    if (bridges && compile_v_bridges(dir, bridges, bridge_inputs)) {
+        remove_v_bridges(bridge_inputs, bridges);
+        free(args);
+        return 1;
+    }
+    v_wait_link_source_compiles();
+    size_t used = bridges;
     for (size_t i = 0; i < artifacts; i++) {
         /* V's math module also requests the driver's default math library. */
         if (first_lib < argc && !strcmp(v_inputs[i], "-lm")) continue;
@@ -1364,6 +1381,7 @@ static int link_hosted(char *const base[], const char *dir) {
     if (count) memcpy(args + argc + roots, libs, count * sizeof(*args));
     int rc = link_program(args, "link executable", dir);
 #if CF_FRONTEND_V
+    remove_v_bridges(bridge_inputs, bridges);
     v_cleanup_link_source_compiles();
 #endif
     for (unsigned i = 0; i < roots; i++) free(args[argc + i]);
@@ -1881,14 +1899,14 @@ static int write_hosted(const char *input, const char *output, bool object,
             char dir[PATH_MAX], companion[PATH_MAX + 16];
             stage_output(debug_path, dir);
             snprintf(companion, sizeof(companion), "%s/debug.o", dir);
-            rc = write_hosted_object(companion);
+            rc = write_standalone_object(companion);
             cf_debug_end();
-            if (!rc) rc = write_hosted_object(binary);
+            if (!rc) rc = write_standalone_object(binary);
             rc = publish_output(rc, companion, debug_path);
             unlink(companion);
             rmdir(dir);
         } else {
-            rc = write_hosted_object(binary);
+            rc = write_standalone_object(binary);
             if (CF_DEBUG) cf_debug_end();
         }
     } else if (internal_core) {
@@ -2095,7 +2113,10 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
     }
     cf_frontend_compile(language, text, source);
 #if CF_FRONTEND_V
-    if (language == CF_LANG_V && !write_v_link_manifest(object)) _exit(1);
+    if (language == CF_LANG_V) {
+        if (!write_v_link_manifest(object)) _exit(1);
+        _exit(write_standalone_object(object));
+    }
 #endif
     _exit(write_link_object(object, language));
 }

@@ -3865,6 +3865,12 @@ def test_header_bridge_cache():
         header = root / "my header.h"
         exe = root / "app"
         env = {**os.environ, "CF_V_CACHE": str(root / "cache"), "CF_LINK_TRACE": "1"}
+        log = root / "cc.log"
+        cc = root / "cc"
+        cc.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CC_LOG"\nexec "$REAL_CC" "$@"\n')
+        cc.chmod(0o755)
+        env.update(CC_LOG=str(log), REAL_CC=shutil.which("cc"),
+                   PATH=str(root) + os.pathsep + os.environ["PATH"])
         header.write_text("#define BASE 40\n")
         source.write_text("""#include "@DIR/my header.h"
 #define VALUE() (BASE + EXTRA)
@@ -3886,6 +3892,12 @@ fn main() { println(C.VALUE()) }
         source.write_text(source.read_text().replace("BASE +", "BASE -"))
         build(39, "miss")
         build(39, "hit")
+        assert "-Wl,-r" not in log.read_text()
+        obj = root / "probe.o"
+        run(CFABRIC, "-DEXTRA=2", "-c", "-o", obj, source, env=env)
+        assert "-Wl,-r" in log.read_text()
+        run("cc", obj, "-o", exe, "-lm")
+        assert run(exe).stdout == "39\n"
 
 
 def test_source_linker_inputs():
