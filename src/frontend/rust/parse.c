@@ -706,6 +706,8 @@ typedef struct {
     size_t len;
     RsTypeKind type;
     int struct_id;
+    RsTypeKind elem_type;
+    int elem_sid;
 } RsParseLocal;
 
 static RsParseLocal s_parse_locals[128];
@@ -1284,6 +1286,33 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 e->u.path.is_call = true;
                 parse_call_args_list(p, &e->u.path.args);
             }
+            if (e->u.path.is_call && tkind == RS_TY_STRUCT && tsid >= 0 &&
+                (size_t)tsid < p->mod->struct_count &&
+                p->mod->structs[tsid].type_param_count == 1 &&
+                e->u.path.args.count > 0) {
+                const RsExpr *a0 = e->u.path.args.items[0];
+                RsTypeKind it_ty = RS_TY_INFER;
+                int it_sid = -1;
+                if (a0->kind == RS_EXPR_BORROW && a0->u.borrow.expr->kind == RS_EXPR_VAR) {
+                    const RsParseLocal *pl = find_parse_local(a0->u.borrow.expr->u.var.name,
+                                                              a0->u.borrow.expr->u.var.len);
+                    if (pl && pl->elem_type != RS_TY_INFER) {
+                        it_ty = pl->elem_type;
+                        it_sid = pl->elem_sid;
+                    }
+                }
+                if (it_ty != RS_TY_INFER) {
+                    RsTypeKind args[1] = { it_ty };
+                    int arg_sids[1] = { it_sid };
+                    size_t const_args[1] = { 0 };
+                    int inst = instantiate_generic_struct(p->mod, tsid, args, arg_sids,
+                                                          const_args, 1, span);
+                    if (inst >= 0) {
+                        e->u.path.type_name = p->mod->structs[inst].name;
+                        e->u.path.type_len = p->mod->structs[inst].name_len;
+                    }
+                }
+            }
             return e;
         }
         cf_micro_diag_error_at(span.line, span.col, "unknown path '%s'", raw);
@@ -1439,7 +1468,7 @@ static RsExpr *parse_primary(RsParser *p) {
         for (size_t i = 0; i < pcount && s_parse_local_count < 128; i++) {
             s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                 fn.params[i].name, fn.params[i].name_len,
-                fn.params[i].type, fn.params[i].struct_id
+                fn.params[i].type, fn.params[i].struct_id, RS_TY_INFER, -1
             };
         }
         if (cur(p)->kind == RS_TOK_LBRACE) {
@@ -2759,7 +2788,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     rs_block_push(&p->mod->arena, blk, bs);
                     if (s_parse_local_count < 128) {
                         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
-                            bnames[bi], blens[bi], RS_TY_INFER, -1
+                            bnames[bi], blens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1
                         };
                     }
                 }
@@ -2801,7 +2830,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     if (s_parse_local_count < 128) {
                         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                             s->u.let_s.name, s->u.let_s.name_len,
-                            s->u.let_s.type, s->u.let_s.struct_id
+                            s->u.let_s.type, s->u.let_s.struct_id, RS_TY_INFER, -1
                         };
                     }
                     continue;
@@ -2810,9 +2839,19 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             }
             expect(p, RS_TOK_SEMI);
             if (s_parse_local_count < 128) {
+                RsTypeKind let_ety = s->u.let_s.elem_type;
+                int let_esid = s->u.let_s.elem_struct_id;
+                if (let_ety == RS_TY_INFER && s->u.let_s.init &&
+                    s->u.let_s.init->kind == RS_EXPR_ARRAY_LIT &&
+                    s->u.let_s.init->u.array_lit.elems.count > 0) {
+                    const RsExpr *e0 = s->u.let_s.init->u.array_lit.elems.items[0];
+                    let_ety = (e0->kind == RS_EXPR_INT) ? RS_TY_I32 : e0->type;
+                    let_esid = e0->struct_id;
+                }
                 s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                     s->u.let_s.name, s->u.let_s.name_len,
-                    s->u.let_s.type, s->u.let_s.struct_id
+                    s->u.let_s.type, s->u.let_s.struct_id,
+                    let_ety, let_esid
                 };
             }
             rs_block_push(&p->mod->arena, blk, s);
@@ -2826,9 +2865,19 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             }
             expect(p, RS_TOK_SEMI);
             if (s_parse_local_count < 128) {
+                RsTypeKind let_ety = s->u.let_s.elem_type;
+                int let_esid = s->u.let_s.elem_struct_id;
+                if (let_ety == RS_TY_INFER && s->u.let_s.init &&
+                    s->u.let_s.init->kind == RS_EXPR_ARRAY_LIT &&
+                    s->u.let_s.init->u.array_lit.elems.count > 0) {
+                    const RsExpr *e0 = s->u.let_s.init->u.array_lit.elems.items[0];
+                    let_ety = (e0->kind == RS_EXPR_INT) ? RS_TY_I32 : e0->type;
+                    let_esid = e0->struct_id;
+                }
                 s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                     s->u.let_s.name, s->u.let_s.name_len,
-                    s->u.let_s.type, s->u.let_s.struct_id
+                    s->u.let_s.type, s->u.let_s.struct_id,
+                    let_ety, let_esid
                 };
             }
             rs_block_push(&p->mod->arena, blk, s);
@@ -3102,9 +3151,19 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             s->u.assign_s.value = parse_expr(p);
             expect(p, RS_TOK_SEMI);
             if (s_parse_local_count < 128) {
+                RsTypeKind let_ety = s->u.let_s.elem_type;
+                int let_esid = s->u.let_s.elem_struct_id;
+                if (let_ety == RS_TY_INFER && s->u.let_s.init &&
+                    s->u.let_s.init->kind == RS_EXPR_ARRAY_LIT &&
+                    s->u.let_s.init->u.array_lit.elems.count > 0) {
+                    const RsExpr *e0 = s->u.let_s.init->u.array_lit.elems.items[0];
+                    let_ety = (e0->kind == RS_EXPR_INT) ? RS_TY_I32 : e0->type;
+                    let_esid = e0->struct_id;
+                }
                 s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                     s->u.let_s.name, s->u.let_s.name_len,
-                    s->u.let_s.type, s->u.let_s.struct_id
+                    s->u.let_s.type, s->u.let_s.struct_id,
+                    let_ety, let_esid
                 };
             }
             rs_block_push(&p->mod->arena, blk, s);
@@ -4582,7 +4641,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     for (size_t i = 0; i < param_count && s_parse_local_count < 128; i++) {
         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
             fn.params[i].name, fn.params[i].name_len,
-            fn.params[i].type, fn.params[i].struct_id
+            fn.params[i].type, fn.params[i].struct_id, RS_TY_INFER, -1
         };
     }
     parse_block(p, &fn.body);
