@@ -34,6 +34,12 @@ static Value convert(Lower *l, Type t, Value v) {
         v.type = t;
         return v;
     }
+    if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_PTR &&
+        from.id >= 0 && (size_t)from.id < l->mod->ptr_count &&
+        l->mod->ptrs[from.id].elem_type == RS_TY_STRUCT &&
+        l->mod->ptrs[from.id].elem_struct_id == t.id) {
+        return value(t, v.w);
+    }
     if (record(l, t) || record(l, from) || t.kind == RS_TY_SLICE || from.kind == RS_TY_SLICE) {
         if (t.kind != from.kind || (t.kind != RS_TY_ARRAY && t.id != from.id) ||
             (t.kind == RS_TY_ARRAY && (t.len != from.len || t.elem != from.elem ||
