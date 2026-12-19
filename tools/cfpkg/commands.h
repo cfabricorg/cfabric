@@ -8,6 +8,10 @@ int cfpkg_cmd_run(int argc, char **argv, const char *argv0);
 int cfpkg_cmd_check(int argc, char **argv, const char *argv0);
 int cfpkg_cmd_test(int argc, char **argv, const char *argv0);
 int cfpkg_cmd_clean(int argc, char **argv);
+int cfpkg_cmd_tree(int argc, char **argv);
+int cfpkg_cmd_metadata(int argc, char **argv);
+int cfpkg_cmd_add(int argc, char **argv);
+int cfpkg_cmd_remove(int argc, char **argv);
 int cfpkg_cmd_import_cargo(int argc, char **argv);
 
 #endif

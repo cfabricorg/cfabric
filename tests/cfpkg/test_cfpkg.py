@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """cfpkg tests: CLI, manifest/build/run, deps/tests/targets, workspaces/cache, cargo import."""
+import json
 import os
 import re
 import shutil
@@ -62,7 +63,7 @@ def test_help():
 
 
 def test_help_command():
-    for command in ("new", "init", "build", "run", "check", "test", "clean", "import-cargo"):
+    for command in ("new", "init", "build", "run", "check", "test", "clean", "tree", "metadata", "add", "remove", "import-cargo"):
         res = run([command, "--help"])
         assert res.returncode == 0, f"{command} --help failed: {res.stderr!r}"
         assert res.stdout.startswith(f"Usage: cfpkg {command}"), res.stdout
@@ -1327,6 +1328,267 @@ def test_import_cargo_dependency_features():
         assert res.stdout == "42\n"
 
 
+def test_tree_and_metadata():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "cfabric.toml").write_text(
+            "[workspace]\n"
+            'members = ["crates/*"]\n'
+        )
+        base = tmp / "crates" / "base"
+        write_lib(base, "base", "pub fn value() -> i32 { 40 }\n")
+        maybe = tmp / "crates" / "maybe"
+        write_lib(maybe, "maybe", "pub fn extra() -> i32 { 2 }\n")
+        app = tmp / "crates" / "app"
+        write_project(
+            app,
+            "[package]\n"
+            'name = "app"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n'
+            "\n"
+            "[dependencies]\n"
+            'base = { path = "../base" }\n'
+            'maybe = { path = "../maybe", optional = true }\n'
+            "\n"
+            "[features]\n"
+            'default = ["with-maybe"]\n'
+            'with-maybe = ["dep:maybe"]\n',
+            source=(
+                "use base::value;\n"
+                '#[cfg(feature = "with-maybe")]\n'
+                "#[allow(dead_code)]\n"
+                "fn extra() -> i32 { maybe::extra() }\n"
+                'fn main() -> i32 { println!("{}", value()); 0 }\n'
+            ),
+        )
+
+        res = run(["tree"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "app v0.1.0 " in res.stdout
+        assert "base v0.1.0 " in res.stdout
+        assert "maybe v0.1.0 " in res.stdout
+        assert "├──" in res.stdout or "└──" in res.stdout
+        res = run(["tree", "--depth", "1"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "base v0.1.0 " in res.stdout
+        res = run(["tree", "--depth", "0"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "app v0.1.0 " in res.stdout
+        assert "base v0.1.0 " not in res.stdout
+        res = run(["tree", "--no-default-features"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "base v0.1.0 " in res.stdout
+        assert "maybe v0.1.0 " not in res.stdout
+        res = run(["tree"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "app v0.1.0 " in res.stdout
+        assert "base v0.1.0 " in res.stdout
+        assert "maybe v0.1.0 " in res.stdout
+        res = run(["tree", "--workspace"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "app v0.1.0 " in res.stdout
+        assert "maybe v0.1.0 " in res.stdout
+        res = run(["tree", "-p", "base"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        assert "base v0.1.0 " in res.stdout
+        assert "app v0.1.0 " not in res.stdout
+        res = run(["tree", "-p", "missing"], cwd=tmp)
+        assert res.returncode != 0
+        assert "not a member" in res.stderr or "not found" in res.stderr
+        res = run(["tree", "--depth", "bad"], cwd=app)
+        assert res.returncode == 2
+        assert "invalid depth" in res.stderr
+        res = run(["tree", "--bad-option"], cwd=app)
+        assert res.returncode == 2
+        assert "unknown option" in res.stderr
+
+        res = run(["metadata"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        meta = json.loads(res.stdout)
+        assert meta["version"] == 1
+        assert re.fullmatch(r"\d+\.\d+\.\d+", meta["cfpkg_version"])
+        assert Path(meta["workspace_root"]) == tmp.resolve()
+        assert Path(meta["target_directory"]) == (tmp / "target").resolve()
+        names = sorted(pkg["name"] for pkg in meta["packages"])
+        assert names == ["app", "base", "maybe"]
+        members = sorted(meta["workspace_members"])
+        assert len(members) == 3
+        app_pkg = next(pkg for pkg in meta["packages"] if pkg["name"] == "app")
+        assert app_pkg["id"] in members
+        assert any(m == app_pkg["id"] for m in members)
+        assert any(t["name"] == "app" and t["kind"] == ["bin"]
+                   for t in app_pkg["targets"])
+        assert app_pkg["features"] == {
+            "default": ["with-maybe"],
+            "with-maybe": ["dep:maybe"],
+        }
+        deps = {dep["name"]: dep for dep in app_pkg["dependencies"]}
+        assert Path(deps["base"]["path"]) == base.resolve()
+        assert deps["maybe"]["optional"] is True
+        assert meta["resolve"]["root"] == app_pkg["id"]
+        resolve_nodes = {node["id"]: node for node in meta["resolve"]["nodes"]}
+        app_node = resolve_nodes[app_pkg["id"]]
+        base_pkg = next(pkg for pkg in meta["packages"] if pkg["name"] == "base")
+        assert base_pkg["id"] in app_node["dependencies"]
+        assert "default" in app_node["features"]
+        assert "with-maybe" in app_node["features"]
+
+        res = run(["metadata"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        ws_meta = json.loads(res.stdout)
+        assert ws_meta["resolve"]["root"] is None
+        assert len(ws_meta["workspace_members"]) == 3
+
+        res = run(["metadata", "--no-deps"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        nd_meta = json.loads(res.stdout)
+        assert len(nd_meta["packages"]) == 3
+        assert nd_meta["resolve"] is None
+
+        res = run(["metadata", "--format-version", "1"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert json.loads(res.stdout)["version"] == 1
+        res = run(["metadata", "--format-version=2"], cwd=app)
+        assert res.returncode != 0
+        assert "unsupported metadata format version" in res.stderr
+        res = run(["metadata", "--bad-option"], cwd=app)
+        assert res.returncode == 2
+        assert "unknown option" in res.stderr
+
+
+def test_add_and_remove_commands():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        base = tmp / "base"
+        extra = tmp / "extra"
+        write_lib(base, "base", "pub fn value() -> i32 { 40 }\n")
+        write_lib(
+            extra,
+            "extra",
+            "pub fn more() -> i32 { 2 }\n",
+            deps='\n[features]\na = []\nb = []\n',
+        )
+        app = tmp / "app"
+        write_project(
+            app,
+            "# top comment\n"
+            "[package]\n"
+            'name = "app"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n'
+            "\n"
+            "[features]\n"
+            'default = []\n',
+            source=(
+                "use base::value;\n"
+                'fn main() -> i32 { println!("{}", value()); 0 }\n'
+            ),
+        )
+
+        res = run(["add", "base", "--path", "../base"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "Added base to [dependencies]" in res.stdout
+        manifest = (app / "cfabric.toml").read_text()
+        assert "# top comment" in manifest
+        assert 'base = { path = "../base" }' in manifest
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "40\n"
+
+        # Updating an existing dependency replaces its entry.
+        res = run(["add", "base", "--path", "../base", "--optional"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "Updated base in [dependencies]" in res.stdout
+        manifest = (app / "cfabric.toml").read_text()
+        assert manifest.count('base = { path = "../base"') == 1
+        assert "optional = true" in manifest
+
+        res = run(
+            ["add", "alias", "--package", "extra", "--path", "../extra",
+             "--no-default-features", "--features", "a,b"],
+            cwd=app,
+        )
+        assert res.returncode == 0, res.stderr
+        manifest = (app / "cfabric.toml").read_text()
+        assert ('alias = { path = "../extra", package = "extra", '
+                'default-features = false, features = ["a", "b"] }') in manifest
+
+        res = run(
+            ["add", "basedev", "--package", "base", "--path", "../base",
+             "--dev"],
+            cwd=app,
+        )
+        assert res.returncode == 0, res.stderr
+        assert "Added basedev to [dev-dependencies]" in res.stdout
+        manifest = (app / "cfabric.toml").read_text()
+        assert "[dev-dependencies]" in manifest
+        assert 'basedev = { path = "../base", package = "base" }' in manifest
+
+        res = run(["tree"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "base v0.1.0 " in res.stdout
+        assert "extra v0.1.0 " in res.stdout
+
+        res = run(["remove", "base"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "Removed base from [dependencies]" in res.stdout
+        manifest = (app / "cfabric.toml").read_text()
+        assert 'base = { path = "../base", optional = true }' not in manifest
+        assert "basedev" in manifest
+        res = run(["remove", "basedev", "--dev"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        manifest = (app / "cfabric.toml").read_text()
+        assert "basedev" not in manifest
+        res = run(["remove", "missing"], cwd=app)
+        assert res.returncode != 0
+        assert "not found in [dependencies]" in res.stderr
+
+        # Feature references protect optional dependencies from removal.
+        dep = tmp / "maybe"
+        write_lib(dep, "maybe", "pub fn m() -> i32 { 1 }\n")
+        write_project(
+            app,
+            "[package]\n"
+            'name = "app"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n'
+            "\n"
+            "[dependencies]\n"
+            'maybe = { path = "../maybe", optional = true }\n'
+            "\n"
+            "[features]\n"
+            'default = ["with-maybe"]\n'
+            'with-maybe = ["dep:maybe"]\n',
+        )
+        res = run(["remove", "maybe"], cwd=app)
+        assert res.returncode != 0
+        assert "referenced by feature 'with-maybe'" in res.stderr
+
+        # Error handling.
+        res = run(["add", "base"], cwd=app)
+        assert res.returncode == 2
+        assert "missing --path" in res.stderr
+        res = run(["add", "bad name", "--path", "../base"], cwd=app)
+        assert res.returncode == 2
+        assert "invalid dependency name" in res.stderr
+        res = run(["add", "base", "--path", "../missing"], cwd=app)
+        assert res.returncode != 0
+        assert "is not a directory" in res.stderr
+        res = run(["add", "wrong", "--path", "../base"], cwd=app)
+        assert res.returncode != 0
+        assert "use --package base to rename" in res.stderr
+        res = run(["remove", "base", "--dev"], cwd=app)
+        assert res.returncode != 0
+        assert "not found in [dev-dependencies]" in res.stderr
+        res = run(["add", "--bad-option"], cwd=app)
+        assert res.returncode == 2
+        assert "unknown option" in res.stderr
+
+
 def test_import_cargo_basic():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -1654,6 +1916,8 @@ def main():
         test_dependency_renames_and_aliases,
         test_optional_dependencies_and_features,
         test_dependency_feature_propagation,
+        test_tree_and_metadata,
+        test_add_and_remove_commands,
         test_import_cargo_basic,
         test_import_cargo_workspace,
         test_import_cargo_unsupported_and_best_effort,
