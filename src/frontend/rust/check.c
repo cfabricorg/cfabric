@@ -154,6 +154,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                        (int)fn->name_len, fn->name,
                                        fn->param_count, e->u.call.args.count);
             }
+            for (size_t i = 0; i < e->u.call.args.count; i++) {
+                RsExpr *arg = e->u.call.args.items[i];
+                if (arg->kind == RS_EXPR_TUPLE_LIT &&
+                    fn->params[i].type == RS_TY_TUPLE &&
+                    fn->params[i].struct_id >= 0) {
+                    arg->struct_id = fn->params[i].struct_id;
+                }
+            }
             e->type = fn->ret_type;
             e->struct_id = fn->ret_struct_id;
         } else if (!is_hls_helper(e->u.call.name, e->u.call.name_len)) {

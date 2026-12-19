@@ -1136,10 +1136,8 @@ def test_tier19_match_guards():
         fn main() -> i32 {
             let a: i32 = eval_opt(Option::<i32>::Some(20));
             let b: i32 = eval_opt(Option::<i32>::Some(4));
-            let p1: (i32, i32) = (0, 7);
-            let p2: (i32, i32) = (5, 5);
-            let c: i32 = eval_pair(p1);
-            let d: i32 = eval_pair(p2);
+            let c: i32 = eval_pair((0, 7));
+            let d: i32 = eval_pair((5, 5));
             println!("{}", a + b + c + d);
             0
         }
