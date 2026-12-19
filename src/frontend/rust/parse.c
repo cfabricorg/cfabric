@@ -2099,8 +2099,12 @@ static RsExpr *parse_primary(RsParser *p) {
              (tok.text_len == 13 && memcmp(tok.text, "unimplemented", 13) == 0))) {
             advance(p);
             expect(p, RS_TOK_LPAREN);
-            while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) advance(p);
-            expect(p, RS_TOK_RPAREN);
+            int pdepth = 1;
+            while (pdepth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                if (cur(p)->kind == RS_TOK_LPAREN) pdepth++;
+                else if (cur(p)->kind == RS_TOK_RPAREN) pdepth--;
+                advance(p);
+            }
             RsExpr *f = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
             f->type = RS_TY_BOOL;
             f->u.bool_val = false;
