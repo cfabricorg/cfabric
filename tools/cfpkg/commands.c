@@ -377,6 +377,7 @@ typedef struct {
     const char *bin;
     int lib_requested;
     int workspace;
+    const char *root;
     const char *feature_args[32];
     size_t feature_arg_count;
     int no_default_features;
@@ -394,8 +395,8 @@ static int option_error(char *error, size_t error_size, const char *fmt, ...) {
 }
 
 static int parse_build_options(int argc, char **argv, int run_mode,
-                               BuildOptions *opts, char *error,
-                               size_t error_size) {
+                               int install_mode, BuildOptions *opts,
+                               char *error, size_t error_size) {
     memset(opts, 0, sizeof(*opts));
     opts->target = "host";
     opts->arg_start = argc;
@@ -447,6 +448,20 @@ static int parse_build_options(int argc, char **argv, int run_mode,
         }
         if (!strcmp(arg, "--workspace")) {
             opts->workspace = 1;
+            continue;
+        }
+        if (install_mode && !strcmp(arg, "--root")) {
+            if (i + 1 >= argc)
+                return option_error(error, error_size,
+                                    "--root requires a directory");
+            opts->root = argv[++i];
+            continue;
+        }
+        if (install_mode && !strncmp(arg, "--root=", 7)) {
+            if (!arg[7])
+                return option_error(error, error_size,
+                                    "--root requires a directory");
+            opts->root = arg + 7;
             continue;
         }
         if (!strcmp(arg, "--no-default-features")) {
@@ -4464,7 +4479,7 @@ static int dispatch_command(CmdKind kind, int argc, char **argv,
 int cfpkg_cmd_build(int argc, char **argv, const char *argv0) {
     BuildOptions opts;
     char error[512];
-    if (parse_build_options(argc, argv, 0, &opts, error, sizeof(error)) != 0) {
+    if (parse_build_options(argc, argv, 0, 0, &opts, error, sizeof(error)) != 0) {
         errorf("%s", error);
         return 2;
     }
@@ -4478,7 +4493,7 @@ int cfpkg_cmd_build(int argc, char **argv, const char *argv0) {
 int cfpkg_cmd_run(int argc, char **argv, const char *argv0) {
     BuildOptions opts;
     char error[512];
-    if (parse_build_options(argc, argv, 1, &opts, error, sizeof(error)) != 0) {
+    if (parse_build_options(argc, argv, 1, 0, &opts, error, sizeof(error)) != 0) {
         errorf("%s", error);
         return 2;
     }
@@ -4492,7 +4507,7 @@ int cfpkg_cmd_run(int argc, char **argv, const char *argv0) {
 int cfpkg_cmd_check(int argc, char **argv, const char *argv0) {
     BuildOptions opts;
     char error[512];
-    if (parse_build_options(argc, argv, 0, &opts, error, sizeof(error)) != 0) {
+    if (parse_build_options(argc, argv, 0, 0, &opts, error, sizeof(error)) != 0) {
         errorf("%s", error);
         return 2;
     }
@@ -4506,7 +4521,7 @@ int cfpkg_cmd_check(int argc, char **argv, const char *argv0) {
 int cfpkg_cmd_test(int argc, char **argv, const char *argv0) {
     BuildOptions opts;
     char error[512];
-    if (parse_build_options(argc, argv, 0, &opts, error, sizeof(error)) != 0) {
+    if (parse_build_options(argc, argv, 0, 0, &opts, error, sizeof(error)) != 0) {
         errorf("%s", error);
         return 2;
     }
@@ -6352,4 +6367,699 @@ int cfpkg_cmd_remove(int argc, char **argv) {
     free(root_abs);
     free(root);
     return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* package                                                             */
+/* ------------------------------------------------------------------ */
+
+static void package_help(FILE *out) {
+    fputs("Usage: cfpkg package [options]\n"
+          "\n"
+          "Create a deterministic source archive for a standalone package.\n"
+          "\n"
+          "Options:\n"
+          "  --list                    List files that would be packaged\n"
+          "  --output <path>           Write the archive to <path>\n"
+          "  -h, --help                Show this help\n", out);
+}
+
+typedef struct {
+    char *rel;
+    int is_dir;
+} PkgEntry;
+
+typedef struct {
+    PkgEntry *items;
+    size_t count;
+    size_t cap;
+} PkgEntryList;
+
+static void pkg_entries_free(PkgEntryList *list) {
+    for (size_t i = 0; i < list->count; i++) free(list->items[i].rel);
+    free(list->items);
+    memset(list, 0, sizeof(*list));
+}
+
+static int pkg_entries_add(PkgEntryList *list, const char *rel, int is_dir) {
+    if (list->count == list->cap) {
+        size_t cap = list->cap ? list->cap * 2 : 16;
+        PkgEntry *grown = (PkgEntry *)realloc(list->items,
+                                              cap * sizeof(*grown));
+        if (!grown) return -1;
+        list->items = grown;
+        list->cap = cap;
+    }
+    char *copy = dup_text(rel, strlen(rel));
+    if (!copy) return -1;
+    list->items[list->count].rel = copy;
+    list->items[list->count].is_dir = is_dir;
+    list->count++;
+    return 0;
+}
+
+static int package_collect_walk(const char *root_abs, const char *rel,
+                                const char *exclude_abs, PkgEntryList *list,
+                                char *error, size_t error_size) {
+    char *dir_abs = rel[0] ? join_path(root_abs, rel)
+                           : dup_text(root_abs, strlen(root_abs));
+    if (!dir_abs) {
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    DIR *dir = opendir(dir_abs);
+    if (!dir) {
+        snprintf(error, error_size, "cannot open directory '%s': %s", dir_abs,
+                 strerror(errno));
+        free(dir_abs);
+        return -1;
+    }
+    DirList names;
+    memset(&names, 0, sizeof(names));
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+            continue;
+        if (!rel[0] &&
+            (!strcmp(entry->d_name, "target") ||
+             !strcmp(entry->d_name, "cfpkg.lock") ||
+             !strcmp(entry->d_name, ".git")))
+            continue;
+        if (dirlist_add(&names, entry->d_name) != 0) {
+            snprintf(error, error_size, "out of memory");
+            dirlist_free(&names);
+            closedir(dir);
+            free(dir_abs);
+            return -1;
+        }
+    }
+    closedir(dir);
+    dirlist_sort(&names);
+    int status = 0;
+    for (size_t i = 0; i < names.count && status == 0; i++) {
+        char *child_rel = rel[0] ? join_path(rel, names.items[i])
+                                 : dup_text(names.items[i],
+                                            strlen(names.items[i]));
+        char *child_abs = join_path(dir_abs, names.items[i]);
+        if (!child_rel || !child_abs) {
+            snprintf(error, error_size, "out of memory");
+            free(child_rel);
+            free(child_abs);
+            status = -1;
+            break;
+        }
+        if (exclude_abs && !strcmp(child_abs, exclude_abs)) {
+            free(child_rel);
+            free(child_abs);
+            continue;
+        }
+        struct stat st;
+        if (lstat(child_abs, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                if (pkg_entries_add(list, child_rel, 1) != 0) {
+                    snprintf(error, error_size, "out of memory");
+                    status = -1;
+                } else {
+                    status = package_collect_walk(root_abs, child_rel,
+                                                  exclude_abs, list, error,
+                                                  error_size);
+                }
+            } else if (S_ISREG(st.st_mode)) {
+                if (pkg_entries_add(list, child_rel, 0) != 0) {
+                    snprintf(error, error_size, "out of memory");
+                    status = -1;
+                }
+            }
+        }
+        free(child_rel);
+        free(child_abs);
+    }
+    dirlist_free(&names);
+    free(dir_abs);
+    return status;
+}
+
+static int tar_set_octal(char *field, size_t width, unsigned long long value) {
+    char buf[64];
+    int written = snprintf(buf, sizeof(buf), "%0*llo", (int)(width - 1),
+                           value);
+    if (written < 0 || (size_t)written >= width) return -1;
+    memset(field, '0', width - 1);
+    memcpy(field, buf, width - 1);
+    field[width - 1] = '\0';
+    return 0;
+}
+
+static int tar_write_header(FILE *out, const char *name, int is_dir,
+                            unsigned mode, unsigned long long size,
+                            char *error, size_t error_size) {
+    unsigned char header[512];
+    memset(header, 0, sizeof(header));
+    size_t nlen = strlen(name);
+    if (nlen <= 100) {
+        memcpy(header, name, nlen);
+    } else {
+        int found = 0;
+        for (size_t split = nlen; split > 0; split--) {
+            if (name[split - 1] != '/') continue;
+            size_t prefix_len = split - 1;
+            size_t suffix_len = nlen - split;
+            if (prefix_len <= 155 && suffix_len <= 100 && prefix_len > 0 &&
+                suffix_len > 0) {
+                memcpy(header + 345, name, prefix_len);
+                memcpy(header, name + split, suffix_len);
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            snprintf(error, error_size,
+                     "path '%s' is too long for a tar archive", name);
+            return -1;
+        }
+    }
+    if (tar_set_octal((char *)header + 100, 8, mode) != 0 ||
+        tar_set_octal((char *)header + 108, 8, 0) != 0 ||
+        tar_set_octal((char *)header + 116, 8, 0) != 0 ||
+        tar_set_octal((char *)header + 124, 12, size) != 0 ||
+        tar_set_octal((char *)header + 136, 12, 0) != 0) {
+        snprintf(error, error_size, "file too large for tar archive");
+        return -1;
+    }
+    header[156] = is_dir ? '5' : '0';
+    memcpy(header + 257, "ustar", 5);
+    header[257 + 5] = '\0';
+    memcpy(header + 263, "00", 2);
+    memset(header + 148, ' ', 8);
+    unsigned sum = 0;
+    for (size_t i = 0; i < sizeof(header); i++) sum += header[i];
+    char chksum[9];
+    snprintf(chksum, sizeof(chksum), "%06o", sum);
+    memcpy(header + 148, chksum, 6);
+    header[154] = '\0';
+    header[155] = ' ';
+    if (fwrite(header, 1, sizeof(header), out) != sizeof(header)) {
+        snprintf(error, error_size, "cannot write archive: %s",
+                 strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+static int package_write_tar(const char *root_abs, const PkgEntryList *entries,
+                             const char *output_path, char *error,
+                             size_t error_size) {
+    FILE *out = fopen(output_path, "wb");
+    if (!out) {
+        snprintf(error, error_size, "cannot create '%s': %s", output_path,
+                 strerror(errno));
+        return -1;
+    }
+    int status = 0;
+    for (size_t i = 0; i < entries->count && status == 0; i++) {
+        const PkgEntry *entry = &entries->items[i];
+        char *abs = join_path(root_abs, entry->rel);
+        if (!abs) {
+            snprintf(error, error_size, "out of memory");
+            status = -1;
+            break;
+        }
+        struct stat st;
+        if (stat(abs, &st) != 0) {
+            snprintf(error, error_size, "cannot stat '%s': %s", abs,
+                     strerror(errno));
+            free(abs);
+            status = -1;
+            break;
+        }
+        char *name = NULL;
+        if (entry->is_dir) {
+            size_t len = strlen(entry->rel);
+            name = (char *)malloc(len + 2);
+            if (!name) {
+                snprintf(error, error_size, "out of memory");
+                free(abs);
+                status = -1;
+                break;
+            }
+            memcpy(name, entry->rel, len);
+            name[len] = '/';
+            name[len + 1] = '\0';
+        } else {
+            name = dup_text(entry->rel, strlen(entry->rel));
+            if (!name) {
+                snprintf(error, error_size, "out of memory");
+                free(abs);
+                status = -1;
+                break;
+            }
+        }
+        if (tar_write_header(out, name, entry->is_dir,
+                             (unsigned)(st.st_mode & 0777),
+                             entry->is_dir ? 0 : (unsigned long long)st.st_size,
+                             error, error_size) != 0) {
+            free(name);
+            free(abs);
+            status = -1;
+            break;
+        }
+        free(name);
+        if (!entry->is_dir) {
+            FILE *in = fopen(abs, "rb");
+            if (!in) {
+                snprintf(error, error_size, "cannot read '%s': %s", abs,
+                         strerror(errno));
+                free(abs);
+                status = -1;
+                break;
+            }
+            unsigned char buffer[8192];
+            size_t got;
+            unsigned long long written = 0;
+            while ((got = fread(buffer, 1, sizeof(buffer), in)) > 0) {
+                if (fwrite(buffer, 1, got, out) != got) {
+                    snprintf(error, error_size, "cannot write archive: %s",
+                             strerror(errno));
+                    status = -1;
+                    break;
+                }
+                written += got;
+            }
+            if (status == 0 && ferror(in)) {
+                snprintf(error, error_size, "cannot read '%s': %s", abs,
+                         strerror(errno));
+                status = -1;
+            }
+            fclose(in);
+            if (status == 0 && written % 512 != 0) {
+                size_t pad = (size_t)(512 - (written % 512));
+                unsigned char zeros[512];
+                memset(zeros, 0, sizeof(zeros));
+                if (fwrite(zeros, 1, pad, out) != pad) {
+                    snprintf(error, error_size, "cannot write archive: %s",
+                             strerror(errno));
+                    status = -1;
+                }
+            }
+        }
+        free(abs);
+    }
+    if (status == 0) {
+        unsigned char zeros[1024];
+        memset(zeros, 0, sizeof(zeros));
+        if (fwrite(zeros, 1, sizeof(zeros), out) != sizeof(zeros)) {
+            snprintf(error, error_size, "cannot finish archive: %s",
+                     strerror(errno));
+            status = -1;
+        }
+    }
+    if (fclose(out) != 0 && status == 0) {
+        snprintf(error, error_size, "cannot close archive: %s",
+                 strerror(errno));
+        status = -1;
+    }
+    if (status != 0) unlink(output_path);
+    return status;
+}
+
+static int ensure_parent_directory(const char *path, char *error,
+                                   size_t error_size) {
+    char *copy = dup_text(path, strlen(path));
+    if (!copy) {
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    char *slash = strrchr(copy, '/');
+    if (!slash || slash == copy) {
+        free(copy);
+        return 0;
+    }
+    *slash = '\0';
+    int status = cfpkg_mkdir_p(copy, error, error_size);
+    free(copy);
+    return status;
+}
+
+int cfpkg_cmd_package(int argc, char **argv) {
+    int list_only = 0;
+    const char *output_arg = NULL;
+    for (int i = 2; i < argc; i++) {
+        const char *arg = argv[i];
+        if (!strcmp(arg, "-h") || !strcmp(arg, "--help")) {
+            package_help(stdout);
+            return 0;
+        }
+        if (!strcmp(arg, "--list")) {
+            list_only = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--output")) {
+            if (i + 1 >= argc) {
+                errorf("--output requires a path");
+                return 2;
+            }
+            output_arg = argv[++i];
+            continue;
+        }
+        if (!strncmp(arg, "--output=", 9)) {
+            if (!arg[9]) {
+                errorf("--output requires a path");
+                return 2;
+            }
+            output_arg = arg + 9;
+            continue;
+        }
+        if (arg[0] == '-' && arg[1] != '\0') {
+            errorf("unknown option '%s'", arg);
+            return 2;
+        }
+        errorf("unexpected argument '%s'", arg);
+        return 2;
+    }
+    char error[512];
+    char *root = cfpkg_find_package_root(error, sizeof(error));
+    if (!root) {
+        errorf("%s", error);
+        return 1;
+    }
+    char *root_abs = normalize_abs_path(root);
+    if (!root_abs) {
+        errorf("out of memory");
+        free(root);
+        return 1;
+    }
+    CfPkgManifest *manifest = NULL;
+    if (load_manifest_at(root_abs, &manifest, error, sizeof(error)) != 0) {
+        errorf("%s", error);
+        free(root_abs);
+        free(root);
+        return 1;
+    }
+    int status = 1;
+    if (!manifest->has_package) {
+        errorf("cannot package a virtual workspace manifest");
+        goto package_cleanup;
+    }
+    if (manifest->has_workspace) {
+        errorf("cannot package a workspace manifest (run inside a package member)");
+        goto package_cleanup;
+    }
+    if (manifest->dependency_count || manifest->dev_dependency_count) {
+        errorf("cannot package '%s': path dependencies are not supported in package archives yet",
+               manifest->name);
+        goto package_cleanup;
+    }
+    char *output_abs = NULL;
+    if (output_arg) {
+        output_abs = normalize_abs_path(output_arg);
+        if (!output_abs) {
+            errorf("out of memory");
+            goto package_cleanup;
+        }
+    } else {
+        size_t olen = strlen(root_abs) + strlen(manifest->name) +
+                      strlen(manifest->version) + 32;
+        output_abs = (char *)malloc(olen);
+        if (!output_abs) {
+            errorf("out of memory");
+            goto package_cleanup;
+        }
+        char *pkg_dir = join_path(root_abs, "target/package");
+        if (!pkg_dir) {
+            errorf("out of memory");
+            free(output_abs);
+            output_abs = NULL;
+            goto package_cleanup;
+        }
+        if (!list_only && cfpkg_mkdir_p(pkg_dir, error, sizeof(error)) != 0) {
+            errorf("%s", error);
+            free(pkg_dir);
+            free(output_abs);
+            output_abs = NULL;
+            goto package_cleanup;
+        }
+        snprintf(output_abs, olen, "%s/%s-%s.tar", pkg_dir, manifest->name,
+                 manifest->version);
+        free(pkg_dir);
+    }
+    PkgEntryList entries;
+    memset(&entries, 0, sizeof(entries));
+    if (package_collect_walk(root_abs, "", output_abs, &entries, error,
+                             sizeof(error)) != 0) {
+        errorf("%s", error);
+        free(output_abs);
+        pkg_entries_free(&entries);
+        goto package_cleanup;
+    }
+    if (list_only) {
+        for (size_t i = 0; i < entries.count; i++) {
+            if (!entries.items[i].is_dir)
+                printf("%s\n", entries.items[i].rel);
+        }
+        status = 0;
+    } else {
+        if (ensure_parent_directory(output_abs, error, sizeof(error)) != 0) {
+            errorf("%s", error);
+        } else if (package_write_tar(root_abs, &entries, output_abs, error,
+                                     sizeof(error)) != 0) {
+            errorf("%s", error);
+        } else {
+            printf("Packaged %s v%s to %s\n", manifest->name,
+                   manifest->version, output_abs);
+            status = 0;
+        }
+    }
+    pkg_entries_free(&entries);
+    free(output_abs);
+package_cleanup:
+    cfpkg_manifest_free(manifest);
+    free(root_abs);
+    free(root);
+    return status;
+}
+
+/* ------------------------------------------------------------------ */
+/* install                                                             */
+/* ------------------------------------------------------------------ */
+
+static void install_help(FILE *out) {
+    fputs("Usage: cfpkg install [options]\n"
+          "\n"
+          "Build and install package binaries.\n"
+          "\n"
+          "Options:\n"
+          "  --root <dir>            Install prefix (default: $HOME/.local)\n"
+          "  --bin <name>            Install only the named binary target\n"
+          "  --profile <name>        Profile to build (default: release)\n"
+          "  --release               Shorthand for --profile release\n"
+          "  --target <name>         Build target (default: host)\n"
+          "  --features <list>       Enable comma- or space-separated features\n"
+          "  --no-default-features   Disable the default feature set\n"
+          "  --all-features          Enable every feature\n"
+          "  --cfabric <path>        Path to the cfabric executable\n"
+          "  -h, --help              Show this help\n", out);
+}
+
+static int install_copy_executable(const char *source, const char *dest,
+                                   char *error, size_t error_size) {
+    FILE *in = fopen(source, "rb");
+    if (!in) {
+        snprintf(error, error_size, "cannot read '%s': %s", source,
+                 strerror(errno));
+        return -1;
+    }
+    FILE *out = fopen(dest, "wb");
+    if (!out) {
+        snprintf(error, error_size, "cannot write '%s': %s", dest,
+                 strerror(errno));
+        fclose(in);
+        return -1;
+    }
+    unsigned char buffer[8192];
+    size_t got;
+    int failed = 0;
+    while ((got = fread(buffer, 1, sizeof(buffer), in)) > 0) {
+        if (fwrite(buffer, 1, got, out) != got) {
+            failed = 1;
+            break;
+        }
+    }
+    if (ferror(in)) failed = 1;
+    if (fclose(in) != 0) failed = 1;
+    if (fclose(out) != 0) failed = 1;
+    if (failed) {
+        snprintf(error, error_size, "cannot install '%s': %s", dest,
+                 strerror(errno));
+        unlink(dest);
+        return -1;
+    }
+    if (chmod(dest, 0755) != 0) {
+        snprintf(error, error_size, "cannot set permissions on '%s': %s", dest,
+                 strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int cfpkg_cmd_install(int argc, char **argv, const char *argv0) {
+    BuildOptions opts;
+    char error[512];
+    if (parse_build_options(argc, argv, 0, 1, &opts, error,
+                            sizeof(error)) != 0) {
+        errorf("%s", error);
+        return 2;
+    }
+    if (opts.help) {
+        install_help(stdout);
+        return 0;
+    }
+    if (opts.workspace) {
+        errorf("cfpkg install does not support --workspace; run inside a package");
+        return 2;
+    }
+    if (opts.package) {
+        errorf("cfpkg install does not support -p; run inside a package");
+        return 2;
+    }
+    if (!opts.profile && !opts.release) opts.release = 1;
+    char *root_abs = NULL;
+    if (opts.root) {
+        root_abs = normalize_abs_path(opts.root);
+        if (!root_abs) {
+            errorf("out of memory");
+            return 1;
+        }
+    } else {
+        const char *home = getenv("HOME");
+        if (!home || !home[0]) {
+            errorf("cannot determine install root (use --root <dir>)");
+            return 1;
+        }
+        char *relative_root = join_path(home, ".local");
+        root_abs = relative_root ? normalize_abs_path(relative_root) : NULL;
+        free(relative_root);
+        if (!root_abs) {
+            errorf("out of memory");
+            return 1;
+        }
+    }
+    LoadedPackage pkg;
+    CfPkgProfile profile;
+    const CfPkgTarget *target = NULL;
+    FeatureSet features;
+    char *cfabric_path = NULL;
+    int status = prepare_build(&opts, argv0, &pkg, &profile, &target,
+                               &features, &cfabric_path, 0);
+    if (status != 0) {
+        free(root_abs);
+        return status;
+    }
+    const char *backend = target->backend ? target->backend : "native";
+    if (strcmp(backend, "native") != 0) {
+        errorf("cfpkg install only supports native targets (target '%s' uses %s)",
+               target->name, backend);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        free(root_abs);
+        return 1;
+    }
+    const CfPkgBinary *selected_bin = NULL;
+    int selected_lib = 0;
+    char selection_error[256];
+    if (resolve_target_selection(pkg.manifest, &opts, &selected_bin,
+                                 &selected_lib, selection_error,
+                                 sizeof(selection_error)) != 0) {
+        errorf("%s", selection_error);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        free(root_abs);
+        return 1;
+    }
+    if (selected_lib) {
+        errorf("cannot install a library target");
+        free(cfabric_path);
+        free_loaded(&pkg);
+        free(root_abs);
+        return 1;
+    }
+    BuildSpec *specs = (BuildSpec *)calloc(pkg.manifest->bin_count + 1,
+                                            sizeof(*specs));
+    if (!specs) {
+        errorf("out of memory");
+        free(cfabric_path);
+        free_loaded(&pkg);
+        free(root_abs);
+        return 1;
+    }
+    size_t spec_count = 0;
+    if (selected_bin) {
+        specs[spec_count].is_lib = 0;
+        specs[spec_count].name = selected_bin->name;
+        specs[spec_count].path = selected_bin->path;
+        spec_count++;
+    } else {
+        for (size_t i = 0; i < pkg.manifest->bin_count; i++) {
+            specs[spec_count].is_lib = 0;
+            specs[spec_count].name = pkg.manifest->bins[i].name;
+            specs[spec_count].path = pkg.manifest->bins[i].path;
+            spec_count++;
+        }
+    }
+    if (spec_count == 0) {
+        errorf("package '%s' has no binary targets to install",
+               pkg.manifest->name);
+        free(specs);
+        free(cfabric_path);
+        free_loaded(&pkg);
+        free(root_abs);
+        return 1;
+    }
+    char *bin_dir = join_path(root_abs, "bin");
+    if (!bin_dir) {
+        errorf("out of memory");
+        status = 1;
+    } else if (cfpkg_mkdir_p(bin_dir, error, sizeof(error)) != 0) {
+        errorf("%s", error);
+        status = 1;
+    } else {
+        status = 0;
+        for (size_t i = 0; i < spec_count; i++) {
+            if (ensure_target_graph(&pkg, &specs[i], 0, &features) != 0) {
+                status = 1;
+                break;
+            }
+            char *artifact = NULL;
+            status = do_build(pkg.manifest, &profile, &pkg.graph,
+                              pkg.target_base, target, &features, &specs[i],
+                              cfabric_path, 0, 0, &artifact);
+            if (status != 0) {
+                free(artifact);
+                break;
+            }
+            char *dest = join_path(bin_dir, specs[i].name);
+            if (!dest) {
+                errorf("out of memory");
+                free(artifact);
+                status = 1;
+                break;
+            }
+            if (install_copy_executable(artifact, dest, error,
+                                        sizeof(error)) != 0) {
+                errorf("%s", error);
+                free(dest);
+                free(artifact);
+                status = 1;
+                break;
+            }
+            printf("Installed %s to %s\n", specs[i].name, dest);
+            free(dest);
+            free(artifact);
+        }
+    }
+    free(bin_dir);
+    free(specs);
+    free(cfabric_path);
+    free_loaded(&pkg);
+    free(root_abs);
+    return status;
 }

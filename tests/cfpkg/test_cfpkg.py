@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -63,7 +64,7 @@ def test_help():
 
 
 def test_help_command():
-    for command in ("new", "init", "build", "run", "check", "test", "clean", "tree", "metadata", "add", "remove", "import-cargo"):
+    for command in ("new", "init", "build", "run", "check", "test", "clean", "tree", "metadata", "add", "remove", "package", "install", "import-cargo"):
         res = run([command, "--help"])
         assert res.returncode == 0, f"{command} --help failed: {res.stderr!r}"
         assert res.stdout.startswith(f"Usage: cfpkg {command}"), res.stdout
@@ -2161,6 +2162,178 @@ def test_import_cargo_target_specific_deps_and_default_members():
         assert res.stdout == "42\n"
 
 
+def test_package_archive():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        app = tmp / "app"
+        write_project(
+            app,
+            "# package fixture\n"
+            "[package]\n"
+            'name = "app"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n',
+            source='fn main() -> i32 { println!("packaged"); 0 }\n',
+        )
+        (app / "README.md").write_text("hello\n")
+        (app / "src" / "nested").mkdir()
+        (app / "src" / "nested" / "data.txt").write_text("data\n")
+        (app / ".keep").write_text("keep\n")
+        res = run(["build"], cwd=app)
+        assert res.returncode == 0, res.stderr
+
+        res = run(["package", "--list"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        listed = set(res.stdout.splitlines())
+        assert listed == {
+            "cfabric.toml", "README.md", ".keep",
+            "src/main.rs", "src/nested/data.txt",
+        }
+        archive = app / "target" / "package" / "app-0.1.0.tar"
+        assert not archive.exists()
+
+        res = run(["package"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "Packaged app v0.1.0 to " in res.stdout
+        assert archive.is_file()
+        with tarfile.open(archive, "r:") as tar:
+            names = set(tar.getnames())
+            files = {m.name for m in tar.getmembers() if m.isfile()}
+            assert files == {
+                "cfabric.toml", "README.md", ".keep",
+                "src/main.rs", "src/nested/data.txt",
+            }
+            assert not any(name.startswith("target") for name in names)
+            assert "cfpkg.lock" not in names
+
+        # Archives are deterministic and parent directories are created.
+        custom = tmp / "out" / "deep" / "custom.tar"
+        res = run(["package", "--output", str(custom)], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert custom.is_file()
+        assert custom.read_bytes() == archive.read_bytes()
+
+        # The archive contains everything needed to build the package.
+        extracted = tmp / "extracted"
+        extracted.mkdir()
+        with tarfile.open(archive, "r:") as tar:
+            tar.extractall(extracted)
+        res = run(["run"], cwd=extracted)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "packaged\n"
+
+        # Packages with path dependencies are rejected for now.
+        base = tmp / "base"
+        write_lib(base, "base", "pub fn value() -> i32 { 1 }\n")
+        write_app(
+            app,
+            "app",
+            'fn main() -> i32 { println!("{}", base::value()); 0 }\n',
+            deps='\n[dependencies]\nbase = { path = "../base" }\n',
+        )
+        res = run(["package"], cwd=app)
+        assert res.returncode != 0
+        assert "path dependencies are not supported in package archives" in res.stderr
+
+        res = run(["package", "--bad-option"], cwd=app)
+        assert res.returncode == 2
+        assert "unknown option" in res.stderr
+
+
+def test_install_command():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        app = tmp / "app"
+        write_project(
+            app,
+            "[package]\n"
+            'name = "app"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n',
+            source='fn main() -> i32 { println!("installed-ok"); 0 }\n',
+        )
+        prefix = tmp / "prefix"
+        res = run(["install", "--root", str(prefix)], cwd=app)
+        assert res.returncode == 0, res.stderr
+        installed = prefix / "bin" / "app"
+        assert installed.is_file()
+        assert os.access(installed, os.X_OK)
+        assert "Installed app to " in res.stdout
+        assert (app / "target" / "host" / "release" / "bin" / "app").is_file()
+        direct = subprocess.run([str(installed)], capture_output=True, text=True)
+        assert direct.returncode == 0
+        assert direct.stdout == "installed-ok\n"
+
+        dev_prefix = tmp / "dev-prefix"
+        res = run(["install", "--root", str(dev_prefix), "--profile", "dev"],
+                  cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert (dev_prefix / "bin" / "app").is_file()
+        assert (app / "target" / "host" / "dev" / "bin" / "app").is_file()
+
+        # Multiple binaries: --bin selects one, default installs all.
+        multi = tmp / "multi"
+        write_project(
+            multi,
+            "[package]\n"
+            'name = "multi"\n'
+            'version = "0.1.0"\n'
+            'language = "rust"\n'
+            'kind = "bin"\n'
+            "\n"
+            "[[bin]]\n"
+            'name = "one"\n'
+            'path = "src/one.rs"\n'
+            "\n"
+            "[[bin]]\n"
+            'name = "two"\n'
+            'path = "src/two.rs"\n',
+            source=None,
+        )
+        (multi / "src" / "one.rs").write_text(
+            'fn main() -> i32 { println!("one"); 0 }\n'
+        )
+        (multi / "src" / "two.rs").write_text(
+            'fn main() -> i32 { println!("two"); 0 }\n'
+        )
+        one_prefix = tmp / "one-prefix"
+        res = run(["install", "--root", str(one_prefix), "--bin", "one"],
+                  cwd=multi)
+        assert res.returncode == 0, res.stderr
+        assert (one_prefix / "bin" / "one").is_file()
+        assert not (one_prefix / "bin" / "two").exists()
+        all_prefix = tmp / "all-prefix"
+        res = run(["install", "--root", str(all_prefix)], cwd=multi)
+        assert res.returncode == 0, res.stderr
+        assert (all_prefix / "bin" / "one").is_file()
+        assert (all_prefix / "bin" / "two").is_file()
+        direct = subprocess.run([str(all_prefix / "bin" / "two")],
+                                capture_output=True, text=True)
+        assert direct.returncode == 0
+        assert direct.stdout == "two\n"
+
+        lib = tmp / "lib"
+        write_lib(lib, "lib", "pub fn value() -> i32 { 1 }\n")
+        res = run(["install", "--root", str(tmp / "lib-prefix")], cwd=lib)
+        assert res.returncode != 0
+        assert "has no binary targets to install" in res.stderr
+        res = run(["install", "--root", str(tmp / "lib-prefix"), "--lib"],
+                  cwd=lib)
+        assert res.returncode != 0
+        assert "cannot install a library target" in res.stderr
+        res = run(["install", "--workspace"], cwd=app)
+        assert res.returncode == 2
+        assert "does not support --workspace" in res.stderr
+        res = run(["install", "--root"], cwd=app)
+        assert res.returncode == 2
+        assert "--root requires a directory" in res.stderr
+        res = run(["install", "--bad-option"], cwd=app)
+        assert res.returncode == 2
+        assert "unknown option" in res.stderr
+
+
 def test_import_cargo_basic():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -2492,6 +2665,8 @@ def main():
         test_workspace_default_members,
         test_tree_and_metadata,
         test_add_and_remove_commands,
+        test_package_archive,
+        test_install_command,
         test_build_scripts,
         test_build_script_cache_and_rerun_directives,
         test_import_cargo_basic,
