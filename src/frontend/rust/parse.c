@@ -2629,10 +2629,16 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
     while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_EOF) {
         if (match(p, RS_TOK_LABEL)) {
             if (match(p, RS_TOK_COLON)) {
-                while (cur(p)->kind != RS_TOK_COMMA &&
-                       cur(p)->kind != RS_TOK_GT &&
-                       cur(p)->kind != RS_TOK_EOF)
+                int adepth = 0;
+                while (cur(p)->kind != RS_TOK_EOF) {
+                    if (adepth == 0 &&
+                        (cur(p)->kind == RS_TOK_COMMA ||
+                         cur(p)->kind == RS_TOK_GT))
+                        break;
+                    if (cur(p)->kind == RS_TOK_LT) adepth++;
+                    else if (cur(p)->kind == RS_TOK_GT && adepth > 0) adepth--;
                     advance(p);
+                }
             }
             if (!match(p, RS_TOK_COMMA)) break;
             continue;
@@ -2654,10 +2660,16 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
             out[count].name = tp.text;
             out[count].len = tp.text_len;
             if (match(p, RS_TOK_COLON)) {
-                while (cur(p)->kind != RS_TOK_COMMA &&
-                       cur(p)->kind != RS_TOK_GT &&
-                       cur(p)->kind != RS_TOK_EOF)
+                int adepth = 0;
+                while (cur(p)->kind != RS_TOK_EOF) {
+                    if (adepth == 0 &&
+                        (cur(p)->kind == RS_TOK_COMMA ||
+                         cur(p)->kind == RS_TOK_GT))
+                        break;
+                    if (cur(p)->kind == RS_TOK_LT) adepth++;
+                    else if (cur(p)->kind == RS_TOK_GT && adepth > 0) adepth--;
                     advance(p);
+                }
             }
         }
         count++;
@@ -2996,6 +3008,20 @@ static void parse_impl(RsParser *p) {
     (void)impl_tp_count;
     MgPath first_path;
     parse_qualified_name(p, &first_path);
+    if (cur(p)->kind == RS_TOK_LT) {
+        RsParser saved = *p;
+        int adepth = 1;
+        advance(p);
+        while (adepth > 0 && cur(p)->kind != RS_TOK_EOF) {
+            if (cur(p)->kind == RS_TOK_LT) adepth++;
+            else if (cur(p)->kind == RS_TOK_GT) adepth--;
+            advance(p);
+        }
+        if (cur(p)->kind != RS_TOK_FOR) {
+            /* Inherent generic impl like `impl Box<i32> { ... }`: restore <...>. */
+            *p = saved;
+        }
+    }
     MgPath target_path;
     bool is_trait_impl = false;
     const char *trait_name = NULL;
