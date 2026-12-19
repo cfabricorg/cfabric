@@ -134,7 +134,7 @@ static WrnVal wrn_bc_exec_state(WrnBcProto *p, void *frame, void *env,
             }
             case WRN_OP_TOBOOL: {
                 WrnVal a = stack[sp - 1];
-                stack[sp - 1] = wrn_bool(wrn_as_bool(a));
+                stack[sp - 1] = wrn_bool(wrn_truthy(a));
                 break;
             }
             case WRN_OP_DUP:
@@ -155,12 +155,12 @@ static WrnVal wrn_bc_exec_state(WrnBcProto *p, void *frame, void *env,
                 break;
             case WRN_OP_JZ: {
                 WrnVal a = RBC_POP();
-                if (!wrn_as_bool(a)) pc = in->a;
+                if (!wrn_truthy(a)) pc = in->a;
                 break;
             }
             case WRN_OP_JT: {
                 WrnVal a = RBC_POP();
-                if (wrn_as_bool(a)) pc = in->a;
+                if (wrn_truthy(a)) pc = in->a;
                 break;
             }
             case WRN_OP_TRUTHY_JZ: {

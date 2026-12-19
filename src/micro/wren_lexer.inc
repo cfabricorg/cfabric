@@ -434,7 +434,7 @@ static void w_lex_punct(WLexer *l, WTokenKind kind, size_t n) {
     w_lex_push(l, t);
 }
 
-static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count, bool allow_interp) {
+static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count, bool allow_interp, bool emit_lines) {
     WLexer l;
     memset(&l, 0, sizeof(l));
     l.arena = arena;
@@ -451,6 +451,12 @@ static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_
     for (;;) {
         char c = l.src[l.pos];
         if (c == '\0') break;
+        if (c == '\n' && emit_lines) {
+            /* Line tokens are reported on the line containing the newline,
+             * before w_lex_advance increments the line counter. */
+            w_lex_punct(&l, T_LINE, 1);
+            continue;
+        }
         if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
             w_lex_advance(&l);
             continue;

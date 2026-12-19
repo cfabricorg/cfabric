@@ -1041,6 +1041,34 @@ class Wrapper {
 }
 System.print(Wrapper.new().make.call())
 """),
+    ("truthiness",
+     "false\nnull\ntrue\n0\nempty\ntrue\n0\nstring\n", r"""
+if (false) System.print("bad") else System.print("false")
+if (null) System.print("bad") else System.print("null")
+if (true) System.print(true)
+if (0) System.print(0)
+if ("") System.print("empty")
+while (false) {
+  System.print("bad")
+  break
+}
+while (null) {
+  System.print("bad")
+  break
+}
+while (true) {
+  System.print("true")
+  break
+}
+while (0) {
+  System.print(0)
+  break
+}
+while ("") {
+  System.print("string")
+  break
+}
+"""),
     ("class_attributes",
      "true\n1\nnull\n[one, 2]\n2\n[null]\n[two]\n2\n[null]\n[5]\ntrue\n", r"""
 #name = ignored
@@ -1635,7 +1663,6 @@ System.print(total)
         # Runtime errors use exit 70, like Wren runtime failures.
         runtime_errors = [
             ('System.print(1 + "x")\n', "operator '+'"),
-            ("if (1) System.print(1)\n", "Bool"),
             ("class A { f() {} }\nvar a = 1\na.nope()\n", "does not implement 'nope()'"),
             ("var f = Fn.new {|x| x}\nf.call()\n", "wrong argument count"),
             ("var f = Fiber.new { 1 }\nSystem.print(f.call())\nf.call()\n", "finished fiber"),
@@ -1713,8 +1740,8 @@ System.print(total)
             ("unknown", "System.print(nope)", "unknown variable"),
             ("static_field", "class A { static f() { _x = 1 } }", "static methods"),
             ("this_top", "System.print(this)", "only available inside"),
-            ("property_set_missing", "class A { construct new() { _x = 1 } x { _x } }\nvar a = A.new()\na.x = 2\n", "does not implement 'x=(_)'"),
-            ("duplicate_method", "class A { f() {} f() {} }", "duplicate method signature"),
+            ("property_set_missing", "class A {\n  construct new() { _x = 1 }\n  x { _x }\n}\nvar a = A.new()\na.x = 2\n", "does not implement 'x=(_)'"),
+            ("duplicate_method", "class A {\n  f() {}\n  f() {}\n}\n", "duplicate method signature"),
             ("field_as_var", "var _x = 1\n", "cannot be used as variables"),
             ("duplicate_param_local", "class A {\n  f(a) {\n    var a = 1\n  }\n}\n", "already declared"),
             ("function_param_local", "Fn.new {|a|\n  var a = 1\n}\n", "already declared"),

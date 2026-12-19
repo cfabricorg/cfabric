@@ -19,11 +19,14 @@ typedef struct WrnCodegen {
     WClosure *current_closure;
     WModule *current_module;
     int ic_next;
+    int *sym_nongc;        /* symbols whose receivers only return primitive constants */
+    int nsym_nongc;
     int tmp_next;          /* unique ids for for-loop temporaries */
     int temp_next;         /* unique ids for expression root temporaries */
     unsigned char *temp_may_ref; /* per-temp: may hold a GC-managed value */
     int temp_may_cap;
     int func_temp_start;   /* first root temporary of the current function */
+    int func_temp_max;     /* high-water root temporary count for declaration */
     WLocal **func_locals;  /* local slots rooted for the current function */
     int nfunc_locals, capfunc_locals;
     int fast_temp_next;    /* unboxed numeric-specialization temporaries */
@@ -107,7 +110,15 @@ static const char *wrn_builtin_class_c(int id) {
 static const char *wrn_sfield_c(WrnCodegen *g, WClass *c, int slot) {
     return wrng_fmt(g->arena, "wrn_sf_%d_%d", c->id, slot);
 }
+static bool wrn_direct_receiver(WExpr *e) {
+    if (!e || e->kind != WE_VAR) return false;
+    return e->local || e->upval_ref || e->class_ref || e->builtin_class;
+}
+
 static const char *wrn_fn_c(WrnCodegen *g, WMethod *m) {
+    if (m && m->native_const_getter > 0)
+        return wrng_fmt(g->arena, "wrn_const_getter_%d",
+                        m->native_const_getter - 1);
     return wrng_fmt(g->arena, "wrn_fn_%d", m->id);
 }
 static const char *wrn_fast_c(WrnCodegen *g, WMethod *m) {
@@ -2268,8 +2279,8 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    wrn_fail(\"numeric operand expected\");\n"
         "    return 0.0;\n"
         "}\n"
-        "#define wrn_as_bool(v) ((v).tag == WRV_BOOL ? (v).boolean : wrn_as_bool_slow(v))\n"
-        "#define wrn_as_num(v) ((v).tag == WRV_NUM ? (v).num : wrn_as_num_slow(v))\n"
+        "static int wrn_as_bool(WrnVal v) { if (v.tag == WRV_BOOL) return v.boolean; return wrn_as_bool_slow(v); }\n"
+        "static double wrn_as_num(WrnVal v) { if (v.tag == WRV_NUM) return v.num; return wrn_as_num_slow(v); }\n"
         "static WrnVal wrn_add_slow(WrnVal a, WrnVal b) {\n"
         "    if (a.tag == WRV_STR && b.tag == WRV_STR) {\n"
         "        size_t base = wrn_root_top;\n"
@@ -2560,25 +2571,25 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    }\n"
         "    return wrn_bool(0);\n"
         "}\n"
-        "#define wrn_add(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((a).num + (b).num) : wrn_add_slow((a), (b)))\n"
-        "#define wrn_sub(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((a).num - (b).num) : wrn_sub_slow((a), (b)))\n"
-        "#define wrn_mul(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((a).num * (b).num) : wrn_mul_slow((a), (b)))\n"
-        "#define wrn_div(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((a).num / (b).num) : wrn_div_slow((a), (b)))\n"
-        "#define wrn_mod(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((a).num - (double)(long long)((a).num / (b).num) * (b).num) : wrn_mod_slow((a), (b)))\n"
-        "#define wrn_neg(a) ((a).tag == WRV_NUM ? wrn_num(-(a).num) : wrn_neg_slow(a))\n"
-        "#define wrn_not(a) ((a).tag == WRV_BOOL ? wrn_bool(!(a).boolean) : wrn_not_slow(a))\n"
-        "#define wrn_lt(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_bool((a).num < (b).num) : wrn_lt_slow((a), (b)))\n"
-        "#define wrn_le(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_bool((a).num <= (b).num) : wrn_le_slow((a), (b)))\n"
-        "#define wrn_gt(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_bool((a).num > (b).num) : wrn_gt_slow((a), (b)))\n"
-        "#define wrn_ge(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_bool((a).num >= (b).num) : wrn_ge_slow((a), (b)))\n"
-        "#define wrn_eq(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_bool((a).num == (b).num) : ((a).tag == WRV_NULL ? wrn_bool((b).tag == WRV_NULL) : (((b).tag == WRV_NULL && (a).tag != WRV_OBJ && (a).tag != WRV_CLASS) ? wrn_bool(0) : wrn_eq_slow((a), (b)))))\n"
-        "#define wrn_ne(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_bool((a).num != (b).num) : ((a).tag == WRV_NULL ? wrn_bool((b).tag != WRV_NULL) : (((b).tag == WRV_NULL && (a).tag != WRV_OBJ && (a).tag != WRV_CLASS) ? wrn_bool(1) : wrn_ne_slow((a), (b)))))\n"
-        "#define wrn_bitand(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((double)(wrn_bit_u32((a).num) & wrn_bit_u32((b).num))) : wrn_bitand_slow((a), (b)))\n"
-        "#define wrn_bitor(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((double)(wrn_bit_u32((a).num) | wrn_bit_u32((b).num))) : wrn_bitor_slow((a), (b)))\n"
-        "#define wrn_bitxor(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((double)(wrn_bit_u32((a).num) ^ wrn_bit_u32((b).num))) : wrn_bitxor_slow((a), (b)))\n"
-        "#define wrn_shl(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((double)(wrn_bit_u32((a).num) << (wrn_bit_u32((b).num) & 31u))) : wrn_shl_slow((a), (b)))\n"
-        "#define wrn_shr(a,b) (((a).tag == WRV_NUM && (b).tag == WRV_NUM) ? wrn_num((double)(wrn_bit_u32((a).num) >> (wrn_bit_u32((b).num) & 31u))) : wrn_shr_slow((a), (b)))\n"
-        "#define wrn_bitnot(a) ((a).tag == WRV_NUM ? wrn_num((double)(~wrn_bit_u32((a).num))) : wrn_bitnot_slow(a))\n\n"
+        "static WrnVal wrn_add(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.num + b.num); return wrn_add_slow(a, b); }\n"
+        "static WrnVal wrn_sub(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.num - b.num); return wrn_sub_slow(a, b); }\n"
+        "static WrnVal wrn_mul(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.num * b.num); return wrn_mul_slow(a, b); }\n"
+        "static WrnVal wrn_div(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.num / b.num); return wrn_div_slow(a, b); }\n"
+        "static WrnVal wrn_mod(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num(a.num - (double)(long long)(a.num / b.num) * b.num); return wrn_mod_slow(a, b); }\n"
+        "static WrnVal wrn_neg(WrnVal a) { if (a.tag == WRV_NUM) return wrn_num(-a.num); return wrn_neg_slow(a); }\n"
+        "static WrnVal wrn_not(WrnVal a) { if (a.tag == WRV_BOOL) return wrn_bool(!a.boolean); return wrn_not_slow(a); }\n"
+        "static WrnVal wrn_lt(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.num < b.num); return wrn_lt_slow(a, b); }\n"
+        "static WrnVal wrn_le(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.num <= b.num); return wrn_le_slow(a, b); }\n"
+        "static WrnVal wrn_gt(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.num > b.num); return wrn_gt_slow(a, b); }\n"
+        "static WrnVal wrn_ge(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.num >= b.num); return wrn_ge_slow(a, b); }\n"
+        "static WrnVal wrn_eq(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.num == b.num); if (a.tag == WRV_NULL) return wrn_bool(b.tag == WRV_NULL); if (b.tag == WRV_NULL && a.tag != WRV_OBJ && a.tag != WRV_CLASS) return wrn_bool(0); return wrn_eq_slow(a, b); }\n"
+        "static WrnVal wrn_ne(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_bool(a.num != b.num); if (a.tag == WRV_NULL) return wrn_bool(b.tag != WRV_NULL); if (b.tag == WRV_NULL && a.tag != WRV_OBJ && a.tag != WRV_CLASS) return wrn_bool(1); return wrn_ne_slow(a, b); }\n"
+        "static WrnVal wrn_bitand(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.num) & wrn_bit_u32(b.num))); return wrn_bitand_slow(a, b); }\n"
+        "static WrnVal wrn_bitor(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.num) | wrn_bit_u32(b.num))); return wrn_bitor_slow(a, b); }\n"
+        "static WrnVal wrn_bitxor(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.num) ^ wrn_bit_u32(b.num))); return wrn_bitxor_slow(a, b); }\n"
+        "static WrnVal wrn_shl(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.num) << (wrn_bit_u32(b.num) & 31u))); return wrn_shl_slow(a, b); }\n"
+        "static WrnVal wrn_shr(WrnVal a, WrnVal b) { if (a.tag == WRV_NUM && b.tag == WRV_NUM) return wrn_num((double)(wrn_bit_u32(a.num) >> (wrn_bit_u32(b.num) & 31u))); return wrn_shr_slow(a, b); }\n"
+        "static WrnVal wrn_bitnot(WrnVal a) { if (a.tag == WRV_NUM) return wrn_num((double)(~wrn_bit_u32(a.num))); return wrn_bitnot_slow(a); }\n\n"
         "static const WrnMethod *wrn_lookup(WrnClass *cls, int sym, int recv_tag) {\n"
         "    if (!cls) return 0;\n"
         "    for (WrnClass *k = cls; k; k = k->parent) {\n"
@@ -3783,7 +3794,7 @@ static int wrn_static_prim(WExpr *e) {
     }
 }
 
-static bool wrn_may_ref(WExpr *e) {
+static bool wrn_may_ref_g(WrnCodegen *g, WExpr *e) {
     if (!e) return false;
     int prim = wrn_static_prim(e);
     if (prim == 1 || prim == 2 || prim == 3) return false;
@@ -3801,7 +3812,11 @@ static bool wrn_may_ref(WExpr *e) {
         case WE_VAR:
             return e->class_ref == NULL && e->builtin_class == 0;
         case WE_FIELD:
+            return true;
         case WE_MEMBER:
+            if (g && e->native_sym >= 0 && e->native_sym < g->nsym_nongc &&
+                g->sym_nongc && g->sym_nongc[e->native_sym])
+                return false;
             return true;
         case WE_ASSIGN:
         case WE_COMPOUND:
@@ -3811,8 +3826,8 @@ static bool wrn_may_ref(WExpr *e) {
         case WE_UNARY:
             return true;
         case WE_TERNARY:
-            return wrn_may_ref(e->as.ternary.then_e) ||
-                   wrn_may_ref(e->as.ternary.else_e);
+            return wrn_may_ref_g(g, e->as.ternary.then_e) ||
+                   wrn_may_ref_g(g, e->as.ternary.else_e);
         case WE_CALL:
             return e->call_kind != WCALL_PRINT && e->call_kind != WCALL_WRITE;
         case WE_LIST:
@@ -3824,22 +3839,47 @@ static bool wrn_may_ref(WExpr *e) {
     return true;
 }
 
+static bool wrn_expr_safe_rhs(WrnCodegen *g, WExpr *e) {
+    if (!e) return true;
+    switch (e->kind) {
+        case WE_NULL:
+        case WE_INT:
+        case WE_FLOAT:
+        case WE_BOOL:
+        case WE_STRING:
+        case WE_THIS:
+        case WE_VAR:
+        case WE_FIELD:
+            return true;
+        case WE_MEMBER:
+            if (g && e->native_sym >= 0 && e->native_sym < g->nsym_nongc &&
+                g->sym_nongc && g->sym_nongc[e->native_sym])
+                return wrn_expr_safe_rhs(g, e->as.member.obj);
+            return false;
+        default:
+            return false;
+    }
+}
+
 static int wrn_new_temp_kind(WrnCodegen *g, bool may_ref) {
     int id = g->temp_next++;
     if (id >= g->temp_may_cap) {
-        int ncap = g->temp_may_cap ? g->temp_may_cap * 2 : 64;
+        int oldcap = g->temp_may_cap;
+        int ncap = oldcap ? oldcap * 2 : 64;
         while (ncap <= id) ncap *= 2;
         unsigned char *p = (unsigned char *)realloc(g->temp_may_ref, (size_t)ncap);
         if (!p) cf_die(0, "wren-native: out of memory tracking temporaries");
+        memset(p + oldcap, 0, (size_t)(ncap - oldcap));
         g->temp_may_ref = p;
         g->temp_may_cap = ncap;
     }
-    g->temp_may_ref[id] = may_ref ? 1 : 0;
+    if (may_ref) g->temp_may_ref[id] = 1;
+    if (id + 1 > g->func_temp_max) g->func_temp_max = id + 1;
     return id;
 }
 
 static int wrn_new_temp_for(WrnCodegen *g, WExpr *e) {
-    return wrn_new_temp_kind(g, wrn_may_ref(e));
+    return wrn_new_temp_kind(g, wrn_may_ref_g(g, e));
 }
 
 static void wrn_temp_ref(WrnCodegen *g, int id) {
@@ -3847,7 +3887,13 @@ static void wrn_temp_ref(WrnCodegen *g, int id) {
 }
 
 static void wrn_begin_function(WrnCodegen *g) {
-    g->func_temp_start = g->temp_next;
+    /* Expression temporaries are function-local and dead after each
+     * statement; recycle their slots to keep large functions compact. */
+    g->temp_next = 0;
+    g->func_temp_start = 0;
+    g->func_temp_max = 0;
+    if (g->temp_may_ref && g->temp_may_cap > 0)
+        memset(g->temp_may_ref, 0, (size_t)g->temp_may_cap);
     g->nfunc_locals = 0;
 }
 
@@ -3868,6 +3914,22 @@ static void wrn_add_func_local(WrnCodegen *g, WLocal *l) {
 static void wrn_emit_expr(WrnCodegen *g, WExpr *e);
 static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent);
 static bool wrn_try_emit_top_numeric_for(WrnCodegen *g, WStmt *st, int indent);
+
+static void wrn_emit_scoped_stmt(WrnCodegen *g, WStmt *st, int indent) {
+    int base = g->temp_next;
+    wrn_emit_stmt(g, st, indent);
+    g->temp_next = base;
+}
+
+static void wrn_emit_body_stmts(WrnCodegen *g, WStmt *body, int indent) {
+    if (!body) return;
+    if (body->kind == WS_BLOCK) {
+        for (int i = 0; i < body->as.block.n; i++)
+            wrn_emit_scoped_stmt(g, body->as.block.items[i], indent);
+    } else {
+        wrn_emit_scoped_stmt(g, body, indent);
+    }
+}
 
 /* Emit `wrn_tN = <expr>` without enclosing parentheses and return N.  Callers
  * place it inside a comma expression so evaluation order is explicit. */
@@ -4105,6 +4167,15 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                 }
                 break;
             }
+            if (!compound && target->kind == WE_VAR && !target->upval_ref &&
+                target->local &&
+                !(target->local->native_captured && !target->local->is_global)) {
+                mb_putc(g->out, '(');
+                mb_printf(g->out, "%s = ", wrn_local_c(g, target->local));
+                wrn_emit_expr(g, e->as.assign.value);
+                mb_putc(g->out, ')');
+                break;
+            }
             mb_putc(g->out, '(');
             int vt = wrn_emit_temp_assign(g, e->as.assign.value);
             mb_puts(g->out, ", ");
@@ -4187,15 +4258,26 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                     mb_printf(g->out, ", wrn_t%d))", rt);
                 }
             } else {
-                int lt = wrn_new_temp_for(g, e->as.binary.left);
-                int rt = wrn_new_temp_for(g, e->as.binary.right);
+                bool left_direct = !wrn_may_ref_g(g, e->as.binary.left) ||
+                                   wrn_expr_safe_rhs(g, e->as.binary.right);
                 mb_putc(g->out, '(');
-                mb_printf(g->out, "wrn_t%d = ", lt);
-                wrn_emit_expr(g, e->as.binary.left);
-                mb_printf(g->out, ", wrn_t%d = ", rt);
-                wrn_emit_expr(g, e->as.binary.right);
-                mb_printf(g->out, ", %s(wrn_t%d, wrn_t%d))",
-                          wrn_binop_fn(op), lt, rt);
+                if (left_direct) {
+                    mb_printf(g->out, "%s(", wrn_binop_fn(op));
+                    wrn_emit_expr(g, e->as.binary.left);
+                    mb_puts(g->out, ", ");
+                    wrn_emit_expr(g, e->as.binary.right);
+                    mb_putc(g->out, ')');
+                } else {
+                    int lt = wrn_new_temp_for(g, e->as.binary.left);
+                    int rt = wrn_new_temp_for(g, e->as.binary.right);
+                    mb_printf(g->out, "wrn_t%d = ", lt);
+                    wrn_emit_expr(g, e->as.binary.left);
+                    mb_printf(g->out, ", wrn_t%d = ", rt);
+                    wrn_emit_expr(g, e->as.binary.right);
+                    mb_printf(g->out, ", %s(wrn_t%d, wrn_t%d))",
+                              wrn_binop_fn(op), lt, rt);
+                }
+                if (left_direct) mb_putc(g->out, ')');
             }
             break;
         }
@@ -4230,6 +4312,20 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                     mb_puts(g->out, "wrn_missing_method_named(");
                     wrn_c_string(g, pname);
                     mb_printf(g->out, ", %d)", e->native_sym);
+                }
+                break;
+            }
+            if (wrn_direct_receiver(e->receiver)) {
+                if (e->method) {
+                    mb_puts(g->out, "(");
+                    mb_printf(g->out, "%s(", wrn_fn_c(g, e->method));
+                    wrn_emit_expr(g, e->receiver);
+                    mb_puts(g->out, ", 0, 0))");
+                } else {
+                    int ic = wrn_next_ic(g, e->line, e->col);
+                    mb_printf(g->out, "(wrn_call_ic(&wrn_ic_pool[%d], ", ic);
+                    wrn_emit_expr(g, e->receiver);
+                    mb_printf(g->out, ", %d, 0, 0))", e->native_sym);
                 }
                 break;
             }
@@ -4340,9 +4436,11 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                 int ic = wrn_next_ic(g, e->line, e->col);
                 int rt = -1;
                 int at[64];
+                bool direct_recv = e->as.call.nargs == 0 &&
+                                   wrn_direct_receiver(e->receiver);
                 mb_putc(g->out, '(');
                 bool any = false;
-                if (e->receiver) {
+                if (e->receiver && !direct_recv) {
                     rt = wrn_new_temp_for(g, e->receiver);
                     mb_printf(g->out, "wrn_t%d = ", rt);
                     wrn_emit_expr(g, e->receiver);
@@ -4362,6 +4460,7 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                     mb_printf(g->out, "wrn_call_ic(&wrn_ic_pool[%d], ", ic);
                 }
                 if (rt >= 0) mb_printf(g->out, "wrn_t%d", rt);
+                else if (direct_recv) wrn_emit_expr(g, e->receiver);
                 else mb_puts(g->out, "self");
                 if (e->method)
                     mb_printf(g->out, ", %d, ", e->as.call.nargs);
@@ -4384,7 +4483,7 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
 }
 
 static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
-    if (st->line > 0) {
+    if (st->line > 0 && st->kind != WS_BLOCK) {
         wrn_indent(g, indent);
         mb_printf(g->out, "wrn_err_line = %d;\n", st->line);
     }
@@ -4584,7 +4683,7 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             wrn_indent(g, indent);
             mb_puts(g->out, "{\n");
             for (int i = 0; i < st->as.block.n; i++)
-                wrn_emit_stmt(g, st->as.block.items[i], indent + 1);
+                wrn_emit_scoped_stmt(g, st->as.block.items[i], indent + 1);
             wrn_indent(g, indent);
             mb_puts(g->out, "}\n");
             return;
@@ -4623,21 +4722,13 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             mb_puts(g->out, "if ((");
             {
                 int ct = wrn_emit_temp_assign(g, st->as.ifs.cond);
-                mb_printf(g->out, ", wrn_as_bool(wrn_t%d))) {\n", ct);
+                mb_printf(g->out, ", wrn_truthy(wrn_t%d))) {\n", ct);
             }
-            if (st->as.ifs.then_s->kind == WS_BLOCK)
-                for (int i = 0; i < st->as.ifs.then_s->as.block.n; i++)
-                    wrn_emit_stmt(g, st->as.ifs.then_s->as.block.items[i], indent + 1);
-            else
-                wrn_emit_stmt(g, st->as.ifs.then_s, indent + 1);
+            wrn_emit_body_stmts(g, st->as.ifs.then_s, indent + 1);
             wrn_indent(g, indent);
             if (st->as.ifs.else_s) {
                 mb_puts(g->out, "} else {\n");
-                if (st->as.ifs.else_s->kind == WS_BLOCK)
-                    for (int i = 0; i < st->as.ifs.else_s->as.block.n; i++)
-                        wrn_emit_stmt(g, st->as.ifs.else_s->as.block.items[i], indent + 1);
-                else
-                    wrn_emit_stmt(g, st->as.ifs.else_s, indent + 1);
+                wrn_emit_body_stmts(g, st->as.ifs.else_s, indent + 1);
                 wrn_indent(g, indent);
             }
             mb_puts(g->out, "}\n");
@@ -4647,13 +4738,9 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             mb_puts(g->out, "while ((");
             {
                 int ct = wrn_emit_temp_assign(g, st->as.whiles.cond);
-                mb_printf(g->out, ", wrn_as_bool(wrn_t%d))) {\n", ct);
+                mb_printf(g->out, ", wrn_truthy(wrn_t%d))) {\n", ct);
             }
-            if (st->as.whiles.body->kind == WS_BLOCK)
-                for (int i = 0; i < st->as.whiles.body->as.block.n; i++)
-                    wrn_emit_stmt(g, st->as.whiles.body->as.block.items[i], indent + 1);
-            else
-                wrn_emit_stmt(g, st->as.whiles.body, indent + 1);
+            wrn_emit_body_stmts(g, st->as.whiles.body, indent + 1);
             wrn_indent(g, indent);
             mb_puts(g->out, "}\n");
             return;
@@ -4687,11 +4774,7 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
                 else
                     mb_printf(g->out, "%s = wrn_iterator_value(wrn_t%d, wrn_it%d);\n",
                               wrn_local_c(g, st->as.fors.local), it, tid);
-                if (st->as.fors.body->kind == WS_BLOCK)
-                    for (int i = 0; i < st->as.fors.body->as.block.n; i++)
-                        wrn_emit_stmt(g, st->as.fors.body->as.block.items[i], indent + 2);
-                else
-                    wrn_emit_stmt(g, st->as.fors.body, indent + 2);
+                wrn_emit_body_stmts(g, st->as.fors.body, indent + 2);
                 wrn_indent(g, indent + 1);
                 mb_puts(g->out, "}\n");
                 wrn_indent(g, indent);
@@ -4730,11 +4813,7 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             else
                 mb_printf(g->out, "%s = wrn_num(wrn_fi%d);\n",
                           wrn_local_c(g, st->as.fors.local), tid);
-            if (st->as.fors.body->kind == WS_BLOCK)
-                for (int i = 0; i < st->as.fors.body->as.block.n; i++)
-                    wrn_emit_stmt(g, st->as.fors.body->as.block.items[i], indent + 2);
-            else
-                wrn_emit_stmt(g, st->as.fors.body, indent + 2);
+            wrn_emit_body_stmts(g, st->as.fors.body, indent + 2);
             wrn_indent(g, indent + 1);
             mb_puts(g->out, "}\n");
             wrn_indent(g, indent);
@@ -4913,7 +4992,7 @@ static void wrn_emit_root_decls(WrnCodegen *g) {
         mb_printf(g->out, "    WrnVal %s = wrn_null();\n",
                   wrn_local_c(g, g->func_locals[i]));
     }
-    for (int t = g->func_temp_start; t < g->temp_next; t++) {
+    for (int t = g->func_temp_start; t < g->func_temp_max; t++) {
         mb_printf(g->out, "    WrnVal wrn_t%d = wrn_null();\n", t);
     }
 }
@@ -4924,7 +5003,7 @@ static void wrn_emit_root_pushes(WrnCodegen *g) {
         mb_printf(g->out, "    wrn_root_push(&%s);\n",
                   wrn_local_c(g, g->func_locals[i]));
     }
-    for (int t = g->func_temp_start; t < g->temp_next; t++) {
+    for (int t = g->func_temp_start; t < g->func_temp_max; t++) {
         if (g->temp_may_ref[t])
             mb_printf(g->out, "    wrn_root_push(&wrn_t%d);\n", t);
     }
@@ -6589,7 +6668,7 @@ static void wrn_emit_module_init(WrnCodegen *g, WModule *mod) {
     g->out = &body;
     if (!mod->native_load_failed && !mod->native_compile_failed) {
         for (int i = 0; i < mod->ntop; i++)
-            wrn_emit_stmt(g, mod->top[i], 1);
+            wrn_emit_scoped_stmt(g, mod->top[i], 1);
     }
     g->out = saved_out;
     g->in_module_init = false;
@@ -6769,6 +6848,64 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     }
     for (int i = 0; i < program->nclosures; i++)
         if (program->closures[i]->native_numeric_fast) g.feat_deopt = 1;
+    WExpr **const_getters = NULL;
+    int nconst_getters = 0, capconst_getters = 0;
+    for (int ci = 0; ci < program->nclasses; ci++) {
+        WClass *c = program->classes[ci];
+        for (int mi = 0; mi < c->nmethods; mi++) {
+            WMethod *m = &c->methods[mi];
+            if (m->kind != WM_GETTER || m->is_foreign || !m->getter_expr)
+                continue;
+            WExpr *e = m->getter_expr;
+            if (e->kind != WE_INT && e->kind != WE_FLOAT &&
+                e->kind != WE_BOOL && e->kind != WE_NULL)
+                continue;
+            int found = -1;
+            for (int k = 0; k < nconst_getters; k++) {
+                WExpr *o = const_getters[k];
+                if (o->kind != e->kind) continue;
+                if (e->kind == WE_INT && o->as.ival == e->as.ival) { found = k; break; }
+                if (e->kind == WE_FLOAT &&
+                    memcmp(&o->as.fval, &e->as.fval, sizeof(double)) == 0) { found = k; break; }
+                if (e->kind == WE_BOOL && o->as.bval == e->as.bval) { found = k; break; }
+                if (e->kind == WE_NULL) { found = k; break; }
+            }
+            if (found < 0) {
+                if (nconst_getters == capconst_getters) {
+                    int ncap = capconst_getters ? capconst_getters * 2 : 8;
+                    const_getters = (WExpr **)realloc(const_getters,
+                        (size_t)ncap * sizeof(WExpr *));
+                    if (!const_getters)
+                        cf_die(0, "wren-native: out of memory collecting constant getters");
+                    capconst_getters = ncap;
+                }
+                found = nconst_getters;
+                const_getters[nconst_getters++] = e;
+            }
+            m->native_const_getter = found + 1;
+            m->native_numeric_fast = false;
+        }
+    }
+    if (info->nsymbols > 0) {
+        g.sym_nongc = (int *)malloc(sizeof(int) * (size_t)info->nsymbols);
+        if (!g.sym_nongc) cf_die(0, "wren-native: out of memory classifying symbols");
+        for (int i = 0; i < info->nsymbols; i++) g.sym_nongc[i] = -1;
+        g.nsym_nongc = info->nsymbols;
+        for (int ci = 0; ci < program->nclasses; ci++) {
+            WClass *c = program->classes[ci];
+            for (int mi = 0; mi < c->nmethods; mi++) {
+                WMethod *m = &c->methods[mi];
+                if (m->native_sym < 0 || m->native_sym >= info->nsymbols) continue;
+                bool ok = m->native_const_getter > 0;
+                if (g.sym_nongc[m->native_sym] == -1)
+                    g.sym_nongc[m->native_sym] = ok ? 1 : 0;
+                else if (!ok)
+                    g.sym_nongc[m->native_sym] = 0;
+            }
+        }
+        for (int i = 0; i < info->nsymbols; i++)
+            if (g.sym_nongc[i] < 0) g.sym_nongc[i] = 0;
+    }
     if (g.feat_deopt) {
         for (int i = 0; i < program->nclasses; i++) {
             WClass *c = program->classes[i];
@@ -6787,10 +6924,33 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
 
     wrn_emit_runtime(&g);
 
+    for (int k = 0; k < nconst_getters; k++) {
+        WExpr *e = const_getters[k];
+        mb_printf(out, "static WrnVal wrn_const_getter_%d(WrnVal self, int argc, WrnVal *argv) {\n", k);
+        mb_puts(out, "    (void)self; (void)argc; (void)argv;\n    return ");
+        if (e->kind == WE_INT)
+            mb_printf(out, "wrn_num((double)%lldLL)", e->as.ival);
+        else if (e->kind == WE_FLOAT) {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "%.17g", e->as.fval);
+            if (!strpbrk(buf, ".eE")) {
+                size_t n = strlen(buf);
+                if (n + 3 < sizeof(buf)) { buf[n++] = '.'; buf[n++] = '0'; buf[n] = '\0'; }
+            }
+            mb_printf(out, "wrn_num((double)%s)", buf);
+        } else if (e->kind == WE_BOOL)
+            mb_printf(out, "wrn_bool(%d)", e->as.bval ? 1 : 0);
+        else
+            mb_puts(out, "wrn_null()");
+        mb_puts(out, ";\n}\n\n");
+    }
+    free(const_getters);
+
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
         for (int j = 0; j < c->nmethods; j++) {
             WMethod *m = &c->methods[j];
+            if (m->native_const_getter > 0) continue;
             wrn_emit_signature(&g, m);
             mb_puts(out, ";\n");
             if (m->kind == WM_CTOR) {
@@ -6820,7 +6980,81 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     }
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
-        if (c->nmethods > 0) {
+        bool runtime_methods = c->nmethods > 64;
+        if (runtime_methods) {
+            char **tab = NULL;
+            int ntab = 0, captab = 0;
+            int *fidx = (int *)malloc(sizeof(int) * (size_t)c->nmethods);
+            int *iidx = (int *)malloc(sizeof(int) * (size_t)c->nmethods);
+            if (!fidx || !iidx) cf_die(0, "wren-native: out of memory building method table");
+            for (int j = 0; j < c->nmethods; j++) {
+                WMethod *m = &c->methods[j];
+                const char *fn = wrn_fn_c(&g, m);
+                int found = -1;
+                for (int k = 0; k < ntab; k++)
+                    if (strcmp(tab[k], fn) == 0) { found = k; break; }
+                if (found < 0) {
+                    if (ntab == captab) {
+                        captab = captab ? captab * 2 : 8;
+                        tab = (char **)realloc(tab, sizeof(char *) * (size_t)captab);
+                        if (!tab) cf_die(0, "wren-native: out of memory building method table");
+                    }
+                    found = ntab;
+                    tab[ntab++] = (char *)fn;
+                }
+                fidx[j] = found;
+                iidx[j] = -1;
+                if (m->kind == WM_CTOR) {
+                    const char *in = wrn_init_c(&g, m);
+                    found = -1;
+                    for (int k = 0; k < ntab; k++)
+                        if (strcmp(tab[k], in) == 0) { found = k; break; }
+                    if (found < 0) {
+                        if (ntab == captab) {
+                            captab = captab ? captab * 2 : 8;
+                            tab = (char **)realloc(tab, sizeof(char *) * (size_t)captab);
+                            if (!tab) cf_die(0, "wren-native: out of memory building method table");
+                        }
+                        found = ntab;
+                        tab[ntab++] = (char *)in;
+                    }
+                    iidx[j] = found;
+                }
+            }
+            mb_printf(out, "static WrnMethod wrn_methods_%d[%d];\n", c->id, c->nmethods);
+            mb_printf(out, "static WrnFn wrn_mfn_tab_%d[%d] = {", c->id, ntab);
+            for (int k = 0; k < ntab; k++)
+                mb_printf(out, "%s%s", k ? ", " : "", tab[k]);
+            mb_puts(out, "};\n");
+            mb_printf(out, "static const int wrn_m_meta_%d[%d] = {\n",
+                      c->id, c->nmethods * 5);
+            for (int j = 0; j < c->nmethods; j++) {
+                WMethod *m = &c->methods[j];
+                int kind = m->kind == WM_CTOR ? 2 : (m->is_static ? 1 : 0);
+                int fast_slot = 0;
+                if (m->kind == WM_GETTER && m->native_numeric_fast &&
+                    !m->is_static && m->getter_expr &&
+                    m->getter_expr->kind == WE_FIELD && m->getter_expr->field)
+                    fast_slot = m->getter_expr->field->slot + 1;
+                mb_printf(out, "    %d, %d, %d, %d, %d,\n",
+                          m->native_sym, kind, fidx[j], iidx[j], fast_slot);
+            }
+            mb_puts(out, "};\n");
+            mb_printf(out, "static void wrn_init_methods_%d(void) {\n", c->id);
+            mb_printf(out, "    for (int i = 0; i < %d; i++) {\n", c->nmethods);
+            mb_printf(out, "        WrnMethod *m = &wrn_methods_%d[i];\n", c->id);
+            mb_printf(out, "        const int *e = &wrn_m_meta_%d[i * 5];\n", c->id);
+            mb_puts(out, "        m->sym = e[0];\n");
+            mb_puts(out, "        m->kind = e[1];\n");
+            mb_printf(out, "        m->fn = wrn_mfn_tab_%d[e[2]];\n", c->id);
+            mb_puts(out, "        m->proto = 0;\n");
+            mb_printf(out, "        m->owner = &%s;\n", wrn_class_c(&g, c));
+            mb_printf(out, "        if (e[3] >= 0) m->init_fn = wrn_mfn_tab_%d[e[3]];\n", c->id);
+            mb_puts(out, "        else m->init_fn = 0;\n");
+            mb_puts(out, "        m->fast_slot = e[4];\n");
+            mb_puts(out, "    }\n}\n");
+            free(fidx); free(iidx); free(tab);
+        } else if (c->nmethods > 0) {
             mb_printf(out, "static const WrnMethod wrn_methods_%d[] = {\n", c->id);
             for (int j = 0; j < c->nmethods; j++) {
                 WMethod *m = &c->methods[j];
@@ -6898,13 +7132,27 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     if (g.feat_vm)
         wrn_emit_vm_module_metadata(&g, program, info);
     if (info->nsymbols > 0) {
-        mb_puts(out, "static const char *wrn_all_symbols[] = {\n");
+        size_t blob_len = 0;
+        for (int i = 0; i < info->nsymbols; i++)
+            blob_len += strlen(info->symbols[i]) + 1;
+        char *blob = (char *)w_alloc(arena, blob_len + 1);
+        size_t boff = 0;
         for (int i = 0; i < info->nsymbols; i++) {
-            mb_puts(out, "    ");
-            wrn_c_string(&g, info->symbols[i]);
-            mb_puts(out, ",\n");
+            size_t sl = strlen(info->symbols[i]) + 1;
+            memcpy(blob + boff, info->symbols[i], sl);
+            boff += sl;
         }
-        mb_puts(out, "};\n");
+        mb_puts(out, "static const char *wrn_symbol_blob = ");
+        wrn_c_string_len(&g, blob, blob_len);
+        mb_puts(out, ";\n");
+        mb_printf(out, "static const char *wrn_all_symbols[%d];\n", info->nsymbols);
+        mb_puts(out, "static void wrn_init_symbols(void) {\n");
+        mb_puts(out, "    const char *p = wrn_symbol_blob;\n");
+        mb_printf(out, "    for (int i = 0; i < %d; i++) {\n", info->nsymbols);
+        mb_puts(out, "        wrn_all_symbols[i] = p;\n");
+        mb_puts(out, "        while (*p) p++;\n");
+        mb_puts(out, "        p++;\n");
+        mb_puts(out, "    }\n}\n");
     }
     mb_puts(out, "#define WRN_MAX_IC 4096\n");
     mb_puts(out, "static WrnIC wrn_ic_pool[WRN_MAX_IC];\n\n");
@@ -6919,6 +7167,7 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
         for (int j = 0; j < c->nmethods; j++) {
+            if (c->methods[j].native_const_getter > 0) continue;
             g.current_module = c->module;
             wrn_emit_method(&g, &c->methods[j]);
         }
@@ -6948,8 +7197,14 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     else
         mb_puts(out, "    wrn_gc_set_globals(0, 0);\n");
     if (info->nsymbols > 0) {
+        mb_puts(out, "    wrn_init_symbols();\n");
         mb_puts(out, "    wrn_err_sym_names = wrn_all_symbols;\n");
         mb_printf(out, "    wrn_err_sym_count = %d;\n", info->nsymbols);
+    }
+    for (int i = 0; i < program->nclasses; i++) {
+        WClass *c = program->classes[i];
+        if (c->nmethods > 64)
+            mb_printf(out, "    wrn_init_methods_%d();\n", c->id);
     }
     mb_puts(out, "    wrn_err_file = ");
     wrn_c_string(&g, (program->root && program->root->name)
@@ -6977,4 +7232,5 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     free(g.temp_may_ref);
     free(g.fast_temp_ty);
     free(g.fast_vstack);
+    free(g.sym_nongc);
 }

@@ -28,6 +28,17 @@ static void w_expect(WParser *p, WTokenKind kind, const char *what) {
     w_take(p);
 }
 
+static void w_skip_lines(WParser *p) {
+    if (!p->native_mode) return;
+    while (w_at(p, T_LINE)) w_take(p);
+}
+
+static bool w_match_lines(WParser *p) {
+    if (!p->native_mode || !w_at(p, T_LINE)) return false;
+    w_skip_lines(p);
+    return true;
+}
+
 static char *w_tok_text(WArena *a, const WToken *t) {
     return w_strndup(a, t->text ? t->text : "", t->len);
 }
@@ -143,14 +154,17 @@ static WExpr *w_parse_call_args(WParser *p, const WToken *at, WExpr *callee) {
     WExpr *args[64];
     int n = 0;
     w_expect(p, T_LPAREN, "'('");
+    w_skip_lines(p);
     if (!w_at(p, T_RPAREN)) {
         for (;;) {
+            w_skip_lines(p);
             if (n >= (int)(sizeof(args) / sizeof(args[0])))
                 w_error(w_peek(p)->line, w_peek(p)->col, "too many call arguments");
             args[n++] = w_parse_expression(p);
             if (!w_match(p, T_COMMA)) break;
         }
     }
+    w_skip_lines(p);
     w_expect(p, T_RPAREN, "')' after call arguments");
     call->as.call.nargs = n;
     if (n) {
@@ -231,7 +245,7 @@ static WExpr *w_parse_interp_subexpr(WParser *p, const char *text, size_t len,
     char *copy = w_strndup(p->arena, text, len);
     WToken *tokens = NULL;
     int ntokens = 0;
-    w_lex(copy, p->arena, &tokens, &ntokens, true);
+    w_lex(copy, p->arena, &tokens, &ntokens, true, false);
     for (int i = 0; i < ntokens; i++) {
         int ol = tokens[i].line;
         if (ol == 1) tokens[i].col += col - 1;
@@ -392,6 +406,7 @@ static WExpr *w_parse_primary(WParser *p) {
         case T_LPAREN:
             e = w_parse_expression(p);
             w_expect(p, T_RPAREN, "')'");
+            if (p->native_mode) e->parenthesized = true;
             return e;
         case T_LBRACKET: {
             if (!p->native_mode)
@@ -399,8 +414,25 @@ static WExpr *w_parse_primary(WParser *p) {
             e = w_new_expr(p, WE_LIST, t);
             WExpr **items = NULL;
             int n = 0, cap = 0;
-            if (!w_at(p, T_RBRACKET)) {
+            if (!p->native_mode) {
+                if (!w_at(p, T_RBRACKET)) {
+                    for (;;) {
+                        if (n == cap) {
+                            int ncap = cap ? cap * 2 : 4;
+                            items = (WExpr **)w_array_grow(p->arena, items,
+                                                           (size_t)n, (size_t)ncap,
+                                                           sizeof(WExpr *));
+                            cap = ncap;
+                        }
+                        items[n++] = w_parse_expression(p);
+                        if (!w_match(p, T_COMMA)) break;
+                        if (w_at(p, T_RBRACKET)) break;
+                    }
+                }
+            } else {
                 for (;;) {
+                    w_skip_lines(p);
+                    if (w_at(p, T_RBRACKET)) break;
                     if (n == cap) {
                         int ncap = cap ? cap * 2 : 4;
                         items = (WExpr **)w_array_grow(p->arena, items,
@@ -410,8 +442,8 @@ static WExpr *w_parse_primary(WParser *p) {
                     }
                     items[n++] = w_parse_expression(p);
                     if (!w_match(p, T_COMMA)) break;
-                    if (w_at(p, T_RBRACKET)) break;
                 }
+                w_skip_lines(p);
             }
             w_expect(p, T_RBRACKET, "']' after list literal");
             e->as.list.items = items;
@@ -424,8 +456,31 @@ static WExpr *w_parse_primary(WParser *p) {
             e = w_new_expr(p, WE_MAP, t);
             WExpr **keys = NULL, **vals = NULL;
             int n = 0, cap = 0;
-            if (!w_at(p, T_RBRACE)) {
+            if (!p->native_mode) {
+                if (!w_at(p, T_RBRACE)) {
+                    for (;;) {
+                        if (n == cap) {
+                            int ncap = cap ? cap * 2 : 4;
+                            keys = (WExpr **)w_array_grow(p->arena, keys,
+                                                          (size_t)n, (size_t)ncap,
+                                                          sizeof(WExpr *));
+                            vals = (WExpr **)w_array_grow(p->arena, vals,
+                                                          (size_t)n, (size_t)ncap,
+                                                          sizeof(WExpr *));
+                            cap = ncap;
+                        }
+                        keys[n] = w_parse_unary(p);
+                        w_expect(p, T_COLON, "':' in map literal");
+                        vals[n] = w_parse_expression(p);
+                        n++;
+                        if (!w_match(p, T_COMMA)) break;
+                        if (w_at(p, T_RBRACE)) break;
+                    }
+                }
+            } else {
                 for (;;) {
+                    w_skip_lines(p);
+                    if (w_at(p, T_RBRACE)) break;
                     if (n == cap) {
                         int ncap = cap ? cap * 2 : 4;
                         keys = (WExpr **)w_array_grow(p->arena, keys,
@@ -438,11 +493,12 @@ static WExpr *w_parse_primary(WParser *p) {
                     }
                     keys[n] = w_parse_unary(p);
                     w_expect(p, T_COLON, "':' in map literal");
+                    w_skip_lines(p);
                     vals[n] = w_parse_expression(p);
                     n++;
                     if (!w_match(p, T_COMMA)) break;
-                    if (w_at(p, T_RBRACE)) break;
                 }
+                w_skip_lines(p);
             }
             w_expect(p, T_RBRACE, "'}' after map literal");
             e->as.map.keys = keys;
@@ -458,8 +514,13 @@ static WExpr *w_parse_primary(WParser *p) {
 static WExpr *w_parse_postfix(WParser *p) {
     WExpr *e = w_parse_primary(p);
     for (;;) {
+        if (p->native_mode && w_at(p, T_LINE) &&
+            p->tokens[(p->pos + 1 < p->count) ? p->pos + 1 : p->count - 1].kind == T_DOT) {
+            w_take(p);
+        }
         if (w_at(p, T_DOT)) {
             const WToken *dot = w_take(p);
+            w_skip_lines(p);
             const WToken *name = w_peek(p);
             if (name->kind != T_IDENT && name->kind != T_IS) {
                 w_error(name->line, name->col,
@@ -483,17 +544,31 @@ static WExpr *w_parse_postfix(WParser *p) {
             w_take(p);
             WExpr *indices[64];
             int nindices = 0;
+            w_skip_lines(p);
             if (w_at(p, T_RBRACKET)) {
                 const WToken *rb = w_take(p);
                 w_error_collect(rb->line, rb->col, "expected an expression");
+                w_skip_lines(p);
                 w_expect(p, T_RBRACKET, "']' after index");
             }
-            for (;;) {
-                if (nindices >= 16)
-                    w_error(w_peek(p)->line, w_peek(p)->col,
-                            "Methods cannot have more than 16 parameters.");
-                indices[nindices++] = w_parse_expression(p);
-                if (!w_match(p, T_COMMA)) break;
+            if (!p->native_mode) {
+                for (;;) {
+                    if (nindices >= 16)
+                        w_error(w_peek(p)->line, w_peek(p)->col,
+                                "Methods cannot have more than 16 parameters.");
+                    indices[nindices++] = w_parse_expression(p);
+                    if (!w_match(p, T_COMMA)) break;
+                }
+            } else {
+                for (;;) {
+                    w_skip_lines(p);
+                    if (nindices >= 16)
+                        w_error(w_peek(p)->line, w_peek(p)->col,
+                                "Methods cannot have more than 16 parameters.");
+                    indices[nindices++] = w_parse_expression(p);
+                    if (!w_match(p, T_COMMA)) break;
+                }
+                w_skip_lines(p);
             }
             w_expect(p, T_RBRACKET, "']' after index");
             WExpr *ix = w_new_expr(p, WE_INDEX, at);
@@ -537,6 +612,7 @@ static WExpr *w_parse_unary(WParser *p) {
     if (t->kind == T_BANG || t->kind == T_MINUS || t->kind == T_PLUS ||
         t->kind == T_TILDE) {
         w_take(p);
+        w_skip_lines(p);
         WExpr *e = w_new_expr(p, WE_UNARY, t);
         e->as.unary.op = t->kind == T_BANG ? WU_NOT :
                          t->kind == T_TILDE ? WU_BITNOT : WU_NEG;
@@ -565,6 +641,7 @@ static WExpr *w_parse_mul(WParser *p) {
         else if (t->kind == T_PERCENT) op = WB_MOD;
         else break;
         w_take(p);
+        w_skip_lines(p);
         e = w_bin(p, op, e, w_parse_unary(p), t);
     }
     return e;
@@ -579,6 +656,7 @@ static WExpr *w_parse_add(WParser *p) {
         else if (t->kind == T_MINUS) op = WB_SUB;
         else break;
         w_take(p);
+        w_skip_lines(p);
         e = w_bin(p, op, e, w_parse_mul(p), t);
     }
     return e;
@@ -593,6 +671,7 @@ static WExpr *w_parse_range(WParser *p) {
         else if (t->kind == T_DOTDOTDOT) op = WB_RANGE_EXCL;
         else break;
         w_take(p);
+        w_skip_lines(p);
         e = w_bin(p, op, e, w_parse_add(p), t);
     }
     return e;
@@ -607,6 +686,7 @@ static WExpr *w_parse_shift(WParser *p) {
         else if (t->kind == T_SHR) op = WB_SHR;
         else break;
         w_take(p);
+        w_skip_lines(p);
         e = w_bin(p, op, e, w_parse_range(p), t);
     }
     return e;
@@ -616,6 +696,7 @@ static WExpr *w_parse_bitand(WParser *p) {
     WExpr *e = w_parse_shift(p);
     while (w_at(p, T_AMP)) {
         const WToken *t = w_take(p);
+        w_skip_lines(p);
         e = w_bin(p, WB_BITAND, e, w_parse_shift(p), t);
     }
     return e;
@@ -625,6 +706,7 @@ static WExpr *w_parse_bitxor(WParser *p) {
     WExpr *e = w_parse_bitand(p);
     while (w_at(p, T_CARET)) {
         const WToken *t = w_take(p);
+        w_skip_lines(p);
         e = w_bin(p, WB_BITXOR, e, w_parse_bitand(p), t);
     }
     return e;
@@ -634,6 +716,7 @@ static WExpr *w_parse_bitor(WParser *p) {
     WExpr *e = w_parse_bitxor(p);
     while (w_at(p, T_PIPE)) {
         const WToken *t = w_take(p);
+        w_skip_lines(p);
         e = w_bin(p, WB_BITOR, e, w_parse_bitxor(p), t);
     }
     return e;
@@ -654,6 +737,7 @@ static WExpr *w_parse_comparison(WParser *p) {
             op = WB_IS;
         } else break;
         w_take(p);
+        w_skip_lines(p);
         e = w_bin(p, op, e, w_parse_bitor(p), t);
     }
     return e;
@@ -668,6 +752,7 @@ static WExpr *w_parse_equality(WParser *p) {
         else if (t->kind == T_NE) op = WB_NE;
         else break;
         w_take(p);
+        w_skip_lines(p);
         e = w_bin(p, op, e, w_parse_comparison(p), t);
     }
     return e;
@@ -677,6 +762,7 @@ static WExpr *w_parse_and(WParser *p) {
     WExpr *e = w_parse_equality(p);
     while (w_at(p, T_ANDAND)) {
         const WToken *t = w_take(p);
+        w_skip_lines(p);
         e = w_bin(p, WB_AND, e, w_parse_equality(p), t);
     }
     return e;
@@ -686,6 +772,7 @@ static WExpr *w_parse_or(WParser *p) {
     WExpr *e = w_parse_and(p);
     while (w_at(p, T_OROR)) {
         const WToken *t = w_take(p);
+        w_skip_lines(p);
         e = w_bin(p, WB_OR, e, w_parse_and(p), t);
     }
     return e;
@@ -706,10 +793,13 @@ static WExpr *w_parse_assign_tail(WParser *p, WExpr *e) {
         case T_PERCENT_EQ: op = WB_MOD; break;
         default: return e;
     }
+    if (p->native_mode && e->parenthesized)
+        w_error(t->line, t->col, "cannot assign to a parenthesized expression");
     if (e->kind == WE_INDEX && e->as.index.nindices >= 16)
         w_error(t->line, t->col,
                 "Methods cannot have more than 16 parameters.");
     w_take(p);
+    w_skip_lines(p);
     WExpr *a = w_new_expr(p, compound ? WE_COMPOUND : WE_ASSIGN, t);
     a->as.assign.target = e;
     a->as.assign.op = op;
@@ -728,10 +818,12 @@ static WExpr *w_parse_ternary(WParser *p) {
     WExpr *e = w_parse_or(p);
     if (w_at(p, T_QUESTION)) {
         const WToken *q = w_take(p);
+        w_skip_lines(p);
         WExpr *t = w_new_expr(p, WE_TERNARY, q);
         t->as.ternary.cond = e;
         t->as.ternary.then_e = w_parse_ternary_then(p);
         w_expect(p, T_COLON, "':' in conditional expression");
+        w_skip_lines(p);
         t->as.ternary.else_e = w_parse_expression(p);
         return t;
     }
@@ -748,10 +840,41 @@ static WExpr *w_parse_expression(WParser *p) {
 
 static WStmt *w_parse_block_after_open(WParser *p, const WToken *open) {
     WStmt *block = w_new_stmt(p, WS_BLOCK, open);
+    if (p->native_mode) {
+        if (w_at(p, T_RBRACE)) {
+            w_take(p);
+            return block;
+        }
+        if (w_match_lines(p)) {
+            if (w_at(p, T_RBRACE)) {
+                w_take(p);
+                return block;
+            }
+            while (!w_at(p, T_RBRACE)) {
+                if (w_at(p, T_EOF))
+                    w_error(open->line, open->col, "unterminated block (missing '}')");
+                WStmt *s = w_parse_statement_internal(p);
+                w_block_add(p, block, s);
+                if (!w_at(p, T_LINE)) {
+                    const WToken *t = w_peek(p);
+                    w_error(t->line, t->col, "expected newline after statement");
+                }
+                w_skip_lines(p);
+            }
+            w_expect(p, T_RBRACE, "'}'");
+            return block;
+        }
+        /* No newline after '{': single-expression block. */
+        WStmt *s = w_new_stmt(p, WS_EXPR, w_peek(p));
+        s->as.expr.expr = w_parse_expression(p);
+        w_block_add(p, block, s);
+        w_expect(p, T_RBRACE, "'}' after expression block");
+        return block;
+    }
     while (!w_at(p, T_RBRACE)) {
         if (w_at(p, T_EOF))
             w_error(open->line, open->col, "unterminated block (missing '}')");
-        if (!p->native_mode && w_match(p, T_SEMI)) continue;
+        if (w_match(p, T_SEMI)) continue;
         /* Parse one statement through the shared statement parser. */
         WStmt *s = w_parse_statement_internal(p);
         w_block_add(p, block, s);
@@ -792,6 +915,7 @@ static WExpr *w_parse_closure_expr(WParser *p, const WToken *at) {
     if (w_match(p, T_PIPE)) {
         if (!w_at(p, T_PIPE)) {
             for (;;) {
+                w_skip_lines(p);
                 const WToken *pn = w_peek(p);
                 w_expect(p, T_IDENT, "a parameter name");
                 if (np >= 16)
@@ -816,6 +940,21 @@ static WExpr *w_parse_closure_expr(WParser *p, const WToken *at) {
     if (w_at(p, T_RBRACE)) {
         w_take(p);
         cl->body = w_new_stmt(p, WS_BLOCK, at);
+    } else if (p->native_mode) {
+        if (w_at(p, T_LINE)) {
+            cl->body = w_parse_block_after_open(p, at);
+        } else {
+            const WToken *first = w_peek(p);
+            WExpr *expr = w_parse_expression(p);
+            w_expect(p, T_RBRACE, "'}' after function body");
+            WStmt *block = w_new_stmt(p, WS_BLOCK, at);
+            WStmt *ret = w_new_stmt(p, WS_RETURN, first);
+            ret->as.ret = expr;
+            block->as.block.items = (WStmt **)w_alloc(p->arena, sizeof(WStmt *));
+            block->as.block.items[0] = ret;
+            block->as.block.n = 1;
+            cl->body = block;
+        }
     } else {
         const WToken *prev = &p->tokens[p->pos - 1];
         const WToken *first = w_peek(p);
@@ -856,9 +995,10 @@ static WStmt *w_parse_statement_internal(WParser *p) {
                         "field names starting with '_' cannot be used as variables");
             WStmt *s = w_new_stmt(p, WS_VAR, t);
             s->as.var.local = w_new_local(p, name, name->line, name->col);
-            if (w_match(p, T_ASSIGN))
+            if (w_match(p, T_ASSIGN)) {
+                w_skip_lines(p);
                 s->as.var.init = w_parse_expression(p);
-            else
+            } else
                 s->as.var.init = w_new_expr(p, WE_NULL, name);
             if (!p->native_mode) w_match(p, T_SEMI);
             return s;
@@ -890,6 +1030,7 @@ static WStmt *w_parse_statement_internal(WParser *p) {
             const WToken *var = w_peek(p);
             w_expect(p, T_IDENT, "a loop variable name");
             w_expect(p, T_IN, "'in' in for loop");
+            w_skip_lines(p);
             WExpr *range = w_parse_expression(p);
             w_expect(p, T_RPAREN, "')' after for range");
             WStmt *s = w_new_stmt(p, WS_FOR, t);
@@ -924,8 +1065,11 @@ static WStmt *w_parse_statement_internal(WParser *p) {
             w_take(p);
             WStmt *s = w_new_stmt(p, WS_RETURN, t);
             const WToken *next = w_peek(p);
-            if (!w_at(p, T_RBRACE) && !w_at(p, T_SEMI) && !w_at(p, T_EOF) &&
-                next->line == t->line && w_can_start_expr(next->kind)) {
+            if (p->native_mode) {
+                if (!w_at(p, T_RBRACE) && !w_at(p, T_EOF) && !w_at(p, T_LINE))
+                    s->as.ret = w_parse_expression(p);
+            } else if (!w_at(p, T_RBRACE) && !w_at(p, T_SEMI) && !w_at(p, T_EOF) &&
+                       next->line == t->line && w_can_start_expr(next->kind)) {
                 s->as.ret = w_parse_expression(p);
             }
             if (!p->native_mode) w_match(p, T_SEMI);
@@ -1004,12 +1148,14 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
         m->name = w_tok_text(p->arena, name);
     } else if (p->native_mode && w_at(p, T_LBRACKET)) {
         w_take(p); /* [ */
+        w_skip_lines(p);
         WParam params[64];
         int np = 0;
         if (w_at(p, T_RBRACKET))
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "subscript methods require at least one index parameter");
         for (;;) {
+            w_skip_lines(p);
             const WToken *pn = w_peek(p);
             w_expect(p, T_IDENT, "a subscript parameter name");
             if (np >= 16)
@@ -1048,7 +1194,8 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
         if (w_at(p, T_LBRACE) && p->native_mode) {
             const WToken *open = w_peek(p);
             const WToken *first = &p->tokens[(p->pos + 1 < p->count) ? p->pos + 1 : p->count - 1];
-            if (first->line == open->line && first->kind != T_RETURN && first->kind != T_RBRACE) {
+            if (first->kind != T_LINE && first->kind != T_RETURN &&
+                first->kind != T_RBRACE) {
                 w_take(p); /* { */
                 const WToken *at = w_peek(p);
                 WExpr *expr = w_parse_expression(p);
@@ -1071,13 +1218,20 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
         m->kind = WM_METHOD;
         if (w_at(p, T_LBRACE)) {
             /* Prefix operator expression body: `- { expr }`. */
+            const WToken *open = w_peek(p);
+            const WToken *first = &p->tokens[(p->pos + 1 < p->count) ? p->pos + 1 : p->count - 1];
+            if (p->native_mode && (first->kind == T_LINE || first->kind == T_RBRACE)) {
+                m->nparams = 0;
+                m->body = w_parse_block(p);
+                return m;
+            }
             w_expect(p, T_LBRACE, "'{'");
             const WToken *at = w_peek(p);
             WExpr *expr = w_parse_expression(p);
             w_expect(p, T_RBRACE, "'}' after operator expression");
             WStmt *ret = w_new_stmt(p, WS_RETURN, at);
             ret->as.ret = expr;
-            WStmt *block = w_new_stmt(p, WS_BLOCK, start);
+            WStmt *block = w_new_stmt(p, WS_BLOCK, open);
             block->as.block.items = (WStmt **)w_alloc(p->arena, sizeof(WStmt *));
             block->as.block.items[0] = ret;
             block->as.block.n = 1;
@@ -1117,10 +1271,12 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
 
     if (m->kind != WM_GETTER) {
         w_expect(p, T_LPAREN, "'(' after method name");
+        w_skip_lines(p);
         WParam params[64];
         int np = 0;
         if (!w_at(p, T_RPAREN)) {
             for (;;) {
+                w_skip_lines(p);
                 const WToken *pn = w_peek(p);
                 w_expect(p, T_IDENT, "a parameter name");
                 if (np >= 16)
@@ -1154,7 +1310,8 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
         if (p->native_mode && m->kind != WM_CTOR && w_at(p, T_LBRACE)) {
             const WToken *open = w_peek(p);
             const WToken *first = &p->tokens[(p->pos + 1 < p->count) ? p->pos + 1 : p->count - 1];
-            if (first->line == open->line && first->kind != T_RETURN && first->kind != T_RBRACE) {
+            if (first->kind != T_LINE && first->kind != T_RETURN &&
+                first->kind != T_RBRACE) {
                 w_take(p); /* { */
                 const WToken *at = w_peek(p);
                 WExpr *expr = w_parse_expression(p);
@@ -1180,6 +1337,16 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
         if (w_at(p, T_RBRACE)) {
             w_take(p);
             m->getter_expr = w_new_expr(p, WE_NULL, start);
+            return m;
+        }
+        if (p->native_mode) {
+            if (w_at(p, T_LINE)) {
+                m->body = w_parse_block_after_open(p, open);
+                return m;
+            }
+            WExpr *expr = w_parse_expression(p);
+            w_expect(p, T_RBRACE, "'}' after getter body");
+            m->getter_expr = expr;
             return m;
         }
         uint16_t k = w_peek(p)->kind;
@@ -1318,10 +1485,13 @@ static void w_parse_attributes(WParser *p, WAttrList *list) {
         char *first_name = w_tok_text(p->arena, name);
         if (w_at(p, T_LPAREN)) {
             w_take(p);
+            w_skip_lines(p);
             if (w_at(p, T_RPAREN))
                 w_error(w_peek(p)->line, w_peek(p)->col,
                         "Expected attributes in group, group cannot be empty.");
             for (;;) {
+                w_skip_lines(p);
+                if (p->native_mode && w_at(p, T_RPAREN)) break;
                 const WToken *key = w_peek(p);
                 w_expect(p, T_IDENT, "a name for an attribute");
                 WExpr *val = NULL;
@@ -1335,6 +1505,7 @@ static void w_parse_attributes(WParser *p, WAttrList *list) {
                                     key->line, key->col);
                 if (!w_match(p, T_COMMA)) break;
             }
+            w_skip_lines(p);
             w_expect(p, T_RPAREN, "')' after grouped attributes");
         } else {
             WExpr *val = NULL;
@@ -1345,6 +1516,13 @@ static void w_parse_attributes(WParser *p, WAttrList *list) {
             if (runtime)
                 w_attr_list_add(p, list, NULL, first_name, val,
                                 name->line, name->col);
+        }
+        if (p->native_mode) {
+            if (!w_at(p, T_LINE)) {
+                const WToken *t = w_peek(p);
+                w_error(t->line, t->col, "expected newline after attribute");
+            }
+            w_skip_lines(p);
         }
     }
 }
@@ -1522,10 +1700,12 @@ static WStmt *w_parse_class_stmt(WParser *p, WAttrList *class_attrs, bool nested
     WAttrMethod *method_attrs = NULL;
     int nmethod_attrs = 0, capmethod_attrs = 0;
     w_expect(p, T_LBRACE, "'{' after class name");
+    if (p->native_mode) w_skip_lines(p);
     while (!w_at(p, T_RBRACE)) {
         if (w_at(p, T_EOF))
             w_error(c->line, c->col, "unterminated class '%s'", c->name);
         if (!p->native_mode && w_match(p, T_SEMI)) continue;
+        if (p->native_mode && w_at(p, T_LINE)) { w_skip_lines(p); continue; }
         bool had_mattrs = p->native_mode && w_at(p, T_HASH);
         WAttrList mattrs;
         memset(&mattrs, 0, sizeof(mattrs));
@@ -1541,6 +1721,12 @@ static WStmt *w_parse_class_stmt(WParser *p, WAttrList *class_attrs, bool nested
         if (p->native_mode && !is_foreign && is_static && w_at(p, T_FOREIGN))
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "'foreign' must precede 'static'");
+        if (p->native_mode && (is_static || is_foreign) && w_at(p, T_LINE)) {
+            const WToken *ln = w_peek(p);
+            w_error_collect(ln->line, ln->col, "expected method definition");
+            w_take(p);
+            break;
+        }
         if (!p->native_mode && w_at(p, T_FOREIGN))
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "foreign methods are outside the supported Wren subset");
@@ -1563,6 +1749,14 @@ static WStmt *w_parse_class_stmt(WParser *p, WAttrList *class_attrs, bool nested
             }
         }
         w_class_add_method(p, c, m);
+        if (p->native_mode && !w_at(p, T_RBRACE)) {
+            if (!w_at(p, T_LINE)) {
+                const WToken *t = w_peek(p);
+                w_error(t->line, t->col,
+                        "expected newline after definition in class");
+            }
+            w_skip_lines(p);
+        }
     }
     if (nmethod_attrs > 0)
         c->native_attrs_methods = w_methods_build_map(p, method_attrs,
@@ -1583,6 +1777,7 @@ static bool w_tok_ident_is(const WToken *t, const char *s) {
 static WStmt *w_parse_import_stmt(WParser *p, bool nested) {
     const WToken *kw = w_peek(p);
     w_expect(p, T_IMPORT, "'import'");
+    w_skip_lines(p);
     const WToken *spec = w_peek(p);
     w_expect(p, T_STRING, "a module string after 'import'");
     if (w_raw_has_interp(spec->text, spec->len))
@@ -1594,6 +1789,7 @@ static WStmt *w_parse_import_stmt(WParser *p, bool nested) {
     int n = 0;
     if (w_match(p, T_FOR)) {
         for (;;) {
+            w_skip_lines(p);
             const WToken *src = w_peek(p);
             w_expect(p, T_IDENT, "a name to import after 'for'");
             if (n >= (int)(sizeof(names) / sizeof(names[0])))
@@ -1632,7 +1828,7 @@ static WProgram *w_parse_seeded(const char *src, WArena *arena, bool native_mode
                                 int *next_closure, int *next_class) {
     WToken *tokens = NULL;
     int ntokens = 0;
-    w_lex(src, arena, &tokens, &ntokens, native_mode);
+    w_lex(src, arena, &tokens, &ntokens, native_mode, native_mode);
 
     WProgram *pr = (WProgram *)w_alloc(arena, sizeof(*pr));
     pr->next_local_id = next_local ? *next_local : 0;
@@ -1647,6 +1843,7 @@ static WProgram *w_parse_seeded(const char *src, WArena *arena, bool native_mode
     p.count = ntokens;
     p.native_mode = native_mode;
 
+    if (native_mode) w_skip_lines(&p);
     while (!w_at(&p, T_EOF)) {
         if (!native_mode && w_match(&p, T_SEMI)) continue;
         WAttrList attrs;
@@ -1669,6 +1866,12 @@ static WProgram *w_parse_seeded(const char *src, WArena *arena, bool native_mode
             s = w_parse_statement_internal(&p);
         }
         w_program_add_stmt(&p, s);
+        if (native_mode && !w_match_lines(&p) && !w_at(&p, T_EOF)) {
+            const WToken *t = w_peek(&p);
+            if (t->kind == T_SEMI)
+                w_error(t->line, t->col, "expected an expression");
+            w_error(t->line, t->col, "expected end of file");
+        }
     }
     if (native_mode && w_native_diag_errors) exit(65);
     if (next_local) *next_local = pr->next_local_id;

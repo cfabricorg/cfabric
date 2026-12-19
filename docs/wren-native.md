@@ -131,12 +131,12 @@ Supported:
   plus runtime-added names.
 - `if`/`else`, `while`, inclusive `for (i in a..b)`, exclusive
   `for (i in a...b)`, `break`, `continue`, `return`. `for` also accepts custom
-  iterables implementing `iterate(_)`/`iteratorValue(_)`.
+  iterables implementing `iterate(_)`/`iteratorValue(_)`. Conditions follow
+  Wren truthiness: only `false` and `null` are falsey.
 - Arithmetic (`+ - * / %`), comparisons (`== != < <= > >=`), logical
   `! && ||`, ternary `?:`, unary `-`, string concatenation with `+`. Logical
-  operators, `!` and `?:` follow Wren truthiness (only `false`/`null` are
-  falsey) and `&&`/`||` evaluate to their operands; `if`/`while` conditions in
-  this profile still require a `Bool`.
+  operators, `!`, `?:`, `if` and `while` follow Wren truthiness (only
+  `false`/`null` are falsey) and `&&`/`||` evaluate to their operands.
 - Booleans, `null`, strings, doubles; `System.print` / `System.write`.
   String literals support multiline text, `"""raw"""` strings, `\xHH`,
   `\uHHHH`/`\UHHHHHHHH` Unicode escapes, and embedded NUL/raw bytes with
@@ -227,12 +227,15 @@ Supported:
   `toString`; `toString` on booleans and `null`; the complete core `String` API
   and `List`/`Map` constructors listed above.
 - Assignment and compound assignment (`+= -= *= /= %=`) are accepted as
-  convenience extensions; the parser also treats newlines as whitespace, so
-  programs do not have to be formatted exactly like upstream Wren requires.
-  Conditional `?:` then-branches and map literal keys follow upstream
-  precedence, and local slots are validated against Wren's 255-local active
-  limit while disjoint block scopes may reuse slots. Fields inside a `foreign
-  class` are rejected with Wren-compatible diagnostics.
+  convenience extensions. Native parsing follows upstream Wren's newline
+  grammar: statements and class methods are newline-terminated, expression
+  blocks are single-line or newline-delimited, and line breaks are accepted
+  after operators, assignment `=`, commas, opening delimiters, `?`/`:`, and
+  before `.`/closing delimiters where Wren allows them. Conditional `?:`
+  then-branches and map literal keys follow upstream precedence, and local
+  slots are validated against Wren's 255-local active limit while disjoint
+  block scopes may reuse slots. Fields inside a `foreign class` are rejected
+  with Wren-compatible diagnostics.
 
 Explicitly outside this slice:
 
@@ -308,6 +311,15 @@ shared CORE GC unit:
 - `CF_WREN_NATIVE_GC_STRESS=1` enables the core's collect-before-every-allocation
   mode. The differential suite runs under this mode, including allocation-heavy
   loops with nested getters, closures and string concatenation.
+- Large generated programs stay within the C frontend's per-unit netlist node
+  limit: literal getters share deduplicated constant functions, very large
+  method tables are initialized from compact scalar metadata at startup, the
+  symbol-name table is packed into one string blob parsed at startup, and
+  expression root temporaries are recycled across statements and branches of a
+  function.
+- The native C runtime's boxed operator helpers are small static functions
+  rather than branching macros, avoiding per-expression temporary-local growth
+  in very large functions while preserving numeric fast paths.
 - `WrnObj` has a class pointer, field count and inline `WrnVal` field storage.
 - Module imports are resolved at compile time through the shared host path
   helpers in `src/frontend/module_path.c` (relative to the importer path, with

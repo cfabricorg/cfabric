@@ -166,6 +166,7 @@ struct WMethod {
     int native_sym;      /* native dynamic profile: runtime method symbol */
     bool native_numeric_fast; /* numeric method/getter has an unboxed body */
     bool native_midframe_guard; /* emitted fast body has mid-frame deopt guards */
+    int native_const_getter;  /* shared literal-getter function id + 1 */
     void *native_bytecode;    /* generator-owned bytecode prototype */
     WExpr *native_attrs_map;  /* method attribute group map expression */
     bool saw_value_return;
@@ -376,6 +377,7 @@ struct WExpr {
     int native_ty;       /* native numeric fast path: 0 none, 1 Num, 2 Bool */
     int native_resume_pc; /* numeric deopt bytecode resume instruction index */
     bool upval_ref;      /* native dynamic profile: variable is a closure upvalue */
+    bool parenthesized;  /* native profile: directly wrapped in grouping parentheses */
     int upval_index;
 };
 
@@ -456,6 +458,7 @@ typedef enum {
     T_THIS,
     T_IS,
     T_IMPORT,
+    T_LINE,
     T_HASH,
     T_LPAREN,
     T_RPAREN,
@@ -567,7 +570,7 @@ typedef struct WCodegen {
 } WCodegen;
 
 /* Internal entry points. */
-static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count, bool allow_interp);
+static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_count, bool allow_interp, bool emit_lines);
 static WProgram *w_parse_mode(const char *src, WArena *arena, bool native_mode);
 static WProgram *w_parse(const char *src, WArena *arena);
 #ifndef CF_WREN_NATIVE_ONLY

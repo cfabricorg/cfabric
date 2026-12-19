@@ -1518,6 +1518,15 @@ static void wrns_compute_numeric_fast(WProgram *program) {
                 (m->kind == WM_METHOD || m->kind == WM_GETTER ||
                  m->kind == WM_SETTER || m->kind == WM_CTOR) &&
                 !m->is_foreign && c->native_kind == 0;
+            if (m->kind == WM_GETTER && m->getter_expr &&
+                (m->getter_expr->kind == WE_INT ||
+                 m->getter_expr->kind == WE_FLOAT ||
+                 m->getter_expr->kind == WE_BOOL ||
+                 m->getter_expr->kind == WE_NULL))
+                m->native_numeric_fast = false;
+            if (m->kind == WM_CTOR && m->body &&
+                m->body->kind == WS_BLOCK && m->body->as.block.n == 0)
+                m->native_numeric_fast = false;
         }
     }
     bool changed = true;
