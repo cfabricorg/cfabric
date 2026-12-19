@@ -921,7 +921,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
              (e->u.method_call.name_len == 15 &&
               memcmp(e->u.method_call.name, "swap_with_slice", 15) == 0) ||
              (e->u.method_call.name_len == 16 &&
-              memcmp(e->u.method_call.name, "clone_from_slice", 16) == 0))) {
+              memcmp(e->u.method_call.name, "clone_from_slice", 16) == 0) ||
+             (e->u.method_call.name_len == 11 &&
+              memcmp(e->u.method_call.name, "rotate_left", 11) == 0) ||
+             (e->u.method_call.name_len == 12 &&
+              memcmp(e->u.method_call.name, "rotate_right", 12) == 0))) {
             e->type = RS_TY_VOID;
             e->struct_id = -1;
             break;
