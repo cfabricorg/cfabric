@@ -230,6 +230,9 @@ void micro_compile(CfLanguage lang, const char *src, const char *path) {
         debug_out = NULL;
         debug_cursor = NULL;
     }
+    bool saved_growth = g_cf.allow_buffer_growth;
+    if (lang == CF_LANG_WRENNATIVE) g_cf.allow_buffer_growth = true;
     cf_compile_pipeline(out.data);
+    g_cf.allow_buffer_growth = saved_growth;
     mb_free(&out);
 }

@@ -2,6 +2,7 @@
 
 static bool w_native_diag = false;
 static const char *w_native_diag_path = NULL;
+static int w_native_diag_errors = 0;
 
 static void w_error(int line, int col, const char *fmt, ...) __attribute__((noreturn));
 
@@ -17,6 +18,18 @@ static void w_error(int line, int col, const char *fmt, ...) {
         exit(65);
     }
     cf_die(line, "wren: column %d: %s", col, msg);
+}
+
+static void __attribute__((unused)) w_error_collect(int line, int col,
+                                                    const char *fmt, ...) {
+    char msg[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "[%s line %d] Error at column %d: %s\n",
+            w_native_diag_path ? w_native_diag_path : "wren", line, col, msg);
+    w_native_diag_errors++;
 }
 
 static void w_lex_push(WLexer *l, WToken t) {

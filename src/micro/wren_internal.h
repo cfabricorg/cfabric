@@ -125,6 +125,8 @@ struct WLocal {
     int native_ty;       /* native numeric fast path: 0 none, 1 Num, 2 Bool */
     bool native_captured; /* native dynamic profile: lives in a heap cell */
     bool native_nongc;    /* value is statically number/bool/null only */
+    bool native_defined;  /* module variable has reached its declaration */
+    int native_first_use_line; /* first reference before module declaration */
     void *native_fn;      /* method/closure owning this local (NULL = top level) */
 };
 
@@ -231,6 +233,7 @@ struct WClass {
     char *parent_name;
     WClass *parent;
     WModule *module;
+    bool is_foreign;      /* explicit foreign class declaration */
     int native_kind;      /* native profile: optional/built-in synthetic class */
     int native_total_fields;
     int id;

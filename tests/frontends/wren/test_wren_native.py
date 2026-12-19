@@ -1604,6 +1604,20 @@ System.print(total)
             ("hex_too_large", "var x = 0x" + "f" * 20 + "\n", "too large"),
             ("unterminated_block_comment", "var x = 1 /* /*\n*/\n",
              "unterminated block comment"),
+            ("global_self_reference", "var a = a == null\n",
+             "referenced before this definition"),
+            ("forward_local_name", "if (false) {\n  System.print(a)\n}\nvar a = 123\n",
+             "referenced before this definition"),
+            ("foreign_class_field",
+             "foreign class Foo {\n  bar {\n    System.print(_bar)\n    _bar = 1\n  }\n}\n",
+             "foreign class"),
+            ("map_key_precedence", 'var m = {\n  1 + 2: "bad"\n}\n', "':'"),
+            ("conditional_nested_then", "1 ? 2 ? 3 : 4 : 5\n",
+             "':' in conditional"),
+            ("too_many_locals",
+             "{\n" + "".join("  var a%d = %d\n" % (i, i)
+                               for i in range(1, 257)) + "}\n",
+             "more than 255"),
         ]
         for name, source, needle in diagnostics:
             src = os.path.join(tmp, name + ".wren")
@@ -1623,7 +1637,31 @@ System.print(total)
         if (rd.returncode != 65 or "diag_format.wren line 1] Error" not in rd.stderr):
             print(f"FAIL diagnostic format: rc={rd.returncode} err={rd.stderr!r}")
             return 1
+        multi_src = os.path.join(tmp, "multidiag.wren")
+        with open(multi_src, "w") as f:
+            f.write("var fn = Fn.new {\n  System.print(Foo)\n  System.print(Bar)\n}\n")
+        rm = run([CFABRIC, "--lang=wren-native", multi_src])
+        if (rm.returncode != 65 or "multidiag.wren line 2] Error" not in rm.stderr or
+                "multidiag.wren line 3] Error" not in rm.stderr):
+            print(f"FAIL multi diagnostic: rc={rm.returncode} err={rm.stderr!r}")
+            return 1
         print("PASS compile diagnostics")
+
+        # Disjoint block scopes may reuse local slots even with more than 255
+        # total declarations in a module body.
+        many_src = "{\n" + "".join("  var a%d = %d\n" % (i, i)
+                                    for i in range(1, 256)) + "  System.print(a255)\n}\n"
+        many_src += "{\n" + "".join("  var b%d = %d\n" % (i, i)
+                                     for i in range(1, 256)) + "  System.print(b255)\n}\n"
+        many_path = os.path.join(tmp, "many_locals.wren")
+        with open(many_path, "w") as f:
+            f.write(many_src)
+        rm = run([CFABRIC, "--lang=wren-native", many_path])
+        if rm.returncode != 0 or rm.stdout != "255\n255\n":
+            print(f"FAIL reused local slots: rc={rm.returncode} "
+                  f"out={rm.stdout!r} err={rm.stderr!r}")
+            return 1
+        print("PASS disjoint local scopes")
 
         # Native profile is hosted-native only; HLS/Verilog belongs to MicroWren.
         src = os.path.join(tmp, "one.wren")
@@ -1731,6 +1769,30 @@ System.print(BH.tag)
             print(f"FAIL module executable output: {rn.stdout!r}")
             return 1
         print("PASS module imports (native == hosted VM; GC stress; -o)")
+
+        # Top-level return ends module initialization early and discards value.
+        early_files = {
+            "early_return.wren": """System.print("early")
+return 42
+System.print("unreachable")
+""",
+            "early_main.wren": """import "./early_return"
+System.print("after")
+""",
+        }
+        for fname, body in early_files.items():
+            with open(os.path.join(tmp, fname), "w") as f:
+                f.write(body)
+        early_main = os.path.join(tmp, "early_main.wren")
+        re_h = run([CFABRIC, "--lang=wrenvm", early_main])
+        re_n = run([CFABRIC, "--lang=wren-native", early_main],
+                   env={"CF_WREN_NATIVE_GC_STRESS": "1"})
+        if (re_h.returncode != 0 or re_h.stdout != "early\nafter\n" or
+                re_n.returncode != 0 or re_n.stdout != "early\nafter\n"):
+            print(f"FAIL module top-level return: host={re_h.stdout!r} "
+                  f"native={re_n.stdout!r} err={re_n.stderr!r}")
+            return 1
+        print("PASS module top-level return")
 
         # Runtime module semantics: statement-order initialization, imported
         # value copies, repeated imports, and cyclic modules with null snapshots

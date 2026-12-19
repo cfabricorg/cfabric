@@ -1665,7 +1665,10 @@ static int compile_core_fused(const char *input, CfLanguage lang) {
     memcpy(combined + at, core, core_len);
     at += core_len;
     combined[at] = '\0';
+    bool saved_growth = g_cf.allow_buffer_growth;
+    if (lang == CF_LANG_WRENNATIVE) g_cf.allow_buffer_growth = true;
     cf_frontend_compile(CF_LANG_C, combined, "<core fused>");
+    g_cf.allow_buffer_growth = saved_growth;
     free(combined);
     free(core);
     mb_free(&generated);

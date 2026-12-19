@@ -14,6 +14,7 @@ typedef struct WrnScope {
     struct WrnScope *parent;
     WLocal **items;
     int n, cap;
+    int native_saved_nlocals;
 } WrnScope;
 
 typedef struct WrnSema {
@@ -26,6 +27,7 @@ typedef struct WrnSema {
     void *current_fn;       /* WMethod* / WClosure* owning current locals */
     WrnScope *scope;
     int loop_depth;
+    int native_nlocals;
 } WrnSema;
 
 static char *wrns_fmt(WArena *a, const char *fmt, ...) {
@@ -114,6 +116,7 @@ static WLocal *wrns_new_module_local(WrnSema *s, const char *name,
     l->line = line;
     l->col = col;
     l->is_global = true;
+    l->native_defined = true;
     return l;
 }
 
@@ -150,11 +153,15 @@ static WLocal *wrns_scope_find(WrnSema *s, const char *name) {
 static void wrns_scope_push(WrnSema *s) {
     WrnScope *sc = (WrnScope *)w_alloc(s->arena, sizeof(*sc));
     sc->parent = s->scope;
+    sc->native_saved_nlocals = s->native_nlocals;
     s->scope = sc;
 }
 
 static void wrns_scope_pop(WrnSema *s) {
-    if (s->scope) s->scope = s->scope->parent;
+    if (s->scope) {
+        s->native_nlocals = s->scope->native_saved_nlocals;
+        s->scope = s->scope->parent;
+    }
 }
 
 static void wrns_scope_declare(WrnSema *s, WLocal *l) {
@@ -165,6 +172,10 @@ static void wrns_scope_declare(WrnSema *s, WLocal *l) {
         if (strcmp(sc->items[i]->name, l->name) == 0)
             w_error(l->line, l->col, "'%s' is already declared in this scope", l->name);
     }
+    if (s->native_nlocals >= 256)
+        w_error(l->line, l->col,
+                "Cannot declare more than 255 variables in one scope.");
+    s->native_nlocals++;
     if (sc->n == sc->cap) {
         int ncap = sc->cap ? sc->cap * 2 : 8;
         sc->items = (WLocal **)w_array_grow(s->arena, sc->items,
@@ -434,6 +445,11 @@ static WType wrns_resolve_lvalue(WrnSema *s, WExpr *e) {
         }
         if (!s->current_class)
             w_error(e->line, e->col, "field '%s' is only available inside a class method", e->as.name);
+        if (s->current_class->is_foreign) {
+            w_error_collect(e->line, e->col,
+                            "Cannot define fields in a foreign class.");
+            return w_type_unknown();
+        }
         if (s->current_method && s->current_method->is_static)
             w_error(e->line, e->col, "fields cannot be used in static methods");
         WField *f = wrns_find_field(s->current_class, e->as.name);
@@ -502,6 +518,9 @@ static void wrns_resolve_bare_ident(WrnSema *s, WExpr *e) {
     if (!s->current_method || !wrns_is_local_name(e->as.name)) {
         l = wrns_find_global_in(s->current_module, e->as.name);
         if (l) {
+            if (!l->native_defined && wrns_is_local_name(e->as.name) &&
+                !s->current_method && l->native_first_use_line == 0)
+                l->native_first_use_line = e->line;
             e->local = l;
             return;
         }
@@ -519,7 +538,7 @@ static void wrns_resolve_bare_ident(WrnSema *s, WExpr *e) {
         e->method = g->is_static ? g : NULL; /* instance getters stay virtual */
         return;
     }
-    w_error(e->line, e->col, "unknown variable '%s'", e->as.name);
+    w_error_collect(e->line, e->col, "unknown variable '%s'", e->as.name);
 }
 
 static void wrns_resolve_args(WrnSema *s, WExpr *call) {
@@ -690,9 +709,11 @@ static void wrns_resolve_closure(WrnSema *s, WClosure *cl) {
     void *saved_fn = s->current_fn;
     WClosure *saved_closure = s->current_closure;
     int saved_loop = s->loop_depth;
+    int saved_nlocals = s->native_nlocals;
     s->current_fn = cl;
     s->current_closure = cl;
     s->loop_depth = 0;
+    s->native_nlocals = 1;
     wrns_scope_push(s);
     for (int i = 0; i < cl->nparams; i++)
         wrns_scope_declare(s, cl->params[i].local);
@@ -701,6 +722,7 @@ static void wrns_resolve_closure(WrnSema *s, WClosure *cl) {
     s->current_fn = saved_fn;
     s->current_closure = saved_closure;
     s->loop_depth = saved_loop;
+    s->native_nlocals = saved_nlocals;
 }
 
 static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
@@ -891,7 +913,15 @@ static void wrns_resolve_stmt(WrnSema *s, WStmt *st) {
         case WS_VAR: {
             WLocal *l = st->as.var.local;
             wrns_resolve_expr(s, st->as.var.init);
-            if (!l->is_global) wrns_scope_declare(s, l);
+            if (l->is_global) {
+                if (l->native_first_use_line)
+                    w_error(l->line, l->col,
+                            "Variable '%s' referenced before this definition (first use at line %d).",
+                            l->name, l->native_first_use_line);
+                l->native_defined = true;
+            } else {
+                wrns_scope_declare(s, l);
+            }
             return;
         }
         case WS_EXPR:
@@ -929,7 +959,7 @@ static void wrns_resolve_stmt(WrnSema *s, WStmt *st) {
                         st->kind == WS_BREAK ? "break" : "continue");
             return;
         case WS_RETURN:
-            if (!s->current_method && !s->current_closure)
+            if (!s->current_method && !s->current_closure && !s->current_module)
                 w_error(st->line, st->col, "'return' outside a method");
             if (st->as.ret && !s->current_closure && s->current_method &&
                 s->current_method->kind == WM_CTOR)
@@ -1044,6 +1074,8 @@ static void wrns_prepare(WrnSema *s) {
             WLocal *l = st->as.var.local;
             if (wrns_find_class_in(mod, l->name))
                 w_error(l->line, l->col, "module variable '%s' conflicts with a class name", l->name);
+            l->native_defined = false;
+            l->native_first_use_line = 0;
             wrns_add_global(s, mod, l);
         }
         for (int k = 0; k < mod->nclasses; k++) {
@@ -1470,10 +1502,17 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
         s.current_method = NULL;
         s.current_closure = NULL;
         s.current_fn = NULL;
+        s.native_nlocals = 1;
         wrns_scope_push(&s);
         for (int i = 0; i < mod->ntop; i++)
             wrns_resolve_stmt(&s, mod->top[i]);
         wrns_scope_pop(&s);
+    }
+    if (w_native_diag_errors) exit(65);
+    for (int mi = 0; mi < program->nmodules; mi++) {
+        WModule *mod = program->modules[mi];
+        for (int k = 0; k < mod->nglobals; k++)
+            mod->globals[k]->native_defined = true;
     }
 
     for (int i = 0; i < program->nclasses; i++) {
@@ -1487,6 +1526,8 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
             s.current_closure = NULL;
             s.current_fn = m;
             s.loop_depth = 0;
+            int saved_nlocals = s.native_nlocals;
+            s.native_nlocals = 1;
             wrns_scope_push(&s);
             for (int k = 0; k < m->nparams; k++)
                 wrns_scope_declare(&s, m->params[k].local);
@@ -1495,6 +1536,7 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
             else
                 wrns_resolve_body(&s, m->body);
             wrns_scope_pop(&s);
+            s.native_nlocals = saved_nlocals;
         }
     }
     s.current_module = NULL;
@@ -1502,6 +1544,7 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
     s.current_method = NULL;
     s.current_closure = NULL;
     s.current_fn = NULL;
+    if (w_native_diag_errors) exit(65);
     wrns_compute_numeric_fast(program);
     return info;
 }

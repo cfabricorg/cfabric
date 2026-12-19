@@ -52,6 +52,7 @@ typedef struct WrnCodegen {
     int feat_deopt;
     int emit_mod_id;       /* module id for VM caller-module tracking */
     int emit_vm_track;     /* emit enter/leave around the current function */
+    bool in_module_init;   /* current function is a module body */
 } WrnCodegen;
 
 static char *wrng_fmt(WArena *a, const char *fmt, ...) {
@@ -4420,6 +4421,25 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
             mb_puts(g->out, "continue;\n");
             return;
         case WS_RETURN:
+            if (g->in_module_init) {
+                if (st->as.ret) {
+                    wrn_indent(g, indent);
+                    mb_puts(g->out, "(void)(");
+                    wrn_emit_expr(g, st->as.ret);
+                    mb_puts(g->out, ");\n");
+                }
+                if (g->feat_vm && g->emit_vm_track) {
+                    wrn_indent(g, indent);
+                    mb_puts(g->out, "wrn_vm_mod_leave();\n");
+                }
+                if (g->current_needs_roots) {
+                    wrn_indent(g, indent);
+                    mb_puts(g->out, "wrn_root_pop_to(wrn_gc_base);\n");
+                }
+                wrn_indent(g, indent);
+                mb_puts(g->out, "return;\n");
+                return;
+            }
             wrn_indent(g, indent);
             mb_puts(g->out, "wrn_ret = ");
             if (!g->current_closure && g->current_method &&
@@ -6232,6 +6252,7 @@ static void wrn_emit_module_init(WrnCodegen *g, WModule *mod) {
     g->emit_mod_id = mod->native_id;
     g->emit_vm_track = g->feat_vm;
     g->current_needs_roots = true;
+    g->in_module_init = true;
     wrn_begin_function(g);
     MicroBuf body;
     mb_init(&body);
@@ -6240,6 +6261,7 @@ static void wrn_emit_module_init(WrnCodegen *g, WModule *mod) {
     for (int i = 0; i < mod->ntop; i++)
         wrn_emit_stmt(g, mod->top[i], 1);
     g->out = saved_out;
+    g->in_module_init = false;
 
     mb_printf(g->out, "static void wrn_mod_init_%d(void) {\n", mod->native_id);
     if (g->feat_vm && g->emit_vm_track)

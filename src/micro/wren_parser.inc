@@ -114,6 +114,7 @@ static void w_block_add(WParser *p, WStmt *block, WStmt *s) {
 }
 
 static WExpr *w_parse_expression(WParser *p);
+static WExpr *w_parse_unary(WParser *p);
 static WStmt *w_parse_statement_internal(WParser *p);
 static WExpr *w_parse_interpolated_string(WParser *p, const WToken *t);
 static WExpr *w_parse_closure_expr(WParser *p, const WToken *at);
@@ -404,7 +405,7 @@ static WExpr *w_parse_primary(WParser *p) {
                                                       sizeof(WExpr *));
                         cap = ncap;
                     }
-                    keys[n] = w_parse_expression(p);
+                    keys[n] = w_parse_unary(p);
                     w_expect(p, T_COLON, "':' in map literal");
                     vals[n] = w_parse_expression(p);
                     n++;
@@ -650,22 +651,9 @@ static WExpr *w_parse_or(WParser *p) {
     return e;
 }
 
-static WExpr *w_parse_ternary(WParser *p) {
-    WExpr *e = w_parse_or(p);
-    if (w_at(p, T_QUESTION)) {
-        const WToken *q = w_take(p);
-        WExpr *t = w_new_expr(p, WE_TERNARY, q);
-        t->as.ternary.cond = e;
-        t->as.ternary.then_e = w_parse_expression(p);
-        w_expect(p, T_COLON, "':' in conditional expression");
-        t->as.ternary.else_e = w_parse_expression(p);
-        return t;
-    }
-    return e;
-}
+static WExpr *w_parse_assignment(WParser *p);
 
-static WExpr *w_parse_assignment(WParser *p) {
-    WExpr *e = w_parse_ternary(p);
+static WExpr *w_parse_assign_tail(WParser *p, WExpr *e) {
     const WToken *t = w_peek(p);
     bool compound = true;
     WBinOp op = WB_ADD;
@@ -685,6 +673,30 @@ static WExpr *w_parse_assignment(WParser *p) {
     a->as.assign.compound = compound;
     a->as.assign.value = w_parse_assignment(p);
     return a;
+}
+
+static WExpr *w_parse_ternary_then(WParser *p) {
+    /* The then branch binds above '?:' (as in Wren) but still allows an
+     * assignment expression at its top level. */
+    return w_parse_assign_tail(p, w_parse_or(p));
+}
+
+static WExpr *w_parse_ternary(WParser *p) {
+    WExpr *e = w_parse_or(p);
+    if (w_at(p, T_QUESTION)) {
+        const WToken *q = w_take(p);
+        WExpr *t = w_new_expr(p, WE_TERNARY, q);
+        t->as.ternary.cond = e;
+        t->as.ternary.then_e = w_parse_ternary_then(p);
+        w_expect(p, T_COLON, "':' in conditional expression");
+        t->as.ternary.else_e = w_parse_expression(p);
+        return t;
+    }
+    return e;
+}
+
+static WExpr *w_parse_assignment(WParser *p) {
+    return w_parse_assign_tail(p, w_parse_ternary(p));
 }
 
 static WExpr *w_parse_expression(WParser *p) {
@@ -1120,7 +1132,8 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
 
 static WStmt *w_parse_class_stmt(WParser *p) {
     const WToken *kw = w_peek(p);
-    if (p->native_mode && w_at(p, T_FOREIGN)) w_take(p);
+    bool is_foreign_class = false;
+    if (p->native_mode && w_at(p, T_FOREIGN)) { is_foreign_class = true; w_take(p); }
     w_expect(p, T_CLASS, "'class'");
     const WToken *name = w_peek(p);
     w_expect(p, T_IDENT, "a class name");
@@ -1139,6 +1152,7 @@ static WStmt *w_parse_class_stmt(WParser *p) {
     c->parent_name = parent_name;
     c->line = name->line;
     c->col = name->col;
+    c->is_foreign = is_foreign_class;
     c->id = p->program->next_class_id++;
     w_expect(p, T_LBRACE, "'{' after class name");
     while (!w_at(p, T_RBRACE)) {

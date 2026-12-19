@@ -69,12 +69,15 @@ Supported:
 - First-class class values in variables (`var cls = Counter`,
   `cls.new(...)`); constructor/static/instance dispatch is resolved at runtime.
 - Module-level `var` variables in top-level code, plus runtime module slots for
-  classes and imports. Non-lowercase module variables (including classes and
-  imported names) are also visible directly inside methods; lowercase bare
-  names inside methods resolve as implicit getters/methods on `this`, matching
-  upstream Wren. Class declarations assign their module slot when the statement
-  executes, so reading a class before its definition observes `null` and class
-  names can be reassigned.
+  classes and imports. Top-level `return` (with an optional value) ends module
+  initialization early, matching upstream Wren. Non-lowercase module variables
+  (including classes and imported names) are also visible directly inside
+  methods; lowercase bare names inside methods resolve as implicit
+  getters/methods on `this`, matching upstream Wren. Lowercase module variables
+  referenced before their declaration (including their own initializer) are
+  rejected with Wren's forward-reference diagnostic; class declarations assign
+  their module slot when the statement executes, so reading a class before its
+  definition observes `null` and class names can be reassigned.
 - Compile-time module loading and runtime module semantics: `import "./path"`
   or a bare module name resolved beside the importer, optionally followed by
   `for Name [as Alias], ...`. Module bodies are embedded in one native program
@@ -210,6 +213,10 @@ Supported:
 - Assignment and compound assignment (`+= -= *= /= %=`) are accepted as
   convenience extensions; the parser also treats newlines as whitespace, so
   programs do not have to be formatted exactly like upstream Wren requires.
+  Conditional `?:` then-branches and map literal keys follow upstream
+  precedence, and local slots are validated against Wren's 255-local active
+  limit while disjoint block scopes may reuse slots. Fields inside a `foreign
+  class` are rejected with Wren-compatible diagnostics.
 
 Explicitly outside this slice:
 
