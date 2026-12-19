@@ -1133,6 +1133,24 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                     memcmp(s_active_tps[i].name, path->segs[0], path->lens[0]) == 0) {
                     if (s_active_subst_types[i] == RS_TY_ARRAY &&
                         path->count == 2 &&
+                        mg_text_eq(path->segs[1], path->lens[1], "default") &&
+                        match(p, RS_TOK_LPAREN)) {
+                        expect(p, RS_TOK_RPAREN);
+                        RsExpr *zero = rs_new_expr(&p->mod->arena, RS_EXPR_INT, span);
+                        zero->type = s_active_subst_elem_types[i];
+                        zero->u.int_lit.val = 0;
+                        zero->u.int_lit.suffix = s_active_subst_elem_types[i];
+                        RsExpr *rep = rs_new_expr(&p->mod->arena, RS_EXPR_ARRAY_REPEAT, span);
+                        rep->type = RS_TY_ARRAY;
+                        rep->array_len = s_active_subst_arr_lens[i];
+                        rep->elem_type = s_active_subst_elem_types[i];
+                        rep->elem_struct_id = s_active_subst_elem_sids[i];
+                        rep->u.array_repeat.val = zero;
+                        rep->u.array_repeat.count = s_active_subst_arr_lens[i];
+                        return rep;
+                    }
+                    if (s_active_subst_types[i] == RS_TY_ARRAY &&
+                        path->count == 2 &&
                         mg_text_eq(path->segs[1], path->lens[1], "CAPACITY")) {
                         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_INT, span);
                         e->type = RS_TY_USIZE;
