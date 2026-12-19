@@ -110,7 +110,7 @@ static CType abi_type(Type t) {
         return (CType){.base = base + (t.kind == RS_TY_USIZE)};
     }
     if (t.kind >= sizeof(bases) / sizeof(bases[0]) || (t.kind != RS_TY_VOID && !bases[t.kind]))
-        cf_die(0, "rust: expected a scalar ABI type");
+        cf_die(0, "rust: expected a scalar ABI type (kind=%d)", (int)t.kind);
     return (CType){.base = bases[t.kind]};
 }
 static unsigned width(Type t) {
