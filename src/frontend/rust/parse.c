@@ -274,6 +274,38 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
     if (out_elem_sid) *out_elem_sid = -1;
     if (out_arr_len) *out_arr_len = 0;
 
+    if (match(p, RS_TOK_FN)) {
+        expect(p, RS_TOK_LPAREN);
+        int pdepth = 1;
+        while (pdepth > 0 && cur(p)->kind != RS_TOK_EOF) {
+            if (cur(p)->kind == RS_TOK_LPAREN) pdepth++;
+            else if (cur(p)->kind == RS_TOK_RPAREN) pdepth--;
+            advance(p);
+        }
+        if (match(p, RS_TOK_ARROW)) {
+            int depth = 0;
+            while (cur(p)->kind != RS_TOK_EOF) {
+                if (depth == 0 &&
+                    (cur(p)->kind == RS_TOK_COMMA ||
+                     cur(p)->kind == RS_TOK_RPAREN ||
+                     cur(p)->kind == RS_TOK_RBRACE ||
+                     cur(p)->kind == RS_TOK_SEMI ||
+                     cur(p)->kind == RS_TOK_GT))
+                    break;
+                if (cur(p)->kind == RS_TOK_LT ||
+                    cur(p)->kind == RS_TOK_LPAREN ||
+                    cur(p)->kind == RS_TOK_LBRACKET) depth++;
+                else if ((cur(p)->kind == RS_TOK_GT ||
+                          cur(p)->kind == RS_TOK_RPAREN ||
+                          cur(p)->kind == RS_TOK_RBRACKET) && depth > 0) depth--;
+                advance(p);
+            }
+        }
+        if (out_struct_id)
+            *out_struct_id = rs_intern_ptr(p->mod, RS_TY_VOID, -1, false);
+        return RS_TY_PTR;
+    }
+
     if (cur(p)->kind == RS_TOK_LPAREN) {
         advance(p);
         if (match(p, RS_TOK_RPAREN)) return RS_TY_VOID;
@@ -408,6 +440,21 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
             path.count++;
             advance(p);
         }
+    }
+    if (s_active_tps && s_active_tp_count > 0 && path.count == 1 &&
+        !(g_cf.cli_flags & CLI_VERILOG) &&
+        (mg_text_eq(path.segs[0], path.lens[0], "Vec") ||
+         mg_text_eq(path.segs[0], path.lens[0], "Drain") ||
+         mg_text_eq(path.segs[0], path.lens[0], "String") ||
+         mg_text_eq(path.segs[0], path.lens[0], "Box"))) {
+        if (cur(p)->kind == RS_TOK_LT) {
+            RsTypeKind _t[4];
+            int _s[4];
+            size_t _c[4];
+            (void)parse_type_arg_list(p, _t, _s, _c);
+        }
+        if (out_struct_id) *out_struct_id = -1;
+        return RS_TY_INFER;
     }
     if (s_active_tps && s_active_tp_count > 0 && path.count >= 2 &&
         (mg_text_eq(path.segs[0], path.lens[0], "core") ||
@@ -2820,6 +2867,8 @@ static void parse_struct(RsParser *p) {
     }
     expect(p, RS_TOK_LBRACE);
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+        int var_enabled = 1;
+        (void)parse_attrs(p, &var_enabled);
         if (count >= 64) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many struct fields (max 64)");
@@ -2940,8 +2989,14 @@ static void parse_enum(RsParser *p) {
 
     RsEnumVariant tmp[64];
     size_t count = 0;
+    const RsTypeParam *saved_tps = s_active_tps;
+    size_t saved_tp_count = s_active_tp_count;
+    s_active_tps = tp_count > 0 ? tps : NULL;
+    s_active_tp_count = tp_count;
     bool has_any_payload = false;
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+        int var_enabled = 1;
+        (void)parse_attrs(p, &var_enabled);
         if (count >= 64) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many enum variants (max 64)");
@@ -2978,6 +3033,8 @@ static void parse_enum(RsParser *p) {
         if (!match(p, RS_TOK_COMMA)) break;
     }
     expect(p, RS_TOK_RBRACE);
+    s_active_tps = saved_tps;
+    s_active_tp_count = saved_tp_count;
 
     RsEnumDef ed;
     memset(&ed, 0, sizeof(ed));
