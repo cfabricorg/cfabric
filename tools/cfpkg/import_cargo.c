@@ -308,6 +308,13 @@ typedef struct {
     size_t capacity;
 } DirList;
 
+static int dirlist_contains(const DirList *list, const char *path) {
+    if (!list) return 0;
+    for (size_t i = 0; i < list->count; i++)
+        if (!strcmp(list->items[i], path)) return 1;
+    return 0;
+}
+
 static int dirlist_add(DirList *list, const char *path) {
     for (size_t i = 0; i < list->count; i++)
         if (!strcmp(list->items[i], path)) return 0;
@@ -742,7 +749,8 @@ static void comment_dep_line(IStr *sec, const CfPkgTomlEntry *entry,
 
 static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
                                      const CfPkgTomlEntry *entry,
-                                     const char *file, int from_workspace_dep) {
+                                     const char *file, int from_workspace_dep,
+                                     DirList *emitted_deps) {
     const char *name = ic_dup(entry->key, entry->key_len);
     if (!name) {
         diag_error(conv, file, entry->line, entry->column, "out of memory");
@@ -954,6 +962,7 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
             istr_puts(sec, "]");
         }
         istr_puts(sec, " }\n");
+        if (emitted_deps) dirlist_add(emitted_deps, name);
         istr_free(&key);
         free(path);
     } else if (!skip) {
@@ -1004,7 +1013,8 @@ static int dep_name_already_seen(DirList *seen,
 
 static void convert_dependency_section(Conv *conv, ConvertCtx *ctx, IStr *out,
                                        const CfPkgTomlValue *doc,
-                                       const char *section, const char *file) {
+                                       const char *section, const char *file,
+                                       DirList *emitted_deps) {
     IStr sec;
     istr_init(&sec);
     DirList seen;
@@ -1019,7 +1029,8 @@ static void convert_dependency_section(Conv *conv, ConvertCtx *ctx, IStr *out,
                 const CfPkgTomlEntry *dep =
                     &entry->value->as.table.entries[i];
                 if (dep_name_already_seen(&seen, dep) != 0) continue;
-                convert_dependency_entry(conv, ctx, &sec, dep, file, 0);
+                convert_dependency_entry(conv, ctx, &sec, dep, file, 0,
+                                         emitted_deps);
             }
         }
     }
@@ -1057,7 +1068,8 @@ static void convert_dependency_section(Conv *conv, ConvertCtx *ctx, IStr *out,
                               (int)dep->key_len, dep->key);
                     continue;
                 }
-                convert_dependency_entry(conv, ctx, &sec, dep, file, 0);
+                convert_dependency_entry(conv, ctx, &sec, dep, file, 0,
+                                         emitted_deps);
             }
         }
     }
@@ -1070,7 +1082,8 @@ static void convert_dependency_section(Conv *conv, ConvertCtx *ctx, IStr *out,
 }
 
 static void convert_features(Conv *conv, ConvertCtx *ctx, IStr *out,
-                             const CfPkgTomlValue *doc, const char *file) {
+                             const CfPkgTomlValue *doc, const char *file,
+                             const DirList *emitted_deps) {
     const CfPkgTomlEntry *entry = tfind(doc, "features");
     if (!entry) return;
     if (entry->value->kind != CFPKG_TOML_TABLE) {
@@ -1113,13 +1126,32 @@ static void convert_features(Conv *conv, ConvertCtx *ctx, IStr *out,
                                   item->as.string.length);
             if (!member) continue;
             int unsupported = 0;
-            if (strchr(member, '/') || !strncmp(member, "dep:", 4)) {
-                /* dependency feature / optional dependency syntax */
+            if (!strncmp(member, "dep:", 4)) {
+                const char *dep_name = member + 4;
+                if (!dirlist_contains(emitted_deps, dep_name)) {
+                    diag_issue(conv, file, item->line, item->column, 1,
+                               "feature '%s' references unavailable dependency '%s'",
+                               fname, dep_name);
+                    unsupported = 1;
+                }
+            } else if (strchr(member, '/')) {
+                const char *slash = strchr(member, '/');
+                size_t dep_len = (size_t)(slash - member);
+                if (dep_len > 0 && member[dep_len - 1] == '?') dep_len--;
+                char *dep_name = ic_dup(member, dep_len);
+                if (dep_name && !dirlist_contains(emitted_deps, dep_name)) {
+                    diag_issue(conv, file, item->line, item->column, 1,
+                               "feature '%s' references unavailable dependency '%s'",
+                               fname, dep_name);
+                    unsupported = 1;
+                }
+                free(dep_name);
             } else if (strcmp(member, "default") != 0 &&
                        !tfind(entry->value, member)) {
                 int optional_dep = 0;
                 const CfPkgTomlEntry *deps = tfind(doc, "dependencies");
-                if (deps && deps->value->kind == CFPKG_TOML_TABLE) {
+                if (deps && deps->value->kind == CFPKG_TOML_TABLE &&
+                    dirlist_contains(emitted_deps, member)) {
                     const CfPkgTomlEntry *dep = tfind(deps->value, member);
                     if (dep && dep->value->kind == CFPKG_TOML_TABLE) {
                         const CfPkgTomlEntry *opt = tfind(dep->value, "optional");
@@ -1744,9 +1776,12 @@ static int convert_package(Conv *conv, ConvertCtx *ctx,
         istr_puts(out, "\n");
     }
 
-    convert_dependency_section(conv, ctx, out, doc, "dependencies", src_file);
+    DirList emitted_deps;
+    memset(&emitted_deps, 0, sizeof(emitted_deps));
+    convert_dependency_section(conv, ctx, out, doc, "dependencies", src_file,
+                               &emitted_deps);
     convert_dependency_section(conv, ctx, out, doc, "dev-dependencies",
-                               src_file);
+                               src_file, NULL);
 
     const CfPkgTomlEntry *build_deps = tfind(doc, "build-dependencies");
     if (build_deps) {
@@ -1772,7 +1807,8 @@ static int convert_package(Conv *conv, ConvertCtx *ctx,
         }
     }
 
-    convert_features(conv, ctx, out, doc, src_file);
+    convert_features(conv, ctx, out, doc, src_file, &emitted_deps);
+    dirlist_free(&emitted_deps);
     convert_profiles(conv, out, doc, src_file);
     convert_target_specific_deps(conv, doc, src_file);
     convert_ignored_sections(conv, doc, src_file);

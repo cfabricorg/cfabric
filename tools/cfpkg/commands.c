@@ -2677,6 +2677,104 @@ static void clear_cargo_feature_env(void) {
     }
 }
 
+typedef struct {
+    char *key;
+    char *value; /* NULL when previously unset */
+} SavedEnvVar;
+
+typedef struct {
+    SavedEnvVar *items;
+    size_t count;
+    size_t cap;
+} SavedEnvList;
+
+static void saved_env_free(SavedEnvList *list) {
+    for (size_t i = 0; i < list->count; i++) {
+        free(list->items[i].key);
+        free(list->items[i].value);
+    }
+    free(list->items);
+    list->items = NULL;
+    list->count = 0;
+    list->cap = 0;
+}
+
+static int saved_env_push(SavedEnvList *list, const char *key,
+                          const char *value) {
+    if (list->count == list->cap) {
+        size_t cap = list->cap ? list->cap * 2 : 16;
+        SavedEnvVar *grown = (SavedEnvVar *)realloc(
+            list->items, cap * sizeof(*grown));
+        if (!grown) return -1;
+        list->items = grown;
+        list->cap = cap;
+    }
+    char *key_copy = dup_text(key, strlen(key));
+    char *val_copy = value ? dup_text(value, strlen(value)) : NULL;
+    if (!key_copy || (value && !val_copy)) {
+        free(key_copy);
+        free(val_copy);
+        return -1;
+    }
+    list->items[list->count].key = key_copy;
+    list->items[list->count].value = val_copy;
+    list->count++;
+    return 0;
+}
+
+static int save_build_script_env(SavedEnvList *saved) {
+    static const char *const fixed_keys[] = {
+        "OUT_DIR",
+        "CARGO_MANIFEST_DIR",
+        "CARGO_PKG_NAME",
+        "CARGO_PKG_VERSION",
+        "PROFILE",
+        "DEBUG",
+        "OPT_LEVEL",
+        "TARGET",
+        "HOST",
+    };
+    memset(saved, 0, sizeof(*saved));
+    for (size_t i = 0; i < sizeof(fixed_keys) / sizeof(fixed_keys[0]); i++) {
+        if (saved_env_push(saved, fixed_keys[i], getenv(fixed_keys[i])) != 0) {
+            saved_env_free(saved);
+            return -1;
+        }
+    }
+    for (char **entry = environ; entry && *entry; entry++) {
+        if (!strncmp(*entry, "CARGO_FEATURE_", 14)) {
+            const char *eq = strchr(*entry, '=');
+            if (!eq) continue;
+            size_t len = (size_t)(eq - *entry);
+            char *key = (char *)malloc(len + 1);
+            if (!key) {
+                saved_env_free(saved);
+                return -1;
+            }
+            memcpy(key, *entry, len);
+            key[len] = '\0';
+            int rc = saved_env_push(saved, key, eq + 1);
+            free(key);
+            if (rc != 0) {
+                saved_env_free(saved);
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void restore_build_script_env(SavedEnvList *saved) {
+    clear_cargo_feature_env();
+    for (size_t i = saved->count; i-- > 0;) {
+        if (saved->items[i].value)
+            setenv(saved->items[i].key, saved->items[i].value, 1);
+        else
+            unsetenv(saved->items[i].key);
+    }
+    saved_env_free(saved);
+}
+
 static void set_build_script_env(const CfPkgPackageNode *node,
                                  const CfPkgProfile *profile,
                                  const CfPkgTarget *target,
@@ -3291,12 +3389,25 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
                 return -1;
             }
         }
+        SavedEnvList saved_env;
+        if (save_build_script_env(&saved_env) != 0) {
+            snprintf(error, error_size, "out of memory");
+            chdir(cwd);
+            free(cache_dir);
+            free(bin_path);
+            free(out_dir);
+            free(state_path);
+            free(script_abs);
+            script_cfg_list_free(out);
+            free(build_root);
+            return -1;
+        }
         set_build_script_env(node, profile, target, out_dir);
         char *output = NULL;
         size_t output_len = 0;
         char *run_argv[] = {bin_path, NULL};
         int rc = cfpkg_run_capture(run_argv, &output, &output_len);
-        clear_cargo_feature_env();
+        restore_build_script_env(&saved_env);
         chdir(cwd);
         if (rc != 0) {
             snprintf(error, error_size,

@@ -217,7 +217,7 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
         }
     }
     int status = cfpkg_run_process(argv);
-    for (size_t i = 0; i < env_count; i++) {
+    for (size_t i = env_count; i-- > 0;) {
         if (saved_env[i]) {
             setenv(request->env_names[i], saved_env[i], 1);
             free(saved_env[i]);

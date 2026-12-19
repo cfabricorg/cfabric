@@ -2567,6 +2567,69 @@ def test_env_macro_and_rustc_env():
         assert res.returncode == 0, res.stderr
         assert res.stdout == "40\n"
 
+        # Build-script env vars (OUT_DIR, CARGO_PKG_NAME, etc.) must not leak
+        # into cfabric compilation after the build script finishes.
+        leak_app = tmp / "leak_app"
+        write_app(
+            leak_app,
+            "leak_app",
+            'fn main() -> i32 { println!("{}", env!("CARGO_PKG_NAME")); 0 }\n',
+        )
+        (leak_app / "build.rs").write_text(
+            'fn main() { println!("cargo:rustc-env=LEAK_CHECK=ok"); }\n'
+        )
+        leak_env = os.environ.copy()
+        for var in ("OUT_DIR", "CARGO_MANIFEST_DIR", "CARGO_PKG_NAME",
+                    "CARGO_PKG_VERSION", "PROFILE", "DEBUG", "OPT_LEVEL",
+                    "TARGET", "HOST"):
+            leak_env.pop(var, None)
+        res = run(["build"], cwd=leak_app, env=leak_env)
+        assert res.returncode != 0, "CARGO_PKG_NAME leaked from build script"
+        assert "environment variable 'CARGO_PKG_NAME' is not defined" in res.stderr
+
+        # Duplicate rustc-env directives must unwind cleanly without corrupting
+        # subsequent targets in the same workspace invocation.
+        ws = tmp / "dup_ws"
+        (ws / "crates" / "first" / "src").mkdir(parents=True)
+        (ws / "crates" / "second" / "src").mkdir(parents=True)
+        (ws / "cfabric.toml").write_text(
+            '[workspace]\nmembers = ["crates/first", "crates/second"]\n'
+        )
+        (ws / "crates" / "first" / "cfabric.toml").write_text(
+            '[package]\nname = "first"\nversion = "0.1.0"\n'
+            'language = "rust"\nkind = "bin"\n'
+        )
+        (ws / "crates" / "first" / "build.rs").write_text(
+            'fn main() {\n'
+            '    println!("cargo:rustc-env=DUP_KEY=one");\n'
+            '    println!("cargo:rustc-env=DUP_KEY=two");\n'
+            '}\n'
+        )
+        (ws / "crates" / "first" / "src" / "main.rs").write_text(
+            'fn main() -> i32 {\n'
+            '    if env!("DUP_KEY") == "two" { println!("two"); } else { println!("bad"); }\n'
+            '    0\n'
+            '}\n'
+        )
+        (ws / "crates" / "second" / "cfabric.toml").write_text(
+            '[package]\nname = "second"\nversion = "0.1.0"\n'
+            'language = "rust"\nkind = "bin"\n'
+        )
+        (ws / "crates" / "second" / "src" / "main.rs").write_text(
+            'fn main() -> i32 {\n'
+            '    if env!("DUP_KEY") == "orig" { println!("orig"); } else { println!("bad"); }\n'
+            '    0\n'
+            '}\n'
+        )
+        dup_env = os.environ.copy()
+        dup_env["DUP_KEY"] = "orig"
+        res = run(["build", "--workspace"], cwd=ws, env=dup_env)
+        assert res.returncode == 0, res.stderr
+        r1 = run(["run", "-p", "first"], cwd=ws, env=dup_env)
+        assert r1.returncode == 0 and r1.stdout == "two\n", r1.stdout + r1.stderr
+        r2 = run(["run", "-p", "second"], cwd=ws, env=dup_env)
+        assert r2.returncode == 0 and r2.stdout == "orig\n", r2.stdout + r2.stderr
+
 
 def test_import_cargo_basic():
     with tempfile.TemporaryDirectory() as tmp:
@@ -2798,6 +2861,48 @@ def test_import_cargo_unsupported_and_best_effort():
         assert "Best-effort conversion" in manifest
         assert '# serde = "1.0"  # TODO:' in manifest
         assert (tmp / "Cargo.toml").read_text() == cargo_before
+
+        # Best-effort must prune feature entries referencing dropped deps so
+        # the generated manifest stays valid for metadata/tree/check.
+        feat_proj = tmp / "feat_proj"
+        (feat_proj / "src").mkdir(parents=True)
+        (feat_proj / "src" / "lib.rs").write_text("pub fn ok() -> i32 { 0 }\n")
+        (feat_proj / "Cargo.toml").write_text(
+            '[package]\nname = "feat_proj"\nversion = "0.1.0"\n'
+            '[dependencies]\n'
+            'serde_core = { version = "1.0", optional = true }\n'
+            'gitdep = { git = "https://example.com/g.git", optional = true }\n'
+            '[dev-dependencies]\n'
+            'criterion = "0.5"\n'
+            '[features]\n'
+            'default = []\n'
+            'alloc = []\n'
+            'serde = ["dep:serde_core", "alloc"]\n'
+            'weak = ["gitdep?/extra"]\n'
+            'bench_extra = ["criterion/real_blackbox"]\n'
+            'bare_opt = ["serde_core"]\n'
+        )
+        res = run(["import-cargo", "--best-effort"], cwd=feat_proj)
+        assert res.returncode == 0, res.stderr
+        assert "unavailable dependency 'serde_core'" in res.stderr
+        assert "unavailable dependency 'gitdep'" in res.stderr
+        assert "unavailable dependency 'criterion'" in res.stderr
+        generated = (feat_proj / "cfabric.toml").read_text()
+        assert 'serde = ["alloc"]' in generated
+        assert 'weak = []' in generated
+        assert 'bench_extra = []' in generated
+        assert 'bare_opt = []' in generated
+        non_comment = "\n".join(
+            line for line in generated.split("[features]")[1].splitlines()
+            if not line.lstrip().startswith("#")
+        )
+        assert "dep:serde_core" not in non_comment
+        assert "gitdep?/extra" not in non_comment
+        assert "criterion/real_blackbox" not in non_comment
+        meta = run(["metadata", "--format-version", "1"], cwd=feat_proj)
+        assert meta.returncode == 0, meta.stderr
+        tree = run(["tree"], cwd=feat_proj)
+        assert tree.returncode == 0, tree.stderr
 
 
 def test_examples_cfpkg_demo():
