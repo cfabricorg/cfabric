@@ -303,6 +303,7 @@ static void target_unavailable(void) {
     cf_die(0, "target not available in the embedded build");
 }
 
+bool cf_emit_console_program(void) { return false; }
 void cf_bitstream_emit_rv64(void) { target_unavailable(); }
 void cf_bitstream_emit_rv32(void) { target_unavailable(); }
 void cf_bitstream_emit_ppc32(void) { target_unavailable(); }
