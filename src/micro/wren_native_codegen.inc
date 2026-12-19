@@ -917,6 +917,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_SYM_ISNAN %d\n", wrn_sym_id(g->info, "g:isNan"));
     mb_printf(o, "#define WRN_SYM_COUNT %d\n", wrn_sym_id(g->info, "g:count"));
     mb_printf(o, "#define WRN_SYM_TOSTRING %d\n", wrn_sym_id(g->info, "g:toString"));
+    mb_printf(o, "#define WRN_SYM_TYPE %d\n", wrn_sym_id(g->info, "g:type"));
     mb_printf(o, "#define WRN_SYM_ARITY %d\n", wrn_sym_id(g->info, "g:arity"));
     mb_printf(o, "#define WRN_SYM_ISDONE %d\n", wrn_sym_id(g->info, "g:isDone"));
     mb_printf(o, "#define WRN_SYM_FROM %d\n", wrn_sym_id(g->info, "g:from"));
@@ -1226,10 +1227,21 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "static void wrn_vm_register_modules(WrnModuleRt **mods, int count);\n"
         "#endif\n\n"
         "typedef CfRtICEntry WrnIC;\n\n"
+        "static const char *wrn_err_file = \"<unknown>\";\n"
+        "static int wrn_err_line = 1;\n"
+        "static const char *wrn_err_func = \"(script)\";\n"
+        "static const char *const *wrn_err_sym_names = 0;\n"
+        "static int wrn_err_sym_count = 0;\n"
         "static void wrn_fail(const char *msg) {\n"
-        "    fprintf(stderr, \"wren-native: runtime error: %s\\n\", msg);\n"
+        "    fprintf(stderr, \"%s\\n\", msg);\n"
+        "    fprintf(stderr, \"[%s line %d] in %s\\n\", wrn_err_file, wrn_err_line, wrn_err_func);\n"
         "    exit(70);\n"
-        "}\n\n"
+        "}\n"
+        "static void wrn_fail_at(const char *msg, int line) {\n"
+        "    wrn_err_line = line;\n"
+        "    wrn_fail(msg);\n"
+        "}\n"
+
         "static WrnVal wrn_call_op(WrnVal recv, int sym, int argc, WrnVal *args);\n"
         "static WrnVal wrn_iterate(WrnVal seq, WrnVal iter);\n"
         "static WrnVal wrn_iterator_value(WrnVal seq, WrnVal iter);\n"
@@ -2420,6 +2432,83 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        default: return &wrn_builtin_object;\n"
         "    }\n"
         "}\n"
+        "static void wrn_sym_signature(int sym, char *out, size_t cap) {\n"
+        "    const char *key = (wrn_err_sym_names && sym >= 0 && sym < wrn_err_sym_count) ? wrn_err_sym_names[sym] : \"\";\n"
+        "    char kind = (key && key[0]) ? key[0] : 'm';\n"
+        "    const char *name = (key && key[1] == ':') ? key + 2 : key;\n"
+        "    if (kind == 'm') {\n"
+        "        const char *slash = strrchr(name, '/');\n"
+        "        int argc = 0;\n"
+        "        size_t nlen = strlen(name);\n"
+        "        if (slash) { argc = atoi(slash + 1); nlen = (size_t)(slash - name); }\n"
+        "        size_t at = 0;\n"
+        "        if (nlen >= cap) nlen = cap - 1;\n"
+        "        memcpy(out + at, name, nlen); at += nlen;\n"
+        "        if (at + 2 < cap) { out[at++] = '('; }\n"
+        "        for (int i = 0; i < argc; i++) {\n"
+        "            if (i && at + 2 < cap) out[at++] = ',';\n"
+        "            if (at + 2 < cap) out[at++] = '_';\n"
+        "        }\n"
+        "        if (at + 2 < cap) out[at++] = ')';\n"
+        "        out[at] = '\\0';\n"
+        "    } else if (kind == 's') {\n"
+        "        snprintf(out, cap, \"%s=(_)\", name);\n"
+        "    } else {\n"
+        "        snprintf(out, cap, \"%s\", name);\n"
+        "    }\n"
+        "}\n"
+        "static const char *wrn_receiver_display(WrnVal recv, int *meta) {\n"
+        "    *meta = 0;\n"
+        "    switch (recv.tag) {\n"
+        "        case WRV_OBJ: return (recv.u.obj && recv.u.obj->cls) ? recv.u.obj->cls->name : \"Object\";\n"
+        "        case WRV_CLASS: *meta = 1; return recv.u.cls ? recv.u.cls->name : \"Class\";\n"
+        "        case WRV_NUM: return \"Num\";\n"
+        "        case WRV_BOOL: return \"Bool\";\n"
+        "        case WRV_STR: return \"String\";\n"
+        "        case WRV_NULL: return \"Null\";\n"
+        "        case WRV_LIST: return \"List\";\n"
+        "        case WRV_MAP: return \"Map\";\n"
+        "        case WRV_RANGE: return \"Range\";\n"
+        "        case WRV_FN: return \"Fn\";\n"
+        "        case WRV_FIBER: return \"Fiber\";\n"
+        "        case WRV_SEQ: {\n"
+        "            if (!recv.u.seq) return \"Sequence\";\n"
+        "            switch (recv.u.seq->kind) {\n"
+        "                case WRN_SEQ_MAP: return \"MapSequence\";\n"
+        "                case WRN_SEQ_WHERE: return \"WhereSequence\";\n"
+        "                case WRN_SEQ_TAKE: return \"TakeSequence\";\n"
+        "                case WRN_SEQ_SKIP: return \"SkipSequence\";\n"
+        "                case WRN_SEQ_KEYS: return \"MapKeySequence\";\n"
+        "                case WRN_SEQ_VALUES: return \"MapValueSequence\";\n"
+        "                case WRN_SEQ_STR_BYTES: return \"StringByteSequence\";\n"
+        "                case WRN_SEQ_STR_CODEPOINTS: return \"StringCodePointSequence\";\n"
+        "                default: return \"Sequence\";\n"
+        "            }\n"
+        "        }\n"
+        "        case WRV_ENTRY: return \"MapEntry\";\n"
+        "        default: return \"Object\";\n"
+        "    }\n"
+        "}\n"
+        "static WrnVal wrn_missing_method(WrnVal recv, int sym, int argc) {\n"
+        "    (void)argc;\n"
+        "    char sig[256];\n"
+        "    wrn_sym_signature(sym, sig, sizeof(sig));\n"
+        "    int meta = 0;\n"
+        "    const char *name = wrn_receiver_display(recv, &meta);\n"
+        "    char msg[512];\n"
+        "    snprintf(msg, sizeof(msg), \"%s%s does not implement '%s'.\",\n"
+        "             name, meta ? \" metaclass\" : \"\", sig);\n"
+        "    wrn_fail(msg);\n"
+        "    return wrn_null();\n"
+        "}\n"
+        "static WrnVal wrn_missing_method_named(const char *cls, int sym) {\n"
+        "    char sig[256];\n"
+        "    wrn_sym_signature(sym, sig, sizeof(sig));\n"
+        "    char msg[512];\n"
+        "    snprintf(msg, sizeof(msg), \"%s does not implement '%s'.\", cls, sig);\n"
+        "    wrn_fail(msg);\n"
+        "    return wrn_null();\n"
+        "}\n"
         "static WrnVal wrn_is(WrnVal value, WrnVal rhs) {\n"
         "    if (rhs.tag != WRV_CLASS || !rhs.u.cls) wrn_fail(\"Right operand must be a class.\");\n"
         "    for (WrnClass *c = wrn_value_class(value); c; c = c->parent) {\n"
@@ -2528,7 +2617,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "                eq = recv.u.cls == args[0].u.cls;\n"
         "            return wrn_bool(sym == WRN_SYM_OP_NE ? !eq : eq);\n"
         "        }\n"
-        "        wrn_fail(\"operator method not found\");\n"
+        "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
         "    return wrn_method_invoke(m, recv, argc, args);\n"
         "}\n\n"
@@ -3064,6 +3153,25 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "           cls == &wrn_builtin_string_byte_sequence ||\n"
         "           cls == &wrn_builtin_string_codepoint_sequence;\n"
         "}\n"
+        "static void wrn_check_super(WrnVal slot, const char *subname, WrnClass *expected) {\n"
+        "    char msg[512];\n"
+        "    if (slot.tag != WRV_CLASS || !slot.u.cls) {\n"
+        "        snprintf(msg, sizeof(msg), \"Class '%s' cannot inherit from a non-class object.\", subname);\n"
+        "        wrn_fail(msg);\n"
+        "    }\n"
+        "    if (wrn_is_builtin_class(slot.u.cls)) {\n"
+        "        snprintf(msg, sizeof(msg), \"Class '%s' cannot inherit from built-in class '%s'.\", subname, slot.u.cls->name);\n"
+        "        wrn_fail(msg);\n"
+        "    }\n"
+        "    if (!expected) {\n"
+        "        snprintf(msg, sizeof(msg), \"dynamic superclass for class '%s' is outside the native profile\", subname);\n"
+        "        wrn_fail(msg);\n"
+        "    }\n"
+        "    if (slot.u.cls != expected) {\n"
+        "        snprintf(msg, sizeof(msg), \"dynamic superclass for class '%s' is outside the native profile\", subname);\n"
+        "        wrn_fail(msg);\n"
+        "    }\n"
+        "}\n"
         "static int wrn_builtin_static_call(WrnClass *cls, int sym, int argc, WrnVal *args, WrnVal *out) {\n"
         "    if (cls == &wrn_builtin_fn) {\n"
         "        if (argc == 1 && sym == WRN_SYM_NEW_1) {\n"
@@ -3144,17 +3252,18 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    return 0;\n"
         "}\n"
         "static WrnVal wrn_builtin_call(WrnVal recv, int sym, int argc, WrnVal *args) {\n"
+        "    if (argc == 0 && sym == WRN_SYM_TYPE) return wrn_class_val(wrn_value_class(recv));\n"
         "    if (recv.tag == WRV_CLASS && recv.u.cls && wrn_is_builtin_class(recv.u.cls)) {\n"
         "        WrnVal out = wrn_null();\n"
         "        if (wrn_builtin_static_call(recv.u.cls, sym, argc, args, &out)) return out;\n"
-        "        wrn_fail(\"method not found on built-in class\");\n"
+        "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
         "    if (recv.tag == WRV_FN && recv.u.fn) {\n"
         "        WrnClosure *cl = recv.u.fn;\n"
         "        if (argc == 0 && sym == WRN_SYM_TOSTRING) return wrn_str(\"<fn>\");\n"
         "        if (argc == 0 && sym == WRN_SYM_ARITY) return wrn_num((double)cl->arity);\n"
         "        if (argc <= 16 && sym == wrn_call_syms[argc]) return wrn_call_fn(recv, argc, args);\n"
-        "        wrn_fail(\"method not found on Fn\");\n"
+        "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
         "#if WRN_FEAT_FIBER\n"
         "    if (recv.tag == WRV_FIBER && recv.u.fiber) {\n"
@@ -3162,14 +3271,14 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if (argc == 0 && sym == wrn_call_syms[0]) return wrn_fiber_call(recv, 0, 0);\n"
         "        if (argc == 1 && sym == wrn_call_syms[1]) return wrn_fiber_call(recv, 1, args);\n"
         "        if (argc == 0 && sym == WRN_SYM_TOSTRING) return wrn_str(\"instance of Fiber\");\n"
-        "        wrn_fail(\"method not found on Fiber\");\n"
+        "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
         "#endif\n"
         "    if (recv.tag == WRV_ENTRY && recv.u.entry) {\n"
         "        if (argc == 0 && sym == WRN_SYM_KEY) return recv.u.entry->key;\n"
         "        if (argc == 0 && sym == WRN_SYM_VALUE) return recv.u.entry->value;\n"
         "        if (argc == 0 && sym == WRN_SYM_TOSTRING) return wrn_to_string_val(recv);\n"
-        "        wrn_fail(\"method not found on MapEntry\");\n"
+        "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
         "\n"
         "    if (recv.tag == WRV_STR && recv.u.str) {\n"
@@ -3289,7 +3398,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "                return wrn_str_n(buf, strlen(buf));\n"
         "            }\n"
         "        }\n"
-        "        wrn_fail(\"method call on a non-object value\");\n"
+        "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
         "    if (recv.tag == WRV_RANGE && recv.u.range) {\n"
         "        WrnRange *r = recv.u.range;\n"
@@ -3304,7 +3413,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        } else if (argc == 1 && sym == WRN_SYM_CONTAINS) {\n"
         "            return wrn_bool(wrn_range_contains(r, args[0]));\n"
         "        }\n"
-        "        wrn_fail(\"method not found on Range\");\n"
+        "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
         "    if (recv.tag == WRV_LIST && recv.u.list) {\n"
         "        WrnList *list = recv.u.list;\n"
@@ -3356,7 +3465,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            return recv;\n"
         "        }\n"
         "#endif\n"
-        "        wrn_fail(\"method not found on List\");\n"
+        "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
         "    if (recv.tag == WRV_MAP && recv.u.map) {\n"
         "        if (argc == 0 && sym == WRN_SYM_COUNT) return wrn_num((double)cfrt_omap_count(recv.u.map->omap));\n"
@@ -3370,18 +3479,17 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if (argc == 1 && sym == WRN_SYM_REMOVE) return wrn_map_remove(recv.u.map, args[0]);\n"
         "        if (argc == 0 && sym == WRN_SYM_CLEAR) return wrn_map_clear(recv.u.map);\n"
         "#endif\n"
-        "        wrn_fail(\"method not found on Map\");\n"
+        "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
         "    if (recv.tag == WRV_SEQ && recv.u.seq) {\n"
         "        if (argc == 0 && sym == WRN_SYM_COUNT) return wrn_num((double)wrn_seq_count_all_int(recv));\n"
-        "        wrn_fail(\"method not found on Sequence\");\n"
+        "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
         "    if (recv.tag == WRV_BOOL && argc == 0 && sym == WRN_SYM_TOSTRING)\n"
         "        return wrn_str(recv.boolean ? \"true\" : \"false\");\n"
         "    if (recv.tag == WRV_NULL && argc == 0 && sym == WRN_SYM_TOSTRING)\n"
         "        return wrn_str(\"null\");\n"
-        "    wrn_fail(\"method call on a non-object value\");\n"
-        "    return wrn_null();\n"
+        "    return wrn_missing_method(recv, sym, argc);\n"
         "}\n\n"
         "static WrnVal wrn_call_ic(WrnIC *ic, WrnVal recv, int sym, int argc, WrnVal *args) {\n"
         "    if (recv.tag != WRV_OBJ && recv.tag != WRV_CLASS) {\n"
@@ -3422,7 +3530,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    WrnClass *cls = 0;\n"
         "    if (recv.tag == WRV_OBJ && recv.u.obj) cls = recv.u.obj->cls;\n"
         "    else if (recv.tag == WRV_CLASS) cls = recv.u.cls;\n"
-        "    else wrn_fail(\"method call on a non-object value\");\n"
+        "    else return wrn_missing_method(recv, sym, argc);\n"
         "    uint64_t k2 = ((uint64_t)(uint32_t)recv.tag << 32) | (uint32_t)sym;\n"
         "    const WrnMethod *m = 0;\n"
         "    if (ic->valid && ic->key1 == (uint64_t)(uintptr_t)cls && ic->key2 == k2)\n"
@@ -3440,6 +3548,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#endif\n"
         "    }\n"
         "    if (!m) {\n"
+        "        if (argc == 0 && sym == WRN_SYM_TYPE) return wrn_class_val(wrn_value_class(recv));\n"
         "        if (recv.tag == WRV_OBJ && recv.u.obj && sym == WRN_SYM_TOSTRING) {\n"
         "            char buf[256];\n"
         "            snprintf(buf, sizeof(buf), \"instance of %s\", recv.u.obj->cls->name);\n"
@@ -3447,7 +3556,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        }\n"
         "        if (recv.tag == WRV_CLASS && recv.u.cls && sym == WRN_SYM_TOSTRING)\n"
         "            return wrn_str(recv.u.cls->name);\n"
-        "        wrn_fail(\"method not found in the compiled class table\");\n"
+        "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
         "#if WRN_FEAT_DEOPT\n"
         "    if (!wrn_deopt_forced() && m->fast_slot > 0 && argc == 0 && recv.tag == WRV_OBJ && recv.u.obj &&\n"
@@ -4062,7 +4171,15 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
         }
         case WE_MEMBER: {
             if (e->call_kind == WCALL_SUPER && !e->method) {
-                mb_puts(g->out, "wrn_default_tostring(self)");
+                if (e->native_sym == g->info->tostring_sym) {
+                    mb_puts(g->out, "wrn_default_tostring(self)");
+                } else {
+                    const char *pname = (g->current_class && g->current_class->parent)
+                                            ? g->current_class->parent->name : "Object";
+                    mb_puts(g->out, "wrn_missing_method_named(");
+                    wrn_c_string(g, pname);
+                    mb_printf(g->out, ", %d)", e->native_sym);
+                }
                 break;
             }
             mb_putc(g->out, '(');
@@ -4147,6 +4264,27 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
                 }
                 break;
             }
+            if (e->call_kind == WCALL_SUPER && !e->method) {
+                const char *pname = (g->current_class && g->current_class->parent)
+                                        ? g->current_class->parent->name : "Object";
+                if (e->as.call.nargs == 0) {
+                    mb_puts(g->out, "wrn_missing_method_named(");
+                    wrn_c_string(g, pname);
+                    mb_printf(g->out, ", %d)", e->native_sym);
+                } else {
+                    mb_putc(g->out, '(');
+                    for (int i = 0; i < e->as.call.nargs; i++) {
+                        int at = wrn_new_temp_for(g, e->as.call.args[i]);
+                        mb_printf(g->out, "wrn_t%d = ", at);
+                        wrn_emit_expr(g, e->as.call.args[i]);
+                        mb_puts(g->out, ", ");
+                    }
+                    mb_puts(g->out, "wrn_missing_method_named(");
+                    wrn_c_string(g, pname);
+                    mb_printf(g->out, ", %d))", e->native_sym);
+                }
+                break;
+            }
             {
                 int ic = wrn_next_ic(g, e->line, e->col);
                 int rt = -1;
@@ -4195,18 +4333,68 @@ static void wrn_emit_expr(WrnCodegen *g, WExpr *e) {
 }
 
 static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
+    if (st->line > 0) {
+        wrn_indent(g, indent);
+        mb_printf(g->out, "wrn_err_line = %d;\n", st->line);
+    }
     switch (st->kind) {
         case WS_CLASS: {
             WClass *c = st->as.cls;
             if (g->current_module && c && c->native_export) {
-                if (c->parent && c->native_parent_slot) {
+                char msg[512];
+                if (c->native_parent_nonclass) {
+                    snprintf(msg, sizeof(msg),
+                             "Class '%s' cannot inherit from a non-class object.", c->name);
+                    wrn_indent(g, indent);
+                    mb_puts(g->out, "wrn_fail(");
+                    wrn_c_string(g, msg);
+                    mb_puts(g->out, ");\n");
+                    return;
+                }
+                if (c->native_parent_builtin) {
+                    snprintf(msg, sizeof(msg),
+                             "Class '%s' cannot inherit from built-in class '%s'.",
+                             c->name, c->parent_name ? c->parent_name : "Object");
+                    wrn_indent(g, indent);
+                    mb_puts(g->out, "wrn_fail(");
+                    wrn_c_string(g, msg);
+                    mb_puts(g->out, ");\n");
+                    return;
+                }
+                if (c->native_parent_slot) {
                     const char *slot = wrn_local_c(g, c->native_parent_slot);
                     wrn_indent(g, indent);
-                    mb_printf(g->out, "if ((%s).tag != WRV_CLASS) wrn_fail(\"Class '%s' cannot inherit from a non-class object.\");\n",
-                              slot, c->name);
+                    mb_printf(g->out, "wrn_check_super(%s, ", slot);
+                    wrn_c_string(g, c->name);
+                    if (c->parent)
+                        mb_printf(g->out, ", &%s);\n", wrn_class_c(g, c->parent));
+                    else
+                        mb_puts(g->out, ", 0);\n");
+                }
+                if (c->is_foreign && c->parent && c->parent->native_total_fields > 0) {
+                    snprintf(msg, sizeof(msg),
+                             "Foreign class '%s' may not inherit from a class with fields.",
+                             c->name);
                     wrn_indent(g, indent);
-                    mb_printf(g->out, "if ((%s).u.cls != &%s) wrn_fail(\"dynamic superclass for class '%s' is outside the native profile\");\n",
-                              slot, wrn_class_c(g, c->parent), c->name);
+                    mb_puts(g->out, "wrn_fail(");
+                    wrn_c_string(g, msg);
+                    mb_puts(g->out, ");\n");
+                    return;
+                }
+                if (c->native_kind == 0) {
+                    for (int mi = 0; mi < c->nmethods; mi++) {
+                        WMethod *m = &c->methods[mi];
+                        if (!m->is_foreign) continue;
+                        snprintf(msg, sizeof(msg),
+                                 "Could not find foreign method '%s' for class %s in module '%s'.",
+                                 m->name, c->name,
+                                 g->current_module->name ? g->current_module->name : "");
+                        wrn_indent(g, indent);
+                        mb_puts(g->out, "wrn_fail_at(");
+                        wrn_c_string(g, msg);
+                        mb_printf(g->out, ", %d);\n", m->line);
+                        return;
+                    }
                 }
                 wrn_indent(g, indent);
                 mb_printf(g->out, "%s = wrn_class_val(&%s);\n",
@@ -4217,6 +4405,18 @@ static void wrn_emit_stmt(WrnCodegen *g, WStmt *st, int indent) {
         case WS_IMPORT: {
             if (!g->current_module || !st->as.import.native_dep) return;
             WModule *dep = st->as.import.native_dep;
+            if (dep->native_load_failed || dep->native_compile_failed) {
+                char msg[512];
+                snprintf(msg, sizeof(msg),
+                         dep->native_load_failed ? "Could not load module '%s'."
+                                                 : "Could not compile module '%s'.",
+                         dep->name ? dep->name : "");
+                wrn_indent(g, indent);
+                mb_puts(g->out, "wrn_fail(");
+                wrn_c_string(g, msg);
+                mb_puts(g->out, ");\n");
+                return;
+            }
             int id = dep->native_id;
             wrn_indent(g, indent);
             mb_printf(g->out, "if (wrn_mod_state_%d == 0) {\n", id);
@@ -5913,8 +6113,7 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
                 w_error(m->line, m->col,
                         "unsupported foreign method '%s' on built-in Random", m->name);
         } else {
-            w_error(m->line, m->col,
-                    "foreign methods are outside the supported Wren subset");
+            mb_puts(g->out, "    (void)self; (void)argc; (void)argv; return wrn_null();\n");
         }
         mb_puts(g->out, "}\n\n");
         g->current_class = saved_c;
@@ -5988,6 +6187,7 @@ static void wrn_emit_method(WrnCodegen *g, WMethod *m) {
     MicroBuf *saved_out = g->out;
     g->out = &body;
     if (m->kind == WM_GETTER && m->getter_expr) {
+        mb_printf(&body, "    wrn_err_line = %d;\n", m->line);
         mb_puts(&body, "    wrn_ret = ");
         wrn_emit_expr(g, m->getter_expr);
         mb_puts(&body, ";\n");
@@ -6258,8 +6458,10 @@ static void wrn_emit_module_init(WrnCodegen *g, WModule *mod) {
     mb_init(&body);
     MicroBuf *saved_out = g->out;
     g->out = &body;
-    for (int i = 0; i < mod->ntop; i++)
-        wrn_emit_stmt(g, mod->top[i], 1);
+    if (!mod->native_load_failed && !mod->native_compile_failed) {
+        for (int i = 0; i < mod->ntop; i++)
+            wrn_emit_stmt(g, mod->top[i], 1);
+    }
     g->out = saved_out;
     g->in_module_init = false;
 
@@ -6345,15 +6547,6 @@ static void wrn_emit_vm_module_metadata(WrnCodegen *g, WProgram *program,
         mb_printf(out, "&wrn_vm_mod_%d", mi);
     }
     mb_puts(out, "};\n");
-    if (info->nsymbols > 0) {
-        mb_puts(out, "static const char *wrn_all_symbols[] = {\n");
-        for (int i = 0; i < info->nsymbols; i++) {
-            mb_puts(out, "    ");
-            wrn_c_string(g, info->symbols[i]);
-            mb_puts(out, ",\n");
-        }
-        mb_puts(out, "};\n");
-    }
     mb_puts(out, "\n");
 }
 
@@ -6561,6 +6754,15 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     }
     if (g.feat_vm)
         wrn_emit_vm_module_metadata(&g, program, info);
+    if (info->nsymbols > 0) {
+        mb_puts(out, "static const char *wrn_all_symbols[] = {\n");
+        for (int i = 0; i < info->nsymbols; i++) {
+            mb_puts(out, "    ");
+            wrn_c_string(&g, info->symbols[i]);
+            mb_puts(out, ",\n");
+        }
+        mb_puts(out, "};\n");
+    }
     mb_puts(out, "#define WRN_MAX_IC 4096\n");
     mb_puts(out, "static WrnIC wrn_ic_pool[WRN_MAX_IC];\n\n");
 
@@ -6593,6 +6795,14 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
         mb_printf(out, "    wrn_gc_set_globals(wrn_global_roots, %d);\n", wrn_nroots);
     else
         mb_puts(out, "    wrn_gc_set_globals(0, 0);\n");
+    if (info->nsymbols > 0) {
+        mb_puts(out, "    wrn_err_sym_names = wrn_all_symbols;\n");
+        mb_printf(out, "    wrn_err_sym_count = %d;\n", info->nsymbols);
+    }
+    mb_puts(out, "    wrn_err_file = ");
+    wrn_c_string(&g, (program->root && program->root->name)
+                         ? program->root->name : "<unknown>");
+    mb_puts(out, ";\n");
     if (g.feat_vm) {
         mb_printf(out, "    wrn_vm_register_modules(wrn_vm_modules, %d);\n",
                   program->nmodules);

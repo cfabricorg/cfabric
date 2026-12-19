@@ -232,8 +232,8 @@ Explicitly outside this slice:
 - Full mid-frame deoptimization of arbitrary optimized boxed code. Numeric
   fast methods fall back to their compact bytecode prototypes, but other
   compiled code is not relocated/resumed mid-frame; incompatible runtime
-  values raise the normal `wren-native: runtime error: ...` diagnostic and
-  exit code 70.
+  values raise Wren-style runtime diagnostics with a source line stack frame
+  and exit code 70.
 - Verilog/HLS generation. Use MicroWren for synthesizable programs.
 
 ## Runtime, GC and dispatch
@@ -482,9 +482,12 @@ python3 tests/frontends/wren/run_upstream_suite.py --wren-repo /tmp/wren-src --p
 
 The upstream harness supports `--profile wren-native` (and `--gc-stress`) for
 triaging conformance. Native compile errors use Wren's `[file line N] Error`
-format and exit code 65 so diagnostics compare directly; remaining upstream
-failures are slice differences (newline-sensitive grammar, nested classes,
-attributes, strict `if`/`while` bool conditions) or broader runtime features.
+format and exit code 65; runtime errors use Wren's exact `... does not
+implement '...'` / inheritance messages with `[file line N] in (script)`
+stack frames and exit code 70, including deferred module load/compile failures.
+Remaining upstream failures are slice differences (newline-sensitive grammar,
+nested classes, attributes, strict `if`/`while` bool conditions) or broader
+runtime features.
 
 The test runs each differential program through both `--lang=wrenvm` (hosted
 upstream VM) and `--lang=wren-native` and requires identical stdout. Coverage

@@ -42,19 +42,6 @@ static char *wrn_mod_name_from_path(const char *path) {
     return name;
 }
 
-static char *wrn_mod_read_file(const char *module_name, size_t *out_len,
-                               int line, int col) {
-    char *buf = cf_module_read_file(module_name, out_len);
-    if (!buf) {
-        char *path = cf_module_file_path(module_name);
-        if (!path) cf_die(0, "wren-native: out of memory loading modules");
-        w_error(line, col, "cannot import module '%s': cannot open '%s'",
-                module_name, path);
-        free(path);
-    }
-    return buf;
-}
-
 static void wrn_mod_add_class(WModule *m, WArena *a, WClass *c) {
     if (m->nclasses == m->capclasses) {
         int ncap = m->capclasses ? m->capclasses * 2 : 8;
@@ -141,7 +128,13 @@ static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
         } else if (strcmp(module_name, "meta") == 0) {
             source = metaModuleSource;
         } else {
-            owned_source = wrn_mod_read_file(module_name, NULL, line, col);
+            owned_source = cf_module_read_file(module_name, NULL);
+            if (!owned_source) {
+                mod->native_load_failed = true;
+                mod->state = 1;
+                wrn_program_add_module(l->program, l->arena, mod);
+                return mod;
+            }
             source = owned_source;
         }
     }
@@ -207,6 +200,8 @@ static WModule *wrn_load_module(WrnModuleLoader *l, const char *module_name,
             imp.module_spec = st->as.import.module;
             imp.source_name = st->as.import.names[k].source_name;
             imp.local_name = st->as.import.names[k].local_name;
+            imp.line = st->line;
+            imp.col = st->col;
             st->as.import.names[k].native_import_index = mod->nimports;
             wrn_mod_add_import(mod, l->arena, imp);
         }

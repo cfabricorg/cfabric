@@ -1035,12 +1035,16 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
                         "setters are outside the supported Wren subset; assign through a method");
             w_take(p);
             m->kind = WM_SETTER;
+        } else if (is_foreign && !w_at(p, T_LPAREN) && !w_at(p, T_LBRACE)) {
+            /* Foreign getter declarations have no body or parameter list. */
+            m->kind = WM_GETTER;
         } else if (w_at(p, T_LBRACE)) {
             m->kind = WM_GETTER;
         } else {
             m->kind = WM_METHOD;
         }
-        if (m->kind != WM_SETTER && !w_at(p, T_LPAREN) && !w_at(p, T_LBRACE))
+        if (!is_foreign && m->kind != WM_SETTER &&
+            !w_at(p, T_LPAREN) && !w_at(p, T_LBRACE))
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "expected '(' or '{' after method name");
     }
@@ -1103,7 +1107,7 @@ static WMethod *w_parse_method(WParser *p, WClass *cls, bool is_static,
         }
     } else {
         if (is_foreign)
-            w_error(m->line, m->col, "foreign getters are outside the supported Wren subset");
+            return m;
         const WToken *open = w_peek(p);
         w_expect(p, T_LBRACE, "'{'");
         if (w_at(p, T_RBRACE)) {
@@ -1138,14 +1142,23 @@ static WStmt *w_parse_class_stmt(WParser *p) {
     const WToken *name = w_peek(p);
     w_expect(p, T_IDENT, "a class name");
     char *parent_name = NULL;
+    bool parent_nonclass = false;
     if (w_at(p, T_IS)) {
         if (!p->native_mode)
             w_error(w_peek(p)->line, w_peek(p)->col,
                     "inheritance is outside the supported Wren subset");
         w_take(p);
-        const WToken *pn = w_peek(p);
-        w_expect(p, T_IDENT, "a superclass name after 'is'");
-        parent_name = w_tok_text(p->arena, pn);
+        if (w_at(p, T_IDENT)) {
+            const WToken *pn = w_take(p);
+            parent_name = w_tok_text(p->arena, pn);
+        } else if (w_at(p, T_INT) || w_at(p, T_FLOAT) || w_at(p, T_NULL) ||
+                   w_at(p, T_TRUE) || w_at(p, T_FALSE) || w_at(p, T_STRING)) {
+            w_take(p);
+            parent_nonclass = true;
+        } else {
+            w_error(w_peek(p)->line, w_peek(p)->col,
+                    "a superclass name after 'is'");
+        }
     }
     WClass *c = (WClass *)w_alloc(p->arena, sizeof(*c));
     c->name = w_tok_text(p->arena, name);
@@ -1153,6 +1166,7 @@ static WStmt *w_parse_class_stmt(WParser *p) {
     c->line = name->line;
     c->col = name->col;
     c->is_foreign = is_foreign_class;
+    c->native_parent_nonclass = parent_nonclass;
     c->id = p->program->next_class_id++;
     w_expect(p, T_LBRACE, "'{' after class name");
     while (!w_at(p, T_RBRACE)) {

@@ -673,13 +673,10 @@ static void wrns_resolve_call(WrnSema *s, WExpr *e) {
         if (!s->current_method || s->current_method->is_static)
             w_error(e->line, e->col, "'super' is only available in an instance method");
         WMethod *target = wrns_visible_super_method(s, name, argc, WM_METHOD, false);
-        if (!target)
-            w_error(e->line, e->col, "superclass has no method '%s' taking %d argument%s",
-                    name, argc, argc == 1 ? "" : "s");
-        e->call_kind = WCALL_INSTANCE;
+        e->call_kind = WCALL_SUPER;
         e->receiver = obj;
-        e->native_sym = target->native_sym;
-        e->method = target;
+        e->native_sym = wrn_method_symbol(s->arena, s->info, name, argc);
+        e->method = target; /* missing methods fail at runtime with Wren's message */
         wrns_resolve_args(s, e);
         return;
     }
@@ -860,13 +857,11 @@ static void wrns_resolve_expr(WrnSema *s, WExpr *e) {
                     e->method = NULL;
                     return;
                 }
-                if (!target)
-                    w_error(e->line, e->col, "superclass has no getter '%s'",
-                            e->as.member.name);
-                e->call_kind = WCALL_INSTANCE;
+                e->call_kind = WCALL_SUPER;
                 e->receiver = e->as.member.obj;
-                e->native_sym = target->native_sym;
-                e->method = target;
+                e->native_sym = wrn_getter_symbol(s->arena, s->info,
+                                                  e->as.member.name);
+                e->method = target; /* missing getters fail at runtime */
                 return;
             }
             wrns_resolve_expr(s, e->as.member.obj);
@@ -993,13 +988,34 @@ static void wrns_prepare(WrnSema *s) {
     }
     for (int i = 0; i < p->nclasses; i++) {
         WClass *c = p->classes[i];
-        if (!c->parent_name) continue;
+        if (c->native_parent_nonclass || !c->parent_name) continue;
         WClass *parent = wrns_find_class_in(c->module, c->parent_name);
-        if (!parent)
-            w_error(c->line, c->col, "unknown superclass '%s'", c->parent_name);
-        if (parent == c)
-            w_error(c->line, c->col, "class '%s' cannot inherit from itself", c->name);
-        c->parent = parent;
+        if (parent) {
+            if (parent == c)
+                w_error(c->line, c->col, "class '%s' cannot inherit from itself", c->name);
+            c->parent = parent;
+            continue;
+        }
+        if (wrns_builtin_class_id(c->parent_name)) {
+            c->native_parent_builtin = true;
+            continue;
+        }
+        bool module_var = false;
+        if (c->module) {
+            for (int t = 0; t < c->module->ntop; t++) {
+                WStmt *ms = c->module->top[t];
+                if (ms->kind == WS_VAR && ms->as.var.local &&
+                    strcmp(ms->as.var.local->name, c->parent_name) == 0) {
+                    module_var = true;
+                    break;
+                }
+            }
+        }
+        if (module_var) {
+            c->native_parent_dynamic = true;
+            continue;
+        }
+        w_error(c->line, c->col, "unknown superclass '%s'", c->parent_name);
     }
     for (int i = 0; i < p->nclasses; i++) {
         WClass *c = p->classes[i];
@@ -1029,11 +1045,6 @@ static void wrns_prepare(WrnSema *s) {
                             m->name, c->name);
                 }
             }
-            if (m->is_foreign &&
-                c->native_kind != WRN_CLASS_NATIVE_RANDOM &&
-                c->native_kind != WRN_CLASS_NATIVE_META)
-                w_error(m->line, m->col,
-                        "foreign methods are outside the supported Wren subset");
             if (m->kind == WM_GETTER && m->getter_expr)
                 wrns_collect_expr(s, c, m->getter_expr);
             else
@@ -1086,14 +1097,16 @@ static void wrns_prepare(WrnSema *s) {
         for (int i = 0; i < mod->nimports; i++) {
             WImport *imp = &mod->imports[i];
             if (!imp->local_name) continue;
+            int iline = imp->line > 0 ? imp->line : 1;
+            int icol = imp->col > 0 ? imp->col : 1;
             for (int k = 0; k < mod->nclasses; k++) {
                 if (strcmp(mod->classes[k]->name, imp->local_name) == 0)
-                    w_error(mod->classes[k]->line, mod->classes[k]->col,
+                    w_error(iline, icol,
                             "module variable '%s' is already defined", imp->local_name);
             }
             for (int k = 0; k < mod->nglobals; k++) {
                 if (strcmp(mod->globals[k]->name, imp->local_name) == 0)
-                    w_error(mod->globals[k]->line, mod->globals[k]->col,
+                    w_error(iline, icol,
                             "module variable '%s' is already defined", imp->local_name);
             }
             imp->local = wrns_new_module_local(s, imp->local_name, 1, 1);
@@ -1119,7 +1132,8 @@ static void wrns_prepare(WrnSema *s) {
     }
     for (int i = 0; i < p->nclasses; i++) {
         WClass *c = p->classes[i];
-        if (c->parent && c->parent_name)
+        if ((c->parent || c->native_parent_dynamic) && c->parent_name &&
+            !c->native_parent_slot)
             c->native_parent_slot = wrns_find_global_in(c->module,
                                                         c->parent_name);
     }
@@ -1445,7 +1459,7 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
         "isInteger", "isInfinity", "isNan", "count", "toString", "arity",
         "isDone", "from", "to", "min", "max", "isInclusive",
         "toList", "isEmpty", "keys", "values", "key", "value",
-        "bytes", "codePoints"
+        "bytes", "codePoints", "type"
     };
     static const char *methods[][2] = {
         {"contains", "1"}, {"startsWith", "1"}, {"endsWith", "1"},
@@ -1504,11 +1518,18 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
         s.current_fn = NULL;
         s.native_nlocals = 1;
         wrns_scope_push(&s);
-        for (int i = 0; i < mod->ntop; i++)
-            wrns_resolve_stmt(&s, mod->top[i]);
+        if (!mod->native_load_failed) {
+            w_native_diag_errors = 0;
+            for (int i = 0; i < mod->ntop; i++)
+                wrns_resolve_stmt(&s, mod->top[i]);
+        }
         wrns_scope_pop(&s);
+        if (w_native_diag_errors) {
+            if (!program->root || mod == program->root) exit(65);
+            mod->native_compile_failed = true;
+            w_native_diag_errors = 0;
+        }
     }
-    if (w_native_diag_errors) exit(65);
     for (int mi = 0; mi < program->nmodules; mi++) {
         WModule *mod = program->modules[mi];
         for (int k = 0; k < mod->nglobals; k++)
@@ -1517,6 +1538,9 @@ static WrnInfo *wren_native_analyze(WProgram *program, WArena *arena) {
 
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
+        if (c->module && (c->module->native_load_failed ||
+                          c->module->native_compile_failed))
+            continue;
         for (int j = 0; j < c->nmethods; j++) {
             WMethod *m = &c->methods[j];
             if (m->is_foreign) continue;

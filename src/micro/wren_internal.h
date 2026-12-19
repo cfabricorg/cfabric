@@ -184,6 +184,7 @@ struct WImport {
     char *local_name;
     WLocal *local;         /* importer module variable copy */
     WLocal *source_local;  /* exported variable slot in the source module */
+    int line, col;
 };
 
 struct WModule {
@@ -199,6 +200,8 @@ struct WModule {
     int nimports, capimports;
     int state;            /* loader: 0 loading, 1 loaded */
     int native_id;        /* native profile: module init/state index */
+    bool native_load_failed;    /* module source file was missing */
+    bool native_compile_failed; /* module source failed to compile */
 };
 
 struct WUpval {
@@ -234,6 +237,9 @@ struct WClass {
     WClass *parent;
     WModule *module;
     bool is_foreign;      /* explicit foreign class declaration */
+    bool native_parent_nonclass; /* superclass expression is a non-class literal */
+    bool native_parent_builtin;  /* superclass name is a built-in class */
+    bool native_parent_dynamic;  /* superclass name is a module variable */
     int native_kind;      /* native profile: optional/built-in synthetic class */
     int native_total_fields;
     int id;

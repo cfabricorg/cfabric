@@ -342,7 +342,11 @@ static void w_lex(const char *src, WArena *arena, WToken **out_tokens, int *out_
     l.pos = 0;
     l.line = 1;
     l.col = 1;
-    if (l.srclen >= 2 && src[0] == '#' && src[1] == '!') {
+    if (l.srclen >= 3 && (unsigned char)src[0] == 0xEF &&
+        (unsigned char)src[1] == 0xBB && (unsigned char)src[2] == 0xBF) {
+        l.pos = 3;
+    }
+    if (l.src[l.pos] == '#' && l.src[l.pos + 1] == '!') {
         while (l.src[l.pos] && l.src[l.pos] != '\n') w_lex_advance(&l);
     }
     for (;;) {

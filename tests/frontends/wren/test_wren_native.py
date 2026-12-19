@@ -1544,7 +1544,7 @@ System.print(total)
         runtime_errors = [
             ('System.print(1 + "x")\n', "operator '+'"),
             ("if (1) System.print(1)\n", "Bool"),
-            ("class A { f() {} }\nvar a = 1\na.nope()\n", "non-object"),
+            ("class A { f() {} }\nvar a = 1\na.nope()\n", "does not implement 'nope()'"),
             ("var f = Fn.new {|x| x}\nf.call()\n", "wrong argument count"),
             ("var f = Fiber.new { 1 }\nSystem.print(f.call())\nf.call()\n", "finished fiber"),
             ("Fiber.yield(1)\n", "outside a fiber"),
@@ -1575,6 +1575,22 @@ System.print(total)
              "Seed must be a number or a sequence of numbers"),
             ('import "random" for Random\nRandom.new(1).sample([])\n',
              "Not enough elements to sample"),
+            ("class Sub is Range {}\n",
+             "Class 'Sub' cannot inherit from built-in class 'Range'."),
+            ("class Foo is 123 {}\n",
+             "Class 'Foo' cannot inherit from a non-class object."),
+            ("class Foo {\n  construct new() {}\n}\nFoo.new().nope(1)\n",
+             "Foo does not implement 'nope(_)'."),
+            ("class Foo {}\nFoo.bar\n",
+             "Foo metaclass does not implement 'bar'."),
+            ("var x = 1.e\n", "Num does not implement 'e'."),
+            ("class Foo {\n  foreign nope\n}\n",
+             "Could not find foreign method 'nope' for class Foo in module"),
+            ("class Foo {\n  method() { _x = 1 }\n}\nforeign class Bar is Foo {}\n",
+             "Foreign class 'Bar' may not inherit from a class with fields."),
+            ("class Base {}\nclass Derived is Base {\n  construct new() {}\n"
+             "  foo { super.nope(1) }\n}\nDerived.new().foo\n",
+             "Base does not implement 'nope(_)'."),
         ]
         for source, needle in runtime_errors:
             src = os.path.join(tmp, "rt.wren")
@@ -1584,6 +1600,17 @@ System.print(total)
             if r.returncode != 70 or needle not in r.stderr:
                 print(f"FAIL runtime error: rc={r.returncode} err={r.stderr!r}")
                 return 1
+        # Runtime diagnostics use Wren's message line and stack-trace format.
+        fmt_src = os.path.join(tmp, "runtime_format.wren")
+        with open(fmt_src, "w") as f:
+            f.write("class Foo {\n  construct new() {}\n}\n"
+                    "Foo.new().missing(1)\n")
+        rf = run([CFABRIC, "--lang=wren-native", fmt_src])
+        if (rf.returncode != 70 or
+                not rf.stderr.startswith("Foo does not implement 'missing(_)'.\n") or
+                "runtime_format line 4] in" not in rf.stderr):
+            print(f"FAIL runtime error format: rc={rf.returncode} err={rf.stderr!r}")
+            return 1
         print("PASS runtime errors (exit 70)")
 
         diagnostics = [
@@ -1595,7 +1622,7 @@ System.print(total)
             ("unknown", "System.print(nope)", "unknown variable"),
             ("static_field", "class A { static f() { _x = 1 } }", "static methods"),
             ("this_top", "System.print(this)", "only available inside"),
-            ("property_set_missing", "class A { construct new() { _x = 1 } x { _x } }\nvar a = A.new()\na.x = 2\n", "method not found"),
+            ("property_set_missing", "class A { construct new() { _x = 1 } x { _x } }\nvar a = A.new()\na.x = 2\n", "does not implement 'x=(_)'"),
             ("duplicate_method", "class A { f() {} f() {} }", "duplicate method signature"),
             ("field_as_var", "var _x = 1\n", "cannot be used as variables"),
             ("duplicate_param_local", "class A {\n  f(a) {\n    var a = 1\n  }\n}\n", "already declared"),
@@ -1876,7 +1903,7 @@ System.print("main x=%(x) src=%(getX.call())")
         with open(missing, "w") as f:
             f.write('import "./does_not_exist" for X\nSystem.print(X)\n')
         r = run([CFABRIC, "--lang=wren-native", missing])
-        if r.returncode == 0 or "cannot import module" not in r.stderr:
+        if r.returncode != 70 or "Could not load module" not in r.stderr:
             print(f"FAIL missing module diagnostic: rc={r.returncode} err={r.stderr!r}")
             return 1
         miss_name = os.path.join(tmp, "missing_name.wren")
@@ -1888,6 +1915,17 @@ System.print("main x=%(x) src=%(getX.call())")
                 "Could not find a variable named 'Nope'" not in rn.stderr):
             print(f"FAIL missing imported name: vm={rv.returncode} "
                   f"native={rn.returncode} err={rn.stderr!r}")
+            return 1
+        with open(os.path.join(tmp, "bad_mod.wren"), "w") as f:
+            f.write("undefined\n")
+        bad_main = os.path.join(tmp, "bad_mod_main.wren")
+        with open(bad_main, "w") as f:
+            f.write('System.print("before")\nimport "./bad_mod" for Module\n')
+        rb = run([CFABRIC, "--lang=wren-native", bad_main])
+        if (rb.returncode != 70 or rb.stdout != "before\n" or
+                "Could not compile module" not in rb.stderr):
+            print(f"FAIL module compile failure runtime: rc={rb.returncode} "
+                  f"out={rb.stdout!r} err={rb.stderr!r}")
             return 1
         dup = os.path.join(tmp, "dup_import.wren")
         with open(dup, "w") as f:
