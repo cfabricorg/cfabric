@@ -2319,10 +2319,15 @@ static void emit_one_core_arm64(IPCore *core) {
      * A base is folded only when every one of its uses is a direct frame access
      * with an unsigned, naturally-aligned 12-bit-scaled offset, so an address
      * that escapes (or a huge frame) is left exactly as before. */
+    /* The folded displacement is relative to sp, which only sits at the bottom
+     * of the frame when the stack is static.  alloca() and variable-length
+     * arrays lower sp below the frame, so a folded access would address the
+     * live allocation (or the saved-register area) instead of the local. */
+    bool arm_fold_frame = !s_dynamic_stack;
     for (uint32_t k = core->start_node; k < core->end_node; k++) s_arm_frame_fold[k] = 0;
     for (uint32_t k = core->start_node; k < core->end_node; k++) {
         const Node *sa = &g_cf.nodes[k];
-        if ((sa->flags & FLAG_DEAD) || sa->op != OP_STACK_ADDR) continue;
+        if (!arm_fold_frame || (sa->flags & FLAG_DEAD) || sa->op != OP_STACK_ADDR) continue;
         if (s_arm_skip_emit[k] || s_core_wire_uses[k] == 0) continue;
         if (sa->reg == REG_SPILLED || sa->reg == REG_NONE) continue; /* keep the spill round-trip intact */
         bool foldable = true;
