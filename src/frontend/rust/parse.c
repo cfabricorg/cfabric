@@ -2633,10 +2633,21 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
                 while (cur(p)->kind != RS_TOK_EOF) {
                     if (adepth == 0 &&
                         (cur(p)->kind == RS_TOK_COMMA ||
-                         cur(p)->kind == RS_TOK_GT))
+                         cur(p)->kind == RS_TOK_GT ||
+                         cur(p)->kind == RS_TOK_SHR))
                         break;
                     if (cur(p)->kind == RS_TOK_LT) adepth++;
                     else if (cur(p)->kind == RS_TOK_GT && adepth > 0) adepth--;
+                    else if (cur(p)->kind == RS_TOK_SHR) {
+                        if (adepth >= 2) {
+                            adepth -= 2;
+                        } else if (adepth == 1) {
+                            p->lex.cur.kind = RS_TOK_GT;
+                            p->lex.cur.text_len = 1;
+                            adepth = 0;
+                            break;
+                        }
+                    }
                     advance(p);
                 }
             }
@@ -2664,10 +2675,21 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
                 while (cur(p)->kind != RS_TOK_EOF) {
                     if (adepth == 0 &&
                         (cur(p)->kind == RS_TOK_COMMA ||
-                         cur(p)->kind == RS_TOK_GT))
+                         cur(p)->kind == RS_TOK_GT ||
+                         cur(p)->kind == RS_TOK_SHR))
                         break;
                     if (cur(p)->kind == RS_TOK_LT) adepth++;
                     else if (cur(p)->kind == RS_TOK_GT && adepth > 0) adepth--;
+                    else if (cur(p)->kind == RS_TOK_SHR) {
+                        if (adepth >= 2) {
+                            adepth -= 2;
+                        } else if (adepth == 1) {
+                            p->lex.cur.kind = RS_TOK_GT;
+                            p->lex.cur.text_len = 1;
+                            adepth = 0;
+                            break;
+                        }
+                    }
                     advance(p);
                 }
             }
@@ -3015,6 +3037,15 @@ static void parse_impl(RsParser *p) {
         while (adepth > 0 && cur(p)->kind != RS_TOK_EOF) {
             if (cur(p)->kind == RS_TOK_LT) adepth++;
             else if (cur(p)->kind == RS_TOK_GT) adepth--;
+            else if (cur(p)->kind == RS_TOK_SHR) {
+                if (adepth >= 2) adepth -= 2;
+                else {
+                    p->lex.cur.kind = RS_TOK_GT;
+                    p->lex.cur.text_len = 1;
+                    adepth = 0;
+                    break;
+                }
+            }
             advance(p);
         }
         if (cur(p)->kind != RS_TOK_FOR) {
