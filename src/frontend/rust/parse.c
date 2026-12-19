@@ -1249,8 +1249,35 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
 
 #include "core_prelude.inc"
 
+static void skip_parser_braces(RsParser *p);
+
 static RsExpr *parse_primary(RsParser *p) {
     RsTok tok = *cur(p);
+    bool is_move_closure = false;
+    if (tok.kind == RS_TOK_ID && tok.text_len == 4 &&
+        memcmp(tok.text, "move", 4) == 0) {
+        RsLexer lx = p->lex;
+        rs_lex_next(&lx);
+        is_move_closure = (lx.cur.kind == RS_TOK_OROR || lx.cur.kind == RS_TOK_PIPE);
+    }
+    if (tok.kind == RS_TOK_OROR || tok.kind == RS_TOK_PIPE || is_move_closure) {
+        if (is_move_closure) advance(p);
+        if (!match(p, RS_TOK_OROR)) {
+            expect(p, RS_TOK_PIPE);
+            while (cur(p)->kind != RS_TOK_PIPE && cur(p)->kind != RS_TOK_EOF)
+                advance(p);
+            expect(p, RS_TOK_PIPE);
+        }
+        if (match(p, RS_TOK_ARROW)) (void)parse_type(p, NULL);
+        if (cur(p)->kind == RS_TOK_LBRACE) {
+            skip_parser_braces(p);
+        } else {
+            (void)parse_expr(p);
+        }
+        RsExpr *ce = cp_unit(&p->mod->arena, tok.span);
+        ce->type = RS_TY_INFER;
+        return ce;
+    }
     if (tok.kind == RS_TOK_RETURN) {
         advance(p);
         RsStmt *rs = rs_new_stmt(&p->mod->arena, RS_STMT_RETURN, tok.span);
