@@ -174,6 +174,7 @@ void micro_emit_int_params(MicroBuf *out, const char *start, const char *end,
 /* The line translators share one output buffer. Forth calls the same
  * hook at word boundaries, Java marks its buffered method bodies itself. */
 bool micro_debug_lines;
+uint32_t g_cf_wren_core_groups;
 static MicroBuf *debug_out;
 static const char *debug_cursor;
 static unsigned debug_line;
@@ -235,14 +236,14 @@ void micro_compile(CfLanguage lang, const char *src, const char *path) {
     bool saved_growth = g_cf.allow_buffer_growth;
     if (lang == CF_LANG_WRENNATIVE) {
         g_cf.allow_buffer_growth = true;
-        if (!(g_cf.cli_flags & CLI_HOSTED)) {
-            uint32_t groups = (1u << CF_RT_GROUP_GC);
-            if (strstr(out.data, "#define WRN_CORE_FIBER 1")) groups |= (1u << CF_RT_GROUP_FIBER);
-            if (strstr(out.data, "#define WRN_CORE_MAP 1")) groups |= (1u << CF_RT_GROUP_MAP);
-            if (strstr(out.data, "#define WRN_CORE_STR 1")) groups |= (1u << CF_RT_GROUP_STR);
-            if (strstr(out.data, "#define WRN_CORE_IC 1")) groups |= (1u << CF_RT_GROUP_IC);
+        uint32_t groups = (1u << CF_RT_GROUP_GC);
+        if (strstr(out.data, "#define WRN_CORE_FIBER 1")) groups |= (1u << CF_RT_GROUP_FIBER);
+        if (strstr(out.data, "#define WRN_CORE_MAP 1")) groups |= (1u << CF_RT_GROUP_MAP);
+        if (strstr(out.data, "#define WRN_CORE_STR 1")) groups |= (1u << CF_RT_GROUP_STR);
+        if (strstr(out.data, "#define WRN_CORE_IC 1")) groups |= (1u << CF_RT_GROUP_IC);
+        g_cf_wren_core_groups = groups;
+        if (!(g_cf.cli_flags & CLI_HOSTED))
             cf_rt_core_prepare_groups(groups, "<wren runtime>");
-        }
     }
     cf_compile_pipeline(out.data);
     g_cf.allow_buffer_growth = saved_growth;

@@ -24,6 +24,7 @@ struct CfGcHeader {
 
 #define CF_GC_SMALL_MAX 512u
 #define CF_GC_GRAN 16u
+#define CF_GC_GRAN_SHIFT 4u
 #define CF_GC_BUCKETS (CF_GC_SMALL_MAX / CF_GC_GRAN)
 
 struct CfGcHeap {
@@ -31,6 +32,7 @@ struct CfGcHeap {
     size_t bytes;
     size_t threshold;
     uint32_t stress;
+    uint32_t collecting;
     CfGcHeader **mark_stack;
     size_t mark_top;
     size_t mark_cap;
@@ -48,11 +50,12 @@ void cfrt_gc_collect(void *heap);
  * slot, link it into the heap list, and only cross into the CORE unit when a
  * collection is due. */
 static inline void *cf_gc_alloc_fast(CfGcHeap *h, size_t payload, uint32_t kind) {
-    if (h->stress || h->bytes > h->threshold) cfrt_gc_collect(h);
+    if (payload > (size_t)-1 - sizeof(CfGcHeader)) abort();
+    if (!h->collecting && (h->stress || h->bytes > h->threshold)) cfrt_gc_collect(h);
     size_t total = payload + sizeof(CfGcHeader);
     CfGcHeader *hdr = 0;
     if (total <= CF_GC_SMALL_MAX) {
-        uint32_t bucket = (uint32_t)((total + CF_GC_GRAN - 1u) >> 4) - 1u;
+        uint32_t bucket = (uint32_t)((total + CF_GC_GRAN - 1u) >> CF_GC_GRAN_SHIFT) - 1u;
         hdr = h->free_lists[bucket];
         if (hdr) {
             h->free_lists[bucket] = hdr->next;

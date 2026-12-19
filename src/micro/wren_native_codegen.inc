@@ -1531,6 +1531,29 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    wrn_prog_nglobals = count;\n"
         "}\n"
         "#endif\n"
+        "typedef struct WrnRtConfig {\n"
+        "    WrnVal **gc_globals;\n"
+        "    int gc_nglobals;\n"
+        "    WrnVal *prog_globals;\n"
+        "    int prog_nglobals;\n"
+        "    const char **sym_names;\n"
+        "    int nsymbols;\n"
+        "    const char *err_file;\n"
+        "    int tostring_sym;\n"
+        "} WrnRtConfig;\n"
+        "static void wrn_rt_configure(const WrnRtConfig *cfg) {\n"
+        "    if (!cfg) return;\n"
+        "    wrn_gc_set_globals(cfg->gc_globals, cfg->gc_nglobals);\n"
+        "#if WRN_PROG_GLOBALS\n"
+        "    wrn_gc_set_prog_globals(cfg->prog_globals, cfg->prog_nglobals);\n"
+        "#endif\n"
+        "    if (cfg->sym_names && cfg->nsymbols > 0) {\n"
+        "        wrn_err_sym_names = cfg->sym_names;\n"
+        "        wrn_err_sym_count = cfg->nsymbols;\n"
+        "    }\n"
+        "    if (cfg->err_file) wrn_err_file = cfg->err_file;\n"
+        "    wrn_tostring_sym = cfg->tostring_sym;\n"
+        "}\n"
         "static void wrn_gc_mark_val(WrnVal v) {\n"
         "    if (v.tag == WRV_OBJ && v.u.obj) cfrt_gc_mark(wrn_gc_heap, v.u.obj);\n"
         "    else if (v.tag == WRV_STR && v.u.str) cfrt_gc_mark(wrn_gc_heap, v.u.str);\n"
@@ -8175,26 +8198,33 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
     mb_puts(out, "    wrn_gc_begin();\n");
     if (g.feat_fiber) mb_puts(out, "    wrn_fiber_init_root();\n");
     mb_puts(out, "    wrn_init_metaclasses();\n");
-    if (wrn_nroots > 0)
-        mb_printf(out, "    wrn_gc_set_globals(wrn_global_roots, %d);\n", wrn_nroots);
-    else
-        mb_puts(out, "    wrn_gc_set_globals(0, 0);\n");
-    if (g.global_array_mode)
-        mb_printf(out, "    wrn_gc_set_prog_globals(wrn_gv, %d);\n", wrn_max_gid + 1);
-    if (info->nsymbols > 0) {
+    if (info->nsymbols > 0)
         mb_puts(out, "    wrn_init_symbols();\n");
-        mb_puts(out, "    wrn_err_sym_names = wrn_all_symbols;\n");
-        mb_printf(out, "    wrn_err_sym_count = %d;\n", info->nsymbols);
+    mb_puts(out, "    WrnRtConfig wrn_cfg;\n");
+    mb_puts(out, "    memset(&wrn_cfg, 0, sizeof(wrn_cfg));\n");
+    if (wrn_nroots > 0) {
+        mb_puts(out, "    wrn_cfg.gc_globals = wrn_global_roots;\n");
+        mb_printf(out, "    wrn_cfg.gc_nglobals = %d;\n", wrn_nroots);
     }
+    if (g.global_array_mode) {
+        mb_puts(out, "    wrn_cfg.prog_globals = wrn_gv;\n");
+        mb_printf(out, "    wrn_cfg.prog_nglobals = %d;\n", wrn_max_gid + 1);
+    }
+    if (info->nsymbols > 0) {
+        mb_puts(out, "    wrn_cfg.sym_names = wrn_all_symbols;\n");
+        mb_printf(out, "    wrn_cfg.nsymbols = %d;\n", info->nsymbols);
+    }
+    mb_puts(out, "    wrn_cfg.err_file = ");
+    wrn_c_string(&g, (program->root && program->root->name)
+                         ? program->root->name : "<unknown>");
+    mb_puts(out, ";\n");
+    mb_printf(out, "    wrn_cfg.tostring_sym = %d;\n", info->tostring_sym);
+    mb_puts(out, "    wrn_rt_configure(&wrn_cfg);\n");
     for (int i = 0; i < program->nclasses; i++) {
         WClass *c = program->classes[i];
         if (c->nmethods > 64)
             mb_printf(out, "    wrn_init_methods_%d();\n", c->id);
     }
-    mb_puts(out, "    wrn_err_file = ");
-    wrn_c_string(&g, (program->root && program->root->name)
-                         ? program->root->name : "<unknown>");
-    mb_puts(out, ";\n");
     if (g.feat_vm) {
         mb_printf(out, "    wrn_vm_register_modules(wrn_vm_modules, %d);\n",
                   program->nmodules);
@@ -8207,7 +8237,6 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
         wrn_c_string_len(&g, g.lits[i], g.lit_lens[i]);
         mb_printf(out, ", %zu);\n", g.lit_lens[i]);
     }
-    mb_printf(out, "    wrn_tostring_sym = %d;\n", info->tostring_sym);
     int root_id = program->root ? program->root->native_id : 0;
     mb_printf(out, "    wrn_mod_state_%d = 1;\n", root_id);
     mb_printf(out, "    wrn_mod_init_%d();\n", root_id);

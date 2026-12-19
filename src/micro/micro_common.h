@@ -93,4 +93,7 @@ void micro_mojo_to_c(const char *src, MicroBuf *out);
 void micro_wren_to_c(const char *src, MicroBuf *out);
 void micro_wren_native_to_c(const char *src, const char *path, MicroBuf *out);
 
+/* CORE capability group mask selected by the most recent wren-native compile. */
+extern uint32_t g_cf_wren_core_groups;
+
 #endif /* MICRO_COMMON_H */

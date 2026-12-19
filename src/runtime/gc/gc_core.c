@@ -52,6 +52,36 @@ void cfrt_gc_set_stress(void *heap, uint32_t on) {
     h->stress = on != 0u;
 }
 
+void cfrt_gc_set_threshold(void *heap, uint64_t bytes) {
+    CfGcHeap *h = cf_gc_heap_of(heap);
+    if (!h) return;
+    if (bytes < 1024u) bytes = 1024u;
+    h->threshold = (size_t)bytes;
+}
+
+void cfrt_gc_destroy(void *heap) {
+    CfGcHeap *h = cf_gc_heap_of(heap);
+    if (!h) return;
+    CfGcHeader *hdr = h->objects;
+    while (hdr) {
+        CfGcHeader *next = hdr->next;
+        if (h->cleanup)
+            h->cleanup(h->trace_ctx, (void *)(hdr + 1), hdr->kind);
+        free(hdr);
+        hdr = next;
+    }
+    for (uint32_t i = 0; i < CF_GC_BUCKETS; i++) {
+        hdr = h->free_lists[i];
+        while (hdr) {
+            CfGcHeader *next = hdr->next;
+            free(hdr);
+            hdr = next;
+        }
+    }
+    free(h->mark_stack);
+    free(h);
+}
+
 void cfrt_gc_mark(void *heap, void *obj) {
     CfGcHeap *h = cf_gc_heap_of(heap);
     if (!h || !obj) return;
@@ -63,7 +93,8 @@ void cfrt_gc_mark(void *heap, void *obj) {
 
 void cfrt_gc_collect(void *heap) {
     CfGcHeap *h = cf_gc_heap_of(heap);
-    if (!h) return;
+    if (!h || h->collecting) return;
+    h->collecting = 1u;
     h->mark_top = 0;
     if (h->root) h->root(h->root_ctx);
     while (h->mark_top > 0u) {
@@ -94,6 +125,7 @@ void cfrt_gc_collect(void *heap) {
     }
     h->threshold = h->bytes * 2u;
     if (h->threshold < 1024u * 1024u) h->threshold = 1024u * 1024u;
+    h->collecting = 0u;
 }
 
 void *cfrt_gc_alloc(void *heap, uint64_t payload, uint32_t kind) {

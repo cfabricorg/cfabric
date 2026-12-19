@@ -1545,11 +1545,12 @@ static int internal_host_link_objects(int kind, void *const *objects, int count,
 static char *core_runtime_text(const char *input, const char *source_text, CfLanguage lang) {
     if (lang == CF_LANG_TS) return cf_rt_core_group_text(CF_RT_GROUP_TS);
     if (lang == CF_LANG_WRENNATIVE) {
-        return cf_rt_core_groups_text((1u << CF_RT_GROUP_GC) |
-                                      (1u << CF_RT_GROUP_FIBER) |
-                                      (1u << CF_RT_GROUP_MAP) |
-                                      (1u << CF_RT_GROUP_STR) |
-                                      (1u << CF_RT_GROUP_IC));
+        extern uint32_t g_cf_wren_core_groups;
+        uint32_t groups = g_cf_wren_core_groups ? g_cf_wren_core_groups
+            : ((1u << CF_RT_GROUP_GC) | (1u << CF_RT_GROUP_FIBER) |
+               (1u << CF_RT_GROUP_MAP) | (1u << CF_RT_GROUP_STR) |
+               (1u << CF_RT_GROUP_IC));
+        return cf_rt_core_groups_text(groups);
     }
     const char *source = source_text;
     if (!source && !(g_cf.cli_flags & CLI_INLINE_CODE)) source = cf_load_source(input);
@@ -1613,11 +1614,12 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
     if (lang == CF_LANG_TS) {
         unit = cf_rt_core_group_text(CF_RT_GROUP_TS);
     } else if (lang == CF_LANG_WRENNATIVE) {
-        unit = cf_rt_core_groups_text((1u << CF_RT_GROUP_GC) |
-                                      (1u << CF_RT_GROUP_FIBER) |
-                                      (1u << CF_RT_GROUP_MAP) |
-                                      (1u << CF_RT_GROUP_STR) |
-                                      (1u << CF_RT_GROUP_IC));
+        extern uint32_t g_cf_wren_core_groups;
+        uint32_t groups = g_cf_wren_core_groups ? g_cf_wren_core_groups
+            : ((1u << CF_RT_GROUP_GC) | (1u << CF_RT_GROUP_FIBER) |
+               (1u << CF_RT_GROUP_MAP) | (1u << CF_RT_GROUP_STR) |
+               (1u << CF_RT_GROUP_IC));
+        unit = cf_rt_core_groups_text(groups);
     } else {
         /* Reuse the translation unit. A pipe cannot be opened a second time. */
         unit = cf_rt_core_unit_text(source);

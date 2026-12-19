@@ -122,6 +122,8 @@ typedef enum {
     CF_RT_CAP_GC_ALLOC,    /* allocate a traced payload object */
     CF_RT_CAP_GC_MARK,     /* mark a payload object from a hook */
     CF_RT_CAP_GC_COLLECT,  /* run a full collection */
+    CF_RT_CAP_GC_SET_THRESHOLD, /* set collection byte threshold */
+    CF_RT_CAP_GC_DESTROY,  /* destroy heap and free all allocations */
     CF_RT_CAP_FIBER_CREATE,/* create a fiber over an owned stack/context */
     CF_RT_CAP_FIBER_RESUME,/* switch into a fiber */
     CF_RT_CAP_FIBER_YIELD, /* switch back to the resumer */

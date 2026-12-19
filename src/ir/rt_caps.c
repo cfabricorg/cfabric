@@ -45,7 +45,11 @@ static const char s_ts_core_prelude[] =
 static const char s_gc_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
     "typedef unsigned long size_t;\n"
+    "#endif\n"
     "typedef _Bool bool;\n"
     "typedef unsigned int uint32_t;\n"
     "typedef unsigned long long uint64_t;\n"
@@ -63,7 +67,11 @@ static const char s_gc_core_unit[] =
 static const char s_fiber_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
     "typedef unsigned long size_t;\n"
+    "#endif\n"
     "typedef _Bool bool;\n"
     "typedef unsigned int uint32_t;\n"
     "typedef unsigned long long uint64_t;\n"
@@ -92,7 +100,11 @@ static const char s_fiber_core_unit[] =
 static const char s_map_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
     "typedef unsigned long size_t;\n"
+    "#endif\n"
     "typedef _Bool bool;\n"
     "typedef unsigned int uint32_t;\n"
     "typedef unsigned long long uint64_t;\n"
@@ -111,7 +123,11 @@ static const char s_map_core_unit[] =
 static const char s_utf8_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
     "typedef unsigned long size_t;\n"
+    "#endif\n"
     "typedef _Bool bool;\n"
     "typedef unsigned int uint32_t;\n"
     "typedef unsigned long long uint64_t;\n"
@@ -125,7 +141,11 @@ static const char s_utf8_core_unit[] =
 static const char s_ic_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
     "typedef unsigned long size_t;\n"
+    "#endif\n"
     "typedef _Bool bool;\n"
     "typedef unsigned int uint32_t;\n"
     "typedef unsigned long long uint64_t;\n"
@@ -1613,6 +1633,28 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .param_ptr  = { 1 },
         .nparams    = 1,
         .summary    = "GC: run a full collection (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_GC,
+    },
+    [CF_RT_CAP_GC_SET_THRESHOLD] = {
+        .name       = "cfrt_gc_set_threshold",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "GC: set collection byte threshold (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_GC,
+    },
+    [CF_RT_CAP_GC_DESTROY] = {
+        .name       = "cfrt_gc_destroy",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "GC: destroy heap and free all allocations (CORE)",
         .verilog_ok = false,
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_GC,

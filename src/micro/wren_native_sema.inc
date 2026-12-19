@@ -2074,7 +2074,8 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
         "bytes", "codePoints", "type", "attributes", "self", "methods",
         "acos", "asin", "atan", "cbrt", "cos", "exp", "fraction",
         "log", "log2", "sin", "sqrt", "tan", "pi", "largest", "smallest",
-        "minSafeInteger", "maxSafeInteger", "name", "supertype"
+        "minSafeInteger", "maxSafeInteger", "name", "supertype",
+        "current", "error"
     };
     static const char *methods[][2] = {
         {"contains", "1"}, {"startsWith", "1"}, {"endsWith", "1"},
@@ -2097,7 +2098,9 @@ static void wrns_intern_builtins(WArena *arena, WrnInfo *info) {
         {"getModuleVariables", "1"},
         {"atan", "1"}, {"clamp", "2"}, {"max", "1"}, {"min", "1"},
         {"pow", "1"}, {"same", "2"}, {"fromString", "1"},
-        {"printAll", "1"}, {"writeAll", "1"}, {"new", "2"}
+        {"printAll", "1"}, {"writeAll", "1"}, {"new", "2"},
+        {"suspend", "0"}, {"try", "0"}, {"try", "1"},
+        {"transfer", "0"}, {"transfer", "1"}, {"transferError", "1"}
     };
     static const char *binops[] = {
         "+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!=",
