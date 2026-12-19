@@ -1911,6 +1911,28 @@ def test_direct_ir():
     assert "mutable slice" in err, err
 
 
+def test_generic_impl_instantiation():
+    run_rs("""
+        struct Pair<T> { a: T, b: T }
+        impl<T> Pair<T> {
+            fn new(a: T, b: T) -> Self {
+                Self { a: a, b: b }
+            }
+            fn first(&self) -> T {
+                self.a
+            }
+            fn second(&self) -> T {
+                self.b
+            }
+        }
+        fn main() -> i32 {
+            let p: Pair<i32> = Pair::<i32>::new(12, 30);
+            println!("{}", p.first() + p.second());
+            0
+        }
+    """, expect_out="42")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -1945,6 +1967,7 @@ def main():
     test_array_trait_impl_parse()
     test_macro_rules_nested_parens()
     test_use_core_and_alloc_imports()
+    test_generic_impl_instantiation()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

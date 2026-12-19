@@ -69,6 +69,31 @@ static const RsTypeParam *s_active_tps = NULL;
 static size_t s_active_tp_count = 0;
 
 typedef struct {
+    int struct_id;
+    RsTypeParam tps[4];
+    size_t tp_count;
+    RsParser body_start;
+    int module_id;
+    bool active;
+} RsGenericImplTpl;
+
+static RsGenericImplTpl s_generic_impls[64];
+static size_t s_generic_impl_count = 0;
+
+static bool s_active_subst = false;
+static RsTypeKind s_active_subst_types[4];
+static int s_active_subst_sids[4];
+static size_t s_active_subst_consts[4];
+
+static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len);
+static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
+                                      const char *inst_name, size_t inst_len,
+                                      const RsTypeKind *args,
+                                      const int *arg_sids,
+                                      const size_t *const_args,
+                                      size_t arg_count);
+
+typedef struct {
     const char *name;
     size_t name_len;
     RsTypeKind type;
@@ -210,6 +235,8 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
     }
     int idx = (int)mod->struct_count;
     push_struct(mod, inst);
+    instantiate_generic_impls(mod, tpl_sid, inst.name, inst.name_len,
+                              args, arg_sids, const_args, arg_count);
     return idx;
 }
 
@@ -385,6 +412,10 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
             if (!s_active_tps[i].is_const &&
                 s_active_tps[i].len == id.text_len &&
                 memcmp(s_active_tps[i].name, id.text, id.text_len) == 0) {
+                if (s_active_subst) {
+                    if (out_struct_id) *out_struct_id = s_active_subst_sids[i];
+                    return s_active_subst_types[i];
+                }
                 if (match(p, RS_TOK_COLONCOLON)) {
                     while (cur(p)->kind == RS_TOK_ID) {
                         advance(p);
@@ -441,7 +472,7 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
             advance(p);
         }
     }
-    if (s_active_tps && s_active_tp_count > 0 && path.count == 1 &&
+    if (s_active_tps && s_active_tp_count > 0 && !s_active_subst && path.count == 1 &&
         !(g_cf.cli_flags & CLI_VERILOG) &&
         (mg_text_eq(path.segs[0], path.lens[0], "Vec") ||
          mg_text_eq(path.segs[0], path.lens[0], "Drain") ||
@@ -456,7 +487,7 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         if (out_struct_id) *out_struct_id = -1;
         return RS_TY_INFER;
     }
-    if (s_active_tps && s_active_tp_count > 0 && path.count >= 2 &&
+    if (s_active_tps && s_active_tp_count > 0 && !s_active_subst && path.count >= 2 &&
         (mg_text_eq(path.segs[0], path.lens[0], "core") ||
          mg_text_eq(path.segs[0], path.lens[0], "slice") ||
          (mg_text_eq(path.segs[0], path.lens[0], "alloc") &&
@@ -3200,7 +3231,29 @@ static void parse_impl(RsParser *p) {
         }
         if (cur(p)->kind != RS_TOK_FOR) {
             if (impl_tp_count > 0) {
-                /* Uninstantiated inherent generic impl (e.g. impl<A: Array> ArrayVec<A>). */
+                /* Store inherent generic impl (e.g. impl<T> Pair<T> { ... }) for on-demand instantiation. */
+                if (cur(p)->kind == RS_TOK_LBRACE &&
+                    s_generic_impl_count < sizeof(s_generic_impls) / sizeof(s_generic_impls[0])) {
+                    RsMgResolved target;
+                    char err[192];
+                    err[0] = '\0';
+                    int trc = mg_lookup_path(s_parse_module_id, first_path.segs,
+                                             first_path.lens, first_path.count,
+                                             &target, err, sizeof(err));
+                    if (trc > 0 && target.kind == RS_MG_ITEM_STRUCT) {
+                        int gsid = rs_find_struct(p->mod, target.mangled, target.mlen);
+                        if (gsid >= 0 &&
+                            p->mod->structs[gsid].type_param_count == impl_tp_count) {
+                            RsGenericImplTpl *tpl = &s_generic_impls[s_generic_impl_count++];
+                            tpl->struct_id = gsid;
+                            memcpy(tpl->tps, impl_tps, impl_tp_count * sizeof(RsTypeParam));
+                            tpl->tp_count = impl_tp_count;
+                            tpl->body_start = *p;
+                            tpl->module_id = s_parse_module_id;
+                            tpl->active = false;
+                        }
+                    }
+                }
                 skip_parser_item_tail(p);
                 return;
             }
@@ -3347,6 +3400,10 @@ static void parse_impl(RsParser *p) {
             .span = itok.span
         });
     }
+    parse_impl_body(p, tname_ptr, tname_len);
+}
+
+static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len) {
     const char *saved_self_name = s_impl_self_name;
     size_t saved_self_len = s_impl_self_len;
     size_t saved_assoc_count = s_impl_assoc_count;
@@ -3428,6 +3485,58 @@ static void parse_impl(RsParser *p) {
     s_impl_self_name = saved_self_name;
     s_impl_self_len = saved_self_len;
     s_impl_assoc_count = saved_assoc_count;
+}
+
+static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len);
+static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
+                                      const char *inst_name, size_t inst_len,
+                                      const RsTypeKind *args,
+                                      const int *arg_sids,
+                                      const size_t *const_args,
+                                      size_t arg_count) {
+    for (size_t i = 0; i < s_generic_impl_count; i++) {
+        RsGenericImplTpl *tpl = &s_generic_impls[i];
+        if (tpl->struct_id != tpl_sid || tpl->active) continue;
+        if (tpl->tp_count != arg_count) continue;
+
+        tpl->active = true;
+        const RsTypeParam *saved_tps = s_active_tps;
+        size_t saved_tp_count = s_active_tp_count;
+        bool saved_subst = s_active_subst;
+        RsTypeKind saved_stypes[4];
+        int saved_ssids[4];
+        size_t saved_sconsts[4];
+        memcpy(saved_stypes, s_active_subst_types, sizeof(saved_stypes));
+        memcpy(saved_ssids, s_active_subst_sids, sizeof(saved_ssids));
+        memcpy(saved_sconsts, s_active_subst_consts, sizeof(saved_sconsts));
+        int saved_module = s_parse_module_id;
+        size_t saved_locals = s_parse_local_count;
+
+        s_active_tps = tpl->tps;
+        s_active_tp_count = tpl->tp_count;
+        s_active_subst = true;
+        for (size_t k = 0; k < arg_count; k++) {
+            s_active_subst_types[k] = args[k];
+            s_active_subst_sids[k] = arg_sids[k];
+            s_active_subst_consts[k] = const_args ? const_args[k] : 0;
+        }
+        s_parse_module_id = tpl->module_id;
+        s_parse_local_count = 0;
+
+        RsParser ip = tpl->body_start;
+        ip.mod = mod;
+        parse_impl_body(&ip, inst_name, inst_len);
+
+        s_parse_local_count = saved_locals;
+        s_parse_module_id = saved_module;
+        memcpy(s_active_subst_consts, saved_sconsts, sizeof(saved_sconsts));
+        memcpy(s_active_subst_sids, saved_ssids, sizeof(saved_ssids));
+        memcpy(s_active_subst_types, saved_stypes, sizeof(saved_stypes));
+        s_active_subst = saved_subst;
+        s_active_tp_count = saved_tp_count;
+        s_active_tps = saved_tps;
+        tpl->active = false;
+    }
 }
 
 static void push_fn(RsModule *mod, RsFn fn) {
@@ -4075,6 +4184,8 @@ static void reset_parse_state(void) {
     s_type_alias_count = 0;
     s_impl_self_name = NULL;
     s_impl_self_len = 0;
+    s_generic_impl_count = 0;
+    s_active_subst = false;
 }
 
 static void parse_module_tree(RsModule *mod, int module_id) {
