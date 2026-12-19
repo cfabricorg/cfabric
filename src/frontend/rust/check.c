@@ -1123,8 +1123,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     case RS_EXPR_BORROW: {
         check_expr(ctx, e->u.borrow.expr);
         const RsExpr *v = e->u.borrow.expr;
-        if (v->type != RS_TY_ARRAY && v->type != RS_TY_SLICE)
-            cf_micro_diag_error_at(e->span.line, e->span.col, "borrow '&' is currently supported for arrays/slices");
+        if (v->type != RS_TY_ARRAY && v->type != RS_TY_SLICE) {
+            e->type = RS_TY_PTR;
+            e->elem_type = v->type;
+            e->elem_struct_id = v->struct_id;
+            e->struct_id = rs_intern_ptr(ctx->mod, v->type, v->struct_id, e->u.borrow.is_mut);
+            break;
+        }
         e->type = RS_TY_SLICE;
         e->elem_type = v->elem_type;
         e->elem_struct_id = v->elem_struct_id;
