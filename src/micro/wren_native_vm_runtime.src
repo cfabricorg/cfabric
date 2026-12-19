@@ -709,13 +709,6 @@ static void r_lex_all(const char *src, size_t srclen, int start_line,
 /* ----------------------------------------------------------------- AST -- */
 
 typedef enum {
-    ROP_ADD, ROP_SUB, ROP_MUL, ROP_DIV, ROP_MOD,
-    ROP_BITAND, ROP_BITOR, ROP_BITXOR, ROP_SHL, ROP_SHR,
-    ROP_EQ, ROP_NE, ROP_LT, ROP_LE, ROP_GT, ROP_GE,
-    ROP_AND, ROP_OR, ROP_IS, ROP_RANGE, ROP_RANGE_EXCL
-} ROp;
-
-typedef enum {
     RE_NULL = 0, RE_NUM, RE_BOOL, RE_STRING, RE_THIS, RE_VAR, RE_FIELD,
     RE_SUPER, RE_ASSIGN, RE_COMPOUND, RE_BINARY, RE_UNARY, RE_TERNARY,
     RE_MEMBER, RE_CALL, RE_LIST, RE_MAP, RE_INDEX, RE_FN
@@ -2500,30 +2493,6 @@ static WrnVal wrn_vm_run_proto(WrnProto *proto, WrnVal self, WrnEnv *capture_env
                                int method_kind, int is_static,
                                WrnModuleRt *module, int argc, WrnVal *argv);
 
-static WrnVal r_apply_binop(int op, WrnVal a, WrnVal b) {
-    switch (op) {
-        case ROP_ADD: return wrn_add(a, b);
-        case ROP_SUB: return wrn_sub(a, b);
-        case ROP_MUL: return wrn_mul(a, b);
-        case ROP_DIV: return wrn_div(a, b);
-        case ROP_MOD: return wrn_mod(a, b);
-        case ROP_EQ: return wrn_eq(a, b);
-        case ROP_NE: return wrn_ne(a, b);
-        case ROP_LT: return wrn_lt(a, b);
-        case ROP_LE: return wrn_le(a, b);
-        case ROP_GT: return wrn_gt(a, b);
-        case ROP_GE: return wrn_ge(a, b);
-        case ROP_IS: return wrn_is(a, b);
-        case ROP_BITAND: return wrn_bitand(a, b);
-        case ROP_BITOR: return wrn_bitor(a, b);
-        case ROP_BITXOR: return wrn_bitxor(a, b);
-        case ROP_SHL: return wrn_shl(a, b);
-        case ROP_SHR: return wrn_shr(a, b);
-        case ROP_RANGE: return wrn_range_incl(a, b);
-        case ROP_RANGE_EXCL: return wrn_range_excl(a, b);
-        default: wrn_fail("unsupported binary operator"); return wrn_null();
-    }
-}
 
 static WrnVal r_vm_call(WrnVal recv, int sym, int argc, WrnVal *args) {
     static WrnIC r_ic[32];
@@ -2765,20 +2734,6 @@ static WrnVal r_super_named_getter(WrnVmFrame *f, const char *name) {
 }
 
 /* ------------------------------------------------- compact runtime bytecode */
-enum {
-    RB_OP_CONST_NUM = 1, RB_OP_CONST_BOOL, RB_OP_CONST_NULL, RB_OP_CONST_STR,
-    RB_OP_THIS, RB_OP_VAR, RB_OP_STORE_VAR, RB_OP_SET_MODULE,
-    RB_OP_GET_FIELD, RB_OP_STORE_FIELD, RB_OP_GET_PROPERTY, RB_OP_SET_PROPERTY,
-    RB_OP_SUPER_VALUE, RB_OP_SUPER_PROPERTY, RB_OP_GET_INDEX, RB_OP_SET_INDEX,
-    RB_OP_INDEX_COMPOUND, RB_OP_LIST, RB_OP_MAP,
-    RB_OP_BINOP, RB_OP_UNARY, RB_OP_TOBOOL, RB_OP_DUP, RB_OP_POP, RB_OP_SWAP,
-    RB_OP_JMP, RB_OP_JZ, RB_OP_JT, RB_OP_TRUTHY_JZ,
-    RB_OP_CALL_METHOD, RB_OP_CALL_BARE, RB_OP_CALL_SUPER,
-    RB_OP_CALL_SUPER_SELF, RB_OP_CALL_VALUE,
-    RB_OP_CLOSURE, RB_OP_ENV_PUSH, RB_OP_ENV_POP, RB_OP_DEFINE,
-    RB_OP_ITERATE, RB_OP_ITERATOR_VALUE, RB_OP_RANGE_INCL, RB_OP_RANGE_EXCL,
-    RB_OP_CLASS, RB_OP_RETURN
-};
 
 typedef struct RBcLoop {
     int *breaks; int nb, cb;
@@ -2842,59 +2797,59 @@ static void r_bc_compile_expr(RBcBuild *g, RExpr *e);
 static void r_bc_compile_stmt(RBcBuild *g, RStmt *st);
 
 static void r_bc_compile_expr(RBcBuild *g, RExpr *e) {
-    if (!e) { r_bc_e(g, RB_OP_CONST_NULL); return; }
+    if (!e) { r_bc_e(g, WRN_OP_CONST_NULL); return; }
     switch (e->kind) {
         case RE_NULL:
-            r_bc_e(g, RB_OP_CONST_NULL);
+            r_bc_e(g, WRN_OP_CONST_NULL);
             return;
         case RE_NUM:
-            r_bc_d(g, RB_OP_CONST_NUM, e->as.num);
+            r_bc_d(g, WRN_OP_CONST_NUM, e->as.num);
             return;
         case RE_BOOL:
-            r_bc_a(g, RB_OP_CONST_BOOL, e->as.bval ? 1 : 0);
+            r_bc_a(g, WRN_OP_CONST_BOOL, e->as.bval ? 1 : 0);
             return;
         case RE_STRING:
-            r_bc_s(g, RB_OP_CONST_STR, e->as.str ? e->as.str : "");
+            r_bc_s(g, WRN_OP_CONST_STR, e->as.str ? e->as.str : "");
             return;
         case RE_THIS:
-            r_bc_e(g, RB_OP_THIS);
+            r_bc_e(g, WRN_OP_THIS);
             return;
         case RE_VAR:
-            r_bc_s(g, RB_OP_VAR, e->as.name);
+            r_bc_s(g, WRN_OP_VAR, e->as.name);
             return;
         case RE_FIELD:
-            r_bc_s(g, RB_OP_GET_FIELD, e->as.name);
+            r_bc_s(g, WRN_OP_GET_FIELD, e->as.name);
             return;
         case RE_SUPER:
-            r_bc_e(g, RB_OP_SUPER_VALUE);
+            r_bc_e(g, WRN_OP_SUPER_VALUE);
             return;
         case RE_UNARY:
             r_bc_compile_expr(g, e->as.unary.operand);
-            r_bc_a(g, RB_OP_UNARY, e->as.unary.op);
+            r_bc_a(g, WRN_OP_UNARY, e->as.unary.op);
             return;
         case RE_BINARY: {
             int op = e->as.binary.op;
             if (op == ROP_AND || op == ROP_OR) {
                 r_bc_compile_expr(g, e->as.binary.left);
-                r_bc_e(g, RB_OP_TOBOOL);
-                r_bc_e(g, RB_OP_DUP);
-                int j = r_bc_jump(g, op == ROP_AND ? RB_OP_JZ : RB_OP_JT);
-                r_bc_e(g, RB_OP_POP);
+                r_bc_e(g, WRN_OP_TOBOOL);
+                r_bc_e(g, WRN_OP_DUP);
+                int j = r_bc_jump(g, op == ROP_AND ? WRN_OP_JZ : WRN_OP_JT);
+                r_bc_e(g, WRN_OP_POP);
                 r_bc_compile_expr(g, e->as.binary.right);
-                r_bc_e(g, RB_OP_TOBOOL);
+                r_bc_e(g, WRN_OP_TOBOOL);
                 r_bc_patch(g, j);
                 return;
             }
             r_bc_compile_expr(g, e->as.binary.left);
             r_bc_compile_expr(g, e->as.binary.right);
-            r_bc_a(g, RB_OP_BINOP, op);
+            r_bc_a(g, WRN_OP_BINOP, op);
             return;
         }
         case RE_TERNARY: {
             r_bc_compile_expr(g, e->as.ternary.cond);
-            int jz = r_bc_jump(g, RB_OP_JZ);
+            int jz = r_bc_jump(g, WRN_OP_JZ);
             r_bc_compile_expr(g, e->as.ternary.then_e);
-            int jmp = r_bc_jump(g, RB_OP_JMP);
+            int jmp = r_bc_jump(g, WRN_OP_JMP);
             r_bc_patch(g, jz);
             r_bc_compile_expr(g, e->as.ternary.else_e);
             r_bc_patch(g, jmp);
@@ -2907,44 +2862,44 @@ static void r_bc_compile_expr(RBcBuild *g, RExpr *e) {
             int compound = e->kind == RE_COMPOUND;
             if (t->kind == RE_VAR) {
                 if (compound) {
-                    r_bc_s(g, RB_OP_VAR, t->as.name);
+                    r_bc_s(g, WRN_OP_VAR, t->as.name);
                     r_bc_compile_expr(g, e->as.assign.value);
-                    r_bc_a(g, RB_OP_BINOP, op);
+                    r_bc_a(g, WRN_OP_BINOP, op);
                 } else {
                     r_bc_compile_expr(g, e->as.assign.value);
                 }
-                r_bc_s(g, RB_OP_STORE_VAR, t->as.name);
+                r_bc_s(g, WRN_OP_STORE_VAR, t->as.name);
             } else if (t->kind == RE_FIELD) {
                 if (compound) {
-                    r_bc_s(g, RB_OP_GET_FIELD, t->as.name);
+                    r_bc_s(g, WRN_OP_GET_FIELD, t->as.name);
                     r_bc_compile_expr(g, e->as.assign.value);
-                    r_bc_a(g, RB_OP_BINOP, op);
+                    r_bc_a(g, WRN_OP_BINOP, op);
                 } else {
                     r_bc_compile_expr(g, e->as.assign.value);
                 }
-                r_bc_s(g, RB_OP_STORE_FIELD, t->as.name);
+                r_bc_s(g, WRN_OP_STORE_FIELD, t->as.name);
             } else if (t->kind == RE_MEMBER) {
                 if (t->as.member.obj && t->as.member.obj->kind == RE_SUPER) {
-                    r_bc_e(g, RB_OP_THIS);
+                    r_bc_e(g, WRN_OP_THIS);
                     if (compound) {
-                        r_bc_s(g, RB_OP_SUPER_PROPERTY, t->as.member.name);
+                        r_bc_s(g, WRN_OP_SUPER_PROPERTY, t->as.member.name);
                         r_bc_compile_expr(g, e->as.assign.value);
-                        r_bc_a(g, RB_OP_BINOP, op);
+                        r_bc_a(g, WRN_OP_BINOP, op);
                     } else {
                         r_bc_compile_expr(g, e->as.assign.value);
                     }
                 } else {
                     r_bc_compile_expr(g, t->as.member.obj);
                     if (compound) {
-                        r_bc_e(g, RB_OP_DUP);
-                        r_bc_s(g, RB_OP_GET_PROPERTY, t->as.member.name);
+                        r_bc_e(g, WRN_OP_DUP);
+                        r_bc_s(g, WRN_OP_GET_PROPERTY, t->as.member.name);
                         r_bc_compile_expr(g, e->as.assign.value);
-                        r_bc_a(g, RB_OP_BINOP, op);
+                        r_bc_a(g, WRN_OP_BINOP, op);
                     } else {
                         r_bc_compile_expr(g, e->as.assign.value);
                     }
                 }
-                r_bc_s(g, RB_OP_SET_PROPERTY, t->as.member.name);
+                r_bc_s(g, WRN_OP_SET_PROPERTY, t->as.member.name);
             } else if (t->kind == RE_INDEX) {
                 int n = t->as.index.nindices;
                 r_bc_compile_expr(g, t->as.index.obj);
@@ -2952,9 +2907,9 @@ static void r_bc_compile_expr(RBcBuild *g, RExpr *e) {
                     r_bc_compile_expr(g, t->as.index.indices[i]);
                 r_bc_compile_expr(g, e->as.assign.value);
                 if (compound)
-                    r_bc_ab(g, RB_OP_INDEX_COMPOUND, n, op);
+                    r_bc_ab(g, WRN_OP_INDEX_COMPOUND, n, op);
                 else
-                    r_bc_a(g, RB_OP_SET_INDEX, n);
+                    r_bc_a(g, WRN_OP_SET_INDEX, n);
             } else {
                 wrn_fail("left side of assignment is not assignable");
             }
@@ -2962,10 +2917,10 @@ static void r_bc_compile_expr(RBcBuild *g, RExpr *e) {
         }
         case RE_MEMBER:
             if (e->as.member.obj && e->as.member.obj->kind == RE_SUPER) {
-                r_bc_s(g, RB_OP_SUPER_PROPERTY, e->as.member.name);
+                r_bc_s(g, WRN_OP_SUPER_PROPERTY, e->as.member.name);
             } else {
                 r_bc_compile_expr(g, e->as.member.obj);
-                r_bc_s(g, RB_OP_GET_PROPERTY, e->as.member.name);
+                r_bc_s(g, WRN_OP_GET_PROPERTY, e->as.member.name);
             }
             return;
         case RE_INDEX: {
@@ -2973,24 +2928,24 @@ static void r_bc_compile_expr(RBcBuild *g, RExpr *e) {
             r_bc_compile_expr(g, e->as.index.obj);
             for (int i = 0; i < n; i++)
                 r_bc_compile_expr(g, e->as.index.indices[i]);
-            r_bc_a(g, RB_OP_GET_INDEX, n);
+            r_bc_a(g, WRN_OP_GET_INDEX, n);
             return;
         }
         case RE_LIST:
             for (int i = 0; i < e->as.list.count; i++)
                 r_bc_compile_expr(g, e->as.list.items[i]);
-            r_bc_a(g, RB_OP_LIST, e->as.list.count);
+            r_bc_a(g, WRN_OP_LIST, e->as.list.count);
             return;
         case RE_MAP:
             for (int i = 0; i < e->as.map.count; i++) {
                 r_bc_compile_expr(g, e->as.map.keys[i]);
                 r_bc_compile_expr(g, e->as.map.vals[i]);
             }
-            r_bc_a(g, RB_OP_MAP, e->as.map.count);
+            r_bc_a(g, WRN_OP_MAP, e->as.map.count);
             return;
         case RE_FN:
             r_bc_compile_proto(e->as.fn, e->as.fn->body);
-            r_bc_p(g, RB_OP_CLOSURE, e->as.fn);
+            r_bc_p(g, WRN_OP_CLOSURE, e->as.fn);
             return;
         case RE_CALL: {
             RExpr *callee = e->as.call.callee;
@@ -2999,26 +2954,26 @@ static void r_bc_compile_expr(RBcBuild *g, RExpr *e) {
                 if (callee->as.member.obj && callee->as.member.obj->kind == RE_SUPER) {
                     for (int i = 0; i < argc; i++)
                         r_bc_compile_expr(g, e->as.call.args[i]);
-                    r_bc_as(g, RB_OP_CALL_SUPER, argc, callee->as.member.name);
+                    r_bc_as(g, WRN_OP_CALL_SUPER, argc, callee->as.member.name);
                 } else {
                     r_bc_compile_expr(g, callee->as.member.obj);
                     for (int i = 0; i < argc; i++)
                         r_bc_compile_expr(g, e->as.call.args[i]);
-                    r_bc_as(g, RB_OP_CALL_METHOD, argc, callee->as.member.name);
+                    r_bc_as(g, WRN_OP_CALL_METHOD, argc, callee->as.member.name);
                 }
             } else if (callee && callee->kind == RE_SUPER) {
                 for (int i = 0; i < argc; i++)
                     r_bc_compile_expr(g, e->as.call.args[i]);
-                r_bc_a(g, RB_OP_CALL_SUPER_SELF, argc);
+                r_bc_a(g, WRN_OP_CALL_SUPER_SELF, argc);
             } else if (callee && callee->kind == RE_VAR) {
                 for (int i = 0; i < argc; i++)
                     r_bc_compile_expr(g, e->as.call.args[i]);
-                r_bc_as(g, RB_OP_CALL_BARE, argc, callee->as.name);
+                r_bc_as(g, WRN_OP_CALL_BARE, argc, callee->as.name);
             } else {
                 r_bc_compile_expr(g, callee);
                 for (int i = 0; i < argc; i++)
                     r_bc_compile_expr(g, e->as.call.args[i]);
-                r_bc_a(g, RB_OP_CALL_VALUE, argc);
+                r_bc_a(g, WRN_OP_CALL_VALUE, argc);
             }
             return;
         }
@@ -3035,30 +2990,30 @@ static void r_bc_compile_stmt(RBcBuild *g, RStmt *st) {
     if (!st) return;
     switch (st->kind) {
         case RST_BLOCK:
-            r_bc_e(g, RB_OP_ENV_PUSH);
+            r_bc_e(g, WRN_OP_ENV_PUSH);
             g->depth++;
             for (int i = 0; i < st->as.block.n; i++)
                 r_bc_compile_stmt(g, st->as.block.items[i]);
-            r_bc_a(g, RB_OP_ENV_POP, 1);
+            r_bc_a(g, WRN_OP_ENV_POP, 1);
             g->depth--;
             return;
         case RST_VAR:
             r_bc_compile_expr(g, st->as.var.init);
             if (st->as.var.is_module_var)
-                r_bc_s(g, RB_OP_SET_MODULE, st->as.var.name);
+                r_bc_s(g, WRN_OP_SET_MODULE, st->as.var.name);
             else
-                r_bc_s(g, RB_OP_DEFINE, st->as.var.name);
+                r_bc_s(g, WRN_OP_DEFINE, st->as.var.name);
             return;
         case RST_EXPR:
             r_bc_compile_expr(g, st->as.expr.expr);
-            r_bc_e(g, RB_OP_POP);
+            r_bc_e(g, WRN_OP_POP);
             return;
         case RST_IF: {
             r_bc_compile_expr(g, st->as.ifs.cond);
-            int jz = r_bc_jump(g, RB_OP_JZ);
+            int jz = r_bc_jump(g, WRN_OP_JZ);
             r_bc_compile_stmt(g, st->as.ifs.then_s);
             if (st->as.ifs.else_s) {
-                int jmp = r_bc_jump(g, RB_OP_JMP);
+                int jmp = r_bc_jump(g, WRN_OP_JMP);
                 r_bc_patch(g, jz);
                 r_bc_compile_stmt(g, st->as.ifs.else_s);
                 r_bc_patch(g, jmp);
@@ -3070,7 +3025,7 @@ static void r_bc_compile_stmt(RBcBuild *g, RStmt *st) {
         case RST_WHILE: {
             int start = g->p->nins;
             r_bc_compile_expr(g, st->as.whiles.cond);
-            int jz = r_bc_jump(g, RB_OP_JZ);
+            int jz = r_bc_jump(g, WRN_OP_JZ);
             if (g->loop_sp >= 32) wrn_fail("too many nested loops");
             RBcLoop *loop = &g->loops[g->loop_sp++];
             memset(loop, 0, sizeof(*loop));
@@ -3080,7 +3035,7 @@ static void r_bc_compile_stmt(RBcBuild *g, RStmt *st) {
             r_bc_compile_stmt(g, st->as.whiles.body);
             for (int i = 0; i < loop->nc; i++)
                 g->p->ins[loop->conts[i]].a = start;
-            int back = r_bc_a(g, RB_OP_JMP, start);
+            int back = r_bc_a(g, WRN_OP_JMP, start);
             (void)back;
             int end = g->p->nins;
             g->p->ins[jz].a = end;
@@ -3098,28 +3053,28 @@ static void r_bc_compile_stmt(RBcBuild *g, RStmt *st) {
             } else {
                 r_bc_compile_expr(g, st->as.fors.start);
                 r_bc_compile_expr(g, st->as.fors.end);
-                r_bc_a(g, st->as.fors.exclusive ? RB_OP_RANGE_EXCL : RB_OP_RANGE_INCL, 0);
+                r_bc_a(g, st->as.fors.exclusive ? WRN_OP_RANGE_EXCL : WRN_OP_RANGE_INCL, 0);
             }
-            r_bc_e(g, RB_OP_ENV_PUSH);
+            r_bc_e(g, WRN_OP_ENV_PUSH);
             g->depth++;
-            r_bc_s(g, RB_OP_DEFINE, srcname);
-            r_bc_e(g, RB_OP_CONST_NULL);
-            r_bc_s(g, RB_OP_DEFINE, itname);
+            r_bc_s(g, WRN_OP_DEFINE, srcname);
+            r_bc_e(g, WRN_OP_CONST_NULL);
+            r_bc_s(g, WRN_OP_DEFINE, itname);
             int control_depth = g->depth;
             int check = g->p->nins;
-            r_bc_s(g, RB_OP_VAR, srcname);
-            r_bc_s(g, RB_OP_VAR, itname);
-            r_bc_e(g, RB_OP_ITERATE);
-            r_bc_e(g, RB_OP_DUP);
-            r_bc_s(g, RB_OP_STORE_VAR, itname);
-            r_bc_e(g, RB_OP_POP);
-            int jz = r_bc_jump(g, RB_OP_TRUTHY_JZ);
-            r_bc_e(g, RB_OP_ENV_PUSH);
+            r_bc_s(g, WRN_OP_VAR, srcname);
+            r_bc_s(g, WRN_OP_VAR, itname);
+            r_bc_e(g, WRN_OP_ITERATE);
+            r_bc_e(g, WRN_OP_DUP);
+            r_bc_s(g, WRN_OP_STORE_VAR, itname);
+            r_bc_e(g, WRN_OP_POP);
+            int jz = r_bc_jump(g, WRN_OP_TRUTHY_JZ);
+            r_bc_e(g, WRN_OP_ENV_PUSH);
             g->depth++;
-            r_bc_s(g, RB_OP_VAR, srcname);
-            r_bc_s(g, RB_OP_VAR, itname);
-            r_bc_e(g, RB_OP_ITERATOR_VALUE);
-            r_bc_s(g, RB_OP_DEFINE, st->as.fors.name);
+            r_bc_s(g, WRN_OP_VAR, srcname);
+            r_bc_s(g, WRN_OP_VAR, itname);
+            r_bc_e(g, WRN_OP_ITERATOR_VALUE);
+            r_bc_s(g, WRN_OP_DEFINE, st->as.fors.name);
             if (g->loop_sp >= 32) wrn_fail("too many nested loops");
             RBcLoop *loop = &g->loops[g->loop_sp++];
             memset(loop, 0, sizeof(*loop));
@@ -3127,12 +3082,12 @@ static void r_bc_compile_stmt(RBcBuild *g, RStmt *st) {
             loop->cont_depth = control_depth;
             loop->cont_target = check;
             r_bc_compile_stmt(g, st->as.fors.body);
-            r_bc_a(g, RB_OP_ENV_POP, 1);
+            r_bc_a(g, WRN_OP_ENV_POP, 1);
             g->depth--;
-            r_bc_a(g, RB_OP_JMP, check);
+            r_bc_a(g, WRN_OP_JMP, check);
             int pop_end = g->p->nins;
             g->p->ins[jz].a = pop_end;
-            r_bc_a(g, RB_OP_ENV_POP, 1);
+            r_bc_a(g, WRN_OP_ENV_POP, 1);
             g->depth--;
             int end = g->p->nins;
             for (int i = 0; i < loop->nc; i++)
@@ -3150,8 +3105,8 @@ static void r_bc_compile_stmt(RBcBuild *g, RStmt *st) {
             int target = st->kind == RST_BREAK ? loop->break_depth : loop->cont_depth;
             int pops = g->depth - target;
             if (pops > 0)
-                r_bc_a(g, RB_OP_ENV_POP, pops);
-            int j = r_bc_jump(g, RB_OP_JMP);
+                r_bc_a(g, WRN_OP_ENV_POP, pops);
+            int j = r_bc_jump(g, WRN_OP_JMP);
             if (st->kind == RST_BREAK)
                 r_bc_loop_add(&loop->breaks, &loop->nb, &loop->cb, j);
             else
@@ -3160,8 +3115,8 @@ static void r_bc_compile_stmt(RBcBuild *g, RStmt *st) {
         }
         case RST_RETURN:
             if (st->as.ret) r_bc_compile_expr(g, st->as.ret);
-            else r_bc_e(g, RB_OP_CONST_NULL);
-            r_bc_e(g, RB_OP_RETURN);
+            else r_bc_e(g, WRN_OP_CONST_NULL);
+            r_bc_e(g, WRN_OP_RETURN);
             return;
         case RST_CLASS: {
             RClassDecl *decl = st->as.cls;
@@ -3172,7 +3127,7 @@ static void r_bc_compile_stmt(RBcBuild *g, RStmt *st) {
                         r_bc_compile_proto(rm->proto, rm->proto->body);
                 }
             }
-            r_bc_p(g, RB_OP_CLASS, decl);
+            r_bc_p(g, WRN_OP_CLASS, decl);
             return;
         }
         case RST_IMPORT:

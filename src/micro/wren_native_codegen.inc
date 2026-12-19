@@ -318,26 +318,46 @@ static int wrn_sym_id(WrnInfo *info, const char *key) {
     return -1;
 }
 
-/* ------------------------------------------- compact deopt bytecode */
-enum {
-    WRBC_NOP = 0, WRBC_CONST = 1, WRBC_PUSH_LOCAL = 2, WRBC_STORE_LOCAL = 3,
-    WRBC_PUSH_FIELD = 4, WRBC_STORE_FIELD = 5, WRBC_DUP = 6, WRBC_POP = 7,
-    WRBC_SWAP = 8, WRBC_ADD = 9, WRBC_SUB = 10, WRBC_MUL = 11,
-    WRBC_DIV = 12, WRBC_MOD = 13, WRBC_EQ = 14, WRBC_NE = 15,
-    WRBC_LT = 16, WRBC_LE = 17, WRBC_GT = 18, WRBC_GE = 19,
-    WRBC_NEG = 20, WRBC_NOT = 21, WRBC_BITNOT = 22, WRBC_TOBOOL = 23,
-    WRBC_JMP = 24, WRBC_JZ = 25, WRBC_JT = 26, WRBC_JZ_TRUTHY = 27,
-    WRBC_CALL = 28, WRBC_RETURN = 29, WRBC_RANGE_INCL = 30,
-    WRBC_RANGE_EXCL = 31, WRBC_ITERATE = 32, WRBC_ITERATOR_VALUE = 33,
-    WRBC_BITAND = 34, WRBC_BITOR = 35, WRBC_BITXOR = 36, WRBC_SHL = 37,
-    WRBC_SHR = 38
+/* Shared bytecode opcode set used by the generated dynamic meta VM and the
+ * compact numeric deopt prototypes.  One instruction model (WrnBcInsn) and
+ * one switch dispatch execute both streams. */
+#define WRN_BC_OP_LIST(X) \
+    X(NOP) X(CONST_NUM) X(CONST_BOOL) X(CONST_NULL) X(CONST_STR) \
+    X(THIS) X(VAR) X(STORE_VAR) X(SET_MODULE) \
+    X(GET_FIELD) X(STORE_FIELD) X(GET_PROPERTY) X(SET_PROPERTY) \
+    X(SUPER_VALUE) X(SUPER_PROPERTY) \
+    X(GET_INDEX) X(SET_INDEX) X(INDEX_COMPOUND) \
+    X(LIST) X(MAP) X(BINOP) X(UNARY) X(TOBOOL) \
+    X(DUP) X(POP) X(SWAP) \
+    X(JMP) X(JZ) X(JT) X(TRUTHY_JZ) \
+    X(CALL_METHOD) X(CALL_BARE) X(CALL_SUPER) X(CALL_SUPER_SELF) X(CALL_VALUE) \
+    X(CLOSURE) X(ENV_PUSH) X(ENV_POP) X(DEFINE) \
+    X(ITERATE) X(ITERATOR_VALUE) X(RANGE_INCL) X(RANGE_EXCL) \
+    X(CLASS) X(RETURN) \
+    X(PUSH_LOCAL) X(STORE_LOCAL) X(PUSH_FIELD_SLOT) X(STORE_FIELD_SLOT) X(CALL_FN)
+
+#define WRN_BC_OP_ENUM(name) WRN_OP_##name,
+enum { WRN_BC_OP_LIST(WRN_BC_OP_ENUM) WRN_OP_COUNT };
+#undef WRN_BC_OP_ENUM
+
+static const char *const wrn_bc_op_names[] = {
+#define WRN_BC_OP_NAME(name) "WRN_OP_" #name,
+    WRN_BC_OP_LIST(WRN_BC_OP_NAME)
+#undef WRN_BC_OP_NAME
 };
 
+/* ------------------------------------------- compact deopt bytecode */
 typedef struct WrnBcConstGen {
     int tag;
     int bval;
     double num;
 } WrnBcConstGen;
+
+typedef struct WrnBcInsnGen {
+    int op;
+    int a, b, c;
+    double d;
+} WrnBcInsnGen;
 
 typedef struct WrnBcLoop {
     int *breaks;
@@ -347,10 +367,8 @@ typedef struct WrnBcLoop {
 } WrnBcLoop;
 
 typedef struct WrnBcGen {
-    unsigned char *code;
-    int ncode, capcode;
-    WrnBcConstGen *consts;
-    int nconsts, capconst;
+    WrnBcInsnGen *ins;
+    int nins, capins;
     WMethod **fns;
     int nfns, capfns;
     WLocal **locals;
@@ -363,72 +381,50 @@ typedef struct WrnBcGen {
 
 static void wrn_bc_fail(WrnBcGen *g) { g->failed = 1; }
 
-static void wrn_bc_u8(WrnBcGen *g, int v) {
-    if (g->ncode >= g->capcode) {
-        int ncap = g->capcode ? g->capcode * 2 : 64;
-        unsigned char *nc = (unsigned char *)realloc(g->code, (size_t)ncap);
-        if (!nc) cf_die(0, "wren-native: out of memory building bytecode");
-        g->code = nc;
-        g->capcode = ncap;
+static WrnBcInsnGen *wrn_bc_new(WrnBcGen *g, int op) {
+    if (g->nins >= g->capins) {
+        int ncap = g->capins ? g->capins * 2 : 64;
+        WrnBcInsnGen *ni = (WrnBcInsnGen *)realloc(
+            g->ins, sizeof(WrnBcInsnGen) * (size_t)ncap);
+        if (!ni) cf_die(0, "wren-native: out of memory building bytecode");
+        g->ins = ni;
+        g->capins = ncap;
     }
-    g->code[g->ncode++] = (unsigned char)(v & 0xff);
+    WrnBcInsnGen *in = &g->ins[g->nins++];
+    memset(in, 0, sizeof(*in));
+    in->op = op;
+    return in;
 }
 
-static void wrn_bc_u16(WrnBcGen *g, int v) {
-    wrn_bc_u8(g, v & 0xff);
-    wrn_bc_u8(g, (v >> 8) & 0xff);
+static int wrn_bc_emit(WrnBcGen *g, int op) {
+    wrn_bc_new(g, op);
+    return g->nins - 1;
 }
 
-static void wrn_bc_i32_at(WrnBcGen *g, int pos, int v) {
-    g->code[pos] = (unsigned char)(v & 0xff);
-    g->code[pos + 1] = (unsigned char)((v >> 8) & 0xff);
-    g->code[pos + 2] = (unsigned char)((v >> 16) & 0xff);
-    g->code[pos + 3] = (unsigned char)((v >> 24) & 0xff);
+static int wrn_bc_emit_a(WrnBcGen *g, int op, int a) {
+    wrn_bc_new(g, op)->a = a;
+    return g->nins - 1;
+}
+
+static int wrn_bc_emit_ab(WrnBcGen *g, int op, int a, int b) {
+    WrnBcInsnGen *in = wrn_bc_new(g, op);
+    in->a = a;
+    in->b = b;
+    return g->nins - 1;
 }
 
 static int wrn_bc_jump(WrnBcGen *g, int op) {
-    wrn_bc_u8(g, op);
-    int pos = g->ncode;
-    wrn_bc_u8(g, 0);
-    wrn_bc_u8(g, 0);
-    wrn_bc_u8(g, 0);
-    wrn_bc_u8(g, 0);
-    wrn_bc_i32_at(g, pos, 0);
-    return pos;
+    return wrn_bc_emit(g, op);
 }
 
 static void wrn_bc_patch(WrnBcGen *g, int pos, int target) {
-    if (pos < 0) return;
-    wrn_bc_i32_at(g, pos, target);
-}
-
-static int wrn_bc_const(WrnBcGen *g, WrnBcConstGen c) {
-    for (int i = 0; i < g->nconsts; i++) {
-        if (g->consts[i].tag != c.tag || g->consts[i].bval != c.bval)
-            continue;
-        if (c.tag != 0) return i;
-        uint64_t a = 0, b = 0;
-        memcpy(&a, &g->consts[i].num, sizeof(a));
-        memcpy(&b, &c.num, sizeof(b));
-        if (a == b) return i;
-    }
-    if (g->nconsts == g->capconst) {
-        int ncap = g->capconst ? g->capconst * 2 : 16;
-        WrnBcConstGen *nc = (WrnBcConstGen *)realloc(
-            g->consts, sizeof(WrnBcConstGen) * (size_t)ncap);
-        if (!nc) cf_die(0, "wren-native: out of memory building bytecode");
-        g->consts = nc;
-        g->capconst = ncap;
-    }
-    g->consts[g->nconsts] = c;
-    return g->nconsts++;
+    if (pos >= 0 && pos < g->nins) g->ins[pos].a = target;
 }
 
 static void wrn_bc_emit_const(WrnBcGen *g, WrnBcConstGen c) {
-    if (g->nconsts >= 65535) { wrn_bc_fail(g); return; }
-    int idx = wrn_bc_const(g, c);
-    wrn_bc_u8(g, WRBC_CONST);
-    wrn_bc_u16(g, idx);
+    if (c.tag == 0) wrn_bc_new(g, WRN_OP_CONST_NUM)->d = c.num;
+    else if (c.tag == 1) wrn_bc_new(g, WRN_OP_CONST_BOOL)->a = c.bval;
+    else wrn_bc_new(g, WRN_OP_CONST_NULL);
 }
 
 static void wrn_bc_add_local(WrnBcGen *g, WLocal *l) {
@@ -512,39 +508,15 @@ static void wrn_bc_loop_cont(WrnBcLoop *loop, int pos) {
     loop->conts[loop->nc++] = pos;
 }
 
-static int wrn_bc_binop_code(WBinOp op) {
-    switch (op) {
-        case WB_ADD: return WRBC_ADD;
-        case WB_SUB: return WRBC_SUB;
-        case WB_MUL: return WRBC_MUL;
-        case WB_DIV: return WRBC_DIV;
-        case WB_MOD: return WRBC_MOD;
-        case WB_EQ: return WRBC_EQ;
-        case WB_NE: return WRBC_NE;
-        case WB_LT: return WRBC_LT;
-        case WB_LE: return WRBC_LE;
-        case WB_GT: return WRBC_GT;
-        case WB_GE: return WRBC_GE;
-        case WB_BITAND: return WRBC_BITAND;
-        case WB_BITOR: return WRBC_BITOR;
-        case WB_BITXOR: return WRBC_BITXOR;
-        case WB_SHL: return WRBC_SHL;
-        case WB_SHR: return WRBC_SHR;
-        default: return -1;
-    }
-}
-
 static void wrn_bc_emit_expr(WrnBcGen *g, WExpr *e);
 static void wrn_bc_emit_stmt(WrnBcGen *g, WStmt *st, WrnBcLoop *loop);
 
 static void wrn_bc_store_target(WrnBcGen *g, WExpr *t) {
     if (!t) { wrn_bc_fail(g); return; }
     if (t->kind == WE_VAR && t->local) {
-        wrn_bc_u8(g, WRBC_STORE_LOCAL);
-        wrn_bc_u16(g, wrn_bc_local(g, t->local));
+        wrn_bc_emit_a(g, WRN_OP_STORE_LOCAL, wrn_bc_local(g, t->local));
     } else if (t->kind == WE_FIELD && t->field) {
-        wrn_bc_u8(g, WRBC_STORE_FIELD);
-        wrn_bc_u16(g, t->field->slot);
+        wrn_bc_emit_a(g, WRN_OP_STORE_FIELD_SLOT, t->field->slot);
     } else {
         wrn_bc_fail(g);
     }
@@ -553,11 +525,9 @@ static void wrn_bc_store_target(WrnBcGen *g, WExpr *t) {
 static void wrn_bc_load_target(WrnBcGen *g, WExpr *t) {
     if (!t) { wrn_bc_fail(g); return; }
     if (t->kind == WE_VAR && t->local) {
-        wrn_bc_u8(g, WRBC_PUSH_LOCAL);
-        wrn_bc_u16(g, wrn_bc_local(g, t->local));
+        wrn_bc_emit_a(g, WRN_OP_PUSH_LOCAL, wrn_bc_local(g, t->local));
     } else if (t->kind == WE_FIELD && t->field) {
-        wrn_bc_u8(g, WRBC_PUSH_FIELD);
-        wrn_bc_u16(g, t->field->slot);
+        wrn_bc_emit_a(g, WRN_OP_PUSH_FIELD_SLOT, t->field->slot);
     } else {
         wrn_bc_fail(g);
     }
@@ -579,65 +549,55 @@ static void wrn_bc_emit_expr(WrnBcGen *g, WExpr *e) {
             { WrnBcConstGen c = {2, 0, 0.0}; wrn_bc_emit_const(g, c); }
             return;
         case WE_VAR:
-            wrn_bc_u8(g, WRBC_PUSH_LOCAL);
-            wrn_bc_u16(g, wrn_bc_local(g, e->local));
+            wrn_bc_emit_a(g, WRN_OP_PUSH_LOCAL, wrn_bc_local(g, e->local));
             return;
         case WE_FIELD:
             if (!e->field) { wrn_bc_fail(g); return; }
-            wrn_bc_u8(g, WRBC_PUSH_FIELD);
-            wrn_bc_u16(g, e->field->slot);
+            wrn_bc_emit_a(g, WRN_OP_PUSH_FIELD_SLOT, e->field->slot);
             return;
         case WE_BINARY: {
             WBinOp op = e->as.binary.op;
             if (op == WB_AND || op == WB_OR) {
                 wrn_bc_emit_expr(g, e->as.binary.left);
-                wrn_bc_u8(g, WRBC_TOBOOL);
-                wrn_bc_u8(g, WRBC_DUP);
-                int j = wrn_bc_jump(g, op == WB_AND ? WRBC_JZ : WRBC_JT);
-                wrn_bc_u8(g, WRBC_POP);
+                wrn_bc_emit(g, WRN_OP_TOBOOL);
+                wrn_bc_emit(g, WRN_OP_DUP);
+                int j = wrn_bc_jump(g, op == WB_AND ? WRN_OP_JZ : WRN_OP_JT);
+                wrn_bc_emit(g, WRN_OP_POP);
                 wrn_bc_emit_expr(g, e->as.binary.right);
-                wrn_bc_u8(g, WRBC_TOBOOL);
-                wrn_bc_patch(g, j, g->ncode);
+                wrn_bc_emit(g, WRN_OP_TOBOOL);
+                wrn_bc_patch(g, j, g->nins);
                 return;
             }
-            int code = wrn_bc_binop_code(op);
-            if (code < 0) { wrn_bc_fail(g); return; }
             wrn_bc_emit_expr(g, e->as.binary.left);
             wrn_bc_emit_expr(g, e->as.binary.right);
-            wrn_bc_u8(g, code);
+            wrn_bc_emit_a(g, WRN_OP_BINOP, op);
             return;
         }
         case WE_UNARY:
             wrn_bc_emit_expr(g, e->as.unary.operand);
-            if (e->as.unary.op == WU_NEG) wrn_bc_u8(g, WRBC_NEG);
-            else if (e->as.unary.op == WU_NOT) wrn_bc_u8(g, WRBC_NOT);
-            else wrn_bc_u8(g, WRBC_BITNOT);
+            wrn_bc_emit_a(g, WRN_OP_UNARY, e->as.unary.op);
             return;
         case WE_TERNARY: {
             wrn_bc_emit_expr(g, e->as.ternary.cond);
-            int jz = wrn_bc_jump(g, WRBC_JZ);
+            int jz = wrn_bc_jump(g, WRN_OP_JZ);
             wrn_bc_emit_expr(g, e->as.ternary.then_e);
-            int jmp = wrn_bc_jump(g, WRBC_JMP);
-            wrn_bc_patch(g, jz, g->ncode);
+            int jmp = wrn_bc_jump(g, WRN_OP_JMP);
+            wrn_bc_patch(g, jz, g->nins);
             wrn_bc_emit_expr(g, e->as.ternary.else_e);
-            wrn_bc_patch(g, jmp, g->ncode);
+            wrn_bc_patch(g, jmp, g->nins);
             return;
         }
         case WE_ASSIGN:
             wrn_bc_emit_expr(g, e->as.assign.value);
-            wrn_bc_u8(g, WRBC_DUP);
+            wrn_bc_emit(g, WRN_OP_DUP);
             wrn_bc_store_target(g, e->as.assign.target);
             return;
         case WE_COMPOUND:
             wrn_bc_emit_expr(g, e->as.assign.value);
             wrn_bc_load_target(g, e->as.assign.target);
-            wrn_bc_u8(g, WRBC_SWAP);
-            {
-                int code = wrn_bc_binop_code(e->as.assign.op);
-                if (code < 0) { wrn_bc_fail(g); return; }
-                wrn_bc_u8(g, code);
-            }
-            wrn_bc_u8(g, WRBC_DUP);
+            wrn_bc_emit(g, WRN_OP_SWAP);
+            wrn_bc_emit_a(g, WRN_OP_BINOP, e->as.assign.op);
+            wrn_bc_emit(g, WRN_OP_DUP);
             wrn_bc_store_target(g, e->as.assign.target);
             return;
         case WE_CALL: {
@@ -648,9 +608,7 @@ static void wrn_bc_emit_expr(WrnBcGen *g, WExpr *e) {
             for (int i = 0; i < e->as.call.nargs; i++)
                 wrn_bc_emit_expr(g, e->as.call.args[i]);
             int idx = wrn_bc_fn_index(g, e->method);
-            wrn_bc_u8(g, WRBC_CALL);
-            wrn_bc_u16(g, idx);
-            wrn_bc_u8(g, e->as.call.nargs);
+            wrn_bc_emit_ab(g, WRN_OP_CALL_FN, idx, e->as.call.nargs);
             return;
         }
         default:
@@ -668,39 +626,38 @@ static void wrn_bc_emit_stmt(WrnBcGen *g, WStmt *st, WrnBcLoop *loop) {
             return;
         case WS_VAR:
             wrn_bc_emit_expr(g, st->as.var.init);
-            wrn_bc_u8(g, WRBC_STORE_LOCAL);
-            wrn_bc_u16(g, wrn_bc_local(g, st->as.var.local));
+            wrn_bc_emit_a(g, WRN_OP_STORE_LOCAL, wrn_bc_local(g, st->as.var.local));
             return;
         case WS_EXPR:
             wrn_bc_emit_expr(g, st->as.expr.expr);
-            wrn_bc_u8(g, WRBC_POP);
+            wrn_bc_emit(g, WRN_OP_POP);
             return;
         case WS_IF: {
             wrn_bc_emit_expr(g, st->as.ifs.cond);
-            int jz = wrn_bc_jump(g, WRBC_JZ);
+            int jz = wrn_bc_jump(g, WRN_OP_JZ);
             wrn_bc_emit_stmt(g, st->as.ifs.then_s, loop);
             if (st->as.ifs.else_s) {
-                int jmp = wrn_bc_jump(g, WRBC_JMP);
-                wrn_bc_patch(g, jz, g->ncode);
+                int jmp = wrn_bc_jump(g, WRN_OP_JMP);
+                wrn_bc_patch(g, jz, g->nins);
                 wrn_bc_emit_stmt(g, st->as.ifs.else_s, loop);
-                wrn_bc_patch(g, jmp, g->ncode);
+                wrn_bc_patch(g, jmp, g->nins);
             } else {
-                wrn_bc_patch(g, jz, g->ncode);
+                wrn_bc_patch(g, jz, g->nins);
             }
             return;
         }
         case WS_WHILE: {
-            int start = g->ncode;
+            int start = g->nins;
             wrn_bc_emit_expr(g, st->as.whiles.cond);
-            int jz = wrn_bc_jump(g, WRBC_JZ);
+            int jz = wrn_bc_jump(g, WRN_OP_JZ);
             WrnBcLoop inner;
             memset(&inner, 0, sizeof(inner));
             wrn_bc_emit_stmt(g, st->as.whiles.body, &inner);
             for (int i = 0; i < inner.nc; i++)
                 wrn_bc_patch(g, inner.conts[i], start);
-            int back = wrn_bc_jump(g, WRBC_JMP);
+            int back = wrn_bc_jump(g, WRN_OP_JMP);
             if (back >= 0) wrn_bc_patch(g, back, start);
-            int end = g->ncode;
+            int end = g->nins;
             wrn_bc_patch(g, jz, end);
             for (int i = 0; i < inner.nb; i++)
                 wrn_bc_patch(g, inner.breaks[i], end);
@@ -715,38 +672,30 @@ static void wrn_bc_emit_stmt(WrnBcGen *g, WStmt *st, WrnBcLoop *loop) {
             int it_slot = g->next_temp_slot++;
             wrn_bc_emit_expr(g, st->as.fors.start);
             wrn_bc_emit_expr(g, st->as.fors.end);
-            wrn_bc_u8(g, st->as.fors.exclusive ? WRBC_RANGE_EXCL : WRBC_RANGE_INCL);
-            wrn_bc_u8(g, WRBC_STORE_LOCAL);
-            wrn_bc_u16(g, src_slot);
+            wrn_bc_emit(g, st->as.fors.exclusive ? WRN_OP_RANGE_EXCL : WRN_OP_RANGE_INCL);
+            wrn_bc_emit_a(g, WRN_OP_STORE_LOCAL, src_slot);
             WrnBcConstGen nullc = {2, 0, 0.0};
             wrn_bc_emit_const(g, nullc);
-            wrn_bc_u8(g, WRBC_STORE_LOCAL);
-            wrn_bc_u16(g, it_slot);
-            int start = g->ncode;
-            wrn_bc_u8(g, WRBC_PUSH_LOCAL);
-            wrn_bc_u16(g, src_slot);
-            wrn_bc_u8(g, WRBC_PUSH_LOCAL);
-            wrn_bc_u16(g, it_slot);
-            wrn_bc_u8(g, WRBC_ITERATE);
-            wrn_bc_u8(g, WRBC_DUP);
-            wrn_bc_u8(g, WRBC_STORE_LOCAL);
-            wrn_bc_u16(g, it_slot);
-            int jz = wrn_bc_jump(g, WRBC_JZ_TRUTHY);
-            wrn_bc_u8(g, WRBC_PUSH_LOCAL);
-            wrn_bc_u16(g, src_slot);
-            wrn_bc_u8(g, WRBC_PUSH_LOCAL);
-            wrn_bc_u16(g, it_slot);
-            wrn_bc_u8(g, WRBC_ITERATOR_VALUE);
-            wrn_bc_u8(g, WRBC_STORE_LOCAL);
-            wrn_bc_u16(g, wrn_bc_local(g, st->as.fors.local));
+            wrn_bc_emit_a(g, WRN_OP_STORE_LOCAL, it_slot);
+            int start = g->nins;
+            wrn_bc_emit_a(g, WRN_OP_PUSH_LOCAL, src_slot);
+            wrn_bc_emit_a(g, WRN_OP_PUSH_LOCAL, it_slot);
+            wrn_bc_emit(g, WRN_OP_ITERATE);
+            wrn_bc_emit(g, WRN_OP_DUP);
+            wrn_bc_emit_a(g, WRN_OP_STORE_LOCAL, it_slot);
+            int jz = wrn_bc_jump(g, WRN_OP_TRUTHY_JZ);
+            wrn_bc_emit_a(g, WRN_OP_PUSH_LOCAL, src_slot);
+            wrn_bc_emit_a(g, WRN_OP_PUSH_LOCAL, it_slot);
+            wrn_bc_emit(g, WRN_OP_ITERATOR_VALUE);
+            wrn_bc_emit_a(g, WRN_OP_STORE_LOCAL, wrn_bc_local(g, st->as.fors.local));
             WrnBcLoop inner;
             memset(&inner, 0, sizeof(inner));
             wrn_bc_emit_stmt(g, st->as.fors.body, &inner);
             for (int i = 0; i < inner.nc; i++)
                 wrn_bc_patch(g, inner.conts[i], start);
-            int back = wrn_bc_jump(g, WRBC_JMP);
+            int back = wrn_bc_jump(g, WRN_OP_JMP);
             wrn_bc_patch(g, back, start);
-            int end = g->ncode;
+            int end = g->nins;
             wrn_bc_patch(g, jz, end);
             for (int i = 0; i < inner.nb; i++)
                 wrn_bc_patch(g, inner.breaks[i], end);
@@ -757,20 +706,20 @@ static void wrn_bc_emit_stmt(WrnBcGen *g, WStmt *st, WrnBcLoop *loop) {
         }
         case WS_BREAK: {
             if (!loop) { wrn_bc_fail(g); return; }
-            int p = wrn_bc_jump(g, WRBC_JMP);
+            int p = wrn_bc_jump(g, WRN_OP_JMP);
             wrn_bc_loop_break(loop, p);
             return;
         }
         case WS_CONTINUE: {
             if (!loop) { wrn_bc_fail(g); return; }
-            int p = wrn_bc_jump(g, WRBC_JMP);
+            int p = wrn_bc_jump(g, WRN_OP_JMP);
             wrn_bc_loop_cont(loop, p);
             return;
         }
         case WS_RETURN:
             if (st->as.ret) wrn_bc_emit_expr(g, st->as.ret);
             else { WrnBcConstGen c = {2, 0, 0.0}; wrn_bc_emit_const(g, c); }
-            wrn_bc_u8(g, WRBC_RETURN);
+            wrn_bc_emit(g, WRN_OP_RETURN);
             return;
         default:
             wrn_bc_fail(g);
@@ -785,7 +734,7 @@ static WrnBcGen *wrn_bc_build_method(WMethod *m) {
         wrn_bc_add_local(g, m->params[i].local);
     if (m->kind == WM_GETTER) {
         wrn_bc_emit_expr(g, m->getter_expr);
-        wrn_bc_u8(g, WRBC_RETURN);
+        wrn_bc_emit(g, WRN_OP_RETURN);
     } else {
         wrn_bc_collect_locals_stmt(g, m->body);
         g->next_temp_slot = g->nlocals;
@@ -821,6 +770,16 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_FEAT_RANDOM %d\n", g->feat_random ? 1 : 0);
     mb_printf(o, "#define WRN_FEAT_VM %d\n", g->feat_vm ? 1 : 0);
     mb_printf(o, "#define WRN_FEAT_DEOPT %d\n", g->feat_deopt ? 1 : 0);
+    mb_puts(o, "enum {\n");
+    for (int i = 0; i < WRN_OP_COUNT; i++)
+        mb_printf(o, "    %s = %d,\n", wrn_bc_op_names[i], i);
+    mb_puts(o, "};\n");
+    mb_puts(o, "typedef enum {\n"
+               "    ROP_ADD, ROP_SUB, ROP_MUL, ROP_DIV, ROP_MOD,\n"
+               "    ROP_BITAND, ROP_BITOR, ROP_BITXOR, ROP_SHL, ROP_SHR,\n"
+               "    ROP_EQ, ROP_NE, ROP_LT, ROP_LE, ROP_GT, ROP_GE,\n"
+               "    ROP_AND, ROP_OR, ROP_IS, ROP_RANGE, ROP_RANGE_EXCL\n"
+               "} ROp;\n");
     mb_printf(o, "#define WRN_SYM_ABS %d\n", wrn_sym_id(g->info, "g:abs"));
     mb_printf(o, "#define WRN_SYM_FLOOR %d\n", wrn_sym_id(g->info, "g:floor"));
     mb_printf(o, "#define WRN_SYM_CEIL %d\n", wrn_sym_id(g->info, "g:ceil"));
@@ -979,16 +938,13 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "typedef struct WrnModuleRt WrnModuleRt;\n"
         "typedef WrnVal (*WrnFn)(WrnVal, int, WrnVal *);\n"
         "typedef WrnVal (*WrnClosureFn)(WrnClosure *, int, WrnVal *);\n"
-        "typedef struct WrnBcConst { int tag; int bval; double num; } WrnBcConst;\n"
         "typedef struct WrnBcInsn {\n"
         "    int op; int a, b, c; double d; const char *s; void *ptr;\n"
         "} WrnBcInsn;\n"
         "typedef struct WrnBcProto {\n"
-        "    const unsigned char *code; int ncode;\n"
-        "    const WrnBcConst *consts; int nconsts;\n"
         "    const WrnFn *fns; int nfns;\n"
         "    int nlocals; int nparams; int is_instance;\n"
-        "    const WrnBcInsn *ins; int nins; int capins;\n"
+        "    const WrnBcInsn *ins; int nins; int capins; int is_deopt;\n"
         "} WrnBcProto;\n"
         "struct WrnStr {\n"
         "    size_t length;\n"
@@ -5507,19 +5463,15 @@ static void wrn_emit_bytecode_data(WrnCodegen *g, WProgram *program) {
             WMethod *m = &c->methods[mi];
             WrnBcGen *b = (WrnBcGen *)m->native_bytecode;
             if (!b || !m->native_numeric_fast) continue;
-            mb_printf(g->out, "static const unsigned char wrn_bc_code_%d[] = {", m->id);
-            for (int i = 0; i < b->ncode; i++)
-                mb_printf(g->out, "%s%d", i ? ", " : "", (int)b->code[i]);
-            if (b->ncode == 0) mb_puts(g->out, "0");
-            mb_puts(g->out, "};\n");
-            if (b->nconsts > 0) {
-                mb_printf(g->out, "static const WrnBcConst wrn_bc_consts_%d[] = {\n", m->id);
-                for (int i = 0; i < b->nconsts; i++) {
-                    WrnBcConstGen *k = &b->consts[i];
-                    mb_printf(g->out, "    {%d, %d, %.17g},\n", k->tag, k->bval, k->num);
-                }
-                mb_puts(g->out, "};\n");
+            mb_printf(g->out, "static const WrnBcInsn wrn_bc_ins_%d[] = {\n", m->id);
+            if (b->nins == 0)
+                mb_puts(g->out, "    { WRN_OP_NOP, 0, 0, 0, 0, 0, 0 },\n");
+            for (int i = 0; i < b->nins; i++) {
+                WrnBcInsnGen *in = &b->ins[i];
+                mb_printf(g->out, "    { %s, %d, %d, %d, %.17g, 0, 0 },\n",
+                          wrn_bc_op_names[in->op], in->a, in->b, in->c, in->d);
             }
+            mb_puts(g->out, "};\n");
             if (b->nfns > 0) {
                 mb_printf(g->out, "static const WrnFn wrn_bc_fns_%d[] = {", m->id);
                 for (int i = 0; i < b->nfns; i++) {
@@ -5529,17 +5481,13 @@ static void wrn_emit_bytecode_data(WrnCodegen *g, WProgram *program) {
                 mb_puts(g->out, "};\n");
             }
             mb_printf(g->out, "static const WrnBcProto wrn_bc_proto_%d = { ", m->id);
-            mb_printf(g->out, "wrn_bc_code_%d, %d, ", m->id, b->ncode);
-            if (b->nconsts > 0)
-                mb_printf(g->out, "wrn_bc_consts_%d, %d, ", m->id, b->nconsts);
-            else
-                mb_puts(g->out, "0, 0, ");
             if (b->nfns > 0)
                 mb_printf(g->out, "wrn_bc_fns_%d, %d, ", m->id, b->nfns);
             else
                 mb_puts(g->out, "0, 0, ");
-            mb_printf(g->out, "%d, %d, %d, 0, 0, 0 };\n", b->next_temp_slot,
-                      b->nparams, b->is_instance);
+            mb_printf(g->out, "%d, %d, %d, wrn_bc_ins_%d, %d, 0, 1 };\n",
+                      b->next_temp_slot, b->nparams, b->is_instance,
+                      m->id, b->nins);
         }
     }
     mb_puts(g->out, "\n");

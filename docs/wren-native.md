@@ -390,8 +390,8 @@ and exit-70 diagnostics. Programs that do not import `meta` omit the runtime
 compiler/interpreter entirely.
 
 - **Compact bytecode deopt tier**: numeric fast static/instance methods and
-  numeric getters are also lowered at compile time to a compact stack bytecode
-  prototype (`WRN_FEAT_DEOPT`, `WrnBcProto`). The C wrapper guards argument tags,
+  numeric getters are also lowered at compile time to a stack bytecode
+  prototype (`WRN_FEAT_DEOPT`, `WrnBcProto`/`WrnBcInsn`). The C wrapper guards argument tags,
   receiver class ancestry and touched numeric field tags; guard hits run the
   unboxed C body, and guard misses call `wrn_deopt_call` to execute the bytecode
   prototype over the same `WrnVal`/`WrnObj` heap and runtime helpers. The
@@ -402,12 +402,13 @@ compiler/interpreter entirely.
   runtime-error diagnostics. `CF_WREN_NATIVE_FORCE_DEOPT=1` forces optimized
   wrappers through the bytecode path for differential and GC-stress testing;
   programs with no numeric fast methods omit the deopt runtime entirely.
-- **Shared bytecode runtime**: the dynamic `meta` prototype interpreter and the
-  numeric deopt interpreter live in one runtime source and share
-  `WrnBcProto`/`WrnBcExec` entry, root/stack lifecycle and runtime helpers;
-  `meta` programs now also keep their numeric fast methods/deopt tier, with the
-  shared root push/pop helpers emitted out of line to stay inside the C
-  frontend netlist node budget.
+- **Shared bytecode runtime**: the dynamic `meta` prototype compiler and the
+  numeric deopt compiler emit one `WrnBcInsn` instruction model with one shared
+  opcode set (`WRN_OP_*`) and one interpreter dispatch loop in the same runtime
+  source, sharing stack/root lifecycle, binary/unary operator helpers, jumps,
+  range/iteration ops and runtime helpers. Dynamic `meta` programs keep their
+  numeric fast methods/deopt tier, with the shared root push/pop helpers emitted
+  out of line to stay inside the C frontend netlist node budget.
 - **Numeric instance methods and fields**: static methods, instance methods,
   getters, setters and field-only constructors specialize when their
   parameters/fields are numeric. Instance wrappers guard receiver class
@@ -551,9 +552,8 @@ execution time as the dominant AOT-total component. See
 
 ## Next steps
 
-1. Finish unifying the bytecode instruction encoding/emitter between the
-   dynamic `meta` VM and compact numeric deopt (one opcode set/decoder), and
-   extend deopt to full mid-frame state transfer for arbitrary optimized code.
+1. Extend deopt to full mid-frame state transfer for arbitrary optimized code
+   (resume points and snapshots of live locals/upvalue cells).
 2. Further performance work: reuse deopt bytecode for complex constructor/setter
    control flow, and keep the AOT link path and generated-runtime fragments lean
    without changing observable Wren semantics.
