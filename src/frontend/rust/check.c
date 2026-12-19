@@ -409,16 +409,62 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
         }
         RsTypeKind base_ty = e->u.index.base->type;
+        int base_sid = e->u.index.base->struct_id;
         RsTypeKind base_ety = e->u.index.base->elem_type;
         int base_esid = e->u.index.base->elem_struct_id;
-        if (base_ty == RS_TY_PTR && e->u.index.base->struct_id >= 0 &&
-            (size_t)e->u.index.base->struct_id < ctx->mod->ptr_count &&
-            ctx->mod->ptrs[e->u.index.base->struct_id].elem_type == RS_TY_SLICE) {
-            int sid = ctx->mod->ptrs[e->u.index.base->struct_id].elem_struct_id;
+        if (base_ty == RS_TY_PTR && base_sid >= 0 &&
+            (size_t)base_sid < ctx->mod->ptr_count &&
+            ctx->mod->ptrs[base_sid].elem_type == RS_TY_SLICE) {
+            int sid = ctx->mod->ptrs[base_sid].elem_struct_id;
             base_ty = RS_TY_SLICE;
             if (sid >= 0 && (size_t)sid < ctx->mod->slice_count) {
                 base_ety = ctx->mod->slices[sid].elem_type;
                 base_esid = ctx->mod->slices[sid].elem_struct_id;
+            }
+        } else if ((base_ty == RS_TY_STRUCT ||
+                    (base_ty == RS_TY_PTR && base_sid >= 0 &&
+                     (size_t)base_sid < ctx->mod->ptr_count &&
+                     ctx->mod->ptrs[base_sid].elem_type == RS_TY_STRUCT))) {
+            int stid = (base_ty == RS_TY_STRUCT) ? base_sid
+                                                 : ctx->mod->ptrs[base_sid].elem_struct_id;
+            if (stid >= 0 && (size_t)stid < ctx->mod->struct_count) {
+                const char *tn = ctx->mod->structs[stid].name;
+                size_t tl = ctx->mod->structs[stid].name_len;
+                size_t ctl = tl < 80 ? tl : 80;
+                static const char *const k_deref[2] = { "deref_mut", "deref" };
+                for (int di = 0; di < 2; di++) {
+                    size_t dnl = strlen(k_deref[di]);
+                    char dm[192];
+                    memcpy(dm, tn, ctl);
+                    dm[ctl] = '_';
+                    dm[ctl + 1] = '_';
+                    memcpy(dm + ctl + 2, k_deref[di], dnl);
+                    const RsFn *dfn = find_fn(ctx->mod, dm, ctl + 2 + dnl);
+                    if (!dfn || dfn->param_count != 1) continue;
+                    RsTypeKind dt = dfn->ret_type;
+                    int dsid = dfn->ret_struct_id;
+                    if (dt == RS_TY_PTR && dsid >= 0 && (size_t)dsid < ctx->mod->ptr_count) {
+                        dt = ctx->mod->ptrs[dsid].elem_type;
+                        dsid = ctx->mod->ptrs[dsid].elem_struct_id;
+                    }
+                    if (dt == RS_TY_SLICE && dsid >= 0 && (size_t)dsid < ctx->mod->slice_count) {
+                        const RsSliceDef *sl = &ctx->mod->slices[dsid];
+                        RsExpr *dcall = rs_new_expr(&ctx->mod->arena, RS_EXPR_METHOD_CALL, e->span);
+                        dcall->u.method_call.receiver = e->u.index.base;
+                        dcall->u.method_call.name = k_deref[di];
+                        dcall->u.method_call.name_len = dnl;
+                        dcall->u.method_call.recv_struct_id = stid;
+                        dcall->u.method_call.recv_is_ref = dfn->params[0].is_ref;
+                        dcall->callee = dfn;
+                        dcall->type = dfn->ret_type;
+                        dcall->struct_id = dfn->ret_struct_id;
+                        e->u.index.base = dcall;
+                        base_ty = RS_TY_SLICE;
+                        base_ety = sl->elem_type;
+                        base_esid = sl->elem_struct_id;
+                        break;
+                    }
+                }
             }
         }
         if (base_ty != RS_TY_ARRAY && base_ty != RS_TY_SLICE) {
