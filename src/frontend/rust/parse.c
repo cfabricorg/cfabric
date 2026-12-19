@@ -358,6 +358,7 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
                                    "unknown associated type 'Self::%.*s'",
                                    (int)aname.text_len, aname.text);
         }
+        if (s_in_trait_body) return RS_TY_INFER;
         is_self_type = true;
     }
     MgPath path;

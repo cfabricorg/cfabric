@@ -1550,6 +1550,51 @@ def test_associated_types():
     )
 
 
+def test_operator_traits():
+    run_rs(
+        """
+        trait Add {
+            fn add(self, rhs: Self) -> Self;
+        }
+        trait Neg {
+            fn neg(self) -> Self;
+        }
+        trait Index {
+            fn index(&self, i: usize) -> i32;
+        }
+
+        struct Vec2 { x: i32, y: i32 }
+
+        impl Add for Vec2 {
+            fn add(self, rhs: Vec2) -> Vec2 {
+                Vec2 { x: self.x + rhs.x, y: self.y + rhs.y }
+            }
+        }
+        impl Neg for Vec2 {
+            fn neg(self) -> Vec2 {
+                Vec2 { x: -self.x, y: -self.y }
+            }
+        }
+        impl Index for Vec2 {
+            fn index(&self, i: usize) -> i32 {
+                if i == 0 { self.x } else { self.y }
+            }
+        }
+
+        fn main() -> i32 {
+            let a = Vec2 { x: 3, y: 4 };
+            let b = Vec2 { x: 10, y: 20 };
+            let c = a + b;
+            let e = Vec2 { x: 3, y: 4 };
+            let d = -e;
+            println!("{} {} {} {} {} {}", c.x, c.y, d.x, d.y, c[0], c[1]);
+            0
+        }
+        """,
+        expect_out="13 24 -3 -4 13 24",
+    )
+
+
 def test_direct_ir():
     # C keywords are ordinary Rust identifiers. Neither the C lexer nor
     # the C synthesizer should run for any of the Rust language aliases.
@@ -1687,6 +1732,7 @@ def main():
     test_cfg_skip_and_extern_crate()
     test_core_mem_ptr_marker_cmp()
     test_associated_types()
+    test_operator_traits()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

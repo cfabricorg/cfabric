@@ -82,6 +82,49 @@ static void check_index(RsCheckCtx *ctx, RsExpr *e) {
         cf_micro_diag_error_at(e->span.line, e->span.col, "expected integer index");
 }
 
+static const RsFn *find_op_fn(RsCheckCtx *ctx, int struct_id,
+                              const char *method_name, size_t expected_params) {
+    if (struct_id < 0 || (size_t)struct_id >= ctx->mod->struct_count) return NULL;
+    const RsStructDef *sd = &ctx->mod->structs[struct_id];
+    char mangled[160];
+    int n = snprintf(mangled, sizeof(mangled), "%.*s__%s",
+                     (int)sd->name_len, sd->name, method_name);
+    if (n <= 0 || (size_t)n >= sizeof(mangled)) return NULL;
+    for (size_t i = 0; i < ctx->mod->fn_count; i++) {
+        const RsFn *fn = &ctx->mod->fns[i];
+        if (fn->name_len == (size_t)n &&
+            memcmp(fn->name, mangled, (size_t)n) == 0 &&
+            fn->param_count == expected_params)
+            return fn;
+    }
+    return NULL;
+}
+
+static bool desugar_op_call(RsCheckCtx *ctx, RsExpr *e, const RsFn *fn,
+                            RsExpr *a, RsExpr *b) {
+    if (!fn) return false;
+    e->kind = RS_EXPR_CALL;
+    e->callee = fn;
+    e->u.call.name = fn->name;
+    e->u.call.name_len = fn->name_len;
+    e->u.call.args.items = NULL;
+    e->u.call.args.count = 0;
+    e->u.call.args.cap = 0;
+    if (fn->param_count > 0 && fn->params[0].is_ref && a->kind != RS_EXPR_BORROW) {
+        RsExpr *br = rs_new_expr(&ctx->mod->arena, RS_EXPR_BORROW, a->span);
+        br->type = a->type;
+        br->struct_id = a->struct_id;
+        br->u.borrow.is_mut = fn->params[0].is_mut;
+        br->u.borrow.expr = a;
+        a = br;
+    }
+    rs_expr_list_push(&ctx->mod->arena, &e->u.call.args, a);
+    if (b) rs_expr_list_push(&ctx->mod->arena, &e->u.call.args, b);
+    e->type = fn->ret_type;
+    e->struct_id = fn->ret_struct_id;
+    return true;
+}
+
 static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     if (!e) return;
     switch (e->kind) {
@@ -129,6 +172,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             const RsPtrDef *pd = &ctx->mod->ptrs[e->u.unary.operand->struct_id];
             e->type = pd->elem_type;
             e->struct_id = pd->elem_struct_id;
+        } else if (e->u.unary.operand->type == RS_TY_STRUCT &&
+                   (e->u.unary.op == RS_UN_NEG ||
+                    e->u.unary.op == RS_UN_DEREF)) {
+            const char *m = (e->u.unary.op == RS_UN_NEG) ? "neg" : "deref";
+            const RsFn *fn = find_op_fn(ctx, e->u.unary.operand->struct_id, m, 1);
+            if (!desugar_op_call(ctx, e, fn, e->u.unary.operand, NULL))
+                e->type = e->u.unary.operand->type;
         } else {
             e->type = e->u.unary.operand->type;
         }
@@ -136,6 +186,22 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     case RS_EXPR_BINARY:
         check_expr(ctx, e->u.binary.lhs);
         check_expr(ctx, e->u.binary.rhs);
+        if (e->u.binary.lhs->type == RS_TY_STRUCT) {
+            const char *m = NULL;
+            switch (e->u.binary.op) {
+            case RS_BIN_ADD: m = "add"; break;
+            case RS_BIN_SUB: m = "sub"; break;
+            case RS_BIN_MUL: m = "mul"; break;
+            case RS_BIN_DIV: m = "div"; break;
+            case RS_BIN_MOD: m = "rem"; break;
+            default: break;
+            }
+            if (m) {
+                const RsFn *fn = find_op_fn(ctx, e->u.binary.lhs->struct_id, m, 2);
+                if (desugar_op_call(ctx, e, fn, e->u.binary.lhs, e->u.binary.rhs))
+                    break;
+            }
+        }
         switch (e->u.binary.op) {
         case RS_BIN_EQ: case RS_BIN_NEQ: case RS_BIN_LT: case RS_BIN_LE:
         case RS_BIN_GT: case RS_BIN_GE: case RS_BIN_AND: case RS_BIN_OR:
@@ -278,6 +344,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         check_expr(ctx, e->u.index.base);
         check_index(ctx, e->u.index.index);
         check_index(ctx, e->u.index.hi);
+        if (e->u.index.base->type == RS_TY_STRUCT && !e->u.index.is_range) {
+            const RsFn *fn = find_op_fn(ctx, e->u.index.base->struct_id, "index", 2);
+            if (desugar_op_call(ctx, e, fn, e->u.index.base, e->u.index.index))
+                break;
+        }
         if (e->u.index.base->type != RS_TY_ARRAY && e->u.index.base->type != RS_TY_SLICE) {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "indexing non-array/slice value");
