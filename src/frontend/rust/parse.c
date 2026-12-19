@@ -65,6 +65,20 @@ typedef struct {
 static RsTypeAlias s_type_aliases[64];
 static size_t s_type_alias_count = 0;
 static const char *s_impl_self_name = NULL;
+
+typedef struct {
+    const char *name;
+    size_t name_len;
+    RsTypeKind type;
+    int struct_id;
+    RsTypeKind elem_type;
+    int elem_struct_id;
+    size_t array_len;
+} RsImplAssocType;
+
+static RsImplAssocType s_impl_assoc_types[16];
+static size_t s_impl_assoc_count = 0;
+static bool s_in_trait_body = false;
 static size_t s_impl_self_len = 0;
 static void push_const(RsModule *mod, RsConstDef cd);
 
@@ -324,8 +338,28 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
     }
     RsTok id = expect(p, RS_TOK_ID);
     bool is_self_type = false;
-    if (s_impl_self_name && id.text_len == 4 && memcmp(id.text, "Self", 4) == 0)
+    if ((s_impl_self_name || s_in_trait_body) &&
+        id.text_len == 4 && memcmp(id.text, "Self", 4) == 0) {
+        if (match(p, RS_TOK_COLONCOLON)) {
+            RsTok aname = expect(p, RS_TOK_ID);
+            if (s_in_trait_body) return RS_TY_INFER;
+            for (size_t i = s_impl_assoc_count; i-- > 0;) {
+                const RsImplAssocType *at = &s_impl_assoc_types[i];
+                if (at->name_len == aname.text_len &&
+                    memcmp(at->name, aname.text, aname.text_len) == 0) {
+                    if (out_struct_id) *out_struct_id = at->struct_id;
+                    if (out_elem_type) *out_elem_type = at->elem_type;
+                    if (out_elem_sid) *out_elem_sid = at->elem_struct_id;
+                    if (out_arr_len) *out_arr_len = at->array_len;
+                    return at->type;
+                }
+            }
+            cf_micro_diag_error_at(aname.span.line, aname.span.col,
+                                   "unknown associated type 'Self::%.*s'",
+                                   (int)aname.text_len, aname.text);
+        }
         is_self_type = true;
+    }
     MgPath path;
     memset(&path, 0, sizeof(path));
     path.segs[0] = id.text;
@@ -2829,9 +2863,31 @@ static void parse_trait(RsParser *p) {
     RsTok name = expect(p, RS_TOK_ID);
     expect(p, RS_TOK_LBRACE);
 
+    bool saved_in_trait = s_in_trait_body;
+    s_in_trait_body = true;
     RsTraitMethodSig tmp[32];
     size_t count = 0;
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 4 &&
+            memcmp(cur(p)->text, "type", 4) == 0) {
+            advance(p);
+            (void)expect(p, RS_TOK_ID);
+            if (match(p, RS_TOK_COLON)) {
+                while (cur(p)->kind != RS_TOK_SEMI &&
+                       cur(p)->kind != RS_TOK_EOF)
+                    advance(p);
+            }
+            expect(p, RS_TOK_SEMI);
+            continue;
+        }
+        if (cur(p)->kind == RS_TOK_CONST) {
+            advance(p);
+            (void)expect(p, RS_TOK_ID);
+            expect(p, RS_TOK_COLON);
+            (void)parse_type(p, NULL);
+            expect(p, RS_TOK_SEMI);
+            continue;
+        }
         if (count >= 32) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many trait methods (max 32)");
@@ -2865,6 +2921,7 @@ static void parse_trait(RsParser *p) {
         };
     }
     expect(p, RS_TOK_RBRACE);
+    s_in_trait_body = saved_in_trait;
 
     RsTraitDef td;
     memset(&td, 0, sizeof(td));
@@ -2992,6 +3049,7 @@ static void parse_impl(RsParser *p) {
     }
     const char *saved_self_name = s_impl_self_name;
     size_t saved_self_len = s_impl_self_len;
+    size_t saved_assoc_count = s_impl_assoc_count;
     s_impl_self_name = tname_ptr;
     s_impl_self_len = tname_len;
     expect(p, RS_TOK_LBRACE);
@@ -3008,6 +3066,29 @@ static void parse_impl(RsParser *p) {
         }
         if (!attr_enabled) {
             skip_disabled_top_item(p);
+            continue;
+        }
+        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 4 &&
+            memcmp(cur(p)->text, "type", 4) == 0) {
+            advance(p);
+            RsTok aname = expect(p, RS_TOK_ID);
+            expect(p, RS_TOK_EQ);
+            int asid = -1, aesid = -1;
+            RsTypeKind aety = RS_TY_INFER;
+            size_t aalen = 0;
+            RsTypeKind aty = parse_type_full(p, &asid, &aety, &aesid, &aalen);
+            expect(p, RS_TOK_SEMI);
+            if (s_impl_assoc_count < sizeof(s_impl_assoc_types) / sizeof(s_impl_assoc_types[0])) {
+                s_impl_assoc_types[s_impl_assoc_count++] = (RsImplAssocType){
+                    .name = aname.text,
+                    .name_len = aname.text_len,
+                    .type = aty,
+                    .struct_id = asid,
+                    .elem_type = aety,
+                    .elem_struct_id = aesid,
+                    .array_len = aalen,
+                };
+            }
             continue;
         }
         if (cur(p)->kind == RS_TOK_CONST) {
@@ -3046,6 +3127,7 @@ static void parse_impl(RsParser *p) {
     expect(p, RS_TOK_RBRACE);
     s_impl_self_name = saved_self_name;
     s_impl_self_len = saved_self_len;
+    s_impl_assoc_count = saved_assoc_count;
 }
 
 static void push_fn(RsModule *mod, RsFn fn) {

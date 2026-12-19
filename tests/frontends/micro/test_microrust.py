@@ -1515,6 +1515,41 @@ def test_core_mem_ptr_marker_cmp():
     )
 
 
+def test_associated_types():
+    run_rs(
+        """
+        trait CounterIter {
+            type Item;
+            const LIMIT: i32;
+            fn next_val(&mut self) -> Self::Item;
+        }
+
+        struct Counter {
+            cur: i32,
+        }
+
+        impl CounterIter for Counter {
+            type Item = i32;
+            const LIMIT: i32 = 3;
+            fn next_val(&mut self) -> Self::Item {
+                self.cur = self.cur + 1;
+                self.cur
+            }
+        }
+
+        fn main() -> i32 {
+            let mut c = Counter { cur: 0 };
+            let a = c.next_val();
+            let b = c.next_val();
+            let d = c.next_val();
+            println!("{} {} {} {}", a, b, d, Counter::LIMIT);
+            0
+        }
+        """,
+        expect_out="1 2 3 3",
+    )
+
+
 def test_direct_ir():
     # C keywords are ordinary Rust identifiers. Neither the C lexer nor
     # the C synthesizer should run for any of the Rust language aliases.
@@ -1651,6 +1686,7 @@ def main():
     test_env_macro()
     test_cfg_skip_and_extern_crate()
     test_core_mem_ptr_marker_cmp()
+    test_associated_types()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
