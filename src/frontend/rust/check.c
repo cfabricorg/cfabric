@@ -700,6 +700,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = rs_intern_ptr(ctx->mod, sl->elem_type, sl->elem_struct_id, ml == 10);
                 break;
             }
+            if ((ml == 4 && memcmp(mn, "iter", 4) == 0 && e->u.method_call.args.count == 0) ||
+                (ml == 8 && memcmp(mn, "iter_mut", 8) == 0 && e->u.method_call.args.count == 0) ||
+                (ml == 3 && memcmp(mn, "map", 3) == 0 && e->u.method_call.args.count == 1)) {
+                const RsSliceDef *sl = &ctx->mod->slices[recv->struct_id];
+                e->type = RS_TY_SLICE;
+                e->elem_type = sl->elem_type;
+                e->elem_struct_id = sl->elem_struct_id;
+                e->struct_id = recv->struct_id;
+                break;
+            }
         }
         if (recv->type == RS_TY_ARRAY &&
             e->u.method_call.args.count == 0 &&
@@ -881,6 +891,47 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     dt = ctx->mod->ptrs[dsid].elem_type;
                     dsid = ctx->mod->ptrs[dsid].elem_struct_id;
                 }
+                if (dt == RS_TY_SLICE && dsid >= 0 && (size_t)dsid < ctx->mod->slice_count) {
+                    const RsSliceDef *sl = &ctx->mod->slices[dsid];
+                    size_t ac = e->u.method_call.args.count;
+                    const char *mn = e->u.method_call.name;
+                    size_t ml = e->u.method_call.name_len;
+                    RsTypeKind rty = RS_TY_INFER;
+                    int rsid = -1;
+                    bool matched = false;
+                    if (ac == 0 && ml == 3 && memcmp(mn, "len", 3) == 0) {
+                        rty = RS_TY_USIZE; matched = true;
+                    } else if (ac == 0 && ml == 8 && memcmp(mn, "is_empty", 8) == 0) {
+                        rty = RS_TY_BOOL; matched = true;
+                    } else if (ac == 0 && ((ml == 4 && memcmp(mn, "iter", 4) == 0) ||
+                                           (ml == 8 && memcmp(mn, "iter_mut", 8) == 0))) {
+                        rty = RS_TY_SLICE; rsid = dsid; matched = true;
+                    } else if (ac == 0 && ((ml == 6 && memcmp(mn, "as_ptr", 6) == 0) ||
+                                           (ml == 10 && memcmp(mn, "as_mut_ptr", 10) == 0))) {
+                        rty = RS_TY_PTR;
+                        rsid = rs_intern_ptr(ctx->mod, sl->elem_type, sl->elem_struct_id, ml == 10);
+                        matched = true;
+                    }
+                    if (matched) {
+                        RsExpr *dcall = rs_new_expr(&ctx->mod->arena, RS_EXPR_METHOD_CALL, e->span);
+                        dcall->u.method_call.receiver = recv;
+                        dcall->u.method_call.name = k_deref[di];
+                        dcall->u.method_call.name_len = dnl;
+                        dcall->u.method_call.recv_struct_id = recv->struct_id;
+                        dcall->u.method_call.recv_is_ref = dfn->params[0].is_ref;
+                        dcall->callee = dfn;
+                        dcall->type = dfn->ret_type;
+                        dcall->struct_id = dfn->ret_struct_id;
+                        e->u.method_call.receiver = dcall;
+                        e->type = rty;
+                        e->struct_id = rsid;
+                        if (rty == RS_TY_SLICE) {
+                            e->elem_type = sl->elem_type;
+                            e->elem_struct_id = sl->elem_struct_id;
+                        }
+                        goto method_done;
+                    }
+                }
                 const char *dtname = NULL;
                 size_t dtlen = 0;
                 if (dt == RS_TY_STRUCT && dsid >= 0 && (size_t)dsid < ctx->mod->struct_count) {
@@ -935,6 +986,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->callee = fn;
         e->type = fn->ret_type;
         e->struct_id = fn->ret_struct_id;
+    method_done:
         break;
     }
     case RS_EXPR_TUPLE_LIT: {
