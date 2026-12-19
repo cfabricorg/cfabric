@@ -1028,8 +1028,10 @@ static void mg_resolve_imports(RsModule *mod) {
             RsMgUse *use = &s_mg.uses[i];
             if (use->resolved) continue;
             if (use->seg_count > 0 &&
-                (mg_text_eq(use->segs[0], use->lens[0], "core") ||
+                ((mg_text_eq(use->segs[0], use->lens[0], "core") &&
+                  mg_find_crate("core", 4) < 0) ||
                  (mg_text_eq(use->segs[0], use->lens[0], "alloc") &&
+                  mg_find_crate("alloc", 5) < 0 &&
                   !(g_cf.cli_flags & CLI_VERILOG)))) {
                 use->resolved = 1;
                 progress++;
