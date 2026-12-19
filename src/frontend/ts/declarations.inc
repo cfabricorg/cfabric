@@ -57,8 +57,10 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
                                  .required = (uint8_t)(count - rest - (default_count - first_default))};
     p->saw_arguments = p->saw_receiver = p->saw_await = p->saw_closure = false;
     p->capture_names = 0;
+    p->saw_write = false;
     skip_body(p);
     functions[id].capture_names = p->capture_names;
+    functions[id].borrow_params = !p->saw_write && !p->saw_closure && !js_class_file(files[p->file].path);
     functions[id].arguments = class_id && p->saw_arguments && js_class_file(files[p->file].path);
     functions[id].dynamic = !class_id && p->saw_receiver && result == TS_TYPE_ANY &&
                             js_class_file(files[p->file].path);
@@ -209,6 +211,9 @@ static void lower_function(TsParser *p, uint32_t id) {
     IPCore *core = p->core = &g_cf.cores[id];
     core->start_node = g_cf.node_count;
     p->has_closures = functions[id].has_closures;
+    /* The caller owns the arguments throughout the call. In a body
+     * without writes or captures only reads need their own reference. */
+    p->borrowed_params = functions[id].borrow_params && !functions[id].generator ? core->num_params : 0;
     /* Only ordinary TS bodies have a registration scan and lexical locals.
      * Keep the existing sharing rules for hoisted JS and resumable frames. */
     p->capture_names = closures[id].active || functions[id].generator || js_class_file(files[p->file].path)
@@ -233,7 +238,7 @@ static void lower_function(TsParser *p, uint32_t id) {
             /* The native ABI may leave the high bits of a bool argument unspecified. */
             uint16_t incoming = emit(p, OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, i);
             write_slot(p, ts_value(TY_BOOL, boolean_bit(p, incoming)), i);
-        } else if (managed_type(type)) {
+        } else if (managed_type(type) && !p->borrowed_params) {
             TsValue incoming = ts_value(type, read_slot(p, type, i));
             write_slot(p, retain_value(p, incoming), i);
         }
@@ -570,6 +575,7 @@ static IPCore *begin_entry(TsParser *p) {
     core->start_node = g_cf.node_count;
     p->concat_count = 0;
     p->has_closures = true;
+    p->borrowed_params = 0;
     p->capture_names = UINT64_MAX;
     return core;
 }

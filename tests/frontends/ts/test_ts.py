@@ -2309,6 +2309,22 @@ def test_shared_lifetime():
 
 
 def test_native_strings_and_handles():
+    identity = "export function identity(s: string): string { return s; }"
+    ir = subprocess.check_output(
+        [COMPILER, "--netlist", "--emit-only", "--lang=ts", "-e", identity],
+        text=True, stderr=subprocess.STDOUT)
+    assert ir.count("extern=__cf_ts_string_retain") == 1 and "__cf_ts_string_release" not in ir, ir
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", identity + """
+            function update(s: string): string { s += "!"; return s; }
+            function last(x: any): any { for (x of ["a", "b"]) {} return x; }
+            function main(): void {
+                let s = "hello".trim();
+                const copy = identity(s);
+                s = "new";
+                console.log(update(copy), last(copy), copy, s);
+            }
+        """, no_opt=no_opt, stdout="hello! b hello new\n")
     if sys.platform not in ("darwin", "linux"):
         return
     with tempfile.TemporaryDirectory() as directory:

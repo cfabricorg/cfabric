@@ -85,7 +85,7 @@ typedef struct {
     uint32_t receiver_class, next_variant, result_class;
     uint8_t required;
     uint16_t parameter_properties;
-    bool rest, async, generator, contains_await, has_closures, dynamic, arguments;
+    bool rest, async, generator, contains_await, has_closures, dynamic, arguments, borrow_params;
     uint64_t capture_names;
     uint32_t original_params, original_names;
     uint8_t original_count;
@@ -148,6 +148,8 @@ typedef struct {
     bool generator_body;
     uint32_t resume_label, resume_index;
     bool async_body, saw_await, saw_closure, saw_receiver, saw_arguments, has_closures, in_closure;
+    bool saw_write;
+    unsigned borrowed_params;
     uint64_t capture_names;
     unsigned await_depth;
     uint32_t method_class; /* lexical owner used by super */

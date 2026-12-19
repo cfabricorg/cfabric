@@ -259,6 +259,9 @@ static void skip_to_closing(TsParser *p, int open, int close) {
     while (p->lex.token.kind) {
         int kind = p->lex.token.kind;
         if (p->registering && open == '{') {
+            /* A for-in or for-of target can be assigned without an '='. */
+            if (kind == '=' || kind == TS_INC || kind == TS_DEC || kind == TS_COMPOUND ||
+                kind == TS_LOGICAL_ASSIGN || kind == TS_FOR) p->saw_write = true;
             /* Overestimate callback references. An arrow or function can
              * extend to the next outer semicolon. Shorthand method bodies
              * sit inside both object and method braces. Hash collisions

@@ -158,6 +158,7 @@ static TsValue retain_value(TsParser *p, TsValue value) {
 }
 
 static void release_locals(TsParser *p, unsigned first) {
+    if (first < p->borrowed_params) first = p->borrowed_params;
     for (unsigned i = p->local_count; i > first; i--) {
         const TsLocal *local = &p->locals[i - 1];
         uint8_t type = local->cell ? TS_TYPE_ANY : local->type;
