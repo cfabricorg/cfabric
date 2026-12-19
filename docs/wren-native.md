@@ -328,7 +328,12 @@ shared CORE GC unit:
   pruning (`CLI_GC_FUNCTIONS`) before optimization/code generation. Unused
   generated runtime helpers are discarded instead of being lowered and
   optimized, cutting a minimal program's netlist from ~64k nodes to ~24k nodes
-  and its generated JIT compile from ~29ms to ~9ms on the development host.
+  and its generated JIT compile from ~29ms to ~8ms on the development host.
+  The code generator also records which optional CORE groups the program needs
+  (`WRN_CORE_FIBER/MAP/STR/IC`): for `System.print(0)` the JIT prepares only
+  the GC group (1280 B instead of the 7556 B all-group runtime) while fiber,
+  map, string/UTF-8 and inline-cache units are linked only when reachable;
+  meta/VM programs conservatively select every group.
 - Large generated programs stay within the C frontend's per-unit netlist node
   limit: literal getters share deduplicated constant functions, very large
   method tables are initialized from compact scalar metadata at startup, the

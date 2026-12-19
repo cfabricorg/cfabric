@@ -52,6 +52,7 @@ typedef struct WrnCodegen {
     int nfast_alias, capfast_alias;
     bool suppress_top_fast;
     int feat_fiber, feat_str_ops, feat_seq, feat_coll_mut, feat_random;
+    int feat_map, feat_str_core, feat_ic;
     int feat_vm;
     int global_array_mode;
     int feat_deopt;
@@ -211,6 +212,14 @@ static void wrn_note_method_symbol(WrnCodegen *g, int sym) {
         "addAll", "insert", "removeAt", "remove", "indexOf", "swap",
         "sort", "clear"
     };
+    static const char *const str_core_ops[] = {
+        "count", "toString", "contains", "startsWith", "endsWith",
+        "indexOf", "bytes", "codePoints", "fromCodePoint", "fromByte",
+        "fromString"
+    };
+    static const char *const map_ops[] = {
+        "containsKey", "keys", "values"
+    };
     if (strcmp(key, "m:count/1") == 0) g->feat_seq = 1;
     for (size_t i = 0; i < sizeof(str_ops) / sizeof(str_ops[0]); i++)
         if (wrn_sym_name_is(key, str_ops[i])) g->feat_str_ops = 1;
@@ -218,6 +227,10 @@ static void wrn_note_method_symbol(WrnCodegen *g, int sym) {
         if (wrn_sym_name_is(key, seq_ops[i])) g->feat_seq = 1;
     for (size_t i = 0; i < sizeof(mut_ops) / sizeof(mut_ops[0]); i++)
         if (wrn_sym_name_is(key, mut_ops[i])) g->feat_coll_mut = 1;
+    for (size_t i = 0; i < sizeof(str_core_ops) / sizeof(str_core_ops[0]); i++)
+        if (wrn_sym_name_is(key, str_core_ops[i])) g->feat_str_core = 1;
+    for (size_t i = 0; i < sizeof(map_ops) / sizeof(map_ops[0]); i++)
+        if (wrn_sym_name_is(key, map_ops[i])) g->feat_map = 1;
 }
 
 static void wrn_collect_lits_expr(WrnCodegen *g, WExpr *e) {
@@ -230,6 +243,12 @@ static void wrn_collect_lits_expr(WrnCodegen *g, WExpr *e) {
             if (e->builtin_class == WBC_FIBER ||
                 (e->as.name && strcmp(e->as.name, "Fiber") == 0))
                 g->feat_fiber = 1;
+            else if (e->builtin_class == WBC_MAP ||
+                     (e->as.name && strcmp(e->as.name, "Map") == 0))
+                g->feat_map = 1;
+            else if (e->builtin_class == WBC_STRING ||
+                     (e->as.name && strcmp(e->as.name, "String") == 0))
+                g->feat_str_core = 1;
             break;
         case WE_ASSIGN:
         case WE_COMPOUND:
@@ -237,10 +256,12 @@ static void wrn_collect_lits_expr(WrnCodegen *g, WExpr *e) {
             wrn_collect_lits_expr(g, e->as.assign.value);
             break;
         case WE_BINARY:
+            g->feat_ic = 1;
             wrn_collect_lits_expr(g, e->as.binary.left);
             wrn_collect_lits_expr(g, e->as.binary.right);
             break;
         case WE_UNARY:
+            g->feat_ic = 1;
             wrn_collect_lits_expr(g, e->as.unary.operand);
             break;
         case WE_TERNARY:
@@ -249,8 +270,10 @@ static void wrn_collect_lits_expr(WrnCodegen *g, WExpr *e) {
             wrn_collect_lits_expr(g, e->as.ternary.else_e);
             break;
         case WE_MEMBER:
-            if (e->call_kind == WCALL_INSTANCE)
+            if (e->call_kind == WCALL_INSTANCE) {
+                g->feat_ic = 1;
                 wrn_note_method_symbol(g, e->native_sym);
+            }
             wrn_collect_lits_expr(g, e->as.member.obj);
             break;
         case WE_CALL:
@@ -258,6 +281,13 @@ static void wrn_collect_lits_expr(WrnCodegen *g, WExpr *e) {
                 e->call_kind == WCALL_FIBER_YIELD ||
                 e->call_kind == WCALL_FIBER_ABORT)
                 g->feat_fiber = 1;
+            if (e->call_kind == WCALL_PRINTALL || e->call_kind == WCALL_WRITEALL) {
+                g->feat_str_core = 1;
+                g->feat_ic = 1;
+            }
+            if (e->call_kind != WCALL_PRINT && e->call_kind != WCALL_WRITE &&
+                e->call_kind != WCALL_GC && e->call_kind != WCALL_FN_NEW)
+                g->feat_ic = 1;
             if (e->call_kind == WCALL_INSTANCE || e->call_kind == WCALL_SUPER)
                 wrn_note_method_symbol(g, e->native_sym);
             wrn_collect_lits_expr(g, e->as.call.callee);
@@ -269,12 +299,15 @@ static void wrn_collect_lits_expr(WrnCodegen *g, WExpr *e) {
                 wrn_collect_lits_expr(g, e->as.list.items[i]);
             break;
         case WE_MAP:
+            g->feat_map = 1;
             for (int i = 0; i < e->as.map.count; i++) {
                 wrn_collect_lits_expr(g, e->as.map.keys[i]);
                 wrn_collect_lits_expr(g, e->as.map.vals[i]);
             }
             break;
         case WE_INDEX:
+            g->feat_ic = 1;
+            g->feat_str_core = 1;
             wrn_collect_lits_expr(g, e->as.index.obj);
             for (int i = 0; i < e->as.index.nindices; i++)
                 wrn_collect_lits_expr(g, e->as.index.indices[i]);
@@ -310,6 +343,8 @@ static void wrn_collect_lits_stmt(WrnCodegen *g, WStmt *st) {
             wrn_collect_lits_stmt(g, st->as.whiles.body);
             break;
         case WS_FOR:
+            g->feat_ic = 1;
+            g->feat_str_core = 1;
             if (st->as.fors.collection)
                 wrn_collect_lits_expr(g, st->as.fors.iterable);
             else {
@@ -934,6 +969,10 @@ static void wrn_emit_runtime(WrnCodegen *g) {
     mb_printf(o, "#define WRN_FEAT_RANDOM %d\n", g->feat_random ? 1 : 0);
     mb_printf(o, "#define WRN_FEAT_VM %d\n", g->feat_vm ? 1 : 0);
     mb_printf(o, "#define WRN_FEAT_DEOPT %d\n", g->feat_deopt ? 1 : 0);
+    mb_printf(o, "#define WRN_CORE_FIBER %d\n", g->feat_fiber ? 1 : 0);
+    mb_printf(o, "#define WRN_CORE_MAP %d\n", g->feat_map ? 1 : 0);
+    mb_printf(o, "#define WRN_CORE_STR %d\n", g->feat_str_core ? 1 : 0);
+    mb_printf(o, "#define WRN_CORE_IC %d\n", g->feat_ic ? 1 : 0);
     mb_printf(o, "#define WRN_PROG_GLOBALS %d\n", g->global_array_mode ? 1 : 0);
     mb_puts(o, "enum {\n");
     for (int i = 0; i < WRN_OP_COUNT; i++)
@@ -1450,6 +1489,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    } else if (kind == WRN_GC_LIST) {\n"
         "        WrnList *list = (WrnList *)obj;\n"
         "        for (int i = 0; i < list->count; i++) wrn_gc_mark_val(list->items[i]);\n"
+        "#if WRN_CORE_MAP\n"
         "    } else if (kind == WRN_GC_MAP) {\n"
         "        WrnMap *map = (WrnMap *)obj;\n"
         "        uint64_t count = cfrt_omap_count(map->omap);\n"
@@ -1459,6 +1499,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            if (k) wrn_gc_mark_val(*k);\n"
         "            if (v) wrn_gc_mark_val(*v);\n"
         "        }\n"
+        "#endif\n"
         "    } else if (kind == WRN_GC_FN) {\n"
         "        WrnClosure *fn = (WrnClosure *)obj;\n"
         "        wrn_gc_mark_val(fn->self);\n"
@@ -1506,15 +1547,19 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    (void)ctx;\n"
         "    if (kind == WRN_GC_LIST) {\n"
         "        free(((WrnList *)obj)->items);\n"
+        "#if WRN_CORE_MAP\n"
         "    } else if (kind == WRN_GC_MAP) {\n"
         "        WrnMap *map = (WrnMap *)obj;\n"
         "        cfrt_omap_free(map->omap);\n"
+        "#endif\n"
         "    } else if (kind == WRN_GC_FN) {\n"
         "        free(((WrnClosure *)obj)->upvals);\n"
+        "#if WRN_CORE_FIBER\n"
         "    } else if (kind == WRN_GC_FIBER) {\n"
         "        WrnFiber *f = (WrnFiber *)obj;\n"
         "        if (f->ctx) cfrt_fiber_free(f->ctx);\n"
         "        free(f->root_slots);\n"
+        "#endif\n"
         "    } else if (kind == WRN_GC_ENV) {\n"
         "        free(((WrnEnv *)obj)->entries);\n"
         "    }\n"
@@ -2404,6 +2449,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    return out;\n"
         "}\n"
         "#endif\n"
+        "#if WRN_CORE_MAP\n"
         "static uint64_t wrn_omap_hash_cb(const void *p) {\n"
         "    return (uint64_t)wrn_hash_val(*(const WrnVal *)p);\n"
         "}\n"
@@ -2447,9 +2493,12 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    for (int i = 0; i < count; i++) wrn_map_set(result, keys[i], vals[i]);\n"
         "    return result;\n"
         "}\n"
+        "#endif\n"
         "static inline WrnVal wrn_index_get(WrnVal recv, int argc, WrnVal *indices, int sym) {\n"
+        "#if WRN_CORE_MAP\n"
         "    if (argc == 1 && recv.tag == WRV_MAP && recv.u.map)\n"
         "        return wrn_map_get(recv.u.map, indices[0]);\n"
+        "#endif\n"
         "    if (argc == 1 && recv.tag == WRV_LIST && recv.u.list && indices[0].tag == WRV_NUM) {\n"
         "        int i = wrn_validate_index(indices[0], recv.u.list->count, \"Subscript\");\n"
         "        return recv.u.list->items[i];\n"
@@ -2500,17 +2549,21 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            return wrn_num((double)(unsigned char)sv->chars[i]);\n"
         "        return wrn_num((double)wrn_str_code_point_num(sv, i));\n"
         "    }\n"
+        "#if WRN_CORE_MAP\n"
         "    if (argc == 1 && recv.tag == WRV_MAP && recv.u.map) {\n"
         "        return wrn_map_get(recv.u.map, indices[0]);\n"
         "    }\n"
+        "#endif\n"
         "    if (recv.tag == WRV_OBJ || recv.tag == WRV_CLASS)\n"
         "        return wrn_call_op(recv, sym, argc, indices);\n"
         "    wrn_fail(\"indexing requires a List, Map or subscript method\");\n"
         "    return wrn_null();\n"
         "}\n"
         "static inline WrnVal wrn_index_set(WrnVal recv, int argc, WrnVal *indices, WrnVal value, int sym) {\n"
+        "#if WRN_CORE_MAP\n"
         "    if (argc == 1 && recv.tag == WRV_MAP && recv.u.map)\n"
         "        return wrn_map_set(recv, indices[0], value);\n"
+        "#endif\n"
         "    if (argc == 1 && recv.tag == WRV_LIST && recv.u.list && indices[0].tag == WRV_NUM) {\n"
         "        int i = wrn_validate_index(indices[0], recv.u.list->count, \"Subscript\");\n"
         "        recv.u.list->items[i] = value;\n"
@@ -2525,7 +2578,9 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        recv.u.list->items[i] = value;\n"
         "        return value;\n"
         "    }\n"
+        "#if WRN_CORE_MAP\n"
         "    if (argc == 1 && recv.tag == WRV_MAP && recv.u.map) return wrn_map_set(recv, indices[0], value);\n"
+        "#endif\n"
         "    if (recv.tag == WRV_OBJ || recv.tag == WRV_CLASS) {\n"
         "        WrnVal args[65];\n"
         "        if (argc > 64) wrn_fail(\"too many subscript arguments\");\n"
@@ -3025,6 +3080,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if (!r->inclusive && it == r->to) return wrn_bool(0);\n"
         "        return wrn_num(it);\n"
         "    }\n"
+        "#if WRN_CORE_MAP\n"
         "    if (seq.tag == WRV_MAP && seq.u.map) {\n"
         "        uint64_t n = cfrt_omap_count(seq.u.map->omap);\n"
         "        if (n == 0) return wrn_bool(0);\n"
@@ -3037,6 +3093,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        if ((uint64_t)i >= n) return wrn_bool(0);\n"
         "        return wrn_num((double)(i + 1));\n"
         "    }\n"
+        "#endif\n"
         "    if (seq.tag == WRV_SEQ && seq.u.seq) {\n"
         "        WrnSeq *s = seq.u.seq;\n"
         "        if (s->kind == WRN_SEQ_STR_BYTES || s->kind == WRN_SEQ_STR_CODEPOINTS) {\n"
@@ -3091,6 +3148,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        return seq.u.list->items[i];\n"
         "    }\n"
         "    if (seq.tag == WRV_RANGE && seq.u.range) return iter;\n"
+        "#if WRN_CORE_MAP\n"
         "    if (seq.tag == WRV_MAP && seq.u.map) {\n"
         "        int count = (int)cfrt_omap_count(seq.u.map->omap);\n"
         "        if (iter.tag != WRV_NUM) wrn_fail(\"Iterator must be a number.\");\n"
@@ -3102,6 +3160,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        WrnVal *v = (WrnVal *)cfrt_omap_val_at(seq.u.map->omap, (uint64_t)i);\n"
         "        return wrn_entry_new(k ? *k : wrn_null(), v ? *v : wrn_null());\n"
         "    }\n"
+        "#endif\n"
         "    if (seq.tag == WRV_SEQ && seq.u.seq) {\n"
         "        WrnSeq *s = seq.u.seq;\n"
         "        if (s->kind == WRN_SEQ_STR_BYTES || s->kind == WRN_SEQ_STR_CODEPOINTS) {\n"
@@ -3120,6 +3179,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        }\n"
         "        if (s->kind == WRN_SEQ_WHERE || s->kind == WRN_SEQ_TAKE || s->kind == WRN_SEQ_SKIP)\n"
         "            return wrn_iterator_value(s->source, iter);\n"
+        "#if WRN_CORE_MAP\n"
         "        if (s->kind == WRN_SEQ_KEYS || s->kind == WRN_SEQ_VALUES) {\n"
         "            WrnVal mapv = s->source;\n"
         "            int count = (int)cfrt_omap_count(mapv.u.map->omap);\n"
@@ -3133,6 +3193,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            if (s->kind == WRN_SEQ_KEYS) return k ? *k : wrn_null();\n"
         "            return v ? *v : wrn_null();\n"
         "        }\n"
+        "#endif\n"
         "    }\n"
         "    if (seq.tag == WRV_OBJ || seq.tag == WRV_CLASS) {\n"
         "        WrnVal args[1]; args[0] = iter;\n"
@@ -3200,6 +3261,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            wrn_root_pop_to(base);\n"
         "            return result;\n"
         "        }\n"
+        "#if WRN_CORE_MAP\n"
         "        case WRV_MAP: {\n"
         "            WrnVal result = wrn_str(\"{\");\n"
         "            size_t base = wrn_root_top;\n"
@@ -3225,6 +3287,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            wrn_root_pop_to(base);\n"
         "            return result;\n"
         "        }\n"
+        "#endif\n"
         "        default:\n"
         "            if (v.tag == WRV_SEQ) {\n"
         "                char buf[64];\n"
@@ -3467,6 +3530,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    (void)l;\n"
         "    return other;\n"
         "}\n"
+        "#if WRN_CORE_MAP\n"
         "static WrnVal wrn_map_remove(WrnMap *map, WrnVal key) {\n"
         "    wrn_validate_map_key(key);\n"
         "    WrnVal *found = (WrnVal *)cfrt_omap_get(map->omap, (void *)&key);\n"
@@ -3494,6 +3558,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "    map->omap = next;\n"
         "    return wrn_null();\n"
         "}\n"
+        "#endif\n"
         "static void wrn_list_sort_with(WrnVal recv, WrnVal comparer) {\n"
         "    WrnList *l = recv.u.list;\n"
         "    for (int i = 1; i < l->count; i++) {\n"
@@ -3626,12 +3691,14 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            return 1;\n"
         "        }\n"
         "    }\n"
+        "#if WRN_CORE_MAP\n"
         "    if (cls == &wrn_builtin_map) {\n"
         "        if (argc == 0 && sym == WRN_SYM_NEW) {\n"
         "            *out = wrn_map_new(0, 0, 0);\n"
         "            return 1;\n"
         "        }\n"
         "    }\n"
+        "#endif\n"
         "    if (cls == &wrn_builtin_map_entry) {\n"
         "        if (argc == 2 && sym == WRN_SYM_NEW_2) { *out = wrn_entry_new(args[0], args[1]); return 1; }\n"
         "    }\n"
@@ -3915,6 +3982,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#endif\n"
         "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
+        "#if WRN_CORE_MAP\n"
         "    if (recv.tag == WRV_MAP && recv.u.map) {\n"
         "        if (argc == 0 && sym == WRN_SYM_COUNT) return wrn_num((double)cfrt_omap_count(recv.u.map->omap));\n"
         "        if (argc == 1 && sym == WRN_SYM_CONTAINSKEY)\n"
@@ -3929,6 +3997,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "#endif\n"
         "        return wrn_missing_method(recv, sym, argc);\n"
         "    }\n"
+        "#endif\n"
         "    if (recv.tag == WRV_SEQ && recv.u.seq) {\n"
         "        if (argc == 0 && sym == WRN_SYM_COUNT) return wrn_num((double)wrn_seq_count_all_int(recv));\n"
         "        return wrn_missing_method(recv, sym, argc);\n"
@@ -3956,12 +4025,14 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "            if (argc == 0 && sym == WRN_SYM_COUNT)\n"
         "                return wrn_num((double)recv.u.list->count);\n"
         "        }\n"
+        "#if WRN_CORE_MAP\n"
         "        if (recv.tag == WRV_MAP && recv.u.map) {\n"
         "            if (argc == 0 && sym == WRN_SYM_COUNT)\n"
         "                return wrn_num((double)cfrt_omap_count(recv.u.map->omap));\n"
         "            if (argc == 1 && sym == WRN_SYM_CONTAINSKEY)\n"
         "                return wrn_bool(wrn_map_contains_key(recv.u.map, args[0]));\n"
         "        }\n"
+        "#endif\n"
         "        if (recv.tag == WRV_STR && recv.u.str) {\n"
         "            if (argc == 0 && sym == WRN_SYM_COUNT)\n"
         "                return wrn_num((double)wrn_str_code_count(recv.u.str));\n"
@@ -4071,6 +4142,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        fputc(']', stdout);\n"
         "        return;\n"
         "    }\n"
+        "#if WRN_CORE_MAP\n"
         "    if (v.tag == WRV_MAP && v.u.map) {\n"
         "        fputc('{', stdout);\n"
         "        uint64_t count = cfrt_omap_count(v.u.map->omap);\n"
@@ -4085,6 +4157,7 @@ static void wrn_emit_runtime(WrnCodegen *g) {
         "        fputc('}', stdout);\n"
         "        return;\n"
         "    }\n"
+        "#endif\n"
         "    fputs(\"<value>\", stdout);\n"
         "}\n"
         "static WrnVal wrn_print(WrnVal v, int newline) {\n"
@@ -7579,6 +7652,17 @@ static void wren_native_emit(WProgram *program, WrnInfo *info, WArena *arena,
 
     for (int i = 0; i < program->nclasses; i++)
         if (program->classes[i]->native_parent_sequence) g.feat_seq = 1;
+    if (g.feat_vm) {
+        g.feat_fiber = 1; g.feat_seq = 1; g.feat_str_ops = 1;
+        g.feat_coll_mut = 1; g.feat_random = 1;
+        g.feat_map = 1; g.feat_str_core = 1; g.feat_ic = 1;
+    }
+    if (g.feat_ic) g.feat_str_core = 1;
+    if (g.feat_str_ops) g.feat_str_core = 1;
+    if (g.feat_random) { g.feat_str_core = 1; g.feat_ic = 1; g.feat_map = 1; }
+    if (g.feat_seq) { g.feat_str_core = 1; g.feat_ic = 1; }
+    if (g.feat_map) { g.feat_str_core = 1; g.feat_ic = 1; }
+    if (g.feat_deopt) { g.feat_ic = 1; g.feat_str_core = 1; g.feat_map = 1; }
     wrn_emit_runtime(&g);
 
     for (int k = 0; k < nconst_getters; k++) {

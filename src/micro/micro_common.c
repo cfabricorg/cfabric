@@ -1,6 +1,8 @@
 #include "micro_common.h"
 #include "cfabric_ir.h"
 #include "frontend/frontend.h"
+#include "ir/rt_caps.h"
+#include "rt_core.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -231,7 +233,17 @@ void micro_compile(CfLanguage lang, const char *src, const char *path) {
         debug_cursor = NULL;
     }
     bool saved_growth = g_cf.allow_buffer_growth;
-    if (lang == CF_LANG_WRENNATIVE) g_cf.allow_buffer_growth = true;
+    if (lang == CF_LANG_WRENNATIVE) {
+        g_cf.allow_buffer_growth = true;
+        if (!(g_cf.cli_flags & CLI_HOSTED)) {
+            uint32_t groups = (1u << CF_RT_GROUP_GC);
+            if (strstr(out.data, "#define WRN_CORE_FIBER 1")) groups |= (1u << CF_RT_GROUP_FIBER);
+            if (strstr(out.data, "#define WRN_CORE_MAP 1")) groups |= (1u << CF_RT_GROUP_MAP);
+            if (strstr(out.data, "#define WRN_CORE_STR 1")) groups |= (1u << CF_RT_GROUP_STR);
+            if (strstr(out.data, "#define WRN_CORE_IC 1")) groups |= (1u << CF_RT_GROUP_IC);
+            cf_rt_core_prepare_groups(groups, "<wren runtime>");
+        }
+    }
     cf_compile_pipeline(out.data);
     g_cf.allow_buffer_growth = saved_growth;
     mb_free(&out);

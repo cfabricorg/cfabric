@@ -3587,15 +3587,6 @@ int main(int argc, char **argv) {
         if (ts_jit)
             cf_rt_core_prepare_group(CF_RT_GROUP_TS, "<ts runtime>");
 #endif
-#if CF_LEGACY_MICRO
-        if (lang == CF_LANG_WRENNATIVE && !(g_cf.cli_flags & CLI_HOSTED))
-            cf_rt_core_prepare_groups((1u << CF_RT_GROUP_GC) |
-                                      (1u << CF_RT_GROUP_FIBER) |
-                                      (1u << CF_RT_GROUP_MAP) |
-                                      (1u << CF_RT_GROUP_STR) |
-                                      (1u << CF_RT_GROUP_IC),
-                                      "<wren runtime>");
-#endif
         cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL :
                             stdin_source ? "<stdin>" : input_arg);
     }
