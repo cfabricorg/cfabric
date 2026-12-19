@@ -1595,6 +1595,42 @@ def test_operator_traits():
     )
 
 
+def test_slice_or_range_patterns():
+    run_rs(
+        """
+        fn classify_byte(b: u8) -> i32 {
+            match b {
+                0 | 1..=3 => 10,
+                4..=9 => 20,
+                _ => 30,
+            }
+        }
+
+        fn match_pair(a: &[i32]) -> i32 {
+            match a {
+                [0, y] => y + 100,
+                [x, y] => x + y,
+                _ => -1,
+            }
+        }
+
+        fn main() -> i32 {
+            let p1 = classify_byte(0);
+            let p2 = classify_byte(2);
+            let p3 = classify_byte(7);
+            let p4 = classify_byte(99);
+            let arr1: [i32; 2] = [0, 5];
+            let arr2: [i32; 2] = [3, 4];
+            let m1 = match_pair(&arr1);
+            let m2 = match_pair(&arr2);
+            println!("{} {} {} {} {} {}", p1, p2, p3, p4, m1, m2);
+            0
+        }
+        """,
+        expect_out="10 10 20 30 105 7",
+    )
+
+
 def test_direct_ir():
     # C keywords are ordinary Rust identifiers. Neither the C lexer nor
     # the C synthesizer should run for any of the Rust language aliases.
@@ -1733,6 +1769,7 @@ def main():
     test_core_mem_ptr_marker_cmp()
     test_associated_types()
     test_operator_traits()
+    test_slice_or_range_patterns()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

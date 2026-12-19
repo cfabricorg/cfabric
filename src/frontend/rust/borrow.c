@@ -189,6 +189,14 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                 const RsMatchPat *pat = &arm->pats[j];
                 if (pat->bind_name)
                     push_slot(&arm_ctx, false, RS_TY_INFER, RS_STATE_INIT);
+                if (pat->lo && pat->lo->kind == RS_EXPR_ARRAY_LIT) {
+                    const RsExprList *items = &pat->lo->u.array_lit.elems;
+                    for (size_t k = 0; k < items->count; k++) {
+                        const RsExpr *el = items->items[k];
+                        if (el->kind == RS_EXPR_VAR && !(el->u.var.len == 1 && el->u.var.name[0] == '_'))
+                            push_slot(&arm_ctx, false, RS_TY_INFER, RS_STATE_INIT);
+                    }
+                }
                 if (pat->lo && pat->lo->kind == RS_EXPR_TUPLE_LIT) {
                     const RsExprList *items = &pat->lo->u.tuple_lit.elems;
                     for (size_t k = 0; k < items->count; k++) {

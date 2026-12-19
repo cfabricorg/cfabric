@@ -242,6 +242,31 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
         if (vid < 0) cf_micro_diag_error_at(lo->span.line, lo->span.col, "invalid variant pattern");
         return cmp(CC_EQ, tag(l, subject), num(vid));
     }
+    if (lo->kind == RS_EXPR_ARRAY_LIT &&
+        (subject.type.kind == RS_TY_ARRAY || subject.type.kind == RS_TY_SLICE)) {
+        const RsExprList *elems = &lo->u.array_lit.elems;
+        Type et = subject.type.kind == RS_TY_SLICE
+                  ? type(l->mod->slices[subject.type.id].elem_type,
+                         l->mod->slices[subject.type.id].elem_struct_id)
+                  : scalar(subject.type.elem);
+        if (subject.type.kind == RS_TY_ARRAY && subject.type.elem_id >= 0)
+            et.id = subject.type.elem_id;
+        Wire test = subject.type.kind == RS_TY_SLICE
+                    ? cmp(CC_EQ, subject.hi, num(elems->count))
+                    : num(elems->count == subject.type.len);
+        unsigned esz = layout(l, et).size;
+        for (size_t i = 0; i < elems->count; i++) {
+            const RsExpr *el = elems->items[i];
+            Value v = fetch(l, et, subject.w, (int)(i * esz));
+            if (el->kind == RS_EXPR_VAR) {
+                if (!named(el->u.var.name, el->u.var.len, "_")) bind(l, direct(v), false, true);
+            } else {
+                Wire eq = binary(l, RS_BIN_EQ, v, expression(l, el)).w;
+                test = op2(OP_AND, test, eq);
+            }
+        }
+        return test;
+    }
     if (lo->kind == RS_EXPR_TUPLE_LIT && subject.type.kind == RS_TY_TUPLE) {
         const RsTupleDef *td = &l->mod->tuples[subject.type.id];
         Layout r = layout(l, subject.type);

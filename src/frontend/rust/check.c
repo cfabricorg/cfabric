@@ -489,6 +489,29 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         const RsEnumVariant *ev = &ctx->mod->enums[eid].variants[vid];
                         push_sym(ctx, pat->bind_name, pat->bind_len, false,
                                  ev->payload_type, ev->payload_struct_id, pat->lo->span);
+                    } else if (pat->lo && pat->lo->kind == RS_EXPR_ARRAY_LIT &&
+                               (e->u.match_expr.subject->type == RS_TY_ARRAY ||
+                                e->u.match_expr.subject->type == RS_TY_SLICE)) {
+                        RsTypeKind ety = e->u.match_expr.subject->elem_type;
+                        int esid = e->u.match_expr.subject->elem_struct_id;
+                        if (e->u.match_expr.subject->type == RS_TY_SLICE &&
+                            e->u.match_expr.subject->struct_id >= 0 &&
+                            (size_t)e->u.match_expr.subject->struct_id < ctx->mod->slice_count) {
+                            const RsSliceDef *sd = &ctx->mod->slices[e->u.match_expr.subject->struct_id];
+                            ety = sd->elem_type;
+                            esid = sd->elem_struct_id;
+                        }
+                        for (size_t k = 0; k < pat->lo->u.array_lit.elems.count; k++) {
+                            RsExpr *el = pat->lo->u.array_lit.elems.items[k];
+                            if (el->kind == RS_EXPR_VAR) {
+                                if (!(el->u.var.len == 1 && el->u.var.name[0] == '_')) {
+                                    push_sym(ctx, el->u.var.name, el->u.var.len, false,
+                                             ety, esid, el->span);
+                                }
+                            } else {
+                                check_expr(ctx, el);
+                            }
+                        }
                     } else if (pat->lo && pat->lo->kind == RS_EXPR_TUPLE_LIT &&
                                e->u.match_expr.subject->type == RS_TY_TUPLE &&
                                e->u.match_expr.subject->struct_id >= 0 &&
