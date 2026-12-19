@@ -72,6 +72,8 @@ static size_t s_active_fn_tp_count = 0;
 
 typedef struct {
     int struct_id;
+    const char *trait_name;
+    size_t trait_len;
     RsTypeParam tps[4];
     size_t tp_count;
     RsParser body_start;
@@ -3477,6 +3479,8 @@ static void parse_impl(RsParser *p) {
                             p->mod->structs[gsid].type_param_count == impl_tp_count) {
                             RsGenericImplTpl *tpl = &s_generic_impls[s_generic_impl_count++];
                             tpl->struct_id = gsid;
+                            tpl->trait_name = NULL;
+                            tpl->trait_len = 0;
                             memcpy(tpl->tps, impl_tps, impl_tp_count * sizeof(RsTypeParam));
                             tpl->tp_count = impl_tp_count;
                             tpl->body_start = *p;
@@ -3579,6 +3583,51 @@ static void parse_impl(RsParser *p) {
                                    "'%s' is not a trait", raw_trait);
         }
         parse_qualified_name(p, &target_path);
+        if (impl_tp_count > 0 && cur(p)->kind == RS_TOK_LT) {
+            /* Generic user-defined trait impl: impl<T> MyTrait for Pair<T> { ... } */
+            int adepth = 1;
+            advance(p);
+            while (adepth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                if (cur(p)->kind == RS_TOK_LT) adepth++;
+                else if (cur(p)->kind == RS_TOK_GT) adepth--;
+                else if (cur(p)->kind == RS_TOK_SHR) {
+                    if (adepth >= 2) adepth -= 2;
+                    else {
+                        p->lex.cur.kind = RS_TOK_GT;
+                        p->lex.cur.text_len = 1;
+                        adepth = 0;
+                        break;
+                    }
+                }
+                advance(p);
+            }
+            if (cur(p)->kind == RS_TOK_LBRACE &&
+                s_generic_impl_count < sizeof(s_generic_impls) / sizeof(s_generic_impls[0])) {
+                RsMgResolved target;
+                char err[192];
+                err[0] = '\0';
+                int gtrc = mg_lookup_path(s_parse_module_id, target_path.segs,
+                                          target_path.lens, target_path.count,
+                                          &target, err, sizeof(err));
+                if (gtrc > 0 && target.kind == RS_MG_ITEM_STRUCT) {
+                    int gsid = rs_find_struct(p->mod, target.mangled, target.mlen);
+                    if (gsid >= 0 &&
+                        p->mod->structs[gsid].type_param_count == impl_tp_count) {
+                        RsGenericImplTpl *tpl = &s_generic_impls[s_generic_impl_count++];
+                        tpl->struct_id = gsid;
+                        tpl->trait_name = trait_name;
+                        tpl->trait_len = trait_len;
+                        memcpy(tpl->tps, impl_tps, impl_tp_count * sizeof(RsTypeParam));
+                        tpl->tp_count = impl_tp_count;
+                        tpl->body_start = *p;
+                        tpl->module_id = s_parse_module_id;
+                        tpl->active = false;
+                    }
+                }
+            }
+            skip_parser_item_tail(p);
+            return;
+        }
     } else {
         target_path = first_path;
     }
@@ -3783,6 +3832,15 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
 
         RsParser ip = tpl->body_start;
         ip.mod = mod;
+        if (tpl->trait_name && tpl->trait_len > 0) {
+            push_trait_impl(mod, (RsTraitImpl){
+                .trait_name = tpl->trait_name,
+                .trait_len = tpl->trait_len,
+                .type_name = inst_name,
+                .type_len = inst_len,
+                .span = ip.lex.cur.span
+            });
+        }
         parse_impl_body(&ip, inst_name, inst_len);
 
         s_parse_local_count = saved_locals;

@@ -2008,6 +2008,28 @@ def test_deref_method_resolution():
     """, expect_out="42")
 
 
+def test_generic_trait_impl_instantiation():
+    run_rs("""
+        trait Score {
+            fn score(&self) -> i32;
+        }
+        struct Boxed<T> { v: T }
+        impl<T> Score for Boxed<T> {
+            fn score(&self) -> i32 {
+                self.v as i32
+            }
+        }
+        fn read_score<X: Score>(x: X) -> i32 {
+            x.score()
+        }
+        fn main() -> i32 {
+            let b: Boxed<i32> = Boxed::<i32> { v: 42 };
+            println!("{}", read_score(b));
+            0
+        }
+    """, expect_out="42")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2047,6 +2069,7 @@ def main():
     test_generic_assoc_const()
     test_core_mem_take_and_array_item()
     test_deref_method_resolution()
+    test_generic_trait_impl_instantiation()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
