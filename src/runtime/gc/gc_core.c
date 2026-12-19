@@ -66,7 +66,7 @@ void cfrt_gc_destroy(void *heap) {
     while (hdr) {
         CfGcHeader *next = hdr->next;
         if (h->cleanup)
-            h->cleanup(h->trace_ctx, (void *)(hdr + 1), hdr->kind);
+            h->cleanup(h->trace_ctx, (void *)(hdr + 1), hdr->kind_flags & CF_GC_KIND_MASK);
         free(hdr);
         hdr = next;
     }
@@ -86,8 +86,8 @@ void cfrt_gc_mark(void *heap, void *obj) {
     CfGcHeap *h = cf_gc_heap_of(heap);
     if (!h || !obj) return;
     CfGcHeader *hdr = ((CfGcHeader *)obj) - 1;
-    if (hdr->marked) return;
-    hdr->marked = 1u;
+    if (hdr->kind_flags & CF_GC_MARK_BIT) return;
+    hdr->kind_flags |= CF_GC_MARK_BIT;
     cf_gc_push_mark(h, hdr);
 }
 
@@ -99,18 +99,18 @@ void cfrt_gc_collect(void *heap) {
     if (h->root) h->root(h->root_ctx);
     while (h->mark_top > 0u) {
         CfGcHeader *hdr = h->mark_stack[--h->mark_top];
-        if (h->trace) h->trace(h->trace_ctx, (void *)(hdr + 1), hdr->kind);
+        if (h->trace) h->trace(h->trace_ctx, (void *)(hdr + 1), hdr->kind_flags & CF_GC_KIND_MASK);
     }
     CfGcHeader **link = &h->objects;
     h->bytes = 0;
     while (*link) {
         CfGcHeader *hdr = *link;
-        if (!hdr->marked) {
+        if (!(hdr->kind_flags & CF_GC_MARK_BIT)) {
             *link = hdr->next;
             if (h->cleanup)
-                h->cleanup(h->trace_ctx, (void *)(hdr + 1), hdr->kind);
+                h->cleanup(h->trace_ctx, (void *)(hdr + 1), hdr->kind_flags & CF_GC_KIND_MASK);
             if (hdr->bytes <= CF_GC_SMALL_MAX) {
-                uint32_t slot = (uint32_t)(hdr->bytes / CF_GC_GRAN);
+                uint32_t slot = hdr->bytes / CF_GC_GRAN;
                 uint32_t bucket = slot > 0u ? slot - 1u : 0u;
                 hdr->next = h->free_lists[bucket];
                 h->free_lists[bucket] = hdr;
@@ -118,7 +118,7 @@ void cfrt_gc_collect(void *heap) {
                 free(hdr);
             }
         } else {
-            hdr->marked = 0u;
+            hdr->kind_flags &= ~CF_GC_MARK_BIT;
             h->bytes += hdr->bytes;
             link = &hdr->next;
         }

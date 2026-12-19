@@ -15,10 +15,12 @@ typedef void (*CfGcTraceFn)(void *ctx, void *obj, uint32_t kind);
 typedef void (*CfGcCleanupFn)(void *ctx, void *obj, uint32_t kind);
 typedef void (*CfGcRootFn)(void *ctx);
 
+#define CF_GC_MARK_BIT 0x80000000u
+#define CF_GC_KIND_MASK 0x7fffffffu
+
 struct CfGcHeader {
-    uint32_t kind;
-    uint32_t marked;
-    size_t bytes;
+    uint32_t kind_flags;
+    uint32_t bytes;
     CfGcHeader *next;
 };
 
@@ -50,7 +52,7 @@ void cfrt_gc_collect(void *heap);
  * slot, link it into the heap list, and only cross into the CORE unit when a
  * collection is due. */
 static inline void *cf_gc_alloc_fast(CfGcHeap *h, size_t payload, uint32_t kind) {
-    if (payload > (size_t)-1 - sizeof(CfGcHeader)) abort();
+    if (payload > (size_t)0xffffffffu - sizeof(CfGcHeader)) abort();
     if (!h->collecting && (h->stress || h->bytes > h->threshold)) cfrt_gc_collect(h);
     size_t total = payload + sizeof(CfGcHeader);
     CfGcHeader *hdr = 0;
@@ -59,20 +61,19 @@ static inline void *cf_gc_alloc_fast(CfGcHeap *h, size_t payload, uint32_t kind)
         hdr = h->free_lists[bucket];
         if (hdr) {
             h->free_lists[bucket] = hdr->next;
-            hdr->bytes = (size_t)(bucket + 1u) * CF_GC_GRAN;
+            hdr->bytes = (uint32_t)((bucket + 1u) * CF_GC_GRAN);
         } else {
             size_t slot = (size_t)(bucket + 1u) * CF_GC_GRAN;
             hdr = (CfGcHeader *)malloc(slot);
             if (!hdr) abort();
-            hdr->bytes = slot;
+            hdr->bytes = (uint32_t)slot;
         }
     } else {
         hdr = (CfGcHeader *)malloc(total);
         if (!hdr) abort();
-        hdr->bytes = total;
+        hdr->bytes = (uint32_t)total;
     }
-    hdr->kind = kind;
-    hdr->marked = 0u;
+    hdr->kind_flags = kind & CF_GC_KIND_MASK;
     hdr->next = h->objects;
     h->objects = hdr;
     h->bytes += hdr->bytes;
