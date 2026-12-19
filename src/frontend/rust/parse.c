@@ -3834,6 +3834,14 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                     ptp_len = cur(p)->text_len;
                     pty = RS_TY_INFER;
                     advance(p);
+                    if (match(p, RS_TOK_COLONCOLON)) {
+                        ptp = NULL;
+                        ptp_len = 0;
+                        while (cur(p)->kind == RS_TOK_ID) {
+                            advance(p);
+                            if (!match(p, RS_TOK_COLONCOLON)) break;
+                        }
+                    }
                 } else {
                     pty = parse_type(p, &psid);
                 }
@@ -3866,6 +3874,14 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
             ret_tp_len = cur(p)->text_len;
             ret_type = RS_TY_INFER;
             advance(p);
+            if (match(p, RS_TOK_COLONCOLON)) {
+                ret_tp = NULL;
+                ret_tp_len = 0;
+                while (cur(p)->kind == RS_TOK_ID) {
+                    advance(p);
+                    if (!match(p, RS_TOK_COLONCOLON)) break;
+                }
+            }
         } else {
             ret_type = parse_type(p, &ret_struct_id);
         }
