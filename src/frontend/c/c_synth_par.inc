@@ -13,6 +13,8 @@
  * Check pointer captures before committing the outline. The IR validator
  * additionally checks global stores, volatile accesses and callee purity.
  * ============================================================================ */
+#include "dependence.h"
+
 #define CF_PAR_MAX_SITES 16
 #define CF_PAR_MAX_CAPS  12
 #define CF_PAR_CHUNKS    32
@@ -22,6 +24,9 @@ typedef struct {
     CType    type;
     uint32_t ctx_off;
     uint8_t  is_red;
+    uint16_t slot;
+    bool known;
+    int32_t value;
 } ParCap;
 
 typedef struct {
@@ -37,6 +42,10 @@ typedef struct {
     CfStr    bound_name;
     uint32_t ncaps;
     ParCap   caps[CF_PAR_MAX_CAPS];
+    ParCap *array;
+    CfAffineBinding facts[CF_PAR_MAX_CAPS + 9];
+    uint32_t nfacts;
+    bool rejected;
     uint32_t ctx_size;
     int32_t  red_cap;
     uint8_t  red_op;          /* OP_ADD / OP_XOR / OP_OR */
@@ -308,18 +317,77 @@ static bool par_body_callees_pure(uint32_t s, uint32_t e) {
     return true;
 }
 
-/* A captured pointer is copied by value, but its pointee is shared. Permit
- * one scalar array with every access at exactly the current iteration.
- * Another base could alias it at a different offset. Derived pointers, calls
- * and address escapes require a stronger dependence analysis. */
-static bool par_independent_accesses(const ParSite *ps) {
-    const ParCap *array = NULL;
+/* Only constant-valued captures, the outer IV and bounded inner loops
+ * contribute facts. Never use an inner range outside its own loop body. */
+static ParSite *s_par_body;
+static uint32_t s_par_allowed[CF_PAR_MAX_SITES];
+static int s_par_allowed_count;
+
+static void par_add_fact(ParSite *ps, uint16_t slot, uint32_t first, uint32_t end, CfAffine a) {
+    if (ps->nfacts < sizeof(ps->facts) / sizeof(ps->facts[0]))
+        ps->facts[ps->nfacts++] = (CfAffineBinding){slot, first, end, a};
+}
+
+static void par_inner_range(uint16_t slot, uint32_t first, int64_t start, int64_t step,
+                            bool constant, int64_t limit, const LocalVar *bound) {
+    ParSite *ps = s_par_body;
+    if (!constant) {
+        if (!bound) return;
+        bool found = false;
+        for (uint32_t j = 0; j < ps->ncaps; j++) {
+            const ParCap *cap = &ps->caps[j];
+            if (cap->slot == bound->slot && cap->known) {
+                limit = cap->value;
+                found = true;
+                break;
+            }
+        }
+        if (!found) return;
+    }
+    if (start < 0 || start >= limit || step <= 0 || limit > INT32_MAX ||
+        step > INT32_MAX - limit + 1) return;
+    par_add_fact(ps, slot, first, g_cf.node_count, (CfAffine){0, (int32_t)start, (int32_t)limit-1});
+}
+
+static bool par_prove_window(const ParSite *ps, uint32_t first, uint32_t end) {
+    if (!ps->array) return true;
+    if (ps->init_c < 0 || ps->init_c > INT32_MAX || ps->step_c > INT32_MAX) return false;
+    int64_t limit = ps->bound_is_const ? ps->bound_c : INT32_MAX;
+    if (limit > INT32_MAX || limit <= ps->init_c) return false;
+    CfAffineEnv env = {g_cf.nodes, g_cf.consts, end, g_cf.const_count, ps->facts, ps->nfacts,
+                       (int32_t)ps->init_c, (int32_t)(limit-1)};
+    CfAccessWindow window = {0};
+    for (uint32_t i = first; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        CfMemoryAccess m = cf_memory_access(n);
+        if (m.effects & (CF_MEM_ORDERED | CF_MEM_UNKNOWN)) return false;
+        if (!(m.effects & (CF_MEM_READ | CF_MEM_WRITE))) continue;
+        if (n->in0 >= i) return false;
+        const Node *base = &g_cf.nodes[n->in0];
+        if (base->op == OP_STACK_ADDR) continue;
+        if (base->op != OP_FFLOP_RD || base->imm != ps->array->slot) return false;
+        CfAffine a;
+        if (!cf_affine_bytes(&env, n, &a) ||
+            !cf_access_window_add(&window, a, (m.effects & CF_MEM_WRITE) != 0)) return false;
+    }
+    return window.seen && cf_access_window_disjoint(&window, ps->step_c);
+}
+
+/* Reject derived pointers and multiple possibly overlapping bases before
+ * outlining. The generated IR must still prove the subscript ranges. */
+static bool par_candidate_accesses(ParSite *ps) {
+    ParCap *array = NULL;
     for (uint32_t i = 0; i < ps->ncaps; i++) {
-        const ParCap *cap = &ps->caps[i];
+        ParCap *cap = &ps->caps[i];
         if (!cap->type.ptr_depth) continue;
-        if (array || cap->type.ptr_depth != 1 || cap->is_red) return false;
+        if (array || cap->type.ptr_depth != 1 || cap->is_red || cap->type.volatile_quals)
+            return false;
         array = cap;
     }
+    ps->array = array;
+    if (array && (ps->iv_type.base != TY_I32 ||
+        (!ps->bound_is_const && ps->caps[0].type.base != TY_I32))) return false;
     const Token *t = g_cf.tokens;
     uint32_t end = ps->body_end;
     if (ident_modified_in_tokens(ps->body_pos, end, ps->iv_name) ||
@@ -338,9 +406,7 @@ static bool par_independent_accesses(const ParSite *ps) {
         if (t[p].kind == TOK_AMP && (p + 1 >= end || t[p + 1].kind != TOK_INT)) return false;
         if (t[p].kind != TOK_IDENT) continue;
         if (tok_is_ident_eq(&t[p], array->name)) {
-            if (p + 3 >= end || t[p + 1].kind != TOK_LBRACK ||
-                !tok_is_ident_eq(&t[p + 2], ps->iv_name) ||
-                t[p + 3].kind != TOK_RBRACK) return false;
+            if (p + 1 >= end || t[p + 1].kind != TOK_LBRACK) return false;
         } else if (p + 1 < end && t[p + 1].kind == TOK_LPAREN) {
             return false;
         }
@@ -356,6 +422,11 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
                                    bool bound_is_const, int64_t bound_c,
                                    const LocalVar *bound_loc,
                                    int64_t init_c, int64_t step_c) {
+    if (s_par_allowed_count >= 0) {
+        int i = 0;
+        while (i < s_par_allowed_count && s_par_allowed[i] != body_pos) i++;
+        if (i == s_par_allowed_count) PAR_REJECT("unproven memory dependence");
+    }
     if (s_in_par_synth) PAR_REJECT("nested");                     /* no nested regions */
     if (strncmp(s_cur_core->name, "__cf_par_", 9) == 0) PAR_REJECT("in par core");
     if (s_par_site_count >= CF_PAR_MAX_SITES) PAR_REJECT("max sites");
@@ -424,7 +495,7 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         }
     }
 
-    if (!par_independent_accesses(ps)) PAR_REJECT("unproven pointer independence");
+    if (!par_candidate_accesses(ps)) PAR_REJECT("unproven pointer independence");
 
     /* ---- Reserve the outlined core ---- */
     if (g_cf.core_count >= MAX_CORES) return false;
@@ -459,6 +530,12 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         int li = cf_synth_find_local(c->name);
         if (li < 0) return false;
         LocalVar *lv = &s_locals[li];
+        int64_t value;
+        if (!c->is_red && is_unroll_int_var(lv) && slot_const_value(lv->slot, &value) &&
+            value >= INT32_MIN && value <= INT32_MAX) {
+            c->value = (int32_t)value;
+            c->known = true;
+        }
         uint16_t w = read_flop(lv->slot);
         par_ctx_store(ctxp, c->ctx_off, c->type, w);
     }
@@ -731,6 +808,10 @@ static void synth_parallel_sites(void) {
         for (uint32_t i = 0; i < ps->ncaps; i++) {
             ParCap *c = &ps->caps[i];
             LocalVar *lv = par_new_local(c->name, c->type);
+            c->slot = lv->slot;
+            if (c->known)
+                par_add_fact(ps, lv->slot, core->start_node, MAX_NODES,
+                             (CfAffine){0, c->value, c->value});
             if (c->is_red) {
                 uint16_t z = ty_is_float(c->type) ? emit_const_f64(0) : emit_const_int(0);
                 write_flop(lv->slot, coerce_wire(z, ty_is_float(c->type) ? make_type(TY_F64)
@@ -752,7 +833,8 @@ static void synth_parallel_sites(void) {
         uint16_t ch = read_flop(0);
         uint16_t m  = emit_node(OP_MUL, FLAG_PURE, 0, ch, emit_const_int(ps->step_c), WIRE_NONE, 0);
         uint16_t i0 = emit_node(OP_ADD, FLAG_PURE, 0, m, emit_const_int(ps->init_c), WIRE_NONE, 0);
-        write_flop(iv_slot, coerce_wire(i0, word_int_type(false), ps->iv_type));
+        /* Keep chunk counters wide even when inactive lanes exceed INT_MAX. */
+        write_flop(iv_slot, i0);
         flush_and_invalidate_flops();
 
         /* bound wire: constant, or the captured local */
@@ -777,9 +859,14 @@ static void synth_parallel_sites(void) {
         cf_token_pos = ps->body_pos;
         uint32_t prev_type_scope = s_current_scope;
         s_current_scope = ps->scope;
+        uint32_t first = g_cf.node_count;
+        par_add_fact(ps, iv_slot, first, MAX_NODES, (CfAffine){1,0,0});
+        s_par_body = ps;
         s_in_par_synth = true;
         synth_stmt();
         s_in_par_synth = false;
+        s_par_body = NULL;
+        ps->rejected = !par_prove_window(ps, first, g_cf.node_count);
         s_current_scope = prev_type_scope;
         s_local_count = prev_locals;
         s_loop_sp--;
@@ -791,7 +878,7 @@ static void synth_parallel_sites(void) {
         uint16_t nch = read_flop(1);
         uint16_t str = emit_node(OP_MUL, FLAG_PURE, 0, nch, emit_const_int(ps->step_c), WIRE_NONE, 0);
         uint16_t ivn = emit_node(OP_ADD, FLAG_PURE, 0, ivc, str, WIRE_NONE, 0);
-        write_flop(iv_slot, coerce_wire(ivn, word_int_type(false), ps->iv_type));
+        write_flop(iv_slot, ivn);
         flush_dirty_flops();
         /* if (i < bound) goto top */
         uint16_t ivc2 = read_flop(iv_slot);

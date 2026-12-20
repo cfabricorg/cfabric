@@ -195,13 +195,30 @@ int main(void) {
                 r = run([f'--parallel={jobs}', path])
                 check(f'Floyd-Warshall seed {seed}, {jobs} threads',
                       r.returncode == 0 and list(map(int, r.stdout.split())) == d, r.stderr[:200])
-        for expr in ('a[i] = a[i-1]+1', 'a[i] = b[i]+1', 'a[0] += i'):
+        for expr in ('a[i] = a[i-1]+1', 'a[i] = b[i]+1', 'a[0] += i',
+                     'a[i*i] = i', 'a[3*i] = i; a[3*i+3] = i',
+                     'a[i*2] = a[i]'):
             with open(path, 'w') as f:
                 f.write('void update(int *a,int *b,int n){for(int i=1;i<n;i++){'
                         + expr + ';}} int main(void){return 0;}')
             r = run(['--parallel', '--netlist', path])
             check(expr + ': no unsafe region', r.returncode == 0 and
                   'IP Core: __cf_par_' not in r.stderr, r.stderr[:200])
+
+        for body in ('a[3*i]=i; a[3*i+1]=i+1; a[3*i+2]=i+2;',
+                     'for(int x=0;x<W;x++){a[i*W+x]=i+x;}'):
+            with open(path, 'w') as f:
+                f.write('#include <stdio.h>\nvoid update(unsigned char *a,int n){'
+                        'int W=32; for(int i=0;i<n;i++){' + body +
+                        '}} unsigned char arr[65536]; int main(void){update(arr,2048);'
+                        'for(int j=0;j<65536;j++) printf("%d ",arr[j]);return 0;}')
+            nl = run(['--parallel', '--netlist', path])
+            check(body + ': outlined', nl.returncode == 0 and
+                  'IP Core: __cf_par_' in nl.stderr, nl.stderr[:200])
+            serial = run([path])
+            parallel = run(['--parallel=4', path])
+            check(body + ': identical bytes', serial.returncode == parallel.returncode == 0
+                  and len(serial.stdout.split()) == 65536 and serial.stdout == parallel.stdout)
 
     # 6. Spatial unroll (--par-unroll=N): N independent lanes in one pass, plus a
     #    serial tail for trip counts that are not a multiple of N.

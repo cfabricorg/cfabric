@@ -2482,7 +2482,10 @@ static bool cf_init_is_tls(uint32_t offset) {
     return false;
 }
 
-void cf_synth_program(bool check_overflow, bool generated_source) {
+static void synth_program_pass(bool check_overflow, bool generated_source) {
+    s_par_site_count = 0;
+    s_in_par_synth = false;
+    s_par_body = NULL;
     s_check_overflow = check_overflow;
     s_generated_source = generated_source;
     cf_reset_ir();
@@ -3000,6 +3003,32 @@ void cf_synth_program(bool check_overflow, bool generated_source) {
         }
     }
     cf_unit_transition(CF_UNIT_SYNTHESIZED);
+}
+
+void cf_synth_program(bool check_overflow, bool generated_source) {
+    uint32_t strings = g_cf.str_used;
+    s_par_allowed_count = -1;
+    synth_program_pass(check_overflow, generated_source);
+    if (!s_par_site_count) return;
+
+    /* Outlined bodies are synthesized after their callers. If a candidate
+     * failed the IR proof, replay the tokens with only proven sites enabled.
+     * Never run cyclic chunks serially as a substitute for source order. */
+    s_par_allowed_count = 0;
+    for (uint32_t i = 0; i < s_par_site_count; i++)
+        if (!s_par_sites[i].rejected)
+            s_par_allowed[s_par_allowed_count++] = s_par_sites[i].body_pos;
+    if ((uint32_t)s_par_allowed_count == s_par_site_count) return;
+    g_cf.str_used = strings;
+    synth_program_pass(check_overflow, generated_source);
+    for (uint32_t i = 0; i < s_par_site_count; i++) {
+        if (!s_par_sites[i].rejected) continue;
+        /* Re-lowering can change constant facts at later sites. */
+        s_par_allowed_count = 0;
+        g_cf.str_used = strings;
+        synth_program_pass(check_overflow, generated_source);
+        break;
+    }
 }
 
 #ifdef CF_EMBED

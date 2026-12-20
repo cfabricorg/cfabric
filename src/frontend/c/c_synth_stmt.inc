@@ -724,7 +724,8 @@ static void synth_stmt_value(ExprVal *value) {
                                    &has_nested, &has_ctrl, &has_cont,
                                    &has_branch, &has_call, &has_decl, &has_jump);
 
-            bool iv_ok = is_unroll_int_var(iv_loc) &&
+            /* Preserve the inner IV until its byte interval has been proven. */
+            bool iv_ok = !(s_par_body && s_par_body->array) && is_unroll_int_var(iv_loc) &&
                          !has_nested && !has_jump &&
                          !ident_modified_in_tokens(body_pos, body_end, iv_name) &&
                          (!bound_is_var || !ident_modified_in_tokens(body_pos, body_end, bound_name)) &&
@@ -733,7 +734,8 @@ static void synth_stmt_value(ExprVal *value) {
             uint32_t body_len = body_end - body_pos;
 
             /* Record parallelizability for the generic path (after the fast paths). */
-            par_eligible = !cond_ne && !has_jump && is_unroll_int_var(iv_loc) && const_init_match &&
+            par_eligible = !cond_ne && !has_jump &&
+                           (!bound_is_var || !ident_modified_in_tokens(body_pos, body_end, bound_name)) && is_unroll_int_var(iv_loc) && const_init_match &&
                            step_is_const && step_c > 0 &&
                            (bound_is_const || bound_is_var) &&
                            !ident_modified_in_tokens(body_pos, body_end, iv_name);
@@ -1537,7 +1539,11 @@ static void synth_stmt_value(ExprVal *value) {
         s_cont_lbl[s_loop_sp]       = lbl_step;
         s_loop_is_switch[s_loop_sp] = 0;
         s_loop_sp++;
+        uint32_t inner_first = g_cf.node_count;
         synth_stmt();
+        if (s_par_body && par_eligible && par_iv_loc->type.base == TY_I32)
+            par_inner_range(par_iv_loc->slot, inner_first, par_init_c, par_step_c,
+                            par_bound_const, par_bound_c, par_bound_loc);
         s_loop_sp--;
 
         emit_block_label(lbl_step);

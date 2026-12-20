@@ -1,7 +1,14 @@
-#include "affine.h"
+#include "dependence.h"
 #include <assert.h>
 
 static void check_accesses(void) {
+    CfAccessWindow win = {0};
+    assert(cf_access_window_add(&win, (CfAffine){960, 0, 959}, true));
+    assert(cf_access_window_disjoint(&win, 1));
+    assert(cf_access_window_add(&win, (CfAffine){960, -1, 0}, false));
+    assert(!cf_access_window_disjoint(&win, 1));
+    assert(cf_access_window_disjoint(&win, 2));
+    assert(!cf_access_window_add(&win, (CfAffine){1, 0, 0}, false));
     assert(sizeof(Node) == 16);
     Node n = {.op = OP_MEM_ST, .aux = MEM_AUX(MEM_I32, 2)};
     CfMemoryAccess a = cf_memory_access(&n);
