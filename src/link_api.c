@@ -637,6 +637,11 @@ int cf_link_files(const char *const *paths, int n,
     s_collect_spans = true;
     int rc = cf_link_sources(CF_LANG_AUTO, paths, n, inc_dirs, n_inc, defs, n_defs, emit_only);
     s_collect_spans = false;
+    /* The library has no persistent -I or -D settings. Release operation
+     * inputs here even when the inner error trap unwound a partial link. */
+    g_cf.cli_def_count = 0;
+    g_cf.base_dir[0] = 0;
+    while (g_cf.inc_dir_count) free(g_cf.inc_dirs[--g_cf.inc_dir_count]);
     if (!rc) {
         /* Reserve the entire span, including alignment and parallel slice gaps. */
         g_cf.jit_slab_cur = s_link_base + ((g_cf.jit_len + 15u) & ~15u);

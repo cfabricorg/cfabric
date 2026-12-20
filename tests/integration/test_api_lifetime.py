@@ -76,8 +76,20 @@ def test_linked_data():
     assert (first(), second()) == (0, 97)
 
 
+def test_options():
+    with tempfile.TemporaryDirectory() as directory:
+        (Path(directory) / 'local_only.h').write_text('#define LOCAL 1\n')
+        for bad in (False, True):
+            unit = '#include "local_only.h"\nint x=LOCAL+LINK_ONLY;'
+            assert link(unit + (' int bad( {' if bad else ''), defs=[b'LINK_ONLY=42'],
+                        includes=[directory.encode()]) == (-1 if bad else 0)
+            assert lib.cf_compile(b'#ifdef LINK_ONLY\n#error leaked\n#endif\nint ok;') == 0
+            assert lib.cf_compile(b'#include "local_only.h"\nint x=LOCAL;') == -1
+
+
 if __name__ == '__main__':
     test_lifetime()
     test_failure()
     test_definitions()
     test_linked_data()
+    test_options()
