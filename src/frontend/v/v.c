@@ -144,6 +144,7 @@ typedef struct {
     uint16_t file, bindings;
     bool bridge_context;
     VLocal locals[MAX_LOCALS];
+    const VTypeBindings *inference_names;
     int local;
     uint16_t reuse_slot, reuse_end;
     VLoop *loop;
@@ -1079,10 +1080,14 @@ static bool translated_file(const VParser *p) {
 static uint16_t array_data(VParser *p, VValue array);
 
 static VValue convert_anonymous(VParser *p, VType type, VValue value, int at);
+static VValue load_field(VParser *p, VValue base, const VField *field);
+static VType scalar_pointer_target(VType type);
 
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
     if (value.type == type) return value;
+    if (!explicit && value.pointer_identity && type && type == scalar_pointer_target(value.type))
+        return load_field(p, value, &(VField){.type = type});
     if (record_type(type) && record_type(value.type)) {
         const VRecord *a = record_of(type), *b = record_of(value.type);
         if (a->anonymous_source && b->anonymous_source && a->field_count == b->field_count &&
@@ -5448,6 +5453,25 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         } else if (underlying(type) == VT_STRING && string_reference(value.type) && argument.kind != '&') {
             guard_or_panic(p, value.wire, "cannot pass a nil string reference as a string");
             value = read_string_reference(p, value, type);
+        } else if (!mutable && function && parameter_bit(function->reference_params, i) &&
+                   scalar_pointer_target(type) == value.type && value.type && !c_pointer(value.type)) {
+            int id = argument.kind == V_NAME && (kind(p) == ',' || kind(p) == ')')
+                ? find_local(p, argument.text) : -1;
+            const VLocal *local = id >= 0 ? &p->locals[id] : NULL;
+            if (local && local->type == value.type && local->scalar_address_slot)
+                value = address_scalar_local(p, local, at);
+            else if (local && local->type == value.type && local->element_ref)
+                value = read_slot(p, VT_POINTER, id);
+            else {
+                VValue size = constant(p, VT_USIZE, cf_type_size(abi_type(value.type)));
+                VValue cell = allocate_application(p, size, 8, "scalar reference arguments", at);
+                store_field(p, cell, &(VField){.type = value.type}, value);
+                value = cell;
+            }
+            value.type = type;
+        } else if (!mutable && array_type(value.type) && single_pointer_target(type) == value.type) {
+            value = transfer_array(p, value, application_allocations(p, at), V_RECORD_TRANSFER, true);
+            value.type = type;
         } else if (!mutable && record_type(value.type) && !option_type(value.type) &&
                    underlying(single_pointer_target(type)) == underlying(value.type)) {
             if (!value.stable_record && !short_record_borrow(p, function, i, 0))
@@ -11238,6 +11262,7 @@ static VValue parse_typeof_name(VParser *p, int at) {
     VType type = VT_VOID;
     VToken first = token(p);
     bool simple = first.kind == V_NAME && peek(p) == ')';
+    bool function_address = first.kind == '&' && peek(p) == V_NAME;
     bool cast = first.kind == V_NAME && peek(p) == '(' && builtin_type(first);
     if (kind(p) == V_NAME && peek(p) == '[' && cf_str_eq(token(p).text, CF_STR_LIT("typeof"))) {
         v_advance(&p->lex);
@@ -11260,12 +11285,26 @@ static VValue parse_typeof_name(VParser *p, int at) {
     }
     if (!type) cf_die(at, "V: cannot infer the typeof operand");
     expect(p, ')', "')' after typeof operand");
+    if (simple && array_type(type) && p->core) {
+        int id = find_local(p, first.text);
+        const VFunction *fn = &functions[p->core - g_cf.cores];
+        if (fn->variadic && id >= 0 && id + 1 == p->core->num_params) {
+            VLexer prop = p->lex;
+            if (prop.token.kind == '.') v_advance(&prop);
+            if (kind(p) != '.' || cf_str_eq(prop.token.text, CF_STR_LIT("name"))) {
+                if (take(p, '.')) v_advance(&p->lex);
+                return format_string(p, "...%s", (VValue[4]){[3] = type_name_value(p, array_of(type).element, at)}, 4, at);
+            }
+        }
+    }
     if (!take(p, '.')) {
         int id = simple ? find_local(p, first.text) : -1;
         if (id >= 0 && (sum_type(type) || interface_type(type))) return dynamic_type_name(p, local_value(p, id), at);
         return type_name_value(p, type, at);
     }
     VToken property = expect(p, V_NAME, "a typeof property");
+    if (function_address && callback_type(type) && cf_str_eq(property.text, CF_STR_LIT("name")))
+        return format_string(p, "&%s", (VValue[4]){[3] = callback_string(p, type, at)}, 4, at);
     if (cast && builtin_type(first) == type && cf_str_eq(property.text, CF_STR_LIT("name")))
         return literal(p, v_store_string_text(first.text, at));
     return reflected_property(p, type, property);

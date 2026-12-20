@@ -661,3 +661,24 @@ fn test_anonymous_layout_and_inferred_empty_branches() {
 	values := if pair.value > 11 { [12] } else { [] }
 	assert values == [12]
 }
+
+fn infer_map_element[T, U](items []T, transform fn (T) U) U {
+	return transform(items[0])
+}
+
+fn infer_channel_element[T](input chan T) T {
+	return <-input
+}
+
+fn read_scalar_reference[T](number &T) T {
+	return *number
+}
+
+fn test_inference_through_lambda_and_channel() {
+	assert infer_map_element(['abc'], |text| text.len) == 3
+	assert infer_map_element([4], |n| n * n) == 16
+	channel := chan int{cap: 1}
+	channel <- 11
+	number := infer_channel_element(channel)
+	assert read_scalar_reference(number) == 11
+}

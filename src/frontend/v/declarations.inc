@@ -603,6 +603,13 @@ static VType inference_constant_operand(VParser *p, const VConstant *value, VLex
 
 static VType inference_call_path(VParser *p, VType type, VLexer *argument, unsigned depth) {
     while (type) {
+        if (argument->token.kind == '!' && result_type(type)) {
+            type = result_payload_type(type);
+            v_advance(argument);
+        } else if (argument->token.kind == '?' && option_type(type)) {
+            type = record_of(type)->fields[0].type;
+            v_advance(argument);
+        }
         type = path_value_type(p, type, argument, true);
         if (!type || argument->token.kind != '.') break;
         VLexer args = *argument;
@@ -623,6 +630,10 @@ static VType inference_call_path(VParser *p, VType type, VLexer *argument, unsig
 static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, unsigned depth,
                                      VNumericOperand *operand) {
     VType type = p->comptime_frame ? comptime_local_value(p, name.text).type : VT_VOID;
+    if (p->inference_names) {
+        int i = parameter_index(&p->inference_names->params, name.text);
+        if (i >= 0) type = p->inference_names->types[i];
+    }
     if (!type) type = local_or_global_type(p, name);
     if (p->narrowing && sum_type(method_receiver_type(type))) {
         int local = find_local(p, name.text);
@@ -637,6 +648,17 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         if (value) type = inference_constant_operand(p, value, argument, operand);
     } else if (type) {
         type = path_value_type(p, type, argument, true);
+    }
+    if (type && (argument->token.kind == '!' || argument->token.kind == '?'))
+        return inference_call_path(p, type, argument, depth);
+    if (!type && argument->token.kind == '[' && type_application_followed_by(*argument, '(')) {
+        VLexer saved = p->lex;
+        p->lex = *argument;
+        int id = specialize_function(p, current_module(p), name, VT_VOID, true);
+        if (id >= 0) *argument = p->lex;
+        p->lex = saved;
+        if (id >= 0 && v_skip_group(argument, '('))
+            return inference_call_path(p, functions[id].result, argument, depth);
     }
     if (!type && argument->token.kind == '{')
         return inference_named_literal(p, current_module(p), name, argument);
@@ -673,8 +695,14 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         VType result = module >= 0 && !receiver ? call_cast_type(p, member, (uint16_t)module) : VT_VOID;
         if (!result && module >= 0)
             result = inference_call_result(p, (uint16_t)module, member, receiver, args, depth + 1);
+        if (!result && map_type(type) &&
+            (cf_str_eq(member.text, CF_STR_LIT("keys")) || cf_str_eq(member.text, CF_STR_LIT("values"))))
+            result = record_of(type)->fields[member.text.ptr[0] == 'v'].type;
         if (!result && array_type(type)) {
-            if (cf_str_eq(member.text, CF_STR_LIT("filter")))
+            if (cf_str_eq(member.text, CF_STR_LIT("wait")) && thread_type(array_of(type).element)) {
+                VType payload = thread_result(array_of(type).element);
+                if (payload) result = array_tag(payload, 0, member.line);
+            } else if (cf_str_eq(member.text, CF_STR_LIT("filter")))
                 result = array_tag(array_of(type).element, 0, member.line);
             else if (cf_str_eq(member.text, CF_STR_LIT("sorted")) ||
                      cf_str_eq(member.text, CF_STR_LIT("sorted_with_compare")))
@@ -699,6 +727,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         if (callback_type(type)) return path_value_type(p, callback_of(type)->result, argument, true);
         if (type) return VT_VOID;
         uint16_t module = current_module(p);
+        if (cf_str_eq(name.text, CF_STR_LIT("error"))) return VT_ERROR;
         VType cast = call_cast_type(p, name, module);
         if (cast) return inference_call_path(p, cast, argument, depth);
         VType result = inference_call_result(p, module, name, VT_VOID, args, depth + 1);
@@ -779,6 +808,10 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     VToken value = argument->token;
     v_advance(argument);
     switch (value.kind) {
+    case V_SPAWN: {
+        VNumericOperand work = inference_operand(p, argument, depth + 1);
+        return (VNumericOperand){.type = thread_tag(work.type, value.line)};
+    }
     case V_STRUCT: case V_UNION: {
         if (argument->token.kind != '{') return (VNumericOperand){0};
         v_advance(argument);
@@ -957,6 +990,17 @@ static void infer_callback_component(VTypeBindings *bindings, uint16_t module, V
         if (!v_skip_group(&pattern, '[')) return;
         actual = array_of(actual).element;
     }
+    if (pattern.token.kind == '(' && tuple_type(actual)) {
+        const VRecord *tuple = record_of(actual);
+        for (unsigned i = 0; i < tuple->field_count; i++) {
+            v_advance(&pattern);
+            infer_callback_component(bindings, module, pattern, tuple->fields[i].type);
+            while (pattern.token.kind && pattern.token.kind != ',' && pattern.token.kind != ')')
+                v_advance(&pattern);
+            if (pattern.token.kind != ',') break;
+        }
+        return;
+    }
     if (pattern.token.kind != V_NAME) return;
     int index = parameter_index(&bindings->params, pattern.token.text);
     if (index >= 0) {
@@ -994,6 +1038,40 @@ static void infer_callback_bindings(VTypeBindings *bindings, uint16_t module, VL
     }
 }
 
+/* Resolve a short lambda's parameters against the formal callback, then
+ * infer its result without evaluating the body or allocating local slots. */
+static void infer_lambda_result(VParser *p, VTypeBindings *bindings, uint16_t module, VLexer pattern,
+                                VLexer *argument, unsigned depth) {
+    VLexer body = *argument;
+    v_advance(&pattern);
+    if (pattern.token.kind != '(') return;
+    v_advance(&pattern);
+    VTypeBindings names = {0};
+    v_advance(&body);
+    while (body.token.kind == V_NAME && pattern.token.kind == V_NAME) {
+        if (names.params.count == V_MAX_TYPE_PARAMS) return;
+        int index = parameter_index(&bindings->params, pattern.token.text);
+        VType type = index >= 0 ? bindings->types[index] : builtin_type(pattern.token);
+        if (!type) return;
+        names.params.names[names.params.count] = body.token.text;
+        names.types[names.params.count++] = type;
+        v_advance(&body);
+        v_advance(&pattern);
+        if (body.token.kind != ',' || pattern.token.kind != ',') break;
+        v_advance(&body);
+        v_advance(&pattern);
+    }
+    if (body.token.kind != '|' || pattern.token.kind != ')') return;
+    v_advance(&body);
+    v_advance(&pattern);
+    *argument = body;
+    const VTypeBindings *saved = p->inference_names;
+    p->inference_names = &names;
+    VNumericOperand result = infer_argument(p, body, depth + 1);
+    p->inference_names = saved;
+    if (result.type) infer_callback_component(bindings, module, pattern, result.type);
+}
+
 static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLexer argument,
                                VTypeBindings *bindings, VType expected, unsigned depth,
                                const VStaticValue *evaluated, unsigned evaluated_count) {
@@ -1014,8 +1092,11 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
         if (variadic) v_advance(&parameter);
         bool option = parameter.token.kind == '?';
         if (option) v_advance(&parameter);
-        bool reference = parameter.token.kind == '&';
+        unsigned reference = parameter.token.kind == V_AND ? 2 : parameter.token.kind == '&';
         if (reference) v_advance(&parameter);
+        bool chan = parameter.token.kind == V_CHAN;
+        bool thread = parameter.token.kind == V_NAME && cf_str_eq(parameter.token.text, CF_STR_LIT("thread"));
+        if (chan || thread) v_advance(&parameter);
         bool map = parameter.token.kind == V_NAME && cf_str_eq(parameter.token.text, CF_STR_LIT("map"));
         int key_index = -1;
         if (map) {
@@ -1063,12 +1144,25 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
                     VStaticValue value = evaluated[argument_index];
                     actual = (VNumericOperand){.type = value.type,
                         .constant = value.untyped_float || value.untyped_integer};
+                } else if (pattern.token.kind == V_FN && argument.token.kind == '|') {
+                    infer_lambda_result(p, bindings, generic->module, pattern, &argument, depth);
+                    actual = (VNumericOperand){0};
                 } else {
                     actual = infer_argument(p, argument, depth);
                 }
                 if (spread) actual.type = array_type(actual.type) ? array_of(actual.type).element : VT_VOID;
                 if (option && option_type(actual.type)) actual.type = record_of(actual.type)->fields[0].type;
-                if (reference) actual.type = single_pointer_target(actual.type);
+                if (reference && pointer_type(actual.type)) {
+                    VPointerType ptr = pointer_types.data[underlying(actual.type) - VT_POINTER_BASE];
+                    for (unsigned j = 0; j < reference && pointer_type(actual.type); j++) {
+                        actual.type = ptr.pointee;
+                        if (pointer_type(actual.type)) ptr = pointer_types.data[underlying(actual.type) - VT_POINTER_BASE];
+                    }
+                }
+                if (chan) actual.type = channel_type(actual.type) ? channel_of(actual.type)->element : VT_VOID;
+                if (thread) actual.type = thread_type(actual.type) ? thread_result(actual.type) : VT_VOID;
+                if (nested >= 0 && record_type(single_pointer_target(actual.type)))
+                    actual.type = single_pointer_target(actual.type);
                 if (map) {
                     const VRecord *record = map_type(actual.type) ? record_of(actual.type) : NULL;
                     if (infer_key && record) bindings->types[key_index] = array_of(record->fields[0].type).element;
