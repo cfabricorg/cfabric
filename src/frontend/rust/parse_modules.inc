@@ -5,11 +5,11 @@
  * released with the module. Fixed limits are intentional: this frontend is a
  * small single-process compiler and reports clear errors when they are hit. */
 
-#define RS_MG_MAX_MODULES 128
-#define RS_MG_MAX_ITEMS 1024
-#define RS_MG_MAX_USES 512
-#define RS_MG_MAX_CRATES 16
-#define RS_MG_MAX_PATH 8
+#define RS_MG_MAX_MODULES 256
+#define RS_MG_MAX_ITEMS 4096
+#define RS_MG_MAX_USES 2048
+#define RS_MG_MAX_CRATES 64
+#define RS_MG_MAX_PATH 16
 
 enum {
     RS_MG_ITEM_FN = 1,
@@ -893,13 +893,14 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                 int is_core = mg_text_eq(cname.text, cname.text_len, "core");
                 int is_alloc = mg_text_eq(cname.text, cname.text_len, "alloc");
                 int is_std = mg_text_eq(cname.text, cname.text_len, "std");
+                int is_self = mg_text_eq(cname.text, cname.text_len, "self");
                 if ((is_alloc || is_std) && (g_cf.cli_flags & CLI_VERILOG)) {
                     cf_micro_diag_error_at(
                         cname.span.line, cname.span.col,
                         "extern crate %.*s is not supported with --verilog",
                         (int)cname.text_len, cname.text);
                 }
-                if (!is_core && !is_alloc && !is_std &&
+                if (!is_core && !is_alloc && !is_std && !is_self &&
                     mg_find_crate(cname.text, cname.text_len) < 0) {
                     cf_micro_diag_error_at(cname.span.line, cname.span.col,
                                            "unknown extern crate '%.*s'",
