@@ -2785,6 +2785,30 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             }
         }
         RsTok tok = *cur(p);
+        if (tok.kind == RS_TOK_CONST) {
+            advance(p);
+            RsTok cname = expect(p, RS_TOK_ID);
+            expect(p, RS_TOK_COLON);
+            int csid = -1, cesid = -1;
+            RsTypeKind cety = RS_TY_INFER;
+            size_t calen = 0;
+            RsTypeKind cty = parse_type_full(p, &csid, &cety, &cesid, &calen);
+            expect(p, RS_TOK_EQ);
+            RsExpr *cval = parse_expr(p);
+            expect(p, RS_TOK_SEMI);
+            RsStmt *cs = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
+            cs->u.let_s.name = cname.text;
+            cs->u.let_s.name_len = cname.text_len;
+            cs->u.let_s.is_mut = false;
+            cs->u.let_s.type = cty;
+            cs->u.let_s.struct_id = csid;
+            cs->u.let_s.elem_type = cety;
+            cs->u.let_s.elem_struct_id = cesid;
+            cs->u.let_s.array_len = calen;
+            cs->u.let_s.init = cval;
+            rs_block_push(&p->mod->arena, blk, cs);
+            continue;
+        }
         if (tok.kind == RS_TOK_LET) {
             advance(p);
             if (match(p, RS_TOK_LPAREN)) {
