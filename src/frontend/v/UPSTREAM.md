@@ -1,5 +1,210 @@
 # Reference V compatibility notes
 
+## Open findings on V `cab2e7f328`
+
+These standalone programs reproduce differences on macOS ARM64 with V
+0.5.3 built from the same checkout as the language tests. Save each as
+`main.v` and run the following commands from its directory.
+
+```sh
+v -gc none -cc clang run main.v
+v -gc none -b arm64 run main.v
+cfabric main.v
+```
+
+The test paths below are relative to `vlib/v/tests`. Each example was
+checked with both V backends and CFabric. Variable results are examples
+from individual runs.
+
+### C backend compares matching nested arrays as unequal after map
+
+The Clang build prints `false`. ARM64 and CFabric print `true`. The mapped
+rows contain `[4, 5]`, `[5, 6]` and `[6, 7]`. Storing the mapped rows in
+a local before comparing gives the same discrepancy. The upstream
+`builtin_arrays/array_lambda_local_scope_test.v` checks the string form
+of nested maps, which succeeds.
+
+```v
+fn main() {
+	data := [1, 2, 3]
+	println(data.map(|x| [3, 4].map(|y| x + y)) == [[4, 5], [5, 6], [6, 7]])
+}
+```
+
+### ARM64 compares a copied fixed array element unequal
+
+ARM64 prints `false` after copying the second row to the first. Clang
+and CFabric print `true`.
+
+Upstream test `builtin_arrays/array_with_fixed_array_test.v`.
+
+```v
+fn main() {
+	mut rows := [][2]int{len: 2}
+	rows[1] = [1, 2]!
+	rows[0] = rows[1]
+	println(rows[0] == [1, 2]!)
+}
+```
+
+### ARM64 interpolates incorrect bytes for an optional fixed array
+
+Clang and CFabric print `Option([1, 2, 3])`. ARM64 printed
+`Option([56, 232, 19])` and `Option([56, 104, 20])` on separate runs.
+
+Upstream test `builtin_arrays/array_of_option_fixed_array_test.v`.
+
+```v
+fn main() {
+	mut items := []?[3]u8{}
+	items << [u8(1), 2, 3]!
+	println('${items[0]}')
+}
+```
+
+### ARM64 reads an incorrect field in a nested fixed array
+
+Clang and CFabric print the field default `10`. ARM64 printed
+`105553175380752` and `105553182819088` on separate runs.
+
+Upstream test `builtin_arrays/multiple_fixed_array_var_init_test.v`.
+
+```v
+struct Cell {
+	value int = 10
+}
+
+fn main() {
+	cells := [2][2]Cell{}
+	println(cells[0][0].value)
+}
+```
+
+### ARM64 compares an enum reference incorrectly with a shorthand member
+
+ARM64 prints `false` twice. Clang and CFabric print `true` twice. Both
+operand orders compare the referenced value with the same enum member.
+
+Upstream test `builtin_maps/map_reference_enum_comparison_test.v`.
+
+```v
+enum Status {
+	off
+	on
+}
+
+fn main() {
+	value := Status.on
+	p := &value
+	println(p == .on)
+	println(.on == p)
+}
+```
+
+### ARM64 loses a postfix increment on a map value field
+
+ARM64 prints `0`. Clang and CFabric print `1`. The key exists before
+the increment.
+
+Upstream test `builtin_maps/map_value_field_postfix_test.v`.
+
+```v
+struct Counter {
+mut:
+	value int
+}
+
+fn main() {
+	mut counters := {'a': Counter{}}
+	counters['a'].value++
+	println(counters['a'].value)
+}
+```
+
+### ARM64 fails the successful branch of an f32 option comparison
+
+ARM64 prints `true` then `false`. Clang and CFabric print `true` twice.
+The integer fallback works for `none`. The comparison fails when the
+function returns `1.5`.
+
+Upstream test `options/or_block_negative_int_literal_float_test.v`.
+
+```v
+fn maybe(ok bool) ?f32 {
+	if ok { return 1.5 }
+	return none
+}
+
+fn main() {
+	println((maybe(false) or { -1 }) == f32(-1))
+	println((maybe(true) or { -1 }) == f32(1.5))
+}
+```
+
+### ARM64 misreads an optional field after tuple assignment
+
+Clang and CFabric print `456`. ARM64 printed `6168602464` in one run.
+The first tuple element already has type `?int`.
+
+Upstream test `options/option_multi_ret_test.v`.
+
+```v
+struct Pair {
+mut:
+	a ?int
+	b ?string
+}
+
+fn parts() (?int, string) { return 456, 'foo' }
+
+fn main() {
+	mut p := Pair{}
+	p.a, p.b = parts()
+	println(p.a or { -1 })
+}
+```
+
+### ARM64 crashes when invoking a returned closure with a result
+
+The ARM64 program exits with status 139 before printing anything.
+Clang and CFabric print `VLang`. The returned function captures a string
+and returns `!string`.
+
+Upstream test `fns/call_on_anon_test.v`.
+
+```v
+fn greet(s string) fn (string) !string {
+	return fn [s] (name string) !string { return s + name }
+}
+
+fn main() {
+	println(greet('V')('Lang')!)
+}
+```
+
+### ARM64 calls to user functions named like file lock helpers return zero
+
+ARM64 prints `0`. Clang and CFabric print `7`. Both functions are
+defined in the program, which imports no modules.
+
+Upstream test `fns/fn_named_like_runtime_helper_test.v`.
+
+```v
+fn v_filelock_lock() int { return 3 }
+
+fn v_filelock_unlock() int { return 4 }
+
+fn main() {
+	println(v_filelock_lock() + v_filelock_unlock())
+}
+```
+
+## Historical reports
+
+The entries below preserve prior reproductions and links to upstream
+changes. Their output describes the cited revisions. See the open
+findings above for the current comparison.
+
 ## The ARM64 backend rejects immediately invoked closure chains
 
 **Fixed in https://github.com/vlang/v/pull/34548**
@@ -1519,7 +1724,7 @@ print `123`. CFabric prints `123` for all three types.
 
 ## Fixed floating-point arrays compare signed zero by representation
 
-**Upstream fix proposed in https://github.com/vlang/v/pull/34718**
+**CFabric aligned with reference V `cab2e7f328`** ([upstream discussion](https://github.com/vlang/v/pull/34718))
 
 Reference V 0.5.3 (`54228a4` and `d630812`) on macOS ARM64 prints
 `true`, `true`, and `false` with `v -nocache -gc none -cc clang run main.v`.
@@ -1534,11 +1739,11 @@ fn main() {
 }
 ```
 
-The generated C uses `memcmp` for the fixed array, so it observes the
-sign bit. CFabric compares elements by numeric value for both array
-types. For map keys, both compilers preserve the distinct floating-point
-representations, so positive and negative zero can identify separate
-entries.
+Both reference backends at `cab2e7f328` still produce those three
+values. CFabric now matches them. Fixed arrays compare the stored bits,
+including the sign bit of zero and the payload of a NaN. Dynamic arrays
+compare elements numerically. Floating-point map keys retain distinct
+representations for positive and negative zero.
 
 ## Mutable iteration over a map reference copies option values
 
