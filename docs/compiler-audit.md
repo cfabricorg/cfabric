@@ -207,3 +207,37 @@ N=256, median total time with threading enabled fell from 2.260 ms to
 loop still took 1.671 ms versus 1.205 ms serial. At N=524,288 threaded
 execution took 3.098 ms versus 4.892 ms serial. Recheck the threshold on
 other hosts and after any runtime worker pool change.
+
+## Multi-array alias analysis
+
+The C frontend now checks each captured array independently and checks
+separation between arrays whenever at least one is written. The
+[design notes](parallelism.md) describe the source-order fallback.
+
+| Decision | Commit | Evidence |
+|---|---|---|
+| Track access windows per capture and recognize independent heap allocations | `3a1b6e97` | Two outputs from malloc and calloc pass the static check. |
+| Guard unresolved pairs in 64-bit callers and use one chunk on overlap | `b7d90ecf` | An instrumented ARM64 object requested the expected chunk counts on nine calls. Negative strides, identical pointers, both overlap directions, adjacent buffers, empty input, reductions and shared inputs passed. |
+| Compare the same numerical loop on adjacent and overlapping views | `7ed18282` | Both checksums matched an independent host cc -O2 build. |
+
+Run `python3 bench/benchmark_parallel.py --cf-runs 11 --include-alias --json /tmp/alias.json`.
+These are paired medians on an Apple M1 Max with 10 logical CPUs. The two
+new cases use 16,384 doubles and 72 arithmetic iterations per element.
+The overlapping case shifts the destination forward by one element so
+that every iteration after the first reads the preceding result.
+
+| Workload | Serial compile µs | Parallel compile µs | Serial run ms | Parallel run ms | Outcome |
+|---|---:|---:|---:|---:|---|
+| Adjacent buffers | 393.1 | 464.6 | 1.943 | 0.438 | 4.44× |
+| Overlapping buffers | 382.0 | 476.5 | 4.286 | 4.269 | Source-order fallback |
+| Raytracer | 958.9 | 1051.2 | 2.403 | 0.467 | 5.15× |
+| Mandelbrot | 406.8 | 455.5 | 1.206 | 0.295 | 4.09× |
+| Floyd–Warshall | 441.2 | 465.3 | 0.453 | 0.465 | Serial |
+
+All 418 timed executions matched the respective serial output. Four of
+19 kernels have outlined loops, including the forced overlap case. Two
+of the original 17 qualify, unchanged. Both fluid kernels still contain
+unsupported inclusive loop bounds, and their solvers also have true
+dependencies or data-dependent indices. Runtime checks add up to one
+comparison of intervals per pair involving a write. Conservative intervals
+can serialize views that only overlap in unused gaps.

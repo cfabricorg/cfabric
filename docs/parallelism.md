@@ -140,13 +140,14 @@ next to it.
 
 The C frontend filters candidates while parsing a counted loop, then checks
 the outlined body in the netlist before optimization. The counter must be
-local to the loop. If a candidate fails, lowering runs again with only the
-proven sites enabled. If a proof changes on replay, a final pass keeps all
-sites serial to preserve source order. The extra passes can increase compile
-time on rejected workloads.
+local to the loop. When a candidate fails or requires a runtime alias check,
+lowering runs again to remove rejected sites and insert the checks in the
+caller. The compiler verifies each guarded window again on replay. If a
+proof fails on replay, a final pass keeps all sites serial to preserve source
+order. These extra passes can increase compile time.
 
-**R1 — Disjoint writes.** Private stack slots belong to each worker. For a
-single captured array, [affine analysis](../src/ir/affine.h) uses constants,
+**R1 — Disjoint writes.** Private stack slots belong to each worker. For each
+captured array, [affine analysis](../src/ir/affine.h) uses constants,
 the outer counter and bounded inner counters to enclose all accessed bytes.
 The [dependence check](../src/ir/dependence.h) combines reads and writes.
 With any write, a common byte stride times the loop step must have magnitude
@@ -155,8 +156,27 @@ at least as large as the entire interval, including the last byte accessed.
 For `img[(y*320+x)*3+k]`, where `0 <= x < 320` and `0 <= k < 3`, row
 `y` touches bytes `960*y` through `960*y+959`. The next row starts at
 `960*y+960`. A recurrence such as `a[i] = a[i-1]+1` spans two elements
-with a stride of one, so it fails. Multiple captured pointers, derived row
-pointers and unknown bounds that prevent a proof stay serial.
+with a stride of one, so it fails. Derived row pointers and unknown bounds
+that prevent a proof stay serial.
+
+**Multiple arrays.** Two inputs can overlap if both are read-only. For each
+pair involving a write, the compiler first looks for evidence of a separate
+allocation. A direct, unpublished `malloc` or `calloc` result is independent
+of a different live capture. Two names for the same IR value stay serial
+when either is written.
+
+If separation remains unknown on a 64-bit host, the caller compares inclusive
+byte ranges before dispatch. The ranges cover offsets from the base through
+the final possible iteration, including negative strides and access widths.
+They can cover unused gaps. Address wrap, an empty range or possible overlap
+selects one chunk. That worker uses the original iteration step, and unused
+reduction slots start at zero. Running 32 cyclic chunks on a single thread
+would reorder a recurrence. Disjoint ranges retain the usual worker budget.
+
+`--explain-parallel` reports `static separation` or `runtime alias check`.
+This describes the generated code. The actual choice depends on the addresses
+supplied at each call. The [dispatcher test](../tests/core/test_parallel.py)
+records chunk counts for [these calls](../tests/core/parallel_alias.c).
 
 **R2 — Calls and private arguments.** Summaries follow direct calls,
 including recursion, and reject unknown or ordered effects. The compiler
