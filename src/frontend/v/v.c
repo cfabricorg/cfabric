@@ -11286,6 +11286,16 @@ static bool comptime_flag(VParser *p, VToken name) {
     const char *platform = v_target_platform();
     CfStr flag = name.text;
     if (cf_str_eq(flag, CF_STR_LIT("test"))) return p->tests;
+    if (cf_str_eq(flag, CF_STR_LIT("threads"))) {
+        for (uint16_t i = 0; i < p->program->file_count; i++) {
+            VLexer lex = p->program->files[i].declarations;
+            while (lex.token.kind) {
+                if (lex.token.kind == V_SPAWN) return true;
+                v_advance(&lex);
+            }
+        }
+        return false;
+    }
     if (cf_str_eq(flag, CF_STR_LIT("prod")) || cf_str_eq(flag, CF_STR_LIT("fast_math")) ||
         cf_str_eq(flag, CF_STR_LIT("debug")))
         return v_has_define(flag);
@@ -11298,6 +11308,8 @@ static bool comptime_flag(VParser *p, VToken name) {
         cf_str_eq(flag, CF_STR_LIT("vgc")) || cf_str_eq(flag, CF_STR_LIT("prealloc")) ||
         cf_str_eq(flag, CF_STR_LIT("no_bounds_checking")) ||
         cf_str_eq(flag, CF_STR_LIT("freestanding")) || cf_str_eq(flag, CF_STR_LIT("syscalls")) ||
+        cf_str_eq(flag, CF_STR_LIT("mingw")) || cf_str_eq(flag, CF_STR_LIT("rv64")) ||
+        cf_str_eq(flag, CF_STR_LIT("ppc64le")) || cf_str_eq(flag, CF_STR_LIT("s390x")) ||
         cf_str_eq(flag, CF_STR_LIT("tinyc")) || cf_str_eq(flag, CF_STR_LIT("msvc")) ||
         cf_str_eq(flag, CF_STR_LIT("clang")) || cf_str_eq(flag, CF_STR_LIT("gcc")) ||
         cf_str_eq(flag, CF_STR_LIT("i386")) || cf_str_eq(flag, CF_STR_LIT("wasm32"))) return false;
@@ -11450,7 +11462,8 @@ static bool comptime_condition(VParser *p, int min_prec) {
         free(package);
     } else {
         VToken flag = expect(p, V_NAME, "a compile-time flag");
-        if (kind(p) == V_IS || kind(p) == V_NOT_IS || kind(p) == '.')
+        if (kind(p) == V_IS || kind(p) == V_NOT_IS || kind(p) == '.' || kind(p) == V_IN ||
+            kind(p) == V_NOT_IN || (kind(p) == '[' && cf_str_eq(flag.text, CF_STR_LIT("typeof"))))
             value = comptime_type_condition(p, flag);
         else
             value = take(p, '?') ? v_has_define(flag.text) : comptime_flag(p, flag);

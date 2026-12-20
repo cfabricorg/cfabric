@@ -300,7 +300,15 @@ static VType comptime_subject_type(VParser *p, VToken subject) {
 
 static VType comptime_type_property(VType type, VToken member) {
     if (cf_str_eq(member.text, CF_STR_LIT("unaliased_typ"))) return comptime_base_type(type);
-    if (cf_str_eq(member.text, CF_STR_LIT("typ"))) return type;
+    if (cf_str_eq(member.text, CF_STR_LIT("typ")) || cf_str_eq(member.text, CF_STR_LIT("idx"))) return type;
+    if (cf_str_eq(member.text, CF_STR_LIT("payload_type"))) {
+        if (option_type(type)) return record_of(type)->fields[0].type;
+        return result_type(type) ? result_payload_type(type) : VT_VOID;
+    }
+    if (cf_str_eq(member.text, CF_STR_LIT("element_type")))
+        return array_type(type) ? array_of(type).element : VT_VOID;
+    if (cf_str_eq(member.text, CF_STR_LIT("key_type")) || cf_str_eq(member.text, CF_STR_LIT("value_type")))
+        return map_type(type) ? array_of(record_of(type)->fields[member.text.ptr[0] == 'v'].type).element : VT_VOID;
     if (!cf_str_eq(member.text, CF_STR_LIT("pointee_type")))
         cf_die(member.line, "V: unsupported compile-time type property '%.*s'", CF_STR_FMT(member.text));
     if (option_type(type)) type = record_of(type)->fields[0].type;
@@ -319,7 +327,12 @@ static VType comptime_type_property(VType type, VToken member) {
 static bool comptime_type_condition(VParser *p, VToken subject) {
     const VField *field = find_comptime_field(p, subject.text);
     VType type;
-    if (field) {
+    if (cf_str_eq(subject.text, CF_STR_LIT("typeof")) && take(p, '[')) {
+        type = parse_type(p);
+        expect(p, ']', "']' after typeof type");
+        expect(p, '(', "'(' after typeof type");
+        expect(p, ')', "')' after typeof type");
+    } else if (field) {
         expect(p, '.', "'.' before compile-time field property");
         VToken member = expect(p, V_NAME, "a compile-time field property");
         int flag = comptime_field_flag(field, member.text);
@@ -333,6 +346,17 @@ static bool comptime_type_condition(VParser *p, VToken subject) {
         if (cf_str_eq(member.text, CF_STR_LIT("indirections")))
             return comptime_integer_comparison(p, (VStaticValue){.type = VT_INT, .value.integer = pointer_depth(type)});
         type = comptime_type_property(type, member);
+    }
+    if (kind(p) == V_IN || kind(p) == V_NOT_IN) {
+        bool negate = kind(p) == V_NOT_IN, match = false;
+        v_advance(&p->lex);
+        expect(p, '[', "'[' before compile-time type list");
+        do {
+            VType expected = parse_type(p);
+            match |= comptime_base_type(type) == comptime_base_type(expected);
+        } while (take(p, ',') && kind(p) != ']');
+        expect(p, ']', "']' after compile-time type list");
+        return match != negate;
     }
     bool negate = take(p, V_NOT_IS);
     if (!negate) expect(p, V_IS, "'is' or '!is' in compile-time type check");

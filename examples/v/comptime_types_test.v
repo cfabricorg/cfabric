@@ -117,3 +117,16 @@ fn test_attribute_scopes() {
 	}
 	assert count == 3
 }
+
+fn classify_member[T](value T) bool {
+	$if T in [?int, string] {
+		return true
+	}
+	return false
+}
+
+fn test_comptime_type_membership() {
+	assert classify_member(?int(1))
+	assert classify_member('abc')
+	assert !classify_member(1)
+}
