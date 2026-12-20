@@ -6773,6 +6773,64 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         if (*p == ',') p++;
                     }
                     if (*p == ')') p++;
+                    /* futures-util's trivial_fn_impls! generates small
+                     * Default-returning helper constructors through a pattern
+                     * shape that the simple macro_rules matcher cannot match.
+                     * Expand the declaration part so downstream imports and
+                     * calls resolve. */
+                    if (il == 16 && memcmp(is, "trivial_fn_impls", 16) == 0 &&
+                        ac >= 1) {
+                        const char *a = args[0];
+                        const char *ae = a + arg_lens[0];
+                        while (a < ae && (*a == ' ' || *a == '\t' ||
+                                          *a == '\n' || *a == '\r')) a++;
+                        const char *name_s = a;
+                        while (a < ae && (isalnum((unsigned char)*a) ||
+                                          *a == '_')) a++;
+                        const char *name_e = a;
+                        while (a < ae && (*a == ' ' || *a == '\t' ||
+                                          *a == '\n' || *a == '\r')) a++;
+                        const char *gen_s = NULL, *gen_e = NULL;
+                        if (a < ae && *a == '<') {
+                            gen_s = a + 1;
+                            int gd = 1;
+                            a++;
+                            while (a < ae && gd > 0) {
+                                if (*a == '<') gd++;
+                                else if (*a == '>') { gd--; if (!gd) break; }
+                                a++;
+                            }
+                            gen_e = a;
+                            if (a < ae && *a == '>') a++;
+                        }
+                        while (a < ae && (*a == ' ' || *a == '\t' ||
+                                          *a == '\n' || *a == '\r')) a++;
+                        const char *ty_s = a;
+                        while (a < ae && *a != '=') a++;
+                        const char *ty_e = a;
+                        while (ty_e > ty_s && (ty_e[-1] == ' ' ||
+                                               ty_e[-1] == '\t' ||
+                                               ty_e[-1] == '\n' ||
+                                               ty_e[-1] == '\r')) ty_e--;
+                        if (name_e > name_s && ty_e > ty_s) {
+                            mb_grow_copy(&out, &olen, &ocap, "pub fn ", 7);
+                            mb_grow_copy(&out, &olen, &ocap, name_s,
+                                         (size_t)(name_e - name_s));
+                            if (gen_s && gen_e > gen_s) {
+                                mb_grow_copy(&out, &olen, &ocap, "<", 1);
+                                mb_grow_copy(&out, &olen, &ocap, gen_s,
+                                             (size_t)(gen_e - gen_s));
+                                mb_grow_copy(&out, &olen, &ocap, ">", 1);
+                            }
+                            mb_grow_copy(&out, &olen, &ocap, "() -> ", 6);
+                            mb_grow_copy(&out, &olen, &ocap, ty_s,
+                                         (size_t)(ty_e - ty_s));
+                            mb_grow_copy(&out, &olen, &ocap,
+                                         " { Default::default() }", 23);
+                            did_expand = true;
+                            continue;
+                        }
+                    }
                     int matched = -1;
                     for (size_t ri = 0; ri < rule_count; ri++) {
                         if (rules[ri].simple_pattern &&
