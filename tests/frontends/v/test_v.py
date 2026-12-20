@@ -2510,6 +2510,42 @@ fn main() {
     assert seed.max == u64(0xffffffffffffffff)
 }
 """)
+    run(CFABRIC, "--lang=v", "-e", """
+struct LambdaCounter {
+mut:
+    value int
+}
+
+struct LambdaHooks {
+    add fn (int, int) int
+    increment fn (mut LambdaCounter)
+}
+
+fn apply_pair(f fn (int, int) int, n int) int {
+    return f(n, 3)
+}
+
+fn main() {
+    x := 'outside'
+    data := [1, 2, 3]
+    assert data.map(|x| [3, 4].map(|y| x + y)).str() == '[[4, 5], [5, 6], [6, 7]]'
+    assert data.filter(|x| [2, 4].any(|y| x == y)) == [2]
+    assert data.count(|x| x > 1) == 2
+    assert '123'.bytes().all(|x| x.is_digit())
+    assert [4, 5]!.map(|x| x + 1) == [5, 6]!
+    assert data.map(|x| apply_pair(|x, y| x + y, x)) == [4, 5, 6]
+    assert x == 'outside'
+    assert apply_pair(|| 7, 9) == 7
+    assert apply_pair(|n| if n > 0 { n } else { 0 }, 5) == 5
+    hooks := LambdaHooks{
+        add: |a, b| a + b
+        increment: |mut c| unsafe { c.value++ }
+    }
+    mut counter := LambdaCounter{}
+    hooks.increment(mut counter)
+    assert hooks.add(counter.value, 5) == 6
+}
+""")
     for source, diagnostic in (
         ("fn main() { values := [1]\nvalues << 2 }", "cannot append to immutable"),
         ("fn main() { mut values := [1]!\nvalues << 2 }", "cannot append to a fixed array"),
@@ -2529,6 +2565,8 @@ fn main() {
         ),
         ("fn main() { values := [1]\nvalues.ensure_cap(8) }", "ensure_cap requires a mutable dynamic array"),
         ("fn main() { _ = [1].filter(it + 1) }", "expected bool, got int"),
+        ("fn main() { _ = [1].filter(|x| x + 1) }", "expected bool, got int"),
+        ("fn apply(f fn (int) int) {}\nfn main() { apply(|x, y| x + y) }", "too many lambda parameters"),
         ("struct Seed { rng u64 = -1 }\nfn main() {}", "negative usize default"),
         (
             "fn take_number(value u8) {}\nfn main() { value := 256\ntake_number(value) }",

@@ -205,6 +205,7 @@ static bool has_mutable_parameters(VParameterMask mask) {
 typedef struct {
     CfStr name, owner;
     VLexer body;
+    const char *expression_end;
     uint16_t file, generic, bindings;
     uint32_t capture_start, capture_size, capture_alignment;
     uint16_t capture_count;
@@ -2620,7 +2621,13 @@ static bool ends_expression(int next) {
            next != V_AS && next != V_OR_BLOCK && !precedence(next);
 }
 
+static VValue parse_function_literal(VParser *p, int at, VType expected);
+
 static VValue typed_expression(VParser *p, int min_prec, VType expected) {
+    if (kind(p) == '|' || kind(p) == V_OR) {
+        VType type = option_type(expected) ? record_of(expected)->fields[0].type : expected;
+        if (callback_type(type)) return parse_function_literal(p, line(p), type);
+    }
     if (kind(p) == '{') {
         VType item = option_type(expected) ? record_of(expected)->fields[0].type : expected;
         if (map_type(item)) return map_literal(p, item);
@@ -2715,8 +2722,7 @@ static VStaticValue integer_bits(VType type, uint64_t bits);
 static VStaticValue cast_static_value(VStaticValue value, VType type, int at);
 static VStaticValue fold_float(VStaticValue left, VStaticValue right, VToken op);
 static void resolve_alias_type(VParser *p, VType type);
-static uint16_t register_function_literal(VParser *p, int at);
-static VValue parse_function_literal(VParser *p, int at);
+static uint16_t register_function_literal(VParser *p, int at, VType expected);
 static VValue function_reference(VParser *p, int id, VToken name);
 static void failure_exit(VParser *p, const char *prefix, VValue detail);
 static void guard_or_panic(VParser *p, uint16_t valid, const char *message);
@@ -4090,7 +4096,7 @@ static VValue initialize_field_default(VParser *p, const VRecord *owner, const V
     if (callback_type(field->type) && take(p, V_FN)) {
         uint16_t id = field_defaults.data[index].function;
         if (id == WIRE_NONE) {
-            id = register_function_literal(p, at);
+            id = register_function_literal(p, at, VT_VOID);
             field_defaults.data[index].function = id;
         }
         value = coerce(p, field->type, function_reference(p, id, (VToken){functions[id].name, V_FN, at}),
@@ -6100,7 +6106,7 @@ static VValue operand(VParser *p) {
         }
         return new_channel(p, type, capacity, tok.line);
     }
-    if (take(p, V_FN)) return parse_function_literal(p, tok.line);
+    if (take(p, V_FN)) return parse_function_literal(p, tok.line, VT_VOID);
     if (take(p, '.')) {
         if (!p->expected_enum) cf_die(tok.line, "V: shorthand enum member needs a known enum type");
         VToken member = expect_member_name(p, "an enum member");
@@ -9562,8 +9568,14 @@ static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOpe
     if (record_type(element)) item = snapshot_record(p, item);
 
     int saved = p->local;
+    CfStr parameter = CF_STR_LIT("it");
+    bool lambda = take(p, '|');
+    if (lambda) {
+        parameter = expect(p, V_NAME, "an array lambda parameter").text;
+        expect(p, '|', "'|' after the array lambda parameter");
+    }
     uint16_t it = typed_slot(p, element);
-    p->locals[it] = (VLocal){.name = CF_STR_INIT("it"), .type = element, .previous = saved};
+    p->locals[it] = (VLocal){.name = parameter, .type = element, .previous = saved};
     p->local = it;
     if (underlying(element) == VT_STRING) init_string_local(p, it, item);
     else write_slot(p, it, item);
@@ -9576,7 +9588,7 @@ static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOpe
     VValue operation = expression(p, 1);
     expect(p, ')', "')' after array operation");
     p->local = saved;
-    bool callback = callback_type(operation.type);
+    bool callback = !lambda && callback_type(operation.type);
     VType output = callback ? callback_of(operation.type)->result : operation.type;
     uint32_t fixed = array_of(array.type).length;
     VType mapped_type = map ? array_tag(output, fixed, at) : VT_VOID;
@@ -12874,7 +12886,7 @@ static VType option_tag(VParser *p, VType payload, int at) {
 
 #include "declarations.inc"
 
-static unsigned inspect_function_body(VLexer lex) {
+static unsigned inspect_function_body(VLexer lex, const char *expression_end) {
     unsigned depth = 0, count = 0;
     addressed_names.count = 0;
     do {
@@ -12915,7 +12927,7 @@ static unsigned inspect_function_body(VLexer lex) {
             names[addressed_names.count++] = (VAddressedName){.name = name.text, .field = field,
                 .explicit_address = address, .direct = direct};
         }
-    } while (depth);
+    } while (expression_end ? lex.token.text.ptr != expression_end && lex.token.kind : depth);
     return count;
 }
 
@@ -13476,7 +13488,7 @@ static void lower_function(VParser *p, uint32_t id) {
     p->function_defer_base = p->return_slot = WIRE_NONE;
     p->exit_label = UINT32_MAX;
     p->exit_slot = p->array_owner_slot = WIRE_NONE;
-    unsigned function_defers = function.inactive ? 0 : inspect_function_body(p->lex);
+    unsigned function_defers = function.inactive ? 0 : inspect_function_body(p->lex, function.expression_end);
     uint8_t hidden = indirect_result(function.result);
     if (hidden) slot(p);
     for (uint8_t i = 0; i < function.param_count; i++) {
@@ -13565,7 +13577,11 @@ static void lower_function(VParser *p, uint32_t id) {
     }
     if ((int32_t)id == g_cf.main_core_id && p->startup_core >= 0)
         call(p, OP_CORE_CALL, p->startup_core, VT_VOID, NULL, 0, 0);
-    if (function.inactive || !block(p, NULL)) {
+    if (function.expression_end) {
+        bool terminated = function.result == VT_VOID && statement(p);
+        if (!terminated) return_statement(p, line(p));
+        if (token(p).text.ptr != function.expression_end) cf_die(line(p), "V: unexpected token in lambda body");
+    } else if (function.inactive || !block(p, NULL)) {
         if (p->noreturn)
             cf_die(function.body.token.line, "V: @[noreturn] function '%.*s' can reach the end",
                    CF_STR_FMT(function.name));

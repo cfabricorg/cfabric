@@ -233,6 +233,8 @@ Runtime array constructors evaluate `init` once for each element. The `index`
 binding is the zero-based position in the array being initialized.
 Fixed and dynamic array aliases support brace constructors and preserve
 their alias type. Array equality accepts an alias and its underlying type.
+Fixed float arrays compare stored bits, so signed zeros differ and identical
+NaN bit patterns compare equal. Dynamic float arrays use numeric equality.
 References made with array constructors retain their storage until
 application exit.
 Zero-initialized fixed global arrays provide stable storage for word-sized
@@ -251,7 +253,10 @@ when shifting would overwrite a slice or an overlapping input.
 `filter` returns a dynamic array of the matching elements in their original
 order. It accepts a Boolean expression with scoped `it` or a function that
 takes one element and returns `bool`. Nested arrays in the result transfer
-to the result's allocation owner.
+to the result's allocation owner. The `map`, `filter`, `count`, `any`, and
+`all` methods also accept a single named parameter, as in
+`values.map(|x| x + offset)`. Nested lambdas can reuse a parameter name
+without changing the enclosing binding.
 Dereferencing an array reference with `*` yields the array value, including
 the underlying array of a named alias such as `strings.Builder`.
 Array `.data` exposes the backing pointer. Unsafe code can offset a byte
@@ -502,7 +507,9 @@ A `mut` capture can change its private value across calls. Native callback
 signatures preserve `mut` parameters and require matching `mut` arguments
 at the call site. C callbacks use noncapturing functions. Function-valued
 fields can default to noncapturing literals and can be called directly on
-the struct.
+the struct. When a function argument or struct field supplies the callback
+signature, noncapturing shorthand lambdas such as `|x, y| x + y` and
+`|| 42` infer their parameter types and can omit unused trailing parameters.
 Variadic V functions and methods receive their final `...T` parameter as an
 array. Calls can supply individual elements or forward an array with
 `...values`.

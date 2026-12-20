@@ -1327,7 +1327,27 @@ static void register_declarations(VParser *p) {
     }
 }
 
-static uint16_t register_function_literal(VParser *p, int at) {
+/* A shorthand lambda gets its ABI from the destination callback. Omitted
+ * trailing parameters still occupy their normal argument slots. */
+static VCallback lambda_signature(VParser *p, VType expected, CfStr *names) {
+    VCallback signature = *callback_of(expected);
+    if (signature.variadic) cf_die(line(p), "V: variadic lambda parameters are unsupported");
+    for (unsigned i = 0; i < signature.count; i++) names[i] = CF_STR_LIT("_");
+    if (!take(p, V_OR)) {
+        expect(p, '|', "'|' before lambda parameters");
+        unsigned i = 0;
+        do {
+            if (i == signature.count) cf_die(line(p), "V: too many lambda parameters");
+            /* The callback type determines which arguments are passed by reference. */
+            take(p, V_MUT);
+            names[i++] = expect(p, V_NAME, "a lambda parameter name").text;
+        } while (take(p, ','));
+        expect(p, '|', "'|' after lambda parameters");
+    }
+    return signature;
+}
+
+static uint16_t register_function_literal(VParser *p, int at, VType expected) {
     uint32_t capture_start = (uint32_t)closure_captures.count;
     uint32_t capture_alignment = 8;
     uint32_t capture_size = read_closure_captures(p, capture_start, &capture_alignment);
@@ -1343,8 +1363,9 @@ static uint16_t register_function_literal(VParser *p, int at) {
     }
     CfStr names[MAX_CALL_ARGS + 1] = {0};
     VParameterMask references = {0};
-    VCallback signature = parse_callback_signature(p, names + 1, false, &references);
-    if (kind(p) != '{') cf_die(line(p), "V: expected a callback body");
+    VCallback signature = expected ? lambda_signature(p, expected, names + 1)
+                                   : parse_callback_signature(p, names + 1, false, &references);
+    if (!expected && kind(p) != '{') cf_die(line(p), "V: expected a callback body");
     if (g_cf.core_count == MAX_CORES) cf_die(at, "V: too many functions");
     uint32_t id = g_cf.core_count++;
     IPCore *core = &g_cf.cores[id];
@@ -1377,12 +1398,22 @@ static uint16_t register_function_literal(VParser *p, int at) {
                             .mutable_params = signature.mutable_params, .variadic = signature.variadic,
                             .bindings = p->bindings};
     memcpy(function->params, signature.params, signature.count * sizeof(*signature.params));
-    skip_block(&p->lex);
+    if (expected) {
+        /* Leave the argument or field separator for the enclosing parser. */
+        while (kind(p) && kind(p) != ',' && kind(p) != ')' && kind(p) != '}' && kind(p) != ']') {
+            if (kind(p) == V_NAME && peek(p) == ':') break;
+            if (kind(p) == '(' || kind(p) == '[' || kind(p) == '{') {
+                if (!v_skip_group(&p->lex, kind(p))) cf_die(at, "V: unterminated lambda body");
+            } else v_advance(&p->lex);
+        }
+        function->expression_end = token(p).text.ptr;
+        if (function->body.token.text.ptr == function->expression_end) cf_die(at, "V: expected a lambda body");
+    } else skip_block(&p->lex);
     return (uint16_t)id;
 }
 
-static VValue parse_function_literal(VParser *p, int at) {
-    uint16_t id = register_function_literal(p, at);
+static VValue parse_function_literal(VParser *p, int at, VType expected) {
+    uint16_t id = register_function_literal(p, at, expected);
     VValue code = function_reference(p, id, (VToken){functions[id].name, V_FN, at});
     return capture_closure(p, &functions[id], code, at);
 }
