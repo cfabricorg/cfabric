@@ -187,6 +187,33 @@ void rs_lex_next(RsLexer *lex) {
                 ch_val = (uint64_t)((h1 << 4) | h2);
                 break;
             }
+            case 'u': {
+                if (lex_peek(lex) != '{') {
+                    cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                           "expected '{' after \\u in char literal");
+                }
+                lex_advance(lex);
+                uint64_t val = 0;
+                int digits = 0;
+                while (lex_peek(lex) != '}' && lex_peek(lex) != '\0') {
+                    char c = lex_advance(lex);
+                    if (c == '_') continue;
+                    int h = rs_hex_val(c);
+                    if (h < 0 || digits >= 6) {
+                        cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                               "invalid \\u{...} escape in char literal");
+                    }
+                    val = (val << 4) | (uint64_t)h;
+                    digits++;
+                }
+                if (lex_peek(lex) != '}' || digits == 0) {
+                    cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                           "unterminated \\u{...} escape in char literal");
+                }
+                lex_advance(lex);
+                ch_val = val;
+                break;
+            }
             default: ch_val = (uint64_t)(unsigned char)esc; break;
             }
         } else {

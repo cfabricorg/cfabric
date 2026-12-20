@@ -2355,6 +2355,18 @@ def test_enum_variant_use_alias():
     """, expect_out="1 2")
 
 
+def test_unicode_char_escape():
+    run_rs("""
+        fn main() -> i32 {
+            let a: u32 = '\\u{fe0f}';
+            let b: u32 = '\\u{41}';
+            let c: u32 = '\\u{00_42}';
+            println!("{} {} {}", a, b, c);
+            0
+        }
+    """, expect_out="65039 65 66")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2409,6 +2421,7 @@ def main():
     test_include_macro()
     test_str_slice_type()
     test_enum_variant_use_alias()
+    test_unicode_char_escape()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
