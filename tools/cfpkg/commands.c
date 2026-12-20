@@ -1358,6 +1358,16 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             free(dep_packages);
             return 1;
         }
+        if (dep_manifest->is_proc_macro) {
+            /* Proc-macro crates are emulated by the Rust frontend; do not
+             * compile their implementation or pull in their macro-only deps. */
+            cfpkg_manifest_free(dep_manifest);
+            free(dep_root);
+            free(dep_source_kind);
+            free(dep_git_url);
+            free(dep_git_rev);
+            continue;
+        }
         char *forced_crate;
         if (dep->package)
             forced_crate = crate_ident_dup(dep->name);

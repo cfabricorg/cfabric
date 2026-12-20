@@ -204,9 +204,10 @@ git_crate = { git = "../repos/git-crate", rev = "0123456789abcdef" }
 - External registry/git packages may have `cfabric.toml` or Cargo-only
   `Cargo.toml`. Cargo manifests are read in-memory (package metadata, library
   path, direct dependencies, and features); external build scripts are
-  disabled and `proc-macro = true` crates are rejected. Cargo target-specific
-  dependency tables and `workspace = true` inheritance are not applied for
-  external crates yet.
+  disabled and `proc-macro = true` dependency crates are skipped (the Rust
+  frontend emulates the subset it needs) without pulling in their macro-only
+  dependency trees. Cargo target-specific dependency tables and
+  `workspace = true` inheritance are not applied for external crates yet.
 - A `registry` name is accepted for manifest compatibility; custom registry
   names do not yet select separate online index/download namespaces.
 
@@ -391,7 +392,7 @@ comments out unrepresentable dependency entries where possible.
   online index namespaces.
 - External Cargo.toml support is library-focused: target-specific dependency
   tables, dev-dependencies, and workspace inheritance are ignored; external
-  build scripts are disabled; proc-macro crates are rejected.
+  build scripts are disabled; proc-macro dependency crates are skipped.
 - A package graph currently permits one active version per crate name.
 - Whole-graph Rust compilation uses cfabric's single compilation unit:
   feature cfg flags and build-script cfg output are global to the compiler

@@ -3136,6 +3136,30 @@ def test_crate_archive_security():
         assert "gzip CRC32 mismatch" in res.stderr
 
 
+def test_proc_macro_path_dependency_is_skipped():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        macros = tmp / "macros"
+        macros.mkdir(parents=True)
+        (macros / "src").mkdir()
+        (macros / "src" / "lib.rs").write_text("compile_error!(\"not compiled\");\n")
+        (macros / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "macros"\n'
+            'version = "0.1.0"\n'
+            "[lib]\n"
+            "proc-macro = true\n")
+        app = tmp / "app"
+        write_app(app, "app",
+                  'fn main() -> i32 { println!("ok"); 0 }\n',
+                  deps='\n[dependencies]\nmacros = { path = "../macros" }\n')
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "ok\n"
+        graph = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "crate macros" not in graph
+
+
 def test_online_registry_fetch():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3739,6 +3763,7 @@ def main():
         test_cfpkg_home_and_cargo_cache_fallback,
         test_crate_archive_registry_dependencies,
         test_crate_archive_security,
+        test_proc_macro_path_dependency_is_skipped,
         test_online_registry_fetch,
         test_registry_checksum_and_symlink_security,
         test_external_crate_features_and_workspace_vendor,

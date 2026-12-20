@@ -70,6 +70,7 @@ typedef struct CfPkgManifest {
     char *kind;
     char *build_script_path; /* explicit build script path, or NULL */
     int build_disabled;      /* package.build = false */
+    int is_proc_macro;       /* Cargo proc-macro crate (not compiled by cfabric) */
     char *bin_name; /* first binary target (compat mirror) */
     char *bin_path;
     char *lib_name;

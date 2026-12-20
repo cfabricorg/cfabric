@@ -1900,12 +1900,8 @@ static int parse_cargo_manifest_source(const char *root, const char *source,
     const CfPkgTomlValue *lib = cfpkg_toml_table_get(doc, "lib");
     if (lib && lib->kind == CFPKG_TOML_TABLE) {
         const CfPkgTomlValue *pm = cfpkg_toml_table_get(lib, "proc-macro");
-        if (pm && pm->kind == CFPKG_TOML_BOOL && pm->as.boolean) {
-            src_error(error, error_size,
-                      "proc-macro crate '%s' is not supported by cfpkg yet",
-                      m->name);
-            goto fail;
-        }
+        if (pm && pm->kind == CFPKG_TOML_BOOL && pm->as.boolean)
+            m->is_proc_macro = 1;
         m->lib_name = dep_field_string(lib, "name");
         m->lib_path = dep_field_string(lib, "path");
     }
