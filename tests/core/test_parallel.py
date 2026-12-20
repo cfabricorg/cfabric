@@ -32,6 +32,16 @@ def check(name, cond, detail=""):
         fails += 1
 
 
+def check_loop(src, expected, reason):
+    with tempfile.NamedTemporaryFile("w", suffix=".c") as f:
+        f.write("#include <stdio.h>\n" + src)
+        f.flush()
+        ref = run([f.name])
+        par = run(["--explain-parallel", f.name])
+        check(src[:64], ref.returncode == par.returncode == 0 and
+              ref.stdout == par.stdout == expected and reason in par.stderr, par.stderr[:300])
+
+
 def test_alias_dispatch():
     path = os.path.join(ROOT, 'tests', 'core', 'parallel_alias.c')
     # Reference from an independent host cc -O2 build.
@@ -339,6 +349,14 @@ int main(void) {
             check(f'raytracer checksum at {jobs} threads',
                   result.returncode == serial.returncode == 0 and
                   result.stdout == serial.stdout and bool(serial.stdout))
+
+    for expr in ('scale * u[i]', 'scale * (u[i])', 'u[i] * scale'):
+        check_loop('typedef double D; void f(D *d,D *u,D scale,int n){for(int i=0;i<n;i++){'
+                   'D v='+expr+';d[i]=v;}} D a[2]={2,3},b[2];int main(void){f(b,a,4,2);'
+                   'printf("%d",(int)b[1]);return 0;}', '12', 'runtime alias check')
+    check_loop('typedef int I;int main(void){int v=5,n=80;long s=0;'
+               'for(int i=0;i<n;i++){s+=v;{I v=1;s+=v;}}printf("%ld",s);return 0;}',
+               '480', 'shadowed capture')
 
     test_alias_dispatch()
 

@@ -128,17 +128,11 @@ static bool par_body_calls_impure(uint32_t s, uint32_t e) {
 }
 
 static bool par_decls_name(uint32_t s, uint32_t e, CfStr name) {
-    for (uint32_t p = s; p + 1 < e; p++) {
-        uint16_t tk = g_cf.tokens[p].kind;
-        bool is_ty = (tk == TOK_IDENT) || (tk >= TOK_KW_VOID && tk <= TOK_KW_VOLATILE);
-        if (!is_ty) continue;
-        uint32_t q = p + 1;
-        while (q < e && g_cf.tokens[q].kind == TOK_STAR) q++;
-        if (q >= e || g_cf.tokens[q].kind != TOK_IDENT) continue;
-        uint16_t after = (q + 1 < e) ? g_cf.tokens[q + 1].kind : TOK_SEMI;
-        if (after != TOK_ASSIGN && after != TOK_SEMI && after != TOK_COMMA &&
-            after != TOK_LBRACK && after != TOK_RPAREN) continue;
-        if (tok_is_ident_eq(&g_cf.tokens[q], name)) return true;
+    for (uint32_t p = s + 1; p < e; p++) {
+        if (!tok_is_ident_eq(&g_cf.tokens[p], name)) continue;
+        uint32_t q = p;
+        while (q > s && g_cf.tokens[q-1].kind == TOK_STAR) q--;
+        if (q > s && cf_is_type_start(q-1)) return true;
     }
     return false;
 }
@@ -666,9 +660,9 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         if (g_cf.tokens[p].kind != TOK_IDENT) continue;
         CfStr nm = tok_name(&g_cf.tokens[p]);
         if (cf_str_eq(nm, iv_name)) continue;
-        if (par_decls_name(body_pos, body_end, nm)) continue;   /* body-local */
         int li = cf_synth_find_local(nm);
-        if (li < 0) continue;                                   /* global / function */
+        if (li < 0) continue;  /* body-local, global or function */
+        if (par_decls_name(body_pos, body_end, nm)) PAR_REJECT("shadowed capture");
         LocalVar *lv = &s_locals[li];
         if (lv->on_stack || !par_cap_ok(lv->type)) PAR_REJECT("uncapturable local");
 
