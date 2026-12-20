@@ -355,3 +355,13 @@ fn test_mutable_value_as_short_interface_argument() {
 	write_through(mut writer)
 	assert writer.total == 42
 }
+
+fn boxed_numbers() Context {
+	return Context([1, 2, 3])
+}
+
+fn test_array_payload_outlives_function() {
+	value := boxed_numbers()
+	assert value is []int
+	assert (value as []int) == [1, 2, 3]
+}

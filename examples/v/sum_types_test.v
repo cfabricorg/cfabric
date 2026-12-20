@@ -165,3 +165,12 @@ fn test_sum_type_common_fields() {
 	assert entries[0].count == 11 && entries[0].items == [5]
 	assert entries[1].count == 21 && entries[1].items == [6]
 }
+
+fn test_match_mut_updates_payload() {
+	mut value := CountField(4)
+	match mut value {
+		int { value += 3 }
+		else {}
+	}
+	assert (value as int) == 7
+}

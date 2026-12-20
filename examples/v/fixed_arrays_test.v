@@ -98,3 +98,10 @@ fn test_fixed_array_branches_copy_the_selected_value() {
 		assert options.first == [1, 2]! && options.second == [3, 4]!
 	}
 }
+
+fn test_explicit_and_inferred_dimensions() {
+	matrix := [..][..]int[[1, 2], [3, 4]]
+	row := [2]int[1, 2]
+	assert matrix[0] == row
+	assert sizeof(typeof(matrix)) == 4 * sizeof(int)
+}

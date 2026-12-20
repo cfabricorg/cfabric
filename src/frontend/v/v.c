@@ -1470,7 +1470,7 @@ static const VField interface_data_field = {.type = VT_POINTER, .offset = 8};
 static VType interface_tag(VType type) {
     if (pointer_type(type)) {
         const VPointerType *pointer = &pointer_types.data[underlying(type) - VT_POINTER_BASE];
-        if (pointer->depth == 1 && record_type(pointer->target)) return pointer->target;
+        if (pointer->depth == 1 && (record_type(pointer->target) || array_type(pointer->target))) return pointer->target;
     }
     return type;
 }
@@ -1570,6 +1570,10 @@ static VValue project_interface(VParser *p, VType type, VValue source, int at) {
     return value;
 }
 
+static void guard_or_panic(VParser *p, uint16_t valid, const char *message);
+static VValue transfer_array_value(VParser *p, VValue value, VValue owner);
+static VValue application_allocations(VParser *p, int at);
+
 static VValue pack_interface(VParser *p, VType type, VValue payload, int at, bool borrow) {
     if (interface_type(payload.type)) return project_interface(p, type, payload, at);
     if (record_type(payload.type)) {
@@ -1581,7 +1585,13 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
             payload.type = pointer;
         }
     }
-    if (record_type(payload.type) || array_type(payload.type) || result_type(payload.type) ||
+    if (array_type(single_pointer_target(payload.type))) {
+        guard_or_panic(p, payload.wire, "cannot box a nil array reference");
+        payload.type = single_pointer_target(payload.type);
+    }
+    if (array_type(payload.type))
+        payload = transfer_array_value(p, payload, application_allocations(p, at));
+    if (record_type(payload.type) || result_type(payload.type) ||
         payload.type == VT_VOID || payload.type == VT_NIL || payload.type == VT_NONE)
         cf_die(at, "V: interface '%s' requires a scalar or an existing pointer", type_name(type));
     VType tag = interface_tag(payload.type);
@@ -1834,10 +1844,8 @@ static VValue local_value(VParser *p, int index) {
     return value;
 }
 
-static VValue transfer_array_value(VParser *p, VValue value, VValue owner);
 static VValue snapshot_fixed_array(VParser *p, VValue value);
 static VValue retain_local_array(VParser *p, VValue value, int at);
-static VValue application_allocations(VParser *p, int at);
 
 static void init_string_local(VParser *p, uint16_t index, VValue value) {
     uint32_t offset = reserve_stack(p, 8, 8);
@@ -2725,7 +2733,6 @@ static void resolve_alias_type(VParser *p, VType type);
 static uint16_t register_function_literal(VParser *p, int at, VType expected);
 static VValue function_reference(VParser *p, int id, VToken name);
 static void failure_exit(VParser *p, const char *prefix, VValue detail);
-static void guard_or_panic(VParser *p, uint16_t valid, const char *message);
 static uint32_t reserve_global_storage(VType type, uint32_t size, int at);
 static void initialize_scalar_storage(VType type, uint32_t offset, VScalar value);
 static void lock_word(VParser *p, VValue address);
@@ -3653,6 +3660,47 @@ static VValue start_spread_literal(VParser *p, VType type, size_t base, VValue e
     return array;
 }
 
+static uint32_t fixed_array_length(VParser *p);
+
+/* Parse nested rows against their declared shape. A [..] dimension is
+ * inferred once, so subsequent rows must have the same length. */
+static VValue fixed_literal_rows(VParser *p, VType element, uint32_t *lengths, unsigned depth) {
+    int at = expect(p, '[', "'[' before fixed array items").line;
+    size_t base = array_items.count;
+    while (kind(p) != ']') {
+        int item_line = line(p);
+        VValue item;
+        if (depth > 1 && kind(p) == '[') {
+            enter(p);
+            item = fixed_literal_rows(p, element, lengths + 1, depth - 1);
+            p->depth--;
+        } else {
+            VType expected = element;
+            for (unsigned i = depth; i > 1; i--)
+                expected = array_tag(expected, lengths[i - 1], at);
+            item = typed_expression(p, 1, expected);
+        }
+        VType row = item.type;
+        for (unsigned i = 1; i < depth; i++) {
+            if (!array_type(row) || !array_of(row).length)
+                cf_die(item_line, "V: expected a fixed array row");
+            if (!lengths[i]) lengths[i] = array_of(row).length;
+            row = array_of(row).element;
+        }
+        VType expected = element;
+        for (unsigned i = depth; i > 1; i--) expected = array_tag(expected, lengths[i - 1], at);
+        collect_array_item(p, item, expected, item_line);
+        take(p, ',');
+    }
+    v_advance(&p->lex);
+    size_t count = array_items.count - base;
+    if (!count || count > INT32_MAX || (lengths[0] && lengths[0] != count))
+        cf_die(at, "V: wrong number of elements in fixed array literal");
+    lengths[0] = (uint32_t)count;
+    while (depth) element = array_tag(element, lengths[--depth], at);
+    return finish_array_items(p, element, base);
+}
+
 static VValue array_literal(VParser *p, VType expected) {
     if (peek(p) == ']' || fixed_array_type_followed_by(p->lex, '{') ||
         fixed_array_type_followed_by(p->lex, '(')) {
@@ -3661,6 +3709,17 @@ static VValue array_literal(VParser *p, VType expected) {
         if (take(p, '(')) return parse_cast(p, start, type);
         if (expected && type == underlying(expected)) type = expected;
         return sized_array_literal(p, type);
+    }
+    if (fixed_array_type_followed_by(p->lex, '[')) {
+        uint32_t lengths[V_MAX_DEPTH];
+        unsigned depth = 0;
+        while (take(p, '[')) {
+            if (depth == V_MAX_DEPTH) cf_die(line(p), "V: too many fixed array dimensions");
+            lengths[depth++] = take(p, V_RANGE) ? 0 : fixed_array_length(p);
+            expect(p, ']', "']' after fixed array dimension");
+        }
+        VType element = parse_type(p);
+        return fixed_literal_rows(p, element, lengths, depth);
     }
     int at = line(p);
     expect(p, '[', "'['");
@@ -10483,13 +10542,33 @@ static unsigned read_guard_bindings(VParser *p, VToken names[V_MAX_TUPLE_ITEMS],
     return count;
 }
 
+static void bind_mutable_variant(VParser *p, VToken name, VValue value, const VField *field, int at) {
+    VType type = field->type;
+    uint16_t slot = typed_slot(p, VT_POINTER);
+    p->locals[slot] = (VLocal){.name = name.text, .previous = p->local, .type = type, .mutable = true,
+        .element_ref = uses_mutable_cell(type), .borrowed_record = record_type(type),
+        .addressable_record = record_type(type), .borrowed_array = array_type(type)};
+    p->local = slot;
+    VValue address = array_type(type) ? addressable_array_field(p, value, field, at)
+                                       : record_at(p, value, VT_POINTER, field->offset);
+    write_slot(p, slot, address);
+}
+
 static VValue branch_if_false(VParser *p, uint32_t otherwise, VValue *test) {
     VToken names[V_MAX_TUPLE_ITEMS];
     bool mutable[V_MAX_TUPLE_ITEMS];
     unsigned count = read_guard_bindings(p, names, mutable);
     if (!count && take(p, V_MUT)) {
-        VToken name = expect(p, V_NAME, "a mutable sum type variable");
+        VToken name = token(p);
         int index = find_local(p, name.text);
+        if (index >= 0 && (peek(p) != V_IS || !sum_type(p->locals[index].type))) {
+            if (!p->locals[index].mutable && !pointer_type(p->locals[index].type))
+                cf_die(name.line, "V: expected a mutable variant");
+            *test = condition(p);
+            branch(p, OP_BRZ, test->wire, otherwise);
+            return (VValue){0};
+        }
+        expect(p, V_NAME, "a mutable sum type variable");
         if (index < 0 || !p->locals[index].mutable || !sum_type(p->locals[index].type))
             cf_die(name.line, "V: expected a mutable sum type variable");
         VValue value = local_value(p, index);
@@ -10498,16 +10577,8 @@ static VValue branch_if_false(VParser *p, uint32_t otherwise, VValue *test) {
         VType type = parse_type(p);
         *test = variant_test(p, value, type, spelling, op);
         branch(p, OP_BRZ, test->wire, otherwise);
-        /* Within this arm, writes go directly to the selected payload. */
         const VField *field = &record_of(value.type)->fields[sum_type_index(value.type, type, spelling, op.line)];
-        uint16_t slot = typed_slot(p, VT_POINTER);
-        p->locals[slot] = (VLocal){.name = name.text, .previous = p->local, .type = type, .mutable = true,
-            .element_ref = uses_mutable_cell(type), .borrowed_record = record_type(type),
-            .addressable_record = record_type(type), .borrowed_array = array_type(type)};
-        p->local = slot;
-        VValue address = array_type(type) ? addressable_array_field(p, value, field, op.line)
-                                         : record_at(p, value, VT_POINTER, field->offset);
-        write_slot(p, slot, address);
+        bind_mutable_variant(p, name, value, field, op.line);
         return (VValue){0};
     }
     if (!count) {
@@ -10577,7 +10648,7 @@ static bool if_control(VParser *p, VJoin *join) {
     return terminates;
 }
 
-static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local) {
+static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local, bool mutable) {
     const VRecord *sum = sum_type(subject.type) ? record_of(subject.type) : NULL;
     VValue tag = load_field(p, subject, &sum_tag_field);
     uint32_t end = label(p);
@@ -10611,7 +10682,9 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
         mark(p, body);
         int locals = p->local;
         uint32_t previous = p->narrowing;
-        if (sum && local.kind && count == 1) {
+        if (sum && local.kind && count == 1 && mutable) {
+            bind_mutable_variant(p, local, subject, &sum->fields[variant], local.line);
+        } else if (sum && local.kind && count == 1) {
             VValue value = load_field(p, subject, &sum->fields[variant]);
             uint16_t slot = typed_slot(p, value.type);
             p->locals[slot] = (VLocal){.name = local.text, .previous = locals, .type = value.type};
@@ -10697,6 +10770,7 @@ static bool match_starts_with_type(const VParser *p) {
 static bool match_control(VParser *p, VJoin *join) {
     int at = line(p);
     VToken local = {0};
+    bool mutable = take(p, V_MUT);
     if (kind(p) == V_NAME && peek(p) == '{' && find_local(p, token(p).text) >= 0)
         local = token(p);
     unsigned previous = p->match_subject_depth;
@@ -10705,8 +10779,10 @@ static bool match_control(VParser *p, VJoin *join) {
     p->match_subject_depth = previous;
     if (find_narrowing(p->narrowing, subject.wire, true) && !match_starts_with_type(p))
         subject = narrow_variant_value(p, subject, at);
+    if (mutable && local.kind && !p->locals[find_local(p, local.text)].mutable && !pointer_type(subject.type))
+        cf_die(at, "V: expected a mutable variant");
     if (sum_type(subject.type) || interface_type(subject.type))
-        return match_variants(p, join, subject, local);
+        return match_variants(p, join, subject, local, mutable);
     if (subject.type == VT_VOID || result_type(subject.type))
         cf_die(at, "V: match requires a value");
     expect(p, '{', "'{' in match");
@@ -11416,7 +11492,9 @@ static bool statement(VParser *p) {
     if (tok.kind == V_NAME) v_advance(&after_name);
     if (parenthesized_index_update(p, true)) return false;
     if (assignment_start(p)) assignment(p, V_ASSIGN_STATEMENT);
-    else if (tok.kind == V_ARROW || (tok.kind == '(' && v_skip_group(&after_name, '(') &&
+    else if (tok.kind == V_FN || tok.kind == '[' ||
+             (tok.kind == V_NAME && (peek(p) == '{' || peek(p) == '?' || peek(p) == '!')) ||
+             tok.kind == V_ARROW || (tok.kind == '(' && v_skip_group(&after_name, '(') &&
              (after_name.token.kind == '.' || after_name.token.kind == '(')) ||
              (tok.kind == V_NAME && (peek(p) == '(' || peek(p) == '.' || peek(p) == V_ARROW ||
              type_application_followed_by(after_name, '(') ||
@@ -12100,7 +12178,7 @@ static uint32_t v_type_size(VParser *p, VType type, int at) {
         if (size > UINT32_MAX) cf_die(at, "V: sizeof exceeds u32");
         return (uint32_t)size;
     }
-    if (base != VT_VOID && (base == VT_STRING || channel_type(base) || c_abi_scalar(base) || c_pointer(base)))
+    if (base != VT_VOID && (base == VT_STRING || callback_type(base) || channel_type(base) || c_abi_scalar(base) || c_pointer(base)))
         return cf_type_size(abi_type(base));
     cf_die(at, "V: sizeof is unsupported for '%s'", type_name(type));
 }
@@ -12121,10 +12199,16 @@ static VStaticValue parse_sizeof(VParser *p, int at) {
         expect(p, ')', "')' after sizeof operand");
         return (VStaticValue){.type = VT_RUNE, .value.integer = size};
     }
+    bool wrapped = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("typeof")) && peek(p) == '(';
+    if (wrapped) {
+        v_advance(&p->lex);
+        v_advance(&p->lex);
+    }
     VLexer after = p->lex;
     VType type = inference_expression(p, &after, 1, 0).type;
     if (type && after.token.kind == ')') p->lex = after;
     else type = parse_type(p);
+    if (wrapped) expect(p, ')', "')' after typeof operand");
     expect(p, ')', "')' after sizeof operand");
     return (VStaticValue){.type = VT_RUNE, .value.integer = v_type_size(p, type, at)};
 }

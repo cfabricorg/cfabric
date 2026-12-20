@@ -332,6 +332,14 @@ static bool fixed_array_type_followed_by(VLexer lex, int delimiter) {
         if (lex.token.text.ptr != target) return false;
     }
     while (lex.token.kind == '&' || lex.token.kind == V_AND || lex.token.kind == '?') v_advance(&lex);
+    while (lex.token.kind == '[' && v_skip_group(&lex, '[')) {
+        while (lex.token.kind == '?' || lex.token.kind == '&') v_advance(&lex);
+    }
+    if (lex.token.kind == V_NAME && cf_str_eq(lex.token.text, CF_STR_LIT("map"))) {
+        v_advance(&lex);
+        if (!v_skip_group(&lex, '[')) return false;
+        while (lex.token.kind == '?' || lex.token.kind == '&') v_advance(&lex);
+    }
     if (lex.token.kind != V_NAME) return false;
     v_advance(&lex);
     if (lex.token.kind == '.') {
