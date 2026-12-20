@@ -24,6 +24,7 @@ import os
 import platform
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -69,16 +70,28 @@ def cf_run(args, timeout=600):
     return subprocess.run([CF] + args, capture_output=True, text=True, timeout=timeout)
 
 
-def cf_exec_ms(path, parallel, runs=3):
-    """In-process exec time from --stats, minimum of `runs`."""
-    best = float("inf")
-    for _ in range(runs):
-        args = (["--parallel"] if parallel else []) + ["--stats", path]
-        r = cf_run(args)
-        m = re.search(r"exec=([0-9.]+) ms", r.stderr)
-        if m:
-            best = min(best, float(m.group(1)))
-    return best if best != float("inf") else None
+def cf_timings(path, runs):
+    """Alternate the order and compare every timed run with the first output."""
+    samples = [[], []]
+    expected = None
+    match = True
+    for i in range(runs):
+        for parallel in ((1, 0) if i % 2 else (0, 1)):
+            args = (["--parallel"] if parallel else []) + ["--stats", path]
+            r = cf_run(args)
+            r.check_returncode()
+            m = re.search(r"compile=([0-9.]+) us.*exec=([0-9.]+) ms", r.stderr)
+            if not m or not r.stdout.strip():
+                raise RuntimeError(f"missing stats or kernel output for {path} {r.stderr[:300]}")
+            if expected is None:
+                expected = r.stdout
+            match &= r.stdout == expected
+            samples[parallel].append(tuple(map(float, m.groups())))
+    timings = []
+    for group in samples:
+        compile_us, exec_ms = zip(*group)
+        timings.append((statistics.median(compile_us), statistics.median(exec_ms), min(exec_ms)))
+    return timings[0], timings[1], match
 
 
 def find_openmp_cc():
@@ -128,8 +141,11 @@ def omp_ms(src, bodies, pragma, reps, threads, cc):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--reps", type=int, default=5)
+    ap.add_argument("--cf-runs", type=int, default=3, help="paired CFabric samples per kernel")
     ap.add_argument("--json")
     args = ap.parse_args()
+    if args.cf_runs < 1:
+        ap.error("--cf-runs must be positive")
 
     if not os.path.exists(CF):
         print(f"missing {CF}; run make first")
@@ -139,7 +155,7 @@ def main():
     tcounts = [t for t in (1, 2, 4, 8) if t <= nthreads]
 
     print(f"\n=== CFabric --parallel vs gcc -fopenmp "
-          f"({platform.machine()}, {nthreads} logical CPUs) ===")
+          f"({platform.machine()}, {os.cpu_count()} logical CPUs) ===")
     if cc:
         print(f"  OpenMP reference compiler: {cc} -O3 -fopenmp")
     else:
@@ -153,12 +169,12 @@ def main():
             open(path, "w").write(hdr + body +
                                   "\nint main(void){ printf(\"%llu\\n\","
                                   "(unsigned long long)bench_kernel(1)); return 0; }\n")
-            serial_out = cf_run([path]).stdout
-            par_out = cf_run(["--parallel", path]).stdout
+            serial, parallel, ok = cf_timings(path, args.cf_runs)
             nl = cf_run(["--parallel", "--netlist", path])
+            nl.check_returncode()
             regions = nl.stderr.count("IP Core: __cf_par_")
-            serial_ms = cf_exec_ms(path, False)
-            par_ms = cf_exec_ms(path, True) if regions else None
+            serial_ms = serial[2]
+            par_ms = parallel[2] if regions else None
 
         omp = {}
         if regions and cc and name in OMP_PRAGMAS:
@@ -167,8 +183,10 @@ def main():
                 if v:
                     omp[t] = v
 
-        ok = (serial_out == par_out)
         rows.append({"kernel": name, "regions": regions, "serial_ms": serial_ms,
+                     "cf_runs": args.cf_runs,
+                     "serial_compile_us_median": serial[0], "parallel_compile_us_median": parallel[0],
+                     "serial_exec_ms_median": serial[1], "parallel_exec_ms_median": parallel[1],
                      "parallel_ms": par_ms, "omp_ms": omp, "match": ok})
 
     w = 26
