@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "shims.h"
+
 typedef struct {
     int line;
     int col;

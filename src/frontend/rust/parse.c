@@ -1709,6 +1709,7 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
         } else if (!pl && e->u.var.len == 4 &&
                    memcmp(e->u.var.name, "self", 4) == 0 &&
                    *cap_count < 4) {
+            RS_SHIM(RS_SHIM_MONO_CLOSURE_CAPTURE_FALLBACK, e->span);
             cap_names[*cap_count] = e->u.var.name;
             cap_lens[*cap_count] = e->u.var.len;
             cap_types[*cap_count] = RS_TY_INFER;
@@ -1784,6 +1785,7 @@ static const RsClosureAlias *find_closure_alias(const char *name, size_t len) {
 
 static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                               const char *var_name, size_t var_len) {
+    RS_SHIM(RS_SHIM_PARSER_GENERIC_INFER_I64, let_tok.span);
     RsParam tmp[16];
     size_t pcount = 0;
     if (match(p, RS_TOK_OROR)) {
@@ -2687,6 +2689,7 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                       memcmp(path->segs[1], "new_unchecked", 13) == 0)) &&
                     dummy->u.call.args.count >= 1)
                     return dummy->u.call.args.items[0];
+                RS_SHIM(RS_SHIM_PARSER_ASSOC_PATH_PLACEHOLDER, span);
                 RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
                 e->struct_id = -1;
                 return e;
@@ -2705,6 +2708,7 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 !mg_text_eq(path->segs[0], path->lens[0], "alloc")) {
                 /* Builtin associated function used as a value (e.g.
                  * Pin::get_mut passed to Iterator::map). */
+                RS_SHIM(RS_SHIM_PARSER_ASSOC_PATH_PLACEHOLDER, span);
                 RsExpr *de = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
                 de->struct_id = -1;
                 return de;
@@ -3153,6 +3157,7 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
          (last_seg_len == 3 && memcmp(last_seg, "Err", 3) == 0) ||
          (last_seg_len == 4 && memcmp(last_seg, "Some", 4) == 0) ||
          (last_seg_len == 4 && memcmp(last_seg, "None", 4) == 0))) {
+        rs_shim_use(RS_SHIM_PARSER_SYNTHETIC_PRELUDE, span.line, span.col);
         RsTypeKind targs[8];
         int tsids[8];
         size_t tcargs[8] = {0};
@@ -3794,6 +3799,7 @@ static RsExpr *parse_primary(RsParser *p) {
                         pat.lo = ne;
                     }
                     if (match(p, RS_TOK_AT)) {
+                        RS_SHIM(RS_SHIM_PARSER_PATTERN_AT_TUPLE_HACK, pat.lo->span);
                         RsExpr *rhs = parse_primary(p);
                         RsExpr *t = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_LIT, pat.lo->span);
                         t->type = RS_TY_TUPLE;
@@ -4301,6 +4307,7 @@ static RsExpr *parse_primary(RsParser *p) {
                           memcmp(lo->u.call.name, "Ok", 2) == 0) ||
                          (lo->u.call.name_len == 3 &&
                           memcmp(lo->u.call.name, "Err", 3) == 0))) {
+                        RS_SHIM(RS_SHIM_PARSER_PATTERN_BARE_VARIANT, lo->span);
                         bool is_opt = lo->u.call.name_len == 4;
                         const char *member = lo->u.call.name;
                         size_t member_len = lo->u.call.name_len;
@@ -4456,6 +4463,7 @@ static RsExpr *parse_primary(RsParser *p) {
             return e;
         }
         if (cur(p)->kind == RS_TOK_BANG) {
+            RS_SHIM(RS_SHIM_PARSER_UNKNOWN_MACRO_DROP, tok.span);
             advance(p);
             if (cur(p)->kind == RS_TOK_LPAREN || cur(p)->kind == RS_TOK_LBRACKET ||
                 cur(p)->kind == RS_TOK_LBRACE) {
@@ -4775,6 +4783,7 @@ static RsExpr *parse_expr(RsParser *p) {
         lhs = parse_bin(p, 1);
     }
     if (match(p, RS_TOK_AT)) {
+        RS_SHIM(RS_SHIM_PARSER_PATTERN_AT_TUPLE_HACK, lhs->span);
         RsExpr *rhs = parse_bin(p, 1);
         RsExpr *t = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_LIT, lhs->span);
         t->type = RS_TY_TUPLE;
@@ -4835,6 +4844,7 @@ static RsExpr *parse_pattern_expr(RsParser *p) {
         ((pat->u.call.name_len == 4 && memcmp(pat->u.call.name, "Some", 4) == 0) ||
          (pat->u.call.name_len == 2 && memcmp(pat->u.call.name, "Ok", 2) == 0) ||
          (pat->u.call.name_len == 3 && memcmp(pat->u.call.name, "Err", 3) == 0))) {
+        RS_SHIM(RS_SHIM_PARSER_PATTERN_BARE_VARIANT, pat->span);
         bool is_opt = pat->u.call.name_len == 4;
         const char *member = pat->u.call.name;
         size_t member_len = pat->u.call.name_len;
@@ -4850,6 +4860,7 @@ static RsExpr *parse_pattern_expr(RsParser *p) {
         pat = ne;
     } else if (pat->kind == RS_EXPR_VAR && pat->u.var.len == 4 &&
                memcmp(pat->u.var.name, "None", 4) == 0) {
+        RS_SHIM(RS_SHIM_PARSER_PATTERN_BARE_VARIANT, pat->span);
         pat->kind = RS_EXPR_PATH;
         pat->u.path.type_name = "Option";
         pat->u.path.type_len = 6;
@@ -5461,6 +5472,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             }
             size_t before_fns = p->mod->fn_count;
             parse_fn_with_prefix(p, NULL, false, NULL, 0);
+            RS_SHIM(RS_SHIM_PARSER_NESTED_FN_ALIAS, tok.span);
             if (lfn_name && p->mod->fn_count > before_fns &&
                 s_closure_count < 64) {
                 const RsFn *lfn = &p->mod->fns[p->mod->fn_count - 1];
@@ -5550,6 +5562,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 break;
             }
             if (is_tl && tlx.cur.kind == RS_TOK_BANG) {
+                RS_SHIM(RS_SHIM_PARSER_THREAD_LOCAL, tok.span);
                 while (cur(p)->kind != RS_TOK_BANG && cur(p)->kind != RS_TOK_EOF)
                     advance(p);
                 expect(p, RS_TOK_BANG);
@@ -8261,6 +8274,7 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
         s_active_subst = true;
         for (size_t k = 0; k < arg_count; k++) {
             bool infer = !tpl->tps[k].is_const && args[k] == RS_TY_INFER;
+            if (infer) rs_shim_use(RS_SHIM_PARSER_GENERIC_INFER_I64, 1, 1);
             s_active_subst_types[k] = infer ? RS_TY_I64 : args[k];
             s_active_subst_sids[k] = infer ? -1 : arg_sids[k];
             s_active_subst_consts[k] = const_args ? const_args[k] : 0;
@@ -10267,6 +10281,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
         !strstr(src, "s_paren!") && !strstr(src, "s_no_extra_traits!"))
         return src;
     int generate_try_mode = strstr(src, "TryMaybeDone") != NULL;
+    rs_shim_use(RS_SHIM_PARSER_MACRO_RULES, 1, 1);
     RsMacroRule rules[32];
     size_t rule_count = 0;
 

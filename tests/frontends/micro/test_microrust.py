@@ -11,12 +11,16 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 CF = os.path.join(ROOT, "cfabric")
 
 
-def run_rs(src, expect_out=None, expect_fail=False):
+def run_rs(src, expect_out=None, expect_fail=False, env_extra=None,
+           expect_stderr_contains=None):
     with tempfile.NamedTemporaryFile(mode="w", suffix=".rs", delete=False) as f:
         f.write(src)
         path = f.name
     try:
-        res = subprocess.run([CF, path], capture_output=True, text=True)
+        env = os.environ.copy()
+        if env_extra:
+            env.update(env_extra)
+        res = subprocess.run([CF, path], capture_output=True, text=True, env=env)
         if expect_fail:
             assert res.returncode != 0, f"expected failure, got exit 0:\n{res.stdout}"
             return res.stderr
@@ -25,9 +29,65 @@ def run_rs(src, expect_out=None, expect_fail=False):
             assert res.stdout.strip() == expect_out, (
                 f"expected {expect_out!r}, got {res.stdout.strip()!r}"
             )
+        if expect_stderr_contains is not None:
+            assert expect_stderr_contains in res.stderr, (
+                f"expected {expect_stderr_contains!r} in stderr, got: {res.stderr!r}"
+            )
         return res.stdout
     finally:
         os.unlink(path)
+
+
+def test_rust_shim_registry_and_strict_mode():
+    # The compatibility path remains available by default and can report the
+    # exact registered shim used for provenance/audit.
+    src = (
+        "use std::sync::atomic::Ordering;\n"
+        "fn main() -> i32 {\n"
+        "    let _x = Ordering::Relaxed;\n"
+        "    0\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="", env_extra={"CFABRIC_RS_SHIM_TRACE": "1"},
+           expect_stderr_contains="rust-shim check.ordering_constants [std-type]")
+
+    # Strict mode rejects fallback-based acceptance with an actionable ID.
+    err = run_rs(src, expect_fail=True,
+                 env_extra={"CFABRIC_RS_STRICT_SHIMS": "1"})
+    assert "rust strict-shims" in err, f"expected strict shim error, got: {err!r}"
+    assert "check.ordering_constants" in err, f"missing shim id in: {err!r}"
+
+    # Real type errors must still fail even with shims enabled.
+    err = run_rs(
+        "fn main() -> i32 {\n    let x: i32 = 5;\n    x[0]\n}\n",
+        expect_fail=True,
+        env_extra={"CFABRIC_RS_SHIM_TRACE": "1"},
+    )
+    assert "non-array" in err, f"expected non-array diagnostic, got: {err!r}"
+
+
+def test_rust_shim_registry_inventory():
+    import re
+    root = os.path.join(ROOT, "src", "frontend", "rust")
+    hdr = open(os.path.join(root, "shims.h"), encoding="utf-8").read()
+    src = open(os.path.join(root, "shims.c"), encoding="utf-8").read()
+    enum_body = re.search(r"typedef enum \{(.*?)\} RsShimId;", hdr, re.S)
+    assert enum_body, "RsShimId enum not found"
+    ids = [
+        x for x in re.findall(r"\b(RS_SHIM_[A-Z0-9_]+)\b", enum_body.group(1))
+        if x not in ("RS_SHIM_NONE", "RS_SHIM_COUNT")
+    ]
+    assert ids, "no shim IDs declared"
+    for sid in ids:
+        m = re.search(rf"\[{sid}\]\s*=\s*\{{(.*?)\n    \}}", src, re.S)
+        assert m, f"missing registry entry for {sid}"
+        strings = re.findall(r'"[^"]*"', m.group(1))
+        assert len(strings) >= 3 and all(strings), (
+            f"incomplete registry entry for {sid}: {strings}"
+        )
+        assert "test_microrust.py::test_" in m.group(1), (
+            f"missing test ID for {sid}"
+        )
 
 
 def test_examples():
@@ -3160,6 +3220,8 @@ def main():
     test_generic_trait_impl_and_box_from_raw()
     test_char_indices_and_iterator_adapters()
     test_unsafe_expression_blocks()
+    test_rust_shim_registry_inventory()
+    test_rust_shim_registry_and_strict_mode()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

@@ -142,6 +142,7 @@ static RsExpr *cp_unwrap_borrow(RsExpr *e) {
 
 /* Called after consuming identifier "core" when next token is `::`. */
 static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
+    RS_SHIM(RS_SHIM_PARSER_CORE_PRELUDE_PATHS, core_tok.span);
     RsArena *arena = &p->mod->arena;
     expect(p, RS_TOK_COLONCOLON);
     RsTok mod_tok = expect(p, RS_TOK_ID);
@@ -529,6 +530,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
 
 /* Called after consuming identifier "alloc" when next token is `::`. */
 static RsExpr *try_parse_alloc_prelude(RsParser *p, RsTok alloc_tok) {
+    RS_SHIM(RS_SHIM_PARSER_CORE_PRELUDE_PATHS, alloc_tok.span);
     if (g_cf.cli_flags & CLI_VERILOG) {
         cf_micro_diag_error_at(alloc_tok.span.line, alloc_tok.span.col,
                                "alloc is not supported with --verilog");

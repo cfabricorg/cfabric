@@ -283,6 +283,7 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                 memcmp(subject_base->u.method_call.name, "lock", 4) == 0) ||
                (subject_base->u.method_call.name_len == 8 &&
                 memcmp(subject_base->u.method_call.name, "try_lock", 8) == 0))));
+        if (subject_mut_ref) RS_SHIM(RS_SHIM_BORROW_MATCH_ERGONOMICS, subject->span);
         borrow_expr(ctx, e->u.match_expr.subject, false);
         size_t base = ctx->count;
         RsBorrowCtx merged = *ctx;
@@ -420,6 +421,7 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         break;
     case RS_STMT_RETURN:
         if (s->u.ret_expr) borrow_expr(ctx, s->u.ret_expr, true);
+        RS_SHIM(RS_SHIM_BORROW_TERMINATED_FLOW, s->span);
         ctx->terminated = true;
         break;
     case RS_STMT_IF: {
@@ -464,6 +466,7 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         break;
     case RS_STMT_BREAK:
     case RS_STMT_CONTINUE:
+        RS_SHIM(RS_SHIM_BORROW_TERMINATED_FLOW, s->span);
         ctx->terminated = true;
         break;
     }

@@ -291,7 +291,10 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
          * argument cannot be inferred yet (for example nested `&Arc<W>`
          * parameters). Don't emit a bogus trait-bound diagnostic for it. */
         if ((tp_types[i] == RS_TY_I64 || tp_types[i] == RS_TY_INFER) &&
-            tp_sids[i] < 0) continue;
+            tp_sids[i] < 0) {
+            RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, tpl->span);
+            continue;
+        }
         const char *tn = rs_type_name(tp_types[i]);
         size_t tl = strlen(tn);
         if (tp_types[i] == RS_TY_STRUCT && tp_sids[i] >= 0) {
