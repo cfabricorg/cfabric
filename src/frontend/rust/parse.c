@@ -2819,6 +2819,20 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             }
         }
         RsTok tok = *cur(p);
+        if (tok.kind == RS_TOK_USE) {
+            advance(p);
+            int depth = 0;
+            while (cur(p)->kind != RS_TOK_EOF) {
+                if (cur(p)->kind == RS_TOK_LBRACE) depth++;
+                else if (cur(p)->kind == RS_TOK_RBRACE) depth--;
+                else if (depth == 0 && cur(p)->kind == RS_TOK_SEMI) {
+                    advance(p);
+                    break;
+                }
+                advance(p);
+            }
+            continue;
+        }
         if (tok.kind == RS_TOK_CONST) {
             advance(p);
             RsTok cname = expect(p, RS_TOK_ID);
