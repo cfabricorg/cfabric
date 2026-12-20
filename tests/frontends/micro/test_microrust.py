@@ -2335,6 +2335,26 @@ def test_str_slice_type():
     """, expect_out="2 72")
 
 
+def test_enum_variant_use_alias():
+    run_rs("""
+        enum Color { Red, Green, Blue }
+        use Color::{Red as R, Green as G};
+        fn code(c: Color) -> i32 {
+            match c {
+                Color::Red => 1,
+                Color::Green => 2,
+                Color::Blue => 3,
+            }
+        }
+        fn main() -> i32 {
+            let a = R;
+            let b = G;
+            println!("{} {}", code(a), code(b));
+            0
+        }
+    """, expect_out="1 2")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2388,6 +2408,7 @@ def main():
     test_async_await_eager()
     test_include_macro()
     test_str_slice_type()
+    test_enum_variant_use_alias()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

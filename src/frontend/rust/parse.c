@@ -1230,6 +1230,17 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 parse_call_args_list(p, &e->u.call.args);
                 return e;
             }
+            const RsMgVarAlias *va = mg_find_var_alias(s_parse_module_id, name, len);
+            if (va) {
+                RsExpr *pe = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
+                pe->u.path.type_name = va->enum_name;
+                pe->u.path.type_len = va->enum_len;
+                pe->u.path.member = va->var_name;
+                pe->u.path.member_len = va->var_len;
+                pe->u.path.is_call = false;
+                pe->struct_id = -1;
+                return pe;
+            }
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
             e->u.var.name = name;
             e->u.var.len = len;
@@ -1262,6 +1273,17 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 return e;
             }
             if (path->count == 1) {
+                const RsMgVarAlias *va = mg_find_var_alias(s_parse_module_id, path->segs[0], path->lens[0]);
+                if (va) {
+                    RsExpr *pe = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
+                    pe->u.path.type_name = va->enum_name;
+                    pe->u.path.type_len = va->enum_len;
+                    pe->u.path.member = va->var_name;
+                    pe->u.path.member_len = va->var_len;
+                    pe->u.path.is_call = false;
+                    pe->struct_id = -1;
+                    return pe;
+                }
                 RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
                 e->u.var.name = path->segs[0];
                 e->u.var.len = path->lens[0];
@@ -1410,6 +1432,17 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         e->u.call.name_len = path->lens[0];
         parse_call_args_list(p, &e->u.call.args);
         return e;
+    }
+    const RsMgVarAlias *va = mg_find_var_alias(s_parse_module_id, path->segs[0], path->lens[0]);
+    if (va) {
+        RsExpr *pe = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
+        pe->u.path.type_name = va->enum_name;
+        pe->u.path.type_len = va->enum_len;
+        pe->u.path.member = va->var_name;
+        pe->u.path.member_len = va->var_len;
+        pe->u.path.is_call = false;
+        pe->struct_id = -1;
+        return pe;
     }
     RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
     e->u.var.name = path->segs[0];

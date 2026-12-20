@@ -136,7 +136,31 @@ static char *mg_path_join(RsArena *arena, const char *left, const char *right,
     return joined;
 }
 
+typedef struct {
+    int module;
+    const char *alias;
+    size_t alias_len;
+    const char *enum_name;
+    size_t enum_len;
+    const char *var_name;
+    size_t var_len;
+} RsMgVarAlias;
+
+static RsMgVarAlias s_mg_var_aliases[128];
+static int s_mg_var_alias_count = 0;
+
+static const RsMgVarAlias *mg_find_var_alias(int module_id, const char *name, size_t len) {
+    for (int i = 0; i < s_mg_var_alias_count; i++) {
+        if (s_mg_var_aliases[i].module == module_id &&
+            s_mg_var_aliases[i].alias_len == len &&
+            memcmp(s_mg_var_aliases[i].alias, name, len) == 0)
+            return &s_mg_var_aliases[i];
+    }
+    return NULL;
+}
+
 static void mg_reset(void) {
+    s_mg_var_alias_count = 0;
     memset(&s_mg, 0, sizeof(s_mg));
     s_mg.root_crate = 0;
     s_mg.root_module = 0;
@@ -1084,6 +1108,19 @@ static void mg_resolve_imports(RsModule *mod) {
                                        use->seg_count - 1, &parent, perr,
                                        sizeof(perr)) > 0 &&
                         parent.kind == RS_MG_ITEM_ENUM) {
+                        if (s_mg_var_alias_count < 128) {
+                            const char *al = use->alias_len ? use->alias : use->segs[use->seg_count - 1];
+                            size_t alen = use->alias_len ? use->alias_len : use->lens[use->seg_count - 1];
+                            s_mg_var_aliases[s_mg_var_alias_count++] = (RsMgVarAlias){
+                                .module = use->module,
+                                .alias = al,
+                                .alias_len = alen,
+                                .enum_name = parent.mangled,
+                                .enum_len = parent.mlen,
+                                .var_name = use->segs[use->seg_count - 1],
+                                .var_len = use->lens[use->seg_count - 1]
+                            };
+                        }
                         use->resolved = 1;
                         progress++;
                         remaining--;
