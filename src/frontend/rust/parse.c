@@ -1489,6 +1489,23 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
             e->struct_id = tsid;
             return e;
         }
+        if (s_active_tps && s_active_tp_count > 0 && s_active_subst) {
+            for (size_t i = 0; i < s_active_tp_count; i++) {
+                if (!s_active_tps[i].is_const &&
+                    s_active_tps[i].len == path->lens[0] &&
+                    memcmp(s_active_tps[i].name, path->segs[0], path->lens[0]) == 0) {
+                    advance(p);
+                    expect(p, RS_TOK_RPAREN);
+                    RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
+                    e->type = s_active_subst_types[i];
+                    e->struct_id = s_active_subst_sids[i];
+                    e->elem_type = s_active_subst_elem_types[i];
+                    e->elem_struct_id = s_active_subst_elem_sids[i];
+                    e->array_len = s_active_subst_arr_lens[i];
+                    return e;
+                }
+            }
+        }
     }
     char raw[256];
     rs_join_path(raw, sizeof(raw), path->segs, path->lens, path->count);
@@ -3230,7 +3247,15 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             if (cur(p)->kind == RS_TOK_LBRACE) {
                 advance(p);
                 while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
-                    if (cur(p)->kind == RS_TOK_STAR) {
+                    if (cur(p)->kind == RS_TOK_LBRACE) {
+                        int nested = 1;
+                        advance(p);
+                        while (nested > 0 && cur(p)->kind != RS_TOK_EOF) {
+                            if (cur(p)->kind == RS_TOK_LBRACE) nested++;
+                            else if (cur(p)->kind == RS_TOK_RBRACE) nested--;
+                            advance(p);
+                        }
+                    } else if (cur(p)->kind == RS_TOK_STAR) {
                         advance(p);
                     } else if (cur(p)->kind == RS_TOK_ID) {
                         RsTok vn = *cur(p);

@@ -1886,6 +1886,24 @@ def test_derive_clone_structs_and_enums():
     """, expect_out="1 2")
 
 
+def test_generic_default_call_and_nested_block_use():
+    run_rs("""
+        struct W<T> { v: T }
+        impl<T: Default> W<T> {
+            fn make() -> T { T::default() }
+        }
+        #[derive(Default)]
+        struct Foo { x: i32 }
+        fn main() -> i32 {
+            use std::sync::{atomic::{Ordering}, Arc};
+            let a: i32 = W::<i32>::make();
+            let b: Foo = W::<Foo>::make();
+            println!("{} {}", a, b.x);
+            0
+        }
+    """, expect_out="0 0")
+
+
 def test_std_mem_cmp_ptr_prelude_aliases():
     run_rs("""
         fn main() -> i32 {
@@ -3014,6 +3032,7 @@ def main():
     test_derive_default_and_default_expr()
     test_contextual_bare_option_result_variants()
     test_std_mem_cmp_ptr_prelude_aliases()
+    test_generic_default_call_and_nested_block_use()
     test_derive_clone_structs_and_enums()
     test_forward_declared_struct_and_enum_types()
     test_structural_equality_structs_tuples_arrays_enums()
