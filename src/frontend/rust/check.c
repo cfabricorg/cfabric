@@ -1124,6 +1124,39 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = -1;
                 break;
             }
+            if (e->u.path.type_len == 3 && memcmp(e->u.path.type_name, "Box", 3) == 0 &&
+                e->u.path.member_len == 8 && memcmp(e->u.path.member, "from_raw", 8) == 0 &&
+                e->u.path.args.count == 1) {
+                RsExpr *arg = e->u.path.args.items[0];
+                if (arg->type != RS_TY_PTR || arg->struct_id < 0 ||
+                    (size_t)arg->struct_id >= ctx->mod->ptr_count)
+                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                                           "Box::from_raw expects a raw pointer");
+                const RsPtrDef *pd = &ctx->mod->ptrs[arg->struct_id];
+                int box_tpl = rs_find_struct(ctx->mod, "Box", 3);
+                int bsid = rs_intern_generic_struct1(ctx->mod, box_tpl, pd->elem_type,
+                                                     pd->elem_struct_id, e->span);
+                if (bsid < 0)
+                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                                           "Box prelude type is unavailable");
+                RsFieldInit *fi = (RsFieldInit *)rs_alloc(&ctx->mod->arena,
+                                                           sizeof(RsFieldInit));
+                fi->name = "handle";
+                fi->name_len = 6;
+                fi->value = arg;
+                fi->span = e->span;
+                fi->index = 0;
+                e->kind = RS_EXPR_STRUCT_LIT;
+                memset(&e->u.struct_lit, 0, sizeof(e->u.struct_lit));
+                e->u.struct_lit.name = ctx->mod->structs[bsid].name;
+                e->u.struct_lit.name_len = ctx->mod->structs[bsid].name_len;
+                e->u.struct_lit.struct_id = bsid;
+                e->u.struct_lit.fields = fi;
+                e->u.struct_lit.field_count = 1;
+                e->type = RS_TY_STRUCT;
+                e->struct_id = bsid;
+                break;
+            }
             char mangled[192];
             size_t tlen = e->u.path.type_len < 80 ? e->u.path.type_len : 80;
             size_t mlen = e->u.path.member_len < 80 ? e->u.path.member_len : 80;

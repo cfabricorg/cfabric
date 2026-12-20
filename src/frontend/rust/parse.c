@@ -315,6 +315,20 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
     return idx;
 }
 
+int rs_intern_generic_struct1(RsModule *mod, int tpl_sid, RsTypeKind arg,
+                              int arg_sid, RsSpan span) {
+    if (tpl_sid < 0 || (size_t)tpl_sid >= mod->struct_count ||
+        mod->structs[tpl_sid].type_param_count != 1)
+        return -1;
+    for (size_t i = 0; i < 4; i++) {
+        s_last_arg_arr_lens[i] = 0;
+        s_last_arg_elem_types[i] = RS_TY_INFER;
+        s_last_arg_elem_sids[i] = -1;
+    }
+    size_t const_args[4] = {0};
+    return instantiate_generic_struct(mod, tpl_sid, &arg, &arg_sid, const_args, 1, span);
+}
+
 static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
                                     const RsTypeKind *args, const int *arg_sids,
                                     size_t arg_count, RsSpan span) {
@@ -4594,7 +4608,11 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
                 break;
             }
         }
-        if (has_infer) continue;
+        /* Generic trait impls that are reachable only through an inferred
+         * type (e.g. DropRawImpl<T> inside a generic constructor) still need
+         * a dispatch entry so dyn Trait calls can resolve. Instantiate their
+         * bodies with a concrete placeholder type. */
+        if (has_infer && (!tpl->trait_name || tpl->trait_len == 0)) continue;
 
         tpl->active = true;
         const RsTypeParam *saved_tps = s_active_tps;
@@ -4621,8 +4639,9 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
         s_active_tp_count = tpl->tp_count;
         s_active_subst = true;
         for (size_t k = 0; k < arg_count; k++) {
-            s_active_subst_types[k] = args[k];
-            s_active_subst_sids[k] = arg_sids[k];
+            bool infer = !tpl->tps[k].is_const && args[k] == RS_TY_INFER;
+            s_active_subst_types[k] = infer ? RS_TY_I64 : args[k];
+            s_active_subst_sids[k] = infer ? -1 : arg_sids[k];
             s_active_subst_consts[k] = const_args ? const_args[k] : 0;
             s_active_subst_arr_lens[k] = s_last_arg_arr_lens[k];
             s_active_subst_elem_types[k] = s_last_arg_elem_types[k];

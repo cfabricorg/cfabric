@@ -702,6 +702,8 @@ int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_id
 int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
 int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
 int rs_intern_dyn(RsModule *mod, const char *trait_name, size_t trait_len, bool is_mut);
+int rs_intern_generic_struct1(RsModule *mod, int tpl_sid, RsTypeKind arg,
+                              int arg_sid, RsSpan span);
 void rs_ast_dump(const RsModule *mod, FILE *out);
 
 /* Lexer (lex.c) */

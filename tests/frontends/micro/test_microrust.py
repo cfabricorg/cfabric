@@ -2542,6 +2542,34 @@ def test_capturing_option_result_combinators():
     """, expect_out="15 10 12 1 15 10 5 15 7")
 
 
+def test_generic_trait_impl_and_box_from_raw():
+    run_rs("""
+        use core::marker::PhantomData;
+        trait DropRaw {
+            fn drop_raw(&self, raw: *mut ());
+        }
+        struct DropRawImpl<T> {
+            _marker: PhantomData<T>,
+        }
+        impl<T> DropRaw for DropRawImpl<T> {
+            fn drop_raw(&self, raw: *mut ()) {
+                unsafe {
+                    let _ = Box::from_raw(raw as *mut T);
+                }
+            }
+        }
+        fn main() -> i32 {
+            let mut value: i32 = 42;
+            let raw: *mut i32 = &mut value;
+            let holder = DropRawImpl::<i32> { _marker: PhantomData };
+            let d: &dyn DropRaw = &holder;
+            d.drop_raw(raw as *mut ());
+            println!("ok");
+            0
+        }
+    """, expect_out="ok")
+
+
 def test_char_indices_and_iterator_adapters():
     run_rs("""
         fn main() -> i32 {
@@ -2666,6 +2694,7 @@ def main():
     test_option_combinators_and_contextual_return()
     test_option_result_full_combinators()
     test_capturing_option_result_combinators()
+    test_generic_trait_impl_and_box_from_raw()
     test_char_indices_and_iterator_adapters()
     test_unsafe_expression_blocks()
     test_diagnostics()
