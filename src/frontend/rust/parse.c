@@ -2647,6 +2647,7 @@ static RsExpr *parse_let_pat_path(RsParser *p, const char **out_bind, size_t *ou
     size_t tlen = 0;
     const char *member_name = NULL;
     size_t member_len = 0;
+    bool is_bare_prelude = false;
     for (;;) {
         if (cur(p)->kind != RS_TOK_COLONCOLON) {
             if (base.count < 2) {
@@ -2664,6 +2665,7 @@ static RsExpr *parse_let_pat_path(RsParser *p, const char **out_bind, size_t *ou
                     tlen = pl;
                     member_name = first.text;
                     member_len = first.text_len;
+                    is_bare_prelude = true;
                     break;
                 }
                 cf_micro_diag_error_at(first.span.line, first.span.col,
@@ -2736,13 +2738,18 @@ static RsExpr *parse_let_pat_path(RsParser *p, const char **out_bind, size_t *ou
         if (!(b.text_len == 1 && b.text[0] == '_')) {
             *out_bind = b.text;
             *out_bind_len = b.text_len;
-            int eid = rs_find_enum(p->mod, tname, tlen);
-            if (eid >= 0) {
-                int vid = rs_find_enum_variant(&p->mod->enums[eid], member_name,
-                                               member_len);
-                if (vid >= 0 && p->mod->enums[eid].variants[vid].has_payload) {
-                    *out_bty = p->mod->enums[eid].variants[vid].payload_type;
-                    *out_bsid = p->mod->enums[eid].variants[vid].payload_struct_id;
+            if (is_bare_prelude) {
+                *out_bty = RS_TY_INFER;
+                *out_bsid = -1;
+            } else {
+                int eid = rs_find_enum(p->mod, tname, tlen);
+                if (eid >= 0) {
+                    int vid = rs_find_enum_variant(&p->mod->enums[eid], member_name,
+                                                   member_len);
+                    if (vid >= 0 && p->mod->enums[eid].variants[vid].has_payload) {
+                        *out_bty = p->mod->enums[eid].variants[vid].payload_type;
+                        *out_bsid = p->mod->enums[eid].variants[vid].payload_struct_id;
+                    }
                 }
             }
         }

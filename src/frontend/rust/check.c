@@ -752,6 +752,19 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         }
                     }
                     if (pat->bind_name && pat->lo && pat->lo->kind == RS_EXPR_PATH) {
+                        if (e->u.match_expr.subject->type == RS_TY_ENUM &&
+                            e->u.match_expr.subject->struct_id >= 0 &&
+                            (size_t)e->u.match_expr.subject->struct_id < ctx->mod->enum_count &&
+                            ((pat->lo->u.path.type_len == 6 && !memcmp(pat->lo->u.path.type_name, "Option", 6)) ||
+                             (pat->lo->u.path.type_len == 6 && !memcmp(pat->lo->u.path.type_name, "Result", 6)))) {
+                            const RsEnumDef *sed = &ctx->mod->enums[e->u.match_expr.subject->struct_id];
+                            if (rs_find_enum_variant(sed, pat->lo->u.path.member, pat->lo->u.path.member_len) >= 0) {
+                                pat->lo->u.path.type_name = sed->name;
+                                pat->lo->u.path.type_len = sed->name_len;
+                                pat->lo->type = RS_TY_ENUM;
+                                pat->lo->struct_id = e->u.match_expr.subject->struct_id;
+                            }
+                        }
                         int eid = rs_find_enum(ctx->mod, pat->lo->u.path.type_name, pat->lo->u.path.type_len);
                         if (eid < 0) {
                             cf_micro_diag_error_at(pat->lo->span.line, pat->lo->span.col,
