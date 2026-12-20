@@ -4647,6 +4647,14 @@ static void resolve_trait_bound(RsTok token, const char **out,
 
 static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                                  const char *prefix, size_t prefix_len) {
+    if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 6 &&
+        memcmp(cur(p)->text, "unsafe", 6) == 0)
+        advance(p);
+    if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 5 &&
+        memcmp(cur(p)->text, "async", 5) == 0) {
+        s_next_fn_async = true;
+        advance(p);
+    }
     RsTok fn_tok = expect(p, RS_TOK_FN);
     RsTok name = expect(p, RS_TOK_ID);
     RsTypeParam tps[4];
