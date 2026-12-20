@@ -135,6 +135,19 @@ static Value path_expr(Lower *l, const RsExpr *e) {
                                    "Box::new is not supported with --verilog");
         Value val = expression(l, e->u.path.args.items[0]);
         const RsStructField *hf = &l->mod->structs[t.id].fields[0];
+        if (hf->elem_type == RS_TY_DYN && hf->elem_struct_id >= 0) {
+            uint32_t bytes = layout(l, val.type).size;
+            if (!bytes) bytes = 1;
+            Wire sz = num(bytes);
+            Wire mem = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                            scalar(RS_TY_PTR), &sz, 1);
+            put(l, mem, 0, val);
+            Value dynv = convert(l, type(RS_TY_DYN, hf->elem_struct_id),
+                                 value(val.type, mem));
+            Wire dest = frame(l, t);
+            put(l, dest, 0, dynv);
+            return value(t, dest);
+        }
         Type elem = type(hf->elem_type, hf->elem_struct_id);
         uint32_t bytes = layout(l, elem).size;
         if (!bytes) bytes = 1;

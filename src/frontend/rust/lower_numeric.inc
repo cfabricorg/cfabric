@@ -107,6 +107,53 @@ static Value convert(Lower *l, Type t, Value v) {
     if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_STRUCT &&
         t.id >= 0 && (size_t)t.id < l->mod->struct_count &&
         from.id >= 0 && (size_t)from.id < l->mod->struct_count &&
+        l->mod->structs[t.id].name_len >= 5 &&
+        memcmp(l->mod->structs[t.id].name, "Box__", 5) == 0 &&
+        l->mod->structs[from.id].name_len >= 5 &&
+        memcmp(l->mod->structs[from.id].name, "Box__", 5) == 0 &&
+        l->mod->structs[t.id].field_count > 0 &&
+        l->mod->structs[t.id].fields[0].type == RS_TY_DYN &&
+        l->mod->structs[t.id].fields[0].struct_id >= 0) {
+        const RsStructField *sf = &l->mod->structs[from.id].fields[0];
+        int dyn_id = l->mod->structs[t.id].fields[0].struct_id;
+        if (sf->elem_type != RS_TY_DYN && dyn_id < l->mod->dyn_count) {
+            const RsDynDef *dd = &l->mod->dyns[dyn_id];
+            const char *tn = NULL;
+            size_t tl = 0;
+            if (sf->elem_type == RS_TY_STRUCT && sf->elem_struct_id >= 0 &&
+                (size_t)sf->elem_struct_id < l->mod->struct_count) {
+                tn = l->mod->structs[sf->elem_struct_id].name;
+                tl = l->mod->structs[sf->elem_struct_id].name_len;
+            } else if (sf->elem_type == RS_TY_ENUM && sf->elem_struct_id >= 0 &&
+                       (size_t)sf->elem_struct_id < l->mod->enum_count) {
+                tn = l->mod->enums[sf->elem_struct_id].name;
+                tl = l->mod->enums[sf->elem_struct_id].name_len;
+            } else {
+                tn = rs_type_name(sf->elem_type);
+                tl = strlen(tn);
+            }
+            int impl_id = -1;
+            for (size_t i = 0; i < l->mod->trait_impl_count; i++) {
+                const RsTraitImpl *ti = &l->mod->trait_impls[i];
+                if (ti->trait_len == dd->trait_len &&
+                    memcmp(ti->trait_name, dd->trait_name, dd->trait_len) == 0 &&
+                    ti->type_len == tl && memcmp(ti->type_name, tn, tl) == 0) {
+                    impl_id = (int)i;
+                    break;
+                }
+            }
+            if (impl_id >= 0) {
+                Wire data = load(scalar(RS_TY_PTR), v.w, 0);
+                Wire dest = frame(l, t);
+                put(l, dest, 0, (Value){type(RS_TY_DYN, dyn_id), data,
+                                        num((uint64_t)impl_id)});
+                return value(t, dest);
+            }
+        }
+    }
+    if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_STRUCT &&
+        t.id >= 0 && (size_t)t.id < l->mod->struct_count &&
+        from.id >= 0 && (size_t)from.id < l->mod->struct_count &&
         l->mod->structs[t.id].iter_def > 0 && l->mod->structs[from.id].iter_def > 0) {
         int td = l->mod->structs[t.id].iter_def - 1;
         int fd = l->mod->structs[from.id].iter_def - 1;

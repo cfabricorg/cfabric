@@ -2579,6 +2579,23 @@ def test_impl_iterator_2d_tables_and_matches_alternation():
     """, expect_out="6 11 10 0 1 5 66 67")
 
 
+def test_box_dyn_trait_coercion():
+    run_rs("""
+        trait Speak { fn speak(&self) -> i32; }
+        struct Dog { v: i32 }
+        impl Speak for Dog { fn speak(&self) -> i32 { self.v } }
+        fn make() -> Box<dyn Speak> {
+            Box::new(Dog { v: 7 })
+        }
+        fn main() -> i32 {
+            let b: Box<dyn Speak> = make();
+            let c: Box<dyn Speak> = Box::new(Dog { v: 9 });
+            println!("{} {}", b.speak(), c.speak());
+            0
+        }
+    """, expect_out="7 9")
+
+
 def test_generic_trait_impl_and_box_from_raw():
     run_rs("""
         use core::marker::PhantomData;
@@ -2735,6 +2752,7 @@ def main():
     test_option_result_full_combinators()
     test_capturing_option_result_combinators()
     test_impl_iterator_2d_tables_and_matches_alternation()
+    test_box_dyn_trait_coercion()
     test_generic_trait_impl_and_box_from_raw()
     test_char_indices_and_iterator_adapters()
     test_unsafe_expression_blocks()
