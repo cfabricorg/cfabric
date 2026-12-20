@@ -519,13 +519,15 @@ Functions can return tuples, including tuple payloads in options and results.
 Assignments can unpack those tuples into multiple variables.
 Channels support typed handles, `chan T{cap: n}`, blocking sends and receives,
 buffered FIFO delivery, and handoffs between threads on unbuffered channels.
-The supported members are `cap`, `len`, `closed`, and `close()`. Receives drain
+Channel members include `cap`, `len`, `closed`, `str()` and `close()`. Receives drain
 buffered values after close and can use `or` when no value remains. A send
 copies array storage, including arrays nested in structs, into application
 storage so it can outlive the sender's frame. Reclaiming that storage after
 the receiver is done with it remains open.
-A `select` statement handles send and receive arms, waits on buffered
-channels, and polls open channels when it has an `else` arm.
+A `select` statement handles send and receive arms and polls open channels
+when it has an `else` arm. Duration arms use a monotonic clock. A single
+blocking receive can wait on an unbuffered channel with or without a
+timeout. Blocking sends and multi-channel waits require buffered channels.
 `try_push` and `try_pop` report the operation's
 `ChanState`. A successful `try_pop` assigns the received value, including
 queued values from a closed channel.
@@ -557,7 +559,9 @@ released on return from the entry point, or before `exit` exits the process.
 Byte methods classify letters, digits, and whitespace independently of the
 host locale. The frontend compiles these predicates from the installed
 vlib when available and uses its native definitions as a fallback.
-A `rune` coerces to `u8` by retaining its low eight bits.
+A `rune` coerces to `u8` by retaining its low eight bits. Both `rune` and
+`u32` use 32-bit storage. Default interpolation prints a Unicode character
+for a rune and decimal digits for a `u32`.
 Taking `&text[start..]` returns a reference to a string slice with stable
 storage. A suffix reuses the terminated bytes. A bounded slice copies
 when it needs its own terminator.
@@ -974,15 +978,15 @@ compiler diagnostics, and tooling.
 
 ## Next milestones
 
-1. **Control flow over more types.** Add optional values and `if value := …`
-   bindings, and extend result payloads and error information. Extend
-   `match` to sum types. Add custom-iterator loops, select timeouts,
-   unbuffered select handoffs, and joinable V threads.
-   Expand the upstream test set as each feature lands.
+1. **Control flow and concurrency.** Extend mutable option handling and
+   smart casts in nested matches. Support unbuffered handoffs across
+   multiple select arms and preserve the original lock when converting
+   shared structs to shared interfaces. Cover each change with upstream
+   tests.
 2. **C interoperability.** Extend the C ABI to by-value structs and
    richer callback signatures.
-3. **V strings and data.** Keep V strings NUL-terminated and track byte
-   lengths and lifetimes. Add interpolation and writable, growable arrays.
+3. **V strings and data.** Improve slice aliasing and array ownership
+   across calls. Extend constant initializers and interpolation formats.
    Keep conversions to C strings and pointers explicit.
 4. **Library code.** Grow the supported standard-library surface as the
    requisite language features land.
