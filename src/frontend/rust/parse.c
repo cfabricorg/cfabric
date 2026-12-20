@@ -1706,6 +1706,14 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
             cap_types[*cap_count] = pl->type;
             cap_sids[*cap_count] = pl->struct_id;
             (*cap_count)++;
+        } else if (!pl && e->u.var.len == 4 &&
+                   memcmp(e->u.var.name, "self", 4) == 0 &&
+                   *cap_count < 4) {
+            cap_names[*cap_count] = e->u.var.name;
+            cap_lens[*cap_count] = e->u.var.len;
+            cap_types[*cap_count] = RS_TY_INFER;
+            cap_sids[*cap_count] = -1;
+            (*cap_count)++;
         }
         break;
     }
@@ -1740,6 +1748,9 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
         }
         break;
     case RS_EXPR_FIELD: collect_captures(e->u.field.base, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count); break;
+    case RS_EXPR_TUPLE_INDEX:
+        collect_captures(e->u.tuple_index.base, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
     case RS_EXPR_INDEX:
         collect_captures(e->u.index.base, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
         collect_captures(e->u.index.index, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
@@ -1905,6 +1916,12 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
         };
     }
     fn.param_count = pcount;
+    fn.closure_cap_count = cap_count;
+    fn.module_id = s_parse_module_id;
+    if (s_parse_module_id >= 0 && s_parse_module_id < s_mg.module_count) {
+        fn.source_path = s_mg.modules[s_parse_module_id].path;
+        fn.source = s_mg.modules[s_parse_module_id].source;
+    }
     if (pcount > 0) {
         fn.params = (RsParam *)rs_alloc(&p->mod->arena, pcount * sizeof(RsParam));
         memcpy(fn.params, tmp, pcount * sizeof(RsParam));
@@ -2219,6 +2236,37 @@ static int resolve_type_prefix(RsParser *p, MgPath *path, RsSpan span,
                 return 1;
             }
             return 0;
+        }
+        if (path->count >= 2 &&
+            (mg_text_eq(path->segs[0], path->lens[0], "core") ||
+             mg_text_eq(path->segs[0], path->lens[0], "std") ||
+             mg_text_eq(path->segs[0], path->lens[0], "alloc"))) {
+            const char *last = path->segs[path->count - 1];
+            size_t last_len = path->lens[path->count - 1];
+            RsTypeKind prim = rs_parse_type_name(last, last_len);
+            if (prim != RS_TY_INFER) {
+                *out_name = last;
+                *out_len = last_len;
+                *out_kind = prim;
+                *out_sid = -1;
+                return 1;
+            }
+            int sid = rs_find_struct(p->mod, last, last_len);
+            if (sid >= 0) {
+                *out_name = p->mod->structs[sid].name;
+                *out_len = p->mod->structs[sid].name_len;
+                *out_kind = RS_TY_STRUCT;
+                *out_sid = sid;
+                return 1;
+            }
+            int eid = rs_find_enum(p->mod, last, last_len);
+            if (eid >= 0) {
+                *out_name = p->mod->enums[eid].name;
+                *out_len = p->mod->enums[eid].name_len;
+                *out_kind = RS_TY_ENUM;
+                *out_sid = eid;
+                return 1;
+            }
         }
         return 0;
     }
@@ -2565,7 +2613,24 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         path->count >= 2 &&
         (rs_find_enum(p->mod, path->segs[0], path->lens[0]) >= 0 ||
          rs_find_struct(p->mod, path->segs[0], path->lens[0]) >= 0);
-    if (rc > 0 && !builtin_has_synth_type) {
+    bool builtin_module_type_path =
+        full.kind == RS_MG_ITEM_BUILTIN && path->count >= 2 &&
+        (mg_text_eq(path->segs[0], path->lens[0], "core") ||
+         mg_text_eq(path->segs[0], path->lens[0], "std") ||
+         mg_text_eq(path->segs[0], path->lens[0], "alloc"));
+    bool builtin_type_member_path = false;
+    if (full.kind == RS_MG_ITEM_BUILTIN && path->count >= 3) {
+        MgPath bpre = *path;
+        bpre.count--;
+        const char *btn = NULL;
+        size_t btl = 0;
+        RsTypeKind btk = RS_TY_INFER;
+        int btsid = -1;
+        if (resolve_type_prefix(p, &bpre, span, &btn, &btl, &btk, &btsid))
+            builtin_type_member_path = true;
+    }
+    if (rc > 0 && !builtin_has_synth_type && !builtin_module_type_path &&
+        !builtin_type_member_path) {
         if (full.kind == RS_MG_ITEM_FN) {
             if (cur(p)->kind == RS_TOK_LPAREN) {
                 advance(p);
@@ -2633,6 +2698,16 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 e->u.call.name_len = full.mlen;
                 parse_call_args_list(p, &e->u.call.args);
                 return e;
+            }
+            if (path->count >= 2 &&
+                !mg_text_eq(path->segs[0], path->lens[0], "core") &&
+                !mg_text_eq(path->segs[0], path->lens[0], "std") &&
+                !mg_text_eq(path->segs[0], path->lens[0], "alloc")) {
+                /* Builtin associated function used as a value (e.g.
+                 * Pin::get_mut passed to Iterator::map). */
+                RsExpr *de = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
+                de->struct_id = -1;
+                return de;
             }
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
             e->u.var.name = full.mangled;
@@ -2802,7 +2877,7 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 advance(p);
                 RsExpr *ce = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
                 ce->u.call.name = "__cf_generic_trait_fn";
-                ce->u.call.name_len = 20;
+                ce->u.call.name_len = 21;
                 parse_call_args_list(p, &ce->u.call.args);
                 ce->struct_id = -1;
                 return ce;
@@ -2963,6 +3038,29 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                     e->u.path.is_call = true;
                     parse_call_args_list(p, &e->u.path.args);
                 }
+                return e;
+            }
+        }
+        if (path->count >= 3 &&
+            (mg_text_eq(path->segs[0], path->lens[0], "core") ||
+             mg_text_eq(path->segs[0], path->lens[0], "std") ||
+             mg_text_eq(path->segs[0], path->lens[0], "alloc"))) {
+            const char *tn = path->segs[path->count - 2];
+            size_t tnl = path->lens[path->count - 2];
+            const char *mn = path->segs[path->count - 1];
+            size_t mnl = path->lens[path->count - 1];
+            RsTypeKind pty = rs_parse_type_name(tn, tnl);
+            bool fconst =
+                (mnl == 3 && memcmp(mn, "NAN", 3) == 0) ||
+                (mnl == 8 && memcmp(mn, "INFINITY", 8) == 0) ||
+                (mnl == 12 && memcmp(mn, "NEG_INFINITY", 12) == 0) ||
+                (mnl == 7 && memcmp(mn, "EPSILON", 7) == 0) ||
+                (mnl == 12 && memcmp(mn, "MIN_POSITIVE", 12) == 0);
+            if (fconst && (pty == RS_TY_F32 || pty == RS_TY_F64)) {
+                RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_FLOAT, span);
+                e->type = pty;
+                e->u.float_lit.val = 0.0;
+                e->u.float_lit.suffix = pty;
                 return e;
             }
         }
@@ -3473,6 +3571,11 @@ static RsExpr *parse_primary(RsParser *p) {
         }
         fn.param_count = pcount;
         fn.closure_cap_count = cap_count;
+        fn.module_id = s_parse_module_id;
+        if (s_parse_module_id >= 0 && s_parse_module_id < s_mg.module_count) {
+            fn.source_path = s_mg.modules[s_parse_module_id].path;
+            fn.source = s_mg.modules[s_parse_module_id].source;
+        }
         if (pcount > 0) {
             fn.params = (RsParam *)rs_alloc(&p->mod->arena, pcount * sizeof(RsParam));
             memcpy(fn.params, tmp, pcount * sizeof(RsParam));
@@ -4187,7 +4290,31 @@ static RsExpr *parse_primary(RsParser *p) {
                     pats[pc++] = (RsMatchPat){ .is_wildcard = true };
                 } else {
                     s_no_pipe_binary++;
+                    bool saved_pp = s_parsing_pattern;
+                    s_parsing_pattern = true;
                     RsExpr *lo = parse_bin(p, 1);
+                    s_parsing_pattern = saved_pp;
+                    if (lo->kind == RS_EXPR_CALL &&
+                        ((lo->u.call.name_len == 4 &&
+                          memcmp(lo->u.call.name, "Some", 4) == 0) ||
+                         (lo->u.call.name_len == 2 &&
+                          memcmp(lo->u.call.name, "Ok", 2) == 0) ||
+                         (lo->u.call.name_len == 3 &&
+                          memcmp(lo->u.call.name, "Err", 3) == 0))) {
+                        bool is_opt = lo->u.call.name_len == 4;
+                        const char *member = lo->u.call.name;
+                        size_t member_len = lo->u.call.name_len;
+                        RsExprList args = lo->u.call.args;
+                        RsExpr *ne = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, lo->span);
+                        ne->struct_id = -1;
+                        ne->u.path.type_name = is_opt ? "Option" : "Result";
+                        ne->u.path.type_len = 6;
+                        ne->u.path.member = member;
+                        ne->u.path.member_len = member_len;
+                        ne->u.path.args = args;
+                        ne->u.path.is_call = true;
+                        lo = ne;
+                    }
                     if (match(p, RS_TOK_DOTDOTEQ)) {
                         RsExpr *hi = parse_bin(p, 1);
                         s_no_pipe_binary--;
@@ -5262,6 +5389,7 @@ static void emit_for_pat_bindings(RsArena *arena, const RsExpr *pat,
             RsExpr *ti = rs_new_expr(arena, RS_EXPR_TUPLE_INDEX, span);
             ti->u.tuple_index.base = for_pat_clone(arena, subject);
             ti->u.tuple_index.index = i;
+            ti->u.tuple_index.implicit_for = true;
             ti->struct_id = -1;
             emit_for_pat_bindings(arena, pat->u.tuple_lit.elems.items[i],
                                   ti, out, span);
@@ -5323,7 +5451,28 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             continue;
         }
         if (tok.kind == RS_TOK_FN) {
+            RsLexer lfx = p->lex;
+            rs_lex_next(&lfx);
+            const char *lfn_name = NULL;
+            size_t lfn_len = 0;
+            if (lfx.cur.kind == RS_TOK_ID) {
+                lfn_name = lfx.cur.text;
+                lfn_len = lfx.cur.text_len;
+            }
+            size_t before_fns = p->mod->fn_count;
             parse_fn_with_prefix(p, NULL, false, NULL, 0);
+            if (lfn_name && p->mod->fn_count > before_fns &&
+                s_closure_count < 64) {
+                const RsFn *lfn = &p->mod->fns[p->mod->fn_count - 1];
+                RsClosureAlias ca;
+                memset(&ca, 0, sizeof(ca));
+                ca.local_name = lfn_name;
+                ca.local_len = lfn_len;
+                ca.fn_name = lfn->name;
+                ca.fn_len = lfn->name_len;
+                ca.cap_count = 0;
+                s_closures[s_closure_count++] = ca;
+            }
             continue;
         }
         bool local_union_decl = false;
@@ -5380,6 +5529,81 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 };
             }
             continue;
+        }
+        if (tok.kind == RS_TOK_ID) {
+            /* Recognize std/core::thread_local! { static NAME: T = expr; }
+             * and lower each local static as a mutable let binding. */
+            RsLexer tlx = p->lex;
+            bool is_tl = false;
+            while (tlx.cur.kind == RS_TOK_ID) {
+                if (tlx.cur.text_len == 12 &&
+                    memcmp(tlx.cur.text, "thread_local", 12) == 0) {
+                    is_tl = true;
+                    rs_lex_next(&tlx);
+                    break;
+                }
+                rs_lex_next(&tlx);
+                if (tlx.cur.kind == RS_TOK_COLONCOLON) {
+                    rs_lex_next(&tlx);
+                    continue;
+                }
+                break;
+            }
+            if (is_tl && tlx.cur.kind == RS_TOK_BANG) {
+                while (cur(p)->kind != RS_TOK_BANG && cur(p)->kind != RS_TOK_EOF)
+                    advance(p);
+                expect(p, RS_TOK_BANG);
+                RsTokKind open = cur(p)->kind;
+                if (open == RS_TOK_LBRACE) expect(p, RS_TOK_LBRACE);
+                else if (open == RS_TOK_LPAREN) expect(p, RS_TOK_LPAREN);
+                RsTokKind close = open == RS_TOK_LPAREN ? RS_TOK_RPAREN : RS_TOK_RBRACE;
+                while (cur(p)->kind != close && cur(p)->kind != RS_TOK_EOF) {
+                    if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 6 &&
+                        memcmp(cur(p)->text, "static", 6) == 0) {
+                        advance(p);
+                        (void)match(p, RS_TOK_MUT);
+                        RsTok tlsn = expect(p, RS_TOK_ID);
+                        int tlsdepth = 0;
+                        while (cur(p)->kind != RS_TOK_EOF) {
+                            RsTokKind tk = cur(p)->kind;
+                            if (tk == RS_TOK_LPAREN || tk == RS_TOK_LBRACKET ||
+                                tk == RS_TOK_LBRACE || tk == RS_TOK_LT)
+                                tlsdepth++;
+                            else if (tk == RS_TOK_RPAREN || tk == RS_TOK_RBRACKET ||
+                                     tk == RS_TOK_RBRACE || tk == RS_TOK_GT) {
+                                if (tlsdepth > 0) tlsdepth--;
+                            } else if (tk == RS_TOK_SHR && tlsdepth > 0) {
+                                tlsdepth = tlsdepth >= 2 ? tlsdepth - 2 : 0;
+                            } else if (tk == RS_TOK_EQ && tlsdepth == 0) {
+                                break;
+                            }
+                            advance(p);
+                        }
+                        expect(p, RS_TOK_EQ);
+                        RsStmt *tls = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
+                        tls->u.let_s.name = tlsn.text;
+                        tls->u.let_s.name_len = tlsn.text_len;
+                        tls->u.let_s.is_mut = true;
+                        tls->u.let_s.type = RS_TY_INFER;
+                        tls->u.let_s.struct_id = -1;
+                        tls->u.let_s.elem_type = RS_TY_INFER;
+                        tls->u.let_s.elem_struct_id = -1;
+                        tls->u.let_s.init = parse_expr(p);
+                        if (close == RS_TOK_RBRACE) expect(p, RS_TOK_SEMI);
+                        rs_block_push(&p->mod->arena, blk, tls);
+                        if (s_parse_local_count < 128) {
+                            s_parse_locals[s_parse_local_count++] = (RsParseLocal){
+                                tls->u.let_s.name, tls->u.let_s.name_len,
+                                RS_TY_INFER, -1, RS_TY_INFER, -1
+                            };
+                        }
+                    } else {
+                        advance(p);
+                    }
+                }
+                expect(p, close);
+                continue;
+            }
         }
         if (tok.kind == RS_TOK_ID && tok.text_len == 11 &&
             memcmp(tok.text, "macro_rules", 11) == 0) {
@@ -5637,6 +5861,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     RsExpr *idx = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_INDEX, tok.span);
                     idx->u.tuple_index.base = tref;
                     idx->u.tuple_index.index = bi;
+                    idx->u.tuple_index.implicit_for = true;
                     idx->struct_id = -1;
                     RsStmt *bs = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
                     bs->u.let_s.is_mut = bmut[bi];
@@ -6009,6 +6234,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 RsExpr *idx_e = rs_new_expr(&p->mod->arena, RS_EXPR_INDEX, tok.span);
                 idx_e->u.index.base = start_e;
                 idx_e->u.index.index = iref;
+                idx_e->u.index.implicit_for = true;
                 idx_e->struct_id = -1;
                 RsStmt *ls = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
                 if (simple_var) {
@@ -6184,6 +6410,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 RsExpr *ti = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_INDEX, tspan);
                 ti->u.tuple_index.base = tref;
                 ti->u.tuple_index.index = ei;
+                ti->u.tuple_index.implicit_for = true;
                 ti->struct_id = -1;
                 RsStmt *as = cp_assign_from_expr(&p->mod->arena,
                                                  expr->u.tuple_lit.elems.items[ei],
@@ -8385,6 +8612,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                     RsExpr *idx = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_INDEX, pspan);
                     idx->u.tuple_index.base = pref;
                     idx->u.tuple_index.index = di;
+                    idx->u.tuple_index.implicit_for = true;
                     idx->struct_id = -1;
                     RsStmt *bs = rs_new_stmt(&p->mod->arena, RS_STMT_LET, pspan);
                     bs->u.let_s.is_mut = destr_mut[di];
@@ -9126,6 +9354,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "Vec", 1);
         register_prelude_struct(mod, "String", 0);
         register_prelude_struct(mod, "Arc", 1);
+        register_prelude_struct(mod, "Weak", 1);
         register_prelude_struct(mod, "Rc", 1);
         register_prelude_struct(mod, "Mutex", 1);
         register_prelude_struct(mod, "RefCell", 1);
@@ -9187,6 +9416,62 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
             .payload_type_param = "T", .payload_type_param_len = 1
         };
         push_enum(mod, res);
+    }
+    if (!strstr(src, "enum Bound")) {
+        RsEnumDef bnd;
+        memset(&bnd, 0, sizeof(bnd));
+        bnd.name = "Bound";
+        bnd.name_len = 5;
+        bnd.has_any_payload = true;
+        bnd.variant_count = 3;
+        bnd.variants = (RsEnumVariant *)rs_alloc(&mod->arena,
+                                                 3 * sizeof(RsEnumVariant));
+        bnd.variants[0] = (RsEnumVariant){
+            .name = "Included", .name_len = 8, .has_payload = true,
+            .payload_type = RS_TY_INFER, .payload_struct_id = -1
+        };
+        bnd.variants[1] = (RsEnumVariant){
+            .name = "Excluded", .name_len = 8, .has_payload = true,
+            .payload_type = RS_TY_INFER, .payload_struct_id = -1
+        };
+        bnd.variants[2] = (RsEnumVariant){ .name = "Unbounded", .name_len = 9 };
+        push_enum(mod, bnd);
+    }
+    if (!strstr(src, "enum Ordering")) {
+        RsEnumDef ord;
+        memset(&ord, 0, sizeof(ord));
+        ord.name = "Ordering";
+        ord.name_len = 8;
+        ord.variant_count = 3;
+        ord.variants = (RsEnumVariant *)rs_alloc(&mod->arena,
+                                                 3 * sizeof(RsEnumVariant));
+        ord.variants[0] = (RsEnumVariant){ .name = "Less", .name_len = 4 };
+        ord.variants[1] = (RsEnumVariant){ .name = "Equal", .name_len = 5 };
+        ord.variants[2] = (RsEnumVariant){ .name = "Greater", .name_len = 7 };
+        push_enum(mod, ord);
+    }
+    if (!strstr(src, "enum SeekFrom")) {
+        RsEnumDef sf;
+        memset(&sf, 0, sizeof(sf));
+        sf.name = "SeekFrom";
+        sf.name_len = 8;
+        sf.has_any_payload = true;
+        sf.variant_count = 3;
+        sf.variants = (RsEnumVariant *)rs_alloc(&mod->arena,
+                                                3 * sizeof(RsEnumVariant));
+        sf.variants[0] = (RsEnumVariant){
+            .name = "Start", .name_len = 5, .has_payload = true,
+            .payload_type = RS_TY_INFER, .payload_struct_id = -1
+        };
+        sf.variants[1] = (RsEnumVariant){
+            .name = "End", .name_len = 3, .has_payload = true,
+            .payload_type = RS_TY_INFER, .payload_struct_id = -1
+        };
+        sf.variants[2] = (RsEnumVariant){
+            .name = "Current", .name_len = 7, .has_payload = true,
+            .payload_type = RS_TY_INFER, .payload_struct_id = -1
+        };
+        push_enum(mod, sf);
     }
 }
 

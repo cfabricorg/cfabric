@@ -329,6 +329,7 @@ struct RsExpr {
             RsExpr *index;
             RsExpr *hi;
             bool is_range;
+            bool implicit_for;
         } index;
         struct {
             const char *type_name;
@@ -360,6 +361,7 @@ struct RsExpr {
         struct {
             RsExpr *base;
             size_t index;
+            bool implicit_for;
         } tuple_index;
         struct {
             RsExpr *expr;

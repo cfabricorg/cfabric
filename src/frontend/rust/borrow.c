@@ -18,6 +18,7 @@ typedef struct {
     const RsModule *mod;
     RsBorrowSlot slots[256];
     size_t count;
+    bool terminated;
 } RsBorrowCtx;
 
 /* Use the checker's binding indices for both the live-state table and
@@ -89,51 +90,77 @@ static bool expr_mentions_var(const RsExpr *e, unsigned binding) {
     }
 }
 
-static void pattern_bind_slots(RsBorrowCtx *ctx, const RsExpr *lo) {
+static void pattern_bind_slots(RsBorrowCtx *ctx, const RsExpr *lo,
+                               bool is_mut) {
     if (!lo) return;
+    if (lo->kind == RS_EXPR_BORROW) {
+        pattern_bind_slots(ctx, lo->u.borrow.expr, is_mut || lo->u.borrow.is_mut);
+        return;
+    }
     if (lo->kind == RS_EXPR_VAR) {
         if (!(lo->u.var.len == 1 && lo->u.var.name[0] == '_'))
-            push_slot(ctx, false, RS_TY_INFER, RS_STATE_INIT);
+            push_slot(ctx, is_mut, RS_TY_INFER, RS_STATE_INIT);
         return;
     }
     if (lo->kind == RS_EXPR_PATH) {
         if (lo->u.path.is_struct_lit) {
             for (size_t k = 0; k < lo->u.path.field_count; k++)
-                pattern_bind_slots(ctx, lo->u.path.fields[k].value);
+                pattern_bind_slots(ctx, lo->u.path.fields[k].value, is_mut);
         } else if (lo->u.path.is_call) {
             for (size_t k = 0; k < lo->u.path.args.count; k++)
-                pattern_bind_slots(ctx, lo->u.path.args.items[k]);
+                pattern_bind_slots(ctx, lo->u.path.args.items[k], is_mut);
         }
         return;
     }
     if (lo->kind == RS_EXPR_STRUCT_LIT) {
         for (size_t k = 0; k < lo->u.struct_lit.field_count; k++)
-            pattern_bind_slots(ctx, lo->u.struct_lit.fields[k].value);
+            pattern_bind_slots(ctx, lo->u.struct_lit.fields[k].value, is_mut);
         return;
     }
     if (lo->kind == RS_EXPR_TUPLE_LIT) {
         for (size_t k = 0; k < lo->u.tuple_lit.elems.count; k++)
-            pattern_bind_slots(ctx, lo->u.tuple_lit.elems.items[k]);
+            pattern_bind_slots(ctx, lo->u.tuple_lit.elems.items[k], is_mut);
         return;
     }
     if (lo->kind == RS_EXPR_ARRAY_LIT) {
         for (size_t k = 0; k < lo->u.array_lit.elems.count; k++)
-            pattern_bind_slots(ctx, lo->u.array_lit.elems.items[k]);
+            pattern_bind_slots(ctx, lo->u.array_lit.elems.items[k], is_mut);
     }
 }
 
 static void borrow_block(RsBorrowCtx *ctx, const RsBlock *blk, bool consume);
 
+static void copy_slot_states(RsBorrowCtx *dst, const RsBorrowCtx *src, size_t n) {
+    for (size_t i = 0; i < n && i < 256; i++)
+        dst->slots[i].state = src->slots[i].state;
+}
+
 static void join_states(RsBorrowCtx *dst, const RsBorrowCtx *a, const RsBorrowCtx *b, size_t n) {
+    /* One path may terminate via return/break/continue; only reachable paths
+     * contribute to the joined state. */
+    if (a->terminated || b->terminated) {
+        if (a->terminated && b->terminated) {
+            copy_slot_states(dst, a, n);
+            dst->terminated = true;
+        } else {
+            const RsBorrowCtx *live = a->terminated ? b : a;
+            copy_slot_states(dst, live, n);
+            dst->terminated = false;
+        }
+        return;
+    }
+    RsBorrowCtx a_copy = *a;
+    const RsBorrowCtx *src_a = &a_copy;
     for (size_t i = 0; i < n; i++) {
-        if (a->slots[i].state == RS_STATE_INIT && b->slots[i].state == RS_STATE_INIT) {
+        if (src_a->slots[i].state == RS_STATE_INIT && b->slots[i].state == RS_STATE_INIT) {
             dst->slots[i].state = RS_STATE_INIT;
-        } else if (a->slots[i].state == RS_STATE_MOVED || b->slots[i].state == RS_STATE_MOVED) {
+        } else if (src_a->slots[i].state == RS_STATE_MOVED || b->slots[i].state == RS_STATE_MOVED) {
             dst->slots[i].state = RS_STATE_MOVED;
         } else {
             dst->slots[i].state = RS_STATE_UNINIT;
         }
     }
+    dst->terminated = false;
 }
 
 static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
@@ -236,19 +263,42 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         }
         break;
     case RS_EXPR_MATCH: {
+        const RsExpr *subject = e->u.match_expr.subject;
+        const RsExpr *subject_base = subject;
+        while (subject_base && subject_base->kind == RS_EXPR_UNARY &&
+               subject_base->u.unary.op == RS_UN_DEREF)
+            subject_base = subject_base->u.unary.operand;
+        bool subject_mut_ref = subject_base &&
+            ((subject_base->kind == RS_EXPR_BORROW &&
+              subject_base->u.borrow.is_mut) ||
+             (subject_base->type == RS_TY_PTR && subject_base->struct_id >= 0 &&
+              (size_t)subject_base->struct_id < ctx->mod->ptr_count &&
+              ctx->mod->ptrs[subject_base->struct_id].is_mut) ||
+             (subject_base->kind == RS_EXPR_METHOD_CALL &&
+              ((subject_base->u.method_call.name_len >= 4 &&
+                memcmp(subject_base->u.method_call.name +
+                           subject_base->u.method_call.name_len - 4,
+                       "_mut", 4) == 0) ||
+               (subject_base->u.method_call.name_len == 4 &&
+                memcmp(subject_base->u.method_call.name, "lock", 4) == 0) ||
+               (subject_base->u.method_call.name_len == 8 &&
+                memcmp(subject_base->u.method_call.name, "try_lock", 8) == 0))));
         borrow_expr(ctx, e->u.match_expr.subject, false);
         size_t base = ctx->count;
         RsBorrowCtx merged = *ctx;
         for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
             const RsMatchArm *arm = &e->u.match_expr.arms[i];
             RsBorrowCtx arm_ctx = *ctx;
-            /* Pattern bindings shadow outer names for the guard and body. */
+            /* Pattern bindings shadow outer names for the guard and body.
+             * Matching through a mutable reference makes the bound inner
+             * value usable mutably (match ergonomics). */
             for (size_t j = 0; j < arm->pat_count; j++) {
                 const RsMatchPat *pat = &arm->pats[j];
                 if (pat->bind_name)
-                    push_slot(&arm_ctx, false, RS_TY_INFER, RS_STATE_INIT);
+                    push_slot(&arm_ctx, subject_mut_ref, RS_TY_INFER,
+                              RS_STATE_INIT);
                 else
-                    pattern_bind_slots(&arm_ctx, pat->lo);
+                    pattern_bind_slots(&arm_ctx, pat->lo, subject_mut_ref);
             }
             if (arm->guard) borrow_expr(&arm_ctx, arm->guard, false);
             borrow_expr(&arm_ctx, arm->body, consume);
@@ -327,6 +377,7 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
 }
 
 static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
+    if (ctx->terminated) return;
     switch (s->kind) {
     case RS_STMT_LET:
         borrow_expr(ctx, s->u.let_s.init, true);
@@ -369,6 +420,7 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         break;
     case RS_STMT_RETURN:
         if (s->u.ret_expr) borrow_expr(ctx, s->u.ret_expr, true);
+        ctx->terminated = true;
         break;
     case RS_STMT_IF: {
         borrow_expr(ctx, s->u.if_s.cond, false);
@@ -412,6 +464,7 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         break;
     case RS_STMT_BREAK:
     case RS_STMT_CONTINUE:
+        ctx->terminated = true;
         break;
     }
 }
@@ -419,9 +472,10 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
 static void borrow_block(RsBorrowCtx *ctx, const RsBlock *blk, bool consume) {
     size_t saved = ctx->count;
     for (size_t i = 0; i < blk->count; i++) {
+        if (ctx->terminated) break;
         borrow_stmt(ctx, blk->items[i]);
     }
-    if (blk->tail) {
+    if (blk->tail && !ctx->terminated) {
         borrow_expr(ctx, blk->tail, consume);
     }
     ctx->count = saved;
