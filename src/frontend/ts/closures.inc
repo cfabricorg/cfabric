@@ -98,7 +98,10 @@ static TsValue inline_closure(TsParser *p) {
             prev = TS_STRING;
             continue;
         }
-        if (lex.token.kind == TS_ARROW || lex.token.kind == TS_FUNCTION) {
+        /* Object methods have no function keyword. As in skip_to_closing,
+         * a control block may conservatively keep extra bindings shared. */
+        if (lex.token.kind == TS_ARROW || lex.token.kind == TS_FUNCTION ||
+            (prev == ')' && lex.token.kind == '{')) {
             if (body) functions[id].has_closures = true;
             body = true;
         }

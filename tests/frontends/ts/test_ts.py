@@ -3355,6 +3355,21 @@ def test_global_functions():
 
 
 def test_nested_bindings():
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", """
+            function walk(n: number, v: { visit(n: number): void }) { v.visit(n); }
+            function run(n: number) {
+                let total = 0;
+                walk(n, {visit(x) { total += x; }});
+                const matches = (x: number) => {
+                    let found = false;
+                    walk(x, {visit(y) { if (y === n) found = true; }});
+                    return found;
+                };
+                console.log(total, matches(n), matches(n+1));
+            }
+            run(4);
+        """, stdout="4 true false\n", no_opt=no_opt)
     with tempfile.TemporaryDirectory() as tmp:
         js = Path(tmp) / "nested.js"
         js.write_text("""

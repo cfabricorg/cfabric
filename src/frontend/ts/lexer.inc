@@ -256,6 +256,7 @@ static uint64_t capture_bit(CfStr name) {
 static void skip_to_closing(TsParser *p, int open, int close) {
     unsigned depth = 1;
     bool operand = true, closure = false;
+    int prev = 0;
     while (p->lex.token.kind) {
         int kind = p->lex.token.kind;
         if (p->registering && open == '{') {
@@ -267,6 +268,7 @@ static void skip_to_closing(TsParser *p, int open, int close) {
              * sit inside both object and method braces. Hash collisions
              * and missing semicolons only keep extra bindings shared. */
             if (kind == TS_ARROW || kind == TS_FUNCTION) closure = true;
+            if (depth >= 2 && prev == ')' && kind == '{') p->saw_closure = true;
             if (kind == ';' && depth == 1) closure = false;
             if (kind == TS_NAME && (closure || depth >= 3))
                 p->capture_names |= capture_bit(p->lex.token.text);
@@ -282,6 +284,7 @@ static void skip_to_closing(TsParser *p, int open, int close) {
         if (kind == TS_NAME && cf_str_eq(p->lex.token.text, CF_STR_LIT("arguments"))) p->saw_arguments = true;
         if (kind == TS_THIS || p->saw_arguments) p->saw_receiver = true;
         if (kind == TS_ARROW || kind == TS_FUNCTION) p->saw_closure = true;
+        prev = kind;
         if (kind == open) depth++;
         if (kind == close && --depth == 0) return;
         operand = kind == '(' || kind == '[' || kind == ',' || kind == ':' || kind == '=' ||
