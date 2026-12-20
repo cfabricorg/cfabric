@@ -291,6 +291,33 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         } else if (e->u.call.name_len == 18 &&
                    memcmp(e->u.call.name, "__cf_dealloc_bytes", 18) == 0) {
             e->type = RS_TY_VOID;
+        } else if (e->u.call.name_len > 5 &&
+                   memcmp(e->u.call.name, "cfrt_", 5) == 0) {
+            const char *n = e->u.call.name;
+            size_t nl = e->u.call.name_len;
+            if ((nl == 12 && memcmp(n, "cfrt_buf_new", 12) == 0) ||
+                (nl == 13 && memcmp(n, "cfrt_buf_data", 13) == 0) ||
+                (nl == 12 && memcmp(n, "cfrt_buf_get", 12) == 0)) {
+                e->type = RS_TY_PTR;
+                e->struct_id = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
+            } else if ((nl == 13 && memcmp(n, "cfrt_buf_free", 13) == 0) ||
+                       (nl == 14 && memcmp(n, "cfrt_buf_clear", 14) == 0) ||
+                       (nl == 13 && memcmp(n, "cfrt_buf_push", 13) == 0)) {
+                e->type = RS_TY_VOID;
+            } else if ((nl == 12 && memcmp(n, "cfrt_buf_len", 12) == 0) ||
+                       (nl == 12 && memcmp(n, "cfrt_buf_cap", 12) == 0) ||
+                       (nl == 15 && memcmp(n, "cfrt_utf8_count", 15) == 0)) {
+                e->type = RS_TY_USIZE;
+            } else if (nl == 13 && memcmp(n, "cfrt_str_hash", 13) == 0) {
+                e->type = RS_TY_U64;
+            } else if ((nl == 12 && memcmp(n, "cfrt_buf_pop", 12) == 0) ||
+                       (nl == 17 && memcmp(n, "cfrt_str_contains", 17) == 0)) {
+                e->type = RS_TY_I32;
+            } else {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "unknown cfrt runtime function '%.*s'",
+                                       (int)nl, n);
+            }
         } else if (!is_hls_helper(e->u.call.name, e->u.call.name_len)) {
             if (ctx->fn && ctx->fn->ret_type == RS_TY_ENUM &&
                 ctx->fn->ret_struct_id >= 0 &&

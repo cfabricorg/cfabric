@@ -183,6 +183,46 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         call(l, true, runtime_alloc_fn("free", 1, false), scalar(RS_TY_VOID), &ptr, 1);
         return unit();
     }
+    if (e->u.call.name_len > 5 && !memcmp(e->u.call.name, "cfrt_", 5)) {
+        if (g_cf.cli_flags & CLI_VERILOG)
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "CORE runtime '%.*s' is not supported with --verilog",
+                                   (int)e->u.call.name_len, e->u.call.name);
+        char cname[64];
+        size_t nl = e->u.call.name_len < sizeof(cname) - 1 ? e->u.call.name_len : sizeof(cname) - 1;
+        memcpy(cname, e->u.call.name, nl);
+        cname[nl] = '\0';
+        unsigned nargs = (unsigned)e->u.call.args.count;
+        Type ret = expr_type(e);
+        int id = -1;
+        for (unsigned i = 0; i < g_cf.extern_count; i++) {
+            if (!strcmp(g_cf.externs[i].name, cname)) { id = (int)i; break; }
+        }
+        if (id < 0) {
+            if (g_cf.extern_count == MAX_EXTERNS) cf_die(0, "rust: too many runtime symbols");
+            id = (int)g_cf.extern_count++;
+            ExternFn *ex = &g_cf.externs[id];
+            *ex = (ExternFn){
+                .num_params = nargs,
+                .param_offset = cf_reserve_param_types(nargs),
+                .ret_type = abi_type(ret.kind == RS_TY_PTR ? scalar(RS_TY_PTR) : ret),
+                .is_variadic = false,
+            };
+            strcpy(ex->name, cname);
+            for (unsigned i = 0; i < nargs; i++) {
+                RsTypeKind ak = e->u.call.args.items[i]->type;
+                g_cf.param_types[ex->param_offset + i] = abi_type(scalar(ak == RS_TY_PTR ? RS_TY_PTR : RS_TY_USIZE));
+            }
+        }
+        Wire argv[MAX_CALL_ARGS];
+        for (unsigned i = 0; i < nargs; i++) {
+            RsTypeKind ak = e->u.call.args.items[i]->type;
+            Type pt = scalar(ak == RS_TY_PTR ? RS_TY_PTR : RS_TY_USIZE);
+            argv[i] = typed_expr(l, e->u.call.args.items[i], pt).w;
+        }
+        Wire w = call(l, true, id, ret.kind == RS_TY_PTR ? scalar(RS_TY_PTR) : ret, argv, nargs);
+        return ret.kind == RS_TY_VOID ? unit() : value(ret, w);
+    }
     Type t = expr_type(e);
     Wire a = typed_expr(l, e->u.call.args.items[0], t).w;
     Wire b = typed_expr(l, e->u.call.args.items[1], t).w;

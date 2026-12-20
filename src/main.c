@@ -3770,7 +3770,7 @@ int main(int argc, char **argv) {
     if (g_cf.cli_flags & CLI_DEBUG) cf_debug_begin((g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : input_arg);
     HostedPending pending;
     bool rt_core_used = !object && (g_cf.cli_flags & CLI_HOSTED) &&
-                        ((lang == CF_LANG_C && source && cf_rt_core_used(source)) ||
+                        (((lang == CF_LANG_C || lang == CF_LANG_RUST) && source && cf_rt_core_used(source)) ||
                          lang == CF_LANG_TS || lang == CF_LANG_WRENNATIVE);
     hosted_pending_begin(&pending, input_arg, out_path, lang, object, rt_core_used);
     pending.source = source;
@@ -3803,7 +3803,7 @@ int main(int argc, char **argv) {
 #if CF_FRONTEND_C
         /* Executables bind a second object, while the JIT binds by address. */
         cf_rt_core_set_supported(!object || lang == CF_LANG_WRENNATIVE);
-        if (lang == CF_LANG_C && !(g_cf.cli_flags & CLI_HOSTED))
+        if ((lang == CF_LANG_C || lang == CF_LANG_RUST) && !(g_cf.cli_flags & CLI_HOSTED))
             cf_rt_core_prepare(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : input_arg);
 #endif
 #if CF_FRONTEND_TS

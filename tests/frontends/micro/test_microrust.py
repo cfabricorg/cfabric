@@ -2266,6 +2266,34 @@ def test_dyn_trait_dispatch():
     """, expect_out="30 5 5 8 8")
 
 
+def test_shared_cfrt_core_from_rust():
+    run_rs("""
+        fn main() -> i32 {
+            let buf: *mut u8 = cfrt_buf_new(4, 2);
+            let mut a: [i32; 1] = [10];
+            let mut b: [i32; 1] = [20];
+            let mut c: [i32; 1] = [30];
+            let mut out: [i32; 1] = [0];
+            cfrt_buf_push(buf, a.as_slice_mut().as_mut_ptr() as *mut u8);
+            cfrt_buf_push(buf, b.as_slice_mut().as_mut_ptr() as *mut u8);
+            cfrt_buf_push(buf, c.as_slice_mut().as_mut_ptr() as *mut u8);
+            let popped: i32 = cfrt_buf_pop(buf, out.as_slice_mut().as_mut_ptr() as *mut u8);
+            let len: usize = cfrt_buf_len(buf);
+            let cap: usize = cfrt_buf_cap(buf);
+            cfrt_buf_free(buf);
+            println!("{} {} {} {}", len, cap, popped, out[0]);
+            0
+        }
+    """, expect_out="2 4 1 30")
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, "cfrt_hls.rs")
+        with open(src, "w") as f:
+            f.write("fn main() -> i32 { let p: *mut u8 = cfrt_buf_new(4, 2); cfrt_buf_free(p); 0 }\n")
+        res = subprocess.run([CF, "--verilog", src], capture_output=True, text=True)
+        assert res.returncode != 0
+        assert "not supported with --verilog" in res.stderr
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2315,6 +2343,7 @@ def main():
     test_capturing_inline_closure_mono()
     test_slice_borrow_elem_and_arrayvec_ops()
     test_dyn_trait_dispatch()
+    test_shared_cfrt_core_from_rust()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
