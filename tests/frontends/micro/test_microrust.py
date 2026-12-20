@@ -2399,6 +2399,60 @@ def test_default_generic_type_param():
     """, expect_out="42")
 
 
+def test_option_take_and_if_let_infer():
+    run_rs("""
+        struct Pair { x: i32, y: i32 }
+        struct Holder { slot: Option<Pair> }
+        impl Holder {
+            fn take_sum(&mut self) -> i32 {
+                if let Some(p) = self.slot.take() {
+                    return p.x + p.y;
+                }
+                -1
+            }
+        }
+        fn main() -> i32 {
+            let mut h = Holder { slot: Option::<Pair>::Some(Pair { x: 19, y: 23 }) };
+            let a = h.take_sum();
+            let b = h.take_sum();
+            let c: char = 'A';
+            println!("{} {} {}", a, b, c as u32);
+            0
+        }
+    """, expect_out="42 -1 65")
+
+
+def test_macro_doc_rep_and_blanket_impl():
+    run_rs("""
+        trait Marker { fn mark(&self) -> i32; }
+        impl<T: Marker> Marker for T {
+            fn mark(&self) -> i32 { 0 }
+        }
+        macro_rules! mk_enum {
+            ($(#[$m:meta])* $name:ident) => {
+                $(#[$m])*
+                pub enum $name {
+                    A,
+                    B,
+                }
+            }
+        }
+        mk_enum!(
+            /// Doc comment skipped in macro args
+            Kind
+        );
+        fn main() -> i32 {
+            let k = Kind::B;
+            let v = match k {
+                Kind::A => 1,
+                Kind::B => 7,
+            };
+            println!("{}", v);
+            0
+        }
+    """, expect_out="7")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2456,6 +2510,8 @@ def main():
     test_unicode_char_escape()
     test_bitflags_expansion()
     test_default_generic_type_param()
+    test_option_take_and_if_let_infer()
+    test_macro_doc_rep_and_blanket_impl()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

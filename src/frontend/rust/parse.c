@@ -4479,6 +4479,9 @@ static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len
             skip_disabled_top_item(p);
             continue;
         }
+        if (match(p, RS_TOK_SEMI)) {
+            continue;
+        }
         if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 4 &&
             memcmp(cur(p)->text, "type", 4) == 0) {
             advance(p);
@@ -5119,6 +5122,9 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
         }
         if (!attr_enabled) {
             skip_disabled_top_item(p);
+            continue;
+        }
+        if (match(p, RS_TOK_SEMI)) {
             continue;
         }
         if (cur(p)->kind == RS_TOK_USE) {
