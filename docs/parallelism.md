@@ -10,11 +10,13 @@ specifies how it exploits the other cores: **data-parallel `for` loops are
 automatically split across OS threads**, with no pragmas, no `-fopenmp`, no
 thread library in the source, and no new IR.
 
-Status: **threads and RTL unroll shipped**, RV64 harts scaffolded but blocked.
+Status: **threads and RTL unroll shipped** (C99 and TypeScript), RV64 harts scaffolded but blocked.
 `--parallel` parallelizes `raytracer.c` unmodified for a 4.61× speedup with
-byte-identical output (§2.4, §7); the RTL target gets N datapath lanes from the
-same flag. The two backends' structural limits and the debugging notes for the
-RV64 livelock are in §8 and §9.
+byte-identical output (§2.4, §7), and in TypeScript ([`src/frontend/ts/parallel.inc`](../src/frontend/ts/parallel.inc))
+parallelizes pure numeric nested `for` reduction loops and pure binary self-recursion
+(`fib` 5.21×, `mandelbrot` 5.08× combined with 2-wide NEON, §9.5); the RTL target
+gets N datapath lanes from the same flag. The two backends' structural limits and
+the debugging notes for the RV64 livelock are in §8 and §9.
 
 ---
 
@@ -485,6 +487,28 @@ Notes for whoever picks this up. Every item below cost real time once.
   mistaken for impure and silently disables the region.
 - The loop head must invalidate the wire cache; the cache describes one basic
   block. Reusing it across a back edge produced code that never terminated.
+
+### 9.5 TypeScript frontend (`--parallel[=N]`)
+
+The TypeScript frontend ([`src/frontend/ts/parallel.inc`](../src/frontend/ts/parallel.inc))
+reuses the same `cf_run_parallel()` work-stealing runtime (in both JIT and
+standalone `--exe` builds) and the same `cf_opt_validate_parallel()` safety
+validator. Because TypeScript heap pools and refcounts are single-threaded,
+parallel outlining is restricted to provably pure, call-free, allocation-free
+numeric regions:
+
+1. **Nested numeric `for` reduction loops** (`try_emit_ts_parallel_loop`):
+   outlined into `__cf_par_N(chunk, nchunks, ctx)` with 32 cyclic chunks and
+   deterministic chunk-order folding. Inner loops inside workers still receive
+   `TS_TYPE_INT` versioning and 128-bit NEON/SSE2 vectorization (`mandelbrot.ts`:
+   24.72 → 4.87 ms, **5.08×** on Apple Silicon ARM64).
+2. **Pure `TY_F64` binary self-recursion** (`try_emit_ts_parallel_binrec`):
+   above threshold, expands 6 levels into 64 LPT-sorted tasks (largest
+   sub-problems first) over a private `.Lcf_ts_serial_N` helper that still
+   receives `pass_tail_accum_loop` (`fib.ts`: 124.71 → 23.92 ms, **5.21×**).
+
+See [`typescript-codegen.md`](typescript-codegen.md) for the full CFabric vs Bun
+benchmark matrix.
 
 ---
 
