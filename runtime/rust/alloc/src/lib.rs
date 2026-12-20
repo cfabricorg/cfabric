@@ -299,6 +299,42 @@ impl CfHashMap {
     }
 }
 
+/// Result of polling a suspendable future.
+pub enum CfPoll<T> {
+    Ready(T),
+    Pending,
+}
+
+/// Minimal cooperative Future state-machine task (demonstrates Pending -> Ready suspension).
+pub struct CfYieldTask {
+    remaining: i32,
+    acc: i32,
+}
+
+impl CfYieldTask {
+    pub fn new(steps: i32) -> CfYieldTask {
+        Self { remaining: steps, acc: 0 }
+    }
+
+    pub fn poll(&mut self) -> CfPoll<i32> {
+        if self.remaining > 0 {
+            self.acc = self.acc + self.remaining;
+            self.remaining = self.remaining - 1;
+            return CfPoll::<i32>::Pending;
+        }
+        CfPoll::<i32>::Ready(self.acc)
+    }
+
+    pub fn run_to_completion(&mut self) -> i32 {
+        loop {
+            match self.poll() {
+                CfPoll::Ready(v) => return v,
+                CfPoll::Pending => {}
+            }
+        }
+    }
+}
+
 #[test]
 fn test_cf_box_roundtrip() {
     let mut b: CfBox<i32> = CfBox::<i32>::new(10);
@@ -386,4 +422,23 @@ fn test_cf_hashmap_insert_update_get() {
     assert_eq!(m.get(10).unwrap(), 150);
     assert_eq!(m.get(20).unwrap(), 200);
     assert!(m.get(99).is_none());
+}
+
+#[test]
+fn test_cf_poll_suspend_and_resume() {
+    let mut task = CfYieldTask::new(4);
+    let mut polls: i32 = 0;
+    let mut done_val: i32 = -1;
+    loop {
+        polls = polls + 1;
+        match task.poll() {
+            CfPoll::Ready(v) => {
+                done_val = v;
+                break;
+            }
+            CfPoll::Pending => {}
+        }
+    }
+    assert_eq!(polls, 5); // 4 Pending yields + 1 Ready
+    assert_eq!(done_val, 10); // 4 + 3 + 2 + 1
 }
