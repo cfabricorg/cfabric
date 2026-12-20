@@ -407,6 +407,44 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         return RS_TY_PTR;
     }
 
+    if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
+        memcmp(cur(p)->text, "dyn", 3) == 0) {
+        advance(p);
+        RsTok tname = expect(p, RS_TOK_ID);
+        while (match(p, RS_TOK_COLONCOLON)) (void)expect(p, RS_TOK_ID);
+        if (match(p, RS_TOK_LPAREN)) {
+            int pdepth = 1;
+            while (pdepth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                if (cur(p)->kind == RS_TOK_LPAREN) pdepth++;
+                else if (cur(p)->kind == RS_TOK_RPAREN) pdepth--;
+                advance(p);
+            }
+            if (match(p, RS_TOK_ARROW)) (void)parse_type_full(p, NULL, NULL, NULL, NULL);
+        } else if (cur(p)->kind == RS_TOK_LT) {
+            int adepth = 1;
+            advance(p);
+            while (adepth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                if (cur(p)->kind == RS_TOK_LT) adepth++;
+                else if (cur(p)->kind == RS_TOK_GT) adepth--;
+                else if (cur(p)->kind == RS_TOK_SHR) adepth -= 2;
+                advance(p);
+            }
+        }
+        while (match(p, RS_TOK_PLUS)) {
+            if (match(p, RS_TOK_LABEL)) continue;
+            if (cur(p)->kind == RS_TOK_ID) {
+                advance(p);
+                while (match(p, RS_TOK_COLONCOLON)) (void)expect(p, RS_TOK_ID);
+            }
+        }
+        if (out_struct_id) {
+            size_t mlen = 0;
+            const char *mname = mg_mangle_decl(p->mod, s_parse_module_id,
+                                               tname.text, tname.text_len, &mlen);
+            *out_struct_id = rs_intern_dyn(p->mod, mname, mlen, false);
+        }
+        return RS_TY_DYN;
+    }
     if (cur(p)->kind == RS_TOK_IMPL) {
         advance(p);
         while (cur(p)->kind != RS_TOK_EOF &&
@@ -5120,7 +5158,7 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             parse_trait(p);
             continue;
         }
-        if (cur(p)->kind == RS_TOK_IMPL) {
+            if (cur(p)->kind == RS_TOK_IMPL) {
             parse_impl(p);
             continue;
         }

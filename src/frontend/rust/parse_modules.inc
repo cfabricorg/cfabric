@@ -655,6 +655,19 @@ static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
             strcat(modrs, suffix);
             source = mg_read_file(&mod->arena, modrs, name.span.line,
                                   name.span.col, "module file", &ok);
+            if (!ok && parent->name_len > 0) {
+                char *sib_dir = mg_path_join(&mod->arena, parent->dir,
+                                             parent->name, parent->name_len);
+                char *sib_a = mg_path_join(&mod->arena, sib_dir,
+                                           name.text, name.text_len);
+                size_t slen = strlen(sib_a);
+                char *sib = (char *)rs_alloc(&mod->arena, slen + 4);
+                memcpy(sib, sib_a, slen);
+                memcpy(sib + slen, ".rs", 4);
+                source = mg_read_file(&mod->arena, sib, name.span.line,
+                                      name.span.col, "module file", &ok);
+                if (ok) modrs = sib;
+            }
             if (!ok)
                 cf_micro_diag_error_at(name.span.line, name.span.col,
                                        "cannot open module file '%.*s.rs'",
