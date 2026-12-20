@@ -1,0 +1,9 @@
+[package]
+name = "cf_alloc"
+version = "0.1.0"
+language = "rust"
+kind = "lib"
+
+[lib]
+name = "cf_alloc"
+path = "src/lib.rs"

@@ -249,6 +249,11 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
                                               (size_t)inst.fields[i].struct_id < mod->slice_count)
                                              ? mod->slices[inst.fields[i].struct_id].is_mut : false;
                             inst.fields[i].struct_id = rs_intern_slice(mod, args[k], arg_sids[k], is_mut_sl);
+                        } else if (inst.fields[i].type == RS_TY_PTR) {
+                            bool is_mut_pt = (inst.fields[i].struct_id >= 0 &&
+                                              (size_t)inst.fields[i].struct_id < mod->ptr_count)
+                                             ? mod->ptrs[inst.fields[i].struct_id].is_mut : false;
+                            inst.fields[i].struct_id = rs_intern_ptr(mod, args[k], arg_sids[k], is_mut_pt);
                         }
                         inst.fields[i].elem_type_param = NULL;
                         inst.fields[i].elem_type_param_len = 0;
@@ -3574,6 +3579,24 @@ static void parse_struct(RsParser *p) {
                     p->lex = save;
                     fty = parse_type_full(p, &fsid, &fety, &fesid, &falen);
                 }
+            } else {
+                p->lex = save;
+                fty = parse_type_full(p, &fsid, &fety, &fesid, &falen);
+            }
+        } else if (cur(p)->kind == RS_TOK_STAR && tp_count > 0) {
+            RsLexer save = p->lex;
+            advance(p);
+            bool is_mut_pt = match(p, RS_TOK_MUT);
+            if (!is_mut_pt && !match(p, RS_TOK_CONST)) {
+                p->lex = save;
+                fty = parse_type_full(p, &fsid, &fety, &fesid, &falen);
+            } else if (cur(p)->kind == RS_TOK_ID &&
+                       is_type_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len)) {
+                fetp = cur(p)->text;
+                fetp_len = cur(p)->text_len;
+                advance(p);
+                fty = RS_TY_PTR;
+                fsid = rs_intern_ptr(p->mod, RS_TY_INFER, -1, is_mut_pt);
             } else {
                 p->lex = save;
                 fty = parse_type_full(p, &fsid, &fety, &fesid, &falen);
