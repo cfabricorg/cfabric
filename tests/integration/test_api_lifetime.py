@@ -50,6 +50,17 @@ def test_failure():
     assert fn(lib.cf_get_fn(b'valid'))() == 8
 
 
+def test_definitions():
+    a, b = 'int main(void){return 1;}', 'int main(void){return 2;}'
+    for pair in [(a, b), (b, a), ('int x=1;', 'int x=2;')]:
+        assert link(*pair) == -1
+        assert all(w in lib.cf_last_error() for w in (b'duplicate', b'unit0.c', b'unit1.c'))
+    assert link('static int x=1; int f(void){return x;}',
+                'static int x=2; int g(void){return x;}') == 0
+    assert link('int y;', 'int y;') == 0
+
+
 if __name__ == '__main__':
     test_lifetime()
     test_failure()
+    test_definitions()

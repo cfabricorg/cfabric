@@ -2,6 +2,7 @@
  * CFabric — Dual-OS / Dual-ISA Runtime Fabric, W^X JIT Slab, Timer & dlsym FFI
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "api_internal.h"
 #if CF_FRONTEND_TS
 #include "frontend/ts/ts_runtime.h"
 #endif
@@ -799,6 +800,8 @@ typedef struct {
     uint32_t value;
     uint32_t body_value;  /* function body offset, TLS byte size, or zero for ordinary data */
     uint8_t is_code;
+    uint8_t strong;
+    const char *path; /* borrowed until definition checks finish */
 } CfLinkSym;
 typedef struct { uint32_t patch_off; char name[CF_IDENT_SIZE]; } CfLinkReloc;
 
@@ -894,6 +897,28 @@ static void link_index_sync(void) {
         s_link.sym_head[b] = i + 1;
     }
     s_link.sym_indexed = s_link.sym_count;
+}
+
+void cf_link_definition(const char *path, int strong) {
+    CfLinkSym *sym = &s_link.syms[s_link.sym_count - 1];
+    sym->path = path;
+    sym->strong = strong;
+}
+
+int cf_link_strong(uint32_t index) { return s_link.syms[index].strong; }
+
+/* Check the merged table after worker mappings have been released. */
+void cf_link_check_definitions(void) {
+    link_index_sync();
+    for (uint32_t i = 0; i < s_link.sym_count; i++) {
+        const CfLinkSym *a = &s_link.syms[i];
+        for (uint32_t e = s_link.sym_next[i]; e; e = s_link.sym_next[e - 1]) {
+            const CfLinkSym *b = &s_link.syms[e - 1];
+            if (strcmp(a->name, b->name)) continue;
+            if (a->is_code != b->is_code || (a->strong && b->strong))
+                cf_die(0, "duplicate definition of '%s' in %s and %s", a->name, b->path, a->path);
+        }
+    }
 }
 
 /* Lowest index whose name matches; code_only skips data symbols.  Returns -1. */

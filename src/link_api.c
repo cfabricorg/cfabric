@@ -107,8 +107,10 @@ static int link_compile_tu(CfLanguage language, const char *path, uint32_t code_
      * (Doom has many file-local helpers with identical names). */
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         IPCore *co = &g_cf.cores[c];
-        if (co->is_defined && !co->is_static)
+        if (co->is_defined && !co->is_static) {
             cf_link_add_sym(co->name, 1, co->jit_offset, co->body_offset);
+            cf_link_definition(path, !co->weak);
+        }
     }
     for (uint32_t gi = 0; gi < g_cf.global_count; gi++) {
         GlobalVar *gv = &g_cf.globals[gi];
@@ -116,6 +118,7 @@ static int link_compile_tu(CfLanguage language, const char *path, uint32_t code_
         if (gv->thread_local && gv->replacement) continue;
         cf_link_add_sym(gv->name, 0, g_cf.data_base + gv->data_off,
                         gv->thread_local ? gv->byte_size : 0);
+        cf_link_definition(path, gv->has_init && !gv->weak);
     }
     if (g_cf.main_core_id >= 0)
         out->main_off = (int32_t)g_cf.cores[g_cf.main_core_id].jit_offset;
@@ -178,7 +181,7 @@ typedef struct {
     uint32_t value;
     uint32_t body_value;
     uint8_t  is_code;
-    uint8_t  pad[3];
+    uint8_t  strong;
 } CfParSym;
 
 typedef struct {
@@ -274,6 +277,7 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
             cf_link_sym_get(sym0 + k, slot->syms[k].name, CF_PAR_NAME,
                             &is_code, &slot->syms[k].value, &slot->syms[k].body_value);
             slot->syms[k].is_code = (uint8_t)is_code;
+            slot->syms[k].strong = cf_link_strong(sym0 + k);
         }
         for (uint32_t k = 0; k < rels; k++) {
             cf_link_reloc_get(rel0 + k, &slot->relocs[k].patch_off,
@@ -345,6 +349,7 @@ static int link_compile_parallel(CfLanguage language, const char *const *paths, 
             for (uint32_t k = 0; k < slot->sym_count; k++) {
                 cf_link_add_sym(slot->syms[k].name, slot->syms[k].is_code,
                                 slot->syms[k].value, slot->syms[k].body_value);
+                cf_link_definition(paths[i], slot->syms[k].strong);
             }
             for (uint32_t k = 0; k < slot->reloc_count; k++) {
                 cf_link_record_reloc(slot->relocs[k].patch_off, slot->relocs[k].name);
@@ -517,6 +522,8 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
             }
         }
     }
+
+    cf_link_check_definitions();
 
     /* A CORE capability has no netlist body, so it is one more translation unit.
      * Its references are already recorded as relocations, so compiling the unit
