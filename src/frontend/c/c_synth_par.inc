@@ -465,14 +465,30 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
         const Node *base = &g_cf.nodes[n->in0];
         if (base->op == OP_STACK_ADDR) continue;
         if (!ps->narrays && !(m.effects & CF_MEM_WRITE)) continue;
-        ParCap *cap = NULL;
-        if (base->op == OP_FFLOP_RD) {
-            for (unsigned j = 0; j < ps->narrays; j++)
-                if (ps->arrays[j]->slot == base->imm) cap = ps->arrays[j];
-        }
-        if (!cap) return "unproven array base";
         CfAffine a;
         if (!cf_affine_bytes(&env, n, &a)) return "unproven affine offset";
+        ParCap *cap = NULL;
+        unsigned budget = 64;
+        for (uint16_t w = n->in0; w < i && budget; ) {
+            budget--;
+            base = &g_cf.nodes[w];
+            if (base->op == OP_FFLOP_RD) {
+                for (unsigned j = 0; j < ps->narrays; j++)
+                    if (ps->arrays[j]->slot == base->imm) cap = ps->arrays[j];
+                if (cap) break;
+                w = cf_affine_definition(&env, w);
+                continue;
+            }
+            /* Pointer arithmetic has already scaled the displacement to bytes. */
+            if (base->op == OP_ADD || base->op == OP_SUB) {
+                CfAffine d;
+                if (!cf_affine_eval(&env, base->in1, &budget, &d) ||
+                    (base->op == OP_SUB && !cf_affine_scale(d, -1, &d)) ||
+                    !cf_affine_add(a, d, &a)) return "unproven pointer offset";
+            } else if (base->op != OP_COPY) break;
+            w = base->in0;
+        }
+        if (!cap) return "unproven array base";
         if (!cf_access_window_add(&cap->window, a, (m.effects & CF_MEM_WRITE) != 0))
             return "inconsistent array strides";
     }
@@ -507,8 +523,7 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
     return NULL;
 }
 
-/* Every captured pointer must be directly indexed. Resolve aliasing after
- * the IR has established which arrays the loop actually writes. */
+/* Resolve derived bases and actual writes in the IR. */
 static bool par_candidate_accesses(ParSite *ps) {
     for (uint32_t i = 0; i < ps->ncaps; i++) {
         ParCap *cap = &ps->caps[i];
@@ -541,7 +556,8 @@ static bool par_candidate_accesses(ParSite *ps) {
         if (t[p].kind != TOK_IDENT) continue;
         for (unsigned j = 0; j < ps->narrays; j++)
             if (tok_is_ident_eq(&t[p], ps->arrays[j]->name) &&
-                (p + 1 >= end || t[p + 1].kind != TOK_LBRACK)) return false;
+                (p + 1 >= end || (t[p+1].kind != TOK_LBRACK && t[p+1].kind != TOK_PLUS &&
+                                  t[p+1].kind != TOK_MINUS))) return false;
     }
     return true;
 }

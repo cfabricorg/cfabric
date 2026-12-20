@@ -29,6 +29,11 @@ static inline bool cf_affine_set(CfAffine *out, int64_t s, int64_t lo, int64_t h
     return true;
 }
 
+static inline bool cf_affine_add(CfAffine a, CfAffine b, CfAffine *out) {
+    return cf_affine_set(out, (int64_t)a.stride + b.stride,
+                         (int64_t)a.lo + b.lo, (int64_t)a.hi + b.hi);
+}
+
 static inline bool cf_affine_scale(CfAffine a, int64_t k, CfAffine *out) {
     if (k < INT32_MIN || k > INT32_MAX) return false;
     return cf_affine_set(out, k * a.stride, k * (k < 0 ? a.hi : a.lo),
@@ -104,8 +109,7 @@ static inline bool cf_affine_eval(const CfAffineEnv *e, uint16_t w, unsigned *bu
         return !a.stride && a.lo == a.hi && cf_affine_scale(b, a.lo, out);
     }
     if (n->op == OP_SUB && !cf_affine_scale(b, -1, &b)) return false;
-    return cf_affine_set(out, (int64_t)a.stride + b.stride,
-                         (int64_t)a.lo + b.lo, (int64_t)a.hi + b.hi);
+    return cf_affine_add(a, b, out);
 }
 
 /* Caller establishes base identity separately. Include the last touched

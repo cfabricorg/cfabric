@@ -373,6 +373,12 @@ int main(void) {
                    'int main(void){f(buf,4096);printf("%d",buf[262143]);return 0;}',
                    '4158' if reason == 'outlined' else '0', reason)
 
+    for off in (64, 63):
+        check_loop(f'void f(int *a,int n){{for(int y=0;y<n;y++){{int *row=a+(long)y*{off};'
+                   'for(int x=0;x<64;x++){row[x]=y+x;}}}int buf[262144];'
+                   'int main(void){f(buf,4096);printf("%d",buf[262143]);return 0;}',
+                   '4158' if off == 64 else '0', 'stride=256' if off == 64 else 'overlapping')
+
     test_alias_dispatch()
 
     # 6. Spatial unroll (--par-unroll=N): N independent lanes in one pass, plus a
