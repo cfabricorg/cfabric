@@ -250,6 +250,55 @@ impl<T> CfRefCell<T> {
     }
 }
 
+/// Ordered u64->u64 hash map backed by CFabric's shared cfrt_omap_* CORE runtime.
+pub struct CfHashMap {
+    handle: *mut u8,
+}
+
+impl CfHashMap {
+    pub fn new() -> CfHashMap {
+        let h: *mut u8 = cfrt_omap_u64_create();
+        Self { handle: h }
+    }
+
+    pub fn len(&self) -> usize {
+        cfrt_omap_count(self.handle)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn insert(&mut self, key: u64, val: u64) {
+        let mut k: [u64; 1] = [key];
+        let mut v: [u64; 1] = [val];
+        cfrt_omap_set(
+            self.handle,
+            k.as_slice_mut().as_mut_ptr() as *mut u8,
+            v.as_slice_mut().as_mut_ptr() as *mut u8,
+        );
+    }
+
+    pub fn get(&self, key: u64) -> Option<u64> {
+        let mut k: [u64; 1] = [key];
+        let p: *mut u8 = cfrt_omap_get(
+            self.handle,
+            k.as_slice_mut().as_mut_ptr() as *mut u8,
+        );
+        if p == (0 as *mut u8) {
+            return None;
+        }
+        unsafe {
+            let vp: *mut u64 = p as *mut u64;
+            return Some(*vp);
+        }
+    }
+
+    pub fn drop(&mut self) {
+        cfrt_omap_free(self.handle);
+    }
+}
+
 #[test]
 fn test_cf_box_roundtrip() {
     let mut b: CfBox<i32> = CfBox::<i32>::new(10);
@@ -324,4 +373,17 @@ fn test_cf_refcell_conflict_panics() {
     let mut cell: CfRefCell<i32> = CfRefCell::<i32>::new(1);
     let _v: i32 = cell.borrow();
     cell.borrow_mut_set(2);
+}
+
+#[test]
+fn test_cf_hashmap_insert_update_get() {
+    let mut m = CfHashMap::new();
+    assert!(m.is_empty());
+    m.insert(10, 100);
+    m.insert(20, 200);
+    m.insert(10, 150);
+    assert_eq!(m.len(), 2);
+    assert_eq!(m.get(10).unwrap(), 150);
+    assert_eq!(m.get(20).unwrap(), 200);
+    assert!(m.get(99).is_none());
 }

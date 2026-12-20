@@ -306,15 +306,22 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             size_t nl = e->u.call.name_len;
             if ((nl == 12 && memcmp(n, "cfrt_buf_new", 12) == 0) ||
                 (nl == 13 && memcmp(n, "cfrt_buf_data", 13) == 0) ||
-                (nl == 12 && memcmp(n, "cfrt_buf_get", 12) == 0)) {
+                (nl == 12 && memcmp(n, "cfrt_buf_get", 12) == 0) ||
+                (nl == 20 && memcmp(n, "cfrt_omap_u64_create", 20) == 0) ||
+                (nl == 13 && memcmp(n, "cfrt_omap_get", 13) == 0) ||
+                (nl == 13 && memcmp(n, "cfrt_omap_set", 13) == 0) ||
+                (nl == 16 && memcmp(n, "cfrt_omap_key_at", 16) == 0) ||
+                (nl == 16 && memcmp(n, "cfrt_omap_val_at", 16) == 0)) {
                 e->type = RS_TY_PTR;
                 e->struct_id = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
             } else if ((nl == 13 && memcmp(n, "cfrt_buf_free", 13) == 0) ||
                        (nl == 14 && memcmp(n, "cfrt_buf_clear", 14) == 0) ||
-                       (nl == 13 && memcmp(n, "cfrt_buf_push", 13) == 0)) {
+                       (nl == 13 && memcmp(n, "cfrt_buf_push", 13) == 0) ||
+                       (nl == 14 && memcmp(n, "cfrt_omap_free", 14) == 0)) {
                 e->type = RS_TY_VOID;
             } else if ((nl == 12 && memcmp(n, "cfrt_buf_len", 12) == 0) ||
                        (nl == 12 && memcmp(n, "cfrt_buf_cap", 12) == 0) ||
+                       (nl == 15 && memcmp(n, "cfrt_omap_count", 15) == 0) ||
                        (nl == 15 && memcmp(n, "cfrt_utf8_count", 15) == 0)) {
                 e->type = RS_TY_USIZE;
             } else if (nl == 13 && memcmp(n, "cfrt_str_hash", 13) == 0) {

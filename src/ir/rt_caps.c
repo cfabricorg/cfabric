@@ -2027,6 +2027,16 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_MAP,
     },
+    [CF_RT_CAP_OMAP_U64_CREATE] = {
+        .name       = "cfrt_omap_u64_create",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .nparams    = 0,
+        .summary    = "Map: create an ordered u64->u64 map (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_MAP,
+    },
     [CF_RT_CAP_UTF8_COUNT] = {
         .name       = "cfrt_utf8_count",
         .ret_base   = TY_U64,

@@ -174,6 +174,7 @@ typedef enum {
     CF_RT_CAP_BUF_POP,     /* pop one element into optional output pointer */
     CF_RT_CAP_BUF_GET,     /* pointer to element at index, or NULL */
     CF_RT_CAP_BUF_PUSH_BYTES, /* append raw bytes (elem_size == 1) */
+    CF_RT_CAP_OMAP_U64_CREATE, /* ordered u64->u64 map convenience constructor */
 
     CF_RT_CAP_COUNT
 } CfRtCap;
