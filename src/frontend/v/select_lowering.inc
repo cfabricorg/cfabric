@@ -98,7 +98,7 @@ static bool select_statement(VParser *p) {
     }
     uint16_t remaining = typed_slot(p, VT_INT), cursor = typed_slot(p, VT_INT);
     if (count > 1) {
-        uint32_t offset = reserve_global_storage(VT_RUNE, 4, at);
+        uint32_t offset = reserve_global_storage(VT_U32, 4, at);
         uint16_t seed = emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, offset);
         uint16_t turn = emit(p, OP_ATOMIC_RMW, 0, MEM_U32, seed, one.wire, WIRE_NONE,
                              ATOMIC_RELAXED | (ATOMIC_RMW_ADD << ATOMIC_ORDER_BITS));

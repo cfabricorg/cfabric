@@ -47,9 +47,9 @@
  * descriptors over immutable elements stored in the creating frame. */
 enum {
     VT_VOID = TY_VOID, VT_INT = TY_I32, VT_BOOL = TY_BOOL, VT_STRING = TY_I8,
-    VT_F32 = TY_F32, VT_F64 = TY_F64, VT_USIZE = TY_U64, VT_BYTE = TY_U8, VT_RUNE = TY_U32,
+    VT_F32 = TY_F32, VT_F64 = TY_F64, VT_USIZE = TY_U64, VT_BYTE = TY_U8, VT_U32 = TY_U32,
     VT_I16 = TY_I16, VT_U16 = TY_U16, VT_I64 = TY_I64,
-    VT_C_STRING = 16, VT_POINTER, VT_NIL, VT_ERROR, VT_I8, VT_NONE, VT_THREAD,
+    VT_C_STRING = 16, VT_POINTER, VT_NIL, VT_ERROR, VT_I8, VT_NONE, VT_THREAD, VT_RUNE,
     VT_RECORD_BASE = 32, VT_ARRAY_VIEW = VT_RECORD_BASE + 1, VT_I128, VT_U128,
     VT_ALIAS_BASE = VT_RECORD_BASE + 1024,
     VT_CHANNEL_BASE = 4096, VT_RESULT_BASE = 8192, VT_POINTER_BASE = 16384, VT_CALLBACK_BASE = 32768,
@@ -773,28 +773,30 @@ static unsigned integer_width(VType type) {
     switch (type) {
     case VT_I8: case VT_BYTE: return 8;
     case VT_I16: case VT_U16: return 16;
-    case VT_INT: case VT_RUNE: return 32;
+    case VT_INT: case VT_RUNE: case VT_U32: return 32;
     case VT_I64: case VT_USIZE: return 64;
     default: return 0;
     }
 }
 
+static bool unsigned_word(VType type) { return type == VT_U32 || type == VT_RUNE; }
+
 static bool unsigned_integer(VType type) {
-    return type == VT_BYTE || type == VT_U16 || type == VT_RUNE || type == VT_USIZE;
+    return type == VT_BYTE || type == VT_U16 || unsigned_word(type) || type == VT_USIZE;
 }
 
 static VType unsigned_integer_type(VType type) {
     switch (integer_width(type)) {
     case 8: return VT_BYTE;
     case 16: return VT_U16;
-    case 32: return VT_RUNE;
+    case 32: return VT_U32;
     case 64: return VT_USIZE;
     default: return VT_VOID;
     }
 }
 
 static bool wide_integer(VType type) {
-    return type == VT_I64 || type == VT_USIZE || type == VT_RUNE;
+    return type == VT_I64 || type == VT_USIZE || unsigned_word(type);
 }
 
 static VType numeric_base(VType type) {
@@ -805,7 +807,8 @@ static VType numeric_base(VType type) {
 static bool rune_integer_pair(VType a, VType b) {
     a = numeric_base(a);
     b = numeric_base(b);
-    return (a == VT_RUNE && integer_width(b)) || (b == VT_RUNE && integer_width(a));
+    return (unsigned_word(a) && integer_width(b)) ||
+           (unsigned_word(b) && integer_width(a));
 }
 
 static bool c_integer_conversion(VType target, VType source) {
@@ -930,6 +933,7 @@ static const char *type_name(VType type) {
     case VT_I16: return "i16";
     case VT_U16: return "u16";
     case VT_I64: return "i64";
+    case VT_U32: return "u32";
     case VT_RUNE: return "rune";
     case VT_C_STRING: return "&char";
     case VT_POINTER: return "voidptr";
@@ -1194,6 +1198,12 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         value.type = type;
         return value;
     }
+    if (type == VT_RUNE || value.type == VT_RUNE) {
+        if (value.type == VT_RUNE) value.type = VT_U32;
+        value = coerce(p, type == VT_RUNE ? VT_U32 : type, value, at, explicit);
+        value.type = type;
+        return value;
+    }
     VType numeric_target = numeric_base(type), numeric_value = numeric_base(value.type);
     if (!enum_type(type) && !enum_type(value.type) &&
         (numeric_target != type || numeric_value != value.type)) {
@@ -1225,18 +1235,18 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return value;
     }
     if (type == VT_I64 && (value.type == VT_INT || narrow_integer(value.type) ||
-                          value.type == VT_RUNE || value.type == VT_USIZE)) {
+                          value.type == VT_U32 || value.type == VT_USIZE)) {
         value.type = type;
         return value;
     }
-    if (type == VT_RUNE &&
+    if (type == VT_U32 &&
         (value.type == VT_INT || narrow_integer(value.type) ||
          (explicit && (value.type == VT_I64 || value.type == VT_USIZE)))) {
         const Node *node = &g_cf.nodes[value.wire];
         if (explicit || unsigned_integer(value.type) || node->op == OP_CONST)
-            return (VValue){.type = VT_RUNE, .wire = op(p, OP_UXTW, value.wire, WIRE_NONE)};
+            return (VValue){.type = VT_U32, .wire = op(p, OP_UXTW, value.wire, WIRE_NONE)};
     }
-    if (type == VT_INT && value.type == VT_RUNE) {
+    if (type == VT_INT && value.type == VT_U32) {
         const Node *node = &g_cf.nodes[value.wire];
         if (node->op == OP_CONST && g_cf.consts[node->imm] <= INT32_MAX) {
             value.type = VT_INT;
@@ -1244,14 +1254,14 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         }
     }
     if (type == VT_INT && explicit &&
-        (value.type == VT_RUNE || value.type == VT_I64 || value.type == VT_USIZE))
+        (value.type == VT_U32 || value.type == VT_I64 || value.type == VT_USIZE))
         return (VValue){.type = VT_INT, .wire = op(p, OP_SXTW, value.wire, WIRE_NONE)};
-    if (type == VT_BYTE && value.type == VT_RUNE)
+    if (type == VT_BYTE && value.type == VT_U32)
         return normalize_register(p, (VValue){.type = VT_BYTE, .wire = value.wire});
-    if (narrow_integer(type) && (value.type == VT_INT || value.type == VT_RUNE ||
+    if (narrow_integer(type) && (value.type == VT_INT || value.type == VT_U32 ||
         (explicit && (narrow_integer(value.type) || value.type == VT_USIZE || value.type == VT_I64)))) {
         const Node *node = &g_cf.nodes[value.wire];
-        if ((value.type == VT_INT || (value.type == VT_RUNE && !explicit)) && node->op == OP_CONST) {
+        if ((value.type == VT_INT || (value.type == VT_U32 && !explicit)) && node->op == OP_CONST) {
             int64_t n = g_cf.consts[node->imm];
             if (!fits_narrow_integer(type, n, explicit))
                 cf_die(at, "V: integer literal overflows %s", type_name(type));
@@ -1297,6 +1307,7 @@ static CType abi_type(VType type) {
         type == VT_POINTER || type == VT_NIL || type == VT_ERROR || thread_type(type))
         return (CType){.base = TY_VOID, .ptr_depth = 1};
     if (type == VT_C_STRING) return (CType){.base = TY_I8, .ptr_depth = 1};
+    if (type == VT_RUNE) return (CType){.base = TY_U32};
     if (type == VT_I8) return (CType){.base = TY_I8};
     return (CType){.base = type, .ptr_depth = type == VT_STRING};
 }
@@ -1335,7 +1346,7 @@ static VValue normalize_register(VParser *p, VValue value) {
     if (type == VT_I8) value.wire = op(p, OP_SXTB, value.wire, WIRE_NONE);
     if (type == VT_I16) value.wire = op(p, OP_SXTH, value.wire, WIRE_NONE);
     if (type == VT_U16) value.wire = op(p, OP_UXTH, value.wire, WIRE_NONE);
-    if (type == VT_RUNE) value.wire = op(p, OP_UXTW, value.wire, WIRE_NONE);
+    if (unsigned_word(type)) value.wire = op(p, OP_UXTW, value.wire, WIRE_NONE);
     if (type == VT_BOOL || type == VT_BYTE) {
         unsigned mask = type == VT_BOOL ? 1 : UINT8_MAX;
         value.wire = emit(p, OP_AND_IMM, FLAG_PURE | flags(type), 0,
@@ -1395,7 +1406,7 @@ static uint8_t field_memory(VType type) {
     case VT_I8: return MEM_I8;
     case VT_I16: return MEM_I16;
     case VT_U16: return MEM_U16;
-    case VT_RUNE: return MEM_U32;
+    case VT_RUNE: case VT_U32: return MEM_U32;
     case VT_BOOL: case VT_BYTE: return MEM_U8;
     default: return MEM_I64; /* Word-sized values and borrowed pointers. */
     }
@@ -2192,7 +2203,7 @@ static VStaticValue c_integer_constant(VParser *p, VToken name) {
         if (v_probe_c_integer(files, count, name.text, &bits, &is_unsigned)) {
             int64_t integer = (int64_t)bits;
             VType type = VT_INT;
-            if (is_unsigned && bits > INT32_MAX) type = bits <= UINT32_MAX ? VT_RUNE : VT_USIZE;
+            if (is_unsigned && bits > INT32_MAX) type = bits <= UINT32_MAX ? VT_U32 : VT_USIZE;
             if (!is_unsigned && (integer < INT32_MIN || integer > INT32_MAX)) type = VT_I64;
             VStaticValue value = {.type = type, .value.integer = integer};
             VCIntegerConstant *data = V_RESERVE(c_integer_constants, c_integer_constants.count + 1, name.line, "V: cannot collect C integer constants");
@@ -2220,7 +2231,7 @@ static void register_builtin_constants(void) {
         V_LIMIT(min_int, VT_INT, INT32_MIN), V_LIMIT(max_int, VT_INT, INT32_MAX),
         V_LIMIT(min_u8, VT_BYTE, 0), V_LIMIT(max_u8, VT_BYTE, UINT8_MAX),
         V_LIMIT(min_u16, VT_U16, 0), V_LIMIT(max_u16, VT_U16, UINT16_MAX),
-        V_LIMIT(min_u32, VT_RUNE, 0), V_LIMIT(max_u32, VT_RUNE, UINT32_MAX),
+        V_LIMIT(min_u32, VT_U32, 0), V_LIMIT(max_u32, VT_U32, UINT32_MAX),
         V_LIMIT(min_u64, VT_USIZE, 0), V_LIMIT(max_u64, VT_USIZE, -1),
     };
 #undef V_LIMIT
@@ -2502,10 +2513,10 @@ static VValue compare(VParser *p, uint8_t cc, VValue a, VValue b) {
 static VValue compare_integers(VParser *p, uint8_t cc, VValue a, VValue b) {
     /* A rune gives an integer literal its 32-bit unsigned representation. */
     if (rune_integer_pair(a.type, b.type)) {
-        VValue *integer = a.type == VT_RUNE ? &b : &a;
+        VValue *integer = unsigned_word(a.type) ? &b : &a;
         const Node *value = &g_cf.nodes[integer->wire];
         if (integer->type == VT_INT && value->op == OP_CONST)
-            *integer = constant(p, VT_RUNE, (uint32_t)g_cf.consts[value->imm]);
+            *integer = constant(p, VT_U32, (uint32_t)g_cf.consts[value->imm]);
     }
     if (a.type != VT_USIZE && b.type != VT_USIZE) return compare(p, cc, a, b);
 
@@ -2526,12 +2537,12 @@ static VValue compare_integers(VParser *p, uint8_t cc, VValue a, VValue b) {
 }
 
 static VValue int_op(VParser *p, uint8_t code, VValue a, VValue b) {
-    if (a.type == VT_USIZE || a.type == VT_RUNE) {
+    if (a.type == VT_USIZE || unsigned_word(a.type)) {
         if (code == OP_SDIV) code = OP_UDIV;
         if (code == OP_SMOD) code = OP_UMOD;
         if (code == OP_ASR) code = OP_LSR;
         VValue result = {.type = a.type, .wire = op(p, code, a.wire, b.wire)};
-        return a.type == VT_RUNE ? normalize_register(p, result) : result;
+        return a.type != VT_USIZE ? normalize_register(p, result) : result;
     }
     if (a.type == VT_I64) return (VValue){.type = VT_I64, .wire = op(p, code, a.wire, b.wire)};
     uint16_t input = code == OP_LSR ? op(p, OP_UXTW, a.wire, WIRE_NONE) : a.wire;
@@ -2595,6 +2606,7 @@ static VType common_numeric_type(VNumericOperand a, VNumericOperand b) {
             !(a.type == VT_INT && a.constant && a.integer >= 0)) return a.type;
         return VT_USIZE;
     }
+    if (a.type == VT_U32 || b.type == VT_U32) return VT_U32;
     if (a.type == VT_RUNE || b.type == VT_RUNE) return VT_RUNE;
     if (a.type == b.type && narrow_integer(a.type)) return a.type;
     if (narrow_integer(b.type)) {
@@ -4721,7 +4733,7 @@ static VType c_alias_type(VParser *p, VToken name) {
         /* Mach port handles are unsigned scalar names, even when vlib
          * declares the C typedefs as empty structs. */
         if (cf_str_eq(name.text, CF_STR_LIT("host_t")) || cf_str_eq(name.text, CF_STR_LIT("task_t")) ||
-            cf_str_eq(name.text, CF_STR_LIT("mach_port_t"))) return VT_RUNE;
+            cf_str_eq(name.text, CF_STR_LIT("mach_port_t"))) return VT_U32;
         if (cf_str_eq(name.text, CF_STR_LIT("vm_size_t"))) return VT_USIZE;
     }
     return cf_str_eq(name.text, CF_STR_LIT("ptrdiff_t")) ? VT_I64 : VT_VOID;
@@ -4734,8 +4746,8 @@ static VType host_c_record_type(VToken name) {
 #define V_C_FIELD(tag, member, v_type) V_C_FIELD_NAMED(#member, tag, member, v_type)
 #define V_C_INT_FIELD(tag, member) V_C_FIELD_NAMED(#member, tag, member, _Generic(((struct tag *)0)->member, \
     signed char: VT_I8, unsigned char: VT_BYTE, short: VT_I16, unsigned short: VT_U16, \
-    int: VT_INT, unsigned int: VT_RUNE, long: sizeof(long) == 8 ? VT_I64 : VT_INT, \
-    unsigned long: sizeof(unsigned long) == 8 ? VT_USIZE : VT_RUNE, \
+    int: VT_INT, unsigned int: VT_U32, long: sizeof(long) == 8 ? VT_I64 : VT_INT, \
+    unsigned long: sizeof(unsigned long) == 8 ? VT_USIZE : VT_U32, \
     long long: VT_I64, unsigned long long: VT_USIZE))
     static const VField pollfd[] = {
         V_C_FIELD(pollfd, fd, VT_INT), V_C_FIELD(pollfd, events, VT_I16), V_C_FIELD(pollfd, revents, VT_I16),
@@ -4778,7 +4790,7 @@ static VType host_c_record_type(VToken name) {
     static const VField dirent[] = { V_C_INT_FIELD(dirent, d_ino) };
 #ifdef __APPLE__
     static const VField mach_timebase_info[] = {
-        V_C_FIELD(mach_timebase_info, numer, VT_RUNE), V_C_FIELD(mach_timebase_info, denom, VT_RUNE),
+        V_C_FIELD(mach_timebase_info, numer, VT_U32), V_C_FIELD(mach_timebase_info, denom, VT_U32),
     };
 #endif
 #undef V_C_INT_FIELD
@@ -4955,6 +4967,7 @@ static VValue print_value(VParser *p, VValue value, bool newline) {
         const char *format;
         switch (value.type) {
         case VT_STRING: format = "%s"; break;
+        case VT_U32: format = newline ? "%u\n" : "%u"; break;
         case VT_INT: format = newline ? "%d\n" : "%d"; break;
         case VT_I64: format = newline ? "%" PRId64 "\n" : "%" PRId64; break;
         case VT_USIZE: format = newline ? "%" PRIu64 "\n" : "%" PRIu64; break;
@@ -5764,7 +5777,7 @@ static VType call_cast_type(VParser *p, VToken name, uint16_t module) {
     bool local = module == current_module(p);
     VType cast = local ? bound_type(p, name.text) : VT_VOID;
     if (!cast && local) cast = builtin_type(name);
-    bool builtin_cast = cast == VT_INT || cast == VT_I64 || narrow_integer(cast) || cast == VT_RUNE || cast == VT_USIZE ||
+    bool builtin_cast = cast == VT_INT || cast == VT_I64 || narrow_integer(cast) || unsigned_word(cast) || cast == VT_USIZE ||
                         cast == VT_POINTER || cast == VT_C_STRING || byte_pointer(cast) ||
                         cast == VT_STRING || cast == VT_BOOL || cast == VT_ERROR || floating(cast);
     if (!builtin_cast && !cast)
@@ -6130,18 +6143,18 @@ static VValue foreign_intrinsic(VParser *p, const VForeign *function, const VVal
     }
     if (function->count != 1 || function->result != VT_INT) return (VValue){0};
     static const struct { CfStr name; uint8_t operation; VType input; } builtins[] = {
-        {CF_STR_INIT("__builtin_clz"), OP_CLZ, VT_RUNE},
+        {CF_STR_INIT("__builtin_clz"), OP_CLZ, VT_U32},
         {CF_STR_INIT("__builtin_clzll"), OP_CLZ, VT_USIZE},
-        {CF_STR_INIT("__builtin_ctz"), OP_CTZ, VT_RUNE},
+        {CF_STR_INIT("__builtin_ctz"), OP_CTZ, VT_U32},
         {CF_STR_INIT("__builtin_ctzll"), OP_CTZ, VT_USIZE},
-        {CF_STR_INIT("__builtin_popcount"), OP_POPCNT, VT_RUNE},
+        {CF_STR_INIT("__builtin_popcount"), OP_POPCNT, VT_U32},
         {CF_STR_INIT("__builtin_popcountll"), OP_POPCNT, VT_USIZE},
     };
     for (size_t i = 0; i < sizeof(builtins) / sizeof(*builtins); i++) {
         if (underlying(args[0].type) != builtins[i].input || !cf_str_eq(function->name, builtins[i].name))
             continue;
         uint16_t count = op(p, builtins[i].operation, args[0].wire, WIRE_NONE);
-        if (builtins[i].operation == OP_CLZ && builtins[i].input == VT_RUNE)
+        if (builtins[i].operation == OP_CLZ && builtins[i].input == VT_U32)
             count = op(p, OP_SUB, count, constant(p, VT_INT, 32).wire);
         return (VValue){.type = VT_INT, .wire = count};
     }
@@ -6196,7 +6209,7 @@ static int64_t signed_integer_literal(VToken tok, bool negative, VType type) {
         if (s[1] == 'b' || s[1] == 'B') base = 2;
         if (base != 10) s += 2;
     }
-    uint64_t value = 0, limit = type == VT_USIZE ? UINT64_MAX : type == VT_RUNE ? UINT32_MAX
+    uint64_t value = 0, limit = type == VT_USIZE ? UINT64_MAX : unsigned_word(type) ? UINT32_MAX
         : (uint64_t)(type == VT_I64 ? INT64_MAX : INT32_MAX) + negative;
     bool digit = false;
     for (; s < end; s++) {
@@ -6211,7 +6224,7 @@ static int64_t signed_integer_literal(VToken tok, bool negative, VType type) {
     }
     if (!digit) cf_die(tok.line, "V: invalid integer literal");
     uint64_t bits = negative ? 0 - value : value;
-    if (type == VT_RUNE) return (uint32_t)bits;
+    if (unsigned_word(type)) return (uint32_t)bits;
     int64_t result;
     memcpy(&result, &bits, sizeof(result));
     return result;
@@ -6308,7 +6321,7 @@ static VValue operand(VParser *p) {
         v_advance(&p->lex);
         if (take(p, '(')) return parse_typeof_name(p, tok.line);
         VType type = reflected_type_argument(p);
-        if (cf_str_eq(tok.text, CF_STR_LIT("sizeof"))) return constant(p, VT_RUNE, v_type_size(p, type, tok.line));
+        if (cf_str_eq(tok.text, CF_STR_LIT("sizeof"))) return constant(p, VT_U32, v_type_size(p, type, tok.line));
         if (cf_str_eq(tok.text, CF_STR_LIT("isreftype"))) return constant(p, VT_BOOL, pointer_type(type));
         if (!take(p, '.')) return type_name_value(p, type, tok.line);
         return reflected_property(p, type, expect(p, V_NAME, "a typeof property"));
@@ -7694,7 +7707,7 @@ static VValue flag_method_call(VParser *p, VValue receiver, VType type, VFlagMet
 
 static int32_t reflected_type_id(const VField *field) {
     if (field->type == VT_INT && cf_str_eq(field->name, CF_STR_LIT("i32"))) return -1;
-    if (field->type == VT_RUNE && cf_str_eq(field->name, CF_STR_LIT("u32"))) return -2;
+    if (field->type == VT_U32 && cf_str_eq(field->name, CF_STR_LIT("u32"))) return -2;
     return (int32_t)field->type;
 }
 
@@ -8979,9 +8992,9 @@ static VValue expression(VParser *p, int min_prec) {
                 ? lhs.type : numeric_width(lhs, rhs);
             bool mixed_word = integer_width(lhs.type) && integer_width(rhs.type) &&
                               (lhs.type == VT_USIZE || rhs.type == VT_USIZE);
-            lhs = coerce(p, type, lhs, tok.line, mixed_word || (type == VT_RUNE && integer_width(lhs.type)));
+            lhs = coerce(p, type, lhs, tok.line, mixed_word || (unsigned_word(type) && integer_width(lhs.type)));
             if (!shift || !integer_width(rhs.type))
-                rhs = coerce(p, type, rhs, tok.line, mixed_word || (type == VT_RUNE && integer_width(rhs.type)));
+                rhs = coerce(p, type, rhs, tok.line, mixed_word || (unsigned_word(type) && integer_width(rhs.type)));
             lhs = numeric_op(p, arith_op(tok.kind), lhs, rhs, tok.line);
         }
     }
@@ -9567,7 +9580,7 @@ static VValue updated_value(VParser *p, VValue before, VValue value, uint8_t ari
     value.type = numeric_base(value.type);
     bool shift = arithmetic == OP_SHL || arithmetic == OP_ASR || arithmetic == OP_LSR;
     if (!shift || !integer_width(before.type) || !integer_width(value.type)) {
-        value = coerce(p, before.type, value, at, before.type == VT_RUNE && integer_width(value.type));
+        value = coerce(p, before.type, value, at, unsigned_word(before.type) && integer_width(value.type));
         if (!floating(value.type) && !integer_width(value.type) && value.type != array_flags_type)
             require_type(at, VT_INT, value);
     }
@@ -11915,7 +11928,7 @@ static VType builtin_type(VToken name) {
         {CF_STR_INIT("i16"), VT_I16}, {CF_STR_INIT("u16"), VT_U16},
         {CF_STR_INIT("i64"), VT_I64}, {CF_STR_INIT("isize"), VT_I64},
         {CF_STR_INIT("i128"), VT_I128}, {CF_STR_INIT("u128"), VT_U128},
-        {CF_STR_INIT("rune"), VT_RUNE}, {CF_STR_INIT("u32"), VT_RUNE},
+        {CF_STR_INIT("rune"), VT_RUNE}, {CF_STR_INIT("u32"), VT_U32},
         {CF_STR_INIT("f32"), VT_F32},
         {CF_STR_INIT("f64"), VT_F64}, {CF_STR_INIT("uint"), VT_USIZE},
         {CF_STR_INIT("usize"), VT_USIZE}, {CF_STR_INIT("u64"), VT_USIZE}, {CF_STR_INIT("voidptr"), VT_POINTER},
@@ -12193,7 +12206,7 @@ static VType parse_type(VParser *p) {
 
 static bool c_abi_scalar(VType type) {
     return type == VT_VOID || type == VT_INT || type == VT_I64 || type == VT_BOOL ||
-           type == VT_USIZE || narrow_integer(type) || type == VT_RUNE || floating(type);
+           type == VT_USIZE || narrow_integer(type) || unsigned_word(type) || floating(type);
 }
 
 static bool c_callback_component(VType type) {
@@ -12601,7 +12614,7 @@ static VStaticValue parse_sizeof(VParser *p, int at) {
         g_cf.str_used = previous;
         v_advance(&p->lex);
         expect(p, ')', "')' after sizeof operand");
-        return (VStaticValue){.type = VT_RUNE, .value.integer = size};
+        return (VStaticValue){.type = VT_U32, .value.integer = size};
     }
     bool wrapped = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("typeof")) && peek(p) == '(';
     if (wrapped) {
@@ -12614,7 +12627,7 @@ static VStaticValue parse_sizeof(VParser *p, int at) {
     else type = parse_type(p);
     if (wrapped) expect(p, ')', "')' after typeof operand");
     expect(p, ')', "')' after sizeof operand");
-    return (VStaticValue){.type = VT_RUNE, .value.integer = v_type_size(p, type, at)};
+    return (VStaticValue){.type = VT_U32, .value.integer = v_type_size(p, type, at)};
 }
 
 static VStaticValue parse_offsetof(VParser *p, int at) {
@@ -12632,7 +12645,7 @@ static VStaticValue parse_offsetof(VParser *p, int at) {
     const VRecord *owner = select_field(record, member, &field);
     if (!owner) cf_die(at, "V: unknown field '%.*s' of '%s'", CF_STR_FMT(member.text), record->name);
     check_field_access(p, owner, &field, at);
-    return (VStaticValue){.type = VT_RUNE, .value.integer = field.offset};
+    return (VStaticValue){.type = VT_U32, .value.integer = field.offset};
 }
 
 static void register_alias(VParser *p, bool public) {
@@ -12729,7 +12742,7 @@ static void register_builtin_enums(VParser *p) {
     type = register_named_type(p, name, true, V_BUILTIN_NAMESPACE);
     type->flag_enum = true;
     array_flags_type = VT_ALIAS_BASE + named_types.count - 1;
-    type->base = VT_RUNE;
+    type->base = VT_U32;
     type->enum_first = enum_members.count;
     type->enum_count = sizeof(flags) / sizeof(*flags);
     type->enum_values = type->enum_count;
@@ -12740,7 +12753,7 @@ static VMemberAttributes parse_member_attributes(VParser *p, bool *required);
 
 static void register_enum(VParser *p, bool public, bool flag, bool allow_multiple, VLexer attributes) {
     VToken name = expect(p, V_NAME, "an enum name");
-    VType base = flag ? VT_RUNE : VT_INT;
+    VType base = flag ? VT_U32 : VT_INT;
     if (take(p, V_AS)) {
         VToken backing = expect(p, V_NAME, "an enum backing type");
         base = builtin_type(backing);
@@ -13661,7 +13674,7 @@ static void prepare_globals(VParser *p) {
             initial.type == VT_INT && !initial.value.integer) initial.type = base;
         if (initial.type && initial.type != base) {
             if (initial.type != VT_INT || base == VT_BOOL || c_pointer(base) ||
-                ((base == VT_USIZE || base == VT_RUNE) && initial.value.integer < 0) ||
+                ((base == VT_USIZE || base == VT_U32) && initial.value.integer < 0) ||
                 (narrow_integer(base) && !fits_narrow_integer(base, initial.value.integer, false)))
                 cf_die(global->line, "V: expected a %s global initializer", type_name(global->type));
             initial = cast_static_value(initial, base, global->line);
@@ -14111,7 +14124,7 @@ static void lower_function(VParser *p, uint32_t id) {
         }
         VValue value = read_slot(p, type, index);
         if (callback_type(type) && !p->core->is_static) (void)foreign_callback_value(p, value);
-        if (base == VT_INT || base == VT_BOOL || narrow_integer(base) || base == VT_RUNE) {
+        if (base == VT_INT || base == VT_BOOL || narrow_integer(base) || unsigned_word(base)) {
             value = normalize_register(p, value);
             write_slot(p, index, value);
         }

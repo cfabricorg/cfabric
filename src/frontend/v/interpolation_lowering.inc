@@ -433,6 +433,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     }
     if (callback_type(value.type)) value = callback_string(p, value.type, at);
     value.type = underlying(value.type);
+    if (value.type == VT_RUNE && !spec.conversion) value = display_rune(p, value);
     if (value.type == VT_ERROR) value = error_string(p, value, at);
     if (value.type == VT_BOOL) value = bool_string(p, value);
     if (spec.conversion == 'b' || spec.conversion == 'x' || spec.conversion == 'X') {
@@ -470,7 +471,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     switch (value.type) {
     case VT_STRING: conversion = "s"; break;
     case VT_INT: conversion = "d"; break;
-    case VT_RUNE: conversion = "u"; break;
+    case VT_RUNE: case VT_U32: conversion = "u"; break;
     case VT_I64: conversion = "lld"; break;
     case VT_USIZE: conversion = "llu"; break;
     case VT_POINTER: conversion = "p"; break;

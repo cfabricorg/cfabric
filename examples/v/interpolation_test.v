@@ -186,3 +186,12 @@ fn test_interpolate_references() {
 	empty := unsafe { []&int{len: 2} }
 	assert '${empty}' == '[nil, nil]'
 }
+
+fn test_rune_and_u32_formatting() {
+	r := `λ`
+	n := u32(955)
+	assert '${r} ${n} ${[r]} ${[n]}' == 'λ 955 [`λ`] [955]'
+	assert '${r + 1} ${n + 1}' == 'μ 956'
+	assert typeof(r).name == 'rune'
+	assert typeof(n).name == 'u32'
+}

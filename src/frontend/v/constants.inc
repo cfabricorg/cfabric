@@ -94,11 +94,11 @@ static void register_field_default(VParser *p, VField *field) {
     } else if (type == VT_RUNE && !negative && !positive && take(p, V_RUNE)) {
         field->initial.integer = v_rune_value(value);
     } else if ((type == VT_INT || type == VT_I64 || type == VT_USIZE ||
-               narrow_integer(type) || type == VT_RUNE || floating(type)) &&
+               narrow_integer(type) || type == VT_RUNE || type == VT_U32 || floating(type)) &&
                take(p, V_INTEGER)) {
         int64_t integer = signed_integer_literal(value, negative, type);
         if (type == VT_USIZE && negative && integer != 0) cf_die(value.line, "V: negative usize default");
-        if (type == VT_RUNE && integer < 0) cf_die(value.line, "V: negative rune default");
+        if (type == VT_U32 && integer < 0) cf_die(value.line, "V: negative unsigned default");
         if (narrow_integer(type) && !fits_narrow_integer(type, integer, false))
             cf_die(value.line, "V: integer default overflows %s", type_name(type));
         if (floating(type)) field->initial.real = (double)integer;
@@ -118,11 +118,11 @@ static void register_field_default(VParser *p, VField *field) {
         p->lex = start;
         VStaticValue initial = parse_static_value(p, field->name);
         if (initial.type != type && initial.type != field->type) {
-            bool integer = initial.type == VT_INT || initial.type == VT_RUNE;
+            bool integer = initial.type == VT_INT || initial.type == VT_RUNE || initial.type == VT_U32;
             bool fits = integer && (type == VT_I64 || (type == VT_INT && initial.value.integer <= INT32_MAX) ||
                 (narrow_integer(type) &&
                 fits_narrow_integer(type, initial.value.integer, false)) ||
-                ((type == VT_RUNE || type == VT_USIZE) && initial.value.integer >= 0));
+                ((type == VT_RUNE || type == VT_U32 || type == VT_USIZE) && initial.value.integer >= 0));
             if (!fits && !(floating(type) && (initial.type == VT_INT || floating(initial.type))))
                 cf_die(value.line, "V: expected a %s constant as a struct field default", type_name(field->type));
             initial = cast_static_value(initial, type, value.line);
@@ -208,7 +208,7 @@ static VStaticValue fold_integer(VStaticValue left, VStaticValue right, VToken o
 
 static VType constant_cast_type(VToken token) {
     VType type = builtin_type(token);
-    return type == VT_INT || type == VT_I64 || narrow_integer(type) || type == VT_RUNE || type == VT_USIZE ||
+    return type == VT_INT || type == VT_I64 || narrow_integer(type) || type == VT_RUNE || type == VT_U32 || type == VT_USIZE ||
         floating(type) ? type : VT_VOID;
 }
 
@@ -266,14 +266,14 @@ static VStaticValue coerce_static_element(VStaticValue value, VType type, int at
         value.type = type;
         return value;
     }
-    if (value.type == VT_INT || value.type == VT_RUNE) {
+    if (value.type == VT_INT || value.type == VT_RUNE || value.type == VT_U32) {
         int64_t number = value.value.integer;
         if (narrow_integer(type)) {
             if (!fits_narrow_integer(type, number, false))
                 cf_die(at, "V: constant array element overflows %s", type_name(type));
             return cast_static_value(value, type, at);
         }
-        if (type == VT_INT || type == VT_I64 || ((type == VT_RUNE || type == VT_USIZE) && number >= 0) || floating(type))
+        if (type == VT_INT || type == VT_I64 || ((type == VT_RUNE || type == VT_U32 || type == VT_USIZE) && number >= 0) || floating(type))
             return cast_static_value(value, type, at);
     }
     if (type == VT_F32 && value.type == VT_F64) return cast_static_value(value, type, at);
@@ -590,7 +590,7 @@ static VStaticValue cast_static_value(VStaticValue value, VType type, int at) {
         n = narrow_integer_value(type, n);
     }
     switch (type) {
-    case VT_RUNE: n = (uint32_t)n; break;
+    case VT_RUNE: case VT_U32: n = (uint32_t)n; break;
     case VT_INT: n = (int32_t)n; break;
     }
     return (VStaticValue){.type = type, .value.integer = n};
@@ -655,7 +655,7 @@ static VStaticValue parse_define_value(VParser *p, int at) {
         result = negative ? -result : result;
         value.value.real = value.type == VT_F32 ? (float)result : result;
     } else {
-        VType wide = value.type == VT_USIZE || value.type == VT_RUNE ? value.type : VT_I64;
+        VType wide = value.type == VT_USIZE || value.type == VT_U32 ? value.type : VT_I64;
         int64_t result = signed_integer_literal(number, negative, wide);
         if ((negative && unsigned_integer(value.type)) ||
             (narrow_integer(value.type) && !fits_narrow_integer(value.type, result, false)) ||
