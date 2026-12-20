@@ -3,6 +3,7 @@
  * Works natively on both ARM64 and x86-64 hosts with zero wrapper overhead.
  * ============================================================================ */
 #include "cfabric.h"
+#include "api_internal.h"
 #include "cfabric_ir.h"
 #include "frontend/frontend.h"
 #include "rt_core.h"
@@ -11,6 +12,7 @@
 #include <string.h>
 
 static int compile_jit(const char *source, CfLanguage language, uint32_t flags) {
+    cf_result_kind = CF_RESULT_NONE;
     if (!source) {
         strcpy(g_cf.last_err, "cfabric: NULL source string");
         return -1;
@@ -58,6 +60,7 @@ static int compile_jit(const char *source, CfLanguage language, uint32_t flags) 
         init_fn();
     }
 
+    cf_result_kind = CF_RESULT_JIT;
     return 0;
 }
 
@@ -92,6 +95,7 @@ int cf_compile_vala(const char *vala_src) {
 }
 
 int cf_compile_vala_with_profile(const char *vala_src, CfValaProfile profile) {
+    cf_result_kind = CF_RESULT_NONE;
     if (profile != CF_VALA_PROFILE_GOBJECT && profile != CF_VALA_PROFILE_POSIX) {
         strcpy(g_cf.last_err, "cfabric: invalid Vala profile");
         return -1;
@@ -108,7 +112,7 @@ int cf_compile_vala_with_profile(const char *vala_src, CfValaProfile profile) {
 }
 
 void *cf_get_fn(const char *name) {
-    if (!name || !g_cf.jit_buf) return NULL;
+    if (cf_result_kind != CF_RESULT_JIT || !name || !g_cf.jit_buf) return NULL;
     for (uint32_t i = 0; i < g_cf.core_count; i++) {
         const IPCore *core = &g_cf.cores[i];
         if (core->is_defined && !core->private_abi && strcmp(core->name, name) == 0)
@@ -125,11 +129,12 @@ void cf_set_buffer_growth(int enabled) {
 
 void cf_set_parallel_threads(int n) { cf_set_par_threads(n); }
 
-int64_t cf_compile_ns(void) { return g_cf.compile_ns; }
-int64_t cf_code_bytes(void) { return (int64_t)g_cf.jit_len; }
+int64_t cf_compile_ns(void) { return cf_result_kind == CF_RESULT_JIT ? g_cf.compile_ns : 0; }
+int64_t cf_code_bytes(void) { return cf_result_kind == CF_RESULT_JIT ? (int64_t)g_cf.jit_len : 0; }
 const char *cf_last_error(void) { return g_cf.last_err; }
 
 void cf_reset_globals(void) {
+    if (cf_result_kind == CF_RESULT_NONE) return;
     if (g_cf.jit_unit_data) {
         for (uint32_t i = 0; i < g_cf.global_count; i++) {
             const GlobalVar *global = &g_cf.globals[i];
@@ -143,11 +148,11 @@ void cf_reset_globals(void) {
     }
 }
 
-void *cf_data_arena_ptr(void) { return g_cf.jit_unit_data ? g_cf.jit_unit_data : g_cf.data_arena; }
-uint32_t cf_data_size(void) { return g_cf.data_used; }
+void *cf_data_arena_ptr(void) { return cf_result_kind == CF_RESULT_NONE ? NULL : g_cf.jit_unit_data ? g_cf.jit_unit_data : g_cf.data_arena; }
+uint32_t cf_data_size(void) { return cf_result_kind == CF_RESULT_NONE ? 0 : g_cf.data_used; }
 
 uint32_t cf_global_offset(const char *name) {
-    if (!name) return 0xFFFFFFFFu;
+    if (cf_result_kind == CF_RESULT_NONE || !name) return 0xFFFFFFFFu;
     for (uint32_t i = 0; i < g_cf.global_count; i++)
         if (strcmp(g_cf.globals[i].name, name) == 0)
             return g_cf.globals[i].data_off;

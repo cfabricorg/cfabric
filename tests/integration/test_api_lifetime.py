@@ -40,5 +40,16 @@ def test_lifetime():
     assert old() == 19 and new() == 5 and fn(lib.cf_link_entry())() == 42
 
 
+def test_failure():
+    assert lib.cf_compile(b'int partial(void){return 1;} int bad( {') == -1
+    assert not lib.cf_get_fn(b'partial') and not lib.cf_code_bytes()
+    assert link('int main(void){return 1;}', 'int bad( {') == -1
+    assert not lib.cf_link_entry() and not lib.cf_link_get_fn(b'main')
+    assert not lib.cf_link_code_size() and not lib.cf_data_size()
+    assert lib.cf_compile(b'int valid(void){return 8;}') == 0
+    assert fn(lib.cf_get_fn(b'valid'))() == 8
+
+
 if __name__ == '__main__':
     test_lifetime()
+    test_failure()

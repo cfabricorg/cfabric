@@ -9,6 +9,7 @@
  * been seen.
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "api_internal.h"
 #include "frontend/frontend.h"
 #include "rt_core.h"
 #include "util.h"
@@ -20,6 +21,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+CfResultKind cf_result_kind;
 static uint8_t *s_link_base;
 static int      s_main_off  = -1;
 static uint32_t s_link_code;
@@ -380,6 +382,10 @@ static bool is_vala_path(CfLanguage language, const char *path) {
 int cf_link_sources(CfLanguage language, const char *const *paths, int n,
                     const char *const *inc_dirs, int n_inc,
                     const char *const *defs, int n_defs, int emit_only) {
+    cf_result_kind = CF_RESULT_NONE;
+    s_link_base = NULL;
+    s_main_off = -1;
+    s_link_code = s_link_data = s_link_relocs = 0;
     g_cf.last_err[0] = '\0';
     g_cf.lib_mode  = 1;
     /* The pipeline must not inherit CLI modes (--bare-metal/--verilog); the
@@ -574,8 +580,9 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
     s_link_data   = s_parallel_linked ? s_parallel_data_used : cf_link_data_end();
     s_link_relocs = cf_link_reloc_count();
 
-    s_link_base = g_cf.jit_buf;
     if (!emit_only && g_cf.target_os != CF_OS_WINDOWS) cf_link_run_inits();
+    s_link_base = g_cf.jit_buf;
+    cf_result_kind = CF_RESULT_LINK;
     cf_link_end();
     g_cf.cli_flags = saved_cli_flags;
     free(vala_paths);
@@ -601,14 +608,14 @@ void *cf_link_entry(void) {
     return (void *)(s_link_base + s_main_off);
 }
 
-uint32_t cf_link_entry_offset(void) { return s_main_off < 0 ? UINT32_MAX : (uint32_t)s_main_off; }
+uint32_t cf_link_entry_offset(void) { return !s_link_base || s_main_off < 0 ? UINT32_MAX : (uint32_t)s_main_off; }
 
 /* Any linked symbol (function or object) by name. */
 void *cf_link_get_fn(const char *name) {
-    return cf_link_lookup(name);
+    return s_link_base && name ? cf_link_lookup(name) : NULL;
 }
 
-void cf_link_run_initializers(void) { cf_link_run_inits(); }
+void cf_link_run_initializers(void) { if (s_link_base) cf_link_run_inits(); }
 
 uint32_t cf_link_code_size(void)          { return s_link_code; }
 uint32_t cf_link_data_size(void)          { return s_link_data; }

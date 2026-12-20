@@ -1,0 +1,8 @@
+#ifndef CF_API_INTERNAL_H
+#define CF_API_INTERNAL_H
+
+/* Scratch tables are visible to API readers only after a successful build. */
+typedef enum { CF_RESULT_NONE, CF_RESULT_JIT, CF_RESULT_LINK } CfResultKind;
+extern CfResultKind cf_result_kind;
+
+#endif
