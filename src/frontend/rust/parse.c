@@ -2161,6 +2161,18 @@ static RsExpr *parse_primary(RsParser *p) {
             cur(p)->kind == RS_TOK_COLONCOLON) {
             return try_parse_core_prelude(p, tok);
         }
+        if (tok.text_len == 3 && memcmp(tok.text, "std", 3) == 0 &&
+            cur(p)->kind == RS_TOK_COLONCOLON) {
+            return try_parse_core_prelude(p, tok);
+        }
+        if (((tok.text_len == 3 && (memcmp(tok.text, "mem", 3) == 0 ||
+                                    memcmp(tok.text, "ptr", 3) == 0 ||
+                                    memcmp(tok.text, "cmp", 3) == 0)) ||
+             (tok.text_len == 6 && memcmp(tok.text, "marker", 6) == 0)) &&
+            cur(p)->kind == RS_TOK_COLONCOLON &&
+            !parse_local_shadowed(tok.text, tok.text_len)) {
+            return try_parse_core_prelude(p, tok);
+        }
         if (tok.text_len == 5 && memcmp(tok.text, "alloc", 5) == 0 &&
             cur(p)->kind == RS_TOK_COLONCOLON) {
             return try_parse_alloc_prelude(p, tok);

@@ -127,8 +127,18 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     RsArena *arena = &p->mod->arena;
     expect(p, RS_TOK_COLONCOLON);
     RsTok mod_tok = expect(p, RS_TOK_ID);
-    expect(p, RS_TOK_COLONCOLON);
-    RsTok fn_tok = expect(p, RS_TOK_ID);
+    RsTok fn_tok;
+    bool bare_mod = (core_tok.text_len == 3 && !memcmp(core_tok.text, "mem", 3)) ||
+                    (core_tok.text_len == 3 && !memcmp(core_tok.text, "ptr", 3)) ||
+                    (core_tok.text_len == 3 && !memcmp(core_tok.text, "cmp", 3)) ||
+                    (core_tok.text_len == 6 && !memcmp(core_tok.text, "marker", 6));
+    if (bare_mod && cur(p)->kind != RS_TOK_COLONCOLON) {
+        fn_tok = mod_tok;
+        mod_tok = core_tok;
+    } else {
+        expect(p, RS_TOK_COLONCOLON);
+        fn_tok = expect(p, RS_TOK_ID);
+    }
     bool is_mem = (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "mem", 3));
     bool is_ptr = (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "ptr", 3));
     bool is_cmp = (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "cmp", 3));

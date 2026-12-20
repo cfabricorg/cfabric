@@ -1809,6 +1809,24 @@ def test_struct_let_patterns_and_let_else():
     """, expect_out="23 45 -1 7 99")
 
 
+def test_std_mem_cmp_ptr_prelude_aliases():
+    run_rs("""
+        fn main() -> i32 {
+            let mut x: i32 = 10;
+            let mut y: i32 = 20;
+            let old = std::mem::replace(&mut x, 3);
+            std::mem::swap(&mut x, &mut y);
+            let z = mem::take(&mut y);
+            let m = std::cmp::min(x + old, z);
+            let n = cmp::max(m, 7);
+            let p: *const i32 = std::ptr::null::<i32>();
+            let pz = p as usize;
+            println!("{} {} {} {} {} {}", old, x, y, m, n, pz);
+            0
+        }
+    """, expect_out="10 20 0 3 7 0")
+
+
 def test_contextual_bare_option_result_variants():
     run_rs("""
         fn maybe(flag: bool) -> Option<i32> {
@@ -2918,6 +2936,7 @@ def main():
     test_macro_rules_nested_parens()
     test_derive_default_and_default_expr()
     test_contextual_bare_option_result_variants()
+    test_std_mem_cmp_ptr_prelude_aliases()
     test_struct_let_patterns_and_let_else()
     test_if_let_and_while_let_nested_struct_patterns()
     test_concat_and_repetition_macro_rules()
