@@ -170,3 +170,12 @@ fn test_recursive_display_tracks_ancestors_only() {
 	root.left = root
 	assert root.str().contains('left: &<circular>')
 }
+
+type DisplayTree = []DisplayTree | int | map[string]DisplayTree
+
+fn test_recursive_sum_display() {
+	leaf := DisplayTree(7)
+	items := DisplayTree([leaf, leaf])
+	assert items.str() == 'DisplayTree([DisplayTree(7), DisplayTree(7)])'
+	assert DisplayTree({'a': leaf}).str() == "DisplayTree({'a': DisplayTree(7)})"
+}

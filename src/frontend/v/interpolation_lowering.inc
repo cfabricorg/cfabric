@@ -625,6 +625,8 @@ static VValue interface_string(VParser *p, VValue value, VDisplayStyle style, in
     return read_slot(p, VT_STRING, result);
 }
 
+static VValue sum_string(VParser *p, VValue value, VDisplayStyle style, int at);
+
 static VValue render_record(VParser *p, VValue value, VValue parent, VValue indent, int at) {
     const VRecord *record = record_of(value.type);
     const VField previous = {.type = VT_POINTER}, object = {.type = VT_POINTER, .offset = 8};
@@ -650,6 +652,7 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
     store_field(p, frame, &tag, type);
     VDisplayStyle nested = {.parent = frame, .indent = indent};
     if (record->is_interface) return interface_string(p, value, nested, at);
+    if (record->is_sum) return sum_string(p, value, nested, at);
     nested.indent = int_op(p, OP_ADD, indent, constant(p, VT_INT, 4));
     VValue name = record->anonymous_source ? string_constant(p, record->is_union ? "union " : "struct ")
                                            : display_type_name(p, record->type, at);
@@ -743,7 +746,7 @@ static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, in
 
     bool map = map_type(value.type);
     if (!map && !array_type(value.type)) {
-        if (sum_type(value.type)) return sum_string(p, value, style, at);
+        if (sum_type(value.type)) return struct_string(p, value, style, at);
         if (tuple_type(value.type)) return tuple_string(p, value, style, at);
         if (pointer_type(value.type)) return struct_reference_string(p, value, style, at);
         return struct_string(p, value, style, at);
