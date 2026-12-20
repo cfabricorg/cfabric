@@ -192,3 +192,46 @@ fn test_optional_payload_comparison_and_iteration() {
 	}
 	assert seen == 'a'
 }
+
+type Code = string
+
+fn maybe_code(ok bool) ?string {
+	if !ok {
+		return none
+	}
+	return 'ok'
+}
+
+fn code(ok bool) ?Code {
+	return maybe_code(ok)
+}
+
+fn codes(ok bool) ![]string {
+	if !ok {
+		return error('missing')
+	}
+	return ['ok']
+}
+
+fn wrapped(ok bool) ![]Code {
+	return codes(ok)
+}
+
+fn test_alias_payload_forwarding() {
+	assert code(false) == none
+	assert code(true)? == 'ok'
+	assert wrapped(true)![0] == 'ok'
+	wrapped(false) or {
+		assert err.msg() == 'missing'
+		return
+	}
+	assert false
+}
+
+type OptionalChoice = ?int | string
+
+fn test_optional_variant_preserves_none() {
+	choice := ?OptionalChoice(?int(none))
+	assert choice != none
+	assert choice? is ?int
+}

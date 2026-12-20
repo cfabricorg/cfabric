@@ -1810,6 +1810,22 @@ static VValue pack_sum(VParser *p, VType type, VValue payload, int at) {
 
 static VValue pack_option(VParser *p, VType type, VValue payload, int at) {
     const VField *field = &record_of(type)->fields[0];
+    /* A sum may take the entire option as a variant, including none. */
+    if (option_type(payload.type) && !option_type(field->type) &&
+        !(sum_type(field->type) && sum_variant_index(record_of(field->type), payload.type, (CfStr){0}) >= 0)) {
+        const VField *source = &record_of(payload.type)->fields[0];
+        if (!source->type || !field->type) cf_die(at, "V: incompatible void option conversion");
+        VValue value = new_record(p, type);
+        VValue tag = load_field(p, payload, &sum_tag_field);
+        store_field(p, value, &sum_tag_field, tag);
+        /* The payload of none is uninitialized. Convert only on the present path. */
+        uint32_t done = label(p);
+        branch(p, OP_BRZ, tag.wire, done);
+        VValue item = coerce(p, field->type, load_field(p, payload, source), at, false);
+        store_field(p, value, field, item);
+        mark(p, done);
+        return value;
+    }
     bool present = payload.type != VT_NONE;
     if (present) payload = coerce(p, field->type, payload, at, false);
     VValue value = new_record(p, type);
@@ -10908,14 +10924,16 @@ static void return_result(VParser *p, VValue value, int at) {
     }
     if (underlying(value.type) == VT_ERROR && underlying(payload_type) != VT_ERROR) {
         store_field(p, destination, &result_error_field, value);
-    } else if (value.type == type) {
+    } else if (result_type(value.type)) {
+        if ((payload_type == VT_VOID) != (result_payload_type(value.type) == VT_VOID))
+            cf_die(at, "V: incompatible void result conversion");
         VValue error = load_field(p, value, &result_error_field);
         store_field(p, destination, &result_error_field, error);
-        if (result_payload_type(type) != VT_VOID) {
+        if (payload_type != VT_VOID) {
             uint32_t done = label(p);
             branch(p, OP_BRNZ, error.wire, done);
-            VValue payload = transfer_returned_array(p, load_result_payload(p, value));
-            store_result_payload(p, destination, payload);
+            VValue payload = coerce(p, payload_type, load_result_payload(p, value), at, false);
+            store_result_payload(p, destination, transfer_returned_array(p, payload));
             mark(p, done);
         }
     } else {

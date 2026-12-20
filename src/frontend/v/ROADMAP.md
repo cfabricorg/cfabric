@@ -73,6 +73,9 @@ message expression runs only when the assertion fails.
   comparisons with `none`, and `?` propagation to an option-returning function.
   An empty `?T{}` yields `none`. A populated struct or array initializer wraps
   the initialized value in the option.
+  Forwarding an option or result converts the successful payload to the
+  destination type and preserves `none` or the original error. A sum with
+  an explicit option variant stores that option intact.
   Pointers to options, such as `&?rune`, can read or update the option in
   place. Writes through the pointer require `unsafe`.
 - An `if value := call()` guard binds an option or result payload in the
