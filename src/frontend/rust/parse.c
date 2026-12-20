@@ -187,6 +187,30 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
                                       size_t arg_count, RsSpan span) {
     const RsStructDef *tpl = &mod->structs[tpl_sid];
     if (arg_count != tpl->type_param_count) {
+        if (arg_count < tpl->type_param_count) {
+            RsTypeKind full_args[4];
+            int full_sids[4];
+            size_t full_cargs[4] = {0};
+            bool ok_defaults = true;
+            for (size_t k = 0; k < tpl->type_param_count; k++) {
+                if (k < arg_count) {
+                    full_args[k] = args[k];
+                    full_sids[k] = arg_sids[k];
+                    if (const_args) full_cargs[k] = const_args[k];
+                } else if (tpl->type_params[k].has_default) {
+                    full_args[k] = tpl->type_params[k].default_type;
+                    full_sids[k] = tpl->type_params[k].default_sid;
+                } else {
+                    ok_defaults = false;
+                    break;
+                }
+            }
+            if (ok_defaults) {
+                return instantiate_generic_struct(mod, tpl_sid, full_args, full_sids,
+                                                  const_args ? full_cargs : NULL,
+                                                  tpl->type_param_count, span);
+            }
+        }
         cf_micro_diag_error_at(span.line, span.col,
                                "generic struct '%.*s' expects %zu type arg(s), got %zu",
                                (int)tpl->name_len, tpl->name,
@@ -3596,6 +3620,12 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
                     }
                     advance(p);
                 }
+            }
+            if (match(p, RS_TOK_EQ)) {
+                int dsid = -1;
+                out[count].default_type = parse_type(p, &dsid);
+                out[count].default_sid = dsid;
+                out[count].has_default = true;
             }
         }
         count++;

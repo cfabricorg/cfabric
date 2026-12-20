@@ -217,7 +217,21 @@ void rs_lex_next(RsLexer *lex) {
             default: ch_val = (uint64_t)(unsigned char)esc; break;
             }
         } else {
-            ch_val = (uint64_t)(unsigned char)lex_advance(lex);
+            unsigned char b0 = (unsigned char)lex_advance(lex);
+            if (!is_byte && (b0 & 0x80u)) {
+                uint64_t cp = 0;
+                int extra = 0;
+                if ((b0 & 0xE0u) == 0xC0u) { cp = b0 & 0x1Fu; extra = 1; }
+                else if ((b0 & 0xF0u) == 0xE0u) { cp = b0 & 0x0Fu; extra = 2; }
+                else if ((b0 & 0xF8u) == 0xF0u) { cp = b0 & 0x07u; extra = 3; }
+                else cp = b0;
+                for (int i = 0; i < extra && lex_peek(lex) != '\0'; i++) {
+                    cp = (cp << 6) | ((uint64_t)(unsigned char)lex_advance(lex) & 0x3Fu);
+                }
+                ch_val = cp;
+            } else {
+                ch_val = (uint64_t)b0;
+            }
         }
         if (lex_peek(lex) != '\'') {
             cf_micro_diag_error_at(tok.span.line, tok.span.col,

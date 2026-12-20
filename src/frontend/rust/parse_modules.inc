@@ -574,6 +574,9 @@ static void mg_parse_use_branch(RsModule *mod, RsLexer *lex, int module,
             madv(lex);
             return;
         }
+        if (prefix->count == 0 && mmatch(lex, RS_TOK_COLONCOLON)) {
+            continue;
+        }
         RsTok seg = mexpect_tok(lex, RS_TOK_ID, "identifier in use path");
         if (prefix->count >= RS_MG_MAX_PATH)
             cf_micro_diag_error_at(seg.span.line, seg.span.col,

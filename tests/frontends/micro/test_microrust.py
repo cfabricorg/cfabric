@@ -2361,10 +2361,12 @@ def test_unicode_char_escape():
             let a: u32 = '\\u{fe0f}';
             let b: u32 = '\\u{41}';
             let c: u32 = '\\u{00_42}';
-            println!("{} {} {}", a, b, c);
+            let d: u32 = '┌';
+            let e: u32 = '一';
+            println!("{} {} {} {} {}", a, b, c, d, e);
             0
         }
-    """, expect_out="65039 65 66")
+    """, expect_out="65039 65 66 9484 19968")
 
 
 def test_bitflags_expansion():
@@ -2382,6 +2384,19 @@ def test_bitflags_expansion():
             0
         }
     """, expect_out="3 1 0")
+
+
+def test_default_generic_type_param():
+    run_rs("""
+        struct Wrap<T, R = ()> {
+            val: T,
+        }
+        fn main() -> i32 {
+            let w: Wrap<i32> = Wrap::<i32> { val: 42 };
+            println!("{}", w.val);
+            0
+        }
+    """, expect_out="42")
 
 
 def main():
@@ -2440,6 +2455,7 @@ def main():
     test_enum_variant_use_alias()
     test_unicode_char_escape()
     test_bitflags_expansion()
+    test_default_generic_type_param()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

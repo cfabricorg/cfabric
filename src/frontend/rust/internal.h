@@ -466,6 +466,9 @@ typedef struct {
     const char *trait_bound;
     size_t trait_bound_len;
     bool is_const;
+    bool has_default;
+    RsTypeKind default_type;
+    int default_sid;
 } RsTypeParam;
 
 typedef struct {
