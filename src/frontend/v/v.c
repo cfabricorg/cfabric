@@ -97,7 +97,7 @@ typedef struct {
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity;
+    bool slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
 
 typedef struct {
@@ -108,7 +108,7 @@ typedef struct {
     CfStr numeric_spelling;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner;
     bool shared, mutable, element_ref, borrowed_array, array_binding, addressable_record;
-    bool array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter;
+    bool array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter, local_method;
 } VLocal;
 
 typedef struct VLoop {
@@ -237,7 +237,7 @@ typedef struct {
 typedef struct {
     VType result, params[MAX_CALL_ARGS];
     VParameterMask mutable_params;
-    uint16_t c_signature;
+    uint16_t c_signature, adapter;
     uint8_t count;
     bool variadic;
 } VCallback;
@@ -1611,6 +1611,7 @@ static VField interface_method_safety(const VField *method) {
 
 typedef struct {
     int function;
+    VType receiver;
     uint32_t offset;
     unsigned depth;
     bool ambiguous;
@@ -1976,6 +1977,7 @@ static VValue local_value(VParser *p, int index) {
     }
     value.borrowed_array = local->borrowed_array && local->array_parameter;
     value.numeric_spelling = local->numeric_spelling;
+    value.local_method = local->local_method;
     value.addressable_record = local->addressable_record;
     value.shared = local->shared;
     if (local->shared) value.shared_address = read_slot(p, VT_POINTER, index).wire + 1;
@@ -2020,6 +2022,7 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
     if (cf_str_eq(name.text, CF_STR_LIT("_"))) return;
     uint16_t index = add_local(p, name, value.type, mutable);
     p->locals[index].numeric_spelling = value.numeric_spelling;
+    p->locals[index].local_method = value.local_method;
     if (underlying(value.type) == VT_STRING) {
         if (!mutable && g_cf.nodes[value.wire].op == OP_STR_ADDR)
             p->locals[index].literal_path = g_cf.nodes[value.wire].imm + 1;
@@ -5316,16 +5319,19 @@ static VType method_receiver_type(VType type) {
     return record_type(target) ? target : type;
 }
 
-static VEmbeddedMethod find_embedded_method(VParser *p, VType type, VToken name) {
+static int find_generic_function(uint16_t module, CfStr name, VType receiver, CfStr owner);
+
+static VEmbeddedMethod embedded_method(VParser *p, VType type, VToken name, bool generic) {
     VEmbeddedMethod best = {.function = -1};
     const VRecord *record = record_of(type);
     if (record->is_interface) return best;
     for (uint32_t i = 0; i < record->field_count; i++) {
         const VField *field = &record->fields[i];
         if (!field->embedded) continue;
-        int direct = find_method(p, (VValue){.type = field->type}, name, false);
-        VEmbeddedMethod method = direct >= 0 ? (VEmbeddedMethod){.function = direct} :
-                                find_embedded_method(p, field->type, name);
+        int direct = generic ? find_generic_function(method_module(field->type), name.text, field->type, (CfStr){0})
+                             : find_method(p, (VValue){.type = field->type}, name, false);
+        VEmbeddedMethod method = direct >= 0 ? (VEmbeddedMethod){.function = direct, .receiver = field->type} :
+                                embedded_method(p, field->type, name, generic);
         if (method.function < 0) continue;
         method.offset += field->offset;
         method.depth++;
@@ -5333,6 +5339,10 @@ static VEmbeddedMethod find_embedded_method(VParser *p, VType type, VToken name)
         else if (method.depth == best.depth) best.ambiguous = true;
     }
     return best;
+}
+
+static VEmbeddedMethod find_embedded_method(VParser *p, VType type, VToken name) {
+    return embedded_method(p, type, name, false);
 }
 
 static bool arithmetic_method_name(int kind) {
@@ -5693,6 +5703,18 @@ static VValue parse_callback_args(VParser *p, VValue callable, int at) {
     return invoke_v_callback(p, callable, signature.result, args, signature.count);
 }
 
+static VValue interface_method_code(VParser *p, VValue receiver, const VField *method) {
+    VValue tag = load_field(p, receiver, &sum_tag_field);
+    guard_or_panic(p, tag.wire, "cannot call a method on an empty interface");
+    if (!p->unsafe) {
+        VField safety = interface_method_safety(method);
+        VValue unsafe_call = load_field(p, receiver, &safety);
+        uint16_t valid = compare(p, CC_EQ, unsafe_call, constant(p, VT_BOOL, 0)).wire;
+        guard_or_panic(p, valid, "calling this interface implementation requires unsafe");
+    }
+    return load_field(p, receiver, method);
+}
+
 static VValue parse_interface_method(VParser *p, VValue receiver, VToken name) {
     const VRecord *interface = record_of(receiver.type);
     int index = field_index(interface, name.text);
@@ -5705,15 +5727,7 @@ static VValue parse_interface_method(VParser *p, VValue receiver, VToken name) {
     VValue args[MAX_CALL_ARGS];
     args[0] = interface_receiver(p, receiver, method);
     parse_args(p, signature.params, 1, signature.count, signature.mutable_params, signature.variadic, args);
-    VValue tag = load_field(p, receiver, &sum_tag_field);
-    guard_or_panic(p, tag.wire, "cannot call a method on an empty interface");
-    if (!p->unsafe) {
-        VField safety = interface_method_safety(method);
-        VValue unsafe_call = load_field(p, receiver, &safety);
-        uint16_t valid = compare(p, CC_EQ, unsafe_call, constant(p, VT_BOOL, 0)).wire;
-        guard_or_panic(p, valid, "calling this interface implementation requires unsafe");
-    }
-    VValue callable = load_field(p, receiver, method);
+    VValue callable = interface_method_code(p, receiver, method);
     return invoke(p, OP_CALL_IND, callable.wire, signature.result, args, signature.count);
 }
 
@@ -5727,6 +5741,31 @@ static VValue function_reference(VParser *p, int id, VToken name) {
     VType type = callback_tag(function->result, function->params, function->param_count,
                               function->mutable_params, function->variadic, name.line);
     return (VValue){.type = type, .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id)};
+}
+
+static VValue method_value(VParser *p, VValue receiver, VToken name, int id, bool reference) {
+    if (id < 0) id = find_method(p, receiver, name, false);
+    if (id < 0) {
+        VEmbeddedMethod promoted = find_embedded_method(p, receiver.type, name);
+        if (promoted.ambiguous)
+            cf_die(name.line, "V: ambiguous embedded method '%.*s'", CF_STR_FMT(name.text));
+        id = promoted.function;
+        if (id < 0) return (VValue){0};
+        VField field = {.type = functions[id].receiver, .offset = promoted.offset, .mutable = true};
+        receiver = load_field(p, receiver, &field);
+    }
+    const VFunction *method = &functions[id];
+    if (method->inactive || parameter_bit(method->shared_params, 0))
+        cf_die(name.line, "V: unsupported bound method receiver");
+    if (parameter_bit(method->mutable_params, 0)) {
+        if (!receiver.writable) cf_die(name.line, "V: method requires a mutable receiver");
+    } else if (!method->borrow_receiver) {
+        receiver = retain_record_storage(p, receiver, name.line);
+    }
+    VValue code = function_reference(p, id, name);
+    VValue callback = bind_method(p, receiver, code, name.line);
+    callback.local_method = !reference && parameter_bit(method->mutable_params, 0) && !record_of(receiver.type)->heap;
+    return callback;
 }
 
 static int find_static_method(VParser *p, uint16_t module, VToken owner, VToken name, bool generic) {
@@ -5816,6 +5855,10 @@ static VValue parse_type_member(VParser *p, uint16_t module, VToken owner) {
         }
     }
     int id = find_static_method(p, module, owner, name, generic);
+    if (id < 0 && !call) {
+        VType receiver = named_type(p, module, owner);
+        if (record_type(receiver)) id = find_method(p, (VValue){.type = receiver}, name, false);
+    }
     if (id < 0) {
         if (kind(p) == '(' && flag_enum_type(type) && cf_str_eq(name.text, CF_STR_LIT("zero"))) {
             accessible_alias(p, module, owner);
@@ -6099,6 +6142,10 @@ static VType reflected_type_argument(VParser *p) {
 
 static VValue reflected_property(VParser *p, VType type, VToken property) {
     CfStr name = property.text;
+    if (cf_str_eq(name, CF_STR_LIT("str")) && take(p, '(')) {
+        expect(p, ')', "')' after str");
+        return type_name_value(p, type, property.line);
+    }
     if (cf_str_eq(name, CF_STR_LIT("name"))) return type_name_value(p, type, property.line);
     if (cf_str_eq(name, CF_STR_LIT("idx")) || cf_str_eq(name, CF_STR_LIT("typ"))) return constant(p, VT_INT, type);
     if (cf_str_eq(name, CF_STR_LIT("unaliased_typ"))) return constant(p, VT_INT, underlying(type));
@@ -6664,6 +6711,12 @@ static VValue operand(VParser *p) {
             VType bound = bound_type(p, tok.text);
             if (bound) {
                 v_advance(&p->lex);
+                VToken method = reflected_method_selector(p, token(p));
+                if (method.kind) {
+                    v_advance(&p->lex);
+                    int id = find_method(p, (VValue){.type = bound}, method, true);
+                    return function_reference(p, id, method);
+                }
                 VToken property = expect(p, V_NAME, "a compile-time type property");
                 return reflected_property(p, bound, property);
             }
@@ -7933,6 +7986,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                                                          : "cannot dereference a nil interface reference");
             }
             value.type = target;
+            layout_record(p, record_of(target));
         }
         if (underlying(value.type) == VT_STRING && cf_str_eq(member.text, CF_STR_LIT("str"))) {
             if (take(p, '(')) {
@@ -7952,9 +8006,20 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             continue;
         }
         int method = -1;
-        if (type_application_followed_by(p->lex, '(')) {
+        if (kind(p) == '[' && (type_application_followed_by(p->lex, '(') ||
+            (record_type(value.type) && !select_field(record_of(value.type), member, &(VField){0})))) {
             int module = method_module(value.type);
             if (module >= 0) method = specialize_function(p, (uint16_t)module, member, value.type, true);
+            if (method < 0 && record_type(value.type)) {
+                VEmbeddedMethod promoted = embedded_method(p, value.type, member, true);
+                if (promoted.ambiguous)
+                    cf_die(member.line, "V: ambiguous embedded method '%.*s'", CF_STR_FMT(member.text));
+                if (promoted.function >= 0) {
+                    VField field = {.type = promoted.receiver, .offset = promoted.offset, .mutable = true};
+                    value = load_field(p, value, &field);
+                    method = specialize_function(p, method_module(value.type), member, value.type, true);
+                }
+            }
         }
         if (take(p, '(')) {
             VType dynamic = single_pointer_target(value.type);
@@ -8334,7 +8399,25 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             const VRecord *record = record_of(value.type);
             VField field;
             const VRecord *owner = select_field(record, member, &field);
-            if (!owner) cf_die(member.line, "V: unknown field '%.*s' of '%s'", CF_STR_FMT(member.text), record->name);
+            int slot = !owner && record->is_interface ? field_index(record, member.text) : -1;
+            if (slot >= 0) {
+                field = record->fields[slot];
+                if (field.mutable && !value.writable && !record_type(target))
+                    cf_die(member.line, "V: method requires a mutable receiver");
+                if (field.unsafe_call) cf_die(member.line, "V: cannot bind an unsafe interface method");
+                VValue code = interface_method_code(p, value, &field);
+                VValue data = interface_receiver(p, value, &field);
+                value = bind_method(p, data, code, member.line);
+                continue;
+            }
+            if (!owner) {
+                if (record_type(target)) value.writable = true;
+                VValue bound = method_value(p, value, member, method, record_type(target));
+                if (!bound.type)
+                    cf_die(member.line, "V: unknown field '%.*s' of '%s'", CF_STR_FMT(member.text), record->name);
+                value = bound;
+                continue;
+            }
             check_reflected_field_access(p, owner, &field, reflected, member.line);
             if (owner->is_union && !p->unsafe) {
                 warning_prefix(p, member.line);
@@ -8438,6 +8521,11 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
             value.type = reference;
             return value;
         }
+    }
+    if (alias_type(target) && record_type(target) && underlying(target) == underlying(value.type)) {
+        VValue storage = retain_record_storage(p, value, at);
+        storage.type = reference;
+        return storage;
     }
     if (!interface_type(target) || value.type == reference || value.type == VT_NIL)
         return coerce(p, reference, value, at, true);
@@ -10910,6 +10998,8 @@ static void return_statement(VParser *p, int at) {
             return;
         }
         value = coerce(p, p->result_type, tuple_expression(p, p->result_type, at), at, false);
+        if (callback_type(value.type) && value.local_method)
+            cf_die(at, "V: a method value with a mutable local receiver cannot escape its call site");
         if (callback_type(value.type) && !p->core->is_static) value = foreign_callback_value(p, value);
         const VFunction *function = &functions[p->core - g_cf.cores];
         if (underlying(value.type) == VT_STRING &&
@@ -13733,19 +13823,38 @@ static VType option_tag(VParser *p, VType payload, int at) {
 
 #include "declarations.inc"
 
+/* A method value can keep the address of its receiver. Mark candidate
+ * locals before allocating their storage, just as for an explicit &. */
+static bool borrows_method_receiver(VLexer path) {
+    if (path.token.kind != '.') return false;
+    v_advance(&path);
+    VToken member = path.token;
+    if (member.kind != V_NAME) return false;
+    v_advance(&path);
+    if (path.token.kind == '(') return false;
+    for (uint16_t link = function_heads[cf_str_hash(member.text) % MAX_CORES]; link; link = function_next[link - 1]) {
+        const VFunction *fn = &functions[link - 1];
+        if (fn->receiver && cf_str_eq(member.text, fn->name) &&
+            (fn->borrow_receiver || parameter_bit(fn->mutable_params, 0))) return true;
+    }
+    return false;
+}
+
 static unsigned inspect_function_body(VLexer lex, const char *expression_end) {
     unsigned depth = 0, count = 0;
     addressed_names.count = 0;
     do {
         if (lex.token.kind == '{') depth++;
         if (lex.token.kind == '}') depth--;
+        VToken previous = lex.token;
         bool defer = lex.token.kind == V_DEFER;
         bool address = lex.token.kind == '&', mut_argument = lex.token.kind == V_MUT;
         v_advance(&lex);
         if (defer && lex.token.kind == '(') count++;
-        if (address || (mut_argument && lex.token.kind == V_NAME)) {
+        bool receiver = previous.kind == V_NAME && borrows_method_receiver(lex);
+        if (receiver || address || (mut_argument && lex.token.kind == V_NAME)) {
             VLexer after = lex;
-            VToken name = lex.token;
+            VToken name = receiver ? previous : lex.token;
             bool field = false;
             bool direct = false;
             if (address) {
@@ -13756,7 +13865,7 @@ static unsigned inspect_function_body(VLexer lex, const char *expression_end) {
                 }
                 if (!scan_address_path(&after, &name, &field, 0)) continue;
                 if (!field && lex.token.kind == '(') continue;
-            } else {
+            } else if (!receiver) {
                 v_advance(&after);
                 if (after.token.kind != ')' && after.token.kind != ',') continue;
             }

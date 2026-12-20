@@ -673,6 +673,26 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         const VConstant *value = unqualified_constant(p, name, imported);
         if (value) type = inference_constant_operand(p, value, argument, operand);
     } else if (type) {
+        VType receiver = method_receiver_type(type);
+        if (record_type(receiver) && argument->token.kind == '.') {
+            VLexer after = *argument;
+            v_advance(&after);
+            VToken member = after.token;
+            v_advance(&after);
+            if (member.kind == V_NAME && after.token.kind != '(' && after.token.kind != '[' &&
+                !select_field(record_of(receiver), member, &(VField){0})) {
+                int module = method_module(receiver);
+                int id = module < 0 ? -1 : find_function(p, module, member.text, receiver);
+                if (id < 0 && module >= 0) id = specialize_interface_method(p, module, member.text, receiver);
+                if (id >= 0) {
+                    const VFunction *fn = &functions[id];
+                    VType full = callback_tag(fn->result, fn->params, fn->param_count, fn->mutable_params,
+                                              fn->variadic, member.line);
+                    *argument = after;
+                    return bound_callback_type(*callback_of(full), member.line);
+                }
+            }
+        }
         type = path_value_type(p, type, argument, true);
     }
     if (type && (argument->token.kind == '!' || argument->token.kind == '?'))
@@ -1150,8 +1170,15 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
         int index = parameter.token.kind == V_NAME ? parameter_index(&bindings->params, parameter.token.text) : -1;
         VLexer pattern = parameter;
         v_advance(&parameter);
-        int nested = parameter.token.kind == '[' && pattern.token.kind == V_NAME
-            ? find_generic_record(generic->module, pattern.token.text) : -1;
+        int pattern_module = generic->module;
+        if (parameter.token.kind == '.' && pattern.token.kind == V_NAME) {
+            pattern_module = v_find_import(&p->program->files[generic->file], pattern.token.text, false);
+            v_advance(&parameter);
+            pattern = parameter;
+            v_advance(&parameter);
+        }
+        int nested = parameter.token.kind == '[' && pattern.token.kind == V_NAME && pattern_module >= 0
+            ? find_generic_record((uint16_t)pattern_module, pattern.token.text) : -1;
         if (parameter.token.kind != ',' && parameter.token.kind != ')') index = -1;
         while (parameter.token.kind && parameter.token.kind != ',' && parameter.token.kind != ')') {
             if (parameter.token.kind == '[') v_skip_group(&parameter, '[');
@@ -1340,7 +1367,12 @@ static int specialize_qualified_function(VParser *p, uint16_t module, VToken nam
     if (!bind_receiver_types(receiver, generic, &bindings))
         cf_die(name.line, "V: generic method requires a specialized receiver");
     if (explicit_types) {
-        parse_type_arguments(p, &bindings, generic->receiver_params);
+        if (generic->receiver_params && generic->receiver_params == bindings.params.count) {
+            VTypeBindings explicit = {.params = generic->type_params};
+            parse_type_arguments(p, &explicit, 0);
+            if (memcmp(explicit.types, bindings.types, bindings.params.count * sizeof(*bindings.types)))
+                cf_die(name.line, "V: explicit type arguments do not match the receiver");
+        } else parse_type_arguments(p, &bindings, generic->receiver_params);
     } else if (generic->receiver_params < bindings.params.count) {
         VLexer argument = p->lex;
         if (owner.len && argument.token.kind == '(') v_advance(&argument);

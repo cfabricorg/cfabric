@@ -2978,6 +2978,17 @@ fn identity[T Number](value T) T { return value }
 
 
 def test_comparison_methods():
+    escaping = """
+struct Counter { mut: n int }
+fn (mut c Counter) bump() int { c.n++ return c.n }
+fn get() fn () int {
+    mut c := Counter{2}
+    return c.bump
+}
+fn main() { _ = get() }
+"""
+    failed = run(CFABRIC, "--lang=v", "-e", escaping, check=False)
+    assert failed.returncode and "mutable local receiver cannot escape" in failed.stderr, failed
     source = EXAMPLES / "comparison_methods_test.v"
     for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
         run(CFABRIC, source, env=env)

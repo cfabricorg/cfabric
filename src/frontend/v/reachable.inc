@@ -49,7 +49,7 @@ static void lower_reachable_bodies(VParser *p, uint32_t definitions) {
             }
         }
     }
-    size_t workers = 0, helpers = 0;
+    size_t workers = 0, helpers = 0, adapters = 0;
     for (uint32_t i = 0;; i++) {
         while (i == queue.count) {
             if (helpers < record_helpers.count)
@@ -60,7 +60,11 @@ static void lower_reachable_bodies(VParser *p, uint32_t definitions) {
                 lower_string_helper(p, p->string_alloc_core);
             else if (p->literal_size_core >= 0 && !g_cf.cores[p->literal_size_core].is_defined)
                 lower_string_helper(p, p->literal_size_core);
-            else return;
+            else if (adapters < callbacks.count) {
+                const VCallback *signature = &callbacks.data[adapters++];
+                if (!signature->adapter) continue;
+                lower_method_adapter(p, signature);
+            } else return;
             queue_called_bodies(&queue, p->core);
             save_native_batch(p, false);
         }

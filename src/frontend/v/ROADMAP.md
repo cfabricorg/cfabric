@@ -513,8 +513,13 @@ range. See `examples/v/comptime_types_test.v`.
 Platform conditions and C directives recognize the OS names used by module
 file selection, including `dragonfly`, `termux`, and `solaris`. Each
 condition evaluates against the compilation target.
-Function values can reference named functions and function literals. A
-capturing literal snapshots its variables into application-owned storage.
+Function values can reference named functions, function literals, and
+methods. A method value such as `gauge.read` captures the receiver once.
+Value receivers keep a copy. Reference and mutable receivers use the
+original storage. Interface method values keep the concrete receiver
+and its method, including the offset of an embedded receiver.
+An unbound method such as `Gauge.read` takes the receiver as its first
+argument. A capturing literal snapshots its variables into application-owned storage.
 A `mut` capture can change its private value across calls. Native callback
 signatures preserve `mut` parameters and require matching `mut` arguments
 at the call site. C callbacks use noncapturing functions. Function-valued

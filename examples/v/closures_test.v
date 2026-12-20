@@ -83,3 +83,57 @@ fn test_typeof_closure_signature() {
 	value, ok := add_three(4)
 	assert value == 7 && ok
 }
+
+struct Gauge {
+mut:
+	level int
+}
+
+fn (g Gauge) read() int {
+	return g.level
+}
+
+fn (g &Gauge) scale(by f64) f64 {
+	return g.level * by
+}
+
+fn (mut g Gauge) add(delta int) {
+	g.level += delta
+}
+
+fn (g Gauge) items[T](item T) []T {
+	return []T{len: g.level, init: item}
+}
+
+fn (g Gauge) copy_to(mut dest Gauge) {
+	dest.level = g.level
+}
+
+interface Reader {
+	read() int
+}
+
+fn saved_read(r Reader) fn () int {
+	return r.read
+}
+
+fn test_bound_method_receivers() {
+	mut gauge := &Gauge{2}
+	read := gauge.read
+	scale := gauge.scale
+	add := gauge.add
+	items := gauge.items[int]
+	assign := gauge.copy_to
+	add(5)
+	assert read() == 2
+	unbound := Gauge.read
+	assert unbound(*gauge) == 7
+	assert gauge.level == 7
+	assert scale(1.5) == 10.5
+	assert items(3) == [3, 3]
+	mut dest := Gauge{}
+	assign(mut dest)
+	assert dest.level == 2
+	f := saved_read(gauge)
+	assert f() == 7
+}
