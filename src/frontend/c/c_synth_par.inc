@@ -15,6 +15,38 @@
  * ============================================================================ */
 #include "dependence.h"
 
+static uint32_t for_clause_end(uint32_t p, uint16_t delimiter) {
+    unsigned depth = 0;
+    for (;; p++) {
+        uint16_t k = g_cf.tokens[p].kind;
+        if (k == TOK_EOF || (!depth && k == delimiter)) return p;
+        if (k == TOK_LPAREN || k == TOK_LBRACK) depth++;
+        if (depth && (k == TOK_RPAREN || k == TOK_RBRACK)) depth--;
+    }
+}
+
+/* Also recognize j = i + K inside a fully unrolled outer loop. */
+static bool for_constant_init(uint32_t start, uint32_t end, CfStr iv, int64_t *value) {
+    if (end < start + 4) return false;
+    const Token *t = &g_cf.tokens[end-2];
+    if (t->kind != TOK_INT) return false;
+    int64_t base = 0;
+    bool minus = t[-1].kind == TOK_MINUS;
+    if (minus || t[-1].kind == TOK_PLUS) {
+        if (end < start + 5) return false;
+        if (t[-2].kind == TOK_IDENT) {
+            if (end < start + 6) return false;
+            int id = cf_synth_find_local(tok_name(t-2));
+            if (id < 0 || !slot_const_value(s_locals[id].slot, &base)) return false;
+            t--;
+        }
+        t--;
+    }
+    if (t[-1].kind != TOK_ASSIGN || !tok_is_ident_eq(t-2, iv)) return false;
+    int64_t k = g_cf.tokens[end-2].val;
+    return minus ? !__builtin_sub_overflow(base, k, value) : !__builtin_add_overflow(base, k, value);
+}
+
 #define CF_PAR_MAX_SITES 16
 #define CF_PAR_MAX_CAPS  12
 #define CF_PAR_CHUNKS    32
