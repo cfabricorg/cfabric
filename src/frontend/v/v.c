@@ -1971,7 +1971,7 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
     if (mutable && map_type(value.type) && !retain_local_record(value.type, addressed)) {
         value = transfer_array_value(p, value, p->array_scope);
         p->array_scope_used = true;
-    } else if (addressed && addressed->direct && array_type(value.type) &&
+    } else if (addressed && addressed->explicit_address && !addressed->field && array_type(value.type) &&
                !array_of(value.type).length && has_runtime()) {
         /* The header itself may escape. Give each binding its own address
          * and use its owner for subsequent growth and replacement. */
@@ -1985,7 +1985,12 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
         value = binding;
     } else if (array_type(value.type)) {
         VArrayType array = array_of(value.type);
-        value = array.length ? snapshot_fixed_array(p, value) : snapshot_array_value(p, value);
+        if (array.length && addressed && addressed->explicit_address && has_runtime()) {
+            value = transfer_array_value(p, value, application_allocations(p, name.line));
+            p->locals[index].stable_record = true;
+        } else {
+            value = array.length ? snapshot_fixed_array(p, value) : snapshot_array_value(p, value);
+        }
         if (addressed && addressed->field && !array.length && !pointer_type(array.element))
             value = transfer_array_value(p, value, application_allocations(p, name.line));
     } else if (record_type(value.type)) {
@@ -7245,8 +7250,9 @@ static VValue variable_address(VParser *p, int at) {
         bool short_argument = p->short_record_argument && p->pointer_argument_depth == p->depth &&
                               p->expected_record_reference == underlying(value.type) &&
                               (kind(p) == ',' || kind(p) == ')');
-        bool existing_reference = indexed ? p->locals[local].array_parameter || fixed_argument
-                                          : p->locals[local].borrowed_array || value.addressable_record || short_argument;
+        bool existing_reference = value.stable_record || p->locals[local].borrowed_array ||
+                                  (indexed ? p->locals[local].array_parameter || fixed_argument
+                                          : value.addressable_record || short_argument);
         if ((!p->unsafe && !existing_reference) || (!record_type(value.type) && !array_type(value.type)))
             cf_die(at, "V: taking a local struct or array address requires unsafe");
         if (take(p, '[')) return array_element_reference(p, value, at);
@@ -7262,8 +7268,9 @@ static VValue variable_address(VParser *p, int at) {
         address.type = typed_pointer_tag(global->type, 1, at);
         return address;
     }
-    if (!p->unsafe) cf_die(at, "V: taking a global or constant address requires unsafe");
     if (!global) {
+        int function = find_function(p, current_module(p), name.text, VT_VOID);
+        if (function >= 0) return function_reference(p, function, name);
         int imported = v_find_import(&p->program->files[p->file], name.text, true);
         const VConstant *value = unqualified_constant(p, name, imported);
         if (value && value->aliased_constant) value = &constants.data[value->aliased_constant - 1];
@@ -7281,8 +7288,8 @@ static VValue variable_address(VParser *p, int at) {
                             .wire = offset_elements(p, data.wire, index, element)};
         }
         if (value && kind(p) != '[' && kind(p) != '.' &&
-            runtime_constant(value) && record_type(value->type) && !borrows_array(value->type)) {
-            VValue address = constant_value(p, value);
+            runtime_constant(value) && record_type(value->type)) {
+            VValue address = call(p, OP_CORE_CALL, value->getter, value->type, NULL, 0, 0);
             address.type = typed_pointer_tag(value->type, 1, at);
             return address;
         }
@@ -7295,9 +7302,7 @@ static VValue variable_address(VParser *p, int at) {
     VValue length = array_length(p, array);
     guard_or_panic(p, subscript_in_bounds(p, index, length), "global array index out of range");
     VArrayType type = array_of(global->type);
-    const char *target = type.element == VT_USIZE ? "u64" : type_name(type.element);
-    VType pointer = type.element == VT_BYTE ? typed_pointer_tag(VT_BYTE, 1, at)
-        : pointer_tag((VToken){cf_str_cstr(target), V_NAME, at}, 1, false, VT_VOID);
+    VType pointer = typed_pointer_tag(type.element, 1, at);
     return (VValue){.type = pointer, .wire = offset_elements(p, array_data(p, array), index, type.element)};
 }
 

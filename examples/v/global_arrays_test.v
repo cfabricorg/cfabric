@@ -37,3 +37,13 @@ fn test_dynamic_global_arrays() {
 		assert format.magic[0] == tags[i] && tags[i] == 10 + i
 	}
 }
+
+__global fixed_items = [5, 9]!
+
+fn test_typed_element_addresses() {
+	p := &fixed_items[1]
+	assert *p == 9
+	values := [1, 2]!
+	assert &values[0] != &values[1]
+	assert *(&values[0]) == 1
+}
