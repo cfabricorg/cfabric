@@ -355,6 +355,7 @@ test: all x64
 	python3 tests/core/test_switch_dispatch.py
 	python3 tests/integration/test_tooling.py
 	python3 tests/integration/test_dwarf.py
+	$(MAKE) test-memory-analysis
 	python3 tests/core/test_parallel.py
 	python3 tests/linker/test_varargs.py
 	python3 tests/linker/test_link.py
@@ -363,6 +364,11 @@ test: all x64
 
 # Same suites as `test`, but independent ones run concurrently.  Every suite
 # uses its own temp directory; this is the fast local gate.
+.PHONY: test-memory-analysis
+test-memory-analysis: | build
+	$(CC) $(CPPFLAGS) $(FRONTEND_FLAGS) $(CFLAGS) -o build/test_memory_analysis tests/core/test_memory_analysis.c
+	./build/test_memory_analysis
+
 test-par: all x64
 	python3 tools/run_suites.py
 

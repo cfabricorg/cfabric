@@ -251,7 +251,7 @@ static bool par_core_pure_rec(int cid, int depth, uint8_t *seen) {
     if (c->end_node <= c->start_node) return false;      /* not synthesized yet */
     for (uint32_t i = c->start_node; i < c->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
-        if (cf_par_op_stores(n->op) && cf_par_addr_shared(n->in0, 0)) return false;
+        if ((cf_memory_access(n).effects & CF_MEM_WRITE) && cf_par_addr_shared(n->in0, 0)) return false;
         if (n->op == OP_EXTERN_CALL &&
             (n->imm < 0 || (uint32_t)n->imm >= g_cf.extern_count ||
              !cf_par_extern_pure(g_cf.externs[n->imm].name))) return false;

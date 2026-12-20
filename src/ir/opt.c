@@ -9,6 +9,7 @@
 #include "cfabric_ir.h"
 
 #include <math.h>
+#include "memory_effects.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,7 +83,7 @@ static void cf_opt_validate_parallel(void) {
                 const Node *n = &g_cf.nodes[i];
                 if (n->flags & FLAG_DEAD) continue;
                 bool bad = cf_op_is_inline_asm(n->op) || cf_mem_is_volatile(n);
-                if (cf_par_op_stores(n->op) && cf_par_addr_shared(n->in0, 0)) {
+                if ((cf_memory_access(n).effects & CF_MEM_WRITE) && cf_par_addr_shared(n->in0, 0)) {
                     bad = true;
                 } else if (n->op == OP_ARG && cf_par_addr_shared(n->in0, 0)) {
                     /* passing a global to a callee: it may write through it */
@@ -114,7 +115,7 @@ static void cf_opt_validate_parallel(void) {
                 cf_die(0, "--parallel: loop '%s' contains inline assembly", core->name);
             if (cf_mem_is_volatile(n))
                 cf_die(0, "--parallel: loop '%s' accesses volatile memory", core->name);
-            if (cf_par_op_stores(n->op) && cf_par_addr_shared(n->in0, 0)) {
+            if ((cf_memory_access(n).effects & CF_MEM_WRITE) && cf_par_addr_shared(n->in0, 0)) {
                 cf_die(0, "--parallel: loop '%s' stores to global memory; it cannot be "
                           "parallelized safely (use a per-iteration index into a buffer "
                           "or remove --parallel)", core->name);

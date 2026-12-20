@@ -1734,17 +1734,6 @@ void    *cf_resolve_extern(const char *name);
 /* --- Parallel-region safety predicates (shared by c_synth.c and opt.c) ---
  * c_synth.c uses them to skip a call site it would have to abort on later;
  * opt.c re-checks the emitted netlist as the authority. */
-static inline bool cf_par_op_stores(uint8_t op) {
-    switch (op) {
-    case OP_MEM_ST: case OP_VSTORE:
-    case OP_POKE8:  case OP_POKE32: case OP_POKE64:
-    case OP_OUTB:   case OP_OUTW:
-        return true;
-    default:
-        return false;
-    }
-}
-
 static inline bool cf_par_extern_pure(const char *name) {
     static const char *const k_pure[] = {
         "sqrt", "fabs", "floor", "ceil", "fmin", "fmax", "fmod", "pow",
