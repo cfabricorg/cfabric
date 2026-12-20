@@ -123,6 +123,35 @@ static Value payload(Lower *l, Value v, int variant) {
 static Value path_expr(Lower *l, const RsExpr *e) {
     if (e->callee) return invoke(l, e->callee, NULL, &e->u.path.args);
     Type t = expr_type(e);
+    bool box_path = (e->u.path.type_len == 3 &&
+                     memcmp(e->u.path.type_name, "Box", 3) == 0) ||
+                    (e->u.path.type_len > 5 &&
+                     memcmp(e->u.path.type_name, "Box__", 5) == 0);
+    if (e->u.path.is_call && box_path &&
+        e->u.path.args.count == 1 &&
+        e->u.path.member_len == 3 && memcmp(e->u.path.member, "new", 3) == 0) {
+        if (g_cf.cli_flags & CLI_VERILOG)
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "Box::new is not supported with --verilog");
+        Value val = expression(l, e->u.path.args.items[0]);
+        const RsStructField *hf = &l->mod->structs[t.id].fields[0];
+        Type elem = type(hf->elem_type, hf->elem_struct_id);
+        uint32_t bytes = layout(l, elem).size;
+        if (!bytes) bytes = 1;
+        Wire sz = num(bytes);
+        Wire mem = call(l, true, runtime_alloc_fn("malloc", 1, true), scalar(RS_TY_PTR), &sz, 1);
+        put(l, mem, 0, val);
+        Wire dest = frame(l, t);
+        store(scalar(RS_TY_PTR), dest, 0, mem);
+        return value(t, dest);
+    }
+    if (e->u.path.is_call && box_path &&
+        e->u.path.args.count == 1 &&
+        e->u.path.member_len == 8 && memcmp(e->u.path.member, "into_raw", 8) == 0) {
+        Value boxv = expression(l, e->u.path.args.items[0]);
+        Wire ptr = load(scalar(RS_TY_PTR), boxv.w, 0);
+        return value(t, ptr);
+    }
     if (t.kind != RS_TY_ENUM) {
         Value bytes = expression(l, e->u.path.args.items[0]);
         unsigned n = width(t) / 8;

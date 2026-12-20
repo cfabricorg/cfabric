@@ -2564,10 +2564,13 @@ def test_generic_trait_impl_and_box_from_raw():
             let holder = DropRawImpl::<i32> { _marker: PhantomData };
             let d: &dyn DropRaw = &holder;
             d.drop_raw(raw as *mut ());
-            println!("ok");
+            let boxed: Box<i32> = Box::new(42);
+            let bp = Box::into_raw(boxed);
+            let bv = unsafe { *bp };
+            println!("ok {}", bv);
             0
         }
-    """, expect_out="ok")
+    """, expect_out="ok 42")
 
 
 def test_char_indices_and_iterator_adapters():

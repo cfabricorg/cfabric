@@ -1124,7 +1124,45 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = -1;
                 break;
             }
-            if (e->u.path.type_len == 3 && memcmp(e->u.path.type_name, "Box", 3) == 0 &&
+            bool box_path = (e->u.path.type_len == 3 &&
+                             memcmp(e->u.path.type_name, "Box", 3) == 0) ||
+                            (e->u.path.type_len > 5 &&
+                             memcmp(e->u.path.type_name, "Box__", 5) == 0);
+            if (box_path &&
+                e->u.path.member_len == 3 && memcmp(e->u.path.member, "new", 3) == 0 &&
+                e->u.path.args.count == 1) {
+                RsExpr *arg = e->u.path.args.items[0];
+                int box_tpl = rs_find_struct(ctx->mod, "Box", 3);
+                int bsid = e->u.path.type_len == 3
+                               ? rs_intern_generic_struct1(ctx->mod, box_tpl, arg->type,
+                                                           arg->struct_id, e->span)
+                               : rs_find_struct(ctx->mod, e->u.path.type_name,
+                                                e->u.path.type_len);
+                if (bsid < 0)
+                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                                           "Box prelude type is unavailable");
+                e->type = RS_TY_STRUCT;
+                e->struct_id = bsid;
+                break;
+            }
+            if (box_path &&
+                e->u.path.member_len == 8 && memcmp(e->u.path.member, "into_raw", 8) == 0 &&
+                e->u.path.args.count == 1) {
+                RsExpr *arg = e->u.path.args.items[0];
+                if (arg->type != RS_TY_STRUCT || arg->struct_id < 0 ||
+                    (size_t)arg->struct_id >= ctx->mod->struct_count)
+                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                                           "Box::into_raw expects a Box");
+                const RsStructField *hf = &ctx->mod->structs[arg->struct_id].fields[0];
+                if (hf->elem_type == RS_TY_INFER)
+                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                                           "cannot infer Box element type");
+                e->type = RS_TY_PTR;
+                e->struct_id = rs_intern_ptr(ctx->mod, hf->elem_type,
+                                             hf->elem_struct_id, true);
+                break;
+            }
+            if (box_path &&
                 e->u.path.member_len == 8 && memcmp(e->u.path.member, "from_raw", 8) == 0 &&
                 e->u.path.args.count == 1) {
                 RsExpr *arg = e->u.path.args.items[0];

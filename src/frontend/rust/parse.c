@@ -244,9 +244,13 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
         for (size_t i = 0; i < tpl->field_count; i++) {
             inst.fields[i] = tpl->fields[i];
             if (tpl->name_len == 3 && memcmp(tpl->name, "Box", 3) == 0 &&
-                arg_count == 1 && args[0] == RS_TY_DYN && i == 0) {
-                inst.fields[0].type = RS_TY_DYN;
-                inst.fields[0].struct_id = arg_sids[0];
+                arg_count == 1 && i == 0) {
+                inst.fields[0].elem_type = args[0];
+                inst.fields[0].elem_struct_id = arg_sids[0];
+                if (args[0] == RS_TY_DYN) {
+                    inst.fields[0].type = RS_TY_DYN;
+                    inst.fields[0].struct_id = arg_sids[0];
+                }
                 continue;
             }
             if (tpl->fields[i].type_param) {
