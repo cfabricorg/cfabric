@@ -297,6 +297,48 @@ static int find_fn_idx(const RsModule *mod, const RsExpr *fn_e) {
     return -1;
 }
 
+static int find_local_binding(Lower *l, const char *name, size_t len) {
+    for (unsigned i = l->count; i > 0; i--) {
+        if (l->local_name_lens[i - 1] == len &&
+            memcmp(l->local_names[i - 1], name, len) == 0)
+            return (int)(i - 1);
+    }
+    return -1;
+}
+
+/* Call a normal function or an inline closure. Parse-time closures append
+ * their captured variables as trailing parameters, so forward the current
+ * lexical bindings for those parameters at the call site. */
+static Wire call_fn(Lower *l, int fid, Type ret, Wire *argv, unsigned n) {
+    const RsFn *fn = &l->mod->fns[fid];
+    size_t call_arity = (fn->param_count >= fn->closure_cap_count)
+                            ? (fn->param_count - fn->closure_cap_count)
+                            : 0;
+    for (size_t i = call_arity; i < fn->param_count; i++) {
+        const RsParam *p = &fn->params[i];
+        int li = find_local_binding(l, p->name, p->name_len);
+        if (li < 0) {
+            cf_micro_diag_error_at(l->span.line, l->span.col,
+                                   "unresolved closure capture '%.*s'",
+                                   (int)p->name_len, p->name);
+            return WIRE_NONE;
+        }
+        Type t = param_type(p);
+        Value v = convert(l, t, get(l->locals[li]));
+        if (p->is_ref && !record(l, t)) {
+            Wire tmp = frame(l, t);
+            put(l, tmp, 0, v);
+            v.w = tmp;
+        }
+        if (n + 1 + pair(t) > MAX_CALL_ARGS)
+            cf_micro_diag_error_at(l->span.line, l->span.col,
+                                   "too many closure arguments");
+        argv[n++] = v.w;
+        if (pair(t)) argv[n++] = v.hi;
+    }
+    return call(l, false, fid, ret, argv, n);
+}
+
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
     if (e->callee) return invoke(l, e->callee, e->u.method_call.receiver, list);
@@ -389,7 +431,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 unsigned n = 0;
                 argv[n++] = pv.w;
                 if (pair(pv.type)) argv[n++] = pv.hi;
-                set(l, result, value(scalar(RS_TY_BOOL), call(l, false, fid, scalar(RS_TY_BOOL), argv, n)));
+                set(l, result, value(scalar(RS_TY_BOOL), call_fn(l, fid, scalar(RS_TY_BOOL), argv, n)));
                 mark(end);
                 return get(result);
             }
@@ -412,7 +454,8 @@ static Value method(Lower *l, const RsExpr *e) {
                 Binding result = temporary(l, t);
                 unsigned good = label(), end = label();
                 branch(OP_BRNZ, test, good);
-                Wire w = call(l, false, fid, t, NULL, 0);
+                Wire noargs[1];
+                Wire w = call_fn(l, fid, t, noargs, 0);
                 set(l, result, value(t, fp(t) ? w : narrow(t, w)));
                 jump(end);
                 mark(good);
@@ -447,7 +490,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 unsigned n = 0;
                 argv[n++] = pv.w;
                 if (pair(pv.type)) argv[n++] = pv.hi;
-                Wire w = call(l, false, fid, t, argv, n);
+                Wire w = call_fn(l, fid, t, argv, n);
                 set(l, result, value(t, fp(t) ? w : narrow(t, w)));
                 mark(end);
                 return get(result);
@@ -474,7 +517,7 @@ static Value method(Lower *l, const RsExpr *e) {
             argv[n++] = pv.w;
             if (pair(pv.type)) argv[n++] = pv.hi;
             Type pt = variant_type(&red->variants[r_some]);
-            Wire w = call(l, false, fid, pt, argv, n);
+            Wire w = call_fn(l, fid, pt, argv, n);
             store(scalar(RS_TY_I32), dest, 0, num(r_some));
             put(l, dest, layout(l, rt).offsets[0], value(pt, fp(pt) ? w : narrow(pt, w)));
             mark(end);
@@ -504,7 +547,7 @@ static Value method(Lower *l, const RsExpr *e) {
             if (hidden) argv[n++] = dest;
             argv[n++] = pv.w;
             if (pair(pv.type)) argv[n++] = pv.hi;
-            Wire w = call(l, false, fid, hidden ? scalar(RS_TY_VOID) : rt, argv, n);
+            Wire w = call_fn(l, fid, hidden ? scalar(RS_TY_VOID) : rt, argv, n);
             set(l, result, value(rt, hidden ? dest : w));
             mark(end);
             return get(result);
@@ -536,7 +579,7 @@ static Value method(Lower *l, const RsExpr *e) {
             Wire argv[1];
             unsigned n = 0;
             if (hidden) argv[n++] = dest;
-            Wire w = call(l, false, fid, hidden ? scalar(RS_TY_VOID) : rt, argv, n);
+            Wire w = call_fn(l, fid, hidden ? scalar(RS_TY_VOID) : rt, argv, n);
             set(l, result, value(rt, hidden ? dest : w));
             jump(end);
             mark(good);
@@ -565,7 +608,7 @@ static Value method(Lower *l, const RsExpr *e) {
             unsigned n = 0;
             argv[n++] = pv.w;
             if (pair(pv.type)) argv[n++] = pv.hi;
-            Wire pred = call(l, false, fid, scalar(RS_TY_BOOL), argv, n);
+            Wire pred = call_fn(l, fid, scalar(RS_TY_BOOL), argv, n);
             branch(OP_BRNZ, pred, keep);
             jump(mk_none);
             mark(keep);
@@ -659,7 +702,8 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
             const RsExpr *el = elems->items[i];
             Value v = fetch(l, et, subject.w, (int)(i * esz));
             if (el->kind == RS_EXPR_VAR) {
-                if (!named(el->u.var.name, el->u.var.len, "_")) bind(l, direct(v), false, true);
+                if (!named(el->u.var.name, el->u.var.len, "_"))
+                    bind(l, direct(v), false, true, el->u.var.name, el->u.var.len);
             } else {
                 Wire eq = binary(l, RS_BIN_EQ, v, expression(l, el)).w;
                 test = op2(OP_AND, test, eq);
@@ -678,7 +722,8 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
             Type t = type(td->types[i], td->struct_ids[i]);
             Value v = fetch(l, t, subject.w, r.offsets[i]);
             if (el->kind == RS_EXPR_VAR) {
-                if (!named(el->u.var.name, el->u.var.len, "_")) bind(l, direct(v), false, true);
+                if (!named(el->u.var.name, el->u.var.len, "_"))
+                    bind(l, direct(v), false, true, el->u.var.name, el->u.var.len);
             } else {
                 Wire eq = binary(l, RS_BIN_EQ, v, expression(l, el)).w;
                 test = op2(OP_AND, test, eq);
@@ -716,7 +761,8 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
                 cf_micro_diag_error_at(lo->span.line, lo->span.col, "expected enum subject");
             const RsEnumDef *ed = &l->mod->enums[subject.type.id];
             int vid = rs_find_enum_variant(ed, lo->u.path.member, lo->u.path.member_len);
-            bind(l, direct(payload(l, subject, vid)), false, true);
+            bind(l, direct(payload(l, subject, vid)), false, true,
+                 p->bind_name, p->bind_len);
         }
         if (arm->guard) branch(OP_BRZ, expression(l, arm->guard).w, next);
         if (arm->body->type == RS_TY_VOID && t.kind != RS_TY_VOID)

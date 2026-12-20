@@ -298,7 +298,8 @@ static void fail(Lower *l, int line) {
 static Binding direct(Value v) {
     return (Binding){.value = v, .live = WIRE_NONE, .drop = -1};
 }
-static void bind(Lower *l, Binding b, bool owned, bool initialized) {
+static void bind(Lower *l, Binding b, bool owned, bool initialized,
+                 const char *name, size_t name_len) {
     if (l->count == 256) cf_micro_diag_error_at(l->span.line, l->span.col, "too many bindings");
     if (owned && b.value.type.kind == RS_TY_STRUCT) {
         b.drop = l->drops[b.value.type.id];
@@ -307,6 +308,8 @@ static void bind(Lower *l, Binding b, bool owned, bool initialized) {
             write_slot(b.live, num(initialized));
         }
     }
+    l->local_names[l->count] = name;
+    l->local_name_lens[l->count] = name_len;
     l->locals[l->count++] = b;
 }
 static void drop_one(Lower *l, Binding b) {

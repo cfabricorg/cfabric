@@ -2518,6 +2518,30 @@ def test_option_result_full_combinators():
     """, expect_out="11 9 5 10 77 10 -1 0 30 42 43 5")
 
 
+def test_capturing_option_result_combinators():
+    run_rs("""
+        fn main() -> i32 {
+            let base: i32 = 10;
+            let mul: i32 = 3;
+            let a: Option<i32> = Option::<i32>::Some(5);
+            let b: Option<i32> = Option::<i32>::None;
+            let r1 = a.map(|x: i32| x + base).unwrap_or(0);
+            let r2 = b.map_or(base, |x: i32| x + base);
+            let r3 = b.unwrap_or_else(|| base + 2);
+            let r4 = a.is_some_and(|x: i32| x + base == 15);
+            let r5 = a.and_then(|x: i32| -> Option<i32> {
+                if x > 3 { Option::<i32>::Some(x + base) } else { Option::<i32>::None }
+            }).unwrap_or(0);
+            let r6 = b.or_else(|| -> Option<i32> { Option::<i32>::Some(base) }).unwrap_or(0);
+            let r7 = a.filter(|x: i32| x + base == 15).unwrap_or(-1);
+            let r8 = a.map(|x: i32| x * mul).unwrap_or(0);
+            let r9 = b.map(|x: i32| x * mul).unwrap_or(7);
+            println!("{} {} {} {} {} {} {} {} {}", r1, r2, r3, r4, r5, r6, r7, r8, r9);
+            0
+        }
+    """, expect_out="15 10 12 1 15 10 5 15 7")
+
+
 def test_unsafe_expression_blocks():
     run_rs("""
         fn bump(x: i32) -> i32 {
@@ -2603,6 +2627,7 @@ def main():
     test_macro_doc_rep_and_blanket_impl()
     test_option_combinators_and_contextual_return()
     test_option_result_full_combinators()
+    test_capturing_option_result_combinators()
     test_unsafe_expression_blocks()
     test_diagnostics()
     test_direct_ir()

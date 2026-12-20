@@ -48,6 +48,8 @@ typedef struct {
     int *drops;
     bool *evaluating;
     Binding locals[256];
+    const char *local_names[256];
+    size_t local_name_lens[256];
     unsigned count;
     Loop *loop;
     Wire result;
@@ -487,7 +489,7 @@ static void let_statement(Lower *l, const RsStmt *s) {
             set(l, b, init);
         } else b = direct(init);
     }
-    bind(l, b, true, e != NULL);
+    bind(l, b, true, e != NULL, s->u.let_s.name, s->u.let_s.name_len);
 }
 
 static void for_loop(Lower *l, const RsStmt *s, Loop *loop) {
@@ -496,7 +498,7 @@ static void for_loop(Lower *l, const RsStmt *s, Loop *loop) {
     Value end = typed_expr(l, s->u.for_s.end, t);
     Binding i = temporary(l, t);
     set(l, i, start);
-    bind(l, i, false, true);
+    bind(l, i, false, true, s->u.for_s.var, s->u.for_s.var_len);
     unsigned head = label();
     unsigned lanes = l->unroll;
     l->unroll = 1;
@@ -619,7 +621,7 @@ static void lower_function(Lower *l, unsigned id) {
             b.slots = true;
             if (!p->is_mut) b = direct(get(b));
         }
-        bind(l, b, !p->is_ref, true);
+        bind(l, b, !p->is_ref, true, p->name, p->name_len);
     }
     for (size_t i = 0; i < fn->body.count; i++) statement(l, fn->body.items[i]);
     if (fn->body.tail) {
