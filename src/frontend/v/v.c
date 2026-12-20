@@ -41,11 +41,11 @@ enum {
     VT_VOID = TY_VOID, VT_INT = TY_I32, VT_BOOL = TY_BOOL, VT_STRING = TY_I8,
     VT_F32 = TY_F32, VT_F64 = TY_F64, VT_USIZE = TY_U64, VT_BYTE = TY_U8, VT_RUNE = TY_U32,
     VT_I16 = TY_I16, VT_U16 = TY_U16, VT_I64 = TY_I64,
-    VT_C_STRING = 16, VT_POINTER, VT_NIL, VT_ERROR, VT_I8, VT_NONE, VT_THREAD, VT_STRING_THREAD,
+    VT_C_STRING = 16, VT_POINTER, VT_NIL, VT_ERROR, VT_I8, VT_NONE, VT_THREAD,
     VT_RECORD_BASE = 32, VT_ARRAY_VIEW = VT_RECORD_BASE + 1, VT_I128, VT_U128,
     VT_ALIAS_BASE = VT_RECORD_BASE + 1024,
     VT_CHANNEL_BASE = 4096, VT_RESULT_BASE = 8192, VT_POINTER_BASE = 16384, VT_CALLBACK_BASE = 32768,
-    VT_ARRAY_BASE = UINT16_MAX + 1,
+    VT_ARRAY_BASE = UINT16_MAX + 1, VT_THREAD_BASE = 1u << 30,
 };
 enum {
     V_MAX_TYPE_PARAMS = 8, V_MAX_TUPLE_ITEMS = 8, V_MAX_DEPTH = 128, V_MAX_SUM_VARIANTS = 32,
@@ -420,7 +420,7 @@ static CF_VEC(VStaticValue) static_array_items;
 static CF_VEC(VValue) array_items;
 static CF_VEC(VGlobal) globals;
 static CF_VEC(VCallback) callbacks;
-static CF_VEC(VResultType) results;
+static CF_VEC(VResultType) results, threads;
 static CF_VEC(VChannelType) channels;
 static CF_VEC(VPointerType) pointer_types;
 static uint32_t empty_array_offset, empty_string_offset;
@@ -556,7 +556,16 @@ static bool embeds_error(VType type) {
 }
 
 static bool array_type(VType type) {
-    return underlying(type) >= VT_ARRAY_BASE;
+    type = underlying(type);
+    return type >= VT_ARRAY_BASE && type < VT_THREAD_BASE;
+}
+static bool thread_type(VType type) {
+    type = underlying(type);
+    return type == VT_THREAD || (type >= VT_THREAD_BASE && type - VT_THREAD_BASE < threads.count);
+}
+static VType thread_result(VType type) {
+    type = underlying(type);
+    return type == VT_THREAD ? VT_VOID : threads.data[type - VT_THREAD_BASE].payload;
 }
 static bool channel_type(VType type) {
     type = underlying(type);
@@ -890,6 +899,7 @@ static const char *type_name(VType type) {
     if (record_type(type)) return record_of(type)->name;
     if (array_type(type)) return array_of(type).name;
     if (channel_type(type)) return channel_of(type)->name;
+    if (type >= VT_THREAD_BASE && thread_type(type)) return threads.data[type - VT_THREAD_BASE].name;
     if (callback_type(type)) return "function";
     if (result_type(type)) return results.data[type - VT_RESULT_BASE].name;
     if (pointer_type(type)) return pointer_types.data[type - VT_POINTER_BASE].name;
@@ -912,7 +922,7 @@ static const char *type_name(VType type) {
     case VT_ERROR: return "IError";
     case VT_NONE: return "none";
     case VT_THREAD: return "thread";
-    case VT_STRING_THREAD: return "thread string";
+
     default: return "void";
     }
 }
@@ -979,7 +989,7 @@ static VType array_tag(VType element, uint32_t length, int at) {
         cf_die(at, "V: unsupported array element type '%s'", type_name(element));
     for (size_t i = 0; i < arrays.count; i++)
         if (arrays.data[i].element == element && arrays.data[i].length == length) return (VType)(VT_ARRAY_BASE + i);
-    if (arrays.count > UINT32_MAX - VT_ARRAY_BASE) cf_die(at, "V: too many array types");
+    if (arrays.count >= VT_THREAD_BASE - VT_ARRAY_BASE) cf_die(at, "V: too many array types");
     VArrayType *data = V_RESERVE(arrays, arrays.count + 1, at, "V: cannot allocate array types");
     const char *element_name = element == VT_USIZE ? "u64" : type_name(element);
     char prefix[sizeof("[4294967295]")] = "[]";
@@ -1258,7 +1268,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
 static CType abi_type(VType type) {
     type = underlying(type);
     if (indirect_result(type) || array_type(type) || channel_type(type) || callback_type(type) || pointer_type(type) ||
-        type == VT_POINTER || type == VT_NIL || type == VT_ERROR || type == VT_THREAD || type == VT_STRING_THREAD)
+        type == VT_POINTER || type == VT_NIL || type == VT_ERROR || thread_type(type))
         return (CType){.base = TY_VOID, .ptr_depth = 1};
     if (type == VT_C_STRING) return (CType){.base = TY_I8, .ptr_depth = 1};
     if (type == VT_I8) return (CType){.base = TY_I8};
@@ -1741,13 +1751,19 @@ static void store_result_payload(VParser *p, VValue result, VValue payload) {
     }
 }
 
-static VValue new_result(VParser *p, VType type) {
+static uint32_t result_storage_size(VType type, uint32_t *alignment) {
     VType payload = result_payload_type(type);
     uint32_t size = record_type(payload) ? record_of(payload)->size : cf_type_size(abi_type(payload));
     if (underlying(payload) == VT_STRING) size += 4;
-    uint32_t alignment = storage_alignment(payload);
-    if (alignment < 8) alignment = 8;
-    uint32_t offset = reserve_stack(p, alignment + size, alignment);
+    *alignment = storage_alignment(payload);
+    if (*alignment < 8) *alignment = 8;
+    return *alignment + size;
+}
+
+static VValue new_result(VParser *p, VType type) {
+    uint32_t alignment;
+    uint32_t size = result_storage_size(type, &alignment);
+    uint32_t offset = reserve_stack(p, size, alignment);
     return align_address(p, stack_value(p, type, offset), alignment);
 }
 
@@ -7600,9 +7616,15 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 value = sum_type_id(p, value);
                 continue;
             }
-            if (cf_str_eq(member.text, CF_STR_LIT("wait")) && (underlying(value.type) == VT_THREAD ||
-                underlying(value.type) == VT_STRING_THREAD ||
-                (array_type(value.type) && underlying(array_of(value.type).element) == VT_THREAD))) {
+            if (thread_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("str"))) {
+                expect(p, ')', "')' after str");
+                VType result = thread_result(value.type);
+                value = result ? format_string(p, "thread(%s)", (VValue[4]){[3] = type_name_value(p, result, at)}, 4, at)
+                               : string_constant(p, "thread");
+                continue;
+            }
+            if (cf_str_eq(member.text, CF_STR_LIT("wait")) && (thread_type(value.type) ||
+                (array_type(value.type) && thread_type(array_of(value.type).element)))) {
                 expect(p, ')', "')' after wait");
                 value = wait_threads(p, value);
                 continue;
@@ -10460,7 +10482,7 @@ static bool takes_value(VParser *p) {
     switch (kind(p)) {
     case V_IF: case V_MATCH: case V_CT_IF: case V_CT_MATCH: case V_UNSAFE: return control_is_tail(p->lex);
     case V_FOR: case V_CT_FOR: case V_BREAK: case V_CONTINUE: case V_RETURN: case V_DEFER:
-    case V_GOTO: case V_ASSERT: case V_SPAWN: case V_MUT: case '{': case ';': return false;
+    case V_GOTO: case V_ASSERT: case V_MUT: case '{': case ';': return false;
     case '*': return !assignment_start(p);
     case V_NAME: return peek(p) != ':' && !assignment_start(p) && !is_exit_call(p) &&
                         !static_local_start(p) && !select_start(p);
@@ -11785,9 +11807,11 @@ static VType parse_type(VParser *p) {
     VType bound = bound_type(p, name.text);
     if (bound) return bound;
     VType builtin = builtin_type(name);
-    if (builtin == VT_THREAD && line(p) == name.line && kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("string"))) {
-        v_advance(&p->lex);
-        return VT_STRING_THREAD;
+    if (builtin == VT_THREAD && line(p) == name.line && (type_starts(kind(p)) || kind(p) == '!')) {
+        enter(p);
+        VType result = parse_return_type(p);
+        p->depth--;
+        return thread_tag(result, at);
     }
     if (builtin != VT_VOID) return builtin;
     VRecord *record;
@@ -13940,7 +13964,7 @@ void v_compile_pipeline(const char *source, const char *path) {
     static_array_items.count = 0;
     array_items.count = 0;
     callbacks.count = 0;
-    results.count = 0;
+    results.count = threads.count = 0;
     channels.count = 0;
     pointer_types.count = 0;
     generic_functions.count = 0;

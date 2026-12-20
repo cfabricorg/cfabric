@@ -178,3 +178,39 @@ fn test_builtin_channel_status() {
 	}
 	assert code == 2
 }
+
+fn double_job(n int) int {
+	return n * 2
+}
+
+fn optional_job(n int) ?int {
+	if n < 0 {
+		return none
+	}
+	return n
+}
+
+fn checked_job(n int) !int {
+	if n < 0 {
+		return error_with_code('failed', -n)
+	}
+	return n
+}
+
+fn test_typed_worker_results() {
+	mut workers := []thread int{}
+	for i in 0 .. 4 {
+		workers << if i == 0 { spawn double_job(5) } else { spawn double_job(i) }
+	}
+	assert workers.wait() == [10, 2, 4, 6]
+	present := [spawn optional_job(3), spawn optional_job(4)]
+	assert present.wait()? == [3, 4]
+	missing := [spawn optional_job(-1), spawn optional_job(2)]
+	assert missing.wait() == none
+	failed := [spawn checked_job(-3), spawn checked_job(-7)]
+	failed.wait() or {
+		assert err.code() == 3
+		return
+	}
+	assert false
+}

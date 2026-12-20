@@ -1,5 +1,6 @@
 typedef struct {
     uint16_t callee, thunk;
+    bool detached;
 } VSpawnEntry;
 
 static CF_VEC(VSpawnEntry) spawn_entries;
@@ -15,13 +16,14 @@ static void count_worker(VParser *p, int delta) {
          ATOMIC_ACQ_REL | (ATOMIC_RMW_ADD << ATOMIC_ORDER_BITS));
 }
 
-static uint16_t spawn_entry(int callee, int at) {
+static uint16_t spawn_entry(int callee, bool detached, int at) {
     for (size_t i = 0; i < spawn_entries.count; i++)
-        if (spawn_entries.data[i].callee == callee) return spawn_entries.data[i].thunk;
+        if (spawn_entries.data[i].callee == callee && spawn_entries.data[i].detached == detached)
+            return spawn_entries.data[i].thunk;
     if (g_cf.core_count == MAX_CORES) cf_die(at, "V: too many functions for spawn");
     VSpawnEntry *data = V_RESERVE(spawn_entries, spawn_entries.count + 1, at, "V: cannot collect spawn entry points");
     uint16_t thunk = (uint16_t)g_cf.core_count++;
-    data[spawn_entries.count++] = (VSpawnEntry){.callee = (uint16_t)callee, .thunk = thunk};
+    data[spawn_entries.count++] = (VSpawnEntry){.callee = (uint16_t)callee, .thunk = thunk, .detached = detached};
     functions[thunk] = (VFunction){0};
     IPCore *core = &g_cf.cores[thunk];
     cf_reset_core(core);
@@ -38,6 +40,8 @@ static bool spawn_value_type(VType type) {
     type = underlying(type);
     if (channel_type(type) || enum_type(type) || c_abi_scalar(type) || type == VT_STRING ||
         callback_type(type) || array_type(type)) return true;
+    if (array_type(single_pointer_target(type))) return true;
+    if (option_type(type)) return void_option(type) || spawn_value_type(record_of(type)->fields[0].type);
     if (!record_type(type)) return false;
     const VRecord *record = record_of(type);
     if (record->is_union || record->is_interface || record->module == V_C_NAMESPACE) return false;
@@ -60,6 +64,18 @@ static void store_spawn_value(VParser *p, VValue base, const VField *field, VVal
         store_field(p, base, field, copy);
         return;
     }
+    if (option_type(value.type)) {
+        VValue output = record_at(p, base, value.type, field->offset);
+        VValue tag = load_field(p, value, &sum_tag_field);
+        store_field(p, output, &sum_tag_field, tag);
+        if (!void_option(value.type)) {
+            uint32_t done = label(p);
+            branch(p, OP_BRZ, tag.wire, done);
+            store_spawn_value(p, output, &record_of(value.type)->fields[0], load_option_payload(p, value), at);
+            mark(p, done);
+        }
+        return;
+    }
     if (record_type(value.type)) {
         const VRecord *record = record_of(value.type);
         VValue output = record_at(p, base, value.type, field->offset);
@@ -77,6 +93,18 @@ static VType spawn_parameter(const VFunction *function, uint8_t index) {
     /* A spawned method or mutable heap parameter shares the caller's storage. */
     if ((!index && function->receiver) || parameter_bit(function->mutable_params, index)) return VT_POINTER;
     return function->params[index];
+}
+
+static VType thread_tag(VType result, int at) {
+    if (!result) return VT_THREAD;
+    for (size_t i = 0; i < threads.count; i++)
+        if (threads.data[i].payload == result) return VT_THREAD_BASE + (VType)i;
+    VResultType *data = V_RESERVE(threads, threads.count + 1, at, "V: cannot allocate thread types");
+    VResultType *thread = &data[threads.count];
+    thread->payload = result;
+    int n = snprintf(thread->name, sizeof(thread->name), "thread %s", type_name(result));
+    if (n < 0 || (size_t)n >= sizeof(thread->name)) cf_die(at, "V: thread type name is too long");
+    return VT_THREAD_BASE + (VType)threads.count++;
 }
 
 static VValue spawn_call(VParser *p, int at, bool detached) {
@@ -110,8 +138,6 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
     const VFunction *function = &functions[id];
     if (module != current_module(p) && !function->public)
         cf_die(at, "V: function '%.*s' is private", CF_STR_FMT(name.text));
-    if (function->result != VT_VOID && function->result != VT_STRING)
-        cf_die(at, "V: spawn supports functions returning void or string");
     if (receiver.type && parameter_bit(function->mutable_params, 0) && !receiver.writable)
         cf_die(at, "V: method requires a mutable receiver");
     if (function->variadic) cf_die(at, "V: spawn does not support variadic arguments");
@@ -140,7 +166,7 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
         if (!args[i].stable_record) cf_die(at, "V: mutable spawn arguments require stable storage");
         args[i].type = VT_POINTER;
     }
-    VType thread_type = function->result == VT_STRING ? VT_STRING_THREAD : VT_THREAD;
+    VType thread_type = thread_tag(function->result, at);
     if (function->inactive) {
         g_cf.node_count = first_arg;
         return constant(p, thread_type, 0);
@@ -156,13 +182,23 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
             offset += spawn_value_size(type);
         }
     }
-    uint16_t thunk = spawn_entry(id, at);
+    uint16_t thunk = spawn_entry(id, detached, at);
     VValue entry = {.type = VT_POINTER,
         .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, thunk)};
     VValue handle = stack_value(p, VT_POINTER, reserve_stack(p, 8, 8));
-    VValue create_args[] = {handle, nil, entry, context};
+    /* Darwin's default pthread stack is smaller than V's worker stack.
+     * Reserve enough opaque attribute storage for both supported hosts. */
+    uint32_t attr_size = sizeof(pthread_attr_t) < 128 ? 128 : sizeof(pthread_attr_t);
+    VValue attr = stack_value(p, VT_POINTER, reserve_stack(p, attr_size, 16));
+    VValue status = native_call(p, "pthread_attr_init", VT_INT, &attr, 1, 1);
+    guard_or_panic(p, compare(p, CC_EQ, status, constant(p, VT_INT, 0)).wire, "cannot initialize thread attributes");
+    VValue stack_args[] = {attr, constant(p, VT_USIZE, 8 * 1024 * 1024)};
+    status = native_call(p, "pthread_attr_setstacksize", VT_INT, stack_args, 2, 2);
+    guard_or_panic(p, compare(p, CC_EQ, status, constant(p, VT_INT, 0)).wire, "cannot set thread stack size");
+    VValue create_args[] = {handle, attr, entry, context};
     count_worker(p, 1);
-    VValue status = native_call(p, "pthread_create", VT_INT, create_args, 4, 4);
+    status = native_call(p, "pthread_create", VT_INT, create_args, 4, 4);
+    native_call(p, "pthread_attr_destroy", VT_INT, &attr, 1, 1);
     VValue ok = compare(p, CC_EQ, status, constant(p, VT_INT, 0));
     guard_or_panic(p, ok.wire, "cannot create V worker thread");
     VValue thread = load_field(p, handle, &(VField){.type = VT_POINTER});
@@ -174,11 +210,11 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
 }
 
 static VValue join_thread(VParser *p, VValue thread) {
-    bool returns_string = underlying(thread.type) == VT_STRING_THREAD;
+    VType type = thread_result(thread.type);
     VValue output = constant(p, VT_POINTER, 0);
-    if (returns_string) {
+    if (type) {
         output = stack_value(p, VT_POINTER, reserve_stack(p, 8, 8));
-        store_field(p, output, &(VField){.type = VT_STRING}, string_constant(p, ""));
+        guard_or_panic(p, thread.wire, "cannot wait for an uninitialized thread");
     }
     uint32_t done = label(p);
     branch(p, OP_BRZ, thread.wire, done);
@@ -186,27 +222,63 @@ static VValue join_thread(VParser *p, VValue thread) {
     VValue status = native_call(p, "pthread_join", VT_INT, args, 2, 2);
     guard_or_panic(p, compare(p, CC_EQ, status, constant(p, VT_INT, 0)).wire, "cannot join V worker thread");
     mark(p, done);
-    if (returns_string) return load_field(p, output, &(VField){.type = VT_STRING});
+    if (type) {
+        VValue storage = load_field(p, output, &(VField){.type = VT_POINTER});
+        if (indirect_result(type)) {
+            storage.type = type;
+            return storage;
+        }
+        return load_field(p, storage, &(VField){.type = type});
+    }
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
 static VValue wait_threads(VParser *p, VValue value) {
-    if (array_type(value.type)) {
-        uint16_t index = typed_slot(p, VT_INT);
-        VValue count = array_length(p, value);
-        uint32_t head = label(p), end = label(p);
-        write_slot(p, index, constant(p, VT_INT, 0));
-        mark(p, head);
-        VValue i = read_slot(p, VT_INT, index);
-        branch(p, OP_BRZ, compare(p, CC_LT, i, count).wire, end);
-        join_thread(p, load_element(p, value, i));
-        write_slot(p, index, int_op(p, OP_ADD, i, constant(p, VT_INT, 1)));
-        jump(p, head);
-        mark(p, end);
-    } else {
-        return join_thread(p, value);
+    if (!array_type(value.type)) return join_thread(p, value);
+    int at = line(p);
+    VType type = thread_result(array_of(value.type).element);
+    bool optional = option_type(type), fallible = result_type(type);
+    VType element = optional ? record_of(type)->fields[0].type : fallible ? result_payload_type(type) : type;
+    VValue count = array_length(p, value);
+    VValue results = {.type = VT_VOID, .wire = WIRE_NONE};
+    if (element) {
+        results = allocate_array(p, array_tag(element, 0, at), count, count, p->array_scope);
+        p->array_scope_used = true;
     }
-    return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
+    VValue output = results;
+    if (optional) output = pack_option(p, option_tag(p, results.type, at), results, at);
+    if (fallible) {
+        output = new_result(p, result_tag(results.type, at));
+        store_field(p, output, &result_error_field, constant(p, VT_ERROR, 0));
+        if (element) store_result_payload(p, output, results);
+    }
+    uint16_t index = typed_slot(p, VT_INT);
+    uint32_t head = label(p), step = label(p), end = label(p);
+    write_slot(p, index, constant(p, VT_INT, 0));
+    mark(p, head);
+    VValue i = read_slot(p, VT_INT, index);
+    branch(p, OP_BRZ, compare(p, CC_LT, i, count).wire, end);
+    /* Always join every worker, retaining only the first failure. */
+    VValue item = join_thread(p, load_element(p, value, i));
+    if (optional) {
+        branch(p, OP_BRZ, load_field(p, output, &sum_tag_field).wire, step);
+        VValue present = load_field(p, item, &sum_tag_field);
+        store_field(p, output, &sum_tag_field, present);
+        branch(p, OP_BRZ, present.wire, step);
+        if (element) item = load_option_payload(p, item);
+    } else if (fallible) {
+        branch(p, OP_BRNZ, load_field(p, output, &result_error_field).wire, step);
+        VValue error = load_field(p, item, &result_error_field);
+        store_field(p, output, &result_error_field, error);
+        branch(p, OP_BRNZ, error.wire, step);
+        if (element) item = load_result_payload(p, item);
+    }
+    if (element) store_field(p, element_address(p, results, i), &(VField){.type = element}, item);
+    mark(p, step);
+    write_slot(p, index, int_op(p, OP_ADD, i, constant(p, VT_INT, 1)));
+    jump(p, head);
+    mark(p, end);
+    return output;
 }
 
 static void lower_spawn_entry(VParser *p, VSpawnEntry entry) {
@@ -221,10 +293,25 @@ static void lower_spawn_entry(VParser *p, VSpawnEntry entry) {
         args[i] = load_field(p, context, &(VField){.type = type, .offset = offset});
         offset += spawn_value_size(type);
     }
-    VValue result = invoke(p, OP_CORE_CALL, entry.callee, function->result, args, function->param_count);
+    /* pthread_join transports one pointer. Keep both the result and any
+     * returned collections alive after the worker stack is released. */
+    VType type = function->result;
+    if (owns_array_result(type)) p->array_scope = application_allocations(p, line(p));
+    VValue value = invoke(p, OP_CORE_CALL, entry.callee, type, args, function->param_count);
+    VValue result = constant(p, VT_POINTER, 0);
+    if (type && !entry.detached) {
+        uint32_t alignment = 8, size = 8;
+        if (result_type(type)) size = result_storage_size(type, &alignment);
+        else if (record_type(type)) {
+            size = record_of(type)->size;
+            alignment = record_of(type)->alignment;
+        }
+        result = allocate_application(p, constant(p, VT_USIZE, size), alignment, "thread results", line(p));
+        if (indirect_result(type)) copy_bytes(p, result, value, size);
+        else store_field(p, result, &(VField){.type = type}, value);
+    }
     if (function->param_count) native_call(p, "free", VT_VOID, &context, 1, 1);
     count_worker(p, -1);
-    if (function->result == VT_VOID) result = constant(p, VT_POINTER, 0);
     emit(p, OP_RET, 0, 0, result.wire, WIRE_NONE, WIRE_NONE, 0);
     p->core->end_node = g_cf.node_count;
     p->core->is_defined = true;

@@ -527,12 +527,14 @@ channels, and polls open channels when it has an `else` arm.
 `try_push` and `try_pop` report the operation's
 `ChanState`. A successful `try_pop` assigns the received value, including
 queued values from a closed channel.
-On macOS and Linux, `spawn fn_name(args)` starts a detached worker for a
-named void function. Workers accept channels, strings, scalar values, and
-structs composed of those values. String arguments are copied before launch.
-If a worker is still running when the application returns, process exit
-reclaims shared storage. Thread handles, joining, and worker arguments
-containing arrays or references remain open.
+On macOS and Linux, a standalone `spawn fn_name(args)` detaches the worker.
+In expressions, `spawn` produces a typed thread handle. A handle's `.wait()`
+returns the worker's value. Waiting on an array of handles joins every
+worker in order and collects the values. Optional workers propagate
+`none`, and result workers propagate the first error in array order.
+Worker stacks default to 8 MiB. Arguments can include channels, strings,
+arrays, options, scalars and structs. Returned data is retained in
+application storage. Reclaiming it sooner remains open.
 `@[no_profile]` excludes functions from profile instrumentation, and
 `@[no_trace]` is accepted on functions.
 Conditional function attributes such as `@[if debug ?]` omit disabled
