@@ -110,7 +110,9 @@ String interpolation accepts minimum widths such as `${name:10s}` and
 `${name:-10}`. Width counts UTF-8 runes. Combining sequences and wide
 characters can differ from V's grapheme display widths.
 Numeric interpolation accepts width and padding such as `${hour:02}` and
-floating-point precision such as `${value:.3f}`. Integers support `:b` and
+floating-point precision such as `${value:.3f}`. With the V standard library
+available, default float interpolation uses the builtin `str()` methods for
+short decimals, signed zero and scientific notation. Integers support `:b` and
 `:x` for binary and hexadecimal and `:c` for a UTF-8 character.
 `:p` formats a reference as an address. Function values display their
 signature in print, interpolation, `dump`, and `.str()`.

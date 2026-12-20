@@ -424,6 +424,15 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         spec.modifiers = cf_str_between(spec.modifiers.ptr, point);
         spec.precision = false;
     }
+    if (floating(value.type) && !spec.modifiers.len && !spec.conversion) {
+        VToken method = {.kind = V_NAME, .text = CF_STR_LIT("str"), .line = at};
+        for (uint16_t i = 1; i < p->program->module_count; i++) {
+            if (!cf_str_eq(p->program->modules[i].name, CF_STR_LIT("strconv"))) continue;
+            int id = register_vlib_function(p, value.type, method);
+            if (id >= 0) value = invoke_function(p, id, &value, at);
+            break;
+        }
+    }
     const char *conversion;
     switch (value.type) {
     case VT_STRING: conversion = "s"; break;

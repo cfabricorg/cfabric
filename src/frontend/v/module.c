@@ -1136,6 +1136,12 @@ static bool uses_numeric_conversion(VLexer lex) {
     static const char *names[] = {"int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
                                   "f32", "f64", "parse_int", "parse_uint"};
     while (lex.token.kind) {
+        /* Interpolated expressions are one token until body lowering. */
+        if (lex.token.kind == V_INTERPOLATED_STRING && memchr(lex.token.text.ptr, '.', lex.token.text.len))
+            return true;
+        if (lex.token.kind == V_FLOAT || (lex.token.kind == V_NAME &&
+            (cf_str_eq(lex.token.text, CF_STR_LIT("f32")) || cf_str_eq(lex.token.text, CF_STR_LIT("f64")))))
+            return true;
         if (!take(&lex, '.')) {
             v_advance(&lex);
             continue;
