@@ -302,6 +302,7 @@ test: all x64
 	python3 tests/differential/run_tests.py --wasm
 	python3 tests/backends/test_llvm.py $(FRONTENDS)
 	python3 tests/integration/test_libcfabric.py
+	python3 tests/integration/test_api_lifetime.py
 	$(MAKE) test-checked
 	$(MAKE) test-cfpkg
 	python3 tests/frontends/vala/test_vala.py

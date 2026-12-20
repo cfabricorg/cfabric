@@ -20,6 +20,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+static uint8_t *s_link_base;
 static int      s_main_off  = -1;
 static uint32_t s_link_code;
 static uint32_t s_link_data;
@@ -201,7 +202,7 @@ static int link_parallel_available(int n) {
     if (g_cf.target_os == CF_OS_WINDOWS) return 0; /* serial image build */
     if (cf_link_plan_jobs() <= 1) return 0;
     if (!cf_link_slab_shared()) return 0;         /* slab already mapped privately */
-    if ((uint64_t)n * CF_LINK_CODE_SLICE + (1u << 20) > g_cf.jit_slab_size) return 0;
+    if ((uint64_t)n * CF_LINK_CODE_SLICE + (1u << 20) > cf_jit_capacity()) return 0;
     if ((uint64_t)n * CF_LINK_DATA_SLICE + (1u << 20) > DATA_ARENA_SIZE) return 0;
     const char *nl = getenv("CF_LINK_NETLIST");
     if (nl && nl[0]) return 0;                     /* append-only dump: serial */
@@ -402,6 +403,7 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
         g_cf.cli_flags = saved_cli_flags;
         return -1;
     }
+    g_cf.jit_buf = g_cf.jit_slab_cur;
     int vala_count = 0, first_vala = -1;
     for (int i = 0; i < n; i++) {
         if (!is_vala_path(language, paths[i])) continue;
@@ -572,6 +574,7 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
     s_link_data   = s_parallel_linked ? s_parallel_data_used : cf_link_data_end();
     s_link_relocs = cf_link_reloc_count();
 
+    s_link_base = g_cf.jit_buf;
     if (!emit_only && g_cf.target_os != CF_OS_WINDOWS) cf_link_run_inits();
     cf_link_end();
     g_cf.cli_flags = saved_cli_flags;
@@ -582,13 +585,20 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
 int cf_link_files(const char *const *paths, int n,
                   const char *const *inc_dirs, int n_inc,
                   const char *const *defs, int n_defs, int emit_only) {
-    return cf_link_sources(CF_LANG_AUTO, paths, n, inc_dirs, n_inc, defs, n_defs, emit_only);
+    int rc = cf_link_sources(CF_LANG_AUTO, paths, n, inc_dirs, n_inc, defs, n_defs, emit_only);
+    if (!rc) {
+        /* Reserve the entire span, including alignment and parallel slice gaps. */
+        g_cf.jit_slab_cur = s_link_base + ((g_cf.jit_len + 15u) & ~15u);
+    } else if (g_cf.jit_slab_base) {
+        cf_fabric_exec_enable();
+    }
+    return rc;
 }
 
 /* Address of the linked program's main(), or NULL if no TU defined one. */
 void *cf_link_entry(void) {
-    if (s_main_off < 0 || !g_cf.jit_buf) return NULL;
-    return (void *)(g_cf.jit_buf + s_main_off);
+    if (s_main_off < 0 || !s_link_base) return NULL;
+    return (void *)(s_link_base + s_main_off);
 }
 
 uint32_t cf_link_entry_offset(void) { return s_main_off < 0 ? UINT32_MAX : (uint32_t)s_main_off; }

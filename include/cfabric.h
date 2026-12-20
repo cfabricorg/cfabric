@@ -97,6 +97,8 @@ int cf_link_files(const char *const *paths, int n,
                   const char *const *defs, int n_defines,
                   int emit_only);
 
+/* Link results survive ordinary compilations. A new link attempt retires
+ * the previous linked image, including its global data and entry points. */
 /* Address of the linked program's main(), or NULL if no TU defined one. */
 void *cf_link_entry(void);
 

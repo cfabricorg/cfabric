@@ -820,6 +820,7 @@ typedef struct {
     uint32_t    init_count;
     uint32_t    data_end;      /* next free byte in the data arena */
     int         active;
+    uint8_t    *code;
 } CfLinkState;
 
 static CfLinkState s_link;
@@ -829,6 +830,7 @@ void cf_link_begin(void) {
     s_link_tls_generation++;
     memset(&s_link, 0, sizeof(s_link));
     s_link.active = 1;
+    s_link.code = g_cf.jit_buf;
 }
 
 /* Leave link mode.  The symbol/reloc tables are deliberately kept (cf_link_get_fn
@@ -924,7 +926,7 @@ void *cf_link_lookup(const char *name) {
     if (!s_link.active && !s_link.syms[i].is_code && s_link.syms[i].body_value)
         return cf_jit_tls_addr(g_cf.data_arena, s_link.syms[i].value, s_link.syms[i].body_value);
     return s_link.syms[i].is_code
-         ? (void *)(g_cf.jit_buf + s_link.syms[i].value)
+         ? (void *)(s_link.code + s_link.syms[i].value)
          : (void *)(g_cf.data_arena + s_link.syms[i].value);
 }
 
@@ -944,7 +946,7 @@ int cf_link_lookup_off(const char *name, int *is_code, uint32_t *offset) {
 void *cf_link_lookup_body(const char *name) {
     int i = link_find(name, 1);
     if (i < 0) return NULL;
-    return (void *)(g_cf.jit_buf + s_link.syms[i].body_value);
+    return (void *)(s_link.code + s_link.syms[i].body_value);
 }
 
 void cf_link_record_reloc(uint32_t patch_off, const char *name) {
@@ -1099,7 +1101,7 @@ int cf_link_finalize(void) {
 
 void cf_link_run_inits(void) {
     for (uint32_t i = 0; i < s_link.init_count; i++) {
-        void (*fn)(void) = (void (*)(void))(void *)(g_cf.jit_buf + s_link.inits[i]);
+        void (*fn)(void) = (void (*)(void))(void *)(s_link.code + s_link.inits[i]);
         fn();
     }
 }
