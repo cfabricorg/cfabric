@@ -4088,16 +4088,47 @@ static void send_channel(VParser *p, VValue channel, VValue item) {
     unlock_word(p, channel);
 }
 
-static VValue receive_channel(VParser *p, VValue channel, bool optional, int at) {
+static VValue monotonic_ns(VParser *p) {
+    if (cf_target_windows()) {
+        VValue ticks = native_call(p, "GetTickCount64", VT_I64, NULL, 0, 0);
+        return int_op(p, OP_MUL, ticks, constant(p, VT_I64, 1000000));
+    }
+    VValue ts = stack_value(p, VT_POINTER, reserve_stack(p, 16, 8));
+    VValue args[] = {constant(p, VT_INT, cf_target_darwin() ? 6 : 1), ts};
+    VValue status = native_call(p, "clock_gettime", VT_INT, args, 2, 2);
+    guard_or_panic(p, compare(p, CC_EQ, status, constant(p, VT_INT, 0)).wire, "cannot read monotonic clock");
+    VValue sec = load_field(p, ts, &(VField){.type = VT_I64});
+    VValue ns = load_field(p, ts, &(VField){.type = VT_I64, .offset = 8});
+    return int_op(p, OP_ADD, int_op(p, OP_MUL, sec, constant(p, VT_I64, 1000000000)), ns);
+}
+
+static VValue timeout_expired(VParser *p, VValue start, VValue duration) {
+    VValue elapsed = int_op(p, OP_SUB, monotonic_ns(p), start);
+    return compare(p, CC_GE, elapsed, duration);
+}
+
+static VValue receive_channel(VParser *p, VValue channel, bool optional, int at,
+                              VValue duration, uint32_t timeout) {
     if (!channel_type(channel.type)) cf_die(at, "V: receive requires a channel");
     VType element = channel_of(channel.type)->element;
     VType option = optional ? option_tag(p, element, at) : VT_VOID;
     uint32_t retry = label(p), ready = label(p), closed = label(p), done = label(p);
+    VValue start = duration.type ? monotonic_ns(p) : (VValue){0};
     lock_word(p, channel);
     channel_add(p, channel, &channel_waiters, 1);
     mark(p, retry);
     branch(p, OP_BRNZ, load_field(p, channel, &channel_len).wire, ready);
     branch(p, OP_BRNZ, load_field(p, channel, &channel_closed).wire, closed);
+    if (duration.type) {
+        /* Withdraw under the channel lock, so a racing sender cannot
+         * complete a rendezvous after the timeout wins. */
+        uint32_t waiting = label(p);
+        branch(p, OP_BRZ, timeout_expired(p, start, duration).wire, waiting);
+        channel_add(p, channel, &channel_waiters, -1);
+        unlock_word(p, channel);
+        jump(p, timeout);
+        mark(p, waiting);
+    }
     unlock_word(p, channel);
     channel_pause(p);
     lock_word(p, channel);
@@ -8486,7 +8517,7 @@ static VValue prefix(VParser *p) {
     if (take(p, V_ARROW)) {
         VValue channel = postfix(p, operand(p), start, true);
         bool optional = kind(p) == V_OR_BLOCK || kind(p) == '?';
-        return postfix(p, receive_channel(p, channel, optional, tok.line), start, false);
+        return postfix(p, receive_channel(p, channel, optional, tok.line, (VValue){0}, 0), start, false);
     }
     return postfix(p, operand(p), start, false);
 }

@@ -17,8 +17,11 @@ static VSelectArm read_select_arm(VParser *p) {
     bool receive = arm.binding.kind || kind(p) == V_ARROW;
     if (receive) expect(p, V_ARROW, "'<-' for a select receive");
     arm.channel = expression(p, 2);
-    if (!channel_type(arm.channel.type)) cf_die(arm.line, "V: select requires a channel");
-    if (!receive) {
+    if (!channel_type(arm.channel.type)) {
+        if (receive || kind(p) != '{' || !integer_width(underlying(arm.channel.type)))
+            cf_die(arm.line, "V: select requires a channel or duration");
+        arm.channel = coerce(p, VT_I64, arm.channel, arm.line, false);
+    } else if (!receive) {
         expect(p, V_ARROW, "'<-' for a select send");
         VType element = channel_of(arm.channel.type)->element;
         arm.item = coerce(p, element, typed_expression(p, 1, element), arm.line, false);
@@ -70,20 +73,64 @@ static bool select_statement(VParser *p) {
     expect(p, '{', "'{' after select");
     VSelectArm arms[V_MAX_SELECT_ARMS];
     unsigned count = 0;
+    VValue duration = {0};
+    VLexer fallback = {0};
     while (kind(p) != V_ELSE && kind(p) != '}') {
         if (count == V_MAX_SELECT_ARMS) cf_die(at, "V: too many select arms");
-        arms[count++] = read_select_arm(p);
+        VSelectArm arm = read_select_arm(p);
+        if (channel_type(arm.channel.type)) arms[count++] = arm;
+        else {
+            if (duration.type) cf_die(arm.line, "V: duplicate select timeout");
+            duration = arm.channel;
+            fallback = arm.body;
+        }
         take(p, ';');
     }
-    if (!count) cf_die(at, "V: select needs a channel arm");
     bool blocking = !take(p, V_ELSE);
-    VLexer fallback = p->lex;
     if (!blocking) {
+        if (duration.type) cf_die(at, "V: select cannot combine else and timeout");
+        fallback = p->lex;
         if (kind(p) != '{') cf_die(line(p), "V: expected a select else body");
         skip_block(&p->lex);
     }
     expect(p, '}', "'}' after select");
     VLexer after = p->lex;
+    if (!count) {
+        if (blocking && !duration.type) cf_die(at, "V: select needs a channel arm");
+        if (duration.type) {
+            VValue start = monotonic_ns(p);
+            uint32_t poll = label(p), ready = label(p);
+            mark(p, poll);
+            branch(p, OP_BRNZ, timeout_expired(p, start, duration).wire, ready);
+            channel_pause(p);
+            jump(p, poll);
+            mark(p, ready);
+        }
+        p->lex = fallback;
+        bool ends = block(p, NULL);
+        p->lex = after;
+        return ends;
+    }
+    if (blocking && count == 1 && !arms[0].item.type) {
+        VSelectArm arm = arms[0];
+        uint32_t timeout = label(p), done = label(p);
+        VValue value = receive_channel(p, arm.channel, false, arm.line, duration, timeout);
+        int locals = p->local;
+        if (arm.binding.kind) store_local(p, arm.binding, false, value);
+        p->lex = arm.body;
+        bool ends = block(p, NULL);
+        p->local = locals;
+        if (duration.type) {
+            if (!ends) jump(p, done);
+            mark(p, timeout);
+            p->lex = fallback;
+            ends &= block(p, NULL);
+            mark(p, done);
+        }
+        p->lex = after;
+        return ends;
+    }
+    VValue start = duration.type ? monotonic_ns(p) : (VValue){0};
     VValue zero = constant(p, VT_INT, 0), one = constant(p, VT_INT, 1);
     VValue limit = constant(p, VT_INT, count);
     uint16_t closed_count = WIRE_NONE, closed_receive = WIRE_NONE;
@@ -138,8 +185,15 @@ static bool select_statement(VParser *p) {
         }
         VValue all_closed = compare(p, CC_EQ, read_slot(p, VT_INT, closed_count), limit);
         branch(p, OP_BRNZ, all_closed.wire, done);
+        uint32_t timeout = label(p);
+        if (duration.type) branch(p, OP_BRNZ, timeout_expired(p, start, duration).wire, timeout);
         channel_pause(p);
         jump(p, scan);
+        if (duration.type) {
+            mark(p, timeout);
+            p->lex = fallback;
+            block(p, NULL);
+        }
         terminates = false;
     } else {
         p->lex = fallback;

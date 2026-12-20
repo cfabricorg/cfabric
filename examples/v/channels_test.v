@@ -300,3 +300,19 @@ fn test_channel_description() {
 	c.close()
 	assert '${c}' == 'chan int{\n    cap: 2, closed: true\n}'
 }
+
+fn test_select_timeout_and_ready_precedence() {
+	empty := chan int{}
+	mut seen := 0
+	select {
+		_ := <-empty { assert false }
+		1000 { seen++ }
+	}
+	ready := chan int{cap: 1}
+	ready <- 3
+	select {
+		n := <-ready { seen += n }
+		0 { assert false }
+	}
+	assert seen == 4
+}
