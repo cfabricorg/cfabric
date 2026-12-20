@@ -1167,7 +1167,8 @@ static Value method(Lower *l, const RsExpr *e) {
     if ((named(name, len, "as_ref") || named(name, len, "as_mut")) && !list->count) {
         return a;
     }
-    if (named(name, len, "is_some_and") && list->count == 1) {
+    if ((named(name, len, "is_some_and") || named(name, len, "is_ok_and")) &&
+        list->count == 1) {
         const RsExpr *fn_e = list->items[0];
         if (fn_e && fn_e->kind == RS_EXPR_VAR) {
             int fid = -1;
@@ -1307,6 +1308,39 @@ static Value method(Lower *l, const RsExpr *e) {
             return get(result);
         }
     }
+    if (named(name, len, "and") && list->count == 1) {
+        Type rt = expr_type(e);
+        const RsEnumDef *red = &l->mod->enums[rt.id];
+        int rnone = rs_find_enum_variant(red, "None", 4);
+        Binding result = temporary(l, rt);
+        Wire test = cmp(CC_EQ, tag(l, a), num(ok));
+        unsigned miss = label(), good = label(), end = label();
+        branch(OP_BRNZ, test, good);
+        mark(miss);
+        if (rnone >= 0) {
+            Wire nd = frame(l, rt);
+            store(scalar(RS_TY_I32), nd, 0, num(rnone));
+            set(l, result, value(rt, nd));
+        } else {
+            int lerr = rs_find_enum_variant(ed, "Err", 3);
+            int rerr = rs_find_enum_variant(red, "Err", 3);
+            if (lerr >= 0 && rerr >= 0) {
+                Wire nd = frame(l, rt);
+                store(scalar(RS_TY_I32), nd, 0, num(rerr));
+                Type rpt = variant_type(&red->variants[rerr]);
+                put(l, nd, layout(l, rt).offsets[0],
+                    convert(l, rpt, payload(l, a, lerr)));
+                set(l, result, value(rt, nd));
+            } else {
+                set(l, result, convert(l, rt, a));
+            }
+        }
+        jump(end);
+        mark(good);
+        set(l, result, convert(l, rt, args[0]));
+        mark(end);
+        return get(result);
+    }
     if (named(name, len, "or") && list->count == 1) {
         Type rt = expr_type(e);
         Binding result = temporary(l, rt);
@@ -1402,6 +1436,18 @@ static Value method(Lower *l, const RsExpr *e) {
         put(l, dest, layout(l, rt).offsets[0], payload(l, a, ok));
         mark(end);
         return value(rt, dest);
+    }
+    if ((named(name, len, "unwrap_err") || named(name, len, "expect_err")) &&
+        (named(name, len, "unwrap_err") ? list->count == 0 : list->count == 1)) {
+        int err_v = rs_find_enum_variant(ed, "Err", 3);
+        if (err_v >= 0) {
+            Wire etest = cmp(CC_EQ, tag(l, a), num(err_v));
+            unsigned good_err = label();
+            branch(OP_BRNZ, etest, good_err);
+            fail(l, e->span.line);
+            mark(good_err);
+            return payload(l, a, err_v);
+        }
     }
     Wire test = cmp(CC_EQ, tag(l, a), num(ok));
     if (len >= 3 && !memcmp(name, "is_", 3)) {

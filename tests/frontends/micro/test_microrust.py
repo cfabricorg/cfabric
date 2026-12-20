@@ -1809,6 +1809,24 @@ def test_struct_let_patterns_and_let_else():
     """, expect_out="23 45 -1 7 99")
 
 
+def test_option_result_and_is_ok_and_unwrap_err():
+    run_rs("""
+        fn main() -> i32 {
+            let a: Option<i32> = Some(2);
+            let b: Option<i32> = None;
+            let c = b.and(Some(9));
+            let d = a.and(Some(7));
+            let r: Result<i32, i32> = Err(4);
+            let ok: Result<i32, i32> = Ok(5);
+            let flag = ok.is_ok_and(|v| v == 5);
+            let cc = match c { Some(v) => v, None => 0 };
+            println!("{} {} {} {} {}", cc, d.unwrap(), r.unwrap_err(), flag,
+                a.is_some_and(|v| v == 2));
+            0
+        }
+    """, expect_out="0 7 4 1 1")
+
+
 def test_std_mem_cmp_ptr_prelude_aliases():
     run_rs("""
         fn main() -> i32 {
@@ -2937,6 +2955,7 @@ def main():
     test_derive_default_and_default_expr()
     test_contextual_bare_option_result_variants()
     test_std_mem_cmp_ptr_prelude_aliases()
+    test_option_result_and_is_ok_and_unwrap_err()
     test_struct_let_patterns_and_let_else()
     test_if_let_and_while_let_nested_struct_patterns()
     test_concat_and_repetition_macro_rules()

@@ -1827,6 +1827,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     }
     case RS_EXPR_METHOD_CALL: {
         check_expr(ctx, e->u.method_call.receiver);
+        RsExpr *mrecv = e->u.method_call.receiver;
+        if (mrecv->type == RS_TY_ENUM && mrecv->struct_id >= 0 &&
+            e->u.method_call.args.count >= 1 &&
+            ((e->u.method_call.name_len == 2 && memcmp(e->u.method_call.name, "or", 2) == 0) ||
+             (e->u.method_call.name_len == 3 && memcmp(e->u.method_call.name, "and", 3) == 0))) {
+            contextualize_expr(ctx->mod, e->u.method_call.args.items[0],
+                               mrecv->type, mrecv->struct_id);
+        }
         bool scan_bare_none = e->u.method_call.name_len == 4 &&
             memcmp(e->u.method_call.name, "scan", 4) == 0 &&
             e->u.method_call.args.count == 2 &&
@@ -2255,6 +2263,22 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->u.method_call.recv_struct_id = recv->struct_id;
                     break;
                 }
+                if (ok_v >= 0 && some_v < 0 && ac == 1 && ml == 9 &&
+                    memcmp(mn, "is_ok_and", 9) == 0) {
+                    e->type = RS_TY_BOOL;
+                    e->struct_id = -1;
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
+                if (ac == 1 && ml == 3 && memcmp(mn, "and", 3) == 0) {
+                    const RsExpr *other = e->u.method_call.args.items[0];
+                    if (other->type == RS_TY_ENUM && other->struct_id >= 0) {
+                        e->type = RS_TY_ENUM;
+                        e->struct_id = other->struct_id;
+                        e->u.method_call.recv_struct_id = recv->struct_id;
+                        break;
+                    }
+                }
                 if (some_v >= 0 && ac == 2 && ml == 6 && memcmp(mn, "map_or", 6) == 0) {
                     const RsExpr *def_e = e->u.method_call.args.items[0];
                     const RsExpr *fn_e = e->u.method_call.args.items[1];
@@ -2328,6 +2352,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                 (ml == 9 && memcmp(mn, "unwrap_or", 9) == 0 && ac == 1))) {
                     e->type = ed->variants[pv].payload_type;
                     e->struct_id = ed->variants[pv].payload_struct_id;
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
+                int err_v = rs_find_enum_variant(ed, "Err", 3);
+                if (err_v >= 0 &&
+                    ((ml == 10 && memcmp(mn, "unwrap_err", 10) == 0 && ac == 0 && ok_v >= 0) ||
+                     (ml == 10 && memcmp(mn, "expect_err", 10) == 0 && ac == 1))) {
+                    e->type = ed->variants[err_v].payload_type;
+                    e->struct_id = ed->variants[err_v].payload_struct_id;
                     e->u.method_call.recv_struct_id = recv->struct_id;
                     break;
                 }
