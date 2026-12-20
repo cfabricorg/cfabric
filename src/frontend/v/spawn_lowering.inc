@@ -127,10 +127,22 @@ static uint16_t spawn_target(VParser *p, int at, VValue *receiver, VValue *callb
     if (take(p, '.')) {
         if (local >= 0) {
             *receiver = local_value(p, local);
-            VType target = single_pointer_target(receiver->type);
-            if (record_type(receiver->type) && receiver->stable_record) target = receiver->type;
-            if (!record_type(target)) cf_die(at, "V: a spawned method requires a struct reference");
-            receiver->type = target;
+            for (;;) {
+                VType target = single_pointer_target(receiver->type);
+                if (record_type(target)) {
+                    receiver->type = target;
+                    receiver->stable_record = true;
+                }
+                if (!record_type(receiver->type)) cf_die(at, "V: a spawned method requires a struct receiver");
+                if (peek(p) != '.') break;
+                VToken member = expect(p, V_NAME, "a receiver field");
+                VField field;
+                const VRecord *owner = select_field(record_of(receiver->type), member, &field);
+                if (!owner) cf_die(at, "V: unknown receiver field '%.*s'", CF_STR_FMT(member.text));
+                check_field_access(p, owner, &field, at);
+                *receiver = read_selected_field(p, *receiver, field);
+                v_advance(&p->lex);
+            }
         } else {
             int imported = v_find_import(file, name.text, false);
             if (imported < 0) cf_die(at, "V: spawn requires a named function");
@@ -177,6 +189,11 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
         cf_die(at, "V: method requires a shared receiver");
     if (receiver.type && parameter_bit(function->mutable_params, 0) && !receiver.writable)
         cf_die(at, "V: method requires a mutable receiver");
+    if (receiver.type && !receiver.stable_record) {
+        if (parameter_bit(function->mutable_params, 0) || !spawn_value_type(receiver.type))
+            cf_die(at, "V: spawned method requires stable receiver storage");
+        receiver = retain_record_storage(p, receiver, at);
+    }
     if (function->variadic) cf_die(at, "V: spawn does not support variadic arguments");
     if (function->unsafe_call && !p->unsafe) cf_die(at, "V: spawning an unsafe function requires unsafe");
     report_deprecation(p, function, at);
@@ -301,7 +318,16 @@ static VValue wait_threads(VParser *p, VValue value) {
     VValue i = read_slot(p, VT_INT, index);
     branch(p, OP_BRZ, compare(p, CC_LT, i, count).wire, end);
     /* Always join every worker, retaining only the first failure. */
-    VValue item = join_thread(p, load_element(p, value, i));
+    VValue thread = load_element(p, value, i);
+    if (type) {
+        /* Preallocated handle arrays may contain empty slots. Keep their indices. */
+        uint32_t started = label(p);
+        branch(p, OP_BRNZ, thread.wire, started);
+        if (element) store_field(p, element_address(p, results, i), &(VField){.type = element}, default_value(p, element));
+        jump(p, step);
+        mark(p, started);
+    }
+    VValue item = join_thread(p, thread);
     if (optional) {
         branch(p, OP_BRZ, load_field(p, output, &sum_tag_field).wire, step);
         VValue present = load_field(p, item, &sum_tag_field);

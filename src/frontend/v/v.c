@@ -4521,7 +4521,8 @@ static VValue default_value(VParser *p, VType type) {
         if (!array.length) return empty_array(p, type);
         enter(p);
         VValue value = reserve_array_literal(p, type, array.length);
-        fill_array(p, value, default_value(p, array.element), NULL);
+        /* Channel handles and struct defaults must be created once per element. */
+        fill_array(p, value, (VValue){0}, NULL);
         p->depth--;
         return value;
     }
@@ -7627,7 +7628,7 @@ static void return_option_status(VParser *p, bool present, int at) {
     emit_return(p, (VValue){.type = VT_VOID, .wire = WIRE_NONE});
 }
 
-static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bool discard) {
+static VValue check_option_value(VParser *p, VValue value, int at, bool fallback, bool discard, const char *failure) {
     const VField *payload = &record_of(value.type)->fields[0];
     VValue tag = load_field(p, value, &sum_tag_field);
     if (!fallback) {
@@ -7653,9 +7654,19 @@ static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bo
     if (!discard && !empty) store_join_value(p, &join, load_field(p, value, payload), at);
     jump(p, done);
     mark(p, missing);
+    int locals = p->local;
+    if (failure) {
+        VValue message = string_constant(p, failure);
+        bind_error(p, message_error(p, message, constant(p, VT_INT, 0), at));
+    }
     block(p, empty ? NULL : &join);
+    p->local = locals;
     mark(p, done);
     return discard || empty ? (VValue){.type = VT_VOID, .wire = WIRE_NONE} : join_value(p, join);
+}
+
+static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bool discard) {
+    return check_option_value(p, value, at, fallback, discard, NULL);
 }
 
 static VValue propagate_index(VParser *p, VValue option, int at, const char *message) {
@@ -8745,8 +8756,11 @@ static VValue prefix(VParser *p) {
     }
     if (take(p, V_ARROW)) {
         VValue channel = postfix(p, operand(p), start, true);
-        bool optional = kind(p) == V_OR_BLOCK || kind(p) == '?';
-        return postfix(p, receive_channel(p, channel, optional, tok.line, (VValue){0}, 0), start, false);
+        bool optional = kind(p) == V_OR_BLOCK || kind(p) == '?' || (kind(p) == '{' && p->depth == p->guard_depth);
+        VValue item = receive_channel(p, channel, optional, tok.line, (VValue){0}, 0);
+        if (take(p, V_OR_BLOCK))
+            item = check_option_value(p, item, tok.line, true, discard_fallback_value(p), "channel closed");
+        return postfix(p, item, start, false);
     }
     return postfix(p, operand(p), start, false);
 }

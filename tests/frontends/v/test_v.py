@@ -3543,6 +3543,31 @@ fn main() {
     ops := {'add': add}
     indexed := unsafe { spawn ops['add'](5) }
     assert indexed.wait() == 45
+    mut handles := []thread int{len: 2}
+    handles << go add(6)
+    assert handles.wait() == [0, 0, 46]
+    mut fixed := [2]thread int{}
+    fixed[1] = spawn add(7)
+    assert fixed.wait() == [0, 47]
+    ch := chan int{cap: 1}
+    ch <- 42
+    ch.close()
+    if got := <-ch {
+        assert got == 42
+    } else {
+        assert false
+    }
+    if _ := <-ch { assert false }
+    fallback := <-ch or {
+        assert err.msg() == 'channel closed'
+        assert err !is none
+        99
+    }
+    assert fallback == 99
+    channels := [2]chan int{}
+    channels[0].close()
+    assert channels[0].closed && !channels[1].closed
+    channels[1].close()
     mut trees := {'root': make_tree()}
     mut tree := Tree{}
     populate(&tree.children)

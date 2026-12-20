@@ -16,6 +16,45 @@ The test paths below are relative to `vlib/v/tests`. Each example was
 checked with both V backends and CFabric. Variable results are examples
 from individual runs.
 
+### ARM64 loses the closed-channel error in a receive fallback
+
+Clang and CFabric print `channel closed`, `false` and `99`. ARM64 prints an
+empty line, `true` and `99`. A channel receive binds `err` in the fallback
+even though an ordinary option does not.
+
+```v
+fn main() {
+	ch := chan int{}
+	ch.close()
+	n := <-ch or {
+		println(err.msg())
+		println(err is none)
+		99
+	}
+	println(n)
+}
+```
+
+### ARM64 tries to join empty thread handles in an array
+
+Clang and CFabric print `[0, 0, 7]`. ARM64 exits with
+`native thread operation failed`. The two handles created by `len: 2`
+have no workers. The result should preserve their positions.
+
+Upstream test `builtin_arrays/array_of_threads_wait_test.v`.
+Proposed fix [vlang/v#35368](https://github.com/vlang/v/pull/35368).
+
+```v
+fn worker() int {
+	return 7
+}
+fn main() {
+	mut workers := []thread int{len: 2}
+	workers << go worker()
+	println(workers.wait())
+}
+```
+
 ### A generic method return loses a string alias during interpolation
 
 Both V backends print `string`, `label:test`, `test`. The direct `str()`

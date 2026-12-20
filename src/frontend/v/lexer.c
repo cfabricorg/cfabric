@@ -99,7 +99,7 @@ static int keyword(CfStr word) {
 #define WORD(s, k) if (cf_str_eq(word, CF_STR_LIT(s))) return k
     switch (word.len) {
     case 2:
-        WORD("fn", V_FN); WORD("is", V_IS); WORD("as", V_AS);
+        WORD("go", V_SPAWN); WORD("fn", V_FN); WORD("is", V_IS); WORD("as", V_AS);
         WORD("if", V_IF); WORD("in", V_IN); WORD("or", V_OR_BLOCK);
         break;
     case 3:
