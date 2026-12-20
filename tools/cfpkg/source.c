@@ -1858,6 +1858,251 @@ static void free_cargo_dep(CfPkgDependency *d) {
     memset(d, 0, sizeof(*d));
 }
 
+static int append_cargo_dep_table(CfPkgManifest *m,
+                                  const CfPkgTomlValue *deps,
+                                  int skip_duplicates, char *error,
+                                  size_t error_size) {
+    if (!deps || deps->kind != CFPKG_TOML_TABLE || !deps->as.table.count)
+        return 0;
+    for (size_t i = 0; i < deps->as.table.count; i++) {
+        CfPkgTomlEntry *e = &deps->as.table.entries[i];
+        char *dn = src_dup(e->key, e->key_len);
+        if (!dn) goto oom;
+        const CfPkgTomlValue *dw = cfpkg_toml_table_get(e->value, "workspace");
+        if (dw && dw->kind == CFPKG_TOML_BOOL && dw->as.boolean) {
+            free(dn);
+            continue; /* external vendored crates do not need workspace inheritance */
+        }
+        int duplicate = 0;
+        if (skip_duplicates) {
+            for (size_t j = 0; j < m->dependency_count; j++) {
+                if (!strcmp(m->dependencies[j].name, dn)) {
+                    duplicate = 1;
+                    break;
+                }
+            }
+        }
+        if (duplicate) {
+            free(dn);
+            continue;
+        }
+        CfPkgDependency *grown = (CfPkgDependency *)realloc(
+            m->dependencies, (m->dependency_count + 1) * sizeof(*grown));
+        if (!grown) {
+            free(dn);
+            goto oom;
+        }
+        m->dependencies = grown;
+        CfPkgDependency *dep = &m->dependencies[m->dependency_count];
+        memset(dep, 0, sizeof(*dep));
+        if (parse_cargo_dependency(dn, e->value, dep, error, error_size) != 0) {
+            free_cargo_dep(dep);
+            free(dn);
+            return -1;
+        }
+        free(dn);
+        m->dependency_count++;
+    }
+    return 0;
+oom:
+    src_error(error, error_size, "out of memory");
+    return -1;
+}
+
+typedef struct {
+    const char *p;
+    const char *end;
+} CargoCfgParser;
+
+static void cfg_skip_ws(CargoCfgParser *c) {
+    while (c->p < c->end && (*c->p == ' ' || *c->p == '\t' ||
+                             *c->p == '\r' || *c->p == '\n'))
+        c->p++;
+}
+
+static int cfg_ident(CargoCfgParser *c, char *out, size_t out_size) {
+    cfg_skip_ws(c);
+    const char *start = c->p;
+    while (c->p < c->end &&
+           ((*c->p >= 'a' && *c->p <= 'z') || (*c->p >= 'A' && *c->p <= 'Z') ||
+            (*c->p >= '0' && *c->p <= '9') || *c->p == '_' || *c->p == '-'))
+        c->p++;
+    size_t len = (size_t)(c->p - start);
+    if (!len || len >= out_size) return 0;
+    memcpy(out, start, len);
+    out[len] = '\0';
+    return 1;
+}
+
+static int cfg_string(CargoCfgParser *c, char *out, size_t out_size) {
+    cfg_skip_ws(c);
+    if (c->p >= c->end || (*c->p != '"' && *c->p != '\'')) return 0;
+    char quote = *c->p++;
+    size_t used = 0;
+    while (c->p < c->end && *c->p != quote) {
+        char ch = *c->p++;
+        if (ch == '\\' && c->p < c->end && quote == '"') ch = *c->p++;
+        if (used + 1 < out_size) out[used] = ch;
+        used++;
+    }
+    if (c->p >= c->end || *c->p != quote) return 0;
+    c->p++;
+    if (used >= out_size) return 0;
+    out[used] = '\0';
+    return 1;
+}
+
+static int cfg_host_atom(const char *name, const char *value) {
+#if defined(_WIN32)
+    const char *host_os = "windows";
+    const char *host_family = "windows";
+#elif defined(__APPLE__)
+    const char *host_os = "macos";
+    const char *host_family = "unix";
+#elif defined(__linux__)
+    const char *host_os = "linux";
+    const char *host_family = "unix";
+#elif defined(__FreeBSD__)
+    const char *host_os = "freebsd";
+    const char *host_family = "unix";
+#else
+    const char *host_os = "unknown";
+    const char *host_family = "unix";
+#endif
+#if defined(__aarch64__) || defined(_M_ARM64)
+    const char *host_arch = "aarch64";
+#elif defined(__x86_64__) || defined(_M_X64)
+    const char *host_arch = "x86_64";
+#elif defined(__i386__) || defined(_M_IX86)
+    const char *host_arch = "x86";
+#elif defined(__arm__) || defined(_M_ARM)
+    const char *host_arch = "arm";
+#elif defined(__riscv) && __riscv_xlen == 64
+    const char *host_arch = "riscv64";
+#else
+    const char *host_arch = "unknown";
+#endif
+    if (!value) {
+        if (!strcmp(name, "unix")) return strcmp(host_family, "unix") == 0;
+        if (!strcmp(name, "windows")) return strcmp(host_family, "windows") == 0;
+        if (!strcmp(name, "wasm")) return strcmp(host_family, "wasm") == 0;
+        if (!strcmp(name, "debug_assertions")) return 0;
+        return 0;
+    }
+    if (!strcmp(name, "target_os")) return !strcmp(value, host_os);
+    if (!strcmp(name, "target_family")) return !strcmp(value, host_family);
+    if (!strcmp(name, "target_arch")) return !strcmp(value, host_arch);
+    if (!strcmp(name, "target_pointer_width"))
+        return !strcmp(value, sizeof(void *) == 8 ? "64" : "32");
+    if (!strcmp(name, "target_endian")) {
+        const unsigned x = 1;
+        return !strcmp(value, *(const unsigned char *)&x ? "little" : "big");
+    }
+    if (!strcmp(name, "target_env")) {
+#if defined(_WIN32)
+        return !strcmp(value, "msvc");
+#else
+        return !strcmp(value, "gnu");
+#endif
+    }
+    if (!strcmp(name, "target_vendor")) {
+#if defined(__APPLE__)
+        return !strcmp(value, "apple");
+#elif defined(_WIN32)
+        return !strcmp(value, "pc");
+#else
+        return !strcmp(value, "unknown");
+#endif
+    }
+    return 0;
+}
+
+static int cfg_parse_expr(CargoCfgParser *c);
+
+static int cfg_parse_list(CargoCfgParser *c, const char *kind) {
+    cfg_skip_ws(c);
+    if (c->p >= c->end || *c->p != '(') return 0;
+    c->p++;
+    int result = !strcmp(kind, "all");
+    if (!strcmp(kind, "not")) {
+        int value = cfg_parse_expr(c);
+        cfg_skip_ws(c);
+        if (c->p >= c->end || *c->p != ')') return 0;
+        c->p++;
+        return !value;
+    }
+    for (;;) {
+        cfg_skip_ws(c);
+        if (c->p < c->end && *c->p == ')') {
+            c->p++;
+            return result;
+        }
+        int value = cfg_parse_expr(c);
+        if (!strcmp(kind, "any")) result = result || value;
+        else result = result && value;
+        cfg_skip_ws(c);
+        if (c->p < c->end && *c->p == ',') {
+            c->p++;
+            continue;
+        }
+        if (c->p < c->end && *c->p == ')') {
+            c->p++;
+            return result;
+        }
+        return 0;
+    }
+}
+
+static int cfg_parse_expr(CargoCfgParser *c) {
+    cfg_skip_ws(c);
+    char name[64];
+    if (!cfg_ident(c, name, sizeof(name))) return 0;
+    if (!strcmp(name, "any") || !strcmp(name, "all") || !strcmp(name, "not"))
+        return cfg_parse_list(c, name);
+    cfg_skip_ws(c);
+    if (c->p < c->end && *c->p == '=') {
+        c->p++;
+        char value[128];
+        if (!cfg_string(c, value, sizeof(value))) return 0;
+        return cfg_host_atom(name, value);
+    }
+    return cfg_host_atom(name, NULL);
+}
+
+static int cargo_target_matches_host(const char *raw_key, size_t raw_len) {
+    char key[512];
+    size_t len = raw_len;
+    if (len + 1 >= sizeof(key)) return 0;
+    memcpy(key, raw_key, len);
+    key[len] = '\0';
+    if (len >= 2 && (key[0] == '\'' || key[0] == '"') && key[len - 1] == key[0]) {
+        memmove(key, key + 1, len - 2);
+        len -= 2;
+        key[len] = '\0';
+    }
+    if (len >= 4 && !strncmp(key, "cfg(", 4)) {
+        CargoCfgParser c;
+        c.p = key + 4;
+        c.end = key + len;
+        cfg_skip_ws(&c);
+        int value = cfg_parse_expr(&c);
+        cfg_skip_ws(&c);
+        return value && c.p < c.end && *c.p == ')';
+    }
+#if defined(__APPLE__) && defined(__aarch64__)
+    const char *triple = "aarch64-apple-darwin";
+#elif defined(__APPLE__) && defined(__x86_64__)
+    const char *triple = "x86_64-apple-darwin";
+#elif defined(__linux__) && defined(__x86_64__)
+    const char *triple = "x86_64-unknown-linux-gnu";
+#elif defined(__linux__) && defined(__aarch64__)
+    const char *triple = "aarch64-unknown-linux-gnu";
+#else
+    const char *triple = "";
+#endif
+    return triple[0] && !strcmp(key, triple);
+}
+
 static int parse_cargo_manifest_source(const char *root, const char *source,
                                        size_t length, CfPkgManifest **out,
                                        char *error, size_t error_size) {
@@ -1915,28 +2160,18 @@ static int parse_cargo_manifest_source(const char *root, const char *source,
         }
     }
     const CfPkgTomlValue *deps = cfpkg_toml_table_get(doc, "dependencies");
-    if (deps && deps->kind == CFPKG_TOML_TABLE && deps->as.table.count) {
-        m->dependencies = (CfPkgDependency *)calloc(deps->as.table.count,
-                                                    sizeof(*m->dependencies));
-        if (!m->dependencies) goto oom;
-        for (size_t i = 0; i < deps->as.table.count; i++) {
-            CfPkgTomlEntry *e = &deps->as.table.entries[i];
-            char *dn = src_dup(e->key, e->key_len);
-            if (!dn) goto oom;
-            const CfPkgTomlValue *dw = cfpkg_toml_table_get(e->value, "workspace");
-            if (dw && dw->kind == CFPKG_TOML_BOOL && dw->as.boolean) {
-                free(dn);
-                continue; /* external vendored crates do not need workspace inheritance */
-            }
-            if (parse_cargo_dependency(dn, e->value,
-                                       &m->dependencies[m->dependency_count],
-                                       error, error_size) != 0) {
-                free_cargo_dep(&m->dependencies[m->dependency_count]);
-                free(dn);
+    if (append_cargo_dep_table(m, deps, 0, error, error_size) != 0)
+        goto fail;
+    const CfPkgTomlValue *targets = cfpkg_toml_table_get(doc, "target");
+    if (targets && targets->kind == CFPKG_TOML_TABLE) {
+        for (size_t ti = 0; ti < targets->as.table.count; ti++) {
+            CfPkgTomlEntry *te = &targets->as.table.entries[ti];
+            if (!te->value || te->value->kind != CFPKG_TOML_TABLE) continue;
+            if (!cargo_target_matches_host(te->key, te->key_len)) continue;
+            const CfPkgTomlValue *tdeps =
+                cfpkg_toml_table_get(te->value, "dependencies");
+            if (append_cargo_dep_table(m, tdeps, 1, error, error_size) != 0)
                 goto fail;
-            }
-            free(dn);
-            m->dependency_count++;
         }
     }
     const CfPkgTomlValue *feats = cfpkg_toml_table_get(doc, "features");

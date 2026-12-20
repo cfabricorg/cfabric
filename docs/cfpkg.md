@@ -206,8 +206,9 @@ git_crate = { git = "../repos/git-crate", rev = "0123456789abcdef" }
   path, direct dependencies, and features); external build scripts are
   disabled and `proc-macro = true` dependency crates are skipped (the Rust
   frontend emulates the subset it needs) without pulling in their macro-only
-  dependency trees. Cargo target-specific dependency tables and
-  `workspace = true` inheritance are not applied for external crates yet.
+  dependency trees. External Cargo target-specific dependency tables are
+  filtered with a host `cfg(...)` evaluator; `workspace = true` inheritance is
+  still ignored for external crates.
 - A `registry` name is accepted for manifest compatibility; custom registry
   names do not yet select separate online index/download namespaces.
 

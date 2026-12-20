@@ -3136,6 +3136,42 @@ def test_crate_archive_security():
         assert "gzip CRC32 mismatch" in res.stderr
 
 
+def test_external_target_dependency_and_implicit_feature():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        dep = tmp / "app" / "vendor" / "parking-2.0.0"
+        dep.mkdir(parents=True)
+        (dep / "src").mkdir()
+        (dep / "src" / "lib.rs").write_text("pub fn val() -> i32 { 5 }\n")
+        (dep / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "parking"\n'
+            'version = "2.0.0"\n')
+        user = tmp / "app" / "vendor" / "listener-1.0.0"
+        user.mkdir(parents=True)
+        (user / "src").mkdir()
+        (user / "src" / "lib.rs").write_text("pub fn value() -> i32 { parking::val() }\n")
+        (user / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "listener"\n'
+            'version = "1.0.0"\n'
+            "[features]\n"
+            'default = ["std"]\n'
+            'std = ["parking"]\n'
+            "[target.'cfg(not(target_family = \"wasm\"))'.dependencies.parking]\n"
+            'version = "2.0.0"\n'
+            "optional = true\n"
+            "[target.'cfg(windows)'.dependencies.missingwin]\n"
+            'version = "9.9.9"\n')
+        app = tmp / "app"
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{}\", listener::value()); 0 }\n",
+                  deps='\n[dependencies]\nlistener = { version = "1.0" }\n')
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "5\n"
+
+
 def test_proc_macro_path_dependency_is_skipped():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3763,6 +3799,7 @@ def main():
         test_cfpkg_home_and_cargo_cache_fallback,
         test_crate_archive_registry_dependencies,
         test_crate_archive_security,
+        test_external_target_dependency_and_implicit_feature,
         test_proc_macro_path_dependency_is_skipped,
         test_online_registry_fetch,
         test_registry_checksum_and_symlink_security,
