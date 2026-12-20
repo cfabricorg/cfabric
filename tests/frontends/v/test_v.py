@@ -3561,9 +3561,12 @@ fn main() {
     fallback := <-ch or {
         assert err.msg() == 'channel closed'
         assert err !is none
-        99
+        -1
     }
-    assert fallback == 99
+    assert fallback == -1
+    continued := 4
+        - 1
+    assert continued == 3
     channels := [2]chan int{}
     channels[0].close()
     assert channels[0].closed && !channels[1].closed

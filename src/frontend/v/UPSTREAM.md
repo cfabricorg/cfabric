@@ -467,6 +467,29 @@ fn main() {
 }
 ```
 
+## Signed fallback expressions on V `cab2e7f328`
+
+Both V backends print `empty`, `-1` and `3`. CFabric used to parse the
+negative fallback as subtraction from the preceding void call. It now
+starts a new expression at the same indentation and continues subtraction
+on a more deeply indented line.
+
+Upstream test `options/or_expr_with_multi_stmts_test.v`.
+
+```v
+fn main() {
+	x := ?int(none)
+	n := x or {
+		println('empty')
+		-1
+	}
+	total := 4
+		- 1
+	println(n)
+	println(total)
+}
+```
+
 ## Spawning callbacks on V `cab2e7f328`
 
 Both V backends print `42`, `43` and `44`. CFabric previously rejected

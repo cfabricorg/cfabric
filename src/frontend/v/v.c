@@ -9121,6 +9121,7 @@ static CfStr variant_spelling(const VParser *p, VToken name);
 
 static VValue expression(VParser *p, int min_prec) {
     int start_line = line(p);
+    unsigned indent = p->lex.indent;
     enter(p);
     VType expected = p->expected_enum;
     VType hint = enum_operand_hint(p, min_prec);
@@ -9134,6 +9135,8 @@ static VValue expression(VParser *p, int min_prec) {
     p->expected_enum = expected;
     for (int prec; (prec = precedence(kind(p))) >= min_prec;) {
         if (word_token(token(p)) && peek(p) == ':') break;
+        /* At the same indentation a signed value starts a new statement. */
+        if (p->lex.newline_before && (kind(p) == '-' || kind(p) == '+') && p->lex.indent <= indent) break;
         if (kind(p) == '*' && line(p) > start_line && assignment_start(p)) break;
         VToken tok = token(p);
         v_advance(&p->lex);

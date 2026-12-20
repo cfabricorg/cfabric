@@ -133,9 +133,19 @@ static void scan_token(VLexer *lex, unsigned depth) {
     lex->token.line += lex->trailing_lines;
     lex->trailing_lines = 0;
     int previous_line = lex->token.line;
+    const char *before = lex->next;
     v_skip_trivia(lex);
     lex->newline_before = lex->token.line != previous_line;
     const char *start = lex->next, *end = start;
+    if (lex->newline_before || !lex->token.kind) {
+        const char *line = start;
+        while (line > before && line[-1] != '\n' && line[-1] != '\r') line--;
+        lex->indent = 0;
+        while (line < start && (*line == ' ' || *line == '\t')) {
+            lex->indent++;
+            line++;
+        }
+    }
     int kind = (unsigned char)*start;
     if (isdigit((unsigned char)*start) || (*start == '.' && isdigit((unsigned char)start[1]))) {
         end = scan_number(start, &kind);

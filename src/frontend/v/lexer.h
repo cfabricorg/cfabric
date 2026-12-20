@@ -29,6 +29,7 @@ typedef struct {
     const char *next;
     VToken token;
     int trailing_lines;
+    unsigned indent;
     bool newline_before;
 } VLexer;
 
