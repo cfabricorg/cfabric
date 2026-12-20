@@ -1827,6 +1827,23 @@ def test_option_result_and_is_ok_and_unwrap_err():
     """, expect_out="0 7 4 1 1")
 
 
+def test_derive_clone_structs_and_enums():
+    run_rs("""
+        #[derive(Clone)]
+        struct Foo { x: i32 }
+        #[derive(Clone)]
+        enum Baz { A, B(i32) }
+        fn main() -> i32 {
+            let a = Foo { x: 1 };
+            let b = a.clone();
+            let c = Baz::B(2).clone();
+            let v = match c { Baz::A => 0, Baz::B(x) => x };
+            println!("{} {}", b.x, v);
+            0
+        }
+    """, expect_out="1 2")
+
+
 def test_std_mem_cmp_ptr_prelude_aliases():
     run_rs("""
         fn main() -> i32 {
@@ -2955,6 +2972,7 @@ def main():
     test_derive_default_and_default_expr()
     test_contextual_bare_option_result_variants()
     test_std_mem_cmp_ptr_prelude_aliases()
+    test_derive_clone_structs_and_enums()
     test_option_result_and_is_ok_and_unwrap_err()
     test_struct_let_patterns_and_let_else()
     test_if_let_and_while_let_nested_struct_patterns()

@@ -2499,6 +2499,25 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
         }
         if (!fn || fn->param_count == 0) {
+            bool derived_clone = e->u.method_call.args.count == 0 &&
+                e->u.method_call.name_len == 5 &&
+                memcmp(e->u.method_call.name, "clone", 5) == 0 &&
+                ((recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+                  (size_t)recv->struct_id < ctx->mod->struct_count &&
+                  ctx->mod->structs[recv->struct_id].derive_clone) ||
+                 (recv->type == RS_TY_ENUM && recv->struct_id >= 0 &&
+                  (size_t)recv->struct_id < ctx->mod->enum_count &&
+                  ctx->mod->enums[recv->struct_id].derive_clone));
+            if (derived_clone) {
+                e->u.method_call.recv_struct_id = recv->struct_id;
+                e->u.method_call.recv_is_ref = false;
+                e->type = recv->type;
+                e->struct_id = recv->struct_id;
+                e->elem_type = recv->elem_type;
+                e->elem_struct_id = recv->elem_struct_id;
+                e->array_len = recv->array_len;
+                break;
+            }
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "no method '%.*s' on type '%.*s'",
                                    (int)e->u.method_call.name_len, e->u.method_call.name,

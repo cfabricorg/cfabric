@@ -1135,6 +1135,9 @@ static Value method(Lower *l, const RsExpr *e) {
          named(e->u.method_call.name, e->u.method_call.name_len, "as_slice_mut")))
         return (Value){expr_type(e), a.w, num(a.type.len)};
     if (a.type.kind == RS_TY_SLICE) return slice_method(l, e, a, args);
+    if (a.type.kind == RS_TY_STRUCT && list->count == 0 &&
+        named(e->u.method_call.name, e->u.method_call.name_len, "clone"))
+        return a;
     if (a.type.kind != RS_TY_ENUM) return numeric_method(l, e, a, args);
 
     const RsEnumDef *ed = &l->mod->enums[a.type.id];
@@ -1142,6 +1145,7 @@ static Value method(Lower *l, const RsExpr *e) {
     if (ok < 0) ok = rs_find_enum_variant(ed, "Ok", 2);
     const char *name = e->u.method_call.name;
     size_t len = e->u.method_call.name_len;
+    if (named(name, len, "clone") && !list->count) return a;
     if (named(name, len, "take") && !list->count) {
         int none_v = rs_find_enum_variant(ed, "None", 4);
         if (none_v >= 0) {

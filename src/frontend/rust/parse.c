@@ -241,6 +241,7 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
     inst.field_count = tpl->field_count;
     inst.derive_default = tpl->derive_default;
     inst.derive_props = tpl->derive_props;
+    inst.derive_clone = tpl->derive_clone;
     inst.layout_style_props = tpl->layout_style_props;
     inst.span = tpl->span;
     if (tpl->field_count > 0) {
@@ -366,6 +367,7 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
     inst.variant_count = tpl->variant_count;
     inst.has_any_payload = tpl->has_any_payload;
     inst.derive_default = tpl->derive_default;
+    inst.derive_clone = tpl->derive_clone;
     inst.default_variant = tpl->default_variant;
     inst.span = tpl->span;
     if (tpl->variant_count > 0) {
@@ -3848,6 +3850,9 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
                     } else if (t.text_len == 7 && memcmp(t.text, "Default", 7) == 0) {
                         ak = RS_ATTR_DERIVE_DEFAULT;
                         make = true;
+                    } else if (t.text_len == 5 && memcmp(t.text, "Clone", 5) == 0) {
+                        ak = RS_ATTR_DERIVE_CLONE;
+                        make = true;
                     }
                     if (make) {
                         RsAttr *attr = (RsAttr *)rs_alloc(&p->mod->arena, sizeof(RsAttr));
@@ -4152,6 +4157,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
         sd.field_count = 0;
         sd.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
         sd.derive_props = attrs_have_kind(attrs, RS_ATTR_DERIVE_PROPS);
+        sd.derive_clone = attrs_have_kind(attrs, RS_ATTR_DERIVE_CLONE);
         sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
         sd.span = stok.span;
         push_struct(p->mod, sd);
@@ -4202,6 +4208,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
         sd.field_count = count;
         sd.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
         sd.derive_props = attrs_have_kind(attrs, RS_ATTR_DERIVE_PROPS);
+        sd.derive_clone = attrs_have_kind(attrs, RS_ATTR_DERIVE_CLONE);
         sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
         sd.span = stok.span;
         if (count > 0) {
@@ -4343,6 +4350,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
     sd.field_count = count;
     sd.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
     sd.derive_props = attrs_have_kind(attrs, RS_ATTR_DERIVE_PROPS);
+    sd.derive_clone = attrs_have_kind(attrs, RS_ATTR_DERIVE_CLONE);
     sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
     sd.span = stok.span;
     if (count > 0) {
@@ -4621,6 +4629,7 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
     ed.variant_count = count;
     ed.has_any_payload = has_any_payload;
     ed.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
+    ed.derive_clone = attrs_have_kind(attrs, RS_ATTR_DERIVE_CLONE);
     ed.default_variant = default_variant_seen;
     ed.span = etok.span;
     if (count > 0) {

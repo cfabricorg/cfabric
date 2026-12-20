@@ -250,6 +250,20 @@ static bool has_trait_impl(const RsModule *mod, const char *trait_name, size_t t
                 return true;
         }
     }
+    if (trait_len == 5 && memcmp(trait_name, "Clone", 5) == 0) {
+        for (size_t i = 0; i < mod->struct_count; i++) {
+            const RsStructDef *sd = &mod->structs[i];
+            if (sd->derive_clone && sd->name_len == type_len &&
+                memcmp(sd->name, type_name, type_len) == 0)
+                return true;
+        }
+        for (size_t i = 0; i < mod->enum_count; i++) {
+            const RsEnumDef *ed = &mod->enums[i];
+            if (ed->derive_clone && ed->name_len == type_len &&
+                memcmp(ed->name, type_name, type_len) == 0)
+                return true;
+        }
+    }
     for (size_t i = 0; i < mod->trait_impl_count; i++) {
         const RsTraitImpl *ti = &mod->trait_impls[i];
         if (ti->trait_len == trait_len && ti->type_len == type_len &&

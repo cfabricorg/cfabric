@@ -152,6 +152,7 @@ typedef enum {
     RS_ATTR_SHOULD_PANIC,
     RS_ATTR_DERIVE_PROPS,
     RS_ATTR_DERIVE_DEFAULT,
+    RS_ATTR_DERIVE_CLONE,
     RS_ATTR_COMPONENT,
     RS_ATTR_WITH_LAYOUT_STYLE_PROPS,
     RS_ATTR_DEFAULT
@@ -546,6 +547,7 @@ typedef struct {
     int iter_def; /* 1-based RsIterDef index for compiler-generated iterators */
     bool derive_default;
     bool derive_props;
+    bool derive_clone;
     bool layout_style_props;
     RsSpan span;
 } RsStructDef;
@@ -610,6 +612,7 @@ typedef struct {
     size_t variant_count;
     bool has_any_payload;
     bool derive_default;
+    bool derive_clone;
     int default_variant;
     RsSpan span;
 } RsEnumDef;
