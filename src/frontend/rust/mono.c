@@ -260,7 +260,14 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
             tn = mod->enums[tp_sids[i]].name;
             tl = mod->enums[tp_sids[i]].name_len;
         }
-        if (!has_trait_impl(mod, tpl->type_params[i].trait_bound,
+        bool is_builtin_scalar = (tp_types[i] >= RS_TY_BOOL && tp_types[i] <= RS_TY_F64) ||
+                                 tp_types[i] == RS_TY_SLICE || tp_types[i] == RS_TY_PTR;
+        bool is_copy_clone = (tpl->type_params[i].trait_bound_len == 4 &&
+                              memcmp(tpl->type_params[i].trait_bound, "Copy", 4) == 0) ||
+                             (tpl->type_params[i].trait_bound_len == 5 &&
+                              memcmp(tpl->type_params[i].trait_bound, "Clone", 5) == 0);
+        if (!(is_builtin_scalar && is_copy_clone) &&
+            !has_trait_impl(mod, tpl->type_params[i].trait_bound,
                             tpl->type_params[i].trait_bound_len, tn, tl)) {
             cf_micro_diag_error_at(tpl->span.line, tpl->span.col,
                                    "type '%.*s' does not implement trait '%.*s' required by '%.*s'",
