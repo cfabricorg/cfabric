@@ -692,6 +692,13 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
             result = inference_call_result(p, (uint16_t)imported, name, VT_VOID, args, depth + 1);
         return inference_call_path(p, result, argument, depth);
     }
+    if (!type && (argument->token.kind == ',' || argument->token.kind == ')')) {
+        int id = find_function(p, imported >= 0 ? imported : current_module(p), name.text, VT_VOID);
+        if (id >= 0) {
+            const VFunction *fn = &functions[id];
+            type = callback_tag(fn->result, fn->params, fn->param_count, fn->mutable_params, fn->variadic, name.line);
+        }
+    }
     return type;
 }
 
@@ -758,6 +765,27 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     VToken value = argument->token;
     v_advance(argument);
     switch (value.kind) {
+    case V_FN: {
+        while (argument->token.kind == '[')
+            if (!v_skip_group(argument, '[')) return (VNumericOperand){0};
+        VLexer saved = p->lex;
+        p->lex = *argument;
+        CfStr names[MAX_CALL_ARGS];
+        VCallback sig = parse_callback_signature(p, names, false, NULL);
+        *argument = p->lex;
+        p->lex = saved;
+        if (!v_skip_group(argument, '{')) return (VNumericOperand){0};
+        return (VNumericOperand){.type = callback_tag(sig.result, sig.params, sig.count, sig.mutable_params,
+                                                     sig.variadic, value.line)};
+    }
+    case V_UNSAFE: {
+        if (argument->token.kind != '{') return (VNumericOperand){0};
+        v_advance(argument);
+        VNumericOperand inner = inference_expression(p, argument, 1, depth + 1);
+        if (argument->token.kind != '}') return (VNumericOperand){0};
+        v_advance(argument);
+        return inner;
+    }
     case '(': {
         VNumericOperand inner = inference_expression(p, argument, 1, depth + 1);
         if (argument->token.kind != ')') return (VNumericOperand){0};
@@ -879,6 +907,56 @@ static void infer_specialization(VTypeBindings *bindings, VLexer pattern, VType 
     }
 }
 
+static void infer_callback_component(VTypeBindings *bindings, uint16_t module, VLexer pattern, VType actual) {
+    if (pattern.token.kind == '?' && option_type(actual)) {
+        actual = record_of(actual)->fields[0].type;
+        v_advance(&pattern);
+    }
+    if (pattern.token.kind == '!' && result_type(actual)) {
+        actual = result_payload_type(actual);
+        v_advance(&pattern);
+    }
+    while (pattern.token.kind == '[' && array_type(actual)) {
+        if (!v_skip_group(&pattern, '[')) return;
+        actual = array_of(actual).element;
+    }
+    if (pattern.token.kind != V_NAME) return;
+    int index = parameter_index(&bindings->params, pattern.token.text);
+    if (index >= 0) {
+        if (!bindings->types[index]) bindings->types[index] = actual;
+    } else {
+        int generic = find_generic_record(module, pattern.token.text);
+        if (generic >= 0) infer_specialization(bindings, pattern, actual, generic);
+    }
+}
+
+static void infer_callback_bindings(VTypeBindings *bindings, uint16_t module, VLexer pattern, VType actual) {
+    if (!callback_type(actual)) return;
+    VCallback sig = *callback_of(actual);
+    v_advance(&pattern);
+    if (pattern.token.kind != '(') return;
+    v_advance(&pattern);
+    for (unsigned i = 0; i < sig.count; i++) {
+        if (pattern.token.kind == V_MUT) v_advance(&pattern);
+        if (pattern.token.kind == V_NAME) {
+            VLexer next = pattern;
+            v_advance(&next);
+            if (type_starts(next.token.kind)) pattern = next;
+        }
+        infer_callback_component(bindings, module, pattern, sig.params[i]);
+        while (pattern.token.kind && pattern.token.kind != ',' && pattern.token.kind != ')') {
+            if (pattern.token.kind == '[' || pattern.token.kind == '(') {
+                if (!v_skip_group(&pattern, pattern.token.kind)) return;
+            } else v_advance(&pattern);
+        }
+        if (pattern.token.kind == ',') v_advance(&pattern);
+    }
+    if (pattern.token.kind == ')' && sig.result) {
+        v_advance(&pattern);
+        infer_callback_component(bindings, module, pattern, sig.result);
+    }
+}
+
 static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLexer argument,
                                VTypeBindings *bindings, VType expected, unsigned depth,
                                const VStaticValue *evaluated, unsigned evaluated_count) {
@@ -941,7 +1019,7 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
             if (spread) v_advance(&argument);
             bool infer_value = index >= generic->receiver_params && !bindings->types[index];
             bool infer_key = key_index >= generic->receiver_params && !bindings->types[key_index];
-            if (infer_value || infer_key || nested >= 0) {
+            if (infer_value || infer_key || nested >= 0 || pattern.token.kind == V_FN) {
                 VNumericOperand actual;
                 if (evaluated) {
                     if (argument_index >= evaluated_count) return false;
@@ -961,6 +1039,7 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
                 }
                 for (unsigned level = 0; level < arrays; level++)
                     actual.type = array_type(actual.type) ? array_of(actual.type).element : VT_VOID;
+                if (pattern.token.kind == V_FN) infer_callback_bindings(bindings, generic->module, pattern, actual.type);
                 if (nested >= 0) infer_specialization(bindings, pattern, actual.type, nested);
                 if (infer_value && !reference && !arrays && !map && actual.constant &&
                     (actual.type == VT_INT || actual.type == VT_F64)) {
@@ -1186,6 +1265,10 @@ static void register_global(VParser *p, bool cinit) {
         if (take(p, '=')) {
             if (kind(p) == '[' || (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("map")) && peek(p) == '[')) {
                 register_global_collection_initializer(p, &global);
+            } else if (kind(p) == V_UNSAFE) {
+                global.expression = p->lex;
+                v_advance(&p->lex);
+                skip_block(&p->lex);
             } else if (!typed && kind(p) == '?') {
                 if (p->declaring_records) skip_alias_target(p);
                 else global.type = parse_type(p);

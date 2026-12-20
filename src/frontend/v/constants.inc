@@ -1083,7 +1083,27 @@ static void register_constant(VParser *p, bool public, bool markused) {
     uint16_t module = current_module(p);
     VConstant entry = {.name = name.text, .module = module, .file = p->file, .public = public, .markused = markused};
     VLexer expression = p->lex;
-    if (take(p, V_INTERPOLATED_STRING)) {
+    if (kind(p) == '&' && peek(p) == V_NAME) {
+        VLexer target = p->lex;
+        v_advance(&target);
+        v_advance(&target);
+        if (target.token.kind == '.') {
+            v_advance(&target);
+            v_advance(&target);
+        }
+        if (target.token.kind != '(' && target.token.kind != '[') {
+            if (target.token.kind == '{') skip_block(&target);
+            p->lex = target;
+            entry.expression = expression;
+        }
+    } else if (kind(p) == V_UNSAFE) {
+        entry.expression = expression;
+        v_advance(&p->lex);
+        skip_block(&p->lex);
+    } else if (take(p, V_CSTRING)) {
+        entry.type = VT_C_STRING;
+        entry.expression = expression;
+    } else if (take(p, V_INTERPOLATED_STRING)) {
         entry.type = VT_STRING;
         entry.expression = expression;
     } else if (kind(p) == V_NAME && !c_constant_reference(p->lex) &&

@@ -2499,6 +2499,23 @@ fn main() {
 }
 """)
     run(CFABRIC, "--lang=v", "-e", """
+@[has_globals; translated]
+module main
+struct TranslatedRow {
+    Data [2]u8
+}
+
+__global empty_row &TranslatedRow = 0
+
+fn main() {
+    row := TranslatedRow{Data: [u8(4), 5]!}
+    assert row.Data[1] == 5
+    assert isnil(empty_row)
+    p := &u8(c'abc')
+    assert p[1] == 98
+}
+""")
+    run(CFABRIC, "--lang=v", "-e", """
 struct Seed {
     rng u64 = 0x9e3779b97f4a7c15
     max u64 = 18446744073709551615

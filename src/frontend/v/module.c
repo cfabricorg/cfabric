@@ -670,13 +670,21 @@ static void load_file(VProgram *program, uint16_t module_id, const char *path, c
     g_cf.diagnostic_file = file->path;
     VLexer lex = {.next = source, .token.line = 1};
     v_advance(&lex);
-    if (lex.token.kind == '@') {
-        VLexer header = lex;
-        if (take(&header, '@') && take(&header, '[') && header.token.kind == V_NAME &&
-            cf_str_eq(header.token.text, CF_STR_LIT("has_globals"))) {
+    /* Consume attributes only when they belong to the module. */
+    VLexer header = lex;
+    bool translated = false;
+    while (take(&header, '@') && take(&header, '[')) {
+        do {
+            if (header.token.kind != V_NAME) break;
+            if (cf_str_eq(header.token.text, CF_STR_LIT("translated"))) translated = true;
+            else if (!cf_str_eq(header.token.text, CF_STR_LIT("has_globals"))) break;
             v_advance(&header);
-            expect(&header, ']', "']' after has_globals");
-            if (header.token.kind == V_MODULE) lex = header;
+        } while (take(&header, ';'));
+        if (!take(&header, ']')) break;
+        if (header.token.kind == V_MODULE) {
+            lex = header;
+            file->translated = translated;
+            break;
         }
     }
     CfStr name = CF_STR_LIT("main");

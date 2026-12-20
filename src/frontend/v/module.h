@@ -24,7 +24,7 @@ typedef struct {
     size_t import_count, import_capacity;
     uint32_t manifest_literal;
     uint16_t module;
-    bool builtin_imports_bound, declares_module;
+    bool builtin_imports_bound, declares_module, translated;
 } VFile;
 
 typedef struct {

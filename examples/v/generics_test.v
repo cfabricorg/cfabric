@@ -609,3 +609,16 @@ fn test_generic_literal_arguments() {
 	number = inferred_optional(2)
 	assert number? == 2.0
 }
+
+fn infer_callback_result[T](f fn (int) T) T {
+	return f(7)
+}
+
+fn callback_plus_one(x int) int {
+	return x + 1
+}
+
+fn test_infer_callback_return_type() {
+	assert infer_callback_result(callback_plus_one) == 8
+	assert infer_callback_result(fn (x int) string { return x.str() }) == '7'
+}

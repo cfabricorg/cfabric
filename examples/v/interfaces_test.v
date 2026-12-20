@@ -365,3 +365,9 @@ fn test_array_payload_outlives_function() {
 	assert value is []int
 	assert (value as []int) == [1, 2, 3]
 }
+
+const default_text_box = &BoxedText{'default'}
+
+fn test_reference_constant() {
+	assert default_text_box.text == 'default'
+}
