@@ -838,7 +838,8 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     case V_TRUE: case V_FALSE: return (VNumericOperand){.type = VT_BOOL};
     case V_RUNE: return (VNumericOperand){.type = VT_RUNE};
     case V_CSTRING: return (VNumericOperand){.type = VT_C_STRING};
-    case V_CT_FILE: case V_CT_DIR: case V_CT_LINE:
+    case V_CT_FILE: case V_CT_DIR: case V_CT_LINE: case V_CT_CC:
+    case V_CT_FILE_LINE: case V_CT_LOCATION: case V_CT_OWNER:
     case V_STRING: case V_INTERPOLATED_STRING: case V_RAWSTRING:
         return (VNumericOperand){.type = path_value_type(p, VT_STRING, argument, true)};
     default: return (VNumericOperand){0};

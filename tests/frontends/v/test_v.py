@@ -949,6 +949,28 @@ fn after_body() string {
         assert run(CFABRIC, main).stdout.splitlines() == [str(main), str(dependency), str(dependency / "dep.v")]
 
 
+def test_template_and_embedded_file():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "main.txt").write_text("@if visible\n@for item in items\n@include 'item.txt'\n@end\n@end\n")
+        (root / "item.txt").write_text("@@name @item: ${item * 2}")
+        (root / "data.bin").write_bytes(b"a\0b")
+        main = root / "main.v"
+        main.write_text(r"""fn main() {
+    visible := true
+    items := [1, 3]
+    path := 'main.txt'
+    assert $tmpl(path) == '@name 1: 2\n@name 3: 6\n'
+    data := $embed_file('data.bin').to_string()
+    assert data.len == 3 && data[1] == 0 && data[2] == 98
+    assert @FILE_LINE == 'main.v:8'
+    assert @LOCATION.ends_with('main.v:9, main.main')
+    assert @CCOMPILER.len > 0
+}
+""")
+        run(CFABRIC, main)
+
+
 def test_manifest_literal():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -5085,6 +5107,7 @@ def main():
     test_reachable_imports()
     test_platform_conditions()
     test_source_location_literals()
+    test_template_and_embedded_file()
     test_manifest_literal()
     test_results()
     test_option_literals()

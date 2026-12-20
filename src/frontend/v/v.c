@@ -35,6 +35,14 @@
 #include <mach/mach_time.h>
 #endif
 
+#if defined(__clang__)
+#define V_HOST_CC "clang"
+#elif defined(__GNUC__)
+#define V_HOST_CC "gcc"
+#else
+#define V_HOST_CC "cc"
+#endif
+
 /* Strings are immutable, NUL-terminated literals. Arrays are borrowed
  * descriptors over immutable elements stored in the creating frame. */
 enum {
@@ -96,7 +104,7 @@ typedef struct {
     CfStr name;
     int previous;
     VType type;
-    uint32_t string_offset, scalar_offset;
+    uint32_t string_offset, scalar_offset, literal_path;
     CfStr numeric_spelling;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner;
     bool shared, mutable, element_ref, borrowed_array, array_binding, addressable_record;
@@ -1916,6 +1924,8 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
     uint16_t index = add_local(p, name, value.type, mutable);
     p->locals[index].numeric_spelling = value.numeric_spelling;
     if (underlying(value.type) == VT_STRING) {
+        if (!mutable && g_cf.nodes[value.wire].op == OP_STR_ADDR)
+            p->locals[index].literal_path = g_cf.nodes[value.wire].imm + 1;
         init_string_local(p, index, value);
         return;
     }
@@ -6176,6 +6186,7 @@ static VValue wait_threads(VParser *p, VValue value);
 
 static void emit_defers(VParser *p, unsigned first);
 #include "shared_lowering.inc"
+#include "template_lowering.inc"
 
 static VValue operand(VParser *p) {
     if (lock_start(p)) {
@@ -6184,6 +6195,11 @@ static VValue operand(VParser *p) {
         return join_value(p, join);
     }
     VToken tok = token(p);
+    if (take(p, V_CT_TYPEOF)) {
+        expect(p, '(', "'(' after $typeof");
+        return parse_typeof_name(p, tok.line);
+    }
+    if (take(p, V_CT_TEMPLATE) || take(p, V_CT_EMBED)) return file_directive(p, tok);
     if (take(p, V_SPAWN)) return spawn_call(p, tok.line, false);
     if (tok.kind == '?') {
         VType type = parse_type(p);
@@ -6259,14 +6275,34 @@ static VValue operand(VParser *p) {
     if (take(p, V_INTERPOLATED_STRING)) return interpolate_string(p, tok);
     if (take(p, V_CT_FILE) || take(p, V_CT_DIR) || take(p, V_CT_LINE))
         return literal(p, v_location_literal(&p->program->files[p->file], tok));
+    if (take(p, V_CT_CC)) return string_constant(p, V_HOST_CC);
     if (take(p, V_CT_BACKEND)) return string_constant(p, "native");
     if (take(p, V_CT_VMOD_FILE)) return literal(p, v_manifest_literal(p->program, p->file, tok.line));
     if (take(p, V_CT_VMODROOT)) return literal(p, vmodroot_literal(p));
     if (take(p, V_CT_VEXEROOT)) return literal(p, vexeroot_literal(p, tok.line));
     if (take(p, V_CT_VEXE)) return literal(p, vexe_literal(p, tok.line));
-    if (take(p, V_CT_FN) || take(p, V_CT_METHOD)) {
+    if (take(p, V_CT_FN) || take(p, V_CT_METHOD) || take(p, V_CT_OWNER) ||
+        take(p, V_CT_LOCATION) || take(p, V_CT_FILE_LINE)) {
         const VFunction *function = p->core && !p->in_constant ? &functions[p->core - g_cf.cores] : NULL;
         CfStr name = function && function->name.len ? function->name : CF_STR_LIT("");
+        if (tok.kind == V_CT_OWNER) {
+            if (function && function->owner.len) return literal(p, v_store_string_text(function->owner, tok.line));
+            return string_constant(p, function && function->receiver ? type_name(function->receiver) : "");
+        }
+        if (tok.kind == V_CT_LOCATION || tok.kind == V_CT_FILE_LINE) {
+            VToken file = tok;
+            file.kind = V_CT_FILE;
+            uint32_t offset = v_location_literal(&p->program->files[p->file], file);
+            const char *path = g_cf.str_pool + offset;
+            const char *slash = strrchr(path, '/');
+            CfStr module = p->program->modules[current_module(p)].name;
+            if (!module.len) module = CF_STR_LIT("main");
+            char text[PATH_MAX + 2 * CF_IDENT_SIZE + 32];
+            if (tok.kind == V_CT_FILE_LINE)
+                snprintf(text, sizeof(text), "%s:%d", slash ? slash + 1 : path, tok.line);
+            else snprintf(text, sizeof(text), "%s:%d, %.*s.%.*s", path, tok.line, CF_STR_FMT(module), CF_STR_FMT(name));
+            return string_constant(p, text);
+        }
         if (tok.kind == V_CT_METHOD && function && (function->owner.len || function->receiver)) {
             CfStr owner = function->owner.len ? function->owner : cf_str_cstr(type_name(function->receiver));
             uint32_t offset = cf_reserve_literal(owner.len + name.len + 2);
@@ -14030,6 +14066,8 @@ void v_compile_pipeline(const char *source, const char *path) {
     computed_types.count = 0;
     for (size_t i = 0; i < generated_field_names.count; i++) free(generated_field_names.data[i]);
     generated_field_names.count = 0;
+    for (size_t i = 0; i < template_sources.count; i++) free(template_sources.data[i]);
+    template_sources.count = 0;
     for (size_t i = 0; i < arrays.count; i++) free(arrays.data[i].name);
     arrays.count = 0;
     empty_array_offset = UINT32_MAX;
