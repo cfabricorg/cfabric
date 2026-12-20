@@ -42,6 +42,20 @@ int cf_session_link_files(CfSession *session, const char *const *paths, int n,
 void *cf_session_get_fn(CfSession *session, const char *name);
 const char *cf_session_last_error(const CfSession *session);
 
+/* Synchronous build errors. Strings are borrowed for the callback only.
+ * path may be NULL, line is one-based or zero when unknown. Do not call
+ * back into the compiler. Pass NULL as the handler to stop delivery. */
+typedef enum { CF_DIAG_COMPILE, CF_DIAG_LINK } CfDiagnosticStage;
+typedef struct {
+    CfDiagnosticStage stage;
+    const char *path;
+    int line;
+    const char *message;
+} CfDiagnostic;
+typedef void (*CfDiagnosticHandler)(const CfDiagnostic *diagnostic, void *user);
+void cf_set_diagnostic_handler(CfDiagnosticHandler handler, void *user);
+void cf_session_set_diagnostic_handler(CfSession *session, CfDiagnosticHandler handler, void *user);
+
 /* Compile C99 source directly into live executable JIT memory.
  * Previously compiled function pointers remain valid across calls.
  * Returns 0 on success, -1 on error (inspect cf_last_error()). */

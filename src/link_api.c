@@ -83,6 +83,7 @@ static void link_add_define(const char *def) {
 static int link_compile_tu(CfLanguage language, const char *path, uint32_t code_base,
                            uint32_t data_base, TuLanded *out, int dump_netlist,
                            const char *const *vala_paths, int vala_count) {
+    cf_diagnostic_begin(CF_DIAG_COMPILE, path);
     out->main_off = -1;
     out->init_off = -1;
 
@@ -103,6 +104,7 @@ static int link_compile_tu(CfLanguage language, const char *path, uint32_t code_
         if (!source && selected != CF_LANG_V) return -1;
         cf_frontend_compile(selected, source, path);
     }
+    cf_diagnostic_begin(CF_DIAG_LINK, NULL);
     if (cf_function_gc_discovering()) return 0;
 
     /* Optional per-TU netlist dump for tools/netlist_graph.py.  Append, so one
@@ -600,8 +602,6 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
     cf_function_gc_end();
     cf_load_runtime_libraries(libraries, 0);
     if (cf_link_finalize() > 0) {
-        snprintf(g_cf.last_err, sizeof(g_cf.last_err),
-                 "cfabric: link: unresolved symbols (see stderr)");
         free(vala_paths);
         cf_link_end();
         g_cf.cli_flags = saved_cli_flags;
@@ -629,6 +629,7 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
 int cf_link_files(const char *const *paths, int n,
                   const char *const *inc_dirs, int n_inc,
                   const char *const *defs, int n_defs, int emit_only) {
+    cf_diagnostic_begin(CF_DIAG_LINK, NULL);
     s_collect_spans = true;
     int rc = cf_link_sources(CF_LANG_AUTO, paths, n, inc_dirs, n_inc, defs, n_defs, emit_only);
     s_collect_spans = false;
@@ -643,7 +644,7 @@ int cf_link_files(const char *const *paths, int n,
     } else if (g_cf.jit_slab_base) {
         cf_fabric_exec_enable();
     }
-    return rc;
+    return cf_diagnostic_finish(rc);
 }
 
 /* Address of the linked program's main(), or NULL if no TU defined one. */

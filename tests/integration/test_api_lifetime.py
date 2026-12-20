@@ -8,6 +8,15 @@ from test_libcfabric import ROOT, load_lib
 
 lib = load_lib(str(Path(ROOT) / ('libcfabric.dylib' if platform.system() == 'Darwin' else 'libcfabric.so')))
 lib.cf_link_entry.restype = lib.cf_link_get_fn.restype = c.c_void_p
+lib.cf_session_create.restype = c.c_void_p
+lib.cf_session_compile.argtypes = [c.c_void_p, c.c_char_p]
+lib.cf_session_last_error.argtypes = [c.c_void_p]
+lib.cf_session_last_error.restype = c.c_char_p
+lib.cf_session_get_fn.argtypes = [c.c_void_p, c.c_char_p]
+lib.cf_session_get_fn.restype = c.c_void_p
+lib.cf_session_add_symbol.argtypes = [c.c_void_p, c.c_char_p, c.c_void_p]
+lib.cf_session_destroy.argtypes = [c.c_void_p]
+lib.cf_session_destroy.restype = None
 fn = c.CFUNCTYPE(c.c_int)
 
 
@@ -99,13 +108,6 @@ def test_limits():
 
 def test_sessions():
     from concurrent.futures import ThreadPoolExecutor
-    lib.cf_session_create.restype = c.c_void_p
-    lib.cf_session_compile.argtypes = [c.c_void_p, c.c_char_p]
-    lib.cf_session_last_error.argtypes = [c.c_void_p]
-    lib.cf_session_last_error.restype = c.c_char_p
-    lib.cf_session_get_fn.argtypes = [c.c_void_p, c.c_char_p]
-    lib.cf_session_get_fn.restype = c.c_void_p
-    lib.cf_session_add_symbol.argtypes = [c.c_void_p, c.c_char_p, c.c_void_p]
     assert lib.cf_compile(b'int legacy(void){return 3;}') == 0
     a, b = lib.cf_session_create(), lib.cf_session_create()
     assert a and b
@@ -138,8 +140,6 @@ def test_sessions():
         assert lib.cf_session_link_files(c.c_void_p(b), strings([bytes(path)]), 1,
                                          None, 0, None, 0, 0) == 0
         assert fn(lib.cf_session_get_fn(a, b'main'))() == 41
-    lib.cf_session_destroy.argtypes = [c.c_void_p]
-    lib.cf_session_destroy.restype = None
     lib.cf_session_destroy(a)
     for _ in range(64):
         temp = lib.cf_session_create()
@@ -154,6 +154,35 @@ def test_sessions():
     assert fn(lib.cf_get_fn(b'legacy'))() == 3
 
 
+def test_diagnostics():
+    class Diagnostic(c.Structure):
+        _fields_ = [('stage', c.c_int), ('path', c.c_char_p),
+                    ('line', c.c_int), ('message', c.c_char_p)]
+
+    events = []
+    @c.CFUNCTYPE(None, c.POINTER(Diagnostic), c.c_void_p)
+    def collect(d, user):
+        e = d.contents
+        events.append((user, e.stage, e.path, e.line, e.message))
+
+    lib.cf_set_diagnostic_handler(collect, c.c_void_p(42))
+    assert link('int bad( {') == -1
+    user, stage, path, line, message = events.pop()
+    assert user == 42 and stage == 0 and path.endswith(b'unit0.c') and line == 1
+    assert message == lib.cf_last_error()
+    assert link('extern int nowhere(void); int main(void){return nowhere();}') == -1
+    assert events[-1][1] == 1 and b'nowhere' in events[-1][-1]
+    assert b'nowhere' in lib.cf_last_error()
+    s = c.c_void_p(lib.cf_session_create())
+    lib.cf_session_set_diagnostic_handler(s, collect, c.c_void_p(17))
+    assert lib.cf_session_compile(s, None) == -1 and events[-1][0] == 17
+    lib.cf_session_destroy(s)
+    assert lib.cf_compile(None) == -1 and events[-1][0] == 42
+    lib.cf_set_diagnostic_handler(None, None)
+    events.clear()
+    assert lib.cf_compile(None) == -1 and not events
+
+
 if __name__ == '__main__':
     test_lifetime()
     test_failure()
@@ -162,3 +191,4 @@ if __name__ == '__main__':
     test_options()
     test_limits()
     test_sessions()
+    test_diagnostics()

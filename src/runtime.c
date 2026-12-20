@@ -602,14 +602,39 @@ void cf_run_parallel(cf_par_fn fn, int nchunks, void *ctx, int64_t trips) {
     pthread_mutex_unlock(&s_par_lock);
 }
 
+void cf_diagnostic_begin(CfDiagnosticStage stage, const char *path) {
+    cf_link_result->stage = stage;
+    cf_link_result->path = path;
+    cf_link_result->reported = false;
+}
+
+void cf_diagnostic_report(const char *path, int line, const char *message) {
+    if (!cf_link_result->handler) return;
+    CfDiagnostic d = {cf_link_result->stage, path ? path : cf_link_result->path,
+                      line > 0 ? line : 0, message};
+    cf_link_result->reported = true;
+    cf_link_result->handler(&d, cf_link_result->user);
+}
+
+int cf_diagnostic_finish(int rc) {
+    if (rc && !cf_link_result->reported)
+        cf_diagnostic_report(NULL, 0, g_cf.last_err);
+    cf_link_result->path = NULL;
+    return rc;
+}
+
 void cf_die(int line, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
+    const char *path = g_cf.diagnostic_file;
+    int location = line;
     if (line > 0) {
         int first = 0;
         const char *region = g_cf.diagnostic_file ? NULL : cf_diag_region_find(line, &first);
         int n;
         if (region) {
+            path = region;
+            location = line - first + 1;
             n = snprintf(g_cf.last_err, sizeof(g_cf.last_err), "cfabric: %s:%d: ",
                          region, line - first + 1);
         } else {
@@ -629,6 +654,7 @@ void cf_die(int line, const char *fmt, ...) {
         }
     }
     va_end(ap);
+    cf_diagnostic_report(path, location, g_cf.last_err);
     g_cf.diagnostic_file = NULL;
 
     if (g_cf.lib_mode) {
@@ -1063,6 +1089,14 @@ static void link_patch_mov64(uint32_t off, uint64_t addr) {
 
 int cf_link_resolving(void) { return link_state->resolving; }
 
+static void link_error(const char *format, const char *name, int previous) {
+    char message[sizeof(g_cf.last_err)];
+    snprintf(message, sizeof(message), format, name);
+    if (!previous) strcpy(g_cf.last_err, message);
+    if (cf_link_result->handler) cf_diagnostic_report(NULL, 0, message);
+    else if (previous) fprintf(stderr, "%s\n", message);
+}
+
 /* Resolve every recorded reference and patch it.  Returns the number of
  * symbols that are still undefined (0 = the program is fully linked). */
 int cf_link_finalize(void) {
@@ -1080,7 +1114,7 @@ int cf_link_finalize(void) {
         void *addr = cf_link_lookup(r->name);
         if (!addr) addr = cf_resolve_extern_quiet(r->name);
         if (!addr) {
-            fprintf(stderr, "cfabric: undefined symbol '%s'\n", r->name);
+            link_error("cfabric: undefined symbol '%s'", r->name, unresolved);
             unresolved++;
             continue;
         }
@@ -1089,7 +1123,7 @@ int cf_link_finalize(void) {
             if (sid < 0) continue;  /* validated host import, resolve per thread */
             const CfLinkSym *sym = &link_state->syms[sid];
             if (sym->is_code || !sym->body_value) {
-                fprintf(stderr, "cfabric: TLS reference '%s' resolves to a non-TLS symbol\n", r->name);
+                link_error("cfabric: TLS reference '%s' resolves to a non-TLS symbol", r->name, unresolved);
                 unresolved++;
                 continue;
             }

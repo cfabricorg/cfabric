@@ -174,7 +174,18 @@ const char *cf_session_last_error(const CfSession *s) {
     return s ? s->error : "cfabric: NULL session";
 }
 
-static int compile_jit(const char *source, CfLanguage language, uint32_t flags) {
+void cf_set_diagnostic_handler(CfDiagnosticHandler handler, void *user) {
+    cf_link_result->handler = handler;
+    cf_link_result->user = user;
+}
+
+void cf_session_set_diagnostic_handler(CfSession *s, CfDiagnosticHandler handler, void *user) {
+    if (!s) return;
+    s->link.handler = handler;
+    s->link.user = user;
+}
+
+static int compile_jit_inner(const char *source, CfLanguage language, uint32_t flags) {
     cf_result_kind = CF_RESULT_NONE;
     if (!source) {
         strcpy(g_cf.last_err, "cfabric: NULL source string");
@@ -228,6 +239,11 @@ static int compile_jit(const char *source, CfLanguage language, uint32_t flags) 
     return 0;
 }
 
+static int compile_jit(const char *source, CfLanguage language, uint32_t flags) {
+    cf_diagnostic_begin(CF_DIAG_COMPILE, NULL);
+    return cf_diagnostic_finish(compile_jit_inner(source, language, flags));
+}
+
 int cf_compile(const char *c_src) {
     return compile_jit(c_src, CF_LANG_C, 0);
 }
@@ -261,8 +277,9 @@ int cf_compile_vala(const char *vala_src) {
 int cf_compile_vala_with_profile(const char *vala_src, CfValaProfile profile) {
     cf_result_kind = CF_RESULT_NONE;
     if (profile != CF_VALA_PROFILE_GOBJECT && profile != CF_VALA_PROFILE_POSIX) {
+        cf_diagnostic_begin(CF_DIAG_COMPILE, NULL);
         strcpy(g_cf.last_err, "cfabric: invalid Vala profile");
-        return -1;
+        return cf_diagnostic_finish(-1);
     }
 #if CF_FRONTEND_VALA
     CfValaProfile old = g_cf.vala_profile;
