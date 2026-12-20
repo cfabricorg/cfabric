@@ -1075,8 +1075,29 @@ static void mg_resolve_imports(RsModule *mod) {
                 cf_micro_diag_error_at(use->line, use->col, "%s",
                                        error[0] ? error : "invalid import");
             }
-            if (rc == 0) continue;
+            if (rc == 0) {
+                if (use->seg_count >= 2 && !use->is_glob) {
+                    RsMgResolved parent;
+                    char perr[192];
+                    perr[0] = '\0';
+                    if (mg_lookup_path(use->module, use->segs, use->lens,
+                                       use->seg_count - 1, &parent, perr,
+                                       sizeof(perr)) > 0 &&
+                        parent.kind == RS_MG_ITEM_ENUM) {
+                        use->resolved = 1;
+                        progress++;
+                        remaining--;
+                    }
+                }
+                continue;
+            }
             if (use->is_glob) {
+                if (target.kind == RS_MG_ITEM_ENUM) {
+                    use->resolved = 1;
+                    progress++;
+                    remaining--;
+                    continue;
+                }
                 if (target.kind != RS_MG_ITEM_MODULE) {
                     use->seg_count = 0; /* mark as hard error later */
                     snprintf(error, sizeof(error),
