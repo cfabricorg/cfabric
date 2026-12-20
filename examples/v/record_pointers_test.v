@@ -334,3 +334,18 @@ fn test_implicit_record_borrow() {
 	second := new_row_reference(42)
 	assert first.items[0].value == 21 && second.items[0].value == 42
 }
+
+struct CallbackRef {
+	call &fn (int) int = unsafe { nil }
+}
+
+struct CallbackStorage {
+	call fn (int) int
+}
+
+fn test_indirect_callback_field() {
+	s := CallbackStorage{call: fn (x int) int { return x + 3 }}
+	r := CallbackRef{call: &s.call}
+	assert r.call(2) == 5
+	assert sizeof(&&&int) == sizeof(voidptr)
+}

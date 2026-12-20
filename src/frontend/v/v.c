@@ -973,18 +973,19 @@ static VType channel_tag(VType element, int at) {
 
 static VType pointer_tag(VToken name_token, unsigned depth, bool opaque, VType target) {
     char name[sizeof(pointer_types.data[0].name)];
-    int n = snprintf(name, sizeof(name), "%s%s%.*s", depth == 2 ? "&&" : "&", opaque ? "C." : "",
-                     CF_STR_FMT(name_token.text));
-    if (n < 0 || (size_t)n >= sizeof(name)) cf_die(name_token.line, "V: pointer type name is too long");
+    if (depth > V_MAX_DEPTH || depth >= sizeof(name)) cf_die(name_token.line, "V: pointer nesting too deep");
+    memset(name, '&', depth);
+    int n = snprintf(name + depth, sizeof(name) - depth, "%s%.*s", opaque ? "C." : "", CF_STR_FMT(name_token.text));
+    if (n < 0 || (size_t)n >= sizeof(name) - depth) cf_die(name_token.line, "V: pointer type name is too long");
     for (size_t i = 0; i < pointer_types.count; i++) {
         const VPointerType *type = &pointer_types.data[i];
         if (type->target == target && type->depth == depth && !strcmp(type->name, name))
             return (VType)(VT_POINTER_BASE + i);
     }
     VType pointee = target;
-    if (depth == 2) {
-        bool c_string = !opaque && !target && cf_str_eq(name_token.text, CF_STR_LIT("char"));
-        pointee = c_string ? VT_C_STRING : pointer_tag(name_token, 1, opaque, target);
+    if (depth > 1) {
+        bool c_string = depth == 2 && !opaque && !target && cf_str_eq(name_token.text, CF_STR_LIT("char"));
+        pointee = c_string ? VT_C_STRING : pointer_tag(name_token, depth - 1, opaque, target);
     }
     if (pointer_types.count >= VT_CALLBACK_BASE - VT_POINTER_BASE) cf_die(name_token.line, "V: too many pointer types");
     VPointerType *data = V_RESERVE(pointer_types, pointer_types.count + 1, name_token.line, "V: cannot allocate pointer types");
@@ -1703,6 +1704,13 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
             payload.type = pointer;
         }
     }
+    if (pointer_type(payload.type)) {
+        const VPointerType *ptr = &pointer_types.data[underlying(payload.type) - VT_POINTER_BASE];
+        if (ptr->depth == 2 && record_type(ptr->target)) {
+            guard_or_panic(p, payload.wire, "cannot box a nil pointer slot");
+            payload = load_field(p, payload, &(VField){.type = ptr->pointee});
+        }
+    }
     if (array_type(single_pointer_target(payload.type))) {
         guard_or_panic(p, payload.wire, "cannot box a nil array reference");
         payload.type = single_pointer_target(payload.type);
@@ -1742,7 +1750,10 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
         uint16_t module = array ? (alias_type(tag) ? alias_of(tag)->module : V_BUILTIN_NAMESPACE)
                                 : record_of(tag)->module;
         uint32_t displacement = 0;
-        int id = implementation_method(p, tag, module, method, &displacement, borrow && payload.writable);
+        int id = -1;
+        if (alias_type(payload.type) && pointer_type(payload.type))
+            id = implementation_method(p, payload.type, alias_of(payload.type)->module, method, &displacement, borrow);
+        if (id < 0) id = implementation_method(p, tag, module, method, &displacement, borrow && payload.writable);
         VField offset = interface_receiver_offset(method);
         store_field(p, value, &offset, constant(p, VT_U32, displacement));
         if (id < 0)
@@ -7962,10 +7973,12 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
-            if (method < 0 && (displayable_aggregate(value.type) || callback_type(value.type) || enum_type(value.type)) &&
+            if (method < 0 && (displayable_aggregate(value.type) || callback_type(value.type) ||
+                               enum_type(value.type) || c_pointer(value.type)) &&
                 cf_str_eq(member.text, CF_STR_LIT("str"))) {
                 method = find_method(p, value, member, false);
-                if (method < 0) {
+                if (method < 0 || (record_type(target) && !functions[method].borrow_receiver &&
+                                   !parameter_bit(functions[method].mutable_params, 0) && kind(p) == ')')) {
                     expect(p, ')', "')' after str");
                     if (record_type(target) && !interface_type(target) && !sum_type(target) &&
                         !map_type(target) && !option_type(target)) value.type = receiver_type;
@@ -8170,9 +8183,14 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 if (method < 0) {
                     VField field;
                     const VRecord *owner = select_field(record_of(value.type), member, &field);
-                    if (owner && callback_type(field.type)) {
+                    if (owner && (callback_type(field.type) || callback_type(single_pointer_target(field.type)))) {
                         check_reflected_field_access(p, owner, &field, reflected, member.line);
-                        value = parse_callback_args(p, read_selected_field(p, value, field), member.line);
+                        VValue callable = read_selected_field(p, value, field);
+                        if (!callback_type(field.type)) {
+                            guard_or_panic(p, callable.wire, "cannot call a nil function reference");
+                            callable = load_field(p, callable, &(VField){.type = single_pointer_target(field.type)});
+                        }
+                        value = parse_callback_args(p, callable, member.line);
                         continue;
                     }
                     bool uniform = true;
@@ -8307,6 +8325,15 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
     expect(p, '(', "'(' after reference type");
     VValue value = cast_operand(p, reference);
     expect(p, ')', "')' after reference operand");
+    VType source_sum = single_pointer_target(value.type);
+    if (p->unsafe && sum_type(source_sum) && record_type(target)) {
+        const VRecord *sum = record_of(source_sum);
+        int index = sum_variant_index(sum, target, (CfStr){0});
+        if (index >= 0) {
+            guard_or_panic(p, value.wire, "cannot cast a nil sum reference");
+            return record_at(p, value, reference, sum->fields[index].offset);
+        }
+    }
     VType source_array = array_pointer_target(value.type);
     bool plain_record = comptime_struct_type(target) && !borrows_array(target);
     if (source_array && (scalar_pointer_target(reference) || underlying(reference) == VT_C_STRING || plain_record)) {
@@ -8887,8 +8914,8 @@ static VValue expression(VParser *p, int min_prec) {
         } else {
             rhs = typed_rhs ? typed_expression(p, prec + 1, expected_rhs) : expression(p, prec + 1);
         }
-        if (equality && ((lhs.type == VT_NIL && callback_type(rhs.type)) ||
-                         (rhs.type == VT_NIL && callback_type(lhs.type))))
+        if (equality && (((lhs.type == VT_NIL || lhs.type == VT_POINTER) && callback_type(rhs.type)) ||
+                         ((rhs.type == VT_NIL || rhs.type == VT_POINTER) && callback_type(lhs.type))))
             lhs.type = rhs.type = VT_POINTER;
         if (nil_left && !c_pointer(rhs.type)) cf_die(tok.line, "V: nil comparison requires a pointer");
         nil_left = false;
@@ -12046,7 +12073,11 @@ static VCallback parse_callback_signature(VParser *p, CfStr *names, bool interfa
 }
 
 static VType parse_pointer_target(VParser *p, unsigned depth) {
-    if (kind(p) == '[' || kind(p) == '?' || kind(p) == V_CT_EVAL ||
+    while (kind(p) == '&' || kind(p) == V_AND) {
+        depth += kind(p) == V_AND ? 2 : 1;
+        v_advance(&p->lex);
+    }
+    if (kind(p) == V_FN || kind(p) == '[' || kind(p) == '?' || kind(p) == V_CT_EVAL ||
         (kind(p) == V_NAME && peek(p) == '[' && cf_str_eq(token(p).text, CF_STR_LIT("map")))) {
         int at = line(p);
         return typed_pointer_tag(parse_type(p), depth, at);
@@ -12568,10 +12599,20 @@ static void skip_alias_target(VParser *p) {
         p->depth--;
         return;
     }
-    if ((take(p, '&') || take(p, V_AND)) && (kind(p) == '[' || kind(p) == '?')) {
+    if (take(p, '&') || take(p, V_AND)) {
         enter(p);
         skip_alias_target(p);
         p->depth--;
+        return;
+    }
+    if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("thread"))) {
+        int at = line(p);
+        v_advance(&p->lex);
+        if (at == line(p) && (take(p, '!') || type_starts(kind(p)))) {
+            enter(p);
+            skip_alias_target(p);
+            p->depth--;
+        }
         return;
     }
     if (kind(p) == V_CT_EVAL) {
