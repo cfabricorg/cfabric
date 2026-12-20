@@ -393,6 +393,10 @@ Structs with a `next() ?T` method can drive `for` loops. The loop advances a
 private copy of the value until `next()` returns `none`.
 Struct aliases reuse the original layout and can call methods on the original
 type. The frontend accepts `vtk.Cell` as an alias of `render.Cell`.
+Arithmetic expressions and compound assignments look up overloaded
+`+`, `-`, `*`, `/`, and `%` methods before converting aliases to their
+underlying types. This includes aliases of scalars and arrays. A struct
+alias can override an operator inherited from the original struct.
 Empty interfaces store a concrete type tag and an inline scalar or pointer.
 They work in parameter, return, and option types, and support `is`, `!is`,
 and checked `as` expressions. Interfaces with methods accept structs with

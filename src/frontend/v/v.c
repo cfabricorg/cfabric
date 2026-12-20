@@ -1057,6 +1057,7 @@ static VType map_tag(VType key, VType value, int at) {
 }
 
 static void require_type(int at, VType expected, VValue value) {
+    if (expected == VT_BOOL && underlying(value.type) == VT_BOOL) return;
     if (value.type != expected) cf_die(at, "V: expected %s, got %s", type_name(expected), type_name(value.type));
 }
 
@@ -1111,7 +1112,8 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         value.type = type;
         return value;
     }
-    if ((record_type(type) || channel_type(type) || array_type(type)) && underlying(type) == underlying(value.type)) {
+    if ((record_type(type) || channel_type(type) || array_type(type) ||
+         underlying(type) == VT_STRING || underlying(type) == VT_BOOL) && underlying(type) == underlying(value.type)) {
         value.type = type;
         return value;
     }
@@ -1170,7 +1172,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
             value.type = type;
             return value;
         }
-        if (expected.length == actual.length && record_type(expected.element) &&
+        if (expected.length == actual.length &&
             underlying(expected.element) == underlying(actual.element)) {
             value.type = type;
             return value;
@@ -3765,6 +3767,7 @@ static VValue sized_array_literal(VParser *p, VType type) {
             else cf_die(field.line, "V: expected len, cap, or init in array constructor");
             if (size->type) cf_die(field.line, "V: duplicate array size field '%.*s'", CF_STR_FMT(field.text));
             *size = expression(p, 1);
+            size->type = numeric_base(size->type);
             require_type(field.line, VT_INT, *size);
             guard_or_panic(p, compare(p, CC_GE, *size, constant(p, VT_INT, 0)).wire, "negative array length or capacity");
         }
@@ -5340,13 +5343,40 @@ static int find_comparison_method(VParser *p, VValue receiver, VToken operator) 
     return find_method(p, receiver, operator, false);
 }
 
-static VValue comparison_argument(VParser *p, VType type, VValue operand, int at) {
+static VValue operator_argument(VParser *p, VType type, VValue operand, int at) {
     if (record_type(operand.type) && underlying(single_pointer_target(type)) == underlying(operand.type)) {
         operand.type = type;
         operand.writable = false;
         return operand;
     }
     return coerce(p, type, operand, at, false);
+}
+
+static VValue arithmetic_method(VParser *p, VValue lhs, VValue rhs, uint8_t operation, int at) {
+    VValue receiver = lhs;
+    VType array = array_pointer_target(lhs.type);
+    receiver.type = array ? array : method_receiver_type(lhs.type);
+    if (!alias_type(receiver.type) && !record_type(receiver.type)) return (VValue){0};
+    VToken name = {.line = at};
+    switch (operation) {
+    case OP_ADD: name.text = CF_STR_LIT("+"); break;
+    case OP_SUB: name.text = CF_STR_LIT("-"); break;
+    case OP_MUL: name.text = CF_STR_LIT("*"); break;
+    case OP_SDIV: name.text = CF_STR_LIT("/"); break;
+    case OP_SMOD: name.text = CF_STR_LIT("%"); break;
+    default: return (VValue){0};
+    }
+    int id = find_method(p, receiver, name, record_type(lhs.type));
+    if (id < 0) return (VValue){0};
+    if (array) {
+        guard_or_panic(p, lhs.wire, "nil array reference");
+        lhs.type = array;
+    }
+    VValue args[] = {
+        operator_argument(p, functions[id].params[0], lhs, at),
+        operator_argument(p, functions[id].params[1], rhs, at),
+    };
+    return invoke_function(p, id, args, at);
 }
 
 static VValue record_equality(VParser *p, VValue lhs, VValue rhs, int at);
@@ -5376,8 +5406,8 @@ static VValue lower_record_comparison(VParser *p, int id, VToken operator, VValu
         const VFunction *function = &functions[id];
         bool reverse = operator.kind == '>' || operator.kind == V_LE;
         VValue args[] = {
-            comparison_argument(p, function->params[0], reverse ? rhs : lhs, operator.line),
-            comparison_argument(p, function->params[1], reverse ? lhs : rhs, operator.line),
+            operator_argument(p, function->params[0], reverse ? rhs : lhs, operator.line),
+            operator_argument(p, function->params[1], reverse ? lhs : rhs, operator.line),
         };
         value = invoke_function(p, id, args, operator.line);
     }
@@ -5632,8 +5662,7 @@ static VValue parse_function_args(VParser *p, int id, const VValue *receiver) {
         (cf_str_eq(function->name, CF_STR_LIT("eprint")) || cf_str_eq(function->name, CF_STR_LIT("eprintln")));
     if (stderr_print) {
         VValue value = expression(p, 1);
-        if (underlying(value.type) == VT_ERROR) value = error_string(p, value, at);
-        args[0] = coerce(p, VT_STRING, value, at, false);
+        args[0] = interpolated_value(p, value, at);
         expect(p, ')', "')' after print argument");
     } else {
         parse_call_arguments(p, function->params, receiver ? 1 : 0, function->param_count,
@@ -8965,6 +8994,11 @@ static VValue expression(VParser *p, int min_prec) {
         if (nil_left && !c_pointer(rhs.type)) cf_die(tok.line, "V: nil comparison requires a pointer");
         nil_left = false;
         uint8_t arithmetic = arith_op(tok.kind);
+        VValue overloaded = arithmetic_method(p, lhs, rhs, arithmetic, tok.line);
+        if (overloaded.type) {
+            lhs = overloaded;
+            continue;
+        }
         if (flag_enum_type(lhs.type) && flag_bit_operation(arithmetic)) {
             rhs = coerce(p, lhs.type, rhs, tok.line, false);
             lhs = (VValue){.type = lhs.type, .wire = op(p, arithmetic, lhs.wire, rhs.wire)};
@@ -9031,6 +9065,9 @@ static VValue expression(VParser *p, int min_prec) {
         } else if ((tok.kind == '+' || tok.kind == '-') && scalar_pointer_target(lhs.type)) {
             lhs = offset_scalar_pointer(p, lhs, rhs, arith_op(tok.kind), tok.line);
         } else if (prec == 3) {
+            if (underlying(lhs.type) == underlying(rhs.type) &&
+                (underlying(lhs.type) == VT_STRING || underlying(lhs.type) == VT_BOOL))
+                lhs.type = rhs.type = underlying(lhs.type);
             if (equality && enum_type(rhs.type) && enum_type(lhs_enum_target))
                 lhs = enum_reference_value(p, lhs, lhs_enum_target);
             if (equality && enum_type(lhs.type)) {
@@ -9094,10 +9131,6 @@ static VValue expression(VParser *p, int min_prec) {
                 ((lhs.type == VT_BOOL || c_pointer(lhs.type)) && tok.kind != V_EQ && tok.kind != V_NE))
                 cf_die(tok.line, "V: unsupported comparison of %s", type_name(lhs.type));
             lhs = compare(p, comparison(tok.kind), lhs, rhs);
-        } else if (record_type(lhs.type) && arithmetic_method_name(tok.kind)) {
-            int method = find_method(p, lhs, tok, true);
-            VValue args[] = {lhs, coerce(p, functions[method].params[1], rhs, tok.line, false)};
-            lhs = invoke_function(p, method, args, tok.line);
         } else {
             if ((lhs.untyped_float || rhs.untyped_float) &&
                 (tok.kind == '+' || tok.kind == '-' || tok.kind == '*' || tok.kind == '/')) {
@@ -9692,6 +9725,8 @@ static VValue map_literal(VParser *p, VType expected) {
 }
 
 static VValue updated_value(VParser *p, VValue before, VValue value, uint8_t arithmetic, int at) {
+    VValue overloaded = arithmetic_method(p, before, value, arithmetic, at);
+    if (overloaded.type) return coerce(p, before.type, overloaded, at, false);
     if (scalar_pointer_target(before.type)) return offset_scalar_pointer(p, before, value, arithmetic, at);
     if (flag_enum_type(before.type) && flag_bit_operation(arithmetic)) {
         value = coerce(p, before.type, value, at, false);

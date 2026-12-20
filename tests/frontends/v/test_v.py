@@ -328,7 +328,7 @@ fn main() {
                         "collection_methods_test.v", "comptime_types_test.v", "constant_aliases_test.v",
                         "constant_maps_test.v",
                         "enums_test.v", "generics_test.v", "if_guards_test.v", "interfaces_test.v",
-                        "multiple_returns_test.v", "nested_records_test.v",
+                        "multiple_returns_test.v", "nested_records_test.v", "operator_aliases_test.v",
                         "options_test.v", "option_pointers_test.v", "owned_arrays_test.v", "packed_records_test.v",
                         "record_arrays_test.v",
                         "record_pointers_test.v", "results_test.v", "runtime_collection_constants_test.v",
@@ -1413,6 +1413,7 @@ def test_vroot():
                 "pub fn (value int) test_scale(extra int) int { return twice(value) + extra }\n"
                 "pub fn (value int) test_import() int { return value + details.number() }\n"
                 "pub fn eprintln(value string) { assert value == 'failure' }\n"
+                "pub fn eprint(value string) { assert value == '[1, 2]' }\n"
                 "pub fn short_buffer() []u8 { mut data := [u8(65), 66]; data.len = 1; return data }\n"
                 "pub fn (values []u8) test_value() int { return int(values[0]) }\n"
                 "pub fn (values []int) test_value() int { return values[0] + 1 }\n"
@@ -1514,6 +1515,7 @@ const total = int_max(12, 30)
 
 fn main() {
     eprintln(error('failure'))
+    eprint([1, 2])
     assert short_buffer() == [u8(65)]
     assert short_buffer().test_value() == 65 && [3].test_value() == 4
     assert wide_string_buffer(u64(2)) == 'A'
