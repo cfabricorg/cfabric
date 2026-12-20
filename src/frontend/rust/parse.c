@@ -905,6 +905,29 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                                            "too many closure parameters (max 16)");
                 }
                 bool is_mut = match(p, RS_TOK_MUT);
+                if (match(p, RS_TOK_LPAREN)) {
+                    while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
+                        bool emut = match(p, RS_TOK_MUT);
+                        (void)match(p, RS_TOK_AMP);
+                        RsTok ename = expect(p, RS_TOK_ID);
+                        if (pcount < 16) {
+                            tmp[pcount++] = (RsParam){
+                                .name = ename.text,
+                                .name_len = ename.text_len,
+                                .is_mut = emut,
+                                .type = RS_TY_I64,
+                                .struct_id = -1,
+                                .span = ename.span
+                            };
+                        }
+                        if (!match(p, RS_TOK_COMMA)) break;
+                    }
+                    expect(p, RS_TOK_RPAREN);
+                    if (match(p, RS_TOK_COLON)) (void)parse_type(p, NULL);
+                    if (!match(p, RS_TOK_COMMA)) break;
+                    if (cur(p)->kind == RS_TOK_PIPE) break;
+                    continue;
+                }
                 RsTok pname = expect(p, RS_TOK_ID);
                 int psid = -1;
                 RsTypeKind pty = RS_TY_I64;
@@ -1488,6 +1511,29 @@ static RsExpr *parse_primary(RsParser *p) {
                     }
                     (void)match(p, RS_TOK_AMP);
                     bool is_mut = match(p, RS_TOK_MUT);
+                    if (match(p, RS_TOK_LPAREN)) {
+                        while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
+                            bool emut = match(p, RS_TOK_MUT);
+                            (void)match(p, RS_TOK_AMP);
+                            RsTok ename = expect(p, RS_TOK_ID);
+                            if (pcount < 16) {
+                                tmp[pcount++] = (RsParam){
+                                    .name = ename.text,
+                                    .name_len = ename.text_len,
+                                    .is_mut = emut,
+                                    .type = RS_TY_I64,
+                                    .struct_id = -1,
+                                    .span = ename.span
+                                };
+                            }
+                            if (!match(p, RS_TOK_COMMA)) break;
+                        }
+                        expect(p, RS_TOK_RPAREN);
+                        if (match(p, RS_TOK_COLON)) (void)parse_type(p, NULL);
+                        if (!match(p, RS_TOK_COMMA)) break;
+                        if (cur(p)->kind == RS_TOK_PIPE) break;
+                        continue;
+                    }
                     RsTok pname = expect(p, RS_TOK_ID);
                     int psid = -1;
                     RsTypeKind pty = RS_TY_I64;
