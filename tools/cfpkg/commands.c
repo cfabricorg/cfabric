@@ -1381,7 +1381,7 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             continue;
         }
         char *forced_crate;
-        if (dep->package)
+        if (dep->package && !include_all_optional)
             forced_crate = crate_ident_dup(dep->name);
         else
             forced_crate = crate_ident_dup(dep_manifest->lib_name

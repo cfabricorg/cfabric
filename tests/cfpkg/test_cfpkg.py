@@ -3136,6 +3136,34 @@ def test_crate_archive_security():
         assert "gzip CRC32 mismatch" in res.stderr
 
 
+def test_lock_graph_renamed_dependency_avoids_crate_name_collision():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        write_lib(tmp / "serde", "serde", "pub fn value() -> i32 { 1 }\n")
+        write_lib(tmp / "serde_core", "serde_core", "pub fn value() -> i32 { 2 }\n")
+        semver = tmp / "semver"
+        semver.mkdir(parents=True)
+        (semver / "src").mkdir()
+        (semver / "src" / "lib.rs").write_text("pub fn value() -> i32 { 3 }\n")
+        (semver / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "semver"\n'
+            'version = "1.0.0"\n'
+            "[dependencies]\n"
+            'serde = { package = "serde_core", path = "../serde_core", optional = true }\n')
+        app = tmp / "app"
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{} {}\", serde::value(), semver::value()); 0 }\n",
+                  deps=(
+                      "\n[dependencies]\n"
+                      'serde = { path = "../serde" }\n'
+                      'semver = { path = "../semver" }\n'
+                  ))
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "1 3\n"
+
+
 def test_self_dev_dependency_is_ignored():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3819,6 +3847,7 @@ def main():
         test_crate_archive_registry_dependencies,
         test_crate_archive_security,
         test_self_dev_dependency_is_ignored,
+        test_lock_graph_renamed_dependency_avoids_crate_name_collision,
         test_external_target_dependency_and_implicit_feature,
         test_proc_macro_path_dependency_is_skipped,
         test_online_registry_fetch,
