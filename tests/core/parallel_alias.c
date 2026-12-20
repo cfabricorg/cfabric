@@ -26,6 +26,13 @@ void combine(int *a, int *b, int *c, int n) {
     }
 }
 
+void slice(int *a, int *b, int start, int end) {
+    for (int i = start; i <= end; i += 2) {
+        int v = b[i];
+        a[i] = v;
+    }
+}
+
 int main(void) {
     int n = 524288;
     printf("%ld ", update(buf + 1, buf, n));
@@ -44,5 +51,7 @@ int main(void) {
         j++;
     }
     printf("%ld", hash);
+    slice(buf, buf + 4, 4, 7); /* 4,6 vs 8,10 */
+    slice(buf, buf + 4, 4, 8); /* overlap at 8 */
     return 0;
 }

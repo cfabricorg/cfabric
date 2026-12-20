@@ -50,7 +50,7 @@ def test_alias_dispatch():
         result = run([f'--parallel={jobs}', '--explain-parallel', path])
         check(f'array alias checks at {jobs} threads',
               result.returncode == 0 and result.stdout == expected and
-              result.stderr.count('runtime alias check') == 3 and
+              result.stderr.count('runtime alias check') == 4 and
               'stride=-4' in result.stderr, result.stderr[:400])
 
     # Inspect the actual dispatch argument independently of timing. A
@@ -75,7 +75,7 @@ void cf_run_parallel(void (*fn)(int64_t, int64_t, void *), int n, void *ctx, int
         result = subprocess.run([exe], capture_output=True, text=True, timeout=120)
         check('overlap, adjacency, empty ranges and shared inputs select correct chunks',
               result.returncode == 0 and result.stdout == expected and
-              result.stderr.split() == '1 32 1 1 1 32 1 32 1'.split(), result.stderr[:300])
+              result.stderr.split() == '1 32 1 1 1 32 1 32 1 32 1'.split(), result.stderr[:300])
 
 
 def main():

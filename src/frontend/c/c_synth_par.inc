@@ -508,7 +508,6 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
             if (!a->fresh && !b->fresh) ps->needs_guard = true;
         }
     }
-    if (ps->needs_guard && (down || start < 0)) return "unsupported guard direction";
     if (ps->needs_guard && cf_ptr_size() != 8) return "requires 64-bit range checks";
     if (ps->needs_guard && s_par_previous_count >= 0 && !ps->guard)
         return "missing range check on replay";
@@ -570,26 +569,35 @@ static uint16_t par_compare(uint8_t cc, uint16_t a, uint16_t b) {
     return emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, a, b, WIRE_NONE, 0);
 }
 
-/* Each bound is a signed 32-bit value and so is the stride. Extents
- * therefore fit in a signed 64-bit temporary. Include offset zero to
- * make address wrap detectable by comparing each endpoint to its base. */
-static uint16_t par_guard_chunks(const ParSite *ps, uint16_t bound, uint16_t chunks) {
+/* The signed 32-bit IV and stride product fits a word. Address wrap
+ * reverses the unsigned ordering implied by the displacement sign. */
+static uint16_t par_endpoint(uint16_t base, uint16_t iv, int32_t stride, int32_t bias, uint16_t *ok) {
+    uint16_t offset = par_binary(OP_MUL, iv, emit_const_int(stride));
+    if (bias) offset = par_binary(OP_ADD, offset, emit_const_int(bias));
+    uint16_t addr = par_binary(OP_ADD, base, offset);
+    uint16_t negative = par_compare(CC_LT, offset, emit_const_int(0));
+    uint16_t below = par_compare(CC_LO, addr, base);
+    *ok = par_binary(OP_AND, *ok, par_compare(CC_EQ, negative, below));
+    return addr;
+}
+
+static uint16_t par_guard_chunks(const ParSite *ps, uint16_t start, uint16_t distance, uint16_t chunks) {
     uint16_t lo[CF_PAR_MAX_CAPS], hi[CF_PAR_MAX_CAPS];
-    uint16_t ok = par_compare(CC_LT, emit_const_int(ps->init_c), bound);
-    uint16_t last = par_binary(OP_SUB, bound, emit_const_int(1));
+    uint16_t ok = par_compare(CC_LT, emit_const_int(0), distance);
+    uint16_t span = par_binary(OP_SUB, distance, emit_const_int(1));
+    bool down = ps->step_c < 0;
+    int64_t magnitude = down ? -ps->step_c : ps->step_c;
+    if (magnitude > 1) {
+        uint16_t step = emit_const_int(magnitude);
+        span = par_binary(OP_MUL, par_binary(OP_SDIV, span, step), step);
+    }
+    uint16_t last = par_binary(down ? OP_SUB : OP_ADD, start, span);
     for (unsigned i = 0; i < ps->narrays; i++) {
         const CfAffine a = ps->guard[i].bytes;
         uint16_t base = ps->arrays[i]->source;
-        lo[i] = hi[i] = base;
-        if (a.lo < 0) lo[i] = par_binary(OP_ADD, base, emit_const_int(a.lo));
-        if (a.hi > 0) hi[i] = par_binary(OP_ADD, base, emit_const_int(a.hi));
-        if (a.stride) {
-            uint16_t delta = par_binary(OP_MUL, last, emit_const_int(a.stride));
-            if (a.stride < 0) lo[i] = par_binary(OP_ADD, lo[i], delta);
-            else hi[i] = par_binary(OP_ADD, hi[i], delta);
-        }
-        if (lo[i] != base) ok = par_binary(OP_AND, ok, par_compare(CC_LS, lo[i], base));
-        if (hi[i] != base) ok = par_binary(OP_AND, ok, par_compare(CC_HS, hi[i], base));
+        bool reverse = (a.stride < 0) != down;
+        lo[i] = par_endpoint(base, reverse ? last : start, a.stride, a.lo, &ok);
+        hi[i] = par_endpoint(base, reverse ? start : last, a.stride, a.hi, &ok);
         for (unsigned j = 0; j < i; j++) {
             if (!ps->guard[i].written && !ps->guard[j].written) continue;
             uint16_t before = par_compare(CC_LO, hi[i], lo[j]);
@@ -824,6 +832,7 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     uint16_t trips_w = step_c < 0 ? par_binary(OP_SUB, start, bound) : par_binary(OP_SUB, bound, start);
     if (inclusive) trips_w = par_binary(OP_ADD, trips_w, emit_const_int(1));
 
+    uint16_t distance = trips_w;
     unsigned shift = ps->work_shift;
     /* Round a dynamic loop's step down to a power of two for a cheap
      * upper bound on trips. The estimate never controls loop termination. */
@@ -834,8 +843,7 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     uint16_t nch_w    = emit_const_int(CF_PAR_CHUNKS);
 
     if (ps->guard) {
-        if (inclusive) bound = par_binary(OP_ADD, bound, emit_const_int(1));
-        nch_w = par_guard_chunks(ps, bound, nch_w);
+        nch_w = par_guard_chunks(ps, start, distance, nch_w);
         /* A fallback writes only the first partial. Keep the remaining fold
          * inputs at the integer reduction identity. */
         if (ps->red_cap >= 0)
