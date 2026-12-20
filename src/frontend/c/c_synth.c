@@ -3013,15 +3013,22 @@ static void synth_with_dependence_checks(bool check_overflow, bool generated_sou
     synth_program_pass(check_overflow, generated_source);
     if (!s_par_site_count) return;
 
-    /* Outlined bodies are synthesized after their callers. If a candidate
-     * failed the IR proof, replay the tokens with only proven sites enabled.
-     * Never run cyclic chunks serially as a substitute for source order. */
+    /* Outlined bodies are synthesized after their callers. Replay once
+     * to remove rejected sites and insert any required caller range checks.
+     * Validate the resulting windows again before committing this pass. */
     bool retry = false;
     s_par_previous_count = (int)s_par_site_count;
     for (uint32_t i = 0; i < s_par_site_count; i++) {
         s_par_previous[i].body = s_par_sites[i].body_pos;
         s_par_previous[i].reason = s_par_sites[i].rejected;
-        if (s_par_sites[i].rejected) retry = true;
+        ParSite *ps = &s_par_sites[i];
+        s_par_previous[i].guarded_arrays = 0;
+        if (ps->rejected || ps->needs_guard) retry = true;
+        if (!ps->rejected && ps->needs_guard) {
+            s_par_previous[i].guarded_arrays = ps->narrays;
+            for (unsigned j = 0; j < ps->narrays; j++)
+                s_par_previous[i].windows[j] = ps->arrays[j]->window;
+        }
     }
     if (!retry) return;
     g_cf.str_used = strings;

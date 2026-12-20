@@ -32,6 +32,42 @@ def check(name, cond, detail=""):
         fails += 1
 
 
+def test_alias_dispatch():
+    path = os.path.join(ROOT, 'tests', 'core', 'parallel_alias.c')
+    # Reference from an independent host cc -O2 build.
+    expected = '137439215616 137439215616 137439215616 137439739904 0 268431536'
+    for jobs in (1, 2, 4, 8):
+        result = run([f'--parallel={jobs}', '--explain-parallel', path])
+        check(f'array alias checks at {jobs} threads',
+              result.returncode == 0 and result.stdout == expected and
+              result.stderr.count('runtime alias check') == 3 and
+              'stride=-4' in result.stderr, result.stderr[:400])
+
+    # Inspect the actual dispatch argument independently of timing. A
+    # fallback that always picked one chunk would also pass the output test.
+    if platform.machine().lower() not in ('arm64', 'aarch64'):
+        return
+    with tempfile.TemporaryDirectory() as td:
+        obj = os.path.join(td, 'alias.o')
+        stub = os.path.join(td, 'dispatch.c')
+        exe = os.path.join(td, 'dispatch')
+        with open(stub, 'w') as f:
+            f.write("""
+#include <stdio.h>
+#include <stdint.h>
+void cf_run_parallel(void (*fn)(int64_t, int64_t, void *), int n, void *ctx, int64_t trips) {
+    fprintf(stderr, "%d ", n);
+    for (int i = 0; i < n; i++) fn(i, n, ctx);
+}
+""")
+        run(['--parallel', '-c', path, '-o', obj]).check_returncode()
+        subprocess.run(['cc', obj, stub, '-o', exe], check=True)
+        result = subprocess.run([exe], capture_output=True, text=True, timeout=120)
+        check('overlap, adjacency, empty ranges and shared inputs select correct chunks',
+              result.returncode == 0 and result.stdout == expected and
+              result.stderr.split() == '1 32 1 1 1 32 1 32 1'.split(), result.stderr[:300])
+
+
 def main():
     print("\n=== Automatic parallelization (--parallel) ===")
     if not os.path.exists(CF):
@@ -303,6 +339,8 @@ int main(void) {
             check(f'raytracer checksum at {jobs} threads',
                   result.returncode == serial.returncode == 0 and
                   result.stdout == serial.stdout and bool(serial.stdout))
+
+    test_alias_dispatch()
 
     # 6. Spatial unroll (--par-unroll=N): N independent lanes in one pass, plus a
     #    serial tail for trip counts that are not a multiple of N.

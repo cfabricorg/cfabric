@@ -47,6 +47,8 @@ typedef struct {
     ParCap   caps[CF_PAR_MAX_CAPS];
     ParCap *arrays[CF_PAR_MAX_CAPS];
     unsigned narrays;
+    bool needs_guard;
+    const CfAccessWindow *guard;
     CfAffineBinding facts[CF_PAR_MAX_CAPS + 9];
     uint32_t nfacts;
     const char *rejected;
@@ -373,7 +375,12 @@ static bool par_body_callees_pure(uint32_t s, uint32_t e) {
 /* Only constant-valued captures, the outer IV and bounded inner loops
  * contribute facts. Never use an inner range outside its own loop body. */
 static ParSite *s_par_body;
-static struct { uint32_t body; const char *reason; } s_par_previous[CF_PAR_MAX_SITES];
+static struct {
+    uint32_t body;
+    const char *reason;
+    unsigned guarded_arrays;
+    CfAccessWindow windows[CF_PAR_MAX_CAPS];
+} s_par_previous[CF_PAR_MAX_SITES];
 static int s_par_previous_count;
 
 static void par_add_fact(ParSite *ps, uint16_t slot, uint32_t first, uint32_t end, CfAffine a) {
@@ -448,8 +455,19 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
             if (!a->window.written && !b->window.written) continue;
             /* An unpublished allocation cannot already be reachable through
              * a different capture. Two names for the same wire still alias. */
-            if (a->source == b->source || (!a->fresh && !b->fresh))
-                return "unproven allocation separation";
+            if (a->source == b->source) return "same array capture";
+            if (!a->fresh && !b->fresh) ps->needs_guard = true;
+        }
+    }
+    if (ps->needs_guard && cf_ptr_size() != 8) return "requires 64-bit range checks";
+    if (ps->needs_guard && s_par_previous_count >= 0 && !ps->guard)
+        return "missing range check on replay";
+    if (ps->guard) {
+        for (unsigned i = 0; i < ps->narrays; i++) {
+            const CfAccessWindow *a = &ps->arrays[i]->window, *b = &ps->guard[i];
+            if (a->written != b->written || a->bytes.stride != b->bytes.stride ||
+                a->bytes.lo != b->bytes.lo || a->bytes.hi != b->bytes.hi)
+                return "array range changed on replay";
         }
     }
     return NULL;
@@ -492,6 +510,46 @@ static bool par_candidate_accesses(ParSite *ps) {
                 (p + 1 >= end || t[p + 1].kind != TOK_LBRACK)) return false;
     }
     return true;
+}
+
+static uint16_t par_binary(uint8_t op, uint16_t a, uint16_t b) {
+    return emit_node(op, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+}
+
+static uint16_t par_compare(uint8_t cc, uint16_t a, uint16_t b) {
+    return emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, a, b, WIRE_NONE, 0);
+}
+
+/* Each bound is a signed 32-bit value and so is the stride. Extents
+ * therefore fit in a signed 64-bit temporary. Include offset zero to
+ * make address wrap detectable by comparing each endpoint to its base. */
+static uint16_t par_guard_chunks(const ParSite *ps, uint16_t bound, uint16_t chunks) {
+    uint16_t lo[CF_PAR_MAX_CAPS], hi[CF_PAR_MAX_CAPS];
+    uint16_t ok = par_compare(CC_LT, emit_const_int(ps->init_c), bound);
+    uint16_t last = par_binary(OP_SUB, bound, emit_const_int(1));
+    for (unsigned i = 0; i < ps->narrays; i++) {
+        const CfAffine a = ps->guard[i].bytes;
+        uint16_t base = ps->arrays[i]->source;
+        lo[i] = hi[i] = base;
+        if (a.lo < 0) lo[i] = par_binary(OP_ADD, base, emit_const_int(a.lo));
+        if (a.hi > 0) hi[i] = par_binary(OP_ADD, base, emit_const_int(a.hi));
+        if (a.stride) {
+            uint16_t delta = par_binary(OP_MUL, last, emit_const_int(a.stride));
+            if (a.stride < 0) lo[i] = par_binary(OP_ADD, lo[i], delta);
+            else hi[i] = par_binary(OP_ADD, hi[i], delta);
+        }
+        if (lo[i] != base) ok = par_binary(OP_AND, ok, par_compare(CC_LS, lo[i], base));
+        if (hi[i] != base) ok = par_binary(OP_AND, ok, par_compare(CC_HS, hi[i], base));
+        for (unsigned j = 0; j < i; j++) {
+            if (!ps->guard[i].written && !ps->guard[j].written) continue;
+            uint16_t before = par_compare(CC_LO, hi[i], lo[j]);
+            uint16_t after = par_compare(CC_LO, hi[j], lo[i]);
+            ok = par_binary(OP_AND, ok, par_binary(OP_OR, before, after));
+        }
+    }
+    /* One chunk sets the worker's IV step to the original source step.
+     * Running 32 cyclic chunks on one thread would still reorder writes. */
+    return emit_node(OP_MUX, FLAG_PURE, 0, chunks, emit_const_int(1), ok, 0);
 }
 
 /* The dispatcher budgets 16 work units per thread. Flat arithmetic
@@ -543,7 +601,9 @@ static void par_print_reports(void) {
             continue;
         }
         fprintf(stderr, "outlined %s", g_cf.cores[ps->core_id].name);
-        if (ps->narrays > 1) fprintf(stderr, " arrays=%u static separation", ps->narrays);
+        if (ps->narrays > 1)
+            fprintf(stderr, " arrays=%u %s", ps->narrays,
+                    ps->guard ? "runtime alias check" : "static separation");
         for (unsigned j = 0; j < ps->narrays; j++) {
             CfAffine window = ps->arrays[j]->window.bytes;
             fprintf(stderr, " stride=%lld span=%lld bytes",
@@ -646,6 +706,11 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         while (i < s_par_previous_count && s_par_previous[i].body != body_pos) i++;
         if (i == s_par_previous_count) PAR_REJECT("unproven memory dependence");
         if (s_par_previous[i].reason) PAR_REJECT(s_par_previous[i].reason);
+        if (s_par_previous[i].guarded_arrays) {
+            if (s_par_previous[i].guarded_arrays != ps->narrays)
+                PAR_REJECT("array captures changed on replay");
+            ps->guard = s_par_previous[i].windows;
+        }
     }
     /* ---- Reserve the outlined core ---- */
     if (g_cf.core_count >= MAX_CORES) return false;
@@ -712,6 +777,14 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     uint16_t body_ptr = emit_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cid);
     uint16_t nch_w    = emit_const_int(CF_PAR_CHUNKS);
 
+    if (ps->guard) {
+        uint16_t bound = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
+        nch_w = par_guard_chunks(ps, bound, nch_w);
+        /* A fallback writes only the first partial. Keep the remaining fold
+         * inputs at the integer reduction identity. */
+        if (ps->red_cap >= 0)
+            emit_zero_stack_bytes(ctx_off + ps->ncaps * 8u, CF_PAR_CHUNKS * 8u);
+    }
     uint16_t argw[4] = { body_ptr, nch_w, ctxp, trips_w };
     for (uint8_t i = 0; i < 4; i++) {
         uint16_t an = emit_node(OP_ARG, 0, i, argw[i], WIRE_NONE, WIRE_NONE, 0);
