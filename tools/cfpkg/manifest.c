@@ -31,6 +31,22 @@ static char *dup_string(const char *text, size_t length) {
     return copy;
 }
 
+static void free_dependency_fields(CfPkgDependency *dep) {
+    free(dep->name);
+    free(dep->path);
+    free(dep->package);
+    free(dep->version);
+    free(dep->git);
+    free(dep->git_branch);
+    free(dep->git_tag);
+    free(dep->git_rev);
+    free(dep->registry);
+    for (size_t i = 0; i < dep->feature_count; i++)
+        free(dep->features[i]);
+    free(dep->features);
+    memset(dep, 0, sizeof(*dep));
+}
+
 static CfPkgTomlEntry *find_entry(const CfPkgTomlValue *table,
                                   const char *key) {
     if (!table || table->kind != CFPKG_TOML_TABLE) return NULL;
@@ -576,6 +592,8 @@ static int validate_dependencies(Ctx *ctx, const CfPkgTomlValue *root,
         return 0;
     }
     size_t count = 0;
+    CfPkgDependency parsed;
+    memset(&parsed, 0, sizeof(parsed));
     for (size_t i = 0; i < deps->as.table.count; i++) {
         CfPkgTomlEntry *entry = &deps->as.table.entries[i];
         char *dep_name = dup_string(entry->key, entry->key_len);
@@ -592,13 +610,15 @@ static int validate_dependencies(Ctx *ctx, const CfPkgTomlValue *root,
         }
         if (entry->value->kind != CFPKG_TOML_TABLE) {
             fail(ctx, entry->line, entry->column,
-                 "dependency '%s' must be a table with a path key", dep_name);
+                 "dependency '%s' must be a table with path, version or git", dep_name);
             free(dep_name);
             goto fail_cleanup;
         }
         const CfPkgTomlValue *dep = entry->value;
-        static const char *allowed[] = {"path", "package", "optional",
-                                        "default-features", "features", NULL};
+        static const char *allowed[] = {"path", "version", "git", "branch",
+                                        "tag", "rev", "registry", "package",
+                                        "optional", "default-features",
+                                        "features", NULL};
         for (size_t j = 0; j < dep->as.table.count; j++) {
             CfPkgTomlEntry *field = &dep->as.table.entries[j];
             int ok = 0;
@@ -617,126 +637,187 @@ static int validate_dependencies(Ctx *ctx, const CfPkgTomlValue *root,
                 goto fail_cleanup;
             }
         }
+        memset(&parsed, 0, sizeof(parsed));
+        parsed.name = dep_name;
         CfPkgTomlEntry *path_entry = find_entry(dep, "path");
-        if (!path_entry) {
+        CfPkgTomlEntry *version_entry = find_entry(dep, "version");
+        CfPkgTomlEntry *git_entry = find_entry(dep, "git");
+        CfPkgTomlEntry *branch_entry = find_entry(dep, "branch");
+        CfPkgTomlEntry *tag_entry = find_entry(dep, "tag");
+        CfPkgTomlEntry *rev_entry = find_entry(dep, "rev");
+        CfPkgTomlEntry *registry_entry = find_entry(dep, "registry");
+        if (git_entry) {
+            parsed.source = CFPKG_DEP_GIT;
+            parsed.git = take_string(ctx, git_entry->value, "dependency git");
+            if (!parsed.git) goto fail_parsed;
+            if (!parsed.git[0]) {
+                fail(ctx, git_entry->value->line, git_entry->value->column,
+                     "dependency '%s' has an empty git source", dep_name);
+                goto fail_parsed;
+            }
+            if (branch_entry) {
+                parsed.git_branch = take_string(ctx, branch_entry->value,
+                                                "dependency branch");
+                if (!parsed.git_branch) goto fail_parsed;
+            }
+            if (tag_entry) {
+                parsed.git_tag = take_string(ctx, tag_entry->value,
+                                             "dependency tag");
+                if (!parsed.git_tag) goto fail_parsed;
+            }
+            if (rev_entry) {
+                parsed.git_rev = take_string(ctx, rev_entry->value,
+                                             "dependency rev");
+                if (!parsed.git_rev) goto fail_parsed;
+            }
+            if (parsed.git_branch && parsed.git_tag)
+                fail(ctx, git_entry->value->line, git_entry->value->column,
+                     "dependency '%s': branch and tag are mutually exclusive",
+                     dep_name);
+            if (parsed.git_branch && parsed.git_rev)
+                fail(ctx, git_entry->value->line, git_entry->value->column,
+                     "dependency '%s': branch and rev are mutually exclusive",
+                     dep_name);
+            if (parsed.git_tag && parsed.git_rev)
+                fail(ctx, git_entry->value->line, git_entry->value->column,
+                     "dependency '%s': tag and rev are mutually exclusive",
+                     dep_name);
+            if (ctx->failed) goto fail_parsed;
+            if (path_entry) {
+                fail(ctx, path_entry->line, path_entry->column,
+                     "dependency '%s': path and git are mutually exclusive",
+                     dep_name);
+                goto fail_parsed;
+            }
+            if (registry_entry) {
+                fail(ctx, registry_entry->line, registry_entry->column,
+                     "dependency '%s': registry and git are mutually exclusive",
+                     dep_name);
+                goto fail_parsed;
+            }
+            if (version_entry) {
+                parsed.version = take_string(ctx, version_entry->value,
+                                             "dependency version");
+                if (!parsed.version) goto fail_parsed;
+            }
+        } else if (path_entry) {
+            parsed.source = CFPKG_DEP_PATH;
+            parsed.path = take_string(ctx, path_entry->value,
+                                      "dependency path");
+            if (!parsed.path) goto fail_parsed;
+            if (!parsed.path[0]) {
+                fail(ctx, path_entry->value->line, path_entry->value->column,
+                     "dependency '%s' has an empty path", dep_name);
+                goto fail_parsed;
+            }
+            if (version_entry) {
+                parsed.version = take_string(ctx, version_entry->value,
+                                             "dependency version");
+                if (!parsed.version) goto fail_parsed;
+            }
+            if (branch_entry || tag_entry || rev_entry)
+                fail(ctx, entry->line, entry->column,
+                     "dependency '%s': branch/tag/rev require git", dep_name);
+            if (registry_entry)
+                fail(ctx, registry_entry->line, registry_entry->column,
+                     "dependency '%s': registry requires version", dep_name);
+            if (ctx->failed) goto fail_parsed;
+        } else if (version_entry) {
+            parsed.source = CFPKG_DEP_REGISTRY;
+            parsed.version = take_string(ctx, version_entry->value,
+                                         "dependency version");
+            if (!parsed.version) goto fail_parsed;
+            if (!parsed.version[0]) {
+                fail(ctx, version_entry->value->line,
+                     version_entry->value->column,
+                     "dependency '%s' has an empty version requirement",
+                     dep_name);
+                goto fail_parsed;
+            }
+            if (branch_entry || tag_entry || rev_entry)
+                fail(ctx, entry->line, entry->column,
+                     "dependency '%s': branch/tag/rev require git", dep_name);
+            if (registry_entry) {
+                parsed.registry = take_string(ctx, registry_entry->value,
+                                              "dependency registry");
+                if (!parsed.registry) goto fail_parsed;
+                if (!parsed.registry[0]) {
+                    fail(ctx, registry_entry->value->line,
+                         registry_entry->value->column,
+                         "dependency '%s' has an empty registry name", dep_name);
+                    goto fail_parsed;
+                }
+            }
+            if (ctx->failed) goto fail_parsed;
+        } else {
             fail(ctx, entry->line, entry->column,
-                 "dependency '%s' is missing a path", dep_name);
-            free(dep_name);
-            goto fail_cleanup;
+                 "dependency '%s' is missing a source (path, version or git)",
+                 dep_name);
+            goto fail_parsed;
         }
-        char *path = take_string(ctx, path_entry->value,
-                                 "dependency path");
-        if (!path) {
-            free(dep_name);
-            goto fail_cleanup;
-        }
-        if (!path[0]) {
-            fail(ctx, path_entry->value->line, path_entry->value->column,
-                 "dependency '%s' has an empty path", dep_name);
-            free(dep_name);
-            free(path);
-            goto fail_cleanup;
-        }
-        char *package = NULL;
         CfPkgTomlEntry *package_entry = find_entry(dep, "package");
         if (package_entry) {
-            package = take_string(ctx, package_entry->value,
-                                  "dependency package");
-            if (!package) {
-                free(dep_name);
-                free(path);
-                goto fail_cleanup;
-            }
-            if (!cfpkg_valid_package_name(package)) {
+            parsed.package = take_string(ctx, package_entry->value,
+                                         "dependency package");
+            if (!parsed.package) goto fail_parsed;
+            if (!cfpkg_valid_package_name(parsed.package)) {
                 fail(ctx, package_entry->value->line,
                      package_entry->value->column,
-                     "invalid dependency package name '%s'", package);
-                free(dep_name);
-                free(path);
-                free(package);
-                goto fail_cleanup;
+                     "invalid dependency package name '%s'", parsed.package);
+                goto fail_parsed;
             }
         }
-        int optional = 0;
         CfPkgTomlEntry *optional_entry = find_entry(dep, "optional");
         if (optional_entry) {
             if (optional_entry->value->kind != CFPKG_TOML_BOOL) {
                 fail(ctx, optional_entry->value->line,
                      optional_entry->value->column,
                      "dependency '%s': optional must be a boolean", dep_name);
-                free(dep_name);
-                free(path);
-                free(package);
-                goto fail_cleanup;
+                goto fail_parsed;
             }
-            optional = optional_entry->value->as.boolean;
+            parsed.optional = optional_entry->value->as.boolean;
         }
-        int default_features = 1;
+        parsed.default_features = 1;
         CfPkgTomlEntry *df_entry = find_entry(dep, "default-features");
         if (df_entry) {
             if (df_entry->value->kind != CFPKG_TOML_BOOL) {
                 fail(ctx, df_entry->value->line, df_entry->value->column,
                      "dependency '%s': default-features must be a boolean",
                      dep_name);
-                free(dep_name);
-                free(path);
-                free(package);
-                goto fail_cleanup;
+                goto fail_parsed;
             }
-            default_features = df_entry->value->as.boolean;
+            parsed.default_features = df_entry->value->as.boolean;
         }
-        char **feature_list = NULL;
-        size_t feature_count = 0;
         CfPkgTomlEntry *features_entry = find_entry(dep, "features");
         if (features_entry) {
             char label[160];
             snprintf(label, sizeof(label), "dependencies.%s.features", dep_name);
             if (!extract_string_array(ctx, features_entry->value, label,
-                                      &feature_list, &feature_count)) {
-                free(dep_name);
-                free(path);
-                free(package);
-                goto fail_cleanup;
-            }
-            for (size_t j = 0; j < feature_count; j++) {
-                if (!valid_list_name(feature_list[j],
-                                     strlen(feature_list[j]))) {
+                                      &parsed.features, &parsed.feature_count))
+                goto fail_parsed;
+            for (size_t j = 0; j < parsed.feature_count; j++) {
+                if (!valid_list_name(parsed.features[j],
+                                     strlen(parsed.features[j]))) {
                     fail(ctx, features_entry->value->line,
                          features_entry->value->column,
                          "dependency '%s' has invalid feature name '%s'",
-                         dep_name, feature_list[j]);
-                    for (size_t k = 0; k < feature_count; k++)
-                        free(feature_list[k]);
-                    free(feature_list);
-                    free(dep_name);
-                    free(path);
-                    free(package);
-                    goto fail_cleanup;
+                         dep_name, parsed.features[j]);
+                    goto fail_parsed;
                 }
             }
         }
-        CfPkgDependency *slot = &list[count++];
-        slot->name = dep_name;
-        slot->path = path;
-        slot->package = package;
-        slot->optional = optional;
-        slot->default_features = default_features;
-        slot->features = feature_list;
-        slot->feature_count = feature_count;
+        list[count++] = parsed;
+        memset(&parsed, 0, sizeof(parsed));
     }
     *out_deps = list;
     *out_count = count;
     return 1;
 
+fail_parsed:
+    free_dependency_fields(&parsed);
 fail_cleanup:
-    for (size_t i = 0; i < count; i++) {
-        free(list[i].name);
-        free(list[i].path);
-        free(list[i].package);
-        for (size_t j = 0; j < list[i].feature_count; j++)
-            free(list[i].features[j]);
-        free(list[i].features);
-    }
+    for (size_t i = 0; i < count; i++)
+        free_dependency_fields(&list[i]);
     free(list);
     return 0;
 }
@@ -1364,23 +1445,11 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
         free(manifest->bins[i].path);
     }
     free(manifest->bins);
-    for (size_t i = 0; i < manifest->dependency_count; i++) {
-        free(manifest->dependencies[i].name);
-        free(manifest->dependencies[i].path);
-        free(manifest->dependencies[i].package);
-        for (size_t j = 0; j < manifest->dependencies[i].feature_count; j++)
-            free(manifest->dependencies[i].features[j]);
-        free(manifest->dependencies[i].features);
-    }
+    for (size_t i = 0; i < manifest->dependency_count; i++)
+        free_dependency_fields(&manifest->dependencies[i]);
     free(manifest->dependencies);
-    for (size_t i = 0; i < manifest->dev_dependency_count; i++) {
-        free(manifest->dev_dependencies[i].name);
-        free(manifest->dev_dependencies[i].path);
-        free(manifest->dev_dependencies[i].package);
-        for (size_t j = 0; j < manifest->dev_dependencies[i].feature_count; j++)
-            free(manifest->dev_dependencies[i].features[j]);
-        free(manifest->dev_dependencies[i].features);
-    }
+    for (size_t i = 0; i < manifest->dev_dependency_count; i++)
+        free_dependency_fields(&manifest->dev_dependencies[i]);
     free(manifest->dev_dependencies);
     for (size_t i = 0; i < manifest->feature_count; i++) {
         free(manifest->features[i].name);

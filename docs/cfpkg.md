@@ -107,7 +107,14 @@ Key rules:
 - A package has one library target (`[lib]` or `kind = "lib"`) and/or one or
   more binary targets (`[[bin]]` or implicit `src/main.rs`).
 - Binary and library target paths must be relative and stay inside the package.
-- Only path dependencies are supported.
+- Dependencies may use local `path`, offline `vendor/`/cache registry
+  (`version`, optional `registry`), or local/cached `git` sources
+  (`git`, optional `branch`/`tag`/`rev`).
+- Registry/git crates are read from project `vendor/`, `$CFPKG_HOME`, and
+  opt-in read-only `$CARGO_HOME` (`CFPKG_USE_CARGO_CACHE=1`); cfpkg never
+  writes to Cargo caches. Cargo.toml-only external crates are supported
+  in-memory. External build scripts are disabled, and symlink/checksum
+  validation is applied to external crate trees.
 
 ## Commands
 
@@ -145,6 +152,9 @@ Common build options:
 Dependencies support:
 
 - `path` — local package directory
+- `version` — offline registry-style requirement resolved from `vendor/` or
+  read-only caches
+- `git` — local checkout/cached git source with optional `branch`/`tag`/`rev`
 - `package` — real package name when the dependency key is a rename
 - `optional = true` — include only when activated by a feature
 - `default-features = false` — do not enable the dependency's `default` feature
@@ -294,8 +304,8 @@ Supported conversions:
 - package name/version, workspace inheritance for `version`
 - `[[bin]]`, `[lib]`, auto-discovery of `src/lib.rs`, `src/main.rs`,
   `src/bin/*.rs`
-- path dependencies, renames, optional dependencies, default-features,
-  dependency features
+- path, registry-style (`version`), and `git` dependencies, renames, optional
+  dependencies, default-features, dependency features
 - features including `dep:` and dependency feature syntax (including weak
   `dep?/feature`)
 - `[workspace]` members/exclude/default-members, workspace dependencies

@@ -808,16 +808,16 @@ static void test_manifest(void) {
                   "unknown top-level key 'unknown'", 5);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[dependencies]\n"
-                  "util = { path = \"../util\", version = \"1\" }\n",
-                  "unknown key 'dependencies.util.version'", 6);
+                  "util = { path = \"../util\", bogus = \"1\" }\n",
+                  "unknown key 'dependencies.util.bogus'", 6);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[dependencies]\n"
                   "util = \"../util\"\n",
-                  "must be a table with a path key", 6);
+                  "must be a table with path, version or git", 6);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[dependencies]\n"
                   "util = { }\n",
-                  "is missing a path", 6);
+                  "is missing a source (path, version or git)", 6);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\n[features]\nffi = [\"missing\"]\n",
                   "unknown feature 'missing'", 6);
@@ -892,8 +892,8 @@ static void test_manifest(void) {
                   "version = \"0.1.0\"\n"
                   "language = \"rust\"\n"
                   "[dev-dependencies]\n"
-                  "libb = { path = \"../libb\", version = \"1\" }\n",
-                  "unknown key 'dev-dependencies.libb.version'", 6);
+                  "libb = { path = \"../libb\", bogus = \"1\" }\n",
+                  "unknown key 'dev-dependencies.libb.bogus'", 6);
     CfPkgManifest *depopts = MANIFEST_OK(
         "[package]\n"
         "name = \"demo\"\n"

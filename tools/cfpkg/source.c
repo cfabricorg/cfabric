@@ -1,0 +1,1259 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "source.h"
+
+#include "sha256.h"
+#include "toml.h"
+#include "util.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static void src_error(char *error, size_t error_size, const char *fmt, ...) {
+    if (!error || !error_size) return;
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(error, error_size, fmt, args);
+    va_end(args);
+}
+
+static char *src_dup(const char *s, size_t n) {
+    char *copy = (char *)malloc(n + 1);
+    if (!copy) return NULL;
+    if (n) memcpy(copy, s, n);
+    copy[n] = '\0';
+    return copy;
+}
+
+static char *src_dup_str(const char *s) {
+    return src_dup(s ? s : "", s ? strlen(s) : 0);
+}
+
+static char *src_join(const char *a, const char *b) {
+    size_t al = strlen(a), bl = strlen(b);
+    while (al > 1 && a[al - 1] == '/') al--;
+    char *out = (char *)malloc(al + 1 + bl + 1);
+    if (!out) return NULL;
+    memcpy(out, a, al);
+    out[al] = '/';
+    memcpy(out + al + 1, b, bl + 1);
+    return out;
+}
+
+static char *src_normalize(const char *raw) {
+    char cwd[4096];
+    char *full = NULL;
+    if (raw[0] == '/') {
+        full = src_dup_str(raw);
+    } else {
+        if (!getcwd(cwd, sizeof(cwd))) return NULL;
+        char *joined = src_join(cwd, raw);
+        if (!joined) return NULL;
+        full = joined;
+    }
+    if (!full) return NULL;
+    size_t len = strlen(full);
+    char **parts = (char **)malloc((len / 2 + 3) * sizeof(char *));
+    if (!parts) {
+        free(full);
+        return NULL;
+    }
+    size_t count = 0;
+    char *cur = full;
+    while (*cur) {
+        while (*cur == '/') cur++;
+        if (!*cur) break;
+        char *start = cur;
+        while (*cur && *cur != '/') cur++;
+        if (*cur) *cur++ = '\0';
+        if (!strcmp(start, ".")) continue;
+        if (!strcmp(start, "..")) {
+            if (count) count--;
+            continue;
+        }
+        parts[count++] = start;
+    }
+    size_t out_len = 1;
+    for (size_t i = 0; i < count; i++) out_len += strlen(parts[i]) + 1;
+    char *result = (char *)malloc(out_len + 1);
+    if (!result) {
+        free(parts);
+        free(full);
+        return NULL;
+    }
+    char *out = result;
+    *out++ = '/';
+    for (size_t i = 0; i < count; i++) {
+        size_t plen = strlen(parts[i]);
+        memcpy(out, parts[i], plen);
+        out += plen;
+        if (i + 1 < count) *out++ = '/';
+    }
+    *out = '\0';
+    free(parts);
+    free(full);
+    return result;
+}
+
+static char *src_resolve(const char *base, const char *path) {
+    if (!base || !path) return NULL;
+    if (path[0] == '/') return src_normalize(path);
+    char *joined = src_join(base, path);
+    if (!joined) return NULL;
+    char *normalized = src_normalize(joined);
+    free(joined);
+    return normalized;
+}
+
+static int src_is_dir_nolink(const char *path) {
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode);
+}
+
+/* ------------------------------------------------------------------ */
+/* Semver requirements                                                 */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    long major, minor, patch;
+    const char *pre;
+    size_t pre_len;
+    int has_minor, has_patch;
+} SrcVer;
+
+static int parse_num(const char **p, long *out) {
+    if (**p < '0' || **p > '9') return 0;
+    long v = 0;
+    while (**p >= '0' && **p <= '9') {
+        if (v > (LONG_MAX - 9) / 10) return 0;
+        v = v * 10 + (**p - '0');
+        (*p)++;
+    }
+    *out = v;
+    return 1;
+}
+
+static int parse_src_ver(const char *text, size_t len, SrcVer *out) {
+    memset(out, 0, sizeof(*out));
+    const char *p = text;
+    const char *end = text + len;
+    while (p < end && (*p == ' ' || *p == '\t')) p++;
+    if (!parse_num(&p, &out->major)) return 0;
+    if (p < end && *p == '.') {
+        p++;
+        if (!parse_num(&p, &out->minor)) return 0;
+        out->has_minor = 1;
+    }
+    if (p < end && *p == '.') {
+        p++;
+        if (!parse_num(&p, &out->patch)) return 0;
+        out->has_patch = 1;
+    }
+    if (p < end && *p == '-') {
+        p++;
+        out->pre = p;
+        while (p < end && *p != '+' && *p != ' ') p++;
+        out->pre_len = (size_t)(p - out->pre);
+    }
+    if (p < end && *p == '+') {
+        p++;
+        while (p < end && *p != ' ') p++;
+    }
+    while (p < end && (*p == ' ' || *p == '\t')) p++;
+    return p == end && (out->pre_len > 0 || !out->pre || out->pre_len == 0);
+}
+
+static int cmp_pre(const SrcVer *a, const SrcVer *b) {
+    if (!a->pre_len && !b->pre_len) return 0;
+    if (!a->pre_len) return 1;
+    if (!b->pre_len) return -1;
+    size_t n = a->pre_len < b->pre_len ? a->pre_len : b->pre_len;
+    int c = memcmp(a->pre, b->pre, n);
+    if (c) return c < 0 ? -1 : 1;
+    if (a->pre_len == b->pre_len) return 0;
+    return a->pre_len < b->pre_len ? -1 : 1;
+}
+
+static int cmp_ver(const SrcVer *a, const SrcVer *b) {
+    if (a->major != b->major) return a->major < b->major ? -1 : 1;
+    if (a->minor != b->minor) return a->minor < b->minor ? -1 : 1;
+    if (a->patch != b->patch) return a->patch < b->patch ? -1 : 1;
+    return cmp_pre(a, b);
+}
+
+static int parse_req_ver(const char *text, size_t len, SrcVer *out,
+                         int *wildcard_minor, int *wildcard_patch) {
+    memset(out, 0, sizeof(*out));
+    *wildcard_minor = 0;
+    *wildcard_patch = 0;
+    const char *p = text;
+    const char *end = text + len;
+    while (p < end && (*p == ' ' || *p == '\t')) p++;
+    if (p < end && (*p == '*' || *p == 'x' || *p == 'X')) {
+        while (p < end) p++;
+        return p == end;
+    }
+    if (!parse_num(&p, &out->major)) return 0;
+    if (p < end && *p == '.') {
+        p++;
+        if (p < end && (*p == '*' || *p == 'x' || *p == 'X')) {
+            *wildcard_minor = 1;
+            p++;
+        } else if (!parse_num(&p, &out->minor)) {
+            return 0;
+        } else {
+            out->has_minor = 1;
+        }
+    }
+    if (p < end && *p == '.') {
+        p++;
+        if (p < end && (*p == '*' || *p == 'x' || *p == 'X')) {
+            *wildcard_patch = 1;
+            p++;
+        } else if (!parse_num(&p, &out->patch)) {
+            return 0;
+        } else {
+            out->has_patch = 1;
+        }
+    }
+    if (p < end && *p == '-') {
+        p++;
+        out->pre = p;
+        while (p < end && *p != '+' && *p != ' ' && *p != '\t') p++;
+        out->pre_len = (size_t)(p - out->pre);
+    }
+    if (p < end && *p == '+') {
+        p++;
+        while (p < end && *p != ' ' && *p != '\t') p++;
+    }
+    while (p < end && (*p == ' ' || *p == '\t')) p++;
+    return p == end;
+}
+
+static int comparator_match(const char *clause, size_t len, const SrcVer *v) {
+    const char *p = clause;
+    const char *end = clause + len;
+    while (p < end && (*p == ' ' || *p == '\t')) p++;
+    while (end > p && (end[-1] == ' ' || end[-1] == '\t')) end--;
+    if (p == end) return 1;
+    enum { OP_CARET, OP_TILDE, OP_EXACT, OP_GE, OP_GT, OP_LE, OP_LT, OP_ANY } op = OP_CARET;
+    if (*p == '^') { op = OP_CARET; p++; }
+    else if (*p == '~') { op = OP_TILDE; p++; }
+    else if (*p == '=') { op = OP_EXACT; p++; }
+    else if (p + 1 < end && p[0] == '>' && p[1] == '=') { op = OP_GE; p += 2; }
+    else if (p + 1 < end && p[0] == '<' && p[1] == '=') { op = OP_LE; p += 2; }
+    else if (*p == '>') { op = OP_GT; p++; }
+    else if (*p == '<') { op = OP_LT; p++; }
+    if (p < end && (*p == '*' || *p == 'x' || *p == 'X')) return 1;
+    SrcVer r;
+    int wm = 0, wp = 0;
+    if (!parse_req_ver(p, (size_t)(end - p), &r, &wm, &wp)) return 0;
+    if (wm || wp) {
+        if (v->major != r.major) return 0;
+        if (!wm && v->minor != r.minor) return 0;
+        return 1;
+    }
+    SrcVer lo = r;
+    SrcVer hi = r;
+    int has_hi = 0;
+    if (op == OP_CARET) {
+        if (r.major > 0) {
+            hi.major = r.major + 1; hi.minor = 0; hi.patch = 0; hi.pre = NULL; hi.pre_len = 0;
+            has_hi = 1;
+        } else if (r.minor > 0) {
+            hi.major = 0; hi.minor = r.minor + 1; hi.patch = 0; hi.pre = NULL; hi.pre_len = 0;
+            has_hi = 1;
+        } else if (r.has_minor) {
+            hi.major = 0; hi.minor = 0; hi.patch = r.patch + 1; hi.pre = NULL; hi.pre_len = 0;
+            has_hi = 1;
+        }
+    } else if (op == OP_TILDE) {
+        if (r.has_minor) {
+            hi.major = r.major; hi.minor = r.minor + 1; hi.patch = 0; hi.pre = NULL; hi.pre_len = 0;
+            has_hi = 1;
+        } else {
+            hi.major = r.major + 1; hi.minor = 0; hi.patch = 0; hi.pre = NULL; hi.pre_len = 0;
+            has_hi = 1;
+        }
+    }
+    switch (op) {
+    case OP_EXACT:
+        return v->major == r.major &&
+               (!r.has_minor || v->minor == r.minor) &&
+               (!r.has_patch || v->patch == r.patch) &&
+               (!r.pre_len ? 1 : cmp_pre(v, &r) == 0);
+    case OP_GE: return cmp_ver(v, &r) >= 0;
+    case OP_GT: return cmp_ver(v, &r) > 0;
+    case OP_LE: return cmp_ver(v, &r) <= 0;
+    case OP_LT: return cmp_ver(v, &r) < 0;
+    case OP_ANY: return 1;
+    case OP_CARET:
+    case OP_TILDE:
+        if (cmp_ver(v, &lo) < 0) return 0;
+        if (has_hi && cmp_ver(v, &hi) >= 0) return 0;
+        return 1;
+    }
+    return 0;
+}
+
+int cfpkg_version_matches_req(const char *version, const char *req) {
+    SrcVer v;
+    if (!version || !req || !parse_src_ver(version, strlen(version), &v))
+        return 0;
+    const char *p = req;
+    size_t n = strlen(req);
+    if (!n) return 1;
+    const char *end = req + n;
+    while (p < end) {
+        const char *comma = memchr(p, ',', (size_t)(end - p));
+        const char *clause_end = comma ? comma : end;
+        if (!comparator_match(p, (size_t)(clause_end - p), &v)) return 0;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Package identity and tree safety                                    */
+/* ------------------------------------------------------------------ */
+
+static int toml_string_copy(const CfPkgTomlValue *v, char **out) {
+    if (!v || v->kind != CFPKG_TOML_STRING) return -1;
+    char *s = src_dup(v->as.string.data, v->as.string.length);
+    if (!s) return -1;
+    *out = s;
+    return 0;
+}
+
+static int read_identity_from_toml(const char *root, const char *filename,
+                                   char **out_name, char **out_version,
+                                   char *error, size_t error_size) {
+    char *path = src_join(root, filename);
+    if (!path) {
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    char *source = NULL;
+    size_t length = 0;
+    if (cfpkg_read_file(path, &source, &length, error, error_size) != 0) {
+        free(path);
+        return -1;
+    }
+    CfPkgTomlValue *doc = NULL;
+    CfPkgTomlError terr;
+    if (cfpkg_toml_parse(source, length, &doc, &terr) != 0) {
+        src_error(error, error_size, "%s:%d:%d: %s", path, terr.line,
+                  terr.column, terr.message);
+        free(source);
+        free(path);
+        return -1;
+    }
+    free(source);
+    const CfPkgTomlValue *pkg = cfpkg_toml_table_get(doc, "package");
+    if (!pkg || pkg->kind != CFPKG_TOML_TABLE ||
+        toml_string_copy(cfpkg_toml_table_get(pkg, "name"), out_name) != 0 ||
+        toml_string_copy(cfpkg_toml_table_get(pkg, "version"), out_version) != 0) {
+        src_error(error, error_size, "%s: package name/version missing", path);
+        cfpkg_toml_free(doc);
+        free(path);
+        return -1;
+    }
+    cfpkg_toml_free(doc);
+    free(path);
+    return 0;
+}
+
+static int read_package_identity(const char *root, char **out_name,
+                                 char **out_version, char *error,
+                                 size_t error_size) {
+    char *cargo = src_join(root, "Cargo.toml");
+    char *cfabric = src_join(root, "cfabric.toml");
+    if (!cargo || !cfabric) {
+        free(cargo);
+        free(cfabric);
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    int rc;
+    if (cfpkg_is_regular_file(cargo))
+        rc = read_identity_from_toml(root, "Cargo.toml", out_name,
+                                     out_version, error, error_size);
+    else if (cfpkg_is_regular_file(cfabric))
+        rc = read_identity_from_toml(root, "cfabric.toml", out_name,
+                                     out_version, error, error_size);
+    else {
+        src_error(error, error_size,
+                  "crate '%s' has neither Cargo.toml nor cfabric.toml", root);
+        rc = -1;
+    }
+    free(cargo);
+    free(cfabric);
+    return rc;
+}
+
+static int check_tree_no_symlinks(const char *root, char *error,
+                                  size_t error_size) {
+    DIR *dir = opendir(root);
+    if (!dir) {
+        src_error(error, error_size, "cannot open '%s': %s", root,
+                  strerror(errno));
+        return -1;
+    }
+    int rc = 0;
+    struct dirent *ent;
+    while (!rc && (ent = readdir(dir)) != NULL) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..") ||
+            !strcmp(ent->d_name, ".git"))
+            continue;
+        char *child = src_join(root, ent->d_name);
+        if (!child) {
+            src_error(error, error_size, "out of memory");
+            rc = -1;
+            break;
+        }
+        struct stat st;
+        if (lstat(child, &st) != 0) {
+            src_error(error, error_size, "cannot inspect '%s': %s", child,
+                      strerror(errno));
+            rc = -1;
+        } else if (S_ISLNK(st.st_mode)) {
+            src_error(error, error_size,
+                      "external dependency contains symlink '%s'", child);
+            rc = -1;
+        } else if (S_ISDIR(st.st_mode)) {
+            rc = check_tree_no_symlinks(child, error, error_size);
+        }
+        free(child);
+    }
+    closedir(dir);
+    return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* Minimal .cargo-checksum.json verification                           */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char *path;
+    char *hash;
+} ChecksumItem;
+
+static void checksum_items_free(ChecksumItem *items, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        free(items[i].path);
+        free(items[i].hash);
+    }
+    free(items);
+}
+
+static const char *json_skip_ws(const char *p) {
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    return p;
+}
+
+static char *json_parse_string(const char **pp) {
+    const char *p = *pp;
+    if (*p != '"') return NULL;
+    p++;
+    size_t cap = 64, len = 0;
+    char *out = (char *)malloc(cap);
+    if (!out) return NULL;
+    while (*p && *p != '"') {
+        unsigned char c = (unsigned char)*p++;
+        if (c == '\\') {
+            if (!*p) { free(out); return NULL; }
+            char e = *p++;
+            switch (e) {
+            case 'n': c = '\n'; break;
+            case 'r': c = '\r'; break;
+            case 't': c = '\t'; break;
+            case 'b': c = '\b'; break;
+            case 'f': c = '\f'; break;
+            case '"': c = '"'; break;
+            case '\\': c = '\\'; break;
+            case '/': c = '/'; break;
+            case 'u': {
+                if (!p[0] || !p[1] || !p[2] || !p[3]) { free(out); return NULL; }
+                unsigned cp = 0;
+                for (int i = 0; i < 4; i++) {
+                    char h = p[i];
+                    cp <<= 4;
+                    if (h >= '0' && h <= '9') cp |= (unsigned)(h - '0');
+                    else if (h >= 'a' && h <= 'f') cp |= (unsigned)(h - 'a' + 10);
+                    else if (h >= 'A' && h <= 'F') cp |= (unsigned)(h - 'A' + 10);
+                    else { free(out); return NULL; }
+                }
+                p += 4;
+                c = (unsigned char)(cp < 0x80 ? cp : '?');
+                break;
+            }
+            default: c = (unsigned char)e; break;
+            }
+        }
+        if (len + 2 > cap) {
+            cap *= 2;
+            char *grown = (char *)realloc(out, cap);
+            if (!grown) { free(out); return NULL; }
+            out = grown;
+        }
+        out[len++] = (char)c;
+    }
+    if (*p != '"') { free(out); return NULL; }
+    out[len] = '\0';
+    *pp = p + 1;
+    return out;
+}
+
+static int verify_cargo_checksum(const char *root, char *error,
+                                 size_t error_size) {
+    char *meta_path = src_join(root, ".cargo-checksum.json");
+    if (!meta_path) {
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    if (!cfpkg_is_regular_file(meta_path)) {
+        free(meta_path);
+        return 0;
+    }
+    char *source = NULL;
+    size_t length = 0;
+    if (cfpkg_read_file(meta_path, &source, &length, error, error_size) != 0) {
+        free(meta_path);
+        return -1;
+    }
+    const char *p = source;
+    const char *files = strstr(p, "\"files\"");
+    if (!files) {
+        free(source);
+        free(meta_path);
+        return 0;
+    }
+    p = json_skip_ws(files + 7);
+    if (*p != ':') { free(source); free(meta_path); return 0; }
+    p = json_skip_ws(p + 1);
+    if (*p != '{') { free(source); free(meta_path); return 0; }
+    p++;
+    ChecksumItem *items = NULL;
+    size_t count = 0, cap = 0;
+    int rc = 0;
+    for (;;) {
+        p = json_skip_ws(p);
+        if (*p == '}') { p++; break; }
+        if (*p == ',') { p++; continue; }
+        char *rel = json_parse_string(&p);
+        if (!rel) { src_error(error, error_size, "invalid .cargo-checksum.json"); rc = -1; break; }
+        p = json_skip_ws(p);
+        if (*p != ':') { free(rel); src_error(error, error_size, "invalid .cargo-checksum.json"); rc = -1; break; }
+        p = json_skip_ws(p + 1);
+        char *hash = json_parse_string(&p);
+        if (!hash) { free(rel); src_error(error, error_size, "invalid .cargo-checksum.json"); rc = -1; break; }
+        if (count == cap) {
+            cap = cap ? cap * 2 : 16;
+            ChecksumItem *grown = (ChecksumItem *)realloc(items, cap * sizeof(*grown));
+            if (!grown) { free(rel); free(hash); src_error(error, error_size, "out of memory"); rc = -1; break; }
+            items = grown;
+        }
+        items[count++] = (ChecksumItem){rel, hash};
+    }
+    for (size_t i = 0; rc == 0 && i < count; i++) {
+        if (items[i].path[0] == '/' || strstr(items[i].path, "..")) {
+            src_error(error, error_size, "unsafe path in .cargo-checksum.json: %s", items[i].path);
+            rc = -1;
+            break;
+        }
+        char *file_path = src_join(root, items[i].path);
+        if (!file_path) { src_error(error, error_size, "out of memory"); rc = -1; break; }
+        char *data = NULL;
+        size_t data_len = 0;
+        if (cfpkg_read_file(file_path, &data, &data_len, error, error_size) != 0) {
+            free(file_path);
+            rc = -1;
+            break;
+        }
+        CfPkgSha256 sha;
+        cfpkg_sha256_init(&sha);
+        cfpkg_sha256_update(&sha, data, data_len);
+        unsigned char digest[32];
+        cfpkg_sha256_final(&sha, digest);
+        char hex[65];
+        cfpkg_sha256_hex(digest, hex);
+        free(data);
+        free(file_path);
+        if (strcmp(hex, items[i].hash) != 0) {
+            src_error(error, error_size,
+                      "checksum mismatch for '%s' in '%s'", items[i].path, root);
+            rc = -1;
+            break;
+        }
+    }
+    checksum_items_free(items, count);
+    free(source);
+    free(meta_path);
+    return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* Registry/cache lookup                                               */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char *root;
+    char *version;
+    int require_cargo_ok;
+} BestCandidate;
+
+static void consider_candidate(BestCandidate *best, const char *root,
+                               const char *pkg_name, const char *req,
+                               int require_cargo_ok, char *error,
+                               size_t error_size) {
+    if (!src_is_dir_nolink(root)) return;
+    if (require_cargo_ok) {
+        char *ok = src_join(root, ".cargo-ok");
+        if (!ok) return;
+        int exists = cfpkg_is_regular_file(ok);
+        free(ok);
+        if (!exists) return;
+    }
+    char *name = NULL, *version = NULL;
+    char local_error[256];
+    if (read_package_identity(root, &name, &version, local_error,
+                              sizeof(local_error)) != 0)
+        return;
+    if (strcmp(name, pkg_name) != 0 ||
+        !cfpkg_version_matches_req(version, req)) {
+        free(name);
+        free(version);
+        return;
+    }
+    SrcVer v, bv;
+    if (!best->root || (parse_src_ver(version, strlen(version), &v) &&
+                        parse_src_ver(best->version, strlen(best->version), &bv) &&
+                        cmp_ver(&v, &bv) > 0)) {
+        free(best->root);
+        free(best->version);
+        best->root = src_dup_str(root);
+        best->version = src_dup_str(version);
+    }
+    free(name);
+    free(version);
+    (void)error;
+    (void)error_size;
+}
+
+static void scan_candidates(const char *root, int depth, BestCandidate *best,
+                            const char *pkg_name, const char *req,
+                            int require_cargo_ok) {
+    if (depth < 0 || !src_is_dir_nolink(root)) return;
+    DIR *dir = opendir(root);
+    if (!dir) return;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+            continue;
+        char *child = src_join(root, ent->d_name);
+        if (!child) continue;
+        if (src_is_dir_nolink(child)) {
+            consider_candidate(best, child, pkg_name, req, require_cargo_ok,
+                               NULL, 0);
+            if (depth > 1)
+                scan_candidates(child, depth - 1, best, pkg_name, req,
+                                require_cargo_ok);
+        }
+        free(child);
+    }
+    closedir(dir);
+}
+
+static char *env_or_null(const char *name) {
+    const char *v = getenv(name);
+    return v && v[0] ? src_dup_str(v) : NULL;
+}
+
+static int resolve_registry(const char *workspace_base,
+                            const CfPkgDependency *dep, char **out_root,
+                            char *error, size_t error_size) {
+    const char *pkg_name = dep->package ? dep->package : dep->name;
+    const char *req = dep->version ? dep->version : "*";
+    BestCandidate best;
+    memset(&best, 0, sizeof(best));
+    char *vendor = src_join(workspace_base, "vendor");
+    if (vendor) {
+        scan_candidates(vendor, 1, &best, pkg_name, req, 0);
+        free(vendor);
+    }
+    char *home = env_or_null("CFPKG_HOME");
+    if (!home) {
+        char *uhome = env_or_null("HOME");
+        if (uhome) home = src_join(uhome, ".cache/cfpkg");
+        free(uhome);
+    }
+    if (home) {
+        char *src_dir = src_join(home, "registry/src");
+        if (src_dir) {
+            scan_candidates(src_dir, 2, &best, pkg_name, req, 0);
+            free(src_dir);
+        }
+        char *registry = src_join(home, "registry");
+        if (registry) {
+            scan_candidates(registry, 2, &best, pkg_name, req, 0);
+            free(registry);
+        }
+        free(home);
+    }
+    const char *optin = getenv("CFPKG_USE_CARGO_CACHE");
+    if (optin && optin[0] && strcmp(optin, "0") != 0) {
+        char *cargo_home = env_or_null("CARGO_HOME");
+        if (!cargo_home) {
+            char *uhome = env_or_null("HOME");
+            if (uhome) cargo_home = src_join(uhome, ".cargo");
+            free(uhome);
+        }
+        if (cargo_home) {
+            char *src_dir = src_join(cargo_home, "registry/src");
+            if (src_dir) {
+                scan_candidates(src_dir, 2, &best, pkg_name, req, 1);
+                free(src_dir);
+            }
+            free(cargo_home);
+        }
+    }
+    if (!best.root) {
+        src_error(error, error_size,
+                  "registry dependency '%s' (%s) is not available offline; "
+                  "vendor it in vendor/ or prime CFPKG_HOME/registry/src",
+                  pkg_name, req);
+        free(best.version);
+        return -1;
+    }
+    if (check_tree_no_symlinks(best.root, error, error_size) != 0 ||
+        verify_cargo_checksum(best.root, error, error_size) != 0) {
+        free(best.root);
+        free(best.version);
+        return -1;
+    }
+    *out_root = best.root;
+    free(best.version);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Git dependencies                                                    */
+/* ------------------------------------------------------------------ */
+
+static int git_rev_parse(const char *repo, const char *spec, char **out_rev,
+                         char *error, size_t error_size) {
+    char full_spec[512];
+    if (snprintf(full_spec, sizeof(full_spec), "%s^{commit}", spec) >=
+        (int)sizeof(full_spec)) {
+        src_error(error, error_size, "git ref is too long");
+        return -1;
+    }
+    char *argv[] = {(char *)"git", (char *)"-c",
+                    (char *)"core.hooksPath=/dev/null",
+                    (char *)"-c", (char *)"core.fsmonitor=false",
+                    (char *)"--no-pager", (char *)"-C", (char *)repo,
+                    (char *)"rev-parse", (char *)"--verify", full_spec, NULL};
+    char *output = NULL;
+    size_t olen = 0;
+    int status = cfpkg_run_capture(argv, &output, &olen);
+    if (status != 0 || !output) {
+        free(output);
+        src_error(error, error_size, "cannot resolve git ref '%s' in '%s'",
+                  spec, repo);
+        return -1;
+    }
+    while (olen && (output[olen - 1] == '\n' || output[olen - 1] == '\r'))
+        output[--olen] = '\0';
+    if (olen < 7 || olen > 64) {
+        free(output);
+        src_error(error, error_size, "invalid git revision for '%s'", spec);
+        return -1;
+    }
+    for (size_t i = 0; i < olen; i++) {
+        char c = output[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+              (c >= 'A' && c <= 'F'))) {
+            free(output);
+            src_error(error, error_size, "invalid git revision for '%s'", spec);
+            return -1;
+        }
+    }
+    *out_rev = src_dup(output, olen);
+    free(output);
+    return *out_rev ? 0 : -1;
+}
+
+static int resolve_git(const char *workspace_base, const char *manifest_dir,
+                       const CfPkgDependency *dep, char **out_root,
+                       char **out_git, char **out_rev, char *error,
+                       size_t error_size) {
+    (void)workspace_base;
+    const char *git = dep->git;
+    char *local_path = NULL;
+    if (!strncmp(git, "file://", 7)) {
+        const char *p = git + 7;
+        if (!strncmp(p, "localhost/", 10)) p += 9;
+        local_path = src_normalize(p);
+    } else if (git[0] == '/' || git[0] == '.' ||
+               !strstr(git, "://")) {
+        local_path = src_resolve(manifest_dir, git);
+    }
+    char *pkg_name = src_dup_str(dep->package ? dep->package : dep->name);
+    if (!pkg_name) {
+        free(local_path);
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    if (local_path) {
+        if (!cfpkg_is_directory(local_path)) {
+            src_error(error, error_size, "git dependency '%s': '%s' is not a directory",
+                      dep->name, local_path);
+            free(local_path);
+            free(pkg_name);
+            return -1;
+        }
+        const char *spec = dep->git_rev ? dep->git_rev :
+                           (dep->git_tag ? dep->git_tag :
+                            (dep->git_branch ? dep->git_branch : NULL));
+        char *head = NULL;
+        if (git_rev_parse(local_path, "HEAD", &head, error, error_size) != 0) {
+            free(local_path);
+            free(pkg_name);
+            return -1;
+        }
+        char *wanted = NULL;
+        if (spec) {
+            if (git_rev_parse(local_path, spec, &wanted, error,
+                              error_size) != 0) {
+                free(head);
+                free(local_path);
+                free(pkg_name);
+                return -1;
+            }
+            if (strcmp(head, wanted) != 0) {
+                src_error(error, error_size,
+                          "git dependency '%s': local checkout is at %s, "
+                          "requested ref '%s' is %s; check it out explicitly",
+                          dep->name, head, spec, wanted);
+                free(head);
+                free(wanted);
+                free(local_path);
+                free(pkg_name);
+                return -1;
+            }
+            free(wanted);
+        }
+        if (check_tree_no_symlinks(local_path, error, error_size) != 0 ||
+            verify_cargo_checksum(local_path, error, error_size) != 0) {
+            free(head);
+            free(local_path);
+            free(pkg_name);
+            return -1;
+        }
+        *out_root = local_path;
+        *out_git = src_dup_str(dep->git);
+        *out_rev = head;
+        free(pkg_name);
+        return 0;
+    }
+    /* Remote git URL: only local caches/vendored checkouts are supported. */
+    BestCandidate best;
+    memset(&best, 0, sizeof(best));
+    const char *req = dep->version ? dep->version : "*";
+    char *home = env_or_null("CFPKG_HOME");
+    if (!home) {
+        char *uhome = env_or_null("HOME");
+        if (uhome) home = src_join(uhome, ".cache/cfpkg");
+        free(uhome);
+    }
+    if (home) {
+        char *checkouts = src_join(home, "git/checkouts");
+        if (checkouts) {
+            scan_candidates(checkouts, 3, &best, pkg_name, req, 0);
+            free(checkouts);
+        }
+        free(home);
+    }
+    const char *optin = getenv("CFPKG_USE_CARGO_CACHE");
+    if (optin && optin[0] && strcmp(optin, "0") != 0) {
+        char *cargo_home = env_or_null("CARGO_HOME");
+        if (!cargo_home) {
+            char *uhome = env_or_null("HOME");
+            if (uhome) cargo_home = src_join(uhome, ".cargo");
+            free(uhome);
+        }
+        if (cargo_home) {
+            char *checkouts = src_join(cargo_home, "git/checkouts");
+            if (checkouts) {
+                scan_candidates(checkouts, 3, &best, pkg_name, req, 0);
+                free(checkouts);
+            }
+            free(cargo_home);
+        }
+    }
+    if (!best.root) {
+        src_error(error, error_size,
+                  "git dependency '%s' is not available offline; "
+                  "use a local git checkout/cache (network fetch is disabled)",
+                  dep->name);
+        free(best.version);
+        free(pkg_name);
+        return -1;
+    }
+    const char *spec = dep->git_rev ? dep->git_rev :
+                       (dep->git_tag ? dep->git_tag :
+                        (dep->git_branch ? dep->git_branch : NULL));
+    char *head = NULL;
+    if (git_rev_parse(best.root, "HEAD", &head, error, error_size) != 0) {
+        free(best.root);
+        free(best.version);
+        free(pkg_name);
+        return -1;
+    }
+    if (spec) {
+        char *wanted = NULL;
+        if (git_rev_parse(best.root, spec, &wanted, error, error_size) != 0 ||
+            strcmp(head, wanted) != 0) {
+            src_error(error, error_size,
+                      "git dependency '%s': cached checkout does not match ref '%s'",
+                      dep->name, spec);
+            free(wanted);
+            free(head);
+            free(best.root);
+            free(best.version);
+            free(pkg_name);
+            return -1;
+        }
+        free(wanted);
+    }
+    if (check_tree_no_symlinks(best.root, error, error_size) != 0 ||
+        verify_cargo_checksum(best.root, error, error_size) != 0) {
+        free(head);
+        free(best.root);
+        free(best.version);
+        free(pkg_name);
+        return -1;
+    }
+    *out_root = best.root;
+    *out_git = src_dup_str(dep->git);
+    *out_rev = head;
+    free(best.version);
+    free(pkg_name);
+    return 0;
+}
+
+int cfpkg_resolve_dependency(const char *workspace_base,
+                             const char *manifest_dir,
+                             const CfPkgDependency *dep,
+                             char **out_root, char **out_source_kind,
+                             char **out_git_url, char **out_git_rev,
+                             char *error, size_t error_size) {
+    *out_root = NULL;
+    *out_source_kind = NULL;
+    *out_git_url = NULL;
+    *out_git_rev = NULL;
+    if (dep->source == CFPKG_DEP_PATH) {
+        char *root = src_resolve(manifest_dir, dep->path ? dep->path : "");
+        if (!root) {
+            src_error(error, error_size, "out of memory");
+            return -1;
+        }
+        if (!cfpkg_is_directory(root)) {
+            src_error(error, error_size,
+                      "dependency '%s' path '%s' is not a directory",
+                      dep->name, dep->path ? dep->path : "");
+            free(root);
+            return -1;
+        }
+        *out_root = root;
+        *out_source_kind = src_dup_str("path");
+        return *out_source_kind ? 0 : -1;
+    }
+    if (dep->source == CFPKG_DEP_REGISTRY) {
+        if (resolve_registry(workspace_base, dep, out_root, error,
+                             error_size) != 0)
+            return -1;
+        *out_source_kind = src_dup_str("registry");
+        return *out_source_kind ? 0 : -1;
+    }
+    if (dep->source == CFPKG_DEP_GIT) {
+        if (resolve_git(workspace_base, manifest_dir, dep, out_root,
+                        out_git_url, out_git_rev, error, error_size) != 0)
+            return -1;
+        *out_source_kind = src_dup_str("git");
+        return *out_source_kind ? 0 : -1;
+    }
+    src_error(error, error_size, "dependency '%s' has an unknown source",
+              dep->name);
+    return -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Cargo.toml -> CfPkgManifest                                         */
+/* ------------------------------------------------------------------ */
+
+static char *dep_field_string(const CfPkgTomlValue *table, const char *key) {
+    const CfPkgTomlValue *v = cfpkg_toml_table_get(table, key);
+    if (!v || v->kind != CFPKG_TOML_STRING) return NULL;
+    return src_dup(v->as.string.data, v->as.string.length);
+}
+
+static int parse_cargo_dependency(const char *dep_name,
+                                  const CfPkgTomlValue *value,
+                                  CfPkgDependency *out, char *error,
+                                  size_t error_size) {
+    memset(out, 0, sizeof(*out));
+    out->name = src_dup_str(dep_name);
+    if (!out->name) goto oom;
+    out->default_features = 1;
+    if (value->kind == CFPKG_TOML_STRING) {
+        out->source = CFPKG_DEP_REGISTRY;
+        out->version = src_dup(value->as.string.data, value->as.string.length);
+        if (!out->version) goto oom;
+        return 0;
+    }
+    if (value->kind != CFPKG_TOML_TABLE) {
+        src_error(error, error_size, "dependency '%s' must be a string or table",
+                  dep_name);
+        return -1;
+    }
+    out->package = dep_field_string(value, "package");
+    out->path = dep_field_string(value, "path");
+    out->version = dep_field_string(value, "version");
+    out->git = dep_field_string(value, "git");
+    out->git_branch = dep_field_string(value, "branch");
+    out->git_tag = dep_field_string(value, "tag");
+    out->git_rev = dep_field_string(value, "rev");
+    out->registry = dep_field_string(value, "registry");
+    const CfPkgTomlValue *opt = cfpkg_toml_table_get(value, "optional");
+    if (opt && opt->kind == CFPKG_TOML_BOOL) out->optional = opt->as.boolean;
+    const CfPkgTomlValue *df = cfpkg_toml_table_get(value, "default-features");
+    if (df && df->kind == CFPKG_TOML_BOOL) out->default_features = df->as.boolean;
+    const CfPkgTomlValue *feats = cfpkg_toml_table_get(value, "features");
+    if (feats && feats->kind == CFPKG_TOML_ARRAY) {
+        out->features = feats->as.array.count
+                            ? (char **)calloc(feats->as.array.count, sizeof(char *))
+                            : NULL;
+        if (feats->as.array.count && !out->features) goto oom;
+        for (size_t i = 0; i < feats->as.array.count; i++) {
+            const CfPkgTomlValue *f = feats->as.array.items[i];
+            if (f->kind != CFPKG_TOML_STRING) continue;
+            out->features[out->feature_count++] =
+                src_dup(f->as.string.data, f->as.string.length);
+            if (!out->features[out->feature_count - 1]) goto oom;
+        }
+    }
+    if (out->git) {
+        out->source = CFPKG_DEP_GIT;
+        if (out->path) {
+            src_error(error, error_size,
+                      "dependency '%s': path and git are mutually exclusive",
+                      dep_name);
+            return -1;
+        }
+    } else if (out->path) {
+        out->source = CFPKG_DEP_PATH;
+    } else if (out->version) {
+        out->source = CFPKG_DEP_REGISTRY;
+    } else {
+        src_error(error, error_size,
+                  "dependency '%s' has no path, version or git source", dep_name);
+        return -1;
+    }
+    return 0;
+oom:
+    src_error(error, error_size, "out of memory");
+    return -1;
+}
+
+static void free_cargo_dep(CfPkgDependency *d) {
+    free(d->name);
+    free(d->path);
+    free(d->package);
+    free(d->version);
+    free(d->git);
+    free(d->git_branch);
+    free(d->git_tag);
+    free(d->git_rev);
+    free(d->registry);
+    for (size_t i = 0; i < d->feature_count; i++) free(d->features[i]);
+    free(d->features);
+    memset(d, 0, sizeof(*d));
+}
+
+static int parse_cargo_manifest_source(const char *root, const char *source,
+                                       size_t length, CfPkgManifest **out,
+                                       char *error, size_t error_size) {
+    (void)root;
+    CfPkgTomlValue *doc = NULL;
+    CfPkgTomlError terr;
+    if (cfpkg_toml_parse(source, length, &doc, &terr) != 0) {
+        src_error(error, error_size, "Cargo.toml:%d:%d: %s", terr.line,
+                  terr.column, terr.message);
+        return -1;
+    }
+    const CfPkgTomlValue *pkg = cfpkg_toml_table_get(doc, "package");
+    if (!pkg || pkg->kind != CFPKG_TOML_TABLE) {
+        src_error(error, error_size, "Cargo.toml: missing [package] table");
+        cfpkg_toml_free(doc);
+        return -1;
+    }
+    CfPkgManifest *m = (CfPkgManifest *)calloc(1, sizeof(*m));
+    if (!m) {
+        cfpkg_toml_free(doc);
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    m->name = dep_field_string(pkg, "name");
+    m->version = dep_field_string(pkg, "version");
+    if (!m->name || !m->version) {
+        src_error(error, error_size, "Cargo.toml: package name/version missing");
+        goto fail;
+    }
+    if (!cfpkg_valid_package_name(m->name) ||
+        !cfpkg_valid_semver(m->version)) {
+        src_error(error, error_size, "Cargo.toml: invalid package name/version");
+        goto fail;
+    }
+    m->language = src_dup_str("rust");
+    m->kind = src_dup_str("lib");
+    m->build_disabled = 1; /* never execute external build scripts */
+    m->has_package = 1;
+    m->has_lib = 1;
+    const CfPkgTomlValue *lib = cfpkg_toml_table_get(doc, "lib");
+    if (lib && lib->kind == CFPKG_TOML_TABLE) {
+        const CfPkgTomlValue *pm = cfpkg_toml_table_get(lib, "proc-macro");
+        if (pm && pm->kind == CFPKG_TOML_BOOL && pm->as.boolean) {
+            src_error(error, error_size,
+                      "proc-macro crate '%s' is not supported by cfpkg yet",
+                      m->name);
+            goto fail;
+        }
+        m->lib_name = dep_field_string(lib, "name");
+        m->lib_path = dep_field_string(lib, "path");
+    }
+    if (!m->lib_path) m->lib_path = src_dup_str("src/lib.rs");
+    if (!m->lib_name && m->name) {
+        char *ln = src_dup_str(m->name);
+        if (ln) {
+            for (char *p = ln; *p; p++)
+                if (*p == '-') *p = '_';
+            m->lib_name = ln;
+        }
+    }
+    const CfPkgTomlValue *deps = cfpkg_toml_table_get(doc, "dependencies");
+    if (deps && deps->kind == CFPKG_TOML_TABLE && deps->as.table.count) {
+        m->dependencies = (CfPkgDependency *)calloc(deps->as.table.count,
+                                                    sizeof(*m->dependencies));
+        if (!m->dependencies) goto oom;
+        for (size_t i = 0; i < deps->as.table.count; i++) {
+            CfPkgTomlEntry *e = &deps->as.table.entries[i];
+            char *dn = src_dup(e->key, e->key_len);
+            if (!dn) goto oom;
+            const CfPkgTomlValue *dw = cfpkg_toml_table_get(e->value, "workspace");
+            if (dw && dw->kind == CFPKG_TOML_BOOL && dw->as.boolean) {
+                free(dn);
+                continue; /* external vendored crates do not need workspace inheritance */
+            }
+            if (parse_cargo_dependency(dn, e->value,
+                                       &m->dependencies[m->dependency_count],
+                                       error, error_size) != 0) {
+                free_cargo_dep(&m->dependencies[m->dependency_count]);
+                free(dn);
+                goto fail;
+            }
+            free(dn);
+            m->dependency_count++;
+        }
+    }
+    const CfPkgTomlValue *feats = cfpkg_toml_table_get(doc, "features");
+    if (feats && feats->kind == CFPKG_TOML_TABLE && feats->as.table.count) {
+        m->features = (CfPkgFeature *)calloc(feats->as.table.count,
+                                             sizeof(*m->features));
+        if (!m->features) goto oom;
+        for (size_t i = 0; i < feats->as.table.count; i++) {
+            CfPkgTomlEntry *e = &feats->as.table.entries[i];
+            if (!e->value || e->value->kind != CFPKG_TOML_ARRAY) continue;
+            CfPkgFeature *f = &m->features[m->feature_count];
+            f->name = src_dup(e->key, e->key_len);
+            if (!f->name) goto oom;
+            f->members = e->value->as.array.count
+                             ? (char **)calloc(e->value->as.array.count,
+                                               sizeof(char *))
+                             : NULL;
+            if (e->value->as.array.count && !f->members) goto oom;
+            for (size_t j = 0; j < e->value->as.array.count; j++) {
+                const CfPkgTomlValue *v = e->value->as.array.items[j];
+                if (v->kind != CFPKG_TOML_STRING) continue;
+                f->members[f->member_count++] =
+                    src_dup(v->as.string.data, v->as.string.length);
+                if (!f->members[f->member_count - 1]) goto oom;
+            }
+            m->feature_count++;
+        }
+    }
+    cfpkg_toml_free(doc);
+    *out = m;
+    return 0;
+oom:
+    src_error(error, error_size, "out of memory");
+fail:
+    cfpkg_manifest_free(m);
+    cfpkg_toml_free(doc);
+    return -1;
+}
+
+int cfpkg_load_crate_manifest(const char *root, CfPkgManifest **out,
+                              char *error, size_t error_size) {
+    char *cfabric = src_join(root, "cfabric.toml");
+    if (!cfabric) {
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    if (cfpkg_is_regular_file(cfabric)) {
+        char *source = NULL;
+        size_t length = 0;
+        if (cfpkg_read_file(cfabric, &source, &length, error,
+                            error_size) != 0) {
+            free(cfabric);
+            return -1;
+        }
+        CfPkgManifestError merr;
+        int rc = cfpkg_manifest_parse(source, length, out, &merr);
+        if (rc != 0) {
+            src_error(error, error_size, "%s:%d:%d: %s", cfabric, merr.line,
+                      merr.column, merr.message);
+            free(source);
+            free(cfabric);
+            return -1;
+        }
+        free(source);
+        free(cfabric);
+        return 0;
+    }
+    free(cfabric);
+    char *cargo = src_join(root, "Cargo.toml");
+    if (!cargo) {
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    char *source = NULL;
+    size_t length = 0;
+    if (cfpkg_read_file(cargo, &source, &length, error, error_size) != 0) {
+        free(cargo);
+        return -1;
+    }
+    int rc = parse_cargo_manifest_source(root, source, length, out, error,
+                                         error_size);
+    free(source);
+    free(cargo);
+    return rc;
+}

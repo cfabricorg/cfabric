@@ -810,11 +810,15 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
             free((char *)name);
             return;
         }
-        diag_issue(conv, file, entry->line, entry->column, 1,
-                   "crates.io dependency '%s' is not supported (cfabric-native packages only; use a path dependency)",
-                   name);
-        comment_dep_line(sec, entry,
-                         "crates.io dependency is not supported yet (use a path dependency)");
+        IStr key;
+        istr_init(&key);
+        istr_key(&key, name);
+        istr_add(sec, key.data ? key.data : name, key.length);
+        istr_puts(sec, " = { version = ");
+        istr_quote(sec, effective->as.string.data, effective->as.string.length);
+        istr_puts(sec, " }\n");
+        if (emitted_deps) dirlist_add(emitted_deps, name);
+        istr_free(&key);
         free((char *)name);
         return;
     }
@@ -834,20 +838,19 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
     char *package_name = NULL;
     int optional = 0;
     int default_features = 1;
-    if (git_entry) {
-        diag_issue(conv, file, effective_entry->line, effective_entry->column,
-                   1,
-                   "dependency '%s': git dependencies are not supported yet",
-                   name);
-        comment_dep_line(sec, entry,
-                         "git dependencies are not supported yet");
+    if (git_entry && git_entry->value->kind != CFPKG_TOML_STRING) {
+        diag_issue(conv, file, git_entry->line, git_entry->column, 1,
+                   "dependency '%s': git must be a string", name);
         skip = 1;
     }
-    if (registry_entry) {
-        diag_issue(conv, file, registry_entry->line, registry_entry->column,
-                   1,
-                   "dependency '%s': registry dependencies are not supported yet",
-                   name);
+    if (version_entry && version_entry->value->kind != CFPKG_TOML_STRING) {
+        diag_issue(conv, file, version_entry->line, version_entry->column, 1,
+                   "dependency '%s': version must be a string", name);
+        skip = 1;
+    }
+    if (registry_entry && registry_entry->value->kind != CFPKG_TOML_STRING) {
+        diag_issue(conv, file, registry_entry->line, registry_entry->column, 1,
+                   "dependency '%s': registry must be a string", name);
         skip = 1;
     }
     if (package_entry) {
@@ -965,30 +968,102 @@ static void convert_dependency_entry(Conv *conv, ConvertCtx *ctx, IStr *sec,
         if (emitted_deps) dirlist_add(emitted_deps, name);
         istr_free(&key);
         free(path);
-    } else if (!skip) {
-        if (version_entry) {
-            diag_issue(conv, file, effective_entry->line,
-                       effective_entry->column, 1,
-                       "crates.io dependency '%s' is not supported (cfabric-native packages only; use a path dependency)",
-                       name);
-            comment_dep_line(sec, entry,
-                             "crates.io dependency is not supported yet (use a path dependency)");
-        } else {
-            diag_issue(conv, file, effective_entry->line,
-                       effective_entry->column, 1,
-                       "dependency '%s' has no path (only path dependencies are supported)",
-                       name);
-            comment_dep_line(sec, entry,
-                             "dependency has no supported path source");
+    } else if (!skip && (git_entry || version_entry)) {
+        IStr key;
+        istr_init(&key);
+        istr_key(&key, name);
+        istr_add(sec, key.data ? key.data : name, key.length);
+        istr_puts(sec, " = { ");
+        int wrote = 0;
+        if (git_entry) {
+            const char *g = git_entry->value->as.string.data;
+            size_t gl = git_entry->value->as.string.length;
+            istr_puts(sec, "git = ");
+            istr_quote(sec, g, gl);
+            wrote = 1;
+        } else if (version_entry) {
+            const char *v = version_entry->value->as.string.data;
+            size_t vl = version_entry->value->as.string.length;
+            istr_puts(sec, "version = ");
+            istr_quote(sec, v, vl);
+            wrote = 1;
         }
+        static const char *const git_fields[] = {"branch", "tag", "rev"};
+        if (git_entry) {
+            for (size_t gi = 0; gi < 3; gi++) {
+                const CfPkgTomlEntry *ge = tfind(dep, git_fields[gi]);
+                if (!ge) continue;
+                if (ge->value->kind != CFPKG_TOML_STRING) {
+                    diag_issue(conv, file, ge->line, ge->column, 1,
+                               "dependency '%s': %s must be a string",
+                               name, git_fields[gi]);
+                    continue;
+                }
+                if (wrote) istr_puts(sec, ", ");
+                istr_puts(sec, git_fields[gi]);
+                istr_puts(sec, " = ");
+                istr_quote(sec, ge->value->as.string.data,
+                           ge->value->as.string.length);
+                wrote = 1;
+            }
+            if (version_entry) {
+                if (wrote) istr_puts(sec, ", ");
+                istr_puts(sec, "version = ");
+                istr_quote(sec, version_entry->value->as.string.data,
+                           version_entry->value->as.string.length);
+                wrote = 1;
+            }
+        }
+        if (registry_entry) {
+            if (wrote) istr_puts(sec, ", ");
+            istr_puts(sec, "registry = ");
+            istr_quote(sec, registry_entry->value->as.string.data,
+                       registry_entry->value->as.string.length);
+            wrote = 1;
+        }
+        if (package_name) {
+            if (wrote) istr_puts(sec, ", ");
+            istr_puts(sec, "package = ");
+            istr_quote(sec, package_name, strlen(package_name));
+            wrote = 1;
+        }
+        if (optional) {
+            if (wrote) istr_puts(sec, ", ");
+            istr_puts(sec, "optional = true");
+            wrote = 1;
+        }
+        if (!default_features) {
+            if (wrote) istr_puts(sec, ", ");
+            istr_puts(sec, "default-features = false");
+            wrote = 1;
+        }
+        if (features_entry && features_entry->value->kind == CFPKG_TOML_ARRAY &&
+            features_entry->value->as.array.count > 0) {
+            if (wrote) istr_puts(sec, ", ");
+            istr_puts(sec, "features = [");
+            for (size_t fi = 0; fi < features_entry->value->as.array.count;
+                 fi++) {
+                const CfPkgTomlValue *item =
+                    features_entry->value->as.array.items[fi];
+                if (fi) istr_puts(sec, ", ");
+                istr_quote(sec, item->as.string.data,
+                           item->as.string.length);
+            }
+            istr_puts(sec, "]");
+        }
+        istr_puts(sec, " }\n");
+        if (emitted_deps) dirlist_add(emitted_deps, name);
+        istr_free(&key);
+    } else if (!skip) {
+        diag_issue(conv, file, effective_entry->line, effective_entry->column,
+                   1,
+                   "dependency '%s' has no path, version or git source",
+                   name);
+        comment_dep_line(sec, entry,
+                         "dependency has no supported source");
     } else if (conv->best_effort) {
-        /* comment line already emitted for git; for other skipped fields emit
-         * one if not already added above */
-        int emitted = 0;
-        if (git_entry) emitted = 1;
-        if (!emitted)
-            comment_dep_line(sec, entry,
-                             "dependency uses fields not supported by cfpkg");
+        comment_dep_line(sec, entry,
+                         "dependency uses fields not supported by cfpkg");
     }
     free(package_name);
     free((char *)name);

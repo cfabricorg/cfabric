@@ -4,6 +4,7 @@
 
 #include "cfpkg.h"
 #include "manifest.h"
+#include "source.h"
 #include "provider.h"
 #include "sha256.h"
 #include "util.h"
@@ -711,6 +712,9 @@ static void graph_storage_free(GraphStorage *gs) {
         free((char *)gs->nodes[i].crate_name);
         free((char *)gs->nodes[i].root);
         free((char *)gs->nodes[i].source_path);
+        free((char *)gs->nodes[i].source_kind);
+        free((char *)gs->nodes[i].source_git);
+        free((char *)gs->nodes[i].source_rev);
         free((void *)gs->nodes[i].dep_names);
         free((void *)gs->nodes[i].dep_package_names);
         free((void *)gs->nodes[i].features);
@@ -1059,6 +1063,8 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                           CfPkgManifest *manifest, int is_root, int is_lib,
                           int include_dev, const char *root_bin_name,
                           const char *root_bin_path,
+                          const char *source_kind, const char *source_git,
+                          const char *source_rev,
                           const char *forced_crate_name,
                           const PackageActivation *forced_activation,
                           int include_all_optional,
@@ -1203,6 +1209,10 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
     node->language = manifest->language;
     node->root = root_copy;
     node->source_path = source_abs;
+    node->source_kind = dup_text(source_kind ? source_kind : "path",
+                                 strlen(source_kind ? source_kind : "path"));
+    node->source_git = source_git ? dup_text(source_git, strlen(source_git)) : NULL;
+    node->source_rev = source_rev ? dup_text(source_rev, strlen(source_rev)) : NULL;
     node->manifest = manifest;
     node->is_lib = is_lib;
     if (active->feature_count) {
@@ -1244,60 +1254,55 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         if (dep->optional && !include_all_optional &&
             !activation_optional_is_active(active, dep->name))
             continue;
-        char *dep_root = resolve_relative_path(root_abs, dep->path);
-        if (!dep_root) {
+        char *resolve_base = normalize_abs_path(pkg->workspace_root
+                                                    ? pkg->workspace_root
+                                                    : pkg->root);
+        if (!resolve_base) {
             errorf("out of memory");
             free(dep_names);
             free(dep_packages);
             return 1;
         }
-        if (!cfpkg_is_directory(dep_root)) {
-            errorf("dependency '%s' path '%s' is not a directory", dep->name,
-                   dep->path);
-            free(dep_root);
-            free(dep_names);
-            free(dep_packages);
-            return 1;
-        }
-        char *dep_manifest_path = join_path(dep_root, "cfabric.toml");
-        if (!dep_manifest_path) {
-            errorf("out of memory");
-            free(dep_root);
-            free(dep_names);
-            free(dep_packages);
-            return 1;
-        }
-        char *source = NULL;
-        size_t source_len = 0;
+        char *dep_root = NULL;
+        char *dep_source_kind = NULL;
+        char *dep_git_url = NULL;
+        char *dep_git_rev = NULL;
         char error[512];
-        if (cfpkg_read_file(dep_manifest_path, &source, &source_len, error,
-                            sizeof(error)) != 0) {
+        error[0] = '\0';
+        if (cfpkg_resolve_dependency(resolve_base, root_abs, dep, &dep_root,
+                                     &dep_source_kind, &dep_git_url,
+                                     &dep_git_rev, error, sizeof(error)) != 0) {
             errorf("dependency '%s': %s", dep->name, error);
-            free(dep_manifest_path);
-            free(dep_root);
+            free(resolve_base);
             free(dep_names);
             free(dep_packages);
             return 1;
         }
+        free(resolve_base);
         CfPkgManifest *dep_manifest = NULL;
-        CfPkgManifestError merr;
-        if (cfpkg_manifest_parse(source, source_len, &dep_manifest, &merr) != 0) {
-            fprintf(stderr, "%s:%d:%d: error: %s\n", dep_manifest_path,
-                    merr.line, merr.column, merr.message);
-            free(source);
-            free(dep_manifest_path);
+        if (cfpkg_load_crate_manifest(dep_root, &dep_manifest, error,
+                                      sizeof(error)) != 0) {
+            errorf("dependency '%s': %s", dep->name, error);
             free(dep_root);
             free(dep_names);
             free(dep_packages);
             return 1;
         }
-        free(source);
+        if (dep->version && dep_manifest->version &&
+            !cfpkg_version_matches_req(dep_manifest->version, dep->version)) {
+            errorf("dependency '%s' version '%s' does not satisfy requirement '%s'",
+                   dep->name, dep_manifest->version, dep->version);
+            cfpkg_manifest_free(dep_manifest);
+            free(dep_root);
+            free(dep_names);
+            free(dep_packages);
+            return 1;
+        }
         if (dep->package) {
             if (strcmp(dep_manifest->name, dep->package) != 0) {
                 errorf("dependency '%s': package '%s' does not match manifest package '%s'",
                        dep->name, dep->package, dep_manifest->name);
                 cfpkg_manifest_free(dep_manifest);
-                free(dep_manifest_path);
                 free(dep_root);
                 free(dep_names);
                 free(dep_packages);
@@ -1311,7 +1316,6 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                 free(key_ident);
                 free(pkg_ident);
                 cfpkg_manifest_free(dep_manifest);
-                free(dep_manifest_path);
                 free(dep_root);
                 free(dep_names);
                 free(dep_packages);
@@ -1323,7 +1327,6 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                 free(key_ident);
                 free(pkg_ident);
                 cfpkg_manifest_free(dep_manifest);
-                free(dep_manifest_path);
                 free(dep_root);
                 free(dep_names);
                 free(dep_packages);
@@ -1336,7 +1339,6 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             errorf("dependency '%s' must be a library package (kind = \"lib\" or [lib])",
                    dep->name);
             cfpkg_manifest_free(dep_manifest);
-            free(dep_manifest_path);
             free(dep_root);
             free(dep_names);
             free(dep_packages);
@@ -1346,7 +1348,6 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             errorf("dependency '%s' uses language '%s' (only Rust path dependencies are supported yet)",
                    dep->name, dep_manifest->language);
             cfpkg_manifest_free(dep_manifest);
-            free(dep_manifest_path);
             free(dep_root);
             free(dep_names);
             free(dep_packages);
@@ -1362,7 +1363,6 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         if (!forced_crate) {
             errorf("out of memory");
             cfpkg_manifest_free(dep_manifest);
-            free(dep_manifest_path);
             free(dep_root);
             free(dep_names);
             free(dep_packages);
@@ -1376,7 +1376,6 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                 errorf("out of memory");
                 free(forced_crate);
                 cfpkg_manifest_free(dep_manifest);
-                free(dep_manifest_path);
                 free(dep_root);
                 free(dep_names);
                 free(dep_packages);
@@ -1394,7 +1393,6 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         if (req_cap && !dep_req) {
             errorf("out of memory");
             free(forced_crate);
-            free(dep_manifest_path);
             free(dep_root);
             free(dep_names);
             free(dep_packages);
@@ -1437,11 +1435,14 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                                           dep->default_features, 0};
         int dep_index = -1;
         int add_status = graph_add_node(
-            pkg, dep_root, dep_manifest, 0, 1, 0, NULL, NULL, forced_crate,
+            pkg, dep_root, dep_manifest, 0, 1, 0, NULL, NULL,
+            dep_source_kind, dep_git_url, dep_git_rev, forced_crate,
             NULL, include_all_optional, dep_request, &dep_index);
         free(dep_req);
         free(forced_crate);
-        free(dep_manifest_path);
+        free(dep_source_kind);
+        free(dep_git_url);
+        free(dep_git_rev);
         free(dep_root);
         if (add_status != 0) {
             free(dep_names);
@@ -1465,8 +1466,8 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         }
         NodeFeatureRequest lib_request = {NULL, 0, 0, 0};
         int add_status = graph_add_node(
-            pkg, root_abs, manifest, 0, 1, 0, NULL, NULL, lib_crate,
-            active, include_all_optional, lib_request, &lib_index);
+            pkg, root_abs, manifest, 0, 1, 0, NULL, NULL, "path", NULL, NULL,
+            lib_crate, active, include_all_optional, lib_request, &lib_index);
         free(lib_crate);
         if (add_status != 0) {
             free(dep_names);
@@ -1502,6 +1503,7 @@ static int build_package_graph(LoadedPackage *pkg, int include_dev,
     NodeFeatureRequest root_request = {NULL, 0, 1, 0};
     int status = graph_add_node(pkg, root_abs, pkg->manifest, 1, root_is_lib,
                                 include_dev, root_bin_name, root_bin_path,
+                                "path", NULL, NULL,
                                 NULL, root_activation, include_all_optional,
                                 root_request, &root_index);
     free(root_abs);
@@ -2067,6 +2069,9 @@ typedef struct {
     char *name;
     char *version;
     char *rel_path;
+    char *source;
+    char *git;
+    char *git_rev;
     char checksum[65];
     char **deps;
     size_t dep_count;
@@ -2083,6 +2088,9 @@ static void lock_entries_free(LockEntries *list) {
         free(list->items[i].name);
         free(list->items[i].version);
         free(list->items[i].rel_path);
+        free(list->items[i].source);
+        free(list->items[i].git);
+        free(list->items[i].git_rev);
         for (size_t j = 0; j < list->items[i].dep_count; j++)
             free(list->items[i].deps[j]);
         free(list->items[i].deps);
@@ -2136,7 +2144,11 @@ static int lock_collect_node(LockEntries *list, const CfPkgPackageNode *node,
     entry->name = dup_text(node->package_name, strlen(node->package_name));
     entry->version = dup_text(node->version, strlen(node->version));
     entry->rel_path = rel;
-    if (!entry->name || !entry->version) {
+    entry->source = dup_text(node->source_kind ? node->source_kind : "path",
+                             strlen(node->source_kind ? node->source_kind : "path"));
+    entry->git = node->source_git ? dup_text(node->source_git, strlen(node->source_git)) : NULL;
+    entry->git_rev = node->source_rev ? dup_text(node->source_rev, strlen(node->source_rev)) : NULL;
+    if (!entry->name || !entry->version || !entry->source) {
         snprintf(error, error_size, "out of memory");
         return -1;
     }
@@ -2257,6 +2269,15 @@ static int write_lockfile_entries(const char *lock_dir_abs, LockEntries *list,
             cmd_text_append_quoted(&text, entry->version) != 0 ||
             cmd_text_append(&text, "\npath = ") != 0 ||
             cmd_text_append_quoted(&text, entry->rel_path) != 0 ||
+            (entry->source && strcmp(entry->source, "path") != 0 &&
+             (cmd_text_append(&text, "\nsource = ") != 0 ||
+              cmd_text_append_quoted(&text, entry->source) != 0)) ||
+            (entry->git &&
+             (cmd_text_append(&text, "\ngit = ") != 0 ||
+              cmd_text_append_quoted(&text, entry->git) != 0)) ||
+            (entry->git_rev &&
+             (cmd_text_append(&text, "\nrev = ") != 0 ||
+              cmd_text_append_quoted(&text, entry->git_rev) != 0)) ||
             cmd_text_append(&text, "\nchecksum = ") != 0 ||
             cmd_text_append_quoted(&text, entry->checksum) != 0 ||
             cmd_text_append(&text, "\ndeps = [") != 0) {
@@ -5430,17 +5451,32 @@ static int meta_load_package(MetaPkgList *list, const char *dir,
         }
     }
     CfPkgManifest *manifest = NULL;
-    if (load_manifest_at(root, &manifest, error, error_size) != 0) {
+    char *mdir_path = join_path(root, "cfabric.toml");
+    if (!mdir_path) {
+        free(root);
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    int has_cfabric = cfpkg_is_regular_file(mdir_path);
+    int load_rc = has_cfabric
+                      ? load_manifest_at(root, &manifest, error, error_size)
+                      : cfpkg_load_crate_manifest(root, &manifest, error,
+                                                  error_size);
+    if (load_rc != 0) {
+        free(mdir_path);
         free(root);
         return -1;
     }
     if (!manifest->has_package) {
         snprintf(error, error_size, "'%s' is not a package manifest", root);
         cfpkg_manifest_free(manifest);
+        free(mdir_path);
         free(root);
         return -1;
     }
-    char *manifest_path = join_path(root, "cfabric.toml");
+    char *manifest_path = has_cfabric ? mdir_path : join_path(root, "Cargo.toml");
+    if (has_cfabric) mdir_path = NULL;
+    free(mdir_path);
     CmdText id;
     memset(&id, 0, sizeof(id));
     if (!manifest_path ||
@@ -5528,11 +5564,25 @@ static int json_string_or_null(CmdText *out, const char *text) {
     return json_quote(out, text);
 }
 
+static char *meta_resolve_dep_root(const char *pkg_root,
+                                   const CfPkgDependency *dep) {
+    if (dep->path) return resolve_relative_path(pkg_root, dep->path);
+    char *rk = NULL, *sk = NULL, *gu = NULL, *gr = NULL;
+    char rerr[256];
+    if (cfpkg_resolve_dependency(pkg_root, pkg_root, dep, &rk, &sk, &gu, &gr,
+                                 rerr, sizeof(rerr)) != 0)
+        return NULL;
+    free(sk);
+    free(gu);
+    free(gr);
+    return rk;
+}
+
 static int metadata_emit_dependency(CmdText *out, const MetaPkg *pkg,
                                     const CfPkgDependency *dep, int is_dev,
                                     int *first, char *error,
                                     size_t error_size) {
-    char *path = resolve_relative_path(pkg->root, dep->path);
+    char *path = meta_resolve_dep_root(pkg->root, dep);
     if (!path) {
         snprintf(error, error_size, "out of memory");
         return -1;
@@ -5878,18 +5928,19 @@ int cfpkg_cmd_metadata(int argc, char **argv) {
                 size_t count = table == 0 ? m->dependency_count
                                           : m->dev_dependency_count;
                 for (size_t j = 0; j < count; j++) {
-                    char *dep_root = resolve_relative_path(pkg_root,
-                                                           deps[j].path);
-                    if (!dep_root) {
-                        errorf("out of memory");
+                    char *dep_root = NULL, *src_kind = NULL, *git_url = NULL,
+                         *git_rev = NULL;
+                    char rerr[256];
+                    if (cfpkg_resolve_dependency(pkg_root, pkg_root, &deps[j],
+                                                 &dep_root, &src_kind,
+                                                 &git_url, &git_rev, rerr,
+                                                 sizeof(rerr)) != 0) {
+                        errorf("dependency '%s': %s", deps[j].name, rerr);
                         goto metadata_cleanup;
                     }
-                    if (!cfpkg_is_directory(dep_root)) {
-                        errorf("dependency '%s' path '%s' is not a directory",
-                               deps[j].name, deps[j].path);
-                        free(dep_root);
-                        goto metadata_cleanup;
-                    }
+                    free(src_kind);
+                    free(git_url);
+                    free(git_rev);
                     if (meta_load_package(&packages, dep_root, 0, error,
                                           sizeof(error)) != 0) {
                         errorf("%s", error);
@@ -6012,8 +6063,8 @@ int cfpkg_cmd_metadata(int argc, char **argv) {
                     size_t count = table == 0 ? m->dependency_count
                                               : m->dev_dependency_count;
                     for (size_t j = 0; emit_ok && j < count; j++) {
-                        char *dep_root = resolve_relative_path(pkg->root,
-                                                               deps[j].path);
+                        char *dep_root = meta_resolve_dep_root(pkg->root,
+                                                               &deps[j]);
                         if (!dep_root) {
                             emit_ok = 0;
                             break;
@@ -6030,8 +6081,8 @@ int cfpkg_cmd_metadata(int argc, char **argv) {
                                                 : m->dev_dependency_count;
                             size_t limit = (t2 == table) ? j : c2;
                             for (size_t k2 = 0; k2 < limit; k2++) {
-                                char *r2 = resolve_relative_path(pkg->root,
-                                                                 d2[k2].path);
+                                char *r2 = meta_resolve_dep_root(pkg->root,
+                                                                 &d2[k2]);
                                 if (!r2) continue;
                                 size_t i2 = meta_find_by_root(&packages, r2);
                                 free(r2);

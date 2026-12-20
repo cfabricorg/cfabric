@@ -20,6 +20,9 @@ typedef struct CfPkgPackageNode {
     const char *language;
     const char *root;          /* absolute package root directory */
     const char *source_path;   /* absolute crate root source file */
+    const char *source_kind;   /* "path", "registry" or "git" */
+    const char *source_git;    /* git URL/source for git deps, else NULL */
+    const char *source_rev;    /* resolved git revision, else NULL */
     int is_lib;                /* library crate node (vs binary root) */
     const struct CfPkgManifest *manifest;
     const char *const *dep_names; /* normalized crate names of direct deps */

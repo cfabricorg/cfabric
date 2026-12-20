@@ -11,10 +11,23 @@ typedef struct CfPkgProfile {
     size_t flag_count;
 } CfPkgProfile;
 
+typedef enum {
+    CFPKG_DEP_PATH,
+    CFPKG_DEP_REGISTRY,
+    CFPKG_DEP_GIT
+} CfPkgDependencySource;
+
 typedef struct {
     char *name;
     char *path;
     char *package; /* optional real package name (dependency rename) */
+    CfPkgDependencySource source;
+    char *version; /* version requirement (registry/git, optional for path) */
+    char *git;
+    char *git_branch;
+    char *git_tag;
+    char *git_rev;
+    char *registry;
     int optional;
     int default_features;
     char **features;
