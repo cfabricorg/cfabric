@@ -8,6 +8,29 @@ static void shared_lock_call(VParser *p, const char *name, VValue address, bool 
     guard_or_panic(p, compare(p, CC_EQ, status, constant(p, VT_INT, 0)).wire, "shared lock operation failed");
 }
 
+static VValue shared_payload(VParser *p, VValue value, int at) {
+    if (value.shared_address)
+        return (VValue){.type = VT_POINTER, .wire = value.shared_address - 1};
+    VType type = value.type;
+    uint32_t size = array_type(type) ? V_ARRAY_HEADER : record_type(type) ? record_of(type)->size : element_stride(type);
+    uint32_t alignment = record_type(type) ? storage_alignment(type) : 8;
+    if (alignment < 16) alignment = 16;
+    uint32_t prefix = align_size(V_LOCK_BYTES, alignment);
+    VValue storage = allocate_application(p, constant(p, VT_USIZE, prefix + size), alignment, "shared variables", at);
+    VValue lock = record_at(p, storage, VT_POINTER, prefix - V_LOCK_BYTES);
+    shared_lock_call(p, "pthread_rwlock_init", lock, true);
+    VValue data = record_at(p, storage, VT_POINTER, prefix);
+    if (array_type(type)) {
+        VValue owner = application_allocations(p, at);
+        value = copy_array_value(p, value, owner, V_RECORD_CLONE);
+        store_array_binding(p, data, value, owner);
+    } else {
+        if (borrows_array(type)) value = transfer_array_value(p, value, application_allocations(p, at));
+        store_field(p, data, &(VField){.type = type}, value);
+    }
+    return data;
+}
+
 static void store_shared(VParser *p, VToken name, VValue value) {
     VType target = single_pointer_target(value.type);
     if (record_type(target)) value.type = target;
@@ -21,25 +44,24 @@ static void store_shared(VParser *p, VToken name, VValue value) {
     local->stable_record = local->addressable_record = record_type(type);
     local->borrowed_array = array_type(type);
     local->element_ref = uses_mutable_cell(type);
-    uint32_t size = array_type(type) ? V_ARRAY_HEADER : record_type(type) ? record_of(type)->size : element_stride(type);
-    VValue lock = allocate_application(p, constant(p, VT_USIZE, V_LOCK_BYTES + size), 16, "shared variables", name.line);
-    shared_lock_call(p, "pthread_rwlock_init", lock, true);
-    VValue data = record_at(p, lock, VT_POINTER, V_LOCK_BYTES);
-    if (array_type(type)) {
-        VValue owner = application_allocations(p, name.line);
-        value = copy_array_value(p, value, owner, V_RECORD_CLONE);
-        store_array_binding(p, data, value, owner);
-    } else {
-        if (borrows_array(type)) value = transfer_array_value(p, value, application_allocations(p, name.line));
-        store_field(p, data, &(VField){.type = type}, value);
-    }
-    write_slot(p, slot, data);
+    write_slot(p, slot, shared_payload(p, value, name.line));
 }
 
 static VValue shared_lock_address(VParser *p, int id) {
     VValue address = read_slot(p, VT_POINTER, id);
     address.wire = op(p, OP_SUB, address.wire, constant(p, VT_USIZE, V_LOCK_BYTES).wire);
     return address;
+}
+
+static bool shared_field_path(VType type, VLexer path, VField *result) {
+    if (path.token.kind != '.') return false;
+    v_advance(&path);
+    VType target = single_pointer_target(type);
+    if (target) type = target;
+    VField field;
+    if (!record_type(type) || !select_field(record_of(type), path.token, &field) || !field.shared) return false;
+    if (result) *result = field;
+    return true;
 }
 
 static bool lock_start(const VParser *p) {
@@ -53,6 +75,7 @@ static bool lock_block(VParser *p, VJoin *join) {
     unsigned base = p->defer_count, count = 0;
     VValue locks[MAX_CALL_ARGS];
     int ids[MAX_CALL_ARGS];
+    uint32_t offsets[MAX_CALL_ARGS];
     uint16_t modes[MAX_CALL_ARGS];
     bool mixed = false;
     bool implicit = kind(p) == '{';
@@ -65,6 +88,8 @@ static bool lock_block(VParser *p, VJoin *join) {
             v_advance(&p->lex);
         }
         int id;
+        uint32_t offset = 0;
+        VValue payload = {0};
         if (implicit) {
             while (next >= 0 && !p->locals[next].shared) next = p->locals[next].previous;
             if (next < 0) break;
@@ -73,16 +98,41 @@ static bool lock_block(VParser *p, VJoin *join) {
         } else {
             VToken name = expect(p, V_NAME, "a shared variable");
             id = find_local(p, name.text);
-            if (id < 0 || !p->locals[id].shared) cf_die(name.line, "V: lock requires a shared variable");
+            if (id >= 0 && kind(p) == '.') {
+                VValue object = local_value(p, id);
+                while (take(p, '.')) {
+                    VToken member = expect_member_name(p, "a shared field name");
+                    VType type = single_pointer_target(object.type);
+                    if (!type) type = object.type;
+                    VField field;
+                    const VRecord *owner = record_type(type) ? select_field(record_of(type), member, &field) : NULL;
+                    if (!owner) cf_die(member.line, "V: unknown lock selector");
+                    check_field_access(p, owner, &field, member.line);
+                    if (field.shared && kind(p) != '.') {
+                        offset = field.offset + 1;
+                        payload = load_field(p, object, &(VField){.type = VT_POINTER, .offset = field.offset});
+                        break;
+                    }
+                    object = load_field(p, object, &field);
+                }
+                if (!payload.type) id = -1;
+            }
+            if (!payload.type && (id < 0 || !p->locals[id].shared))
+                cf_die(name.line, "V: lock requires a shared variable");
         }
         if (count == MAX_CALL_ARGS || base + count == V_MAX_DEPTH) cf_die(line(p), "V: too many locks");
         for (unsigned i = 0; i < count; i++)
-            if (ids[i] == id) cf_die(line(p), "V: duplicate lock target");
+            if (!offset && ids[i] == id && !offsets[i]) cf_die(line(p), "V: duplicate lock target");
         for (unsigned i = 0; i < base; i++)
-            if (p->defers[i].locked_local == id + 1) cf_die(line(p), "V: nested lock on same variable");
+            if (p->defers[i].locked_local == id + 1 && p->defers[i].locked_field == offset) cf_die(line(p), "V: nested lock on same variable");
         ids[count] = id;
+        offsets[count] = offset;
         uint16_t mode = constant(p, VT_BOOL, read).wire;
-        VValue address = shared_lock_address(p, id);
+        VValue address;
+        if (payload.type) {
+            address = payload;
+            address.wire = op(p, OP_SUB, payload.wire, constant(p, VT_USIZE, V_LOCK_BYTES).wire);
+        } else address = shared_lock_address(p, id);
         /* Acquire multiple locks in address order even when two callers
          * pass their arguments in different orders. */
         for (unsigned i = 0; i < count; i++) {
@@ -122,7 +172,7 @@ static bool lock_block(VParser *p, VJoin *join) {
         }
         mark(p, skip);
         p->defers[p->defer_count++] = (VDefer){.unlock = locks[i].wire + 1,
-            .locked_local = ids[i] + 1, .skip_unlock = i ? duplicate + 1 : 0};
+            .locked_local = ids[i] + 1, .locked_field = offsets[i], .skip_unlock = i ? duplicate + 1 : 0};
     }
     bool exits = block(p, join);
     if (!exits) emit_defers(p, base);

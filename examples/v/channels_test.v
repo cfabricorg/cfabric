@@ -267,3 +267,29 @@ fn test_shared_parameter_aliases() {
 	merge_shared(shared number, shared number)
 	assert counter_snapshot(shared number) == 6
 }
+
+struct SharedFields {
+	counter shared SharedCounter
+	items shared []int = [4]
+}
+
+fn test_shared_field_identity_and_defaults() {
+	first := SharedFields{}
+	second := first
+	shared alias := second.counter
+	lock alias {
+		alias.value = 6
+	}
+	lock first.items, first.counter {
+		first.items << first.counter.value
+	}
+	rlock second.items {
+		assert second.items == [4, 6]
+	}
+	lock second.items {
+		second.items = []int{}
+	}
+	rlock first.items {
+		assert first.items == []
+	}
+}

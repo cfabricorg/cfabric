@@ -84,7 +84,7 @@ typedef struct {
 
 typedef struct {
     VType type;
-    uint16_t wire, string_binding;
+    uint16_t wire, string_binding, shared_address;
     uint16_t string_size; /* Byte-count wire plus one, or zero when absent. */
     uint16_t string_address; /* Address of a string binding, plus one. */
     uint16_t enum_slot, enum_address; /* Writable enum slot or address wire, plus one. */
@@ -124,6 +124,7 @@ typedef struct {
     int locals;
     bool unsafe;
     uint16_t unlock, locked_local, skip_unlock;
+    uint32_t locked_field;
 } VDefer;
 
 typedef struct {
@@ -277,7 +278,7 @@ typedef struct {
     uint32_t offset, default_expression;
     VMemberAttributes attributes;
     VType type;
-    bool public, mutable, embedded, inline_array, array_binding, required, borrowed_record;
+    bool shared, public, mutable, embedded, inline_array, array_binding, required, borrowed_record;
     bool has_default, reference, unsafe_call, interface_field, sized_string;
     VScalar initial;
 } VField;
@@ -1401,7 +1402,22 @@ static void replace_array_binding(VParser *p, VValue binding, VValue value);
 static VValue native_call(VParser *p, const char *name, VType result,
                           const VValue *args, uint8_t count, uint8_t fixed);
 
+static VValue shared_payload(VParser *p, VValue value, int at);
+
 static VValue load_field(VParser *p, VValue base, const VField *field) {
+    if (field->shared) {
+        VValue data = load_field(p, base, &(VField){.type = VT_POINTER, .offset = field->offset});
+        VValue value;
+        if (array_type(field->type)) {
+            data.type = field->type;
+            value = snapshot_array(p, data);
+            value.array_binding = data.wire + 1;
+        } else value = load_field(p, data, &(VField){.type = field->type});
+        value.shared_address = data.wire + 1;
+        value.shared = value.writable = true;
+        value.stable_record = value.addressable_record = record_type(field->type);
+        return value;
+    }
     if (field->array_binding) {
         VValue binding = record_at(p, base, field->type, field->offset);
         VValue value = snapshot_array(p, binding);
@@ -1450,6 +1466,11 @@ static void copy_bytes(VParser *p, VValue to, VValue from, uint32_t size) {
 }
 
 static void store_field(VParser *p, VValue base, const VField *field, VValue value) {
+    if (field->shared) {
+        VValue data = shared_payload(p, value, line(p));
+        store_field(p, base, &(VField){.type = VT_POINTER, .offset = field->offset}, data);
+        return;
+    }
     if (field->array_binding) {
         p->array_scope_used = true;
         store_array_binding(p, record_at(p, base, field->type, field->offset), value, p->array_scope);
@@ -1882,6 +1903,7 @@ static VValue local_value(VParser *p, int index) {
     value.numeric_spelling = local->numeric_spelling;
     value.addressable_record = local->addressable_record;
     value.shared = local->shared;
+    if (local->shared) value.shared_address = read_slot(p, VT_POINTER, index).wire + 1;
     value.stable_record = local->stable_record;
     value.sort_reference = local->sort_reference;
     value.pointer_identity = local->reference_parameter;
@@ -3538,6 +3560,11 @@ static void lower_record_copy(VParser *p, VValue result, VValue value, VRecordOp
     }
     for (uint32_t i = 0; i < count; i++) {
         const VField *field = &record->fields[i];
+        if (field->shared) {
+            VField pointer = {.type = VT_POINTER, .offset = field->offset};
+            store_field(p, result, &pointer, load_field(p, value, &pointer));
+            continue;
+        }
         uint32_t skip = 0;
         if (record->is_sum) {
             if (!borrows_array(field->type)) continue;
@@ -4337,6 +4364,7 @@ static VValue default_value(VParser *p, VType type) {
 }
 
 static uint32_t literal_field_size(const VField *field) {
+    if (field->shared) return 8;
     if (record_type(field->type)) return record_of(field->type)->size;
     if (field->array_binding) return V_ARRAY_HEADER;
     if (field->inline_array) {
@@ -8735,7 +8763,8 @@ static VValue expression(VParser *p, int min_prec) {
         VType lhs_enum_target = equality ? scalar_pointer_target(lhs.type) : VT_VOID;
         VType expected_rhs = enum_type(lhs_enum_target) ? lhs_enum_target : lhs.type;
         bool typed_rhs = enum_type(expected_rhs) ||
-            (equality && array_type(lhs.type) && enum_type(array_of(lhs.type).element)) ||
+            (equality && array_type(lhs.type) && (enum_type(array_of(lhs.type).element) ||
+                (kind(p) == '[' && peek(p) == ']'))) ||
             (wide_integer(numeric_base(lhs.type)) && tok.kind != V_SHL && tok.kind != V_SHR && tok.kind != V_USHR);
         VValue rhs;
         if (equality && (c_pointer(lhs.type) || callback_type(lhs.type)) &&
@@ -9641,7 +9670,8 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
     VLexer index_path = path;
     VType map_type_tag = assignment_target_type(p, name, &index_path);
     if (index_path.token.kind != '[' || !map_type(map_type_tag)) return false;
-    if (!global && !p->locals[local].mutable && !map_pointer_target(p->locals[local].type))
+    if (!global && !p->locals[local].mutable && !map_pointer_target(p->locals[local].type) &&
+        !shared_field_path(p->locals[local].type, path, NULL))
         cf_die(name.line, "V: cannot assign to immutable '%.*s'", CF_STR_FMT(name.text));
     VValue map = global ? global_value(p, global) : local_value(p, local);
     VLexer rhs = p->lex;
@@ -9773,6 +9803,11 @@ static VField mutable_field(VParser *p, VValue *base, VToken member) {
         if (!owner) cf_die(member.line, "V: unknown field '%.*s' of '%s'", CF_STR_FMT(member.text), record->name);
         check_field_access(p, owner, &field, member.line);
         resolve_interface_field(p, base, &field);
+    }
+    if (field.shared) {
+        *base = load_field(p, *base, &(VField){.type = VT_POINTER, .offset = field.offset});
+        base->writable = true;
+        field = (VField){.type = field.type, .mutable = true, .array_binding = array_type(field.type)};
     }
     if (!field.mutable && !p->unsafe)
         cf_die(member.line, "V: field '%.*s' is immutable", CF_STR_FMT(member.text));
@@ -9991,7 +10026,7 @@ static void append_array_statement(VParser *p) {
     int index = find_local(p, name.text);
     VLocal *local = index < 0 ? NULL : &p->locals[index];
     VType map = local ? map_pointer_target(local->type) : VT_VOID;
-    if (local && !map && !local->mutable)
+    if (local && !map && !local->mutable && !shared_field_path(local->type, p->lex, NULL))
         cf_die(name.line, "V: cannot append to immutable '%.*s'", CF_STR_FMT(name.text));
     if (local && (kind(p) == '.' || kind(p) == '[')) {
         VValue base = local_value(p, index);
@@ -10195,7 +10230,8 @@ static void assignment_body(VParser *p, VAssignment context) {
         bool pointer_write = local &&
             ((paths[i].token.kind == '[' && scalar_pointer_target(local->type)) ||
              (p->unsafe && paths[i].token.kind == '.' && record_type(single_pointer_target(local->type))));
-        if (local && !local->mutable && !pointer_write && !translated_file(p))
+        if (local && !local->mutable && !pointer_write && !translated_file(p) &&
+            !shared_field_path(local->type, paths[i], NULL))
             cf_die(name.line, "V: cannot assign to immutable '%.*s'", CF_STR_FMT(name.text));
         if (local && assign_string_length(p, index, paths[i], oper, arithmetic, value)) continue;
         VField storage = {0};
@@ -10343,14 +10379,24 @@ static void assignment_body(VParser *p, VAssignment context) {
 static void assignment(VParser *p, VAssignment context) {
     int id = kind(p) == V_NAME ? find_local(p, token(p).text) : -1;
     unsigned base = p->defer_count;
-    if (id >= 0 && p->locals[id].shared && !shared_modifier(p)) {
+    VLexer path = p->lex;
+    VField field;
+    if (id >= 0) v_advance(&path);
+    bool selector = id >= 0 && shared_field_path(p->locals[id].type, path, &field);
+    uint32_t offset = selector ? field.offset + 1 : 0;
+    if (id >= 0 && (p->locals[id].shared || selector) && !shared_modifier(p)) {
         bool held = false;
-        for (unsigned i = 0; i < base; i++) held |= p->defers[i].locked_local == id + 1;
+        for (unsigned i = 0; i < base; i++)
+            held |= p->defers[i].locked_local == id + 1 && p->defers[i].locked_field == offset;
         if (!held) {
             if (base == V_MAX_DEPTH) cf_die(line(p), "V: too many locks");
-            VValue lock = shared_lock_address(p, id);
+            VValue lock;
+            if (selector) {
+                lock = load_field(p, local_value(p, id), &(VField){.type = VT_POINTER, .offset = field.offset});
+                lock.wire = op(p, OP_SUB, lock.wire, constant(p, VT_USIZE, V_LOCK_BYTES).wire);
+            } else lock = shared_lock_address(p, id);
             shared_lock_call(p, "pthread_rwlock_wrlock", lock, false);
-            p->defers[p->defer_count++] = (VDefer){.unlock = lock.wire + 1, .locked_local = id + 1};
+            p->defers[p->defer_count++] = (VDefer){.unlock = lock.wire + 1, .locked_local = id + 1, .locked_field = offset};
         }
     }
     assignment_body(p, context);
@@ -10395,7 +10441,7 @@ static void record_defer(VParser *p) {
         expect(p, ')', "')' in defer(fn)");
     }
     if (kind(p) != '{') cf_die(line(p), "V: expected a defer block");
-    VDefer defer = {p->lex, p->local, p->unsafe, 0, 0, 0};
+    VDefer defer = {.body = p->lex, .locals = p->local, .unsafe = p->unsafe};
     skip_block(&p->lex);
     if (!function_scope) {
         if (p->block_depth == 1 && !p->in_defer) {
@@ -13044,7 +13090,13 @@ static void layout_struct_field(VParser *p, VRecord *record, VToken field, VFiel
         size = (uint32_t)bytes;
         alignment = element_record ? element_record->alignment : cf_type_align(abi_type(element));
     }
-    bool borrowed = borrows_array(inline_array ? array.element : type);
+    if (member.shared) {
+        if (record->is_union || record->explicit_layout || record->module == V_C_NAMESPACE)
+            cf_die(field.line, "V: shared fields require normal V struct storage");
+        size = alignment = 8;
+        inline_array = array_binding = member.sized_string = false;
+    }
+    bool borrowed = !member.shared && borrows_array(inline_array ? array.element : type);
     if (record->is_union && (borrowed || (!inline_array && !c_abi_scalar(underlying(type)) && !c_pointer(type) &&
         (!nested || nested->is_sum || nested->is_interface))))
         cf_die(field.line, "V: union fields require scalar, pointer, struct, or inline fixed-array storage without borrowed arrays");
@@ -13110,6 +13162,8 @@ static void layout_fields(VParser *p, VRecord *record) {
         bool embedded = kind(p) == '.' || (isupper((unsigned char)field.text.ptr[0]) &&
             (line(p) != field.line || kind(p) == '}' || kind(p) == ';' || (kind(p) == '[' && !array_field)));
         if (embedded) p->lex = start;
+        bool shared = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("shared"));
+        if (shared) v_advance(&p->lex);
         CfStr spelling = token(p).text;
         VType type = parse_type(p);
         if (record->explicit_layout) {
@@ -13127,7 +13181,7 @@ static void layout_fields(VParser *p, VRecord *record) {
                                          : cf_str_cstr(nested->name);
         }
         named_fields |= !embedded;
-        VField member = {.type = type, .public = public_fields, .mutable = mutable_fields || embedded,
+        VField member = {.type = type, .shared = shared, .public = public_fields, .mutable = mutable_fields || embedded,
                          .embedded = embedded && !record->is_union, .name = field.text};
         if (take(p, '=')) {
             if (record->is_union) {

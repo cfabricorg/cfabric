@@ -72,8 +72,7 @@ static int comptime_field_flag(const VField *field, CfStr name) {
         return array_type(type);
     }
     if (cf_str_eq(name, CF_STR_LIT("is_option"))) return option_type(field->type);
-    /* Shared field declarations are not yet supported. */
-    if (cf_str_eq(name, CF_STR_LIT("is_shared"))) return 0;
+    if (cf_str_eq(name, CF_STR_LIT("is_shared"))) return field->shared;
     return -1;
 }
 
