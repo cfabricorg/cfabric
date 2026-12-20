@@ -151,6 +151,58 @@ def main():
     finally:
         os.unlink(apath)
 
+    # Each k step consumes the previous matrix. Compare every element,
+    # including runs where there are enough iterations to create threads.
+    matrix = """
+#include <stdio.h>
+#include <stdlib.h>
+static void solve(int *d, int n) {
+    for (int k = 0; k < n; k++) {
+        int *dk = d + k*n;
+        for (int i = 0; i < n; i++) {
+            int *di = d + i*n;
+            int dik = di[k];
+            for (int j = 0; j < n; j++) {
+                int alt = dik + dk[j];
+                if (alt < di[j]) di[j] = alt;
+            }
+        }
+    }
+}
+int main(void) {
+    int n = 64;
+    int *d = malloc(n*n*sizeof(int));
+    for (int i=0; i<n*n; i++)
+        d[i] = i/n == i%n ? 0 : 1 + ((i*17 + (i/n)*13 + SEED) % 97);
+    solve(d, n);
+    for (int i=0; i<n*n; i++) printf("%d ",d[i]);
+    free(d);
+    return 0;
+}
+"""
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, 'dependence.c')
+        for seed in (1, 23, 71):
+            with open(path, 'w') as f:
+                f.write(matrix.replace('SEED', str(seed)))
+            n = 64
+            d = [0 if i//n == i%n else 1 + (i*17 + (i//n)*13 + seed) % 97 for i in range(n*n)]
+            for k in range(n):
+                for i in range(n):
+                    for j in range(n):
+                        d[i*n+j] = min(d[i*n+j], d[i*n+k] + d[k*n+j])
+            for jobs in (1, 2, 4, 8):
+                r = run([f'--parallel={jobs}', path])
+                check(f'Floyd-Warshall seed {seed}, {jobs} threads',
+                      r.returncode == 0 and list(map(int, r.stdout.split())) == d, r.stderr[:200])
+        for expr in ('a[i] = a[i-1]+1', 'a[i] = b[i]+1', 'a[0] += i'):
+            with open(path, 'w') as f:
+                f.write('void update(int *a,int *b,int n){for(int i=1;i<n;i++){'
+                        + expr + ';}} int main(void){return 0;}')
+            r = run(['--parallel', '--netlist', path])
+            check(expr + ': no unsafe region', r.returncode == 0 and
+                  'IP Core: __cf_par_' not in r.stderr, r.stderr[:200])
+
     # 6. Spatial unroll (--par-unroll=N): N independent lanes in one pass, plus a
     #    serial tail for trip counts that are not a multiple of N.
     unroll_src = (

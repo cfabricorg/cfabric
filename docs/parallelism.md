@@ -1,9 +1,9 @@
 # Automatic Thread Parallelization
 
-> **Known correctness issue.** Automatic loop parallelization produced
-> inconsistent results for Floyd–Warshall on ARM64. Keep loops with
-> cross-iteration matrix dependencies serial. See the [reproduction and
-> proposed checks](compiler-audit.md#generated-programs).
+> Captured pointers are eligible only for a single array accessed directly
+> at the parallel loop index. Derived rows and potentially aliased bases stay
+> serial. This includes the [Floyd–Warshall case](compiler-audit.md#generated-programs)
+> and currently also excludes strided image writes.
 
 > This document is about parallelising the **program CFabric compiles**
 > (`--parallel`). For making the **compiler itself** faster — parallel `--link`,

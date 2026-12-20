@@ -10,10 +10,8 @@
  * chunks; per-chunk reduction partials are folded back in chunk order, which
  * keeps integer results bit-identical to the serial loop.
  *
- * Safety is enforced after synthesis (cf_opt_netlist): a parallel core may not
- * store to a global, call a non-pure core, or call an impure extern, and every
- * store must be indexed by the parallel induction variable or target its own
- * frame. Anything unproven is rejected, never silently raced.
+ * Check pointer captures before committing the outline. The IR validator
+ * additionally checks global stores, volatile accesses and callee purity.
  * ============================================================================ */
 #define CF_PAR_MAX_SITES 16
 #define CF_PAR_MAX_CAPS  12
@@ -310,6 +308,46 @@ static bool par_body_callees_pure(uint32_t s, uint32_t e) {
     return true;
 }
 
+/* A captured pointer is copied by value, but its pointee is shared. Permit
+ * one scalar array with every access at exactly the current iteration.
+ * Another base could alias it at a different offset. Derived pointers, calls
+ * and address escapes require a stronger dependence analysis. */
+static bool par_independent_accesses(const ParSite *ps) {
+    const ParCap *array = NULL;
+    for (uint32_t i = 0; i < ps->ncaps; i++) {
+        const ParCap *cap = &ps->caps[i];
+        if (!cap->type.ptr_depth) continue;
+        if (array || cap->type.ptr_depth != 1 || cap->is_red) return false;
+        array = cap;
+    }
+    const Token *t = g_cf.tokens;
+    uint32_t end = ps->body_end;
+    if (ident_modified_in_tokens(ps->body_pos, end, ps->iv_name) ||
+        par_decls_name(ps->body_pos, end, ps->iv_name)) return false;
+    for (uint32_t p = ps->body_pos; p < end; p++) {
+        if (t[p].kind == TOK_IDENT) {
+            CfStr name = tok_name(&t[p]);
+            int global = cf_synth_find_symbol(SYM_GLOBAL, name);
+            int ext = cf_synth_find_symbol(SYM_EXTERN, name);
+            if (global >= 0 && (array || g_cf.globals[global].type.ptr_depth)) return false;
+            if (ext >= 0 && (array || g_cf.externs[ext].is_var)) return false;
+        }
+        if (!array) continue;
+        if (t[p].kind == TOK_ARROW) return false;
+        /* Permit bit masks such as (x + y) & 31, never &array[i]. */
+        if (t[p].kind == TOK_AMP && (p + 1 >= end || t[p + 1].kind != TOK_INT)) return false;
+        if (t[p].kind != TOK_IDENT) continue;
+        if (tok_is_ident_eq(&t[p], array->name)) {
+            if (p + 3 >= end || t[p + 1].kind != TOK_LBRACK ||
+                !tok_is_ident_eq(&t[p + 2], ps->iv_name) ||
+                t[p + 3].kind != TOK_RBRACK) return false;
+        } else if (p + 1 < end && t[p + 1].kind == TOK_LPAREN) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static const char *s_par_reject = "ok";
 #define PAR_REJECT(r) do { s_par_reject = (r); return false; } while (0)
 
@@ -385,6 +423,8 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
             ps->red_op  = rop;
         }
     }
+
+    if (!par_independent_accesses(ps)) PAR_REJECT("unproven pointer independence");
 
     /* ---- Reserve the outlined core ---- */
     if (g_cf.core_count >= MAX_CORES) return false;
