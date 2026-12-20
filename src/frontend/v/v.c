@@ -8643,7 +8643,7 @@ static VValue record_equality(VParser *p, VValue lhs, VValue rhs, int at) {
     if (record->is_interface) return interface_equality(p, lhs, rhs, at);
     if (record->is_union || record->type == VT_ARRAY_VIEW)
         cf_die(at, "V: unsupported comparison of %s", type_name(lhs.type));
-    if (record->has_array) {
+    if (record->has_array || (record->is_option && record_type(single_pointer_target(record->fields[0].type)))) {
         uint16_t id = record_helper(lhs.type, V_RECORD_EQUAL, at);
         return call(p, OP_CORE_CALL, id, VT_BOOL, (VValue[]){lhs, rhs}, 2, 2);
     }
@@ -8676,7 +8676,14 @@ static VValue compare_record_fields(VParser *p, VValue lhs, VValue rhs, int at) 
             branch(p, OP_BRNZ, compare(p, CC_NE, tag, constant(p, VT_INT, variant)).wire, next);
             const VField *field = &record->fields[i];
             VValue a = load_field(p, lhs, field), b = load_field(p, rhs, field);
-            write_slot(p, result, field_equality(p, a, b, at));
+            VType target = single_pointer_target(field->type);
+            if (record->is_option && comptime_struct_type(target)) {
+                VToken eq = {CF_STR_LIT("=="), V_EQ, at};
+                int method = find_comparison_method(p, a, eq);
+                write_slot(p, result, lower_record_comparison(p, method, eq, a, b));
+            } else {
+                write_slot(p, result, field_equality(p, a, b, at));
+            }
             jump(p, done);
             mark(p, next);
         }
@@ -8926,6 +8933,10 @@ static VValue expression(VParser *p, int min_prec) {
             rhs = coerce(p, lhs.type, rhs, tok.line, false);
             lhs = (VValue){.type = lhs.type, .wire = op(p, arithmetic, lhs.wire, rhs.wire)};
             continue;
+        }
+        if (equality && lhs.type != VT_NONE && rhs.type != VT_NONE && option_type(lhs.type) != option_type(rhs.type)) {
+            if (option_type(lhs.type)) rhs = pack_option(p, lhs.type, rhs, tok.line);
+            else lhs = pack_option(p, rhs.type, lhs, tok.line);
         }
         VType left_record = underlying(method_receiver_type(lhs.type));
         if (equality && (interface_type(left_record) || sum_type(left_record)) &&
@@ -11576,12 +11587,12 @@ static void emit_iteration(VParser *p, VLoop *loop) {
         if (by_reference) v_advance(&p->lex);
     }
     VValue source = expression(p, 1);
+    VValue optional = {0};
     if (option_type(source.type) && array_type(record_of(source.type)->fields[0].type)) {
-        VValue tag = load_field(p, source, &sum_tag_field);
-        branch(p, OP_BRZ, tag.wire, loop->end);
-        bool writable = source.writable;
-        source = snapshot_array(p, load_option_payload(p, source));
-        source.writable = writable;
+        optional = source;
+        branch(p, OP_BRZ, load_field(p, optional, &sum_tag_field).wire, loop->end);
+        source = load_option_payload(p, optional);
+        source.writable = optional.writable;
     }
     VType array = array_pointer_target(source.type);
     if (array) {
@@ -11649,6 +11660,11 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     write_slot(p, counter, first);
     uint32_t head = label(p);
     mark(p, head);
+    if (optional.type) {
+        branch(p, OP_BRZ, load_field(p, optional, &sum_tag_field).wire, loop->end);
+        source = load_option_payload(p, optional);
+        last = collection_length(p, source, at);
+    }
     VValue current = read_slot(p, counter_type, counter);
     VValue test;
     if (range) {

@@ -178,3 +178,17 @@ fn test_optional_collection_indices() {
 	assert (optional[2] or { 9 }) == 9
 	assert ('ab'[5] or { u8(0) }) == 0
 }
+
+fn test_optional_payload_comparison_and_iteration() {
+	full := ?int(3)
+	empty := ?int(none)
+	assert full == 3 && 3 == full
+	assert empty != 3 && 3 != empty
+	mut words := ?[]string(['a', 'b'])
+	mut seen := ''
+	for word in words {
+		seen += word
+		words = none
+	}
+	assert seen == 'a'
+}
