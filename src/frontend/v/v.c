@@ -5416,17 +5416,22 @@ static VValue record_equality(VParser *p, VValue lhs, VValue rhs, int at);
 
 static VValue lower_record_comparison(VParser *p, int id, VToken operator, VValue lhs, VValue rhs) {
     bool reference_equality = (operator.kind == V_EQ || operator.kind == V_NE) &&
-        record_type(single_pointer_target(lhs.type)) && record_type(single_pointer_target(rhs.type));
+        (record_type(single_pointer_target(lhs.type)) || record_type(single_pointer_target(rhs.type)));
     uint32_t done = 0;
     uint16_t result = WIRE_NONE;
     if (reference_equality) {
         done = label(p);
         result = typed_slot(p, VT_BOOL);
-        VValue identical = compare(p, CC_EQ, lhs, rhs);
-        write_slot(p, result, identical);
-        branch(p, OP_BRNZ, identical.wire, done);
-        branch(p, OP_BRZ, lhs.wire, done);
-        branch(p, OP_BRZ, rhs.wire, done);
+        if (pointer_type(lhs.type) && pointer_type(rhs.type)) {
+            VValue identical = compare(p, CC_EQ, lhs, rhs);
+            write_slot(p, result, identical);
+            branch(p, OP_BRNZ, identical.wire, done);
+            branch(p, OP_BRZ, lhs.wire, done);
+            branch(p, OP_BRZ, rhs.wire, done);
+        } else {
+            write_slot(p, result, constant(p, VT_BOOL, 0));
+            branch(p, OP_BRZ, pointer_type(lhs.type) ? lhs.wire : rhs.wire, done);
+        }
     }
 
     VValue value;
@@ -9156,10 +9161,10 @@ static VValue expression(VParser *p, int min_prec) {
             lhs.type = numeric_base(lhs.type);
             rhs.type = numeric_base(rhs.type);
         }
-        VType pointee = reference_comparison ? underlying(single_pointer_target(lhs.type)) : VT_VOID;
-        bool compare_pointees = equality && !lhs.pointer_identity && !rhs.pointer_identity &&
-            pointee && pointee == underlying(single_pointer_target(rhs.type)) &&
-            comptime_struct_type(pointee) && record_of(pointee)->module != V_C_NAMESPACE;
+        bool mixed_reference = pointer_type(lhs.type) != pointer_type(rhs.type);
+        bool compare_pointees = equality && left_record == underlying(method_receiver_type(rhs.type)) &&
+            (mixed_reference || (reference_comparison && !lhs.pointer_identity && !rhs.pointer_identity)) &&
+            comptime_struct_type(left_record) && record_of(left_record)->module != V_C_NAMESPACE;
         if (comparison_method >= 0 || compare_pointees) {
             lhs = lower_record_comparison(p, comparison_method, tok, lhs, rhs);
         } else if ((array_type(lhs.type) || (record_type(lhs.type) && record_type(rhs.type))) &&

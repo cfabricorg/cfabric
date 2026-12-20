@@ -349,3 +349,18 @@ fn test_indirect_callback_field() {
 	assert r.call(2) == 5
 	assert sizeof(&&&int) == sizeof(voidptr)
 }
+
+struct Point {
+	x int
+}
+
+fn test_struct_pointer_value_equality() {
+	p := &Point{1}
+	value := Point{1}
+	absent := unsafe { &Point(nil) }
+	assert p == value
+	assert value == p
+	assert Point{2} != p
+	assert absent != value
+	assert value != absent
+}

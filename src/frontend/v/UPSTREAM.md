@@ -16,6 +16,30 @@ The test paths below are relative to `vlib/v/tests`. Each example was
 checked with both V backends and CFabric. Variable results are examples
 from individual runs.
 
+### Comparing a nil struct pointer with a value crashes both backends
+
+Both V backends print `true` twice, then exit with status 139 on
+`absent == value`. CFabric treats a nil pointer as unequal to any struct
+value and prints `true`, `true`, `false`, `true`.
+
+Related upstream test `struct_pointer_eq_operand_order_test.v` covers
+non-nil operands in both orders.
+
+```v
+struct Point {
+	x int
+}
+fn main() {
+	p := &Point{1}
+	value := Point{1}
+	absent := unsafe { &Point(nil) }
+	println(p == value)
+	println(value == p)
+	println(absent == value)
+	println(value != absent)
+}
+```
+
 ### ARM64 crashes when calling a bound mutable method
 
 Clang and CFabric print `7`. The ARM64 executable exits with status 138
