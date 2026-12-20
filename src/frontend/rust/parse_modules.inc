@@ -222,6 +222,8 @@ static int mg_is_descendant(int child, int ancestor) {
 }
 
 static char *mg_expand_bitflags(RsArena *arena, const char *src);
+static char *mg_expand_includes(RsArena *arena, const char *src,
+                                const char *cur_path, int depth);
 
 static int mg_new_module(RsModule *mod, int parent, int crate,
                          const char *name, size_t name_len, const char *dir,
@@ -237,7 +239,10 @@ static int mg_new_module(RsModule *mod, int parent, int crate,
     m->name_len = name_len;
     m->dir = mg_arena_copy(&mod->arena, dir, strlen(dir));
     m->path = mg_arena_copy(&mod->arena, path ? path : "", path ? strlen(path) : 0);
-    m->source = mg_expand_bitflags(&mod->arena, source);
+    const char *with_inc = (path && path[0])
+        ? mg_expand_includes(&mod->arena, source ? source : "", path, 0)
+        : (source ? source : "");
+    m->source = mg_expand_bitflags(&mod->arena, with_inc);
     m->parent = parent;
     m->crate = crate;
     m->parsed = 0;
