@@ -1288,6 +1288,11 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             free(dep_packages);
             return 1;
         }
+        if (dep->source != CFPKG_DEP_PATH) {
+            dep_manifest->build_disabled = 1;
+            free(dep_manifest->build_script_path);
+            dep_manifest->build_script_path = NULL;
+        }
         if (dep->version && dep_manifest->version &&
             !cfpkg_version_matches_req(dep_manifest->version, dep->version)) {
             errorf("dependency '%s' version '%s' does not satisfy requirement '%s'",
