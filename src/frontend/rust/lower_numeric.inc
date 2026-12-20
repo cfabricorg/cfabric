@@ -303,6 +303,8 @@ static Value wide_binary(Lower *l, RsBinaryOp op, Value a, Value b) {
     return value(scalar(RS_TY_BOOL), test);
 }
 
+static Wire equal_values(Lower *l, Value a, Value b, Type t);
+
 static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
     Type t = a.type;
     if (wide(t)) return wide_binary(l, op, a, b);
@@ -330,7 +332,7 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         mark(eq_ok);
         Value va = fetch(l, el_a, indexed(l, a.w, el_a, i), 0);
         Value vb = fetch(l, el_b, indexed(l, b.w, el_b, i), 0);
-        Wire elem_eq = binary(l, RS_BIN_EQ, va, vb).w;
+        Wire elem_eq = equal_values(l, va, vb, el_a);
         branch(OP_BRZ, elem_eq, done);
         write_slot(idx.value.w, op2(OP_ADD, i, num(1)));
         jump(loop);
@@ -338,6 +340,19 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         Wire out = read_slot(scalar(RS_TY_BOOL), res.value.w);
         if (op == RS_BIN_NEQ) out = op1(OP_LNOT, out);
         return value(scalar(RS_TY_BOOL), out);
+    }
+    if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) &&
+        (record(l, t) || record(l, b.type))) {
+        Type et = record(l, t) ? t : b.type;
+        Value av = a, bv = b;
+        if (!record(l, t)) {
+            Value tmp = a;
+            av = b;
+            bv = tmp;
+        }
+        Wire eq = equal_values(l, av, bv, et);
+        if (op == RS_BIN_NEQ) eq = op1(OP_LNOT, eq);
+        return value(scalar(RS_TY_BOOL), eq);
     }
     if (record(l, t) || record(l, b.type) || pair(b.type) || pair(t) ||
         a.w == WIRE_NONE || b.w == WIRE_NONE)
@@ -369,6 +384,72 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
     if (width(t) == 32) w = narrow(t, w);
     cf_ir_set_node_bits(w, width(t), uns(t));
     return value(t, w);
+}
+
+static Wire equal_values(Lower *l, Value a, Value b, Type t) {
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count) {
+        const RsStructDef *sd = &l->mod->structs[t.id];
+        Layout r = layout(l, t);
+        Wire result = num(1);
+        for (size_t i = 0; i < sd->field_count; i++) {
+            Type ft = field_type(&sd->fields[i]);
+            Value fa = fetch(l, ft, a.w, (int)r.offsets[i]);
+            Value fb = fetch(l, ft, b.w, (int)r.offsets[i]);
+            Wire cond = equal_values(l, fa, fb, ft);
+            result = op2(OP_AND, result, cond);
+        }
+        return result;
+    }
+    if (t.kind == RS_TY_TUPLE && t.id >= 0 &&
+        (size_t)t.id < l->mod->tuple_count) {
+        const RsTupleDef *td = &l->mod->tuples[t.id];
+        Layout r = layout(l, t);
+        Wire result = num(1);
+        for (size_t i = 0; i < td->count; i++) {
+            Type ft = type(td->types[i], td->struct_ids[i]);
+            Value fa = fetch(l, ft, a.w, (int)r.offsets[i]);
+            Value fb = fetch(l, ft, b.w, (int)r.offsets[i]);
+            Wire cond = equal_values(l, fa, fb, ft);
+            result = op2(OP_AND, result, cond);
+        }
+        return result;
+    }
+    if (t.kind == RS_TY_ARRAY) {
+        Layout r = layout(l, t);
+        Type el = element(l, t);
+        unsigned esz = layout(l, el).size;
+        Wire result = num(1);
+        for (size_t i = 0; i < t.len; i++) {
+            Value fa = fetch(l, el, a.w, (int)(i * esz));
+            Value fb = fetch(l, el, b.w, (int)(i * esz));
+            Wire cond = equal_values(l, fa, fb, el);
+            result = op2(OP_AND, result, cond);
+        }
+        (void)r;
+        return result;
+    }
+    if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+        (size_t)t.id < l->mod->enum_count) {
+        const RsEnumDef *ed = &l->mod->enums[t.id];
+        Wire ta = load(scalar(RS_TY_I32), a.w, 0);
+        Wire tb = load(scalar(RS_TY_I32), b.w, 0);
+        Wire result = cmp(CC_EQ, ta, tb);
+        Layout r = layout(l, t);
+        for (size_t i = 0; i < ed->variant_count; i++) {
+            const RsEnumVariant *ev = &ed->variants[i];
+            if (!ev->has_payload) continue;
+            Type pt = variant_type(ev);
+            Value pa = fetch(l, pt, a.w, (int)r.offsets[0]);
+            Value pb = fetch(l, pt, b.w, (int)r.offsets[0]);
+            Wire cond = equal_values(l, pa, pb, pt);
+            Wire not_this = cmp(CC_NE, ta, num((int64_t)i));
+            result = op2(OP_AND, result, op2(OP_OR, not_this, cond));
+        }
+        return result;
+    }
+    if (t.kind == RS_TY_SLICE) return binary(l, RS_BIN_EQ, a, b).w;
+    return binary(l, RS_BIN_EQ, a, b).w;
 }
 
 static Wire saturate(Type t, Wire a, Wire b, bool sub) {

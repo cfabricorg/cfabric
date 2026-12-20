@@ -1827,6 +1827,31 @@ def test_option_result_and_is_ok_and_unwrap_err():
     """, expect_out="0 7 4 1 1")
 
 
+def test_structural_equality_structs_tuples_arrays_enums():
+    run_rs("""
+        #[derive(PartialEq, Clone, Copy)]
+        enum E { A, B(i32), C { x: i32, y: i32 } }
+        #[derive(PartialEq, Clone, Copy)]
+        struct S { a: i32, b: i32 }
+        fn main() -> i32 {
+            let e1 = E::B(2);
+            let e2 = E::B(2);
+            let e3 = E::C { x: 1, y: 2 };
+            let s1 = S { a: 1, b: 2 };
+            let s2 = S { a: 1, b: 2 };
+            let t1 = (1, S { a: 1, b: 2 });
+            let t2 = (1, S { a: 1, b: 2 });
+            let a1 = [S { a: 1, b: 2 }, S { a: 3, b: 4 }];
+            let a2 = [S { a: 1, b: 2 }, S { a: 3, b: 4 }];
+            println!("{} {} {} {} {} {} {} {}", e1 == e2, e1 == E::A,
+                e3 == E::C { x: 1, y: 2 }, s1 == s2, s1 != S { a: 1, b: 3 },
+                t1 == t2, a1 == a2,
+                Option::<S>::Some(s1) == Option::<S>::Some(s2));
+            0
+        }
+    """, expect_out="1 0 1 1 1 1 1 1")
+
+
 def test_derive_clone_structs_and_enums():
     run_rs("""
         #[derive(Clone)]
@@ -2973,6 +2998,7 @@ def main():
     test_contextual_bare_option_result_variants()
     test_std_mem_cmp_ptr_prelude_aliases()
     test_derive_clone_structs_and_enums()
+    test_structural_equality_structs_tuples_arrays_enums()
     test_option_result_and_is_ok_and_unwrap_err()
     test_struct_let_patterns_and_let_else()
     test_if_let_and_while_let_nested_struct_patterns()
