@@ -87,9 +87,19 @@ def test_options():
             assert lib.cf_compile(b'#include "local_only.h"\nint x=LOCAL;') == -1
 
 
+def test_limits():
+    defs = [f'FLAG{i}'.encode() for i in range(65)]
+    assert link('int x=FLAG63;', defs=defs[:64]) == 0
+    assert link('int x;', defs=defs) == -1 and b'65' in lib.cf_last_error()
+    assert link('int x;', defs=[b'N'*63+b'='+b'1'*127]) == 0
+    for bad in [None, b'', b'=1', b'N'*64, b'X='+b'1'*128]:
+        assert link('int x;', defs=[bad]) == -1 and b'definition 1' in lib.cf_last_error()
+
+
 if __name__ == '__main__':
     test_lifetime()
     test_failure()
     test_definitions()
     test_linked_data()
     test_options()
+    test_limits()

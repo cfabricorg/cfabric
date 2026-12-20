@@ -64,21 +64,22 @@ typedef struct {
 } TuLanded;
 
 static void link_add_define(const char *def) {
-    if (g_cf.cli_def_count >= 64 || !def) return;
-    uint32_t idx = g_cf.cli_def_count++;
+    uint32_t idx = g_cf.cli_def_count;
+    if (idx >= sizeof(g_cf.cli_defs_name) / sizeof(g_cf.cli_defs_name[0]))
+        cf_die(0, "link: too many defines at definition %u", idx + 1);
+    if (!def || !*def || *def == '=')
+        cf_die(0, "link: missing name at definition %u", idx + 1);
     const char *eq = strchr(def, '=');
-    if (eq) {
-        size_t nl = (size_t)(eq - def);
-        if (nl >= sizeof(g_cf.cli_defs_name[idx])) nl = sizeof(g_cf.cli_defs_name[idx]) - 1;
-        memcpy(g_cf.cli_defs_name[idx], def, nl);
-        g_cf.cli_defs_name[idx][nl] = '\0';
-        strncpy(g_cf.cli_defs_val[idx], eq + 1, sizeof(g_cf.cli_defs_val[idx]) - 1);
-        g_cf.cli_defs_val[idx][sizeof(g_cf.cli_defs_val[idx]) - 1] = '\0';
-    } else {
-        strncpy(g_cf.cli_defs_name[idx], def, sizeof(g_cf.cli_defs_name[idx]) - 1);
-        g_cf.cli_defs_name[idx][sizeof(g_cf.cli_defs_name[idx]) - 1] = '\0';
-        strcpy(g_cf.cli_defs_val[idx], "1");
-    }
+    size_t len = eq ? (size_t)(eq - def) : strlen(def);
+    const char *value = eq ? eq + 1 : "1";
+    if (len >= sizeof(g_cf.cli_defs_name[idx]))
+        cf_die(0, "link: name too long at definition %u", idx + 1);
+    if (strlen(value) >= sizeof(g_cf.cli_defs_val[idx]))
+        cf_die(0, "link: value too long at definition %u", idx + 1);
+    memcpy(g_cf.cli_defs_name[idx], def, len);
+    g_cf.cli_defs_name[idx][len] = 0;
+    strcpy(g_cf.cli_defs_val[idx], value);
+    g_cf.cli_def_count++;
 }
 
 /* Compile one translation unit at a caller-chosen code and data base.  This is
@@ -478,6 +479,7 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
         return -1;
     }
 
+    if (n_defs < 0 || (n_defs && !defs)) cf_die(0, "link: invalid definition list");
     if (inc_dirs != (const char *const *)g_cf.inc_dirs) {
         while (g_cf.inc_dir_count) free(g_cf.inc_dirs[--g_cf.inc_dir_count]);
         for (int i = 0; inc_dirs && i < n_inc && inc_dirs[i]; i++) cf_add_include_dir(inc_dirs[i]);
