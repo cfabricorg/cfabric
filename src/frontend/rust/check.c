@@ -809,6 +809,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     case RS_EXPR_SIZEOF:
         e->type = RS_TY_USIZE;
         break;
+    case RS_EXPR_DEFAULT:
+        break;
     case RS_EXPR_CALL: {
         for (size_t i = 0; i < e->u.call.args.count; i++) {
             check_expr(ctx, e->u.call.args.items[i]);

@@ -239,6 +239,9 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
     inst.name = mangled;
     inst.name_len = mlen;
     inst.field_count = tpl->field_count;
+    inst.derive_default = tpl->derive_default;
+    inst.derive_props = tpl->derive_props;
+    inst.layout_style_props = tpl->layout_style_props;
     inst.span = tpl->span;
     if (tpl->field_count > 0) {
         inst.fields = (RsStructField *)rs_alloc(&mod->arena, tpl->field_count * sizeof(RsStructField));
@@ -362,6 +365,8 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
     inst.name_len = mlen;
     inst.variant_count = tpl->variant_count;
     inst.has_any_payload = tpl->has_any_payload;
+    inst.derive_default = tpl->derive_default;
+    inst.default_variant = tpl->default_variant;
     inst.span = tpl->span;
     if (tpl->variant_count > 0) {
         inst.variants = (RsEnumVariant *)rs_alloc(&mod->arena, tpl->variant_count * sizeof(RsEnumVariant));
@@ -1273,11 +1278,21 @@ static RsExpr *parse_struct_lit_body(RsParser *p, int sid, const char *tname,
                 }
             }
             if (!found) {
-                RsExpr *fe = rs_new_expr(&p->mod->arena, RS_EXPR_FIELD, span);
-                fe->u.field.base = update_base;
-                fe->u.field.name = sf->name;
-                fe->u.field.name_len = sf->name_len;
-                fe->struct_id = -1;
+                RsExpr *fe;
+                if (update_base->kind == RS_EXPR_DEFAULT) {
+                    fe = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
+                    fe->type = sf->type;
+                    fe->struct_id = sf->struct_id;
+                    fe->elem_type = sf->elem_type;
+                    fe->elem_struct_id = sf->elem_struct_id;
+                    fe->array_len = sf->array_len;
+                } else {
+                    fe = rs_new_expr(&p->mod->arena, RS_EXPR_FIELD, span);
+                    fe->u.field.base = update_base;
+                    fe->u.field.name = sf->name;
+                    fe->u.field.name_len = sf->name_len;
+                    fe->struct_id = -1;
+                }
                 tmp[count++] = (RsFieldInit){
                     .name = sf->name,
                     .name_len = sf->name_len,
@@ -1432,6 +1447,37 @@ static int resolve_type_prefix(RsParser *p, MgPath *path, RsSpan span,
 }
 
 static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
+    if (path->count == 2 &&
+        path->lens[1] == 7 && memcmp(path->segs[1], "default", 7) == 0 &&
+        cur(p)->kind == RS_TOK_LPAREN) {
+        bool is_default_trait = path->lens[0] == 7 &&
+                                memcmp(path->segs[0], "Default", 7) == 0;
+        if (is_default_trait) {
+            advance(p);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
+            e->type = RS_TY_INFER;
+            e->struct_id = -1;
+            return e;
+        }
+        MgPath tp;
+        memset(&tp, 0, sizeof(tp));
+        tp.segs[0] = path->segs[0];
+        tp.lens[0] = path->lens[0];
+        tp.count = 1;
+        const char *tn = NULL;
+        size_t tl = 0;
+        RsTypeKind tk = RS_TY_INFER;
+        int tsid = -1;
+        if (resolve_type_prefix(p, &tp, span, &tn, &tl, &tk, &tsid)) {
+            advance(p);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, span);
+            e->type = tk;
+            e->struct_id = tsid;
+            return e;
+        }
+    }
     char raw[256];
     rs_join_path(raw, sizeof(raw), path->segs, path->lens, path->count);
     if (path->count == 1) {
@@ -3721,6 +3767,80 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
                 *out_enabled = 0;
             continue;
         }
+        if (id.text_len == 6 && memcmp(id.text, "derive", 6) == 0) {
+            int db = 0;
+            while (cur(p)->kind != RS_TOK_EOF) {
+                RsTok t = *cur(p);
+                if (t.kind == RS_TOK_LBRACKET) db++;
+                else if (t.kind == RS_TOK_RBRACKET) {
+                    if (db == 0) break;
+                    db--;
+                } else if (t.kind == RS_TOK_ID) {
+                    RsAttrKind ak;
+                    bool make = false;
+                    if (t.text_len == 5 && memcmp(t.text, "Props", 5) == 0) {
+                        ak = RS_ATTR_DERIVE_PROPS;
+                        make = true;
+                    } else if (t.text_len == 7 && memcmp(t.text, "Default", 7) == 0) {
+                        ak = RS_ATTR_DERIVE_DEFAULT;
+                        make = true;
+                    }
+                    if (make) {
+                        RsAttr *attr = (RsAttr *)rs_alloc(&p->mod->arena, sizeof(RsAttr));
+                        memset(attr, 0, sizeof(*attr));
+                        attr->kind = ak;
+                        *tail = attr;
+                        tail = &attr->next;
+                    }
+                }
+                advance(p);
+            }
+            expect(p, RS_TOK_RBRACKET);
+            continue;
+        }
+        if (id.text_len == 9 && memcmp(id.text, "component", 9) == 0) {
+            expect(p, RS_TOK_RBRACKET);
+            RsAttr *attr = (RsAttr *)rs_alloc(&p->mod->arena, sizeof(RsAttr));
+            memset(attr, 0, sizeof(*attr));
+            attr->kind = RS_ATTR_COMPONENT;
+            *tail = attr;
+            tail = &attr->next;
+            continue;
+        }
+        if (id.text_len == 23 && memcmp(id.text, "with_layout_style_props", 23) == 0) {
+            expect(p, RS_TOK_RBRACKET);
+            RsAttr *attr = (RsAttr *)rs_alloc(&p->mod->arena, sizeof(RsAttr));
+            memset(attr, 0, sizeof(*attr));
+            attr->kind = RS_ATTR_WITH_LAYOUT_STYLE_PROPS;
+            *tail = attr;
+            tail = &attr->next;
+            continue;
+        }
+        if ((id.text_len == 14 && memcmp(id.text, "non_exhaustive", 14) == 0)) {
+            expect(p, RS_TOK_RBRACKET);
+            continue;
+        }
+        if (id.text_len == 7 && memcmp(id.text, "default", 7) == 0) {
+            expect(p, RS_TOK_RBRACKET);
+            RsAttr *attr = (RsAttr *)rs_alloc(&p->mod->arena, sizeof(RsAttr));
+            memset(attr, 0, sizeof(*attr));
+            attr->kind = RS_ATTR_DEFAULT;
+            *tail = attr;
+            tail = &attr->next;
+            continue;
+        }
+        if (id.text_len == 7 && memcmp(id.text, "iocraft", 7) == 0) {
+            if (match(p, RS_TOK_LPAREN)) {
+                int depth_p = 1;
+                while (depth_p > 0 && cur(p)->kind != RS_TOK_EOF) {
+                    if (cur(p)->kind == RS_TOK_LPAREN) depth_p++;
+                    else if (cur(p)->kind == RS_TOK_RPAREN) depth_p--;
+                    advance(p);
+                }
+            }
+            expect(p, RS_TOK_RBRACKET);
+            continue;
+        }
         int skip_attr = (out_enabled && !*out_enabled) ||
             (id.text_len == 3 && memcmp(id.text, "doc", 3) == 0) ||
             (id.text_len == 6 && memcmp(id.text, "inline", 6) == 0) ||
@@ -3734,8 +3854,7 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             (id.text_len == 8 && memcmp(id.text, "cfg_attr", 8) == 0) ||
             (id.text_len == 10 && memcmp(id.text, "deprecated", 10) == 0) ||
             (id.text_len == 12 && memcmp(id.text, "macro_export", 12) == 0) ||
-            (id.text_len == 4 && memcmp(id.text, "repr", 4) == 0) ||
-            (id.text_len == 6 && memcmp(id.text, "derive", 6) == 0);
+            (id.text_len == 4 && memcmp(id.text, "repr", 4) == 0);
         if (skip_attr) {
             int depth_b = 1;
             while (depth_b > 0 && cur(p)->kind != RS_TOK_EOF) {
@@ -3787,7 +3906,6 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
         else if ((id.text_len == 5 && memcmp(id.text, "allow", 5) == 0) ||
                  (id.text_len == 4 && memcmp(id.text, "warn", 4) == 0) ||
                  (id.text_len == 4 && memcmp(id.text, "deny", 4) == 0) ||
-                 (id.text_len == 6 && memcmp(id.text, "derive", 6) == 0) ||
                  (id.text_len == 6 && memcmp(id.text, "inline", 6) == 0) ||
                  (id.text_len == 4 && memcmp(id.text, "cold", 4) == 0) ||
                  (id.text_len == 8 && memcmp(id.text, "must_use", 8) == 0) ||
@@ -3940,7 +4058,13 @@ static bool is_type_param_name(const RsTypeParam *tps, size_t tp_count,
     return false;
 }
 
-static void parse_struct(RsParser *p) {
+static bool attrs_have_kind(const RsAttr *attrs, RsAttrKind kind) {
+    for (; attrs; attrs = attrs->next)
+        if (attrs->kind == kind) return true;
+    return false;
+}
+
+static void parse_struct(RsParser *p, RsAttr *attrs) {
     RsTok stok = expect(p, RS_TOK_STRUCT);
     RsTok name = expect(p, RS_TOK_ID);
     RsTypeParam tps[4];
@@ -3962,6 +4086,9 @@ static void parse_struct(RsParser *p) {
         memcpy(sd.type_params, tps, tp_count * sizeof(RsTypeParam));
         sd.type_param_count = tp_count;
         sd.field_count = 0;
+        sd.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
+        sd.derive_props = attrs_have_kind(attrs, RS_ATTR_DERIVE_PROPS);
+        sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
         sd.span = stok.span;
         push_struct(p->mod, sd);
         return;
@@ -4009,6 +4136,9 @@ static void parse_struct(RsParser *p) {
         sd.type_param_count = tp_count;
         if (tp_count > 0) memcpy(sd.type_params, tps, tp_count * sizeof(RsTypeParam));
         sd.field_count = count;
+        sd.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
+        sd.derive_props = attrs_have_kind(attrs, RS_ATTR_DERIVE_PROPS);
+        sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
         sd.span = stok.span;
         if (count > 0) {
             sd.fields = (RsStructField *)rs_alloc(&p->mod->arena, count * sizeof(RsStructField));
@@ -4147,6 +4277,9 @@ static void parse_struct(RsParser *p) {
     memcpy(sd.type_params, tps, tp_count * sizeof(RsTypeParam));
     sd.type_param_count = tp_count;
     sd.field_count = count;
+    sd.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
+    sd.derive_props = attrs_have_kind(attrs, RS_ATTR_DERIVE_PROPS);
+    sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
     sd.span = stok.span;
     if (count > 0) {
         sd.fields = (RsStructField *)rs_alloc(&p->mod->arena, count * sizeof(RsStructField));
@@ -4173,7 +4306,7 @@ static void push_enum(RsModule *mod, RsEnumDef ed) {
     mod->enums[mod->enum_count++] = ed;
 }
 
-static void parse_enum(RsParser *p) {
+static void parse_enum(RsParser *p, RsAttr *attrs) {
     RsTok etok = expect(p, RS_TOK_ENUM);
     RsTok name = expect(p, RS_TOK_ID);
     RsTypeParam tps[4];
@@ -4187,13 +4320,15 @@ static void parse_enum(RsParser *p) {
     s_active_tps = tp_count > 0 ? tps : NULL;
     s_active_tp_count = tp_count;
     bool has_any_payload = false;
+    int default_variant_seen = 0;
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
         int var_enabled = 1;
-        (void)parse_attrs(p, &var_enabled);
+        RsAttr *vattrs = parse_attrs(p, &var_enabled);
         if (count >= 64) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many enum variants (max 64)");
         }
+        if (attrs_have_kind(vattrs, RS_ATTR_DEFAULT)) default_variant_seen = (int)count;
         RsTok vname = expect(p, RS_TOK_ID);
         bool has_payload = false;
         RsTypeKind pty = RS_TY_INFER;
@@ -4237,6 +4372,8 @@ static void parse_enum(RsParser *p) {
     ed.type_param_count = tp_count;
     ed.variant_count = count;
     ed.has_any_payload = has_any_payload;
+    ed.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
+    ed.default_variant = default_variant_seen;
     ed.span = etok.span;
     if (count > 0) {
         ed.variants = (RsEnumVariant *)rs_alloc(&p->mod->arena, count * sizeof(RsEnumVariant));
@@ -5496,11 +5633,11 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             continue;
         }
         if (cur(p)->kind == RS_TOK_STRUCT) {
-            parse_struct(p);
+            parse_struct(p, attrs);
             continue;
         }
         if (cur(p)->kind == RS_TOK_ENUM) {
-            parse_enum(p);
+            parse_enum(p, attrs);
             continue;
         }
         if (cur(p)->kind == RS_TOK_TRAIT) {

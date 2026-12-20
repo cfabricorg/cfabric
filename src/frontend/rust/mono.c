@@ -234,6 +234,14 @@ static int find_fn_idx(const RsModule *mod, const char *name, size_t len) {
 
 static bool has_trait_impl(const RsModule *mod, const char *trait_name, size_t trait_len,
                            const char *type_name, size_t type_len) {
+    if (trait_len == 5 && memcmp(trait_name, "Props", 5) == 0) {
+        for (size_t i = 0; i < mod->struct_count; i++) {
+            const RsStructDef *sd = &mod->structs[i];
+            if (sd->derive_props && sd->name_len == type_len &&
+                memcmp(sd->name, type_name, type_len) == 0)
+                return true;
+        }
+    }
     for (size_t i = 0; i < mod->trait_impl_count; i++) {
         const RsTraitImpl *ti = &mod->trait_impls[i];
         if (ti->trait_len == trait_len && ti->type_len == type_len &&

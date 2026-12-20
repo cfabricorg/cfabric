@@ -1782,6 +1782,37 @@ def test_macro_rules_nested_parens():
     )
 
 
+def test_derive_default_and_default_expr():
+    run_rs("""
+        #[derive(Default)]
+        struct Inner { x: i32, flag: bool }
+        #[derive(Default)]
+        enum Mode { #[default] Fast, Slow }
+        #[derive(Default)]
+        struct Config {
+            width: i32,
+            height: i32,
+            opt: Option<i32>,
+            inner: Inner,
+            mode: Mode,
+        }
+        fn make() -> Config {
+            Config { height: 9, ..Default::default() }
+        }
+        fn main() -> i32 {
+            let c = Config { width: 5, ..Default::default() };
+            let d = Config::default();
+            let m = Mode::default();
+            let n: Inner = Default::default();
+            let o = make();
+            println!("{} {} {} {} {} {} {} {}", c.width, c.height, c.inner.x,
+                c.opt.is_none(), d.width, o.height, n.x,
+                if matches!(m, Mode::Fast) { 1 } else { 0 });
+            0
+        }
+    """, expect_out="5 0 0 1 0 9 0 1")
+
+
 def test_use_core_and_alloc_imports():
     run_rs(
         """
@@ -2722,6 +2753,7 @@ def main():
     test_lifetime_syntax_erasure()
     test_array_trait_impl_parse()
     test_macro_rules_nested_parens()
+    test_derive_default_and_default_expr()
     test_use_core_and_alloc_imports()
     test_generic_impl_instantiation()
     test_assert_message_args()

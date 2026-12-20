@@ -149,7 +149,12 @@ typedef enum {
     RS_ATTR_UNROLL,
     RS_ATTR_STREAM,
     RS_ATTR_TEST,
-    RS_ATTR_SHOULD_PANIC
+    RS_ATTR_SHOULD_PANIC,
+    RS_ATTR_DERIVE_PROPS,
+    RS_ATTR_DERIVE_DEFAULT,
+    RS_ATTR_COMPONENT,
+    RS_ATTR_WITH_LAYOUT_STYLE_PROPS,
+    RS_ATTR_DEFAULT
 } RsAttrKind;
 
 typedef struct RsAttr {
@@ -186,7 +191,8 @@ typedef enum {
     RS_EXPR_TRY,
     RS_EXPR_AWAIT,
     RS_EXPR_ASSERT,
-    RS_EXPR_SIZEOF
+    RS_EXPR_SIZEOF,
+    RS_EXPR_DEFAULT
 } RsExprKind;
 
 typedef enum {
@@ -535,6 +541,9 @@ typedef struct {
     RsStructField *fields;
     size_t field_count;
     int iter_def; /* 1-based RsIterDef index for compiler-generated iterators */
+    bool derive_default;
+    bool derive_props;
+    bool layout_style_props;
     RsSpan span;
 } RsStructDef;
 
@@ -594,6 +603,8 @@ typedef struct {
     RsEnumVariant *variants;
     size_t variant_count;
     bool has_any_payload;
+    bool derive_default;
+    int default_variant;
     RsSpan span;
 } RsEnumDef;
 

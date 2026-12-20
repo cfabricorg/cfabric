@@ -1135,6 +1135,7 @@ static void mg_resolve_imports(RsModule *mod) {
                   mg_find_crate("core", 4) < 0) ||
                  (mg_text_eq(use->segs[0], use->lens[0], "bitflags") &&
                   mg_find_crate("bitflags", 8) < 0) ||
+                 mg_text_eq(use->segs[0], use->lens[0], "iocraft_macros") ||
                  (mg_text_eq(use->segs[0], use->lens[0], "alloc") &&
                   mg_find_crate("alloc", 5) < 0 &&
                   !(g_cf.cli_flags & CLI_VERILOG)) ||

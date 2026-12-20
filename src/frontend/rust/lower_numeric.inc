@@ -116,7 +116,8 @@ static Value convert(Lower *l, Type t, Value v) {
         l->mod->structs[t.id].fields[0].struct_id >= 0) {
         const RsStructField *sf = &l->mod->structs[from.id].fields[0];
         int dyn_id = l->mod->structs[t.id].fields[0].struct_id;
-        if (sf->elem_type != RS_TY_DYN && dyn_id < l->mod->dyn_count) {
+        if (sf->elem_type != RS_TY_DYN && dyn_id >= 0 &&
+            (size_t)dyn_id < l->mod->dyn_count) {
             const RsDynDef *dd = &l->mod->dyns[dyn_id];
             const char *tn = NULL;
             size_t tl = 0;

@@ -36,7 +36,104 @@ static Wire contiguous_bytes(Lower *l, Type t, const RsExpr *e) {
     return load(scalar(t.len == 4 ? RS_TY_U32 : RS_TY_U64), addr, 0);
 }
 
+static Value default_value(Lower *l, Type t) {
+    if (t.kind == RS_TY_VOID) return unit();
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count) {
+        const RsStructDef *sd = &l->mod->structs[t.id];
+        char dname[192];
+        int dn = snprintf(dname, sizeof(dname), "%.*s__default",
+                          (int)sd->name_len, sd->name);
+        if (dn > 0 && (size_t)dn < sizeof(dname)) {
+            for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
+                const RsFn *fn = &l->mod->fns[fi];
+                if (fn->name_len == (size_t)dn &&
+                    memcmp(fn->name, dname, (size_t)dn) == 0) {
+                    bool hidden = indirect_result(l, t);
+                    Wire dest = hidden ? frame(l, t) : WIRE_NONE;
+                    Wire argv[1];
+                    unsigned n = 0;
+                    if (hidden) argv[n++] = dest;
+                    Wire w = call(l, false, (int)fi,
+                                  hidden ? scalar(RS_TY_VOID) : t, argv, n);
+                    if (hidden) return fetch(l, t, dest, 0);
+                    return value(t, fp(t) ? w : narrow(t, w));
+                }
+            }
+        }
+        if (sd->derive_default) {
+            Wire dest = frame(l, t);
+            Layout r = layout(l, t);
+            for (size_t i = 0; i < sd->field_count; i++) {
+                Type ft = field_type(&sd->fields[i]);
+                Value fv = default_value(l, ft);
+                put(l, dest, (int)r.offsets[i], fv);
+            }
+            return value(t, dest);
+        }
+        if (sd->field_count == 1 && sd->fields[0].type == RS_TY_PTR &&
+            (sd->name_len >= 3 &&
+             (memcmp(sd->name, "Box", 3) == 0 ||
+              memcmp(sd->name, "Vec", 3) == 0 ||
+              memcmp(sd->name, "Rc", 2) == 0 ||
+              memcmp(sd->name, "Arc", 3) == 0 ||
+              memcmp(sd->name, "String", 6) == 0 ||
+              memcmp(sd->name, "Mutex", 5) == 0 ||
+              memcmp(sd->name, "RefCell", 7) == 0))) {
+            Wire dest = frame(l, t);
+            store(scalar(RS_TY_PTR), dest, 0, num(0));
+            return value(t, dest);
+        }
+        cf_micro_diag_error_at(l->span.line, l->span.col,
+                               "type '%.*s' does not implement Default",
+                               (int)sd->name_len, sd->name);
+        return unit();
+    }
+    if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+        (size_t)t.id < l->mod->enum_count) {
+        const RsEnumDef *ed = &l->mod->enums[t.id];
+        int vid = -1;
+        if (ed->derive_default && ed->default_variant >= 0 &&
+            (size_t)ed->default_variant < ed->variant_count)
+            vid = ed->default_variant;
+        else
+            vid = rs_find_enum_variant(ed, "None", 4);
+        if (vid < 0) {
+            cf_micro_diag_error_at(l->span.line, l->span.col,
+                                   "enum '%.*s' does not implement Default",
+                                   (int)ed->name_len, ed->name);
+            return unit();
+        }
+        if (record(l, t)) {
+            Wire dest = frame(l, t);
+            copy_bytes(dest, WIRE_NONE, layout(l, t).size);
+            store(scalar(RS_TY_I32), dest, 0, num(vid));
+            return value(t, dest);
+        }
+        return value(t, num(vid));
+    }
+    if (t.kind == RS_TY_TUPLE && t.id >= 0 &&
+        (size_t)t.id < l->mod->tuple_count) {
+        const RsTupleDef *td = &l->mod->tuples[t.id];
+        Wire dest = frame(l, t);
+        Layout r = layout(l, t);
+        for (size_t i = 0; i < td->count; i++) {
+            Type ft = type(td->types[i], td->struct_ids[i]);
+            put(l, dest, (int)r.offsets[i], default_value(l, ft));
+        }
+        return value(t, dest);
+    }
+    if (t.kind == RS_TY_ARRAY) {
+        Wire dest = frame(l, t);
+        copy_bytes(dest, WIRE_NONE, layout(l, t).size);
+        return value(t, dest);
+    }
+    if (pair(t)) return (Value){t, num(0), num(0)};
+    return value(t, num(0));
+}
+
 static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
+    if (e->kind == RS_EXPR_DEFAULT) return default_value(l, t);
     if (e->kind == RS_EXPR_IF) return conditional(l, e, t);
     if (e->kind == RS_EXPR_MATCH) return match_expr(l, e, t);
     if (e->kind == RS_EXPR_ARRAY_LIT || e->kind == RS_EXPR_ARRAY_REPEAT ||
@@ -1604,6 +1701,8 @@ static Value expression(Lower *l, const RsExpr *e) {
         mark(good);
         return unit();
     }
+    case RS_EXPR_DEFAULT:
+        return default_value(l, t);
     case RS_EXPR_SIZEOF:
         return value(t, num(layout(l, (Type){e->elem_type, e->struct_id, e->u.sizeof_elem,
                                                e->elem_struct_id, e->array_len}).size));
