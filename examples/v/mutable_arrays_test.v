@@ -1360,3 +1360,61 @@ fn test_drop_pop_left_and_grow_len() {
 	unsafe { a.grow_len(1) }
 	assert a.len == 7 && a[0] == 77
 }
+
+struct Entry {
+	name string
+}
+
+type Word = string
+type Words = []string
+type Cell = int | string
+
+fn test_array_argument_inference() {
+	mut entries := []Entry{}
+	entries.prepend(name: 'b')
+	entries.insert(0, name: 'a')
+	assert entries[0].name == 'a' && entries[1].name == 'b'
+	mut rows := [][][]int{}
+	rows << [[[]]]
+	assert rows.len == 1 && rows[0].len == 1 && rows[0][0].len == 0
+	mut cells := []Cell{}
+	cells << [1, 'ok']
+	assert cells[1] as string == 'ok'
+	mut words := Words([])
+	words << 'abc'
+	assert words == ['abc']
+	assert unsafe { *(&words.cap) } == words.cap
+	assert sizeof(words.cap) == sizeof(int)
+	aliases := [Word('foo'), Word('bar')]
+	assert aliases.join('-') == 'foo-bar'
+	mut items := ?[]string(none)
+	items = []
+	assert items? == []
+	items? << 'ok'
+	assert items? == ['ok']
+}
+
+@[heap]
+struct Db {
+mut:
+	cmd_buf []u8
+}
+
+struct AppendOuter {
+mut:
+	child &Db
+}
+
+fn replace_child(mut outer AppendOuter, next &Db) string {
+	outer.child = next
+	return 'x'
+}
+
+fn test_append_after_field_rebinding() {
+	mut first := &Db{ cmd_buf: 'a'.bytes() }
+	mut second := &Db{ cmd_buf: 'b'.bytes() }
+	mut outer := AppendOuter{ child: first }
+	outer.child.cmd_buf << replace_child(mut outer, second).bytes()
+	assert first.cmd_buf.bytestr() == 'a'
+	assert second.cmd_buf.bytestr() == 'bx'
+}

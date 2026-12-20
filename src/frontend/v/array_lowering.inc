@@ -129,6 +129,28 @@ static void extend_array_range(VParser *p, VValue array, VValue source, VValue c
  * of any movement of the destination's backing store. */
 static VValue array_growth_argument(VParser *p, VType element, int at) {
     bool spread = take(p, V_INCLUSIVE);
+    if (kind(p) == '[' && peek(p) != ']' && (array_type(element) || sum_type(element))) {
+        VLexer after = p->lex;
+        if (v_skip_group(&after, '[') && ends_expression(after.token.kind)) {
+            unsigned depth = empty_array_depth(p->lex);
+            for (VType inner = element; depth && array_type(inner); inner = array_of(inner).element)
+                depth--;
+            /* One extra dimension supplies a batch of elements. */
+            bool batch = array_type(element) && depth == 1;
+            if (sum_type(element) && !option_type(element)) {
+                const VRecord *sum = record_of(element);
+                batch = true;
+                for (uint32_t i = 0; i < sum->field_count; i++)
+                    if (array_type(sum->fields[i].type)) batch = false;
+            }
+            if (batch) {
+                enter(p);
+                VValue values = array_literal(p, array_tag(element, 0, at));
+                p->depth--;
+                return values;
+            }
+        }
+    }
     VValue source = typed_expression(p, 1, element);
     if (!array_type(source.type)) return source;
     VArrayType input = array_of(source.type);
@@ -244,12 +266,18 @@ static VValue ensure_array_capacity(VParser *p, VValue array, VToken method) {
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
+static VValue array_method_item(VParser *p, VType element, int at) {
+    if (record_type(element) && word_token(token(p)) && peek(p) == ':')
+        return record_init(p, record_of(element), ')', at);
+    return array_growth_argument(p, element, at);
+}
+
 static VValue insert_array_elements(VParser *p, VValue array, int at) {
     array = array_method_binding(p, array, "insert", at);
     VValue index = coerce(p, VT_INT, typed_expression(p, 1, VT_INT), at, false);
     expect(p, ',', "',' before the insertion value");
     VType element = array_of(array.type).element;
-    VValue item = array_growth_argument(p, element, at);
+    VValue item = array_method_item(p, element, at);
     expect(p, ')', "')' after insert arguments");
     VValue length = array_length(p, array);
     uint16_t low = compare(p, CC_GE, index, constant(p, VT_INT, 0)).wire;

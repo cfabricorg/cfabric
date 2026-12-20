@@ -1166,6 +1166,14 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     }
     if (underlying(type) == VT_ARRAY_VIEW && array_type(value.type) && !array_of(value.type).length)
         return borrow_array_view(p, type, value);
+    if (map_type(type) && map_type(value.type) && (alias_type(type) || alias_type(value.type))) {
+        const VRecord *to = record_of(type), *from = record_of(value.type);
+        if (to->fields[0].type == from->fields[0].type &&
+            underlying(array_of(to->fields[1].type).element) == underlying(array_of(from->fields[1].type).element)) {
+            value.type = type;
+            return value;
+        }
+    }
     if (array_type(type) && array_type(value.type)) {
         VArrayType expected = array_of(type), actual = array_of(value.type);
         if (expected.length == actual.length && underlying(actual.element) == VT_C_STRING &&
@@ -2806,6 +2814,18 @@ static bool ends_expression(int next) {
 
 static VValue parse_function_literal(VParser *p, int at, VType expected);
 
+/* Count leading brackets only when the innermost literal is untyped []. */
+static unsigned empty_array_depth(VLexer lex) {
+    unsigned depth = 0;
+    while (lex.token.kind == '[') {
+        v_advance(&lex);
+        depth++;
+    }
+    if (!depth || lex.token.kind != ']') return 0;
+    v_advance(&lex);
+    return lex.token.kind == ']' || lex.token.kind == ',' ? depth : 0;
+}
+
 static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     if (kind(p) == '|' || kind(p) == V_OR) {
         VType type = option_type(expected) ? record_of(expected)->fields[0].type : expected;
@@ -2815,14 +2835,15 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
         VType item = option_type(expected) ? record_of(expected)->fields[0].type : expected;
         if (map_type(item)) return map_literal(p, item);
     }
-    if (array_type(expected) && !array_of(expected).length && kind(p) == '[' && peek(p) == ']') {
+    VType empty_type = option_type(expected) ? record_of(expected)->fields[0].type : expected;
+    if (array_type(empty_type) && !array_of(empty_type).length && kind(p) == '[' && peek(p) == ']') {
         VLexer after = p->lex;
         v_advance(&after);
         int at = after.token.line;
         v_advance(&after);
         if (after.token.line != at || !type_starts(after.token.kind)) {
             p->lex = after;
-            return empty_array(p, expected);
+            return empty_array(p, empty_type);
         }
     }
     if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("nil")) &&
@@ -2830,6 +2851,12 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
          (c_pointer(expected) && v_is_c_file(p->program->files[p->file].path)))) {
         v_advance(&p->lex);
         return constant(p, VT_NIL, 0);
+    }
+    if (array_type(expected) && kind(p) == '[' && peek(p) == '[' && empty_array_depth(p->lex)) {
+        enter(p);
+        VValue value = array_literal(p, expected);
+        p->depth--;
+        return value;
     }
     if (kind(p) == '[' && alias_type(expected) && array_type(expected) && array_of(expected).length) {
         VLexer after = p->lex;
@@ -5907,7 +5934,9 @@ static VValue cast_operand(VParser *p, VType type) {
         v_advance(&p->lex);
         return constant(p, VT_NIL, 0);
     }
-    if (array_type(type) && kind(p) == '[' && peek(p) != ']') {
+    if (array_type(type) && kind(p) == '[' && peek(p) == ']')
+        return typed_expression(p, 1, type);
+    if (array_type(type) && kind(p) == '[') {
         VLexer after = p->lex;
         if (v_skip_group(&after, '[')) {
             if (after.token.kind == '!') v_advance(&after);
@@ -7315,6 +7344,8 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, int at) {
             path.field.type = VT_BYTE;
             break;
         }
+        if (p->unsafe && array_type(path.base.type) && !array_of(path.base.type).length)
+            path.base.type = VT_ARRAY_VIEW;
         if (!record_type(path.base.type))
             cf_die(member.line, "V: address-taking requires an inline struct field");
         const VRecord *owner = select_field(record_of(path.base.type), member, &path.field);
@@ -8271,7 +8302,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
-            if (method < 0 && array_type(value.type) && array_of(value.type).element == VT_STRING &&
+            if (method < 0 && array_type(value.type) && underlying(array_of(value.type).element) == VT_STRING &&
                 cf_str_eq(member.text, CF_STR_LIT("join"))) {
                 method = find_method(p, value, member, false);
                 if (method < 0) {
@@ -9567,6 +9598,9 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
                 (array_type(type) || array_type(target) || map_type(type) ||
                  underlying(type) == VT_STRING || underlying(target) == VT_STRING)) {
                 type = VT_INT;
+            } else if (read && (array_type(type) || array_type(target)) &&
+                       select_field(record_of(VT_ARRAY_VIEW), member, &field)) {
+                type = field.type;
             } else if (array_type(type) && cf_str_eq(member.text, CF_STR_LIT("flags"))) {
                 type = array_flags_type;
             } else {
@@ -9592,7 +9626,7 @@ static bool array_append_start(const VParser *p) {
     if (kind(p) != V_NAME) return false;
     VLexer after = p->lex;
     v_advance(&after);
-    if (after.token.kind != V_SHL && after.token.kind != '.' && after.token.kind != '[') return false;
+    if (after.token.kind != V_SHL && after.token.kind != '.' && after.token.kind != '[' && after.token.kind != '?') return false;
     if (after.token.kind != V_SHL && find_local(p, token(p).text) < 0) return false;
     VType type = path_value_type(p, local_or_global_type(p, token(p)), &after, true);
     if (after.token.kind == '?' && option_type(type)) {
@@ -10328,7 +10362,7 @@ static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOpe
 
 static VValue prepend_array(VParser *p, VValue array, int at) {
     array = array_method_binding(p, array, "prepend", at);
-    VValue item = array_growth_argument(p, array_of(array.type).element, at);
+    VValue item = array_method_item(p, array_of(array.type).element, at);
     expect(p, ')', "')' after prepend argument");
     extend_array_binding(p, array, item, array_binding_owner(p, array), true, at);
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
@@ -10360,7 +10394,40 @@ static void append_map_array(VParser *p, VValue map, int at) {
     update_map_path(p, map, key, rhs, oper, 0);
 }
 
+static void append_optional_array(VParser *p, VValue option, int at) {
+    VValue source = checked_option(p, option, at, false, false);
+    expect(p, V_SHL, "'<<' after optional array");
+    VValue item = array_append_item(p, source.type, at);
+    VValue owner = application_allocations(p, at);
+    VValue binding = new_array_binding(p, source, owner);
+    extend_array_binding(p, binding, item, owner, false, at);
+    store_field(p, option, &record_of(option.type)->fields[0], binding);
+}
+
 static void append_array_path(VParser *p, VValue base, int at) {
+    /* The RHS can rebind a pointer along a selector chain. Resolve those
+     * fields after evaluating the item, leaving indexed paths in source order. */
+    VLexer path = p->lex, end = {0};
+    VValue prepared = {0};
+    if (kind(p) == '.') {
+        VLexer rhs = path;
+        while (rhs.token.kind == '.') {
+            v_advance(&rhs);
+            if (!word_token(rhs.token)) break;
+            v_advance(&rhs);
+        }
+        if (rhs.token.kind == V_SHL) {
+            VLexer check = path;
+            VType type = path_value_type(p, base.type, &check, true);
+            if (array_type(type) && check.token.kind == V_SHL) {
+                p->lex = rhs;
+                v_advance(&p->lex);
+                prepared = array_append_item(p, type, at);
+                end = p->lex;
+                p->lex = path;
+            }
+        }
+    }
     for (;;) {
         if (take(p, '[')) {
             if (map_type(base.type)) {
@@ -10380,21 +10447,15 @@ static void append_array_path(VParser *p, VValue base, int at) {
         if (!take(p, '.')) cf_die(at, "V: cannot append to borrowed array storage");
         VField field = mutable_field(p, &base, expect_member_name(p, "an array field name"));
         if (option_type(field.type) && take(p, '?')) {
-            VValue option = load_field(p, base, &field);
-            VValue source = checked_option(p, option, at, false, false);
-            expect(p, V_SHL, "'<<' after optional array");
-            VValue item = array_append_item(p, source.type, at);
-            VValue owner = application_allocations(p, at);
-            VValue binding = new_array_binding(p, source, owner);
-            extend_array_binding(p, binding, item, owner, false, at);
-            store_field(p, option, &record_of(option.type)->fields[0], binding);
+            append_optional_array(p, load_field(p, base, &field), at);
             return;
         }
         if (take(p, V_SHL)) {
             if (array_of(field.type).length) cf_die(at, "V: cannot append to a fixed array");
             if (!field.array_binding) cf_die(at, "V: cannot append to borrowed array storage");
             VValue binding = record_at(p, base, field.type, field.offset);
-            VValue item = array_growth_argument(p, array_of(binding.type).element, at);
+            VValue item = prepared.type ? prepared : array_growth_argument(p, array_of(binding.type).element, at);
+            if (prepared.type) p->lex = end;
             extend_array_binding(p, binding, item, array_binding_owner(p, binding), false, at);
             return;
         }
@@ -10409,6 +10470,10 @@ static void append_array_statement(VParser *p) {
     VType map = local ? map_pointer_target(local->type) : VT_VOID;
     if (local && !map && !local->mutable && !shared_field_path(local->type, p->lex, NULL))
         cf_die(name.line, "V: cannot append to immutable '%.*s'", CF_STR_FMT(name.text));
+    if (local && option_type(local->type) && take(p, '?')) {
+        append_optional_array(p, local_value(p, index), name.line);
+        return;
+    }
     if (local && (kind(p) == '.' || kind(p) == '[')) {
         VValue base = local_value(p, index);
         if (map) {

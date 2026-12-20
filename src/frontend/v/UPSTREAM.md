@@ -428,7 +428,38 @@ fn main() {
 }
 ```
 
-## CFabric layout differences on macOS ARM64
+## CFabric array compatibility on macOS ARM64
+
+### Appending a struct can copy nested array storage
+
+Both V backends at `cab2e7f328` print `2`. CFabric prints `1` because
+transferring the appended struct to the destination's allocation owner
+can copy its child array. V preserves the shared backing in this case.
+
+Related test `arrays/array_append_last_use_nested_test.v`.
+
+```v
+struct Node {
+mut:
+	n int
+	children []Node
+}
+
+fn main() {
+	mut value := Node{children: [Node{n: 1}]}
+	mut out := []Node{}
+	out << value
+	value.children[0].n = 2
+	println(out[0].children[0].n)
+}
+```
+
+### Appending through a rebound field
+
+The right side of `outer.child.cmd_buf << replace_child(mut outer, second).bytes()`
+can replace `outer.child`. Both V backends append to the new child in
+`builtin_arrays/array_append_string_bytes_test.v`. CFabric previously
+appended to the original child and now matches V on that test.
 
 ### Dropping elements exposes the difference in default integer width
 
