@@ -339,6 +339,8 @@ static void set(Lower *l, Binding b, Value v) {
     if (b.live != WIRE_NONE) write_slot(b.live, num(1));
 }
 
+static Wire constant_array(Lower *l, Type t, const RsExpr *e);
+
 #include "lower_numeric.inc"
 #include "lower_calls.inc"
 #include "lower_expr.inc"
@@ -372,8 +374,12 @@ static void assignment(Lower *l, const RsStmt *s) {
     unsigned off = 0;
     if (s->u.assign_s.is_deref) {
         Value ptr = expression(l, s->u.assign_s.deref_target);
-        if (ptr.type.kind != RS_TY_PTR) cf_micro_diag_error_at(s->span.line, s->span.col, "expected pointer");
-        t = element(l, ptr.type);
+        if (ptr.type.kind == RS_TY_TUPLE) {
+            t = ptr.type;
+        } else {
+            if (ptr.type.kind != RS_TY_PTR) cf_micro_diag_error_at(s->span.line, s->span.col, "expected pointer");
+            t = element(l, ptr.type);
+        }
         addr = ptr.w;
     } else if (indirect) {
         addr = get(b).w;
@@ -438,27 +444,46 @@ static void assignment(Lower *l, const RsStmt *s) {
     else set(l, b, v);
 }
 
+static bool flatten_int_items(const RsExpr *e, unsigned bytes, bool big_endian,
+                              char *buf, size_t *index, size_t limit) {
+    if (e->kind == RS_EXPR_INT) {
+        if (*index >= limit) return false;
+        uint64_t x = e->u.int_lit.val;
+        char *dst = buf + (*index) * bytes;
+        for (unsigned j = 0; j < bytes; j++) {
+            unsigned k = big_endian ? bytes - j - 1 : j;
+            dst[j] = (char)(x >> (8 * k));
+        }
+        (*index)++;
+        return true;
+    }
+    if (e->kind != RS_EXPR_ARRAY_LIT) return false;
+    for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
+        if (!flatten_int_items(e->u.array_lit.elems.items[i], bytes, big_endian,
+                               buf, index, limit))
+            return false;
+    return true;
+}
+
 /* Immutable integer tables can be addressed directly in the literal pool.
  * Encode in target byte order and keep the backing storage naturally aligned. */
 static Wire constant_array(Lower *l, Type t, const RsExpr *e) {
-    if (e->kind != RS_EXPR_ARRAY_LIT || t.kind != RS_TY_ARRAY || t.len < 8 ||
-        t.len != e->array_len || t.elem < RS_TY_I8 || t.elem > RS_TY_USIZE ||
+    if (e->kind != RS_EXPR_ARRAY_LIT || t.kind != RS_TY_ARRAY ||
+        t.elem < RS_TY_I8 || t.elem > RS_TY_USIZE ||
         (g_cf.cli_flags & CLI_VERILOG)) return WIRE_NONE;
-    const RsExprList *items = &e->u.array_lit.elems;
-    for (size_t i = 0; i < t.len; i++)
-        if (items->items[i]->kind != RS_EXPR_INT) return WIRE_NONE;
+    bool nested = e->u.array_lit.elems.count > 0 &&
+                  e->u.array_lit.elems.items[0]->kind == RS_EXPR_ARRAY_LIT;
+    if (t.len < 8 && !nested) return WIRE_NONE;
+    if (!nested && t.len != e->array_len) return WIRE_NONE;
     unsigned bytes = layout(l, element(l, t)).size;
     unsigned pad = (0u - g_cf.str_used) & (bytes - 1);
     uint32_t start = cf_reserve_literal(pad + (size_t)bytes * t.len);
     char *buf = g_cf.str_pool + start;
     memset(buf, 0, pad);
-    for (size_t i = 0; i < t.len; i++) {
-        uint64_t x = items->items[i]->u.int_lit.val;
-        for (unsigned j = 0; j < bytes; j++) {
-            unsigned k = cf_target_big_endian() ? bytes - j - 1 : j;
-            buf[pad + i * bytes + j] = x >> (8 * k);
-        }
-    }
+    size_t index = 0;
+    if (!flatten_int_items(e, bytes, cf_target_big_endian(), buf + pad, &index, t.len) ||
+        index != t.len)
+        return WIRE_NONE;
     return node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, start + pad);
 }
 

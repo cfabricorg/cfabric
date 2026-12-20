@@ -2542,6 +2542,40 @@ def test_capturing_option_result_combinators():
     """, expect_out="15 10 12 1 15 10 5 15 7")
 
 
+def test_impl_iterator_2d_tables_and_matches_alternation():
+    run_rs("""
+        static TABLE: [[u8; 3]; 2] = [[1, 2, 3], [4, 5, 6]];
+        enum E { A, B }
+        fn f(a: E, b: E) -> i32 {
+            use E::{A, B};
+            let v = if matches!((a, b), (E::A, E::A) | (E::B, E::A)) { 1 } else { 0 };
+            if matches!(a, A) { 10 + v } else { 20 + v }
+        }
+        fn letters(s: &str) -> impl Iterator<Item = (usize, u32)> {
+            s.char_indices()
+        }
+        fn generic_iter<I: Iterator<Item = (usize, u32)>>(iter: I) -> i32 {
+            0
+        }
+        fn passthrough(s: &str) -> impl Iterator<Item = (usize, u32)> {
+            let it = s.char_indices();
+            it
+        }
+        fn compile_iter_param(iter: impl Iterator<Item = (usize, u32)>) -> impl Iterator<Item = (usize, u32)> {
+            iter.map(|(i, c)| (i, c + 1))
+        }
+        fn main() -> i32 {
+            let mut it = letters(b"AB");
+            let a = it.next().unwrap();
+            let b = it.next().unwrap();
+            let mut once_it = once(5);
+            println!("{} {} {} {} {} {}", TABLE[1][2], f(E::A, E::A), f(E::A, E::B),
+                a.0, b.0, once_it.next().unwrap());
+            0
+        }
+    """, expect_out="6 11 10 0 1 5")
+
+
 def test_generic_trait_impl_and_box_from_raw():
     run_rs("""
         use core::marker::PhantomData;
@@ -2697,6 +2731,7 @@ def main():
     test_option_combinators_and_contextual_return()
     test_option_result_full_combinators()
     test_capturing_option_result_combinators()
+    test_impl_iterator_2d_tables_and_matches_alternation()
     test_generic_trait_impl_and_box_from_raw()
     test_char_indices_and_iterator_adapters()
     test_unsafe_expression_blocks()

@@ -110,6 +110,15 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         break;
     case RS_EXPR_VAR: {
         if (e->constant) break;
+        bool is_fn = false;
+        for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+            if (ctx->mod->fns[fi].name_len == e->u.var.len &&
+                memcmp(ctx->mod->fns[fi].name, e->u.var.name, e->u.var.len) == 0) {
+                is_fn = true;
+                break;
+            }
+        }
+        if (is_fn) break;
         RsBorrowSlot *slot = &ctx->slots[e->binding];
         check_live(slot, e->u.var.name, e->u.var.len, e->span);
         if (consume && !slot->is_copy) {

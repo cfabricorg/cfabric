@@ -271,6 +271,7 @@ struct RsExpr {
     RsTypeKind elem_type;
     int elem_struct_id;
     size_t array_len;
+    size_t array_inner_len; /* flattened 2-D array row width */
     union {
         struct { uint64_t val; RsTypeKind suffix; } int_lit;
         struct { double val; RsTypeKind suffix; } float_lit;
@@ -476,6 +477,10 @@ typedef struct {
     size_t name_len;
     RsTypeKind type;
     int struct_id;
+    RsTypeKind elem_type;
+    int elem_struct_id;
+    size_t array_len;
+    size_t array_inner_len;
     RsExpr *value;
     RsSpan span;
 } RsConstDef;
@@ -538,7 +543,9 @@ typedef enum {
     RS_ITER_MAP,
     RS_ITER_FILTER_MAP,
     RS_ITER_SCAN,
-    RS_ITER_CHAIN
+    RS_ITER_CHAIN,
+    RS_ITER_ONCE,
+    RS_ITER_ABSTRACT
 } RsIterKind;
 
 typedef struct {
@@ -641,6 +648,15 @@ typedef struct {
 } RsTraitImpl;
 
 typedef struct {
+    const char *alias;
+    size_t alias_len;
+    const char *variant;
+    size_t variant_len;
+    const char *enum_hint;
+    size_t enum_hint_len;
+} RsLocalImport;
+
+typedef struct {
     RsArena arena;
     RsConstDef *consts;
     size_t const_count;
@@ -669,6 +685,9 @@ typedef struct {
     RsTraitImpl *trait_impls;
     size_t trait_impl_count;
     size_t trait_impl_cap;
+    RsLocalImport *local_imports;
+    size_t local_import_count;
+    size_t local_import_cap;
     RsIterDef *iters;
     size_t iter_count;
     size_t iter_cap;
@@ -704,6 +723,7 @@ int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool 
 int rs_intern_dyn(RsModule *mod, const char *trait_name, size_t trait_len, bool is_mut);
 int rs_intern_generic_struct1(RsModule *mod, int tpl_sid, RsTypeKind arg,
                               int arg_sid, RsSpan span);
+int rs_intern_abstract_iter(RsModule *mod, RsTypeKind item_type, int item_sid);
 void rs_ast_dump(const RsModule *mod, FILE *out);
 
 /* Lexer (lex.c) */

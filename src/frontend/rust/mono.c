@@ -306,6 +306,7 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
     inst.param_count = tpl->param_count;
     inst.attrs = tpl->attrs;
     inst.span = tpl->span;
+    inst.inferred_ret = tpl->inferred_ret;
     if (tpl->param_count > 0) {
         inst.params = (RsParam *)rs_alloc(&mod->arena, tpl->param_count * sizeof(RsParam));
         for (size_t i = 0; i < tpl->param_count; i++) {
@@ -538,6 +539,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.param_count = tpl->param_count;
                     inst.attrs = tpl->attrs;
                     inst.span = tpl->span;
+                    inst.inferred_ret = tpl->inferred_ret;
                     inst.params = (RsParam *)rs_alloc(&ctx->mod->arena, (tpl->param_count + 16) * sizeof(RsParam));
                     size_t extra_caps = 0;
                     RsParam caps[16];
@@ -798,6 +800,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.param_count = tpl->param_count;
                     inst.attrs = tpl->attrs;
                     inst.span = tpl->span;
+                    inst.inferred_ret = tpl->inferred_ret;
                     inst.params = (RsParam *)rs_alloc(&ctx->mod->arena,
                                                       (tpl->param_count + extra_caps) * sizeof(RsParam));
                     for (size_t i = 0; i < tpl->param_count; i++) {

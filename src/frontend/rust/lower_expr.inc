@@ -702,8 +702,20 @@ static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base) {
         ITER_SET(iter_next_option(l, def->base2, base2));
         mark(have);
         ITER_SET(n1);
+    } else if (def->kind == RS_ITER_ONCE) {
+        Wire flags = load(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0);
+        unsigned fresh = label();
+        branch(OP_BRZ, op2(OP_AND, flags, num(ITER_FLAG_DONE)), fresh);
+        ITER_SET(iter_option(l, def->option_enum, false, unit()));
+        mark(fresh);
+        store(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0,
+              op2(OP_OR, flags, num(ITER_FLAG_DONE)));
+        Type it = type(def->item_type, def->item_sid);
+        Value item = iter_load_value(l, iter_base, ITER_OFF_STATE, it);
+        ITER_SET(iter_option(l, def->option_enum, true, item));
     } else {
-        cf_micro_diag_error_at(l->span.line, l->span.col, "invalid iterator kind");
+        cf_micro_diag_error_at(l->span.line, l->span.col,
+                               "iterator has no concrete runtime implementation");
     }
     mark(end);
 #undef ITER_SET
@@ -817,6 +829,17 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
         store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_SECOND), 0, second.w);
         return value(rt, dest);
     }
+    return value(rt, dest);
+}
+
+static Value iter_once(Lower *l, const RsExpr *e) {
+    Type rt = type(RS_TY_STRUCT, e->struct_id);
+    const RsIterDef *def = &l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1];
+    Wire dest = frame(l, rt);
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
+    Value val = expression(l, e->u.call.args.items[0]);
+    Type it = type(def->item_type, def->item_sid);
+    iter_store_value(l, dest, ITER_OFF_STATE, it, convert(l, it, val));
     return value(rt, dest);
 }
 
@@ -1300,7 +1323,9 @@ static Value expression(Lower *l, const RsExpr *e) {
         unsigned i = e->constant - 1;
         if (l->evaluating[i]) cf_micro_diag_error_at(e->span.line, e->span.col, "cyclic constant");
         l->evaluating[i] = true;
-        Value v = typed_expr(l, l->mod->consts[i].value, t);
+        const RsExpr *cv = l->mod->consts[i].value;
+        Wire table = t.kind == RS_TY_ARRAY ? constant_array(l, t, cv) : WIRE_NONE;
+        Value v = table != WIRE_NONE ? value(t, table) : typed_expr(l, cv, t);
         l->evaluating[i] = false;
         return v;
     }
@@ -1343,6 +1368,7 @@ static Value expression(Lower *l, const RsExpr *e) {
         Value v = expression(l, e->u.unary.operand);
         if (e->u.unary.op == RS_UN_DEREF) {
             if (v.type.kind == RS_TY_SLICE) return v;
+            if (v.type.kind == RS_TY_TUPLE) return v;
             if (v.type.kind != RS_TY_PTR)
                 cf_micro_diag_error_at(e->span.line, e->span.col, "expected pointer");
             return fetch(l, t, v.w, 0);
@@ -1383,6 +1409,9 @@ static Value expression(Lower *l, const RsExpr *e) {
     }
     case RS_EXPR_CAST: return typed_expr(l, e->u.cast.expr, t);
     case RS_EXPR_CALL:
+        if (!e->callee && e->u.call.name_len == 4 &&
+            memcmp(e->u.call.name, "once", 4) == 0 && e->u.call.args.count == 1)
+            return iter_once(l, e);
         return e->callee ? invoke(l, e->callee, NULL, &e->u.call.args) : fixed_point(l, e);
     case RS_EXPR_PRINTLN: return print_expr(l, e);
     case RS_EXPR_IF: return conditional(l, e, t);
@@ -1414,7 +1443,16 @@ static Value expression(Lower *l, const RsExpr *e) {
         Value base = expression(l, e->u.index.base);
         Wire i = e->u.index.index ? expression(l, e->u.index.index).w : num(0);
         Type el = element(l, base.type);
-        Wire addr = indexed(l, base.w, el, i);
+        bool flat_row = e->u.index.base->array_inner_len > 0 &&
+                        base.type.kind == RS_TY_ARRAY;
+        Wire addr;
+        if (flat_row) {
+            unsigned stride = layout(l, el).size * (unsigned)e->u.index.base->array_inner_len;
+            addr = op2(OP_ADD, base.w, op2(OP_MUL, i, num(stride)));
+        } else {
+            addr = indexed(l, base.w, el, i);
+        }
+        if (!e->u.index.is_range && flat_row) return value(t, addr);
         if (!e->u.index.is_range) return fetch(l, el, addr, 0);
         Wire hi = e->u.index.hi ? expression(l, e->u.index.hi).w :
                   base.type.kind == RS_TY_SLICE ? base.hi : num(base.type.len);

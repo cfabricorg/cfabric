@@ -77,6 +77,7 @@ void rs_module_free(RsModule *mod) {
     free(mod->dyns);
     free(mod->traits);
     free(mod->trait_impls);
+    free(mod->local_imports);
     free(mod->iters);
     free(mod->fns);
     memset(mod, 0, sizeof(*mod));

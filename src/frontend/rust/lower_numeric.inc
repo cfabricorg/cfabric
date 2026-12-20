@@ -104,6 +104,17 @@ static Value convert(Lower *l, Type t, Value v) {
     if (t.kind == RS_TY_PTR && from.kind == RS_TY_SLICE) {
         return value(t, v.w);
     }
+    if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_STRUCT &&
+        t.id >= 0 && (size_t)t.id < l->mod->struct_count &&
+        from.id >= 0 && (size_t)from.id < l->mod->struct_count &&
+        l->mod->structs[t.id].iter_def > 0 && l->mod->structs[from.id].iter_def > 0) {
+        int td = l->mod->structs[t.id].iter_def - 1;
+        int fd = l->mod->structs[from.id].iter_def - 1;
+        if ((size_t)td < l->mod->iter_count && (size_t)fd < l->mod->iter_count &&
+            (l->mod->iters[td].kind == RS_ITER_ABSTRACT ||
+             l->mod->iters[fd].kind == RS_ITER_ABSTRACT))
+            return (Value){t, v.w, v.hi};
+    }
     if (record(l, t) || record(l, from) || t.kind == RS_TY_SLICE || from.kind == RS_TY_SLICE) {
         if (t.kind != from.kind || (t.kind != RS_TY_ARRAY && t.id != from.id) ||
             (t.kind == RS_TY_ARRAY && (t.len != from.len || t.elem != from.elem ||

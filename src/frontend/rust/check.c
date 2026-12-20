@@ -229,6 +229,22 @@ static int push_iter_type(RsModule *mod, RsIterDef def) {
     return sid;
 }
 
+int rs_intern_abstract_iter(RsModule *mod, RsTypeKind item_type, int item_sid) {
+    for (size_t i = 0; i < mod->iter_count; i++) {
+        RsIterDef *d = &mod->iters[i];
+        if (d->kind == RS_ITER_ABSTRACT && d->item_type == item_type &&
+            d->item_sid == item_sid)
+            return d->struct_id;
+    }
+    RsIterDef def;
+    memset(&def, 0, sizeof(def));
+    def.kind = RS_ITER_ABSTRACT;
+    def.item_type = item_type;
+    def.item_sid = item_sid;
+    def.option_enum = iter_option_enum(mod, item_type, item_sid);
+    return push_iter_type(mod, def);
+}
+
 static int iter_def_of(const RsModule *mod, int sid) {
     if (sid < 0 || (size_t)sid >= mod->struct_count) return -1;
     int id = mod->structs[sid].iter_def;
@@ -625,9 +641,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (!s) {
             int cid = rs_find_const(ctx->mod, e->u.var.name, e->u.var.len);
             if (cid >= 0) {
+                const RsConstDef *cd = &ctx->mod->consts[cid];
                 e->constant = cid + 1;
-                e->type = ctx->mod->consts[cid].type;
-                e->struct_id = ctx->mod->consts[cid].struct_id;
+                e->type = cd->type;
+                e->struct_id = cd->struct_id;
+                e->elem_type = cd->elem_type;
+                e->elem_struct_id = cd->elem_struct_id;
+                e->array_len = cd->array_len;
+                e->array_inner_len = cd->array_inner_len;
                 break;
             }
             if ((e->u.var.len == 15 &&
@@ -656,6 +677,53 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     break;
                 }
             }
+            int found_eid = -1, found_vid = -1;
+            for (size_t li = 0; li < ctx->mod->local_import_count; li++) {
+                const RsLocalImport *imp = &ctx->mod->local_imports[li];
+                if (imp->alias_len != e->u.var.len ||
+                    memcmp(imp->alias, e->u.var.name, e->u.var.len) != 0)
+                    continue;
+                for (size_t ei = 0; ei < ctx->mod->enum_count; ei++) {
+                    const RsEnumDef *ed = &ctx->mod->enums[ei];
+                    bool hint_ok = ed->name_len >= imp->enum_hint_len &&
+                        memcmp(ed->name + ed->name_len - imp->enum_hint_len,
+                               imp->enum_hint, imp->enum_hint_len) == 0;
+                    if (!hint_ok) continue;
+                    int vid = rs_find_enum_variant(ed, imp->variant, imp->variant_len);
+                    if (vid >= 0) {
+                        found_eid = (int)ei;
+                        found_vid = vid;
+                        break;
+                    }
+                }
+                if (found_eid >= 0) break;
+            }
+            if (found_eid < 0) {
+                for (size_t ei = 0; ei < ctx->mod->enum_count; ei++) {
+                    int vid = rs_find_enum_variant(&ctx->mod->enums[ei],
+                                                   e->u.var.name, e->u.var.len);
+                    if (vid >= 0) {
+                        if (found_eid >= 0 && found_eid != (int)ei) {
+                            found_eid = -2;
+                            break;
+                        }
+                        found_eid = (int)ei;
+                        found_vid = vid;
+                    }
+                }
+            }
+            if (found_eid >= 0) {
+                const RsEnumDef *ed = &ctx->mod->enums[found_eid];
+                e->kind = RS_EXPR_PATH;
+                e->u.path.type_name = ed->name;
+                e->u.path.type_len = ed->name_len;
+                e->u.path.member = ed->variants[found_vid].name;
+                e->u.path.member_len = ed->variants[found_vid].name_len;
+                e->u.path.is_call = false;
+                e->type = RS_TY_ENUM;
+                e->struct_id = found_eid;
+                break;
+            }
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "undefined variable '%.*s'",
                                    (int)e->u.var.len, e->u.var.name);
@@ -682,8 +750,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->u.unary.op == RS_UN_DEREF)) {
             const char *m = (e->u.unary.op == RS_UN_NEG) ? "neg" : "deref";
             const RsFn *fn = find_op_fn(ctx, e->u.unary.operand->struct_id, m, 1);
-            if (!desugar_op_call(ctx, e, fn, e->u.unary.operand, NULL))
+            if (!desugar_op_call(ctx, e, fn, e->u.unary.operand, NULL)) {
                 e->type = e->u.unary.operand->type;
+                e->struct_id = e->u.unary.operand->struct_id;
+            }
+        } else if (e->u.unary.op == RS_UN_DEREF &&
+                   e->u.unary.operand->type == RS_TY_TUPLE) {
+            e->type = e->u.unary.operand->type;
+            e->struct_id = e->u.unary.operand->struct_id;
         } else {
             e->type = e->u.unary.operand->type;
         }
@@ -741,6 +815,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         const RsFn *fn = find_fn(ctx->mod, e->u.call.name, e->u.call.name_len);
         if (fn) {
+            if (fn->inferred_ret && !fn->checked)
+                check_fn_once(ctx->mod, (RsFn *)fn);
             if (e->u.call.args.count != fn->param_count) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
                                        "function '%.*s' expects %zu argument(s), got %zu",
@@ -758,6 +834,18 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->callee = fn;
             e->type = fn->ret_type;
             e->struct_id = fn->ret_struct_id;
+        } else if (e->u.call.name_len == 4 &&
+                   memcmp(e->u.call.name, "once", 4) == 0 &&
+                   e->u.call.args.count == 1) {
+            const RsExpr *arg = e->u.call.args.items[0];
+            RsIterDef def;
+            memset(&def, 0, sizeof(def));
+            def.kind = RS_ITER_ONCE;
+            def.item_type = arg->type;
+            def.item_sid = arg->struct_id;
+            def.option_enum = iter_option_enum(ctx->mod, def.item_type, def.item_sid);
+            e->type = RS_TY_STRUCT;
+            e->struct_id = push_iter_type(ctx->mod, def);
         } else if (e->u.call.name_len == 16 &&
                    memcmp(e->u.call.name, "__cf_alloc_bytes", 16) == 0) {
             e->type = RS_TY_PTR;
@@ -1071,11 +1159,20 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "indexing non-array/slice value");
         }
+        bool row_of_2d = base_ty == RS_TY_ARRAY &&
+                         e->u.index.base->array_inner_len > 0;
         if (e->u.index.is_range) {
             e->type = RS_TY_SLICE;
             e->elem_type = base_ety;
             e->elem_struct_id = base_esid;
             e->struct_id = rs_intern_slice(ctx->mod, e->elem_type, e->elem_struct_id, false);
+        } else if (row_of_2d) {
+            e->type = RS_TY_ARRAY;
+            e->elem_type = base_ety;
+            e->elem_struct_id = base_esid;
+            e->array_len = e->u.index.base->array_inner_len;
+            e->array_inner_len = 0;
+            e->struct_id = -1;
         } else {
             e->type = base_ety;
             e->struct_id = base_esid;
@@ -1227,9 +1324,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                               (int)e->u.path.member_len, e->u.path.member);
             int cid = (cn > 0) ? rs_find_const(ctx->mod, cbuf, (size_t)cn) : -1;
             if (cid >= 0) {
+                const RsConstDef *cd = &ctx->mod->consts[cid];
                 e->constant = cid + 1;
-                e->type = ctx->mod->consts[cid].type;
-                e->struct_id = ctx->mod->consts[cid].struct_id;
+                e->type = cd->type;
+                e->struct_id = cd->struct_id;
+                e->elem_type = cd->elem_type;
+                e->elem_struct_id = cd->elem_struct_id;
+                e->array_len = cd->array_len;
+                e->array_inner_len = cd->array_inner_len;
                 break;
             }
             if ((e->u.path.member_len == 3 && memcmp(e->u.path.member, "MIN", 3) == 0) ||
@@ -2292,6 +2394,10 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
         if (s->u.assign_s.is_deref) {
             RsExpr *ptr = s->u.assign_s.deref_target;
             check_expr(ctx, ptr);
+            if (ptr->type == RS_TY_TUPLE) {
+                check_expr(ctx, s->u.assign_s.value);
+                break;
+            }
             if (ptr->type != RS_TY_PTR || !ctx->mod->ptrs[ptr->struct_id].is_mut)
                 cf_micro_diag_error_at(s->span.line, s->span.col, "expected mutable pointer");
             check_expr(ctx, s->u.assign_s.value);
