@@ -180,3 +180,32 @@ fn test_assign_through_option_payload() {
 	a?[1] = 9
 	assert a? == [3, 9]
 }
+
+struct OptionalLink {
+	next ?&OptionalLink
+}
+
+fn missing_pointer[T](value T) bool {
+	$if T.indirections != 0 {
+		return value == unsafe { nil }
+	}
+	return false
+}
+
+fn test_optional_pointer_presence() {
+	absent := OptionalLink{}
+	zero := OptionalLink{next: 0}
+	assert missing_pointer(absent.next)
+	assert !missing_pointer(zero.next)
+	assert zero.next != none
+	assert unsafe { nil } != zero.next
+	assert typeof(zero.next).indirections == 1
+}
+
+fn has_error(e IError) bool {
+	return e !is none
+}
+
+fn test_error_presence() {
+	assert has_error(error('failed'))
+}

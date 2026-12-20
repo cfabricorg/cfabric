@@ -274,6 +274,8 @@ static bool comptime_implements(VParser *p, VType type, VType interface) {
 }
 
 static unsigned pointer_depth(VType type) {
+    if (option_type(type)) type = record_of(type)->fields[0].type;
+    if (result_type(type)) type = result_payload_type(type);
     unsigned depth = 0;
     while (pointer_type(type)) {
         const VPointerType *pointer = &pointer_types.data[underlying(type) - VT_POINTER_BASE];

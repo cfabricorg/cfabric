@@ -428,6 +428,28 @@ fn main() {
 }
 ```
 
+## Optional pointers on V `cab2e7f328`
+
+Both V backends distinguish an absent `?&Tag` from a present pointer
+whose address is zero. Comparing with `unsafe { nil }` tests absence.
+CFabric previously rejected the zero initializer and ignored the pointer
+depth in `$if T.indirections != 0`. It now matches both backends.
+
+```v
+struct Tag {
+	child ?&Tag
+}
+fn main() {
+	t := Tag{child: 0}
+	println(t.child == none)
+	println(t.child == unsafe { nil })
+}
+```
+
+All three print `false` twice. With `Tag{}` both comparisons are true.
+Related tests are `options/option_ptr_zero_test.v` and
+`options/option_generic_method_ret_ptr_none_assert_test.v`.
+
 ## CFabric array compatibility on macOS ARM64
 
 ### Appending a struct can copy nested array storage

@@ -1835,6 +1835,8 @@ static VValue pack_option(VParser *p, VType type, VValue payload, int at) {
         return value;
     }
     bool present = payload.type != VT_NONE;
+    /* A literal zero initializes a present null pointer, not an absent option. */
+    if (pointer_type(field->type) && is_int_zero(payload)) payload.type = VT_NIL;
     if (present) payload = coerce(p, field->type, payload, at, false);
     VValue value = new_record(p, type);
     store_field(p, value, &sum_tag_field, constant(p, VT_INT, present));
@@ -6199,6 +6201,8 @@ static VValue type_name_value(VParser *p, VType type, int at);
 static VValue display_type_name(VParser *p, VType type, int at);
 static uint32_t v_type_size(VParser *p, VType type, int at);
 
+static unsigned pointer_depth(VType type);
+
 static VType reflected_type_argument(VParser *p) {
     expect(p, '[', "'[' before reflected type");
     VType type = parse_type(p);
@@ -6216,6 +6220,7 @@ static VValue reflected_property(VParser *p, VType type, VToken property) {
     }
     if (cf_str_eq(name, CF_STR_LIT("name"))) return type_name_value(p, type, property.line);
     if (cf_str_eq(name, CF_STR_LIT("idx")) || cf_str_eq(name, CF_STR_LIT("typ"))) return constant(p, VT_INT, type);
+    if (cf_str_eq(name, CF_STR_LIT("indirections"))) return constant(p, VT_INT, pointer_depth(type));
     if (cf_str_eq(name, CF_STR_LIT("unaliased_typ"))) return constant(p, VT_INT, underlying(type));
     if (cf_str_eq(name, CF_STR_LIT("size"))) return constant(p, VT_INT, v_type_size(p, type, property.line));
     if (array_type(type) && cf_str_eq(name, CF_STR_LIT("element_type")))
@@ -9116,6 +9121,12 @@ static VValue expression(VParser *p, int min_prec) {
             lhs = (VValue){.type = VT_VOID, .wire = WIRE_NONE};
             continue;
         }
+        if ((tok.kind == V_IS || tok.kind == V_NOT_IS) && underlying(lhs.type) == VT_ERROR &&
+            kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("none"))) {
+            v_advance(&p->lex);
+            lhs = compare(p, tok.kind == V_IS ? CC_EQ : CC_NE, lhs, constant(p, VT_ERROR, 0));
+            continue;
+        }
         if (tok.kind == V_IS || tok.kind == V_NOT_IS) {
             CfStr spelling = variant_spelling(p, token(p));
             VType target = parse_type(p);
@@ -9174,6 +9185,14 @@ static VValue expression(VParser *p, int min_prec) {
         if (equality && (((lhs.type == VT_NIL || lhs.type == VT_POINTER) && callback_type(rhs.type)) ||
                          ((rhs.type == VT_NIL || rhs.type == VT_POINTER) && callback_type(lhs.type))))
             lhs.type = rhs.type = VT_POINTER;
+        /* Comparing an optional pointer with nil tests presence, even if a
+         * present payload itself points to address zero. */
+        if (equality && lhs.type == VT_NIL && option_type(rhs.type) && c_pointer(record_of(rhs.type)->fields[0].type)) {
+            lhs.type = VT_NONE;
+            nil_left = false;
+        }
+        if (equality && rhs.type == VT_NIL && option_type(lhs.type) && c_pointer(record_of(lhs.type)->fields[0].type))
+            rhs.type = VT_NONE;
         if (nil_left && !c_pointer(rhs.type)) cf_die(tok.line, "V: nil comparison requires a pointer");
         nil_left = false;
         uint8_t arithmetic = arith_op(tok.kind);
