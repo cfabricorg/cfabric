@@ -31,6 +31,30 @@ static int      s_parallel_linked;
 static uint32_t s_parallel_code_used;
 static uint32_t s_parallel_data_used;
 
+/* The frontend recycles its globals table for every TU. Save only the
+ * resettable spans, excluding strings and compiler-owned runtime state. */
+typedef struct { uint32_t offset, size; } ResetSpan;
+static bool s_collect_spans;
+static ResetSpan *s_spans;
+static size_t s_span_count, s_span_capacity;
+
+static void save_span(ResetSpan span) {
+    if (!span.size) return;
+    if (s_span_count == s_span_capacity) {
+        size_t capacity = s_span_capacity ? s_span_capacity * 2 : 64;
+        ResetSpan *p = realloc(s_spans, capacity * sizeof(*p));
+        if (!p) cf_die(0, "cannot save linked global ranges");
+        s_spans = p;
+        s_span_capacity = capacity;
+    }
+    s_spans[s_span_count++] = span;
+}
+
+void cf_link_reset_globals(void) {
+    for (size_t i = 0; i < s_span_count; i++)
+        memset(g_cf.data_arena + s_spans[i].offset, 0, s_spans[i].size);
+}
+
 /* One TU's contribution to the link, in absolute slab / arena offsets. */
 typedef struct {
     uint32_t code_end;   /* end of this TU's emitted code */
@@ -114,6 +138,10 @@ static int link_compile_tu(CfLanguage language, const char *path, uint32_t code_
     }
     for (uint32_t gi = 0; gi < g_cf.global_count; gi++) {
         GlobalVar *gv = &g_cf.globals[gi];
+        if (s_collect_spans && !gv->runtime_state) {
+            ResetSpan span = {g_cf.data_base + gv->data_off, gv->byte_size};
+            save_span(span);
+        }
         if (gv->is_static || strncmp(gv->name, "__sl_", 5) == 0) continue;
         if (gv->thread_local && gv->replacement) continue;
         cf_link_add_sym(gv->name, 0, g_cf.data_base + gv->data_off,
@@ -198,6 +226,8 @@ typedef struct {
     uint32_t   sym_count;
     uint32_t   reloc_count;
     uint32_t   libraries;
+    uint32_t   span_count;
+    ResetSpan  spans[CF_PAR_MAX_SYMS];
     CfParSym   syms[CF_PAR_MAX_SYMS];
     CfParReloc relocs[CF_PAR_MAX_RELOCS];
 } CfParTu;
@@ -239,6 +269,7 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
         CfParTu *slot = &slots[i];
         uint32_t code_base = (uint32_t)i * CF_LINK_CODE_SLICE;
         uint32_t data_base = (uint32_t)i * CF_LINK_DATA_SLICE;
+        s_span_count = 0;
         uint32_t sym0  = cf_link_sym_count();
         uint32_t rel0  = cf_link_reloc_count();
         int64_t  tu0   = trace ? cf_now_ns() : 0;
@@ -254,7 +285,7 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
         uint32_t rels  = cf_link_reloc_count()  - rel0;
         int overflow = landed.code_end > code_base + CF_LINK_CODE_SLICE ||
                        landed.data_end > data_base + CF_LINK_DATA_SLICE ||
-                       syms > CF_PAR_MAX_SYMS || rels > CF_PAR_MAX_RELOCS;
+                       s_span_count > CF_PAR_MAX_SYMS || syms > CF_PAR_MAX_SYMS || rels > CF_PAR_MAX_RELOCS;
         if (overflow) {
             if (trace)
                 fprintf(stderr, "[w%d] tu %d overflow: code %u/%u data %u/%u syms %u relocs %u\n",
@@ -269,6 +300,8 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
         slot->data_end = landed.data_end;
         slot->main_off = landed.main_off;
         slot->init_off = landed.init_off;
+        slot->span_count = (uint32_t)s_span_count;
+        if (s_span_count) memcpy(slot->spans, s_spans, s_span_count * sizeof(*s_spans));
         slot->sym_count = syms;
         slot->reloc_count = rels;
         slot->libraries = g_cf.required_libraries;
@@ -346,6 +379,7 @@ static int link_compile_parallel(CfLanguage language, const char *const *paths, 
         for (int i = 0; i < n; i++) {
             const CfParTu *slot = &slots[i];
             *libraries |= slot->libraries;
+            for (uint32_t k = 0; k < slot->span_count; k++) save_span(slot->spans[k]);
             for (uint32_t k = 0; k < slot->sym_count; k++) {
                 cf_link_add_sym(slot->syms[k].name, slot->syms[k].is_code,
                                 slot->syms[k].value, slot->syms[k].body_value);
@@ -387,6 +421,7 @@ static bool is_vala_path(CfLanguage language, const char *path) {
 int cf_link_sources(CfLanguage language, const char *const *paths, int n,
                     const char *const *inc_dirs, int n_inc,
                     const char *const *defs, int n_defs, int emit_only) {
+    s_span_count = 0;
     cf_result_kind = CF_RESULT_NONE;
     s_link_base = NULL;
     s_main_off = -1;
@@ -599,7 +634,9 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
 int cf_link_files(const char *const *paths, int n,
                   const char *const *inc_dirs, int n_inc,
                   const char *const *defs, int n_defs, int emit_only) {
+    s_collect_spans = true;
     int rc = cf_link_sources(CF_LANG_AUTO, paths, n, inc_dirs, n_inc, defs, n_defs, emit_only);
+    s_collect_spans = false;
     if (!rc) {
         /* Reserve the entire span, including alignment and parallel slice gaps. */
         g_cf.jit_slab_cur = s_link_base + ((g_cf.jit_len + 15u) & ~15u);

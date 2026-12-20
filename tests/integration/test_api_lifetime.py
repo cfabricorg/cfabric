@@ -60,7 +60,24 @@ def test_definitions():
     assert link('int y;', 'int y;') == 0
 
 
+def test_linked_data():
+    lib.cf_data_arena_ptr.restype = c.c_void_p
+    assert link('int a=1; static int hidden=5; int first(void){return a+hidden;}',
+                'int b=2; int second(void){return b+"abc"[0];}') == 0
+    base = lib.cf_data_arena_ptr()
+    for name in (b'a', b'b'):
+        offset = lib.cf_global_offset(name)
+        assert 0 <= offset < lib.cf_data_size()
+        assert base + offset == lib.cf_link_get_fn(name)
+    assert lib.cf_global_offset(b'first') == -1
+    first, second = [fn(lib.cf_link_get_fn(n)) for n in (b'first', b'second')]
+    assert (first(), second()) == (6, 99)
+    lib.cf_reset_globals()
+    assert (first(), second()) == (0, 97)
+
+
 if __name__ == '__main__':
     test_lifetime()
     test_failure()
     test_definitions()
+    test_linked_data()

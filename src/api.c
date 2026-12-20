@@ -135,6 +135,10 @@ const char *cf_last_error(void) { return g_cf.last_err; }
 
 void cf_reset_globals(void) {
     if (cf_result_kind == CF_RESULT_NONE) return;
+    if (cf_result_kind == CF_RESULT_LINK) {
+        cf_link_reset_globals();
+        return;
+    }
     if (g_cf.jit_unit_data) {
         for (uint32_t i = 0; i < g_cf.global_count; i++) {
             const GlobalVar *global = &g_cf.globals[i];
@@ -143,16 +147,21 @@ void cf_reset_globals(void) {
         }
         return;
     }
-    if (g_cf.data_arena && g_cf.data_used > 0) {
-        memset(g_cf.data_arena, 0, g_cf.data_used);
-    }
 }
 
 void *cf_data_arena_ptr(void) { return cf_result_kind == CF_RESULT_NONE ? NULL : g_cf.jit_unit_data ? g_cf.jit_unit_data : g_cf.data_arena; }
-uint32_t cf_data_size(void) { return cf_result_kind == CF_RESULT_NONE ? 0 : g_cf.data_used; }
+uint32_t cf_data_size(void) {
+    if (cf_result_kind == CF_RESULT_LINK) return cf_link_data_end();
+    return cf_result_kind == CF_RESULT_JIT ? g_cf.data_used : 0;
+}
 
 uint32_t cf_global_offset(const char *name) {
     if (cf_result_kind == CF_RESULT_NONE || !name) return 0xFFFFFFFFu;
+    if (cf_result_kind == CF_RESULT_LINK) {
+        int code;
+        uint32_t offset;
+        return cf_link_lookup_off(name, &code, &offset) && !code ? offset : UINT32_MAX;
+    }
     for (uint32_t i = 0; i < g_cf.global_count; i++)
         if (strcmp(g_cf.globals[i].name, name) == 0)
             return g_cf.globals[i].data_off;
