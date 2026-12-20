@@ -326,27 +326,6 @@ static void fold_to_fp_const(Node *n, uint64_t bits, bool is_f32) {
     g_cf.stat_const_fold++;
 }
 
-static bool same_fp_val(uint16_t u, uint16_t v, uint32_t bb_start) {
-    if (u == v) return true;
-    if (u == WIRE_NONE || v == WIRE_NONE) return false;
-    const Node *nu = &g_cf.nodes[u], *nv = &g_cf.nodes[v];
-    if (nu->op == OP_CONST && nv->op == OP_CONST &&
-        (nu->flags & (FLAG_FLOAT | FLAG_F32)) == (nv->flags & (FLAG_FLOAT | FLAG_F32)) &&
-        g_cf.consts[nu->imm] == g_cf.consts[nv->imm]) {
-        return true;
-    }
-    if (nu->op == OP_FFLOP_RD && nv->op == OP_FFLOP_RD && nu->imm == nv->imm &&
-        u >= bb_start && v >= bb_start) {
-        uint32_t lo = u < v ? u : v, hi = u < v ? v : u;
-        for (uint32_t k = lo + 1; k < hi; k++) {
-            const Node *kn = &g_cf.nodes[k];
-            if (!(kn->flags & FLAG_DEAD) && kn->op == OP_FFLOP_WR && kn->imm == nu->imm) return false;
-        }
-        return true;
-    }
-    return false;
-}
-
 static bool is_barrier_op(uint8_t op) {
     return op == OP_LABEL || op == OP_JMP || op == OP_JMP_IND || op == OP_SWITCH_TBL || op == OP_BRZ || op == OP_BRNZ ||
            op == OP_BR_CMP || op == OP_BR_CMP_IMM || op == OP_BR_FCMP ||
