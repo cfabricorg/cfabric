@@ -2943,6 +2943,15 @@ fn main() {{ _ = update(Config{{name: 'ok'}}) }}
 
 
 def test_generic_constraints():
+    constrained = """
+interface Named { name string }
+struct User { name string }
+struct Missing { age int }
+fn label[T Named](x T) string { return x.name }
+"""
+    run(CFABRIC, "--lang=v", "-e", constrained + "fn main() { assert label(User{'a'}) == 'a' }")
+    failed = run(CFABRIC, "--lang=v", "-e", constrained + "fn main() { _ = label(Missing{1}) }", check=False)
+    assert failed.returncode and "does not satisfy constraint 'Named'" in failed.stderr, failed
     cyclic = "type Loop[T] = Loop[T]\nfn main() { _ := Loop[int]{} }"
     failed = run(CFABRIC, "--lang=v", "-e", cyclic, check=False)
     assert failed.returncode and "circular type alias 'Loop[int]'" in failed.stderr, failed

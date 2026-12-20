@@ -448,7 +448,8 @@ concatenation arguments.
 Methods can use the concrete receiver's type arguments and declare
 additional ones, as shown in `examples/v/generics_test.v`.
 Sum-type constraints such as `[T Number]` limit specialization to the
-variants of the named sum, including variants of nested sums.
+variants of the named sum, including variants of nested sums. Interface
+constraints check the required fields and methods of the concrete type.
 Generic `$if` branches can compare bound types and local types with `is`
 and `!is`, check type groups such as `$array_dynamic`, and match a
 method interface. The `.unaliased_typ` property unwraps aliases while

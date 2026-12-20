@@ -4660,7 +4660,13 @@ static bool type_application_followed_by(VLexer lex, int suffix) {
 }
 
 
+static bool comptime_implements(VParser *p, VType type, VType interface);
+
 static bool satisfies_type_constraint(VParser *p, VType constraint, VType actual, bool *visited) {
+    if (interface_type(constraint)) {
+        layout_record(p, record_of(constraint));
+        return comptime_implements(p, actual, constraint);
+    }
     if (!sum_type(constraint)) return constraint == actual;
     VRecord *sum = record_of(constraint);
     size_t index = sum->type - VT_RECORD_BASE;
@@ -4688,8 +4694,6 @@ static void check_type_constraints(VParser *p, const VTypeBindings *bindings, ui
         VType constraint = parse_type(p);
         p->depth--;
         g_cf.diagnostic_file = path;
-        if (interface_type(constraint))
-            cf_die(at, "V: interface type constraints are unsupported");
         VType actual = bindings->types[i];
         bool visited[V_MAX_RECORDS] = {0};
         if (!satisfies_type_constraint(p, constraint, actual, visited))
