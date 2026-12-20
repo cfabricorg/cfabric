@@ -66,6 +66,41 @@ def kernels():
     return [(n, b) for n, b in pat.findall(src) if "bench_kernel" in b]
 
 
+def alias_kernels():
+    """Run the same numeric loop on adjacent and shifted buffers."""
+    body = """
+static double samples[32768];
+static void smooth(double *dst, const double *src, int n) {
+    for (int i = 0; i < n; i++) {
+        double x = src[i];
+        for (int j = 0; j < 72; j++) {
+            x = x + 0.001 * (x * (1.0 - x));
+        }
+        dst[i] = x;
+    }
+}
+static uint64_t bench_kernel(int seed) {
+    int n = 16384;
+    int i = 0;
+    while (i < n) {
+        samples[i] = ((i + seed) % 97 + 1) * 0.01;
+        i++;
+    }
+    double *out = samples + OFFSET;
+    smooth(out, samples, n);
+    uint64_t sum = 0;
+    i = 0;
+    while (i < n) {
+        sum += (uint64_t)(out[i] * 1000000.0);
+        i++;
+    }
+    return sum;
+}
+"""
+    return [("Adjacent buffers", body.replace("OFFSET", "n")),
+            ("Overlapping buffers", body.replace("OFFSET", "1"))]
+
+
 def cf_run(args, timeout=600):
     return subprocess.run([CF] + args, capture_output=True, text=True, timeout=timeout)
 
@@ -142,6 +177,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--reps", type=int, default=5)
     ap.add_argument("--cf-runs", type=int, default=3, help="paired CFabric samples per kernel")
+    ap.add_argument("--include-alias", action="store_true",
+                    help="also measure disjoint and overlapping views of one buffer")
     ap.add_argument("--json")
     args = ap.parse_args()
     if args.cf_runs < 1:
@@ -162,7 +199,7 @@ def main():
         print("  no compiler with -fopenmp found: OpenMP column disabled")
 
     rows = []
-    for name, body in kernels():
+    for name, body in kernels() + (alias_kernels() if args.include_alias else []):
         hdr = "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <math.h>\n"
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "k.c")
@@ -211,7 +248,7 @@ def main():
 
     bad = [r["kernel"] for r in rows if not r["match"]]
     elig = [r for r in rows if r["regions"]]
-    print(f"\n  {len(elig)}/{len(rows)} kernels parallelized automatically; "
+    print(f"\n  {len(elig)}/{len(rows)} kernels with outlined loops; "
           f"{len(bad)} output mismatch(es)")
     if bad:
         print("  FAIL: " + ", ".join(bad))
