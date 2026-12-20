@@ -184,6 +184,7 @@ typedef enum {
     RS_EXPR_BORROW,
     RS_EXPR_BSTR,
     RS_EXPR_TRY,
+    RS_EXPR_AWAIT,
     RS_EXPR_ASSERT,
     RS_EXPR_SIZEOF
 } RsExprKind;
@@ -351,6 +352,9 @@ struct RsExpr {
             int ok_variant;
         } try_expr;
         struct {
+            RsExpr *expr;
+        } await_expr;
+        struct {
             RsExpr *cond;
         } assert_expr;
     } u;
@@ -486,6 +490,7 @@ typedef struct RsFn {
     const char *ret_type_param;
     size_t ret_type_param_len;
     bool is_public;
+    bool is_async;
     RsAttr *attrs;
     RsBlock body;
     RsSpan span;

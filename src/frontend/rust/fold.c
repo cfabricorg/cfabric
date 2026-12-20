@@ -190,6 +190,9 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
     case RS_EXPR_BORROW:
         e->u.borrow.expr = fold_expr(ctx, e->u.borrow.expr);
         return e;
+    case RS_EXPR_AWAIT:
+        e->u.await_expr.expr = fold_expr(ctx, e->u.await_expr.expr);
+        return e;
     case RS_EXPR_TRY:
         e->u.try_expr.expr = fold_expr(ctx, e->u.try_expr.expr);
         return e;

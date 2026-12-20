@@ -291,6 +291,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         } else if (e->u.call.name_len == 18 &&
                    memcmp(e->u.call.name, "__cf_dealloc_bytes", 18) == 0) {
             e->type = RS_TY_VOID;
+        } else if (e->u.call.name_len == 8 &&
+                   memcmp(e->u.call.name, "block_on", 8) == 0 &&
+                   e->u.call.args.count == 1) {
+            const RsExpr *a0 = e->u.call.args.items[0];
+            e->type = a0->type;
+            e->struct_id = a0->struct_id;
+            e->elem_type = a0->elem_type;
+            e->elem_struct_id = a0->elem_struct_id;
+            e->array_len = a0->array_len;
         } else if (e->u.call.name_len > 5 &&
                    memcmp(e->u.call.name, "cfrt_", 5) == 0) {
             const char *n = e->u.call.name;
@@ -1428,6 +1437,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->type = RS_TY_VOID;
         e->struct_id = -1;
         break;
+    case RS_EXPR_AWAIT: {
+        check_expr(ctx, e->u.await_expr.expr);
+        const RsExpr *inner = e->u.await_expr.expr;
+        e->type = inner->type;
+        e->struct_id = inner->struct_id;
+        e->elem_type = inner->elem_type;
+        e->elem_struct_id = inner->elem_struct_id;
+        e->array_len = inner->array_len;
+        break;
+    }
     case RS_EXPR_TRY: {
         check_expr(ctx, e->u.try_expr.expr);
         if (e->u.try_expr.expr->type != RS_TY_ENUM ||

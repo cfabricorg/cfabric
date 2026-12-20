@@ -2294,6 +2294,23 @@ def test_shared_cfrt_core_from_rust():
         assert "not supported with --verilog" in res.stderr
 
 
+def test_async_await_eager():
+    run_rs("""
+        async fn add_one(x: i32) -> i32 {
+            x + 1
+        }
+        async fn compute(x: i32) -> i32 {
+            let a: i32 = add_one(x).await;
+            let b: i32 = add_one(a).await;
+            b * 2
+        }
+        fn main() -> i32 {
+            println!("{}", block_on(compute(19)));
+            0
+        }
+    """, expect_out="42")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2344,6 +2361,7 @@ def main():
     test_slice_borrow_elem_and_arrayvec_ops()
     test_dyn_trait_dispatch()
     test_shared_cfrt_core_from_rust()
+    test_async_await_eager()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

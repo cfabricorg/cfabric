@@ -873,6 +873,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
         break;
     case RS_EXPR_TUPLE_INDEX: mono_expr(ctx, e->u.tuple_index.base); break;
     case RS_EXPR_BORROW: mono_expr(ctx, e->u.borrow.expr); break;
+    case RS_EXPR_AWAIT: mono_expr(ctx, e->u.await_expr.expr); break;
     case RS_EXPR_TRY: mono_expr(ctx, e->u.try_expr.expr); break;
     case RS_EXPR_ASSERT: mono_expr(ctx, e->u.assert_expr.cond); break;
     case RS_EXPR_SIZEOF: break;

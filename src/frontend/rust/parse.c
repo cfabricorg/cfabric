@@ -121,6 +121,8 @@ static bool s_in_trait_body = false;
 static size_t s_impl_self_len = 0;
 static void push_const(RsModule *mod, RsConstDef cd);
 
+static bool s_next_fn_async = false;
+
 static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
                                   RsTypeKind *out_elem_type, int *out_elem_sid,
                                   size_t *out_arr_len);
@@ -2201,6 +2203,14 @@ static RsExpr *parse_postfix(RsParser *p) {
                 continue;
             }
             RsTok fname = expect(p, RS_TOK_ID);
+            if (fname.text_len == 5 && memcmp(fname.text, "await", 5) == 0 &&
+                cur(p)->kind != RS_TOK_LPAREN) {
+                RsExpr *ae = rs_new_expr(&p->mod->arena, RS_EXPR_AWAIT, fname.span);
+                ae->u.await_expr.expr = e;
+                ae->struct_id = -1;
+                e = ae;
+                continue;
+            }
             if (match(p, RS_TOK_LPAREN)) {
                 RsExpr *mc = rs_new_expr(&p->mod->arena, RS_EXPR_METHOD_CALL, fname.span);
                 mc->u.method_call.receiver = e;
@@ -4179,7 +4189,14 @@ static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len
             }
             continue;
         }
-        if (cur(p)->kind == RS_TOK_CONST) {
+            if (cur(p)->kind == RS_TOK_ID &&
+                cur(p)->text_len == 5 && memcmp(cur(p)->text, "async", 5) == 0) {
+                advance(p);
+                s_next_fn_async = true;
+                parse_fn_with_prefix(p, attrs, is_public, tname_ptr, tname_len);
+                continue;
+            }
+            if (cur(p)->kind == RS_TOK_CONST) {
             RsTok ctok = *cur(p);
             advance(p);
             if (cur(p)->kind == RS_TOK_FN) {
@@ -4314,6 +4331,8 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
 }
 
 static void push_fn(RsModule *mod, RsFn fn) {
+    fn.is_async = s_next_fn_async;
+    s_next_fn_async = false;
     if (mod->fn_count == mod->fn_cap) {
         size_t ncap = mod->fn_cap ? mod->fn_cap * 2 : 8;
         mod->fns = (RsFn *)realloc(mod->fns, ncap * sizeof(RsFn));
@@ -4827,6 +4846,13 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             }
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "expected ';' or '{' after module name");
+        }
+        if (cur(p)->kind == RS_TOK_ID &&
+            cur(p)->text_len == 5 && memcmp(cur(p)->text, "async", 5) == 0) {
+            advance(p);
+            s_next_fn_async = true;
+            parse_fn_with_prefix(p, attrs, is_public, NULL, 0);
+            continue;
         }
         if (cur(p)->kind == RS_TOK_CONST) {
             advance(p);

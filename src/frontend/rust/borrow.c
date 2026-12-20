@@ -65,6 +65,8 @@ static bool expr_mentions_var(const RsExpr *e, unsigned binding) {
                expr_mentions_var(e->u.index.hi, binding);
     case RS_EXPR_BORROW:
         return expr_mentions_var(e->u.borrow.expr, binding);
+    case RS_EXPR_AWAIT:
+        return expr_mentions_var(e->u.await_expr.expr, binding);
     case RS_EXPR_TRY:
         return expr_mentions_var(e->u.try_expr.expr, binding);
     case RS_EXPR_METHOD_CALL:
@@ -268,6 +270,9 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         borrow_expr(ctx, e->u.borrow.expr, false);
         break;
     }
+    case RS_EXPR_AWAIT:
+        borrow_expr(ctx, e->u.await_expr.expr, false);
+        break;
     case RS_EXPR_TRY:
         borrow_expr(ctx, e->u.try_expr.expr, true);
         break;

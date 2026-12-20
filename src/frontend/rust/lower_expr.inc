@@ -602,6 +602,7 @@ static Value expression(Lower *l, const RsExpr *e) {
     case RS_EXPR_PATH: return path_expr(l, e);
     case RS_EXPR_MATCH: return match_expr(l, e, t);
     case RS_EXPR_METHOD_CALL: return method(l, e);
+    case RS_EXPR_AWAIT: return typed_expr(l, e->u.await_expr.expr, t);
     case RS_EXPR_TRY: {
         Value v = expression(l, e->u.try_expr.expr);
         int ok = e->u.try_expr.ok_variant;

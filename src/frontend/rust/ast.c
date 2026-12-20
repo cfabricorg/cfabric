@@ -433,6 +433,10 @@ static void dump_expr(const RsExpr *e, FILE *out, int depth) {
     case RS_EXPR_BSTR:
         fprintf(out, "b\"%.*s\"", (int)e->u.bstr_lit.len, e->u.bstr_lit.ptr);
         break;
+    case RS_EXPR_AWAIT:
+        fprintf(out, "await ");
+        dump_expr(e->u.await_expr.expr, out, depth);
+        break;
     case RS_EXPR_TRY:
         dump_expr(e->u.try_expr.expr, out, depth);
         fputc('?', out);

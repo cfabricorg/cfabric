@@ -176,6 +176,10 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         };
         return value(ptr_t, call(l, true, runtime_alloc_fn("realloc", 2, true), ptr_t, args, 2));
     }
+    if (named(e->u.call.name, e->u.call.name_len, "block_on") &&
+        e->u.call.args.count == 1) {
+        return typed_expr(l, e->u.call.args.items[0], expr_type(e));
+    }
     if (named(e->u.call.name, e->u.call.name_len, "__cf_dealloc_bytes")) {
         if (g_cf.cli_flags & CLI_VERILOG)
             cf_micro_diag_error_at(e->span.line, e->span.col, "alloc is not supported with --verilog");
