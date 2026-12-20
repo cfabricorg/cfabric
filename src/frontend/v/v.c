@@ -8645,11 +8645,11 @@ static VValue prefix(VParser *p) {
     if (take(p, '!') || take(p, '+') || take(p, '-') || take(p, '~')) {
         if (tok.kind == '-' && kind(p) == V_INTEGER) {
             VToken number = expect(p, V_INTEGER, "an integer");
-            return runtime_integer_literal(p, number, true);
+            return postfix(p, runtime_integer_literal(p, number, true), start, false);
         }
         if (tok.kind == '-' && kind(p) == V_FLOAT) {
             VToken number = expect(p, V_FLOAT, "a float");
-            return untyped_float_constant(p, -float_literal(number));
+            return postfix(p, untyped_float_constant(p, -float_literal(number)), start, false);
         }
         VValue arg = expression(p, 6);
         if (tok.kind == '!') {

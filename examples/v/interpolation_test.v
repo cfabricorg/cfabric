@@ -195,3 +195,10 @@ fn test_rune_and_u32_formatting() {
 	assert typeof(r).name == 'rune'
 	assert typeof(n).name == 'u32'
 }
+
+fn test_method_calls_on_numeric_literals() {
+	assert 42.str() == '42'
+	assert -0xffff.str() == '-65535'
+	assert -12.25.str() == '-12.25'
+	assert 2.e-3.str() == '0.002'
+}

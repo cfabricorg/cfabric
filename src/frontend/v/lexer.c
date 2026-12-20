@@ -77,7 +77,10 @@ static const char *scan_number(const char *s, int *kind) {
         s += 2;
     } else {
         while (isdigit((unsigned char)*s) || *s == '_') s++;
-        if (s[0] == '.' && s[1] != '.') {
+        /* A selector ends the integer, but 2.e-3 is still one literal. */
+        bool exponent = s[0] == '.' && (s[1] == 'e' || s[1] == 'E') &&
+                        (isdigit((unsigned char)s[2]) || s[2] == '+' || s[2] == '-');
+        if (s[0] == '.' && s[1] != '.' && (!isalpha((unsigned char)s[1]) || exponent)) {
             *kind = V_FLOAT;
             s++;
             while (isdigit((unsigned char)*s) || *s == '_') s++;
