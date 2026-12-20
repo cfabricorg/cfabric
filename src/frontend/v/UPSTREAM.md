@@ -428,6 +428,23 @@ fn main() {
 }
 ```
 
+## Floating-point closure captures on V `cab2e7f328`
+
+The C and ARM64 backends both print `1.25`. CFabric previously crashed
+with an illegal instruction on ARM64 because it stored the capture's
+address in a floating-point slot. It now stores the address in a pointer
+slot and loads the captured value as `f64`.
+
+```v
+fn main() {
+	base := 2.5
+	half := fn [base] () f64 {
+		return base / 2
+	}
+	println(half())
+}
+```
+
 ## Optional pointers on V `cab2e7f328`
 
 Both V backends distinguish an absent `?&Tag` from a present pointer

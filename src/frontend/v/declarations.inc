@@ -661,8 +661,12 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
                                      VNumericOperand *operand) {
     VType type = p->comptime_frame ? comptime_local_value(p, name.text).type : VT_VOID;
     if (p->inference_names) {
-        int i = parameter_index(&p->inference_names->params, name.text);
-        if (i >= 0) type = p->inference_names->types[i];
+        for (unsigned i = 0; i < p->inference_names->count; i++) {
+            if (cf_str_eq(p->inference_names->names[i], name.text)) {
+                type = p->inference_names->types[i];
+                break;
+            }
+        }
     }
     if (!type) type = local_or_global_type(p, name);
     if (p->narrowing && sum_type(method_receiver_type(type))) {
@@ -1116,8 +1120,9 @@ static void infer_lambda_result(VParser *p, VTypeBindings *bindings, uint16_t mo
     v_advance(&body);
     v_advance(&pattern);
     *argument = body;
-    const VTypeBindings *saved = p->inference_names;
-    p->inference_names = &names;
+    const VInferenceNames *saved = p->inference_names;
+    VInferenceNames params = {names.params.names, names.types, names.params.count};
+    p->inference_names = &params;
     VNumericOperand result = infer_argument(p, body, depth + 1);
     p->inference_names = saved;
     if (result.type) infer_callback_component(bindings, module, pattern, result.type);

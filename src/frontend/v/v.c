@@ -83,6 +83,12 @@ typedef struct {
 } VTypeBindings;
 
 typedef struct {
+    const CfStr *names;
+    const VType *types;
+    unsigned count;
+} VInferenceNames;
+
+typedef struct {
     VType type;
     uint16_t wire, string_binding, shared_address;
     uint16_t string_size; /* Byte-count wire plus one, or zero when absent. */
@@ -107,7 +113,7 @@ typedef struct {
     uint32_t string_offset, scalar_offset, literal_path;
     CfStr numeric_spelling;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner;
-    bool shared, mutable, element_ref, borrowed_array, array_binding, addressable_record;
+    bool shared, mutable, element_ref, iteration_ref, borrowed_array, array_binding, addressable_record;
     bool array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter, local_method;
 } VLocal;
 
@@ -144,7 +150,7 @@ typedef struct {
     uint16_t file, bindings;
     bool bridge_context;
     VLocal locals[MAX_LOCALS];
-    const VTypeBindings *inference_names;
+    const VInferenceNames *inference_names;
     int local;
     uint16_t reuse_slot, reuse_end;
     VLoop *loop;
@@ -1197,7 +1203,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         value.type = type;
         return value;
     }
-    if (type == VT_POINTER && explicit && callback_type(value.type)) {
+    if (type == VT_POINTER && callback_type(value.type)) {
         value = foreign_callback_value(p, value);
         value.type = type;
         return value;
@@ -8665,6 +8671,11 @@ static VValue prefix(VParser *p) {
     if (take(p, V_AND)) return postfix(p, cast_reference(p, 2, tok.line), start, false);
     if (take(p, '*')) {
         int local = kind(p) == V_NAME ? find_local(p, token(p).text) : -1;
+        if (local >= 0 && p->locals[local].iteration_ref && !pointer_type(p->locals[local].type) &&
+            peek(p) != '.' && peek(p) != '[' && peek(p) != '(' && peek(p) != '?') {
+            v_advance(&p->lex);
+            return local_value(p, local);
+        }
         if (local >= 0 && p->locals[local].element_borrow) {
             if (p->in_defer) cf_die(tok.line, "V: a local array element reference cannot be used in defer");
             VType type = p->locals[local].type;
@@ -8678,7 +8689,8 @@ static VValue prefix(VParser *p) {
             return record_at(p, address, target, 0);
         }
         if (underlying(target) == VT_STRING) return read_string_reference(p, address, target);
-        VType pointee = scalar_pointer_target(address.type);
+        VType pointee = callback_type(target) ? target : scalar_pointer_target(address.type);
+        if (underlying(address.type) == VT_C_STRING) pointee = CHAR_MIN < 0 ? VT_I8 : VT_BYTE;
         if (pointee) {
             if (!p->unsafe && !address.sort_reference)
                 guard_or_panic(p, address.wire, "cannot dereference a nil pointer");
@@ -10228,7 +10240,31 @@ static bool parenthesized_index_update(VParser *p, bool lower) {
         return true;
     }
     VLexer after = p->lex;
-    if (!v_skip_group(&after, '(') || after.token.kind != '[' || !assignment_path(&after)) return false;
+    if (!v_skip_group(&after, '(')) return false;
+    if (after.token.kind == V_INC || after.token.kind == V_DEC) {
+        if (!lower) return true;
+        VToken update = after.token;
+        v_advance(&p->lex);
+        v_advance(&p->lex);
+        VToken name = expect(p, V_NAME, "a mutable pointer or iteration variable");
+        expect(p, ')', "')' after dereferenced variable");
+        v_advance(&p->lex);
+        int index = find_local(p, name.text);
+        if (index < 0 || !p->locals[index].mutable)
+            cf_die(name.line, "V: pointer update requires a mutable local");
+        const VLocal *local = &p->locals[index];
+        VType type = local->iteration_ref ? local->type : scalar_pointer_target(local->type);
+        if (!type || (!integer_width(underlying(type)) && !floating(underlying(type))))
+            cf_die(name.line, "V: expected a pointer to a number");
+        VValue address = local->iteration_ref ? read_slot(p, VT_POINTER, index) : local_value(p, index);
+        guard_or_panic(p, address.wire, "cannot update through a nil pointer");
+        VField field = {.type = type};
+        VValue old = load_field(p, address, &field);
+        VValue next = updated_value(p, old, constant(p, VT_INT, 1), arith_op(update.kind), update.line);
+        store_field(p, address, &field, next);
+        return true;
+    }
+    if (after.token.kind != '[' || !assignment_path(&after)) return false;
     VToken oper = after.token;
     if (!map_update_operator(oper.kind)) return false;
     if (!lower) return true;
@@ -12074,6 +12110,7 @@ static void emit_iteration(VParser *p, VLoop *loop) {
             uint16_t element = add_local(p, item, VT_POINTER, true);
             p->locals[element].type = array_of(source.type).element;
             p->locals[element].element_ref = true;
+            p->locals[element].iteration_ref = true;
             if (owner.type) p->locals[element].element_owner = owner.wire + 1;
             write_slot(p, element, element_address(p, source, current));
         } else {
@@ -12483,8 +12520,13 @@ static VCallback parse_callback_signature(VParser *p, CfStr *names, bool interfa
         } while (take(p, ',') && kind(p) != ')');
     }
     VToken close = expect(p, ')', "')' after callback parameters");
-    if (line(p) == close.line && (type_starts(kind(p)) || kind(p) == '!'))
+    if (line(p) == close.line && (type_starts(kind(p)) || kind(p) == '!')) {
+        const VInferenceNames *outer = p->inference_names;
+        VInferenceNames params = {names, signature.params, signature.count};
+        if (names) p->inference_names = &params;
         signature.result = parse_return_type(p);
+        p->inference_names = outer;
+    }
     native_parameter_count(signature.result, signature.count, close.line);
     return signature;
 }
@@ -12594,6 +12636,18 @@ static VType parse_computed_type(VParser *p, VToken request);
 static VType parse_type(VParser *p) {
     VToken start = token(p);
     int at = line(p);
+    if (kind(p) == V_NAME && cf_str_eq(start.text, CF_STR_LIT("typeof")) && peek(p) == '(') {
+        v_advance(&p->lex);
+        v_advance(&p->lex);
+        VLexer operand = p->lex;
+        enter(p);
+        VType type = inference_expression(p, &operand, 1, 0).type;
+        p->depth--;
+        if (!type) cf_die(at, "V: cannot infer the typeof operand");
+        p->lex = operand;
+        expect(p, ')', "')' after typeof operand");
+        return type;
+    }
     if (p->comptime_field && kind(p) == V_NAME) {
         const VComptimeField *binding = find_comptime_binding(p, start.text);
         if (binding && binding->variant) {

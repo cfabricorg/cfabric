@@ -1418,3 +1418,16 @@ fn test_append_after_field_rebinding() {
 	assert first.cmd_buf.bytestr() == 'a'
 	assert second.cmd_buf.bytestr() == 'bx'
 }
+
+fn test_dereferenced_updates() {
+	mut values := [1, 2]
+	for mut v in values {
+		(*v)++
+		assert *v == v
+	}
+	assert values == [2, 3]
+	mut value := 5
+	mut p := &value
+	(*p)--
+	assert value == 4
+}

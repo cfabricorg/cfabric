@@ -109,7 +109,9 @@ static void bind_closure_captures(VParser *p, const VFunction *function) {
     for (uint16_t i = 0; i < function->capture_count; i++) {
         const VField *capture = &closure_captures.data[function->capture_start + i];
         VToken name = {capture->name, V_NAME, line(p)};
-        uint16_t local = add_local(p, name, capture->type, capture->mutable);
+        /* The slot holds the address of the capture, even for floating-point values. */
+        uint16_t local = add_local(p, name, VT_POINTER, capture->mutable);
+        p->locals[local].type = capture->type;
         VValue storage = record_at(p, context, VT_POINTER, capture->offset);
         if (capture->borrowed_record) storage = load_field(p, storage, &closure_code);
         write_slot(p, local, storage);

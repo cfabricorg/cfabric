@@ -111,3 +111,26 @@ fn test_indexed_callback_statement() {
 	launchers[0].start(mut app)
 	assert app.changes == 42
 }
+
+fn callback_answer() int {
+	return 42
+}
+
+fn test_callback_reference_and_capture_types() {
+	base := 2.5
+	half := fn [base] () typeof(base) {
+		return base / 2
+	}
+	assert half() == 1.25
+	identity := fn (base string) typeof(base) {
+		return base
+	}
+	assert identity('hello') == 'hello'
+	f := callback_answer
+	addr := &f
+	copied := *addr
+	assert copied() == 42
+	mut values := []typeof(copied()){}
+	values << copied()
+	assert values == [42]
+}
