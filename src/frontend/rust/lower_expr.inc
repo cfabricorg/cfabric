@@ -351,6 +351,98 @@ static Value method(Lower *l, const RsExpr *e) {
             return get(prev);
         }
     }
+    if ((named(name, len, "as_ref") || named(name, len, "as_mut")) && !list->count) {
+        return a;
+    }
+    if (named(name, len, "is_some_and") && list->count == 1) {
+        const RsExpr *fn_e = list->items[0];
+        if (fn_e && fn_e->kind == RS_EXPR_VAR) {
+            int fid = -1;
+            for (size_t k = 0; k < l->mod->fn_count; k++) {
+                if (l->mod->fns[k].name_len == fn_e->u.var.len &&
+                    memcmp(l->mod->fns[k].name, fn_e->u.var.name, fn_e->u.var.len) == 0) {
+                    fid = (int)k;
+                    break;
+                }
+            }
+            if (fid >= 0) {
+                Wire test = cmp(CC_EQ, tag(l, a), num(ok));
+                Binding result = temporary(l, scalar(RS_TY_BOOL));
+                unsigned good = label(), end = label();
+                branch(OP_BRNZ, test, good);
+                set(l, result, value(scalar(RS_TY_BOOL), num(0)));
+                jump(end);
+                mark(good);
+                Value pv = payload(l, a, ok);
+                Wire argv[2];
+                unsigned n = 0;
+                argv[n++] = pv.w;
+                if (pair(pv.type)) argv[n++] = pv.hi;
+                set(l, result, value(scalar(RS_TY_BOOL), call(l, false, fid, scalar(RS_TY_BOOL), argv, n)));
+                mark(end);
+                return get(result);
+            }
+        }
+    }
+    if (named(name, len, "unwrap_or_else") && list->count == 1) {
+        const RsExpr *fn_e = list->items[0];
+        if (fn_e && fn_e->kind == RS_EXPR_VAR) {
+            int fid = -1;
+            for (size_t k = 0; k < l->mod->fn_count; k++) {
+                if (l->mod->fns[k].name_len == fn_e->u.var.len &&
+                    memcmp(l->mod->fns[k].name, fn_e->u.var.name, fn_e->u.var.len) == 0) {
+                    fid = (int)k;
+                    break;
+                }
+            }
+            if (fid >= 0) {
+                Wire test = cmp(CC_EQ, tag(l, a), num(ok));
+                Type t = expr_type(e);
+                Binding result = temporary(l, t);
+                unsigned good = label(), end = label();
+                branch(OP_BRNZ, test, good);
+                Wire w = call(l, false, fid, t, NULL, 0);
+                set(l, result, value(t, fp(t) ? w : narrow(t, w)));
+                jump(end);
+                mark(good);
+                set(l, result, payload(l, a, ok));
+                mark(end);
+                return get(result);
+            }
+        }
+    }
+    if (named(name, len, "map_or") && list->count == 2) {
+        const RsExpr *fn_e = list->items[1];
+        if (fn_e && fn_e->kind == RS_EXPR_VAR) {
+            int fid = -1;
+            for (size_t k = 0; k < l->mod->fn_count; k++) {
+                if (l->mod->fns[k].name_len == fn_e->u.var.len &&
+                    memcmp(l->mod->fns[k].name, fn_e->u.var.name, fn_e->u.var.len) == 0) {
+                    fid = (int)k;
+                    break;
+                }
+            }
+            if (fid >= 0) {
+                Wire test = cmp(CC_EQ, tag(l, a), num(ok));
+                Type t = expr_type(e);
+                Binding result = temporary(l, t);
+                unsigned good = label(), end = label();
+                branch(OP_BRNZ, test, good);
+                set(l, result, convert(l, t, args[0]));
+                jump(end);
+                mark(good);
+                Value pv = payload(l, a, ok);
+                Wire argv[2];
+                unsigned n = 0;
+                argv[n++] = pv.w;
+                if (pair(pv.type)) argv[n++] = pv.hi;
+                Wire w = call(l, false, fid, t, argv, n);
+                set(l, result, value(t, fp(t) ? w : narrow(t, w)));
+                mark(end);
+                return get(result);
+            }
+        }
+    }
     Wire test = cmp(CC_EQ, tag(l, a), num(ok));
     if (len >= 3 && !memcmp(name, "is_", 3)) {
         if (named(name, len, "is_none") || named(name, len, "is_err")) test = op1(OP_LNOT, test);

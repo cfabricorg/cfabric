@@ -156,7 +156,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             if ((e->u.var.len == 15 &&
                  memcmp(e->u.var.name, "core::mem::take", 15) == 0) ||
                 (e->u.var.len == 4 &&
-                 memcmp(e->u.var.name, "drop", 4) == 0)) {
+                 memcmp(e->u.var.name, "drop", 4) == 0) ||
+                find_fn(ctx->mod, e->u.var.name, e->u.var.len)) {
                 e->type = RS_TY_PTR;
                 e->struct_id = -1;
                 break;
@@ -1325,6 +1326,41 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->u.method_call.recv_struct_id = recv->struct_id;
                     break;
                 }
+                if (ac == 0 && ((ml == 6 && memcmp(mn, "as_ref", 6) == 0) ||
+                                (ml == 6 && memcmp(mn, "as_mut", 6) == 0))) {
+                    e->type = RS_TY_ENUM;
+                    e->struct_id = recv->struct_id;
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
+                if (pv >= 0 && ac == 1 && ml == 14 && memcmp(mn, "unwrap_or_else", 14) == 0) {
+                    e->type = ed->variants[pv].payload_type;
+                    e->struct_id = ed->variants[pv].payload_struct_id;
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
+                if (some_v >= 0 && ac == 1 && ml == 11 && memcmp(mn, "is_some_and", 11) == 0) {
+                    e->type = RS_TY_BOOL;
+                    e->struct_id = -1;
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
+                if (some_v >= 0 && ac == 2 && ml == 6 && memcmp(mn, "map_or", 6) == 0) {
+                    const RsExpr *def_e = e->u.method_call.args.items[0];
+                    const RsExpr *fn_e = e->u.method_call.args.items[1];
+                    const RsFn *cf = (fn_e && fn_e->kind == RS_EXPR_VAR)
+                        ? find_fn(ctx->mod, fn_e->u.var.name, fn_e->u.var.len)
+                        : NULL;
+                    if (cf && cf->ret_type != RS_TY_INFER && cf->ret_type != RS_TY_VOID) {
+                        e->type = cf->ret_type;
+                        e->struct_id = cf->ret_struct_id;
+                    } else {
+                        e->type = def_e->type;
+                        e->struct_id = def_e->struct_id;
+                    }
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
                 if (pv >= 0 && ((ml == 6 && memcmp(mn, "unwrap", 6) == 0 && ac == 0) ||
                                 (ml == 6 && memcmp(mn, "expect", 6) == 0 && ac == 1) ||
                                 (ml == 9 && memcmp(mn, "unwrap_or", 9) == 0 && ac == 1))) {
@@ -1743,7 +1779,35 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
         check_expr(ctx, s->u.expr);
         break;
     case RS_STMT_RETURN:
-        if (s->u.ret_expr) check_expr(ctx, s->u.ret_expr);
+        if (s->u.ret_expr) {
+            if (ctx->fn && ctx->fn->ret_type == RS_TY_ENUM &&
+                ctx->fn->ret_struct_id >= 0 &&
+                (size_t)ctx->fn->ret_struct_id < ctx->mod->enum_count &&
+                s->u.ret_expr->kind == RS_EXPR_CALL &&
+                ((s->u.ret_expr->u.call.name_len == 4 &&
+                  memcmp(s->u.ret_expr->u.call.name, "Some", 4) == 0) ||
+                 (s->u.ret_expr->u.call.name_len == 2 &&
+                  memcmp(s->u.ret_expr->u.call.name, "Ok", 2) == 0) ||
+                 (s->u.ret_expr->u.call.name_len == 3 &&
+                  memcmp(s->u.ret_expr->u.call.name, "Err", 3) == 0))) {
+                const RsEnumDef *ed = &ctx->mod->enums[ctx->fn->ret_struct_id];
+                const char *vn = s->u.ret_expr->u.call.name;
+                size_t vl = s->u.ret_expr->u.call.name_len;
+                if (rs_find_enum_variant(ed, vn, vl) >= 0) {
+                    RsExprList args = s->u.ret_expr->u.call.args;
+                    s->u.ret_expr->kind = RS_EXPR_PATH;
+                    s->u.ret_expr->u.path.type_name = ed->name;
+                    s->u.ret_expr->u.path.type_len = ed->name_len;
+                    s->u.ret_expr->u.path.member = vn;
+                    s->u.ret_expr->u.path.member_len = vl;
+                    s->u.ret_expr->u.path.is_call = true;
+                    s->u.ret_expr->u.path.args = args;
+                    s->u.ret_expr->type = RS_TY_ENUM;
+                    s->u.ret_expr->struct_id = ctx->fn->ret_struct_id;
+                }
+            }
+            check_expr(ctx, s->u.ret_expr);
+        }
         break;
     case RS_STMT_IF:
         check_expr(ctx, s->u.if_s.cond);
@@ -1781,6 +1845,32 @@ static void check_block(RsCheckCtx *ctx, RsBlock *blk) {
         check_stmt(ctx, blk->items[i]);
     }
     if (blk->tail) {
+        if (ctx->fn && ctx->fn->ret_type == RS_TY_ENUM &&
+            ctx->fn->ret_struct_id >= 0 &&
+            (size_t)ctx->fn->ret_struct_id < ctx->mod->enum_count &&
+            blk->tail->kind == RS_EXPR_CALL &&
+            ((blk->tail->u.call.name_len == 4 &&
+              memcmp(blk->tail->u.call.name, "Some", 4) == 0) ||
+             (blk->tail->u.call.name_len == 2 &&
+              memcmp(blk->tail->u.call.name, "Ok", 2) == 0) ||
+             (blk->tail->u.call.name_len == 3 &&
+              memcmp(blk->tail->u.call.name, "Err", 3) == 0))) {
+            const RsEnumDef *ed = &ctx->mod->enums[ctx->fn->ret_struct_id];
+            const char *vn = blk->tail->u.call.name;
+            size_t vl = blk->tail->u.call.name_len;
+            if (rs_find_enum_variant(ed, vn, vl) >= 0) {
+                RsExprList args = blk->tail->u.call.args;
+                blk->tail->kind = RS_EXPR_PATH;
+                blk->tail->u.path.type_name = ed->name;
+                blk->tail->u.path.type_len = ed->name_len;
+                blk->tail->u.path.member = vn;
+                blk->tail->u.path.member_len = vl;
+                blk->tail->u.path.is_call = true;
+                blk->tail->u.path.args = args;
+                blk->tail->type = RS_TY_ENUM;
+                blk->tail->struct_id = ctx->fn->ret_struct_id;
+            }
+        }
         check_expr(ctx, blk->tail);
     }
     ctx->sym_count = saved;

@@ -2454,6 +2454,36 @@ def test_macro_doc_rep_and_blanket_impl():
     """, expect_out="7")
 
 
+def test_option_combinators_and_contextual_return():
+    run_rs("""
+        fn is_big(x: i32) -> bool { x > 10 }
+        fn double(x: i32) -> i32 { x * 2 }
+        fn fallback() -> i32 { 99 }
+        fn make_opt(flag: bool, v: i32) -> Option<i32> {
+            if flag {
+                return Some(v);
+            }
+            None
+        }
+        fn tail_opt(v: i32) -> Option<i32> {
+            Some(v + 1)
+        }
+        fn main() -> i32 {
+            let a = make_opt(true, 12);
+            let b = make_opt(false, 0);
+            let c = tail_opt(20);
+            let r1 = if a.is_some_and(is_big) { 1 } else { 0 };
+            let r2 = if b.is_some_and(is_big) { 1 } else { 0 };
+            let r3 = a.map_or(0, double);
+            let r4 = b.map_or(5, double);
+            let r5 = b.unwrap_or_else(fallback);
+            let r6 = c.as_ref().unwrap();
+            println!("{} {} {} {} {} {}", r1, r2, r3, r4, r5, r6);
+            0
+        }
+    """, expect_out="1 0 24 5 99 21")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2513,6 +2543,7 @@ def main():
     test_default_generic_type_param()
     test_option_take_and_if_let_infer()
     test_macro_doc_rep_and_blanket_impl()
+    test_option_combinators_and_contextual_return()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
