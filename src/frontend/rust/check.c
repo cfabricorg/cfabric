@@ -1560,6 +1560,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             for (size_t j = 0; j < arm->pat_count; j++) {
                 RsMatchPat *pat = &arm->pats[j];
                 if (!pat->is_wildcard) {
+                    bool pat_done = false;
                     if (pat->lo && e->u.match_expr.subject->type == RS_TY_ENUM &&
                         e->u.match_expr.subject->struct_id >= 0 &&
                         (size_t)e->u.match_expr.subject->struct_id < ctx->mod->enum_count) {
@@ -1615,6 +1616,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             pat->lo->type = RS_TY_ENUM;
                             pat->lo->struct_id = e->u.match_expr.subject->struct_id;
                             const RsEnumVariant *ev = &sed->variants[vid];
+                            if (!pat->bind_name) pat_done = true;
                             if (ev->has_payload && ev->payload_type == RS_TY_STRUCT &&
                                 ev->payload_struct_id >= 0 &&
                                 (size_t)ev->payload_struct_id < ctx->mod->struct_count &&
@@ -1752,7 +1754,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             const RsStructField *sf = &psd->fields[fid];
                             check_pattern_value(ctx, sf->type, sf->struct_id, pf->value);
                         }
-                    } else {
+                    } else if (!pat_done) {
                         check_expr(ctx, pat->lo);
                         if (pat->is_range) check_expr(ctx, pat->hi);
                     }

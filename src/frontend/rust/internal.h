@@ -549,6 +549,7 @@ typedef struct {
     bool derive_props;
     bool derive_clone;
     bool layout_style_props;
+    bool placeholder;
     RsSpan span;
 } RsStructDef;
 
@@ -614,6 +615,7 @@ typedef struct {
     bool derive_default;
     bool derive_clone;
     int default_variant;
+    bool placeholder;
     RsSpan span;
 } RsEnumDef;
 

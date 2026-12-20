@@ -1827,6 +1827,23 @@ def test_option_result_and_is_ok_and_unwrap_err():
     """, expect_out="0 7 4 1 1")
 
 
+def test_forward_declared_struct_and_enum_types():
+    run_rs("""
+        fn make() -> Outer {
+            Outer { inner: Inner::Pair(2, 3), other: Inner::Unit }
+        }
+        enum Inner { Unit, Pair(i32, i32) }
+        struct Outer { inner: Inner, other: Inner }
+        fn main() -> i32 {
+            let o = make();
+            let v = match o.inner { Inner::Pair(a, b) => a * 10 + b, Inner::Unit => 0 };
+            let w = match o.other { Inner::Unit => 1, Inner::Pair(a, _) => a };
+            println!("{} {}", v, w);
+            0
+        }
+    """, expect_out="23 1")
+
+
 def test_structural_equality_structs_tuples_arrays_enums():
     run_rs("""
         #[derive(PartialEq, Clone, Copy)]
@@ -2998,6 +3015,7 @@ def main():
     test_contextual_bare_option_result_variants()
     test_std_mem_cmp_ptr_prelude_aliases()
     test_derive_clone_structs_and_enums()
+    test_forward_declared_struct_and_enum_types()
     test_structural_equality_structs_tuples_arrays_enums()
     test_option_result_and_is_ok_and_unwrap_err()
     test_struct_let_patterns_and_let_else()

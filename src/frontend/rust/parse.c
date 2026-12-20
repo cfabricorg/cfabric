@@ -4133,6 +4133,30 @@ static bool attrs_have_kind(const RsAttr *attrs, RsAttrKind kind) {
     return false;
 }
 
+static int store_or_replace_struct(RsModule *mod, RsStructDef sd) {
+    int existing = rs_find_struct(mod, sd.name, sd.name_len);
+    if (existing >= 0 && mod->structs[existing].placeholder) {
+        mod->structs[existing] = sd;
+        mod->structs[existing].placeholder = false;
+        return existing;
+    }
+    int idx = (int)mod->struct_count;
+    push_struct(mod, sd);
+    return idx;
+}
+
+static int store_or_replace_enum(RsModule *mod, RsEnumDef ed) {
+    int existing = rs_find_enum(mod, ed.name, ed.name_len);
+    if (existing >= 0 && mod->enums[existing].placeholder) {
+        mod->enums[existing] = ed;
+        mod->enums[existing].placeholder = false;
+        return existing;
+    }
+    int idx = (int)mod->enum_count;
+    push_enum(mod, ed);
+    return idx;
+}
+
 static void parse_struct(RsParser *p, RsAttr *attrs) {
     RsTok stok = expect(p, RS_TOK_STRUCT);
     RsTok name = expect(p, RS_TOK_ID);
@@ -4160,7 +4184,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
         sd.derive_clone = attrs_have_kind(attrs, RS_ATTR_DERIVE_CLONE);
         sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
         sd.span = stok.span;
-        push_struct(p->mod, sd);
+        (void)store_or_replace_struct(p->mod, sd);
         return;
     }
     if (match(p, RS_TOK_LPAREN)) {
@@ -4215,7 +4239,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
             sd.fields = (RsStructField *)rs_alloc(&p->mod->arena, count * sizeof(RsStructField));
             memcpy(sd.fields, tmp, count * sizeof(RsStructField));
         }
-        push_struct(p->mod, sd);
+        (void)store_or_replace_struct(p->mod, sd);
         return;
     }
     expect(p, RS_TOK_LBRACE);
@@ -4357,7 +4381,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
         sd.fields = (RsStructField *)rs_alloc(&p->mod->arena, count * sizeof(RsStructField));
         memcpy(sd.fields, tmp, count * sizeof(RsStructField));
     }
-    push_struct(p->mod, sd);
+    (void)store_or_replace_struct(p->mod, sd);
 }
 
 static void push_const(RsModule *mod, RsConstDef cd) {
@@ -4636,7 +4660,7 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
         ed.variants = (RsEnumVariant *)rs_alloc(&p->mod->arena, count * sizeof(RsEnumVariant));
         memcpy(ed.variants, tmp, count * sizeof(RsEnumVariant));
     }
-    push_enum(p->mod, ed);
+    (void)store_or_replace_enum(p->mod, ed);
 }
 static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                                  const char *prefix, size_t prefix_len);
@@ -6518,6 +6542,111 @@ static void reset_parse_state(void) {
     s_active_subst = false;
 }
 
+static size_t scan_type_param_count(RsLexer *lx) {
+    if (lx->cur.kind != RS_TOK_LT) return 0;
+    rs_lex_next(lx);
+    size_t count = 0;
+    int depth = 0;
+    bool expect_param = true;
+    while (lx->cur.kind != RS_TOK_EOF) {
+        RsTokKind k = lx->cur.kind;
+        if (depth == 0 && k == RS_TOK_GT) {
+            rs_lex_next(lx);
+            break;
+        }
+        if (depth == 0 && k == RS_TOK_SHR) {
+            rs_lex_next(lx);
+            break;
+        }
+        if (depth == 0 && k == RS_TOK_COMMA) {
+            expect_param = true;
+            rs_lex_next(lx);
+            continue;
+        }
+        if (expect_param) {
+            if (k == RS_TOK_LABEL) {
+                expect_param = false;
+                rs_lex_next(lx);
+                continue;
+            }
+            if (k == RS_TOK_ID) {
+                count++;
+                expect_param = false;
+                rs_lex_next(lx);
+                continue;
+            }
+        }
+        if (k == RS_TOK_LT || k == RS_TOK_LPAREN || k == RS_TOK_LBRACKET) {
+            depth++;
+        } else if ((k == RS_TOK_GT || k == RS_TOK_RPAREN ||
+                    k == RS_TOK_RBRACKET) && depth > 0) {
+            depth--;
+        } else if (k == RS_TOK_SHR && depth > 0) {
+            depth = depth > 2 ? depth - 2 : 0;
+        }
+        rs_lex_next(lx);
+    }
+    return count;
+}
+
+static void predeclare_module_types(RsParser *p, const char *source) {
+    RsLexer lx;
+    rs_lex_init(&lx, source);
+    int brace_depth = 0;
+    while (lx.cur.kind != RS_TOK_EOF) {
+        RsTok tok = lx.cur;
+        if (tok.kind == RS_TOK_LBRACE) {
+            brace_depth++;
+            rs_lex_next(&lx);
+            continue;
+        }
+        if (tok.kind == RS_TOK_RBRACE) {
+            if (brace_depth > 0) brace_depth--;
+            rs_lex_next(&lx);
+            continue;
+        }
+        if (brace_depth == 0 &&
+            (tok.kind == RS_TOK_STRUCT || tok.kind == RS_TOK_ENUM)) {
+            bool is_struct = tok.kind == RS_TOK_STRUCT;
+            rs_lex_next(&lx);
+            if (lx.cur.kind != RS_TOK_ID) continue;
+            RsTok name = lx.cur;
+            rs_lex_next(&lx);
+            size_t tp_count = 0;
+            if (lx.cur.kind == RS_TOK_LT)
+                tp_count = scan_type_param_count(&lx);
+            size_t mlen = 0;
+            const char *mangled = mg_mangle_decl(p->mod, s_parse_module_id,
+                                                 name.text, name.text_len, &mlen);
+            if (is_struct) {
+                if (rs_find_struct(p->mod, mangled, mlen) < 0) {
+                    RsStructDef sd;
+                    memset(&sd, 0, sizeof(sd));
+                    sd.name = mangled;
+                    sd.name_len = mlen;
+                    sd.type_param_count = tp_count;
+                    sd.placeholder = true;
+                    sd.span = name.span;
+                    push_struct(p->mod, sd);
+                }
+            } else {
+                if (rs_find_enum(p->mod, mangled, mlen) < 0) {
+                    RsEnumDef ed;
+                    memset(&ed, 0, sizeof(ed));
+                    ed.name = mangled;
+                    ed.name_len = mlen;
+                    ed.type_param_count = tp_count;
+                    ed.placeholder = true;
+                    ed.span = name.span;
+                    push_enum(p->mod, ed);
+                }
+            }
+            continue;
+        }
+        rs_lex_next(&lx);
+    }
+}
+
 static void parse_module_tree(RsModule *mod, int module_id) {
     if (module_id < 0 || module_id >= s_mg.module_count) return;
     RsMgModule *module = &s_mg.modules[module_id];
@@ -6535,6 +6664,7 @@ static void parse_module_tree(RsModule *mod, int module_id) {
     RsParser p;
     memset(&p, 0, sizeof(p));
     p.mod = mod;
+    predeclare_module_types(&p, module->source);
     rs_lex_init(&p.lex, module->source);
     parse_top_items_until(&p, RS_TOK_EOF);
     s_parse_module_id = saved_module;
