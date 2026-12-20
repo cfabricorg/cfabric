@@ -644,3 +644,20 @@ fn test_concrete_type_metadata() {
 	assert $typeof[string]().name == 'string'
 	assert $sizeof[int]() == sizeof(int)
 }
+
+fn anonymous_field(arg struct { value int }) int {
+	return arg.value
+}
+
+fn test_anonymous_layout_and_inferred_empty_branches() {
+	mut pair := struct {
+		value: 11
+	}
+	pair.value++
+	assert anonymous_field(pair) == 12
+	assert anonymous_field(struct { value: 5 }) == 5
+	u := union { item: 3 }
+	assert unsafe { u.item } == 3
+	values := if pair.value > 11 { [12] } else { [] }
+	assert values == [12]
+}

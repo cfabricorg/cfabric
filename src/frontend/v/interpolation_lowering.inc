@@ -287,7 +287,14 @@ static bool displayable_aggregate(VType type) {
     if (!record_type(target) || underlying(target) == VT_ARRAY_VIEW || int128_type(target)) return false;
     const VRecord *record = record_of(target);
     if (target != type && (record->is_sum || record->is_option || record->is_tuple || record->is_map)) return false;
-    return !record->is_union && !record->opaque_c;
+    if (record->is_union && record->field_count > 1) {
+        /* Do not interpret inactive pointer or string members as values. */
+        for (uint32_t i = 0; i < record->field_count; i++) {
+            VType field = underlying(record->fields[i].type);
+            if (!integer_width(field) && !floating(field) && field != VT_BOOL) return false;
+        }
+    }
+    return !record->opaque_c;
 }
 
 static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, int at);
@@ -644,7 +651,8 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
     VDisplayStyle nested = {.parent = frame, .indent = indent};
     if (record->is_interface) return interface_string(p, value, nested, at);
     nested.indent = int_op(p, OP_ADD, indent, constant(p, VT_INT, 4));
-    VValue name = display_type_name(p, record->type, at);
+    VValue name = record->anonymous_source ? string_constant(p, record->is_union ? "union " : "struct ")
+                                           : display_type_name(p, record->type, at);
     VValue text;
     if (record->field_count) {
         VType strings = array_tag(VT_STRING, 0, at);

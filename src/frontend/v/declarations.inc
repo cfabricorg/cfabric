@@ -779,6 +779,28 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     VToken value = argument->token;
     v_advance(argument);
     switch (value.kind) {
+    case V_STRUCT: case V_UNION: {
+        if (argument->token.kind != '{') return (VNumericOperand){0};
+        v_advance(argument);
+        VRecord shape = anonymous_shape(p, value);
+        while (argument->token.kind == V_NAME) {
+            VToken name = argument->token;
+            v_advance(argument);
+            if (argument->token.kind != ':') break;
+            v_advance(argument);
+            VType type = inference_expression(p, argument, 1, depth + 1).type;
+            if (!type) break;
+            VField member = {.type = type, .name = name.text, .mutable = true, .public = true};
+            layout_struct_field(p, &shape, name, member);
+            if (argument->token.kind == ',') v_advance(argument);
+        }
+        if (argument->token.kind != '}') {
+            free(shape.fields);
+            return (VNumericOperand){0};
+        }
+        v_advance(argument);
+        return (VNumericOperand){.type = intern_anonymous(&shape, value.line)->type};
+    }
     case V_FN: {
         while (argument->token.kind == '[')
             if (!v_skip_group(argument, '[')) return (VNumericOperand){0};

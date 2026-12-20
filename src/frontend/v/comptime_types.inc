@@ -169,10 +169,12 @@ static bool same_anonymous_layout(const VRecord *left, const VRecord *right) {
 }
 
 static VType comptime_anonymous_struct(VParser *p, int at) {
-    VToken start = expect(p, V_STRUCT, "an anonymous struct type");
+    VToken start = token(p);
+    if (!take(p, V_UNION)) expect(p, V_STRUCT, "an anonymous struct type");
     VRecord layout = {.name = "anonymous struct", .anonymous_source = start.text.ptr, .public = true,
                       .module = current_module(p), .file = p->file, .bindings = p->bindings, .alignment = 1};
     enter(p);
+    layout.is_union = start.kind == V_UNION;
     layout_fields(p, &layout);
     p->depth--;
     for (VType type = VT_RECORD_BASE; type < VT_RECORD_BASE + record_count; type++) {

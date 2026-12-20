@@ -1078,9 +1078,16 @@ static bool translated_file(const VParser *p) {
 
 static uint16_t array_data(VParser *p, VValue array);
 
+static VValue convert_anonymous(VParser *p, VType type, VValue value, int at);
+
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
     if (value.type == type) return value;
+    if (record_type(type) && record_type(value.type)) {
+        const VRecord *a = record_of(type), *b = record_of(value.type);
+        if (a->anonymous_source && b->anonymous_source && a->field_count == b->field_count &&
+            !a->is_union && !b->is_union) return convert_anonymous(p, type, value, at);
+    }
     if (enum_type(type) && enum_identity(type) == enum_identity(value.type)) {
         value.type = type;
         return value;
@@ -2750,7 +2757,8 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     p->expected_enum = enum_type(payload) ? payload : VT_VOID;
     VType base = numeric_base(expected);
     p->expected_integer = wide_integer(base) ? base : VT_VOID;
-    p->expected_branch = tuple_type(expected) || variant_destination(expected) ? expected : VT_VOID;
+    p->expected_branch = tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
+        (record_type(payload) && record_of(payload)->anonymous_source) ? expected : VT_VOID;
     p->expected_branch_depth = p->depth + 1;
     VValue value = expression(p, min_prec);
     p->expected_enum = before;
@@ -2792,6 +2800,8 @@ static bool statement(VParser *p);
 static void register_declarations(VParser *p);
 static VType builtin_type(VToken name);
 static VType parse_type(VParser *p);
+static VType comptime_anonymous_struct(VParser *p, int at);
+static VValue anonymous_literal(VParser *p, VToken start, VType expected);
 static VType parse_pointer_target(VParser *p, unsigned depth);
 static void check_mutable_parameter(VType type, bool bound, int at);
 static VValue prefix(VParser *p);
@@ -6273,6 +6283,19 @@ static VValue operand(VParser *p) {
         if (!take(p, '.')) return type_name_value(p, type, tok.line);
         return reflected_property(p, type, expect(p, V_NAME, "a typeof property"));
     }
+    if (kind(p) == V_STRUCT || kind(p) == V_UNION) {
+        VLexer after = p->lex;
+        v_advance(&after);
+        if (after.token.kind == '{' && v_skip_group(&after, '{') && after.token.kind == '{') {
+            VType type = comptime_anonymous_struct(p, tok.line);
+            for (unsigned i = 0; i < record_of(type)->field_count; i++) record_of(type)->fields[i].mutable = true;
+            expect(p, '{', "'{' after anonymous type");
+            return record_init(p, record_of(type), '}', tok.line);
+        }
+        v_advance(&p->lex);
+        VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
+        return anonymous_literal(p, tok, expected);
+    }
     if (take(p, V_CT_TEMPLATE) || take(p, V_CT_EMBED)) return file_directive(p, tok);
     if (take(p, V_SPAWN)) return spawn_call(p, tok.line, false);
     if (tok.kind == '?') {
@@ -8763,6 +8786,7 @@ static VValue expression(VParser *p, int min_prec) {
         VType lhs_enum_target = equality ? scalar_pointer_target(lhs.type) : VT_VOID;
         VType expected_rhs = enum_type(lhs_enum_target) ? lhs_enum_target : lhs.type;
         bool typed_rhs = enum_type(expected_rhs) ||
+            (equality && record_type(lhs.type) && record_of(lhs.type)->anonymous_source && kind(p) == V_STRUCT) ||
             (equality && array_type(lhs.type) && (enum_type(array_of(lhs.type).element) ||
                 (kind(p) == '[' && peek(p) == ']'))) ||
             (wide_integer(numeric_base(lhs.type)) && tok.kind != V_SHL && tok.kind != V_SHR && tok.kind != V_USHR);
@@ -10582,6 +10606,10 @@ static VValue tuple_expression(VParser *p, VType type, int at) {
 static VValue branch_expression(VParser *p, const VJoin *join, int at) {
     if (join->fallback_payload) return tuple_expression(p, join->fallback_payload, at);
     VType expected = tuple_type(join->type) ? join->type : join->expected;
+    if (record_type(expected) && record_of(expected)->anonymous_source &&
+        (kind(p) == V_STRUCT || kind(p) == V_UNION)) return typed_expression(p, 1, expected);
+    if (kind(p) == '[' && peek(p) == ']' && (array_type(join->type) || array_type(expected)))
+        return typed_expression(p, 1, array_type(join->type) ? join->type : expected);
     if (tuple_type(expected)) return tuple_expression(p, expected, at);
     if (variant_destination(expected)) return typed_expression(p, 1, expected);
     if (enum_type(join->type)) return typed_expression(p, 1, join->type);
@@ -11849,7 +11877,7 @@ static VType builtin_type(VToken name) {
 
 static bool type_starts(int k) {
     return k == V_NAME || k == '[' || k == '(' || k == '&' || k == V_AND || k == V_FN ||
-           k == V_CHAN || k == '?' || k == V_CT_EVAL;
+           k == V_CHAN || k == '?' || k == V_CT_EVAL || k == V_STRUCT || k == V_UNION;
 }
 
 static VType parse_return_type(VParser *p) {
@@ -11869,7 +11897,12 @@ static VType parse_parameter_type(VParser *p, bool mutable, bool *variadic) {
     int at = line(p);
     *variadic = take(p, V_INCLUSIVE);
     bool bound = kind(p) == V_NAME && bound_type(p, token(p).text);
+    bool anonymous = kind(p) == V_STRUCT;
     VType type = parse_type(p);
+    if (anonymous && record_type(type)) {
+        VRecord *record = record_of(type);
+        for (unsigned i = 0; i < record->field_count; i++) record->fields[i].public = true;
+    }
     if (*variadic) {
         if (mutable) cf_die(at, "V: variadic parameters cannot be mutable");
         if (kind(p) != ')' && (kind(p) != ',' || peek(p) != ')'))
@@ -12023,6 +12056,7 @@ static VType parse_type(VParser *p) {
             return binding->field->type;
         }
     }
+    if (kind(p) == V_STRUCT || kind(p) == V_UNION) return comptime_anonymous_struct(p, at);
     if (take(p, V_CT_EVAL)) return parse_computed_type(p, start);
     if (take(p, V_CHAN)) {
         enter(p);
@@ -13097,7 +13131,7 @@ static void layout_struct_field(VParser *p, VRecord *record, VToken field, VFiel
         inline_array = array_binding = member.sized_string = false;
     }
     bool borrowed = !member.shared && borrows_array(inline_array ? array.element : type);
-    if (record->is_union && (borrowed || (!inline_array && !c_abi_scalar(underlying(type)) && !c_pointer(type) &&
+    if (record->is_union && (borrowed || (!inline_array && underlying(type) != VT_STRING && !c_abi_scalar(underlying(type)) && !c_pointer(type) &&
         (!nested || nested->is_sum || nested->is_interface))))
         cf_die(field.line, "V: union fields require scalar, pointer, struct, or inline fixed-array storage without borrowed arrays");
     record->has_array |= borrowed;
@@ -13138,6 +13172,74 @@ static void finish_record_layout(VRecord *record) {
         record->size = record->requested_size;
     }
     record->laid_out = true;
+}
+
+static VValue convert_anonymous(VParser *p, VType type, VValue value, int at) {
+    const VRecord *to = record_of(type), *from = record_of(value.type);
+    VValue result = new_record(p, type);
+    for (uint32_t i = 0; i < to->field_count; i++) {
+        const VField *dst = &to->fields[i], *src = &from->fields[i];
+        if (!cf_str_eq(dst->name, src->name) || dst->type != src->type || dst->shared != src->shared)
+            cf_die(at, "V: incompatible anonymous struct fields");
+        store_field(p, result, dst, load_field(p, value, src));
+    }
+    return result;
+}
+
+static VRecord anonymous_shape(VParser *p, VToken start) {
+    return (VRecord){.module = current_module(p), .file = p->file, .anonymous_source = start.text.ptr,
+                     .is_union = start.kind == V_UNION, .alignment = 1};
+}
+
+static VRecord *intern_anonymous(VRecord *record, int at) {
+    finish_record_layout(record);
+    for (VType i = VT_RECORD_BASE; i < VT_RECORD_BASE + record_count; i++) {
+        const VRecord *prior = record_of(i);
+        if (!prior->anonymous_source || prior->module != record->module || prior->is_union != record->is_union ||
+            prior->field_count != record->field_count || strncmp(prior->name, ".anonymous_", 11)) continue;
+        unsigned j = 0;
+        while (j < record->field_count && prior->fields[j].type == record->fields[j].type &&
+               cf_str_eq(prior->fields[j].name, record->fields[j].name)) j++;
+        if (j == record->field_count) {
+            free(record->fields);
+            return record_of(i);
+        }
+    }
+    VRecord *saved = add_record(at);
+    record->type = saved->type;
+    *saved = *record;
+    snprintf(saved->name, sizeof(saved->name), ".anonymous_%u", saved->type);
+    return saved;
+}
+
+static VValue anonymous_literal(VParser *p, VToken start, VType expected) {
+    expect(p, '{', "'{' in anonymous literal");
+    if (option_type(expected)) expected = record_of(expected)->fields[0].type;
+    if (record_type(expected) && record_of(expected)->anonymous_source &&
+        record_of(expected)->is_union == (start.kind == V_UNION))
+        return record_init(p, record_of(expected), '}', start.line);
+    VRecord layout = anonymous_shape(p, start);
+    VRecord *record = &layout;
+    size_t base = array_items.count;
+    while (!take(p, '}')) {
+        if (record->is_union && record->field_count) cf_die(line(p), "V: a union literal can initialize only one field");
+        VToken field = expect_member_name(p, "an anonymous field name");
+        expect(p, ':', "':' after anonymous field name");
+        VValue item = expression(p, 1);
+        if (!item.type || result_type(item.type) || item.type == VT_NONE)
+            cf_die(field.line, "V: cannot infer anonymous field type");
+        VField member = {.type = item.type, .name = field.text, .mutable = true, .public = true};
+        layout_struct_field(p, record, field, member);
+        V_RESERVE(array_items, array_items.count + 1, field.line, "V: cannot collect anonymous fields");
+        array_items.data[array_items.count++] = item;
+        take(p, ',');
+    }
+    record = intern_anonymous(record, start.line);
+    VValue result = new_record(p, record->type);
+    for (uint32_t i = 0; i < record->field_count; i++)
+        store_field(p, result, &record->fields[i], array_items.data[base + i]);
+    array_items.count = base;
+    return result;
 }
 
 static void layout_fields(VParser *p, VRecord *record) {
