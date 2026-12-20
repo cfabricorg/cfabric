@@ -857,6 +857,476 @@ done:
     return result;
 }
 
+/* ------------------------------------------------------------------ */
+/* Online sparse-index registry support                                */
+/* ------------------------------------------------------------------ */
+
+static int online_enabled(void) {
+    const char *offline = getenv("CFPKG_OFFLINE");
+    return !(offline && offline[0] && strcmp(offline, "0") != 0);
+}
+
+static const char *online_env_or(const char *name, const char *fallback) {
+    const char *value = getenv(name);
+    return value && value[0] ? value : fallback;
+}
+
+static char *online_join_url(const char *base, const char *relative) {
+    size_t bl = strlen(base), rl = strlen(relative);
+    char *out = (char *)malloc(bl + rl + 2);
+    if (!out) return NULL;
+    memcpy(out, base, bl);
+    size_t pos = bl;
+    while (pos > 0 && out[pos - 1] == '/') pos--;
+    out[pos++] = '/';
+    memcpy(out + pos, relative, rl + 1);
+    return out;
+}
+
+static void online_sparse_index_path(const char *name, char *out,
+                                     size_t out_size) {
+    size_t n = strlen(name);
+    if (n == 1)
+        snprintf(out, out_size, "1/%s", name);
+    else if (n == 2)
+        snprintf(out, out_size, "2/%s", name);
+    else if (n == 3)
+        snprintf(out, out_size, "3/%c/%s", name[0], name);
+    else
+        snprintf(out, out_size, "%c%c/%c%c/%s", name[0], name[1], name[2],
+                 name[3], name);
+}
+
+static int online_fetch_url_text(const char *url, char **out, size_t *length,
+                                 char *error, size_t error_size) {
+    if (!strncmp(url, "file://", 7)) {
+        char *path = src_dup_str(url + 7);
+        if (!path) {
+            src_error(error, error_size, "out of memory");
+            return -1;
+        }
+        int rc = cfpkg_read_file(path, out, length, error, error_size);
+        free(path);
+        return rc;
+    }
+    const char *curl = online_env_or("CFPKG_CURL", "curl");
+    char *argv[] = {(char *)curl, (char *)"-fsSL",
+                    (char *)"--connect-timeout", (char *)"20",
+                    (char *)"--max-time", (char *)"120",
+                    (char *)url, NULL};
+    int status = cfpkg_run_capture(argv, out, length);
+    if (status != 0) {
+        free(*out);
+        *out = NULL;
+        src_error(error, error_size,
+                  "failed to fetch '%s' with %s (exit code %d)", url, curl,
+                  status);
+        return -1;
+    }
+    return 0;
+}
+
+static int online_fetch_url_file(const char *url, const char *dest,
+                                 char *error, size_t error_size) {
+    if (!strncmp(url, "file://", 7)) {
+        char *path = src_dup_str(url + 7);
+        if (!path) {
+            src_error(error, error_size, "out of memory");
+            return -1;
+        }
+        char *data = NULL;
+        size_t length = 0;
+        int rc = cfpkg_read_file(path, &data, &length, error, error_size);
+        free(path);
+        if (rc != 0) return -1;
+        rc = cfpkg_write_file(dest, data, length, error, error_size);
+        free(data);
+        return rc;
+    }
+    const char *curl = online_env_or("CFPKG_CURL", "curl");
+    (void)unlink(dest);
+    char *argv[] = {(char *)curl, (char *)"-fsSL",
+                    (char *)"--connect-timeout", (char *)"20",
+                    (char *)"--max-time", (char *)"300",
+                    (char *)"-o", (char *)dest,
+                    (char *)url, NULL};
+    int status = cfpkg_run_process(argv);
+    if (status != 0) {
+        (void)unlink(dest);
+        src_error(error, error_size,
+                  "failed to fetch '%s' with %s (exit code %d)", url, curl,
+                  status);
+        return -1;
+    }
+    return 0;
+}
+
+static int online_file_sha256(const char *path, char out_hex[65],
+                              char *error, size_t error_size) {
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        src_error(error, error_size, "cannot open '%s': %s", path,
+                  strerror(errno));
+        return -1;
+    }
+    CfPkgSha256 sha;
+    cfpkg_sha256_init(&sha);
+    unsigned char buffer[8192];
+    for (;;) {
+        size_t got = fread(buffer, 1, sizeof(buffer), file);
+        if (got) cfpkg_sha256_update(&sha, buffer, got);
+        if (got < sizeof(buffer)) {
+            if (ferror(file)) {
+                fclose(file);
+                src_error(error, error_size, "cannot read '%s'", path);
+                return -1;
+            }
+            break;
+        }
+    }
+    fclose(file);
+    unsigned char digest[32];
+    cfpkg_sha256_final(&sha, digest);
+    cfpkg_sha256_hex(digest, out_hex);
+    return 0;
+}
+
+static const char *online_json_ws(const char *p, const char *end) {
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+        p++;
+    return p;
+}
+
+static const char *online_json_string(const char *p, const char *end,
+                                      char *out, size_t out_size) {
+    if (p >= end || *p != '"') return NULL;
+    p++;
+    size_t used = 0;
+    while (p < end) {
+        char c = *p++;
+        if (c == '"') {
+            if (out && out_size) out[used < out_size ? used : out_size - 1] = '\0';
+            return p;
+        }
+        if (c == '\\' && p < end) {
+            char esc = *p++;
+            switch (esc) {
+            case 'n': c = '\n'; break;
+            case 'r': c = '\r'; break;
+            case 't': c = '\t'; break;
+            case 'b': c = '\b'; break;
+            case 'f': c = '\f'; break;
+            case 'u':
+                if (p + 4 <= end) p += 4;
+                c = '?';
+                break;
+            default: c = esc; break;
+            }
+        }
+        if (out && used + 1 < out_size) out[used] = c;
+        used++;
+    }
+    return NULL;
+}
+
+static const char *online_json_skip(const char *p, const char *end) {
+    p = online_json_ws(p, end);
+    if (p >= end) return NULL;
+    if (*p == '"') return online_json_string(p, end, NULL, 0);
+    if (*p == '{' || *p == '[') {
+        int depth = 0;
+        while (p < end) {
+            if (*p == '"') {
+                p = online_json_string(p, end, NULL, 0);
+                if (!p) return NULL;
+                continue;
+            }
+            if (*p == '{' || *p == '[') depth++;
+            else if (*p == '}' || *p == ']') {
+                depth--;
+                if (depth == 0) return p + 1;
+            }
+            p++;
+        }
+        return NULL;
+    }
+    while (p < end && *p != ',' && *p != '}' && *p != ']' &&
+           *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
+        p++;
+    return p;
+}
+
+static int online_parse_index_line(const char *line, size_t length,
+                                   char *version, size_t version_size,
+                                   char *cksum, size_t cksum_size,
+                                   int *yanked) {
+    const char *p = line, *end = line + length;
+    p = online_json_ws(p, end);
+    if (p >= end || *p != '{') return -1;
+    p++;
+    version[0] = '\0';
+    cksum[0] = '\0';
+    *yanked = 0;
+    while (p < end) {
+        p = online_json_ws(p, end);
+        if (p >= end || *p == '}') break;
+        if (*p == ',') { p++; continue; }
+        if (*p != '"') return -1;
+        char key[64];
+        p = online_json_string(p, end, key, sizeof(key));
+        if (!p) return -1;
+        p = online_json_ws(p, end);
+        if (p >= end || *p != ':') return -1;
+        p = online_json_ws(p + 1, end);
+        if (!strcmp(key, "vers")) {
+            p = online_json_string(p, end, version, version_size);
+        } else if (!strcmp(key, "cksum")) {
+            p = online_json_string(p, end, cksum, cksum_size);
+        } else if (!strcmp(key, "yanked")) {
+            if (end - p >= 4 && !memcmp(p, "true", 4)) {
+                *yanked = 1;
+                p += 4;
+            } else if (end - p >= 5 && !memcmp(p, "false", 5)) {
+                p += 5;
+            } else {
+                p = online_json_skip(p, end);
+            }
+        } else {
+            p = online_json_skip(p, end);
+        }
+        if (!p) return -1;
+    }
+    return version[0] && cksum[0] ? 0 : -1;
+}
+
+static int online_valid_cksum(const char *cksum) {
+    if (strlen(cksum) != 64) return 0;
+    for (size_t i = 0; i < 64; i++) {
+        char c = cksum[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+              (c >= 'A' && c <= 'F')))
+            return 0;
+    }
+    return 1;
+}
+
+static int online_hash_equals(const char *actual, const char *expected) {
+    for (size_t i = 0; i < 64; i++) {
+        char a = actual[i], b = expected[i];
+        if (a >= 'A' && a <= 'F') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'F') b = (char)(b - 'A' + 'a');
+        if (a != b) return 0;
+    }
+    return actual[64] == '\0' && expected[64] == '\0';
+}
+
+static int online_registry_metadata(const char *pkg_name, const char *req,
+                                    char **out_version, char **out_cksum,
+                                    char *error, size_t error_size) {
+    const char *index_base =
+        online_env_or("CFPKG_INDEX_URL", "https://index.crates.io");
+    char sparse[512];
+    online_sparse_index_path(pkg_name, sparse, sizeof(sparse));
+    char *url = online_join_url(index_base, sparse);
+    if (!url) {
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    char *home = cfpkg_home_dir();
+    if (!home) {
+        free(url);
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    CfPkgSha256 isha;
+    cfpkg_sha256_init(&isha);
+    cfpkg_sha256_update(&isha, index_base, strlen(index_base));
+    unsigned char idigest[32];
+    cfpkg_sha256_final(&isha, idigest);
+    char ihex[65];
+    cfpkg_sha256_hex(idigest, ihex);
+    ihex[16] = '\0';
+    char cache_rel[128];
+    snprintf(cache_rel, sizeof(cache_rel), "registry/index/cfabric-online/%s", ihex);
+    char *cache_dir = src_join(home, cache_rel);
+    free(home);
+    if (!cache_dir) {
+        free(url);
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    char *cache_file = src_join(cache_dir, pkg_name);
+    if (!cache_file) {
+        free(cache_dir);
+        free(url);
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    char *text = NULL;
+    size_t text_len = 0;
+    if (cfpkg_is_regular_file(cache_file)) {
+        if (cfpkg_read_file(cache_file, &text, &text_len, error, error_size) != 0) {
+            free(cache_file);
+            free(cache_dir);
+            free(url);
+            return -1;
+        }
+    } else {
+        if (online_fetch_url_text(url, &text, &text_len, error, error_size) != 0) {
+            free(cache_file);
+            free(cache_dir);
+            free(url);
+            return -1;
+        }
+        if (cfpkg_mkdir_p(cache_dir, error, error_size) == 0)
+            (void)cfpkg_write_file(cache_file, text, text_len, error, error_size);
+    }
+    free(cache_file);
+    free(cache_dir);
+    free(url);
+
+    char best_version[128] = "";
+    char best_cksum[128] = "";
+    const char *p = text, *end = text + text_len;
+    while (p < end) {
+        const char *nl = memchr(p, '\n', (size_t)(end - p));
+        const char *line_end = nl ? nl : end;
+        char version[128], cksum[128];
+        int yanked = 0;
+        if (online_parse_index_line(p, (size_t)(line_end - p), version,
+                                    sizeof(version), cksum, sizeof(cksum),
+                                    &yanked) == 0 &&
+            !yanked && cfpkg_version_matches_req(version, req)) {
+            SrcVer v, bv;
+            if (!best_version[0] ||
+                (parse_src_ver(version, strlen(version), &v) &&
+                 parse_src_ver(best_version, strlen(best_version), &bv) &&
+                 cmp_ver(&v, &bv) > 0)) {
+                snprintf(best_version, sizeof(best_version), "%s", version);
+                snprintf(best_cksum, sizeof(best_cksum), "%s", cksum);
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    free(text);
+    if (!best_version[0] || !online_valid_cksum(best_cksum)) {
+        src_error(error, error_size,
+                  "no version of '%s' matching '%s' was found in the online registry",
+                  pkg_name, req);
+        return -1;
+    }
+    *out_version = src_dup_str(best_version);
+    *out_cksum = src_dup_str(best_cksum);
+    if (!*out_version || !*out_cksum) {
+        free(*out_version);
+        free(*out_cksum);
+        *out_version = NULL;
+        *out_cksum = NULL;
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    return 0;
+}
+
+static int online_registry_archive(const char *pkg_name, const char *version,
+                                   const char *cksum, char **out_path,
+                                   char *error, size_t error_size) {
+    char *home = cfpkg_home_dir();
+    if (!home) {
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    char *cache_dir = src_join(home, "registry/cache/cfabric-online");
+    free(home);
+    if (!cache_dir) {
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    if (cfpkg_mkdir_p(cache_dir, error, error_size) != 0) {
+        free(cache_dir);
+        return -1;
+    }
+    char filename[512];
+    (void)snprintf(filename, sizeof(filename), "%s-%s.crate", pkg_name,
+                   version);
+    char *dest = src_join(cache_dir, filename);
+    if (!dest) {
+        free(cache_dir);
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    if (cfpkg_is_regular_file(dest)) {
+        char actual[65];
+        if (online_file_sha256(dest, actual, error, error_size) == 0 &&
+            online_hash_equals(actual, cksum)) {
+            free(cache_dir);
+            *out_path = dest;
+            return 0;
+        }
+        (void)unlink(dest);
+    }
+    char tmp_name[512];
+    int tn = snprintf(tmp_name, sizeof(tmp_name), ".tmp-%s-%ld", filename,
+                      (long)getpid());
+    char *tmp = tn > 0 && (size_t)tn < sizeof(tmp_name)
+                    ? src_join(cache_dir, tmp_name) : NULL;
+    free(cache_dir);
+    if (!tmp) {
+        free(dest);
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    char relative[512];
+    int rn = snprintf(relative, sizeof(relative), "%s/%s-%s.crate", pkg_name,
+                      pkg_name, version);
+    const char *crates_base =
+        online_env_or("CFPKG_CRATES_URL", "https://static.crates.io/crates");
+    char *url = rn > 0 && (size_t)rn < sizeof(relative)
+                    ? online_join_url(crates_base, relative) : NULL;
+    if (!url) {
+        free(tmp);
+        free(dest);
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    if (online_fetch_url_file(url, tmp, error, error_size) != 0) {
+        free(url);
+        free(tmp);
+        free(dest);
+        return -1;
+    }
+    free(url);
+    char actual[65];
+    if (online_file_sha256(tmp, actual, error, error_size) != 0) {
+        free(tmp);
+        free(dest);
+        return -1;
+    }
+    if (!online_hash_equals(actual, cksum)) {
+        src_error(error, error_size,
+                  "checksum mismatch for downloaded crate '%s-%s' "
+                  "(expected %s, got %s)",
+                  pkg_name, version, cksum, actual);
+        (void)unlink(tmp);
+        free(tmp);
+        free(dest);
+        return -1;
+    }
+    (void)unlink(dest);
+    if (rename(tmp, dest) != 0) {
+        src_error(error, error_size, "cannot store downloaded crate '%s': %s",
+                  dest, strerror(errno));
+        (void)unlink(tmp);
+        free(tmp);
+        free(dest);
+        return -1;
+    }
+    free(tmp);
+    *out_path = dest;
+    return 0;
+}
+
 static int resolve_registry(const char *workspace_base,
                             const CfPkgDependency *dep, char **out_root,
                             char *error, size_t error_size) {
@@ -970,7 +1440,56 @@ static int resolve_registry(const char *workspace_base,
         archive.version = NULL;
     }
     free(archive.path);
+    archive.path = NULL;
     free(archive.version);
+    archive.version = NULL;
+    if (!best.root && online_enabled()) {
+        char *fetched_version = NULL;
+        char *fetched_cksum = NULL;
+        char fetch_error[384];
+        fetch_error[0] = '\0';
+        if (online_registry_metadata(pkg_name, req, &fetched_version,
+                                     &fetched_cksum, fetch_error,
+                                     sizeof(fetch_error)) == 0) {
+            char *fetched_path = NULL;
+            if (online_registry_archive(pkg_name, fetched_version,
+                                        fetched_cksum, &fetched_path,
+                                        fetch_error, sizeof(fetch_error)) == 0) {
+                ArchiveCandidate online_archive;
+                memset(&online_archive, 0, sizeof(online_archive));
+                online_archive.path = fetched_path;
+                online_archive.version = fetched_version;
+                char *extracted_root = NULL;
+                if (extract_archive_candidate(&online_archive, pkg_name,
+                                              &extracted_root, fetch_error,
+                                              sizeof(fetch_error)) == 0) {
+                    free(best.root);
+                    free(best.version);
+                    best.root = extracted_root;
+                    best.version = src_dup_str(fetched_version);
+                }
+                fetched_version = NULL;
+                free(fetched_path);
+            }
+        }
+        free(fetched_version);
+        free(fetched_cksum);
+        if (best.root) {
+            free(archive.path);
+            free(archive.version);
+            goto registry_ready;
+        }
+        if (fetch_error[0]) {
+            src_error(error, error_size,
+                      "registry dependency '%s' (%s) is not available offline "
+                      "and online fetch failed: %s",
+                      pkg_name, req, fetch_error);
+            free(best.version);
+            free(archive.path);
+            free(archive.version);
+            return -1;
+        }
+    }
     if (!best.root) {
         src_error(error, error_size,
                   "registry dependency '%s' (%s) is not available offline; "
@@ -978,8 +1497,11 @@ static int resolve_registry(const char *workspace_base,
                   "extract it into CFPKG_HOME/registry/src",
                   pkg_name, req);
         free(best.version);
+        free(archive.path);
+        free(archive.version);
         return -1;
     }
+registry_ready:
     if (check_tree_no_symlinks(best.root, error, error_size) != 0 ||
         verify_cargo_checksum(best.root, error, error_size) != 0) {
         free(best.root);

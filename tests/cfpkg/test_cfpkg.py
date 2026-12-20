@@ -12,6 +12,8 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+os.environ.setdefault("CFPKG_OFFLINE", "1")
+
 ROOT = Path(__file__).resolve().parents[2]
 CFPKG = ROOT / "cfpkg"
 CFABRIC = ROOT / "cfabric"
@@ -479,6 +481,32 @@ def write_crate_archive(cache_dir, name, version, source, deps=""):
             info.mode = 0o644
             tar.addfile(info, io.BytesIO(data))
     return path
+
+
+def cargo_sparse_path(name):
+    n = len(name)
+    if n == 1:
+        return f"1/{name}"
+    if n == 2:
+        return f"2/{name}"
+    if n == 3:
+        return f"3/{name[0]}/{name}"
+    return f"{name[:2]}/{name[2:4]}/{name}"
+
+
+def add_online_index_line(index_dir, name, version, crate_path, yanked=False):
+    index_file = index_dir / cargo_sparse_path(name)
+    index_file.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "name": name,
+        "vers": version,
+        "deps": [],
+        "cksum": hashlib.sha256(crate_path.read_bytes()).hexdigest(),
+        "features": {},
+        "yanked": yanked,
+    }
+    with index_file.open("a") as handle:
+        handle.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
 def write_app(root, name, source, deps=""):
@@ -3108,6 +3136,84 @@ def test_crate_archive_security():
         assert "gzip CRC32 mismatch" in res.stderr
 
 
+def test_online_registry_fetch():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        mock_index = tmp / "mock-index"
+        mock_crates = tmp / "mock-crates"
+        for version, value, yanked in [
+            ("1.2.0", 40, False),
+            ("1.3.0", 42, False),
+            ("1.4.0", 99, True),
+        ]:
+            crate = write_crate_archive(
+                mock_crates / "helper", "helper", version,
+                f"pub fn value() -> i32 {{ {value} }}\n")
+            add_online_index_line(mock_index, "helper", version, crate, yanked)
+
+        home = tmp / "cfpkg_home"
+        env = os.environ.copy()
+        env["CFPKG_HOME"] = str(home)
+        env["HOME"] = str(tmp / "nohome")
+        env["CFPKG_OFFLINE"] = "0"
+        env["CFPKG_INDEX_URL"] = f"file://{mock_index}"
+        env["CFPKG_CRATES_URL"] = f"file://{mock_crates}"
+        env.pop("CFPKG_USE_CARGO_CACHE", None)
+        env.pop("CFPKG_CURL", None)
+
+        app = tmp / "app"
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{}\", helper::value()); 0 }\n",
+                  deps='\n[dependencies]\nhelper = { version = "^1.2" }\n')
+        res = run(["run"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        cached = home / "registry" / "cache" / "cfabric-online" / "helper-1.3.0.crate"
+        assert cached.is_file()
+        extracted = home / "registry" / "src" / "cfabric-archives" / "helper-1.3.0"
+        assert (extracted / "Cargo.toml").is_file()
+        assert not (home / "registry" / "cache" / "cfabric-online" /
+                    "helper-1.4.0.crate").exists()
+
+        # Once cached, the extracted archive remains usable offline.
+        env_offline = env.copy()
+        env_offline["CFPKG_OFFLINE"] = "1"
+        env_offline["CFPKG_INDEX_URL"] = "file:///definitely/missing"
+        res = run(["run"], cwd=app, env=env_offline)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+        # Downloaded checksums are verified against the sparse index.
+        bad_crate = write_crate_archive(
+            mock_crates / "badsum", "badsum", "1.0.0",
+            "pub fn value() -> i32 { 7 }\n")
+        index_file = mock_index / cargo_sparse_path("badsum")
+        index_file.parent.mkdir(parents=True, exist_ok=True)
+        wrong = "0" * 64
+        index_file.write_text(json.dumps({
+            "name": "badsum", "vers": "1.0.0", "deps": [],
+            "cksum": wrong, "features": {}, "yanked": False,
+        }, separators=(",", ":")) + "\n")
+        app2 = tmp / "app2"
+        write_app(app2, "app2",
+                  "fn main() -> i32 { println!(\"{}\", badsum::value()); 0 }\n",
+                  deps='\n[dependencies]\nbadsum = { version = "1.0" }\n')
+        res = run(["build"], cwd=app2, env=env)
+        assert res.returncode != 0
+        assert "checksum mismatch for downloaded crate" in res.stderr
+        assert not (home / "registry" / "cache" / "cfabric-online" /
+                    "badsum-1.0.0.crate").exists()
+        assert bad_crate.is_file()
+
+        # CFPKG_OFFLINE disables network fetches entirely.
+        app3 = tmp / "app3"
+        write_app(app3, "app3", "fn main() -> i32 { 0 }\n",
+                  deps='\n[dependencies]\nonlynear = { version = "1.0" }\n')
+        res = run(["build"], cwd=app3, env=env_offline)
+        assert res.returncode != 0
+        assert "not available offline" in res.stderr
+
+
 def test_manifest_source_validation():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3633,6 +3739,7 @@ def main():
         test_cfpkg_home_and_cargo_cache_fallback,
         test_crate_archive_registry_dependencies,
         test_crate_archive_security,
+        test_online_registry_fetch,
         test_registry_checksum_and_symlink_security,
         test_external_crate_features_and_workspace_vendor,
         test_local_git_dependencies,

@@ -57,9 +57,10 @@ make cfpkg
 ../cfpkg import-cargo --workspace ../some-cargo-workspace
 ```
 
-It supports Cargo-style manifests, path/offline-registry/local-git dependencies
-(including safe extraction from cached `.crate` archives, renames, optional
-dependencies, and features), multi-target packages, profiles and custom targets,
+It supports Cargo-style manifests, path/registry/local-git dependencies
+(including online checksum-verified `.crate` downloads and offline cache
+extraction, renames, optional dependencies, and features), multi-target
+packages, profiles and custom targets,
 workspaces with `default-members`, deterministic lockfiles and fingerprint
 caching, build scripts with rerun directives, Cargo manifest import, JSON
 metadata, source packing, and binary installation.

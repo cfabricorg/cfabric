@@ -1,11 +1,11 @@
 # cfpkg — cfabric package and build tool
 
 `cfpkg` is a zero-dependency C99 build tool for cfabric packages. It provides a
-Cargo-style manifest, path/offline-registry/local-git dependencies (including
-safe extraction from cached `.crate` archives), workspaces, lockfiles,
-deterministic fingerprint caching, build scripts, targets/profiles, a Cargo
-manifest importer, dependency inspection, source archives, and binary
-installation.
+Cargo-style manifest, path/registry/local-git dependencies (including online
+sparse-index lookup, checksum-verified `.crate` downloads, and offline cache
+extraction), workspaces, lockfiles, deterministic fingerprint caching, build
+scripts, targets/profiles, a Cargo manifest importer, dependency inspection,
+source archives, and binary installation.
 
 Build it standalone:
 
@@ -155,7 +155,8 @@ git_crate = { git = "../repos/git-crate", rev = "0123456789abcdef" }
 
 - **Path dependencies** resolve relative to the dependent package directory.
   An optional `version` requirement is checked against the target package.
-- **Registry-style dependencies** require `version` and are resolved offline:
+- **Registry-style dependencies** require `version` and resolve from local
+  caches first:
   1. project/workspace `vendor/` directories (`vendor/<name>/`,
      `vendor/<name>-<version>/`, or any directory containing matching
      `Cargo.toml`/`cfabric.toml` package metadata)
@@ -167,6 +168,17 @@ git_crate = { git = "../repos/git-crate", rev = "0123456789abcdef" }
      `CFPKG_USE_CARGO_CACHE=1` (read-only)
   5. `$CARGO_HOME/registry/cache/.../<name>-<version>.crate` archives only
      when `CFPKG_USE_CARGO_CACHE=1` (read-only)
+- When no local candidate satisfies the requirement (and `CFPKG_OFFLINE=1` is
+  not set), cfpkg fetches the crates.io sparse index entry, selects the highest
+  non-yanked matching version, downloads the `.crate` archive with the system
+  `curl` executable, verifies its SHA-256 against the index `cksum`, and caches
+  it under `$CFPKG_HOME/registry/cache/cfabric-online/`. Index files are cached
+  under `$CFPKG_HOME/registry/index/cfabric-online/`.
+- Online endpoints can be overridden with `CFPKG_INDEX_URL` (default
+  `https://index.crates.io`), `CFPKG_CRATES_URL` (default
+  `https://static.crates.io/crates`), and `CFPKG_CURL` (default `curl`).
+  `file://` URLs are supported directly (without invoking curl), which is useful
+  for local mirrors and tests. Set `CFPKG_OFFLINE=1` to disable network access.
 - `.crate` archives are unpacked by cfpkg itself (no Cargo process is invoked)
   into `$CFPKG_HOME/registry/src/cfabric-archives/<name>-<version>/`. Archive
   extraction verifies the gzip CRC32/size trailer, tar header checksums, the
@@ -185,7 +197,9 @@ git_crate = { git = "../repos/git-crate", rev = "0123456789abcdef" }
 - **Cache and safety policy:** cfpkg never writes to `vendor/`, `$CARGO_HOME`,
   or Cargo caches. Cargo registry source-cache entries must contain
   `.cargo-ok`; Cargo `.crate` archives are read-only and extracted only into
-  cfpkg's own cache. External crate trees are rejected if they contain
+  cfpkg's own cache. Download caches live under `$CFPKG_HOME`; downloads are
+  written atomically and verified against the sparse-index SHA-256 before
+  becoming visible. External crate trees are rejected if they contain
   symlinks, and `.cargo-checksum.json` file hashes are verified when present.
 - External registry/git packages may have `cfabric.toml` or Cargo-only
   `Cargo.toml`. Cargo manifests are read in-memory (package metadata, library
@@ -193,9 +207,8 @@ git_crate = { git = "../repos/git-crate", rev = "0123456789abcdef" }
   disabled and `proc-macro = true` crates are rejected. Cargo target-specific
   dependency tables and `workspace = true` inheritance are not applied for
   external crates yet.
-- A `registry` name is accepted for manifest compatibility, but all registry
-  resolution is offline and searches the local directories above; no network
-  registry protocol is implemented.
+- A `registry` name is accepted for manifest compatibility; custom registry
+  names do not yet select separate online index/download namespaces.
 
 ### Dependency features
 
@@ -372,10 +385,10 @@ comments out unrepresentable dependency entries where possible.
 
 ## Known limitations
 
-- Dependency resolution is offline only: there is no crates.io/network
-  registry client or network git fetch. Local `.crate` archives can be
-  extracted from cfpkg/Cargo caches, but archives must already be present
-  beforehand; custom registry names do not select separate index namespaces.
+- Registry dependency resolution supports online crates.io sparse-index lookup
+  and `.crate` downloads (using system `curl` for HTTP(S)), but network git
+  fetching is not implemented. Custom registry names do not select separate
+  online index namespaces.
 - External Cargo.toml support is library-focused: target-specific dependency
   tables, dev-dependencies, and workspace inheritance are ignored; external
   build scripts are disabled; proc-macro crates are rejected.
@@ -420,8 +433,8 @@ Possible next steps, roughly in priority order:
 - [ ] **Test ergonomics:** `cfpkg test <pattern>` filtering, `--list`, and
   `--no-run`.
 - [ ] **Registry/index automation:** `cfpkg fetch`, `cfpkg update`,
-  `cfpkg publish --local`, registry index metadata/checksum anchoring, and
-  optional network crates.io/git fetching on top of the offline resolver.
+  `cfpkg publish --local`, registry index metadata/checksum anchoring, network
+  git fetching, and authenticated/custom registry namespaces.
 - [ ] **Per-crate cfg/config scoping:** avoid leaking feature/build-script cfg
   values across crates in whole-graph single-TU builds where Cargo semantics
   differ.
