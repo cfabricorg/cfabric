@@ -164,6 +164,16 @@ typedef enum {
     CF_RT_CAP_STR_CONTAINS,/* byte-substring search */
     CF_RT_CAP_IC_GET,      /* monomorphic inline-cache lookup/resolve */
     CF_RT_CAP_IC_CLEAR,    /* invalidate an inline-cache entry */
+    CF_RT_CAP_BUF_NEW,     /* allocate a growable element/byte buffer */
+    CF_RT_CAP_BUF_FREE,    /* free a growable buffer */
+    CF_RT_CAP_BUF_LEN,     /* element count */
+    CF_RT_CAP_BUF_CAP,     /* allocated capacity */
+    CF_RT_CAP_BUF_DATA,    /* raw backing pointer */
+    CF_RT_CAP_BUF_CLEAR,   /* reset length to zero */
+    CF_RT_CAP_BUF_PUSH,    /* append one element by pointer */
+    CF_RT_CAP_BUF_POP,     /* pop one element into optional output pointer */
+    CF_RT_CAP_BUF_GET,     /* pointer to element at index, or NULL */
+    CF_RT_CAP_BUF_PUSH_BYTES, /* append raw bytes (elem_size == 1) */
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -204,7 +214,7 @@ bool cf_rt_cap_keep_call(CfRtCap cap);
 enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
        CF_RT_GROUP_GC = 3, CF_RT_GROUP_FIBER = 4, CF_RT_GROUP_MAP = 5,
        CF_RT_GROUP_STR = 6, CF_RT_GROUP_IC = 7, CF_RT_GROUP_WREN = 8,
-       CF_RT_GROUP_COUNT = 9 };
+       CF_RT_GROUP_BUF = 9, CF_RT_GROUP_COUNT = 10 };
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name
  * unless the runtime already owns the symbol (the TypeScript runtime's helpers

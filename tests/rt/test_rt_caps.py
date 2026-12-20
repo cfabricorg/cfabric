@@ -1079,6 +1079,7 @@ def case_shared_cores_fresh(tmp):
         ("src/runtime/str/utf8_core.c", "src/ir/utf8_core_unit.inc"),
         ("src/runtime/ic/ic_core.c", "src/ir/ic_core_unit.inc"),
         ("src/runtime/ic/ic_core.h", "src/ir/ic_core_header.inc"),
+        ("src/runtime/buf/buf_core.c", "src/ir/buf_core_unit.inc"),
     ]
     for source_rel, committed_rel in checks:
         source = os.path.join(ROOT, source_rel)
@@ -1228,6 +1229,42 @@ int main(void) {
     return "hit/miss/clear", "native"
 
 
+def case_buf_core(tmp):
+    """The shared growable buffer/byte-string core pushes, pops, grows and frees."""
+    src = r"""
+#include <stdio.h>
+int main(void) {
+    void *v = cfrt_buf_new(4u, 2u);
+    int a = 10, b = 20, c = 30, out = 0;
+    cfrt_buf_push(v, &a);
+    cfrt_buf_push(v, &b);
+    cfrt_buf_push(v, &c);
+    int popped = cfrt_buf_pop(v, &out);
+    int *p0 = (int *)cfrt_buf_get(v, 0u);
+    int *p1 = (int *)cfrt_buf_get(v, 1u);
+    printf("%lu %d %d %d %d %d\n",
+           (unsigned long)cfrt_buf_len(v), popped, out, *p0, *p1,
+           cfrt_buf_get(v, 99u) == 0);
+    cfrt_buf_clear(v);
+    printf("%lu %d\n", (unsigned long)cfrt_buf_len(v), cfrt_buf_pop(v, &out));
+    cfrt_buf_free(v);
+
+    void *s = cfrt_buf_new(1u, 4u);
+    cfrt_buf_push_bytes(s, "hi ", 3u);
+    cfrt_buf_push_bytes(s, "cf", 2u);
+    unsigned char nul = 0u;
+    cfrt_buf_push(s, &nul);
+    printf("%s %lu\n", (char *)cfrt_buf_data(s), (unsigned long)cfrt_buf_len(s));
+    cfrt_buf_free(s);
+    return 0;
+}
+"""
+    rc, out = build(src, tmp, "buf_core")
+    want = "2 1 30 10 20 1\n0 0\nhi cf 6"
+    assert rc == 0 and out == want, f"buf core: rc={rc} out={out!r}"
+    return "new/push/pop/get/clear/push_bytes/free", "native"
+
+
 def case_gc_core(tmp):
     """The shared tracing GC core allocates, traces, collects and stresses."""
     src = """
@@ -1304,7 +1341,11 @@ def case_list(tmp):
                  "cfrt_utf8_decode", "cfrt_utf8_decode_len",
                  "cfrt_utf8_encode", "cfrt_utf8_encode_len",
                  "cfrt_utf8_cp_to_byte", "cfrt_str_hash", "cfrt_str_find",
-                 "cfrt_ic_get", "cfrt_ic_clear"):
+                 "cfrt_ic_get", "cfrt_ic_clear",
+                 "cfrt_buf_new", "cfrt_buf_free", "cfrt_buf_len",
+                 "cfrt_buf_cap", "cfrt_buf_data", "cfrt_buf_clear",
+                 "cfrt_buf_push", "cfrt_buf_pop", "cfrt_buf_get",
+                 "cfrt_buf_push_bytes"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
     return "listed", "native"
@@ -1355,6 +1396,7 @@ CASES = [
     ("map_core", case_map_core),
     ("utf8_core", case_utf8_core),
     ("ic_core", case_ic_core),
+    ("buf_core", case_buf_core),
     ("unknown_capability", case_unknown),
     ("deterministic", case_deterministic),
     ("rt_list", case_list),
