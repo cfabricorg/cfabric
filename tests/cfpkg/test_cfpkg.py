@@ -895,6 +895,110 @@ def test_cache_lockfile_and_dep_rebuild():
         assert "Fresh app v0.1.0 (dev)" in res.stderr
 
 
+def test_graph_and_check_cache():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        home = tmp / "cfpkg-home"
+        env = dict(os.environ, CFPKG_HOME=str(home), CFPKG_OFFLINE="1",
+                   CFPKG_ASSUME_DEPS_CHECKED="0")
+        env.pop("CFPKG_NO_CACHE", None)
+        write_lib(tmp / "base", "base",
+                  "pub fn value() -> i32 { 10 }\n")
+        app = tmp / "app"
+        write_app(
+            app, "app",
+            "fn main() -> i32 { println!(\"{}\", base::value()); 0 }\n",
+            deps='\n[dependencies]\nbase = { path = "../base" }\n',
+        )
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        graph_dir = home / "cache" / "graphs"
+        check_dir = home / "cache" / "checks"
+        assert len(list(graph_dir.glob("*.graph"))) == 1
+        assert len(list(check_dir.glob("*.ok"))) == 1
+        graph_text = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "status " in graph_text
+        assert "trusted " not in graph_text
+        ok_file = next(check_dir.glob("*.ok"))
+        assert "cfpkg-check-v1" in ok_file.read_text()
+        assert "cfabric " in ok_file.read_text()
+
+        # Force the compiler invocation again: the resolved target graph must
+        # come from the graph cache and the dependency from the check cache.
+        shutil.rmtree(app / "target" / "cfg" / "fingerprints")
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert "Checking app v0.1.0 (dev)" in res.stderr
+        assert len(list(graph_dir.glob("*.graph"))) == 1
+        graph_text = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "trusted base\n" in graph_text
+
+        # Changing the dependency tree/source invalidates its cached checksum;
+        # a newly introduced type error must still be reported.
+        (tmp / "base" / "src" / "lib.rs").write_text(
+            "pub fn value() -> i32 { missing_symbol }\n"
+        )
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode != 0
+        assert "undefined variable 'missing_symbol'" in res.stderr
+        assert len(list(graph_dir.glob("*.graph"))) >= 2
+
+
+def test_assume_deps_checked_and_failure_progress():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        home = tmp / "cfpkg-home"
+        env = dict(os.environ, CFPKG_HOME=str(home), CFPKG_OFFLINE="1",
+                   CFPKG_ASSUME_DEPS_CHECKED="0")
+        env.pop("CFPKG_NO_CACHE", None)
+        write_lib(tmp / "d1", "d1", "pub fn a() -> i32 { 1 }\n")
+        write_lib(tmp / "d2", "d2", "pub fn b() -> i32 { missing_symbol }\n")
+        app = tmp / "app"
+        write_app(
+            app, "app", "fn main() -> i32 { d1::a() + d2::b() }\n",
+            deps=('\n[dependencies]\n'
+                  'd1 = { path = "../d1" }\n'
+                  'd2 = { path = "../d2" }\n'),
+        )
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode != 0
+        assert "missing_symbol" in res.stderr
+        check_dir = home / "cache" / "checks"
+        ok_files = list(check_dir.glob("*.ok"))
+        assert len(ok_files) == 1
+        graph_text = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "trusted " not in graph_text
+
+        # The dependency that completed before the failure is now cached.
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode != 0
+        graph_text = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "trusted d1\n" in graph_text
+
+        # Simulate a stale cfabric identity in the cache entry. By default the
+        # dependency is rechecked; the explicit dev flag reuses it.
+        ok_file = ok_files[0]
+        text = ok_file.read_text()
+        lines = text.splitlines()
+        lines[1] = "cfabric stale-id"
+        ok_file.write_text("\n".join(lines) + "\n")
+        res = run(["check", "--assume-deps-checked"], cwd=app, env=env)
+        assert res.returncode != 0
+        graph_text = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "trusted d1\n" in graph_text
+
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode != 0
+        graph_text = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "trusted d1\n" not in graph_text
+
+        # Fixing the second dependency lets it complete and enter the cache.
+        (tmp / "d2" / "src" / "lib.rs").write_text("pub fn b() -> i32 { 2 }\n")
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert len(list(check_dir.glob("*.ok"))) == 2
+
+
 def test_workspace_restore_failure():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "workspace"
@@ -3853,6 +3957,8 @@ def main():
         test_test_harness,
         test_targets_wasm_and_verilog,
         test_cache_lockfile_and_dep_rebuild,
+        test_graph_and_check_cache,
+        test_assume_deps_checked_and_failure_progress,
         test_workspace_restore_failure,
         test_workspaces,
         test_multiple_binary_targets,

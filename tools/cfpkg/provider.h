@@ -58,6 +58,10 @@ typedef struct CfPkgBuildRequest {
     size_t env_count;
     int check_only;
     int test_mode;
+    /* Optional per-crate check cache integration (Rust provider). */
+    const char *const *trusted_crates;
+    size_t trusted_crate_count;
+    const char *check_status_path;
 } CfPkgBuildRequest;
 
 typedef struct CfPkgProvider {

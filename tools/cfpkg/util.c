@@ -71,6 +71,43 @@ int cfpkg_read_file(const char *path, char **data, size_t *length,
     return 0;
 }
 
+int cfpkg_write_file_atomic(const char *path, const char *data, size_t length,
+                            char *error, size_t error_size) {
+    size_t plen = strlen(path);
+    char *tmp = (char *)malloc(plen + 64);
+    if (!tmp) {
+        set_error(error, error_size, "out of memory");
+        return -1;
+    }
+    snprintf(tmp, plen + 64, "%s.tmp.%ld", path, (long)getpid());
+    FILE *file = fopen(tmp, "wb");
+    if (!file) {
+        set_error(error, error_size, "cannot create '%s': %s", tmp,
+                  strerror(errno));
+        free(tmp);
+        return -1;
+    }
+    int ok = 1;
+    if (length && fwrite(data, 1, length, file) != length) ok = 0;
+    if (fclose(file) != 0) ok = 0;
+    if (!ok) {
+        set_error(error, error_size, "cannot write '%s': %s", tmp,
+                  strerror(errno));
+        remove(tmp);
+        free(tmp);
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {
+        set_error(error, error_size, "cannot replace '%s': %s", path,
+                  strerror(errno));
+        remove(tmp);
+        free(tmp);
+        return -1;
+    }
+    free(tmp);
+    return 0;
+}
+
 int cfpkg_write_file(const char *path, const char *data, size_t length,
                      char *error, size_t error_size) {
     FILE *file = fopen(path, "wb");

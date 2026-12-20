@@ -95,6 +95,7 @@ static const char *const check_help =
     "  --no-default-features   Disable the default feature set\n"
     "  --all-features          Enable every feature\n"
     "  --cfabric <path>        Path to the cfabric executable\n"
+    "  --assume-deps-checked   Reuse dependency check cache across cfabric changes\n"
     "  -h, --help              Show this help\n";
 
 static const char *const test_help =
@@ -514,6 +515,7 @@ typedef struct {
     size_t feature_arg_count;
     int no_default_features;
     int all_features;
+    int assume_deps_checked;
     int help;
     int arg_start;
 } BuildOptions;
@@ -530,6 +532,9 @@ static int parse_build_options(int argc, char **argv, int run_mode,
                                int install_mode, BuildOptions *opts,
                                char *error, size_t error_size) {
     memset(opts, 0, sizeof(*opts));
+    const char *assume_env = getenv("CFPKG_ASSUME_DEPS_CHECKED");
+    if (assume_env && *assume_env && strcmp(assume_env, "0") != 0)
+        opts->assume_deps_checked = 1;
     opts->target = "host";
     opts->arg_start = argc;
     for (int i = 2; i < argc; i++) {
@@ -602,6 +607,10 @@ static int parse_build_options(int argc, char **argv, int run_mode,
         }
         if (!strcmp(arg, "--all-features")) {
             opts->all_features = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--assume-deps-checked")) {
+            opts->assume_deps_checked = 1;
             continue;
         }
         if (!strncmp(arg, "--features=", 11)) {
@@ -694,6 +703,7 @@ typedef struct {
     CfPkgManifest **owned;
     size_t owned_count;
     size_t owned_cap;
+    int owns_node_strings;
 } GraphStorage;
 
 static int g_suppress_lockfile = 0;
@@ -715,6 +725,17 @@ static void graph_storage_free(GraphStorage *gs) {
         free((char *)gs->nodes[i].source_kind);
         free((char *)gs->nodes[i].source_git);
         free((char *)gs->nodes[i].source_rev);
+        if (gs->owns_node_strings) {
+            for (size_t d = 0; gs->nodes[i].dep_names &&
+                               d < gs->nodes[i].dep_count; d++)
+                free((void *)gs->nodes[i].dep_names[d]);
+            for (size_t d = 0; gs->nodes[i].dep_package_names &&
+                               d < gs->nodes[i].dep_count; d++)
+                free((void *)gs->nodes[i].dep_package_names[d]);
+            if (gs->nodes[i].features)
+                for (size_t f = 0; f < gs->nodes[i].feature_count; f++)
+                    free((void *)gs->nodes[i].features[f]);
+        }
         free((void *)gs->nodes[i].dep_names);
         free((void *)gs->nodes[i].dep_package_names);
         free((void *)gs->nodes[i].features);
@@ -2314,6 +2335,7 @@ typedef struct {
     char *data;
     size_t length;
     size_t capacity;
+    int failed;
 } CmdText;
 static int cmd_text_append(CmdText *buf, const char *fmt, ...) {
     va_list args;
@@ -2323,6 +2345,7 @@ static int cmd_text_append(CmdText *buf, const char *fmt, ...) {
     int needed = vsnprintf(NULL, 0, fmt, copy);
     va_end(copy);
     if (needed < 0) {
+        buf->failed = 1;
         va_end(args);
         return -1;
     }
@@ -2332,6 +2355,7 @@ static int cmd_text_append(CmdText *buf, const char *fmt, ...) {
         while (cap < need) cap *= 2;
         char *grown = (char *)realloc(buf->data, cap);
         if (!grown) {
+            buf->failed = 1;
             va_end(args);
             return -1;
         }
@@ -3275,6 +3299,819 @@ static void cfabric_identity_text(const char *path, char *buf, size_t size) {
     }
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Cache helpers: resolved graphs and per-crate Rust check results     */
+/* ------------------------------------------------------------------ */
+
+static int cfpkg_cache_disabled(void) {
+    const char *v = getenv("CFPKG_NO_CACHE");
+    return v && *v && strcmp(v, "0") != 0;
+}
+
+static char *cfpkg_cache_path(const char *subdir, const char *key,
+                              char *error, size_t error_size) {
+    const char *home = getenv("CFPKG_HOME");
+    char *alloc_home = NULL;
+    if (!home || !*home) {
+        const char *user_home = getenv("HOME");
+        if (!user_home || !*user_home) {
+            snprintf(error, error_size, "cannot locate CFPKG_HOME or HOME");
+            return NULL;
+        }
+        alloc_home = join_path(user_home, ".cache/cfpkg");
+        if (!alloc_home) {
+            snprintf(error, error_size, "out of memory");
+            return NULL;
+        }
+        home = alloc_home;
+    }
+    char *cache_root = join_path(home, "cache");
+    char *dir = cache_root ? join_path(cache_root, subdir) : NULL;
+    char *file = dir ? join_path(dir, key) : NULL;
+    if (!file) {
+        free(alloc_home);
+        free(cache_root);
+        free(dir);
+        snprintf(error, error_size, "out of memory");
+        return NULL;
+    }
+    if (cfpkg_mkdir_p(dir, error, error_size) != 0) {
+        free(alloc_home);
+        free(cache_root);
+        free(dir);
+        free(file);
+        return NULL;
+    }
+    free(alloc_home);
+    free(cache_root);
+    free(dir);
+    return file;
+}
+
+static void cache_hash_kv(CfPkgSha256 *ctx, const char *key, const char *value) {
+    sha_update_text(ctx, key);
+    sha_update_text(ctx, value ? value : "");
+}
+
+static void cache_hash_file_or_text(CfPkgSha256 *ctx, const char *key,
+                                    const char *path, char *error,
+                                    size_t error_size) {
+    char digest[65];
+    if (hash_file_hex(path, digest, error, error_size) == 0) {
+        cache_hash_kv(ctx, key, digest);
+    } else {
+        cache_hash_kv(ctx, key, "missing");
+        if (error && error_size) error[0] = '\0';
+    }
+}
+
+static int cmp_cstr_ptr(const void *a, const void *b) {
+    const char *const *sa = (const char *const *)a;
+    const char *const *sb = (const char *const *)b;
+    return strcmp(*sa, *sb);
+}
+
+static int compute_target_graph_cache_key(const LoadedPackage *pkg,
+                                          const BuildSpec *spec,
+                                          int include_dev,
+                                          const FeatureSet *features,
+                                          char out[65], char *error,
+                                          size_t error_size) {
+    CfPkgSha256 ctx;
+    cfpkg_sha256_init(&ctx);
+    cache_hash_kv(&ctx, "format", "cfpkg-graph-v1");
+    cache_hash_kv(&ctx, "cfpkg", CFPKG_VERSION);
+    cache_hash_kv(&ctx, "root", pkg->root);
+    cache_hash_kv(&ctx, "workspace", pkg->workspace_root ? pkg->workspace_root : "");
+    cache_hash_kv(&ctx, "kind", spec->is_lib ? "lib" : "bin");
+    cache_hash_kv(&ctx, "name", spec->name ? spec->name : "");
+    cache_hash_kv(&ctx, "path", spec->path ? spec->path : "");
+    cache_hash_kv(&ctx, "include_dev", include_dev ? "1" : "0");
+    for (size_t i = 0; i < features->activation.feature_count; i++)
+        cache_hash_kv(&ctx, "feature", features->activation.features[i]);
+    for (size_t i = 0; i < features->activation.active_optional_count; i++)
+        cache_hash_kv(&ctx, "opt", features->activation.active_optional[i]);
+    for (size_t i = 0; i < features->activation.dep_feature_spec_count; i++)
+        cache_hash_kv(&ctx, "spec", features->activation.dep_feature_specs[i]);
+    char *manifest = join_path(pkg->root, "cfabric.toml");
+    if (!manifest) {
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    cache_hash_file_or_text(&ctx, "manifest", manifest, error, error_size);
+    free(manifest);
+    if (pkg->workspace_root) {
+        char *ws_manifest = join_path(pkg->workspace_root, "cfabric.toml");
+        if (!ws_manifest) {
+            snprintf(error, error_size, "out of memory");
+            return -1;
+        }
+        cache_hash_file_or_text(&ctx, "ws_manifest", ws_manifest, error,
+                                error_size);
+        free(ws_manifest);
+    }
+    char *lock = join_path(pkg->target_base, "cfpkg.lock");
+    if (!lock) {
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    cache_hash_file_or_text(&ctx, "lockfile", lock, error, error_size);
+    free(lock);
+    const char *cargo_home = getenv("CARGO_HOME");
+    cache_hash_kv(&ctx, "cargo_home", cargo_home ? cargo_home : "");
+    const char *use_cargo = getenv("CFPKG_USE_CARGO_CACHE");
+    cache_hash_kv(&ctx, "use_cargo", use_cargo ? use_cargo : "");
+    const char *offline = getenv("CFPKG_OFFLINE");
+    cache_hash_kv(&ctx, "offline", offline ? offline : "");
+    const char *index_url = getenv("CFPKG_INDEX_URL");
+    cache_hash_kv(&ctx, "index_url", index_url ? index_url : "");
+    const char *crates_url = getenv("CFPKG_CRATES_URL");
+    cache_hash_kv(&ctx, "crates_url", crates_url ? crates_url : "");
+    unsigned char digest[32];
+    cfpkg_sha256_final(&ctx, digest);
+    cfpkg_sha256_hex(digest, out);
+    return 0;
+}
+
+static void cache_text_escaped(CmdText *buf, const char *text) {
+    if (!text) {
+        cmd_text_append(buf, "-\n");
+        return;
+    }
+    cmd_text_append(buf, "+");
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+            (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' ||
+            *p == '.' || *p == '/' || *p == ':' || *p == '@' || *p == '+' ||
+            *p == '~' || *p == '=') {
+            cmd_text_append(buf, "%c", *p);
+        } else {
+            cmd_text_append(buf, "%%%02X", *p);
+        }
+    }
+    cmd_text_append(buf, "\n");
+}
+
+typedef struct {
+    const char *p;
+    const char *end;
+    int failed;
+} CacheReader;
+
+static char *cache_read_line_raw(CacheReader *r, size_t *len) {
+    if (r->failed || r->p >= r->end) {
+        r->failed = 1;
+        return NULL;
+    }
+    const char *start = r->p;
+    const char *nl = memchr(start, '\n', (size_t)(r->end - start));
+    const char *end = nl ? nl : r->end;
+    size_t n = (size_t)(end - start);
+    if (n && start[n - 1] == '\r') n--;
+    char *line = dup_text(start, n);
+    if (!line) {
+        r->failed = 1;
+        return NULL;
+    }
+    if (nl) r->p = nl + 1;
+    else r->p = r->end;
+    if (len) *len = n;
+    return line;
+}
+
+static int cache_hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static char *cache_read_text_value(CacheReader *r, int *is_null) {
+    size_t n = 0;
+    char *line = cache_read_line_raw(r, &n);
+    if (!line) {
+        if (is_null) *is_null = 1;
+        return NULL;
+    }
+    if (n == 1 && line[0] == '-') {
+        free(line);
+        if (is_null) *is_null = 1;
+        return NULL;
+    }
+    if (n < 1 || line[0] != '+') {
+        free(line);
+        r->failed = 1;
+        if (is_null) *is_null = 1;
+        return NULL;
+    }
+    char *out = (char *)malloc(n);
+    if (!out) {
+        free(line);
+        r->failed = 1;
+        if (is_null) *is_null = 1;
+        return NULL;
+    }
+    size_t used = 0;
+    for (size_t i = 1; i < n; i++) {
+        unsigned char c = (unsigned char)line[i];
+        if (c == '%') {
+            if (i + 2 >= n) {
+                free(line);
+                free(out);
+                r->failed = 1;
+                if (is_null) *is_null = 1;
+                return NULL;
+            }
+            int hi = cache_hex_digit(line[i + 1]);
+            int lo = cache_hex_digit(line[i + 2]);
+            if (hi < 0 || lo < 0) {
+                free(line);
+                free(out);
+                r->failed = 1;
+                if (is_null) *is_null = 1;
+                return NULL;
+            }
+            out[used++] = (char)((hi << 4) | lo);
+            i += 2;
+        } else {
+            out[used++] = (char)c;
+        }
+    }
+    out[used] = '\0';
+    free(line);
+    if (is_null) *is_null = 0;
+    return out;
+}
+
+static int cache_read_size(CacheReader *r, size_t *out) {
+    size_t n = 0;
+    char *line = cache_read_line_raw(r, &n);
+    if (!line) return -1;
+    char *endp = NULL;
+    errno = 0;
+    unsigned long long value = strtoull(line, &endp, 10);
+    int ok = errno == 0 && endp && *endp == '\0';
+    free(line);
+    if (!ok) {
+        r->failed = 1;
+        return -1;
+    }
+    *out = (size_t)value;
+    return 0;
+}
+
+static int cache_read_expect(CacheReader *r, const char *expected) {
+    size_t n = 0;
+    char *line = cache_read_line_raw(r, &n);
+    if (!line) return -1;
+    int ok = strcmp(line, expected) == 0;
+    free(line);
+    if (!ok) r->failed = 1;
+    return ok ? 0 : -1;
+}
+
+static int save_graph_cache(const char *path, const CfPkgPackageGraph *graph,
+                            char *error, size_t error_size) {
+    CmdText buf;
+    memset(&buf, 0, sizeof(buf));
+    if (cmd_text_append(&buf, "CFPKG_GRAPH_CACHE 1\n") != 0 ||
+        cmd_text_append(&buf, "%s\n", CFPKG_VERSION) != 0) {
+        free(buf.data);
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    cmd_text_append(&buf, "%zu\n", graph->root_index);
+    cmd_text_append(&buf, "%zu\n", graph->node_count);
+    for (size_t i = 0; i < graph->node_count && !buf.failed; i++) {
+        const CfPkgPackageNode *n = &graph->nodes[i];
+        cmd_text_append(&buf, "node\n");
+        cache_text_escaped(&buf, n->crate_name);
+        cache_text_escaped(&buf, n->package_name);
+        cache_text_escaped(&buf, n->version);
+        cache_text_escaped(&buf, n->language);
+        cache_text_escaped(&buf, n->root);
+        cache_text_escaped(&buf, n->source_path);
+        cache_text_escaped(&buf, n->source_kind);
+        cache_text_escaped(&buf, n->source_git);
+        cache_text_escaped(&buf, n->source_rev);
+        cmd_text_append(&buf, "%d\n", n->is_lib ? 1 : 0);
+        cmd_text_append(&buf, "%zu\n", n->feature_count);
+        for (size_t f = 0; f < n->feature_count; f++)
+            cache_text_escaped(&buf, n->features[f]);
+        cmd_text_append(&buf, "%zu\n", n->dep_count);
+        for (size_t d = 0; d < n->dep_count; d++)
+            cache_text_escaped(&buf, n->dep_names[d]);
+        for (size_t d = 0; d < n->dep_count; d++)
+            cache_text_escaped(&buf, n->dep_package_names
+                                          ? n->dep_package_names[d] : NULL);
+        const CfPkgManifest *m = n->manifest;
+        cache_text_escaped(&buf, m ? m->name : NULL);
+        cache_text_escaped(&buf, m ? m->version : NULL);
+        cache_text_escaped(&buf, m ? m->language : NULL);
+        cmd_text_append(&buf, "%d\n", m && m->build_disabled ? 1 : 0);
+        cache_text_escaped(&buf, m ? m->build_script_path : NULL);
+    }
+    if (buf.failed) {
+        free(buf.data);
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    int status = cfpkg_write_file_atomic(path, buf.data ? buf.data : "",
+                                         buf.length, error, error_size);
+    free(buf.data);
+    return status;
+}
+
+static CfPkgManifest *cache_minimal_manifest(char *name, char *version,
+                                             char *language,
+                                             char *build_script_path,
+                                             int build_disabled) {
+    CfPkgManifest *m = (CfPkgManifest *)calloc(1, sizeof(*m));
+    if (!m) return NULL;
+    m->name = name;
+    m->version = version;
+    m->language = language;
+    m->build_script_path = build_script_path;
+    m->build_disabled = build_disabled;
+    return m;
+}
+
+static int load_graph_cache(const char *path, GraphStorage *gs,
+                            CfPkgPackageGraph *out, char *error,
+                            size_t error_size) {
+    char *data = NULL;
+    size_t length = 0;
+    char local_error[256];
+    if (cfpkg_read_file(path, &data, &length, local_error,
+                        sizeof(local_error)) != 0)
+        return 0;
+    CacheReader r;
+    r.p = data;
+    r.end = data + length;
+    r.failed = 0;
+    char *hdr = cache_read_line_raw(&r, NULL);
+    if (!hdr || strcmp(hdr, "CFPKG_GRAPH_CACHE 1") != 0) {
+        free(hdr);
+        free(data);
+        return 0;
+    }
+    free(hdr);
+    char *ver = cache_read_line_raw(&r, NULL);
+    if (!ver || strcmp(ver, CFPKG_VERSION) != 0) {
+        free(ver);
+        free(data);
+        return 0;
+    }
+    free(ver);
+    size_t root_index = 0, node_count = 0;
+    if (cache_read_size(&r, &root_index) != 0 ||
+        cache_read_size(&r, &node_count) != 0 ||
+        root_index >= node_count || node_count > 4096) {
+        free(data);
+        return 0;
+    }
+    CfPkgPackageNode *nodes = (CfPkgPackageNode *)calloc(node_count,
+                                                         sizeof(*nodes));
+    unsigned char *states = (unsigned char *)calloc(node_count, 1);
+    CfPkgManifest **owned = (CfPkgManifest **)calloc(node_count,
+                                                     sizeof(*owned));
+    if (!nodes || !states || !owned) {
+        free(nodes);
+        free(states);
+        free(owned);
+        free(data);
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    size_t owned_count = 0;
+    int ok = 1;
+    for (size_t i = 0; i < node_count && ok; i++) {
+        if (cache_read_expect(&r, "node") != 0) { ok = 0; break; }
+        CfPkgPackageNode *n = &nodes[i];
+        char *crate_name = cache_read_text_value(&r, NULL);
+        char *package_name = cache_read_text_value(&r, NULL);
+        char *version = cache_read_text_value(&r, NULL);
+        char *language = cache_read_text_value(&r, NULL);
+        char *root = cache_read_text_value(&r, NULL);
+        char *source_path = cache_read_text_value(&r, NULL);
+        char *source_kind = cache_read_text_value(&r, NULL);
+        char *source_git = cache_read_text_value(&r, NULL);
+        char *source_rev = cache_read_text_value(&r, NULL);
+        size_t is_lib = 0, feature_count = 0, dep_count = 0;
+        if (r.failed || !crate_name || !package_name || !version ||
+            !language || !root || !source_path || !source_kind ||
+            cache_read_size(&r, &is_lib) != 0 ||
+            cache_read_size(&r, &feature_count) != 0 ||
+            feature_count > 1024) {
+            free(crate_name); free(package_name); free(version);
+            free(language); free(root); free(source_path);
+            free(source_kind); free(source_git); free(source_rev);
+            ok = 0;
+            break;
+        }
+        n->crate_name = crate_name;
+        n->package_name = package_name;
+        n->version = version;
+        n->language = language;
+        n->root = root;
+        n->source_path = source_path;
+        n->source_kind = source_kind;
+        n->source_git = source_git;
+        n->source_rev = source_rev;
+        n->is_lib = is_lib ? 1 : 0;
+        if (feature_count) {
+            const char **features = (const char **)calloc(feature_count,
+                                                          sizeof(*features));
+            if (!features) { ok = 0; break; }
+            n->features = features;
+            for (size_t f = 0; f < feature_count; f++) {
+                features[f] = cache_read_text_value(&r, NULL);
+                n->feature_count++;
+                if (r.failed || !features[f]) { ok = 0; break; }
+            }
+        }
+        if (!ok) break;
+        if (cache_read_size(&r, &dep_count) != 0 || dep_count > 1024) {
+            ok = 0;
+            break;
+        }
+        if (dep_count) {
+            const char **dep_names = (const char **)calloc(dep_count,
+                                                           sizeof(*dep_names));
+            const char **dep_pkgs = (const char **)calloc(dep_count,
+                                                          sizeof(*dep_pkgs));
+            if (!dep_names || !dep_pkgs) {
+                free(dep_names);
+                free(dep_pkgs);
+                ok = 0;
+                break;
+            }
+            n->dep_names = dep_names;
+            n->dep_package_names = dep_pkgs;
+            n->dep_count = dep_count;
+            for (size_t d = 0; d < dep_count; d++) {
+                dep_names[d] = cache_read_text_value(&r, NULL);
+                if (r.failed) { ok = 0; break; }
+            }
+            for (size_t d = 0; d < dep_count && ok; d++) {
+                dep_pkgs[d] = cache_read_text_value(&r, NULL);
+                if (r.failed) { ok = 0; break; }
+            }
+        }
+        if (!ok) break;
+        char *m_name = cache_read_text_value(&r, NULL);
+        char *m_version = cache_read_text_value(&r, NULL);
+        char *m_language = cache_read_text_value(&r, NULL);
+        size_t m_disabled = 0;
+        char *m_build_script = cache_read_text_value(&r, NULL);
+        if (r.failed || !m_name || !m_version || !m_language ||
+            cache_read_size(&r, &m_disabled) != 0) {
+            free(m_name); free(m_version); free(m_language);
+            free(m_build_script);
+            ok = 0;
+            break;
+        }
+        CfPkgManifest *m = cache_minimal_manifest(m_name, m_version, m_language,
+                                                  m_build_script,
+                                                  m_disabled ? 1 : 0);
+        if (!m) {
+            free(m_name); free(m_version); free(m_language);
+            free(m_build_script);
+            ok = 0;
+            break;
+        }
+        n->manifest = m;
+        owned[owned_count++] = m;
+    }
+    if (!ok || r.failed) {
+        gs->nodes = nodes;
+        gs->node_count = node_count;
+        gs->node_cap = node_count;
+        gs->states = states;
+        gs->owned = owned;
+        gs->owned_count = owned_count;
+        gs->owned_cap = node_count;
+        gs->owns_node_strings = 1;
+        graph_storage_free(gs);
+        free(data);
+        return 0;
+    }
+    for (size_t i = 0; i < node_count; i++) states[i] = 2;
+    gs->nodes = nodes;
+    gs->node_count = node_count;
+    gs->node_cap = node_count;
+    gs->states = states;
+    gs->owned = owned;
+    gs->owned_count = owned_count;
+    gs->owned_cap = node_count;
+    gs->owns_node_strings = 1;
+    out->nodes = gs->nodes;
+    out->node_count = gs->node_count;
+    out->root_index = root_index;
+    free(data);
+    return 1;
+}
+
+static int node_closure_hash_rec(const CfPkgPackageGraph *graph,
+                                 size_t index, int *state,
+                                 char hashes[][65], char *error,
+                                 size_t error_size) {
+    if (index >= graph->node_count) return -1;
+    if (state[index] == 2) return 0;
+    if (state[index] == 1) return -1;
+    state[index] = 1;
+    const CfPkgPackageNode *n = &graph->nodes[index];
+    CfPkgSha256 ctx;
+    cfpkg_sha256_init(&ctx);
+    cache_hash_kv(&ctx, "format", "cfpkg-check-node-v1");
+    cache_hash_kv(&ctx, "cfpkg", CFPKG_VERSION);
+    cache_hash_kv(&ctx, "crate", n->crate_name);
+    cache_hash_kv(&ctx, "package", n->package_name);
+    cache_hash_kv(&ctx, "version", n->version);
+    cache_hash_kv(&ctx, "source_kind", n->source_kind);
+    char tree[65];
+    if (package_tree_checksum(n->root, tree, error, error_size) != 0)
+        return -1;
+    cache_hash_kv(&ctx, "tree", tree);
+    if (n->feature_count) {
+        const char **fs = (const char **)malloc(n->feature_count * sizeof(*fs));
+        if (!fs) {
+            snprintf(error, error_size, "out of memory");
+            return -1;
+        }
+        for (size_t i = 0; i < n->feature_count; i++) fs[i] = n->features[i];
+        qsort(fs, n->feature_count, sizeof(*fs), cmp_cstr_ptr);
+        for (size_t i = 0; i < n->feature_count; i++)
+            cache_hash_kv(&ctx, "feature", fs[i]);
+        free(fs);
+    }
+    if (n->dep_count) {
+        const char **deps = (const char **)malloc(n->dep_count * sizeof(*deps));
+        if (!deps) {
+            snprintf(error, error_size, "out of memory");
+            return -1;
+        }
+        for (size_t i = 0; i < n->dep_count; i++) deps[i] = n->dep_names[i];
+        qsort(deps, n->dep_count, sizeof(*deps), cmp_cstr_ptr);
+        for (size_t i = 0; i < n->dep_count; i++) {
+            cache_hash_kv(&ctx, "dep", deps[i]);
+            size_t di = graph->node_count;
+            for (size_t k = 0; k < graph->node_count; k++) {
+                if (!strcmp(graph->nodes[k].crate_name, deps[i])) {
+                    di = k;
+                    break;
+                }
+            }
+            if (di < graph->node_count) {
+                if (node_closure_hash_rec(graph, di, state, hashes, error,
+                                          error_size) != 0) {
+                    free(deps);
+                    return -1;
+                }
+                cache_hash_kv(&ctx, "dep_hash", hashes[di]);
+            }
+        }
+        free(deps);
+    }
+    unsigned char digest[32];
+    cfpkg_sha256_final(&ctx, digest);
+    cfpkg_sha256_hex(digest, hashes[index]);
+    state[index] = 2;
+    return 0;
+}
+
+static int compute_all_node_hashes(const CfPkgPackageGraph *graph,
+                                   char (*hashes)[65], char *error,
+                                   size_t error_size) {
+    int *state = (int *)calloc(graph->node_count ? graph->node_count : 1,
+                               sizeof(*state));
+    if (!state) {
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    int status = 0;
+    for (size_t i = 0; i < graph->node_count; i++) {
+        if (node_closure_hash_rec(graph, i, state, hashes, error,
+                                  error_size) != 0) {
+            status = -1;
+            break;
+        }
+    }
+    free(state);
+    return status;
+}
+
+static int hash_check_cfg(const CfPkgBuildRequest *request,
+                          const FeatureSet *features, char out[65],
+                          char *error, size_t error_size) {
+    CfPkgSha256 ctx;
+    cfpkg_sha256_init(&ctx);
+    cache_hash_kv(&ctx, "format", "cfpkg-check-cfg-v1");
+    if (features && features->count) {
+        const char **fs = (const char **)malloc(features->count * sizeof(*fs));
+        if (!fs) {
+            snprintf(error, error_size, "out of memory");
+            return -1;
+        }
+        for (size_t i = 0; i < features->count; i++) fs[i] = features->names[i];
+        qsort(fs, features->count, sizeof(*fs), cmp_cstr_ptr);
+        for (size_t i = 0; i < features->count; i++)
+            cache_hash_kv(&ctx, "feature", fs[i]);
+        free(fs);
+    }
+    for (size_t i = 0; i < request->profile->flag_count; i++)
+        cache_hash_kv(&ctx, "profile_flag", request->profile->flags[i]);
+    if (request->target) {
+        cache_hash_kv(&ctx, "target", request->target->name);
+        cache_hash_kv(&ctx, "backend", request->target->backend);
+        for (size_t i = 0; i < request->target->flag_count; i++)
+            cache_hash_kv(&ctx, "target_flag", request->target->flags[i]);
+    }
+    if (request->extra_cfg_count) {
+        const char **cs = (const char **)malloc(request->extra_cfg_count *
+                                                sizeof(*cs));
+        if (!cs) {
+            snprintf(error, error_size, "out of memory");
+            return -1;
+        }
+        for (size_t i = 0; i < request->extra_cfg_count; i++)
+            cs[i] = request->extra_cfgs[i];
+        qsort(cs, request->extra_cfg_count, sizeof(*cs), cmp_cstr_ptr);
+        for (size_t i = 0; i < request->extra_cfg_count; i++)
+            cache_hash_kv(&ctx, "cfg", cs[i]);
+        free(cs);
+    }
+    unsigned char digest[32];
+    cfpkg_sha256_final(&ctx, digest);
+    cfpkg_sha256_hex(digest, out);
+    return 0;
+}
+
+static int node_check_cache_key(const CfPkgPackageGraph *graph,
+                                const char hashes[][65], size_t index,
+                                const char *cfg_sig, char out[65]) {
+    CfPkgSha256 ctx;
+    cfpkg_sha256_init(&ctx);
+    cache_hash_kv(&ctx, "format", "cfpkg-check-v1");
+    cache_hash_kv(&ctx, "cfpkg", CFPKG_VERSION);
+    cache_hash_kv(&ctx, "node", hashes[index]);
+    cache_hash_kv(&ctx, "crate", graph->nodes[index].crate_name);
+    cache_hash_kv(&ctx, "cfg", cfg_sig);
+    unsigned char digest[32];
+    cfpkg_sha256_final(&ctx, digest);
+    cfpkg_sha256_hex(digest, out);
+    return 0;
+}
+
+static int read_check_cache_metadata(const char *path, char cfabric_id[65]) {
+    char *data = NULL;
+    size_t length = 0;
+    char error[128];
+    if (cfpkg_read_file(path, &data, &length, error, sizeof(error)) != 0)
+        return 0;
+    CacheReader r;
+    r.p = data;
+    r.end = data + length;
+    r.failed = 0;
+    int ok = 0;
+    if (cache_read_expect(&r, "cfpkg-check-v1") == 0) {
+        size_t n = 0;
+        char *line = cache_read_line_raw(&r, &n);
+        if (line && n > 8 && !memcmp(line, "cfabric ", 8)) {
+            size_t idlen = n - 8;
+            if (idlen >= 65) idlen = 64;
+            memcpy(cfabric_id, line + 8, idlen);
+            cfabric_id[idlen] = '\0';
+            ok = 1;
+        }
+        free(line);
+    }
+    free(data);
+    return ok;
+}
+
+static int write_check_cache_metadata(const char *path, const char *cfabric_id,
+                                      char *error, size_t error_size) {
+    char text[256];
+    int n = snprintf(text, sizeof(text), "cfpkg-check-v1\ncfabric %s\n",
+                     cfabric_id);
+    if (n <= 0 || (size_t)n >= sizeof(text)) {
+        snprintf(error, error_size, "invalid check cache metadata");
+        return -1;
+    }
+    return cfpkg_write_file_atomic(path, text, (size_t)n, error, error_size);
+}
+
+static int collect_trusted_crates(const CfPkgPackageGraph *graph,
+                                  const char hashes[][65], const char *cfg_sig,
+                                  const char *cfabric_id, int assume,
+                                  char ***out_names, size_t *out_count,
+                                  char *error, size_t error_size) {
+    *out_names = NULL;
+    *out_count = 0;
+    if (cfpkg_cache_disabled() || graph->root_index >= graph->node_count)
+        return 0;
+    const CfPkgPackageNode *root = &graph->nodes[graph->root_index];
+    char **names = (char **)calloc(graph->node_count, sizeof(*names));
+    if (!names) {
+        snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    size_t count = 0;
+    for (size_t i = 0; i < graph->node_count; i++) {
+        const CfPkgPackageNode *node = &graph->nodes[i];
+        if (i == graph->root_index || !strcmp(node->root, root->root))
+            continue;
+        char key[65];
+        node_check_cache_key(graph, hashes, i, cfg_sig, key);
+        char filename[96];
+        snprintf(filename, sizeof(filename), "%s.ok", key);
+        char *meta_path = cfpkg_cache_path("checks", filename, error,
+                                            error_size);
+        if (!meta_path) {
+            for (size_t j = 0; j < count; j++) free(names[j]);
+            free(names);
+            return -1;
+        }
+        char stored_cfabric[65];
+        int hit = read_check_cache_metadata(meta_path, stored_cfabric);
+        free(meta_path);
+        if (!hit) continue;
+        if (!assume && strcmp(stored_cfabric, cfabric_id) != 0) continue;
+        names[count] = dup_text(node->crate_name, strlen(node->crate_name));
+        if (!names[count]) {
+            for (size_t j = 0; j < count; j++) free(names[j]);
+            free(names);
+            snprintf(error, error_size, "out of memory");
+            return -1;
+        }
+        count++;
+    }
+    *out_names = names;
+    *out_count = count;
+    return 0;
+}
+
+static int update_check_cache_from_status(const CfPkgPackageGraph *graph,
+                                          const char hashes[][65],
+                                          const char *cfg_sig,
+                                          const char *cfabric_id,
+                                          const char *status_path,
+                                          char *error, size_t error_size) {
+    if (cfpkg_cache_disabled() || !status_path || !status_path[0] ||
+        graph->root_index >= graph->node_count)
+        return 0;
+    char *data = NULL;
+    size_t length = 0;
+    char local_error[128];
+    if (cfpkg_read_file(status_path, &data, &length, local_error,
+                        sizeof(local_error)) != 0)
+        return 0;
+    const CfPkgPackageNode *root = &graph->nodes[graph->root_index];
+    char *cursor = data;
+    int status = 0;
+    while (cursor && *cursor) {
+        char *line = cursor;
+        char *nl = strchr(cursor, '\n');
+        if (nl) {
+            *nl = '\0';
+            cursor = nl + 1;
+        } else {
+            cursor = NULL;
+        }
+        size_t ll = strlen(line);
+        while (ll > 0 && (line[ll - 1] == '\r' || line[ll - 1] == ' '))
+            line[--ll] = '\0';
+        if (strncmp(line, "done ", 5) != 0) continue;
+        const char *crate = line + 5;
+        for (size_t i = 0; i < graph->node_count; i++) {
+            const CfPkgPackageNode *node = &graph->nodes[i];
+            if (i == graph->root_index || !strcmp(node->root, root->root) ||
+                strcmp(node->crate_name, crate) != 0)
+                continue;
+            char key[65];
+            node_check_cache_key(graph, hashes, i, cfg_sig, key);
+            char filename[96];
+            snprintf(filename, sizeof(filename), "%s.ok", key);
+            char *meta_path = cfpkg_cache_path("checks", filename, error,
+                                                error_size);
+            if (!meta_path) {
+                status = -1;
+                break;
+            }
+            if (write_check_cache_metadata(meta_path, cfabric_id, error,
+                                           error_size) != 0)
+                status = -1;
+            free(meta_path);
+            break;
+        }
+        if (status != 0) break;
+    }
+    free(data);
+    return status;
+}
+
 static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
                                      const CfPkgProfile *profile,
                                      const CfPkgTarget *target,
@@ -3887,7 +4724,8 @@ static int do_build(const CfPkgManifest *manifest,
                     const char *target_base,
                     const CfPkgTarget *target, const FeatureSet *features,
                     const BuildSpec *spec, const char *cfabric_path,
-                    int check_only, int test_mode, char **artifact_out) {
+                    int check_only, int test_mode, int assume_deps_checked,
+                    char **artifact_out) {
     const CfPkgProvider *provider = cfpkg_provider_find(manifest->language);
     if (!provider) {
         errorf("no language provider registered for '%s'", manifest->language);
@@ -4063,7 +4901,57 @@ static int do_build(const CfPkgManifest *manifest,
     request.env_count = build_envs.count;
     request.check_only = check_only;
     request.test_mode = test_mode;
+    char *rust_status_path = NULL;
+    char **trusted_names = NULL;
+    size_t trusted_count = 0;
+    char (*check_node_hashes)[65] = NULL;
+    char check_cfg_sig[65];
+    char check_cfabric_id[65];
+    memset(check_cfg_sig, 0, sizeof(check_cfg_sig));
+    memset(check_cfabric_id, 0, sizeof(check_cfabric_id));
+    if (check_only && !strcmp(manifest->language, "rust") &&
+        !cfpkg_cache_disabled()) {
+        char cache_error[256];
+        cache_error[0] = '\0';
+        if (hash_file_hex(cfabric_path, check_cfabric_id, cache_error,
+                          sizeof(cache_error)) != 0)
+            snprintf(check_cfabric_id, sizeof(check_cfabric_id), "missing");
+        check_node_hashes = (char (*)[65])calloc(
+            graph->node_count ? graph->node_count : 1, sizeof(*check_node_hashes));
+        if (check_node_hashes &&
+            compute_all_node_hashes(graph, check_node_hashes, cache_error,
+                                    sizeof(cache_error)) == 0 &&
+            hash_check_cfg(&request, &effective_features, check_cfg_sig,
+                           cache_error, sizeof(cache_error)) == 0) {
+            if (collect_trusted_crates(graph, check_node_hashes, check_cfg_sig,
+                                       check_cfabric_id, assume_deps_checked,
+                                       &trusted_names, &trusted_count,
+                                       cache_error, sizeof(cache_error)) == 0 &&
+                trusted_count > 0) {
+                request.trusted_crates = (const char *const *)trusted_names;
+                request.trusted_crate_count = trusted_count;
+            }
+            rust_status_path = join_path(target_dir,
+                                         "cfg/rust-check-status.txt");
+            if (rust_status_path)
+                request.check_status_path = rust_status_path;
+        }
+    }
     int status = provider->build(&request, error, sizeof(error));
+    if (check_only && rust_status_path && check_node_hashes) {
+        char cache_error[256];
+        cache_error[0] = '\0';
+        if (update_check_cache_from_status(
+                graph, check_node_hashes, check_cfg_sig, check_cfabric_id,
+                rust_status_path, cache_error, sizeof(cache_error)) != 0 &&
+            cache_error[0])
+            fprintf(stderr, "cfpkg: warning: cannot update check cache: %s\n",
+                    cache_error);
+    }
+    free(rust_status_path);
+    for (size_t ti = 0; ti < trusted_count; ti++) free(trusted_names[ti]);
+    free(trusted_names);
+    free(check_node_hashes);
     if (status != 0) {
         if (error[0]) errorf("%s", error);
         free(fp_path);
@@ -4135,10 +5023,54 @@ static int resolve_target_selection(const CfPkgManifest *manifest,
 static int ensure_target_graph(LoadedPackage *pkg, const BuildSpec *spec,
                                int include_dev, const FeatureSet *features) {
     reset_package_graph(pkg);
-    return build_package_graph(pkg, include_dev, spec->is_lib,
-                               spec->is_lib ? NULL : spec->name,
-                               spec->is_lib ? NULL : spec->path,
-                               &features->activation, 0);
+    char key[65];
+    int have_key = 0;
+    char cache_error[256];
+    cache_error[0] = '\0';
+    char *cache_file = NULL;
+    if (!cfpkg_cache_disabled() &&
+        compute_target_graph_cache_key(pkg, spec, include_dev, features, key,
+                                       cache_error, sizeof(cache_error)) == 0) {
+        have_key = 1;
+        char filename[96];
+        snprintf(filename, sizeof(filename), "%s.graph", key);
+        cache_file = cfpkg_cache_path("graphs", filename, cache_error,
+                                      sizeof(cache_error));
+        if (cache_file) {
+            int loaded = load_graph_cache(cache_file, &pkg->graph_storage,
+                                          &pkg->graph, cache_error,
+                                          sizeof(cache_error));
+            if (loaded > 0) {
+                free(cache_file);
+                return 0;
+            }
+            if (loaded < 0) {
+                errorf("%s", cache_error[0] ? cache_error : "cannot load graph cache");
+                free(cache_file);
+                return 1;
+            }
+        }
+    }
+    int status = build_package_graph(pkg, include_dev, spec->is_lib,
+                                     spec->is_lib ? NULL : spec->name,
+                                     spec->is_lib ? NULL : spec->path,
+                                     &features->activation, 0);
+    if (status == 0 && have_key) {
+        if (!cache_file) {
+            char filename[96];
+            snprintf(filename, sizeof(filename), "%s.graph", key);
+            cache_file = cfpkg_cache_path("graphs", filename, cache_error,
+                                          sizeof(cache_error));
+        }
+        if (cache_file) {
+            char save_error[256];
+            save_error[0] = '\0';
+            (void)save_graph_cache(cache_file, &pkg->graph, save_error,
+                                   sizeof(save_error));
+        }
+    }
+    free(cache_file);
+    return status;
 }
 
 static int prepare_build(const BuildOptions *opts, const char *argv0,
@@ -4222,7 +5154,7 @@ static int single_build(const BuildOptions *opts, const char *argv0) {
         } else {
             status = do_build(pkg.manifest, &profile, &pkg.graph,
                               pkg.target_base, target, &features, &spec,
-                              cfabric_path, 0, 0, NULL);
+                              cfabric_path, 0, 0, opts->assume_deps_checked, NULL);
         }
     } else if (pkg.manifest->bin_count == 0) {
         errorf("cannot build a library package as the root yet (use it as a path dependency)");
@@ -4238,7 +5170,7 @@ static int single_build(const BuildOptions *opts, const char *argv0) {
             }
             status = do_build(pkg.manifest, &profile, &pkg.graph,
                               pkg.target_base, target, &features, &spec,
-                              cfabric_path, 0, 0, NULL);
+                              cfabric_path, 0, 0, opts->assume_deps_checked, NULL);
             if (status != 0) break;
         }
     }
@@ -4381,7 +5313,7 @@ static int single_run(int argc, char **argv, const BuildOptions *opts,
         return 1;
     }
     status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
-                      target, &features, &run_spec, cfabric_path, 0, 0,
+                      target, &features, &run_spec, cfabric_path, 0, 0, opts->assume_deps_checked,
                       &artifact);
     if (status != 0) {
         free(cfabric_path);
@@ -4579,7 +5511,7 @@ static int single_check(const BuildOptions *opts, const char *argv0) {
         }
         status = do_build(pkg.manifest, &profile, &pkg.graph,
                           pkg.target_base, target, &features, &specs[i],
-                          cfabric_path, 1, 0, NULL);
+                          cfabric_path, 1, 0, opts->assume_deps_checked, NULL);
         if (status != 0) break;
     }
     free(specs);
@@ -4736,7 +5668,7 @@ static int single_test(const BuildOptions *opts, const char *argv0) {
         }
         char *artifact = NULL;
         status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
-                          target, &features, &specs[i], cfabric_path, 0, 1,
+                          target, &features, &specs[i], cfabric_path, 0, 1, opts->assume_deps_checked,
                           &artifact);
         if (status != 0) break;
         if (run_test_artifact(artifact, &passed, &failed) != 0) {
@@ -7673,7 +8605,7 @@ int cfpkg_cmd_install(int argc, char **argv, const char *argv0) {
             char *artifact = NULL;
             status = do_build(pkg.manifest, &profile, &pkg.graph,
                               pkg.target_base, target, &features, &specs[i],
-                              cfabric_path, 0, 0, &artifact);
+                              cfabric_path, 0, 0, opts.assume_deps_checked, &artifact);
             if (status != 0) {
                 free(artifact);
                 break;

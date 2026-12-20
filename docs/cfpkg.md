@@ -143,6 +143,45 @@ Common build options:
 - `--workspace` — select all workspace members
 - `--features <list>` / `--no-default-features` / `--all-features`
 - `--cfabric <path>`
+- `--assume-deps-checked` (development only; Rust `check` only)
+
+### Caching and iterative workflows
+
+`cfpkg` keeps two persistent caches under `$CFPKG_HOME/cache/` (never in
+`vendor/`, `$CARGO_HOME`, or Cargo caches), and writes cache entries atomically:
+
+- **Resolved target graphs** — `$CFPKG_HOME/cache/graphs/`. The key includes the
+  cfpkg version/format, root/workspace manifests, `cfpkg.lock`, active feature
+  activation, and selected target. A cache hit skips dependency manifest
+  scanning, feature unification, and graph construction for that target.
+- **Per-crate Rust frontend checks** — `$CFPKG_HOME/cache/checks/`. The key
+  covers a crate's tree checksum, active features, dependency closure hashes,
+  target/profile flags, and build-script cfg values. Entries also record the
+  cfabric executable's content hash, so changing the compiler/frontend
+  invalidates dependency results automatically by default.
+  `cfabric` still parses all crates (declarations are needed to check the root)
+  but skips check/borrow/fold/lower work for trusted dependency crates.
+  Progress is recorded per crate, so dependencies that completed before a
+  later crate failed are reused on the next run.
+
+For fast downstream iteration, `--assume-deps-checked` (or
+`CFPKG_ASSUME_DEPS_CHECKED=1`) reuses cached dependency check results even when
+the cfabric binary changed. This is a development-only escape hatch: a cached
+dependency may hide a newly introduced frontend regression. Without the flag,
+cached dependencies are only reused while the cfabric content hash matches.
+Set `CFPKG_NO_CACHE=1` to disable both persistent caches.
+
+Workflow tips:
+
+- Keep `cfpkg.lock` between runs unless you are specifically testing lockfile
+  generation; it lets the resolver and graph cache stay stable.
+- Keep one workspace/target directory per feature set (for example, do not
+  share one target directory between default features and
+  `--no-default-features`).
+- The existing per-target success fingerprint under
+  `target/cfg/fingerprints/` remains the fast path for unchanged checks/builds;
+  the per-crate cache makes a changed frontend or a previously failing check
+  much cheaper instead of rechecking every dependency from scratch.
 
 ### Dependency sources
 

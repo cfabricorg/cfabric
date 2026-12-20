@@ -60,6 +60,7 @@ static int rust_validate(const CfPkgManifest *manifest, int test_mode,
 }
 
 static int write_crate_graph(const CfPkgPackageGraph *graph,
+                             const CfPkgBuildRequest *request,
                              const char *path, char *error,
                              size_t error_size) {
     TextBuf buf;
@@ -70,6 +71,11 @@ static int write_crate_graph(const CfPkgPackageGraph *graph,
     }
     const CfPkgPackageNode *root = &graph->nodes[graph->root_index];
     text_append(&buf, "root %s\n", root->crate_name);
+    for (size_t i = 0; i < request->trusted_crate_count && !buf.failed; i++)
+        text_append(&buf, "trusted %s\n", request->trusted_crates[i]);
+    if (request->check_status_path && request->check_status_path[0] &&
+        !buf.failed)
+        text_append(&buf, "status %s\n", request->check_status_path);
     for (size_t i = 0; i < graph->node_count && !buf.failed; i++) {
         const CfPkgPackageNode *node = &graph->nodes[i];
         text_append(&buf, "crate %s %s\n", node->crate_name, node->source_path);
@@ -123,7 +129,9 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
             return 1;
         }
         if (cfpkg_mkdir_p(cfg_dir, error, error_size) != 0) return 1;
-        if (write_crate_graph(graph, graph_path, error, error_size) != 0)
+        if (request->check_status_path && request->check_status_path[0])
+            remove(request->check_status_path);
+        if (write_crate_graph(graph, request, graph_path, error, error_size) != 0)
             return 1;
     }
 

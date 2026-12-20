@@ -30,8 +30,28 @@ make -C "$REPO" cfpkg
 
 echo "==> Preparing scratch workspace at $WORK"
 mkdir -p "$WORK"
+# Preserve the generated lockfile and target directory across refreshes so
+# incremental cfpkg/cfabric checks can reuse build and per-crate check caches.
+preserve_target="$WORK/.preserve-target"
+preserve_lock="$WORK/.preserve-lock"
+rm -rf "$preserve_target" "$preserve_lock"
+if [ -z "${IOCRAFT_CLEAN:-}" ]; then
+    if [ -d "$WORK/packages/iocraft/target" ]; then
+        mv "$WORK/packages/iocraft/target" "$preserve_target"
+    fi
+    if [ -f "$WORK/packages/iocraft/cfpkg.lock" ]; then
+        cp "$WORK/packages/iocraft/cfpkg.lock" "$preserve_lock"
+    fi
+fi
 rm -rf "$WORK/packages"
 cp -R "$IOCRAFT_SRC/packages" "$WORK/packages"
+if [ -d "$preserve_target" ]; then
+    mv "$preserve_target" "$WORK/packages/iocraft/target"
+fi
+if [ -f "$preserve_lock" ]; then
+    cp "$preserve_lock" "$WORK/packages/iocraft/cfpkg.lock"
+fi
+rm -rf "$preserve_target" "$preserve_lock"
 
 echo "==> Importing iocraft Cargo manifest"
 "$REPO/cfpkg" import-cargo --best-effort \
