@@ -72,10 +72,12 @@ static bool pass_if_convert(IPCore *core) {
         if (n.flags & FLAG_DEAD) { s_caller_map[i] = WIRE_NONE; continue; }
 
         /* Try early-return or diamond if-conversion at conditional branch `i` */
+        uint8_t fcmp_ifc_cc = 0;
+        bool can_ifc_br = (n.op != OP_BR_FCMP || can_fuse_br_fcmp(OP_BRZ, n.aux, &fcmp_ifc_cc));
         bool is_cond_br = (n.op == OP_BR_CMP || n.op == OP_BR_CMP_IMM || n.op == OP_BR_FCMP ||
                            n.op == OP_BRZ || n.op == OP_BRNZ);
         uint32_t cur_br_ord = is_cond_br ? br_ord++ : 0;
-        if (is_cond_br && out_cnt + 96 < INLINE_BUF_CAP) {
+        if (is_cond_br && can_ifc_br && out_cnt + 96 < INLINE_BUF_CAP) {
             uint64_t pgo_tk = 0, pgo_nt = 0;
             double br_H = -1.0;
             if (cf_pgo_get_branch(core->name, cur_br_ord, &pgo_tk, &pgo_nt)) {
@@ -161,7 +163,7 @@ static bool pass_if_convert(IPCore *core) {
                                                   WIRE_NONE, (int32_t)(uint16_t)n.next);
                             } else if (n.op == OP_BR_FCMP) {
                                 cond_w = inl_emit(&out_cnt, OP_FCMP, FLAG_PURE | FLAG_BOOL | (n.flags & FLAG_F32),
-                                                  invert_cc(n.aux), s_caller_map[n.in0], s_caller_map[n.in1],
+                                                  fcmp_ifc_cc, s_caller_map[n.in0], s_caller_map[n.in1],
                                                   WIRE_NONE, 0);
                             } else if (n.op == OP_BRZ) {
                                 uint16_t ci = s_caller_map[n.in0];
@@ -357,7 +359,7 @@ static bool pass_if_convert(IPCore *core) {
                                                   WIRE_NONE, (int32_t)(uint16_t)n.next);
                             } else if (n.op == OP_BR_FCMP) {
                                 cond_w = inl_emit(&out_cnt, OP_FCMP, FLAG_PURE | FLAG_BOOL | (n.flags & FLAG_F32),
-                                                  invert_cc(n.aux), s_caller_map[n.in0], s_caller_map[n.in1],
+                                                  fcmp_ifc_cc, s_caller_map[n.in0], s_caller_map[n.in1],
                                                   WIRE_NONE, 0);
                             } else if (n.op == OP_BRZ) {
                                 uint16_t ci = s_caller_map[n.in0];
@@ -886,11 +888,11 @@ static void brs_branch(BrSinkCtx *ctx, uint8_t brop, uint16_t w, uint32_t target
         s_inl_buf[branch].next = (uint16_t)cn->imm;
         return;
     }
-    if (cn->op == OP_FCMP) {
+    uint8_t fcc = 0;
+    if (cn->op == OP_FCMP && can_fuse_br_fcmp(eff, cn->aux, &fcc)) {
         ctx->changed = true;
         inl_emit(&ctx->out_cnt, OP_BR_FCMP, cn->flags & FLAG_F32,
-                 (eff == OP_BRZ) ? invert_cc(cn->aux) : cn->aux,
-                 cn->in0, cn->in1, WIRE_NONE, (int32_t)target);
+                 fcc, cn->in0, cn->in1, WIRE_NONE, (int32_t)target);
         return;
     }
     if (cw != w) ctx->changed = true;
