@@ -528,6 +528,13 @@ channels, and polls open channels when it has an `else` arm.
 `ChanState`. A successful `try_pop` assigns the received value, including
 queued values from a closed channel.
 On macOS and Linux, a standalone `spawn fn_name(args)` detaches the worker.
+Shared locals and parameters use application-owned storage and pthread
+read/write locks. Explicit `lock` and `rlock` blocks and expressions acquire
+multiple locks in address order and release them on control-flow exits.
+Assignments to a shared local also acquire a write lock outside those blocks.
+Use explicit locks for reads, method calls and multi-statement updates.
+Shared struct fields and lock selectors are still unsupported.
+
 In expressions, `spawn` produces a typed thread handle. A handle's `.wait()`
 returns the worker's value. Waiting on an array of handles joins every
 worker in order and collects the values. Optional workers propagate

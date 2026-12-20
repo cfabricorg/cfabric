@@ -217,7 +217,12 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     uint8_t count = 0;
     uint16_t module = current_module(p);
     if (take(p, '(')) {
-        bool mutable = take(p, V_MUT);
+        bool shared = shared_modifier(p);
+        if (shared) {
+            v_advance(&p->lex);
+            set_parameter_bit(&function.shared_params, 0);
+        }
+        bool mutable = shared || take(p, V_MUT);
         names[1] = expect(p, V_NAME, "a method receiver name").text;
         function.borrow_receiver = take(p, '&');
         if (function.borrow_receiver) set_parameter_bit(&function.reference_params, 0);
@@ -255,7 +260,9 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     if (kind(p) != ')') {
         do {
             uint8_t first = count;
-            bool mutable = take(p, V_MUT);
+            bool shared = shared_modifier(p);
+            if (shared) v_advance(&p->lex);
+            bool mutable = shared || take(p, V_MUT);
             do {
                 if (count == MAX_CALL_ARGS) cf_die(line(p), "V: too many parameters");
                 names[++count] = expect(p, V_NAME, "a parameter name").text;
@@ -267,6 +274,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
             for (uint8_t i = first; i < count; i++) {
                 function.params[i] = type;
                 if (reference) set_parameter_bit(&function.reference_params, i);
+                if (shared) set_parameter_bit(&function.shared_params, i);
                 if (mutable) set_parameter_bit(&function.mutable_params, i);
             }
         } while (take(p, ',') && kind(p) != ')');
@@ -453,7 +461,8 @@ static int parameter_index(const VTypeParams *params, CfStr name) {
 }
 
 static void read_generic_receiver(VParser *p, VGenericFunction *generic) {
-    take(p, V_MUT);
+    if (shared_modifier(p)) v_advance(&p->lex);
+    else take(p, V_MUT);
     expect(p, V_NAME, "a method receiver name");
     take(p, '&');
     if (kind(p) == '[' || (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("map")) && peek(p) == '[')) {

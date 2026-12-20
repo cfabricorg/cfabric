@@ -138,6 +138,8 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
     const VFunction *function = &functions[id];
     if (module != current_module(p) && !function->public)
         cf_die(at, "V: function '%.*s' is private", CF_STR_FMT(name.text));
+    if (receiver.type && parameter_bit(function->shared_params, 0) && !receiver.shared)
+        cf_die(at, "V: method requires a shared receiver");
     if (receiver.type && parameter_bit(function->mutable_params, 0) && !receiver.writable)
         cf_die(at, "V: method requires a mutable receiver");
     if (function->variadic) cf_die(at, "V: spawn does not support variadic arguments");
@@ -147,6 +149,7 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
     uint32_t size = 0;
     for (uint8_t i = 0; i < count; i++) {
         if ((i || !receiver.type) && parameter_bit(function->mutable_params, i) &&
+            !parameter_bit(function->shared_params, i) &&
             (!record_type(function->params[i]) || !record_of(function->params[i])->heap))
             cf_die(at, "V: mutable spawn arguments require a heap struct");
         VType type = spawn_parameter(function, i);

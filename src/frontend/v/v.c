@@ -88,7 +88,7 @@ typedef struct {
     uint16_t buffer_capacity; /* Remaining capacity of a byte array address, plus one. */
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
-    bool writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
+    bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
     bool slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity;
 } VValue;
 
@@ -99,7 +99,7 @@ typedef struct {
     uint32_t string_offset, scalar_offset;
     CfStr numeric_spelling;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner;
-    bool mutable, element_ref, borrowed_array, array_binding, addressable_record;
+    bool shared, mutable, element_ref, borrowed_array, array_binding, addressable_record;
     bool array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter;
 } VLocal;
 
@@ -115,6 +115,7 @@ typedef struct {
     VLexer body;
     int locals;
     bool unsafe;
+    uint16_t unlock, locked_local, skip_unlock;
 } VDefer;
 
 typedef struct {
@@ -210,7 +211,7 @@ typedef struct {
     uint32_t capture_start, capture_size, capture_alignment;
     uint16_t capture_count;
     VType result, receiver, params[MAX_CALL_ARGS];
-    VParameterMask mutable_params, reference_params;
+    VParameterMask mutable_params, reference_params, shared_params;
     uint8_t param_count;
     uint16_t sized_variant;
     bool sized_params;
@@ -724,6 +725,10 @@ static int peek(const VParser *p) {
     VLexer next = p->lex;
     v_advance(&next);
     return next.token.kind;
+}
+
+static bool shared_modifier(const VParser *p) {
+    return kind(p) == V_NAME && peek(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("shared"));
 }
 
 static void skip_block(VLexer *lex) {
@@ -1868,6 +1873,7 @@ static VValue local_value(VParser *p, int index) {
     value.borrowed_array = local->borrowed_array && local->array_parameter;
     value.numeric_spelling = local->numeric_spelling;
     value.addressable_record = local->addressable_record;
+    value.shared = local->shared;
     value.stable_record = local->stable_record;
     value.sort_reference = local->sort_reference;
     value.pointer_identity = local->reference_parameter;
@@ -5345,6 +5351,17 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             args[i] = record_init(p, options, ')', at);
             break;
         }
+        if (function && parameter_bit(function->shared_params, i)) {
+            if (!shared_modifier(p)) cf_die(at, "V: shared parameter requires a shared argument");
+            v_advance(&p->lex);
+            VToken name = expect(p, V_NAME, "a shared argument");
+            int id = find_local(p, name.text);
+            if (id < 0 || !p->locals[id].shared || p->locals[id].type != type)
+                cf_die(at, "V: expected a shared %s", type_name(type));
+            args[i] = read_slot(p, uses_mutable_cell(type) ? VT_POINTER : type, id);
+            args[i].stable_record = true;
+            continue;
+        }
         bool marked_mutable = take(p, V_MUT);
         if (marked_mutable != mutable)
             cf_die(at, mutable ? "V: mutable parameter requires a mut argument" :
@@ -5423,6 +5440,8 @@ static VValue parse_function_args(VParser *p, int id, const VValue *receiver) {
     int at = line(p);
     VValue args[MAX_CALL_ARGS];
     if (receiver) {
+        if (parameter_bit(function->shared_params, 0) && !receiver->shared)
+            cf_die(at, "V: method requires a shared receiver");
         args[0] = *receiver;
         if (parameter_bit(function->mutable_params, 0)) {
             if (!receiver->writable) cf_die(at, "V: method requires a mutable receiver");
@@ -6155,7 +6174,15 @@ static VValue generic_initializer(VParser *p, int generic, VToken name) {
 static VValue spawn_call(VParser *p, int at, bool detached);
 static VValue wait_threads(VParser *p, VValue value);
 
+static void emit_defers(VParser *p, unsigned first);
+#include "shared_lowering.inc"
+
 static VValue operand(VParser *p) {
+    if (lock_start(p)) {
+        VJoin join = {.slot = WIRE_NONE};
+        if (lock_block(p, &join)) return (VValue){.wire = WIRE_NONE, .terminates = true};
+        return join_value(p, join);
+    }
     VToken tok = token(p);
     if (take(p, V_SPAWN)) return spawn_call(p, tok.line, false);
     if (tok.kind == '?') {
@@ -9070,7 +9097,7 @@ static bool array_append_start(const VParser *p) {
 }
 
 static bool assignment_start(const VParser *p) {
-    if (kind(p) == V_MUT || array_append_start(p)) return true;
+    if (kind(p) == V_MUT || shared_modifier(p) || array_append_start(p)) return true;
     VLexer after = p->lex;
     if (kind(p) == '*') {
         v_advance(&after);
@@ -9962,7 +9989,7 @@ static bool assign_string_length(VParser *p, int index, VLexer path, VToken oper
     return true;
 }
 
-static void assignment(VParser *p, VAssignment context) {
+static void assignment_body(VParser *p, VAssignment context) {
     int at = line(p);
     if (cf_str_eq(token(p).text, CF_STR_LIT("C")) && peek(p) == '.') {
         v_advance(&p->lex);
@@ -9987,11 +10014,13 @@ static void assignment(VParser *p, VAssignment context) {
     }
     VToken names[V_MAX_TUPLE_ITEMS];
     VLexer paths[V_MAX_TUPLE_ITEMS] = {0};
-    bool mutable[V_MAX_TUPLE_ITEMS];
+    bool shared[V_MAX_TUPLE_ITEMS], mutable[V_MAX_TUPLE_ITEMS];
     unsigned count = 0;
     do {
         if (count == V_MAX_TUPLE_ITEMS) cf_die(line(p), "V: too many assignment targets");
-        mutable[count] = take(p, V_MUT);
+        shared[count] = shared_modifier(p);
+        if (shared[count]) v_advance(&p->lex);
+        mutable[count] = shared[count] || take(p, V_MUT);
         names[count] = expect(p, V_NAME, "a variable name");
         paths[count] = p->lex;
         if (!assignment_path(&p->lex)) cf_die(names[count].line, "V: invalid assignment target");
@@ -10042,7 +10071,8 @@ static void assignment(VParser *p, VAssignment context) {
         bool has_path = paths[i].token.kind == '.' || paths[i].token.kind == '[';
         if (oper.kind == V_DECLARE) {
             if (has_path) cf_die(name.line, "V: a declaration cannot target a field or array element");
-            store_local(p, name, mutable[i] || context == V_FOR_INIT, value);
+            if (shared[i]) store_shared(p, name, value);
+            else store_local(p, name, mutable[i] || context == V_FOR_INIT, value);
             if (element_borrow && !cf_str_eq(name.text, CF_STR_LIT("_")))
                 p->locals[p->local].element_borrow = true;
             continue;
@@ -10201,7 +10231,32 @@ static void assignment(VParser *p, VAssignment context) {
     }
 }
 
+static void assignment(VParser *p, VAssignment context) {
+    int id = kind(p) == V_NAME ? find_local(p, token(p).text) : -1;
+    unsigned base = p->defer_count;
+    if (id >= 0 && p->locals[id].shared && !shared_modifier(p)) {
+        bool held = false;
+        for (unsigned i = 0; i < base; i++) held |= p->defers[i].locked_local == id + 1;
+        if (!held) {
+            if (base == V_MAX_DEPTH) cf_die(line(p), "V: too many locks");
+            VValue lock = shared_lock_address(p, id);
+            shared_lock_call(p, "pthread_rwlock_wrlock", lock, false);
+            p->defers[p->defer_count++] = (VDefer){.unlock = lock.wire + 1, .locked_local = id + 1};
+        }
+    }
+    assignment_body(p, context);
+    emit_defers(p, base);
+    p->defer_count = base;
+}
+
 static void replay_defer(VParser *p, VDefer defer) {
+    if (defer.unlock) {
+        uint32_t done = label(p);
+        if (defer.skip_unlock) branch(p, OP_BRNZ, defer.skip_unlock - 1, done);
+        shared_lock_call(p, "pthread_rwlock_unlock", (VValue){.type = VT_POINTER, .wire = defer.unlock - 1}, false);
+        mark(p, done);
+        return;
+    }
     VLexer after = p->lex;
     VLoop *loop = p->loop;
     int locals = p->local;
@@ -10231,7 +10286,7 @@ static void record_defer(VParser *p) {
         expect(p, ')', "')' in defer(fn)");
     }
     if (kind(p) != '{') cf_die(line(p), "V: expected a defer block");
-    VDefer defer = {p->lex, p->local, p->unsafe};
+    VDefer defer = {p->lex, p->local, p->unsafe, 0, 0, 0};
     skip_block(&p->lex);
     if (!function_scope) {
         if (p->block_depth == 1 && !p->in_defer) {
@@ -11483,6 +11538,7 @@ static void declare_static_local(VParser *p) {
 #include "select_lowering.inc"
 
 static bool statement(VParser *p) {
+    if (lock_start(p)) return lock_block(p, NULL);
     VToken tok = token(p);
     if (CF_DEBUG) cf_debug_location(p->program->files[p->file].path, tok.line);
     if (take(p, ';')) return false;
@@ -13682,6 +13738,7 @@ static void lower_function(VParser *p, uint32_t id) {
         bool mutable = parameter_bit(function.mutable_params, i);
         bool borrowed = mutable || (!i && function.borrow_receiver);
         VLocal *local = &p->locals[index];
+        local->shared = parameter_bit(function.shared_params, i);
         local->reference_parameter = parameter_bit(function.reference_params, i);
         VType base = underlying(type);
         if (mutable && uses_mutable_cell(type) && (i || !function.receiver)) {
@@ -13703,7 +13760,7 @@ static void lower_function(VParser *p, uint32_t id) {
             }
             local->addressable_record = borrowed || retain;
             local->borrowed_record = borrowed;
-            local->stable_record = retain || (borrowed && record_of(type)->heap);
+            local->stable_record = retain || local->shared || (borrowed && record_of(type)->heap);
         } else if (array_type(type)) {
             local->borrowed_array = borrowed;
             local->array_parameter = true;

@@ -214,3 +214,56 @@ fn test_typed_worker_results() {
 	}
 	assert false
 }
+
+struct SharedCounter {
+mut:
+	value int
+}
+
+fn (shared counter SharedCounter) increment(shared values []int) {
+	for _ in 0 .. 100 {
+		lock counter; rlock values {
+			counter.value += values[0]
+		}
+		values[1]++
+	}
+}
+
+fn counter_snapshot(shared counter SharedCounter) int {
+	rlock counter {
+		return counter.value
+	}
+}
+
+fn test_ordered_shared_locks_and_automatic_updates() {
+	shared counter := SharedCounter{}
+	shared values := [2, 0]
+	worker := spawn counter.increment(shared values)
+	for _ in 0 .. 100 {
+		lock values, counter {
+			counter.value += values[0]
+			values[1]++
+		}
+	}
+	worker.wait()
+	assert counter_snapshot(shared counter) == 400
+	lock counter {
+		counter.value++
+	}
+	total := rlock counter, values {
+		counter.value + values[1]
+	}
+	assert total == 601
+}
+
+fn merge_shared(shared left SharedCounter, shared right SharedCounter) {
+	lock left; rlock right {
+		left.value += right.value
+	}
+}
+
+fn test_shared_parameter_aliases() {
+	shared number := SharedCounter{value: 3}
+	merge_shared(shared number, shared number)
+	assert counter_snapshot(shared number) == 6
+}
