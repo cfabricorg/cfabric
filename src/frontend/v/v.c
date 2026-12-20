@@ -8012,6 +8012,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         if (underlying(value.type) == VT_STRING && cf_str_eq(member.text, CF_STR_LIT("str"))) {
             if (take(p, '(')) {
                 expect(p, ')', "')' after str");
+                if (alias_type(value.type)) value = interpolated_value(p, value, member.line);
                 value.type = VT_STRING;
                 continue;
             }

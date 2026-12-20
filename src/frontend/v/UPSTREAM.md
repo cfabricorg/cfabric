@@ -16,6 +16,42 @@ The test paths below are relative to `vlib/v/tests`. Each example was
 checked with both V backends and CFabric. Variable results are examples
 from individual runs.
 
+### A generic method return loses a string alias during interpolation
+
+Both V backends print `string`, `label:test`, `test`. The direct `str()`
+call uses the custom method but interpolation ignores it. CFabric prints
+`DisplayLabel`, `label:test`, `label:test`. Replacing the first two lines
+of `main` with `value := DisplayLabel('test')` gives the CFabric output
+on both V backends as well. Both backends still reproduce the discrepancy
+on V `4c65f5923f`.
+
+Related upstream test `generics/generic_receiver_param_named_like_main_alias_test.v`
+returns a named alias directly. This example returns the type parameter.
+
+```v
+type DisplayLabel = string
+
+fn (text DisplayLabel) str() string {
+	return 'label:' + string(text)
+}
+
+struct ShadowBox[D] {
+	item D
+}
+
+fn (box ShadowBox[D]) get() D {
+	return box.item
+}
+
+fn main() {
+	box := ShadowBox[DisplayLabel]{DisplayLabel('test')}
+	value := box.get()
+	println(typeof(value).name)
+	println(value.str())
+	println('${value}')
+}
+```
+
 ### Comparing a nil struct pointer with a value crashes both backends
 
 Proposed fix [vlang/v#35357](https://github.com/vlang/v/pull/35357).

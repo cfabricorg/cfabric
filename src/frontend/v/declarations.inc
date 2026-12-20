@@ -507,16 +507,20 @@ static void read_generic_receiver(VParser *p, VGenericFunction *generic) {
     if (cf_str_eq(generic->receiver, CF_STR_LIT("C")) && take(p, '.'))
         generic->receiver = expect(p, V_NAME, "a C receiver type").text;
     if (take(p, '[')) {
+        int record = find_generic_record(generic->module, generic->receiver);
+        const VTypeParams *params = record < 0 ? NULL : &generic_records.data[record].type_params;
         unsigned bracket_depth = 1, slot = 0;
         bool first_token = true;
         while (bracket_depth && kind(p)) {
             VToken arg = token(p);
+            /* A repeated receiver parameter shadows an unrelated module type. */
+            bool declared = params && slot < params->count && cf_str_eq(params->names[slot], arg.text);
             if (bracket_depth == 1 && first_token && arg.kind == V_NAME && isupper((unsigned char)arg.text.ptr[0]) &&
-                (peek(p) == ',' || peek(p) == ']') && !builtin_type(arg) &&
-                !find_alias(V_BUILTIN_NAMESPACE, arg.text) &&
-                !find_alias(generic->module, arg.text) && !find_record(generic->module, arg.text) &&
-                find_generic_record(generic->module, arg.text) < 0 &&
-                v_find_import(&p->program->files[p->file], arg.text, true) < 0 &&
+                (peek(p) == ',' || peek(p) == ']') &&
+                (declared || (!builtin_type(arg) && !find_alias(V_BUILTIN_NAMESPACE, arg.text) &&
+                    !find_alias(generic->module, arg.text) && !find_record(generic->module, arg.text) &&
+                    find_generic_record(generic->module, arg.text) < 0 &&
+                    v_find_import(&p->program->files[p->file], arg.text, true) < 0)) &&
                 parameter_index(&generic->type_params, arg.text) < 0) {
                 if (slot >= V_MAX_TYPE_PARAMS) cf_die(arg.line, "V: too many generic receiver parameters");
                 generic->receiver_slots[generic->type_params.count] = (uint8_t)slot;

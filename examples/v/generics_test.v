@@ -694,3 +694,26 @@ fn test_infer_pointer_arguments() {
 	check_elements(&items)
 	assert type_description(&&&int(unsafe { nil })) == '&&&int'
 }
+
+type D = int
+type DisplayLabel = string
+
+fn (text DisplayLabel) str() string {
+	return 'label:' + string(text)
+}
+
+struct ShadowBox[D] {
+	item D
+}
+
+fn (box ShadowBox[D]) get() D {
+	return box.item
+}
+
+fn test_receiver_parameter_shadows_module_alias() {
+	box := ShadowBox[DisplayLabel]{DisplayLabel('test')}
+	value := box.get()
+	assert typeof(value).name == 'DisplayLabel'
+	assert value.str() == 'label:test'
+	assert '${value}' == 'label:test'
+}

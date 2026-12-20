@@ -873,6 +873,7 @@ static VValue append_interpolation(VParser *p, VInterpolation *parts, VValue pre
     /* A %s conversion would stop at the first zero byte. Flush any
      * preceding conversions and append these bytes by length instead. */
     if (value.string_size && underlying(value.type) == VT_STRING && !format.conversion && !format.modifiers.len) {
+        if (alias_type(value.type)) value = interpolated_value(p, value, at);
         prefix = flush_interpolation(p, parts, prefix, at);
         return prefix.type ? concatenate_strings(p, prefix, value, at) : value;
     }
