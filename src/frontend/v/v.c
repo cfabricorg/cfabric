@@ -4936,7 +4936,8 @@ static VValue display_rune(VParser *p, VValue value);
 static bool displayable_aggregate(VType type);
 
 static VValue print_value(VParser *p, VValue value, bool newline) {
-    if (displayable_aggregate(value.type) || floating(value.type) || enum_type(value.type) || callback_type(value.type))
+    if (c_pointer(value.type) || channel_type(value.type) || displayable_aggregate(value.type) ||
+        floating(value.type) || enum_type(value.type) || callback_type(value.type))
         value = interpolated_value(p, value, line(p));
     value.type = underlying(value.type);
     if (value.type == VT_ERROR) value = error_string(p, value, line(p));
@@ -7461,6 +7462,11 @@ static VValue channel_try_pop(VParser *p, VValue channel, VType element, int at)
 }
 
 static VValue channel_member(VParser *p, VValue channel, VToken member) {
+    if (cf_str_eq(member.text, CF_STR_LIT("str"))) {
+        expect(p, '(', "'(' after channel str");
+        expect(p, ')', "')' after channel str");
+        return interpolated_value(p, channel, member.line);
+    }
     if (cf_str_eq(member.text, CF_STR_LIT("cap"))) return load_field(p, channel, &channel_cap);
     bool push = cf_str_eq(member.text, CF_STR_LIT("try_push"));
     if (push || cf_str_eq(member.text, CF_STR_LIT("try_pop"))) {
@@ -11288,7 +11294,7 @@ static VValue parse_typeof_name(VParser *p, int at) {
     if (simple && array_type(type) && p->core) {
         int id = find_local(p, first.text);
         const VFunction *fn = &functions[p->core - g_cf.cores];
-        if (fn->variadic && id >= 0 && id + 1 == p->core->num_params) {
+        if (fn->variadic && id >= 0 && id + 1 == fn->param_count) {
             VLexer prop = p->lex;
             if (prop.token.kind == '.') v_advance(&prop);
             if (kind(p) != '.' || cf_str_eq(prop.token.text, CF_STR_LIT("name"))) {
@@ -11303,6 +11309,7 @@ static VValue parse_typeof_name(VParser *p, int at) {
         return type_name_value(p, type, at);
     }
     VToken property = expect(p, V_NAME, "a typeof property");
+    if (function_address && callback_type(single_pointer_target(type))) type = single_pointer_target(type);
     if (function_address && callback_type(type) && cf_str_eq(property.text, CF_STR_LIT("name")))
         return format_string(p, "&%s", (VValue[4]){[3] = callback_string(p, type, at)}, 4, at);
     if (cast && builtin_type(first) == type && cf_str_eq(property.text, CF_STR_LIT("name")))

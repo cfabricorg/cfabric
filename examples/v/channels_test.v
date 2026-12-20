@@ -293,3 +293,10 @@ fn test_shared_field_identity_and_defaults() {
 		assert first.items == []
 	}
 }
+
+fn test_channel_description() {
+	c := chan int{cap: 2}
+	assert c.str() == 'chan int{\n    cap: 2, closed: false\n}'
+	c.close()
+	assert '${c}' == 'chan int{\n    cap: 2, closed: true\n}'
+}

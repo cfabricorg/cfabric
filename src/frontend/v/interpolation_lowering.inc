@@ -404,7 +404,33 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
             }
         }
     }
+    if (channel_type(value.type)) {
+        lock_word(p, value);
+        VValue closed = load_field(p, value, &channel_closed);
+        unlock_word(p, value);
+        VValue indent = style.indent.type ? style.indent : constant(p, VT_INT, 0);
+        VValue empty = string_constant(p, "");
+        VValue args[10] = {[3] = string_constant(p, type_name(value.type)), [4] = indent, [5] = empty,
+                           [6] = load_field(p, value, &channel_cap), [7] = bool_string(p, closed),
+                           [8] = indent, [9] = empty};
+        value = format_string(p, "%s{\n%*s    cap: %d, closed: %s\n%*s}", args, 10, at);
+    }
+    VType array = array_pointer_target(value.type);
+    if (array) {
+        uint16_t result = typed_slot(p, VT_STRING);
+        uint32_t done = label(p);
+        write_slot(p, result, string_constant(p, "nil"));
+        branch(p, OP_BRZ, value.wire, done);
+        VValue text = aggregate_string(p, record_at(p, value, array, 0), style, at);
+        write_slot(p, result, format_string(p, "&%s", (VValue[4]){[3] = text}, 4, at));
+        mark(p, done);
+        value = read_slot(p, VT_STRING, result);
+    }
     if (displayable_aggregate(value.type)) value = aggregate_string(p, value, style, at);
+    if (pointer_type(value.type) && !spec.conversion) {
+        value.type = VT_USIZE;
+        value = format_string(p, "%" PRIx64, (VValue[4]){[3] = value}, 4, at);
+    }
     if (callback_type(value.type)) value = callback_string(p, value.type, at);
     value.type = underlying(value.type);
     if (value.type == VT_ERROR) value = error_string(p, value, at);
@@ -566,6 +592,19 @@ static VValue parse_dump(VParser *p, int at) {
 }
 
 static VValue aggregate_element_string(VParser *p, VValue value, VDisplayStyle style, int at) {
+    VType target = single_pointer_target(value.type);
+    if (string_reference(value.type) || (target && scalar_pointer_target(value.type) && !c_pointer(target))) {
+        uint16_t result = typed_slot(p, VT_STRING);
+        uint32_t done = label(p);
+        write_slot(p, result, string_constant(p, "nil"));
+        branch(p, OP_BRZ, value.wire, done);
+        VValue item = string_reference(value.type) ? read_string_reference(p, value, target)
+                                                   : load_field(p, value, &(VField){.type = target});
+        VValue text = aggregate_element_string(p, item, style, at);
+        write_slot(p, result, format_string(p, "&%s", (VValue[4]){[3] = text}, 4, at));
+        mark(p, done);
+        return read_slot(p, VT_STRING, result);
+    }
     if (underlying(value.type) == VT_STRING) {
         VValue args[4] = {[3] = value};
         return format_string(p, "'%s'", args, 4, at);

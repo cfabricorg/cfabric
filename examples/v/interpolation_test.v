@@ -179,3 +179,10 @@ fn test_recursive_sum_display() {
 	assert items.str() == 'DisplayTree([DisplayTree(7), DisplayTree(7)])'
 	assert DisplayTree({'a': leaf}).str() == "DisplayTree({'a': DisplayTree(7)})"
 }
+
+fn test_interpolate_references() {
+	name := 'John'
+	assert '${[&name]}' == "[&'John']"
+	empty := unsafe { []&int{len: 2} }
+	assert '${empty}' == '[nil, nil]'
+}
