@@ -74,6 +74,7 @@ typedef struct {
     size_t name_len;
     int root_module;
     unsigned long deps_mask;
+    int trusted;
 } RsMgCrate;
 
 typedef struct {
@@ -88,6 +89,7 @@ typedef struct {
     RsMgItem items[RS_MG_MAX_ITEMS];
     RsMgUse uses[RS_MG_MAX_USES];
     RsMgCrate crates[RS_MG_MAX_CRATES];
+    char *status_path;
 } RsMgGraph;
 
 typedef struct {
@@ -1218,9 +1220,24 @@ static int mg_item_visible(const RsMgItem *item, int from_module) {
     return mg_is_descendant(from_module, item->home_module);
 }
 
-static int mg_lookup_scope_depth(int from_module, int module, const char *name,
-                                 size_t len, RsMgResolved *out, int depth,
-                                 char *err, size_t errsz) {
+static bool mg_item_matches_ns(const RsMgItem *item, int want) {
+    if (want == 0) return true;
+    if (item->kind == RS_MG_ITEM_MACRO) return true;
+    if (want == 1)
+        return item->kind == RS_MG_ITEM_FN || item->kind == RS_MG_ITEM_CONST;
+    if (want == 2)
+        return item->kind == RS_MG_ITEM_STRUCT ||
+               item->kind == RS_MG_ITEM_ENUM ||
+               item->kind == RS_MG_ITEM_TRAIT ||
+               item->kind == RS_MG_ITEM_ALIAS ||
+               item->kind == RS_MG_ITEM_MODULE ||
+               item->kind == RS_MG_ITEM_BUILTIN;
+    return true;
+}
+
+static int mg_lookup_scope_depth_ns(int from_module, int module, const char *name,
+                                    size_t len, RsMgResolved *out, int depth,
+                                    int want, char *err, size_t errsz) {
     if (depth > 16) return 0;
     int saw_private = 0;
     RsMgItem *macro_item = NULL;
@@ -1237,6 +1254,7 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
             if (!macro_item) macro_item = item;
             continue;
         }
+        if (!mg_item_matches_ns(item, want)) continue;
         if (out) {
             memset(out, 0, sizeof(*out));
             out->kind = item->kind;
@@ -1247,7 +1265,7 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
         }
         return 1;
     }
-    if (macro_item) {
+    if (macro_item && (want == 0 || want == 3)) {
         if (out) {
             memset(out, 0, sizeof(*out));
             out->kind = macro_item->kind;
@@ -1267,8 +1285,8 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
         if (use->pub_vis == RS_MG_VIS_PRIVATE &&
             !mg_is_descendant(from_module, module))
             continue;
-        int found = mg_lookup_scope_depth(from_module, use->target_module, name,
-                                          len, out, depth + 1, err, errsz);
+        int found = mg_lookup_scope_depth_ns(from_module, use->target_module, name,
+                                             len, out, depth + 1, want, err, errsz);
         if (found > 0) return 1;
         if (found < 0) glob_private = 1;
     }
@@ -1282,19 +1300,28 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
     return 0;
 }
 
+static int mg_lookup_scope_ns(int from_module, int module, const char *name,
+                              size_t len, int want, RsMgResolved *out, char *err,
+                              size_t errsz) {
+    return mg_lookup_scope_depth_ns(from_module, module, name, len, out, 0, want,
+                                    err, errsz);
+}
+
 static int mg_lookup_scope(int from_module, int module, const char *name,
                            size_t len, RsMgResolved *out, char *err,
                            size_t errsz) {
-    return mg_lookup_scope_depth(from_module, module, name, len, out, 0, err,
-                                 errsz);
+    return mg_lookup_scope_depth_ns(from_module, module, name, len, out, 0, 0,
+                                    err, errsz);
 }
 
 /* Resolve a path from from_module. Returns 1 on success, 0 when the path is
  * not a module/item path (the caller may try an associated-type prefix), and
  * -1 on a hard error (privacy or forbidden dependency). */
-static int mg_lookup_path(int from_module, const char *const *segs,
-                          const size_t *lens, size_t count, RsMgResolved *out,
-                          char *err, size_t errsz) {
+static int mg_builtin_trait_name(const char *name, size_t len);
+
+static int mg_lookup_path_ns(int from_module, const char *const *segs,
+                             const size_t *lens, size_t count, int want,
+                             RsMgResolved *out, char *err, size_t errsz) {
     if (out) memset(out, 0, sizeof(*out));
     if (!count) return 0;
     int module = -1;
@@ -1321,9 +1348,22 @@ static int mg_lookup_path(int from_module, const char *const *segs,
         }
     } else {
         RsMgResolved first;
-        int found = mg_lookup_scope(from_module, from_module, segs[0], lens[0],
-                                    &first, err, errsz);
+        int found = mg_lookup_scope_ns(from_module, from_module, segs[0], lens[0],
+                                       count == 1 ? want : 2, &first, err, errsz);
         if (found < 0) return -1;
+        if (found == 0 && count == 1 &&
+            (want == 0 || want == 2 || want == 3) &&
+            mg_builtin_trait_name(segs[0], lens[0])) {
+            if (out) {
+                memset(out, 0, sizeof(*out));
+                out->kind = RS_MG_ITEM_TRAIT;
+                out->mangled = segs[0];
+                out->mlen = lens[0];
+                out->target_module = -1;
+                out->home_module = from_module;
+            }
+            return 1;
+        }
         if (found > 0) {
             if (count == 1) {
                 if (out) *out = first;
@@ -1352,7 +1392,22 @@ static int mg_lookup_path(int from_module, const char *const *segs,
                     break;
                 }
             }
-            if (ci < 0) return 0;
+            if (ci < 0) {
+                if (mg_text_eq(segs[0], lens[0], "core") ||
+                    mg_text_eq(segs[0], lens[0], "std") ||
+                    mg_text_eq(segs[0], lens[0], "alloc")) {
+                    if (out) {
+                        memset(out, 0, sizeof(*out));
+                        out->kind = RS_MG_ITEM_BUILTIN;
+                        out->mangled = segs[count - 1];
+                        out->mlen = lens[count - 1];
+                        out->target_module = -1;
+                        out->home_module = from_module;
+                    }
+                    return 1;
+                }
+                return 0;
+            }
             if (ci != crate && !(s_mg.crates[crate].deps_mask & (1UL << ci))) {
                 if (err && errsz)
                     snprintf(err, errsz,
@@ -1377,8 +1432,9 @@ static int mg_lookup_path(int from_module, const char *const *segs,
     }
     for (; idx < count; idx++) {
         RsMgResolved item;
-        int found = mg_lookup_scope(from_module, module, segs[idx], lens[idx],
-                                    &item, err, errsz);
+        int found = mg_lookup_scope_ns(from_module, module, segs[idx], lens[idx],
+                                       idx + 1 == count ? want : 2, &item, err,
+                                       errsz);
         if (found <= 0) return found;
         if (idx + 1 == count) {
             if (out) *out = item;
@@ -1401,6 +1457,12 @@ static int mg_lookup_path(int from_module, const char *const *segs,
     return 0;
 }
 
+static int mg_lookup_path(int from_module, const char *const *segs,
+                          const size_t *lens, size_t count, RsMgResolved *out,
+                          char *err, size_t errsz) {
+    return mg_lookup_path_ns(from_module, segs, lens, count, 0, out, err, errsz);
+}
+
 static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
                                 const RsMgResolved *target,
                                 const char *alias, size_t alias_len) {
@@ -1411,12 +1473,13 @@ static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
         RsMgItem *item = &s_mg.items[i];
         if (item->home_module == use->module && item->len == alias_len &&
             memcmp(item->name, alias, alias_len) == 0) {
-            int same_target = item->kind == target->kind &&
-                ((item->mlen == target->mlen &&
-                  item->mangled && target->mangled &&
-                  memcmp(item->mangled, target->mangled, item->mlen) == 0) ||
-                 (item->kind == RS_MG_ITEM_MODULE &&
-                  item->target_module == target->target_module));
+            int same_target =
+                (item->mlen == target->mlen &&
+                 item->mangled && target->mangled &&
+                 memcmp(item->mangled, target->mangled, item->mlen) == 0) ||
+                (item->kind == RS_MG_ITEM_MODULE &&
+                 target->kind == RS_MG_ITEM_MODULE &&
+                 item->target_module == target->target_module);
             if (same_target) {
                 if (use->pub_vis && use->pub_vis != RS_MG_VIS_PRIVATE)
                     item->vis = use->pub_vis;
@@ -1462,7 +1525,7 @@ static int mg_macro_only_crate_name(const char *name, size_t len) {
 
 static int mg_builtin_trait_name(const char *name, size_t len) {
     static const char *const names[] = {
-        "Drop", "Clone", "Copy", "Default", "PartialEq", "Eq", "PartialOrd",
+        "Drop", "PinnedDrop", "Clone", "Copy", "Default", "PartialEq", "Eq", "PartialOrd",
         "Ord", "Hash", "Debug", "Display", "Deref", "DerefMut", "Index",
         "IndexMut", "AsRef", "AsMut", "Borrow", "BorrowMut", "From", "Into",
         "TryFrom", "TryInto", "Iterator", "IntoIterator", "FromIterator",
@@ -1644,6 +1707,21 @@ static void mg_resolve_imports(RsModule *mod) {
                 continue;
             }
             mg_add_import_alias(mod, use, &target, use->alias, use->alias_len);
+            if (!use->is_glob) {
+                RsMgResolved val_target;
+                char verr[192];
+                verr[0] = '\0';
+                if (mg_lookup_path_ns(use->module, use->segs, use->lens,
+                                      use->seg_count, 1, &val_target, verr,
+                                      sizeof(verr)) > 0 &&
+                    !(val_target.kind == target.kind &&
+                      val_target.mlen == target.mlen &&
+                      val_target.mangled && target.mangled &&
+                      memcmp(val_target.mangled, target.mangled,
+                             target.mlen) == 0))
+                    mg_add_import_alias(mod, use, &val_target, use->alias,
+                                        use->alias_len);
+            }
             use->resolved = 1;
             progress++;
             remaining--;
@@ -1673,6 +1751,23 @@ static void mg_resolve_imports(RsModule *mod) {
             cf_micro_diag_error_at(use->line, use->col,
                                    "unresolved import '%s'", pathbuf);
         }
+    }
+    /* Re-run value-namespace alias creation now that re-exports may have
+     * appeared after an early module-namespace match. */
+    for (int i = 0; i < s_mg.use_count; i++) {
+        RsMgUse *use = &s_mg.uses[i];
+        if (!use->resolved || use->is_glob || use->seg_count == 0) continue;
+        if (mg_text_eq(use->segs[0], use->lens[0], "core") ||
+            mg_text_eq(use->segs[0], use->lens[0], "std") ||
+            mg_text_eq(use->segs[0], use->lens[0], "alloc"))
+            continue;
+        RsMgResolved val_target;
+        char verr[192];
+        verr[0] = '\0';
+        if (mg_lookup_path_ns(use->module, use->segs, use->lens,
+                              use->seg_count, 1, &val_target, verr,
+                              sizeof(verr)) > 0)
+            mg_add_import_alias(mod, use, &val_target, use->alias, use->alias_len);
     }
 }
 
@@ -1987,6 +2082,8 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
     char line[4096 + 128]; /* Full package path plus directive and crate name. */
     char root_name[64];
     root_name[0] = '\0';
+    char trusted_names[RS_MG_MAX_CRATES][64];
+    int trusted_count = 0;
     MgDepLine deps[128];
     int dep_count = 0;
     /* First pass: crate lines and dep lines are read in one go; crate lines
@@ -2009,6 +2106,21 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
             char *name = mg_next_word(&cursor);
             if (!name) continue;
             snprintf(root_name, sizeof(root_name), "%s", name);
+            continue;
+        }
+        if (!strcmp(keyword, "trusted")) {
+            char *name = mg_next_word(&cursor);
+            if (!name || trusted_count >= RS_MG_MAX_CRATES) continue;
+            snprintf(trusted_names[trusted_count],
+                     sizeof(trusted_names[trusted_count]), "%s", name);
+            trusted_count++;
+            continue;
+        }
+        if (!strcmp(keyword, "status")) {
+            while (*cursor == ' ' || *cursor == '\t') cursor++;
+            if (*cursor)
+                s_mg.status_path = mg_arena_copy(&mod->arena, cursor,
+                                                 strlen(cursor));
             continue;
         }
         if (!strcmp(keyword, "crate")) {
@@ -2067,6 +2179,11 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
         crate->name_len = strlen(name);
         crate->deps_mask = 0;
         crate->root_module = -1;
+        crate->trusted = 0;
+    }
+    for (int ti = 0; ti < trusted_count; ti++) {
+        int ci = mg_find_crate(trusted_names[ti], strlen(trusted_names[ti]));
+        if (ci >= 0) s_mg.crates[ci].trusted = 1;
     }
     for (int i = 0; i < crate_lines; i++) {
         char *source = NULL;

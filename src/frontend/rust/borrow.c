@@ -55,6 +55,9 @@ static bool expr_mentions_var(const RsExpr *e, unsigned binding) {
                expr_mentions_var(e->u.binary.rhs, binding);
     case RS_EXPR_CAST:
         return expr_mentions_var(e->u.cast.expr, binding);
+    case RS_EXPR_RANGE:
+        return expr_mentions_var(e->u.range_expr.lo, binding) ||
+               expr_mentions_var(e->u.range_expr.hi, binding);
     case RS_EXPR_FIELD:
         return expr_mentions_var(e->u.field.base, binding);
     case RS_EXPR_TUPLE_INDEX:
@@ -76,6 +79,7 @@ static bool expr_mentions_var(const RsExpr *e, unsigned binding) {
         }
         return false;
     case RS_EXPR_CALL:
+        if (expr_mentions_var(e->u.call.callee_expr, binding)) return true;
         for (size_t i = 0; i < e->u.call.args.count; i++) {
             if (expr_mentions_var(e->u.call.args.items[i], binding)) return true;
         }
@@ -170,6 +174,10 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         break;
     case RS_EXPR_CAST:
         borrow_expr(ctx, e->u.cast.expr, false);
+        break;
+    case RS_EXPR_RANGE:
+        borrow_expr(ctx, e->u.range_expr.lo, false);
+        borrow_expr(ctx, e->u.range_expr.hi, false);
         break;
     case RS_EXPR_CALL:
         for (size_t i = 0; i < e->u.call.args.count; i++) {
@@ -327,6 +335,16 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         break;
     case RS_STMT_ASSIGN: {
         borrow_expr(ctx, s->u.assign_s.value, true);
+        if (s->u.assign_s.generic_target) {
+            borrow_expr(ctx, s->u.assign_s.target, false);
+            if (s->binding < ctx->count) {
+                RsBorrowSlot *slot = &ctx->slots[s->binding];
+                if (s->u.assign_s.op != RS_ASSIGN_EQ)
+                    check_live(slot, s->u.assign_s.name,
+                               s->u.assign_s.name_len, s->span);
+            }
+            break;
+        }
         if (s->u.assign_s.is_deref) {
             borrow_expr(ctx, s->u.assign_s.deref_target, false);
             break;
@@ -409,16 +427,26 @@ static void borrow_block(RsBorrowCtx *ctx, const RsBlock *blk, bool consume) {
     ctx->count = saved;
 }
 
-void rs_borrow_check_module(RsModule *mod) {
+static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
+    RsBorrowCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.mod = mod;
+    for (size_t j = 0; j < fn->param_count; j++) {
+        const RsParam *p = &fn->params[j];
+        push_slot(&ctx, p->is_mut, p->is_ref ? RS_TY_PTR : p->type, RS_STATE_INIT);
+    }
+    borrow_block(&ctx, &fn->body, true);
+}
+
+void rs_borrow_check_crate(RsModule *mod, int crate) {
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
-        RsBorrowCtx ctx;
-        memset(&ctx, 0, sizeof(ctx));
-        ctx.mod = mod;
-        for (size_t j = 0; j < fn->param_count; j++) {
-            const RsParam *p = &fn->params[j];
-            push_slot(&ctx, p->is_mut, p->is_ref ? RS_TY_PTR : p->type, RS_STATE_INIT);
-        }
-        borrow_block(&ctx, &fn->body, true);
+        if (rs_module_crate_index(fn->module_id) != crate) continue;
+        borrow_check_fn(mod, fn);
     }
+}
+
+void rs_borrow_check_module(RsModule *mod) {
+    for (size_t i = 0; i < mod->fn_count; i++)
+        borrow_check_fn(mod, &mod->fns[i]);
 }

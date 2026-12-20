@@ -123,7 +123,7 @@ static int rs_cfg_builtin_match(const char *key, size_t klen,
         return rs_cfg_value_eq(value, vlen, env);
     if (klen == 13 && memcmp(key, "target_vendor", 13) == 0)
         return rs_cfg_value_eq(value, vlen, vendor);
-    if (klen == 12 && memcmp(key, "target_endian", 12) == 0)
+    if (klen == 13 && memcmp(key, "target_endian", 13) == 0)
         return rs_cfg_value_eq(value, vlen, endian);
     if (klen == 20 && memcmp(key, "target_pointer_width", 20) == 0)
         return (ptr_width == 64 && rs_cfg_value_eq(value, vlen, "64")) ||

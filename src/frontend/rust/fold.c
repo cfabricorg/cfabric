@@ -219,6 +219,8 @@ static void fold_stmt(RsModule *ctx, RsStmt *s) {
     case RS_STMT_ASSIGN:
         if (s->u.assign_s.is_deref)
             s->u.assign_s.deref_target = fold_expr(ctx, s->u.assign_s.deref_target);
+        if (s->u.assign_s.generic_target)
+            s->u.assign_s.target = fold_expr(ctx, s->u.assign_s.target);
         if (s->u.assign_s.index) s->u.assign_s.index = fold_expr(ctx, s->u.assign_s.index);
         s->u.assign_s.value = fold_expr(ctx, s->u.assign_s.value);
         break;
@@ -260,6 +262,18 @@ static void fold_block(RsModule *ctx, RsBlock *blk) {
         fold_stmt(ctx, blk->items[i]);
     }
     if (blk->tail) blk->tail = fold_expr(ctx, blk->tail);
+}
+
+void rs_fold_crate(RsModule *mod, int crate) {
+    for (size_t i = 0; i < mod->const_count; i++) {
+        if (rs_module_crate_index(mod->consts[i].module_id) != crate) continue;
+        mod->consts[i].value = fold_expr(mod, mod->consts[i].value);
+    }
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (rs_module_crate_index(fn->module_id) != crate) continue;
+        fold_block(mod, &mod->fns[i].body);
+    }
 }
 
 void rs_fold_module(RsModule *mod) {

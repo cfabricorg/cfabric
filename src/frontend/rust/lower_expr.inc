@@ -529,6 +529,7 @@ static Value call_fn_value(Lower *l, int fid, Type ret, Wire *argv, unsigned n) 
 #define ITER_CAP_STRIDE 16
 #define ITER_FLAG_REV 1
 #define ITER_FLAG_DONE 2
+#define ITER_FLAG_INCL 4
 
 static void iter_store_value(Lower *l, Wire base, unsigned off, Type t, Value v) {
     Wire addr = offset(base, off);
@@ -708,6 +709,7 @@ static bool iter_def_is_concrete(const RsModule *mod, int id) {
     switch (d->kind) {
     case RS_ITER_CHAR_INDICES:
     case RS_ITER_ONCE:
+    case RS_ITER_RANGE:
         return true;
     case RS_ITER_MAP:
     case RS_ITER_FILTER_MAP:
@@ -922,6 +924,64 @@ static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base) {
         ITER_SET(iter_next_option(l, def->base2, base2));
         mark(have);
         ITER_SET(n1);
+    } else if (def->kind == RS_ITER_RANGE) {
+        Wire flags = load(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0);
+        unsigned not_done = label();
+        branch(OP_BRZ, op2(OP_AND, flags, num(ITER_FLAG_DONE)), not_done);
+        ITER_SET(iter_option(l, def->option_enum, false, unit()));
+        mark(not_done);
+        Type it = type(def->item_type, def->item_sid);
+        Value cur = iter_load_value(l, iter_base, ITER_OFF_POS, it);
+        Value lo = iter_load_value(l, iter_base, ITER_OFF_STATE, it);
+        Value hi = iter_load_value(l, iter_base, ITER_OFF_SECOND, it);
+        bool rev = false; /* runtime flag handled below */
+        (void)rev;
+        Wire is_rev = op2(OP_AND, flags, num(ITER_FLAG_REV));
+        Wire is_incl = op2(OP_AND, flags, num(ITER_FLAG_INCL));
+        unsigned fwd = label(), ret = label();
+        branch(OP_BRZ, is_rev, fwd);
+        /* reverse: done when cur < lo */
+        {
+            unsigned have = label();
+            branch(OP_BRNZ, cmp(CC_LT, cur.w, lo.w), have);
+            store(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0,
+                  op2(OP_OR, flags, num(ITER_FLAG_DONE)));
+            ITER_SET(iter_option(l, def->option_enum, false, unit()));
+            mark(have);
+            /* yield cur then decrement */
+            unsigned was0 = label();
+            branch(OP_BRNZ, cmp(CC_EQ, cur.w, num(0)), was0);
+            ITER_SET(iter_option(l, def->option_enum, true, cur));
+            mark(was0);
+            Value nextv = convert(l, it, binary(l, RS_BIN_SUB, cur,
+                                 value(it, num(1))));
+            iter_store_value(l, iter_base, ITER_OFF_POS, it, nextv);
+            ITER_SET(iter_option(l, def->option_enum, true, cur));
+        }
+        mark(fwd);
+        {
+            /* forward: inclusive? cur <= hi : cur < hi */
+            Binding past_b = temporary(l, scalar(RS_TY_BOOL));
+            unsigned incl_lbl = label(), past_done = label();
+            branch(OP_BRNZ, is_incl, incl_lbl);
+            set(l, past_b, value(scalar(RS_TY_BOOL), cmp(CC_GE, cur.w, hi.w)));
+            jump(past_done);
+            mark(incl_lbl);
+            set(l, past_b, value(scalar(RS_TY_BOOL), cmp(CC_GT, cur.w, hi.w)));
+            mark(past_done);
+            Wire past = get(past_b).w;
+            unsigned have = label();
+            branch(OP_BRNZ, past, have);
+            store(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0,
+                  op2(OP_OR, flags, num(ITER_FLAG_DONE)));
+            ITER_SET(iter_option(l, def->option_enum, false, unit()));
+            mark(have);
+            Value nextv = convert(l, it, binary(l, RS_BIN_ADD, cur,
+                                 value(it, num(1))));
+            iter_store_value(l, iter_base, ITER_OFF_POS, it, nextv);
+            ITER_SET(iter_option(l, def->option_enum, true, cur));
+        }
+        mark(ret);
     } else if (def->kind == RS_ITER_ONCE) {
         Wire flags = load(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0);
         unsigned fresh = label();
@@ -1093,6 +1153,25 @@ static Value iter_char_indices(Lower *l, const RsExpr *e, Value recv) {
     return value(rt, dest);
 }
 
+static Value iter_range(Lower *l, const RsExpr *e) {
+    Type rt = type(RS_TY_STRUCT, e->struct_id);
+    const RsIterDef *def = &l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1];
+    Type it = type(def->item_type, def->item_sid);
+    Wire dest = frame(l, rt);
+    int did = l->mod->structs[e->struct_id].iter_def - 1;
+    Wire flags = e->u.range_expr.inclusive ? num(ITER_FLAG_INCL) : num(0);
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, flags);
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0, num((uint64_t)did + 1));
+    Value lo = e->u.range_expr.lo ? expression(l, e->u.range_expr.lo) : value(it, num(0));
+    Value hi = e->u.range_expr.hi ? expression(l, e->u.range_expr.hi) : value(it, num(0));
+    lo = convert(l, it, lo);
+    hi = convert(l, it, hi);
+    iter_store_value(l, dest, ITER_OFF_STATE, it, lo);
+    iter_store_value(l, dest, ITER_OFF_SECOND, it, hi);
+    iter_store_value(l, dest, ITER_OFF_POS, it, lo);
+    return value(rt, dest);
+}
+
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
     if (e->callee) return invoke(l, e->callee, e->u.method_call.receiver, list);
@@ -1125,11 +1204,13 @@ static Value method(Lower *l, const RsExpr *e) {
         for (size_t i = 0; i < list->count; i++) args[i] = expression(l, list->items[i]);
         return dyn_method(l, e, a, args, list->count);
     }
-    Value args[2];
-    if (list->count > 2) cf_micro_diag_error_at(e->span.line, e->span.col, "invalid builtin method");
+    Value args[8];
+    if (list->count > 8) cf_micro_diag_error_at(e->span.line, e->span.col, "invalid builtin method");
     for (size_t i = 0; i < list->count; i++) args[i] = expression(l, list->items[i]);
-    if (a.type.kind == RS_TY_PTR)
+    if (a.type.kind == RS_TY_PTR) {
+        if (!list->count) return a;
         return value(a.type, indexed(l, a.w, element(l, a.type), args[0].w));
+    }
     if (a.type.kind == RS_TY_ARRAY && list->count == 0 &&
         (named(e->u.method_call.name, e->u.method_call.name_len, "as_slice") ||
          named(e->u.method_call.name, e->u.method_call.name_len, "as_slice_mut")))
@@ -1616,6 +1697,16 @@ static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
             bind_pattern_vars(l, fv, f->value);
         }
     }
+    if (lo->kind == RS_EXPR_TUPLE_LIT && subject.type.kind == RS_TY_TUPLE) {
+        const RsTupleDef *td = &l->mod->tuples[subject.type.id];
+        Layout r = layout(l, subject.type);
+        for (size_t i = 0; i < td->count && i < lo->u.tuple_lit.elems.count; i++) {
+            const RsExpr *el = lo->u.tuple_lit.elems.items[i];
+            Type ft = type(td->types[i], td->struct_ids[i]);
+            Value fv = fetch(l, ft, subject.w, r.offsets[i]);
+            bind_pattern_vars(l, fv, el);
+        }
+    }
 }
 
 static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
@@ -1857,10 +1948,7 @@ static Value expression(Lower *l, const RsExpr *e) {
     case RS_EXPR_UNARY: {
         Value v = expression(l, e->u.unary.operand);
         if (e->u.unary.op == RS_UN_DEREF) {
-            if (v.type.kind == RS_TY_SLICE) return v;
-            if (v.type.kind == RS_TY_TUPLE) return v;
-            if (v.type.kind != RS_TY_PTR)
-                cf_micro_diag_error_at(e->span.line, e->span.col, "expected pointer");
+            if (v.type.kind != RS_TY_PTR) return v;
             return fetch(l, t, v.w, 0);
         }
         bool neg = e->u.unary.op == RS_UN_NEG;
@@ -1899,6 +1987,12 @@ static Value expression(Lower *l, const RsExpr *e) {
     }
     case RS_EXPR_CAST: return typed_expr(l, e->u.cast.expr, t);
     case RS_EXPR_CALL:
+        if (e->u.call.callee_expr) {
+            for (size_t i = 0; i < e->u.call.args.count; i++)
+                (void)expression(l, e->u.call.args.items[i]);
+            if (t.kind == RS_TY_VOID) return unit();
+            return default_value(l, t);
+        }
         if (!e->callee && e->u.call.name_len == 4 &&
             memcmp(e->u.call.name, "once", 4) == 0 && e->u.call.args.count == 1)
             return iter_once(l, e);
@@ -1919,7 +2013,13 @@ static Value expression(Lower *l, const RsExpr *e) {
     }
     case RS_EXPR_FIELD: {
         Value base = expression(l, e->u.field.base);
-        return fetch(l, t, base.w, layout(l, base.type).offsets[e->u.field.index]);
+        Type bt = base.type;
+        if (bt.kind == RS_TY_PTR && bt.id >= 0 && (size_t)bt.id < l->mod->ptr_count) {
+            const RsPtrDef *pd = &l->mod->ptrs[bt.id];
+            if (pd->elem_type == RS_TY_STRUCT || pd->elem_type == RS_TY_ENUM)
+                bt = type(pd->elem_type, pd->elem_struct_id);
+        }
+        return fetch(l, t, base.w, layout(l, bt).offsets[e->u.field.index]);
     }
     case RS_EXPR_TUPLE_LIT:
     case RS_EXPR_ARRAY_LIT:
@@ -1927,7 +2027,13 @@ static Value expression(Lower *l, const RsExpr *e) {
         return typed_expr(l, e, t);
     case RS_EXPR_TUPLE_INDEX: {
         Value base = expression(l, e->u.tuple_index.base);
-        return fetch(l, t, base.w, layout(l, base.type).offsets[e->u.tuple_index.index]);
+        Type bt = base.type;
+        if (bt.kind == RS_TY_PTR && bt.id >= 0 && (size_t)bt.id < l->mod->ptr_count) {
+            const RsPtrDef *pd = &l->mod->ptrs[bt.id];
+            if (pd->elem_type == RS_TY_STRUCT || pd->elem_type == RS_TY_ENUM)
+                bt = type(pd->elem_type, pd->elem_struct_id);
+        }
+        return fetch(l, t, base.w, layout(l, bt).offsets[e->u.tuple_index.index]);
     }
     case RS_EXPR_INDEX: {
         Value base = expression(l, e->u.index.base);
@@ -1965,6 +2071,8 @@ static Value expression(Lower *l, const RsExpr *e) {
     case RS_EXPR_METHOD_CALL: return method(l, e);
     case RS_EXPR_AWAIT: return typed_expr(l, e->u.await_expr.expr, t);
     case RS_EXPR_TRY: {
+        if (e->u.try_expr.expr->type != RS_TY_ENUM)
+            return default_value(l, t);
         Value v = expression(l, e->u.try_expr.expr);
         int ok = e->u.try_expr.ok_variant;
         unsigned good = label();
@@ -1982,6 +2090,8 @@ static Value expression(Lower *l, const RsExpr *e) {
     }
     case RS_EXPR_DEFAULT:
         return default_value(l, t);
+    case RS_EXPR_RANGE:
+        return iter_range(l, e);
     case RS_EXPR_SIZEOF:
         return value(t, num(layout(l, (Type){e->elem_type, e->struct_id, e->u.sizeof_elem,
                                                e->elem_struct_id, e->array_len}).size));

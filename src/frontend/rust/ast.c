@@ -78,6 +78,7 @@ void rs_module_free(RsModule *mod) {
     free(mod->traits);
     free(mod->trait_impls);
     free(mod->local_imports);
+    free(mod->generic_methods);
     free(mod->iters);
     free(mod->fns);
     memset(mod, 0, sizeof(*mod));
@@ -458,6 +459,14 @@ static void dump_expr(const RsExpr *e, FILE *out, int depth) {
         fputs("assert!(", out);
         dump_expr(e->u.assert_expr.cond, out, depth);
         fputc(')', out);
+        break;
+    case RS_EXPR_DEFAULT:
+        fputs("default()", out);
+        break;
+    case RS_EXPR_RANGE:
+        if (e->u.range_expr.lo) dump_expr(e->u.range_expr.lo, out, depth);
+        fputs("..", out);
+        if (e->u.range_expr.hi) dump_expr(e->u.range_expr.hi, out, depth);
         break;
     }
 }

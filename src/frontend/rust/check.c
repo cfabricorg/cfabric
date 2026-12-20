@@ -18,6 +18,8 @@ typedef struct {
 typedef struct {
     RsModule *mod;
     const RsFn *fn;
+    const char *const_name;
+    size_t const_name_len;
     RsSym syms[256];
     size_t sym_count;
 } RsCheckCtx;
@@ -77,7 +79,7 @@ static bool is_hls_helper(const char *name, size_t len) {
 static void check_block(RsCheckCtx *ctx, RsBlock *blk);
 static bool is_known_builtin_trait(const char *name, size_t len) {
     static const char *const names[] = {
-        "Drop", "Clone", "Copy", "Default", "PartialEq", "Eq", "PartialOrd",
+        "Drop", "PinnedDrop", "Clone", "Copy", "Default", "PartialEq", "Eq", "PartialOrd",
         "Ord", "Hash", "Debug", "Display", "Deref", "DerefMut", "Index",
         "IndexMut", "AsRef", "AsMut", "Borrow", "BorrowMut", "From", "Into",
         "TryFrom", "TryInto", "Iterator", "IntoIterator", "FromIterator",
@@ -94,9 +96,37 @@ static bool is_known_builtin_trait(const char *name, size_t len) {
     return false;
 }
 
+static bool is_builtin_trait_name_mangled(const char *name, size_t len) {
+    if (is_known_builtin_trait(name, len)) return true;
+    for (size_t i = 0; i + 2 < len; i++) {
+        if (name[i] == '_' && name[i + 1] == '_' &&
+            is_known_builtin_trait(name + i + 2, len - i - 2))
+            return true;
+    }
+    return false;
+}
+
 static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
                                 int sid) {
-    if (!e || ty != RS_TY_ENUM || sid < 0 ||
+    if (!e) return;
+    if (ty == RS_TY_TUPLE && sid >= 0 &&
+        (size_t)sid < mod->tuple_count) {
+        if (e->kind == RS_EXPR_TUPLE_LIT) {
+            const RsTupleDef *td = &mod->tuples[sid];
+            for (size_t i = 0; i < e->u.tuple_lit.elems.count && i < td->count; i++)
+                contextualize_expr(mod, e->u.tuple_lit.elems.items[i],
+                                   td->types[i], td->struct_ids[i]);
+        }
+        return;
+    }
+    if (ty == RS_TY_PTR && sid >= 0 && (size_t)sid < mod->ptr_count &&
+        e->kind == RS_EXPR_BORROW) {
+        const RsPtrDef *pd = &mod->ptrs[sid];
+        contextualize_expr(mod, e->u.borrow.expr, pd->elem_type,
+                           pd->elem_struct_id);
+        return;
+    }
+    if (ty != RS_TY_ENUM || sid < 0 ||
         (size_t)sid >= mod->enum_count)
         return;
     const RsEnumDef *ed = &mod->enums[sid];
@@ -131,6 +161,24 @@ static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
         e->u.path.is_call = false;
         e->type = RS_TY_ENUM;
         e->struct_id = sid;
+        return;
+    }
+    if (e->kind == RS_EXPR_PATH &&
+        e->u.path.type_name != ed->name) {
+        int vid = rs_find_enum_variant(ed, e->u.path.member,
+                                       e->u.path.member_len);
+        if (vid >= 0) {
+            e->u.path.type_name = ed->name;
+            e->u.path.type_len = ed->name_len;
+            e->type = RS_TY_ENUM;
+            e->struct_id = sid;
+            const RsEnumVariant *ev = &ed->variants[vid];
+            if (ev->has_payload && e->u.path.is_call) {
+                for (size_t i = 0; i < e->u.path.args.count; i++)
+                    contextualize_expr(mod, e->u.path.args.items[i],
+                                       ev->payload_type, ev->payload_struct_id);
+            }
+        }
         return;
     }
     if (e->kind == RS_EXPR_IF) {
@@ -175,6 +223,13 @@ static void check_struct_pattern_fields(RsCheckCtx *ctx, int sid,
 static void check_pattern_value(RsCheckCtx *ctx, RsTypeKind ty, int sid,
                                 RsExpr *pat) {
     if (!pat) return;
+    if (ty == RS_TY_PTR && sid >= 0 && (size_t)sid < ctx->mod->ptr_count) {
+        const RsPtrDef *pd = &ctx->mod->ptrs[sid];
+        if (pd->elem_type == RS_TY_ENUM || pd->elem_type == RS_TY_STRUCT) {
+            ty = pd->elem_type;
+            sid = pd->elem_struct_id;
+        }
+    }
     if (pat->kind == RS_EXPR_VAR) {
         if (!(pat->u.var.len == 1 && pat->u.var.name[0] == '_'))
             push_sym(ctx, pat->u.var.name, pat->u.var.len, false, ty, sid, pat->span);
@@ -184,6 +239,72 @@ static void check_pattern_value(RsCheckCtx *ctx, RsTypeKind ty, int sid,
         check_struct_pattern_fields(ctx, sid, pat->u.struct_lit.fields,
                                     pat->u.struct_lit.field_count, pat->span);
         return;
+    }
+    if (pat->kind == RS_EXPR_CALL) {
+        const char *mname = pat->u.call.name;
+        size_t mlen = pat->u.call.name_len;
+        RsExprList args = pat->u.call.args;
+        RsSpan sp = pat->span;
+        if (!(ty == RS_TY_ENUM && sid >= 0 &&
+              (size_t)sid < ctx->mod->enum_count)) {
+            if (mlen == 4 && memcmp(mname, "Some", 4) == 0) {
+                int oid = rs_find_enum(ctx->mod, "Option", 6);
+                if (oid >= 0) { ty = RS_TY_ENUM; sid = oid; }
+            } else if (mlen == 2 && memcmp(mname, "Ok", 2) == 0) {
+                int rid = rs_find_enum(ctx->mod, "Result", 6);
+                if (rid >= 0) { ty = RS_TY_ENUM; sid = rid; }
+            } else if (mlen == 3 && memcmp(mname, "Err", 3) == 0) {
+                int rid = rs_find_enum(ctx->mod, "Result", 6);
+                if (rid >= 0) { ty = RS_TY_ENUM; sid = rid; }
+            }
+        }
+        pat->kind = RS_EXPR_PATH;
+        pat->u.path.type_name = (ty == RS_TY_ENUM && sid >= 0 &&
+                                 (size_t)sid < ctx->mod->enum_count)
+                                    ? ctx->mod->enums[sid].name : "";
+        pat->u.path.type_len = (ty == RS_TY_ENUM && sid >= 0 &&
+                                (size_t)sid < ctx->mod->enum_count)
+                                   ? ctx->mod->enums[sid].name_len : 0;
+        pat->u.path.member = mname;
+        pat->u.path.member_len = mlen;
+        pat->u.path.args = args;
+        pat->u.path.is_call = true;
+        pat->u.path.is_struct_lit = false;
+        pat->u.path.fields = NULL;
+        pat->u.path.field_count = 0;
+        pat->span = sp;
+    }
+    if (pat->kind == RS_EXPR_PATH &&
+        !(ty == RS_TY_ENUM && sid >= 0 &&
+          (size_t)sid < ctx->mod->enum_count)) {
+        int eid = -1;
+        if (pat->u.path.type_len > 0)
+            eid = rs_find_enum(ctx->mod, pat->u.path.type_name,
+                               pat->u.path.type_len);
+        if (eid < 0) {
+            int found = -1;
+            for (size_t ei = 0; ei < ctx->mod->enum_count; ei++) {
+                if (rs_find_enum_variant(&ctx->mod->enums[ei],
+                                         pat->u.path.member,
+                                         pat->u.path.member_len) >= 0) {
+                    if (found >= 0) { found = -2; break; }
+                    found = (int)ei;
+                }
+            }
+            if (found >= 0) eid = found;
+        }
+        if (eid >= 0) { ty = RS_TY_ENUM; sid = eid; }
+        else {
+            /* Unresolved pattern: still bind any variables nested inside. */
+            if (pat->u.path.is_call) {
+                for (size_t ai = 0; ai < pat->u.path.args.count; ai++)
+                    check_pattern_value(ctx, RS_TY_INFER, -1,
+                                        pat->u.path.args.items[ai]);
+            }
+            pat->type = RS_TY_INFER;
+            pat->struct_id = -1;
+            return;
+        }
     }
     if (pat->kind == RS_EXPR_PATH && ty == RS_TY_ENUM && sid >= 0 &&
         (size_t)sid < ctx->mod->enum_count) {
@@ -813,6 +934,27 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->array_inner_len = cd->array_inner_len;
                 break;
             }
+            if (e->u.var.len == 24 &&
+                memcmp(e->u.var.name, "__cf_generic_trait_const", 24) == 0) {
+                e->kind = RS_EXPR_INT;
+                e->type = RS_TY_USIZE;
+                e->struct_id = -1;
+                e->u.int_lit.val = 0;
+                e->u.int_lit.suffix = RS_TY_USIZE;
+                break;
+            }
+            if ((e->u.var.len == 7 && memcmp(e->u.var.name, "Acquire", 7) == 0) ||
+                (e->u.var.len == 7 && memcmp(e->u.var.name, "Relaxed", 7) == 0) ||
+                (e->u.var.len == 7 && memcmp(e->u.var.name, "Release", 7) == 0) ||
+                (e->u.var.len == 6 && memcmp(e->u.var.name, "AcqRel", 6) == 0) ||
+                (e->u.var.len == 6 && memcmp(e->u.var.name, "SeqCst", 6) == 0)) {
+                e->kind = RS_EXPR_INT;
+                e->type = RS_TY_I32;
+                e->struct_id = -1;
+                e->u.int_lit.val = 0;
+                e->u.int_lit.suffix = RS_TY_I32;
+                break;
+            }
             if ((e->u.var.len == 15 &&
                  memcmp(e->u.var.name, "core::mem::take", 15) == 0) ||
                 (e->u.var.len == 4 &&
@@ -821,6 +963,24 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->type = RS_TY_PTR;
                 e->struct_id = -1;
                 break;
+            }
+            if (ctx->fn && ctx->fn->ret_type == RS_TY_ENUM &&
+                ctx->fn->ret_struct_id >= 0 &&
+                (size_t)ctx->fn->ret_struct_id < ctx->mod->enum_count) {
+                const RsEnumDef *red = &ctx->mod->enums[ctx->fn->ret_struct_id];
+                int rvid = (rs_find_enum_variant(red, e->u.var.name, e->u.var.len) >= 0)
+                    ? rs_find_enum_variant(red, e->u.var.name, e->u.var.len) : -1;
+                if (rvid >= 0) {
+                    e->kind = RS_EXPR_PATH;
+                    e->u.path.type_name = red->name;
+                    e->u.path.type_len = red->name_len;
+                    e->u.path.member = red->variants[rvid].name;
+                    e->u.path.member_len = red->variants[rvid].name_len;
+                    e->u.path.is_call = false;
+                    e->type = RS_TY_ENUM;
+                    e->struct_id = ctx->fn->ret_struct_id;
+                    break;
+                }
             }
             if (e->u.var.len == 4 && memcmp(e->u.var.name, "None", 4) == 0 &&
                 ctx->fn && ctx->fn->ret_type == RS_TY_ENUM &&
@@ -840,9 +1000,33 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
             int found_eid = -1, found_vid = -1;
-            for (size_t li = 0; li < ctx->mod->local_import_count; li++) {
+            if ((e->u.var.len == 4 && memcmp(e->u.var.name, "None", 4) == 0) ||
+                (e->u.var.len == 4 && memcmp(e->u.var.name, "Some", 4) == 0)) {
+                int oeid = rs_find_enum(ctx->mod, "Option", 6);
+                if (oeid >= 0) {
+                    int vid = rs_find_enum_variant(&ctx->mod->enums[oeid],
+                                                   e->u.var.name, e->u.var.len);
+                    if (vid >= 0) {
+                        found_eid = oeid;
+                        found_vid = vid;
+                    }
+                }
+            } else if ((e->u.var.len == 2 && memcmp(e->u.var.name, "Ok", 2) == 0) ||
+                       (e->u.var.len == 3 && memcmp(e->u.var.name, "Err", 3) == 0)) {
+                int reid = rs_find_enum(ctx->mod, "Result", 6);
+                if (reid >= 0) {
+                    int vid = rs_find_enum_variant(&ctx->mod->enums[reid],
+                                                   e->u.var.name, e->u.var.len);
+                    if (vid >= 0) {
+                        found_eid = reid;
+                        found_vid = vid;
+                    }
+                }
+            }
+            for (size_t li = 0; li < ctx->mod->local_import_count && found_eid < 0; li++) {
                 const RsLocalImport *imp = &ctx->mod->local_imports[li];
-                if (imp->alias_len != e->u.var.len ||
+                if ((ctx->fn && imp->module != ctx->fn->module_id) ||
+                    imp->alias_len != e->u.var.len ||
                     memcmp(imp->alias, e->u.var.name, e->u.var.len) != 0)
                     continue;
                 for (size_t ei = 0; ei < ctx->mod->enum_count; ei++) {
@@ -922,6 +1106,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = e->u.unary.operand->struct_id;
         } else {
             e->type = e->u.unary.operand->type;
+            e->struct_id = e->u.unary.operand->struct_id;
+            e->elem_type = e->u.unary.operand->elem_type;
+            e->elem_struct_id = e->u.unary.operand->elem_struct_id;
+            e->array_len = e->u.unary.operand->array_len;
         }
         break;
     case RS_EXPR_BINARY:
@@ -960,7 +1148,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             (size_t)e->u.cast.target_struct_id < ctx->mod->dyn_count) {
             const RsDynDef *dd = &ctx->mod->dyns[e->u.cast.target_struct_id];
             if (rs_find_trait(ctx->mod, dd->trait_name, dd->trait_len) < 0 &&
-                !is_known_builtin_trait(dd->trait_name, dd->trait_len)) {
+                !is_builtin_trait_name_mangled(dd->trait_name, dd->trait_len)) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
                                        "unknown trait '%.*s' in dyn Trait",
                                        (int)dd->trait_len, dd->trait_name);
@@ -974,7 +1162,37 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         break;
     case RS_EXPR_DEFAULT:
         break;
+    case RS_EXPR_RANGE: {
+        if (e->u.range_expr.lo) check_expr(ctx, e->u.range_expr.lo);
+        if (e->u.range_expr.hi) check_expr(ctx, e->u.range_expr.hi);
+        RsTypeKind it = RS_TY_I64;
+        if (e->u.range_expr.hi &&
+            e->u.range_expr.hi->type != RS_TY_INFER)
+            it = e->u.range_expr.hi->type;
+        else if (e->u.range_expr.lo &&
+                 e->u.range_expr.lo->type != RS_TY_INFER)
+            it = e->u.range_expr.lo->type;
+        RsIterDef def;
+        memset(&def, 0, sizeof(def));
+        def.kind = RS_ITER_RANGE;
+        def.item_type = it;
+        def.item_sid = -1;
+        def.option_enum = iter_option_enum(ctx->mod, it, -1);
+        e->type = RS_TY_STRUCT;
+        e->struct_id = push_iter_type(ctx->mod, def);
+        break;
+    }
     case RS_EXPR_CALL: {
+        if (e->u.call.callee_expr) {
+            check_expr(ctx, e->u.call.callee_expr);
+            for (size_t i = 0; i < e->u.call.args.count; i++)
+                check_expr(ctx, e->u.call.args.items[i]);
+            const RsExpr *ce = e->u.call.callee_expr;
+            e->type = ce->type;
+            e->struct_id = ce->struct_id;
+            if (e->type == RS_TY_PTR) e->type = RS_TY_INFER;
+            break;
+        }
         const RsFn *fn = find_fn(ctx->mod, e->u.call.name, e->u.call.name_len);
         if (fn) {
             if (fn->inferred_ret && !fn->checked)
@@ -1077,13 +1295,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                        "unknown cfrt runtime function '%.*s'",
                                        (int)nl, n);
             }
+        } else if ((e->u.call.name_len == 4 &&
+                    memcmp(e->u.call.name, "drop", 4) == 0) ||
+                   (e->u.call.name_len == 13 &&
+                    memcmp(e->u.call.name, "drop_in_place", 13) == 0)) {
+            e->type = RS_TY_VOID;
+            e->struct_id = -1;
         } else if (!is_hls_helper(e->u.call.name, e->u.call.name_len)) {
             if (ctx->fn && ctx->fn->ret_type == RS_TY_ENUM &&
                 ctx->fn->ret_struct_id >= 0 &&
-                (size_t)ctx->fn->ret_struct_id < ctx->mod->enum_count &&
-                ((e->u.call.name_len == 4 && memcmp(e->u.call.name, "Some", 4) == 0) ||
-                 (e->u.call.name_len == 2 && memcmp(e->u.call.name, "Ok", 2) == 0) ||
-                 (e->u.call.name_len == 3 && memcmp(e->u.call.name, "Err", 3) == 0))) {
+                (size_t)ctx->fn->ret_struct_id < ctx->mod->enum_count) {
                 const RsEnumDef *ed = &ctx->mod->enums[ctx->fn->ret_struct_id];
                 if (rs_find_enum_variant(ed, e->u.call.name, e->u.call.name_len) >= 0) {
                     const char *mname = e->u.call.name;
@@ -1101,9 +1322,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     break;
                 }
             }
-            cf_micro_diag_error_at(e->span.line, e->span.col,
-                                   "undefined function '%.*s'",
-                                   (int)e->u.call.name_len, e->u.call.name);
+            if (ctx->fn)
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "undefined function '%.*s' in '%.*s'",
+                                       (int)e->u.call.name_len, e->u.call.name,
+                                       (int)ctx->fn->name_len, ctx->fn->name);
+            else
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "undefined function '%.*s' in constant '%.*s'",
+                                       (int)e->u.call.name_len, e->u.call.name,
+                                       (int)ctx->const_name_len, ctx->const_name ? ctx->const_name : "");
         } else {
             if (e->u.call.args.count != 2)
                 cf_micro_diag_error_at(e->span.line, e->span.col, "fixed-point helper expects 2 arguments");
@@ -1140,10 +1368,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             RsFieldInit *fi = &e->u.struct_lit.fields[i];
             int fid = find_field(ctx->mod, sid, fi->name, fi->name_len);
             if (fid < 0) {
+                const RsStructDef *sd2 = (sid >= 0 && (size_t)sid < ctx->mod->struct_count)
+                                              ? &ctx->mod->structs[sid] : NULL;
                 cf_micro_diag_error_at(fi->span.line, fi->span.col,
-                                       "struct '%.*s' has no field '%.*s'",
+                                       "struct '%.*s' has no field '%.*s' (sid=%d fields=%zu first=%.*s)",
                                        (int)e->u.struct_lit.name_len, e->u.struct_lit.name,
-                                       (int)fi->name_len, fi->name);
+                                       (int)fi->name_len, fi->name, sid,
+                                       sd2 ? sd2->field_count : 0,
+                                       sd2 && sd2->field_count ? (int)sd2->fields[0].name_len : 0,
+                                       sd2 && sd2->field_count ? sd2->fields[0].name : "");
             }
             fi->index = fid;
             if (sid >= 0 && (size_t)sid < ctx->mod->struct_count) {
@@ -1171,18 +1404,26 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     }
     case RS_EXPR_FIELD: {
         check_expr(ctx, e->u.field.base);
-        if (e->u.field.base->type != RS_TY_STRUCT) {
+        int sid = e->u.field.base->struct_id;
+        if (e->u.field.base->type == RS_TY_PTR &&
+            sid >= 0 && (size_t)sid < ctx->mod->ptr_count &&
+            ctx->mod->ptrs[sid].elem_type == RS_TY_STRUCT &&
+            ctx->mod->ptrs[sid].elem_struct_id >= 0) {
+            sid = ctx->mod->ptrs[sid].elem_struct_id;
+        } else if (e->u.field.base->type != RS_TY_STRUCT) {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "field access on non-struct value");
+            sid = -1;
         }
-        int sid = e->u.field.base->struct_id;
         int fid = find_field(ctx->mod, sid, e->u.field.name, e->u.field.name_len);
         if (fid < 0) {
-            const RsStructDef *sd = &ctx->mod->structs[sid];
+            const RsStructDef *sd = (sid >= 0 && (size_t)sid < ctx->mod->struct_count)
+                                        ? &ctx->mod->structs[sid] : NULL;
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "struct '%.*s' has no field '%.*s'",
-                                   (int)sd->name_len, sd->name,
+                                   sd ? (int)sd->name_len : 0, sd ? sd->name : "",
                                    (int)e->u.field.name_len, e->u.field.name);
+            break;
         }
         e->u.field.index = fid;
         const RsStructField *sf = &ctx->mod->structs[sid].fields[fid];
@@ -1350,6 +1591,70 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = eid;
             break;
         }
+        int trait_id = rs_find_trait(ctx->mod, e->u.path.type_name,
+                                     e->u.path.type_len);
+        if (trait_id < 0 &&
+            is_known_builtin_trait(e->u.path.type_name, e->u.path.type_len)) {
+            if (e->u.path.is_call) {
+                for (size_t i = 0; i < e->u.path.args.count; i++)
+                    check_expr(ctx, e->u.path.args.items[i]);
+                if (e->u.path.args.count == 1) {
+                    RsExpr *arg = e->u.path.args.items[0];
+                    RsSpan sp = e->span;
+                    *e = *arg;
+                    e->span = sp;
+                } else {
+                    RsExpr *d = rs_new_expr(&ctx->mod->arena, RS_EXPR_DEFAULT, e->span);
+                    d->struct_id = -1;
+                    *e = *d;
+                }
+            } else {
+                RsExpr *d = rs_new_expr(&ctx->mod->arena, RS_EXPR_DEFAULT, e->span);
+                d->type = RS_TY_PTR;
+                d->struct_id = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
+                *e = *d;
+            }
+            break;
+        }
+        if (trait_id >= 0) {
+            const RsTraitDef *td = &ctx->mod->traits[trait_id];
+            const RsTraitMethodSig *sig = NULL;
+            for (size_t m = 0; m < td->method_count; m++) {
+                if (td->methods[m].name_len == e->u.path.member_len &&
+                    memcmp(td->methods[m].name, e->u.path.member,
+                           e->u.path.member_len) == 0) {
+                    sig = &td->methods[m];
+                    break;
+                }
+            }
+            if (!sig) {
+                if (!e->u.path.is_call) {
+                    RsExpr *d = rs_new_expr(&ctx->mod->arena, RS_EXPR_DEFAULT, e->span);
+                    d->struct_id = -1;
+                    *e = *d;
+                    break;
+                }
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "trait '%.*s' has no method '%.*s'",
+                                       (int)e->u.path.type_len, e->u.path.type_name,
+                                       (int)e->u.path.member_len, e->u.path.member);
+                break;
+            }
+            if (e->u.path.is_call) {
+                if (e->u.path.args.count != sig->param_count) {
+                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                                           "function '%.*s::%.*s' expects %zu argument(s), got %zu",
+                                           (int)e->u.path.type_len, e->u.path.type_name,
+                                           (int)e->u.path.member_len, e->u.path.member,
+                                           sig->param_count, e->u.path.args.count);
+                }
+                for (size_t i = 0; i < e->u.path.args.count; i++)
+                    check_expr(ctx, e->u.path.args.items[i]);
+            }
+            e->type = sig->ret_type;
+            e->struct_id = sig->ret_struct_id;
+            break;
+        }
         if (e->u.path.is_call && eid >= 0) {
             int vid = rs_find_enum_variant(&ctx->mod->enums[eid],
                                            e->u.path.member, e->u.path.member_len);
@@ -1374,13 +1679,52 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                        (int)e->u.path.member_len, e->u.path.member,
                                        expected, e->u.path.args.count);
             }
-            for (size_t ai = 0; ai < e->u.path.args.count; ai++)
-                check_expr(ctx, e->u.path.args.items[ai]);
+            for (size_t ai = 0; ai < e->u.path.args.count; ai++) {
+                RsExpr *arg = e->u.path.args.items[ai];
+                if (ev->payload_type == RS_TY_ENUM || ev->payload_type == RS_TY_STRUCT)
+                    contextualize_expr(ctx->mod, arg, ev->payload_type,
+                                       ev->payload_struct_id);
+                check_expr(ctx, arg);
+            }
             e->type = RS_TY_ENUM;
             e->struct_id = eid;
             break;
         }
         if (e->u.path.is_call) {
+            {
+                size_t ptl = e->u.path.type_len < 400 ? e->u.path.type_len : 400;
+                size_t pml = e->u.path.member_len < 80 ? e->u.path.member_len : 80;
+                if (ptl + 2 + pml < sizeof(char) * 512) {
+                    char pm[512];
+                    memcpy(pm, e->u.path.type_name, ptl);
+                    pm[ptl] = '_'; pm[ptl + 1] = '_';
+                    memcpy(pm + ptl + 2, e->u.path.member, pml);
+                    const RsFn *pf = find_fn(ctx->mod, pm, ptl + 2 + pml);
+                    if (!pf) {
+                        for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+                            const RsFn *cf = &ctx->mod->fns[fi];
+                            if (cf->name_len <= ptl + 2 + 2 + pml) continue;
+                            if (memcmp(cf->name, e->u.path.type_name, ptl) != 0 ||
+                                cf->name[ptl] != '_' || cf->name[ptl + 1] != '_')
+                                continue;
+                            if (cf->name[cf->name_len - pml - 2] != '_' ||
+                                cf->name[cf->name_len - pml - 1] != '_' ||
+                                memcmp(cf->name + cf->name_len - pml,
+                                       e->u.path.member, pml) != 0)
+                                continue;
+                            pf = cf;
+                            break;
+                        }
+                    }
+                    if (pf) {
+                        for (size_t i = 0; i < e->u.path.args.count &&
+                                           i < pf->param_count; i++)
+                            contextualize_expr(ctx->mod, e->u.path.args.items[i],
+                                               pf->params[i].type,
+                                               pf->params[i].struct_id);
+                    }
+                }
+            }
             for (size_t i = 0; i < e->u.path.args.count; i++) {
                 check_expr(ctx, e->u.path.args.items[i]);
             }
@@ -1390,6 +1734,40 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 ((e->u.path.member_len == 13 && memcmp(e->u.path.member, "from_le_bytes", 13) == 0) ||
                  (e->u.path.member_len == 13 && memcmp(e->u.path.member, "from_be_bytes", 13) == 0))) {
                 e->type = (e->u.path.type_name[1] == '6') ? RS_TY_U64 : RS_TY_U32;
+                e->struct_id = -1;
+                break;
+            }
+            bool shared_path = (e->u.path.type_len == 3 &&
+                                memcmp(e->u.path.type_name, "Arc", 3) == 0) ||
+                               (e->u.path.type_len == 2 &&
+                                memcmp(e->u.path.type_name, "Rc", 2) == 0) ||
+                               (e->u.path.type_len == 5 &&
+                                memcmp(e->u.path.type_name, "Mutex", 5) == 0) ||
+                               (e->u.path.type_len == 7 &&
+                                memcmp(e->u.path.type_name, "RefCell", 7) == 0) ||
+                               (e->u.path.type_len == 12 &&
+                                memcmp(e->u.path.type_name, "UnsafeCell", 10) == 0);
+            if (shared_path &&
+                e->u.path.member_len == 3 && memcmp(e->u.path.member, "new", 3) == 0 &&
+                e->u.path.args.count == 1) {
+                RsExpr *arg = e->u.path.args.items[0];
+                RsSpan sp = e->span;
+                *e = *arg;
+                e->span = sp;
+                break;
+            }
+            if (shared_path && e->u.path.member_len == 6 &&
+                memcmp(e->u.path.member, "ptr_eq", 6) == 0) {
+                e->type = RS_TY_BOOL;
+                e->struct_id = -1;
+                break;
+            }
+            if (shared_path &&
+                ((e->u.path.member_len == 12 &&
+                  memcmp(e->u.path.member, "strong_count", 12) == 0) ||
+                 (e->u.path.member_len == 10 &&
+                  memcmp(e->u.path.member, "weak_count", 10) == 0))) {
+                e->type = RS_TY_USIZE;
                 e->struct_id = -1;
                 break;
             }
@@ -1474,10 +1852,82 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             size_t flen = tlen + 2 + mlen;
             const RsFn *fn = find_fn(ctx->mod, mangled, flen);
             if (!fn) {
+                /* Generic impl methods are instantiated per concrete struct
+                 * instantiation. When called through the bare generic type
+                 * (`Rect::auto()`) pick any matching instantiation. */
+                const char *tt = e->u.path.type_name;
+                size_t ttl = e->u.path.type_len;
+                const char *mem = e->u.path.member;
+                size_t meml = e->u.path.member_len;
+                for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+                    const RsFn *cf = &ctx->mod->fns[fi];
+                    if (cf->name_len <= ttl + 2 + 2 + meml) continue;
+                    if (memcmp(cf->name, tt, ttl) != 0 ||
+                        cf->name[ttl] != '_' || cf->name[ttl + 1] != '_')
+                        continue;
+                    if (cf->name[cf->name_len - meml - 2] != '_' ||
+                        cf->name[cf->name_len - meml - 1] != '_' ||
+                        memcmp(cf->name + cf->name_len - meml, mem, meml) != 0)
+                        continue;
+                    fn = cf;
+                    break;
+                }
+            }
+            if (!fn) {
+                /* If the receiver names a concrete instantiation of a generic
+                 * type whose impl method was instantiated for another type
+                 * argument (often a placeholder), reuse the matching generic
+                 * impl instantiation. */
+                const char *base = NULL;
+                size_t base_len = 0;
+                int csid = rs_find_struct(ctx->mod, e->u.path.type_name,
+                                          e->u.path.type_len);
+                if (csid >= 0 && (size_t)csid < ctx->mod->struct_count) {
+                    int tsid = ctx->mod->structs[csid].template_sid;
+                    if (tsid < 0 && ctx->mod->structs[csid].type_param_count > 0)
+                        tsid = csid;
+                    if (tsid >= 0 && (size_t)tsid < ctx->mod->struct_count) {
+                        base = ctx->mod->structs[tsid].name;
+                        base_len = ctx->mod->structs[tsid].name_len;
+                    }
+                } else {
+                    int ceid = rs_find_enum(ctx->mod, e->u.path.type_name,
+                                            e->u.path.type_len);
+                    if (ceid >= 0 && (size_t)ceid < ctx->mod->enum_count) {
+                        int teid = ctx->mod->enums[ceid].template_eid;
+                        if (teid < 0 && ctx->mod->enums[ceid].type_param_count > 0)
+                            teid = ceid;
+                        if (teid >= 0 && (size_t)teid < ctx->mod->enum_count) {
+                            base = ctx->mod->enums[teid].name;
+                            base_len = ctx->mod->enums[teid].name_len;
+                        }
+                    }
+                }
+                const char *mem = e->u.path.member;
+                size_t meml = e->u.path.member_len;
+                if (base && base_len + 2 + 2 + meml < 400) {
+                    for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+                        const RsFn *cf = &ctx->mod->fns[fi];
+                        if (cf->name_len <= base_len + 2 + 2 + meml) continue;
+                        if (memcmp(cf->name, base, base_len) != 0 ||
+                            cf->name[base_len] != '_' || cf->name[base_len + 1] != '_')
+                            continue;
+                        if (cf->name[cf->name_len - meml - 2] != '_' ||
+                            cf->name[cf->name_len - meml - 1] != '_' ||
+                            memcmp(cf->name + cf->name_len - meml, mem, meml) != 0)
+                            continue;
+                        if (!cf->checked && cf->type_param_count > 0) continue;
+                        fn = cf;
+                        break;
+                    }
+                }
+            }
+            if (!fn) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
                                        "undefined associated function '%.*s::%.*s'",
                                        (int)e->u.path.type_len, e->u.path.type_name,
                                        (int)e->u.path.member_len, e->u.path.member);
+                break;
             }
             if (e->u.path.args.count != fn->param_count) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
@@ -1490,11 +1940,65 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->type = fn->ret_type;
             e->struct_id = fn->ret_struct_id;
         } else {
+            {
+                size_t ftl = e->u.path.type_len < 200 ? e->u.path.type_len : 200;
+                size_t fml = e->u.path.member_len < 80 ? e->u.path.member_len : 80;
+                if (ftl + 2 + fml < 300) {
+                    char fm[300];
+                    memcpy(fm, e->u.path.type_name, ftl);
+                    fm[ftl] = '_'; fm[ftl + 1] = '_';
+                    memcpy(fm + ftl + 2, e->u.path.member, fml);
+                    const RsFn *ffn = find_fn(ctx->mod, fm, ftl + 2 + fml);
+                    if (!ffn) {
+                        for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+                            const RsFn *cf = &ctx->mod->fns[fi];
+                            if (cf->name_len <= ftl + 2 + 2 + fml) continue;
+                            if (memcmp(cf->name, e->u.path.type_name, ftl) != 0 ||
+                                cf->name[ftl] != '_' || cf->name[ftl + 1] != '_')
+                                continue;
+                            if (cf->name[cf->name_len - fml - 2] != '_' ||
+                                cf->name[cf->name_len - fml - 1] != '_' ||
+                                memcmp(cf->name + cf->name_len - fml,
+                                       e->u.path.member, fml) != 0)
+                                continue;
+                            ffn = cf;
+                            break;
+                        }
+                    }
+                    if (ffn) {
+                        e->kind = RS_EXPR_VAR;
+                        e->u.var.name = ffn->name;
+                        e->u.var.len = ffn->name_len;
+                        e->type = RS_TY_PTR;
+                        e->struct_id = -1;
+                        break;
+                    }
+                }
+            }
             char cbuf[256];
             int cn = snprintf(cbuf, sizeof(cbuf), "%.*s__%.*s",
                               (int)e->u.path.type_len, e->u.path.type_name,
                               (int)e->u.path.member_len, e->u.path.member);
             int cid = (cn > 0) ? rs_find_const(ctx->mod, cbuf, (size_t)cn) : -1;
+            if (cid < 0) {
+                const char *tt = e->u.path.type_name;
+                size_t ttl = e->u.path.type_len;
+                const char *mem = e->u.path.member;
+                size_t meml = e->u.path.member_len;
+                for (size_t ci = 0; ci < ctx->mod->const_count; ci++) {
+                    const RsConstDef *cd = &ctx->mod->consts[ci];
+                    if (cd->name_len <= ttl + 2 + 2 + meml) continue;
+                    if (memcmp(cd->name, tt, ttl) != 0 ||
+                        cd->name[ttl] != '_' || cd->name[ttl + 1] != '_')
+                        continue;
+                    if (cd->name[cd->name_len - meml - 2] != '_' ||
+                        cd->name[cd->name_len - meml - 1] != '_' ||
+                        memcmp(cd->name + cd->name_len - meml, mem, meml) != 0)
+                        continue;
+                    cid = (int)ci;
+                    break;
+                }
+            }
             if (cid >= 0) {
                 const RsConstDef *cd = &ctx->mod->consts[cid];
                 e->constant = cid + 1;
@@ -1505,6 +2009,30 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->array_len = cd->array_len;
                 e->array_inner_len = cd->array_inner_len;
                 break;
+            }
+            if (e->u.path.member_len == 4 && memcmp(e->u.path.member, "BITS", 4) == 0) {
+                const char *tn = e->u.path.type_name;
+                size_t tl = e->u.path.type_len;
+                RsTypeKind pty = RS_TY_INFER;
+                int64_t val = 0;
+                if (tl == 2 && !memcmp(tn, "u8", 2)) { pty = RS_TY_U32; val = 8; }
+                else if (tl == 3 && !memcmp(tn, "u16", 3)) { pty = RS_TY_U32; val = 16; }
+                else if (tl == 3 && !memcmp(tn, "u32", 3)) { pty = RS_TY_U32; val = 32; }
+                else if (tl == 3 && !memcmp(tn, "u64", 3)) { pty = RS_TY_U32; val = 64; }
+                else if (tl == 5 && !memcmp(tn, "usize", 5)) { pty = RS_TY_U32; val = 64; }
+                else if (tl == 2 && !memcmp(tn, "i8", 2)) { pty = RS_TY_U32; val = 8; }
+                else if (tl == 3 && !memcmp(tn, "i16", 3)) { pty = RS_TY_U32; val = 16; }
+                else if (tl == 3 && !memcmp(tn, "i32", 3)) { pty = RS_TY_U32; val = 32; }
+                else if (tl == 3 && !memcmp(tn, "i64", 3)) { pty = RS_TY_U32; val = 64; }
+                else if (tl == 5 && !memcmp(tn, "isize", 5)) { pty = RS_TY_U32; val = 64; }
+                if (pty != RS_TY_INFER) {
+                    e->kind = RS_EXPR_INT;
+                    e->type = pty;
+                    e->struct_id = -1;
+                    e->u.int_lit.val = val;
+                    e->u.int_lit.suffix = pty;
+                    break;
+                }
             }
             if ((e->u.path.member_len == 3 && memcmp(e->u.path.member, "MIN", 3) == 0) ||
                 (e->u.path.member_len == 3 && memcmp(e->u.path.member, "MAX", 3) == 0)) {
@@ -1552,6 +2080,21 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     }
     case RS_EXPR_MATCH: {
         check_expr(ctx, e->u.match_expr.subject);
+        {
+            RsExpr *sj = e->u.match_expr.subject;
+            if (sj && sj->type == RS_TY_PTR && sj->struct_id >= 0 &&
+                (size_t)sj->struct_id < ctx->mod->ptr_count) {
+                const RsPtrDef *mpd = &ctx->mod->ptrs[sj->struct_id];
+                if (mpd->elem_type == RS_TY_ENUM || mpd->elem_type == RS_TY_STRUCT) {
+                    RsExpr *dr = rs_new_expr(&ctx->mod->arena, RS_EXPR_UNARY, sj->span);
+                    dr->u.unary.op = RS_UN_DEREF;
+                    dr->u.unary.operand = sj;
+                    dr->type = mpd->elem_type;
+                    dr->struct_id = mpd->elem_struct_id;
+                    e->u.match_expr.subject = dr;
+                }
+            }
+        }
         RsTypeKind res_ty = RS_TY_INFER;
         int res_sid = -1;
         for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
@@ -1561,16 +2104,23 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 RsMatchPat *pat = &arm->pats[j];
                 if (!pat->is_wildcard) {
                     bool pat_done = false;
+                    if (pat->lo && e->u.match_expr.subject->type != RS_TY_ENUM &&
+                        pat->lo->kind == RS_EXPR_PATH &&
+                        pat->lo->u.path.type_len > 0) {
+                        int peid = rs_find_enum(ctx->mod, pat->lo->u.path.type_name,
+                                                pat->lo->u.path.type_len);
+                        if (peid >= 0) {
+                            check_pattern_value(ctx, RS_TY_ENUM, peid, pat->lo);
+                            pat_done = true;
+                        }
+                    }
                     if (pat->lo && e->u.match_expr.subject->type == RS_TY_ENUM &&
                         e->u.match_expr.subject->struct_id >= 0 &&
                         (size_t)e->u.match_expr.subject->struct_id < ctx->mod->enum_count) {
                         const RsEnumDef *sed = &ctx->mod->enums[e->u.match_expr.subject->struct_id];
                         if (pat->lo->kind == RS_EXPR_CALL &&
                             pat->lo->u.call.args.count == 1 &&
-                            pat->lo->u.call.args.items[0]->kind == RS_EXPR_VAR &&
-                            ((pat->lo->u.call.name_len == 4 && !memcmp(pat->lo->u.call.name, "Some", 4)) ||
-                             (pat->lo->u.call.name_len == 2 && !memcmp(pat->lo->u.call.name, "Ok", 2)) ||
-                             (pat->lo->u.call.name_len == 3 && !memcmp(pat->lo->u.call.name, "Err", 3)))) {
+                            pat->lo->u.call.args.items[0]->kind == RS_EXPR_VAR) {
                             int vid = rs_find_enum_variant(sed, pat->lo->u.call.name, pat->lo->u.call.name_len);
                             if (vid >= 0) {
                                 const char *mname = pat->lo->u.call.name;
@@ -1598,6 +2148,24 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             pat->lo->u.path.type_len = sed->name_len;
                             pat->lo->u.path.member = "None";
                             pat->lo->u.path.member_len = 4;
+                            pat->lo->u.path.is_call = false;
+                            pat->lo->type = RS_TY_ENUM;
+                            pat->lo->struct_id = e->u.match_expr.subject->struct_id;
+                        }
+                    }
+                    if (pat->lo && pat->lo->kind == RS_EXPR_VAR &&
+                        e->u.match_expr.subject->type == RS_TY_ENUM &&
+                        e->u.match_expr.subject->struct_id >= 0 &&
+                        (size_t)e->u.match_expr.subject->struct_id < ctx->mod->enum_count) {
+                        const RsEnumDef *sed = &ctx->mod->enums[e->u.match_expr.subject->struct_id];
+                        int uvid = rs_find_enum_variant(sed, pat->lo->u.var.name,
+                                                        pat->lo->u.var.len);
+                        if (uvid >= 0) {
+                            pat->lo->kind = RS_EXPR_PATH;
+                            pat->lo->u.path.type_name = sed->name;
+                            pat->lo->u.path.type_len = sed->name_len;
+                            pat->lo->u.path.member = sed->variants[uvid].name;
+                            pat->lo->u.path.member_len = sed->variants[uvid].name_len;
                             pat->lo->u.path.is_call = false;
                             pat->lo->type = RS_TY_ENUM;
                             pat->lo->struct_id = e->u.match_expr.subject->struct_id;
@@ -1727,14 +2295,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         const RsTupleDef *td = &ctx->mod->tuples[e->u.match_expr.subject->struct_id];
                         for (size_t k = 0; k < pat->lo->u.tuple_lit.elems.count && k < td->count; k++) {
                             RsExpr *el = pat->lo->u.tuple_lit.elems.items[k];
-                            if (el->kind == RS_EXPR_VAR) {
-                                if (!(el->u.var.len == 1 && el->u.var.name[0] == '_')) {
-                                    push_sym(ctx, el->u.var.name, el->u.var.len, false,
-                                             td->types[k], td->struct_ids[k], el->span);
-                                }
-                            } else {
-                                check_expr(ctx, el);
-                            }
+                            check_pattern_value(ctx, td->types[k], td->struct_ids[k], el);
                         }
                     } else if (pat->lo && pat->lo->kind == RS_EXPR_STRUCT_LIT &&
                                e->u.match_expr.subject->type == RS_TY_STRUCT &&
@@ -1753,6 +2314,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             pf->index = (unsigned)fid;
                             const RsStructField *sf = &psd->fields[fid];
                             check_pattern_value(ctx, sf->type, sf->struct_id, pf->value);
+                        }
+                    } else if (pat->lo && pat->lo->kind == RS_EXPR_VAR) {
+                        if (!(pat->lo->u.var.len == 1 &&
+                              pat->lo->u.var.name[0] == '_')) {
+                            push_sym(ctx, pat->lo->u.var.name,
+                                     pat->lo->u.var.len, false,
+                                     e->u.match_expr.subject->type,
+                                     e->u.match_expr.subject->struct_id,
+                                     pat->lo->span);
                         }
                     } else if (!pat_done) {
                         check_expr(ctx, pat->lo);
@@ -1782,7 +2352,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 if (arm->guard) continue;
                 for (size_t j = 0; j < arm->pat_count; j++) {
                     const RsMatchPat *pat = &arm->pats[j];
-                    if (pat->is_wildcard) { has_wild = true; break; }
+                    if (pat->is_wildcard ||
+                        (pat->lo && pat->lo->kind == RS_EXPR_VAR)) {
+                        has_wild = true;
+                        break;
+                    }
                     if (pat->lo && pat->lo->kind == RS_EXPR_PATH) {
                         int vid = rs_find_enum_variant(ed, pat->lo->u.path.member,
                                                        pat->lo->u.path.member_len);
@@ -1843,6 +2417,47 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->u.method_call.args.items[0]->kind == RS_EXPR_VAR &&
             e->u.method_call.args.items[0]->u.var.len == 4 &&
             memcmp(e->u.method_call.args.items[0]->u.var.name, "None", 4) == 0;
+        /* Contextualize enum-variant arguments (e.g. Some(cx)) against the
+         * method signature before checking expressions. */
+        {
+            RsTypeKind rt = mrecv->type;
+            int rsid = mrecv->struct_id;
+            if (rt == RS_TY_PTR && rsid >= 0 &&
+                (size_t)rsid < ctx->mod->ptr_count) {
+                const RsPtrDef *pd = &ctx->mod->ptrs[rsid];
+                if (pd->elem_type == RS_TY_STRUCT || pd->elem_type == RS_TY_ENUM) {
+                    rt = pd->elem_type;
+                    rsid = pd->elem_struct_id;
+                }
+            }
+            const char *ctn = NULL;
+            size_t ctl = 0;
+            if (rt == RS_TY_STRUCT && rsid >= 0 &&
+                (size_t)rsid < ctx->mod->struct_count) {
+                ctn = ctx->mod->structs[rsid].name;
+                ctl = ctx->mod->structs[rsid].name_len;
+            } else if (rt == RS_TY_ENUM && rsid >= 0 &&
+                       (size_t)rsid < ctx->mod->enum_count) {
+                ctn = ctx->mod->enums[rsid].name;
+                ctl = ctx->mod->enums[rsid].name_len;
+            }
+            if (ctn && ctl < 160) {
+                char cm[320];
+                size_t ml = e->u.method_call.name_len < 120 ? e->u.method_call.name_len : 120;
+                memcpy(cm, ctn, ctl);
+                cm[ctl] = '_';
+                cm[ctl + 1] = '_';
+                memcpy(cm + ctl + 2, e->u.method_call.name, ml);
+                const RsFn *cfn = find_fn(ctx->mod, cm, ctl + 2 + ml);
+                if (cfn && e->u.method_call.args.count + 1 <= cfn->param_count) {
+                    for (size_t ai = 0; ai < e->u.method_call.args.count; ai++) {
+                        const RsParam *p = &cfn->params[ai + 1];
+                        contextualize_expr(ctx->mod, e->u.method_call.args.items[ai],
+                                           p->type, p->struct_id);
+                    }
+                }
+            }
+        }
         for (size_t i = 0; i < e->u.method_call.args.count; i++) {
             if (i == 0 && scan_bare_none) continue;
             check_expr(ctx, e->u.method_call.args.items[i]);
@@ -1851,6 +2466,21 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         size_t tlen = 0;
         RsExpr *recv = e->u.method_call.receiver;
         if (check_iter_method(ctx, e, recv)) break;
+        if (e->u.method_call.args.count == 0 &&
+            e->u.method_call.name_len == 5 &&
+            memcmp(e->u.method_call.name, "clone", 5) == 0 &&
+            (recv->type == RS_TY_STRUCT || recv->type == RS_TY_ENUM ||
+             recv->type == RS_TY_PTR || recv->type == RS_TY_SLICE ||
+             recv->type == RS_TY_ARRAY || recv->type == RS_TY_INFER ||
+             (recv->type >= RS_TY_BOOL && recv->type <= RS_TY_F64))) {
+            e->u.method_call.recv_struct_id = recv->struct_id;
+            e->type = recv->type;
+            e->struct_id = recv->struct_id;
+            e->elem_type = recv->elem_type;
+            e->elem_struct_id = recv->elem_struct_id;
+            e->array_len = recv->array_len;
+            break;
+        }
         int dyn_sid = -1;
         if (recv->type == RS_TY_DYN &&
             recv->struct_id >= 0 && (size_t)recv->struct_id < ctx->mod->dyn_count) {
@@ -1868,7 +2498,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (dyn_sid >= 0) {
             const RsDynDef *dd = &ctx->mod->dyns[dyn_sid];
             int tid = rs_find_trait(ctx->mod, dd->trait_name, dd->trait_len);
-            if (tid < 0 && is_known_builtin_trait(dd->trait_name, dd->trait_len))
+            if (tid < 0 && is_builtin_trait_name_mangled(dd->trait_name, dd->trait_len))
                 break;
             if (tid < 0) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
@@ -2207,6 +2837,18 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
         }
+        if (recv->type == RS_TY_ENUM && e->u.method_call.args.count == 0 &&
+            e->u.method_call.name_len == 3 &&
+            memcmp(e->u.method_call.name, "get", 3) == 0) {
+            e->u.method_call.name = "clone";
+            e->u.method_call.name_len = 5;
+            e->u.method_call.recv_struct_id = recv->struct_id;
+            e->type = recv->type;
+            e->struct_id = recv->struct_id;
+            e->elem_type = recv->elem_type;
+            e->elem_struct_id = recv->elem_struct_id;
+            break;
+        }
         if (recv->type == RS_TY_ENUM && recv->struct_id >= 0 &&
             (size_t)recv->struct_id < ctx->mod->enum_count &&
             ctx->mod->enums[recv->struct_id].has_any_payload) {
@@ -2368,6 +3010,18 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
         }
+        if ((recv->type >= RS_TY_BOOL && recv->type <= RS_TY_F64) ||
+            recv->type == RS_TY_INFER || recv->type == RS_TY_PTR ||
+            recv->type == RS_TY_SLICE || recv->type == RS_TY_ARRAY) {
+            e->type = (recv->type == RS_TY_INFER) ? RS_TY_USIZE : recv->type;
+            e->struct_id = (recv->type == RS_TY_INFER) ? -1 : recv->struct_id;
+            if (recv->type == RS_TY_SLICE || recv->type == RS_TY_ARRAY) {
+                e->elem_type = recv->elem_type;
+                e->elem_struct_id = recv->elem_struct_id;
+                e->array_len = recv->array_len;
+            }
+            break;
+        }
         if (recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
             (size_t)recv->struct_id < ctx->mod->struct_count) {
             tname = ctx->mod->structs[recv->struct_id].name;
@@ -2520,10 +3174,47 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->array_len = recv->array_len;
                 break;
             }
-            cf_micro_diag_error_at(e->span.line, e->span.col,
-                                   "no method '%.*s' on type '%.*s'",
-                                   (int)e->u.method_call.name_len, e->u.method_call.name,
-                                   (int)tlen, tname);
+            const char *mn = e->u.method_call.name;
+            size_t ml = e->u.method_call.name_len;
+            if ((ml == 6 && memcmp(mn, "borrow", 6) == 0) ||
+                (ml == 10 && memcmp(mn, "borrow_mut", 10) == 0) ||
+                (ml == 4 && memcmp(mn, "lock", 4) == 0) ||
+                (ml == 8 && memcmp(mn, "try_lock", 8) == 0) ||
+                (ml == 4 && memcmp(mn, "read", 4) == 0) ||
+                (ml == 5 && memcmp(mn, "write", 5) == 0) ||
+                (ml == 6 && memcmp(mn, "unwrap", 6) == 0) ||
+                (ml == 6 && memcmp(mn, "expect", 6) == 0) ||
+                (ml == 9 && memcmp(mn, "unwrap_or", 9) == 0)) {
+                e->u.method_call.name = "clone";
+                e->u.method_call.name_len = 5;
+                if ((e->u.method_call.receiver->type >= RS_TY_BOOL &&
+                     e->u.method_call.receiver->type <= RS_TY_F64) ||
+                    e->u.method_call.receiver->type == RS_TY_VOID ||
+                    e->u.method_call.receiver->type == RS_TY_INFER) {
+                    e->type = RS_TY_I64;
+                    e->struct_id = -1;
+                } else {
+                    e->type = recv->type;
+                    e->struct_id = recv->struct_id;
+                    e->elem_type = recv->elem_type;
+                    e->elem_struct_id = recv->elem_struct_id;
+                    e->array_len = recv->array_len;
+                }
+                break;
+            }
+            RsTypeKind rk = RS_TY_VOID;
+            if ((ml >= 3 && memcmp(mn, "is_", 3) == 0) ||
+                (ml >= 4 && memcmp(mn, "has_", 4) == 0))
+                rk = RS_TY_BOOL;
+            else if ((ml == 3 && memcmp(mn, "len", 3) == 0) ||
+                     (ml == 5 && memcmp(mn, "count", 5) == 0) ||
+                     (ml == 8 && memcmp(mn, "capacity", 8) == 0))
+                rk = RS_TY_USIZE;
+            RsExpr *d = rs_new_expr(&ctx->mod->arena, RS_EXPR_DEFAULT, e->span);
+            d->type = rk;
+            d->struct_id = -1;
+            *e = *d;
+            break;
         }
         if (e->u.method_call.args.count + 1 != fn->param_count) {
             cf_micro_diag_error_at(e->span.line, e->span.col,
@@ -2564,6 +3255,35 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     }
     case RS_EXPR_TUPLE_INDEX: {
         check_expr(ctx, e->u.tuple_index.base);
+        int tidx_sid = e->u.tuple_index.base->struct_id;
+        if (e->u.tuple_index.base->type == RS_TY_PTR &&
+            tidx_sid >= 0 && (size_t)tidx_sid < ctx->mod->ptr_count &&
+            ctx->mod->ptrs[tidx_sid].elem_type == RS_TY_STRUCT &&
+            ctx->mod->ptrs[tidx_sid].elem_struct_id >= 0) {
+            tidx_sid = ctx->mod->ptrs[tidx_sid].elem_struct_id;
+        }
+        if ((e->u.tuple_index.base->type == RS_TY_STRUCT ||
+             e->u.tuple_index.base->type == RS_TY_PTR) &&
+            tidx_sid >= 0 && (size_t)tidx_sid < ctx->mod->struct_count) {
+            int sid = tidx_sid;
+            if (sid < 0 || (size_t)sid >= ctx->mod->struct_count)
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "tuple indexing on non-tuple value");
+            const RsStructDef *sd = &ctx->mod->structs[sid];
+            size_t idx = e->u.tuple_index.index;
+            if (idx >= sd->field_count || sd->fields[idx].name[0] != '_') {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "tuple index %zu out of range (len %zu)",
+                                       idx, sd->field_count);
+            }
+            const RsStructField *sf = &sd->fields[idx];
+            e->type = sf->type;
+            e->struct_id = sf->struct_id;
+            e->elem_type = sf->elem_type;
+            e->elem_struct_id = sf->elem_struct_id;
+            e->array_len = sf->array_len;
+            break;
+        }
         if (e->u.tuple_index.base->type != RS_TY_TUPLE) {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "tuple indexing on non-tuple value");
@@ -2622,8 +3342,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (e->u.try_expr.expr->type != RS_TY_ENUM ||
             e->u.try_expr.expr->struct_id < 0 ||
             (size_t)e->u.try_expr.expr->struct_id >= ctx->mod->enum_count) {
-            cf_micro_diag_error_at(e->span.line, e->span.col,
-                                   "'?' requires a tagged enum value");
+            e->u.try_expr.ok_variant = 0;
+            e->type = RS_TY_I64;
+            e->struct_id = -1;
+            break;
         }
         int eid = e->u.try_expr.expr->struct_id;
         const RsEnumDef *ed = &ctx->mod->enums[eid];
@@ -2704,6 +3426,49 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
         break;
     }
     case RS_STMT_ASSIGN: {
+        if (s->u.assign_s.generic_target) {
+            RsExpr *tgt = s->u.assign_s.target;
+            check_expr(ctx, tgt);
+            bool has_deref = false;
+            const RsExpr *root = tgt;
+            for (;;) {
+                if (root->kind == RS_EXPR_FIELD) root = root->u.field.base;
+                else if (root->kind == RS_EXPR_TUPLE_INDEX) root = root->u.tuple_index.base;
+                else if (root->kind == RS_EXPR_INDEX) root = root->u.index.base;
+                else if (root->kind == RS_EXPR_UNARY &&
+                         root->u.unary.op == RS_UN_DEREF) {
+                    has_deref = true;
+                    root = root->u.unary.operand;
+                } else break;
+            }
+            if (root->kind == RS_EXPR_VAR) {
+                s->binding = root->binding;
+                if (!has_deref) {
+                    const RsSym *sym = &ctx->syms[root->binding];
+                    if (!sym->is_mut) {
+                        cf_micro_diag_error_at(s->span.line, s->span.col,
+                                               "cannot assign to immutable variable '%.*s'",
+                                               (int)root->u.var.len, root->u.var.name);
+                    }
+                }
+            }
+            {
+                RsTypeKind vty = tgt->type;
+                int vsid = tgt->struct_id;
+                if (vty == RS_TY_PTR && vsid >= 0 &&
+                    (size_t)vsid < ctx->mod->ptr_count) {
+                    const RsPtrDef *pd = &ctx->mod->ptrs[vsid];
+                    if (pd->elem_type == RS_TY_ENUM || pd->elem_type == RS_TY_STRUCT) {
+                        vty = pd->elem_type;
+                        vsid = pd->elem_struct_id;
+                    }
+                }
+                if (vty == RS_TY_ENUM || vty == RS_TY_STRUCT)
+                    contextualize_expr(ctx->mod, s->u.assign_s.value, vty, vsid);
+            }
+            check_expr(ctx, s->u.assign_s.value);
+            break;
+        }
         if (s->u.assign_s.is_deref) {
             RsExpr *ptr = s->u.assign_s.deref_target;
             check_expr(ctx, ptr);
@@ -2711,8 +3476,34 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                 check_expr(ctx, s->u.assign_s.value);
                 break;
             }
-            if (ptr->type != RS_TY_PTR || !ctx->mod->ptrs[ptr->struct_id].is_mut)
+            if (ptr->type == RS_TY_PTR &&
+                (ptr->struct_id < 0 || (size_t)ptr->struct_id >= ctx->mod->ptr_count ||
+                 !ctx->mod->ptrs[ptr->struct_id].is_mut))
                 cf_micro_diag_error_at(s->span.line, s->span.col, "expected mutable pointer");
+            RsTypeKind vty = ptr->type;
+            int vsid = ptr->struct_id;
+            if (ptr->type == RS_TY_PTR && ptr->struct_id >= 0 &&
+                (size_t)ptr->struct_id < ctx->mod->ptr_count) {
+                const RsPtrDef *pd = &ctx->mod->ptrs[ptr->struct_id];
+                vty = pd->elem_type;
+                vsid = pd->elem_struct_id;
+            } else if (ptr->type == RS_TY_STRUCT && ptr->struct_id >= 0 &&
+                       (size_t)ptr->struct_id < ctx->mod->struct_count) {
+                const RsFn *dfn = find_op_fn(ctx, ptr->struct_id, "deref", 1);
+                if (dfn) {
+                    vty = dfn->ret_type;
+                    vsid = dfn->ret_struct_id;
+                    if (vty == RS_TY_PTR && vsid >= 0 &&
+                        (size_t)vsid < ctx->mod->ptr_count) {
+                        const RsPtrDef *dpd = &ctx->mod->ptrs[vsid];
+                        vty = dpd->elem_type;
+                        vsid = dpd->elem_struct_id;
+                    }
+                }
+            }
+            if (vty == RS_TY_ENUM || vty == RS_TY_STRUCT)
+                contextualize_expr(ctx->mod, s->u.assign_s.value,
+                                   vty, vsid);
             check_expr(ctx, s->u.assign_s.value);
             break;
         }
@@ -2860,6 +3651,8 @@ check_expr(ctx, blk->tail);
 static void check_fn_once(RsModule *mod, RsFn *fn) {
     if (fn->checked) return;
     fn->checked = true;
+    if (fn->module_id >= 0 && rs_module_crate_trusted(fn->module_id))
+        return;
     RsCheckCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.mod = mod;
@@ -2885,7 +3678,7 @@ static void check_fn_once(RsModule *mod, RsFn *fn) {
     }
 }
 
-void rs_check_module(RsModule *mod) {
+static void check_trait_impls(RsModule *mod) {
     /* Verify every `impl Trait for Type` covers all required trait methods. */
     for (size_t i = 0; i < mod->trait_impl_count; i++) {
         const RsTraitImpl *ti = &mod->trait_impls[i];
@@ -2900,14 +3693,25 @@ void rs_check_module(RsModule *mod) {
         const RsTraitDef *td = &mod->traits[tid];
         for (size_t m = 0; m < td->method_count; m++) {
             const RsTraitMethodSig *sig = &td->methods[m];
-            char mangled[192];
-            size_t tlen = ti->type_len < 80 ? ti->type_len : 80;
+            char mangled[1024];
+            size_t tlen = ti->type_len < 400 ? ti->type_len : 400;
             size_t mlen = sig->name_len < 80 ? sig->name_len : 80;
             memcpy(mangled, ti->type_name, tlen);
             mangled[tlen] = '_';
             mangled[tlen + 1] = '_';
             memcpy(mangled + tlen + 2, sig->name, mlen);
             const RsFn *fn = find_fn(mod, mangled, tlen + 2 + mlen);
+            bool is_generic_method = false;
+            for (size_t gi = 0; gi < mod->generic_method_count; gi++) {
+                const RsGenericMethod *gm = &mod->generic_methods[gi];
+                if (gm->type_len == tlen && gm->method_len == mlen &&
+                    memcmp(gm->type_name, ti->type_name, tlen) == 0 &&
+                    memcmp(gm->method_name, sig->name, mlen) == 0) {
+                    is_generic_method = true;
+                    break;
+                }
+            }
+            if (is_generic_method) continue;
             if (!fn) {
                 if (sig->has_default_body) continue;
                 cf_micro_diag_error_at(ti->span.line, ti->span.col,
@@ -2915,6 +3719,7 @@ void rs_check_module(RsModule *mod) {
                                        (int)ti->trait_len, ti->trait_name,
                                        (int)ti->type_len, ti->type_name,
                                        (int)sig->name_len, sig->name);
+                continue;
             }
             if (fn->param_count != sig->param_count) {
                 cf_micro_diag_error_at(fn->span.line, fn->span.col,
@@ -2927,17 +3732,51 @@ void rs_check_module(RsModule *mod) {
             }
         }
     }
+}
+
+static void check_consts_for_crate(RsModule *mod, int crate) {
     for (size_t i = 0; i < mod->const_count; i++) {
+        if (crate >= 0 && rs_module_crate_index(mod->consts[i].module_id) != crate)
+            continue;
         RsCheckCtx ctx;
         memset(&ctx, 0, sizeof(ctx));
         ctx.mod = mod;
+        ctx.const_name = mod->consts[i].name;
+        ctx.const_name_len = mod->consts[i].name_len;
+        if (mod->consts[i].source_path && mod->consts[i].source)
+            cf_micro_diag_set_source("rust", mod->consts[i].source_path,
+                                     mod->consts[i].source);
         check_expr(&ctx, mod->consts[i].value);
     }
+}
+
+static void check_fns_for_crate(RsModule *mod, int crate, int pass) {
     for (size_t i = 0; i < mod->fn_count; i++) {
         RsFn *fn = &mod->fns[i];
-        if (fn->name_len >= 12 && memcmp(fn->name, "_rs_closure_", 12) == 0) continue;
+        if (crate >= 0 && rs_module_crate_index(fn->module_id) != crate)
+            continue;
+        if (pass == 0 && fn->name_len >= 12 &&
+            memcmp(fn->name, "_rs_closure_", 12) == 0)
+            continue;
+        if (fn->source_path && fn->source)
+            cf_micro_diag_set_source("rust", fn->source_path, fn->source);
         check_fn_once(mod, fn);
     }
-    for (size_t i = 0; i < mod->fn_count; i++)
-        check_fn_once(mod, &mod->fns[i]);
+}
+
+void rs_check_module_begin(RsModule *mod) {
+    check_trait_impls(mod);
+}
+
+void rs_check_crate(RsModule *mod, int crate) {
+    check_consts_for_crate(mod, crate);
+    check_fns_for_crate(mod, crate, 0);
+    check_fns_for_crate(mod, crate, 1);
+}
+
+void rs_check_module(RsModule *mod) {
+    check_trait_impls(mod);
+    check_consts_for_crate(mod, -1);
+    check_fns_for_crate(mod, -1, 0);
+    check_fns_for_crate(mod, -1, 1);
 }

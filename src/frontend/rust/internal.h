@@ -195,7 +195,8 @@ typedef enum {
     RS_EXPR_AWAIT,
     RS_EXPR_ASSERT,
     RS_EXPR_SIZEOF,
-    RS_EXPR_DEFAULT
+    RS_EXPR_DEFAULT,
+    RS_EXPR_RANGE
 } RsExprKind;
 
 typedef enum {
@@ -281,6 +282,9 @@ struct RsExpr {
     int elem_struct_id;
     size_t array_len;
     size_t array_inner_len; /* flattened 2-D array row width */
+    RsTypeKind explicit_types[8];
+    int explicit_sids[8];
+    size_t explicit_type_count;
     union {
         struct { uint64_t val; RsTypeKind suffix; } int_lit;
         struct { double val; RsTypeKind suffix; } float_lit;
@@ -296,7 +300,8 @@ struct RsExpr {
         struct { RsUnaryOp op; RsExpr *operand; } unary;
         struct { RsBinaryOp op; RsExpr *lhs; RsExpr *rhs; } binary;
         struct { RsExpr *expr; RsTypeKind target; int target_struct_id; } cast;
-        struct { const char *name; size_t name_len; RsExprList args; } call;
+        struct { RsExpr *lo; RsExpr *hi; bool inclusive; } range_expr;
+        struct { const char *name; size_t name_len; RsExprList args; RsExpr *callee_expr; } call;
         struct { const char *fmt; size_t fmt_len; RsExprList args; bool no_newline; } println;
         struct { RsExpr *cond; RsBlock then_blk; RsBlock else_blk; bool has_else; } if_expr;
         struct {
@@ -428,6 +433,8 @@ struct RsStmt {
             RsExpr *index;
             RsExpr *deref_target;
             bool is_deref;
+            RsExpr *target;
+            bool generic_target;
             RsAssignOp op;
             RsExpr *value;
         } assign_s;
@@ -495,12 +502,15 @@ typedef struct {
     size_t array_inner_len;
     RsExpr *value;
     RsSpan span;
+    const char *source_path;
+    const char *source;
+    int module_id;
 } RsConstDef;
 
 typedef struct RsFn {
     const char *name;
     size_t name_len;
-    RsTypeParam type_params[4];
+    RsTypeParam type_params[8];
     size_t type_param_count;
     RsParam *params;
     size_t param_count;
@@ -520,6 +530,9 @@ typedef struct RsFn {
     bool is_should_panic;
     const char *test_name;    /* readable module/crate display path */
     size_t test_name_len;
+    int module_id;
+    const char *source_path;
+    const char *source;
 } RsFn;
 
 typedef struct {
@@ -542,7 +555,7 @@ typedef struct {
 typedef struct {
     const char *name;
     size_t name_len;
-    RsTypeParam type_params[4];
+    RsTypeParam type_params[8];
     size_t type_param_count;
     RsStructField *fields;
     size_t field_count;
@@ -552,6 +565,13 @@ typedef struct {
     bool derive_clone;
     bool layout_style_props;
     bool placeholder;
+    bool is_instance;
+    bool from_placeholder;
+    int template_sid;
+    RsTypeKind template_args[8];
+    int template_arg_sids[8];
+    size_t template_const_args[8];
+    size_t template_arg_count;
     RsSpan span;
 } RsStructDef;
 
@@ -562,6 +582,7 @@ typedef enum {
     RS_ITER_SCAN,
     RS_ITER_CHAIN,
     RS_ITER_ONCE,
+    RS_ITER_RANGE,
     RS_ITER_ABSTRACT
 } RsIterKind;
 
@@ -609,7 +630,7 @@ typedef struct {
 typedef struct {
     const char *name;
     size_t name_len;
-    RsTypeParam type_params[4];
+    RsTypeParam type_params[8];
     size_t type_param_count;
     RsEnumVariant *variants;
     size_t variant_count;
@@ -618,6 +639,12 @@ typedef struct {
     bool derive_clone;
     int default_variant;
     bool placeholder;
+    bool is_instance;
+    bool from_placeholder;
+    int template_eid;
+    RsTypeKind template_args[8];
+    int template_arg_sids[8];
+    size_t template_arg_count;
     RsSpan span;
 } RsEnumDef;
 
@@ -678,7 +705,19 @@ typedef struct {
     size_t variant_len;
     const char *enum_hint;
     size_t enum_hint_len;
+    const char *path_segs[16];
+    size_t path_lens[16];
+    size_t path_count;
+    int module;
+    int scope;
 } RsLocalImport;
+
+typedef struct RsGenericMethod {
+    const char *type_name;
+    size_t type_len;
+    const char *method_name;
+    size_t method_len;
+} RsGenericMethod;
 
 typedef struct {
     RsArena arena;
@@ -712,6 +751,9 @@ typedef struct {
     RsLocalImport *local_imports;
     size_t local_import_count;
     size_t local_import_cap;
+    struct RsGenericMethod *generic_methods;
+    size_t generic_method_count;
+    size_t generic_method_cap;
     RsIterDef *iters;
     size_t iter_count;
     size_t iter_cap;
@@ -764,17 +806,31 @@ void rs_set_test_mode(int enabled);
 void rs_parse_module(const char *src, RsModule *mod);
 void rs_parse_program(const char *source, const char *path, RsModule *mod);
 
+/* Per-crate cache/trust support for dependency checking. */
+int rs_module_crate_index(int module_id);
+int rs_module_crate_count(void);
+int rs_module_crate_order(int position);
+const char *rs_module_crate_name(int crate, size_t *len);
+bool rs_module_crate_trusted(int module_id);
+bool rs_crate_trusted(int crate);
+bool rs_check_cache_active(void);
+void rs_report_crate_done(int crate);
+
 /* Generic function monomorphization (mono.c) */
 void rs_mono_module(RsModule *mod);
 
 /* Semantic check: scopes, mutability, types, arity, struct fields (check.c) */
 void rs_check_module(RsModule *mod);
+void rs_check_module_begin(RsModule *mod);
+void rs_check_crate(RsModule *mod, int crate);
 
 /* Init, move, and subset mutable-borrow analysis (borrow.c) */
 void rs_borrow_check_module(RsModule *mod);
+void rs_borrow_check_crate(RsModule *mod, int crate);
 
 /* Constant folding pass (fold.c) */
 void rs_fold_module(RsModule *mod);
+void rs_fold_crate(RsModule *mod, int crate);
 
 /* Direct netlist lowering (lower.c) */
 void rs_lower_module(RsModule *mod, const char *path);

@@ -366,20 +366,103 @@ static bool replace_fields(Lower *l, Binding b, const RsExpr *e) {
     return true;
 }
 
+static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
+                        unsigned *out_off, Type *out_type) {
+    if (!e) cf_micro_diag_error_at(l->span.line, l->span.col, "invalid assignment target");
+    if (e->kind == RS_EXPR_VAR) {
+        Binding b = l->locals[e->binding];
+        *out_addr = b.value.w;
+        *out_off = 0;
+        *out_type = b.value.type;
+        return;
+    }
+    if (e->kind == RS_EXPR_FIELD) {
+        lvalue_addr(l, e->u.field.base, out_addr, out_off, out_type);
+        if (out_type->kind != RS_TY_STRUCT || out_type->id < 0 ||
+            (size_t)out_type->id >= l->mod->struct_count)
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "field assignment on non-struct value");
+        unsigned idx = e->u.field.index;
+        *out_off += layout(l, *out_type).offsets[idx];
+        const RsStructField *sf = &l->mod->structs[out_type->id].fields[idx];
+        *out_type = field_type(sf);
+        return;
+    }
+    if (e->kind == RS_EXPR_TUPLE_INDEX) {
+        lvalue_addr(l, e->u.tuple_index.base, out_addr, out_off, out_type);
+        unsigned idx = (unsigned)e->u.tuple_index.index;
+        if (out_type->kind == RS_TY_STRUCT && out_type->id >= 0 &&
+            (size_t)out_type->id < l->mod->struct_count) {
+            *out_off += layout(l, *out_type).offsets[idx];
+            const RsStructField *sf = &l->mod->structs[out_type->id].fields[idx];
+            *out_type = field_type(sf);
+        } else if (out_type->kind == RS_TY_TUPLE && out_type->id >= 0 &&
+                   (size_t)out_type->id < l->mod->tuple_count) {
+            *out_off += layout(l, *out_type).offsets[idx];
+            const RsTupleDef *td = &l->mod->tuples[out_type->id];
+            *out_type = type(td->types[idx], td->struct_ids[idx]);
+        } else {
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "tuple indexing on non-tuple value");
+        }
+        return;
+    }
+    if (e->kind == RS_EXPR_INDEX) {
+        lvalue_addr(l, e->u.index.base, out_addr, out_off, out_type);
+        Type el = element(l, *out_type);
+        Wire idx = expression(l, e->u.index.index).w;
+        *out_addr = indexed(l, offset(*out_addr, *out_off), el, idx);
+        *out_off = 0;
+        *out_type = el;
+        return;
+    }
+    if (e->kind == RS_EXPR_UNARY && e->u.unary.op == RS_UN_DEREF) {
+        Value ptr = expression(l, e->u.unary.operand);
+        if (ptr.type.kind == RS_TY_TUPLE) {
+            *out_addr = ptr.w;
+            *out_off = 0;
+            *out_type = ptr.type;
+            return;
+        }
+        if (ptr.type.kind != RS_TY_PTR)
+            cf_micro_diag_error_at(e->span.line, e->span.col, "expected pointer");
+        *out_addr = ptr.w;
+        *out_off = 0;
+        *out_type = element(l, ptr.type);
+        return;
+    }
+    cf_micro_diag_error_at(e->span.line, e->span.col, "invalid assignment target");
+}
+
 static void assignment(Lower *l, const RsStmt *s) {
     Binding b = l->locals[s->binding];
     Type t = b.value.type;
+    if (s->u.assign_s.generic_target) {
+        Wire addr = WIRE_NONE;
+        unsigned off = 0;
+        Type lt = t;
+        lvalue_addr(l, s->u.assign_s.target, &addr, &off, &lt);
+        Value v;
+        if (s->u.assign_s.op == RS_ASSIGN_EQ) {
+            v = typed_expr(l, s->u.assign_s.value, lt);
+        } else {
+            Value rhs = expression(l, s->u.assign_s.value);
+            Value lhs = fetch(l, lt, addr, off);
+            RsBinaryOp op = s->u.assign_s.op - RS_ASSIGN_ADD;
+            v = convert(l, lt, binary(l, op, lhs, rhs));
+        }
+        put(l, addr, off, v);
+        return;
+    }
     bool indirect = s->u.assign_s.is_deref || s->u.assign_s.field || s->u.assign_s.index;
     Wire addr = WIRE_NONE;
     unsigned off = 0;
     if (s->u.assign_s.is_deref) {
         Value ptr = expression(l, s->u.assign_s.deref_target);
-        if (ptr.type.kind == RS_TY_TUPLE) {
-            t = ptr.type;
-        } else {
-            if (ptr.type.kind != RS_TY_PTR) cf_micro_diag_error_at(s->span.line, s->span.col, "expected pointer");
+        if (ptr.type.kind == RS_TY_PTR)
             t = element(l, ptr.type);
-        }
+        else
+            t = ptr.type;
         addr = ptr.w;
     } else if (indirect) {
         addr = get(b).w;
@@ -612,6 +695,8 @@ static Value block(Lower *l, const RsBlock *b, Type expected) {
         if (!b->tail && expected.kind != RS_TY_VOID)
             cf_micro_diag_error_at(l->span.line, l->span.col, "expected a value from block");
         cleanup(l, base);
+    } else if (expected.kind != RS_TY_VOID) {
+        result = default_value(l, expected);
     }
     l->count = base;
     return result;

@@ -34,6 +34,7 @@ static RsStmt *clone_stmt(RsArena *arena, const RsStmt *s) {
         break;
     case RS_STMT_ASSIGN:
         d->u.assign_s.deref_target = clone_expr(arena, s->u.assign_s.deref_target);
+        d->u.assign_s.target = clone_expr(arena, s->u.assign_s.target);
         d->u.assign_s.index = clone_expr(arena, s->u.assign_s.index);
         d->u.assign_s.value = clone_expr(arena, s->u.assign_s.value);
         break;
@@ -93,7 +94,12 @@ static RsExpr *clone_expr(RsArena *arena, const RsExpr *e) {
     case RS_EXPR_CAST:
         d->u.cast.expr = clone_expr(arena, e->u.cast.expr);
         break;
+    case RS_EXPR_RANGE:
+        d->u.range_expr.lo = clone_expr(arena, e->u.range_expr.lo);
+        d->u.range_expr.hi = clone_expr(arena, e->u.range_expr.hi);
+        break;
     case RS_EXPR_CALL:
+        d->u.call.callee_expr = clone_expr(arena, e->u.call.callee_expr);
         d->u.call.args = (RsExprList){0};
         for (size_t i = 0; i < e->u.call.args.count; i++)
             rs_expr_list_push(arena, &d->u.call.args, clone_expr(arena, e->u.call.args.items[i]));
@@ -281,6 +287,11 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
     const RsFn *tpl = &mod->fns[tpl_idx];
     for (size_t i = 0; i < tpl->type_param_count; i++) {
         if (!tpl->type_params[i].trait_bound) continue;
+        /* i64 with no struct id is the placeholder used when a generic type
+         * argument cannot be inferred yet (for example nested `&Arc<W>`
+         * parameters). Don't emit a bogus trait-bound diagnostic for it. */
+        if ((tp_types[i] == RS_TY_I64 || tp_types[i] == RS_TY_INFER) &&
+            tp_sids[i] < 0) continue;
         const char *tn = rs_type_name(tp_types[i]);
         size_t tl = strlen(tn);
         if (tp_types[i] == RS_TY_STRUCT && tp_sids[i] >= 0) {
@@ -292,13 +303,27 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
         }
         bool is_builtin_scalar = (tp_types[i] >= RS_TY_BOOL && tp_types[i] <= RS_TY_F64) ||
                                  tp_types[i] == RS_TY_SLICE || tp_types[i] == RS_TY_PTR;
-        bool is_copy_clone = (tpl->type_params[i].trait_bound_len == 4 &&
-                              memcmp(tpl->type_params[i].trait_bound, "Copy", 4) == 0) ||
-                             (tpl->type_params[i].trait_bound_len == 5 &&
-                              memcmp(tpl->type_params[i].trait_bound, "Clone", 5) == 0);
+        const char *tb = tpl->type_params[i].trait_bound;
+        size_t tbl = tpl->type_params[i].trait_bound_len;
+        static const char *const scalar_traits[] = {
+            "Copy", "Clone", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash",
+            "Debug", "Display", "Default", "Sized", "Send", "Sync", "Unpin",
+            "From", "Into", "TryFrom", "TryInto", "Add", "Sub", "Mul", "Div",
+            "Rem", "Neg", "Shl", "Shr", "BitAnd", "BitOr", "BitXor", "Not",
+            "AddAssign", "SubAssign", "MulAssign", "DivAssign", "RemAssign",
+            "FromStr", "ToString", "Iterator", "IntoIterator"
+        };
+        bool is_copy_clone = false;
+        for (size_t si = 0; si < sizeof(scalar_traits) / sizeof(scalar_traits[0]); si++) {
+            if (strlen(scalar_traits[si]) == tbl &&
+                memcmp(tb, scalar_traits[si], tbl) == 0) {
+                is_copy_clone = true;
+                break;
+            }
+        }
+        bool trait_declared = rs_find_trait(mod, tb, tbl) >= 0;
         if (!(is_builtin_scalar && is_copy_clone) &&
-            !has_trait_impl(mod, tpl->type_params[i].trait_bound,
-                            tpl->type_params[i].trait_bound_len, tn, tl)) {
+            !has_trait_impl(mod, tb, tbl, tn, tl) && trait_declared) {
             cf_micro_diag_error_at(tpl->span.line, tpl->span.col,
                                    "type '%.*s' does not implement trait '%.*s' required by '%.*s'",
                                    (int)tl, tn,
@@ -336,6 +361,9 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
     inst.param_count = tpl->param_count;
     inst.attrs = tpl->attrs;
     inst.span = tpl->span;
+    inst.module_id = tpl->module_id;
+    inst.source_path = tpl->source_path;
+    inst.source = tpl->source;
     inst.inferred_ret = tpl->inferred_ret;
     if (tpl->param_count > 0) {
         inst.params = (RsParam *)rs_alloc(&mod->arena, tpl->param_count * sizeof(RsParam));
@@ -416,6 +444,10 @@ static void rw_fn_expr(RsExpr *e, const char *pn, size_t pl,
         rw_fn_expr(e->u.binary.rhs, pn, pl, tn, tl);
         break;
     case RS_EXPR_CAST: rw_fn_expr(e->u.cast.expr, pn, pl, tn, tl); break;
+    case RS_EXPR_RANGE:
+        rw_fn_expr(e->u.range_expr.lo, pn, pl, tn, tl);
+        rw_fn_expr(e->u.range_expr.hi, pn, pl, tn, tl);
+        break;
     case RS_EXPR_IF:
         rw_fn_expr(e->u.if_expr.cond, pn, pl, tn, tl);
         rw_fn_block(&e->u.if_expr.then_blk, pn, pl, tn, tl);
@@ -456,6 +488,7 @@ static void rw_fn_block(RsBlock *blk, const char *pn, size_t pl,
         case RS_STMT_LET: rw_fn_expr(s->u.let_s.init, pn, pl, tn, tl); break;
         case RS_STMT_ASSIGN:
             rw_fn_expr(s->u.assign_s.index, pn, pl, tn, tl);
+            rw_fn_expr(s->u.assign_s.target, pn, pl, tn, tl);
             rw_fn_expr(s->u.assign_s.value, pn, pl, tn, tl);
             break;
         case RS_STMT_EXPR: rw_fn_expr(s->u.expr, pn, pl, tn, tl); break;
@@ -485,15 +518,67 @@ static void rw_fn_block(RsBlock *blk, const char *pn, size_t pl,
 static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
     if (!e) return;
     switch (e->kind) {
+    case RS_EXPR_VAR:
+        if (e->explicit_type_count > 0) {
+            int fidx = find_fn_idx(ctx->mod, e->u.var.name, e->u.var.len);
+            if (fidx >= 0 && ctx->mod->fns[fidx].type_param_count > 0) {
+                const RsFn *tpl = &ctx->mod->fns[fidx];
+                RsTypeKind tp_types[8];
+                int tp_sids[8];
+                for (size_t k = 0; k < tpl->type_param_count; k++) {
+                    tp_types[k] = RS_TY_I64;
+                    tp_sids[k] = -1;
+                    if (k < e->explicit_type_count &&
+                        e->explicit_types[k] != RS_TY_INFER) {
+                        tp_types[k] = e->explicit_types[k];
+                        tp_sids[k] = e->explicit_sids[k];
+                    }
+                }
+                size_t mlen = 0;
+                const char *mname = mono_instantiate(ctx->mod, fidx,
+                                                      tp_types, tp_sids,
+                                                      &mlen);
+                e->u.var.name = mname;
+                e->u.var.len = mlen;
+                e->explicit_type_count = 0;
+            }
+        }
+        break;
     case RS_EXPR_UNARY: mono_expr(ctx, e->u.unary.operand); break;
     case RS_EXPR_BINARY: mono_expr(ctx, e->u.binary.lhs); mono_expr(ctx, e->u.binary.rhs); break;
     case RS_EXPR_CAST: mono_expr(ctx, e->u.cast.expr); break;
+    case RS_EXPR_RANGE:
+        mono_expr(ctx, e->u.range_expr.lo);
+        mono_expr(ctx, e->u.range_expr.hi);
+        break;
     case RS_EXPR_PRINTLN:
         for (size_t i = 0; i < e->u.println.args.count; i++) mono_expr(ctx, e->u.println.args.items[i]);
         break;
     case RS_EXPR_CALL: {
         for (size_t i = 0; i < e->u.call.args.count; i++) mono_expr(ctx, e->u.call.args.items[i]);
         int fidx = find_fn_idx(ctx->mod, e->u.call.name, e->u.call.name_len);
+        if (fidx >= 0 && ctx->mod->fns[fidx].type_param_count > 0 &&
+            e->explicit_type_count > 0) {
+            const RsFn *tpl = &ctx->mod->fns[fidx];
+            RsTypeKind tp_types[8];
+            int tp_sids[8];
+            for (size_t k = 0; k < tpl->type_param_count; k++) {
+                tp_types[k] = RS_TY_I64;
+                tp_sids[k] = -1;
+                if (k < e->explicit_type_count &&
+                    e->explicit_types[k] != RS_TY_INFER) {
+                    tp_types[k] = e->explicit_types[k];
+                    tp_sids[k] = e->explicit_sids[k];
+                }
+            }
+            size_t mlen = 0;
+            const char *mname = mono_instantiate(ctx->mod, fidx, tp_types,
+                                                  tp_sids, &mlen);
+            e->u.call.name = mname;
+            e->u.call.name_len = mlen;
+            e->explicit_type_count = 0;
+            break;
+        }
         if (fidx >= 0 && ctx->mod->fns[fidx].type_param_count > 0) {
             const RsFn *tpl = &ctx->mod->fns[fidx];
             if (e->u.call.args.count != tpl->param_count) {
@@ -502,8 +587,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                                        (int)tpl->name_len, tpl->name,
                                        tpl->param_count, e->u.call.args.count);
             }
-            RsTypeKind tp_types[4];
-            int tp_sids[4];
+            RsTypeKind tp_types[8];
+            int tp_sids[8];
             for (size_t k = 0; k < tpl->type_param_count; k++) {
                 tp_types[k] = RS_TY_I64;
                 tp_sids[k] = -1;
@@ -569,6 +654,9 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.param_count = tpl->param_count;
                     inst.attrs = tpl->attrs;
                     inst.span = tpl->span;
+                    inst.module_id = tpl->module_id;
+                    inst.source_path = tpl->source_path;
+                    inst.source = tpl->source;
                     inst.inferred_ret = tpl->inferred_ret;
                     inst.params = (RsParam *)rs_alloc(&ctx->mod->arena, (tpl->param_count + 16) * sizeof(RsParam));
                     size_t extra_caps = 0;
@@ -744,8 +832,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 const char *fn_targets[16] = {0};
                 size_t fn_lens[16] = {0};
                 bool has_fn_target = false;
-                RsTypeKind tp_types[4];
-                int tp_sids[4];
+                RsTypeKind tp_types[8];
+                int tp_sids[8];
                 for (size_t k = 0; k < tpl->type_param_count; k++) {
                     tp_types[k] = RS_TY_I64;
                     tp_sids[k] = -1;
@@ -937,6 +1025,7 @@ static void mono_stmt(RsMonoCtx *ctx, RsStmt *s) {
     }
     case RS_STMT_ASSIGN:
         mono_expr(ctx, s->u.assign_s.deref_target);
+        mono_expr(ctx, s->u.assign_s.target);
         mono_expr(ctx, s->u.assign_s.index);
         mono_expr(ctx, s->u.assign_s.value);
         break;
@@ -970,9 +1059,19 @@ static void mono_block(RsMonoCtx *ctx, RsBlock *blk) {
 }
 
 void rs_mono_module(RsModule *mod) {
+    /* Monomorphize generic calls inside constant initializers too. */
+    for (size_t i = 0; i < mod->const_count; i++) {
+        if (!mod->consts[i].value) continue;
+        if (rs_module_crate_trusted(mod->consts[i].module_id)) continue;
+        RsMonoCtx cctx;
+        memset(&cctx, 0, sizeof(cctx));
+        cctx.mod = mod;
+        mono_expr(&cctx, mod->consts[i].value);
+    }
     /* First instantiate calls inside concrete functions (and any newly added ones). */
     for (size_t i = 0; i < mod->fn_count; i++) {
         if (mod->fns[i].type_param_count > 0) continue;
+        if (rs_module_crate_trusted(mod->fns[i].module_id)) continue;
         RsMonoCtx ctx;
         memset(&ctx, 0, sizeof(ctx));
         ctx.mod = mod;

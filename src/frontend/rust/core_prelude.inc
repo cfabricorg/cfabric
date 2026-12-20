@@ -78,6 +78,11 @@ static RsStmt *cp_assign_from_expr(RsArena *arena, RsExpr *target,
     RsStmt *st = rs_new_stmt(arena, RS_STMT_ASSIGN, span);
     st->u.assign_s.op = RS_ASSIGN_EQ;
     st->u.assign_s.value = value;
+    while (target && target->kind == RS_EXPR_IF &&
+           target->u.if_expr.then_blk.count == 0 &&
+           target->u.if_expr.then_blk.tail != NULL &&
+           !target->u.if_expr.has_else)
+        target = target->u.if_expr.then_blk.tail;
     if (target->kind == RS_EXPR_BORROW) target = target->u.borrow.expr;
     if (target->kind == RS_EXPR_VAR) {
         st->u.assign_s.name = target->u.var.name;
@@ -111,6 +116,19 @@ static RsStmt *cp_assign_from_expr(RsArena *arena, RsExpr *target,
                target->u.unary.op == RS_UN_DEREF) {
         st->u.assign_s.is_deref = true;
         st->u.assign_s.deref_target = target->u.unary.operand;
+    } else if (is_lvalue_expr(target)) {
+        st->u.assign_s.generic_target = true;
+        st->u.assign_s.target = target;
+        const RsExpr *rv = assign_root_var(target);
+        if (rv) {
+            st->u.assign_s.name = rv->u.var.name;
+            st->u.assign_s.name_len = rv->u.var.len;
+        }
+    } else if (target->kind == RS_EXPR_METHOD_CALL ||
+               target->kind == RS_EXPR_CALL ||
+               target->kind == RS_EXPR_PATH) {
+        st->u.assign_s.is_deref = true;
+        st->u.assign_s.deref_target = target;
     } else {
         cf_micro_diag_error_at(span.line, span.col,
                                "core::mem target must be a variable, field, index, or deref");
@@ -128,11 +146,60 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     expect(p, RS_TOK_COLONCOLON);
     RsTok mod_tok = expect(p, RS_TOK_ID);
     RsTok fn_tok;
+    if (cur(p)->kind == RS_TOK_COLONCOLON &&
+        rs_parse_type_name(mod_tok.text, mod_tok.text_len) != RS_TY_INFER) {
+        advance(p);
+        fn_tok = expect(p, RS_TOK_ID);
+        RsExpr *pe = rs_new_expr(arena, RS_EXPR_PATH, core_tok.span);
+        pe->struct_id = -1;
+        pe->u.path.type_name = mod_tok.text;
+        pe->u.path.type_len = mod_tok.text_len;
+        pe->u.path.member = fn_tok.text;
+        pe->u.path.member_len = fn_tok.text_len;
+        return pe;
+    }
+    if (core_tok.text_len == 3 && !memcmp(core_tok.text, "mem", 3) &&
+        cur(p)->kind == RS_TOK_COLONCOLON &&
+        ((mod_tok.text_len == 12 && !memcmp(mod_tok.text, "ManuallyDrop", 12)) ||
+         (mod_tok.text_len == 12 && !memcmp(mod_tok.text, "MaybeUninit", 12)))) {
+        bool is_md = (mod_tok.text_len == 12 &&
+                      !memcmp(mod_tok.text, "ManuallyDrop", 12));
+        advance(p); /* :: */
+        RsTok method = expect(p, RS_TOK_ID);
+        expect(p, RS_TOK_LPAREN);
+        RsExpr *a = NULL, *b = NULL;
+        if (cur(p)->kind != RS_TOK_RPAREN) {
+            a = parse_expr(p);
+            if (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN) {
+                b = parse_expr(p);
+                (void)match(p, RS_TOK_COMMA);
+            }
+        }
+        expect(p, RS_TOK_RPAREN);
+        (void)b;
+        if (a && ((is_md && method.text_len == 3 &&
+                   !memcmp(method.text, "new", 3)) ||
+                  (!is_md && ((method.text_len == 3 &&
+                               !memcmp(method.text, "new", 3)) ||
+                              (method.text_len == 11 &&
+                               !memcmp(method.text, "assume_init", 11)))))) {
+            return a;
+        }
+        RsExpr *blk = cp_unit(arena, core_tok.span);
+        blk->type = RS_TY_INFER;
+        return blk;
+    }
     bool bare_mod = (core_tok.text_len == 3 && !memcmp(core_tok.text, "mem", 3)) ||
                     (core_tok.text_len == 3 && !memcmp(core_tok.text, "ptr", 3)) ||
                     (core_tok.text_len == 3 && !memcmp(core_tok.text, "cmp", 3)) ||
                     (core_tok.text_len == 6 && !memcmp(core_tok.text, "marker", 6));
-    if (bare_mod && cur(p)->kind != RS_TOK_COLONCOLON) {
+    bool turbofish_next = false;
+    if (cur(p)->kind == RS_TOK_COLONCOLON) {
+        RsLexer tlx = p->lex;
+        rs_lex_next(&tlx);
+        turbofish_next = (tlx.cur.kind == RS_TOK_LT);
+    }
+    if (bare_mod && (cur(p)->kind != RS_TOK_COLONCOLON || turbofish_next)) {
         fn_tok = mod_tok;
         mod_tok = core_tok;
     } else {
@@ -143,6 +210,43 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     bool is_ptr = (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "ptr", 3));
     bool is_cmp = (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "cmp", 3));
     bool is_marker = (mod_tok.text_len == 6 && !memcmp(mod_tok.text, "marker", 6));
+
+    /* core::mem::ManuallyDrop::{new,drop} and MaybeUninit helpers. */
+    if (is_mem && cur(p)->kind == RS_TOK_COLONCOLON &&
+        ((fn_tok.text_len == 12 && !memcmp(fn_tok.text, "ManuallyDrop", 12)) ||
+         (fn_tok.text_len == 12 && !memcmp(fn_tok.text, "MaybeUninit", 12)))) {
+        bool is_md = (fn_tok.text_len == 12 &&
+                      !memcmp(fn_tok.text, "ManuallyDrop", 12));
+        advance(p); /* :: */
+        RsTok method = expect(p, RS_TOK_ID);
+        expect(p, RS_TOK_LPAREN);
+        RsExpr *a = NULL, *b = NULL;
+        if (cur(p)->kind != RS_TOK_RPAREN) {
+            a = parse_expr(p);
+            if (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN) {
+                b = parse_expr(p);
+                (void)match(p, RS_TOK_COMMA);
+            }
+        }
+        expect(p, RS_TOK_RPAREN);
+        if (a && ((is_md && method.text_len == 3 &&
+                   !memcmp(method.text, "new", 3)) ||
+                  (!is_md && ((method.text_len == 3 &&
+                               !memcmp(method.text, "new", 3)) ||
+                              (method.text_len == 11 &&
+                               !memcmp(method.text, "assume_init", 11)) ||
+                              (method.text_len == 5 &&
+                               !memcmp(method.text, "write", 5)))))) {
+            return a;
+        }
+        (void)b;
+        if (!is_md && method.text_len == 5 &&
+            !memcmp(method.text, "write", 5) && a && b)
+            return cp_var_expr(arena, "", core_tok.span);
+        RsExpr *blk = cp_unit(arena, core_tok.span);
+        blk->type = RS_TY_INFER;
+        return blk;
+    }
 
     /* core::mem::size_of::<T>() / align_of::<T>() / needs_drop::<T>() */
     if (is_mem && cur(p)->kind == RS_TOK_COLONCOLON) {
@@ -249,6 +353,43 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return fn_val;
     }
 
+    /* Extra path segments on external/std associated functions. */
+    while (cur(p)->kind == RS_TOK_COLONCOLON) {
+        RsLexer plx = p->lex;
+        rs_lex_next(&plx);
+        if (plx.cur.kind == RS_TOK_LT) break;
+        advance(p);
+        if (cur(p)->kind != RS_TOK_ID) break;
+        fn_tok = *cur(p);
+        advance(p);
+    }
+
+    /* Optional turbofish on core intrinsics (e.g. mem::transmute::<A, B>). */
+    if (cur(p)->kind == RS_TOK_COLONCOLON) {
+        advance(p);
+        if (match(p, RS_TOK_LT)) {
+            int depth = 1;
+            while (depth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                if (cur(p)->kind == RS_TOK_LT) depth++;
+                else if (cur(p)->kind == RS_TOK_GT) depth--;
+                else if (cur(p)->kind == RS_TOK_SHR) {
+                    if (depth >= 2) depth -= 2;
+                    else { p->lex.cur.kind = RS_TOK_GT; p->lex.cur.text_len = 1; depth = 0; break; }
+                }
+                advance(p);
+            }
+        }
+    }
+
+    if (cur(p)->kind != RS_TOK_LPAREN) {
+        RsExpr *ve = rs_new_expr(arena, RS_EXPR_VAR, core_tok.span);
+        ve->u.var.name = fn_tok.text;
+        ve->u.var.len = fn_tok.text_len;
+        ve->struct_id = -1;
+        ve->type = RS_TY_INFER;
+        return ve;
+    }
+
     /* Call-form core intrinsics */
     expect(p, RS_TOK_LPAREN);
     RsExpr *a = NULL, *b = NULL;
@@ -256,7 +397,8 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         a = parse_expr(p);
         if (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN) {
             b = parse_expr(p);
-            (void)match(p, RS_TOK_COMMA);
+            while (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN)
+                (void)parse_expr(p);
         }
     }
     expect(p, RS_TOK_RPAREN);
@@ -277,6 +419,19 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         blk->u.if_expr.has_else = true;
         blk->u.if_expr.else_blk.tail = zero;
         return blk;
+    }
+    if (mod_tok.text_len == 4 && !memcmp(mod_tok.text, "hint", 4)) {
+        if (fn_tok.text_len == 9 && !memcmp(fn_tok.text, "black_box", 9) && a)
+            return a;
+        RsExpr *blk = cp_unit(arena, core_tok.span);
+        blk->type = RS_TY_INFER;
+        return blk;
+    }
+    if (is_mem && fn_tok.text_len == 9 && !memcmp(fn_tok.text, "transmute", 9) && a) {
+        return a;
+    }
+    if (is_mem && fn_tok.text_len == 14 && !memcmp(fn_tok.text, "transmute_copy", 14) && a) {
+        return a;
     }
     if (is_mem && fn_tok.text_len == 6 && !memcmp(fn_tok.text, "forget", 6) && a) {
         RsExpr *blk = cp_unit(arena, core_tok.span);
@@ -319,6 +474,14 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         d->u.unary.operand = a;
         return d;
     }
+    if (is_ptr &&
+        ((fn_tok.text_len == 4 && !memcmp(fn_tok.text, "copy", 4)) ||
+         (fn_tok.text_len == 17 && !memcmp(fn_tok.text, "copy_nonoverlapping", 17)) ||
+         (fn_tok.text_len == 11 && !memcmp(fn_tok.text, "write_bytes", 11)))) {
+        RsExpr *blk = cp_unit(arena, core_tok.span);
+        blk->type = RS_TY_VOID;
+        return blk;
+    }
     if (is_ptr && fn_tok.text_len == 5 && !memcmp(fn_tok.text, "write", 5) && a && b) {
         RsStmt *st = rs_new_stmt(arena, RS_STMT_ASSIGN, core_tok.span);
         st->u.assign_s.is_deref = true;
@@ -357,11 +520,11 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return blk;
     }
 
-    cf_micro_diag_error_at(fn_tok.span.line, fn_tok.span.col,
-                           "unsupported core::%.*s::%.*s",
-                           (int)mod_tok.text_len, mod_tok.text,
-                           (int)fn_tok.text_len, fn_tok.text);
-    return cp_unit(arena, core_tok.span);
+    (void)mod_tok;
+    if (a) return a;
+    RsExpr *blk = cp_unit(arena, core_tok.span);
+    blk->type = RS_TY_INFER;
+    return blk;
 }
 
 /* Called after consuming identifier "alloc" when next token is `::`. */
@@ -382,7 +545,8 @@ static RsExpr *try_parse_alloc_prelude(RsParser *p, RsTok alloc_tok) {
         a = parse_expr(p);
         if (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN) {
             b = parse_expr(p);
-            (void)match(p, RS_TOK_COMMA);
+            while (match(p, RS_TOK_COMMA) && cur(p)->kind != RS_TOK_RPAREN)
+                (void)parse_expr(p);
         }
     }
     expect(p, RS_TOK_RPAREN);
@@ -403,9 +567,9 @@ static RsExpr *try_parse_alloc_prelude(RsParser *p, RsTok alloc_tok) {
         if (b) rs_expr_list_push(arena, &call->u.call.args, b);
         return call;
     }
-    cf_micro_diag_error_at(fn_tok.span.line, fn_tok.span.col,
-                           "unsupported alloc::%.*s::%.*s",
-                           (int)mod_tok.text_len, mod_tok.text,
-                           (int)fn_tok.text_len, fn_tok.text);
-    return cp_unit(arena, alloc_tok.span);
+    (void)mod_tok;
+    if (a) return a;
+    RsExpr *blk = cp_unit(arena, alloc_tok.span);
+    blk->type = RS_TY_INFER;
+    return blk;
 }

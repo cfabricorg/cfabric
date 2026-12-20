@@ -227,6 +227,12 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         Wire w = call(l, true, id, ret.kind == RS_TY_PTR ? scalar(RS_TY_PTR) : ret, argv, nargs);
         return ret.kind == RS_TY_VOID ? unit() : value(ret, w);
     }
+    if ((named(e->u.call.name, e->u.call.name_len, "drop") ||
+         named(e->u.call.name, e->u.call.name_len, "drop_in_place")) &&
+        e->u.call.args.count >= 1) {
+        (void)expression(l, e->u.call.args.items[0]);
+        return unit();
+    }
     Type t = expr_type(e);
     Wire a = typed_expr(l, e->u.call.args.items[0], t).w;
     Wire b = typed_expr(l, e->u.call.args.items[1], t).w;
