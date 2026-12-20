@@ -1,6 +1,7 @@
 typedef struct {
     CfStr export_name;
     VLayoutAttributes layout;
+    VMemberAttributes metadata;
     bool inline_hint, no_inline, direct_array_access, unsafe_call, manualfree, params, heap, c_typedef;
     bool markused, noinit, c_extern, no_profile, no_trace, conditional, inactive, noreturn, trusted, ignore_overflow;
     bool cinit, noalloc, nosuspend, flag, json_as_number, allow_multiple_enum_values, comptime;
@@ -73,6 +74,11 @@ static VAttributes declaration_attributes(VParser *p) {
                 bool enabled = comptime_condition(p, 1);
                 attrs.conditional = true;
                 attrs.inactive |= !enabled;
+                continue;
+            }
+            VToken argument = {0};
+            if (take(p, V_STRING) || take(p, V_RAWSTRING)) {
+                add_metadata(&attrs.metadata, attribute, argument);
                 continue;
             }
             expect(p, V_NAME, "an attribute name");
@@ -170,9 +176,28 @@ static VAttributes declaration_attributes(VParser *p) {
                 if (!c_symbol(name) || cf_str_eq(name, CF_STR_LIT("main")))
                     cf_die(string.line, "V: invalid or reserved C export name '%.*s'", CF_STR_FMT(name));
                 attrs.export_name = name;
+            } else if (cf_str_eq(attribute.text, CF_STR_LIT("minify")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("type")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("json")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("doc")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("footer")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("attrs")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("table")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("comment")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("autostr")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("callconv")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("sumtype_to")) ||
+                       (attribute.text.ptr[0] >= 'A' && attribute.text.ptr[0] <= 'Z')) {
+                if (take(p, ':')) argument = metadata_argument(p);
+                else if (kind(p) == '(') {
+                    argument = token(p);
+                    if (!v_skip_group(&p->lex, '(')) cf_die(attribute.line, "V: unterminated attribute arguments");
+                    argument.text = cf_str_between(argument.text.ptr, token(p).text.ptr);
+                }
             } else {
                 cf_die(attribute.line, "V: unsupported attribute '%.*s'", CF_STR_FMT(attribute.text));
             }
+            add_metadata(&attrs.metadata, attribute, argument);
         } while (take(p, ';') && kind(p) != ']');
         expect(p, ']', "']' after attribute");
     }
@@ -367,7 +392,7 @@ static int register_builtin_declaration(VParser *p, int file, VLexer declaration
     int function = -1;
     if (foreign) register_foreign(p, true, attrs.noreturn);
     else if (kind(p) == V_STRUCT)
-        register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.layout);
+        register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.layout, attrs.metadata);
     else if (take(p, V_ENUM)) {
         bool declaring = p->declaring_records;
         p->declaring_records = true;
@@ -1523,7 +1548,7 @@ static void register_declarations(VParser *p) {
             }
         }
         else if ((kind(p) == V_STRUCT || kind(p) == V_UNION) && p->declaring_records)
-            register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.layout);
+            register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.layout, attrs.metadata);
         else if (kind(p) == V_FN && register_comptime_type_function(p, public, attrs.comptime, attrs.inactive)) {
             continue;
         }

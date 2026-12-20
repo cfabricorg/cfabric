@@ -96,3 +96,24 @@ fn test_generated_struct_types() {
 	collection := Collection{values: ['ok']}
 	assert first_value(collection) == 'ok'
 }
+
+@[table: 'widgets']
+struct Widget {
+	name string @[json: 'title'; required]
+}
+
+fn test_attribute_scopes() {
+	mut count := 0
+	$for a in Widget.attributes {
+		assert a.name == 'table' && a.arg == 'widgets'
+		count++
+	}
+	$for field in Widget.fields {
+		attrs := field.attributes
+		assert attrs[0].name == 'json' && attrs[0].arg == 'title'
+		assert attrs[0].kind == .string
+		assert attrs[1].name == 'required' && !attrs[1].has_arg
+		count += attrs.len
+	}
+	assert count == 3
+}

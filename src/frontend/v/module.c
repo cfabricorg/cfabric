@@ -677,7 +677,9 @@ static void load_file(VProgram *program, uint16_t module_id, const char *path, c
         do {
             if (header.token.kind != V_NAME) break;
             if (cf_str_eq(header.token.text, CF_STR_LIT("translated"))) translated = true;
-            else if (!cf_str_eq(header.token.text, CF_STR_LIT("has_globals"))) break;
+            else if (!cf_str_eq(header.token.text, CF_STR_LIT("has_globals")) &&
+                     !cf_str_eq(header.token.text, CF_STR_LIT("generated")) &&
+                     !cf_str_eq(header.token.text, CF_STR_LIT("strict_map_index"))) break;
             v_advance(&header);
         } while (take(&header, ';'));
         if (!take(&header, ']')) break;

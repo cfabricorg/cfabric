@@ -29,10 +29,12 @@ static uint32_t field_attribute_literal(VFieldAttribute *attribute, int at) {
     CfStr name = attribute->name;
     VToken argument = attribute->argument;
     uint32_t offset;
-    if (!argument.kind) {
+    if (attribute->quoted.kind) {
+        offset = v_store_string(attribute->quoted);
+    } else if (!argument.kind) {
         offset = v_store_string_text(name, at);
     } else {
-        bool quoted = argument.kind == V_STRING;
+        bool quoted = argument.kind == V_STRING || argument.kind == V_RAWSTRING;
         uint32_t argument_offset = quoted ? v_store_string(argument) : 0;
         size_t length = quoted ? g_cf.str_used - argument_offset - 1 : argument.text.len;
         offset = cf_reserve_literal(name.len + 2 + length + 2 * quoted + 1);
@@ -63,6 +65,52 @@ static VValue comptime_member_attributes(VParser *p, VMemberAttributes attribute
     return value;
 }
 
+static VValue attribute_record(VParser *p, VRecord *record, VFieldAttribute attr, int at) {
+    VToken arg = attr.argument;
+    bool string = arg.kind == V_STRING || arg.kind == V_RAWSTRING;
+    CfStr kind = (string || attr.quoted.kind) ? CF_STR_LIT("string") :
+                 (arg.kind == V_INTEGER || arg.kind == V_FLOAT) ? CF_STR_LIT("number") :
+                 (arg.kind == V_TRUE || arg.kind == V_FALSE) ? CF_STR_LIT("bool") : CF_STR_LIT("plain");
+    VValue value = new_record(p, record_tag(record));
+    for (uint32_t i = 0; i < record->field_count; i++) {
+        const VField *field = &record->fields[i];
+        VValue item;
+        if (cf_str_eq(field->name, CF_STR_LIT("name")))
+            item = literal(p, attr.quoted.kind ? field_attribute_literal(&attr, at) : v_store_string_text(attr.name, at));
+        else if (cf_str_eq(field->name, CF_STR_LIT("has_arg")))
+            item = constant(p, VT_BOOL, arg.kind != 0);
+        else if (cf_str_eq(field->name, CF_STR_LIT("arg")))
+            item = !arg.kind ? string_constant(p, "") :
+                   literal(p, string ? v_store_string(arg) : v_store_string_text(arg.text, at));
+        else if (cf_str_eq(field->name, CF_STR_LIT("kind")))
+            item = constant(p, field->type, find_enum_member(field->type, (VToken){kind, V_NAME, at}));
+        else cf_die(at, "V: unknown VAttribute member");
+        store_field(p, value, field, item);
+    }
+    return value;
+}
+
+static VRecord *attribute_type(VParser *p, int at) {
+    VToken name = {CF_STR_LIT("VAttribute"), V_NAME, at};
+    VRecord *record = find_record(V_BUILTIN_NAMESPACE, name.text);
+    if (!record) record = register_vlib_record(p, name);
+    if (!record) cf_die(at, "V: missing builtin VAttribute");
+    layout_record(p, record);
+    return record;
+}
+
+static VValue typed_attributes(VParser *p, VMemberAttributes attrs, int at) {
+    VRecord *record = attribute_type(p, at);
+    VType type = array_tag(record_tag(record), 0, at);
+    if (!attrs.count) return empty_array(p, type);
+    VValue array = reserve_array_literal(p, type, attrs.count);
+    for (uint32_t i = 0; i < attrs.count; i++) {
+        VValue item = attribute_record(p, record, field_attributes.data[attrs.start + i], at);
+        store_array_literal_element(p, array, i, item);
+    }
+    return array;
+}
+
 static int comptime_field_flag(const VField *field, CfStr name) {
     if (cf_str_eq(name, CF_STR_LIT("is_embed"))) return field->embedded;
     if (cf_str_eq(name, CF_STR_LIT("is_pub"))) return field->public;
@@ -87,13 +135,12 @@ static VValue comptime_variant_value(VParser *p, VToken name) {
 static VValue comptime_field_value(VParser *p, VToken name) {
     const VComptimeField *binding = find_comptime_binding(p, name.text);
     if (!binding) return (VValue){0};
+    if (binding->attribute.name.len)
+        return attribute_record(p, attribute_type(p, name.line), binding->attribute, name.line);
     expect(p, '.', "'.' before compile-time field property");
     VToken member = expect(p, V_NAME, "a compile-time field property");
-    if (binding->attribute.name.len) {
-        if (cf_str_eq(member.text, CF_STR_LIT("name")))
-            return literal(p, v_store_string_text(binding->attribute.name, member.line));
-        cf_die(member.line, "V: unsupported compile-time attribute property '%.*s'", CF_STR_FMT(member.text));
-    }
+    if (cf_str_eq(member.text, CF_STR_LIT("attributes")))
+        return typed_attributes(p, binding->enum_type ? binding->enum_member.attributes : binding->field->attributes, member.line);
     if (binding->enum_type) {
         if (cf_str_eq(member.text, CF_STR_LIT("value")))
             return constant(p, binding->enum_type, binding->enum_member.value);
@@ -349,7 +396,10 @@ static bool comptime_match(VParser *p, VJoin *join) {
 static bool comptime_field_loop(VParser *p) {
     VToken name = expect(p, V_NAME, "a compile-time loop variable");
     expect(p, V_IN, "'in' after compile-time loop variable");
-    VType type = comptime_base_type(parse_type(p));
+    const VComptimeField *parent = kind(p) == V_NAME ? find_comptime_binding(p, token(p).text) : NULL;
+    VType type = VT_VOID;
+    if (parent) v_advance(&p->lex);
+    else type = comptime_base_type(parse_type(p));
     expect(p, '.', "'.' before compile-time collection");
     VToken member = expect(p, V_NAME, "a compile-time collection");
     bool values = cf_str_eq(member.text, CF_STR_LIT("values"));
@@ -364,7 +414,17 @@ static bool comptime_field_loop(VParser *p) {
     if (variants) record = sum_type(type) ? record_of(type) : NULL;
     const VNamedType *enumeration = values || attributes ? enum_definition(type) : NULL;
     size_t first = 0, count = record ? record->field_count : 0;
-    if (enumeration) {
+    if (parent) {
+        if (!attributes || (!parent->field && !parent->enum_type))
+            cf_die(member.line, "V: expected field or enum value attributes");
+        VMemberAttributes metadata = parent->enum_type ? parent->enum_member.attributes : parent->field->attributes;
+        first = metadata.start;
+        count = metadata.count;
+    } else if (attributes && record_type(type)) {
+        VMemberAttributes metadata = record_of(type)->attributes;
+        first = metadata.start;
+        count = metadata.count;
+    } else if (enumeration) {
         first = attributes ? enumeration->attributes.start : enumeration->enum_first;
         count = attributes ? enumeration->attributes.count : enumeration->enum_count;
     }

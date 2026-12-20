@@ -286,13 +286,14 @@ typedef struct {
 
 typedef struct {
     CfStr name;
-    VToken argument;
+    VToken argument, quoted;
     uint32_t literal_plus_one;
 } VFieldAttribute;
 
 typedef struct {
     char name[CF_IDENT_SIZE];
     VLexer body;
+    VMemberAttributes attributes;
     const char *anonymous_source;
     VField *fields;
     size_t field_capacity;
@@ -308,6 +309,7 @@ typedef struct {
     CfStr name;
     VTypeParams type_params;
     VLexer body;
+    VMemberAttributes attributes;
     uint32_t alignment;
     uint16_t module, file;
     uint8_t pack;
@@ -4670,7 +4672,7 @@ static VType specialize_type(VParser *p, int id, VToken name, bool layout) {
     VRecord *record = add_record(name.line);
     *record = (VRecord){.type = record->type, .module = generic->module, .file = generic->file,
                         .public = generic->public, .params = generic->params, .noinit = generic->noinit,
-                        .heap = generic->heap, .is_sum = generic->is_sum, .is_interface = generic->is_interface,
+                        .attributes = generic->attributes, .heap = generic->heap, .is_sum = generic->is_sum, .is_interface = generic->is_interface,
                         .pack = generic->pack,
                         .alignment = generic->alignment, .body = generic->body, .generic = (uint16_t)(id + 1),
                         .bindings = binding_id};
@@ -12926,7 +12928,7 @@ static bool skip_record_body(VParser *p) {
 }
 
 static void register_record(VParser *p, bool public, bool params, bool noinit, bool heap,
-                            VLayoutAttributes layout) {
+                            VLayoutAttributes layout, VMemberAttributes attributes) {
     bool is_union = take(p, V_UNION);
     if (!is_union) expect(p, V_STRUCT, "'struct'");
     VToken name = expect(p, V_NAME, is_union ? "a union name" : "a struct name");
@@ -12941,6 +12943,7 @@ static void register_record(VParser *p, bool public, bool params, bool noinit, b
         if (is_union) cf_die(name.line, "V: generic unions are unsupported");
         VTypeParams type_params = type_parameter_names(p);
         VGenericRecord *generic = register_generic_record(p, name, type_params, p->lex, public);
+        generic->attributes = attributes;
         generic->pack = layout.pack;
         generic->alignment = alignment;
         generic->params = params;
@@ -12948,6 +12951,7 @@ static void register_record(VParser *p, bool public, bool params, bool noinit, b
         generic->heap = heap;
     } else {
         record = register_concrete_record(p, name, p->lex, public);
+        record->attributes = attributes;
         record->params = params;
         record->noinit = noinit;
         record->heap = heap;
@@ -13096,27 +13100,42 @@ static void layout_interface(VParser *p, VRecord *record) {
     }
 }
 
+static VToken metadata_argument(VParser *p) {
+    VToken argument = token(p);
+    if (!take(p, V_STRING) && !take(p, V_RAWSTRING) && !take(p, V_NAME) && !take(p, V_INTEGER) &&
+        !take(p, V_TRUE) && !take(p, V_FALSE) && !take(p, V_FLOAT))
+        cf_die(argument.line, "V: expected an attribute value");
+    return argument;
+}
+
+static void add_metadata(VMemberAttributes *attributes, VToken attr, VToken argument) {
+    if (!attributes->count) attributes->start = (uint32_t)field_attributes.count;
+    bool quoted = attr.kind == V_STRING || attr.kind == V_RAWSTRING;
+    if (field_attributes.count == UINT32_MAX) cf_die(attr.line, "V: too many field attributes");
+    VFieldAttribute *data = V_RESERVE(field_attributes, field_attributes.count + 1, attr.line, "V: cannot collect field attributes");
+    data[field_attributes.count++] = (VFieldAttribute){.name = attr.text, .argument = argument,
+        .quoted = quoted ? attr : (VToken){0}};
+    attributes->count++;
+}
+
 static VMemberAttributes parse_member_attributes(VParser *p, bool *required) {
-    VMemberAttributes attributes = {.start = (uint32_t)field_attributes.count};
+    VMemberAttributes attributes = {0};
     while (take(p, '@')) {
         expect(p, '[', "'[' in field attribute");
         do {
-            VToken attr = expect(p, V_NAME, "a field attribute name");
+            VToken attr = token(p);
+            if (!take(p, V_STRING) && !take(p, V_RAWSTRING)) expect(p, V_NAME, "a field attribute name");
             VToken argument = {0};
             if (required && cf_str_eq(attr.text, CF_STR_LIT("required"))) {
                 *required = true;
             } else if (cf_str_eq(attr.text, CF_STR_LIT("json"))) {
                 expect(p, ':', "':' after json field attribute");
-                argument = expect(p, V_STRING, "a JSON field name");
-            } else if (take(p, ':')) {
                 argument = token(p);
-                if (!take(p, V_STRING) && !take(p, V_NAME) && !take(p, V_INTEGER))
-                    cf_die(argument.line, "V: expected a field attribute value");
+                if (!take(p, V_RAWSTRING)) expect(p, V_STRING, "a JSON field name");
+            } else if (take(p, ':')) {
+                argument = metadata_argument(p);
             }
-            if (field_attributes.count == UINT32_MAX) cf_die(attr.line, "V: too many field attributes");
-            VFieldAttribute *data = V_RESERVE(field_attributes, field_attributes.count + 1, attr.line, "V: cannot collect field attributes");
-            data[field_attributes.count++] = (VFieldAttribute){.name = attr.text, .argument = argument};
-            attributes.count++;
+            add_metadata(&attributes, attr, argument);
         } while (take(p, ';') && kind(p) != ']');
         expect(p, ']', "']' after field attributes");
     }
