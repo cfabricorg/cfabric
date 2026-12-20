@@ -2367,6 +2367,23 @@ def test_unicode_char_escape():
     """, expect_out="65039 65 66")
 
 
+def test_bitflags_expansion():
+    run_rs("""
+        bitflags! {
+            pub struct Flags: u8 {
+                const A = 0b0001;
+                const B = 0b0010;
+            }
+        }
+        fn main() -> i32 {
+            let f = Flags { bits: Flags::A | Flags::B };
+            let a = Flags { bits: Flags::A };
+            println!("{} {} {}", f.bits(), if f.contains(a) { 1 } else { 0 }, Flags::empty().bits());
+            0
+        }
+    """, expect_out="3 1 0")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2422,6 +2439,7 @@ def main():
     test_str_slice_type()
     test_enum_variant_use_alias()
     test_unicode_char_escape()
+    test_bitflags_expansion()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

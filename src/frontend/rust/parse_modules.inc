@@ -221,6 +221,8 @@ static int mg_is_descendant(int child, int ancestor) {
     return 0;
 }
 
+static char *mg_expand_bitflags(RsArena *arena, const char *src);
+
 static int mg_new_module(RsModule *mod, int parent, int crate,
                          const char *name, size_t name_len, const char *dir,
                          const char *path, const char *source, int line,
@@ -235,7 +237,7 @@ static int mg_new_module(RsModule *mod, int parent, int crate,
     m->name_len = name_len;
     m->dir = mg_arena_copy(&mod->arena, dir, strlen(dir));
     m->path = mg_arena_copy(&mod->arena, path ? path : "", path ? strlen(path) : 0);
-    m->source = source;
+    m->source = mg_expand_bitflags(&mod->arena, source);
     m->parent = parent;
     m->crate = crate;
     m->parsed = 0;
@@ -1219,6 +1221,122 @@ static void mg_finish_graph_scan(RsModule *mod) {
 /* ------------------------------------------------------------------ */
 /* Graph builders                                                      */
 /* ------------------------------------------------------------------ */
+
+static void mg_buf_append(char **buf, size_t *len, size_t *cap,
+                          const char *s, size_t n) {
+    if (*len + n + 1 > *cap) {
+        size_t ncap = (*cap ? *cap : 256) * 2;
+        while (ncap < *len + n + 1) ncap *= 2;
+        *buf = (char *)realloc(*buf, ncap);
+        if (!*buf) cf_die(0, "out of memory");
+        *cap = ncap;
+    }
+    memcpy(*buf + *len, s, n);
+    *len += n;
+}
+
+static char *mg_expand_bitflags(RsArena *arena, const char *src) {
+    if (!src || !strstr(src, "bitflags!")) return (char *)src;
+    size_t cap = strlen(src) + 512, len = 0;
+    char *out = (char *)malloc(cap);
+    if (!out) cf_die(0, "out of memory");
+    const char *p = src;
+    while (*p) {
+        const char *hit = strstr(p, "bitflags!");
+        if (!hit) {
+            mg_buf_append(&out, &len, &cap, p, strlen(p));
+            break;
+        }
+        bool ok_start = (hit == src) || !(isalnum((unsigned char)hit[-1]) || hit[-1] == '_');
+        const char *q = hit + 9;
+        while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+        if (!ok_start || *q != '{') {
+            mg_buf_append(&out, &len, &cap, p, (size_t)((hit + 9) - p));
+            p = hit + 9;
+            continue;
+        }
+        /* Find matching '}' for bitflags! { ... } */
+        int depth = 1;
+        const char *bstart = q + 1, *r = bstart;
+        while (*r && depth > 0) {
+            if (*r == '{') depth++;
+            else if (*r == '}') depth--;
+            r++;
+        }
+        if (depth != 0) {
+            mg_buf_append(&out, &len, &cap, p, strlen(p));
+            break;
+        }
+        const char *bend = r - 1;
+        mg_buf_append(&out, &len, &cap, p, (size_t)(hit - p));
+        /* Parse `struct Name: Repr { const F = V; ... }` inside [bstart, bend) */
+        const char *s = strstr(bstart, "struct ");
+        if (!s || s >= bend) {
+            p = r;
+            continue;
+        }
+        s += 7;
+        while (s < bend && (*s == ' ' || *s == '\t')) s++;
+        const char *nstart = s;
+        while (s < bend && (isalnum((unsigned char)*s) || *s == '_')) s++;
+        size_t nlen = (size_t)(s - nstart);
+        while (s < bend && *s != ':') s++;
+        if (s >= bend) { p = r; continue; }
+        s++;
+        while (s < bend && (*s == ' ' || *s == '\t')) s++;
+        const char *tstart = s;
+        while (s < bend && (isalnum((unsigned char)*s) || *s == '_')) s++;
+        size_t tlen = (size_t)(s - tstart);
+        while (s < bend && *s != '{') s++;
+        if (s >= bend) { p = r; continue; }
+        const char *fstart = s + 1, *fend = bend;
+        while (fend > fstart && fend[-1] != '}') fend--;
+        if (fend > fstart) fend--;
+        char hdr[256];
+        int hn = snprintf(hdr, sizeof(hdr),
+                          "pub struct %.*s { pub bits: %.*s }\nimpl %.*s {\n",
+                          (int)nlen, nstart, (int)tlen, tstart, (int)nlen, nstart);
+        mg_buf_append(&out, &len, &cap, hdr, (size_t)hn);
+        const char *c = fstart;
+        while (c < fend) {
+            const char *kw = strstr(c, "const ");
+            if (!kw || kw >= fend) break;
+            kw += 6;
+            while (kw < fend && (*kw == ' ' || *kw == '\t')) kw++;
+            const char *cn = kw;
+            while (kw < fend && (isalnum((unsigned char)*kw) || *kw == '_')) kw++;
+            size_t cnlen = (size_t)(kw - cn);
+            while (kw < fend && *kw != '=') kw++;
+            if (kw >= fend) break;
+            kw++;
+            while (kw < fend && (*kw == ' ' || *kw == '\t')) kw++;
+            const char *ev = kw;
+            while (kw < fend && *kw != ';') kw++;
+            size_t evlen = (size_t)(kw - ev);
+            char line[256];
+            int ln = snprintf(line, sizeof(line),
+                              "    pub const %.*s: %.*s = %.*s;\n",
+                              (int)cnlen, cn, (int)tlen, tstart, (int)evlen, ev);
+            if (ln > 0 && (size_t)ln < sizeof(line))
+                mg_buf_append(&out, &len, &cap, line, (size_t)ln);
+            c = kw < fend ? kw + 1 : fend;
+        }
+        char ftr[384];
+        int fn = snprintf(ftr, sizeof(ftr),
+                          "    pub fn empty() -> Self { Self { bits: 0 } }\n"
+                          "    pub fn bits(&self) -> %.*s { self.bits }\n"
+                          "    pub fn contains(&self, other: Self) -> bool { (self.bits & other.bits) == other.bits }\n"
+                          "}\n",
+                          (int)tlen, tstart);
+        mg_buf_append(&out, &len, &cap, ftr, (size_t)fn);
+        p = r;
+    }
+    out[len] = '\0';
+    char *res = (char *)rs_alloc(arena, len + 1);
+    memcpy(res, out, len + 1);
+    free(out);
+    return res;
+}
 
 static char *mg_expand_includes(RsArena *arena, const char *src,
                                 const char *path, int depth) {
