@@ -308,11 +308,6 @@ void rs_lex_next(RsLexer *lex) {
             size_t suf_start = lex->pos;
             while (isalnum((unsigned char)lex_peek(lex)) || lex_peek(lex) == '_') lex_advance(lex);
             RsTypeKind suf = rs_parse_type_name(lex->src + suf_start, lex->pos - suf_start);
-            if (suf == RS_TY_INFER) {
-                cf_micro_diag_error_at(tok.span.line, tok.span.col,
-                                       "unknown numeric suffix '%.*s'",
-                                       (int)(lex->pos - suf_start), lex->src + suf_start);
-            }
             tok.suffix_type = suf;
             if (suf == RS_TY_F32 || suf == RS_TY_F64) is_float = true;
         }
