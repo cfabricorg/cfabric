@@ -226,6 +226,28 @@ int main(void) {
             check(body + ': identical bytes', serial.returncode == parallel.returncode == 0
                   and len(serial.stdout.split()) == 65536 and serial.stdout == parallel.stdout)
 
+        with open(path, 'w') as f:
+            f.write('#include <stdio.h>\nint update(unsigned char *a,int n){'
+                    'int i;for(i=0;i<n;i++){a[3*i]=i;a[3*i+1]=i;a[3*i+2]=i;}return i;}'
+                    'unsigned char arr[6000]; int main(void){printf("%d",update(arr,2000));'
+                    'return 0;}')
+        result = run(['--explain-parallel', path])
+        check('counter visible after join', result.returncode == 0 and
+              result.stdout == '2000' and 'counter visible after join' in result.stderr)
+
+        # A failed proof triggers a second lowering pass. Keep the independent
+        # site and run the rejected recurrence in its original source order.
+        with open(path, 'w') as f:
+            f.write('#include <stdio.h>\nvoid update(int *a,int n){'
+                    'for(int i=1;i<n;i++){int v=a[i-1];a[i]=v+1;}'
+                    'for(int j=0;j<n;j++){int t=a[j];a[j]=t*2;}}'
+                    'int arr[4096];int main(void){update(arr,4096);'
+                    'printf("%d",arr[4095]);return 0;}')
+        result = run(['--explain-parallel', path])
+        check('mixed proven and rejected sites', result.returncode == 0 and
+              result.stdout == '8190' and result.stderr.count('outlined') == 1 and
+              result.stderr.count('overlapping iteration ranges') == 1, result.stderr[:300])
+
         for n, expected in ((256, False), (1048576, True)):
             with open(path, 'w') as f:
                 f.write('#include <stdio.h>\nint main(void){long s=0;int n=' + str(n) +

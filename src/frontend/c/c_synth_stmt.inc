@@ -1491,7 +1491,11 @@ static void synth_stmt_value(ExprVal *value) {
          * lives in the caller's frame, so regions are re-entrant, and a region
          * entered from inside another one degrades to serial (runtime depth guard). */
         s_par_reject = par_eligible ? "unsupported target or capacity" : "unsupported loop form";
-        if (g_cf.par_threads > 0 && par_eligible &&
+        /* Worker counters are private. A pre-existing counter can be
+         * observed after the loop, and the join does not write it back. */
+        bool private_iv = par_eligible && par_iv_loc >= &s_locals[prev_locals];
+        if (par_eligible && !private_iv) s_par_reject = "loop counter visible after join";
+        if (g_cf.par_threads > 0 && private_iv &&
             !(g_cf.cli_flags & CLI_VERILOG) &&
             /* Threads need a host runtime. RV64 bare metal has an SMP dispatcher
              * (src/bm_rv64.c) but the region path is not enabled yet: it
