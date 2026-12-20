@@ -1129,6 +1129,39 @@ static void load_directory(VProgram *program, uint16_t id, bool portable_bits, b
     free_source_list(files);
 }
 
+/* Builtin methods are registered on first use, after the module passes.
+ * Bring in the library used by numeric string conversions before those
+ * passes, without making strconv visible to the importing source. */
+static bool uses_numeric_conversion(VLexer lex) {
+    static const char *names[] = {"int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+                                  "f32", "f64", "parse_int", "parse_uint"};
+    while (lex.token.kind) {
+        if (!take(&lex, '.')) {
+            v_advance(&lex);
+            continue;
+        }
+        if (lex.token.kind != V_NAME) continue;
+        CfStr name = lex.token.text;
+        v_advance(&lex);
+        if (lex.token.kind == '(')
+            for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++)
+                if (cf_str_eq(name, cf_str_cstr(names[i]))) return true;
+    }
+    return false;
+}
+
+static void load_numeric_conversions(VProgram *program) {
+    discover_vlib(program);
+    if (!program->vlib[0]) return;
+    char path[PATH_MAX], canonical[PATH_MAX];
+    resolve_vlib_module(program, "strconv", path);
+    if (!realpath(path, canonical) || loaded_module(program, canonical) >= 0) return;
+    if (program->module_count == V_MAX_MODULES) cf_die(0, "V: too many modules");
+    uint16_t id = program->module_count++;
+    program->modules[id] = (VModule){.directory = duplicate(canonical)};
+    load_directory(program, id, false, false);
+}
+
 void v_load_program(VProgram *program, const char *path, const char *source,
                     VCondition test_condition, void *context) {
     char canonical[PATH_MAX];
@@ -1149,10 +1182,15 @@ void v_load_program(VProgram *program, const char *path, const char *source,
         if (program->files[0].declares_module && (application || test))
             load_directory(program, 0, false, true);
     }
+    bool conversions = false;
     for (uint16_t i = 0; i < program->file_count; i++) {
         VFile *file = &program->files[i];
         g_cf.diagnostic_file = file->path;
         read_header_imports(program, file, file->declarations, true, test_condition, context, 0);
+        if (!conversions && uses_numeric_conversion(file->declarations)) {
+            conversions = true;
+            load_numeric_conversions(program);
+        }
     }
 }
 
