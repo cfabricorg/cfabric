@@ -376,3 +376,19 @@ fn test_interface_array_string() {
 	values := [Context('hello'), Context([1, 2]), Context(true)]
 	assert values.str() == "[Context('hello'), Context([1, 2]), Context(true)]"
 }
+
+struct CounterSlot {
+mut:
+	value int
+}
+
+fn update_slot(mut slot &CounterSlot) {
+	slot.value++
+	slot = &CounterSlot{value: 20}
+}
+
+fn test_temporary_pointer_slot() {
+	mut counter := CounterSlot{}
+	update_slot(mut &counter)
+	assert counter.value == 1
+}

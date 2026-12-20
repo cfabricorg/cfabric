@@ -1180,12 +1180,12 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     if (interface_type(type)) return pack_interface(p, type, value, at, false);
     if (callback_type(type) &&
         (underlying(type) == underlying(value.type) || value.type == VT_NIL ||
-         (explicit && underlying(value.type) == VT_POINTER && c_abi_type(type)))) {
+         (explicit && underlying(value.type) == VT_POINTER))) {
         if (value.type == VT_POINTER) value = foreign_callback_value(p, value);
         value.type = type;
         return value;
     }
-    if (type == VT_POINTER && explicit && callback_type(value.type) && c_abi_type(value.type)) {
+    if (type == VT_POINTER && explicit && callback_type(value.type)) {
         value = foreign_callback_value(p, value);
         value.type = type;
         return value;
@@ -1875,7 +1875,8 @@ static bool retain_local_record(VType type, const VAddressedName *addressed) {
     const VRecord *record = record_of(type);
     return has_runtime() &&
            (record->heap || (addressed && (addressed->field ||
-                                       (addressed->explicit_address && underlying(type) != VT_ARRAY_VIEW))));
+                                       ((addressed->explicit_address || (!record->is_sum && !record->is_map)) &&
+                                        underlying(type) != VT_ARRAY_VIEW))));
 }
 
 static VValue scalar_local_address(VParser *p, const VLocal *local) {
@@ -5375,6 +5376,14 @@ static VValue mutable_cell_argument(VParser *p, VType type, int at) {
         if (type != actual)
             cf_die(at, "V: expected a mutable %s reference, got %s", type_name(type), type_name(address.type));
         guard_or_panic(p, address.wire, "cannot pass a nil mutable reference");
+    } else if (kind(p) == '&' || kind(p) == V_UNSAFE) {
+        /* A temporary pointer still needs its own writable slot. Rebinding
+         * that slot leaves the caller's object in place. */
+        VValue value = typed_expression(p, 1, type);
+        value = coerce(p, type, value, at, c_pointer(type) && c_pointer(value.type));
+        VValue size = constant(p, VT_USIZE, cf_type_size(abi_type(type)));
+        address = allocate_application(p, size, 8, "temporary mutable arguments", at);
+        store_field(p, address, &(VField){.type = type}, value);
     } else if (kind(p) == V_NAME && peek(p) == '.') {
         address = mutable_field_address(p, type, at);
     } else if (enum_type(type) && kind(p) == V_NAME && peek(p) == '[') {
@@ -5451,7 +5460,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         }
         bool reference = string_reference(type);
         VToken argument = token(p);
-        int next = reference ? peek(p) : 0;
+        int next = peek(p);
         bool short_record = argument.kind == '&' && !mutable && short_record_borrow(p, function, i, 0);
         VValue value = call_argument(p, type, short_record);
         if (reference && underlying(value.type) == VT_STRING) {
@@ -5507,7 +5516,9 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             args[i] = coerce(p, type, value, at, false);
         }
         if (mutable) {
-            if (!args[i].writable && !(record_type(type) && value.reference_result))
+            bool temporary = record_type(type) && ((argument.kind == V_NAME && next == '{') ||
+                argument.kind == V_UNSAFE || (option_type(type) && !option_type(value.type)));
+            if (!args[i].writable && !temporary && !(record_type(type) && value.reference_result))
                 cf_die(at, "V: mut argument must be a mutable variable or a struct reference returned by a call");
             args[i] = mutable_argument(p, args[i]);
         } else if (function && array_type(type) &&
