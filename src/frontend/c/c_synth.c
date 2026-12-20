@@ -2484,6 +2484,7 @@ static bool cf_init_is_tls(uint32_t offset) {
 
 static void synth_program_pass(bool check_overflow, bool generated_source) {
     s_par_site_count = 0;
+    if (g_cf.par_threads) memset(s_par_summary, 0, sizeof(s_par_summary));
     s_in_par_synth = false;
     s_par_body = NULL;
     s_check_overflow = check_overflow;

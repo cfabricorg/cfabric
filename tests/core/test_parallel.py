@@ -8,6 +8,7 @@ must be rejected with a diagnostic rather than silently raced.
 """
 import os
 import platform
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -219,6 +220,33 @@ int main(void) {
             parallel = run(['--parallel=4', path])
             check(body + ': identical bytes', serial.returncode == parallel.returncode == 0
                   and len(serial.stdout.split()) == 65536 and serial.stdout == parallel.stdout)
+
+        for body in ('set(&a[i]);', 'a[i]=read_shared(i);', 'a[i]=hidden(i);'):
+            with open(path, 'w') as f:
+                f.write('int shared[4096]; void set(int *p){p[1]=7;}'
+                        'int read_shared(int i){return shared[i-1];}'
+                        'int hidden(int i){shared[0]+=i;return i;}'
+                        'void work(int *a,int n){for(int i=1;i<n;i++){' + body +
+                        '}} int main(void){return 0;}')
+            nl = run(['--parallel', '--netlist', path])
+            check(body + ': unproven helper stays serial', nl.returncode == 0 and
+                  'IP Core: __cf_par_' not in nl.stderr, nl.stderr[:200])
+
+        bench = runpy.run_path(os.path.join(ROOT, 'bench', 'benchmark_parallel.py'))
+        render = dict(bench['kernels']())['Raytracer 320x200 (f64)']
+        with open(path, 'w') as f:
+            f.write('#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n'
+                    '#include <math.h>\n' + render +
+                    'int main(void){printf("%llu",(unsigned long long)bench_kernel(1));return 0;}')
+        nl = run(['--parallel', '--netlist', path])
+        check('raytracer benchmark: outlined', nl.returncode == 0 and
+              'IP Core: __cf_par_' in nl.stderr, nl.stderr[:200])
+        serial = run([path])
+        for jobs in (1, 2, 4, 8):
+            result = run([f'--parallel={jobs}', path])
+            check(f'raytracer checksum at {jobs} threads',
+                  result.returncode == serial.returncode == 0 and
+                  result.stdout == serial.stdout and bool(serial.stdout))
 
     # 6. Spatial unroll (--par-unroll=N): N independent lanes in one pass, plus a
     #    serial tail for trip counts that are not a multiple of N.

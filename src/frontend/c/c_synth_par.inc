@@ -45,7 +45,7 @@ typedef struct {
     ParCap *array;
     CfAffineBinding facts[CF_PAR_MAX_CAPS + 9];
     uint32_t nfacts;
-    bool rejected;
+    bool rejected, fresh;
     uint32_t ctx_size;
     int32_t  red_cap;
     uint8_t  red_op;          /* OP_ADD / OP_XOR / OP_OR */
@@ -245,45 +245,93 @@ static void par_ctx_store(uint16_t ctxp, uint32_t off, CType ty, uint16_t val) {
     emit_node(OP_MEM_ST, fl, MEM_AUX(mk, 0), ctxp, WIRE_NONE, val, (int32_t)off);
 }
 
-/* Is this already-synthesized core safe to call from a parallel region?
- * Forward-declared callees have no nodes yet: not provable, so rejected.
- * Recursion is handled co-inductively (assume pure on a back edge), matching
- * the greatest-fixpoint demotion in cf_opt_validate_parallel() -- otherwise a
- * self-recursive pure function like the raytracer's shade() is misclassified. */
-static bool par_core_pure_rec(int cid, int depth, uint8_t *seen) {
-    if (cid < 0 || (uint32_t)cid >= g_cf.core_count || depth > 16) return false;
-    if (seen[cid]) return true;                          /* back edge: assume pure */
-    seen[cid] = 1;
-    IPCore *c = &g_cf.cores[cid];
-    if (!c->is_defined) return false;
-    if (strncmp(c->name, "__cf_par_", 9) == 0) return false;
-    if (c->end_node <= c->start_node) return false;      /* not synthesized yet */
-    for (uint32_t i = c->start_node; i < c->end_node; i++) {
-        const Node *n = &g_cf.nodes[i];
-        if ((cf_memory_access(n).effects & CF_MEM_WRITE) && cf_par_addr_shared(n->in0, 0)) return false;
-        if (n->op == OP_EXTERN_CALL &&
-            (n->imm < 0 || (uint32_t)n->imm >= g_cf.extern_count ||
-             !cf_par_extern_pure(g_cf.externs[n->imm].name))) return false;
-        if ((n->op == OP_CORE_CALL || n->op == OP_CORE_TAIL) &&
-            !par_core_pure_rec(n->imm, depth + 1, seen)) return false;
+/* A pointer parameter is private only when every incoming edge supplies a
+ * stack address. Match the complete source argument list, failing closed on
+ * hidden arguments, indirect calls and ABI expansions. */
+static bool par_private_args(uint32_t call, const IPCore *callee) {
+    if (g_cf.nodes[call].aux != callee->num_params) return false;
+    for (int p = callee->num_params - 1; p >= 0; p--) {
+        while (call && g_cf.nodes[call-1].op == OP_FFLOP_WR) call--;
+        if (!call) return false;
+        const Node *arg = &g_cf.nodes[--call];
+        if (arg->op != OP_ARG) return false;
+        CType t = g_cf.param_types[callee->param_offset + p];
+        if ((t.ptr_depth || t.is_array) &&
+            (arg->in0 >= call || g_cf.nodes[arg->in0].op != OP_STACK_ADDR)) return false;
     }
     return true;
 }
 
-static bool par_core_pure(int cid) {
-    static uint8_t seen[MAX_CORES];
-    memset(seen, 0, sizeof(seen));
-    return par_core_pure_rec(cid, 0, seen);
+static bool par_safe_extern(int id) {
+    if (id < 0 || (uint32_t)id >= g_cf.extern_count) return false;
+    const char *name = g_cf.externs[id].name;
+    return cf_par_extern_pure(name) && strncmp(name, "mem", 3) && strncmp(name, "str", 3);
 }
 
-/* Every core the body calls must already be provably pure. */
-/* A call in the loop body that hands a global object (array, its address, or a
- * value read from one) to a callee may let that callee write shared memory.
- * Doom-style helpers are the common case: `assign_in(CAND, i, bit)` is "pure"
- * by par_core_pure because it only stores through its pointer parameter, yet
- * every parallel iteration would race on the global CAND.  Without
- * interprocedural alias analysis the safe rule is that no call in an outlined
- * body receives a global. */
+/* Summarize the reachable graph once per root. Every call edge is checked
+ * even on recursion. Only the complete root result can be cached. */
+enum { PAR_SHARED_READ = 1, PAR_PRIVATE_WRITE = 2, PAR_UNSAFE = 4, PAR_KNOWN = 8 };
+static uint8_t s_par_summary[MAX_CORES];
+static uint8_t par_effects_rec(int cid, int depth, uint8_t *seen) {
+    if (cid < 0 || (uint32_t)cid >= g_cf.core_count || depth > 16) return PAR_UNSAFE;
+    if (seen[cid]) return 0;
+    seen[cid] = 1;
+    const IPCore *c = &g_cf.cores[cid];
+    if (!c->is_defined || c->end_node <= c->start_node ||
+        !strncmp(c->name, "__cf_par_", 9)) return PAR_UNSAFE;
+    uint8_t effects = 0;
+    for (uint32_t i = c->start_node; i < c->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        CfMemoryAccess m = cf_memory_access(n);
+        if (m.effects & (CF_MEM_ORDERED | CF_MEM_UNKNOWN)) return PAR_UNSAFE;
+        if (n->op == OP_FFLOP_WR && (uint32_t)n->imm < c->num_params &&
+            g_cf.param_types[c->param_offset + n->imm].ptr_depth) return PAR_UNSAFE;
+        if (m.effects & CF_MEM_WRITE) {
+            if (n->in0 >= i) return PAR_UNSAFE;
+            const Node *base = &g_cf.nodes[n->in0];
+            if (base->op != OP_STACK_ADDR &&
+                (base->op != OP_FFLOP_RD || (uint32_t)base->imm >= c->num_params ||
+                 !g_cf.param_types[c->param_offset + base->imm].ptr_depth)) return PAR_UNSAFE;
+            effects |= PAR_PRIVATE_WRITE;
+        }
+        if ((m.effects & CF_MEM_READ) && (n->in0 >= i || g_cf.nodes[n->in0].op != OP_STACK_ADDR))
+            effects |= PAR_SHARED_READ;
+        if (n->op == OP_EXTERN_CALL && !par_safe_extern(n->imm)) return PAR_UNSAFE;
+        if (n->op == OP_CORE_CALL || n->op == OP_CORE_TAIL) {
+            if ((uint32_t)n->imm >= g_cf.core_count ||
+                !par_private_args(i, &g_cf.cores[n->imm])) return PAR_UNSAFE;
+            effects |= par_effects_rec(n->imm, depth + 1, seen);
+        }
+    }
+    return effects;
+}
+
+static uint8_t par_summary(int cid) {
+    if ((uint32_t)cid >= g_cf.core_count) return PAR_UNSAFE;
+    if (s_par_summary[cid]) return s_par_summary[cid];
+    static uint8_t seen[MAX_CORES];
+    memset(seen, 0, g_cf.core_count);
+    uint8_t result = par_effects_rec(cid, 0, seen);
+    if (!(result & PAR_UNSAFE)) s_par_summary[cid] = result | PAR_KNOWN;
+    return result;
+}
+
+/* A helper can read globals while writing an image only if there was no
+ * opportunity to publish the allocation before entering the region. */
+static bool par_fresh_allocation(uint16_t w) {
+    if (w >= g_cf.node_count) return false;
+    const Node *n = &g_cf.nodes[w];
+    if (n->op != OP_EXTERN_CALL || (uint32_t)n->imm >= g_cf.extern_count) return false;
+    const char *name = g_cf.externs[n->imm].name;
+    if (strcmp(name, "malloc") && strcmp(name, "calloc")) return false;
+    for (uint32_t i = w+1; i < g_cf.node_count; i++) {
+        const Node *u = &g_cf.nodes[i];
+        if (u->in0 == w || u->in1 == w || u->in2 == w) return false;
+    }
+    return true;
+}
+
 static bool par_body_passes_shared(uint32_t s, uint32_t e) {
     for (uint32_t p = s; p + 1 < e; p++) {
         if (g_cf.tokens[p].kind != TOK_IDENT) continue;
@@ -312,7 +360,7 @@ static bool par_body_callees_pure(uint32_t s, uint32_t e) {
         CfStr nm = tok_name(&g_cf.tokens[p]);
         int cid = cf_synth_find_symbol(SYM_CORE, nm);
         if (cid < 0) continue;                           /* extern: filtered earlier */
-        if (!par_core_pure(cid)) return false;
+        if (par_summary(cid) & PAR_UNSAFE) return false;
     }
     return true;
 }
@@ -350,7 +398,7 @@ static void par_inner_range(uint16_t slot, uint32_t first, int64_t start, int64_
 }
 
 static bool par_prove_window(const ParSite *ps, uint32_t first, uint32_t end) {
-    if (!ps->array) return true;
+
     if (ps->init_c < 0 || ps->init_c > INT32_MAX || ps->step_c > INT32_MAX) return false;
     int64_t limit = ps->bound_is_const ? ps->bound_c : INT32_MAX;
     if (limit > INT32_MAX || limit <= ps->init_c) return false;
@@ -362,16 +410,23 @@ static bool par_prove_window(const ParSite *ps, uint32_t first, uint32_t end) {
         if (n->flags & FLAG_DEAD) continue;
         CfMemoryAccess m = cf_memory_access(n);
         if (m.effects & (CF_MEM_ORDERED | CF_MEM_UNKNOWN)) return false;
+        if (n->op == OP_EXTERN_CALL && !par_safe_extern(n->imm)) return false;
+        if (n->op == OP_CORE_CALL || n->op == OP_CORE_TAIL) {
+            uint8_t effects = par_summary(n->imm);
+            if ((effects & PAR_UNSAFE) || !par_private_args(i, &g_cf.cores[n->imm])) return false;
+            if (ps->array && !ps->fresh && (effects & PAR_SHARED_READ)) return false;
+        }
         if (!(m.effects & (CF_MEM_READ | CF_MEM_WRITE))) continue;
         if (n->in0 >= i) return false;
         const Node *base = &g_cf.nodes[n->in0];
         if (base->op == OP_STACK_ADDR) continue;
-        if (base->op != OP_FFLOP_RD || base->imm != ps->array->slot) return false;
+        if (!ps->array && !(m.effects & CF_MEM_WRITE)) continue;
+        if (!ps->array || base->op != OP_FFLOP_RD || base->imm != ps->array->slot) return false;
         CfAffine a;
         if (!cf_affine_bytes(&env, n, &a) ||
             !cf_access_window_add(&window, a, (m.effects & CF_MEM_WRITE) != 0)) return false;
     }
-    return window.seen && cf_access_window_disjoint(&window, ps->step_c);
+    return !ps->array || (window.seen && cf_access_window_disjoint(&window, ps->step_c));
 }
 
 /* Reject derived pointers and multiple possibly overlapping bases before
@@ -398,17 +453,19 @@ static bool par_candidate_accesses(ParSite *ps) {
             int global = cf_synth_find_symbol(SYM_GLOBAL, name);
             int ext = cf_synth_find_symbol(SYM_EXTERN, name);
             if (global >= 0 && (array || g_cf.globals[global].type.ptr_depth)) return false;
-            if (ext >= 0 && (array || g_cf.externs[ext].is_var)) return false;
+            if (ext >= 0 && g_cf.externs[ext].is_var) return false;
         }
         if (!array) continue;
         if (t[p].kind == TOK_ARROW) return false;
         /* Permit bit masks such as (x + y) & 31, never &array[i]. */
-        if (t[p].kind == TOK_AMP && (p + 1 >= end || t[p + 1].kind != TOK_INT)) return false;
+        if (t[p].kind == TOK_AMP && (p + 1 >= end || t[p + 1].kind != TOK_INT)) {
+            if (p + 1 >= end || t[p+1].kind != TOK_IDENT ||
+                cf_synth_find_local(tok_name(&t[p+1])) >= 0 ||
+                tok_is_ident_eq(&t[p+1], array->name)) return false;
+        }
         if (t[p].kind != TOK_IDENT) continue;
         if (tok_is_ident_eq(&t[p], array->name)) {
             if (p + 1 >= end || t[p + 1].kind != TOK_LBRACK) return false;
-        } else if (p + 1 < end && t[p + 1].kind == TOK_LPAREN) {
-            return false;
         }
     }
     return true;
@@ -537,6 +594,7 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
             c->known = true;
         }
         uint16_t w = read_flop(lv->slot);
+        if (c == ps->array) ps->fresh = par_fresh_allocation(w);
         par_ctx_store(ctxp, c->ctx_off, c->type, w);
     }
 
