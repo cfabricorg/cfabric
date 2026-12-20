@@ -46,6 +46,7 @@ static void save_span(ResetSpan span) {
 void cf_link_reset_globals(void) {
     for (size_t i = 0; i < cf_link_result->span_count; i++)
         memset(g_cf.data_arena + cf_link_result->spans[i].offset, 0, cf_link_result->spans[i].size);
+    cf_reset_tls(g_cf.data_arena, cf_link_data_end());
 }
 
 /* One TU's contribution to the link, in absolute slab / arena offsets. */
@@ -630,6 +631,10 @@ int cf_link_files(const char *const *paths, int n,
                   const char *const *inc_dirs, int n_inc,
                   const char *const *defs, int n_defs, int emit_only) {
     cf_diagnostic_begin(CF_DIAG_LINK, NULL);
+    /* Retire the last image, including a partially linked failed build.
+     * Its string pool can overlap the next image's zero-initialized data. */
+    if (g_cf.data_arena && cf_link_data_end())
+        memset(g_cf.data_arena, 0, cf_link_data_end());
     s_collect_spans = true;
     int rc = cf_link_sources(CF_LANG_AUTO, paths, n, inc_dirs, n_inc, defs, n_defs, emit_only);
     s_collect_spans = false;

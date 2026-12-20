@@ -84,6 +84,16 @@ def test_linked_data():
     assert (first(), second()) == (6, 99)
     lib.cf_reset_globals()
     assert (first(), second()) == (0, 97)
+    assert link('int x=17; int main(void){return x;}') == 0
+    assert fn(lib.cf_link_entry())() == 17
+    assert link('int x; int main(void){return x;}') == 0
+    assert fn(lib.cf_link_entry())() == 0
+    assert link('__thread int t=3; int main(void){return ++t;}') == 0
+    assert fn(lib.cf_link_entry())() == 4
+    slot = lib.cf_link_get_fn(b't')
+    lib.cf_reset_globals()
+    assert lib.cf_link_get_fn(b't') == slot
+    assert fn(lib.cf_link_entry())() == 1
 
 
 def test_options():

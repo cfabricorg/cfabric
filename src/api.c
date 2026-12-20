@@ -324,7 +324,7 @@ void cf_reset_globals(void) {
             if (!global->runtime_state)
                 memset(g_cf.jit_unit_data + global->data_off, 0, global->byte_size);
         }
-        return;
+        cf_reset_tls(g_cf.jit_unit_data, g_cf.data_used);
     }
 }
 

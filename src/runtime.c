@@ -47,6 +47,7 @@ CFState g_cf;
 typedef struct JitTlsBlock {
     struct JitTlsBlock *next;
     uint8_t *image;
+    size_t size;
     uint8_t block[];
 } JitTlsBlock;
 
@@ -78,6 +79,16 @@ void cf_retire_tls(uint8_t *base, size_t size) {
             free(entry);
         }
     }
+    pthread_mutex_unlock(&tls_lock);
+}
+
+/* Refresh existing copies without changing addresses held by the host. */
+void cf_reset_tls(uint8_t *base, size_t size) {
+    pthread_mutex_lock(&tls_lock);
+    for (JitThread *t = s_threads; t; t = t->next)
+        for (JitTlsBlock *b = t->blocks; b; b = b->next)
+            if ((uintptr_t)b->image - (uintptr_t)base < size)
+                memcpy(b->block, b->image, b->size);
     pthread_mutex_unlock(&tls_lock);
 }
 
@@ -127,6 +138,7 @@ uint8_t *cf_jit_tls_addr(uint8_t *unit, uint32_t offset, uint32_t size) {
             pthread_mutex_unlock(&tls_lock);
             cf_die(0, "cannot allocate thread-local data");
         }
+        entry->size = size;
         entry->image = image;
         memcpy(entry->block, image, size);
         entry->next = s_thread->blocks;
