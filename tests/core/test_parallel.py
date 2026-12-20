@@ -379,6 +379,13 @@ int main(void) {
                    'int main(void){f(buf,4096);printf("%d",buf[262143]);return 0;}',
                    '4158' if off == 64 else '0', 'stride=256' if off == 64 else 'overlapping')
 
+    for index, verdict in [('y>3?3:y', 'runtime alias check'), ('x>3?3:y', 'serial')]:
+        check_loop('void f(int *a,int *b,int *idx,int n){for(int i=0;i<n;i++){int x=idx[i];'
+                   'int y=x<0?0:x;int z='+index+';a[i]=b[z];}}'
+                   'int out[5],src[4]={1,2,3,4},q[5]={-1,0,2,3,4};'
+                   'int main(void){f(out,src,q,5);printf("%d%d%d%d%d",out[0],out[1],out[2],'
+                   'out[3],out[4]);return 0;}', '11344', verdict)
+
     test_alias_dispatch()
 
     # 6. Spatial unroll (--par-unroll=N): N independent lanes in one pass, plus a

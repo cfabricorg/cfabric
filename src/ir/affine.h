@@ -62,6 +62,23 @@ static inline uint16_t cf_affine_definition(const CfAffineEnv *e, uint16_t rd) {
     return value;
 }
 
+/* Recognize the signed select x < k ? k : x (or its upper-bound
+ * counterpart). The compared value must be the exact unselected wire. */
+static inline bool cf_clamp_arm(const CfAffineEnv *e, uint16_t w, uint8_t cc, int32_t *k) {
+    const Node *n = &e->nodes[w];
+    if (n->op != OP_MUX || n->in2 >= w || n->in0 >= w || n->in1 >= w) return false;
+    const Node *cmp = &e->nodes[n->in2], *v = &e->nodes[n->in0];
+    if (cmp->op != OP_CMP || cmp->aux != cc || cmp->in0 != n->in1 || cmp->in1 >= w ||
+        v->op != OP_CONST || (v->flags & FLAG_FLOAT) || (uint32_t)v->imm >= e->constant_count)
+        return false;
+    const Node *rhs = &e->nodes[cmp->in1];
+    int64_t bound = e->constants[v->imm];
+    if (rhs->op != OP_CONST || (uint32_t)rhs->imm >= e->constant_count ||
+        e->constants[rhs->imm] != bound || bound < INT32_MIN || bound > INT32_MAX) return false;
+    *k = (int32_t)bound;
+    return true;
+}
+
 /* Bound total visits as well as depth for expressions with shared operands. */
 static inline bool cf_affine_eval(const CfAffineEnv *e, uint16_t w, unsigned *budget,
                                   CfAffine *out) {
@@ -85,6 +102,16 @@ static inline bool cf_affine_eval(const CfAffineEnv *e, uint16_t w, unsigned *bu
         return cf_affine_eval(e, cf_affine_definition(e, w), budget, out);
     }
     CfAffine a, b;
+    if (n->op == OP_MUX) {
+        int32_t lo, hi;
+        if ((cf_clamp_arm(e, w, CC_GT, &hi) && cf_clamp_arm(e, n->in1, CC_LT, &lo)) ||
+            (cf_clamp_arm(e, w, CC_LT, &lo) && cf_clamp_arm(e, n->in1, CC_GT, &hi)))
+            return cf_affine_set(out, 0, lo, hi);
+        return false;
+    }
+    if (n->op == OP_AND && n->in1 < w && e->nodes[n->in1].op == OP_CONST &&
+        cf_affine_eval(e, n->in1, budget, &b))
+        return cf_affine_set(out, 0, 0, b.hi);
     if (n->in0 >= w || !cf_affine_eval(e, n->in0, budget, &a)) return false;
     switch (n->op) {
     case OP_COPY: *out = a; return true;
