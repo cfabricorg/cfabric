@@ -71,10 +71,10 @@ fn main() {
 ### A generic method value on a pointer receiver fails on both backends
 
 Proposed fix [vlang/v#35363](https://github.com/vlang/v/pull/35363)
-passes the Clang reproducer. With the initial patches from
-[vlang/v#35344](https://github.com/vlang/v/pull/35344) and
-[vlang/v#35364](https://github.com/vlang/v/pull/35364) applied as well,
-the generic example still exited with status 138 on ARM64.
+passes the Clang reproducer. ARM64 also prints `[3, 3]` with the native
+method binding changes from [vlang/v#35344](https://github.com/vlang/v/pull/35344)
+and [vlang/v#35364](https://github.com/vlang/v/pull/35364) through
+`5e1bc185b0`. Before that last change the combined build exited with status 138.
 
 CFabric prints `[3, 3]`. V generates the C expression `box->items[v_int]`,
 which Clang rejects because `Box` has no field named `items` and `v_int`
