@@ -160,6 +160,96 @@ impl CfString {
     }
 }
 
+/// Shared reference-counted heap value (native-only; rejected under --verilog).
+pub struct CfRc<T> {
+    count_ptr: *mut usize,
+    val_ptr: *mut T,
+}
+
+impl<T> CfRc<T> {
+    pub fn new(val: T) -> CfRc<T> {
+        let c_raw: *mut u8 = alloc::alloc::alloc_bytes(core::mem::size_of::<usize>());
+        let c_ptr: *mut usize = c_raw as *mut usize;
+        let v_raw: *mut u8 = alloc::alloc::alloc_bytes(core::mem::size_of::<T>());
+        let v_ptr: *mut T = v_raw as *mut T;
+        unsafe {
+            *c_ptr = 1;
+            *v_ptr = val;
+        }
+        Self { count_ptr: c_ptr, val_ptr: v_ptr }
+    }
+
+    pub fn clone_rc(&self) -> CfRc<T> {
+        unsafe {
+            *self.count_ptr = *self.count_ptr + 1;
+        }
+        Self { count_ptr: self.count_ptr, val_ptr: self.val_ptr }
+    }
+
+    pub fn strong_count(&self) -> usize {
+        unsafe {
+            return *self.count_ptr;
+        }
+    }
+
+    pub fn get(&self) -> T {
+        unsafe {
+            return *self.val_ptr;
+        }
+    }
+
+    pub fn set(&self, val: T) {
+        unsafe {
+            *self.val_ptr = val;
+        }
+    }
+
+    pub fn drop(&mut self) {
+        unsafe {
+            let next: usize = *self.count_ptr - 1;
+            *self.count_ptr = next;
+            if next == 0 {
+                alloc::alloc::dealloc_bytes(self.val_ptr as *mut u8);
+                alloc::alloc::dealloc_bytes(self.count_ptr as *mut u8);
+            }
+        }
+    }
+}
+
+/// Runtime-checked interior-mutable cell (0 = free, >0 = shared borrows, -1 = exclusive).
+pub struct CfRefCell<T> {
+    state: i32,
+    val: T,
+}
+
+impl<T> CfRefCell<T> {
+    pub fn new(val: T) -> CfRefCell<T> {
+        Self { state: 0, val: val }
+    }
+
+    pub fn borrow(&mut self) -> T {
+        assert!(self.state >= 0, "RefCell already mutably borrowed");
+        self.state = self.state + 1;
+        self.val
+    }
+
+    pub fn release(&mut self) {
+        assert!(self.state > 0, "RefCell not borrowed");
+        self.state = self.state - 1;
+    }
+
+    pub fn borrow_mut_set(&mut self, val: T) {
+        assert!(self.state == 0, "RefCell already borrowed");
+        self.state = -1;
+        self.val = val;
+        self.state = 0;
+    }
+
+    pub fn borrow_count(&self) -> i32 {
+        self.state
+    }
+}
+
 #[test]
 fn test_cf_box_roundtrip() {
     let mut b: CfBox<i32> = CfBox::<i32>::new(10);
@@ -201,4 +291,37 @@ fn test_cf_string_push_bytes() {
     assert!(s.byte_at(2).is_none());
     s.clear();
     assert!(s.is_empty());
+}
+
+#[test]
+fn test_cf_rc_refcount_and_sharing() {
+    let r1: CfRc<i32> = CfRc::<i32>::new(10);
+    assert_eq!(r1.strong_count(), 1);
+    assert_eq!(r1.get(), 10);
+    let r2: CfRc<i32> = r1.clone_rc();
+    assert_eq!(r1.strong_count(), 2);
+    assert_eq!(r2.strong_count(), 2);
+    r2.set(99);
+    assert_eq!(r1.get(), 99);
+}
+
+#[test]
+fn test_cf_refcell_borrow_and_mutate() {
+    let mut cell: CfRefCell<i32> = CfRefCell::<i32>::new(7);
+    assert_eq!(cell.borrow_count(), 0);
+    let v1: i32 = cell.borrow();
+    assert_eq!(v1, 7);
+    assert_eq!(cell.borrow_count(), 1);
+    cell.release();
+    assert_eq!(cell.borrow_count(), 0);
+    cell.borrow_mut_set(42);
+    assert_eq!(cell.borrow(), 42);
+}
+
+#[test]
+#[should_panic]
+fn test_cf_refcell_conflict_panics() {
+    let mut cell: CfRefCell<i32> = CfRefCell::<i32>::new(1);
+    let _v: i32 = cell.borrow();
+    cell.borrow_mut_set(2);
 }
