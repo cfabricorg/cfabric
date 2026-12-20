@@ -3529,7 +3529,20 @@ fn (mut w Worker) task(arg string) string {
     return w.name + '!'
 }
 
+fn twice[T](x T) T { return x + x }
+
 fn main() {
+    base := 40
+    add := fn [base] (n int) int { return base + n }
+    first := spawn add(2)
+    second := spawn fn [base] () int { return base + 3 }()
+    third := spawn twice[int](22)
+    assert first.wait() == 42
+    assert second.wait() == 43
+    assert third.wait() == 44
+    ops := {'add': add}
+    indexed := unsafe { spawn ops['add'](5) }
+    assert indexed.wait() == 45
     mut trees := {'root': make_tree()}
     mut tree := Tree{}
     populate(&tree.children)

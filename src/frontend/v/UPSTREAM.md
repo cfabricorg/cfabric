@@ -428,6 +428,32 @@ fn main() {
 }
 ```
 
+## Spawning callbacks on V `cab2e7f328`
+
+Both V backends print `42`, `43` and `44`. CFabric previously rejected
+the local callback, inline closure and generic function as spawn targets.
+It now accepts all three and returns the same results.
+
+```v
+fn twice[T](x T) T {
+	return x + x
+}
+fn main() {
+	base := 40
+	add := fn [base] (n int) int {
+		return base + n
+	}
+	a := spawn add(2)
+	b := spawn fn [base] () int {
+		return base + 3
+	}()
+	c := spawn twice[int](22)
+	println(a.wait())
+	println(b.wait())
+	println(c.wait())
+}
+```
+
 ## Floating-point closure captures on V `cab2e7f328`
 
 The C and ARM64 backends both print `1.25`. CFabric previously crashed

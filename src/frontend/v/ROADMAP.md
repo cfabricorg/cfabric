@@ -559,6 +559,9 @@ timeout. Blocking sends and multi-channel waits require buffered channels.
 `ChanState`. A successful `try_pop` assigns the received value, including
 queued values from a closed channel.
 On macOS and Linux, a standalone `spawn fn_name(args)` detaches the worker.
+Workers can call generic functions, anonymous functions, local callbacks
+and callbacks selected from arrays or maps. Each worker receives its own
+copy of the callable, including its closure context pointer.
 Shared locals, struct fields and parameters use application-owned storage and pthread
 read/write locks. Explicit `lock` and `rlock` blocks and expressions acquire
 multiple locks in address order and release them on control-flow exits.
