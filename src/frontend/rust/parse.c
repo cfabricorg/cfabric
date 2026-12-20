@@ -2649,9 +2649,26 @@ static RsExpr *parse_let_pat_path(RsParser *p, const char **out_bind, size_t *ou
     size_t member_len = 0;
     for (;;) {
         if (cur(p)->kind != RS_TOK_COLONCOLON) {
-            if (base.count < 2)
+            if (base.count < 2) {
+                const char *pn = NULL;
+                size_t pl = 0;
+                if ((first.text_len == 4 && memcmp(first.text, "Some", 4) == 0) ||
+                    (first.text_len == 4 && memcmp(first.text, "None", 4) == 0)) {
+                    pn = "Option"; pl = 6;
+                } else if ((first.text_len == 2 && memcmp(first.text, "Ok", 2) == 0) ||
+                           (first.text_len == 3 && memcmp(first.text, "Err", 3) == 0)) {
+                    pn = "Result"; pl = 6;
+                }
+                if (pn) {
+                    tname = pn;
+                    tlen = pl;
+                    member_name = first.text;
+                    member_len = first.text_len;
+                    break;
+                }
                 cf_micro_diag_error_at(first.span.line, first.span.col,
                                        "expected '::' in enum pattern");
+            }
             member_name = base.segs[base.count - 1];
             member_len = base.lens[base.count - 1];
             base.count--;
