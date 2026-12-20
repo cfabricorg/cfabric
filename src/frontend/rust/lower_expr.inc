@@ -384,6 +384,7 @@ static Value call_fn_value(Lower *l, int fid, Type ret, Wire *argv, unsigned n) 
 #define ITER_OFF_POS 16
 #define ITER_OFF_FLAGS 24
 #define ITER_OFF_SECOND 32
+#define ITER_OFF_DESC 40
 #define ITER_OFF_STATE 64
 #define ITER_OFF_CAPS 128
 #define ITER_CAP_STRIDE 16
@@ -525,6 +526,86 @@ static Value iter_invoke(Lower *l, int fid, Type ret, Wire *argv, unsigned n) {
 }
 
 static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base);
+
+static Value iter_convert_option(Lower *l, Value src, int dst_eid) {
+    if (src.type.id == dst_eid) return src;
+    const RsEnumDef *sed = &l->mod->enums[src.type.id];
+    const RsEnumDef *ded = &l->mod->enums[dst_eid];
+    int ssome = rs_find_enum_variant(sed, "Some", 4);
+    int dsome = rs_find_enum_variant(ded, "Some", 4);
+    int snone = rs_find_enum_variant(sed, "None", 4);
+    int dnone = rs_find_enum_variant(ded, "None", 4);
+    Type dt = type(RS_TY_ENUM, dst_eid);
+    Wire dest = frame(l, dt);
+    unsigned empty = label(), have = label(), done = label();
+    branch(OP_BRNZ, cmp(CC_EQ, tag(l, src), num(ssome)), have);
+    store(scalar(RS_TY_I32), dest, 0, num(dnone));
+    (void)snone;
+    jump(done);
+    mark(have);
+    store(scalar(RS_TY_I32), dest, 0, num(dsome));
+    Value sp = payload(l, src, ssome);
+    Type dpt = variant_type(&ded->variants[dsome]);
+    Value dp;
+    if (record(l, dpt) && record(l, sp.type)) {
+        Layout dl = layout(l, dpt);
+        Layout sl = layout(l, sp.type);
+        Wire dst_addr = frame(l, dpt);
+        if (dl.size == sl.size) copy_bytes(dst_addr, sp.w, dl.size);
+        else put(l, dst_addr, 0, convert(l, dpt, sp));
+        dp = value(dpt, dst_addr);
+    } else {
+        dp = convert(l, dpt, sp);
+    }
+    put(l, dest, layout(l, dt).offsets[0], dp);
+    jump(done);
+    mark(done);
+    return value(dt, dest);
+}
+
+static bool iter_def_is_concrete(const RsModule *mod, int id) {
+    if (id < 0 || (size_t)id >= mod->iter_count) return false;
+    const RsIterDef *d = &mod->iters[id];
+    switch (d->kind) {
+    case RS_ITER_CHAR_INDICES:
+    case RS_ITER_ONCE:
+        return true;
+    case RS_ITER_MAP:
+    case RS_ITER_FILTER_MAP:
+    case RS_ITER_SCAN:
+        return iter_def_is_concrete(mod, d->base1);
+    case RS_ITER_CHAIN:
+        return iter_def_is_concrete(mod, d->base1) &&
+               iter_def_is_concrete(mod, d->base2);
+    default:
+        return false;
+    }
+}
+
+static bool iter_item_compatible(Lower *l, const RsIterDef *a, const RsIterDef *b) {
+    if (a->item_type == b->item_type && a->item_sid == b->item_sid) return true;
+    Type ta = type(a->item_type, a->item_sid);
+    Type tb = type(b->item_type, b->item_sid);
+    if (record(l, ta) != record(l, tb) || pair(ta) != pair(tb)) return false;
+    Layout la = layout(l, ta), lb = layout(l, tb);
+    if (la.size != lb.size) return false;
+    if (a->item_type == RS_TY_TUPLE && b->item_type == RS_TY_TUPLE &&
+        a->item_sid >= 0 && b->item_sid >= 0 &&
+        (size_t)a->item_sid < l->mod->tuple_count &&
+        (size_t)b->item_sid < l->mod->tuple_count) {
+        const RsTupleDef *ta_d = &l->mod->tuples[a->item_sid];
+        const RsTupleDef *tb_d = &l->mod->tuples[b->item_sid];
+        if (ta_d->count != tb_d->count) return false;
+        for (size_t i = 0; i < ta_d->count; i++) {
+            Type fa = type(ta_d->types[i], ta_d->struct_ids[i]);
+            Type fb = type(tb_d->types[i], tb_d->struct_ids[i]);
+            if (record(l, fa) != record(l, fb) || pair(fa) != pair(fb) ||
+                layout(l, fa).size != layout(l, fb).size)
+                return false;
+        }
+    }
+    return true;
+}
 
 static Value iter_call_stateful(Lower *l, const RsIterDef *def, Wire iter_base,
                                 Value item, bool has_item) {
@@ -713,6 +794,21 @@ static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base) {
         Type it = type(def->item_type, def->item_sid);
         Value item = iter_load_value(l, iter_base, ITER_OFF_STATE, it);
         ITER_SET(iter_option(l, def->option_enum, true, item));
+    } else if (def->kind == RS_ITER_ABSTRACT) {
+        Wire desc = load(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_DESC), 0);
+        for (size_t di = 0; di < l->mod->iter_count; di++) {
+            if ((int)di == iter_def_id ||
+                !iter_def_is_concrete(l->mod, (int)di) ||
+                !iter_item_compatible(l, &l->mod->iters[di], def))
+                continue;
+            unsigned next = label();
+            branch(OP_BRZ, cmp(CC_EQ, desc, num((uint64_t)di + 1)), next);
+            Value n = iter_next_option(l, (int)di, iter_base);
+            Value conv = iter_convert_option(l, n, def->option_enum);
+            ITER_SET(conv);
+            mark(next);
+        }
+        ITER_SET(iter_option(l, def->option_enum, false, unit()));
     } else {
         cf_micro_diag_error_at(l->span.line, l->span.col,
                                "iterator has no concrete runtime implementation");
@@ -810,6 +906,7 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
     Wire dest = frame(l, rt);
     /* Trap-like default is never reached; every adapter below fills state. */
     store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0, num((uint64_t)def_id + 1));
     if (def->kind == RS_ITER_MAP || def->kind == RS_ITER_FILTER_MAP) {
         store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, recv.w);
         iter_store_captures(l, def->fn_idx, dest);
@@ -837,6 +934,8 @@ static Value iter_once(Lower *l, const RsExpr *e) {
     const RsIterDef *def = &l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1];
     Wire dest = frame(l, rt);
     store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
+    int did = l->mod->structs[e->struct_id].iter_def - 1;
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0, num((uint64_t)did + 1));
     Value val = expression(l, e->u.call.args.items[0]);
     Type it = type(def->item_type, def->item_sid);
     iter_store_value(l, dest, ITER_OFF_STATE, it, convert(l, it, val));
@@ -846,6 +945,8 @@ static Value iter_once(Lower *l, const RsExpr *e) {
 static Value iter_char_indices(Lower *l, const RsExpr *e, Value recv) {
     Type rt = type(RS_TY_STRUCT, e->struct_id);
     Wire dest = frame(l, rt);
+    int did = l->mod->structs[e->struct_id].iter_def - 1;
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0, num((uint64_t)did + 1));
     store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, recv.w);
     store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, recv.hi);
     store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_POS), 0, num(0));

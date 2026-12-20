@@ -2569,11 +2569,14 @@ def test_impl_iterator_2d_tables_and_matches_alternation():
             let a = it.next().unwrap();
             let b = it.next().unwrap();
             let mut once_it = once(5);
-            println!("{} {} {} {} {} {}", TABLE[1][2], f(E::A, E::A), f(E::A, E::B),
-                a.0, b.0, once_it.next().unwrap());
+            let mut mapped = compile_iter_param(letters(b"AB"));
+            let m0 = mapped.next().unwrap();
+            let m1 = mapped.next().unwrap();
+            println!("{} {} {} {} {} {} {} {}", TABLE[1][2], f(E::A, E::A), f(E::A, E::B),
+                a.0, b.0, once_it.next().unwrap(), m0.1, m1.1);
             0
         }
-    """, expect_out="6 11 10 0 1 5")
+    """, expect_out="6 11 10 0 1 5 66 67")
 
 
 def test_generic_trait_impl_and_box_from_raw():
