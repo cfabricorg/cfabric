@@ -230,6 +230,10 @@ static uint32_t arm64_fp_cc(uint8_t cc) {
     case CC_LE: return 0x9; /* LS */
     case CC_GT: return 0xC; /* GT */
     case CC_GE: return 0xA; /* GE */
+    case CC_NGT: return 0xD; /* LE: ordered <= or unordered */
+    case CC_NGE: return 0xB; /* LT: ordered < or unordered */
+    case CC_NLT: return 0x5; /* PL: ordered >= or unordered */
+    case CC_NLE: return 0x8; /* HI: ordered > or unordered */
     default:    return 0x1;
     }
 }
@@ -1118,6 +1122,10 @@ static uint8_t arm64_swap_cc(uint8_t cc) {
     case CC_LE: return CC_GE;
     case CC_GT: return CC_LT;
     case CC_GE: return CC_LE;
+    case CC_NGT: return CC_NLT;
+    case CC_NGE: return CC_NLE;
+    case CC_NLT: return CC_NGT;
+    case CC_NLE: return CC_NGE;
     default:    return cc;
     }
 }

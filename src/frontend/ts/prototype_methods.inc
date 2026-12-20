@@ -96,7 +96,8 @@ static TsValue base_constructor_call(TsParser *p, TsToken name, uint32_t base) {
     expect(p, '(', "'(' after call");
     expect(p, TS_THIS, "'this' before base arguments");
     if (p->lex.token.kind != ')') expect(p, ',', "',' before base arguments");
-    TsValue instance = {TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, p->locals[0].slot), p->locals[0].class_id};
+    TsValue instance = {.type = TS_TYPE_ANY, .wire = read_slot(p, TS_TYPE_ANY, p->locals[0].slot),
+                        .class_id = p->locals[0].class_id};
     invoke_constructor(p, name, instance, base);
     return ts_value(TY_VOID, WIRE_NONE);
 }

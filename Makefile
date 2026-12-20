@@ -200,7 +200,7 @@ endif
         test-windows test-macho test-elf-vm test-bsd-vm clean-bsd-vm clean-elf-vm test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
         test-dos32 test-dos32-dosbox test-console-images gb-dos dos32-mandelbrot dos32-mandelbrot-run \
         golden golden-check bench bench-rv64 bench-wasm bench-wasm-cfabric \
-        bench-examples bench-compile bench-par bench-doom bench-gpu bench-gpu-examples bench-gpu-batch bench-gpu-compile profile-gpu-compile specialize-gpu-compile bench-cpu-gpu-parallel bench-cpu-gpu-parallel-hip bench-gpu-kernels bench-gpu-all-kernels bench-cpu-gpu-matrix bench-pi-digits \
+        bench-examples bench-compile bench-ts bench-par bench-doom bench-gpu bench-gpu-examples bench-gpu-batch bench-gpu-compile profile-gpu-compile specialize-gpu-compile bench-cpu-gpu-parallel bench-cpu-gpu-parallel-hip bench-gpu-kernels bench-gpu-all-kernels bench-cpu-gpu-matrix bench-pi-digits \
         demo-tigr demo-tigr-window demo-tigr-cocoa demo-tigr-pong \
         demo-juggler demo-juggler-ham demo-gameboy demo-gameboy-wasm \
         demo-gameboy-web demo-gameboy-web-serve fpga-mosaic netlist-graph \
@@ -1031,6 +1031,9 @@ bench-examples: all
 
 bench-compile: all
 	python3 bench/compile_matrix.py
+
+bench-ts: all
+	python3 bench/ts/matrix.py --out bench/ts/results.txt
 
 # Doom (82 TUs) compile-time / code-size row.  Needs a doomgeneric checkout.
 #   make bench-doom DOOM_SRC=/path/to/doomgeneric

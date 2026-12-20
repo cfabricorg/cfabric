@@ -1,12 +1,26 @@
 /* File registration, function bodies, module initializers and native entry point. */
 static CfStr class_name(uint32_t id);
 
+/* Generated module initializers can stay unboxed unless their own source
+ * range contains a closure that may capture a mutable local. */
+static bool initializer_range_closures(const char *from, const char *to) {
+    if (!from || !to || to <= from) return false;
+    for (const char *s = from; s + 1 < to; s++) {
+        if (s[0] == '=' && s[1] == '>') return true;
+        if (s + 8 <= to && !memcmp(s, "function", 8) &&
+            (s == from || !name_start(s[-1])) && !name_start(s[8]))
+            return true;
+    }
+    return false;
+}
+
 static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, bool internal, int replace) {
     if (!internal && find_extern(name.text) >= 0)
         ts_die(name.line, "function '%.*s' conflicts with a native symbol", CF_STR_FMT(name.text));
 
     CfStr names[TS_MAX_PARAMS];
     CType params[TS_MAX_PARAMS];
+    uint8_t elems[TS_MAX_PARAMS] = {0};
     uint8_t count;
     uint32_t first_default = default_count;
     bool rest = false;
@@ -15,15 +29,17 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     if (!constructor) type_parameters(p, true);
     uint16_t properties = 0;
     uint8_t result = parse_signature(p, name, names, params, &count, false, false, &rest,
-                                     constructor ? &properties : NULL);
+                                     constructor ? &properties : NULL, elems);
     if (replace < 0 && g_cf.core_count >= MAX_CORES)
         ts_die(name.line, "too many functions");
     if (class_id) {
         if (count == TS_MAX_PARAMS) ts_die(name.line, "too many method parameters");
         memmove(names + 1, names, count * sizeof(*names));
         memmove(params + 1, params, count * sizeof(*params));
+        memmove(elems + 1, elems, count * sizeof(*elems));
         names[0] = CF_STR_LIT("this");
         params[0] = abi_type(TS_TYPE_ANY);
+        elems[0] = TY_VOID;
         count++;
         if (constructor) result = TY_VOID;
     }
@@ -55,6 +71,7 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
                                  .receiver_class = class_id,
                                  .rest = rest, .parameter_properties = properties,
                                  .required = (uint8_t)(count - rest - (default_count - first_default))};
+    if (count) memcpy(functions[id].param_elems, elems, count);
     p->saw_arguments = p->saw_receiver = p->saw_await = p->saw_closure = false;
     p->capture_names = 0;
     p->saw_write = false;
@@ -192,6 +209,7 @@ static void bind_js_arguments(TsParser *p, const TsFunction *fn) {
             arg = apply_default(p, arg, defaults[fn->first_default+i-fn->required], args);
         args[i] = coerce(p, p->lex.token.line, type, arg);
         add_local(p, (TsToken){name, TS_NAME, p->lex.token.line}, type, false);
+        p->locals[p->local_count - 1].elem_type = fn->param_elems[i];
         write_slot(p, args[i], p->locals[p->local_count-1].slot);
     }
 }
@@ -230,6 +248,7 @@ static void lower_function(TsParser *p, uint32_t id) {
         CfStr name = g_cf.body_params[core->body_param_offset + i].name;
         uint8_t type = g_cf.param_types[core->param_offset + i].base;
         add_local(p, (TsToken){name, TS_NAME, p->lex.token.line}, type, false);
+        p->locals[p->local_count - 1].elem_type = functions[id].param_elems[i];
         if (i == 0 && functions[id].class_id) {
             p->locals[0].class_id = functions[id].receiver_class;
             p->locals[0].read_only = true;
@@ -326,7 +345,8 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
     enum TsBindingKind kind = is_enum ? TS_ENUM_OBJECT : writable ? TS_MUTABLE : TS_GLOBAL;
     TsBinding *binding = bind_name(p, name, kind, id, exported);
     binding->deferred = empty && type == TY_VOID;
-    initializers[initializer_count++] = (TsInitializer){
+    uint32_t init_index = initializer_count++;
+    initializers[init_index] = (TsInitializer){
         .lex = p->lex, .file = p->file, .global = (int)id, .type = type, .is_enum = is_enum, .empty = empty,
     };
     if (empty) return end_declarator(p, name);
@@ -339,6 +359,8 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
     p->syntax_only = true;
     syntax_expr(p, 1);
     p->syntax_only = false;
+    initializers[init_index].closures = initializer_range_closures(
+        initializers[init_index].lex.token.text.ptr, p->lex.token.text.ptr);
     return end_declarator(p, name);
 }
 
@@ -465,7 +487,8 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
                                      kind == TS_FOR || kind == TS_WHILE || kind == TS_SWITCH ||
                                      kind == TS_TRY || kind == TS_THROW || kind == TS_STRING || kind == '{' ||
                                      kind == TS_NEW || kind == TS_IMPORT || kind == TS_VOID || kind == TS_AWAIT || kind == '(' || kind == '[')) {
-                initializers[initializer_count++] = (TsInitializer){.lex = p->lex, .file = file, .global = -1};
+                uint32_t init_index = initializer_count++;
+                initializers[init_index] = (TsInitializer){.lex = p->lex, .file = file, .global = -1};
                 if (kind == TS_CONSOLE) {
                     console_log_start(p);
                     skip_to_closing(p, '(', ')');
@@ -476,6 +499,8 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
                     syntax_statement(p);
                     p->syntax_only = false;
                 }
+                initializers[init_index].closures = initializer_range_closures(
+                    initializers[init_index].lex.token.text.ptr, p->lex.token.text.ptr);
             } else {
                 ts_die(p->lex.token.line, "unsupported top-level token '%.*s'",
                        CF_STR_FMT(p->lex.token.text));
@@ -622,6 +647,7 @@ static void lower_initializers(TsParser *p) {
             if (g_cf.node_count >= MAX_NODES / 3 || p->core->num_locals > MAX_LOCALS / 2)
                 finish_initializers(p, groups, &count);
             p->lex = init.lex;
+            p->has_closures = init.closures;
             if (init.global < 0) {
                 statement(p);
             } else if (init.prototype_of) {

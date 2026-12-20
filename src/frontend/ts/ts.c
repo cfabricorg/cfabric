@@ -58,7 +58,8 @@ enum {
  * compact stack slots for small C parameters once those registers fill up. */
 enum { TS_MAX_PARAMS = 16 };
 enum { TS_TYPE_STRING = TY_U16, TS_TYPE_ANY = TY_U64, TS_TYPE_BIGINT = TY_U32,
-       TS_TYPE_PARTS = TY_I8, TS_TYPE_HANDLE = TY_U8, TS_TYPE_CONCAT = 255 };
+       TS_TYPE_PARTS = TY_I8, TS_TYPE_HANDLE = TY_U8, TS_TYPE_CONCAT = 255,
+       TS_TYPE_NUM_RHS = 254 };
 
 typedef struct {
     CfStr text;
@@ -89,6 +90,7 @@ typedef struct {
     uint64_t capture_names;
     uint32_t original_params, original_names;
     uint8_t original_count;
+    uint8_t param_elems[TS_MAX_PARAMS];
     uint32_t wrapper, mutable_slot;
 } TsFunction;
 
@@ -105,6 +107,7 @@ typedef struct {
 
 typedef struct {
     uint8_t type;
+    uint8_t elem_type; /* Known array element type, TY_VOID when unknown. */
     uint16_t wire;
     uint32_t class_id; /* Known instance type, zero for other boxed values. */
 } TsValue;
@@ -122,6 +125,7 @@ typedef struct {
     CfStr name;
     uint16_t slot;
     uint8_t type;
+    uint8_t elem_type;
     bool read_only;
     uint32_t class_id;
     bool cell;
@@ -190,6 +194,7 @@ typedef struct {
     uint32_t prototype_of; /* nonzero for shared class data */
     TsToken key;
     bool read_only;
+    bool closures; /* source range contains an arrow or function expression */
 } TsInitializer;
 
 static TsFile files[TS_MAX_FILES];

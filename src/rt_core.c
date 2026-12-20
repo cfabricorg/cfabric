@@ -292,73 +292,202 @@ typedef struct {
     size_t n;
 } CoreSlice;
 
-/* Locate a function definition `name(...) { ... }` in a bounded source slice.
- * Returns its body (including the outer braces) so a dependency walk can scan
- * only functions actually reachable from the selected capability roots. */
-static bool core_def_slice(const char *src, size_t srclen, const char *name,
-                           const char **body, size_t *body_len) {
-    size_t nn = strlen(name);
-    if (!src || !name || !nn) return false;
-    for (size_t at = 0; at + nn <= srclen; at++) {
-        if (memcmp(src + at, name, nn) != 0) continue;
-        if (at > 0 && core_ident_char(src[at - 1])) continue;
-        if (at + nn < srclen && core_ident_char(src[at + nn])) continue;
-        size_t q = at + nn;
-        while (q < srclen && isspace((unsigned char)src[q])) q++;
-        if (q >= srclen || src[q] != '(') continue;
-        int depth = 0;
-        for (; q < srclen; q++) {
-            if (src[q] == '(') depth++;
-            else if (src[q] == ')' && --depth == 0) { q++; break; }
+typedef struct {
+    const char *name;
+    size_t name_len;
+    const char *body;
+    size_t body_len;
+} CoreDef;
+
+typedef struct {
+    CoreDef *defs;
+    size_t count;
+    size_t cap;
+    int *slots;
+    size_t slot_cap;
+} CoreDefIndex;
+
+static uint32_t core_name_hash(const char *name, size_t len) {
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < len; i++) {
+        hash ^= (unsigned char)name[i];
+        hash *= 16777619u;
+    }
+    return hash;
+}
+
+static const CoreDef *core_index_find(const CoreDefIndex *index,
+                                      const char *name, size_t len) {
+    if (!index || !index->slot_cap || !name || !len) return NULL;
+    size_t mask = index->slot_cap - 1;
+    size_t slot = core_name_hash(name, len) & mask;
+    for (;;) {
+        int entry = index->slots[slot];
+        if (entry < 0) return NULL;
+        const CoreDef *def = &index->defs[entry];
+        if (def->name_len == len && memcmp(def->name, name, len) == 0)
+            return def;
+        slot = (slot + 1) & mask;
+    }
+}
+
+static void core_index_rehash(CoreDefIndex *index, size_t capacity) {
+    if (capacity < 64) capacity = 64;
+    while (capacity < index->count * 2) capacity *= 2;
+    int *slots = malloc(capacity * sizeof(*slots));
+    if (!slots) cf_die(0, "out of memory indexing CORE runtime");
+    for (size_t i = 0; i < capacity; i++) slots[i] = -1;
+    size_t mask = capacity - 1;
+    for (size_t i = 0; i < index->count; i++) {
+        const CoreDef *def = &index->defs[i];
+        size_t slot = core_name_hash(def->name, def->name_len) & mask;
+        while (slots[slot] >= 0) slot = (slot + 1) & mask;
+        slots[slot] = (int)i;
+    }
+    free(index->slots);
+    index->slots = slots;
+    index->slot_cap = capacity;
+}
+
+static void core_index_add(CoreDefIndex *index, const char *name, size_t name_len,
+                           const char *body, size_t body_len) {
+    if (core_index_find(index, name, name_len)) return; /* first definition wins */
+    if (index->count == index->cap) {
+        size_t cap = index->cap ? index->cap * 2 : 16;
+        CoreDef *defs = realloc(index->defs, cap * sizeof(*defs));
+        if (!defs) cf_die(0, "out of memory indexing CORE runtime");
+        index->defs = defs;
+        index->cap = cap;
+    }
+    CoreDef *def = &index->defs[index->count];
+    def->name = name;
+    def->name_len = name_len;
+    def->body = body;
+    def->body_len = body_len;
+    index->count++;
+    if (!index->slot_cap || index->count * 2 > index->slot_cap) {
+        core_index_rehash(index, index->slot_cap ? index->slot_cap * 2 : 64);
+    } else {
+        size_t mask = index->slot_cap - 1;
+        size_t slot = core_name_hash(name, name_len) & mask;
+        while (index->slots[slot] >= 0) slot = (slot + 1) & mask;
+        index->slots[slot] = (int)(index->count - 1);
+    }
+}
+
+static void core_index_clear(CoreDefIndex *index) {
+    free(index->defs);
+    free(index->slots);
+    memset(index, 0, sizeof(*index));
+}
+
+/* Parse `(...) { ... }` after an identifier and return the braced body.
+ * The body scan keeps the same quote/comment handling as the old linear
+ * core_def_slice() search. */
+static bool core_parse_def_at(const char *src, size_t srclen, size_t q,
+                              const char **body, size_t *body_len) {
+    while (q < srclen && isspace((unsigned char)src[q])) q++;
+    if (q >= srclen || src[q] != '(') return false;
+    int depth = 0;
+    for (; q < srclen; q++) {
+        if (src[q] == '(') depth++;
+        else if (src[q] == ')' && --depth == 0) { q++; break; }
+    }
+    while (q < srclen && isspace((unsigned char)src[q])) q++;
+    if (q >= srclen || src[q] != '{') return false;
+    size_t open = q;
+    int brace = 0;
+    char quote = 0;
+    for (; q < srclen; q++) {
+        char c = src[q];
+        if (quote) {
+            if (c == '\\' && q + 1 < srclen) { q++; continue; }
+            if (c == quote) quote = 0;
+            continue;
         }
-        while (q < srclen && isspace((unsigned char)src[q])) q++;
-        if (q >= srclen || src[q] != '{') continue;
-        size_t open = q;
-        int brace = 0;
-        char quote = 0;
-        for (; q < srclen; q++) {
-            char c = src[q];
-            if (quote) {
-                if (c == '\\' && q + 1 < srclen) { q++; continue; }
-                if (c == quote) quote = 0;
+        if (c == '"' || c == '\'') { quote = c; continue; }
+        if (c == '/' && q + 1 < srclen) {
+            if (src[q + 1] == '/') {
+                q += 2;
+                while (q < srclen && src[q] != '\n') q++;
+                if (q < srclen) q--;
                 continue;
             }
-            if (c == '"' || c == '\'') { quote = c; continue; }
-            if (c == '/' && q + 1 < srclen) {
-                if (src[q + 1] == '/') {
-                    q += 2;
-                    while (q < srclen && src[q] != '\n') q++;
-                    if (q < srclen) q--;
-                    continue;
-                }
-                if (src[q + 1] == '*') {
-                    q += 2;
-                    while (q + 1 < srclen && !(src[q] == '*' && src[q + 1] == '/')) q++;
-                    if (q + 1 < srclen) q++;
-                    continue;
-                }
-            }
-            if (c == '{') brace++;
-            else if (c == '}' && --brace == 0) {
-                if (body) *body = src + open;
-                if (body_len) *body_len = (size_t)(q - open + 1);
-                return true;
+            if (src[q + 1] == '*') {
+                q += 2;
+                while (q + 1 < srclen && !(src[q] == '*' && src[q + 1] == '/')) q++;
+                if (q + 1 < srclen) q++;
+                continue;
             }
         }
-        return false;
+        if (c == '{') brace++;
+        else if (c == '}' && --brace == 0) {
+            if (body) *body = src + open;
+            if (body_len) *body_len = (size_t)(q - open + 1);
+            return true;
+        }
     }
     return false;
 }
 
-static bool core_source_defines(const char *src, const char *name) {
-    return src && core_def_slice(src, strlen(src), name, NULL, NULL);
+/* Index every function definition in one catalog source once, so dependency
+ * queries no longer rescan the whole text with memcmp per byte. */
+static void core_index_build(CoreDefIndex *index, const char *src) {
+    memset(index, 0, sizeof(*index));
+    if (!src) return;
+    size_t srclen = strlen(src);
+    size_t at = 0;
+    while (at < srclen) {
+        unsigned char c = (unsigned char)src[at];
+        if (!(isalpha(c) || c == '_')) { at++; continue; }
+        if (at > 0 && core_ident_char(src[at - 1])) { at++; continue; }
+        size_t start = at;
+        while (at < srclen && core_ident_char(src[at])) at++;
+        size_t name_len = at - start;
+        if (name_len > 0 && name_len + 1 < CF_IDENT_SIZE) {
+            const char *body = NULL;
+            size_t body_len = 0;
+            if (core_parse_def_at(src, srclen, at, &body, &body_len)) {
+                core_index_add(index, src + start, name_len, body, body_len);
+                at = (size_t)(body + body_len - src);
+            }
+        }
+    }
 }
 
 char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbols) {
     if (group < 0 || group >= CF_RT_GROUP_COUNT || nsymbols <= 0) return NULL;
     const char *selected_sources[CF_RT_CAP_COUNT];
+    int selected_index[CF_RT_CAP_COUNT];
     int nselected = 0;
     const char *prelude = cf_rt_cap_group_prelude(group);
+
+    const char *group_sources[CF_RT_CAP_COUNT];
+    CoreDefIndex group_index[CF_RT_CAP_COUNT];
+    int cap_slot[CF_RT_CAP_COUNT];
+    int ngroupsrc = 0;
+    memset(group_index, 0, sizeof group_index);
+    for (int i = 0; i < CF_RT_CAP_COUNT; i++) cap_slot[i] = -1;
+    for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
+        CfRtCap cap = (CfRtCap)i;
+        if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE ||
+            cf_rt_cap_group(cap) != group) continue;
+        const char *src = cf_rt_cap_source(cap);
+        if (!src) continue;
+        int slot = -1;
+        for (int k = 0; k < ngroupsrc; k++) {
+            if (group_sources[k] == src) { slot = k; break; }
+        }
+        if (slot < 0) {
+            slot = ngroupsrc++;
+            group_sources[slot] = src;
+            core_index_build(&group_index[slot], src);
+        }
+        cap_slot[i] = slot;
+    }
+    CoreDefIndex prelude_index;
+    memset(&prelude_index, 0, sizeof prelude_index);
+    if (prelude) core_index_build(&prelude_index, prelude);
 
 #define CORE_SELECT_CAP(cap_) do { \
         const char *_src = cf_rt_cap_source((CfRtCap)(cap_)); \
@@ -366,22 +495,31 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
         bool _dup = false; \
         for (int _k = 0; _k < nselected; _k++) \
             if (selected_sources[_k] == _src) { _dup = true; break; } \
-        if (!_dup) selected_sources[nselected++] = _src; \
+        if (!_dup) { \
+            selected_sources[nselected] = _src; \
+            selected_index[nselected++] = cap_slot[(cap_)]; \
+        } \
     } while (0)
 
     /* Roots: capability sources defining a name the program referenced. */
     for (int si = 0; si < nsymbols; si++) {
         const char *name = symbols[si];
         if (!name || !name[0]) continue;
+        size_t name_len = strlen(name);
         for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
             CfRtCap cap = (CfRtCap)i;
             if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE ||
                 cf_rt_cap_group(cap) != group) continue;
-            const char *src = cf_rt_cap_source(cap);
-            if (core_source_defines(src, name)) CORE_SELECT_CAP(i);
+            if (cap_slot[i] < 0) continue;
+            if (core_index_find(&group_index[cap_slot[i]], name, name_len))
+                CORE_SELECT_CAP(i);
         }
     }
-    if (nselected == 0) return NULL;
+    if (nselected == 0) {
+        for (int k = 0; k < ngroupsrc; k++) core_index_clear(&group_index[k]);
+        core_index_clear(&prelude_index);
+        return NULL;
+    }
 
     /* Walk reachable function bodies rather than every declaration in the
      * shared prelude: prelude helpers call optional capabilities (for example
@@ -410,7 +548,6 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
         }
         queue[qtail++] = (CoreSlice){ selected_sources[i], strlen(selected_sources[i]) };
     }
-    size_t prelude_len = prelude ? strlen(prelude) : 0;
     while (qhead < qtail) {
         CoreSlice slice = queue[qhead++];
         for (int pi = 0; pi < nprefixes; pi++) {
@@ -428,9 +565,8 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
                 name[nn] = '\0';
                 off += nn - 1;
                 if (prelude) {
-                    const char *body = NULL;
-                    size_t blen = 0;
-                    if (core_def_slice(prelude, prelude_len, name, &body, &blen)) {
+                    const CoreDef *def = core_index_find(&prelude_index, name, nn);
+                    if (def) {
                         bool seen = false;
                         for (int k = 0; k < nseen_prelude; k++)
                             if (!strcmp(seen_prelude[k], name)) { seen = true; break; }
@@ -441,20 +577,24 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
                                 queue = realloc(queue, qcap * sizeof(*queue));
                                 if (!queue) cf_die(0, "out of memory walking CORE dependencies");
                             }
-                            queue[qtail++] = (CoreSlice){ body, blen };
+                            queue[qtail++] = (CoreSlice){ def->body, def->body_len };
                         }
                         continue;
                     }
                 }
                 bool covered = false;
                 for (int k = 0; k < nselected; k++)
-                    if (core_source_defines(selected_sources[k], name)) { covered = true; break; }
+                    if (core_index_find(&group_index[selected_index[k]], name, nn)) {
+                        covered = true;
+                        break;
+                    }
                 if (covered) continue;
                 for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
                     CfRtCap cap = (CfRtCap)i;
                     if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE ||
                         cf_rt_cap_group(cap) != group) continue;
-                    if (core_source_defines(cf_rt_cap_source(cap), name)) {
+                    if (cap_slot[i] < 0) continue;
+                    if (core_index_find(&group_index[cap_slot[i]], name, nn)) {
                         int before = nselected;
                         CORE_SELECT_CAP(i);
                         if (nselected > before) {
@@ -475,6 +615,8 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
     free(queue);
     free(seen_prelude);
 #undef CORE_SELECT_CAP
+    for (int k = 0; k < ngroupsrc; k++) core_index_clear(&group_index[k]);
+    core_index_clear(&prelude_index);
 
     char *text = malloc(RT_CORE_SOURCE_MAX);
     if (!text) cf_die(0, "cannot allocate CORE runtime source");

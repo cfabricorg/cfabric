@@ -334,17 +334,25 @@ static TsValue emit_parts(TsParser *p, uint32_t count, bool log) {
     uint32_t bytes = count * sizeof(CfTsStringPart);
     if (bytes > p->core->local_mem_bytes) p->core->local_mem_bytes = bytes;
     uint16_t base = emit(p, OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, 0);
+    uint64_t borrowed_mask = 0;
     for (uint32_t i = 0; i < count; i++) {
         TsValue part = concat_parts[i];
+        if (i < 64 && part.type == TS_TYPE_STRING &&
+            cancel_local_retain(p, &part, false))
+            borrowed_mask |= UINT64_C(1) << i;
         int32_t at = (int32_t)(i * sizeof(CfTsStringPart));
         uint16_t kind = constant(p, FLAG_NONNEG, (int64_t)runtime_part_kind(part));
         store_part_word(p, base, at + offsetof(CfTsStringPart, kind), kind, false);
         store_part_word(p, base, at + offsetof(CfTsStringPart, value), part.wire, part.type == TY_F64);
+        concat_parts[i] = part;
     }
     TsValue args[] = {ts_value(TS_TYPE_PARTS, base), ts_value(TY_I64, constant(p, FLAG_NONNEG, count))};
     CfStr name = log ? CF_STR_LIT("__cf_ts_log_parts") : CF_STR_LIT("__cf_ts_join_parts");
     TsValue result = runtime_call(p, name, log ? TY_VOID : TS_TYPE_STRING, args, 2);
-    for (uint32_t i = count; i > 0; i--) release_value(p, concat_parts[i - 1]);
+    for (uint32_t i = count; i > 0; i--) {
+        if (i - 1 < 64 && (borrowed_mask & (UINT64_C(1) << (i - 1)))) continue;
+        release_value(p, concat_parts[i - 1]);
+    }
     return result;
 }
 
@@ -377,7 +385,7 @@ static TsValue arithmetic(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) 
     rhs = coerce(p, token.line, TY_F64, rhs);
     if (token.kind == '%' || token.kind == TS_POWER) {
         TsValue args[] = {lhs, rhs};
-        CfStr helper = token.kind == '%' ? CF_STR_LIT("fmod") : CF_STR_LIT("pow");
+        CfStr helper = token.kind == '%' ? CF_STR_LIT("__cf_ts_remainder") : CF_STR_LIT("pow");
         return runtime_call(p, helper, TY_F64, args, 2);
     }
     uint8_t kind = token.kind == '+' ? OP_FADD : token.kind == '-' ? OP_FSUB :
@@ -469,7 +477,15 @@ static TsValue expression_for(TsParser *p, int min_precedence, uint8_t expected)
             continue;
         }
 
-        TsValue rhs = expression(p, right_precedence(prec, first.kind, tok.line));
+        uint8_t rhs_expected = TY_VOID;
+        if (lhs.type == TY_F64 &&
+            (tok.kind == '+' || tok.kind == '-' || tok.kind == '*' || tok.kind == '/' ||
+             tok.kind == '%' || tok.kind == TS_POWER ||
+             tok.kind == '<' || tok.kind == '>' || tok.kind == TS_LE || tok.kind == TS_GE ||
+             tok.kind == '|' || tok.kind == '&' || tok.kind == '^' ||
+             tok.kind == TS_SHL || tok.kind == TS_SHR || tok.kind == TS_USHR))
+            rhs_expected = TS_TYPE_NUM_RHS;
+        TsValue rhs = expression_for(p, right_precedence(prec, first.kind, tok.line), rhs_expected);
         if (tok.kind == TS_LOOSE_EQ || tok.kind == TS_LOOSE_NE) {
             TsValue args[] = {coerce(p, tok.line, TS_TYPE_ANY, lhs), coerce(p, tok.line, TS_TYPE_ANY, rhs)};
             lhs = call_builtin(p, CF_STR_LIT("__cf_ts_loose_equal"), TY_BOOL, args, 2);

@@ -178,7 +178,8 @@ static TsValue super_call(TsParser *p, TsToken token, bool statement) {
     if (take(p, '(')) {
         if (!statement || !p->needs_super || p->callback)
             ts_die(token.line, "super() must initialize a derived constructor exactly once");
-        TsValue instance = {TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, p->locals[0].slot), p->locals[0].class_id};
+        TsValue instance = {.type = TS_TYPE_ANY, .wire = read_slot(p, TS_TYPE_ANY, p->locals[0].slot),
+                            .class_id = p->locals[0].class_id};
         invoke_constructor(p, token, instance, base);
         p->needs_super = false;
         initialize_fields(p, instance, p->method_class);

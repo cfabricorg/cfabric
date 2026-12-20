@@ -7,14 +7,7 @@ literals would add a transcription risk with no upside. The generator copies the
 file and applies the two edits that compiling without headers or a locale makes
 necessary:
 
-  - `strtod_l(text, NULL, locale)` with a `newlocale` C locale becomes plain
-    `strtod(text, 0)`. This runtime never calls `setlocale`, and the JSON corpus
-    pins the spellings (`1.25e-2`, `5e-324`, `1e+21`) that a comma decimal
-    separator would change.
   - the `__APPLE__` xlocale block goes with the other includes.
-
-Both substitutions assert their source text, so a reshape of ts_json.c fails the
-generator instead of silently producing a unit that differs from the file.
 
 Usage: python3 tools/gen_ts_json_unit.py > src/ir/ts_json_unit.inc
 """
@@ -24,35 +17,12 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "src/frontend/ts/ts_json.c"
 
-LOCALE_BLOCK = """\
-    if (!p->locale) {
-        p->locale = newlocale(LC_NUMERIC_MASK, "C", NULL);
-        if (!p->locale) cf_ts_runtime_error("JSON.parse: cannot create C numeric locale");
-    }
-    double number = strtod_l(text, NULL, p->locale);
-"""
-
-LOCALE_REPLACEMENT = """\
-    double number = strtod(text, 0);
-"""
-
-
 def c_string(text):
     return "".join('"%s\\n"\n' % line.replace("\\", "\\\\").replace('"', '\\"')
                    for line in text.splitlines())
 
 
 def transform(text):
-    def replace(old, new, what):
-        if old not in text:
-            sys.exit(f"gen_ts_json_unit: {what} not found in ts_json.c; "
-                     "review the generator before regenerating")
-        return text.replace(old, new, 1)
-
-    text = replace(LOCALE_BLOCK, LOCALE_REPLACEMENT, "the locale parse block")
-    text = replace("    locale_t locale;\n", "    void *locale;\n", "the locale field")
-    text = replace("    if (p.locale) freelocale(p.locale);\n", "", "the freelocale call")
-
     out = []
     skipping = False
     for line in text.splitlines():

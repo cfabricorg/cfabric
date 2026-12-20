@@ -105,6 +105,16 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
             : coerce(p, method.line, TY_F64, expression(p, 1));
         helper = CF_STR_LIT("__cf_ts_flat");
         result = TS_TYPE_ANY;
+    } else if ((receiver.type == TS_TYPE_STRING || receiver.type == TS_TYPE_CONCAT) &&
+               cf_str_eq(method.text, CF_STR_LIT("indexOf"))) {
+        TsValue needle = expression(p, 1);
+        bool typed = needle.type == TS_TYPE_STRING || needle.type == TS_TYPE_CONCAT;
+        args[0] = coerce(p, method.line, typed ? TS_TYPE_STRING : TS_TYPE_ANY, receiver);
+        args[count++] = coerce(p, method.line, typed ? TS_TYPE_STRING : TS_TYPE_ANY, needle);
+        args[count++] = take(p, ',') && p->lex.token.kind != ')'
+            ? coerce(p, method.line, TY_F64, expression(p, 1)) : number_value(p, 0);
+        helper = typed ? CF_STR_LIT("__cf_ts_string_index_of") : CF_STR_LIT("__cf_ts_index_of");
+        result = TY_F64;
     } else if (receiver.type == TS_TYPE_ANY && cf_str_eq(method.text, CF_STR_LIT("includes"))) {
         args[0] = receiver;
         args[count++] = coerce(p, method.line, TS_TYPE_ANY, expression(p, 1));
@@ -156,7 +166,28 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
         return throwing_builtin(p, insert, TS_TYPE_ANY, args, 2);
     } else if (cf_str_eq(method.text, CF_STR_LIT("push"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
-        args[1] = argument_array(p);
+        if (p->lex.token.kind == ')' || p->lex.token.kind == TS_SPREAD) {
+            args[1] = argument_array(p);
+            return call_builtin(p, CF_STR_LIT("__cf_ts_push_items"), TY_F64, args, 2);
+        }
+        TsValue first = expression(p, 1);
+        if (take(p, ')')) {
+            /* The common push(value) avoids building a temporary argument array. */
+            if (first.type == TY_BOOL) {
+                TsValue push[] = {args[0], first};
+                return call_builtin_borrow0(p, CF_STR_LIT("__cf_ts_array_push_bool"), TY_F64, push, 2);
+            }
+            TsValue push[] = {args[0], coerce(p, method.line, TS_TYPE_ANY, first)};
+            return call_builtin_borrow0(p, CF_STR_LIT("__cf_ts_array_push"), TY_F64, push, 2);
+        }
+        TsValue items = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
+        append_array_item(p, items, first, method.line);
+        while (take(p, ',') && p->lex.token.kind != ')') {
+            if (take(p, TS_SPREAD)) copy_items(p, items, true, method.line);
+            else append_array_item(p, items, expression(p, 1), method.line);
+        }
+        expect(p, ')', "')' after push arguments");
+        args[1] = items;
         return call_builtin(p, CF_STR_LIT("__cf_ts_push_items"), TY_F64, args, 2);
     } else if (cf_str_eq(method.text, CF_STR_LIT("join"))) {
         args[0] = coerce(p, method.line, TS_TYPE_ANY, receiver);
@@ -192,7 +223,7 @@ static TsValue call_method(TsParser *p, TsValue receiver, TsToken method) {
     }
     if (count > 1 || result == TS_TYPE_ANY) take(p, ',');
     expect(p, ')', "')' after method arguments");
-    return call_builtin(p, helper, result, args, count);
+    return call_builtin_borrow0(p, helper, result, args, count);
 }
 
 /* Accessors take the same hidden receiver as methods. Consume the receiver
@@ -208,6 +239,89 @@ static TsValue call_accessor(TsParser *p, int id, TsValue receiver, TsValue valu
     for (unsigned i = 0; i < sig.count; i++) release_value(p, args[i]);
     end_throwing_call(p);
     return result;
+}
+
+/* Dense boolean element reads mirror the numeric fast path. */
+static TsValue typed_bool_get(TsParser *p, TsValue object, TsValue index) {
+    uint32_t slow = label(p), done = label(p);
+    uint16_t out = slot(p, TY_BOOL);
+    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, object.wire, WIRE_NONE,
+                        (int32_t)offsetof(CfTsAny, tag));
+    uint16_t tag_ok = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_ARRAY);
+    branch(p, OP_BRZ, tag_ok, slow);
+    uint16_t i = op(p, OP_FTOU, 0, index.wire, WIRE_NONE);
+    uint16_t back = op(p, OP_UTOF, FLAG_FLOAT, i, WIRE_NONE);
+    uint16_t integral = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, back, index.wire, 0);
+    branch(p, OP_BRZ, integral, slow);
+    uint16_t collection = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE,
+                               (int32_t)offsetof(CfTsAny, as));
+    uint16_t length = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
+                           (int32_t)offsetof(CfTsCollection, length));
+    uint16_t in_bounds = emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, length, 0);
+    branch(p, OP_BRZ, in_bounds, slow);
+    uint16_t entries = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
+                            (int32_t)offsetof(CfTsCollection, entries));
+    uint16_t twice = emit(p, OP_SHL_IMM, FLAG_PURE, 1, i, WIRE_NONE, 0);
+    uint16_t stride3 = op(p, OP_ADD, 0, i, twice);
+    uint16_t item = emit(p, OP_MEM_LD, 0, MEM_AUX(MEM_I64, 3), entries, stride3,
+                         (int32_t)offsetof(CfTsProperty, value));
+    uint16_t item_tag = emit(p, OP_MEM_LD, 0, MEM_U32, item, WIRE_NONE,
+                             (int32_t)offsetof(CfTsAny, tag));
+    uint16_t is_bool = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, item_tag, WIRE_NONE, CF_TS_BOOLEAN);
+    branch(p, OP_BRZ, is_bool, slow);
+    uint16_t boolean = emit(p, OP_MEM_LD, FLAG_BOOL, MEM_U8, item, WIRE_NONE,
+                            (int32_t)offsetof(CfTsAny, as));
+    write_slot(p, ts_value(TY_BOOL, boolean), out);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    branch(p, OP_LABEL, WIRE_NONE, slow);
+    TsValue args[] = {object, index};
+    TsValue fallback = runtime_call(p, CF_STR_LIT("__cf_ts_get_bool"), TY_BOOL, args, 2);
+    write_slot(p, fallback, out);
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    return ts_value(TY_BOOL, read_slot(p, TY_BOOL, out));
+}
+
+/* Dense numeric element reads have a short branch-free path for the
+ * common number[] case. Misses (non-arrays, fractional or exotic indices,
+ * non-number slots) fall back to the typed runtime helper for exact errors
+ * and prototype semantics. */
+static TsValue typed_number_get(TsParser *p, TsValue object, TsValue index) {
+    uint32_t slow = label(p), done = label(p);
+    uint16_t out = slot(p, TY_F64);
+    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, object.wire, WIRE_NONE,
+                        (int32_t)offsetof(CfTsAny, tag));
+    uint16_t tag_ok = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_ARRAY);
+    branch(p, OP_BRZ, tag_ok, slow);
+    uint16_t i = op(p, OP_FTOU, 0, index.wire, WIRE_NONE);
+    uint16_t back = op(p, OP_UTOF, FLAG_FLOAT, i, WIRE_NONE);
+    uint16_t integral = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, back, index.wire, 0);
+    branch(p, OP_BRZ, integral, slow);
+    uint16_t collection = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE,
+                               (int32_t)offsetof(CfTsAny, as));
+    uint16_t length = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
+                           (int32_t)offsetof(CfTsCollection, length));
+    uint16_t in_bounds = emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, length, 0);
+    branch(p, OP_BRZ, in_bounds, slow);
+    uint16_t entries = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
+                            (int32_t)offsetof(CfTsCollection, entries));
+    uint16_t twice = emit(p, OP_SHL_IMM, FLAG_PURE, 1, i, WIRE_NONE, 0);
+    uint16_t stride3 = op(p, OP_ADD, 0, i, twice);
+    uint16_t item = emit(p, OP_MEM_LD, 0, MEM_AUX(MEM_I64, 3), entries, stride3,
+                         (int32_t)offsetof(CfTsProperty, value));
+    uint16_t item_tag = emit(p, OP_MEM_LD, 0, MEM_U32, item, WIRE_NONE,
+                             (int32_t)offsetof(CfTsAny, tag));
+    uint16_t is_number = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, item_tag, WIRE_NONE, CF_TS_NUMBER);
+    branch(p, OP_BRZ, is_number, slow);
+    uint16_t number = emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_F64, item, WIRE_NONE,
+                           (int32_t)offsetof(CfTsAny, as));
+    write_slot(p, ts_value(TY_F64, number), out);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    branch(p, OP_LABEL, WIRE_NONE, slow);
+    TsValue args[] = {object, index};
+    TsValue fallback = runtime_call(p, CF_STR_LIT("__cf_ts_get_number"), TY_F64, args, 2);
+    write_slot(p, fallback, out);
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    return ts_value(TY_F64, read_slot(p, TY_F64, out));
 }
 
 static bool last_member(TsParser *p, int prefix) {
@@ -275,14 +389,55 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
                 value = call_accessor(p, getter, value, ts_value(TY_VOID, WIRE_NONE), name.line);
                 continue;
             }
+            if (!prefix && value.type == TS_TYPE_ANY &&
+                cf_str_eq(name.text, CF_STR_LIT("length")) &&
+                (expected == TY_F64 || expected == TS_TYPE_NUM_RHS)) {
+                TsValue args[] = {value, ascii_literal(p, name.text)};
+                value = runtime_call(p, CF_STR_LIT("__cf_ts_get_length_number"), TY_F64, args, 2);
+                release_value(p, args[0]);
+                continue;
+            }
             if (!prefix && (value.type == TS_TYPE_STRING || value.type == TS_TYPE_CONCAT) &&
                 cf_str_eq(name.text, CF_STR_LIT("length"))) {
-                uint16_t length = string_length(p, value);
-                value = ts_value(TY_F64, op(p, OP_UTOF, FLAG_FLOAT, length, WIRE_NONE));
+                bool slice_length = false;
+                if (value.type == TS_TYPE_STRING && value.wire >= p->core->start_node + 3 &&
+                    g_cf.nodes[value.wire].op == OP_EXTERN_CALL &&
+                    g_cf.nodes[value.wire].aux == 3 &&
+                    g_cf.nodes[value.wire - 1].op == OP_ARG &&
+                    g_cf.nodes[value.wire - 2].op == OP_ARG &&
+                    g_cf.nodes[value.wire - 3].op == OP_ARG &&
+                    cf_str_eq(cf_str_cstr(g_cf.externs[g_cf.nodes[value.wire].imm].name),
+                              CF_STR_LIT("__cf_ts_string_slice"))) {
+                    TsValue args[3] = {
+                        ts_value(TS_TYPE_STRING, g_cf.nodes[value.wire - 3].in0),
+                        ts_value(TY_F64, g_cf.nodes[value.wire - 2].in0),
+                        ts_value(TY_F64, g_cf.nodes[value.wire - 1].in0)};
+                    for (int k = 0; k < 4; k++) {
+                        Node *dead = &g_cf.nodes[value.wire - k];
+                        dead->op = OP_NOP;
+                        dead->flags = FLAG_DEAD;
+                    }
+                    value = runtime_call(p, CF_STR_LIT("__cf_ts_string_slice_length"), TY_F64, args, 3);
+                    slice_length = true;
+                }
+                if (!slice_length) {
+                    uint16_t length = string_length(p, value);
+                    value = ts_value(TY_F64, op(p, OP_UTOF, FLAG_FLOAT, length, WIRE_NONE));
+                }
                 /* Preserve dynamic property semantics unless this read
                  * directly supplies a typed number. */
                 int next = p->lex.token.kind;
-                if (expected != TY_F64 || (next != ';' && next != '}' && next != ':' && next != ','))
+                bool numeric = expected == TY_F64 || expected == TS_TYPE_NUM_RHS;
+                bool operator_next = next == '?' || next == '+' || next == '-' ||
+                               next == '*' || next == '/' || next == '%' || next == TS_POWER ||
+                               next == '&' || next == '|' || next == '^' ||
+                               next == '<' || next == '>' || next == TS_LE || next == TS_GE ||
+                               next == TS_EQ || next == TS_NE || next == TS_LOOSE_EQ || next == TS_LOOSE_NE ||
+                               next == TS_SHL || next == TS_SHR || next == TS_USHR ||
+                               next == TS_AND || next == TS_OR || next == TS_NULLISH;
+                bool operand = operator_next || next == ';' || next == '}' || next == ':' || next == ',' ||
+                               next == ')' || next == ']';
+                if (!(numeric || operator_next) || !operand)
                     value = coerce(p, name.line, TS_TYPE_ANY, value);
                 continue;
             }
@@ -296,12 +451,17 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
             break;
         }
         bool borrowed = borrow_local_read(p, &object);
-        /* A direct typed read can copy the number while the array owns
-         * its element. A comma can discard the result without checking it. */
-        if (expected == TY_F64 && key.type == TY_F64 && result == WIRE_NONE &&
-            (p->lex.token.kind == ';' || p->lex.token.kind == '}')) {
-            TsValue args[] = {object, key};
-            value = runtime_call(p, CF_STR_LIT("__cf_ts_get_number"), TY_F64, args, 2);
+        if (!borrowed) borrowed = cancel_local_retain(p, &object, false);
+        bool numeric_index = key.type == TY_F64;
+        /* A typed array element read is already unboxed; keep it in a scalar
+         * register through comparisons and arithmetic. */
+        if (result == WIRE_NONE && numeric_index && object.elem_type == TY_F64) {
+            value = typed_number_get(p, object, key);
+        } else if (result == WIRE_NONE && numeric_index && object.elem_type == TY_BOOL) {
+            value = typed_bool_get(p, object, key);
+        } else if (expected == TY_F64 && numeric_index && result == WIRE_NONE &&
+                   (p->lex.token.kind == ';' || p->lex.token.kind == '}')) {
+            value = typed_number_get(p, object, key);
         } else value = get_property(p, object, key, access.line);
         if (!borrowed) release_value(p, object);
     }

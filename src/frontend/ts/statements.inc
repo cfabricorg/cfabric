@@ -142,7 +142,8 @@ static void declaration(TsParser *p, bool loop) {
             continue;
         }
         TsToken name = name_token(p);
-        uint8_t type = take(p, ':') ? parse_type(p, false, false, false) : TY_VOID;
+        uint8_t elem = TY_VOID;
+        uint8_t type = take(p, ':') ? parse_type_elem(p, false, false, false, &elem) : TY_VOID;
         TsLocal *earlier = find_local(p, name.text);
         if (earlier && (hoisted || (js_class_file(files[p->file].path) && earlier->cell &&
                                     earlier->name.ptr == name.text.ptr))) {
@@ -171,6 +172,7 @@ static void declaration(TsParser *p, bool loop) {
             value = type == TY_VOID ? materialize(p, value) : coerce(p, name.line, type, value);
         }
         add_local(p, name, value.type, read_only);
+        p->locals[p->local_count - 1].elem_type = elem;
         p->locals[p->local_count - 1].class_id = value.class_id;
         write_slot(p, value, p->locals[p->local_count - 1].slot);
         share_local(p, &p->locals[p->local_count - 1]);
@@ -205,6 +207,57 @@ static TsValue condition(TsParser *p) {
     return value;
 }
 
+/* A condition that is a pure && chain of scalar expressions can branch on
+ * each test directly. That preserves short-circuit evaluation without
+ * materialising booleans or a branchless select for the join. Token scanning
+ * first rejects anything that needs the general expression grammar (||, ??,
+ * assignment, ternary, comma). */
+static bool condition_and_scan(TsParser *p, int stop, bool *has_and) {
+    TsLexer scan = p->lex;
+    int parens = 0, brackets = 0, braces = 0;
+    *has_and = false;
+    while (scan.token.kind) {
+        int kind = scan.token.kind;
+        if (parens == 0 && brackets == 0 && braces == 0) {
+            if (kind == stop) return true;
+            if (kind == TS_AND) *has_and = true;
+            else if (kind == TS_OR || kind == TS_NULLISH || kind == '=' ||
+                     kind == TS_COMPOUND || kind == TS_LOGICAL_ASSIGN ||
+                     kind == '?' || kind == ':' || kind == ',' ||
+                     kind == TS_ARROW || kind == TS_INC || kind == TS_DEC)
+                return false;
+        }
+        if (kind == '(') parens++;
+        else if (kind == ')' && parens) parens--;
+        else if (kind == '[') brackets++;
+        else if (kind == ']' && brackets) brackets--;
+        else if (kind == '{') braces++;
+        else if (kind == '}' && braces) braces--;
+        advance(&scan);
+    }
+    return false;
+}
+
+static void condition_and_into(TsParser *p, int stop, uint32_t false_target) {
+    TsValue test = to_condition(p, expression_for(p, 3, TY_VOID), p->lex.token.line);
+    branch(p, OP_BRZ, test.wire, false_target);
+    while (take(p, TS_AND)) {
+        test = to_condition(p, expression_for(p, 3, TY_VOID), p->lex.token.line);
+        branch(p, OP_BRZ, test.wire, false_target);
+    }
+}
+
+static void condition_into(TsParser *p, int stop, uint32_t false_target) {
+    int line = p->lex.token.line;
+    bool has_and = false;
+    if (condition_and_scan(p, stop, &has_and) && has_and) {
+        condition_and_into(p, stop, false_target);
+        return;
+    }
+    TsValue value = to_condition(p, sequence_expression(p), line);
+    branch(p, OP_BRZ, value.wire, false_target);
+}
+
 #include "iteration.inc"
 
 static void lower_loop(TsParser *p, bool counted) {
@@ -223,9 +276,13 @@ static void lower_loop(TsParser *p, bool counted) {
     TsControl loop = {.first_local = p->local_count, .step = head, .end = label(p), .outer = p->control};
     branch(p, OP_LABEL, WIRE_NONE, head);
     if (!counted || p->lex.token.kind != ';') {
-        int line = p->lex.token.line;
-        TsValue test = counted ? to_condition(p, sequence_expression(p), line) : condition(p);
-        branch(p, OP_BRZ, test.wire, loop.end);
+        if (counted) {
+            condition_into(p, ';', loop.end);
+        } else {
+            expect(p, '(', "'(' before condition");
+            condition_into(p, ')', loop.end);
+            expect(p, ')', "')' after condition");
+        }
     }
     TsLexer increment = {0};
     if (counted) {
@@ -390,9 +447,10 @@ static bool lower_statement(TsParser *p) {
         return true;
     }
     if (take(p, TS_IF)) {
-        TsValue test = condition(p);
         uint32_t otherwise = label(p);
-        branch(p, OP_BRZ, test.wire, otherwise);
+        expect(p, '(', "'(' before condition");
+        condition_into(p, ')', otherwise);
+        expect(p, ')', "')' after condition");
         bool then_returns = statement(p);
         if (!take(p, TS_ELSE)) {
             branch(p, OP_LABEL, WIRE_NONE, otherwise);

@@ -452,7 +452,13 @@ enum CondCode {
     CC_LO = 6,        /* <  (unsigned) */
     CC_LS = 7,        /* <= (unsigned) */
     CC_HI = 8,        /* >  (unsigned) */
-    CC_HS = 9         /* >= (unsigned) */
+    CC_HS = 9,        /* >= (unsigned) */
+    /* Negated ordered floating-point comparisons (unordered compares true).
+     * These are produced only where the backend can honor NaN semantics. */
+    CC_NGT = 10,      /* !(>)  */
+    CC_NGE = 11,      /* !(>=) */
+    CC_NLT = 12,      /* !(<)  */
+    CC_NLE = 13       /* !(<=) */
 };
 
 /* 128-bit SIMD Vector Lane Kinds (stored in aux of OP_V*) */

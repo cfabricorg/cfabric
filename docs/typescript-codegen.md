@@ -139,6 +139,104 @@ only. Small differences near one nanosecond are within run-to-run variation.
    body now has one load and no calls on ARM64, but `-c` still sees the
    earlier registration of the string retain helper.
 
+## Comparison with Bun
+
+[`bench/ts/matrix.py`](../bench/ts/matrix.py) (`make bench-ts`) compares CFabric
+with Bun 1.5 on ARM64 in two parts:
+
+1. The [`codegen.ts`](../bench/ts/codegen.ts) micro-probes: CFabric emits a
+   shared library called by [`codegen.c`](../bench/ts/codegen.c); Bun runs
+   [`codegen_bun.ts`](../bench/ts/codegen_bun.ts) as source and as
+   `--compile` and `--compile --aot` executables.
+2. Seven full programs in [`bench/ts/programs/`](../bench/ts/programs) covering
+   recursion, floating point, sieve/arrays, sorting, JSON, BigInt and strings.
+
+Probe values are medians of 5 process runs (each run warms up once and reports
+the median of 9 checked samples). Program build and execution values are
+medians of 3 runs; execution subtracts each mode's `examples/ts/hello.ts`
+startup baseline (CFabric 5.56 ms, Bun run 16.66 ms, Bun `--compile` 16.37 ms,
+Bun `--compile --aot` 15.54 ms). All four modes produce byte-identical output on
+all seven programs. Full raw output and the gap ranking:
+[`bench/ts/results.txt`](../bench/ts/results.txt).
+
+### Probe execution (ns per call or iteration)
+
+| Probe | Unit | **CFabric** | **Bun run** | **Bun `--compile`** | **Bun `--compile --aot`** |
+| :--- | :---: | ---: | ---: | ---: | ---: |
+| `choice` | call | 2.05 | 1.78 | 1.78 | **0.96** |
+| `branch` | call | 2.05 | 1.79 | 1.78 | **0.96** |
+| `truth` | call | 2.05 | 1.02 | 1.02 | **0.58** |
+| `textLength` | call | 2.05 | 0.51 | 0.51 | **0.07** |
+| `sumFor` | iteration | 1.54 | 0.51 | 0.51 | **0.51** |
+| `sumWhile` | iteration | 1.54 | 0.52 | 0.52 | **0.51** |
+| `sumClosure` | iteration | 1.54 | 0.61 | 0.62 | **0.51** |
+| `sumArray` | iteration | 7.49 | 1.03 | 1.03 | **0.15** |
+| `sumDynamic` | iteration | 13.14 | 0.77 | 0.77 | **0.15** |
+
+The probe library alone builds in **107 ms** (197 KB) for CFabric; Bun's probe
+artifacts are 139 MB (`--compile`) and 54 MB (`--aot`).
+
+### Program build time (ms, median of 3)
+
+| Program | **CFabric `--exe`** | Bun `--compile` | Bun `--compile --aot` |
+| :--- | ---: | ---: | ---: |
+| `bigint` | **57.51** | 108.20 | 122.30 |
+| `fib` | **55.90** | 116.49 | 117.30 |
+| `json` | **59.90** | 142.84 | 151.35 |
+| `mandelbrot` | **57.60** | 123.46 | 130.24 |
+| `primes` | **59.52** | 113.84 | 134.26 |
+| `sort` | **65.09** | 113.89 | 156.70 |
+| `strings` | **56.61** | 108.35 | 141.86 |
+
+CFabric's full-executable builds are **56–65 ms** — about 2× faster than Bun's
+0.11–0.16 s. (The previous 1.0–1.3 s figure came from `cf_rt_core_symbols_text()`
+rescanning the catalog for each runtime symbol; indexing function definitions
+once removed that bottleneck.)
+
+### Program binary size (bytes)
+
+| Program | **CFabric `--exe`** | Bun `--compile` | Bun `--compile --aot` |
+| :--- | ---: | ---: | ---: |
+| `bigint` | **172,152** | 139,496,658 | 53,452,642 |
+| `fib` | **172,136** | 139,496,658 | 53,271,010 |
+| `json` | **190,232** | 139,496,658 | 53,535,202 |
+| `mandelbrot` | **172,176** | 139,496,658 | 53,271,010 |
+| `primes` | **172,344** | 139,496,658 | 53,436,130 |
+| `sort` | **173,000** | 139,496,658 | 53,667,298 |
+| `strings` | **172,568** | 139,496,658 | 53,436,130 |
+
+CFabric executables are **172–190 KB**; Bun embeds its runtime at **53 MB**
+(`--aot`) or **139 MB** (`--compile`, ~280–810× larger).
+
+### Program execution time (ms, startup-subtracted)
+
+| Program | **CFabric** | **Bun run** | **Bun `--compile`** | **Bun `--compile --aot`** |
+| :--- | ---: | ---: | ---: | ---: |
+| `bigint` | 10.13 | 4.30 | 4.55 | **3.36** |
+| `fib` | 537.09 | 315.38 | 313.81 | **165.91** |
+| `json` | 93.85 | 23.96 | 29.38 | **19.30** |
+| `mandelbrot` | 86.94 | 84.67 | 83.90 | **68.53** |
+| `primes` | 13.85 | 7.54 | 6.82 | **3.51** |
+| `sort` | 31.24 | 13.53 | 12.41 | **6.31** |
+| `strings` | 21.70 | 15.60 | 15.91 | **9.96** |
+
+CFabric is closest on floating-point `mandelbrot` (1.27× slower than Bun AOT).
+The remaining gap ranking is `sort` 4.95×, `json` 4.86×, `primes` 3.95×,
+`fib` 3.24×, `bigint` 3.02×, `strings` 2.18×, and `mandelbrot` 1.27×.
+Sampling and profiling drove the latest rounds: a safe-integer fast path in
+`cf_ts_format_number()` removed `snprintf`/`__dtoa` from number formatting;
+typed-array element propagation added unboxed numeric/bool reads, in-place
+numeric array writes, typed `push`, and direct `.length` reads; pooled boxes,
+aggregates and short strings plus a stack-backed JSON stringify buffer removed
+allocation churn; and inlined reference-count checks cut hot-loop helper calls.
+Together these cut `primes` from 762 to 13.9 ms, `sort` from 433 to 31.2 ms,
+`json` from 313 to 93.9 ms, `strings` from 240 to 21.7 ms, and `sumDynamic`
+from 130 to 13.1 ns/iteration across the optimization passes. Bun run and
+`--compile` are nearly identical (the latter is JIT-compiled at runtime);
+`--aot` compiles to native code at build time, is experimental, and its
+inlining/hoisting makes some probe numbers (especially `textLength` and the
+call probes) an optimistic upper bound.
+
 ## Reproduce
 
 Run from the repository root with a built compiler. For a baseline comparison,
@@ -154,6 +252,10 @@ done
 ./cfabric --arch=x64 --emit-only --disasm bench/ts/codegen.ts 2>"$out/x64.hex"
 ./cfabric --exe --size-report -o "$out/rpc" examples/ts/json-rpc.ts
 "$out/rpc"
+```
+
+```sh
+make bench-ts
 ```
 
 For the macOS host timings and disassembly, continue in the same shell.

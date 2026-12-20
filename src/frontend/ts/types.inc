@@ -1,5 +1,7 @@
 /* Type annotations and native ABI types. */
 static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32);
+static uint8_t parse_type_elem(TsParser *p, bool allow_void, bool native_spec, bool allow_int32,
+                               uint8_t *elem_out);
 
 /* An import("path").Name in an erased declaration has no runtime edge.
  * Skip delimiters without the executable body's reference discovery. */
@@ -270,7 +272,9 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
 
 /* Structural types share the boxed representation of objects and JSON.
  * The native module ABI requires a single concrete type. */
-static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
+static uint8_t parse_type_elem(TsParser *p, bool allow_void, bool native_spec, bool allow_int32,
+                               uint8_t *elem_out) {
+    if (elem_out) *elem_out = TY_VOID;
     if (native_spec) return type_atom(p, allow_void, true, allow_int32);
     /* A type predicate is a boolean return. Its narrowing target has no ABI. */
     if (allow_void && (p->lex.token.kind == TS_NAME || p->lex.token.kind == TS_THIS)) {
@@ -293,6 +297,7 @@ static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool a
         bool readonly = take_word(p, CF_STR_LIT("readonly"));
         bool tuple = p->lex.token.kind == '[';
         uint8_t type = type_atom(p, allow_void, false, false);
+        uint8_t arm_elem = TY_VOID;
         if (type == TS_TYPE_HANDLE && (compound || p->lex.token.kind == '|' ||
                                        p->lex.token.kind == '&' || p->lex.token.kind == '['))
             ts_die(p->lex.token.line, "NativeHandle requires a direct binding");
@@ -305,14 +310,27 @@ static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool a
                 expect(p, ']', "']' in indexed access type");
                 p->depth--;
             }
+            if (type == TY_F64 || type == TY_BOOL || type == TS_TYPE_STRING ||
+                type == TS_TYPE_BIGINT)
+                arm_elem = type;
+            else
+                arm_elem = TY_VOID;
             type = TS_TYPE_ANY;
         }
         /* Literal alternatives such as 8 | 16 | 32 have one native ABI. */
         result = first || result == type ? type : TS_TYPE_ANY;
+        if (elem_out) {
+            if (first) *elem_out = arm_elem;
+            else if (*elem_out != arm_elem) *elem_out = TY_VOID;
+        }
         first = false;
         compound = true;
     } while (take(p, '|') || take(p, '&'));
     return result;
+}
+
+static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool allow_int32) {
+    return parse_type_elem(p, allow_void, native_spec, allow_int32, NULL);
 }
 
 static const char *type_name(uint8_t type) {
@@ -402,7 +420,7 @@ static uint32_t register_expression_initializer(TsParser *p, uint32_t owner, CfS
 
 static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *params,
                                uint8_t *count_out, bool native_spec, bool allow_int32, bool *rest,
-                               uint16_t *properties) {
+                               uint16_t *properties, uint8_t *elems) {
     uint8_t count = 0;
     uint32_t first_default = default_count;
     expect(p, '(', "'(' after function name");
@@ -419,10 +437,12 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
             names[count] = param.text;
             bool optional = !native_spec && take(p, '?');
             uint8_t type = TY_VOID;
-            if (take(p, ':')) type = parse_type(p, false, native_spec, allow_int32);
+            uint8_t elem = TY_VOID;
+            if (take(p, ':')) type = parse_type_elem(p, false, native_spec, allow_int32, &elem);
             else if (native_spec)
                 ts_die(param.line, "expected ':' before parameter type");
             else if (p->lex.token.kind != '=') type = TS_TYPE_ANY;
+            if (optional) elem = TY_VOID;
             if (type == TS_TYPE_HANDLE && (optional || p->lex.token.kind == '='))
                 ts_die(param.line, "NativeHandle requires an explicit argument");
             if (spread) {
@@ -467,6 +487,7 @@ static uint8_t parse_signature(TsParser *p, TsToken name, CfStr *names, CType *p
             } else if (default_count != first_default) {
                 ts_die(param.line, "required parameter after optional parameter");
             }
+            if (elems) elems[count] = type == TS_TYPE_ANY ? elem : TY_VOID;
             params[count++] = abi_type(type);
         } while (take(p, ',') && p->lex.token.kind != ')');
         expect(p, ')', "')' after parameters");

@@ -1,15 +1,35 @@
-/* Native BigInts share the ownership convention of boxed JS values. */
+/* Native BigInts share the ownership convention of boxed JS values.
+ * Small values are by far the common case (BigInt64 and 128-bit math), so
+ * four-limb boxes are recycled through the shared freelist in the prelude. */
 static CfTsBigInt *bi_new(size_t words) {
     CfTsBigInt *b;
+    uint32_t capacity;
     if (words > 0x7ffffff) cf_ts_core_error("BigInt size limit exceeded");
-    b = calloc(1, sizeof(CfTsBigInt) + words * sizeof(uint32_t));
-    if (!b) cf_ts_core_error("cannot allocate BigInt");
+    capacity = words <= 4 ? 4 : (uint32_t)words;
+    if (capacity == 4 && cf_ts_bigint_pool) {
+        b = cf_ts_bigint_pool;
+        cf_ts_bigint_pool = *(CfTsBigInt **)b;
+        cf_ts_bigint_pool_count--;
+    } else {
+        b = malloc(sizeof(CfTsBigInt) + capacity * sizeof(uint32_t));
+        if (!b) cf_ts_core_error("cannot allocate BigInt");
+    }
+    memset(b, 0, sizeof(CfTsBigInt) + capacity * sizeof(uint32_t));
     b->box.lifetime.refs = 1;
     b->box.tag = CF_TS_BIGINT;
+    b->capacity = capacity;
     return b;
 }
 
-static void bi_drop(CfTsBigInt *b) { free(b); }
+static void bi_drop(CfTsBigInt *b) {
+    if (b->capacity == 4 && cf_ts_bigint_pool_count < CF_TS_BIGINT_POOL_LIMIT) {
+        *(CfTsBigInt **)b = cf_ts_bigint_pool;
+        cf_ts_bigint_pool = b;
+        cf_ts_bigint_pool_count++;
+        return;
+    }
+    free(b);
+}
 
 #include "bigint.h"
 
@@ -281,8 +301,8 @@ CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long
         return (CfTsAny *)r;
     }
     if (op == 'A') return __cf_ts_any_from_number(__cf_ts_number(left));
-    x = __cf_ts_any_expect_number(left);
-    y = __cf_ts_any_expect_number(right);
+    x = left->tag == CF_TS_NUMBER ? left->as.number : __cf_ts_any_expect_number(left);
+    y = right->tag == CF_TS_NUMBER ? right->as.number : __cf_ts_any_expect_number(right);
     if (op == 'N') return __cf_ts_any_from_number(-x);
     if (op == 'I') return __cf_ts_any_from_number(x + 1);
     if (op == 'D') return __cf_ts_any_from_number(x - 1);
@@ -290,7 +310,18 @@ CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long
     if (op == '*') return __cf_ts_any_from_number(x * y);
     if (op == 'P') return __cf_ts_any_from_number(pow(x, y));
     if (op == '/') return __cf_ts_any_from_number(x / y);
-    if (op == '%') return __cf_ts_any_from_number(fmod(x, y));
+    if (op == '%') {
+        if (x >= -9007199254740991.0 && x <= 9007199254740991.0 &&
+            y >= -9007199254740991.0 && y <= 9007199254740991.0) {
+            long long a = (long long)x, b = (long long)y;
+            if ((double)a == x && (double)b == y && b != 0) {
+                double r = (double)(a % b);
+                if (r == 0 && 1.0 / x < 0) r = -0.0;
+                return __cf_ts_any_from_number(r);
+            }
+        }
+        return __cf_ts_any_from_number(fmod(x, y));
+    }
     return __cf_ts_any_from_number(__cf_ts_bitwise(x, y, op));
 }
 
@@ -324,6 +355,11 @@ double __cf_ts_string_compare(const CfTsString *a, const CfTsString *b) {
 
 double __cf_ts_numeric_compare(const CfTsAny *left, const CfTsAny *right) {
     double a, b;
+    if (left->tag == CF_TS_NUMBER && right->tag == CF_TS_NUMBER) {
+        a = left->as.number;
+        b = right->as.number;
+        return a == b ? 0.0 : a - b;
+    }
     if (left->tag == CF_TS_STRING && right->tag == CF_TS_STRING)
         return __cf_ts_string_compare(left->as.string, right->as.string);
     if (left->tag == CF_TS_BIGINT && right->tag == CF_TS_BIGINT)

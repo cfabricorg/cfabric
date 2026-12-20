@@ -173,6 +173,10 @@ static uint8_t invert_cc(uint8_t cc) {
     case CC_HS: return CC_LO;
     case CC_LS: return CC_HI;
     case CC_HI: return CC_LS;
+    case CC_NGT: return CC_GT;
+    case CC_NGE: return CC_GE;
+    case CC_NLT: return CC_LT;
+    case CC_NLE: return CC_LE;
     default:    return CC_NE;
     }
 }
@@ -1507,9 +1511,21 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
                 flop_epoch[rd->imm] == cur_epoch &&
                 flop_val[rd->imm] != WIRE_NONE && flop_val_pos[rd->imm] < cw)
                 cw = flop_val[rd->imm];
-            /* Strip boolean normalisation: (x != 0) is x, (x == 0) inverts. */
+            /* Strip boolean normalisation: (x != 0) is x, (x == 0) inverts.
+             * Also look through the &1 applied to a comparison result: only
+             * nodes known to produce 0/1 are stripped so a real bit test such
+             * as `if (x & 1)` keeps its meaning. */
             for (;;) {
                 const Node *bn = &g_cf.nodes[cw];
+                if (bn->op == OP_AND_IMM && bn->in0 != WIRE_NONE &&
+                    (uint64_t)g_cf.consts[bn->imm] == 1) {
+                    uint8_t iop = g_cf.nodes[bn->in0].op;
+                    if (iop == OP_FCMP || iop == OP_CMP || iop == OP_CMP_IMM ||
+                        iop == OP_LNOT) {
+                        cw = bn->in0;
+                        continue;
+                    }
+                }
                 if (bn->op != OP_CMP_IMM || bn->imm != 0 ||
                     (bn->aux != CC_NE && bn->aux != CC_EQ)) break;
                 if (bn->aux == CC_EQ) invert = !invert;
@@ -1536,10 +1552,22 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
                     n->next = (uint16_t)cn->imm;
                     op = n->op;
                 } else if (cn->op == OP_FCMP &&
-                           (op == OP_BRNZ || cn->aux == CC_EQ || cn->aux == CC_NE)) {
+                           (op == OP_BRNZ || cn->aux == CC_EQ || cn->aux == CC_NE ||
+                            g_cf.target_arch == ARCH_ARM64)) {
                     /* Inverting an ordered comparison must also match NaNs. */
                     n->op    = OP_BR_FCMP;
-                    n->aux   = (op == OP_BRZ) ? invert_cc(cn->aux) : cn->aux;
+                    if (op == OP_BRNZ) n->aux = cn->aux;
+                    else if (g_cf.target_arch == ARCH_ARM64) {
+                        switch (cn->aux) {
+                        case CC_EQ: n->aux = CC_NE; break;
+                        case CC_NE: n->aux = CC_EQ; break;
+                        case CC_LT: n->aux = CC_NLT; break;
+                        case CC_LE: n->aux = CC_NLE; break;
+                        case CC_GT: n->aux = CC_NGT; break;
+                        case CC_GE: n->aux = CC_NGE; break;
+                        default:    n->aux = invert_cc(cn->aux); break;
+                        }
+                    } else n->aux = invert_cc(cn->aux);
                     n->flags = (cn->flags & FLAG_F32);
                     n->in0   = cn->in0;
                     n->in1   = cn->in1;

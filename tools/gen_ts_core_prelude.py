@@ -60,6 +60,7 @@ extern void *stderr;
 CfTsAny *__cf_ts_any_retain(CfTsAny *value);
 void __cf_ts_any_release(CfTsAny *value);
 CfTsString *cf_ts_new_string(size_t length);
+void cf_ts_free_string(CfTsString *string);
 void __cf_ts_log_parts(CfTsStringPart *parts, size_t count);
 CfTsAny *cf_ts_box_owned_string(CfTsString *string);
 CfTsAny *__cf_ts_any_empty(bool is_null);
@@ -69,6 +70,10 @@ CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long
 CfTsString *__cf_ts_string_retain(CfTsString *string);
 void __cf_ts_string_release(CfTsString *string);
 bool __cf_ts_string_equal(const CfTsString *left, const CfTsString *right);
+void *cf_ts_box_alloc(void);
+void cf_ts_box_free(void *box);
+void *cf_ts_aggregate_alloc(void);
+void cf_ts_aggregate_free(void *aggregate);
 
 static void cf_ts_core_expect_tag(const CfTsAny *value, int tag, const char *name) {
     if (value->tag == tag) return;
@@ -82,35 +87,24 @@ static CfTsAny *cf_ts_property_value(const CfTsAny *receiver, const CfTsProperty
 static bool cf_ts_property_write(CfTsAny *receiver, const CfTsString *key, CfTsAny *value);
 static CfTsAny *cf_ts_node_get(const CfTsAny *object, const char *name);
 
-typedef struct TsTable TsTable;
+static TsTable *cf_ts_weak_tables;
+static CfTsAny cf_ts_core_boolean_boxes[2];
+enum { CF_TS_BIGINT_POOL_LIMIT = 256 };
+static CfTsBigInt *cf_ts_bigint_pool;
+static int cf_ts_bigint_pool_count;
+enum { CF_TS_SMALL_NUMBER_MAX = 65536 };
+static CfTsAny cf_ts_core_small_numbers[CF_TS_SMALL_NUMBER_MAX + 2];
+static unsigned char cf_ts_core_small_ready[CF_TS_SMALL_NUMBER_MAX + 2];
+enum { CF_TS_BOX_POOL_LIMIT = 256 };
+static CfTsAny *cf_ts_box_pool;
+static int cf_ts_box_pool_count;
+enum { CF_TS_AGGREGATE_POOL_LIMIT = 128 };
+static TsAggregate *cf_ts_aggregate_pool;
+static int cf_ts_aggregate_pool_count;
 static void cf_ts_table_release(CfTsAny **pending, CfTsAny *box);
 static CfTsAny *cf_ts_table_size(TsTable *t);
 static bool cf_ts_spread_object(CfTsAny *out, const CfTsAny *source);
 static CfTsAny *cf_ts_table_each(CfTsAny *self, CfTsAny *fn, CfTsAny *receiver);
-
-typedef CfTsAny *(*TsCallback)(CfTsAny *, CfTsAny *, CfTsAny *);
-
-/* A boxed collection and its header share one allocation, exactly as the linked
- * runtime does, so one free() releases both. */
-typedef struct {
-    CfTsAny value;
-    CfTsCollection collection;
-    CfTsAny *events; /* private, owned by a buffered event source */
-    CfTsAny *prototype; /* inherited data properties, excluded from own keys */
-    TsCallback callback;
-    TsTable *table;
-    unsigned char file_type;
-    unsigned char regexp;
-    bool file_url;
-    bool error;
-    bool frozen;
-} TsAggregate;
-
-typedef struct {
-    CfTsAny value;
-    CfTsAny *result;
-    bool rejected;
-} TsPromise;
 
 /* The property lookup both object_set and any_get use: open addressing over a
  * table twice the capacity, FNV-1a on the UTF-16 code units. */
@@ -127,6 +121,25 @@ static size_t *cf_ts_core_find_property(const CfTsCollection *collection, const 
         slot = (slot + 1) & mask;
     }
     return &collection->lookup[slot];
+}
+
+/* Object literals can append entries before any lookup is needed. Build the
+ * open-addressing table lazily when a lookup or mutation arrives. */
+static void cf_ts_prepare_lookup(CfTsCollection *collection) {
+    size_t i, slots;
+    if (!collection || !collection->capacity) return;
+    slots = collection->capacity * 2;
+    if (!collection->lookup) {
+        collection->lookup = calloc(slots, sizeof(size_t));
+        if (!collection->lookup) abort();
+    } else if (collection->stale) {
+        for (i = 0; i < slots; i++) collection->lookup[i] = 0;
+    } else {
+        return;
+    }
+    collection->stale = false;
+    for (i = 0; i < collection->length; i++)
+        *cf_ts_core_find_property(collection, collection->entries[i].key) = i + 1;
 }
 
 /* An array index is a canonical decimal string: no leading zero, at most ten
@@ -160,6 +173,7 @@ void qsort(void *base, size_t count, size_t size,
            int (*compare)(const void *, const void *));
 double strtod(const char *text, char **end);
 void *memcpy(void *dest, const void *source, size_t count);
+void *memset(void *dest, int value, size_t count);
 int memcmp(const void *left, const void *right, size_t count);
 
 static void cf_ts_core_error(const char *message) {
@@ -318,7 +332,7 @@ def layout_text():
             stripped = line.strip()
             # A prototype is the one kind of declaration the unit does not need:
             # the unit provides the bodies, or the runtime does.
-            if "(" in stripped and stripped.endswith(";"):
+            if "(" in stripped and stripped.endswith(";") and not stripped.startswith("typedef"):
                 continue
             out.append(line.rstrip())
 

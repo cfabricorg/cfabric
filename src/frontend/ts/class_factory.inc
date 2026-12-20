@@ -21,7 +21,8 @@ static void register_prototype_data(TsParser *p, uint32_t id, TsToken key, bool 
     if (class_method(id, key.text) >= 0 || class_member(id, key.text, TS_GETTER) >= 0 ||
         class_member(id, key.text, TS_SETTER) >= 0 || class_read_only(id, key.text))
         ts_die(key.line, "conflicting prototype property '%.*s'", CF_STR_FMT(key.text));
-    initializers[initializer_count++] = (TsInitializer){
+    uint32_t init_index = initializer_count++;
+    initializers[init_index] = (TsInitializer){
         .lex = p->lex, .file = p->file, .global = info->prototype,
         .prototype_of = id, .key = key, .read_only = read_only,
     };
@@ -29,6 +30,8 @@ static void register_prototype_data(TsParser *p, uint32_t id, TsToken key, bool 
     p->syntax_only = true;
     syntax_expr(p, 1);
     p->syntax_only = false;
+    initializers[init_index].closures = initializer_range_closures(
+        initializers[init_index].lex.token.text.ptr, p->lex.token.text.ptr);
 }
 
 static void register_prototype_descriptor(TsParser *p, TsToken inner, uint32_t id) {

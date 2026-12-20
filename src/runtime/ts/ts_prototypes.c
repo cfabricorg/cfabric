@@ -116,7 +116,8 @@ static CfTsAny *cf_ts_object_method(CfTsAny *method, CfTsAny *self, CfTsAny *arg
     CfTsString *key = __cf_ts_join_parts(&part, 1);
     bool own = false;
     if (self->tag == CF_TS_OBJECT) {
-        const CfTsCollection *fields = self->as.collection;
+        CfTsCollection *fields = self->as.collection;
+        cf_ts_prepare_lookup(fields);
         own = fields->capacity && *cf_ts_core_find_property(fields, key);
     } else if (self->tag == CF_TS_ARRAY || self->tag == CF_TS_STRING || self->tag == CF_TS_BUFFER)
         own = cf_ts_node_equal(key, "length") || cf_ts_core_array_index(key) < cf_ts_array_like_length(self);

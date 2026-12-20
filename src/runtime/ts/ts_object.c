@@ -1,4 +1,7 @@
 /* Own-property updates and shallow copies for native TypeScript objects. */
+CfTsAny *__cf_ts_any_from_bool(bool boolean);
+double __cf_ts_array_push(CfTsAny *array, CfTsAny *value);
+void __cf_ts_set_index(CfTsAny *object, double index, CfTsAny *value);
 static bool cf_ts_core_length_key(const CfTsString *key) {
     return key->length == 6 && key->text[0] == 'l' && key->text[1] == 'e' &&
            key->text[2] == 'n' && key->text[3] == 'g' && key->text[4] == 't' &&
@@ -11,7 +14,9 @@ static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
         if (i < object->as.byte_length) ((unsigned char *)(object+1))[i] = cf_ts_buffer_byte(__cf_ts_number(value));
         return;
     }
-    cf_ts_check_writable(object);
+    if ((object->tag == CF_TS_ARRAY || object->tag == CF_TS_OBJECT) &&
+        ((const TsAggregate *)object)->frozen)
+        cf_ts_core_error("cannot modify frozen value");
     if (object->tag == CF_TS_ARRAY) {
         CfTsCollection *array = object->as.collection;
         if (cf_ts_core_length_key(key)) {
@@ -19,8 +24,10 @@ static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
             if (!(length >= 0 && length <= 4294967295.0) || (uint32_t)length != length)
                 cf_ts_core_error("invalid array length");
             if (length > array->length) cf_ts_core_error("cannot grow a dense array by assigning length");
-            while (array->length > (size_t)length)
-                __cf_ts_any_release(array->entries[--array->length].value);
+            while (array->length > (size_t)length) {
+                CfTsAny *old = array->entries[--array->length].value;
+                if (old && old->lifetime.refs) __cf_ts_any_release(old);
+            }
             return;
         }
         uint32_t index = cf_ts_core_array_index(key);
@@ -31,19 +38,22 @@ static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
         if (index == array->length) __cf_ts_array_push(object, value);
         else {
             CfTsAny *old = array->entries[index].value;
-            array->entries[index].value = __cf_ts_any_retain(value);
-            __cf_ts_any_release(old);
+            if (value->lifetime.refs) value->lifetime.refs++;
+            array->entries[index].value = value;
+            if (old && old->lifetime.refs) __cf_ts_any_release(old);
         }
         return;
     }
     cf_ts_core_expect_tag(object, CF_TS_OBJECT, "object");
     CfTsCollection *collection = object->as.collection;
+    cf_ts_prepare_lookup(collection);
     size_t *slot = collection->capacity ? cf_ts_core_find_property(collection, key) : 0;
     if (slot && *slot) {
         CfTsProperty *entry = &collection->entries[*slot - 1];
         CfTsAny *previous = entry->value;
-        entry->value = __cf_ts_any_retain(value);
-        __cf_ts_any_release(previous);
+        if (value->lifetime.refs) value->lifetime.refs++;
+        entry->value = value;
+        if (previous && previous->lifetime.refs) __cf_ts_any_release(previous);
         return;
     }
     if (collection->length == collection->capacity) {
@@ -57,16 +67,174 @@ static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
             *cf_ts_core_find_property(collection, collection->entries[i].key) = i + 1;
         slot = cf_ts_core_find_property(collection, key);
     }
-    collection->entries[collection->length].key = __cf_ts_string_retain(key);
-    collection->entries[collection->length].value = __cf_ts_any_retain(value);
+    collection->entries[collection->length].key = key;
+    if (key->refs) key->refs++;
+    collection->entries[collection->length].value = value;
+    if (value->lifetime.refs) value->lifetime.refs++;
     collection->entries[collection->length].flags = 0;
     collection->entries[collection->length].index = cf_ts_core_array_index(key);
     *slot = ++collection->length;
 }
 
+static void cf_ts_set_bool_slow(CfTsAny *object, double index, bool boolean) {
+    CfTsAny *value = __cf_ts_any_from_bool(boolean);
+    __cf_ts_set_index(object, index, value);
+}
+
+/* Append a fresh literal-keyed property without probing or hashing. The
+ * value reference is transferred to the object; the key is an immortal
+ * literal string. The lookup table stays unbuilt until a read or mutation. */
+void __cf_ts_object_add_literal(CfTsAny *object, CfTsString *key, CfTsAny *value) {
+    CfTsCollection *collection = object->as.collection;
+    size_t length = collection->length;
+    if (collection->lookup) collection->stale = true;
+    if (length == collection->capacity)
+        collection->entries = cf_ts_grow_buffer(collection->entries,
+            &collection->capacity, sizeof(CfTsProperty));
+    CfTsProperty *entry = &collection->entries[length];
+    entry->key = key;
+    entry->value = value;
+    entry->flags = 0;
+    entry->index = cf_ts_core_array_index(key);
+    collection->length = length + 1;
+}
+
+void __cf_ts_set_bool_index(CfTsAny *object, double index, bool boolean) {
+    if (object->tag == CF_TS_ARRAY && index >= 0 && index < 4294967295.0) {
+        uint32_t i = (uint32_t)index;
+        if ((double)i == index) {
+            CfTsCollection *array = object->as.collection;
+            if (i <= array->length) {
+                if (((const TsAggregate *)object)->frozen) cf_ts_core_error("cannot modify frozen value");
+                CfTsAny *value = &cf_ts_core_boolean_boxes[boolean ? 1 : 0];
+                value->lifetime.refs = 0;
+                value->tag = CF_TS_BOOLEAN;
+                value->as.boolean = boolean;
+                if (i == array->length) {
+                    __cf_ts_array_push(object, value);
+                } else {
+                    CfTsAny *old = array->entries[i].value;
+                    array->entries[i].value = value;
+                    if (old && old->lifetime.refs) __cf_ts_any_release(old);
+                }
+                return;
+            }
+            fprintf(stderr, "cfabric: TypeScript: expected a dense array index\n");
+            exit(1);
+        }
+    }
+    cf_ts_set_bool_slow(object, index, boolean);
+}
+
+static void cf_ts_set_number_slow(CfTsAny *object, double index, double number) {
+    CfTsAny *value = __cf_ts_any_from_number(number);
+    __cf_ts_set_index(object, index, value);
+    if (value->lifetime.refs) __cf_ts_any_release(value);
+}
+
+void __cf_ts_set_number(CfTsAny *object, double index, double number) {
+    if (object->tag == CF_TS_ARRAY && index >= 0 && index < 4294967295.0) {
+        uint32_t i = (uint32_t)index;
+        if ((double)i == index) {
+            CfTsCollection *array = object->as.collection;
+            if (i <= array->length) {
+                if (((const TsAggregate *)object)->frozen) cf_ts_core_error("cannot modify frozen value");
+                if (i == array->length) {
+                    CfTsAny *value = __cf_ts_any_from_number(number);
+                    __cf_ts_array_push(object, value);
+                    if (value->lifetime.refs) __cf_ts_any_release(value);
+                } else {
+                    CfTsAny *old = array->entries[i].value;
+                    if (old->tag == CF_TS_NUMBER && old->lifetime.refs == 1) {
+                        old->as.number = number;
+                    } else {
+                        CfTsAny *value = __cf_ts_any_from_number(number);
+                        array->entries[i].value = value;
+                        if (old->lifetime.refs) __cf_ts_any_release(old);
+                    }
+                }
+                return;
+            }
+            fprintf(stderr, "cfabric: TypeScript: expected a dense array index\n");
+            exit(1);
+        }
+    }
+    cf_ts_set_number_slow(object, index, number);
+}
+
+/* JSON parser insertion consumes the fresh key and value references. The
+ * new object stays without a lookup table until a property read arrives. */
+void __cf_ts_json_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
+    CfTsCollection *collection = object->as.collection;
+    size_t length = collection->length;
+    for (size_t i = 0; i < length; i++) {
+        if (__cf_ts_string_equal(collection->entries[i].key, key)) {
+            CfTsAny *old = collection->entries[i].value;
+            collection->entries[i].value = value;
+            if (old && old->lifetime.refs) __cf_ts_any_release(old);
+            if (key->refs) __cf_ts_string_release(key);
+            return;
+        }
+    }
+    if (collection->lookup) collection->stale = true;
+    if (length == collection->capacity)
+        collection->entries = cf_ts_grow_buffer(collection->entries,
+            &collection->capacity, sizeof(CfTsProperty));
+    CfTsProperty *entry = &collection->entries[length];
+    entry->key = key;
+    entry->value = value;
+    entry->flags = 0;
+    entry->index = cf_ts_core_array_index(key);
+    collection->length = length + 1;
+}
+
+void __cf_ts_json_array_push(CfTsAny *array, CfTsAny *value) {
+    CfTsCollection *collection = array->as.collection;
+    size_t length = collection->length;
+    if (length == collection->capacity)
+        collection->entries = cf_ts_grow_buffer(collection->entries,
+            &collection->capacity, sizeof(CfTsProperty));
+    CfTsProperty *entry = &collection->entries[length];
+    entry->key = 0;
+    entry->value = value;
+    entry->flags = 0;
+    entry->index = 0;
+    collection->length = length + 1;
+}
+
 void __cf_ts_object_set(CfTsAny *object, CfTsString *key, CfTsAny *value) {
     if (object->tag == CF_TS_OBJECT && cf_ts_property_write(object, key, value)) return;
     cf_ts_object_put(object, key, value);
+}
+
+/* Numeric index writes keep the dense-array path free of a temporary string
+ * key; non-array receivers and unusual indices fall back to property storage. */
+void __cf_ts_set_index(CfTsAny *object, double index, CfTsAny *value) {
+    if (object->tag == CF_TS_ARRAY && index >= 0 && index < 4294967295.0) {
+        uint32_t i = (uint32_t)index;
+        if ((double)i == index) {
+            CfTsCollection *array = object->as.collection;
+            if (i <= array->length) {
+                cf_ts_check_writable(object);
+                if (i == array->length) __cf_ts_array_push(object, value);
+                else {
+                    CfTsAny *old = array->entries[i].value;
+                    if (value->lifetime.refs) value->lifetime.refs++;
+                    array->entries[i].value = value;
+                    if (old && old->lifetime.refs) __cf_ts_any_release(old);
+                }
+                return;
+            }
+            fprintf(stderr, "cfabric: TypeScript: expected a dense array index\n");
+            exit(1);
+        }
+    }
+    char text[CF_TS_NUMBER_TEXT];
+    size_t length = cf_ts_format_number(index, text);
+    CfTsString *key = cf_ts_new_string(length);
+    for (size_t i = 0; i < length; i++) key->text[i] = (unsigned char)text[i];
+    __cf_ts_object_set(object, key, value);
+    __cf_ts_string_release(key);
 }
 
 void __cf_ts_object_copy(CfTsAny *target, const CfTsAny *source) {

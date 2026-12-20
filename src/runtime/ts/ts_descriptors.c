@@ -3,6 +3,7 @@
 static CfTsProperty *cf_ts_own_field(const CfTsAny *object, const CfTsString *key) {
     if (object->tag != CF_TS_OBJECT) return 0;
     CfTsCollection *fields = object->as.collection;
+    cf_ts_prepare_lookup(fields);
     size_t i = fields->capacity ? *cf_ts_core_find_property(fields, key) : 0;
     return i ? fields->entries + i - 1 : 0;
 }

@@ -213,7 +213,8 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             bool empty = !take(p, '=');
             /* The constructor object exists before module initialization.
              * Run shared field expressions once, in declaration order. */
-            initializers[initializer_count++] = (TsInitializer){
+            uint32_t init_index = initializer_count++;
+            initializers[init_index] = (TsInitializer){
                 .lex = p->lex, .file = p->file, .global = (int)info->constructor,
                 .prototype_of = id, .key = key, .empty = empty,
             };
@@ -221,6 +222,8 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
                 p->syntax_only = true;
                 syntax_expr(p, 1);
                 p->syntax_only = false;
+                initializers[init_index].closures = initializer_range_closures(
+                    initializers[init_index].lex.token.text.ptr, p->lex.token.text.ptr);
             }
             syntax_end(p);
         } else if (is_static) {

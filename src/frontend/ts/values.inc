@@ -86,7 +86,8 @@ static void add_local(TsParser *p, TsToken name, uint8_t type, bool read_only) {
     if (earlier && earlier >= p->locals + p->scope_start)
         ts_die(name.line, "duplicate or shadowing name '%.*s'", CF_STR_FMT(name.text));
     uint16_t index = slot(p, type);
-    p->locals[p->local_count++] = (TsLocal){name.text, index, type, read_only, 0, false};
+    p->locals[p->local_count++] = (TsLocal){.name = name.text, .slot = index, .type = type,
+                                             .elem_type = TY_VOID, .read_only = read_only};
 }
 
 static TsSignature call_signature(uint8_t kind, int id) {
@@ -153,8 +154,14 @@ static void release_value(TsParser *p, TsValue value) {
 
 static TsValue retain_value(TsParser *p, TsValue value) {
     if (value.type == TS_TYPE_ANY || value.type == TS_TYPE_BIGINT) {
-        value.wire = runtime_call(p, CF_STR_LIT("__cf_ts_any_retain"), TS_TYPE_ANY, &value, 1).wire;
-        return value;
+        uint8_t type = value.type;
+        uint8_t elem = value.elem_type;
+        uint32_t class_id = value.class_id;
+        TsValue retained = runtime_call(p, CF_STR_LIT("__cf_ts_any_retain"), TS_TYPE_ANY, &value, 1);
+        retained.type = type;
+        retained.elem_type = elem;
+        retained.class_id = class_id;
+        return retained;
     }
     if (value.type == TS_TYPE_STRING && !string_is_literal(value))
         return runtime_call(p, CF_STR_LIT("__cf_ts_string_retain"), TS_TYPE_STRING, &value, 1);
@@ -191,6 +198,8 @@ static void release_locals(TsParser *p, unsigned first) {
     }
 }
 
+static uint16_t bool_box_pointer(TsParser *p, uint16_t bool_wire);
+
 static TsValue coerce(TsParser *p, int line, uint8_t expected, TsValue value) {
     value = materialize(p, value);
     if (expected == value.type) return value;
@@ -204,7 +213,8 @@ static TsValue coerce(TsParser *p, int line, uint8_t expected, TsValue value) {
     if (expected == TS_TYPE_ANY) {
         switch (value.type) {
         case TY_F64: helper = CF_STR_LIT("__cf_ts_any_from_number"); break;
-        case TY_BOOL: helper = CF_STR_LIT("__cf_ts_any_from_bool"); break;
+        case TY_BOOL:
+            return ts_value(TS_TYPE_ANY, bool_box_pointer(p, value.wire));
         case TS_TYPE_STRING: helper = CF_STR_LIT("__cf_ts_any_from_string"); break;
         }
     } else if (value.type == TS_TYPE_ANY) {
@@ -265,7 +275,7 @@ static uint16_t global_address(TsParser *p, uint32_t id) {
 
 static TsValue global_value(TsParser *p, uint32_t id) {
     uint16_t wire = emit(p, OP_MEM_LD, 0, MEM_I64, global_address(p, id), WIRE_NONE, 0);
-    return (TsValue){TS_TYPE_ANY, wire, global_classes[id]};
+    return (TsValue){.type = TS_TYPE_ANY, .wire = wire, .class_id = global_classes[id]};
 }
 
 static TsValue function_value(TsParser *p, uint32_t fn);
@@ -284,7 +294,9 @@ static TsValue local_value(TsParser *p, TsToken name) {
             return coerce(p, name.line, local->type, item);
         }
         uint16_t wire = read_slot(p, local->type, local->slot);
-        return retain_value(p, (TsValue){local->type, wire, local->class_id});
+        TsValue value = {.type = local->type, .elem_type = local->elem_type, .wire = wire,
+                         .class_id = local->class_id};
+        return retain_value(p, value);
     }
     const TsBinding *binding = find_binding(p->file, name.text);
     if (binding && binding->kind == TS_CLASS_DECL) return class_value(p, binding->id);
@@ -302,5 +314,54 @@ static TsValue empty_value(TsParser *p, bool is_null) {
 static TsValue call_builtin(TsParser *p, CfStr helper, uint8_t result_type, TsValue *args, uint8_t count) {
     TsValue result = runtime_call(p, helper, result_type, args, count);
     for (uint8_t i = count; i; i--) release_value(p, args[i - 1]);
+    return result;
+}
+
+/* A read-only, non-cell local already owns its value for the whole scope.
+ * Builtin helpers borrow their receiver, so the temporary retain around a
+ * receiver expression can be dropped. */
+static bool cancel_local_retain(TsParser *p, TsValue *value, bool require_read_only) {
+    if (value->type != TS_TYPE_ANY && value->type != TS_TYPE_BIGINT && value->type != TS_TYPE_STRING)
+        return false;
+    uint32_t w = value->wire;
+    if (w < p->core->start_node + 2 || w >= g_cf.node_count) return false;
+    Node *call = &g_cf.nodes[w];
+    if (call->op != OP_EXTERN_CALL || call->aux != 1 ||
+        g_cf.nodes[w - 1].op != OP_ARG || g_cf.nodes[w - 2].op != OP_FFLOP_RD)
+        return false;
+    CfStr name = cf_str_cstr(g_cf.externs[call->imm].name);
+    if (!cf_str_eq(name, CF_STR_LIT("__cf_ts_any_retain")) &&
+        !cf_str_eq(name, CF_STR_LIT("__cf_ts_string_retain")))
+        return false;
+    uint16_t slot_index = g_cf.nodes[w - 2].imm;
+    TsLocal *local = NULL;
+    for (unsigned i = 0; i < p->local_count; i++)
+        if (p->locals[i].slot == slot_index) { local = &p->locals[i]; break; }
+    if (!local || local->cell) return false;
+    if (require_read_only) {
+        if (!local->read_only) return false;
+    } else if (!local->read_only) {
+        for (uint32_t k = w + 1; k < g_cf.node_count; k++) {
+            const Node *n = &g_cf.nodes[k];
+            if (!(n->flags & FLAG_DEAD) && n->op == OP_FFLOP_WR && n->imm == (int32_t)slot_index)
+                return false;
+        }
+    }
+    value->wire = g_cf.nodes[w - 1].in0;
+    g_cf.nodes[w - 1].op = OP_NOP;
+    g_cf.nodes[w - 1].flags = FLAG_DEAD;
+    call->op = OP_NOP;
+    call->flags = FLAG_DEAD;
+    return true;
+}
+
+static TsValue call_builtin_borrow0(TsParser *p, CfStr helper, uint8_t result_type,
+                                    TsValue *args, uint8_t count) {
+    bool borrowed = cancel_local_retain(p, &args[0], false);
+    TsValue result = runtime_call(p, helper, result_type, args, count);
+    for (uint8_t i = count; i; i--) {
+        if (i == 1 && borrowed) continue;
+        release_value(p, args[i - 1]);
+    }
     return result;
 }

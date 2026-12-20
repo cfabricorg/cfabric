@@ -18,8 +18,6 @@ struct TsTable {
     bool running;
 };
 
-static TsTable *cf_ts_weak_tables;
-
 static bool cf_ts_weak_key(const CfTsAny *key) {
     return key->tag == CF_TS_OBJECT || key->tag == CF_TS_ARRAY ||
            key->tag == CF_TS_BUFFER || key->tag == CF_TS_PROMISE;

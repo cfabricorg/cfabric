@@ -144,6 +144,38 @@ static double decimal_literal(TsToken token) {
     return number;
 }
 
+static uint32_t bool_box_offset;
+static bool bool_boxes_ready;
+
+static void prepare_bool_boxes(void) {
+    if (bool_boxes_ready) return;
+    bool_box_offset = literal_storage(2 * sizeof(CfTsAny));
+    CfTsAny *boxes = (CfTsAny *)(g_cf.str_pool + bool_box_offset);
+    memset(boxes, 0, 2 * sizeof(CfTsAny));
+    boxes[0].tag = CF_TS_BOOLEAN;
+    boxes[0].as.boolean = false;
+    boxes[1].tag = CF_TS_BOOLEAN;
+    boxes[1].as.boolean = true;
+    bool_boxes_ready = true;
+}
+
+static uint16_t bool_box_pointer(TsParser *p, uint16_t bool_wire) {
+    prepare_bool_boxes();
+    uint16_t base = string_address(p, bool_box_offset);
+    if (bool_wire != WIRE_NONE && bool_wire < g_cf.node_count) {
+        const Node *n = &g_cf.nodes[bool_wire];
+        if (n->op == OP_CONST && !(n->flags & FLAG_FLOAT)) {
+            uint64_t v = (uint64_t)g_cf.consts[n->imm];
+            if (v == 0) return base;
+            if (v == 1) return emit(p, OP_ADD_IMM, FLAG_PURE, 0, base, WIRE_NONE, (int32_t)sizeof(CfTsAny));
+        }
+    }
+    uint16_t twice = emit(p, OP_SHL_IMM, FLAG_PURE, 1, bool_wire, WIRE_NONE, 0);
+    uint16_t three = op(p, OP_ADD, 0, bool_wire, twice);
+    uint16_t offset = emit(p, OP_SHL_IMM, FLAG_PURE, 3, three, WIRE_NONE, 0);
+    return op(p, OP_ADD, 0, base, offset);
+}
+
 static TsValue number_value(TsParser *p, double number) {
     int64_t bits;
     memcpy(&bits, &number, sizeof(bits));
@@ -251,12 +283,74 @@ static void copy_items(TsParser *p, TsValue target, bool array, int line) {
     if (array) end_throwing_call(p);
 }
 
+static uint32_t literal_property_index(const CfTsString *key) {
+    uint64_t n = 0;
+    if (!key->length || key->length > 10) return 0xffffffffu;
+    if (key->length > 1 && key->text[0] == '0') return 0xffffffffu;
+    for (size_t i = 0; i < key->length; i++) {
+        uint16_t c = key->text[i];
+        if (c < '0' || c > '9') return 0xffffffffu;
+        n = 10 * n + (c - '0');
+    }
+    return n < 0xffffffffu ? (uint32_t)n : 0xffffffffu;
+}
+
+static void store_literal_word(TsParser *p, uint16_t base, int32_t offset,
+                               uint8_t aux, uint16_t wire) {
+    uint16_t store = emit(p, OP_MEM_ST, 0, aux, base, WIRE_NONE, offset);
+    g_cf.nodes[store].in2 = wire;
+}
+
+static void flush_object_literal(TsParser *p, TsValue *object, bool *created,
+                                 TsValue *keys, TsValue *values, unsigned count) {
+    if (!count) return;
+    if (!*created) {
+        TsValue arg = ts_value(TY_I64, constant(p, FLAG_NONNEG, (int64_t)count));
+        *object = runtime_call(p, CF_STR_LIT("__cf_ts_any_object_literal"), TS_TYPE_ANY, &arg, 1);
+        *created = true;
+    }
+    uint16_t collection = emit(p, OP_MEM_LD, 0, MEM_I64, object->wire, WIRE_NONE,
+                               (int32_t)offsetof(CfTsAny, as));
+    uint16_t entries = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
+                            (int32_t)offsetof(CfTsCollection, entries));
+    for (unsigned i = 0; i < count; i++) {
+        int32_t at = (int32_t)(i * sizeof(CfTsProperty));
+        store_literal_word(p, entries, at + (int32_t)offsetof(CfTsProperty, key), MEM_I64, keys[i].wire);
+        store_literal_word(p, entries, at + (int32_t)offsetof(CfTsProperty, value), MEM_I64, values[i].wire);
+        uint32_t index = 0xffffffffu;
+        if (keys[i].wire < g_cf.node_count && g_cf.nodes[keys[i].wire].op == OP_STR_ADDR)
+            index = literal_property_index(literal_string((uint32_t)g_cf.nodes[keys[i].wire].imm));
+        uint16_t index_wire = constant(p, FLAG_NONNEG, (int64_t)index);
+        store_literal_word(p, entries, at + (int32_t)offsetof(CfTsProperty, index), MEM_U32, index_wire);
+        uint16_t flags_wire = constant(p, FLAG_NONNEG, 0);
+        store_literal_word(p, entries, at + (int32_t)offsetof(CfTsProperty, flags), MEM_U32, flags_wire);
+    }
+    uint16_t length_wire = constant(p, FLAG_NONNEG, (int64_t)count);
+    store_literal_word(p, collection, (int32_t)offsetof(CfTsCollection, length), MEM_I64, length_wire);
+}
+
 static TsValue object_literal(TsParser *p) {
-    TsValue object = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
+    TsValue object = ts_value(TS_TYPE_ANY, WIRE_NONE);
+    bool created = false;
+    bool literal_append = true;
+    TsValue pending_keys[16], pending_values[16];
+    unsigned pending_count = 0;
+    uint32_t literal_keys[16];
+    unsigned literal_key_count = 0;
     while (p->lex.token.kind != '}') {
         TsToken property = p->lex.token;
-        if (take(p, TS_SPREAD)) copy_items(p, object, false, property.line);
-        else {
+        if (take(p, TS_SPREAD)) {
+            if (pending_count) {
+                flush_object_literal(p, &object, &created, pending_keys, pending_values, pending_count);
+                pending_count = 0;
+            }
+            if (!created) {
+                object = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
+                created = true;
+            }
+            literal_append = false;
+            copy_items(p, object, false, property.line);
+        } else {
             if (cf_str_eq(property.text, CF_STR_LIT("async")) && peek_kind(p) == '*')
                 ts_die(property.line, "native async generators are unsupported");
             bool generator = take(p, '*');
@@ -268,6 +362,15 @@ static TsValue object_literal(TsParser *p) {
             TsValue key = object_key(p, &start);
             if (generator && p->lex.token.kind != '(') ts_die(property.line, "expected a generator method");
             if (p->lex.token.kind == '(') {
+                if (pending_count) {
+                    flush_object_literal(p, &object, &created, pending_keys, pending_values, pending_count);
+                    pending_count = 0;
+                }
+                if (!created) {
+                    object = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
+                    created = true;
+                }
+                literal_append = false;
                 p->lex = start;
                 p->lex.token.kind = generator ? '*' : TS_FUNCTION;
                 int kind = accessor ? (getter ? TS_GETTER : TS_SETTER) : TS_METHOD;
@@ -282,12 +385,54 @@ static TsValue object_literal(TsParser *p) {
             if (take(p, ':')) value = expression(p, 1);
             else if (property.kind == TS_NAME) value = local_value(p, property);
             else ts_die(p->lex.token.line, "expected ':' after object property name");
+            if (literal_append && key.type == TS_TYPE_STRING && key.wire < g_cf.node_count &&
+                g_cf.nodes[key.wire].op == OP_STR_ADDR) {
+                uint32_t offset = (uint32_t)g_cf.nodes[key.wire].imm;
+                const CfTsString *text = literal_string(offset);
+                bool duplicate = false;
+                for (unsigned i = 0; i < literal_key_count; i++) {
+                    const CfTsString *seen = literal_string(literal_keys[i]);
+                    if (seen->length == text->length &&
+                        memcmp(seen->text, text->text, text->length * sizeof(uint16_t)) == 0) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (!duplicate && pending_count < 16) {
+                    literal_keys[literal_key_count++] = offset;
+                    pending_keys[pending_count] = key;
+                    pending_values[pending_count] = coerce(p, property.line, TS_TYPE_ANY, value);
+                    pending_count++;
+                    if (pending_count == 16) {
+                        flush_object_literal(p, &object, &created, pending_keys, pending_values, pending_count);
+                        pending_count = 0;
+                        literal_append = false;
+                    }
+                    if (!take(p, ',')) break;
+                    continue;
+                }
+            }
+            if (literal_append) {
+                if (pending_count) {
+                    flush_object_literal(p, &object, &created, pending_keys, pending_values, pending_count);
+                    pending_count = 0;
+                }
+                literal_append = false;
+            }
+            if (!created) {
+                object = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
+                created = true;
+            }
             set_property(p, object, key, value, property.line);
             release_value(p, key);
         }
         if (!take(p, ',')) break;
     }
     expect(p, '}', "'}' after object literal");
+    if (pending_count)
+        flush_object_literal(p, &object, &created, pending_keys, pending_values, pending_count);
+    if (!created)
+        object = runtime_call(p, CF_STR_LIT("__cf_ts_any_object"), TS_TYPE_ANY, NULL, 0);
     return object;
 }
 

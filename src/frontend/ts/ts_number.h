@@ -39,6 +39,25 @@ static size_t cf_ts_format_number(double number, char *text) {
         return 9;
     }
     if (number == 0) { text[0] = '0'; return 1; }
+    /* Exact safe integers dominate loop counters and JSON ids; format them
+     * without entering printf/dtoa. Larger integers fall through to the
+     * round-trip search below because ECMAScript switches spelling at 1e21. */
+    if (number >= -9007199254740991.0 && number <= 9007199254740991.0) {
+        long long integer = (long long)number;
+        if ((double)integer == number) {
+            unsigned long long magnitude = integer < 0
+                ? (unsigned long long)(-integer) : (unsigned long long)integer;
+            char digits[24];
+            int count = 0;
+            if (integer < 0) *out++ = '-';
+            do {
+                digits[count++] = (char)('0' + magnitude % 10);
+                magnitude /= 10;
+            } while (magnitude);
+            while (count) *out++ = digits[--count];
+            return (size_t)(out - text);
+        }
+    }
     /* Shortest round-trip digits, without a dedicated float printer: raise
      * the precision until the decimal text parses back to the same double.
      * This is what ryu computes in one pass; 17 attempts is the whole cost. */

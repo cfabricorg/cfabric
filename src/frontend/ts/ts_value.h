@@ -24,6 +24,7 @@ typedef struct {
     size_t length, capacity;
     CfTsProperty *entries;
     size_t *lookup; /* One-based offsets into entries, in a table twice its capacity. */
+    bool stale;     /* Reused allocation whose lookup table still holds old entries. */
 } CfTsCollection;
 
 struct CfTsAny {
@@ -45,9 +46,34 @@ struct CfTsAny {
  * significant limbs and never carries a sign. Literal boxes have refs=0. */
 typedef struct {
     CfTsAny box;
-    uint32_t length, negative;
+    uint32_t length, negative, capacity;
     uint32_t words[];
 } CfTsBigInt;
+
+typedef struct TsTable TsTable;
+typedef CfTsAny *(*TsCallback)(CfTsAny *, CfTsAny *, CfTsAny *);
+
+/* A boxed collection and its header share one allocation, exactly as the linked
+ * runtime does, so one free() releases both. */
+typedef struct {
+    CfTsAny value;
+    CfTsCollection collection;
+    CfTsAny *events; /* private, owned by a buffered event source */
+    CfTsAny *prototype; /* inherited data properties, excluded from own keys */
+    TsCallback callback;
+    TsTable *table;
+    unsigned char file_type;
+    unsigned char regexp;
+    bool file_url;
+    bool error;
+    bool frozen;
+} TsAggregate;
+
+typedef struct {
+    CfTsAny value;
+    CfTsAny *result;
+    bool rejected;
+} TsPromise;
 
 CfTsString *cf_ts_new_string(size_t length);
 CfTsAny *cf_ts_box_owned_string(CfTsString *string);
