@@ -18,6 +18,8 @@ from individual runs.
 
 ### Comparing a nil struct pointer with a value crashes both backends
 
+Proposed fix [vlang/v#35357](https://github.com/vlang/v/pull/35357).
+
 Both V backends print `true` twice, then exit with status 139 on
 `absent == value`. CFabric treats a nil pointer as unequal to any struct
 value and prints `true`, `true`, `false`, `true`.
@@ -42,6 +44,10 @@ fn main() {
 
 ### ARM64 crashes when calling a bound mutable method
 
+Draft fix [vlang/v#35364](https://github.com/vlang/v/pull/35364) depends
+on [vlang/v#35344](https://github.com/vlang/v/pull/35344). The prerequisite
+alone still crashes on this mutable pointer receiver.
+
 Clang and CFabric print `7`. The ARM64 executable exits with status 138
 before printing the updated value. Compiling with `-o` and running the
 executable separately gives the same result as `run`.
@@ -63,6 +69,12 @@ fn main() {
 ```
 
 ### A generic method value on a pointer receiver fails on both backends
+
+Proposed fix [vlang/v#35363](https://github.com/vlang/v/pull/35363)
+passes the Clang reproducer. With the initial patches from
+[vlang/v#35344](https://github.com/vlang/v/pull/35344) and
+[vlang/v#35364](https://github.com/vlang/v/pull/35364) applied as well,
+the generic example still exited with status 138 on ARM64.
 
 CFabric prints `[3, 3]`. V generates the C expression `box->items[v_int]`,
 which Clang rejects because `Box` has no field named `items` and `v_int`
@@ -88,6 +100,8 @@ fn main() {
 ```
 
 ### Subtracting two references with an overloaded operator
+
+Proposed fix [vlang/v#35360](https://github.com/vlang/v/pull/35360).
 
 Both V backends reject the following program at `.value` with
 `` `int` has no property `value` ``. V treats the difference between two
@@ -177,6 +191,8 @@ fn main() {
 
 ### C backend compares matching nested arrays as unequal after map
 
+Proposed fix [vlang/v#35355](https://github.com/vlang/v/pull/35355).
+
 The Clang build prints `false`. ARM64 and CFabric print `true`. The mapped
 rows contain `[4, 5]`, `[5, 6]` and `[6, 7]`. Storing the mapped rows in
 a local before comparing gives the same discrepancy. The upstream
@@ -191,6 +207,8 @@ fn main() {
 ```
 
 ### ARM64 compares a copied fixed array element unequal
+
+Proposed fix [vlang/v#35358](https://github.com/vlang/v/pull/35358).
 
 ARM64 prints `false` after copying the second row to the first. Clang
 and CFabric print `true`.
@@ -208,6 +226,8 @@ fn main() {
 
 ### ARM64 interpolates incorrect bytes for an optional fixed array
 
+Proposed fix [vlang/v#35361](https://github.com/vlang/v/pull/35361).
+
 Clang and CFabric print `Option([1, 2, 3])`. ARM64 printed
 `Option([56, 232, 19])` and `Option([56, 104, 20])` on separate runs.
 
@@ -222,6 +242,8 @@ fn main() {
 ```
 
 ### ARM64 reads an incorrect field in a nested fixed array
+
+Proposed fix [vlang/v#35365](https://github.com/vlang/v/pull/35365).
 
 Clang and CFabric print the field default `10`. ARM64 printed
 `105553175380752` and `105553182819088` on separate runs.
@@ -240,6 +262,8 @@ fn main() {
 ```
 
 ### ARM64 compares an enum reference incorrectly with a shorthand member
+
+Proposed fix [vlang/v#35352](https://github.com/vlang/v/pull/35352).
 
 ARM64 prints `false` twice. Clang and CFabric print `true` twice. Both
 operand orders compare the referenced value with the same enum member.
@@ -262,6 +286,8 @@ fn main() {
 
 ### ARM64 loses a postfix increment on a map value field
 
+Proposed fix [vlang/v#35353](https://github.com/vlang/v/pull/35353).
+
 ARM64 prints `0`. Clang and CFabric print `1`. The key exists before
 the increment.
 
@@ -282,6 +308,8 @@ fn main() {
 
 ### ARM64 fails the successful branch of an f32 option comparison
 
+Proposed fix [vlang/v#35354](https://github.com/vlang/v/pull/35354).
+
 ARM64 prints `true` then `false`. Clang and CFabric print `true` twice.
 The integer fallback works for `none`. The comparison fails when the
 function returns `1.5`.
@@ -301,6 +329,8 @@ fn main() {
 ```
 
 ### ARM64 misreads an optional field after tuple assignment
+
+Proposed fix [vlang/v#35356](https://github.com/vlang/v/pull/35356).
 
 Clang and CFabric print `456`. ARM64 printed `6168602464` in one run.
 The first tuple element already has type `?int`.
@@ -325,6 +355,8 @@ fn main() {
 
 ### ARM64 crashes when invoking a returned closure with a result
 
+Proposed fix [vlang/v#35359](https://github.com/vlang/v/pull/35359).
+
 The ARM64 program exits with status 139 before printing anything.
 Clang and CFabric print `VLang`. The returned function captures a string
 and returns `!string`.
@@ -342,6 +374,8 @@ fn main() {
 ```
 
 ### ARM64 calls to user functions named like file lock helpers return zero
+
+Proposed fix [vlang/v#35362](https://github.com/vlang/v/pull/35362).
 
 ARM64 prints `0`. Clang and CFabric print `7`. Both functions are
 defined in the program, which imports no modules.
