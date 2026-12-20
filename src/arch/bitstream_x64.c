@@ -3042,6 +3042,33 @@ static void emit_one_core_x64(IPCore *core) {
             store_xvec(n, xd);
             break;
         }
+        case OP_VPACK2: {
+            int xn = load_xfp(n->in0, 0);
+            int xm = load_xfp(n->in1, 1);
+            int xd = dst_xfp(n, 0);
+            if (xd == xm && xd != xn) { x_movsd_rr(2, xm, false); xm = 2; }
+            if (xd != xn) x_movsd_rr(xd, xn, false);
+            eb(0x66); rex(false, xd, 0, xm); eb(0x0F); eb(0x14); modrm_rr(xd, xm); /* unpcklpd */
+            store_xvec(n, xd);
+            break;
+        }
+        case OP_VFCMP_LE: {
+            int xn = load_xvec(n->in0, 0);
+            int xm = load_xvec(n->in1, 1);
+            int xd = dst_xfp(n, 0);
+            if (xd == xm && xd != xn) { x_movsd_rr(2, xm, false); xm = 2; }
+            if (xd != xn) x_movsd_rr(xd, xn, false);
+            eb(0x66); rex(false, xd, 0, xm); eb(0x0F); eb(0xC2); modrm_rr(xd, xm); eb(0x02); /* cmplepd */
+            store_xvec(n, xd);
+            break;
+        }
+        case OP_VANY: {
+            int xn = load_xvec(n->in0, 0);
+            int rd = dst_xint(n, X_RAX);
+            eb(0x66); rex(false, rd, 0, xn); eb(0x0F); eb(0x50); modrm_rr(rd, xn); /* movmskpd */
+            store_xint(n, rd);
+            break;
+        }
         case OP_VHSUM: {
             int xn = load_xvec(n->in0, 0);
             if (n->aux == VEC_F64x2) {

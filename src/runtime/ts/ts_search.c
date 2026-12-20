@@ -37,6 +37,7 @@ double __cf_ts_index_of(const CfTsAny *source, const CfTsAny *item, double from)
         return cf_ts_find_string(source->as.string, item->as.string, from);
     }
     cf_ts_core_expect_tag(source, CF_TS_ARRAY, "array or string");
+    if (source->as.collection->dense_kind) cf_ts_collection_materialize(source->as.collection);
     length = source->as.collection->length;
     if (from >= (double)length) return -1.0;
     if (from > 0) i = (size_t)from;

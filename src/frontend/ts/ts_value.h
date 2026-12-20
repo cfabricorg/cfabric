@@ -20,11 +20,17 @@ typedef struct {
     uint32_t flags; /* zero for ordinary enumerable, writable properties */
 } CfTsProperty;
 
+enum {
+    CF_TS_DENSE_NONE = 0, CF_TS_DENSE_NUMBER = 1, CF_TS_DENSE_BOOL = 2
+};
+
 typedef struct {
     size_t length, capacity;
     CfTsProperty *entries;
     size_t *lookup; /* One-based offsets into entries, in a table twice its capacity. */
     bool stale;     /* Reused allocation whose lookup table still holds old entries. */
+    unsigned char dense_kind; /* CF_TS_DENSE_*; when nonzero, entries is unused and dense_data holds elements. */
+    void *dense_data;         /* double[] for CF_TS_DENSE_NUMBER, unsigned char[] for CF_TS_DENSE_BOOL. */
 } CfTsCollection;
 
 struct CfTsAny {

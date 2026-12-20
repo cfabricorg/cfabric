@@ -61,12 +61,19 @@ static uint64_t bi_word(const CfTsBigInt *a) {
 }
 
 static CfTsBigInt *bi_small(uint64_t magnitude, unsigned negative) {
+#ifdef bi_alloc_small
+    CfTsBigInt *r = bi_alloc_small();
+#else
     CfTsBigInt *r = bi_new(2);
+#endif
     if (magnitude) {
         r->words[0] = (uint32_t)magnitude;
         r->words[1] = (uint32_t)(magnitude >> 32);
         r->length = r->words[1] ? 2 : 1;
         r->negative = negative;
+    } else {
+        r->length = 0;
+        r->negative = 0;
     }
     return r;
 }
@@ -140,9 +147,31 @@ static CfTsBigInt *bi_add(const CfTsBigInt *a, const CfTsBigInt *b, unsigned sub
 static CfTsBigInt *bi_multiply(const CfTsBigInt *a, const CfTsBigInt *b) {
     CfTsBigInt *r;
     uint32_t i, j;
-    if (!a->length || !b->length) return bi_new(0);
+    if (!a->length || !b->length) return bi_small(0, 0);
     if (a->length == 1 && b->length == 1)
         return bi_small((uint64_t)a->words[0] * b->words[0], a->negative ^ b->negative);
+    if (a->length <= 2 && b->length <= 2) {
+        uint64_t a0 = a->words[0], a1 = a->length > 1 ? a->words[1] : 0;
+        uint64_t b0 = b->words[0], b1 = b->length > 1 ? b->words[1] : 0;
+        uint64_t p00 = a0 * b0;
+        uint64_t p01 = a0 * b1;
+        uint64_t p10 = a1 * b0;
+        uint64_t p11 = a1 * b1;
+        uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
+        uint64_t hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+#ifdef bi_alloc_small
+        r = bi_alloc_small();
+#else
+        r = bi_new(4);
+#endif
+        r->negative = a->negative ^ b->negative;
+        r->words[0] = (uint32_t)p00;
+        r->words[1] = (uint32_t)mid;
+        r->words[2] = (uint32_t)hi;
+        r->words[3] = (uint32_t)(hi >> 32);
+        r->length = 4;
+        return bi_normalize(r);
+    }
     r = bi_new(a->length + b->length);
     r->length = a->length + b->length;
     r->negative = a->negative ^ b->negative;
@@ -242,6 +271,15 @@ static CfTsBigInt *bi_width(const CfTsBigInt *a, uint64_t bits, bool is_signed) 
 /* Include a sign-extension word even when the magnitude fills its top limb. */
 static CfTsBigInt *bi_bitwise(int op, const CfTsBigInt *a, const CfTsBigInt *b) {
     uint32_t ac = 1, bc = 1, i;
+    if (!a->negative && !b->negative && op != '~') {
+        if (op == '&') {
+            if (b->length <= 2) return bi_small(bi_word(a) & bi_word(b), 0);
+            if (a->length <= 2) return bi_small(bi_word(a) & bi_word(b), 0);
+        } else if (a->length <= 2 && b->length <= 2) {
+            uint64_t x = bi_word(a), y = bi_word(b);
+            return bi_small(op == '|' ? (x | y) : (x ^ y), 0);
+        }
+    }
     uint32_t n = a->length > b->length ? a->length : b->length;
     CfTsBigInt *r = bi_new(n + 1);
     r->length = n + 1;
@@ -264,6 +302,26 @@ static CfTsBigInt *bi_shift(const CfTsBigInt *a, const CfTsBigInt *b, bool left)
     uint64_t carry = 0;
     if (!a->length || !b->length) return bi_copy(a);
     if (b->negative) left = !left;
+    if (!a->negative && a->length <= 2 && b->length == 1 && b->words[0] < 64) {
+        uint64_t x = bi_word(a);
+        uint32_t sh = b->words[0];
+        if (!left) return bi_small(x >> sh, 0);
+        if (sh == 0 || (x >> (64 - sh)) == 0) return bi_small(x << sh, 0);
+#ifdef bi_alloc_small
+        r = bi_alloc_small();
+#else
+        r = bi_new(4);
+#endif
+        uint64_t lo = x << sh;
+        uint64_t hi = x >> (64 - sh);
+        r->negative = 0;
+        r->words[0] = (uint32_t)lo;
+        r->words[1] = (uint32_t)(lo >> 32);
+        r->words[2] = (uint32_t)hi;
+        r->words[3] = (uint32_t)(hi >> 32);
+        r->length = 4;
+        return bi_normalize(r);
+    }
     skip = b->words[0] / 32;
     bits = b->words[0] % 32;
     if (left) {

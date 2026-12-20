@@ -153,13 +153,16 @@ static void release_value(TsParser *p, TsValue value) {
 }
 
 static TsValue retain_value(TsParser *p, TsValue value) {
+    if (value.type == TS_TYPE_BIGINT && g_cf.nodes[value.wire].op == OP_STR_ADDR) return value;
     if (value.type == TS_TYPE_ANY || value.type == TS_TYPE_BIGINT) {
         uint8_t type = value.type;
         uint8_t elem = value.elem_type;
+        uint16_t dense_local = value.dense_local;
         uint32_t class_id = value.class_id;
         TsValue retained = runtime_call(p, CF_STR_LIT("__cf_ts_any_retain"), TS_TYPE_ANY, &value, 1);
         retained.type = type;
         retained.elem_type = elem;
+        retained.dense_local = dense_local;
         retained.class_id = class_id;
         return retained;
     }
@@ -193,6 +196,7 @@ static void release_locals(TsParser *p, unsigned first) {
     if (first < p->borrowed_params) first = p->borrowed_params;
     for (unsigned i = p->local_count; i > first; i--) {
         const TsLocal *local = &p->locals[i - 1];
+        if (local->borrowed) continue;
         uint8_t type = local->cell ? TS_TYPE_ANY : local->type;
         if (managed_type(type)) release_value(p, ts_value(type, read_slot(p, type, local->slot)));
     }
@@ -200,9 +204,57 @@ static void release_locals(TsParser *p, unsigned first) {
 
 static uint16_t bool_box_pointer(TsParser *p, uint16_t bool_wire);
 
+static const CfTsBigInt *bigint_constant(TsValue value);
+
+static bool exact_int_const(TsValue value, int64_t *out) {
+    if (value.type == TS_TYPE_INT && g_cf.nodes[value.wire].op == OP_CONST &&
+        !(g_cf.nodes[value.wire].flags & FLAG_FLOAT)) {
+        *out = g_cf.consts[g_cf.nodes[value.wire].imm];
+        return true;
+    }
+    if (value.type == TY_F64 && g_cf.nodes[value.wire].op == OP_CONST &&
+        (g_cf.nodes[value.wire].flags & FLAG_FLOAT)) {
+        double d;
+        memcpy(&d, &g_cf.consts[g_cf.nodes[value.wire].imm], sizeof(d));
+        if (d >= -1073741824.0 && d <= 1073741824.0 && (double)(int64_t)d == d) {
+            *out = (int64_t)d;
+            return true;
+        }
+    }
+    return false;
+}
+
 static TsValue coerce(TsParser *p, int line, uint8_t expected, TsValue value) {
     value = materialize(p, value);
     if (expected == value.type) return value;
+    if (value.type == TS_TYPE_INT) {
+        if (expected == TY_F64)
+            return ts_value(TY_F64, op(p, OP_ITOF, FLAG_FLOAT, value.wire, WIRE_NONE));
+        if (expected == TS_TYPE_ANY) {
+            TsValue f = ts_value(TY_F64, op(p, OP_ITOF, FLAG_FLOAT, value.wire, WIRE_NONE));
+            return runtime_call(p, CF_STR_LIT("__cf_ts_any_from_number"), TS_TYPE_ANY, &f, 1);
+        }
+    }
+    if (expected == TS_TYPE_INT && value.type == TY_F64) {
+        int64_t ci;
+        if (exact_int_const(value, &ci))
+            return ts_value(TS_TYPE_INT, constant(p, 0, ci));
+        return ts_value(TS_TYPE_INT, op(p, OP_FTOI, 0, value.wire, WIRE_NONE));
+    }
+    if (value.type == TS_TYPE_BIGINT_U64 &&
+        (expected == TS_TYPE_BIGINT || expected == TS_TYPE_ANY)) {
+        TsValue arg = ts_value(TY_I64, value.wire);
+        TsValue boxed = runtime_call(p, CF_STR_LIT("__cf_ts_bigint_from_u64"), TS_TYPE_ANY, &arg, 1);
+        return ts_value(expected, boxed.wire);
+    }
+    if (expected == TS_TYPE_BIGINT_U64 && value.type == TS_TYPE_BIGINT) {
+        const CfTsBigInt *bi = bigint_constant(value);
+        if (bi && !bi->negative && bi->length <= 2) {
+            uint64_t w = bi->length == 0 ? 0 : bi->length == 1 ? (uint64_t)bi->words[0] :
+                         (((uint64_t)bi->words[1] << 32) | bi->words[0]);
+            return ts_value(TS_TYPE_BIGINT_U64, constant(p, 0, (int64_t)w));
+        }
+    }
     if (expected == TS_TYPE_ANY && value.type == TS_TYPE_BIGINT)
         return ts_value(TS_TYPE_ANY, value.wire);
     if (expected == TS_TYPE_BIGINT && value.type == TS_TYPE_ANY) {
@@ -255,6 +307,10 @@ static TsValue to_condition(TsParser *p, TsValue value, int line) {
         uint16_t zero = constant(p, FLAG_NONNEG, 0);
         return ts_value(TY_BOOL, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, length, zero, 0));
     }
+    if (value.type == TS_TYPE_INT) {
+        uint16_t zero = constant(p, FLAG_NONNEG, 0);
+        return ts_value(TY_BOOL, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, value.wire, zero, 0));
+    }
     if (value.type == TY_F64) {
         /* Ordered |x| > 0 rejects both signed zeros and NaN. As in compare(),
          * keep the boolean result when branching on a false comparison. */
@@ -279,6 +335,7 @@ static TsValue global_value(TsParser *p, uint32_t id) {
 }
 
 static TsValue function_value(TsParser *p, uint32_t fn);
+static TsValue string_literal(TsParser *p, TsToken token);
 
 static TsValue local_value(TsParser *p, TsToken name) {
     if (p->needs_super && name.kind == TS_THIS)
@@ -286,6 +343,8 @@ static TsValue local_value(TsParser *p, TsToken name) {
     check_runtime_binding(p, name);
     TsLocal *local = find_local(p, name.text);
     if (local) {
+        if (local->const_bi_off)
+            return ts_value(TS_TYPE_BIGINT, string_address(p, local->const_bi_off - 1));
         if (local->cell) {
             TsValue args[] = {ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, local->slot)),
                               ts_value(TY_F64, constant(p, FLAG_FLOAT, 0))};
@@ -295,12 +354,15 @@ static TsValue local_value(TsParser *p, TsToken name) {
         }
         uint16_t wire = read_slot(p, local->type, local->slot);
         TsValue value = {.type = local->type, .elem_type = local->elem_type, .wire = wire,
+                         .dense_local = local->dense_base_slot ? (uint16_t)((local - p->locals) + 1) : 0,
                          .class_id = local->class_id};
         return retain_value(p, value);
     }
     const TsBinding *binding = find_binding(p->file, name.text);
     if (binding && binding->kind == TS_CLASS_DECL) return class_value(p, binding->id);
     if (binding && binding->kind == TS_FUNC) return function_value(p, binding->id);
+    if (binding && binding->kind == TS_GLOBAL && global_const_str[binding->id].text.ptr)
+        return string_literal(p, global_const_str[binding->id]);
     if (global_binding(binding))
         return retain_value(p, global_value(p, binding->id));
     ts_die(name.line, "unknown variable '%.*s'", CF_STR_FMT(name.text));
@@ -333,6 +395,11 @@ static bool cancel_local_retain(TsParser *p, TsValue *value, bool require_read_o
     if (!cf_str_eq(name, CF_STR_LIT("__cf_ts_any_retain")) &&
         !cf_str_eq(name, CF_STR_LIT("__cf_ts_string_retain")))
         return false;
+    for (uint32_t k = w + 1; k < g_cf.node_count; k++) {
+        const Node *n = &g_cf.nodes[k];
+        if ((n->flags & FLAG_DEAD) || n->op == OP_NOP) continue;
+        if (n->in0 == w || n->in1 == w || n->in2 == w) return false;
+    }
     uint16_t slot_index = g_cf.nodes[w - 2].imm;
     TsLocal *local = NULL;
     for (unsigned i = 0; i < p->local_count; i++)

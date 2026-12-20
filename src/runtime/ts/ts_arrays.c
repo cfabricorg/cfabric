@@ -112,6 +112,7 @@ CfTsAny *__cf_ts_sort(CfTsAny *array, CfTsAny *fn, bool copy) {
     size_t n = array->as.collection->length;
     CfTsAny *out = __cf_ts_any_array();
     __cf_ts_array_extend(out, array);
+    if (out->as.collection->dense_kind) cf_ts_collection_materialize(out->as.collection);
     CfTsProperty *items = out->as.collection->entries;
     CfTsProperty *temp = n > 1 ? malloc(n * sizeof(CfTsProperty)) : 0;
     if (n > 1 && !temp) abort();
@@ -136,6 +137,7 @@ CfTsAny *__cf_ts_sort(CfTsAny *array, CfTsAny *fn, bool copy) {
     free(temp);
     if (copy) return out;
     cf_ts_check_writable(array);
+    if (array->as.collection->dense_kind) cf_ts_collection_materialize(array->as.collection);
     for (size_t i = 0; i < n; i++) {
         CfTsAny *old = cf_ts_at(array, i);
         array->as.collection->entries[i].value = __cf_ts_any_retain(items[i].value);
@@ -160,6 +162,7 @@ CfTsAny *__cf_ts_flat(CfTsAny *array, double depth) {
     CfTsAny *out = __cf_ts_any_array();
     for (;;) {
         Frame *top = &stack[level];
+        if (top->items->dense_kind) cf_ts_collection_materialize(top->items);
         if (top->next == top->items->length) {
             if (!level) break;
             level--;
@@ -217,6 +220,7 @@ CfTsAny *__cf_ts_reverse(CfTsAny *self) {
     }
     cf_ts_check_writable(self);
     CfTsCollection *a = self->as.collection;
+    if (a->dense_kind) cf_ts_collection_materialize(a);
     for (size_t i = 0; i < a->length / 2; i++) {
         size_t j = a->length - 1 - i;
         CfTsProperty item = a->entries[i];
@@ -234,6 +238,7 @@ CfTsAny *__cf_ts_array_take(CfTsAny *array, bool front) {
     }
     cf_ts_check_writable(array);
     CfTsCollection *a = array->as.collection;
+    if (a->dense_kind) cf_ts_collection_materialize(a);
     if (!a->length) return __cf_ts_any_empty(false);
     size_t index = front ? 0 : a->length - 1;
     /* Transfer the removed slot's reference to the caller. */
@@ -247,6 +252,8 @@ CfTsAny *__cf_ts_array_take(CfTsAny *array, bool front) {
  * the untouched suffix in place, retaining only the fresh arguments. */
 static void cf_ts_replace_items(CfTsCollection *a, size_t start, size_t remove,
                                 CfTsCollection *items, size_t skip) {
+    if (a->dense_kind) cf_ts_collection_materialize(a);
+    if (items->dense_kind) cf_ts_collection_materialize(items);
     size_t add = items->length - skip;
     size_t length = a->length - remove + add;
     while (length > a->capacity)
@@ -276,6 +283,7 @@ CfTsAny *__cf_ts_splice(CfTsAny *array, CfTsAny *args) {
     }
     cf_ts_check_writable(array);
     CfTsCollection *a = array->as.collection;
+    if (a->dense_kind) cf_ts_collection_materialize(a);
     size_t argc = args->as.collection->length;
     CfTsAny *out = __cf_ts_any_array();
     if (!argc) return out;

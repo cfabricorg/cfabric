@@ -31,6 +31,23 @@ static void bi_drop(CfTsBigInt *b) {
     free(b);
 }
 
+static CfTsBigInt *bi_new_small(void) {
+    CfTsBigInt *b;
+    if (cf_ts_bigint_pool) {
+        b = cf_ts_bigint_pool;
+        cf_ts_bigint_pool = *(CfTsBigInt **)b;
+        cf_ts_bigint_pool_count--;
+    } else {
+        b = malloc(sizeof(CfTsBigInt) + 4 * sizeof(uint32_t));
+        if (!b) cf_ts_core_error("cannot allocate BigInt");
+    }
+    b->box.lifetime.refs = 1;
+    b->box.tag = CF_TS_BIGINT;
+    b->capacity = 4;
+    return b;
+}
+
+#define bi_alloc_small bi_new_small
 #include "bigint.h"
 
 /* Numeric helpers return a null placeholder on the exceptional edge. The
@@ -98,6 +115,10 @@ static CfTsBigInt *bi_from_double(double n) {
             b->words[bit / 32] |= 1u << (bit % 32);
     }
     return b;
+}
+
+CfTsAny *__cf_ts_bigint_from_u64(uint64_t value) {
+    return (CfTsAny *)bi_small(value, 0);
 }
 
 CfTsAny *__cf_ts_bigint(CfTsAny *value) {

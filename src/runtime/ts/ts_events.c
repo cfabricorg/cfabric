@@ -1,6 +1,7 @@
 /* Each emitter owns an ordered array of registration records. A dispatch
  * snapshots the records so nested emits can safely edit the live list. */
 static CfTsAny *cf_ts_at(CfTsAny *list, size_t i) {
+    if (list->as.collection->dense_kind) cf_ts_collection_materialize(list->as.collection);
     return list->as.collection->entries[i].value;
 }
 

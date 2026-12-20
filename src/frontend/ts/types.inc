@@ -336,7 +336,7 @@ static uint8_t parse_type(TsParser *p, bool allow_void, bool native_spec, bool a
 static const char *type_name(uint8_t type) {
     switch (type) {
     case TY_BOOL: return "boolean";
-    case TY_F64: return "number";
+    case TY_F64: case TS_TYPE_INT: return "number";
     case TS_TYPE_STRING: case TS_TYPE_CONCAT: return "string";
     case TS_TYPE_ANY: return "any";
     case TS_TYPE_BIGINT: return "bigint";

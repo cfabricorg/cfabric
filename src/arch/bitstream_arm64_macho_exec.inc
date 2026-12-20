@@ -530,7 +530,6 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     uint64_t data_vmsize = has_data ? mx_align(bss_off_rel + bss_size, MX_PAGE) : 0u;
     if (has_data && !data_vmsize) data_vmsize = MX_PAGE;
     uint64_t data_filesize = has_data ? mx_align(td_off_rel + td_size, MX_PAGE) : 0u;
-    if (has_data && !data_filesize) data_filesize = MX_PAGE;
 
     uint64_t debug_off = 0;
     uint64_t linkedit_off;

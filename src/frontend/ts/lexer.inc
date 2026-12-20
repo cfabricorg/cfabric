@@ -256,23 +256,55 @@ static uint64_t capture_bit(CfStr name) {
 static void skip_to_closing(TsParser *p, int open, int close) {
     unsigned depth = 1;
     bool operand = true, closure = false;
-    int prev = 0;
+    int prev_kind = 0;
+    CfStr prev_name = {0};
+    bool bracket_destr[32] = {0};
+    unsigned bracket_depth = 0;
+    bool last_bracket_destr = true;
     while (p->lex.token.kind) {
         int kind = p->lex.token.kind;
         if (p->registering && open == '{') {
+            if (kind == '[') {
+                bool is_destr = (prev_kind != TS_NAME && prev_kind != ')' && prev_kind != ']');
+                if (bracket_depth < 32) bracket_destr[bracket_depth] = is_destr;
+                bracket_depth++;
+            } else if (kind == ']') {
+                if (bracket_depth > 0) {
+                    bracket_depth--;
+                    last_bracket_destr = bracket_depth < 32 ? bracket_destr[bracket_depth] : true;
+                } else {
+                    last_bracket_destr = true;
+                }
+            }
             /* A for-in or for-of target can be assigned without an '='. */
             if (kind == '=' || kind == TS_INC || kind == TS_DEC || kind == TS_COMPOUND ||
-                kind == TS_LOGICAL_ASSIGN || kind == TS_FOR) p->saw_write = true;
+                kind == TS_LOGICAL_ASSIGN || kind == TS_FOR) {
+                p->saw_write = true;
+                if (kind == '=' || kind == TS_COMPOUND || kind == TS_LOGICAL_ASSIGN) {
+                    if (prev_kind == TS_NAME) p->write_names |= capture_bit(prev_name);
+                    else if (prev_kind == '}' || (prev_kind == ']' && last_bracket_destr))
+                        p->write_names = UINT64_MAX;
+                } else if ((kind == TS_INC || kind == TS_DEC) && prev_kind == TS_NAME) {
+                    p->write_names |= capture_bit(prev_name);
+                }
+            }
+            if ((prev_kind == TS_INC || prev_kind == TS_DEC) && kind == TS_NAME)
+                p->write_names |= capture_bit(p->lex.token.text);
+            if (kind == TS_NAME && (cf_str_eq(p->lex.token.text, CF_STR_LIT("of")) ||
+                                    cf_str_eq(p->lex.token.text, CF_STR_LIT("in"))))
+                p->write_names = UINT64_MAX;
             /* Overestimate callback references. An arrow or function can
              * extend to the next outer semicolon. Shorthand method bodies
              * sit inside both object and method braces. Hash collisions
              * and missing semicolons only keep extra bindings shared. */
             if (kind == TS_ARROW || kind == TS_FUNCTION) closure = true;
-            if (depth >= 2 && prev == ')' && kind == '{') p->saw_closure = true;
+            if (depth >= 2 && prev_kind == ')' && kind == '{') p->saw_closure = true;
             if (kind == ';' && depth == 1) closure = false;
             if (kind == TS_NAME && (closure || depth >= 3))
                 p->capture_names |= capture_bit(p->lex.token.text);
         }
+        prev_kind = kind;
+        if (kind == TS_NAME) prev_name = p->lex.token.text;
         if (kind == '/' && operand) {
             syntax_regexp(&p->lex);
             operand = false;
@@ -284,7 +316,6 @@ static void skip_to_closing(TsParser *p, int open, int close) {
         if (kind == TS_NAME && cf_str_eq(p->lex.token.text, CF_STR_LIT("arguments"))) p->saw_arguments = true;
         if (kind == TS_THIS || p->saw_arguments) p->saw_receiver = true;
         if (kind == TS_ARROW || kind == TS_FUNCTION) p->saw_closure = true;
-        prev = kind;
         if (kind == open) depth++;
         if (kind == close && --depth == 0) return;
         operand = kind == '(' || kind == '[' || kind == ',' || kind == ':' || kind == '=' ||

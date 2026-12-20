@@ -19,6 +19,7 @@ static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
         cf_ts_core_error("cannot modify frozen value");
     if (object->tag == CF_TS_ARRAY) {
         CfTsCollection *array = object->as.collection;
+        if (array->dense_kind) cf_ts_collection_materialize(array);
         if (cf_ts_core_length_key(key)) {
             double length = __cf_ts_number(value);
             if (!(length >= 0 && length <= 4294967295.0) || (uint32_t)length != length)
@@ -106,6 +107,17 @@ void __cf_ts_set_bool_index(CfTsAny *object, double index, bool boolean) {
             CfTsCollection *array = object->as.collection;
             if (i <= array->length) {
                 if (((const TsAggregate *)object)->frozen) cf_ts_core_error("cannot modify frozen value");
+                if (array->dense_kind == CF_TS_DENSE_BOOL ||
+                    (!array->dense_kind && !array->length && !array->entries)) {
+                    array->dense_kind = CF_TS_DENSE_BOOL;
+                    if (i == array->length) {
+                        cf_ts_collection_ensure_dense(array, i + 1, sizeof(unsigned char));
+                        array->length = i + 1;
+                    }
+                    ((unsigned char *)array->dense_data)[i] = boolean ? 1 : 0;
+                    return;
+                }
+                if (array->dense_kind) cf_ts_collection_materialize(array);
                 CfTsAny *value = &cf_ts_core_boolean_boxes[boolean ? 1 : 0];
                 value->lifetime.refs = 0;
                 value->tag = CF_TS_BOOLEAN;
@@ -139,6 +151,17 @@ void __cf_ts_set_number(CfTsAny *object, double index, double number) {
             CfTsCollection *array = object->as.collection;
             if (i <= array->length) {
                 if (((const TsAggregate *)object)->frozen) cf_ts_core_error("cannot modify frozen value");
+                if (array->dense_kind == CF_TS_DENSE_NUMBER ||
+                    (!array->dense_kind && !array->length && !array->entries)) {
+                    array->dense_kind = CF_TS_DENSE_NUMBER;
+                    if (i == array->length) {
+                        cf_ts_collection_ensure_dense(array, i + 1, sizeof(double));
+                        array->length = i + 1;
+                    }
+                    ((double *)array->dense_data)[i] = number;
+                    return;
+                }
+                if (array->dense_kind) cf_ts_collection_materialize(array);
                 if (i == array->length) {
                     CfTsAny *value = __cf_ts_any_from_number(number);
                     __cf_ts_array_push(object, value);
@@ -216,6 +239,7 @@ void __cf_ts_set_index(CfTsAny *object, double index, CfTsAny *value) {
             CfTsCollection *array = object->as.collection;
             if (i <= array->length) {
                 cf_ts_check_writable(object);
+                if (array->dense_kind) cf_ts_collection_materialize(array);
                 if (i == array->length) __cf_ts_array_push(object, value);
                 else {
                     CfTsAny *old = array->entries[i].value;
@@ -279,7 +303,19 @@ void __cf_ts_array_extend(CfTsAny *target, const CfTsAny *source) {
         return;
     }
     cf_ts_core_expect_tag(source, CF_TS_ARRAY, "array");
-    const CfTsCollection *items = source->as.collection;
+    CfTsCollection *items = source->as.collection;
     size_t length = items->length;
+    if (items->dense_kind) {
+        CfTsCollection *dst = target->as.collection;
+        if (!dst->dense_kind && !dst->length && !dst->entries && !((const TsAggregate *)target)->frozen) {
+            size_t es = items->dense_kind == CF_TS_DENSE_NUMBER ? sizeof(double) : sizeof(unsigned char);
+            dst->dense_kind = items->dense_kind;
+            cf_ts_collection_ensure_dense(dst, length, es);
+            if (length) memcpy(dst->dense_data, items->dense_data, length * es);
+            dst->length = length;
+            return;
+        }
+        cf_ts_collection_materialize(items);
+    }
     for (size_t i = 0; i < length; i++) __cf_ts_array_push(target, items->entries[i].value);
 }

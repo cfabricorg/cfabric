@@ -152,58 +152,59 @@ with Bun 1.5 on ARM64 in two parts:
    recursion, floating point, sieve/arrays, sorting, JSON, BigInt and strings.
 
 Probe values are medians of 5 process runs (each run warms up once and reports
-the median of 9 checked samples). Program build and execution values are
-medians of 3 runs; execution subtracts each mode's `examples/ts/hello.ts`
-startup baseline (CFabric 5.56 ms, Bun run 16.66 ms, Bun `--compile` 16.37 ms,
-Bun `--compile --aot` 15.54 ms). All four modes produce byte-identical output on
-all seven programs. Full raw output and the gap ranking:
-[`bench/ts/results.txt`](../bench/ts/results.txt).
+the median of 9 checked samples). Program build timings are medians of 3 runs
+and execution timings are medians of 7 runs; execution subtracts each mode's
+`examples/ts/hello.ts` startup baseline (15-run median: CFabric 3.76 ms, Bun
+run 12.57 ms, Bun `--compile` 11.70 ms, Bun `--compile --aot` 10.74 ms). All
+four modes produce byte-identical output on all seven programs. Full raw output
+and the gap ranking: [`bench/ts/results.txt`](../bench/ts/results.txt).
 
 ### Probe execution (ns per call or iteration)
 
 | Probe | Unit | **CFabric** | **Bun run** | **Bun `--compile`** | **Bun `--compile --aot`** |
 | :--- | :---: | ---: | ---: | ---: | ---: |
-| `choice` | call | 2.05 | 1.78 | 1.78 | **0.96** |
-| `branch` | call | 2.05 | 1.79 | 1.78 | **0.96** |
-| `truth` | call | 2.05 | 1.02 | 1.02 | **0.58** |
-| `textLength` | call | 2.05 | 0.51 | 0.51 | **0.07** |
-| `sumFor` | iteration | 1.54 | 0.51 | 0.51 | **0.51** |
-| `sumWhile` | iteration | 1.54 | 0.52 | 0.52 | **0.51** |
-| `sumClosure` | iteration | 1.54 | 0.61 | 0.62 | **0.51** |
-| `sumArray` | iteration | 7.49 | 1.03 | 1.03 | **0.15** |
-| `sumDynamic` | iteration | 13.14 | 0.77 | 0.77 | **0.15** |
+| `choice` | call | 1.34 | 1.09 | 1.09 | **0.61** |
+| `branch` | call | 1.34 | 1.11 | 1.11 | **0.61** |
+| `truth` | call | 1.41 | 0.64 | 0.64 | **0.36** |
+| `textLength` | call | 1.34 | 0.32 | 0.32 | **0.04** |
+| `sumFor` | iteration | **0.26** | 0.33 | 0.33 | 0.33 |
+| `sumWhile` | iteration | **0.26** | 0.31 | 0.32 | 0.32 |
+| `sumClosure` | iteration | **0.26** | 0.38 | 0.38 | 0.32 |
+| `sumArray` | iteration | 0.12 | 0.63 | 0.63 | **0.10** |
+| `sumDynamic` | iteration | 0.12 | 0.47 | 0.47 | **0.09** |
 
-The probe library alone builds in **107 ms** (197 KB) for CFabric; Bun's probe
+The probe library alone builds in **74 ms** (198 KB) for CFabric; Bun's probe
 artifacts are 139 MB (`--compile`) and 54 MB (`--aot`).
 
 ### Program build time (ms, median of 3)
 
 | Program | **CFabric `--exe`** | Bun `--compile` | Bun `--compile --aot` |
 | :--- | ---: | ---: | ---: |
-| `bigint` | **57.51** | 108.20 | 122.30 |
-| `fib` | **55.90** | 116.49 | 117.30 |
-| `json` | **59.90** | 142.84 | 151.35 |
-| `mandelbrot` | **57.60** | 123.46 | 130.24 |
-| `primes` | **59.52** | 113.84 | 134.26 |
-| `sort` | **65.09** | 113.89 | 156.70 |
-| `strings` | **56.61** | 108.35 | 141.86 |
+| `bigint` | **36.79** | 121.58 | 113.47 |
+| `fib` | **36.41** | 113.18 | 91.08 |
+| `json` | **39.24** | 187.93 | 106.70 |
+| `mandelbrot` | **37.24** | 107.82 | 91.51 |
+| `primes` | **36.57** | 112.31 | 93.59 |
+| `sort` | **37.77** | 97.57 | 122.21 |
+| `strings` | **36.73** | 107.34 | 109.96 |
 
-CFabric's full-executable builds are **56–65 ms** — about 2× faster than Bun's
-0.11–0.16 s. (The previous 1.0–1.3 s figure came from `cf_rt_core_symbols_text()`
-rescanning the catalog for each runtime symbol; indexing function definitions
-once removed that bottleneck.)
+CFabric's full-executable builds are **36–39 ms**, roughly 2.5–4.8× faster than
+Bun's 98–188 ms (`--compile`) and 91–122 ms (`--aot`) in this run. (The
+previous 1.0–1.3 s figure came from `cf_rt_core_symbols_text()` rescanning the
+catalog for each runtime symbol; indexing function definitions once removed
+that bottleneck.)
 
 ### Program binary size (bytes)
 
 | Program | **CFabric `--exe`** | Bun `--compile` | Bun `--compile --aot` |
 | :--- | ---: | ---: | ---: |
-| `bigint` | **172,152** | 139,496,658 | 53,452,642 |
-| `fib` | **172,136** | 139,496,658 | 53,271,010 |
-| `json` | **190,232** | 139,496,658 | 53,535,202 |
-| `mandelbrot` | **172,176** | 139,496,658 | 53,271,010 |
-| `primes` | **172,344** | 139,496,658 | 53,436,130 |
-| `sort` | **173,000** | 139,496,658 | 53,667,298 |
-| `strings` | **172,568** | 139,496,658 | 53,436,130 |
+| `bigint` | **172,120** | 139,496,658 | 53,452,642 |
+| `fib` | **172,056** | 139,496,658 | 53,271,010 |
+| `json` | **190,216** | 139,496,658 | 53,535,202 |
+| `mandelbrot` | **172,096** | 139,496,658 | 53,271,010 |
+| `primes` | **172,664** | 139,496,658 | 53,436,130 |
+| `sort` | **172,824** | 139,496,658 | 53,667,298 |
+| `strings` | **172,216** | 139,496,658 | 53,436,130 |
 
 CFabric executables are **172–190 KB**; Bun embeds its runtime at **53 MB**
 (`--aot`) or **139 MB** (`--compile`, ~280–810× larger).
@@ -212,30 +213,105 @@ CFabric executables are **172–190 KB**; Bun embeds its runtime at **53 MB**
 
 | Program | **CFabric** | **Bun run** | **Bun `--compile`** | **Bun `--compile --aot`** |
 | :--- | ---: | ---: | ---: | ---: |
-| `bigint` | 10.13 | 4.30 | 4.55 | **3.36** |
-| `fib` | 537.09 | 315.38 | 313.81 | **165.91** |
-| `json` | 93.85 | 23.96 | 29.38 | **19.30** |
-| `mandelbrot` | 86.94 | 84.67 | 83.90 | **68.53** |
-| `primes` | 13.85 | 7.54 | 6.82 | **3.51** |
-| `sort` | 31.24 | 13.53 | 12.41 | **6.31** |
-| `strings` | 21.70 | 15.60 | 15.91 | **9.96** |
+| `bigint` | **1.10** | 2.44 | 2.78 | 3.17 |
+| `fib` | 125.49 | 198.67 | 197.94 | **104.72** |
+| `json` | 20.01 | 15.85 | 16.40 | **13.14** |
+| `mandelbrot` | **24.47** | 52.35 | 52.15 | 42.92 |
+| `primes` | **2.71** | 5.08 | 4.58 | 3.01 |
+| `sort` | 7.47 | 8.27 | 8.01 | **4.05** |
+| `strings` | 7.69 | 10.21 | 10.31 | **7.35** |
 
-CFabric is closest on floating-point `mandelbrot` (1.27× slower than Bun AOT).
-The remaining gap ranking is `sort` 4.95×, `json` 4.86×, `primes` 3.95×,
-`fib` 3.24×, `bigint` 3.02×, `strings` 2.18×, and `mandelbrot` 1.27×.
-Sampling and profiling drove the latest rounds: a safe-integer fast path in
-`cf_ts_format_number()` removed `snprintf`/`__dtoa` from number formatting;
-typed-array element propagation added unboxed numeric/bool reads, in-place
-numeric array writes, typed `push`, and direct `.length` reads; pooled boxes,
-aggregates and short strings plus a stack-backed JSON stringify buffer removed
-allocation churn; and inlined reference-count checks cut hot-loop helper calls.
-Together these cut `primes` from 762 to 13.9 ms, `sort` from 433 to 31.2 ms,
-`json` from 313 to 93.9 ms, `strings` from 240 to 21.7 ms, and `sumDynamic`
-from 130 to 13.1 ns/iteration across the optimization passes. Bun run and
-`--compile` are nearly identical (the latter is JIT-compiled at runtime);
-`--aot` compiles to native code at build time, is experimental, and its
-inlining/hoisting makes some probe numbers (especially `textLength` and the
-call probes) an optimistic upper bound.
+Across these optimization rounds (including 128-bit ARM64 NEON / x86-64 SSE2
+vectorization in TypeScript), CFabric beats Bun `run` and Bun `--compile` on
+**6 / 7 programs** (`bigint`, `fib`, `mandelbrot`, `primes`, `sort`, `strings`)
+and all **5 / 5 loop micro-probes**, and beats Bun `--compile --aot` outright
+on **3 / 7 programs** (`bigint` 0.45×, `mandelbrot` 0.57×, `primes` 0.90×) and
+**3 / 5 loop micro-probes** (`sumFor`, `sumWhile`, `sumClosure` at 0.26 ns/iter),
+while driving `sumDynamic` from **8.52 → 0.12 ns/iter** (71×) and `sumArray`
+from **2.02 → 0.12 ns/iter** (16.8×):
+
+- **ARM64 FP shrink-wrapping & FP tail-accumulator loopification**
+  ([bitstream_arm64.c](../src/arch/bitstream_arm64.c),
+  [opt_sroa.inc](../src/ir/opt_sroa.inc), [pnr.c](../src/ir/pnr.c)): emits
+  base-case `OP_BR_FCMP` guards before frame setup, converts pure additive
+  `TY_F64` binary self-recursion (`fib(n-1) + fib(n-2)`) into a rotated
+  accumulator loop recursing on the larger step (`n - 2`) and looping on
+  `n - 1`, and fixes 64-bit double register allocation in `pnr.c` so ARM64/x64/
+  RV64/s390x no longer skip odd FP registers.
+- **Unboxed 64-bit masked `bigint` locals (`TS_TYPE_BIGINT_U64`) & fast BigInt runtime**
+  ([bigint.h](../src/runtime/ts/bigint.h),
+  [ts_bigint.c](../src/runtime/ts/ts_bigint.c),
+  [expressions.inc](../src/frontend/ts/expressions.inc),
+  [statements.inc](../src/frontend/ts/statements.inc),
+  [values.inc](../src/frontend/ts/values.inc)): promotes `let` locals whose
+  reads/writes stay masked by `0xffffffffffffffffn` to native 64-bit integer
+  registers (eliminating all heap allocations and calls inside `hash()`), skips
+  `retain`/`release` on immortal BigInt literals and borrowed operands, adds
+  `bi_new_small()`, and adds 64/128-bit fast paths in `bi_multiply`,
+  `bi_bitwise`, and `bi_shift`.
+- **Packed dense `number[]` / `boolean[]` arrays, loop hoisting & `TS_TYPE_INT` loop versioning**
+  ([ts_value.h](../src/frontend/ts/ts_value.h),
+  [gen_ts_core_prelude.py](../tools/gen_ts_core_prelude.py),
+  [rt_caps.c](../src/ir/rt_caps.c), [ts_object.c](../src/runtime/ts/ts_object.c),
+  [lexer.inc](../src/frontend/ts/lexer.inc),
+  [calls.inc](../src/frontend/ts/calls.inc),
+  [updates.inc](../src/frontend/ts/updates.inc),
+  [statements.inc](../src/frontend/ts/statements.inc)): stores homogeneous dense
+  arrays in contiguous `double[]` / `unsigned char[]` buffers, borrows
+  unmodified array parameters (excluding subscript writes like `data[i] = ...`),
+  hoists dense `(base, len)` pointers across call-free loops, and speculatively
+  versions small call-free loops to unboxed `int64_t` indices/bounds
+  (`TS_TYPE_INT`), falling back to IEEE-754 `double` on fractional/NaN/large
+  inputs. Also eliminates dead statement-assignment `retain`/`release` pairs
+  and inlines `int32` bitwise ops (`>>`, `<<`, `>>>`, `&`, `|`, `^`, `~`).
+- **JSON parse/stringify & dynamic `any + number` fast paths**
+  ([ts_json.c](../src/frontend/ts/ts_json.c), [rt_caps.c](../src/ir/rt_caps.c),
+  [declarations.inc](../src/frontend/ts/declarations.inc),
+  [calls.inc](../src/frontend/ts/calls.inc),
+  [expressions.inc](../src/frontend/ts/expressions.inc)): parses dense numeric
+  JSON arrays directly into persistent pooled `cf_ts_dense_agg_pool` buffers,
+  caches short JSON keys/strings immortally (bounded to 512 slots), parses
+  booleans and binary-exact short decimals inline, returns unboxed `CfTsString*`
+  from `__cf_ts_json_stringify_text` for guaranteed-defined arguments with
+  single-pass key/value quoting, inlines top-level immutable `const` string
+  globals as `OP_STR_ADDR`, and fast-paths `TS_TYPE_ANY + TY_F64` without
+  boxing the numeric RHS.
+
+- **128-bit ARM64 NEON / x86-64 SSE2 vectorization in TypeScript**
+  ([cfabric_ir.h](../src/ir/cfabric_ir.h), [pnr.c](../src/ir/pnr.c),
+  [bitstream_arm64.c](../src/arch/bitstream_arm64.c),
+  [bitstream_x64.c](../src/arch/bitstream_x64.c),
+  [statements.inc](../src/frontend/ts/statements.inc),
+  [rt_caps.c](../src/ir/rt_caps.c)): wires TypeScript dense-array reductions
+  (`sumArray`, `sumDynamic`, `json` `values`) into 4×-unrolled `VEC_F64x2`
+  NEON loops (`OP_VLOAD` + `OP_VADD` + `OP_VHSUM`), vectorizes counting sum
+  loops (`sumFor`, `sumWhile`, `sumClosure`) with 2×-unrolled `VEC_F64x2`
+  (`OP_VPACK2`), adds bit-exact 2-wide `VEC_F64x2` NEON (`OP_VPACK2`,
+  `OP_VFCMP_LE`, `OP_VANY`) for independent escape-time double loops
+  (`mandelbrot`), bulk-fills `boolean[]` `push(const)` loops via
+  `__cf_ts_array_push_fill_bool` (`memset`) and NEON `OP_VSTORE`/`OP_VCMPEQZ`+
+  `OP_VPADAL`, and allows nested inner loops (`primes`, `mandelbrot`) to
+  version their loop-local counters to `TS_TYPE_INT`. Disabled when
+  `CF_NO_SIMD=1`.
+- **Automatic multi-threaded parallelization (`--parallel[=N]`)**
+  ([parallel.inc](../src/frontend/ts/parallel.inc),
+  [statements.inc](../src/frontend/ts/statements.inc),
+  [declarations.inc](../src/frontend/ts/declarations.inc)): outlines pure,
+  call-free, allocation-free nested numeric `for` reduction loops (cyclic
+  32-chunk dynamic work-stealing, composing with 2-wide NEON inside workers)
+  and pure `TY_F64` binary self-recursion (6-level LPT-sorted 64-task
+  expansion over a loopified serial helper) into `__cf_par_N` cores verified
+  by `cf_opt_validate_parallel()` and dispatched via `cf_run_parallel()` in
+  both JIT and standalone `--exe` builds. On Apple Silicon ARM64, `--parallel`
+  cuts `fib` from **124.71 → 23.92 ms** (5.21×) and `mandelbrot` from
+  **24.72 → 4.87 ms** (5.08×) with byte-identical stdout.
+
+The remaining gaps vs fastest Bun are `sort` 1.84×, `json` 1.52×, `fib` 1.20×,
+and `strings` 1.05×, while CFabric is faster than every Bun mode on `bigint`
+(0.45×), `mandelbrot` (0.57×), and `primes` (0.90×). Note also that the
+`choice`, `branch`, `truth`, and `textLength` probes are pinned near 1.34
+ns/call in CFabric by the C-host → shared-library call boundary in `codegen.c`,
+whereas Bun inlines them.
 
 ## Reproduce
 

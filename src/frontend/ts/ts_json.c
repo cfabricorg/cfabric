@@ -43,9 +43,16 @@ static CfTsString *json_intern_text(const uint16_t *units, size_t length) {
     }
     CfTsString *text = cf_ts_new_string(length);
     if (length) memcpy(text->text, units, length * sizeof(uint16_t));
-    if (entry && entry->refs) __cf_ts_string_release(entry);
-    json_string_cache[slot] = text;
-    if (text->refs) text->refs++;
+    if (!entry && length <= 16) {
+        text->refs = 0; /* immortal cached JSON key/short string (bounded by 512 slots) */
+        json_string_cache[slot] = text;
+        return text;
+    }
+    if (entry && entry->refs) {
+        __cf_ts_string_release(entry);
+        json_string_cache[slot] = text;
+        if (text->refs) text->refs++;
+    }
     return text;
 }
 
@@ -384,9 +391,40 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
                 } while (at < length && units[at] >= '0' && units[at] <= '9');
                 if (at - start > 15) fallback = true;
             }
-            if (!fallback && at < length &&
-                (units[at] == '.' || units[at] == 'e' || units[at] == 'E'))
+            if (!fallback && at < length && units[at] == '.') {
+                size_t dot = at;
+                at++;
+                size_t frac_start = at;
+                uint64_t frac = 0;
+                while (at < length && units[at] >= '0' && units[at] <= '9') {
+                    frac = frac * 10 + (units[at] - '0');
+                    at++;
+                }
+                size_t fdigits = at - frac_start;
+                int after = at < length ? units[at] : -1;
+                if (fdigits >= 1 && fdigits <= 3 && (dot - start) + fdigits <= 15 &&
+                    after != 'e' && after != 'E') {
+                    uint64_t p5 = fdigits == 1 ? 5 : fdigits == 2 ? 25 : 125;
+                    uint64_t p10 = fdigits == 1 ? 10 : fdigits == 2 ? 100 : 1000;
+                    if (frac % p5 == 0) {
+                        double val = (double)(integer * p10 + frac) / (double)p10;
+                        CfTsAny *box;
+                        if (cf_ts_box_pool) {
+                            box = cf_ts_box_pool;
+                            cf_ts_box_pool = *(CfTsAny **)box;
+                            cf_ts_box_pool_count--;
+                        } else box = cf_ts_box_alloc();
+                        box->lifetime.refs = 1;
+                        box->tag = CF_TS_NUMBER;
+                        box->as.number = val;
+                        entry = box;
+                        goto object_have_entry;
+                    }
+                }
                 fallback = true;
+            } else if (!fallback && at < length && (units[at] == 'e' || units[at] == 'E')) {
+                fallback = true;
+            }
             if (fallback) {
                 p->at = start;
                 entry = parse_number(p);
@@ -437,14 +475,22 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
                 p->at = at; invalid_json(p);
             }
             at += 4;
-            entry = __cf_ts_any_from_bool(true);
+            CfTsAny *bv = &cf_ts_core_boolean_boxes[1];
+            bv->lifetime.refs = 0;
+            bv->tag = CF_TS_BOOLEAN;
+            bv->as.boolean = true;
+            entry = bv;
         } else if (token == 'f') {
             if (at + 5 > length || units[at + 1] != 'a' || units[at + 2] != 'l' ||
                 units[at + 3] != 's' || units[at + 4] != 'e') {
                 p->at = at; invalid_json(p);
             }
             at += 5;
-            entry = __cf_ts_any_from_bool(false);
+            CfTsAny *bv = &cf_ts_core_boolean_boxes[0];
+            bv->lifetime.refs = 0;
+            bv->tag = CF_TS_BOOLEAN;
+            bv->as.boolean = false;
+            entry = bv;
         } else if (token == 'n') {
             if (at + 4 > length || units[at + 1] != 'u' || units[at + 2] != 'l' || units[at + 3] != 'l') {
                 p->at = at; invalid_json(p);
@@ -456,6 +502,7 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
             entry = parse_number(p);
             at = p->at;
         }
+        object_have_entry:;
         size_t count = items->length;
         bool replaced = false;
         for (size_t i = 0; i < count; i++) {
@@ -502,8 +549,12 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
 
 static CfTsAny *parse_array(JsonParser *p, unsigned depth) {
     if (depth == JSON_MAX_DEPTH) cf_ts_runtime_error("JSON.parse: nesting limit exceeded");
-    TsAggregate *aggregate = cf_ts_aggregate_pool;
+    TsAggregate *aggregate = cf_ts_dense_agg_pool;
     if (aggregate) {
+        cf_ts_dense_agg_pool = *(TsAggregate **)aggregate;
+        cf_ts_dense_agg_pool_count--;
+    } else if (cf_ts_aggregate_pool) {
+        aggregate = cf_ts_aggregate_pool;
         cf_ts_aggregate_pool = *(TsAggregate **)aggregate;
         cf_ts_aggregate_pool_count--;
     } else {
@@ -533,6 +584,7 @@ static CfTsAny *parse_array(JsonParser *p, unsigned depth) {
                                units[at] == '\n' || units[at] == '\r')) at++;
     }
     if (at < length && units[at] == ']') {
+        if (items->dense_kind) cf_ts_collection_free_dense(items);
         p->at = at + 1;
         return value;
     }
@@ -561,6 +613,24 @@ static CfTsAny *parse_array(JsonParser *p, unsigned depth) {
             if (!fallback && at < length &&
                 (units[at] == '.' || units[at] == 'e' || units[at] == 'E'))
                 fallback = true;
+            if (!fallback && !items->entries &&
+                (items->dense_kind == CF_TS_DENSE_NUMBER || !items->length)) {
+                size_t count = items->length;
+                items->dense_kind = CF_TS_DENSE_NUMBER;
+                if (!items->dense_data || count >= items->capacity)
+                    cf_ts_collection_ensure_dense(items, count + 1, sizeof(double));
+                ((double *)items->dense_data)[count] = (double)integer;
+                items->length = count + 1;
+                if (at < length && units[at] <= ' ') {
+                    while (at < length && (units[at] == ' ' || units[at] == '\t' ||
+                                           units[at] == '\n' || units[at] == '\r')) at++;
+                }
+                if (at >= length) { p->at = at; invalid_json(p); }
+                if (units[at] == ',') { at++; continue; }
+                if (units[at] == ']') { p->at = at + 1; return value; }
+                p->at = at;
+                invalid_json(p);
+            }
             if (fallback) {
                 p->at = start;
                 entry = parse_number(p);
@@ -630,6 +700,7 @@ static CfTsAny *parse_array(JsonParser *p, unsigned depth) {
             entry = parse_number(p);
             at = p->at;
         }
+        if (items->dense_kind) cf_ts_collection_materialize(items);
         size_t count = items->length;
         if (count == items->capacity)
             items->entries = cf_ts_grow_buffer(items->entries,
@@ -759,6 +830,10 @@ static void stringify_object(JsonText *out, const CfTsAny *object, unsigned dept
             first = false;
             const CfTsString *key = field->key;
             size_t key_length = key->length;
+            if (out->length + key_length + 3 > out->capacity)
+                json_reserve(out, key_length + 3);
+            uint16_t *kdst = out->units + out->length;
+            kdst[0] = '"';
             bool key_plain = true;
             for (size_t j = 0; j < key_length; j++) {
                 uint16_t c = key->text[j];
@@ -766,15 +841,11 @@ static void stringify_object(JsonText *out, const CfTsAny *object, unsigned dept
                     key_plain = false;
                     break;
                 }
+                kdst[j + 1] = c;
             }
             if (key_plain) {
-                if (out->length + key_length + 3 > out->capacity)
-                    json_reserve(out, key_length + 3);
-                uint16_t *dst = out->units + out->length;
-                dst[0] = '"';
-                for (size_t j = 0; j < key_length; j++) dst[j + 1] = key->text[j];
-                dst[key_length + 1] = '"';
-                dst[key_length + 2] = ':';
+                kdst[key_length + 1] = '"';
+                kdst[key_length + 2] = ':';
                 out->length += key_length + 3;
             } else {
                 append_quoted(out, key);
@@ -838,6 +909,10 @@ static void stringify_object(JsonText *out, const CfTsAny *object, unsigned dept
             } else if (value->tag == CF_TS_STRING) {
                 const CfTsString *text = value->as.string;
                 size_t text_length = text->length;
+                if (out->length + text_length + 2 > out->capacity)
+                    json_reserve(out, text_length + 2);
+                uint16_t *sdst = out->units + out->length;
+                sdst[0] = '"';
                 bool text_plain = true;
                 for (size_t j = 0; j < text_length; j++) {
                     uint16_t c = text->text[j];
@@ -845,14 +920,10 @@ static void stringify_object(JsonText *out, const CfTsAny *object, unsigned dept
                         text_plain = false;
                         break;
                     }
+                    sdst[j + 1] = c;
                 }
                 if (text_plain) {
-                    if (out->length + text_length + 2 > out->capacity)
-                        json_reserve(out, text_length + 2);
-                    uint16_t *dst = out->units + out->length;
-                    dst[0] = '"';
-                    for (size_t j = 0; j < text_length; j++) dst[j + 1] = text->text[j];
-                    dst[text_length + 1] = '"';
+                    sdst[text_length + 1] = '"';
                     out->length += text_length + 2;
                 } else append_quoted(out, text);
             }
@@ -940,9 +1011,30 @@ static void stringify_value(JsonText *out, const CfTsAny *value, unsigned depth)
             break;
         }
         append_unit(out, '[');
-        for (size_t i = 0; i < collection->length; i++) {
-            if (i) append_unit(out, ',');
-            stringify_value(out, collection->entries[i].value, depth + 1);
+        if (collection->dense_kind == CF_TS_DENSE_NUMBER) {
+            const double *nums = (const double *)collection->dense_data;
+            for (size_t i = 0; i < collection->length; i++) {
+                if (i) append_unit(out, ',');
+                double n = nums[i];
+                if (!isfinite(n)) append_ascii(out, "null", 4);
+                else {
+                    char buf[CF_TS_NUMBER_TEXT];
+                    size_t len = cf_ts_format_number(n, buf);
+                    append_ascii(out, buf, len);
+                }
+            }
+        } else if (collection->dense_kind == CF_TS_DENSE_BOOL) {
+            const unsigned char *bools = (const unsigned char *)collection->dense_data;
+            for (size_t i = 0; i < collection->length; i++) {
+                if (i) append_unit(out, ',');
+                if (bools[i]) append_ascii(out, "true", 4);
+                else append_ascii(out, "false", 5);
+            }
+        } else {
+            for (size_t i = 0; i < collection->length; i++) {
+                if (i) append_unit(out, ',');
+                stringify_value(out, collection->entries[i].value, depth + 1);
+            }
         }
         append_unit(out, ']');
         break;
@@ -950,8 +1042,7 @@ static void stringify_value(JsonText *out, const CfTsAny *value, unsigned depth)
     }
 }
 
-CfTsAny *__cf_ts_json_stringify(const CfTsAny *value) {
-    if (value->tag == CF_TS_UNDEFINED) return __cf_ts_any_empty(false);
+CfTsString *__cf_ts_json_stringify_text(const CfTsAny *value) {
     JsonText out;
     out.units = out.local;
     out.length = 0;
@@ -961,6 +1052,12 @@ CfTsAny *__cf_ts_json_stringify(const CfTsAny *value) {
     CfTsString *text = cf_ts_new_string(out.length);
     if (out.length) memcpy(text->text, out.units, out.length * sizeof(uint16_t));
     if (out.units != out.local) free(out.units);
+    return text;
+}
+
+CfTsAny *__cf_ts_json_stringify(const CfTsAny *value) {
+    if (value->tag == CF_TS_UNDEFINED) return __cf_ts_any_empty(false);
+    CfTsString *text = __cf_ts_json_stringify_text(value);
     CfTsAny *box;
     if (cf_ts_box_pool) {
         box = cf_ts_box_pool;

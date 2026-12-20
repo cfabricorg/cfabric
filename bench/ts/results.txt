@@ -3,22 +3,22 @@
 - Host: arm64 · Darwin 27.2.0
 - CFabric: cfabric 1.6.0 (ARM64)
 - Bun: 1.5.0
-- Method: probe timings are medians of 5 process runs; program execution timings are medians of 3 process runs; build timings are medians of 3 builds; startup baseline medians: CFabric 5.56 ms, Bun run 16.66 ms, Bun `--compile` 16.37 ms, Bun `--compile --aot` 15.54 ms
+- Method: probe timings are medians of 5 process runs; program execution timings are medians of 7 process runs; build timings are medians of 3 builds; startup baseline medians: CFabric 3.76 ms, Bun run 12.57 ms, Bun `--compile` 11.70 ms, Bun `--compile --aot` 10.74 ms
 - Probe source: `bench/ts/codegen.ts`, `bench/ts/codegen.c`, `bench/ts/codegen_bun.ts`
 
 ## Probe execution (bench/ts/codegen.ts)
 
 | Probe | Unit | CFabric | Bun run | Bun `--compile` | Bun `--compile --aot` |
 | :--- | :---: | ---: | ---: | ---: | ---: |
-| `choice` | call | 2.05 | 1.78 | 1.78 | 0.96 |
-| `branch` | call | 2.05 | 1.79 | 1.79 | 0.96 |
-| `truth` | call | 2.05 | 1.02 | 1.02 | 0.58 |
-| `textLength` | call | 2.05 | 0.51 | 0.51 | 0.07 |
-| `sumFor` | iteration | 1.54 | 0.51 | 0.51 | 0.51 |
-| `sumWhile` | iteration | 1.54 | 0.52 | 0.52 | 0.51 |
-| `sumClosure` | iteration | 1.54 | 0.61 | 0.62 | 0.51 |
-| `sumArray` | iteration | 7.49 | 1.03 | 1.03 | 0.15 |
-| `sumDynamic` | iteration | 13.14 | 0.77 | 0.77 | 0.15 |
+| `choice` | call | 1.34 | 1.09 | 1.09 | 0.61 |
+| `branch` | call | 1.34 | 1.11 | 1.11 | 0.61 |
+| `truth` | call | 1.41 | 0.64 | 0.64 | 0.36 |
+| `textLength` | call | 1.34 | 0.32 | 0.32 | 0.04 |
+| `sumFor` | iteration | 0.26 | 0.33 | 0.33 | 0.33 |
+| `sumWhile` | iteration | 0.26 | 0.31 | 0.32 | 0.32 |
+| `sumClosure` | iteration | 0.26 | 0.38 | 0.38 | 0.32 |
+| `sumArray` | iteration | 0.12 | 0.63 | 0.63 | 0.10 |
+| `sumDynamic` | iteration | 0.12 | 0.47 | 0.47 | 0.09 |
 
 Times are nanoseconds per call or iteration. Lower is better.
 
@@ -26,58 +26,58 @@ Times are nanoseconds per call or iteration. Lower is better.
 
 | Build | Wall (ms) | Artifact (bytes) |
 | :--- | ---: | ---: |
-| CFabric `-shared` | 107.31 | 197,072 |
-| Bun `--compile` | 123.07 | 139,496,658 |
-| Bun `--compile --aot` | 185.81 | 53,865,442 |
+| CFabric `-shared` | 73.60 | 197,632 |
+| Bun `--compile` | 337.28 | 139,496,658 |
+| Bun `--compile --aot` | 145.93 | 53,865,442 |
 
 ## Program build time (ms, median of 3)
 
 | Program | CFabric `--exe` | Bun `--compile` | Bun `--compile --aot` |
 | :--- | ---: | ---: | ---: |
-| `bigint` | 57.51 | 108.20 | 122.30 |
-| `fib` | 55.90 | 116.49 | 117.30 |
-| `json` | 59.90 | 142.84 | 151.35 |
-| `mandelbrot` | 57.60 | 123.46 | 130.24 |
-| `primes` | 59.52 | 113.84 | 134.26 |
-| `sort` | 65.09 | 113.89 | 156.70 |
-| `strings` | 56.61 | 108.35 | 141.86 |
+| `bigint` | 36.79 | 121.58 | 113.47 |
+| `fib` | 36.41 | 113.18 | 91.08 |
+| `json` | 39.24 | 187.93 | 106.70 |
+| `mandelbrot` | 37.24 | 107.82 | 91.51 |
+| `primes` | 36.57 | 112.31 | 93.59 |
+| `sort` | 37.77 | 97.57 | 122.21 |
+| `strings` | 36.73 | 107.34 | 109.96 |
 
 ## Program binary size (bytes)
 
 | Program | CFabric `--exe` | Bun `--compile` | Bun `--compile --aot` |
 | :--- | ---: | ---: | ---: |
-| `bigint` | 172,152 | 139,496,658 | 53,452,642 |
-| `fib` | 172,136 | 139,496,658 | 53,271,010 |
-| `json` | 190,232 | 139,496,658 | 53,535,202 |
-| `mandelbrot` | 172,176 | 139,496,658 | 53,271,010 |
-| `primes` | 172,344 | 139,496,658 | 53,436,130 |
-| `sort` | 173,000 | 139,496,658 | 53,667,298 |
-| `strings` | 172,568 | 139,496,658 | 53,436,130 |
+| `bigint` | 172,120 | 139,496,658 | 53,452,642 |
+| `fib` | 172,056 | 139,496,658 | 53,271,010 |
+| `json` | 190,216 | 139,496,658 | 53,535,202 |
+| `mandelbrot` | 172,096 | 139,496,658 | 53,271,010 |
+| `primes` | 172,664 | 139,496,658 | 53,436,130 |
+| `sort` | 172,824 | 139,496,658 | 53,667,298 |
+| `strings` | 172,216 | 139,496,658 | 53,436,130 |
 
 ## Program execution time (ms, startup-subtracted)
 
 | Program | CFabric | Bun run | Bun `--compile` | Bun `--compile --aot` |
 | :--- | ---: | ---: | ---: | ---: |
-| `bigint` | 10.13 | 4.30 | 4.55 | 3.36 |
-| `fib` | 537.09 | 315.38 | 313.81 | 165.91 |
-| `json` | 93.85 | 23.96 | 29.38 | 19.30 |
-| `mandelbrot` | 86.94 | 84.67 | 83.90 | 68.53 |
-| `primes` | 13.85 | 7.54 | 6.82 | 3.51 |
-| `sort` | 31.24 | 13.53 | 12.41 | 6.31 |
-| `strings` | 21.70 | 15.60 | 15.91 | 9.96 |
+| `bigint` | 1.10 | 2.44 | 2.78 | 3.17 |
+| `fib` | 125.49 | 198.67 | 197.94 | 104.72 |
+| `json` | 20.01 | 15.85 | 16.40 | 13.14 |
+| `mandelbrot` | 24.47 | 52.35 | 52.15 | 42.92 |
+| `primes` | 2.71 | 5.08 | 4.58 | 3.01 |
+| `sort` | 7.47 | 8.27 | 8.01 | 4.05 |
+| `strings` | 7.69 | 10.21 | 10.31 | 7.35 |
 
-Startup baselines subtracted above (median wall time of `examples/ts/hello.ts` built/run the same way): CFabric 5.56 ms, Bun run 16.66 ms, Bun `--compile` 16.37 ms, Bun `--compile --aot` 15.54 ms.
+Startup baselines subtracted above (median wall time of `examples/ts/hello.ts` built/run the same way): CFabric 3.76 ms, Bun run 12.57 ms, Bun `--compile` 11.70 ms, Bun `--compile --aot` 10.74 ms.
 
 ## Gap vs fastest Bun (execution; higher = larger CFabric gap)
 
 | Program | Fastest Bun | CFabric / best Bun |
 | :--- | :--- | ---: |
-| `sort` | Bun `--compile --aot` | **4.95×** |
-| `json` | Bun `--compile --aot` | **4.86×** |
-| `primes` | Bun `--compile --aot` | **3.95×** |
-| `fib` | Bun `--compile --aot` | **3.24×** |
-| `bigint` | Bun `--compile --aot` | **3.02×** |
-| `strings` | Bun `--compile --aot` | **2.18×** |
-| `mandelbrot` | Bun `--compile --aot` | **1.27×** |
+| `sort` | Bun `--compile --aot` | **1.84×** |
+| `json` | Bun `--compile --aot` | **1.52×** |
+| `fib` | Bun `--compile --aot` | **1.20×** |
+| `strings` | Bun `--compile --aot` | **1.05×** |
+| `primes` | Bun `--compile --aot` | **0.90×** |
+| `mandelbrot` | Bun `--compile --aot` | **0.57×** |
+| `bigint` | Bun run | **0.45×** |
 
 Correctness: all 7 programs produced byte-identical stdout across CFabric and all three Bun modes.

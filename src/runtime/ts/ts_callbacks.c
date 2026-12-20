@@ -61,10 +61,12 @@ static CfTsAny *cf_ts_call_instance(CfTsAny *self, CfTsAny *method, CfTsAny *fir
 CfTsAny *__cf_ts_item(CfTsAny *array, double index) {
     size_t i = (size_t)index;
     if (i >= array->as.collection->length) return __cf_ts_any_empty(false);
+    if (array->as.collection->dense_kind) cf_ts_collection_materialize(array->as.collection);
     return __cf_ts_any_retain(array->as.collection->entries[i].value);
 }
 
 void __cf_ts_write_cell(CfTsAny *cell, CfTsAny *value) {
+    if (cell->as.collection->dense_kind) cf_ts_collection_materialize(cell->as.collection);
     CfTsProperty *field = cell->as.collection->entries;
     CfTsAny *old = field->value;
     field->value = __cf_ts_any_retain(value);

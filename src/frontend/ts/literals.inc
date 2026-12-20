@@ -257,8 +257,10 @@ static TsValue get_property(TsParser *p, TsValue object, TsValue key, int line) 
     key = materialize(p, key);
     CfStr helper;
     if (key.type == TS_TYPE_STRING) helper = CF_STR_LIT("__cf_ts_get_name");
-    else if (key.type == TY_F64) helper = CF_STR_LIT("__cf_ts_get_index");
-    else {
+    else if (key.type == TY_F64 || key.type == TS_TYPE_INT) {
+        key = coerce(p, line, TY_F64, key);
+        helper = CF_STR_LIT("__cf_ts_get_index");
+    } else {
         key = coerce(p, line, TS_TYPE_ANY, key);
         helper = CF_STR_LIT("__cf_ts_any_get");
     }

@@ -245,36 +245,46 @@ static TsValue call_accessor(TsParser *p, int id, TsValue receiver, TsValue valu
 static TsValue typed_bool_get(TsParser *p, TsValue object, TsValue index) {
     uint32_t slow = label(p), done = label(p);
     uint16_t out = slot(p, TY_BOOL);
-    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, object.wire, WIRE_NONE,
-                        (int32_t)offsetof(CfTsAny, tag));
-    uint16_t tag_ok = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_ARRAY);
-    branch(p, OP_BRZ, tag_ok, slow);
-    uint16_t i = op(p, OP_FTOU, 0, index.wire, WIRE_NONE);
-    uint16_t back = op(p, OP_UTOF, FLAG_FLOAT, i, WIRE_NONE);
-    uint16_t integral = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, back, index.wire, 0);
-    branch(p, OP_BRZ, integral, slow);
-    uint16_t collection = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE,
-                               (int32_t)offsetof(CfTsAny, as));
-    uint16_t length = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
-                           (int32_t)offsetof(CfTsCollection, length));
+    const TsLocal *cached = object.dense_local &&
+        p->locals[object.dense_local - 1].dense_kind_cached == CF_TS_DENSE_BOOL
+        ? &p->locals[object.dense_local - 1] : NULL;
+    uint16_t i;
+    if (index.type == TS_TYPE_INT) {
+        i = index.wire;
+    } else {
+        i = op(p, OP_FTOU, 0, index.wire, WIRE_NONE);
+        uint16_t back = op(p, OP_UTOF, FLAG_FLOAT, i, WIRE_NONE);
+        uint16_t integral = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, back, index.wire, 0);
+        branch(p, OP_BRZ, integral, slow);
+    }
+    uint16_t dense, length;
+    if (cached && cached->dense_base_slot) {
+        dense = read_slot(p, TY_I64, cached->dense_base_slot);
+        if (!cached->dense_readonly) branch(p, OP_BRZ, dense, slow);
+        length = read_slot(p, TY_I64, cached->dense_len_slot);
+    } else {
+        uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, object.wire, WIRE_NONE,
+                            (int32_t)offsetof(CfTsAny, tag));
+        uint16_t tag_ok = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_ARRAY);
+        branch(p, OP_BRZ, tag_ok, slow);
+        uint16_t collection = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE,
+                                   (int32_t)offsetof(CfTsAny, as));
+        length = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
+                      (int32_t)offsetof(CfTsCollection, length));
+        uint16_t dense_kind = emit(p, OP_MEM_LD, 0, MEM_U8, collection, WIRE_NONE,
+                                   (int32_t)offsetof(CfTsCollection, dense_kind));
+        uint16_t is_dense = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, dense_kind, WIRE_NONE, CF_TS_DENSE_BOOL);
+        branch(p, OP_BRZ, is_dense, slow);
+        dense = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
+                     (int32_t)offsetof(CfTsCollection, dense_data));
+    }
     uint16_t in_bounds = emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, length, 0);
     branch(p, OP_BRZ, in_bounds, slow);
-    uint16_t entries = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
-                            (int32_t)offsetof(CfTsCollection, entries));
-    uint16_t twice = emit(p, OP_SHL_IMM, FLAG_PURE, 1, i, WIRE_NONE, 0);
-    uint16_t stride3 = op(p, OP_ADD, 0, i, twice);
-    uint16_t item = emit(p, OP_MEM_LD, 0, MEM_AUX(MEM_I64, 3), entries, stride3,
-                         (int32_t)offsetof(CfTsProperty, value));
-    uint16_t item_tag = emit(p, OP_MEM_LD, 0, MEM_U32, item, WIRE_NONE,
-                             (int32_t)offsetof(CfTsAny, tag));
-    uint16_t is_bool = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, item_tag, WIRE_NONE, CF_TS_BOOLEAN);
-    branch(p, OP_BRZ, is_bool, slow);
-    uint16_t boolean = emit(p, OP_MEM_LD, FLAG_BOOL, MEM_U8, item, WIRE_NONE,
-                            (int32_t)offsetof(CfTsAny, as));
+    uint16_t boolean = emit(p, OP_MEM_LD, FLAG_BOOL, MEM_U8, dense, i, 0);
     write_slot(p, ts_value(TY_BOOL, boolean), out);
     branch(p, OP_JMP, WIRE_NONE, done);
     branch(p, OP_LABEL, WIRE_NONE, slow);
-    TsValue args[] = {object, index};
+    TsValue args[] = {object, coerce(p, 0, TY_F64, index)};
     TsValue fallback = runtime_call(p, CF_STR_LIT("__cf_ts_get_bool"), TY_BOOL, args, 2);
     write_slot(p, fallback, out);
     branch(p, OP_LABEL, WIRE_NONE, done);
@@ -288,37 +298,83 @@ static TsValue typed_bool_get(TsParser *p, TsValue object, TsValue index) {
 static TsValue typed_number_get(TsParser *p, TsValue object, TsValue index) {
     uint32_t slow = label(p), done = label(p);
     uint16_t out = slot(p, TY_F64);
-    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, object.wire, WIRE_NONE,
-                        (int32_t)offsetof(CfTsAny, tag));
-    uint16_t tag_ok = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_ARRAY);
-    branch(p, OP_BRZ, tag_ok, slow);
-    uint16_t i = op(p, OP_FTOU, 0, index.wire, WIRE_NONE);
-    uint16_t back = op(p, OP_UTOF, FLAG_FLOAT, i, WIRE_NONE);
-    uint16_t integral = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, back, index.wire, 0);
-    branch(p, OP_BRZ, integral, slow);
-    uint16_t collection = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE,
-                               (int32_t)offsetof(CfTsAny, as));
-    uint16_t length = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
-                           (int32_t)offsetof(CfTsCollection, length));
+    const TsLocal *cached = object.dense_local &&
+        p->locals[object.dense_local - 1].dense_kind_cached == CF_TS_DENSE_NUMBER
+        ? &p->locals[object.dense_local - 1] : NULL;
+    uint16_t i;
+    if (index.type == TS_TYPE_INT) {
+        i = index.wire;
+    } else {
+        i = op(p, OP_FTOU, 0, index.wire, WIRE_NONE);
+        uint16_t back = op(p, OP_UTOF, FLAG_FLOAT, i, WIRE_NONE);
+        uint16_t integral = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, back, index.wire, 0);
+        branch(p, OP_BRZ, integral, slow);
+    }
+    uint16_t dense, length;
+    if (cached && cached->dense_base_slot) {
+        dense = read_slot(p, TY_I64, cached->dense_base_slot);
+        if (!cached->dense_readonly) branch(p, OP_BRZ, dense, slow);
+        length = read_slot(p, TY_I64, cached->dense_len_slot);
+    } else {
+        uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, object.wire, WIRE_NONE,
+                            (int32_t)offsetof(CfTsAny, tag));
+        uint16_t tag_ok = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_ARRAY);
+        branch(p, OP_BRZ, tag_ok, slow);
+        uint16_t collection = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE,
+                                   (int32_t)offsetof(CfTsAny, as));
+        length = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
+                      (int32_t)offsetof(CfTsCollection, length));
+        uint16_t dense_kind = emit(p, OP_MEM_LD, 0, MEM_U8, collection, WIRE_NONE,
+                                   (int32_t)offsetof(CfTsCollection, dense_kind));
+        uint16_t is_dense = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, dense_kind, WIRE_NONE, CF_TS_DENSE_NUMBER);
+        branch(p, OP_BRZ, is_dense, slow);
+        dense = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
+                     (int32_t)offsetof(CfTsCollection, dense_data));
+    }
     uint16_t in_bounds = emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, length, 0);
     branch(p, OP_BRZ, in_bounds, slow);
-    uint16_t entries = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
-                            (int32_t)offsetof(CfTsCollection, entries));
-    uint16_t twice = emit(p, OP_SHL_IMM, FLAG_PURE, 1, i, WIRE_NONE, 0);
-    uint16_t stride3 = op(p, OP_ADD, 0, i, twice);
-    uint16_t item = emit(p, OP_MEM_LD, 0, MEM_AUX(MEM_I64, 3), entries, stride3,
-                         (int32_t)offsetof(CfTsProperty, value));
-    uint16_t item_tag = emit(p, OP_MEM_LD, 0, MEM_U32, item, WIRE_NONE,
-                             (int32_t)offsetof(CfTsAny, tag));
-    uint16_t is_number = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, item_tag, WIRE_NONE, CF_TS_NUMBER);
-    branch(p, OP_BRZ, is_number, slow);
-    uint16_t number = emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_F64, item, WIRE_NONE,
-                           (int32_t)offsetof(CfTsAny, as));
+    uint16_t number = emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_AUX(MEM_F64, 3), dense, i, 0);
     write_slot(p, ts_value(TY_F64, number), out);
     branch(p, OP_JMP, WIRE_NONE, done);
     branch(p, OP_LABEL, WIRE_NONE, slow);
-    TsValue args[] = {object, index};
+    TsValue args[] = {object, coerce(p, 0, TY_F64, index)};
     TsValue fallback = runtime_call(p, CF_STR_LIT("__cf_ts_get_number"), TY_F64, args, 2);
+    write_slot(p, fallback, out);
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    return ts_value(TY_F64, read_slot(p, TY_F64, out));
+}
+
+/* Inline fast path for dense array `.length`: avoids retain/release and the
+ * __cf_ts_get_length_number runtime call on every loop iteration. */
+static TsValue typed_array_length(TsParser *p, TsValue object, TsToken name) {
+    const TsLocal *cached = object.dense_local &&
+        p->locals[object.dense_local - 1].dense_base_slot
+        ? &p->locals[object.dense_local - 1] : NULL;
+    if (cached && cached->dense_readonly)
+        return ts_value(TS_TYPE_INT, read_slot(p, TY_I64, cached->dense_len_slot));
+    uint32_t slow = label(p), done = label(p);
+    uint16_t out = slot(p, TY_F64);
+    uint16_t length;
+    if (cached) {
+        uint16_t dense = read_slot(p, TY_I64, cached->dense_base_slot);
+        branch(p, OP_BRZ, dense, slow);
+        length = read_slot(p, TY_I64, cached->dense_len_slot);
+    } else {
+        uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, object.wire, WIRE_NONE,
+                            (int32_t)offsetof(CfTsAny, tag));
+        uint16_t tag_ok = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_ARRAY);
+        branch(p, OP_BRZ, tag_ok, slow);
+        uint16_t collection = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE,
+                                   (int32_t)offsetof(CfTsAny, as));
+        length = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
+                      (int32_t)offsetof(CfTsCollection, length));
+    }
+    uint16_t length_f = op(p, OP_UTOF, FLAG_FLOAT, length, WIRE_NONE);
+    write_slot(p, ts_value(TY_F64, length_f), out);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    branch(p, OP_LABEL, WIRE_NONE, slow);
+    TsValue args[] = {object, ascii_literal(p, name.text)};
+    TsValue fallback = runtime_call(p, CF_STR_LIT("__cf_ts_get_length_number"), TY_F64, args, 2);
     write_slot(p, fallback, out);
     branch(p, OP_LABEL, WIRE_NONE, done);
     return ts_value(TY_F64, read_slot(p, TY_F64, out));
@@ -392,9 +448,10 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
             if (!prefix && value.type == TS_TYPE_ANY &&
                 cf_str_eq(name.text, CF_STR_LIT("length")) &&
                 (expected == TY_F64 || expected == TS_TYPE_NUM_RHS)) {
-                TsValue args[] = {value, ascii_literal(p, name.text)};
-                value = runtime_call(p, CF_STR_LIT("__cf_ts_get_length_number"), TY_F64, args, 2);
-                release_value(p, args[0]);
+                bool borrowed = cancel_local_retain(p, &value, false);
+                TsValue obj = value;
+                value = typed_array_length(p, obj, name);
+                if (!borrowed) release_value(p, obj);
                 continue;
             }
             if (!prefix && (value.type == TS_TYPE_STRING || value.type == TS_TYPE_CONCAT) &&
@@ -452,7 +509,7 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
         }
         bool borrowed = borrow_local_read(p, &object);
         if (!borrowed) borrowed = cancel_local_retain(p, &object, false);
-        bool numeric_index = key.type == TY_F64;
+        bool numeric_index = key.type == TY_F64 || key.type == TS_TYPE_INT;
         /* A typed array element read is already unboxed; keep it in a scalar
          * register through comparisons and arithmetic. */
         if (result == WIRE_NONE && numeric_index && object.elem_type == TY_F64) {
@@ -476,22 +533,25 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
 
 static TsValue parse_json_call(TsParser *p) {
     TsToken method = name_token(p);
-    CfStr helper;
-    uint8_t input;
-    if (cf_str_eq(method.text, CF_STR_LIT("parse"))) {
-        helper = CF_STR_LIT("__cf_ts_json_parse");
-        input = TS_TYPE_STRING;
-    } else if (cf_str_eq(method.text, CF_STR_LIT("stringify"))) {
-        helper = CF_STR_LIT("__cf_ts_json_stringify");
-        input = TS_TYPE_ANY;
-    } else {
+    bool is_parse = cf_str_eq(method.text, CF_STR_LIT("parse"));
+    if (!is_parse && !cf_str_eq(method.text, CF_STR_LIT("stringify")))
         ts_die(method.line, "JSON supports parse() and stringify()");
-    }
     expect(p, '(', "'(' before JSON argument");
-    TsValue arg = coerce(p, method.line, input, expression(p, 1));
+    bool guaranteed_defined = !is_parse &&
+        (p->lex.token.kind == '{' || p->lex.token.kind == '[');
+    TsValue raw = expression(p, 1);
+    if (!is_parse && (raw.type == TS_TYPE_STRING || raw.type == TS_TYPE_CONCAT ||
+                      raw.type == TY_F64 || raw.type == TS_TYPE_INT || raw.type == TY_BOOL))
+        guaranteed_defined = true;
+    uint8_t input = is_parse ? TS_TYPE_STRING : TS_TYPE_ANY;
+    TsValue arg = coerce(p, method.line, input, raw);
     take(p, ',');
     expect(p, ')', "')' after the JSON argument");
-    TsValue result = runtime_call(p, helper, TS_TYPE_ANY, &arg, 1);
+    CfStr helper = is_parse ? CF_STR_LIT("__cf_ts_json_parse") :
+                   guaranteed_defined ? CF_STR_LIT("__cf_ts_json_stringify_text") :
+                   CF_STR_LIT("__cf_ts_json_stringify");
+    uint8_t ret_type = (!is_parse && guaranteed_defined) ? TS_TYPE_STRING : TS_TYPE_ANY;
+    TsValue result = runtime_call(p, helper, ret_type, &arg, 1);
     release_value(p, arg);
     return result;
 }
@@ -596,6 +656,7 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
     bool rest = fn && fn->rest;
     unsigned fixed = sig.count - rest;
     TsValue args[TS_MAX_PARAMS] = {0};
+    bool arg_borrowed[TS_MAX_PARAMS] = {0};
     unsigned count = 0;
     if (receiver) args[count++] = *receiver;
     if (rest) args[fixed] = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
@@ -608,10 +669,18 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
             }
             if (count == sig.count)
                 ts_die(name.line, "too many arguments to '%.*s'", CF_STR_FMT(name.text));
+            TsToken arg_tok = p->lex.token;
             TsValue arg = expression(p, 1);
             uint8_t type = g_cf.param_types[sig.param_offset + count].base;
             args[count] = count >= required ? materialize(p, arg)
                 : coerce(p, name.line, type == TY_I32 ? TY_F64 : type, arg);
+            if (count < required && !p->has_closures && (!fn || !fn->async) &&
+                arg_tok.kind == TS_NAME && args[count].wire == arg.wire) {
+                const TsLocal *loc = find_local(p, arg_tok.text);
+                if (loc && !loc->cell && (loc->borrowed || loc->read_only) &&
+                    cancel_local_retain(p, &args[count], false))
+                    arg_borrowed[count] = true;
+            }
             count++;
         } while (take(p, ',') && p->lex.token.kind != ')');
         expect(p, ')', "')' after arguments");
@@ -639,7 +708,8 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
     TsValue result = emit_call(p, kind, id, sig, args);
     if (fn) result.class_id = fn->result_class;
     bool constructor = receiver && cf_str_eq(fn->name, CF_STR_LIT("constructor"));
-    for (unsigned i = constructor ? 1 : 0; i < sig.count; i++) release_value(p, args[i]);
+    for (unsigned i = constructor ? 1 : 0; i < sig.count; i++)
+        if (!arg_borrowed[i]) release_value(p, args[i]);
     if (fn && fn->async)
         return runtime_call(p, CF_STR_LIT("__cf_ts_finish_async"), TS_TYPE_ANY, &result, 1);
     if (kind == OP_CORE_CALL) end_throwing_call(p);

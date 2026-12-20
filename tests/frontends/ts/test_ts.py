@@ -3939,6 +3939,37 @@ def test_rt_mode():
     """, expected=1, error="expected number at typed value boundary")
 
 
+def test_parallel() -> None:
+    loop_src = """
+        function gridSum(width: number, height: number): number {
+            let total = 0;
+            for (let y = 0; y < height; y++) {
+                const row = y * 3 + 1;
+                for (let x = 0; x < width; x++) {
+                    total += row + x;
+                }
+            }
+            return total;
+        }
+        function fib(n: number): number {
+            if (n < 2) return n;
+            return fib(n - 1) + fib(n - 2);
+        }
+        console.log(gridSum(64, 48), fib(32));
+    """
+    expected = "316416 2178309\n"
+    run("--lang=ts", "-e", loop_src, stdout=expected)
+    run("--lang=ts", "--parallel", "-e", loop_src, stdout=expected)
+    run("--lang=ts", "--parallel=2", "-e", loop_src, stdout=expected)
+    with tempfile.TemporaryDirectory() as td:
+        src_path = Path(td) / "par.ts"
+        exe_path = Path(td) / "par"
+        src_path.write_text(loop_src)
+        run("--parallel", "--exe", "-o", str(exe_path), str(src_path), stdout="")
+        out = subprocess.run([str(exe_path)], capture_output=True, text=True, check=True)
+        assert out.stdout == expected, out
+
+
 if __name__ == "__main__":
     if platform.machine().lower() in ("arm64", "aarch64", "x86_64", "amd64"):
         test_cli()
@@ -4023,6 +4054,7 @@ if __name__ == "__main__":
         test_node_crypto()
         test_node_os()
         test_node_fs()
+        test_parallel()
         test_directory_entries()
         test_field_expressions()
         test_rt_mode()

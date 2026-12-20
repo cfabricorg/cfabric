@@ -74,9 +74,11 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     if (count) memcpy(functions[id].param_elems, elems, count);
     p->saw_arguments = p->saw_receiver = p->saw_await = p->saw_closure = false;
     p->capture_names = 0;
+    p->write_names = 0;
     p->saw_write = false;
     skip_body(p);
     functions[id].capture_names = p->capture_names;
+    functions[id].write_names = p->write_names;
     functions[id].borrow_params = !p->saw_write && !p->saw_closure && !js_class_file(files[p->file].path);
     functions[id].arguments = class_id && p->saw_arguments && js_class_file(files[p->file].path);
     functions[id].dynamic = !class_id && p->saw_receiver && result == TS_TYPE_ANY &&
@@ -163,6 +165,7 @@ static uint32_t allocate_global(int line) {
         ts_die(line, "too many module constants");
     uint32_t id = g_cf.global_count++;
     global_classes[id] = 0;
+    global_const_str[id] = (TsToken){0};
     GlobalVar *global = &g_cf.globals[id];
     *global = (GlobalVar){.type = abi_type(TS_TYPE_ANY), .data_off = g_cf.data_used,
                           .byte_size = 8, .alignment = 8, .is_static = true};
@@ -215,6 +218,8 @@ static void bind_js_arguments(TsParser *p, const TsFunction *fn) {
 }
 
 static void lower_function(TsParser *p, uint32_t id) {
+    if (lower_ts_par_task(p, id)) return;
+    if (try_emit_ts_parallel_binrec(p, id)) return;
     p->concat_count = 0;
     p->type_params = functions[id].type_params;
     p->lex = functions[id].body;
@@ -257,9 +262,17 @@ static void lower_function(TsParser *p, uint32_t id) {
             /* The native ABI may leave the high bits of a bool argument unspecified. */
             uint16_t incoming = emit(p, OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, i);
             write_slot(p, ts_value(TY_BOOL, boolean_bit(p, incoming)), i);
-        } else if (managed_type(type) && !p->borrowed_params) {
-            TsValue incoming = ts_value(type, read_slot(p, type, i));
-            write_slot(p, retain_value(p, incoming), i);
+        } else if (managed_type(type)) {
+            bool can_borrow = !functions[id].has_closures && !functions[id].generator &&
+                              !functions[id].dynamic && !js_class_file(files[p->file].path) &&
+                              i < functions[id].required &&
+                              !(functions[id].write_names & capture_bit(name));
+            if (can_borrow) {
+                p->locals[p->local_count - 1].borrowed = true;
+            } else {
+                TsValue incoming = ts_value(type, read_slot(p, type, i));
+                write_slot(p, retain_value(p, incoming), i);
+            }
         }
     }
     if (functions[id].arguments) {
@@ -340,6 +353,16 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
                                  p->lex.previous_line != p->lex.token.line))
                 global_classes[id] = item->id;
         }
+        p->lex = saved;
+    }
+    if (!writable && !is_enum && !empty && (type == TY_VOID || type == TS_TYPE_STRING) &&
+        p->lex.token.kind == TS_STRING) {
+        TsLexer saved = p->lex;
+        TsToken lit = p->lex.token;
+        advance(&p->lex);
+        if (!p->lex.token.kind || p->lex.token.kind == ';' || p->lex.token.kind == ',' ||
+            p->lex.previous_line != p->lex.token.line)
+            global_const_str[id] = lit;
         p->lex = saved;
     }
     enum TsBindingKind kind = is_enum ? TS_ENUM_OBJECT : writable ? TS_MUTABLE : TS_GLOBAL;

@@ -1050,7 +1050,7 @@ static void emit_core(uint32_t core_index) {
         case OP_VLOAD: case OP_VSTORE: case OP_VSPLAT: case OP_VADD:
         case OP_VSUB: case OP_VMUL: case OP_VFMA: case OP_VBIT:
         case OP_VMIN: case OP_VMAX: case OP_VCMPEQZ: case OP_VHSUM:
-        case OP_VPADAL:
+        case OP_VPADAL: case OP_VPACK2: case OP_VFCMP_LE: case OP_VANY:
             cf_die(0, "s390x: SIMD/vector opcode %u is not implemented yet", n->op);
             break;
         default:

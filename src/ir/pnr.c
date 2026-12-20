@@ -117,7 +117,8 @@ static const uint8_t ARM_VEC_ORDER[4]   = { 32+4, 32+5, 32+6, 32+7 };
 static bool pnr_op_is_vec(uint8_t op) {
     return op == OP_VLOAD || op == OP_VSPLAT || op == OP_VADD || op == OP_VSUB ||
            op == OP_VMUL || op == OP_VFMA || op == OP_VBIT || op == OP_VMIN ||
-           op == OP_VMAX || op == OP_VCMPEQZ || op == OP_VPADAL;
+           op == OP_VMAX || op == OP_VCMPEQZ || op == OP_VPADAL ||
+           op == OP_VPACK2 || op == OP_VFCMP_LE;
 }
 static const uint8_t ARM_FP_COMB[16]    = { 32+16, 32+17, 32+18, 32+19, 32+20, 32+21, 32+22, 32+23,
                                             32+24, 32+25, 32+26, 32+27, 32+28, 32+29, 32+30, 32+31 };
@@ -302,6 +303,8 @@ static bool pnr_reg_callee_saved(const IPCore *core, int target_arch, uint8_t re
     return reg < 32u && (core->used_callee_mask & (1u << reg)) != 0;
 }
 
+static bool s_pnr_fp_pair_double = false;
+
 static bool pnr_reg_free_for_slot(const IPCore *core, uint8_t reg,
                                   uint32_t s_first, uint32_t s_last,
                                   const uint32_t *slot_first, const uint32_t *slot_last,
@@ -310,11 +313,11 @@ static bool pnr_reg_free_for_slot(const IPCore *core, uint8_t reg,
         if (!slot_used[o]) continue;
         uint8_t p = core->slots[o].phys;
         bool hit = (p == reg);
-        /* A double occupies two consecutive registers: its even home and the
-         * odd partner.  The partner is not a slot of its own, so check it
-         * here - otherwise an integer slot can take the odd half of a live
-         * double (or a second double can overlap the first's partner). */
-        if (!hit && core->slots[o].is_fp && !core->slots[o].is_f32 && !core->slots[o].is_vec) {
+        /* On 32-bit targets with paired FP/GPR double registers, a double
+         * occupies two consecutive registers: its even home and the odd
+         * partner.  64-bit targets (ARM64/x86-64/RV64/s390x) hold a full
+         * double in a single FP register. */
+        if (!hit && s_pnr_fp_pair_double && core->slots[o].is_fp && !core->slots[o].is_f32 && !core->slots[o].is_vec) {
             uint8_t partner = REG_IS_FP(p) ? REG_MAKE_FP(REG_FP_NUM(p) + 1u)
                                           : (uint8_t)(p + 1u);
             hit = (partner == reg);
@@ -1674,7 +1677,8 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             if (n->op == OP_VLOAD || n->op == OP_VADD || n->op == OP_VSUB ||
                 n->op == OP_VMUL || n->op == OP_VFMA || n->op == OP_VSPLAT ||
                 n->op == OP_VBIT || n->op == OP_VMIN || n->op == OP_VMAX ||
-                n->op == OP_VCMPEQZ || n->op == OP_VPADAL)
+                n->op == OP_VCMPEQZ || n->op == OP_VPADAL ||
+                n->op == OP_VPACK2 || n->op == OP_VFCMP_LE)
                 is_vec = true;
             if (!is_vec) {
                 uint8_t abi_cand = REG_NONE;
@@ -1728,7 +1732,8 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             bool is_vec = (n->op == OP_VLOAD || n->op == OP_VADD || n->op == OP_VSUB ||
                            n->op == OP_VMUL || n->op == OP_VFMA || n->op == OP_VSPLAT ||
                            n->op == OP_VBIT || n->op == OP_VMIN || n->op == OP_VMAX ||
-                           n->op == OP_VCMPEQZ || n->op == OP_VPADAL);
+                           n->op == OP_VCMPEQZ || n->op == OP_VPADAL ||
+                n->op == OP_VPACK2 || n->op == OP_VFCMP_LE);
             if (!is_vec && (target_arch == ARCH_ARM64 || target_arch == ARCH_RV64 ||
                             (target_arch == ARCH_X64 && !is_fp))) {
                 const uint8_t *pool = NULL;
@@ -2160,6 +2165,8 @@ ppc_spill_only:;
 }
 
 void cf_pnr_allocate(int target_arch) {
+    s_pnr_fp_pair_double = (target_arch != ARCH_ARM64 && target_arch != ARCH_X64 &&
+                            target_arch != ARCH_RV64 && target_arch != ARCH_S390X);
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         IPCore *core = &g_cf.cores[c];
         if (core->state == CF_CORE_PRUNED || !cf_core_has_body(core)) continue;

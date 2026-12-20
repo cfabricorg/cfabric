@@ -1611,45 +1611,8 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
                 goto node_done;
             }
             Node *cn = &g_cf.nodes[n->in2];
-            if (cn->op == OP_FCMP && (n->flags & FLAG_FLOAT) &&
-                !(g_cf.cli_flags & CLI_VERILOG)) {
-                uint16_t a = cn->in0, b = cn->in1, t = n->in0, f = n->in1;
-                uint8_t cc = cn->aux;
-                if (cc == CC_LT || cc == CC_LE) {
-                    if (same_fp_val(t, a, bb_start) && same_fp_val(f, b, bb_start)) {
-                        n->op = OP_FMIN; n->in0 = a; n->in1 = b; n->in2 = WIRE_NONE;
-                        g_cf.stat_const_fold++; goto node_done;
-                    }
-                    if (same_fp_val(t, b, bb_start) && same_fp_val(f, a, bb_start)) {
-                        n->op = OP_FMAX; n->in0 = b; n->in1 = a; n->in2 = WIRE_NONE;
-                        g_cf.stat_const_fold++; goto node_done;
-                    }
-                    /* Chained clamp: (v < lo) ? lo : fmin(hi, v) -> fmax(lo, fmin(hi, v)) when lo <= hi */
-                    double lo = 0.0, hi = 0.0;
-                    if (same_fp_val(t, b, bb_start) && f >= bb_start &&
-                        g_cf.nodes[f].op == OP_FMIN && same_fp_val(g_cf.nodes[f].in1, a, bb_start) &&
-                        is_fp_const_val(b, &lo) && is_fp_const_val(g_cf.nodes[f].in0, &hi) && lo <= hi) {
-                        n->op = OP_FMAX; n->in0 = t; n->in1 = f; n->in2 = WIRE_NONE;
-                        g_cf.stat_const_fold++; goto node_done;
-                    }
-                } else if (cc == CC_GT || cc == CC_GE) {
-                    if (same_fp_val(t, a, bb_start) && same_fp_val(f, b, bb_start)) {
-                        n->op = OP_FMAX; n->in0 = a; n->in1 = b; n->in2 = WIRE_NONE;
-                        g_cf.stat_const_fold++; goto node_done;
-                    }
-                    if (same_fp_val(t, b, bb_start) && same_fp_val(f, a, bb_start)) {
-                        n->op = OP_FMIN; n->in0 = b; n->in1 = a; n->in2 = WIRE_NONE;
-                        g_cf.stat_const_fold++; goto node_done;
-                    }
-                    double lo = 0.0, hi = 0.0;
-                    if (same_fp_val(t, b, bb_start) && f >= bb_start &&
-                        g_cf.nodes[f].op == OP_FMAX && same_fp_val(g_cf.nodes[f].in1, a, bb_start) &&
-                        is_fp_const_val(b, &hi) && is_fp_const_val(g_cf.nodes[f].in0, &lo) && lo <= hi) {
-                        n->op = OP_FMIN; n->in0 = t; n->in1 = f; n->in2 = WIRE_NONE;
-                        g_cf.stat_const_fold++; goto node_done;
-                    }
-                }
-            }
+            /* Do not fold ordered ternary selects into hardware FMIN/FMAX:
+             * hardware min/max disagree on NaN and signed-zero ties. */
             if (cn->op == OP_CMP_IMM && !(n->flags & FLAG_FLOAT) && cn->imm >= 0 && cn->imm <= 4095) {
                 /* Special bit-0 test MUX fusion: ((x & 1) == 0) ? a : b  (or != 0) */
                 if (cn->imm == 0 && (cn->aux == CC_EQ || cn->aux == CC_NE) &&

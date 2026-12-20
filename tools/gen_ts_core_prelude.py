@@ -64,6 +64,7 @@ void cf_ts_free_string(CfTsString *string);
 void __cf_ts_log_parts(CfTsStringPart *parts, size_t count);
 CfTsAny *cf_ts_box_owned_string(CfTsString *string);
 CfTsAny *__cf_ts_any_empty(bool is_null);
+CfTsAny *__cf_ts_any_from_bool(bool boolean);
 CfTsAny *__cf_ts_any_from_number(double number);
 CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix);
 CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long op);
@@ -89,6 +90,85 @@ static CfTsAny *cf_ts_node_get(const CfTsAny *object, const char *name);
 
 static TsTable *cf_ts_weak_tables;
 static CfTsAny cf_ts_core_boolean_boxes[2];
+enum { CF_TS_DENSE_POOL_LIMIT = 64 };
+static void *cf_ts_dense_pool;
+static int cf_ts_dense_pool_count;
+enum { CF_TS_DENSE_AGG_POOL_LIMIT = 64 };
+static TsAggregate *cf_ts_dense_agg_pool;
+static int cf_ts_dense_agg_pool_count;
+
+static void cf_ts_collection_materialize(CfTsCollection *c) {
+    unsigned char kind = c->dense_kind;
+    if (!kind) return;
+    size_t len = c->length;
+    size_t cap = len ? len : 1;
+    CfTsProperty *entries = 0;
+    if (len) {
+        entries = malloc(cap * sizeof(CfTsProperty));
+        if (!entries) abort();
+        if (kind == CF_TS_DENSE_NUMBER) {
+            const double *src = (const double *)c->dense_data;
+            for (size_t i = 0; i < len; i++) {
+                entries[i].key = 0;
+                entries[i].value = __cf_ts_any_from_number(src[i]);
+                entries[i].index = 0;
+                entries[i].flags = 0;
+            }
+        } else {
+            const unsigned char *src = (const unsigned char *)c->dense_data;
+            for (size_t i = 0; i < len; i++) {
+                CfTsAny *box = &cf_ts_core_boolean_boxes[src[i] ? 1 : 0];
+                box->lifetime.refs = 0;
+                box->tag = CF_TS_BOOLEAN;
+                box->as.boolean = src[i] != 0;
+                entries[i].key = 0;
+                entries[i].value = box;
+                entries[i].index = 0;
+                entries[i].flags = 0;
+            }
+        }
+    }
+    free(c->dense_data);
+    c->dense_data = 0;
+    c->dense_kind = CF_TS_DENSE_NONE;
+    c->entries = entries;
+    c->capacity = len ? cap : 0;
+}
+
+static void cf_ts_collection_free_dense(CfTsCollection *c) {
+    if (!c->dense_kind) return;
+    if (c->dense_data) {
+        if (c->dense_kind == CF_TS_DENSE_NUMBER && c->capacity == 16 &&
+            cf_ts_dense_pool_count < CF_TS_DENSE_POOL_LIMIT) {
+            *(void **)c->dense_data = cf_ts_dense_pool;
+            cf_ts_dense_pool = c->dense_data;
+            cf_ts_dense_pool_count++;
+        } else {
+            free(c->dense_data);
+        }
+        c->dense_data = 0;
+    }
+    c->dense_kind = CF_TS_DENSE_NONE;
+    c->capacity = 0;
+}
+
+static void cf_ts_collection_ensure_dense(CfTsCollection *c, size_t need, size_t elem_size) {
+    if (c->dense_data && need <= c->capacity) return;
+    if (!c->dense_data && need <= 16 && elem_size == sizeof(double) && cf_ts_dense_pool) {
+        void *buf = cf_ts_dense_pool;
+        cf_ts_dense_pool = *(void **)buf;
+        cf_ts_dense_pool_count--;
+        c->dense_data = buf;
+        c->capacity = 16;
+        return;
+    }
+    size_t cap = c->dense_data && c->capacity ? c->capacity : 16;
+    while (cap < need) cap *= 2;
+    void *next = realloc(c->dense_data, cap * elem_size);
+    if (!next) abort();
+    c->dense_data = next;
+    c->capacity = cap;
+}
 enum { CF_TS_BIGINT_POOL_LIMIT = 256 };
 static CfTsBigInt *cf_ts_bigint_pool;
 static int cf_ts_bigint_pool_count;

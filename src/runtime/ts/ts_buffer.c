@@ -41,6 +41,7 @@ CfTsAny *__cf_ts_buffer_from(const CfTsAny *source) {
     CfTsAny *out;
     size_t i, length;
     if (source->tag == CF_TS_ARRAY) {
+        if (source->as.collection->dense_kind) cf_ts_collection_materialize(source->as.collection);
         length = source->as.collection->length;
         out = cf_ts_buffer_new(length);
         for (i = 0; i < length; i++) {
@@ -65,6 +66,7 @@ CfTsAny *__cf_ts_buffer_concat(const CfTsAny *list) {
     size_t i, length = 0, offset = 0;
     CfTsAny *out;
     cf_ts_core_expect_tag(list, CF_TS_ARRAY, "Buffer array");
+    if (list->as.collection->dense_kind) cf_ts_collection_materialize(list->as.collection);
     for (i = 0; i < list->as.collection->length; i++) {
         const CfTsAny *part = list->as.collection->entries[i].value;
         cf_ts_core_expect_tag(part, CF_TS_BUFFER, "Buffer");
@@ -108,7 +110,8 @@ CfTsAny *__cf_ts_any_slice(const CfTsAny *source, double start, double end) {
     if (source->tag == CF_TS_STRING)
         return cf_ts_box_owned_string(__cf_ts_string_slice(source->as.string, start, end));
     if (source->tag == CF_TS_ARRAY) {
-        const CfTsCollection *items = source->as.collection;
+        CfTsCollection *items = source->as.collection;
+        if (items->dense_kind) cf_ts_collection_materialize(items);
         size_t first = cf_ts_slice_index(start, items->length);
         size_t last = cf_ts_slice_index(end, items->length);
         CfTsAny *out = __cf_ts_any_array();

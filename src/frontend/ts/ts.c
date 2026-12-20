@@ -59,7 +59,7 @@ enum {
 enum { TS_MAX_PARAMS = 16 };
 enum { TS_TYPE_STRING = TY_U16, TS_TYPE_ANY = TY_U64, TS_TYPE_BIGINT = TY_U32,
        TS_TYPE_PARTS = TY_I8, TS_TYPE_HANDLE = TY_U8, TS_TYPE_CONCAT = 255,
-       TS_TYPE_NUM_RHS = 254 };
+       TS_TYPE_NUM_RHS = 254, TS_TYPE_BIGINT_U64 = 253, TS_TYPE_INT = 252 };
 
 typedef struct {
     CfStr text;
@@ -88,6 +88,7 @@ typedef struct {
     uint16_t parameter_properties;
     bool rest, async, generator, contains_await, has_closures, dynamic, arguments, borrow_params;
     uint64_t capture_names;
+    uint64_t write_names;
     uint32_t original_params, original_names;
     uint8_t original_count;
     uint8_t param_elems[TS_MAX_PARAMS];
@@ -109,6 +110,7 @@ typedef struct {
     uint8_t type;
     uint8_t elem_type; /* Known array element type, TY_VOID when unknown. */
     uint16_t wire;
+    uint16_t dense_local; /* 1-based local index when dense_base/len are hoisted, else 0. */
     uint32_t class_id; /* Known instance type, zero for other boxed values. */
 } TsValue;
 
@@ -129,6 +131,11 @@ typedef struct {
     bool read_only;
     uint32_t class_id;
     bool cell;
+    bool borrowed;
+    uint16_t dense_base_slot, dense_len_slot;
+    uint8_t dense_kind_cached;
+    bool dense_readonly;
+    uint32_t const_bi_off; /* 1-based str_pool offset for const folded BigInt, else 0. */
 } TsLocal;
 
 typedef struct TsControl {
@@ -155,11 +162,14 @@ typedef struct {
     bool saw_write;
     unsigned borrowed_params;
     uint64_t capture_names;
+    uint64_t write_names;
     unsigned await_depth;
     uint32_t method_class; /* lexical owner used by super */
     uint32_t type_params, forward_count;
     uint32_t result_class; /* UINT32_MAX until the first return */
     uint32_t concat_count;
+    unsigned u64_mod_depth;
+    unsigned version_depth;
 } TsParser;
 
 /* Source slices, including parameter names, must survive both passes. */
@@ -226,6 +236,7 @@ static bool uses_import_call;
 static TsFunction functions[MAX_CORES];
 static uint32_t class_count, field_count;
 static uint32_t global_classes[MAX_GLOBALS];
+static TsToken global_const_str[MAX_GLOBALS];
 typedef struct {
     TsToken token;
     uint8_t parameter; /* index among the preceding explicit parameters */
@@ -293,6 +304,7 @@ static bool is_update(TsToken token, int line, bool assign);
 static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValue key, int prefix);
 static TsValue update_local(TsParser *p, TsToken name, int prefix);
 static void assign_local(TsParser *p, TsToken name, TsValue value);
+static bool try_emit_ts_parallel_loop(TsParser *p, unsigned first);
 #include "patterns.inc"
 #include "promises.inc"
 #include "calls.inc"
@@ -300,6 +312,7 @@ static void assign_local(TsParser *p, TsToken name, TsValue value);
 #include "exceptions.inc"
 #include "updates.inc"
 #include "statements.inc"
+#include "parallel.inc"
 #include "callbacks.inc"
 #include "closure_bodies.inc"
 #include "modules.inc"
@@ -310,6 +323,7 @@ static void assign_local(TsParser *p, TsToken name, TsValue value);
 void ts_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     reset_batches();
+    ts_reset_parallel();
     cf_reset_ir();
     g_cf.str_used = 0;
     dirent_class = emitter_class = capture_count = 0;

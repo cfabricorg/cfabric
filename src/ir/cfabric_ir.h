@@ -611,6 +611,9 @@ enum NetOp {
     OP_VHSUM,         /* horizontal sum of 128-bit in0 (aux=VEC_*) -> scalar */
     OP_VPADAL,        /* in0 = u32x4 accumulator, in1 = u8x16 source:
                        * acc += pairwise-widen(src) twice (aux = VEC_I8x16) */
+    OP_VPACK2,        /* pack two f64 scalars (in0, in1) into VEC_F64x2 */
+    OP_VFCMP_LE,      /* 128-bit lane in0 <= in1 -> all-ones/0 mask (aux=VEC_F64x2) */
+    OP_VANY,          /* non-zero GPR iff any bit in 128-bit in0 is non-zero */
     /* Bare-Metal MMIO & CPU Intrinsics */
     OP_PEEK8,
     OP_PEEK32,

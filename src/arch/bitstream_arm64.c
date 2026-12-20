@@ -453,7 +453,8 @@ static void a_frame_mem_q(uint32_t op, uint32_t reg, uint32_t off, uint32_t outg
 static bool arm_op_is_vec(uint8_t op) {
     return op == OP_VLOAD || op == OP_VSPLAT || op == OP_VADD || op == OP_VSUB ||
            op == OP_VMUL || op == OP_VFMA || op == OP_VBIT || op == OP_VMIN ||
-           op == OP_VMAX || op == OP_VCMPEQZ || op == OP_VPADAL;
+           op == OP_VMAX || op == OP_VCMPEQZ || op == OP_VPADAL ||
+           op == OP_VPACK2 || op == OP_VFCMP_LE;
 }
 
 static void a_frame_mem(uint32_t op, uint32_t reg, uint32_t off, uint32_t outgoing) {
@@ -1671,6 +1672,174 @@ static uint32_t try_emit_arm64_shrink_wrap(const IPCore *core, uint32_t *out_ski
     return slow_lbl;
 }
 
+static bool sw_fp_operand(const IPCore *core, uint16_t wire, const uint8_t *param_fp,
+                          bool is_f32, bool *out_is_const, uint32_t *out_imm8,
+                          bool *out_is_zero, uint8_t *out_reg) {
+    if (wire == WIRE_NONE || wire < core->start_node || wire >= core->end_node) return false;
+    const Node *n = &g_cf.nodes[wire];
+    if (n->op == OP_FFLOP_RD && n->imm >= 0 && n->imm < core->num_params &&
+        param_fp[n->imm] != 0xFFu) {
+        *out_is_const = false;
+        *out_is_zero = false;
+        *out_reg = param_fp[n->imm];
+        return true;
+    }
+    if (n->op == OP_CONST && (n->flags & FLAG_FLOAT)) {
+        uint64_t bits = (uint64_t)g_cf.consts[n->imm];
+        if (is_f32 ? ((bits & 0x7FFFFFFFu) == 0u) : ((bits & 0x7FFFFFFFFFFFFFFFULL) == 0ULL)) {
+            *out_is_const = true;
+            *out_is_zero = true;
+            *out_imm8 = 0;
+            return true;
+        }
+        uint32_t imm8 = 0;
+        if (arm64_try_fmov_imm8(bits, is_f32, &imm8)) {
+            *out_is_const = true;
+            *out_is_zero = false;
+            *out_imm8 = imm8;
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint32_t try_emit_arm64_fp_shrink_wrap(const IPCore *core, uint32_t *out_skip_end) {
+    if (out_skip_end) *out_skip_end = 0;
+    if (s_dynamic_stack || core->uses_va_start || cf_target_windows() ||
+        core->local_mem_bytes != 0 || core->is_variadic ||
+        core->num_params == 0 || core->num_params > 8 ||
+        cf_core_has_quad_abi(core) || !ty_is_float(core->ret_type)) {
+        return UINT32_MAX;
+    }
+    bool is_f32 = (core->ret_type.base == TY_F32);
+    uint32_t ft = is_f32 ? 0u : 1u;
+    uint8_t param_fp[8];
+    uint32_t fp_arg = 0;
+    for (uint8_t p = 0; p < core->num_params; p++) {
+        if (core->slots[p].is_fp) {
+            param_fp[p] = (fp_arg < 8u) ? (uint8_t)fp_arg : 0xFFu;
+            fp_arg++;
+        } else {
+            param_fp[p] = 0xFFu;
+        }
+    }
+
+    uint32_t start = core->start_node, end = core->end_node;
+    const Node *br = NULL;
+    uint32_t br_idx = 0;
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if ((n->flags & FLAG_DEAD) || n->op == OP_NOP) continue;
+        uint8_t op = n->op;
+        if (op == OP_CONST && (n->flags & FLAG_FLOAT)) continue;
+        if (op == OP_FFLOP_RD && n->imm >= 0 && n->imm < core->num_params &&
+            param_fp[n->imm] != 0xFFu) continue;
+        if (op == OP_BR_FCMP) {
+            br = n;
+            br_idx = i;
+            break;
+        }
+        return UINT32_MAX;
+    }
+    if (!br) return UINT32_MAX;
+
+    bool c0 = false, z0 = false, c1 = false, z1 = false;
+    uint32_t imm0 = 0, imm1 = 0;
+    uint8_t r0 = 0, r1 = 0;
+    if (!sw_fp_operand(core, br->in0, param_fp, is_f32, &c0, &imm0, &z0, &r0) ||
+        !sw_fp_operand(core, br->in1, param_fp, is_f32, &c1, &imm1, &z1, &r1)) {
+        return UINT32_MAX;
+    }
+    if (c0 && c1) return UINT32_MAX;
+
+    const Node *ret_node = NULL;
+    for (uint32_t i = br_idx + 1u; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if ((n->flags & FLAG_DEAD) || n->op == OP_NOP) continue;
+        if (n->op == OP_RET) { ret_node = n; break; }
+        if (n->op == OP_CONST && (n->flags & FLAG_FLOAT)) continue;
+        if (n->op == OP_FFLOP_RD && n->imm >= 0 && n->imm < core->num_params &&
+            param_fp[n->imm] != 0xFFu) continue;
+        return UINT32_MAX;
+    }
+    if (!ret_node || ret_node->in0 == WIRE_NONE) return UINT32_MAX;
+
+    bool rc = false, rz = false;
+    uint32_t rimm = 0;
+    uint8_t rr = 0;
+    if (!sw_fp_operand(core, ret_node->in0, param_fp, is_f32, &rc, &rimm, &rz, &rr)) {
+        return UINT32_MAX;
+    }
+
+    uint32_t slow_lbl = cf_new_label(0);
+    uint32_t cc;
+    if (z1) {
+        cc = arm64_fp_cc(br->aux);
+        emit32(0x1E202008u | (ft << 22) | ((uint32_t)r0 << 5)); /* fcmp d/s(r0), #0.0 */
+    } else if (z0) {
+        cc = arm64_fp_cc(arm64_swap_cc(br->aux));
+        emit32(0x1E202008u | (ft << 22) | ((uint32_t)r1 << 5)); /* fcmp d/s(r1), #0.0 */
+    } else {
+        uint32_t dn = r0, dm = r1;
+        if (c0) {
+            dn = 16u;
+            emit32(0x1E201000u | (ft << 22) | (imm0 << 13) | dn); /* fmov d16, #imm */
+        }
+        if (c1) {
+            dm = 16u;
+            emit32(0x1E201000u | (ft << 22) | (imm1 << 13) | dm); /* fmov d16, #imm */
+        }
+        cc = arm64_fp_cc(br->aux);
+        emit32(0x1E202000u | (ft << 22) | (dm << 16) | (dn << 5)); /* fcmp dn, dm */
+    }
+    add_fixup(AFIX_LBL_COND19, slow_lbl);
+    emit32(0x54000000u | cc);
+
+    if (rc) {
+        if (rz) {
+            emit32(0x1E2703E0u | (ft << 22)); /* fmov d0/s0, xzr/wzr */
+        } else {
+            emit32(0x1E201000u | (ft << 22) | (rimm << 13)); /* fmov d0/s0, #imm */
+        }
+    } else if (rr != 0u) {
+        emit32(0x1E204000u | (ft << 22) | ((uint32_t)rr << 5)); /* fmov d0/s0, d/s(rr) */
+    }
+    emit32(0xD65F03C0u); /* ret */
+
+    if (out_skip_end) {
+        uint32_t lbl_idx = UINT32_MAX;
+        for (uint32_t i = br_idx + 1u; i < end; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if ((n->flags & FLAG_DEAD) || n->op == OP_NOP) continue;
+            if (n == ret_node) {
+                for (uint32_t j = i + 1u; j < end; j++) {
+                    const Node *jn = &g_cf.nodes[j];
+                    if ((jn->flags & FLAG_DEAD) || jn->op == OP_NOP) continue;
+                    if (jn->op == OP_LABEL && jn->imm == br->imm) lbl_idx = j;
+                    break;
+                }
+                break;
+            }
+        }
+        if (lbl_idx != UINT32_MAX) {
+            bool can_skip = true;
+            for (uint32_t i = lbl_idx + 1u; i < end && can_skip; i++) {
+                const Node *n = &g_cf.nodes[i];
+                if ((n->flags & FLAG_DEAD) || n->op == OP_NOP) continue;
+                if (n->op == OP_CORE_TAIL) { can_skip = false; break; }
+                uint16_t ins[3] = { n->in0, n->in1, n->in2 };
+                for (int k = 0; k < 3; k++) {
+                    if (ins[k] != WIRE_NONE && ins[k] >= start && ins[k] < lbl_idx) {
+                        can_skip = false; break;
+                    }
+                }
+            }
+            if (can_skip) *out_skip_end = lbl_idx;
+        }
+    }
+    return slow_lbl;
+}
+
 static CF_SCRATCH(uint16_t, s_core_wire_uses, MAX_NODES);
 static CF_SCRATCH(uint32_t, s_glob_fold_gid, MAX_NODES);
 static CF_SCRATCH(uint8_t, s_arm_skip_emit, MAX_NODES);
@@ -1829,6 +1998,7 @@ static void emit_one_core_arm64(IPCore *core) {
     uint32_t shrink_skip_end = 0;
     if (!arm_frameless) {
         uint32_t shrink_lbl = try_emit_arm64_shrink_wrap(core, &shrink_skip_end);
+        if (shrink_lbl == UINT32_MAX) shrink_lbl = try_emit_arm64_fp_shrink_wrap(core, &shrink_skip_end);
         if (shrink_lbl != UINT32_MAX) s_lbl_off[shrink_lbl] = s_off;
         if (s_win_va_home) {
             a_sub_imm(31, 31, 64);
@@ -4103,6 +4273,32 @@ static void emit_one_core_arm64(IPCore *core) {
                 a_vmov_reg(vd, va);
             }
             store_fp_dst(n, vd);
+            break;
+        }
+        case OP_VPACK2: {
+            uint32_t vn = load_fp_op(n->in0, 0);
+            uint32_t vm = load_fp_op(n->in1, 1);
+            uint32_t vd = dst_fp_reg(n, 0);
+            if (vd == vm && vd != vn) { a_vmov_reg(2, vm); vm = 2; }
+            if (vd != vn) emit32(0x1E604000u | (vn << 5) | vd); /* fmov d_vd, d_vn */
+            emit32(0x6E180400u | (vm << 5) | vd);               /* ins vd.d[1], vm.d[0] */
+            store_fp_dst(n, vd);
+            break;
+        }
+        case OP_VFCMP_LE: {
+            uint32_t vn = load_fp_op(n->in0, 0);
+            uint32_t vm = load_fp_op(n->in1, 1);
+            uint32_t vd = dst_fp_reg(n, 0);
+            emit32(0x6E60E400u | (vn << 16) | (vm << 5) | vd); /* fcmge vd.2d, vm.2d, vn.2d */
+            store_fp_dst(n, vd);
+            break;
+        }
+        case OP_VANY: {
+            uint32_t vn = load_fp_op(n->in0, 0);
+            uint32_t rd = dst_int_reg(n, 8);
+            emit32(0x6EB0A800u | (vn << 5) | 0u); /* umaxv s0, vn.4s */
+            emit32(0x1E260000u | (0u << 5) | rd); /* fmov wd, s0 */
+            store_int_dst(n, rd);
             break;
         }
         case OP_VHSUM: {

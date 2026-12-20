@@ -40,6 +40,7 @@
 "        return cf_ts_find_string(source->as.string, item->as.string, from);\n"
 "    }\n"
 "    cf_ts_core_expect_tag(source, CF_TS_ARRAY, \"array or string\");\n"
+"    if (source->as.collection->dense_kind) cf_ts_collection_materialize(source->as.collection);\n"
 "    length = source->as.collection->length;\n"
 "    if (from >= (double)length) return -1.0;\n"
 "    if (from > 0) i = (size_t)from;\n"
