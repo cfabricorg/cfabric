@@ -5174,12 +5174,22 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
 }
 
 static void register_prelude_enums(RsModule *mod, const char *src) {
+    if (rs_find_struct(mod, "PhantomData", 11) < 0) {
+        RsStructDef pd;
+        memset(&pd, 0, sizeof(pd));
+        pd.name = "PhantomData";
+        pd.name_len = 11;
+        pd.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false, false, RS_TY_INFER, -1 };
+        pd.type_param_count = 1;
+        pd.field_count = 0;
+        push_struct(mod, pd);
+    }
     if (!strstr(src, "enum Option")) {
         RsEnumDef opt;
         memset(&opt, 0, sizeof(opt));
         opt.name = "Option";
         opt.name_len = 6;
-        opt.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false };
+        opt.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false, false, RS_TY_INFER, -1 };
         opt.type_param_count = 1;
         opt.has_any_payload = true;
         opt.variant_count = 2;
@@ -5196,8 +5206,8 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         memset(&res, 0, sizeof(res));
         res.name = "Result";
         res.name_len = 6;
-        res.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false };
-        res.type_params[1] = (RsTypeParam){ "E", 1, NULL, 0, false };
+        res.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false, false, RS_TY_INFER, -1 };
+        res.type_params[1] = (RsTypeParam){ "E", 1, NULL, 0, false, false, RS_TY_INFER, -1 };
         res.type_param_count = 2;
         res.has_any_payload = true;
         res.variant_count = 2;
