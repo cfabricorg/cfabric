@@ -3792,6 +3792,10 @@ static void push_trait_impl(RsModule *mod, RsTraitImpl ti) {
 static void parse_trait(RsParser *p) {
     RsTok ttok = expect(p, RS_TOK_TRAIT);
     RsTok name = expect(p, RS_TOK_ID);
+    if (match(p, RS_TOK_COLON)) {
+        while (cur(p)->kind != RS_TOK_LBRACE && cur(p)->kind != RS_TOK_EOF)
+            advance(p);
+    }
     expect(p, RS_TOK_LBRACE);
 
     bool saved_in_trait = s_in_trait_body;

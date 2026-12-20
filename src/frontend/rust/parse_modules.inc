@@ -819,12 +819,14 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                 RsTok cname = mexpect_tok(&lex, RS_TOK_ID, "crate name");
                 int is_core = mg_text_eq(cname.text, cname.text_len, "core");
                 int is_alloc = mg_text_eq(cname.text, cname.text_len, "alloc");
-                if (is_alloc && (g_cf.cli_flags & CLI_VERILOG)) {
+                int is_std = mg_text_eq(cname.text, cname.text_len, "std");
+                if ((is_alloc || is_std) && (g_cf.cli_flags & CLI_VERILOG)) {
                     cf_micro_diag_error_at(
                         cname.span.line, cname.span.col,
-                        "extern crate alloc is not supported with --verilog");
+                        "extern crate %.*s is not supported with --verilog",
+                        (int)cname.text_len, cname.text);
                 }
-                if (!is_core && !is_alloc &&
+                if (!is_core && !is_alloc && !is_std &&
                     mg_find_crate(cname.text, cname.text_len) < 0) {
                     cf_micro_diag_error_at(cname.span.line, cname.span.col,
                                            "unknown extern crate '%.*s'",
@@ -1054,6 +1056,9 @@ static void mg_resolve_imports(RsModule *mod) {
                   mg_find_crate("core", 4) < 0) ||
                  (mg_text_eq(use->segs[0], use->lens[0], "alloc") &&
                   mg_find_crate("alloc", 5) < 0 &&
+                  !(g_cf.cli_flags & CLI_VERILOG)) ||
+                 (mg_text_eq(use->segs[0], use->lens[0], "std") &&
+                  mg_find_crate("std", 3) < 0 &&
                   !(g_cf.cli_flags & CLI_VERILOG)))) {
                 use->resolved = 1;
                 progress++;
