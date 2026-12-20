@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static CfLinkResult default_link;
@@ -188,8 +189,9 @@ static int link_compile_tu(CfLanguage language, const char *path, uint32_t code_
  */
 #define CF_PAR_MAX_SYMS    512
 #define CF_PAR_MAX_RELOCS  512
-#define CF_PAR_NAME        64
+#define CF_PAR_NAME        CF_IDENT_SIZE
 #define CF_PAR_MAX_WORKERS 32
+#define CF_PAR_MAX_INPUTS 512
 
 /* Publish the slot fields before the state word.  waitpid() is the real
  * synchronisation point (the parent reads only after the worker has exited);
@@ -230,7 +232,7 @@ typedef struct {
 } CfParTu;
 
 static int link_parallel_available(int n) {
-    if (n < 2 || n > 512) return 0;
+    if (n < 2 || n > CF_PAR_MAX_INPUTS) return 0;
     if (g_cf.target_os == CF_OS_WINDOWS) return 0; /* serial image build */
     if (cf_link_plan_jobs() <= 1) return 0;
     if (!cf_link_slab_shared()) return 0;         /* slab already mapped privately */
@@ -243,8 +245,38 @@ static int link_parallel_available(int n) {
     return 1;
 }
 
-static void link_child_run(CfLanguage language, const char *const *paths, int n, int w, int workers,
-                           CfParTu *slots) {
+typedef struct {
+    uint64_t bytes;
+    int index, worker;
+} LinkTask;
+
+static int largest_first(const void *left, const void *right) {
+    const LinkTask *a = left, *b = right;
+    if (a->bytes != b->bytes) return a->bytes > b->bytes ? -1 : 1;
+    return a->index - b->index;
+}
+
+/* Source size is a cheap estimate available before the fork. Use a
+ * deterministic assignment so the parent can report and replay a plan. */
+static void plan_link_tasks(LinkTask *tasks, const char *const *paths, int n, int workers) {
+    uint64_t load[CF_PAR_MAX_WORKERS] = {0};
+    for (int i = 0; i < n; i++) {
+        struct stat st;
+        tasks[i].index = i;
+        tasks[i].bytes = stat(paths[i], &st) == 0 && st.st_size > 0 ? (uint64_t)st.st_size : 1;
+    }
+    qsort(tasks, n, sizeof(*tasks), largest_first);
+    for (int i = 0; i < n; i++) {
+        int w = 0;
+        for (int j = 1; j < workers; j++)
+            if (load[j] < load[w]) w = j;
+        tasks[i].worker = w;
+        load[w] += tasks[i].bytes;
+    }
+}
+
+static void link_child_run(CfLanguage language, const char *const *paths, int n, int w,
+                           const LinkTask *tasks, CfParTu *slots) {
     /* A failed worker is re-run sequentially by the parent, which prints the
      * real diagnostic; the first attempt's noise would only confuse. */
     int trace = getenv("CF_LINK_TRACE") != NULL;
@@ -258,17 +290,18 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
     }
     int64_t tw0 = cf_now_ns();
 
-    cf_link_begin();
-    g_cf.jit_len = 0;
-
-    for (int i = w; i < n; i += workers) {
+    for (int j = 0; j < n; j++) {
+        if (tasks[j].worker != w) continue;
+        int i = tasks[j].index;
+        /* Never bind references to a later input just because it ran first.
+         * Only the parent sees symbols from other translation units. */
+        cf_link_begin();
+        g_cf.jit_len = 0;
         if (g_cf.cli_flags & CLI_GC_FUNCTIONS) cf_function_gc_unit(i);
         CfParTu *slot = &slots[i];
         uint32_t code_base = (uint32_t)i * CF_LINK_CODE_SLICE;
         uint32_t data_base = (uint32_t)i * CF_LINK_DATA_SLICE;
         cf_link_result->span_count = 0;
-        uint32_t sym0  = cf_link_sym_count();
-        uint32_t rel0  = cf_link_reloc_count();
         int64_t  tu0   = trace ? cf_now_ns() : 0;
         TuLanded landed;
 
@@ -278,8 +311,8 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
          * size inherited from the parent. */
         if (link_compile_tu(language, paths[i], code_base, data_base, &landed, 0, NULL, 0) != 0) _exit(1);
 
-        uint32_t syms  = cf_link_sym_count()    - sym0;
-        uint32_t rels  = cf_link_reloc_count()  - rel0;
+        uint32_t syms  = cf_link_sym_count();
+        uint32_t rels  = cf_link_reloc_count();
         int overflow = landed.code_end > code_base + CF_LINK_CODE_SLICE ||
                        landed.data_end > data_base + CF_LINK_DATA_SLICE ||
                        cf_link_result->span_count > CF_PAR_MAX_SYMS || syms > CF_PAR_MAX_SYMS || rels > CF_PAR_MAX_RELOCS;
@@ -304,13 +337,13 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
         slot->libraries = g_cf.required_libraries;
         for (uint32_t k = 0; k < syms; k++) {
             int is_code = 0;
-            cf_link_sym_get(sym0 + k, slot->syms[k].name, CF_PAR_NAME,
+            cf_link_sym_get(k, slot->syms[k].name, CF_PAR_NAME,
                             &is_code, &slot->syms[k].value, &slot->syms[k].body_value);
             slot->syms[k].is_code = (uint8_t)is_code;
-            slot->syms[k].strong = cf_link_strong(sym0 + k);
+            slot->syms[k].strong = cf_link_strong(k);
         }
         for (uint32_t k = 0; k < rels; k++) {
-            cf_link_reloc_get(rel0 + k, &slot->relocs[k].patch_off,
+            cf_link_reloc_get(k, &slot->relocs[k].patch_off,
                               slot->relocs[k].name, CF_PAR_NAME);
         }
         par_store_barrier();
@@ -329,7 +362,7 @@ static int link_compile_parallel(CfLanguage language, const char *const *paths, 
     CfParTu *slots = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
                           MAP_SHARED | MAP_ANON, -1, 0);
     if (slots == MAP_FAILED) return -1;
-    memset(slots, 0, bytes);
+    /* Anonymous mappings start zeroed. Leave unused slot pages untouched. */
 
     /* Never spend a fork on a single small TU: with fewer than two TUs per
      * worker the fork cost exceeds the work being parallelised. */
@@ -339,13 +372,15 @@ static int link_compile_parallel(CfLanguage language, const char *const *paths, 
     if (workers > CF_PAR_MAX_WORKERS) workers = CF_PAR_MAX_WORKERS;
     if (workers < 2) { munmap(slots, bytes); return -1; }
 
+    LinkTask tasks[CF_PAR_MAX_INPUTS];
+    plan_link_tasks(tasks, paths, n, workers);
     pid_t pids[CF_PAR_MAX_WORKERS];
     int forked = 0;
     int64_t tf0 = cf_now_ns();
     for (int w = 0; w < workers; w++) {
         pid_t pid = fork();
         if (pid == 0) {
-            link_child_run(language, paths, n, w, workers, slots);
+            link_child_run(language, paths, n, w, tasks, slots);
             _exit(1);   /* not reached */
         }
         if (pid < 0) break;   /* fewer workers is fine; wait for the rest */

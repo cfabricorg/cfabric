@@ -249,6 +249,50 @@ int main(void) {
         else:
             print("  [PASS] serial and parallel cross-TU TLS and host errno")
 
+        # Heavy files at multiples of four used to pile up on worker zero.
+        # Similar long names also check that the parent receives full symbols
+        # and deferred relocations when inputs are compiled out of order.
+        uneven = []
+        prefix = "long_symbol_" + "x" * 64
+        heavy = (0, 4, 8, 12)
+        for i in range(16):
+            path = os.path.join(td, f'skew{i}.c')
+            with open(path, 'w') as f:
+                if i in heavy:
+                    f.write("/*" + "x" * 8000 + "*/\n")
+                f.write(f'int {prefix}{i}(void){{return {i};}}\n')
+            uneven.append(path)
+        driver = os.path.join(td, 'skew_main.c')
+        with open(driver, 'w') as f:
+            for i in range(16):
+                f.write(f'int {prefix}{i}(void);\n')
+            f.write('int main(void){return (' + '+'.join(f'{prefix}{i}()' for i in range(16))
+                    + ') != 120;}\n')
+        for order in (uneven, sorted(uneven, key=os.path.getsize, reverse=True)):
+            r = run([CF, '--link', *order, driver, '--jobs=4'], cwd=td,
+                    env={'CF_LINK_TRACE': '1'})
+            assigned = {int(i): int(w) for w, i in re.findall(r'\[w(\d+)\] tu (\d+) [0-9.]+ ms', r.stderr)}
+            owners = {assigned.get(order.index(uneven[i])) for i in heavy}
+            if r.returncode or '[par] linked' not in r.stderr or owners != set(range(4)):
+                print(f'  [FAIL] heavy TU distribution: {owners} {r.stderr[-300:]}')
+                fails += 1
+                break
+        else:
+            print('  [PASS] heavy TUs distributed evenly in both input orders')
+
+        # Input order, not scheduling order, controls duplicate diagnostics.
+        first, last = uneven[1], uneven[0]
+        with open(first, 'a') as f:
+            f.write('int duplicate(void){return 1;}\n')
+        with open(last, 'a') as f:
+            f.write('int duplicate(void){return 2;}\n')
+        r = run([CF, '--link', first, *uneven[2:], last, driver, '--jobs=4'], cwd=td)
+        if not r.returncode or f"{first} and {last}" not in r.stderr:
+            print(f'  [FAIL] duplicate diagnostic order: {r.stderr[-300:]}')
+            fails += 1
+        else:
+            print('  [PASS] duplicate diagnostic follows input order')
+
         # A genuinely broken TU must still be diagnosed (the parallel worker's
         # output is suppressed; the sequential retry must report it).
         bad = os.path.join(td, "bad.c")

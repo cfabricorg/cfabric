@@ -896,7 +896,13 @@ CfLinkState *cf_select_link_state(CfLinkState *state) {
 void cf_link_begin(void) {
     g_cf.jit_unit_data = NULL;
     cf_retire_tls(g_cf.data_arena, DATA_ARENA_SIZE);
-    memset(link_state, 0, sizeof(*link_state));
+    /* A worker starts a fresh table for every scheduled TU. Entries are
+     * overwritten on insertion, so only reset the index and live extents. */
+    memset(link_state->sym_head, 0, sizeof(link_state->sym_head));
+    link_state->sym_count = link_state->sym_indexed = 0;
+    link_state->reloc_count = link_state->init_count = 0;
+    link_state->data_end = 0;
+    link_state->resolving = 0;
     link_state->active = 1;
     link_state->code = g_cf.jit_buf;
 }

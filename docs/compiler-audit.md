@@ -88,6 +88,19 @@ Apple M1 Max, 10 logical CPUs, macOS ARM64, revision `3d9e3b4c`. Run `make -j6 c
 
 The two uneven cases use 210 functions per heavy file and 10 per light file. Each generated function runs the same integer loop. The link measurements use `--link --emit-only --jobs=N`. Object builds use `CF_OBJECT_JOBS=N` and `-c`. Outside timed runs, the host compiler linked each object to a reference harness that called every exported function for five inputs. All 18,000 checks per configuration passed. This does not establish equivalence for relocations, debug data or arbitrary programs.
 
+### Multi-file linking after R02
+
+Same host and nine-round protocol as above. The new scheduler distributes
+large files first, retains original slot indices, resets only the live
+table extents between inputs and leaves unused result pages untouched.
+Timings include all these changes.
+
+| 32-file workload | 1 | 2 | 4 | 8 | Previous 8 |
+|---|---:|---:|---:|---:|---:|
+| Balanced | 32.00 | 28.16 | 21.41 | 20.48 | 21.56 |
+| Heavy files at multiples of eight | 21.36 | 22.30 | 19.11 | 18.23 | 27.07 |
+| Heavy files at indices 0–3 | 21.34 | 21.82 | 18.49 | 18.06 | 20.84 |
+
 ### Session workers after R04
 
 The [optional session pool](compile-parallelism.md#concurrent-c-api-sessions)
@@ -119,12 +132,12 @@ compile latency (including queueing), in ms. Peak RSS includes the host.
 | ID | Priority | Evidence | Proposed decision and acceptance check | Decision |
 |---|---|---|---|---|
 | R01 | High | [Capture analysis](../src/frontend/c/c_synth_par.inc#L358) can treat a pointer as read-only while the body writes through aliases. [IR checks](../src/ir/opt.c#L109) do not establish independence across k iterations in the failing case. | Require proof of disjoint writes and absence of cross-iteration read/write dependencies before outlining. Keep uncertain loops serial. Check the full matrix against a scalar oracle across seeds and thread counts while retaining independent reductions. | Verified |
-| R02 | Medium | [Worker assignment](../src/link_api.c#L263) uses file index modulo worker count. Reordering the heavy files alone changed eight-worker time substantially. | Schedule large files first using input size or historical cost. Keep original IDs for layout and import order. Retest both distributions and compare program output, initialization and diagnostics. | Open |
+| R02 | Medium | [Worker assignment](../src/link_api.c#L258) previously used file index modulo worker count. Reordering the heavy files alone changed eight-worker time substantially. | Schedule large files first using input size or historical cost. Keep original IDs for layout and import order. Retest both distributions and compare program output, initialization and diagnostics. | Verified on ARM64 |
 | R03 | Medium | [Worker creation](../src/link_api.c#L325) gates on file count. 16 tiny files got slower at every parallel setting. | Evaluate an automatic cost threshold that respects explicit job limits. Measure the crossover for cold and warm runs with header-heavy files. | Open |
-| R04 | Medium | [Session locking](../src/api.c#L107) protects shared scratch but limits aggregate throughput. | Separate mutable frontend pools, optimizer scratch and emitter state into a bounded pool of worker contexts. Benchmark throughput, p95 wait, RSS and output isolation under 1–8 concurrent callers before removing the lock. | Verified on ARM64 |
+| R04 | Medium | [Session locking](../src/api.c#L134) protects shared scratch but limits aggregate throughput. | Separate mutable frontend pools, optimizer scratch and emitter state into a bounded pool of worker contexts. Benchmark throughput, p95 wait, RSS and output isolation under 1–8 concurrent callers before removing the lock. | Verified on ARM64 |
 | R05 | Medium | [Object pipeline](../src/arch/bitstream_arm64_parallel.inc#L203) has its own worker limit. Eight workers did not improve on four here. | Give file and body scheduling one budget to avoid oversubscription. Test nested hosted builds and report peak concurrent workers, memory and tail latency. | Open |
 | R06 | Medium | [Runtime dispatch](../src/runtime.c#L582) uses a process-wide region lock and creates threads on each invocation. Two eligible kernels showed no gain. | Measure dispatch and lock contention separately before considering a reusable pool or a higher work threshold. Require equivalence under nested calls and simultaneous hosts. | Open |
-| R07 | Medium | [Library setter](../src/api.c#L309) changes the runtime thread cap. [Frontend eligibility](../src/frontend/c/c_synth_stmt.inc#L1490) reads a separate compiler field. | Distinguish the compile-time permission from the execution budget. Resolve R01 before enabling more transformations. Add a library test checking both emitted regions and results. | Open |
+| R07 | Medium | [Library setter](../src/api.c#L428) changes the runtime thread cap. [Frontend eligibility](../src/frontend/c/c_synth_stmt.inc#L1490) reads a separate compiler field. | Distinguish the compile-time permission from the execution budget. Resolve R01 before enabling more transformations. Add a library test checking both emitted regions and results. | Open |
 | R08 | Medium | Parallel object bytes differed despite matching scalar results. | Compare sections, symbols and relocations independently, then decide whether reproducible builds require stable ordering across worker counts. Include repeated builds at each count. | Open |
 
 The measured slice overflow also strengthens P05. Record both discarded worker time and serial retry time before considering a layout change. Keep the correctness checks for out-of-range references and ordered imports.
@@ -146,3 +159,4 @@ Record why a choice was made, including the cost accepted. Keep prior decisions 
 | A09 | 2026-12-21 | Deliver synchronous build errors with stage, file and line when known. | Borrowed callback data, no compiler reentry. Keep the legacy error string. | `3bf4c2a0` parser, unresolved external and per-session callbacks |
 | R01 | 2026-12-21 | Keep unproven pointer dependencies serial before outlining. | The original raytracer and fluid benchmark loops also lose eligibility. Extend to affine rows only with bounds and alias proofs. | 12 full matrix comparisons against a Python oracle, alias tests and all 17 benchmark outputs matched. Mandelbrot retained parallel reduction. |
 | R04 | 2026-12-21 | Bound active compiler workspaces using independently loaded copies of the same library. Pin sessions to the least populated worker at creation. | Optional registration preserves single-library deployment. Workers stay resident. The p95 metric includes compilation and wait together. | Four callbacks reached a rendezvous under separate compiler locks. Four callers completed the fixed batch 3.40× faster with four workspaces. |
+| R02 | 2026-12-21 | Assign large files first by estimated bytes. Resolve cross-file references in input order in the parent. | File length misses transitive header costs. Per-file symbol tables can produce extra relocations. | Both heavy-file orders use four distinct workers. Long-name, initialization, duplicate diagnostic, TLS and fallback checks passed. Eight-worker skewed latency fell 32.7%. |

@@ -133,8 +133,13 @@ matters: 82 TUs, ~123 ms of in-process compile.
   and plan a slab large enough for one slice per TU. (`MAP_JIT` cannot be
   combined with `MAP_SHARED`; the shared slab therefore uses the existing
   `mprotect` W^X path and is switched to RX once, after the workers exit.)
-* The parent forks `min(jobs, TUs, ceil(TUs/2))` workers. Worker *w* compiles TUs
-  `w, w+W, w+2W, …`, emitting code at `w-index * CF_LINK_CODE_SLICE` and data at
+* The parent plans up to `min(jobs, ceil(TUs/2), 32)` workers. It sorts
+  files by decreasing byte size, breaking ties by original input position,
+  then assigns each file to the worker with the smallest total estimated
+  load. A missing size counts as one byte. This estimate ignores includes
+  and macro expansion. The schedule is fixed before the fork.
+* Every worker starts a fresh symbol index per TU. The original input index
+  still selects both `index * CF_LINK_CODE_SLICE` and
   `index * CF_LINK_DATA_SLICE`. Because the mappings are shared and the base
   addresses are inherited, every absolute address baked into the code (slab
   base + core offset, arena base + data offset) is already valid in the parent.
