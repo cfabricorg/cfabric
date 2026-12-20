@@ -2139,6 +2139,7 @@ static int parse_cargo_manifest_source(const char *root, const char *source,
     }
     m->language = src_dup_str("rust");
     m->kind = src_dup_str("lib");
+    m->lax_features = 1;
     m->build_disabled = 1; /* never execute external build scripts */
     m->has_package = 1;
     m->has_lib = 1;

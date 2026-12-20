@@ -3156,8 +3156,9 @@ def test_external_target_dependency_and_implicit_feature():
             'name = "listener"\n'
             'version = "1.0.0"\n'
             "[features]\n"
-            'default = ["std"]\n'
+            'default = ["std", "extra"]\n'
             'std = ["parking"]\n'
+            'extra = ["missing-target-dep/feat"]\n'
             "[target.'cfg(not(target_family = \"wasm\"))'.dependencies.parking]\n"
             'version = "2.0.0"\n'
             "optional = true\n"
@@ -3167,7 +3168,11 @@ def test_external_target_dependency_and_implicit_feature():
         write_app(app, "app",
                   "fn main() -> i32 { println!(\"{}\", listener::value()); 0 }\n",
                   deps='\n[dependencies]\nlistener = { version = "1.0" }\n')
-        res = run(["run"], cwd=app)
+        env = os.environ.copy()
+        env["CFPKG_HOME"] = str(tmp / "empty-home")
+        env["HOME"] = str(tmp / "nohome")
+        env.pop("CFPKG_USE_CARGO_CACHE", None)
+        res = run(["run"], cwd=app, env=env)
         assert res.returncode == 0, res.stderr
         assert res.stdout == "5\n"
 

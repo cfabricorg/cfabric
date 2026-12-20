@@ -920,6 +920,7 @@ static void act_handle_member(ActivationState *st, const char *member) {
         int dep_idx = find_manifest_dep_index(st->manifest, dep_name,
                                               strlen(dep_name));
         if (dep_idx < 0 || !st->manifest->dependencies[dep_idx].optional) {
+            if (st->manifest->lax_features) return;
             act_fail(st, "feature references unknown optional dependency '%s'",
                      dep_name);
             return;
@@ -937,6 +938,7 @@ static void act_handle_member(ActivationState *st, const char *member) {
         }
         int dep_idx = find_manifest_dep_index(st->manifest, member, dep_len);
         if (dep_idx < 0) {
+            if (st->manifest->lax_features) return;
             act_fail(st, "feature references unknown dependency '%.*s'",
                      (int)dep_len, member);
             return;
@@ -971,6 +973,7 @@ static void act_handle_member(ActivationState *st, const char *member) {
         return;
     }
     if (!strcmp(member, "default")) return;
+    if (st->manifest->lax_features) return;
     act_fail(st, "unknown feature '%s'", member);
 }
 
