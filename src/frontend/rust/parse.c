@@ -5221,6 +5221,29 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
     }
 }
 
+static void register_prelude_struct(RsModule *mod, const char *name,
+                                    size_t tp_count) {
+    size_t len = strlen(name);
+    if (rs_find_struct(mod, name, len) >= 0) return;
+    RsStructDef sd;
+    memset(&sd, 0, sizeof(sd));
+    sd.name = name;
+    sd.name_len = len;
+    sd.type_param_count = tp_count;
+    if (tp_count >= 1)
+        sd.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false, false, RS_TY_INFER, -1 };
+    if (tp_count >= 2)
+        sd.type_params[1] = (RsTypeParam){ "V", 1, NULL, 0, false, false, RS_TY_INFER, -1 };
+    sd.field_count = 1;
+    sd.fields = (RsStructField *)rs_alloc(&mod->arena, sizeof(RsStructField));
+    memset(sd.fields, 0, sizeof(RsStructField));
+    sd.fields[0].name = "handle";
+    sd.fields[0].name_len = 6;
+    sd.fields[0].type = RS_TY_PTR;
+    sd.fields[0].struct_id = rs_intern_ptr(mod, RS_TY_U8, -1, true);
+    push_struct(mod, sd);
+}
+
 static void register_prelude_enums(RsModule *mod, const char *src) {
     if (rs_find_struct(mod, "PhantomData", 11) < 0) {
         RsStructDef pd;
@@ -5231,6 +5254,18 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         pd.type_param_count = 1;
         pd.field_count = 0;
         push_struct(mod, pd);
+    }
+    if (!(g_cf.cli_flags & CLI_VERILOG)) {
+        register_prelude_struct(mod, "Box", 1);
+        register_prelude_struct(mod, "Vec", 1);
+        register_prelude_struct(mod, "String", 0);
+        register_prelude_struct(mod, "Arc", 1);
+        register_prelude_struct(mod, "Rc", 1);
+        register_prelude_struct(mod, "Mutex", 1);
+        register_prelude_struct(mod, "RefCell", 1);
+        register_prelude_struct(mod, "HashMap", 2);
+        register_prelude_struct(mod, "BTreeMap", 2);
+        register_prelude_struct(mod, "VecDeque", 1);
     }
     if (!strstr(src, "enum Option")) {
         RsEnumDef opt;
