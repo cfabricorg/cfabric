@@ -1463,6 +1463,43 @@ def test_raw_string_active_extern_block_and_use_crate_group():
     )
 
 
+def test_cfg_if_and_extern_macro_shims():
+    run_rs(
+        """
+        cfg_if::cfg_if! {
+            if #[cfg(target_os = "definitely-not-this-os")] {
+                fn selected() -> i32 { 1 }
+            } else if #[cfg(target_has_atomic = "ptr")] {
+                fn selected() -> i32 { 40 }
+            } else {
+                fn selected() -> i32 { 2 }
+            }
+        }
+
+        s! {
+            pub struct Pair {
+                pub a: i32,
+                pub b: i32,
+            }
+        }
+
+        type GenericAlias<T> = T;
+
+        trait Sink {
+            #[inline]
+            fn poll(self);
+        }
+
+        fn main() -> i32 {
+            let p = Pair { a: 40, b: 2 };
+            println!("{}", selected() + p.b);
+            0
+        }
+        """,
+        expect_out="42",
+    )
+
+
 def test_cfg_skip_and_extern_crate():
     # Disabled extern crate / extern "C" / macro_rules! / union under #[cfg]
     # must be skipped cleanly; active extern crate core/alloc are accepted
@@ -3067,6 +3104,7 @@ def main():
     test_cfg_and_test_mode()
     test_env_macro()
     test_raw_string_active_extern_block_and_use_crate_group()
+    test_cfg_if_and_extern_macro_shims()
     test_cfg_skip_and_extern_crate()
     test_core_mem_ptr_marker_cmp()
     test_associated_types()

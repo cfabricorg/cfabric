@@ -62,7 +62,7 @@ typedef struct {
     size_t array_len;
 } RsTypeAlias;
 
-static RsTypeAlias s_type_aliases[64];
+static RsTypeAlias s_type_aliases[1024];
 static size_t s_type_alias_count = 0;
 static const char *s_impl_self_name = NULL;
 static const RsTypeParam *s_active_tps = NULL;
@@ -920,6 +920,16 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
             if (s_type_aliases[ai].len == resolved_len &&
                 memcmp(s_type_aliases[ai].name, resolved_name,
                        resolved_len) == 0) {
+                if (cur(p)->kind == RS_TOK_LT) {
+                    RsTypeKind _t[4];
+                    int _s[4];
+                    size_t _c[4];
+                    (void)parse_type_arg_list(p, _t, _s, _c);
+                    if (s_type_aliases[ai].type == RS_TY_INFER) {
+                        if (out_struct_id) *out_struct_id = -1;
+                        return RS_TY_INFER;
+                    }
+                }
                 if (out_struct_id) *out_struct_id = s_type_aliases[ai].struct_id;
                 if (out_elem_type) *out_elem_type = s_type_aliases[ai].elem_type;
                 if (out_elem_sid) *out_elem_sid = s_type_aliases[ai].elem_struct_id;
@@ -3335,6 +3345,13 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             }
         }
         RsTok tok = *cur(p);
+        if (tok.kind == RS_TOK_TRAIT || tok.kind == RS_TOK_IMPL) {
+            /* Local trait/impl items (often compile-time assertions inside
+             * generic functions) do not affect the emitted IR subset. */
+            advance(p);
+            skip_parser_item_tail(p);
+            continue;
+        }
         if (tok.kind == RS_TOK_USE) {
             advance(p);
             const char *hint = NULL;
@@ -4037,6 +4054,7 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             continue;
         }
         int skip_attr = (out_enabled && !*out_enabled) ||
+            cur(p)->kind == RS_TOK_COLONCOLON ||
             (id.text_len == 3 && memcmp(id.text, "doc", 3) == 0) ||
             (id.text_len == 6 && memcmp(id.text, "inline", 6) == 0) ||
             (id.text_len == 5 && memcmp(id.text, "allow", 5) == 0) ||
@@ -4049,6 +4067,30 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             (id.text_len == 8 && memcmp(id.text, "cfg_attr", 8) == 0) ||
             (id.text_len == 10 && memcmp(id.text, "deprecated", 10) == 0) ||
             (id.text_len == 12 && memcmp(id.text, "macro_export", 12) == 0) ||
+            (id.text_len == 9 && memcmp(id.text, "macro_use", 9) == 0) ||
+            (id.text_len == 4 && memcmp(id.text, "link", 4) == 0) ||
+            (id.text_len == 9 && memcmp(id.text, "link_name", 9) == 0) ||
+            (id.text_len == 12 && memcmp(id.text, "link_ordinal", 12) == 0) ||
+            (id.text_len == 4 && memcmp(id.text, "used", 4) == 0) ||
+            (id.text_len == 5 && memcmp(id.text, "naked", 5) == 0) ||
+            (id.text_len == 13 && memcmp(id.text, "panic_handler", 13) == 0) ||
+            (id.text_len == 7 && memcmp(id.text, "rustfmt", 7) == 0) ||
+            (id.text_len == 6 && memcmp(id.text, "clippy", 6) == 0) ||
+            (id.text_len == 11 && memcmp(id.text, "project_ref", 11) == 0) ||
+            (id.text_len == 7 && memcmp(id.text, "tracing", 7) == 0) ||
+            (id.text_len == 10 && memcmp(id.text, "instrument", 10) == 0) ||
+            (id.text_len == 4 && memcmp(id.text, "path", 4) == 0) ||
+            (id.text_len == 6 && memcmp(id.text, "no_std", 6) == 0) ||
+            (id.text_len == 7 && memcmp(id.text, "no_main", 7) == 0) ||
+            (id.text_len == 7 && memcmp(id.text, "no_core", 7) == 0) ||
+            (id.text_len == 7 && memcmp(id.text, "feature", 7) == 0) ||
+            (id.text_len == 8 && memcmp(id.text, "no_mangle", 9) == 0) ||
+            (id.text_len == 9 && memcmp(id.text, "no_mangle", 9) == 0) ||
+            (id.text_len == 11 && memcmp(id.text, "export_name", 11) == 0) ||
+            (id.text_len == 12 && memcmp(id.text, "link_section", 12) == 0) ||
+            (id.text_len == 14 && memcmp(id.text, "global_allocator", 16) == 0) ||
+            (id.text_len == 14 && memcmp(id.text, "target_feature", 14) == 0) ||
+            (id.text_len == 15 && memcmp(id.text, "windows_subsystem", 17) == 0) ||
             (id.text_len == 4 && memcmp(id.text, "repr", 4) == 0);
         if (skip_attr) {
             int depth_b = 1;
@@ -4834,6 +4876,27 @@ static void parse_trait(RsParser *p) {
     RsTraitMethodSig tmp[32];
     size_t count = 0;
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+        int attr_enabled = 1;
+        (void)parse_attrs(p, &attr_enabled);
+        if (!attr_enabled) {
+            skip_disabled_top_item(p);
+            continue;
+        }
+        if (match(p, RS_TOK_SEMI)) continue;
+        if (match(p, RS_TOK_PUB)) {
+            if (match(p, RS_TOK_LPAREN)) {
+                (void)expect(p, RS_TOK_ID);
+                while (cur(p)->kind != RS_TOK_RPAREN &&
+                       cur(p)->kind != RS_TOK_EOF)
+                    advance(p);
+                expect(p, RS_TOK_RPAREN);
+            }
+        }
+        if (cur(p)->kind == RS_TOK_ID &&
+            ((cur(p)->text_len == 6 && memcmp(cur(p)->text, "unsafe", 6) == 0) ||
+             (cur(p)->text_len == 5 && memcmp(cur(p)->text, "async", 5) == 0))) {
+            advance(p);
+        }
         if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 4 &&
             memcmp(cur(p)->text, "type", 4) == 0) {
             advance(p);
@@ -4875,7 +4938,11 @@ static void parse_trait(RsParser *p) {
                 (void)match(p, RS_TOK_AMP);
                 (void)match(p, RS_TOK_MUT);
                 RsTok pname = expect(p, RS_TOK_ID);
-                if (!(pcount == 0 && pname.text_len == 4 && memcmp(pname.text, "self", 4) == 0)) {
+                if (pcount == 0 && pname.text_len == 4 &&
+                    memcmp(pname.text, "self", 4) == 0) {
+                    if (match(p, RS_TOK_COLON))
+                        (void)parse_type(p, NULL);
+                } else {
                     expect(p, RS_TOK_COLON);
                     (void)parse_type(p, NULL);
                 }
@@ -5625,6 +5692,14 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                                            "unknown impl type '%.*s'",
                                            (int)prefix_len, prefix);
                 }
+                if (match(p, RS_TOK_COLON)) {
+                    int tmp_sid = -1;
+                    RsTypeKind tmp_elem = RS_TY_INFER;
+                    int tmp_esid = -1;
+                    size_t tmp_len = 0;
+                    (void)parse_type_full(p, &tmp_sid, &tmp_elem, &tmp_esid,
+                                          &tmp_len);
+                }
             } else {
                 expect(p, RS_TOK_COLON);
                 if (tp_count > 0 && cur(p)->kind == RS_TOK_ID &&
@@ -6147,13 +6222,30 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             cur(p)->text_len == 4 && memcmp(cur(p)->text, "type", 4) == 0) {
             advance(p);
             RsTok aname = expect(p, RS_TOK_ID);
+            int generic_alias = 0;
+            if (cur(p)->kind == RS_TOK_LT) {
+                generic_alias = 1;
+                int depth = 1;
+                advance(p);
+                while (depth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                    if (cur(p)->kind == RS_TOK_LT) depth++;
+                    else if (cur(p)->kind == RS_TOK_GT) depth--;
+                    else if (cur(p)->kind == RS_TOK_SHR) depth -= 2;
+                    advance(p);
+                }
+            }
             expect(p, RS_TOK_EQ);
             int asid = -1, aesid = -1;
             RsTypeKind aety = RS_TY_INFER;
             size_t aalen = 0;
-            RsTypeKind aty = parse_type_full(p, &asid, &aety, &aesid, &aalen);
-            expect(p, RS_TOK_SEMI);
-            if (s_type_alias_count < 64) {
+            RsTypeKind aty = RS_TY_INFER;
+            if (generic_alias) {
+                skip_parser_until_semi(p);
+            } else {
+                aty = parse_type_full(p, &asid, &aety, &aesid, &aalen);
+                expect(p, RS_TOK_SEMI);
+            }
+            if (s_type_alias_count < 1024) {
                 size_t amlen = 0;
                 const char *amangled = mg_mangle_decl(p->mod, s_parse_module_id,
                                                       aname.text, aname.text_len,
@@ -6494,8 +6586,528 @@ static int mb_macro_pattern_simple(const char *s, const char *end) {
     return 1;
 }
 
+static const char *mb_pin_project_end(const char *p, const char **content_start,
+                                      const char **content_end) {
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != '{' && *p != '(' && *p != '[') return NULL;
+    char open = *p;
+    char close = open == '{' ? '}' : open == '(' ? ')' : ']';
+    const char *start = p + 1;
+    int depth = 0;
+    while (*p) {
+        if (p[0] == '/' && p[1] == '/') {
+            while (*p && *p != '\n') p++;
+            continue;
+        }
+        if (p[0] == '/' && p[1] == '*') {
+            int cd = 1;
+            p += 2;
+            while (*p && cd > 0) {
+                if (p[0] == '/' && p[1] == '*') { cd++; p += 2; }
+                else if (p[0] == '*' && p[1] == '/') { cd--; p += 2; }
+                else p++;
+            }
+            continue;
+        }
+        if (*p == '"') {
+            p++;
+            while (*p && *p != '"') {
+                if (*p == '\\' && p[1]) p += 2;
+                else p++;
+            }
+            if (*p == '"') p++;
+            continue;
+        }
+        if (*p == open) { depth++; p++; continue; }
+        if (*p == close) {
+            depth--;
+            if (depth == 0) {
+                *content_start = start;
+                *content_end = p;
+                return p + 1;
+            }
+            p++;
+            continue;
+        }
+        p++;
+    }
+    return NULL;
+}
+
+static void mb_rewrite_pin_project(char **out, size_t *olen, size_t *ocap,
+                                   const char *s, const char *e) {
+    while (s < e) {
+        const char *skip = mb_skip_noise(s);
+        if (skip > s && skip <= e) {
+            mb_grow_copy(out, olen, ocap, s, (size_t)(skip - s));
+            s = skip;
+            continue;
+        }
+        if (s[0] == '#' && s + 1 < e && s[1] == '[') {
+            const char *a = s + 2;
+            int depth = 1;
+            const char *q = a;
+            while (q < e && depth > 0) {
+                const char *ns = mb_skip_noise(q);
+                if (ns > q && ns <= e) { q = ns; continue; }
+                if (*q == '[') depth++;
+                else if (*q == ']') {
+                    depth--;
+                    if (depth == 0) break;
+                }
+                q++;
+            }
+            if (q < e && *q == ']') {
+                const char *id = a;
+                while (id < q && (*id == ' ' || *id == '\t' || *id == '\n' ||
+                                  *id == '\r' || *id == '#' || *id == '!')) id++;
+                const char *ie = id;
+                while (ie < q && (isalnum((unsigned char)*ie) || *ie == '_')) ie++;
+                size_t il = (size_t)(ie - id);
+                int drop = (il == 3 && memcmp(id, "pin", 3) == 0) ||
+                           (il == 7 && memcmp(id, "project", 7) == 0) ||
+                           (il == 15 && memcmp(id, "project_replace", 15) == 0);
+                if (drop) {
+                    s = q + 1;
+                    continue;
+                }
+            }
+        }
+        mb_grow_copy(out, olen, ocap, s, 1);
+        s++;
+    }
+}
+
+static int mb_expand_delegate_all(char **out, size_t *olen, size_t *ocap,
+                                  const char *cs, const char *ce) {
+    const char *q = cs;
+    for (;;) {
+        while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                          *q == '\r')) q++;
+        if (q + 1 < ce && q[0] == '/' && q[1] == '/') {
+            while (q < ce && *q != '\n') q++;
+            continue;
+        }
+        if (q + 1 < ce && q[0] == '/' && q[1] == '*') {
+            const char *ns = mb_skip_noise(q);
+            q = ns <= ce ? ns : ce;
+            continue;
+        }
+        if (q < ce && *q == '#' && q + 1 < ce && q[1] == '[') {
+            int depth = 1;
+            q += 2;
+            while (q < ce && depth > 0) {
+                if (*q == '[') depth++;
+                else if (*q == ']') depth--;
+                q++;
+            }
+            continue;
+        }
+        break;
+    }
+    if (q >= ce || !(isalpha((unsigned char)*q) || *q == '_')) return 0;
+    const char *name_s = q;
+    while (q < ce && (isalnum((unsigned char)*q) || *q == '_')) q++;
+    const char *name_e = q;
+    const char *gen_s = NULL, *gen_e = NULL;
+    while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                      *q == '\r')) q++;
+    if (q < ce && *q == '<') {
+        int depth = 1;
+        q++;
+        gen_s = q;
+        while (q < ce && depth > 0) {
+            if (*q == '<') depth++;
+            else if (*q == '>') { depth--; if (!depth) break; }
+            q++;
+        }
+        if (depth != 0) return 0;
+        gen_e = q;
+        if (q < ce && *q == '>') q++;
+        while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                          *q == '\r')) q++;
+    }
+    if (q >= ce || *q != '(') return 0;
+    q++;
+    int depth = 1;
+    const char *ty_s = q;
+    while (q < ce && depth > 0) {
+        if (*q == '(') depth++;
+        else if (*q == ')') {
+            depth--;
+            if (depth == 0) break;
+        }
+        q++;
+    }
+    if (depth != 0) return 0;
+    const char *ty_e = q;
+    while (ty_e > ty_s && (ty_e[-1] == ' ' || ty_e[-1] == '\t' ||
+                           ty_e[-1] == '\n' || ty_e[-1] == '\r')) ty_e--;
+    if (ty_e <= ty_s) return 0;
+    mb_grow_copy(out, olen, ocap, "pub struct ", 11);
+    mb_grow_copy(out, olen, ocap, name_s, (size_t)(name_e - name_s));
+    if (gen_s && gen_e > gen_s) {
+        mb_grow_copy(out, olen, ocap, "<", 1);
+        mb_grow_copy(out, olen, ocap, gen_s, (size_t)(gen_e - gen_s));
+        mb_grow_copy(out, olen, ocap, ">", 1);
+    }
+    mb_grow_copy(out, olen, ocap, " { inner: ", 10);
+    mb_grow_copy(out, olen, ocap, ty_s, (size_t)(ty_e - ty_s));
+    mb_grow_copy(out, olen, ocap, " }", 2);
+    return 1;
+}
+
+static int mb_expand_generate(char **out, size_t *olen, size_t *ocap,
+                              const char *cs, const char *ce, int try_mode) {
+    typedef struct {
+        const char *name;
+        size_t name_len;
+        const char *futs[8];
+        size_t fut_lens[8];
+        size_t fut_count;
+    } GenEntry;
+    GenEntry entries[8];
+    size_t entry_count = 0;
+    const char *q = cs;
+    for (;;) {
+        while (q < ce) {
+            if (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r' ||
+                *q == ',') {
+                q++;
+                continue;
+            }
+            if (q + 1 < ce && q[0] == '/' && q[1] == '/') {
+                while (q < ce && *q != '\n') q++;
+                continue;
+            }
+            if (q + 1 < ce && q[0] == '/' && q[1] == '*') {
+                const char *ns = mb_skip_noise(q);
+                q = ns <= ce ? ns : ce;
+                continue;
+            }
+            if (*q == '#' && q + 1 < ce && q[1] == '[') {
+                int depth = 1;
+                q += 2;
+                while (q < ce && depth > 0) {
+                    if (*q == '[') depth++;
+                    else if (*q == ']') {
+                        depth--;
+                        if (depth == 0) { q++; break; }
+                    }
+                    q++;
+                }
+                continue;
+            }
+            break;
+        }
+        if (q >= ce) break;
+        if (*q != '(' || entry_count >= 8) return 0;
+        q++;
+        while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                          *q == '\r')) q++;
+        if (q >= ce || !(isalpha((unsigned char)*q) || *q == '_')) return 0;
+        GenEntry *ge = &entries[entry_count];
+        memset(ge, 0, sizeof(*ge));
+        ge->name = q;
+        while (q < ce && (isalnum((unsigned char)*q) || *q == '_')) q++;
+        ge->name_len = (size_t)(q - ge->name);
+        while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                          *q == '\r')) q++;
+        if (q >= ce || *q != ',') return 0;
+        q++;
+        while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                          *q == '\r')) q++;
+        if (q >= ce || *q != '<') return 0;
+        q++;
+        for (;;) {
+            while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                              *q == '\r')) q++;
+            if (q < ce && *q == '>') { q++; break; }
+            if (q >= ce || !(isalpha((unsigned char)*q) || *q == '_')) return 0;
+            if (ge->fut_count >= 8) return 0;
+            const char *fs = q;
+            while (q < ce && (isalnum((unsigned char)*q) || *q == '_')) q++;
+            ge->futs[ge->fut_count] = fs;
+            ge->fut_lens[ge->fut_count++] = (size_t)(q - fs);
+            while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                              *q == '\r')) q++;
+            if (q < ce && *q == ',') { q++; continue; }
+            if (q < ce && *q == '>') { q++; break; }
+            return 0;
+        }
+        while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                          *q == '\r')) q++;
+        if (q >= ce || *q != ')') return 0;
+        q++;
+        entry_count++;
+    }
+    if (!entry_count) return 0;
+    const char *make_fn = try_mode ? "try_maybe_done" : "maybe_done";
+    size_t make_len = strlen(make_fn);
+    const char *field_ty = try_mode ? "TryMaybeDone" : "MaybeDone";
+    size_t field_ty_len = strlen(field_ty);
+    for (size_t ei = 0; ei < entry_count; ei++) {
+        GenEntry *ge = &entries[ei];
+        mb_grow_copy(out, olen, ocap, "pub struct ", 11);
+        mb_grow_copy(out, olen, ocap, ge->name, ge->name_len);
+        mb_grow_copy(out, olen, ocap, "<", 1);
+        for (size_t fi = 0; fi < ge->fut_count; fi++) {
+            if (fi) mb_grow_copy(out, olen, ocap, ", ", 2);
+            mb_grow_copy(out, olen, ocap, ge->futs[fi], ge->fut_lens[fi]);
+        }
+        mb_grow_copy(out, olen, ocap, "> { ", 4);
+        for (size_t fi = 0; fi < ge->fut_count; fi++) {
+            mb_grow_copy(out, olen, ocap, ge->futs[fi], ge->fut_lens[fi]);
+            mb_grow_copy(out, olen, ocap, ": ", 2);
+            mb_grow_copy(out, olen, ocap, field_ty, field_ty_len);
+            mb_grow_copy(out, olen, ocap, "<", 1);
+            mb_grow_copy(out, olen, ocap, ge->futs[fi], ge->fut_lens[fi]);
+            mb_grow_copy(out, olen, ocap, ">, ", 3);
+        }
+        mb_grow_copy(out, olen, ocap, "}", 1);
+        mb_grow_copy(out, olen, ocap, " impl<", 6);
+        for (size_t fi = 0; fi < ge->fut_count; fi++) {
+            if (fi) mb_grow_copy(out, olen, ocap, ", ", 2);
+            mb_grow_copy(out, olen, ocap, ge->futs[fi], ge->fut_lens[fi]);
+        }
+        mb_grow_copy(out, olen, ocap, "> ", 2);
+        mb_grow_copy(out, olen, ocap, ge->name, ge->name_len);
+        mb_grow_copy(out, olen, ocap, "<", 1);
+        for (size_t fi = 0; fi < ge->fut_count; fi++) {
+            if (fi) mb_grow_copy(out, olen, ocap, ", ", 2);
+            mb_grow_copy(out, olen, ocap, ge->futs[fi], ge->fut_lens[fi]);
+        }
+        mb_grow_copy(out, olen, ocap, "> { pub fn new(", 15);
+        for (size_t fi = 0; fi < ge->fut_count; fi++) {
+            if (fi) mb_grow_copy(out, olen, ocap, ", ", 2);
+            mb_grow_copy(out, olen, ocap, ge->futs[fi], ge->fut_lens[fi]);
+            mb_grow_copy(out, olen, ocap, ": ", 2);
+            mb_grow_copy(out, olen, ocap, ge->futs[fi], ge->fut_lens[fi]);
+        }
+        mb_grow_copy(out, olen, ocap, ") -> Self { Self { ", 18);
+        for (size_t fi = 0; fi < ge->fut_count; fi++) {
+            mb_grow_copy(out, olen, ocap, ge->futs[fi], ge->fut_lens[fi]);
+            mb_grow_copy(out, olen, ocap, ": ", 2);
+            mb_grow_copy(out, olen, ocap, make_fn, make_len);
+            mb_grow_copy(out, olen, ocap, "(", 1);
+            mb_grow_copy(out, olen, ocap, ge->futs[fi], ge->fut_lens[fi]);
+            mb_grow_copy(out, olen, ocap, "), ", 3);
+        }
+        mb_grow_copy(out, olen, ocap, "} } }", 5);
+    }
+    return 1;
+}
+
+static int mb_expand_new_key_type(char **out, size_t *olen, size_t *ocap,
+                                  const char *cs, const char *ce) {
+    const char *q = cs;
+    int emitted = 0;
+    while (q < ce) {
+        while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                          *q == '\r')) q++;
+        if (q + 1 < ce && q[0] == '/' && q[1] == '/') {
+            while (q < ce && *q != '\n') q++;
+            continue;
+        }
+        if (q + 1 < ce && q[0] == '/' && q[1] == '*') {
+            const char *ns = mb_skip_noise(q);
+            q = ns <= ce ? ns : ce;
+            continue;
+        }
+        if (*q == '#' && q + 1 < ce && q[1] == '[') {
+            int depth = 1;
+            q += 2;
+            while (q < ce && depth > 0) {
+                if (*q == '[') depth++;
+                else if (*q == ']') {
+                    depth--;
+                    if (depth == 0) { q++; break; }
+                }
+                q++;
+            }
+            continue;
+        }
+        if (strncmp(q, "pub", 3) == 0 &&
+            !(isalnum((unsigned char)q[3]) || q[3] == '_')) {
+            q += 3;
+            while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                              *q == '\r')) q++;
+            if (q < ce && *q == '(') {
+                int depth = 1;
+                q++;
+                while (q < ce && depth > 0) {
+                    if (*q == '(') depth++;
+                    else if (*q == ')') depth--;
+                    q++;
+                }
+                while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                                  *q == '\r')) q++;
+            }
+            continue;
+        }
+        if (strncmp(q, "struct", 6) == 0 &&
+            !(isalnum((unsigned char)q[6]) || q[6] == '_')) {
+            q += 6;
+            while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                              *q == '\r')) q++;
+            if (q >= ce || !(isalpha((unsigned char)*q) || *q == '_')) return 0;
+            const char *ns = q;
+            while (q < ce && (isalnum((unsigned char)*q) || *q == '_')) q++;
+            size_t nl = (size_t)(q - ns);
+            while (q < ce && *q != ';') q++;
+            if (q < ce && *q == ';') q++;
+            mb_grow_copy(out, olen, ocap, "pub struct ", 11);
+            mb_grow_copy(out, olen, ocap, ns, nl);
+            mb_grow_copy(out, olen, ocap, " { handle: u64 } ", 19);
+            emitted++;
+            continue;
+        }
+        q++;
+    }
+    return emitted > 0;
+}
+
+static int mb_expand_float_const_impl(char **out, size_t *olen, size_t *ocap,
+                                      const char *cs, const char *ce) {
+    const char *q = cs;
+    while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                      *q == '\r')) q++;
+    if (q >= ce || *q == '@') return 0;
+    const char *names[64];
+    size_t lens[64];
+    size_t count = 0;
+    while (q < ce) {
+        while (q < ce && (*q == ' ' || *q == '\t' || *q == '\n' ||
+                          *q == '\r' || *q == ',')) q++;
+        if (q + 1 < ce && q[0] == '/' && q[1] == '/') {
+            while (q < ce && *q != '\n') q++;
+            continue;
+        }
+        if (q + 1 < ce && q[0] == '/' && q[1] == '*') {
+            const char *ns = mb_skip_noise(q);
+            q = ns <= ce ? ns : ce;
+            continue;
+        }
+        if (*q == '#' && q + 1 < ce && q[1] == '[') {
+            int depth = 1;
+            q += 2;
+            while (q < ce && depth > 0) {
+                if (*q == '[') depth++;
+                else if (*q == ']') {
+                    depth--;
+                    if (depth == 0) { q++; break; }
+                }
+                q++;
+            }
+            continue;
+        }
+        if (!(isalpha((unsigned char)*q) || *q == '_')) { q++; continue; }
+        const char *ns = q;
+        while (q < ce && (isalnum((unsigned char)*q) || *q == '_')) q++;
+        if (count < 64) {
+            names[count] = ns;
+            lens[count] = (size_t)(q - ns);
+            count++;
+        }
+    }
+    if (!count) return 0;
+    mb_grow_copy(out, olen, ocap, "pub trait FloatConst { ", 23);
+    for (size_t i = 0; i < count; i++) {
+        mb_grow_copy(out, olen, ocap, "fn ", 3);
+        mb_grow_copy(out, olen, ocap, names[i], lens[i]);
+        mb_grow_copy(out, olen, ocap, "() -> Self; ", 12);
+    }
+    mb_grow_copy(out, olen, ocap, "}", 1);
+    return 1;
+}
+
+static int mb_expand_cfg_if(char **out, size_t *olen, size_t *ocap,
+                            const char *cs, const char *ce) {
+    size_t len = (size_t)(ce - cs);
+    char *tmp = (char *)malloc(len + 1);
+    if (!tmp) return 0;
+    memcpy(tmp, cs, len);
+    tmp[len] = '\0';
+    RsLexer lex;
+    rs_lex_init(&lex, tmp);
+    int expect_if = 1;
+    for (;;) {
+        if (expect_if) {
+            if (mcur(&lex)->kind != RS_TOK_IF) {
+                free(tmp);
+                return 0;
+            }
+            madv(&lex);
+        } else {
+            if (mcur(&lex)->kind != RS_TOK_ELSE) {
+                free(tmp);
+                return 1;
+            }
+            madv(&lex);
+            if (mcur(&lex)->kind == RS_TOK_IF) {
+                madv(&lex);
+            } else if (mcur(&lex)->kind == RS_TOK_LBRACE) {
+                const char *blk = lex.src + mcur(&lex)->span.pos;
+                const char *bs = NULL, *be = NULL;
+                const char *after = mb_pin_project_end(blk, &bs, &be);
+                if (!after || !bs || !be) { free(tmp); return 0; }
+                mb_grow_copy(out, olen, ocap, bs, (size_t)(be - bs));
+                free(tmp);
+                return 1;
+            } else {
+                free(tmp);
+                return 0;
+            }
+        }
+        if (mcur(&lex)->kind != RS_TOK_HASH) { free(tmp); return 0; }
+        madv(&lex);
+        if (mcur(&lex)->kind != RS_TOK_LBRACKET) { free(tmp); return 0; }
+        madv(&lex);
+        if (mcur(&lex)->kind != RS_TOK_ID ||
+            !mg_text_eq(mcur(&lex)->text, mcur(&lex)->text_len, "cfg")) {
+            free(tmp);
+            return 0;
+        }
+        madv(&lex);
+        RsTok toks[64];
+        size_t count = 0;
+        int bracket_depth = 0;
+        while (mcur(&lex)->kind != RS_TOK_EOF) {
+            if (mcur(&lex)->kind == RS_TOK_RBRACKET && bracket_depth == 0)
+                break;
+            if (mcur(&lex)->kind == RS_TOK_LBRACKET) bracket_depth++;
+            else if (mcur(&lex)->kind == RS_TOK_RBRACKET) bracket_depth--;
+            if (count < sizeof(toks) / sizeof(toks[0]))
+                toks[count++] = *mcur(&lex);
+            madv(&lex);
+        }
+        if (mcur(&lex)->kind != RS_TOK_RBRACKET) { free(tmp); return 0; }
+        madv(&lex);
+        int enabled = rs_cfg_eval_tokens(toks, count);
+        if (mcur(&lex)->kind != RS_TOK_LBRACE) { free(tmp); return 0; }
+        const char *blk = lex.src + mcur(&lex)->span.pos;
+        const char *bs = NULL, *be = NULL;
+        const char *after = mb_pin_project_end(blk, &bs, &be);
+        if (!after || !bs || !be) { free(tmp); return 0; }
+        if (enabled) {
+            mb_grow_copy(out, olen, ocap, bs, (size_t)(be - bs));
+            free(tmp);
+            return 1;
+        }
+        rs_lex_init(&lex, after);
+        expect_if = 0;
+    }
+}
+
 static const char *expand_macro_rules(const char *src, RsArena *arena) {
-    if (!strstr(src, "macro_rules!") && !strstr(src, "concat!")) return src;
+    if (!strstr(src, "macro_rules!") && !strstr(src, "concat!") &&
+        !strstr(src, "pin_project!") && !strstr(src, "delegate_all!") &&
+        !strstr(src, "generate!") && !strstr(src, "new_key_type!") &&
+        !strstr(src, "float_const_impl!") && !strstr(src, "cfg_if!") &&
+        !strstr(src, "prelude!") && !strstr(src, "s!") &&
+        !strstr(src, "s_paren!") && !strstr(src, "s_no_extra_traits!"))
+        return src;
+    int generate_try_mode = strstr(src, "TryMaybeDone") != NULL;
     RsMacroRule rules[32];
     size_t rule_count = 0;
 
@@ -6667,6 +7279,127 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             const char *is = p;
             while (isalnum((unsigned char)*p) || *p == '_') p++;
             size_t il = (size_t)(p - is);
+            const char *pp_bang = NULL;
+            if ((il == 11 && memcmp(is, "pin_project", 11) == 0 &&
+                 *p == '!')) {
+                pp_bang = p + 1;
+            } else if (il == 16 && memcmp(is, "pin_project_lite", 16) == 0 &&
+                       p[0] == ':' && p[1] == ':') {
+                const char *q = p + 2;
+                while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+                if (strncmp(q, "pin_project", 11) == 0) {
+                    q += 11;
+                    while (*q == ' ' || *q == '\t' || *q == '\n' ||
+                           *q == '\r') q++;
+                    if (*q == '!') pp_bang = q + 1;
+                }
+            }
+            if (((il == 1 && is[0] == 's') ||
+                 (il == 7 && memcmp(is, "s_paren", 7) == 0) ||
+                 (il == 17 && memcmp(is, "s_no_extra_traits", 17) == 0)) &&
+                *p == '!') {
+                const char *cs = NULL, *ce = NULL;
+                const char *after = mb_pin_project_end(p + 1, &cs, &ce);
+                if (after && cs && ce &&
+                    (strstr(cs, "struct ") != NULL ||
+                     strstr(cs, "union ") != NULL)) {
+                    mb_grow_copy(&out, &olen, &ocap, cs, (size_t)(ce - cs));
+                    p = after;
+                    did_expand = true;
+                    continue;
+                }
+            }
+            if (il == 7 && memcmp(is, "prelude", 7) == 0 && *p == '!') {
+                const char *cs = NULL, *ce = NULL;
+                const char *after = mb_pin_project_end(p + 1, &cs, &ce);
+                if (after) {
+                    const char *decl = "mod types; mod prelude {}";
+                    mb_grow_copy(&out, &olen, &ocap, decl, strlen(decl));
+                    p = after;
+                    did_expand = true;
+                    continue;
+                }
+            }
+            if (il == 6 && memcmp(is, "cfg_if", 6) == 0) {
+                const char *bang = NULL;
+                if (*p == '!') {
+                    bang = p;
+                } else if (p[0] == ':' && p[1] == ':') {
+                    const char *q = p + 2;
+                    while (*q == ' ' || *q == '\t' || *q == '\n' ||
+                           *q == '\r') q++;
+                    if (strncmp(q, "cfg_if", 6) == 0) {
+                        q += 6;
+                        while (*q == ' ' || *q == '\t' || *q == '\n' ||
+                               *q == '\r') q++;
+                        if (*q == '!') bang = q;
+                    }
+                }
+                if (bang) {
+                    const char *cs = NULL, *ce = NULL;
+                    const char *after = mb_pin_project_end(bang + 1, &cs, &ce);
+                    if (after && cs && ce &&
+                        mb_expand_cfg_if(&out, &olen, &ocap, cs, ce)) {
+                        p = after;
+                        did_expand = true;
+                        continue;
+                    }
+                }
+            }
+            if (il == 16 && memcmp(is, "float_const_impl", 16) == 0 &&
+                *p == '!') {
+                const char *cs = NULL, *ce = NULL;
+                const char *after = mb_pin_project_end(p + 1, &cs, &ce);
+                if (after && cs && ce &&
+                    mb_expand_float_const_impl(&out, &olen, &ocap, cs, ce)) {
+                    p = after;
+                    did_expand = true;
+                    continue;
+                }
+            }
+            if (il == 12 && memcmp(is, "new_key_type", 12) == 0 &&
+                *p == '!') {
+                const char *cs = NULL, *ce = NULL;
+                const char *after = mb_pin_project_end(p + 1, &cs, &ce);
+                if (after && cs && ce &&
+                    mb_expand_new_key_type(&out, &olen, &ocap, cs, ce)) {
+                    p = after;
+                    did_expand = true;
+                    continue;
+                }
+            }
+            if (il == 8 && memcmp(is, "generate", 8) == 0 && *p == '!') {
+                const char *cs = NULL, *ce = NULL;
+                const char *after = mb_pin_project_end(p + 1, &cs, &ce);
+                if (after && cs && ce &&
+                    mb_expand_generate(&out, &olen, &ocap, cs, ce,
+                                       generate_try_mode)) {
+                    p = after;
+                    did_expand = true;
+                    continue;
+                }
+            }
+            if (pp_bang) {
+                const char *cs = NULL, *ce = NULL;
+                const char *after = mb_pin_project_end(pp_bang, &cs, &ce);
+                if (after && cs && ce) {
+                    mb_rewrite_pin_project(&out, &olen, &ocap, cs, ce);
+                    p = after;
+                    did_expand = true;
+                    continue;
+                }
+            }
+            if (il == 12 && memcmp(is, "delegate_all", 12) == 0 &&
+                *p == '!') {
+                const char *cs = NULL, *ce = NULL;
+                const char *after = mb_pin_project_end(p + 1, &cs, &ce);
+                if (after && cs && ce &&
+                    mb_expand_delegate_all(&out, &olen, &ocap, cs, ce)) {
+                    p = after;
+                    did_expand = true;
+                    continue;
+                }
+            }
             if (*p == '!' && p[1] == '(' && il == 6 && memcmp(is, "concat", 6) == 0) {
                 const char *save_p = p;
                 p += 2;

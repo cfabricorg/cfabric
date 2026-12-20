@@ -905,6 +905,49 @@ static void mscan_generated_macros(RsModule *mod, RsLexer *lex,
 static const char *s_mg_diag_path = NULL;
 static const char *s_mg_diag_source = NULL;
 
+static void mscan_extern_block(RsModule *mod, RsLexer *lex, int module_id,
+                               unsigned extern_vis) {
+    if (mcur(lex)->kind != RS_TOK_LBRACE) return;
+    madv(lex);
+    while (mcur(lex)->kind != RS_TOK_RBRACE &&
+           mcur(lex)->kind != RS_TOK_EOF) {
+        const char *path_attr = NULL;
+        size_t path_attr_len = 0;
+        int macro_export = 0;
+        int enabled = mskip_attributes(lex, &path_attr, &path_attr_len,
+                                       &macro_export);
+        (void)path_attr;
+        (void)path_attr_len;
+        (void)macro_export;
+        if (mcur(lex)->kind == RS_TOK_RBRACE) break;
+        unsigned vis = extern_vis;
+        unsigned parsed_vis = mparse_visibility(lex);
+        if (parsed_vis != RS_MG_VIS_PRIVATE) vis = parsed_vis;
+        if (!enabled) {
+            mskip_disabled_item(lex, mcur(lex)->kind);
+            continue;
+        }
+        if (mcur(lex)->kind == RS_TOK_ID &&
+            (mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "unsafe") ||
+             mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "async"))) {
+            madv(lex);
+        }
+        if (mcur(lex)->kind == RS_TOK_FN) {
+            madv(lex);
+            RsTok name = mexpect_tok(lex, RS_TOK_ID, "function name");
+            mg_add_decl(mod, module_id, name.text, name.text_len,
+                        RS_MG_ITEM_FN, vis, name.span.line, name.span.col,
+                        -1);
+            mskip_to_semi(lex);
+            continue;
+        }
+        if (mcur(lex)->kind == RS_TOK_RBRACE) break;
+        if (mcur(lex)->kind == RS_TOK_LBRACE) mskip_braces(lex);
+        else mskip_to_semi(lex);
+    }
+    if (mcur(lex)->kind == RS_TOK_RBRACE) madv(lex);
+}
+
 static void mg_scan_module(RsModule *mod, int module_id) {
     RsMgModule *module = &s_mg.modules[module_id];
     const char *prev_path = s_mg_diag_path;
@@ -1063,11 +1106,15 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             madv(&lex);
             if (mcur(&lex)->kind == RS_TOK_STR) madv(&lex);
             if (mcur(&lex)->kind == RS_TOK_LBRACE) {
-                mskip_braces(&lex);
+                mscan_extern_block(mod, &lex, module_id, vis);
                 continue;
             }
             if (mcur(&lex)->kind == RS_TOK_FN) {
                 madv(&lex);
+                RsTok name = mexpect_tok(&lex, RS_TOK_ID, "function name");
+                mg_add_decl(mod, module_id, name.text, name.text_len,
+                            RS_MG_ITEM_FN, vis, name.span.line,
+                            name.span.col, -1);
                 mskip_item(&lex);
                 continue;
             }
@@ -1176,6 +1223,7 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
                                  char *err, size_t errsz) {
     if (depth > 16) return 0;
     int saw_private = 0;
+    RsMgItem *macro_item = NULL;
     for (int i = 0; i < s_mg.item_count; i++) {
         RsMgItem *item = &s_mg.items[i];
         if (item->home_module != module) continue;
@@ -1185,6 +1233,10 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
             saw_private = 1;
             continue;
         }
+        if (item->kind == RS_MG_ITEM_MACRO) {
+            if (!macro_item) macro_item = item;
+            continue;
+        }
         if (out) {
             memset(out, 0, sizeof(*out));
             out->kind = item->kind;
@@ -1192,6 +1244,17 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
             out->mlen = item->mlen;
             out->target_module = item->target_module;
             out->home_module = item->home_module;
+        }
+        return 1;
+    }
+    if (macro_item) {
+        if (out) {
+            memset(out, 0, sizeof(*out));
+            out->kind = macro_item->kind;
+            out->mangled = macro_item->mangled;
+            out->mlen = macro_item->mlen;
+            out->target_module = macro_item->target_module;
+            out->home_module = macro_item->home_module;
         }
         return 1;
     }
@@ -1393,6 +1456,7 @@ static int mg_macro_only_crate_name(const char *name, size_t len) {
     if (mg_text_eq(name, len, "iocraft_macros")) return 1;
     if (len >= 6 && memcmp(name + len - 6, "_macro", 6) == 0) return 1;
     if (len >= 7 && memcmp(name + len - 7, "_derive", 7) == 0) return 1;
+    if (len >= 11 && memcmp(name + len - 11, "_attributes", 11) == 0) return 1;
     return 0;
 }
 
