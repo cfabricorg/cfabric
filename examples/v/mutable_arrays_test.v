@@ -1340,3 +1340,23 @@ fn test_append_to_mutable_array_iteration_value() {
 	}
 	assert table['row'] == [1, 4]
 }
+
+fn test_drop_pop_left_and_grow_len() {
+	mut a := [u16(11), 22, 33, 44]
+	view := unsafe { a[..] }
+	cap := a.cap
+	a.drop(-1)
+	assert a.len == 4 && a.offset == 0
+	assert a.pop_left() == 11
+	a.drop(1)
+	assert a == [u16(33), 44]
+	assert a.offset == 4 && a.cap == cap - 2
+	a.drop(100)
+	assert a.len == 0 && a.offset == 8
+	assert view == [u16(11), 22, 33, 44]
+	unsafe { a.grow_len(6) }
+	assert a.len == 6 && a.cap >= 6
+	a[0] = 77
+	unsafe { a.grow_len(1) }
+	assert a.len == 7 && a[0] == 77
+}

@@ -392,6 +392,26 @@ fn main() {
 }
 ```
 
+## CFabric layout differences on macOS ARM64
+
+### Dropping elements exposes the difference in default integer width
+
+On V `cab2e7f328`, both Clang and native ARM64 print `8`, `8`, `16`.
+CFabric prints `4`, `4`, `8`. All three measure the array offset in bytes.
+CFabric uses a narrower default `int`, so dropping two elements advances
+the data pointer by eight fewer bytes. Explicitly sized elements such as
+`u16` avoid this difference.
+
+```v
+fn main() {
+	mut a := [11, 22, 33, 44]
+	a.drop(2)
+	println(sizeof(int))
+	println(a.element_size)
+	println(a.offset)
+}
+```
+
 ## Historical reports
 
 The entries below preserve prior reproductions and links to upstream

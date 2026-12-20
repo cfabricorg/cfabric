@@ -197,16 +197,23 @@ static VValue array_binding_owner(VParser *p, VValue binding) {
     return owner;
 }
 
-static VValue ensure_array_capacity(VParser *p, VValue array, bool additional, int at) {
+static VValue ensure_array_capacity(VParser *p, VValue array, VToken method) {
+    int at = method.line;
+    bool length = cf_str_eq(method.text, CF_STR_LIT("grow_len"));
+    bool additional = cf_str_eq(method.text, CF_STR_LIT("grow_cap"));
+    if (length && !p->unsafe) cf_die(at, "V: array.grow_len requires unsafe");
     VValue required = coerce(p, VT_INT, typed_expression(p, 1, VT_INT), at, false);
     expect(p, ')', "')' after capacity argument");
 
-    array = array_method_binding(p, array, additional ? "grow_cap" : "ensure_cap", at);
+    array = array_method_binding(p, array, length ? "grow_len" : additional ? "grow_cap" : "ensure_cap", at);
     VValue capacity = array_capacity(p, array);
-    if (additional) {
-        VValue remaining = int_op(p, OP_SUB, constant(p, VT_INT, INT32_MAX), capacity);
+    if (length || additional) {
+        VValue base = length ? array_length(p, array) : capacity;
+        VValue remaining = int_op(p, OP_SUB, constant(p, VT_INT, INT32_MAX), base);
         guard_or_panic(p, compare(p, CC_LE, required, remaining).wire, "array capacity is too large");
-        required = int_op(p, OP_ADD, capacity, required);
+        required = int_op(p, OP_ADD, base, required);
+        if (length)
+            guard_or_panic(p, compare(p, CC_GE, required, constant(p, VT_INT, 0)).wire, "negative array length");
     }
     uint32_t done = label(p);
     branch(p, OP_BRNZ, compare(p, CC_LE, required, capacity).wire, done);
@@ -233,6 +240,7 @@ static VValue ensure_array_capacity(VParser *p, VValue array, bool additional, i
     replace_array_storage(p, array, array_length(p, array), capacity, array_binding_owner(p, array), flags);
     store_field(p, array, &array_field_writer, array);
     mark(p, done);
+    if (length) store_field(p, array, &(VField){.type = VT_INT, .offset = V_ARRAY_LENGTH}, required);
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
@@ -404,6 +412,36 @@ static VValue reverse_array(VParser *p, VValue array) {
 }
 
 static VValue array_end(VParser *p, VValue array, VToken method) {
+    bool drop = cf_str_eq(method.text, CF_STR_LIT("drop"));
+    bool pop_left = cf_str_eq(method.text, CF_STR_LIT("pop_left"));
+    if (drop || pop_left) {
+        array = array_method_binding(p, array, drop ? "drop" : "pop_left", method.line);
+        VValue count = drop ? coerce(p, VT_INT, typed_expression(p, 1, VT_INT), method.line, false)
+                            : constant(p, VT_INT, 1);
+        expect(p, ')', "')' after array method");
+        VValue length = array_length(p, array);
+        VValue zero = constant(p, VT_INT, 0);
+        VValue item = {.type = VT_VOID, .wire = WIRE_NONE};
+        if (drop) {
+            uint16_t positive = compare(p, CC_GT, count, zero).wire;
+            count.wire = emit(p, OP_MUX, FLAG_PURE, 0, count.wire, zero.wire, positive, 0);
+            uint16_t fits = compare(p, CC_LE, count, length).wire;
+            count.wire = emit(p, OP_MUX, FLAG_PURE, 0, count.wire, length.wire, fits, 0);
+        } else {
+            guard_or_panic(p, compare(p, CC_GT, length, zero).wire, "array.pop_left: array is empty");
+            item = load_element(p, array, zero);
+            if (record_type(item.type)) item = snapshot_record(p, item);
+            item.writable = false;
+        }
+        /* Advance this descriptor only. Existing slices keep their original data. */
+        VValue stride = constant(p, VT_USIZE, element_stride(array_of(array.type).element));
+        VValue bytes = {.type = VT_USIZE, .wire = op(p, OP_MUL, count.wire, stride.wire)};
+        uint16_t data = op(p, OP_ADD, array_data(p, array), bytes.wire);
+        VValue offset = int_op(p, OP_ADD, load_field(p, array, &array_offset_field), bytes);
+        VValue capacity = int_op(p, OP_SUB, array_capacity(p, array), count);
+        init_array_capacity(p, array, data, int_op(p, OP_SUB, length, count), capacity, offset, array_flags(p, array));
+        return item;
+    }
     expect(p, ')', "')' after array method");
     bool pop = cf_str_eq(method.text, CF_STR_LIT("pop"));
     bool delete_last = cf_str_eq(method.text, CF_STR_LIT("delete_last"));

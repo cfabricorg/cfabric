@@ -7745,7 +7745,7 @@ static VValue delete_array_elements(VParser *p, VValue array, VToken method);
 static VValue remove_map_entries(VParser *p, VValue map, VToken method, bool clear);
 static VValue move_map(VParser *p, VValue map, int at);
 static VValue reserve_map_entries(VParser *p, VValue map, int at);
-static VValue ensure_array_capacity(VParser *p, VValue array, bool additional, int at);
+static VValue ensure_array_capacity(VParser *p, VValue array, VToken method);
 
 static bool writable_array(VValue array) {
     return array.writable && (array.array_binding || array.array_slot);
@@ -8210,7 +8210,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 }
             }
             if (method < 0 && (array_type(value.type) || array_pointer_target(value.type)) &&
-                (cf_str_eq(member.text, CF_STR_LIT("delete_last")) ||
+                (cf_str_eq(member.text, CF_STR_LIT("drop")) || cf_str_eq(member.text, CF_STR_LIT("pop_left")) ||
+                 cf_str_eq(member.text, CF_STR_LIT("delete_last")) ||
                  cf_str_eq(member.text, CF_STR_LIT("pop")) || cf_str_eq(member.text, CF_STR_LIT("first")) ||
                  cf_str_eq(member.text, CF_STR_LIT("last")))) {
                 method = find_method(p, value, member, false);
@@ -8219,7 +8220,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
-            bool grow = cf_str_eq(member.text, CF_STR_LIT("grow_cap"));
+            bool grow = cf_str_eq(member.text, CF_STR_LIT("grow_cap")) ||
+                        cf_str_eq(member.text, CF_STR_LIT("grow_len"));
             bool reserve = grow || cf_str_eq(member.text, CF_STR_LIT("ensure_cap"));
             bool array_free = cf_str_eq(member.text, CF_STR_LIT("free"));
             if (method < 0 && array_free && underlying(target) == VT_ARRAY_VIEW) {
@@ -8229,7 +8231,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             if (method < 0 && (reserve || array_free) && (array_type(value.type) || array_pointer_target(value.type))) {
                 method = find_method(p, value, member, false);
                 if (method < 0) {
-                    value = reserve ? ensure_array_capacity(p, value, grow, member.line) : free_array(p, value, member.line);
+                    value = reserve ? ensure_array_capacity(p, value, member) : free_array(p, value, member.line);
                     continue;
                 }
             }

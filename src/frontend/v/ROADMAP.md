@@ -294,6 +294,9 @@ array.
 least the current capacity plus `n`. Both preserve the array length, update
 the live header through typed array references, and retain the old
 backing for existing views until the allocation owner exits.
+`drop(n)` and `pop_left()` advance the data pointer and byte offset while
+reducing length and capacity. Unsafe `grow_len(n)` reserves space for the
+new length before updating it.
 Unsafe code can assign a mutable dynamic array's `.len` within `0..cap`
 after initializing any newly visible elements through its backing pointer.
 Unsafe `push_many` appends numeric or boolean elements from a pointer.
