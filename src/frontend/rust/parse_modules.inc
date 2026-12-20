@@ -1162,6 +1162,99 @@ static void mg_finish_graph_scan(RsModule *mod) {
 /* Graph builders                                                      */
 /* ------------------------------------------------------------------ */
 
+static char *mg_expand_includes(RsArena *arena, const char *src,
+                                const char *path, int depth) {
+    if (!src || !path || depth > 8 || !strstr(src, "include!")) return (char *)src;
+    const char *slash = strrchr(path, '/');
+    size_t dir_len = slash ? (size_t)(slash - path + 1) : 0;
+    size_t cap = strlen(src) + 256;
+    size_t len = 0;
+    char *out = (char *)malloc(cap);
+    if (!out) cf_die(0, "out of memory");
+    const char *p = src;
+    while (*p) {
+        const char *hit = strstr(p, "include!");
+        if (!hit) {
+            size_t tail = strlen(p);
+            if (len + tail + 1 > cap) {
+                cap = len + tail + 256;
+                out = (char *)realloc(out, cap);
+                if (!out) cf_die(0, "out of memory");
+            }
+            memcpy(out + len, p, tail);
+            len += tail;
+            break;
+        }
+        bool valid_start = (hit == src) ||
+            !(isalnum((unsigned char)hit[-1]) || hit[-1] == '_');
+        const char *q = hit + 8;
+        while (*q == ' ' || *q == '\t') q++;
+        if (valid_start && *q == '(') {
+            q++;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == '"') {
+                q++;
+                const char *rstart = q;
+                while (*q && *q != '"' && *q != '\n') q++;
+                if (*q == '"') {
+                    size_t rlen = (size_t)(q - rstart);
+                    q++;
+                    while (*q == ' ' || *q == '\t') q++;
+                    if (*q == ')') {
+                        q++;
+                        while (*q == ' ' || *q == '\t') q++;
+                        if (*q == ';') q++;
+                        size_t pre = (size_t)(hit - p);
+                        if (len + pre + 1 > cap) {
+                            cap = len + pre + 256;
+                            out = (char *)realloc(out, cap);
+                            if (!out) cf_die(0, "out of memory");
+                        }
+                        memcpy(out + len, p, pre);
+                        len += pre;
+                        char ipath[1024];
+                        if (dir_len + rlen + 1 < sizeof(ipath)) {
+                            if (dir_len) memcpy(ipath, path, dir_len);
+                            memcpy(ipath + dir_len, rstart, rlen);
+                            ipath[dir_len + rlen] = '\0';
+                            int ok = 0;
+                            char *inc = mg_read_file(arena, ipath, 1, 1, "include!", &ok);
+                            if (ok && inc) {
+                                char *exp = mg_expand_includes(arena, inc, ipath, depth + 1);
+                                size_t elen = strlen(exp);
+                                if (len + elen + 2 > cap) {
+                                    cap = len + elen + 256;
+                                    out = (char *)realloc(out, cap);
+                                    if (!out) cf_die(0, "out of memory");
+                                }
+                                memcpy(out + len, exp, elen);
+                                len += elen;
+                                out[len++] = '\n';
+                                p = q;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        size_t chunk = (size_t)((hit + 8) - p);
+        if (len + chunk + 1 > cap) {
+            cap = len + chunk + 256;
+            out = (char *)realloc(out, cap);
+            if (!out) cf_die(0, "out of memory");
+        }
+        memcpy(out + len, p, chunk);
+        len += chunk;
+        p = hit + 8;
+    }
+    out[len] = '\0';
+    char *res = (char *)rs_alloc(arena, len + 1);
+    memcpy(res, out, len + 1);
+    free(out);
+    return res;
+}
+
 static void mg_build_single(RsModule *mod, const char *source,
                             const char *path) {
     mg_reset();
@@ -1170,7 +1263,8 @@ static void mg_build_single(RsModule *mod, const char *source,
     crate->name = mg_arena_copy(&mod->arena, "main", 4);
     crate->name_len = 4;
     crate->deps_mask = 0;
-    const char *expanded = expand_macro_rules(source ? source : "", &mod->arena);
+    const char *with_inc = mg_expand_includes(&mod->arena, source ? source : "", path, 0);
+    const char *expanded = expand_macro_rules(with_inc, &mod->arena);
     char *dir = mg_path_dirname(&mod->arena, path);
     int root = mg_new_module(mod, -1, 0, "main", 4, dir, path, expanded, 1, 1);
     crate->root_module = root;

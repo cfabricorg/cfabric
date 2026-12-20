@@ -2311,6 +2311,19 @@ def test_async_await_eager():
     """, expect_out="42")
 
 
+def test_include_macro():
+    with tempfile.TemporaryDirectory() as tmp:
+        inc = os.path.join(tmp, "helper.rs")
+        src = os.path.join(tmp, "main.rs")
+        with open(inc, "w") as f:
+            f.write("fn included_val() -> i32 { 42 }\n")
+        with open(src, "w") as f:
+            f.write('include!("helper.rs");\nfn main() -> i32 { println!("{}", included_val()); 0 }\n')
+        res = subprocess.run([CF, src], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout.strip() == "42", res.stdout
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2362,6 +2375,7 @@ def main():
     test_dyn_trait_dispatch()
     test_shared_cfrt_core_from_rust()
     test_async_await_eager()
+    test_include_macro()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
