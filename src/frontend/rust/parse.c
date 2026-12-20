@@ -2894,6 +2894,88 @@ static RsExpr *make_if_let_match(RsParser *p, RsExpr *pat_expr, RsExpr *subject,
     return me;
 }
 
+static void collect_pattern_bindings(const RsExpr *e, const char **names,
+                                     size_t *lens, size_t *count) {
+    if (!e || *count >= 32) return;
+    if (e->kind == RS_EXPR_VAR) {
+        if (!(e->u.var.len == 1 && e->u.var.name[0] == '_')) {
+            names[*count] = e->u.var.name;
+            lens[*count] = e->u.var.len;
+            (*count)++;
+        }
+        return;
+    }
+    if (e->kind == RS_EXPR_PATH) {
+        if (e->u.path.is_struct_lit) {
+            for (size_t i = 0; i < e->u.path.field_count; i++)
+                collect_pattern_bindings(e->u.path.fields[i].value, names, lens, count);
+        } else if (e->u.path.is_call) {
+            for (size_t i = 0; i < e->u.path.args.count; i++)
+                collect_pattern_bindings(e->u.path.args.items[i], names, lens, count);
+        } else if (e->u.path.is_struct_lit) {
+        }
+        return;
+    }
+    if (e->kind == RS_EXPR_STRUCT_LIT) {
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            collect_pattern_bindings(e->u.struct_lit.fields[i].value, names, lens, count);
+        return;
+    }
+    if (e->kind == RS_EXPR_TUPLE_LIT) {
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++)
+            collect_pattern_bindings(e->u.tuple_lit.elems.items[i], names, lens, count);
+        return;
+    }
+    if (e->kind == RS_EXPR_ARRAY_LIT) {
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
+            collect_pattern_bindings(e->u.array_lit.elems.items[i], names, lens, count);
+    }
+}
+
+static RsExpr *make_pattern_match_expr(RsParser *p, RsExpr *pat_expr,
+                                       const char *subj_name, size_t subj_len,
+                                       RsExpr *on_match, RsExpr *on_miss,
+                                       RsSpan span) {
+    RsExpr *subj = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
+    subj->u.var.name = subj_name;
+    subj->u.var.len = subj_len;
+    subj->struct_id = -1;
+    RsExpr *me = rs_new_expr(&p->mod->arena, RS_EXPR_MATCH, span);
+    me->u.match_expr.subject = subj;
+    me->u.match_expr.arm_count = 2;
+    me->u.match_expr.arms = (RsMatchArm *)rs_alloc(
+        &p->mod->arena, 2 * sizeof(RsMatchArm));
+    RsMatchPat *p0 = make_pattern_pat(&p->mod->arena, pat_expr, span);
+    me->u.match_expr.arms[0] = (RsMatchArm){
+        .pats = p0, .pat_count = 1, .body = on_match, .span = span
+    };
+    RsMatchPat *p1 = (RsMatchPat *)rs_alloc(&p->mod->arena, sizeof(RsMatchPat));
+    memset(p1, 0, sizeof(*p1));
+    p1->is_wildcard = true;
+    me->u.match_expr.arms[1] = (RsMatchArm){
+        .pats = p1, .pat_count = 1, .body = on_miss, .span = span
+    };
+    return me;
+}
+
+static bool at_pattern_let(RsParser *p) {
+    if (cur(p)->kind != RS_TOK_ID) return false;
+    RsTok tok = *cur(p);
+    if (tok.text_len == 3 && memcmp(tok.text, "mut", 3) == 0) return false;
+    RsLexer lx = p->lex;
+    rs_lex_next(&lx);
+    RsTokKind nk = lx.cur.kind;
+    if (nk == RS_TOK_LBRACE || nk == RS_TOK_COLONCOLON || nk == RS_TOK_LPAREN)
+        return true;
+    if (nk == RS_TOK_EQ &&
+        ((tok.text_len == 4 && (memcmp(tok.text, "Some", 4) == 0 ||
+                                memcmp(tok.text, "None", 4) == 0)) ||
+         (tok.text_len == 2 && memcmp(tok.text, "Ok", 2) == 0) ||
+         (tok.text_len == 3 && memcmp(tok.text, "Err", 3) == 0)))
+        return true;
+    return false;
+}
+
 static void rewrite_loop_breaks(RsArena *arena, RsBlock *blk,
                                 const char *var_name, size_t var_len) {
     RsBlock nb;
@@ -3258,6 +3340,76 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     }
                 }
                 continue;
+            }
+            if (at_pattern_let(p)) {
+                RsParser saved = *p;
+                RsExpr *pat_expr = parse_pattern_expr(p);
+                if (match(p, RS_TOK_EQ)) {
+                    RsExpr *init = parse_expr(p);
+                    bool has_else = false;
+                    RsBlock else_blk;
+                    memset(&else_blk, 0, sizeof(else_blk));
+                    if (match(p, RS_TOK_ELSE)) {
+                        has_else = true;
+                        parse_block(p, &else_blk);
+                    }
+                    expect(p, RS_TOK_SEMI);
+                    char *tbuf = (char *)rs_alloc(&p->mod->arena, 32);
+                    int tlen = snprintf(tbuf, 32, "_rs_lp_%zu", ++s_closure_seq);
+                    RsStmt *ts = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
+                    ts->u.let_s.name = tbuf;
+                    ts->u.let_s.name_len = (size_t)tlen;
+                    ts->u.let_s.type = RS_TY_INFER;
+                    ts->u.let_s.struct_id = -1;
+                    ts->u.let_s.init = init;
+                    rs_block_push(&p->mod->arena, blk, ts);
+                    if (has_else) {
+                        RsExpr *tv = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
+                        tv->type = RS_TY_BOOL;
+                        tv->u.bool_val = true;
+                        RsExpr *fv = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
+                        fv->type = RS_TY_BOOL;
+                        fv->u.bool_val = false;
+                        RsExpr *test = make_pattern_match_expr(
+                            p, pat_expr, tbuf, (size_t)tlen, tv, fv, tok.span);
+                        RsExpr *cond = rs_new_expr(&p->mod->arena, RS_EXPR_UNARY, tok.span);
+                        cond->u.unary.op = RS_UN_NOT;
+                        cond->u.unary.operand = test;
+                        RsStmt *ifs = rs_new_stmt(&p->mod->arena, RS_STMT_IF, tok.span);
+                        ifs->u.if_s.cond = cond;
+                        ifs->u.if_s.then_blk = else_blk;
+                        ifs->u.if_s.has_else = false;
+                        rs_block_push(&p->mod->arena, blk, ifs);
+                    }
+                    const char *names[32];
+                    size_t lens[32];
+                    size_t bcount = 0;
+                    collect_pattern_bindings(pat_expr, names, lens, &bcount);
+                    for (size_t bi = 0; bi < bcount; bi++) {
+                        RsExpr *var = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
+                        var->u.var.name = names[bi];
+                        var->u.var.len = lens[bi];
+                        var->struct_id = -1;
+                        RsExpr *dflt = rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, tok.span);
+                        dflt->struct_id = -1;
+                        RsExpr *extract = make_pattern_match_expr(
+                            p, pat_expr, tbuf, (size_t)tlen, var, dflt, tok.span);
+                        RsStmt *bs = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
+                        bs->u.let_s.name = names[bi];
+                        bs->u.let_s.name_len = lens[bi];
+                        bs->u.let_s.type = RS_TY_INFER;
+                        bs->u.let_s.struct_id = -1;
+                        bs->u.let_s.init = extract;
+                        rs_block_push(&p->mod->arena, blk, bs);
+                        if (s_parse_local_count < 128) {
+                            s_parse_locals[s_parse_local_count++] = (RsParseLocal){
+                                names[bi], lens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1
+                            };
+                        }
+                    }
+                    continue;
+                }
+                *p = saved;
             }
             RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
             s->u.let_s.is_mut = match(p, RS_TOK_MUT);

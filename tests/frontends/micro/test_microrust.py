@@ -1782,6 +1782,33 @@ def test_macro_rules_nested_parens():
     )
 
 
+def test_struct_let_patterns_and_let_else():
+    run_rs("""
+        struct Request { work: i32, sender: i32 }
+        struct KeyEvent { code: i32, kind: i32, modifiers: i32 }
+        fn split(r: Request) -> i32 {
+            let Request { work, sender } = r;
+            work * 10 + sender
+        }
+        fn unwrap_some(o: Option<KeyEvent>) -> i32 {
+            let Some(KeyEvent { code, kind, .. }) = o else { return -1; };
+            code * 10 + kind
+        }
+        fn unwrap_res(r: Result<i32, i32>) -> i32 {
+            let Ok(v) = r else { return 99; };
+            v
+        }
+        fn main() -> i32 {
+            let r = Request { work: 2, sender: 3 };
+            let o = Option::<KeyEvent>::Some(KeyEvent { code: 4, kind: 5, modifiers: 6 });
+            let bad = Option::<KeyEvent>::None;
+            println!("{} {} {} {} {}", split(r), unwrap_some(o), unwrap_some(bad),
+                unwrap_res(Ok(7)), unwrap_res(Err(8)));
+            0
+        }
+    """, expect_out="23 45 -1 7 99")
+
+
 def test_contextual_bare_option_result_variants():
     run_rs("""
         fn maybe(flag: bool) -> Option<i32> {
@@ -2891,6 +2918,7 @@ def main():
     test_macro_rules_nested_parens()
     test_derive_default_and_default_expr()
     test_contextual_bare_option_result_variants()
+    test_struct_let_patterns_and_let_else()
     test_if_let_and_while_let_nested_struct_patterns()
     test_concat_and_repetition_macro_rules()
     test_struct_enum_variants_and_patterns()
