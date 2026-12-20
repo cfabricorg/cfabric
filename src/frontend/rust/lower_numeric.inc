@@ -35,6 +35,59 @@ static Value convert(Lower *l, Type t, Value v) {
         v.type = t;
         return v;
     }
+    if (t.kind == RS_TY_DYN && from.kind == RS_TY_DYN) {
+        const RsDynDef *dst = &l->mod->dyns[t.id], *src = &l->mod->dyns[from.id];
+        if (dst->is_mut && !src->is_mut)
+            cf_micro_diag_error_at(l->span.line, l->span.col, "expected mutable dyn reference");
+        if (dst->trait_len != src->trait_len ||
+            memcmp(dst->trait_name, src->trait_name, dst->trait_len) != 0)
+            cf_micro_diag_error_at(l->span.line, l->span.col, "dyn trait mismatch");
+        v.type = t;
+        return v;
+    }
+    if (t.kind == RS_TY_DYN &&
+        (from.kind == RS_TY_PTR || from.kind == RS_TY_STRUCT || from.kind == RS_TY_ENUM) &&
+        t.id >= 0 && (size_t)t.id < l->mod->dyn_count) {
+        const RsDynDef *dd = &l->mod->dyns[t.id];
+        RsTypeKind ekind = from.kind;
+        int esid = from.id;
+        if (from.kind == RS_TY_PTR) {
+            if (from.id < 0 || (size_t)from.id >= l->mod->ptr_count)
+                cf_micro_diag_error_at(l->span.line, l->span.col, "invalid pointer for dyn Trait");
+            const RsPtrDef *pd = &l->mod->ptrs[from.id];
+            if (dd->is_mut && !pd->is_mut)
+                cf_micro_diag_error_at(l->span.line, l->span.col, "expected mutable reference for &mut dyn");
+            ekind = pd->elem_type;
+            esid = pd->elem_struct_id;
+        }
+        const char *tn = NULL;
+        size_t tl = 0;
+        if (ekind == RS_TY_STRUCT && esid >= 0 && (size_t)esid < l->mod->struct_count) {
+            tn = l->mod->structs[esid].name;
+            tl = l->mod->structs[esid].name_len;
+        } else if (ekind == RS_TY_ENUM && esid >= 0 && (size_t)esid < l->mod->enum_count) {
+            tn = l->mod->enums[esid].name;
+            tl = l->mod->enums[esid].name_len;
+        } else {
+            tn = rs_type_name(ekind);
+            tl = strlen(tn);
+        }
+        int impl_id = -1;
+        for (size_t i = 0; i < l->mod->trait_impl_count; i++) {
+            const RsTraitImpl *ti = &l->mod->trait_impls[i];
+            if (ti->trait_len == dd->trait_len &&
+                memcmp(ti->trait_name, dd->trait_name, dd->trait_len) == 0 &&
+                ti->type_len == tl && memcmp(ti->type_name, tn, tl) == 0) {
+                impl_id = (int)i;
+                break;
+            }
+        }
+        if (impl_id < 0)
+            cf_micro_diag_error_at(l->span.line, l->span.col,
+                                   "type '%.*s' does not implement trait '%.*s'",
+                                   (int)tl, tn, (int)dd->trait_len, dd->trait_name);
+        return (Value){t, v.w, num((uint64_t)impl_id)};
+    }
     if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_PTR &&
         from.id >= 0 && (size_t)from.id < l->mod->ptr_count &&
         l->mod->ptrs[from.id].elem_type == RS_TY_STRUCT &&

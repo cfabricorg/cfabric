@@ -121,7 +121,8 @@ typedef enum {
     RS_TY_ARRAY,
     RS_TY_TUPLE,
     RS_TY_SLICE,
-    RS_TY_PTR
+    RS_TY_PTR,
+    RS_TY_DYN
 } RsTypeKind;
 
 typedef struct {
@@ -576,9 +577,17 @@ typedef struct {
 } RsPtrDef;
 
 typedef struct {
+    const char *trait_name;
+    size_t trait_len;
+    bool is_mut;
+} RsDynDef;
+
+typedef struct {
     const char *name;
     size_t name_len;
     size_t param_count;
+    RsTypeKind ret_type;
+    int ret_struct_id;
     RsSpan span;
 } RsTraitMethodSig;
 
@@ -618,6 +627,9 @@ typedef struct {
     RsPtrDef *ptrs;
     size_t ptr_count;
     size_t ptr_cap;
+    RsDynDef *dyns;
+    size_t dyn_count;
+    size_t dyn_cap;
     RsTraitDef *traits;
     size_t trait_count;
     size_t trait_cap;
@@ -653,6 +665,7 @@ int rs_find_trait(const RsModule *mod, const char *name, size_t len);
 int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_ids, size_t count);
 int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
 int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
+int rs_intern_dyn(RsModule *mod, const char *trait_name, size_t trait_len, bool is_mut);
 void rs_ast_dump(const RsModule *mod, FILE *out);
 
 /* Lexer (lex.c) */

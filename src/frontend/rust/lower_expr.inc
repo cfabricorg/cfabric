@@ -221,10 +221,82 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
     return value(t, dest);
 }
 
+static Value dyn_method(Lower *l, const RsExpr *e, Value recv, Value *args, size_t argc) {
+    const RsDynDef *dd = &l->mod->dyns[recv.type.id];
+    const char *mname = e->u.method_call.name;
+    size_t mlen = e->u.method_call.name_len;
+    Type ret = expr_type(e);
+    bool hidden = indirect_result(l, ret);
+    Wire dest = hidden ? frame(l, ret) : WIRE_NONE;
+    Binding result = (ret.kind == RS_TY_VOID || hidden) ? (Binding){0} : temporary(l, ret);
+    unsigned end = label();
+    size_t matched = 0;
+
+    for (size_t i = 0; i < l->mod->trait_impl_count; i++) {
+        const RsTraitImpl *ti = &l->mod->trait_impls[i];
+        if (ti->trait_len != dd->trait_len ||
+            memcmp(ti->trait_name, dd->trait_name, dd->trait_len) != 0)
+            continue;
+        char mangled[192];
+        size_t tlen = ti->type_len < 80 ? ti->type_len : 80;
+        size_t nlen = mlen < 80 ? mlen : 80;
+        memcpy(mangled, ti->type_name, tlen);
+        mangled[tlen] = '_';
+        mangled[tlen + 1] = '_';
+        memcpy(mangled + tlen + 2, mname, nlen);
+        const RsFn *fn = NULL;
+        for (size_t k = 0; k < l->mod->fn_count; k++) {
+            if (l->mod->fns[k].name_len == tlen + 2 + nlen &&
+                memcmp(l->mod->fns[k].name, mangled, tlen + 2 + nlen) == 0) {
+                fn = &l->mod->fns[k];
+                break;
+            }
+        }
+        if (!fn) continue;
+        matched++;
+        unsigned next = label();
+        branch(OP_BRNZ, cmp(CC_NE, recv.hi, num((uint64_t)i)), next);
+
+        Wire argv[MAX_CALL_ARGS];
+        unsigned n = 0;
+        if (hidden) argv[n++] = dest;
+        argv[n++] = recv.w;
+        for (size_t j = 0; j < argc; j++) {
+            Type pt = param_type(&fn->params[j + 1]);
+            Value v = convert(l, pt, args[j]);
+            argv[n++] = v.w;
+            if (pair(pt)) argv[n++] = v.hi;
+        }
+        Wire w = call(l, false, (int)(fn - l->mod->fns),
+                      hidden ? scalar(RS_TY_VOID) : ret, argv, n);
+        if (ret.kind != RS_TY_VOID && !hidden) {
+            set(l, result, value(ret, fp(ret) ? w : narrow(ret, w)));
+        }
+        branch(OP_JMP, WIRE_NONE, end);
+        mark(next);
+    }
+    if (matched == 0)
+        cf_micro_diag_error_at(e->span.line, e->span.col,
+                               "no impls found for dyn trait '%.*s'",
+                               (int)dd->trait_len, dd->trait_name);
+    fail(l, e->span.line);
+    mark(end);
+    if (hidden) return fetch(l, ret, dest, 0);
+    if (ret.kind == RS_TY_VOID) return unit();
+    return get(result);
+}
+
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
     if (e->callee) return invoke(l, e->callee, e->u.method_call.receiver, list);
     Value a = expression(l, e->u.method_call.receiver);
+    if (a.type.kind == RS_TY_DYN) {
+        Value args[MAX_CALL_ARGS];
+        if (list->count > MAX_CALL_ARGS)
+            cf_micro_diag_error_at(e->span.line, e->span.col, "too many dyn method arguments");
+        for (size_t i = 0; i < list->count; i++) args[i] = expression(l, list->items[i]);
+        return dyn_method(l, e, a, args, list->count);
+    }
     Value args[2];
     if (list->count > 2) cf_micro_diag_error_at(e->span.line, e->span.col, "invalid builtin method");
     for (size_t i = 0; i < list->count; i++) args[i] = expression(l, list->items[i]);

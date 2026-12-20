@@ -241,6 +241,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         break;
     case RS_EXPR_CAST:
         check_expr(ctx, e->u.cast.expr);
+        if (e->u.cast.target == RS_TY_DYN &&
+            e->u.cast.target_struct_id >= 0 &&
+            (size_t)e->u.cast.target_struct_id < ctx->mod->dyn_count) {
+            const RsDynDef *dd = &ctx->mod->dyns[e->u.cast.target_struct_id];
+            if (rs_find_trait(ctx->mod, dd->trait_name, dd->trait_len) < 0) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "unknown trait '%.*s' in dyn Trait",
+                                       (int)dd->trait_len, dd->trait_name);
+            }
+        }
         e->type = e->u.cast.target;
         e->struct_id = e->u.cast.target_struct_id;
         break;
@@ -799,6 +809,42 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         const char *tname = NULL;
         size_t tlen = 0;
         RsExpr *recv = e->u.method_call.receiver;
+        if (recv->type == RS_TY_DYN &&
+            recv->struct_id >= 0 && (size_t)recv->struct_id < ctx->mod->dyn_count) {
+            const RsDynDef *dd = &ctx->mod->dyns[recv->struct_id];
+            int tid = rs_find_trait(ctx->mod, dd->trait_name, dd->trait_len);
+            if (tid < 0) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "unknown trait '%.*s' in dyn Trait",
+                                       (int)dd->trait_len, dd->trait_name);
+            }
+            const RsTraitDef *td = &ctx->mod->traits[tid];
+            const char *mn = e->u.method_call.name;
+            size_t ml = e->u.method_call.name_len;
+            const RsTraitMethodSig *sig = NULL;
+            for (size_t m = 0; m < td->method_count; m++) {
+                if (td->methods[m].name_len == ml &&
+                    memcmp(td->methods[m].name, mn, ml) == 0) {
+                    sig = &td->methods[m];
+                    break;
+                }
+            }
+            if (!sig) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "trait '%.*s' has no method '%.*s'",
+                                       (int)td->name_len, td->name, (int)ml, mn);
+            }
+            if (e->u.method_call.args.count + 1 != sig->param_count) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "method '%.*s' expects %zu argument(s), got %zu",
+                                       (int)ml, mn,
+                                       sig->param_count > 0 ? sig->param_count - 1 : 0,
+                                       e->u.method_call.args.count);
+            }
+            e->type = sig->ret_type;
+            e->struct_id = sig->ret_struct_id;
+            break;
+        }
         if (recv->type == RS_TY_SLICE && !ctx->mod->slices[recv->struct_id].is_mut &&
             ((e->u.method_call.name_len == 4 && !memcmp(e->u.method_call.name, "swap", 4)) ||
              (e->u.method_call.name_len == 10 && !memcmp(e->u.method_call.name, "as_mut_ptr", 10))))

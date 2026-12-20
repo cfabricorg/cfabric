@@ -404,6 +404,22 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
     if (match(p, RS_TOK_AMP)) {
         (void)match(p, RS_TOK_LABEL);
         bool is_mut_slice = match(p, RS_TOK_MUT);
+        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
+            memcmp(cur(p)->text, "dyn", 3) == 0) {
+            advance(p);
+            RsTok tname = expect(p, RS_TOK_ID);
+            while (match(p, RS_TOK_PLUS)) {
+                if (match(p, RS_TOK_LABEL)) continue;
+                (void)expect(p, RS_TOK_ID);
+            }
+            if (out_struct_id) {
+                size_t mlen = 0;
+                const char *mname = mg_mangle_decl(p->mod, s_parse_module_id,
+                                                   tname.text, tname.text_len, &mlen);
+                *out_struct_id = rs_intern_dyn(p->mod, mname, mlen, is_mut_slice);
+            }
+            return RS_TY_DYN;
+        }
         if (match(p, RS_TOK_LBRACKET)) {
             int esid = -1;
             RsTypeKind ety = parse_type_full(p, &esid, NULL, NULL, NULL);
@@ -2239,7 +2255,7 @@ static RsExpr *parse_postfix(RsParser *p) {
     return e;
 }
 
-static RsExpr *parse_unary(RsParser *p) {
+static RsExpr *parse_unary_base(RsParser *p) {
     RsTok tok = *cur(p);
     if (tok.kind == RS_TOK_AMP) {
         advance(p);
@@ -2247,14 +2263,14 @@ static RsExpr *parse_unary(RsParser *p) {
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_BORROW, tok.span);
         e->struct_id = -1;
         e->u.borrow.is_mut = is_mut;
-        e->u.borrow.expr = parse_unary(p);
+        e->u.borrow.expr = parse_unary_base(p);
         return e;
     }
     if (tok.kind == RS_TOK_STAR) {
         advance(p);
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_UNARY, tok.span);
         e->u.unary.op = RS_UN_DEREF;
-        e->u.unary.operand = parse_unary(p);
+        e->u.unary.operand = parse_unary_base(p);
         e->struct_id = -1;
         return e;
     }
@@ -2263,10 +2279,14 @@ static RsExpr *parse_unary(RsParser *p) {
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_UNARY, tok.span);
         e->u.unary.op = (tok.kind == RS_TOK_MINUS) ? RS_UN_NEG :
                         (tok.kind == RS_TOK_BANG)  ? RS_UN_NOT : RS_UN_BITNOT;
-        e->u.unary.operand = parse_unary(p);
+        e->u.unary.operand = parse_unary_base(p);
         return e;
     }
-    RsExpr *e = parse_postfix(p);
+    return parse_postfix(p);
+}
+
+static RsExpr *parse_unary(RsParser *p) {
+    RsExpr *e = parse_unary_base(p);
     while (cur(p)->kind == RS_TOK_AS) {
         RsSpan span = cur(p)->span;
         advance(p);
@@ -3789,12 +3809,16 @@ static void parse_trait(RsParser *p) {
             }
         }
         expect(p, RS_TOK_RPAREN);
-        if (match(p, RS_TOK_ARROW)) (void)parse_type(p, NULL);
+        RsTypeKind rty = RS_TY_VOID;
+        int rsid = -1;
+        if (match(p, RS_TOK_ARROW)) rty = parse_type(p, &rsid);
         expect(p, RS_TOK_SEMI);
         tmp[count++] = (RsTraitMethodSig){
             .name = mname.text,
             .name_len = mname.text_len,
             .param_count = pcount,
+            .ret_type = rty,
+            .ret_struct_id = rsid,
             .span = fn_tok.span
         };
     }

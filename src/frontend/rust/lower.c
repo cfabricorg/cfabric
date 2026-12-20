@@ -93,7 +93,7 @@ static Type element(Lower *l, Type t) {
 static Value value(Type t, Wire w) { return (Value){t, w, WIRE_NONE}; }
 static Value unit(void) { return value(scalar(RS_TY_VOID), WIRE_NONE); }
 static bool wide(Type t) { return t.kind == RS_TY_I128 || t.kind == RS_TY_U128; }
-static bool pair(Type t) { return wide(t) || t.kind == RS_TY_SLICE; }
+static bool pair(Type t) { return wide(t) || t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN; }
 static bool fp(Type t) { return t.kind == RS_TY_F32 || t.kind == RS_TY_F64; }
 static bool uns(Type t) {
     return (t.kind >= RS_TY_U8 && t.kind <= RS_TY_USIZE) || t.kind == RS_TY_U128 ||
@@ -127,7 +127,7 @@ static unsigned width(Type t) {
 }
 static Type part(Type t, int i) {
     if (wide(t)) return scalar(RS_TY_U64);
-    if (t.kind == RS_TY_SLICE) return scalar(i ? RS_TY_USIZE : RS_TY_PTR);
+    if (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) return scalar(i ? RS_TY_USIZE : RS_TY_PTR);
     return t;
 }
 

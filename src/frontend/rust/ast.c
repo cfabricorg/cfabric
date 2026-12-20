@@ -74,6 +74,7 @@ void rs_module_free(RsModule *mod) {
     free(mod->tuples);
     free(mod->slices);
     free(mod->ptrs);
+    free(mod->dyns);
     free(mod->traits);
     free(mod->trait_impls);
     free(mod->fns);
@@ -121,6 +122,24 @@ int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool 
     }
     int id = (int)mod->ptr_count;
     mod->ptrs[mod->ptr_count++] = (RsPtrDef){ elem_type, elem_struct_id, is_mut };
+    return id;
+}
+
+int rs_intern_dyn(RsModule *mod, const char *trait_name, size_t trait_len, bool is_mut) {
+    for (size_t i = 0; i < mod->dyn_count; i++) {
+        if (mod->dyns[i].trait_len == trait_len &&
+            memcmp(mod->dyns[i].trait_name, trait_name, trait_len) == 0 &&
+            mod->dyns[i].is_mut == is_mut) {
+            return (int)i;
+        }
+    }
+    if (mod->dyn_count == mod->dyn_cap) {
+        size_t ncap = mod->dyn_cap ? mod->dyn_cap * 2 : 8;
+        mod->dyns = (RsDynDef *)realloc(mod->dyns, ncap * sizeof(RsDynDef));
+        mod->dyn_cap = ncap;
+    }
+    int id = (int)mod->dyn_count;
+    mod->dyns[mod->dyn_count++] = (RsDynDef){ trait_name, trait_len, is_mut };
     return id;
 }
 
@@ -237,6 +256,7 @@ const char *rs_type_name(RsTypeKind kind) {
     case RS_TY_ARRAY: return "array";
     case RS_TY_TUPLE: return "tuple";
     case RS_TY_SLICE: return "slice";
+    case RS_TY_DYN:   return "dyn";
     case RS_TY_INFER:
     default:          return "_";
     }

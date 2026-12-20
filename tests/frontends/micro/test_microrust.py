@@ -2222,6 +2222,50 @@ def test_slice_borrow_elem_and_arrayvec_ops():
     """, expect_out="30 10 40 2")
 
 
+def test_dyn_trait_dispatch():
+    run_rs("""
+        trait Speak {
+            fn speak(&self) -> i32;
+        }
+        trait Bump {
+            fn bump(&mut self, delta: i32) -> i32;
+        }
+        struct Dog { loud: i32 }
+        struct Cat { quiet: i32 }
+
+        impl Speak for Dog {
+            fn speak(&self) -> i32 { self.loud * 10 }
+        }
+        impl Speak for Cat {
+            fn speak(&self) -> i32 { self.quiet + 1 }
+        }
+        impl Bump for Dog {
+            fn bump(&mut self, delta: i32) -> i32 {
+                self.loud = self.loud + delta;
+                self.loud
+            }
+        }
+
+        fn hear(s: &dyn Speak) -> i32 {
+            s.speak()
+        }
+        fn apply_bump(b: &mut dyn Bump, d: i32) -> i32 {
+            b.bump(d)
+        }
+
+        fn main() -> i32 {
+            let mut d = Dog { loud: 3 };
+            let c = Cat { quiet: 4 };
+            let a = hear(&d);
+            let b = hear(&c);
+            let e = (&c as &dyn Speak).speak();
+            let f = apply_bump(&mut d, 5);
+            println!("{} {} {} {} {}", a, b, e, f, d.loud);
+            0
+        }
+    """, expect_out="30 5 5 8 8")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2270,6 +2314,7 @@ def main():
     test_method_closure_param_mono()
     test_capturing_inline_closure_mono()
     test_slice_borrow_elem_and_arrayvec_ops()
+    test_dyn_trait_dispatch()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
