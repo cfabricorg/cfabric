@@ -1061,11 +1061,10 @@ def test_static_assert(td):
 
     vla = os.path.join(td, "vla.c")
     with open(vla, "w") as f:
-        f.write("int main(void) { int n = 3; int a[n]; a[0] = 1; return a[0]; }\n")
+        f.write("int main(void) { int n = 3; int a[n] = {1}; return 0; }\n")
     r = run([CF, vla])
-    ok = (r.returncode != 0 and
-          "variable-length arrays are not supported" in r.stderr)
-    print(f"  [{'PASS' if ok else 'FAIL'}] VLA bound has a specific diagnostic")
+    ok = r.returncode != 0 and "variable-length array cannot be initialized" in r.stderr
+    print(f"  [{'PASS' if ok else 'FAIL'}] VLA initializer has a specific diagnostic")
     if not ok:
         print(f"         rc={r.returncode} err={r.stderr.strip()[:200]}")
         return False
