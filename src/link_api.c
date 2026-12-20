@@ -125,7 +125,7 @@ static int link_compile_tu(CfLanguage language, const char *path, uint32_t code_
      * (Doom has many file-local helpers with identical names). */
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         IPCore *co = &g_cf.cores[c];
-        if (co->is_defined && !co->is_static) {
+        if (co->is_defined && !co->is_static && (int32_t)c != g_cf.init_core_id) {
             cf_link_add_sym(co->name, 1, co->jit_offset, co->body_offset);
             cf_link_definition(path, !co->weak);
         }

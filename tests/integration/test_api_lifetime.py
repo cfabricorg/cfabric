@@ -58,6 +58,7 @@ def test_definitions():
     assert link('static int x=1; int f(void){return x;}',
                 'static int x=2; int g(void){return x;}') == 0
     assert link('int y;', 'int y;') == 0
+    assert link('int a=1; int *pa=&a;', 'int b=2; int *pb=&b;') == 0
 
 
 def test_linked_data():
