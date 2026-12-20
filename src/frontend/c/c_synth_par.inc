@@ -46,6 +46,7 @@ typedef struct {
     CfAffineBinding facts[CF_PAR_MAX_CAPS + 9];
     uint32_t nfacts;
     bool rejected, fresh;
+    uint8_t work_shift;
     uint32_t ctx_size;
     int32_t  red_cap;
     uint8_t  red_op;          /* OP_ADD / OP_XOR / OP_OR */
@@ -471,6 +472,21 @@ static bool par_candidate_accesses(ParSite *ps) {
     return true;
 }
 
+/* The dispatcher budgets 16 work units per thread. Flat arithmetic
+ * needs roughly 2^18 iterations to amortize a second worker on M1 Max.
+ * Retain the original budget for nested loops. Calls and long expressions
+ * land between those extremes. This affects dispatch only, never IVs. */
+static uint8_t par_work_shift(uint32_t first, uint32_t end) {
+    unsigned weight = end - first;
+    for (uint32_t p = first; p < end; p++) {
+        uint16_t k = g_cf.tokens[p].kind;
+        if (k == TOK_KW_FOR || k == TOK_KW_WHILE || k == TOK_KW_DO) return 0;
+        if (k == TOK_IDENT && p + 1 < end && g_cf.tokens[p+1].kind == TOK_LPAREN)
+            weight += 128;
+    }
+    return weight <= 48 ? 13 : weight <= 128 ? 11 : 8;
+}
+
 static const char *s_par_reject = "ok";
 #define PAR_REJECT(r) do { s_par_reject = (r); return false; } while (0)
 
@@ -554,6 +570,14 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
 
     if (!par_candidate_accesses(ps)) PAR_REJECT("unproven pointer independence");
 
+    ps->work_shift = par_work_shift(body_pos, body_end);
+    int64_t limit = bound_c;
+    if (bound_is_const || (bound_loc && slot_const_value(bound_loc->slot, &limit))) {
+        if (limit <= init_c || ((uint64_t)limit - (uint64_t)init_c - 1) / (uint64_t)step_c
+                                < (32u << ps->work_shift) - 1)
+            PAR_REJECT("too little work for two workers");
+    }
+
     /* ---- Reserve the outlined core ---- */
     if (g_cf.core_count >= MAX_CORES) return false;
     int cid = (int)g_cf.core_count++;
@@ -600,12 +624,19 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
 
     uint16_t trips_w;
     if (bound_is_const) {
-        trips_w = emit_const_int((bound_c - init_c) / step_c);
+        trips_w = emit_const_int(1 + ((uint64_t)bound_c - (uint64_t)init_c - 1) / (uint64_t)step_c);
     } else {
         uint16_t bw = read_flop(bound_loc->slot);
         trips_w = emit_node(OP_SUB, FLAG_PURE, 0, bw, emit_const_int(init_c), WIRE_NONE, 0);
     }
 
+    unsigned shift = ps->work_shift;
+    /* Round a dynamic loop's step down to a power of two for a cheap
+     * upper bound on trips. The estimate never controls loop termination. */
+    if (!bound_is_const)
+        for (int64_t step = step_c; step > 1 && shift < 62; step >>= 1) shift++;
+    if (shift)
+        trips_w = emit_node(OP_ASR_IMM, FLAG_PURE, shift, trips_w, WIRE_NONE, WIRE_NONE, 0);
     uint16_t body_ptr = emit_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cid);
     uint16_t nch_w    = emit_const_int(CF_PAR_CHUNKS);
 

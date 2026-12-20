@@ -221,6 +221,18 @@ int main(void) {
             check(body + ': identical bytes', serial.returncode == parallel.returncode == 0
                   and len(serial.stdout.split()) == 65536 and serial.stdout == parallel.stdout)
 
+        for n, expected in ((256, False), (1048576, True)):
+            with open(path, 'w') as f:
+                f.write('#include <stdio.h>\nint main(void){long s=0;int n=' + str(n) +
+                        ';for(int i=0;i<n;i++){long v=i*31;s+=v&255;}'
+                        'printf("%ld",s);return 0;}')
+            nl = run(['--parallel', '--netlist', path])
+            check(f'flat reduction at {n} trips', nl.returncode == 0 and
+                  ('IP Core: __cf_par_' in nl.stderr) == expected)
+            result = run(['--parallel', path])
+            check(f'flat sum at {n} trips', result.returncode == 0 and
+                  result.stdout == str(n * 255 // 2))
+
         for body in ('set(&a[i]);', 'a[i]=read_shared(i);', 'a[i]=hidden(i);'):
             with open(path, 'w') as f:
                 f.write('int shared[4096]; void set(int *p){p[1]=7;}'
