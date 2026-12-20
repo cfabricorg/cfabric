@@ -75,7 +75,112 @@ static bool is_hls_helper(const char *name, size_t len) {
 }
 
 static void check_block(RsCheckCtx *ctx, RsBlock *blk);
+static bool is_known_builtin_trait(const char *name, size_t len) {
+    static const char *const names[] = {
+        "Drop", "Clone", "Copy", "Default", "PartialEq", "Eq", "PartialOrd",
+        "Ord", "Hash", "Debug", "Display", "Deref", "DerefMut", "Index",
+        "IndexMut", "AsRef", "AsMut", "Borrow", "BorrowMut", "From", "Into",
+        "TryFrom", "TryInto", "Iterator", "IntoIterator", "FromIterator",
+        "ExactSizeIterator", "DoubleEndedIterator", "FusedIterator", "Binary",
+        "LowerHex", "UpperHex", "Octal", "LowerExp", "UpperExp", "Pointer",
+        "Write", "Send", "Sync", "Extend", "FromStr", "ToString", "Future",
+        "Stream", "Serialize", "Deserialize", "Visitor", "Wake", "Fn",
+        "FnMut", "FnOnce", "Unpin", "Sized", "Any", "Error"
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (strlen(names[i]) == len && memcmp(names[i], name, len) == 0)
+            return true;
+    }
+    return false;
+}
+
 static void check_expr(RsCheckCtx *ctx, RsExpr *e);
+static void check_pattern_value(RsCheckCtx *ctx, RsTypeKind ty, int sid,
+                                RsExpr *pat);
+
+static void check_struct_pattern_fields(RsCheckCtx *ctx, int sid,
+                                        RsFieldInit *fields, size_t count,
+                                        RsSpan span) {
+    if (sid < 0 || (size_t)sid >= ctx->mod->struct_count) {
+        cf_micro_diag_error_at(span.line, span.col, "invalid struct pattern");
+        return;
+    }
+    const RsStructDef *psd = &ctx->mod->structs[sid];
+    for (size_t fi = 0; fi < count; fi++) {
+        RsFieldInit *pf = &fields[fi];
+        int fid = find_field(ctx->mod, sid, pf->name, pf->name_len);
+        if (fid < 0)
+            cf_micro_diag_error_at(pf->span.line, pf->span.col,
+                                   "struct '%.*s' has no field '%.*s'",
+                                   (int)psd->name_len, psd->name,
+                                   (int)pf->name_len, pf->name);
+        pf->index = (unsigned)fid;
+        const RsStructField *sf = &psd->fields[fid];
+        check_pattern_value(ctx, sf->type, sf->struct_id, pf->value);
+    }
+}
+
+static void check_pattern_value(RsCheckCtx *ctx, RsTypeKind ty, int sid,
+                                RsExpr *pat) {
+    if (!pat) return;
+    if (pat->kind == RS_EXPR_VAR) {
+        if (!(pat->u.var.len == 1 && pat->u.var.name[0] == '_'))
+            push_sym(ctx, pat->u.var.name, pat->u.var.len, false, ty, sid, pat->span);
+        return;
+    }
+    if (pat->kind == RS_EXPR_STRUCT_LIT && ty == RS_TY_STRUCT) {
+        check_struct_pattern_fields(ctx, sid, pat->u.struct_lit.fields,
+                                    pat->u.struct_lit.field_count, pat->span);
+        return;
+    }
+    if (pat->kind == RS_EXPR_PATH && ty == RS_TY_ENUM && sid >= 0 &&
+        (size_t)sid < ctx->mod->enum_count) {
+        const RsEnumDef *ed = &ctx->mod->enums[sid];
+        int vid = rs_find_enum_variant(ed, pat->u.path.member, pat->u.path.member_len);
+        if (vid < 0) {
+            cf_micro_diag_error_at(pat->span.line, pat->span.col,
+                                   "enum '%.*s' has no variant '%.*s'",
+                                   (int)ed->name_len, ed->name,
+                                   (int)pat->u.path.member_len, pat->u.path.member);
+            return;
+        }
+        pat->u.path.type_name = ed->name;
+        pat->u.path.type_len = ed->name_len;
+        pat->type = RS_TY_ENUM;
+        pat->struct_id = sid;
+        const RsEnumVariant *ev = &ed->variants[vid];
+        if (!ev->has_payload) return;
+        if (ev->payload_type == RS_TY_STRUCT && ev->payload_struct_id >= 0 &&
+            (size_t)ev->payload_struct_id < ctx->mod->struct_count &&
+            (ev->is_struct_variant || ev->field_count > 1)) {
+            int psid = ev->payload_struct_id;
+            const RsStructDef *psd = &ctx->mod->structs[psid];
+            if (pat->u.path.is_struct_lit) {
+                check_struct_pattern_fields(ctx, psid, pat->u.path.fields,
+                                            pat->u.path.field_count, pat->span);
+            } else if (pat->u.path.is_call) {
+                for (size_t ai = 0; ai < pat->u.path.args.count && ai < psd->field_count; ai++) {
+                    const RsStructField *sf = &psd->fields[ai];
+                    check_pattern_value(ctx, sf->type, sf->struct_id,
+                                        pat->u.path.args.items[ai]);
+                }
+            }
+        } else if (pat->u.path.is_call && pat->u.path.args.count == 1) {
+            check_pattern_value(ctx, ev->payload_type, ev->payload_struct_id,
+                                pat->u.path.args.items[0]);
+        }
+        return;
+    }
+    if (pat->kind == RS_EXPR_TUPLE_LIT && ty == RS_TY_TUPLE &&
+        sid >= 0 && (size_t)sid < ctx->mod->tuple_count) {
+        const RsTupleDef *td = &ctx->mod->tuples[sid];
+        for (size_t i = 0; i < pat->u.tuple_lit.elems.count && i < td->count; i++)
+            check_pattern_value(ctx, td->types[i], td->struct_ids[i],
+                                pat->u.tuple_lit.elems.items[i]);
+        return;
+    }
+    check_expr(ctx, pat);
+}
 
 static void check_index(RsCheckCtx *ctx, RsExpr *e) {
     if (!e) return;
@@ -363,6 +468,11 @@ static RsExpr *find_method_arg_expr(const RsExpr *e, const char *rname, size_t r
         if (e->u.path.is_call)
             for (size_t i = 0; i < e->u.path.args.count; i++) {
                 RsExpr *r = find_method_arg_expr(e->u.path.args.items[i], rname, rlen, mname, mlen);
+                if (r) return r;
+            }
+        if (e->u.path.is_struct_lit)
+            for (size_t i = 0; i < e->u.path.field_count; i++) {
+                RsExpr *r = find_method_arg_expr(e->u.path.fields[i].value, rname, rlen, mname, mlen);
                 if (r) return r;
             }
         return NULL;
@@ -797,7 +907,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->u.cast.target_struct_id >= 0 &&
             (size_t)e->u.cast.target_struct_id < ctx->mod->dyn_count) {
             const RsDynDef *dd = &ctx->mod->dyns[e->u.cast.target_struct_id];
-            if (rs_find_trait(ctx->mod, dd->trait_name, dd->trait_len) < 0) {
+            if (rs_find_trait(ctx->mod, dd->trait_name, dd->trait_len) < 0 &&
+                !is_known_builtin_trait(dd->trait_name, dd->trait_len)) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
                                        "unknown trait '%.*s' in dyn Trait",
                                        (int)dd->trait_len, dd->trait_name);
@@ -1182,6 +1293,49 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         break;
     case RS_EXPR_PATH: {
         int eid = rs_find_enum(ctx->mod, e->u.path.type_name, e->u.path.type_len);
+        if (e->u.path.is_struct_lit && eid >= 0) {
+            int vid = rs_find_enum_variant(&ctx->mod->enums[eid],
+                                           e->u.path.member, e->u.path.member_len);
+            if (vid < 0) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "enum '%.*s' has no variant '%.*s'",
+                                       (int)e->u.path.type_len, e->u.path.type_name,
+                                       (int)e->u.path.member_len, e->u.path.member);
+            }
+            const RsEnumVariant *ev = &ctx->mod->enums[eid].variants[vid];
+            if (!ev->is_struct_variant || ev->payload_type != RS_TY_STRUCT ||
+                ev->payload_struct_id < 0 ||
+                (size_t)ev->payload_struct_id >= ctx->mod->struct_count) {
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "enum variant '%.*s::%.*s' is not a struct variant",
+                                       (int)e->u.path.type_len, e->u.path.type_name,
+                                       (int)e->u.path.member_len, e->u.path.member);
+            }
+            const RsStructDef *psd = &ctx->mod->structs[ev->payload_struct_id];
+            for (size_t i = 0; i < e->u.path.field_count; i++) {
+                RsFieldInit *fi = &e->u.path.fields[i];
+                int fid = -1;
+                for (size_t k = 0; k < psd->field_count; k++) {
+                    if (psd->fields[k].name_len == fi->name_len &&
+                        memcmp(psd->fields[k].name, fi->name, fi->name_len) == 0) {
+                        fid = (int)k;
+                        break;
+                    }
+                }
+                if (fid < 0) {
+                    cf_micro_diag_error_at(fi->span.line, fi->span.col,
+                                           "variant '%.*s::%.*s' has no field '%.*s'",
+                                           (int)e->u.path.type_len, e->u.path.type_name,
+                                           (int)e->u.path.member_len, e->u.path.member,
+                                           (int)fi->name_len, fi->name);
+                }
+                fi->index = (unsigned)fid;
+                check_expr(ctx, fi->value);
+            }
+            e->type = RS_TY_ENUM;
+            e->struct_id = eid;
+            break;
+        }
         if (e->u.path.is_call && eid >= 0) {
             int vid = rs_find_enum_variant(&ctx->mod->enums[eid],
                                            e->u.path.member, e->u.path.member_len);
@@ -1198,14 +1352,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                        (int)e->u.path.type_len, e->u.path.type_name,
                                        (int)e->u.path.member_len, e->u.path.member);
             }
-            if (e->u.path.args.count != 1) {
+            size_t expected = ev->field_count > 1 ? ev->field_count : 1;
+            if (e->u.path.args.count != expected) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
-                                       "enum variant '%.*s::%.*s' expects 1 payload argument, got %zu",
+                                       "enum variant '%.*s::%.*s' expects %zu payload argument(s), got %zu",
                                        (int)e->u.path.type_len, e->u.path.type_name,
                                        (int)e->u.path.member_len, e->u.path.member,
-                                       e->u.path.args.count);
+                                       expected, e->u.path.args.count);
             }
-            check_expr(ctx, e->u.path.args.items[0]);
+            for (size_t ai = 0; ai < e->u.path.args.count; ai++)
+                check_expr(ctx, e->u.path.args.items[ai]);
             e->type = RS_TY_ENUM;
             e->struct_id = eid;
             break;
@@ -1432,6 +1588,66 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             pat->lo->struct_id = e->u.match_expr.subject->struct_id;
                         }
                     }
+                    if (pat->lo && pat->lo->kind == RS_EXPR_PATH &&
+                        e->u.match_expr.subject->type == RS_TY_ENUM &&
+                        e->u.match_expr.subject->struct_id >= 0 &&
+                        (size_t)e->u.match_expr.subject->struct_id < ctx->mod->enum_count) {
+                        const RsEnumDef *sed = &ctx->mod->enums[e->u.match_expr.subject->struct_id];
+                        int vid = rs_find_enum_variant(sed, pat->lo->u.path.member,
+                                                       pat->lo->u.path.member_len);
+                        if (vid >= 0) {
+                            pat->lo->u.path.type_name = sed->name;
+                            pat->lo->u.path.type_len = sed->name_len;
+                            pat->lo->type = RS_TY_ENUM;
+                            pat->lo->struct_id = e->u.match_expr.subject->struct_id;
+                            const RsEnumVariant *ev = &sed->variants[vid];
+                            if (ev->has_payload && ev->payload_type == RS_TY_STRUCT &&
+                                ev->payload_struct_id >= 0 &&
+                                (size_t)ev->payload_struct_id < ctx->mod->struct_count &&
+                                (ev->is_struct_variant || ev->field_count > 1)) {
+                                const RsStructDef *psd = &ctx->mod->structs[ev->payload_struct_id];
+                                pat->bind_name = NULL;
+                                pat->bind_len = 0;
+                                if (pat->lo->u.path.is_struct_lit) {
+                                    for (size_t fi = 0; fi < pat->lo->u.path.field_count; fi++) {
+                                        RsFieldInit *pf = &pat->lo->u.path.fields[fi];
+                                        int fid = -1;
+                                        for (size_t k = 0; k < psd->field_count; k++) {
+                                            if (psd->fields[k].name_len == pf->name_len &&
+                                                memcmp(psd->fields[k].name, pf->name, pf->name_len) == 0) {
+                                                fid = (int)k;
+                                                break;
+                                            }
+                                        }
+                                        if (fid < 0)
+                                            cf_micro_diag_error_at(pf->span.line, pf->span.col,
+                                                                   "variant '%.*s' has no field '%.*s'",
+                                                                   (int)pat->lo->u.path.member_len,
+                                                                   pat->lo->u.path.member,
+                                                                   (int)pf->name_len, pf->name);
+                                        pf->index = (unsigned)fid;
+                                        const RsStructField *sf = &psd->fields[fid];
+                                        check_pattern_value(ctx, sf->type, sf->struct_id, pf->value);
+                                    }
+                                } else if (pat->lo->u.path.is_call) {
+                                    for (size_t ai = 0; ai < pat->lo->u.path.args.count &&
+                                                         ai < psd->field_count; ai++) {
+                                        RsExpr *el = pat->lo->u.path.args.items[ai];
+                                        const RsStructField *sf = &psd->fields[ai];
+                                        check_pattern_value(ctx, sf->type, sf->struct_id, el);
+                                    }
+                                }
+                            } else if (ev->has_payload && pat->lo->u.path.is_call &&
+                                       pat->lo->u.path.args.count == 1 &&
+                                       pat->lo->u.path.args.items[0]->kind != RS_EXPR_VAR) {
+                                check_pattern_value(ctx, ev->payload_type,
+                                                    ev->payload_struct_id,
+                                                    pat->lo->u.path.args.items[0]);
+                                pat->bind_name = NULL;
+                                pat->bind_len = 0;
+                            }
+                        }
+                    }
                     if (pat->bind_name && pat->lo && pat->lo->kind == RS_EXPR_PATH) {
                         if (e->u.match_expr.subject->type == RS_TY_ENUM &&
                             e->u.match_expr.subject->struct_id >= 0 &&
@@ -1503,6 +1719,24 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             } else {
                                 check_expr(ctx, el);
                             }
+                        }
+                    } else if (pat->lo && pat->lo->kind == RS_EXPR_STRUCT_LIT &&
+                               e->u.match_expr.subject->type == RS_TY_STRUCT &&
+                               e->u.match_expr.subject->struct_id >= 0 &&
+                               (size_t)e->u.match_expr.subject->struct_id < ctx->mod->struct_count) {
+                        int psid = e->u.match_expr.subject->struct_id;
+                        const RsStructDef *psd = &ctx->mod->structs[psid];
+                        for (size_t fi = 0; fi < pat->lo->u.struct_lit.field_count; fi++) {
+                            RsFieldInit *pf = &pat->lo->u.struct_lit.fields[fi];
+                            int fid = find_field(ctx->mod, psid, pf->name, pf->name_len);
+                            if (fid < 0)
+                                cf_micro_diag_error_at(pf->span.line, pf->span.col,
+                                                       "struct '%.*s' has no field '%.*s'",
+                                                       (int)psd->name_len, psd->name,
+                                                       (int)pf->name_len, pf->name);
+                            pf->index = (unsigned)fid;
+                            const RsStructField *sf = &psd->fields[fid];
+                            check_pattern_value(ctx, sf->type, sf->struct_id, pf->value);
                         }
                     } else {
                         check_expr(ctx, pat->lo);
@@ -1610,6 +1844,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (dyn_sid >= 0) {
             const RsDynDef *dd = &ctx->mod->dyns[dyn_sid];
             int tid = rs_find_trait(ctx->mod, dd->trait_name, dd->trait_len);
+            if (tid < 0 && is_known_builtin_trait(dd->trait_name, dd->trait_len))
+                break;
             if (tid < 0) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
                                        "unknown trait '%.*s' in dyn Trait",
@@ -2244,6 +2480,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "too many tuple elements (max 8)");
         }
+        if (n == 0) {
+            e->type = RS_TY_VOID;
+            e->struct_id = -1;
+            break;
+        }
         for (size_t i = 0; i < n; i++) {
             check_expr(ctx, e->u.tuple_lit.elems.items[i]);
             types[i] = e->u.tuple_lit.elems.items[i]->type;
@@ -2624,16 +2865,7 @@ void rs_check_module(RsModule *mod) {
     /* Verify every `impl Trait for Type` covers all required trait methods. */
     for (size_t i = 0; i < mod->trait_impl_count; i++) {
         const RsTraitImpl *ti = &mod->trait_impls[i];
-        if ((ti->trait_len == 4 && memcmp(ti->trait_name, "Drop", 4) == 0) ||
-            (ti->trait_len == 7 && memcmp(ti->trait_name, "Default", 7) == 0) ||
-            (ti->trait_len == 5 && memcmp(ti->trait_name, "Deref", 5) == 0) ||
-            (ti->trait_len == 8 && memcmp(ti->trait_name, "DerefMut", 8) == 0) ||
-            (ti->trait_len == 5 && memcmp(ti->trait_name, "Clone", 5) == 0) ||
-            (ti->trait_len == 4 && memcmp(ti->trait_name, "Copy", 4) == 0) ||
-            (ti->trait_len == 4 && memcmp(ti->trait_name, "Send", 4) == 0) ||
-            (ti->trait_len == 4 && memcmp(ti->trait_name, "Sync", 4) == 0) ||
-            (ti->trait_len == 5 && memcmp(ti->trait_name, "Index", 5) == 0) ||
-            (ti->trait_len == 8 && memcmp(ti->trait_name, "IndexMut", 8) == 0))
+        if (is_known_builtin_trait(ti->trait_name, ti->trait_len))
             continue;
         int tid = rs_find_trait(mod, ti->trait_name, ti->trait_len);
         if (tid < 0) {

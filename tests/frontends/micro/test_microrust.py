@@ -1813,6 +1813,59 @@ def test_derive_default_and_default_expr():
     """, expect_out="5 0 0 1 0 9 0 1")
 
 
+def test_struct_enum_variants_and_patterns():
+    run_rs("""
+        struct KeyEvent { code: i32, kind: i32, modifiers: i32 }
+        enum Shape {
+            Empty,
+            Circle(i32),
+            Rect { w: i32, h: i32 },
+            Pair(i32, i32),
+        }
+        enum Event {
+            Key(KeyEvent),
+            None,
+            Resize(i32, i32),
+            Rgb { r: i32, g: i32, b: i32 },
+        }
+        fn area(s: Shape) -> i32 {
+            match s {
+                Shape::Empty => 0,
+                Shape::Circle(r) => r * r,
+                Shape::Rect { w, h } => w * h,
+                Shape::Pair(a, b) => a + b,
+            }
+        }
+        fn event(e: Event) -> i32 {
+            match e {
+                Event::Key(KeyEvent { code, kind, .. }) => code + kind,
+                Event::None => 0,
+                Event::Resize(w, h) => w + h,
+                Event::Rgb { r, g: 10, b } => r + b,
+                Event::Rgb { r, g, b } => r + g + b,
+            }
+        }
+        fn key(e: KeyEvent) -> i32 {
+            match e {
+                KeyEvent { code: 7, modifiers, .. } => modifiers,
+                KeyEvent { code, .. } => code,
+            }
+        }
+        fn main() -> i32 {
+            let a = Shape::Rect { w: 3, h: 4 };
+            let b = Shape::Pair(5, 6);
+            let c = Shape::Circle(2);
+            println!("{} {} {} {}", area(a), area(b), area(c), area(Shape::Empty));
+            println!("{} {} {} {}", event(Event::Key(KeyEvent { code: 2, kind: 3, modifiers: 4 })),
+                event(Event::Resize(5, 6)), event(Event::Rgb { r: 1, g: 10, b: 2 }),
+                event(Event::Rgb { r: 1, g: 2, b: 3 }));
+            println!("{} {}", key(KeyEvent { code: 7, kind: 0, modifiers: 9 }),
+                key(KeyEvent { code: 4, kind: 0, modifiers: 9 }));
+            0
+        }
+    """, expect_out="12 11 4 0\n5 11 3 6\n9 4")
+
+
 def test_use_core_and_alloc_imports():
     run_rs(
         """
@@ -2754,6 +2807,7 @@ def main():
     test_array_trait_impl_parse()
     test_macro_rules_nested_parens()
     test_derive_default_and_default_expr()
+    test_struct_enum_variants_and_patterns()
     test_use_core_and_alloc_imports()
     test_generic_impl_instantiation()
     test_assert_message_args()

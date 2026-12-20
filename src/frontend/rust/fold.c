@@ -158,6 +158,11 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
                 e->u.path.args.items[i] = fold_expr(ctx, e->u.path.args.items[i]);
             }
         }
+        if (e->u.path.is_struct_lit) {
+            for (size_t i = 0; i < e->u.path.field_count; i++) {
+                e->u.path.fields[i].value = fold_expr(ctx, e->u.path.fields[i].value);
+            }
+        }
         return e;
     case RS_EXPR_MATCH:
         e->u.match_expr.subject = fold_expr(ctx, e->u.match_expr.subject);

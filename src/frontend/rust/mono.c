@@ -141,6 +141,14 @@ static RsExpr *clone_expr(RsArena *arena, const RsExpr *e) {
             for (size_t i = 0; i < e->u.path.args.count; i++)
                 rs_expr_list_push(arena, &d->u.path.args, clone_expr(arena, e->u.path.args.items[i]));
         }
+        if (e->u.path.is_struct_lit && e->u.path.field_count > 0) {
+            d->u.path.fields = (RsFieldInit *)rs_alloc(
+                arena, e->u.path.field_count * sizeof(RsFieldInit));
+            for (size_t i = 0; i < e->u.path.field_count; i++) {
+                d->u.path.fields[i] = e->u.path.fields[i];
+                d->u.path.fields[i].value = clone_expr(arena, e->u.path.fields[i].value);
+            }
+        }
         break;
     case RS_EXPR_MATCH:
         d->u.match_expr.subject = clone_expr(arena, e->u.match_expr.subject);
@@ -676,6 +684,9 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
     case RS_EXPR_PATH:
         if (e->u.path.is_call) {
             for (size_t i = 0; i < e->u.path.args.count; i++) mono_expr(ctx, e->u.path.args.items[i]);
+        }
+        if (e->u.path.is_struct_lit) {
+            for (size_t i = 0; i < e->u.path.field_count; i++) mono_expr(ctx, e->u.path.fields[i].value);
         }
         break;
     case RS_EXPR_MATCH:

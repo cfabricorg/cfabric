@@ -400,6 +400,16 @@ static void dump_expr(const RsExpr *e, FILE *out, int depth) {
             }
             fputc(')', out);
         }
+        if (e->u.path.is_struct_lit) {
+            fputs(" { ", out);
+            for (size_t i = 0; i < e->u.path.field_count; i++) {
+                if (i) fputs(", ", out);
+                fwrite(e->u.path.fields[i].name, 1, e->u.path.fields[i].name_len, out);
+                fputs(": ", out);
+                dump_expr(e->u.path.fields[i].value, out, depth);
+            }
+            fputc('}', out);
+        }
         break;
     case RS_EXPR_MATCH:
         fputs("match ", out);

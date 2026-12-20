@@ -329,6 +329,9 @@ struct RsExpr {
             size_t member_len;
             RsExprList args;
             bool is_call;
+            RsFieldInit *fields;
+            size_t field_count;
+            bool is_struct_lit;
         } path;
         struct {
             RsExpr *subject;
@@ -592,6 +595,9 @@ typedef struct {
     size_t payload_array_len;
     const char *payload_type_param;
     size_t payload_type_param_len;
+    bool is_struct_variant;
+    RsStructField *fields;
+    size_t field_count;
     RsSpan span;
 } RsEnumVariant;
 

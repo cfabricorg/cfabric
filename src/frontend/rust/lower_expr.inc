@@ -136,6 +136,8 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
     if (e->kind == RS_EXPR_DEFAULT) return default_value(l, t);
     if (e->kind == RS_EXPR_IF) return conditional(l, e, t);
     if (e->kind == RS_EXPR_MATCH) return match_expr(l, e, t);
+    if (e->kind == RS_EXPR_TUPLE_LIT && e->u.tuple_lit.elems.count == 0)
+        return unit();
     if (e->kind == RS_EXPR_ARRAY_LIT || e->kind == RS_EXPR_ARRAY_REPEAT ||
         e->kind == RS_EXPR_TUPLE_LIT) {
         if (t.kind != e->type)
@@ -286,8 +288,35 @@ static Value path_expr(Lower *l, const RsExpr *e) {
     if (!ed->has_any_payload) return value(t, num(vid));
     Wire dest = frame(l, t);
     store(scalar(RS_TY_I32), dest, 0, num(vid));
-    if (e->u.path.is_call) {
-        const RsEnumVariant *v = &ed->variants[vid];
+    const RsEnumVariant *v = &ed->variants[vid];
+    bool payload_struct = v->has_payload && v->payload_type == RS_TY_STRUCT &&
+                          v->payload_struct_id >= 0 &&
+                          (size_t)v->payload_struct_id < l->mod->struct_count &&
+                          (v->is_struct_variant || v->field_count > 1);
+    if (payload_struct) {
+        Type pt = variant_type(v);
+        const RsStructDef *psd = &l->mod->structs[pt.id];
+        Wire pframe = frame(l, pt);
+        Layout pr = layout(l, pt);
+        if (e->u.path.is_struct_lit) {
+            if (e->u.path.field_count < psd->field_count)
+                copy_bytes(pframe, WIRE_NONE, pr.size);
+            for (size_t i = 0; i < e->u.path.field_count; i++) {
+                const RsFieldInit *f = &e->u.path.fields[i];
+                unsigned fid = f->index;
+                if (fid >= psd->field_count)
+                    cf_micro_diag_error_at(f->span.line, f->span.col, "invalid variant field");
+                Type ft = field_type(&psd->fields[fid]);
+                put(l, pframe, (int)pr.offsets[fid], typed_expr(l, f->value, ft));
+            }
+        } else if (e->u.path.is_call) {
+            for (size_t i = 0; i < e->u.path.args.count && i < psd->field_count; i++) {
+                Type ft = field_type(&psd->fields[i]);
+                put(l, pframe, (int)pr.offsets[i], typed_expr(l, e->u.path.args.items[i], ft));
+            }
+        }
+        put(l, dest, (int)layout(l, t).offsets[0], value(pt, pframe));
+    } else if (e->u.path.is_call) {
         Type pt = variant_type(v);
         put(l, dest, layout(l, t).offsets[0], typed_expr(l, e->u.path.args.items[0], pt));
     } else if (layout(l, t).size == 8) {
@@ -1397,6 +1426,148 @@ static Value method(Lower *l, const RsExpr *e) {
     return get(result);
 }
 
+static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
+    if (!lo) return num(1);
+    if (lo->kind == RS_EXPR_VAR) return num(1);
+    if (lo->kind == RS_EXPR_PATH && subject.type.kind == RS_TY_ENUM) {
+        const RsEnumDef *ed = &l->mod->enums[subject.type.id];
+        int vid = rs_find_enum_variant(ed, lo->u.path.member, lo->u.path.member_len);
+        if (vid < 0)
+            cf_micro_diag_error_at(lo->span.line, lo->span.col, "invalid variant pattern");
+        Wire test = cmp(CC_EQ, tag(l, subject), num(vid));
+        const RsEnumVariant *ev = &ed->variants[vid];
+        if (!ev->has_payload) return test;
+        bool payload_struct = ev->payload_type == RS_TY_STRUCT &&
+                              ev->payload_struct_id >= 0 &&
+                              (size_t)ev->payload_struct_id < l->mod->struct_count &&
+                              (ev->is_struct_variant || ev->field_count > 1);
+        if (payload_struct) {
+            Type pt = variant_type(ev);
+            const RsStructDef *psd = &l->mod->structs[pt.id];
+            Layout pr = layout(l, pt);
+            Value pv = fetch(l, pt, subject.w, layout(l, subject.type).offsets[0]);
+            if (lo->u.path.is_struct_lit) {
+                for (size_t i = 0; i < lo->u.path.field_count; i++) {
+                    const RsFieldInit *f = &lo->u.path.fields[i];
+                    if (f->value->kind == RS_EXPR_VAR) continue;
+                    unsigned fid = f->index;
+                    if (fid >= psd->field_count) continue;
+                    Type ft = field_type(&psd->fields[fid]);
+                    Value fv = fetch(l, ft, pv.w, (int)pr.offsets[fid]);
+                    Wire cond = pattern_value(l, fv, f->value);
+                    test = op2(OP_AND, test, cond);
+                }
+            } else if (lo->u.path.is_call) {
+                for (size_t i = 0; i < lo->u.path.args.count && i < psd->field_count; i++) {
+                    const RsExpr *el = lo->u.path.args.items[i];
+                    if (el->kind == RS_EXPR_VAR) continue;
+                    Type ft = field_type(&psd->fields[i]);
+                    Value fv = fetch(l, ft, pv.w, (int)pr.offsets[i]);
+                    Wire cond = pattern_value(l, fv, el);
+                    test = op2(OP_AND, test, cond);
+                }
+            }
+        } else if (lo->u.path.is_call && lo->u.path.args.count == 1 &&
+                   lo->u.path.args.items[0]->kind != RS_EXPR_VAR) {
+            Type pt = variant_type(ev);
+            Value pv = fetch(l, pt, subject.w, layout(l, subject.type).offsets[0]);
+            Wire cond = pattern_value(l, pv, lo->u.path.args.items[0]);
+            test = op2(OP_AND, test, cond);
+        }
+        return test;
+    }
+    if (lo->kind == RS_EXPR_STRUCT_LIT && subject.type.kind == RS_TY_STRUCT) {
+        Layout sr = layout(l, subject.type);
+        const RsStructDef *psd = &l->mod->structs[subject.type.id];
+        Wire test = num(1);
+        for (size_t i = 0; i < lo->u.struct_lit.field_count; i++) {
+            const RsFieldInit *f = &lo->u.struct_lit.fields[i];
+            if (f->value->kind == RS_EXPR_VAR) continue;
+            unsigned fid = f->index;
+            if (fid >= psd->field_count) continue;
+            Type ft = field_type(&psd->fields[fid]);
+            Value fv = fetch(l, ft, subject.w, (int)sr.offsets[fid]);
+            Wire cond = pattern_value(l, fv, f->value);
+            test = op2(OP_AND, test, cond);
+        }
+        return test;
+    }
+    if (lo->kind == RS_EXPR_TUPLE_LIT && subject.type.kind == RS_TY_TUPLE) {
+        const RsTupleDef *td = &l->mod->tuples[subject.type.id];
+        Layout r = layout(l, subject.type);
+        Wire test = num(1);
+        for (size_t i = 0; i < td->count && i < lo->u.tuple_lit.elems.count; i++) {
+            const RsExpr *el = lo->u.tuple_lit.elems.items[i];
+            if (el->kind == RS_EXPR_VAR) continue;
+            Type ft = type(td->types[i], td->struct_ids[i]);
+            Value fv = fetch(l, ft, subject.w, r.offsets[i]);
+            Wire cond = pattern_value(l, fv, el);
+            test = op2(OP_AND, test, cond);
+        }
+        return test;
+    }
+    Value lower = expression(l, lo);
+    return binary(l, RS_BIN_EQ, subject, lower).w;
+}
+
+static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
+    if (!lo) return;
+    if (lo->kind == RS_EXPR_VAR) {
+        if (!named(lo->u.var.name, lo->u.var.len, "_"))
+            bind(l, direct(subject), false, true, lo->u.var.name, lo->u.var.len);
+        return;
+    }
+    if (lo->kind == RS_EXPR_PATH && subject.type.kind == RS_TY_ENUM) {
+        const RsEnumDef *ed = &l->mod->enums[subject.type.id];
+        int vid = rs_find_enum_variant(ed, lo->u.path.member, lo->u.path.member_len);
+        if (vid < 0) return;
+        const RsEnumVariant *ev = &ed->variants[vid];
+        if (!ev->has_payload) return;
+        bool payload_struct = ev->payload_type == RS_TY_STRUCT &&
+                              ev->payload_struct_id >= 0 &&
+                              (size_t)ev->payload_struct_id < l->mod->struct_count &&
+                              (ev->is_struct_variant || ev->field_count > 1);
+        if (payload_struct) {
+            Value pv = payload(l, subject, vid);
+            const RsStructDef *psd = &l->mod->structs[pv.type.id];
+            Layout pr = layout(l, pv.type);
+            if (lo->u.path.is_struct_lit) {
+                for (size_t fi = 0; fi < lo->u.path.field_count; fi++) {
+                    const RsFieldInit *f = &lo->u.path.fields[fi];
+                    unsigned fid = f->index;
+                    if (fid >= psd->field_count) continue;
+                    Type ft = field_type(&psd->fields[fid]);
+                    Value fv = fetch(l, ft, pv.w, (int)pr.offsets[fid]);
+                    bind_pattern_vars(l, fv, f->value);
+                }
+            } else if (lo->u.path.is_call) {
+                for (size_t ai = 0; ai < lo->u.path.args.count && ai < psd->field_count; ai++) {
+                    Type ft = field_type(&psd->fields[ai]);
+                    Value fv = fetch(l, ft, pv.w, (int)pr.offsets[ai]);
+                    bind_pattern_vars(l, fv, lo->u.path.args.items[ai]);
+                }
+            }
+        } else if (lo->u.path.is_call && lo->u.path.args.count == 1) {
+            Type pt = variant_type(ev);
+            Value pv = fetch(l, pt, subject.w, layout(l, subject.type).offsets[0]);
+            bind_pattern_vars(l, pv, lo->u.path.args.items[0]);
+        }
+        return;
+    }
+    if (lo->kind == RS_EXPR_STRUCT_LIT && subject.type.kind == RS_TY_STRUCT) {
+        const RsStructDef *psd = &l->mod->structs[subject.type.id];
+        Layout sr = layout(l, subject.type);
+        for (size_t fi = 0; fi < lo->u.struct_lit.field_count; fi++) {
+            const RsFieldInit *f = &lo->u.struct_lit.fields[fi];
+            unsigned fid = f->index;
+            if (fid >= psd->field_count) continue;
+            Type ft = field_type(&psd->fields[fid]);
+            Value fv = fetch(l, ft, subject.w, (int)sr.offsets[fid]);
+            bind_pattern_vars(l, fv, f->value);
+        }
+    }
+}
+
 static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
     if (p->is_wildcard) return num(1);
     const RsExpr *lo = p->lo;
@@ -1404,7 +1575,61 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
         const RsEnumDef *ed = &l->mod->enums[subject.type.id];
         int vid = rs_find_enum_variant(ed, lo->u.path.member, lo->u.path.member_len);
         if (vid < 0) cf_micro_diag_error_at(lo->span.line, lo->span.col, "invalid variant pattern");
-        return cmp(CC_EQ, tag(l, subject), num(vid));
+        Wire test = cmp(CC_EQ, tag(l, subject), num(vid));
+        const RsEnumVariant *ev = &ed->variants[vid];
+        if (ev->has_payload && ev->payload_type == RS_TY_STRUCT &&
+            ev->payload_struct_id >= 0 &&
+            (size_t)ev->payload_struct_id < l->mod->struct_count &&
+            (ev->is_struct_variant || ev->field_count > 1)) {
+            Type pt = variant_type(ev);
+            const RsStructDef *psd = &l->mod->structs[pt.id];
+            Layout pr = layout(l, pt);
+            Value pv = fetch(l, pt, subject.w, layout(l, subject.type).offsets[0]);
+            if (lo->u.path.is_struct_lit) {
+                for (size_t i = 0; i < lo->u.path.field_count; i++) {
+                    const RsFieldInit *f = &lo->u.path.fields[i];
+                    if (f->value->kind == RS_EXPR_VAR) continue;
+                    unsigned fid = f->index;
+                    if (fid >= psd->field_count) continue;
+                    Type ft = field_type(&psd->fields[fid]);
+                    Value fv = fetch(l, ft, pv.w, (int)pr.offsets[fid]);
+                    Wire eq = pattern_value(l, fv, f->value);
+                    test = op2(OP_AND, test, eq);
+                }
+            } else if (lo->u.path.is_call) {
+                for (size_t i = 0; i < lo->u.path.args.count && i < psd->field_count; i++) {
+                    const RsExpr *el = lo->u.path.args.items[i];
+                    if (el->kind == RS_EXPR_VAR) continue;
+                    Type ft = field_type(&psd->fields[i]);
+                    Value fv = fetch(l, ft, pv.w, (int)pr.offsets[i]);
+                    Wire eq = pattern_value(l, fv, el);
+                    test = op2(OP_AND, test, eq);
+                }
+            }
+        } else if (lo->u.path.is_call && lo->u.path.args.count == 1 &&
+                   lo->u.path.args.items[0]->kind != RS_EXPR_VAR) {
+            Type pt = variant_type(ev);
+            Value pv = fetch(l, pt, subject.w, layout(l, subject.type).offsets[0]);
+            Wire cond = pattern_value(l, pv, lo->u.path.args.items[0]);
+            test = op2(OP_AND, test, cond);
+        }
+        return test;
+    }
+    if (lo->kind == RS_EXPR_STRUCT_LIT && subject.type.kind == RS_TY_STRUCT) {
+        Layout sr = layout(l, subject.type);
+        const RsStructDef *psd = &l->mod->structs[subject.type.id];
+        Wire test = num(1);
+        for (size_t i = 0; i < lo->u.struct_lit.field_count; i++) {
+            const RsFieldInit *f = &lo->u.struct_lit.fields[i];
+            if (f->value->kind == RS_EXPR_VAR) continue;
+            unsigned fid = f->index;
+            if (fid >= psd->field_count) continue;
+            Type ft = field_type(&psd->fields[fid]);
+            Value fv = fetch(l, ft, subject.w, (int)sr.offsets[fid]);
+            Wire eq = pattern_value(l, fv, f->value);
+            test = op2(OP_AND, test, eq);
+        }
+        return test;
     }
     if (lo->kind == RS_EXPR_ARRAY_LIT &&
         (subject.type.kind == RS_TY_ARRAY || subject.type.kind == RS_TY_SLICE)) {
@@ -1476,14 +1701,18 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
         if (!wildcard) branch(OP_BRZ, test, next);
         for (size_t j = 0; j < arm->pat_count; j++) {
             const RsMatchPat *p = &arm->pats[j];
-            if (!p->bind_name) continue;
             const RsExpr *lo = p->lo;
-            if (subject.type.kind != RS_TY_ENUM)
-                cf_micro_diag_error_at(lo->span.line, lo->span.col, "expected enum subject");
-            const RsEnumDef *ed = &l->mod->enums[subject.type.id];
-            int vid = rs_find_enum_variant(ed, lo->u.path.member, lo->u.path.member_len);
-            bind(l, direct(payload(l, subject, vid)), false, true,
-                 p->bind_name, p->bind_len);
+            if (!lo) continue;
+            if (p->bind_name) {
+                if (subject.type.kind != RS_TY_ENUM)
+                    cf_micro_diag_error_at(lo->span.line, lo->span.col, "expected enum subject");
+                const RsEnumDef *ed = &l->mod->enums[subject.type.id];
+                int vid = rs_find_enum_variant(ed, lo->u.path.member, lo->u.path.member_len);
+                bind(l, direct(payload(l, subject, vid)), false, true,
+                     p->bind_name, p->bind_len);
+            } else {
+                bind_pattern_vars(l, subject, lo);
+            }
         }
         if (arm->guard) branch(OP_BRZ, expression(l, arm->guard).w, next);
         if (arm->body->type == RS_TY_VOID && t.kind != RS_TY_VOID)

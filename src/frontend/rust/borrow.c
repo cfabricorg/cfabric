@@ -85,6 +85,39 @@ static bool expr_mentions_var(const RsExpr *e, unsigned binding) {
     }
 }
 
+static void pattern_bind_slots(RsBorrowCtx *ctx, const RsExpr *lo) {
+    if (!lo) return;
+    if (lo->kind == RS_EXPR_VAR) {
+        if (!(lo->u.var.len == 1 && lo->u.var.name[0] == '_'))
+            push_slot(ctx, false, RS_TY_INFER, RS_STATE_INIT);
+        return;
+    }
+    if (lo->kind == RS_EXPR_PATH) {
+        if (lo->u.path.is_struct_lit) {
+            for (size_t k = 0; k < lo->u.path.field_count; k++)
+                pattern_bind_slots(ctx, lo->u.path.fields[k].value);
+        } else if (lo->u.path.is_call) {
+            for (size_t k = 0; k < lo->u.path.args.count; k++)
+                pattern_bind_slots(ctx, lo->u.path.args.items[k]);
+        }
+        return;
+    }
+    if (lo->kind == RS_EXPR_STRUCT_LIT) {
+        for (size_t k = 0; k < lo->u.struct_lit.field_count; k++)
+            pattern_bind_slots(ctx, lo->u.struct_lit.fields[k].value);
+        return;
+    }
+    if (lo->kind == RS_EXPR_TUPLE_LIT) {
+        for (size_t k = 0; k < lo->u.tuple_lit.elems.count; k++)
+            pattern_bind_slots(ctx, lo->u.tuple_lit.elems.items[k]);
+        return;
+    }
+    if (lo->kind == RS_EXPR_ARRAY_LIT) {
+        for (size_t k = 0; k < lo->u.array_lit.elems.count; k++)
+            pattern_bind_slots(ctx, lo->u.array_lit.elems.items[k]);
+    }
+}
+
 static void borrow_block(RsBorrowCtx *ctx, const RsBlock *blk, bool consume);
 
 static void join_states(RsBorrowCtx *dst, const RsBorrowCtx *a, const RsBorrowCtx *b, size_t n) {
@@ -107,6 +140,7 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
     case RS_EXPR_BOOL:
     case RS_EXPR_STR:
     case RS_EXPR_BSTR:
+    case RS_EXPR_DEFAULT:
         break;
     case RS_EXPR_VAR: {
         if (e->constant) break;
@@ -187,6 +221,11 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                 borrow_expr(ctx, e->u.path.args.items[i], true);
             }
         }
+        if (e->u.path.is_struct_lit) {
+            for (size_t i = 0; i < e->u.path.field_count; i++) {
+                borrow_expr(ctx, e->u.path.fields[i].value, true);
+            }
+        }
         break;
     case RS_EXPR_MATCH: {
         borrow_expr(ctx, e->u.match_expr.subject, false);
@@ -200,22 +239,8 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                 const RsMatchPat *pat = &arm->pats[j];
                 if (pat->bind_name)
                     push_slot(&arm_ctx, false, RS_TY_INFER, RS_STATE_INIT);
-                if (pat->lo && pat->lo->kind == RS_EXPR_ARRAY_LIT) {
-                    const RsExprList *items = &pat->lo->u.array_lit.elems;
-                    for (size_t k = 0; k < items->count; k++) {
-                        const RsExpr *el = items->items[k];
-                        if (el->kind == RS_EXPR_VAR && !(el->u.var.len == 1 && el->u.var.name[0] == '_'))
-                            push_slot(&arm_ctx, false, RS_TY_INFER, RS_STATE_INIT);
-                    }
-                }
-                if (pat->lo && pat->lo->kind == RS_EXPR_TUPLE_LIT) {
-                    const RsExprList *items = &pat->lo->u.tuple_lit.elems;
-                    for (size_t k = 0; k < items->count; k++) {
-                        const RsExpr *el = items->items[k];
-                        if (el->kind == RS_EXPR_VAR && !(el->u.var.len == 1 && el->u.var.name[0] == '_'))
-                            push_slot(&arm_ctx, false, RS_TY_INFER, RS_STATE_INIT);
-                    }
-                }
+                else
+                    pattern_bind_slots(&arm_ctx, pat->lo);
             }
             if (arm->guard) borrow_expr(&arm_ctx, arm->guard, false);
             borrow_expr(&arm_ctx, arm->body, consume);

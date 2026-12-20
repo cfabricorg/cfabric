@@ -919,7 +919,10 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         if (tok.kind == RS_TOK_ID && mg_text_eq(tok.text, tok.text_len, "macro_rules")) {
             madv(&lex);
             if (mmatch(&lex, RS_TOK_BANG)) {
-                (void)mexpect_tok(&lex, RS_TOK_ID, "macro name");
+                RsTok mname = mexpect_tok(&lex, RS_TOK_ID, "macro name");
+                mg_add_decl(mod, module_id, mname.text, mname.text_len,
+                            RS_MG_ITEM_FN, vis, mname.span.line,
+                            mname.span.col, -1);
                 if (mcur(&lex)->kind == RS_TOK_LBRACE) {
                     mskip_braces(&lex);
                     continue;
@@ -1098,6 +1101,13 @@ static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
         RsMgItem *item = &s_mg.items[i];
         if (item->home_module == use->module && item->len == alias_len &&
             memcmp(item->name, alias, alias_len) == 0) {
+            if (item->kind == target->kind && item->mlen == target->mlen &&
+                item->mangled && target->mangled &&
+                memcmp(item->mangled, target->mangled, item->mlen) == 0) {
+                if (use->pub_vis && use->pub_vis != RS_MG_VIS_PRIVATE)
+                    item->vis = use->pub_vis;
+                return;
+            }
             cf_micro_diag_error_at(use->line, use->col,
                                    "the name '%.*s' is defined multiple times in this module",
                                    (int)alias_len, alias);

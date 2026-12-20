@@ -390,6 +390,15 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
                     }
                 }
             }
+            if (tpl->variants[i].payload_type == RS_TY_STRUCT &&
+                tpl->variants[i].payload_struct_id >= 0 &&
+                (size_t)tpl->variants[i].payload_struct_id < mod->struct_count &&
+                mod->structs[tpl->variants[i].payload_struct_id].type_param_count > 0) {
+                int inst_sid = instantiate_generic_struct(
+                    mod, tpl->variants[i].payload_struct_id, args, arg_sids,
+                    NULL, arg_count, span);
+                inst.variants[i].payload_struct_id = inst_sid;
+            }
         }
     }
     int idx = (int)mod->enum_count;
@@ -1238,7 +1247,8 @@ static RsExpr *parse_struct_lit_body(RsParser *p, int sid, const char *tname,
     RsExpr *update_base = NULL;
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
         if (match(p, RS_TOK_DOTDOT)) {
-            update_base = parse_expr(p);
+            if (cur(p)->kind != RS_TOK_RBRACE)
+                update_base = parse_expr(p);
             (void)match(p, RS_TOK_COMMA);
             break;
         }
@@ -1655,6 +1665,23 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 advance(p);
                 e->u.path.is_call = true;
                 parse_call_args_list(p, &e->u.path.args);
+            }
+            if (tkind == RS_TY_ENUM && tsid >= 0 &&
+                (size_t)tsid < p->mod->enum_count &&
+                cur(p)->kind == RS_TOK_LBRACE) {
+                const RsEnumDef *ped = &p->mod->enums[tsid];
+                int vid = rs_find_enum_variant(ped, path->segs[path->count - 1],
+                                               path->lens[path->count - 1]);
+                if (vid >= 0 && ped->variants[vid].is_struct_variant) {
+                    int psid2 = ped->variants[vid].payload_struct_id;
+                    RsExpr *lit = parse_struct_lit_body(p, psid2, tname, tlen, span);
+                    e->u.path.is_struct_lit = true;
+                    e->u.path.fields = lit->u.struct_lit.fields;
+                    e->u.path.field_count = lit->u.struct_lit.field_count;
+                    e->type = RS_TY_ENUM;
+                    e->struct_id = tsid;
+                    return e;
+                }
             }
             if (e->u.path.is_call && tkind == RS_TY_STRUCT && tsid >= 0 &&
                 (size_t)tsid < p->mod->struct_count &&
@@ -2080,6 +2107,12 @@ static RsExpr *parse_primary(RsParser *p) {
     }
     if (tok.kind == RS_TOK_LPAREN) {
         advance(p);
+        if (match(p, RS_TOK_RPAREN)) {
+            RsExpr *t = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_LIT, tok.span);
+            t->type = RS_TY_VOID;
+            t->struct_id = -1;
+            return t;
+        }
         RsExpr *first = parse_expr(p);
         if (match(p, RS_TOK_COMMA)) {
             RsExpr *t = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_LIT, tok.span);
@@ -4306,6 +4339,77 @@ static void push_enum(RsModule *mod, RsEnumDef ed) {
     mod->enums[mod->enum_count++] = ed;
 }
 
+static int push_enum_variant_struct(RsParser *p, const RsTypeParam *tps,
+                                    size_t tp_count, const char *ename,
+                                    size_t elen, const char *vname,
+                                    size_t vlen, const RsStructField *fields,
+                                    size_t count, RsSpan span) {
+    char buf[256];
+    int n = snprintf(buf, sizeof(buf), "%.*s__var_%.*s",
+                     (int)elen, ename, (int)vlen, vname);
+    if (n < 0) n = 0;
+    if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
+    size_t mlen = 0;
+    const char *mangled = mg_mangle_decl(p->mod, s_parse_module_id, buf,
+                                         (size_t)n, &mlen);
+    RsStructDef sd;
+    memset(&sd, 0, sizeof(sd));
+    sd.name = mangled;
+    sd.name_len = mlen;
+    if (tp_count > 0) memcpy(sd.type_params, tps, tp_count * sizeof(RsTypeParam));
+    sd.type_param_count = tp_count;
+    sd.field_count = count;
+    sd.span = span;
+    if (count > 0) {
+        sd.fields = (RsStructField *)rs_alloc(&p->mod->arena, count * sizeof(RsStructField));
+        memcpy(sd.fields, fields, count * sizeof(RsStructField));
+    }
+    int sid = (int)p->mod->struct_count;
+    push_struct(p->mod, sd);
+    return sid;
+}
+
+static RsTypeKind parse_variant_field_type(RsParser *p, const RsTypeParam *tps,
+                                           size_t tp_count, int *out_sid,
+                                           RsTypeKind *out_elem_type,
+                                           int *out_elem_sid, size_t *out_arr_len,
+                                           const char **out_type_param,
+                                           size_t *out_type_param_len,
+                                           const char **out_elem_type_param,
+                                           size_t *out_elem_type_param_len) {
+    if (out_sid) *out_sid = -1;
+    if (out_elem_type) *out_elem_type = RS_TY_INFER;
+    if (out_elem_sid) *out_elem_sid = -1;
+    if (out_arr_len) *out_arr_len = 0;
+    if (out_type_param) *out_type_param = NULL;
+    if (out_type_param_len) *out_type_param_len = 0;
+    if (out_elem_type_param) *out_elem_type_param = NULL;
+    if (out_elem_type_param_len) *out_elem_type_param_len = 0;
+    if (cur(p)->kind == RS_TOK_ID &&
+        is_type_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len)) {
+        if (out_type_param) *out_type_param = cur(p)->text;
+        if (out_type_param_len) *out_type_param_len = cur(p)->text_len;
+        advance(p);
+        return RS_TY_INFER;
+    }
+    if (cur(p)->kind == RS_TOK_AMP && tp_count > 0) {
+        RsLexer save = p->lex;
+        advance(p);
+        (void)match(p, RS_TOK_LABEL);
+        bool is_mut = match(p, RS_TOK_MUT);
+        if (cur(p)->kind == RS_TOK_ID &&
+            is_type_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len)) {
+            if (out_elem_type_param) *out_elem_type_param = cur(p)->text;
+            if (out_elem_type_param_len) *out_elem_type_param_len = cur(p)->text_len;
+            advance(p);
+            if (out_sid) *out_sid = rs_intern_ptr(p->mod, RS_TY_INFER, -1, is_mut);
+            return RS_TY_PTR;
+        }
+        p->lex = save;
+    }
+    return parse_type_full(p, out_sid, out_elem_type, out_elem_sid, out_arr_len);
+}
+
 static void parse_enum(RsParser *p, RsAttr *attrs) {
     RsTok etok = expect(p, RS_TOK_ENUM);
     RsTok name = expect(p, RS_TOK_ID);
@@ -4331,22 +4435,129 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
         if (attrs_have_kind(vattrs, RS_ATTR_DEFAULT)) default_variant_seen = (int)count;
         RsTok vname = expect(p, RS_TOK_ID);
         bool has_payload = false;
+        bool is_struct_variant = false;
+        RsStructField vfields[64];
+        size_t vfield_count = 0;
         RsTypeKind pty = RS_TY_INFER;
         int psid = -1;
         const char *ptp = NULL;
         size_t ptp_len = 0;
+        size_t pelen = 0;
+        RsTypeKind pety = RS_TY_INFER;
+        int pesid = -1;
         if (match(p, RS_TOK_LPAREN)) {
             has_payload = true;
             has_any_payload = true;
-            if (cur(p)->kind == RS_TOK_ID &&
-                is_type_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len)) {
-                ptp = cur(p)->text;
-                ptp_len = cur(p)->text_len;
-                advance(p);
-            } else {
-                pty = parse_type(p, &psid);
+            while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
+                if (vfield_count >= 64) {
+                    cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                           "too many enum variant fields (max 64)");
+                }
+                int fsid = -1, fesid = -1;
+                size_t falen = 0;
+                RsTypeKind fety = RS_TY_INFER;
+                const char *ftp = NULL, *fetp = NULL;
+                size_t ftp_len = 0, fetp_len = 0;
+                RsTypeKind fty = parse_variant_field_type(
+                    p, tps, tp_count, &fsid, &fety, &fesid, &falen,
+                    &ftp, &ftp_len, &fetp, &fetp_len);
+                char *fname = (char *)rs_alloc(&p->mod->arena, 24);
+                snprintf(fname, 24, "_%zu", vfield_count);
+                vfields[vfield_count++] = (RsStructField){
+                    .name = fname,
+                    .name_len = strlen(fname),
+                    .type = fty,
+                    .struct_id = fsid,
+                    .elem_type = fety,
+                    .elem_struct_id = fesid,
+                    .array_len = falen,
+                    .elem_type_param = fetp,
+                    .elem_type_param_len = fetp_len,
+                    .type_param = ftp,
+                    .type_param_len = ftp_len,
+                    .span = vname.span
+                };
+                if (!match(p, RS_TOK_COMMA)) break;
             }
             expect(p, RS_TOK_RPAREN);
+        } else if (match(p, RS_TOK_LBRACE)) {
+            has_payload = true;
+            has_any_payload = true;
+            is_struct_variant = true;
+            while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+                int f_enabled = 1;
+                (void)parse_attrs(p, &f_enabled);
+                if (match(p, RS_TOK_PUB)) {
+                    if (match(p, RS_TOK_LPAREN)) {
+                        (void)expect(p, RS_TOK_ID);
+                        while (cur(p)->kind != RS_TOK_RPAREN &&
+                               cur(p)->kind != RS_TOK_EOF)
+                            advance(p);
+                        expect(p, RS_TOK_RPAREN);
+                    }
+                }
+                if (vfield_count >= 64) {
+                    cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                           "too many enum variant fields (max 64)");
+                }
+                RsTok fname = expect(p, RS_TOK_ID);
+                expect(p, RS_TOK_COLON);
+                int fsid = -1, fesid = -1;
+                size_t falen = 0;
+                RsTypeKind fety = RS_TY_INFER;
+                const char *ftp = NULL, *fetp = NULL;
+                size_t ftp_len = 0, fetp_len = 0;
+                RsTypeKind fty = parse_variant_field_type(
+                    p, tps, tp_count, &fsid, &fety, &fesid, &falen,
+                    &ftp, &ftp_len, &fetp, &fetp_len);
+                vfields[vfield_count++] = (RsStructField){
+                    .name = fname.text,
+                    .name_len = fname.text_len,
+                    .type = fty,
+                    .struct_id = fsid,
+                    .elem_type = fety,
+                    .elem_struct_id = fesid,
+                    .array_len = falen,
+                    .elem_type_param = fetp,
+                    .elem_type_param_len = fetp_len,
+                    .type_param = ftp,
+                    .type_param_len = ftp_len,
+                    .span = fname.span
+                };
+                if (!match(p, RS_TOK_COMMA)) break;
+            }
+            expect(p, RS_TOK_RBRACE);
+        }
+        if (has_payload && (is_struct_variant || vfield_count != 1)) {
+            if (vfield_count == 0 && is_struct_variant) {
+                /* Empty braced struct variant: still has a zero-field payload struct. */
+            }
+            psid = push_enum_variant_struct(p, tps, tp_count, name.text,
+                                            name.text_len, vname.text,
+                                            vname.text_len, vfields,
+                                            vfield_count, vname.span);
+            pty = RS_TY_STRUCT;
+        } else if (has_payload && vfield_count == 1) {
+            pty = vfields[0].type;
+            psid = vfields[0].struct_id;
+            ptp = vfields[0].type_param;
+            ptp_len = vfields[0].type_param_len;
+            pety = vfields[0].elem_type;
+            pesid = vfields[0].elem_struct_id;
+            pelen = vfields[0].array_len;
+            if (!ptp && vfields[0].elem_type_param) {
+                /* Single-field &mut T variant: keep the element type param. */
+                ptp = vfields[0].elem_type_param;
+                ptp_len = vfields[0].elem_type_param_len;
+            }
+        }
+        RsStructField *vfp = NULL;
+        if (is_struct_variant || vfield_count > 1) {
+            if (vfield_count > 0) {
+                vfp = (RsStructField *)rs_alloc(&p->mod->arena,
+                                                vfield_count * sizeof(RsStructField));
+                memcpy(vfp, vfields, vfield_count * sizeof(RsStructField));
+            }
         }
         tmp[count++] = (RsEnumVariant){
             .name = vname.text,
@@ -4354,8 +4565,14 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
             .has_payload = has_payload,
             .payload_type = pty,
             .payload_struct_id = psid,
+            .payload_elem_type = pety,
+            .payload_elem_struct_id = pesid,
+            .payload_array_len = pelen,
             .payload_type_param = ptp,
             .payload_type_param_len = ptp_len,
+            .is_struct_variant = is_struct_variant,
+            .fields = vfp,
+            .field_count = (is_struct_variant || vfield_count > 1) ? vfield_count : 0,
             .span = vname.span
         };
         if (!match(p, RS_TOK_COMMA)) break;
@@ -4381,7 +4598,6 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
     }
     push_enum(p->mod, ed);
 }
-
 static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                                  const char *prefix, size_t prefix_len);
 
@@ -4541,6 +4757,25 @@ static void parse_qualified_name(RsParser *p, MgPath *path) {
     }
 }
 
+static bool is_builtin_trait_name(const char *name, size_t len) {
+    static const char *const names[] = {
+        "Drop", "Clone", "Copy", "Default", "PartialEq", "Eq", "PartialOrd",
+        "Ord", "Hash", "Debug", "Display", "Deref", "DerefMut", "Index",
+        "IndexMut", "AsRef", "AsMut", "Borrow", "BorrowMut", "From", "Into",
+        "TryFrom", "TryInto", "Iterator", "IntoIterator", "FromIterator",
+        "ExactSizeIterator", "DoubleEndedIterator", "FusedIterator", "Binary",
+        "LowerHex", "UpperHex", "Octal", "LowerExp", "UpperExp", "Pointer",
+        "Write", "Send", "Sync", "Extend", "FromStr", "ToString", "Future",
+        "Stream", "Serialize", "Deserialize", "Visitor", "Wake", "Fn",
+        "FnMut", "FnOnce", "Unpin", "Sized", "Any", "Error"
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (strlen(names[i]) == len && memcmp(names[i], name, len) == 0)
+            return true;
+    }
+    return false;
+}
+
 static void parse_impl(RsParser *p) {
     RsTok itok = expect(p, RS_TOK_IMPL);
     RsTypeParam impl_tps[4];
@@ -4630,9 +4865,21 @@ static void parse_impl(RsParser *p) {
         if (trc < 0)
             cf_micro_diag_error_at(itok.span.line, itok.span.col, "%s",
                                    terr[0] ? terr : "invalid trait");
+        const char *last_trait = first_path.segs[first_path.count - 1];
+        size_t last_trait_len = first_path.lens[first_path.count - 1];
         if (trc > 0 && trait_res.kind == RS_MG_ITEM_TRAIT) {
             trait_name = trait_res.mangled;
             trait_len = trait_res.mlen;
+        } else if (first_path.count > 1 && is_builtin_trait_name(last_trait, last_trait_len)) {
+            trait_name = last_trait;
+            trait_len = last_trait_len;
+            if (impl_tp_count > 0 &&
+                !mg_text_eq(trait_name, trait_len, "Default") &&
+                !mg_text_eq(trait_name, trait_len, "Deref") &&
+                !mg_text_eq(trait_name, trait_len, "DerefMut")) {
+                skip_parser_item_tail(p);
+                return;
+            }
         } else if (first_path.count > 1 &&
                    (mg_text_eq(first_path.segs[0], first_path.lens[0], "core") ||
                     (mg_text_eq(first_path.segs[0], first_path.lens[0], "alloc") &&
@@ -5102,7 +5349,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                     advance(p);
                 }
             }
-            tps[tp_count++] = (RsTypeParam){ tp.text, tp.text_len, tb, tb_len, false };
+            tps[tp_count++] = (RsTypeParam){ tp.text, tp.text_len, tb, tb_len, false,
+                                             false, RS_TY_INFER, -1 };
             if (!match(p, RS_TOK_COMMA)) break;
         }
         expect(p, RS_TOK_GT);
@@ -5118,6 +5366,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
     RsParam tmp[64];
     size_t param_count = 0;
+    RsStmt *prologue[64];
+    size_t prologue_count = 0;
     if (cur(p)->kind != RS_TOK_RPAREN) {
         for (;;) {
             if (param_count >= 64) {
@@ -5127,7 +5377,37 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
             bool is_ref = match(p, RS_TOK_AMP);
             (void)match(p, RS_TOK_LABEL);
             bool is_mut = match(p, RS_TOK_MUT);
-            RsTok pname = expect(p, RS_TOK_ID);
+            RsSpan pspan = cur(p)->span;
+            const char *destr_names[8];
+            size_t destr_lens[8];
+            bool destr_mut[8];
+            size_t destr_count = 0;
+            bool is_destr = false;
+            if (match(p, RS_TOK_LPAREN)) {
+                is_destr = true;
+                while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
+                    if (destr_count >= 8) {
+                        cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                               "too many tuple pattern bindings (max 8)");
+                    }
+                    destr_mut[destr_count] = match(p, RS_TOK_MUT);
+                    RsTok bt = expect(p, RS_TOK_ID);
+                    destr_names[destr_count] = bt.text;
+                    destr_lens[destr_count] = bt.text_len;
+                    destr_count++;
+                    if (!match(p, RS_TOK_COMMA)) break;
+                }
+                expect(p, RS_TOK_RPAREN);
+            }
+            RsTok pname;
+            if (is_destr) {
+                char *pn = (char *)rs_alloc(&p->mod->arena, 32);
+                int pnl = snprintf(pn, 32, "_rs_dp_%zu", ++s_closure_seq);
+                pname = (RsTok){ .kind = RS_TOK_ID, .span = pspan, .text = pn,
+                                 .text_len = (size_t)pnl };
+            } else {
+                pname = expect(p, RS_TOK_ID);
+            }
             int psid = -1, pesid = -1;
             RsTypeKind pty = RS_TY_INFER, pety = RS_TY_INFER;
             size_t palen = 0;
@@ -5162,6 +5442,27 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                     }
                 } else {
                     pty = parse_type_full(p, &psid, &pety, &pesid, &palen);
+                }
+            }
+            if (is_destr) {
+                for (size_t di = 0; di < destr_count; di++) {
+                    if (destr_lens[di] == 1 && destr_names[di][0] == '_') continue;
+                    RsExpr *pref = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, pspan);
+                    pref->u.var.name = pname.text;
+                    pref->u.var.len = pname.text_len;
+                    pref->struct_id = -1;
+                    RsExpr *idx = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_INDEX, pspan);
+                    idx->u.tuple_index.base = pref;
+                    idx->u.tuple_index.index = di;
+                    idx->struct_id = -1;
+                    RsStmt *bs = rs_new_stmt(&p->mod->arena, RS_STMT_LET, pspan);
+                    bs->u.let_s.is_mut = destr_mut[di];
+                    bs->u.let_s.name = destr_names[di];
+                    bs->u.let_s.name_len = destr_lens[di];
+                    bs->u.let_s.type = RS_TY_INFER;
+                    bs->u.let_s.struct_id = -1;
+                    bs->u.let_s.init = idx;
+                    if (prologue_count < 64) prologue[prologue_count++] = bs;
                 }
             }
             tmp[param_count++] = (RsParam){
@@ -5462,6 +5763,16 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         };
     }
     parse_block(p, &fn.body);
+    if (prologue_count > 0) {
+        RsBlock nb;
+        memset(&nb, 0, sizeof(nb));
+        for (size_t pi = 0; pi < prologue_count; pi++)
+            rs_block_push(&p->mod->arena, &nb, prologue[pi]);
+        for (size_t bi = 0; bi < fn.body.count; bi++)
+            rs_block_push(&p->mod->arena, &nb, fn.body.items[bi]);
+        nb.tail = fn.body.tail;
+        fn.body = nb;
+    }
     s_parse_local_count = saved_locals;
     s_active_fn_tps = saved_fn_tps;
     s_active_fn_tp_count = saved_fn_tp_count;
@@ -5497,6 +5808,13 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             continue;
         }
         if (match(p, RS_TOK_SEMI)) {
+            continue;
+        }
+        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 11 &&
+            memcmp(cur(p)->text, "macro_rules", 11) == 0) {
+            advance(p);
+            if (cur(p)->kind == RS_TOK_BANG) advance(p);
+            skip_parser_item_tail(p);
             continue;
         }
         if (cur(p)->kind == RS_TOK_USE) {
@@ -5810,6 +6128,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             continue;
         }
         if (strncmp(p, "macro_rules!", 12) == 0 && rule_count < 32) {
+            const char *def_start = p;
             p += 12;
             while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
             const char *ns = p;
@@ -5887,6 +6206,14 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                 r.body_len = (size_t)(p - bs);
                 if (*p == '}') p++;
                 if (rule_count < 32) rules[rule_count++] = r;
+            }
+            {
+                size_t dlen = (size_t)(p - def_start);
+                char *defcopy = (char *)malloc(dlen + 1);
+                for (size_t di = 0; di < dlen; di++)
+                    defcopy[di] = def_start[di] == '$' ? 'x' : def_start[di];
+                mb_grow_copy(&out, &olen, &ocap, defcopy, dlen);
+                free(defcopy);
             }
             continue;
         }
