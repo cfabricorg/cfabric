@@ -24,7 +24,7 @@ static inline bool cf_access_window_add(CfAccessWindow *win, CfAffine a, bool wr
 
 static inline bool cf_access_window_disjoint(const CfAccessWindow *win, int64_t step) {
     if (!win->written) return true;
-    if (step <= 0 || step > INT32_MAX) return false;
+    if (!step || step < -INT32_MAX || step > INT32_MAX) return false;
     int64_t delta = step * win->bytes.stride;
     return (delta < 0 ? -delta : delta) > (int64_t)win->bytes.hi - win->bytes.lo;
 }

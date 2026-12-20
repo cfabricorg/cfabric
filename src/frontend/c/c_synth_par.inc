@@ -72,7 +72,8 @@ typedef struct {
     CfStr    iv_name;
     CType    iv_type;
     int64_t  init_c, step_c;
-    bool inclusive;
+    bool inclusive, dynamic_start;
+    uint8_t compare;
     uint8_t  bound_is_const;
     int64_t  bound_c;
     CfStr    bound_name;
@@ -439,12 +440,14 @@ static void par_inner_range(uint16_t slot, uint32_t first, int64_t start, int64_
 }
 
 static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
-    if (ps->init_c < 0 || ps->init_c > INT32_MAX || ps->step_c > INT32_MAX) return "unsupported iteration range";
-    int64_t limit = ps->bound_is_const ? ps->bound_c : INT32_MAX;
-    if (limit > INT32_MAX || limit < ps->init_c) return "unsupported loop bound";
-    limit += ps->inclusive;
+    bool down = ps->step_c < 0;
+    int64_t start = ps->dynamic_start ? (down ? INT32_MAX : INT32_MIN) : ps->init_c;
+    int64_t last = ps->bound_is_const ? ps->bound_c : (down ? INT32_MIN : INT32_MAX);
+    if (last > INT32_MAX || last < INT32_MIN || start < INT32_MIN || start > INT32_MAX)
+        return "unsupported iteration range";
+    if (!ps->inclusive) last += down ? 1 : -1;
     CfAffineEnv env = {g_cf.nodes, g_cf.consts, end, g_cf.const_count, ps->facts, ps->nfacts,
-                       (int32_t)ps->init_c, (int32_t)(limit-1)};
+                       (int32_t)(down ? last : start), (int32_t)(down ? start : last)};
     bool shared_read = false;
     for (uint32_t i = first; i < end; i++) {
         const Node *n = &g_cf.nodes[i];
@@ -489,6 +492,7 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
             if (!a->fresh && !b->fresh) ps->needs_guard = true;
         }
     }
+    if (ps->needs_guard && (down || start < 0)) return "unsupported guard direction";
     if (ps->needs_guard && cf_ptr_size() != 8) return "requires 64-bit range checks";
     if (ps->needs_guard && s_par_previous_count >= 0 && !ps->guard)
         return "missing range check on replay";
@@ -652,7 +656,7 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
                                    CfStr iv_name, const LocalVar *iv_loc,
                                    bool bound_is_const, int64_t bound_c,
                                    const LocalVar *bound_loc,
-                                   int64_t init_c, int64_t step_c, bool inclusive) {
+                                   int64_t init_c, int64_t step_c, bool inclusive, bool dynamic_start) {
     if (s_in_par_synth) PAR_REJECT("nested");                     /* no nested regions */
     if (strncmp(s_cur_core->name, "__cf_par_", 9) == 0) PAR_REJECT("in par core");
     if (s_par_site_count >= CF_PAR_MAX_SITES) PAR_REJECT("max sites");
@@ -677,10 +681,12 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     ps->scope = s_current_scope;
     ps->iv_name = iv_name;
     ps->iv_type        = iv_loc->type;
-    if (inclusive && (iv_loc->type.base != TY_I32 ||
+    if ((inclusive || dynamic_start || step_c < 0) && (iv_loc->type.base != TY_I32 ||
         (bound_is_const ? bound_c > INT32_MAX : bound_loc->type.base != TY_I32)))
         PAR_REJECT("unsupported inclusive width");
     ps->inclusive = inclusive;
+    ps->dynamic_start = dynamic_start;
+    ps->compare = step_c < 0 ? (inclusive ? CC_GE : CC_GT) : (inclusive ? CC_LE : CC_LT);
     ps->init_c         = init_c;
     ps->step_c         = step_c;
     ps->bound_is_const = bound_is_const ? 1 : 0;
@@ -729,10 +735,12 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
 
     ps->work_shift = par_work_shift(body_pos, body_end);
     int64_t limit = bound_c;
-    if (bound_is_const || (bound_loc && slot_const_value(bound_loc->slot, &limit))) {
-        limit += inclusive;
-        if (limit <= init_c || ((uint64_t)limit - (uint64_t)init_c - 1) / (uint64_t)step_c
-                                < (32u << ps->work_shift) - 1)
+    int64_t magnitude = step_c < 0 ? -step_c : step_c;
+    if (!dynamic_start && (bound_is_const || slot_const_value(bound_loc->slot, &limit))) {
+        int64_t distance;
+        if (__builtin_sub_overflow(step_c < 0 ? init_c : limit, step_c < 0 ? limit : init_c, &distance))
+            PAR_REJECT("trip count overflow");
+        if (distance <= ((32LL << ps->work_shift) - 1) * magnitude - inclusive)
             PAR_REJECT("too little work for two workers");
     }
 
@@ -766,7 +774,7 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     pc->is_static  = 1;
 
     ps->core_id  = cid;
-    ps->ctx_size = ps->ncaps * 8u + CF_PAR_CHUNKS * 8u;
+    ps->ctx_size = (ps->ncaps + CF_PAR_CHUNKS + dynamic_start) * 8u;
 
     /* ---- Call site: ctx on the caller's stack ---- */
     uint32_t ctx_off = (s_cur_core->local_mem_bytes + 15u) & ~15u;
@@ -794,21 +802,23 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         par_ctx_store(ctxp, c->ctx_off, c->type, w);
     }
 
-    /* The counter and its exclusive endpoint are word-sized even for i32. */
+    uint16_t start = dynamic_start ? read_flop(iv_loc->slot) : emit_const_int(init_c);
+    if (dynamic_start) par_ctx_store(ctxp, ps->ctx_size - 8, make_type(TY_I64), start);
     uint16_t bound = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
-    if (inclusive) bound = par_binary(OP_ADD, bound, emit_const_int(1));
-    uint16_t trips_w = par_binary(OP_SUB, bound, emit_const_int(init_c));
+    uint16_t trips_w = step_c < 0 ? par_binary(OP_SUB, start, bound) : par_binary(OP_SUB, bound, start);
+    if (inclusive) trips_w = par_binary(OP_ADD, trips_w, emit_const_int(1));
 
     unsigned shift = ps->work_shift;
     /* Round a dynamic loop's step down to a power of two for a cheap
      * upper bound on trips. The estimate never controls loop termination. */
-    for (int64_t step = step_c; step > 1 && shift < 62; step >>= 1) shift++;
+    for (int64_t step = magnitude; step > 1 && shift < 62; step >>= 1) shift++;
     if (shift)
         trips_w = emit_node(OP_ASR_IMM, FLAG_PURE, shift, trips_w, WIRE_NONE, WIRE_NONE, 0);
     uint16_t body_ptr = emit_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cid);
     uint16_t nch_w    = emit_const_int(CF_PAR_CHUNKS);
 
     if (ps->guard) {
+        if (inclusive) bound = par_binary(OP_ADD, bound, emit_const_int(1));
         nch_w = par_guard_chunks(ps, bound, nch_w);
         /* A fallback writes only the first partial. Keep the remaining fold
          * inputs at the integer reduction identity. */
@@ -1096,7 +1106,10 @@ static void synth_parallel_sites(void) {
         /* i = init + chunk * step */
         uint16_t ch = read_flop(0);
         uint16_t m  = emit_node(OP_MUL, FLAG_PURE, 0, ch, emit_const_int(ps->step_c), WIRE_NONE, 0);
-        uint16_t i0 = emit_node(OP_ADD, FLAG_PURE, 0, m, emit_const_int(ps->init_c), WIRE_NONE, 0);
+        uint16_t start = ps->dynamic_start
+            ? emit_node(OP_MEM_LD, 0, MEM_I64, read_flop(ctx_slot), WIRE_NONE, WIRE_NONE, ps->ctx_size - 8)
+            : emit_const_int(ps->init_c);
+        uint16_t i0 = par_binary(OP_ADD, m, start);
         /* Keep chunk counters wide even when inactive lanes exceed INT_MAX. */
         write_flop(iv_slot, i0);
         flush_and_invalidate_flops();
@@ -1111,7 +1124,7 @@ static void synth_parallel_sites(void) {
         uint16_t iv0, bw0;
         iv0 = read_flop(iv_slot);
         bw0 = ps->bound_is_const ? emit_const_int(ps->bound_c) : read_flop(s_locals[bi].slot);
-        uint16_t c0 = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, ps->inclusive ? CC_LE : CC_LT, iv0, bw0, WIRE_NONE, 0);
+        uint16_t c0 = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, ps->compare, iv0, bw0, WIRE_NONE, 0);
         emit_cond_branch(OP_BRZ, c0, lbl_end);
         emit_label(lbl_top);
 
@@ -1147,7 +1160,7 @@ static void synth_parallel_sites(void) {
         /* if (i < bound) goto top */
         uint16_t ivc2 = read_flop(iv_slot);
         uint16_t bw2  = ps->bound_is_const ? emit_const_int(ps->bound_c) : read_flop(s_locals[bi].slot);
-        uint16_t c2   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, ps->inclusive ? CC_LE : CC_LT, ivc2, bw2, WIRE_NONE, 0);
+        uint16_t c2   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, ps->compare, ivc2, bw2, WIRE_NONE, 0);
         emit_cond_branch(OP_BRNZ, c2, lbl_top);
         emit_label(lbl_end);
 

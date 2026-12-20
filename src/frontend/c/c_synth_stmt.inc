@@ -572,7 +572,7 @@ static void synth_stmt_value(ExprVal *value) {
         LocalVar *iv_loc = NULL, *bound_loc = NULL;
         CfStr iv_name = {0};
         int64_t init_c0 = 0, step_c = 0, bound_c = 0;
-        bool bound_is_const = false, par_eligible = false;
+        bool bound_is_const = false, par_eligible = false, dynamic_start = false;
 
         cf_token_pos++;
         uint32_t prev_locals = s_local_count;
@@ -601,25 +601,39 @@ static void synth_stmt_value(ExprVal *value) {
         uint32_t body_pos = (g_cf.tokens[step_end].kind == TOK_RPAREN) ? step_end + 1 : step_end;
         uint32_t body_end = (body_pos > step_end) ? skip_for_body_stmt(body_pos) : 0;
 
-        /* Pattern-match counted loop: iv < bound ; (iv++ | ++iv | iv += step) */
-        uint16_t cond_kind = (cond_end - cond_pos == 3) ? g_cf.tokens[cond_pos + 1].kind : 0;
-        bool cond_ne = cond_kind == TOK_NE, inclusive = cond_kind == TOK_LE;
-        if (body_end > body_pos && cond_end - cond_pos == 3 &&
-            g_cf.tokens[cond_pos].kind == TOK_IDENT &&
-            (cond_kind == TOK_LT || cond_ne || (inclusive && g_cf.par_threads)) &&
-            s_cur_core->num_locals + 4 < MAX_LOCALS &&
-            g_cf.node_count + 1024 < MAX_NODES) {
-            iv_name = tok_name(&g_cf.tokens[cond_pos]);
+        /* Find the counter from the increment, including reversed comparisons. */
+        const Token *step = &g_cf.tokens[step_pos];
+        const Token *left = &g_cf.tokens[cond_pos], *right = left;
+        uint16_t cond_kind = 0;
+        if (cond_end - cond_pos == 3) {
+            right += 2;
+            cond_kind = left[1].kind;
+            const Token *counter = step + (step->kind == TOK_INC || step->kind == TOK_DEC);
+            if (counter->kind == TOK_IDENT && tok_is_ident_eq(right, tok_name(counter))) {
+                right = left;
+                left += 2;
+                if (cond_kind == TOK_GT) cond_kind = TOK_LT;
+                else if (cond_kind == TOK_GE) cond_kind = TOK_LE;
+                else if (cond_kind == TOK_LT) cond_kind = TOK_GT;
+                else if (cond_kind == TOK_LE) cond_kind = TOK_GE;
+            }
+        }
+        bool cond_ne = cond_kind == TOK_NE, inclusive = cond_kind == TOK_LE || cond_kind == TOK_GE;
+        bool descending = cond_kind == TOK_GT || cond_kind == TOK_GE;
+        if (body_end > body_pos && left->kind == TOK_IDENT &&
+            (cond_kind == TOK_LT || cond_ne || ((inclusive || descending) && g_cf.par_threads)) &&
+            s_cur_core->num_locals + 4 < MAX_LOCALS && g_cf.node_count + 1024 < MAX_NODES) {
+            iv_name = tok_name(left);
             int iv_idx = cf_synth_find_local(iv_name);
             iv_loc = (iv_idx >= 0) ? &s_locals[iv_idx] : NULL;
 
             bool bound_is_var = false;
             CfStr bound_name = {0};
-            if (g_cf.tokens[cond_pos + 2].kind == TOK_INT) {
+            if (right->kind == TOK_INT) {
                 bound_is_const = true;
-                bound_c = g_cf.tokens[cond_pos + 2].val;
-            } else if (g_cf.tokens[cond_pos + 2].kind == TOK_IDENT) {
-                bound_name = tok_name(&g_cf.tokens[cond_pos + 2]);
+                bound_c = right->val;
+            } else if (right->kind == TOK_IDENT) {
+                bound_name = tok_name(right);
                 int b_idx = cf_synth_find_local(bound_name);
                 bound_loc = (b_idx >= 0) ? &s_locals[b_idx] : NULL;
                 if (is_unroll_int_var(bound_loc) && bound_loc != iv_loc) bound_is_var = true;
@@ -629,24 +643,28 @@ static void synth_stmt_value(ExprVal *value) {
             CfStr step_name = {0};
             LocalVar *step_loc = NULL;
             uint32_t step_len = step_end - step_pos;
-            if (step_len == 2 &&
-                ((tok_is_ident_eq(&g_cf.tokens[step_pos], iv_name) && g_cf.tokens[step_pos + 1].kind == TOK_INC) ||
-                 (g_cf.tokens[step_pos].kind == TOK_INC && tok_is_ident_eq(&g_cf.tokens[step_pos + 1], iv_name)))) {
-                step_is_const = true;
-                step_c = 1;
-            } else if (step_len == 3 &&
-                       tok_is_ident_eq(&g_cf.tokens[step_pos], iv_name) &&
-                       g_cf.tokens[step_pos + 1].kind == TOK_PLUSEQ) {
-                if (g_cf.tokens[step_pos + 2].kind == TOK_INT && g_cf.tokens[step_pos + 2].val > 0) {
-                    step_is_const = true;
-                    step_c = g_cf.tokens[step_pos + 2].val;
-                } else if (g_cf.tokens[step_pos + 2].kind == TOK_IDENT) {
-                    step_name = tok_name(&g_cf.tokens[step_pos + 2]);
-                    int s_idx = cf_synth_find_local(step_name);
-                    step_loc = (s_idx >= 0) ? &s_locals[s_idx] : NULL;
-                    if (is_unroll_int_var(step_loc) && step_loc != iv_loc) step_is_var = true;
+            bool starts_iv = tok_is_ident_eq(step, iv_name);
+            uint16_t op = step_len == 2 ? step[starts_iv ? 1 : 0].kind : 0;
+            if (step_len == 2 && (starts_iv || tok_is_ident_eq(step+1, iv_name)) &&
+                (op == TOK_INC || op == TOK_DEC)) {
+                step_c = op == TOK_INC ? 1 : -1;
+            } else if (starts_iv && step_len == 3 &&
+                       (step[1].kind == TOK_PLUSEQ || step[1].kind == TOK_MINUSEQ)) {
+                if (step[2].kind == TOK_INT && step[2].val > 0) {
+                    step_c = step[1].kind == TOK_PLUSEQ ? step[2].val : -step[2].val;
+                } else if (step[1].kind == TOK_PLUSEQ && step[2].kind == TOK_IDENT) {
+                    step_name = tok_name(step+2);
+                    int id = cf_synth_find_local(step_name);
+                    step_loc = id >= 0 ? &s_locals[id] : NULL;
+                    step_is_var = is_unroll_int_var(step_loc) && step_loc != iv_loc;
                 }
+            } else if (starts_iv && step_len == 5 && step[1].kind == TOK_ASSIGN &&
+                       tok_is_ident_eq(step+2, iv_name) && step[4].kind == TOK_INT && step[4].val > 0) {
+                if (step[3].kind == TOK_PLUS) step_c = step[4].val;
+                if (step[3].kind == TOK_MINUS) step_c = -step[4].val;
             }
+            step_is_const = step_c != 0 && step_c >= -INT32_MAX && step_c <= INT32_MAX;
+            if ((step_c < 0) != descending && !cond_ne) goto generic_for;
 
             bool has_nested, has_ctrl, has_cont, has_branch, has_call, has_decl, has_jump;
             scan_for_body_features(body_pos, body_end,
@@ -661,9 +679,18 @@ static void synth_stmt_value(ExprVal *value) {
             bool iv_ok = iv_ok_nested && !has_nested && !(s_par_body && s_par_body->narrays);
             bool const_init_match = for_constant_init(init_start, cond_pos, iv_name, &init_c0);
             uint32_t body_len = body_end - body_pos;
-            par_eligible = iv_ok_nested && !cond_ne && const_init_match && step_is_const &&
+            dynamic_start = !const_init_match && stable && iv_loc->type.base == TY_I32 &&
+                            iv_loc >= &s_locals[prev_locals] && s_var_wire[iv_loc->slot] != WIRE_NONE;
+            if (cond_ne) {
+                if (!const_init_match || !bound_is_const || !step_is_const ||
+                    init_c0 < 0 || init_c0 > INT32_MAX || bound_c < 0 || bound_c > INT32_MAX ||
+                    (bound_c - init_c0) % step_c || (bound_c - init_c0) / step_c < 0)
+                    goto generic_for;
+                descending = step_c < 0;
+            }
+            par_eligible = iv_ok_nested && (const_init_match || dynamic_start) && step_is_const &&
                            (bound_is_const || bound_is_var);
-            if (inclusive) goto generic_for; /* SIMD and RTL require strict bounds. */
+            if (inclusive || descending || cond_ne) goto generic_for;
             uint32_t in_s = body_pos, in_e = body_end;
             if (body_len >= 2 && g_cf.tokens[in_s].kind == TOK_LBRACE &&
                 g_cf.tokens[in_e-1].kind == TOK_RBRACE) {
@@ -1355,7 +1382,7 @@ generic_for: ;
         }
 
         /* RTL / explicit spatial unroll: N datapath lanes in one FSM state. */
-        if (par_eligible && !inclusive && (g_cf.par_threads > 1 || hls_unroll_uf > 1) && par_unroll_lanes > 0 &&
+        if (par_eligible && !inclusive && !descending && !dynamic_start && (g_cf.par_threads > 1 || hls_unroll_uf > 1) && par_unroll_lanes > 0 &&
             !(g_cf.cli_flags & CLI_BARE_METAL) &&
             ((g_cf.cli_flags & CLI_VERILOG) || g_cf.par_unroll) &&
             try_synth_unroll_for(body_pos, body_end, iv_loc,
@@ -1384,7 +1411,7 @@ generic_for: ;
             !(g_cf.cli_flags & CLI_BARE_METAL) && g_cf.target_arch == HOST_ARCH &&
             try_synth_parallel_for(body_pos, body_end, iv_name, iv_loc,
                                    bound_is_const, bound_c, bound_loc,
-                                   init_c0, step_c, inclusive)) {
+                                   init_c0, step_c, inclusive, dynamic_start)) {
             if (report) report->site = &s_par_sites[s_par_site_count-1];
             cf_token_pos = body_end;
             s_local_count = prev_locals;
@@ -1409,20 +1436,8 @@ generic_for: ;
         expect_tok(TOK_SEMI, "';' in for cond");
         emit_block_label(lbl_top);
 
-        /* Record step tokens, skip to ')' so body synthesizes before step */
-        step_pos = cf_token_pos;
-        bool has_step = (peek_kind() != TOK_RPAREN);
-        if (has_step) {
-            int depth = 0;
-            while (peek_kind() != TOK_EOF) {
-                if (peek_kind() == TOK_LPAREN) depth++;
-                else if (peek_kind() == TOK_RPAREN) {
-                    if (depth == 0) break;
-                    depth--;
-                }
-                cf_token_pos++;
-            }
-        }
+        bool has_step = step_pos != step_end;
+        cf_token_pos = step_end;
         expect_tok(TOK_RPAREN, "')' in for");
 
         s_break_lbl[s_loop_sp]      = lbl_end;
@@ -1431,7 +1446,7 @@ generic_for: ;
         s_loop_sp++;
         uint32_t inner_first = g_cf.node_count;
         synth_stmt();
-        if (s_par_body && par_eligible && iv_loc->type.base == TY_I32)
+        if (s_par_body && par_eligible && !dynamic_start && iv_loc->type.base == TY_I32)
             par_inner_range(iv_loc->slot, inner_first, init_c0, step_c,
                             bound_is_const, bound_c, bound_loc, inclusive);
         s_loop_sp--;

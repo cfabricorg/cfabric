@@ -362,6 +362,11 @@ int main(void) {
                'int main(void){printf("%ld %ld %ld",f(0),f(1),f(8));return 0;}',
                '0 1 12', 'outlined')
 
+    for cond, inc in [('i>=n','i-=3'), ('n<=i','i=i-3'), ('i>n','--i')]:
+        check_loop(f'long f(int k,int n){{long s=0;for(int i=k;{cond};{inc}){{s+=i;}}return s;}}'
+                   'int main(void){printf("%ld %ld",f(8,2),f(1,2));return 0;}',
+                   '33 0' if inc == '--i' else '15 0', 'outlined')
+
     test_alias_dispatch()
 
     # 6. Spatial unroll (--par-unroll=N): N independent lanes in one pass, plus a
