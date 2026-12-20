@@ -235,20 +235,6 @@ static int par_get_extern_id(void) {
     return eid;
 }
 
-static uint8_t par_mem_kind(CType t) {
-    if (t.ptr_depth > 0 || t.is_array) return cf_target_ilp32() ? MEM_U32 : MEM_I64;
-    switch (t.base) {
-    case TY_F64: return MEM_F64;
-    case TY_I8:  return MEM_I8;
-    case TY_U8:  return MEM_U8;
-    case TY_I16: return MEM_I16;
-    case TY_U16: return MEM_U16;
-    case TY_I64:
-    case TY_U64: return MEM_I64;
-    default:     return MEM_I32;
-    }
-}
-
 static bool par_cap_ok(CType t) {
     if (t.is_array || ty_is_struct(t)) return false;
     if (ty_is_f32(t)) return false;          /* keep 8-byte ctx slots exact */
@@ -275,7 +261,7 @@ static bool par_add_capture(ParSite *ps, CfStr name, CType ty, bool is_red) {
 
 /* Store one capture / reduction partial slot. Helpers for the call site. */
 static void par_ctx_store(uint16_t ctxp, uint32_t off, CType ty, uint16_t val) {
-    uint8_t mk = par_mem_kind(ty);
+    uint8_t mk = type_to_mem_kind(ty);
     uint8_t fl = (mk == MEM_F64) ? FLAG_FLOAT : 0;
     emit_node(OP_MEM_ST, fl, MEM_AUX(mk, 0), ctxp, WIRE_NONE, val, (int32_t)off);
 }
@@ -610,19 +596,22 @@ static uint16_t par_guard_chunks(const ParSite *ps, uint16_t start, uint16_t dis
     return emit_node(OP_MUX, FLAG_PURE, 0, chunks, emit_const_int(1), ok, 0);
 }
 
-/* The dispatcher budgets 16 work units per thread. Flat arithmetic
- * needs roughly 2^18 iterations to amortize a second worker on M1 Max.
- * Retain the original budget for nested loops. Calls and long expressions
- * land between those extremes. This affects dispatch only, never IVs. */
+/* The runtime budgets 16 work units per worker. Discount a flat loop,
+ * then credit the approximate inner trip counts, saturating at full cost.
+ * Unknown inner bounds keep the original dispatch budget. */
 static uint8_t par_work_shift(uint32_t first, uint32_t end) {
-    unsigned weight = end - first;
-    for (uint32_t p = first; p < end; p++) {
-        uint16_t k = g_cf.tokens[p].kind;
-        if (k == TOK_KW_FOR || k == TOK_KW_WHILE || k == TOK_KW_DO) return 0;
-        if (k == TOK_IDENT && p + 1 < end && g_cf.tokens[p+1].kind == TOK_LPAREN)
-            weight += 128;
+    unsigned weight = end - first, credit = 0;
+    const Token *t = g_cf.tokens;
+    for (uint32_t p = first; p + 1 < end; p++) {
+        if (t[p].kind == TOK_KW_WHILE || t[p].kind == TOK_KW_DO) return 0;
+        if (t[p].kind == TOK_IDENT && t[p+1].kind == TOK_LPAREN) weight += 128;
+        if (t[p].kind != TOK_KW_FOR) continue;
+        uint32_t q = for_clause_end(p+2, TOK_SEMI);
+        if (q+4 >= end || t[q+4].kind != TOK_SEMI || t[q+3].kind != TOK_INT) return 0;
+        for (int64_t n = t[q+3].val; n > 1; n >>= 1) credit++;
     }
-    return weight <= 48 ? 13 : weight <= 128 ? 11 : 8;
+    unsigned shift = weight <= 48 ? 13 : weight <= 128 ? 11 : 8;
+    return credit < shift ? shift - credit : 0;
 }
 
 /* Buffer reports until dependence checks have committed a lowering pass.
@@ -798,7 +787,8 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     pc->is_static  = 1;
 
     ps->core_id  = cid;
-    ps->ctx_size = (ps->ncaps + CF_PAR_CHUNKS + dynamic_start) * 8u;
+    ps->ctx_size = (ps->ncaps + (ps->red_cap >= 0 ? CF_PAR_CHUNKS : 0) + dynamic_start) * 8u;
+    if (!ps->ctx_size) ps->ctx_size = 8;
 
     /* ---- Call site: ctx on the caller's stack ---- */
     uint32_t ctx_off = (s_cur_core->local_mem_bytes + 15u) & ~15u;
@@ -864,18 +854,17 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         int li = cf_synth_find_local(rc->name);
         if (li < 0) return false;
         LocalVar *lv = &s_locals[li];
-        uint8_t mk = par_mem_kind(rc->type);
-        uint8_t fl = (mk == MEM_F64) ? FLAG_FLOAT : 0;
-        uint16_t acc = emit_node(OP_MEM_LD, fl | FLAG_PURE, MEM_AUX(mk, 0), ctxp, WIRE_NONE, WIRE_NONE,
+        uint8_t mk = type_to_mem_kind(rc->type);
+        uint16_t acc = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(mk, 0), ctxp, WIRE_NONE, WIRE_NONE,
                                  (int32_t)(ps->ncaps * 8u));
         for (uint32_t c = 1; c < CF_PAR_CHUNKS; c++) {
-            uint16_t part = emit_node(OP_MEM_LD, fl | FLAG_PURE, MEM_AUX(mk, 0), ctxp, WIRE_NONE, WIRE_NONE,
+            uint16_t part = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(mk, 0), ctxp, WIRE_NONE, WIRE_NONE,
                                       (int32_t)(ps->ncaps * 8u + c * 8u));
-            acc = emit_node(ps->red_op, FLAG_PURE | (fl ? FLAG_FLOAT : 0), 0, acc, part, WIRE_NONE, 0);
+            acc = par_binary(ps->red_op, acc, part);
         }
         uint16_t prev = read_flop(lv->slot);
-        uint16_t sum  = emit_node(ps->red_op, FLAG_PURE | (fl ? FLAG_FLOAT : 0), 0, prev, acc, WIRE_NONE, 0);
-        write_flop(lv->slot, coerce_wire(sum, make_type(fl ? TY_F64 : TY_I64), lv->type));
+        uint16_t sum  = par_binary(ps->red_op, prev, acc);
+        write_flop(lv->slot, coerce_wire(sum, make_type(TY_I64), lv->type));
     }
 
     s_par_site_count++;
@@ -1116,7 +1105,7 @@ static void synth_parallel_sites(void) {
                                                                          : make_type(TY_I64), c->type));
                 continue;
             }
-            uint8_t mk = par_mem_kind(c->type);
+            uint8_t mk = type_to_mem_kind(c->type);
             uint8_t fl = (mk == MEM_F64) ? (FLAG_FLOAT | FLAG_PURE) : FLAG_PURE;
             uint16_t v = emit_node(OP_MEM_LD, fl, MEM_AUX(mk, 0), read_flop(ctx_slot),
                                    WIRE_NONE, WIRE_NONE, (int32_t)c->ctx_off);
@@ -1188,26 +1177,13 @@ static void synth_parallel_sites(void) {
         emit_cond_branch(OP_BRNZ, c2, lbl_top);
         emit_label(lbl_end);
 
-        /* Write this chunk's reduction partial (or zero) into ctx->partial[chunk]. */
-        uint32_t part_off = ps->ncaps * 8u;
-        {
-            uint16_t cw = read_flop(0);
-            uint16_t st; CType st_ty;
-            if (ps->red_cap >= 0) {
-                ParCap *rc = &ps->caps[ps->red_cap];
-                int li = cf_synth_find_local(rc->name);
-                st = read_flop(s_locals[li].slot);
-                st_ty = rc->type;
-            } else {
-                st = emit_const_int(0);
-                st_ty = make_type(TY_I64);
-            }
-            uint8_t mk = par_mem_kind(st_ty);
-            uint8_t fl = (mk == MEM_F64) ? FLAG_FLOAT : 0;
-            uint16_t offs = emit_node(OP_MUL, FLAG_PURE, 0, cw, emit_const_int(8), WIRE_NONE, 0);
-            uint16_t addr = emit_node(OP_ADD, FLAG_PURE, 0, read_flop(ctx_slot), offs, WIRE_NONE, 0);
+        if (ps->red_cap >= 0) {
+            ParCap *rc = &ps->caps[ps->red_cap];
+            uint16_t st = read_flop(rc->slot);
+            uint16_t off = par_binary(OP_MUL, read_flop(0), emit_const_int(8));
+            uint16_t addr = par_binary(OP_ADD, read_flop(ctx_slot), off);
             flush_dirty_flops();
-            emit_node(OP_MEM_ST, fl, MEM_AUX(mk, 0), addr, WIRE_NONE, st, (int32_t)part_off);
+            par_ctx_store(addr, ps->ncaps * 8u, rc->type, st);
         }
         flush_and_invalidate_flops();
         emit_node(OP_RET, FLAG_PURE, 0, emit_const_int(0), WIRE_NONE, WIRE_NONE, 0);

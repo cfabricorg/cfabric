@@ -386,6 +386,9 @@ int main(void) {
                    'int main(void){f(out,src,q,5);printf("%d%d%d%d%d",out[0],out[1],out[2],'
                    'out[3],out[4]);return 0;}', '11344', verdict)
 
+    check_loop('int main(void){long s=0;for(int y=1;y<=64;y++){for(int x=1;x<=64;x++)'
+               's+=x+y;}printf("%ld",s);return 0;}', '266240', 'too little work')
+
     test_alias_dispatch()
 
     # 6. Spatial unroll (--par-unroll=N): N independent lanes in one pass, plus a
