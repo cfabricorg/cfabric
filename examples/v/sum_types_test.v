@@ -200,3 +200,32 @@ fn test_return_nested_sum_reference() {
 	}
 	assert false
 }
+
+struct Preferences {
+	name string
+	size int
+}
+
+struct Panel {
+	Preferences = Preferences{name: 'standard', size: 5}
+}
+
+struct Custom {
+	name string
+}
+
+type Style = Custom | int
+
+struct Window {
+	style Style = Custom{name: 'plain'}
+}
+
+fn test_embedded_and_sum_field_defaults() {
+	panel := Panel{name: 'changed'}
+	assert panel.name == 'changed' && panel.size == 5
+	assert Panel{}.name == 'standard'
+	assert Panel{Preferences: Preferences{size: 3}}.name == ''
+	window := Window{}
+	assert (window.style as Custom).name == 'plain'
+	assert Window{style: 3}.style as int == 3
+}

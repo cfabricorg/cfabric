@@ -4529,6 +4529,7 @@ static VValue default_value(VParser *p, VType type) {
 
 static uint32_t literal_field_size(const VField *field) {
     if (field->shared) return 8;
+    if (field->sized_string) return 16;
     if (record_type(field->type)) return record_of(field->type)->size;
     if (field->array_binding) return V_ARRAY_HEADER;
     if (field->inline_array) {
@@ -4567,7 +4568,24 @@ static void complete_record_literal(VParser *p, const VRecord *record, VValue re
         check_omitted_field(record, field, references && !translated_file(p), at);
         if (field->embedded) {
             VValue nested = record_at(p, result, field->type, field->offset);
-            complete_record_literal(p, record_of(field->type), nested, first, address, references, at);
+            if (!field->default_expression) {
+                complete_record_literal(p, record_of(field->type), nested, first, address, references, at);
+                continue;
+            }
+            /* Preserve promoted overrides, including those several embeds deep.
+             * The default expression can refer to an existing value, so patch a copy. */
+            VValue defaults = initialize_field_default(p, record, field);
+            VValue merged = snapshot_record(p, defaults);
+            uint32_t size = record_of(field->type)->size;
+            for (size_t j = first; j < literal_fields.count; j++) {
+                VLiteralField entry = literal_fields.data[j];
+                if (entry.offset < address || entry.offset >= address + size) continue;
+                uint32_t relative = entry.offset - address;
+                VValue from = record_at(p, nested, VT_POINTER, relative);
+                VValue to = record_at(p, merged, VT_POINTER, relative);
+                copy_bytes(p, to, from, entry.size);
+            }
+            copy_record(p, nested, merged);
         } else {
             if (!field->default_expression) check_required_fields(p, field->type, SIZE_MAX, references, at);
             initialize_field(p, record, result, field);
@@ -13780,7 +13798,8 @@ static void layout_fields(VParser *p, VRecord *record) {
         bool array_field = kind(p) == '[' && v_skip_group(&bracket, '[') &&
             !bracket.newline_before && type_starts(bracket.token.kind);
         bool embedded = kind(p) == '.' || (isupper((unsigned char)field.text.ptr[0]) &&
-            (line(p) != field.line || kind(p) == '}' || kind(p) == ';' || (kind(p) == '[' && !array_field)));
+            (line(p) != field.line || kind(p) == '}' || kind(p) == ';' || kind(p) == '=' ||
+             (kind(p) == '[' && !array_field)));
         if (embedded) p->lex = start;
         bool shared = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("shared"));
         if (shared) v_advance(&p->lex);
@@ -13839,7 +13858,11 @@ static void layout_fields(VParser *p, VRecord *record) {
                 if (nested) {
                     VLexer start = p->lex;
                     VType literal = parse_type(p);
-                    if (nested->is_sum || (literal != type && !(nested->is_interface && record_type(literal))) || kind(p) != '{')
+                    if (nested->is_sum) layout_record(p, nested);
+                    bool accepted = nested->is_sum
+                        ? sum_variant_index(nested, literal, (CfStr){0}) >= 0
+                        : literal == type || (nested->is_interface && record_type(literal));
+                    if (!accepted || kind(p) != '{')
                         cf_die(field.line, "V: expected a '%s' literal as a struct field default", nested->name);
                     save_field_default(&member, literal == type ? p->lex : start);
                     skip_block(&p->lex);

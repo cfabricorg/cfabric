@@ -358,7 +358,11 @@ individual fields while preserving borrowed array storage.
 Mutable map parameters can update values through `for key, mut value in map`
 and replace the whole map. Replacement data belongs to the destination's
 function scope. Returning a map makes a copy in the caller's scope.
-Anonymous embedded structs promote their fields. The built-in empty `Error`
+Anonymous embedded structs promote their fields. Explicit promoted fields
+override only their part of an embedded default, including nested defaults.
+A sum field can use a concrete variant literal as its default. Field defaults
+can also call a static method on an imported type.
+The built-in empty `Error`
 struct can be embedded and provides default `msg()` and `code()` methods.
 Fields declared in a `mut` section can be updated through those borrows.
 Named scalar, array, and struct types support explicit conversions and methods.

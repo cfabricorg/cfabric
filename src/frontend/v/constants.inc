@@ -24,6 +24,12 @@ static bool defer_named_field_default(VParser *p, VField *field, bool allow_refe
         if (after.token.kind != V_NAME) return false;
         v_advance(&after);
     }
+    if (qualified && after.token.kind == '.') {
+        v_advance(&after);
+        if (after.token.kind != V_NAME) return false;
+        v_advance(&after);
+        if (after.token.kind != '(') return false;
+    }
     if (after.token.kind == '(') {
         if (!qualified && (constant_cast_type(start.token) || cf_str_eq(start.token.text, CF_STR_LIT("sizeof"))))
             return false;
