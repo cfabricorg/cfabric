@@ -408,6 +408,40 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                        (int)fi->name_len, fi->name);
             }
             fi->index = fid;
+            if (sid >= 0 && (size_t)sid < ctx->mod->struct_count &&
+                fi->value->kind == RS_EXPR_VAR &&
+                fi->value->u.var.len == 4 &&
+                memcmp(fi->value->u.var.name, "None", 4) == 0) {
+                const RsStructField *sf = &ctx->mod->structs[sid].fields[fid];
+                if (sf->type == RS_TY_ENUM && sf->struct_id >= 0 &&
+                    (size_t)sf->struct_id < ctx->mod->enum_count) {
+                    const RsEnumDef *ed = &ctx->mod->enums[sf->struct_id];
+                    if (rs_find_enum_variant(ed, "None", 4) >= 0) {
+                        fi->value->kind = RS_EXPR_PATH;
+                        fi->value->u.path.type_name = ed->name;
+                        fi->value->u.path.type_len = ed->name_len;
+                        fi->value->u.path.member = "None";
+                        fi->value->u.path.member_len = 4;
+                        fi->value->u.path.is_call = false;
+                        fi->value->type = RS_TY_ENUM;
+                        fi->value->struct_id = sf->struct_id;
+                        continue;
+                    }
+                }
+            }
+            if (sid >= 0 && (size_t)sid < ctx->mod->struct_count &&
+                fi->value->kind == RS_EXPR_VAR &&
+                fi->value->u.var.len == 11 &&
+                memcmp(fi->value->u.var.name, "PhantomData", 11) == 0) {
+                const RsStructField *sf = &ctx->mod->structs[sid].fields[fid];
+                fi->value->kind = RS_EXPR_STRUCT_LIT;
+                fi->value->u.struct_lit.struct_id = sf->struct_id;
+                fi->value->u.struct_lit.field_count = 0;
+                fi->value->u.struct_lit.fields = NULL;
+                fi->value->type = sf->type;
+                fi->value->struct_id = sf->struct_id;
+                continue;
+            }
             check_expr(ctx, fi->value);
         }
         e->type = RS_TY_STRUCT;

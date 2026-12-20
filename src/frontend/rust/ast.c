@@ -228,6 +228,7 @@ RsTypeKind rs_parse_type_name(const char *s, size_t len) {
     if (len == 4 && memcmp(s, "i128", 4) == 0) return RS_TY_I128;
     if (len == 4 && memcmp(s, "u128", 4) == 0) return RS_TY_U128;
     if (len == 4 && memcmp(s, "bool", 4) == 0) return RS_TY_BOOL;
+    if (len == 4 && memcmp(s, "char", 4) == 0) return RS_TY_U32;
     if (len == 5 && memcmp(s, "isize", 5) == 0) return RS_TY_ISIZE;
     if (len == 5 && memcmp(s, "usize", 5) == 0) return RS_TY_USIZE;
     return RS_TY_INFER;
