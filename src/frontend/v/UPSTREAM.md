@@ -18,6 +18,8 @@ from individual runs.
 
 ### ARM64 panics while compiling a channel print
 
+Proposed fix [vlang/v#35312](https://github.com/vlang/v/pull/35312).
+
 The ARM64 compiler exits with status 1 during SSA generation. It reports
 ``unknown function `v_chan_str``. Clang and CFabric both print the channel
 with capacity 2 and `closed: true`.
@@ -33,6 +35,8 @@ fn main() {
 ```
 
 ### ARM64 loses a mutation through an embedded interface receiver
+
+Proposed fix [vlang/v#35311](https://github.com/vlang/v/pull/35311).
 
 The interface method increments the second embedded field. Clang and
 CFabric print `7` and `1`. ARM64 prints `7` and `0`, leaving the original
