@@ -1782,6 +1782,29 @@ def test_macro_rules_nested_parens():
     )
 
 
+def test_contextual_bare_option_result_variants():
+    run_rs("""
+        fn maybe(flag: bool) -> Option<i32> {
+            if flag { Some(7) } else { None }
+        }
+        fn result(flag: bool) -> Result<i32, i32> {
+            match flag { true => Ok(3), false => Err(4) }
+        }
+        fn take(o: Option<i32>) -> i32 {
+            if let Option::<i32>::Some(v) = o { v } else { 0 }
+        }
+        fn main() -> i32 {
+            let x: Option<i32> = if true { Some(2) } else { None };
+            let y: Option<i32> = None;
+            let z = maybe(true);
+            println!("{} {} {} {} {}", take(if true { Some(5) } else { None }),
+                take(x), take(y), match z { Some(v) => v, None => 0 },
+                match result(true) { Ok(v) => v, Err(e) => e });
+            0
+        }
+    """, expect_out="5 2 0 7 3")
+
+
 def test_if_let_and_while_let_nested_struct_patterns():
     run_rs("""
         struct KeyEvent { code: i32, kind: i32, modifiers: i32 }
@@ -2867,6 +2890,7 @@ def main():
     test_array_trait_impl_parse()
     test_macro_rules_nested_parens()
     test_derive_default_and_default_expr()
+    test_contextual_bare_option_result_variants()
     test_if_let_and_while_let_nested_struct_patterns()
     test_concat_and_repetition_macro_rules()
     test_struct_enum_variants_and_patterns()
