@@ -596,6 +596,7 @@ typedef struct {
     size_t param_count;
     RsTypeKind ret_type;
     int ret_struct_id;
+    bool has_default_body;
     RsSpan span;
 } RsTraitMethodSig;
 

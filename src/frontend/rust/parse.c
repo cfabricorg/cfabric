@@ -4116,7 +4116,9 @@ static void parse_trait(RsParser *p) {
         }
         s_active_tps = saved_tps;
         s_active_tp_count = saved_tp_count;
+        bool has_default_body = false;
         if (cur(p)->kind == RS_TOK_LBRACE) {
+            has_default_body = true;
             int depth = 1;
             advance(p);
             while (depth > 0 && cur(p)->kind != RS_TOK_EOF) {
@@ -4133,6 +4135,7 @@ static void parse_trait(RsParser *p) {
             .param_count = pcount,
             .ret_type = rty,
             .ret_struct_id = rsid,
+            .has_default_body = has_default_body,
             .span = fn_tok.span
         };
     }

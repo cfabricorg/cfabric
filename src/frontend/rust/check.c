@@ -1695,6 +1695,8 @@ void rs_check_module(RsModule *mod) {
             (ti->trait_len == 8 && memcmp(ti->trait_name, "DerefMut", 8) == 0) ||
             (ti->trait_len == 5 && memcmp(ti->trait_name, "Clone", 5) == 0) ||
             (ti->trait_len == 4 && memcmp(ti->trait_name, "Copy", 4) == 0) ||
+            (ti->trait_len == 4 && memcmp(ti->trait_name, "Send", 4) == 0) ||
+            (ti->trait_len == 4 && memcmp(ti->trait_name, "Sync", 4) == 0) ||
             (ti->trait_len == 5 && memcmp(ti->trait_name, "Index", 5) == 0) ||
             (ti->trait_len == 8 && memcmp(ti->trait_name, "IndexMut", 8) == 0))
             continue;
@@ -1716,6 +1718,7 @@ void rs_check_module(RsModule *mod) {
             memcpy(mangled + tlen + 2, sig->name, mlen);
             const RsFn *fn = find_fn(mod, mangled, tlen + 2 + mlen);
             if (!fn) {
+                if (sig->has_default_body) continue;
                 cf_micro_diag_error_at(ti->span.line, ti->span.col,
                                        "impl '%.*s' for '%.*s' is missing method '%.*s'",
                                        (int)ti->trait_len, ti->trait_name,
