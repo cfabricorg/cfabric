@@ -214,7 +214,12 @@ static bool has_mutable_parameters(VParameterMask mask) {
 }
 
 typedef struct {
+    uint32_t start, count;
+} VMemberAttributes;
+
+typedef struct {
     CfStr name, owner;
+    VMemberAttributes attributes;
     VLexer body;
     const char *expression_end;
     uint16_t file, generic, bindings;
@@ -269,10 +274,6 @@ typedef union {
     double real;
     uint32_t string;
 } VScalar;
-
-typedef struct {
-    uint32_t start, count;
-} VMemberAttributes;
 
 typedef struct {
     CfStr name;
@@ -2862,6 +2863,8 @@ static VValue comptime_field_value(VParser *p, VToken name);
 static VValue comptime_variant_value(VParser *p, VToken name);
 static VStaticValue comptime_local_value(const VParser *p, CfStr name);
 static VValue raw_string_literal(VParser *p, int at);
+static VToken reflected_method_selector(const VParser *p, VToken token);
+static void specialize_reflected_methods(VParser *p, VType type);
 static VToken reflected_selector(const VParser *p, VLexer *lex, const VField **declared);
 static VToken field_selector(VParser *p, const char *what, const VField **declared);
 static bool if_control(VParser *p, VJoin *join);
@@ -7372,6 +7375,12 @@ static VValue variable_address(VParser *p, int at) {
         VValue value = local_value(p, local);
         if (scalar_pointer_target(value.type) && take(p, '[')) return scalar_pointer_index(p, value, at);
         bool indexed = kind(p) == '[';
+        VType array = array_pointer_target(value.type);
+        if (indexed && array) {
+            if (!p->unsafe) cf_die(at, "V: indexing an array pointer requires unsafe");
+            guard_or_panic(p, value.wire, "nil array reference");
+            value.type = array;
+        }
         bool fixed_argument = indexed && p->pointer_argument_depth == p->depth && array_type(value.type) &&
                               array_of(value.type).length;
         bool short_argument = p->short_record_argument && p->pointer_argument_depth == p->depth &&
@@ -7894,7 +7903,10 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         }
         v_advance(&p->lex);
         const VField *reflected = NULL;
-        VToken member = field_selector(p, "a member name", &reflected);
+        VToken member = reflected_method_selector(p, token(p));
+        bool reflected_call = member.kind != 0;
+        if (reflected_call) v_advance(&p->lex);
+        else member = field_selector(p, "a member name", &reflected);
         value = narrow_option_member(p, value);
         value = narrow_variant_value(p, value, member.line);
         VType receiver_type = value.type;
@@ -8283,8 +8295,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 if (method >= 0) value.type = functions[method].receiver;
             }
             if (method < 0) method = find_method(p, value, member, true);
-            /* A reference can call a mutable method without rebinding the reference. */
-            if (record_type(target)) value.writable = true;
+            /* V also permits a reflected call to a mutable method on a value receiver. */
+            if (record_type(target) || reflected_call) value.writable = true;
             value = parse_function_args(p, method, &value);
             if (functions[method].inactive) g_cf.node_count = first_operand;
         } else if (array_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("flags"))) {
@@ -9399,6 +9411,8 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
     /* Resolve the type without evaluating any index expressions. */
     while (path->token.kind == '.' || path->token.kind == '[') {
         if (path->token.kind == '[') {
+            VType array = array_pointer_target(type);
+            if (read && array) type = array;
             VType map = map_pointer_target(type);
             if (map) type = map;
             if (map_type(type)) {

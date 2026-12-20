@@ -2,6 +2,7 @@ struct VComptimeField {
     const VComptimeField *outer;
     CfStr name;
     const VField *field;
+    const VFunction *method;
     bool variant;
     VType enum_type;
     VEnumMember enum_member;
@@ -132,6 +133,12 @@ static VValue comptime_variant_value(VParser *p, VToken name) {
     return value;
 }
 
+static VMemberAttributes binding_attributes(const VComptimeField *binding) {
+    if (binding->method) return binding->method->attributes;
+    if (binding->enum_type) return binding->enum_member.attributes;
+    return binding->field->attributes;
+}
+
 static VValue comptime_field_value(VParser *p, VToken name) {
     const VComptimeField *binding = find_comptime_binding(p, name.text);
     if (!binding) return (VValue){0};
@@ -140,14 +147,19 @@ static VValue comptime_field_value(VParser *p, VToken name) {
     expect(p, '.', "'.' before compile-time field property");
     VToken member = expect(p, V_NAME, "a compile-time field property");
     if (cf_str_eq(member.text, CF_STR_LIT("attributes")))
-        return typed_attributes(p, binding->enum_type ? binding->enum_member.attributes : binding->field->attributes, member.line);
+        return typed_attributes(p, binding_attributes(binding), member.line);
+    if (cf_str_eq(member.text, CF_STR_LIT("attrs")))
+        return comptime_member_attributes(p, binding_attributes(binding), member.line);
+    if (binding->method) {
+        if (cf_str_eq(member.text, CF_STR_LIT("name")))
+            return literal(p, v_store_string_text(binding->method->name, member.line));
+        cf_die(member.line, "V: unsupported compile-time method property '%.*s'", CF_STR_FMT(member.text));
+    }
     if (binding->enum_type) {
         if (cf_str_eq(member.text, CF_STR_LIT("value")))
             return constant(p, binding->enum_type, binding->enum_member.value);
         if (cf_str_eq(member.text, CF_STR_LIT("name")))
             return literal(p, v_store_string_text(binding->enum_member.name, member.line));
-        if (cf_str_eq(member.text, CF_STR_LIT("attrs")))
-            return comptime_member_attributes(p, binding->enum_member.attributes, member.line);
         cf_die(member.line, "V: unsupported compile-time enum property '%.*s'", CF_STR_FMT(member.text));
     }
     const VField *field = binding->field;
@@ -159,11 +171,18 @@ static VValue comptime_field_value(VParser *p, VToken name) {
         return type_name_value(p, field->type, member.line);
     if (cf_str_eq(member.text, CF_STR_LIT("name")))
         return literal(p, v_store_string_text(field->name, member.line));
-    if (cf_str_eq(member.text, CF_STR_LIT("attrs")))
-        return comptime_member_attributes(p, field->attributes, member.line);
     int flag = comptime_field_flag(field, member.text);
     if (flag >= 0) return constant(p, VT_BOOL, flag);
     cf_die(member.line, "V: unsupported compile-time field property '%.*s'", CF_STR_FMT(member.text));
+}
+
+static VToken reflected_method_selector(const VParser *p, VToken token) {
+    if (token.kind != '$' || !cf_str_eq(token.text, CF_STR_LIT("$method"))) return (VToken){0};
+    for (const VComptimeField *binding = p->comptime_field; binding; binding = binding->outer) {
+        if (!binding->method) continue;
+        return (VToken){binding->method->name, V_NAME, token.line};
+    }
+    cf_die(token.line, "V: $method requires a compile-time method loop");
 }
 
 static VToken reflected_selector(const VParser *p, VLexer *lex, const VField **declared) {
@@ -325,13 +344,27 @@ static VType comptime_type_property(VType type, VToken member) {
 }
 
 static bool comptime_type_condition(VParser *p, VToken subject) {
-    const VField *field = find_comptime_field(p, subject.text);
+    const VComptimeField *binding = find_comptime_binding(p, subject.text);
+    const VField *field = binding ? binding->field : NULL;
     VType type;
     if (cf_str_eq(subject.text, CF_STR_LIT("typeof")) && take(p, '[')) {
         type = parse_type(p);
         expect(p, ']', "']' after typeof type");
         expect(p, '(', "'(' after typeof type");
         expect(p, ')', "')' after typeof type");
+    } else if (binding && binding->method) {
+        expect(p, '.', "'.' before compile-time method property");
+        VToken member = expect(p, V_NAME, "a compile-time method property");
+        if (cf_str_eq(member.text, CF_STR_LIT("name"))) {
+            bool equal = take(p, V_EQ);
+            if (!equal) expect(p, V_NE, "'==' or '!=' after method name");
+            VToken text = expect(p, V_STRING, "a method name");
+            uint32_t offset = store_v_literal(text);
+            return equal == cf_str_eq(binding->method->name, cf_str_cstr(g_cf.str_pool + offset));
+        }
+        if (!cf_str_eq(member.text, CF_STR_LIT("return_type")))
+            cf_die(member.line, "V: unsupported compile-time method property '%.*s'", CF_STR_FMT(member.text));
+        type = binding->method->result;
     } else if (field) {
         expect(p, '.', "'.' before compile-time field property");
         VToken member = expect(p, V_NAME, "a compile-time field property");
@@ -422,28 +455,38 @@ static bool comptime_field_loop(VParser *p) {
     expect(p, V_IN, "'in' after compile-time loop variable");
     const VComptimeField *parent = kind(p) == V_NAME ? find_comptime_binding(p, token(p).text) : NULL;
     VType type = VT_VOID;
+    int local = kind(p) == V_NAME && peek(p) == '.' ? find_local(p, token(p).text) : -1;
     if (parent) v_advance(&p->lex);
-    else type = comptime_base_type(parse_type(p));
+    else if (local >= 0) {
+        type = method_receiver_type(p->locals[local].type);
+        v_advance(&p->lex);
+    } else type = parse_type(p);
     expect(p, '.', "'.' before compile-time collection");
     VToken member = expect(p, V_NAME, "a compile-time collection");
+    bool methods = cf_str_eq(member.text, CF_STR_LIT("methods"));
+    if (!methods) type = comptime_base_type(type);
     bool values = cf_str_eq(member.text, CF_STR_LIT("values"));
     bool attributes = cf_str_eq(member.text, CF_STR_LIT("attributes"));
     bool variants = cf_str_eq(member.text, CF_STR_LIT("variants"));
-    if (!values && !attributes && !variants && !cf_str_eq(member.text, CF_STR_LIT("fields")))
+    if (!methods && !values && !attributes && !variants && !cf_str_eq(member.text, CF_STR_LIT("fields")))
         cf_die(member.line, "V: unsupported compile-time collection '%.*s'", CF_STR_FMT(member.text));
     if (kind(p) != '{') cf_die(line(p), "V: expected a compile-time loop body");
     VLexer body = p->lex, after = body;
     skip_block(&after);
-    const VRecord *record = !values && !attributes && comptime_struct_type(type) ? record_of(type) : NULL;
+    const VRecord *record = !methods && !values && !attributes && comptime_struct_type(type) ? record_of(type) : NULL;
     if (variants) record = sum_type(type) ? record_of(type) : NULL;
     const VNamedType *enumeration = values || attributes ? enum_definition(type) : NULL;
     size_t first = 0, count = record ? record->field_count : 0;
     if (parent) {
-        if (!attributes || (!parent->field && !parent->enum_type))
-            cf_die(member.line, "V: expected field or enum value attributes");
-        VMemberAttributes metadata = parent->enum_type ? parent->enum_member.attributes : parent->field->attributes;
+        if (!attributes || (!parent->field && !parent->enum_type && !parent->method))
+            cf_die(member.line, "V: expected field, method or enum value attributes");
+        VMemberAttributes metadata = binding_attributes(parent);
         first = metadata.start;
         count = metadata.count;
+    } else if (methods) {
+        type = method_receiver_type(type);
+        specialize_reflected_methods(p, type);
+        count = g_cf.core_count;
     } else if (attributes && record_type(type)) {
         VMemberAttributes metadata = record_of(type)->attributes;
         first = metadata.start;
@@ -461,7 +504,12 @@ static bool comptime_field_loop(VParser *p) {
     uint16_t first_slot = p->core->num_locals;
     bool terminates = false;
     for (size_t i = 0; i < count && !terminates; i++) {
-        if (record) binding.field = &record->fields[i];
+        if (methods) {
+            const VFunction *method = &functions[i];
+            if (!method->receiver || method->inactive || method->sized_params ||
+                (method->receiver != type && method->receiver != underlying(type))) continue;
+            binding.method = method;
+        } else if (record) binding.field = &record->fields[i];
         else if (attributes) binding.attribute = field_attributes.data[first + i];
         else binding.enum_member = enum_members.data[first + i];
         p->lex = body;

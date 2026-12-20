@@ -456,6 +456,11 @@ preserving enum types. The `.pointee_type` property removes one pointer
 level in compile-time type tests and matches.
 Type-based `$match` accepts a generic type, a variable's type, or a reflected
 field type. It compiles the first matching arm and can yield a value.
+Compile-time loops over `T.methods` expose method names and attributes.
+A loop can select methods by name or return type with `$if` and invoke
+the current method with `value.$method()`. Generic calls can infer their
+argument type from a reflected call. Method parameters and runtime
+dispatch by arity still need support.
 Compile-time loops over generic or concrete struct fields expose field
 names, types, attributes, and embedding.
 `value.$(field.name)` reads or updates the corresponding member.

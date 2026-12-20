@@ -16,6 +16,31 @@ The test paths below are relative to `vlib/v/tests`. Each example was
 checked with both V backends and CFabric. Variable results are examples
 from individual runs.
 
+### Subtracting two references with an overloaded operator
+
+Both V backends reject the following program at `.value` with
+`` `int` has no property `value` ``. V treats the difference between two
+references as an integer. CFabric selects the overloaded subtraction
+method and prints `5`. This is a compatibility difference in CFabric.
+The upstream `structs/operator_overloading_with_reference_operands_test.v`
+covers addition on references, where the compilers agree.
+
+```v
+struct Distance {
+	value int
+}
+
+fn (a &Distance) - (b &Distance) Distance {
+	return Distance{a.value - b.value}
+}
+
+fn main() {
+	a := &Distance{9}
+	b := &Distance{4}
+	println((a - b).value)
+}
+```
+
 ### ARM64 panics while compiling a channel print
 
 Proposed fix [vlang/v#35312](https://github.com/vlang/v/pull/35312).

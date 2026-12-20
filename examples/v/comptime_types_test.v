@@ -130,3 +130,52 @@ fn test_comptime_type_membership() {
 	assert classify_member('abc')
 	assert !classify_member(1)
 }
+
+struct Router {}
+
+@['GET']
+fn (r Router) index() string {
+	return 'index'
+}
+
+fn (r Router) count() int {
+	return 42
+}
+
+fn wrap[T](value T) T {
+	return value
+}
+
+fn routes[T](r T) []string {
+	mut names := []string{}
+	$for m in T.methods {
+		$if m.return_type is string {
+			if 'GET' in m.attrs {
+				names << wrap(r.$method())
+			}
+		}
+		$if m.name == 'count' {
+			assert r.$method() == 42
+		}
+	}
+	return names
+}
+
+fn test_reflected_method_calls() {
+	assert routes(Router{}) == ['index']
+}
+
+struct Settings {
+	limit int
+}
+
+fn test_reflect_local_fields() {
+	settings := Settings{12}
+	mut count := 0
+	$for field in settings.fields {
+		assert field.name == 'limit'
+		assert settings.$(field.name) == 12
+		count++
+	}
+	assert count == 1
+}

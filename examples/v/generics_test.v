@@ -682,3 +682,15 @@ fn test_inference_through_lambda_and_channel() {
 	number := infer_channel_element(channel)
 	assert read_scalar_reference(number) == 11
 }
+
+fn check_elements[T](items &T) {
+	unsafe {
+		assert type_description(&items[0]) == '&int'
+	}
+}
+
+fn test_infer_pointer_arguments() {
+	items := [7, 9]!
+	check_elements(&items)
+	assert type_description(&&&int(unsafe { nil })) == '&&&int'
+}

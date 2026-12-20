@@ -358,6 +358,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     if (is_main) g_cf.main_core_id = (int32_t)id;
     if (kind(p) != '{') cf_die(line(p), "V: expected a function body");
     function.name = name.text;
+    function.attributes = attrs.metadata;
     function.body = p->lex;
     function.result = result;
     function.param_count = count;
@@ -690,6 +691,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
     if (argument->token.kind == '.') {
         v_advance(argument);
         VToken member = argument->token;
+        if (member.kind == '$') member = reflected_method_selector(p, member);
         v_advance(argument);
         int module;
         VType receiver = VT_VOID;
@@ -906,7 +908,7 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     }
     case '[': return (VNumericOperand){.type = inference_array_literal(p, start, argument, depth)};
     case '{': return (VNumericOperand){.type = inference_map_literal(p, start, argument, depth)};
-    case '?': return (VNumericOperand){.type = inference_typed_literal(p, start, argument)};
+    case V_AND: case '?': return (VNumericOperand){.type = inference_typed_literal(p, start, argument)};
     case V_NAME: {
         if (argument->token.kind == '[' && !local_or_global_type(p, value) &&
             (cf_str_eq(value.text, CF_STR_LIT("map")) || unqualified_generic_record(p, value.text) >= 0))
@@ -1260,6 +1262,17 @@ static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, 
     if (generic->receiver_params != generic->type_params.count ||
         (!generic->public && module != current_module(p))) return -1;
     return specialize_function(p, module, (VToken){name, V_NAME, line(p)}, receiver, false);
+}
+
+static void specialize_reflected_methods(VParser *p, VType type) {
+    if (!record_type(type) || !record_of(type)->generic) return;
+    const VRecord *record = record_of(type);
+    CfStr name = generic_records.data[record->generic - 1].name;
+    for (size_t i = 0; i < generic_functions.count; i++) {
+        const VGenericFunction *generic = &generic_functions.data[i];
+        if (generic->module == record->module && cf_str_eq(generic->receiver, name))
+            specialize_interface_method(p, record->module, generic->name, type);
+    }
 }
 
 static bool bind_receiver_types(VType receiver, const VGenericFunction *generic, VTypeBindings *bindings) {
