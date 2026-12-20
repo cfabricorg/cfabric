@@ -174,3 +174,29 @@ fn test_match_mut_updates_payload() {
 	}
 	assert (value as int) == 7
 }
+
+struct Leaf {
+	id int
+}
+
+struct Branch {
+	child &Tree
+}
+
+type Tree = Branch | Leaf
+
+fn make_tree(id int) &Tree {
+	return &Tree(Branch{child: &Tree(Leaf{id})})
+}
+
+fn test_return_nested_sum_reference() {
+	root := make_tree(42)
+	if root is Branch {
+		leaf := root.child
+		if leaf is Leaf {
+			assert leaf.id == 42
+			return
+		}
+	}
+	assert false
+}

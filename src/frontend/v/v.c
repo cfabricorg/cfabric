@@ -8543,7 +8543,13 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
             return value;
         }
     }
-    if (alias_type(target) && record_type(target) && underlying(target) == underlying(value.type)) {
+    if (sum_type(target) && value.type != reference && value.type != VT_NIL) {
+        layout_record(p, record_of(target));
+        if (sum_variant_index(record_of(target), value.type, value.numeric_spelling) >= 0)
+            value = pack_sum(p, target, value, at);
+    }
+    if ((alias_type(target) || sum_type(target)) && record_type(target) &&
+        underlying(target) == underlying(value.type)) {
         VValue storage = retain_record_storage(p, value, at);
         storage.type = reference;
         return storage;

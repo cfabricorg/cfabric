@@ -425,7 +425,9 @@ Interface equality compares concrete type tags first, then compares values
 of the same type. This also applies to array equality and searches.
 Sum types store a tag and the active variant inline. A variant converts to
 its sum type at a typed parameter, field, or return, or through an explicit
-conversion such as `SeparatorOptions(',')`. A `match` on a local sum value
+conversion such as `SeparatorOptions(',')`. An explicit `&Tree(Leaf{42})`
+keeps the tagged value alive after the constructing function returns.
+A `match` on a local sum value
 narrows that local in single-variant arms. Construction and matching require
 variant types that the frontend can distinguish, such as `string | Separator`.
 `is` and `!is` narrow a checked sum value in guarded branches. `as` checks
