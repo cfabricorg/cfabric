@@ -157,11 +157,13 @@ CFPKG_TARGET    := cfpkg
 CFPKG_CFLAGS    ?= -O2 -Wall -Wextra -Werror -std=c99 -Itools/cfpkg
 CFPKG_SRCS      := tools/cfpkg/main.c tools/cfpkg/commands.c \
                    tools/cfpkg/manifest.c tools/cfpkg/source.c \
+                   tools/cfpkg/archive.c \
                    tools/cfpkg/util.c tools/cfpkg/sha256.c tools/cfpkg/toml.c \
                    tools/cfpkg/provider.c tools/cfpkg/provider_rust.c \
                    tools/cfpkg/import_cargo.c
 CFPKG_HEADERS   := tools/cfpkg/cfpkg.h tools/cfpkg/commands.h \
                    tools/cfpkg/manifest.h tools/cfpkg/source.h \
+                   tools/cfpkg/archive.h \
                    tools/cfpkg/util.h tools/cfpkg/sha256.h tools/cfpkg/toml.h \
                    tools/cfpkg/provider.h tools/cfpkg/provider_rust.h \
                    tools/cfpkg/import_cargo.h

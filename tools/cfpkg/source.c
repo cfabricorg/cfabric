@@ -2,6 +2,7 @@
 
 #include "source.h"
 
+#include "archive.h"
 #include "sha256.h"
 #include "toml.h"
 #include "util.h"
@@ -677,6 +678,185 @@ static char *env_or_null(const char *name) {
     return v && v[0] ? src_dup_str(v) : NULL;
 }
 
+typedef struct {
+    char *path;
+    char *version;
+} ArchiveCandidate;
+
+static void consider_archive_candidate(ArchiveCandidate *best,
+                                       const char *path, const char *pkg_name,
+                                       const char *req) {
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    size_t base_len = strlen(base);
+    if (base_len <= 6 || strcmp(base + base_len - 6, ".crate") != 0) return;
+    size_t stem_len = base_len - 6;
+    size_t pkg_len = strlen(pkg_name);
+    if (stem_len <= pkg_len + 1) return;
+    if (memcmp(base, pkg_name, pkg_len) != 0 || base[pkg_len] != '-')
+        return;
+    const char *version = base + pkg_len + 1;
+    size_t version_len = stem_len - (pkg_len + 1);
+    char *version_copy = src_dup(version, version_len);
+    if (!version_copy) return;
+    if (!cfpkg_version_matches_req(version_copy, req)) {
+        free(version_copy);
+        return;
+    }
+    SrcVer v, bv;
+    if (!best->path ||
+        (parse_src_ver(version_copy, strlen(version_copy), &v) &&
+         parse_src_ver(best->version, strlen(best->version), &bv) &&
+         cmp_ver(&v, &bv) > 0)) {
+        free(best->path);
+        free(best->version);
+        best->path = src_dup_str(path);
+        best->version = version_copy;
+    } else {
+        free(version_copy);
+    }
+}
+
+static void scan_archive_candidates(const char *root, int depth,
+                                    ArchiveCandidate *best,
+                                    const char *pkg_name, const char *req) {
+    if (depth < 0 || !src_is_dir_nolink(root)) return;
+    DIR *dir = opendir(root);
+    if (!dir) return;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+            continue;
+        char *child = src_join(root, entry->d_name);
+        if (!child) continue;
+        struct stat st;
+        if (lstat(child, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                if (depth > 1)
+                    scan_archive_candidates(child, depth - 1, best, pkg_name,
+                                            req);
+            } else if (S_ISREG(st.st_mode)) {
+                consider_archive_candidate(best, child, pkg_name, req);
+            }
+        }
+        free(child);
+    }
+    closedir(dir);
+}
+
+static char *cfpkg_home_dir(void) {
+    char *home = env_or_null("CFPKG_HOME");
+    if (home) return home;
+    char *user_home = env_or_null("HOME");
+    if (!user_home) return NULL;
+    home = src_join(user_home, ".cache/cfpkg");
+    free(user_home);
+    return home;
+}
+
+static int extract_archive_candidate(const ArchiveCandidate *candidate,
+                                     const char *pkg_name, char **out_root,
+                                     char *error, size_t error_size) {
+    char *home = cfpkg_home_dir();
+    if (!home) {
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    char *cache = src_join(home, "registry/src/cfabric-archives");
+    free(home);
+    if (!cache) {
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    if (cfpkg_mkdir_p(cache, error, error_size) != 0) {
+        free(cache);
+        return -1;
+    }
+    size_t top_len = strlen(pkg_name) + 1 + strlen(candidate->version) + 1;
+    char *top = (char *)malloc(top_len);
+    if (!top) {
+        free(cache);
+        src_error(error, error_size, "out of memory");
+        return -1;
+    }
+    snprintf(top, top_len, "%s-%s", pkg_name, candidate->version);
+    char *dest = src_join(cache, top);
+    char tmp_name[CFPKG_PATH_MAX];
+    int tn = snprintf(tmp_name, sizeof(tmp_name), ".tmp-%s-%ld", top,
+                      (long)getpid());
+    char *tmp = NULL;
+    int result = -1;
+    if (tn <= 0 || (size_t)tn >= sizeof(tmp_name) || !dest) {
+        src_error(error, error_size, "archive extraction path is too long");
+        goto done;
+    }
+    tmp = src_join(cache, tmp_name);
+    if (!tmp || strlen(tmp) >= CFPKG_PATH_MAX) {
+        src_error(error, error_size, "archive extraction path is too long");
+        goto done;
+    }
+    char cleanup_error[128];
+    if (cfpkg_remove_tree(tmp, cleanup_error, sizeof(cleanup_error)) != 0) {
+        src_error(error, error_size, "%s", cleanup_error);
+        goto done;
+    }
+    if (cfpkg_extract_crate_archive(candidate->path, top, tmp, error,
+                                    error_size) != 0) {
+        char ignored[128];
+        (void)cfpkg_remove_tree(tmp, ignored, sizeof(ignored));
+        goto done;
+    }
+    char *actual_name = NULL, *actual_version = NULL;
+    char identity_error[192];
+    if (read_package_identity(tmp, &actual_name, &actual_version,
+                              identity_error, sizeof(identity_error)) != 0) {
+        src_error(error, error_size, "invalid crate archive '%s': %s",
+                  candidate->path, identity_error);
+        free(actual_name);
+        free(actual_version);
+        char ignored[128];
+        (void)cfpkg_remove_tree(tmp, ignored, sizeof(ignored));
+        goto done;
+    }
+    if (strcmp(actual_name, pkg_name) != 0 ||
+        strcmp(actual_version, candidate->version) != 0) {
+        src_error(error, error_size,
+                  "crate archive '%s' contains %s v%s, expected %s v%s",
+                  candidate->path, actual_name, actual_version, pkg_name,
+                  candidate->version);
+        free(actual_name);
+        free(actual_version);
+        char ignored[128];
+        (void)cfpkg_remove_tree(tmp, ignored, sizeof(ignored));
+        goto done;
+    }
+    free(actual_name);
+    free(actual_version);
+    if (cfpkg_remove_tree(dest, cleanup_error, sizeof(cleanup_error)) != 0) {
+        src_error(error, error_size, "%s", cleanup_error);
+        goto done;
+    }
+    if (rename(tmp, dest) != 0) {
+        src_error(error, error_size, "cannot finalize extracted crate '%s': %s",
+                  top, strerror(errno));
+        char ignored[128];
+        (void)cfpkg_remove_tree(tmp, ignored, sizeof(ignored));
+        goto done;
+    }
+    *out_root = src_dup_str(dest);
+    if (!*out_root) {
+        src_error(error, error_size, "out of memory");
+        goto done;
+    }
+    result = 0;
+done:
+    free(tmp);
+    free(dest);
+    free(top);
+    free(cache);
+    return result;
+}
+
 static int resolve_registry(const char *workspace_base,
                             const CfPkgDependency *dep, char **out_root,
                             char *error, size_t error_size) {
@@ -725,10 +905,77 @@ static int resolve_registry(const char *workspace_base,
             free(cargo_home);
         }
     }
+    ArchiveCandidate archive;
+    memset(&archive, 0, sizeof(archive));
+    char *archive_vendor = src_join(workspace_base, "vendor");
+    if (archive_vendor) {
+        scan_archive_candidates(archive_vendor, 1, &archive, pkg_name, req);
+        free(archive_vendor);
+    }
+    char *archive_home = cfpkg_home_dir();
+    if (archive_home) {
+        char *cache_dir = src_join(archive_home, "registry/cache");
+        if (cache_dir) {
+            scan_archive_candidates(cache_dir, 2, &archive, pkg_name, req);
+            free(cache_dir);
+        }
+        cache_dir = src_join(archive_home, "cache");
+        if (cache_dir) {
+            scan_archive_candidates(cache_dir, 2, &archive, pkg_name, req);
+            free(cache_dir);
+        }
+        free(archive_home);
+    }
+    const char *archive_optin = getenv("CFPKG_USE_CARGO_CACHE");
+    if (archive_optin && archive_optin[0] &&
+        strcmp(archive_optin, "0") != 0) {
+        char *archive_cargo_home = env_or_null("CARGO_HOME");
+        if (!archive_cargo_home) {
+            char *user_home = env_or_null("HOME");
+            if (user_home)
+                archive_cargo_home = src_join(user_home, ".cargo");
+            free(user_home);
+        }
+        if (archive_cargo_home) {
+            char *cache_dir = src_join(archive_cargo_home, "registry/cache");
+            if (cache_dir) {
+                scan_archive_candidates(cache_dir, 2, &archive, pkg_name, req);
+                free(cache_dir);
+            }
+            free(archive_cargo_home);
+        }
+    }
+    int use_archive = archive.path != NULL;
+    if (use_archive && best.root) {
+        SrcVer av, bv;
+        if (!(parse_src_ver(archive.version, strlen(archive.version), &av) &&
+              parse_src_ver(best.version, strlen(best.version), &bv) &&
+              cmp_ver(&av, &bv) > 0))
+            use_archive = 0;
+    }
+    if (use_archive) {
+        char *extracted_root = NULL;
+        if (extract_archive_candidate(&archive, pkg_name, &extracted_root,
+                                      error, error_size) != 0) {
+            free(archive.path);
+            free(archive.version);
+            free(best.root);
+            free(best.version);
+            return -1;
+        }
+        free(best.root);
+        free(best.version);
+        best.root = extracted_root;
+        best.version = archive.version;
+        archive.version = NULL;
+    }
+    free(archive.path);
+    free(archive.version);
     if (!best.root) {
         src_error(error, error_size,
                   "registry dependency '%s' (%s) is not available offline; "
-                  "vendor it in vendor/ or prime CFPKG_HOME/registry/src",
+                  "vendor it in vendor/, prime CFPKG_HOME/registry/cache, or "
+                  "extract it into CFPKG_HOME/registry/src",
                   pkg_name, req);
         free(best.version);
         return -1;

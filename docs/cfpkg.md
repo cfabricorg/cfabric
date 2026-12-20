@@ -1,9 +1,10 @@
 # cfpkg — cfabric package and build tool
 
 `cfpkg` is a zero-dependency C99 build tool for cfabric packages. It provides a
-Cargo-style manifest, path/offline-registry/local-git dependencies, workspaces,
-lockfiles, deterministic fingerprint caching, build scripts, targets/profiles,
-a Cargo manifest importer, dependency inspection, source archives, and binary
+Cargo-style manifest, path/offline-registry/local-git dependencies (including
+safe extraction from cached `.crate` archives), workspaces, lockfiles,
+deterministic fingerprint caching, build scripts, targets/profiles, a Cargo
+manifest importer, dependency inspection, source archives, and binary
 installation.
 
 Build it standalone:
@@ -158,9 +159,20 @@ git_crate = { git = "../repos/git-crate", rev = "0123456789abcdef" }
   1. project/workspace `vendor/` directories (`vendor/<name>/`,
      `vendor/<name>-<version>/`, or any directory containing matching
      `Cargo.toml`/`cfabric.toml` package metadata)
-  2. `$CFPKG_HOME/registry/src/...` (default `$HOME/.cache/cfpkg`)
-  3. `$CARGO_HOME/registry/src/...` only when explicitly enabled with
+  2. `$CFPKG_HOME/registry/cache/.../<name>-<version>.crate` and
+     `$CFPKG_HOME/cache/.../<name>-<version>.crate` Cargo `.crate` archives
+     (default `$CFPKG_HOME` is `$HOME/.cache/cfpkg`)
+  3. `$CFPKG_HOME/registry/src/...` extracted crate directories
+  4. `$CARGO_HOME/registry/src/...` only when explicitly enabled with
      `CFPKG_USE_CARGO_CACHE=1` (read-only)
+  5. `$CARGO_HOME/registry/cache/.../<name>-<version>.crate` archives only
+     when `CFPKG_USE_CARGO_CACHE=1` (read-only)
+- `.crate` archives are unpacked by cfpkg itself (no Cargo process is invoked)
+  into `$CFPKG_HOME/registry/src/cfabric-archives/<name>-<version>/`. Archive
+  extraction verifies the gzip CRC32/size trailer, tar header checksums, the
+  expected top-level `<name>-<version>/` directory, the extracted package
+  identity, and rejects path traversal, absolute paths, symlinks, hard links
+  and device entries.
 - Common Cargo-style semver requirements are supported: bare version (caret
   semantics), comparison operators, wildcards, and comma-separated clauses.
   The matching candidate with the highest version is selected deterministically.
@@ -171,9 +183,10 @@ git_crate = { git = "../repos/git-crate", rev = "0123456789abcdef" }
   commit must match the requested ref. cfpkg never checks out, fetches, or
   mutates a repository.
 - **Cache and safety policy:** cfpkg never writes to `vendor/`, `$CARGO_HOME`,
-  or Cargo caches. Cargo registry cache entries must contain `.cargo-ok`.
-  External crate trees are rejected if they contain symlinks, and
-  `.cargo-checksum.json` file hashes are verified when present.
+  or Cargo caches. Cargo registry source-cache entries must contain
+  `.cargo-ok`; Cargo `.crate` archives are read-only and extracted only into
+  cfpkg's own cache. External crate trees are rejected if they contain
+  symlinks, and `.cargo-checksum.json` file hashes are verified when present.
 - External registry/git packages may have `cfabric.toml` or Cargo-only
   `Cargo.toml`. Cargo manifests are read in-memory (package metadata, library
   path, direct dependencies, and features); external build scripts are
@@ -360,9 +373,9 @@ comments out unrepresentable dependency entries where possible.
 ## Known limitations
 
 - Dependency resolution is offline only: there is no crates.io/network
-  registry client, archive download/extraction, or network git fetch. Prime
-  `vendor/` or local caches beforehand; custom registry names do not select
-  separate index namespaces.
+  registry client or network git fetch. Local `.crate` archives can be
+  extracted from cfpkg/Cargo caches, but archives must already be present
+  beforehand; custom registry names do not select separate index namespaces.
 - External Cargo.toml support is library-focused: target-specific dependency
   tables, dev-dependencies, and workspace inheritance are ignored; external
   build scripts are disabled; proc-macro crates are rejected.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """cfpkg tests: CLI, manifest/build/run, deps/tests/targets, workspaces/cache, cargo import."""
 import hashlib
+import io
 import json
 import os
 import re
@@ -455,6 +456,29 @@ def write_cargo_lib(root, name, version, source, lib_path=None, deps=""):
     if lib_path:
         manifest += f'\n[lib]\npath = "{lib_path}"\n'
     (root / "Cargo.toml").write_text(manifest)
+
+
+def write_crate_archive(cache_dir, name, version, source, deps=""):
+    """Write a minimal Cargo .crate archive without invoking cargo."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    path = cache_dir / f"{name}-{version}.crate"
+    manifest = (
+        "[package]\n"
+        f'name = "{name}"\n'
+        f'version = "{version}"\n'
+        + deps
+    ).encode()
+    files = {
+        "Cargo.toml": manifest,
+        "src/lib.rs": source.encode(),
+    }
+    with tarfile.open(path, "w:gz") as tar:
+        for rel, data in files.items():
+            info = tarfile.TarInfo(f"{name}-{version}/{rel}")
+            info.size = len(data)
+            info.mode = 0o644
+            tar.addfile(info, io.BytesIO(data))
+    return path
 
 
 def write_app(root, name, source, deps=""):
@@ -2972,6 +2996,118 @@ def test_vendor_registry_dependencies():
         assert "not available offline" in res.stderr
 
 
+def test_crate_archive_registry_dependencies():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        home = tmp / "cfpkg_home"
+        cache = home / "registry" / "cache" / "index.crates.io-test"
+        write_crate_archive(cache, "helper", "1.2.0", "pub fn value() -> i32 { 40 }\n")
+        archive = write_crate_archive(cache, "helper", "1.3.0", "pub fn value() -> i32 { 42 }\n")
+        archive_bytes = archive.read_bytes()
+        app = tmp / "app"
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{}\", helper::value()); 0 }\n",
+                  deps='\n[dependencies]\nhelper = { version = "^1.2" }\n')
+        env = os.environ.copy()
+        env["CFPKG_HOME"] = str(home)
+        env["HOME"] = str(tmp / "nohome")
+        env.pop("CFPKG_USE_CARGO_CACHE", None)
+        res = run(["run"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        extracted = home / "registry" / "src" / "cfabric-archives" / "helper-1.3.0"
+        assert (extracted / "Cargo.toml").is_file()
+        assert (extracted / "src" / "lib.rs").is_file()
+        assert archive.read_bytes() == archive_bytes
+        assert not (home / "registry" / "src" / "cfabric-archives" / "helper-1.2.0").exists()
+
+        # Cargo's archive cache is also available behind the read-only opt-in.
+        cargo_home = tmp / "cargo_home"
+        cargo_cache = cargo_home / "registry" / "cache" / "idx"
+        other_archive = write_crate_archive(
+            cargo_cache, "other", "2.0.0", "pub fn val() -> i32 { 7 }\n")
+        other_bytes = other_archive.read_bytes()
+        app2 = tmp / "app2"
+        write_app(app2, "app2",
+                  "fn main() -> i32 { println!(\"{}\", other::val()); 0 }\n",
+                  deps='\n[dependencies]\nother = { version = "2.0" }\n')
+        env2 = os.environ.copy()
+        env2["CFPKG_HOME"] = str(tmp / "archive_home")
+        env2["HOME"] = str(tmp / "nohome2")
+        env2["CARGO_HOME"] = str(cargo_home)
+        env2.pop("CFPKG_USE_CARGO_CACHE", None)
+        res = run(["build"], cwd=app2, env=env2)
+        assert res.returncode != 0
+        assert "not available offline" in res.stderr
+        env2["CFPKG_USE_CARGO_CACHE"] = "1"
+        res = run(["run"], cwd=app2, env=env2)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "7\n"
+        assert other_archive.read_bytes() == other_bytes
+        assert (tmp / "archive_home" / "registry" / "src" / "cfabric-archives" /
+                "other-2.0.0" / "Cargo.toml").is_file()
+
+
+def test_crate_archive_security():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        home = tmp / "cfpkg_home"
+        cache = home / "registry" / "cache" / "idx"
+        cache.mkdir(parents=True)
+        # Symlink entries are rejected.
+        bad_link = cache / "linked-1.0.0.crate"
+        with tarfile.open(bad_link, "w:gz") as tar:
+            manifest = b'[package]\nname = "linked"\nversion = "1.0.0"\n'
+            info = tarfile.TarInfo("linked-1.0.0/Cargo.toml")
+            info.size = len(manifest)
+            tar.addfile(info, io.BytesIO(manifest))
+            link = tarfile.TarInfo("linked-1.0.0/src")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "../outside"
+            tar.addfile(link)
+        app = tmp / "app"
+        write_app(app, "app", "fn main() -> i32 { 0 }\n",
+                  deps='\n[dependencies]\nlinked = { version = "1.0" }\n')
+        env = os.environ.copy()
+        env["CFPKG_HOME"] = str(home)
+        env["HOME"] = str(tmp / "nohome")
+        res = run(["build"], cwd=app, env=env)
+        assert res.returncode != 0
+        assert "unsupported tar entry type" in res.stderr
+
+        # Path traversal is rejected before extracting outside the temp tree.
+        bad_path = cache / "escape-1.0.0.crate"
+        with tarfile.open(bad_path, "w:gz") as tar:
+            manifest = b'[package]\nname = "escape"\nversion = "1.0.0"\n'
+            info = tarfile.TarInfo("escape-1.0.0/Cargo.toml")
+            info.size = len(manifest)
+            tar.addfile(info, io.BytesIO(manifest))
+            evil = b"owned"
+            info = tarfile.TarInfo("escape-1.0.0/../../escaped.txt")
+            info.size = len(evil)
+            tar.addfile(info, io.BytesIO(evil))
+        app2 = tmp / "app2"
+        write_app(app2, "app2", "fn main() -> i32 { 0 }\n",
+                  deps='\n[dependencies]\nescape = { version = "1.0" }\n')
+        res = run(["build"], cwd=app2, env=env)
+        assert res.returncode != 0
+        assert "unsafe or unexpected path" in res.stderr
+        assert not (tmp / "escaped.txt").exists()
+
+        # Corrupt gzip trailers are rejected (no checksum bypass).
+        good = cache / "tampered-1.0.0.crate"
+        write_crate_archive(cache, "tampered", "1.0.0", "pub fn x() -> i32 { 1 }\n")
+        data = bytearray(good.read_bytes())
+        data[-8] ^= 0xff
+        good.write_bytes(data)
+        app3 = tmp / "app3"
+        write_app(app3, "app3", "fn main() -> i32 { 0 }\n",
+                  deps='\n[dependencies]\ntampered = { version = "1.0" }\n')
+        res = run(["build"], cwd=app3, env=env)
+        assert res.returncode != 0
+        assert "gzip CRC32 mismatch" in res.stderr
+
+
 def test_manifest_source_validation():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3495,6 +3631,8 @@ def main():
         test_vendor_registry_dependencies,
         test_manifest_source_validation,
         test_cfpkg_home_and_cargo_cache_fallback,
+        test_crate_archive_registry_dependencies,
+        test_crate_archive_security,
         test_registry_checksum_and_symlink_security,
         test_external_crate_features_and_workspace_vendor,
         test_local_git_dependencies,

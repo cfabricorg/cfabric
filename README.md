@@ -58,7 +58,8 @@ make cfpkg
 ```
 
 It supports Cargo-style manifests, path/offline-registry/local-git dependencies
-(with renames, optional dependencies, and features), multi-target packages, profiles and custom targets,
+(including safe extraction from cached `.crate` archives, renames, optional
+dependencies, and features), multi-target packages, profiles and custom targets,
 workspaces with `default-members`, deterministic lockfiles and fingerprint
 caching, build scripts with rerun directives, Cargo manifest import, JSON
 metadata, source packing, and binary installation.
