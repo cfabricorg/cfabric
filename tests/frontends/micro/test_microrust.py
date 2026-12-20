@@ -2484,6 +2484,40 @@ def test_option_combinators_and_contextual_return():
     """, expect_out="1 0 24 5 99 21")
 
 
+def test_option_result_full_combinators():
+    run_rs("""
+        fn inc(x: i32) -> i32 { x + 1 }
+        fn only_even(x: i32) -> bool { x % 2 == 0 }
+        fn half_opt(x: i32) -> Option<i32> {
+            if x % 2 == 0 { Some(x / 2) } else { None }
+        }
+        fn def_opt() -> Option<i32> { Some(77) }
+        fn mk_opt(ok: bool, v: i32) -> Option<i32> { if ok { Some(v) } else { None } }
+        fn mk_res(ok: bool, v: i32) -> Result<i32, i32> { if ok { Ok(v) } else { Err(-1) } }
+        fn main() -> i32 {
+            let a = mk_opt(true, 10);
+            let b = mk_opt(false, 0);
+            let r_map = a.map(inc).unwrap_or(0);
+            let r_map_n = b.map(inc).unwrap_or(9);
+            let r_and = a.and_then(half_opt).unwrap_or(0);
+            let r_or = b.or(a).unwrap_or(0);
+            let r_ore = b.or_else(def_opt).unwrap_or(0);
+            let r_flt1 = a.filter(only_even).unwrap_or(-1);
+            let r_flt2 = mk_opt(true, 11).filter(only_even).unwrap_or(-1);
+            let r_def = b.unwrap_or_default();
+            let r_inline = a.map_or(0, |x: i32| x * 3);
+            let res_ok = mk_res(true, 42);
+            let res_err = mk_res(false, 0);
+            let r_rok = res_ok.ok().unwrap_or(0);
+            let r_rmap = res_ok.map(inc).unwrap_or(0);
+            let r_rerr = res_err.ok().unwrap_or(5);
+            println!("{} {} {} {} {} {} {} {} {} {} {} {}",
+                r_map, r_map_n, r_and, r_or, r_ore, r_flt1, r_flt2, r_def, r_inline, r_rok, r_rmap, r_rerr);
+            0
+        }
+    """, expect_out="11 9 5 10 77 10 -1 0 30 42 43 5")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2544,6 +2578,7 @@ def main():
     test_option_take_and_if_let_infer()
     test_macro_doc_rep_and_blanket_impl()
     test_option_combinators_and_contextual_return()
+    test_option_result_full_combinators()
     test_diagnostics()
     test_direct_ir()
     test_verilog()

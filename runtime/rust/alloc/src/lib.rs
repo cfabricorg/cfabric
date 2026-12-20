@@ -28,6 +28,16 @@ impl<T> CfBox<T> {
         }
     }
 
+    pub fn into_raw(&mut self) -> *mut T {
+        let p: *mut T = self.ptr;
+        self.ptr = 0 as *mut T;
+        p
+    }
+
+    pub unsafe fn from_raw(ptr: *mut T) -> CfBox<T> {
+        Self { ptr: ptr }
+    }
+
     pub fn drop(&mut self) {
         alloc::alloc::dealloc_bytes(self.ptr as *mut u8);
     }
@@ -441,4 +451,14 @@ fn test_cf_poll_suspend_and_resume() {
     }
     assert_eq!(polls, 5); // 4 Pending yields + 1 Ready
     assert_eq!(done_val, 10); // 4 + 3 + 2 + 1
+}
+
+#[test]
+fn test_cf_box_raw_roundtrip() {
+    let mut b: CfBox<i32> = CfBox::<i32>::new(123 as i32);
+    let raw: *mut i32 = b.into_raw();
+    let mut b2: CfBox<i32> = CfBox::<i32>::from_raw(raw);
+    assert_eq!(b2.get(), 123);
+    b2.set(456);
+    assert_eq!(b2.get(), 456);
 }

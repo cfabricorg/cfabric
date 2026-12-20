@@ -127,6 +127,45 @@ static bool desugar_op_call(RsCheckCtx *ctx, RsExpr *e, const RsFn *fn,
     return true;
 }
 
+static int find_or_intern_option_enum(RsModule *mod, RsTypeKind ty, int sid) {
+    char obuf[128];
+    int on = 0;
+    if (ty == RS_TY_STRUCT && sid >= 0 && (size_t)sid < mod->struct_count) {
+        on = snprintf(obuf, sizeof(obuf), "Option__%.*s",
+                      (int)mod->structs[sid].name_len, mod->structs[sid].name);
+    } else if (ty == RS_TY_ENUM && sid >= 0 && (size_t)sid < mod->enum_count) {
+        on = snprintf(obuf, sizeof(obuf), "Option__%.*s",
+                      (int)mod->enums[sid].name_len, mod->enums[sid].name);
+    } else {
+        on = snprintf(obuf, sizeof(obuf), "Option__%s", rs_type_name(ty));
+    }
+    if (on <= 0) return -1;
+    int oeid = rs_find_enum(mod, obuf, (size_t)on);
+    if (oeid >= 0) return oeid;
+    if (mod->enum_count == mod->enum_cap) {
+        size_t ncap = mod->enum_cap ? mod->enum_cap * 2 : 8;
+        mod->enums = (RsEnumDef *)realloc(mod->enums, ncap * sizeof(RsEnumDef));
+        mod->enum_cap = ncap;
+    }
+    char *nm = (char *)rs_alloc(&mod->arena, (size_t)on + 1);
+    memcpy(nm, obuf, (size_t)on + 1);
+    RsEnumDef ed;
+    memset(&ed, 0, sizeof(ed));
+    ed.name = nm;
+    ed.name_len = (size_t)on;
+    ed.has_any_payload = true;
+    ed.variant_count = 2;
+    ed.variants = (RsEnumVariant *)rs_alloc(&mod->arena, 2 * sizeof(RsEnumVariant));
+    ed.variants[0] = (RsEnumVariant){ .name = "None", .name_len = 4 };
+    ed.variants[1] = (RsEnumVariant){
+        .name = "Some", .name_len = 4, .has_payload = true,
+        .payload_type = ty, .payload_struct_id = sid
+    };
+    oeid = (int)mod->enum_count;
+    mod->enums[mod->enum_count++] = ed;
+    return oeid;
+}
+
 static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     if (!e) return;
     switch (e->kind) {
@@ -1360,6 +1399,58 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
                     e->u.method_call.recv_struct_id = recv->struct_id;
                     break;
+                }
+                if (pv >= 0 && ac == 1 && ml == 3 && memcmp(mn, "map", 3) == 0) {
+                    const RsExpr *fn_e = e->u.method_call.args.items[0];
+                    const RsFn *cf = (fn_e && fn_e->kind == RS_EXPR_VAR)
+                        ? find_fn(ctx->mod, fn_e->u.var.name, fn_e->u.var.len)
+                        : NULL;
+                    if (cf && cf->ret_type != RS_TY_INFER && cf->ret_type != RS_TY_VOID) {
+                        int oeid = find_or_intern_option_enum(ctx->mod, cf->ret_type, cf->ret_struct_id);
+                        if (oeid >= 0) {
+                            e->type = RS_TY_ENUM;
+                            e->struct_id = oeid;
+                            e->u.method_call.recv_struct_id = recv->struct_id;
+                            break;
+                        }
+                    }
+                }
+                if (some_v >= 0 && none_v >= 0 && ac == 1 && ml == 8 && memcmp(mn, "and_then", 8) == 0) {
+                    const RsExpr *fn_e = e->u.method_call.args.items[0];
+                    const RsFn *cf = (fn_e && fn_e->kind == RS_EXPR_VAR)
+                        ? find_fn(ctx->mod, fn_e->u.var.name, fn_e->u.var.len)
+                        : NULL;
+                    if (cf && cf->ret_type == RS_TY_ENUM && cf->ret_struct_id >= 0) {
+                        e->type = RS_TY_ENUM;
+                        e->struct_id = cf->ret_struct_id;
+                        e->u.method_call.recv_struct_id = recv->struct_id;
+                        break;
+                    }
+                }
+                if (some_v >= 0 && none_v >= 0 &&
+                    ((ml == 2 && memcmp(mn, "or", 2) == 0 && ac == 1) ||
+                     (ml == 7 && memcmp(mn, "or_else", 7) == 0 && ac == 1) ||
+                     (ml == 6 && memcmp(mn, "filter", 6) == 0 && ac == 1))) {
+                    e->type = RS_TY_ENUM;
+                    e->struct_id = recv->struct_id;
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
+                if (pv >= 0 && ac == 0 && ml == 17 && memcmp(mn, "unwrap_or_default", 17) == 0) {
+                    e->type = ed->variants[pv].payload_type;
+                    e->struct_id = ed->variants[pv].payload_struct_id;
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
+                if (ok_v >= 0 && some_v < 0 && ac == 0 && ml == 2 && memcmp(mn, "ok", 2) == 0) {
+                    int oeid = find_or_intern_option_enum(ctx->mod, ed->variants[ok_v].payload_type,
+                                                          ed->variants[ok_v].payload_struct_id);
+                    if (oeid >= 0) {
+                        e->type = RS_TY_ENUM;
+                        e->struct_id = oeid;
+                        e->u.method_call.recv_struct_id = recv->struct_id;
+                        break;
+                    }
                 }
                 if (pv >= 0 && ((ml == 6 && memcmp(mn, "unwrap", 6) == 0 && ac == 0) ||
                                 (ml == 6 && memcmp(mn, "expect", 6) == 0 && ac == 1) ||

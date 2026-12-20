@@ -286,6 +286,17 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv, Value *args, size
     return get(result);
 }
 
+static int find_fn_idx(const RsModule *mod, const RsExpr *fn_e) {
+    if (!fn_e || fn_e->kind != RS_EXPR_VAR) return -1;
+    for (size_t k = 0; k < mod->fn_count; k++) {
+        if (mod->fns[k].name_len == fn_e->u.var.len &&
+            memcmp(mod->fns[k].name, fn_e->u.var.name, fn_e->u.var.len) == 0) {
+            return (int)k;
+        }
+    }
+    return -1;
+}
+
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
     if (e->callee) return invoke(l, e->callee, e->u.method_call.receiver, list);
@@ -442,6 +453,162 @@ static Value method(Lower *l, const RsExpr *e) {
                 return get(result);
             }
         }
+    }
+    if (named(name, len, "map") && list->count == 1) {
+        int fid = find_fn_idx(l->mod, list->items[0]);
+        if (fid >= 0) {
+            Type rt = expr_type(e);
+            const RsEnumDef *red = &l->mod->enums[rt.id];
+            int r_none = rs_find_enum_variant(red, "None", 4);
+            int r_some = rs_find_enum_variant(red, "Some", 4);
+            Wire dest = frame(l, rt);
+            Wire test = cmp(CC_EQ, tag(l, a), num(ok));
+            unsigned good = label(), end = label();
+            branch(OP_BRNZ, test, good);
+            store(scalar(RS_TY_I32), dest, 0, num(r_none));
+            jump(end);
+            mark(good);
+            Value pv = payload(l, a, ok);
+            Wire argv[2];
+            unsigned n = 0;
+            argv[n++] = pv.w;
+            if (pair(pv.type)) argv[n++] = pv.hi;
+            Type pt = variant_type(&red->variants[r_some]);
+            Wire w = call(l, false, fid, pt, argv, n);
+            store(scalar(RS_TY_I32), dest, 0, num(r_some));
+            put(l, dest, layout(l, rt).offsets[0], value(pt, fp(pt) ? w : narrow(pt, w)));
+            mark(end);
+            return value(rt, dest);
+        }
+    }
+    if (named(name, len, "and_then") && list->count == 1) {
+        int fid = find_fn_idx(l->mod, list->items[0]);
+        if (fid >= 0) {
+            Type rt = expr_type(e);
+            const RsEnumDef *red = &l->mod->enums[rt.id];
+            int r_none = rs_find_enum_variant(red, "None", 4);
+            bool hidden = indirect_result(l, rt);
+            Binding result = temporary(l, rt);
+            Wire test = cmp(CC_EQ, tag(l, a), num(ok));
+            unsigned good = label(), end = label();
+            branch(OP_BRNZ, test, good);
+            Wire nd = frame(l, rt);
+            store(scalar(RS_TY_I32), nd, 0, num(r_none));
+            set(l, result, value(rt, nd));
+            jump(end);
+            mark(good);
+            Value pv = payload(l, a, ok);
+            Wire argv[3];
+            unsigned n = 0;
+            Wire dest = hidden ? frame(l, rt) : WIRE_NONE;
+            if (hidden) argv[n++] = dest;
+            argv[n++] = pv.w;
+            if (pair(pv.type)) argv[n++] = pv.hi;
+            Wire w = call(l, false, fid, hidden ? scalar(RS_TY_VOID) : rt, argv, n);
+            set(l, result, value(rt, hidden ? dest : w));
+            mark(end);
+            return get(result);
+        }
+    }
+    if (named(name, len, "or") && list->count == 1) {
+        Type rt = expr_type(e);
+        Binding result = temporary(l, rt);
+        Wire test = cmp(CC_EQ, tag(l, a), num(ok));
+        unsigned good = label(), end = label();
+        branch(OP_BRNZ, test, good);
+        set(l, result, convert(l, rt, args[0]));
+        jump(end);
+        mark(good);
+        set(l, result, a);
+        mark(end);
+        return get(result);
+    }
+    if (named(name, len, "or_else") && list->count == 1) {
+        int fid = find_fn_idx(l->mod, list->items[0]);
+        if (fid >= 0) {
+            Type rt = expr_type(e);
+            bool hidden = indirect_result(l, rt);
+            Binding result = temporary(l, rt);
+            Wire test = cmp(CC_EQ, tag(l, a), num(ok));
+            unsigned good = label(), end = label();
+            branch(OP_BRNZ, test, good);
+            Wire dest = hidden ? frame(l, rt) : WIRE_NONE;
+            Wire argv[1];
+            unsigned n = 0;
+            if (hidden) argv[n++] = dest;
+            Wire w = call(l, false, fid, hidden ? scalar(RS_TY_VOID) : rt, argv, n);
+            set(l, result, value(rt, hidden ? dest : w));
+            jump(end);
+            mark(good);
+            set(l, result, a);
+            mark(end);
+            return get(result);
+        }
+    }
+    if (named(name, len, "filter") && list->count == 1) {
+        int fid = find_fn_idx(l->mod, list->items[0]);
+        int none_v = rs_find_enum_variant(ed, "None", 4);
+        if (fid >= 0 && none_v >= 0) {
+            Type rt = expr_type(e);
+            Binding result = temporary(l, rt);
+            Wire test = cmp(CC_EQ, tag(l, a), num(ok));
+            unsigned good = label(), keep = label(), mk_none = label(), end = label();
+            branch(OP_BRNZ, test, good);
+            mark(mk_none);
+            Wire nd = frame(l, rt);
+            store(scalar(RS_TY_I32), nd, 0, num(none_v));
+            set(l, result, value(rt, nd));
+            jump(end);
+            mark(good);
+            Value pv = payload(l, a, ok);
+            Wire argv[2];
+            unsigned n = 0;
+            argv[n++] = pv.w;
+            if (pair(pv.type)) argv[n++] = pv.hi;
+            Wire pred = call(l, false, fid, scalar(RS_TY_BOOL), argv, n);
+            branch(OP_BRNZ, pred, keep);
+            jump(mk_none);
+            mark(keep);
+            set(l, result, a);
+            mark(end);
+            return get(result);
+        }
+    }
+    if (named(name, len, "unwrap_or_default") && !list->count) {
+        Type t = expr_type(e);
+        Binding result = temporary(l, t);
+        Wire test = cmp(CC_EQ, tag(l, a), num(ok));
+        unsigned good = label(), end = label();
+        branch(OP_BRNZ, test, good);
+        if (record(l, t)) {
+            Wire zf = frame(l, t);
+            store(scalar(RS_TY_I64), zf, 0, num(0));
+            set(l, result, value(t, zf));
+        } else {
+            set(l, result, value(t, num(0)));
+        }
+        jump(end);
+        mark(good);
+        set(l, result, payload(l, a, ok));
+        mark(end);
+        return get(result);
+    }
+    if (named(name, len, "ok") && !list->count) {
+        Type rt = expr_type(e);
+        const RsEnumDef *red = &l->mod->enums[rt.id];
+        int r_none = rs_find_enum_variant(red, "None", 4);
+        int r_some = rs_find_enum_variant(red, "Some", 4);
+        Wire dest = frame(l, rt);
+        Wire test = cmp(CC_EQ, tag(l, a), num(ok));
+        unsigned good = label(), end = label();
+        branch(OP_BRNZ, test, good);
+        store(scalar(RS_TY_I32), dest, 0, num(r_none));
+        jump(end);
+        mark(good);
+        store(scalar(RS_TY_I32), dest, 0, num(r_some));
+        put(l, dest, layout(l, rt).offsets[0], payload(l, a, ok));
+        mark(end);
+        return value(rt, dest);
     }
     Wire test = cmp(CC_EQ, tag(l, a), num(ok));
     if (len >= 3 && !memcmp(name, "is_", 3)) {
