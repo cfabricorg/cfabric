@@ -1081,6 +1081,7 @@ typedef struct {
     int       target_cpu;      /* ISA level within target_arch (CF_CPU_*) */
     int       target_os;       /* enum CfTargetOs; defaults to the host OS */
     const char *target_platform; /* Explicit platform selection for frontend conditions */
+    bool      explain_parallel; /* report C loop decisions to stderr */
     int       par_threads;     /* >0: auto-parallelize loops (0 = off) */
     int       par_unroll;      /* 1: force spatial unroll on native targets (testing) */
     bool      cli_no_opt;      /* -O0 requested, applied per supported frontend */

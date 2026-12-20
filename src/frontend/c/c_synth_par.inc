@@ -45,8 +45,10 @@ typedef struct {
     ParCap *array;
     CfAffineBinding facts[CF_PAR_MAX_CAPS + 9];
     uint32_t nfacts;
-    bool rejected, fresh;
+    bool fresh;
+    const char *rejected;
     uint8_t work_shift;
+    CfAffine window;
     uint32_t ctx_size;
     int32_t  red_cap;
     uint8_t  red_op;          /* OP_ADD / OP_XOR / OP_OR */
@@ -369,8 +371,8 @@ static bool par_body_callees_pure(uint32_t s, uint32_t e) {
 /* Only constant-valued captures, the outer IV and bounded inner loops
  * contribute facts. Never use an inner range outside its own loop body. */
 static ParSite *s_par_body;
-static uint32_t s_par_allowed[CF_PAR_MAX_SITES];
-static int s_par_allowed_count;
+static struct { uint32_t body; const char *reason; } s_par_previous[CF_PAR_MAX_SITES];
+static int s_par_previous_count;
 
 static void par_add_fact(ParSite *ps, uint16_t slot, uint32_t first, uint32_t end, CfAffine a) {
     if (ps->nfacts < sizeof(ps->facts) / sizeof(ps->facts[0]))
@@ -398,11 +400,10 @@ static void par_inner_range(uint16_t slot, uint32_t first, int64_t start, int64_
     par_add_fact(ps, slot, first, g_cf.node_count, (CfAffine){0, (int32_t)start, (int32_t)limit-1});
 }
 
-static bool par_prove_window(const ParSite *ps, uint32_t first, uint32_t end) {
-
-    if (ps->init_c < 0 || ps->init_c > INT32_MAX || ps->step_c > INT32_MAX) return false;
+static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
+    if (ps->init_c < 0 || ps->init_c > INT32_MAX || ps->step_c > INT32_MAX) return "unsupported iteration range";
     int64_t limit = ps->bound_is_const ? ps->bound_c : INT32_MAX;
-    if (limit > INT32_MAX || limit <= ps->init_c) return false;
+    if (limit > INT32_MAX || limit <= ps->init_c) return "unsupported loop bound";
     CfAffineEnv env = {g_cf.nodes, g_cf.consts, end, g_cf.const_count, ps->facts, ps->nfacts,
                        (int32_t)ps->init_c, (int32_t)(limit-1)};
     CfAccessWindow window = {0};
@@ -410,24 +411,28 @@ static bool par_prove_window(const ParSite *ps, uint32_t first, uint32_t end) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
         CfMemoryAccess m = cf_memory_access(n);
-        if (m.effects & (CF_MEM_ORDERED | CF_MEM_UNKNOWN)) return false;
-        if (n->op == OP_EXTERN_CALL && !par_safe_extern(n->imm)) return false;
+        if (m.effects & (CF_MEM_ORDERED | CF_MEM_UNKNOWN)) return "ordered or unknown memory effect";
+        if (n->op == OP_EXTERN_CALL && !par_safe_extern(n->imm)) return "unproven external call";
         if (n->op == OP_CORE_CALL || n->op == OP_CORE_TAIL) {
             uint8_t effects = par_summary(n->imm);
-            if ((effects & PAR_UNSAFE) || !par_private_args(i, &g_cf.cores[n->imm])) return false;
-            if (ps->array && !ps->fresh && (effects & PAR_SHARED_READ)) return false;
+            if ((effects & PAR_UNSAFE) || !par_private_args(i, &g_cf.cores[n->imm])) return "unproven private arguments";
+            if (ps->array && !ps->fresh && (effects & PAR_SHARED_READ)) return "callee may read the output array";
         }
         if (!(m.effects & (CF_MEM_READ | CF_MEM_WRITE))) continue;
-        if (n->in0 >= i) return false;
+        if (n->in0 >= i) return "unknown memory base";
         const Node *base = &g_cf.nodes[n->in0];
         if (base->op == OP_STACK_ADDR) continue;
         if (!ps->array && !(m.effects & CF_MEM_WRITE)) continue;
-        if (!ps->array || base->op != OP_FFLOP_RD || base->imm != ps->array->slot) return false;
+        if (!ps->array || base->op != OP_FFLOP_RD || base->imm != ps->array->slot) return "unproven array base";
         CfAffine a;
-        if (!cf_affine_bytes(&env, n, &a) ||
-            !cf_access_window_add(&window, a, (m.effects & CF_MEM_WRITE) != 0)) return false;
+        if (!cf_affine_bytes(&env, n, &a)) return "unproven affine offset";
+        if (!cf_access_window_add(&window, a, (m.effects & CF_MEM_WRITE) != 0))
+            return "inconsistent array strides";
     }
-    return !ps->array || (window.seen && cf_access_window_disjoint(&window, ps->step_c));
+    ps->window = window.bytes;
+    if (ps->array && !window.seen) return "no direct array access";
+    if (!cf_access_window_disjoint(&window, ps->step_c)) return "overlapping iteration ranges";
+    return NULL;
 }
 
 /* Reject derived pointers and multiple possibly overlapping bases before
@@ -487,6 +492,49 @@ static uint8_t par_work_shift(uint32_t first, uint32_t end) {
     return weight <= 48 ? 13 : weight <= 128 ? 11 : 8;
 }
 
+/* Buffer reports until dependence checks have committed a lowering pass.
+ * A failed speculative outline must never print an acceptance. */
+typedef struct {
+    uint32_t line;
+    const char *reason;
+    const ParSite *site;
+} ParReport;
+
+static ParReport s_par_reports[1024];
+static uint32_t s_par_reports_used;
+
+static ParReport *par_begin_report(void) {
+    if (!g_cf.explain_parallel) return NULL;
+    unsigned i = s_par_reports_used++;
+    if (i >= sizeof(s_par_reports) / sizeof(s_par_reports[0])) return NULL;
+    s_par_reports[i] = (ParReport){cur_line(), s_in_par_synth ? "nested region" :
+                                   "specialized loop lowering", NULL};
+    return &s_par_reports[i];
+}
+
+static void par_print_reports(void) {
+    for (unsigned i = 0; i < s_par_reports_used; i++) {
+        if (i >= sizeof(s_par_reports) / sizeof(s_par_reports[0])) {
+            fprintf(stderr, "[parallel] omitted %u further loops\n", s_par_reports_used - i);
+            break;
+        }
+        const ParReport *r = &s_par_reports[i];
+        const ParSite *ps = r->site;
+        fprintf(stderr, "[parallel] line %u ", r->line);
+        if (!ps) {
+            fprintf(stderr, "serial (%s)\n", r->reason);
+            continue;
+        }
+        fprintf(stderr, "outlined %s", g_cf.cores[ps->core_id].name);
+        if (ps->array)
+            fprintf(stderr, " stride=%lld span=%lld bytes",
+                    (long long)ps->window.stride * ps->step_c,
+                    (long long)ps->window.hi - ps->window.lo + 1);
+        if (ps->red_cap >= 0) fprintf(stderr, " integer reduction");
+        fprintf(stderr, " worker threshold=%u trips\n", 32u << ps->work_shift);
+    }
+}
+
 static const char *s_par_reject = "ok";
 #define PAR_REJECT(r) do { s_par_reject = (r); return false; } while (0)
 
@@ -495,11 +543,6 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
                                    bool bound_is_const, int64_t bound_c,
                                    const LocalVar *bound_loc,
                                    int64_t init_c, int64_t step_c) {
-    if (s_par_allowed_count >= 0) {
-        int i = 0;
-        while (i < s_par_allowed_count && s_par_allowed[i] != body_pos) i++;
-        if (i == s_par_allowed_count) PAR_REJECT("unproven memory dependence");
-    }
     if (s_in_par_synth) PAR_REJECT("nested");                     /* no nested regions */
     if (strncmp(s_cur_core->name, "__cf_par_", 9) == 0) PAR_REJECT("in par core");
     if (s_par_site_count >= CF_PAR_MAX_SITES) PAR_REJECT("max sites");
@@ -508,8 +551,8 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     if (par_body_writes_global(body_pos, body_end)) PAR_REJECT("global write");
     if (!par_body_callees_pure(body_pos, body_end)) PAR_REJECT("impure callee");
     if (par_body_passes_shared(body_pos, body_end)) PAR_REJECT("shared arg");
-    if (g_cf.node_count + 4096 >= MAX_NODES) return false;
-    if (s_cur_core->local_mem_bytes > 8192) return false;
+    if (g_cf.node_count + 4096 >= MAX_NODES) PAR_REJECT("node budget");
+    if (s_cur_core->local_mem_bytes > 8192) PAR_REJECT("stack budget");
     if (par_body_has_escaping_flow(body_pos, body_end)) PAR_REJECT("escaping flow");
     /* Struct/union locals make the declaration scan unreliable: refuse. */
     for (uint32_t p = body_pos; p < body_end; p++) {
@@ -532,9 +575,9 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
 
     /* The bound is evaluated in the outlined core, so capture it if dynamic. */
     if (!bound_is_const) {
-        if (!bound_loc || !par_cap_ok(bound_loc->type)) return false;
+        if (!bound_loc || !par_cap_ok(bound_loc->type)) PAR_REJECT("unsupported bound");
         ps->bound_name = s_local_names[bound_loc - s_locals];
-        if (!par_add_capture(ps, ps->bound_name, bound_loc->type, false)) return false;
+        if (!par_add_capture(ps, ps->bound_name, bound_loc->type, false)) PAR_REJECT("capture limit");
     }
 
     /* ---- Capture scan: every outer local the body touches must be captured
@@ -554,15 +597,15 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         bool red = par_reduction_only(body_pos, body_end, nm, &seen, &rop);
         if (!red) {
             /* read-only use: reject if the body writes it at all */
-            if (ident_modified_in_tokens(body_pos, body_end, nm)) return false;
-            if (!par_add_capture(ps, nm, lv->type, false)) return false;
+            if (ident_modified_in_tokens(body_pos, body_end, nm)) PAR_REJECT("modified capture");
+            if (!par_add_capture(ps, nm, lv->type, false)) PAR_REJECT("capture limit");
         } else {
-            if (ps->red_cap >= 0) return false;                 /* one reduction in v1 */
+            if (ps->red_cap >= 0) PAR_REJECT("multiple reductions");                 /* one reduction in v1 */
             /* Integer reductions are exactly associative, so folding per-chunk
              * partials is bit-identical to the serial loop. FP addition is not,
              * and changing a program's rounding is not an "optimization". */
-            if (ty_is_float(lv->type)) return false;
-            if (!par_add_capture(ps, nm, lv->type, true)) return false;
+            if (ty_is_float(lv->type)) PAR_REJECT("floating-point reduction");
+            if (!par_add_capture(ps, nm, lv->type, true)) PAR_REJECT("capture limit");
             ps->red_cap = (int32_t)(ps->ncaps - 1);
             ps->red_op  = rop;
         }
@@ -578,6 +621,12 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
             PAR_REJECT("too little work for two workers");
     }
 
+    if (s_par_previous_count >= 0) {
+        int i = 0;
+        while (i < s_par_previous_count && s_par_previous[i].body != body_pos) i++;
+        if (i == s_par_previous_count) PAR_REJECT("unproven memory dependence");
+        if (s_par_previous[i].reason) PAR_REJECT(s_par_previous[i].reason);
+    }
     /* ---- Reserve the outlined core ---- */
     if (g_cf.core_count >= MAX_CORES) return false;
     int cid = (int)g_cf.core_count++;
@@ -955,7 +1004,7 @@ static void synth_parallel_sites(void) {
         synth_stmt();
         s_in_par_synth = false;
         s_par_body = NULL;
-        ps->rejected = !par_prove_window(ps, first, g_cf.node_count);
+        ps->rejected = par_prove_window(ps, first, g_cf.node_count);
         s_current_scope = prev_type_scope;
         s_local_count = prev_locals;
         s_loop_sp--;

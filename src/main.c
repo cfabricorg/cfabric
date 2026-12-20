@@ -291,6 +291,7 @@ static void print_usage(void) {
         "  --jobs[=N]             Compile TUs concurrently for hosted links and --link\n"
         "  --gc-functions        Discard unreachable functions from generated programs\n"
         "  --keep-function=NAME  Keep a function and its dependencies with --gc-functions\n"
+        "  --explain-parallel    Enable parallelism and explain C loop decisions on stderr\n"
         "  --parallel[=N]         Split eligible loops across N threads (default: all CPUs)\n"
         "  --par-unroll[=N]       Force spatial unroll (N lanes, no threads; testing)\n"
         "  --verilog              Emit Verilator-clean Verilog-2001 RTL\n"
@@ -3039,6 +3040,11 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--wasm-names") == 0) {
             g_cf.target_arch = ARCH_WASM;
             g_cf.cli_flags |= CLI_WASM_NAMES;
+            continue;
+        }
+        if (strcmp(a, "--explain-parallel") == 0) {
+            g_cf.explain_parallel = true;
+            if (!g_cf.par_threads) g_cf.par_threads = cf_hw_threads();
             continue;
         }
         if (strcmp(a, "--parallel") == 0) {

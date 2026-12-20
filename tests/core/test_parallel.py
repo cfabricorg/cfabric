@@ -196,13 +196,18 @@ int main(void) {
                 r = run([f'--parallel={jobs}', path])
                 check(f'Floyd-Warshall seed {seed}, {jobs} threads',
                       r.returncode == 0 and list(map(int, r.stdout.split())) == d, r.stderr[:200])
-        for expr in ('a[i] = a[i-1]+1', 'a[i] = b[i]+1', 'a[0] += i',
+        for expr in ('int v=a[i-1]; a[i]=v+1', 'a[i] = a[i-1]+1', 'a[i] = b[i]+1', 'a[0] += i',
                      'a[i*i] = i', 'a[3*i] = i; a[3*i+3] = i',
                      'a[i*2] = a[i]'):
             with open(path, 'w') as f:
                 f.write('void update(int *a,int *b,int n){for(int i=1;i<n;i++){'
                         + expr + ';}} int main(void){return 0;}')
             r = run(['--parallel', '--netlist', path])
+            if expr.startswith('int v='):
+                why = run(['--explain-parallel', path])
+                check('report final rejection only', why.returncode == 0 and
+                      why.stderr.count('overlapping iteration ranges') == 1 and
+                      'outlined' not in why.stderr and '[parallel]' not in r.stderr)
             check(expr + ': no unsafe region', r.returncode == 0 and
                   'IP Core: __cf_par_' not in r.stderr, r.stderr[:200])
 
@@ -227,6 +232,9 @@ int main(void) {
                         ';for(int i=0;i<n;i++){long v=i*31;s+=v&255;}'
                         'printf("%ld",s);return 0;}')
             nl = run(['--parallel', '--netlist', path])
+            if n == 256:
+                why = run(['--explain-parallel', path])
+                check('small loop cost explanation', 'too little work' in why.stderr)
             check(f'flat reduction at {n} trips', nl.returncode == 0 and
                   ('IP Core: __cf_par_' in nl.stderr) == expected)
             result = run(['--parallel', path])
@@ -254,6 +262,9 @@ int main(void) {
         check('raytracer benchmark: outlined', nl.returncode == 0 and
               'IP Core: __cf_par_' in nl.stderr, nl.stderr[:200])
         serial = run([path])
+        why = run(['--parallel=2', '--explain-parallel', path])
+        check('raytracer report and stdout', why.returncode == 0 and
+              why.stderr.count('stride=960 span=960 bytes') == 1 and why.stdout == serial.stdout)
         for jobs in (1, 2, 4, 8):
             result = run([f'--parallel={jobs}', path])
             check(f'raytracer checksum at {jobs} threads',

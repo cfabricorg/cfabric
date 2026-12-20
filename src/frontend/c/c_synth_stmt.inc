@@ -568,6 +568,7 @@ static void synth_stmt_value(ExprVal *value) {
     /* for (init; cond; step) body — loop-rotated + general counted-loop unrolling! */
     if (k == TOK_KW_FOR) {
         /* Parallelization facts stashed for the generic lowering path below. */
+        ParReport *report = par_begin_report();
         int par_unroll_lanes = g_cf.par_threads;
         LocalVar *par_iv_loc = NULL, *par_bound_loc = NULL;
         CfStr     par_iv_name = {0};
@@ -1489,6 +1490,7 @@ static void synth_stmt_value(ExprVal *value) {
          * loop's tokens when it succeeds. Any core is eligible: the context block
          * lives in the caller's frame, so regions are re-entrant, and a region
          * entered from inside another one degrades to serial (runtime depth guard). */
+        s_par_reject = par_eligible ? "unsupported target or capacity" : "unsupported loop form";
         if (g_cf.par_threads > 0 && par_eligible &&
             !(g_cf.cli_flags & CLI_VERILOG) &&
             /* Threads need a host runtime. RV64 bare metal has an SMP dispatcher
@@ -1498,10 +1500,13 @@ static void synth_stmt_value(ExprVal *value) {
             try_synth_parallel_for(body_pos, body_end, par_iv_name, par_iv_loc,
                                    par_bound_const, par_bound_c, par_bound_loc,
                                    par_init_c, par_step_c)) {
+            if (report) report->site = &s_par_sites[s_par_site_count-1];
             cf_token_pos = body_end;
             s_local_count = prev_locals;
             return;
         }
+
+        if (report) report->reason = s_par_reject;
 
         /* Entry guard */
         bool has_cond = (peek_kind() != TOK_SEMI);

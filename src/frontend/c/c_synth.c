@@ -2484,6 +2484,7 @@ static bool cf_init_is_tls(uint32_t offset) {
 
 static void synth_program_pass(bool check_overflow, bool generated_source) {
     s_par_site_count = 0;
+    s_par_reports_used = 0;
     if (g_cf.par_threads) memset(s_par_summary, 0, sizeof(s_par_summary));
     s_in_par_synth = false;
     s_par_body = NULL;
@@ -3006,30 +3007,38 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
     cf_unit_transition(CF_UNIT_SYNTHESIZED);
 }
 
-void cf_synth_program(bool check_overflow, bool generated_source) {
+static void synth_with_dependence_checks(bool check_overflow, bool generated_source) {
     uint32_t strings = g_cf.str_used;
-    s_par_allowed_count = -1;
+    s_par_previous_count = -1;
     synth_program_pass(check_overflow, generated_source);
     if (!s_par_site_count) return;
 
     /* Outlined bodies are synthesized after their callers. If a candidate
      * failed the IR proof, replay the tokens with only proven sites enabled.
      * Never run cyclic chunks serially as a substitute for source order. */
-    s_par_allowed_count = 0;
-    for (uint32_t i = 0; i < s_par_site_count; i++)
-        if (!s_par_sites[i].rejected)
-            s_par_allowed[s_par_allowed_count++] = s_par_sites[i].body_pos;
-    if ((uint32_t)s_par_allowed_count == s_par_site_count) return;
+    bool retry = false;
+    s_par_previous_count = (int)s_par_site_count;
+    for (uint32_t i = 0; i < s_par_site_count; i++) {
+        s_par_previous[i].body = s_par_sites[i].body_pos;
+        s_par_previous[i].reason = s_par_sites[i].rejected;
+        if (s_par_sites[i].rejected) retry = true;
+    }
+    if (!retry) return;
     g_cf.str_used = strings;
     synth_program_pass(check_overflow, generated_source);
     for (uint32_t i = 0; i < s_par_site_count; i++) {
         if (!s_par_sites[i].rejected) continue;
         /* Re-lowering can change constant facts at later sites. */
-        s_par_allowed_count = 0;
+        s_par_previous_count = 0;
         g_cf.str_used = strings;
         synth_program_pass(check_overflow, generated_source);
         break;
     }
+}
+
+void cf_synth_program(bool check_overflow, bool generated_source) {
+    synth_with_dependence_checks(check_overflow, generated_source);
+    if (g_cf.explain_parallel) par_print_reports();
 }
 
 #ifdef CF_EMBED
