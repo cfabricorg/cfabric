@@ -1605,9 +1605,32 @@ static VField interface_method_safety(const VField *method) {
     return (VField){.type = VT_BOOL, .offset = method->offset + 8};
 }
 
+typedef struct {
+    int function;
+    uint32_t offset;
+    unsigned depth;
+    bool ambiguous;
+} VEmbeddedMethod;
+
+static VEmbeddedMethod find_embedded_method(VParser *p, VType type, VToken name);
+
+/* The receiver displacement fits beside the safety flag in each method slot.
+ * The interface data pointer continues to identify the complete object. */
+static VField interface_receiver_offset(const VField *method) {
+    return (VField){.type = VT_U32, .offset = method->offset + 12};
+}
+
+static VValue interface_receiver(VParser *p, VValue value, const VField *method) {
+    VField offset = interface_receiver_offset(method);
+    VValue data = load_field(p, value, &interface_data_field);
+    data.wire = op(p, OP_ADD, data.wire, load_field(p, value, &offset).wire);
+    return data;
+}
+
 static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, VType receiver);
 
-static int implementation_method(VParser *p, VType receiver, uint16_t module, const VField *method) {
+static int implementation_method(VParser *p, VType receiver, uint16_t module, const VField *method,
+                                 uint32_t *offset, bool mutable_borrow) {
     int id = find_function(p, module, method->name, receiver);
     if (id < 0 && alias_type(receiver) && record_type(receiver)) {
         receiver = underlying(receiver);
@@ -1616,11 +1639,18 @@ static int implementation_method(VParser *p, VType receiver, uint16_t module, co
     }
     if (id < 0 && record_type(receiver) && record_of(receiver)->generic)
         id = specialize_interface_method(p, module, method->name, receiver);
+    if (id < 0 && record_type(receiver)) {
+        VToken name = {method->name, V_NAME, line(p)};
+        VEmbeddedMethod promoted = find_embedded_method(p, receiver, name);
+        if (promoted.ambiguous) return -1;
+        if (offset) *offset = promoted.offset;
+        id = promoted.function;
+    }
     if (id < 0) return -1;
     const VCallback *signature = callback_of(method->type);
     const VFunction *function = &functions[id];
     VParameterMask expected = signature->mutable_params;
-    if (method->mutable && parameter_bit(function->mutable_params, 0))
+    if ((method->mutable || mutable_borrow) && parameter_bit(function->mutable_params, 0))
         set_parameter_bit(&expected, 0);
     if (function->result != signature->result || function->param_count != signature->count ||
         function->variadic != signature->variadic ||
@@ -1648,6 +1678,8 @@ static VValue project_interface(VParser *p, VType type, VValue source, int at) {
             continue;
         }
         store_field(p, value, method, load_field(p, source, match));
+        VField from = interface_receiver_offset(match), to = interface_receiver_offset(method);
+        store_field(p, value, &to, load_field(p, source, &from));
         VField destination = interface_method_safety(method), source_safety = interface_method_safety(match);
         VValue unsafe_call = method->unsafe_call ? constant(p, VT_BOOL, true) : load_field(p, source, &source_safety);
         store_field(p, value, &destination, unsafe_call);
@@ -1709,7 +1741,10 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
         }
         uint16_t module = array ? (alias_type(tag) ? alias_of(tag)->module : V_BUILTIN_NAMESPACE)
                                 : record_of(tag)->module;
-        int id = implementation_method(p, tag, module, method);
+        uint32_t displacement = 0;
+        int id = implementation_method(p, tag, module, method, &displacement, borrow && payload.writable);
+        VField offset = interface_receiver_offset(method);
+        store_field(p, value, &offset, constant(p, VT_U32, displacement));
         if (id < 0)
             cf_die(at, "V: '%s' does not implement %s.%.*s", type_name(payload.type), interface->name,
                    CF_STR_FMT(method->name));
@@ -5229,13 +5264,6 @@ static VType method_receiver_type(VType type) {
     return record_type(target) ? target : type;
 }
 
-typedef struct {
-    int function;
-    uint32_t offset;
-    unsigned depth;
-    bool ambiguous;
-} VEmbeddedMethod;
-
 static VEmbeddedMethod find_embedded_method(VParser *p, VType type, VToken name) {
     VEmbeddedMethod best = {.function = -1};
     const VRecord *record = record_of(type);
@@ -5597,7 +5625,7 @@ static VValue parse_interface_method(VParser *p, VValue receiver, VToken name) {
         cf_die(name.line, "V: calling this interface method requires unsafe");
     VCallback signature = *callback_of(method->type);
     VValue args[MAX_CALL_ARGS];
-    args[0] = load_field(p, receiver, &interface_data_field);
+    args[0] = interface_receiver(p, receiver, method);
     parse_args(p, signature.params, 1, signature.count, signature.mutable_params, signature.variadic, args);
     VValue tag = load_field(p, receiver, &sum_tag_field);
     guard_or_panic(p, tag.wire, "cannot call a method on an empty interface");

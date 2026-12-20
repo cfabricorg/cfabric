@@ -398,7 +398,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
             const VCallback *signature = callback_of(method->type);
             if (signature->count == 1 && signature->result == VT_STRING && !method->mutable && !method->unsafe_call) {
                 guard_or_panic(p, load_field(p, value, &sum_tag_field).wire, "empty interface in str()");
-                VValue receiver = load_field(p, value, &interface_data_field);
+                VValue receiver = interface_receiver(p, value, method);
                 VValue callable = load_field(p, value, method);
                 value = invoke(p, OP_CALL_IND, callable.wire, VT_STRING, &receiver, 1);
             }

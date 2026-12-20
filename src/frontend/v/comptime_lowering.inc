@@ -245,10 +245,10 @@ static bool comptime_implements(VParser *p, VType type, VType interface) {
             continue;
         }
         int module = method_module(receiver);
-        if (module >= 0 && implementation_method(p, receiver, (uint16_t)module, method) >= 0)
+        if (module >= 0 && implementation_method(p, receiver, (uint16_t)module, method, NULL, false) >= 0)
             continue;
         module = method_module(base);
-        if (base == receiver || module < 0 || implementation_method(p, base, (uint16_t)module, method) < 0)
+        if (base == receiver || module < 0 || implementation_method(p, base, (uint16_t)module, method, NULL, false) < 0)
             return false;
     }
     return true;

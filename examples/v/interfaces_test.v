@@ -392,3 +392,29 @@ fn test_temporary_pointer_slot() {
 	update_slot(mut &counter)
 	assert counter.value == 1
 }
+
+struct CounterPadding {
+	padding i64
+}
+
+struct CounterHolder {
+	CounterPadding
+	CounterSlot
+}
+
+fn (mut c CounterSlot) increment() {
+	c.value++
+}
+
+interface Incrementer {
+mut:
+	increment()
+}
+
+fn test_embedded_receiver_offset() {
+	mut holder := CounterHolder{padding: 7}
+	mut counter := Incrementer(&holder)
+	counter.increment()
+	assert holder.padding == 7
+	assert holder.value == 1
+}
