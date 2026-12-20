@@ -4,6 +4,7 @@
 
 typedef struct JitUnitData {
     struct JitUnitData *previous;
+    uint32_t data_size;
 } JitUnitData;
 
 /* The API keeps all compiled entry points live, including their static data. */
@@ -42,6 +43,7 @@ static void prepare_jit_unit_data(void) {
     size_t globals = (g_cf.data_used + 15u) & ~15u;
     JitUnitData *unit = calloc(1, JIT_UNIT_HEADER + globals + g_cf.str_used);
     if (!unit) cf_die(0, "cannot allocate JIT unit data");
+    unit->data_size = g_cf.data_used;
     unit->previous = s_jit_units;
     s_jit_units = unit;
     g_cf.jit_unit_data = (uint8_t *)unit + JIT_UNIT_HEADER;
@@ -100,6 +102,14 @@ void cf_discard_jit_unit_data(void) {
     cf_jit_tls_invalidate();
     g_cf.jit_unit_data = NULL;
     free(unit);
+}
+
+void cf_release_jit_units(void) {
+    while (s_jit_units) {
+        g_cf.data_used = s_jit_units->data_size;
+        g_cf.jit_unit_data = (uint8_t *)s_jit_units + JIT_UNIT_HEADER;
+        cf_discard_jit_unit_data();
+    }
 }
 
 int cf_codegen_object_batches(int64_t start, int64_t parsed, int64_t lowered,

@@ -137,6 +137,20 @@ def test_sessions():
         assert lib.cf_session_link_files(c.c_void_p(b), strings([bytes(path)]), 1,
                                          None, 0, None, 0, 0) == 0
         assert fn(lib.cf_session_get_fn(a, b'main'))() == 41
+    lib.cf_session_destroy.argtypes = [c.c_void_p]
+    lib.cf_session_destroy.restype = None
+    lib.cf_session_destroy(a)
+    for _ in range(64):
+        temp = lib.cf_session_create()
+        assert temp
+        for n in (1, 2):
+            assert lib.cf_session_compile(temp, b'__thread int t=7; int inc(void){return ++t;}') == 0
+            assert fn(lib.cf_session_get_fn(temp, b'inc'))() == 8
+        lib.cf_session_destroy(temp)
+    assert second() == 53 and fn(lib.cf_session_get_fn(b, b'main'))() == 22
+    lib.cf_session_destroy(b)
+    lib.cf_session_destroy(None)
+    assert fn(lib.cf_get_fn(b'legacy'))() == 3
 
 
 if __name__ == '__main__':

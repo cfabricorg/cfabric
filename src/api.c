@@ -13,6 +13,7 @@
 
 #include <stdlib.h>
 #include <pthread.h>
+#include <sys/mman.h>
 
 /* Retain published names, never the frontend's mutable slot/type tables. */
 typedef struct {
@@ -114,6 +115,21 @@ static void enter_session(CfSession *s) {
 static void leave_session(void) {
     select_session(&legacy);
     pthread_mutex_unlock(&compiler_lock);
+}
+
+void cf_session_destroy(CfSession *s) {
+    if (!s) return;
+    enter_session(s);
+    cf_release_jit_units();
+    cf_retire_tls(g_cf.data_arena, DATA_ARENA_SIZE);
+    leave_session();
+    if (s->slab) munmap(s->slab, s->slab_size);
+    if (s->arena) munmap(s->arena, DATA_ARENA_SIZE);
+    free(s->link.spans);
+    free(s->state);
+    free(s->entries);
+    free(s->globals);
+    free(s);
 }
 
 int cf_session_add_symbol(CfSession *s, const char *name, void *address) {

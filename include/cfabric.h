@@ -27,6 +27,10 @@ extern "C" {
  * not reenter the compiler. */
 typedef struct CfSession CfSession;
 CfSession *cf_session_create(void);
+/* Stop using all session code and data on every thread before destruction.
+ * Destroy releases all session images and invalidates their pointers.
+ * The legacy compiler and other sessions remain live. NULL is accepted. */
+void cf_session_destroy(CfSession *session);
 int cf_session_add_symbol(CfSession *session, const char *name, void *address);
 void cf_session_set_buffer_growth(CfSession *session, int enabled);
 int cf_session_compile(CfSession *session, const char *source);

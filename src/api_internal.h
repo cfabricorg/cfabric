@@ -24,6 +24,7 @@ void cf_link_definition(const char *path, int strong);
 int cf_link_strong(uint32_t index);
 void cf_link_check_definitions(void);
 
+void cf_release_jit_units(void);
 void cf_retire_tls(uint8_t *base, size_t size);
 void cf_link_reset_globals(void);
 
