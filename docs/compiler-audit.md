@@ -160,3 +160,50 @@ Record why a choice was made, including the cost accepted. Keep prior decisions 
 | R01 | 2026-12-21 | Keep unproven pointer dependencies serial before outlining. | The original raytracer and fluid benchmark loops also lose eligibility. Extend to affine rows only with bounds and alias proofs. | 12 full matrix comparisons against a Python oracle, alias tests and all 17 benchmark outputs matched. Mandelbrot retained parallel reduction. |
 | R04 | 2026-12-21 | Bound active compiler workspaces using independently loaded copies of the same library. Pin sessions to the least populated worker at creation. | Optional registration preserves single-library deployment. Workers stay resident. The p95 metric includes compilation and wait together. | Four callbacks reached a rendezvous under separate compiler locks. Four callers completed the fixed batch 3.40× faster with four workspaces. |
 | R02 | 2026-12-21 | Assign large files first by estimated bytes. Resolve cross-file references in input order in the parent. | File length misses transitive header costs. Per-file symbol tables can produce extra relocations. | Both heavy-file orders use four distinct workers. Long-name, initialization, duplicate diagnostic, TLS and fallback checks passed. Eight-worker skewed latency fell 32.7%. |
+
+## R01b results
+
+Decisions recorded 2026-12-21 for automatic threading in the C frontend.
+The [design notes](parallelism.md) explain the acceptance rules and limits.
+
+| Item | Commit | Decision | Verification |
+|---|---|---|---|
+| R01b.1 | `8aeb18de` | Classify memory effects and widths in the IR. | Opcode fixtures and 16-byte node assertion |
+| R01b.2 | `54e5eb1a` | Track affine byte intervals in scoped side tables. | Unit tests for strides, bounds, overflow and narrowing |
+| R01b.3 | `66215f57` | Require disjoint iteration windows for writes. Replay lowering on failure. | RGB and row outputs, recurrences, nonlinear indices and multiple bases |
+| R01b.4 | `a82c6f1c` | Summarize recursive helpers and check pointer arguments at every call. | Raytracer checksum at 1, 2, 4 and 8 threads, hidden writes and aliases |
+| R01b.5 | `c52f5f63` | Estimate dispatch work independently of the loop counter. | Flat sums at 256 and 1,048,576 trips |
+| R01b.6 | `112f4a09` | Report final C loop decisions with `--explain-parallel`. | Rejection after replay, accepted span and stride, unchanged stdout |
+| Follow-up | `b30d40bc` | Keep pre-existing induction variables serial because workers do not update the caller's counter. | A previously incorrect result of 0 now matches 2000. A mixed pair retains the proven site. |
+
+### Paired measurements
+
+Apple M1 Max, 10 logical CPUs, native ARM64 JIT. Run
+`python3 bench/benchmark_parallel.py --cf-runs 11 --reps 5 --json /tmp/parallel.json`.
+Each kernel ran in 11 pairs of fresh processes, alternating order. The table
+uses JSON medians from `--stats`. The console displays minimum execution
+times. All 374 timed outputs matched their respective serial reference.
+The benchmark now checks process status and nonempty output on every sample
+(`180a4526`). The independent Floyd–Warshall gate checks all matrix entries
+against a Python oracle for three seeds and four thread counts.
+
+| Kernel | Compile serial µs | Compile parallel µs | Run serial ms | Run parallel ms | Outcome |
+|---|---:|---:|---:|---:|---|
+| Raytracer 320×200 | 966.1 | 1038.6 | 2.473 | 0.577 | 4.29× |
+| Mandelbrot 240×160 | 422.0 | 507.2 | 1.209 | 0.270 | 4.48× |
+| Floyd–Warshall 160 | 496.0 | 504.5 | 0.468 | 0.465 | Serial |
+| Navier–Stokes 64×64 | 1409.5 | 1386.6 | 5.843 | 5.779 | Serial |
+| Navier–Stokes 24³ | 1339.1 | 1430.2 | 11.649 | 11.676 | Serial |
+
+Two of 17 kernels qualify, up from one after R01. The earlier conservative
+raytracer baseline with `--parallel` took 2.435 ms. Treat small changes in
+serial workloads as noise. Both fluid kernels still need stronger alias
+analysis. Rejected speculative regions can cost an extra lowering pass.
+
+The flat-loop calibration used 20 calls with bounds from N+1 to N+20,
+accumulating `(i*31)&255` through a local temporary. Across seven runs at
+N=256, median total time with threading enabled fell from 2.260 ms to
+0.007 ms after scaling the work estimate. At N=131,072 the inline outlined
+loop still took 1.671 ms versus 1.205 ms serial. At N=524,288 threaded
+execution took 3.098 ms versus 4.892 ms serial. Recheck the threshold on
+other hosts and after any runtime worker pool change.

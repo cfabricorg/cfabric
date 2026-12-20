@@ -1,9 +1,12 @@
 # Automatic Thread Parallelization
 
-> Captured pointers are eligible only for a single array accessed directly
-> at the parallel loop index. Derived rows and potentially aliased bases stay
-> serial. This includes the [Floyd–Warshall case](compiler-audit.md#generated-programs)
-> and currently also excludes strided image writes.
+Use `./cfabric --explain-parallel examples/c/raytracer.c` to see which C
+loops the compiler outlines and why others stay serial. This flag enables
+thread parallelism and writes the decisions to stderr. Combine it with
+`--parallel=N` to cap the workers. The report lists up to 1,024 loop
+decisions per translation unit and counts any omitted entries. An outlined
+loop can still run inline when the runtime has too little work or only one
+available thread. See the [paired measurements](compiler-audit.md#r01b-results).
 
 > This document is about parallelising the **program CFabric compiles**
 > (`--parallel`). For making the **compiler itself** faster — parallel `--link`,
@@ -75,6 +78,15 @@ such subtlety.
 CFabric targets (a 2.7 ms raytracer pays ~2 % overhead). No thread pool is
 required for v1.
 
+The C frontend estimates work before dispatch. A nested loop keeps the
+runtime minimum of 32 trips for two workers. For flat loops, count body
+tokens and add 128 per apparent call. Weights up to 48, up to 128 and above
+128 use respective thresholds of 262,144, 65,536 and 8,192 trips. Smaller
+known loops stay serial. Dynamic bounds scale the runtime work estimate,
+leaving actual iteration bounds unchanged. For dynamic non-unit steps the
+estimate rounds the step down to a power of two. These heuristics reflect
+measurements on one host and can misprice a short inner loop or costly call.
+
 ### 2.3 Scaling
 
 Latency-bound ALU kernel, 100 M dependent iterations per unit:
@@ -126,35 +138,34 @@ next to it.
 
 ## 3. What "automatic" must prove
 
-A loop is a `doall` only if four things hold. Each has a deliberately
-conservative, token-level test — CFabric's frontend sees the source, so these
-are cheap pattern checks, not general dependence analysis.
+The C frontend filters candidates while parsing a counted loop, then checks
+the outlined body in the netlist before optimization. The counter must be
+local to the loop. If a candidate fails, lowering runs again with only the
+proven sites enabled. If a proof changes on replay, a final pass keeps all
+sites serial to preserve source order. The extra passes can increase compile
+time on rejected workloads.
 
-**R1 — Disjoint writes.** Every store in the body must address memory that is
-either (a) in the current core's own frame (`OP_STACK_ADDR`-derived, including
-all `&local` and local arrays), or (b) an array access affine in the parallel
-induction variable. For (b), the coefficient of `iv` must be at least the
-footprint of the store (a GCD/Banerjee-lite check):
+**R1 — Disjoint writes.** Private stack slots belong to each worker. For a
+single captured array, [affine analysis](../src/ir/affine.h) uses constants,
+the outer counter and bounded inner counters to enclose all accessed bytes.
+The [dependence check](../src/ir/dependence.h) combines reads and writes.
+With any write, a common byte stride times the loop step must have magnitude
+at least as large as the entire interval, including the last byte accessed.
 
-```
-img[(y*W + x)*3 + k]  k∈{0,1,2}  →  coefficient 3W = 960 ≥ 3   ⇒ disjoint
-```
+For `img[(y*320+x)*3+k]`, where `0 <= x < 320` and `0 <= k < 3`, row
+`y` touches bytes `960*y` through `960*y+959`. The next row starts at
+`960*y+960`. A recurrence such as `a[i] = a[i-1]+1` spans two elements
+with a stride of one, so it fails. Multiple captured pointers, derived row
+pointers and unknown bounds that prevent a proof stay serial.
 
-**R2 — Pure cores, and no shared arguments.** Calls to other IP cores are
-allowed only if the callee has no global stores and no unknown-extern calls —
-i.e. it writes only through its pointer parameters. `shade()` and `trace_hit()`
-qualify: they write `*out_t`, `*out_id`, `*rr`, which point into the caller's
-private frame. That "private frame" assumption is checked at the call site: a
-loop that passes a **global object** (or its address, or a value loaded from
-one) as an argument is rejected, because the callee may write through it. This
-is not hypothetical — `analyze_with_forcing_chains()` in
-`examples/c/sudoku_dlx.c` calls `assign_in(CAND, i, bit)`, which only stores via
-its `grid` parameter and therefore looked pure, while every iteration raced on
-the global `CAND`. The same rule catches `memcpy`/`memset` on a global buffer,
-which are otherwise whitelisted as pure externs. This needs a purity bit on
-`IPCore` (netlist pass over `OP_MEM_ST` bases) plus the argument check at the
-call site and in the netlist backstop (`OP_ARG` whose operand is
-global-derived).
+**R2 — Calls and private arguments.** Summaries follow direct calls,
+including recursion, and reject unknown or ordered effects. The compiler
+requires private stack addresses for pointer arguments at each call edge.
+The raytracer can pass local outputs to `shade` and `trace_hit`. A helper
+that also reads shared data requires evidence that a captured array is a
+fresh, unpublished allocation. The sudoku helper that writes through a
+pointer to global `CAND` fails the private argument check. These facts live
+in temporary tables and leave the 16-byte node layout unchanged.
 
 **R3 — Reductions.** `sum += expr`, `sum ^= expr` or `sum |= expr` on a local
 declared **outside** the loop becomes a per-chunk partial folded after the join
