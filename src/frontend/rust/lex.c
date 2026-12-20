@@ -246,6 +246,40 @@ void rs_lex_next(RsLexer *lex) {
         return;
     }
 
+    if (c == 'r' || (c == 'b' && lex_peek_at(lex, 1) == 'r')) {
+        bool is_byte = (c == 'b');
+        size_t base = is_byte ? 2 : 1;
+        size_t hashes = 0;
+        while (lex_peek_at(lex, (int)(base + hashes)) == '#') hashes++;
+        if (lex_peek_at(lex, (int)(base + hashes)) == '"') {
+            for (size_t i = 0; i < base + hashes + 1; i++) lex_advance(lex);
+            size_t str_start = lex->pos;
+            while (lex_peek(lex)) {
+                if (lex_peek(lex) == '"') {
+                    size_t found = 1;
+                    while (found <= hashes &&
+                           lex_peek_at(lex, (int)found) == '#')
+                        found++;
+                    if (found > hashes) break;
+                }
+                lex_advance(lex);
+            }
+            if (lex_peek(lex) != '"') {
+                cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                       "unterminated raw string literal");
+            }
+            tok.text = lex->src + str_start;
+            tok.text_len = lex->pos - str_start;
+            tok.int_val = tok.text_len;
+            lex_advance(lex);
+            for (size_t i = 0; i < hashes; i++) lex_advance(lex);
+            tok.span.len = lex->pos - tok.span.pos;
+            tok.kind = is_byte ? RS_TOK_BSTR : RS_TOK_STR;
+            lex->cur = tok;
+            return;
+        }
+    }
+
     if (c == 'b' && lex_peek_at(lex, 1) == '"') {
         lex_advance(lex);
         lex_advance(lex);
@@ -381,6 +415,8 @@ void rs_lex_next(RsLexer *lex) {
     case ';': tok.kind = RS_TOK_SEMI; break;
     case '#': tok.kind = RS_TOK_HASH; break;
     case '~': tok.kind = RS_TOK_TILDE; break;
+    case '@': tok.kind = RS_TOK_AT; break;
+    case '$': tok.kind = RS_TOK_DOLLAR; break;
     case '?': tok.kind = RS_TOK_QUESTION; break;
     case '.':
         if (n == '.') {
@@ -542,6 +578,8 @@ const char *rs_tok_name(RsTokKind kind) {
     case RS_TOK_ANDAND: return "'&&'";
     case RS_TOK_OROR: return "'||'";
     case RS_TOK_TILDE: return "'~'";
+    case RS_TOK_AT: return "'@'";
+    case RS_TOK_DOLLAR: return "'$'";
     }
     return "token";
 }

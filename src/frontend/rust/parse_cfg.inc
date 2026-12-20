@@ -50,6 +50,97 @@ void rs_set_cfg_specs(const char *const *specs, size_t count) {
     }
 }
 
+static int rs_cfg_value_eq(const char *value, size_t vlen,
+                           const char *expected) {
+    if (!value || !expected) return 0;
+    size_t elen = strlen(expected);
+    return elen == vlen && memcmp(value, expected, vlen) == 0;
+}
+
+static int rs_cfg_builtin_match(const char *key, size_t klen,
+                                const char *value, size_t vlen,
+                                int has_value) {
+    const char *os = "unknown";
+    const char *family = "unix";
+    const char *arch = "unknown";
+    const char *env = "";
+    const char *vendor = "unknown";
+    const char *endian = "little";
+#if defined(_WIN32)
+    os = "windows";
+    family = "windows";
+    env = "msvc";
+#elif defined(__APPLE__)
+    os = "macos";
+    vendor = "apple";
+#elif defined(__linux__)
+    os = "linux";
+    env = "gnu";
+#elif defined(__FreeBSD__)
+    os = "freebsd";
+#elif defined(__unix__)
+    os = "unix";
+#endif
+#if defined(__aarch64__) || defined(__arm64__)
+    arch = "aarch64";
+#elif defined(__x86_64__) || defined(_M_X64)
+    arch = "x86_64";
+#elif defined(__i386__) || defined(_M_IX86)
+    arch = "x86";
+#elif defined(__arm__)
+    arch = "arm";
+#elif defined(__riscv) && (__riscv_xlen == 64)
+    arch = "riscv64";
+#endif
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && \
+    __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    endian = "big";
+#endif
+    int ptr_width = 64;
+#if defined(__LP64__) || defined(_LP64) || defined(_WIN64) || \
+    defined(__aarch64__) || defined(__x86_64__) || defined(__riscv) && __riscv_xlen == 64
+    ptr_width = 64;
+#else
+    ptr_width = 32;
+#endif
+    if (!has_value) {
+        if (klen == 4 && memcmp(key, "unix", 4) == 0)
+            return strcmp(family, "unix") == 0;
+        if (klen == 7 && memcmp(key, "windows", 7) == 0)
+            return strcmp(family, "windows") == 0;
+        if (klen == 16 && memcmp(key, "debug_assertions", 16) == 0)
+            return 0;
+        /* target_feature keys are rarely queried without a value. */
+        return 0;
+    }
+    if (klen == 9 && memcmp(key, "target_os", 9) == 0)
+        return rs_cfg_value_eq(value, vlen, os);
+    if (klen == 13 && memcmp(key, "target_family", 13) == 0)
+        return rs_cfg_value_eq(value, vlen, family);
+    if (klen == 11 && memcmp(key, "target_arch", 11) == 0)
+        return rs_cfg_value_eq(value, vlen, arch);
+    if (klen == 10 && memcmp(key, "target_env", 10) == 0)
+        return rs_cfg_value_eq(value, vlen, env);
+    if (klen == 13 && memcmp(key, "target_vendor", 13) == 0)
+        return rs_cfg_value_eq(value, vlen, vendor);
+    if (klen == 12 && memcmp(key, "target_endian", 12) == 0)
+        return rs_cfg_value_eq(value, vlen, endian);
+    if (klen == 20 && memcmp(key, "target_pointer_width", 20) == 0)
+        return (ptr_width == 64 && rs_cfg_value_eq(value, vlen, "64")) ||
+               (ptr_width == 32 && rs_cfg_value_eq(value, vlen, "32"));
+    if (klen == 17 && memcmp(key, "target_has_atomic", 17) == 0) {
+        if (rs_cfg_value_eq(value, vlen, "ptr")) return 1;
+        if (rs_cfg_value_eq(value, vlen, "8")) return 1;
+        if (rs_cfg_value_eq(value, vlen, "16")) return 1;
+        if (rs_cfg_value_eq(value, vlen, "32")) return 1;
+        if (rs_cfg_value_eq(value, vlen, "64")) return ptr_width >= 64;
+        return 0;
+    }
+    if (klen == 5 && memcmp(key, "panic", 5) == 0)
+        return rs_cfg_value_eq(value, vlen, "unwind");
+    return 0;
+}
+
 static int rs_cfg_match(const char *key, size_t klen, const char *value,
                         size_t vlen, int has_value) {
     /* `test` is enabled by the test harness build. */
@@ -65,7 +156,7 @@ static int rs_cfg_match(const char *key, size_t klen, const char *value,
             memcmp(spec->value, value, vlen) == 0)
             return 1;
     }
-    return 0;
+    return rs_cfg_builtin_match(key, klen, value, vlen, has_value);
 }
 
 typedef struct {

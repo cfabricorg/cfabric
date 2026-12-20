@@ -1371,6 +1371,19 @@ def test_cfg_and_test_mode():
             assert res.returncode == 0, f"cfg {args} failed:\n{res.stderr}"
             assert res.stdout.strip() == expect, f"cfg {args}: {res.stdout!r}"
 
+        target_src = os.path.join(tmp, "target_cfg.rs")
+        with open(target_src, "w") as f:
+            f.write(
+                '#[cfg(target_has_atomic = "ptr")]\n'
+                "fn atomic_ptr() -> i32 { 7 }\n"
+                '#[cfg(not(target_has_atomic = "ptr"))]\n'
+                "fn atomic_ptr() -> i32 { 0 }\n"
+                'fn main() -> i32 { println!("{}", atomic_ptr()); 0 }\n'
+            )
+        res = subprocess.run([CF, target_src], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout.strip() == "7", res.stdout
+
         test_src = os.path.join(tmp, "tests.rs")
         with open(test_src, "w") as f:
             f.write(
@@ -1420,6 +1433,36 @@ def test_env_macro():
         assert "option_env! is not supported yet" in res.stderr
 
 
+def test_raw_string_active_extern_block_and_use_crate_group():
+    run_rs(
+        r"""
+        extern "C" {
+            fn cfabric_unused_foreign_symbol(x: i32) -> i32;
+        }
+
+        use {crate::helper};
+
+        mod helper {
+            pub fn value() -> i32 { 40 }
+        }
+
+        union Bits {
+            value: i32,
+            other: i32,
+        }
+
+        fn main() -> i32 {
+            let u = Bits { value: 2 };
+            if r#"raw"# == "raw" {
+                println!("raw {}", helper::value() + u.value);
+            }
+            0
+        }
+        """,
+        expect_out="raw 42",
+    )
+
+
 def test_cfg_skip_and_extern_crate():
     # Disabled extern crate / extern "C" / macro_rules! / union under #[cfg]
     # must be skipped cleanly; active extern crate core/alloc are accepted
@@ -1445,6 +1488,9 @@ def test_cfg_skip_and_extern_crate():
             a: i32,
             b: f32,
         }
+
+        #[cfg(feature = "never")]
+        compile_error!("disabled compile_error! must be skipped");
 
         extern crate core;
 
@@ -3020,6 +3066,7 @@ def main():
     test_modules_and_use()
     test_cfg_and_test_mode()
     test_env_macro()
+    test_raw_string_active_extern_block_and_use_crate_group()
     test_cfg_skip_and_extern_crate()
     test_core_mem_ptr_marker_cmp()
     test_associated_types()

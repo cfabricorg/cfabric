@@ -95,7 +95,9 @@ typedef enum {
     RS_TOK_SHR,
     RS_TOK_ANDAND,
     RS_TOK_OROR,
-    RS_TOK_TILDE
+    RS_TOK_TILDE,
+    RS_TOK_AT,
+    RS_TOK_DOLLAR
 } RsTokKind;
 
 typedef enum {

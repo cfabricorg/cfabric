@@ -855,6 +855,60 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
                 resolved_name = res.mangled;
                 resolved_len = res.mlen;
                 resolved_kind = res.kind;
+            } else if (res.kind == RS_MG_ITEM_BUILTIN) {
+                int sid = rs_find_struct(p->mod, res.mangled, res.mlen);
+                if (sid >= 0) {
+                    if (p->mod->structs[sid].type_param_count > 0) {
+                        RsTypeKind args[4];
+                        int arg_sids[4];
+                        size_t const_args[4] = {0};
+                        int ac = parse_type_arg_list(p, args, arg_sids, const_args);
+                        sid = instantiate_generic_struct(p->mod, sid, args,
+                                                         arg_sids, const_args,
+                                                         ac, id.span);
+                    } else if (cur(p)->kind == RS_TOK_LT) {
+                        RsTypeKind _t[4];
+                        int _s[4];
+                        size_t _c[4];
+                        (void)parse_type_arg_list(p, _t, _s, _c);
+                    }
+                    if (out_struct_id) *out_struct_id = sid;
+                    return RS_TY_STRUCT;
+                }
+                int eid = rs_find_enum(p->mod, res.mangled, res.mlen);
+                if (eid >= 0) {
+                    if (p->mod->enums[eid].type_param_count > 0) {
+                        RsTypeKind args[4];
+                        int arg_sids[4];
+                        int ac = parse_type_arg_list(p, args, arg_sids, NULL);
+                        eid = instantiate_generic_enum(p->mod, eid, args,
+                                                       arg_sids, ac, id.span);
+                    }
+                    if (out_struct_id) *out_struct_id = eid;
+                    return RS_TY_ENUM;
+                }
+                if (cur(p)->kind == RS_TOK_LT) {
+                    RsTypeKind _t[4];
+                    int _s[4];
+                    size_t _c[4];
+                    (void)parse_type_arg_list(p, _t, _s, _c);
+                }
+                if (out_struct_id) *out_struct_id = -1;
+                return RS_TY_INFER;
+            } else if (res.kind == RS_MG_ITEM_TRAIT &&
+                       mg_builtin_trait_name(res.mangled, res.mlen)) {
+                if (cur(p)->kind == RS_TOK_LT) {
+                    int depth = 1;
+                    advance(p);
+                    while (depth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                        if (cur(p)->kind == RS_TOK_LT) depth++;
+                        else if (cur(p)->kind == RS_TOK_GT) depth--;
+                        else if (cur(p)->kind == RS_TOK_SHR) depth -= 2;
+                        advance(p);
+                    }
+                }
+                if (out_struct_id) *out_struct_id = -1;
+                return RS_TY_INFER;
             } else {
                 cf_micro_diag_error_at(id.span.line, id.span.col,
                                        "'%s' is not a type", raw_path);
@@ -1592,6 +1646,21 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
             e->struct_id = -1;
             return e;
         }
+        if (full.kind == RS_MG_ITEM_BUILTIN) {
+            if (cur(p)->kind == RS_TOK_LPAREN) {
+                advance(p);
+                RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+                e->u.call.name = full.mangled;
+                e->u.call.name_len = full.mlen;
+                parse_call_args_list(p, &e->u.call.args);
+                return e;
+            }
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
+            e->u.var.name = full.mangled;
+            e->u.var.len = full.mlen;
+            e->struct_id = -1;
+            return e;
+        }
         if (full.kind == RS_MG_ITEM_STRUCT) {
             if (cur(p)->kind == RS_TOK_LBRACE) {
                 int sid = rs_find_struct(p->mod, full.mangled, full.mlen);
@@ -1600,6 +1669,23 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                                            "unknown struct '%s'", raw);
                 return parse_struct_lit_body(p, sid, full.mangled, full.mlen,
                                              span);
+            }
+            /* Braced structs only occupy the type namespace. A constant with
+             * the same name may exist in the value namespace. */
+            const char *last = path->segs[path->count - 1];
+            size_t last_len = path->lens[path->count - 1];
+            for (int ii = 0; ii < s_mg.item_count; ii++) {
+                RsMgItem *item = &s_mg.items[ii];
+                if (item->kind == RS_MG_ITEM_CONST &&
+                    item->home_module == full.home_module &&
+                    item->len == last_len &&
+                    memcmp(item->name, last, last_len) == 0) {
+                    RsExpr *cv = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
+                    cv->u.var.name = item->mangled;
+                    cv->u.var.len = item->mlen;
+                    cv->struct_id = -1;
+                    return cv;
+                }
             }
             cf_micro_diag_error_at(span.line, span.col,
                                    "expected '{' after struct name '%s'", raw);
@@ -3190,6 +3276,21 @@ static void skip_disabled_top_item(RsParser *p) {
         skip_parser_item_tail(p);
         return;
     }
+    if (kind == RS_TOK_ID) {
+        /* A disabled macro invocation item, e.g. compile_error!(...). */
+        RsTok name = *cur(p);
+        advance(p);
+        while (match(p, RS_TOK_COLONCOLON)) {
+            if (cur(p)->kind != RS_TOK_ID) break;
+            advance(p);
+        }
+        if (match(p, RS_TOK_BANG)) {
+            skip_parser_item_tail(p);
+            return;
+        }
+        cf_micro_diag_error_at(name.span.line, name.span.col,
+                               "unexpected token identifier at item scope");
+    }
     cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                            "unexpected token %s at item scope",
                            rs_tok_name(kind));
@@ -4183,7 +4284,18 @@ static int store_or_replace_enum(RsModule *mod, RsEnumDef ed) {
 }
 
 static void parse_struct(RsParser *p, RsAttr *attrs) {
-    RsTok stok = expect(p, RS_TOK_STRUCT);
+    RsTok stok = *cur(p);
+    if (stok.kind == RS_TOK_STRUCT) {
+        advance(p);
+    } else if (stok.kind == RS_TOK_ID && stok.text_len == 5 &&
+               memcmp(stok.text, "union", 5) == 0) {
+        /* Unions are represented as structs with independently stored fields.
+         * The IR/subset uses only one active field at a time, so this is
+         * sufficient for layout/initialization semantics in this frontend. */
+        advance(p);
+    } else {
+        (void)expect(p, RS_TOK_STRUCT);
+    }
     RsTok name = expect(p, RS_TOK_ID);
     RsTypeParam tps[4];
     size_t tp_count = parse_type_param_list(p, tps);
@@ -5914,6 +6026,19 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
         if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 6 &&
             memcmp(cur(p)->text, "extern", 6) == 0) {
             advance(p);
+            if (cur(p)->kind == RS_TOK_STR) advance(p);
+            if (cur(p)->kind == RS_TOK_LBRACE) {
+                skip_parser_braces(p);
+                continue;
+            }
+            if (cur(p)->kind == RS_TOK_FN) {
+                /* Foreign function declaration: skip in the subset; calls are
+                 * resolved through the runtime/prelude. */
+                advance(p);
+                skip_parser_item_tail(p);
+                (void)match(p, RS_TOK_SEMI);
+                continue;
+            }
             if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 5 &&
                 memcmp(cur(p)->text, "crate", 5) == 0) {
                 while (cur(p)->kind != RS_TOK_SEMI &&
@@ -6043,6 +6168,11 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             parse_struct(p, attrs);
             continue;
         }
+        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 5 &&
+            memcmp(cur(p)->text, "union", 5) == 0) {
+            parse_struct(p, attrs);
+            continue;
+        }
         if (cur(p)->kind == RS_TOK_ENUM) {
             parse_enum(p, attrs);
             continue;
@@ -6061,6 +6191,21 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
                                        "attribute must be followed by 'fn'");
             }
             break;
+        }
+        if (cur(p)->kind == RS_TOK_ID) {
+            RsTok mac = *cur(p);
+            advance(p);
+            while (match(p, RS_TOK_COLONCOLON)) {
+                if (cur(p)->kind != RS_TOK_ID) break;
+                advance(p);
+            }
+            if (match(p, RS_TOK_BANG)) {
+                skip_parser_item_tail(p);
+                (void)match(p, RS_TOK_SEMI);
+                continue;
+            }
+            cf_micro_diag_error_at(mac.span.line, mac.span.col,
+                                   "unexpected token identifier at item scope");
         }
         parse_fn_with_prefix(p, attrs, is_public, NULL, 0);
     }
@@ -6161,6 +6306,7 @@ typedef struct {
     const char *body;
     size_t body_len;
     bool rep_only;
+    bool simple_pattern;
     const char *rep_param;
     size_t rep_param_len;
     char rep_sep;
@@ -6176,6 +6322,176 @@ static void mb_grow_copy(char **buf, size_t *len, size_t *cap, const char *s, si
     memcpy(*buf + *len, s, n);
     *len += n;
     (*buf)[*len] = '\0';
+}
+
+static const char *mb_skip_noise(const char *p) {
+    if (p[0] == '/' && p[1] == '/') {
+        while (*p && *p != '\n') p++;
+        return p;
+    }
+    if (p[0] == '/' && p[1] == '*') {
+        int depth = 1;
+        p += 2;
+        while (*p && depth > 0) {
+            if (p[0] == '/' && p[1] == '*') { depth++; p += 2; }
+            else if (p[0] == '*' && p[1] == '/') { depth--; p += 2; }
+            else p++;
+        }
+        return p;
+    }
+    if (p[0] == 'r' || (p[0] == 'b' && p[1] == 'r')) {
+        const char *q = p + (p[0] == 'b' ? 2 : 1);
+        size_t hashes = 0;
+        while (*q == '#') { hashes++; q++; }
+        if (*q == '"') {
+            q++;
+            while (*q) {
+                if (*q == '"') {
+                    size_t found = 0;
+                    while (found < hashes && q[1 + found] == '#') found++;
+                    if (found == hashes) {
+                        q += 1 + hashes;
+                        return q;
+                    }
+                }
+                q++;
+            }
+            return q;
+        }
+    }
+    if (p[0] == 'b' && p[1] == '"') {
+        p++;
+    }
+    if (p[0] == '"') {
+        p++;
+        while (*p && *p != '"') {
+            if (*p == '\\' && p[1]) p += 2;
+            else p++;
+        }
+        if (*p == '"') p++;
+        return p;
+    }
+    if (p[0] == '\'') {
+        const char *q = p + 1;
+        if (*q == '\\' && q[1]) q += 2;
+        else if (*q) q++;
+        while (*q && *q != '\'' && *q != '\n') q++;
+        if (*q == '\'') return q + 1;
+    }
+    return p;
+}
+
+static const char *mb_macro_definition_end(const char *p) {
+    while (*p && *p != '{' && *p != '(' && *p != '[') {
+        if (p[0] == '/' && p[1] == '/') {
+            while (*p && *p != '\n') p++;
+            continue;
+        }
+        if (p[0] == '/' && p[1] == '*') {
+            int depth = 1;
+            p += 2;
+            while (*p && depth > 0) {
+                if (p[0] == '/' && p[1] == '*') { depth++; p += 2; }
+                else if (p[0] == '*' && p[1] == '/') { depth--; p += 2; }
+                else p++;
+            }
+            continue;
+        }
+        p++;
+    }
+    if (!*p) return p;
+    char open = *p;
+    char close = open == '{' ? '}' : open == '(' ? ')' : ']';
+    int depth = 0;
+    while (*p) {
+        if (p[0] == '/' && p[1] == '/') {
+            while (*p && *p != '\n') p++;
+            continue;
+        }
+        if (p[0] == '/' && p[1] == '*') {
+            int cd = 1;
+            p += 2;
+            while (*p && cd > 0) {
+                if (p[0] == '/' && p[1] == '*') { cd++; p += 2; }
+                else if (p[0] == '*' && p[1] == '/') { cd--; p += 2; }
+                else p++;
+            }
+            continue;
+        }
+        if (*p == '"') {
+            p++;
+            while (*p && *p != '"') {
+                if (*p == '\\' && p[1]) p += 2;
+                else p++;
+            }
+            if (*p == '"') p++;
+            continue;
+        }
+        if (*p == open) {
+            depth++;
+            p++;
+            continue;
+        }
+        if (*p == close) {
+            depth--;
+            p++;
+            if (depth == 0) return p;
+            continue;
+        }
+        p++;
+    }
+    return p;
+}
+
+static int mb_macro_pattern_simple(const char *s, const char *end) {
+    int simple_params = 0;
+    int rep_without_sep = 0;
+    while (s < end) {
+        while (s < end && (*s == ' ' || *s == '\t' || *s == '\n' ||
+                           *s == '\r' || *s == ',')) s++;
+        if (s >= end) break;
+        if (*s == '$' && s + 1 < end && s[1] == '(') {
+            s += 2;
+            int depth = 1;
+            while (s < end && depth > 0) {
+                if (*s == '(') depth++;
+                else if (*s == ')') {
+                    depth--;
+                    if (depth == 0) { s++; break; }
+                }
+                s++;
+            }
+            int has_sep = 0;
+            if (s < end && (*s == ',' || *s == ';')) {
+                has_sep = 1;
+                s++;
+            }
+            while (s < end && (*s == ' ' || *s == '\t' || *s == '\n' ||
+                               *s == '\r')) s++;
+            if (s < end && (*s == '*' || *s == '+' || *s == '?')) s++;
+            rep_without_sep = !has_sep;
+            continue;
+        }
+        if (*s == '$' && s + 1 < end &&
+            (isalpha((unsigned char)s[1]) || s[1] == '_')) {
+            s++;
+            while (s < end && (isalnum((unsigned char)*s) || *s == '_')) s++;
+            while (s < end && (*s == ' ' || *s == '\t' || *s == '\n' ||
+                               *s == '\r')) s++;
+            if (s >= end || *s != ':') return 0;
+            s++;
+            while (s < end && (*s == ' ' || *s == '\t' || *s == '\n' ||
+                               *s == '\r')) s++;
+            if (s >= end || !(isalpha((unsigned char)*s) || *s == '_')) return 0;
+            while (s < end && (isalnum((unsigned char)*s) || *s == '_')) s++;
+            simple_params++;
+            rep_without_sep = 0;
+            continue;
+        }
+        return 0;
+    }
+    if (simple_params == 0 && rep_without_sep) return 0;
+    return 1;
 }
 
 static const char *expand_macro_rules(const char *src, RsArena *arena) {
@@ -6227,14 +6543,16 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             const char *ns = p;
             while (isalnum((unsigned char)*p) || *p == '_') p++;
             size_t nl = (size_t)(p - ns);
+            const char *def_end = mb_macro_definition_end(p);
             while (*p && *p != '{') p++;
             if (*p == '{') p++;
             /* Parse one or more arms: ( $p1:expr, ... ) => { body } ; */
-            while (*p) {
+            while (*p && (!def_end || p < def_end - 1)) {
                 while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ';') p++;
                 if (*p == '}') { p++; break; }
                 if (*p != '(') { p++; continue; }
                 p++;
+                const char *pat_start = p;
                 RsMacroRule r;
                 memset(&r, 0, sizeof(r));
                 r.name = ns;
@@ -6306,7 +6624,9 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         p++;
                     }
                 }
+                const char *pat_end = p;
                 if (*p == ')') p++;
+                r.simple_pattern = mb_macro_pattern_simple(pat_start, pat_end);
                 if (r.param_count == 0 && r.rep_param && r.rep_param_len > 0)
                     r.rep_only = true;
                 while (*p && *p != '{') p++;
@@ -6314,16 +6634,25 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                 const char *bs = p;
                 int depth = 1;
                 while (*p && depth > 0) {
+                    const char *skip = mb_skip_noise(p);
+                    if (skip != p) { p = skip; continue; }
                     if (*p == '{') depth++;
-                    else if (*p == '}') depth--;
-                    if (depth > 0) p++;
+                    else if (*p == '}') {
+                        depth--;
+                        if (depth == 0) break;
+                    }
+                    p++;
                 }
                 r.body = bs;
                 r.body_len = (size_t)(p - bs);
                 if (*p == '}') p++;
                 if (rule_count < 32) rules[rule_count++] = r;
             }
-            {
+            if (def_end > def_start) {
+                p = def_end;
+                mb_grow_copy(&out, &olen, &ocap, def_start,
+                             (size_t)(def_end - def_start));
+            } else {
                 size_t dlen = (size_t)(p - def_start);
                 char *defcopy = (char *)malloc(dlen + 1);
                 for (size_t di = 0; di < dlen; di++)
@@ -6423,11 +6752,19 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         }
                         if (*p == ')') break;
                         const char *as = p;
-                        int pd = 0;
+                        int pd = 0, bd = 0, cd = 0;
                         while (*p) {
+                            const char *skip = mb_skip_noise(p);
+                            if (skip != p) { p = skip; continue; }
                             if (*p == '(') pd++;
-                            else if (*p == ')') { if (pd == 0) break; pd--; }
-                            else if (*p == ',' && pd == 0) break;
+                            else if (*p == ')') {
+                                if (pd == 0 && bd == 0 && cd == 0) break;
+                                if (pd > 0) pd--;
+                            } else if (*p == '[') bd++;
+                            else if (*p == ']') { if (bd > 0) bd--; }
+                            else if (*p == '{') cd++;
+                            else if (*p == '}') { if (cd > 0) cd--; }
+                            else if (*p == ',' && pd == 0 && bd == 0 && cd == 0) break;
                             p++;
                         }
                         const char *ae = p;
@@ -6438,7 +6775,9 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     if (*p == ')') p++;
                     int matched = -1;
                     for (size_t ri = 0; ri < rule_count; ri++) {
-                        if (rules[ri].name_len == il && memcmp(rules[ri].name, is, il) == 0 &&
+                        if (rules[ri].simple_pattern &&
+                            rules[ri].name_len == il &&
+                            memcmp(rules[ri].name, is, il) == 0 &&
                             (rules[ri].rep_only || rules[ri].param_count == ac)) {
                             matched = (int)ri;
                             break;
@@ -6630,9 +6969,13 @@ static void predeclare_module_types(RsParser *p, const char *source) {
             rs_lex_next(&lx);
             continue;
         }
+        bool is_union_decl = brace_depth == 0 && tok.kind == RS_TOK_ID &&
+                             tok.text_len == 5 &&
+                             memcmp(tok.text, "union", 5) == 0;
         if (brace_depth == 0 &&
-            (tok.kind == RS_TOK_STRUCT || tok.kind == RS_TOK_ENUM)) {
-            bool is_struct = tok.kind == RS_TOK_STRUCT;
+            (tok.kind == RS_TOK_STRUCT || tok.kind == RS_TOK_ENUM ||
+             is_union_decl)) {
+            bool is_struct = tok.kind == RS_TOK_STRUCT || is_union_decl;
             rs_lex_next(&lx);
             if (lx.cur.kind != RS_TOK_ID) continue;
             RsTok name = lx.cur;
