@@ -147,3 +147,20 @@ fn test_error_interpolation() {
 	assert 'error: ${plain}' == 'error: parse failed'
 	assert '${negative}' == 'invalid position'
 }
+
+fn checked_sign(n int) !string {
+	return if n < 0 {
+		error('negative')
+	} else {
+		match n {
+			0 { error('zero') }
+			else { 'positive' }
+		}
+	}
+}
+
+fn test_nested_error_branches() {
+	assert (checked_sign(-1) or { err.msg() }) == 'negative'
+	assert (checked_sign(0) or { err.msg() }) == 'zero'
+	assert checked_sign(1)! == 'positive'
+}

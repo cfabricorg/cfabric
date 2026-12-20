@@ -6528,7 +6528,9 @@ static VValue operand(VParser *p) {
     if (take(p, V_TRUE) || take(p, V_FALSE)) return constant(p, VT_BOOL, tok.kind == V_TRUE);
     if (take(p, V_IF) || take(p, V_MATCH) || take(p, V_CT_IF) || take(p, V_CT_MATCH) || take(p, V_UNSAFE)) {
         VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
-        VJoin join = {.slot = WIRE_NONE, .expected = expected};
+        VJoin join = {.slot = WIRE_NONE, .expected = expected,
+                      .returns_result = p->result_return_depth == p->depth && result_type(p->result_type) &&
+                                        underlying(result_payload_type(p->result_type)) != VT_ERROR};
         bool terminates;
         if (tok.kind == V_IF) terminates = if_control(p, &join);
         else if (tok.kind == V_MATCH) terminates = match_control(p, &join);
@@ -10679,7 +10681,7 @@ static void return_result(VParser *p, VValue value, int at) {
         VValue error = pack_record_error(p, value, at);
         if (error.type) value = error;
     }
-    if (underlying(value.type) == VT_ERROR) {
+    if (underlying(value.type) == VT_ERROR && underlying(payload_type) != VT_ERROR) {
         store_field(p, destination, &result_error_field, value);
     } else if (value.type == type) {
         VValue error = load_field(p, value, &result_error_field);
@@ -10762,6 +10764,7 @@ static void return_statement(VParser *p, int at) {
         if (payload != VT_VOID || (kind(p) != '}' && kind(p) != ';' && line(p) == at))
             value = tuple_expression(p, payload, at);
         p->result_return_depth = previous;
+        if (value.terminates) return;
         return_result(p, value, at);
         return;
     } else if (p->result_type != VT_VOID) {
@@ -10888,7 +10891,10 @@ static bool block(VParser *p, VJoin *join) {
                 v_advance(&path);
                 call_statement = assignment_path(&path) && path.token.kind == '(';
             }
+            unsigned previous = p->result_return_depth;
+            if (join->returns_result) p->result_return_depth = p->depth + 1;
             VValue value = branch_expression(p, join, at);
+            p->result_return_depth = previous;
             take(p, ';');
             if (value.terminates) {
                 terminates = true;
@@ -11570,6 +11576,13 @@ static void emit_iteration(VParser *p, VLoop *loop) {
         if (by_reference) v_advance(&p->lex);
     }
     VValue source = expression(p, 1);
+    if (option_type(source.type) && array_type(record_of(source.type)->fields[0].type)) {
+        VValue tag = load_field(p, source, &sum_tag_field);
+        branch(p, OP_BRZ, tag.wire, loop->end);
+        bool writable = source.writable;
+        source = snapshot_array(p, load_option_payload(p, source));
+        source.writable = writable;
+    }
     VType array = array_pointer_target(source.type);
     if (array) {
         guard_or_panic(p, source.wire, "nil array reference");
