@@ -101,7 +101,9 @@ static void cf_ts_collection_materialize(CfTsCollection *c) {
     unsigned char kind = c->dense_kind;
     if (!kind) return;
     size_t len = c->length;
-    size_t cap = len ? len : 1;
+    /* Pooled arrays can become objects whose lookup masks require a power of two. */
+    size_t cap = 1;
+    while (cap < len) cap *= 2;
     CfTsProperty *entries = 0;
     if (len) {
         entries = malloc(cap * sizeof(CfTsProperty));
@@ -213,6 +215,9 @@ static void cf_ts_prepare_lookup(CfTsCollection *collection) {
         collection->lookup = calloc(slots, sizeof(size_t));
         if (!collection->lookup) abort();
     } else if (collection->stale) {
+        /* Entries may have grown while the pooled lookup was unused. */
+        collection->lookup = realloc(collection->lookup, slots * sizeof(size_t));
+        if (!collection->lookup) abort();
         for (i = 0; i < slots; i++) collection->lookup[i] = 0;
     } else {
         return;

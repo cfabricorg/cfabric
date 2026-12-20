@@ -1143,6 +1143,8 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
             "            string->length = length;\n"
             "            return string;\n"
             "        }\n"
+            "        /* A later string in this class may need the entire slot. */\n"
+            "        bytes = cls * CF_TS_STRING_POOL_CLASS;\n"
             "    }\n"
             "    CfTsString *string = malloc(bytes);\n"
             "    if (!string) abort();\n"

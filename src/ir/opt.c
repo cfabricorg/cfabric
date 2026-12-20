@@ -181,6 +181,34 @@ static uint8_t invert_cc(uint8_t cc) {
     }
 }
 
+/* Return whether OP_FCMP(fcmp_cc) fused with BRZ/BRNZ can be represented as
+ * OP_BR_FCMP on the current target, writing the resulting condition to *out_cc.
+ * Inverting an ordered FP comparison must also match NaNs (CC_N*), which is
+ * only lowered on backends that implement those condition codes. */
+static bool can_fuse_br_fcmp(uint8_t br_op, uint8_t fcmp_cc, uint8_t *out_cc) {
+    if (br_op == OP_BRNZ) {
+        *out_cc = fcmp_cc;
+        return true;
+    }
+    if (fcmp_cc == CC_EQ) { *out_cc = CC_NE; return true; }
+    if (fcmp_cc == CC_NE) { *out_cc = CC_EQ; return true; }
+    if (fcmp_cc == CC_NGT || fcmp_cc == CC_NGE ||
+        fcmp_cc == CC_NLT || fcmp_cc == CC_NLE) {
+        *out_cc = invert_cc(fcmp_cc);
+        return true;
+    }
+    if (g_cf.target_arch == ARCH_ARM64) {
+        switch (fcmp_cc) {
+        case CC_LT: *out_cc = CC_NLT; return true;
+        case CC_LE: *out_cc = CC_NLE; return true;
+        case CC_GT: *out_cc = CC_NGT; return true;
+        case CC_GE: *out_cc = CC_NGE; return true;
+        default:    return false;
+        }
+    }
+    return false;
+}
+
 static int eval_cmp(uint8_t cc, int64_t a, int64_t b) {
     switch (cc) {
     case CC_EQ: return a == b;
@@ -1530,27 +1558,17 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
                     n->in1  = WIRE_NONE;
                     n->next = (uint16_t)cn->imm;
                     op = n->op;
-                } else if (cn->op == OP_FCMP &&
-                           (op == OP_BRNZ || cn->aux == CC_EQ || cn->aux == CC_NE ||
-                            g_cf.target_arch == ARCH_ARM64)) {
-                    /* Inverting an ordered comparison must also match NaNs. */
-                    n->op    = OP_BR_FCMP;
-                    if (op == OP_BRNZ) n->aux = cn->aux;
-                    else if (g_cf.target_arch == ARCH_ARM64) {
-                        switch (cn->aux) {
-                        case CC_EQ: n->aux = CC_NE; break;
-                        case CC_NE: n->aux = CC_EQ; break;
-                        case CC_LT: n->aux = CC_NLT; break;
-                        case CC_LE: n->aux = CC_NLE; break;
-                        case CC_GT: n->aux = CC_NGT; break;
-                        case CC_GE: n->aux = CC_NGE; break;
-                        default:    n->aux = invert_cc(cn->aux); break;
-                        }
-                    } else n->aux = invert_cc(cn->aux);
-                    n->flags = (cn->flags & FLAG_F32);
-                    n->in0   = cn->in0;
-                    n->in1   = cn->in1;
-                    op = n->op;
+                } else if (cn->op == OP_FCMP) {
+                    uint8_t fcc = 0;
+                    if (can_fuse_br_fcmp(op, cn->aux, &fcc)) {
+                        /* Inverting an ordered comparison must also match NaNs. */
+                        n->op    = OP_BR_FCMP;
+                        n->aux   = fcc;
+                        n->flags = (cn->flags & FLAG_F32);
+                        n->in0   = cn->in0;
+                        n->in1   = cn->in1;
+                        op = n->op;
+                    }
                 }
             }
         }
