@@ -981,7 +981,7 @@ static VType array_tag(VType element, uint32_t length, int at) {
         if (arrays.data[i].element == element && arrays.data[i].length == length) return (VType)(VT_ARRAY_BASE + i);
     if (arrays.count > UINT32_MAX - VT_ARRAY_BASE) cf_die(at, "V: too many array types");
     VArrayType *data = V_RESERVE(arrays, arrays.count + 1, at, "V: cannot allocate array types");
-    const char *element_name = type_name(element);
+    const char *element_name = element == VT_USIZE ? "u64" : type_name(element);
     char prefix[sizeof("[4294967295]")] = "[]";
     if (length) snprintf(prefix, sizeof(prefix), "[%u]", length);
     size_t size = strlen(prefix) + strlen(element_name) + 1;
@@ -1617,11 +1617,13 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
     const VRecord *interface = record_of(type);
     for (uint32_t i = 0; i < interface->field_count; i++) {
         const VField *method = &interface->fields[i];
-        if (!record_type(tag) || tag == payload.type)
+        bool array = array_type(tag);
+        if (!array && (!record_type(tag) || tag == payload.type))
             cf_die(at, "V: interface '%s' requires a pointer to a struct with methods", interface->name);
         if (method->interface_field) {
             VField actual;
-            if (!implementation_field(tag, method, &actual, at))
+            VType layout = array && !array_of(tag).length ? VT_ARRAY_VIEW : tag;
+            if (!implementation_field(layout, method, &actual, at))
                 cf_die(at, "V: '%s' does not implement field %s.%.*s", type_name(tag), interface->name,
                        CF_STR_FMT(method->name));
             /* Keep an address into the boxed or borrowed receiver. An immutable
@@ -1636,7 +1638,9 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
             mark(p, done);
             continue;
         }
-        int id = implementation_method(p, tag, record_of(tag)->module, method);
+        uint16_t module = array ? (alias_type(tag) ? alias_of(tag)->module : V_BUILTIN_NAMESPACE)
+                                : record_of(tag)->module;
+        int id = implementation_method(p, tag, module, method);
         if (id < 0)
             cf_die(at, "V: '%s' does not implement %s.%.*s", type_name(payload.type), interface->name,
                    CF_STR_FMT(method->name));
@@ -3347,7 +3351,7 @@ static VValue load_element(VParser *p, VValue list, VValue index) {
     return value;
 }
 
-typedef enum { V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_RETURN, V_RECORD_EQUAL, V_MAP_SET, V_MAP_INDEX } VRecordOperation;
+typedef enum { V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_RETURN, V_RECORD_EQUAL, V_RECORD_DISPLAY, V_MAP_SET, V_MAP_INDEX } VRecordOperation;
 
 static VValue copy_array_value(VParser *p, VValue value, VValue owner, VRecordOperation operation);
 
@@ -3457,7 +3461,10 @@ static uint16_t record_helper(VType type, VRecordOperation operation, int at) {
     core->num_params = operation == V_RECORD_EQUAL || operation == V_MAP_INDEX ? 2 : 3;
     core->param_offset = cf_reserve_param_types(core->num_params);
     for (unsigned i = 0; i < core->num_params; i++) g_cf.param_types[core->param_offset + i] = abi_type(VT_POINTER);
-    if (operation == V_MAP_SET || operation == V_MAP_INDEX) {
+    if (operation == V_RECORD_DISPLAY) {
+        core->ret_type = abi_type(VT_STRING);
+        g_cf.param_types[core->param_offset + 2] = abi_type(VT_INT);
+    } else if (operation == V_MAP_SET || operation == V_MAP_INDEX) {
         const VRecord *record = record_of(type);
         for (unsigned i = 1; i < core->num_params; i++)
             g_cf.param_types[core->param_offset + i] = abi_type(array_of(record->fields[i - 1].type).element);
@@ -7548,6 +7555,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         VToken member = field_selector(p, "a member name", &reflected);
         value = narrow_option_member(p, value);
         value = narrow_variant_value(p, value, member.line);
+        VType receiver_type = value.type;
         VType target = accessible_pointer_target(p, value.type, member.line);
         if (underlying(target) == VT_STRING) {
             value = read_string_reference(p, value, target);
@@ -7676,6 +7684,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 method = find_method(p, value, member, false);
                 if (method < 0) {
                     expect(p, ')', "')' after str");
+                    if (record_type(target) && !interface_type(target) && !sum_type(target) &&
+                        !map_type(target) && !option_type(target)) value.type = receiver_type;
                     value = interpolated_value(p, value, member.line);
                     continue;
                 }
@@ -7911,6 +7921,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             if (functions[method].inactive) g_cf.node_count = first_operand;
         } else if (array_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("flags"))) {
             value = array_flags_member(p, value);
+        } else if (array_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("element_size"))) {
+            value = constant(p, VT_INT, element_stride(array_of(value.type).element));
         } else if (array_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("cap"))) {
             value = array_capacity(p, value);
         } else if (array_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("data"))) {
@@ -8260,7 +8272,14 @@ static void lower_record_helper(VParser *p, VRecordHelper helper) {
     p->bindings = 0;
     p->file = record_of(helper.type)->file;
     VValue a = read_slot(p, helper.type, typed_slot(p, VT_POINTER));
-    if (helper.operation == V_MAP_SET || helper.operation == V_MAP_INDEX) {
+    if (helper.operation == V_RECORD_DISPLAY) {
+        VValue parent = read_slot(p, VT_POINTER, typed_slot(p, VT_POINTER));
+        VValue indent = read_slot(p, VT_INT, typed_slot(p, VT_INT));
+        begin_array_scope(p);
+        VValue text = render_record(p, a, parent, indent, line(p));
+        end_array_scope(p);
+        emit(p, OP_RET, 0, 0, text.wire, WIRE_NONE, WIRE_NONE, 0);
+    } else if (helper.operation == V_MAP_SET || helper.operation == V_MAP_INDEX) {
         const VRecord *map = record_of(helper.type);
         VType key_type = array_of(map->fields[0].type).element;
         VValue key = read_slot(p, key_type, typed_slot(p, key_type));
@@ -13851,6 +13870,8 @@ static void register_builtin_array(void) {
                                .offset = V_ARRAY_CAPACITY}, 0);
     add_field(record, (VField){.name = CF_STR_LIT("flags"), .type = array_flags_type, .public = true,
                                .offset = V_ARRAY_FLAGS}, 0);
+    add_field(record, (VField){.name = CF_STR_LIT("offset"), .type = VT_INT, .public = true,
+                               .offset = V_ARRAY_OFFSET}, 0);
     add_field(record, (VField){.name = CF_STR_LIT("element_size"), .type = VT_INT, .public = true,
                                .offset = V_ARRAY_ELEMENT_SIZE}, 0);
 }

@@ -150,3 +150,23 @@ fn test_callback_signatures() {
 	assert '${FormattingCallbacks{}}' == 'FormattingCallbacks{\n    callback: fn (int) string\n}'
 	assert formatter(7) == 'count=7'
 }
+
+@[heap]
+struct DisplayNode {
+	name string
+mut:
+	left &DisplayNode = unsafe { nil }
+	right &DisplayNode = unsafe { nil }
+}
+
+fn test_recursive_display_tracks_ancestors_only() {
+	mut root := &DisplayNode{name: 'root'}
+	leaf := &DisplayNode{name: 'leaf'}
+	root.left = leaf
+	root.right = leaf
+	text := root.str()
+	assert text.count("name: 'leaf'") == 2
+	assert !text.contains('<circular>')
+	root.left = root
+	assert root.str().contains('left: &<circular>')
+}

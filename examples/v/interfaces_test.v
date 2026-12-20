@@ -371,3 +371,8 @@ const default_text_box = &BoxedText{'default'}
 fn test_reference_constant() {
 	assert default_text_box.text == 'default'
 }
+
+fn test_interface_array_string() {
+	values := [Context('hello'), Context([1, 2]), Context(true)]
+	assert values.str() == "[Context('hello'), Context([1, 2]), Context(true)]"
+}

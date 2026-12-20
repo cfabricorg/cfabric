@@ -276,15 +276,9 @@ static VValue callback_string(VParser *p, VType type, int at) {
     return result;
 }
 
-typedef struct VDisplayFrame {
-    const struct VDisplayFrame *parent;
-    VType record;
-    unsigned indent;
-} VDisplayFrame;
-
 typedef struct {
-    const VDisplayFrame *frame;
-    bool bare_nil;
+    VValue parent, indent;
+    bool bare_nil, nested;
 } VDisplayStyle;
 
 static bool displayable_aggregate(VType type) {
@@ -293,7 +287,7 @@ static bool displayable_aggregate(VType type) {
     if (!record_type(target) || underlying(target) == VT_ARRAY_VIEW || int128_type(target)) return false;
     const VRecord *record = record_of(target);
     if (target != type && (record->is_sum || record->is_option || record->is_tuple || record->is_map)) return false;
-    return !record->is_interface && !record->is_union && !record->opaque_c;
+    return !record->is_union && !record->opaque_c;
 }
 
 static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, int at);
@@ -389,6 +383,20 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
             }
         }
     }
+    if (!style.nested && interface_type(value.type)) {
+        const VRecord *interface = record_of(value.type);
+        int index = field_index(interface, CF_STR_LIT("str"));
+        if (index >= 0 && !interface->fields[index].interface_field) {
+            const VField *method = &interface->fields[index];
+            const VCallback *signature = callback_of(method->type);
+            if (signature->count == 1 && signature->result == VT_STRING && !method->mutable && !method->unsafe_call) {
+                guard_or_panic(p, load_field(p, value, &sum_tag_field).wire, "empty interface in str()");
+                VValue receiver = load_field(p, value, &interface_data_field);
+                VValue callable = load_field(p, value, method);
+                value = invoke(p, OP_CALL_IND, callable.wire, VT_STRING, &receiver, 1);
+            }
+        }
+    }
     if (displayable_aggregate(value.type)) value = aggregate_string(p, value, style, at);
     if (callback_type(value.type)) value = callback_string(p, value.type, at);
     value.type = underlying(value.type);
@@ -472,7 +480,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     if (interpolation->format_len + reference + 1 + spec.modifiers.len + length >= sizeof(interpolation->format))
         cf_die(at, "V: too many interpolation format characters");
     char *format = interpolation->format + interpolation->format_len;
-    if (reference) *format++ = '&';
+    if (reference && !style.bare_nil) *format++ = '&';
     *format++ = '%';
     if (spec.modifiers.len) {
         memcpy(format, spec.modifiers.ptr, spec.modifiers.len);
@@ -554,6 +562,7 @@ static VValue aggregate_element_string(VParser *p, VValue value, VDisplayStyle s
 }
 
 static VValue named_element_string(VParser *p, VValue value, VDisplayStyle style, int at) {
+    style.nested = true;
     VValue text = aggregate_element_string(p, value, style, at);
     if (alias_type(value.type) && !enum_type(value.type) && !callback_type(value.type) &&
         !displayable_aggregate(value.type)) {
@@ -566,14 +575,66 @@ static VValue named_element_string(VParser *p, VValue value, VDisplayStyle style
     return text;
 }
 
+/* A helper per record type permits recursive values without recursively
+ * expanding their layout into the caller. The path lives on the native
+ * stack. Siblings share their parent, never each other's visited nodes. */
 static VValue struct_string(VParser *p, VValue value, VDisplayStyle style, int at) {
+    uint16_t id = record_helper(value.type, V_RECORD_DISPLAY, at);
+    VValue args[] = {value, style.parent.type ? style.parent : constant(p, VT_POINTER, 0),
+                     style.indent.type ? style.indent : constant(p, VT_INT, 0)};
+    VValue text = call(p, OP_CORE_CALL, id, VT_STRING, args, 3, 3);
+    if (!alias_type(value.type)) return text;
+    VValue wrapper[5] = {[3] = string_constant(p, type_name(value.type)), [4] = text};
+    return format_string(p, "%s(%s)", wrapper, 5, at);
+}
+
+static VValue interface_string(VParser *p, VValue value, VDisplayStyle style, int at) {
+    VValue tag = load_field(p, value, &sum_tag_field);
+    uint16_t result = typed_slot(p, VT_STRING);
+    uint32_t done = label(p);
+    VValue name = type_name_value(p, value.type, at);
+    write_slot(p, result, string_constant(p, "nil"));
+    for (size_t i = 0; i < interface_tags.count; i++) {
+        VType type = interface_tags.data[i];
+        uint32_t next = label(p);
+        branch(p, OP_BRNZ, compare(p, CC_NE, tag, constant(p, VT_INT, type)).wire, next);
+        VValue payload = interface_payload(p, value, type, at);
+        if (record_type(type)) branch(p, OP_BRZ, payload.wire, done);
+        VValue args[5] = {[3] = name, [4] = named_element_string(p, payload, style, at)};
+        write_slot(p, result, format_string(p, "%s(%s)", args, 5, at));
+        jump(p, done);
+        mark(p, next);
+    }
+    mark(p, done);
+    return read_slot(p, VT_STRING, result);
+}
+
+static VValue render_record(VParser *p, VValue value, VValue parent, VValue indent, int at) {
     const VRecord *record = record_of(value.type);
-    unsigned indent = style.frame ? style.frame->indent : 0;
-    for (const VDisplayFrame *parent = style.frame; parent; parent = parent->parent)
-        if (parent->record == record->type) cf_die(at, "V: cannot format recursive struct type '%s'", record->name);
-    if (indent / 4 >= V_MAX_DEPTH) cf_die(at, "V: struct formatting nesting limit exceeded");
-    VDisplayFrame frame = {.parent = style.frame, .record = record->type, .indent = indent + 4};
-    VDisplayStyle nested = {.frame = &frame};
+    const VField previous = {.type = VT_POINTER}, object = {.type = VT_POINTER, .offset = 8};
+    const VField tag = {.type = VT_INT, .offset = 16};
+    VValue address = {.type = VT_POINTER, .wire = value.wire};
+    VValue type = constant(p, VT_INT, value.type);
+    uint16_t cursor = typed_slot(p, VT_POINTER);
+    uint32_t check = label(p), next = label(p), render = label(p);
+    write_slot(p, cursor, parent);
+    mark(p, check);
+    VValue node = read_slot(p, VT_POINTER, cursor);
+    branch(p, OP_BRZ, node.wire, render);
+    branch(p, OP_BRNZ, compare(p, CC_NE, address, load_field(p, node, &object)).wire, next);
+    branch(p, OP_BRNZ, compare(p, CC_NE, type, load_field(p, node, &tag)).wire, next);
+    emit(p, OP_RET, 0, 0, string_constant(p, "<circular>").wire, WIRE_NONE, WIRE_NONE, 0);
+    mark(p, next);
+    write_slot(p, cursor, load_field(p, node, &previous));
+    jump(p, check);
+    mark(p, render);
+    VValue frame = stack_value(p, VT_POINTER, reserve_stack(p, 24, 8));
+    store_field(p, frame, &previous, parent);
+    store_field(p, frame, &object, address);
+    store_field(p, frame, &tag, type);
+    VDisplayStyle nested = {.parent = frame, .indent = indent};
+    if (record->is_interface) return interface_string(p, value, nested, at);
+    nested.indent = int_op(p, OP_ADD, indent, constant(p, VT_INT, 4));
     VValue name = type_name_value(p, record->type, at);
     VValue text;
     if (record->field_count) {
@@ -583,23 +644,21 @@ static VValue struct_string(VParser *p, VValue value, VDisplayStyle style, int a
             const VField *field = &record->fields[i];
             VValue member = named_element_string(p, load_field(p, value, field), nested, at);
             VValue args[7] = {
-                [3] = constant(p, VT_INT, frame.indent), [4] = string_constant(p, ""),
+                [3] = nested.indent, [4] = string_constant(p, ""),
                 [5] = literal(p, v_store_string_text(field->name, at)), [6] = member,
             };
             store_array_literal_element(p, parts, i, format_string(p, "%*s%s: %s", args, 7, at));
         }
         VValue fields = join_string_values(p, parts, string_constant(p, "\n"), at);
         VValue args[7] = {
-            [3] = name, [4] = fields, [5] = constant(p, VT_INT, indent), [6] = string_constant(p, ""),
+            [3] = name, [4] = fields, [5] = indent, [6] = string_constant(p, ""),
         };
         text = format_string(p, "%s{\n%s\n%*s}", args, 7, at);
     } else {
         VValue args[4] = {[3] = name};
         text = format_string(p, "%s{}", args, 4, at);
     }
-    if (!alias_type(value.type)) return text;
-    VValue args[5] = {[3] = string_constant(p, type_name(value.type)), [4] = text};
-    return format_string(p, "%s(%s)", args, 5, at);
+    return text;
 }
 
 static VValue struct_reference_string(VParser *p, VValue value, VDisplayStyle style, int at) {
