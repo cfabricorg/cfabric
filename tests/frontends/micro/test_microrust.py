@@ -1782,6 +1782,23 @@ def test_macro_rules_nested_parens():
     )
 
 
+def test_concat_and_repetition_macro_rules():
+    run_rs("""
+        macro_rules! csi {
+            ($( $l:literal ),*) => { concat!("\x1b[", $( $l ),*) };
+        }
+        fn main() -> i32 {
+            let a = csi!("0m");
+            let b = csi!("1;", "31m");
+            let c = concat!("a", "b", "c");
+            if a == "\x1b[0m" && b == "\x1b[1;31m" && c == "abc" {
+                println!("ok");
+            }
+            0
+        }
+    """, expect_out="ok")
+
+
 def test_derive_default_and_default_expr():
     run_rs("""
         #[derive(Default)]
@@ -2807,6 +2824,7 @@ def main():
     test_array_trait_impl_parse()
     test_macro_rules_nested_parens()
     test_derive_default_and_default_expr()
+    test_concat_and_repetition_macro_rules()
     test_struct_enum_variants_and_patterns()
     test_use_core_and_alloc_imports()
     test_generic_impl_instantiation()

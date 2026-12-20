@@ -6071,6 +6071,10 @@ typedef struct {
     size_t param_count;
     const char *body;
     size_t body_len;
+    bool rep_only;
+    const char *rep_param;
+    size_t rep_param_len;
+    char rep_sep;
 } RsMacroRule;
 
 static void mb_grow_copy(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
@@ -6086,7 +6090,7 @@ static void mb_grow_copy(char **buf, size_t *len, size_t *cap, const char *s, si
 }
 
 static const char *expand_macro_rules(const char *src, RsArena *arena) {
-    if (!strstr(src, "macro_rules!")) return src;
+    if (!strstr(src, "macro_rules!") && !strstr(src, "concat!")) return src;
     RsMacroRule rules[32];
     size_t rule_count = 0;
 
@@ -6160,13 +6164,34 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         continue;
                     }
                     if (pdepth == 1 && *p == '$' && p[1] == '(') {
-                        /* Skip repetition pattern like $(#[$m:meta])* */
+                        const char *rstart = p + 2;
                         p += 2;
                         int rd = 1;
                         while (*p && rd > 0) {
                             if (*p == '(') rd++;
                             else if (*p == ')') rd--;
+                            if (rd > 0) p++;
+                        }
+                        const char *rend = p;
+                        if (*p == ')') p++;
+                        for (const char *q = rstart; q < rend; q++) {
+                            if (*q == '$' && q + 1 < rend &&
+                                (isalpha((unsigned char)q[1]) || q[1] == '_')) {
+                                const char *ps = q + 1;
+                                const char *pe = ps;
+                                while (pe < rend && (isalnum((unsigned char)*pe) || *pe == '_')) pe++;
+                                if (!r.rep_param) {
+                                    r.rep_param = ps;
+                                    r.rep_param_len = (size_t)(pe - ps);
+                                }
+                                break;
+                            }
+                        }
+                        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+                        if (*p == ',' || *p == ';') {
+                            r.rep_sep = *p;
                             p++;
+                            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
                         }
                         if (*p == '*' || *p == '+' || *p == '?') p++;
                         continue;
@@ -6193,6 +6218,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     }
                 }
                 if (*p == ')') p++;
+                if (r.param_count == 0 && r.rep_param && r.rep_param_len > 0)
+                    r.rep_only = true;
                 while (*p && *p != '{') p++;
                 if (*p == '{') p++;
                 const char *bs = p;
@@ -6222,6 +6249,60 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             const char *is = p;
             while (isalnum((unsigned char)*p) || *p == '_') p++;
             size_t il = (size_t)(p - is);
+            if (*p == '!' && p[1] == '(' && il == 6 && memcmp(is, "concat", 6) == 0) {
+                const char *save_p = p;
+                p += 2;
+                char *cbuf = NULL;
+                size_t clen = 0, ccap = 0;
+                int cok = 1;
+                for (;;) {
+                    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',') p++;
+                    if (p[0] == '/' && p[1] == '/') {
+                        while (*p && *p != '\n') p++;
+                        continue;
+                    }
+                    if (p[0] == '/' && p[1] == '*') {
+                        int cd = 1;
+                        p += 2;
+                        while (*p && cd > 0) {
+                            if (p[0] == '/' && p[1] == '*') { cd++; p += 2; }
+                            else if (p[0] == '*' && p[1] == '/') { cd--; p += 2; }
+                            else p++;
+                        }
+                        continue;
+                    }
+                    if (*p == ')') { p++; break; }
+                    if (*p != '"') { cok = 0; break; }
+                    const char *ss = p + 1;
+                    p++;
+                    while (*p && *p != '"') {
+                        if (*p == '\\' && p[1]) p += 2;
+                        else p++;
+                    }
+                    if (*p != '"') { cok = 0; break; }
+                    mb_grow_copy(&cbuf, &clen, &ccap, ss, (size_t)(p - ss));
+                    p++;
+                    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+                    if (p[0] == '/' && p[1] == '/') {
+                        while (*p && *p != '\n') p++;
+                    }
+                    if (*p == ',') { p++; continue; }
+                    if (*p == ')') { p++; break; }
+                    cok = 0;
+                    break;
+                }
+                if (cok) {
+                    mb_grow_copy(&out, &olen, &ocap, "\"", 1);
+                    if (clen) mb_grow_copy(&out, &olen, &ocap, cbuf ? cbuf : "", clen);
+                    mb_grow_copy(&out, &olen, &ocap, "\"", 1);
+                    free(cbuf);
+                    did_expand = true;
+                    continue;
+                }
+                free(cbuf);
+                p = is + il;
+                (void)save_p;
+            }
             if (*p == '!' && p[1] == '(') {
                 bool name_known = false;
                 for (size_t ri = 0; ri < rule_count; ri++) {
@@ -6269,7 +6350,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     int matched = -1;
                     for (size_t ri = 0; ri < rule_count; ri++) {
                         if (rules[ri].name_len == il && memcmp(rules[ri].name, is, il) == 0 &&
-                            rules[ri].param_count == ac) {
+                            (rules[ri].rep_only || rules[ri].param_count == ac)) {
                             matched = (int)ri;
                             break;
                         }
@@ -6284,6 +6365,54 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     const char *be = r->body + r->body_len;
                     while (bp < be) {
                         if (*bp == '$' && bp + 1 < be && bp[1] == '(') {
+                            if (r->rep_only) {
+                                const char *inner = bp + 2;
+                                const char *q = inner;
+                                int rd = 1;
+                                while (q < be && rd > 0) {
+                                    if (*q == '(') rd++;
+                                    else if (*q == ')') rd--;
+                                    if (rd > 0) q++;
+                                }
+                                const char *inner_end = q;
+                                if (q < be && *q == ')') q++;
+                                char sep = 0;
+                                while (q < be && (*q == ' ' || *q == '\t' ||
+                                                  *q == '\n' || *q == '\r')) q++;
+                                if (q < be && (*q == ',' || *q == ';')) {
+                                    sep = *q;
+                                    q++;
+                                    while (q < be && (*q == ' ' || *q == '\t' ||
+                                                      *q == '\n' || *q == '\r')) q++;
+                                }
+                                if (q < be && (*q == '*' || *q == '+' || *q == '?')) q++;
+                                for (size_t ai = 0; ai < ac; ai++) {
+                                    if (ai > 0 && sep) mb_grow_copy(&out, &olen, &ocap, &sep, 1);
+                                    for (const char *ip = inner; ip < inner_end; ) {
+                                        if (*ip == '$' && ip + 1 < inner_end &&
+                                            (isalpha((unsigned char)ip[1]) || ip[1] == '_')) {
+                                            const char *ps = ip + 1;
+                                            const char *pe = ps;
+                                            while (pe < inner_end &&
+                                                   (isalnum((unsigned char)*pe) || *pe == '_')) pe++;
+                                            size_t pl = (size_t)(pe - ps);
+                                            if (pl == r->rep_param_len &&
+                                                memcmp(ps, r->rep_param, pl) == 0)
+                                                mb_grow_copy(&out, &olen, &ocap,
+                                                             args[ai], arg_lens[ai]);
+                                            else {
+                                                mb_grow_copy(&out, &olen, &ocap, ip, (size_t)(pe - ip));
+                                            }
+                                            ip = pe;
+                                        } else {
+                                            mb_grow_copy(&out, &olen, &ocap, ip, 1);
+                                            ip++;
+                                        }
+                                    }
+                                }
+                                bp = q;
+                                continue;
+                            }
                             /* Skip uncaptured repetition like $(#[$m])* */
                             bp += 2;
                             int rd = 1;
