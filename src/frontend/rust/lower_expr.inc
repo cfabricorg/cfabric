@@ -290,6 +290,21 @@ static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
     if (e->callee) return invoke(l, e->callee, e->u.method_call.receiver, list);
     Value a = expression(l, e->u.method_call.receiver);
+    if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
+        (size_t)a.type.id < l->mod->struct_count) {
+        const RsStructDef *bsd = &l->mod->structs[a.type.id];
+        if (bsd->field_count == 1 && bsd->fields[0].type == RS_TY_DYN &&
+            bsd->name_len >= 5 && memcmp(bsd->name, "Box__", 5) == 0 &&
+            bsd->fields[0].struct_id >= 0 &&
+            (size_t)bsd->fields[0].struct_id < l->mod->dyn_count) {
+            Value inner = fetch(l, type(RS_TY_DYN, bsd->fields[0].struct_id), a.w, 0);
+            Value args[MAX_CALL_ARGS];
+            if (list->count > MAX_CALL_ARGS)
+                cf_micro_diag_error_at(e->span.line, e->span.col, "too many dyn method arguments");
+            for (size_t i = 0; i < list->count; i++) args[i] = expression(l, list->items[i]);
+            return dyn_method(l, e, inner, args, list->count);
+        }
+    }
     if (a.type.kind == RS_TY_DYN) {
         Value args[MAX_CALL_ARGS];
         if (list->count > MAX_CALL_ARGS)
@@ -434,6 +449,10 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
         if (arm->guard) branch(OP_BRZ, expression(l, arm->guard).w, next);
         if (arm->body->type == RS_TY_VOID && t.kind != RS_TY_VOID)
             (void)expression(l, arm->body);
+        else if (e->u.match_expr.arm_count == 2 && i == 1 && wildcard && !arm->guard &&
+                 arm->body->kind == RS_EXPR_INT && arm->body->u.int_lit.val == 0 &&
+                 (record(l, t) || t.kind == RS_TY_SLICE))
+            (void)0; /* unreachable fallback arm from if-let / while-let extraction */
         else
             set(l, result, typed_expr(l, arm->body, t));
         l->count = saved;

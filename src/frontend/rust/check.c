@@ -904,9 +904,22 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         const char *tname = NULL;
         size_t tlen = 0;
         RsExpr *recv = e->u.method_call.receiver;
+        int dyn_sid = -1;
         if (recv->type == RS_TY_DYN &&
             recv->struct_id >= 0 && (size_t)recv->struct_id < ctx->mod->dyn_count) {
-            const RsDynDef *dd = &ctx->mod->dyns[recv->struct_id];
+            dyn_sid = recv->struct_id;
+        } else if (recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+                   (size_t)recv->struct_id < ctx->mod->struct_count) {
+            const RsStructDef *bsd = &ctx->mod->structs[recv->struct_id];
+            if (bsd->field_count == 1 && bsd->fields[0].type == RS_TY_DYN &&
+                bsd->name_len >= 5 && memcmp(bsd->name, "Box__", 5) == 0 &&
+                bsd->fields[0].struct_id >= 0 &&
+                (size_t)bsd->fields[0].struct_id < ctx->mod->dyn_count) {
+                dyn_sid = bsd->fields[0].struct_id;
+            }
+        }
+        if (dyn_sid >= 0) {
+            const RsDynDef *dd = &ctx->mod->dyns[dyn_sid];
             int tid = rs_find_trait(ctx->mod, dd->trait_name, dd->trait_len);
             if (tid < 0) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,

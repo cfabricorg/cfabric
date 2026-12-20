@@ -243,6 +243,12 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
         inst.fields = (RsStructField *)rs_alloc(&mod->arena, tpl->field_count * sizeof(RsStructField));
         for (size_t i = 0; i < tpl->field_count; i++) {
             inst.fields[i] = tpl->fields[i];
+            if (tpl->name_len == 3 && memcmp(tpl->name, "Box", 3) == 0 &&
+                arg_count == 1 && args[0] == RS_TY_DYN && i == 0) {
+                inst.fields[0].type = RS_TY_DYN;
+                inst.fields[0].struct_id = arg_sids[0];
+                continue;
+            }
             if (tpl->fields[i].type_param) {
                 for (size_t k = 0; k < tpl->type_param_count; k++) {
                     if (!tpl->type_params[k].is_const &&
