@@ -208,7 +208,8 @@ git_crate = { git = "../repos/git-crate", rev = "0123456789abcdef" }
   frontend emulates the subset it needs) without pulling in their macro-only
   dependency trees. External Cargo target-specific dependency tables are
   filtered with a host `cfg(...)` evaluator, and feature references to
-  target-excluded optional dependencies are ignored; `workspace = true`
+  target-excluded optional dependencies are ignored; self dev-dependencies
+  (path `"."`) are skipped during graph resolution; `workspace = true`
   inheritance is still ignored for external crates.
 - A `registry` name is accepted for manifest compatibility; custom registry
   names do not yet select separate online index/download namespaces.

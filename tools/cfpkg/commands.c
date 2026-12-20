@@ -1282,6 +1282,15 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             return 1;
         }
         free(resolve_base);
+        if (!strcmp(dep_root, root_abs)) {
+            /* Cargo allows a package to list itself as a dev-dependency to
+             * enable features during tests; it is not a graph dependency. */
+            free(dep_root);
+            free(dep_source_kind);
+            free(dep_git_url);
+            free(dep_git_rev);
+            continue;
+        }
         CfPkgManifest *dep_manifest = NULL;
         if (cfpkg_load_crate_manifest(dep_root, &dep_manifest, error,
                                       sizeof(error)) != 0) {

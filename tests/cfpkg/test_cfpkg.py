@@ -3136,6 +3136,20 @@ def test_crate_archive_security():
         assert "gzip CRC32 mismatch" in res.stderr
 
 
+def test_self_dev_dependency_is_ignored():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        app = tmp / "app"
+        write_app(app, "app", 'fn main() -> i32 { println!("ok"); 0 }\n',
+                  deps='\n[dev-dependencies]\napp = { path = "." }\n')
+        res = run(["tree"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "app v0.1.0" in res.stdout
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "ok\n"
+
+
 def test_external_target_dependency_and_implicit_feature():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3804,6 +3818,7 @@ def main():
         test_cfpkg_home_and_cargo_cache_fallback,
         test_crate_archive_registry_dependencies,
         test_crate_archive_security,
+        test_self_dev_dependency_is_ignored,
         test_external_target_dependency_and_implicit_feature,
         test_proc_macro_path_dependency_is_skipped,
         test_online_registry_fetch,
