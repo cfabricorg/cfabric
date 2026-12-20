@@ -16,6 +16,65 @@ The test paths below are relative to `vlib/v/tests`. Each example was
 checked with both V backends and CFabric. Variable results are examples
 from individual runs.
 
+### ARM64 panics while compiling a channel print
+
+The ARM64 compiler exits with status 1 during SSA generation. It reports
+``unknown function `v_chan_str``. Clang and CFabric both print the channel
+with capacity 2 and `closed: true`.
+
+Upstream test `concurrency/channels_test.v`.
+
+```v
+fn main() {
+	c := chan string{cap: 2}
+	c.close()
+	println(c)
+}
+```
+
+### ARM64 loses a mutation through an embedded interface receiver
+
+The interface method increments the second embedded field. Clang and
+CFabric print `7` and `1`. ARM64 prints `7` and `0`, leaving the original
+counter unchanged.
+
+Related upstream test `interfaces/interface_struct_embedding_mut_order_regression_test.v`
+checks a read from the second embedded field. This example also checks
+that a write reaches the original object.
+
+```v
+struct Padding {
+	x i64
+}
+
+struct Counter {
+mut:
+	value int
+}
+
+struct Holder {
+	Padding
+	Counter
+}
+
+fn (mut c Counter) increment() {
+	c.value++
+}
+
+interface Incrementer {
+mut:
+	increment()
+}
+
+fn main() {
+	mut holder := Holder{ x: 7 }
+	mut counter := Incrementer(&holder)
+	counter.increment()
+	println(holder.x)
+	println(holder.value)
+}
+```
+
 ### C backend compares matching nested arrays as unequal after map
 
 The Clang build prints `false`. ARM64 and CFabric print `true`. The mapped
