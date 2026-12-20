@@ -20,6 +20,24 @@ extern "C" {
  * Callers must externally serialize calls to cf_compile(), cf_link_files(),
  * cf_add_symbol(), cf_reset_globals(), and other state-mutating functions. */
 
+/* Each session owns its host bindings, settings, diagnostics and images.
+ * Separate sessions can submit C builds from different threads. Compiler
+ * scratch is shared, so builds queue internally. Serialize use of one session
+ * and keep legacy API calls separate from session operations. Callbacks must
+ * not reenter the compiler. */
+typedef struct CfSession CfSession;
+CfSession *cf_session_create(void);
+int cf_session_add_symbol(CfSession *session, const char *name, void *address);
+void cf_session_set_buffer_growth(CfSession *session, int enabled);
+int cf_session_compile(CfSession *session, const char *source);
+int cf_session_link_files(CfSession *session, const char *const *paths, int n,
+                          const char *const *inc_dirs, int n_inc,
+                          const char *const *defs, int n_defs, int emit_only);
+/* Most recent successful build in this session, or NULL after failure.
+ * For links this includes exported objects, as with cf_link_get_fn. */
+void *cf_session_get_fn(CfSession *session, const char *name);
+const char *cf_session_last_error(const CfSession *session);
+
 /* Compile C99 source directly into live executable JIT memory.
  * Previously compiled function pointers remain valid across calls.
  * Returns 0 on success, -1 on error (inspect cf_last_error()). */
@@ -76,7 +94,7 @@ void cf_reset_globals(void);
 void *cf_data_arena_ptr(void);
 uint32_t cf_data_size(void);
 
-/* Byte offset of a global/static variable inside the data arena, or
+/* Byte offset of a global/static variable (exported objects for links), or
  * 0xFFFFFFFFu when not found. Offsets are stable across CPU and GPU runs. */
 uint32_t cf_global_offset(const char *name);
 

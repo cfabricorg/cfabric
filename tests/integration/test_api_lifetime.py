@@ -96,6 +96,49 @@ def test_limits():
         assert link('int x;', defs=[bad]) == -1 and b'definition 1' in lib.cf_last_error()
 
 
+def test_sessions():
+    from concurrent.futures import ThreadPoolExecutor
+    lib.cf_session_create.restype = c.c_void_p
+    lib.cf_session_compile.argtypes = [c.c_void_p, c.c_char_p]
+    lib.cf_session_last_error.argtypes = [c.c_void_p]
+    lib.cf_session_last_error.restype = c.c_char_p
+    lib.cf_session_get_fn.argtypes = [c.c_void_p, c.c_char_p]
+    lib.cf_session_get_fn.restype = c.c_void_p
+    lib.cf_session_add_symbol.argtypes = [c.c_void_p, c.c_char_p, c.c_void_p]
+    assert lib.cf_compile(b'int legacy(void){return 3;}') == 0
+    a, b = lib.cf_session_create(), lib.cf_session_create()
+    assert a and b
+    callbacks = [fn(lambda: 37), fn(lambda: 53)]
+    for s, cb in zip((a, b), callbacks):
+        assert lib.cf_session_add_symbol(s, b'host_fn', cb) == 0
+
+    def build(s):
+        for i in range(10):
+            assert lib.cf_session_compile(s, b'extern int host_fn(void); int get(void){return host_fn();}') == 0
+        return fn(lib.cf_session_get_fn(s, b'get'))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(build, (a, b))
+    assert (first(), second()) == (37, 53)
+    assert lib.cf_session_compile(a, b'int bad( {') == -1
+    assert lib.cf_session_last_error(a) and not lib.cf_session_last_error(b)
+    assert not lib.cf_session_get_fn(a, b'get')
+    assert fn(lib.cf_session_get_fn(b, b'get'))() == 53
+    assert fn(lib.cf_get_fn(b'legacy'))() == 3
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / 'source.c'
+        for s, n in [(a, 11), (b, 22)]:
+            path.write_text(f'__thread int value={n}; int main(void){{return value;}}')
+            assert lib.cf_session_link_files(c.c_void_p(s), strings([bytes(path)]), 1,
+                                             None, 0, None, 0, 0) == 0
+        assert [fn(lib.cf_session_get_fn(s, b'main'))() for s in (a, b)] == [11, 22]
+        assert first() == 37 and second() == 53
+        c.c_int.from_address(lib.cf_session_get_fn(a, b'value')).value = 41
+        assert lib.cf_session_link_files(c.c_void_p(b), strings([bytes(path)]), 1,
+                                         None, 0, None, 0, 0) == 0
+        assert fn(lib.cf_session_get_fn(a, b'main'))() == 41
+
+
 if __name__ == '__main__':
     test_lifetime()
     test_failure()
@@ -103,3 +146,4 @@ if __name__ == '__main__':
     test_linked_data()
     test_options()
     test_limits()
+    test_sessions()

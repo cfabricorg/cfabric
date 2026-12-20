@@ -11,6 +11,153 @@
 
 #include <string.h>
 
+#include <stdlib.h>
+#include <pthread.h>
+
+/* Retain published names, never the frontend's mutable slot/type tables. */
+typedef struct {
+    char name[CF_IDENT_SIZE];
+    uint32_t offset;
+} Entry;
+
+struct CfSession {
+    CfLinkResult link;
+    CfLinkState *state;
+    struct JitUnitData *units;
+    Entry *entries;
+    uint32_t count, capacity;
+    GlobalVar *globals;
+    uint32_t global_count, global_capacity;
+    UserSym symbols[MAX_USER_SYMS];
+    uint32_t symbol_count;
+    uint8_t *slab, *cursor, *code, *arena, *data;
+    uint32_t slab_size, code_size, data_size;
+    int64_t compile_ns;
+    bool grow;
+    char error[sizeof(g_cf.last_err)];
+};
+
+static CfSession legacy;
+static CfSession *active = &legacy;
+static pthread_mutex_t compiler_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void publish_jit(void) {
+    CfSession *s = active;
+    if (g_cf.core_count > s->capacity) {
+        Entry *p = realloc(s->entries, g_cf.core_count * sizeof(*p));
+        if (!p) cf_die(0, "cannot save JIT names");
+        s->entries = p;
+        s->capacity = g_cf.core_count;
+    }
+    if (g_cf.global_count > s->global_capacity) {
+        GlobalVar *p = realloc(s->globals, g_cf.global_count * sizeof(*p));
+        if (!p) cf_die(0, "cannot save JIT globals");
+        s->globals = p;
+        s->global_capacity = g_cf.global_count;
+    }
+    s->count = 0;
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        const IPCore *core = &g_cf.cores[i];
+        if (!core->is_defined || core->private_abi || core->jit_offset >= g_cf.jit_len) continue;
+        Entry *entry = &s->entries[s->count++];
+        strcpy(entry->name, core->name);
+        entry->offset = core->jit_offset;
+    }
+    s->global_count = g_cf.global_count;
+    if (s->global_count) memcpy(s->globals, g_cf.globals, s->global_count * sizeof(*s->globals));
+}
+
+/* Move only persistent inputs and image ownership across the shared
+ * workspace boundary. Pools and high-water capacities stay together. */
+static void select_session(CfSession *next) {
+    CfSession *prev = active;
+    prev->state = cf_select_link_state(next->state);
+    prev->units = cf_select_jit_units(next->units);
+    prev->symbol_count = g_cf.user_sym_count;
+    memcpy(prev->symbols, g_cf.user_syms, prev->symbol_count * sizeof(UserSym));
+    g_cf.user_sym_count = next->symbol_count;
+    memcpy(g_cf.user_syms, next->symbols, next->symbol_count * sizeof(UserSym));
+    memcpy(prev->error, g_cf.last_err, sizeof(prev->error));
+    memcpy(g_cf.last_err, next->error, sizeof(next->error));
+#define MOVE(field, member) do { prev->field = g_cf.member; g_cf.member = next->field; } while (0)
+    MOVE(slab, jit_slab_base);
+    MOVE(cursor, jit_slab_cur);
+    MOVE(slab_size, jit_slab_size);
+    MOVE(code, jit_buf);
+    MOVE(code_size, jit_len);
+    MOVE(arena, data_arena);
+    MOVE(data, jit_unit_data);
+    MOVE(data_size, data_used);
+    MOVE(compile_ns, compile_ns);
+    MOVE(grow, allow_buffer_growth);
+#undef MOVE
+    active = next;
+    cf_link_result = &next->link;
+}
+
+CfSession *cf_session_create(void) {
+    CfSession *s = calloc(1, sizeof(*s));
+    if (s && !(s->state = cf_new_link_state())) {
+        free(s);
+        return NULL;
+    }
+    return s;
+}
+
+static void enter_session(CfSession *s) {
+    pthread_mutex_lock(&compiler_lock);
+    /* Legacy CLI and library code share the initial result record. */
+    legacy.link = *cf_link_result;
+    select_session(s);
+}
+
+static void leave_session(void) {
+    select_session(&legacy);
+    pthread_mutex_unlock(&compiler_lock);
+}
+
+int cf_session_add_symbol(CfSession *s, const char *name, void *address) {
+    if (!s) return -1;
+    enter_session(s);
+    int rc = cf_add_symbol(name, address);
+    leave_session();
+    return rc;
+}
+
+void cf_session_set_buffer_growth(CfSession *s, int enabled) {
+    if (s) s->grow = enabled != 0;
+}
+
+int cf_session_compile(CfSession *s, const char *source) {
+    if (!s) return -1;
+    enter_session(s);
+    int rc = cf_compile(source);
+    leave_session();
+    return rc;
+}
+
+int cf_session_link_files(CfSession *s, const char *const *paths, int n,
+                          const char *const *dirs, int n_inc,
+                          const char *const *defs, int n_defs, int emit_only) {
+    if (!s) return -1;
+    enter_session(s);
+    int rc = cf_link_files(paths, n, dirs, n_inc, defs, n_defs, emit_only);
+    leave_session();
+    return rc;
+}
+
+void *cf_session_get_fn(CfSession *s, const char *name) {
+    if (!s || !name) return NULL;
+    enter_session(s);
+    void *result = cf_result_kind == CF_RESULT_LINK ? cf_link_get_fn(name) : cf_get_fn(name);
+    leave_session();
+    return result;
+}
+
+const char *cf_session_last_error(const CfSession *s) {
+    return s ? s->error : "cfabric: NULL session";
+}
+
 static int compile_jit(const char *source, CfLanguage language, uint32_t flags) {
     cf_result_kind = CF_RESULT_NONE;
     if (!source) {
@@ -50,6 +197,7 @@ static int compile_jit(const char *source, CfLanguage language, uint32_t flags) 
 
     cf_frontend_compile(language, source, NULL);
 
+    publish_jit();
     /* Advance slab cursor (16-byte aligned) */
     uint32_t adv = (g_cf.jit_len + 15u) & ~15u;
     g_cf.jit_slab_cur = g_cf.jit_buf + adv;
@@ -113,11 +261,9 @@ int cf_compile_vala_with_profile(const char *vala_src, CfValaProfile profile) {
 
 void *cf_get_fn(const char *name) {
     if (cf_result_kind != CF_RESULT_JIT || !name || !g_cf.jit_buf) return NULL;
-    for (uint32_t i = 0; i < g_cf.core_count; i++) {
-        const IPCore *core = &g_cf.cores[i];
-        if (core->is_defined && !core->private_abi && strcmp(core->name, name) == 0)
-            return (void *)(g_cf.jit_buf + core->jit_offset);
-    }
+    for (uint32_t i = 0; i < active->count; i++)
+        if (!strcmp(active->entries[i].name, name))
+            return g_cf.jit_buf + active->entries[i].offset;
     return NULL;
 }
 
@@ -140,8 +286,8 @@ void cf_reset_globals(void) {
         return;
     }
     if (g_cf.jit_unit_data) {
-        for (uint32_t i = 0; i < g_cf.global_count; i++) {
-            const GlobalVar *global = &g_cf.globals[i];
+        for (uint32_t i = 0; i < active->global_count; i++) {
+            const GlobalVar *global = &active->globals[i];
             if (!global->runtime_state)
                 memset(g_cf.jit_unit_data + global->data_off, 0, global->byte_size);
         }
@@ -162,8 +308,8 @@ uint32_t cf_global_offset(const char *name) {
         uint32_t offset;
         return cf_link_lookup_off(name, &code, &offset) && !code ? offset : UINT32_MAX;
     }
-    for (uint32_t i = 0; i < g_cf.global_count; i++)
-        if (strcmp(g_cf.globals[i].name, name) == 0)
-            return g_cf.globals[i].data_off;
+    for (uint32_t i = 0; i < active->global_count; i++)
+        if (strcmp(active->globals[i].name, name) == 0)
+            return active->globals[i].data_off;
     return 0xFFFFFFFFu;
 }

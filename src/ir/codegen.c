@@ -8,6 +8,12 @@ typedef struct JitUnitData {
 
 /* The API keeps all compiled entry points live, including their static data. */
 static JitUnitData *s_jit_units;
+JitUnitData *cf_select_jit_units(JitUnitData *units) {
+    JitUnitData *previous = s_jit_units;
+    s_jit_units = units;
+    return previous;
+}
+
 enum { JIT_UNIT_HEADER = 16 };
 
 uint8_t *cf_jit_data_ptr(void) {

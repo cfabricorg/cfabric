@@ -21,38 +21,31 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-CfResultKind cf_result_kind;
-static uint8_t *s_link_base;
-static int      s_main_off  = -1;
-static uint32_t s_link_code;
-static uint32_t s_link_data;
-static uint32_t s_link_relocs;
+static CfLinkResult default_link;
+CfLinkResult *cf_link_result = &default_link;
 static int      s_parallel_linked;
 static uint32_t s_parallel_code_used;
 static uint32_t s_parallel_data_used;
 
 /* The frontend recycles its globals table for every TU. Save only the
  * resettable spans, excluding strings and compiler-owned runtime state. */
-typedef struct { uint32_t offset, size; } ResetSpan;
 static bool s_collect_spans;
-static ResetSpan *s_spans;
-static size_t s_span_count, s_span_capacity;
 
 static void save_span(ResetSpan span) {
     if (!span.size) return;
-    if (s_span_count == s_span_capacity) {
-        size_t capacity = s_span_capacity ? s_span_capacity * 2 : 64;
-        ResetSpan *p = realloc(s_spans, capacity * sizeof(*p));
+    if (cf_link_result->span_count == cf_link_result->span_capacity) {
+        size_t capacity = cf_link_result->span_capacity ? cf_link_result->span_capacity * 2 : 64;
+        ResetSpan *p = realloc(cf_link_result->spans, capacity * sizeof(*p));
         if (!p) cf_die(0, "cannot save linked global ranges");
-        s_spans = p;
-        s_span_capacity = capacity;
+        cf_link_result->spans = p;
+        cf_link_result->span_capacity = capacity;
     }
-    s_spans[s_span_count++] = span;
+    cf_link_result->spans[cf_link_result->span_count++] = span;
 }
 
 void cf_link_reset_globals(void) {
-    for (size_t i = 0; i < s_span_count; i++)
-        memset(g_cf.data_arena + s_spans[i].offset, 0, s_spans[i].size);
+    for (size_t i = 0; i < cf_link_result->span_count; i++)
+        memset(g_cf.data_arena + cf_link_result->spans[i].offset, 0, cf_link_result->spans[i].size);
 }
 
 /* One TU's contribution to the link, in absolute slab / arena offsets. */
@@ -270,7 +263,7 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
         CfParTu *slot = &slots[i];
         uint32_t code_base = (uint32_t)i * CF_LINK_CODE_SLICE;
         uint32_t data_base = (uint32_t)i * CF_LINK_DATA_SLICE;
-        s_span_count = 0;
+        cf_link_result->span_count = 0;
         uint32_t sym0  = cf_link_sym_count();
         uint32_t rel0  = cf_link_reloc_count();
         int64_t  tu0   = trace ? cf_now_ns() : 0;
@@ -286,7 +279,7 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
         uint32_t rels  = cf_link_reloc_count()  - rel0;
         int overflow = landed.code_end > code_base + CF_LINK_CODE_SLICE ||
                        landed.data_end > data_base + CF_LINK_DATA_SLICE ||
-                       s_span_count > CF_PAR_MAX_SYMS || syms > CF_PAR_MAX_SYMS || rels > CF_PAR_MAX_RELOCS;
+                       cf_link_result->span_count > CF_PAR_MAX_SYMS || syms > CF_PAR_MAX_SYMS || rels > CF_PAR_MAX_RELOCS;
         if (overflow) {
             if (trace)
                 fprintf(stderr, "[w%d] tu %d overflow: code %u/%u data %u/%u syms %u relocs %u\n",
@@ -301,8 +294,8 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
         slot->data_end = landed.data_end;
         slot->main_off = landed.main_off;
         slot->init_off = landed.init_off;
-        slot->span_count = (uint32_t)s_span_count;
-        if (s_span_count) memcpy(slot->spans, s_spans, s_span_count * sizeof(*s_spans));
+        slot->span_count = (uint32_t)cf_link_result->span_count;
+        if (cf_link_result->span_count) memcpy(slot->spans, cf_link_result->spans, cf_link_result->span_count * sizeof(*cf_link_result->spans));
         slot->sym_count = syms;
         slot->reloc_count = rels;
         slot->libraries = g_cf.required_libraries;
@@ -393,7 +386,7 @@ static int link_compile_parallel(CfLanguage language, const char *const *paths, 
         }
         g_cf.jit_len = code_end;
         cf_link_set_data_end(data_end);
-        s_main_off = main_off;
+        cf_link_result->main_off = main_off;
         s_parallel_linked    = 1;
         s_parallel_code_used = code_used;
         s_parallel_data_used = data_used;
@@ -422,11 +415,11 @@ static bool is_vala_path(CfLanguage language, const char *path) {
 int cf_link_sources(CfLanguage language, const char *const *paths, int n,
                     const char *const *inc_dirs, int n_inc,
                     const char *const *defs, int n_defs, int emit_only) {
-    s_span_count = 0;
+    cf_link_result->span_count = 0;
     cf_result_kind = CF_RESULT_NONE;
-    s_link_base = NULL;
-    s_main_off = -1;
-    s_link_code = s_link_data = s_link_relocs = 0;
+    cf_link_result->base = NULL;
+    cf_link_result->main_off = -1;
+    cf_link_result->code = cf_link_result->data = cf_link_result->relocs = 0;
     g_cf.last_err[0] = '\0';
     g_cf.lib_mode  = 1;
     /* The pipeline must not inherit CLI modes (--bare-metal/--verilog); the
@@ -489,10 +482,10 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
 
     cf_link_begin();
     g_cf.jit_len  = 0;
-    s_main_off    = -1;
-    s_link_code   = 0;
-    s_link_data   = 0;
-    s_link_relocs = 0;
+    cf_link_result->main_off    = -1;
+    cf_link_result->code   = 0;
+    cf_link_result->data   = 0;
+    cf_link_result->relocs = 0;
 
     int trace_tu = getenv("CF_LINK_TRACE") != NULL;
     uint32_t libraries = 0;
@@ -529,7 +522,7 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
             cf_link_begin();
             g_cf.jit_len = 0;
             cf_link_set_data_end(0);
-            s_main_off = -1;
+            cf_link_result->main_off = -1;
         }
         for (int i = 0; i < n; i++) {
             if (vala_count > 1 && i != first_vala && is_vala_path(language, paths[i])) continue;
@@ -548,7 +541,7 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
                 return -1;
             }
             libraries |= g_cf.required_libraries;
-            if (landed.main_off >= 0) s_main_off = landed.main_off;
+            if (landed.main_off >= 0) cf_link_result->main_off = landed.main_off;
             if (landed.init_off >= 0) cf_link_note_init((uint32_t)landed.init_off);
             cf_link_set_data_end(landed.data_end);
 
@@ -620,12 +613,12 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
 
     /* A parallel link reports the bytes each TU actually emitted, not the
      * slice-end addresses (the slices leave gaps on purpose). */
-    s_link_code   = s_parallel_linked ? s_parallel_code_used : g_cf.jit_len;
-    s_link_data   = s_parallel_linked ? s_parallel_data_used : cf_link_data_end();
-    s_link_relocs = cf_link_reloc_count();
+    cf_link_result->code   = s_parallel_linked ? s_parallel_code_used : g_cf.jit_len;
+    cf_link_result->data   = s_parallel_linked ? s_parallel_data_used : cf_link_data_end();
+    cf_link_result->relocs = cf_link_reloc_count();
 
     if (!emit_only && g_cf.target_os != CF_OS_WINDOWS) cf_link_run_inits();
-    s_link_base = g_cf.jit_buf;
+    cf_link_result->base = g_cf.jit_buf;
     cf_result_kind = CF_RESULT_LINK;
     cf_link_end();
     g_cf.cli_flags = saved_cli_flags;
@@ -646,7 +639,7 @@ int cf_link_files(const char *const *paths, int n,
     while (g_cf.inc_dir_count) free(g_cf.inc_dirs[--g_cf.inc_dir_count]);
     if (!rc) {
         /* Reserve the entire span, including alignment and parallel slice gaps. */
-        g_cf.jit_slab_cur = s_link_base + ((g_cf.jit_len + 15u) & ~15u);
+        g_cf.jit_slab_cur = cf_link_result->base + ((g_cf.jit_len + 15u) & ~15u);
     } else if (g_cf.jit_slab_base) {
         cf_fabric_exec_enable();
     }
@@ -655,19 +648,19 @@ int cf_link_files(const char *const *paths, int n,
 
 /* Address of the linked program's main(), or NULL if no TU defined one. */
 void *cf_link_entry(void) {
-    if (s_main_off < 0 || !s_link_base) return NULL;
-    return (void *)(s_link_base + s_main_off);
+    if (cf_link_result->main_off < 0 || !cf_link_result->base) return NULL;
+    return (void *)(cf_link_result->base + cf_link_result->main_off);
 }
 
-uint32_t cf_link_entry_offset(void) { return !s_link_base || s_main_off < 0 ? UINT32_MAX : (uint32_t)s_main_off; }
+uint32_t cf_link_entry_offset(void) { return !cf_link_result->base || cf_link_result->main_off < 0 ? UINT32_MAX : (uint32_t)cf_link_result->main_off; }
 
 /* Any linked symbol (function or object) by name. */
 void *cf_link_get_fn(const char *name) {
-    return s_link_base && name ? cf_link_lookup(name) : NULL;
+    return cf_link_result->base && name ? cf_link_lookup(name) : NULL;
 }
 
-void cf_link_run_initializers(void) { if (s_link_base) cf_link_run_inits(); }
+void cf_link_run_initializers(void) { if (cf_link_result->base) cf_link_run_inits(); }
 
-uint32_t cf_link_code_size(void)          { return s_link_code; }
-uint32_t cf_link_data_size(void)          { return s_link_data; }
-uint32_t cf_link_relocation_count(void)   { return s_link_relocs; }
+uint32_t cf_link_code_size(void)          { return cf_link_result->code; }
+uint32_t cf_link_data_size(void)          { return cf_link_result->data; }
+uint32_t cf_link_relocation_count(void)   { return cf_link_result->relocs; }
