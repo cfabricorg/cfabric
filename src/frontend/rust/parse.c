@@ -5432,6 +5432,18 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         if (pdepth > 0) p++;
                         continue;
                     }
+                    if (pdepth == 1 && *p == '$' && p[1] == '(') {
+                        /* Skip repetition pattern like $(#[$m:meta])* */
+                        p += 2;
+                        int rd = 1;
+                        while (*p && rd > 0) {
+                            if (*p == '(') rd++;
+                            else if (*p == ')') rd--;
+                            p++;
+                        }
+                        if (*p == '*' || *p == '+' || *p == '?') p++;
+                        continue;
+                    }
                     if (pdepth == 1 && *p == '$') {
                         p++;
                         const char *ps = p;
@@ -5490,6 +5502,20 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     size_t ac = 0;
                     while (*p && *p != ')') {
                         while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+                        if (p[0] == '/' && p[1] == '/') {
+                            while (*p && *p != '\n') p++;
+                            continue;
+                        }
+                        if (p[0] == '/' && p[1] == '*') {
+                            int cd = 1;
+                            p += 2;
+                            while (*p && cd > 0) {
+                                if (p[0] == '/' && p[1] == '*') { cd++; p += 2; }
+                                else if (p[0] == '*' && p[1] == '/') { cd--; p += 2; }
+                                else p++;
+                            }
+                            continue;
+                        }
                         if (*p == ')') break;
                         const char *as = p;
                         int pd = 0;
@@ -5499,7 +5525,9 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                             else if (*p == ',' && pd == 0) break;
                             p++;
                         }
-                        if (ac < 8) { args[ac] = as; arg_lens[ac] = (size_t)(p - as); ac++; }
+                        const char *ae = p;
+                        while (ae > as && (ae[-1] == ' ' || ae[-1] == '\t' || ae[-1] == '\n' || ae[-1] == '\r')) ae--;
+                        if (ac < 8) { args[ac] = as; arg_lens[ac] = (size_t)(ae - as); ac++; }
                         if (*p == ',') p++;
                     }
                     if (*p == ')') p++;
@@ -5520,6 +5548,18 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     const char *bp = r->body;
                     const char *be = r->body + r->body_len;
                     while (bp < be) {
+                        if (*bp == '$' && bp + 1 < be && bp[1] == '(') {
+                            /* Skip uncaptured repetition like $(#[$m])* */
+                            bp += 2;
+                            int rd = 1;
+                            while (bp < be && rd > 0) {
+                                if (*bp == '(') rd++;
+                                else if (*bp == ')') rd--;
+                                bp++;
+                            }
+                            if (bp < be && (*bp == '*' || *bp == '+' || *bp == '?')) bp++;
+                            continue;
+                        }
                         if (*bp == '$') {
                             bp++;
                             const char *ps = bp;

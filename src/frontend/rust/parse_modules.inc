@@ -468,6 +468,10 @@ static void mskip_disabled_item(RsLexer *lex, RsTokKind kind) {
         mskip_item(lex);
         return;
     }
+    if (kind == RS_TOK_SEMI) {
+        madv(lex);
+        return;
+    }
     cf_micro_diag_error_at(mcur(lex)->span.line, mcur(lex)->span.col,
                            "unexpected token %s at module scope",
                            rs_tok_name(kind));
@@ -917,6 +921,10 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             }
             cf_micro_diag_error_at(tok.span.line, tok.span.col,
                                    "unsupported macro declaration at module scope");
+        }
+        if (tok.kind == RS_TOK_SEMI) {
+            madv(&lex);
+            continue;
         }
         cf_micro_diag_error_at(tok.span.line, tok.span.col,
                                "unexpected token %s at module scope",
