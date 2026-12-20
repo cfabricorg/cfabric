@@ -4048,6 +4048,14 @@ static void parse_trait(RsParser *p) {
         }
         RsTok fn_tok = expect(p, RS_TOK_FN);
         RsTok mname = expect(p, RS_TOK_ID);
+        RsTypeParam mtps[4];
+        size_t mtp_count = parse_type_param_list(p, mtps);
+        const RsTypeParam *saved_tps = s_active_tps;
+        size_t saved_tp_count = s_active_tp_count;
+        if (mtp_count > 0) {
+            s_active_tps = mtps;
+            s_active_tp_count = mtp_count;
+        }
         expect(p, RS_TOK_LPAREN);
         size_t pcount = 0;
         if (cur(p)->kind != RS_TOK_RPAREN) {
@@ -4068,7 +4076,26 @@ static void parse_trait(RsParser *p) {
         RsTypeKind rty = RS_TY_VOID;
         int rsid = -1;
         if (match(p, RS_TOK_ARROW)) rty = parse_type(p, &rsid);
-        expect(p, RS_TOK_SEMI);
+        if (cur(p)->kind == RS_TOK_ID &&
+            cur(p)->text_len == 5 && memcmp(cur(p)->text, "where", 5) == 0) {
+            while (cur(p)->kind != RS_TOK_LBRACE &&
+                   cur(p)->kind != RS_TOK_SEMI &&
+                   cur(p)->kind != RS_TOK_EOF)
+                advance(p);
+        }
+        s_active_tps = saved_tps;
+        s_active_tp_count = saved_tp_count;
+        if (cur(p)->kind == RS_TOK_LBRACE) {
+            int depth = 1;
+            advance(p);
+            while (depth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                if (cur(p)->kind == RS_TOK_LBRACE) depth++;
+                else if (cur(p)->kind == RS_TOK_RBRACE) depth--;
+                advance(p);
+            }
+        } else {
+            expect(p, RS_TOK_SEMI);
+        }
         tmp[count++] = (RsTraitMethodSig){
             .name = mname.text,
             .name_len = mname.text_len,
