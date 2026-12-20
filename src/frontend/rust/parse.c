@@ -4385,20 +4385,22 @@ static void parse_impl(RsParser *p) {
         int arg_sids[4];
         size_t const_args[4] = {0};
         size_t ac = parse_type_arg_list(p, args, arg_sids, const_args);
-        int gsid = rs_find_struct(p->mod, tname_ptr, tname_len);
-        int geid = rs_find_enum(p->mod, tname_ptr, tname_len);
-        if (gsid >= 0 && p->mod->structs[gsid].type_param_count > 0) {
-            int sid = instantiate_generic_struct(p->mod, gsid, args, arg_sids, const_args, ac, itok.span);
-            tname_ptr = p->mod->structs[sid].name;
-            tname_len = p->mod->structs[sid].name_len;
-        } else if (geid >= 0 && p->mod->enums[geid].type_param_count > 0) {
-            int eid = instantiate_generic_enum(p->mod, geid, args, arg_sids, ac, itok.span);
-            tname_ptr = p->mod->enums[eid].name;
-            tname_len = p->mod->enums[eid].name_len;
-        } else {
-            cf_micro_diag_error_at(itok.span.line, itok.span.col,
-                                   "'%s' is not a generic struct or enum",
-                                   raw_target);
+        if (ac > 0) {
+            int gsid = rs_find_struct(p->mod, tname_ptr, tname_len);
+            int geid = rs_find_enum(p->mod, tname_ptr, tname_len);
+            if (gsid >= 0 && p->mod->structs[gsid].type_param_count > 0) {
+                int sid = instantiate_generic_struct(p->mod, gsid, args, arg_sids, const_args, ac, itok.span);
+                tname_ptr = p->mod->structs[sid].name;
+                tname_len = p->mod->structs[sid].name_len;
+            } else if (geid >= 0 && p->mod->enums[geid].type_param_count > 0) {
+                int eid = instantiate_generic_enum(p->mod, geid, args, arg_sids, ac, itok.span);
+                tname_ptr = p->mod->enums[eid].name;
+                tname_len = p->mod->enums[eid].name_len;
+            } else {
+                cf_micro_diag_error_at(itok.span.line, itok.span.col,
+                                       "'%s' is not a generic struct or enum",
+                                       raw_target);
+            }
         }
     }
     if (is_trait_impl) {
