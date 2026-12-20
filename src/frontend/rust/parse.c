@@ -5003,6 +5003,10 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
                                    "expected ';' or '{' after module name");
         }
         if (cur(p)->kind == RS_TOK_ID &&
+            cur(p)->text_len == 6 && memcmp(cur(p)->text, "unsafe", 6) == 0) {
+            advance(p);
+        }
+        if (cur(p)->kind == RS_TOK_ID &&
             cur(p)->text_len == 5 && memcmp(cur(p)->text, "async", 5) == 0) {
             advance(p);
             s_next_fn_async = true;

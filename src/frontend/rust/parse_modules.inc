@@ -414,6 +414,11 @@ static void mskip_disabled_item(RsLexer *lex, RsTokKind kind) {
         mskip_item(lex);
         return;
     }
+    if (kind == RS_TOK_ID && mcur(lex)->text_len == 6 &&
+        memcmp(mcur(lex)->text, "unsafe", 6) == 0) {
+        madv(lex);
+        kind = mcur(lex)->kind;
+    }
     if (kind == RS_TOK_ID && mcur(lex)->text_len == 5 &&
         memcmp(mcur(lex)->text, "async", 5) == 0) {
         madv(lex);
@@ -761,6 +766,11 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             mskip_item(&lex);
             continue;
         }
+        if (tok.kind == RS_TOK_ID && tok.text_len == 6 &&
+            memcmp(tok.text, "unsafe", 6) == 0) {
+            madv(&lex);
+            tok = *mcur(&lex);
+        }
         if (tok.kind == RS_TOK_TRAIT) {
             madv(&lex);
             RsTok name = mexpect_tok(&lex, RS_TOK_ID, "trait name");
@@ -773,6 +783,11 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             madv(&lex);
             mskip_item(&lex);
             continue;
+        }
+        if (tok.kind == RS_TOK_ID && tok.text_len == 6 &&
+            memcmp(tok.text, "unsafe", 6) == 0) {
+            madv(&lex);
+            tok = *mcur(&lex);
         }
         if (tok.kind == RS_TOK_ID && tok.text_len == 5 &&
             memcmp(tok.text, "async", 5) == 0) {
