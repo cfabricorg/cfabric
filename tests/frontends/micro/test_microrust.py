@@ -1782,6 +1782,49 @@ def test_macro_rules_nested_parens():
     )
 
 
+def test_if_let_and_while_let_nested_struct_patterns():
+    run_rs("""
+        struct KeyEvent { code: i32, kind: i32, modifiers: i32 }
+        enum Event { Key(KeyEvent), Resize(i32, i32), Mouse(KeyEvent), None }
+        fn handle(e: Event) -> i32 {
+            let mut out = 0;
+            if let Event::Key(KeyEvent { code, kind, .. }) = e {
+                out += code * 10 + kind;
+            } else {
+                out += 1;
+            }
+            if let Event::Resize(w, h) = e {
+                out += w * 10 + h;
+            }
+            if let Event::Mouse(KeyEvent { modifiers, .. }) = e {
+                out += modifiers;
+            }
+            out
+        }
+        fn first(o: Option<i32>) -> i32 {
+            if let Option::<i32>::Some(v) = o { v } else { 0 }
+        }
+        fn main() -> i32 {
+            let mut sum = 0;
+            let mut i = 3;
+            while let Option::<i32>::Some(v) = if i > 0 {
+                Option::<i32>::Some(i)
+            } else {
+                Option::<i32>::None
+            } {
+                sum += v;
+                i -= 1;
+            }
+            println!("{} {} {} {}", handle(Event::Key(KeyEvent { code: 2, kind: 3, modifiers: 0 })),
+                handle(Event::Resize(4, 5)),
+                handle(Event::Mouse(KeyEvent { code: 0, kind: 0, modifiers: 8 })),
+                first(Option::<i32>::Some(9)));
+            println!("{}", sum);
+            0
+        }
+    """, expect_out="23 46 9 9\n6")
+
+
 def test_concat_and_repetition_macro_rules():
     run_rs("""
         macro_rules! csi {
@@ -2824,6 +2867,7 @@ def main():
     test_array_trait_impl_parse()
     test_macro_rules_nested_parens()
     test_derive_default_and_default_expr()
+    test_if_let_and_while_let_nested_struct_patterns()
     test_concat_and_repetition_macro_rules()
     test_struct_enum_variants_and_patterns()
     test_use_core_and_alloc_imports()

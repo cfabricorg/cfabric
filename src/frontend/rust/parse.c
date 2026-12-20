@@ -2802,73 +2802,6 @@ static bool tok_to_assign_op(RsTokKind kind, RsAssignOp *out) {
     }
 }
 
-static RsExpr *make_match_test_expr(RsParser *p, const char *tmp_name, size_t tmp_len,
-                                    RsExpr *pat_path, RsSpan span) {
-    RsExpr *subj = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
-    subj->u.var.name = tmp_name;
-    subj->u.var.len = tmp_len;
-    subj->struct_id = -1;
-
-    RsExpr *me = rs_new_expr(&p->mod->arena, RS_EXPR_MATCH, span);
-    me->u.match_expr.subject = subj;
-    me->u.match_expr.arm_count = 2;
-    me->u.match_expr.arms = (RsMatchArm *)rs_alloc(&p->mod->arena, 2 * sizeof(RsMatchArm));
-
-    RsExpr *t_lit = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, span);
-    t_lit->type = RS_TY_BOOL;
-    t_lit->u.bool_val = true;
-    RsMatchPat *p0 = (RsMatchPat *)rs_alloc(&p->mod->arena, sizeof(RsMatchPat));
-    *p0 = (RsMatchPat){ .lo = pat_path };
-    me->u.match_expr.arms[0] = (RsMatchArm){ .pats = p0, .pat_count = 1, .body = t_lit, .span = span };
-
-    RsExpr *f_lit = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, span);
-    f_lit->type = RS_TY_BOOL;
-    f_lit->u.bool_val = false;
-    RsMatchPat *p1 = (RsMatchPat *)rs_alloc(&p->mod->arena, sizeof(RsMatchPat));
-    *p1 = (RsMatchPat){ .is_wildcard = true };
-    me->u.match_expr.arms[1] = (RsMatchArm){ .pats = p1, .pat_count = 1, .body = f_lit, .span = span };
-    return me;
-}
-
-static RsStmt *make_bind_extract_stmt(RsParser *p, const char *tmp_name, size_t tmp_len,
-                                      RsExpr *pat_path, const char *bind_name, size_t bind_len,
-                                      RsTypeKind bind_ty, int bind_sid, RsSpan span) {
-    RsExpr *subj = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
-    subj->u.var.name = tmp_name;
-    subj->u.var.len = tmp_len;
-    subj->struct_id = -1;
-
-    RsExpr *bvar = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
-    bvar->u.var.name = bind_name;
-    bvar->u.var.len = bind_len;
-    bvar->struct_id = -1;
-
-    RsExpr *zero = rs_new_expr(&p->mod->arena, RS_EXPR_INT, span);
-    zero->type = (bind_ty == RS_TY_BOOL) ? RS_TY_BOOL : RS_TY_I64;
-    zero->u.int_lit.val = 0;
-
-    RsExpr *me = rs_new_expr(&p->mod->arena, RS_EXPR_MATCH, span);
-    me->u.match_expr.subject = subj;
-    me->u.match_expr.arm_count = 2;
-    me->u.match_expr.arms = (RsMatchArm *)rs_alloc(&p->mod->arena, 2 * sizeof(RsMatchArm));
-
-    RsMatchPat *p0 = (RsMatchPat *)rs_alloc(&p->mod->arena, sizeof(RsMatchPat));
-    *p0 = (RsMatchPat){ .lo = pat_path, .bind_name = bind_name, .bind_len = bind_len };
-    me->u.match_expr.arms[0] = (RsMatchArm){ .pats = p0, .pat_count = 1, .body = bvar, .span = span };
-
-    RsMatchPat *p1 = (RsMatchPat *)rs_alloc(&p->mod->arena, sizeof(RsMatchPat));
-    *p1 = (RsMatchPat){ .is_wildcard = true };
-    me->u.match_expr.arms[1] = (RsMatchArm){ .pats = p1, .pat_count = 1, .body = zero, .span = span };
-
-    RsStmt *ls = rs_new_stmt(&p->mod->arena, RS_STMT_LET, span);
-    ls->u.let_s.name = bind_name;
-    ls->u.let_s.name_len = bind_len;
-    ls->u.let_s.type = bind_ty;
-    ls->u.let_s.struct_id = bind_sid;
-    ls->u.let_s.init = me;
-    return ls;
-}
-
 static void prepend_stmt(RsArena *arena, RsBlock *blk, RsStmt *s) {
     RsBlock nb;
     memset(&nb, 0, sizeof(nb));
@@ -2878,130 +2811,87 @@ static void prepend_stmt(RsArena *arena, RsBlock *blk, RsStmt *s) {
     *blk = nb;
 }
 
-static RsExpr *parse_let_pat_path(RsParser *p, const char **out_bind, size_t *out_bind_len,
-                                  RsTypeKind *out_bty, int *out_bsid) {
-    *out_bind = NULL;
-    *out_bind_len = 0;
-    *out_bty = RS_TY_I64;
-    *out_bsid = -1;
-    RsTok first = expect(p, RS_TOK_ID);
-    MgPath base;
-    memset(&base, 0, sizeof(base));
-    base.segs[0] = first.text;
-    base.lens[0] = first.text_len;
-    base.count = 1;
-    const char *tname = NULL;
-    size_t tlen = 0;
-    const char *member_name = NULL;
-    size_t member_len = 0;
-    bool is_bare_prelude = false;
-    for (;;) {
-        if (cur(p)->kind != RS_TOK_COLONCOLON) {
-            if (base.count < 2) {
-                const char *pn = NULL;
-                size_t pl = 0;
-                if ((first.text_len == 4 && memcmp(first.text, "Some", 4) == 0) ||
-                    (first.text_len == 4 && memcmp(first.text, "None", 4) == 0)) {
-                    pn = "Option"; pl = 6;
-                } else if ((first.text_len == 2 && memcmp(first.text, "Ok", 2) == 0) ||
-                           (first.text_len == 3 && memcmp(first.text, "Err", 3) == 0)) {
-                    pn = "Result"; pl = 6;
-                }
-                if (pn) {
-                    tname = pn;
-                    tlen = pl;
-                    member_name = first.text;
-                    member_len = first.text_len;
-                    is_bare_prelude = true;
-                    break;
-                }
-                cf_micro_diag_error_at(first.span.line, first.span.col,
-                                       "expected '::' in enum pattern");
-            }
-            member_name = base.segs[base.count - 1];
-            member_len = base.lens[base.count - 1];
-            base.count--;
-            const char *tn = NULL;
-            size_t tl = 0;
-            RsTypeKind tk = RS_TY_INFER;
-            int tsid = -1;
-            if (!resolve_type_prefix(p, &base, first.span, &tn, &tl, &tk,
-                                     &tsid) ||
-                tk != RS_TY_ENUM)
-                cf_micro_diag_error_at(first.span.line, first.span.col,
-                                       "expected an enum type in pattern");
-            tname = tn;
-            tlen = tl;
-            break;
-        }
-        advance(p); /* '::' */
-        if (cur(p)->kind == RS_TOK_LT) {
-            const char *tn = NULL;
-            size_t tl = 0;
-            RsTypeKind tk = RS_TY_INFER;
-            int tsid = -1;
-            if (!resolve_type_prefix(p, &base, first.span, &tn, &tl, &tk,
-                                     &tsid) ||
-                tk != RS_TY_ENUM)
-                cf_micro_diag_error_at(first.span.line, first.span.col,
-                                       "expected a generic enum type in pattern");
-            RsTypeKind args[4];
-            int arg_sids[4];
-            size_t ac = parse_type_arg_list(p, args, arg_sids, NULL);
-            if (tsid < 0 || (size_t)tsid >= p->mod->enum_count ||
-                p->mod->enums[tsid].type_param_count == 0)
-                cf_micro_diag_error_at(first.span.line, first.span.col,
-                                       "enum in pattern is not generic");
-            int eid = instantiate_generic_enum(p->mod, tsid, args, arg_sids,
-                                               ac, first.span);
-            tname = p->mod->enums[eid].name;
-            tlen = p->mod->enums[eid].name_len;
-            expect(p, RS_TOK_COLONCOLON);
-            RsTok member = expect(p, RS_TOK_ID);
-            member_name = member.text;
-            member_len = member.text_len;
-            break;
-        }
-        if (cur(p)->kind != RS_TOK_ID)
-            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
-                                   "expected identifier after '::'");
-        if (base.count >= RS_MG_MAX_PATH)
-            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
-                                   "pattern path is too long");
-        base.segs[base.count] = cur(p)->text;
-        base.lens[base.count] = cur(p)->text_len;
-        base.count++;
-        advance(p);
+static RsExpr *parse_pattern_expr(RsParser *p) {
+    RsExpr *pat = parse_primary(p);
+    if (!pat) return pat;
+    if (pat->kind == RS_EXPR_CALL &&
+        ((pat->u.call.name_len == 4 && memcmp(pat->u.call.name, "Some", 4) == 0) ||
+         (pat->u.call.name_len == 2 && memcmp(pat->u.call.name, "Ok", 2) == 0) ||
+         (pat->u.call.name_len == 3 && memcmp(pat->u.call.name, "Err", 3) == 0))) {
+        bool is_opt = pat->u.call.name_len == 4;
+        const char *member = pat->u.call.name;
+        size_t member_len = pat->u.call.name_len;
+        RsExprList args = pat->u.call.args;
+        RsExpr *ne = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, pat->span);
+        ne->struct_id = -1;
+        ne->u.path.type_name = is_opt ? "Option" : "Result";
+        ne->u.path.type_len = is_opt ? 6 : 6;
+        ne->u.path.member = member;
+        ne->u.path.member_len = member_len;
+        ne->u.path.args = args;
+        ne->u.path.is_call = true;
+        pat = ne;
+    } else if (pat->kind == RS_EXPR_VAR && pat->u.var.len == 4 &&
+               memcmp(pat->u.var.name, "None", 4) == 0) {
+        pat->kind = RS_EXPR_PATH;
+        pat->u.path.type_name = "Option";
+        pat->u.path.type_len = 6;
+        pat->u.path.member = "None";
+        pat->u.path.member_len = 4;
+        pat->u.path.is_call = false;
     }
-    RsExpr *path = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, first.span);
-    path->struct_id = -1;
-    path->u.path.type_name = tname;
-    path->u.path.type_len = tlen;
-    path->u.path.member = member_name;
-    path->u.path.member_len = member_len;
-    if (match(p, RS_TOK_LPAREN)) {
-        RsTok b = expect(p, RS_TOK_ID);
-        expect(p, RS_TOK_RPAREN);
-        if (!(b.text_len == 1 && b.text[0] == '_')) {
-            *out_bind = b.text;
-            *out_bind_len = b.text_len;
-            if (is_bare_prelude) {
-                *out_bty = RS_TY_INFER;
-                *out_bsid = -1;
-            } else {
-                int eid = rs_find_enum(p->mod, tname, tlen);
-                if (eid >= 0) {
-                    int vid = rs_find_enum_variant(&p->mod->enums[eid], member_name,
-                                                   member_len);
-                    if (vid >= 0 && p->mod->enums[eid].variants[vid].has_payload) {
-                        *out_bty = p->mod->enums[eid].variants[vid].payload_type;
-                        *out_bsid = p->mod->enums[eid].variants[vid].payload_struct_id;
-                    }
-                }
-            }
-        }
+    return pat;
+}
+
+static RsExpr *make_block_expr(RsArena *arena, RsBlock blk, RsSpan span) {
+    RsExpr *e = rs_new_expr(arena, RS_EXPR_IF, span);
+    RsExpr *cond = rs_new_expr(arena, RS_EXPR_BOOL, span);
+    cond->type = RS_TY_BOOL;
+    cond->u.bool_val = true;
+    e->type = RS_TY_INFER;
+    e->u.if_expr.cond = cond;
+    e->u.if_expr.has_else = false;
+    e->u.if_expr.then_blk = blk;
+    return e;
+}
+
+static RsMatchPat *make_pattern_pat(RsArena *arena, RsExpr *pat_expr, RsSpan span) {
+    RsMatchPat *p = (RsMatchPat *)rs_alloc(arena, sizeof(RsMatchPat));
+    memset(p, 0, sizeof(*p));
+    p->lo = pat_expr;
+    (void)span;
+    if (pat_expr && pat_expr->kind == RS_EXPR_PATH &&
+        pat_expr->u.path.is_call && pat_expr->u.path.args.count == 1 &&
+        pat_expr->u.path.args.items[0]->kind == RS_EXPR_VAR) {
+        p->bind_name = pat_expr->u.path.args.items[0]->u.var.name;
+        p->bind_len = pat_expr->u.path.args.items[0]->u.var.len;
     }
-    return path;
+    return p;
+}
+
+static RsExpr *make_if_let_match(RsParser *p, RsExpr *pat_expr, RsExpr *subject,
+                                 RsBlock then_blk, RsBlock else_blk,
+                                 bool has_else, RsSpan span) {
+    RsExpr *me = rs_new_expr(&p->mod->arena, RS_EXPR_MATCH, span);
+    me->u.match_expr.subject = subject;
+    me->u.match_expr.arm_count = 2;
+    me->u.match_expr.arms = (RsMatchArm *)rs_alloc(
+        &p->mod->arena, 2 * sizeof(RsMatchArm));
+    RsMatchPat *p0 = make_pattern_pat(&p->mod->arena, pat_expr, span);
+    RsExpr *then_expr = make_block_expr(&p->mod->arena, then_blk, span);
+    me->u.match_expr.arms[0] = (RsMatchArm){
+        .pats = p0, .pat_count = 1, .body = then_expr, .span = span
+    };
+    RsMatchPat *p1 = (RsMatchPat *)rs_alloc(&p->mod->arena, sizeof(RsMatchPat));
+    memset(p1, 0, sizeof(*p1));
+    p1->is_wildcard = true;
+    RsBlock eb = else_blk;
+    if (!has_else) memset(&eb, 0, sizeof(eb));
+    RsExpr *else_expr = make_block_expr(&p->mod->arena, eb, span);
+    me->u.match_expr.arms[1] = (RsMatchArm){
+        .pats = p1, .pat_count = 1, .body = else_expr, .span = span
+    };
+    return me;
 }
 
 static void rewrite_loop_breaks(RsArena *arena, RsBlock *blk,
@@ -3497,38 +3387,23 @@ static void parse_block(RsParser *p, RsBlock *blk) {
         if (tok.kind == RS_TOK_WHILE) {
             advance(p);
             if (match(p, RS_TOK_LET)) {
-                const char *bind_name = NULL;
-                size_t bind_len = 0;
-                RsTypeKind bty = RS_TY_I64;
-                int bsid = -1;
-                RsExpr *pat_path = parse_let_pat_path(p, &bind_name, &bind_len, &bty, &bsid);
+                RsExpr *pat_expr = parse_pattern_expr(p);
                 expect(p, RS_TOK_EQ);
                 RsExpr *subj_expr = parse_expr(p);
-                char *tbuf = (char *)rs_alloc(&p->mod->arena, 32);
-                int tlen = snprintf(tbuf, 32, "_rs_wl_%zu", ++s_closure_seq);
-                RsStmt *ls = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
-                ls->u.let_s.name = tbuf;
-                ls->u.let_s.name_len = (size_t)tlen;
-                ls->u.let_s.type = RS_TY_INFER;
-                ls->u.let_s.struct_id = -1;
-                ls->u.let_s.init = subj_expr;
-
-                RsStmt *ifs = rs_new_stmt(&p->mod->arena, RS_STMT_IF, tok.span);
-                ifs->u.if_s.cond = make_match_test_expr(p, tbuf, (size_t)tlen, pat_path, tok.span);
-                parse_block(p, &ifs->u.if_s.then_blk);
-                if (bind_name) {
-                    prepend_stmt(&p->mod->arena, &ifs->u.if_s.then_blk,
-                                 make_bind_extract_stmt(p, tbuf, (size_t)tlen, pat_path,
-                                                        bind_name, bind_len, bty, bsid, tok.span));
-                }
-                ifs->u.if_s.has_else = true;
-                memset(&ifs->u.if_s.else_blk, 0, sizeof(ifs->u.if_s.else_blk));
-                rs_block_push(&p->mod->arena, &ifs->u.if_s.else_blk,
+                RsBlock then_blk;
+                parse_block(p, &then_blk);
+                rs_block_push(&p->mod->arena, &then_blk,
+                              rs_new_stmt(&p->mod->arena, RS_STMT_CONTINUE, tok.span));
+                RsBlock else_blk;
+                memset(&else_blk, 0, sizeof(else_blk));
+                rs_block_push(&p->mod->arena, &else_blk,
                               rs_new_stmt(&p->mod->arena, RS_STMT_BREAK, tok.span));
-
+                RsExpr *me = make_if_let_match(p, pat_expr, subj_expr, then_blk,
+                                               else_blk, true, tok.span);
+                RsStmt *se = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
+                se->u.expr = me;
                 RsStmt *loop_s = rs_new_stmt(&p->mod->arena, RS_STMT_LOOP, tok.span);
-                rs_block_push(&p->mod->arena, &loop_s->u.loop_s.body, ls);
-                rs_block_push(&p->mod->arena, &loop_s->u.loop_s.body, ifs);
+                rs_block_push(&p->mod->arena, &loop_s->u.loop_s.body, se);
                 rs_block_push(&p->mod->arena, blk, loop_s);
                 continue;
             }
@@ -3633,36 +3508,28 @@ static void parse_block(RsParser *p, RsBlock *blk) {
         if (tok.kind == RS_TOK_IF) {
             advance(p);
             if (match(p, RS_TOK_LET)) {
-                const char *bind_name = NULL;
-                size_t bind_len = 0;
-                RsTypeKind bty = RS_TY_I64;
-                int bsid = -1;
-                RsExpr *pat_path = parse_let_pat_path(p, &bind_name, &bind_len, &bty, &bsid);
+                RsExpr *pat_expr = parse_pattern_expr(p);
                 expect(p, RS_TOK_EQ);
                 RsExpr *subj_expr = parse_expr(p);
-                char *tbuf = (char *)rs_alloc(&p->mod->arena, 32);
-                int tlen = snprintf(tbuf, 32, "_rs_il_%zu", ++s_closure_seq);
-                RsStmt *ls = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
-                ls->u.let_s.name = tbuf;
-                ls->u.let_s.name_len = (size_t)tlen;
-                ls->u.let_s.type = RS_TY_INFER;
-                ls->u.let_s.struct_id = -1;
-                ls->u.let_s.init = subj_expr;
-                rs_block_push(&p->mod->arena, blk, ls);
-
-                RsStmt *ifs = rs_new_stmt(&p->mod->arena, RS_STMT_IF, tok.span);
-                ifs->u.if_s.cond = make_match_test_expr(p, tbuf, (size_t)tlen, pat_path, tok.span);
-                parse_block(p, &ifs->u.if_s.then_blk);
-                if (bind_name) {
-                    prepend_stmt(&p->mod->arena, &ifs->u.if_s.then_blk,
-                                 make_bind_extract_stmt(p, tbuf, (size_t)tlen, pat_path,
-                                                        bind_name, bind_len, bty, bsid, tok.span));
-                }
+                RsBlock then_blk;
+                parse_block(p, &then_blk);
+                RsBlock else_blk;
+                memset(&else_blk, 0, sizeof(else_blk));
+                bool has_else = false;
                 if (match(p, RS_TOK_ELSE)) {
-                    ifs->u.if_s.has_else = true;
-                    parse_block(p, &ifs->u.if_s.else_blk);
+                    has_else = true;
+                    parse_block(p, &else_blk);
                 }
-                rs_block_push(&p->mod->arena, blk, ifs);
+                RsExpr *me = make_if_let_match(p, pat_expr, subj_expr, then_blk,
+                                               else_blk, has_else, tok.span);
+                bool had_semi = match(p, RS_TOK_SEMI);
+                if (!had_semi && cur(p)->kind == RS_TOK_RBRACE) {
+                    blk->tail = me;
+                    break;
+                }
+                RsStmt *se = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
+                se->u.expr = me;
+                rs_block_push(&p->mod->arena, blk, se);
                 continue;
             }
             RsExpr *cond = parse_expr(p);
