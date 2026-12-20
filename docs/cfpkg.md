@@ -238,6 +238,13 @@ Feature members support:
 
 Optional dependencies also have an implicit feature of the same name.
 
+Features are unified across all incoming dependency edges: when the same
+package is reached again with additional requested features, cfpkg merges the
+feature sets and re-expands the package's dependencies. The lockfile graph
+activates every feature of the locked root package, but transitive crates only
+receive features requested by their dependents, avoiding optional-dependency
+cycles that can never be enabled together.
+
 ### Workspaces
 
 Virtual workspace root:

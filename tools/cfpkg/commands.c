@@ -1074,6 +1074,10 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                           NodeFeatureRequest feature_request,
                           int *out_index) {
     GraphStorage *gs = &pkg->graph_storage;
+    PackageActivation local_activation;
+    const PackageActivation *active = forced_activation;
+    CfPkgPackageNode *node = NULL;
+    int index = -1;
     const char *name_source = forced_crate_name
                                   ? forced_crate_name
                                   : (is_lib ? manifest->lib_name
@@ -1107,20 +1111,107 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         }
         free(lib_ident);
     }
+    int include_all = 0;
+    int existing = -1;
     for (size_t i = 0; i < gs->node_count; i++) {
         if (!strcmp(gs->nodes[i].root, root_abs) &&
             gs->nodes[i].is_lib == is_lib &&
             !strcmp(gs->nodes[i].crate_name, crate_name)) {
-            free(crate_name);
-            if (!is_root && gs->states[i] == 1) {
-                errorf("dependency cycle detected involving '%s'",
-                       gs->nodes[i].crate_name);
-                return 1;
-            }
-            *out_index = (int)i;
-            return 0;
+            existing = (int)i;
+            break;
         }
     }
+    if (existing >= 0) {
+        free(crate_name);
+        if (!is_root && gs->states[existing] == 1) {
+            errorf("dependency cycle detected involving '%s'",
+                   gs->nodes[existing].crate_name);
+            return 1;
+        }
+        CfPkgPackageNode *existing_node = &gs->nodes[existing];
+        if (forced_activation) {
+            *out_index = existing;
+            return 0;
+        }
+        /* Cargo unifies features across all edges. Merge this edge's
+         * requested features with the features already active on the node;
+         * if any new feature appeared, rebuild the node's dependency edges. */
+        size_t old_count = existing_node->feature_count;
+        size_t extra_count = feature_request.requested_count;
+        const char **seeds = NULL;
+        size_t seed_count = 0;
+        if (old_count + extra_count) {
+            seeds = (const char **)calloc(old_count + extra_count,
+                                          sizeof(*seeds));
+            if (!seeds) {
+                errorf("out of memory");
+                return 1;
+            }
+            for (size_t i = 0; i < old_count; i++) {
+                int dup = 0;
+                for (size_t k = 0; k < seed_count; k++)
+                    if (!strcmp(seeds[k], existing_node->features[i])) {
+                        dup = 1;
+                        break;
+                    }
+                if (!dup) seeds[seed_count++] = existing_node->features[i];
+            }
+            for (size_t i = 0; i < extra_count; i++) {
+                const char *name = feature_request.requested[i];
+                int dup = 0;
+                for (size_t k = 0; k < seed_count; k++)
+                    if (!strcmp(seeds[k], name)) {
+                        dup = 1;
+                        break;
+                    }
+                if (!dup) seeds[seed_count++] = name;
+            }
+        }
+        PackageActivation merged;
+        char activation_error[256];
+        if (resolve_package_activation(
+                existing_node->manifest, seeds, seed_count,
+                feature_request.include_default, 0, &merged,
+                activation_error, sizeof(activation_error)) != 0) {
+            errorf("package '%s': %s", existing_node->manifest->name,
+                   activation_error);
+            free(seeds);
+            return 1;
+        }
+        free(seeds);
+        int same = merged.feature_count == old_count;
+        for (size_t i = 0; same && i < old_count; i++)
+            if (strcmp(merged.features[i], existing_node->features[i]) != 0)
+                same = 0;
+        if (same) {
+            *out_index = existing;
+            return 0;
+        }
+        free((void *)existing_node->features);
+        existing_node->features = NULL;
+        existing_node->feature_count = 0;
+        if (merged.feature_count) {
+            existing_node->features = (const char **)malloc(
+                merged.feature_count * sizeof(*existing_node->features));
+            if (!existing_node->features) {
+                errorf("out of memory");
+                return 1;
+            }
+            for (size_t i = 0; i < merged.feature_count; i++)
+                existing_node->features[i] = merged.features[i];
+            existing_node->feature_count = merged.feature_count;
+        }
+        free((void *)existing_node->dep_names);
+        free((void *)existing_node->dep_package_names);
+        existing_node->dep_names = NULL;
+        existing_node->dep_package_names = NULL;
+        existing_node->dep_count = 0;
+        local_activation = merged;
+        active = &local_activation;
+        gs->states[existing] = 1;
+        node = &gs->nodes[existing];
+        index = existing;
+    } else {
     if (!is_root) {
         for (size_t i = 0; i < gs->node_count; i++) {
             if (!strcmp(gs->nodes[i].root, root_abs) &&
@@ -1140,11 +1231,16 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             return 1;
         }
     }
-    PackageActivation local_activation;
-    const PackageActivation *active = forced_activation;
+    /* The all-optional mode is used to build a lock graph for as many feature
+     * combinations as possible.  Like Cargo, it activates every feature of
+     * the package being locked, but transitive crates only receive the
+     * features requested by their dependents.  Forcing all optional deps of
+     * every transitive crate on would also pull in CLI-only dependencies and
+     * manufacture cycles that can never be enabled together. */
+    include_all = include_all_optional && is_root;
     if (!active) {
         NodeFeatureRequest effective_request = feature_request;
-        if (include_all_optional) {
+        if (include_all) {
             effective_request.requested = NULL;
             effective_request.requested_count = 0;
             effective_request.include_default = 1;
@@ -1203,8 +1299,8 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         gs->states = states;
         gs->node_cap = cap;
     }
-    int index = (int)gs->node_count++;
-    CfPkgPackageNode *node = &gs->nodes[index];
+    index = (int)gs->node_count++;
+    node = &gs->nodes[index];
     memset(node, 0, sizeof(*node));
     node->crate_name = crate_name;
     node->package_name = manifest->name;
@@ -1228,6 +1324,7 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         for (size_t i = 0; i < active->feature_count; i++)
             node->features[i] = active->features[i];
         node->feature_count = active->feature_count;
+    }
     }
     gs->states[index] = 1; /* visiting */
 
@@ -1254,7 +1351,7 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
         const CfPkgDependency *dep = i < regular_deps
                                          ? &manifest->dependencies[i]
                                          : &manifest->dev_dependencies[i - regular_deps];
-        if (dep->optional && !include_all_optional &&
+        if (dep->optional && !include_all &&
             !activation_optional_is_active(active, dep->name))
             continue;
         char *resolve_base = normalize_abs_path(pkg->workspace_root

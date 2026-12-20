@@ -3164,6 +3164,42 @@ def test_lock_graph_renamed_dependency_avoids_crate_name_collision():
         assert res.stdout == "1 3\n"
 
 
+def test_dependency_feature_union_across_repeated_edges():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        write_lib(tmp / "extra", "extra", "pub fn value() -> i32 { 42 }\n")
+        write_lib(
+            tmp / "util", "util",
+            '#[cfg(feature = "extra")]\n'
+            "pub fn value() -> i32 { extra::value() }\n"
+            '#[cfg(not(feature = "extra"))]\n'
+            "pub fn value() -> i32 { 1 }\n",
+            deps=(
+                "\n[dependencies]\n"
+                'extra = { path = "../extra", optional = true }\n'
+                "\n[features]\n"
+                'extra = ["dep:extra"]\n'
+            ),
+        )
+        write_lib(
+            tmp / "mid", "mid", "pub fn value() -> i32 { 2 }\n",
+            deps='\n[dependencies]\nutil = { path = "../util" }\n',
+        )
+        app = tmp / "app"
+        write_app(
+            app, "app",
+            'fn main() -> i32 { println!("{}", util::value()); 0 }\n',
+            deps=(
+                "\n[dependencies]\n"
+                'mid = { path = "../mid" }\n'
+                'util = { path = "../util", features = ["extra"] }\n'
+            ),
+        )
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+
 def test_self_dev_dependency_is_ignored():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3846,6 +3882,7 @@ def main():
         test_cfpkg_home_and_cargo_cache_fallback,
         test_crate_archive_registry_dependencies,
         test_crate_archive_security,
+        test_dependency_feature_union_across_repeated_edges,
         test_self_dev_dependency_is_ignored,
         test_lock_graph_renamed_dependency_avoids_crate_name_collision,
         test_external_target_dependency_and_implicit_feature,
