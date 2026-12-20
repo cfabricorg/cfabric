@@ -447,7 +447,7 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
         return "unsupported iteration range";
     if (!ps->inclusive) last += down ? 1 : -1;
     CfAffineEnv env = {g_cf.nodes, g_cf.consts, end, g_cf.const_count, ps->facts, ps->nfacts,
-                       (int32_t)(down ? last : start), (int32_t)(down ? start : last)};
+                       (int32_t)(down ? last : start), (int32_t)(down ? start : last), first};
     bool shared_read = false;
     for (uint32_t i = first; i < end; i++) {
         const Node *n = &g_cf.nodes[i];

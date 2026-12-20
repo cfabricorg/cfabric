@@ -44,7 +44,7 @@ static void check_affine(void) {
     CfAffineBinding facts[] = {
         {0,0,9,{1,0,0}}, {1,0,9,{0,320,320}}, {2,3,6,{0,0,319}}
     };
-    CfAffineEnv e = {nodes, constants, 9, 1, facts, 3, 0, 199};
+    CfAffineEnv e = {nodes, constants, 9, 1, facts, 3, 0, 199, 0};
     Node access = {.op=OP_MEM_ST, .in1=8, .aux=MEM_AUX(MEM_U8,0)};
     CfAffine a;
     assert(cf_affine_bytes(&e, &access, &a));

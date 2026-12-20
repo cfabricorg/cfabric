@@ -19,6 +19,7 @@ typedef struct {
     const CfAffineBinding *facts;
     uint32_t fact_count;
     int32_t first_iv, last_iv;
+    uint32_t body;
 } CfAffineEnv;
 
 static inline bool cf_affine_set(CfAffine *out, int64_t s, int64_t lo, int64_t hi) {
@@ -38,6 +39,22 @@ static inline bool cf_affine_fits(const CfAffineEnv *env, CfAffine a, int64_t mi
     int64_t x = (int64_t)a.stride * env->first_iv;
     int64_t y = (int64_t)a.stride * env->last_iv;
     return (x < y ? x : y) + a.lo >= min && (x > y ? x : y) + a.hi <= max;
+}
+
+/* A single write in the entry block dominates every later read, even
+ * across an inner back edge. Reject conditional or loop-carried writes. */
+static inline uint16_t cf_affine_definition(const CfAffineEnv *e, uint16_t rd) {
+    uint16_t value = WIRE_NONE;
+    bool entry = true;
+    for (uint32_t i = e->body; i < e->count; i++) {
+        const Node *n = &e->nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        if ((n->op >= OP_LABEL && n->op <= OP_BR_FCMP) || n->op == OP_SWITCH_TBL) entry = false;
+        if (n->op != OP_FFLOP_WR || n->imm != e->nodes[rd].imm) continue;
+        if (!entry || i >= rd || value != WIRE_NONE || n->in0 >= i) return WIRE_NONE;
+        value = n->in0;
+    }
+    return value;
 }
 
 /* Bound total visits as well as depth for expressions with shared operands. */
@@ -60,7 +77,7 @@ static inline bool cf_affine_eval(const CfAffineEnv *e, uint16_t w, unsigned *bu
                 return true;
             }
         }
-        return false;
+        return cf_affine_eval(e, cf_affine_definition(e, w), budget, out);
     }
     CfAffine a, b;
     if (n->in0 >= w || !cf_affine_eval(e, n->in0, budget, &a)) return false;

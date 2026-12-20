@@ -367,6 +367,12 @@ int main(void) {
                    'int main(void){printf("%ld %ld",f(8,2),f(1,2));return 0;}',
                    '33 0' if inc == '--i' else '15 0', 'outlined')
 
+    for index, reason in [('int row=y*64;', 'outlined'), ('int row=y*64;if(y>1)row=0;', 'serial')]:
+        check_loop('void f(int *a,int n){for(int y=0;y<n;y++){'+index+
+                   'for(int x=0;x<64;x++){a[row+x]=y+x;}}}int buf[262144];'
+                   'int main(void){f(buf,4096);printf("%d",buf[262143]);return 0;}',
+                   '4158' if reason == 'outlined' else '0', reason)
+
     test_alias_dispatch()
 
     # 6. Spatial unroll (--par-unroll=N): N independent lanes in one pass, plus a
