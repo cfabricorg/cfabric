@@ -1019,8 +1019,10 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
 
     RsTypeKind ret_ty = RS_TY_I64;
     int ret_sid = -1;
+    bool inferred_ret = true;
     if (match(p, RS_TOK_ARROW)) {
         ret_ty = parse_type(p, &ret_sid);
+        inferred_ret = false;
     }
 
     RsFn fn;
@@ -1031,6 +1033,7 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
     fn.name_len = mlen;
     fn.ret_type = ret_ty;
     fn.ret_struct_id = ret_sid;
+    fn.inferred_ret = inferred_ret;
     fn.span = let_tok.span;
     const char *cap_names[4] = {0};
     size_t cap_lens[4] = {0};
@@ -1657,8 +1660,10 @@ static RsExpr *parse_primary(RsParser *p) {
         }
         RsTypeKind ret_ty = RS_TY_I64;
         int ret_sid = -1;
+        bool inferred_ret = true;
         if (match(p, RS_TOK_ARROW)) {
             ret_ty = parse_type(p, &ret_sid);
+            inferred_ret = false;
         }
         RsFn fn;
         memset(&fn, 0, sizeof(fn));
@@ -1668,6 +1673,7 @@ static RsExpr *parse_primary(RsParser *p) {
         fn.name_len = mlen;
         fn.ret_type = ret_ty;
         fn.ret_struct_id = ret_sid;
+        fn.inferred_ret = inferred_ret;
         fn.param_count = pcount;
         if (pcount > 0) {
             fn.params = (RsParam *)rs_alloc(&p->mod->arena, pcount * sizeof(RsParam));

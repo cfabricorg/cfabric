@@ -309,8 +309,15 @@ static int find_local_binding(Lower *l, const char *name, size_t len) {
 /* Call a normal function or an inline closure. Parse-time closures append
  * their captured variables as trailing parameters, so forward the current
  * lexical bindings for those parameters at the call site. */
-static Wire call_fn(Lower *l, int fid, Type ret, Wire *argv, unsigned n) {
+static Value call_fn_value(Lower *l, int fid, Type ret, Wire *argv, unsigned n) {
     const RsFn *fn = &l->mod->fns[fid];
+    Wire full[MAX_CALL_ARGS];
+    unsigned fnargs = 0;
+    bool hidden = indirect_result(l, ret);
+    Wire dest = WIRE_NONE;
+    if (hidden) full[fnargs++] = dest = frame(l, ret);
+    if (n > MAX_CALL_ARGS) cf_micro_diag_error_at(l->span.line, l->span.col, "too many arguments");
+    for (unsigned i = 0; i < n; i++) full[fnargs++] = argv[i];
     size_t call_arity = (fn->param_count >= fn->closure_cap_count)
                             ? (fn->param_count - fn->closure_cap_count)
                             : 0;
@@ -321,7 +328,7 @@ static Wire call_fn(Lower *l, int fid, Type ret, Wire *argv, unsigned n) {
             cf_micro_diag_error_at(l->span.line, l->span.col,
                                    "unresolved closure capture '%.*s'",
                                    (int)p->name_len, p->name);
-            return WIRE_NONE;
+            return unit();
         }
         Type t = param_type(p);
         Value v = convert(l, t, get(l->locals[li]));
@@ -330,19 +337,480 @@ static Wire call_fn(Lower *l, int fid, Type ret, Wire *argv, unsigned n) {
             put(l, tmp, 0, v);
             v.w = tmp;
         }
-        if (n + 1 + pair(t) > MAX_CALL_ARGS)
+        if (fnargs + 1 + pair(t) > MAX_CALL_ARGS)
             cf_micro_diag_error_at(l->span.line, l->span.col,
                                    "too many closure arguments");
-        argv[n++] = v.w;
-        if (pair(t)) argv[n++] = v.hi;
+        full[fnargs++] = v.w;
+        if (pair(t)) full[fnargs++] = v.hi;
     }
-    return call(l, false, fid, ret, argv, n);
+    Wire w = call(l, false, fid, hidden ? scalar(RS_TY_VOID) : ret, full, fnargs);
+    if (hidden) return fetch(l, ret, dest, 0);
+    if (ret.kind == RS_TY_VOID) return unit();
+    return value(ret, fp(ret) ? w : narrow(ret, w));
+}
+
+/* Compiler-internal iterator chains are stack-resident state frames. */
+#define ITER_OFF_PTR 0
+#define ITER_OFF_LEN 8
+#define ITER_OFF_POS 16
+#define ITER_OFF_FLAGS 24
+#define ITER_OFF_SECOND 32
+#define ITER_OFF_STATE 64
+#define ITER_OFF_CAPS 128
+#define ITER_CAP_STRIDE 16
+#define ITER_FLAG_REV 1
+#define ITER_FLAG_DONE 2
+
+static void iter_store_value(Lower *l, Wire base, unsigned off, Type t, Value v) {
+    Wire addr = offset(base, off);
+    if (record(l, t)) {
+        store(scalar(RS_TY_PTR), addr, 0, v.w);
+    } else if (pair(t)) {
+        Type lo = part(t, 0);
+        store(lo, addr, 0, v.w);
+        store(part(t, 1), addr, width(lo) / 8, v.hi);
+    } else {
+        store(part(t, 0), addr, 0, v.w);
+    }
+}
+
+static Value iter_load_value(Lower *l, Wire base, unsigned off, Type t) {
+    Wire addr = offset(base, off);
+    if (record(l, t)) return value(t, load(scalar(RS_TY_PTR), addr, 0));
+    if (pair(t)) {
+        Type lo = part(t, 0);
+        Value v = value(t, load(lo, addr, 0));
+        v.hi = load(part(t, 1), addr, width(lo) / 8);
+        return v;
+    }
+    return value(t, load(part(t, 0), addr, 0));
+}
+
+static Value iter_option(Lower *l, int oeid, bool some, Value payload_v) {
+    Type ot = type(RS_TY_ENUM, oeid);
+    const RsEnumDef *ed = &l->mod->enums[oeid];
+    int vid = rs_find_enum_variant(ed, some ? "Some" : "None", 4);
+    Wire dest = frame(l, ot);
+    store(scalar(RS_TY_I32), dest, 0, num(vid));
+    if (some)
+        put(l, dest, layout(l, ot).offsets[0], payload_v);
+    return value(ot, dest);
+}
+
+static Value iter_utf8_decode(Lower *l, Wire ptr, Wire pos, Binding next_out, bool want_next) {
+    (void)want_next;
+    Wire addr0 = op2(OP_ADD, ptr, pos);
+    Wire b = load(scalar(RS_TY_U8), addr0, 0);
+    Wire u = convert(l, scalar(RS_TY_U32), value(scalar(RS_TY_U8), b)).w;
+    Binding cp = temporary(l, scalar(RS_TY_U32));
+    Binding next = temporary(l, scalar(RS_TY_USIZE));
+    unsigned not_ascii = label(), two = label(), three = label(), four = label(), done = label();
+    branch(OP_BRZ, cmp(CC_LT, u, num(0x80)), not_ascii);
+    set(l, cp, value(scalar(RS_TY_U32), u));
+    set(l, next, value(scalar(RS_TY_USIZE), op2(OP_ADD, pos, num(1))));
+    jump(done);
+    mark(not_ascii);
+    branch(OP_BRNZ, cmp(CC_LT, u, num(0xE0)), two);
+    branch(OP_BRNZ, cmp(CC_LT, u, num(0xF0)), three);
+    branch(OP_BRNZ, cmp(CC_LT, u, num(0xF8)), four);
+    /* Invalid lead byte: consume one byte conservatively. */
+    set(l, cp, value(scalar(RS_TY_U32), u));
+    set(l, next, value(scalar(RS_TY_USIZE), op2(OP_ADD, pos, num(1))));
+    jump(done);
+    mark(two);
+    {
+        Wire b1 = convert(l, scalar(RS_TY_U32), value(scalar(RS_TY_U8), load(scalar(RS_TY_U8), op2(OP_ADD, ptr, op2(OP_ADD, pos, num(1))), 0))).w;
+        Wire v = op2(OP_OR, op2(OP_SHL, op2(OP_AND, u, num(0x1F)), num(6)),
+                     op2(OP_AND, b1, num(0x3F)));
+        set(l, cp, value(scalar(RS_TY_U32), v));
+        set(l, next, value(scalar(RS_TY_USIZE), op2(OP_ADD, pos, num(2))));
+    }
+    jump(done);
+    mark(three);
+    {
+        Wire b1 = convert(l, scalar(RS_TY_U32), value(scalar(RS_TY_U8), load(scalar(RS_TY_U8), op2(OP_ADD, ptr, op2(OP_ADD, pos, num(1))), 0))).w;
+        Wire b2 = convert(l, scalar(RS_TY_U32), value(scalar(RS_TY_U8), load(scalar(RS_TY_U8), op2(OP_ADD, ptr, op2(OP_ADD, pos, num(2))), 0))).w;
+        Wire v = op2(OP_OR, op2(OP_SHL, op2(OP_AND, u, num(0x0F)), num(12)),
+                     op2(OP_OR, op2(OP_SHL, op2(OP_AND, b1, num(0x3F)), num(6)),
+                         op2(OP_AND, b2, num(0x3F))));
+        set(l, cp, value(scalar(RS_TY_U32), v));
+        set(l, next, value(scalar(RS_TY_USIZE), op2(OP_ADD, pos, num(3))));
+    }
+    jump(done);
+    mark(four);
+    {
+        Wire b1 = convert(l, scalar(RS_TY_U32), value(scalar(RS_TY_U8), load(scalar(RS_TY_U8), op2(OP_ADD, ptr, op2(OP_ADD, pos, num(1))), 0))).w;
+        Wire b2 = convert(l, scalar(RS_TY_U32), value(scalar(RS_TY_U8), load(scalar(RS_TY_U8), op2(OP_ADD, ptr, op2(OP_ADD, pos, num(2))), 0))).w;
+        Wire b3 = convert(l, scalar(RS_TY_U32), value(scalar(RS_TY_U8), load(scalar(RS_TY_U8), op2(OP_ADD, ptr, op2(OP_ADD, pos, num(3))), 0))).w;
+        Wire v = op2(OP_OR, op2(OP_SHL, op2(OP_AND, u, num(0x07)), num(18)),
+                     op2(OP_OR, op2(OP_SHL, op2(OP_AND, b1, num(0x3F)), num(12)),
+                         op2(OP_OR, op2(OP_SHL, op2(OP_AND, b2, num(0x3F)), num(6)),
+                             op2(OP_AND, b3, num(0x3F)))));
+        set(l, cp, value(scalar(RS_TY_U32), v));
+        set(l, next, value(scalar(RS_TY_USIZE), op2(OP_ADD, pos, num(4))));
+    }
+    mark(done);
+    set(l, next_out, get(next));
+    return get(cp);
+}
+
+static void iter_append_item_args(Lower *l, Value item, const RsFn *fn,
+                                  size_t pstart, size_t pcount,
+                                  Wire *argv, unsigned *n) {
+    if (item.type.kind == RS_TY_TUPLE && item.type.id >= 0 &&
+        (size_t)item.type.id < l->mod->tuple_count &&
+        l->mod->tuples[item.type.id].count == pcount) {
+        const RsTupleDef *td = &l->mod->tuples[item.type.id];
+        Layout r = layout(l, item.type);
+        for (size_t i = 0; i < pcount; i++) {
+            Type ct = type(td->types[i], td->struct_ids[i]);
+            Value cv = fetch(l, ct, item.w, (int)r.offsets[i]);
+            Type pt = param_type(&fn->params[pstart + i]);
+            cv = convert(l, pt, cv);
+            if (*n + 1 + pair(pt) > MAX_CALL_ARGS)
+                cf_micro_diag_error_at(l->span.line, l->span.col, "too many iterator callback arguments");
+            argv[(*n)++] = cv.w;
+            if (pair(pt)) argv[(*n)++] = cv.hi;
+        }
+        return;
+    }
+    Type pt = param_type(&fn->params[pstart]);
+    Value cv = convert(l, pt, item);
+    if (*n + 1 + pair(pt) > MAX_CALL_ARGS)
+        cf_micro_diag_error_at(l->span.line, l->span.col, "too many iterator callback arguments");
+    argv[(*n)++] = cv.w;
+    if (pair(pt)) argv[(*n)++] = cv.hi;
+}
+
+static Value iter_invoke(Lower *l, int fid, Type ret, Wire *argv, unsigned n) {
+    Wire full[MAX_CALL_ARGS];
+    unsigned fnargs = 0;
+    bool hidden = indirect_result(l, ret);
+    Wire dest = WIRE_NONE;
+    if (hidden) full[fnargs++] = dest = frame(l, ret);
+    for (unsigned i = 0; i < n && fnargs < MAX_CALL_ARGS; i++) full[fnargs++] = argv[i];
+    Wire w = call(l, false, fid, hidden ? scalar(RS_TY_VOID) : ret, full, fnargs);
+    if (hidden) return fetch(l, ret, dest, 0);
+    if (ret.kind == RS_TY_VOID) return unit();
+    return value(ret, fp(ret) ? w : narrow(ret, w));
+}
+
+static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base);
+
+static Value iter_call_stateful(Lower *l, const RsIterDef *def, Wire iter_base,
+                                Value item, bool has_item) {
+    const RsFn *fn = &l->mod->fns[def->fn_idx];
+    size_t call_arity = (fn->param_count >= fn->closure_cap_count)
+                            ? (fn->param_count - fn->closure_cap_count)
+                            : 0;
+    Wire argv[MAX_CALL_ARGS];
+    unsigned n = 0;
+    size_t pstart = 0;
+    if (def->kind == RS_ITER_SCAN) {
+        Type st = type(def->state_type, def->state_sid);
+        Wire state_ptr = record(l, st) ? load(scalar(RS_TY_PTR), offset(iter_base, ITER_OFF_STATE), 0)
+                                      : offset(iter_base, ITER_OFF_STATE);
+        argv[n++] = state_ptr;
+        pstart = 1;
+    }
+    if (has_item && pstart < call_arity)
+        iter_append_item_args(l, item, fn, pstart, call_arity - pstart, argv, &n);
+    for (size_t j = 0; j < fn->closure_cap_count; j++) {
+        const RsParam *p = &fn->params[call_arity + j];
+        Type ct = param_type(p);
+        Value cv = iter_load_value(l, iter_base, ITER_OFF_CAPS + (unsigned)j * ITER_CAP_STRIDE, ct);
+        if (n + 1 + pair(ct) > MAX_CALL_ARGS)
+            cf_micro_diag_error_at(l->span.line, l->span.col, "too many closure capture arguments");
+        argv[n++] = cv.w;
+        if (pair(ct)) argv[n++] = cv.hi;
+    }
+    return iter_invoke(l, def->fn_idx, type(fn->ret_type, fn->ret_struct_id), argv, n);
+}
+
+static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base) {
+    const RsIterDef *def = &l->mod->iters[iter_def_id];
+    Binding result = temporary(l, type(RS_TY_ENUM, def->option_enum));
+    unsigned end = label();
+#define ITER_SET(v) do { set(l, result, (v)); jump(end); } while (0)
+    if (def->kind == RS_ITER_CHAR_INDICES) {
+        Wire ptr = load(scalar(RS_TY_PTR), offset(iter_base, ITER_OFF_PTR), 0);
+        Wire len = load(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_LEN), 0);
+        Binding pos = temporary(l, scalar(RS_TY_USIZE));
+        set(l, pos, value(scalar(RS_TY_USIZE), load(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_POS), 0)));
+        Wire flags = load(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0);
+        Wire is_done = op2(OP_AND, flags, num(ITER_FLAG_DONE));
+        unsigned empty = label(), rev_lbl = label(), fwd_lbl = label();
+        branch(OP_BRNZ, is_done, empty);
+        Wire is_rev = op2(OP_AND, flags, num(ITER_FLAG_REV));
+        branch(OP_BRNZ, is_rev, rev_lbl);
+        jump(fwd_lbl);
+        mark(empty);
+        ITER_SET(iter_option(l, def->option_enum, false, unit()));
+        mark(rev_lbl);
+        {
+            unsigned have = label(), prev_done = label(), scan = label();
+            branch(OP_BRZ, cmp(CC_EQ, get(pos).w, num(0)), have);
+            store(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0,
+                  op2(OP_OR, flags, num(ITER_FLAG_DONE)));
+            ITER_SET(iter_option(l, def->option_enum, false, unit()));
+            mark(have);
+            Binding start = temporary(l, scalar(RS_TY_USIZE));
+            set(l, start, value(scalar(RS_TY_USIZE), op2(OP_SUB, get(pos).w, num(1))));
+            mark(scan);
+            branch(OP_BRNZ, cmp(CC_LE, get(start).w, num(0)), prev_done);
+            Wire b = convert(l, scalar(RS_TY_U32), value(scalar(RS_TY_U8),
+                load(scalar(RS_TY_U8), op2(OP_ADD, ptr, get(start).w), 0))).w;
+            Wire cont = cmp(CC_EQ, op2(OP_AND, b, num(0xC0)), num(0x80));
+            unsigned not_cont = label();
+            branch(OP_BRZ, cont, not_cont);
+            set(l, start, value(scalar(RS_TY_USIZE), op2(OP_SUB, get(start).w, num(1))));
+            jump(scan);
+            mark(not_cont);
+            mark(prev_done);
+            Wire old = get(start).w;
+            set(l, pos, value(scalar(RS_TY_USIZE), old));
+            store(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_POS), 0, old);
+            Binding next_out = temporary(l, scalar(RS_TY_USIZE));
+            Wire cp = iter_utf8_decode(l, ptr, old, next_out, false).w;
+            Type tt = type(def->item_type, def->item_sid);
+            const RsTupleDef *td = &l->mod->tuples[def->item_sid];
+            Wire item = frame(l, tt);
+            Layout r = layout(l, tt);
+            put(l, item, (int)r.offsets[0], value(type(td->types[0], td->struct_ids[0]), old));
+            put(l, item, (int)r.offsets[1], convert(l, type(td->types[1], td->struct_ids[1]),
+                                                      value(scalar(RS_TY_U32), cp)));
+            ITER_SET(iter_option(l, def->option_enum, true, value(tt, item)));
+        }
+        mark(fwd_lbl);
+        {
+            unsigned have = label();
+            branch(OP_BRZ, cmp(CC_GE, get(pos).w, len), have);
+            store(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0,
+                  op2(OP_OR, flags, num(ITER_FLAG_DONE)));
+            ITER_SET(iter_option(l, def->option_enum, false, unit()));
+            mark(have);
+            Wire old = get(pos).w;
+            Binding next_out = temporary(l, scalar(RS_TY_USIZE));
+            Wire cp = iter_utf8_decode(l, ptr, old, next_out, true).w;
+            Wire next_pos = get(next_out).w;
+            store(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_POS), 0, next_pos);
+            Type tt = type(def->item_type, def->item_sid);
+            const RsTupleDef *td = &l->mod->tuples[def->item_sid];
+            Wire item = frame(l, tt);
+            Layout r = layout(l, tt);
+            put(l, item, (int)r.offsets[0], value(type(td->types[0], td->struct_ids[0]), old));
+            put(l, item, (int)r.offsets[1], convert(l, type(td->types[1], td->struct_ids[1]),
+                                                      value(scalar(RS_TY_U32), cp)));
+            ITER_SET(iter_option(l, def->option_enum, true, value(tt, item)));
+        }
+    } else if (def->kind == RS_ITER_MAP) {
+        Wire base = load(scalar(RS_TY_PTR), offset(iter_base, ITER_OFF_PTR), 0);
+        Value next = iter_next_option(l, def->base1, base);
+        const RsEnumDef *bed = &l->mod->enums[next.type.id];
+        int some_v = rs_find_enum_variant(bed, "Some", 4);
+        unsigned good = label();
+        branch(OP_BRNZ, cmp(CC_EQ, tag(l, next), num(some_v)), good);
+        ITER_SET(iter_option(l, def->option_enum, false, unit()));
+        mark(good);
+        Value item = payload(l, next, some_v);
+        Value mapped = iter_call_stateful(l, def, iter_base, item, true);
+        ITER_SET(iter_option(l, def->option_enum, true, mapped));
+    } else if (def->kind == RS_ITER_FILTER_MAP) {
+        Wire base = load(scalar(RS_TY_PTR), offset(iter_base, ITER_OFF_PTR), 0);
+        unsigned loop = label(), got = label(), finish = label();
+        mark(loop);
+        Value next = iter_next_option(l, def->base1, base);
+        const RsEnumDef *bed = &l->mod->enums[next.type.id];
+        int bsome = rs_find_enum_variant(bed, "Some", 4);
+        branch(OP_BRNZ, cmp(CC_EQ, tag(l, next), num(bsome)), got);
+        ITER_SET(iter_option(l, def->option_enum, false, unit()));
+        mark(got);
+        Value item = payload(l, next, bsome);
+        Value mapped = iter_call_stateful(l, def, iter_base, item, true);
+        const RsEnumDef *med = &l->mod->enums[mapped.type.id];
+        int msome = rs_find_enum_variant(med, "Some", 4);
+        branch(OP_BRNZ, cmp(CC_EQ, tag(l, mapped), num(msome)), finish);
+        jump(loop);
+        mark(finish);
+        Value out = payload(l, mapped, msome);
+        ITER_SET(iter_option(l, def->option_enum, true, out));
+    } else if (def->kind == RS_ITER_SCAN) {
+        Wire flags = load(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0);
+        unsigned not_done = label();
+        branch(OP_BRZ, op2(OP_AND, flags, num(ITER_FLAG_DONE)), not_done);
+        ITER_SET(iter_option(l, def->option_enum, false, unit()));
+        mark(not_done);
+        Wire base = load(scalar(RS_TY_PTR), offset(iter_base, ITER_OFF_PTR), 0);
+        Value next = iter_next_option(l, def->base1, base);
+        const RsEnumDef *bed = &l->mod->enums[next.type.id];
+        int bsome = rs_find_enum_variant(bed, "Some", 4);
+        unsigned have = label();
+        branch(OP_BRNZ, cmp(CC_EQ, tag(l, next), num(bsome)), have);
+        ITER_SET(iter_option(l, def->option_enum, false, unit()));
+        mark(have);
+        Value item = payload(l, next, bsome);
+        Value mapped = iter_call_stateful(l, def, iter_base, item, true);
+        const RsEnumDef *med = &l->mod->enums[mapped.type.id];
+        int msome = rs_find_enum_variant(med, "Some", 4);
+        unsigned got = label();
+        branch(OP_BRNZ, cmp(CC_EQ, tag(l, mapped), num(msome)), got);
+        store(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0,
+              op2(OP_OR, flags, num(ITER_FLAG_DONE)));
+        ITER_SET(iter_option(l, def->option_enum, false, unit()));
+        mark(got);
+        Value out = payload(l, mapped, msome);
+        ITER_SET(iter_option(l, def->option_enum, true, out));
+    } else if (def->kind == RS_ITER_CHAIN) {
+        Wire base1 = load(scalar(RS_TY_PTR), offset(iter_base, ITER_OFF_PTR), 0);
+        Value n1 = iter_next_option(l, def->base1, base1);
+        const RsEnumDef *ed = &l->mod->enums[n1.type.id];
+        int some_v = rs_find_enum_variant(ed, "Some", 4);
+        unsigned second = label(), have = label();
+        branch(OP_BRNZ, cmp(CC_EQ, tag(l, n1), num(some_v)), have);
+        jump(second);
+        mark(second);
+        Wire base2 = load(scalar(RS_TY_PTR), offset(iter_base, ITER_OFF_SECOND), 0);
+        ITER_SET(iter_next_option(l, def->base2, base2));
+        mark(have);
+        ITER_SET(n1);
+    } else {
+        cf_micro_diag_error_at(l->span.line, l->span.col, "invalid iterator kind");
+    }
+    mark(end);
+#undef ITER_SET
+    return get(result);
+}
+
+static void iter_store_captures(Lower *l, int fid, Wire dest) {
+    const RsFn *fn = &l->mod->fns[fid];
+    size_t call_arity = (fn->param_count >= fn->closure_cap_count)
+                            ? (fn->param_count - fn->closure_cap_count)
+                            : 0;
+    for (size_t i = call_arity, j = 0; i < fn->param_count; i++, j++) {
+        const RsParam *p = &fn->params[i];
+        int li = find_local_binding(l, p->name, p->name_len);
+        if (li < 0) {
+            cf_micro_diag_error_at(l->span.line, l->span.col,
+                                   "unresolved iterator closure capture '%.*s'",
+                                   (int)p->name_len, p->name);
+            return;
+        }
+        Type t = param_type(p);
+        Value v = convert(l, t, get(l->locals[li]));
+        iter_store_value(l, dest, ITER_OFF_CAPS + (unsigned)j * ITER_CAP_STRIDE, t, v);
+    }
+}
+
+static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList *args) {
+    const char *name = e->u.method_call.name;
+    size_t len = e->u.method_call.name_len;
+    int recv_sid = recv.type.id;
+    int recv_def_id = l->mod->structs[recv_sid].iter_def - 1;
+    int sid = e->struct_id;
+    int def_id = e->type == RS_TY_STRUCT
+                     ? l->mod->structs[sid].iter_def - 1 : recv_def_id;
+    const RsIterDef *def = &l->mod->iters[def_id];
+    const RsIterDef *rdef = &l->mod->iters[recv_def_id];
+    if (named(name, len, "rev") && !args->count) {
+        Wire flags = load(scalar(RS_TY_U32), offset(recv.w, ITER_OFF_FLAGS), 0);
+        Wire is_rev = op2(OP_AND, flags, num(ITER_FLAG_REV));
+        unsigned was_rev = label(), was_fwd = label(), done = label();
+        branch(OP_BRNZ, is_rev, was_rev);
+        jump(was_fwd);
+        mark(was_rev);
+        store(scalar(RS_TY_U32), offset(recv.w, ITER_OFF_FLAGS), 0,
+              op2(OP_AND, flags, num(~(unsigned)ITER_FLAG_REV)));
+        store(scalar(RS_TY_USIZE), offset(recv.w, ITER_OFF_POS), 0, num(0));
+        jump(done);
+        mark(was_fwd);
+        store(scalar(RS_TY_U32), offset(recv.w, ITER_OFF_FLAGS), 0,
+              op2(OP_OR, flags, num(ITER_FLAG_REV)));
+        {
+            Wire len = load(scalar(RS_TY_USIZE), offset(recv.w, ITER_OFF_LEN), 0);
+            store(scalar(RS_TY_USIZE), offset(recv.w, ITER_OFF_POS), 0, len);
+        }
+        mark(done);
+        return recv;
+    }
+    if (named(name, len, "next") && !args->count)
+        return iter_next_option(l, recv_def_id, recv.w);
+    if (named(name, len, "find") && args->count == 1) {
+        int fid = find_fn_idx(l->mod, args->items[0]);
+        const RsFn *pred = fid >= 0 ? &l->mod->fns[fid] : NULL;
+        unsigned loop = label(), have = label(), found = label(), done = label();
+        Binding fresult = temporary(l, type(RS_TY_ENUM, rdef->option_enum));
+        mark(loop);
+        Value next = iter_next_option(l, recv_def_id, recv.w);
+        const RsEnumDef *ed = &l->mod->enums[next.type.id];
+        int some_v = rs_find_enum_variant(ed, "Some", 4);
+        branch(OP_BRNZ, cmp(CC_EQ, tag(l, next), num(some_v)), have);
+        set(l, fresult, iter_option(l, rdef->option_enum, false, unit()));
+        jump(done);
+        mark(have);
+        Value item = payload(l, next, some_v);
+        Wire argv[MAX_CALL_ARGS];
+        unsigned n = 0;
+        if (pred) {
+            size_t call_arity = pred->param_count >= pred->closure_cap_count
+                                    ? pred->param_count - pred->closure_cap_count : 0;
+            iter_append_item_args(l, item, pred, 0, call_arity, argv, &n);
+        }
+        Value ok = fid >= 0 ? call_fn_value(l, fid, scalar(RS_TY_BOOL), argv, n)
+                            : value(scalar(RS_TY_BOOL), num(0));
+        branch(OP_BRNZ, ok.w, found);
+        jump(loop);
+        mark(found);
+        set(l, fresult, iter_option(l, rdef->option_enum, true, item));
+        jump(done);
+        mark(done);
+        return get(fresult);
+    }
+    Type rt = type(RS_TY_STRUCT, sid);
+    Wire dest = frame(l, rt);
+    /* Trap-like default is never reached; every adapter below fills state. */
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
+    if (def->kind == RS_ITER_MAP || def->kind == RS_ITER_FILTER_MAP) {
+        store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, recv.w);
+        iter_store_captures(l, def->fn_idx, dest);
+        return value(rt, dest);
+    }
+    if (def->kind == RS_ITER_SCAN) {
+        store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, recv.w);
+        Value st = expression(l, args->items[0]);
+        Type stt = type(def->state_type, def->state_sid);
+        iter_store_value(l, dest, ITER_OFF_STATE, stt, convert(l, stt, st));
+        iter_store_captures(l, def->fn_idx, dest);
+        return value(rt, dest);
+    }
+    if (def->kind == RS_ITER_CHAIN) {
+        Value second = expression(l, args->items[0]);
+        store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, recv.w);
+        store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_SECOND), 0, second.w);
+        return value(rt, dest);
+    }
+    return value(rt, dest);
+}
+
+static Value iter_char_indices(Lower *l, const RsExpr *e, Value recv) {
+    Type rt = type(RS_TY_STRUCT, e->struct_id);
+    Wire dest = frame(l, rt);
+    store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, recv.w);
+    store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, recv.hi);
+    store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_POS), 0, num(0));
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
+    return value(rt, dest);
 }
 
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
     if (e->callee) return invoke(l, e->callee, e->u.method_call.receiver, list);
     Value a = expression(l, e->u.method_call.receiver);
+    if (a.type.kind == RS_TY_SLICE && !list->count &&
+        named(e->u.method_call.name, e->u.method_call.name_len, "char_indices"))
+        return iter_char_indices(l, e, a);
+    if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
+        (size_t)a.type.id < l->mod->struct_count && l->mod->structs[a.type.id].iter_def > 0)
+        return iter_method(l, e, a, list);
     if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
         (size_t)a.type.id < l->mod->struct_count) {
         const RsStructDef *bsd = &l->mod->structs[a.type.id];
@@ -431,7 +899,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 unsigned n = 0;
                 argv[n++] = pv.w;
                 if (pair(pv.type)) argv[n++] = pv.hi;
-                set(l, result, value(scalar(RS_TY_BOOL), call_fn(l, fid, scalar(RS_TY_BOOL), argv, n)));
+                set(l, result, call_fn_value(l, fid, scalar(RS_TY_BOOL), argv, n));
                 mark(end);
                 return get(result);
             }
@@ -455,8 +923,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 unsigned good = label(), end = label();
                 branch(OP_BRNZ, test, good);
                 Wire noargs[1];
-                Wire w = call_fn(l, fid, t, noargs, 0);
-                set(l, result, value(t, fp(t) ? w : narrow(t, w)));
+                set(l, result, call_fn_value(l, fid, t, noargs, 0));
                 jump(end);
                 mark(good);
                 set(l, result, payload(l, a, ok));
@@ -490,8 +957,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 unsigned n = 0;
                 argv[n++] = pv.w;
                 if (pair(pv.type)) argv[n++] = pv.hi;
-                Wire w = call_fn(l, fid, t, argv, n);
-                set(l, result, value(t, fp(t) ? w : narrow(t, w)));
+                set(l, result, call_fn_value(l, fid, t, argv, n));
                 mark(end);
                 return get(result);
             }
@@ -517,9 +983,9 @@ static Value method(Lower *l, const RsExpr *e) {
             argv[n++] = pv.w;
             if (pair(pv.type)) argv[n++] = pv.hi;
             Type pt = variant_type(&red->variants[r_some]);
-            Wire w = call_fn(l, fid, pt, argv, n);
+            Value mapped = call_fn_value(l, fid, pt, argv, n);
             store(scalar(RS_TY_I32), dest, 0, num(r_some));
-            put(l, dest, layout(l, rt).offsets[0], value(pt, fp(pt) ? w : narrow(pt, w)));
+            put(l, dest, layout(l, rt).offsets[0], mapped);
             mark(end);
             return value(rt, dest);
         }
@@ -530,7 +996,6 @@ static Value method(Lower *l, const RsExpr *e) {
             Type rt = expr_type(e);
             const RsEnumDef *red = &l->mod->enums[rt.id];
             int r_none = rs_find_enum_variant(red, "None", 4);
-            bool hidden = indirect_result(l, rt);
             Binding result = temporary(l, rt);
             Wire test = cmp(CC_EQ, tag(l, a), num(ok));
             unsigned good = label(), end = label();
@@ -543,12 +1008,9 @@ static Value method(Lower *l, const RsExpr *e) {
             Value pv = payload(l, a, ok);
             Wire argv[3];
             unsigned n = 0;
-            Wire dest = hidden ? frame(l, rt) : WIRE_NONE;
-            if (hidden) argv[n++] = dest;
             argv[n++] = pv.w;
             if (pair(pv.type)) argv[n++] = pv.hi;
-            Wire w = call_fn(l, fid, hidden ? scalar(RS_TY_VOID) : rt, argv, n);
-            set(l, result, value(rt, hidden ? dest : w));
+            set(l, result, call_fn_value(l, fid, rt, argv, n));
             mark(end);
             return get(result);
         }
@@ -570,17 +1032,13 @@ static Value method(Lower *l, const RsExpr *e) {
         int fid = find_fn_idx(l->mod, list->items[0]);
         if (fid >= 0) {
             Type rt = expr_type(e);
-            bool hidden = indirect_result(l, rt);
             Binding result = temporary(l, rt);
             Wire test = cmp(CC_EQ, tag(l, a), num(ok));
             unsigned good = label(), end = label();
             branch(OP_BRNZ, test, good);
-            Wire dest = hidden ? frame(l, rt) : WIRE_NONE;
             Wire argv[1];
             unsigned n = 0;
-            if (hidden) argv[n++] = dest;
-            Wire w = call_fn(l, fid, hidden ? scalar(RS_TY_VOID) : rt, argv, n);
-            set(l, result, value(rt, hidden ? dest : w));
+            set(l, result, call_fn_value(l, fid, rt, argv, n));
             jump(end);
             mark(good);
             set(l, result, a);
@@ -608,8 +1066,8 @@ static Value method(Lower *l, const RsExpr *e) {
             unsigned n = 0;
             argv[n++] = pv.w;
             if (pair(pv.type)) argv[n++] = pv.hi;
-            Wire pred = call_fn(l, fid, scalar(RS_TY_BOOL), argv, n);
-            branch(OP_BRNZ, pred, keep);
+            Value pred = call_fn_value(l, fid, scalar(RS_TY_BOOL), argv, n);
+            branch(OP_BRNZ, pred.w, keep);
             jump(mk_none);
             mark(keep);
             set(l, result, a);

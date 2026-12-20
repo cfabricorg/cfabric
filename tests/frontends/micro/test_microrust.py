@@ -2542,6 +2542,44 @@ def test_capturing_option_result_combinators():
     """, expect_out="15 10 12 1 15 10 5 15 7")
 
 
+def test_char_indices_and_iterator_adapters():
+    run_rs("""
+        fn main() -> i32 {
+            let s: &str = b"A\\xc3\\xa9";
+            let t: &str = b"Z";
+            let mut it = s.char_indices();
+            let a = it.next().unwrap();
+            let b = it.next().unwrap();
+            let mut rev = s.char_indices().rev();
+            let r0 = rev.next().unwrap();
+            let r1 = rev.next().unwrap();
+            let mut mp = s.char_indices().map(|(i, c)| (i, c as u32 + 1));
+            let m0 = mp.next().unwrap();
+            let mut fm = s.char_indices().filter_map(|(i, c)| -> Option<i32> {
+                if c as u32 == 233 { Option::<i32>::Some(i as i32) } else { Option::<i32>::None }
+            });
+            let mut ch = s.char_indices().chain(t.char_indices());
+            let c0 = ch.next().unwrap();
+            let c1 = ch.next().unwrap();
+            let c2 = ch.next().unwrap();
+            let mut fi = s.char_indices();
+            let hit = fi.find(|(i, c)| c as u32 == 233).unwrap();
+            let mut sc = s.char_indices().scan(None, |state, (i, c)| {
+                let prev = state.replace(c as u32);
+                Some((i, prev.is_some()))
+            });
+            let s0 = sc.next().unwrap();
+            let s1 = sc.next().unwrap();
+            println!("{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                a.0, a.1, b.0, b.1, r0.0, r0.1, r1.0, r1.1,
+                m0.0, m0.1, fm.next().unwrap(), c0.1, c1.1, c2.1,
+                hit.0, s1.1);
+            println!("{} {}", s0.1, fi.next().is_none());
+            0
+        }
+    """, expect_out="0 65 1 233 1 233 0 65 0 66 1 65 233 90 1 1\n0 1")
+
+
 def test_unsafe_expression_blocks():
     run_rs("""
         fn bump(x: i32) -> i32 {
@@ -2628,6 +2666,7 @@ def main():
     test_option_combinators_and_contextual_return()
     test_option_result_full_combinators()
     test_capturing_option_result_combinators()
+    test_char_indices_and_iterator_adapters()
     test_unsafe_expression_blocks()
     test_diagnostics()
     test_direct_ir()

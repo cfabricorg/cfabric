@@ -492,6 +492,8 @@ typedef struct RsFn {
     int ret_struct_id;
     const char *ret_type_param;
     size_t ret_type_param_len;
+    bool inferred_ret; /* closure return type inferred from body tail */
+    bool checked;      /* type-checked (closures can be checked on demand) */
     bool is_public;
     bool is_async;
     RsAttr *attrs;
@@ -527,8 +529,30 @@ typedef struct {
     size_t type_param_count;
     RsStructField *fields;
     size_t field_count;
+    int iter_def; /* 1-based RsIterDef index for compiler-generated iterators */
     RsSpan span;
 } RsStructDef;
+
+typedef enum {
+    RS_ITER_CHAR_INDICES,
+    RS_ITER_MAP,
+    RS_ITER_FILTER_MAP,
+    RS_ITER_SCAN,
+    RS_ITER_CHAIN
+} RsIterKind;
+
+typedef struct {
+    RsIterKind kind;
+    int struct_id;
+    int base1;
+    int base2;
+    int fn_idx;
+    RsTypeKind item_type;
+    int item_sid;
+    RsTypeKind state_type;
+    int state_sid;
+    int option_enum;
+} RsIterDef;
 
 typedef struct RsArenaChunk {
     struct RsArenaChunk *next;
@@ -645,6 +669,9 @@ typedef struct {
     RsTraitImpl *trait_impls;
     size_t trait_impl_count;
     size_t trait_impl_cap;
+    RsIterDef *iters;
+    size_t iter_count;
+    size_t iter_cap;
     RsFn *fns;
     size_t fn_count;
     size_t fn_cap;
