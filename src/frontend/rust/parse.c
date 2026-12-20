@@ -4381,6 +4381,15 @@ static void parse_impl(RsParser *p) {
     } else {
         target_path = first_path;
     }
+    if (is_trait_impl && impl_tp_count > 0 && target_path.count == 1) {
+        for (size_t i = 0; i < impl_tp_count; i++) {
+            if (impl_tps[i].len == target_path.lens[0] &&
+                memcmp(impl_tps[i].name, target_path.segs[0], target_path.lens[0]) == 0) {
+                skip_parser_item_tail(p);
+                return;
+            }
+        }
+    }
     char raw_target[256];
     rs_join_path(raw_target, sizeof(raw_target), target_path.segs,
                  target_path.lens, target_path.count);
