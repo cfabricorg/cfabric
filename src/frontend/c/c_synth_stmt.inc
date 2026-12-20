@@ -726,7 +726,7 @@ static void synth_stmt_value(ExprVal *value) {
                                    &has_branch, &has_call, &has_decl, &has_jump);
 
             /* Preserve the inner IV until its byte interval has been proven. */
-            bool iv_ok = !(s_par_body && s_par_body->array) && is_unroll_int_var(iv_loc) &&
+            bool iv_ok = !(s_par_body && s_par_body->narrays) && is_unroll_int_var(iv_loc) &&
                          !has_nested && !has_jump &&
                          !ident_modified_in_tokens(body_pos, body_end, iv_name) &&
                          (!bound_is_var || !ident_modified_in_tokens(body_pos, body_end, bound_name)) &&

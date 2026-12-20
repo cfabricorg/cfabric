@@ -26,6 +26,9 @@ typedef struct {
     uint8_t  is_red;
     uint16_t slot;
     bool known;
+    bool fresh;
+    uint16_t source;
+    CfAccessWindow window;
     int32_t value;
 } ParCap;
 
@@ -42,13 +45,12 @@ typedef struct {
     CfStr    bound_name;
     uint32_t ncaps;
     ParCap   caps[CF_PAR_MAX_CAPS];
-    ParCap *array;
+    ParCap *arrays[CF_PAR_MAX_CAPS];
+    unsigned narrays;
     CfAffineBinding facts[CF_PAR_MAX_CAPS + 9];
     uint32_t nfacts;
-    bool fresh;
     const char *rejected;
     uint8_t work_shift;
-    CfAffine window;
     uint32_t ctx_size;
     int32_t  red_cap;
     uint8_t  red_op;          /* OP_ADD / OP_XOR / OP_OR */
@@ -406,7 +408,7 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
     if (limit > INT32_MAX || limit <= ps->init_c) return "unsupported loop bound";
     CfAffineEnv env = {g_cf.nodes, g_cf.consts, end, g_cf.const_count, ps->facts, ps->nfacts,
                        (int32_t)ps->init_c, (int32_t)(limit-1)};
-    CfAccessWindow window = {0};
+    bool shared_read = false;
     for (uint32_t i = first; i < end; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
@@ -416,38 +418,54 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
         if (n->op == OP_CORE_CALL || n->op == OP_CORE_TAIL) {
             uint8_t effects = par_summary(n->imm);
             if ((effects & PAR_UNSAFE) || !par_private_args(i, &g_cf.cores[n->imm])) return "unproven private arguments";
-            if (ps->array && !ps->fresh && (effects & PAR_SHARED_READ)) return "callee may read the output array";
+            if (effects & PAR_SHARED_READ) shared_read = true;
         }
         if (!(m.effects & (CF_MEM_READ | CF_MEM_WRITE))) continue;
         if (n->in0 >= i) return "unknown memory base";
         const Node *base = &g_cf.nodes[n->in0];
         if (base->op == OP_STACK_ADDR) continue;
-        if (!ps->array && !(m.effects & CF_MEM_WRITE)) continue;
-        if (!ps->array || base->op != OP_FFLOP_RD || base->imm != ps->array->slot) return "unproven array base";
+        if (!ps->narrays && !(m.effects & CF_MEM_WRITE)) continue;
+        ParCap *cap = NULL;
+        if (base->op == OP_FFLOP_RD) {
+            for (unsigned j = 0; j < ps->narrays; j++)
+                if (ps->arrays[j]->slot == base->imm) cap = ps->arrays[j];
+        }
+        if (!cap) return "unproven array base";
         CfAffine a;
         if (!cf_affine_bytes(&env, n, &a)) return "unproven affine offset";
-        if (!cf_access_window_add(&window, a, (m.effects & CF_MEM_WRITE) != 0))
+        if (!cf_access_window_add(&cap->window, a, (m.effects & CF_MEM_WRITE) != 0))
             return "inconsistent array strides";
     }
-    ps->window = window.bytes;
-    if (ps->array && !window.seen) return "no direct array access";
-    if (!cf_access_window_disjoint(&window, ps->step_c)) return "overlapping iteration ranges";
+    for (unsigned i = 0; i < ps->narrays; i++) {
+        const ParCap *a = ps->arrays[i];
+        if (!a->window.seen) return "no direct array access";
+        if (!cf_access_window_disjoint(&a->window, ps->step_c))
+            return "overlapping iteration ranges";
+        if (shared_read && a->window.written && !a->fresh)
+            return "callee may read the output array";
+        for (unsigned j = 0; j < i; j++) {
+            const ParCap *b = ps->arrays[j];
+            if (!a->window.written && !b->window.written) continue;
+            /* An unpublished allocation cannot already be reachable through
+             * a different capture. Two names for the same wire still alias. */
+            if (a->source == b->source || (!a->fresh && !b->fresh))
+                return "unproven allocation separation";
+        }
+    }
     return NULL;
 }
 
-/* Reject derived pointers and multiple possibly overlapping bases before
- * outlining. The generated IR must still prove the subscript ranges. */
+/* Every captured pointer must be directly indexed. Resolve aliasing after
+ * the IR has established which arrays the loop actually writes. */
 static bool par_candidate_accesses(ParSite *ps) {
-    ParCap *array = NULL;
     for (uint32_t i = 0; i < ps->ncaps; i++) {
         ParCap *cap = &ps->caps[i];
         if (!cap->type.ptr_depth) continue;
-        if (array || cap->type.ptr_depth != 1 || cap->is_red || cap->type.volatile_quals)
+        if (cap->type.ptr_depth != 1 || cap->is_red || cap->type.volatile_quals)
             return false;
-        array = cap;
+        ps->arrays[ps->narrays++] = cap;
     }
-    ps->array = array;
-    if (array && (ps->iv_type.base != TY_I32 ||
+    if (ps->narrays && (ps->iv_type.base != TY_I32 ||
         (!ps->bound_is_const && ps->caps[0].type.base != TY_I32))) return false;
     const Token *t = g_cf.tokens;
     uint32_t end = ps->body_end;
@@ -458,21 +476,20 @@ static bool par_candidate_accesses(ParSite *ps) {
             CfStr name = tok_name(&t[p]);
             int global = cf_synth_find_symbol(SYM_GLOBAL, name);
             int ext = cf_synth_find_symbol(SYM_EXTERN, name);
-            if (global >= 0 && (array || g_cf.globals[global].type.ptr_depth)) return false;
+            if (global >= 0 && (ps->narrays || g_cf.globals[global].type.ptr_depth)) return false;
             if (ext >= 0 && g_cf.externs[ext].is_var) return false;
         }
-        if (!array) continue;
+        if (!ps->narrays) continue;
         if (t[p].kind == TOK_ARROW) return false;
         /* Permit bit masks such as (x + y) & 31, never &array[i]. */
         if (t[p].kind == TOK_AMP && (p + 1 >= end || t[p + 1].kind != TOK_INT)) {
             if (p + 1 >= end || t[p+1].kind != TOK_IDENT ||
-                cf_synth_find_local(tok_name(&t[p+1])) >= 0 ||
-                tok_is_ident_eq(&t[p+1], array->name)) return false;
+                cf_synth_find_local(tok_name(&t[p+1])) >= 0) return false;
         }
         if (t[p].kind != TOK_IDENT) continue;
-        if (tok_is_ident_eq(&t[p], array->name)) {
-            if (p + 1 >= end || t[p + 1].kind != TOK_LBRACK) return false;
-        }
+        for (unsigned j = 0; j < ps->narrays; j++)
+            if (tok_is_ident_eq(&t[p], ps->arrays[j]->name) &&
+                (p + 1 >= end || t[p + 1].kind != TOK_LBRACK)) return false;
     }
     return true;
 }
@@ -526,10 +543,13 @@ static void par_print_reports(void) {
             continue;
         }
         fprintf(stderr, "outlined %s", g_cf.cores[ps->core_id].name);
-        if (ps->array)
+        if (ps->narrays > 1) fprintf(stderr, " arrays=%u static separation", ps->narrays);
+        for (unsigned j = 0; j < ps->narrays; j++) {
+            CfAffine window = ps->arrays[j]->window.bytes;
             fprintf(stderr, " stride=%lld span=%lld bytes",
-                    (long long)ps->window.stride * ps->step_c,
-                    (long long)ps->window.hi - ps->window.lo + 1);
+                    (long long)window.stride * ps->step_c,
+                    (long long)window.hi - window.lo + 1);
+        }
         if (ps->red_cap >= 0) fprintf(stderr, " integer reduction");
         fprintf(stderr, " worker threshold=%u trips\n", 32u << ps->work_shift);
     }
@@ -667,7 +687,10 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
             c->known = true;
         }
         uint16_t w = read_flop(lv->slot);
-        if (c == ps->array) ps->fresh = par_fresh_allocation(w);
+        if (c->type.ptr_depth) {
+            c->source = w;
+            c->fresh = par_fresh_allocation(w);
+        }
         par_ctx_store(ctxp, c->ctx_off, c->type, w);
     }
 

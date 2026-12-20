@@ -211,6 +211,17 @@ int main(void) {
             check(expr + ': no unsafe region', r.returncode == 0 and
                   'IP Core: __cf_par_' not in r.stderr, r.stderr[:200])
 
+        # Distinct allocations allow two outputs without a runtime guard.
+        with open(path, 'w') as f:
+            f.write('#include <stdlib.h>\n#include <stdio.h>\n'
+                    'int main(void){int n=524288;int *a=malloc(n*4);int *b=calloc(n,4);'
+                    'for(int i=0;i<n;i++){int v=b[i]+i;a[i]=v;b[i]=v*2;}'
+                    'printf("%d %d",a[n-1],b[n-1]);free(a);free(b);return 0;}')
+        result = run(['--explain-parallel', path])
+        check('distinct malloc and calloc outputs', result.returncode == 0 and
+              'arrays=2 static separation' in result.stderr and result.stdout == '524287 1048574',
+              result.stderr[:300])
+
         for body in ('a[3*i]=i; a[3*i+1]=i+1; a[3*i+2]=i+2;',
                      'for(int x=0;x<W;x++){a[i*W+x]=i+x;}'):
             with open(path, 'w') as f:
