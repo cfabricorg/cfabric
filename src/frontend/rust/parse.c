@@ -427,6 +427,14 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
             }
             return RS_TY_DYN;
         }
+        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
+            memcmp(cur(p)->text, "str", 3) == 0) {
+            advance(p);
+            if (out_elem_type) *out_elem_type = RS_TY_U8;
+            if (out_elem_sid) *out_elem_sid = -1;
+            if (out_struct_id) *out_struct_id = rs_intern_slice(p->mod, RS_TY_U8, -1, is_mut_slice);
+            return RS_TY_SLICE;
+        }
         if (match(p, RS_TOK_LBRACKET)) {
             int esid = -1;
             RsTypeKind ety = parse_type_full(p, &esid, NULL, NULL, NULL);

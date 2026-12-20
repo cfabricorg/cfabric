@@ -2324,6 +2324,17 @@ def test_include_macro():
         assert res.stdout.strip() == "42", res.stdout
 
 
+def test_str_slice_type():
+    run_rs("""
+        fn first_byte(s: &str) -> u8 { s[0] }
+        fn main() -> i32 {
+            let s: &str = b"Hi";
+            println!("{} {}", s.len(), first_byte(s));
+            0
+        }
+    """, expect_out="2 72")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2376,6 +2387,7 @@ def main():
     test_shared_cfrt_core_from_rust()
     test_async_await_eager()
     test_include_macro()
+    test_str_slice_type()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
