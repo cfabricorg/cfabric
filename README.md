@@ -57,15 +57,15 @@ make cfpkg
 ../cfpkg import-cargo --workspace ../some-cargo-workspace
 ```
 
-It supports Cargo-style manifests, path dependencies (with renames, optional
-dependencies, and features), multi-target packages, profiles and custom targets,
+It supports Cargo-style manifests, path/offline-registry/local-git dependencies
+(with renames, optional dependencies, and features), multi-target packages, profiles and custom targets,
 workspaces with `default-members`, deterministic lockfiles and fingerprint
 caching, build scripts with rerun directives, Cargo manifest import, JSON
 metadata, source packing, and binary installation.
 
 See [`docs/cfpkg.md`](docs/cfpkg.md) for the full guide, manifest reference,
-known limitations, and the TODO/future-work list (including path-dependency
-packaging/vendoring). Checked-in examples live in
+known limitations, and the TODO/future-work list (including packaging/vendoring
+and registry automation). Checked-in examples live in
 [`examples/cfpkg-demo`](examples/cfpkg-demo) and
 [`examples/cargo-import-demo`](examples/cargo-import-demo).
 

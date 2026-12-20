@@ -1,9 +1,10 @@
 # cfpkg — cfabric package and build tool
 
 `cfpkg` is a zero-dependency C99 build tool for cfabric packages. It provides a
-Cargo-style manifest, path dependencies, workspaces, lockfiles, deterministic
-fingerprint caching, build scripts, targets/profiles, a Cargo manifest importer,
-dependency inspection, source archives, and binary installation.
+Cargo-style manifest, path/offline-registry/local-git dependencies, workspaces,
+lockfiles, deterministic fingerprint caching, build scripts, targets/profiles,
+a Cargo manifest importer, dependency inspection, source archives, and binary
+installation.
 
 Build it standalone:
 
@@ -107,14 +108,9 @@ Key rules:
 - A package has one library target (`[lib]` or `kind = "lib"`) and/or one or
   more binary targets (`[[bin]]` or implicit `src/main.rs`).
 - Binary and library target paths must be relative and stay inside the package.
-- Dependencies may use local `path`, offline `vendor/`/cache registry
-  (`version`, optional `registry`), or local/cached `git` sources
-  (`git`, optional `branch`/`tag`/`rev`).
-- Registry/git crates are read from project `vendor/`, `$CFPKG_HOME`, and
-  opt-in read-only `$CARGO_HOME` (`CFPKG_USE_CARGO_CACHE=1`); cfpkg never
-  writes to Cargo caches. Cargo.toml-only external crates are supported
-  in-memory. External build scripts are disabled, and symlink/checksum
-  validation is applied to external crate trees.
+- Dependencies may use local `path`, offline registry-style `version`
+  (optional `registry`), or local/cached `git` sources (`git`, optional
+  `branch`/`tag`/`rev`). See [Dependency sources](#dependency-sources) below.
 
 ## Commands
 
@@ -146,6 +142,47 @@ Common build options:
 - `--workspace` — select all workspace members
 - `--features <list>` / `--no-default-features` / `--all-features`
 - `--cfabric <path>`
+
+### Dependency sources
+
+```toml
+[dependencies]
+local = { path = "../local" }
+registry_crate = { version = "^1.2.3" }
+git_crate = { git = "../repos/git-crate", rev = "0123456789abcdef" }
+```
+
+- **Path dependencies** resolve relative to the dependent package directory.
+  An optional `version` requirement is checked against the target package.
+- **Registry-style dependencies** require `version` and are resolved offline:
+  1. project/workspace `vendor/` directories (`vendor/<name>/`,
+     `vendor/<name>-<version>/`, or any directory containing matching
+     `Cargo.toml`/`cfabric.toml` package metadata)
+  2. `$CFPKG_HOME/registry/src/...` (default `$HOME/.cache/cfpkg`)
+  3. `$CARGO_HOME/registry/src/...` only when explicitly enabled with
+     `CFPKG_USE_CARGO_CACHE=1` (read-only)
+- Common Cargo-style semver requirements are supported: bare version (caret
+  semantics), comparison operators, wildcards, and comma-separated clauses.
+  The matching candidate with the highest version is selected deterministically.
+- **Git dependencies** resolve from local paths (relative to the dependent
+  package directory) or `file://` URLs, or from
+  read-only checkouts under `$CFPKG_HOME/git/checkouts/...` or an opt-in Cargo
+  git cache. `branch`, `tag`, and `rev` are mutually exclusive; the checked-out
+  commit must match the requested ref. cfpkg never checks out, fetches, or
+  mutates a repository.
+- **Cache and safety policy:** cfpkg never writes to `vendor/`, `$CARGO_HOME`,
+  or Cargo caches. Cargo registry cache entries must contain `.cargo-ok`.
+  External crate trees are rejected if they contain symlinks, and
+  `.cargo-checksum.json` file hashes are verified when present.
+- External registry/git packages may have `cfabric.toml` or Cargo-only
+  `Cargo.toml`. Cargo manifests are read in-memory (package metadata, library
+  path, direct dependencies, and features); external build scripts are
+  disabled and `proc-macro = true` crates are rejected. Cargo target-specific
+  dependency tables and `workspace = true` inheritance are not applied for
+  external crates yet.
+- A `registry` name is accepted for manifest compatibility, but all registry
+  resolution is offline and searches the local directories above; no network
+  registry protocol is implemented.
 
 ### Dependency features
 
@@ -193,9 +230,10 @@ default-members = ["crates/app"]
 ## Lockfile and cache
 
 `cfpkg.lock` is generated at the package/workspace root. It contains one
-`[[package]]` entry per workspace member and transitive path dependency with
-`sorted` names, versions, relative paths, SHA-256 package tree checksums, and
-sorted dependency package names.
+`[[package]]` entry per workspace member and transitive dependency with sorted
+names, versions, relative paths, SHA-256 package tree checksums, and sorted
+dependency package names. Registry entries also record `source = "registry"`;
+git entries record `source = "git"`, the git source, and resolved `rev`.
 
 Build fingerprints cover:
 
@@ -215,7 +253,8 @@ files except root `target/`, root `cfpkg.lock`, and `.git`.
 `[package] build = "path.rs"`. `build = false` disables scripts.
 
 Build scripts are compiled with cfabric and executed for the root package and
-active path dependencies. They receive `OUT_DIR`, `CARGO_MANIFEST_DIR`,
+active path dependencies. Build scripts from external registry/git
+dependencies are disabled by default. Scripts receive `OUT_DIR`, `CARGO_MANIFEST_DIR`,
 `CARGO_PKG_NAME`, `CARGO_PKG_VERSION`, `PROFILE`, `DEBUG`, `OPT_LEVEL`, `TARGET`,
 `HOST`, and `CARGO_FEATURE_*` variables.
 
@@ -314,14 +353,20 @@ Supported conversions:
 - profiles' `debug` settings
 - build scripts (`build.rs`, custom `package.build`, `build = false`)
 
-Unsupported crates.io/git/registry dependencies and build-dependencies fail by
-default.
-`--best-effort` turns skippable errors into warnings and comments out
-unrepresentable dependency entries where possible.
+Build-dependencies and target-specific build-dependencies remain unsupported
+and fail by default. `--best-effort` turns skippable errors into warnings and
+comments out unrepresentable dependency entries where possible.
 
 ## Known limitations
 
-- Path dependencies only; crates.io/git/registry resolution is not implemented.
+- Dependency resolution is offline only: there is no crates.io/network
+  registry client, archive download/extraction, or network git fetch. Prime
+  `vendor/` or local caches beforehand; custom registry names do not select
+  separate index namespaces.
+- External Cargo.toml support is library-focused: target-specific dependency
+  tables, dev-dependencies, and workspace inheritance are ignored; external
+  build scripts are disabled; proc-macro crates are rejected.
+- A package graph currently permits one active version per crate name.
 - Whole-graph Rust compilation uses cfabric's single compilation unit:
   feature cfg flags and build-script cfg output are global to the compiler
   invocation, so same-named cfg values can be visible across crates in one
@@ -361,9 +406,9 @@ Possible next steps, roughly in priority order:
   `cfpkg install -p <member>`, and installing from extracted source archives.
 - [ ] **Test ergonomics:** `cfpkg test <pattern>` filtering, `--list`, and
   `--no-run`.
-- [ ] **Local registry/offline cache:** `cfpkg fetch`, `cfpkg update`,
-  `cfpkg publish --local`, and versioned non-path dependencies backed by a
-  local index/source cache.
+- [ ] **Registry/index automation:** `cfpkg fetch`, `cfpkg update`,
+  `cfpkg publish --local`, registry index metadata/checksum anchoring, and
+  optional network crates.io/git fetching on top of the offline resolver.
 - [ ] **Per-crate cfg/config scoping:** avoid leaking feature/build-script cfg
   values across crates in whole-graph single-TU builds where Cargo semantics
   differ.
