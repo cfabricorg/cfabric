@@ -2236,6 +2236,10 @@ def test_native_generators():
         run("--lang=ts", "-e", source, stdout=expected, no_opt=no_opt)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
+        # A standalone heap also exercises reuse of pooled strings and property tables.
+        exe = root / "generators"
+        run("--exe", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=expected)
         (root / "values.js").write_text("""
             export default function* (items) {
                 for (const item of items) {
