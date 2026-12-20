@@ -1920,6 +1920,13 @@ static RsExpr *parse_primary(RsParser *p) {
     }
     if (tok.kind == RS_TOK_ID) {
         advance(p);
+        if (tok.text_len == 6 && memcmp(tok.text, "unsafe", 6) == 0 &&
+            cur(p)->kind == RS_TOK_LBRACE) {
+            RsExpr *blk = cp_unit(&p->mod->arena, tok.span);
+            blk->type = RS_TY_INFER;
+            parse_block(p, &blk->u.if_expr.then_blk);
+            return blk;
+        }
         if (tok.text_len == 4 && memcmp(tok.text, "core", 4) == 0 &&
             cur(p)->kind == RS_TOK_COLONCOLON) {
             return try_parse_core_prelude(p, tok);
@@ -3323,17 +3330,27 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             rs_block_push(&p->mod->arena, blk, s);
             continue;
         }
-        if (tok.kind == RS_TOK_ID && tok.text_len == 6 &&
-            memcmp(tok.text, "unsafe", 6) == 0) {
-            advance(p);
+        if ((tok.kind == RS_TOK_ID && tok.text_len == 6 &&
+             memcmp(tok.text, "unsafe", 6) == 0) ||
+            tok.kind == RS_TOK_LBRACE) {
+            if (tok.kind == RS_TOK_ID) advance(p);
+            RsBlock sub;
+            parse_block(p, &sub);
+            if (cur(p)->kind == RS_TOK_RBRACE && sub.tail != NULL) {
+                RsExpr *be = rs_new_expr(&p->mod->arena, RS_EXPR_IF, tok.span);
+                RsExpr *cond = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
+                cond->type = RS_TY_BOOL;
+                cond->u.bool_val = true;
+                be->type = RS_TY_INFER;
+                be->u.if_expr.cond = cond;
+                be->u.if_expr.has_else = false;
+                be->u.if_expr.then_blk = sub;
+                blk->tail = be;
+                break;
+            }
+            (void)match(p, RS_TOK_SEMI);
             RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_BLOCK, tok.span);
-            parse_block(p, &s->u.block_s);
-            rs_block_push(&p->mod->arena, blk, s);
-            continue;
-        }
-        if (tok.kind == RS_TOK_LBRACE) {
-            RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_BLOCK, tok.span);
-            parse_block(p, &s->u.block_s);
+            s->u.block_s = sub;
             rs_block_push(&p->mod->arena, blk, s);
             continue;
         }

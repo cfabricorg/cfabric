@@ -2518,6 +2518,30 @@ def test_option_result_full_combinators():
     """, expect_out="11 9 5 10 77 10 -1 0 30 42 43 5")
 
 
+def test_unsafe_expression_blocks():
+    run_rs("""
+        fn bump(x: i32) -> i32 {
+            unsafe {
+                let y: i32 = x + 1;
+                y
+            }
+        }
+        fn main() -> i32 {
+            let mut arr: [i32; 2] = [40, 2];
+            let s: &mut [i32] = &mut arr;
+            let p: *mut i32 = s.as_mut_ptr();
+            let a: i32 = unsafe { *p };
+            let b: i32 = unsafe {
+                let q: *const i32 = p;
+                *q.add(1)
+            };
+            let c: i32 = bump(a);
+            println!("{} {} {}", a, b, c);
+            0
+        }
+    """, expect_out="40 2 41")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -2579,6 +2603,7 @@ def main():
     test_macro_doc_rep_and_blanket_impl()
     test_option_combinators_and_contextual_return()
     test_option_result_full_combinators()
+    test_unsafe_expression_blocks()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
