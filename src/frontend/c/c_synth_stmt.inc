@@ -603,10 +603,10 @@ static void synth_stmt_value(ExprVal *value) {
 
         /* Pattern-match counted loop: iv < bound ; (iv++ | ++iv | iv += step) */
         uint16_t cond_kind = (cond_end - cond_pos == 3) ? g_cf.tokens[cond_pos + 1].kind : 0;
-        bool cond_ne = (cond_kind == TOK_NE);
+        bool cond_ne = cond_kind == TOK_NE, inclusive = cond_kind == TOK_LE;
         if (body_end > body_pos && cond_end - cond_pos == 3 &&
             g_cf.tokens[cond_pos].kind == TOK_IDENT &&
-            (cond_kind == TOK_LT || cond_ne) &&
+            (cond_kind == TOK_LT || cond_ne || (inclusive && g_cf.par_threads)) &&
             s_cur_core->num_locals + 4 < MAX_LOCALS &&
             g_cf.node_count + 1024 < MAX_NODES) {
             iv_name = tok_name(&g_cf.tokens[cond_pos]);
@@ -663,6 +663,7 @@ static void synth_stmt_value(ExprVal *value) {
             uint32_t body_len = body_end - body_pos;
             par_eligible = iv_ok_nested && !cond_ne && const_init_match && step_is_const &&
                            (bound_is_const || bound_is_var);
+            if (inclusive) goto generic_for; /* SIMD and RTL require strict bounds. */
             uint32_t in_s = body_pos, in_e = body_end;
             if (body_len >= 2 && g_cf.tokens[in_s].kind == TOK_LBRACE &&
                 g_cf.tokens[in_e-1].kind == TOK_RBRACE) {
@@ -1341,6 +1342,7 @@ static void synth_stmt_value(ExprVal *value) {
             }
         }
 
+generic_for: ;
         uint32_t lbl_top  = alloc_label();
         uint32_t lbl_step = alloc_label();
         uint32_t lbl_end  = alloc_label();
@@ -1353,7 +1355,7 @@ static void synth_stmt_value(ExprVal *value) {
         }
 
         /* RTL / explicit spatial unroll: N datapath lanes in one FSM state. */
-        if (par_eligible && (g_cf.par_threads > 1 || hls_unroll_uf > 1) && par_unroll_lanes > 0 &&
+        if (par_eligible && !inclusive && (g_cf.par_threads > 1 || hls_unroll_uf > 1) && par_unroll_lanes > 0 &&
             !(g_cf.cli_flags & CLI_BARE_METAL) &&
             ((g_cf.cli_flags & CLI_VERILOG) || g_cf.par_unroll) &&
             try_synth_unroll_for(body_pos, body_end, iv_loc,
@@ -1382,7 +1384,7 @@ static void synth_stmt_value(ExprVal *value) {
             !(g_cf.cli_flags & CLI_BARE_METAL) && g_cf.target_arch == HOST_ARCH &&
             try_synth_parallel_for(body_pos, body_end, iv_name, iv_loc,
                                    bound_is_const, bound_c, bound_loc,
-                                   init_c0, step_c)) {
+                                   init_c0, step_c, inclusive)) {
             if (report) report->site = &s_par_sites[s_par_site_count-1];
             cf_token_pos = body_end;
             s_local_count = prev_locals;
@@ -1431,7 +1433,7 @@ static void synth_stmt_value(ExprVal *value) {
         synth_stmt();
         if (s_par_body && par_eligible && iv_loc->type.base == TY_I32)
             par_inner_range(iv_loc->slot, inner_first, init_c0, step_c,
-                            bound_is_const, bound_c, bound_loc);
+                            bound_is_const, bound_c, bound_loc, inclusive);
         s_loop_sp--;
 
         emit_block_label(lbl_step);

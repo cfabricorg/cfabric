@@ -358,6 +358,10 @@ int main(void) {
                'for(int i=0;i<n;i++){s+=v;{I v=1;s+=v;}}printf("%ld",s);return 0;}',
                '480', 'shadowed capture')
 
+    check_loop('long f(int n){long s=0;for(int i=1;i<=n;i+=3){s+=i;}return s;}'
+               'int main(void){printf("%ld %ld %ld",f(0),f(1),f(8));return 0;}',
+               '0 1 12', 'outlined')
+
     test_alias_dispatch()
 
     # 6. Spatial unroll (--par-unroll=N): N independent lanes in one pass, plus a
