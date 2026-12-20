@@ -7318,6 +7318,7 @@ static VValue variable_address(VParser *p, int at) {
                               p->expected_record_reference == underlying(value.type) &&
                               (kind(p) == ',' || kind(p) == ')');
         bool existing_reference = value.stable_record || p->locals[local].borrowed_array ||
+                                  (p->locals[local].array_parameter && !indexed && has_runtime()) ||
                                   (indexed ? p->locals[local].array_parameter || fixed_argument
                                           : value.addressable_record || short_argument);
         if ((!p->unsafe && !existing_reference) || (!record_type(value.type) && !array_type(value.type)))
@@ -7840,7 +7841,11 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         VType target = accessible_pointer_target(p, value.type, member.line);
         if (underlying(target) == VT_STRING) {
             value = read_string_reference(p, value, target);
-        } else if (array_type(target) && kind(p) != '(' && !type_application_followed_by(p->lex, '(')) {
+        } else if (array_type(target) && !type_application_followed_by(p->lex, '(') &&
+                   (kind(p) != '(' || cf_str_eq(member.text, CF_STR_LIT("join")) ||
+                    cf_str_eq(member.text, CF_STR_LIT("wait")) || cf_str_eq(member.text, CF_STR_LIT("map")) ||
+                    cf_str_eq(member.text, CF_STR_LIT("any")) || cf_str_eq(member.text, CF_STR_LIT("all")) ||
+                    cf_str_eq(member.text, CF_STR_LIT("count")))) {
             guard_or_panic(p, value.wire, "nil array reference");
             value.type = target;
         } else if (map_type(target)) {
@@ -8938,6 +8943,12 @@ static VValue expression(VParser *p, int min_prec) {
             if (option_type(lhs.type)) rhs = pack_option(p, lhs.type, rhs, tok.line);
             else lhs = pack_option(p, rhs.type, lhs, tok.line);
         }
+        if (equality && lhs.type != VT_NONE && rhs.type != VT_NONE && lhs.type != VT_NIL && rhs.type != VT_NIL &&
+            interface_type(lhs.type) != interface_type(rhs.type) &&
+            !interface_type(single_pointer_target(lhs.type)) && !interface_type(single_pointer_target(rhs.type))) {
+            if (interface_type(lhs.type)) rhs = pack_interface(p, lhs.type, rhs, tok.line, true);
+            else lhs = pack_interface(p, rhs.type, lhs, tok.line, true);
+        }
         VType left_record = underlying(method_receiver_type(lhs.type));
         if (equality && (interface_type(left_record) || sum_type(left_record)) &&
             left_record == underlying(method_receiver_type(rhs.type)) &&
@@ -9384,7 +9395,11 @@ static bool array_append_start(const VParser *p) {
     if (after.token.kind != V_SHL && after.token.kind != '.' && after.token.kind != '[') return false;
     if (after.token.kind != V_SHL && find_local(p, token(p).text) < 0) return false;
     VType type = path_value_type(p, local_or_global_type(p, token(p)), &after, true);
-    return after.token.kind == V_SHL && array_type(type);
+    if (after.token.kind == '?' && option_type(type)) {
+        type = record_of(type)->fields[0].type;
+        v_advance(&after);
+    }
+    return after.token.kind == V_SHL && (array_type(type) || array_pointer_target(type));
 }
 
 static bool assignment_start(const VParser *p) {
@@ -10111,7 +10126,7 @@ static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOpe
 
 static VValue prepend_array(VParser *p, VValue array, int at) {
     array = array_method_binding(p, array, "prepend", at);
-    VValue item = typed_expression(p, 1, array_of(array.type).element);
+    VValue item = array_growth_argument(p, array_of(array.type).element, at);
     expect(p, ')', "')' after prepend argument");
     extend_array_binding(p, array, item, array_binding_owner(p, array), true, at);
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
@@ -10119,7 +10134,7 @@ static VValue prepend_array(VParser *p, VValue array, int at) {
 
 static VValue array_append_item(VParser *p, VType type, int at) {
     if (!array_type(type) || array_of(type).length) cf_die(at, "V: append requires a dynamic array");
-    return typed_expression(p, 1, array_of(type).element);
+    return array_growth_argument(p, array_of(type).element, at);
 }
 
 static void append_array_element(VParser *p, VValue array, int at) {
@@ -10162,11 +10177,22 @@ static void append_array_path(VParser *p, VValue base, int at) {
         }
         if (!take(p, '.')) cf_die(at, "V: cannot append to borrowed array storage");
         VField field = mutable_field(p, &base, expect_member_name(p, "an array field name"));
+        if (option_type(field.type) && take(p, '?')) {
+            VValue option = load_field(p, base, &field);
+            VValue source = checked_option(p, option, at, false, false);
+            expect(p, V_SHL, "'<<' after optional array");
+            VValue item = array_append_item(p, source.type, at);
+            VValue owner = application_allocations(p, at);
+            VValue binding = new_array_binding(p, source, owner);
+            extend_array_binding(p, binding, item, owner, false, at);
+            store_field(p, option, &record_of(option.type)->fields[0], binding);
+            return;
+        }
         if (take(p, V_SHL)) {
             if (array_of(field.type).length) cf_die(at, "V: cannot append to a fixed array");
             if (!field.array_binding) cf_die(at, "V: cannot append to borrowed array storage");
             VValue binding = record_at(p, base, field.type, field.offset);
-            VValue item = typed_expression(p, 1, array_of(binding.type).element);
+            VValue item = array_growth_argument(p, array_of(binding.type).element, at);
             extend_array_binding(p, binding, item, array_binding_owner(p, binding), false, at);
             return;
         }
@@ -10193,13 +10219,23 @@ static void append_array_statement(VParser *p) {
     expect(p, V_SHL, "'<<' after array name");
     const VGlobal *global = local ? NULL : find_global(current_module(p), name.text);
     VType type = local ? local->type : global->type;
+    VType target = array_pointer_target(type);
+    if (target) {
+        if (array_of(target).length) cf_die(name.line, "V: cannot append to a fixed array");
+        VValue array = local ? local_value(p, index) : global_value(p, global);
+        guard_or_panic(p, array.wire, "nil array reference");
+        array.type = target;
+        VValue item = array_growth_argument(p, array_of(target).element, name.line);
+        extend_array_binding(p, array, item, array_binding_owner(p, array), false, name.line);
+        return;
+    }
     if (array_of(type).length) cf_die(name.line, "V: cannot append to a fixed array");
     if (local && local->element_ref) {
         append_array_element(p, local_value(p, index), name.line);
         return;
     }
     VType element = array_of(type).element;
-    VValue item = typed_expression(p, 1, element);
+    VValue item = array_growth_argument(p, element, name.line);
     if (local) {
         VValue array = read_slot(p, type, index);
         VValue owner = local->borrowed_array ? array_binding_owner(p, array) : p->array_scope;
@@ -10418,6 +10454,12 @@ static void assignment_body(VParser *p, VAssignment context) {
                         storage = (VField){.type = scalar, .mutable = true};
                         base = scalar_pointer_index(p, base, name.line);
                         continue;
+                    }
+                    VType array_target = array_pointer_target(base.type);
+                    if (array_target) {
+                        if (!p->unsafe) cf_die(name.line, "V: indexing an array pointer requires unsafe");
+                        guard_or_panic(p, base.wire, "cannot dereference a nil array reference");
+                        base.type = array_target;
                     }
                     if (!array_type(base.type) || !base.writable)
                         cf_die(name.line, "V: indexed assignment requires a mutable array");

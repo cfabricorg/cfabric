@@ -124,6 +124,40 @@ static void extend_array_range(VParser *p, VValue array, VValue source, VValue c
     mark(p, done);
 }
 
+/* Evaluate the source once and materialize converted elements before the
+ * destination grows. This also keeps self-insertion and slices independent
+ * of any movement of the destination's backing store. */
+static VValue array_growth_argument(VParser *p, VType element, int at) {
+    bool spread = take(p, V_INCLUSIVE);
+    VValue source = typed_expression(p, 1, element);
+    if (!array_type(source.type)) return source;
+    VArrayType input = array_of(source.type);
+    if (!input.length && underlying(input.element) == underlying(element)) return source;
+    if (!spread) {
+        if (interface_type(element)) {
+            if (!record_of(element)->field_count) return source;
+        } else if (sum_type(element) && !option_type(element)) {
+            if (sum_variant_index(record_of(element), source.type, (CfStr){0}) >= 0) return source;
+        } else return source;
+    }
+    VValue count = array_length(p, source);
+    VType type = array_tag(element, 0, at);
+    p->array_scope_used = true;
+    VValue converted = allocate_array(p, type, count, count, p->array_scope);
+    uint16_t counter = typed_slot(p, VT_INT);
+    uint32_t loop = label(p), done = label(p);
+    write_slot(p, counter, constant(p, VT_INT, 0));
+    mark(p, loop);
+    VValue index = read_slot(p, VT_INT, counter);
+    branch(p, OP_BRNZ, compare(p, CC_GE, index, count).wire, done);
+    VValue item = coerce(p, element, load_element(p, source, index), at, false);
+    store_field(p, element_address(p, converted, index), &(VField){.type = element}, item);
+    write_slot(p, counter, int_op(p, OP_ADD, index, constant(p, VT_INT, 1)));
+    jump(p, loop);
+    mark(p, done);
+    return converted;
+}
+
 static void extend_array_at(VParser *p, VValue array, VValue item, VValue owner, uint16_t owns_data,
                             VValue index, int at) {
     VType element = array_of(array.type).element;
@@ -207,7 +241,7 @@ static VValue insert_array_elements(VParser *p, VValue array, int at) {
     VValue index = coerce(p, VT_INT, typed_expression(p, 1, VT_INT), at, false);
     expect(p, ',', "',' before the insertion value");
     VType element = array_of(array.type).element;
-    VValue item = typed_expression(p, 1, element);
+    VValue item = array_growth_argument(p, element, at);
     expect(p, ')', "')' after insert arguments");
     VValue length = array_length(p, array);
     uint16_t low = compare(p, CC_GE, index, constant(p, VT_INT, 0)).wire;

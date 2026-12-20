@@ -418,3 +418,17 @@ fn test_embedded_receiver_offset() {
 	assert holder.padding == 7
 	assert holder.value == 1
 }
+
+interface SpreadValue {}
+
+fn test_interface_array_spread() {
+	items := ['one', 'two']
+	mut values := []SpreadValue{}
+	values << items
+	values.insert(0, ...items)
+	values << ...items
+	assert values.len == 5
+	assert values[0] == 'one'
+	assert values[2] == items
+	assert values[4] == 'two'
+}

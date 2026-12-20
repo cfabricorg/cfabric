@@ -33,7 +33,10 @@ static VValue shared_payload(VParser *p, VValue value, int at) {
 
 static void store_shared(VParser *p, VToken name, VValue value) {
     VType target = single_pointer_target(value.type);
-    if (record_type(target)) value.type = target;
+    if (record_type(target) || array_type(target)) {
+        guard_or_panic(p, value.wire, "nil shared reference");
+        value.type = target;
+    }
     VType type = value.type;
     if (!type || result_type(type) || type == VT_NONE)
         cf_die(name.line, "V: unsupported shared value");
