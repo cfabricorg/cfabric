@@ -1258,6 +1258,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->u.method_call.recv_struct_id = recv->struct_id;
                     break;
                 }
+                int none_v = rs_find_enum_variant(ed, "None", 4);
+                if (ac == 0 && ml == 4 && memcmp(mn, "take", 4) == 0 && some_v >= 0 && none_v >= 0) {
+                    e->type = RS_TY_ENUM;
+                    e->struct_id = recv->struct_id;
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
                 if (pv >= 0 && ((ml == 6 && memcmp(mn, "unwrap", 6) == 0 && ac == 0) ||
                                 (ml == 6 && memcmp(mn, "expect", 6) == 0 && ac == 1) ||
                                 (ml == 9 && memcmp(mn, "unwrap_or", 9) == 0 && ac == 1))) {

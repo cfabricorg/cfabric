@@ -314,6 +314,15 @@ static Value method(Lower *l, const RsExpr *e) {
     if (ok < 0) ok = rs_find_enum_variant(ed, "Ok", 2);
     const char *name = e->u.method_call.name;
     size_t len = e->u.method_call.name_len;
+    if (named(name, len, "take") && !list->count) {
+        int none_v = rs_find_enum_variant(ed, "None", 4);
+        if (none_v >= 0) {
+            Binding prev = temporary(l, a.type);
+            set(l, prev, a);
+            if (record(l, a.type)) store(scalar(RS_TY_I32), a.w, 0, num(none_v));
+            return get(prev);
+        }
+    }
     Wire test = cmp(CC_EQ, tag(l, a), num(ok));
     if (len >= 3 && !memcmp(name, "is_", 3)) {
         if (named(name, len, "is_none") || named(name, len, "is_err")) test = op1(OP_LNOT, test);
