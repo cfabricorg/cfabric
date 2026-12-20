@@ -16,6 +16,53 @@ The test paths below are relative to `vlib/v/tests`. Each example was
 checked with both V backends and CFabric. Variable results are examples
 from individual runs.
 
+### ARM64 crashes when calling a bound mutable method
+
+Clang and CFabric print `7`. The ARM64 executable exits with status 138
+before printing the updated value. Compiling with `-o` and running the
+executable separately gives the same result as `run`.
+
+Related upstream test `generics/generic_program_inplace_annotations_test.v`.
+
+```v
+struct Counter {
+mut:
+	n int
+}
+fn (mut c Counter) bump(by int) { c.n += by }
+fn main() {
+	mut c := &Counter{2}
+	bump := c.bump
+	bump(5)
+	println(c.n)
+}
+```
+
+### A generic method value on a pointer receiver fails on both backends
+
+CFabric prints `[3, 3]`. V generates the C expression `box->items[v_int]`,
+which Clang rejects because `Box` has no field named `items` and `v_int`
+is undeclared. The ARM64 executable exits with status 139. Changing
+`&Box{2}` to `Box{2}` makes the Clang build print `[3, 3]`.
+
+Related upstream test `generics/generic_method_value_type_args_test.v`.
+
+```v
+struct Box {
+	n int
+}
+
+fn (b Box) items[T](item T) []T {
+	return []T{len: b.n, init: item}
+}
+
+fn main() {
+	box := &Box{2}
+	items := box.items[int]
+	println(items(3))
+}
+```
+
 ### Subtracting two references with an overloaded operator
 
 Both V backends reject the following program at `.value` with
