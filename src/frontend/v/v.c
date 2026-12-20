@@ -9543,8 +9543,11 @@ static VValue sort_array(VParser *p, VValue array, bool with_compare, bool copy,
 }
 
 static bool assignment_path(VLexer *lex) {
-    while (lex->token.kind == '.' || lex->token.kind == '[') {
-        if (lex->token.kind == '.') {
+    while (lex->token.kind == '.' || lex->token.kind == '[' || lex->token.kind == '?') {
+        if (lex->token.kind == '?') {
+            v_advance(lex);
+            if (lex->token.kind != '.' && lex->token.kind != '[') return false;
+        } else if (lex->token.kind == '.') {
             v_advance(lex);
             if (lex->token.kind == '$') {
                 v_advance(lex);
@@ -9580,8 +9583,12 @@ static bool slice_path(VLexer path) {
 
 static VType path_value_type(const VParser *p, VType type, VLexer *path, bool read) {
     /* Resolve the type without evaluating any index expressions. */
-    while (path->token.kind == '.' || path->token.kind == '[') {
-        if (path->token.kind == '[') {
+    while (path->token.kind == '.' || path->token.kind == '[' || (!read && path->token.kind == '?')) {
+        if (path->token.kind == '?') {
+            if (!option_type(type)) return VT_VOID;
+            type = record_of(type)->fields[0].type;
+            v_advance(path);
+        } else if (path->token.kind == '[') {
             VType array = array_pointer_target(type);
             if (read && array) type = array;
             VType map = map_pointer_target(type);
@@ -9661,6 +9668,10 @@ static bool assignment_start(const VParser *p) {
         v_advance(&after);
         if (after.token.kind == V_NAME) v_advance(&after);
         else if (after.token.kind != '(') return false;
+        if (after.token.kind == '?') {
+            v_advance(&after);
+            if (after.token.kind == '=') return true;
+        }
         while (assignment_path(&after)) {
             if (after.token.kind != '(') return after.token.kind == '=';
             if (!v_skip_group(&after, '(')) break;
@@ -10084,8 +10095,15 @@ static void assign_indexed_map(VParser *p, VValue map, VLexer rhs, VToken oper, 
     set_map_entry(p, map, key, value);
 }
 
+static VValue unwrap_assignment_target(VParser *p, VValue base, int at) {
+    if (!option_type(base.type)) cf_die(at, "V: ? assignment requires an option");
+    VValue payload = checked_option(p, base, at, false, false);
+    payload.writable = base.writable;
+    return payload;
+}
+
 static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, uint8_t arithmetic) {
-    if ((path.token.kind != '[' && path.token.kind != '.') || oper.kind == V_DECLARE) return false;
+    if ((path.token.kind != '[' && path.token.kind != '.' && path.token.kind != '?') || oper.kind == V_DECLARE) return false;
     int local = find_local(p, name.text);
     const VGlobal *global = local < 0 ? find_global(current_module(p), name.text) : NULL;
     if (local < 0 && (!global || !map_type(global->type))) return false;
@@ -10100,7 +10118,9 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
     p->lex = path;
     while (token(p).text.ptr != index_path.token.text.ptr) {
         int at = line(p);
-        if (take(p, '.')) {
+        if (take(p, '?')) {
+            map = unwrap_assignment_target(p, map, at);
+        } else if (take(p, '.')) {
             VField field = mutable_field(p, &map, field_selector(p, "a field name", NULL));
             map = load_field(p, map, &field);
         } else {
@@ -10686,7 +10706,7 @@ static void assignment_body(VParser *p, VAssignment context) {
     for (unsigned i = 0; i < count; i++) {
         VToken name = names[i];
         VValue value = values[i];
-        bool has_path = paths[i].token.kind == '.' || paths[i].token.kind == '[';
+        bool has_path = paths[i].token.kind == '.' || paths[i].token.kind == '[' || paths[i].token.kind == '?';
         if (oper.kind == V_DECLARE) {
             if (has_path) cf_die(name.line, "V: a declaration cannot target a field or array element");
             if (shared[i]) store_shared(p, name, value);
@@ -10730,8 +10750,13 @@ static void assignment_body(VParser *p, VAssignment context) {
             }
             VLexer after = p->lex;
             p->lex = paths[i];
-            while (kind(p) == '.' || kind(p) == '[') {
+            while (kind(p) == '.' || kind(p) == '[' || kind(p) == '?') {
                 if (field) base = load_field(p, base, field);
+                if (take(p, '?')) {
+                    base = unwrap_assignment_target(p, base, name.line);
+                    field = NULL;
+                    continue;
+                }
                 field = &storage;
                 if (take(p, '[')) {
                     VType scalar = scalar_pointer_target(base.type);

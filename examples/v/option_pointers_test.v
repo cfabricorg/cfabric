@@ -150,3 +150,33 @@ fn test_option_member_after_early_return() {
 	assert checked_counter(OptionalCounter{}) == -1
 	assert checked_counter(OptionalCounter{counter: &Counter{value: 7}}) == 7
 }
+
+struct Count {
+mut:
+	n int
+}
+
+struct Holder {
+mut:
+	count ?&Count
+}
+
+fn add_to_count(mut h Holder) ? {
+	h.count?.n += 3
+}
+
+fn test_assign_through_option_payload() {
+	mut h := Holder{count: &Count{n: 2}}
+	add_to_count(mut h)?
+	assert h.count?.n == 5
+	mut empty := Holder{}
+	mut missing := false
+	add_to_count(mut empty) or { missing = true }
+	assert missing && empty.count == none
+	mut m := ?map[string]int({'a': 4})
+	m?['a'] += 2
+	assert m?['a'] == 6
+	mut a := ?[]int([3, 4])
+	a?[1] = 9
+	assert a? == [3, 9]
+}
