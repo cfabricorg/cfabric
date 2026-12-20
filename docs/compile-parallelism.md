@@ -17,9 +17,12 @@ worker per object internally, and an explicit `CF_OBJECT_JOBS` setting can
 override that. The [CPU and GPU build suite](gpu-build-benchmark.md) measures
 both warm object throughput and hosted compile-and-link time.
 
-Status: **parallel `--link` and parallel test/triage harnesses shipped**.
-Per-core parallelism inside a single translation unit was evaluated and is
-deliberately not implemented; §4 explains why.
+ARM64 hosted objects can also divide a single translation unit into worker
+batches. Section 4 describes an earlier evaluation of per-function work.
+The [compiler audit](compiler-audit.md#parallelism-review) compares
+single-object workers, balanced and uneven links, serial retries and C API
+sessions. Run `make cfabric lib` and `python3 bench/compiler_jobs.py` to
+repeat those measurements.
 
 ---
 

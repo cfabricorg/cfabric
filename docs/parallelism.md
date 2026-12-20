@@ -1,5 +1,10 @@
 # Automatic Thread Parallelization
 
+> **Known correctness issue.** Automatic loop parallelization produced
+> inconsistent results for Floyd–Warshall on ARM64. Keep loops with
+> cross-iteration matrix dependencies serial. See the [reproduction and
+> proposed checks](compiler-audit.md#generated-programs).
+
 > This document is about parallelising the **program CFabric compiles**
 > (`--parallel`). For making the **compiler itself** faster — parallel `--link`,
 > harness parallelism, and per-pass timings — see
