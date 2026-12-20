@@ -3383,7 +3383,7 @@ static VValue load_element(VParser *p, VValue list, VValue index) {
     return value;
 }
 
-typedef enum { V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_RETURN, V_RECORD_EQUAL, V_RECORD_DISPLAY, V_MAP_SET, V_MAP_INDEX } VRecordOperation;
+typedef enum { V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_RETURN, V_RECORD_EQUAL, V_RECORD_DISPLAY, V_RECORD_TYPE_NAME, V_MAP_SET, V_MAP_INDEX } VRecordOperation;
 
 static VValue copy_array_value(VParser *p, VValue value, VValue owner, VRecordOperation operation);
 
@@ -3491,6 +3491,10 @@ static uint16_t record_helper(VType type, VRecordOperation operation, int at) {
     core->no_inline = true;
     core->ret_type = abi_type(operation == V_RECORD_EQUAL ? VT_BOOL : operation == V_MAP_INDEX ? VT_INT : VT_VOID);
     core->num_params = operation == V_RECORD_EQUAL || operation == V_MAP_INDEX ? 2 : 3;
+    if (operation == V_RECORD_TYPE_NAME) {
+        core->ret_type = abi_type(VT_STRING);
+        core->num_params = 1;
+    }
     core->param_offset = cf_reserve_param_types(core->num_params);
     for (unsigned i = 0; i < core->num_params; i++) g_cf.param_types[core->param_offset + i] = abi_type(VT_POINTER);
     if (operation == V_RECORD_DISPLAY) {
@@ -4631,7 +4635,7 @@ static VType unqualified_alias(VParser *p, VToken name) {
     int module = v_find_import(&p->program->files[p->file], name.text, true);
     if (module >= 0) type = accessible_alias(p, (uint16_t)module, name);
     if (!type) type = accessible_alias(p, V_BUILTIN_NAMESPACE, name);
-    if (!type && p->load_builtin_declarations && !p->declaring_records &&
+    if (!type && ((p->load_builtin_declarations && !p->declaring_records) || current_module(p) == V_BUILTIN_NAMESPACE) &&
         name.text.len && isupper((unsigned char)name.text.ptr[0]))
         type = register_vlib_enum(p, name);
     return type;
@@ -5881,6 +5885,35 @@ static VValue tos_string(VParser *p, int at);
 static VValue copy_array_elements(VParser *p, int at);
 static VValue parse_typeof_name(VParser *p, int at);
 static VValue type_name_value(VParser *p, VType type, int at);
+static VValue display_type_name(VParser *p, VType type, int at);
+static uint32_t v_type_size(VParser *p, VType type, int at);
+
+static VType reflected_type_argument(VParser *p) {
+    expect(p, '[', "'[' before reflected type");
+    VType type = parse_type(p);
+    expect(p, ']', "']' after reflected type");
+    expect(p, '(', "'(' after reflected type");
+    expect(p, ')', "')' after reflected type");
+    return type;
+}
+
+static VValue reflected_property(VParser *p, VType type, VToken property) {
+    CfStr name = property.text;
+    if (cf_str_eq(name, CF_STR_LIT("name"))) return type_name_value(p, type, property.line);
+    if (cf_str_eq(name, CF_STR_LIT("idx")) || cf_str_eq(name, CF_STR_LIT("typ"))) return constant(p, VT_INT, type);
+    if (cf_str_eq(name, CF_STR_LIT("unaliased_typ"))) return constant(p, VT_INT, underlying(type));
+    if (cf_str_eq(name, CF_STR_LIT("size"))) return constant(p, VT_INT, v_type_size(p, type, property.line));
+    if (array_type(type) && cf_str_eq(name, CF_STR_LIT("element_type")))
+        return constant(p, VT_INT, array_of(type).element);
+    if (map_type(type) && (cf_str_eq(name, CF_STR_LIT("key_type")) || cf_str_eq(name, CF_STR_LIT("value_type"))))
+        return constant(p, VT_INT, array_of(record_of(type)->fields[name.ptr[0] == 'v'].type).element);
+    if (option_type(type) || result_type(type)) {
+        type = result_type(type) ? result_payload_type(type) : record_of(type)->fields[0].type;
+        if (cf_str_eq(name, CF_STR_LIT("payload_type"))) return constant(p, VT_INT, type);
+    }
+    if (cf_str_eq(name, CF_STR_LIT("pointee_type"))) return constant(p, VT_INT, single_pointer_target(type));
+    cf_die(property.line, "V: unsupported typeof property '%.*s'", CF_STR_FMT(name));
+}
 static VValue parse_dump(VParser *p, int at);
 #include "process_lowering.inc"
 
@@ -5890,6 +5923,12 @@ static VValue parse_call(VParser *p, VToken name, uint16_t module) {
     if (local && cf_str_eq(name.text, CF_STR_LIT("sizeof"))) {
         VStaticValue size = parse_sizeof(p, name.line);
         return scalar_value(p, size.type, size.value);
+    }
+    if (local && cf_str_eq(name.text, CF_STR_LIT("isreftype"))) {
+        VType type = inference_expression(p, &p->lex, 1, 0).type;
+        if (!type) cf_die(name.line, "V: cannot infer isreftype operand");
+        expect(p, ')', "')' after isreftype");
+        return constant(p, VT_BOOL, pointer_type(type));
     }
     if (local && cf_str_eq(name.text, CF_STR_LIT("typeof"))) return parse_typeof_name(p, name.line);
     if (local && cf_str_eq(name.text, CF_STR_LIT("__offsetof"))) {
@@ -6195,9 +6234,16 @@ static VValue operand(VParser *p) {
         return join_value(p, join);
     }
     VToken tok = token(p);
-    if (take(p, V_CT_TYPEOF)) {
-        expect(p, '(', "'(' after $typeof");
-        return parse_typeof_name(p, tok.line);
+    if (tok.kind == V_CT_TYPEOF || (tok.kind == V_NAME && peek(p) == '[' &&
+        (cf_str_eq(tok.text, CF_STR_LIT("typeof")) || cf_str_eq(tok.text, CF_STR_LIT("sizeof")) ||
+         cf_str_eq(tok.text, CF_STR_LIT("isreftype"))))) {
+        v_advance(&p->lex);
+        if (take(p, '(')) return parse_typeof_name(p, tok.line);
+        VType type = reflected_type_argument(p);
+        if (cf_str_eq(tok.text, CF_STR_LIT("sizeof"))) return constant(p, VT_RUNE, v_type_size(p, type, tok.line));
+        if (cf_str_eq(tok.text, CF_STR_LIT("isreftype"))) return constant(p, VT_BOOL, pointer_type(type));
+        if (!take(p, '.')) return type_name_value(p, type, tok.line);
+        return reflected_property(p, type, expect(p, V_NAME, "a typeof property"));
     }
     if (take(p, V_CT_TEMPLATE) || take(p, V_CT_EMBED)) return file_directive(p, tok);
     if (take(p, V_SPAWN)) return spawn_call(p, tok.line, false);
@@ -6404,9 +6450,7 @@ static VValue operand(VParser *p) {
             if (bound) {
                 v_advance(&p->lex);
                 VToken property = expect(p, V_NAME, "a compile-time type property");
-                if (!cf_str_eq(property.text, CF_STR_LIT("name")))
-                    cf_die(property.line, "V: unsupported compile-time type property '%.*s'", CF_STR_FMT(property.text));
-                return type_name_value(p, bound, property.line);
+                return reflected_property(p, bound, property);
             }
         }
         if (kind(p) == '(' && (line(p) == tok.line || !parenthesized_index_update(p, false))) {
@@ -7568,6 +7612,11 @@ static int32_t reflected_type_id(const VField *field) {
     return (int32_t)field->type;
 }
 
+static VValue dynamic_type_name(VParser *p, VValue value, int at) {
+    uint16_t id = record_helper(value.type, V_RECORD_TYPE_NAME, at);
+    return call(p, OP_CORE_CALL, id, VT_STRING, &value, 1, 1);
+}
+
 static VValue sum_type_id(VParser *p, VValue value) {
     const VRecord *sum = record_of(value.type);
     VValue tag = load_field(p, value, &sum_tag_field);
@@ -7674,9 +7723,18 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             if (module >= 0) method = specialize_function(p, (uint16_t)module, member, value.type, true);
         }
         if (take(p, '(')) {
-            if (sum_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("type_idx"))) {
+            VType dynamic = single_pointer_target(value.type);
+            if (!dynamic) dynamic = value.type;
+            if ((sum_type(dynamic) || interface_type(dynamic)) &&
+                (cf_str_eq(member.text, CF_STR_LIT("type_name")) || cf_str_eq(member.text, CF_STR_LIT("type_idx")))) {
+                value.type = dynamic;
+                if (cf_str_eq(member.text, CF_STR_LIT("type_name"))) {
+                    expect(p, ')', "')' after type_name");
+                    value = dynamic_type_name(p, value, at);
+                    continue;
+                }
                 expect(p, ')', "')' after type_idx");
-                value = sum_type_id(p, value);
+                value = interface_type(dynamic) ? load_field(p, value, &sum_tag_field) : sum_type_id(p, value);
                 continue;
             }
             if (thread_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("str"))) {
@@ -8357,7 +8415,22 @@ static void lower_record_helper(VParser *p, VRecordHelper helper) {
     p->bindings = 0;
     p->file = record_of(helper.type)->file;
     VValue a = read_slot(p, helper.type, typed_slot(p, VT_POINTER));
-    if (helper.operation == V_RECORD_DISPLAY) {
+    if (helper.operation == V_RECORD_TYPE_NAME) {
+        const VRecord *record = record_of(helper.type);
+        VValue tag = load_field(p, a, &sum_tag_field);
+        size_t count = record->is_interface ? interface_tags.count : record->field_count;
+        for (size_t i = 0; i < count; i++) {
+            VType type = record->is_interface ? interface_tags.data[i] : record->fields[i].type;
+            uint32_t next = label(p);
+            VValue key = constant(p, VT_INT, record->is_interface ? type : i);
+            branch(p, OP_BRNZ, compare(p, CC_NE, tag, key).wire, next);
+            VValue name = record->is_interface ? string_constant(p, type_name(type))
+                : literal(p, v_store_string_text(record->fields[i].name, line(p)));
+            emit(p, OP_RET, 0, 0, name.wire, WIRE_NONE, WIRE_NONE, 0);
+            mark(p, next);
+        }
+        emit(p, OP_RET, 0, 0, string_constant(p, "nil").wire, WIRE_NONE, WIRE_NONE, 0);
+    } else if (helper.operation == V_RECORD_DISPLAY) {
         VValue parent = read_slot(p, VT_POINTER, typed_slot(p, VT_POINTER));
         VValue indent = read_slot(p, VT_INT, typed_slot(p, VT_INT));
         begin_array_scope(p);
@@ -11044,22 +11117,66 @@ static CfPkgConfig *source_packages(VParser *p) {
 
 #include "comptime_lowering.inc"
 
+static void reflected_name(VParser *p, VType type, char *out, size_t capacity, int at, uint16_t scope) {
+    if (!alias_type(type) && pointer_type(type)) {
+        const VPointerType *ptr = &pointer_types.data[type - VT_POINTER_BASE];
+        if (ptr->depth >= capacity) cf_die(at, "V: type name is too long");
+        memset(out, '&', ptr->depth);
+        reflected_name(p, ptr->target, out + ptr->depth, capacity - ptr->depth, at, scope);
+        return;
+    }
+    const VRecord *record = !alias_type(type) && record_type(type) ? record_of(type) : NULL;
+    const char *name = type == VT_USIZE ? "u64" : type_name(type);
+    uint16_t module = alias_type(type) ? alias_of(type)->module : record ? record->module : 0;
+    bool qualify = module && module != scope && module < p->program->module_count;
+    CfStr prefix = qualify ? p->program->modules[module].name : CF_STR_LIT("");
+    bool generic = record && record->generic && record->bindings;
+    int n = snprintf(out, capacity, "%.*s%s%.*s", CF_STR_FMT(prefix), qualify ? "." : "",
+                     (int)(generic ? strcspn(name, "[") : strlen(name)), name);
+    if (n < 0 || (size_t)n >= capacity) cf_die(at, "V: type name is too long");
+    if (!generic) return;
+    const VTypeBindings *bindings = &type_bindings.data[record->bindings - 1];
+    size_t used = n;
+    for (unsigned i = 0; i < bindings->params.count; i++) {
+        if (used + 1 >= capacity) cf_die(at, "V: type name is too long");
+        out[used++] = i ? ',' : '[';
+        reflected_name(p, bindings->types[i], out + used, capacity - used, at, scope);
+        used += strlen(out + used);
+    }
+    if (used + 2 > capacity) cf_die(at, "V: type name is too long");
+    memcpy(out + used, "]", 2);
+}
+
+static VValue display_type_name(VParser *p, VType type, int at) {
+    char name[4 * CF_IDENT_SIZE];
+    reflected_name(p, type, name, sizeof(name), at, 0);
+    return string_constant(p, name);
+}
+
 static VValue type_name_value(VParser *p, VType type, int at) {
     if (callback_type(type) && !alias_type(type)) return callback_string(p, type, at);
-    const char *name = type == VT_USIZE ? "u64" : type_name(type);
-    uint16_t module = alias_type(type) ? alias_of(type)->module
-        : record_type(type) ? record_of(type)->module : 0;
-    if (!module || module >= p->program->module_count) return string_constant(p, name);
-    CfStr prefix = p->program->modules[module].name;
-    char name_buffer[2 * CF_IDENT_SIZE + 2];
-    int length = snprintf(name_buffer, sizeof(name_buffer), "%.*s.%s", CF_STR_FMT(prefix), name);
-    if (length < 0 || (size_t)length >= sizeof(name_buffer)) cf_die(at, "V: type name is too long");
-    return string_constant(p, name_buffer);
+    char name[4 * CF_IDENT_SIZE];
+    reflected_name(p, type, name, sizeof(name), at, current_module(p));
+    return string_constant(p, name);
 }
 
 static VValue parse_typeof_name(VParser *p, int at) {
     VType type = VT_VOID;
-    if (kind(p) == V_NAME && (find_comptime_field(p, token(p).text) ||
+    VToken first = token(p);
+    bool simple = first.kind == V_NAME && peek(p) == ')';
+    bool cast = first.kind == V_NAME && peek(p) == '(' && builtin_type(first);
+    if (kind(p) == V_NAME && peek(p) == '[' && cf_str_eq(token(p).text, CF_STR_LIT("typeof"))) {
+        v_advance(&p->lex);
+        VType source = reflected_type_argument(p);
+        expect(p, '.', "'.' before typeof property");
+        VToken property = expect(p, V_NAME, "a typeof property");
+        if (array_type(source) && cf_str_eq(property.text, CF_STR_LIT("element_type")))
+            type = array_of(source).element;
+        else if (map_type(source) && (cf_str_eq(property.text, CF_STR_LIT("key_type")) ||
+                                     cf_str_eq(property.text, CF_STR_LIT("value_type"))))
+            type = array_of(record_of(source)->fields[property.text.ptr[0] == 'v'].type).element;
+        else type = reflected_property(p, source, property).type;
+    } else if (kind(p) == V_NAME && (find_comptime_field(p, token(p).text) ||
         (peek(p) == '.' && bound_type(p, token(p).text)))) {
         type = comptime_match_subject(p);
     } else {
@@ -11069,11 +11186,15 @@ static VValue parse_typeof_name(VParser *p, int at) {
     }
     if (!type) cf_die(at, "V: cannot infer the typeof operand");
     expect(p, ')', "')' after typeof operand");
-    expect(p, '.', "'.' before typeof property");
+    if (!take(p, '.')) {
+        int id = simple ? find_local(p, first.text) : -1;
+        if (id >= 0 && (sum_type(type) || interface_type(type))) return dynamic_type_name(p, local_value(p, id), at);
+        return type_name_value(p, type, at);
+    }
     VToken property = expect(p, V_NAME, "a typeof property");
-    if (!cf_str_eq(property.text, CF_STR_LIT("name")))
-        cf_die(property.line, "V: unsupported typeof property '%.*s'", CF_STR_FMT(property.text));
-    return type_name_value(p, type, at);
+    if (cast && builtin_type(first) == type && cf_str_eq(property.text, CF_STR_LIT("name")))
+        return literal(p, v_store_string_text(first.text, at));
+    return reflected_property(p, type, property);
 }
 
 static bool comptime_condition(VParser *p, int min_prec) {
@@ -14077,6 +14198,9 @@ void v_compile_pipeline(const char *source, const char *path) {
     for (int pass = 0; pass < 2; pass++) {
         p.declaring_records = pass == 0;
         for (uint16_t i = 0; i < program.file_count; i++) {
+            /* Lazy builtin files contain individually registered declarations,
+             * not a top-level declaration stream for the second pass. */
+            if (program.files[i].module == V_BUILTIN_NAMESPACE) continue;
             p.file = i;
             p.bridge_context = false;
             p.lex = program.files[i].declarations;

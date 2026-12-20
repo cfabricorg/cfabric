@@ -78,6 +78,11 @@ static VAttributes declaration_attributes(VParser *p) {
             expect(p, V_NAME, "an attribute name");
             if (cf_str_eq(attribute.text, CF_STR_LIT("inline"))) {
                 attrs.inline_hint = true;
+            } else if (cf_str_eq(attribute.text, CF_STR_LIT("generated")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("keep_args_alive")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("non_exhaustive")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("attribute"))) {
+                /* Source metadata. Native calls keep argument storage alive. */
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("noinline"))) {
                 attrs.no_inline = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("direct_array_access"))) {

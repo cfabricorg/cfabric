@@ -592,7 +592,7 @@ static VValue interface_string(VParser *p, VValue value, VDisplayStyle style, in
     VValue tag = load_field(p, value, &sum_tag_field);
     uint16_t result = typed_slot(p, VT_STRING);
     uint32_t done = label(p);
-    VValue name = type_name_value(p, value.type, at);
+    VValue name = display_type_name(p, value.type, at);
     write_slot(p, result, string_constant(p, "nil"));
     for (size_t i = 0; i < interface_tags.count; i++) {
         VType type = interface_tags.data[i];
@@ -635,7 +635,7 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
     VDisplayStyle nested = {.parent = frame, .indent = indent};
     if (record->is_interface) return interface_string(p, value, nested, at);
     nested.indent = int_op(p, OP_ADD, indent, constant(p, VT_INT, 4));
-    VValue name = type_name_value(p, record->type, at);
+    VValue name = display_type_name(p, record->type, at);
     VValue text;
     if (record->field_count) {
         VType strings = array_tag(VT_STRING, 0, at);

@@ -622,3 +622,25 @@ fn test_infer_callback_return_type() {
 	assert infer_callback_result(callback_plus_one) == 8
 	assert infer_callback_result(fn (x int) string { return x.str() }) == '7'
 }
+
+type ReflectedItem = int | string
+
+const reflected_numbers = [typeof[int]().idx, typeof[f64]().idx]
+
+fn reflected_element_name[T]() string {
+	return typeof(typeof[T]().element_type).name
+}
+
+fn describe_item(item ReflectedItem) string {
+	assert item.type_idx() == typeof[int]().idx
+	return item.type_name()
+}
+
+fn test_concrete_type_metadata() {
+	assert typeof(42).idx == reflected_numbers[0]
+	assert typeof[f64]().idx == reflected_numbers[1]
+	assert reflected_element_name[[]string]() == 'string'
+	assert describe_item(42) == 'int'
+	assert $typeof[string]().name == 'string'
+	assert $sizeof[int]() == sizeof(int)
+}
