@@ -430,6 +430,34 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
             if (sid >= 0 && (size_t)sid < ctx->mod->struct_count &&
+                fi->value->kind == RS_EXPR_CALL &&
+                ((fi->value->u.call.name_len == 4 &&
+                  memcmp(fi->value->u.call.name, "Some", 4) == 0) ||
+                 (fi->value->u.call.name_len == 2 &&
+                  memcmp(fi->value->u.call.name, "Ok", 2) == 0) ||
+                 (fi->value->u.call.name_len == 3 &&
+                  memcmp(fi->value->u.call.name, "Err", 3) == 0))) {
+                const RsStructField *sf = &ctx->mod->structs[sid].fields[fid];
+                if (sf->type == RS_TY_ENUM && sf->struct_id >= 0 &&
+                    (size_t)sf->struct_id < ctx->mod->enum_count) {
+                    const RsEnumDef *ed = &ctx->mod->enums[sf->struct_id];
+                    const char *vn = fi->value->u.call.name;
+                    size_t vl = fi->value->u.call.name_len;
+                    if (rs_find_enum_variant(ed, vn, vl) >= 0) {
+                        RsExprList args = fi->value->u.call.args;
+                        fi->value->kind = RS_EXPR_PATH;
+                        fi->value->u.path.type_name = ed->name;
+                        fi->value->u.path.type_len = ed->name_len;
+                        fi->value->u.path.member = vn;
+                        fi->value->u.path.member_len = vl;
+                        fi->value->u.path.is_call = true;
+                        fi->value->u.path.args = args;
+                        fi->value->type = RS_TY_ENUM;
+                        fi->value->struct_id = sf->struct_id;
+                    }
+                }
+            }
+            if (sid >= 0 && (size_t)sid < ctx->mod->struct_count &&
                 fi->value->kind == RS_EXPR_VAR &&
                 fi->value->u.var.len == 11 &&
                 memcmp(fi->value->u.var.name, "PhantomData", 11) == 0) {

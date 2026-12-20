@@ -2412,7 +2412,7 @@ def test_option_take_and_if_let_infer():
             }
         }
         fn main() -> i32 {
-            let mut h = Holder { slot: Option::<Pair>::Some(Pair { x: 19, y: 23 }) };
+            let mut h = Holder { slot: Some(Pair { x: 19, y: 23 }) };
             let a = h.take_sum();
             let b = h.take_sum();
             let c: char = 'A';
