@@ -383,6 +383,32 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         return RS_TY_PTR;
     }
 
+    if (cur(p)->kind == RS_TOK_IMPL) {
+        advance(p);
+        while (cur(p)->kind != RS_TOK_EOF &&
+               cur(p)->kind != RS_TOK_LBRACE &&
+               cur(p)->kind != RS_TOK_SEMI &&
+               cur(p)->kind != RS_TOK_COMMA &&
+               cur(p)->kind != RS_TOK_RPAREN &&
+               cur(p)->kind != RS_TOK_EQ) {
+            if (cur(p)->kind == RS_TOK_LT) {
+                int depth = 1;
+                advance(p);
+                while (depth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                    if (cur(p)->kind == RS_TOK_LT) depth++;
+                    else if (cur(p)->kind == RS_TOK_GT) depth--;
+                    else if (cur(p)->kind == RS_TOK_SHR) depth -= 2;
+                    advance(p);
+                }
+                continue;
+            }
+            if (cur(p)->kind == RS_TOK_ID &&
+                cur(p)->text_len == 5 && memcmp(cur(p)->text, "where", 5) == 0)
+                break;
+            advance(p);
+        }
+        return RS_TY_I64;
+    }
     if (cur(p)->kind == RS_TOK_LPAREN) {
         advance(p);
         if (match(p, RS_TOK_RPAREN)) return RS_TY_VOID;
