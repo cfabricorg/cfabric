@@ -3708,6 +3708,20 @@ static void parse_struct(RsParser *p) {
     size_t saved_tp_count = s_active_tp_count;
     s_active_tps = tp_count > 0 ? tps : NULL;
     s_active_tp_count = tp_count;
+    if (match(p, RS_TOK_SEMI)) {
+        s_active_tps = saved_tps;
+        s_active_tp_count = saved_tp_count;
+        RsStructDef sd;
+        memset(&sd, 0, sizeof(sd));
+        sd.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text, name.text_len,
+                                 &sd.name_len);
+        memcpy(sd.type_params, tps, tp_count * sizeof(RsTypeParam));
+        sd.type_param_count = tp_count;
+        sd.field_count = 0;
+        sd.span = stok.span;
+        push_struct(p->mod, sd);
+        return;
+    }
     if (match(p, RS_TOK_LPAREN)) {
         while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
             if (count >= 64) {
@@ -4207,8 +4221,15 @@ static void parse_impl(RsParser *p) {
     const char *trait_name = NULL;
     size_t trait_len = 0;
     if (match(p, RS_TOK_FOR)) {
-        if (cur(p)->kind == RS_TOK_LBRACKET) {
-            /* Generic/const-generic array trait impl (e.g. impl<T, const N: usize> Trait for [T; N]). */
+        if (cur(p)->kind == RS_TOK_LBRACKET ||
+            cur(p)->kind == RS_TOK_AMP ||
+            cur(p)->kind == RS_TOK_LPAREN) {
+            /* Generic array, reference, or tuple trait impl. */
+            skip_parser_item_tail(p);
+            return;
+        }
+        if (cur(p)->kind == RS_TOK_ID &&
+            cur(p)->text_len == 3 && memcmp(cur(p)->text, "dyn", 3) == 0) {
             skip_parser_item_tail(p);
             return;
         }
