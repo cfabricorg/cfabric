@@ -60,6 +60,7 @@ typedef struct {
     bool known;
     bool fresh;
     uint16_t source;
+    uint16_t stride, low, high, readonly, first_mul, last_mul;
     CfAccessWindow window;
     int32_t value;
 } ParCap;
@@ -82,7 +83,6 @@ typedef struct {
     ParCap *arrays[CF_PAR_MAX_CAPS];
     unsigned narrays;
     bool needs_guard;
-    const CfAccessWindow *guard;
     CfAffineBinding facts[CF_PAR_MAX_CAPS + 9];
     uint32_t nfacts;
     const char *rejected;
@@ -95,71 +95,6 @@ typedef struct {
 static ParSite  s_par_sites[CF_PAR_MAX_SITES];
 static uint32_t s_par_site_count;
 static bool     s_in_par_synth;      /* synthesizing an outlined body: no nesting */
-
-/* Calls that cannot appear in a parallel body: shared state, or a scheduler/
- * allocator the runtime must not enter from several threads at once. */
-static const CfStr k_par_impure_call[] = {
-    CF_STR_INIT("printf"), CF_STR_INIT("fprintf"), CF_STR_INIT("sprintf"), CF_STR_INIT("snprintf"),
-    CF_STR_INIT("puts"), CF_STR_INIT("putchar"), CF_STR_INIT("fputc"), CF_STR_INIT("fputs"),
-    CF_STR_INIT("fwrite"), CF_STR_INIT("fopen"), CF_STR_INIT("fclose"), CF_STR_INIT("fread"),
-    CF_STR_INIT("fseek"), CF_STR_INIT("ftell"), CF_STR_INIT("fflush"), CF_STR_INIT("exit"),
-    CF_STR_INIT("abort"), CF_STR_INIT("malloc"), CF_STR_INIT("calloc"), CF_STR_INIT("realloc"),
-    CF_STR_INIT("free"), CF_STR_INIT("rand"), CF_STR_INIT("srand"), CF_STR_INIT("time"),
-    CF_STR_INIT("clock"), CF_STR_INIT("getenv"), CF_STR_INIT("system"), CF_STR_INIT("strtok"),
-    CF_STR_INIT("localtime"), CF_STR_INIT("scanf"), CF_STR_INIT("fscanf"), CF_STR_INIT("sscanf"),
-};
-
-static bool par_body_calls_impure(uint32_t s, uint32_t e) {
-    for (uint32_t p = s; p + 1 < e; p++) {
-        if (g_cf.tokens[p].kind != TOK_IDENT) continue;
-        if (g_cf.tokens[p + 1].kind != TOK_LPAREN) continue;
-        CfStr nm = tok_name(&g_cf.tokens[p]);
-        for (size_t i = 0; i < sizeof(k_par_impure_call) / sizeof(k_par_impure_call[0]); i++) {
-            if (cf_str_eq(nm, k_par_impure_call[i])) return true;
-        }
-    }
-    return false;
-}
-
-/* Cheap pre-filter for "this body writes a global": skips a call site we would
- * have to abort on later. The netlist validator is still the authority (it also
- * catches writes through pointers); this only keeps the common case silent. */static bool par_body_writes_global(uint32_t s, uint32_t e) {
-    for (uint32_t g = 0; g < g_cf.global_count; g++) {
-        CfStr gname = symbol_name(SYM_GLOBAL, g);
-        for (uint32_t p = s; p < e; p++) {
-            if (!tok_is_ident_eq(&g_cf.tokens[p], gname)) continue;
-            if (p > s) {
-                uint16_t prev = g_cf.tokens[p - 1].kind;
-                if (prev == TOK_DOT || prev == TOK_ARROW) continue;   /* field access */
-            }
-            uint32_t q = p + 1;
-            for (;;) {                                  /* skip g[...] and g.f / g->f */
-                if (q < e && g_cf.tokens[q].kind == TOK_LBRACK) {
-                    int depth = 0;
-                    while (q < e) {
-                        if (g_cf.tokens[q].kind == TOK_LBRACK) depth++;
-                        else if (g_cf.tokens[q].kind == TOK_RBRACK && --depth == 0) { q++; break; }
-                        q++;
-                    }
-                } else if (q + 1 < e && (g_cf.tokens[q].kind == TOK_DOT ||
-                                         g_cf.tokens[q].kind == TOK_ARROW) &&
-                           g_cf.tokens[q + 1].kind == TOK_IDENT) {
-                    q += 2;
-                } else {
-                    break;
-                }
-            }
-            if (q >= e) continue;
-            uint16_t nx = g_cf.tokens[q].kind;
-            if (nx == TOK_ASSIGN || nx == TOK_INC || nx == TOK_DEC ||
-                nx == TOK_PLUSEQ || nx == TOK_MINUSEQ || nx == TOK_STAREQ ||
-                nx == TOK_SLASHEQ || nx == TOK_PERCENTEQ || nx == TOK_AMPEQ ||
-                nx == TOK_PIPEEQ || nx == TOK_CARETEQ ||
-                nx == TOK_LSHIFTEQ || nx == TOK_RSHIFTEQ) return true;
-        }
-    }
-    return false;
-}
 
 static bool par_decls_name(uint32_t s, uint32_t e, CfStr name) {
     for (uint32_t p = s + 1; p < e; p++) {
@@ -318,6 +253,7 @@ static uint8_t par_effects_rec(int cid, int depth, uint8_t *seen) {
         }
         if ((m.effects & CF_MEM_READ) && (n->in0 >= i || g_cf.nodes[n->in0].op != OP_STACK_ADDR))
             effects |= PAR_SHARED_READ;
+        if (n->op == OP_ARG && cf_par_addr_shared(n->in0, 0)) return PAR_UNSAFE;
         if (n->op == OP_EXTERN_CALL && !par_safe_extern(n->imm)) return PAR_UNSAFE;
         if (n->op == OP_CORE_CALL || n->op == OP_CORE_TAIL) {
             if ((uint32_t)n->imm >= g_cf.core_count ||
@@ -353,47 +289,12 @@ static bool par_fresh_allocation(uint16_t w) {
     return true;
 }
 
-static bool par_body_passes_shared(uint32_t s, uint32_t e) {
-    for (uint32_t p = s; p + 1 < e; p++) {
-        if (g_cf.tokens[p].kind != TOK_IDENT) continue;
-        if (g_cf.tokens[p + 1].kind != TOK_LPAREN) continue;
-        int depth = 0;
-        for (uint32_t q = p + 1; q < e; q++) {
-            uint16_t tk = g_cf.tokens[q].kind;
-            if (tk == TOK_LPAREN) { depth++; continue; }
-            if (tk == TOK_RPAREN) { if (--depth == 0) break; continue; }
-            if (tk != TOK_IDENT) continue;
-            if (q > p + 1) {
-                uint16_t prev = g_cf.tokens[q - 1].kind;
-                if (prev == TOK_DOT || prev == TOK_ARROW) continue;   /* field */
-            }
-            CfStr nm = tok_name(&g_cf.tokens[q]);
-            if (cf_synth_find_symbol(SYM_GLOBAL, nm) >= 0) return true;
-        }
-    }
-    return false;
-}
-
-static bool par_body_callees_pure(uint32_t s, uint32_t e) {
-    for (uint32_t p = s; p + 1 < e; p++) {
-        if (g_cf.tokens[p].kind != TOK_IDENT) continue;
-        if (g_cf.tokens[p + 1].kind != TOK_LPAREN) continue;
-        CfStr nm = tok_name(&g_cf.tokens[p]);
-        int cid = cf_synth_find_symbol(SYM_CORE, nm);
-        if (cid < 0) continue;                           /* extern: filtered earlier */
-        if (par_summary(cid) & PAR_UNSAFE) return false;
-    }
-    return true;
-}
-
 /* Only constant-valued captures, the outer IV and bounded inner loops
  * contribute facts. Never use an inner range outside its own loop body. */
 static ParSite *s_par_body;
 static struct {
     uint32_t body;
     const char *reason;
-    unsigned guarded_arrays;
-    CfAccessWindow windows[CF_PAR_MAX_CAPS];
 } s_par_previous[CF_PAR_MAX_SITES];
 static int s_par_previous_count;
 
@@ -425,6 +326,14 @@ static void par_inner_range(uint16_t slot, uint32_t first, int64_t start, int64_
     par_add_fact(ps, slot, first, g_cf.node_count, (CfAffine){0, (int32_t)start, (int32_t)limit-1});
 }
 
+/* The caller precedes the worker in the netlist. Bind its private
+ * constants once the worker's byte intervals are known, before optimization. */
+static void par_bind_constant(uint16_t w, int32_t value) {
+    Node *n = &g_cf.nodes[w];
+    g_cf.consts[n->imm] = value;
+    if (value < 0) n->flags &= ~FLAG_NONNEG;
+}
+
 static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
     bool down = ps->step_c < 0;
     int64_t start = ps->dynamic_start ? (down ? INT32_MAX : INT32_MIN) : ps->init_c;
@@ -440,6 +349,7 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
         if (n->flags & FLAG_DEAD) continue;
         CfMemoryAccess m = cf_memory_access(n);
         if (m.effects & (CF_MEM_ORDERED | CF_MEM_UNKNOWN)) return "ordered or unknown memory effect";
+        if (n->op == OP_ARG && cf_par_addr_shared(n->in0, 0)) return "shared argument";
         if (n->op == OP_EXTERN_CALL && !par_safe_extern(n->imm)) return "unproven external call";
         if (n->op == OP_CORE_CALL || n->op == OP_CORE_TAIL) {
             uint8_t effects = par_summary(n->imm);
@@ -491,20 +401,22 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
             /* An unpublished allocation cannot already be reachable through
              * a different capture. Two names for the same wire still alias. */
             if (a->source == b->source) return "same array capture";
-            if (!a->fresh && !b->fresh) ps->needs_guard = true;
+        }
+        if (ps->needs_guard) {
+            CfAffine v = a->window.bytes;
+            par_bind_constant(a->stride, v.stride);
+            par_bind_constant(a->low, v.lo);
+            par_bind_constant(a->high, v.hi);
+            par_bind_constant(a->readonly, !a->window.written);
+            if ((v.stride < 0) != down) {
+                Node *lo = &g_cf.nodes[a->first_mul], *hi = &g_cf.nodes[a->last_mul];
+                uint16_t first_iv = lo->in0;
+                lo->in0 = hi->in0;
+                hi->in0 = first_iv;
+            }
         }
     }
     if (ps->needs_guard && cf_ptr_size() != 8) return "requires 64-bit range checks";
-    if (ps->needs_guard && s_par_previous_count >= 0 && !ps->guard)
-        return "missing range check on replay";
-    if (ps->guard) {
-        for (unsigned i = 0; i < ps->narrays; i++) {
-            const CfAccessWindow *a = &ps->arrays[i]->window, *b = &ps->guard[i];
-            if (a->written != b->written || a->bytes.stride != b->bytes.stride ||
-                a->bytes.lo != b->bytes.lo || a->bytes.hi != b->bytes.hi)
-                return "array range changed on replay";
-        }
-    }
     return NULL;
 }
 
@@ -528,7 +440,8 @@ static bool par_candidate_accesses(ParSite *ps) {
             CfStr name = tok_name(&t[p]);
             int global = cf_synth_find_symbol(SYM_GLOBAL, name);
             int ext = cf_synth_find_symbol(SYM_EXTERN, name);
-            if (global >= 0 && (ps->narrays || g_cf.globals[global].type.ptr_depth)) return false;
+            if (global >= 0 && (ps->narrays || g_cf.globals[global].type.ptr_depth ||
+                                ident_modified_in_tokens(ps->body_pos, end, name))) return false;
             if (ext >= 0 && g_cf.externs[ext].is_var) return false;
         }
         if (!ps->narrays) continue;
@@ -557,9 +470,10 @@ static uint16_t par_compare(uint8_t cc, uint16_t a, uint16_t b) {
 
 /* The signed 32-bit IV and stride product fits a word. Address wrap
  * reverses the unsigned ordering implied by the displacement sign. */
-static uint16_t par_endpoint(uint16_t base, uint16_t iv, int32_t stride, int32_t bias, uint16_t *ok) {
-    uint16_t offset = par_binary(OP_MUL, iv, emit_const_int(stride));
-    if (bias) offset = par_binary(OP_ADD, offset, emit_const_int(bias));
+static uint16_t par_endpoint(uint16_t base, uint16_t iv, uint16_t stride, uint16_t bias,
+                             uint16_t *mul, uint16_t *ok) {
+    *mul = par_binary(OP_MUL, iv, stride);
+    uint16_t offset = par_binary(OP_ADD, *mul, bias);
     uint16_t addr = par_binary(OP_ADD, base, offset);
     uint16_t negative = par_compare(CC_LT, offset, emit_const_int(0));
     uint16_t below = par_compare(CC_LO, addr, base);
@@ -579,16 +493,18 @@ static uint16_t par_guard_chunks(const ParSite *ps, uint16_t start, uint16_t dis
     }
     uint16_t last = par_binary(down ? OP_SUB : OP_ADD, start, span);
     for (unsigned i = 0; i < ps->narrays; i++) {
-        const CfAffine a = ps->guard[i].bytes;
-        uint16_t base = ps->arrays[i]->source;
-        bool reverse = (a.stride < 0) != down;
-        lo[i] = par_endpoint(base, reverse ? last : start, a.stride, a.lo, &ok);
-        hi[i] = par_endpoint(base, reverse ? start : last, a.stride, a.hi, &ok);
+        ParCap *a = ps->arrays[i];
+        a->stride = emit_const_int(0);
+        a->low = emit_const_int(0);
+        a->high = emit_const_int(0);
+        a->readonly = emit_const_int(0);
+        lo[i] = par_endpoint(a->source, start, a->stride, a->low, &a->first_mul, &ok);
+        hi[i] = par_endpoint(a->source, last, a->stride, a->high, &a->last_mul, &ok);
         for (unsigned j = 0; j < i; j++) {
-            if (!ps->guard[i].written && !ps->guard[j].written) continue;
+            uint16_t inputs = par_binary(OP_AND, a->readonly, ps->arrays[j]->readonly);
             uint16_t before = par_compare(CC_LO, hi[i], lo[j]);
             uint16_t after = par_compare(CC_LO, hi[j], lo[i]);
-            ok = par_binary(OP_AND, ok, par_binary(OP_OR, before, after));
+            ok = par_binary(OP_AND, ok, par_binary(OP_OR, inputs, par_binary(OP_OR, before, after)));
         }
     }
     /* One chunk sets the worker's IV step to the original source step.
@@ -650,7 +566,7 @@ static void par_print_reports(void) {
         fprintf(stderr, "outlined %s", g_cf.cores[ps->core_id].name);
         if (ps->narrays > 1)
             fprintf(stderr, " arrays=%u %s", ps->narrays,
-                    ps->guard ? "runtime alias check" : "static separation");
+                    ps->needs_guard ? "runtime alias check" : "static separation");
         for (unsigned j = 0; j < ps->narrays; j++) {
             CfAffine window = ps->arrays[j]->window.bytes;
             fprintf(stderr, " stride=%lld span=%lld bytes",
@@ -674,10 +590,6 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     if (strncmp(s_cur_core->name, "__cf_par_", 9) == 0) PAR_REJECT("in par core");
     if (s_par_site_count >= CF_PAR_MAX_SITES) PAR_REJECT("max sites");
     if (!par_cap_ok(iv_loc->type)) PAR_REJECT("iv type");
-    if (par_body_calls_impure(body_pos, body_end)) PAR_REJECT("impure call");
-    if (par_body_writes_global(body_pos, body_end)) PAR_REJECT("global write");
-    if (!par_body_callees_pure(body_pos, body_end)) PAR_REJECT("impure callee");
-    if (par_body_passes_shared(body_pos, body_end)) PAR_REJECT("shared arg");
     if (g_cf.node_count + 4096 >= MAX_NODES) PAR_REJECT("node budget");
     if (s_cur_core->local_mem_bytes > 8192) PAR_REJECT("stack budget");
     if (par_body_has_escaping_flow(body_pos, body_end)) PAR_REJECT("escaping flow");
@@ -718,6 +630,12 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     for (uint32_t p = body_pos; p < body_end; p++) {
         if (g_cf.tokens[p].kind != TOK_IDENT) continue;
         CfStr nm = tok_name(&g_cf.tokens[p]);
+        if (p+1 < body_end && g_cf.tokens[p+1].kind == TOK_LPAREN) {
+            int core = cf_synth_find_symbol(SYM_CORE, nm);
+            int ext = cf_synth_find_symbol(SYM_EXTERN, nm);
+            if (core >= 0 && (par_summary(core) & PAR_UNSAFE)) PAR_REJECT("impure callee");
+            if (ext >= 0 && !par_safe_extern(ext)) PAR_REJECT("impure call");
+        }
         if (cf_str_eq(nm, iv_name)) continue;
         int li = cf_synth_find_local(nm);
         if (li < 0) continue;  /* body-local, global or function */
@@ -762,11 +680,6 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         while (i < s_par_previous_count && s_par_previous[i].body != body_pos) i++;
         if (i == s_par_previous_count) PAR_REJECT("unproven memory dependence");
         if (s_par_previous[i].reason) PAR_REJECT(s_par_previous[i].reason);
-        if (s_par_previous[i].guarded_arrays) {
-            if (s_par_previous[i].guarded_arrays != ps->narrays)
-                PAR_REJECT("array captures changed on replay");
-            ps->guard = s_par_previous[i].windows;
-        }
     }
     /* ---- Reserve the outlined core ---- */
     if (g_cf.core_count >= MAX_CORES) return false;
@@ -832,7 +745,10 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     uint16_t body_ptr = emit_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cid);
     uint16_t nch_w    = emit_const_int(CF_PAR_CHUNKS);
 
-    if (ps->guard) {
+    unsigned unknown = 0;
+    for (unsigned i = 0; i < ps->narrays; i++) unknown += !ps->arrays[i]->fresh;
+    ps->needs_guard = unknown > 1;
+    if (ps->needs_guard) {
         nch_w = par_guard_chunks(ps, start, distance, nch_w);
         /* A fallback writes only the first partial. Keep the remaining fold
          * inputs at the integer reduction identity. */
