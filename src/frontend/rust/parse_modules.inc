@@ -962,6 +962,7 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
         if (item->home_module != module) continue;
         if (item->len != len || memcmp(item->name, name, len) != 0) continue;
         if (!mg_item_visible(item, from_module)) {
+            if (depth > 0 && item->origin == 1) continue;
             if (out) memset(out, 0, sizeof(*out));
             if (err && errsz)
                 snprintf(err, errsz, "item '%.*s' is private", (int)len, name);
