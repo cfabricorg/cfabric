@@ -2415,11 +2415,12 @@ def test_option_take_and_if_let_infer():
             let mut h = Holder { slot: Some(Pair { x: 19, y: 23 }) };
             let a = h.take_sum();
             let b = h.take_sum();
+            let prev = h.slot.replace(Pair { x: 10, y: 5 });
             let c: char = 'A';
-            println!("{} {} {}", a, b, c as u32);
+            println!("{} {} {} {} {}", a, b, if prev.is_none() { 1 } else { 0 }, h.take_sum(), c as u32);
             0
         }
-    """, expect_out="42 -1 65")
+    """, expect_out="42 -1 1 15 65")
 
 
 def test_macro_doc_rep_and_blanket_impl():

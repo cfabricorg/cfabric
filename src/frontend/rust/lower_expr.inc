@@ -338,6 +338,19 @@ static Value method(Lower *l, const RsExpr *e) {
             return get(prev);
         }
     }
+    if (named(name, len, "replace") && list->count == 1) {
+        int none_v = rs_find_enum_variant(ed, "None", 4);
+        if (ok >= 0 && none_v >= 0) {
+            Binding prev = temporary(l, a.type);
+            set(l, prev, a);
+            if (record(l, a.type)) {
+                store(scalar(RS_TY_I32), a.w, 0, num(ok));
+                Type pt = variant_type(&ed->variants[ok]);
+                put(l, a.w, layout(l, a.type).offsets[0], convert(l, pt, args[0]));
+            }
+            return get(prev);
+        }
+    }
     Wire test = cmp(CC_EQ, tag(l, a), num(ok));
     if (len >= 3 && !memcmp(name, "is_", 3)) {
         if (named(name, len, "is_none") || named(name, len, "is_err")) test = op1(OP_LNOT, test);
