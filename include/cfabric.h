@@ -22,10 +22,15 @@ extern "C" {
 
 /* Each session owns its host bindings, settings, diagnostics and images.
  * Separate sessions can submit C builds from different threads. Compiler
- * scratch is shared, so builds queue internally. Serialize use of one session
+ * builds on the same worker queue internally. Serialize use of one session
  * and keep legacy API calls separate from session operations. Callbacks must
  * not reenter the compiler. */
 typedef struct CfSession CfSession;
+/* Optional. Register a trusted, distinct copy of this exact library build
+ * using an absolute path. The default worker plus up to seven added workers
+ * stay loaded until process exit. New sessions use the worker with fewest
+ * live sessions. Returns 0 on success, -1 for a duplicate, full pool or error. */
+int cf_session_add_worker(const char *absolute_library_path);
 CfSession *cf_session_create(void);
 /* Stop using all session code and data on every thread before destruction.
  * Destroy releases all session images and invalidates their pointers.

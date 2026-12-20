@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include <stdlib.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <sys/mman.h>
 
@@ -21,7 +22,32 @@ typedef struct {
     uint32_t offset;
 } Entry;
 
+/* Each instance of the compiler library owns a complete set of scratch
+ * tables. Bind sessions to one instance for their entire lifetime, including
+ * TLS retirement, callbacks and calls that use the host symbol table.
+ * Only this dispatch header crosses the library boundary. */
+typedef struct {
+    const void *workspace;
+    const char *version;
+    CfSession *(*create)(void);
+    void (*destroy)(CfSession *);
+    int (*bind)(CfSession *, const char *, void *);
+    int (*compile)(CfSession *, const char *);
+    int (*link)(CfSession *, const char *const *, int, const char *const *, int,
+                const char *const *, int, int);
+    void *(*lookup)(CfSession *, const char *);
+    const char *(*error)(const CfSession *);
+    void (*growth)(CfSession *, int);
+    void (*diagnostic)(CfSession *, CfDiagnosticHandler, void *);
+} SessionOps;
+
+typedef struct {
+    const SessionOps *ops;
+    unsigned sessions;
+} Worker;
+
 struct CfSession {
+    Worker *worker;
     CfLinkResult link;
     CfLinkState *state;
     struct JitUnitData *units;
@@ -96,7 +122,7 @@ static void select_session(CfSession *next) {
     cf_link_result = &next->link;
 }
 
-CfSession *cf_session_create(void) {
+static CfSession *local_create(void) {
     CfSession *s = calloc(1, sizeof(*s));
     if (s && !(s->state = cf_new_link_state())) {
         free(s);
@@ -117,7 +143,7 @@ static void leave_session(void) {
     pthread_mutex_unlock(&compiler_lock);
 }
 
-void cf_session_destroy(CfSession *s) {
+static void local_destroy(CfSession *s) {
     if (!s) return;
     enter_session(s);
     cf_release_jit_units();
@@ -132,7 +158,7 @@ void cf_session_destroy(CfSession *s) {
     free(s);
 }
 
-int cf_session_add_symbol(CfSession *s, const char *name, void *address) {
+static int local_add_symbol(CfSession *s, const char *name, void *address) {
     if (!s) return -1;
     enter_session(s);
     int rc = cf_add_symbol(name, address);
@@ -140,11 +166,11 @@ int cf_session_add_symbol(CfSession *s, const char *name, void *address) {
     return rc;
 }
 
-void cf_session_set_buffer_growth(CfSession *s, int enabled) {
+static void local_set_buffer_growth(CfSession *s, int enabled) {
     if (s) s->grow = enabled != 0;
 }
 
-int cf_session_compile(CfSession *s, const char *source) {
+static int local_compile(CfSession *s, const char *source) {
     if (!s) return -1;
     enter_session(s);
     int rc = cf_compile(source);
@@ -152,7 +178,7 @@ int cf_session_compile(CfSession *s, const char *source) {
     return rc;
 }
 
-int cf_session_link_files(CfSession *s, const char *const *paths, int n,
+static int local_link_files(CfSession *s, const char *const *paths, int n,
                           const char *const *dirs, int n_inc,
                           const char *const *defs, int n_defs, int emit_only) {
     if (!s) return -1;
@@ -162,7 +188,7 @@ int cf_session_link_files(CfSession *s, const char *const *paths, int n,
     return rc;
 }
 
-void *cf_session_get_fn(CfSession *s, const char *name) {
+static void *local_get_fn(CfSession *s, const char *name) {
     if (!s || !name) return NULL;
     enter_session(s);
     void *result = cf_result_kind == CF_RESULT_LINK ? cf_link_get_fn(name) : cf_get_fn(name);
@@ -170,7 +196,7 @@ void *cf_session_get_fn(CfSession *s, const char *name) {
     return result;
 }
 
-const char *cf_session_last_error(const CfSession *s) {
+static const char *local_last_error(const CfSession *s) {
     return s ? s->error : "cfabric: NULL session";
 }
 
@@ -179,10 +205,103 @@ void cf_set_diagnostic_handler(CfDiagnosticHandler handler, void *user) {
     cf_link_result->user = user;
 }
 
-void cf_session_set_diagnostic_handler(CfSession *s, CfDiagnosticHandler handler, void *user) {
+static void local_set_diagnostic_handler(CfSession *s, CfDiagnosticHandler handler, void *user) {
     if (!s) return;
     s->link.handler = handler;
     s->link.user = user;
+}
+
+static const SessionOps local_ops = {
+    &g_cf, CFABRIC_VERSION, local_create, local_destroy, local_add_symbol,
+    local_compile, local_link_files, local_get_fn, local_last_error,
+    local_set_buffer_growth, local_set_diagnostic_handler
+};
+
+/* Version the private dispatch ABI independently of the public interface. */
+const SessionOps *cf_session_worker_v1(void) { return &local_ops; }
+
+static Worker workers[8] = {{&local_ops, 0}};
+static unsigned worker_count = 1;
+static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int cf_session_add_worker(const char *path) {
+    if (!path || path[0] != '/') return -1;
+    void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!handle) return -1;
+    const SessionOps *(*get_ops)(void) =
+        (const SessionOps *(*)(void))dlsym(handle, "cf_session_worker_v1");
+    const SessionOps *ops = get_ops ? get_ops() : NULL;
+    int accepted = 0;
+    if (ops && !strcmp(ops->version, CFABRIC_VERSION)) {
+        pthread_mutex_lock(&pool_lock);
+        unsigned i = 0;
+        while (i < worker_count && workers[i].ops->workspace != ops->workspace) i++;
+        if (i == worker_count && worker_count < sizeof(workers) / sizeof(workers[0])) {
+            workers[worker_count++].ops = ops;
+            accepted = 1;
+        }
+        pthread_mutex_unlock(&pool_lock);
+    }
+    /* Accepted instances remain resident. A thread can still hold a TLS
+     * destructor from its worker after the last session has been retired. */
+    if (!accepted) dlclose(handle);
+    return accepted ? 0 : -1;
+}
+
+CfSession *cf_session_create(void) {
+    pthread_mutex_lock(&pool_lock);
+    Worker *w = workers;
+    for (unsigned i = 1; i < worker_count; i++)
+        if (workers[i].sessions < w->sessions) w = &workers[i];
+    w->sessions++;
+    pthread_mutex_unlock(&pool_lock);
+    CfSession *s = w->ops->create();
+    if (s) s->worker = w;
+    else {
+        pthread_mutex_lock(&pool_lock);
+        w->sessions--;
+        pthread_mutex_unlock(&pool_lock);
+    }
+    return s;
+}
+
+void cf_session_destroy(CfSession *s) {
+    if (!s) return;
+    Worker *w = s->worker;
+    w->ops->destroy(s);
+    pthread_mutex_lock(&pool_lock);
+    w->sessions--;
+    pthread_mutex_unlock(&pool_lock);
+}
+
+int cf_session_add_symbol(CfSession *s, const char *name, void *address) {
+    return s ? s->worker->ops->bind(s, name, address) : -1;
+}
+
+void cf_session_set_buffer_growth(CfSession *s, int enabled) {
+    if (s) s->worker->ops->growth(s, enabled);
+}
+
+int cf_session_compile(CfSession *s, const char *source) {
+    return s ? s->worker->ops->compile(s, source) : -1;
+}
+
+int cf_session_link_files(CfSession *s, const char *const *paths, int n,
+                          const char *const *dirs, int n_inc,
+                          const char *const *defs, int n_defs, int emit_only) {
+    return s ? s->worker->ops->link(s, paths, n, dirs, n_inc, defs, n_defs, emit_only) : -1;
+}
+
+void *cf_session_get_fn(CfSession *s, const char *name) {
+    return s ? s->worker->ops->lookup(s, name) : NULL;
+}
+
+const char *cf_session_last_error(const CfSession *s) {
+    return s ? s->worker->ops->error(s) : "cfabric: NULL session";
+}
+
+void cf_session_set_diagnostic_handler(CfSession *s, CfDiagnosticHandler handler, void *user) {
+    if (s) s->worker->ops->diagnostic(s, handler, user);
 }
 
 static int compile_jit_inner(const char *source, CfLanguage language, uint32_t flags) {

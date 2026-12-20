@@ -7,6 +7,7 @@ import platform
 import os
 from pathlib import Path
 import random
+import resource
 import statistics
 import subprocess
 import tempfile
@@ -83,9 +84,13 @@ def measure(tmp, label, sizes, jobs, reps, obj=False, overflow=False):
     print(label, 'median ms', [round(statistics.median(samples[j]), 2) for j in jobs], flush=True)
 
 
-def sessions(jobs, reps):
+def sessions(jobs, reps, workers):
     """Fixed work submitted through the public session API, without process startup."""
     lib = c.CDLL(str(ROOT / ('libcfabric.dylib' if platform.system() == 'Darwin' else 'libcfabric.so')))
+    for i in range(1, workers):
+        path = ROOT / 'build' / 'workers' / str(i) / Path(lib._name).name
+        if lib.cf_session_add_worker(bytes(path)) != 0:
+            raise RuntimeError(f'Cannot add {path}. Run make session-workers first.')
     lib.cf_session_create.restype = c.c_void_p
     lib.cf_session_compile.argtypes = [c.c_void_p, c.c_char_p]
     lib.cf_session_destroy.argtypes = [c.c_void_p]
@@ -95,36 +100,53 @@ def sessions(jobs, reps):
     inputs = [source(i, 60).encode() for i in range(32)]
 
     def worker(batch):
+        latencies = []
         s = lib.cf_session_create()
         if not s:
             raise MemoryError()
         try:
             for src in batch:
+                started = time.perf_counter_ns()
                 if lib.cf_session_compile(s, src):
                     raise RuntimeError(lib.cf_session_last_error(s))
+                latencies.append((time.perf_counter_ns() - started) / 1e6)
         finally:
             lib.cf_session_destroy(s)
+        return latencies
 
     samples = {j: [] for j in jobs}
     rng = random.Random(42)
+    latency = {j: [] for j in jobs}
     with ThreadPoolExecutor(max_workers=max(jobs)) as pool:
         for i in range(reps + 1):
             for j in rng.sample(jobs, len(jobs)):
                 batches = [inputs[k::j] for k in range(j)]
                 start = time.perf_counter_ns()
-                list(pool.map(worker, batches))
+                timings = list(pool.map(worker, batches))
                 if i:
                     samples[j].append((time.perf_counter_ns() - start) / 1e6)
+                    for values in timings:
+                        latency[j].extend(values)
+    print('session workers', workers)
     print('sessions median ms', [round(statistics.median(samples[j]), 2) for j in jobs])
+
+    print('session compile p95 ms', [round(statistics.quantiles(latency[j], n=100,
+          method='inclusive')[94], 2) for j in jobs])
+    scale = 1024**2 if platform.system() == 'Darwin' else 1024
+    print('peak process RSS MiB', round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / scale, 1))
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reps', type=int, default=9)
+    parser.add_argument('--session-workers', type=int, default=1, choices=range(1, 5))
+    parser.add_argument('--sessions-only', action='store_true')
     args = parser.parse_args()
     jobs = [1, 2, 4, 8]
     print('workers', jobs)
-    sessions(jobs, args.reps)
+    sessions(jobs, args.reps, args.session_workers)
+    if args.sessions_only:
+        raise SystemExit(0)
     with tempfile.TemporaryDirectory() as d:
         for label, sizes in [('tiny', [1]*16), ('balanced', [60]*32),
                              ('skewed', [210 if i % 8 == 0 else 10 for i in range(32)]),

@@ -26,6 +26,46 @@ repeat those measurements.
 
 ---
 
+## Concurrent C API sessions
+
+By default all sessions share one compiler. For concurrent builds, build
+three more private copies with `make session-workers`. Register each trusted
+absolute path once at process startup with `cf_session_add_worker(path)`.
+The example below registers one additional macOS worker. On Linux the
+filename is `libcfabric.so`.
+
+```c
+if (cf_session_add_worker("/opt/cfabric/workers/1/libcfabric.dylib") != 0)
+    return 1;
+CfSession *a = cf_session_create();
+CfSession *b = cf_session_create();
+/* Check both handles, then submit builds on separate host threads.
+ * Join the threads and finish all calls to generated code before teardown. */
+cf_session_destroy(a);
+cf_session_destroy(b);
+```
+
+Use distinct files from the same build. A symlink or hard link can resolve
+to an already-loaded workspace and is rejected. Each image supplies its own
+compiler tables and lock. The process keeps at most eight images resident.
+Workers do not spawn threads. The caller supplies concurrency. Each session
+stays on its assigned worker, including all JIT images, symbols, callbacks,
+thread-local data and links. Live session counts guide placement, so an idle
+session still occupies its slot. Serialize calls using the same session and
+keep legacy API operations separate.
+
+This approach isolates the frontend, optimizer and emitters together. It
+costs disk space, address space and resident pages per active compiler.
+Session destruction releases generated images while the compiler pools
+stay warm. Loading requires a host that permits local dynamic libraries.
+A single-file deployment can continue to use one worker.
+
+Run `make test-session-workers` for the callback overlap and isolation
+test. Compare `python3 bench/compiler_jobs.py --sessions-only --reps 15`
+with the same command plus `--session-workers 4`. The p95 timing includes
+the time waiting for the worker and compilation. RSS is the process peak
+across the entire sweep, including the Python host.
+
 ## 1. Where single-file compile time goes
 
 `CF_LINK_TRACE=1 ./cfabric --emit-only <file>` prints the pipeline stages;

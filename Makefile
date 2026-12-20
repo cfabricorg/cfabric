@@ -210,6 +210,20 @@ all: $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET)
 
 lib: $(LIB_TARGET)
 
+# Distinct files give each loader instance private compiler scratch.
+# Replace by rename so a running host can keep using its existing mappings.
+SESSION_WORKERS := $(foreach i,1 2 3,build/workers/$(i)/$(LIB_TARGET))
+.PHONY: session-workers test-session-workers
+session-workers: $(SESSION_WORKERS)
+
+test-session-workers: session-workers
+	python3 tests/integration/test_session_workers.py
+
+$(SESSION_WORKERS): $(LIB_TARGET)
+	@mkdir -p $(dir $@)
+	cp $< $@.tmp
+	mv $@.tmp $@
+
 $(CFPKG_TARGET): $(CFPKG_SRCS) $(CFPKG_HEADERS)
 	$(CC) $(CFPKG_CFLAGS) -o $@ $(CFPKG_SRCS)
 
@@ -303,6 +317,7 @@ test: all x64
 	python3 tests/backends/test_llvm.py $(FRONTENDS)
 	python3 tests/integration/test_libcfabric.py
 	python3 tests/integration/test_api_lifetime.py
+	$(MAKE) test-session-workers
 	$(MAKE) test-checked
 	$(MAKE) test-cfpkg
 	python3 tests/frontends/vala/test_vala.py
