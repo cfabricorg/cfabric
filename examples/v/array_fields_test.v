@@ -185,4 +185,8 @@ fn test_array_equality() {
     assert [negative_zero] == [0.0]
     nan := quotient(0.0, 0.0)
     assert [nan] != [nan]
+    assert [negative_zero]! != [0.0]!
+    assert [nan]! == [nan]!
+    assert [f32(negative_zero)]! != [f32(0)]!
+    assert [f32(nan)]! == [f32(nan)]!
 }

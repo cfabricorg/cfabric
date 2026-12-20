@@ -97,7 +97,7 @@ static void register_field_default(VParser *p, VField *field) {
                narrow_integer(type) || type == VT_RUNE || floating(type)) &&
                take(p, V_INTEGER)) {
         int64_t integer = signed_integer_literal(value, negative, type);
-        if (type == VT_USIZE && integer < 0) cf_die(value.line, "V: negative usize default");
+        if (type == VT_USIZE && negative && integer != 0) cf_die(value.line, "V: negative usize default");
         if (type == VT_RUNE && integer < 0) cf_die(value.line, "V: negative rune default");
         if (narrow_integer(type) && !fits_narrow_integer(type, integer, false))
             cf_die(value.line, "V: integer default overflows %s", type_name(type));

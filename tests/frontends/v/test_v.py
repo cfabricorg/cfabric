@@ -2498,6 +2498,18 @@ fn main() {
     assert first.len == 2 && first[1] == 3
 }
 """)
+    run(CFABRIC, "--lang=v", "-e", """
+struct Seed {
+    rng u64 = 0x9e3779b97f4a7c15
+    max u64 = 18446744073709551615
+}
+
+fn main() {
+    seed := Seed{}
+    assert seed.rng == u64(0x9e3779b97f4a7c15)
+    assert seed.max == u64(0xffffffffffffffff)
+}
+""")
     for source, diagnostic in (
         ("fn main() { values := [1]\nvalues << 2 }", "cannot append to immutable"),
         ("fn main() { mut values := [1]!\nvalues << 2 }", "cannot append to a fixed array"),
@@ -2517,6 +2529,7 @@ fn main() {
         ),
         ("fn main() { values := [1]\nvalues.ensure_cap(8) }", "ensure_cap requires a mutable dynamic array"),
         ("fn main() { _ = [1].filter(it + 1) }", "expected bool, got int"),
+        ("struct Seed { rng u64 = -1 }\nfn main() {}", "negative usize default"),
         (
             "fn take_number(value u8) {}\nfn main() { value := 256\ntake_number(value) }",
             "expected u8, got int",

@@ -8279,8 +8279,9 @@ static VValue compare_arrays(VParser *p, VValue lhs, VValue rhs, int at, bool ma
     write_slot(p, result, yes);
     branch(p, OP_BRZ, length.wire, done);
     if (integer_width(underlying(element)) || underlying(element) == VT_BOOL ||
+        (array_of(lhs.type).length && floating(underlying(element))) ||
         (map_keys && !array_type(element) && underlying(element) != VT_STRING)) {
-        /* Integer elements have one stored representation for each value. */
+        /* V compares fixed float arrays by representation, including signed zero. */
         VValue stride = constant(p, VT_USIZE, element_stride(element));
         VValue args[] = {
             {.type = VT_POINTER, .wire = array_data(p, lhs)},
