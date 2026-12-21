@@ -77,6 +77,7 @@ UPSTREAM = {
     "comptime/comptime_if_sizeof_test.v": "",
     "comptime/comptime_infix_assign_test.v": "",
     "comptime/comptime_println_test.v": "",
+    "concurrency/fixed_array_select_copy_test.v": "",
     "concurrency/spawn_with_cond_fncall_test.v": "",
     "conditions/ifs/if_enum_comparison_test.v": "",
     "conditions/ifs/if_expr_with_compound_conds_1_test.v": "works\n",
@@ -3085,6 +3086,15 @@ fn main() {
         2000000000 { panic('timed out') }
     }
     worker.wait()
+    ready := chan int{cap: 1}
+    ready <- 17
+    mut values := [0]
+    select {
+        values[99] = <-a { panic('wrong arm') }
+        values[0] = <-ready {}
+        else { panic('not ready') }
+    }
+    assert values == [17]
     a.close()
     select {
         x := <-a { assert x == 0 }

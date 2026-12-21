@@ -3,7 +3,7 @@ enum { V_MAX_SELECT_ARMS = 32 };
 typedef struct {
     VValue channel, item;
     VToken binding;
-    VLexer body;
+    VLexer body, destination;
     uint32_t entry, closed;
     int line;
 } VSelectArm;
@@ -13,8 +13,16 @@ static VSelectArm read_select_arm(VParser *p) {
     if (kind(p) == V_NAME && peek(p) == V_DECLARE) {
         arm.binding = expect(p, V_NAME, "a channel receive binding");
         expect(p, V_DECLARE, "':=' after channel receive binding");
+    } else if (kind(p) == V_NAME) {
+        VLexer after = p->lex;
+        v_advance(&after);
+        if (assignment_path(&after) && after.token.kind == '=') {
+            arm.destination = p->lex;
+            p->lex = after;
+            v_advance(&p->lex);
+        }
     }
-    bool receive = arm.binding.kind || kind(p) == V_ARROW;
+    bool receive = arm.binding.kind || arm.destination.token.kind || kind(p) == V_ARROW;
     if (receive) expect(p, V_ARROW, "'<-' for a select receive");
     arm.channel = expression(p, 2);
     if (!channel_type(arm.channel.type)) {
@@ -31,6 +39,15 @@ static VSelectArm read_select_arm(VParser *p) {
     skip_block(&p->lex);
     arm.entry = label(p);
     return arm;
+}
+
+static void bind_select_receive(VParser *p, const VSelectArm *arm, VValue value) {
+    if (arm->binding.kind) store_local(p, arm->binding, false, value);
+    else if (arm->destination.token.kind) {
+        /* Evaluate the lvalue only once this receive arm has won. */
+        p->lex = arm->destination;
+        assignment_with_value(p, V_ASSIGN_STATEMENT, value);
+    }
 }
 
 static bool lower_select_arm(VParser *p, const VSelectArm *arm, uint32_t next, uint32_t done,
@@ -59,7 +76,7 @@ static bool lower_select_arm(VParser *p, const VSelectArm *arm, uint32_t next, u
     }
     mark(p, ready);
     int locals = p->local;
-    if (arm->binding.kind) store_local(p, arm->binding, false, join_value(p, received));
+    if (receive) bind_select_receive(p, arm, join_value(p, received));
     p->lex = arm->body;
     bool terminates = block(p, NULL);
     p->local = locals;
@@ -116,7 +133,7 @@ static bool select_statement(VParser *p) {
         uint32_t timeout = label(p), done = label(p);
         VValue value = receive_channel(p, arm.channel, false, arm.line, duration, timeout);
         int locals = p->local;
-        if (arm.binding.kind) store_local(p, arm.binding, false, value);
+        bind_select_receive(p, &arm, value);
         p->lex = arm.body;
         bool ends = block(p, NULL);
         p->local = locals;

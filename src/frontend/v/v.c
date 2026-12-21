@@ -11059,7 +11059,7 @@ static bool assign_string_length(VParser *p, int index, VLexer path, VToken oper
     return true;
 }
 
-static void assignment_body(VParser *p, VAssignment context) {
+static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
     int at = line(p);
     if (cf_str_eq(token(p).text, CF_STR_LIT("C")) && peek(p) == '.') {
         v_advance(&p->lex);
@@ -11070,7 +11070,7 @@ static void assignment_body(VParser *p, VAssignment context) {
         if (!variable || !variable->address) cf_die(at, "V: C variable '%.*s' is not writable", CF_STR_FMT(name.text));
         expect(p, '=', "'=' in C variable assignment");
         VType type = variable->result;
-        VValue value = coerce(p, type, typed_expression(p, 1, type), at, false);
+        VValue value = coerce(p, type, supplied.type ? supplied : typed_expression(p, 1, type), at, false);
         store_field(p, foreign_variable_address(p, variable), &(VField){.type = type}, value);
         return;
     }
@@ -11105,8 +11105,8 @@ static void assignment_body(VParser *p, VAssignment context) {
                         (oper.kind >= V_ADD_ASSIGN && oper.kind <= V_USHR_ASSIGN))))
         cf_die(oper.line, "V: expected an assignment or update");
     v_advance(&p->lex);
-    if (count == 1 && !mutable[0] && assign_index_method(p, names[0], paths[0], oper, arithmetic)) return;
-    if (count == 1 && !mutable[0] && assign_map_index(p, names[0], paths[0], oper, arithmetic)) return;
+    if (!supplied.type && count == 1 && !mutable[0] && assign_index_method(p, names[0], paths[0], oper, arithmetic)) return;
+    if (!supplied.type && count == 1 && !mutable[0] && assign_map_index(p, names[0], paths[0], oper, arithmetic)) return;
     VType expected[V_MAX_TUPLE_ITEMS] = {0};
     if (oper.kind == '=' || arithmetic) {
         for (unsigned i = 0; i < count; i++) {
@@ -11119,7 +11119,8 @@ static void assignment_body(VParser *p, VAssignment context) {
     if (oper.kind == V_DECLARE && context == V_ASSIGN_STATEMENT && count == 1 && !mutable[0] && !p->unsafe)
         first = borrow_local_array_element(p);
     bool element_borrow = first.type != VT_VOID;
-    if (!element_borrow)
+    if (supplied.type) first = supplied;
+    else if (!element_borrow)
         first = oper.kind == V_INC || oper.kind == V_DEC ? constant(p, VT_INT, 1) :
                 typed_expression(p, 1, expected[0]);
     if (oper.kind == V_DECLARE) first = narrow_option_member(p, first);
@@ -11314,7 +11315,7 @@ static void assignment_body(VParser *p, VAssignment context) {
     }
 }
 
-static void assignment(VParser *p, VAssignment context) {
+static void assignment_with_value(VParser *p, VAssignment context, VValue supplied) {
     int id = kind(p) == V_NAME ? find_local(p, token(p).text) : -1;
     unsigned base = p->defer_count;
     VLexer path = p->lex;
@@ -11337,9 +11338,13 @@ static void assignment(VParser *p, VAssignment context) {
             p->defers[p->defer_count++] = (VDefer){.unlock = lock.wire + 1, .locked_local = id + 1, .locked_field = offset};
         }
     }
-    assignment_body(p, context);
+    assignment_body(p, context, supplied);
     emit_defers(p, base);
     p->defer_count = base;
+}
+
+static void assignment(VParser *p, VAssignment context) {
+    assignment_with_value(p, context, (VValue){0});
 }
 
 static void replay_defer(VParser *p, VDefer defer) {
