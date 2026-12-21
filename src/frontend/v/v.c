@@ -7483,7 +7483,7 @@ static VValue map_index(VParser *p, VValue map, int at) {
     VValue key = coerce(p, type, typed_expression(p, 1, type), at, false);
     expect(p, ']', "']' after map key");
     if (!p->lex.newline_before && take(p, '!'))
-        return propagate_index(p, map_entry_value(p, map, key, true, at), at, "key not found");
+        return propagate_index(p, map_entry_value(p, map, key, true, at), at, "map key does not exist");
     bool optional = kind(p) == V_OR_BLOCK || kind(p) == '?' || (kind(p) == '{' && p->depth == p->guard_depth);
     return map_entry_value(p, map, key, optional, at);
 }
@@ -7602,7 +7602,7 @@ static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
     expect(p, ']', "']' after index");
     if (gated) index = relative_index(p, collection_bound(p, index, at), collection_length(p, collection, at));
     if (!p->lex.newline_before && take(p, '!'))
-        return propagate_index(p, optional_index(p, collection, index, at), at, "index out of range");
+        return propagate_index(p, optional_index(p, collection, index, at), at, NULL);
     if (kind(p) == V_OR_BLOCK || kind(p) == '?' || (kind(p) == '{' && p->depth == p->guard_depth))
         return optional_index(p, collection, index, at);
     check_index_bounds(p, collection, index, at);
@@ -7869,11 +7869,22 @@ static VValue variable_address(VParser *p, int at) {
     VLexer after = p->lex;
     VToken root;
     bool field = false;
-    if (scan_address_path(&after, &root, &field, 0) && field)
-        return field_address(p, true, at);
+    bool path = scan_address_path(&after, &root, &field, 0);
+    if (path && field) return field_address(p, true, at);
     if (take(p, '(')) {
         VValue pointer = expression(p, 1);
         expect(p, ')', "')' after pointer expression");
+        if (!path && (record_type(pointer.type) || array_type(pointer.type))) {
+            VType type = pointer.type;
+            if (array_type(type))
+                pointer = retain_local_array(p, pointer, at);
+            else if (!pointer.stable_record)
+                pointer = retain_record_storage(p, pointer, at);
+            if (take(p, '[')) return array_element_reference(p, pointer, at);
+            pointer.type = typed_pointer_tag(type, 1, at);
+            pointer.writable = false;
+            return pointer;
+        }
         if (!scalar_pointer_target(pointer.type)) cf_die(at, "V: expected a scalar pointer");
         expect(p, '[', "'[' after pointer expression");
         return scalar_pointer_index(p, pointer, at);
@@ -8074,10 +8085,10 @@ static VValue propagate_index(VParser *p, VValue option, int at, const char *mes
     if (result_type(p->result_type)) {
         uint32_t done = label(p);
         branch(p, OP_BRNZ, present.wire, done);
-        return_result(p, message_error(p, string_constant(p, message), constant(p, VT_INT, 0), at), at);
+        return_result(p, message_error(p, string_constant(p, message ? message : ""), constant(p, VT_INT, 0), at), at);
         mark(p, done);
     } else if (panic_on_propagation(p)) {
-        guard_or_panic(p, present.wire, message);
+        guard_or_panic(p, present.wire, message ? message : "index out of range");
     } else {
         cf_die(at, "V: ! propagation requires a result-returning function");
     }

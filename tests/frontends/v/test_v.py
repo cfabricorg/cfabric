@@ -204,7 +204,9 @@ UPSTREAM = {
         "GameObject{\n    transform: Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])\n}\n"
     ),
     "shift_test.v": "",
+    "options/option_field_assignment_and_propagation_test.v": "",
     "options/result_or_payload_shape_test.v": "",
+    "sumtypes/sumtype_map_set_test.v": "",
     "pointers/autogen_free_test.v": "",
     "structs/free_method_test.v": "",
     "structs/struct_field_named_as_c_keyword_test.v": "cool\n",
