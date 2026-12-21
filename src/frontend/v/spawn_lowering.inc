@@ -92,7 +92,7 @@ static void store_spawn_value(VParser *p, VValue base, const VField *field, VVal
 }
 
 static VType spawn_parameter(const VFunction *function, uint8_t index) {
-    /* A spawned method or mutable heap parameter shares the caller's storage. */
+    /* A spawned method or mutable parameter shares the caller's storage. */
     if ((!index && function->receiver) || parameter_bit(function->mutable_params, index)) return VT_POINTER;
     return function->params[index];
 }
@@ -201,10 +201,6 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
     /* An indirect worker carries its callable before the argument snapshot. */
     uint32_t size = callback.type ? 8 : 0;
     for (uint8_t i = 0; i < count; i++) {
-        if ((i || !receiver.type) && parameter_bit(function->mutable_params, i) &&
-            !parameter_bit(function->shared_params, i) &&
-            (!record_type(function->params[i]) || !record_of(function->params[i])->heap))
-            cf_die(at, "V: mutable spawn arguments require a heap struct");
         VType type = spawn_parameter(function, i);
         if (!(i == 0 && receiver.type) && !parameter_bit(function->mutable_params, i) && !spawn_value_type(type))
             cf_die(at, "V: cannot pass a value of type '%s' to spawn", type_name(type));
@@ -218,7 +214,16 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
     parse_call_arguments(p, function->params, receiver.type ? 1 : 0, count, function->mutable_params, false, args, function);
     for (uint8_t i = receiver.type ? 1 : 0; i < count; i++) {
         if (!parameter_bit(function->mutable_params, i)) continue;
-        if (!args[i].stable_record) cf_die(at, "V: mutable spawn arguments require stable storage");
+        if (!args[i].stable_record) {
+            /* A mutable reference may already point to an application allocation
+             * even when its declared record type lacks the heap attribute. */
+            if (!record_type(args[i].type)) cf_die(at, "V: mutable spawn arguments require stable storage");
+            uint32_t stable = label(p), invalid = label(p);
+            branch_on_application_address(p, args[i], stable, invalid, at);
+            mark(p, invalid);
+            guard_or_panic(p, constant(p, VT_BOOL, 0).wire, "mutable spawn argument has unstable storage");
+            mark(p, stable);
+        }
         args[i].type = VT_POINTER;
     }
     VType thread_type = thread_tag(function->result, at);

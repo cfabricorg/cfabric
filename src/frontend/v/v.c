@@ -6383,6 +6383,23 @@ static VValue parse_malloc_noscan(VParser *p, bool string_buffer, int at) {
     return buffer;
 }
 
+/* Application allocations are append-only until exit, including across workers. */
+static void branch_on_application_address(VParser *p, VValue address, uint32_t found, uint32_t missing, int at) {
+    uint32_t loop = label(p);
+    VValue head = application_allocations(p, at);
+    uint16_t cursor = typed_slot(p, VT_POINTER);
+    VValue first = {.type = VT_POINTER, .wire = emit(p, OP_ATOMIC_LD, 0, MEM_I64,
+                    head.wire, WIRE_NONE, WIRE_NONE, ATOMIC_ACQUIRE)};
+    write_slot(p, cursor, first);
+    mark(p, loop);
+    VValue allocation = read_slot(p, VT_POINTER, cursor);
+    branch(p, OP_BRZ, allocation.wire, missing);
+    VValue payload = load_field(p, allocation, &allocation_payload);
+    branch(p, OP_BRNZ, compare(p, CC_EQ, payload, address).wire, found);
+    write_slot(p, cursor, load_field(p, allocation, &allocation_link));
+    jump(p, loop);
+}
+
 static VValue free_raw_bytes(VParser *p, int at) {
     if (!p->unsafe) cf_die(at, "V: free requires unsafe");
     const VType params[] = {VT_POINTER};
@@ -6406,21 +6423,10 @@ static VValue free_raw_bytes(VParser *p, int at) {
     /* Application allocations have an intrusive header and may have alignment
      * padding. Only the owner can release the original malloc address at exit.
      * The shared list is append-only until all exit callbacks have run. */
-    uint32_t loop = label(p), raw = label(p), done = label(p);
+    uint32_t raw = label(p), done = label(p);
     if (args[0].buffer_storage) branch(p, OP_BRNZ, args[0].buffer_storage - 1, raw);
     branch(p, OP_BRZ, args[0].wire, done);
-    VValue head = application_allocations(p, at);
-    uint16_t cursor = typed_slot(p, VT_POINTER);
-    VValue first = {.type = VT_POINTER, .wire = emit(p, OP_ATOMIC_LD, 0, MEM_I64,
-                    head.wire, WIRE_NONE, WIRE_NONE, ATOMIC_ACQUIRE)};
-    write_slot(p, cursor, first);
-    mark(p, loop);
-    VValue allocation = read_slot(p, VT_POINTER, cursor);
-    branch(p, OP_BRZ, allocation.wire, raw);
-    VValue payload = load_field(p, allocation, &allocation_payload);
-    branch(p, OP_BRNZ, compare(p, CC_EQ, payload, args[0]).wire, done);
-    write_slot(p, cursor, load_field(p, allocation, &allocation_link));
-    jump(p, loop);
+    branch_on_application_address(p, args[0], done, raw, at);
     mark(p, raw);
     native_call(p, "free", VT_VOID, args, 1, 1);
     mark(p, done);

@@ -4022,6 +4022,11 @@ mut:
     name string
 }
 
+struct PlainWorker {
+mut:
+    value int
+}
+fn update_plain(mut worker PlainWorker) { worker.value = 42 }
 fn rename(mut worker Worker) { worker.name = 'changed' }
 fn (mut w Worker) dispatch() {
     task := spawn w.task('dispatch')
@@ -4115,6 +4120,10 @@ fn main() {
     assert (wrapped({'a': 42}, 'b') or { assert err.msg() == 'missing'; -1 }) == -1
     assert (at([42], 1) or { -1 }) == -1
     mut worker := &Worker{}
+    mut plain := &PlainWorker{}
+    update := spawn update_plain(mut plain)
+    update.wait()
+    assert plain.value == 42
     direct := spawn rename(mut worker)
     direct.wait()
     assert worker.name == 'changed'
