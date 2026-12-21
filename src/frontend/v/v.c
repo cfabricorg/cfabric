@@ -2382,6 +2382,9 @@ static VStaticValue c_numeric_constant(VParser *p, VToken name) {
         V_C_INT(O_NONBLOCK),
         V_C_INT(O_RDONLY), V_C_INT(O_WRONLY), V_C_INT(O_RDWR), V_C_INT(O_CREAT),
         V_C_INT(O_EXCL), V_C_INT(O_NOCTTY), V_C_INT(O_TRUNC), V_C_INT(O_APPEND), V_C_INT(O_SYNC),
+#ifdef O_NOFOLLOW
+        V_C_INT(O_NOFOLLOW),
+#endif
 #ifdef O_CLOEXEC
         V_C_INT(O_CLOEXEC),
 #endif
@@ -5161,6 +5164,9 @@ static VType host_c_record_type(VToken name) {
         V_C_INT_FIELD(stat, st_rdev), V_C_INT_FIELD(stat, st_size), V_C_INT_FIELD(stat, st_blksize),
         V_C_INT_FIELD(stat, st_blocks), V_C_INT_FIELD(stat, st_atime), V_C_INT_FIELD(stat, st_mtime),
         V_C_INT_FIELD(stat, st_ctime),
+#ifdef __APPLE__
+        V_C_INT_FIELD(stat, st_flags), V_C_INT_FIELD(stat, st_gen),
+#endif
     };
     static const VField dirent[] = { V_C_INT_FIELD(dirent, d_ino) };
 #ifdef __APPLE__

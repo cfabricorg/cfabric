@@ -4919,6 +4919,15 @@ fn main() {
 
 
 def test_c_headers():
+    if hasattr(os, "O_NOFOLLOW"):
+        run(CFABRIC, "--lang=v", "-e", f"fn main() {{ assert C.O_NOFOLLOW == {os.O_NOFOLLOW} }}")
+    if sys.platform == "darwin":
+        run(CFABRIC, "--lang=v", "-e", """
+fn main() {
+    info := C.stat{st_flags: u32(0x40000000), st_gen: u32(7)}
+    assert info.st_flags & u32(0x40000000) != 0 && info.st_gen == 7
+}
+""")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "helper.h").write_text("static int shared_value(void) { return 42; }\n")
