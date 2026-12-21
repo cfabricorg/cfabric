@@ -105,7 +105,7 @@ typedef struct {
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
+    bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
 
 typedef struct {
@@ -6010,6 +6010,9 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                 argument.kind == V_UNSAFE || (option_type(type) && !option_type(value.type)));
             if (!args[i].writable && !temporary && !(record_type(type) && value.reference_result))
                 cf_die(at, "V: mut argument must be a mutable variable or a struct reference returned by a call");
+            args[i].boxed_argument = interface_type(type) && !interface_type(value.type) &&
+                !interface_type(single_pointer_target(value.type)) &&
+                (record_type(value.type) || record_type(single_pointer_target(value.type)));
             args[i] = mutable_argument(p, args[i]);
         } else if (function && array_type(type) &&
                    underlying(type) == underlying(returned_array_target(function->result))) {

@@ -4027,6 +4027,12 @@ mut:
     value int
 }
 fn update_plain(mut worker PlainWorker) { worker.value = 42 }
+interface Updatable {
+mut:
+    increment()
+}
+fn (mut worker PlainWorker) increment() { worker.value++ }
+fn update_box(mut worker Updatable) { worker.increment() }
 fn rename(mut worker Worker) { worker.name = 'changed' }
 fn (mut w Worker) dispatch() {
     task := spawn w.task('dispatch')
@@ -4124,6 +4130,9 @@ fn main() {
     update := spawn update_plain(mut plain)
     update.wait()
     assert plain.value == 42
+    boxed := spawn update_box(mut plain)
+    boxed.wait()
+    assert plain.value == 43
     direct := spawn rename(mut worker)
     direct.wait()
     assert worker.name == 'changed'

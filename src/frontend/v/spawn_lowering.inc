@@ -219,10 +219,12 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
              * even when its declared record type lacks the heap attribute. */
             if (!record_type(args[i].type)) cf_die(at, "V: mutable spawn arguments require stable storage");
             uint32_t stable = label(p), invalid = label(p);
-            branch_on_application_address(p, args[i], stable, invalid, at);
+            VValue address = args[i].boxed_argument ? load_field(p, args[i], &interface_data_field) : args[i];
+            branch_on_application_address(p, address, stable, invalid, at);
             mark(p, invalid);
             guard_or_panic(p, constant(p, VT_BOOL, 0).wire, "mutable spawn argument has unstable storage");
             mark(p, stable);
+            if (args[i].boxed_argument) args[i] = retain_record_storage(p, args[i], at);
         }
         args[i].type = VT_POINTER;
     }
