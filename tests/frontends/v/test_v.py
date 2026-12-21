@@ -2246,9 +2246,12 @@ def test_sum_types():
 def test_interpolation():
     run(CFABRIC, "--lang=v", "-e", """
 struct RefItem { n int }
+type RefChoice = RefItem | int
 fn ref_of[T](a &T) &T { return a }
 fn main() {
     item := RefItem{3}
+    choice := RefChoice(0)
+    assert '${&choice}' == '&RefChoice(0)'
     assert '${ref_of(&item)}'.starts_with('&RefItem{')
     a := 65
     assert '${&a:p}'.len > 0

@@ -295,7 +295,7 @@ static bool displayable_aggregate(VType type) {
     VType target = method_receiver_type(type);
     if (!record_type(target) || underlying(target) == VT_ARRAY_VIEW || int128_type(target)) return false;
     const VRecord *record = record_of(target);
-    if (target != type && (record->is_sum || record->is_option || record->is_tuple || record->is_map)) return false;
+    if (target != type && (record->is_option || record->is_tuple || record->is_map)) return false;
     if (record->is_union && record->field_count > 1) {
         /* Do not interpret inactive pointer or string members as values. */
         for (uint32_t i = 0; i < record->field_count; i++) {
