@@ -12304,7 +12304,7 @@ static bool comptime_flag(VParser *p, VToken name) {
         return g_cf.target_os != HOST_OS || g_cf.target_arch != HOST_ARCH;
     if (cf_str_eq(flag, CF_STR_LIT("checked_unsafe")) || cf_str_eq(flag, CF_STR_LIT("gcboehm")) ||
         cf_str_eq(flag, CF_STR_LIT("vgc")) || cf_str_eq(flag, CF_STR_LIT("prealloc")) ||
-        cf_str_eq(flag, CF_STR_LIT("no_bounds_checking")) ||
+        cf_str_eq(flag, CF_STR_LIT("autofree")) || cf_str_eq(flag, CF_STR_LIT("no_bounds_checking")) ||
         cf_str_eq(flag, CF_STR_LIT("freestanding")) || cf_str_eq(flag, CF_STR_LIT("syscalls")) ||
         cf_str_eq(flag, CF_STR_LIT("mingw")) || cf_str_eq(flag, CF_STR_LIT("rv64")) ||
         cf_str_eq(flag, CF_STR_LIT("ppc64le")) || cf_str_eq(flag, CF_STR_LIT("s390x")) ||
