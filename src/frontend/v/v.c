@@ -51,7 +51,7 @@ enum {
     VT_F32 = TY_F32, VT_F64 = TY_F64, VT_USIZE = TY_U64, VT_BYTE = TY_U8, VT_U32 = TY_U32,
     VT_I16 = TY_I16, VT_U16 = TY_U16, VT_I64 = TY_I64,
     VT_C_STRING = 16, VT_POINTER, VT_NIL, VT_ERROR, VT_I8, VT_NONE, VT_THREAD, VT_RUNE,
-    VT_RECORD_BASE = 32, VT_ARRAY_VIEW = VT_RECORD_BASE + 1, VT_I128, VT_U128,
+    VT_RECORD_BASE = 32, VT_ARRAY_VIEW = VT_RECORD_BASE + 1, VT_I128, VT_U128, VT_MESSAGE_ERROR,
     VT_ALIAS_BASE = VT_RECORD_BASE + 1024,
     VT_CHANNEL_BASE = 4096, VT_RESULT_BASE = 8192, VT_POINTER_BASE = 16384, VT_CALLBACK_BASE = 32768,
     VT_ARRAY_BASE = UINT16_MAX + 1, VT_THREAD_BASE = 1u << 30,
@@ -182,7 +182,7 @@ typedef struct {
     int startup_core, exit_core, failure_core, interface_equal_core;
     int string_alloc_core, literal_size_core;
     uint32_t arguments_offset, allocations_offset, strings_offset, exit_callbacks_offset;
-    uint32_t workers_offset;
+    uint32_t workers_offset, sentinel_offset;
     VType result_type, expected_enum, expected_integer, expected_record_reference, expected_branch;
     bool in_defer, in_constant, unsafe, tests, declaring_records, direct_array_access, noreturn;
     bool scanning_static, saving_static, array_scope_used, load_builtin_declarations, short_record_argument;
@@ -2472,6 +2472,7 @@ static void register_builtin_constants(void) {
 #define V_LIMIT(label, value_type, bits) { .name = CF_STR_INIT(#label), .type = value_type, \
                                          .value.integer = bits, .module = V_BUILTIN_NAMESPACE, .public = true }
     static const VConstant limits[] = {
+        V_LIMIT(error_sentinel, VT_ERROR, 0),
         V_LIMIT(min_i8, VT_I8, INT8_MIN), V_LIMIT(max_i8, VT_I8, INT8_MAX),
         V_LIMIT(min_i16, VT_I16, INT16_MIN), V_LIMIT(max_i16, VT_I16, INT16_MAX),
         V_LIMIT(min_i32, VT_INT, INT32_MIN), V_LIMIT(max_i32, VT_INT, INT32_MAX),
@@ -2571,9 +2572,13 @@ static VType infer_constant_type(VParser *p, VConstant *value);
 
 static VValue constant_array_data(VParser *p, const VConstant *value, int at);
 
+static VValue error_sentinel(VParser *p);
+
 static VValue constant_value(VParser *p, const VConstant *value) {
     if (value->aliased_constant) value = &constants.data[value->aliased_constant - 1];
     if (value->process_arguments) return program_arguments(p);
+    if (value->type == VT_ERROR && value->module == V_BUILTIN_NAMESPACE &&
+        cf_str_eq(value->name, CF_STR_LIT("error_sentinel"))) return error_sentinel(p);
     if (array_type(value->type) && !runtime_constant(value) && kind(p) == '.') {
         VLexer after = p->lex;
         v_advance(&after);
@@ -7248,6 +7253,7 @@ static VValue variant_test(VParser *p, VValue value, VType target, CfStr spellin
     VType expected = interface_tag(target);
     if (underlying(value.type) == VT_ERROR) {
         if (!record_type(expected)) cf_die(op.line, "V: IError type tests require an error struct");
+        if (expected == VT_MESSAGE_ERROR) expected = VT_ERROR;
         tag = error_tag(p, value);
     } else {
         if (sum_type(value.type)) expected = sum_type_index(value.type, target, spelling, op.line);
@@ -7259,6 +7265,12 @@ static VValue variant_test(VParser *p, VValue value, VType target, CfStr spellin
 }
 
 static VValue interface_payload(VParser *p, VValue value, VType target, int at) {
+    if (underlying(value.type) == VT_ERROR && target == VT_MESSAGE_ERROR) {
+        VValue result = new_record(p, target);
+        store_field(p, result, &record_of(target)->fields[0], error_value(p, value, true));
+        store_field(p, result, &record_of(target)->fields[1], error_value(p, value, false));
+        return result;
+    }
     VField field = {.type = record_type(target) ? typed_pointer_tag(target, 1, at) : target, .offset = 8};
     VValue cast = load_field(p, value, &field);
     if (underlying(value.type) == VT_ERROR) cast = error_inline_data(p, value, cast);
@@ -7484,7 +7496,10 @@ static VValue map_index(VParser *p, VValue map, int at) {
     expect(p, ']', "']' after map key");
     if (!p->lex.newline_before && take(p, '!'))
         return propagate_index(p, map_entry_value(p, map, key, true, at), at, "map key does not exist");
-    bool optional = kind(p) == V_OR_BLOCK || kind(p) == '?' || (kind(p) == '{' && p->depth == p->guard_depth);
+    bool guard = kind(p) == '{' && p->depth == p->guard_depth;
+    VType payload = array_of(record_of(map.type)->fields[1].type).element;
+    /* A missing optional entry and a stored none both fail the guard. */
+    bool optional = kind(p) == V_OR_BLOCK || kind(p) == '?' || (guard && !option_type(payload));
     return map_entry_value(p, map, key, optional, at);
 }
 
@@ -15749,6 +15764,11 @@ void v_compile_pipeline(const char *source, const char *path) {
                               .public = true, .laid_out = true, .size = 16, .alignment = 16};
     *add_record(0) = (VRecord){.name = "u128", .type = VT_U128, .module = V_BUILTIN_NAMESPACE,
                               .public = true, .laid_out = true, .size = 16, .alignment = 16};
+    VRecord *message = add_record(0);
+    *message = (VRecord){.name = "MessageError", .type = VT_MESSAGE_ERROR, .module = V_BUILTIN_NAMESPACE,
+                         .public = true, .laid_out = true, .size = 16, .alignment = 8};
+    add_field(message, (VField){.name = CF_STR_LIT("msg"), .type = VT_STRING, .public = true}, 0);
+    add_field(message, (VField){.name = CF_STR_LIT("code"), .type = VT_INT, .public = true, .offset = 8}, 0);
     field_defaults.count = 0;
     field_attributes.count = 0;
     closure_captures.count = 0;

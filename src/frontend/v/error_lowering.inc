@@ -27,6 +27,16 @@ static VValue static_error(VParser *p, VType tag, int32_t code, const char *text
                                                   WIRE_NONE, WIRE_NONE, WIRE_NONE, offset)};
 }
 
+static VValue error_sentinel(VParser *p) {
+    if (!p->sentinel_offset) {
+        VValue value = static_error(p, VT_ERROR, 0, "error", sizeof("error"), line(p));
+        p->sentinel_offset = g_cf.nodes[value.wire].imm + 1;
+        return value;
+    }
+    return (VValue){.type = VT_ERROR, .wire = emit(p, OP_GLOB_ADDR, FLAG_PURE, 0,
+                    WIRE_NONE, WIRE_NONE, WIRE_NONE, p->sentinel_offset - 1)};
+}
+
 static VValue new_error(VParser *p, VType tag, VValue data, VValue message, VValue code,
                         VValue msg_fn, VValue code_fn, int at) {
     VValue error = allocate_application(p, constant(p, VT_USIZE, V_ERROR_HEADER), 8, "error values", at);
