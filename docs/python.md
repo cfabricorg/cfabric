@@ -66,8 +66,39 @@ Inspect all registered capabilities with `./cfabric --rt-list`.
 - **Additional syntax & dynamic CORE**: `with <expr> [as <var>]:` context managers (`open()` auto-close + `__enter__`/`__exit__`), keyword arguments at call sites, parenthesized tuple literals + `for a, b in iter:` unpacking, module-level globals, `CfDynBox` tagged values, dict methods (`.pop/.setdefault/.update/.keys/.values`), multiple inheritance with C3 MRO (`class D(B, C):`), `getattr`/`setattr`/`hasattr`/`delattr`/`issubclass`, `cls.__name__`, `obj.__class__`, `__init_subclass__`, `async def` / `await` / `asyncio.run` on `CF_RT_GROUP_ASYNC` (`cfrt_fiber_*`).
 - **Built-in native HTTP/1.1 (`CF_RT_GROUP_HTTP`)**: optional, **enabled by default** (`CF_RT_HTTP ?= 1`; disable with `make CF_RT_HTTP=0`). Exposes `cf_http.{app,route,route_match,query_get,dispatch,serve}` backed by a reusable, zero-`pthread` **`poll()`-multiplexed** POSIX keep-alive router & TCP server (up to 64 concurrent sockets, query-string & POST/PUT body parsing) in `src/runtime/http/http_core.{h,c}`, **shared across both Python and TypeScript** frontends.
 - **PyPI `requirements.txt` support**: `cfpkg import-requirements` parses standard `pip` `requirements.txt`, downloads pure-Python `.whl`/`.tar.gz` archives from PyPI, verifies SHA-256 via `tools/cfpkg/sha256.c`, unpacks to `vendor/<pkg>/`, and wires them into `cfabric.toml` (tested end-to-end on unmodified PyPI `roman==4.2` in [`examples/cfpkg-pypi-demo`](../examples/cfpkg-pypi-demo)).
-- **Hybrid `pyhost` + Auto-JIT (`--py-hybrid`)**: `dlopen()`s `libpython` via Stable ABI (`abi3`, zero compile-time `<Python.h>` dependency) to run unmodified PyPI `fastapi`/`pydantic`/`uvicorn` while automatically JIT-compiling eligible functions straight to native ARM64 via a zero-`ctypes` **`METH_FASTCALL` C trampoline** (runtime `ob_type` self-check, automatic `ctypes` fallback, arity `0..6` `int`/`float`/mixed signatures, loop + self-recursion cost gate, zero-fallback `global_ref`/`posonlyargs`/`container_ret` checks, `--py-jit-threshold`, `--py-jit-all`, `--py-jit-stats`).
-- **Execution Modes**: in-process JIT (`./cfabric file.py`), standalone native executables (`./cfabric -o app file.py`, linking only referenced CORE groups via `cf_rt_core_symbols_groups_text()`), **and** hybrid `--py-hybrid` mode.
+- **Hybrid `pyhost` + Auto-JIT (`--py-hybrid`)**: `dlopen()`s `libpython` via Stable ABI (`abi3`, zero compile-time `<Python.h>` dependency) to run unmodified PyPI `fastapi`/`pydantic`/`uvicorn`/`django` while automatically JIT-compiling eligible functions straight to native ARM64 via a zero-`ctypes` **`METH_FASTCALL` C trampoline** (runtime `ob_type` self-check, automatic `ctypes`/CPython fallback, arity `0..6` `int`/`float`/mixed signatures, loop + self-recursion + pure call-graph cost gate, `if <cond>: raise ...` guard fallback, `__code__` pre-filter, `PyUnicode_*` ABI readiness).
+- **Execution Modes** (4 modes):
+  1. In-process JIT (`./cfabric file.py`)
+  2. Standalone native executables (`./cfabric -o app file.py`, `33 KB` zero-dependency binary linking only referenced CORE groups via `cf_rt_core_symbols_groups_text()`)
+  3. Hybrid `--py-hybrid` mode (embedded CPython + PEP 669 `sys.monitoring` runtime hot-JIT)
+  4. Ahead-of-time C-extension builder (`./cfabric --py-build-ext -o mod.so mod.py`, ~`49 KB` `.so` imported directly by stock CPython with zero runtime JIT/W^X)
+
+## Production Controls, Runtime Hot-JIT & Security Hardening
+
+### Production Flags & Environment Controls
+| Flag / Env | Purpose |
+| :--- | :--- |
+| `CFABRIC_PY_JIT=0` | Instant kill-switch — disables JIT initialization and runs purely on CPython without redeploying |
+| `--py-jit-allowlist=mod1,mod2` | Opt-in module allowlist (prefix-matched; security denylist always takes precedence) |
+| `--py-jit-all` | Scan imported third-party modules (skips denylisted modules and `LazySettings`/`LazyObject` proxies) |
+| `--py-jit-threshold=N` | PEP 669 `sys.monitoring` hot-function call threshold (default `10`; `0` disables monitoring hook) |
+| `--py-jit-stats` | Plain-text JIT summary on `stderr` (`eligible`, `compiled`, `hot_promoted`, `overflow_fallbacks`, `compile_total`) |
+| `--py-jit-stats-json` | Single-line structured JSON stats on `stderr` for Prometheus / log ingestion |
+| `--py-build-ext` | Emit a standalone Stable-ABI `.so` C-extension (`METH_FASTCALL`, no `<Python.h>` required) |
+
+### Runtime Hot-Function Auto-JIT (PEP 669 `sys.monitoring`)
+- When `--py-hybrid` runs with `--py-jit-threshold > 0`, CFabric claims the first free `sys.monitoring` tool ID (`1..5`) and registers a lightweight `PY_START` callback.
+- Functions crossing the threshold (including lazily imported modules via `importlib`) are checked against the allowlist/denylist, compiled to `METH_FASTCALL`, patched into `mod.__dict__`, and immediately silenced via `sys.monitoring.DISABLE` for **zero steady-state overhead**.
+- `code.co_filename` is matched before inspecting `sys.modules`, and all probes are guarded with `isinstance(mod, types.ModuleType)` and `type(v) is types.FunctionType` so lazy proxies (such as Django's `LazySettings`) are never triggered.
+
+### Security & Safety Guarantees
+- **Strict `METH_FASTCALL` boundary**: Checks argument count, exact `PyLong`/`PyFloat`/`PyUnicode` types, and `PyErr_Occurred()` after `PyLong_AsLongLong` — values outside signed `int64` (`1 << 80`, `-(1 << 80)`) clear the error, increment `overflow_fallbacks`, and fall back cleanly to CPython.
+- **Raise-guard fallback**: Top-level `if <cond>: raise ...` guards on integer/mixed functions fall back to CPython so the exact original exception is raised; float-return functions skip sentinel rewriting to prevent returning raw sentinels.
+- **Security-sensitive module denylist**: `hashlib`, `hmac`, `secrets`, `ssl`, `cryptography`, and `decimal` are always excluded even under `--py-jit-all` or `--py-jit-allowlist`.
+- **W^X JIT memory**: Apple Silicon macOS uses `MAP_JIT` + per-thread `pthread_jit_write_protect_np` toggle; non-`MAP_JIT` targets use `PROT_READ | PROT_WRITE` → `mprotect(PROT_READ | PROT_EXEC)`.
+- **Native `CF_RT_GROUP_HTTP` hardening**: Requires `\r\n\r\n` terminator, validates control-char-free `method` and `/`-prefixed `path`, caps headers at `64`, rejects duplicate `Content-Length` and `Content-Length` + `Transfer-Encoding` smuggling probes (`400 Bad Request` + `Connection: close`), rejects oversized declared `Content-Length` (`413 Payload Too Large` + `Connection: close`), and uses a finite `30000 ms` `poll()` timeout.
+
+> **Production scope note**: Web frameworks remain largely dynamic Python — across 821 official Django `stable/6.0.x` tests (`urlpatterns`, `httpwrappers`, `utils_tests`), CFabric achieves **100% CPython 3.15 parity** (`fallback=0`, `1442ms` vs `1527ms` wall), while Django's own framework internals remain `0 / 2,013 (0.00%)` eligible. In production apps, the real wins come from compiling your **hot compute modules** via `--py-build-ext` or `--py-hybrid --py-jit-allowlist=...` and serving edge JSON routes with `CF_RT_GROUP_HTTP` behind a TLS reverse proxy.
 
 ## `cfpkg` Workflow
 
@@ -147,6 +178,22 @@ Measured on Apple Silicon (ARM64) against `/opt/homebrew/bin/python3` (`numba 0.
 - **CPython runtime footprint**: **`65.6 MB`** (`exe 34 KB + stdlib 65.6 MB`; framework `Python` binary not included in `LIBDIR`/`LDLIBRARY` on Homebrew macOS)
 - **Numba + `llvmlite` footprint**: **`151.9 MB`** (`numba 26.7 MB + llvmlite 125.2 MB`, on top of CPython)
 
+### AOT C-Extension Matrix (`--py-build-ext` in Stock CPython 3.15)
+All 10 benchmarks from [`bench/python/`](../bench/python/) compiled with `./cfabric --py-build-ext -o <name>.so` and imported directly into stock Python 3.15 (`types.BuiltinFunctionType`, zero `cfabric` runtime, zero JIT/W^X):
+
+| Module | Build | `.so` | CPython | CF `.so` | Speedup | Parity |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| `collatz` | 126ms | 49.5KB | 376.38ms | 7.35ms | **51.2×** | PASS |
+| `fib_rec` | 88ms | 49.4KB | 260.27ms | 12.20ms | **21.3×** | PASS |
+| `gcd_sum` | 95ms | 49.4KB | 254.62ms | 22.89ms | **11.1×** | PASS |
+| `harmonic` | 87ms | 49.2KB | 174.65ms | 6.96ms | **25.1×** | PASS |
+| `mandelbrot` | 91ms | 49.2KB | 65.67ms | 2.32ms | **28.3×** | PASS |
+| `pi_leibniz` | 79ms | 49.2KB | 354.79ms | 6.92ms | **51.2×** | PASS |
+| `sieve_count` | 80ms | 49.5KB | 24.35ms | 0.81ms | **30.0×** | PASS |
+| `sin_sum` | 77ms | 49.3KB | 116.09ms | 11.42ms | **10.2×** | PASS |
+| `sqrt_sum` | 92ms | 49.2KB | 320.73ms | 6.90ms | **46.5×** | PASS |
+| `sum_sq` | 97ms | 49.2KB | 47.80ms | 0.21ms | **223.2×** | PASS |
+
 ### ARM64 & Direct-IR Optimizations Applied
 1. **Strength reduction** in `src/frontend/python/py_lower.c`: exact two's-complement `x % 2^k` → `OP_AND(x, 2^k-1)`, `x // 2^k` → `OP_ASR(x, k)`, `x * 2^k` → `OP_SHL(x, k)`, plus float `2.0 * x` → `OP_FADD(x, x)` and `x / 2.0` → `OP_FMUL(x, 0.5)`.
 2. **Zero-cost exceptions**: skips `__cf_py_exc_*` globals and `emit_check_exc()` when no `raise`/`try` exists in the program.
@@ -156,10 +203,16 @@ Measured on Apple Silicon (ARM64) against `/opt/homebrew/bin/python3` (`numba 0.
 ## Verification
 
 ```sh
-make CC=clang -j8
+make CC=clang check
 make CC=clang build/cfpkg_selftest && ./build/cfpkg_selftest
 python3 tests/frontends/python/test_python.py
 python3 tests/frontends/python/test_dynamic_core.py
+python3 tests/frontends/python/test_pyhost_fastcall.py
+python3 tests/frontends/python/test_http_core.py
+python3 tests/frontends/python/test_decorators.py
+python3 tests/frontends/python/test_coverage_ext.py
+python3 tests/frontends/python/test_security_hardening.py
+python3 tests/frontends/python/test_production_features.py
 python3 tests/frontends/micro/test_micro_samples.py
 make CC=clang CF_RT_HTTP=0 cfabric   # optional HTTP disable build check
 ```
