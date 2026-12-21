@@ -402,6 +402,9 @@ test-z80-enc:
 test-z80-cpc: $(TARGET)
 	@python3 tests/backends/z80/test_z80_cpc.py
 
+test-z80-msx2: $(TARGET)
+	@python3 tests/backends/z80/test_z80_msx2.py
+
 z80-mandelbrot: $(TARGET)
 	@mkdir -p build/z80
 	./$(TARGET) --arch=z80 -o build/z80/mandel_cpm.com examples/mandelbrot_z80.c

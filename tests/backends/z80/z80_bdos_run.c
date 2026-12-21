@@ -54,8 +54,10 @@ static int cc_ok(uint8_t cc) {
     return 0;
 }
 
-static uint8_t vram[16384], vdp_regs[8], vdp_latch, vdp_flip;
-static uint16_t vdp_addr;
+static uint8_t vram[0x20000], vdp_regs[64], vdp_latch, vdp_flip;
+static uint32_t vdp_addr;
+static int vdp_msx2;
+static uint8_t vdp_pal[16][2], vdp_pal_phase;
 static uint8_t cpc_pen, cpc_inks[17], cpc_mode;
 
 static void vdp_out(uint16_t port, uint8_t val) {
@@ -70,12 +72,28 @@ static void vdp_out(uint16_t port, uint8_t val) {
         if (!vdp_flip) { vdp_latch = val; vdp_flip = 1; }
         else {
             vdp_flip = 0;
-            if ((val & 0xC0) == 0x80) vdp_regs[val & 7] = vdp_latch;
-            else vdp_addr = (uint16_t)(vdp_latch | ((val & 0x3F) << 8));
+            if (val & 0x80) {
+                uint8_t reg = val & 0x3F;
+                vdp_regs[reg] = vdp_latch;
+                if (reg == 16) vdp_pal_phase = 0;
+            } else {
+                vdp_addr = vdp_latch | ((uint32_t)(val & 0x3F) << 8);
+                if (vdp_msx2) vdp_addr |= (uint32_t)(vdp_regs[14] & 7) << 14;
+            }
         }
     } else if (port == 0x98) {
-        vram[vdp_addr & 0x3FFF] = val;
-        vdp_addr++;
+        uint32_t mask = vdp_msx2 ? 0x1FFFFu : 0x3FFFu;
+        vram[vdp_addr & mask] = val;
+        vdp_addr = (vdp_addr + 1) & mask;
+    } else if (vdp_msx2 && port == 0x9A) {
+        uint8_t pen = vdp_regs[16] & 15;
+        vdp_pal[pen][vdp_pal_phase] = val;
+        vdp_pal_phase ^= 1;
+        if (!vdp_pal_phase) vdp_regs[16] = (vdp_regs[16] + 1) & 15;
+    } else if (vdp_msx2 && port == 0x9B) {
+        uint8_t reg = vdp_regs[17] & 0x3F;
+        vdp_regs[reg] = val;
+        if (reg == 16) vdp_pal_phase = 0;
     }
 }
 
@@ -83,9 +101,11 @@ int main(int argc, char **argv) {
     if (argc < 2) return 2;
     int is_sna = (argc >= 3 && strcmp(argv[1], "--sna") == 0);
     int is_msx = (argc >= 3 && strcmp(argv[1], "--msx") == 0);
+    int is_msx2 = (argc >= 3 && strcmp(argv[1], "--msx2") == 0);
     int is_cpc = (argc >= 3 && strcmp(argv[1], "--cpc") == 0);
     int is_cpc_sna = (argc >= 3 && strcmp(argv[1], "--cpc-sna") == 0);
-    const char *path = (is_sna || is_msx || is_cpc || is_cpc_sna) ? argv[2] : argv[1];
+    const char *path = (is_sna || is_msx || is_msx2 || is_cpc || is_cpc_sna) ? argv[2] : argv[1];
+    vdp_msx2 = is_msx2;
     FILE *f = fopen(path, "rb");
     if (!f) return 2;
     if (is_sna) {
@@ -96,7 +116,7 @@ int main(int argc, char **argv) {
         if (n != 49152) return 2;
         SP = (uint16_t)(hdr[23] | (hdr[24] << 8));
         PC = pop16();
-    } else if (is_msx) {
+    } else if (is_msx || is_msx2) {
         size_t n = fread(mem + 0x4000, 1, 16384, f);
         fclose(f);
         if (n == 0) return 2;
@@ -123,7 +143,7 @@ int main(int argc, char **argv) {
         SP = 0xFFFE;
     }
     for (int steps = 0; steps < 500000000; steps++) {
-        if (PC == 0 && !is_sna && !is_msx && !is_cpc && !is_cpc_sna) break; /* RET to CP/M */
+        if (PC == 0 && !is_sna && !is_msx && !is_msx2 && !is_cpc && !is_cpc_sna) break; /* RET to CP/M */
         if (PC == 0x0005) {
             if (C == 0) break;
             if (C == 2) putchar(E);
@@ -232,9 +252,14 @@ int main(int argc, char **argv) {
         FILE *vf = fopen(argv[3], "wb");
         if (vf) { fwrite(mem + 0x4000, 1, 6912, vf); fclose(vf); }
     }
-    if (is_msx && argc >= 4) {
+    if ((is_msx || is_msx2) && argc >= 4) {
         FILE *vf = fopen(argv[3], "wb");
-        if (vf) { fwrite(vram, 1, 16384, vf); fclose(vf); }
+        if (vf) { fwrite(vram, 1, is_msx2 ? 0x20000 : 16384, vf); fclose(vf); }
+    }
+    if (is_msx2) {
+        printf("PAL=");
+        for (int i = 0; i < 16; i++) printf("%02X%02X", vdp_pal[i][0], vdp_pal[i][1]);
+        printf("\n");
     }
     if ((is_cpc || is_cpc_sna) && argc >= 4) {
         FILE *vf = fopen(argv[3], "wb");
