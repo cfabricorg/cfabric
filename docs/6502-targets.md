@@ -1,6 +1,6 @@
 # CFabric MOS 6502 Backend & 8-Bit Target Guide (`--arch=6502`)
 
-Technical reference for `cfabric --arch=6502`, covering the compiler's 16-bit Zero Page + software stack codegen architecture and the hardware memory maps for **Commodore 64**, **Apple II**, and **Apple I**.
+Technical reference for `cfabric --arch=6502`, covering the compiler's 16-bit Zero Page + software stack codegen architecture and the hardware memory maps for **Commodore 64**, **Apple II**, **Apple I**, and the **BBC Micro**.
 
 ---
 
@@ -53,6 +53,7 @@ Output format, memory map, and `putchar(c)` vector are selected automatically fr
 | **Commodore 64** | `.prg` | `$0801` (BASIC `10 SYS 2061`) | `$080D` / `$081D` | `$9FFF` | `JSR $FFD2` (KERNAL `CHROUT`) |
 | **Apple II** | `.a2` | `$0800` | `$0800` / `$0810` | `$95FF` | `ORA #$80; JSR $FDED` (Monitor `COUT`) |
 | **Apple I** | `.a1` / `.mon` | `$0300` | `$0300` / `$0310` | `$7FFF` | `ORA #$80; JSR $FFEF` (Wozmon `ECHO`) |
+| **BBC Micro** | `.ssd` | `$1900` (Acorn DFS) | `$1900` / `$19A0` | `$57FF` | `JSR $FFEE` (MOS `OSWRCH`) |
 | **Raw Test Binary** | `.bin` | `$0800` | `$0800` / `$0810` | `$9FFF` | `JSR $FFD2` (`tests/backends/6502/m6502_run.c`) |
 
 ### 1. Commodore 64 / MOS VIC-II (`.prg` via `cfabric --arch=6502 -o out.prg`)
@@ -83,6 +84,21 @@ Output format, memory map, and `putchar(c)` vector are selected automatically fr
 - **Formats**: `.a1` emits a flat binary at `$0300`; `.mon` emits Wozmon hex-dump lines (`0300: ...` + `0300R`) ready to paste into an Apple I monitor.
 - **Example**: [examples/mandelbrot_6502_apple1.c](file:///Users/lasarux/ai/projects/compilers/cfabric/examples/mandelbrot_6502_apple1.c)
 
+### 4. BBC Micro Model B / Acorn DFS (`.ssd` via `cfabric --arch=6502 -o out.ssd`)
+- **Startup**: the 160-byte stub at `$1900` selects Mode 5 through the MOS (`VDU 22,5`), sets the four logical colours, executes `SEI`, initializes the software stack pointer, calls `main`, and ends in a `JMP` to itself. Code follows at `$19A0`.
+- **Memory map**: MOS workspace `$0000-$08FF`, user RAM above that, Mode 5 screen `$5800-$7FFF` (10 KB), paged ROMs `$8000-$BFFF`, MOS `$C000-$FFFF`. The software stack starts at `$57FF`, just below the screen.
+- **Mode 5 display**: 160×256, 4 colours, 2 bits/pixel. The 6845/Video ULA address mapping is character-cell based:
+  ```
+  addr = $5800 + (y / 8) * 320 + bx * 8 + (y % 8)
+  ```
+  where `bx = x / 4` is the byte column. Each byte holds four pixels:
+  ```
+  pixel 0 = (b7 << 1) | b3    pixel 1 = (b6 << 1) | b2
+  pixel 2 = (b5 << 1) | b1    pixel 3 = (b4 << 1) | b0
+  ```
+- **Disk image**: 80 tracks × 10 sectors × 256 bytes (200 KB) Acorn DFS. The catalog is in sectors 0–1: 12-byte title, per-file 8-byte name/directory entries in the first sector and load/exec/length/start-sector metadata in the second, followed by the boot option and sector count. The image contains `!BOOT` and `MANDEL`, both binaries loaded and executed at `$1900`; the boot option is `RUN`, so Shift-Break starts it.
+- **Example**: [examples/mandelbrot_6502_bbc.c](file:///home/lasarux/git/cfabric/examples/mandelbrot_6502_bbc.c) (Mode 5, 160×256, 4 colours, vertical symmetry).
+
 ---
 
 ## Building, Testing & Running
@@ -106,4 +122,10 @@ cc -O2 tests/backends/6502/m6502_run.c -o build/6502/m6502_run
 
 # 3. Apple I ASCII
 ./build/6502/m6502_run build/6502/mandel_apple1.a1
+
+# 4. BBC Micro Mode 5 (Acorn DFS disk)
+make bbc-mandelbrot
+python3 tests/backends/6502/test_6502_bbc.py
+mame bbcb -flop1 build/bbc/mandel_bbc.ssd
+# at the BASIC prompt: *RUN !BOOT   (or Shift-Break)
 ```
