@@ -11429,6 +11429,8 @@ static void append_array_path(VParser *p, VValue base, int at) {
         if (rhs.token.kind == V_SHL) {
             VLexer check = path;
             VType type = path_value_type(p, base.type, &check, true);
+            VType target = array_pointer_target(type);
+            if (target) type = target;
             if (array_type(type) && check.token.kind == V_SHL) {
                 p->lex = rhs;
                 v_advance(&p->lex);
@@ -11461,9 +11463,16 @@ static void append_array_path(VParser *p, VValue base, int at) {
             return;
         }
         if (take(p, V_SHL)) {
-            if (array_of(field.type).length) cf_die(at, "V: cannot append to a fixed array");
-            if (!field.array_binding) cf_die(at, "V: cannot append to borrowed array storage");
-            VValue binding = record_at(p, base, field.type, field.offset);
+            VType target = array_pointer_target(field.type);
+            VType type = target ? target : field.type;
+            if (!array_type(type)) cf_die(at, "V: append requires an array field");
+            if (array_of(type).length) cf_die(at, "V: cannot append to a fixed array");
+            if (!target && !field.array_binding) cf_die(at, "V: cannot append to borrowed array storage");
+            VValue binding = target ? load_field(p, base, &field) : record_at(p, base, type, field.offset);
+            if (target) {
+                guard_or_panic(p, binding.wire, "nil array reference");
+                binding.type = type;
+            }
             VValue item = prepared.type ? prepared : array_growth_argument(p, array_of(binding.type).element, at);
             if (prepared.type) p->lex = end;
             extend_array_binding(p, binding, item, array_binding_owner(p, binding), false, at);

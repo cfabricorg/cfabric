@@ -2689,11 +2689,21 @@ fn main() {
 }
 """)
     run(CFABRIC, "--lang=v", "-e", """
+type NumbersRef = &[]int
+struct NumberList {
+mut:
+    values NumbersRef
+}
+fn add_number(mut list NumberList) { list.values << 31 }
 fn slice_prefix(n int) ![]int {
     a := [1, 2]!
     return a[..n]!
 }
 fn main() {
+    mut shared_numbers := []int{}
+    mut list := NumberList{values: &shared_numbers}
+    add_number(mut list)
+    assert shared_numbers == [31]
     mut source := [1, 2, 3]!
     middle := source[1..3]!
     source[1] = 9
