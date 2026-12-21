@@ -1159,6 +1159,13 @@ struct Item {
 fn main() {
     absent := ?Item{}
     assert absent == none
+    for i in 0 .. 2 {
+        inferred := if i == 0 { none } else { Item{count: i} }
+        assert (inferred == none) == (i == 0)
+        if found := inferred { assert found.count == 1 }
+        text := match i { 0 { 'ok' } else { none } }
+        assert (text or { 'missing' }) == ['ok', 'missing'][i]
+    }
     item := ?Item{count: 0}
     assert item != none
     assert item?.count == 0

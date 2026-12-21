@@ -193,7 +193,7 @@ typedef struct {
 typedef struct {
     uint16_t slot, buffer_slot, string_size_slot;
     VType type, expected, fallback_payload;
-    uint32_t offset, pending_enum;
+    uint32_t offset, pending_enum, none_label;
     bool has_string_size, discard, returns_result;
 } VJoin;
 
@@ -4224,6 +4224,27 @@ static VValue join_value(VParser *p, VJoin join) {
     if (join.pending_enum)
         cf_die(pending_enums.data[join.pending_enum - 1].member.line, "V: shorthand enum member needs a known enum type");
     if (join.type == VT_VOID) cf_die(line(p), "V: expression has no value-producing branch");
+    if (join.none_label) {
+        /* All concrete arms share the ordinary payload slot. Wrap that value
+         * once, after its type is known, and skip the read on none paths. */
+        uint32_t missing = join.none_label - 1, done = label(p);
+        join.none_label = 0;
+        VType type = option_type(join.type) ? join.type : option_tag(p, join.type, line(p));
+        const VRecord *record = record_of(type);
+        uint32_t offset = reserve_stack(p, record->size, record->alignment);
+        VValue result = stack_record(p, type, offset);
+        VValue payload = join_value(p, join);
+        if (option_type(join.type)) copy_record(p, result, payload);
+        else {
+            store_field(p, result, &sum_tag_field, constant(p, VT_INT, 1));
+            store_field(p, result, &record_of(type)->fields[0], payload);
+        }
+        jump(p, done);
+        mark(p, missing);
+        store_field(p, stack_record(p, type, offset), &sum_tag_field, constant(p, VT_INT, 0));
+        mark(p, done);
+        return stack_record(p, type, offset);
+    }
     if (record_type(join.type)) return stack_record(p, join.type, join.offset);
     VValue value = read_slot(p, join.type, join.slot);
     if (join.buffer_slot) value.buffer_storage = read_slot(p, VT_POINTER, join.buffer_slot - 1).wire + 1;
@@ -12174,7 +12195,7 @@ static bool block(VParser *p, VJoin *join) {
     int locals = p->local;
     uint32_t narrowing = p->narrowing;
     unsigned defer_base = p->defer_count;
-    bool terminates = false, yielded = false;
+    bool terminates = false, yielded = false, missing = false;
     while (kind(p) && kind(p) != '}') {
         if (kind(p) == V_NAME && peek(p) == ':') {
             terminates = false;
@@ -12213,6 +12234,8 @@ static bool block(VParser *p, VJoin *join) {
                 if (join->fallback_payload && value.type != VT_NONE && value.type != join->expected)
                     value = coerce(p, join->fallback_payload, value, at, false);
                 if (join->discard) (void)coerce(p, join->type, value, at, false);
+                else if (value.type == VT_NONE && !join->expected && !option_type(join->type))
+                    missing = true;
                 else store_join_value(p, join, value, at);
                 yielded = true;
             }
@@ -12234,6 +12257,10 @@ static bool block(VParser *p, VJoin *join) {
     if (!terminates) {
         if (join && !join->discard && !yielded) cf_die(line(p), "V: branch needs a value");
         emit_defers(p, defer_base);
+        if (missing) {
+            if (!join->none_label) join->none_label = label(p) + 1;
+            jump(p, join->none_label - 1);
+        }
     }
     p->defer_count = defer_base;
     p->local_record = outer_record;
