@@ -64,6 +64,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/link/link_s390x.c src/link/link_zos.c \
              src/ir/builder.c src/ir/codegen.c src/ir/debug_lines.c src/arch/dwarf.c src/ir/function_gc.c src/ir/types.c \
              src/ir/rt_caps.c src/rt_core.c \
+             src/runtime/pyhost/pyhost_core.c \
              $(if $(filter 1,$(CHECKED_C)),src/ir/checked.c) \
              src/ir/opt.c \
              src/ir/timing.c \

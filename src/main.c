@@ -14,6 +14,7 @@
 #include "cfabric_ir.h"
 #include "rt_caps.h"
 #include "rt_core.h"
+#include "runtime/pyhost/pyhost_core.h"
 #include "frontend/frontend.h"
 #include "arch/object.h"
 #include "arch/dwarf.h"
@@ -496,6 +497,68 @@ static int g_rust_test_mode = 0;
 #if CF_FRONTEND_PYTHON
 static const char *g_py_pkg_graph = NULL;
 static int g_py_test_mode = 0;
+static int g_py_hybrid_mode = 0;
+static int g_py_jit_threshold = 10;
+static int g_py_jit_all = 0;
+static int g_py_jit_stats = 0;
+static const char *g_py_site_packages = NULL;
+
+#if CF_FRONTEND_PYTHON
+static int64_t cfabric_py_jit_compile_cb(const char *src, const char *fn_name, int *out_arity) {
+    if (!src || !fn_name) return 0;
+    if (cf_fabric_init() != 0) return 0;
+    if (!g_cf.jit_slab_cur) g_cf.jit_slab_cur = g_cf.jit_buf;
+    uint8_t *slot_buf = g_cf.jit_slab_cur;
+    uint32_t saved_flags = g_cf.cli_flags;
+    int saved_lib = g_cf.lib_mode;
+    uint32_t saved_data0 = g_cf.data_base;
+    jmp_buf saved_jmp;
+    memcpy(&saved_jmp, &g_cf.err_jmpbuf, sizeof(jmp_buf));
+
+    if (setjmp(g_cf.err_jmpbuf) != 0) {
+        g_cf.cli_flags = saved_flags;
+        g_cf.lib_mode = saved_lib;
+        g_cf.data_base = saved_data0;
+        memcpy(&g_cf.err_jmpbuf, &saved_jmp, sizeof(jmp_buf));
+        return 0;
+    }
+
+    g_cf.jit_buf = slot_buf;
+    g_cf.jit_len = 0;
+    g_cf.jit_unit_data = NULL;
+    g_cf.lib_mode = 1;
+    g_cf.data_base = 0;
+    g_cf.cli_flags &= ~(CLI_VERILOG | CLI_BARE_METAL | CLI_HOSTED |
+                        CLI_EMIT_ONLY | CLI_GPU_DUMP | CLI_GC_FUNCTIONS);
+
+    python_set_jit_mode(1);
+    cf_frontend_compile(CF_LANG_PYTHON, src, "<py-autojit>");
+    cf_fabric_flush_icache(slot_buf, g_cf.jit_len);
+
+    char sym[160];
+    snprintf(sym, sizeof(sym), "__cf_py_%s", fn_name);
+    int64_t addr = 0;
+    for (uint32_t c = 0; c < g_cf.core_count; c++) {
+        const IPCore *core = &g_cf.cores[c];
+        if (!core->is_defined || core->jit_offset == UINT32_MAX) continue;
+        if (!strcmp(core->name, sym)) {
+            addr = (int64_t)(uintptr_t)(slot_buf + core->jit_offset);
+            if (out_arity) *out_arity = (int)core->num_params;
+            break;
+        }
+    }
+    if (addr) {
+        uint32_t adv = (g_cf.jit_len + 15u) & ~15u;
+        g_cf.jit_slab_cur = slot_buf + adv;
+    }
+
+    g_cf.cli_flags = saved_flags;
+    g_cf.lib_mode = saved_lib;
+    g_cf.data_base = saved_data0;
+    memcpy(&g_cf.err_jmpbuf, &saved_jmp, sizeof(jmp_buf));
+    return addr;
+}
+#endif
 #endif
 
 static enum {
@@ -2775,6 +2838,30 @@ int main(int argc, char **argv) {
             g_py_test_mode = 1;
             continue;
         }
+        if (!strcmp(a, "--py-hybrid")) {
+            g_py_hybrid_mode = 1;
+            continue;
+        }
+        if (!strcmp(a, "--py-jit-all")) {
+            g_py_jit_all = 1;
+            continue;
+        }
+        if (!strcmp(a, "--py-jit-stats")) {
+            g_py_jit_stats = 1;
+            continue;
+        }
+        if (!strcmp(a, "--py-site-packages") || !strncmp(a, "--py-site-packages=", 19)) {
+            const char *value = a[18] == '=' ? a + 19 : (i + 1 < argc ? argv[++i] : "");
+            if (!*value) cf_die(0, "--py-site-packages requires a directory");
+            g_py_site_packages = value;
+            continue;
+        }
+        if (!strcmp(a, "--py-jit-threshold") || !strncmp(a, "--py-jit-threshold=", 19)) {
+            const char *value = a[18] == '=' ? a + 19 : (i + 1 < argc ? argv[++i] : "");
+            if (!*value) cf_die(0, "--py-jit-threshold requires an integer");
+            g_py_jit_threshold = atoi(value);
+            continue;
+        }
 #endif
         CfFrontendOption frontend_option = cf_frontend_option(argc, argv, &i);
         if (frontend_option == CF_FRONTEND_EXIT) {
@@ -3713,6 +3800,25 @@ int main(int argc, char **argv) {
         print_usage();
         return 1;
     }
+
+#if CF_FRONTEND_PYTHON
+    if (g_py_hybrid_mode) {
+        if (cf_fabric_init() != 0)
+            cf_die(0, "failed to initialize JIT fabric for hybrid Python");
+        if (cfrt_py_init(NULL, g_py_site_packages) != 0)
+            return 1;
+        if (cfrt_py_install_autojit(cfabric_py_jit_compile_cb, g_py_jit_threshold,
+                                    g_py_jit_all, g_py_jit_stats) != 0) {
+            cfrt_py_finalize();
+            return 1;
+        }
+        int py_argc = (prog_arg_start < argc) ? (argc - prog_arg_start) : 0;
+        const char **py_argv = (prog_arg_start < argc) ? (const char **)(argv + prog_arg_start) : NULL;
+        int rc = cfrt_py_exec_file(input_arg, py_argc, py_argv);
+        cfrt_py_finalize();
+        return rc == 0 ? 0 : 1;
+    }
+#endif
 
 #ifdef CF_HOSTED_POSIX
     /* The TS program and its catalog runtime are linked as separate objects.

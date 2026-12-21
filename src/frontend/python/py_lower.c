@@ -610,7 +610,7 @@ static void setup_core(unsigned core_id, const char *name, size_t arity, bool is
     cf_reset_core(core);
     snprintf(core->name, sizeof(core->name), "%s", name);
     core->is_defined = true;
-    core->is_static = !is_main;
+    core->is_static = !is_main && !g_cf.lib_mode;
     core->ret_type = (CType){.base = is_main ? TY_I32 : TY_I64};
     core->num_params = (uint8_t)arity;
     core->param_offset = cf_reserve_param_types((uint8_t)arity);
