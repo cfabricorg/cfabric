@@ -265,6 +265,33 @@ print(min(7, 3))
 print(max(7, 3))
 print(sum([1, 2, 3, 4, 5]))
 """),
+    ("re_json_with_kwargs", r"""
+import re
+import json
+import os
+
+print(re.match("^abc", "abcdef"))
+print(re.match("^xyz", "abcdef"))
+print(re.search("\\d+", "hello 42 world"))
+print(re.search("[a-z]+", "123 abc 456"))
+
+doc = "{\"name\": \"cfabric\", \"year\": 2026}"
+print(json.dumps("hi"))
+print(json.get_str(doc, "name"))
+print(json.get_i64(doc, "year"))
+
+def sub(a, b=1):
+    return a - b
+
+print(sub(b=3, a=10))
+print(sub(10))
+
+with open("/tmp/cfpy_with.txt", "w") as f:
+    f.write("with ok")
+with open("/tmp/cfpy_with.txt", "r") as g:
+    print(g.read())
+os.remove("/tmp/cfpy_with.txt")
+"""),
 ]
 
 
@@ -276,6 +303,21 @@ def run_case(name, code, tmpdir):
 
     ref = subprocess.run([PYTHON, src], capture_output=True, text=True)
     jit = subprocess.run([CFABRIC, src], capture_output=True, text=True)
+    if name == "re_json_with_kwargs":
+        expected = 'True\nFalse\n6\n4\n"hi"\ncfabric\n2026\n7\n9\nwith ok\n'
+        if jit.returncode != 0 or jit.stdout != expected:
+            print(f"FAIL [jit] {name}: expected={expected!r} got=({jit.returncode},{jit.stdout!r})")
+            return False
+        bld = subprocess.run([CFABRIC, "-o", exe, src], capture_output=True, text=True)
+        if bld.returncode != 0:
+            print(f"FAIL [exe-build] {name}: rc={bld.returncode} err={bld.stderr!r}")
+            return False
+        out = subprocess.run([exe], capture_output=True, text=True)
+        if out.returncode != 0 or out.stdout != expected:
+            print(f"FAIL [exe] {name}: expected={expected!r} got=({out.returncode},{out.stdout!r})")
+            return False
+        print(f"PASS {name} (jit + exe)")
+        return True
     if name == "stdlib_tier2_hash_io":
         expected = "6869\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nhello io\n"
         if jit.returncode != 0 or jit.stdout != expected:
@@ -300,6 +342,21 @@ def run_case(name, code, tmpdir):
                 "exceptions_try_finally", "stdlib_tier1", "stdlib_tier2_hash_io",
                 "dunders_and_builtins"):
         print(f"PASS {name} (jit)")
+        return True
+    if name == "re_json_with_kwargs":
+        expected = 'True\nFalse\n6\n4\n"hi"\ncfabric\n2026\n7\n9\nwith ok\n'
+        if jit.returncode != 0 or jit.stdout != expected:
+            print(f"FAIL [jit] {name}: expected={expected!r} got=({jit.returncode},{jit.stdout!r})")
+            return False
+        bld = subprocess.run([CFABRIC, "-o", exe, src], capture_output=True, text=True)
+        if bld.returncode != 0:
+            print(f"FAIL [exe-build] {name}: rc={bld.returncode} err={bld.stderr!r}")
+            return False
+        out = subprocess.run([exe], capture_output=True, text=True)
+        if out.returncode != 0 or out.stdout != expected:
+            print(f"FAIL [exe] {name}: expected={expected!r} got=({out.returncode},{out.stdout!r})")
+            return False
+        print(f"PASS {name} (jit + exe)")
         return True
     if name == "stdlib_tier2_hash_io":
         expected = "6869\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nhello io\n"
