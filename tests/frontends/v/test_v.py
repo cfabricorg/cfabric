@@ -2567,6 +2567,17 @@ fn main() {
 
 
 def test_array_fields():
+    run(CFABRIC, "--lang=v", "-e", """
+fn main() {
+    entries := [['a']]
+    selected := 0
+    text := if selected >= 0 {
+        entry := entries[selected]
+        [if selected == 0 { entry[0] } else { '' }, entry[0]].join(' | ')
+    } else { '' }
+    assert text == 'a | a'
+}
+""")
     source = EXAMPLES / "array_fields_test.v"
     fixed = EXAMPLES / "fixed_arrays_test.v"
     buffers = EXAMPLES / "mutable_arrays_test.v"

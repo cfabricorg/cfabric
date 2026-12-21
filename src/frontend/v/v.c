@@ -8310,8 +8310,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
            (!receiving && kind(p) == V_OR_BLOCK) || (kind(p) == '?' && option_type(value.type)) ||
            (kind(p) == '!' && result_type(value.type))) {
         if (word_token(token(p)) && peek(p) == ':') break;
-        /* An empty pair of brackets starts a typed array expression. */
-        if (kind(p) == '[' && peek(p) == ']') break;
+        /* A new line starts an array expression, as does an empty pair of brackets. */
+        if (kind(p) == '[' && (p->lex.newline_before || peek(p) == ']')) break;
         if (kind(p) == '(' && enum_type(value.type)) break;
         if (kind(p) == '(' && !callback_type(value.type) &&
             (p->lex.newline_before || parenthesized_index_update(p, false))) break;
