@@ -10,6 +10,10 @@ typedef int64_t (*CfRtPyJitFn)(const char *src, const char *fn_name,
  * and initializes an embedded CPython interpreter. Returns 0 on success. */
 int cfrt_py_init(const char *libpython_path, const char *site_packages_dir);
 
+/* Optional production controls (call before cfrt_py_install_autojit). */
+void cfrt_py_set_allowlist(const char *csv);
+void cfrt_py_set_stats_json(int enable);
+
 /* Installs the CFabric auto-JIT import/call hook into the embedded interpreter.
  * `jit_fn` compiles an eligible Python function source string directly to
  * native machine code and returns its executable address (or 0 to fall back). */

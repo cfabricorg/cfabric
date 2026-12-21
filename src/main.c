@@ -501,6 +501,9 @@ static int g_py_hybrid_mode = 0;
 static int g_py_jit_threshold = 10;
 static int g_py_jit_all = 0;
 static int g_py_jit_stats = 0;
+static int g_py_jit_stats_json = 0;
+static const char *g_py_jit_allowlist = NULL;
+static int g_py_build_ext = 0;
 static const char *g_py_site_packages = NULL;
 
 #if CF_FRONTEND_PYTHON
@@ -566,6 +569,216 @@ static int64_t cfabric_py_jit_compile_cb(const char *src, const char *fn_name,
     g_cf.data_base = saved_data0;
     memcpy(&g_cf.err_jmpbuf, &saved_jmp, sizeof(jmp_buf));
     return addr;
+}
+
+static void py_ext_mod_name(const char *path, char *out, size_t cap) {
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    size_t n = strlen(base);
+    if (n > 3 && !strcmp(base + n - 3, ".py")) n -= 3;
+    else if (n > 3 && !strcmp(base + n - 3, ".so")) n -= 3;
+    else if (n > 6 && !strcmp(base + n - 6, ".dylib")) n -= 6;
+    const char *dot = memchr(base, '.', n);
+    if (dot) n = (size_t)(dot - base);
+    if (n >= cap) n = cap - 1;
+    for (size_t i = 0; i < n; i++) {
+        char c = base[i];
+        out[i] = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_') ? c : '_';
+    }
+    out[n] = '\0';
+    if (!out[0]) snprintf(out, cap, "cf_ext");
+}
+
+static int write_standalone_object(const char *path);
+
+static char *py_ext_read_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 0) { fclose(f); return NULL; }
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); return NULL; }
+    size_t nr = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[nr] = '\0';
+    return buf;
+}
+
+static int cfabric_py_build_ext(const char *input_path, const char *out_path) {
+    char mod_name[128];
+    py_ext_mod_name(out_path ? out_path : input_path, mod_name, sizeof(mod_name));
+    char final_out[PATH_MAX];
+    if (out_path && out_path[0]) snprintf(final_out, sizeof(final_out), "%s", out_path);
+    else snprintf(final_out, sizeof(final_out), "%s.so", mod_name);
+
+    char *src = py_ext_read_file(input_path);
+    if (!src) {
+        fprintf(stderr, "cfabric: cannot read '%s'\n", input_path);
+        return 1;
+    }
+
+    if (cf_fabric_init() != 0) {
+        free(src);
+        fprintf(stderr, "cfabric: failed to initialize codegen fabric\n");
+        return 1;
+    }
+    g_cf.lib_mode = 1;
+    g_cf.cli_flags |= CLI_HOSTED;
+    g_cf.cli_flags &= ~(CLI_VERILOG | CLI_BARE_METAL | CLI_EMIT_ONLY | CLI_GPU_DUMP);
+    python_set_jit_mode(0);
+    cf_frontend_compile(CF_LANG_PYTHON, src, input_path);
+    free(src);
+
+    char td_tmpl[] = "/tmp/cf_pyext_XXXXXX";
+    char *td = mkdtemp(td_tmpl);
+    if (!td) {
+        fprintf(stderr, "cfabric: mkdtemp failed\n");
+        return 1;
+    }
+    char obj_path[PATH_MAX], shim_path[PATH_MAX];
+    snprintf(obj_path, sizeof(obj_path), "%s/mod.o", td);
+    snprintf(shim_path, sizeof(shim_path), "%s/shim.c", td);
+
+    if (write_standalone_object(obj_path) != 0) {
+        fprintf(stderr, "cfabric: failed to emit object '%s'\n", obj_path);
+        unlink(obj_path);
+        rmdir(td);
+        return 1;
+    }
+
+    FILE *fp = fopen(shim_path, "w");
+    if (!fp) {
+        fprintf(stderr, "cfabric: failed to write shim '%s'\n", shim_path);
+        unlink(obj_path);
+        rmdir(td);
+        return 1;
+    }
+
+    fprintf(fp,
+        "#include <stdint.h>\n"
+        "#include <stddef.h>\n"
+        "typedef struct { intptr_t ob_refcnt; void *ob_type; } PyObj;\n"
+        "typedef PyObj *(*PyCFunction)(PyObj *, PyObj *const *, intptr_t);\n"
+        "typedef struct { const char *ml_name; void *ml_meth; int ml_flags; const char *ml_doc; } PyMethodDef;\n"
+        "typedef struct {\n"
+        "    intptr_t ob_refcnt; void *ob_type; void *m_init; intptr_t m_index; PyObj *m_copy;\n"
+        "} PyModuleDef_Base;\n"
+        "typedef struct {\n"
+        "    PyModuleDef_Base m_base; const char *m_name; const char *m_doc; intptr_t m_size;\n"
+        "    PyMethodDef *m_methods; void *m_slots; void *m_traverse; void *m_clear; void *m_free;\n"
+        "} PyModuleDef;\n"
+        "#define METH_FASTCALL 0x0080\n"
+        "extern void *PyLong_Type;\n"
+        "extern void *PyFloat_Type;\n"
+        "extern void *PyExc_TypeError;\n"
+        "extern void *PyExc_OverflowError;\n"
+        "extern long long PyLong_AsLongLong(PyObj *);\n"
+        "extern PyObj *PyLong_FromLongLong(long long);\n"
+        "extern double PyFloat_AsDouble(PyObj *);\n"
+        "extern PyObj *PyFloat_FromDouble(double);\n"
+        "extern PyObj *PyErr_Occurred(void);\n"
+        "extern void PyErr_SetString(void *, const char *);\n"
+        "extern PyObj *PyModule_Create2(PyModuleDef *, int);\n"
+        "static int _cf_i64(PyObj *o, int64_t *out) {\n"
+        "    if (o->ob_type != &PyLong_Type) { PyErr_SetString(PyExc_TypeError, \"expected int\"); return 0; }\n"
+        "    long long v = PyLong_AsLongLong(o);\n"
+        "    if (v == -1 && PyErr_Occurred()) return 0;\n"
+        "    *out = (int64_t)v;\n"
+        "    return 1;\n"
+        "}\n"
+        "static int _cf_f64(PyObj *o, double *out) {\n"
+        "    if (o->ob_type == &PyFloat_Type) { *out = PyFloat_AsDouble(o); return 1; }\n"
+        "    if (o->ob_type == &PyLong_Type) {\n"
+        "        long long v = PyLong_AsLongLong(o);\n"
+        "        if (v == -1 && PyErr_Occurred()) return 0;\n"
+        "        *out = (double)v; return 1;\n"
+        "    }\n"
+        "    PyErr_SetString(PyExc_TypeError, \"expected float or int\");\n"
+        "    return 0;\n"
+        "}\n");
+
+    const char *exported[128];
+    int nexp = 0;
+    for (uint32_t c = 0; c < g_cf.core_count && nexp < 128; c++) {
+        const IPCore *core = &g_cf.cores[c];
+        if (!core->is_defined) continue;
+        if (strncmp(core->name, "__cf_py_", 8) != 0) continue;
+        const char *fn = core->name + 8;
+        if (!fn[0] || fn[0] == '_' || !strcmp(fn, "main")) continue;
+        if (core->num_params > 6) continue;
+        int ret_fp = (core->ret_type.base == TY_F64);
+        fprintf(fp, "extern %s %s(", ret_fp ? "double" : "int64_t", core->name);
+        if (core->num_params == 0) fprintf(fp, "void");
+        for (uint32_t p = 0; p < core->num_params; p++) {
+            fprintf(fp, "%s%s", p ? ", " : "", core->slots[p].is_fp ? "double" : "int64_t");
+        }
+        fprintf(fp, ");\n");
+        fprintf(fp, "static PyObj *_cfw_%s(PyObj *self, PyObj *const *args, intptr_t nargs) {\n"
+                    "    (void)self;\n"
+                    "    if (nargs != %u) { PyErr_SetString(PyExc_TypeError, \"wrong argument count\"); return NULL; }\n",
+                fn, (unsigned)core->num_params);
+        for (uint32_t p = 0; p < core->num_params; p++) {
+            if (core->slots[p].is_fp)
+                fprintf(fp, "    double a%u = 0.0; if (!_cf_f64(args[%u], &a%u)) return NULL;\n", p, p, p);
+            else
+                fprintf(fp, "    int64_t a%u = 0; if (!_cf_i64(args[%u], &a%u)) return NULL;\n", p, p, p);
+        }
+        fprintf(fp, "    %s r = %s(", ret_fp ? "double" : "int64_t", core->name);
+        for (uint32_t p = 0; p < core->num_params; p++) fprintf(fp, "%sa%u", p ? ", " : "", p);
+        fprintf(fp, ");\n");
+        if (ret_fp) fprintf(fp, "    return PyFloat_FromDouble(r);\n}\n");
+        else fprintf(fp, "    return PyLong_FromLongLong((long long)r);\n}\n");
+        exported[nexp++] = fn;
+    }
+
+    fprintf(fp, "static PyMethodDef _cf_methods[] = {\n");
+    for (int i = 0; i < nexp; i++) {
+        fprintf(fp, "    {\"%s\", (void *)_cfw_%s, METH_FASTCALL, \"CFabric AOT native function\"},\n",
+                exported[i], exported[i]);
+    }
+    fprintf(fp,
+        "    {NULL, NULL, 0, NULL}\n"
+        "};\n"
+        "static PyModuleDef _cf_module = {\n"
+        "    { 1, NULL, NULL, 0, NULL }, \"%s\", \"CFabric AOT Python extension\", -1, _cf_methods,\n"
+        "    NULL, NULL, NULL, NULL\n"
+        "};\n"
+        "PyObj *PyInit_%s(void) { return PyModule_Create2(&_cf_module, 1013); }\n",
+        mod_name, mod_name);
+    fclose(fp);
+
+    if (nexp == 0) {
+        fprintf(stderr, "cfabric: --py-build-ext: no exportable pure scalar functions found in '%s'\n", input_path);
+        unlink(shim_path);
+        unlink(obj_path);
+        rmdir(td);
+        return 1;
+    }
+
+    char cmd[PATH_MAX * 3 + 256];
+#ifdef __APPLE__
+    snprintf(cmd, sizeof(cmd),
+             "cc -O2 -shared -undefined dynamic_lookup -o \"%s\" \"%s\" \"%s\"",
+             final_out, shim_path, obj_path);
+#else
+    snprintf(cmd, sizeof(cmd),
+             "cc -O2 -shared -fPIC -o \"%s\" \"%s\" \"%s\"",
+             final_out, shim_path, obj_path);
+#endif
+    int rc = system(cmd);
+    unlink(shim_path);
+    unlink(obj_path);
+    rmdir(td);
+    if (rc != 0) {
+        fprintf(stderr, "cfabric: --py-build-ext link failed (rc=%d)\n", rc);
+        return 1;
+    }
+    fprintf(stderr, "[cfabric py-ext] built %s (%d native function%s)\n",
+            final_out, nexp, nexp == 1 ? "" : "s");
+    return 0;
 }
 #endif
 #endif
@@ -2865,6 +3078,21 @@ int main(int argc, char **argv) {
             g_py_jit_stats = 1;
             continue;
         }
+        if (!strcmp(a, "--py-jit-stats-json")) {
+            g_py_jit_stats = 1;
+            g_py_jit_stats_json = 1;
+            continue;
+        }
+        if (!strcmp(a, "--py-jit-allowlist") || !strncmp(a, "--py-jit-allowlist=", 19)) {
+            const char *value = a[18] == '=' ? a + 19 : (i + 1 < argc ? argv[++i] : "");
+            if (!*value) cf_die(0, "--py-jit-allowlist requires a comma-separated module list");
+            g_py_jit_allowlist = value;
+            continue;
+        }
+        if (!strcmp(a, "--py-build-ext")) {
+            g_py_build_ext = 1;
+            continue;
+        }
         if (!strcmp(a, "--py-site-packages") || !strncmp(a, "--py-site-packages=", 19)) {
             const char *value = a[18] == '=' ? a + 19 : (i + 1 < argc ? argv[++i] : "");
             if (!*value) cf_die(0, "--py-site-packages requires a directory");
@@ -3817,15 +4045,24 @@ int main(int argc, char **argv) {
     }
 
 #if CF_FRONTEND_PYTHON
+    if (g_py_build_ext) {
+        return cfabric_py_build_ext(input_arg, out_path);
+    }
     if (g_py_hybrid_mode) {
-        if (cf_fabric_init() != 0)
+        const char *env_jit = getenv("CFABRIC_PY_JIT");
+        int jit_enabled = !(env_jit && strcmp(env_jit, "0") == 0);
+        if (jit_enabled && cf_fabric_init() != 0)
             cf_die(0, "failed to initialize JIT fabric for hybrid Python");
         if (cfrt_py_init(NULL, g_py_site_packages) != 0)
             return 1;
-        if (cfrt_py_install_autojit(cfabric_py_jit_compile_cb, g_py_jit_threshold,
-                                    g_py_jit_all, g_py_jit_stats) != 0) {
-            cfrt_py_finalize();
-            return 1;
+        if (jit_enabled) {
+            cfrt_py_set_allowlist(g_py_jit_allowlist);
+            cfrt_py_set_stats_json(g_py_jit_stats_json);
+            if (cfrt_py_install_autojit(cfabric_py_jit_compile_cb, g_py_jit_threshold,
+                                        g_py_jit_all, g_py_jit_stats) != 0) {
+                cfrt_py_finalize();
+                return 1;
+            }
         }
         int py_argc = (prog_arg_start < argc) ? (argc - prog_arg_start) : 0;
         const char **py_argv = (prog_arg_start < argc) ? (const char **)(argv + prog_arg_start) : NULL;

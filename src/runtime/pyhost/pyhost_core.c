@@ -48,9 +48,26 @@ static FnPyInitializeEx s_Py_InitializeEx = NULL;
 static FnPyRunSimpleString s_PyRun_SimpleString = NULL;
 static FnPyFinalizeEx s_Py_FinalizeEx = NULL;
 static int s_show_stats = 0;
+static int s_stats_json = 0;
+static int s_autojit_installed = 0;
+static const char *s_allowlist = NULL;
+static uint64_t s_overflow_fallbacks = 0;
+
+void cfrt_py_set_allowlist(const char *csv) {
+    s_allowlist = (csv && csv[0]) ? csv : NULL;
+}
+
+void cfrt_py_set_stats_json(int enable) {
+    s_stats_json = enable ? 1 : 0;
+}
+
+static uint64_t cfrt_py_get_overflow_fallbacks(void) {
+    return s_overflow_fallbacks;
+}
 
 /* Optional fastcall trampoline symbols (zero ctypes/libffi per call) */
 static int s_fastcall_ok = 0;
+static int s_unicode_ok = 0;
 static FnPyCFunctionNewEx s_PyCFunction_NewEx = NULL;
 static FnPyCapsuleNew s_PyCapsule_New = NULL;
 static FnPyCapsuleGetPointer s_PyCapsule_GetPointer = NULL;
@@ -108,6 +125,7 @@ static inline int cf_read_i64(CfPyObj *o, int64_t *out) {
     long long v = s_PyLong_AsLongLong(o);
     if (v == -1 && s_PyErr_Occurred && s_PyErr_Occurred()) {
         if (s_PyErr_Clear) s_PyErr_Clear();
+        s_overflow_fallbacks++;
         return 0;
     }
     *out = (int64_t)v;
@@ -124,12 +142,69 @@ static int cf_read_f64(CfPyObj *o, double *out) {
         long long v = s_PyLong_AsLongLong(o);
         if (v == -1 && s_PyErr_Occurred && s_PyErr_Occurred()) {
             if (s_PyErr_Clear) s_PyErr_Clear();
+            s_overflow_fallbacks++;
             return 0;
         }
         *out = (double)v;
         return 1;
     }
     return 0;
+}
+
+/* Borrowed UTF-8 pointer valid ONLY for the duration of the trampoline call frame. */
+static inline const char *cf_read_cstr(CfPyObj *o) {
+    if (!s_unicode_ok || !o || o->ob_type != s_PyUnicode_Type) return NULL;
+    const char *s = s_PyUnicode_AsUTF8(o);
+    if (!s) {
+        if (s_PyErr_Occurred && s_PyErr_Occurred() && s_PyErr_Clear) s_PyErr_Clear();
+        return NULL;
+    }
+    return s;
+}
+
+static CfPyObj *cf_str_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, intptr_t nargs) {
+    CfFastFn *f = (CfFastFn *)s_PyCapsule_GetPointer(self, "cfabric.fastfn");
+    if (!f || nargs != f->arity)
+        return f ? cf_fastcall_fallback(f, args, nargs) : NULL;
+    if (f->arity == 1) {
+        const char *s0 = cf_read_cstr(args[0]);
+        if (!s0) return cf_fastcall_fallback(f, args, nargs);
+        if (f->ret_fp) {
+            const char *res = ((const char *(*)(const char *))(uintptr_t)f->addr)(s0);
+            return res ? s_PyUnicode_FromString(res) : cf_fastcall_fallback(f, args, nargs);
+        }
+        int64_t r = ((int64_t (*)(const char *))(uintptr_t)f->addr)(s0);
+        if (f->has_raise_guard && r == CF_PY_RAISE_SENTINEL)
+            return cf_fastcall_fallback(f, args, nargs);
+        return s_PyLong_FromLongLong((long long)r);
+    }
+    return cf_fastcall_fallback(f, args, nargs);
+}
+
+static CfPyObj *cfrt_py_make_str_fastcall(int64_t addr, int arity, int ret_str,
+                                          const char *name, CfPyObj *orig_fn) {
+    if (!s_fastcall_ok || !s_unicode_ok || !addr || !orig_fn || arity != 1) return NULL;
+    CfFastFn *f = (CfFastFn *)calloc(1, sizeof(*f));
+    if (!f) return NULL;
+    f->addr = (void *)(uintptr_t)addr;
+    f->arity = arity;
+    f->ret_fp = ret_str ? 1 : 0;
+    snprintf(f->name, sizeof(f->name), "%s", name ? name : "cf_sfn");
+    f->def.ml_name = f->name;
+    f->def.ml_meth = (void *)(uintptr_t)cf_str_fastcall_trampoline;
+    f->def.ml_flags = CF_PY_METH_FASTCALL;
+    f->def.ml_doc = "CFabric native JIT string function";
+    s_Py_IncRef(orig_fn);
+    f->orig_fn = orig_fn;
+    CfPyObj *cap = s_PyCapsule_New(f, "cfabric.fastfn", cf_fastfn_dtor);
+    if (!cap) {
+        s_Py_DecRef(orig_fn);
+        free(f);
+        return NULL;
+    }
+    CfPyObj *cfunc = s_PyCFunction_NewEx(&f->def, cap, NULL);
+    s_Py_DecRef(cap);
+    return cfunc;
 }
 
 static CfPyObj *cf_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, intptr_t nargs) {
@@ -366,6 +441,15 @@ int cfrt_py_init(const char *libpython_path, const char *site_packages_dir) {
         if (tl) s_Py_DecRef(tl);
         if (tf) s_Py_DecRef(tf);
     }
+    if (s_fastcall_ok && s_PyUnicode_AsUTF8 && s_PyUnicode_FromString && s_PyUnicode_Type) {
+        CfPyObj *ts = s_PyUnicode_FromString("cf");
+        if (ts && ts->ob_type == s_PyUnicode_Type) {
+            const char *chk = s_PyUnicode_AsUTF8(ts);
+            if (chk && chk[0] == 'c' && chk[1] == 'f' && chk[2] == '\0')
+                s_unicode_ok = 1;
+        }
+        if (ts) s_Py_DecRef(ts);
+    }
 
     if (site_packages_dir && site_packages_dir[0]) {
         char buf[2048];
@@ -403,18 +487,27 @@ int cfrt_py_init(const char *libpython_path, const char *site_packages_dir) {
 int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int show_stats) {
     if (!s_PyRun_SimpleString) return -1;
     s_show_stats = show_stats;
-    char script[24576];
+    s_autojit_installed = 1;
+    char script[32768];
     uintptr_t ptr = (uintptr_t)jit_fn;
     uintptr_t fc_ptr = s_fastcall_ok ? (uintptr_t)cfrt_py_make_fastcall : 0u;
+    uintptr_t str_fc_ptr = (s_fastcall_ok && s_unicode_ok) ? (uintptr_t)cfrt_py_make_str_fastcall : 0u;
+    uintptr_t ovf_ptr = (uintptr_t)cfrt_py_get_overflow_fallbacks;
+    const char *allow_csv = s_allowlist ? s_allowlist : "";
     int sn = snprintf(script, sizeof(script),
-        "import ast, builtins, ctypes, inspect, sys, time, types\n"
+        "import ast, builtins, ctypes, inspect, json, sys, time, types\n"
         "_cf_jit_cb = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_int))(%llu)\n"
         "_cf_fc_cb = ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.c_int64, ctypes.c_int, ctypes.c_uint32, ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.py_object)(%llu) if %d else None\n"
+        "_cf_str_fc_cb = ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.c_int64, ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.py_object)(%llu) if %d else None\n"
+        "_cf_ovf_cb = ctypes.CFUNCTYPE(ctypes.c_uint64)(%llu)\n"
         "_cf_threshold = %d\n"
         "_cf_scan_all = %s\n"
+        "_cf_stats_json = %s\n"
+        "_cf_allowlist = set(s.strip() for s in \"%s\".split(',') if s.strip())\n"
+        "_cf_denylist = ('hashlib', 'hmac', 'secrets', 'ssl', 'cryptography', 'decimal')\n"
         "_cf_native_ids = set()\n"
         "_cf_orig_fns = {}\n"
-        "_cf_stats = {'eligible': 0, 'compiled': 0, 'skipped': 0, 'fallback': 0, 'compile_ms': 0.0, 'fns': [], 'fallback_fns': [], 'reasons': {}}\n"
+        "_cf_stats = {'eligible': 0, 'compiled': 0, 'hot_promoted': 0, 'skipped': 0, 'fallback': 0, 'overflow_fallbacks': 0, 'compile_ms': 0.0, 'fns': [], 'fallback_fns': [], 'reasons': {}}\n"
         "def _cf_skip(reason):\n"
         "    _cf_stats['skipped'] += 1\n"
         "    r = _cf_stats['reasons']\n"
@@ -667,31 +760,98 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "    return _native_wrapper\n"
         "def _cf_is_native(obj):\n"
         "    return id(obj) in _cf_native_ids or (type(obj) is types.FunctionType and bool(getattr(obj, '__cfabric_native__', False)))\n"
+        "def _cf_mod_allowed(mname, mfile, force=False):\n"
+        "    top = (mname or '').split('.')[0]\n"
+        "    if top in _cf_denylist:\n"
+        "        return False\n"
+        "    if _cf_allowlist:\n"
+        "        return any(mname == p or (mname or '').startswith(p + '.') for p in _cf_allowlist)\n"
+        "    if not force and not _cf_scan_all and ('site-packages' in (mfile or '') or '/lib/python' in (mfile or '') or 'Cellar/python' in (mfile or '')):\n"
+        "        return False\n"
+        "    return True\n"
         "def _cf_jit_module(mod, force=False, allow_trivial=False):\n"
         "    if not isinstance(mod, types.ModuleType):\n"
         "        return\n"
         "    mdict = mod.__dict__\n"
-        "    mname = (mdict.get('__name__') or '').split('.')[0]\n"
-        "    if mname in ('hashlib', 'hmac', 'secrets', 'ssl', 'cryptography', 'decimal'):\n"
-        "        return\n"
+        "    mname = mdict.get('__name__', '') or ''\n"
         "    mfile = mdict.get('__file__', '') or ''\n"
-        "    if not force and not _cf_scan_all and ('site-packages' in mfile or '/lib/python' in mfile or 'Cellar/python' in mfile):\n"
+        "    if not _cf_mod_allowed(mname, mfile, force=force):\n"
         "        return\n"
         "    for k, v in list(mdict.items()):\n"
         "        if k.startswith('_'):\n"
         "            continue\n"
         "        if type(v) is not types.FunctionType:\n"
         "            continue\n"
-        "        if getattr(v, '__module__', None) != mdict.get('__name__'):\n"
+        "        if getattr(v, '__module__', None) != mname:\n"
         "            continue\n"
         "        if _cf_is_native(v):\n"
         "            continue\n"
         "        w = _cf_jit_compile(v, allow_trivial=allow_trivial)\n"
         "        if w is not None:\n"
         "            mdict[k] = w\n"
+        "_cf_hot_counts = {}\n"
+        "_cf_seen_codes = set()\n"
+        "_cf_mon_tid = None\n"
+        "def _cf_on_py_start(code, _offset):\n"
+        "    if code in _cf_seen_codes:\n"
+        "        return sys.monitoring.DISABLE\n"
+        "    c = _cf_hot_counts.get(code, 0) + 1\n"
+        "    if c < _cf_threshold:\n"
+        "        _cf_hot_counts[code] = c\n"
+        "        return None\n"
+        "    _cf_seen_codes.add(code)\n"
+        "    _cf_hot_counts.pop(code, None)\n"
+        "    cfile = code.co_filename\n"
+        "    for _m in list(sys.modules.values()):\n"
+        "        if not isinstance(_m, types.ModuleType):\n"
+        "            continue\n"
+        "        _md = _m.__dict__\n"
+        "        if (_md.get('__file__', '') or '') != cfile:\n"
+        "            continue\n"
+        "        if not _cf_mod_allowed(_md.get('__name__', '') or '', cfile, force=False):\n"
+        "            break\n"
+        "        for _k, _v in list(_md.items()):\n"
+        "            if type(_v) is types.FunctionType and _v.__code__ is code and not _cf_is_native(_v):\n"
+        "                _w = _cf_jit_compile(_v)\n"
+        "                if _w is not None:\n"
+        "                    _md[_k] = _w\n"
+        "                    _cf_stats['hot_promoted'] += 1\n"
+        "                break\n"
+        "        break\n"
+        "    return sys.monitoring.DISABLE\n"
+        "def _cf_stop_monitoring():\n"
+        "    global _cf_mon_tid\n"
+        "    if _cf_mon_tid is not None and hasattr(sys, 'monitoring'):\n"
+        "        try:\n"
+        "            sys.monitoring.set_events(_cf_mon_tid, 0)\n"
+        "            sys.monitoring.register_callback(_cf_mon_tid, sys.monitoring.events.PY_START, None)\n"
+        "            sys.monitoring.free_tool_id(_cf_mon_tid)\n"
+        "        except Exception:\n"
+        "            pass\n"
+        "        _cf_mon_tid = None\n"
+        "if _cf_threshold > 0 and hasattr(sys, 'monitoring'):\n"
+        "    for _tid in range(1, 6):\n"
+        "        try:\n"
+        "            if sys.monitoring.get_tool(_tid) is None:\n"
+        "                sys.monitoring.use_tool_id(_tid, 'cfabric_jit')\n"
+        "                sys.monitoring.register_callback(_tid, sys.monitoring.events.PY_START, _cf_on_py_start)\n"
+        "                sys.monitoring.set_events(_tid, sys.monitoring.events.PY_START)\n"
+        "                _cf_mon_tid = _tid\n"
+        "                break\n"
+        "        except Exception:\n"
+        "            continue\n"
         "def _cf_print_stats():\n"
         "    s = _cf_stats\n"
-        "    print(f\"[cfabric py-jit] eligible={s['eligible']} compiled={s['compiled']} skipped_dynamic={s['skipped']} fallback={s['fallback']} compile_total={s['compile_ms']:.3f}ms\", file=sys.stderr)\n"
+        "    s['overflow_fallbacks'] = int(_cf_ovf_cb())\n"
+        "    if _cf_stats_json:\n"
+        "        print(json.dumps({'eligible': s['eligible'], 'compiled': s['compiled'], 'hot_promoted': s['hot_promoted'], 'skipped_dynamic': s['skipped'], 'fallback': s['fallback'], 'overflow_fallbacks': s['overflow_fallbacks'], 'compile_ms': round(s['compile_ms'], 3), 'fns': s['fns'], 'fallback_fns': s['fallback_fns'], 'reasons': s['reasons']}), file=sys.stderr)\n"
+        "        return\n"
+        "    extra = ''\n"
+        "    if s['hot_promoted']:\n"
+        "        extra += f\" hot_promoted={s['hot_promoted']}\"\n"
+        "    if s['overflow_fallbacks']:\n"
+        "        extra += f\" overflow_fallbacks={s['overflow_fallbacks']}\"\n"
+        "    print(f\"[cfabric py-jit] eligible={s['eligible']} compiled={s['compiled']} skipped_dynamic={s['skipped']} fallback={s['fallback']}{extra} compile_total={s['compile_ms']:.3f}ms\", file=sys.stderr)\n"
         "    if s['fns']:\n"
         "        print(f\"[cfabric py-jit] native: {', '.join(s['fns'])}\", file=sys.stderr)\n"
         "    if s['fallback_fns']:\n"
@@ -703,14 +863,21 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "_cf_mod.jit_module = _cf_jit_module\n"
         "_cf_mod.jit_compile = _cf_jit_compile\n"
         "_cf_mod.is_native = _cf_is_native\n"
+        "_cf_mod.make_str_fastcall = _cf_str_fc_cb\n"
+        "_cf_mod.stop_monitoring = _cf_stop_monitoring\n"
         "_cf_mod.stats = _cf_stats\n"
         "_cf_mod.print_stats = _cf_print_stats\n"
         "sys.modules['_cfabric_native'] = _cf_mod\n",
         (unsigned long long)ptr,
         (unsigned long long)fc_ptr,
         s_fastcall_ok ? 1 : 0,
+        (unsigned long long)str_fc_ptr,
+        (s_fastcall_ok && s_unicode_ok) ? 1 : 0,
+        (unsigned long long)ovf_ptr,
         threshold,
-        scan_all ? "True" : "False");
+        scan_all ? "True" : "False",
+        s_stats_json ? "True" : "False",
+        allow_csv);
     if (sn < 0 || (size_t)sn >= sizeof(script)) {
         fprintf(stderr, "cfabric: pyhost: autojit bootstrap script truncated (%d bytes)\n", sn);
         return -1;
@@ -751,18 +918,19 @@ int cfrt_py_exec_file(const char *path, int argc, const char **argv) {
         "if _cf_dir not in sys.path:\n"
         "    sys.path.insert(0, _cf_dir)\n"
         "_cf_ns = runpy.run_path(sys.argv[0], run_name='__cfabric_import__')\n"
-        "import _cfabric_native as _cfn, types as _cft, sys as _cfs\n"
-        "_cf_main_mod = _cft.ModuleType('__cfabric_import__')\n"
-        "_cf_main_mod.__dict__.update(_cf_ns)\n"
-        "_cfn.jit_module(_cf_main_mod, force=True)\n"
-        "_cf_ns.update(_cf_main_mod.__dict__)\n"
-        "for _k, _v in list(_cf_ns.items()):\n"
-        "    if type(_v) is _cft.FunctionType and isinstance(_v.__globals__, dict):\n"
-        "        for _nk, _nv in _cf_main_mod.__dict__.items():\n"
-        "            if _cfn.is_native(_nv):\n"
-        "                _v.__globals__[_nk] = _nv\n"
-        "for _m in list(_cfs.modules.values()):\n"
-        "    _cfn.jit_module(_m)\n"
+        "if '_cfabric_native' in sys.modules:\n"
+        "    import _cfabric_native as _cfn, types as _cft, sys as _cfs\n"
+        "    _cf_main_mod = _cft.ModuleType('__cfabric_import__')\n"
+        "    _cf_main_mod.__dict__.update(_cf_ns)\n"
+        "    _cfn.jit_module(_cf_main_mod, force=True)\n"
+        "    _cf_ns.update(_cf_main_mod.__dict__)\n"
+        "    for _k, _v in list(_cf_ns.items()):\n"
+        "        if type(_v) is _cft.FunctionType and isinstance(_v.__globals__, dict):\n"
+        "            for _nk, _nv in _cf_main_mod.__dict__.items():\n"
+        "                if _cfn.is_native(_nv):\n"
+        "                    _v.__globals__[_nk] = _nv\n"
+        "    for _m in list(_cfs.modules.values()):\n"
+        "        _cfn.jit_module(_m)\n"
         "if 'cfabric_run' in _cf_ns:\n"
         "    _cf_ns['cfabric_run']()\n");
     int rc = s_PyRun_SimpleString(code);
@@ -771,10 +939,14 @@ int cfrt_py_exec_file(const char *path, int argc, const char **argv) {
 }
 
 void cfrt_py_finalize(void) {
-    if (s_show_stats && s_PyRun_SimpleString)
-        s_PyRun_SimpleString("import _cfabric_native as _cfn; _cfn.print_stats()");
+    if (s_autojit_installed && s_PyRun_SimpleString) {
+        s_PyRun_SimpleString("import _cfabric_native as _cfn; _cfn.stop_monitoring()");
+        if (s_show_stats)
+            s_PyRun_SimpleString("import _cfabric_native as _cfn; _cfn.print_stats()");
+    }
     if (s_Py_FinalizeEx)
         (void)s_Py_FinalizeEx();
+    s_autojit_installed = 0;
     s_py_lib = NULL;
     s_Py_InitializeEx = NULL;
     s_PyRun_SimpleString = NULL;
