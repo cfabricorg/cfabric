@@ -1244,6 +1244,82 @@ fn main() {
 """)
 
 
+def test_optional_calls_and_guards():
+    source = """
+@[params]
+struct Settings { step int = 2 }
+struct Box { n int }
+fn read(box ?&Box) int {
+    if b := box { return b.n }
+    return -1
+}
+fn add(x int, y ?int, z ?int, settings Settings) int {
+    return x + (y or { 0 }) + (z or { 0 }) + settings.step
+}
+fn push(mut xs ?[]int) int {
+    return if mut items := xs {
+        items << 4
+        items.len
+    } else { -1 }
+}
+fn bump[T](mut x ?T) {
+    if x != none {
+        if mut n := x { n++ }
+    }
+}
+fn first() !int { return error('first') }
+fn second(ok bool) !int {
+    if ok { return 7 }
+    return error('second')
+}
+fn either(ok bool) !int { return first() or { second(ok) } }
+fn main() {
+    f := add
+    assert add(1) == 3
+    assert f(1, step: 4) == 5
+    assert add(1, 2, step: 5) == 8
+    assert read() == -1
+    assert read(n: 3) == 3
+    mut xs := ?[]int([1, 2])
+    assert push(mut xs) == 3
+    assert xs or { []int{} } == [1, 2, 4]
+    xs = none
+    assert push(mut xs) == -1
+    mut n := ?int(41)
+    bump(mut n)
+    assert n or { 0 } == 42
+    assert either(true)! == 7
+    if _ := either(false) { assert false } else { assert err.msg() == 'second' }
+}
+"""
+    for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+        run(CFABRIC, "--lang=v", "-e", source, env=env)
+    missing = run(CFABRIC, "--lang=v", "-e", """
+@[params]
+struct Settings { step int }
+fn required(x ?int, n int, settings Settings) int { return n }
+fn main() { println(required(step: 3)) }
+""", check=False)
+    assert missing.returncode and "cannot omit a required argument" in missing.stderr, missing
+
+
+def test_nil_branch_types():
+    run(CFABRIC, "--lang=v", "-e", """
+type Callback = fn (int) int
+fn twice(x int) int { return x * 2 }
+fn choose(off bool) Callback { return if off { unsafe { nil } } else { twice } }
+fn main() {
+    mut p := unsafe { nil }
+    assert typeof(p).name == 'voidptr'
+    x := 1
+    p = voidptr(&x)
+    assert p != unsafe { nil }
+    assert choose(true) == unsafe { nil }
+    assert choose(false)(4) == 8
+}
+""")
+
+
 def test_option_literals():
     source = """
 struct Item {
@@ -6139,6 +6215,8 @@ def main():
     test_error_payloads()
     test_numeric_alias_operators()
     test_nested_array_bindings()
+    test_optional_calls_and_guards()
+    test_nil_branch_types()
     test_option_literals()
     test_flag_enum_argument_evaluated_once()
     test_dump()

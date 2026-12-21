@@ -105,7 +105,7 @@ typedef struct {
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool failure, numeric_literal;
+    bool failure, numeric_literal, borrowed_option;
     bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
 
@@ -2163,6 +2163,7 @@ static VValue local_value(VParser *p, int index) {
         value.array_binding = binding + 1;
     }
     value.borrowed_array = local->borrowed_array && local->array_parameter;
+    value.borrowed_option = local->borrowed_record && local->mutable && option_type(local->type);
     value.numeric_spelling = local->numeric_spelling;
     value.failure = local->implicit && cf_str_eq(local->name, CF_STR_LIT("err"));
     value.local_method = local->local_method;
@@ -2210,6 +2211,7 @@ static void bind_value(VParser *p, VToken name, bool mutable, VValue value, bool
     if (result_type(value.type)) cf_die(name.line, "V: handle the result with or or !");
     if (value.type == VT_NONE) cf_die(name.line, "V: none requires an option type");
     if (cf_str_eq(name.text, CF_STR_LIT("_"))) return;
+    if (value.type == VT_NIL) value.type = VT_POINTER;
     value = clone_bound_slice(p, value, mutable);
     uint16_t index = bind_local(p, name, value.type, mutable, iteration);
     p->locals[index].numeric_spelling = value.numeric_spelling;
@@ -4267,6 +4269,10 @@ static VValue join_value(VParser *p, VJoin join) {
 }
 
 static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
+    /* A leading unsafe { nil } reserves a pointer-sized slot. A later
+     * branch supplies the concrete pointer or function type. */
+    if (join->type == VT_NIL && (callback_type(value.type) || c_pointer(value.type)))
+        join->type = value.type;
     if (join->type == VT_VOID) {
         while (join->pending_enum) {
             VPendingEnum entry = pending_enums.data[join->pending_enum - 1];
@@ -5843,6 +5849,7 @@ static VValue lower_record_comparison(VParser *p, int id, VToken operator, VValu
 }
 
 static VRecord *argument_record(VType type) {
+    if (option_type(type)) type = record_of(type)->fields[0].type;
     if (pointer_type(type)) type = single_pointer_target(type);
     return record_type(type) ? record_of(type) : NULL;
 }
@@ -5851,11 +5858,12 @@ static VValue named_record_argument(VParser *p, VType type, VRecord *record, int
     if (record->noinit && !record->params && record->module != current_module(p))
         cf_die(at, "V: @[noinit] struct '%s' can only be initialized in its own module", record->name);
     VValue value = record_init(p, record, ')', at);
-    if (pointer_type(type)) {
+    VType payload = option_type(type) ? record_of(type)->fields[0].type : type;
+    if (pointer_type(payload)) {
         value = retain_record_storage(p, value, at);
-        value.type = type;
+        value.type = payload;
     }
-    return value;
+    return option_type(type) ? pack_option(p, type, value, at) : value;
 }
 
 static bool array_reference_argument(VType target, VType source) {
@@ -5980,17 +5988,33 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                                  VParameterMask mutable_params, bool variadic, VValue args[MAX_CALL_ARGS],
                                  const VFunction *function) {
     uint8_t fixed = count - variadic;
+    bool pending_fields = false;
     for (uint8_t i = first; i < fixed; i++) {
         VType type = params[i];
         bool mutable = parameter_bit(mutable_params, i);
-        VRecord *options = !mutable ? argument_record(type) : NULL;
-        if (i > first && !(options && options->params && kind(p) == ')')) expect(p, ',', "',' between arguments");
+        bool shared = function && parameter_bit(function->shared_params, i);
+        bool optional = !mutable && !shared && option_type(type);
+        VRecord *options = !mutable && !shared ? argument_record(type) : NULL;
+        if (i > first && !pending_fields && kind(p) != ')') expect(p, ',', "',' between arguments");
         int at = line(p);
-        if (options && ((i + 1 == count && options->params && kind(p) == ')') || (word_token(token(p)) && peek(p) == ':'))) {
+        bool named = word_token(token(p)) && peek(p) == ':';
+        /* Keep the same field list pending while filling skipped options
+         * before the trailing @[params] argument. */
+        if (optional && named && i + 1 < count) {
+            VRecord *last = argument_record(params[count - 1]);
+            pending_fields = last && last->params;
+        }
+        if (optional && (kind(p) == ')' || (pending_fields && i + 1 < count))) {
+            args[i] = pack_option(p, type, (VValue){.type = VT_NONE}, at);
+            continue;
+        }
+        if (pending_fields && i + 1 < count)
+            cf_die(at, "V: cannot omit a required argument before named fields");
+        if (options && (named || (i + 1 == count && options->params && kind(p) == ')'))) {
             args[i] = named_record_argument(p, type, options, at);
             continue;
         }
-        if (function && parameter_bit(function->shared_params, i)) {
+        if (shared) {
             if (!shared_modifier(p)) cf_die(at, "V: shared parameter requires a shared argument");
             v_advance(&p->lex);
             VToken name = expect(p, V_NAME, "a shared argument");
@@ -12486,6 +12510,12 @@ static VValue branch_if_false(VParser *p, uint32_t otherwise, VValue *test) {
     if (option_type(value.type)) {
         VValue tag = load_field(p, value, &sum_tag_field);
         branch(p, OP_BRZ, tag.wire, otherwise);
+        if (count == 1 && mutable[0] && value.borrowed_option && !void_option(value.type) &&
+            !cf_str_eq(names[0].text, CF_STR_LIT("_"))) {
+            const VField *field = &record_of(value.type)->fields[0];
+            bind_mutable_variant(p, names[0], value, field, names[0].line);
+            return error;
+        }
         payload = load_option_payload(p, value);
     } else {
         if (!result_type(value.type)) cf_die(names[0].line, "V: an if guard requires an option or result");
