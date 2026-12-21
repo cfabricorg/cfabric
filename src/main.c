@@ -333,6 +333,8 @@ static void print_usage(void) {
         "  --tforth-unsafe        Allow raw extern declarations in Typed Forth\n"
         "  --tforth-direct        Lower the supported Typed Forth subset directly\n"
         "  --parse-only           Check TypeScript syntax without loading imports or generating code\n"
+        "  --build-py-ext         Build a Stable-ABI CPython extension from scalar functions (alias --py-build-ext)\n"
+        "  --py-export=a,b        Limit --build-py-ext to the named functions\n"
         "  --emit-only            Compile and emit, then stop before running (native)\n"
         "  --link a.c b.s ...     Compile each file separately and link them (native, Windows or s390x)\n"
         "  --entry=SYMBOL         Set the static ELF linker's entry point\n"
@@ -544,6 +546,9 @@ static const char *g_rust_cfg_specs[64];
 static size_t g_rust_cfg_count = 0;
 static int g_rust_test_mode = 0;
 #endif
+static int g_py_build_ext = 0;
+static const char *g_py_ext_export = NULL;
+
 #if CF_FRONTEND_PYTHON
 static const char *g_py_pkg_graph = NULL;
 static int g_py_test_mode = 0;
@@ -553,7 +558,6 @@ static int g_py_jit_all = 0;
 static int g_py_jit_stats = 0;
 static int g_py_jit_stats_json = 0;
 static const char *g_py_jit_allowlist = NULL;
-static int g_py_build_ext = 0;
 static const char *g_py_site_packages = NULL;
 
 #if CF_FRONTEND_PYTHON
@@ -620,7 +624,16 @@ static int64_t cfabric_py_jit_compile_cb(const char *src, const char *fn_name,
     memcpy(&g_cf.err_jmpbuf, &saved_jmp, sizeof(jmp_buf));
     return addr;
 }
+#endif /* CF_FRONTEND_PYTHON (pyhost JIT callback) */
+#endif /* CF_FRONTEND_PYTHON */
 
+#if CF_FRONTEND_PYTHON || CF_FRONTEND_C || CF_FRONTEND_VALA || CF_FRONTEND_TS || \
+    CF_FRONTEND_TYPED_FORTH || CF_FRONTEND_RUST || CF_FRONTEND_V || CF_FRONTEND_FAB || CF_FRONTEND_HOLYC
+/* ---- Python extension module builder (--py-build-ext) ---------------------
+ * Emits a standalone Stable-ABI CPython extension from any CFabric frontend
+ * that lowers functions to plain scalar C-ABI cores. The wrapper shim is
+ * hand-written C using only the CPython stable ABI (no <Python.h>, no
+ * libpython); the compiled program object is linked in with it. */
 static void py_ext_mod_name(const char *path, char *out, size_t cap) {
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
@@ -657,7 +670,61 @@ static char *py_ext_read_file(const char *path) {
     return buf;
 }
 
-static int cfabric_py_build_ext(const char *input_path, const char *out_path) {
+static bool py_ext_export_listed(const char *list, const char *name) {
+    if (!list) return false;
+    size_t n = strlen(name);
+    const char *p = list;
+    while (*p) {
+        while (*p == ',' || *p == ' ' || *p == '\t') p++;
+        const char *s = p;
+        while (*p && *p != ',') p++;
+        const char *e = p;
+        while (e > s && (e[-1] == ' ' || e[-1] == '\t')) e--;
+        if ((size_t)(e - s) == n && !strncmp(s, name, n)) return true;
+    }
+    return false;
+}
+
+/* C type used to call a core through the C ABI. NULL means not exportable. */
+static const char *py_ext_ctype(CType t) {
+    if (t.ptr_depth || t.is_array) return NULL;
+    switch (t.base) {
+    case TY_VOID: return "void";
+    case TY_BOOL: return "_Bool";
+    case TY_I8:  return "int8_t";
+    case TY_U8:  return "uint8_t";
+    case TY_I16: return "int16_t";
+    case TY_U16: return "uint16_t";
+    case TY_I32: return "int32_t";
+    case TY_U32: return "uint32_t";
+    case TY_I64: return "int64_t";
+    case TY_U64: return "uint64_t";
+    case TY_F32: return "float";
+    case TY_F64: return "double";
+    default: return NULL;
+    }
+}
+
+static bool py_ext_csym(const char *s) {
+    if (!s[0] || !((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z') || s[0] == '_'))
+        return false;
+    for (const char *p = s + 1; *p; p++)
+        if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+              (*p >= '0' && *p <= '9') || *p == '_')) return false;
+    return true;
+}
+
+typedef struct {
+    const IPCore *core;
+    const char *sym;
+    char pyname[128];
+    CType ptype[6];
+    CType ret;
+    uint8_t np;
+    bool ret_void;
+} PyExtFn;
+
+static int cfabric_py_build_ext(const char *input_path, const char *out_path, CfLanguage lang) {
     char mod_name[128];
     py_ext_mod_name(out_path ? out_path : input_path, mod_name, sizeof(mod_name));
     char final_out[PATH_MAX];
@@ -678,8 +745,10 @@ static int cfabric_py_build_ext(const char *input_path, const char *out_path) {
     g_cf.lib_mode = 1;
     g_cf.cli_flags |= CLI_HOSTED;
     g_cf.cli_flags &= ~(CLI_VERILOG | CLI_BARE_METAL | CLI_EMIT_ONLY | CLI_GPU_DUMP);
-    python_set_jit_mode(0);
-    cf_frontend_compile(CF_LANG_PYTHON, src, input_path);
+#if CF_FRONTEND_PYTHON
+    if (lang == CF_LANG_PYTHON || lang == CF_LANG_MICROPYTHON) python_set_jit_mode(0);
+#endif
+    cf_frontend_compile(lang, src, input_path);
     free(src);
 
     char td_tmpl[] = "/tmp/cf_pyext_XXXXXX";
@@ -697,6 +766,66 @@ static int cfabric_py_build_ext(const char *input_path, const char *out_path) {
         unlink(obj_path);
         rmdir(td);
         return 1;
+    }
+
+    /* Collect exportable cores. Explicit --py-export names override the
+     * per-frontend visibility convention; otherwise public/non-static scalar
+     * functions are exported. */
+    PyExtFn fns[128];
+    int nexp = 0;
+    for (uint32_t c = 0; c < g_cf.core_count && nexp < (int)(sizeof(fns) / sizeof(fns[0])); c++) {
+        const IPCore *core = &g_cf.cores[c];
+        if (!core->is_defined || core->is_asm || core->is_variadic) continue;
+        if (core->start_node >= core->end_node) continue;
+        const char *sym = core->name;
+        const char *py = sym;
+        bool py_frontend = false;
+        if (!strncmp(sym, "__cf_py_", 8)) { py = sym + 8; py_frontend = true; }
+        if (!py_ext_csym(sym)) continue;
+        bool listed = py_ext_export_listed(g_py_ext_export, sym) ||
+                      (py != sym && py_ext_export_listed(g_py_ext_export, py));
+        if (g_py_ext_export && g_py_ext_export[0]) {
+            if (!listed) continue;
+        } else if (py_frontend) {
+            if (!py[0] || py[0] == '_' || !strcmp(py, "main")) continue;
+        } else {
+            if (lang == CF_LANG_TS) {
+                if (!core->py_export) continue;
+            } else if (core->is_static) continue;
+            if (py[0] == '.' || py[0] == '_' || !strcmp(py, "main")) continue;
+            if (!strncmp(py, "cf_", 3) || !strncmp(py, "__", 2)) continue;
+        }
+        if (!py[0] || !py_ext_csym(py)) continue;
+        bool py_valid = (py[0] >= 'A' && py[0] <= 'Z') || (py[0] >= 'a' && py[0] <= 'z') || py[0] == '_';
+        if (!py_valid) continue;
+        if (core->num_params > 6) continue;
+        PyExtFn f;
+        memset(&f, 0, sizeof(f));
+        f.core = core;
+        f.sym = core->name;
+        snprintf(f.pyname, sizeof(f.pyname), "%s", py);
+        f.np = core->num_params;
+        bool ok = true;
+        for (uint32_t i = 0; i < core->num_params; i++) {
+            CType t = g_cf.param_types[core->param_offset + i];
+            if (core->slots[i].is_vec) { ok = false; break; }
+            if (t.base == TY_VOID && !t.ptr_depth && !t.is_array)
+                t = (CType){.base = core->slots[i].is_fp ? TY_F64 : TY_I64};
+            if (core->slots[i].is_fp && t.base != TY_F32 && t.base != TY_F64)
+                t.base = TY_F64;
+            if (!py_ext_ctype(t) || !strcmp(py_ext_ctype(t), "void")) { ok = false; break; }
+            f.ptype[i] = t;
+        }
+        if (!ok) continue;
+        f.ret = core->ret_type;
+        if (f.ret.ptr_depth || f.ret.is_array) continue;
+        if (f.ret.base == TY_VOID) f.ret_void = true;
+        else if (!py_ext_ctype(f.ret) || !strcmp(py_ext_ctype(f.ret), "void")) continue;
+        bool dup = false;
+        for (int i = 0; i < nexp; i++)
+            if (!strcmp(fns[i].pyname, f.pyname)) { dup = true; break; }
+        if (dup) continue;
+        fns[nexp++] = f;
     }
 
     FILE *fp = fopen(shim_path, "w");
@@ -726,17 +855,27 @@ static int cfabric_py_build_ext(const char *input_path, const char *out_path) {
         "extern void *PyExc_TypeError;\n"
         "extern void *PyExc_OverflowError;\n"
         "extern long long PyLong_AsLongLong(PyObj *);\n"
+        "extern unsigned long long PyLong_AsUnsignedLongLong(PyObj *);\n"
         "extern PyObj *PyLong_FromLongLong(long long);\n"
+        "extern PyObj *PyLong_FromUnsignedLongLong(unsigned long long);\n"
         "extern double PyFloat_AsDouble(PyObj *);\n"
         "extern PyObj *PyFloat_FromDouble(double);\n"
         "extern PyObj *PyErr_Occurred(void);\n"
         "extern void PyErr_SetString(void *, const char *);\n"
         "extern PyObj *PyModule_Create2(PyModuleDef *, int);\n"
+        "extern PyObj _Py_NoneStruct;\n"
         "static int _cf_i64(PyObj *o, int64_t *out) {\n"
         "    if (o->ob_type != &PyLong_Type) { PyErr_SetString(PyExc_TypeError, \"expected int\"); return 0; }\n"
         "    long long v = PyLong_AsLongLong(o);\n"
         "    if (v == -1 && PyErr_Occurred()) return 0;\n"
         "    *out = (int64_t)v;\n"
+        "    return 1;\n"
+        "}\n"
+        "static int _cf_u64(PyObj *o, uint64_t *out) {\n"
+        "    if (o->ob_type != &PyLong_Type) { PyErr_SetString(PyExc_TypeError, \"expected int\"); return 0; }\n"
+        "    unsigned long long v = PyLong_AsUnsignedLongLong(o);\n"
+        "    if (v == (unsigned long long)-1 && PyErr_Occurred()) return 0;\n"
+        "    *out = (uint64_t)v;\n"
         "    return 1;\n"
         "}\n"
         "static int _cf_f64(PyObj *o, double *out) {\n"
@@ -750,44 +889,54 @@ static int cfabric_py_build_ext(const char *input_path, const char *out_path) {
         "    return 0;\n"
         "}\n");
 
-    const char *exported[128];
-    int nexp = 0;
-    for (uint32_t c = 0; c < g_cf.core_count && nexp < 128; c++) {
-        const IPCore *core = &g_cf.cores[c];
-        if (!core->is_defined) continue;
-        if (strncmp(core->name, "__cf_py_", 8) != 0) continue;
-        const char *fn = core->name + 8;
-        if (!fn[0] || fn[0] == '_' || !strcmp(fn, "main")) continue;
-        if (core->num_params > 6) continue;
-        int ret_fp = (core->ret_type.base == TY_F64);
-        fprintf(fp, "extern %s %s(", ret_fp ? "double" : "int64_t", core->name);
-        if (core->num_params == 0) fprintf(fp, "void");
-        for (uint32_t p = 0; p < core->num_params; p++) {
-            fprintf(fp, "%s%s", p ? ", " : "", core->slots[p].is_fp ? "double" : "int64_t");
-        }
+    for (int i = 0; i < nexp; i++) {
+        const PyExtFn *f = &fns[i];
+        const char *rt = f->ret_void ? "void" : py_ext_ctype(f->ret);
+        fprintf(fp, "extern %s %s(", rt, f->sym);
+        if (f->np == 0) fprintf(fp, "void");
+        for (unsigned p = 0; p < f->np; p++)
+            fprintf(fp, "%s%s", p ? ", " : "", py_ext_ctype(f->ptype[p]));
         fprintf(fp, ");\n");
-        fprintf(fp, "static PyObj *_cfw_%s(PyObj *self, PyObj *const *args, intptr_t nargs) {\n"
+        fprintf(fp, "static PyObj *_cfw_%d(PyObj *self, PyObj *const *args, intptr_t nargs) {\n"
                     "    (void)self;\n"
                     "    if (nargs != %u) { PyErr_SetString(PyExc_TypeError, \"wrong argument count\"); return NULL; }\n",
-                fn, (unsigned)core->num_params);
-        for (uint32_t p = 0; p < core->num_params; p++) {
-            if (core->slots[p].is_fp)
+                i, (unsigned)f->np);
+        for (unsigned p = 0; p < f->np; p++) {
+            unsigned b = f->ptype[p].base;
+            if (b == TY_F32 || b == TY_F64)
                 fprintf(fp, "    double a%u = 0.0; if (!_cf_f64(args[%u], &a%u)) return NULL;\n", p, p, p);
+            else if (ty_is_unsigned(f->ptype[p]))
+                fprintf(fp, "    uint64_t a%u = 0; if (!_cf_u64(args[%u], &a%u)) return NULL;\n", p, p, p);
             else
                 fprintf(fp, "    int64_t a%u = 0; if (!_cf_i64(args[%u], &a%u)) return NULL;\n", p, p, p);
         }
-        fprintf(fp, "    %s r = %s(", ret_fp ? "double" : "int64_t", core->name);
-        for (uint32_t p = 0; p < core->num_params; p++) fprintf(fp, "%sa%u", p ? ", " : "", p);
-        fprintf(fp, ");\n");
-        if (ret_fp) fprintf(fp, "    return PyFloat_FromDouble(r);\n}\n");
-        else fprintf(fp, "    return PyLong_FromLongLong((long long)r);\n}\n");
-        exported[nexp++] = fn;
+        char call[1024];
+        int off = 0;
+        for (unsigned p = 0; p < f->np; p++) {
+            const char *ct = py_ext_ctype(f->ptype[p]);
+            off += snprintf(call + off, sizeof(call) - (size_t)off, "%s(%s)a%u",
+                            p ? ", " : "", ct, p);
+        }
+        if (f->np == 0) snprintf(call, sizeof(call), "");
+        if (f->ret_void) {
+            fprintf(fp, "    %s(%s);\n", f->sym, call);
+            fprintf(fp, "    _Py_NoneStruct.ob_refcnt++; return &_Py_NoneStruct;\n}\n");
+        } else if (f->ret.base == TY_F32 || f->ret.base == TY_F64) {
+            fprintf(fp, "    double r = (double)%s(%s);\n", f->sym, call);
+            fprintf(fp, "    return PyFloat_FromDouble(r);\n}\n");
+        } else if (ty_is_unsigned(f->ret)) {
+            fprintf(fp, "    unsigned long long r = (unsigned long long)%s(%s);\n", f->sym, call);
+            fprintf(fp, "    return PyLong_FromUnsignedLongLong(r);\n}\n");
+        } else {
+            fprintf(fp, "    long long r = (long long)%s(%s);\n", f->sym, call);
+            fprintf(fp, "    return PyLong_FromLongLong(r);\n}\n");
+        }
     }
 
     fprintf(fp, "static PyMethodDef _cf_methods[] = {\n");
     for (int i = 0; i < nexp; i++) {
-        fprintf(fp, "    {\"%s\", (void *)_cfw_%s, METH_FASTCALL, \"CFabric AOT native function\"},\n",
-                exported[i], exported[i]);
+        fprintf(fp, "    {\"%s\", (void *)_cfw_%d, METH_FASTCALL, \"CFabric AOT native function\"},\n",
+                fns[i].pyname, i);
     }
     fprintf(fp,
         "    {NULL, NULL, 0, NULL}\n"
@@ -830,8 +979,7 @@ static int cfabric_py_build_ext(const char *input_path, const char *out_path) {
             final_out, nexp, nexp == 1 ? "" : "s");
     return 0;
 }
-#endif
-#endif
+#endif /* extension builder */
 
 static enum {
     OS_SEL_HOST, OS_SEL_LINUX, OS_SEL_MACOS,
@@ -3088,6 +3236,16 @@ int main(int argc, char **argv) {
             cf_pkg_config_add(g_cf.packages, name);
             continue;
         }
+        if (!strcmp(a, "--build-py-ext") || !strcmp(a, "--py-build-ext")) {
+            g_py_build_ext = 1;
+            continue;
+        }
+        if (!strcmp(a, "--py-export") || !strncmp(a, "--py-export=", 12)) {
+            const char *value = a[11] == '=' ? a + 12 : (i + 1 < argc ? argv[++i] : "");
+            if (!*value) cf_die(0, "--py-export requires a comma-separated function list");
+            g_py_ext_export = value;
+            continue;
+        }
 #if CF_FRONTEND_RUST
         if (!strcmp(a, "--crate-graph") || !strncmp(a, "--crate-graph=", 14)) {
             const char *value = a[13] == '=' ? a + 14 : (i + 1 < argc ? argv[++i] : "");
@@ -3139,10 +3297,6 @@ int main(int argc, char **argv) {
             const char *value = a[18] == '=' ? a + 19 : (i + 1 < argc ? argv[++i] : "");
             if (!*value) cf_die(0, "--py-jit-allowlist requires a comma-separated module list");
             g_py_jit_allowlist = value;
-            continue;
-        }
-        if (!strcmp(a, "--py-build-ext")) {
-            g_py_build_ext = 1;
             continue;
         }
         if (!strcmp(a, "--py-site-packages") || !strncmp(a, "--py-site-packages=", 19)) {
@@ -4164,10 +4318,10 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-#if CF_FRONTEND_PYTHON
     if (g_py_build_ext) {
-        return cfabric_py_build_ext(input_arg, out_path);
+        return cfabric_py_build_ext(input_arg, out_path, input_language(input_arg));
     }
+#if CF_FRONTEND_PYTHON
     if (g_py_hybrid_mode) {
         const char *env_jit = getenv("CFABRIC_PY_JIT");
         int jit_enabled = !(env_jit && strcmp(env_jit, "0") == 0);
