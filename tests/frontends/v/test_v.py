@@ -2419,6 +2419,11 @@ fn main() {
     assert '${ref_of(&item)}'.starts_with('&RefItem{')
     a := 65
     assert '${&a:p}'.len > 0
+    null_char := &char(unsafe { nil })
+    assert '${null_char}' == '0'
+    zero := 0.0
+    inf := 1.0 / zero
+    assert '[${inf:08.2f}] [${-inf:-08.2f}]' == '[    +inf] [-inf    ]'
     mut letter := rune(0)
     letter = a
     assert letter == `A`

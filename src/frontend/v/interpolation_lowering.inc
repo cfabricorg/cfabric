@@ -29,10 +29,10 @@ static VInterpolationFormat parse_interpolation_format(const char *begin, const 
     return result;
 }
 
-static VValue format_string(VParser *p, const char *format, VValue *args, uint8_t count, int at) {
+static VValue format_with_args(VParser *p, VValue format, VValue *args, uint8_t count, int at) {
     args[0] = constant(p, VT_C_STRING, 0);
     args[1] = constant(p, VT_USIZE, 0);
-    args[2] = string_constant(p, format);
+    args[2] = format;
     VValue length = native_call(p, "snprintf", VT_INT, args, count, 3);
     VValue valid = compare(p, CC_GE, length, constant(p, VT_INT, 0));
     guard_or_panic(p, valid.wire, "cannot format V string");
@@ -43,6 +43,24 @@ static VValue format_string(VParser *p, const char *format, VValue *args, uint8_
     native_call(p, "snprintf", VT_INT, args, count, 3);
     result.string_size = length.wire + 1;
     return result;
+}
+
+static VValue format_string(VParser *p, const char *format, VValue *args, uint8_t count, int at) {
+    return format_with_args(p, string_constant(p, format), args, count, at);
+}
+
+/* V's fixed notation always spells positive infinity with a plus sign.
+ * Select the flag before formatting so width and alignment include it. */
+static VValue fixed_float_string(VParser *p, VValue value, VInterpolationFormat spec, int at) {
+    char format[25];
+    snprintf(format, sizeof(format), "%%+%.*s%c", CF_STR_FMT(spec.modifiers), spec.conversion);
+    VValue signed_format = string_constant(p, format);
+    format[1] = '%';
+    VValue normal_format = string_constant(p, format + 1);
+    VValue infinite = compare(p, CC_EQ, value, float_constant(p, VT_F64, INFINITY));
+    VValue selected = {.type = VT_STRING, .wire = emit(p, OP_MUX, FLAG_PURE, 0,
+                       signed_format.wire, normal_format.wire, infinite.wire, 0)};
+    return format_with_args(p, selected, (VValue[4]){[3] = value}, 4, at);
 }
 
 static VValue error_string(VParser *p, VValue error, int at) {
@@ -450,7 +468,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         value = read_slot(p, VT_STRING, result);
     }
     if (displayable_aggregate(value.type)) value = aggregate_string(p, value, style, at);
-    if (pointer_type(value.type) && !spec.conversion) {
+    if ((pointer_type(value.type) || underlying(value.type) == VT_C_STRING) && !spec.conversion) {
         value.type = VT_USIZE;
         value = format_string(p, "%" PRIx64, (VValue[4]){[3] = value}, 4, at);
     }
@@ -516,6 +534,12 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         else if (!(spec.conversion == 'd' && integer_width(value.type)) &&
                  !(spec.conversion == 's' && value.type == VT_STRING))
             cf_die(at, "V: interpolation format '%c' is invalid for %s", spec.conversion, type_name(value.type));
+    }
+    if ((spec.conversion == 'f' || spec.conversion == 'F') &&
+        (!spec.modifiers.len || spec.modifiers.ptr[0] != '+')) {
+        value = fixed_float_string(p, value, spec, at);
+        conversion = "s";
+        spec.modifiers.len = 0;
     }
     if (spec.modifiers.len && value.type == VT_STRING) {
         value = pad_interpolated_string(p, value, spec, at);
