@@ -4869,6 +4869,9 @@ fn C.memset(dest voidptr, value int, length usize) voidptr
 __global buffer = [16]u64{}
 __global inline_rows = [[1, 2], [3, 4]]!
 __global initialized = []int{len: 3, init: index + 10}
+__global empty_numbers = []int{}
+fn append_number(mut numbers []int) { numbers << 23 }
+fn write_buffer(mut numbers [16]u64) { numbers[4] = 33 }
 struct State {
 mut:
     nums []int
@@ -4892,6 +4895,15 @@ fn main() {
     initialized[1] += 5
     buffer[2] = 17
     assert initialized[1] == 16 && buffer[2] == 17
+    append_number(mut empty_numbers)
+    assert empty_numbers == [23]
+    empty_numbers = [42]
+    append_number(mut empty_numbers)
+    assert empty_numbers == [42, 23]
+    write_buffer(mut buffer)
+    assert buffer[4] == 33
+    buffer = [16]u64{}
+    assert buffer[4] == 0
     mut pairs := {'one': 1, 'two': 2}
     pairs['one'], pairs['two'] = pairs['two'], pairs['one']
     assert pairs['one'] == 2 && pairs['two'] == 1

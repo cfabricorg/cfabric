@@ -3569,10 +3569,14 @@ static VValue global_value(VParser *p, const VGlobal *global) {
     uint32_t length = array_of(global->type).length;
     if (!length) {
         address.type = global->type;
-        return snapshot_array(p, address);
+        VValue value = snapshot_array(p, address);
+        value.array_binding = address.wire + 1;
+        value.writable = true;
+        return value;
     }
     VValue value = stack_value(p, global->type, reserve_stack(p, V_ARRAY_HEADER, 8));
     init_array(p, value, address.wire, constant(p, VT_INT, length));
+    value.writable = true;
     return value;
 }
 
@@ -11657,7 +11661,10 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
         bool retained_target = !local || local->addressable_record || local->element_ref || local->borrowed_array;
         if (global && global->c_initializer.kind) cf_die(name.line, "V: use a C-initialized global by address");
         if (global && !has_path) {
-            if (array_type(global->type)) cf_die(name.line, "V: global array reassignment is unsupported");
+            if (array_type(global->type)) {
+                storage.inline_array = array_of(global->type).length != 0;
+                storage.array_binding = !storage.inline_array;
+            }
             storage.type = global->type;
             field = &storage;
             base = global_address(p, global);
@@ -15264,11 +15271,11 @@ static bool global_initializer_body(const VGlobal *global) {
     return global->initialize_default || global->expression.token.kind;
 }
 
-static bool global_needs_default(VType type) {
+static bool global_needs_default(VType type, bool runtime) {
     if (underlying(type) == VT_STRING) return true;
     if (array_type(type)) {
         VArrayType array = array_of(type);
-        if (!array.length) return false;
+        if (!array.length) return runtime;
         type = array.element;
         /* Nested arrays use header pointers, even when their length is zero. */
         if (array_type(type) || underlying(type) == VT_STRING ||
@@ -15305,7 +15312,7 @@ static void prepare_globals(VParser *p) {
             continue;
         }
         if (!global->initializer.kind && !global->expression.token.kind) {
-            global->initialize_default = !global->initial.type && global_needs_default(global->type);
+            global->initialize_default = !global->initial.type && global_needs_default(global->type, has_runtime() || p->tests);
             if (!global->initialize_default &&
                 ((array_type(global->type) && !global->initial.type) ||
                  (option_type(global->type) && (!global->initial.type || global->initial.type == VT_NONE)))) {
