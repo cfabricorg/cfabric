@@ -83,6 +83,17 @@ cfpkg import-pyproject --dry-run pyproject.toml
 ```
 
 Checked-in example workspace: [`examples/cfpkg-python-demo`](../examples/cfpkg-python-demo).
+Standalone examples (`raytracer.py`, `rule110.py`, `sudoku.py`, `sudoku_dlx.py`, `quicksort.py`, `world3.py`, `math_mandelbrot.py`, `closures_oop.py`, `generators.py`, `collections_comp.py`, `exceptions_io.py`, `hello.py`): [`examples/python/`](../examples/python/).
+
+## Performance Matrix vs CPython & Numba
+
+Benchmark suite: [`bench/python/run.py`](../bench/python/run.py) (results in [`bench/python/results.txt`](../bench/python/results.txt)).
+Measured on Apple Silicon against `/opt/homebrew/bin/python3` (`numba 0.68.1`):
+
+- **CFabric `-o` vs CPython 3**: **11.2× faster geometric mean** (up to **20.6×** on `sqrt_sum`, **19.9×** on `pi_leibniz`, **12.3×** on `harmonic`)
+- **CFabric compile (`-o`)**: **50.7 ms geometric mean** (**2.6× faster** than Numba `@njit` cold compile+1st call at 133.8 ms)
+- **Standalone binary size**: **33 KB**
+- **`gcd_sum`**: CFabric `-o` (`21.83 ms`) **beats Numba warm (`23.12 ms`, 1.06×)**
 
 ## Verification
 
