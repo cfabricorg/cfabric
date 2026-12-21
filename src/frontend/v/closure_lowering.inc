@@ -57,6 +57,9 @@ static uint32_t read_closure_captures(VParser *p, uint32_t start, uint32_t *alig
             if (cf_str_eq(name.text, closure_captures.data[i].name))
                 cf_die(name.line, "V: duplicate closure capture '%.*s'", CF_STR_FMT(name.text));
         VType type = p->locals[local].type;
+        if (!mutable && option_type(type) && !void_option(type) && p->narrowing &&
+            narrowed_option(p, local_value(p, local)))
+            type = record_of(type)->fields[0].type;
         bool binding = mutable && array_type(type) && !array_of(type).length;
         bool borrowed_record = mutable && p->locals[local].borrowed_record && record_of(type)->heap;
         uint32_t align = record_type(type) && !borrowed_record ? storage_alignment(type) : 8;
@@ -85,6 +88,7 @@ static VValue capture_closure(VParser *p, const VFunction *function, VValue code
     for (uint16_t i = 0; i < function->capture_count; i++) {
         const VField *capture = &closure_captures.data[function->capture_start + i];
         VValue value = local_value(p, find_local(p, capture->name));
+        if (option_type(value.type) && value.type != capture->type) value = narrow_option_member(p, value);
         if (capture->borrowed_record) {
             value.type = VT_POINTER;
             store_field(p, context, &(VField){.type = VT_POINTER, .offset = capture->offset}, value);

@@ -1157,6 +1157,12 @@ struct Item {
 }
 
 fn main() {
+    guarded := ?int(3)
+    assert guarded == none || 4 > guarded
+    if guarded != none {
+        read := fn [guarded] () int { return guarded + 1 }
+        assert read() == 4
+    }
     absent := ?Item{}
     assert absent == none
     for i in 0 .. 2 {

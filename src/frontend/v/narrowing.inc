@@ -66,8 +66,12 @@ static VType narrowed_local_type(uint32_t id, int local) {
     return fact->target && address->op == OP_FFLOP_RD && address->imm == local ? fact->target : VT_VOID;
 }
 
+static bool narrowed_option(const VParser *p, VValue value) {
+    return option_type(value.type) && find_narrowing(p->narrowing, option_address(value), false);
+}
+
 static VValue narrow_option_member(VParser *p, VValue value) {
-    if (!option_type(value.type) || !find_narrowing(p->narrowing, option_address(value), false)) return value;
+    if (!narrowed_option(p, value)) return value;
     /* A call in the guarded path may have modified an aliased field. */
     guard_or_panic(p, load_field(p, value, &sum_tag_field).wire, "option member accessed after its value was cleared");
     return load_option_payload(p, value);

@@ -1126,6 +1126,7 @@ static VValue pack_record_error(VParser *p, VValue value, int at);
 static VValue foreign_callback_value(VParser *p, VValue value);
 static VValue borrow_array_view(VParser *p, VType type, VValue array);
 static VValue retain_record_storage(VParser *p, VValue value, int at);
+static bool narrowed_option(const VParser *p, VValue value);
 static VValue narrow_option_member(VParser *p, VValue value);
 static VValue narrow_variant_value(VParser *p, VValue value, int at);
 
@@ -9384,7 +9385,7 @@ static VValue prefix(VParser *p) {
             v_advance(&p->lex);
             return load_field(p, read_slot(p, type, local), &(VField){.type = single_pointer_target(type)});
         }
-        VValue address = prefix(p);
+        VValue address = narrow_option_member(p, prefix(p));
         VType target = single_pointer_target(address.type);
         if (option_type(target)) {
             if (!p->unsafe) guard_or_panic(p, address.wire, "cannot dereference a nil option reference");
@@ -9902,6 +9903,10 @@ static VValue expression(VParser *p, int min_prec) {
             rhs = constant(p, VT_NIL, 0);
         } else {
             rhs = typed_rhs ? typed_expression(p, prec + 1, expected_rhs) : expression(p, prec + 1);
+        }
+        if (!equality) {
+            lhs = narrow_option_member(p, lhs);
+            rhs = narrow_option_member(p, rhs);
         }
         if (equality && translated_file(p)) {
             if (array_type(lhs.type) && array_of(lhs.type).length && single_pointer_target(rhs.type))
