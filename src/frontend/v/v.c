@@ -13412,6 +13412,19 @@ static VType parse_pointer_target(VParser *p, unsigned depth) {
                              : find_generic_record((uint16_t)module, target.text);
     if (generic >= 0)
         return typed_pointer_tag(specialize_type(p, generic, target, false), depth, target.line);
+    /* A C layout may mention a pointer to the very alias being resolved.
+     * Its pointer representation does not depend on the completed layout. */
+    VType alias = find_alias(module < 0 ? current_module(p) : (uint16_t)module, target.text);
+    if (alias && alias_of(alias)->resolving && (module < 0 || alias_of(alias)->public)) {
+        VLexer path = alias_of(alias)->target;
+        if (path.token.kind == V_NAME && cf_str_eq(path.token.text, CF_STR_LIT("C"))) {
+            v_advance(&path);
+            if (path.token.kind == '.') {
+                v_advance(&path);
+                if (path.token.kind == V_NAME) return pointer_tag(path.token, depth, true, VT_VOID);
+            }
+        }
+    }
     VType type = named_type(p, module < 0 ? current_module(p) : (uint16_t)module, target);
     if (type) return typed_pointer_tag(type, depth, target.line);
     cf_die(target.line, "V: unsupported pointer target '%.*s'", CF_STR_FMT(target.text));

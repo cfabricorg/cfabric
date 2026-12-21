@@ -5351,6 +5351,7 @@ fn main() {
 #pragma once
 #include <stdint.h>
 typedef struct { uint64_t hidden; uint32_t count; } CFTestRecord;
+struct CFLink { struct CFLink *next; int value; };
 static CFTestRecord *touch_record(CFTestRecord *record) {
     if (record->hidden != 0) return 0;
     record->count = 431;
@@ -5378,10 +5379,17 @@ struct C.CFTestRecord {
     count u32
 }
 fn C.touch_record(&C.CFTestRecord) &C.CFTestRecord
+type Link = C.CFLink
+struct C.CFLink {
+    next &Link
+    value int
+}
 struct Envelope {
     payload C.CFTestRecord
 }
 fn main() {
+    link := Link{next: unsafe { nil }, value: 9}
+    assert link.value == 9 && link.next == unsafe { nil }
     mut envelope := Envelope{}
     assert sizeof(C.CFTestRecord) == 16 && opaque.record_size() == 16
     address := unsafe { C.touch_record(&envelope.payload) }
