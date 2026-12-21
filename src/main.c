@@ -1633,7 +1633,13 @@ static int internal_host_link_objects(int kind, void *const *objects, int count,
  * Wren-native link their runtime groups explicitly; C programs still scan
  * their source for cfrt_* capability mentions. */
 static char *core_runtime_text(const char *input, const char *source_text, CfLanguage lang) {
-    if (lang == CF_LANG_TS) return cf_rt_core_group_text(CF_RT_GROUP_TS);
+    if (lang == CF_LANG_TS) {
+        uint32_t g = 1u << CF_RT_GROUP_TS;
+#if CF_RT_HTTP
+        if (source_text && strstr(source_text, "cf_http.")) g |= (1u << CF_RT_GROUP_HTTP);
+#endif
+        return cf_rt_core_groups_text(g);
+    }
     if (lang == CF_LANG_PYTHON) {
         extern uint32_t g_cf_py_core_groups;
         if (!g_cf_py_core_groups) return NULL;
@@ -3941,8 +3947,13 @@ int main(int argc, char **argv) {
             cf_rt_core_prepare(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : input_arg);
 #endif
 #if CF_FRONTEND_TS
-        if (ts_jit)
+        if (ts_jit) {
             cf_rt_core_prepare_group(CF_RT_GROUP_TS, "<ts runtime>");
+#if CF_RT_HTTP
+            if (source && strstr(source, "cf_http."))
+                cf_rt_core_prepare_group(CF_RT_GROUP_HTTP, "<http runtime>");
+#endif
+        }
 #endif
 #if CF_FRONTEND_RUST
         rust_set_crate_graph_path(g_rust_crate_graph);

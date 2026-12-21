@@ -646,6 +646,69 @@ static TsValue parse_math_call(TsParser *p) {
     return result;
 }
 
+#if CF_RT_HTTP
+static TsValue ts_http_cstr(TsParser *p, TsValue s) {
+    TsValue args[2] = {s, ts_value(TY_U64, constant(p, FLAG_NONNEG, 0))};
+    return runtime_call(p, CF_STR_LIT("cf_ts_string_to_utf8"), TS_TYPE_HANDLE, args, 2);
+}
+
+static TsValue ts_http_from_cstr(TsParser *p, TsValue cptr) {
+    TsValue len = runtime_call(p, CF_STR_LIT("strlen"), TY_U64, &cptr, 1);
+    TsValue args[2] = {cptr, len};
+    return runtime_call(p, CF_STR_LIT("cf_ts_string_from_utf8"), TS_TYPE_STRING, args, 2);
+}
+
+static TsValue parse_cf_http_call(TsParser *p) {
+    TsToken method = name_token(p);
+    expect(p, '(', "'(' after cf_http method");
+    if (cf_str_eq(method.text, CF_STR_LIT("route_match"))) {
+        TsValue args[2];
+        args[0] = ts_http_cstr(p, expression(p, 1));
+        expect(p, ',', "',' in cf_http.route_match");
+        args[1] = ts_http_cstr(p, expression(p, 1));
+        expect(p, ')', "')' after cf_http.route_match");
+        TsValue r = runtime_call(p, CF_STR_LIT("cfrt_http_route_match"), TY_I64, args, 2);
+        return ts_value(TY_F64, op(p, OP_ITOF, FLAG_FLOAT, r.wire, WIRE_NONE));
+    }
+    if (cf_str_eq(method.text, CF_STR_LIT("query_get"))) {
+        TsValue args[2];
+        args[0] = ts_http_cstr(p, expression(p, 1));
+        expect(p, ',', "',' in cf_http.query_get");
+        args[1] = ts_http_cstr(p, expression(p, 1));
+        expect(p, ')', "')' after cf_http.query_get");
+        return ts_http_from_cstr(p, runtime_call(p, CF_STR_LIT("cfrt_http_query_get"), TS_TYPE_HANDLE, args, 2));
+    }
+    if (cf_str_eq(method.text, CF_STR_LIT("app"))) {
+        expect(p, ')', "')' after cf_http.app");
+        return runtime_call(p, CF_STR_LIT("cfrt_http_app_new"), TS_TYPE_HANDLE, NULL, 0);
+    }
+    if (cf_str_eq(method.text, CF_STR_LIT("dispatch"))) {
+        TsValue args[4];
+        args[0] = expression(p, 1);
+        expect(p, ',', "',' in cf_http.dispatch");
+        args[1] = ts_http_cstr(p, expression(p, 1));
+        expect(p, ',', "',' in cf_http.dispatch");
+        args[2] = ts_http_cstr(p, expression(p, 1));
+        expect(p, ',', "',' in cf_http.dispatch");
+        args[3] = ts_http_cstr(p, expression(p, 1));
+        expect(p, ')', "')' after cf_http.dispatch");
+        return ts_http_from_cstr(p, runtime_call(p, CF_STR_LIT("cfrt_http_dispatch"), TS_TYPE_HANDLE, args, 4));
+    }
+    if (cf_str_eq(method.text, CF_STR_LIT("serve"))) {
+        TsValue args[3];
+        args[0] = expression(p, 1);
+        expect(p, ',', "',' in cf_http.serve");
+        args[1] = coerce(p, method.line, TY_U64, expression(p, 1));
+        expect(p, ',', "',' in cf_http.serve");
+        args[2] = coerce(p, method.line, TY_U64, expression(p, 1));
+        expect(p, ')', "')' after cf_http.serve");
+        return runtime_call(p, CF_STR_LIT("cfrt_http_serve"), TY_U64, args, 3);
+    }
+    ts_die(method.line, "unknown cf_http method '%.*s'", CF_STR_FMT(method.text));
+    return empty_value(p, false);
+}
+#endif
+
 /* For a class method the first ABI argument is the instance. The caller
  * keeps it for a constructor. Only explicit arguments consume expressions. */
 static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, const TsValue *receiver) {
@@ -993,6 +1056,9 @@ static TsValue parse_call(TsParser *p, TsToken name) {
         if (!binding && cf_str_eq(name.text, CF_STR_LIT("Object"))) return object_method(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("JSON"))) return parse_json_call(p);
         if (!module && cf_str_eq(name.text, CF_STR_LIT("Math"))) return parse_math_call(p);
+#if CF_RT_HTTP
+        if (!module && cf_str_eq(name.text, CF_STR_LIT("cf_http"))) return parse_cf_http_call(p);
+#endif
         if (!module) ts_die(name.line, "unknown native module '%.*s'", CF_STR_FMT(name.text));
         name = name_token(p);
         id = find_method(module, name);
