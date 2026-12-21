@@ -3960,6 +3960,12 @@ fn main() {
     mut list := ['a', 'b', 'c']
     assert list.repeat(2) == ['a', 'b', 'c', 'a', 'b', 'c']
     assert list.repeat(0).len == 0
+    assert list[u64(1)..i64(3)] == ['b', 'c']
+    list#[i64(-1)] = 'last'
+    assert list#[i64(-1)] == 'last'
+    assert (list#[u64(1) << 63] or { 'missing' }) == 'missing'
+    assert list#[..u64(1) << 63].len == 3
+    list[2] = 'c'
     assert []int{}.repeat(3).len == 0
     assert list.reverse() == ['c', 'b', 'a']
     list.reverse_in_place()

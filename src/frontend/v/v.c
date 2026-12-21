@@ -7181,6 +7181,24 @@ static VValue vbytes(VParser *p, VValue pointer, int at) {
     return view;
 }
 
+/* Collection lengths are signed 32-bit values. Saturating before relative
+ * indexing keeps oversized bounds out of range instead of wrapping them. */
+static VValue collection_bound(VParser *p, VValue bound, int at) {
+    bound.type = underlying(bound.type);
+    if (!integer_width(bound.type)) cf_die(at, "V: a slice bound must be an integer");
+    if (bound.type == VT_INT) return bound;
+    VValue high = constant(p, VT_INT, INT32_MAX);
+    VValue above = compare_integers(p, CC_GT, bound, high);
+    bound.wire = emit(p, OP_MUX, FLAG_PURE, 0, high.wire, bound.wire, above.wire, 0);
+    if (!unsigned_integer(bound.type)) {
+        VValue low = constant(p, VT_INT, INT32_MIN);
+        VValue below = compare_integers(p, CC_LT, bound, low);
+        bound.wire = emit(p, OP_MUX, FLAG_PURE, 0, low.wire, bound.wire, below.wire, 0);
+    }
+    bound.type = VT_INT;
+    return bound;
+}
+
 static VValue relative_index(VParser *p, VValue index, VValue length) {
     VValue negative = compare(p, CC_LT, index, constant(p, VT_INT, 0));
     VValue from_end = int_op(p, OP_ADD, index, length);
@@ -7203,7 +7221,7 @@ static VValue copy_array_storage(VParser *p, VValue source, VValue length, VValu
 static VValue slice_collection(VParser *p, VValue array, VValue start, bool gated, int at) {
     VValue length = collection_length(p, array, at);
     bool to_end = kind(p) == ']';
-    VValue end = to_end ? length : coerce(p, VT_INT, expression(p, 1), at, false);
+    VValue end = to_end ? length : collection_bound(p, expression(p, 1), at);
     expect(p, ']', "']' after slice bounds");
     if (gated) {
         start = clamp_slice_bound(p, start, length);
@@ -7443,9 +7461,9 @@ static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
         cf_die(at, "V: indexing requires an array or a string");
     if (take(p, V_RANGE)) return slice_collection(p, collection, constant(p, VT_INT, 0), gated, at);
     VValue index = subscript_expression(p, at);
-    if (take(p, V_RANGE)) return slice_collection(p, collection, coerce(p, VT_INT, index, at, false), gated, at);
+    if (take(p, V_RANGE)) return slice_collection(p, collection, collection_bound(p, index, at), gated, at);
     expect(p, ']', "']' after index");
-    if (gated) index = relative_index(p, coerce(p, VT_INT, index, at, false), collection_length(p, collection, at));
+    if (gated) index = relative_index(p, collection_bound(p, index, at), collection_length(p, collection, at));
     if (!p->lex.newline_before && take(p, '!'))
         return propagate_index(p, optional_index(p, collection, index, at), at, "index out of range");
     if (kind(p) == V_OR_BLOCK || kind(p) == '?' || (kind(p) == '{' && p->depth == p->guard_depth))
@@ -9895,7 +9913,11 @@ static VValue sort_array(VParser *p, VValue array, bool with_compare, bool copy,
 }
 
 static bool assignment_path(VLexer *lex) {
-    while (lex->token.kind == '.' || lex->token.kind == '[' || lex->token.kind == '?') {
+    while (lex->token.kind == '.' || lex->token.kind == '[' || lex->token.kind == '?' || lex->token.kind == '#') {
+        if (lex->token.kind == '#') {
+            v_advance(lex);
+            if (lex->token.kind != '[') return false;
+        }
         if (lex->token.kind == '?') {
             v_advance(lex);
             if (lex->token.kind != '.' && lex->token.kind != '[') return false;
@@ -9935,7 +9957,8 @@ static bool slice_path(VLexer path) {
 
 static VType path_value_type(const VParser *p, VType type, VLexer *path, bool read) {
     /* Resolve the type without evaluating any index expressions. */
-    while (path->token.kind == '.' || path->token.kind == '[' || (!read && path->token.kind == '?')) {
+    while (path->token.kind == '.' || path->token.kind == '[' || (!read && (path->token.kind == '?' || path->token.kind == '#'))) {
+        if (path->token.kind == '#') v_advance(path);
         if (path->token.kind == '?') {
             if (!option_type(type)) return VT_VOID;
             type = record_of(type)->fields[0].type;
@@ -11176,7 +11199,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
     for (unsigned i = 0; i < count; i++) {
         VToken name = names[i];
         VValue value = values[i];
-        bool has_path = paths[i].token.kind == '.' || paths[i].token.kind == '[' || paths[i].token.kind == '?';
+        bool has_path = paths[i].token.kind == '#' || paths[i].token.kind == '.' || paths[i].token.kind == '[' || paths[i].token.kind == '?';
         if (oper.kind == V_DECLARE) {
             if (has_path) cf_die(name.line, "V: a declaration cannot target a field or array element");
             if (shared[i]) store_shared(p, name, value);
@@ -11212,7 +11235,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
             field = &storage;
             base = global_address(p, global);
         } else if (has_path) {
-            if (global && array_type(global->type) && paths[i].token.kind == '[') {
+            if (global && array_type(global->type) && (paths[i].token.kind == '[' || paths[i].token.kind == '#')) {
                 base = global_value(p, global);
                 base.writable = true;
             } else if (global) {
@@ -11223,7 +11246,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
             }
             VLexer after = p->lex;
             p->lex = paths[i];
-            while (kind(p) == '.' || kind(p) == '[' || kind(p) == '?') {
+            while (kind(p) == '.' || kind(p) == '[' || kind(p) == '?' || kind(p) == '#') {
                 if (field) base = load_field(p, base, field);
                 if (take(p, '?')) {
                     base = unwrap_assignment_target(p, base, name.line);
@@ -11231,8 +11254,9 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
                     continue;
                 }
                 field = &storage;
+                bool gated = take(p, '#');
                 if (take(p, '[')) {
-                    VType scalar = scalar_pointer_target(base.type);
+                    VType scalar = gated ? VT_VOID : scalar_pointer_target(base.type);
                     if (scalar) {
                         storage = (VField){.type = scalar, .mutable = true};
                         base = scalar_pointer_index(p, base, name.line);
@@ -11248,6 +11272,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
                         cf_die(name.line, "V: indexed assignment requires a mutable array");
                     VValue subscript = subscript_expression(p, name.line);
                     expect(p, ']', "']' after array index");
+                    if (gated) subscript = relative_index(p, collection_bound(p, subscript, name.line), array_length(p, base));
                     check_index_bounds(p, base, subscript, name.line);
                     VType element = array_of(base.type).element;
                     base = element_address(p, base, subscript);
