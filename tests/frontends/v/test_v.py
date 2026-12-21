@@ -2251,6 +2251,15 @@ mut:
 }
 type Mixed = Small | Wide | bool
 type Recursive = int | &Recursive
+type Data = []int | int
+fn extend(data Data) Data {
+    if data is []int {
+        mut values := &data
+        values << 9
+        return Data(values)
+    }
+    return data
+}
 fn is_small(item Mixed) bool {
     return match item {
         Small, Wide { item is Small }
@@ -2268,6 +2277,8 @@ fn bump(mut item Mixed) int {
     }
 }
 fn main() {
+    updated := extend(Data([3]))
+    assert (updated as []int) == [3, 9]
     original := Recursive(7)
     ref := Recursive(&original)
     assert ref is &Recursive

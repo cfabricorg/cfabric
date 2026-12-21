@@ -8127,6 +8127,19 @@ static VValue variable_address(VParser *p, int at) {
             return field_address(p, false, at);
         }
         VValue value = local_value(p, local);
+        if (sum_type(value.type) && p->narrowing) {
+            const VNarrowing *fact = find_narrowing(p->narrowing, value.wire, true);
+            if (fact && array_type(fact->target) && !array_of(fact->target).length) {
+                VType target = fact->target;
+                uint32_t index = sum_type_index(value.type, target, fact->spelling, at);
+                guard_or_panic(p, compare(p, CC_EQ, load_field(p, value, &sum_tag_field),
+                                          constant(p, VT_INT, index)).wire, "sum value changed after a type check");
+                value = addressable_array_field(p, value, &record_of(value.type)->fields[index], at);
+                if (take(p, '[')) return array_element_reference(p, value, at);
+                value.type = typed_pointer_tag(target, 1, at);
+                return value;
+            }
+        }
         value = narrowed_record_storage(p, value, at);
         if (indexed_pointer_target(value.type) && take(p, '[')) return scalar_pointer_index(p, value, at);
         bool indexed = kind(p) == '[';
