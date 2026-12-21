@@ -4302,7 +4302,7 @@ static VValue receive_channel(VParser *p, VValue channel, bool optional, int at,
     return join_value(p, join);
 }
 
-static VValue try_channel_operation(VParser *p, VValue channel, VValue item, VJoin *receive, bool skip_closed, int at) {
+static VValue try_channel_operation(VParser *p, VValue channel, VValue item, VJoin *receive, bool skip_closed, bool blocking_select, int at) {
     bool send = !receive;
     uint16_t status = typed_slot(p, channel_state_type);
     uint32_t ready = label(p), closed = label(p), unlock = label(p), done = label(p);
@@ -4313,6 +4313,18 @@ static VValue try_channel_operation(VParser *p, VValue channel, VValue item, VJo
     VValue available = send ? channel_has_space(p, channel) : load_field(p, channel, &channel_len);
     branch(p, OP_BRNZ, available.wire, ready);
     if (!send && !skip_closed) branch(p, OP_BRNZ, is_closed.wire, closed);
+    if (!send && blocking_select) {
+        /* Offer one unbuffered rendezvous at a time. Withdraw the offer
+         * under the lock before moving on, consuming any accepted send. */
+        branch(p, OP_BRNZ, load_field(p, channel, &channel_cap).wire, unlock);
+        channel_add(p, channel, &channel_waiters, 1);
+        unlock_word(p, channel);
+        channel_pause(p);
+        lock_word(p, channel);
+        channel_add(p, channel, &channel_waiters, -1);
+        branch(p, OP_BRNZ, load_field(p, channel, &channel_len).wire, ready);
+        branch(p, OP_BRNZ, load_field(p, channel, &channel_closed).wire, closed);
+    }
     jump(p, unlock);
     mark(p, closed);
     write_slot(p, status, constant(p, channel_state_type, V_CHANNEL_CLOSED));
@@ -7940,7 +7952,7 @@ static VValue channel_try_pop(VParser *p, VValue channel, VType element, int at)
         cf_die(at, "V: try_pop requires a mutable variable of type '%s'", type_name(element));
     expect(p, ')', "')' after try_pop destination");
     VJoin received = {.slot = WIRE_NONE};
-    VValue status = try_channel_operation(p, channel, (VValue){0}, &received, false, at);
+    VValue status = try_channel_operation(p, channel, (VValue){0}, &received, false, false, at);
     uint32_t done = label(p);
     branch(p, OP_BRNZ, status.wire, done);
     VValue value = join_value(p, received);
@@ -7976,7 +7988,7 @@ static VValue channel_member(VParser *p, VValue channel, VToken member) {
         if (!push) return channel_try_pop(p, channel, element, member.line);
         VValue item = coerce(p, element, typed_expression(p, 1, element), member.line, false);
         expect(p, ')', "')' after try_push argument");
-        return try_channel_operation(p, channel, item, NULL, false, member.line);
+        return try_channel_operation(p, channel, item, NULL, false, false, member.line);
     }
     if (cf_str_eq(member.text, CF_STR_LIT("close"))) {
         expect(p, '(', "'(' after channel close");

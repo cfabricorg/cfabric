@@ -3072,6 +3072,28 @@ fn main() {{
     assert failed.returncode and "too many parameters with implicit return storage" in failed.stderr, failed
 
 
+def test_unbuffered_select():
+    run(CFABRIC, "--lang=v", "-e", """
+fn send_number(out chan int) { out <- 42 }
+fn main() {
+    a := chan int{}
+    b := chan int{}
+    worker := spawn send_number(b)
+    select {
+        x := <-a { panic('wrong arm') }
+        y := <-b { assert y == 42 }
+        2000000000 { panic('timed out') }
+    }
+    worker.wait()
+    a.close()
+    select {
+        x := <-a { assert x == 0 }
+        y := <-b { panic('unexpected value') }
+    }
+}
+""")
+
+
 def test_index_operators():
     run(CFABRIC, "--lang=v", "-e", """
 struct Indexed[T] {
@@ -5528,6 +5550,7 @@ def main():
     test_variadic_functions()
     test_option_pointers()
     test_wide_calls()
+    test_unbuffered_select()
     test_index_operators()
     test_unsafe_field_defaults()
     test_optional_interface_method()

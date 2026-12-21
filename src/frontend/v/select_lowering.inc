@@ -38,7 +38,7 @@ static bool lower_select_arm(VParser *p, const VSelectArm *arm, uint32_t next, u
     bool receive = !arm->item.type, blocking = closed_count != WIRE_NONE;
     mark(p, arm->entry);
     VJoin received = {.slot = WIRE_NONE};
-    VValue status = try_channel_operation(p, arm->channel, arm->item, receive ? &received : NULL, !blocking, arm->line);
+    VValue status = try_channel_operation(p, arm->channel, arm->item, receive ? &received : NULL, !blocking, blocking, arm->line);
     uint32_t ready = label(p);
     branch(p, OP_BRZ, status.wire, ready);
     if (blocking) {
@@ -138,8 +138,6 @@ static bool select_statement(VParser *p) {
         closed_count = typed_slot(p, VT_INT);
         closed_receive = typed_slot(p, VT_INT);
         for (unsigned i = 0; i < count; i++) {
-            VValue cap = load_field(p, arms[i].channel, &channel_cap);
-            guard_or_panic(p, cap.wire, "V: blocking select requires buffered channels");
             if (!arms[i].item.type) arms[i].closed = label(p);
         }
     }
