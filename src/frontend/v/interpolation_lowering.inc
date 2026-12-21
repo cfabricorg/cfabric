@@ -684,6 +684,9 @@ static VValue named_element_string(VParser *p, VValue value, VDisplayStyle style
  * stack. Siblings share their parent, never each other's visited nodes. */
 static VValue struct_string(VParser *p, VValue value, VDisplayStyle style, int at) {
     uint16_t id = record_helper(value.type, V_RECORD_DISPLAY, at);
+    /* V renders the value inside Alias(...) at its own indentation level.
+     * Keep the parent chain intact for recursive fields. */
+    if (alias_type(value.type)) style.indent = (VValue){0};
     VValue args[] = {value, style.parent.type ? style.parent : constant(p, VT_POINTER, 0),
                      style.indent.type ? style.indent : constant(p, VT_INT, 0)};
     VValue text = call(p, OP_CORE_CALL, id, VT_STRING, args, 3, 3);

@@ -2585,6 +2585,7 @@ struct WithCount { count Count }
 type Count = int
 type Choice = Count | string
 type AliasLeaf = Leaf
+struct WithAlias { leaf AliasLeaf }
 type PairAlias = (int, string)
 fn pair() (int, string) { return 7, 'text' }
 
@@ -2600,6 +2601,7 @@ fn main() {
     println(Choice(Count(7)))
     println(Choice('hi'))
     println('${AliasLeaf(leaf)}')
+    println(WithAlias{AliasLeaf(leaf)})
     println(PairAlias(pair()).str())
     ptr := unsafe { &Leaf(nil) }
     optional := ?&Leaf(ptr)
@@ -2623,6 +2625,11 @@ Choice('hi')
 AliasLeaf(Leaf{
     n: 2
 })
+WithAlias{
+    leaf: AliasLeaf(Leaf{
+    n: 2
+})
+}
 PairAlias((7, 'text'))
 Option(&nil)
 """
