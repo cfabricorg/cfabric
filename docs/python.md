@@ -123,19 +123,29 @@ Measured on Apple Silicon (ARM64) with real PyPI `fastapi 0.168.3` + `pydantic 2
 Benchmark suite: [`bench/python/run.py`](../bench/python/run.py) (results in [`bench/python/results.txt`](../bench/python/results.txt)).
 Measured on Apple Silicon (ARM64) against `/opt/homebrew/bin/python3` (`numba 0.68.1`) using in-process `./cfabric --stats` timings (`exec=` and `compile=`):
 
-- **CFabric `exec=` vs CPython 3**: **51.4× faster geometric mean**
-- **CFabric JIT compile (`--stats`)**: **0.212 ms geometric mean** (**775× faster** than Numba `@njit` cold compile+1st call at `164.66 ms`; up to **1,238×** on `collatz`)
-- **CFabric `exec=` vs Numba warm** (non-trivial loops):
-  - **`gcd_sum`**: `17.64 ms` vs `25.71 ms` (**1.46× faster**)
-  - **`collatz`**: `6.10 ms` vs `7.26 ms` (**1.19× faster**)
-  - **`sqrt_sum`**: `5.02 ms` vs `5.70 ms` (**1.13× faster**)
-  - **`harmonic`**: `5.03 ms` vs `5.64 ms` (**1.12× faster**)
-  - **`pi_leibniz`**: `5.18 ms` vs `5.56 ms` (**1.07× faster**)
-  - **`sieve_count`**: `0.710 ms` vs `0.663 ms` (**0.93×**)
-  - **`mandelbrot`**: `1.85 ms` vs `1.70 ms` (**0.92×**)
-  - **`sin_sum`**: `7.55 ms` vs `6.27 ms` (**0.83×**)
-  - *(Note: `sum_sq` is folded to O(1) `0.001 ms` by Numba/LLVM.)*
-- **Standalone binary size**: **33 KB**
+| Benchmark | `.py` | `.pyc` | CF size | CF compile | CF `exec=` | CF `-o` wall | CPython | Numba cold | Numba warm | `exec=` vs Numba | Compile vs Numba |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `collatz` | 358 B | 821 B | 33 KB | 0.234ms | 5.85ms | 10.69ms | 420.35ms | 361.82ms | 6.05ms | 1.03x | 1548x |
+| `fib_rec` | 155 B | 631 B | 33 KB | 0.176ms | 9.65ms | 14.82ms | 303.58ms | n/a | n/a | n/a | n/a |
+| `gcd_sum` | 267 B | 749 B | 33 KB | 0.258ms | 19.23ms | 27.69ms | 286.21ms | 191.17ms | 28.47ms | 1.48x | 742x |
+| `harmonic` | 162 B | 565 B | 33 KB | 0.179ms | 5.45ms | 11.08ms | 202.03ms | 152.39ms | 5.86ms | 1.08x | 850x |
+| `mandelbrot` | 546 B | 1097 B | 33 KB | 0.249ms | 2.02ms | 6.00ms | 90.70ms | 153.99ms | 1.78ms | 0.88x | 619x |
+| `pi_leibniz` | 216 B | 664 B | 33 KB | 0.359ms | 8.30ms | 15.11ms | 420.83ms | 193.08ms | 6.37ms | 0.77x | 538x |
+| `sieve_count` | 367 B | 847 B | 33 KB | 0.424ms | 2.30ms | 9.05ms | 54.97ms | 208.69ms | 0.768ms | 0.33x | 492x |
+| `sin_sum` | 212 B | 732 B | 33 KB | 0.237ms | 8.07ms | 13.01ms | 141.40ms | 185.32ms | 10.39ms | 1.29x | 783x |
+| `sqrt_sum` | 168 B | 591 B | 33 KB | 0.233ms | 6.18ms | 13.55ms | 419.28ms | 174.95ms | 6.44ms | 1.04x | 752x |
+| `sum_sq` | 135 B | 490 B | 33 KB | 0.198ms | 0.197ms | 6.16ms | 68.12ms | 165.28ms | 0.001ms | 0.00x | 833x |
+
+- **CFabric `exec=` vs CPython 3**: **44.1× faster geometric mean**
+- **CFabric JIT compile (`--stats`)**: **0.245 ms geometric mean** (**782× faster** than Numba `@njit` cold compile+1st call at `191.75 ms`; up to **1,548×** on `collatz`)
+- *(Note: `sum_sq` is folded to O(1) `0.001 ms` by Numba/LLVM.)*
+
+### Artifact & Deployment Footprint
+- **Geometric mean `.py` source**: **`234 B`**
+- **Geometric mean `.pyc` bytecode**: **`701 B`** (requires CPython runtime)
+- **Geometric mean CFabric standalone binary**: **`33 KB`** (**zero runtime dependency**)
+- **CPython runtime footprint**: **`65.6 MB`** (`exe 34 KB + stdlib 65.6 MB`; framework `Python` binary not included in `LIBDIR`/`LDLIBRARY` on Homebrew macOS)
+- **Numba + `llvmlite` footprint**: **`151.9 MB`** (`numba 26.7 MB + llvmlite 125.2 MB`, on top of CPython)
 
 ### ARM64 & Direct-IR Optimizations Applied
 1. **Strength reduction** in `src/frontend/python/py_lower.c`: exact two's-complement `x % 2^k` → `OP_AND(x, 2^k-1)`, `x // 2^k` → `OP_ASR(x, k)`, `x * 2^k` → `OP_SHL(x, k)`, plus float `2.0 * x` → `OP_FADD(x, x)` and `x / 2.0` → `OP_FMUL(x, 0.5)`.

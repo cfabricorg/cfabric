@@ -3,6 +3,7 @@
 import argparse
 import math
 import os
+import py_compile
 import re
 import shutil
 import statistics
@@ -89,6 +90,63 @@ def fmt_ms(v):
     return f"{v:.2f}ms"
 
 
+def dir_size_bytes(path):
+    total = 0
+    if not path or not os.path.exists(path):
+        return 0
+    if os.path.isfile(path):
+        return os.path.getsize(path)
+    for root, _, files in os.walk(path):
+        for fn in files:
+            fp = os.path.join(root, fn)
+            if os.path.isfile(fp) and not os.path.islink(fp):
+                total += os.path.getsize(fp)
+    return total
+
+
+def measure_runtime_footprints(cpy, numba_py):
+    """Return human-readable runtime footprint lines (bytes -> MB)."""
+    out = []
+    # CPython executable + shared library + stdlib
+    code = (
+        "import os, sys, sysconfig, json\n"
+        "exe = os.path.realpath(sys.executable)\n"
+        "libdir = sysconfig.get_config_var('LIBDIR') or ''\n"
+        "ldlib = sysconfig.get_config_var('LDLIBRARY') or ''\n"
+        "libpath = os.path.join(libdir, ldlib) if (libdir and ldlib) else ''\n"
+        "stdlib = sysconfig.get_path('stdlib') or ''\n"
+        "print(json.dumps({'exe': exe, 'lib': libpath, 'stdlib': stdlib}))\n"
+    )
+    r = subprocess.run([cpy, "-c", code], capture_output=True, text=True)
+    if r.returncode == 0:
+        import json
+        info = json.loads(r.stdout.strip())
+        exe_b = dir_size_bytes(info.get("exe", ""))
+        lib_b = dir_size_bytes(info.get("lib", ""))
+        std_b = dir_size_bytes(info.get("stdlib", ""))
+        tot_mb = (exe_b + lib_b + std_b) / (1024.0 * 1024.0)
+        out.append(
+            f"CPython runtime footprint: {tot_mb:.1f} MB "
+            f"(exe {exe_b / 1024.0:.0f} KB + libpython {lib_b / (1024.0 * 1024.0):.1f} MB + stdlib {std_b / (1024.0 * 1024.0):.1f} MB)"
+        )
+    if numba_py:
+        ncode = (
+            "import os, json, numba, llvmlite\n"
+            "print(json.dumps({'numba': os.path.dirname(numba.__file__), 'llvmlite': os.path.dirname(llvmlite.__file__)}))\n"
+        )
+        rn = subprocess.run([numba_py, "-c", ncode], capture_output=True, text=True)
+        if rn.returncode == 0:
+            import json
+            ninfo = json.loads(rn.stdout.strip())
+            nb_b = dir_size_bytes(ninfo.get("numba", ""))
+            ll_b = dir_size_bytes(ninfo.get("llvmlite", ""))
+            out.append(
+                f"Numba + llvmlite footprint: {(nb_b + ll_b) / (1024.0 * 1024.0):.1f} MB "
+                f"(numba {nb_b / (1024.0 * 1024.0):.1f} MB + llvmlite {ll_b / (1024.0 * 1024.0):.1f} MB)"
+            )
+    return out
+
+
 _RE_COMPILE_US = re.compile(r"compile=([0-9.]+)\s*us")
 _RE_EXEC_MS = re.compile(r"exec=([0-9.]+)\s*ms")
 
@@ -142,14 +200,16 @@ def main():
     lines.append(header)
     lines.append(meta)
     lines.append("")
-    lines.append("| Benchmark | CF compile | CF `exec=` | CF `-o` wall | CPython | Numba cold | Numba warm | Size | `exec=` vs Numba | Compile vs Numba |")
-    lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    lines.append("| Benchmark | `.py` | `.pyc` | CF size | CF compile | CF `exec=` | CF `-o` wall | CPython | Numba cold | Numba warm | `exec=` vs Numba | Compile vs Numba |")
+    lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
 
     cf_vs_cpy = []
     cf_vs_numba_exec = []
     cf_vs_numba_wall = []
     cf_compiles = []
     nb_colds = []
+    src_sizes = []
+    pyc_sizes = []
     sizes = []
 
     tmpdir = tempfile.mkdtemp(prefix="cfabric_pybench_")
@@ -158,6 +218,15 @@ def main():
             name = os.path.splitext(fname)[0]
             src = os.path.join(HERE, fname)
             exe = os.path.join(tmpdir, name)
+
+            # Source .py and CPython .pyc bytecode sizes
+            src_b = os.path.getsize(src)
+            pyc_path = os.path.join(tmpdir, f"{name}.pyc")
+            try:
+                py_compile.compile(src, cfile=pyc_path, doraise=True)
+                pyc_b = os.path.getsize(pyc_path)
+            except py_compile.PyCompileError:
+                pyc_b = 0
 
             # Reference CPython
             cpy_ms, ref_res = median_ms(
@@ -170,7 +239,7 @@ def main():
             bld = subprocess.run([CFABRIC, "-o", exe, src], capture_output=True, text=True)
             cf_comp_ms = (time.perf_counter() - t0) * 1000.0
             if bld.returncode != 0:
-                lines.append(f"| `{name}` | ERR | ERR | ERR | {fmt_ms(cpy_ms)} | - | - | - | - | - |")
+                lines.append(f"| `{name}` | {src_b} B | {pyc_b} B | ERR | ERR | ERR | ERR | {fmt_ms(cpy_ms)} | - | - | - | - |")
                 print(f"BUILD ERR {name}: {bld.stderr.strip()}", file=sys.stderr)
                 continue
             sz_kb = os.path.getsize(exe) / 1024.0
@@ -209,11 +278,15 @@ def main():
                 cf_compiles.append(comp_shown)
             if nb_cold:
                 nb_colds.append(nb_cold)
+            src_sizes.append(src_b)
+            if pyc_b:
+                pyc_sizes.append(pyc_b)
             sizes.append(sz_kb)
 
             row = (
-                f"| `{name}` | {fmt_ms(comp_shown)} | {fmt_ms(cf_exec_ms)} | {fmt_ms(cf_run_ms)} | "
-                f"{fmt_ms(cpy_ms)} | {fmt_ms(nb_cold)} | {fmt_ms(nb_warm)} | {sz_kb:.0f} KB | "
+                f"| `{name}` | {src_b} B | {f'{pyc_b} B' if pyc_b else 'n/a'} | {sz_kb:.0f} KB | "
+                f"{fmt_ms(comp_shown)} | {fmt_ms(cf_exec_ms)} | {fmt_ms(cf_run_ms)} | "
+                f"{fmt_ms(cpy_ms)} | {fmt_ms(nb_cold)} | {fmt_ms(nb_warm)} | "
                 f"{f'{sp_nb_exec:.2f}x' if sp_nb_exec else 'n/a'} | {f'{sp_comp:.0f}x' if sp_comp else 'n/a'} |"
             )
             lines.append(row)
@@ -225,6 +298,8 @@ def main():
         gm_nb_wall = geomean(cf_vs_numba_wall)
         gm_comp = geomean(cf_compiles)
         gm_nb_cold = geomean(nb_colds)
+        gm_src = geomean(src_sizes)
+        gm_pyc = geomean(pyc_sizes)
         gm_sz = geomean(sizes)
         summary = [
             f"Geometric mean CFabric JIT compile (`--stats`): {fmt_ms(gm_comp)}",
@@ -233,8 +308,11 @@ def main():
             f"Geometric mean CFabric `exec=` vs CPython: {f'{gm_cpy:.1f}x faster' if gm_cpy else 'n/a'}",
             f"Geometric mean CFabric `exec=` vs Numba warm: {f'{gm_nb_exec:.2f}x' if gm_nb_exec else 'n/a'}",
             f"Geometric mean CFabric `-o` wall vs Numba warm: {f'{gm_nb_wall:.2f}x' if gm_nb_wall else 'n/a'}",
-            f"Geometric mean standalone binary size: {f'{gm_sz:.0f} KB' if gm_sz else 'n/a'}",
+            f"Geometric mean `.py` source size: {f'{gm_src:.0f} B' if gm_src else 'n/a'}",
+            f"Geometric mean `.pyc` bytecode size: {f'{gm_pyc:.0f} B' if gm_pyc else 'n/a'}",
+            f"Geometric mean CFabric standalone binary size: {f'{gm_sz:.0f} KB' if gm_sz else 'n/a'} (zero runtime dependency)",
         ]
+        summary.extend(measure_runtime_footprints(cpy, numba_py))
         lines.extend(summary)
         for s in summary:
             print(s)
