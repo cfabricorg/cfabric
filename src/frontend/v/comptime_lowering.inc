@@ -7,7 +7,13 @@ struct VComptimeField {
     VType enum_type;
     VEnumMember enum_member;
     VFieldAttribute attribute;
+    const VRecord *schema;
 };
+
+typedef struct {
+    const VComptimeField *binding;
+    const VRecord *schema;
+} VSchemaGuard;
 
 static const VComptimeField *find_comptime_binding(const VParser *p, CfStr name) {
     for (const VComptimeField *binding = p->comptime_field; binding; binding = binding->outer)
@@ -246,9 +252,29 @@ static VValue binding_record(VParser *p, const VComptimeField *binding, int at) 
     return value;
 }
 
+/* A narrowed selector reads the schema. Passing the attribute itself
+ * still produces the original VAttribute metadata. */
+static VValue schema_value(VParser *p, const VComptimeField *binding) {
+    const VRecord *schema = binding->schema;
+    VValue value = default_value(p, schema->type);
+    VToken argument = binding->attribute.argument;
+    if (argument.kind) {
+        if (!schema->field_count || argument.kind == '(')
+            cf_die(argument.line, "V: expected a single positional attribute argument");
+        const VField *first = &schema->fields[0];
+        VLexer resume = p->lex;
+        p->lex = (VLexer){.token = argument, .next = argument.text.ptr + argument.text.len};
+        VValue item = typed_expression(p, 1, first->type);
+        p->lex = resume;
+        store_field(p, value, first, coerce(p, first->type, item, argument.line, false));
+    }
+    return value;
+}
+
 static VValue comptime_field_value(VParser *p, VToken name) {
     const VComptimeField *binding = find_comptime_binding(p, name.text);
     if (!binding) return (VValue){0};
+    if (binding->schema && kind(p) == '.') return schema_value(p, binding);
     if (binding->attribute.name.len || kind(p) != '.') return binding_record(p, binding, name.line);
     VLexer member = p->lex;
     v_advance(&member);
@@ -374,6 +400,8 @@ static VStaticValue comptime_text(CfStr text, int at) {
 }
 
 static VStaticValue comptime_binding_name(const VComptimeField *binding, int at) {
+    if (binding->attribute.quoted.kind)
+        return (VStaticValue){.type = VT_STRING, .value.string = store_v_literal(binding->attribute.quoted)};
     CfStr name = binding->method ? binding->method->name :
                  binding->field ? binding->field->name :
                  binding->enum_type ? binding->enum_member.name : binding->attribute.name;
@@ -493,8 +521,27 @@ static VType comptime_type_property(VType type, VToken member) {
     return pointer_tag(name, pointer.depth - 1, foreign, VT_VOID);
 }
 
-static bool comptime_type_condition(VParser *p, VToken subject) {
+static bool attribute_matches(VFieldAttribute attribute, VType expected) {
+    if (attribute.quoted.kind || !record_type(expected)) return false;
+    const VRecord *schema = record_of(expected);
+    if (schema->module != attribute.module || !cf_str_eq(attribute.name, cf_str_cstr(schema->name))) return false;
+    for (uint32_t i = 0; i < schema->attributes.count; i++) {
+        const VFieldAttribute *marker = &field_attributes.data[schema->attributes.start + i];
+        if (cf_str_eq(marker->name, CF_STR_LIT("attribute"))) return true;
+    }
+    return false;
+}
+
+static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *guard) {
     const VComptimeField *binding = find_comptime_binding(p, subject.text);
+    if (binding && binding->attribute.name.len && (kind(p) == V_IS || kind(p) == V_NOT_IS)) {
+        bool negate = kind(p) == V_NOT_IS;
+        v_advance(&p->lex);
+        VType expected = parse_type(p);
+        bool matches = attribute_matches(binding->attribute, expected);
+        if (matches) *guard = (VSchemaGuard){binding, record_of(expected)};
+        return matches != negate;
+    }
     const VField *field = binding ? binding->field : NULL;
     if (binding && kind(p) == '.') {
         VLexer member = p->lex;

@@ -4727,6 +4727,47 @@ fn main() {
     run(CFABRIC, "--lang=v", "-e", source)
 
 
+def test_v_comptime_attribute_guards():
+    source = """
+@[attribute]
+struct Route { name string }
+@[attribute]
+struct Other {}
+struct Handler {}
+fn (h Handler) execute() string { return 'done' }
+struct Config {
+    number int @[Other]
+    handler Handler @[Route: 'route']
+    text string @['Route']
+}
+fn call[T](handler T) string { return handler.execute() }
+fn collect[T](value T) []string {
+    mut found := []string{}
+    $for field in T.fields {
+        $for attr in field.attributes {
+            $if attr is Route && field.name == 'handler' {
+                found << attr.name
+                found << call(value.$(field.name))
+                copy := attr
+                assert copy.name == 'Route'
+            }
+            $if attr !is Route || field.typ !is Handler {
+                assert field.name != 'handler'
+            } $else {
+                found << attr.name
+            }
+            $if field.typ is Handler { assert attr.name == 'Route' }
+        }
+    }
+    return found
+}
+fn main() {
+    assert collect(Config{}) == ['route', 'done', 'route']
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+
+
 def test_v_reflected_arguments():
     source = """
 struct Options {
@@ -6449,6 +6490,7 @@ def main():
     test_v_comptime_values()
     test_v_comptime_field_conditions()
     test_v_comptime_metadata()
+    test_v_comptime_attribute_guards()
     test_v_reflected_arguments()
     test_constant_initialization()
     test_program_arguments()

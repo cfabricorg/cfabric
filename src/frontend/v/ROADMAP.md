@@ -479,14 +479,27 @@ preserving enum types. The `.pointee_type` property removes one pointer
 level in compile-time type tests and matches.
 Type-based `$match` accepts a generic type, a variable's type, or a reflected
 field type. It compiles the first matching arm and can yield a value.
-Compile-time loops over `T.methods` expose method names and attributes.
+Value-based `$match` and `$if` can select branches using immutable scalar
+literals, reflected names and compile-time strings such as `@MOD`, `@OS`
+and `@FN`. A file-scope `$match` registers only the chosen declarations.
+Compile-time loops over `T.methods` expose names, attributes, locations,
+return types and parameters. `$for param in method.params` visits explicit
+parameters in declaration order. The receiver is excluded.
 A loop can select methods by name or return type with `$if` and invoke
 the current method with `value.$method()`. Generic calls can infer their
-argument type from a reflected call. Method parameters and runtime
-dispatch by arity still need support.
+argument type from a reflected call. Runtime dispatch by arity still
+needs support.
 Compile-time loops over generic or concrete struct fields expose field
-names, types, attributes, and embedding.
-`value.$(field.name)` reads or updates the corresponding member.
+names, types, attributes, and embedding. A nested loop can iterate over
+`field.typ.variants`. Field, method and enum bindings can be read as
+`FieldData`, `FunctionData` and `EnumData` records.
+Inside `$for attr in field.attributes`, `$if attr is Schema` selects
+a declared `@[attribute]` schema. The selected branch can read its
+fields for a marker or single positional argument. Copying `attr`
+preserves the original `VAttribute` metadata.
+`value.$(field.name)` reads the corresponding member. A mutable receiver
+can initialize a reflected field even if the field is normally immutable.
+This exception requires the same field declaration as the loop.
 `&value.$(field.name)` takes the member's address. A local record with an
 addressed field can use application storage so that a returned reference
 remains valid. References to fields of borrowed records follow the

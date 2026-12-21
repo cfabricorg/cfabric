@@ -305,6 +305,7 @@ typedef struct {
 typedef struct {
     CfStr name;
     VToken argument, quoted;
+    uint16_t module;
     uint32_t literal_plus_one;
 } VFieldAttribute;
 
@@ -13104,13 +13105,13 @@ static VValue parse_typeof_name(VParser *p, int at) {
     return reflected_property(p, type, property);
 }
 
-static bool comptime_condition(VParser *p, int min_prec) {
+static bool guarded_comptime_condition(VParser *p, int min_prec, VSchemaGuard *guard) {
     enter(p);
     bool value;
     if (take(p, '!')) {
-        value = !comptime_condition(p, 3);
+        value = !guarded_comptime_condition(p, 3, guard);
     } else if (take(p, '(')) {
-        value = comptime_condition(p, 1);
+        value = guarded_comptime_condition(p, 1, guard);
         expect(p, ')', "')' after compile-time condition");
     } else if (kind(p) == V_TRUE || kind(p) == V_FALSE) {
         value = take(p, V_TRUE);
@@ -13134,28 +13135,49 @@ static bool comptime_condition(VParser *p, int min_prec) {
         VToken flag = expect(p, V_NAME, "a compile-time flag");
         if (kind(p) == V_IS || kind(p) == V_NOT_IS || kind(p) == '.' || kind(p) == V_IN ||
             kind(p) == V_NOT_IN || (kind(p) == '[' && cf_str_eq(flag.text, CF_STR_LIT("typeof"))))
-            value = comptime_type_condition(p, flag);
+            value = comptime_type_condition(p, flag, guard);
         else
             value = take(p, '?') ? v_has_define(flag.text) : comptime_flag(p, flag);
     }
     for (int prec; (prec = kind(p) == V_OR ? 1 : kind(p) == V_AND ? 2 : 0) >= min_prec;) {
         v_advance(&p->lex);
-        bool rhs = comptime_condition(p, prec + 1);
+        VSchemaGuard right = {0};
+        bool rhs = guarded_comptime_condition(p, prec + 1, &right);
         value = prec == 1 ? value || rhs : value && rhs;
+        /* Both operands must establish the guard on a successful AND or
+         * a failed OR. The other outcomes do not imply either operand. */
+        if (value != (prec == 2)) *guard = (VSchemaGuard){0};
+        else if (right.binding) *guard = right;
     }
     p->depth--;
     return value;
 }
 
+static bool comptime_condition(VParser *p, int min_prec) {
+    VSchemaGuard guard = {0};
+    return guarded_comptime_condition(p, min_prec, &guard);
+}
+
 static bool comptime_control(VParser *p, VJoin *join, bool file_scope) {
     enter(p);
+    VSchemaGuard guard = {0};
     bool chosen = false, terminates = false, otherwise = false;
     for (;;) {
-        bool enabled = otherwise || comptime_condition(p, 1);
+        if (!otherwise) guard = (VSchemaGuard){0};
+        bool enabled = otherwise || guarded_comptime_condition(p, 1, &guard);
         if (kind(p) != '{') cf_die(line(p), "V: expected a compile-time branch body");
         if (!chosen && enabled) {
             chosen = true;
+            const VComptimeField *outer = p->comptime_field;
+            VComptimeField narrowed;
+            if (guard.binding) {
+                narrowed = *guard.binding;
+                narrowed.schema = guard.schema;
+                narrowed.outer = outer;
+                p->comptime_field = &narrowed;
+            }
             terminates = comptime_branch(p, join, file_scope);
+            p->comptime_field = outer;
         } else {
             skip_block(&p->lex);
         }
@@ -14988,12 +15010,12 @@ static VToken metadata_argument(VParser *p) {
     return argument;
 }
 
-static void add_metadata(VMemberAttributes *attributes, VToken attr, VToken argument) {
+static void add_metadata(VParser *p, VMemberAttributes *attributes, VToken attr, VToken argument) {
     if (!attributes->count) attributes->start = (uint32_t)field_attributes.count;
     bool quoted = attr.kind == V_STRING || attr.kind == V_RAWSTRING;
     if (field_attributes.count == UINT32_MAX) cf_die(attr.line, "V: too many field attributes");
     VFieldAttribute *data = V_RESERVE(field_attributes, field_attributes.count + 1, attr.line, "V: cannot collect field attributes");
-    data[field_attributes.count++] = (VFieldAttribute){.name = attr.text, .argument = argument,
+    data[field_attributes.count++] = (VFieldAttribute){.name = attr.text, .module = current_module(p), .argument = argument,
         .quoted = quoted ? attr : (VToken){0}};
     attributes->count++;
 }
@@ -15015,7 +15037,7 @@ static VMemberAttributes parse_member_attributes(VParser *p, bool *required) {
             } else if (take(p, ':')) {
                 argument = metadata_argument(p);
             }
-            add_metadata(&attributes, attr, argument);
+            add_metadata(p, &attributes, attr, argument);
         } while (take(p, ';') && kind(p) != ']');
         expect(p, ']', "']' after field attributes");
     }

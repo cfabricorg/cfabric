@@ -78,7 +78,7 @@ static VAttributes declaration_attributes(VParser *p) {
             }
             VToken argument = {0};
             if (take(p, V_STRING) || take(p, V_RAWSTRING)) {
-                add_metadata(&attrs.metadata, attribute, argument);
+                add_metadata(p, &attrs.metadata, attribute, argument);
                 continue;
             }
             expect(p, V_NAME, "an attribute name");
@@ -197,7 +197,7 @@ static VAttributes declaration_attributes(VParser *p) {
             } else {
                 cf_die(attribute.line, "V: unsupported attribute '%.*s'", CF_STR_FMT(attribute.text));
             }
-            add_metadata(&attrs.metadata, attribute, argument);
+            add_metadata(p, &attrs.metadata, attribute, argument);
         } while (take(p, ';') && kind(p) != ']');
         expect(p, ']', "']' after attribute");
     }
