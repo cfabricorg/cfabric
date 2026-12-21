@@ -705,7 +705,8 @@ static void z80_emit_core(IPCore *core) {
                 if (s_argc > 0) {
                     z80_load_slot_hl((uint16_t)(core->num_extra_flops + g_cf.nodes[s_args[0].wire].next));
                 }
-                if (cf_target_cpm() && s_argc == 1 && cf_console_puts(&g_cf.externs[n->imm])) {
+                if ((cf_target_cpm() || g_cf.z80_machine == CF_Z80_MACHINE_CPC) &&
+                    s_argc == 1 && cf_console_puts(&g_cf.externs[n->imm])) {
                     z80_call(&s_b, 0);
                     z80_add_fixup(s_b.off - 2, 0, ZFIX_PUTS);
                 } else if (g_cf.z80_is_gb) {
@@ -714,6 +715,10 @@ static void z80_emit_core(IPCore *core) {
                     sm83_ldh_n_a(&s_b, 0x01u);
                     z80_ld_r_n(&s_b, Z80_R_A, 0x81u);
                     sm83_ldh_n_a(&s_b, 0x02u);
+                } else if (g_cf.z80_machine == CF_Z80_MACHINE_CPC) {
+                    /* CPC firmware TXT_OUTPUT in the RAM jumpblock: LD A,L; CALL 0xBB5A */
+                    z80_ld_r_r(&s_b, Z80_R_A, Z80_R_L);
+                    z80_call(&s_b, 0xBB5Au);
                 } else {
                     /* CP/M BDOS putchar: LD E, L; LD C, 2; CALL 0x0005 */
                     z80_ld_r_r(&s_b, Z80_R_E, Z80_R_L);
@@ -765,6 +770,26 @@ static void cpm_putchar(uint8_t c) {
     z80_call(&s_b, 5);
 }
 
+static void emit_cpc_puts(uint32_t puts_off) {
+    /* HL points to an ASCIIZ string. TXT_OUTPUT (&BB5A) takes the byte in A. */
+    z80_ld_r_r(&s_b, Z80_R_A, Z80_R_HL_IND);
+    z80_or_r(&s_b, Z80_R_A);
+    z80_jr_cc(&s_b, Z80_CC_Z, 0);
+    uint32_t loop = s_b.off;
+    z80_inc_rr(&s_b, Z80_RP_HL);
+    z80_push(&s_b, Z80_QQ_HL);
+    z80_call(&s_b, 0xBB5Au);
+    z80_pop(&s_b, Z80_QQ_HL);
+    z80_jr(&s_b, (int8_t)(puts_off - s_b.off - 2));
+    s_b.buf[loop - 1] = (uint8_t)(s_b.off - loop);
+    z80_ld_r_n(&s_b, Z80_R_A, '\r');
+    z80_call(&s_b, 0xBB5Au);
+    z80_ld_r_n(&s_b, Z80_R_A, '\n');
+    z80_call(&s_b, 0xBB5Au);
+    z80_ld_rr_nn(&s_b, Z80_RP_HL, 0);
+    z80_ret(&s_b);
+}
+
 static void emit_cpm_puts(uint32_t puts_off) {
     /* HL points to an ASCIIZ string. BDOS 2 may clobber HL. */
     z80_ld_r_r(&s_b, Z80_R_A, Z80_R_HL_IND);
@@ -800,7 +825,8 @@ void cf_bitstream_emit_z80(void) {
     uint32_t puts_off = s_b.off;
     for (uint32_t f = 0; f < s_core_fix_cnt; ++f) {
         if (s_core_fix[f].kind != ZFIX_PUTS) continue;
-        emit_cpm_puts(puts_off);
+        if (g_cf.z80_machine == CF_Z80_MACHINE_CPC) emit_cpc_puts(puts_off);
+        else emit_cpm_puts(puts_off);
         break;
     }
     for (uint32_t f = 0; f < s_core_fix_cnt; f++) {

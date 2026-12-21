@@ -198,6 +198,10 @@
 #define ARCH_METAL        6   /* Apple: MSL compiled in-process via the Metal framework */
 #define ARCH_XTENSA       7   /* Espressif ESP32/S2/S3: Xtensa LX6/LX7, 32-bit ILP32 */
 #define ARCH_Z80          8   /* Zilog Z80: 8-bit CPU, 16-bit addressing */
+
+/* Z80 output platform, selected by the CLI/extension (see CFState.z80_machine). */
+#define CF_Z80_MACHINE_GENERIC 0   /* CP/M, ZX Spectrum, MSX1, Game Boy */
+#define CF_Z80_MACHINE_CPC     1   /* Amstrad CPC 464/664 */
 #define ARCH_6502         9   /* MOS 6502: 8-bit CPU, 16-bit addressing */
 #define ARCH_M68K         10  /* Motorola 68000: 32-bit big-endian ILP32 */
 #define ARCH_X86          11  /* Intel IA-32: 32-bit little-endian ILP32 */
@@ -1048,6 +1052,7 @@ typedef struct {
     uint32_t  jit_len;
     uint16_t  z80_code_base;
     uint8_t   z80_is_gb;       /* 1 = Game Boy Sharp SM83 (LR35902) mode */
+    uint8_t   z80_machine;     /* CF_Z80_MACHINE_*: output platform for Z80 */
     uint16_t  m6502_code_base;
     uint16_t  m6502_stack_top;
     uint8_t   m6502_target;    /* 0=raw, 1=c64(.prg), 2=apple2(.a2), 3=apple1(.a1/.mon) */
