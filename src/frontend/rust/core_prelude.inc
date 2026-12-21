@@ -526,6 +526,25 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return blk;
     }
 
+    if (mod_tok.text_len == 2 && !memcmp(mod_tok.text, "io", 2) &&
+        !a && ((fn_tok.text_len == 6 && !memcmp(fn_tok.text, "stdout", 6)) ||
+               (fn_tok.text_len == 6 && !memcmp(fn_tok.text, "stderr", 6)) ||
+               (fn_tok.text_len == 5 && !memcmp(fn_tok.text, "stdin", 5)))) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = fn_tok.text;
+        call->u.call.name_len = fn_tok.text_len;
+        call->struct_id = -1;
+        return call;
+    }
+    if (mod_tok.text_len == 6 && !memcmp(mod_tok.text, "future", 6) &&
+        fn_tok.text_len == 7 && !memcmp(fn_tok.text, "poll_fn", 7) && a) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "poll_fn";
+        call->u.call.name_len = 7;
+        call->struct_id = -1;
+        rs_expr_list_push(arena, &call->u.call.args, a);
+        return call;
+    }
     (void)mod_tok;
     if (a) return a;
     RsExpr *blk = cp_unit(arena, core_tok.span);

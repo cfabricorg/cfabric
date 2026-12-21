@@ -24,6 +24,11 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         "consume unsupported bang-macro invocations as empty/placeholder values",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
+    [RS_SHIM_PARSER_LAYOUT_STYLE_PROPS] = {
+        RS_SHIM_PARSER_LAYOUT_STYLE_PROPS, "parser.layout_style_props", RS_SHIM_CAT_SYNTAX,
+        "expand #[with_layout_style_props] struct fields from iocraft-macros",
+        "test_microrust.py::test_with_layout_style_props_fields"
+    },
     [RS_SHIM_PARSER_SYNTHETIC_PRELUDE] = {
         RS_SHIM_PARSER_SYNTHETIC_PRELUDE, "parser.synthetic_prelude", RS_SHIM_CAT_STD_TYPE,
         "register synthetic core/std/futures prelude enums and wrapper structs",
@@ -84,10 +89,30 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         "model primitive from/try_from/from_*_bytes conversions",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
+    [RS_SHIM_CHECK_ARRAY_CONVERSIONS] = {
+        RS_SHIM_CHECK_ARRAY_CONVERSIONS, "check.array_conversions", RS_SHIM_CAT_STD_TYPE,
+        "model qualified array/slice/tuple try_from conversions as unresolved values",
+        "test_microrust.py::test_qualified_array_try_from"
+    },
     [RS_SHIM_CHECK_BUILTIN_TRAITS] = {
         RS_SHIM_CHECK_BUILTIN_TRAITS, "check.builtin_traits", RS_SHIM_CAT_STD_TYPE,
         "resolve known standard conversion/display trait calls as identities",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
+    },
+    [RS_SHIM_CHECK_FUTURE_POLL_FN] = {
+        RS_SHIM_CHECK_FUTURE_POLL_FN, "check.future_poll_fn", RS_SHIM_CAT_STD_TYPE,
+        "model core/std future::poll_fn eagerly by invoking its closure and awaiting the poll output",
+        "test_microrust.py::test_future_poll_fn_eager"
+    },
+    [RS_SHIM_CHECK_STD_IO_STREAM] = {
+        RS_SHIM_CHECK_STD_IO_STREAM, "check.std_io_stream", RS_SHIM_CAT_STD_TYPE,
+        "model std::io stdout/stderr/stdin handles as opaque stream pointers",
+        "test_microrust.py::test_std_io_stream_handles"
+    },
+    [RS_SHIM_CHECK_ANY_METHODS] = {
+        RS_SHIM_CHECK_ANY_METHODS, "check.any_methods", RS_SHIM_CAT_METHOD,
+        "model core::any::Any type_id/downcast/is methods on dyn trait objects",
+        "test_microrust.py::test_any_dyn_methods"
     },
     [RS_SHIM_PARSER_GENERIC_UNKNOWN] = {
         RS_SHIM_PARSER_GENERIC_UNKNOWN, "parser.generic_unknown", RS_SHIM_CAT_GENERIC_SUB,
@@ -129,10 +154,20 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         "accept unresolved method calls on approximated receivers as inferred",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
+    [RS_SHIM_CHECK_ITERATOR_INDEX_ADAPTER] = {
+        RS_SHIM_CHECK_ITERATOR_INDEX_ADAPTER, "check.iterator_index_adapter", RS_SHIM_CAT_METHOD,
+        "model slice iterator with_state_ids/with_pattern_ids adapters as unresolved item types",
+        "test_microrust.py::test_iterator_index_adapter_unknown_chain"
+    },
     [RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER] = {
         RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, "lower.unknown_type", RS_SHIM_CAT_LOWERING,
         "surface unresolved/unknown types as explicit lowering errors",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
+    },
+    [RS_SHIM_LOWER_CONTAINER_SLICE] = {
+        RS_SHIM_LOWER_CONTAINER_SLICE, "lower.container_slice", RS_SHIM_CAT_LOWERING,
+        "lower synthetic Vec/container as_slice as handle pointer with unknown length",
+        "test_microrust.py::test_if_let_slice_pattern_from_vec_as_slice"
     },
     [RS_SHIM_PARSER_PATTERN_BARE_VARIANT] = {
         RS_SHIM_PARSER_PATTERN_BARE_VARIANT, "parser.pattern_bare_variant", RS_SHIM_CAT_PATTERN,

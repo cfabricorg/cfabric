@@ -505,7 +505,7 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
         Type at = expr_type(e);
         Wire addr = frame(l, at);
         for (unsigned i = 0; i < at.len; i++) {
-            unsigned k = name[3] == 'l' ? i : at.len - 1 - i;
+            unsigned k = (name[3] == 'l' || name[3] == 'n') ? i : at.len - 1 - i;
             store(scalar(RS_TY_U8), addr, i, shift(OP_LSR_IMM, x, 8 * k));
         }
         return value(at, addr);

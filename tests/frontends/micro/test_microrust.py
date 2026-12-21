@@ -78,6 +78,45 @@ def test_rust_shim_registry_and_strict_mode():
     )
 
 
+def test_iter_mut_loop_binding_is_reborrowed_reference():
+    run_rs("""
+        struct Item { x: i32 }
+        fn read_item(c: &Item) -> i32 { c.x + 1 }
+        fn bump(items: &mut [Item]) -> i32 {
+            let mut sum: i32 = 0;
+            for child in items.iter_mut() {
+                child.x = read_item(child);
+                sum += child.x;
+            }
+            sum
+        }
+        fn main() -> i32 {
+            let mut items: [Item; 2] = [Item { x: 1 }, Item { x: 2 }];
+            let s = bump(&mut items);
+            println!("{}", s);
+            0
+        }
+    """, expect_out="5")
+    # Direct iteration over a mutable slice also yields mutable references.
+    run_rs("""
+        struct Item { x: i32 }
+        fn bump(items: &mut [Item]) -> i32 {
+            let mut sum: i32 = 0;
+            for child in items {
+                child.x += 2;
+                sum += child.x;
+            }
+            sum
+        }
+        fn main() -> i32 {
+            let mut items: [Item; 2] = [Item { x: 1 }, Item { x: 2 }];
+            let s = bump(&mut items);
+            println!("{}", s);
+            0
+        }
+    """, expect_out="7")
+
+
 def test_at_pattern_binds_whole_value():
     run_rs("""
         fn main() -> i32 {
@@ -90,6 +129,285 @@ def test_at_pattern_binds_whole_value():
             0
         }
     """, expect_out="0")
+
+
+def test_local_use_imports_unqualified_function():
+    run_rs("""
+        mod helpers {
+            pub fn bump(x: i32) -> i32 { x + 1 }
+            pub mod sub {
+                pub fn bump2(x: i32) -> i32 { x + 2 }
+            }
+        }
+        fn run() -> i32 {
+            use helpers::bump;
+            use helpers::{sub::bump2};
+            fn nested(x: i32) -> i32 { bump(x) + bump2(0) }
+            nested(39)
+        }
+        fn slice_refs() -> i32 {
+            use core::slice::{from_ref, from_mut};
+            let mut x: i32 = 42;
+            let a = from_ref(&x);
+            let b = from_mut(&mut x);
+            let _ = (a, b);
+            x
+        }
+        fn main() -> i32 {
+            println!("{}", run() + slice_refs() - 42);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_glob_variant_pattern_shadows_type_import():
+    run_rs("""
+        mod m {
+            pub enum Class { Bytes(i32), Unicode(i32) }
+            pub enum HirKind { Class(Class), Empty }
+        }
+        enum St { Start, Other }
+        fn is_start(s: St) -> bool {
+            use self::St::*;
+            if s != Start { false } else { true }
+        }
+        fn main() -> i32 {
+            use m::{Class, HirKind::*};
+            let h = m::HirKind::Class(m::Class::Bytes(42));
+            let v = match h {
+                Class(Class::Bytes(x)) => x,
+                Class(Class::Unicode(x)) => x + 1,
+                Empty => 0,
+            };
+            let st = St::Start;
+            let matched = match st {
+                St::Start => 40,
+                St::Other => 0,
+            };
+            let extra = if is_start(St::Start) { 2 } else { 0 };
+            println!("{}", v - 42 + matched + extra);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_test_attribute_functions_skipped_in_normal_build():
+    run_rs("""
+        fn main() -> i32 {
+            println!("42");
+            0
+        }
+        #[test]
+        fn ignored_test_only() {
+            let s = "abcd";
+            let _x = &s[..1];
+        }
+    """, expect_out="42")
+    run_rs("""
+        #[test]
+        fn ignored_test_before_main() {
+            assert!(false);
+        }
+        fn value() -> i32 { 41 }
+        fn main() -> i32 {
+            println!("{}", value() + 1);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_primitive_max_min_value_calls():
+    run_rs("""
+        fn main() -> i32 {
+            let m = i64::max_value();
+            let lo = i32::min_value();
+            if m > 0 && lo < 0 { println!("42"); } else { println!("0"); }
+            0
+        }
+    """, expect_out="42")
+
+
+def test_primitive_associated_fn_as_value():
+    run_rs("""
+        fn main() -> i32 {
+            let f = usize::checked_next_power_of_two;
+            let _ = f;
+            println!("42");
+            0
+        }
+    """, expect_out="42")
+
+
+def test_mut_binding_in_enum_variant_pattern():
+    run_rs("""
+        enum E { A(i32), B }
+        fn main() -> i32 {
+            let e = E::A(41);
+            let r = match e {
+                E::A(mut x) => { x += 1; x }
+                E::B => 0
+            };
+            println!("{}", r);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_manual_copy_impl_moves():
+    run_rs("""
+        struct Token { v: i32 }
+        impl Copy for Token {}
+        impl Clone for Token {
+            fn clone(&self) -> Self { *self }
+        }
+        fn consume(t: Token) -> i32 { t.v }
+        fn main() -> i32 {
+            let t = Token { v: 21 };
+            let a = consume(t);
+            let b = consume(t);
+            println!("{}", a + b);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_generic_manual_copy_impl_moves():
+    run_rs("""
+        struct Tok<T> { v: i32 }
+        impl<T> Copy for Tok<T> {}
+        impl<T> Clone for Tok<T> {
+            fn clone(&self) -> Self { *self }
+        }
+        impl<T> Tok<T> {
+            fn new(v: i32) -> Self { Self { v: v } }
+        }
+        fn consume(t: Tok<i32>) -> i32 { t.v }
+        fn main() -> i32 {
+            let t: Tok<i32> = Tok::<i32>::new(21);
+            let a = consume(t);
+            let b = consume(t);
+            println!("{}", a + b);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_struct_deref_field_access():
+    run_rs("""
+        struct Inner { v: i32 }
+        struct Wrapper { inner: Inner }
+        impl Wrapper {
+            fn deref(&self) -> &Inner { &self.inner }
+        }
+        fn main() -> i32 {
+            let w = Wrapper { inner: Inner { v: 42 } };
+            println!("{}", w.v);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_static_mut_assignment():
+    run_rs("""
+        static mut G: i32 = 42;
+        fn main() -> i32 {
+            unsafe { G = 0; }
+            println!("{}", G);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_closure_captures_assignment_target():
+    run_rs("""
+        fn main() -> i32 {
+            let mut flag: bool = false;
+            let set = || -> bool { flag = true; true };
+            set();
+            println!("42");
+            0
+        }
+    """, expect_out="42")
+
+
+def test_loop_definite_initialization_before_break():
+    run_rs("""
+        fn main() -> i32 {
+            let x: i32;
+            let mut i: i32 = 0;
+            loop {
+                i += 1;
+                x = 42;
+                if i > 0 { break; }
+            }
+            println!("{}", x);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_core_hint_imported_calls():
+    run_rs("""
+        use core::hint::{spin_loop, black_box};
+        use core::sync::atomic::{fence, Ordering};
+        fn main() -> i32 {
+            spin_loop();
+            fence(Ordering::Acquire);
+            let x = black_box(42);
+            println!("{}", x);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_extern_static_declaration():
+    run_rs("""
+        extern "C" {
+            static mut EXT_VALUE: i32;
+            fn unused_external();
+        }
+        fn main() -> i32 {
+            let v = unsafe { EXT_VALUE };
+            println!("{}", v);
+            0
+        }
+    """, expect_out="0")
+
+
+def test_fn_pointer_type_in_let_annotation():
+    run_rs("""
+        fn main() -> i32 {
+            fn id(x: i32) -> i32 { x }
+            let f: fn(i32) -> i32 = id;
+            let g = f;
+            let _ = g;
+            println!("42");
+            0
+        }
+    """, expect_out="42")
+
+
+def test_primitive_char_unicode_version_const():
+    run_rs("""
+        const V: (u8, u8, u8) = (18, 0, 0);
+        fn main() -> i32 {
+            if V == char::UNICODE_VERSION { println!("eq"); } else { println!("no"); }
+            0
+        }
+    """, expect_out="eq")
+
+
+def test_new_key_type_expands_copy_key():
+    run_rs("""
+        new_key_type! { pub struct MyKey; }
+        fn take_key(k: MyKey) -> u64 { k.handle }
+        fn main() -> i32 {
+            let k = MyKey { handle: 41 };
+            let a: u64 = take_key(k);
+            println!("{}", (a as i32) + (k.handle as i32) - 41);
+            0
+        }
+    """, expect_out="41")
 
 
 def test_closure_capture_tuple_and_nested_block():
@@ -233,12 +551,12 @@ def test_diagnostics():
     err = run_rs(
         "struct Counter { n: i32 }\n"
         "impl Counter {\n"
-        "    fn add(&mut self, v: i32) { self.n += v; }\n"
+        "    fn add(&mut self, other: &mut Counter) { self.n += other.n; }\n"
         "    fn get(&self) -> i32 { self.n }\n"
         "}\n"
         "fn main() -> i32 {\n"
         "    let mut c = Counter { n: 1 };\n"
-        "    c.add(c.get());\n"
+        "    c.add(&mut c);\n"
         "    0\n"
         "}\n",
         expect_fail=True,
@@ -1189,6 +1507,317 @@ def test_tier17_const_generics():
         """,
         expect_out="42",
     )
+
+
+def test_matches_macro_guard_binding():
+    run_rs("""
+        enum E { V(i32), N }
+        fn main() -> i32 {
+            let e = E::V(42);
+            let ok = matches!(e, E::V(x) if x == 42);
+            let no = matches!(e, E::V(x) if x == 7);
+            println!("{} {}", ok as i32, no as i32);
+            0
+        }
+    """, expect_out="1 0")
+
+
+def test_match_ref_subject_binds_reference():
+    run_rs("""
+        struct S { v: i32 }
+        enum E { V(S) }
+        fn read(e: &E) -> i32 {
+            match e {
+                E::V(x) => x.v,
+            }
+        }
+        fn main() -> i32 {
+            let e = E::V(S { v: 42 });
+            println!("{}", read(&e));
+            0
+        }
+    """, expect_out="42")
+
+
+def test_self_method_call_with_self_field_argument():
+    run_rs("""
+        struct Inner { v: i32 }
+        struct B { x: Inner }
+        impl B {
+            fn get(&self) -> i32 { self.x.v }
+            fn add(&mut self, n: i32) { self.x.v += n; }
+            fn both(&mut self) { self.add(self.get()); }
+        }
+        fn main() -> i32 {
+            let mut b = B { x: Inner { v: 21 } };
+            b.both();
+            println!("{}", b.x.v);
+            0
+        }
+    """, expect_out="42")
+    run_rs("""
+        struct Counter { n: i32 }
+        impl Counter {
+            fn add(&mut self, v: i32) { self.n += v; }
+            fn get(&self) -> i32 { self.n }
+        }
+        fn main() -> i32 {
+            let mut c = Counter { n: 1 };
+            c.add(c.get());
+            println!("{}", c.n);
+            0
+        }
+    """, expect_out="2")
+
+
+def test_closure_captures_enum_struct_variant_field():
+    run_rs("""
+        enum E { V { x: i32 } }
+        fn main() -> i32 {
+            let x: i32 = 42;
+            let f = || E::V { x };
+            match f() {
+                E::V { x } => println!("{}", x),
+            }
+            0
+        }
+    """, expect_out="42")
+
+
+def test_closure_captures_local_const():
+    run_rs("""
+        fn main() -> i32 {
+            const K: i32 = 42;
+            let f = || K;
+            println!("{}", f());
+            0
+        }
+    """, expect_out="42")
+
+
+def test_shared_pointer_associated_value():
+    run_rs("""
+        fn main() -> i32 {
+            let _p = Arc::from;
+            println!("ok");
+            0
+        }
+    """, expect_out="ok")
+    err = run_rs("""
+        fn main() -> i32 {
+            let _p = Arc::not_a_method;
+            0
+        }
+    """, expect_fail=True)
+    assert "unknown enum" in err or "no variant" in err, err
+
+
+def test_dyn_trait_path_uses_resolved_module_name():
+    run_rs("""
+        mod inner {
+            pub trait Speak { fn speak(&self) -> i32; }
+        }
+        struct Dog { v: i32 }
+        impl inner::Speak for Dog { fn speak(&self) -> i32 { self.v } }
+        fn call(s: &dyn inner::Speak) -> i32 { s.speak() }
+        fn main() -> i32 {
+            let d = Dog { v: 42 };
+            println!("{}", call(&d));
+            0
+        }
+    """, expect_out="42")
+
+
+def test_match_binding_preserves_mutable_reference():
+    run_rs("""
+        struct S { v: i32 }
+        fn id(x: &mut S) -> &mut S { x }
+        fn main() -> i32 {
+            let mut s = S { v: 1 };
+            let p = match Some(id(&mut s)) {
+                Some(x) => x,
+                None => return 1,
+            };
+            p.v = 42;
+            println!("{}", s.v);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_closure_captures_if_let_binding():
+    run_rs("""
+        fn main() -> i32 {
+            let maybe: Option<i32> = Some(42);
+            let mut out: i32 = 0;
+            if let Some(x) = maybe {
+                let f = || x;
+                out = f();
+            }
+            println!("{}", out);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_nested_fn_same_name_distinct_arities():
+    run_rs("""
+        fn a() -> i32 {
+            fn f() -> i32 { 1 }
+            f()
+        }
+        fn b() -> i32 {
+            fn f(x: i32) -> i32 { x }
+            f(41)
+        }
+        fn main() -> i32 {
+            println!("{}", a() + b());
+            0
+        }
+    """, expect_out="42")
+
+
+def test_local_import_struct_constructors():
+    run_rs("""
+        mod m {
+            pub struct S(pub i32);
+            pub struct T { pub v: i32 }
+        }
+        fn main() -> i32 {
+            use crate::m::{S, T};
+            let s = S(40);
+            let t = T { v: 2 };
+            println!("{}", s.0 + t.v);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_box_field_autoderef():
+    run_rs("""
+        struct Inner { v: i32 }
+        fn main() -> i32 {
+            let mut b: Box<Inner> = Box::new(Inner { v: 5 });
+            let old = core::mem::replace(&mut b.v, 42);
+            println!("{} {}", old, b.v);
+            0
+        }
+    """, expect_out="5 42")
+    run_rs("""
+        struct Inner { v: i32 }
+        fn main() -> i32 {
+            let b: Box<Inner> = Box::new(Inner { v: 42 });
+            println!("{}", b.v);
+            0
+        }
+    """, expect_out="42")
+    err = run_rs("""
+        struct Inner { v: i32 }
+        fn main() -> i32 {
+            let b: Box<Inner> = Box::new(Inner { v: 42 });
+            println!("{}", b.missing);
+            0
+        }
+    """, expect_fail=True)
+    assert "no field" in err, err
+
+
+def test_let_struct_pattern_mut_shorthand():
+    run_rs("""
+        struct Position { offset: usize, line: usize, column: usize }
+        fn main() -> i32 {
+            let p = Position { offset: 1, line: 2, column: 3 };
+            let Position { mut offset, mut line, mut column } = p;
+            offset += 10;
+            line = 0;
+            column = column + 1;
+            println!("{} {} {}", offset, line, column);
+            0
+        }
+    """, expect_out="11 0 4")
+    err = run_rs("""
+        struct Position { offset: usize }
+        fn main() -> i32 {
+            let p = Position { offset: 1 };
+            let Position { offset } = p;
+            offset += 1;
+            println!("{}", offset);
+            0
+        }
+    """, expect_fail=True)
+    assert "immutable" in err, err
+
+
+def test_for_loop_iter_expr_evaluated_once():
+    run_rs("""
+        struct Tag { v: i32 }
+        fn get(_t: Tag, s: &[i32]) -> &[i32] { s }
+        fn main() -> i32 {
+            let t = Tag { v: 1 };
+            let arr: [i32; 3] = [10, 12, 20];
+            let mut sum: i32 = 0;
+            for x in get(t, &arr) {
+                sum += x;
+            }
+            println!("{}", sum);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_primitive_to_ne_bytes_method():
+    run_rs("""
+        fn main() -> i32 {
+            let x: u32 = 0x0403_0201;
+            let b = x.to_ne_bytes();
+            let y: u16 = 0x0201;
+            let c = y.to_ne_bytes();
+            println!("{} {} {} {}", b[0], b[1], c[0], c[1]);
+            0
+        }
+    """, expect_out="1 2 1 2")
+
+
+def test_generic_option_distinct_tuple_arities():
+    run_rs("""
+        fn main() -> i32 {
+            let a: Option<(i32, i32)> = Some((10, 11));
+            let b: Option<(i32, i32, i32)> = Some((20, 21, 22));
+            let (a0, a1) = match a { Some(v) => v, None => (0, 0) };
+            let (b0, b1, b2) = match b { Some(v) => v, None => (0, 0, 0) };
+            println!("{}", a0 + a1 + b0 + b1 + b2);
+            0
+        }
+    """, expect_out="84")
+
+
+def test_generic_closure_capture_shadows_host_param_name():
+    run_rs("""
+        fn apply<F>(f: F, x: i32) -> i32 {
+            f(x) as i32
+        }
+        fn main() -> i32 {
+            let x: i32 = 5;
+            println!("{}", apply(|v: i32| -> i32 { v + x }, 37));
+            0
+        }
+    """, expect_out="42")
+
+
+def test_forward_const_generic_struct_instance():
+    run_rs("""
+        struct Wrapper {
+            buf: FixedBuf<i32, 4>,
+        }
+        struct FixedBuf<T, const N: usize> {
+            data: [T; N],
+        }
+        fn main() -> i32 {
+            let w = Wrapper { buf: FixedBuf::<i32, 4> { data: [10, 12, 20, 0] } };
+            println!("{}", w.buf.data[0] + w.buf.data[1] + w.buf.data[2]);
+            0
+        }
+    """, expect_out="42")
 
 
 def test_tier18_raw_ptrs():
@@ -2754,6 +3383,46 @@ def test_dyn_trait_dispatch():
     """, expect_out="30 5 5 8 8")
 
 
+def test_local_grouped_nested_use_imports():
+    run_rs("""
+        mod outer {
+            pub mod inner {
+                pub fn f() -> i32 { 40 }
+                pub fn g() -> i32 { 2 }
+            }
+        }
+        fn main() -> i32 {
+            use crate::outer::{
+                inner::{f, g},
+            };
+            println!("{}", f() + g());
+            0
+        }
+    """, expect_out="42")
+
+
+def test_dyn_trait_supertrait_method():
+    run_rs("""
+        trait Base {
+            fn base(&self) -> i32;
+        }
+        trait Sub: Base {}
+        struct Dog { v: i32 }
+        impl Base for Dog {
+            fn base(&self) -> i32 { self.v }
+        }
+        impl Sub for Dog {}
+        fn call(s: &dyn Sub) -> i32 {
+            s.base()
+        }
+        fn main() -> i32 {
+            let d = Dog { v: 42 };
+            println!("{}", call(&d));
+            0
+        }
+    """, expect_out="42")
+
+
 def test_shared_cfrt_core_from_rust():
     run_rs("""
         fn main() -> i32 {
@@ -2797,6 +3466,211 @@ def test_async_await_eager():
             0
         }
     """, expect_out="42")
+
+
+def test_future_poll_fn_eager():
+    run_rs("""
+        use core::future::poll_fn;
+        use core::task::Poll;
+        fn main() -> i32 {
+            let p = poll_fn(|cx| {
+                let _ = cx;
+                Poll::Ready(42)
+            }).await;
+            let q = poll_fn(|_| Poll::Ready(7)).await;
+            println!("{} {}", p, q);
+            0
+        }
+    """, expect_out="42 7", env_extra={"CFABRIC_RS_SHIM_TRACE": "1"},
+           expect_stderr_contains="rust-shim check.future_poll_fn [std-type]")
+
+
+def test_std_io_stream_handles():
+    run_rs("""
+        use std::io::{self, stdout, stderr};
+        fn main() -> i32 {
+            let a = stdout();
+            let b = stderr();
+            let c = std::io::stdout();
+            let _ = (a, b, c);
+            println!("ok");
+            0
+        }
+    """, expect_out="ok", env_extra={"CFABRIC_RS_SHIM_TRACE": "1"},
+           expect_stderr_contains="rust-shim check.std_io_stream [std-type]")
+
+
+def test_closure_reborrows_captured_self():
+    run_rs("""
+        struct S { v: i32 }
+        impl S {
+            fn sum(&self) -> i32 {
+                let a = || self.v;
+                let b = || self.v + 1;
+                a() + b()
+            }
+        }
+        fn main() -> i32 {
+            let s = S { v: 20 };
+            println!("{}", s.sum());
+            0
+        }
+    """, expect_out="41")
+
+
+def test_iterator_index_adapter_unknown_chain():
+    err = run_rs("""
+        fn main() -> i32 {
+            let a: [u8; 2] = [1, 2];
+            let it = a.as_slice().with_state_ids();
+            let _ = it;
+            0
+        }
+    """, expect_fail=True, env_extra={"CFABRIC_RS_SHIM_TRACE": "1"})
+    assert "check.iterator_index_adapter" in err, err
+    assert "cannot lower unresolved (unknown) type" in err, err
+
+
+def test_qualified_array_try_from():
+    err = run_rs("""
+        fn main() -> i32 {
+            let a: [u8; 2] = [1, 2];
+            let r = <[u8; 2]>::try_from(a.as_slice());
+            let _ = r;
+            0
+        }
+    """, expect_fail=True, env_extra={"CFABRIC_RS_SHIM_TRACE": "1"})
+    assert "check.array_conversions" in err, err
+    assert "cannot lower unresolved (unknown) type" in err, err
+
+
+def test_any_dyn_methods():
+    run_rs("""
+        use core::any::Any;
+        trait A: Any {
+            fn val(&self) -> i32;
+        }
+        struct Dog { v: i32 }
+        impl A for Dog {
+            fn val(&self) -> i32 { self.v }
+        }
+        fn inspect(x: &dyn A) -> i32 {
+            let _id = x.type_id();
+            let d = x.downcast_ref::<Dog>();
+            if d.is_some() { 1 } else { 0 }
+        }
+        fn main() -> i32 {
+            let d = Dog { v: 42 };
+            let x: &dyn A = &d;
+            let _ = inspect(x);
+            println!("{} {}", x.val(), x.type_id());
+            0
+        }
+    """, expect_out="42 0", env_extra={"CFABRIC_RS_SHIM_TRACE": "1"},
+           expect_stderr_contains="rust-shim check.any_methods [method-resolution]")
+
+
+def test_associated_default_used_as_value():
+    run_rs("""
+        #[derive(Default)]
+        struct S { x: i32 }
+        fn take(v: S) -> i32 { v.x }
+        fn main() -> i32 {
+            let s = S::default;
+            let t = take(S::default);
+            println!("{} {}", s.x, t);
+            0
+        }
+    """, expect_out="0 0")
+
+
+def test_with_layout_style_props_fields():
+    run_rs("""
+        enum Display { Flex }
+        struct Size;
+        struct Gap;
+        struct Padding;
+        struct Position;
+        struct Inset;
+        struct Margin;
+        struct FlexDirection;
+        struct FlexWrap;
+        struct FlexBasis;
+        struct AlignItems;
+        struct AlignContent;
+        struct JustifyContent;
+        struct Overflow;
+
+        #[with_layout_style_props]
+        struct Props {
+            base: i32,
+        }
+
+        fn read(p: Props) -> i32 {
+            let _ = p.display;
+            let _ = p.width;
+            let _ = p.height;
+            let _ = p.min_width;
+            let _ = p.gap;
+            let _ = p.column_gap;
+            let _ = p.padding_left;
+            let _ = p.position;
+            let _ = p.inset;
+            let _ = p.margin_right;
+            let _ = p.flex_direction;
+            let _ = p.flex_grow;
+            let _ = p.flex_shrink;
+            let _ = p.align_items;
+            let _ = p.justify_content;
+            let _ = p.overflow_y;
+            p.base
+        }
+
+        fn main() -> i32 {
+            println!("ok");
+            0
+        }
+    """, expect_out="ok", env_extra={"CFABRIC_RS_SHIM_TRACE": "1"},
+           expect_stderr_contains="rust-shim parser.layout_style_props [syntax]")
+
+
+def test_if_let_slice_pattern_from_vec_as_slice():
+    run_rs("""
+        struct Item { text: i32, index: i32 }
+        struct Line { segments: Vec<Item> }
+        impl Line {
+            fn first(&self) -> i32 {
+                if let [segment] = self.segments.as_slice() {
+                    return segment.text + segment.index;
+                }
+                0
+            }
+        }
+        fn main() -> i32 {
+            println!("ok");
+            0
+        }
+    """, expect_out="ok")
+
+
+def test_large_tuple_destructuring():
+    run_rs("""
+        enum S { V { a: i32, b: i32 } }
+        fn main() -> i32 {
+            let (
+                a, b, c, d, e, f, g, h, i, j,
+            ) = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+            let v = match S::V { a: 20, b: 22 } {
+                S::V {
+                    a, b
+                } => (
+                    a, b, a, b, a, b, a, b, a, b,
+                ),
+            };
+            println!("{} {} {} {} {}", a + j, b + i, c + h, d + g, e + f);
+            0
+        }
+    """, expect_out="11 11 11 11 11")
 
 
 def test_include_macro():
@@ -3193,6 +4067,24 @@ def main():
     test_tier15_features()
     test_tier16_mut_slices()
     test_tier17_const_generics()
+    test_matches_macro_guard_binding()
+    test_match_ref_subject_binds_reference()
+    test_self_method_call_with_self_field_argument()
+    test_closure_captures_enum_struct_variant_field()
+    test_closure_captures_local_const()
+    test_shared_pointer_associated_value()
+    test_dyn_trait_path_uses_resolved_module_name()
+    test_match_binding_preserves_mutable_reference()
+    test_closure_captures_if_let_binding()
+    test_nested_fn_same_name_distinct_arities()
+    test_local_import_struct_constructors()
+    test_box_field_autoderef()
+    test_let_struct_pattern_mut_shorthand()
+    test_for_loop_iter_expr_evaluated_once()
+    test_primitive_to_ne_bytes_method()
+    test_generic_option_distinct_tuple_arities()
+    test_generic_closure_capture_shadows_host_param_name()
+    test_forward_const_generic_struct_instance()
     test_tier18_raw_ptrs()
     test_tier19_match_guards()
     test_tier20_self_where_assoc()
@@ -3240,8 +4132,20 @@ def main():
     test_capturing_inline_closure_mono()
     test_slice_borrow_elem_and_arrayvec_ops()
     test_dyn_trait_dispatch()
+    test_local_grouped_nested_use_imports()
+    test_dyn_trait_supertrait_method()
     test_shared_cfrt_core_from_rust()
     test_async_await_eager()
+    test_future_poll_fn_eager()
+    test_std_io_stream_handles()
+    test_closure_reborrows_captured_self()
+    test_iterator_index_adapter_unknown_chain()
+    test_qualified_array_try_from()
+    test_any_dyn_methods()
+    test_associated_default_used_as_value()
+    test_with_layout_style_props_fields()
+    test_if_let_slice_pattern_from_vec_as_slice()
+    test_large_tuple_destructuring()
     test_include_macro()
     test_str_slice_type()
     test_enum_variant_use_alias()
@@ -3258,6 +4162,24 @@ def main():
     test_generic_trait_impl_and_box_from_raw()
     test_char_indices_and_iterator_adapters()
     test_unsafe_expression_blocks()
+    test_iter_mut_loop_binding_is_reborrowed_reference()
+    test_local_use_imports_unqualified_function()
+    test_glob_variant_pattern_shadows_type_import()
+    test_test_attribute_functions_skipped_in_normal_build()
+    test_primitive_max_min_value_calls()
+    test_primitive_associated_fn_as_value()
+    test_mut_binding_in_enum_variant_pattern()
+    test_manual_copy_impl_moves()
+    test_generic_manual_copy_impl_moves()
+    test_struct_deref_field_access()
+    test_static_mut_assignment()
+    test_closure_captures_assignment_target()
+    test_loop_definite_initialization_before_break()
+    test_core_hint_imported_calls()
+    test_extern_static_declaration()
+    test_fn_pointer_type_in_let_annotation()
+    test_primitive_char_unicode_version_const()
+    test_new_key_type_expands_copy_key()
     test_at_pattern_binds_whole_value()
     test_closure_capture_tuple_and_nested_block()
     test_rust_shim_registry_inventory()

@@ -380,6 +380,10 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
     }
     if (e->kind == RS_EXPR_FIELD) {
         lvalue_addr(l, e->u.field.base, out_addr, out_off, out_type);
+        if (out_type->kind == RS_TY_PTR && out_type->id >= 0 &&
+            (size_t)out_type->id < l->mod->ptr_count &&
+            l->mod->ptrs[out_type->id].elem_type == RS_TY_STRUCT)
+            *out_type = type(RS_TY_STRUCT, l->mod->ptrs[out_type->id].elem_struct_id);
         if (out_type->kind != RS_TY_STRUCT || out_type->id < 0 ||
             (size_t)out_type->id >= l->mod->struct_count)
             cf_micro_diag_error_at(e->span.line, e->span.col,
@@ -392,6 +396,12 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
     }
     if (e->kind == RS_EXPR_TUPLE_INDEX) {
         lvalue_addr(l, e->u.tuple_index.base, out_addr, out_off, out_type);
+        if (out_type->kind == RS_TY_PTR && out_type->id >= 0 &&
+            (size_t)out_type->id < l->mod->ptr_count &&
+            (l->mod->ptrs[out_type->id].elem_type == RS_TY_STRUCT ||
+             l->mod->ptrs[out_type->id].elem_type == RS_TY_TUPLE))
+            *out_type = type(l->mod->ptrs[out_type->id].elem_type,
+                             l->mod->ptrs[out_type->id].elem_struct_id);
         unsigned idx = (unsigned)e->u.tuple_index.index;
         if (out_type->kind == RS_TY_STRUCT && out_type->id >= 0 &&
             (size_t)out_type->id < l->mod->struct_count) {
@@ -437,6 +447,10 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
 }
 
 static void assignment(Lower *l, const RsStmt *s) {
+    if (s->u.assign_s.global_assign) {
+        (void)expression(l, s->u.assign_s.value);
+        return;
+    }
     Binding b = l->locals[s->binding];
     Type t = b.value.type;
     if (s->u.assign_s.generic_target) {
@@ -469,8 +483,25 @@ static void assignment(Lower *l, const RsStmt *s) {
     } else if (indirect) {
         addr = get(b).w;
         if (s->u.assign_s.field) {
+            if (t.kind == RS_TY_PTR && t.id >= 0 &&
+                (size_t)t.id < l->mod->ptr_count &&
+                l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT)
+                t = type(RS_TY_STRUCT, l->mod->ptrs[t.id].elem_struct_id);
+            if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+                (size_t)t.id < l->mod->struct_count) {
+                const RsStructDef *bsd = &l->mod->structs[t.id];
+                if (bsd->name_len >= 3 && memcmp(bsd->name, "Box", 3) == 0 &&
+                    bsd->field_count >= 1 &&
+                    bsd->fields[0].elem_type == RS_TY_STRUCT &&
+                    bsd->fields[0].elem_struct_id >= 0 &&
+                    (size_t)bsd->fields[0].elem_struct_id < l->mod->struct_count) {
+                    addr = load(scalar(RS_TY_PTR), offset(addr, off), 0);
+                    off = 0;
+                    t = type(bsd->fields[0].elem_type, bsd->fields[0].elem_struct_id);
+                }
+            }
             unsigned index = s->u.assign_s.field_index;
-            off = layout(l, t).offsets[index];
+            off += layout(l, t).offsets[index];
             t = field_type(&l->mod->structs[t.id].fields[index]);
         }
         if (s->u.assign_s.index) {
@@ -762,12 +793,32 @@ void rs_lower_module(RsModule *mod, const char *path) {
     }
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
+        if (fn->is_test && !mod->test_mode) {
+            /* Keep core ids aligned with function indices even when test
+             * functions are excluded from normal builds. */
+            unsigned id = g_cf.core_count++;
+            if (id >= MAX_CORES) cf_die(0, "rust: too many functions");
+            IPCore *c = &g_cf.cores[id];
+            cf_reset_core(c);
+            size_t nl = fn->name_len < sizeof(c->name) - 1
+                            ? fn->name_len : sizeof(c->name) - 1;
+            memcpy(c->name, fn->name, nl);
+            c->name[nl] = '\0';
+            c->is_defined = false;
+            c->ret_type = abi_type(scalar(RS_TY_I32));
+            c->start_node = g_cf.node_count;
+            c->end_node = g_cf.node_count;
+            continue;
+        }
         declare_function(&l, fn, path);
         if (fn->name_len > 6 && !memcmp(fn->name + fn->name_len - 6, "__drop", 6) &&
             fn->param_count == 1 && fn->params[0].is_ref && fn->params[0].type == RS_TY_STRUCT)
             l.drops[fn->params[0].struct_id] = i;
     }
-    for (size_t i = 0; i < mod->fn_count; i++) lower_function(&l, i);
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        if (mod->fns[i].is_test && !mod->test_mode) continue;
+        lower_function(&l, i);
+    }
     if (mod->test_mode) {
         unsigned id = g_cf.core_count++;
         if (id >= MAX_CORES) cf_die(0, "rust: too many functions");

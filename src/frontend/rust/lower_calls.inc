@@ -227,6 +227,11 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         Wire w = call(l, true, id, ret.kind == RS_TY_PTR ? scalar(RS_TY_PTR) : ret, argv, nargs);
         return ret.kind == RS_TY_VOID ? unit() : value(ret, w);
     }
+    if (e->u.call.args.count == 0 &&
+        (named(e->u.call.name, e->u.call.name_len, "stdout") ||
+         named(e->u.call.name, e->u.call.name_len, "stderr") ||
+         named(e->u.call.name, e->u.call.name_len, "stdin")))
+        return value(scalar(RS_TY_PTR), num(0));
     if ((named(e->u.call.name, e->u.call.name_len, "drop") ||
          named(e->u.call.name, e->u.call.name_len, "drop_in_place")) &&
         e->u.call.args.count >= 1) {

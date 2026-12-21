@@ -272,6 +272,8 @@ typedef struct {
     RsExpr *hi;
     const char *bind_name;
     size_t bind_len;
+    bool bind_mut;
+    bool bind_ref;
 } RsMatchPat;
 
 typedef struct {
@@ -288,6 +290,8 @@ struct RsExpr {
     unsigned binding;
     unsigned constant; /* module index + 1, zero for non-constants */
     bool moves;
+    bool binding_mut;
+    bool binding_ref;
     RsExprKind kind;
     RsSpan span;
     RsTypeKind type;
@@ -366,6 +370,7 @@ struct RsExpr {
             RsExpr *subject;
             RsMatchArm *arms;
             size_t arm_count;
+            bool subject_ref;
         } match_expr;
         struct {
             RsExpr *receiver;
@@ -457,6 +462,7 @@ struct RsStmt {
             bool is_deref;
             RsExpr *target;
             bool generic_target;
+            bool global_assign;
             RsAssignOp op;
             RsExpr *value;
         } assign_s;
@@ -672,9 +678,10 @@ typedef struct {
     RsSpan span;
 } RsEnumDef;
 
+#define RS_MAX_TUPLE 16
 typedef struct {
-    RsTypeKind types[8];
-    int struct_ids[8];
+    RsTypeKind types[RS_MAX_TUPLE];
+    int struct_ids[RS_MAX_TUPLE];
     size_t count;
 } RsTupleDef;
 
@@ -711,6 +718,9 @@ typedef struct {
     size_t name_len;
     RsTraitMethodSig *methods;
     size_t method_count;
+    const char *supertraits[8];
+    size_t supertrait_lens[8];
+    size_t supertrait_count;
     RsSpan span;
 } RsTraitDef;
 

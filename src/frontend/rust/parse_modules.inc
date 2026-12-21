@@ -943,6 +943,18 @@ static void mscan_extern_block(RsModule *mod, RsLexer *lex, int module_id,
             mskip_to_semi(lex);
             continue;
         }
+        if (mcur(lex)->kind == RS_TOK_ID &&
+            mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "static")) {
+            madv(lex);
+            if (mcur(lex)->kind == RS_TOK_MUT)
+                madv(lex);
+            RsTok name = mexpect_tok(lex, RS_TOK_ID, "static name");
+            mg_add_decl(mod, module_id, name.text, name.text_len,
+                        RS_MG_ITEM_CONST, vis, name.span.line, name.span.col,
+                        -1);
+            mskip_to_semi(lex);
+            continue;
+        }
         if (mcur(lex)->kind == RS_TOK_RBRACE) break;
         if (mcur(lex)->kind == RS_TOK_LBRACE) mskip_braces(lex);
         else mskip_to_semi(lex);

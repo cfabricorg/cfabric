@@ -804,6 +804,31 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                                       (int)fn_lens[i], fn_targets[i]);
                 }
                 size_t mlen = (size_t)n;
+                RsParam caps[16];
+                size_t extra_caps = 0;
+                for (size_t i = 0; i < tpl->param_count && i < 16; i++) {
+                    if (!fn_targets[i] || fn_lens[i] < 12 ||
+                        memcmp(fn_targets[i], "_rs_closure_", 12) != 0)
+                        continue;
+                    int cidx = find_fn_idx(ctx->mod, fn_targets[i], fn_lens[i]);
+                    if (cidx < 0) continue;
+                    const RsFn *cf = &ctx->mod->fns[cidx];
+                    size_t call_arity = (cf->param_count >= cf->closure_cap_count)
+                                            ? (cf->param_count - cf->closure_cap_count)
+                                            : 0;
+                    for (size_t ci = call_arity; ci < cf->param_count && extra_caps < 16; ci++) {
+                        bool dup_cap = false;
+                        for (size_t j = 0; j < extra_caps; j++) {
+                            if (caps[j].name_len == cf->params[ci].name_len &&
+                                !memcmp(caps[j].name, cf->params[ci].name,
+                                        cf->params[ci].name_len)) {
+                                dup_cap = true;
+                                break;
+                            }
+                        }
+                        if (!dup_cap) caps[extra_caps++] = cf->params[ci];
+                    }
+                }
                 int existing = find_fn_idx(ctx->mod, buf, mlen);
                 const char *mname = NULL;
                 if (existing >= 0) {
@@ -823,8 +848,6 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.source = tpl->source;
                     inst.inferred_ret = tpl->inferred_ret;
                     inst.params = (RsParam *)rs_alloc(&ctx->mod->arena, (tpl->param_count + 16) * sizeof(RsParam));
-                    size_t extra_caps = 0;
-                    RsParam caps[16];
                     for (size_t i = 0; i < tpl->param_count; i++) {
                         inst.params[i] = tpl->params[i];
                         if (inst.params[i].type_param) {
@@ -841,34 +864,27 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                             }
                         }
                     }
-                    for (size_t i = 0; i < tpl->param_count && i < 16; i++) {
-                        if (!fn_targets[i] || fn_lens[i] < 12 ||
-                            memcmp(fn_targets[i], "_rs_closure_", 12) != 0)
-                            continue;
-                        int cidx = find_fn_idx(ctx->mod, fn_targets[i], fn_lens[i]);
-                        if (cidx < 0) continue;
-                        const RsFn *cf = &ctx->mod->fns[cidx];
-                        size_t call_arity = (cf->param_count >= cf->closure_cap_count)
-                                                ? (cf->param_count - cf->closure_cap_count)
-                                                : 0;
-                        if (cf->param_count > call_arity) {
-                            for (size_t ci = call_arity; ci < cf->param_count && extra_caps < 16; ci++) {
-                                bool dup = false;
-                                for (size_t j = 0; j < inst.param_count; j++) {
-                                    if (inst.params[j].name_len == cf->params[ci].name_len &&
-                                        !memcmp(inst.params[j].name, cf->params[ci].name,
-                                                cf->params[ci].name_len)) {
-                                        dup = true;
-                                        break;
-                                    }
-                                }
-                                if (!dup) {
-                                    caps[extra_caps] = cf->params[ci];
-                                    inst.params[inst.param_count++] = cf->params[ci];
-                                    extra_caps++;
-                                }
+                    RsParam rw_caps[16];
+                    for (size_t ci = 0; ci < extra_caps; ci++) {
+                        RsParam pp = caps[ci];
+                        bool dup_param = false;
+                        for (size_t j = 0; j < inst.param_count; j++) {
+                            if (inst.params[j].name_len == pp.name_len &&
+                                !memcmp(inst.params[j].name, pp.name, pp.name_len)) {
+                                dup_param = true;
+                                break;
                             }
                         }
+                        if (dup_param) {
+                            size_t cap_len = pp.name_len + 40;
+                            char *un = (char *)rs_alloc(&ctx->mod->arena, cap_len + 1);
+                            int unlen = snprintf(un, cap_len + 1, "__cf_cap_%zu_%.*s",
+                                                 ci, (int)pp.name_len, pp.name);
+                            pp.name = un;
+                            pp.name_len = unlen > 0 ? (size_t)unlen : 0;
+                        }
+                        inst.params[inst.param_count++] = pp;
+                        rw_caps[ci] = pp;
                     }
                     inst.ret_type = tpl->ret_type;
                     inst.ret_struct_id = tpl->ret_struct_id;
@@ -885,7 +901,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     }
                     clone_block(&ctx->mod->arena, &tpl->body, &inst.body);
                     s_rw_mod = ctx->mod;
-                    s_rw_caps = caps;
+                    s_rw_caps = rw_caps;
                     s_rw_cap_count = extra_caps;
                     for (size_t i = 0; i < tpl->param_count && i < 16; i++) {
                         if (fn_targets[i])
@@ -914,18 +930,12 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                         e->u.call.args.items[i] = z;
                     }
                 }
-                {
-                    int midx = find_fn_idx(ctx->mod, mname, mlen);
-                    if (midx >= 0 && ctx->mod->fns[midx].param_count > e->u.call.args.count) {
-                        const RsFn *mf = &ctx->mod->fns[midx];
-                        for (size_t ci = e->u.call.args.count; ci < mf->param_count; ci++) {
-                            RsExpr *cv = rs_new_expr(&ctx->mod->arena, RS_EXPR_VAR, e->span);
-                            cv->u.var.name = mf->params[ci].name;
-                            cv->u.var.len = mf->params[ci].name_len;
-                            cv->struct_id = -1;
-                            rs_expr_list_push(&ctx->mod->arena, &e->u.call.args, cv);
-                        }
-                    }
+                for (size_t ci = 0; ci < extra_caps; ci++) {
+                    RsExpr *cv = rs_new_expr(&ctx->mod->arena, RS_EXPR_VAR, e->span);
+                    cv->u.var.name = caps[ci].name;
+                    cv->u.var.len = caps[ci].name_len;
+                    cv->struct_id = -1;
+                    rs_expr_list_push(&ctx->mod->arena, &e->u.call.args, cv);
                 }
             }
         }
@@ -1069,14 +1079,6 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                                             : 0;
                     for (size_t ci = call_arity; ci < cf->param_count && extra_caps < 16; ci++) {
                         bool dup = false;
-                        for (size_t j = 0; j < tpl->param_count; j++) {
-                            if (tpl->params[j].name_len == cf->params[ci].name_len &&
-                                !memcmp(tpl->params[j].name, cf->params[ci].name,
-                                        cf->params[ci].name_len)) {
-                                dup = true;
-                                break;
-                            }
-                        }
                         for (size_t j = 0; j < extra_caps; j++) {
                             if (caps[j].name_len == cf->params[ci].name_len &&
                                 !memcmp(caps[j].name, cf->params[ci].name,
@@ -1117,8 +1119,28 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                             }
                         }
                     }
-                    for (size_t ci = 0; ci < extra_caps; ci++)
-                        inst.params[inst.param_count++] = caps[ci];
+                    RsParam rw_caps[16];
+                    for (size_t ci = 0; ci < extra_caps; ci++) {
+                        RsParam pp = caps[ci];
+                        bool dup = false;
+                        for (size_t j = 0; j < inst.param_count; j++) {
+                            if (inst.params[j].name_len == pp.name_len &&
+                                !memcmp(inst.params[j].name, pp.name, pp.name_len)) {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        if (dup) {
+                            size_t cap_len = pp.name_len + 40;
+                            char *un = (char *)rs_alloc(&ctx->mod->arena, cap_len + 1);
+                            int unlen = snprintf(un, cap_len + 1, "__cf_cap_%zu_%.*s",
+                                                 ci, (int)pp.name_len, pp.name);
+                            pp.name = un;
+                            pp.name_len = unlen > 0 ? (size_t)unlen : 0;
+                        }
+                        inst.params[inst.param_count++] = pp;
+                        rw_caps[ci] = pp;
+                    }
                     inst.ret_type = tpl->ret_type;
                     inst.ret_struct_id = tpl->ret_struct_id;
                     if (tpl->ret_type_param) {
@@ -1134,7 +1156,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     }
                     clone_block(&ctx->mod->arena, &tpl->body, &inst.body);
                     s_rw_mod = ctx->mod;
-                    s_rw_caps = caps;
+                    s_rw_caps = rw_caps;
                     s_rw_cap_count = extra_caps;
                     for (size_t i = 1; i < tpl->param_count && i < 16; i++) {
                         if (fn_targets[i])
@@ -1248,6 +1270,7 @@ void rs_mono_module(RsModule *mod) {
     /* First instantiate calls inside concrete functions (and any newly added ones). */
     for (size_t i = 0; i < mod->fn_count; i++) {
         if (mod->fns[i].type_param_count > 0) continue;
+        if (mod->fns[i].is_test && !mod->test_mode) continue;
         if (rs_module_crate_trusted(mod->fns[i].module_id)) continue;
         RsMonoCtx ctx;
         memset(&ctx, 0, sizeof(ctx));

@@ -148,6 +148,7 @@ int rs_intern_dyn(RsModule *mod, const char *trait_name, size_t trait_len, bool 
 }
 
 int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_ids, size_t count) {
+    if (count > RS_MAX_TUPLE) count = RS_MAX_TUPLE;
     for (size_t i = 0; i < mod->tuple_count; i++) {
         const RsTupleDef *td = &mod->tuples[i];
         if (td->count != count) continue;
