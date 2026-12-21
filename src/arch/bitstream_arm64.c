@@ -647,8 +647,11 @@ static void emit_arm_mem_op(bool is_store, uint8_t mk, uint32_t val_reg,
     /* Base + constant offset */
     uint32_t mask = (1u << nat_shift) - 1u;
     uint32_t uimm12 = 0;
+    bool unscaled = false;
     if (off >= 0 && ((uint32_t)off & mask) == 0 && ((uint32_t)off >> nat_shift) <= 4095u) {
         uimm12 = (uint32_t)off >> nat_shift;
+    } else if (off >= -256 && off <= 255) {
+        unscaled = true;
     } else if (off != 0) {
         if (off > 0) a_add_imm(16, addr, (uint32_t)off);
         else         a_sub_imm(16, addr, (uint32_t)(-off));
@@ -679,7 +682,9 @@ static void emit_arm_mem_op(bool is_store, uint8_t mk, uint32_t val_reg,
         case MEM_F64:               opc = 0xFD000000u; break;
         }
     }
-    emit32(opc | (uimm12 << 10) | (addr << 5) | val_reg);
+    /* ldur/stur differ from the scaled forms only in bit 24 and a signed imm9. */
+    if (unscaled) emit32((opc - 0x01000000u) | (((uint32_t)off & 0x1FFu) << 12) | (addr << 5) | val_reg);
+    else          emit32(opc | (uimm12 << 10) | (addr << 5) | val_reg);
 }
 
 static bool arm64_is_ror32_node(const Node *n) {
