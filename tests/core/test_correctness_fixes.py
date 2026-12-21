@@ -54,6 +54,19 @@ def oracle(path, td, tag):
 def differential_cases():
     out = {}
 
+    # A select whose condition is not the live compare tests it itself, so the
+    # flags of an earlier compare are gone by the time that one is selected on.
+    out["select_clobbers_flags"] = r"""
+        #include <stdio.h>
+        #define N __attribute__((noinline))
+        N long A(long r, long x, long y) { return r == 2 ? 9 : (x & y) ? 5 : 6; }
+        N long B(long r, long x, long y) { return r < 2 ? y : x ? 5 : 6; }
+        N long C(long r, long x, long y) { long c = r > 1; long t = x ? y : 3; return y + c + t; }
+        N long D(long r, long x, long y) { int c = r > 1; long t = (x ^ y) ? y : 3; return (c ? t : x) + (c ? 7 : 8); }
+        N long E(long r, long x, long y) { int c = r != 1; long t = (x & 4) ? y : r; return t + !c; }
+        int main(void) { for (long r = 0; r < 4; r++) for (long x = 0; x < 6; x++) for (long y = 0; y < 3; y++) printf("%ld %ld %ld %ld %ld\n", A(r,x,y), B(r,x,y), C(r,x,y), D(r,x,y), E(r,x,y)); return 0; }
+    """
+
     # Short string compares and copies become word-sized integer operations:
     # check every length, every differing byte, and strings that end exactly
     # at an unmapped page.

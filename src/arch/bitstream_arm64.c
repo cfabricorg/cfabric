@@ -208,6 +208,21 @@ static uint32_t arm64_ccmp_true_nzcv(uint32_t cc) {
     }
 }
 
+/* Whether emitting `n` ends the life of the flags that compare `cmp` set.  A
+ * select tests its own condition unless that is the compare itself. */
+static bool arm64_node_clobbers_flags(const Node *n, uint32_t cmp) {
+    switch (n->op) {
+    case OP_MUX: return n->in2 != cmp;
+    case OP_LABEL: case OP_CMP: case OP_CMP_IMM: case OP_FCMP:
+    case OP_BR_CMP: case OP_BR_CMP_IMM: case OP_BR_FCMP:
+    case OP_CORE_CALL: case OP_EXTERN_CALL: case OP_CALL_IND:
+    case OP_MUX_CMP_IMM: case OP_MUX_TST1: case OP_LNOT:
+    case OP_JMP: case OP_JMP_IND: case OP_RET: case OP_CORE_TAIL:
+    case OP_BRZ: case OP_BRNZ: return true;
+    default: return false;
+    }
+}
+
 static uint32_t arm64_next_live(const IPCore *core, uint32_t pos,
                                 const uint8_t *skip_emit, bool skip_zero_store_const) {
     for (uint32_t j = pos + 1u; j < core->end_node; j++) {
@@ -2492,13 +2507,7 @@ static void emit_one_core_arm64(IPCore *core) {
                 for (uint32_t u = cw + 1; u < k; u++) {
                     const Node *un = &g_cf.nodes[u];
                     if ((un->flags & FLAG_DEAD) || un->op == OP_NOP || s_arm_skip_emit[u]) continue;
-                    uint8_t uop = un->op;
-                    if (uop == OP_LABEL || uop == OP_CMP || uop == OP_CMP_IMM || uop == OP_FCMP ||
-                        uop == OP_BR_CMP || uop == OP_BR_CMP_IMM || uop == OP_BR_FCMP ||
-                        uop == OP_CORE_CALL || uop == OP_EXTERN_CALL || uop == OP_CALL_IND ||
-                        uop == OP_MUX_CMP_IMM || uop == OP_MUX_TST1 || uop == OP_LNOT ||
-                        uop == OP_JMP || uop == OP_JMP_IND || uop == OP_RET || uop == OP_CORE_TAIL ||
-                        uop == OP_BRZ || uop == OP_BRNZ) {
+                    if (arm64_node_clobbers_flags(un, cw)) {
                         flags_ok = false; break;
                     }
                 }
@@ -2536,13 +2545,7 @@ static void emit_one_core_arm64(IPCore *core) {
                 if (rem == 0) break;
             }
             if (s_arm_skip_emit[u]) continue;
-            uint8_t uop = un->op;
-            if (uop == OP_LABEL || uop == OP_CMP || uop == OP_CMP_IMM || uop == OP_FCMP ||
-                uop == OP_BR_CMP || uop == OP_BR_CMP_IMM || uop == OP_BR_FCMP ||
-                uop == OP_CORE_CALL || uop == OP_EXTERN_CALL || uop == OP_CALL_IND ||
-                uop == OP_MUX_CMP_IMM || uop == OP_MUX_TST1 || uop == OP_LNOT ||
-                uop == OP_JMP || uop == OP_JMP_IND || uop == OP_RET || uop == OP_CORE_TAIL ||
-                uop == OP_BRZ || uop == OP_BRNZ) {
+            if (arm64_node_clobbers_flags(un, k)) {
                 ok = false; break;
             }
         }
