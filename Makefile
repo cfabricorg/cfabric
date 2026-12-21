@@ -195,7 +195,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-rust test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-miniperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets test-cfpkg \
+.PHONY: all lib x64 clean test test-rust test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-miniperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets test-cfpkg \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -772,6 +772,10 @@ test-v-upstream: $(TARGET)
 test-ts: all
 	python3 tests/frontends/ts/test_ts.py
 
+# Stable-ABI CPython extension builder (--build-py-ext) across native frontends.
+test-py-ext: all
+	python3 tests/frontends/python/test_py_ext_multilang.py
+
 # Synthesized runtime capabilities (src/ir/rt_caps.c): catalog, native JIT, and
 # the same nodes through Verilator when it is installed.
 test-rt: all
@@ -926,6 +930,7 @@ test-portable: all
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
 	$(if $(filter rust,$(FRONTENDS)),python3 tests/frontends/micro/test_microrust.py)
 	python3 tests/frontends/ts/test_ts.py
+	python3 tests/frontends/python/test_py_ext_multilang.py
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
 	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
