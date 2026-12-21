@@ -1119,6 +1119,7 @@ static bool c_abi_scalar(VType type);
 static bool c_abi_type(VType type);
 static int find_function(const VParser *p, uint16_t module, CfStr name, VType receiver);
 static int field_index(const VRecord *record, CfStr name);
+static int sum_variant_index(const VRecord *sum, VType type, CfStr spelling);
 static VValue pack_sum(VParser *p, VType type, VValue value, int at);
 static VValue pack_option(VParser *p, VType type, VValue value, int at);
 static VValue pack_interface(VParser *p, VType type, VValue value, int at, bool borrow);
@@ -1197,6 +1198,8 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return value;
     }
     if (record_type(type) && underlying(type) == underlying(single_pointer_target(value.type))) {
+        if (sum_type(type) && sum_variant_index(record_of(type), value.type, (CfStr){0}) >= 0)
+            return pack_sum(p, type, value, at);
         value.type = type;
         value.addressable_record = true;
         if (record_of(type)->heap) value.stable_record = true;

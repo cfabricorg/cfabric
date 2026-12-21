@@ -2250,6 +2250,7 @@ mut:
     value int
 }
 type Mixed = Small | Wide | bool
+type Recursive = int | &Recursive
 fn is_small(item Mixed) bool {
     return match item {
         Small, Wide { item is Small }
@@ -2267,6 +2268,10 @@ fn bump(mut item Mixed) int {
     }
 }
 fn main() {
+    original := Recursive(7)
+    ref := Recursive(&original)
+    assert ref is &Recursive
+    assert *(ref as &Recursive) == original
     mut first := Mixed(Small{1})
     mut second := Mixed(Wide{'pad', 3})
     assert is_small(first) && !is_small(second)
