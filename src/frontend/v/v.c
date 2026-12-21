@@ -158,6 +158,7 @@ typedef struct {
     int local;
     VType local_record;
     uint16_t reuse_slot, reuse_end;
+    uint64_t retained_slots[PNR_WORDS];
     VLoop *loop;
     const VComptimeField *comptime_field;
     VComptimeFrame *comptime_frame;
@@ -902,12 +903,27 @@ static void branch(VParser *p, uint8_t code, uint16_t cond, uint32_t dest) {
 static void jump(VParser *p, uint32_t dest) { branch(p, OP_JMP, WIRE_NONE, dest); }
 static void mark(VParser *p, uint32_t dest) { branch(p, OP_LABEL, WIRE_NONE, dest); }
 
+static void retain_slot(VParser *p, uint16_t index) {
+    p->retained_slots[index / 64] |= UINT64_C(1) << (index % 64);
+}
+
+static void retain_local_slots(VParser *p) {
+    for (int i = p->local; i >= 0; i = p->locals[i].previous) {
+        const VLocal *local = &p->locals[i];
+        retain_slot(p, i);
+        if (local->buffer_slot) retain_slot(p, local->buffer_slot - 1);
+        if (local->string_size) retain_slot(p, local->string_size - 1);
+        if (local->scalar_address_slot) retain_slot(p, local->scalar_address_slot - 1);
+    }
+}
+
 static uint16_t typed_slot(VParser *p, VType type) {
     bool fp = floating(type);
     while (p->reuse_slot < p->reuse_end) {
         uint16_t index = p->reuse_slot++;
         const FlopSlot *slot = &p->core->slots[index];
-        if (index != p->exit_slot && slot->is_fp == fp && slot->is_f32 == (underlying(type) == VT_F32))
+        if (index != p->exit_slot && slot->is_fp == fp && slot->is_f32 == (underlying(type) == VT_F32) &&
+            !(p->retained_slots[index / 64] & (UINT64_C(1) << (index % 64))))
             return index;
     }
     if (p->core->num_locals >= MAX_LOCALS) cf_die(line(p), "V: too many local slots");
@@ -11787,7 +11803,8 @@ static bool lower_untyped_enum_branch(VParser *p, VJoin *join) {
 static bool block(VParser *p, VJoin *join) {
     enter(p);
     p->block_depth++;
-    uint16_t first_slot = p->reuse_slot < p->reuse_end ? p->reuse_slot : p->core->num_locals;
+    uint64_t retained[PNR_WORDS];
+    memcpy(retained, p->retained_slots, sizeof(retained));
     expect(p, '{', "'{'");
     VType outer_record = p->local_record;
     int locals = p->local;
@@ -11834,8 +11851,17 @@ static bool block(VParser *p, VJoin *join) {
                 yielded = true;
             }
         } else {
+            uint16_t first_slot = p->reuse_slot < p->reuse_end ? p->reuse_slot : p->core->num_locals;
             terminates |= statement(p);
             take(p, ';');
+            /* Only expression temporaries expire here. Retain active bindings
+             * and keep the enclosing loop and branch slots below first_slot. */
+            if (p->function_defer_base == WIRE_NONE && !p->comptime_field && !p->in_defer &&
+                !p->in_constant && p->core->num_locals >= MAX_LOCALS / 2) {
+                retain_local_slots(p);
+                p->reuse_slot = first_slot;
+                p->reuse_end = p->core->num_locals;
+            }
         }
     }
     expect(p, '}', "'}'");
@@ -11847,13 +11873,7 @@ static bool block(VParser *p, VJoin *join) {
     p->local_record = outer_record;
     p->local = locals;
     p->narrowing = narrowing;
-    /* Statement blocks release their locals after ordinary defers run.
-     * Joins and function-scoped defers can still read slots outside the block. */
-    if (!join && p->block_depth > 1 && p->function_defer_base == WIRE_NONE &&
-        !p->comptime_field && !p->in_defer && !p->in_constant && p->core->num_locals >= MAX_LOCALS / 2) {
-        p->reuse_slot = first_slot;
-        p->reuse_end = p->core->num_locals;
-    }
+    memcpy(p->retained_slots, retained, sizeof(retained));
     p->block_depth--;
     p->depth--;
     return terminates;

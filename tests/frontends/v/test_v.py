@@ -3652,6 +3652,9 @@ fn main() {{
 
 
 def test_large_record_fields():
+    steps = "\n".join("total += if total >= 0 { 1 } else { 0 }" for _ in range(540))
+    run(CFABRIC, "--lang=v", "-e",
+        f"fn main() {{ mut total := 0\n{steps}\nassert total == 540 }}")
     blocks = "\n".join(f"if total >= 0 {{ x := {i} total += x }}" for i in range(540))
     run(CFABRIC, "--lang=v", "-e",
         f"fn main() {{ mut total := 0\n{blocks}\nassert total == {sum(range(540))} }}")
