@@ -106,6 +106,7 @@ static int32_t  s_param_off;       /* incoming int-arg staging (6 slots) */
 static uint32_t s_sub_rsp;         /* total bytes subtracted from rsp after pushes */
 static uint32_t s_stage_base;      /* outgoing stack-arg extent (16-aligned): the staging
                                     * area sits above it so the two can never overlap */
+static uint32_t s_stage_fp_off;    /* FP part of the staging area */
 static uint32_t s_indirect_off;    /* slot for the indirect-call target, above staging */
 static uint8_t  s_saved_gprs[7];
 static int      s_n_int_saved;
@@ -207,11 +208,11 @@ static void x_mov_fixup64(int dst, uint32_t kind, uint32_t target_id) {
     add_xfix_abs(kind, target_id);
 }
 
-/* --density: emit a rel8 transfer when the target is already laid out and the
+/* Emit a rel8 transfer when the target is already laid out and the
  * displacement fits.  Only backward labels are known in this single pass; the
  * displacement is relative to the end of the 2-byte instruction. */
 static bool try_rel8(uint8_t opcode, uint32_t lbl) {
-    if (!(g_cf.cli_flags & CLI_DENSITY) || !s_lbl_seen[lbl]) return false;
+    if (!s_lbl_seen[lbl]) return false;
     /* The 2-byte instruction is emitted next, so its end is s_off + 2. */
     int32_t d = (int32_t)s_lbl_off[lbl] - (int32_t)(s_off + 2);
     if (d < -128 || d > 127) return false;
@@ -1195,7 +1196,7 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
                 int32_t soff;
                 bool soff_rbp = ridx < 8;
                 if (soff_rbp) {
-                    soff = (int32_t)(s_stage_base + 48u) + ridx * 8;
+                    soff = (int32_t)s_stage_fp_off + ridx * 8;
                     stage_fp[ridx] = soff;
                     stage_f32[ridx] = af32;
                     if (ridx + 1 > n_fp) n_fp = ridx + 1;
@@ -1530,11 +1531,15 @@ static void emit_one_core_x64(IPCore *core) {
     /* Size the outgoing-call area from the arguments this core actually passes.
      * The old fixed 160 bytes assumed at most 4 stack arguments: a call with 10
      * or more integer arguments overwrote its own staging area and crashed.
-     * Layout, bottom of stack upwards: stack args [0, S), int staging [S, S+48),
-     * fp staging [S+48, S+48+F), indirect-target slot, all 16-aligned.
+     * Layout, bottom of stack upwards: stack args [0, S), int staging, FP
+     * staging, indirect-target slot, slot for breaking an FP move cycle.
+     * Arguments move straight between registers unless some go on the stack or
+     * two of a class may swap, so most functions need no staging at all.
      * Windows adds the 32-byte shadow space below the stack arguments. */
     uint32_t max_stack_ext = 0, stack_ext = 0;
     uint32_t arg_pos = 0;
+    uint32_t int_regs = 0, fp_regs = 0, stage_int = 0, stage_fp = 0;
+    bool has_indirect = false, has_fp_cycle = false;
     bool has_large_block = false;
     bool has_x87_scratch = false;
     for (uint32_t ni = core->start_node; ni < core->end_node; ni++) {
@@ -1550,11 +1555,21 @@ static void emit_one_core_x64(IPCore *core) {
                 arg_pos++;
             } else if (an->aux >= ((an->flags & FLAG_FLOAT) ? 8u : 6u)) {
                 stack_ext += 8;
+            } else if (an->flags & FLAG_FLOAT) {
+                if (an->aux + 1u > fp_regs) fp_regs = an->aux + 1u;
+            } else if (an->aux + 1u > int_regs) {
+                int_regs = an->aux + 1u;
             }
         } else if (an->op == OP_CORE_CALL || an->op == OP_EXTERN_CALL ||
                    an->op == OP_CORE_TAIL || an->op == OP_CALL_IND) {
             if (stack_ext > max_stack_ext) max_stack_ext = stack_ext;
-            stack_ext = 0;
+            if (stack_ext || int_regs > 1u || fp_regs > 1u) {
+                if (int_regs > stage_int) stage_int = int_regs;
+                if (fp_regs > stage_fp) stage_fp = fp_regs;
+            }
+            if (fp_regs > 1u) has_fp_cycle = true;
+            if (an->op == OP_CALL_IND) has_indirect = true;
+            stack_ext = int_regs = fp_regs = 0;
             arg_pos = 0;
         } else if (an->op == OP_MEM_BLOCK && (uint32_t)an->imm > 64) {
             has_large_block = true;
@@ -1577,9 +1592,11 @@ static void emit_one_core_x64(IPCore *core) {
             has_any_tail = true;
     }
     s_stage_base   = ((max_stack_ext + 15u) & ~15u) + (s_win64 ? X64_WIN_SHADOW : 0u);
-    s_indirect_off = s_stage_base + 48u + 64u;
-    uint32_t call_stage = (core->has_calls || has_any_tail)
-                        ? ((s_indirect_off + 8u + 15u) & ~15u) : 0u;
+    if (s_win64) { stage_int = 4; stage_fp = 0; } /* four positional slots */
+    s_stage_fp_off = s_stage_base + stage_int * 8u;
+    s_indirect_off = s_stage_fp_off + stage_fp * 8u;
+    uint32_t stage_end = s_indirect_off + (has_fp_cycle || s_win64 ? 16u : has_indirect ? 8u : 0u);
+    uint32_t call_stage = (core->has_calls || has_any_tail) ? ((stage_end + 15u) & ~15u) : 0u;
     uint32_t total_below_rbp = (uint32_t)cur + call_stage;
     total_below_rbp = (total_below_rbp + 15u) & ~15u;
     s_frame_below = total_below_rbp;
