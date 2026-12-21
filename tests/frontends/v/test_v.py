@@ -732,6 +732,9 @@ fn main() {
     assert ticket.str() == 'choice.Ticket{\\n    id: 7\\n}'
     maybe := ?int(3)
     assert identity(maybe or { 0 }) == 3
+    path := 'a/b'
+    assert identity(path.all_before('/')) == 'a'
+    assert identity(path.all_after('/')) == 'b'
     point := identity(Point{3})
     assert count(&point) == 5
     read := captured_value()

@@ -684,6 +684,12 @@ static VType inference_array_call(VParser *p, VType type, VToken member, VLexer 
     return result;
 }
 
+static VType inference_scalar_method(VParser *p, VType type, VToken member) {
+    if (!vlib_scalar_receiver(underlying(type))) return VT_VOID;
+    int id = register_vlib_function(p, underlying(type), member);
+    return id < 0 ? VT_VOID : functions[id].result;
+}
+
 static VType inference_call_path(VParser *p, VType type, VLexer *argument, unsigned depth) {
     while (type) {
         if (argument->token.kind == '!' && result_type(type)) {
@@ -704,6 +710,7 @@ static VType inference_call_path(VParser *p, VType type, VLexer *argument, unsig
         int module = method_module(receiver);
         VType next = module < 0 ? VT_VOID :
             inference_call_result(p, (uint16_t)module, member, receiver, args, depth + 1);
+        if (!next) next = inference_scalar_method(p, type, member);
         if (!next && array_type(type)) next = inference_array_call(p, type, member, args, depth);
         type = next;
         *argument = args;
@@ -805,6 +812,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         VType result = module >= 0 && !receiver ? call_cast_type(p, member, (uint16_t)module) : VT_VOID;
         if (!result && module >= 0)
             result = inference_call_result(p, (uint16_t)module, member, receiver, args, depth + 1);
+        if (!result && receiver) result = inference_scalar_method(p, type, member);
         if (!result && map_type(type) &&
             (cf_str_eq(member.text, CF_STR_LIT("keys")) || cf_str_eq(member.text, CF_STR_LIT("values"))))
             result = record_of(type)->fields[member.text.ptr[0] == 'v'].type;
