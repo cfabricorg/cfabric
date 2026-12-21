@@ -3257,6 +3257,9 @@ struct Holder {
 fn ready(h &Holder) bool { return h.cb != none }
 fn main() {
     assert wrap(apply) == 'ok'
+    label := 'done'
+    assert apply(fn [label] () string { return label }) == 'done'
+    assert wrap(fn () string { return 'unused' }) == 'unused'
     variant := MaybeTransform(Transform(identity))
     if variant is Transform {
         assert variant('ok') == 'ok'

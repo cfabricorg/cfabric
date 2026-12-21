@@ -3013,7 +3013,7 @@ static unsigned empty_array_depth(VLexer lex) {
 }
 
 static VValue typed_expression(VParser *p, int min_prec, VType expected) {
-    if (kind(p) == '|' || kind(p) == V_OR) {
+    if (kind(p) == '|' || kind(p) == V_OR || kind(p) == V_FN) {
         VType type = option_type(expected) ? record_of(expected)->fields[0].type : expected;
         if (callback_type(type)) return parse_function_literal(p, line(p), type);
     }

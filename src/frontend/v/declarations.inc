@@ -1856,6 +1856,7 @@ static VCallback lambda_signature(VParser *p, VType expected, CfStr *names) {
 }
 
 static uint16_t register_function_literal(VParser *p, int at, VType expected) {
+    bool shorthand = expected && !take(p, V_FN);
     uint32_t capture_start = (uint32_t)closure_captures.count;
     uint32_t capture_alignment = 8;
     uint32_t capture_size = read_closure_captures(p, capture_start, &capture_alignment);
@@ -1871,9 +1872,20 @@ static uint16_t register_function_literal(VParser *p, int at, VType expected) {
     }
     CfStr names[MAX_CALL_ARGS + 1] = {0};
     VParameterMask references = {0};
-    VCallback signature = expected ? lambda_signature(p, expected, names + 1)
+    VCallback signature = shorthand ? lambda_signature(p, expected, names + 1)
                                    : parse_callback_signature(p, names + 1, false, &references);
-    if (!expected && kind(p) != '{') cf_die(line(p), "V: expected a callback body");
+    if (!shorthand && kind(p) != '{') cf_die(line(p), "V: expected a callback body");
+    if (expected && !shorthand && !signature.variadic) {
+        const VCallback *target = callback_of(expected);
+        /* Keep the explicit prefix for type checking. Omitted arguments must
+         * precede hidden result owners and closure captures in the ABI. */
+        while (!target->variadic && signature.count < target->count) {
+            unsigned i = signature.count++;
+            names[i + 1] = CF_STR_LIT("_");
+            signature.params[i] = target->params[i];
+            if (parameter_bit(target->mutable_params, i)) set_parameter_bit(&signature.mutable_params, i);
+        }
+    }
     if (g_cf.core_count == MAX_CORES) cf_die(at, "V: too many functions");
     uint32_t id = g_cf.core_count++;
     IPCore *core = &g_cf.cores[id];
@@ -1906,7 +1918,7 @@ static uint16_t register_function_literal(VParser *p, int at, VType expected) {
                             .mutable_params = signature.mutable_params, .variadic = signature.variadic,
                             .bindings = p->bindings};
     memcpy(function->params, signature.params, signature.count * sizeof(*signature.params));
-    if (expected) {
+    if (shorthand) {
         /* Leave the argument or field separator for the enclosing parser. */
         while (kind(p) && kind(p) != ',' && kind(p) != ')' && kind(p) != '}' && kind(p) != ']') {
             if (kind(p) == V_NAME && peek(p) == ':') break;
