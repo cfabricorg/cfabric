@@ -4678,6 +4678,29 @@ fn main() {
     run(CFABRIC, "--lang=v", "-e", source)
 
 
+def test_v_comptime_mutable_borrow():
+    source = """
+fn populate[T](mut value T) {
+    $if T is $array {
+        value << 42
+    } $else $if T is $map {
+        value['answer'] = 42
+    } $else {
+        missing()
+    }
+}
+fn main() {
+    mut items := []int{}
+    populate(mut &items)
+    assert items == [42]
+    mut entries := map[string]int{}
+    populate(mut &entries)
+    assert entries['answer'] == 42
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+
+
 def test_v_comptime_field_conditions():
     source = """
 struct Item { code int }
@@ -6545,6 +6568,7 @@ def main():
     test_v_recursive_collections_and_spawn()
     test_v_comptime_execution()
     test_v_comptime_values()
+    test_v_comptime_mutable_borrow()
     test_v_comptime_field_conditions()
     test_v_comptime_metadata()
     test_v_comptime_attribute_guards()

@@ -1405,7 +1405,12 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
             else v_advance(&parameter);
         }
         for (unsigned i = 0; (variadic || i < count) && argument.token.kind != ')'; i++, argument_index++) {
-            if (argument.token.kind == V_MUT) v_advance(&argument);
+            if (argument.token.kind == V_MUT) {
+                v_advance(&argument);
+                /* mut &local borrows the local. The explicit address does
+                 * not add a pointer layer to a generic value parameter. */
+                if (!reference && argument.token.kind == '&') v_advance(&argument);
+            }
             bool spread = variadic && argument.token.kind == V_INCLUSIVE;
             if (spread) v_advance(&argument);
             bool infer_value = index >= generic->receiver_params && !bindings->types[index];

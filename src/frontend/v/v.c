@@ -6043,6 +6043,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         if (marked_mutable != mutable)
             cf_die(at, mutable ? "V: mutable parameter requires a mut argument" :
                                  "V: mut argument requires a mutable parameter");
+        if (mutable && !c_pointer(type)) take(p, '&');
         if (mutable && (uses_mutable_cell(type) || kind(p) == '*')) {
             args[i] = mutable_cell_argument(p, type, at);
             if (!uses_mutable_cell(type)) args[i].type = type;
