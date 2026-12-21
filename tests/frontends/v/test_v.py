@@ -3862,6 +3862,9 @@ fn main() {
     assert (wrapped({'a': 42}, 'b') or { assert err.msg() == 'missing'; -1 }) == -1
     assert (at([42], 1) or { -1 }) == -1
     mut worker := &Worker{}
+    direct := spawn rename(mut worker)
+    direct.wait()
+    assert worker.name == 'changed'
     t := spawn worker.task('hello')
     assert t.wait() == 'hello!'
     assert worker.name == 'hello'

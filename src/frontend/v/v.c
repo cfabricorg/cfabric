@@ -1139,6 +1139,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     if (record_type(type) && underlying(type) == underlying(single_pointer_target(value.type))) {
         value.type = type;
         value.addressable_record = true;
+        if (record_of(type)->heap) value.stable_record = true;
         return value;
     }
     VType target = single_pointer_target(type);
