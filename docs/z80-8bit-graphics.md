@@ -151,4 +151,4 @@ make gb-mandelbrot
 - **Outputs**:
   - `.dsk`: CPCEMU DSK, 40 tracks × 1 side × 9 sectors × 512 bytes, with an AMSDOS `MANDEL.BIN` binary loaded at `&4000`. On a 664 (or a 464 with DDI-1) run it from BASIC with `RUN"MANDEL`.
   - `.sna`: CPCEMU 64 KB snapshot (`"MV - SNA"`, 256-byte header + 64 KB RAM) accepted by MAME, Caprice32, WinAPE and Arnold.
-- **Example**: [examples/mandelbrot_cpc.c](file:///home/lasarux/git/cfabric/examples/mandelbrot_cpc.c) (320×200 Mode 1 Mandelbrot with Q4.6 fixed point).
+- **Example**: [examples/mandelbrot_cpc.c](file:///home/lasarux/git/cfabric/examples/mandelbrot_cpc.c) (320×200 Mode 1 Mandelbrot with Q4.6 fixed point). The README screenshot is a MAME `cpc464` capture of the `.sna`, cropped to the 640×200 active display area.
