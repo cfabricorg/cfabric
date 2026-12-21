@@ -3221,6 +3221,21 @@ type Number = int
 fn as_numbers(ch chan Number) chan int { return ch }
 fn send_number(out chan int) { out <- 42 }
 fn main() {
+    drained := chan int{cap: 2}
+    drained <- 42
+    drained.close()
+    mut events := 0
+    for select {
+        value := <-drained { assert value == 42 }
+    } {
+        events++
+        assert events <= 1
+    }
+    assert events == 1
+    for select {
+        _ := <-drained { panic('unexpected value') }
+        else { panic('closed channel') }
+    } {}
     aliases := chan Number{cap: 1}
     send_number(as_numbers(aliases))
     assert <-aliases == 42

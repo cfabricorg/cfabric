@@ -51,25 +51,25 @@ static void bind_select_receive(VParser *p, const VSelectArm *arm, VValue value)
 }
 
 static bool lower_select_arm(VParser *p, const VSelectArm *arm, uint32_t next, uint32_t done,
-                             uint16_t closed_count, uint16_t closed_receive, unsigned index) {
-    bool receive = !arm->item.type, blocking = closed_count != WIRE_NONE;
+                             uint16_t closed_count, uint16_t closed_receive, unsigned index, bool blocking) {
+    bool receive = !arm->item.type;
     mark(p, arm->entry);
     VJoin received = {.slot = WIRE_NONE};
     VValue status = try_channel_operation(p, arm->channel, arm->item, receive ? &received : NULL, !blocking, blocking, arm->line);
     uint32_t ready = label(p);
     branch(p, OP_BRZ, status.wire, ready);
-    if (blocking) {
+    if (closed_count != WIRE_NONE) {
         VValue closed = compare(p, CC_EQ, status, constant(p, channel_state_type, V_CHANNEL_CLOSED));
         branch(p, OP_BRZ, closed.wire, next);
         VValue count = read_slot(p, VT_INT, closed_count);
         write_slot(p, closed_count, int_op(p, OP_ADD, count, constant(p, VT_INT, 1)));
-        if (receive) {
+        if (receive && closed_receive != WIRE_NONE) {
             branch(p, OP_BRNZ, read_slot(p, VT_INT, closed_receive).wire, next);
             write_slot(p, closed_receive, constant(p, VT_INT, index + 1));
         }
     }
     jump(p, next);
-    if (blocking && receive) {
+    if (closed_receive != WIRE_NONE && receive) {
         mark(p, arm->closed);
         VValue empty = default_value(p, channel_of(arm->channel.type)->element);
         store_join_value(p, &received, empty, arm->line);
@@ -84,7 +84,7 @@ static bool lower_select_arm(VParser *p, const VSelectArm *arm, uint32_t next, u
     return terminates;
 }
 
-static bool select_statement(VParser *p) {
+static bool select_statement(VParser *p, bool looping) {
     int at = line(p);
     v_advance(&p->lex);
     expect(p, '{', "'{' after select");
@@ -128,7 +128,7 @@ static bool select_statement(VParser *p) {
         p->lex = after;
         return ends;
     }
-    if (blocking && count == 1 && !arms[0].item.type) {
+    if (!looping && blocking && count == 1 && !arms[0].item.type) {
         VSelectArm arm = arms[0];
         uint32_t timeout = label(p), done = label(p);
         VValue value = receive_channel(p, arm.channel, false, arm.line, duration, timeout);
@@ -151,8 +151,8 @@ static bool select_statement(VParser *p) {
     VValue zero = constant(p, VT_INT, 0), one = constant(p, VT_INT, 1);
     VValue limit = constant(p, VT_INT, count);
     uint16_t closed_count = WIRE_NONE, closed_receive = WIRE_NONE;
-    if (blocking) {
-        closed_count = typed_slot(p, VT_INT);
+    if (blocking || looping) closed_count = typed_slot(p, VT_INT);
+    if (blocking && !looping) {
         closed_receive = typed_slot(p, VT_INT);
         for (unsigned i = 0; i < count; i++) {
             if (!arms[i].item.type) arms[i].closed = label(p);
@@ -171,10 +171,8 @@ static bool select_statement(VParser *p) {
     uint32_t scan = label(p), dispatch = label(p), next = label(p), done = label(p);
     mark(p, scan);
     write_slot(p, remaining, limit);
-    if (blocking) {
-        write_slot(p, closed_count, zero);
-        write_slot(p, closed_receive, zero);
-    }
+    if (closed_count != WIRE_NONE) write_slot(p, closed_count, zero);
+    if (closed_receive != WIRE_NONE) write_slot(p, closed_receive, zero);
     mark(p, dispatch);
     VValue current = read_slot(p, VT_INT, cursor);
     for (unsigned i = 0; i + 1 < count; i++) {
@@ -184,22 +182,28 @@ static bool select_statement(VParser *p) {
     jump(p, arms[count - 1].entry);
     bool terminates = true;
     for (unsigned i = 0; i < count; i++)
-        terminates &= lower_select_arm(p, &arms[i], next, done, closed_count, closed_receive, i);
+        terminates &= lower_select_arm(p, &arms[i], next, done, closed_count, closed_receive, i, blocking);
     mark(p, next);
     VValue offset = int_op(p, OP_ADD, read_slot(p, VT_INT, cursor), one);
     write_slot(p, cursor, int_op(p, OP_SMOD, offset, limit));
     VValue left = int_op(p, OP_SUB, read_slot(p, VT_INT, remaining), one);
     write_slot(p, remaining, left);
     branch(p, OP_BRNZ, left.wire, dispatch);
-    if (blocking) {
+    if (blocking && !looping) {
         VValue choice = read_slot(p, VT_INT, closed_receive);
         for (unsigned i = 0; i < count; i++) {
             if (arms[i].item.type) continue;
             VValue selected = compare(p, CC_EQ, choice, constant(p, VT_INT, i + 1));
             branch(p, OP_BRNZ, selected.wire, arms[i].closed);
         }
+    }
+    if (closed_count != WIRE_NONE) {
+        /* A for-select stops after the last channel closes without
+         * running a receive arm for a closed channel. */
         VValue all_closed = compare(p, CC_EQ, read_slot(p, VT_INT, closed_count), limit);
-        branch(p, OP_BRNZ, all_closed.wire, done);
+        branch(p, OP_BRNZ, all_closed.wire, looping ? p->loop->end : done);
+    }
+    if (blocking) {
         uint32_t timeout = label(p);
         if (duration.type) branch(p, OP_BRNZ, timeout_expired(p, start, duration).wire, timeout);
         channel_pause(p);

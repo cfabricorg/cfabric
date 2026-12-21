@@ -13149,6 +13149,8 @@ static void guard_unsigned_for_step(VParser *p, VLexer condition, const char *en
     branch(p, OP_BRNZ, compare(p, CC_EQ, value, constant(p, type, limit)).wire, finish);
 }
 
+static bool select_statement(VParser *p, bool looping);
+
 static bool emit_for(VParser *p, CfStr name) {
     int locals = p->local;
     VLoop loop = {.outer = p->loop, .name = name, .step = label(p), .end = label(p),
@@ -13183,7 +13185,8 @@ static bool emit_for(VParser *p, CfStr name) {
     } else {
         mark(p, loop.step);
         infinite = kind(p) == '{';
-        if (!infinite) {
+        if (select_start(p)) select_statement(p, true);
+        else if (!infinite) {
             VValue test = condition(p);
             branch(p, OP_BRZ, test.wire, loop.end);
         }
@@ -13373,7 +13376,7 @@ static bool statement(VParser *p) {
         spawn_call(p, tok.line, true);
         return false;
     }
-    if (select_start(p)) return select_statement(p);
+    if (select_start(p)) return select_statement(p, false);
     if (static_local_start(p)) {
         declare_static_local(p);
         return false;
