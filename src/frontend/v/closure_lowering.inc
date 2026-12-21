@@ -38,7 +38,8 @@ static VValue invoke_v_callback(VParser *p, VValue callback, VType type, const V
     return result != WIRE_NONE ? read_slot(p, type, result) : (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
-static uint32_t read_closure_captures(VParser *p, uint32_t start, uint32_t *alignment) {
+static uint32_t read_closure_captures(VParser *p, uint32_t start, uint32_t *alignment,
+                                      const VComptimeField **bindings) {
     uint32_t size = 8; /* Code pointer at offset zero. */
     if (kind(p) == '[' && peek(p) == V_NAME) {
         VLexer first = p->lex;
@@ -50,6 +51,10 @@ static uint32_t read_closure_captures(VParser *p, uint32_t start, uint32_t *alig
         bool mutable = take(p, V_MUT);
         VToken name = expect(p, V_NAME, "a captured variable name");
         int local = find_local(p, name.text);
+        if (local < 0 && capture_comptime_binding(p, name, mutable, bindings)) {
+            if (!take(p, ',') && kind(p) != ']') cf_die(line(p), "V: expected ',' or ']' after closure capture");
+            continue;
+        }
         if (local < 0) cf_die(name.line, "V: unknown capture '%.*s'", CF_STR_FMT(name.text));
         if (mutable && !p->locals[local].mutable)
             cf_die(name.line, "V: cannot capture immutable '%.*s' as mutable", CF_STR_FMT(name.text));

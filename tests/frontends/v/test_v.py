@@ -4794,6 +4794,41 @@ fn main() {
     assert failed.returncode and "option not set" in failed.stderr, failed
 
 
+def test_v_comptime_captures():
+    source = """
+struct Row {
+mut:
+    a int
+    b int
+}
+fn (row Row) first() int { return row.a }
+fn (row Row) second() int { return row.b }
+fn main() {
+    row := &Row{1, 2}
+    $for field in Row.fields {
+        inc := fn [row, field] () {
+            (*row).$(field.name) += 1
+        }
+        inc()
+    }
+    assert row.a == 2 && row.b == 3
+    mut seen := []int{}
+    $for method in Row.methods {
+        read := fn [method, row] () int { return row.$method() }
+        bound := row.$(method.name)
+        assert read() == bound()
+        seen << read()
+    }
+    assert seen == [2, 3]
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+    for captures, message in [("mut field", "cannot capture immutable"), ("field, field", "duplicate closure capture")]:
+        invalid = source.replace("row, field]", f"row, {captures}]")
+        failed = run(CFABRIC, "--lang=v", "-e", invalid, check=False)
+        assert failed.returncode and message in failed.stderr, failed
+
+
 def test_v_comptime_method_spread():
     source = """struct App {}
 struct Context { mut: text string }
@@ -6640,6 +6675,7 @@ def main():
     test_v_comptime_mutable_borrow()
     test_v_comptime_field_conditions()
     test_v_comptime_option_unwrap()
+    test_v_comptime_captures()
     test_v_comptime_method_spread()
     test_v_comptime_metadata()
     test_v_comptime_attribute_guards()

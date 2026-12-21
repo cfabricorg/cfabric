@@ -1883,7 +1883,8 @@ static uint16_t register_function_literal(VParser *p, int at, VType expected) {
     bool shorthand = expected && !take(p, V_FN);
     uint32_t capture_start = (uint32_t)closure_captures.count;
     uint32_t capture_alignment = 8;
-    uint32_t capture_size = read_closure_captures(p, capture_start, &capture_alignment);
+    const VComptimeField *bindings = NULL;
+    uint32_t capture_size = read_closure_captures(p, capture_start, &capture_alignment, &bindings);
     uint16_t capture_count = (uint16_t)(closure_captures.count - capture_start);
     /* A closure in a specialized function can list the enclosing type
      * parameters after its captures. They need no runtime storage. */
@@ -1937,7 +1938,7 @@ static uint16_t register_function_literal(VParser *p, int at, VType expected) {
                             .result = signature.result, .param_count = signature.count,
                             .capture_start = capture_start, .capture_size = capture_size,
                             .capture_alignment = capture_alignment,
-                            .capture_count = capture_count,
+                            .capture_count = capture_count, .comptime_captures = bindings,
                             .reference_params = references,
                             .mutable_params = signature.mutable_params, .variadic = signature.variadic,
                             .bindings = p->bindings};

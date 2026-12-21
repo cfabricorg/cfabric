@@ -242,6 +242,7 @@ typedef struct {
     uint32_t name_line, name_column;
     uint32_t capture_start, capture_size, capture_alignment;
     uint16_t capture_count;
+    const VComptimeField *comptime_captures;
     VType result, receiver, params[MAX_CALL_ARGS];
     VParameterMask mutable_params, reference_params, shared_params;
     uint8_t param_count;
@@ -5552,6 +5553,7 @@ static VValue invoke(VParser *p, uint8_t op_code, int target, VType type, const 
     return invoke_with_context(p, op_code, target, type, args, count, (VValue){0});
 }
 
+static bool capture_comptime_binding(VParser *p, VToken name, bool mutable, const VComptimeField **captures);
 #include "closure_lowering.inc"
 #include "error_lowering.inc"
 
@@ -10685,6 +10687,25 @@ static bool array_append_start(const VParser *p) {
     return after.token.kind == V_SHL && (array_type(type) || array_pointer_target(type));
 }
 
+/* Recognize (*name).field without consuming parenthesized expressions
+ * or the indexed updates handled by parenthesized_index_update. */
+static bool dereferenced_field_root(VLexer *lex, VToken *name) {
+    if (lex->token.kind != '(') return false;
+    VLexer after = *lex;
+    v_advance(&after);
+    if (after.token.kind != '*') return false;
+    v_advance(&after);
+    if (after.token.kind != V_NAME) return false;
+    VToken root = after.token;
+    v_advance(&after);
+    if (after.token.kind != ')') return false;
+    v_advance(&after);
+    if (after.token.kind != '.') return false;
+    *lex = after;
+    if (name) *name = root;
+    return true;
+}
+
 static bool assignment_start(const VParser *p) {
     if (kind(p) == V_MUT || shared_modifier(p) || array_append_start(p)) return true;
     VLexer after = p->lex;
@@ -10703,8 +10724,8 @@ static bool assignment_start(const VParser *p) {
         }
         return false;
     }
-    if (kind(p) != V_NAME) return false;
-    v_advance(&after);
+    if (kind(p) == V_NAME) v_advance(&after);
+    else if (!dereferenced_field_root(&after, NULL)) return false;
     if (!assignment_path(&after)) return false;
     if (after.token.kind == ',') {
         do {
@@ -11837,13 +11858,17 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
     VToken names[V_MAX_TUPLE_ITEMS];
     VLexer paths[V_MAX_TUPLE_ITEMS] = {0};
     bool shared[V_MAX_TUPLE_ITEMS], mutable[V_MAX_TUPLE_ITEMS];
+    bool dereferenced[V_MAX_TUPLE_ITEMS];
     unsigned count = 0;
     do {
         if (count == V_MAX_TUPLE_ITEMS) cf_die(line(p), "V: too many assignment targets");
         shared[count] = shared_modifier(p);
         if (shared[count]) v_advance(&p->lex);
         mutable[count] = shared[count] || take(p, V_MUT) || (count && mutable[0] && !shared[0]);
-        names[count] = expect(p, V_NAME, "a variable name");
+        dereferenced[count] = dereferenced_field_root(&p->lex, &names[count]);
+        if (!dereferenced[count]) names[count] = expect(p, V_NAME, "a variable name");
+        else if (!record_type(single_pointer_target(local_or_global_type(p, names[count]))))
+            cf_die(at, "V: dereferencing a field requires a struct reference");
         paths[count] = p->lex;
         if (!assignment_path(&p->lex)) cf_die(names[count].line, "V: invalid assignment target");
         count++;
@@ -11911,7 +11936,8 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
         if (!local && !global) cf_die(name.line, "V: unknown variable '%.*s'", CF_STR_FMT(name.text));
         bool pointer_write = local &&
             ((paths[i].token.kind == '[' && scalar_pointer_target(local->type)) ||
-             (p->unsafe && paths[i].token.kind == '.' && record_type(single_pointer_target(local->type))));
+             ((dereferenced[i] || p->unsafe) && paths[i].token.kind == '.' &&
+              record_type(single_pointer_target(local->type))));
         if (local && !local->mutable && !pointer_write && !translated_file(p) &&
             !shared_field_path(local->type, paths[i], NULL))
             cf_die(name.line, "V: cannot assign to immutable '%.*s'", CF_STR_FMT(name.text));
@@ -16126,6 +16152,7 @@ static void lower_function(VParser *p, uint32_t id) {
     p->core->start_node = g_cf.node_count;
     VFunction function = functions[id];
     p->share_panics = true;
+    p->comptime_field = function.comptime_captures;
     p->panic_count = 0;
     p->lex = function.body;
     p->file = function.file;
@@ -16271,6 +16298,7 @@ static void lower_function(VParser *p, uint32_t id) {
     p->core->end_node = g_cf.node_count;
     p->core->is_defined = true;
     p->reuse_slot = p->reuse_end = 0;
+    p->comptime_field = NULL;
     p->unsafe = previous_unsafe;
     addressed_names.count = 0;
 }
@@ -16463,6 +16491,11 @@ void v_compile_pipeline(const char *source, const char *path) {
     field_defaults.count = 0;
     field_attributes.count = 0;
     closure_captures.count = 0;
+    while (comptime_captures) {
+        VComptimeCapture *next = comptime_captures->next;
+        free(comptime_captures);
+        comptime_captures = next;
+    }
     static_locals.count = 0;
     initialized_fields.count = 0;
     literal_fields.count = 0;

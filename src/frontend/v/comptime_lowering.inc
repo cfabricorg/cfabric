@@ -21,6 +21,38 @@ static const VComptimeField *find_comptime_binding(const VParser *p, CfStr name)
     return NULL;
 }
 
+/* Closure bodies are lowered after the loop has finished. Copy each
+ * captured binding, including the temporary field used for parameters.
+ * The closure needs no runtime storage for this metadata. */
+typedef struct VComptimeCapture {
+    VComptimeField binding;
+    VField parameter;
+    struct VComptimeCapture *next;
+} VComptimeCapture;
+
+static VComptimeCapture *comptime_captures;
+
+static bool capture_comptime_binding(VParser *p, VToken name, bool mutable, const VComptimeField **captures) {
+    const VComptimeField *binding = find_comptime_binding(p, name.text);
+    if (!binding) return false;
+    if (mutable) cf_die(name.line, "V: cannot capture immutable '%.*s' as mutable", CF_STR_FMT(name.text));
+    for (const VComptimeField *it = *captures; it; it = it->outer)
+        if (cf_str_eq(it->name, name.text))
+            cf_die(name.line, "V: duplicate closure capture '%.*s'", CF_STR_FMT(name.text));
+    VComptimeCapture *copy = malloc(sizeof(*copy));
+    if (!copy) cf_die(name.line, "V: cannot capture compile-time binding");
+    copy->next = comptime_captures;
+    comptime_captures = copy;
+    copy->binding = *binding;
+    if (binding->parameter) {
+        copy->parameter = *binding->field;
+        copy->binding.field = &copy->parameter;
+    }
+    copy->binding.outer = *captures;
+    *captures = &copy->binding;
+    return true;
+}
+
 static CfStr variant_spelling(const VParser *p, VToken name) {
     const VComptimeField *binding = find_comptime_binding(p, name.text);
     return binding && binding->variant ? binding->field->name : name.text;
@@ -308,17 +340,19 @@ static VToken reflected_selector(const VParser *p, VLexer *lex, const VField **d
     if (after.token.kind != '(') return (VToken){0};
     v_advance(&after);
     if (after.token.kind != V_NAME) return (VToken){0};
-    const VField *field = find_comptime_field(p, after.token.text);
+    const VComptimeField *binding = find_comptime_binding(p, after.token.text);
+    if (!binding || (!binding->field && !binding->method)) return (VToken){0};
     v_advance(&after);
-    if (!field || after.token.kind != '.') return (VToken){0};
-    v_advance(&after);
-    if (!cf_str_eq(after.token.text, CF_STR_LIT("name"))) return (VToken){0};
-    v_advance(&after);
+    if (after.token.kind == '.') {
+        v_advance(&after);
+        if (!cf_str_eq(after.token.text, CF_STR_LIT("name"))) return (VToken){0};
+        v_advance(&after);
+    } else if (!binding->method) return (VToken){0};
     if (after.token.kind != ')') return (VToken){0};
     v_advance(&after);
     *lex = after;
-    if (declared) *declared = field;
-    return (VToken){field->name, V_NAME, at};
+    if (declared) *declared = binding->field;
+    return (VToken){binding->method ? binding->method->name : binding->field->name, V_NAME, at};
 }
 
 static VToken field_selector(VParser *p, const char *what, const VField **declared) {
