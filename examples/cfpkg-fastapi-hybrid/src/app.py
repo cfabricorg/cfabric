@@ -138,7 +138,9 @@ def cfabric_run():
         if c > best:
             best = c
     dt_ms = (time.perf_counter() - t0) * 1000.0
-    native_flag = getattr(collatz_len, "__cfabric_native__", False)
+    import sys as _sys
+    _cfn = _sys.modules.get("_cfabric_native")
+    native_flag = _cfn.is_native(collatz_len) if _cfn is not None else getattr(collatz_len, "__cfabric_native__", False)
     print(f"PASS FastAPI hybrid: health=ok prime(999983)=True collatz(837799)=524 422=ok openapi=ok")
     print(f"collatz_len(1..20000) best={best} native={native_flag} time={dt_ms:.2f}ms")
 

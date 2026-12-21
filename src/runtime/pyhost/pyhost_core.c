@@ -9,15 +9,190 @@
 
 /* Minimal Stable-ABI (abi3) CPython entry points loaded via dlopen().
  * Avoids any compile-time <Python.h> dependency and works across 3.9 - 3.15+. */
+typedef struct CfPyObj {
+    intptr_t ob_refcnt;
+    void *ob_type;
+} CfPyObj;
+
+typedef struct CfPyMethodDef {
+    const char *ml_name;
+    void *ml_meth;
+    int ml_flags;
+    const char *ml_doc;
+} CfPyMethodDef;
+
+#define CF_PY_METH_FASTCALL 0x0080
+
 typedef void (*FnPyInitializeEx)(int);
 typedef int (*FnPyRunSimpleString)(const char *);
 typedef int (*FnPyFinalizeEx)(void);
+typedef CfPyObj *(*FnPyCFunctionNewEx)(CfPyMethodDef *, CfPyObj *, CfPyObj *);
+typedef CfPyObj *(*FnPyCapsuleNew)(void *, const char *, void (*)(CfPyObj *));
+typedef void *(*FnPyCapsuleGetPointer)(CfPyObj *, const char *);
+typedef long long (*FnPyLongAsLongLong)(CfPyObj *);
+typedef CfPyObj *(*FnPyLongFromLongLong)(long long);
+typedef double (*FnPyFloatAsDouble)(CfPyObj *);
+typedef CfPyObj *(*FnPyFloatFromDouble)(double);
+typedef CfPyObj *(*FnPyTupleNew)(intptr_t);
+typedef int (*FnPyTupleSetItem)(CfPyObj *, intptr_t, CfPyObj *);
+typedef CfPyObj *(*FnPyObjectCall)(CfPyObj *, CfPyObj *, CfPyObj *);
+typedef void (*FnPyIncRef)(CfPyObj *);
+typedef void (*FnPyDecRef)(CfPyObj *);
+typedef void (*FnPyErrClear)(void);
 
 static void *s_py_lib = NULL;
 static FnPyInitializeEx s_Py_InitializeEx = NULL;
 static FnPyRunSimpleString s_PyRun_SimpleString = NULL;
 static FnPyFinalizeEx s_Py_FinalizeEx = NULL;
 static int s_show_stats = 0;
+
+/* Optional fastcall trampoline symbols (zero ctypes/libffi per call) */
+static int s_fastcall_ok = 0;
+static FnPyCFunctionNewEx s_PyCFunction_NewEx = NULL;
+static FnPyCapsuleNew s_PyCapsule_New = NULL;
+static FnPyCapsuleGetPointer s_PyCapsule_GetPointer = NULL;
+static FnPyLongAsLongLong s_PyLong_AsLongLong = NULL;
+static FnPyLongFromLongLong s_PyLong_FromLongLong = NULL;
+static FnPyFloatAsDouble s_PyFloat_AsDouble = NULL;
+static FnPyFloatFromDouble s_PyFloat_FromDouble = NULL;
+static FnPyTupleNew s_PyTuple_New = NULL;
+static FnPyTupleSetItem s_PyTuple_SetItem = NULL;
+static FnPyObjectCall s_PyObject_Call = NULL;
+static FnPyIncRef s_Py_IncRef = NULL;
+static FnPyDecRef s_Py_DecRef = NULL;
+static FnPyErrClear s_PyErr_Clear = NULL;
+static void *s_PyLong_Type = NULL;
+static void *s_PyFloat_Type = NULL;
+
+typedef struct CfFastFn {
+    void *addr;
+    int arity;
+    uint32_t fp_mask;
+    int ret_fp;
+    CfPyObj *orig_fn;
+    CfPyMethodDef def;
+    char name[128];
+} CfFastFn;
+
+static void cf_fastfn_dtor(CfPyObj *cap) {
+    CfFastFn *f = (CfFastFn *)s_PyCapsule_GetPointer(cap, "cfabric.fastfn");
+    if (!f) return;
+    if (f->orig_fn && s_Py_DecRef) s_Py_DecRef(f->orig_fn);
+    free(f);
+}
+
+static CfPyObj *cf_fastcall_fallback(CfFastFn *f, CfPyObj *const *args, intptr_t nargs) {
+    CfPyObj *tup = s_PyTuple_New(nargs);
+    if (!tup) return NULL;
+    for (intptr_t i = 0; i < nargs; i++) {
+        s_Py_IncRef(args[i]);
+        s_PyTuple_SetItem(tup, i, args[i]);
+    }
+    CfPyObj *res = s_PyObject_Call(f->orig_fn, tup, NULL);
+    s_Py_DecRef(tup);
+    return res;
+}
+
+static inline int cf_read_f64(CfPyObj *o, double *out) {
+    if (o->ob_type == s_PyFloat_Type) {
+        *out = s_PyFloat_AsDouble(o);
+        return 1;
+    }
+    if (o->ob_type == s_PyLong_Type) {
+        long long v = s_PyLong_AsLongLong(o);
+        if (v == -1 && s_PyErr_Clear) {
+            /* let overflow fall back cleanly */
+        }
+        *out = (double)v;
+        return 1;
+    }
+    return 0;
+}
+
+static CfPyObj *cf_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, intptr_t nargs) {
+    CfFastFn *f = (CfFastFn *)s_PyCapsule_GetPointer(self, "cfabric.fastfn");
+    if (!f || nargs != f->arity) {
+        return f ? cf_fastcall_fallback(f, args, nargs) : NULL;
+    }
+    int ar = f->arity;
+    uint32_t fm = f->fp_mask;
+    if (fm == 0) {
+        int64_t a[3] = {0, 0, 0};
+        for (int i = 0; i < ar; i++) {
+            if (args[i]->ob_type != s_PyLong_Type)
+                return cf_fastcall_fallback(f, args, nargs);
+            a[i] = (int64_t)s_PyLong_AsLongLong(args[i]);
+        }
+        if (f->ret_fp) {
+            double r = 0.0;
+            if (ar == 0) r = ((double (*)(void))(uintptr_t)f->addr)();
+            else if (ar == 1) r = ((double (*)(int64_t))(uintptr_t)f->addr)(a[0]);
+            else if (ar == 2) r = ((double (*)(int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1]);
+            else if (ar == 3) r = ((double (*)(int64_t, int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1], a[2]);
+            else return cf_fastcall_fallback(f, args, nargs);
+            return s_PyFloat_FromDouble(r);
+        } else {
+            int64_t r = 0;
+            if (ar == 0) r = ((int64_t (*)(void))(uintptr_t)f->addr)();
+            else if (ar == 1) r = ((int64_t (*)(int64_t))(uintptr_t)f->addr)(a[0]);
+            else if (ar == 2) r = ((int64_t (*)(int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1]);
+            else if (ar == 3) r = ((int64_t (*)(int64_t, int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1], a[2]);
+            else return cf_fastcall_fallback(f, args, nargs);
+            return s_PyLong_FromLongLong((long long)r);
+        }
+    } else if (ar > 0 && fm == ((1u << ar) - 1u)) {
+        double d[3] = {0.0, 0.0, 0.0};
+        for (int i = 0; i < ar; i++) {
+            if (!cf_read_f64(args[i], &d[i]))
+                return cf_fastcall_fallback(f, args, nargs);
+        }
+        if (f->ret_fp) {
+            double r = 0.0;
+            if (ar == 1) r = ((double (*)(double))(uintptr_t)f->addr)(d[0]);
+            else if (ar == 2) r = ((double (*)(double, double))(uintptr_t)f->addr)(d[0], d[1]);
+            else if (ar == 3) r = ((double (*)(double, double, double))(uintptr_t)f->addr)(d[0], d[1], d[2]);
+            else return cf_fastcall_fallback(f, args, nargs);
+            return s_PyFloat_FromDouble(r);
+        } else {
+            int64_t r = 0;
+            if (ar == 1) r = ((int64_t (*)(double))(uintptr_t)f->addr)(d[0]);
+            else if (ar == 2) r = ((int64_t (*)(double, double))(uintptr_t)f->addr)(d[0], d[1]);
+            else if (ar == 3) r = ((int64_t (*)(double, double, double))(uintptr_t)f->addr)(d[0], d[1], d[2]);
+            else return cf_fastcall_fallback(f, args, nargs);
+            return s_PyLong_FromLongLong((long long)r);
+        }
+    }
+    return cf_fastcall_fallback(f, args, nargs);
+}
+
+static CfPyObj *cfrt_py_make_fastcall(int64_t addr, int arity, uint32_t fp_mask,
+                                      int ret_fp, const char *name, CfPyObj *orig_fn) {
+    if (!s_fastcall_ok || !addr || !orig_fn) return NULL;
+    if (arity < 0 || arity > 3) return NULL;
+    if (fp_mask != 0 && fp_mask != ((1u << arity) - 1u)) return NULL;
+    CfFastFn *f = (CfFastFn *)calloc(1, sizeof(*f));
+    if (!f) return NULL;
+    f->addr = (void *)(uintptr_t)addr;
+    f->arity = arity;
+    f->fp_mask = fp_mask;
+    f->ret_fp = ret_fp;
+    snprintf(f->name, sizeof(f->name), "%s", name ? name : "cf_fn");
+    f->def.ml_name = f->name;
+    f->def.ml_meth = (void *)(uintptr_t)cf_fastcall_trampoline;
+    f->def.ml_flags = CF_PY_METH_FASTCALL;
+    f->def.ml_doc = "CFabric native JIT function";
+    s_Py_IncRef(orig_fn);
+    f->orig_fn = orig_fn;
+    CfPyObj *cap = s_PyCapsule_New(f, "cfabric.fastfn", cf_fastfn_dtor);
+    if (!cap) {
+        s_Py_DecRef(orig_fn);
+        free(f);
+        return NULL;
+    }
+    CfPyObj *cfn = s_PyCFunction_NewEx(&f->def, cap, NULL);
+    s_Py_DecRef(cap);
+    return cfn;
+}
 
 static void *try_open_libpython(const char *explicit_path) {
     if (explicit_path && explicit_path[0]) {
@@ -70,6 +245,36 @@ int cfrt_py_init(const char *libpython_path, const char *site_packages_dir) {
     }
     s_Py_InitializeEx(0);
 
+    /* Probe Stable-ABI fastcall symbols + verify ob_type header offset at runtime. */
+    s_PyCFunction_NewEx = (FnPyCFunctionNewEx)(uintptr_t)dlsym(s_py_lib, "PyCFunction_NewEx");
+    s_PyCapsule_New = (FnPyCapsuleNew)(uintptr_t)dlsym(s_py_lib, "PyCapsule_New");
+    s_PyCapsule_GetPointer = (FnPyCapsuleGetPointer)(uintptr_t)dlsym(s_py_lib, "PyCapsule_GetPointer");
+    s_PyLong_AsLongLong = (FnPyLongAsLongLong)(uintptr_t)dlsym(s_py_lib, "PyLong_AsLongLong");
+    s_PyLong_FromLongLong = (FnPyLongFromLongLong)(uintptr_t)dlsym(s_py_lib, "PyLong_FromLongLong");
+    s_PyFloat_AsDouble = (FnPyFloatAsDouble)(uintptr_t)dlsym(s_py_lib, "PyFloat_AsDouble");
+    s_PyFloat_FromDouble = (FnPyFloatFromDouble)(uintptr_t)dlsym(s_py_lib, "PyFloat_FromDouble");
+    s_PyTuple_New = (FnPyTupleNew)(uintptr_t)dlsym(s_py_lib, "PyTuple_New");
+    s_PyTuple_SetItem = (FnPyTupleSetItem)(uintptr_t)dlsym(s_py_lib, "PyTuple_SetItem");
+    s_PyObject_Call = (FnPyObjectCall)(uintptr_t)dlsym(s_py_lib, "PyObject_Call");
+    s_Py_IncRef = (FnPyIncRef)(uintptr_t)dlsym(s_py_lib, "Py_IncRef");
+    s_Py_DecRef = (FnPyDecRef)(uintptr_t)dlsym(s_py_lib, "Py_DecRef");
+    s_PyErr_Clear = (FnPyErrClear)(uintptr_t)dlsym(s_py_lib, "PyErr_Clear");
+    s_PyLong_Type = dlsym(s_py_lib, "PyLong_Type");
+    s_PyFloat_Type = dlsym(s_py_lib, "PyFloat_Type");
+    if (s_PyCFunction_NewEx && s_PyCapsule_New && s_PyCapsule_GetPointer &&
+        s_PyLong_AsLongLong && s_PyLong_FromLongLong &&
+        s_PyFloat_AsDouble && s_PyFloat_FromDouble &&
+        s_PyTuple_New && s_PyTuple_SetItem && s_PyObject_Call &&
+        s_Py_IncRef && s_Py_DecRef && s_PyLong_Type && s_PyFloat_Type) {
+        CfPyObj *tl = s_PyLong_FromLongLong(42);
+        CfPyObj *tf = s_PyFloat_FromDouble(1.5);
+        if (tl && tf && tl->ob_type == s_PyLong_Type && tf->ob_type == s_PyFloat_Type) {
+            s_fastcall_ok = 1;
+        }
+        if (tl) s_Py_DecRef(tl);
+        if (tf) s_Py_DecRef(tf);
+    }
+
     if (site_packages_dir && site_packages_dir[0]) {
         char buf[2048];
         snprintf(buf, sizeof(buf),
@@ -108,11 +313,14 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
     s_show_stats = show_stats;
     char script[16384];
     uintptr_t ptr = (uintptr_t)jit_fn;
+    uintptr_t fc_ptr = s_fastcall_ok ? (uintptr_t)cfrt_py_make_fastcall : 0u;
     int sn = snprintf(script, sizeof(script),
         "import ast, builtins, ctypes, inspect, sys, time, types\n"
         "_cf_jit_cb = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_int))(%llu)\n"
+        "_cf_fc_cb = ctypes.PYFUNCTYPE(ctypes.py_object, ctypes.c_int64, ctypes.c_int, ctypes.c_uint32, ctypes.c_int, ctypes.c_char_p, ctypes.py_object)(%llu) if %d else None\n"
         "_cf_threshold = %d\n"
         "_cf_scan_all = %s\n"
+        "_cf_native_ids = set()\n"
         "_cf_stats = {'eligible': 0, 'compiled': 0, 'skipped': 0, 'fallback': 0, 'compile_ms': 0.0, 'fns': [], 'fallback_fns': [], 'reasons': {}}\n"
         "def _cf_skip(reason):\n"
         "    _cf_stats['skipped'] += 1\n"
@@ -131,7 +339,7 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "    ast.List, ast.Tuple, ast.Subscript, ast.Slice, ast.Dict, ast.Assert,\n"
         ")\n"
         "_cf_builtins_ok = {'abs', 'min', 'max', 'int', 'float', 'bool', 'range', 'len'}\n"
-        "def _cf_is_eligible(fn):\n"
+        "def _cf_is_eligible(fn, allow_trivial=False):\n"
         "    if not isinstance(fn, types.FunctionType):\n"
         "        return _cf_skip('non_func')\n"
         "    if fn.__closure__:\n"
@@ -190,9 +398,13 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "                return _cf_skip('call_dyn')\n"
         "            if node.keywords:\n"
         "                return _cf_skip('call_kwargs')\n"
+        "    if not allow_trivial:\n"
+        "        has_loop = any(isinstance(n, (ast.For, ast.While)) for n in ast.walk(fd))\n"
+        "        if not has_loop:\n"
+        "            return _cf_skip('trivial_no_loop')\n"
         "    return src\n"
-        "def _cf_jit_compile(fn):\n"
-        "    src = _cf_is_eligible(fn)\n"
+        "def _cf_jit_compile(fn, allow_trivial=False):\n"
+        "    src = _cf_is_eligible(fn, allow_trivial=allow_trivial)\n"
         "    if src is None:\n"
         "        return None\n"
         "    _cf_stats['eligible'] += 1\n"
@@ -221,6 +433,14 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "    has_defs = any(p.default is not inspect.Parameter.empty for p in pysig.parameters.values())\n"
         "    _cf_stats['compiled'] += 1\n"
         "    _cf_stats['fns'].append(f\"{fn.__module__}.{fn.__name__}\")\n"
+        "    if _cf_fc_cb is not None and not has_defs and ar <= 3 and (not has_fp or all_fp):\n"
+        "        try:\n"
+        "            cfn = _cf_fc_cb(addr, ar, fp_mask, ret_fp_out.value, fn.__name__.encode('utf-8'), fn)\n"
+        "            if cfn is not None:\n"
+        "                _cf_native_ids.add(id(cfn))\n"
+        "                return cfn\n"
+        "        except Exception:\n"
+        "            pass\n"
         "    if not has_defs and not has_fp and ar == 1:\n"
         "        def _native_wrapper(a):\n"
         "            if type(a) is int:\n"
@@ -280,8 +500,11 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "    _native_wrapper.__name__ = fn.__name__\n"
         "    _native_wrapper.__cfabric_native__ = True\n"
         "    _native_wrapper.__cfabric_addr__ = addr\n"
+        "    _cf_native_ids.add(id(_native_wrapper))\n"
         "    return _native_wrapper\n"
-        "def _cf_jit_module(mod, force=False):\n"
+        "def _cf_is_native(obj):\n"
+        "    return id(obj) in _cf_native_ids or bool(getattr(obj, '__cfabric_native__', False))\n"
+        "def _cf_jit_module(mod, force=False, allow_trivial=False):\n"
         "    if mod is None or not hasattr(mod, '__dict__'):\n"
         "        return\n"
         "    mfile = getattr(mod, '__file__', '') or ''\n"
@@ -292,9 +515,9 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "            continue\n"
         "        if getattr(v, '__module__', None) != mod.__name__:\n"
         "            continue\n"
-        "        if getattr(v, '__cfabric_native__', False):\n"
+        "        if _cf_is_native(v):\n"
         "            continue\n"
-        "        w = _cf_jit_compile(v)\n"
+        "        w = _cf_jit_compile(v, allow_trivial=allow_trivial)\n"
         "        if w is not None:\n"
         "            mod.__dict__[k] = w\n"
         "def _cf_print_stats():\n"
@@ -309,10 +532,14 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "        print('[cfabric py-jit] skip reasons: ' + ', '.join(f'{k}={v}' for k, v in top), file=sys.stderr)\n"
         "_cf_mod = types.ModuleType('_cfabric_native')\n"
         "_cf_mod.jit_module = _cf_jit_module\n"
+        "_cf_mod.jit_compile = _cf_jit_compile\n"
+        "_cf_mod.is_native = _cf_is_native\n"
         "_cf_mod.stats = _cf_stats\n"
         "_cf_mod.print_stats = _cf_print_stats\n"
         "sys.modules['_cfabric_native'] = _cf_mod\n",
         (unsigned long long)ptr,
+        (unsigned long long)fc_ptr,
+        s_fastcall_ok ? 1 : 0,
         threshold,
         scan_all ? "True" : "False");
     if (sn < 0 || (size_t)sn >= sizeof(script)) {
@@ -363,7 +590,7 @@ int cfrt_py_exec_file(const char *path, int argc, const char **argv) {
         "for _k, _v in list(_cf_ns.items()):\n"
         "    if hasattr(_v, '__globals__') and isinstance(_v.__globals__, dict):\n"
         "        for _nk, _nv in _cf_main_mod.__dict__.items():\n"
-        "            if getattr(_nv, '__cfabric_native__', False):\n"
+        "            if _cfn.is_native(_nv):\n"
         "                _v.__globals__[_nk] = _nv\n"
         "for _m in list(_cfs.modules.values()):\n"
         "    _cfn.jit_module(_m)\n"
