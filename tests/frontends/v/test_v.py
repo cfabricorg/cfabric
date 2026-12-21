@@ -1639,6 +1639,30 @@ fn main() {
 
 def test_records():
     run(CFABRIC, "--lang=v", "-e", """
+fn number() int {
+    struct Entry { value int }
+    entries := [Entry{42}]
+    return entries[0].value
+}
+fn main() {
+    struct Entry { text string }
+    entry := Entry{'ok'}
+    assert number() == 42
+    assert entry.text == 'ok'
+}
+""")
+    failed = run(CFABRIC, "--lang=v", "-e", """
+fn main() {
+    if true {
+        struct Private { x int }
+        _ = Private{1}
+    }
+    _ = Private{2}
+}
+""", check=False)
+    assert failed.returncode and "Private" in failed.stderr, failed
+
+    run(CFABRIC, "--lang=v", "-e", """
 struct Cell {
 mut:
     n int

@@ -152,6 +152,7 @@ typedef struct {
     VLocal locals[MAX_LOCALS];
     const VInferenceNames *inference_names;
     int local;
+    VType local_record;
     uint16_t reuse_slot, reuse_end;
     VLoop *loop;
     const VComptimeField *comptime_field;
@@ -305,11 +306,11 @@ typedef struct {
     VField *fields;
     size_t field_capacity;
     uint32_t size, alignment, field_count, union_default, requested_size;
-    VType type;
+    VType type, previous_local;
     uint16_t module, file, generic, bindings;
     uint8_t pack;
     bool public, has_array, params, noinit, heap, laid_out, laying_out, explicit_layout;
-    bool is_union, is_sum, is_option, is_interface, is_map, is_tuple, opaque_c;
+    bool is_union, is_sum, is_option, is_interface, is_map, is_tuple, opaque_c, local;
 } VRecord;
 
 typedef struct {
@@ -655,7 +656,7 @@ static uint8_t native_parameter_count(VType result, uint8_t count, int at) {
 static VRecord *find_record(uint16_t module, CfStr name) {
     for (VType type = VT_RECORD_BASE; type < VT_RECORD_BASE + record_count; type++) {
         VRecord *record = record_of(type);
-        if (!record->generic && record->module == module && cf_str_eq(cf_str_cstr(record->name), name))
+        if (!record->local && !record->generic && record->module == module && cf_str_eq(cf_str_cstr(record->name), name))
             return record;
     }
     return NULL;
@@ -4723,8 +4724,17 @@ static VRecord *accessible_record(VParser *p, uint16_t module, VToken name) {
 
 static VRecord *register_vlib_record(VParser *p, VToken name);
 
+static VRecord *local_record(const VParser *p, CfStr name) {
+    for (VType type = p->local_record; type; type = record_of(type)->previous_local) {
+        VRecord *record = record_of(type);
+        if (cf_str_eq(cf_str_cstr(record->name), name)) return record;
+    }
+    return NULL;
+}
+
 static VRecord *unqualified_record(VParser *p, VToken name) {
-    VRecord *record = find_record(current_module(p), name.text);
+    VRecord *record = local_record(p, name.text);
+    if (!record) record = find_record(current_module(p), name.text);
     if (record) return record;
     int module = v_find_import(&p->program->files[p->file], name.text, true);
     if (module >= 0) return accessible_record(p, (uint16_t)module, name);
@@ -11417,6 +11427,7 @@ static bool select_start(VParser *p) {
 
 static bool takes_value(VParser *p) {
     switch (kind(p)) {
+    case V_STRUCT: return peek(p) != V_NAME;
     case V_IF: case V_MATCH: case V_CT_IF: case V_CT_MATCH: case V_UNSAFE: return control_is_tail(p->lex);
     case V_FOR: case V_CT_FOR: case V_BREAK: case V_CONTINUE: case V_RETURN: case V_DEFER:
     case V_GOTO: case V_ASSERT: case V_MUT: case '{': case ';': return false;
@@ -11452,6 +11463,7 @@ static bool block(VParser *p, VJoin *join) {
     enter(p);
     p->block_depth++;
     expect(p, '{', "'{'");
+    VType outer_record = p->local_record;
     int locals = p->local;
     uint32_t narrowing = p->narrowing;
     unsigned defer_base = p->defer_count;
@@ -11506,6 +11518,7 @@ static bool block(VParser *p, VJoin *join) {
         emit_defers(p, defer_base);
     }
     p->defer_count = defer_base;
+    p->local_record = outer_record;
     p->local = locals;
     p->narrowing = narrowing;
     p->block_depth--;
@@ -12512,11 +12525,17 @@ static void declare_static_local(VParser *p) {
 #include "spawn_lowering.inc"
 #include "select_lowering.inc"
 
+static void local_struct_declaration(VParser *p);
+
 static bool statement(VParser *p) {
     if (lock_start(p)) return lock_block(p, NULL);
     VToken tok = token(p);
     if (CF_DEBUG) cf_debug_location(p->program->files[p->file].path, tok.line);
     if (take(p, ';')) return false;
+    if (tok.kind == V_STRUCT && peek(p) == V_NAME) {
+        local_struct_declaration(p);
+        return false;
+    }
     if (tok.kind == '{') return block(p, NULL);
     if (take(p, V_IF)) return if_control(p, NULL);
     if (take(p, V_MATCH)) return match_control(p, NULL);
@@ -13676,6 +13695,20 @@ static void register_record(VParser *p, bool public, bool params, bool noinit, b
         record->explicit_layout = true;
         record->requested_size = layout.size;
     }
+}
+
+static void local_struct_declaration(VParser *p) {
+    expect(p, V_STRUCT, "'struct'");
+    VToken name = expect(p, V_NAME, "a local struct name");
+    if (local_record(p, name.text) || declared_type(current_module(p), name.text))
+        cf_die(name.line, "V: duplicate struct '%.*s'", CF_STR_FMT(name.text));
+    VRecord *record = register_concrete_record(p, name, p->lex, false);
+    record->local = true;
+    record->bindings = p->bindings;
+    record->previous_local = p->local_record;
+    p->local_record = record->type;
+    record->explicit_layout = skip_record_body(p);
+    layout_record(p, record);
 }
 
 static bool foreign_record_declaration(VLexer lex) {
