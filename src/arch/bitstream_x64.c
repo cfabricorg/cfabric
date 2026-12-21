@@ -1861,7 +1861,19 @@ static void emit_one_core_x64(IPCore *core) {
         }
     }
 
-    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+    CfLayout layout;
+    cf_layout_init(&layout, core, true);
+    for (uint32_t i = core->start_node;; i++) {
+        uint32_t jump;
+        bool more = cf_layout_step(&layout, &i, &jump);
+        if (jump != CF_LAYOUT_NONE) {
+            if (jump == CF_LAYOUT_EPI) jump = s_epi_lbl;
+            if (!try_rel8(0xEB, jump)) {
+                eb(0xE9);
+                add_xfix(XFIX_LBL_REL32, jump);
+            }
+        }
+        if (!more) break;
         Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
         if (CF_DEBUG) cf_debug_pc(s_off, CF_DEBUG->nodes[i]);
@@ -2910,6 +2922,7 @@ static void emit_one_core_x64(IPCore *core) {
             s_lbl_seen[n->imm] = 1;
             break;
         case OP_JMP:
+            if (cf_layout_falls_to(&layout, i, (uint32_t)n->imm)) break;
             if (!try_rel8(0xEB, (uint32_t)n->imm)) {
                 eb(0xE9);
                 add_xfix(XFIX_LBL_REL32, (uint32_t)n->imm);
@@ -2998,7 +3011,7 @@ static void emit_one_core_x64(IPCore *core) {
                     x_mov_rr(X_RAX, rn);
                 }
             }
-            if (i + 1 < core->end_node) {
+            if (i + 1 < core->end_node || layout.count) {
                 if (frameless && s_n_int_saved == 0) {
                     eb(0xC3);
                 } else {

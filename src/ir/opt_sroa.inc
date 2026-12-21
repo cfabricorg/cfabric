@@ -1112,6 +1112,8 @@ static void pass_cfg_peephole(IPCore *core) {
             while (k < end && ((g_cf.nodes[k].flags & FLAG_DEAD) || g_cf.nodes[k].op == OP_NOP)) k++;
             if (k >= end) continue;
             const Node *kn = &g_cf.nodes[k];
+            /* These emitters move a cold block away, and the jump with it. */
+            if ((kn->flags & FLAG_COLD) && (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64)) continue;
             if (kn->op == OP_LABEL && kn->imm == n->imm) {
                 if (n->op == OP_BRZ) n->op = OP_BRNZ;
                 else if (n->op == OP_BRNZ) n->op = OP_BRZ;

@@ -2615,7 +2615,18 @@ static void emit_one_core_arm64(IPCore *core) {
     bool profile = g_cf_pgo_gen_path[0] && !core->no_profile;
     if (profile && pgo_cid < MAX_CORES) arm64_emit_pgo_inc(&g_cf_pgo_core_counts[pgo_cid]);
 
-    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+    CfLayout layout;
+    cf_layout_init(&layout, core, !profile);
+    for (uint32_t i = core->start_node;; i++) {
+        uint32_t jump;
+        bool more = cf_layout_step(&layout, &i, &jump);
+        if (jump != CF_LAYOUT_NONE) {
+            if (jump == CF_LAYOUT_EPI) epi_referenced = true;
+            add_fixup(AFIX_LBL_B26, jump == CF_LAYOUT_EPI ? s_epi_lbl : jump);
+            emit32(0x14000000u);
+            last_emitted_op = OP_JMP;
+        }
+        if (!more) break;
         Node *n = &g_cf.nodes[i];
         if ((n->flags & FLAG_DEAD) || s_arm_skip_emit[i] || g_cf_remat[i]) continue;
         if (CF_DEBUG) cf_debug_pc(s_off, CF_DEBUG->nodes[i]);
@@ -3807,6 +3818,7 @@ static void emit_one_core_arm64(IPCore *core) {
             }
             break;
         case OP_JMP:
+            if (cf_layout_falls_to(&layout, i, (uint32_t)n->imm)) break;
             add_fixup(AFIX_LBL_B26, (uint32_t)n->imm);
             emit32(0x14000000u); /* b #0 */
             break;
@@ -4220,7 +4232,7 @@ static void emit_one_core_arm64(IPCore *core) {
                     a_mov_reg(0, rn);
                 }
             }
-            if (i + 1 < core->end_node) {
+            if (i + 1 < core->end_node || layout.count) {
                 if (arm_frameless) {
                     emit32(0xD65F03C0u); /* ret */
                 } else {

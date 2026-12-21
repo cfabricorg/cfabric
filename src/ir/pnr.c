@@ -2256,6 +2256,87 @@ bool cf_pnr_arm_int_store_only(uint32_t wire) {
     return s_last_use[wire] > wire && !s_arm_other_use[wire];
 }
 
+static bool layout_ends(uint8_t op) {
+    return op == OP_JMP || op == OP_JMP_IND || op == OP_SWITCH_TBL || op == OP_RET || op == OP_CORE_TAIL;
+}
+
+static bool layout_silent(const Node *n) {
+    return (n->flags & FLAG_DEAD) || n->op == OP_NOP;
+}
+
+/* Whether the code of nodes [start, end) can run past its end. */
+static bool layout_falls(uint32_t start, uint32_t end) {
+    while (end > start)
+        if (!layout_silent(&g_cf.nodes[--end])) return !layout_ends(g_cf.nodes[end].op);
+    return true;
+}
+
+void cf_layout_init(CfLayout *layout, const IPCore *core, bool enabled) {
+    layout->core = core;
+    layout->count = layout->next = 0;
+    layout->cold = false;
+    if (!enabled || core->label_addresses) return;
+    uint8_t previous = OP_NOP;
+    bool open = false;
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (layout_silent(n)) continue;
+        if (n->op == OP_LABEL) {
+            if (open && (n->flags & FLAG_COLD)) { previous = n->op; continue; }
+            if (open) layout->block[layout->count - 1].end = i;
+            open = (n->flags & FLAG_COLD) && layout_ends(previous) && layout->count < CF_LAYOUT_BLOCKS &&
+                   !cf_pnr_is_loop_header((uint32_t)n->imm, i);
+            if (open) {
+                layout->block[layout->count].start = i;
+                layout->block[layout->count++].end = core->end_node;
+            }
+        }
+        previous = n->op;
+    }
+}
+
+/* Moves *node to the next one to emit; false when there is none. *jump is a
+ * label to branch to first, CF_LAYOUT_EPI for the epilogue. */
+bool cf_layout_step(CfLayout *layout, uint32_t *node, uint32_t *jump) {
+    uint32_t end = layout->core->end_node;
+    *jump = CF_LAYOUT_NONE;
+    if (!layout->cold) {
+        while (layout->next < layout->count && *node >= layout->block[layout->next].start)
+            *node = layout->block[layout->next++].end;
+        if (*node < end) return true;
+        if (!layout->count) return false;
+        uint32_t main_end = end;
+        for (uint32_t b = layout->count; b && layout->block[b - 1].end >= main_end; b--)
+            main_end = layout->block[b - 1].start;
+        if (layout_falls(layout->core->start_node, main_end)) *jump = CF_LAYOUT_EPI;
+        layout->cold = true;
+        layout->next = 0;
+        *node = layout->block[0].start;
+        return true;
+    }
+    uint32_t stop = layout->block[layout->next].end;
+    if (*node < stop) return true;
+    if (layout_falls(layout->block[layout->next].start, stop))
+        *jump = stop < end ? (uint32_t)g_cf.nodes[stop].imm : CF_LAYOUT_EPI;
+    if (++layout->next == layout->count) return false;
+    *node = layout->block[layout->next].start;
+    return true;
+}
+
+/* Whether a jump at `node` to `label` would go to the next emitted code. */
+bool cf_layout_falls_to(const CfLayout *layout, uint32_t node, uint32_t label) {
+    if (layout->cold) return false;
+    uint32_t next = layout->next;
+    for (uint32_t i = node + 1; ; i++) {
+        while (next < layout->count && i >= layout->block[next].start) i = layout->block[next++].end;
+        if (i >= layout->core->end_node) return false;
+        const Node *n = &g_cf.nodes[i];
+        if (layout_silent(n)) continue;
+        if (n->op != OP_LABEL) return false;
+        if ((uint32_t)n->imm == label) return true;
+    }
+}
+
 #ifdef CF_EMBED
 const CfScratch cf_scratch_pnr[] = {
     CF_SCRATCH_ENTRY(g_cf_remat),

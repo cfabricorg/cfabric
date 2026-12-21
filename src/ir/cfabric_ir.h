@@ -426,6 +426,7 @@ enum TokKind {
 #define FLAG_NONNEG  0x04u
 #define FLAG_BOOL    0x08u
 #define FLAG_PINNED  0x10u
+#define FLAG_COLD    0x10u   /* OP_LABEL: rarely reached, emitted after the rest */
 #define FLAG_DEAD    0x20u
 #define FLAG_FLOAT   0x40u   /* Wire carries FP value (d-reg/xmm-reg) */
 #define FLAG_F32     0x80u   /* Combined with FLAG_FLOAT: 32-bit float (else f64) */
@@ -1826,6 +1827,22 @@ uint32_t cf_timing_core_crit(const IPCore *core, double *out_fmax_mhz, uint32_t 
 void     cf_pnr_allocate(int target_arch);
 bool     cf_pnr_is_loop_header(uint32_t label, uint32_t position);
 bool     cf_pnr_arm_int_store_only(uint32_t wire);
+
+/* Order in which a core is emitted. A block that starts at a FLAG_COLD label
+ * and is entered only by branches goes after the rest of the code, ending in a
+ * jump to what followed it. */
+#define CF_LAYOUT_BLOCKS 512u
+#define CF_LAYOUT_NONE   UINT32_MAX
+#define CF_LAYOUT_EPI    (UINT32_MAX - 1u)
+typedef struct {
+    const IPCore *core;
+    uint32_t count, next;
+    bool     cold;
+    struct { uint32_t start, end; } block[CF_LAYOUT_BLOCKS];
+} CfLayout;
+void     cf_layout_init(CfLayout *layout, const IPCore *core, bool enabled);
+bool     cf_layout_step(CfLayout *layout, uint32_t *node, uint32_t *jump);
+bool     cf_layout_falls_to(const CfLayout *layout, uint32_t node, uint32_t label);
 
 void     cf_bitstream_emit_arm64(void);
 void     cf_arm64_emit_start(void);
