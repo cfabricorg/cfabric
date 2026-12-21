@@ -937,6 +937,27 @@ static VType inference_branch(VParser *p, VLexer *argument, bool match, unsigned
     return path_value_type(p, type, argument, true);
 }
 
+static VNumericOperand infer_anonymous_fields(VParser *p, VToken start, VLexer *argument, int close, unsigned depth) {
+    VRecord shape = anonymous_shape(p, start);
+    while (argument->token.kind == V_NAME) {
+        VToken name = argument->token;
+        v_advance(argument);
+        if (argument->token.kind != ':') break;
+        v_advance(argument);
+        VType type = inference_expression(p, argument, 1, depth + 1).type;
+        if (!type) break;
+        VField member = {.type = type, .name = name.text, .mutable = true, .public = true};
+        layout_struct_field(p, &shape, name, member);
+        if (argument->token.kind == ',') v_advance(argument);
+    }
+    if (argument->token.kind != close) {
+        free(shape.fields);
+        return (VNumericOperand){0};
+    }
+    v_advance(argument);
+    return (VNumericOperand){.type = intern_anonymous(&shape, start.line)->type};
+}
+
 static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned depth) {
     VLexer start = *argument;
     VToken value = argument->token;
@@ -951,24 +972,7 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     case V_STRUCT: case V_UNION: {
         if (argument->token.kind != '{') return (VNumericOperand){0};
         v_advance(argument);
-        VRecord shape = anonymous_shape(p, value);
-        while (argument->token.kind == V_NAME) {
-            VToken name = argument->token;
-            v_advance(argument);
-            if (argument->token.kind != ':') break;
-            v_advance(argument);
-            VType type = inference_expression(p, argument, 1, depth + 1).type;
-            if (!type) break;
-            VField member = {.type = type, .name = name.text, .mutable = true, .public = true};
-            layout_struct_field(p, &shape, name, member);
-            if (argument->token.kind == ',') v_advance(argument);
-        }
-        if (argument->token.kind != '}') {
-            free(shape.fields);
-            return (VNumericOperand){0};
-        }
-        v_advance(argument);
-        return (VNumericOperand){.type = intern_anonymous(&shape, value.line)->type};
+        return infer_anonymous_fields(p, value, argument, '}', depth);
     }
     case V_FN: {
         while (argument->token.kind == '[')
@@ -1124,6 +1128,20 @@ static bool forwards_sum_parameter(const VGenericRecord *sum, VType actual) {
     return false;
 }
 
+static void infer_record_parameters(VTypeBindings *bindings, VLexer pattern, const VTypeBindings *concrete) {
+    v_advance(&pattern);
+    for (uint8_t i = 0; i < concrete->params.count; i++) {
+        v_advance(&pattern);
+        VToken name = pattern.token;
+        if (name.kind != V_NAME) return;
+        v_advance(&pattern);
+        if (pattern.token.kind != ',' && pattern.token.kind != ']') return;
+        int index = parameter_index(&bindings->params, name.text);
+        if (index >= 0 && !bindings->types[index]) bindings->types[index] = concrete->types[i];
+        if (pattern.token.kind == ']') break;
+    }
+}
+
 /* Infer type arguments from the concrete specialization of a parameter
  * such as Pair[B, A]. The ordinary argument check still verifies its type. */
 static void infer_specialization(VTypeBindings *bindings, VLexer pattern, VType actual, int generic) {
@@ -1142,18 +1160,7 @@ static void infer_specialization(VTypeBindings *bindings, VLexer pattern, VType 
         if (pattern.token.kind == ']' && index >= 0 && !bindings->types[index]) bindings->types[index] = actual;
         return;
     } else return;
-    const VTypeBindings *concrete = &type_bindings.data[source - 1];
-    v_advance(&pattern);
-    for (uint8_t i = 0; i < concrete->params.count; i++) {
-        v_advance(&pattern);
-        VToken name = pattern.token;
-        if (name.kind != V_NAME) return;
-        v_advance(&pattern);
-        if (pattern.token.kind != ',' && pattern.token.kind != ']') return;
-        int index = parameter_index(&bindings->params, name.text);
-        if (index >= 0 && !bindings->types[index]) bindings->types[index] = concrete->types[i];
-        if (pattern.token.kind == ']') break;
-    }
+    infer_record_parameters(bindings, pattern, &type_bindings.data[source - 1]);
 }
 
 static void infer_type_component(VTypeBindings *bindings, uint16_t module, VLexer pattern, VType actual) {
@@ -1204,7 +1211,7 @@ static bool infer_literal_bindings(VParser *p, const VGenericRecord *generic, VT
     VLexer body = p->lex, positional = body;
     p->lex = item;
     if (body.token.kind != '{') return false;
-    v_advance(&item);
+    if (item.token.kind == '{') v_advance(&item);
     v_advance(&positional);
     while (item.token.kind && item.token.kind != '}') {
         VLexer after = item;
@@ -1382,6 +1389,24 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
             bool infer_key = key_index >= generic->receiver_params && !bindings->types[key_index];
             if (infer_value || infer_key || nested >= 0 || pattern.token.kind == V_FN) {
                 VNumericOperand actual;
+                VLexer next = argument;
+                if (word_token(argument.token)) v_advance(&next);
+                if (!evaluated && parameter.token.kind == ')' && next.token.kind == ':') {
+                    if (nested >= 0) {
+                        const VGenericRecord *record = &generic_records.data[nested];
+                        VTypeBindings fields = {.params = record->type_params};
+                        VLexer saved = p->lex;
+                        p->lex = argument;
+                        bool inferred = infer_literal_bindings(p, record, &fields);
+                        p->lex = saved;
+                        if (inferred) infer_record_parameters(bindings, pattern, &fields);
+                    } else if (infer_value) {
+                        VToken start = argument.token;
+                        start.kind = V_STRUCT;
+                        bindings->types[index] = infer_anonymous_fields(p, start, &argument, ')', depth).type;
+                    }
+                    break;
+                }
                 if (evaluated) {
                     if (argument_index >= evaluated_count) return false;
                     VStaticValue value = evaluated[argument_index];

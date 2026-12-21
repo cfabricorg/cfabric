@@ -3310,6 +3310,8 @@ struct Pair[A, B] {
 struct Batch[T] {
     items []T
 }
+fn batch_first[T](group Batch[T]) T { return group.items[0] }
+fn field_pair[T](args T) string { return '${args.left} ${args.right}' }
 type Selection[T] = T | int | string
 type Group[T] = int | Batch[T]
 fn group_first[T](group Group[T]) T {
@@ -3333,6 +3335,8 @@ fn wrap[T](x T) string {
 }
 fn main() {
     values := [1, 2]
+    assert batch_first(items: [2, 1]) == 2
+    assert field_pair(left: 5, right: 'items') == '5 items'
     assert group_first(Batch{[0.5]}) == 0.5
     assert select_value(4) == Selection[int](4)
     assert select_value(true) == Selection[bool](true)
