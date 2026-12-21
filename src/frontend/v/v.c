@@ -6373,6 +6373,7 @@ static VValue encode_utf32_buffer(VParser *p, VToken name, bool terminate);
 static VValue tos_string(VParser *p, int at);
 static VValue copy_array_elements(VParser *p, int at);
 static VValue parse_typeof_name(VParser *p, int at);
+static VValue comptime_default(VParser *p, bool allocate, int at);
 static VValue type_name_value(VParser *p, VType type, int at);
 static VValue display_type_name(VParser *p, VType type, int at);
 static uint32_t v_type_size(VParser *p, VType type, int at);
@@ -6388,8 +6389,17 @@ static VType reflected_type_argument(VParser *p) {
     return type;
 }
 
+static VType comptime_type_property(VType type, VToken member);
+
 static VValue reflected_property(VParser *p, VType type, VToken property) {
     CfStr name = property.text;
+    if (sum_type(type) && cf_str_eq(name, CF_STR_LIT("variant_types"))) {
+        const VRecord *sum = record_of(type);
+        VValue items = reserve_array_literal(p, array_tag(VT_INT, 0, property.line), sum->field_count);
+        for (uint32_t i = 0; i < sum->field_count; i++)
+            store_array_literal_element(p, items, i, constant(p, VT_INT, sum->fields[i].type));
+        return items;
+    }
     if (cf_str_eq(name, CF_STR_LIT("str")) && take(p, '(')) {
         expect(p, ')', "')' after str");
         return type_name_value(p, type, property.line);
@@ -6403,11 +6413,19 @@ static VValue reflected_property(VParser *p, VType type, VToken property) {
         return constant(p, VT_INT, array_of(type).element);
     if (map_type(type) && (cf_str_eq(name, CF_STR_LIT("key_type")) || cf_str_eq(name, CF_STR_LIT("value_type"))))
         return constant(p, VT_INT, array_of(record_of(type)->fields[name.ptr[0] == 'v'].type).element);
-    if (option_type(type) || result_type(type)) {
-        type = result_type(type) ? result_payload_type(type) : record_of(type)->fields[0].type;
-        if (cf_str_eq(name, CF_STR_LIT("payload_type"))) return constant(p, VT_INT, type);
+    if (cf_str_eq(name, CF_STR_LIT("payload_type")) || cf_str_eq(name, CF_STR_LIT("pointee_type"))) {
+        type = comptime_type_property(type, property);
+        while (kind(p) == '.') {
+            VLexer next = p->lex;
+            v_advance(&next);
+            if (!cf_str_eq(next.token.text, CF_STR_LIT("pointee_type")) &&
+                !cf_str_eq(next.token.text, CF_STR_LIT("payload_type"))) break;
+            type = comptime_type_property(type, next.token);
+            p->lex = next;
+            v_advance(&p->lex);
+        }
+        return constant(p, VT_INT, type);
     }
-    if (cf_str_eq(name, CF_STR_LIT("pointee_type"))) return constant(p, VT_INT, single_pointer_target(type));
     cf_die(property.line, "V: unsupported typeof property '%.*s'", CF_STR_FMT(name));
 }
 static VValue parse_dump(VParser *p, int at);
@@ -6869,12 +6887,8 @@ static VValue operand(VParser *p) {
         }
         return literal(p, v_store_string_text(name, tok.line));
     }
-    if (take(p, V_CT_ZERO)) {
-        expect(p, '(', "'(' after $zero");
-        VType type = parse_type(p);
-        expect(p, ')', "')' after $zero type");
-        return default_value(p, type);
-    }
+    if (take(p, V_CT_ZERO) || take(p, V_CT_NEW))
+        return comptime_default(p, tok.kind == V_CT_NEW, tok.line);
     if (take(p, V_CT_DEFINE)) {
         bool saving = p->saving_static;
         p->saving_static = true;
@@ -13151,16 +13165,24 @@ static VType parse_computed_type(VParser *p, VToken request);
 static VType parse_type(VParser *p) {
     VToken start = token(p);
     int at = line(p);
-    if (kind(p) == V_NAME && cf_str_eq(start.text, CF_STR_LIT("typeof")) && peek(p) == '(') {
+    if (kind(p) == V_NAME && cf_str_eq(start.text, CF_STR_LIT("typeof")) &&
+        (peek(p) == '(' || peek(p) == '[')) {
         v_advance(&p->lex);
-        v_advance(&p->lex);
-        VLexer operand = p->lex;
         enter(p);
-        VType type = inference_expression(p, &operand, 1, 0).type;
+        VType type;
+        if (kind(p) == '[') type = reflected_type_argument(p);
+        else {
+            v_advance(&p->lex);
+            VLexer operand = p->lex;
+            type = inference_expression(p, &operand, 1, 0).type;
+            p->lex = operand;
+            expect(p, ')', "')' after typeof operand");
+        }
         p->depth--;
         if (!type) cf_die(at, "V: cannot infer the typeof operand");
-        p->lex = operand;
-        expect(p, ')', "')' after typeof operand");
+        while (take(p, '.'))
+            type = comptime_type_property(type, expect(p, V_NAME, "a compile-time type property"));
+        if (!type) cf_die(at, "V: invalid typeof type property");
         return type;
     }
     if (p->comptime_field && kind(p) == V_NAME) {

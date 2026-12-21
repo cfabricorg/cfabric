@@ -417,6 +417,32 @@ static VType comptime_match_subject(VParser *p) {
     return type;
 }
 
+static VValue comptime_default(VParser *p, bool allocate, int at) {
+    expect(p, '(', "'(' before a compile-time type");
+    VType type;
+    if (kind(p) == V_NAME && peek(p) == '.' &&
+        (bound_type(p, token(p).text) || find_comptime_field(p, token(p).text)))
+        type = comptime_match_subject(p);
+    else type = parse_type(p);
+    if (array_type(type) && take(p, '{')) expect(p, '}', "'}' after empty array constructor");
+    expect(p, ')', "')' after compile-time type");
+    if (!type || result_type(type)) cf_die(at, "V: expected a concrete value type");
+    VValue value = default_value(p, type);
+    if (!allocate) return value;
+    VType pointer = typed_pointer_tag(type, 1, at);
+    VValue storage;
+    if (record_type(type)) storage = retain_record_storage(p, value, at);
+    else if (array_type(type)) storage = transfer_array(p, value, application_allocations(p, at), V_RECORD_CLONE, true);
+    else if (underlying(type) == VT_STRING) return allocate_string_reference(p, value, pointer, at);
+    else {
+        storage = allocate_application(p, constant(p, VT_USIZE, cf_type_size(abi_type(type))),
+                                       storage_alignment(type), "$new", at);
+        store_field(p, storage, &(VField){.type = type}, value);
+    }
+    storage.type = pointer;
+    return storage;
+}
+
 static bool comptime_match(VParser *p, VJoin *join) {
     enter(p);
     VType subject = comptime_match_subject(p);

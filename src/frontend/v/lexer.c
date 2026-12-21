@@ -175,7 +175,7 @@ static void scan_token(VLexer *lex, unsigned depth) {
             {CF_STR_INIT("$if"), V_CT_IF}, {CF_STR_INIT("$else"), V_CT_ELSE},
             {CF_STR_INIT("$for"), V_CT_FOR}, {CF_STR_INIT("$match"), V_CT_MATCH},
             {CF_STR_INIT("$pkgconfig"), V_CT_PKGCONFIG}, {CF_STR_INIT("$d"), V_CT_DEFINE},
-            {CF_STR_INIT("$zero"), V_CT_ZERO},
+            {CF_STR_INIT("$zero"), V_CT_ZERO}, {CF_STR_INIT("$new"), V_CT_NEW},
             {CF_STR_INIT("$comptime"), V_CT_EVAL}, {CF_STR_INIT("$struct"), V_CT_STRUCT},
         };
         end = start + 2;

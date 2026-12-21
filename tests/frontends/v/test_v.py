@@ -3292,6 +3292,12 @@ fn main() {
     _ = make[Pointers]()
     _ = wrap[&int]()
     _ = $zero(Reference)
+    ptr := $new(int)
+    assert *ptr == 0
+    assert $zero(typeof(ptr).pointee_type) == 0
+    opt := ?int(42)
+    assert *$new(typeof(opt).payload_type) == 0
+    assert $zero(typeof[[]int]()).len == 0
 }
 """)
 
@@ -4086,6 +4092,8 @@ fn main() {
     nested := NestedValues([1, 2])
     assert (nested as []NestedValues)[1] == NestedValues(2)
     assert Sequence{} == Sequence(0)
+    assert *$new(Sequence) == Sequence(0)
+    assert typeof[Sequence]().variant_types == [typeof[int]().idx, typeof[[]int]().idx]
     items := &[10, 20]
     assert (Sequence(items) as []int)[1] == 20
     fixed_items := &[10, 20]!
