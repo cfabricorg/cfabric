@@ -937,7 +937,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         if (!cf_str_eq(property.text, CF_STR_LIT("idx"))) cf_die(property.line, "V: expected typeof index");
         if (p->scanning_static) return (VStaticValue){0};
         entry.type = VT_INT;
-        entry.value.integer = type;
+        entry.value.integer = reflected_index(type);
     } else if (kind(p) == V_NAME && cf_str_eq(literal_token.text, CF_STR_LIT("sizeof"))) {
         v_advance(&p->lex);
         expect(p, '(', "'(' after sizeof");

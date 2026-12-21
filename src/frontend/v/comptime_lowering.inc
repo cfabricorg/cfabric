@@ -3,7 +3,7 @@ struct VComptimeField {
     CfStr name;
     const VField *field;
     const VFunction *method;
-    bool variant;
+    bool variant, parameter;
     VType enum_type;
     VEnumMember enum_member;
     VFieldAttribute attribute;
@@ -91,17 +91,17 @@ static VValue attribute_record(VParser *p, VRecord *record, VFieldAttribute attr
     return value;
 }
 
-static VRecord *attribute_type(VParser *p, int at) {
-    VToken name = {CF_STR_LIT("VAttribute"), V_NAME, at};
+static VRecord *metadata_type(VParser *p, CfStr spelling, int at) {
+    VToken name = {spelling, V_NAME, at};
     VRecord *record = find_record(V_BUILTIN_NAMESPACE, name.text);
     if (!record) record = register_vlib_record(p, name);
-    if (!record) cf_die(at, "V: missing builtin VAttribute");
+    if (!record) cf_die(at, "V: missing builtin %.*s", CF_STR_FMT(spelling));
     layout_record(p, record);
     return record;
 }
 
 static VValue typed_attributes(VParser *p, VMemberAttributes attrs, int at) {
-    VRecord *record = attribute_type(p, at);
+    VRecord *record = metadata_type(p, CF_STR_LIT("VAttribute"), at);
     VType type = array_tag(record_tag(record), 0, at);
     if (!attrs.count) return empty_array(p, type);
     VValue array = reserve_array_literal(p, type, attrs.count);
@@ -127,6 +127,7 @@ static int comptime_field_flag(const VField *field, CfStr name) {
     if (cf_str_eq(name, CF_STR_LIT("is_alias"))) return alias_type(type) && enum_identity(type) != type;
     if (cf_str_eq(name, CF_STR_LIT("is_option"))) return option_type(field->type);
     if (cf_str_eq(name, CF_STR_LIT("is_shared"))) return field->shared;
+    if (cf_str_eq(name, CF_STR_LIT("is_atomic"))) return false;
     return -1;
 }
 
@@ -144,13 +145,42 @@ static VMemberAttributes binding_attributes(const VComptimeField *binding) {
     return binding->field->attributes;
 }
 
-static VValue comptime_field_value(VParser *p, VToken name) {
-    const VComptimeField *binding = find_comptime_binding(p, name.text);
-    if (!binding) return (VValue){0};
-    if (binding->attribute.name.len)
-        return attribute_record(p, attribute_type(p, name.line), binding->attribute, name.line);
-    expect(p, '.', "'.' before compile-time field property");
-    VToken member = expect(p, V_NAME, "a compile-time field property");
+static VRecord *binding_record_type(VParser *p, const VComptimeField *binding, int at) {
+    CfStr name = binding->enum_type ? CF_STR_LIT("EnumData") :
+                 binding->method ? CF_STR_LIT("FunctionData") :
+                 binding->parameter ? CF_STR_LIT("FunctionParam") :
+                 binding->attribute.name.len ? CF_STR_LIT("VAttribute") : CF_STR_LIT("FieldData");
+    return metadata_type(p, name, at);
+}
+
+static VValue binding_record(VParser *p, const VComptimeField *binding, int at);
+
+static VField reflected_parameter(const VFunction *fn, unsigned index) {
+    return (VField){.name = function_parameter_name(fn, index), .type = fn->params[index],
+                    .mutable = parameter_bit(fn->mutable_params, index)};
+}
+
+static VValue method_parameters(VParser *p, const VFunction *method, int at) {
+    VRecord *record = metadata_type(p, CF_STR_LIT("FunctionParam"), at);
+    VType type = array_tag(record_tag(record), 0, at);
+    unsigned count = method->param_count - 1;
+    if (!count) return empty_array(p, type);
+    VValue value = reserve_array_literal(p, type, count);
+    for (unsigned i = 0; i < count; i++) {
+        VField parameter = reflected_parameter(method, i + 1);
+        VComptimeField binding = {.field = &parameter, .parameter = true};
+        store_array_literal_element(p, value, i, binding_record(p, &binding, at));
+    }
+    return value;
+}
+
+static bool parameter_collection(CfStr name) {
+    return cf_str_eq(name, CF_STR_LIT("args")) || cf_str_eq(name, CF_STR_LIT("params"));
+}
+
+static VType comptime_base_type(VType type);
+
+static VValue binding_property(VParser *p, const VComptimeField *binding, VToken member) {
     if (cf_str_eq(member.text, CF_STR_LIT("attributes")))
         return typed_attributes(p, binding_attributes(binding), member.line);
     if (cf_str_eq(member.text, CF_STR_LIT("attrs")))
@@ -158,6 +188,23 @@ static VValue comptime_field_value(VParser *p, VToken name) {
     if (binding->method) {
         if (cf_str_eq(member.text, CF_STR_LIT("name")))
             return literal(p, v_store_string_text(binding->method->name, member.line));
+        const VFunction *method = binding->method;
+        if (cf_str_eq(member.text, CF_STR_LIT("return_type")))
+            return constant(p, VT_INT, reflected_index(method->result));
+        if (cf_str_eq(member.text, CF_STR_LIT("is_pub"))) return constant(p, VT_BOOL, method->public);
+        if (parameter_collection(member.text)) return method_parameters(p, method, member.line);
+        if (cf_str_eq(member.text, CF_STR_LIT("typ"))) {
+            VType signature = callback_tag(method->result, method->params, method->param_count,
+                                           method->mutable_params, method->variadic, member.line);
+            return constant(p, VT_INT, reflected_index(signature));
+        }
+        if (cf_str_eq(member.text, CF_STR_LIT("location"))) {
+            const VFile *file = &p->program->files[method->file];
+            char location[PATH_MAX + 32];
+            snprintf(location, sizeof(location), "%s:%u:%u", file->path ? file->path : "",
+                     method->name_line, method->name_column);
+            return string_constant(p, location);
+        }
         cf_die(member.line, "V: unsupported compile-time method property '%.*s'", CF_STR_FMT(member.text));
     }
     if (binding->enum_type) {
@@ -170,6 +217,8 @@ static VValue comptime_field_value(VParser *p, VToken name) {
     const VField *field = binding->field;
     if (cf_str_eq(member.text, CF_STR_LIT("typ")))
         return constant(p, VT_INT, reflected_type_id(field));
+    if (cf_str_eq(member.text, CF_STR_LIT("unaliased_typ")))
+        return constant(p, VT_INT, reflected_index(comptime_base_type(field->type)));
     if (binding->variant && cf_str_eq(member.text, CF_STR_LIT("name")) && integer_width(field->type))
         return literal(p, v_store_string_text(field->name, member.line));
     if (binding->variant && cf_str_eq(member.text, CF_STR_LIT("name")))
@@ -181,6 +230,31 @@ static VValue comptime_field_value(VParser *p, VToken name) {
     int flag = comptime_field_flag(field, member.text);
     if (flag >= 0) return constant(p, VT_BOOL, flag);
     cf_die(member.line, "V: unsupported compile-time field property '%.*s'", CF_STR_FMT(member.text));
+}
+
+static VValue binding_record(VParser *p, const VComptimeField *binding, int at) {
+    VRecord *record = binding_record_type(p, binding, at);
+    if (binding->attribute.name.len) return attribute_record(p, record, binding->attribute, at);
+    VValue value = new_record(p, record_tag(record));
+    for (uint32_t i = 0; i < record->field_count; i++) {
+        const VField *field = &record->fields[i];
+        VValue item = binding->enum_type && cf_str_eq(field->name, CF_STR_LIT("value"))
+            ? constant(p, field->type, binding->enum_member.value)
+            : binding_property(p, binding, (VToken){field->name, V_NAME, at});
+        store_field(p, value, field, item);
+    }
+    return value;
+}
+
+static VValue comptime_field_value(VParser *p, VToken name) {
+    const VComptimeField *binding = find_comptime_binding(p, name.text);
+    if (!binding) return (VValue){0};
+    if (binding->attribute.name.len || kind(p) != '.') return binding_record(p, binding, name.line);
+    VLexer member = p->lex;
+    v_advance(&member);
+    if (cf_str_eq(member.token.text, CF_STR_LIT("str"))) return binding_record(p, binding, name.line);
+    p->lex = member;
+    return binding_property(p, binding, expect(p, V_NAME, "a compile-time field property"));
 }
 
 static VToken reflected_method_selector(const VParser *p, VToken token) {
@@ -330,6 +404,10 @@ static VStaticValue comptime_scalar(VParser *p) {
             VToken member = expect(p, V_NAME, "a compile-time member");
             if (cf_str_eq(member.text, CF_STR_LIT("name")))
                 return comptime_binding_name(binding, member.line);
+            if (binding->method && cf_str_eq(member.text, CF_STR_LIT("return_type")))
+                return (VStaticValue){.type = VT_INT, .value.integer = reflected_index(binding->method->result)};
+            if (binding->field && cf_str_eq(member.text, CF_STR_LIT("typ")))
+                return (VStaticValue){.type = VT_INT, .value.integer = reflected_type_id(binding->field)};
             cf_die(member.line, "V: unsupported compile-time member '%.*s'", CF_STR_FMT(member.text));
         }
     }
@@ -380,6 +458,8 @@ static bool comptime_integer_comparison(VParser *p, VStaticValue lhs) {
 static VType comptime_subject_type(VParser *p, VToken subject) {
     int local = find_local(p, subject.text);
     VType type = p->comptime_frame ? comptime_local_value(p, subject.text).type : VT_VOID;
+    if (!type && local >= 0 && p->narrowing && sum_type(p->locals[local].type))
+        type = narrowed_local_type(p->narrowing, local);
     if (!type) type = local >= 0 ? p->locals[local].type : bound_type(p, subject.text);
     if (!type) type = builtin_type(subject);
     if (!type)
@@ -434,6 +514,8 @@ static bool comptime_type_condition(VParser *p, VToken subject) {
     } else if (binding && binding->method) {
         expect(p, '.', "'.' before compile-time method property");
         VToken member = expect(p, V_NAME, "a compile-time method property");
+        if (cf_str_eq(member.text, CF_STR_LIT("is_pub")))
+            return comptime_scalar_condition(p, (VStaticValue){.type = VT_BOOL, .value.integer = binding->method->public});
         if (!cf_str_eq(member.text, CF_STR_LIT("return_type")))
             cf_die(member.line, "V: unsupported compile-time method property '%.*s'", CF_STR_FMT(member.text));
         type = binding->method->result;
@@ -465,6 +547,8 @@ static bool comptime_type_condition(VParser *p, VToken subject) {
             return comptime_integer_comparison(p, (VStaticValue){.type = VT_INT, .value.integer = pointer_depth(type)});
         type = comptime_type_property(type, member);
     }
+    if (static_comparison(kind(p)))
+        return comptime_scalar_condition(p, (VStaticValue){.type = VT_INT, .value.integer = reflected_index(type)});
     if (kind(p) == V_IN || kind(p) == V_NOT_IN) {
         bool negate = kind(p) == V_NOT_IN, match = false;
         v_advance(&p->lex);
@@ -507,8 +591,13 @@ static VType comptime_match_subject(VParser *p) {
     VToken name = expect(p, V_NAME, "a compile-time match subject");
     const VField *field = find_comptime_field(p, name.text);
     VType type = field ? field->type : comptime_subject_type(p, name);
-    while (take(p, '.'))
-        type = comptime_type_property(type, expect(p, V_NAME, "a compile-time type property"));
+    while (take(p, '.')) {
+        if (field && kind(p) == '$') {
+            const VField *selected = NULL;
+            field_selector(p, "a reflected field", &selected);
+            if (selected != field) cf_die(name.line, "V: mismatched reflected field selector");
+        } else type = comptime_type_property(type, expect(p, V_NAME, "a compile-time type property"));
+    }
     return type;
 }
 
@@ -628,12 +717,22 @@ static bool comptime_field_loop(VParser *p) {
     } else type = parse_type(p);
     expect(p, '.', "'.' before compile-time collection");
     VToken member = expect(p, V_NAME, "a compile-time collection");
+    if (parent && parent->field && (cf_str_eq(member.text, CF_STR_LIT("typ")) ||
+                                   cf_str_eq(member.text, CF_STR_LIT("methods")))) {
+        type = parent->field->type;
+        parent = NULL;
+        if (cf_str_eq(member.text, CF_STR_LIT("typ"))) {
+            expect(p, '.', "'.' before reflected type collection");
+            member = expect(p, V_NAME, "a compile-time collection");
+        }
+    }
+    bool parameters = parent && parent->method && parameter_collection(member.text);
     bool methods = cf_str_eq(member.text, CF_STR_LIT("methods"));
     if (!methods) type = comptime_base_type(type);
     bool values = cf_str_eq(member.text, CF_STR_LIT("values"));
     bool attributes = cf_str_eq(member.text, CF_STR_LIT("attributes"));
     bool variants = cf_str_eq(member.text, CF_STR_LIT("variants"));
-    if (!methods && !values && !attributes && !variants && !cf_str_eq(member.text, CF_STR_LIT("fields")))
+    if (!parameters && !methods && !values && !attributes && !variants && !cf_str_eq(member.text, CF_STR_LIT("fields")))
         cf_die(member.line, "V: unsupported compile-time collection '%.*s'", CF_STR_FMT(member.text));
     if (kind(p) != '{') cf_die(line(p), "V: expected a compile-time loop body");
     VLexer body = p->lex, after = body;
@@ -642,7 +741,9 @@ static bool comptime_field_loop(VParser *p) {
     if (variants) record = sum_type(type) ? record_of(type) : NULL;
     const VNamedType *enumeration = values || attributes ? enum_definition(type) : NULL;
     size_t first = 0, count = record ? record->field_count : 0;
-    if (parent) {
+    if (parameters) {
+        count = parent->method->param_count - 1;
+    } else if (parent) {
         if (!attributes || (!parent->field && !parent->enum_type && !parent->method))
             cf_die(member.line, "V: expected field, method or enum value attributes");
         VMemberAttributes metadata = binding_attributes(parent);
@@ -669,7 +770,12 @@ static bool comptime_field_loop(VParser *p) {
     uint16_t first_slot = p->core->num_locals;
     bool terminates = false;
     for (size_t i = 0; i < count && !terminates; i++) {
-        if (methods) {
+        VField parameter;
+        if (parameters) {
+            parameter = reflected_parameter(parent->method, (unsigned)i + 1);
+            binding.parameter = true;
+            binding.field = &parameter;
+        } else if (methods) {
             const VFunction *method = &functions[i];
             if (!method->receiver || method->inactive || method->sized_params ||
                 (method->receiver != type && method->receiver != underlying(type))) continue;

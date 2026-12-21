@@ -281,6 +281,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
         expect(p, ')', "')' after method receiver");
     }
     VToken name = token(p);
+    const char *name_start = name.text.ptr;
     bool operator = function.receiver && operator_method_name(name.kind);
     if (function.receiver && name.kind == '[') name = index_method_name(p);
     else if (operator) v_advance(&p->lex);
@@ -373,6 +374,11 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     if (is_main) g_cf.main_core_id = (int32_t)id;
     if (kind(p) != '{') cf_die(line(p), "V: expected a function body");
     function.name = name.text;
+    function.name_line = name.line;
+    const char *line_start = name_start;
+    const char *start = p->program->files[p->file].declarations.token.text.ptr;
+    while (line_start > start && line_start[-1] != '\n') line_start--;
+    function.name_column = (uint32_t)(name_start - line_start) + 1;
     function.attributes = attrs.metadata;
     function.body = p->lex;
     function.result = result;

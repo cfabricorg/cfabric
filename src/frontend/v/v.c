@@ -239,6 +239,7 @@ typedef struct {
     VLexer body;
     const char *expression_end;
     uint16_t file, generic, bindings;
+    uint32_t name_line, name_column;
     uint32_t capture_start, capture_size, capture_alignment;
     uint16_t capture_count;
     VType result, receiver, params[MAX_CALL_ARGS];
@@ -297,7 +298,7 @@ typedef struct {
     VMemberAttributes attributes;
     VType type;
     bool shared, public, mutable, embedded, inline_array, array_binding, required, borrowed_record, reference_parameter;
-    bool has_default, reference, unsafe_call, interface_field, sized_string;
+    bool has_default, reference, unsafe_call, interface_field, sized_string, explicit_i32;
     VScalar initial;
 } VField;
 
@@ -6693,13 +6694,39 @@ static VType reflected_type_argument(VParser *p) {
 
 static VType comptime_type_property(VType type, VToken member);
 
+/* V exposes builtin type indices as integers. Keep the frontend's private
+ * representation for composite types, whose indices are program-specific. */
+static int32_t reflected_index(VType type) {
+    switch (type) {
+    case VT_VOID: return 1;
+    case VT_POINTER: return 2;
+    case VT_C_STRING: return 4;
+    case VT_I8: return 5;
+    case VT_I16: return 6;
+    case VT_INT: return 8;
+    case VT_I64: return 9;
+    case VT_BYTE: return 11;
+    case VT_U16: return 12;
+    case VT_U32: return 13;
+    case VT_USIZE: return 14;
+    case VT_F32: return 16;
+    case VT_F64: return 17;
+    case VT_BOOL: return 19;
+    case VT_STRING: return 21;
+    case VT_RUNE: return 22;
+    default: return type < VT_RECORD_BASE ? -(int32_t)type : (int32_t)type;
+    }
+}
+
+static int32_t reflected_type_id(const VField *field);
+
 static VValue reflected_property(VParser *p, VType type, VToken property) {
     CfStr name = property.text;
     if (sum_type(type) && cf_str_eq(name, CF_STR_LIT("variant_types"))) {
         const VRecord *sum = record_of(type);
         VValue items = reserve_array_literal(p, array_tag(VT_INT, 0, property.line), sum->field_count);
         for (uint32_t i = 0; i < sum->field_count; i++)
-            store_array_literal_element(p, items, i, constant(p, VT_INT, sum->fields[i].type));
+            store_array_literal_element(p, items, i, constant(p, VT_INT, reflected_type_id(&sum->fields[i])));
         return items;
     }
     if (cf_str_eq(name, CF_STR_LIT("str")) && take(p, '(')) {
@@ -6707,14 +6734,14 @@ static VValue reflected_property(VParser *p, VType type, VToken property) {
         return type_name_value(p, type, property.line);
     }
     if (cf_str_eq(name, CF_STR_LIT("name"))) return type_name_value(p, type, property.line);
-    if (cf_str_eq(name, CF_STR_LIT("idx")) || cf_str_eq(name, CF_STR_LIT("typ"))) return constant(p, VT_INT, type);
+    if (cf_str_eq(name, CF_STR_LIT("idx")) || cf_str_eq(name, CF_STR_LIT("typ"))) return constant(p, VT_INT, reflected_index(type));
     if (cf_str_eq(name, CF_STR_LIT("indirections"))) return constant(p, VT_INT, pointer_depth(type));
-    if (cf_str_eq(name, CF_STR_LIT("unaliased_typ"))) return constant(p, VT_INT, underlying(type));
+    if (cf_str_eq(name, CF_STR_LIT("unaliased_typ"))) return constant(p, VT_INT, reflected_index(underlying(type)));
     if (cf_str_eq(name, CF_STR_LIT("size"))) return constant(p, VT_INT, v_type_size(p, type, property.line));
     if (array_type(type) && cf_str_eq(name, CF_STR_LIT("element_type")))
-        return constant(p, VT_INT, array_of(type).element);
+        return constant(p, VT_INT, reflected_index(array_of(type).element));
     if (map_type(type) && (cf_str_eq(name, CF_STR_LIT("key_type")) || cf_str_eq(name, CF_STR_LIT("value_type"))))
-        return constant(p, VT_INT, array_of(record_of(type)->fields[name.ptr[0] == 'v'].type).element);
+        return constant(p, VT_INT, reflected_index(array_of(record_of(type)->fields[name.ptr[0] == 'v'].type).element));
     if (cf_str_eq(name, CF_STR_LIT("payload_type")) || cf_str_eq(name, CF_STR_LIT("pointee_type"))) {
         type = comptime_type_property(type, property);
         while (kind(p) == '.') {
@@ -6726,7 +6753,7 @@ static VValue reflected_property(VParser *p, VType type, VToken property) {
             p->lex = next;
             v_advance(&p->lex);
         }
-        return constant(p, VT_INT, type);
+        return constant(p, VT_INT, reflected_index(type));
     }
     cf_die(property.line, "V: unsupported typeof property '%.*s'", CF_STR_FMT(name));
 }
@@ -7302,6 +7329,8 @@ static VValue operand(VParser *p) {
         if (index < 0 && kind(p) != '.' && kind(p) != '(' && kind(p) != '{') {
             VValue variant = comptime_variant_value(p, tok);
             if (variant.type) return variant;
+            VValue metadata = comptime_field_value(p, tok);
+            if (metadata.type) return metadata;
         }
         if (index < 0 && kind(p) == '.') {
             VValue field = comptime_field_value(p, tok);
@@ -8698,14 +8727,27 @@ static VValue flag_method_call(VParser *p, VValue receiver, VType type, VFlagMet
 }
 
 static int32_t reflected_type_id(const VField *field) {
-    if (field->type == VT_INT && cf_str_eq(field->name, CF_STR_LIT("i32"))) return -1;
-    if (field->type == VT_U32 && cf_str_eq(field->name, CF_STR_LIT("u32"))) return -2;
-    return (int32_t)field->type;
+    if (field->type == VT_INT && (field->explicit_i32 || cf_str_eq(field->name, CF_STR_LIT("i32")))) return 7;
+    return reflected_index(field->type);
 }
 
 static VValue dynamic_type_name(VParser *p, VValue value, int at) {
     uint16_t id = record_helper(value.type, V_RECORD_TYPE_NAME, at);
     return call(p, OP_CORE_CALL, id, VT_STRING, &value, 1, 1);
+}
+
+static VValue interface_type_id(VParser *p, VValue value) {
+    VValue tag = load_field(p, value, &sum_tag_field);
+    uint16_t result = typed_slot(p, VT_INT);
+    uint32_t done = label(p);
+    for (VType type = 1; type <= VT_RUNE; type++) {
+        if (reflected_index(type) == (int32_t)type) continue;
+        write_slot(p, result, constant(p, VT_INT, reflected_index(type)));
+        branch(p, OP_BRNZ, compare(p, CC_EQ, tag, constant(p, VT_INT, type)).wire, done);
+    }
+    write_slot(p, result, tag);
+    mark(p, done);
+    return read_slot(p, VT_INT, result);
 }
 
 static VValue sum_type_id(VParser *p, VValue value) {
@@ -8933,7 +8975,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
                 expect(p, ')', "')' after type_idx");
-                value = interface_type(dynamic) ? load_field(p, value, &sum_tag_field) : sum_type_id(p, value);
+                value = interface_type(dynamic) ? interface_type_id(p, value) : sum_type_id(p, value);
                 continue;
             }
             if (thread_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("str"))) {
@@ -12751,6 +12793,14 @@ static bool match_control(VParser *p, VJoin *join) {
     int at = line(p);
     VToken local = {0};
     bool mutable = take(p, V_MUT);
+    bool reflected_types = false;
+    if (p->comptime_field && kind(p) == V_NAME && peek(p) == '.') {
+        VLexer path = p->lex;
+        v_advance(&path);
+        v_advance(&path);
+        reflected_types = cf_str_eq(path.token.text, CF_STR_LIT("typ")) ||
+                          cf_str_eq(path.token.text, CF_STR_LIT("unaliased_typ"));
+    }
     if (kind(p) == V_NAME && peek(p) == '{' && find_local(p, token(p).text) >= 0)
         local = token(p);
     unsigned previous = p->match_subject_depth;
@@ -12766,6 +12816,7 @@ static bool match_control(VParser *p, VJoin *join) {
         return match_variants(p, join, subject, local, mutable);
     if (subject.type == VT_VOID || result_type(subject.type))
         cf_die(at, "V: match requires a value");
+    reflected_types = reflected_types && subject.type == VT_INT && match_starts_with_type(p);
     expect(p, '{', "'{' in match");
     uint32_t end = label(p);
     unsigned bool_cases = 0;
@@ -12784,7 +12835,8 @@ static bool match_control(VParser *p, VJoin *join) {
         uint32_t body = label(p), next = label(p);
         do {
             VToken start = token(p);
-            VValue item = typed_expression(p, 1, subject.type);
+            VValue item = reflected_types ? constant(p, VT_INT, reflected_index(parse_type(p)))
+                                         : typed_expression(p, 1, subject.type);
             if (take(p, V_INCLUSIVE)) {
                 if (!integer_width(subject.type)) cf_die(start.line, "V: match ranges require an integer subject");
                 VValue low = compare_match_pattern(p, CC_GE, subject, item, start.line);
@@ -12963,7 +13015,10 @@ static VValue type_name_value(VParser *p, VType type, int at) {
 static VValue parse_typeof_name(VParser *p, int at) {
     VType type = VT_VOID;
     VToken first = token(p);
-    bool simple = first.kind == V_NAME && peek(p) == ')';
+    VLexer first_path = p->lex;
+    v_advance(&first_path);
+    bool simple = first.kind == V_NAME && first_path.token.kind == ')';
+    const VComptimeField *binding = first.kind == V_NAME ? find_comptime_binding(p, first.text) : NULL;
     bool function_address = first.kind == '&' && peek(p) == V_NAME;
     bool cast = first.kind == V_NAME && peek(p) == '(' && builtin_type(first);
     if (kind(p) == V_NAME && peek(p) == '[' && cf_str_eq(token(p).text, CF_STR_LIT("typeof"))) {
@@ -12977,6 +13032,9 @@ static VValue parse_typeof_name(VParser *p, int at) {
                                      cf_str_eq(property.text, CF_STR_LIT("value_type"))))
             type = array_of(record_of(source)->fields[property.text.ptr[0] == 'v'].type).element;
         else type = reflected_property(p, source, property).type;
+    } else if (simple && binding && !binding->field) {
+        type = record_tag(binding_record_type(p, binding, at));
+        v_advance(&p->lex);
     } else if (kind(p) == V_NAME && (find_comptime_field(p, token(p).text) ||
         (peek(p) == '.' && bound_type(p, token(p).text)))) {
         type = comptime_match_subject(p);
@@ -13028,6 +13086,19 @@ static VValue parse_typeof_name(VParser *p, int at) {
     if (function_address && callback_type(single_pointer_target(type))) type = single_pointer_target(type);
     if (function_address && callback_type(type) && cf_str_eq(property.text, CF_STR_LIT("name")))
         return format_string(p, "&%s", (VValue[4]){[3] = callback_string(p, type, at)}, 4, at);
+    if (type == VT_INT && first.kind == V_NAME && cf_str_eq(property.text, CF_STR_LIT("name"))) {
+        int local = find_local(p, first.text);
+        VLexer path = first_path;
+        if (local >= 0 && path.token.kind == '.') {
+            v_advance(&path);
+            VField selected;
+            VType receiver = method_receiver_type(p->locals[local].type);
+            if (record_type(receiver) && select_field(record_of(receiver), path.token, &selected) && selected.explicit_i32) {
+                v_advance(&path);
+                if (path.token.kind == ')') return string_constant(p, "i32");
+            }
+        }
+    }
     if (cast && builtin_type(first) == type && cf_str_eq(property.text, CF_STR_LIT("name")))
         return literal(p, v_store_string_text(first.text, at));
     return reflected_property(p, type, property);
@@ -15183,7 +15254,8 @@ static void layout_fields(VParser *p, VRecord *record) {
         }
         named_fields |= !embedded;
         VField member = {.type = type, .shared = shared, .public = public_fields, .mutable = mutable_fields || embedded,
-                         .embedded = embedded && !record->is_union, .name = field.text};
+                         .embedded = embedded && !record->is_union, .name = field.text,
+                         .explicit_i32 = cf_str_eq(spelling, CF_STR_LIT("i32"))};
         if (take(p, '=')) {
             if (record->is_union) {
                 if (record->union_default) cf_die(field.line, "V: a union can have only one field default");

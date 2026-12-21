@@ -4677,6 +4677,56 @@ fn main() {{
         assert failed.returncode and error in failed.stderr, failed
 
 
+def test_v_comptime_metadata():
+    source = """
+enum Color { red = 3 green = 5 }
+type Choice = int | string
+struct Example {
+    choice Choice
+    id i32
+}
+fn (e Example) add(n int, label string) int { return n + label.len }
+fn (e Example) reset() {}
+fn main() {
+    mut colors := []EnumData{}
+    $for c in Color.values {
+        colors << c
+        assert typeof(c).name == 'EnumData'
+    }
+    assert colors[0].name == 'red'
+    assert colors[1].value == 5
+    mut variants := 0
+    $for field in Example.fields {
+        data := field
+        assert data.name == field.name
+        $if field.typ is $sumtype {
+            $for variant in field.typ.variants { variants++ }
+        }
+    }
+    assert variants == 2
+    example := Example{}
+    assert typeof(example.id).name == 'i32'
+    mut names := []string{}
+    $for method in Example.methods {
+        $if 1 != method.return_type && method.return_type == 8 {
+            assert method.return_type == typeof[int]().idx
+            assert method.args.len == 2
+            assert method.params[1].name == 'label'
+            $for param in method.params {
+                names << param.name
+                $if param.typ is string { assert param.typ == 21 }
+            }
+        } $else {
+            assert method.name == 'reset'
+            assert method.return_type == 1
+        }
+    }
+    assert names == ['n', 'label']
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+
+
 def test_v_reflected_arguments():
     source = """
 struct Options {
@@ -6398,6 +6448,7 @@ def main():
     test_v_recursive_collections_and_spawn()
     test_v_comptime_values()
     test_v_comptime_field_conditions()
+    test_v_comptime_metadata()
     test_v_reflected_arguments()
     test_constant_initialization()
     test_program_arguments()
