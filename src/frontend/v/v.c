@@ -9504,6 +9504,9 @@ static VValue expression(VParser *p, int min_prec) {
         } else {
             rhs = typed_rhs ? typed_expression(p, prec + 1, expected_rhs) : expression(p, prec + 1);
         }
+        if (equality && callback_type(lhs.type) && callback_type(rhs.type) &&
+            compatible_callback(lhs.type, rhs.type, 0))
+            rhs.type = lhs.type;
         if (equality && (((lhs.type == VT_NIL || lhs.type == VT_POINTER) && callback_type(rhs.type)) ||
                          ((rhs.type == VT_NIL || rhs.type == VT_POINTER) && callback_type(lhs.type))))
             lhs.type = rhs.type = VT_POINTER;
@@ -12215,7 +12218,12 @@ static VValue display_type_name(VParser *p, VType type, int at) {
 }
 
 static VValue type_name_value(VParser *p, VType type, int at) {
-    if (callback_type(type) && !alias_type(type)) return callback_string(p, type, at);
+    VType leaf = type;
+    while (!alias_type(leaf) && (array_type(leaf) || map_type(leaf))) {
+        if (map_type(leaf)) leaf = record_of(leaf)->fields[1].type;
+        leaf = array_of(leaf).element;
+    }
+    if (callback_type(leaf) && !alias_type(leaf)) return callback_string(p, type, at);
     char name[4 * CF_IDENT_SIZE];
     reflected_name(p, type, name, sizeof(name), at, current_module(p));
     return string_constant(p, name);

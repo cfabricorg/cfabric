@@ -252,6 +252,12 @@ static void function_type_text(VSignatureText *text, VType type, unsigned depth,
         if (array.length) snprintf(prefix, sizeof(prefix), "[%u]", array.length);
         append_signature(text, prefix, at);
         function_type_text(text, array.element, depth + 1, at);
+    } else if (map_type(type)) {
+        const VRecord *map = record_of(type);
+        append_signature(text, "map[", at);
+        function_type_text(text, array_of(map->fields[0].type).element, depth + 1, at);
+        append_signature(text, "]", at);
+        function_type_text(text, array_of(map->fields[1].type).element, depth + 1, at);
     } else if (option_type(type) || result_type(type)) {
         append_signature(text, option_type(type) ? "?" : "!", at);
         VType payload = option_type(type) ? record_of(type)->fields[0].type : result_payload_type(type);

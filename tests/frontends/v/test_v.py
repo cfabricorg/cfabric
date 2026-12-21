@@ -3159,6 +3159,11 @@ fn main() {
     h := Holder{cb: ready}
     check := h.cb or { panic('missing') }
     assert check(&h)
+    assert ready == check && check == ready
+    callbacks := [identity]
+    named := {'identity': identity}
+    assert typeof(callbacks).name == '[]fn (string) string'
+    assert typeof(named).name == 'map[string]fn (string) string'
 }
 """)
     bad = run(CFABRIC, "--lang=v", "-e", """
