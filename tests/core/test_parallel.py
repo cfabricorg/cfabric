@@ -389,6 +389,17 @@ int main(void) {
     check_loop('int main(void){long s=0;for(int y=1;y<=64;y++){for(int x=1;x<=64;x++)'
                's+=x+y;}printf("%ld",s);return 0;}', '266240', 'too little work')
 
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, 'cross.c')
+        with open(path, 'w') as f:
+            f.write('void f(int *a,int *b,int n){for(int i=0;i<n;i++){int v=b[i];a[i]=v;}}')
+        for arch in ('rv32', 'arm32', 'x86'):
+            obj = os.path.join(td, arch + '.o')
+            r = run(['--arch='+arch, '--explain-parallel', '-c', path, '-o', obj])
+            with open(obj, 'rb') as f:
+                check(arch+' serial fallback', r.returncode == 0 and 'requires 64-bit' in r.stderr
+                      and b'cf_run_parallel' not in f.read(), r.stderr[:200])
+
     test_alias_dispatch()
 
     # 6. Spatial unroll (--par-unroll=N): N independent lanes in one pass, plus a

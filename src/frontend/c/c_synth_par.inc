@@ -416,7 +416,6 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
             }
         }
     }
-    if (ps->needs_guard && cf_ptr_size() != 8) return "requires 64-bit range checks";
     return NULL;
 }
 

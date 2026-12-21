@@ -1392,24 +1392,16 @@ generic_for: ;
             return;
         }
 
-        /* Automatic thread parallelization (--parallel): split this loop across
-         * cores when the body provably writes nothing shared. Must stay after the
-         * SIMD/unroll specialisations so those keep priority, and must consume the
-         * loop's tokens when it succeeds. Any core is eligible: the context block
-         * lives in the caller's frame, so regions are re-entrant, and a region
-         * entered from inside another one degrades to serial (runtime depth guard). */
-        s_par_reject = par_eligible ? "unsupported target or capacity" : "unsupported loop form";
-        /* Worker counters are private. A pre-existing counter can be
-         * observed after the loop, and the join does not write it back. */
-        bool private_iv = par_eligible && iv_loc >= &s_locals[prev_locals];
-        if (par_eligible && !private_iv) s_par_reject = "loop counter visible after join";
-        if (g_cf.par_threads > 0 && private_iv &&
-            !(g_cf.cli_flags & CLI_VERILOG) &&
-            /* Threads need a host runtime. RV64 bare metal has an SMP dispatcher
-             * (src/bm_rv64.c) but the region path is not enabled yet: it
-             * livelocks, with no trap logged. Gate it off rather than ship it. */
-            !(g_cf.cli_flags & CLI_BARE_METAL) && g_cf.target_arch == HOST_ARCH &&
-            try_synth_parallel_for(body_pos, body_end, iv_name, iv_loc,
+        /* Range products use a native 64-bit word. Cross targets must not
+         * gain a dependency on the host dispatcher. */
+        if (!par_eligible) s_par_reject = "unsupported loop form";
+        else if (iv_loc < &s_locals[prev_locals]) s_par_reject = "loop counter visible after join";
+        else if (cf_ptr_size() != 8) s_par_reject = "requires 64-bit range checks";
+        else if (g_cf.target_arch != HOST_ARCH || (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)))
+            s_par_reject = "requires hosted native runtime";
+        else if (!g_cf.par_threads) s_par_reject = "threading disabled";
+        else if (g_cf.core_count >= MAX_CORES) s_par_reject = "core capacity";
+        else if (try_synth_parallel_for(body_pos, body_end, iv_name, iv_loc,
                                    bound_is_const, bound_c, bound_loc,
                                    init_c0, step_c, inclusive, dynamic_start)) {
             if (report) report->site = &s_par_sites[s_par_site_count-1];
