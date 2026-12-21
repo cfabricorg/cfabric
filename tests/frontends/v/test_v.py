@@ -3077,12 +3077,17 @@ struct Pair[A, B] {
 struct Batch[T] {
     items []T
 }
+fn format_default[T](x T) string { return '${x:_}' }
 fn wrap[T](x T) string {
     pair := Pair{right: 2, left: x}
     return '${pair.left} ${pair.right}'
 }
 fn main() {
     assert wrap('ok') == 'ok 2'
+    assert format_default('ok') == 'ok'
+    n := -42
+    assert '${n:o} ${n:08o} ${n:5o}' == '-52 -0000052   -52'
+    assert '${u64(42):o}' == '52'
     assert wrap(1) == '1 2'
     batch := Batch{[1, 2]}
     assert typeof(batch).name == 'Batch[int]'

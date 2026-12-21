@@ -23,7 +23,7 @@ static VInterpolationFormat parse_interpolation_format(const char *begin, const 
         if (p == digits) cf_die(at, "V: expected digits after interpolation precision");
     }
     result.modifiers = cf_str_between(begin, p);
-    if (p < end && strchr("bcdpsfFeEgGxX", *p)) result.conversion = *p++;
+    if (p < end && strchr("bcdopsfFeEgGxX", *p)) result.conversion = *p++;
     if (p != end || p == begin || result.modifiers.len > 20)
         cf_die(at, "V: unsupported interpolation format");
     return result;
@@ -130,7 +130,7 @@ static int64_t interpolation_width(VInterpolationFormat spec, bool left, int at)
     return width;
 }
 
-static VValue interpolate_signed_hex(VParser *p, VValue value, VInterpolationFormat spec, int at) {
+static VValue interpolate_signed_base(VParser *p, VValue value, VInterpolationFormat spec, int at) {
     const char *flags = spec.modifiers.ptr;
     bool left = spec.modifiers.len && *flags == '-';
     bool zeros = spec.modifiers.len > left && flags[left] == '0';
@@ -143,21 +143,22 @@ static VValue interpolate_signed_hex(VParser *p, VValue value, VInterpolationFor
                                                   dash.wire, empty.wire, negative.wire, 0)};
     VValue magnitude = {.type = VT_USIZE, .wire = op(p, OP_ABS, value.wire, WIRE_NONE)};
     VValue padding = int_op(p, OP_SUB, constant(p, VT_INT, width), negative);
-    bool upper = spec.conversion == 'X';
+    bool upper = spec.conversion == 'X', octal = spec.conversion == 'o';
     if (width && !left && !zeros) {
         /* Count the digits first so the spaces precede the sign. */
         uint16_t nonzero = op(p, OP_OR, magnitude.wire, constant(p, VT_USIZE, 1).wire);
         VValue leading = {.type = VT_INT, .wire = op(p, OP_CLZ, nonzero, WIRE_NONE)};
-        VValue bits = int_op(p, OP_SUB, constant(p, VT_INT, 67), leading);
-        VValue digits = int_op(p, OP_ASR, bits, constant(p, VT_INT, 2));
+        VValue bits = int_op(p, OP_SUB, constant(p, VT_INT, octal ? 66 : 67), leading);
+        VValue digits = int_op(p, octal ? OP_SDIV : OP_ASR, bits, constant(p, VT_INT, octal ? 3 : 2));
         padding = int_op(p, OP_SUB, padding, digits);
         VValue positive = compare(p, CC_GT, padding, zero);
         padding.wire = emit(p, OP_MUX, FLAG_PURE, 0, padding.wire, zero.wire, positive.wire, 0);
         VValue args[7] = {[3] = padding, [4] = empty, [5] = sign, [6] = magnitude};
-        return format_string(p, upper ? "%*s%s%llX" : "%*s%s%llx", args, 7, at);
+        return format_string(p, octal ? "%*s%s%llo" : upper ? "%*s%s%llX" : "%*s%s%llx", args, 7, at);
     }
     if (!width) padding = zero;
-    const char *format = left ? (upper ? "%s%-*llX" : "%s%-*llx") : (upper ? "%s%0*llX" : "%s%0*llx");
+    const char *format = octal ? (left ? "%s%-*llo" : "%s%0*llo") :
+        left ? (upper ? "%s%-*llX" : "%s%-*llx") : (upper ? "%s%0*llX" : "%s%0*llx");
     VValue args[6] = {[3] = sign, [4] = padding, [5] = magnitude};
     return format_string(p, format, args, 6, at);
 }
@@ -436,16 +437,16 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     if (value.type == VT_RUNE && !spec.conversion) value = display_rune(p, value);
     if (value.type == VT_ERROR) value = error_string(p, value, at);
     if (value.type == VT_BOOL) value = bool_string(p, value);
-    if (spec.conversion == 'b' || spec.conversion == 'x' || spec.conversion == 'X') {
+    if (spec.conversion == 'b' || spec.conversion == 'o' || spec.conversion == 'x' || spec.conversion == 'X') {
         if (!integer_width(value.type) || spec.precision || (spec.modifiers.len && *spec.modifiers.ptr == '+')) {
-            const char *base = spec.conversion == 'b' ? "binary" : "hex";
+            const char *base = spec.conversion == 'b' ? "binary" : spec.conversion == 'o' ? "octal" : "hex";
             cf_die(at, "V: %s interpolation requires an integer and optional padding", base);
         }
         if (spec.conversion == 'b') {
             value = interpolate_binary(p, value, spec, at);
             spec = (VInterpolationFormat){0};
         } else if (!unsigned_integer(value.type)) {
-            value = interpolate_signed_hex(p, value, spec, at);
+            value = interpolate_signed_base(p, value, spec, at);
             spec = (VInterpolationFormat){0};
         } else {
             value.type = VT_USIZE;
@@ -487,6 +488,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     if (spec.precision && !floating(value.type)) cf_die(at, "V: interpolation precision requires a float");
     if (spec.conversion) {
         if (floating(value.type) && strchr("fFeEgG", spec.conversion)) conversion = float_conversion;
+        else if (spec.conversion == 'o') conversion = "llo";
         else if (spec.conversion == 'x') conversion = "llx";
         else if (spec.conversion == 'X') conversion = "llX";
         else if (!(spec.conversion == 'd' && integer_width(value.type)) &&
@@ -907,7 +909,8 @@ static VValue interpolate_string(VParser *p, VToken text) {
             const char *format = p->lex.next;
             const char *close = format < end ? memchr(format, '}', (size_t)(end - format)) : NULL;
             if (!close) cf_die(line(p), "V: expected '}' after interpolation format");
-            spec = parse_interpolation_format(format, close, line(p));
+            if (!(p->bindings && close == format + 1 && *format == '_'))
+                spec = parse_interpolation_format(format, close, line(p));
             s = close + 1;
         } else {
             if (kind(p) != '}') cf_die(line(p), "V: expected '}' after interpolation expression");
