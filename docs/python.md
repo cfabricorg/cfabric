@@ -64,7 +64,7 @@ Inspect all registered capabilities with `./cfabric --rt-list`.
   - `re` (`match`, `search` on `cfrt_re_*`)
   - `json` (`dumps`, `get_str`, `get_i64` on `cfrt_json_*`)
 - **Additional syntax & dynamic CORE**: `with <expr> [as <var>]:` context managers (`open()` auto-close + `__enter__`/`__exit__`), keyword arguments at call sites, parenthesized tuple literals + `for a, b in iter:` unpacking, module-level globals, `CfDynBox` tagged values, dict methods (`.pop/.setdefault/.update/.keys/.values`), multiple inheritance with C3 MRO (`class D(B, C):`), `getattr`/`setattr`/`hasattr`/`delattr`/`issubclass`, `cls.__name__`, `obj.__class__`, `__init_subclass__`, `async def` / `await` / `asyncio.run` on `CF_RT_GROUP_ASYNC` (`cfrt_fiber_*`).
-- **Built-in native HTTP/1.1 (`CF_RT_GROUP_HTTP`)**: optional, **enabled by default** (`CF_RT_HTTP ?= 1`; disable with `make CF_RT_HTTP=0`). Exposes `cf_http.app()`, `cf_http.route()`, `cf_http.dispatch()`, `cf_http.serve()` backed by a reusable POSIX keep-alive router & TCP server (`src/runtime/http/http_core.{h,c}`).
+- **Built-in native HTTP/1.1 (`CF_RT_GROUP_HTTP`)**: optional, **enabled by default** (`CF_RT_HTTP ?= 1`; disable with `make CF_RT_HTTP=0`). Exposes `cf_http.{app,route,route_match,query_get,dispatch,serve}` backed by a reusable, zero-`pthread` **`poll()`-multiplexed** POSIX keep-alive router & TCP server (up to 64 concurrent sockets, query-string & POST/PUT body parsing) in `src/runtime/http/http_core.{h,c}`, **shared across both Python and TypeScript** frontends.
 - **PyPI `requirements.txt` support**: `cfpkg import-requirements` parses standard `pip` `requirements.txt`, downloads pure-Python `.whl`/`.tar.gz` archives from PyPI, verifies SHA-256 via `tools/cfpkg/sha256.c`, unpacks to `vendor/<pkg>/`, and wires them into `cfabric.toml` (tested end-to-end on unmodified PyPI `roman==4.2` in [`examples/cfpkg-pypi-demo`](../examples/cfpkg-pypi-demo)).
 - **Hybrid `pyhost` + Auto-JIT (`--py-hybrid`)**: `dlopen()`s `libpython` via Stable ABI (`abi3`, zero compile-time `<Python.h>` dependency) to run unmodified PyPI `fastapi`/`pydantic`/`uvicorn` while automatically JIT-compiling eligible functions straight to native ARM64 via a zero-`ctypes` **`METH_FASTCALL` C trampoline** (runtime `ob_type` self-check, automatic `ctypes` fallback, arity `0..6` `int`/`float`/mixed signatures, loop + self-recursion cost gate, zero-fallback `global_ref`/`posonlyargs`/`container_ret` checks, `--py-jit-threshold`, `--py-jit-all`, `--py-jit-stats`).
 - **Execution Modes**: in-process JIT (`./cfabric file.py`), standalone native executables (`./cfabric -o app file.py`, linking only referenced CORE groups via `cf_rt_core_symbols_groups_text()`), **and** hybrid `--py-hybrid` mode.
@@ -108,7 +108,10 @@ Measured on Apple Silicon (ARM64) with real PyPI `fastapi 0.168.3` + `pydantic 2
 | `/compute/prime_count/10000` | 164 | 1,154 | **`2,306`** | **`14.0×`** | **`0.425ms`** | 6.40ms |
 
 - At concurrency `C=8` on `Hybrid+FastAPI`, `/compute/collatz_max/2000` reached **`2,584 RPS` vs `90 RPS`** (**`28.65×`** higher throughput, **`4.93 ms` vs `103.95 ms`** p99 latency).
-- On `--py-jit-all` across all `1,385` functions in `app.py` + `fastapi` + `starlette` + `pydantic` + `httpx` + stdlib: **`eligible=4 compiled=4 fallback=0 compile_total=0.583ms`** (**100%** of `app.py` compute functions compiled to ARM64; zero wasted fallbacks).
+- **Multiplexed `poll()` concurrency (`C=1 / C=8 / C=32`, single-threaded, zero `pthread`):**
+  - `/health`: **`9,524 RPS`** (`C=1`), **`11,571 RPS`** (`C=8`), **`10,767 RPS`** (`C=32`)
+  - `/compute/collatz_max/2000`: **`4,043 RPS`** (`C=1`), **`5,343 RPS`** (`C=8` — **59.4×** vs CPython `C=8` `90 RPS`), **`4,999 RPS`** (`C=32`)
+- On `--py-jit-all` across all `1,385` functions in `app.py` + `fastapi` + `starlette` + `pydantic` + `httpx` + stdlib: **`eligible=4 compiled=4 fallback=0 compile_total=0.361ms`** (**100%** of `app.py` compute functions compiled to ARM64; zero wasted fallbacks).
 - **Zero-`ctypes` `METH_FASTCALL` micro-benchmarks** (CPython 3.15, ARM64):
   - `lerp(1.5, 5.5, 0.25)` × 200k: **`10.745 ms` (`53.7 ns/call`)** vs `11.654 ms` CPython (**1.08× faster**, **19.1×** vs old `ctypes`)
   - `dist2(3.0, 4.0)` × 200k: **`11.456 ms` (`57.3 ns/call`)** vs `16.405 ms` CPython (**1.43× faster**, **14.8×** vs old `ctypes`)
@@ -120,18 +123,18 @@ Measured on Apple Silicon (ARM64) with real PyPI `fastapi 0.168.3` + `pydantic 2
 Benchmark suite: [`bench/python/run.py`](../bench/python/run.py) (results in [`bench/python/results.txt`](../bench/python/results.txt)).
 Measured on Apple Silicon (ARM64) against `/opt/homebrew/bin/python3` (`numba 0.68.1`) using in-process `./cfabric --stats` timings (`exec=` and `compile=`):
 
-- **CFabric `exec=` vs CPython 3**: **43.2× faster geometric mean** (up to **59×** on `pi_leibniz`, **58×** on `collatz`, **53×** on `sqrt_sum`, **67×** on `sieve_count`)
-- **CFabric JIT compile (`--stats`)**: **0.191 ms geometric mean** (**719× faster** than Numba `@njit` cold compile+1st call at `137.23 ms`; up to **1,428×** on `collatz`)
+- **CFabric `exec=` vs CPython 3**: **51.4× faster geometric mean**
+- **CFabric JIT compile (`--stats`)**: **0.212 ms geometric mean** (**775× faster** than Numba `@njit` cold compile+1st call at `164.66 ms`; up to **1,238×** on `collatz`)
 - **CFabric `exec=` vs Numba warm** (non-trivial loops):
-  - **`gcd_sum`**: `17.02 ms` vs `23.90 ms` (**1.40× faster**)
-  - **`collatz`**: `5.13 ms` vs `5.23 ms` (**1.02× faster**, down from `15.12 ms` after `% 2`/`// 2` strength reduction)
-  - **`sqrt_sum`**: `4.85 ms` vs `4.94 ms` (**1.02× faster**)
-  - **`pi_leibniz`**: `4.86 ms` vs `4.89 ms` (**1.01× faster**)
-  - **`harmonic`**: `4.93 ms` vs `4.92 ms` (**1.00× tie**)
-  - **`sieve_count`**: `0.683 ms` vs `0.593 ms` (**0.87×**)
-  - **`mandelbrot`**: `1.79 ms` vs `1.52 ms` (**0.84×**, down from `2.01 ms` after direct short-circuit branching & `2.0*x`→`x+x`)
-  - **`sin_sum`**: `6.63 ms` vs `5.07 ms` (**0.77×**)
-  - *(Note: `sum_sq` is folded to O(1) `0.000 ms` by Numba/LLVM.)*
+  - **`gcd_sum`**: `17.64 ms` vs `25.71 ms` (**1.46× faster**)
+  - **`collatz`**: `6.10 ms` vs `7.26 ms` (**1.19× faster**)
+  - **`sqrt_sum`**: `5.02 ms` vs `5.70 ms` (**1.13× faster**)
+  - **`harmonic`**: `5.03 ms` vs `5.64 ms` (**1.12× faster**)
+  - **`pi_leibniz`**: `5.18 ms` vs `5.56 ms` (**1.07× faster**)
+  - **`sieve_count`**: `0.710 ms` vs `0.663 ms` (**0.93×**)
+  - **`mandelbrot`**: `1.85 ms` vs `1.70 ms` (**0.92×**)
+  - **`sin_sum`**: `7.55 ms` vs `6.27 ms` (**0.83×**)
+  - *(Note: `sum_sq` is folded to O(1) `0.001 ms` by Numba/LLVM.)*
 - **Standalone binary size**: **33 KB**
 
 ### ARM64 & Direct-IR Optimizations Applied

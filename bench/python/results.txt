@@ -1,22 +1,16 @@
-# CFabric Direct-IR Python Benchmark Matrix (runs=5)
-Host Python: /opt/homebrew/opt/python@3.15/bin/python3.15 | Numba: 0.68.1
-
-| Benchmark | CF compile | CF `exec=` | CF `-o` wall | CPython | Numba cold | Numba warm | Size | `exec=` vs Numba | Compile vs Numba |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `collatz` | 0.210ms | 5.13ms | 8.15ms | 297.76ms | 299.60ms | 5.23ms | 33 KB | 1.02x | 1428x |
-| `fib_rec` | 0.175ms | 8.56ms | 12.00ms | 214.94ms | n/a | n/a | 33 KB | n/a | n/a |
-| `gcd_sum` | 0.206ms | 17.02ms | 22.54ms | 220.08ms | 155.25ms | 23.90ms | 33 KB | 1.40x | 754x |
-| `harmonic` | 0.175ms | 4.93ms | 7.98ms | 153.93ms | 127.58ms | 4.92ms | 33 KB | 1.00x | 727x |
-| `mandelbrot` | 0.237ms | 1.79ms | 5.53ms | 73.09ms | 123.07ms | 1.52ms | 33 KB | 0.84x | 519x |
-| `pi_leibniz` | 0.183ms | 4.86ms | 8.46ms | 288.60ms | 131.81ms | 4.89ms | 33 KB | 1.01x | 718x |
-| `sieve_count` | 0.217ms | 0.683ms | 3.88ms | 46.00ms | 133.68ms | 0.593ms | 33 KB | 0.87x | 616x |
-| `sin_sum` | 0.192ms | 6.63ms | 9.92ms | 102.54ms | 116.09ms | 5.07ms | 33 KB | 0.77x | 604x |
-| `sqrt_sum` | 0.170ms | 4.85ms | 8.10ms | 257.80ms | 116.71ms | 4.94ms | 33 KB | 1.02x | 687x |
-| `sum_sq` | 0.158ms | 0.165ms | 3.70ms | 47.80ms | 99.01ms | 0.000ms | 33 KB | 0.00x | 627x |
-
-Geometric mean CFabric JIT compile (`--stats`): 0.191ms
-Geometric mean Numba cold compile+1st call: 137.23ms (CFabric is 719x faster to compile)
-Geometric mean CFabric `exec=` vs CPython: 43.2x faster
-Geometric mean CFabric `exec=` vs Numba warm: 0.49x
-Geometric mean CFabric `-o` wall vs Numba warm: 0.19x
+| `collatz` | 0.314ms | 6.10ms | 9.75ms | 406.57ms | 388.29ms | 7.26ms | 33 KB | 1.19x | 1238x |
+| `fib_rec` | 0.208ms | 9.59ms | 15.96ms | 294.37ms | n/a | n/a | 33 KB | n/a | n/a |
+| `gcd_sum` | 0.205ms | 17.64ms | 23.49ms | 268.02ms | 174.01ms | 25.71ms | 33 KB | 1.46x | 848x |
+| `harmonic` | 0.168ms | 5.03ms | 8.80ms | 180.96ms | 149.70ms | 5.64ms | 33 KB | 1.12x | 890x |
+| `mandelbrot` | 0.231ms | 1.85ms | 5.58ms | 82.52ms | 150.66ms | 1.70ms | 33 KB | 0.92x | 652x |
+| `pi_leibniz` | 0.195ms | 5.18ms | 9.43ms | 365.27ms | 170.04ms | 5.56ms | 33 KB | 1.07x | 872x |
+| `sieve_count` | 0.276ms | 0.710ms | 6.16ms | 64.38ms | 167.78ms | 0.663ms | 33 KB | 0.93x | 609x |
+| `sin_sum` | 0.230ms | 7.55ms | 12.95ms | 120.72ms | 138.72ms | 6.27ms | 33 KB | 0.83x | 603x |
+| `sqrt_sum` | 0.160ms | 5.02ms | 9.09ms | 315.61ms | 134.75ms | 5.70ms | 33 KB | 1.13x | 844x |
+| `sum_sq` | 0.183ms | 0.172ms | 4.04ms | 69.52ms | 109.51ms | 0.001ms | 33 KB | 0.00x | 600x |
+Geometric mean CFabric JIT compile (`--stats`): 0.212ms
+Geometric mean Numba cold compile+1st call: 164.66ms (CFabric is 775x faster to compile)
+Geometric mean CFabric `exec=` vs CPython: 51.4x faster
+Geometric mean CFabric `exec=` vs Numba warm: 0.56x
+Geometric mean CFabric `-o` wall vs Numba warm: 0.20x
 Geometric mean standalone binary size: 33 KB
