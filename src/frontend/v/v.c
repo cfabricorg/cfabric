@@ -12707,9 +12707,9 @@ static bool type_starts(int k) {
 
 static VType parse_return_type(VParser *p) {
     int at = line(p);
-    if (kind(p) == '?' && peek(p) == '{') {
-        take(p, '?');
-        return option_tag(p, VT_VOID, at);
+    if (take(p, '?')) {
+        VType payload = line(p) == at && type_starts(kind(p)) ? parse_type(p) : VT_VOID;
+        return option_tag(p, payload, at);
     }
     if (take(p, '!')) {
         VType payload = line(p) == at && type_starts(kind(p)) ? parse_type(p) : VT_VOID;
@@ -14136,6 +14136,12 @@ static void layout_fields(VParser *p, VRecord *record) {
     bool mutable_fields = false;
     bool named_fields = false;
     while (!take(p, '}')) {
+        if (kind(p) == V_NAME && peek(p) == ':' && cf_str_eq(token(p).text, CF_STR_LIT("__global"))) {
+            v_advance(&p->lex);
+            v_advance(&p->lex);
+            public_fields = mutable_fields = true;
+            continue;
+        }
         if (((kind(p) == V_PUB || kind(p) == V_MUT) && peek(p) == ':') ||
             (kind(p) == V_PUB && peek(p) == V_MUT)) {
             public_fields = take(p, V_PUB);

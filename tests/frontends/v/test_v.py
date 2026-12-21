@@ -3068,6 +3068,28 @@ fn main() {{
     assert failed.returncode and "too many parameters with implicit return storage" in failed.stderr, failed
 
 
+def test_optional_interface_method():
+    run(CFABRIC, "--lang=v", "-e", """
+interface Runner {
+    run() ?
+    count() int
+}
+struct Task {
+__global:
+    value int
+}
+fn (t Task) run() ? { return }
+fn (t Task) count() int { return t.value }
+fn main() {
+    mut task := Task{}
+    task.value = 42
+    runner := Runner(task)
+    runner.run() or { panic('failed') }
+    assert runner.count() == 42
+}
+""")
+
+
 def test_generic_struct_literals():
     run(CFABRIC, "--lang=v", "-e", """
 struct Pair[A, B] {
@@ -5423,6 +5445,7 @@ def main():
     test_variadic_functions()
     test_option_pointers()
     test_wide_calls()
+    test_optional_interface_method()
     test_generic_struct_literals()
     test_generic_constraints()
     test_comparison_methods()
