@@ -3121,6 +3121,7 @@ static void lock_word(VParser *p, VValue address);
 static void unlock_word(VParser *p, VValue address);
 
 static const VField allocation_link = {.type = VT_POINTER};
+static const VField allocation_payload = {.type = VT_POINTER, .offset = 8};
 static const VField owned_string_buffer = {.type = VT_POINTER, .offset = 8};
 static const VField owned_string_external = {.type = VT_BOOL, .offset = 16};
 enum { V_OWNED_STRING_HEADER = 24 };
@@ -3146,9 +3147,11 @@ static VValue allocate_bytes(VParser *p, VValue size, const char *failure) {
 }
 
 static VValue allocate_linked(VParser *p, VValue head, VValue capacity, uint32_t alignment, const char *failure) {
-    uint32_t overhead = 8 + (alignment > 8 ? alignment - 1 : 0);
+    uint32_t overhead = 16 + (alignment > 8 ? alignment - 1 : 0);
     VValue size = int_op(p, OP_ADD, capacity, constant(p, VT_USIZE, overhead));
     VValue allocation = allocate_bytes(p, size, failure);
+    VValue payload = align_address(p, record_at(p, allocation, VT_POINTER, 16), alignment);
+    store_field(p, allocation, &allocation_payload, payload);
     if (head.shared_owner) {
         /* Application storage can be allocated by callbacks on different threads. */
         VValue expected = stack_value(p, VT_POINTER, reserve_stack(p, 8, 8));
@@ -3165,7 +3168,7 @@ static VValue allocate_linked(VParser *p, VValue head, VValue capacity, uint32_t
         store_field(p, allocation, &allocation_link, load_field(p, head, &allocation_link));
         store_field(p, head, &allocation_link, allocation);
     }
-    return align_address(p, record_at(p, allocation, VT_POINTER, 8), alignment);
+    return payload;
 }
 
 /* Buffers that can escape their creating function live until application exit. */
@@ -6339,7 +6342,29 @@ static VValue free_raw_bytes(VParser *p, int at) {
         store_field(p, storage, &raw_buffer_address, nil);
         mark(p, unchecked);
     }
-    return native_call(p, "free", VT_VOID, args, 1, 1);
+    if (!has_runtime()) return native_call(p, "free", VT_VOID, args, 1, 1);
+    /* Application allocations have an intrusive header and may have alignment
+     * padding. Only the owner can release the original malloc address at exit.
+     * The shared list is append-only until all exit callbacks have run. */
+    uint32_t loop = label(p), raw = label(p), done = label(p);
+    if (args[0].buffer_storage) branch(p, OP_BRNZ, args[0].buffer_storage - 1, raw);
+    branch(p, OP_BRZ, args[0].wire, done);
+    VValue head = application_allocations(p, at);
+    uint16_t cursor = typed_slot(p, VT_POINTER);
+    VValue first = {.type = VT_POINTER, .wire = emit(p, OP_ATOMIC_LD, 0, MEM_I64,
+                    head.wire, WIRE_NONE, WIRE_NONE, ATOMIC_ACQUIRE)};
+    write_slot(p, cursor, first);
+    mark(p, loop);
+    VValue allocation = read_slot(p, VT_POINTER, cursor);
+    branch(p, OP_BRZ, allocation.wire, raw);
+    VValue payload = load_field(p, allocation, &allocation_payload);
+    branch(p, OP_BRNZ, compare(p, CC_EQ, payload, args[0]).wire, done);
+    write_slot(p, cursor, load_field(p, allocation, &allocation_link));
+    jump(p, loop);
+    mark(p, raw);
+    native_call(p, "free", VT_VOID, args, 1, 1);
+    mark(p, done);
+    return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
 static VValue parse_memdup(VParser *p, VToken name) {

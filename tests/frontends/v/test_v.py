@@ -5488,6 +5488,17 @@ int main(void) {
 
 
 def test_c_exports():
+    run(CFABRIC, "--lang=v", "-e", """
+struct ManagedValue { number int }
+fn dispose(value voidptr) { unsafe { free(value) } }
+fn main() {
+    first := &ManagedValue{1}
+    second := &ManagedValue{2}
+    assert first.number + second.number == 3
+    dispose(first)
+    dispose(second)
+}
+""")
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         provider = directory / "api.v"
