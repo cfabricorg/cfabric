@@ -679,7 +679,7 @@ static void synth_stmt_value(ExprVal *value) {
             bool iv_ok = iv_ok_nested && !has_nested && !(s_par_body && s_par_body->narrays);
             bool const_init_match = for_constant_init(init_start, cond_pos, iv_name, &init_c0);
             uint32_t body_len = body_end - body_pos;
-            dynamic_start = !const_init_match && stable && iv_loc->type.base == TY_I32 &&
+            dynamic_start = !const_init_match && stable &&
                             iv_loc >= &s_locals[prev_locals] && s_var_wire[iv_loc->slot] != WIRE_NONE;
             if (cond_ne) {
                 if (!const_init_match || !bound_is_const || !step_is_const ||

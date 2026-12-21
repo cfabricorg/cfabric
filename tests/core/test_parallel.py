@@ -364,6 +364,12 @@ int main(void) {
                'int main(void){printf("%ld %ld %ld",f(0),f(1),f(8));return 0;}',
                '0 1 12', 'outlined')
 
+    for cond, step, sign in [('<=', '+=3', ''), ('>=', '-=3', '-')]:
+        check_loop(f'long f(long a,long b){{long s=7;for(long i=a;i{cond}b;i{step}){{s+=1;}}return s;}}'
+                   f'int main(void){{printf("%ld %ld %ld",f({sign}4294967296L,{sign}4294967396L),'
+                   f'f({sign}9223372036854775799L,{sign}9223372036854775804L),f({sign}5,0));return 0;}}',
+                   '41 9 7', 'chunks=1 ')
+
     for cond, inc in [('i>=n','i-=3'), ('n<=i','i=i-3'), ('i>n','--i')]:
         check_loop(f'long f(int k,int n){{long s=0;for(int i=k;{cond};{inc}){{s+=i;}}return s;}}'
                    'int main(void){printf("%ld %ld",f(8,2),f(1,2));return 0;}',

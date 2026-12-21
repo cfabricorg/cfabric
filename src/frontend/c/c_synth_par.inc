@@ -610,8 +610,8 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     ps->scope = s_current_scope;
     ps->iv_name = iv_name;
     ps->iv_type        = iv_loc->type;
-    if ((inclusive || dynamic_start || step_c < 0) && (iv_loc->type.base != TY_I32 ||
-        (bound_is_const ? bound_c > INT32_MAX : bound_loc->type.base != TY_I32)))
+    if (iv_loc->type.base == TY_I32 && (inclusive || dynamic_start || step_c < 0) &&
+        (bound_is_const ? bound_c > INT32_MAX : bound_loc->type.base != TY_I32))
         PAR_REJECT("unsupported inclusive width");
     ps->inclusive = inclusive;
     ps->dynamic_start = dynamic_start;
@@ -747,8 +747,17 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     unsigned unknown = 0;
     for (unsigned i = 0; i < ps->narrays; i++) unknown += !ps->arrays[i]->fresh;
     ps->needs_guard = unknown > 1;
-    if (ps->needs_guard) {
-        nch_w = par_guard_chunks(ps, start, distance, nch_w);
+    if (ps->needs_guard) nch_w = par_guard_chunks(ps, start, distance, nch_w);
+    if (iv_loc->type.base == TY_I64) {
+        /* Leave room for inactive lanes and the last cyclic increment.
+         * Near either limit use the original step, even for empty ranges. */
+        int64_t margin = magnitude * CF_PAR_CHUNKS;
+        uint16_t edge = emit_const_int(step_c < 0 ? INT64_MIN + margin : INT64_MAX - margin);
+        uint8_t cc = step_c < 0 ? CC_GE : CC_LE;
+        uint16_t ok = par_binary(OP_AND, par_compare(cc, start, edge), par_compare(cc, bound, edge));
+        nch_w = emit_node(OP_MUX, FLAG_PURE, 0, nch_w, emit_const_int(1), ok, 0);
+    }
+    if (ps->needs_guard || iv_loc->type.base == TY_I64) {
         /* A fallback writes only the first partial. Keep the remaining fold
          * inputs at the integer reduction identity. */
         if (ps->red_cap >= 0)
