@@ -117,7 +117,7 @@ typedef struct {
     uint32_t string_offset, scalar_offset, literal_path;
     CfStr numeric_spelling;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner, aggregate_slot;
-    bool implicit, shared, mutable, element_ref, iteration_ref, borrowed_array, array_binding, addressable_record;
+    bool implicit, initializer_index, shared, mutable, element_ref, iteration_ref, borrowed_array, array_binding, addressable_record;
     bool array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter, local_method;
 } VLocal;
 
@@ -2062,7 +2062,8 @@ static VValue snapshot_record(VParser *p, VValue from) {
 
 static int find_local(const VParser *p, CfStr name) {
     for (int i = p->local; i >= 0; i = p->locals[i].previous)
-        if (cf_str_eq(name, p->locals[i].name)) return i;
+        if (cf_str_eq(name, p->locals[i].name) ||
+            (p->locals[i].initializer_index && cf_str_eq(name, CF_STR_LIT("it")))) return i;
     return -1;
 }
 
@@ -3643,7 +3644,9 @@ static VValue array_initial_element(VParser *p, VType type, uint16_t index, cons
     if (!init) return default_value(p, type);
     VLexer after = p->lex;
     int local = p->local;
-    p->locals[index] = (VLocal){.name = CF_STR_INIT("index"), .type = VT_INT, .previous = local};
+    /* The legacy spelling it denotes the same slot, only inside init. */
+    p->locals[index] = (VLocal){.name = CF_STR_INIT("index"), .type = VT_INT, .previous = local,
+                                .initializer_index = true, .implicit = true};
     p->local = index;
     p->lex = init->expression;
     int at = line(p);
@@ -11283,7 +11286,7 @@ static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOpe
         expect(p, '|', "'|' after the array lambda parameter");
     }
     uint16_t it = typed_slot(p, element);
-    p->locals[it] = (VLocal){.name = parameter, .type = element, .previous = saved};
+    p->locals[it] = (VLocal){.name = parameter, .type = element, .previous = saved, .implicit = !lambda};
     p->local = it;
     if (underlying(element) == VT_STRING) init_string_local(p, it, item);
     else write_slot(p, it, item);

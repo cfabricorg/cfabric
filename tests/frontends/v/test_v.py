@@ -1211,6 +1211,19 @@ fn main() {
         run(exe)
 
 
+def test_nested_array_bindings():
+    run(CFABRIC, "--lang=v", "-e", """
+fn rows() ?[][]int { return [[1, 2], [3]] }
+fn main() {
+    it := 7
+    a := [10, 20]
+    assert a.filter(if it := rows() { it.any(it.len == 1) } else { false }) == a
+    assert a.map([]int{len: it / 10, init: it + index}) == [[0], [0, 2]]
+    assert it == 7
+}
+""")
+
+
 def test_option_literals():
     source = """
 struct Item {
@@ -6099,6 +6112,7 @@ def main():
     test_manifest_literal()
     test_results()
     test_error_payloads()
+    test_nested_array_bindings()
     test_option_literals()
     test_flag_enum_argument_evaluated_once()
     test_dump()
