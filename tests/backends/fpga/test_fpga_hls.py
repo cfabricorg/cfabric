@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 CFABRIC = os.path.join(ROOT, "cfabric")
@@ -452,7 +453,7 @@ def run_micro_hls_tests(tmpdir):
         src_path = os.path.join(tmpdir, f"{name}{ext}")
         v_path = os.path.join(tmpdir, f"{name}.v")
         with open(src_path, "w") as f:
-            f.write(src)
+            f.write(textwrap.dedent(src))
 
         res = subprocess.run(
             [CFABRIC, "--verilog", "--tb", "-o", v_path, src_path],

@@ -3,6 +3,7 @@
 #include "cf_str.h"
 #include "frontend/diag.h"
 #include "ir/rt_caps.h"
+#include <math.h>
 
 uint32_t g_cf_py_core_groups = 0;
 
@@ -381,8 +382,8 @@ static bool lookup_math_const(const char *name, double *out) {
     if (!strcmp(name, "pi"))  { *out = 3.14159265358979323846; return true; }
     if (!strcmp(name, "e"))   { *out = 2.71828182845904523536; return true; }
     if (!strcmp(name, "tau")) { *out = 6.28318530717958647692; return true; }
-    if (!strcmp(name, "inf")) { *out = __builtin_inf(); return true; }
-    if (!strcmp(name, "nan")) { *out = __builtin_nan(""); return true; }
+    if (!strcmp(name, "inf")) { *out = INFINITY; return true; }
+    if (!strcmp(name, "nan")) { *out = NAN; return true; }
     return false;
 }
 
