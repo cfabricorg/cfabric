@@ -129,7 +129,7 @@ def main():
     args = ap.parse_args()
 
     only = {s.strip() for s in args.only.split(",") if s.strip()}
-    files = sorted(f for f in os.listdir(HERE) if f.endswith(".py") and f != "run.py")
+    files = sorted(f for f in os.listdir(HERE) if f.endswith(".py") and f not in ("run.py", "fastapi_load.py"))
     if only:
         files = [f for f in files if os.path.splitext(f)[0] in only]
 
