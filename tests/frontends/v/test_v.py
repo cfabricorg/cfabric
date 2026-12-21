@@ -198,6 +198,7 @@ UPSTREAM = {
     "structs/embed_struct_with_sumtype_field_test.v": "",
     "structs/empty_struct_test.v": "",
     "structs/explicit_layout_test.v": "",
+    "structs/operator_overloading_index_test.v": "",
     "structs/struct_field_fixed_array_init_with_default_value_test.v": (
         "GameObject{\n    transform: Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])\n}\n"
     ),

@@ -7335,6 +7335,46 @@ static int index_method(VParser *p, VValue receiver, bool setter, int at) {
     return id;
 }
 
+static void set_slice_part(VParser *p, VValue part, CfStr name, VValue value, int at) {
+    const VRecord *record = record_of(part.type);
+    int index = field_index(record, name);
+    if (index < 0 || record->fields[index].type != value.type)
+        cf_die(at, "V: incompatible builtin SliceIndex layout");
+    store_field(p, part, &record->fields[index], value);
+}
+
+static VValue index_argument(VParser *p, VType type, int at) {
+    bool multiple = array_type(type) && !array_of(type).length;
+    VType element = multiple ? array_of(type).element : type;
+    if (!record_type(element) || record_of(element)->module != V_BUILTIN_NAMESPACE ||
+        strcmp(record_of(element)->name, "SliceIndex"))
+        return coerce(p, type, typed_expression(p, 1, type), at, false);
+    size_t base = array_items.count;
+    do {
+        VValue part = default_value(p, element);
+        VValue low = {0};
+        if (kind(p) != V_RANGE) low = coerce(p, VT_INT, expression(p, 1), at, false);
+        if (take(p, V_RANGE)) {
+            VValue yes = constant(p, VT_BOOL, 1);
+            set_slice_part(p, part, CF_STR_LIT("is_range"), yes, at);
+            if (low.type) {
+                set_slice_part(p, part, CF_STR_LIT("has_low"), yes, at);
+                set_slice_part(p, part, CF_STR_LIT("low"), low, at);
+            }
+            if (kind(p) != ',' && kind(p) != ']') {
+                VValue high = coerce(p, VT_INT, expression(p, 1), at, false);
+                set_slice_part(p, part, CF_STR_LIT("has_high"), yes, at);
+                set_slice_part(p, part, CF_STR_LIT("high"), high, at);
+            }
+        } else {
+            set_slice_part(p, part, CF_STR_LIT("value"), low, at);
+        }
+        if (!multiple) return part;
+        collect_array_item(p, part, element, at);
+    } while (take(p, ',') && kind(p) != ']');
+    return finish_array_items(p, type, base);
+}
+
 static VValue invoke_index_getter(VParser *p, int id, VValue receiver, VValue index, int at) {
     VValue args[] = {
         operator_argument(p, functions[id].params[0], receiver, at),
@@ -7346,7 +7386,7 @@ static VValue invoke_index_getter(VParser *p, int id, VValue receiver, VValue in
 static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
     int getter = gated ? -1 : index_method(p, collection, false, at);
     if (getter >= 0) {
-        VValue index = typed_expression(p, 1, functions[getter].params[1]);
+        VValue index = index_argument(p, functions[getter].params[1], at);
         expect(p, ']', "']' after index");
         return invoke_index_getter(p, getter, collection, index, at);
     }
@@ -10403,7 +10443,7 @@ static bool assign_index_method(VParser *p, VToken name, VLexer path, VToken ope
     VType key = functions[setter].params[1], type = functions[setter].params[2];
     p->lex = path;
     v_advance(&p->lex);
-    VValue index = coerce(p, key, typed_expression(p, 1, key), oper.line, false);
+    VValue index = index_argument(p, key, oper.line);
     expect(p, ']', "']' after index");
     expect(p, oper.kind, "assignment after overloaded index");
     VValue before = {0};
