@@ -2751,6 +2751,7 @@ static bool flag_bit_operation(uint8_t operation) {
 }
 
 static VType scalar_pointer_target(VType type) {
+    if (underlying(type) == VT_C_STRING) return CHAR_MIN < 0 ? VT_I8 : VT_BYTE;
     if (!pointer_type(type)) return VT_VOID;
     VType pointee = pointer_types.data[underlying(type) - VT_POINTER_BASE].pointee;
     VType target = underlying(pointee);
@@ -8997,7 +8998,6 @@ static VValue prefix(VParser *p) {
         }
         if (underlying(target) == VT_STRING) return read_string_reference(p, address, target);
         VType pointee = callback_type(target) ? target : scalar_pointer_target(address.type);
-        if (underlying(address.type) == VT_C_STRING) pointee = CHAR_MIN < 0 ? VT_I8 : VT_BYTE;
         if (pointee) {
             if (!p->unsafe && !address.sort_reference)
                 guard_or_panic(p, address.wire, "cannot dereference a nil pointer");

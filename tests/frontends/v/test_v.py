@@ -3140,6 +3140,13 @@ fn main() {
     assert d.value == 42
     assert d.maybe == none
     assert unsafe { *d.label } == 97
+    assert unsafe { d.label[1] } == 98
+    mut storage := [4]u8{}
+    unsafe {
+        mut chars := &char(&storage[0])
+        chars[2] = 65
+        assert storage[2] == 65
+    }
 }
 """)
 
