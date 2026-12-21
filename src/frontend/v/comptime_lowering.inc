@@ -285,6 +285,67 @@ static unsigned pointer_depth(VType type) {
     return depth + (underlying(type) == VT_C_STRING);
 }
 
+static bool static_comparison(int kind);
+static VStaticValue compare_static_values(VStaticValue left, VStaticValue right, VToken op);
+
+static VStaticValue comptime_text(CfStr text, int at) {
+    return (VStaticValue){.type = VT_STRING, .value.string = v_store_string_text(text, at)};
+}
+
+static VStaticValue comptime_binding_name(const VComptimeField *binding, int at) {
+    CfStr name = binding->method ? binding->method->name :
+                 binding->field ? binding->field->name :
+                 binding->enum_type ? binding->enum_member.name : binding->attribute.name;
+    return comptime_text(name, at);
+}
+
+static VStaticValue comptime_scalar(VParser *p) {
+    VToken start = token(p);
+    if (start.kind == V_NAME) {
+        int id = p->core ? find_local(p, start.text) : -1;
+        if (id >= 0) {
+            const VLocal *local = &p->locals[id];
+            v_advance(&p->lex);
+            if (local->literal_path)
+                return (VStaticValue){.type = VT_STRING, .value.string = local->literal_path - 1};
+            if (local->constant_index)
+                return (VStaticValue){.type = local->type, .value.integer = g_cf.consts[local->constant_index - 1]};
+            cf_die(start.line, "V: '%.*s' is not a compile-time value", CF_STR_FMT(start.text));
+        }
+        if (cf_str_eq(start.text, CF_STR_LIT("c_std"))) {
+            v_advance(&p->lex);
+            return comptime_text(CF_STR_LIT("gnu11"), start.line);
+        }
+        const VComptimeField *binding = find_comptime_binding(p, start.text);
+        if (binding) {
+            v_advance(&p->lex);
+            expect(p, '.', "'.' before compile-time member");
+            VToken member = expect(p, V_NAME, "a compile-time member");
+            if (cf_str_eq(member.text, CF_STR_LIT("name")))
+                return comptime_binding_name(binding, member.line);
+            cf_die(member.line, "V: unsupported compile-time member '%.*s'", CF_STR_FMT(member.text));
+        }
+    }
+    bool saving = p->saving_static, scanning = p->scanning_static;
+    p->saving_static = true;
+    p->scanning_static = false;
+    VStaticValue value = parse_static_expression(p, CF_STR_LIT("compile-time operand"), precedence(V_EQ) + 1);
+    p->scanning_static = scanning;
+    p->saving_static = saving;
+    return value;
+}
+
+static bool comptime_scalar_condition(VParser *p, VStaticValue lhs) {
+    VToken op = token(p);
+    if (!static_comparison(op.kind)) {
+        if (lhs.type != VT_BOOL) cf_die(op.line, "V: expected a compile-time comparison");
+        return lhs.value.integer != 0;
+    }
+    v_advance(&p->lex);
+    VStaticValue rhs = comptime_scalar(p);
+    return compare_static_values(lhs, rhs, op).value.integer != 0;
+}
+
 static bool comptime_integer_comparison(VParser *p, VStaticValue lhs) {
     VToken relation = token(p);
     if (relation.kind != V_EQ && relation.kind != V_NE && relation.kind != '<' && relation.kind != '>' &&
@@ -348,6 +409,15 @@ static VType comptime_type_property(VType type, VToken member) {
 static bool comptime_type_condition(VParser *p, VToken subject) {
     const VComptimeField *binding = find_comptime_binding(p, subject.text);
     const VField *field = binding ? binding->field : NULL;
+    if (binding && kind(p) == '.') {
+        VLexer member = p->lex;
+        v_advance(&member);
+        if (cf_str_eq(member.token.text, CF_STR_LIT("name"))) {
+            p->lex = member;
+            v_advance(&p->lex);
+            return comptime_scalar_condition(p, comptime_binding_name(binding, subject.line));
+        }
+    }
     VType type;
     if (cf_str_eq(subject.text, CF_STR_LIT("typeof")) && take(p, '[')) {
         type = parse_type(p);
@@ -357,13 +427,6 @@ static bool comptime_type_condition(VParser *p, VToken subject) {
     } else if (binding && binding->method) {
         expect(p, '.', "'.' before compile-time method property");
         VToken member = expect(p, V_NAME, "a compile-time method property");
-        if (cf_str_eq(member.text, CF_STR_LIT("name"))) {
-            bool equal = take(p, V_EQ);
-            if (!equal) expect(p, V_NE, "'==' or '!=' after method name");
-            VToken text = expect(p, V_STRING, "a method name");
-            uint32_t offset = store_v_literal(text);
-            return equal == cf_str_eq(binding->method->name, cf_str_cstr(g_cf.str_pool + offset));
-        }
         if (!cf_str_eq(member.text, CF_STR_LIT("return_type")))
             cf_die(member.line, "V: unsupported compile-time method property '%.*s'", CF_STR_FMT(member.text));
         type = binding->method->result;
@@ -371,7 +434,8 @@ static bool comptime_type_condition(VParser *p, VToken subject) {
         expect(p, '.', "'.' before compile-time field property");
         VToken member = expect(p, V_NAME, "a compile-time field property");
         int flag = comptime_field_flag(field, member.text);
-        if (flag >= 0) return flag;
+        if (flag >= 0)
+            return comptime_scalar_condition(p, (VStaticValue){.type = VT_BOOL, .value.integer = flag});
         type = comptime_type_property(field->type, member);
     } else {
         type = comptime_subject_type(p, subject);
@@ -443,9 +507,45 @@ static VValue comptime_default(VParser *p, bool allocate, int at) {
     return storage;
 }
 
-static bool comptime_match(VParser *p, VJoin *join) {
+static bool comptime_branch(VParser *p, VJoin *join, bool file_scope) {
+    if (!file_scope) return block(p, join);
+    expect(p, '{', "'{' before declarations");
+    register_declarations(p);
+    expect(p, '}', "'}' after declarations");
+    return false;
+}
+
+static bool comptime_scalar_start(VParser *p) {
+    if (kind(p) != V_NAME)
+        return comptime_string_token(kind(p)) || kind(p) == V_CT_DEFINE ||
+               kind(p) == V_STRING || kind(p) == V_RAWSTRING || kind(p) == V_INTEGER ||
+               kind(p) == V_FLOAT || kind(p) == V_TRUE || kind(p) == V_FALSE || kind(p) == '-';
+    if (find_comptime_binding(p, token(p).text)) {
+        VLexer member = p->lex;
+        v_advance(&member);
+        if (member.token.kind != '.') return false;
+        v_advance(&member);
+        return cf_str_eq(member.token.text, CF_STR_LIT("name"));
+    }
+    if (peek(p) == '.') return false;
+    return (p->core && find_local(p, token(p).text) >= 0) || find_constant(current_module(p), token(p).text);
+}
+
+static bool comptime_match(VParser *p, VJoin *join, bool file_scope) {
     enter(p);
-    VType subject = comptime_match_subject(p);
+    VToken start = token(p);
+    VType subject = VT_VOID;
+    VStaticValue scalar = {0};
+    bool group_subject = start.kind == '$' || start.kind == V_CT_STRUCT;
+    if (group_subject) v_advance(&p->lex);
+    else if (comptime_scalar_start(p)) {
+        int local = start.kind == V_NAME && p->core ? find_local(p, start.text) : -1;
+        if (local >= 0) {
+            subject = p->locals[local].type;
+            if (p->locals[local].literal_path || p->locals[local].constant_index) scalar = comptime_scalar(p);
+            else v_advance(&p->lex);
+        } else scalar = comptime_scalar(p);
+    } else subject = comptime_match_subject(p);
     expect(p, '{', "'{' before compile-time match arms");
     bool chosen = false, terminates = false;
     while (kind(p) && kind(p) != '}') {
@@ -453,7 +553,13 @@ static bool comptime_match(VParser *p, VJoin *join) {
         bool matches = otherwise;
         if (!otherwise) {
             do {
-                if (kind(p) == '$' || kind(p) == V_CT_STRUCT) {
+                if (group_subject) {
+                    matches |= comptime_type_group(comptime_match_subject(p), start);
+                } else if (scalar.type && comptime_scalar_start(p)) {
+                    VStaticValue pattern = comptime_scalar(p);
+                    VToken eq = {.kind = V_EQ, .line = start.line};
+                    matches |= compare_static_values(scalar, pattern, eq).value.integer != 0;
+                } else if (kind(p) == '$' || kind(p) == V_CT_STRUCT) {
                     VToken group = token(p);
                     v_advance(&p->lex);
                     matches |= comptime_type_group(subject, group);
@@ -466,7 +572,7 @@ static bool comptime_match(VParser *p, VJoin *join) {
         if (kind(p) != '{') cf_die(line(p), "V: expected a compile-time match arm body");
         if (matches && !chosen) {
             chosen = true;
-            terminates = block(p, join);
+            terminates = comptime_branch(p, join, file_scope);
         } else {
             skip_block(&p->lex);
         }

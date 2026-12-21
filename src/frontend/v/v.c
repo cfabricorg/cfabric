@@ -114,7 +114,7 @@ typedef struct {
     int previous;
     unsigned block_depth;
     VType type;
-    uint32_t string_offset, scalar_offset, literal_path;
+    uint32_t string_offset, scalar_offset, literal_path, constant_index;
     CfStr numeric_spelling;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner, aggregate_slot;
     bool implicit, initializer_index, shared, mutable, element_ref, iteration_ref, borrowed_array, array_binding, addressable_record;
@@ -2216,9 +2216,17 @@ static void bind_value(VParser *p, VToken name, bool mutable, VValue value, bool
     uint16_t index = bind_local(p, name, value.type, mutable, iteration);
     p->locals[index].numeric_spelling = value.numeric_spelling;
     p->locals[index].local_method = value.local_method;
+    if (!mutable && !iteration && (integer_width(value.type) || value.type == VT_BOOL)) {
+        const Node *node = &g_cf.nodes[value.wire];
+        if (node->op == OP_CONST) p->locals[index].constant_index = node->imm + 1;
+        else if (node->op == OP_FFLOP_RD && node->imm < index && p->locals[node->imm].type == value.type)
+            p->locals[index].constant_index = p->locals[node->imm].constant_index;
+    }
     if (underlying(value.type) == VT_STRING) {
         if (!mutable && g_cf.nodes[value.wire].op == OP_STR_ADDR)
             p->locals[index].literal_path = g_cf.nodes[value.wire].imm + 1;
+        else if (!mutable && value.string_binding && value.string_binding != V_STRING_MEMBER)
+            p->locals[index].literal_path = p->locals[value.string_binding - 1].literal_path;
         init_string_local(p, index, value);
         return;
     }
@@ -3130,7 +3138,7 @@ static VToken field_selector(VParser *p, const char *what, const VField **declar
 static bool if_control(VParser *p, VJoin *join);
 static bool match_control(VParser *p, VJoin *join);
 static bool comptime_control(VParser *p, VJoin *join, bool file_scope);
-static bool comptime_match(VParser *p, VJoin *join);
+static bool comptime_match(VParser *p, VJoin *join, bool file_scope);
 static bool assignment_start(const VParser *p);
 static bool statement(VParser *p);
 static void register_declarations(VParser *p);
@@ -7037,6 +7045,26 @@ static void emit_defers(VParser *p, unsigned first);
 #include "shared_lowering.inc"
 #include "template_lowering.inc"
 
+static bool comptime_string_token(int k) {
+    return k == V_CT_MOD || k == V_CT_OS || k == V_CT_CC || k == V_CT_BACKEND || k == V_CT_FN;
+}
+
+static CfStr comptime_string(VParser *p, VToken tok) {
+    switch (tok.kind) {
+    case V_CT_MOD: {
+        CfStr module = p->program->modules[current_module(p)].name;
+        return module.len ? module : CF_STR_LIT("main");
+    }
+    case V_CT_OS: return cf_str_cstr(v_target_platform());
+    case V_CT_CC: return CF_STR_LIT(V_HOST_CC);
+    case V_CT_BACKEND: return CF_STR_LIT("native");
+    case V_CT_FN:
+        if (p->core && !p->in_constant) return functions[p->core - g_cf.cores].name;
+        return CF_STR_LIT("");
+    default: cf_die(tok.line, "V: expected a compile-time string");
+    }
+}
+
 static VValue operand(VParser *p) {
     if (lock_start(p)) {
         VJoin join = {.slot = WIRE_NONE};
@@ -7148,13 +7176,15 @@ static VValue operand(VParser *p) {
     if (take(p, V_INTERPOLATED_STRING)) return interpolate_string(p, tok);
     if (take(p, V_CT_FILE) || take(p, V_CT_DIR) || take(p, V_CT_LINE))
         return literal(p, v_location_literal(&p->program->files[p->file], tok));
-    if (take(p, V_CT_CC)) return string_constant(p, V_HOST_CC);
-    if (take(p, V_CT_BACKEND)) return string_constant(p, "native");
+    if (comptime_string_token(tok.kind)) {
+        v_advance(&p->lex);
+        return literal(p, v_store_string_text(comptime_string(p, tok), tok.line));
+    }
     if (take(p, V_CT_VMOD_FILE)) return literal(p, v_manifest_literal(p->program, p->file, tok.line));
     if (take(p, V_CT_VMODROOT)) return literal(p, vmodroot_literal(p));
     if (take(p, V_CT_VEXEROOT)) return literal(p, vexeroot_literal(p, tok.line));
     if (take(p, V_CT_VEXE)) return literal(p, vexe_literal(p, tok.line));
-    if (take(p, V_CT_FN) || take(p, V_CT_METHOD) || take(p, V_CT_OWNER) ||
+    if (take(p, V_CT_METHOD) || take(p, V_CT_OWNER) ||
         take(p, V_CT_LOCATION) || take(p, V_CT_FILE_LINE)) {
         const VFunction *function = p->core && !p->in_constant ? &functions[p->core - g_cf.cores] : NULL;
         CfStr name = function && function->name.len ? function->name : CF_STR_LIT("");
@@ -7216,7 +7246,7 @@ static VValue operand(VParser *p) {
         if (tok.kind == V_IF) terminates = if_control(p, &join);
         else if (tok.kind == V_MATCH) terminates = match_control(p, &join);
         else if (tok.kind == V_CT_IF) terminates = comptime_control(p, &join, false);
-        else if (tok.kind == V_CT_MATCH) terminates = comptime_match(p, &join);
+        else if (tok.kind == V_CT_MATCH) terminates = comptime_match(p, &join, false);
         else {
             bool old_unsafe = p->unsafe;
             p->unsafe = true;
@@ -12815,6 +12845,18 @@ static bool comptime_flag(VParser *p, VToken name) {
         cf_str_eq(flag, CF_STR_LIT("debug")))
         return v_has_define(flag);
     if (cf_str_eq(flag, CF_STR_LIT("native"))) return true;
+    if (cf_str_eq(flag, CF_STR_LIT("glibc"))) {
+#ifdef __GLIBC__
+        return !strcmp(platform, "linux");
+#else
+        return false;
+#endif
+    }
+    if (cf_str_eq(flag, CF_STR_LIT("sparc64"))) return false;
+    if (cf_str_eq(flag, CF_STR_LIT("arm32"))) return g_cf.target_arch == ARCH_ARM32;
+    if (cf_str_eq(flag, CF_STR_LIT("rv32"))) return g_cf.target_arch == ARCH_RV32;
+    if (cf_str_eq(flag, CF_STR_LIT("rv64"))) return g_cf.target_arch == ARCH_RV64;
+    if (cf_str_eq(flag, CF_STR_LIT("s390x"))) return g_cf.target_arch == ARCH_S390X;
     if (cf_str_eq(flag, CF_STR_LIT("js")) || cf_str_eq(flag, CF_STR_LIT("js_node")) ||
         cf_str_eq(flag, CF_STR_LIT("js_browser")) || cf_str_eq(flag, CF_STR_LIT("js_freestanding"))) return false;
     if (cf_str_eq(flag, CF_STR_LIT("cross")))
@@ -12823,8 +12865,8 @@ static bool comptime_flag(VParser *p, VToken name) {
         cf_str_eq(flag, CF_STR_LIT("vgc")) || cf_str_eq(flag, CF_STR_LIT("prealloc")) ||
         cf_str_eq(flag, CF_STR_LIT("autofree")) || cf_str_eq(flag, CF_STR_LIT("no_bounds_checking")) ||
         cf_str_eq(flag, CF_STR_LIT("freestanding")) || cf_str_eq(flag, CF_STR_LIT("syscalls")) ||
-        cf_str_eq(flag, CF_STR_LIT("mingw")) || cf_str_eq(flag, CF_STR_LIT("rv64")) ||
-        cf_str_eq(flag, CF_STR_LIT("ppc64le")) || cf_str_eq(flag, CF_STR_LIT("s390x")) ||
+        cf_str_eq(flag, CF_STR_LIT("mingw")) || cf_str_eq(flag, CF_STR_LIT("mips64le")) ||
+        cf_str_eq(flag, CF_STR_LIT("ppc64le")) || cf_str_eq(flag, CF_STR_LIT("loongarch64")) ||
         cf_str_eq(flag, CF_STR_LIT("tinyc")) || cf_str_eq(flag, CF_STR_LIT("msvc")) ||
         cf_str_eq(flag, CF_STR_LIT("clang")) || cf_str_eq(flag, CF_STR_LIT("gcc")) ||
         cf_str_eq(flag, CF_STR_LIT("i386")) || cf_str_eq(flag, CF_STR_LIT("wasm32"))) return false;
@@ -12998,12 +13040,10 @@ static bool comptime_condition(VParser *p, int min_prec) {
     } else if (kind(p) == V_NAME && peek(p) == '(' && cf_str_eq(token(p).text, CF_STR_LIT("sizeof"))) {
         VStaticValue size = parse_static_expression(p, CF_STR_LIT("sizeof condition"), precedence(V_AND) + 1);
         value = comptime_integer_comparison(p, size);
-    } else if (take(p, V_CT_BACKEND)) {
-        bool equal = take(p, V_EQ);
-        if (!equal) expect(p, V_NE, "'==' or '!=' after @BACKEND");
-        VToken text = expect(p, V_STRING, "a backend name");
-        uint32_t offset = store_v_literal(text);
-        value = equal == !strcmp(g_cf.str_pool + offset, "native");
+    } else if (comptime_string_token(kind(p)) || kind(p) == V_CT_DEFINE ||
+               kind(p) == V_INTEGER || kind(p) == V_STRING ||
+               (kind(p) == V_NAME && static_comparison(peek(p)))) {
+        value = comptime_scalar_condition(p, comptime_scalar(p));
     } else if (take(p, V_CT_PKGCONFIG)) {
         expect(p, '(', "'(' after $pkgconfig");
         VToken query = expect(p, V_STRING, "a pkg-config query string");
@@ -13037,13 +13077,7 @@ static bool comptime_control(VParser *p, VJoin *join, bool file_scope) {
         if (kind(p) != '{') cf_die(line(p), "V: expected a compile-time branch body");
         if (!chosen && enabled) {
             chosen = true;
-            if (file_scope) {
-                v_advance(&p->lex);
-                register_declarations(p);
-                expect(p, '}', "'}' after declarations");
-            } else {
-                terminates = block(p, join);
-            }
+            terminates = comptime_branch(p, join, file_scope);
         } else {
             skip_block(&p->lex);
         }
@@ -13522,7 +13556,7 @@ static bool statement(VParser *p) {
     if (take(p, V_IF)) return if_control(p, NULL);
     if (take(p, V_MATCH)) return match_control(p, NULL);
     if (take(p, V_CT_IF)) return comptime_control(p, NULL, false);
-    if (take(p, V_CT_MATCH)) return comptime_match(p, NULL);
+    if (take(p, V_CT_MATCH)) return comptime_match(p, NULL, false);
     if (take(p, V_CT_FOR)) return comptime_field_loop(p);
     if (take(p, V_FOR)) return emit_for(p, (CfStr){0});
     if (take(p, V_BREAK) || take(p, V_CONTINUE)) {

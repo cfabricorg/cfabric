@@ -4577,6 +4577,51 @@ fn main() {
         run(exe)
 
 
+def test_v_comptime_values():
+    source = """
+$match @MOD {
+    'main' { const active = true }
+    $else { const active = false }
+}
+const target = @OS
+const answer = 42
+struct Label { title string }
+fn main() {
+    assert active
+    assert target == @OS
+    $if @FN != 'main' || $d('disabled', false) { missing() }
+    $if c_std == 'gnu11' { assert true } $else { missing() }
+    value := answer
+    alias := value
+    $if alias >= 42 && alias != 43 { assert true } $else { missing() }
+    label := 'title'
+    other := label
+    choice := $match other {
+        'other' { missing() }
+        'name', 'title' { 1 }
+        $else { 0 }
+    }
+    assert choice == 1
+    $match 42 {
+        alias { assert true }
+        value { missing() }
+    }
+    obj := Label{'ok'}
+    text := obj.title
+    assert text == 'ok'
+    $for field in Label.fields {
+        $if field.name == label && field.is_array == false {
+            $match field.name {
+                'title' { assert obj.$(field.name) == 'ok' }
+                $else { missing() }
+            }
+        } $else { missing() }
+    }
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+
+
 def test_v_reflected_arguments():
     source = """
 struct Options {
@@ -6296,6 +6341,7 @@ def main():
     test_module_initializers()
     test_v_binary_strings_and_defaults()
     test_v_recursive_collections_and_spawn()
+    test_v_comptime_values()
     test_v_reflected_arguments()
     test_constant_initialization()
     test_program_arguments()

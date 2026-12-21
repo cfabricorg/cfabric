@@ -1040,6 +1040,7 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     case V_RUNE: return (VNumericOperand){.type = VT_RUNE};
     case V_CSTRING: return (VNumericOperand){.type = VT_C_STRING};
     case V_CT_FILE: case V_CT_DIR: case V_CT_LINE: case V_CT_CC:
+    case V_CT_MOD: case V_CT_OS: case V_CT_BACKEND: case V_CT_FN: case V_CT_METHOD:
     case V_CT_FILE_LINE: case V_CT_LOCATION: case V_CT_OWNER:
     case V_STRING: case V_INTERPOLATED_STRING: case V_RAWSTRING:
         return (VNumericOperand){.type = path_value_type(p, VT_STRING, argument, true)};
@@ -1744,6 +1745,10 @@ static void register_declarations(VParser *p) {
     while (kind(p) && kind(p) != '}') {
         if (kind(p) == V_IMPORT) {
             v_skip_imports(&p->lex);
+            continue;
+        }
+        if (take(p, V_CT_MATCH)) {
+            comptime_match(p, NULL, true);
             continue;
         }
         if (take(p, V_CT_IF)) {
