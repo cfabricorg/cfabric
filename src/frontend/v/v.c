@@ -7458,29 +7458,8 @@ static VValue clamp_slice_bound(VParser *p, VValue bound, VValue length) {
 
 static VValue copy_array_storage(VParser *p, VValue source, VValue length, VValue capacity, VValue owner);
 
-static void propagate_bounds(VParser *p, VValue present, int at, const char *message);
-
-static VValue slice_collection(VParser *p, VValue array, VValue start, bool gated, int at) {
-    VValue length = collection_length(p, array, at);
-    bool to_end = kind(p) == ']';
-    VValue end = to_end ? length : collection_bound(p, expression(p, 1), at);
-    expect(p, ']', "']' after slice bounds");
-    bool propagate = !gated && !p->lex.newline_before && take(p, '!');
-    if (gated) {
-        start = clamp_slice_bound(p, start, length);
-        if (!to_end) {
-            end = clamp_slice_bound(p, end, length);
-            VValue reversed = compare(p, CC_LT, end, start);
-            end.wire = emit(p, OP_MUX, FLAG_PURE, 0, start.wire, end.wire, reversed.wire, 0);
-        }
-    } else {
-        uint16_t nonnegative = compare(p, CC_GE, start, constant(p, VT_INT, 0)).wire;
-        uint16_t ordered = compare(p, CC_LE, start, end).wire;
-        uint16_t in_range = compare(p, CC_LE, end, length).wire;
-        VValue valid = {.type = VT_BOOL, .wire = op(p, OP_AND, nonnegative, op(p, OP_AND, ordered, in_range))};
-        if (propagate) propagate_bounds(p, valid, at, "slice out of range");
-        else guard_or_panic(p, valid.wire, "slice out of range");
-    }
+static VValue slice_value(VParser *p, VValue array, VValue start, VValue end, VValue length,
+                          bool to_end, bool copy_fixed, int at) {
     if (underlying(array.type) == VT_STRING) return slice_string(p, array, start, end, length, to_end, at);
     VType element = array_of(array.type).element;
     VValue relative = {.type = VT_USIZE, .wire = op(p, OP_MUL, start.wire,
@@ -7490,7 +7469,7 @@ static VValue slice_collection(VParser *p, VValue array, VValue start, bool gate
     VType type = array_of(array.type).length ? array_tag(element, 0, at) : array.type;
     VValue result = stack_value(p, type, reserve_stack(p, V_ARRAY_HEADER, 8));
     VValue size = int_op(p, OP_SUB, end, start);
-    if (array.fixed_slice || (propagate && array_of(array.type).length)) {
+    if (array.fixed_slice || (copy_fixed && array_of(array.type).length)) {
         /* Propagated fixed slices and resliced views own their elements. */
         init_array_capacity(p, result, data, size, size, offset, constant(p, array_flags_type, 0));
         result = copy_array_storage(p, result, size, size, p->array_scope);
@@ -7519,6 +7498,37 @@ static VValue slice_collection(VParser *p, VValue array, VValue start, bool gate
         p->array_scope_used = true;
     }
     return result;
+}
+
+static VValue slice_fallback(VParser *p, VValue value, uint32_t missing, int at);
+static void propagate_bounds(VParser *p, VValue present, int at, const char *message);
+
+static VValue slice_collection(VParser *p, VValue array, VValue start, bool gated, int at) {
+    VValue length = collection_length(p, array, at);
+    bool to_end = kind(p) == ']';
+    VValue end = to_end ? length : collection_bound(p, expression(p, 1), at);
+    expect(p, ']', "']' after slice bounds");
+    bool propagate = !gated && !p->lex.newline_before && take(p, '!');
+    bool fallback = !gated && !propagate && take(p, V_OR_BLOCK);
+    uint32_t missing = fallback ? label(p) : 0;
+    if (gated) {
+        start = clamp_slice_bound(p, start, length);
+        if (!to_end) {
+            end = clamp_slice_bound(p, end, length);
+            VValue reversed = compare(p, CC_LT, end, start);
+            end.wire = emit(p, OP_MUX, FLAG_PURE, 0, start.wire, end.wire, reversed.wire, 0);
+        }
+    } else {
+        uint16_t nonnegative = compare(p, CC_GE, start, constant(p, VT_INT, 0)).wire;
+        uint16_t ordered = compare(p, CC_LE, start, end).wire;
+        uint16_t in_range = compare(p, CC_LE, end, length).wire;
+        VValue valid = {.type = VT_BOOL, .wire = op(p, OP_AND, nonnegative, op(p, OP_AND, ordered, in_range))};
+        if (fallback) branch(p, OP_BRZ, valid.wire, missing);
+        else if (propagate) propagate_bounds(p, valid, at, "slice out of range");
+        else guard_or_panic(p, valid.wire, "slice out of range");
+    }
+    VValue value = slice_value(p, array, start, end, length, to_end, propagate || fallback, at);
+    return fallback ? slice_fallback(p, value, missing, at) : value;
 }
 
 static VValue subscript_expression(VParser *p, int at) {
@@ -8539,6 +8549,21 @@ static VValue sum_type_id(VParser *p, VValue value) {
 
 static bool discard_fallback_value(const VParser *p) {
     return p->depth == p->discard_expression_depth && kind(p) == '{' && terminal_fallback(p->lex);
+}
+
+static VValue slice_fallback(VParser *p, VValue value, uint32_t missing, int at) {
+    bool discard = discard_fallback_value(p);
+    VJoin join = fallback_join(p, value.type, discard);
+    if (!discard) store_join_value(p, &join, value, at);
+    uint32_t done = label(p);
+    jump(p, done);
+    mark(p, missing);
+    int locals = p->local;
+    bind_error(p, message_error(p, string_constant(p, "slice out of range"), constant(p, VT_INT, 0), at));
+    block(p, &join);
+    p->local = locals;
+    mark(p, done);
+    return discard ? (VValue){.type = VT_VOID, .wire = WIRE_NONE} : join_value(p, join);
 }
 
 static VField mutable_field(VParser *p, VValue *base, VToken member);

@@ -2637,6 +2637,9 @@ fn main() {
     rows[0][0] = 7
     assert matrix[1][0] == 3
     assert (slice_prefix(4) or { [-1] }) == [-1]
+    assert (source[1..3] or { panic(err) }) == [10, 3]
+    assert (source[2..1] or { [-1] }) == [-1]
+    assert ('abc'[..4] or { 'missing' }) == 'missing'
     mut numbers := [1, 2]
     addresses := numbers.map(&it)
     numbers[0] = 9
