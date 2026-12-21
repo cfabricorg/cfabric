@@ -214,6 +214,11 @@ UPSTREAM = {
     "sumtypes/sumtype_equality_test.v": "",
     "sumtypes/sum_type_reference_alias_variant_test.v": "",
     "sumtypes/sumtype_with_alias_fntype_fn_call_test.v": "1\nNone fn\nyes fn: fn (int) int\n",
+    "tmpl_html_alias_test.v": "",
+    "tmpl_html_directive_test.v": "",
+    "tmpl_html_directive_typed_test.v": "",
+    "tmpl_html_params_test.v": "",
+    "tmpl_literal_dollar_test.v": "",
     "value_branch_negative_float_operand_test.v": "",
 }
 

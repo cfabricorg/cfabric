@@ -146,6 +146,7 @@ typedef struct VComptimeFrame VComptimeFrame;
 
 typedef struct {
     VLexer lex;
+    const char *html_source;
     IPCore *core;
     VProgram *program;
     CfPkgConfig *packages;
@@ -6772,7 +6773,7 @@ static VValue operand(VParser *p) {
         VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
         return anonymous_literal(p, tok, expected);
     }
-    if (take(p, V_CT_TEMPLATE) || take(p, V_CT_EMBED)) return file_directive(p, tok);
+    if (take(p, V_CT_TEMPLATE) || take(p, V_CT_HTML) || take(p, V_CT_EMBED)) return file_directive(p, tok);
     if (take(p, V_SPAWN)) return spawn_call(p, tok.line, false);
     if (tok.kind == '?') {
         VType type = parse_type(p);
