@@ -1,5 +1,96 @@
 # Reference V compatibility notes
 
+## Compile-time comparisons and reflection on V `324d49a5c9`
+
+I built V 0.5.3 from this revision on macOS ARM64, including its ARM64
+backend with `-compile-backend arm64`. Both backends give the same result
+for each example below. Run each as `main.v` with these commands.
+
+```sh
+v -gc none -cc clang run main.v
+v -gc none -b arm64 run main.v
+cfabric main.v
+```
+
+### A compile-time comparison rejects equality at the lower bound
+
+V prints `true`, `no`, and `equal`. The middle line disagrees with both
+the ordinary comparison and the compile-time equality check. CFabric
+prints `true`, `yes`, and `equal`.
+
+```v
+fn main() {
+	x := 42
+	println(x >= 42)
+	$if x >= 42 {
+		println('yes')
+	} $else {
+		println('no')
+	}
+	$if x == 42 {
+		println('equal')
+	}
+}
+```
+
+### A nested field loses its type in a generic condition
+
+V prints `int` and then `other` for the same field. CFabric prints
+`int` twice. This extends the direct field checks in
+`vlib/v/tests/var_type_is_checking_test.v` by one selector.
+
+```v
+struct Item {
+	code int
+}
+
+struct Row {
+	item Item
+}
+
+fn inspect[T](row T) {
+	println(typeof(row.item.code).name)
+	$if row.item.code is int {
+		println('int')
+	} $else {
+		println('other')
+	}
+}
+
+fn main() {
+	inspect(Row{})
+}
+```
+
+### Iterating over a reflected sum field fails for a concrete struct
+
+V rejects `field.typ.variants` with `field is not Sum type to use with .variants`.
+The only field is a sum type, and the loop is guarded by a sum type check.
+CFabric prints `int`, `string`, and `2`. The related case in
+`vlib/v/tests/comptime/comptime_smartcast_test.v` iterates over a generic
+type parameter's fields.
+
+```v
+type Choice = int | string
+
+struct Example {
+	choice Choice
+}
+
+fn main() {
+	mut n := 0
+	$for field in Example.fields {
+		$if field.typ is $sumtype {
+			$for variant in field.typ.variants {
+				println(variant.name)
+				n++
+			}
+		}
+	}
+	println(n)
+}
+```
+
 ## Mutable options, error payloads and numeric aliases on V `ddfe518035`
 
 I built V 0.5.3 from the same checkout as the tests on macOS ARM64.
