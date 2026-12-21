@@ -283,7 +283,11 @@ static VValue ensure_array_capacity(VParser *p, VValue array, VToken method) {
 static VValue array_method_item(VParser *p, VType element, int at) {
     if (record_type(element) && word_token(token(p)) && peek(p) == ':')
         return record_init(p, record_of(element), ')', at);
-    return array_growth_argument(p, element, at);
+    VValue item = array_growth_argument(p, element, at);
+    if (array_type(item.type) && array_of(item.type).length &&
+        underlying(array_of(item.type).element) == underlying(element))
+        item.type = array_tag(element, 0, at);
+    return item;
 }
 
 static VValue insert_array_elements(VParser *p, VValue array, int at) {

@@ -103,7 +103,7 @@ typedef struct {
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
+    bool fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
 
 typedef struct {
@@ -413,7 +413,7 @@ static CF_VEC(VLiteralField) literal_fields;
 static CF_VEC(VGenericRecord) generic_records;
 typedef struct {
     CfStr name;
-    bool field, explicit_address, direct;
+    bool field, explicit_address, direct, mutable_capture;
 } VAddressedName;
 
 static CF_VEC(VAddressedName) addressed_names;
@@ -2095,12 +2095,13 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
     } else if (mutable && array_type(value.type) && !array_of(value.type).length) {
         VValue binding = stack_value(p, value.type, reserve_stack(p, V_ARRAY_HEADER, 8));
         store_array_binding(p, binding, value, p->array_scope);
+        if (value.fresh_array) store_field(p, binding, &array_field_writer, binding);
         p->locals[index].array_binding = true;
         p->array_scope_used = true;
         value = binding;
     } else if (array_type(value.type)) {
         VArrayType array = array_of(value.type);
-        if (array.length && addressed && addressed->explicit_address && has_runtime()) {
+        if (array.length && addressed && (addressed->explicit_address || addressed->mutable_capture) && has_runtime()) {
             value = transfer_array_value(p, value, application_allocations(p, name.line));
             p->locals[index].stable_record = true;
         } else {
@@ -3870,6 +3871,7 @@ static VValue sized_array_literal(VParser *p, VType type) {
     VValue array = allocate_array(p, type, length, capacity, p->array_scope);
     p->array_scope_used = true;
     if (initialize) fill_array(p, array, (VValue){0}, element);
+    array.fresh_array = true;
     return array;
 }
 
@@ -5676,7 +5678,11 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         int next = peek(p);
         bool short_record = argument.kind == '&' && !mutable && short_record_borrow(p, function, i, 0);
         VValue value = call_argument(p, type, short_record);
-        if (reference && underlying(value.type) == VT_STRING) {
+        VType target = array_pointer_target(type), source = array_pointer_target(value.type);
+        if (!mutable && target && source && !array_of(target).length && array_of(source).length &&
+            underlying(array_of(target).element) == underlying(array_of(source).element)) {
+            value.type = type;
+        } else if (reference && underlying(value.type) == VT_STRING) {
             bool single = next == ',' || next == ')';
             if (argument.kind == V_STRING && single)
                 cf_die(at, "V: a string literal cannot be passed by reference");
@@ -7221,7 +7227,7 @@ static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
                           &(VField){.type = scalar});
     VType target = array_pointer_target(collection.type);
     if (target) {
-        if (!p->unsafe) cf_die(at, "V: indexing an array pointer requires unsafe");
+        guard_or_panic(p, collection.wire, "nil array reference");
         collection.type = target;
     }
     VType map = map_pointer_target(collection.type);
@@ -10236,7 +10242,6 @@ static bool map_update_operator(int kind) {
 }
 
 static void assign_indexed_array_reference(VParser *p, VValue array, VLexer rhs, VToken oper) {
-    if (!p->unsafe) cf_die(oper.line, "V: indexing an array pointer requires unsafe");
     if (oper.kind == V_SHL) cf_die(oper.line, "V: use a mutable array for indexed append");
     guard_or_panic(p, array.wire, "cannot dereference a nil array reference");
     array.type = array_pointer_target(array.type);
@@ -10270,6 +10275,13 @@ static void assign_indexed_array_reference(VParser *p, VValue array, VLexer rhs,
         value = updated_value(p, load_field(p, address, &field), value, arith_op(oper.kind), oper.line);
     }
     store_field(p, address, &field, value);
+}
+
+static void append_array_reference(VParser *p, VValue array, int at) {
+    guard_or_panic(p, array.wire, "nil array reference");
+    array.type = array_pointer_target(array.type);
+    VValue item = array_append_item(p, array.type, at);
+    extend_array_binding(p, array, item, array_binding_owner(p, array), false, at);
 }
 
 static bool parenthesized_index_update(VParser *p, bool lower) {
@@ -10325,7 +10337,8 @@ static bool parenthesized_index_update(VParser *p, bool lower) {
         store_field(p, address, &field, next);
         return true;
     }
-    if (after.token.kind != '[' || !assignment_path(&after)) return false;
+    bool append = after.token.kind == V_SHL;
+    if (!append && (after.token.kind != '[' || !assignment_path(&after))) return false;
     VToken oper = after.token;
     if (!map_update_operator(oper.kind)) return false;
     if (!lower) return true;
@@ -10334,6 +10347,12 @@ static bool parenthesized_index_update(VParser *p, bool lower) {
     VValue reference = expression(p, 1);
     expect(p, ')', "')' after collection reference");
     v_advance(&after);
+    if (append) {
+        if (!array_pointer_target(reference.type)) cf_die(oper.line, "V: append requires an array reference");
+        p->lex = after;
+        append_array_reference(p, reference, oper.line);
+        return true;
+    }
     VType type = map_pointer_target(reference.type);
     if (type) assign_indexed_map(p, mutable_map_reference(p, reference, type), after, oper, arith_op(oper.kind));
     else if (array_pointer_target(reference.type)) assign_indexed_array_reference(p, reference, after, oper);
@@ -10647,12 +10666,8 @@ static void append_array_statement(VParser *p) {
     VType type = local ? local->type : global->type;
     VType target = array_pointer_target(type);
     if (target) {
-        if (array_of(target).length) cf_die(name.line, "V: cannot append to a fixed array");
         VValue array = local ? local_value(p, index) : global_value(p, global);
-        guard_or_panic(p, array.wire, "nil array reference");
-        array.type = target;
-        VValue item = array_growth_argument(p, array_of(target).element, name.line);
-        extend_array_binding(p, array, item, array_binding_owner(p, array), false, name.line);
+        append_array_reference(p, array, name.line);
         return;
     }
     if (array_of(type).length) cf_die(name.line, "V: cannot append to a fixed array");
@@ -14143,6 +14158,7 @@ static bool borrows_method_receiver(VLexer path) {
 
 static unsigned inspect_function_body(VLexer lex, const char *expression_end) {
     unsigned depth = 0, count = 0;
+    const char *captures_end = NULL;
     addressed_names.count = 0;
     do {
         if (lex.token.kind == '{') depth++;
@@ -14152,6 +14168,11 @@ static unsigned inspect_function_body(VLexer lex, const char *expression_end) {
         bool address = lex.token.kind == '&', mut_argument = lex.token.kind == V_MUT;
         v_advance(&lex);
         if (defer && lex.token.kind == '(') count++;
+        if (previous.kind == V_FN && lex.token.kind == '[') {
+            VLexer end = lex;
+            if (v_skip_group(&end, '[')) captures_end = end.token.text.ptr;
+        }
+        bool capture = mut_argument && captures_end && previous.text.ptr < captures_end;
         bool receiver = previous.kind == V_NAME && borrows_method_receiver(lex);
         if (receiver || address || (mut_argument && lex.token.kind == V_NAME)) {
             VLexer after = lex;
@@ -14168,12 +14189,13 @@ static unsigned inspect_function_body(VLexer lex, const char *expression_end) {
                 if (!field && lex.token.kind == '(') continue;
             } else if (!receiver) {
                 v_advance(&after);
-                if (after.token.kind != ')' && after.token.kind != ',') continue;
+                if (!capture && after.token.kind != ')' && after.token.kind != ',') continue;
             }
             VAddressedName *known = addressed_name(name.text);
             if (known) {
                 known->field |= field;
                 known->explicit_address |= address;
+                known->mutable_capture |= capture;
                 known->direct |= direct;
                 continue;
             }
@@ -14182,7 +14204,7 @@ static unsigned inspect_function_body(VLexer lex, const char *expression_end) {
             if (!names) cf_die(lex.token.line, "V: cannot collect address-taken locals");
             addressed_names.data = names;
             names[addressed_names.count++] = (VAddressedName){.name = name.text, .field = field,
-                .explicit_address = address, .direct = direct};
+                .explicit_address = address, .direct = direct, .mutable_capture = capture};
         }
     } while (expression_end ? lex.token.text.ptr != expression_end && lex.token.kind : depth);
     return count;

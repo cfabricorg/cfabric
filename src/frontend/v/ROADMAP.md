@@ -389,7 +389,8 @@ parameter declared as `&T` requests pointer identity. A custom `==`
 method takes precedence. Cast both operands to `voidptr` to compare
 addresses directly.
 Named arrays can be borrowed method receivers. Array references such as
-`&[]u8` share the existing buffer and allow indexing in `unsafe` blocks.
+`&[]u8` share the existing buffer. Indexed reads check for nil and enforce
+array bounds without requiring an `unsafe` block.
 Taking the address of an already borrowed array uses its existing header
 for reference comparisons.
 An element of an array parameter can be borrowed with `&values[index]`.

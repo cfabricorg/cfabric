@@ -2494,8 +2494,10 @@ fn grow(mut a []i64) i64 {
 fn main() {
     mut a := []i64{cap: 1}
     a << 1
-    unsafe { (*base(mut a))[0] = grow(mut a) }
+    (*base(mut a))[0] = grow(mut a)
     assert a.len == 65 && a[0] == 42
+    (*base(mut a)) << 43
+    assert a.last() == 43
     items := [Item{1}, Item{2}]
     rows := [][]Named([items, []Item{}])
     assert rows[0].map(it.name()) == ['item1', 'item2']
@@ -2533,6 +2535,13 @@ fn main() {
     dynamic = fixed
     set_first(mut fixed)
     assert fixed == [9, 4]!
+    mut captured := [4, 5]!
+    change := fn [mut captured] () { captured[1] = 8 }
+    change()
+    mut inserted := [6]
+    inserted.insert(1, captured)
+    inserted.prepend(fixed)
+    assert inserted == [9, 4, 6, 4, 8]
     assert dynamic == [3, 4]
     dynamic << 5
     assert [2]int(dynamic) == [3, 4]!
@@ -2731,12 +2740,14 @@ fn main() {
     assert failed.returncode and "negative array length or capacity" in failed.stderr, failed
     failed = run(CFABRIC, "--lang=v", "-e", "fn main() { a := []int{cap: 2, init: 1} }", check=False)
     assert failed.returncode and "array init requires len" in failed.stderr, failed
+    read = "fn read(bytes &[]u8) u8 { return bytes[0] }\n"
+    run(CFABRIC, "--lang=v", "-e", read + "fn main() { bytes := [u8(42)]!\nassert read(&bytes) == 42 }")
     failed = run(
         CFABRIC, "--lang=v", "-e",
-        "fn read(bytes &[]u8) u8 { return bytes[0] }\nfn main() {}",
+        read + "fn main() { ptr := unsafe { &[]u8(voidptr(0)) }\nprintln(read(ptr)) }",
         check=False,
     )
-    assert failed.returncode and "indexing an array pointer requires unsafe" in failed.stderr, failed
+    assert failed.returncode and "nil array reference" in failed.stderr, failed
     failed = run(
         CFABRIC, "--lang=v", "-e",
         "fn main() { mut bytes := [u8(1)]\n_ = *bytes }",

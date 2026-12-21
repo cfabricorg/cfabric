@@ -89,6 +89,12 @@ static VValue capture_closure(VParser *p, const VFunction *function, VValue code
             store_field(p, context, &(VField){.type = VT_POINTER, .offset = capture->offset}, value);
             continue;
         }
+        /* Mutable fixed locals already have application-lifetime storage.
+         * Capture their descriptor so both scopes write the same elements. */
+        if (capture->mutable && array_type(value.type) && array_of(value.type).length && value.stable_record) {
+            store_field(p, context, capture, value);
+            continue;
+        }
         if (borrows_array(value.type)) {
             VValue owner = application_allocations(p, at);
             value = transfer_array_value(p, value, owner);
