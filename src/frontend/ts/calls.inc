@@ -448,10 +448,12 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
             if (!prefix && value.type == TS_TYPE_ANY &&
                 cf_str_eq(name.text, CF_STR_LIT("length")) &&
                 (expected == TY_F64 || expected == TS_TYPE_NUM_RHS)) {
-                bool borrowed = cancel_local_retain(p, &value, false);
+                bool borrowed = cancel_local_retain(p, &value, false) || borrow_global_read(p, &value);
+                TsElement element = take_element(p, &value);
                 TsValue obj = value;
                 value = typed_array_length(p, obj, name);
-                if (!borrowed) release_value(p, obj);
+                if (element.taken) release_element(p, element);
+                else if (!borrowed) release_value(p, obj);
                 continue;
             }
             if (!prefix && (value.type == TS_TYPE_STRING || value.type == TS_TYPE_CONCAT) &&
@@ -509,6 +511,12 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
         }
         bool borrowed = borrow_local_read(p, &object);
         if (!borrowed) borrowed = cancel_local_retain(p, &object, false);
+        /* Converting any other key can call its toString(). */
+        TsElement element = {0};
+        if (!borrowed && (key.type == TS_TYPE_STRING || key.type == TY_F64 || key.type == TS_TYPE_INT)) {
+            borrowed = borrow_global_read(p, &object);
+            if (!borrowed) element = take_element(p, &object);
+        }
         bool numeric_index = key.type == TY_F64 || key.type == TS_TYPE_INT;
         /* A typed array element read is already unboxed; keep it in a scalar
          * register through comparisons and arithmetic. */
@@ -520,7 +528,8 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
                    (p->lex.token.kind == ';' || p->lex.token.kind == '}')) {
             value = typed_number_get(p, object, key);
         } else value = get_property(p, object, key, access.line);
-        if (!borrowed) release_value(p, object);
+        if (element.taken) release_element(p, element);
+        else if (!borrowed) release_value(p, object);
     }
     if (prefix) ts_die(p->lex.token.line, "invalid update target");
     if (result != WIRE_NONE) {

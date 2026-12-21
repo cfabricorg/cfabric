@@ -192,6 +192,139 @@ static bool borrow_local_read(TsParser *p, TsValue *value) {
     return true;
 }
 
+static bool is_extern_call(uint32_t at, uint8_t count, CfStr name) {
+    const Node *n = &g_cf.nodes[at];
+    return !(n->flags & FLAG_DEAD) && n->op == OP_EXTERN_CALL && n->aux == count &&
+           cf_str_eq(cf_str_cstr(g_cf.externs[n->imm].name), name);
+}
+
+/* Nothing after node `first` can run user code, change the heap or read `wire`,
+ * so a read of borrowed data at `first` gives the same result when done now. */
+static bool quiet_since(uint32_t first, uint16_t wire) {
+    for (uint32_t k = first + 1; k < g_cf.node_count; k++) {
+        const Node *n = &g_cf.nodes[k];
+        if ((n->flags & FLAG_DEAD) || n->op == OP_NOP) continue;
+        if (n->in0 == wire || n->in1 == wire || n->in2 == wire) return false;
+        switch (n->op) {
+        case OP_EXTERN_CALL:
+            if (is_extern_call(k, 2, CF_STR_LIT("__cf_ts_remainder")) ||
+                is_extern_call(k, 3, CF_STR_LIT("__cf_ts_bitwise")) ||
+                is_extern_call(k, 2, CF_STR_LIT("pow"))) break;
+            return false;
+        case OP_CONST: case OP_STR_ADDR: case OP_GLOB_ADDR: case OP_MEM_LD: case OP_ARG:
+        case OP_FFLOP_RD: case OP_FFLOP_WR: case OP_LABEL: case OP_JMP: case OP_BRZ: case OP_BRNZ:
+        case OP_CMP: case OP_CMP_IMM: case OP_FCMP: case OP_LNOT:
+        case OP_ADD: case OP_SUB: case OP_MUL: case OP_UDIV: case OP_AND: case OP_OR: case OP_XOR:
+        case OP_SHL: case OP_LSR: case OP_ASR: case OP_SXTW: case OP_UXTW:
+        case OP_FADD: case OP_FSUB: case OP_FMUL: case OP_FDIV: case OP_FNEG: case OP_FABS: case OP_FFLOOR:
+        case OP_FTOI: case OP_FTOU: case OP_ITOF: case OP_UTOF: break;
+        default: return false;
+        }
+    }
+    return true;
+}
+
+static void kill_nodes(uint32_t first, uint32_t count) {
+    for (uint32_t k = first; k < first + count; k++) {
+        g_cf.nodes[k].op = OP_NOP;
+        g_cf.nodes[k].flags = FLAG_DEAD;
+    }
+}
+
+/* Read a module variable without retaining it: only quiet code ran since, and
+ * runtime property reads hold the receiver themselves around a getter. Keep
+ * the check for a constant that is not initialized yet. */
+static bool borrow_global_read(TsParser *p, TsValue *value) {
+    uint32_t w = value->wire;
+    if (value->type != TS_TYPE_ANY || w < p->core->start_node + 2 ||
+        !is_extern_call(w, 1, CF_STR_LIT("__cf_ts_any_retain")) || g_cf.nodes[w - 1].op != OP_ARG) return false;
+    uint16_t source = g_cf.nodes[w - 1].in0;
+    if (source != w - 2 || g_cf.nodes[source].op != OP_MEM_LD ||
+        g_cf.nodes[g_cf.nodes[source].in0].op != OP_GLOB_ADDR || !quiet_since(w, w)) return false;
+    kill_nodes(w - 1, 2);
+    value->wire = source;
+    uint32_t ready = label(p);
+    branch(p, OP_BRNZ, source, ready);
+    runtime_call(p, CF_STR_LIT("__cf_ts_any_retain"), TS_TYPE_ANY, value, 1);
+    branch(p, OP_LABEL, WIRE_NONE, ready);
+    return true;
+}
+
+/* An array element read in place. `owner` is a slot holding the value to
+ * release afterwards when the runtime had to produce it, else zero; `array` is
+ * the array itself when the expression owned it. */
+typedef struct {
+    bool taken;
+    uint16_t owner, array;
+} TsElement;
+
+/* When the last thing computed is a boxed array element, look at it inside the
+ * array instead of taking a reference. The caller must finish with the value
+ * before anything can change the array, and then call release_element(). */
+static TsElement take_element(TsParser *p, TsValue *value) {
+    TsElement element = {.array = WIRE_NONE};
+    uint32_t w = value->wire;
+    /* Each inline read uses two slots; leave room in very large functions. */
+    if (value->type != TS_TYPE_ANY || w == WIRE_NONE || w < p->core->start_node + 2 || w >= g_cf.node_count ||
+        p->core->num_locals + 64 > MAX_LOCALS ||
+        !is_extern_call(w, 2, CF_STR_LIT("__cf_ts_get_index")) ||
+        g_cf.nodes[w - 1].op != OP_ARG || g_cf.nodes[w - 2].op != OP_ARG) return element;
+    TsValue args[2] = {ts_value(TS_TYPE_ANY, g_cf.nodes[w - 2].in0), ts_value(TY_F64, g_cf.nodes[w - 1].in0)};
+    uint32_t last = w;
+    if (w + 2 < g_cf.node_count && g_cf.nodes[w + 1].op == OP_ARG && g_cf.nodes[w + 1].in0 == args[0].wire &&
+        is_extern_call(w + 2, 1, CF_STR_LIT("__cf_ts_any_release"))) last = w + 2;
+    if (!quiet_since(last, w)) return element;
+    kill_nodes(w - 2, 3);
+    if (last != w) {
+        kill_nodes(w + 1, 2);
+        element.array = args[0].wire;
+    }
+    element.taken = true;
+
+    uint32_t slow = label(p), done = label(p);
+    uint16_t out = slot(p, TS_TYPE_ANY);
+    element.owner = slot(p, TS_TYPE_ANY);
+    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, args[0].wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
+    branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_ARRAY), slow);
+    const Node *index = &g_cf.nodes[args[1].wire];
+    uint16_t i;
+    if (index->op == OP_ITOF) {
+        i = index->in0;
+    } else {
+        i = op(p, OP_FTOU, 0, args[1].wire, WIRE_NONE);
+        uint16_t back = op(p, OP_UTOF, FLAG_FLOAT, i, WIRE_NONE);
+        branch(p, OP_BRZ, emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, back, args[1].wire, 0), slow);
+    }
+    uint16_t collection = emit(p, OP_MEM_LD, 0, MEM_I64, args[0].wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, as));
+    uint16_t length = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE, (int32_t)offsetof(CfTsCollection, length));
+    branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, length, 0), slow);
+    uint16_t dense = emit(p, OP_MEM_LD, 0, MEM_U8, collection, WIRE_NONE, (int32_t)offsetof(CfTsCollection, dense_kind));
+    branch(p, OP_BRNZ, dense, slow);
+    uint16_t entries = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE, (int32_t)offsetof(CfTsCollection, entries));
+    uint16_t offset = op(p, OP_MUL, 0, i, constant(p, FLAG_NONNEG, sizeof(CfTsProperty)));
+    uint16_t item = emit(p, OP_MEM_LD, 0, MEM_I64, op(p, OP_ADD, 0, entries, offset), WIRE_NONE,
+                         (int32_t)offsetof(CfTsProperty, value));
+    write_slot(p, ts_value(TS_TYPE_ANY, item), out);
+    write_slot(p, ts_value(TS_TYPE_ANY, constant(p, FLAG_NONNEG, 0)), element.owner);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    branch(p, OP_LABEL, WIRE_NONE, slow);
+    TsValue owned = runtime_call(p, CF_STR_LIT("__cf_ts_get_index"), TS_TYPE_ANY, args, 2);
+    write_slot(p, owned, out);
+    write_slot(p, owned, element.owner);
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    value->wire = read_slot(p, TS_TYPE_ANY, out);
+    return element;
+}
+
+static void release_element(TsParser *p, TsElement element) {
+    uint32_t done = label(p);
+    uint16_t owner = read_slot(p, TS_TYPE_ANY, element.owner);
+    branch(p, OP_BRZ, owner, done);
+    release_value(p, ts_value(TS_TYPE_ANY, owner));
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    if (element.array != WIRE_NONE) release_value(p, ts_value(TS_TYPE_ANY, element.array));
+}
+
 static void release_locals(TsParser *p, unsigned first) {
     if (first < p->borrowed_params) first = p->borrowed_params;
     for (unsigned i = p->local_count; i > first; i--) {
@@ -280,8 +413,10 @@ static TsValue coerce(TsParser *p, int line, uint8_t expected, TsValue value) {
         require_type(line, expected, value.type);
         return value;
     }
+    TsElement element = take_element(p, &value);
     TsValue converted = runtime_call(p, helper, expected, &value, 1);
-    release_value(p, value);
+    if (element.taken) release_element(p, element);
+    else release_value(p, value);
     return converted;
 }
 
@@ -320,8 +455,10 @@ static TsValue to_condition(TsParser *p, TsValue value, int line) {
         return ts_value(TY_BOOL, boolean_bit(p, test));
     }
     value = coerce(p, line, TS_TYPE_ANY, value);
+    TsElement element = take_element(p, &value);
     TsValue result = runtime_call(p, CF_STR_LIT("__cf_ts_any_truthy"), TY_BOOL, &value, 1);
-    release_value(p, value);
+    if (element.taken) release_element(p, element);
+    else release_value(p, value);
     return result;
 }
 

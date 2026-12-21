@@ -12,7 +12,12 @@ static CfTsAny *cf_ts_property_value(const CfTsAny *receiver, const CfTsProperty
     if (!(field->flags & CF_TS_ACCESSOR)) return __cf_ts_any_retain(field->value);
     CfTsAny *fn = cf_ts_node_get(field->value, "get");
     if (!fn || fn->tag == CF_TS_UNDEFINED) return __cf_ts_any_empty(false);
-    return cf_ts_apply(fn, (CfTsAny *)receiver, 0, 0, 0, 0);
+    /* The caller may only borrow the receiver, and the getter can drop the last
+     * reference to it. */
+    CfTsAny *held = __cf_ts_any_retain((CfTsAny *)receiver);
+    CfTsAny *value = cf_ts_apply(fn, held, 0, 0, 0, 0);
+    __cf_ts_any_release(held);
+    return value;
 }
 
 static bool cf_ts_property_write(CfTsAny *receiver, const CfTsString *key, CfTsAny *value) {

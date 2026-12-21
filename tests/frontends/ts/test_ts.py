@@ -3742,6 +3742,115 @@ a1 1000
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
 
 
+def test_borrowed_elements():
+    # A boxed element used at once is read inside its array without taking a
+    # reference: aliasing, layout changes and getters must not notice.
+    source = r'''
+        const txt = (v: any): string => v === undefined ? "undef" : v === null ? "null" : typeof v === "string" ? v : JSON.stringify(v);
+        const gs: any[] = ["a", "bb", 3, true, null, undefined, { x: 1, y: "why" }, [1, 2, "three"], 2.5, ""];
+        function each(a: any[]): void {
+            const idx: number[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, -1, -0, 0.5, 4294967296, 0 / 0, 1 / 0];
+            for (let k = 0; k < idx.length; k++) {
+                const i = idx[k];
+                console.log(k, a[i] === "a", a[i] !== "bb", "" === a[i], gs[i] === "a", gs[i] !== "", a[i] ? "T" : "F", gs[i] ? "T" : "F", txt(a[i]));
+            }
+        }
+        each(gs);
+        // packed numbers and booleans, and conversion between the layouts
+        const nums: any = [1, 2, 3], flags: any = [true, false];
+        console.log(nums[1] === "2", nums[1] ? 1 : 0, flags[1] ? 1 : 0, nums[7] ? 1 : 0); nums.push("4"); console.log(nums[3] === "4", nums[0] === "1", nums[1] * 2);
+        // chains
+        const objs: any[] = []; for (let i = 0; i < 6; i++) objs.push({ id: i * 1.5, name: "n" + i, tags: ["t" + i, i], in: { deep: [i, [i + 1]] } });
+        function chains(o: any[]): number {
+            let t = 0, j = 0;
+            for (let i = 0; i < o.length; i++) {
+                t += o[i].id; t += o[i].tags[1]; t -= o[i].in.deep[0]; t += o[i].in.deep[1][0]; t += o[i].tags.length + objs[i].tags.length;
+                if (o[i].tags[0] === "t3" && objs[i].name === "n3") t += 1000;
+                t += 2 * o[i].id - o[i].id / 4;
+            }
+            while (j < o.length) t += o[j++].id;
+            let k = 0; const m: number[][] = [[1, 2], [3, 4], [5, 6]];
+            t += m[k++][k] * 100; t += m[k][k = 1] * 10; t += m[(m[2] = [7, 8], 2)][0];
+            return t;
+        }
+        console.log(chains(objs));
+        // the array, an element or the variable changes while an element is in use
+        let g: any = [["p", "q"], "r"];
+        function swap(): number { g = [["P", "Q"], "R"]; const junk: any[] = []; for (let i = 0; i < 40; i++) junk.push(["j" + i, "k"]); return 1; }
+        console.log(g[0][swap()], g[0][0]);
+        console.log(g[1] === (g[1] = "new"), g[1]);
+        const row: any[] = [["one", "two"]];
+        console.log(row[0][(row[0] = ["ONE", "TWO"], row.length = 0, 1)], row.length);
+        function cut(a: any[]): number { a.length = 0; for (let i = 0; i < 40; i++) a.push({ v: i }); return 0; }
+        const vs: any[] = [{ v: "first" }]; console.log(vs[0].v + vs[cut(vs)].v);
+        // strings and typed targets
+        const words: string[] = ["alpha", "beta", "gamma"];
+        function len(s: string): number { return s.length; }
+        let total = 0; for (let i = 0; i < 9; i++) total += len(words[i % 3]) + words[i % 3].length;
+        const w: string = words[1]; words[1] = "changed"; console.log(total, w, words[1]);
+        const last: string = ["x" + total, "y" + total][1]; console.log(last, ["m" + total, "n"][0] === "m" + total, ["m" + total][0] === "m");
+        // numbers against boxed values
+        const mix: any[] = [1, 2.5, 0, -3, 0.5];
+        for (let i = 0; i < mix.length; i++) console.log(10 - mix[i], mix[i] - 10, 10 * mix[i], 10 / mix[i], mix[i] / 10, 10 % mix[i], 1 + mix[i]);
+        const big: any = 5n; try { console.log(2 * big); } catch (e) { console.log("mixed"); }
+        console.log(Object.is(-0 * mix[0], -0));
+        let s = 0; for (const q of [1, 2.5, 3] as any[]) s += q; console.log(s);
+        const buf: any = Buffer.from("abc"), str: any = "héllo"; console.log(buf[1] ? 1 : 0, str[1] === "é", str[9] === "é", buf[0] * 2);
+        // Getters that drop the last reference to their receiver.
+        let g2: any = [{ get x() { g2 = null; const junk: any[] = []; for (let i = 0; i < 50; i++) junk.push({ x: i, y: "z" + i }); return this.y + junk.length; }, y: "kept" }];
+        console.log(g2[0].x, g2);
+        let h: any = { get v() { h = { v: "other" }; const j: any[] = []; for (let i = 0; i < 50; i++) j.push({ v: "q" + i }); return this.w + j.length; }, w: "mine" };
+        console.log(h.v, h.v);
+        function gone(a: any[]): void {
+          a.push({ get p() { a.length = 0; const j: any[] = []; for (let i = 0; i < 50; i++) j.push({ p: "q" + i }); return this.q; }, q: "alive" });
+          console.log(a[0].p, a.length);
+        }
+        gone([]);
+    '''
+    want = """\
+0 true true false true true T T a
+1 false false false false true T T bb
+2 false true false false true T T 3
+3 false true false false true T T true
+4 false true false false true F F null
+5 false true false false true F F undef
+6 false true false false true T T {"x":1,"y":"why"}
+7 false true false false true T T [1,2,"three"]
+8 false true false false true T T 2.5
+9 false true true false false F F 
+10 false true false false true F F undef
+11 false true false false true F F undef
+12 true true false true true T T a
+13 false true false false true F F undef
+14 false true false false true F F undef
+15 false true false false true F F undef
+16 false true false false true F F undef
+false 1 0 0
+true false 4
+1376.375
+q P
+false new
+two 0
+first0
+84 beta changed
+y84 true false
+9 -9 10 10 0.1 0 2
+7.5 -7.5 25 4 0.25 0 3.5
+10 -10 0 Infinity 0 NaN 1
+13 -13 -30 -3.3333333333333335 -0.3 1 -2
+9.5 -9.5 5 20 0.05 0 1.5
+mixed
+true
+6.5
+1 true false 194
+kept50 null
+mine50 other
+alive 0
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+
+
 def test_node_url():
     source = """
         import {pathToFileURL, fileURLToPath} from 'node:url';
@@ -4200,6 +4309,7 @@ if __name__ == "__main__":
         test_node_util()
         test_string_words()
         test_borrowed_compares_and_remainders()
+        test_borrowed_elements()
         test_node_url()
         test_node_crypto()
         test_node_os()

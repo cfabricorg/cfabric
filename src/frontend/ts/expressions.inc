@@ -566,8 +566,10 @@ static TsValue dynamic_binary(TsParser *p, TsToken token, TsValue lhs, TsValue r
     if (!add && string_is_literal(lhs)) { TsValue swap = lhs; lhs = rhs; rhs = swap; }
     if (!add && lhs.type == TS_TYPE_ANY && string_is_literal(rhs)) {
         bool borrowed = cancel_local_retain(p, &lhs, false);
+        TsElement element = take_element(p, &lhs);
         TsValue equal = ts_value(TY_BOOL, box_equals_literal(p, lhs.wire, rhs));
-        if (!borrowed) release_value(p, lhs);
+        if (element.taken) release_element(p, element);
+        else if (!borrowed) release_value(p, lhs);
         if (token.kind == TS_NE) equal.wire = op(p, OP_LNOT, FLAG_BOOL, equal.wire, WIRE_NONE);
         return equal;
     }
