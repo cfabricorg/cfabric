@@ -242,6 +242,29 @@ print(g.read())
 g.close()
 os.remove("/tmp/cfpy_io_test.txt")
 """),
+    ("dunders_and_builtins", """
+class Box:
+    def __init__(self, v):
+        self.v = v
+    def __add__(self, other):
+        return self.v + other.v
+    def __eq__(self, other):
+        return self.v == other.v
+    def __lt__(self, other):
+        return self.v < other.v
+    def __len__(self):
+        return self.v
+
+a = Box(10)
+b = Box(32)
+print(a + b)
+print(a == b)
+print(a < b)
+print(len(b))
+print(min(7, 3))
+print(max(7, 3))
+print(sum([1, 2, 3, 4, 5]))
+"""),
 ]
 
 
@@ -267,7 +290,8 @@ def run_case(name, code, tmpdir):
 
     if name in ("closures_nonlocal_lambda", "classes_inherit_super", "generators_yield",
                 "lists_vec_core", "dicts_sets_unpack_comp", "strings_fstrings_methods",
-                "exceptions_try_finally", "stdlib_tier1", "stdlib_tier2_hash_io"):
+                "exceptions_try_finally", "stdlib_tier1", "stdlib_tier2_hash_io",
+                "dunders_and_builtins"):
         print(f"PASS {name} (jit)")
         return True
     if name == "floats_and_math":

@@ -1173,6 +1173,17 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
     case PY_EXPR_BIN: {
         PyVal a = lower_expr(l, e->a);
         PyVal b = lower_expr(l, e->b);
+        if (a.kind == PYV_OBJ) {
+            const char *dunder = NULL;
+            if (e->op == PY_TOK_PLUS)  dunder = "__add__";
+            if (e->op == PY_TOK_MINUS) dunder = "__sub__";
+            if (e->op == PY_TOK_STAR)  dunder = "__mul__";
+            if (dunder) {
+                uint16_t fn = call_ext_2(l, "cfrt_obj_get_attr", a.wire, emit_str_addr(dunder, strlen(dunder)));
+                uint16_t args[2] = {a.wire, b.wire};
+                return (PyVal){call_ind(l, fn, 2, args), PYV_INT};
+            }
+        }
         if (a.kind == PYV_STR && b.kind == PYV_STR && e->op == PY_TOK_PLUS)
             return (PyVal){call_ext_2(l, "cfrt_so_concat", a.wire, b.wire), PYV_STR};
         if (a.kind == PYV_STR && b.kind == PYV_INT && e->op == PY_TOK_STAR)
@@ -1244,6 +1255,16 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
             return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)res_slot), PYV_BOOL};
         }
+        if (a.kind == PYV_OBJ) {
+            const char *dunder = NULL;
+            if (e->op == PY_TOK_EQEQ) dunder = "__eq__";
+            if (e->op == PY_TOK_LT)   dunder = "__lt__";
+            if (dunder) {
+                uint16_t fn = call_ext_2(l, "cfrt_obj_get_attr", a.wire, emit_str_addr(dunder, strlen(dunder)));
+                uint16_t args[2] = {a.wire, b.wire};
+                return (PyVal){call_ind(l, fn, 2, args), PYV_BOOL};
+            }
+        }
         if (a.kind == PYV_STR && b.kind == PYV_STR && (e->op == PY_TOK_EQEQ || e->op == PY_TOK_NEQ)) {
             uint16_t eq = call_ext_2(l, "cfrt_so_eq", a.wire, b.wire);
             if (e->op == PY_TOK_NEQ)
@@ -1300,6 +1321,39 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         if (e->a->kind == PY_EXPR_IDENT) {
             const char *name = e->a->name;
             if (!strcmp(name, "print")) return lower_print_call(l, e);
+            if (!strcmp(name, "min") && e->arg_count == 2) {
+                uint16_t a = lower_expr(l, e->args[0]).wire;
+                uint16_t b = lower_expr(l, e->args[1]).wire;
+                return (PyVal){emit_node(OP_MUX, FLAG_PURE, 0, a, b, emit_cmp_op(PY_TOK_LT, a, b), 0), PYV_INT};
+            }
+            if (!strcmp(name, "max") && e->arg_count == 2) {
+                uint16_t a = lower_expr(l, e->args[0]).wire;
+                uint16_t b = lower_expr(l, e->args[1]).wire;
+                return (PyVal){emit_node(OP_MUX, FLAG_PURE, 0, a, b, emit_cmp_op(PY_TOK_GT, a, b), 0), PYV_INT};
+            }
+            if (!strcmp(name, "sum") && e->arg_count == 1) {
+                uint16_t vec = lower_expr(l, e->args[0]).wire;
+                unsigned vs = new_slot(l->core), is = new_slot(l->core), ls = new_slot(l->core), accs = new_slot(l->core);
+                emit_node(OP_FFLOP_WR, 0, 0, vec, WIRE_NONE, WIRE_NONE, (int32_t)vs);
+                emit_node(OP_FFLOP_WR, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, (int32_t)is);
+                emit_node(OP_FFLOP_WR, 0, 0, call_ext_1(l, "cfrt_vec_len", vec), WIRE_NONE, WIRE_NONE, (int32_t)ls);
+                emit_node(OP_FFLOP_WR, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, (int32_t)accs);
+                uint32_t head = cf_new_label(0), end = cf_new_label(0);
+                emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
+                uint16_t ci = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)is);
+                uint16_t cl = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)ls);
+                emit_node(OP_BRZ, 0, 0, emit_cmp_op(PY_TOK_LT, ci, cl), WIRE_NONE, WIRE_NONE, (int32_t)end);
+                uint16_t el = call_ext_2(l, "cfrt_vec_get",
+                                         emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)vs), ci);
+                uint16_t cur = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)accs);
+                emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, cur, el, WIRE_NONE, 0),
+                          WIRE_NONE, WIRE_NONE, (int32_t)accs);
+                emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, ci, emit_i64(1), WIRE_NONE, 0),
+                          WIRE_NONE, WIRE_NONE, (int32_t)is);
+                emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
+                emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+                return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)accs), PYV_INT};
+            }
             if (!strcmp(name, "abs") && e->arg_count == 1) {
                 PyVal v = lower_expr(l, e->args[0]);
                 if (v.kind == PYV_FLOAT)
