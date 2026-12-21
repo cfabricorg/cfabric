@@ -2224,6 +2224,13 @@ def test_sum_types():
 
 
 def test_interpolation():
+    run(CFABRIC, "--lang=v", "-e", """
+fn main() {
+    a := 65
+    b := 233
+    assert '[${a:1c}][${a:4c}][${b:-4c}][${b:04c}]' == '[A][   A][é   ][   é]'
+}
+""")
     source = EXAMPLES / "interpolation_test.v"
     for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
         run(CFABRIC, source, env=env)

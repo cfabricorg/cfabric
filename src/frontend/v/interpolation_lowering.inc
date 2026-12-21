@@ -351,11 +351,16 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         value.type = VT_POINTER;
         spec.conversion = 0;
     } else if (spec.conversion == 'c') {
-        if (spec.modifiers.len || !integer_width(underlying(value.type)))
-            cf_die(at, "V: character interpolation requires an integer and no padding");
-        const char format[] = "%.*s%c";
-        if (interpolation->count > MAX_CALL_ARGS - 3 ||
-            interpolation->format_len + sizeof(format) > sizeof(interpolation->format))
+        if (spec.precision || !integer_width(underlying(value.type)))
+            cf_die(at, "V: character interpolation requires an integer and no precision");
+        bool left = spec.modifiers.len && spec.modifiers.ptr[0] == '-';
+        bool sign = left || (spec.modifiers.len && spec.modifiers.ptr[0] == '+');
+        int64_t width = interpolation_width(spec, sign, at);
+        /* Width counts a rune as one character, regardless of UTF-8 byte length. */
+        const char *format = width <= 1 ? "%.*s%c" : left ? "%.*s%c%*s" : "%*s%.*s%c";
+        size_t length_format = strlen(format);
+        if (interpolation->count > MAX_CALL_ARGS - (width > 1 ? 5 : 3) ||
+            interpolation->format_len + length_format >= sizeof(interpolation->format))
             cf_die(at, "V: too many string interpolation parts for a native format call");
         VValue text = display_rune(p, value);
         VValue length = {.type = VT_INT, .wire = text.string_size - 1};
@@ -364,11 +369,20 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         VValue last = {.type = VT_INT, .wire = emit(p, OP_MEM_LD, FLAG_PURE, MEM_U8, address,
                                                   WIRE_NONE, WIRE_NONE, 0)};
         /* Print the last byte separately so U+0000 is counted by snprintf. */
-        memcpy(interpolation->format + interpolation->format_len, format, sizeof(format) - 1);
-        interpolation->format_len += sizeof(format) - 1;
-        interpolation->args[interpolation->count++] = prefix;
-        interpolation->args[interpolation->count++] = text;
-        interpolation->args[interpolation->count++] = last;
+        memcpy(interpolation->format + interpolation->format_len, format, length_format);
+        interpolation->format_len += length_format;
+        VValue *args = interpolation->args + interpolation->count;
+        if (width > 1) {
+            unsigned pad = left ? 3 : 0;
+            args[pad] = constant(p, VT_INT, width - 1);
+            args[pad + 1] = string_constant(p, "");
+            if (!left) args += 2;
+            interpolation->count += 2;
+        }
+        args[0] = prefix;
+        args[1] = text;
+        args[2] = last;
+        interpolation->count += 3;
         return;
     } else if (enum_type(value.type)) {
         if (!spec.conversion || spec.conversion == 's') value = interpolate_enum(p, value, at);
