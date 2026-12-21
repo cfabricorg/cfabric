@@ -2758,6 +2758,9 @@ fn main() {
     current := update_choice(mut selected)
     assert (optional_choice() as Item).n == 12
     assert current.n == 11 && (selected as Item).n == 11
+    projected := &(selected as Item)
+    if mut selected is Item { selected.n = 13 }
+    assert projected.n == 13
     mut a := []i64{cap: 1}
     mut receiver := Item{1}
     alias := receiver.identity()

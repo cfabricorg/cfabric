@@ -7430,6 +7430,7 @@ static VValue variant_cast(VParser *p, VValue value, VToken op) {
         guard_or_panic(p, matches.wire, "sum type cast failed");
         VValue payload = load_field(p, value, &record_of(value.type)->fields[sum_type_index(value.type, target, spelling, op.line)]);
         payload.type = target;
+        if (record_type(target)) payload.stable_record = value.stable_record || value.reference_result;
         return payload;
     }
     guard_or_panic(p, matches.wire, "interface cast failed");
@@ -15217,7 +15218,11 @@ static unsigned inspect_body_tokens(VLexer lex, const char *expression_end, cons
                     direct = after.token.kind != '[' && after.token.kind != '.' && after.token.kind != '(';
                     after = lex;
                 }
-                if (!scan_address_path(&after, &name, &field, 0)) continue;
+                if (!scan_address_path(&after, &name, &field, 0)) {
+                    /* &(value as Variant) points into the original sum storage. */
+                    if (lex.token.kind != '(' || after.token.kind != V_AS || name.kind != V_NAME) continue;
+                    field = true;
+                }
                 if (!field && lex.token.kind == '(') continue;
             } else if (!receiver) {
                 v_advance(&after);
