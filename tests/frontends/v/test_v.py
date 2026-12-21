@@ -4552,6 +4552,12 @@ fn main() {
     assert buffer[1..3].len == 2
     assert inline_rows[1] == [3, 4]
     assert initialized == [10, 11, 12]
+    initialized[1] += 5
+    buffer[2] = 17
+    assert initialized[1] == 16 && buffer[2] == 17
+    mut pairs := {'one': 1, 'two': 2}
+    pairs['one'], pairs['two'] = pairs['two'], pairs['one']
+    assert pairs['one'] == 2 && pairs['two'] == 1
     state.nums << 4
     state.names[4] = 'four'
     assert state.nums[0] == 4

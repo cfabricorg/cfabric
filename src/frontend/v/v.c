@@ -10473,7 +10473,7 @@ static bool assign_index_method(VParser *p, VToken name, VLexer path, VToken ope
     return true;
 }
 
-static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, uint8_t arithmetic) {
+static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, uint8_t arithmetic, VValue supplied) {
     if ((path.token.kind != '[' && path.token.kind != '.' && path.token.kind != '?') || oper.kind == V_DECLARE) return false;
     int local = find_local(p, name.text);
     const VGlobal *global = local < 0 ? find_global(current_module(p), name.text) : NULL;
@@ -10507,7 +10507,17 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
         if (!p->unsafe) cf_die(oper.line, "V: indexing a map pointer requires unsafe");
         map = mutable_map_reference(p, map, target);
     }
-    assign_indexed_map(p, map, rhs, oper, arithmetic);
+    if (supplied.type) {
+        const VRecord *record = record_of(map.type);
+        VType key_type = array_of(record->fields[0].type).element;
+        VType value_type = array_of(record->fields[1].type).element;
+        expect(p, '[', "'[' before map key");
+        VValue key = coerce(p, key_type, typed_expression(p, 1, key_type), oper.line, false);
+        expect(p, ']', "']' after map key");
+        if (kind(p) != ',' && kind(p) != '=') cf_die(oper.line, "V: expected a direct map assignment");
+        set_map_entry(p, map, key, coerce(p, value_type, supplied, oper.line, false));
+        p->lex = rhs;
+    } else assign_indexed_map(p, map, rhs, oper, arithmetic);
     return true;
 }
 
@@ -11106,7 +11116,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
         cf_die(oper.line, "V: expected an assignment or update");
     v_advance(&p->lex);
     if (!supplied.type && count == 1 && !mutable[0] && assign_index_method(p, names[0], paths[0], oper, arithmetic)) return;
-    if (!supplied.type && count == 1 && !mutable[0] && assign_map_index(p, names[0], paths[0], oper, arithmetic)) return;
+    if (!supplied.type && count == 1 && !mutable[0] && assign_map_index(p, names[0], paths[0], oper, arithmetic, supplied)) return;
     VType expected[V_MAX_TUPLE_ITEMS] = {0};
     if (oper.kind == '=' || arithmetic) {
         for (unsigned i = 0; i < count; i++) {
@@ -11151,6 +11161,8 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
         }
         if (mutable[i]) cf_die(name.line, "V: expected ':=' after mutable variable name");
         if (oper.kind == '=' && !has_path && cf_str_eq(name.text, CF_STR_LIT("_"))) continue;
+        if ((count > 1 || supplied.type) && has_path &&
+            assign_map_index(p, name, paths[i], oper, arithmetic, value)) continue;
         int index = find_local(p, name.text);
         const VLocal *local = index < 0 ? NULL : &p->locals[index];
         const VGlobal *global = local ? NULL : find_global(current_module(p), name.text);
@@ -11174,7 +11186,10 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
             field = &storage;
             base = global_address(p, global);
         } else if (has_path) {
-            if (global) {
+            if (global && array_type(global->type) && paths[i].token.kind == '[') {
+                base = global_value(p, global);
+                base.writable = true;
+            } else if (global) {
                 if (!record_type(global->type)) cf_die(name.line, "V: global field assignment requires a struct");
                 base = mutable_global_record(p, global);
             } else {
