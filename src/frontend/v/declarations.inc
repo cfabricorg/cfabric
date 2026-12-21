@@ -903,11 +903,47 @@ static VType inference_map_literal(VParser *p, VLexer start, VLexer *argument, u
     return path_value_type(p, map_tag(key, value, start.token.line), argument, true);
 }
 
+static bool inference_find_block(VLexer *lex) {
+    while (lex->token.kind && lex->token.kind != '{') {
+        int kind = lex->token.kind;
+        if (kind == ')' || kind == ']' || kind == '}') return false;
+        if (kind == '(' || kind == '[') {
+            if (!v_skip_group(lex, kind)) return false;
+        } else v_advance(lex);
+    }
+    return lex->token.kind == '{';
+}
+
+/* Infer from a single-expression arm. Lowering checks the remaining arms. */
+static VType inference_branch(VParser *p, VLexer *argument, bool match, unsigned depth) {
+    VLexer body = *argument;
+    if (!inference_find_block(&body)) return VT_VOID;
+    VLexer after = body;
+    if (!v_skip_group(&after, '{')) return VT_VOID;
+    if (match) {
+        v_advance(&body);
+        if (!inference_find_block(&body)) return VT_VOID;
+    } else {
+        while (after.token.kind == V_ELSE) {
+            v_advance(&after);
+            if (after.token.kind == V_IF && !inference_find_block(&after)) return VT_VOID;
+            if (!v_skip_group(&after, '{')) return VT_VOID;
+        }
+    }
+    v_advance(&body);
+    VType type = inference_expression(p, &body, 1, depth + 1).type;
+    if (!type || body.token.kind != '}') return VT_VOID;
+    *argument = after;
+    return path_value_type(p, type, argument, true);
+}
+
 static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned depth) {
     VLexer start = *argument;
     VToken value = argument->token;
     v_advance(argument);
     switch (value.kind) {
+    case V_IF: case V_MATCH:
+        return (VNumericOperand){.type = inference_branch(p, argument, value.kind == V_MATCH, depth)};
     case V_SPAWN: {
         VNumericOperand work = inference_operand(p, argument, depth + 1);
         return (VNumericOperand){.type = thread_tag(work.type, value.line)};

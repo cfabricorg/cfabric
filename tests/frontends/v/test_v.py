@@ -3318,6 +3318,8 @@ fn main() {
     values := [1, 2]
     assert initial(values.reverse()) == 2
     assert initial(values.repeat(2)) == 1
+    assert initial(if values.len > 0 { values.reverse() } else { []int{} }) == 2
+    assert initial(match values.len { 2 { values.clone() } else { []int{} } }) == 1
     assert option_item([?int(3)]) == 3
     assert wrap('ok') == 'ok 2'
     assert typeof[[]Pair[int, Pair[string, int]]]().name == '[]Pair[int, Pair[string, int]]'
