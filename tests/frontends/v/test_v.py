@@ -4829,6 +4829,32 @@ fn main() {
         assert failed.returncode and message in failed.stderr, failed
 
 
+def test_v_comptime_method_arity():
+    source = """
+struct App {}
+fn (app App) zero() int { return 1 }
+fn (app App) one(n int) int { return n }
+fn (app App) optional(n ?int) int { return n or { 3 } }
+fn collect[T](app T, enabled bool, args []int) []int {
+    mut seen := []int{}
+    $for method in T.methods {
+        if enabled && method.params.len > 0 {
+            seen << app.$method(...args)
+        } else {
+            seen << app.$method()
+        }
+        seen << -1
+    }
+    return seen
+}
+fn main() {
+    assert collect(App{}, true, [2]) == [1, -1, 2, -1, 2, -1]
+    assert collect(App{}, false, [2]) == [1, -1, -1, 3, -1]
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+
+
 def test_v_comptime_method_spread():
     source = """struct App {}
 struct Context { mut: text string }
@@ -6676,6 +6702,7 @@ def main():
     test_v_comptime_field_conditions()
     test_v_comptime_option_unwrap()
     test_v_comptime_captures()
+    test_v_comptime_method_arity()
     test_v_comptime_method_spread()
     test_v_comptime_metadata()
     test_v_comptime_attribute_guards()

@@ -487,8 +487,12 @@ return types and parameters. `$for param in method.params` visits explicit
 parameters in declaration order. The receiver is excluded.
 A loop can select methods by name or return type with `$if` and invoke
 the current method with `value.$method()`. Generic calls can infer their
-argument type from a reflected call. Runtime dispatch by arity still
-needs support.
+argument type from a reflected call. A trailing `...args` can supply
+fixed parameters, including numeric parameters parsed from strings.
+A runtime `if` arm containing a single reflected call or append can omit
+an incompatible specialization when the argument count differs.
+Closures can capture method and field bindings. Both `value.$(method)`
+and `value.$(method.name)` produce a bound method value.
 Compile-time loops over generic or concrete struct fields expose field
 names, types, attributes, and embedding. A nested loop can iterate over
 `field.typ.variants`. Field, method and enum bindings can be read as

@@ -12705,6 +12705,16 @@ static VValue branch_if_false(VParser *p, uint32_t otherwise, VValue *test) {
     return error;
 }
 
+static bool incompatible_method_arm(const VParser *p);
+
+static bool runtime_if_arm(VParser *p, VJoin *join) {
+    if (!join && p->comptime_field && incompatible_method_arm(p)) {
+        skip_block(&p->lex);
+        return false;
+    }
+    return block(p, join);
+}
+
 static bool if_control(VParser *p, VJoin *join) {
     uint32_t end = label(p);
     bool terminates = true;
@@ -12717,7 +12727,7 @@ static bool if_control(VParser *p, VJoin *join) {
         uint32_t previous = p->narrowing;
         error = branch_if_false(p, otherwise, &test);
         p->narrowing = join_narrowing(previous, test.narrow_if_true, line(p));
-        bool arm_terminates = block(p, join);
+        bool arm_terminates = runtime_if_arm(p, join);
         p->narrowing = join_narrowing(previous, test.narrow_if_false, line(p));
         p->local = locals;
         terminates &= arm_terminates;
@@ -12731,7 +12741,7 @@ static bool if_control(VParser *p, VJoin *join) {
         }
     } while (take(p, V_IF));
     if (error.type) bind_error(p, error);
-    terminates &= block(p, join);
+    terminates &= runtime_if_arm(p, join);
     p->local = locals;
     p->narrowing = outer;
     mark(p, end);

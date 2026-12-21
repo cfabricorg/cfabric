@@ -315,6 +315,63 @@ static VValue comptime_field_value(VParser *p, VToken name) {
     return binding_property(p, binding, expect(p, V_NAME, "a compile-time field property"));
 }
 
+static const VFunction *active_comptime_method(const VParser *p) {
+    for (const VComptimeField *binding = p->comptime_field; binding; binding = binding->outer)
+        if (binding->method) return binding->method;
+    return NULL;
+}
+
+/* A runtime guard can choose between calls of different arities. When the
+ * sole statement in an arm ends in an incompatible call, omit the entire
+ * statement (including an append or assignment using the return value).
+ * Leave nested blocks and other statements to their own lowering. */
+static bool incompatible_method_arm(const VParser *p) {
+    const VFunction *method = active_comptime_method(p);
+    if (!method || kind(p) != '{') return false;
+    VLexer scan = p->lex;
+    v_advance(&scan);
+    if (scan.token.kind != V_NAME && scan.token.kind != V_RETURN) return false;
+    while (scan.token.kind && scan.token.kind != '}') {
+        int k = scan.token.kind;
+        if (k == ';' || k == '{') return false;
+        if (k == '(' || k == '[') {
+            if (!v_skip_group(&scan, k)) return false;
+        } else {
+            v_advance(&scan);
+            if (k == '.' && cf_str_eq(scan.token.text, CF_STR_LIT("$method"))) break;
+        }
+        if (scan.newline_before) return false;
+    }
+    if (scan.token.kind != '$') return false;
+    v_advance(&scan);
+    if (scan.token.kind != '(') return false;
+    v_advance(&scan);
+    unsigned supplied = 0;
+    while (scan.token.kind && scan.token.kind != ')') {
+        if (scan.token.kind == V_INCLUSIVE || scan.token.kind == ',') return false;
+        supplied++;
+        while (scan.token.kind && scan.token.kind != ',' && scan.token.kind != ')') {
+            int k = scan.token.kind;
+            if (k == '(' || k == '[' || k == '{') {
+                if (!v_skip_group(&scan, k)) return false;
+            } else if (k == '}' || k == ':' || k == ';') return false;
+            else v_advance(&scan);
+        }
+        if (scan.token.kind == ',') v_advance(&scan);
+    }
+    if (scan.token.kind != ')') return false;
+    v_advance(&scan);
+    if (scan.token.kind == ';') v_advance(&scan);
+    if (scan.token.kind != '}') return false;
+    unsigned fixed = method->param_count - 1 - method->variadic;
+    if (supplied > fixed) return !method->variadic;
+    for (unsigned i = supplied + 1; i <= fixed; i++) {
+        VRecord *record = argument_record(method->params[i]);
+        if (!option_type(method->params[i]) && !(record && record->params)) return true;
+    }
+    return false;
+}
+
 static VToken reflected_method_selector(const VParser *p, VToken token) {
     if (token.kind != '$' || token.text.len <= 1) return (VToken){0};
     if (!cf_str_eq(token.text, CF_STR_LIT("$method"))) {
@@ -325,10 +382,8 @@ static VToken reflected_method_selector(const VParser *p, VToken token) {
         if (binary_literal_size(offset)) cf_die(token.line, "V: invalid compile-time method name");
         return (VToken){cf_str_cstr(g_cf.str_pool + offset), V_NAME, token.line};
     }
-    for (const VComptimeField *binding = p->comptime_field; binding; binding = binding->outer) {
-        if (!binding->method) continue;
-        return (VToken){binding->method->name, V_NAME, token.line};
-    }
+    const VFunction *method = active_comptime_method(p);
+    if (method) return (VToken){method->name, V_NAME, token.line};
     cf_die(token.line, "V: $method requires a compile-time method loop");
 }
 
