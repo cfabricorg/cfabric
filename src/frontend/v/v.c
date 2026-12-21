@@ -11986,6 +11986,8 @@ static bool control_is_tail(VLexer lex) {
         skip_block(&lex);
         break;
     } while (lex.token.kind == control);
+    if (lex.token.kind == '.' || (!lex.newline_before && (lex.token.kind == '[' || precedence(lex.token.kind))))
+        return true;
     if (lex.token.kind == ';') v_advance(&lex);
     return lex.token.kind == '}';
 }

@@ -2621,6 +2621,12 @@ fn main() {
         [if selected == 0 { entry[0] } else { '' }, entry[0]].join(' | ')
     } else { '' }
     assert text == 'a | a'
+    nested := if selected == 0 {
+        if true { text } else { '' }.all_after(' | ')
+    } else { '' }
+    assert nested == 'a'
+    count := if true { if false { 2 } else { 3 } + 4 } else { 0 }
+    assert count == 7
 }
 """)
     source = EXAMPLES / "array_fields_test.v"
