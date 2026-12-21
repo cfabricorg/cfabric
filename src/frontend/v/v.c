@@ -1299,7 +1299,8 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     }
     if (type == VT_RUNE || value.type == VT_RUNE) {
         if (value.type == VT_RUNE) value.type = VT_U32;
-        value = coerce(p, type == VT_RUNE ? VT_U32 : type, value, at, explicit);
+        bool int_to_rune = type == VT_RUNE && value.type == VT_INT;
+        value = coerce(p, type == VT_RUNE ? VT_U32 : type, value, at, explicit || int_to_rune);
         value.type = type;
         return value;
     }

@@ -2227,6 +2227,9 @@ def test_interpolation():
     run(CFABRIC, "--lang=v", "-e", """
 fn main() {
     a := 65
+    mut letter := rune(0)
+    letter = a
+    assert letter == `A`
     b := 233
     assert '[${a:1c}][${a:4c}][${b:-4c}][${b:04c}]' == '[A][   A][é   ][   é]'
 }
