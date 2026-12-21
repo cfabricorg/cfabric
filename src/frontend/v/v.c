@@ -1171,8 +1171,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     if (translated_file(p) && target && array_type(value.type) &&
         underlying(array_of(value.type).element) == underlying(target))
         return (VValue){.type = type, .wire = array_data(p, value)};
-    if (underlying(type) == VT_C_STRING && underlying(single_pointer_target(value.type)) ==
-        (CHAR_MIN < 0 ? VT_I8 : VT_BYTE)) {
+    if (underlying(type) == VT_C_STRING && integer_width(underlying(single_pointer_target(value.type))) == 8) {
         value.type = type;
         return value;
     }

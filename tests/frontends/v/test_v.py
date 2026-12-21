@@ -3135,8 +3135,10 @@ struct Defaults {
     label &char = c'abc'
 }
 fn answer() int { return 42 }
+fn as_chars(s string) &char { return s.str }
 fn main() {
     d := Defaults{}
+    assert unsafe { as_chars('abc')[1] } == 98
     assert d.value == 42
     assert d.maybe == none
     assert unsafe { *d.label } == 97
