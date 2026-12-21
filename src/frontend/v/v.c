@@ -14892,13 +14892,28 @@ static bool borrows_method_receiver(VLexer path) {
     return false;
 }
 
-static unsigned inspect_function_body(VLexer lex, const char *expression_end) {
+static unsigned inspect_body_tokens(VLexer lex, const char *expression_end, const char **closing) {
     unsigned depth = 0, count = 0;
     const char *captures_end = NULL;
-    addressed_names.count = 0;
     do {
         if (lex.token.kind == '{') depth++;
         if (lex.token.kind == '}') depth--;
+        if (closing && !depth) {
+            *closing = lex.next;
+            break;
+        }
+        /* The lexer emits one token for the whole string. Include references
+         * in each embedded expression when deciding which locals to retain. */
+        if (lex.token.kind == V_INTERPOLATED_STRING) {
+            const char *s = lex.token.text.ptr + 1, *end = s + lex.token.text.len - 2;
+            while (s < end) {
+                if (*s == '$' && s[1] == '{') {
+                    VLexer inner = {.next = s + 1, .token.line = lex.token.line};
+                    v_advance(&inner);
+                    count += inspect_body_tokens(inner, NULL, &s);
+                } else s += *s == '\\' ? 2 : 1;
+            }
+        }
         VToken previous = lex.token;
         bool defer = lex.token.kind == V_DEFER;
         bool address = lex.token.kind == '&', mut_argument = lex.token.kind == V_MUT;
@@ -14944,6 +14959,11 @@ static unsigned inspect_function_body(VLexer lex, const char *expression_end) {
         }
     } while (expression_end ? lex.token.text.ptr != expression_end && lex.token.kind : depth);
     return count;
+}
+
+static unsigned inspect_function_body(VLexer lex, const char *expression_end) {
+    addressed_names.count = 0;
+    return inspect_body_tokens(lex, expression_end, NULL);
 }
 
 static void lower_function_defer_exit(VParser *p) {
