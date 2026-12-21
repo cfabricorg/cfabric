@@ -682,6 +682,21 @@ static TsValue parse_cf_http_call(TsParser *p) {
         expect(p, ')', "')' after cf_http.app");
         return runtime_call(p, CF_STR_LIT("cfrt_http_app_new"), TS_TYPE_HANDLE, NULL, 0);
     }
+    if (cf_str_eq(method.text, CF_STR_LIT("route"))) {
+        TsValue args[4];
+        args[0] = expression(p, 1);
+        expect(p, ',', "',' in cf_http.route");
+        args[1] = ts_http_cstr(p, expression(p, 1));
+        expect(p, ',', "',' in cf_http.route");
+        args[2] = ts_http_cstr(p, expression(p, 1));
+        expect(p, ',', "',' in cf_http.route");
+        TsToken fn_tok = name_token(p);
+        int fn_id = find_function(p->file, fn_tok.text);
+        if (fn_id < 0) ts_die(fn_tok.line, "unknown cf_http handler '%.*s'", CF_STR_FMT(fn_tok.text));
+        args[3] = ts_value(TS_TYPE_HANDLE, emit(p, OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, fn_id));
+        expect(p, ')', "')' after cf_http.route");
+        return runtime_call(p, CF_STR_LIT("cfrt_http_route"), TY_VOID, args, 4);
+    }
     if (cf_str_eq(method.text, CF_STR_LIT("dispatch"))) {
         TsValue args[4];
         args[0] = expression(p, 1);
