@@ -2079,6 +2079,18 @@ fn main() {
 def test_mutable_slice_iteration():
     run(CFABRIC, "--lang=v", "-e", """
 fn main() {
+    draft := 'outer'
+    if draft.len > 0 {
+        for i, draft in [4, 5] { assert draft == i + 4 }
+    }
+    assert draft == 'outer'
+}
+""")
+    duplicate = run(CFABRIC, "--lang=v", "-e",
+                    "fn main() { x := 1 for _, x in [2] { println(x) } }", check=False)
+    assert duplicate.returncode and "redefinition of 'x'" in duplicate.stderr
+    run(CFABRIC, "--lang=v", "-e", """
+fn main() {
     fixed := [1, 2, 3]!
     mut seen := []int{}
     for mut item in (fixed[1..])[..1] {

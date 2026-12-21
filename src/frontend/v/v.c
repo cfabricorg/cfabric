@@ -111,6 +111,7 @@ typedef struct {
 typedef struct {
     CfStr name;
     int previous;
+    unsigned block_depth;
     VType type;
     uint32_t string_offset, scalar_offset, literal_path;
     CfStr numeric_spelling;
@@ -2006,15 +2007,21 @@ static int find_local(const VParser *p, CfStr name) {
     return -1;
 }
 
-static uint16_t add_local(VParser *p, VToken name, VType type, bool mutable) {
-    if (find_local(p, name.text) >= 0)
+static uint16_t bind_local(VParser *p, VToken name, VType type, bool mutable, bool iteration) {
+    int previous = find_local(p, name.text);
+    if (previous >= 0 && (!iteration || p->locals[previous].block_depth >= p->block_depth))
         cf_die(name.line, "V: redefinition of '%.*s'", CF_STR_FMT(name.text));
     uint16_t index = typed_slot(p, type);
     if (!cf_str_eq(name.text, CF_STR_LIT("_"))) {
-        p->locals[index] = (VLocal){.name = name.text, .previous = p->local, .type = type, .mutable = mutable};
+        p->locals[index] = (VLocal){.name = name.text, .previous = p->local, .type = type,
+                                    .block_depth = p->block_depth ? p->block_depth : 1, .mutable = mutable};
         p->local = index;
     }
     return index;
+}
+
+static uint16_t add_local(VParser *p, VToken name, VType type, bool mutable) {
+    return bind_local(p, name, type, mutable, false);
 }
 
 static void write_buffer_storage(VParser *p, uint16_t slot, VValue value) {
@@ -2134,12 +2141,12 @@ static VValue snapshot_array_value(VParser *p, VValue value) {
     return (value.array_slot || value.slice_view) && array_type(value.type) ? snapshot_array(p, value) : value;
 }
 
-static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
+static void bind_value(VParser *p, VToken name, bool mutable, VValue value, bool iteration) {
     if (value.type == VT_VOID) cf_die(name.line, "V: declaration needs a value");
     if (result_type(value.type)) cf_die(name.line, "V: handle the result with or or !");
     if (value.type == VT_NONE) cf_die(name.line, "V: none requires an option type");
     if (cf_str_eq(name.text, CF_STR_LIT("_"))) return;
-    uint16_t index = add_local(p, name, value.type, mutable);
+    uint16_t index = bind_local(p, name, value.type, mutable, iteration);
     p->locals[index].numeric_spelling = value.numeric_spelling;
     p->locals[index].local_method = value.local_method;
     if (underlying(value.type) == VT_STRING) {
@@ -2195,6 +2202,10 @@ static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
         write_string_size(p, p->locals[index].string_size, value);
     }
     write_slot(p, index, value);
+}
+
+static void store_local(VParser *p, VToken name, bool mutable, VValue value) {
+    bind_value(p, name, mutable, value, false);
 }
 
 static VValue literal(VParser *p, uint32_t offset) {
@@ -12488,7 +12499,7 @@ static void emit_iterator_loop(VParser *p, VLoop *loop, VValue source, VToken in
     receiver.type = function->params[0];
     uint16_t counter = WIRE_NONE;
     if (index.kind && !cf_str_eq(index.text, CF_STR_LIT("_"))) {
-        counter = add_local(p, index, VT_INT, false);
+        counter = bind_local(p, index, VT_INT, false, true);
         write_slot(p, counter, constant(p, VT_INT, 0));
     }
     uint32_t head = label(p);
@@ -12496,7 +12507,7 @@ static void emit_iterator_loop(VParser *p, VLoop *loop, VValue source, VToken in
     VValue option = invoke_function(p, method, &receiver, at);
     branch(p, OP_BRZ, load_field(p, option, &sum_tag_field).wire, loop->end);
     if (!cf_str_eq(item.text, CF_STR_LIT("_")))
-        store_local(p, item, mutable, load_field(p, option, &record_of(result)->fields[0]));
+        bind_value(p, item, mutable, load_field(p, option, &record_of(result)->fields[0]), true);
     block(p, NULL);
     mark(p, loop->step);
     if (counter != WIRE_NONE) {
@@ -12610,7 +12621,7 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     }
     VToken counter_name = range ? item : keys.type ? (VToken){0} : index;
     uint16_t counter = counter_name.kind && !cf_str_eq(counter_name.text, CF_STR_LIT("_")) ?
-                       add_local(p, counter_name, counter_type, false) : typed_slot(p, counter_type);
+                       bind_local(p, counter_name, counter_type, false, true) : typed_slot(p, counter_type);
     write_slot(p, counter, first);
     uint32_t head = label(p);
     mark(p, head);
@@ -12629,22 +12640,22 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     }
     branch(p, OP_BRZ, test.wire, loop->end);
     if (keys.type && !cf_str_eq(index.text, CF_STR_LIT("_")))
-        store_local(p, index, false, load_element(p, keys, current));
+        bind_value(p, index, false, load_element(p, keys, current), true);
     if (!range && !cf_str_eq(item.text, CF_STR_LIT("_"))) {
         if (reference_values) {
             VType element = array_of(source.type).element;
             VValue address = array_type(element) ? load_element(p, source, current) : element_address(p, source, current);
             address.type = typed_pointer_tag(element, 1, at);
-            store_local(p, item, mutable, address);
+            bind_value(p, item, mutable, address, true);
         } else if (mutable && !references && !copy_values) {
-            uint16_t element = add_local(p, item, VT_POINTER, true);
+            uint16_t element = bind_local(p, item, VT_POINTER, true, true);
             p->locals[element].type = array_of(source.type).element;
             p->locals[element].element_ref = true;
             p->locals[element].iteration_ref = true;
             if (owner.type) p->locals[element].element_owner = owner.wire + 1;
             write_slot(p, element, element_address(p, source, current));
         } else {
-            store_local(p, item, mutable, load_element(p, source, current));
+            bind_value(p, item, mutable, load_element(p, source, current), true);
             if (mutable && references) p->locals[p->local].iteration_ref = true;
         }
     }
