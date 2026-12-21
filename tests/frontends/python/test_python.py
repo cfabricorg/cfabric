@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Differential test suite for the direct-IR Python frontend + cfpkg Python workflow."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+CFABRIC = os.path.join(ROOT, "cfabric")
+CFPKG = os.path.join(ROOT, "cfpkg")
+PYTHON = sys.executable
+
+CASES = [
+    ("hello", 'print("hello world")\n'),
+    ("arith", "print(2 + 3 * 4)\nprint((2 + 3) * 4)\nprint(17 // 5)\nprint(17 % 5)\n"),
+    ("unary_bitwise", "print(-7)\nprint(~0)\nprint(6 & 3)\nprint(6 | 3)\nprint(6 ^ 3)\nprint(1 << 4)\nprint(32 >> 2)\n"),
+    ("bool_and_tern", "print(True)\nprint(False)\nprint(None)\nprint(1 < 2 and 2 < 3)\nprint(1 > 2 or 3 > 2)\nprint(not False)\nprint(10 if 3 < 5 else 20)\n"),
+    ("if_elif_else", """
+def classify(x):
+    if x < 0:
+        return -1
+    elif x == 0:
+        return 0
+    else:
+        return 1
+
+print(classify(-5))
+print(classify(0))
+print(classify(7))
+"""),
+    ("loops", """
+acc = 0
+for i in range(1, 11):
+    if i == 5:
+        continue
+    if i == 9:
+        break
+    acc += i * i
+print(acc)
+
+w = 0
+k = 1
+while k <= 5:
+    w += k
+    k += 1
+print(w)
+"""),
+    ("recursion_fib", """
+def fib(n):
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+for i in range(10):
+    print(fib(i))
+"""),
+    ("abs_int_bool", "print(abs(-42))\nprint(abs(13))\nprint(int(True))\nprint(bool(0))\nprint(bool(5))\n"),
+    ("assert_pass", "assert 2 + 2 == 4\nprint(1)\n"),
+    ("name_main", 'if __name__ == "__main__":\n    print("main")\n'),
+    ("type_hints", """
+def add(a: int, b: int) -> int:
+    c: int = a + b
+    return c
+
+print(add(19, 23))
+"""),
+]
+
+
+def run_case(name, code, tmpdir):
+    src = os.path.join(tmpdir, f"{name}.py")
+    exe = os.path.join(tmpdir, name)
+    with open(src, "w", encoding="utf-8") as f:
+        f.write(code)
+
+    ref = subprocess.run([PYTHON, src], capture_output=True, text=True)
+    jit = subprocess.run([CFABRIC, src], capture_output=True, text=True)
+    if jit.returncode != ref.returncode or jit.stdout != ref.stdout:
+        print(f"FAIL [jit] {name}: ref=({ref.returncode},{ref.stdout!r}) got=({jit.returncode},{jit.stdout!r}) err={jit.stderr!r}")
+        return False
+
+    bld = subprocess.run([CFABRIC, "-o", exe, src], capture_output=True, text=True)
+    if bld.returncode != 0:
+        print(f"FAIL [build] {name}: rc={bld.returncode} err={bld.stderr!r}")
+        return False
+    out = subprocess.run([exe], capture_output=True, text=True)
+    if out.returncode != ref.returncode or out.stdout != ref.stdout:
+        print(f"FAIL [exe] {name}: ref=({ref.returncode},{ref.stdout!r}) got=({out.returncode},{out.stdout!r})")
+        return False
+    print(f"PASS {name}")
+    return True
+
+
+def test_assert_fail(tmpdir):
+    src = os.path.join(tmpdir, "assert_fail.py")
+    with open(src, "w", encoding="utf-8") as f:
+        f.write('assert 1 == 2, "boom"\n')
+    res = subprocess.run([CFABRIC, src], capture_output=True, text=True)
+    if res.returncode == 0:
+        print("FAIL assert_fail: expected non-zero exit")
+        return False
+    print("PASS assert_fail")
+    return True
+
+
+def test_cfpkg_python(tmpdir):
+    ws = os.path.join(tmpdir, "py_ws")
+    math_dir = os.path.join(ws, "py_math")
+    app_dir = os.path.join(ws, "app")
+    os.makedirs(ws, exist_ok=True)
+
+    for cmd in [
+        [CFPKG, "new", "--lang", "python", "--lib", math_dir],
+        [CFPKG, "new", "--lang", "python", app_dir],
+        [CFPKG, "add", "py_math", "--path", "../py_math"],
+    ]:
+        cwd = app_dir if cmd[1] == "add" else None
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+        if r.returncode != 0:
+            print(f"FAIL cfpkg cmd {cmd}: {r.stderr}")
+            return False
+
+    main_py = os.path.join(app_dir, "src", "main.py")
+    with open(main_py, "w", encoding="utf-8") as f:
+        f.write(
+            "import py_math\n"
+            "from py_math import add\n\n"
+            "def main():\n"
+            "    print(py_math.add(10, 32))\n"
+            "    print(add(3, 4))\n\n"
+            'if __name__ == "__main__":\n'
+            "    main()\n"
+        )
+
+    r = subprocess.run([CFPKG, "run", "--cfabric", CFABRIC], cwd=app_dir, capture_output=True, text=True)
+    if r.returncode != 0 or r.stdout.strip() != "42\n7":
+        print(f"FAIL cfpkg run: rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
+        return False
+
+    t = subprocess.run([CFPKG, "test", "--cfabric", CFABRIC], cwd=math_dir, capture_output=True, text=True)
+    if t.returncode != 0 or "1 passed; 0 failed" not in t.stdout:
+        print(f"FAIL cfpkg test: rc={t.returncode} out={t.stdout!r} err={t.stderr!r}")
+        return False
+
+    pp = os.path.join(tmpdir, "pyproject.toml")
+    with open(pp, "w", encoding="utf-8") as f:
+        f.write(
+            "[project]\n"
+            'name = "demo-py"\n'
+            'version = "0.2.0"\n'
+            f'dependencies = ["py_math @ file://{math_dir}"]\n'
+        )
+    imp = subprocess.run([CFPKG, "import-pyproject", "--dry-run", pp], capture_output=True, text=True)
+    if imp.returncode != 0 or 'language = "python"' not in imp.stdout or "py_math" not in imp.stdout:
+        print(f"FAIL import-pyproject: rc={imp.returncode} out={imp.stdout!r} err={imp.stderr!r}")
+        return False
+
+    print("PASS cfpkg_python_e2e")
+    return True
+
+
+def main():
+    tmpdir = tempfile.mkdtemp(prefix="cfabric_py_test_")
+    try:
+        ok = True
+        for name, code in CASES:
+            if not run_case(name, code, tmpdir):
+                ok = False
+        if not test_assert_fail(tmpdir):
+            ok = False
+        if not test_cfpkg_python(tmpdir):
+            ok = False
+        if not ok:
+            sys.exit(1)
+        print(f"PASS: all {len(CASES) + 2} direct-IR Python & cfpkg tests passed")
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

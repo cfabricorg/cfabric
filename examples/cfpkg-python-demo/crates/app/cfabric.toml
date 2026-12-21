@@ -1,0 +1,8 @@
+[package]
+name = "app"
+version = "0.1.0"
+language = "python"
+kind = "bin"
+
+[dependencies]
+py_math = { path = "../py_math" }

@@ -1,0 +1,5 @@
+[package]
+name = "py_math"
+version = "0.1.0"
+language = "python"
+kind = "lib"

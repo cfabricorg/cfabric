@@ -127,6 +127,7 @@ Key rules:
 | `cfpkg package [options]` | Create a deterministic `.tar` source archive |
 | `cfpkg install [options]` | Build and install package binaries |
 | `cfpkg import-cargo [options]` | Convert Cargo manifests to `cfabric.toml` |
+| `cfpkg import-pyproject [options]` | Convert PEP 621 `pyproject.toml` manifests to `cfabric.toml` |
 | `cfpkg help <command>` | Show command help |
 
 Common build options:
