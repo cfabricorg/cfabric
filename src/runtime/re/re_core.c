@@ -71,21 +71,103 @@ static const char *cf_re_atom_skip(const char *p) {
     return p + 1;
 }
 
-static int cf_re_here(const char *p, const char *s) {
-    if (*p == '\0') return 1;
-    if (*p == '$' && p[1] == '\0') return *s == '\0';
+static int cf_re_here(const char *p, const char *s);
+
+/* Match a branch [p, pend) followed by continuation `rest` starting at `s`. */
+static int cf_re_seq(const char *p, const char *pend, const char *rest, const char *s) {
+    if (p >= pend) return (*rest == '\0') ? 1 : cf_re_here(rest, s);
+    if (*p == '$' && p + 1 == pend) return (*s == '\0') && cf_re_here(rest, s);
+
+    if (*p == '(') {
+        int depth = 1;
+        const char *q = p + 1;
+        while (q < pend && depth > 0) {
+            if (*q == '\\' && q + 1 < pend) { q += 2; continue; }
+            if (*q == '[') {
+                q++;
+                while (q < pend && *q != ']') q++;
+                if (q < pend) q++;
+                continue;
+            }
+            if (*q == '(') depth++;
+            else if (*q == ')') depth--;
+            if (depth > 0) q++;
+        }
+        const char *grp_end = q;
+        const char *after = (grp_end < pend && *grp_end == ')') ? grp_end + 1 : grp_end;
+        const char *alt = p + 1;
+        while (alt <= grp_end) {
+            int d = 0;
+            const char *ae = alt;
+            while (ae < grp_end) {
+                if (*ae == '\\' && ae + 1 < grp_end) { ae += 2; continue; }
+                if (*ae == '[') {
+                    ae++;
+                    while (ae < grp_end && *ae != ']') ae++;
+                    if (ae < grp_end) ae++;
+                    continue;
+                }
+                if (*ae == '(') d++;
+                else if (*ae == ')') d--;
+                else if (*ae == '|' && d == 0) break;
+                ae++;
+            }
+            char tmp[256];
+            size_t rlen = (size_t)(pend - after);
+            size_t extra = 0;
+            while (rest[extra]) extra++;
+            if (rlen + extra < sizeof(tmp) - 1) {
+                for (size_t k = 0; k < rlen; k++) tmp[k] = after[k];
+                for (size_t k = 0; k < extra; k++) tmp[rlen + k] = rest[k];
+                tmp[rlen + extra] = '\0';
+                if (cf_re_seq(alt, ae, tmp, s)) return 1;
+            }
+            if (ae >= grp_end) break;
+            alt = ae + 1;
+        }
+        return 0;
+    }
 
     const char *next = cf_re_atom_skip(p);
-    if (*next == '*' || *next == '+' || *next == '?') {
+    if (next < pend && *next == '{') {
+        const char *q = next + 1;
+        int min_r = 0, max_r = 0;
+        while (q < pend && cf_re_is_digit((unsigned char)*q)) { min_r = min_r * 10 + (*q - '0'); q++; }
+        if (q < pend && *q == ',') {
+            q++;
+            if (q < pend && *q == '}') max_r = 1000000;
+            else while (q < pend && cf_re_is_digit((unsigned char)*q)) { max_r = max_r * 10 + (*q - '0'); q++; }
+        } else {
+            max_r = min_r;
+        }
+        if (q < pend && *q == '}') {
+            const char *after = q + 1;
+            int cnt = 0;
+            const char *t = s;
+            while (cnt < max_r && *t) {
+                int m = 0;
+                (void)cf_re_atom_match(p, (unsigned char)*t, &m);
+                if (!m) break;
+                t++;
+                cnt++;
+            }
+            while (cnt >= min_r) {
+                if (cf_re_seq(after, pend, rest, s + cnt)) return 1;
+                cnt--;
+            }
+            return 0;
+        }
+    }
+    if (next < pend && (*next == '*' || *next == '+' || *next == '?')) {
         char q = *next;
-        const char *rest = next + 1;
+        const char *after = next + 1;
         if (q == '?') {
             int m = 0;
             if (*s) {
                 (void)cf_re_atom_match(p, (unsigned char)*s, &m);
-                if (m && cf_re_here(rest, s + 1)) return 1;
+                if (m && cf_re_seq(after, pend, rest, s + 1)) return 1;
             }
-            return cf_re_here(rest, s);
+            return cf_re_seq(after, pend, rest, s);
         }
         if (q == '*') {
             const char *t = s;
@@ -96,12 +178,11 @@ static int cf_re_here(const char *p, const char *s) {
                 t++;
             }
             while (t >= s) {
-                if (cf_re_here(rest, t)) return 1;
+                if (cf_re_seq(after, pend, rest, t)) return 1;
                 t--;
             }
             return 0;
         }
-        /* '+' */
         const char *t = s;
         while (*t) {
             int m = 0;
@@ -110,7 +191,7 @@ static int cf_re_here(const char *p, const char *s) {
             t++;
         }
         while (t > s) {
-            if (cf_re_here(rest, t)) return 1;
+            if (cf_re_seq(after, pend, rest, t)) return 1;
             t--;
         }
         return 0;
@@ -119,8 +200,14 @@ static int cf_re_here(const char *p, const char *s) {
     if (*s == '\0') return 0;
     int m = 0;
     const char *after = cf_re_atom_match(p, (unsigned char)*s, &m);
-    if (m) return cf_re_here(after, s + 1);
+    if (m) return cf_re_seq(after, pend, rest, s + 1);
     return 0;
+}
+
+static int cf_re_here(const char *p, const char *s) {
+    const char *pend = p;
+    while (*pend) pend++;
+    return cf_re_seq(p, pend, "", s);
 }
 
 uint64_t cfrt_re_match(const char *pattern, const char *text) {

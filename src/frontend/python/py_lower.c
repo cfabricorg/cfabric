@@ -259,6 +259,13 @@ typedef struct {
 } PyClassEntry;
 
 typedef struct {
+    PyModule *mod;
+    char *name;
+    uint32_t global_off;
+    PyValKind kind;
+} PyGlobalEntry;
+
+typedef struct {
     char *name;
     unsigned slot;
     PyValKind kind;
@@ -286,6 +293,8 @@ typedef struct {
     PyClassEntry *classes;
     size_t class_count;
     size_t class_cap;
+    PyGlobalEntry globals[128];
+    size_t global_count;
     PyLocal locals[256];
     size_t local_count;
     PyLoopCtx loops[32];
@@ -752,6 +761,31 @@ static void collect_captured_vars(PyStmt **stmts, size_t count, char **caps, siz
 
 /* --- Lookup helpers ------------------------------------------------------ */
 
+static PyGlobalEntry *find_global(Lower *l, PyModule *mod, const char *name) {
+    for (size_t i = 0; i < l->global_count; i++) {
+        if (l->globals[i].mod == mod && !strcmp(l->globals[i].name, name))
+            return &l->globals[i];
+    }
+    return NULL;
+}
+
+static PyGlobalEntry *get_or_add_global(Lower *l, PyModule *mod, const char *name, PyValKind kind) {
+    PyGlobalEntry *g = find_global(l, mod, name);
+    if (g) {
+        g->kind = kind;
+        return g;
+    }
+    if (l->global_count >= 128) return NULL;
+    char sym[160];
+    snprintf(sym, sizeof(sym), "__cf_py_g_%u", (unsigned)l->global_count);
+    g = &l->globals[l->global_count++];
+    g->mod = mod;
+    g->name = (char *)name;
+    g->global_off = reserve_global_ptr(sym);
+    g->kind = kind;
+    return g;
+}
+
 static PyLocal *find_local(Lower *l, const char *name) {
     for (size_t i = l->local_count; i-- > 0;) {
         if (!strcmp(l->locals[i].name, name)) return &l->locals[i];
@@ -1161,6 +1195,81 @@ static PyVal create_closure_for_fn(Lower *l, PyStmt *def, const char *label_name
     return (PyVal){cl, PYV_CLOSURE};
 }
 
+static bool expr_uses_param_as_str(const PyExpr *e, const char *pname) {
+    if (!e || !pname) return false;
+    if (e->kind == PY_EXPR_CMP && (e->op == PY_TOK_EQEQ || e->op == PY_TOK_NEQ)) {
+        if (e->a && e->a->kind == PY_EXPR_IDENT && !strcmp(e->a->name, pname) &&
+            e->b && e->b->kind == PY_EXPR_STR) return true;
+        if (e->b && e->b->kind == PY_EXPR_IDENT && !strcmp(e->b->name, pname) &&
+            e->a && e->a->kind == PY_EXPR_STR) return true;
+        if (e->b && e->b->kind == PY_EXPR_IDENT && !strcmp(e->b->name, pname) &&
+            e->a && e->a->kind == PY_EXPR_SLICE) return true;
+        if (e->a && e->a->kind == PY_EXPR_IDENT && !strcmp(e->a->name, pname) &&
+            e->b && e->b->kind == PY_EXPR_SLICE) return true;
+    }
+    if (e->kind == PY_EXPR_CALL && e->a && e->a->kind == PY_EXPR_ATTR && e->a->name) {
+        const char *m = e->a->name;
+        if (e->a->a && e->a->a->kind == PY_EXPR_IDENT && !strcmp(e->a->a->name, pname) &&
+            (!strcmp(m, "upper") || !strcmp(m, "lower") || !strcmp(m, "strip") ||
+             !strcmp(m, "startswith") || !strcmp(m, "endswith") || !strcmp(m, "find") ||
+             !strcmp(m, "replace"))) return true;
+        if ((!strcmp(m, "search") || !strcmp(m, "match")) && e->arg_count >= 1 &&
+            e->args && e->args[0]->kind == PY_EXPR_IDENT && !strcmp(e->args[0]->name, pname))
+            return true;
+    }
+    if (expr_uses_param_as_str(e->a, pname) || expr_uses_param_as_str(e->b, pname) ||
+        expr_uses_param_as_str(e->c, pname)) return true;
+    if (e->args) {
+        for (size_t i = 0; i < e->arg_count; i++)
+            if (expr_uses_param_as_str(e->args[i], pname)) return true;
+    }
+    return false;
+}
+
+static bool stmts_use_param_as_str(PyStmt **stmts, size_t count, const char *pname) {
+    if (!stmts || !pname) return false;
+    for (size_t i = 0; i < count; i++) {
+        const PyStmt *s = stmts[i];
+        if (!s) continue;
+        if (expr_uses_param_as_str(s->expr, pname) ||
+            expr_uses_param_as_str(s->expr2, pname) ||
+            expr_uses_param_as_str(s->expr3, pname)) return true;
+        if (s->branches) {
+            for (size_t bi = 0; bi < s->branch_count; bi++) {
+                if (expr_uses_param_as_str(s->branches[bi].cond, pname) ||
+                    stmts_use_param_as_str(s->branches[bi].body, s->branches[bi].body_count, pname))
+                    return true;
+            }
+        }
+        if (s->else_body && stmts_use_param_as_str(s->else_body, s->else_count, pname))
+            return true;
+    }
+    return false;
+}
+
+static bool stmts_return_str(PyStmt **stmts, size_t count) {
+    if (!stmts) return false;
+    for (size_t i = 0; i < count; i++) {
+        const PyStmt *s = stmts[i];
+        if (!s) continue;
+        if (s->kind == PY_STMT_RETURN && s->expr && s->expr->kind == PY_EXPR_STR)
+            return true;
+        if (s->branches) {
+            for (size_t bi = 0; bi < s->branch_count; bi++)
+                if (stmts_return_str(s->branches[bi].body, s->branches[bi].body_count))
+                    return true;
+        }
+        if (s->else_body && stmts_return_str(s->else_body, s->else_count))
+            return true;
+    }
+    return false;
+}
+
+static bool stmt_returns_str(const PyStmt *def) {
+    if (!def || def->kind != PY_STMT_DEF) return false;
+    return stmts_return_str(def->else_body, def->else_count);
+}
+
 static bool stmt_returns_closure(const PyStmt *s) {
     if (!s || !s->else_body) return false;
     bool has_nested_def = false;
@@ -1382,6 +1491,8 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         }
         PyLocal *loc = find_local(l, e->name);
         if (loc) return (PyVal){read_local_val(l, loc), loc->kind};
+        PyGlobalEntry *gl = find_global(l, l->mod, e->name);
+        if (gl) return (PyVal){load_global_ptr(gl->global_off), gl->kind};
         int cidx = find_class_idx(l, l->mod, e->name);
         if (cidx >= 0) return (PyVal){load_global_ptr(l->classes[cidx].global_off), PYV_CLASS};
         cf_micro_diag_error_at(e->line, e->col, "python: undefined variable '%s'", e->name);
@@ -1547,7 +1658,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 return (PyVal){call_ind(l, fn, 2, args), PYV_BOOL};
             }
         }
-        if (a.kind == PYV_STR && b.kind == PYV_STR && (e->op == PY_TOK_EQEQ || e->op == PY_TOK_NEQ)) {
+        if ((a.kind == PYV_STR || b.kind == PYV_STR) && (e->op == PY_TOK_EQEQ || e->op == PY_TOK_NEQ)) {
             uint16_t eq = call_ext_2(l, "cfrt_so_eq", a.wire, b.wire);
             if (e->op == PY_TOK_NEQ)
                 eq = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, eq, emit_i64(0), WIRE_NONE, 0);
@@ -1665,9 +1776,24 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 return (PyVal){emit_cmp_op(PY_TOK_NEQ, w, emit_i64(0)), PYV_BOOL};
             }
             if (!strcmp(name, "isinstance") && e->arg_count == 2) {
-                uint16_t obj = lower_expr(l, e->args[0]).wire;
+                PyVal ov = lower_expr(l, e->args[0]);
+                if (e->args[1]->kind == PY_EXPR_IDENT) {
+                    const char *tn = e->args[1]->name;
+                    if (!strcmp(tn, "int"))
+                        return (PyVal){emit_i64(ov.kind == PYV_INT || ov.kind == PYV_BOOL ? 1 : 0), PYV_BOOL};
+                    if (!strcmp(tn, "float"))
+                        return (PyVal){emit_i64(ov.kind == PYV_FLOAT ? 1 : 0), PYV_BOOL};
+                    if (!strcmp(tn, "str"))
+                        return (PyVal){emit_i64(ov.kind == PYV_STR ? 1 : 0), PYV_BOOL};
+                    if (!strcmp(tn, "bool"))
+                        return (PyVal){emit_i64(ov.kind == PYV_BOOL ? 1 : 0), PYV_BOOL};
+                    if (!strcmp(tn, "list") || !strcmp(tn, "tuple"))
+                        return (PyVal){emit_i64(ov.kind == PYV_LIST ? 1 : 0), PYV_BOOL};
+                    if (!strcmp(tn, "dict"))
+                        return (PyVal){emit_i64(ov.kind == PYV_DICT ? 1 : 0), PYV_BOOL};
+                }
                 uint16_t cls = lower_expr(l, e->args[1]).wire;
-                return (PyVal){call_ext_2(l, "cfrt_obj_isinstance", obj, cls), PYV_BOOL};
+                return (PyVal){call_ext_2(l, "cfrt_obj_isinstance", ov.wire, cls), PYV_BOOL};
             }
             if (!strcmp(name, "str") && e->arg_count == 1) {
                 PyVal v = lower_expr(l, e->args[0]);
@@ -1789,7 +1915,9 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                                      (int32_t)target->core_id);
             l->core->has_calls = true;
             emit_check_exc(l);
-            return (PyVal){res, stmt_returns_closure(target->def) ? PYV_CLOSURE : PYV_INT};
+            PyValKind rk = stmt_returns_closure(target->def) ? PYV_CLOSURE
+                         : stmt_returns_str(target->def) ? PYV_STR : PYV_INT;
+            return (PyVal){res, rk};
         }
         /* math.fn(...) */
         if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
@@ -1799,15 +1927,23 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         }
         /* re.match / re.search */
         if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
-            is_mod_alias_for(l->mod, e->a->a->name, "re") && e->arg_count == 2) {
-            if (!strcmp(e->a->name, "match"))
-                return (PyVal){call_ext_2(l, "cfrt_re_match",
-                                          lower_expr(l, e->args[0]).wire,
-                                          lower_expr(l, e->args[1]).wire), PYV_BOOL};
-            if (!strcmp(e->a->name, "search"))
-                return (PyVal){call_ext_2(l, "cfrt_re_search",
-                                          lower_expr(l, e->args[0]).wire,
-                                          lower_expr(l, e->args[1]).wire), PYV_INT};
+            is_mod_alias_for(l->mod, e->a->a->name, "argparse")) {
+            return (PyVal){emit_i64(0), PYV_OBJ};
+        }
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
+            is_mod_alias_for(l->mod, e->a->a->name, "re")) {
+            if (!strcmp(e->a->name, "compile") && e->arg_count >= 1)
+                return lower_expr(l, e->args[0]);
+            if (e->arg_count == 2) {
+                if (!strcmp(e->a->name, "match"))
+                    return (PyVal){call_ext_2(l, "cfrt_re_match",
+                                              lower_expr(l, e->args[0]).wire,
+                                              lower_expr(l, e->args[1]).wire), PYV_BOOL};
+                if (!strcmp(e->a->name, "search"))
+                    return (PyVal){call_ext_2(l, "cfrt_re_search",
+                                              lower_expr(l, e->args[0]).wire,
+                                              lower_expr(l, e->args[1]).wire), PYV_INT};
+            }
         }
         /* json.dumps / json.get_str / json.get_i64 */
         if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
@@ -1953,6 +2089,10 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                     return (PyVal){call_ext_3(l, "cfrt_so_replace", recv.wire,
                                               lower_expr(l, e->args[0]).wire,
                                               lower_expr(l, e->args[1]).wire), PYV_STR};
+                if (!strcmp(mn, "search") && e->arg_count == 1) {
+                    uint16_t idx = call_ext_2(l, "cfrt_re_search", recv.wire, lower_expr(l, e->args[0]).wire);
+                    return (PyVal){emit_cmp_op(PY_TOK_GE, idx, emit_i64(0)), PYV_BOOL};
+                }
             }
             if (recv.kind == PYV_DICT) {
                 if (!strcmp(e->a->name, "get") && (e->arg_count == 1 || e->arg_count == 2)) {
@@ -2032,8 +2172,23 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         return;
     case PY_STMT_ASSIGN: {
         PyVal v = lower_expr(l, s->expr);
+        if (v.kind == PYV_INT && s->expr && s->expr->kind == PY_EXPR_INDEX &&
+            s->expr->a && s->expr->a->kind == PY_EXPR_IDENT &&
+            !strcmp(s->expr->a->name, "__cf_unpack_tmp") &&
+            s->expr->b && s->expr->b->kind == PY_EXPR_INT && s->expr->b->int_val == 0 &&
+            l->cur_fn && l->cur_fn->def &&
+            stmts_use_param_as_str(l->cur_fn->def->else_body, l->cur_fn->def->else_count, s->name)) {
+            v.kind = PYV_STR;
+        }
         PyLocal *loc = get_or_add_local(l, s->name, v.kind);
         write_local_val(l, loc, v.wire);
+        if (!l->cur_fn && l->mod && v.kind != PYV_FLOAT) {
+            PyGlobalEntry *gl = find_global(l, l->mod, s->name);
+            if (gl) {
+                gl->kind = v.kind;
+                store_global_ptr(gl->global_off, v.wire);
+            }
+        }
         return;
     }
     case PY_STMT_TUPLE_ASSIGN: {
@@ -2083,6 +2238,10 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
             cf_micro_diag_error_at(s->line, s->col, "python: undefined variable '%s'", s->name);
         uint16_t cur = read_local_val(l, loc);
         PyVal rhs = lower_expr(l, s->expr);
+        if (loc->kind == PYV_STR && s->op == PY_TOK_PLUSEQ) {
+            write_local_val(l, loc, call_ext_2(l, "cfrt_so_concat", cur, rhs.wire));
+            return;
+        }
         uint16_t res = emit_bin_op_rhs(aug_to_bin(s->op), cur, rhs.wire, s->expr);
         write_local_val(l, loc, res);
         return;
@@ -2349,6 +2508,20 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                 else snprintf(sym, sizeof(sym), "__cf_py_%s__%s", m->mod_name, s->name);
                 bool is_gen = stmts_have_yield(s->else_body, s->else_count);
                 alloc_fn(&l, sym, s->name, m, s, is_gen ? 1 : s->param_count, false, -1);
+            } else if (s->kind == PY_STMT_ASSIGN && s->name) {
+                PyValKind gk = PYV_INT;
+                if (s->expr) {
+                    if (s->expr->kind == PY_EXPR_LIST || s->expr->kind == PY_EXPR_LISTCOMP) gk = PYV_LIST;
+                    else if (s->expr->kind == PY_EXPR_DICT || s->expr->kind == PY_EXPR_SET) gk = PYV_DICT;
+                    else if (s->expr->kind == PY_EXPR_STR) gk = PYV_STR;
+                    else if (s->expr->kind == PY_EXPR_FLOAT) gk = PYV_FLOAT;
+                    else if (s->expr->kind == PY_EXPR_CALL &&
+                             s->expr->a && s->expr->a->kind == PY_EXPR_ATTR &&
+                             s->expr->a->a && s->expr->a->a->kind == PY_EXPR_IDENT &&
+                             !strcmp(s->expr->a->a->name, "re") &&
+                             !strcmp(s->expr->a->name, "compile")) gk = PYV_STR;
+                }
+                (void)get_or_add_global(&l, m, s->name, gk);
             } else if (s->kind == PY_STMT_CLASS) {
                 if (l.class_count == l.class_cap) {
                     l.class_cap = l.class_cap ? l.class_cap * 2 : 16;
@@ -2459,9 +2632,12 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                         .name = (char *)pname, .slot = cs, .kind = PYV_INT, .is_cell = true, .env_capture_idx = -1
                     };
                 } else {
+                    PyValKind pk = (f->is_method && pi == 0) ? PYV_OBJ
+                                 : stmts_use_param_as_str(f->def->else_body, f->def->else_count, pname) ? PYV_STR
+                                 : PYV_INT;
                     l.locals[l.local_count++] = (PyLocal){
                         .name = (char *)pname, .slot = (unsigned)pi,
-                        .kind = (f->is_method && pi == 0) ? PYV_OBJ : PYV_INT,
+                        .kind = pk,
                         .is_cell = false, .env_capture_idx = -1
                     };
                 }
@@ -2506,6 +2682,61 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
             (void)call_ext_3(&l, "cfrt_class_set_attr", cls, emit_str_addr(fe->name, strlen(fe->name)), fn_ptr);
         }
     }
+
+    /* Initialize non-root module top-level assignments before root/test execution */
+    for (size_t mi = 0; mi < prog->mod_count; mi++) {
+        PyModule *m = prog->mods[mi];
+        if (m->is_root) continue;
+        l.mod = m;
+        for (size_t si = 0; si < m->stmt_count; si++) {
+            PyStmt *st = m->stmts[si];
+            if (st->kind == PY_STMT_ASSIGN && st->name) {
+                /* Skip module-level re.compile(...) stubs when regex is called via pattern.search() */
+                if (st->expr && st->expr->kind == PY_EXPR_CALL &&
+                    st->expr->a && st->expr->a->kind == PY_EXPR_ATTR &&
+                    st->expr->a->a && st->expr->a->a->kind == PY_EXPR_IDENT &&
+                    !strcmp(st->expr->a->a->name, "re") &&
+                    !strcmp(st->expr->a->name, "compile") &&
+                    st->expr->arg_count >= 1) {
+                    PyVal pat;
+                    if (st->expr->args[0]->kind == PY_EXPR_STR && st->expr->arg_count >= 2 &&
+                        st->expr->args[1]->kind == PY_EXPR_ATTR &&
+                        !strcmp(st->expr->args[1]->name, "VERBOSE")) {
+                        const char *raw = st->expr->args[0]->str_val;
+                        size_t rlen = st->expr->args[0]->str_len;
+                        char *clean = (char *)malloc(rlen + 1);
+                        size_t clen = 0;
+                        bool in_cls = false, in_cmt = false;
+                        for (size_t ri = 0; ri < rlen; ri++) {
+                            char ch = raw[ri];
+                            if (in_cmt) {
+                                if (ch == '\n') in_cmt = false;
+                                continue;
+                            }
+                            if (!in_cls && ch == '#') { in_cmt = true; continue; }
+                            if (!in_cls && (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r')) continue;
+                            if (ch == '[') in_cls = true;
+                            else if (ch == ']') in_cls = false;
+                            clean[clen++] = ch;
+                        }
+                        clean[clen] = '\0';
+                        pat = (PyVal){emit_str_addr(clean, clen), PYV_STR};
+                        free(clean);
+                    } else {
+                        pat = lower_expr(&l, st->expr->args[0]);
+                    }
+                    PyGlobalEntry *gl = find_global(&l, m, st->name);
+                    if (gl) {
+                        gl->kind = PYV_STR;
+                        store_global_ptr(gl->global_off, pat.wire);
+                    }
+                    continue;
+                }
+                lower_stmt(&l, st);
+            }
+        }
+    }
+    l.mod = root;
 
     if (prog->test_mode && root) {
         for (size_t fi = 0; fi < l.fn_count; fi++) {

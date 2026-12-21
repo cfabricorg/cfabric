@@ -1,0 +1,8 @@
+[package]
+name = "pypi_demo"
+version = "0.1.0"
+language = "python"
+
+[[bin]]
+name = "pypi_demo"
+path = "src/main.py"

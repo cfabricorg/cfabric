@@ -1,0 +1,2 @@
+# Standard pip requirements.txt — works with both `pip install -r` and `cfpkg import-requirements`
+roman==4.2

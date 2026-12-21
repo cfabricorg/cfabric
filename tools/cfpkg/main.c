@@ -2,6 +2,7 @@
 #include "commands.h"
 #include "import_cargo.h"
 #include "import_pyproject.h"
+#include "import_requirements.h"
 #include "provider.h"
 #include "provider_python.h"
 #include "provider_rust.h"
@@ -28,6 +29,7 @@ static void print_help(FILE *out) {
           "  install          Build and install package binaries\n"
           "  import-cargo     Convert a Cargo.toml manifest to cfabric.toml\n"
           "  import-pyproject Convert a pyproject.toml manifest to cfabric.toml\n"
+          "  import-requirements Fetch PyPI deps from requirements.txt into vendor/\n"
           "  help             Show this help\n"
           "  version          Print the cfpkg version\n"
           "\n"
@@ -101,6 +103,8 @@ int main(int argc, char **argv) {
             return cfpkg_cmd_import_cargo(sub_argc, sub_argv);
         if (!strcmp(cmd, "import-pyproject"))
             return cfpkg_cmd_import_pyproject(sub_argc, sub_argv);
+        if (!strcmp(cmd, "import-requirements"))
+            return cfpkg_cmd_import_requirements(sub_argc, sub_argv);
         fprintf(stderr, "cfpkg: error: unknown command '%s'\n"
                         "Try 'cfpkg --help'.\n",
                 cmd);
@@ -132,6 +136,7 @@ int main(int argc, char **argv) {
     if (!strcmp(arg, "install")) return cfpkg_cmd_install(argc, argv, argv[0]);
     if (!strcmp(arg, "import-cargo")) return cfpkg_cmd_import_cargo(argc, argv);
     if (!strcmp(arg, "import-pyproject")) return cfpkg_cmd_import_pyproject(argc, argv);
+    if (!strcmp(arg, "import-requirements")) return cfpkg_cmd_import_requirements(argc, argv);
     if (arg[0] == '-') {
         fprintf(stderr, "cfpkg: error: unknown option '%s'\n"
                         "Try 'cfpkg --help'.\n",

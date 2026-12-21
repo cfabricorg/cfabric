@@ -1,3 +1,4 @@
+#include "import_requirements.h"
 #include "manifest.h"
 #include "provider.h"
 #include "sha256.h"
@@ -1044,6 +1045,36 @@ static void test_manifest(void) {
                   "virtual workspace manifests only support [workspace]", 3);
 }
 
+static void test_requirements_parser(void) {
+    const char *txt =
+        "# comment line\n"
+        "\n"
+        "roman==4.2 # inline comment\n"
+        "My-Pkg[extra]>=1.0; python_version >= '3.8'\n"
+        "-r other.txt\n"
+        "wcwidth\n";
+    CfPkgReq *reqs = NULL;
+    size_t count = 0;
+    char err[256] = {0};
+    CHECK(cfpkg_parse_requirements(txt, &reqs, &count, err, sizeof(err)) == 0);
+    CHECK(count == 3);
+    if (count == 3) {
+        CHECK_STRING(reqs[0].name, strlen(reqs[0].name), "roman");
+        CHECK_STRING(reqs[0].mod_name, strlen(reqs[0].mod_name), "roman");
+        CHECK(reqs[0].version != NULL);
+        if (reqs[0].version) CHECK_STRING(reqs[0].version, strlen(reqs[0].version), "4.2");
+
+        CHECK_STRING(reqs[1].name, strlen(reqs[1].name), "My-Pkg");
+        CHECK_STRING(reqs[1].mod_name, strlen(reqs[1].mod_name), "my_pkg");
+        CHECK(reqs[1].version == NULL);
+
+        CHECK_STRING(reqs[2].name, strlen(reqs[2].name), "wcwidth");
+        CHECK_STRING(reqs[2].mod_name, strlen(reqs[2].mod_name), "wcwidth");
+        CHECK(reqs[2].version == NULL);
+    }
+    cfpkg_reqs_free(reqs, count);
+}
+
 int main(void) {
     test_toml_document();
     test_toml_empty_and_crlf();
@@ -1052,6 +1083,7 @@ int main(void) {
     test_provider_registry();
     test_sha256();
     test_manifest();
+    test_requirements_parser();
     if (checks_failed) {
         fprintf(stderr, "cfpkg selftest: %d of %d checks failed\n", checks_failed,
                 checks_run);

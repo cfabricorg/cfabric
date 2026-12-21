@@ -132,7 +132,28 @@ static PyExpr *parse_primary(Parser *p) {
     }
     if (t->kind == PY_TOK_LPAREN) {
         advance(p);
+        if (peek(p)->kind == PY_TOK_RPAREN) {
+            advance(p);
+            return new_expr(PY_EXPR_LIST, t->line, t->col);
+        }
         PyExpr *e = parse_expr(p);
+        if (match(p, PY_TOK_COMMA)) {
+            PyExpr *tup = new_expr(PY_EXPR_LIST, t->line, t->col);
+            size_t cap = 4;
+            tup->args = (PyExpr **)malloc(cap * sizeof(PyExpr *));
+            tup->args[tup->arg_count++] = e;
+            while (peek(p)->kind != PY_TOK_RPAREN && peek(p)->kind != PY_TOK_EOF) {
+                PyExpr *elem = parse_expr(p);
+                if (tup->arg_count == cap) {
+                    cap *= 2;
+                    tup->args = (PyExpr **)realloc(tup->args, cap * sizeof(PyExpr *));
+                }
+                tup->args[tup->arg_count++] = elem;
+                if (!match(p, PY_TOK_COMMA)) break;
+            }
+            expect(p, PY_TOK_RPAREN, "')'");
+            return tup;
+        }
         expect(p, PY_TOK_RPAREN, "')'");
         return e;
     }
@@ -554,7 +575,8 @@ static void ensure_module_loaded(Parser *p, const char *mod_name) {
         !strcmp(mod_name, "time") || !strcmp(mod_name, "random") ||
         !strcmp(mod_name, "os") || !strcmp(mod_name, "string") ||
         !strcmp(mod_name, "hashlib") || !strcmp(mod_name, "binascii") ||
-        !strcmp(mod_name, "re") || !strcmp(mod_name, "json"))
+        !strcmp(mod_name, "re") || !strcmp(mod_name, "json") ||
+        !strcmp(mod_name, "argparse"))
         return; /* built-in direct-IR stdlib module */
     if (find_loaded_mod(p->prog, mod_name)) return;
     const char *src_path = NULL;
@@ -846,12 +868,21 @@ static PyStmt *parse_stmt(Parser *p) {
     if (t->kind == PY_TOK_KW_FOR) {
         advance(p);
         PyToken *var = expect(p, PY_TOK_IDENT, "loop variable");
+        char *unpack_names[16];
+        size_t unpack_count = 0;
+        unpack_names[unpack_count++] = dup_str(var->text, var->len);
+        while (match(p, PY_TOK_COMMA)) {
+            PyToken *v2 = expect(p, PY_TOK_IDENT, "loop variable");
+            if (unpack_count < 16)
+                unpack_names[unpack_count++] = dup_str(v2->text, v2->len);
+        }
         expect(p, PY_TOK_KW_IN, "'in'");
         PyExpr *iter = parse_expr(p);
-        if (iter->kind == PY_EXPR_CALL && iter->a && iter->a->kind == PY_EXPR_IDENT &&
+        if (unpack_count == 1 &&
+            iter->kind == PY_EXPR_CALL && iter->a && iter->a->kind == PY_EXPR_IDENT &&
             !strcmp(iter->a->name, "range") && iter->arg_count >= 1 && iter->arg_count <= 3) {
             PyStmt *s = new_stmt(PY_STMT_FOR_RANGE, t->line, t->col);
-            s->name = dup_str(var->text, var->len);
+            s->name = unpack_names[0];
             if (iter->arg_count == 1) {
                 s->expr = new_expr(PY_EXPR_INT, t->line, t->col);
                 s->expr->int_val = 0;
@@ -866,10 +897,34 @@ static PyStmt *parse_stmt(Parser *p) {
             return s;
         }
         PyStmt *s = new_stmt(PY_STMT_FOR_ITER, t->line, t->col);
-        s->name = dup_str(var->text, var->len);
+        s->name = unpack_count == 1 ? unpack_names[0] : dup_str("__cf_unpack_tmp", 15);
         s->expr = iter;
         expect(p, PY_TOK_COLON, "':'");
-        parse_suite(p, &s->else_body, &s->else_count);
+        PyStmt **body = NULL;
+        size_t body_count = 0;
+        parse_suite(p, &body, &body_count);
+        if (unpack_count > 1) {
+            PyStmt **nb = (PyStmt **)malloc((body_count + unpack_count) * sizeof(*nb));
+            for (size_t ui = 0; ui < unpack_count; ui++) {
+                PyStmt *as = new_stmt(PY_STMT_ASSIGN, t->line, t->col);
+                as->name = unpack_names[ui];
+                PyExpr *idx = new_expr(PY_EXPR_INDEX, t->line, t->col);
+                idx->a = new_expr(PY_EXPR_IDENT, t->line, t->col);
+                idx->a->name = dup_str("__cf_unpack_tmp", 15);
+                idx->b = new_expr(PY_EXPR_INT, t->line, t->col);
+                idx->b->int_val = (int64_t)ui;
+                as->expr = idx;
+                nb[ui] = as;
+            }
+            if (body && body_count > 0)
+                memcpy(nb + unpack_count, body, body_count * sizeof(*nb));
+            free(body);
+            s->else_body = nb;
+            s->else_count = body_count + unpack_count;
+        } else {
+            s->else_body = body;
+            s->else_count = body_count;
+        }
         return s;
     }
 
