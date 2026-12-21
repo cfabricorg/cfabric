@@ -1947,13 +1947,13 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 return (PyVal){st, PYV_GEN};
             }
             for (size_t i = 0; i < target->arity; i++) {
-                uint16_t av;
+                PyVal avv = {WIRE_NONE, PYV_INT};
                 bool found_kw = false;
                 if (e->arg_names && target->def && target->def->params) {
                     const char *pname = target->def->params[i];
                     for (size_t ai = 0; ai < e->arg_count; ai++) {
                         if (e->arg_names[ai] && !strcmp(e->arg_names[ai], pname)) {
-                            av = lower_expr(l, e->args[ai]).wire;
+                            avv = lower_expr(l, e->args[ai]);
                             found_kw = true;
                             break;
                         }
@@ -1961,21 +1961,27 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 }
                 if (!found_kw) {
                     if (i < e->arg_count && (!e->arg_names || !e->arg_names[i]))
-                        av = lower_expr(l, e->args[i]).wire;
+                        avv = lower_expr(l, e->args[i]);
                     else if (target->def && target->def->defaults && target->def->defaults[i])
-                        av = lower_expr(l, target->def->defaults[i]).wire;
+                        avv = lower_expr(l, target->def->defaults[i]);
                     else
                         cf_micro_diag_error_at(e->line, e->col, "python: '%s' expects %zu args, got %zu",
                                                target->name, target->arity, e->arg_count);
                 }
-                uint16_t arg = emit_node(OP_ARG, 0, (uint8_t)i, av, WIRE_NONE, WIRE_NONE, 8);
+                bool arg_fp = (target->def && i < 32 && (target->def->param_float_mask & (1u << i)));
+                uint16_t av = arg_fp ? ensure_f64(avv) : avv.wire;
+                uint16_t arg = emit_node(OP_ARG, arg_fp ? FLAG_FLOAT : 0, (uint8_t)i, av, WIRE_NONE, WIRE_NONE, 8);
                 g_cf.nodes[arg].next = UINT16_MAX;
             }
-            uint16_t res = emit_node(OP_CORE_CALL, 0, (uint8_t)target->arity, WIRE_NONE, WIRE_NONE, WIRE_NONE,
-                                     (int32_t)target->core_id);
+            bool ret_fp = (target->def && target->def->ret_is_float) ||
+                          (g_cf.cores[target->core_id].ret_type.base == TY_F64);
+            uint16_t res = emit_node(OP_CORE_CALL, ret_fp ? FLAG_FLOAT : 0, (uint8_t)target->arity,
+                                     WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)target->core_id);
+            if (ret_fp) cf_ir_set_node_bits(res, 64, false);
             l->core->has_calls = true;
             emit_check_exc(l);
-            PyValKind rk = stmt_returns_closure(target->def) ? PYV_CLOSURE
+            PyValKind rk = ret_fp ? PYV_FLOAT
+                         : stmt_returns_closure(target->def) ? PYV_CLOSURE
                          : stmt_returns_str(target->def) ? PYV_STR : PYV_INT;
             return (PyVal){res, rk};
         }
