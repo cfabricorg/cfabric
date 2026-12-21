@@ -639,14 +639,48 @@ static bool scan_loop_hoistable(TsParser *p, bool counted, TsLoopScan *s) {
     return ok;
 }
 
+/* `i < a.length;` with an integer `i` and the length in a slot goes straight to
+ * the body while that is known and larger. The test itself follows, for the
+ * end of the loop and everything else. */
+static const TsLocal *length_test(TsParser *p, const TsLocal **array) {
+    TsLexer look = p->lex;
+    if (look.token.kind != TS_NAME) return NULL;
+    const TsLocal *i = find_local(p, look.token.text);
+    advance(&look);
+    if (!i || i->type != TS_TYPE_INT || i->cell || look.token.kind != '<') return NULL;
+    advance(&look);
+    if (look.token.kind != TS_NAME) return NULL;
+    *array = find_local(p, look.token.text);
+    advance(&look);
+    if (!*array || !(*array)->view_length || look.token.kind != '.') return NULL;
+    advance(&look);
+    if (look.token.kind != TS_NAME || !cf_str_eq(look.token.text, CF_STR_LIT("length"))) return NULL;
+    advance(&look);
+    return look.token.kind == ';' ? i : NULL;
+}
+
 static void emit_loop_core(TsParser *p, bool counted) {
     uint32_t head = label(p);
     TsControl loop = {.first_local = p->local_count, .step = head, .end = label(p), .outer = p->control};
     branch(p, OP_LABEL, WIRE_NONE, head);
-    refresh_views(p);
+    const TsLocal *array = NULL, *index = counted ? length_test(p, &array) : NULL;
+    refresh_views(p, index ? array : NULL);
     if (!counted || p->lex.token.kind != ';') {
         if (counted) {
+            uint32_t body = label(p), unknown = label(p);
+            if (index) {
+                branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, read_slot(p, TY_I64, index->slot),
+                                       read_slot(p, TY_I64, array->view_length), 0), unknown);
+                branch(p, OP_JMP, WIRE_NONE, body);
+                rare(p, unknown);
+                p->seldom++;
+                refresh_view(p, array);
+            }
             condition_into(p, ';', loop.end);
+            if (index) {
+                p->seldom--;
+                branch(p, OP_LABEL, WIRE_NONE, body);
+            }
         } else {
             expect(p, '(', "'(' before condition");
             condition_into(p, ')', loop.end);
@@ -985,7 +1019,7 @@ static bool try_emit_ts_push_fill_bool(TsParser *p, bool counted, unsigned first
     };
     runtime_call(p, CF_STR_LIT("__cf_ts_array_push_fill_bool"), TY_VOID, args, 3);
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, slow);
+    rare(p, slow);
     emit_loop_core(p, counted);
     branch(p, OP_LABEL, WIRE_NONE, done);
     return true;

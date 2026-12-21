@@ -283,7 +283,7 @@ static TsValue typed_bool_get(TsParser *p, TsValue object, TsValue index) {
     uint16_t boolean = emit(p, OP_MEM_LD, FLAG_BOOL, MEM_U8, dense, i, 0);
     write_slot(p, ts_value(TY_BOOL, boolean), out);
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, slow);
+    rare(p, slow);
     TsValue args[] = {object, coerce(p, 0, TY_F64, index)};
     TsValue fallback = runtime_call(p, CF_STR_LIT("__cf_ts_get_bool"), TY_BOOL, args, 2);
     write_slot(p, fallback, out);
@@ -336,7 +336,7 @@ static TsValue typed_number_get(TsParser *p, TsValue object, TsValue index) {
     uint16_t number = emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_AUX(MEM_F64, 3), dense, i, 0);
     write_slot(p, ts_value(TY_F64, number), out);
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, slow);
+    rare(p, slow);
     TsValue args[] = {object, coerce(p, 0, TY_F64, index)};
     TsValue fallback = runtime_call(p, CF_STR_LIT("__cf_ts_get_number"), TY_F64, args, 2);
     write_slot(p, fallback, out);
@@ -366,7 +366,7 @@ static TsValue typed_array_length(TsParser *p, TsValue object, TsToken name) {
     uint16_t length_f = op(p, OP_UTOF, FLAG_FLOAT, length, WIRE_NONE);
     write_slot(p, ts_value(TY_F64, length_f), out);
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, slow);
+    rare(p, slow);
     TsValue args[] = {object, ascii_literal(p, name.text)};
     TsValue fallback = runtime_call(p, CF_STR_LIT("__cf_ts_get_length_number"), TY_F64, args, 2);
     write_slot(p, fallback, out);
@@ -745,7 +745,7 @@ static TsValue lend_string(TsParser *p, TsValue value) {
     write_slot(p, ts_value(TS_TYPE_STRING, emit(p, OP_MEM_LD, 0, MEM_I64, value.wire, WIRE_NONE,
                                                 (int32_t)offsetof(CfTsAny, as))), text);
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, slow);
+    rare(p, slow);
     runtime_call(p, CF_STR_LIT("__cf_ts_any_expect_string"), TS_TYPE_STRING, &value, 1); /* does not return */
     write_slot(p, ts_value(TS_TYPE_STRING, value.wire), text);
     branch(p, OP_LABEL, WIRE_NONE, done);

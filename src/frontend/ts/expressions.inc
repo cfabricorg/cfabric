@@ -220,7 +220,7 @@ static TsValue bitwise_op(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) 
     }
     write_slot(p, ts_value(TY_F64, res_f), out);
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, slow);
+    rare(p, slow);
     TsValue args[3] = {a, b, ts_value(TY_I64, constant(p, FLAG_NONNEG, kind))};
     write_slot(p, runtime_call(p, CF_STR_LIT("__cf_ts_bitwise"), TY_F64, args, 3), out);
     branch(p, OP_LABEL, WIRE_NONE, done);
@@ -634,7 +634,7 @@ static TsValue dynamic_binary(TsParser *p, TsToken token, TsValue lhs, TsValue r
         write_slot(p, boxed, out);
         release_value(p, lhs);
         branch(p, OP_JMP, WIRE_NONE, done);
-        branch(p, OP_LABEL, WIRE_NONE, slow);
+        rare(p, slow);
         TsValue args[2] = {lhs, coerce(p, token.line, TS_TYPE_ANY, rf)};
         write_slot(p, throwing_builtin(p, CF_STR_LIT("__cf_ts_any_add"), TS_TYPE_ANY, args, 2), out);
         branch(p, OP_LABEL, WIRE_NONE, done);
@@ -665,7 +665,7 @@ static TsValue remainder_by_constant(TsParser *p, TsValue lhs, TsValue rhs, int6
     uint16_t rest = op(p, OP_FSUB, FLAG_FLOAT, lhs.wire, op(p, OP_ITOF, FLAG_FLOAT, multiple, WIRE_NONE));
     write_slot(p, ts_value(TY_F64, rest), out);
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, slow);
+    rare(p, slow);
     TsValue args[] = {lhs, rhs};
     write_slot(p, runtime_call(p, CF_STR_LIT("__cf_ts_remainder"), TY_F64, args, 2), out);
     branch(p, OP_LABEL, WIRE_NONE, done);
@@ -693,27 +693,36 @@ static TsValue number_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsValu
     TsValue number = coerce(p, token.line, TY_F64, boxed_left ? rhs : lhs), box = boxed_left ? lhs : rhs;
     uint32_t slow = label(p), done = label(p);
     uint16_t out = slot(p, TY_F64), inside = slot(p, TY_F64);
-    TsElement element = take_element_or_number(p, &box, inside);
+    uint32_t clean = label(p);
+    TsElement element = take_element_or_number(p, &box, inside, clean);
     if (!element.taken) {
         uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, box.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
         branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_NUMBER), slow);
         write_slot(p, ts_value(TY_F64, emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_F64, box.wire, WIRE_NONE,
                                             (int32_t)offsetof(CfTsAny, as))), inside);
-    } else unbox_number(p, box, inside, slow);
+    } else {
+        p->seldom++;
+        unbox_number(p, box, inside, slow);
+        release_owner(p, element);
+        p->seldom--;
+        branch(p, OP_LABEL, WIRE_NONE, clean);
+    }
     uint16_t other = read_slot(p, TY_F64, inside);
     uint8_t kind = token.kind == '+' ? OP_FADD : token.kind == '-' ? OP_FSUB : token.kind == '*' ? OP_FMUL : OP_FDIV;
     write_slot(p, ts_value(TY_F64, op(p, kind, FLAG_FLOAT, boxed_left ? other : number.wire,
                                       boxed_left ? number.wire : other)), out);
-    if (element.taken) release_element(p, element);
+    if (element.taken) release_owners(p, element, element.count - 1u);
     else release_value(p, box);
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, slow);
+    rare(p, slow);
+    p->seldom++;
     if (element.taken) box = own_taken(p, element, box);
     lhs = boxed_left ? box : number;
     rhs = boxed_left ? number : box;
     TsValue result = token.kind == '+' ? dynamic_binary(p, token, lhs, rhs)
                                        : numeric_op(p, token.line, token.kind, lhs, rhs);
     write_slot(p, coerce(p, token.line, TY_F64, result), out);
+    p->seldom--;
     branch(p, OP_LABEL, WIRE_NONE, done);
     return ts_value(TY_F64, read_slot(p, TY_F64, out));
 }
@@ -723,24 +732,33 @@ static TsValue compare_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsVal
     TsValue number = coerce(p, token.line, TY_F64, boxed_left ? rhs : lhs), box = boxed_left ? lhs : rhs;
     uint32_t slow = label(p), done = label(p);
     uint16_t out = slot(p, TY_BOOL), inside = slot(p, TY_F64);
-    TsElement element = take_element_or_number(p, &box, inside);
+    uint32_t clean = label(p);
+    TsElement element = take_element_or_number(p, &box, inside, clean);
     if (!element.taken) {
         uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, box.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
         branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_NUMBER), slow);
         write_slot(p, ts_value(TY_F64, emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_F64, box.wire, WIRE_NONE,
                                             (int32_t)offsetof(CfTsAny, as))), inside);
-    } else unbox_number(p, box, inside, slow);
+    } else {
+        p->seldom++;
+        unbox_number(p, box, inside, slow);
+        release_owner(p, element);
+        p->seldom--;
+        branch(p, OP_LABEL, WIRE_NONE, clean);
+    }
     TsValue other = ts_value(TY_F64, read_slot(p, TY_F64, inside));
     write_slot(p, ts_value(TY_BOOL, compare(p, token.kind, boxed_left ? other : number, boxed_left ? number : other)), out);
-    if (element.taken) release_element(p, element);
+    if (element.taken) release_owners(p, element, element.count - 1u);
     else release_value(p, box);
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, slow);
+    rare(p, slow);
+    p->seldom++;
     if (element.taken) box = own_taken(p, element, box);
     number = coerce(p, token.line, TS_TYPE_ANY, number);
     TsValue args[2] = {boxed_left ? box : number, boxed_left ? number : box};
     TsValue order = call_builtin(p, CF_STR_LIT("__cf_ts_numeric_compare"), TY_F64, args, 2);
     write_slot(p, ts_value(TY_BOOL, compare(p, token.kind, order, number_value(p, 0))), out);
+    p->seldom--;
     branch(p, OP_LABEL, WIRE_NONE, done);
     return ts_value(TY_BOOL, read_slot(p, TY_BOOL, out));
 }

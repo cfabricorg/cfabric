@@ -75,10 +75,16 @@ static void write_slot(TsParser *p, TsValue value, uint16_t index) {
     emit(p, OP_FFLOP_WR, value_flags(value.type), 0, value.wire, WIRE_NONE, index);
 }
 
+#define NO_LABEL UINT32_MAX
 static uint32_t label(TsParser *p) { return cf_new_label(p->lex.token.line); }
 
 static void branch(TsParser *p, uint8_t kind, uint16_t condition, uint32_t target) {
-    emit(p, kind, 0, 0, condition, WIRE_NONE, (int32_t)target);
+    emit(p, kind, kind == OP_LABEL && p->seldom ? FLAG_COLD : 0, 0, condition, WIRE_NONE, (int32_t)target);
+}
+
+/* The code from here to the next label seldom runs. */
+static void rare(TsParser *p, uint32_t target) {
+    emit(p, OP_LABEL, FLAG_COLD, 0, WIRE_NONE, WIRE_NONE, (int32_t)target);
 }
 
 static void add_local(TsParser *p, TsToken name, uint8_t type, bool read_only) {
@@ -363,19 +369,33 @@ static uint16_t field_address(TsParser *p, TsValue object, TsValue site, uint32_
     return entry;
 }
 
-static void refresh_views(TsParser *p) {
-    for (unsigned i = 0; i < p->local_count; i++) {
-        const TsLocal *local = &p->locals[i];
-        if (!local->view_length) continue;
-        uint32_t known = label(p);
-        branch(p, OP_BRNZ, read_slot(p, TY_I64, local->view_length), known);
-        uint16_t box = read_slot(p, TS_TYPE_ANY, local->slot);
-        check_array(p, box, known);
-        branch(p, OP_BRNZ, header_field(p, box, MEM_U8, offsetof(CfTsCollection, dense_kind)), known);
-        write_slot(p, ts_value(TY_I64, header_field(p, box, MEM_I64, offsetof(CfTsCollection, entries))), local->view_entries);
-        write_slot(p, ts_value(TY_I64, header_field(p, box, MEM_I64, offsetof(CfTsCollection, length))), local->view_length);
-        branch(p, OP_LABEL, WIRE_NONE, known);
+static void refresh_view(TsParser *p, const TsLocal *local) {
+    uint32_t known = label(p), unknown = label(p);
+    branch(p, OP_BRZ, read_slot(p, TY_I64, local->view_length), unknown);
+    branch(p, OP_JMP, WIRE_NONE, known);
+    rare(p, unknown);
+    uint16_t box = read_slot(p, TS_TYPE_ANY, local->slot);
+    check_array(p, box, known);
+    branch(p, OP_BRNZ, header_field(p, box, MEM_U8, offsetof(CfTsCollection, dense_kind)), known);
+    write_slot(p, ts_value(TY_I64, header_field(p, box, MEM_I64, offsetof(CfTsCollection, entries))), local->view_entries);
+    write_slot(p, ts_value(TY_I64, header_field(p, box, MEM_I64, offsetof(CfTsCollection, length))), local->view_length);
+    branch(p, OP_LABEL, WIRE_NONE, known);
+}
+
+static void refresh_views(TsParser *p, const TsLocal *except) {
+    for (unsigned i = 0; i < p->local_count; i++)
+        if (p->locals[i].view_length && &p->locals[i] != except) refresh_view(p, &p->locals[i]);
+}
+
+/* An argument that only a call uses is computed next to the call. */
+static bool forget_argument(TsParser *p, uint16_t wire, uint8_t kind) {
+    if (wire < p->core->start_node || g_cf.nodes[wire].op != kind) return false;
+    for (uint32_t k = wire + 1u; k < g_cf.node_count; k++) {
+        const Node *n = &g_cf.nodes[k];
+        if (!(n->flags & FLAG_DEAD) && (n->in0 == wire || n->in1 == wire || n->in2 == wire)) return false;
     }
+    kill_nodes(wire, 1);
+    return true;
 }
 
 /* When the last thing computed is an array element or a property, look at it
@@ -383,7 +403,24 @@ static void refresh_views(TsParser *p) {
  * properties it was reached through. The caller must finish with the value
  * before anything can change them, and then call release_element(). A number
  * in a packed array goes to the slot `number`, if given, and the value is zero. */
-static TsElement take_element_or_number(TsParser *p, TsValue *value, uint16_t number) {
+static void deliver(TsParser *p, uint16_t entry, uint16_t out, uint16_t owner, uint16_t number, uint32_t clean) {
+    uint16_t item = emit(p, OP_MEM_LD, 0, MEM_I64, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, value));
+    if (clean != NO_LABEL) {
+        uint32_t other = label(p);
+        uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, item, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
+        branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_NUMBER), other);
+        write_slot(p, ts_value(TY_F64, emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_F64, item, WIRE_NONE,
+                                            (int32_t)offsetof(CfTsAny, as))), number);
+        branch(p, OP_JMP, WIRE_NONE, clean);
+        rare(p, other);
+    }
+    write_slot(p, ts_value(TS_TYPE_ANY, item), out);
+    write_slot(p, ts_value(TS_TYPE_ANY, constant(p, FLAG_NONNEG, 0)), owner);
+}
+
+/* With `clean`, a number that belongs to the array or object goes there, where
+ * only the owners before the last can hold anything; the rest seldom runs. */
+static TsElement take_element_or_number(TsParser *p, TsValue *value, uint16_t number, uint32_t clean) {
     TsElement element = {0};
     uint32_t w = value->wire;
     /* Each inline read uses two slots; leave room in very large functions. */
@@ -414,25 +451,29 @@ static TsElement take_element_or_number(TsParser *p, TsValue *value, uint16_t nu
     else if (releases) element.array[element.arrays++] = args[0].wire;
     p->held.wire = p->unknown.call = 0;
     element.taken = true;
+    unsigned seldom = p->seldom;
 
     uint32_t slow = label(p), done = label(p);
+    uint16_t source = g_cf.nodes[args[1].wire].in0;
+    int32_t text = g_cf.nodes[args[1].wire].imm;
+    bool integer = !named && forget_argument(p, args[1].wire, OP_ITOF);
+    bool literal = named && forget_argument(p, args[1].wire, OP_STR_ADDR);
     uint16_t out = slot(p, TS_TYPE_ANY), owner = slot(p, TS_TYPE_ANY);
     element.owners[element.count++] = owner;
     uint16_t zero = constant(p, FLAG_NONNEG, 0), entry;
     if (named) {
         entry = field_address(p, args[0], args[2], slow);
     } else {
-        uint16_t i = array_index(p, args[1], slow);
+        uint16_t i = integer ? source : array_index(p, args[1], slow);
         const TsLocal *view = viewed_local(p, args[0].wire);
         if (view) {
             uint32_t unknown = label(p);
             branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, read_slot(p, TY_I64, view->view_length), 0), unknown);
             entry = entry_address(p, read_slot(p, TY_I64, view->view_entries), i);
-            write_slot(p, ts_value(TS_TYPE_ANY, emit(p, OP_MEM_LD, 0, MEM_I64, entry, WIRE_NONE,
-                                                     (int32_t)offsetof(CfTsProperty, value))), out);
-            write_slot(p, ts_value(TS_TYPE_ANY, zero), owner);
+            deliver(p, entry, out, owner, number, clean);
             branch(p, OP_JMP, WIRE_NONE, done);
-            branch(p, OP_LABEL, WIRE_NONE, unknown);
+            rare(p, unknown);
+            p->seldom++;
         }
         check_array(p, args[0].wire, slow);
         uint16_t length = header_field(p, args[0].wire, MEM_I64, offsetof(CfTsCollection, length));
@@ -444,39 +485,53 @@ static TsElement take_element_or_number(TsParser *p, TsValue *value, uint16_t nu
             branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, dense, WIRE_NONE, CF_TS_DENSE_NUMBER), slow);
             uint16_t data = header_field(p, args[0].wire, MEM_I64, offsetof(CfTsCollection, dense_data));
             write_slot(p, ts_value(TY_F64, emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_AUX(MEM_F64, 3), data, i, 0)), number);
-            write_slot(p, ts_value(TS_TYPE_ANY, zero), out);
-            write_slot(p, ts_value(TS_TYPE_ANY, zero), owner);
-            branch(p, OP_JMP, WIRE_NONE, done);
+            if (clean != NO_LABEL) branch(p, OP_JMP, WIRE_NONE, clean);
+            else {
+                write_slot(p, ts_value(TS_TYPE_ANY, zero), out);
+                write_slot(p, ts_value(TS_TYPE_ANY, zero), owner);
+                branch(p, OP_JMP, WIRE_NONE, done);
+            }
             branch(p, OP_LABEL, WIRE_NONE, boxed);
         } else branch(p, OP_BRNZ, dense, slow);
         entry = entry_address(p, header_field(p, args[0].wire, MEM_I64, offsetof(CfTsCollection, entries)), i);
     }
-    uint16_t item = emit(p, OP_MEM_LD, 0, MEM_I64, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, value));
-    write_slot(p, ts_value(TS_TYPE_ANY, item), out);
-    write_slot(p, ts_value(TS_TYPE_ANY, zero), owner);
+    deliver(p, entry, out, owner, number, clean);
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, slow);
+    rare(p, slow);
+    p->seldom++;
+    if (integer) args[1].wire = op(p, OP_ITOF, FLAG_FLOAT, source, WIRE_NONE);
+    if (literal) args[1].wire = string_address(p, (uint32_t)text);
     TsValue owned = runtime_call(p, named ? CF_STR_LIT("__cf_ts_get_name_at") : CF_STR_LIT("__cf_ts_get_index"),
                                  TS_TYPE_ANY, args, count);
     write_slot(p, owned, out);
     write_slot(p, owned, owner);
-    branch(p, OP_LABEL, WIRE_NONE, done);
+    p->seldom = seldom;
+    if (clean != NO_LABEL) rare(p, done);
+    else branch(p, OP_LABEL, WIRE_NONE, done);
     value->wire = read_slot(p, TS_TYPE_ANY, out);
     return element;
 }
 
 static TsElement take_element(TsParser *p, TsValue *value) {
-    return take_element_or_number(p, value, WIRE_NONE);
+    return take_element_or_number(p, value, WIRE_NONE, NO_LABEL);
+}
+
+static void release_owner_at(TsParser *p, uint16_t slot) {
+    uint32_t done = label(p), held = label(p);
+    uint16_t owner = read_slot(p, TS_TYPE_ANY, slot);
+    branch(p, OP_BRNZ, owner, held);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    rare(p, held);
+    release_value(p, ts_value(TS_TYPE_ANY, owner));
+    branch(p, OP_LABEL, WIRE_NONE, done);
+}
+
+static void release_owner(TsParser *p, TsElement element) {
+    release_owner_at(p, element.owners[element.count - 1]);
 }
 
 static void release_owners(TsParser *p, TsElement element, unsigned count) {
-    while (count) {
-        uint32_t done = label(p);
-        uint16_t owner = read_slot(p, TS_TYPE_ANY, element.owners[--count]);
-        branch(p, OP_BRZ, owner, done);
-        release_value(p, ts_value(TS_TYPE_ANY, owner));
-        branch(p, OP_LABEL, WIRE_NONE, done);
-    }
+    while (count) release_owner_at(p, element.owners[--count]);
     while (element.arrays) release_value(p, ts_value(TS_TYPE_ANY, element.array[--element.arrays]));
 }
 
@@ -603,19 +658,24 @@ static TsValue coerce(TsParser *p, int line, uint8_t expected, TsValue value) {
     }
     if (value.type == TS_TYPE_ANY && expected == TY_F64) {
         uint16_t number = slot(p, TY_F64);
-        TsElement element = take_element_or_number(p, &value, number);
+        uint32_t clean = label(p);
+        TsElement element = take_element_or_number(p, &value, number, clean);
         if (!element.taken) {
             TsValue converted = runtime_call(p, helper, expected, &value, 1);
             release_value(p, value);
             return converted;
         }
         uint32_t slow = label(p), done = label(p);
+        p->seldom++;
         unbox_number(p, value, number, slow);
         branch(p, OP_JMP, WIRE_NONE, done);
-        branch(p, OP_LABEL, WIRE_NONE, slow);
+        rare(p, slow);
         write_slot(p, runtime_call(p, helper, expected, &value, 1), number);
         branch(p, OP_LABEL, WIRE_NONE, done);
-        release_element(p, element);
+        release_owner(p, element);
+        p->seldom--;
+        branch(p, OP_LABEL, WIRE_NONE, clean);
+        release_owners(p, element, element.count - 1u);
         return ts_value(TY_F64, read_slot(p, TY_F64, number));
     }
     TsElement element = take_element(p, &value);
@@ -628,7 +688,7 @@ static TsValue coerce(TsParser *p, int line, uint8_t expected, TsValue value) {
         retain_inline(p, string);
         write_slot(p, ts_value(TS_TYPE_STRING, string), text);
         branch(p, OP_JMP, WIRE_NONE, done);
-        branch(p, OP_LABEL, WIRE_NONE, slow);
+        rare(p, slow);
         write_slot(p, runtime_call(p, helper, expected, &value, 1), text);
         branch(p, OP_LABEL, WIRE_NONE, done);
         release_element(p, element);

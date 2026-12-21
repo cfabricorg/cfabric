@@ -175,6 +175,7 @@ typedef struct {
     IPCore *core;
     /* The last property read, and the nodes releasing what it borrowed. */
     struct { TsElement element; uint32_t wire, first, end; } held;
+    unsigned seldom; /* inside code that rarely runs */
     struct { uint32_t call, end; } unknown; /* the last call that may change anything */
     uint32_t file;
     TsControl *control, *callback, *handler;

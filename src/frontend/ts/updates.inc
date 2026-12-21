@@ -140,7 +140,7 @@ static void typed_bool_set(TsParser *p, TsValue object, TsValue index, TsValue v
     uint16_t store = emit(p, OP_MEM_ST, 0, MEM_U8, dense, i, 0);
     g_cf.nodes[store].in2 = value.wire;
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, slow);
+    rare(p, slow);
     TsValue args[] = {object, coerce(p, 0, TY_F64, index), value};
     runtime_call(p, CF_STR_LIT("__cf_ts_set_bool_index"), TY_VOID, args, 3);
     invalidate_dense_caches(p);
@@ -192,7 +192,7 @@ static void typed_number_set(TsParser *p, TsValue object, TsValue index, TsValue
     emit(p, OP_MEM_ST, FLAG_FLOAT, MEM_AUX(MEM_F64, 3), dense, i, 0);
     g_cf.nodes[g_cf.node_count - 1].in2 = value.wire;
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, slow);
+    rare(p, slow);
     TsValue args[] = {object, coerce(p, 0, TY_F64, index), value};
     runtime_call(p, CF_STR_LIT("__cf_ts_set_number"), TY_VOID, args, 3);
     invalidate_dense_caches(p);
