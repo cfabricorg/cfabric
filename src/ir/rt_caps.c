@@ -241,6 +241,25 @@ static const char s_obj_core_unit[] =
 #include "obj_core_unit.inc"
 ;
 
+static const char s_strops_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
+    "typedef unsigned long size_t;\n"
+    "#endif\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void *malloc(size_t);\n"
+    "void abort(void);\n";
+
+static const char s_strops_core_unit[] =
+#include "strops_core_unit.inc"
+;
+
 static const char s_wren_aux_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
@@ -3205,6 +3224,96 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_OBJ,
     },
+    [CF_RT_CAP_SO_LEN] = {
+        .name = "cfrt_so_len", .ret_base = TY_U64,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "String ops: byte length (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS, .source = s_strops_core_unit,
+    },
+    [CF_RT_CAP_SO_EQ] = {
+        .name = "cfrt_so_eq", .ret_base = TY_U64,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "String ops: equality (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_CONCAT] = {
+        .name = "cfrt_so_concat", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "String ops: concatenate (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_REPEAT] = {
+        .name = "cfrt_so_repeat", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID, TY_U64 }, .param_ptr = { 1, 0 }, .nparams = 2,
+        .summary = "String ops: repeat (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_UPPER] = {
+        .name = "cfrt_so_upper", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "String ops: ASCII uppercase (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_LOWER] = {
+        .name = "cfrt_so_lower", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "String ops: ASCII lowercase (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_STRIP] = {
+        .name = "cfrt_so_strip", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "String ops: trim whitespace (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_SLICE] = {
+        .name = "cfrt_so_slice", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID, TY_U64, TY_U64 }, .param_ptr = { 1, 0, 0 }, .nparams = 3,
+        .summary = "String ops: slice with negative indices (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_STARTSWITH] = {
+        .name = "cfrt_so_startswith", .ret_base = TY_U64,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "String ops: startswith (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_ENDSWITH] = {
+        .name = "cfrt_so_endswith", .ret_base = TY_U64,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "String ops: endswith (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_FIND] = {
+        .name = "cfrt_so_find", .ret_base = TY_I64,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "String ops: substring find (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_REPLACE] = {
+        .name = "cfrt_so_replace", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID, TY_VOID, TY_VOID }, .param_ptr = { 1, 1, 1 }, .nparams = 3,
+        .summary = "String ops: replace substring (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_FROM_I64] = {
+        .name = "cfrt_so_from_i64", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_I64 }, .param_ptr = { 0 }, .nparams = 1,
+        .summary = "String ops: format int64 to string (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_CHR] = {
+        .name = "cfrt_so_chr", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_U64 }, .param_ptr = { 0 }, .nparams = 1,
+        .summary = "String ops: code point to 1-byte string (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
+    [CF_RT_CAP_SO_ORD] = {
+        .name = "cfrt_so_ord", .ret_base = TY_U64,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "String ops: first byte code point (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -3223,6 +3332,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_VEC] = s_vec_core_prelude,
     [CF_RT_GROUP_INTERN] = s_intern_core_prelude,
     [CF_RT_GROUP_OBJ] = s_obj_core_prelude,
+    [CF_RT_GROUP_STROPS] = s_strops_core_prelude,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

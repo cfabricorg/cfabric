@@ -121,6 +121,7 @@ static PyExpr *parse_primary(Parser *p) {
         PyExpr *e = new_expr(PY_EXPR_STR, t->line, t->col);
         e->str_val = dup_str(t->str_val ? t->str_val : "", t->str_len);
         e->str_len = t->str_len;
+        e->int_val = t->int_val; /* 1 if f-string */
         return e;
     }
     if (t->kind == PY_TOK_IDENT) {

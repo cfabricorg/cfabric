@@ -3806,7 +3806,8 @@ int main(int argc, char **argv) {
 #if CF_FRONTEND_PYTHON
         if (py_jit)
             cf_rt_core_prepare_groups((1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_FIBER) |
-                                      (1u << CF_RT_GROUP_EXC) | (1u << CF_RT_GROUP_VEC),
+                                      (1u << CF_RT_GROUP_EXC) | (1u << CF_RT_GROUP_VEC) |
+                                      (1u << CF_RT_GROUP_STROPS),
                                       "<python core runtime>");
         python_set_pkg_graph_path(g_py_pkg_graph);
         python_set_test_mode(g_py_test_mode);

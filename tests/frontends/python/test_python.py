@@ -164,6 +164,29 @@ for v in sq:
 print(16 in sq)
 print(5 in sq)
 """),
+    ("strings_fstrings_methods", """
+s = "  Hello CFabric  "
+t = s.strip()
+print(t)
+print(t.upper())
+print(t.lower())
+print(t.replace("CFabric", "Python"))
+print(t.startswith("Hello"))
+print(t.endswith("bic"))
+print(t.find("CFabric"))
+print("Fab" in t)
+print(t == "Hello CFabric")
+print(t != "Other")
+print(t[0:5])
+print("ab" * 3)
+print(len(t))
+print(str(42) + "!")
+print(chr(65))
+print(ord("A"))
+name = "World"
+x = 7
+print(f"Hi {name}, x={x}")
+"""),
 ]
 
 
@@ -188,7 +211,7 @@ def run_case(name, code, tmpdir):
         return False
 
     if name in ("closures_nonlocal_lambda", "classes_inherit_super", "generators_yield",
-                "lists_vec_core", "dicts_sets_unpack_comp"):
+                "lists_vec_core", "dicts_sets_unpack_comp", "strings_fstrings_methods"):
         print(f"PASS {name} (jit)")
         return True
     if name == "floats_and_math":

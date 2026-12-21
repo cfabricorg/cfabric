@@ -165,6 +165,34 @@ void py_lex(const char *source, const char *path, PyTokenVec *out) {
         }
 
         int col = (int)(p - line_start) + 1;
+        /* f-string prefix check must run before identifier lexing */
+        if ((*p == 'f' || *p == 'F') && (p[1] == '\'' || p[1] == '"')) {
+            p++;
+            char quote = *p;
+            bool triple = (p[1] == quote && p[2] == quote);
+            p += triple ? 3 : 1;
+            const char *start = p;
+            while (*p) {
+                if (*p == '\n') { line++; line_start = p + 1; }
+                if (*p == '\\' && p[1]) { p += 2; continue; }
+                if (triple) {
+                    if (p[0] == quote && p[1] == quote && p[2] == quote) break;
+                } else {
+                    if (*p == quote) break;
+                }
+                p++;
+            }
+            size_t raw_len = (size_t)(p - start);
+            if (triple && p[0] == quote && p[1] == quote && p[2] == quote) p += 3;
+            else if (!triple && *p == quote) p += 1;
+            else cf_micro_diag_error_at(line, col, "python: unterminated f-string literal");
+            size_t slen = 0;
+            char *decoded = decode_string(start, raw_len, &slen, line, col);
+            tv_push(out, (PyToken){.kind = PY_TOK_STR, .text = start, .len = raw_len,
+                                   .str_val = decoded, .str_len = slen, .int_val = 1,
+                                   .line = line, .col = col});
+            continue;
+        }
         /* Identifier / keyword */
         if (isalpha((unsigned char)*p) || *p == '_') {
             const char *start = p;
@@ -229,8 +257,10 @@ void py_lex(const char *source, const char *path, PyTokenVec *out) {
             }
             continue;
         }
-        /* String literal (single, double, triple-quoted) */
-        if (*p == '\'' || *p == '"') {
+        /* String literal (single, double, triple-quoted, optional f-string prefix) */
+        if (*p == '\'' || *p == '"' || ((*p == 'f' || *p == 'F') && (p[1] == '\'' || p[1] == '"'))) {
+            bool is_fstr = (*p == 'f' || *p == 'F');
+            if (is_fstr) p++;
             char quote = *p;
             bool triple = (p[1] == quote && p[2] == quote);
             p += triple ? 3 : 1;
@@ -253,6 +283,7 @@ void py_lex(const char *source, const char *path, PyTokenVec *out) {
             char *decoded = decode_string(start, raw_len, &slen, line, col);
             tv_push(out, (PyToken){.kind = PY_TOK_STR, .text = start, .len = raw_len,
                                    .str_val = decoded, .str_len = slen,
+                                   .int_val = is_fstr ? 1 : 0,
                                    .line = line, .col = col});
             continue;
         }

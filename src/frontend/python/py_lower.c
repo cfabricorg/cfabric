@@ -702,7 +702,7 @@ static PyVal lower_print_call(Lower *l, const PyExpr *call) {
     for (size_t i = 0; i < call->arg_count; i++) {
         const PyExpr *arg = call->args[i];
         const char *sep = (i + 1 < call->arg_count) ? " " : "\n";
-        if (arg->kind == PY_EXPR_STR) {
+        if (arg->kind == PY_EXPR_STR && arg->int_val != 1) {
             emit_printf_str(l, arg->str_val, arg->str_len);
             emit_printf_str(l, sep, 1);
         } else {
@@ -870,8 +870,48 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         return (PyVal){emit_i64(e->int_val), PYV_BOOL};
     case PY_EXPR_NONE:
         return (PyVal){emit_i64(0), PYV_NONE};
-    case PY_EXPR_STR:
+    case PY_EXPR_STR: {
+        if (e->int_val == 1) {
+            /* f-string: split on {expr} and concatenate via cfrt_so_concat */
+            uint16_t acc = emit_str_addr("", 0);
+            const char *s = e->str_val ? e->str_val : "";
+            size_t i = 0, n = e->str_len;
+            while (i < n) {
+                size_t start = i;
+                while (i < n && s[i] != '{') i++;
+                if (i > start) {
+                    size_t sl = i - start;
+                    char *seg_buf = (char *)malloc(sl + 1);
+                    memcpy(seg_buf, s + start, sl);
+                    seg_buf[sl] = '\0';
+                    uint16_t seg = emit_str_addr(seg_buf, sl);
+                    free(seg_buf);
+                    acc = call_ext_2(l, "cfrt_so_concat", acc, seg);
+                }
+                if (i < n && s[i] == '{') {
+                    i++;
+                    size_t es = i;
+                    while (i < n && s[i] != '}') i++;
+                    if (i > es) {
+                        char name_buf[128];
+                        size_t el = i - es;
+                        if (el >= sizeof(name_buf)) el = sizeof(name_buf) - 1;
+                        memcpy(name_buf, s + es, el);
+                        name_buf[el] = '\0';
+                        PyLocal *loc = find_local(l, name_buf);
+                        if (loc) {
+                            uint16_t w = read_local_val(l, loc);
+                            uint16_t part = (loc->kind == PYV_STR) ? w : call_ext_1(l, "cfrt_so_from_i64", w);
+                            acc = call_ext_2(l, "cfrt_so_concat", acc, part);
+                        }
+                    }
+                    if (i < n && s[i] == '}') i++;
+                }
+            }
+            return (PyVal){acc, PYV_STR};
+        }
         return (PyVal){emit_str_addr(e->str_val, e->str_len), PYV_STR};
+    }
     case PY_EXPR_LIST: {
         uint16_t v = call_ext_1(l, "cfrt_vec_create", emit_i64((int64_t)e->arg_count));
         for (size_t i = 0; i < e->arg_count; i++) {
@@ -977,6 +1017,12 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
     }
     case PY_EXPR_SLICE: {
         PyVal base = lower_expr(l, e->a);
+        if (base.kind == PYV_STR) {
+            uint16_t len = call_ext_1(l, "cfrt_so_len", base.wire);
+            uint16_t start = e->b ? lower_expr(l, e->b).wire : emit_i64(0);
+            uint16_t stop = e->c ? lower_expr(l, e->c).wire : len;
+            return (PyVal){call_ext_3(l, "cfrt_so_slice", base.wire, start, stop), PYV_STR};
+        }
         uint16_t len = call_ext_1(l, "cfrt_vec_len", base.wire);
         uint16_t step = (e->arg_count > 0 && e->args[0]) ? lower_expr(l, e->args[0]).wire : emit_i64(1);
         uint16_t start = e->b ? lower_expr(l, e->b).wire : emit_i64(0);
@@ -1042,6 +1088,10 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
     case PY_EXPR_BIN: {
         PyVal a = lower_expr(l, e->a);
         PyVal b = lower_expr(l, e->b);
+        if (a.kind == PYV_STR && b.kind == PYV_STR && e->op == PY_TOK_PLUS)
+            return (PyVal){call_ext_2(l, "cfrt_so_concat", a.wire, b.wire), PYV_STR};
+        if (a.kind == PYV_STR && b.kind == PYV_INT && e->op == PY_TOK_STAR)
+            return (PyVal){call_ext_2(l, "cfrt_so_repeat", a.wire, b.wire), PYV_STR};
         if (e->op == PY_TOK_SLASH || a.kind == PYV_FLOAT || b.kind == PYV_FLOAT) {
             uint16_t fa = ensure_f64(a);
             uint16_t fb = ensure_f64(b);
@@ -1070,6 +1120,10 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         PyVal a = lower_expr(l, e->a);
         PyVal b = lower_expr(l, e->b);
         if (e->op == PY_TOK_KW_IN) {
+            if (b.kind == PYV_STR && a.kind == PYV_STR) {
+                uint16_t pos = call_ext_2(l, "cfrt_so_find", b.wire, a.wire);
+                return (PyVal){emit_cmp_op(PY_TOK_GE, pos, emit_i64(0)), PYV_BOOL};
+            }
             if (b.kind == PYV_DICT) {
                 uint16_t args[3] = {b.wire, a.wire, emit_i64(a.kind == PYV_STR ? 1 : 0)};
                 return (PyVal){call_ext_n(l, "cfrt_dict_has", 3, args), PYV_BOOL};
@@ -1104,6 +1158,12 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
             emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
             return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)res_slot), PYV_BOOL};
+        }
+        if (a.kind == PYV_STR && b.kind == PYV_STR && (e->op == PY_TOK_EQEQ || e->op == PY_TOK_NEQ)) {
+            uint16_t eq = call_ext_2(l, "cfrt_so_eq", a.wire, b.wire);
+            if (e->op == PY_TOK_NEQ)
+                eq = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, eq, emit_i64(0), WIRE_NONE, 0);
+            return (PyVal){eq, PYV_BOOL};
         }
         if (a.kind == PYV_FLOAT || b.kind == PYV_FLOAT) {
             uint8_t cc = CC_EQ;
@@ -1188,8 +1248,19 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 uint16_t cls = lower_expr(l, e->args[1]).wire;
                 return (PyVal){call_ext_2(l, "cfrt_obj_isinstance", obj, cls), PYV_BOOL};
             }
+            if (!strcmp(name, "str") && e->arg_count == 1) {
+                PyVal v = lower_expr(l, e->args[0]);
+                if (v.kind == PYV_STR) return v;
+                return (PyVal){call_ext_1(l, "cfrt_so_from_i64", v.wire), PYV_STR};
+            }
+            if (!strcmp(name, "chr") && e->arg_count == 1)
+                return (PyVal){call_ext_1(l, "cfrt_so_chr", lower_expr(l, e->args[0]).wire), PYV_STR};
+            if (!strcmp(name, "ord") && e->arg_count == 1)
+                return (PyVal){call_ext_1(l, "cfrt_so_ord", lower_expr(l, e->args[0]).wire), PYV_INT};
             if (!strcmp(name, "len") && e->arg_count == 1) {
                 PyVal v = lower_expr(l, e->args[0]);
+                if (v.kind == PYV_STR)
+                    return (PyVal){call_ext_1(l, "cfrt_so_len", v.wire), PYV_INT};
                 if (v.kind == PYV_DICT)
                     return (PyVal){call_ext_1(l, "cfrt_dict_len", v.wire), PYV_INT};
                 if (v.kind == PYV_OBJ) {
@@ -1308,6 +1379,25 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                     (void)call_ext_2(l, "cfrt_vec_extend", recv.wire, lower_expr(l, e->args[0]).wire);
                     return (PyVal){emit_i64(0), PYV_NONE};
                 }
+            }
+            if (recv.kind == PYV_STR) {
+                const char *mn = e->a->name;
+                if (!strcmp(mn, "upper") && e->arg_count == 0)
+                    return (PyVal){call_ext_1(l, "cfrt_so_upper", recv.wire), PYV_STR};
+                if (!strcmp(mn, "lower") && e->arg_count == 0)
+                    return (PyVal){call_ext_1(l, "cfrt_so_lower", recv.wire), PYV_STR};
+                if (!strcmp(mn, "strip") && e->arg_count == 0)
+                    return (PyVal){call_ext_1(l, "cfrt_so_strip", recv.wire), PYV_STR};
+                if (!strcmp(mn, "startswith") && e->arg_count == 1)
+                    return (PyVal){call_ext_2(l, "cfrt_so_startswith", recv.wire, lower_expr(l, e->args[0]).wire), PYV_BOOL};
+                if (!strcmp(mn, "endswith") && e->arg_count == 1)
+                    return (PyVal){call_ext_2(l, "cfrt_so_endswith", recv.wire, lower_expr(l, e->args[0]).wire), PYV_BOOL};
+                if (!strcmp(mn, "find") && e->arg_count == 1)
+                    return (PyVal){call_ext_2(l, "cfrt_so_find", recv.wire, lower_expr(l, e->args[0]).wire), PYV_INT};
+                if (!strcmp(mn, "replace") && e->arg_count == 2)
+                    return (PyVal){call_ext_3(l, "cfrt_so_replace", recv.wire,
+                                              lower_expr(l, e->args[0]).wire,
+                                              lower_expr(l, e->args[1]).wire), PYV_STR};
             }
             if (recv.kind == PYV_DICT) {
                 if (!strcmp(e->a->name, "get") && (e->arg_count == 1 || e->arg_count == 2)) {
