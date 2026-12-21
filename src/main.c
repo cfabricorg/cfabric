@@ -3702,6 +3702,9 @@ int main(int argc, char **argv) {
     bool ts_jit = rt_lang == CF_LANG_TS && !special_output && !(g_cf.cli_flags & CLI_HOSTED) &&
                   (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64);
     if (ts_jit) g_cf.jit_slab_size = 4u * JIT_BUF_SIZE;
+    bool py_jit = rt_lang == CF_LANG_PYTHON && !special_output && !(g_cf.cli_flags & CLI_HOSTED) &&
+                  (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64);
+    if (py_jit) g_cf.jit_slab_size = 4u * JIT_BUF_SIZE;
     if (cf_fabric_init() != 0) {
         fprintf(stderr, "cfabric: failed to initialize JIT fabric\n");
         return 1;
@@ -3801,6 +3804,10 @@ int main(int argc, char **argv) {
         rust_set_test_mode(g_rust_test_mode);
 #endif
 #if CF_FRONTEND_PYTHON
+        if (py_jit)
+            cf_rt_core_prepare_groups((1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_FIBER) |
+                                      (1u << CF_RT_GROUP_EXC) | (1u << CF_RT_GROUP_VEC),
+                                      "<python core runtime>");
         python_set_pkg_graph_path(g_py_pkg_graph);
         python_set_test_mode(g_py_test_mode);
 #endif

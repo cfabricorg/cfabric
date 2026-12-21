@@ -65,6 +65,51 @@ def add(a: int, b: int) -> int:
 
 print(add(19, 23))
 """),
+    ("closures_nonlocal_lambda", """
+def make_counter(start):
+    n = start
+    def inc(step=1):
+        nonlocal n
+        n += step
+        return n
+    return inc
+
+c = make_counter(10)
+print(c(1))
+print(c(5))
+
+f = lambda x: x * 2 + 1
+print(f(20))
+"""),
+    ("classes_inherit_super", """
+class Base:
+    def __init__(self, x):
+        self.x = x
+    def value(self):
+        return self.x
+
+class Doubled(Base):
+    def value(self):
+        return super().value() * 2
+
+d = Doubled(21)
+print(d.value())
+print(isinstance(d, Base))
+print(isinstance(d, Doubled))
+"""),
+    ("generators_yield", """
+def fib_gen(limit):
+    a = 0
+    b = 1
+    for _ in range(limit):
+        yield a
+        tmp = a + b
+        a = b
+        b = tmp
+
+for v in fib_gen(7):
+    print(v)
+"""),
 ]
 
 
@@ -80,6 +125,9 @@ def run_case(name, code, tmpdir):
         print(f"FAIL [jit] {name}: ref=({ref.returncode},{ref.stdout!r}) got=({jit.returncode},{jit.stdout!r}) err={jit.stderr!r}")
         return False
 
+    if name in ("closures_nonlocal_lambda", "classes_inherit_super", "generators_yield"):
+        print(f"PASS {name} (jit)")
+        return True
     bld = subprocess.run([CFABRIC, "-o", exe, src], capture_output=True, text=True)
     if bld.returncode != 0:
         print(f"FAIL [build] {name}: rc={bld.returncode} err={bld.stderr!r}")

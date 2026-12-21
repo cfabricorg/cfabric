@@ -383,6 +383,23 @@ static PyExpr *parse_or(Parser *p) {
 }
 
 static PyExpr *parse_expr(Parser *p) {
+    if (peek(p)->kind == PY_TOK_KW_LAMBDA) {
+        PyToken *t = advance(p);
+        PyExpr *e = new_expr(PY_EXPR_LAMBDA, t->line, t->col);
+        size_t pcap = 0;
+        while (peek(p)->kind != PY_TOK_COLON && peek(p)->kind != PY_TOK_EOF) {
+            PyToken *pt = expect(p, PY_TOK_IDENT, "lambda parameter");
+            if (e->param_count == pcap) {
+                pcap = pcap ? pcap * 2 : 4;
+                e->params = (char **)realloc(e->params, pcap * sizeof(*e->params));
+            }
+            e->params[e->param_count++] = dup_str(pt->text, pt->len);
+            if (!match(p, PY_TOK_COMMA)) break;
+        }
+        expect(p, PY_TOK_COLON, "':'");
+        e->a = parse_expr(p);
+        return e;
+    }
     PyExpr *e = parse_or(p);
     if (peek(p)->kind == PY_TOK_KW_IF) {
         PyToken *t = advance(p);
@@ -496,6 +513,32 @@ static PyStmt *parse_stmt(Parser *p) {
         match(p, PY_TOK_NEWLINE);
         return s;
     }
+    if (t->kind == PY_TOK_KW_YIELD) {
+        advance(p);
+        PyStmt *s = new_stmt(PY_STMT_YIELD, t->line, t->col);
+        if (peek(p)->kind != PY_TOK_NEWLINE && peek(p)->kind != PY_TOK_EOF)
+            s->expr = parse_expr(p);
+        match(p, PY_TOK_NEWLINE);
+        return s;
+    }
+    if (t->kind == PY_TOK_KW_NONLOCAL || t->kind == PY_TOK_KW_GLOBAL) {
+        PyStmtKind kind = (t->kind == PY_TOK_KW_NONLOCAL) ? PY_STMT_NONLOCAL : PY_STMT_GLOBAL;
+        advance(p);
+        PyStmt *s = new_stmt(kind, t->line, t->col);
+        size_t cap = 0;
+        do {
+            PyToken *id = expect(p, PY_TOK_IDENT, "variable name");
+            if (s->import_count == cap) {
+                cap = cap ? cap * 2 : 4;
+                s->imports = (PyImportItem *)realloc(s->imports, cap * sizeof(*s->imports));
+            }
+            s->imports[s->import_count].name = dup_str(id->text, id->len);
+            s->imports[s->import_count].alias = NULL;
+            s->import_count++;
+        } while (match(p, PY_TOK_COMMA));
+        match(p, PY_TOK_NEWLINE);
+        return s;
+    }
     if (t->kind == PY_TOK_KW_ASSERT) {
         advance(p);
         PyStmt *s = new_stmt(PY_STMT_ASSERT, t->line, t->col);
@@ -574,13 +617,31 @@ static PyStmt *parse_stmt(Parser *p) {
             if (s->param_count == pcap) {
                 pcap = pcap ? pcap * 2 : 4;
                 s->params = (char **)realloc(s->params, pcap * sizeof(*s->params));
+                s->defaults = (PyExpr **)realloc(s->defaults, pcap * sizeof(*s->defaults));
             }
-            s->params[s->param_count++] = dup_str(pt->text, pt->len);
+            s->params[s->param_count] = dup_str(pt->text, pt->len);
+            s->defaults[s->param_count] = NULL;
             if (match(p, PY_TOK_COLON)) skip_type_ann(p);
+            if (match(p, PY_TOK_EQ)) s->defaults[s->param_count] = parse_expr(p);
+            s->param_count++;
             if (!match(p, PY_TOK_COMMA)) break;
         }
         expect(p, PY_TOK_RPAREN, "')'");
         if (match(p, PY_TOK_ARROW)) skip_type_ann(p);
+        expect(p, PY_TOK_COLON, "':'");
+        parse_suite(p, &s->else_body, &s->else_count);
+        return s;
+    }
+    if (t->kind == PY_TOK_KW_CLASS) {
+        advance(p);
+        PyToken *cn = expect(p, PY_TOK_IDENT, "class name");
+        PyStmt *s = new_stmt(PY_STMT_CLASS, t->line, t->col);
+        s->name = dup_str(cn->text, cn->len);
+        if (match(p, PY_TOK_LPAREN)) {
+            if (peek(p)->kind != PY_TOK_RPAREN)
+                s->expr = parse_expr(p);
+            expect(p, PY_TOK_RPAREN, "')'");
+        }
         expect(p, PY_TOK_COLON, "':'");
         parse_suite(p, &s->else_body, &s->else_count);
         return s;
@@ -620,23 +681,27 @@ static PyStmt *parse_stmt(Parser *p) {
         advance(p);
         PyToken *var = expect(p, PY_TOK_IDENT, "loop variable");
         expect(p, PY_TOK_KW_IN, "'in'");
-        PyToken *rn = expect(p, PY_TOK_IDENT, "'range'");
-        if (rn->len != 5 || memcmp(rn->text, "range", 5) != 0)
-            cf_micro_diag_error_at(rn->line, rn->col, "python: only for-in-range is supported in this milestone");
-        expect(p, PY_TOK_LPAREN, "'('");
-        PyStmt *s = new_stmt(PY_STMT_FOR_RANGE, t->line, t->col);
-        s->name = dup_str(var->text, var->len);
-        PyExpr *e1 = parse_expr(p);
-        if (match(p, PY_TOK_COMMA)) {
-            s->expr = e1;
-            s->expr2 = parse_expr(p);
-            if (match(p, PY_TOK_COMMA)) s->expr3 = parse_expr(p);
-        } else {
-            s->expr = new_expr(PY_EXPR_INT, t->line, t->col);
-            s->expr->int_val = 0;
-            s->expr2 = e1;
+        PyExpr *iter = parse_expr(p);
+        if (iter->kind == PY_EXPR_CALL && iter->a && iter->a->kind == PY_EXPR_IDENT &&
+            !strcmp(iter->a->name, "range") && iter->arg_count >= 1 && iter->arg_count <= 3) {
+            PyStmt *s = new_stmt(PY_STMT_FOR_RANGE, t->line, t->col);
+            s->name = dup_str(var->text, var->len);
+            if (iter->arg_count == 1) {
+                s->expr = new_expr(PY_EXPR_INT, t->line, t->col);
+                s->expr->int_val = 0;
+                s->expr2 = iter->args[0];
+            } else {
+                s->expr = iter->args[0];
+                s->expr2 = iter->args[1];
+                if (iter->arg_count == 3) s->expr3 = iter->args[2];
+            }
+            expect(p, PY_TOK_COLON, "':'");
+            parse_suite(p, &s->else_body, &s->else_count);
+            return s;
         }
-        expect(p, PY_TOK_RPAREN, "')'");
+        PyStmt *s = new_stmt(PY_STMT_FOR_ITER, t->line, t->col);
+        s->name = dup_str(var->text, var->len);
+        s->expr = iter;
         expect(p, PY_TOK_COLON, "':'");
         parse_suite(p, &s->else_body, &s->else_count);
         return s;
@@ -678,6 +743,14 @@ static PyStmt *parse_stmt(Parser *p) {
     }
 
     PyExpr *lhs = parse_expr(p);
+    if (lhs->kind == PY_EXPR_ATTR && match(p, PY_TOK_EQ)) {
+        PyStmt *s = new_stmt(PY_STMT_ATTR_ASSIGN, t->line, t->col);
+        s->expr = lhs->a;
+        s->name = dup_str(lhs->name, strlen(lhs->name));
+        s->expr2 = parse_expr(p);
+        match(p, PY_TOK_NEWLINE);
+        return s;
+    }
     if (lhs->kind == PY_EXPR_INDEX && match(p, PY_TOK_EQ)) {
         PyStmt *s = new_stmt(PY_STMT_INDEX_ASSIGN, t->line, t->col);
         s->expr = lhs->a;

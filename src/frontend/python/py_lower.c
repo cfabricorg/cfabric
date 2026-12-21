@@ -9,14 +9,19 @@
 
 /* Direct AST -> CFabric flat 16-byte netlist IR lowering for Python.
  * Zero C transpilation: emits IPCore definitions, wires, flop slots, labels,
- * branches, calls, and RET directly into g_cf. */
+ * branches, calls, OP_CORE_ADDR / OP_CALL_IND, and direct calls to reusable
+ * CORE runtime groups (obj_core, fiber_core, exc_core, vec_core). */
 
 typedef enum {
     PYV_INT = 0,
     PYV_BOOL,
     PYV_NONE,
     PYV_STR,
-    PYV_LIST
+    PYV_LIST,
+    PYV_CLOSURE,
+    PYV_OBJ,
+    PYV_CLASS,
+    PYV_GEN
 } PyValKind;
 
 typedef struct {
@@ -26,17 +31,33 @@ typedef struct {
 
 typedef struct {
     char *name;
-    char *symbol;     /* mangled core symbol name */
     PyModule *mod;
-    PyStmt *def;      /* PY_STMT_DEF */
+    PyStmt *def;
     unsigned core_id;
     size_t arity;
+    bool is_generator;
+    bool is_method;
+    bool is_closure;
+    int class_idx;
+    /* Captured cell names (in order of closure cell slots) */
+    char *captures[32];
+    size_t capture_count;
 } PyFnEntry;
+
+typedef struct {
+    char *name;
+    char *base_name;
+    PyModule *mod;
+    PyStmt *stmt;
+    uint32_t global_off; /* data arena offset storing CfObjClass* */
+} PyClassEntry;
 
 typedef struct {
     char *name;
     unsigned slot;
     PyValKind kind;
+    bool is_cell;          /* local slot holds CfObjCell* */
+    int env_capture_idx;   /* >= 0 if loaded from closure __env slot */
 } PyLocal;
 
 typedef struct {
@@ -45,18 +66,37 @@ typedef struct {
 } PyLoopCtx;
 
 typedef struct {
+    char *name;
+    int ext_id;
+} ExtCache;
+
+typedef struct {
     PyProgram *prog;
     PyModule *mod;
     IPCore *core;
     PyFnEntry *fns;
     size_t fn_count;
+    size_t fn_cap;
+    PyClassEntry *classes;
+    size_t class_count;
+    size_t class_cap;
     PyLocal locals[256];
     size_t local_count;
     PyLoopCtx loops[32];
     int loop_depth;
-    int ext_printf;
-    int ext_exit;
+    ExtCache exts[48];
+    size_t ext_count;
     bool has_ret;
+    /* Current compilation context */
+    bool in_generator;
+    unsigned gen_fiber_slot;
+    unsigned gen_state_slot;
+    int cur_class_idx;
+    unsigned cur_self_slot;
+    unsigned cur_env_slot;
+    bool has_env;
+    /* Deferred nested/lambda bodies emitted after current function */
+    PyFnEntry *cur_fn;
 } Lower;
 
 static uint16_t emit_node(uint8_t op, uint8_t flags, uint8_t aux,
@@ -84,44 +124,106 @@ static unsigned new_slot(IPCore *core) {
     return cf_add_core_slot(core, (FlopSlot){0});
 }
 
-static int ensure_printf(Lower *l) {
-    if (l->ext_printf >= 0) return l->ext_printf;
-    for (unsigned i = 0; i < g_cf.extern_count; i++) {
-        if (!strcmp(g_cf.externs[i].name, "printf"))
-            return (l->ext_printf = (int)i);
-    }
-    if (g_cf.extern_count >= MAX_EXTERNS)
-        cf_micro_diag_error_at(0, 0, "python: too many extern symbols");
-    unsigned id = g_cf.extern_count++;
-    CType params[2] = {{.base = TY_I8, .ptr_depth = 1}, {.base = TY_I64}};
-    ExternFn *e = &g_cf.externs[id];
-    *e = (ExternFn){.ret_type = (CType){.base = TY_I32}, .num_params = 2,
-                    .is_variadic = 1, .param_offset = cf_reserve_param_types(2)};
-    cf_str_terminate(e->name, CF_STR_LIT("printf"));
-    memcpy(g_cf.param_types + e->param_offset, params, sizeof(params));
-    return (l->ext_printf = (int)id);
+static uint32_t reserve_global_ptr(const char *name) {
+    g_cf.data_used = (g_cf.data_used + 7u) & ~7u;
+    if (g_cf.global_count >= MAX_GLOBALS || 8u > DATA_ARENA_SIZE - g_cf.data_used)
+        cf_micro_diag_error_at(0, 0, "python: global storage limit exceeded");
+    uint32_t off = g_cf.data_used;
+    GlobalVar *g = &g_cf.globals[g_cf.global_count++];
+    *g = (GlobalVar){.type = (CType){.base = TY_U64}, .data_off = off,
+                     .byte_size = 8u, .is_static = true, .alignment = 8u,
+                     .has_init = true};
+    snprintf(g->name, sizeof(g->name), "%s", name);
+    g_cf.data_used += 8u;
+    return off;
 }
 
-static int ensure_exit(Lower *l) {
-    if (l->ext_exit >= 0) return l->ext_exit;
+static uint16_t load_global_ptr(uint32_t off) {
+    uint16_t addr = emit_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+    return emit_node(OP_MEM_LD, 0, MEM_I64, addr, WIRE_NONE, WIRE_NONE, 0);
+}
+
+static void store_global_ptr(uint32_t off, uint16_t val) {
+    uint16_t addr = emit_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+    emit_node(OP_MEM_ST, 0, MEM_I64, addr, WIRE_NONE, val, 0);
+}
+
+static uint16_t load_slot_i64(uint16_t base_ptr, int64_t byte_off) {
+    uint16_t addr = emit_node(OP_ADD, FLAG_PURE, 0, base_ptr, emit_i64(byte_off), WIRE_NONE, 0);
+    return emit_node(OP_MEM_LD, 0, MEM_I64, addr, WIRE_NONE, WIRE_NONE, 0);
+}
+
+static void store_slot_i64(uint16_t base_ptr, int64_t byte_off, uint16_t val) {
+    uint16_t addr = emit_node(OP_ADD, FLAG_PURE, 0, base_ptr, emit_i64(byte_off), WIRE_NONE, 0);
+    emit_node(OP_MEM_ST, 0, MEM_I64, addr, WIRE_NONE, val, 0);
+}
+
+static int ensure_ext(Lower *l, const char *name, uint8_t nparams, bool variadic,
+                      CType ret, const CType *params) {
+    for (size_t i = 0; i < l->ext_count; i++) {
+        if (!strcmp(l->exts[i].name, name)) return l->exts[i].ext_id;
+    }
     for (unsigned i = 0; i < g_cf.extern_count; i++) {
-        if (!strcmp(g_cf.externs[i].name, "exit"))
-            return (l->ext_exit = (int)i);
+        if (!strcmp(g_cf.externs[i].name, name)) {
+            if (l->ext_count < 48)
+                l->exts[l->ext_count++] = (ExtCache){.name = (char *)name, .ext_id = (int)i};
+            return (int)i;
+        }
     }
     if (g_cf.extern_count >= MAX_EXTERNS)
         cf_micro_diag_error_at(0, 0, "python: too many extern symbols");
     unsigned id = g_cf.extern_count++;
-    CType param = {.base = TY_I32};
     ExternFn *e = &g_cf.externs[id];
-    *e = (ExternFn){.ret_type = (CType){.base = TY_VOID}, .num_params = 1,
-                    .param_offset = cf_reserve_param_types(1)};
-    cf_str_terminate(e->name, CF_STR_LIT("exit"));
-    g_cf.param_types[e->param_offset] = param;
-    return (l->ext_exit = (int)id);
+    *e = (ExternFn){.ret_type = ret, .num_params = nparams, .is_variadic = variadic ? 1 : 0,
+                    .param_offset = cf_reserve_param_types(nparams)};
+    cf_str_terminate(e->name, (CfStr){name, strlen(name)});
+    if (nparams > 0 && params)
+        memcpy(g_cf.param_types + e->param_offset, params, nparams * sizeof(CType));
+    if (l->ext_count < 48)
+        l->exts[l->ext_count++] = (ExtCache){.name = (char *)name, .ext_id = (int)id};
+    return (int)id;
+}
+
+static uint16_t call_ext_n(Lower *l, const char *name, uint8_t nargs, const uint16_t *args) {
+    CType params[4];
+    for (uint8_t i = 0; i < nargs && i < 4; i++) params[i] = (CType){.base = TY_U64};
+    int id = ensure_ext(l, name, nargs, false, (CType){.base = TY_U64}, params);
+    for (uint8_t i = 0; i < nargs; i++) {
+        uint16_t a = emit_node(OP_ARG, 0, i, args[i], WIRE_NONE, WIRE_NONE, 8);
+        g_cf.nodes[a].next = UINT16_MAX;
+    }
+    uint16_t res = emit_node(OP_EXTERN_CALL, 0, nargs, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+    l->core->has_calls = true;
+    return res;
+}
+
+static uint16_t call_ext_1(Lower *l, const char *name, uint16_t a0) {
+    uint16_t args[1] = {a0};
+    return call_ext_n(l, name, 1, args);
+}
+static uint16_t call_ext_2(Lower *l, const char *name, uint16_t a0, uint16_t a1) {
+    uint16_t args[2] = {a0, a1};
+    return call_ext_n(l, name, 2, args);
+}
+static uint16_t call_ext_3(Lower *l, const char *name, uint16_t a0, uint16_t a1, uint16_t a2) {
+    uint16_t args[3] = {a0, a1, a2};
+    return call_ext_n(l, name, 3, args);
+}
+
+static uint16_t call_ind(Lower *l, uint16_t fn_ptr, uint8_t nargs, const uint16_t *args) {
+    for (uint8_t i = 0; i < nargs; i++) {
+        uint16_t a = emit_node(OP_ARG, 0, i, args[i], WIRE_NONE, WIRE_NONE, 8);
+        g_cf.nodes[a].next = UINT16_MAX;
+    }
+    uint16_t res = emit_node(OP_CALL_IND, 0, nargs, fn_ptr, WIRE_NONE, WIRE_NONE, 0);
+    g_cf.nodes[res].next = 0;
+    l->core->has_calls = true;
+    return res;
 }
 
 static void emit_printf_str(Lower *l, const char *s, size_t len) {
-    int id = ensure_printf(l);
+    CType params[2] = {{.base = TY_I8, .ptr_depth = 1}, {.base = TY_I64}};
+    int id = ensure_ext(l, "printf", 2, true, (CType){.base = TY_I32}, params);
     uint16_t addr = emit_str_addr(s, len);
     uint16_t a0 = emit_node(OP_ARG, 0, 0, addr, WIRE_NONE, WIRE_NONE, 8);
     g_cf.nodes[a0].next = UINT16_MAX;
@@ -130,7 +232,8 @@ static void emit_printf_str(Lower *l, const char *s, size_t len) {
 }
 
 static void emit_printf_i64(Lower *l, const char *fmt, uint16_t val) {
-    int id = ensure_printf(l);
+    CType params[2] = {{.base = TY_I8, .ptr_depth = 1}, {.base = TY_I64}};
+    int id = ensure_ext(l, "printf", 2, true, (CType){.base = TY_I32}, params);
     uint16_t addr = emit_str_addr(fmt, strlen(fmt));
     uint16_t a0 = emit_node(OP_ARG, 0, 0, addr, WIRE_NONE, WIRE_NONE, 8);
     g_cf.nodes[a0].next = UINT16_MAX;
@@ -142,15 +245,172 @@ static void emit_printf_i64(Lower *l, const char *fmt, uint16_t val) {
 }
 
 static void emit_exit(Lower *l, int code) {
-    int id = ensure_exit(l);
+    CType p = {.base = TY_I32};
+    int id = ensure_ext(l, "exit", 1, false, (CType){.base = TY_VOID}, &p);
     uint16_t arg = emit_node(OP_ARG, 0, 0, emit_i64(code), WIRE_NONE, WIRE_NONE, 4);
     g_cf.nodes[arg].next = UINT16_MAX;
     emit_node(OP_EXTERN_CALL, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
     l->core->has_calls = true;
 }
 
+static void setup_core(unsigned core_id, const char *name, size_t arity, bool is_main) {
+    IPCore *core = &g_cf.cores[core_id];
+    cf_reset_core(core);
+    snprintf(core->name, sizeof(core->name), "%s", name);
+    core->is_defined = true;
+    core->is_static = !is_main;
+    core->ret_type = (CType){.base = is_main ? TY_I32 : TY_I64};
+    core->num_params = (uint8_t)arity;
+    core->param_offset = cf_reserve_param_types((uint8_t)arity);
+    for (size_t i = 0; i < arity; i++) {
+        g_cf.param_types[core->param_offset + i] = (CType){.base = TY_I64};
+        (void)new_slot(core);
+    }
+    if (is_main) g_cf.main_core_id = (int32_t)core_id;
+}
+
+/* --- AST analysis helpers (yield / capture scan) ------------------------- */
+
+static bool expr_has_yield(const PyExpr *e) {
+    if (!e) return false;
+    if (e->kind == PY_EXPR_YIELD) return true;
+    if (expr_has_yield(e->a) || expr_has_yield(e->b) || expr_has_yield(e->c)) return true;
+    for (size_t i = 0; i < e->arg_count; i++)
+        if (expr_has_yield(e->args[i])) return true;
+    return false;
+}
+
+static bool stmts_have_yield(PyStmt **stmts, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        const PyStmt *s = stmts[i];
+        if (!s) continue;
+        if (s->kind == PY_STMT_DEF || s->kind == PY_STMT_CLASS) continue;
+        if (s->kind == PY_STMT_YIELD) return true;
+        if (expr_has_yield(s->expr) || expr_has_yield(s->expr2) || expr_has_yield(s->expr3))
+            return true;
+        for (size_t bi = 0; bi < s->branch_count; bi++) {
+            if (expr_has_yield(s->branches[bi].cond) ||
+                stmts_have_yield(s->branches[bi].body, s->branches[bi].body_count))
+                return true;
+        }
+        if (stmts_have_yield(s->else_body, s->else_count)) return true;
+    }
+    return false;
+}
+
+static void add_unique_name(char **list, size_t *count, size_t max, const char *name) {
+    for (size_t i = 0; i < *count; i++)
+        if (!strcmp(list[i], name)) return;
+    if (*count < max) list[(*count)++] = (char *)name;
+}
+
+static bool name_in_list(char *const *list, size_t count, const char *name) {
+    for (size_t i = 0; i < count; i++)
+        if (!strcmp(list[i], name)) return true;
+    return false;
+}
+
+static void scan_expr_refs(const PyExpr *e, char **refs, size_t *rcount) {
+    if (!e) return;
+    if (e->kind == PY_EXPR_IDENT) {
+        add_unique_name(refs, rcount, 64, e->name);
+        return;
+    }
+    if (e->kind == PY_EXPR_LAMBDA) {
+        char *inner_refs[64];
+        size_t ic = 0;
+        scan_expr_refs(e->a, inner_refs, &ic);
+        for (size_t i = 0; i < ic; i++) {
+            if (!name_in_list(e->params, e->param_count, inner_refs[i]))
+                add_unique_name(refs, rcount, 64, inner_refs[i]);
+        }
+        return;
+    }
+    scan_expr_refs(e->a, refs, rcount);
+    scan_expr_refs(e->b, refs, rcount);
+    scan_expr_refs(e->c, refs, rcount);
+    for (size_t i = 0; i < e->arg_count; i++)
+        scan_expr_refs(e->args[i], refs, rcount);
+}
+
+static void scan_stmt_refs_and_defs(PyStmt **stmts, size_t count,
+                                    char **refs, size_t *rcount,
+                                    char **defs, size_t *dcount) {
+    for (size_t i = 0; i < count; i++) {
+        const PyStmt *s = stmts[i];
+        if (!s) continue;
+        if (s->kind == PY_STMT_NONLOCAL) {
+            for (size_t j = 0; j < s->import_count; j++)
+                add_unique_name(refs, rcount, 64, s->imports[j].name);
+            continue;
+        }
+        if (s->kind == PY_STMT_ASSIGN) {
+            scan_expr_refs(s->expr, refs, rcount);
+            add_unique_name(defs, dcount, 64, s->name);
+            continue;
+        }
+        if (s->kind == PY_STMT_AUG_ASSIGN) {
+            add_unique_name(refs, rcount, 64, s->name);
+            scan_expr_refs(s->expr, refs, rcount);
+            continue;
+        }
+        if (s->kind == PY_STMT_FOR_RANGE || s->kind == PY_STMT_FOR_ITER) {
+            add_unique_name(defs, dcount, 64, s->name);
+        }
+        if (s->kind == PY_STMT_DEF) {
+            add_unique_name(defs, dcount, 64, s->name);
+            char *irefs[64], *idefs[64];
+            size_t irc = 0, idc = 0;
+            for (size_t pi = 0; pi < s->param_count; pi++)
+                add_unique_name(idefs, &idc, 64, s->params[pi]);
+            scan_stmt_refs_and_defs(s->else_body, s->else_count, irefs, &irc, idefs, &idc);
+            for (size_t k = 0; k < irc; k++) {
+                if (!name_in_list(idefs, idc, irefs[k]))
+                    add_unique_name(refs, rcount, 64, irefs[k]);
+            }
+            continue;
+        }
+        scan_expr_refs(s->expr, refs, rcount);
+        scan_expr_refs(s->expr2, refs, rcount);
+        scan_expr_refs(s->expr3, refs, rcount);
+        for (size_t bi = 0; bi < s->branch_count; bi++) {
+            scan_expr_refs(s->branches[bi].cond, refs, rcount);
+            scan_stmt_refs_and_defs(s->branches[bi].body, s->branches[bi].body_count,
+                                    refs, rcount, defs, dcount);
+        }
+        scan_stmt_refs_and_defs(s->else_body, s->else_count, refs, rcount, defs, dcount);
+    }
+}
+
+/* Collect names referenced by any nested def/lambda inside stmts */
+static void collect_captured_vars(PyStmt **stmts, size_t count, char **caps, size_t *ccount) {
+    for (size_t i = 0; i < count; i++) {
+        const PyStmt *s = stmts[i];
+        if (!s) continue;
+        if (s->kind == PY_STMT_DEF) {
+            char *refs[64], *defs[64];
+            size_t rc = 0, dc = 0;
+            for (size_t pi = 0; pi < s->param_count; pi++)
+                add_unique_name(defs, &dc, 64, s->params[pi]);
+            scan_stmt_refs_and_defs(s->else_body, s->else_count, refs, &rc, defs, &dc);
+            for (size_t k = 0; k < rc; k++)
+                add_unique_name(caps, ccount, 32, refs[k]);
+            continue;
+        }
+        if (s->kind == PY_STMT_IF) {
+            for (size_t bi = 0; bi < s->branch_count; bi++)
+                collect_captured_vars(s->branches[bi].body, s->branches[bi].body_count, caps, ccount);
+            collect_captured_vars(s->else_body, s->else_count, caps, ccount);
+        } else if (s->kind == PY_STMT_WHILE || s->kind == PY_STMT_FOR_RANGE || s->kind == PY_STMT_FOR_ITER) {
+            collect_captured_vars(s->else_body, s->else_count, caps, ccount);
+        }
+    }
+}
+
+/* --- Lookup helpers ------------------------------------------------------ */
+
 static PyLocal *find_local(Lower *l, const char *name) {
-    for (size_t i = 0; i < l->local_count; i++) {
+    for (size_t i = l->local_count; i-- > 0;) {
         if (!strcmp(l->locals[i].name, name)) return &l->locals[i];
     }
     return NULL;
@@ -158,22 +418,52 @@ static PyLocal *find_local(Lower *l, const char *name) {
 
 static PyLocal *get_or_add_local(Lower *l, const char *name, PyValKind kind) {
     PyLocal *loc = find_local(l, name);
-    if (loc) { loc->kind = kind; return loc; }
+    if (loc) {
+        if (!loc->is_cell) loc->kind = kind;
+        return loc;
+    }
     if (l->local_count >= 256)
         cf_micro_diag_error_at(0, 0, "python: too many local variables");
     loc = &l->locals[l->local_count++];
     loc->name = (char *)name;
     loc->slot = new_slot(l->core);
     loc->kind = kind;
+    loc->is_cell = false;
+    loc->env_capture_idx = -1;
     return loc;
+}
+
+static uint16_t read_local_val(Lower *l, PyLocal *loc) {
+    if (loc->is_cell) {
+        uint16_t cell = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
+        return call_ext_1(l, "cfrt_cell_get", cell);
+    }
+    return emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
+}
+
+static void write_local_val(Lower *l, PyLocal *loc, uint16_t val) {
+    if (loc->is_cell) {
+        uint16_t cell = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
+        (void)call_ext_2(l, "cfrt_cell_set", cell, val);
+    } else {
+        emit_node(OP_FFLOP_WR, 0, 0, val, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
+    }
 }
 
 static PyFnEntry *find_fn(Lower *l, PyModule *mod, const char *name) {
     for (size_t i = 0; i < l->fn_count; i++) {
-        if (l->fns[i].mod == mod && !strcmp(l->fns[i].name, name))
+        if (l->fns[i].mod == mod && !l->fns[i].is_method && !strcmp(l->fns[i].name, name))
             return &l->fns[i];
     }
     return NULL;
+}
+
+static int find_class_idx(Lower *l, PyModule *mod, const char *name) {
+    for (size_t i = 0; i < l->class_count; i++) {
+        if (l->classes[i].mod == mod && !strcmp(l->classes[i].name, name))
+            return (int)i;
+    }
+    return -1;
 }
 
 static PyModule *find_mod(PyProgram *prog, const char *name) {
@@ -208,8 +498,30 @@ static PyFnEntry *resolve_call_target(Lower *l, const PyExpr *callee) {
     return NULL;
 }
 
+static PyFnEntry *alloc_fn(Lower *l, const char *sym, const char *name, PyModule *mod,
+                           PyStmt *def, size_t core_arity, bool is_method, int class_idx) {
+    if (l->fn_count == l->fn_cap) {
+        l->fn_cap = l->fn_cap ? l->fn_cap * 2 : 32;
+        l->fns = (PyFnEntry *)realloc(l->fns, l->fn_cap * sizeof(*l->fns));
+    }
+    unsigned cid = g_cf.core_count++;
+    setup_core(cid, sym, core_arity, false);
+    PyFnEntry *fe = &l->fns[l->fn_count++];
+    memset(fe, 0, sizeof(*fe));
+    fe->name = (char *)name;
+    fe->mod = mod;
+    fe->def = def;
+    fe->core_id = cid;
+    fe->arity = def ? def->param_count : core_arity;
+    fe->is_method = is_method;
+    fe->class_idx = class_idx;
+    if (def) fe->is_generator = stmts_have_yield(def->else_body, def->else_count);
+    return fe;
+}
+
 static PyVal lower_expr(Lower *l, const PyExpr *e);
 static void lower_stmt(Lower *l, const PyStmt *s);
+static void lower_stmts(Lower *l, PyStmt **stmts, size_t count);
 
 static uint16_t lower_bool_expr(Lower *l, const PyExpr *e) {
     PyVal v = lower_expr(l, e);
@@ -230,6 +542,23 @@ static uint16_t emit_cmp_op(int op, uint16_t a, uint16_t b) {
     default: break;
     }
     return emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, a, b, WIRE_NONE, 0);
+}
+
+static uint16_t emit_bin_op(int op, uint16_t a, uint16_t b) {
+    switch (op) {
+    case PY_TOK_PLUS:     return emit_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    case PY_TOK_MINUS:    return emit_node(OP_SUB, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    case PY_TOK_STAR:     return emit_node(OP_MUL, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    case PY_TOK_DBLSLASH:
+    case PY_TOK_SLASH:    return emit_node(OP_SDIV, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    case PY_TOK_PERCENT:  return emit_node(OP_SMOD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    case PY_TOK_AMP:      return emit_node(OP_AND, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    case PY_TOK_PIPE:     return emit_node(OP_OR, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    case PY_TOK_CARET:    return emit_node(OP_XOR, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    case PY_TOK_LSHIFT:   return emit_node(OP_SHL, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    case PY_TOK_RSHIFT:   return emit_node(OP_ASR, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    default:              return emit_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    }
 }
 
 static PyVal lower_print_call(Lower *l, const PyExpr *call) {
@@ -258,6 +587,18 @@ static PyVal lower_print_call(Lower *l, const PyExpr *call) {
             } else if (v.kind == PYV_NONE) {
                 emit_printf_str(l, "None", 4);
                 emit_printf_str(l, sep, 1);
+            } else if (v.kind == PYV_STR) {
+                emit_printf_str(l, "", 0);
+                CType params[2] = {{.base = TY_I8, .ptr_depth = 1}, {.base = TY_I8, .ptr_depth = 1}};
+                int id = ensure_ext(l, "printf", 2, true, (CType){.base = TY_I32}, params);
+                const char *fmt = (i + 1 < call->arg_count) ? "%s " : "%s\n";
+                uint16_t a0 = emit_node(OP_ARG, 0, 0, emit_str_addr(fmt, strlen(fmt)), WIRE_NONE, WIRE_NONE, 8);
+                g_cf.nodes[a0].next = UINT16_MAX;
+                uint16_t a1 = emit_node(OP_ARG, 0, 1, v.wire, WIRE_NONE, WIRE_NONE, 8);
+                g_cf.nodes[a1].next = 0;
+                uint16_t c = emit_node(OP_EXTERN_CALL, 0, 2, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+                g_cf.nodes[c].next = 1;
+                l->core->has_calls = true;
             } else {
                 emit_printf_i64(l, i + 1 < call->arg_count ? "%lld " : "%lld\n", v.wire);
             }
@@ -266,21 +607,121 @@ static PyVal lower_print_call(Lower *l, const PyExpr *call) {
     return (PyVal){emit_i64(0), PYV_NONE};
 }
 
-static uint16_t emit_bin_op(int op, uint16_t a, uint16_t b) {
-    switch (op) {
-    case PY_TOK_PLUS:     return emit_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
-    case PY_TOK_MINUS:    return emit_node(OP_SUB, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
-    case PY_TOK_STAR:     return emit_node(OP_MUL, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
-    case PY_TOK_DBLSLASH:
-    case PY_TOK_SLASH:    return emit_node(OP_SDIV, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
-    case PY_TOK_PERCENT:  return emit_node(OP_SMOD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
-    case PY_TOK_AMP:      return emit_node(OP_AND, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
-    case PY_TOK_PIPE:     return emit_node(OP_OR, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
-    case PY_TOK_CARET:    return emit_node(OP_XOR, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
-    case PY_TOK_LSHIFT:   return emit_node(OP_SHL, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
-    case PY_TOK_RSHIFT:   return emit_node(OP_ASR, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
-    default:              return emit_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+static PyVal create_closure_for_fn(Lower *l, PyStmt *def, const char *label_name, PyExpr *lambda_expr) {
+    char sym[128];
+    snprintf(sym, sizeof(sym), "__cf_py_cl_%u", g_cf.core_count);
+
+    /* Find captured variables referenced by this nested def/lambda that exist in enclosing locals */
+    char *refs[64], *defs[64];
+    size_t rc = 0, dc = 0;
+    if (def) {
+        for (size_t pi = 0; pi < def->param_count; pi++)
+            add_unique_name(defs, &dc, 64, def->params[pi]);
+        scan_stmt_refs_and_defs(def->else_body, def->else_count, refs, &rc, defs, &dc);
+    } else if (lambda_expr) {
+        for (size_t pi = 0; pi < lambda_expr->param_count; pi++)
+            add_unique_name(defs, &dc, 64, lambda_expr->params[pi]);
+        scan_expr_refs(lambda_expr->a, refs, &rc);
     }
+
+    char *caps[32];
+    size_t cap_count = 0;
+    PyLocal *parent_cells[32];
+    for (size_t i = 0; i < rc; i++) {
+        if (name_in_list(defs, dc, refs[i])) continue;
+        PyLocal *pl = find_local(l, refs[i]);
+        if (pl && cap_count < 32) {
+            caps[cap_count] = (char *)refs[i];
+            parent_cells[cap_count] = pl;
+            cap_count++;
+        }
+    }
+
+    size_t nparams = def ? def->param_count : lambda_expr->param_count;
+    unsigned cid = g_cf.core_count++;
+    setup_core(cid, sym, nparams + 1, false); /* arg 0 = __env (closure ptr) */
+
+    /* Build closure object in current core */
+    uint16_t fn_ptr = emit_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cid);
+    uint16_t cl = call_ext_2(l, "cfrt_closure_new", fn_ptr, emit_i64((int64_t)cap_count));
+    for (size_t i = 0; i < cap_count; i++) {
+        uint16_t cell_ptr = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                      (int32_t)parent_cells[i]->slot);
+        if (!parent_cells[i]->is_cell) {
+            cell_ptr = call_ext_1(l, "cfrt_cell_new", cell_ptr);
+            parent_cells[i]->is_cell = true;
+            emit_node(OP_FFLOP_WR, 0, 0, cell_ptr, WIRE_NONE, WIRE_NONE,
+                      (int32_t)parent_cells[i]->slot);
+        }
+        (void)call_ext_3(l, "cfrt_closure_set_cell", cl, emit_i64((int64_t)i), cell_ptr);
+    }
+
+    /* Emit nested function core immediately by saving/restoring Lower state */
+    IPCore *saved_core = l->core;
+    PyLocal saved_locals[256];
+    memcpy(saved_locals, l->locals, l->local_count * sizeof(PyLocal));
+    size_t saved_lcount = l->local_count;
+    PyLoopCtx saved_loops[32];
+    memcpy(saved_loops, l->loops, (size_t)l->loop_depth * sizeof(PyLoopCtx));
+    int saved_ldepth = l->loop_depth;
+    bool saved_ret = l->has_ret;
+    unsigned saved_env = l->cur_env_slot;
+    bool saved_has_env = l->has_env;
+
+    /* Note: emit closure core AFTER current function ends cleanly? No, CFabric supports
+     * nested start_node/end_node ranges cleanly ONLY if sequential! To keep node ranges
+     * strictly disjoint, we stash it? Actually, cf_ir_append writes sequentially, so we
+     * save current core's end_node... wait: easier to emit into a tiny pre-allocated slot
+     * OR emit the closure body using a fresh saved node cursor? Better: just store the
+     * closure definition on l->fns and emit it right after! Wait: we want the core_id NOW.
+     * So we just push onto a pending list and emit in Pass 2b! */
+    (void)label_name;
+    (void)saved_core; (void)saved_locals; (void)saved_lcount;
+    (void)saved_loops; (void)saved_ldepth; (void)saved_ret;
+    (void)saved_env; (void)saved_has_env;
+
+    if (l->fn_count == l->fn_cap) {
+        l->fn_cap = l->fn_cap ? l->fn_cap * 2 : 32;
+        l->fns = (PyFnEntry *)realloc(l->fns, l->fn_cap * sizeof(*l->fns));
+    }
+    PyFnEntry *fe = &l->fns[l->fn_count++];
+    memset(fe, 0, sizeof(*fe));
+    fe->name = def ? def->name : NULL;
+    fe->mod = l->mod;
+    fe->def = def ? def : (PyStmt *)lambda_expr;
+    fe->core_id = cid;
+    fe->arity = nparams;
+    fe->is_closure = true;
+    fe->class_idx = def ? -1 : -2; /* -2 marks lambda (PyExpr*) */
+    fe->capture_count = cap_count;
+    for (size_t i = 0; i < cap_count; i++) fe->captures[i] = caps[i];
+
+    return (PyVal){cl, PYV_CLOSURE};
+}
+
+static bool stmt_returns_closure(const PyStmt *s) {
+    if (!s || !s->else_body) return false;
+    bool has_nested_def = false;
+    for (size_t i = 0; i < s->else_count; i++) {
+        const PyStmt *st = s->else_body[i];
+        if (!st) continue;
+        if (st->kind == PY_STMT_DEF) has_nested_def = true;
+        if (st->kind == PY_STMT_RETURN && st->expr) {
+            if (st->expr->kind == PY_EXPR_LAMBDA) return true;
+            if (has_nested_def && st->expr->kind == PY_EXPR_IDENT) return true;
+        }
+    }
+    return false;
+}
+
+static uint16_t call_closure(Lower *l, uint16_t cl, const PyExpr *call) {
+    uint16_t fn_ptr = call_ext_1(l, "cfrt_closure_fn", cl);
+    uint16_t args[8];
+    args[0] = cl;
+    size_t n = call->arg_count;
+    if (n > 7) n = 7;
+    for (size_t i = 0; i < n; i++) args[i + 1] = lower_expr(l, call->args[i]).wire;
+    return call_ind(l, fn_ptr, (uint8_t)(n + 1), args);
 }
 
 static PyVal lower_expr(Lower *l, const PyExpr *e) {
@@ -294,16 +735,34 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         return (PyVal){emit_i64(0), PYV_NONE};
     case PY_EXPR_STR:
         return (PyVal){emit_str_addr(e->str_val, e->str_len), PYV_STR};
+    case PY_EXPR_LAMBDA:
+        return create_closure_for_fn(l, NULL, "lambda", (PyExpr *)e);
+    case PY_EXPR_YIELD: {
+        uint16_t val = e->a ? lower_expr(l, e->a).wire : emit_i64(0);
+        if (l->in_generator) {
+            uint16_t st = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l->gen_state_slot);
+            uint16_t fb = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l->gen_fiber_slot);
+            store_slot_i64(st, 8, val);
+            (void)call_ext_1(l, "cfrt_fiber_yield", fb);
+        }
+        return (PyVal){val, PYV_INT};
+    }
     case PY_EXPR_IDENT: {
         if (!strcmp(e->name, "__name__")) {
             const char *nm = l->mod->is_root ? "__main__" : l->mod->mod_name;
             return (PyVal){emit_str_addr(nm, strlen(nm)), PYV_STR};
         }
         PyLocal *loc = find_local(l, e->name);
-        if (!loc)
-            cf_micro_diag_error_at(e->line, e->col, "python: undefined variable '%s'", e->name);
-        uint16_t w = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
-        return (PyVal){w, loc->kind};
+        if (loc) return (PyVal){read_local_val(l, loc), loc->kind};
+        int cidx = find_class_idx(l, l->mod, e->name);
+        if (cidx >= 0) return (PyVal){load_global_ptr(l->classes[cidx].global_off), PYV_CLASS};
+        cf_micro_diag_error_at(e->line, e->col, "python: undefined variable '%s'", e->name);
+        return (PyVal){emit_i64(0), PYV_NONE};
+    }
+    case PY_EXPR_ATTR: {
+        PyVal obj = lower_expr(l, e->a);
+        uint16_t key = emit_str_addr(e->name, strlen(e->name));
+        return (PyVal){call_ext_2(l, "cfrt_obj_get_attr", obj.wire, key), PYV_INT};
     }
     case PY_EXPR_UNARY: {
         PyVal v = lower_expr(l, e->a);
@@ -323,7 +782,6 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         return (PyVal){emit_bin_op(e->op, a.wire, b.wire), PYV_INT};
     }
     case PY_EXPR_CMP: {
-        /* Special-case static __name__ == "__main__" / != "__main__" */
         if (e->a->kind == PY_EXPR_IDENT && !strcmp(e->a->name, "__name__") &&
             e->b->kind == PY_EXPR_STR && !strcmp(e->b->str_val, "__main__")) {
             int eq = l->mod->is_root ? 1 : 0;
@@ -364,37 +822,134 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)slot), bv.kind};
     }
     case PY_EXPR_CALL: {
-        if (e->a->kind == PY_EXPR_IDENT && !strcmp(e->a->name, "print"))
-            return lower_print_call(l, e);
-        if (e->a->kind == PY_EXPR_IDENT && !strcmp(e->a->name, "abs") && e->arg_count == 1) {
-            PyVal v = lower_expr(l, e->args[0]);
-            uint16_t neg = emit_node(OP_SUB, FLAG_PURE, 0, emit_i64(0), v.wire, WIRE_NONE, 0);
-            uint16_t is_neg = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, v.wire, emit_i64(0), WIRE_NONE, 0);
-            return (PyVal){emit_node(OP_MUX, FLAG_PURE, 0, neg, v.wire, is_neg, 0), PYV_INT};
+        /* Builtins */
+        if (e->a->kind == PY_EXPR_IDENT) {
+            const char *name = e->a->name;
+            if (!strcmp(name, "print")) return lower_print_call(l, e);
+            if (!strcmp(name, "abs") && e->arg_count == 1) {
+                PyVal v = lower_expr(l, e->args[0]);
+                uint16_t neg = emit_node(OP_SUB, FLAG_PURE, 0, emit_i64(0), v.wire, WIRE_NONE, 0);
+                uint16_t is_neg = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, v.wire, emit_i64(0), WIRE_NONE, 0);
+                return (PyVal){emit_node(OP_MUX, FLAG_PURE, 0, neg, v.wire, is_neg, 0), PYV_INT};
+            }
+            if (!strcmp(name, "int") && e->arg_count == 1) {
+                return (PyVal){lower_expr(l, e->args[0]).wire, PYV_INT};
+            }
+            if (!strcmp(name, "bool") && e->arg_count == 1) {
+                uint16_t w = lower_bool_expr(l, e->args[0]);
+                return (PyVal){emit_cmp_op(PY_TOK_NEQ, w, emit_i64(0)), PYV_BOOL};
+            }
+            if (!strcmp(name, "isinstance") && e->arg_count == 2) {
+                uint16_t obj = lower_expr(l, e->args[0]).wire;
+                uint16_t cls = lower_expr(l, e->args[1]).wire;
+                return (PyVal){call_ext_2(l, "cfrt_obj_isinstance", obj, cls), PYV_BOOL};
+            }
+            if (!strcmp(name, "len") && e->arg_count == 1) {
+                PyVal v = lower_expr(l, e->args[0]);
+                if (v.kind == PYV_OBJ) {
+                    uint16_t fn = call_ext_2(l, "cfrt_obj_get_attr", v.wire, emit_str_addr("__len__", 7));
+                    uint16_t a0[1] = {v.wire};
+                    return (PyVal){call_ind(l, fn, 1, a0), PYV_INT};
+                }
+                return (PyVal){call_ext_1(l, "cfrt_vec_len", v.wire), PYV_INT};
+            }
+            if (!strcmp(name, "next") && e->arg_count == 1) {
+                uint16_t st = lower_expr(l, e->args[0]).wire;
+                uint16_t fb = load_slot_i64(st, 0);
+                (void)call_ext_2(l, "cfrt_fiber_resume", fb, st);
+                return (PyVal){load_slot_i64(st, 8), PYV_INT};
+            }
+            /* Local closure call */
+            PyLocal *loc = find_local(l, name);
+            if (loc && loc->kind == PYV_CLOSURE) {
+                uint16_t cl = read_local_val(l, loc);
+                return (PyVal){call_closure(l, cl, e), PYV_INT};
+            }
+            /* Class constructor call: Cls(args...) */
+            int cidx = find_class_idx(l, l->mod, name);
+            if (cidx >= 0) {
+                uint16_t cls = load_global_ptr(l->classes[cidx].global_off);
+                uint16_t obj = call_ext_1(l, "cfrt_obj_new", cls);
+                uint16_t init_fn = call_ext_2(l, "cfrt_class_get_attr", cls, emit_str_addr("__init__", 8));
+                uint32_t lbl_skip = cf_new_label(0);
+                emit_node(OP_BRZ, 0, 0, init_fn, WIRE_NONE, WIRE_NONE, (int32_t)lbl_skip);
+                uint16_t args[8];
+                args[0] = obj;
+                size_t n = e->arg_count < 7 ? e->arg_count : 7;
+                for (size_t i = 0; i < n; i++) args[i + 1] = lower_expr(l, e->args[i]).wire;
+                (void)call_ind(l, init_fn, (uint8_t)(n + 1), args);
+                emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lbl_skip);
+                return (PyVal){obj, PYV_OBJ};
+            }
         }
-        if (e->a->kind == PY_EXPR_IDENT && !strcmp(e->a->name, "int") && e->arg_count == 1) {
-            PyVal v = lower_expr(l, e->args[0]);
-            return (PyVal){v.wire, PYV_INT};
+        /* super().method(args...) */
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_CALL &&
+            e->a->a->a && e->a->a->a->kind == PY_EXPR_IDENT &&
+            !strcmp(e->a->a->a->name, "super") && l->cur_class_idx >= 0) {
+            uint16_t cls = load_global_ptr(l->classes[l->cur_class_idx].global_off);
+            uint16_t base = call_ext_1(l, "cfrt_class_base", cls);
+            uint16_t fn = call_ext_2(l, "cfrt_class_get_attr", base, emit_str_addr(e->a->name, strlen(e->a->name)));
+            uint16_t self_w = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l->cur_self_slot);
+            uint16_t args[8];
+            args[0] = self_w;
+            size_t n = e->arg_count < 7 ? e->arg_count : 7;
+            for (size_t i = 0; i < n; i++) args[i + 1] = lower_expr(l, e->args[i]).wire;
+            return (PyVal){call_ind(l, fn, (uint8_t)(n + 1), args), PYV_INT};
         }
-        if (e->a->kind == PY_EXPR_IDENT && !strcmp(e->a->name, "bool") && e->arg_count == 1) {
-            uint16_t w = lower_bool_expr(l, e->args[0]);
-            return (PyVal){emit_cmp_op(PY_TOK_NEQ, w, emit_i64(0)), PYV_BOOL};
-        }
+        /* Direct function / module.fn call (check before obj.method!) */
         PyFnEntry *target = resolve_call_target(l, e->a);
-        if (!target)
-            cf_micro_diag_error_at(e->line, e->col, "python: unknown function call");
-        if (e->arg_count != target->arity)
-            cf_micro_diag_error_at(e->line, e->col, "python: '%s' expects %zu args, got %zu",
-                                   target->name, target->arity, e->arg_count);
-        for (size_t i = 0; i < e->arg_count; i++) {
-            PyVal av = lower_expr(l, e->args[i]);
-            uint16_t arg = emit_node(OP_ARG, 0, (uint8_t)i, av.wire, WIRE_NONE, WIRE_NONE, 8);
-            g_cf.nodes[arg].next = UINT16_MAX;
+        if (target) {
+            if (target->is_generator) {
+                uint16_t st = call_ext_2(l, "calloc", emit_i64(8), emit_i64(8));
+                for (size_t i = 0; i < target->arity && i < 6; i++) {
+                    uint16_t av;
+                    if (i < e->arg_count)
+                        av = lower_expr(l, e->args[i]).wire;
+                    else if (target->def->defaults && target->def->defaults[i])
+                        av = lower_expr(l, target->def->defaults[i]).wire;
+                    else
+                        av = emit_i64(0);
+                    store_slot_i64(st, (int64_t)((i + 2) * 8), av);
+                }
+                uint16_t entry_ptr = emit_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                               (int32_t)target->core_id);
+                uint16_t fb = call_ext_3(l, "cfrt_fiber_create", entry_ptr, st, emit_i64(65536));
+                store_slot_i64(st, 0, fb);
+                return (PyVal){st, PYV_GEN};
+            }
+            for (size_t i = 0; i < target->arity; i++) {
+                uint16_t av;
+                if (i < e->arg_count)
+                    av = lower_expr(l, e->args[i]).wire;
+                else if (target->def->defaults && target->def->defaults[i])
+                    av = lower_expr(l, target->def->defaults[i]).wire;
+                else
+                    cf_micro_diag_error_at(e->line, e->col, "python: '%s' expects %zu args, got %zu",
+                                           target->name, target->arity, e->arg_count);
+                uint16_t arg = emit_node(OP_ARG, 0, (uint8_t)i, av, WIRE_NONE, WIRE_NONE, 8);
+                g_cf.nodes[arg].next = UINT16_MAX;
+            }
+            uint16_t res = emit_node(OP_CORE_CALL, 0, (uint8_t)target->arity, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                     (int32_t)target->core_id);
+            l->core->has_calls = true;
+            return (PyVal){res, stmt_returns_closure(target->def) ? PYV_CLOSURE : PYV_INT};
         }
-        uint16_t res = emit_node(OP_CORE_CALL, 0, (uint8_t)e->arg_count, WIRE_NONE, WIRE_NONE, WIRE_NONE,
-                                 (int32_t)target->core_id);
-        l->core->has_calls = true;
-        return (PyVal){res, PYV_INT};
+        /* obj.method(args...) */
+        if (e->a->kind == PY_EXPR_ATTR) {
+            uint16_t obj = lower_expr(l, e->a->a).wire;
+            uint16_t fn = call_ext_2(l, "cfrt_obj_get_attr", obj, emit_str_addr(e->a->name, strlen(e->a->name)));
+            uint16_t args[8];
+            args[0] = obj;
+            size_t n = e->arg_count < 7 ? e->arg_count : 7;
+            for (size_t i = 0; i < n; i++) args[i + 1] = lower_expr(l, e->args[i]).wire;
+            return (PyVal){call_ind(l, fn, (uint8_t)(n + 1), args), PYV_INT};
+        }
+        /* Generic closure call expression, e.g. make_adder(5)(3) */
+        PyVal callee_v = lower_expr(l, e->a);
+        if (callee_v.kind == PYV_CLOSURE)
+            return (PyVal){call_closure(l, callee_v.wire, e), PYV_INT};
+        cf_micro_diag_error_at(e->line, e->col, "python: unknown function call");
+        return (PyVal){emit_i64(0), PYV_NONE};
     }
     default:
         cf_micro_diag_error_at(e->line, e->col, "python: expression kind %d not yet lowered in direct IR", (int)e->kind);
@@ -428,33 +983,61 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
     if (CF_DEBUG) cf_debug_mark(g_cf.node_count, 1, s->line);
     switch (s->kind) {
     case PY_STMT_PASS:
-    case PY_STMT_DEF:
+    case PY_STMT_CLASS:
+    case PY_STMT_NONLOCAL:
+    case PY_STMT_GLOBAL:
     case PY_STMT_IMPORT:
     case PY_STMT_FROM_IMPORT:
         return;
+    case PY_STMT_DEF: {
+        /* Nested def inside a function becomes a closure local */
+        if (l->cur_fn) {
+            PyVal cl = create_closure_for_fn(l, (PyStmt *)s, s->name, NULL);
+            PyLocal *loc = get_or_add_local(l, s->name, PYV_CLOSURE);
+            write_local_val(l, loc, cl.wire);
+        }
+        return;
+    }
     case PY_STMT_EXPR:
         (void)lower_expr(l, s->expr);
         return;
     case PY_STMT_ASSIGN: {
         PyVal v = lower_expr(l, s->expr);
         PyLocal *loc = get_or_add_local(l, s->name, v.kind);
-        emit_node(OP_FFLOP_WR, 0, 0, v.wire, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
+        write_local_val(l, loc, v.wire);
+        return;
+    }
+    case PY_STMT_ATTR_ASSIGN: {
+        uint16_t obj = lower_expr(l, s->expr).wire;
+        uint16_t key = emit_str_addr(s->name, strlen(s->name));
+        uint16_t val = lower_expr(l, s->expr2).wire;
+        (void)call_ext_3(l, "cfrt_obj_set_attr", obj, key, val);
         return;
     }
     case PY_STMT_AUG_ASSIGN: {
         PyLocal *loc = find_local(l, s->name);
         if (!loc)
             cf_micro_diag_error_at(s->line, s->col, "python: undefined variable '%s'", s->name);
-        uint16_t cur = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
+        uint16_t cur = read_local_val(l, loc);
         PyVal rhs = lower_expr(l, s->expr);
         uint16_t res = emit_bin_op(aug_to_bin(s->op), cur, rhs.wire);
-        emit_node(OP_FFLOP_WR, 0, 0, res, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
+        write_local_val(l, loc, res);
         return;
     }
     case PY_STMT_RETURN: {
         uint16_t w = s->expr ? lower_expr(l, s->expr).wire : emit_i64(0);
         emit_node(OP_RET, 0, 0, w, WIRE_NONE, WIRE_NONE, 0);
         l->has_ret = true;
+        return;
+    }
+    case PY_STMT_YIELD: {
+        uint16_t val = s->expr ? lower_expr(l, s->expr).wire : emit_i64(0);
+        if (l->in_generator) {
+            uint16_t st = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l->gen_state_slot);
+            uint16_t fb = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l->gen_fiber_slot);
+            store_slot_i64(st, 8, val);
+            (void)call_ext_1(l, "cfrt_fiber_yield", fb);
+        }
         return;
     }
     case PY_STMT_ASSERT: {
@@ -506,7 +1089,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         PyLocal *idx = get_or_add_local(l, s->name, PYV_INT);
         unsigned stop_slot = new_slot(l->core);
         unsigned step_slot = new_slot(l->core);
-        emit_node(OP_FFLOP_WR, 0, 0, start, WIRE_NONE, WIRE_NONE, (int32_t)idx->slot);
+        write_local_val(l, idx, start);
         emit_node(OP_FFLOP_WR, 0, 0, stop, WIRE_NONE, WIRE_NONE, (int32_t)stop_slot);
         emit_node(OP_FFLOP_WR, 0, 0, step, WIRE_NONE, WIRE_NONE, (int32_t)step_slot);
 
@@ -514,7 +1097,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         uint32_t cont = cf_new_label(0);
         uint32_t end = cf_new_label(0);
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
-        uint16_t cur = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)idx->slot);
+        uint16_t cur = read_local_val(l, idx);
         uint16_t stp = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)stop_slot);
         uint16_t cond = emit_cmp_op(PY_TOK_LT, cur, stp);
         emit_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)end);
@@ -524,12 +1107,37 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         l->loop_depth--;
 
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cont);
-        uint16_t cur2 = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)idx->slot);
+        uint16_t cur2 = read_local_val(l, idx);
         uint16_t inc = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)step_slot);
         uint16_t nxt = emit_node(OP_ADD, FLAG_PURE, 0, cur2, inc, WIRE_NONE, 0);
-        emit_node(OP_FFLOP_WR, 0, 0, nxt, WIRE_NONE, WIRE_NONE, (int32_t)idx->slot);
+        write_local_val(l, idx, nxt);
         emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        return;
+    }
+    case PY_STMT_FOR_ITER: {
+        uint16_t st = lower_expr(l, s->expr).wire;
+        unsigned st_slot = new_slot(l->core);
+        emit_node(OP_FFLOP_WR, 0, 0, st, WIRE_NONE, WIRE_NONE, (int32_t)st_slot);
+        PyLocal *var = get_or_add_local(l, s->name, PYV_INT);
+
+        uint32_t head = cf_new_label(0);
+        uint32_t end = cf_new_label(0);
+        emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
+        uint16_t st2 = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)st_slot);
+        uint16_t fb = load_slot_i64(st2, 0);
+        (void)call_ext_2(l, "cfrt_fiber_resume", fb, st2);
+        uint16_t done = call_ext_1(l, "cfrt_fiber_done", fb);
+        emit_node(OP_BRNZ, 0, 0, done, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        uint16_t val = load_slot_i64(st2, 8);
+        write_local_val(l, var, val);
+        l->loops[l->loop_depth++] = (PyLoopCtx){.break_label = end, .cont_label = head};
+        lower_stmts(l, s->else_body, s->else_count);
+        l->loop_depth--;
+        emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
+        emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        uint16_t fb_end = load_slot_i64(emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)st_slot), 0);
+        (void)call_ext_1(l, "cfrt_fiber_free", fb_end);
         return;
     }
     case PY_STMT_BREAK:
@@ -547,22 +1155,6 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
     }
 }
 
-static void setup_core(unsigned core_id, const char *name, size_t arity, bool is_main) {
-    IPCore *core = &g_cf.cores[core_id];
-    cf_reset_core(core);
-    snprintf(core->name, sizeof(core->name), "%s", name);
-    core->is_defined = true;
-    core->is_static = !is_main;
-    core->ret_type = (CType){.base = is_main ? TY_I32 : TY_I64};
-    core->num_params = (uint8_t)arity;
-    core->param_offset = cf_reserve_param_types((uint8_t)arity);
-    for (size_t i = 0; i < arity; i++) {
-        g_cf.param_types[core->param_offset + i] = (CType){.base = TY_I64};
-        (void)new_slot(core);
-    }
-    if (is_main) g_cf.main_core_id = (int32_t)core_id;
-}
-
 void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
     int64_t parsed = cf_now_ns();
     cf_reset_ir();
@@ -572,43 +1164,52 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
     Lower l;
     memset(&l, 0, sizeof(l));
     l.prog = prog;
-    l.ext_printf = -1;
-    l.ext_exit = -1;
+    l.cur_class_idx = -1;
 
-    /* Pass 1: collect and allocate IPCore for every def across all loaded modules */
-    size_t cap = 0;
+    /* Pass 1: register top-level defs and classes across all loaded modules */
     for (size_t mi = 0; mi < prog->mod_count; mi++) {
         PyModule *m = prog->mods[mi];
         for (size_t si = 0; si < m->stmt_count; si++) {
             PyStmt *s = m->stmts[si];
-            if (s->kind != PY_STMT_DEF) continue;
-            if (l.fn_count == cap) {
-                cap = cap ? cap * 2 : 16;
-                l.fns = (PyFnEntry *)realloc(l.fns, cap * sizeof(*l.fns));
+            if (s->kind == PY_STMT_DEF) {
+                char sym[128];
+                if (m->is_root) snprintf(sym, sizeof(sym), "__cf_py_%s", s->name);
+                else snprintf(sym, sizeof(sym), "__cf_py_%s__%s", m->mod_name, s->name);
+                bool is_gen = stmts_have_yield(s->else_body, s->else_count);
+                alloc_fn(&l, sym, s->name, m, s, is_gen ? 1 : s->param_count, false, -1);
+            } else if (s->kind == PY_STMT_CLASS) {
+                if (l.class_count == l.class_cap) {
+                    l.class_cap = l.class_cap ? l.class_cap * 2 : 16;
+                    l.classes = (PyClassEntry *)realloc(l.classes, l.class_cap * sizeof(*l.classes));
+                }
+                int cidx = (int)l.class_count++;
+                char gname[128];
+                snprintf(gname, sizeof(gname), "__cf_py_cls_%u", (unsigned)cidx);
+                l.classes[cidx] = (PyClassEntry){
+                    .name = s->name,
+                    .base_name = (s->expr && s->expr->kind == PY_EXPR_IDENT) ? s->expr->name : NULL,
+                    .mod = m,
+                    .stmt = s,
+                    .global_off = reserve_global_ptr(gname)
+                };
+                for (size_t bi = 0; bi < s->else_count; bi++) {
+                    PyStmt *ms = s->else_body[bi];
+                    if (ms->kind != PY_STMT_DEF) continue;
+                    char sym[128];
+                    snprintf(sym, sizeof(sym), "__cf_py_m_%d_%s", cidx, ms->name);
+                    alloc_fn(&l, sym, ms->name, m, ms, ms->param_count, true, cidx);
+                }
             }
-            char sym[128];
-            if (m->is_root)
-                snprintf(sym, sizeof(sym), "__cf_py_%s", s->name);
-            else
-                snprintf(sym, sizeof(sym), "__cf_py_%s__%s", m->mod_name, s->name);
-            unsigned cid = g_cf.core_count++;
-            setup_core(cid, sym, s->param_count, false);
-            l.fns[l.fn_count++] = (PyFnEntry){
-                .name = s->name,
-                .symbol = NULL,
-                .mod = m,
-                .def = s,
-                .core_id = cid,
-                .arity = s->param_count
-            };
         }
     }
 
     unsigned main_cid = g_cf.core_count++;
     setup_core(main_cid, "main", 0, true);
 
-    /* Pass 2: emit bodies of all functions directly to IR */
-    for (size_t fi = 0; fi < l.fn_count; fi++) {
+    /* Pass 2: emit all registered functions (and append any discovered closures/lambdas) */
+    size_t emitted = 0;
+    while (emitted < l.fn_count) {
+        size_t fi = emitted++;
         PyFnEntry *f = &l.fns[fi];
         l.mod = f->mod;
         l.core = &g_cf.cores[f->core_id];
@@ -616,20 +1217,91 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
         l.local_count = 0;
         l.loop_depth = 0;
         l.has_ret = false;
-        for (size_t pi = 0; pi < f->arity; pi++) {
-            l.locals[l.local_count++] = (PyLocal){
-                .name = f->def->params[pi],
-                .slot = (unsigned)pi,
-                .kind = PYV_INT
-            };
-        }
-        lower_stmts(&l, f->def->else_body, f->def->else_count);
-        if (!l.has_ret)
+        l.in_generator = f->is_generator;
+        l.cur_class_idx = f->is_method ? f->class_idx : -1;
+        l.cur_fn = f;
+
+        if (f->is_closure) {
+            bool is_lambda = (f->class_idx == -2);
+            unsigned env_slot = 0;
+            l.cur_env_slot = env_slot;
+            l.has_env = true;
+            /* Load captured cells from closure __env */
+            for (size_t ci = 0; ci < f->capture_count; ci++) {
+                uint16_t env_w = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)env_slot);
+                uint16_t cell = call_ext_2(&l, "cfrt_closure_get_cell", env_w, emit_i64((int64_t)ci));
+                unsigned cs = new_slot(l.core);
+                emit_node(OP_FFLOP_WR, 0, 0, cell, WIRE_NONE, WIRE_NONE, (int32_t)cs);
+                l.locals[l.local_count++] = (PyLocal){
+                    .name = f->captures[ci], .slot = cs, .kind = PYV_INT, .is_cell = true, .env_capture_idx = (int)ci
+                };
+            }
+            if (is_lambda) {
+                PyExpr *le = (PyExpr *)f->def;
+                for (size_t pi = 0; pi < le->param_count; pi++) {
+                    l.locals[l.local_count++] = (PyLocal){
+                        .name = le->params[pi], .slot = (unsigned)(pi + 1), .kind = PYV_INT
+                    };
+                }
+                PyVal rv = lower_expr(&l, le->a);
+                emit_node(OP_RET, 0, 0, rv.wire, WIRE_NONE, WIRE_NONE, 0);
+            } else {
+                for (size_t pi = 0; pi < f->arity; pi++) {
+                    l.locals[l.local_count++] = (PyLocal){
+                        .name = f->def->params[pi], .slot = (unsigned)(pi + 1), .kind = PYV_INT
+                    };
+                }
+                lower_stmts(&l, f->def->else_body, f->def->else_count);
+                if (!l.has_ret) emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
+            }
+        } else if (f->is_generator) {
+            /* cfrt_fiber_create calls entry(void *arg) where arg == state ptr */
+            uint16_t st = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+            l.gen_state_slot = new_slot(l.core);
+            emit_node(OP_FFLOP_WR, 0, 0, st, WIRE_NONE, WIRE_NONE, (int32_t)l.gen_state_slot);
+            l.gen_fiber_slot = new_slot(l.core);
+            emit_node(OP_FFLOP_WR, 0, 0, load_slot_i64(st, 0), WIRE_NONE, WIRE_NONE, (int32_t)l.gen_fiber_slot);
+            for (size_t pi = 0; pi < f->arity && pi < 6; pi++) {
+                uint16_t val = load_slot_i64(st, (int64_t)((pi + 2) * 8));
+                unsigned ps = new_slot(l.core);
+                emit_node(OP_FFLOP_WR, 0, 0, val, WIRE_NONE, WIRE_NONE, (int32_t)ps);
+                l.locals[l.local_count++] = (PyLocal){
+                    .name = f->def->params[pi], .slot = ps, .kind = PYV_INT
+                };
+            }
+            lower_stmts(&l, f->def->else_body, f->def->else_count);
             emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
+        } else {
+            l.has_env = false;
+            char *caps[32];
+            size_t cc = 0;
+            collect_captured_vars(f->def->else_body, f->def->else_count, caps, &cc);
+            for (size_t pi = 0; pi < f->arity; pi++) {
+                const char *pname = f->def->params[pi];
+                if (name_in_list(caps, cc, pname)) {
+                    uint16_t pv = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)pi);
+                    uint16_t cell = call_ext_1(&l, "cfrt_cell_new", pv);
+                    unsigned cs = new_slot(l.core);
+                    emit_node(OP_FFLOP_WR, 0, 0, cell, WIRE_NONE, WIRE_NONE, (int32_t)cs);
+                    l.locals[l.local_count++] = (PyLocal){
+                        .name = (char *)pname, .slot = cs, .kind = PYV_INT, .is_cell = true, .env_capture_idx = -1
+                    };
+                } else {
+                    l.locals[l.local_count++] = (PyLocal){
+                        .name = (char *)pname, .slot = (unsigned)pi,
+                        .kind = (f->is_method && pi == 0) ? PYV_OBJ : PYV_INT,
+                        .is_cell = false, .env_capture_idx = -1
+                    };
+                }
+            }
+            if (f->is_method && f->arity > 0) l.cur_self_slot = 0;
+            lower_stmts(&l, f->def->else_body, f->def->else_count);
+            if (!l.has_ret) emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
+        }
         l.core->end_node = g_cf.node_count;
     }
 
-    /* Pass 3: emit main core (either --py-test runner or root module top-level) */
+    /* Pass 3: emit main core (initialize classes, then run --py-test or root module) */
     PyModule *root = NULL;
     for (size_t mi = 0; mi < prog->mod_count; mi++) {
         if (prog->mods[mi]->is_root) { root = prog->mods[mi]; break; }
@@ -640,11 +1312,33 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
     l.local_count = 0;
     l.loop_depth = 0;
     l.has_ret = false;
+    l.in_generator = false;
+    l.cur_class_idx = -1;
+    l.cur_fn = NULL;
+
+    /* Initialize all class descriptors & bind methods */
+    for (size_t ci = 0; ci < l.class_count; ci++) {
+        PyClassEntry *ce = &l.classes[ci];
+        uint16_t base = emit_i64(0);
+        if (ce->base_name) {
+            int bidx = find_class_idx(&l, ce->mod, ce->base_name);
+            if (bidx >= 0) base = load_global_ptr(l.classes[bidx].global_off);
+        }
+        uint16_t cls = call_ext_2(&l, "cfrt_class_new", emit_str_addr(ce->name, strlen(ce->name)), base);
+        store_global_ptr(ce->global_off, cls);
+        for (size_t fi = 0; fi < l.fn_count; fi++) {
+            PyFnEntry *fe = &l.fns[fi];
+            if (!fe->is_method || fe->class_idx != (int)ci) continue;
+            uint16_t fn_ptr = emit_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                        (int32_t)fe->core_id);
+            (void)call_ext_3(&l, "cfrt_class_set_attr", cls, emit_str_addr(fe->name, strlen(fe->name)), fn_ptr);
+        }
+    }
 
     if (prog->test_mode && root) {
         for (size_t fi = 0; fi < l.fn_count; fi++) {
             PyFnEntry *f = &l.fns[fi];
-            if (f->mod != root) continue;
+            if (f->mod != root || f->is_method || f->is_closure) continue;
             if (strncmp(f->name, "test_", 5) != 0 || f->arity != 0) continue;
             emit_node(OP_CORE_CALL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)f->core_id);
             l.core->has_calls = true;
@@ -657,7 +1351,8 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
         bool has_exec = false;
         for (size_t si = 0; si < root->stmt_count; si++) {
             PyStmtKind k = root->stmts[si]->kind;
-            if (k != PY_STMT_DEF && k != PY_STMT_IMPORT && k != PY_STMT_FROM_IMPORT && k != PY_STMT_PASS)
+            if (k != PY_STMT_DEF && k != PY_STMT_CLASS && k != PY_STMT_IMPORT &&
+                k != PY_STMT_FROM_IMPORT && k != PY_STMT_PASS)
                 has_exec = true;
         }
         lower_stmts(&l, root->stmts, root->stmt_count);
@@ -668,13 +1363,59 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                 l.core->has_calls = true;
             }
         }
-        if (!l.has_ret)
-            emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
+        if (!l.has_ret) emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
     } else {
         emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
     }
     l.core->end_node = g_cf.node_count;
 
+    /* Pass 4: emit any lambdas/closures discovered while emitting main */
+    while (emitted < l.fn_count) {
+        size_t fi = emitted++;
+        PyFnEntry *f = &l.fns[fi];
+        l.mod = f->mod;
+        l.core = &g_cf.cores[f->core_id];
+        l.core->start_node = g_cf.node_count;
+        l.local_count = 0;
+        l.loop_depth = 0;
+        l.has_ret = false;
+        l.in_generator = false;
+        l.cur_class_idx = -1;
+        l.cur_fn = f;
+        unsigned env_slot = 0;
+        l.cur_env_slot = env_slot;
+        l.has_env = true;
+        for (size_t ci = 0; ci < f->capture_count; ci++) {
+            uint16_t env_w = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)env_slot);
+            uint16_t cell = call_ext_2(&l, "cfrt_closure_get_cell", env_w, emit_i64((int64_t)ci));
+            unsigned cs = new_slot(l.core);
+            emit_node(OP_FFLOP_WR, 0, 0, cell, WIRE_NONE, WIRE_NONE, (int32_t)cs);
+            l.locals[l.local_count++] = (PyLocal){
+                .name = f->captures[ci], .slot = cs, .kind = PYV_INT, .is_cell = true, .env_capture_idx = (int)ci
+            };
+        }
+        if (f->class_idx == -2) {
+            PyExpr *le = (PyExpr *)f->def;
+            for (size_t pi = 0; pi < le->param_count; pi++) {
+                l.locals[l.local_count++] = (PyLocal){
+                    .name = le->params[pi], .slot = (unsigned)(pi + 1), .kind = PYV_INT
+                };
+            }
+            PyVal rv = lower_expr(&l, le->a);
+            emit_node(OP_RET, 0, 0, rv.wire, WIRE_NONE, WIRE_NONE, 0);
+        } else {
+            for (size_t pi = 0; pi < f->arity; pi++) {
+                l.locals[l.local_count++] = (PyLocal){
+                    .name = f->def->params[pi], .slot = (unsigned)(pi + 1), .kind = PYV_INT
+                };
+            }
+            lower_stmts(&l, f->def->else_body, f->def->else_count);
+            if (!l.has_ret) emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
+        }
+        l.core->end_node = g_cf.node_count;
+    }
+
     free(l.fns);
+    free(l.classes);
     cf_codegen(start_ns, parsed, cf_now_ns());
 }

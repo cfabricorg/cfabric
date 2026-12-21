@@ -20,6 +20,9 @@ three language-agnostic CORE capability groups alongside `gc`, `map`, `str`,
   vector with negative-index slicing (`cfrt_vec_slice`).
 - `cfrt_intern_*` (`src/runtime/str/intern_core.c`): reusable string interning
   table returning canonical NUL-terminated pointers.
+- `cfrt_cell_*`, `cfrt_closure_*`, `cfrt_class_*`, `cfrt_obj_*`
+  (`src/runtime/obj/obj_core.{h,c}`): reusable closure cells, closure records,
+  single-inheritance class descriptors, and object instances.
 
 Inspect them with `./cfabric --rt-list`.
 
@@ -36,6 +39,9 @@ Inspect them with `./cfabric --rt-list`.
 - `print(...)`, `abs()`, `int()`, `bool()`, `assert cond[, msg]`
 - Static `if __name__ == "__main__":` handling
 - Cross-module imports (`import mod [as alias]`, `from mod import sym [as alias]`)
+- Closures: nested `def`, `nonlocal`, `lambda`, default parameters (via `cfrt_cell_*` + `cfrt_closure_*` + `OP_CALL_IND`)
+- Classes: `class Name(Base):`, `__init__`, `self`, methods, `super()`, `isinstance()`, `__len__` (via `cfrt_class_*` + `cfrt_obj_*`)
+- Generators: `yield`, `next()`, `for x in gen()` (via `cfrt_fiber_*` cooperative fibers)
 - `--py-pkg-graph <file>` for `cfpkg` dependency graphs
 - `--py-test` for discovering and running top-level `test_*()` functions
 

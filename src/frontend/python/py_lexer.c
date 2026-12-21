@@ -38,12 +38,17 @@ static PyTokKind lookup_kw(const char *s, size_t n) {
         if (!memcmp(s, "while", 5)) return PY_TOK_KW_WHILE;
         if (!memcmp(s, "break", 5)) return PY_TOK_KW_BREAK;
         if (!memcmp(s, "False", 5)) return PY_TOK_KW_FALSE;
+        if (!memcmp(s, "class", 5)) return PY_TOK_KW_CLASS;
+        if (!memcmp(s, "yield", 5)) return PY_TOK_KW_YIELD;
     } else if (n == 6) {
         if (!memcmp(s, "return", 6)) return PY_TOK_KW_RETURN;
         if (!memcmp(s, "assert", 6)) return PY_TOK_KW_ASSERT;
         if (!memcmp(s, "import", 6)) return PY_TOK_KW_IMPORT;
+        if (!memcmp(s, "global", 6)) return PY_TOK_KW_GLOBAL;
+        if (!memcmp(s, "lambda", 6)) return PY_TOK_KW_LAMBDA;
     } else if (n == 8) {
         if (!memcmp(s, "continue", 8)) return PY_TOK_KW_CONTINUE;
+        if (!memcmp(s, "nonlocal", 8)) return PY_TOK_KW_NONLOCAL;
     }
     return PY_TOK_IDENT;
 }

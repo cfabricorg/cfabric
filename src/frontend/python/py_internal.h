@@ -73,6 +73,11 @@ typedef enum {
     PY_TOK_KW_IMPORT,
     PY_TOK_KW_FROM,
     PY_TOK_KW_AS,
+    PY_TOK_KW_NONLOCAL,
+    PY_TOK_KW_GLOBAL,
+    PY_TOK_KW_LAMBDA,
+    PY_TOK_KW_CLASS,
+    PY_TOK_KW_YIELD,
     PY_TOK_AT
 } PyTokKind;
 
@@ -108,7 +113,9 @@ typedef enum {
     PY_EXPR_ATTR,
     PY_EXPR_LIST,
     PY_EXPR_INDEX,
-    PY_EXPR_SLICE
+    PY_EXPR_SLICE,
+    PY_EXPR_LAMBDA,
+    PY_EXPR_YIELD
 } PyExprKind;
 
 typedef struct PyExpr PyExpr;
@@ -128,6 +135,8 @@ struct PyExpr {
     PyExpr *c;
     PyExpr **args;
     size_t arg_count;
+    char **params;      /* for PY_EXPR_LAMBDA */
+    size_t param_count;
 };
 
 typedef enum {
@@ -135,15 +144,21 @@ typedef enum {
     PY_STMT_ASSIGN,
     PY_STMT_AUG_ASSIGN,
     PY_STMT_INDEX_ASSIGN,
+    PY_STMT_ATTR_ASSIGN,
     PY_STMT_RETURN,
+    PY_STMT_YIELD,
     PY_STMT_IF,
     PY_STMT_WHILE,
     PY_STMT_FOR_RANGE,
+    PY_STMT_FOR_ITER,
     PY_STMT_BREAK,
     PY_STMT_CONTINUE,
     PY_STMT_PASS,
     PY_STMT_ASSERT,
     PY_STMT_DEF,
+    PY_STMT_CLASS,
+    PY_STMT_NONLOCAL,
+    PY_STMT_GLOBAL,
     PY_STMT_IMPORT,
     PY_STMT_FROM_IMPORT
 } PyStmtKind;
@@ -175,6 +190,8 @@ struct PyStmt {
     size_t else_count;
     char **params;
     size_t param_count;
+    PyExpr **defaults;      /* length == param_count; NULL entries have no default */
+    bool is_generator;      /* true if body contains yield */
     PyImportItem *imports;
     size_t import_count;
 };
