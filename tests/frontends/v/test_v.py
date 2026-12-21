@@ -2630,6 +2630,8 @@ fn main() {
         if true { text } else { '' }.all_after(' | ')
     } else { '' }
     assert nested == 'a'
+    assert [0, -3, 2, 1]!.count(it % 2) == 2
+    assert [0.0, -0.5, 2.0].count(it) == 2
     count := if true { if false { 2 } else { 3 } + 4 } else { 0 }
     assert count == 7
 }

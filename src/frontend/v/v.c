@@ -11150,6 +11150,9 @@ static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOpe
         write_slot(p, callable, operation);
         jump(p, initialize);
     } else {
+        VType numeric = numeric_base(operation.type);
+        if (count && (integer_width(numeric) || floating(numeric)))
+            operation = compare(p, CC_NE, operation, constant(p, numeric, 0));
         if (!map) require_type(at, VT_BOOL, operation);
         write_slot(p, pass, operation);
         jump(p, accept);
