@@ -107,7 +107,7 @@ Measured on Apple Silicon (ARM64) against `/opt/homebrew/bin/python3` (`numba 0.
 ### ARM64 & Direct-IR Optimizations Applied
 1. **Strength reduction** in `src/frontend/python/py_lower.c`: exact two's-complement `x % 2^k` → `OP_AND(x, 2^k-1)`, `x // 2^k` → `OP_ASR(x, k)`, `x * 2^k` → `OP_SHL(x, k)`, plus float `2.0 * x` → `OP_FADD(x, x)` and `x / 2.0` → `OP_FMUL(x, 0.5)`.
 2. **Zero-cost exceptions**: skips `__cf_py_exc_*` globals and `emit_check_exc()` when no `raise`/`try` exists in the program.
-3. **On-demand CORE runtime groups**: `py_scan_core_groups()` prepares and links only the `CF_RT_GROUP_*` groups actually used (drops numeric compile time from `5.8 ms` → `~0.19 ms`).
+3. **On-demand CORE runtime groups**: `py_scan_core_groups()` skips unused CORE runtime groups in JIT (dropping numeric compile time from `5.8 ms` → `~0.19 ms`), and `-o` / hosted object builds across Python, TypeScript, and Wren-native share `cf_rt_core_symbols_groups_text()` for exact transitive symbol-level pruning.
 4. **Direct short-circuit branching**: `emit_cond_branch()` eliminates temporary flop slots and redundant `cmp; cset; cmp; b` sequences on `and`/`or`/`not` inside `if`/`while`.
 
 ## Verification

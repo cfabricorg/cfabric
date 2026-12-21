@@ -455,12 +455,12 @@ static void core_index_build(CoreDefIndex *index, const char *src) {
     }
 }
 
-char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbols) {
-    if (group < 0 || group >= CF_RT_GROUP_COUNT || nsymbols <= 0) return NULL;
+char *cf_rt_core_symbols_groups_text(uint32_t groups,
+                                     const char *const *symbols, int nsymbols) {
+    if (!groups || !symbols || nsymbols <= 0) return NULL;
     const char *selected_sources[CF_RT_CAP_COUNT];
     int selected_index[CF_RT_CAP_COUNT];
     int nselected = 0;
-    const char *prelude = cf_rt_cap_group_prelude(group);
 
     const char *group_sources[CF_RT_CAP_COUNT];
     CoreDefIndex group_index[CF_RT_CAP_COUNT];
@@ -470,8 +470,10 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
     for (int i = 0; i < CF_RT_CAP_COUNT; i++) cap_slot[i] = -1;
     for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
         CfRtCap cap = (CfRtCap)i;
+        int cg = cf_rt_cap_group(cap);
         if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE ||
-            cf_rt_cap_group(cap) != group) continue;
+            cg < 0 || cg >= CF_RT_GROUP_COUNT ||
+            !(groups & (1u << cg))) continue;
         const char *src = cf_rt_cap_source(cap);
         if (!src) continue;
         int slot = -1;
@@ -485,13 +487,27 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
         }
         cap_slot[i] = slot;
     }
-    CoreDefIndex prelude_index;
-    memset(&prelude_index, 0, sizeof prelude_index);
-    if (prelude) core_index_build(&prelude_index, prelude);
+
+    const char *group_preludes[CF_RT_GROUP_COUNT];
+    CoreDefIndex prelude_index[CF_RT_GROUP_COUNT];
+    bool group_used[CF_RT_GROUP_COUNT];
+    memset(group_preludes, 0, sizeof group_preludes);
+    memset(prelude_index, 0, sizeof prelude_index);
+    memset(group_used, 0, sizeof group_used);
+    for (int g = 0; g < CF_RT_GROUP_COUNT; g++) {
+        if (!(groups & (1u << g))) continue;
+        const char *p = cf_rt_cap_group_prelude(g);
+        if (p) {
+            group_preludes[g] = p;
+            core_index_build(&prelude_index[g], p);
+        }
+    }
 
 #define CORE_SELECT_CAP(cap_) do { \
         const char *_src = cf_rt_cap_source((CfRtCap)(cap_)); \
         if (!_src) break; \
+        int _cg = cf_rt_cap_group((CfRtCap)(cap_)); \
+        if (_cg >= 0 && _cg < CF_RT_GROUP_COUNT) group_used[_cg] = true; \
         bool _dup = false; \
         for (int _k = 0; _k < nselected; _k++) \
             if (selected_sources[_k] == _src) { _dup = true; break; } \
@@ -508,8 +524,10 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
         size_t name_len = strlen(name);
         for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
             CfRtCap cap = (CfRtCap)i;
+            int cg = cf_rt_cap_group(cap);
             if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE ||
-                cf_rt_cap_group(cap) != group) continue;
+                cg < 0 || cg >= CF_RT_GROUP_COUNT ||
+                !(groups & (1u << cg))) continue;
             if (cap_slot[i] < 0) continue;
             if (core_index_find(&group_index[cap_slot[i]], name, name_len))
                 CORE_SELECT_CAP(i);
@@ -517,7 +535,8 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
     }
     if (nselected == 0) {
         for (int k = 0; k < ngroupsrc; k++) core_index_clear(&group_index[k]);
-        core_index_clear(&prelude_index);
+        for (int g = 0; g < CF_RT_GROUP_COUNT; g++)
+            if (group_preludes[g]) core_index_clear(&prelude_index[g]);
         return NULL;
     }
 
@@ -525,14 +544,14 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
      * shared prelude: prelude helpers call optional capabilities (for example
      * value formatting reaches bigint), and only the reachable chain should
      * pull those capability sources into a reduced unit. */
-    const char *prefixes[2] = { NULL, NULL };
-    int nprefixes = 1;
-    if (group == CF_RT_GROUP_TS) {
-        prefixes[0] = "__cf_ts_";
-        prefixes[1] = "cf_ts_";
-        nprefixes = 2;
-    } else {
-        prefixes[0] = "cfrt_";
+    const char *prefixes[3] = { NULL, NULL, NULL };
+    int nprefixes = 0;
+    if (groups & (1u << CF_RT_GROUP_TS)) {
+        prefixes[nprefixes++] = "__cf_ts_";
+        prefixes[nprefixes++] = "cf_ts_";
+    }
+    if (groups & ~(1u << CF_RT_GROUP_TS)) {
+        prefixes[nprefixes++] = "cfrt_";
     }
     CoreSlice *queue = NULL;
     size_t qcap = 64, qhead = 0, qtail = 0;
@@ -564,24 +583,28 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
                 memcpy(name, slice.p + off, nn);
                 name[nn] = '\0';
                 off += nn - 1;
-                if (prelude) {
-                    const CoreDef *def = core_index_find(&prelude_index, name, nn);
-                    if (def) {
-                        bool seen = false;
-                        for (int k = 0; k < nseen_prelude; k++)
-                            if (!strcmp(seen_prelude[k], name)) { seen = true; break; }
-                        if (!seen && nseen_prelude < 256) {
-                            snprintf(seen_prelude[nseen_prelude++], CF_IDENT_SIZE, "%s", name);
-                            if (qtail == qcap) {
-                                qcap *= 2;
-                                queue = realloc(queue, qcap * sizeof(*queue));
-                                if (!queue) cf_die(0, "out of memory walking CORE dependencies");
-                            }
-                            queue[qtail++] = (CoreSlice){ def->body, def->body_len };
+                bool matched_prelude = false;
+                for (int g = 0; g < CF_RT_GROUP_COUNT; g++) {
+                    if (!group_preludes[g]) continue;
+                    const CoreDef *def = core_index_find(&prelude_index[g], name, nn);
+                    if (!def) continue;
+                    group_used[g] = true;
+                    matched_prelude = true;
+                    bool seen = false;
+                    for (int k = 0; k < nseen_prelude; k++)
+                        if (!strcmp(seen_prelude[k], name)) { seen = true; break; }
+                    if (!seen && nseen_prelude < 256) {
+                        snprintf(seen_prelude[nseen_prelude++], CF_IDENT_SIZE, "%s", name);
+                        if (qtail == qcap) {
+                            qcap *= 2;
+                            queue = realloc(queue, qcap * sizeof(*queue));
+                            if (!queue) cf_die(0, "out of memory walking CORE dependencies");
                         }
-                        continue;
+                        queue[qtail++] = (CoreSlice){ def->body, def->body_len };
                     }
+                    break;
                 }
+                if (matched_prelude) continue;
                 bool covered = false;
                 for (int k = 0; k < nselected; k++)
                     if (core_index_find(&group_index[selected_index[k]], name, nn)) {
@@ -591,8 +614,10 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
                 if (covered) continue;
                 for (int i = CF_RT_CAP_NONE + 1; i < CF_RT_CAP_COUNT; i++) {
                     CfRtCap cap = (CfRtCap)i;
+                    int cg = cf_rt_cap_group(cap);
                     if (cf_rt_cap_kind(cap) != CF_RT_KIND_CORE ||
-                        cf_rt_cap_group(cap) != group) continue;
+                        cg < 0 || cg >= CF_RT_GROUP_COUNT ||
+                        !(groups & (1u << cg))) continue;
                     if (cap_slot[i] < 0) continue;
                     if (core_index_find(&group_index[cap_slot[i]], name, nn)) {
                         int before = nselected;
@@ -616,13 +641,24 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
     free(seen_prelude);
 #undef CORE_SELECT_CAP
     for (int k = 0; k < ngroupsrc; k++) core_index_clear(&group_index[k]);
-    core_index_clear(&prelude_index);
+    for (int g = 0; g < CF_RT_GROUP_COUNT; g++)
+        if (group_preludes[g]) core_index_clear(&prelude_index[g]);
 
     char *text = malloc(RT_CORE_SOURCE_MAX);
     if (!text) cf_die(0, "cannot allocate CORE runtime source");
     size_t used = 0;
     text[0] = '\0';
-    if (prelude) used = append_text(text, used, prelude);
+    for (int g = 0; g < CF_RT_GROUP_COUNT; g++) {
+        if (!group_used[g] || !group_preludes[g]) continue;
+        bool dup = false;
+        for (int pg = 0; pg < g; pg++) {
+            if (group_used[pg] && group_preludes[pg] == group_preludes[g]) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) used = append_text(text, used, group_preludes[g]);
+    }
     for (int i = 0; i < nselected; i++)
         used = append_text(text, used, selected_sources[i]);
     if (!used) {
@@ -630,6 +666,11 @@ char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbol
         return NULL;
     }
     return text;
+}
+
+char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbols) {
+    if (group < 0 || group >= CF_RT_GROUP_COUNT) return NULL;
+    return cf_rt_core_symbols_groups_text(1u << group, symbols, nsymbols);
 }
 
 char *cf_rt_core_groups_text(uint32_t groups) {
@@ -754,6 +795,12 @@ int cf_rt_core_prepare_group(int group, const char *unit_name) {
 
 int cf_rt_core_prepare_groups(uint32_t groups, const char *unit_name) {
     char *text = cf_rt_core_groups_text(groups);
+    return text ? compile_unit(text, unit_name) : 0;
+}
+
+int cf_rt_core_prepare_symbols(uint32_t groups, const char *const *symbols,
+                               int nsymbols, const char *unit_name) {
+    char *text = cf_rt_core_symbols_groups_text(groups, symbols, nsymbols);
     return text ? compile_unit(text, unit_name) : 0;
 }
 #endif

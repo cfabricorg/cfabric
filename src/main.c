@@ -1584,21 +1584,50 @@ static char *core_runtime_text(const char *input, const char *source_text, CfLan
 /* Compile the selected language's CORE C unit and capture it as an in-memory
  * hosted object. The caller must have captured the program object first since
  * compiling this unit resets CFabric's frontend state. */
+/* Compile a reduced CORE unit containing only the capabilities across
+ * `groups` that define or transitively depend on the compiled program's
+ * extern symbols. */
+static char *core_runtime_symbols_text(uint32_t groups, bool all_externs) {
+    if (!groups) return NULL;
+    int count = (int)g_cf.extern_count;
+    const char **names = count ? calloc((size_t)count, sizeof(*names)) : NULL;
+    if (count && !names) cf_die(0, "out of memory collecting runtime symbols");
+    int nnames = 0;
+    for (int i = 0; i < count; i++) {
+        if (all_externs || !strncmp(g_cf.externs[i].name, "cfrt_", 5))
+            names[nnames++] = g_cf.externs[i].name;
+    }
+    char *unit = nnames ? cf_rt_core_symbols_groups_text(groups, names, nnames) : NULL;
+    free(names);
+    return unit;
+}
+
+static uint32_t core_runtime_groups_for_lang(CfLanguage lang) {
+    if (lang == CF_LANG_TS) return 1u << CF_RT_GROUP_TS;
+    if (lang == CF_LANG_PYTHON) {
+        extern uint32_t g_cf_py_core_groups;
+        return g_cf_py_core_groups;
+    }
+    if (lang == CF_LANG_WRENNATIVE) {
+        extern uint32_t g_cf_wren_core_groups;
+        return g_cf_wren_core_groups ? g_cf_wren_core_groups
+            : ((1u << CF_RT_GROUP_GC) | (1u << CF_RT_GROUP_FIBER) |
+               (1u << CF_RT_GROUP_MAP) | (1u << CF_RT_GROUP_STR) |
+               (1u << CF_RT_GROUP_IC) | (1u << CF_RT_GROUP_WREN));
+    }
+    return 0;
+}
+
 static int capture_core_object(const char *input, const char *source_text,
                                CfLanguage lang, int kind, void **out_object) {
     *out_object = NULL;
     char *unit = NULL;
-    if (lang == CF_LANG_TS) {
-        int count = (int)g_cf.extern_count;
-        const char **names = count ? calloc((size_t)count, sizeof(*names)) : NULL;
-        if (count && !names) cf_die(0, "out of memory collecting TS runtime symbols");
-        int nnames = 0;
-        for (int i = 0; i < count; i++)
-            names[nnames++] = g_cf.externs[i].name;
-        unit = cf_rt_core_symbols_text(CF_RT_GROUP_TS, names, nnames);
-        free(names);
-        if (!unit) unit = cf_rt_core_group_text(CF_RT_GROUP_TS);
-    } else {
+    uint32_t groups = core_runtime_groups_for_lang(lang);
+    if (groups) {
+        unit = core_runtime_symbols_text(groups, lang == CF_LANG_TS);
+        if (!unit && lang != CF_LANG_PYTHON)
+            unit = cf_rt_core_groups_text(groups);
+    } else if (lang != CF_LANG_PYTHON) {
         unit = core_runtime_text(input, source_text, lang);
     }
     if (cf_fabric_init() != 0) return 1;
@@ -1646,19 +1675,12 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
      * fabric slab; a multi-input link never initialised it. */
     if (cf_fabric_init() != 0) return 1;
     char *unit = NULL;
-    if (lang == CF_LANG_TS) {
-        unit = cf_rt_core_group_text(CF_RT_GROUP_TS);
-    } else if (lang == CF_LANG_PYTHON) {
-        extern uint32_t g_cf_py_core_groups;
-        if (!g_cf_py_core_groups) return 0;
-        unit = cf_rt_core_groups_text(g_cf_py_core_groups);
-    } else if (lang == CF_LANG_WRENNATIVE) {
-        extern uint32_t g_cf_wren_core_groups;
-        uint32_t groups = g_cf_wren_core_groups ? g_cf_wren_core_groups
-            : ((1u << CF_RT_GROUP_GC) | (1u << CF_RT_GROUP_FIBER) |
-               (1u << CF_RT_GROUP_MAP) | (1u << CF_RT_GROUP_STR) |
-               (1u << CF_RT_GROUP_IC) | (1u << CF_RT_GROUP_WREN));
-        unit = cf_rt_core_groups_text(groups);
+    uint32_t groups = core_runtime_groups_for_lang(lang);
+    if (lang == CF_LANG_PYTHON && !groups) return 0;
+    if (groups) {
+        unit = core_runtime_symbols_text(groups, lang == CF_LANG_TS);
+        if (!unit && lang != CF_LANG_PYTHON)
+            unit = cf_rt_core_groups_text(groups);
     } else {
         /* Reuse the translation unit. A pipe cannot be opened a second time. */
         unit = cf_rt_core_unit_text(source);

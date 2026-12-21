@@ -59,6 +59,13 @@ char *cf_rt_core_groups_text(uint32_t groups);
  * compact without relying on the system linker's --dead_strip. */
 char *cf_rt_core_symbols_text(int group, const char *const *symbols, int nsymbols);
 
+/* Multi-group reduced translation unit: selects only capability sources
+ * across the groups in `groups` (bit mask of 1u << group) that define or
+ * transitively depend on `symbols`. Emits each used group's prelude at most
+ * once. Returns NULL when nothing matches. Caller frees. */
+char *cf_rt_core_symbols_groups_text(uint32_t groups,
+                                     const char *const *symbols, int nsymbols);
+
 /* Compile and bind every CORE capability `source` uses, for the single-TU JIT.
  * Returns the number of capabilities bound (0 when the program uses none).
  * `unit_name` names the unit in diagnostics. */
@@ -69,6 +76,11 @@ int cf_rt_core_prepare_group(int group, const char *unit_name);
 
 /* The same, for a bit mask of groups compiled as one unit. */
 int cf_rt_core_prepare_groups(uint32_t groups, const char *unit_name);
+
+/* The same, pruned to only the capabilities that define or transitively
+ * depend on `symbols` across `groups`. */
+int cf_rt_core_prepare_symbols(uint32_t groups, const char *const *symbols,
+                               int nsymbols, const char *unit_name);
 
 /* True when the current target can host a CORE capability: it needs machine
  * code and a link step, so the native targets qualify and nothing else does. */
