@@ -828,7 +828,7 @@ static bool c_integer_conversion(VType target, VType source) {
 }
 
 static bool vlib_scalar_receiver(VType type) {
-    return type == VT_STRING || type == VT_BOOL || integer_width(type) || floating(type);
+    return type == VT_STRING || type == VT_BOOL || type == VT_POINTER || integer_width(type) || floating(type);
 }
 
 static bool fits_narrow_integer(VType type, int64_t value, bool explicit) {
@@ -5613,7 +5613,12 @@ static VValue mutable_field_address(VParser *p, VType type, int at);
 static VValue mutable_cell_argument(VParser *p, VType type, int at) {
     VValue address;
     if (take(p, '*')) {
-        if (!p->unsafe) cf_die(at, "V: passing a dereferenced mutable argument requires unsafe");
+        if (!p->unsafe) {
+            int id = kind(p) == V_NAME ? find_local(p, token(p).text) : -1;
+            if (id < 0 || !p->locals[id].iteration_ref || !record_type(type) ||
+                (peek(p) != ',' && peek(p) != ')'))
+                cf_die(at, "V: passing a dereferenced mutable argument requires unsafe");
+        }
         address = prefix(p);
         VType actual = single_pointer_target(address.type);
         if (type != actual)
@@ -12165,7 +12170,7 @@ static void for_clause(VParser *p, VAssignment context) {
     else cf_die(line(p), "V: expected an assignment, update or call in the for clause");
 }
 
-static void emit_iterator_loop(VParser *p, VLoop *loop, VValue source, VToken index, VToken item, int at) {
+static void emit_iterator_loop(VParser *p, VLoop *loop, VValue source, VToken index, VToken item, bool mutable, int at) {
     VToken next = {.text = CF_STR_LIT("next"), .kind = V_NAME, .line = at};
     int method = find_method(p, source, next, true);
     const VFunction *function = &functions[method];
@@ -12186,7 +12191,7 @@ static void emit_iterator_loop(VParser *p, VLoop *loop, VValue source, VToken in
     VValue option = invoke_function(p, method, &receiver, at);
     branch(p, OP_BRZ, load_field(p, option, &sum_tag_field).wire, loop->end);
     if (!cf_str_eq(item.text, CF_STR_LIT("_")))
-        store_local(p, item, false, load_field(p, option, &record_of(result)->fields[0]));
+        store_local(p, item, mutable, load_field(p, option, &record_of(result)->fields[0]));
     block(p, NULL);
     mark(p, loop->step);
     if (counter != WIRE_NONE) {
@@ -12267,16 +12272,16 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     VType counter_type = VT_INT;
     bool range = take(p, V_RANGE);
     bool references = array_type(source.type) && record_type(single_pointer_target(array_of(source.type).element));
+    if (!range && record_type(source.type)) {
+        emit_iterator_loop(p, loop, source, index, item, mutable, at);
+        return;
+    }
     if (mutable && !reference_values && !copy_values &&
         (range || !array_type(source.type) || (!source.writable && !(references && source.slice_view))))
         cf_die(at, "V: mutable iteration requires a mutable array or map");
     if (mutable && !reference_values && source.array_binding && array_type(array_of(source.type).element)) {
         VValue binding = {.type = source.type, .wire = source.array_binding - 1};
         owner = array_binding_owner(p, binding);
-    }
-    if (!range && record_type(source.type)) {
-        emit_iterator_loop(p, loop, source, index, item, at);
-        return;
     }
     if (range) {
         if (index.kind) cf_die(index.line, "V: range loop cannot declare an index variable");
@@ -12335,6 +12340,7 @@ static void emit_iteration(VParser *p, VLoop *loop) {
             write_slot(p, element, element_address(p, source, current));
         } else {
             store_local(p, item, mutable, load_element(p, source, current));
+            if (mutable && references) p->locals[p->local].iteration_ref = true;
         }
     }
     block(p, NULL);

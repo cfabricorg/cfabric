@@ -1639,6 +1639,32 @@ fn main() {
 
 def test_records():
     run(CFABRIC, "--lang=v", "-e", """
+struct Count {
+mut:
+    value int
+}
+fn bump(mut c Count) { c.value++ }
+const counts = {0: &Count{value: 1}}
+struct Reader {
+mut:
+    done bool
+}
+fn (mut r Reader) next() ?&Count {
+    if r.done { return none }
+    r.done = true
+    return counts[0]
+}
+fn main() {
+    mut values := [&Count{value: 2}]
+    for mut c in values { bump(mut *c) }
+    assert values[0].value == 3
+    assert voidptr(42).hex_full() == '000000000000002a'
+    reader := Reader{}
+    for mut c in reader { assert c.value == 1 }
+}
+""")
+
+    run(CFABRIC, "--lang=v", "-e", """
 fn number() int {
     struct Entry { value int }
     entries := [Entry{42}]
