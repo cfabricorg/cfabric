@@ -478,6 +478,51 @@ fn main() {
     print("PASS: native V control flow, tests, objects, executables, C linking and diagnostics")
 
 
+def test_dos32():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        hello = root / "hello.exe"
+        run(CFABRIC, "--target=i386-dos", "--lang=v", "-o", hello, "-e",
+            'fn main() { println("Hello World") }')
+        image = hello.read_bytes()
+        assert image[:2] == b"MZ"
+        assert image[32:] == (bytes.fromhex("0e 1f ba 0e 00 b4 09 cd 21 b8 00 4c cd 21") +
+                              b"Hello World\r\n$")
+
+        source = root / "conditions.v"
+        source.write_text("""fn main() {
+    $if msdos && i386 && x32 && !x64 && little_endian && freestanding && !posix {
+        println('DOS conditions')
+    } $else {
+        println('wrong target')
+    }
+}
+""")
+        conditions = root / "conditions.exe"
+        run(CFABRIC, "--target=i386-dos", "-o", conditions, source)
+        assert b"DOS conditions\r\n$" in conditions.read_bytes()
+        assert b"wrong target" not in conditions.read_bytes()
+
+        dynamic = root / "dynamic.exe"
+        run(CFABRIC, "--target=i386-dos", "--lang=v", "-o", dynamic, "-e", """
+fn factorial(n int) int {
+    if n <= 1 { return 1 }
+    return n * factorial(n - 1)
+}
+fn main() {
+    if factorial(5) == 120 { println('protected mode') }
+}
+""")
+        assert dynamic.read_bytes()[:2] == b"MZ"
+        assert len(dynamic.read_bytes()) > 60
+
+        failed = run(CFABRIC, "--target=i386-dos", "--lang=v", "-o", root / "bad.exe", "-e",
+                     "fn main() { println(42) }", check=False)
+        assert failed.returncode == 1
+        assert "i386-dos has no hosted runtime for 'printf'" in failed.stderr
+    print("PASS: V i386-dos console, conditions, protected mode and runtime diagnostic")
+
+
 def test_optimization_flags():
     env = {**os.environ, "CF_OPT_TRACE": "1"}
     env.pop("CF_NO_OPT", None)
@@ -6630,6 +6675,7 @@ def main():
     parser.add_argument("--v3d", type=Path, help="run the Vec3 probe using this v3d checkout")
     args = parser.parse_args()
     test_examples()
+    test_dos32()
     test_optimization_flags()
     test_macho_executable()
     test_modules()

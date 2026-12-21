@@ -2683,6 +2683,11 @@ static CfStr darwin_x64_libc_name(CfStr name) {
 
 static uint16_t declare_external(VParser *p, CfStr name, VType result,
                                  const VType *params, uint8_t count, bool variadic) {
+    if (cf_target_dos32() && !cf_str_eq(name, CF_STR_LIT("puts")) &&
+        !cf_str_eq(name, CF_STR_LIT("putchar")))
+        cf_die(line(p), "V: i386-dos has no hosted runtime for '%.*s'. "
+                        "Use runtime-free code and println with a string",
+               CF_STR_FMT(name));
     if (cf_target_darwin() && g_cf.target_arch == ARCH_X64) name = darwin_x64_libc_name(name);
     uint32_t id = 0;
     while (id < g_cf.extern_count && !cf_str_eq(name, cf_str_cstr(g_cf.externs[id].name))) id++;
@@ -12218,6 +12223,11 @@ static void emit_return(VParser *p, VValue value) {
     emit_defers(p, 0);
     for (unsigned i = p->root_defer_count; i; i--) replay_defer(p, p->root_defers[i - 1]);
     if (saved != WIRE_NONE) value = read_slot(p, value.type, saved);
+    if (cf_target_dos32() && g_cf.main_core_id >= 0 && p->core == &g_cf.cores[g_cf.main_core_id]) {
+        /* Keep the entry return visible to the direct DOS console writer. */
+        emit(p, OP_RET, flags(value.type), 0, value.wire, WIRE_NONE, WIRE_NONE, 0);
+        return;
+    }
     if (p->exit_label == UINT32_MAX) p->exit_label = label(p);
     if (value.type != VT_VOID) {
         if (p->exit_slot == WIRE_NONE) p->exit_slot = typed_slot(p, value.type);
@@ -12998,6 +13008,7 @@ static bool comptime_flag(VParser *p, VToken name) {
     if (cf_str_eq(flag, CF_STR_LIT("prod")) || cf_str_eq(flag, CF_STR_LIT("fast_math")) ||
         cf_str_eq(flag, CF_STR_LIT("debug")))
         return v_has_define(flag);
+    if (cf_str_eq(flag, CF_STR_LIT("freestanding"))) return cf_target_dos32();
     if (cf_str_eq(flag, CF_STR_LIT("native"))) return true;
     if (cf_str_eq(flag, CF_STR_LIT("glibc"))) {
 #ifdef __GLIBC__
@@ -13018,19 +13029,23 @@ static bool comptime_flag(VParser *p, VToken name) {
     if (cf_str_eq(flag, CF_STR_LIT("checked_unsafe")) || cf_str_eq(flag, CF_STR_LIT("gcboehm")) ||
         cf_str_eq(flag, CF_STR_LIT("vgc")) || cf_str_eq(flag, CF_STR_LIT("prealloc")) ||
         cf_str_eq(flag, CF_STR_LIT("autofree")) || cf_str_eq(flag, CF_STR_LIT("no_bounds_checking")) ||
-        cf_str_eq(flag, CF_STR_LIT("freestanding")) || cf_str_eq(flag, CF_STR_LIT("syscalls")) ||
+        cf_str_eq(flag, CF_STR_LIT("syscalls")) ||
         cf_str_eq(flag, CF_STR_LIT("mingw")) || cf_str_eq(flag, CF_STR_LIT("mips64le")) ||
         cf_str_eq(flag, CF_STR_LIT("ppc64le")) || cf_str_eq(flag, CF_STR_LIT("loongarch64")) ||
         cf_str_eq(flag, CF_STR_LIT("tinyc")) || cf_str_eq(flag, CF_STR_LIT("msvc")) ||
         cf_str_eq(flag, CF_STR_LIT("clang")) || cf_str_eq(flag, CF_STR_LIT("gcc")) ||
-        cf_str_eq(flag, CF_STR_LIT("i386")) || cf_str_eq(flag, CF_STR_LIT("wasm32"))) return false;
-    if (cf_str_eq(flag, CF_STR_LIT("x64")) || cf_str_eq(flag, CF_STR_LIT("little_endian"))) return true;
-    if (cf_str_eq(flag, CF_STR_LIT("x32")) || cf_str_eq(flag, CF_STR_LIT("big_endian"))) return false;
+        cf_str_eq(flag, CF_STR_LIT("wasm32"))) return false;
+    if (cf_str_eq(flag, CF_STR_LIT("i386")) || cf_str_eq(flag, CF_STR_LIT("x32")))
+        return cf_target_dos32();
+    if (cf_str_eq(flag, CF_STR_LIT("x64"))) return !cf_target_dos32();
+    if (cf_str_eq(flag, CF_STR_LIT("little_endian"))) return true;
+    if (cf_str_eq(flag, CF_STR_LIT("big_endian"))) return false;
     if (cf_str_eq(flag, CF_STR_LIT("amd64"))) return g_cf.target_arch == ARCH_X64;
     if (cf_str_eq(flag, CF_STR_LIT("arm64")) || cf_str_eq(flag, CF_STR_LIT("aarch64"))) return g_cf.target_arch == ARCH_ARM64;
     if (cf_str_eq(flag, CF_STR_LIT("darwin"))) return !strcmp(platform, "macos") || !strcmp(platform, "ios");
     if (cf_str_eq(flag, CF_STR_LIT("bsd"))) return v_target_bsd();
-    if (cf_str_eq(flag, CF_STR_LIT("posix"))) return strcmp(platform, "windows") != 0;
+    if (cf_str_eq(flag, CF_STR_LIT("posix")))
+        return strcmp(platform, "windows") != 0 && strcmp(platform, "msdos") != 0;
     int selected = v_platform_match(flag);
     if (selected >= 0) return selected;
     const VConstant *value = unqualified_constant(p, name, v_find_import(&p->program->files[p->file], flag, true));
@@ -16457,9 +16472,10 @@ void v_compile_pipeline(const char *source, const char *path) {
     memset(function_heads, 0, sizeof(function_heads));
     g_cf.str_used = 0;
     g_cf.diagnostic_file = path;
-    if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||
-        (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)))
-        cf_die(0, "V: the frontend requires a hosted ARM64 or x86-64 target");
+    if (((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) && !cf_target_dos32()) ||
+        (g_cf.cli_flags & CLI_VERILOG) ||
+        ((g_cf.cli_flags & CLI_BARE_METAL) && !cf_target_dos32()))
+        cf_die(0, "V: the frontend requires a hosted ARM64 or x86-64 target, or i386-dos");
 
     v_free_program(&program);
     v_reset_header_bridges();

@@ -3539,7 +3539,8 @@ int main(int argc, char **argv) {
         [OS_SEL_ANDROID] = "android", [OS_SEL_DRAGONFLY] = "dragonfly",
         [OS_SEL_ZOS] = "zos",
     };
-    g_cf.target_platform = cf_target_windows() ? "windows" : platform_names[g_os_sel];
+    g_cf.target_platform = cf_target_dos32() ? "msdos" :
+                           cf_target_windows() ? "windows" : platform_names[g_os_sel];
 #endif
     if (g_cf.target_os == CF_OS_DOS && g_cf.target_arch != ARCH_X86)
         cf_die(0, "MS-DOS 32-bit target requires IA-32 (use --target=i386-dos)");

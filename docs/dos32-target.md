@@ -1,7 +1,7 @@
 # MS-DOS on IA-32
 
 `cfabric --target=i386-dos` writes a relocation-free DOS MZ executable.
-It accepts freestanding C and a subset of TypeScript. The aliases
+It accepts freestanding C and subsets of TypeScript and V. The aliases
 `--arch=i386-dos`, `--arch=i686-dos`, `--target=i686-dos` and
 `--os=dos --arch=i386|i686` select the same target. The default file is
 `a.exe`.
@@ -67,6 +67,27 @@ operations and control flow. Numeric code uses the x87 FPU.
 `console.log` accepts ASCII literals and expressions folded to ASCII without
 embedded NULs. Features requiring hosted helpers, such as JSON or dynamic
 number formatting, produce a diagnostic naming the helper.
+
+## V and console output
+
+V uses the same direct console path for a literal `println`:
+
+```sh
+./cfabric --target=i386-dos hi.v
+```
+
+```v
+fn main() {
+    println("Hello World")
+}
+```
+
+This also produces a 60-byte MZ file. Runtime-free functions, arithmetic and
+control flow use the protected-mode backend below. The V target platform is
+`msdos`; `i386`, `x32`, `little_endian` and `freestanding` are true, while
+`x64`, `big_endian` and `posix` are false. Hosted helpers are unavailable:
+for example, printing an integer currently requires `printf` and produces a
+diagnostic. Use `println` with a string literal.
 
 ## Protected-mode programs
 

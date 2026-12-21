@@ -72,6 +72,7 @@ const char *v_host_platform(void) {
 
 const char *v_target_platform(void) {
     if (g_cf.target_platform) return g_cf.target_platform;
+    if (cf_target_dos32()) return "msdos";
     if (cf_target_windows()) return "windows";
     if (g_cf.target_os == HOST_OS) return v_host_platform();
     return g_cf.target_os == CF_OS_DARWIN ? "macos" : "linux";
@@ -80,6 +81,7 @@ const char *v_target_platform(void) {
 static const char *const platform_names[] = {
     "linux", "macos", "windows", "android", "termux", "ios", "freebsd", "openbsd",
     "netbsd", "dragonfly", "solaris", "qnx", "haiku", "serenity", "vinix", "wasm32_emscripten",
+    "msdos",
 };
 
 int v_platform_match(CfStr name) {
