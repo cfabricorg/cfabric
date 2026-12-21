@@ -167,11 +167,14 @@ int main(int argc, char **argv) {
     const char *path = argv[1];
     const char *vram_path = NULL;
     uint64_t max_steps = 50000000ULL;
+    int is_bbc = 0;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--max-steps") == 0 && i + 1 < argc)
             max_steps = strtoull(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "--dump-vram") == 0 && i + 1 < argc)
             vram_path = argv[++i];
+        else if (strcmp(argv[i], "--bbc") == 0)
+            is_bbc = 1;
     }
 
     FILE *f = fopen(path, "rb");
@@ -181,7 +184,10 @@ int main(int argc, char **argv) {
     uint16_t load_addr = 0x0800u;
     uint16_t start_pc = 0x0800u;
     size_t sl = strlen(path);
-    if (sl >= 4 && strcmp(path + sl - 4, ".prg") == 0) {
+    if (is_bbc) {
+        load_addr = 0x1900u;
+        start_pc = 0x1900u;
+    } else if (sl >= 4 && strcmp(path + sl - 4, ".prg") == 0) {
         uint8_t hdr[2];
         if (fread(hdr, 1, 2, f) == 2) load_addr = (uint16_t)(hdr[0] | (hdr[1] << 8));
         start_pc = 0x080Du;
@@ -200,6 +206,15 @@ int main(int argc, char **argv) {
     PC = start_pc;
 
     for (uint64_t s = 0; s < max_steps; s++) {
+        if (is_bbc && PC == 0xFFEEu) {
+            /* MOS OSWRCH: the test only needs the call to return. */
+            uint16_t lo = pop();
+            uint16_t hi = pop();
+            PC = (uint16_t)((lo | (hi << 8)) + 1u);
+            continue;
+        }
+        if (is_bbc && mem[PC] == 0x4Cu && rd16((uint16_t)(PC + 1u)) == PC)
+            break; /* startup stub's JMP-to-self */
         int r = step();
         if (r == 0) break;
         if (r < 0) return 1;
@@ -208,7 +223,8 @@ int main(int argc, char **argv) {
     if (vram_path) {
         FILE *vf = fopen(vram_path, "wb");
         if (vf) {
-            fwrite(mem + 0x2000u, 1, 8192u, vf);
+            if (is_bbc) fwrite(mem + 0x5800u, 1, 0x2800u, vf);
+            else fwrite(mem + 0x2000u, 1, 8192u, vf);
             fclose(vf);
         }
     }

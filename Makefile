@@ -424,6 +424,9 @@ gb-mandelbrot: $(TARGET)
 test-6502-enc:
 	@python3 tests/backends/6502/test_6502_enc.py
 
+test-6502-bbc: $(TARGET)
+	@python3 tests/backends/6502/test_6502_bbc.py
+
 test-6502-emu: $(TARGET)
 	@python3 tests/backends/6502/test_6502_emu.py
 
@@ -433,6 +436,10 @@ test-6502-emu: $(TARGET)
 	./$(TARGET) --arch=6502 -o build/6502/mandel_apple2.a2 examples/mandelbrot_6502_apple2.c
 	./$(TARGET) --arch=6502 -o build/6502/mandel_apple1.a1 examples/mandelbrot_6502_apple1.c
 	./$(TARGET) --arch=6502 -o build/6502/mandel_apple1.mon examples/mandelbrot_6502_apple1.c
+
+bbc-mandelbrot: $(TARGET)
+	@mkdir -p build/bbc
+	./$(TARGET) --arch=6502 -o build/bbc/mandel_bbc.ssd examples/mandelbrot_6502_bbc.c
 
 test-68k-enc:
 	@python3 tests/backends/68k/test_68k_enc.py

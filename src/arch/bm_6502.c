@@ -15,9 +15,60 @@ static bool ends_with(const char *s, const char *suf) {
     return sl >= xl && strcmp(s + sl - xl, suf) == 0;
 }
 
-static void emit_startup_stub(uint8_t *stub, uint16_t stack_top, uint16_t code_base,
-                              uint32_t entry_off, uint32_t init_off, bool has_init,
-                              bool use_brk) {
+/* BBC Micro startup: set Mode 5 through the MOS, install a four-colour
+ * palette, disable interrupts, then run the program and stay there.  The
+ * stub is padded to a fixed size so the code base is predictable. */
+#define BBC_STUB_SIZE 160u
+#define BBC_OSWRCH    0xFFEEu
+#define BBC_ULA_PAL   0xFE21u
+
+static void bbc_vdu(M6502Buf *b, uint8_t v) {
+    m6502_lda_imm(b, v);
+    m6502_jsr(b, BBC_OSWRCH);
+}
+
+static uint32_t emit_startup_stub(uint8_t *stub, uint16_t stack_top, uint16_t code_base,
+                                  uint32_t entry_off, uint32_t init_off, bool has_init,
+                                  bool use_brk, bool is_bbc) {
+    if (is_bbc) {
+        M6502Buf b = { stub, 0, BBC_STUB_SIZE };
+        uint16_t stub_addr = (uint16_t)(code_base - BBC_STUB_SIZE);
+        m6502_cld(&b);
+
+        /* VDU 22,5: Mode 5 (160x256, 4 colours). */
+        bbc_vdu(&b, 22);
+        bbc_vdu(&b, 5);
+        /* VDU 19,L,P,0,0,0 for logical 0..3 -> black, red, blue, white. */
+        static const uint8_t pal[4][2] = { {0,0}, {1,1}, {2,4}, {3,7} };
+        for (uint32_t i = 0; i < 4; i++) {
+            bbc_vdu(&b, 19);
+            bbc_vdu(&b, pal[i][0]);
+            bbc_vdu(&b, pal[i][1]);
+            bbc_vdu(&b, 0);
+            bbc_vdu(&b, 0);
+            bbc_vdu(&b, 0);
+        }
+
+        m6502_sei(&b);
+        m6502_lda_imm(&b, (uint8_t)(stack_top & 0xffu));
+        m6502_sta_zp(&b, ZP_SP);
+        m6502_lda_imm(&b, (uint8_t)(stack_top >> 8));
+        m6502_sta_zp(&b, ZP_SP + 1u);
+        if (has_init) {
+            m6502_jsr(&b, (uint16_t)(code_base + init_off));
+        } else {
+            m6502_nop(&b); m6502_nop(&b); m6502_nop(&b);
+        }
+        m6502_jsr(&b, (uint16_t)(code_base + entry_off));
+        uint32_t jmp_off = b.off;
+        m6502_jmp(&b, 0);
+        uint16_t self = (uint16_t)(stub_addr + jmp_off);
+        stub[jmp_off + 1u] = (uint8_t)(self & 0xffu);
+        stub[jmp_off + 2u] = (uint8_t)(self >> 8);
+        while (b.off < BBC_STUB_SIZE) m6502_nop(&b);
+        return BBC_STUB_SIZE;
+    }
+
     M6502Buf b = { stub, 0, 16u };
     m6502_cld(&b);
     m6502_lda_imm(&b, (uint8_t)(stack_top & 0xffu));
@@ -32,6 +83,74 @@ static void emit_startup_stub(uint8_t *stub, uint16_t stack_top, uint16_t code_b
     m6502_jsr(&b, (uint16_t)(code_base + entry_off));
     if (use_brk) m6502_brk(&b);
     else m6502_rts(&b);
+    return 16u;
+}
+
+#define DFS_SECTOR_SIZE       256u
+#define DFS_TRACKS            80u
+#define DFS_SECTORS_PER_TRACK 10u
+#define DFS_TOTAL_SECTORS     (DFS_TRACKS * DFS_SECTORS_PER_TRACK)
+#define DFS_IMAGE_SIZE        (DFS_TOTAL_SECTORS * DFS_SECTOR_SIZE)
+
+static void dfs_entry(uint8_t *cat, uint32_t idx, const char *name,
+                      uint32_t load, uint32_t exec, uint32_t len, uint32_t start) {
+    uint8_t *e1 = cat + 8u + idx * 8u;
+    uint8_t *e2 = cat + 0x100u + 8u + idx * 8u;
+    memset(e1, ' ', 7);
+    uint32_t n = (uint32_t)strlen(name);
+    if (n > 7u) n = 7u;
+    memcpy(e1, name, n);
+    e1[7] = '$';
+    e2[0] = (uint8_t)(load & 0xffu);
+    e2[1] = (uint8_t)((load >> 8) & 0xffu);
+    e2[2] = (uint8_t)(exec & 0xffu);
+    e2[3] = (uint8_t)((exec >> 8) & 0xffu);
+    e2[4] = (uint8_t)(len & 0xffu);
+    e2[5] = (uint8_t)((len >> 8) & 0xffu);
+    e2[6] = (uint8_t)(((start >> 8) & 3u) |
+                     (((load >> 16) & 3u) << 2) |
+                     (((len >> 16) & 3u) << 4) |
+                     (((exec >> 16) & 3u) << 6));
+    e2[7] = (uint8_t)(start & 0xffu);
+}
+
+static void write_bbc_ssd(const char *out_path, const uint8_t *stub, uint32_t stub_len,
+                          const uint8_t *code, uint32_t code_len,
+                          const uint8_t *str_pool, uint32_t str_len, uint16_t entry) {
+    uint8_t *img = (uint8_t *)calloc(1, DFS_IMAGE_SIZE);
+    if (!img) cf_die(0, "out of memory for BBC .ssd");
+
+    uint32_t bin_len = stub_len + code_len + str_len;
+    uint32_t bin_sectors = (bin_len + DFS_SECTOR_SIZE - 1u) / DFS_SECTOR_SIZE;
+    if (2u + 2u * bin_sectors > DFS_TOTAL_SECTORS)
+        { free(img); cf_die(0, "BBC .ssd: binary is too large"); }
+
+    /* Catalog: title, two copies of the binary (!BOOT and MANDEL). */
+    uint8_t *cat = img;
+    memcpy(cat, "CFABRIC", 7);
+    dfs_entry(cat, 0, "!BOOT", entry, entry, bin_len, 2u);
+    dfs_entry(cat, 1, "MANDEL", entry, entry, bin_len, 2u + bin_sectors);
+    cat[0x100 + 4] = 0x00;                             /* sequence number (BCD) */
+    cat[0x100 + 5] = 2u * 8u;                          /* last entry offset */
+    cat[0x100 + 6] = (uint8_t)((2u << 4) |               /* boot option: RUN */
+                              ((DFS_TOTAL_SECTORS >> 8) & 3u));
+    cat[0x100 + 7] = (uint8_t)(DFS_TOTAL_SECTORS & 0xffu);
+
+    for (uint32_t copy = 0; copy < 2; copy++) {
+        uint32_t off = (2u + copy * bin_sectors) * DFS_SECTOR_SIZE;
+        memcpy(img + off, stub, stub_len);
+        if (code_len) memcpy(img + off + stub_len, code, code_len);
+        if (str_len) memcpy(img + off + stub_len + code_len, str_pool, str_len);
+    }
+
+    FILE *f = fopen(out_path, "wb");
+    if (!f) { free(img); cf_die(0, "cannot open '%s'", out_path); }
+    if (fwrite(img, 1, DFS_IMAGE_SIZE, f) != DFS_IMAGE_SIZE) {
+        fclose(f); free(img);
+        cf_die(0, "failed writing BBC disk '%s'", out_path);
+    }
+    fclose(f);
+    free(img);
 }
 
 void cf_bm_6502_write(const char *out_path, const uint8_t *code, uint32_t code_len,
@@ -42,19 +161,28 @@ void cf_bm_6502_write(const char *out_path, const uint8_t *code, uint32_t code_l
     uint16_t stack_top = g_cf.m6502_stack_top ? g_cf.m6502_stack_top : 0x9FFFu;
     bool is_prg = ends_with(out_path, ".prg");
     bool is_mon = ends_with(out_path, ".mon");
-    bool is_raw = !is_prg && !ends_with(out_path, ".a2") && !ends_with(out_path, ".a1") && !is_mon;
+    bool is_ssd = ends_with(out_path, ".ssd");
+    bool is_raw = !is_prg && !ends_with(out_path, ".a2") && !ends_with(out_path, ".a1") &&
+                  !is_mon && !is_ssd;
 
-    uint8_t stub[16];
-    emit_startup_stub(stub, stack_top, code_base, entry_off, init_off, has_init, is_raw);
+    uint8_t stub[BBC_STUB_SIZE];
+    uint32_t stub_len = emit_startup_stub(stub, stack_top, code_base, entry_off, init_off,
+                                         has_init, is_raw, is_ssd);
+
+    if (is_ssd) {
+        write_bbc_ssd(out_path, stub, stub_len, code, code_len, str_pool, str_len,
+                      (uint16_t)(code_base - stub_len));
+        return;
+    }
 
     if (is_mon) {
         /* Wozmon hex format starting at $0300 */
-        uint32_t total = 16u + code_len + str_len;
+        uint32_t total = stub_len + code_len + str_len;
         uint8_t *img = (uint8_t *)malloc(total);
         if (!img) cf_die(0, "out of memory for .mon");
-        memcpy(img, stub, 16u);
-        if (code_len > 0) memcpy(img + 16u, code, code_len);
-        if (str_len > 0) memcpy(img + 16u + code_len, str_pool, str_len);
+        memcpy(img, stub, stub_len);
+        if (code_len > 0) memcpy(img + stub_len, code, code_len);
+        if (str_len > 0) memcpy(img + stub_len + code_len, str_pool, str_len);
 
         FILE *f = fopen(out_path, "w");
         if (!f) { free(img); cf_die(0, "cannot open '%s'", out_path); }
@@ -88,7 +216,7 @@ void cf_bm_6502_write(const char *out_path, const uint8_t *code, uint32_t code_l
         }
     }
 
-    if (fwrite(stub, 1, sizeof(stub), f) != sizeof(stub) ||
+    if (fwrite(stub, 1, stub_len, f) != stub_len ||
         (code_len > 0 && fwrite(code, 1, code_len, f) != code_len) ||
         (str_len > 0 && fwrite(str_pool, 1, str_len, f) != str_len)) {
         fclose(f);

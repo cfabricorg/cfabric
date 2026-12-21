@@ -286,7 +286,7 @@ static void print_usage(void) {
         "  --arch=z80              Zilog Z80 (CP/M .COM, ZX Spectrum .SNA, MSX1 .ROM)\n"
         "  --cpc                   Amstrad CPC 464/664 (.SNA snapshot or .DSK disk)\n"
         "  --msx2                  MSX2/V9938 (.ROM cartridge or .DSK MSX-DOS disk)\n"
-        "  --arch=6502             MOS 6502 (C64 .prg, Apple II .a2, Apple I .a1/.mon)\n"
+        "  --arch=6502             MOS 6502 (C64 .prg, Apple II .a2, Apple I .a1/.mon, BBC .ssd)\n"
         "  --arch=8086             Intel 8086 MS-DOS real-mode .COM/.EXE (run in DOSBox)\n"
         "  --cpu=386|8086          MS-DOS instruction level (default: 386)\n"
         "  --arch=pdp11            Digital PDP-11 raw image (DL11 console, 01000)\n"
@@ -3768,6 +3768,12 @@ int main(int argc, char **argv) {
                 g_cf.m6502_target = 3u;
                 g_cf.m6502_code_base = 0x0310u;
                 g_cf.m6502_stack_top = 0x7FFFu;
+            } else if (olen >= 4 && strcmp(out_path + olen - 4, ".ssd") == 0) {
+                /* BBC Micro: 64-byte startup stub at $1900, code at $1940,
+                 * stack below the Mode 5 screen at $5800. */
+                g_cf.m6502_target = 4u;
+                g_cf.m6502_code_base = 0x19A0u; /* 160-byte stub at 0x1900 */
+                g_cf.m6502_stack_top = 0x57FFu;
             }
         }
     }

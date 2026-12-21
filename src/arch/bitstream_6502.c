@@ -749,6 +749,9 @@ static void m6502_emit_core(IPCore *core) {
                     /* Apple I Wozmon ECHO ($FFEF) requires bit 7 set */
                     m6502_ora_imm(&s_b, 0x80u);
                     m6502_jsr(&s_b, 0xFFEFu);
+                } else if (g_cf.m6502_target == 4u) {
+                    /* BBC Micro MOS OSWRCH */
+                    m6502_jsr(&s_b, 0xFFEEu);
                 } else {
                     /* C64 KERNAL CHROUT ($FFD2) / Raw test runner */
                     m6502_jsr(&s_b, 0xFFD2u);

@@ -1057,7 +1057,7 @@ typedef struct {
     uint8_t   z80_machine;     /* CF_Z80_MACHINE_*: output platform for Z80 */
     uint16_t  m6502_code_base;
     uint16_t  m6502_stack_top;
-    uint8_t   m6502_target;    /* 0=raw, 1=c64(.prg), 2=apple2(.a2), 3=apple1(.a1/.mon) */
+    uint8_t   m6502_target;    /* 0=raw, 1=c64(.prg), 2=apple2(.a2), 3=apple1(.a1/.mon), 4=bbc(.ssd) */
     uint32_t  m68k_code_base;
     uint8_t   m68k_target;     /* 0=raw(.bin), 1=atari_st(.prg/.tos), 2=amiga(.adf) */
     bool      i8086_exe;
