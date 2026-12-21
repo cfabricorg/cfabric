@@ -139,9 +139,12 @@ next to it.
 
 The C frontend filters candidates while parsing a counted loop, then checks
 the outlined body in the netlist before optimization. The counter must be
-local to the loop. The frontend recognizes signed 32-bit inclusive bounds,
+local to the loop. The frontend recognizes signed 32-bit and 64-bit inclusive bounds,
 invariant starting values, reversed comparisons and constant steps in
 either direction. A `!=` exit needs a proven reachable endpoint.
+Array proofs currently require a signed 32-bit counter. For 64-bit scalar
+loops the dispatcher uses a single chunk near the signed limit to prevent
+overflow from an inactive lane or a cyclic step.
 The compiler binds the caller's guard constants and endpoint order after
 checking the worker. Only rejected outlines require another lowering pass.
 If a proof fails on replay, a final pass keeps all sites serial.
@@ -380,9 +383,6 @@ A parallel loop is a pure optimization, so the test is differential:
   call. The module exposes one external memory port, so two lanes could not
   issue a load in the same cycle; and the backend has no cross-module call
   mechanism. This is a datapath-synthesis feature, not a general parallelizer.
-- Coverage is honest: 2 of 9 benchmark kernels are eligible. Collatz, the sieve,
-  `fib`, both sudokus and both sorts are loop-carried or recursion-bound, and
-  parallelizing them needs algorithmic changes, not a compiler flag.
 - Guarded off for `--verilog`, `--bare-metal`, wasm32 and RV64.
 
 ### 7.4 RV64 multi-hart: scaffolding landed, end-to-end blocked
@@ -446,10 +446,13 @@ interface (and of the Verilator testbench), not a flag.
 **RV64 bare metal.** See §7.4: the stub and dispatcher are done and
 regression-tested, but a parallel region livelocks with no trap logged.
 
-**Coverage.** 2 of 9 benchmark kernels are eligible. The other seven (Collatz,
-the sieve, `fib`, both sudokus, both sorts) are loop-carried or recursion-bound:
-parallelising them is an algorithmic change, not a compiler one. More analysis
-will not move that number.
+**Coverage.** Three of 17 standard kernels outline loops (Mandelbrot,
+Collatz and raytracer). The Collatz outer loop has independent trajectories
+and a shared integer count. On an M1 Max, 11 runs of the unchanged source
+gave medians of 10.842 ms serial and 1.586 ms parallel. In a separate
+13-pair comparison against `678f312f`, median compilation with `--parallel`
+rose from 326 to 393 µs. Both optional alias probes also outline loops,
+with the overlapping case using one chunk.
 
 ---
 

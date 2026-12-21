@@ -9,9 +9,8 @@ identical to the serial benchmarks. For every kernel we report:
   omp t=N     gcc -O3 -fopenmp                 (a human wrote the pragma)
 
 The OpenMP column only exists for kernels where a pragma is known (see
-OMP_PRAGMAS): CFabric finds those loops automatically, OpenMP needs help. For
-the rest the column is n/a -- and so is the parallel column, because their loops
-are loop-carried (Collatz, the sieve, fib, both sudokus, both sorts).
+OMP_PRAGMAS). CFabric checks eligibility independently of the OpenMP reference.
+For example, it outlines Collatz without a hand-written pragma.
 
 Every parallel result is checked against the serial one: this is a pure
 optimization, so a mismatch is a bug, not a tolerance.

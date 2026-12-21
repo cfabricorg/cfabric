@@ -383,6 +383,9 @@ int main(void) {
         check_loop('long f(int n){long s=10;for(int i=0;i<n;i++){' + body +
                    ' }return s;}int main(void){printf("%ld",f(100));return 0;}', result, reason)
 
+    check_loop('int main(void){long s=0;for(long i=4294967296L;i<=4295967296L;i++){s+=i;}'
+               'printf("%ld",s);return 0;}', str(4295467296 * 1000001), 'chunks=32 ')
+
     for cond, step, sign in [('<=', '+=3', ''), ('>=', '-=3', '-')]:
         check_loop(f'long f(long a,long b){{long s=7;for(long i=a;i{cond}b;i{step}){{s+=1;}}return s;}}'
                    f'int main(void){{printf("%ld %ld %ld",f({sign}4294967296L,{sign}4294967396L),'

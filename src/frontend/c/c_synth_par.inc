@@ -343,7 +343,9 @@ static const char *par_prove_window(ParSite *ps, uint32_t first, uint32_t end) {
     bool down = ps->step_c < 0;
     int64_t start = ps->dynamic_start ? (down ? INT32_MAX : INT32_MIN) : ps->init_c;
     int64_t last = ps->bound_is_const ? ps->bound_c : (down ? INT32_MIN : INT32_MAX);
-    if (last > INT32_MAX || last < INT32_MIN || start < INT32_MIN || start > INT32_MAX)
+    /* Scalar-only workers never query the 32-bit array proof range. */
+    if (ps->iv_type.base == TY_I64 && !ps->narrays) start = last = 0;
+    else if (last > INT32_MAX || last < INT32_MIN || start < INT32_MIN || start > INT32_MAX)
         return "unsupported iteration range";
     if (!ps->inclusive) last += down ? 1 : -1;
     CfAffineEnv env = {g_cf.nodes, g_cf.consts, end, g_cf.const_count, ps->facts, ps->nfacts,
