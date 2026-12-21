@@ -2222,6 +2222,53 @@ static bool cf_opt_skip_pass(const char *list, const char *name) {
     return false;
 }
 
+/* ARM64 stores two neighbouring words with one stp, but only when nothing sits
+ * between the stores.  Initializers read `st; const; st; const; ...`, so move
+ * the constant of every second store above the first of its pair. */
+static bool pairable_store(const Node *n, int *stride) {
+    uint8_t mk = MEM_AUX_KIND(n->aux);
+    if (n->op != OP_MEM_ST || n->in1 != WIRE_NONE || cf_mem_is_volatile(n)) return false;
+    *stride = (mk == MEM_I64 || mk == MEM_F64) ? 8 : (mk == MEM_I32 || mk == MEM_U32 || mk == MEM_F32) ? 4 : 0;
+    return *stride != 0;
+}
+
+static void pass_pair_const_stores(IPCore *core) {
+    uint32_t start = core->start_node, end = core->end_node;
+    memset(s_dsp_uses + start, 0, (end - start) * sizeof(*s_dsp_uses));
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        const uint16_t in[3] = { n->in0, n->in1, n->in2 };
+        for (int k = 0; k < 3; k++)
+            if (in[k] != WIRE_NONE && in[k] >= start && in[k] < end && s_dsp_uses[in[k]] < 2) s_dsp_uses[in[k]]++;
+    }
+    uint32_t live[3];
+    int have = 0;
+    for (uint32_t i = start; i < end; i++) {
+        if ((g_cf.nodes[i].flags & FLAG_DEAD) || g_cf.nodes[i].op == OP_NOP) continue;
+        if (have == 3) { live[0] = live[1]; live[1] = live[2]; have = 2; }
+        live[have++] = i;
+        if (have < 3) continue;
+        Node *a = &g_cf.nodes[live[0]], *k = &g_cf.nodes[live[1]], *b = &g_cf.nodes[live[2]];
+        int sa, sb;
+        if (k->op != OP_CONST || s_dsp_uses[live[1]] != 1 || b->in2 != live[1] ||
+            !pairable_store(a, &sa) || !pairable_store(b, &sb) || sa != sb || a->in0 != b->in0 ||
+            MEM_AUX_KIND(a->aux) != MEM_AUX_KIND(b->aux) ||
+            ((int64_t)a->imm - b->imm != sa && (int64_t)b->imm - a->imm != sa)) continue;
+        Node store = *a;
+        *a = *k;
+        *k = store;
+        b->in2 = (uint16_t)live[0];
+        CfDebug *debug = CF_DEBUG;
+        if (debug) {
+            CfLocation loc = debug->nodes[live[0]];
+            debug->nodes[live[0]] = debug->nodes[live[1]];
+            debug->nodes[live[1]] = loc;
+        }
+        have = 0; /* both stores are paired now */
+    }
+}
+
 void cf_opt_netlist(void) {
     cf_ir_validate("pre-opt");
     g_cf.stat_const_fold  = 0;
@@ -2235,7 +2282,7 @@ void cf_opt_netlist(void) {
      * wastes more time than these four counters cost. */
     enum { P_CAS, P_SROA, P_TAIL, P_IFC, P_IDIOM, P_DIV, P_DSP, P_DCE,
            P_INLINE, P_LICM, P_PEEL, P_HOIST, P_OUTLINE, P_CFG, P_NULL, P_RANGE,
-           P_SWT, P_BSINK, P_LSFWD, P_UNROLL, P_TAILCALL, P_CSCAN, P_COUNT };
+           P_SWT, P_BSINK, P_LSFWD, P_UNROLL, P_TAILCALL, P_CSCAN, P_PAIR, P_COUNT };
     static int64_t pass_ns[P_COUNT];
     static const char *pass_names[P_COUNT];
     static int trace = -1;
@@ -2269,6 +2316,7 @@ void cf_opt_netlist(void) {
     OPT_NAME(P_SWT, "switch_tail");   OPT_NAME(P_BSINK, "branch_sink");
     OPT_NAME(P_LSFWD, "loop_store_fwd"); OPT_NAME(P_UNROLL, "loop_unroll");
     OPT_NAME(P_TAILCALL, "sibling_tail"); OPT_NAME(P_CSCAN, "callsite_scan");
+    OPT_NAME(P_PAIR, "pair_const_stores");
 
     cf_opt_validate_parallel();
     cf_opt_validate_unrolled();
@@ -2561,6 +2609,9 @@ void cf_opt_netlist(void) {
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         IPCore *core = &g_cf.cores[c];
         if (core->state != CF_CORE_PRUNED && cf_core_has_body(core)) {
+            if (g_cf.target_arch == ARCH_ARM64 && !core->label_addresses &&
+                !core->has_checked_memory && !core->has_volatile_memory)
+                OPT_PASS(P_PAIR, pass_pair_const_stores(core));
             core->state = CF_CORE_OPTIMIZED;
         }
     }
