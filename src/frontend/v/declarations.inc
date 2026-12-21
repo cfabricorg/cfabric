@@ -647,6 +647,43 @@ static VType inference_constant_operand(VParser *p, const VConstant *value, VLex
     return type;
 }
 
+static VType inference_array_call(VParser *p, VType type, VToken member, VLexer args, unsigned depth) {
+    VType result = VT_VOID;
+    if (cf_str_eq(member.text, CF_STR_LIT("map"))) {
+        CfStr it = CF_STR_LIT("it");
+        VType element = array_of(type).element;
+        VInferenceNames binding = {&it, &element, 1};
+        const VInferenceNames *outer = p->inference_names;
+        p->inference_names = &binding;
+        v_advance(&args);
+        VType mapped = inference_expression(p, &args, 1, depth + 1).type;
+        p->inference_names = outer;
+        if (!mapped || args.token.kind != ')') return VT_VOID;
+        if (callback_type(mapped)) return VT_VOID;
+        return mapped ? array_tag(mapped, array_of(type).length, member.line) : VT_VOID;
+    }
+    if (cf_str_eq(member.text, CF_STR_LIT("wait")) && thread_type(array_of(type).element)) {
+        VType payload = thread_result(array_of(type).element);
+        if (payload) result = array_tag(payload, 0, member.line);
+    } else if (cf_str_eq(member.text, CF_STR_LIT("filter")))
+        result = array_tag(array_of(type).element, 0, member.line);
+    else if (cf_str_eq(member.text, CF_STR_LIT("sorted")) ||
+             cf_str_eq(member.text, CF_STR_LIT("sorted_with_compare")))
+        result = array_of(type).length ? array_tag(array_of(type).element, 0, member.line) : type;
+    else if (cf_str_eq(member.text, CF_STR_LIT("clone")))
+        result = type;
+    else if (cf_str_eq(member.text, CF_STR_LIT("count")) ||
+             cf_str_eq(member.text, CF_STR_LIT("index")) ||
+             cf_str_eq(member.text, CF_STR_LIT("last_index")))
+        result = VT_INT;
+    else if (cf_str_eq(member.text, CF_STR_LIT("any")) ||
+             cf_str_eq(member.text, CF_STR_LIT("all")) ||
+             cf_str_eq(member.text, CF_STR_LIT("contains")) ||
+             cf_str_eq(member.text, CF_STR_LIT("equals")))
+        result = VT_BOOL;
+    return result;
+}
+
 static VType inference_call_path(VParser *p, VType type, VLexer *argument, unsigned depth) {
     while (type) {
         if (argument->token.kind == '!' && result_type(type)) {
@@ -665,8 +702,10 @@ static VType inference_call_path(VParser *p, VType type, VLexer *argument, unsig
         if (args.token.kind != '(') break;
         VType receiver = method_receiver_type(type);
         int module = method_module(receiver);
-        if (module < 0) return VT_VOID;
-        type = inference_call_result(p, (uint16_t)module, member, receiver, args, depth + 1);
+        VType next = module < 0 ? VT_VOID :
+            inference_call_result(p, (uint16_t)module, member, receiver, args, depth + 1);
+        if (!next && array_type(type)) next = inference_array_call(p, type, member, args, depth);
+        type = next;
         *argument = args;
         if (!v_skip_group(argument, '(')) return VT_VOID;
     }
@@ -769,27 +808,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         if (!result && map_type(type) &&
             (cf_str_eq(member.text, CF_STR_LIT("keys")) || cf_str_eq(member.text, CF_STR_LIT("values"))))
             result = record_of(type)->fields[member.text.ptr[0] == 'v'].type;
-        if (!result && array_type(type)) {
-            if (cf_str_eq(member.text, CF_STR_LIT("wait")) && thread_type(array_of(type).element)) {
-                VType payload = thread_result(array_of(type).element);
-                if (payload) result = array_tag(payload, 0, member.line);
-            } else if (cf_str_eq(member.text, CF_STR_LIT("filter")))
-                result = array_tag(array_of(type).element, 0, member.line);
-            else if (cf_str_eq(member.text, CF_STR_LIT("sorted")) ||
-                     cf_str_eq(member.text, CF_STR_LIT("sorted_with_compare")))
-                result = array_of(type).length ? array_tag(array_of(type).element, 0, member.line) : type;
-            else if (cf_str_eq(member.text, CF_STR_LIT("clone")))
-                result = type;
-            else if (cf_str_eq(member.text, CF_STR_LIT("count")) ||
-                     cf_str_eq(member.text, CF_STR_LIT("index")) ||
-                     cf_str_eq(member.text, CF_STR_LIT("last_index")))
-                result = VT_INT;
-            else if (cf_str_eq(member.text, CF_STR_LIT("any")) ||
-                     cf_str_eq(member.text, CF_STR_LIT("all")) ||
-                     cf_str_eq(member.text, CF_STR_LIT("contains")) ||
-                     cf_str_eq(member.text, CF_STR_LIT("equals")))
-                result = VT_BOOL;
-        }
+        if (!result && array_type(type)) result = inference_array_call(p, type, member, args, depth);
         return inference_call_path(p, result, argument, depth);
     }
     if (argument->token.kind == '(') {

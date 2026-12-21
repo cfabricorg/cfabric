@@ -738,6 +738,8 @@ fn main() {
     assert read() == 42
     points := [point]
     assert point in points && Point{4} !in points
+    rows := identity(points.filter(it.x > 0).map({'x': it.x}))
+    assert rows[0]['x'] == 3
     assert get(points, 0) != none && get(points, 1) == none
     mut values := map[int][]int{}
     for i in 0 .. 10 { values[i % 3] << i }
