@@ -105,7 +105,7 @@ typedef struct {
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool failure, numeric_literal, borrowed_option;
+    bool failure, numeric_literal, borrowed_option, reflected_option;
     bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
 
@@ -2166,6 +2166,7 @@ static VValue local_value(VParser *p, int index) {
     }
     value.borrowed_array = local->borrowed_array && local->array_parameter;
     value.borrowed_option = local->borrowed_record && local->mutable && option_type(local->type);
+    value.reflected_option = p->comptime_field && option_type(local->type);
     value.numeric_spelling = local->numeric_spelling;
     value.failure = local->implicit && cf_str_eq(local->name, CF_STR_LIT("err"));
     value.local_method = local->local_method;
@@ -8386,7 +8387,10 @@ static VValue check_option_value(VParser *p, VValue value, int at, bool fallback
     VValue tag = load_field(p, value, &sum_tag_field);
     if (!fallback) {
         if (p->in_defer) cf_die(at, "V: error propagation is illegal inside defer");
-        if (panic_on_propagation(p) || (p->tests && result_type(p->result_type) &&
+        /* In a reflected loop, a postfix ? can unwrap a field even when
+         * the enclosing function has no option return slot. */
+        if ((value.reflected_option && !option_type(p->result_type) && !p->noreturn) ||
+            panic_on_propagation(p) || (p->tests && result_type(p->result_type) &&
             function_from_test_file(p, (uint32_t)(p->core - g_cf.cores)))) {
             guard_or_panic(p, tag.wire, "option not set");
             return load_option_payload(p, value);
@@ -9408,6 +9412,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 fputs("reading a union field requires unsafe\n", stderr);
             }
             value = read_selected_field(p, value, field);
+            value.reflected_option = reflected && option_type(value.type);
             if (underlying(value.type) == VT_STRING) value.string_binding = V_STRING_MEMBER;
         } else {
             if (!cf_str_eq(member.text, CF_STR_LIT("len"))) cf_die(member.line, "V: unsupported member");

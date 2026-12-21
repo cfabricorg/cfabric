@@ -4756,6 +4756,37 @@ fn main() {{
         assert failed.returncode and error in failed.stderr, failed
 
 
+def test_v_comptime_option_unwrap():
+    source = """
+struct Row { number ?int }
+fn collect[T](row T) []int {
+    mut out := []int{}
+    $for field in T.fields {
+        $if field.is_option {
+            value := row.$(field.name)
+            out << value?
+            out << row.$(field.name)?
+        }
+    }
+    return out
+}
+fn propagate(row Row) ?int {
+    $for f in Row.fields {
+        n := row.$(f.name)?
+        return n
+    }
+    return 0
+}
+fn main() {
+    assert collect(Row{7}) == [7, 7]
+    assert (propagate(Row{}) or { -1 }) == -1
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+    failed = run(CFABRIC, "--lang=v", "-e", source.replace("Row{7}", "Row{}"), check=False)
+    assert failed.returncode and "option not set" in failed.stderr, failed
+
+
 def test_v_comptime_metadata():
     source = """
 enum Color { red = 3 green = 5 }
@@ -6570,6 +6601,7 @@ def main():
     test_v_comptime_values()
     test_v_comptime_mutable_borrow()
     test_v_comptime_field_conditions()
+    test_v_comptime_option_unwrap()
     test_v_comptime_metadata()
     test_v_comptime_attribute_guards()
     test_v_reflected_arguments()
