@@ -170,6 +170,9 @@ typedef struct {
     unsigned result_return_depth;
     uint32_t narrowing;
     uint32_t return_label, return_targets[V_MAX_DEPTH];
+    struct { uint32_t message, target; } panic_blocks[64];
+    unsigned panic_count;
+    bool share_panics;
     uint32_t exit_label;
     unsigned return_count;
     uint16_t function_defer_base, return_slot, resume_slot;
@@ -865,6 +868,15 @@ static uint16_t op(VParser *p, uint8_t code, uint16_t a, uint16_t b) {
 
 static VValue constant(VParser *p, VType type, int64_t n) {
     uint8_t attrs = FLAG_PURE | flags(type) | (!floating(type) && n >= 0 ? FLAG_NONNEG : 0);
+    if (g_cf.node_count - p->core->start_node > MAX_NODES / 8) {
+        uint32_t first = g_cf.node_count - 64;
+        for (uint32_t i = g_cf.node_count; i-- > first;) {
+            const Node *node = &g_cf.nodes[i];
+            if (node->op == OP_LABEL) break;
+            if (node->op == OP_CONST && node->flags == attrs && g_cf.consts[node->imm] == n)
+                return (VValue){.type = type, .wire = (uint16_t)i};
+        }
+    }
     return (VValue){.type = type, .wire = emit(p, OP_CONST, attrs,
                                              0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cf_add_const(n))};
 }
@@ -7154,6 +7166,20 @@ static VValue collection_length(VParser *p, VValue value, int at) {
 }
 
 static void guard_or_panic(VParser *p, uint16_t valid, const char *message) {
+    if (p->share_panics) {
+        for (unsigned i = 0; i < p->panic_count; i++) {
+            if (strcmp(message, g_cf.str_pool + p->panic_blocks[i].message)) continue;
+            branch(p, OP_BRZ, valid, p->panic_blocks[i].target);
+            return;
+        }
+        if (p->panic_count < sizeof(p->panic_blocks) / sizeof(*p->panic_blocks)) {
+            unsigned i = p->panic_count++;
+            p->panic_blocks[i].message = cf_store_literal(message, strlen(message) + 1);
+            p->panic_blocks[i].target = label(p);
+            branch(p, OP_BRZ, valid, p->panic_blocks[i].target);
+            return;
+        }
+    }
     uint32_t ok = label(p);
     branch(p, OP_BRNZ, valid, ok);
     failure_exit(p, "V panic: ", string_constant(p, message));
@@ -11815,7 +11841,8 @@ static bool lower_untyped_enum_branch(VParser *p, VJoin *join) {
 
     /* Each enum uses an integer slot. A typed arm supplies the member's value. */
     if (join->slot == WIRE_NONE) join->slot = slot(p);
-    VValue value = constant(p, VT_I64, 0);
+    VValue value = {.type = VT_I64, .wire = emit(p, OP_CONST, FLAG_PURE, 0,
+                        WIRE_NONE, WIRE_NONE, WIRE_NONE, cf_add_const(0))};
     write_slot(p, join->slot, value);
     VPendingEnum *data = V_RESERVE(pending_enums, pending_enums.count + 1, member.line, "V: cannot record an inferred enum member");
     data[pending_enums.count++] = (VPendingEnum){member, join->pending_enum, value.wire};
@@ -15298,6 +15325,8 @@ static void lower_function(VParser *p, uint32_t id) {
     p->core = &g_cf.cores[id];
     p->core->start_node = g_cf.node_count;
     VFunction function = functions[id];
+    p->share_panics = true;
+    p->panic_count = 0;
     p->lex = function.body;
     p->file = function.file;
     if (CF_DEBUG) cf_debug_location(p->program->files[p->file].path, p->lex.token.line);
@@ -15427,6 +15456,12 @@ static void lower_function(VParser *p, uint32_t id) {
         end_array_scope(p);
         uint16_t wire = p->exit_slot == WIRE_NONE ? WIRE_NONE : read_slot(p, p->exit_type, p->exit_slot).wire;
         emit(p, OP_RET, flags(p->exit_type), 0, wire, WIRE_NONE, WIRE_NONE, 0);
+    }
+    p->share_panics = false;
+    for (unsigned i = 0; i < p->panic_count; i++) {
+        mark(p, p->panic_blocks[i].target);
+        failure_exit(p, "V panic: ", literal(p, p->panic_blocks[i].message));
+        emit(p, OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
     }
     for (unsigned i = 0; i < p->label_count; i++) {
         VLabel entry = p->labels[i];
