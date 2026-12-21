@@ -270,6 +270,24 @@ static const char s_rng_core_unit[] =
 #include "rng_core_unit.inc"
 ;
 
+static const char s_hash_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
+    "typedef unsigned long size_t;\n"
+    "#endif\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void *malloc(size_t);\n"
+    "void abort(void);\n";
+
+static const char s_hash_core_unit[] =
+#include "hash_core_unit.inc"
+;
+
 static const char s_wren_aux_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
@@ -3346,6 +3364,18 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary = "PRNG: uniform double in [0, 1) (CORE)", .verilog_ok = false,
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_RNG,
     },
+    [CF_RT_CAP_HEX_ENCODE] = {
+        .name = "cfrt_hex_encode", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "Crypto/codec: lowercase hex encode (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_HASH, .source = s_hash_core_unit,
+    },
+    [CF_RT_CAP_SHA256_HEX] = {
+        .name = "cfrt_sha256_hex", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "Crypto/codec: SHA-256 hex digest (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_HASH,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -3366,6 +3396,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_OBJ] = s_obj_core_prelude,
     [CF_RT_GROUP_STROPS] = s_strops_core_prelude,
     [CF_RT_GROUP_RNG] = s_rng_core_prelude,
+    [CF_RT_GROUP_HASH] = s_hash_core_prelude,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

@@ -23,7 +23,8 @@ typedef enum {
     PYV_CLOSURE,
     PYV_OBJ,
     PYV_CLASS,
-    PYV_GEN
+    PYV_GEN,
+    PYV_FILE
 } PyValKind;
 
 typedef struct {
@@ -1337,6 +1338,11 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 if (v.kind == PYV_STR) return v;
                 return (PyVal){call_ext_1(l, "cfrt_so_from_i64", v.wire), PYV_STR};
             }
+            if (!strcmp(name, "open") && (e->arg_count == 1 || e->arg_count == 2)) {
+                uint16_t path_w = lower_expr(l, e->args[0]).wire;
+                uint16_t mode_w = e->arg_count == 2 ? lower_expr(l, e->args[1]).wire : emit_str_addr("r", 1);
+                return (PyVal){call_ext_2(l, "fopen", path_w, mode_w), PYV_FILE};
+            }
             if (!strcmp(name, "chr") && e->arg_count == 1)
                 return (PyVal){call_ext_1(l, "cfrt_so_chr", lower_expr(l, e->args[0]).wire), PYV_STR};
             if (!strcmp(name, "ord") && e->arg_count == 1)
@@ -1442,6 +1448,18 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             PyVal mout;
             if (lower_math_fn(l, e->a->name, e, &mout)) return mout;
         }
+        /* hashlib.sha256_hex(s) / binascii.hexlify(s) */
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
+            is_mod_alias_for(l->mod, e->a->a->name, "hashlib") &&
+            (!strcmp(e->a->name, "sha256_hex") || !strcmp(e->a->name, "sha256")) &&
+            e->arg_count == 1) {
+            return (PyVal){call_ext_1(l, "cfrt_sha256_hex", lower_expr(l, e->args[0]).wire), PYV_STR};
+        }
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
+            is_mod_alias_for(l->mod, e->a->a->name, "binascii") &&
+            !strcmp(e->a->name, "hexlify") && e->arg_count == 1) {
+            return (PyVal){call_ext_1(l, "cfrt_hex_encode", lower_expr(l, e->args[0]).wire), PYV_STR};
+        }
         /* random.* */
         if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
             is_mod_alias_for(l->mod, e->a->a->name, "random")) {
@@ -1522,6 +1540,22 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                     (void)call_ext_2(l, "cfrt_vec_extend", recv.wire, lower_expr(l, e->args[0]).wire);
                     return (PyVal){emit_i64(0), PYV_NONE};
                 }
+            }
+            if (recv.kind == PYV_FILE) {
+                if (!strcmp(e->a->name, "write") && e->arg_count == 1) {
+                    uint16_t s = lower_expr(l, e->args[0]).wire;
+                    uint16_t n = call_ext_1(l, "cfrt_so_len", s);
+                    uint16_t args[4] = {s, emit_i64(1), n, recv.wire};
+                    return (PyVal){call_ext_n(l, "fwrite", 4, args), PYV_INT};
+                }
+                if (!strcmp(e->a->name, "read") && e->arg_count == 0) {
+                    uint16_t buf = call_ext_2(l, "calloc", emit_i64(4096), emit_i64(1));
+                    uint16_t args[4] = {buf, emit_i64(1), emit_i64(4095), recv.wire};
+                    (void)call_ext_n(l, "fread", 4, args);
+                    return (PyVal){buf, PYV_STR};
+                }
+                if (!strcmp(e->a->name, "close") && e->arg_count == 0)
+                    return (PyVal){call_ext_1(l, "fclose", recv.wire), PYV_INT};
             }
             if (recv.kind == PYV_STR) {
                 const char *mn = e->a->name;

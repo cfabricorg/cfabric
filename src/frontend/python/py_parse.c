@@ -544,7 +544,8 @@ static PyModule *find_loaded_mod(PyProgram *prog, const char *name) {
 static void ensure_module_loaded(Parser *p, const char *mod_name) {
     if (!strcmp(mod_name, "math") || !strcmp(mod_name, "sys") ||
         !strcmp(mod_name, "time") || !strcmp(mod_name, "random") ||
-        !strcmp(mod_name, "os") || !strcmp(mod_name, "string"))
+        !strcmp(mod_name, "os") || !strcmp(mod_name, "string") ||
+        !strcmp(mod_name, "hashlib") || !strcmp(mod_name, "binascii"))
         return; /* built-in direct-IR stdlib module */
     if (find_loaded_mod(p->prog, mod_name)) return;
     const char *src_path = NULL;
