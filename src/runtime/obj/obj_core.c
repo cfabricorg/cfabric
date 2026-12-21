@@ -199,3 +199,135 @@ uint64_t cfrt_obj_get_attr(void *obj_ptr, const char *key) {
     if (cf_obj_map_get(&inst->attrs, key, &val)) return val;
     return cfrt_class_get_attr(inst->cls, key);
 }
+
+/* --- Insertion-ordered 64-bit dict (int/str keys via tag) ---------------- */
+
+typedef struct CfDictEntry {
+    uint64_t key;
+    uint64_t val;
+    uint64_t hash;
+    uint32_t is_str;
+    uint32_t used;
+} CfDictEntry;
+
+typedef struct CfDict {
+    CfDictEntry *entries;
+    uint64_t *order; /* indices into entries preserving insertion order */
+    uint64_t cap;
+    uint64_t count;
+} CfDict;
+
+static uint64_t cf_dict_hash_u64(uint64_t x) {
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return x ? x : 1u;
+}
+
+static uint64_t cf_dict_hash_key(uint64_t key, uint32_t is_str) {
+    return is_str ? cf_obj_hash_cstr((const char *)key) : cf_dict_hash_u64(key);
+}
+
+static int cf_dict_key_eq(const CfDictEntry *e, uint64_t key, uint32_t is_str) {
+    if (e->is_str != is_str) return 0;
+    return is_str ? cf_obj_str_eq((const char *)e->key, (const char *)key) : (e->key == key);
+}
+
+static void cf_dict_grow(CfDict *d) {
+    uint64_t ncap = d->cap ? d->cap * 2u : 16u;
+    CfDictEntry *ne = (CfDictEntry *)calloc((size_t)ncap, sizeof(CfDictEntry));
+    uint64_t *norder = (uint64_t *)calloc((size_t)ncap, sizeof(uint64_t));
+    if (!ne || !norder) abort();
+    uint64_t mask = ncap - 1u;
+    uint64_t out_n = 0;
+    for (uint64_t i = 0; i < d->count; i++) {
+        CfDictEntry ent = d->entries[d->order[i]];
+        uint64_t slot = ent.hash & mask;
+        while (ne[slot].used) slot = (slot + 1u) & mask;
+        ne[slot] = ent;
+        norder[out_n++] = slot;
+    }
+    free(d->entries);
+    free(d->order);
+    d->entries = ne;
+    d->order = norder;
+    d->cap = ncap;
+}
+
+void *cfrt_dict_new(void) {
+    CfDict *d = (CfDict *)calloc(1, sizeof(CfDict));
+    if (!d) abort();
+    return d;
+}
+
+uint64_t cfrt_dict_len(void *dict_ptr) {
+    CfDict *d = (CfDict *)dict_ptr;
+    return d ? d->count : 0u;
+}
+
+void cfrt_dict_set(void *dict_ptr, uint64_t key, uint64_t val, uint64_t is_str) {
+    CfDict *d = (CfDict *)dict_ptr;
+    if (!d) abort();
+    if ((d->count + 1u) * 10u >= d->cap * 7u) cf_dict_grow(d);
+    uint32_t sflag = is_str ? 1u : 0u;
+    uint64_t hash = cf_dict_hash_key(key, sflag);
+    uint64_t mask = d->cap - 1u;
+    uint64_t slot = hash & mask;
+    while (d->entries[slot].used) {
+        if (d->entries[slot].hash == hash && cf_dict_key_eq(&d->entries[slot], key, sflag)) {
+            d->entries[slot].val = val;
+            return;
+        }
+        slot = (slot + 1u) & mask;
+    }
+    d->entries[slot].key = sflag ? (uint64_t)cf_obj_dup_cstr((const char *)key) : key;
+    d->entries[slot].val = val;
+    d->entries[slot].hash = hash;
+    d->entries[slot].is_str = sflag;
+    d->entries[slot].used = 1u;
+    d->order[d->count++] = slot;
+}
+
+uint64_t cfrt_dict_get(void *dict_ptr, uint64_t key, uint64_t is_str, uint64_t def_val) {
+    CfDict *d = (CfDict *)dict_ptr;
+    if (!d || !d->cap) return def_val;
+    uint32_t sflag = is_str ? 1u : 0u;
+    uint64_t hash = cf_dict_hash_key(key, sflag);
+    uint64_t mask = d->cap - 1u;
+    uint64_t slot = hash & mask;
+    while (d->entries[slot].used) {
+        if (d->entries[slot].hash == hash && cf_dict_key_eq(&d->entries[slot], key, sflag))
+            return d->entries[slot].val;
+        slot = (slot + 1u) & mask;
+    }
+    return def_val;
+}
+
+uint64_t cfrt_dict_has(void *dict_ptr, uint64_t key, uint64_t is_str) {
+    CfDict *d = (CfDict *)dict_ptr;
+    if (!d || !d->cap) return 0u;
+    uint32_t sflag = is_str ? 1u : 0u;
+    uint64_t hash = cf_dict_hash_key(key, sflag);
+    uint64_t mask = d->cap - 1u;
+    uint64_t slot = hash & mask;
+    while (d->entries[slot].used) {
+        if (d->entries[slot].hash == hash && cf_dict_key_eq(&d->entries[slot], key, sflag))
+            return 1u;
+        slot = (slot + 1u) & mask;
+    }
+    return 0u;
+}
+
+uint64_t cfrt_dict_key_at(void *dict_ptr, uint64_t index) {
+    CfDict *d = (CfDict *)dict_ptr;
+    if (!d || index >= d->count) return 0u;
+    return d->entries[d->order[index]].key;
+}
+
+uint64_t cfrt_dict_val_at(void *dict_ptr, uint64_t index) {
+    CfDict *d = (CfDict *)dict_ptr;
+    if (!d || index >= d->count) return 0u;
+    return d->entries[d->order[index]].val;
+}

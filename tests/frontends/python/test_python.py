@@ -138,6 +138,32 @@ print(7 // 2)
 print(abs(-3.5))
 print(int(9.9))
 """),
+    ("dicts_sets_unpack_comp", """
+d = {"a": 10, "b": 20}
+d["c"] = 30
+print(len(d))
+print(d["b"])
+print(d.get("missing", 99))
+print("a" in d)
+print("z" in d)
+
+s = {1, 2, 3, 2}
+print(len(s))
+print(2 in s)
+print(9 not in s)
+
+a, b = 10, 20
+a, b = b, a
+print(a)
+print(b)
+
+sq = [x * x for x in range(6) if x % 2 == 0]
+print(len(sq))
+for v in sq:
+    print(v)
+print(16 in sq)
+print(5 in sq)
+"""),
 ]
 
 
@@ -161,7 +187,8 @@ def run_case(name, code, tmpdir):
         print(f"FAIL [jit] {name}: ref=({ref.returncode},{ref.stdout!r}) got=({jit.returncode},{jit.stdout!r}) err={jit.stderr!r}")
         return False
 
-    if name in ("closures_nonlocal_lambda", "classes_inherit_super", "generators_yield", "lists_vec_core"):
+    if name in ("closures_nonlocal_lambda", "classes_inherit_super", "generators_yield",
+                "lists_vec_core", "dicts_sets_unpack_comp"):
         print(f"PASS {name} (jit)")
         return True
     if name == "floats_and_math":

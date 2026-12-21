@@ -285,6 +285,8 @@ void py_lex(const char *source, const char *path, PyTokenVec *out) {
         case ')': k = PY_TOK_RPAREN; if (paren_depth > 0) paren_depth--; break;
         case '[': k = PY_TOK_LBRACKET; paren_depth++; break;
         case ']': k = PY_TOK_RBRACKET; if (paren_depth > 0) paren_depth--; break;
+        case '{': k = PY_TOK_LBRACE; paren_depth++; break;
+        case '}': k = PY_TOK_RBRACE; if (paren_depth > 0) paren_depth--; break;
         case ':': k = PY_TOK_COLON; break;
         case ',': k = PY_TOK_COMMA; break;
         case '.': k = PY_TOK_DOT; break;

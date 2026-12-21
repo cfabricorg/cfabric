@@ -89,6 +89,7 @@ static void skip_type_ann(Parser *p) {
 }
 
 static PyExpr *parse_expr(Parser *p);
+static PyExpr *parse_or(Parser *p);
 static PyStmt *parse_stmt(Parser *p);
 
 static PyExpr *parse_primary(Parser *p) {
@@ -136,19 +137,85 @@ static PyExpr *parse_primary(Parser *p) {
     }
     if (t->kind == PY_TOK_LBRACKET) {
         advance(p);
+        if (peek(p)->kind == PY_TOK_RBRACKET) {
+            advance(p);
+            return new_expr(PY_EXPR_LIST, t->line, t->col);
+        }
+        PyExpr *first = parse_expr(p);
+        if (match(p, PY_TOK_KW_FOR)) {
+            PyToken *var = expect(p, PY_TOK_IDENT, "comprehension variable");
+            expect(p, PY_TOK_KW_IN, "'in'");
+            PyExpr *iter = parse_or(p);
+            PyExpr *cond = NULL;
+            if (match(p, PY_TOK_KW_IF)) cond = parse_expr(p);
+            expect(p, PY_TOK_RBRACKET, "']'");
+            PyExpr *lc = new_expr(PY_EXPR_LISTCOMP, t->line, t->col);
+            lc->a = first;
+            lc->b = iter;
+            lc->c = cond;
+            lc->name = dup_str(var->text, var->len);
+            return lc;
+        }
         PyExpr *e = new_expr(PY_EXPR_LIST, t->line, t->col);
-        size_t cap = 0;
-        while (peek(p)->kind != PY_TOK_RBRACKET && peek(p)->kind != PY_TOK_EOF) {
+        size_t cap = 4;
+        e->args = (PyExpr **)malloc(cap * sizeof(*e->args));
+        e->args[e->arg_count++] = first;
+        while (match(p, PY_TOK_COMMA)) {
+            if (peek(p)->kind == PY_TOK_RBRACKET) break;
             PyExpr *item = parse_expr(p);
             if (e->arg_count == cap) {
-                cap = cap ? cap * 2 : 8;
+                cap *= 2;
                 e->args = (PyExpr **)realloc(e->args, cap * sizeof(*e->args));
             }
             e->args[e->arg_count++] = item;
-            if (!match(p, PY_TOK_COMMA)) break;
         }
         expect(p, PY_TOK_RBRACKET, "']'");
         return e;
+    }
+    if (t->kind == PY_TOK_LBRACE) {
+        advance(p);
+        if (peek(p)->kind == PY_TOK_RBRACE) {
+            advance(p);
+            return new_expr(PY_EXPR_DICT, t->line, t->col);
+        }
+        PyExpr *first = parse_expr(p);
+        if (match(p, PY_TOK_COLON)) {
+            PyExpr *val = parse_expr(p);
+            PyExpr *d = new_expr(PY_EXPR_DICT, t->line, t->col);
+            size_t cap = 8;
+            d->args = (PyExpr **)malloc(cap * sizeof(*d->args));
+            d->args[d->arg_count++] = first;
+            d->args[d->arg_count++] = val;
+            while (match(p, PY_TOK_COMMA)) {
+                if (peek(p)->kind == PY_TOK_RBRACE) break;
+                PyExpr *k = parse_expr(p);
+                expect(p, PY_TOK_COLON, "':'");
+                PyExpr *v = parse_expr(p);
+                if (d->arg_count + 2 > cap) {
+                    cap *= 2;
+                    d->args = (PyExpr **)realloc(d->args, cap * sizeof(*d->args));
+                }
+                d->args[d->arg_count++] = k;
+                d->args[d->arg_count++] = v;
+            }
+            expect(p, PY_TOK_RBRACE, "'}'");
+            return d;
+        }
+        PyExpr *s = new_expr(PY_EXPR_SET, t->line, t->col);
+        size_t cap = 4;
+        s->args = (PyExpr **)malloc(cap * sizeof(*s->args));
+        s->args[s->arg_count++] = first;
+        while (match(p, PY_TOK_COMMA)) {
+            if (peek(p)->kind == PY_TOK_RBRACE) break;
+            PyExpr *item = parse_expr(p);
+            if (s->arg_count == cap) {
+                cap *= 2;
+                s->args = (PyExpr **)realloc(s->args, cap * sizeof(*s->args));
+            }
+            s->args[s->arg_count++] = item;
+        }
+        expect(p, PY_TOK_RBRACE, "'}'");
+        return s;
     }
     cf_micro_diag_error_at(t->line, t->col, "python: unexpected token in expression");
     return NULL;
@@ -335,18 +402,36 @@ static PyExpr *parse_bitor(Parser *p) {
 
 static bool is_cmp_op(PyTokKind k) {
     return k == PY_TOK_EQEQ || k == PY_TOK_NEQ || k == PY_TOK_LT ||
-           k == PY_TOK_LE || k == PY_TOK_GT || k == PY_TOK_GE;
+           k == PY_TOK_LE || k == PY_TOK_GT || k == PY_TOK_GE ||
+           k == PY_TOK_KW_IN;
 }
 
 static PyExpr *parse_cmp(Parser *p) {
     PyExpr *left = parse_bitor(p);
-    while (is_cmp_op(peek(p)->kind)) {
-        PyToken *t = advance(p);
-        PyExpr *e = new_expr(PY_EXPR_CMP, t->line, t->col);
-        e->op = t->kind;
-        e->a = left;
-        e->b = parse_bitor(p);
-        left = e;
+    for (;;) {
+        if (peek(p)->kind == PY_TOK_KW_NOT && peek_at(p, 1)->kind == PY_TOK_KW_IN) {
+            PyToken *t = advance(p);
+            advance(p);
+            PyExpr *e = new_expr(PY_EXPR_CMP, t->line, t->col);
+            e->op = PY_TOK_KW_IN;
+            e->a = left;
+            e->b = parse_bitor(p);
+            PyExpr *neg = new_expr(PY_EXPR_UNARY, t->line, t->col);
+            neg->op = PY_TOK_KW_NOT;
+            neg->a = e;
+            left = neg;
+            continue;
+        }
+        if (is_cmp_op(peek(p)->kind)) {
+            PyToken *t = advance(p);
+            PyExpr *e = new_expr(PY_EXPR_CMP, t->line, t->col);
+            e->op = t->kind;
+            e->a = left;
+            e->b = parse_bitor(p);
+            left = e;
+            continue;
+        }
+        break;
     }
     return left;
 }
@@ -728,6 +813,35 @@ static PyStmt *parse_stmt(Parser *p) {
         }
         match(p, PY_TOK_NEWLINE);
         return new_stmt(PY_STMT_PASS, t->line, t->col);
+    }
+    if (t->kind == PY_TOK_IDENT && peek_at(p, 1)->kind == PY_TOK_COMMA) {
+        size_t save = p->pos;
+        char *names[16];
+        size_t nc = 0;
+        bool ok = true;
+        while (nc < 16) {
+            if (peek(p)->kind != PY_TOK_IDENT) { ok = false; break; }
+            PyToken *id = advance(p);
+            names[nc++] = dup_str(id->text, id->len);
+            if (!match(p, PY_TOK_COMMA)) break;
+        }
+        if (ok && match(p, PY_TOK_EQ)) {
+            PyStmt *s = new_stmt(PY_STMT_TUPLE_ASSIGN, t->line, t->col);
+            s->params = (char **)malloc(nc * sizeof(*s->params));
+            memcpy(s->params, names, nc * sizeof(*s->params));
+            s->param_count = nc;
+            s->defaults = (PyExpr **)malloc(nc * sizeof(*s->defaults));
+            size_t vc = 0;
+            do {
+                if (vc < nc) s->defaults[vc++] = parse_expr(p);
+                else (void)parse_expr(p);
+            } while (match(p, PY_TOK_COMMA));
+            s->else_count = vc;
+            match(p, PY_TOK_NEWLINE);
+            return s;
+        }
+        for (size_t i = 0; i < nc; i++) free(names[i]);
+        p->pos = save;
     }
     if (t->kind == PY_TOK_IDENT && peek_at(p, 1)->kind == PY_TOK_EQ) {
         advance(p);

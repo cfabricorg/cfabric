@@ -203,6 +203,13 @@ typedef enum {
     CF_RT_CAP_OBJ_ISINSTANCE,
     CF_RT_CAP_OBJ_SET_ATTR,
     CF_RT_CAP_OBJ_GET_ATTR,
+    CF_RT_CAP_DICT_NEW,      /* reusable insertion-ordered int/str dict */
+    CF_RT_CAP_DICT_LEN,
+    CF_RT_CAP_DICT_SET,
+    CF_RT_CAP_DICT_GET,
+    CF_RT_CAP_DICT_HAS,
+    CF_RT_CAP_DICT_KEY_AT,
+    CF_RT_CAP_DICT_VAL_AT,
 
     CF_RT_CAP_COUNT
 } CfRtCap;
