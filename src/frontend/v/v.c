@@ -5406,7 +5406,7 @@ static int find_method(VParser *p, VValue receiver, VToken name, bool required) 
         (record_type(receiver.type) || (required && array_type(receiver.type))))
         id = register_vlib_function(p, receiver.type, name);
     if (id < 0 && alias_type(receiver.type) && (record_type(receiver.type) || array_type(receiver.type))) {
-        receiver.type = underlying(receiver.type);
+        receiver.type = alias_of(receiver.type)->aliased;
         return find_method(p, receiver, name, required);
     }
     if (id < 0) {
@@ -7097,7 +7097,7 @@ static VValue slice_collection(VParser *p, VValue array, VValue start, bool gate
                                                     constant(p, VT_USIZE, element_stride(element)).wire)};
     uint16_t data = op(p, OP_ADD, array_data(p, array), relative.wire);
     VValue offset = int_op(p, OP_ADD, load_field(p, array, &array_offset_field), relative);
-    VType type = array_tag(element, 0, at);
+    VType type = array_of(array.type).length ? array_tag(element, 0, at) : array.type;
     VValue result = stack_value(p, type, reserve_stack(p, V_ARRAY_HEADER, 8));
     VValue size = int_op(p, OP_SUB, end, start);
     if (array.fixed_slice) {
@@ -8060,6 +8060,8 @@ static bool discard_fallback_value(const VParser *p) {
     return p->depth == p->discard_expression_depth && kind(p) == '{' && terminal_fallback(p->lex);
 }
 
+static VField mutable_field(VParser *p, VValue *base, VToken member);
+
 static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool receiving) {
     while (kind(p) == '.' || kind(p) == '[' || (kind(p) == '#' && peek(p) == '[') ||
            kind(p) == '(' || kind(p) == V_AS ||
@@ -8111,6 +8113,36 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         else member = field_selector(p, "a member name", &reflected);
         value = narrow_option_member(p, value);
         value = narrow_variant_value(p, value, member.line);
+        if (kind(p) == '(') {
+            while (pointer_type(value.type) && !alias_type(value.type)) {
+                VType inner = pointer_types.data[underlying(value.type) - VT_POINTER_BASE].pointee;
+                if (!pointer_type(inner)) break;
+                guard_or_panic(p, value.wire, "nil receiver reference");
+                value = load_field(p, value, &(VField){.type = inner});
+            }
+            if (alias_type(value.type) && pointer_type(value.type)) {
+                int direct = find_method(p, value, member, false);
+                if (direct >= 0) {
+                    v_advance(&p->lex);
+                    value = parse_function_args(p, direct, &value);
+                    continue;
+                }
+            }
+        }
+        if (value.reference_result && kind(p) == '=' && p->depth == p->discard_expression_depth) {
+            VField field = mutable_field(p, &value, member);
+            v_advance(&p->lex);
+            VValue item = coerce(p, field.type, typed_expression(p, 1, field.type), member.line, false);
+            if (field.array_binding) {
+                VValue binding = record_at(p, value, field.type, field.offset);
+                replace_array_binding(p, binding, item);
+            } else {
+                if (borrows_array(field.type))
+                    item = transfer_array_value(p, item, application_allocations(p, member.line));
+                store_field(p, value, &field, item);
+            }
+            return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
+        }
         VType receiver_type = value.type;
         VType target = accessible_pointer_target(p, value.type, member.line);
         if (underlying(target) == VT_STRING) {
@@ -10071,7 +10103,6 @@ static VValue updated_value(VParser *p, VValue before, VValue value, uint8_t ari
     return result;
 }
 
-static VField mutable_field(VParser *p, VValue *base, VToken member);
 static VValue array_append_item(VParser *p, VType type, int at);
 static void extend_array_binding(VParser *p, VValue binding, VValue item, VValue owner, bool prepend, int at);
 

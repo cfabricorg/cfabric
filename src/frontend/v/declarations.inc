@@ -1328,10 +1328,12 @@ static bool bind_receiver_types(VType receiver, const VGenericFunction *generic,
 static VType inference_call_result(VParser *p, uint16_t module, VToken name, VType receiver,
                                    VLexer arguments, unsigned depth) {
     int function = find_function(p, module, name.text, receiver);
-    if (function < 0 && alias_type(receiver) && (record_type(receiver) || array_type(receiver))) {
-        int base_module = method_module(underlying(receiver));
+    VType base = receiver;
+    while (function < 0 && alias_type(base) && (record_type(base) || array_type(base))) {
+        base = alias_of(base)->aliased;
+        int base_module = method_module(base);
         if (base_module >= 0)
-            function = find_function(p, (uint16_t)base_module, name.text, underlying(receiver));
+            function = find_function(p, (uint16_t)base_module, name.text, base);
     }
     if (function >= 0) return functions[function].result;
     if (depth >= V_MAX_DEPTH) return VT_VOID;

@@ -1638,6 +1638,33 @@ fn main() {
 
 
 def test_records():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Cell {
+mut:
+    n int
+}
+type Middle = Cell
+type Outer = Middle
+type Handle = &Cell
+fn (x Cell) score() int { return 1 }
+fn (x Middle) score() int { return 2 }
+fn (x Handle) plus(v int) int { return x.n + v }
+fn (x Handle) cell() &Cell { return x }
+type Buffer = []u8
+fn (b Buffer) first_byte() u8 { return b[0] }
+fn main() {
+    x := Outer{}
+    assert x.score() == 2
+    p := &x
+    pp := &p
+    assert pp.score() == 2
+    h := Handle(&Cell{})
+    h.cell().n = 40
+    assert h.plus(if true { 2 } else { 0 }) == 42
+    bytes := Buffer([u8(1), 2])
+    assert bytes[1..].first_byte() == 2
+}
+""")
     defaults = """
 struct Node {
     next &Node = nil
