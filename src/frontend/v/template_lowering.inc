@@ -184,6 +184,14 @@ static void bind_html_parameters(VParser *p, char *params, int at) {
     for (uint8_t i = 0; i < count; i++) store_local(p, names[i], false, args[i]);
 }
 
+static void expect_embed_to_string(VParser *p) {
+    expect(p, '.', "'.to_string()' on an embedded file");
+    VToken method = expect(p, V_NAME, "an embedded file method");
+    if (!cf_str_eq(method.text, CF_STR_LIT("to_string"))) cf_die(method.line, "V: unsupported embedded file method");
+    expect(p, '(', "'(' after to_string");
+    expect(p, ')', "')' after to_string");
+}
+
 static VValue file_directive(VParser *p, VToken tok) {
     expect(p, '(', "'(' before file path");
     int id = kind(p) == V_NAME ? find_local(p, token(p).text) : -1;
@@ -198,11 +206,7 @@ static VValue file_directive(VParser *p, VToken tok) {
     char path[PATH_MAX];
     template_path(path, html && p->html_source ? p->html_source : p->program->files[p->file].path, g_cf.str_pool + offset, tok.line);
     if (tok.kind == V_CT_EMBED) {
-        expect(p, '.', "'.to_string()' on an embedded file");
-        VToken method = expect(p, V_NAME, "an embedded file method");
-        if (!cf_str_eq(method.text, CF_STR_LIT("to_string"))) cf_die(tok.line, "V: unsupported embedded file method");
-        expect(p, '(', "'(' after to_string");
-        expect(p, ')', "')' after to_string");
+        expect_embed_to_string(p);
         FILE *input = fopen(path, "rb");
         if (!input || fseek(input, 0, SEEK_END)) cf_die(tok.line, "V: cannot open embedded file '%s'", path);
         long length = ftell(input);

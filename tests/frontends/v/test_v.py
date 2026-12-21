@@ -969,6 +969,7 @@ def test_template_and_embedded_file():
         root = Path(tmp)
         (root / "main.txt").write_text("@if visible\n@for item in items\n@include 'item.txt'\n@end\n@end\n")
         (root / "item.txt").write_text("@@name @item: ${item * 2}")
+        (root / "prompt.txt").write_text("  hello\n")
         (root / "data.bin").write_bytes(b"a\0b")
         main = root / "main.v"
         main.write_text(r"""fn main() {
@@ -981,7 +982,12 @@ def test_template_and_embedded_file():
     assert @FILE_LINE == 'main.v:8'
     assert @LOCATION.ends_with('main.v:9, main.main')
     assert @CCOMPILER.len > 0
+    assert prompt == '  hello'
+    assert version == 'hello'
 }
+
+const prompt = $embed_file('prompt.txt').to_string().trim_right('\n')
+const version = $embed_file('prompt.txt').to_string().trim_space()
 """)
         run(CFABRIC, main)
 

@@ -1143,6 +1143,18 @@ static void register_constant(VParser *p, bool public, bool markused) {
         entry.expression = expression;
         v_advance(&p->lex);
         skip_block(&p->lex);
+    } else if (take(p, V_CT_EMBED)) {
+        entry.expression = expression;
+        expect(p, '(', "'(' after $embed_file");
+        skip_constant_args(p);
+        expect_embed_to_string(p);
+        entry.type = VT_STRING;
+        while (take(p, '.')) {
+            VToken trim = expect_member_name(p, "a string method");
+            if (!string_trim_method(trim.text)) cf_die(trim.line, "V: unsupported embedded string method");
+            expect(p, '(', "'(' after trim method");
+            skip_constant_args(p);
+        }
     } else if (take(p, V_CSTRING)) {
         entry.type = VT_C_STRING;
         entry.expression = expression;
