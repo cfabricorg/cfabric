@@ -15,6 +15,12 @@ typedef struct {
     size_t len;
 } RsSpan;
 
+typedef struct {
+    RsSpan span;
+    RsShimId shim;
+    const char *reason;
+} RsUnknownNote;
+
 typedef enum {
     RS_TOK_EOF = 0,
     RS_TOK_ID,
@@ -126,7 +132,11 @@ typedef enum {
     RS_TY_TUPLE,
     RS_TY_SLICE,
     RS_TY_PTR,
-    RS_TY_DYN
+    RS_TY_DYN,
+    /* Explicit approximation: the type could not be resolved. Unlike
+     * RS_TY_INFER (which is an inference variable filled in during checking),
+     * this marks a deliberate fallback and carries provenance in RsModule. */
+    RS_TY_UNKNOWN
 } RsTypeKind;
 
 typedef struct {
@@ -764,6 +774,9 @@ typedef struct {
     RsFn *fns;
     size_t fn_count;
     size_t fn_cap;
+    RsUnknownNote *unknowns;
+    size_t unknown_count;
+    size_t unknown_cap;
     bool test_mode;
 } RsModule;
 
@@ -781,6 +794,9 @@ void rs_block_push(RsArena *arena, RsBlock *blk, RsStmt *stmt);
 void rs_module_init(RsModule *mod);
 void rs_module_free(RsModule *mod);
 const char *rs_type_name(RsTypeKind kind);
+bool rs_type_is_unresolved(RsTypeKind kind);
+RsTypeKind rs_type_unknown(RsModule *mod, RsSpan span, RsShimId shim,
+                           const char *reason);
 RsTypeKind rs_parse_type_name(const char *s, size_t len);
 int rs_find_struct(const RsModule *mod, const char *name, size_t len);
 int rs_find_enum(const RsModule *mod, const char *name, size_t len);

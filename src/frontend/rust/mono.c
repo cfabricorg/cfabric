@@ -211,8 +211,8 @@ static RsExpr *clone_expr(RsArena *arena, const RsExpr *e) {
 
 static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out_sid) {
     if (out_sid) *out_sid = -1;
-    if (!e) return RS_TY_I64;
-    if (e->type != RS_TY_INFER) {
+    if (!e) return RS_TY_UNKNOWN;
+    if (!rs_type_is_unresolved(e->type)) {
         if (out_sid) *out_sid = e->struct_id;
         return e->type;
     }
@@ -229,12 +229,14 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
                 return ctx->syms[i - 1].type;
             }
         }
-        return RS_TY_I64;
+        return rs_type_unknown(ctx->mod, e->span, RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                               "generic argument type not inferred");
     case RS_EXPR_STRUCT_LIT:
         if (out_sid) *out_sid = e->u.struct_lit.struct_id;
         return RS_TY_STRUCT;
     default:
-        return RS_TY_I64;
+        return rs_type_unknown(ctx->mod, e->span, RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                               "generic argument type not inferred");
     }
 }
 
@@ -290,7 +292,7 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
         /* i64 with no struct id is the placeholder used when a generic type
          * argument cannot be inferred yet (for example nested `&Arc<W>`
          * parameters). Don't emit a bogus trait-bound diagnostic for it. */
-        if ((tp_types[i] == RS_TY_I64 || tp_types[i] == RS_TY_INFER) &&
+        if ((rs_type_is_unresolved(tp_types[i]) || tp_types[i] == RS_TY_I64) &&
             tp_sids[i] < 0) {
             RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, tpl->span);
             continue;
@@ -411,6 +413,156 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
     return mangled;
 }
 
+static bool host_arg_type(const RsModule *mod, const RsFn *host,
+                          const RsExpr *arg, RsTypeKind *ty, int *sid) {
+    (void)mod;
+    if (!arg) return false;
+    if (arg->kind == RS_EXPR_VAR) {
+        for (size_t j = 0; j < host->param_count; j++) {
+            if (host->params[j].name_len == arg->u.var.len &&
+                memcmp(host->params[j].name, arg->u.var.name,
+                       arg->u.var.len) == 0 &&
+                !host->params[j].type_param &&
+                !rs_type_is_unresolved(host->params[j].type)) {
+                *ty = host->params[j].type;
+                *sid = host->params[j].struct_id;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (arg->kind == RS_EXPR_INT) {
+        *ty = arg->u.int_lit.suffix ? arg->u.int_lit.suffix : RS_TY_I64;
+        *sid = -1;
+        return true;
+    }
+    if (arg->kind == RS_EXPR_FLOAT) {
+        *ty = arg->u.float_lit.suffix ? arg->u.float_lit.suffix : RS_TY_F64;
+        *sid = -1;
+        return true;
+    }
+    if (arg->kind == RS_EXPR_BOOL) {
+        *ty = RS_TY_BOOL;
+        *sid = -1;
+        return true;
+    }
+    if (arg->kind == RS_EXPR_CAST) {
+        *ty = arg->u.cast.target;
+        *sid = arg->u.cast.target_struct_id;
+        return true;
+    }
+    return false;
+}
+
+static void infer_closure_expr(const RsModule *mod, const RsExpr *e,
+                               const RsFn *host, const char *pname, size_t plen,
+                               RsFn *cf, size_t call_arity) {
+    if (!e) return;
+    switch (e->kind) {
+    case RS_EXPR_CALL:
+        if (e->u.call.name_len == plen &&
+            memcmp(e->u.call.name, pname, plen) == 0) {
+            for (size_t ai = 0; ai < e->u.call.args.count && ai < call_arity; ai++) {
+                if (!rs_type_is_unresolved(cf->params[ai].type)) continue;
+                RsTypeKind ty = RS_TY_INFER;
+                int sid = -1;
+                if (host_arg_type(mod, host, e->u.call.args.items[ai], &ty, &sid)) {
+                    cf->params[ai].type = ty;
+                    cf->params[ai].struct_id = sid;
+                }
+            }
+        }
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            infer_closure_expr(mod, e->u.call.args.items[i], host, pname, plen, cf, call_arity);
+        break;
+    case RS_EXPR_METHOD_CALL:
+        infer_closure_expr(mod, e->u.method_call.receiver, host, pname, plen, cf, call_arity);
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            infer_closure_expr(mod, e->u.method_call.args.items[i], host, pname, plen, cf, call_arity);
+        break;
+    case RS_EXPR_UNARY: infer_closure_expr(mod, e->u.unary.operand, host, pname, plen, cf, call_arity); break;
+    case RS_EXPR_BINARY:
+        infer_closure_expr(mod, e->u.binary.lhs, host, pname, plen, cf, call_arity);
+        infer_closure_expr(mod, e->u.binary.rhs, host, pname, plen, cf, call_arity);
+        break;
+    case RS_EXPR_CAST: infer_closure_expr(mod, e->u.cast.expr, host, pname, plen, cf, call_arity); break;
+    case RS_EXPR_BORROW: infer_closure_expr(mod, e->u.borrow.expr, host, pname, plen, cf, call_arity); break;
+    case RS_EXPR_TRY: infer_closure_expr(mod, e->u.try_expr.expr, host, pname, plen, cf, call_arity); break;
+    case RS_EXPR_FIELD: infer_closure_expr(mod, e->u.field.base, host, pname, plen, cf, call_arity); break;
+    case RS_EXPR_INDEX:
+        infer_closure_expr(mod, e->u.index.base, host, pname, plen, cf, call_arity);
+        infer_closure_expr(mod, e->u.index.index, host, pname, plen, cf, call_arity);
+        break;
+    case RS_EXPR_ASSERT: infer_closure_expr(mod, e->u.assert_expr.cond, host, pname, plen, cf, call_arity); break;
+    default: break;
+    }
+}
+
+static void infer_closure_block(const RsModule *mod, const RsBlock *blk,
+                                const RsFn *host, const char *pname, size_t plen,
+                                RsFn *cf, size_t call_arity);
+
+static void infer_closure_stmt(const RsModule *mod, const RsStmt *st,
+                               const RsFn *host, const char *pname, size_t plen,
+                               RsFn *cf, size_t call_arity) {
+    if (!st) return;
+    switch (st->kind) {
+    case RS_STMT_LET: infer_closure_expr(mod, st->u.let_s.init, host, pname, plen, cf, call_arity); break;
+    case RS_STMT_EXPR: infer_closure_expr(mod, st->u.expr, host, pname, plen, cf, call_arity); break;
+    case RS_STMT_RETURN: infer_closure_expr(mod, st->u.ret_expr, host, pname, plen, cf, call_arity); break;
+    case RS_STMT_ASSIGN:
+        infer_closure_expr(mod, st->u.assign_s.value, host, pname, plen, cf, call_arity);
+        infer_closure_expr(mod, st->u.assign_s.target, host, pname, plen, cf, call_arity);
+        break;
+    case RS_STMT_IF:
+        infer_closure_expr(mod, st->u.if_s.cond, host, pname, plen, cf, call_arity);
+        infer_closure_block(mod, &st->u.if_s.then_blk, host, pname, plen, cf, call_arity);
+        if (st->u.if_s.has_else)
+            infer_closure_block(mod, &st->u.if_s.else_blk, host, pname, plen, cf, call_arity);
+        break;
+    case RS_STMT_WHILE:
+        infer_closure_expr(mod, st->u.while_s.cond, host, pname, plen, cf, call_arity);
+        infer_closure_block(mod, &st->u.while_s.body, host, pname, plen, cf, call_arity);
+        break;
+    case RS_STMT_FOR:
+        infer_closure_expr(mod, st->u.for_s.start, host, pname, plen, cf, call_arity);
+        infer_closure_expr(mod, st->u.for_s.end, host, pname, plen, cf, call_arity);
+        infer_closure_block(mod, &st->u.for_s.body, host, pname, plen, cf, call_arity);
+        break;
+    case RS_STMT_LOOP:
+        infer_closure_block(mod, &st->u.loop_s.body, host, pname, plen, cf, call_arity);
+        break;
+    case RS_STMT_BLOCK:
+        infer_closure_block(mod, &st->u.block_s, host, pname, plen, cf, call_arity);
+        break;
+    default: break;
+    }
+}
+
+static void infer_closure_block(const RsModule *mod, const RsBlock *blk,
+                                const RsFn *host, const char *pname, size_t plen,
+                                RsFn *cf, size_t call_arity) {
+    for (size_t i = 0; i < blk->count; i++)
+        infer_closure_stmt(mod, blk->items[i], host, pname, plen, cf, call_arity);
+    infer_closure_expr(mod, blk->tail, host, pname, plen, cf, call_arity);
+}
+
+static void infer_closure_params_from_host(const RsModule *mod, RsFn *cf,
+                                           const RsFn *host, size_t host_param_idx) {
+    if (!cf || !host || host_param_idx >= host->param_count) return;
+    size_t call_arity = cf->param_count >= cf->closure_cap_count
+                            ? cf->param_count - cf->closure_cap_count : 0;
+    if (call_arity == 0) return;
+    bool unresolved = false;
+    for (size_t i = 0; i < call_arity; i++)
+        if (rs_type_is_unresolved(cf->params[i].type)) unresolved = true;
+    if (!unresolved) return;
+    infer_closure_block(mod, &host->body,
+                        host, host->params[host_param_idx].name,
+                        host->params[host_param_idx].name_len,
+                        cf, call_arity);
+}
+
 static void mono_block(RsMonoCtx *ctx, RsBlock *blk);
 
 static void rw_fn_block(RsBlock *blk, const char *pn, size_t pl,
@@ -529,7 +681,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 RsTypeKind tp_types[8];
                 int tp_sids[8];
                 for (size_t k = 0; k < tpl->type_param_count; k++) {
-                    tp_types[k] = RS_TY_I64;
+                    tp_types[k] = rs_type_unknown(ctx->mod, e->span, RS_SHIM_PARSER_GENERIC_UNKNOWN, "generic argument not inferred");
                     tp_sids[k] = -1;
                     if (k < e->explicit_type_count &&
                         e->explicit_types[k] != RS_TY_INFER) {
@@ -566,7 +718,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
             RsTypeKind tp_types[8];
             int tp_sids[8];
             for (size_t k = 0; k < tpl->type_param_count; k++) {
-                tp_types[k] = RS_TY_I64;
+                tp_types[k] = rs_type_unknown(ctx->mod, e->span, RS_SHIM_PARSER_GENERIC_UNKNOWN, "generic argument not inferred");
                 tp_sids[k] = -1;
                 if (k < e->explicit_type_count &&
                     e->explicit_types[k] != RS_TY_INFER) {
@@ -593,7 +745,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
             RsTypeKind tp_types[8];
             int tp_sids[8];
             for (size_t k = 0; k < tpl->type_param_count; k++) {
-                tp_types[k] = RS_TY_I64;
+                tp_types[k] = rs_type_unknown(ctx->mod, e->span, RS_SHIM_PARSER_GENERIC_UNKNOWN, "generic argument not inferred");
                 tp_sids[k] = -1;
             }
             const char *fn_targets[16] = {0};
@@ -605,6 +757,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 if (i < 16 && arg->kind == RS_EXPR_VAR) {
                     int tidx = find_fn_idx(ctx->mod, arg->u.var.name, arg->u.var.len);
                     if (tidx >= 0) {
+                        if (ctx->mod->fns[tidx].name_len >= 12 &&
+                            memcmp(ctx->mod->fns[tidx].name, "_rs_closure_", 12) == 0)
+                            infer_closure_params_from_host(ctx->mod,
+                                &ctx->mod->fns[tidx], tpl, i);
                         fn_targets[i] = ctx->mod->fns[tidx].name;
                         fn_lens[i] = ctx->mod->fns[tidx].name_len;
                         has_fn_target = true;
@@ -612,6 +768,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                             if (tpl->type_params[k].len == tpl->params[i].type_param_len &&
                                 memcmp(tpl->type_params[k].name, tpl->params[i].type_param,
                                        tpl->params[i].type_param_len) == 0) {
+                                /* Function/closure values are lowered through a
+                                 * placeholder scalar argument at call sites. */
                                 tp_types[k] = RS_TY_I64;
                                 tp_sids[k] = -1;
                                 break;
@@ -838,7 +996,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 RsTypeKind tp_types[8];
                 int tp_sids[8];
                 for (size_t k = 0; k < tpl->type_param_count; k++) {
-                    tp_types[k] = RS_TY_I64;
+                    tp_types[k] = rs_type_unknown(ctx->mod, e->span, RS_SHIM_PARSER_GENERIC_UNKNOWN, "generic argument not inferred");
                     tp_sids[k] = -1;
                 }
                 for (size_t i = 0; i < e->u.method_call.args.count; i++) {
@@ -848,9 +1006,22 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     if (i + 1 < 16 && arg->kind == RS_EXPR_VAR) {
                         int tidx = find_fn_idx(ctx->mod, arg->u.var.name, arg->u.var.len);
                         if (tidx >= 0) {
+                            if (ctx->mod->fns[tidx].name_len >= 12 &&
+                                memcmp(ctx->mod->fns[tidx].name, "_rs_closure_", 12) == 0)
+                                infer_closure_params_from_host(ctx->mod,
+                                    &ctx->mod->fns[tidx], tpl, i + 1);
                             fn_targets[i + 1] = ctx->mod->fns[tidx].name;
                             fn_lens[i + 1] = ctx->mod->fns[tidx].name_len;
                             has_fn_target = true;
+                            for (size_t k = 0; k < tpl->type_param_count; k++) {
+                                if (tpl->type_params[k].len == pm->type_param_len &&
+                                    memcmp(tpl->type_params[k].name, pm->type_param,
+                                           pm->type_param_len) == 0) {
+                                    tp_types[k] = RS_TY_I64;
+                                    tp_sids[k] = -1;
+                                    break;
+                                }
+                            }
                             continue;
                         }
                     }

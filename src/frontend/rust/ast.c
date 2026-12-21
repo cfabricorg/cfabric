@@ -81,6 +81,7 @@ void rs_module_free(RsModule *mod) {
     free(mod->generic_methods);
     free(mod->iters);
     free(mod->fns);
+    free(mod->unknowns);
     memset(mod, 0, sizeof(*mod));
 }
 
@@ -237,6 +238,32 @@ RsTypeKind rs_parse_type_name(const char *s, size_t len) {
     return RS_TY_INFER;
 }
 
+bool rs_type_is_unresolved(RsTypeKind kind) {
+    return kind == RS_TY_INFER || kind == RS_TY_UNKNOWN;
+}
+
+RsTypeKind rs_type_unknown(RsModule *mod, RsSpan span, RsShimId shim,
+                           const char *reason) {
+    if (mod) {
+        if (mod->unknown_count == mod->unknown_cap) {
+            size_t ncap = mod->unknown_cap ? mod->unknown_cap * 2 : 8;
+            RsUnknownNote *notes = (RsUnknownNote *)realloc(
+                mod->unknowns, ncap * sizeof(RsUnknownNote));
+            if (notes) {
+                mod->unknowns = notes;
+                mod->unknown_cap = ncap;
+            }
+        }
+        if (mod->unknown_count < mod->unknown_cap) {
+            mod->unknowns[mod->unknown_count++] = (RsUnknownNote){
+                span, shim, reason
+            };
+        }
+    }
+    rs_shim_use(shim, span.line, span.col);
+    return RS_TY_UNKNOWN;
+}
+
 const char *rs_type_name(RsTypeKind kind) {
     switch (kind) {
     case RS_TY_VOID:  return "()";
@@ -261,6 +288,7 @@ const char *rs_type_name(RsTypeKind kind) {
     case RS_TY_TUPLE: return "tuple";
     case RS_TY_SLICE: return "slice";
     case RS_TY_DYN:   return "dyn";
+    case RS_TY_UNKNOWN: return "unknown";
     case RS_TY_INFER:
     default:          return "_";
     }

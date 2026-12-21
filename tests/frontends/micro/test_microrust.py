@@ -44,7 +44,7 @@ def test_rust_shim_registry_and_strict_mode():
     src = (
         "use std::sync::atomic::Ordering;\n"
         "fn main() -> i32 {\n"
-        "    let _x = Ordering::Relaxed;\n"
+        "    let _x: Ordering = Ordering::Relaxed;\n"
         "    0\n"
         "}\n"
     )
@@ -64,6 +64,18 @@ def test_rust_shim_registry_and_strict_mode():
         env_extra={"CFABRIC_RS_SHIM_TRACE": "1"},
     )
     assert "non-array" in err, f"expected non-array diagnostic, got: {err!r}"
+
+    # An explicit unknown type is visible to lowering: it must not silently
+    # become a scalar ABI kind.
+    err = run_rs(
+        "fn main() -> i32 {\n    let f = |x| x + 1;\n    0\n}\n",
+        expect_fail=True,
+        env_extra={"CFABRIC_RS_SHIM_TRACE": "1"},
+    )
+    assert "parser.generic_unknown" in err, f"expected unknown provenance, got: {err!r}"
+    assert "cannot lower unresolved (unknown) type" in err, (
+        f"expected explicit unknown lowering diagnostic, got: {err!r}"
+    )
 
 
 def test_rust_shim_registry_inventory():

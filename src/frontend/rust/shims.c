@@ -84,19 +84,19 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         "resolve known standard conversion/display trait calls as identities",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
-    [RS_SHIM_PARSER_GENERIC_INFER_I64] = {
-        RS_SHIM_PARSER_GENERIC_INFER_I64, "parser.generic_infer_i64", RS_SHIM_CAT_GENERIC_SUB,
-        "substitute unresolved generic type arguments/parameters with i64 placeholder",
+    [RS_SHIM_PARSER_GENERIC_UNKNOWN] = {
+        RS_SHIM_PARSER_GENERIC_UNKNOWN, "parser.generic_unknown", RS_SHIM_CAT_GENERIC_SUB,
+        "substitute unresolved generic type arguments/parameters with explicit unknown type",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
     [RS_SHIM_CHECK_PLACEHOLDER_TYPES] = {
-        RS_SHIM_CHECK_PLACEHOLDER_TYPES, "check.placeholder_types", RS_SHIM_CAT_GENERIC_SUB,
-        "accept placeholder types in generic methods, fields and associated calls",
+        RS_SHIM_CHECK_PLACEHOLDER_TYPES, "check.placeholder_unknown", RS_SHIM_CAT_GENERIC_SUB,
+        "accept unknown/placeholder types in generic methods, fields and associated calls",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
-    [RS_SHIM_CHECK_LET_INFER_I64] = {
-        RS_SHIM_CHECK_LET_INFER_I64, "check.let_infer_i64", RS_SHIM_CAT_GENERIC_SUB,
-        "materialize unresolved let binding types as i64 during checking",
+    [RS_SHIM_CHECK_LET_UNKNOWN] = {
+        RS_SHIM_CHECK_LET_UNKNOWN, "check.let_unknown", RS_SHIM_CAT_GENERIC_SUB,
+        "materialize unresolved let binding types as explicit unknown type",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
     [RS_SHIM_CHECK_ASSOCIATED_FN_FALLBACK] = {
@@ -125,8 +125,8 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
     [RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER] = {
-        RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, "lower.unknown_placeholder", RS_SHIM_CAT_LOWERING,
-        "lower placeholder/inferred values through scalar ABI fallback paths",
+        RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, "lower.unknown_type", RS_SHIM_CAT_LOWERING,
+        "surface unresolved/unknown types as explicit lowering errors",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
     [RS_SHIM_PARSER_PATTERN_AT_TUPLE_HACK] = {

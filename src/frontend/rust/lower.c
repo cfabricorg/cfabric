@@ -113,6 +113,8 @@ static CType abi_type(Type t) {
         [RS_TY_U64] = TY_U64, [RS_TY_F32] = TY_F32, [RS_TY_F64] = TY_F64,
         [RS_TY_ENUM] = TY_I32
     };
+    if (t.kind == RS_TY_UNKNOWN)
+        cf_die(0, "rust: cannot lower unresolved (unknown) type");
     if (t.kind == RS_TY_PTR) return (CType){.base = TY_U8, .ptr_depth = 1};
     if (t.kind == RS_TY_USIZE || t.kind == RS_TY_ISIZE) {
         int base = cf_ptr_size() == 8 ? TY_I64 : cf_ptr_size() == 4 ? TY_I32 : TY_I16;

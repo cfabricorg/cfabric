@@ -436,7 +436,9 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
         tpl->type_param_count == 2 && arg_count == 1) {
         full_args[0] = args[0];
         full_sids[0] = arg_sids[0];
-        full_args[1] = RS_TY_I64;
+        full_args[1] = rs_type_unknown(mod, span,
+                                       RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                       "Result error type omitted");
         full_sids[1] = -1;
         args = full_args;
         arg_sids = full_sids;
@@ -1757,6 +1759,49 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
         collect_captures(e->u.index.index, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
         break;
     case RS_EXPR_TRY: collect_captures(e->u.try_expr.expr, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count); break;
+    case RS_EXPR_TUPLE_LIT:
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++)
+            collect_captures(e->u.tuple_lit.elems.items[i], params, pcount,
+                             cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_ARRAY_LIT:
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
+            collect_captures(e->u.array_lit.elems.items[i], params, pcount,
+                             cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_ARRAY_REPEAT:
+        collect_captures(e->u.array_repeat.val, params, pcount,
+                         cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_RANGE:
+        collect_captures(e->u.range_expr.lo, params, pcount,
+                         cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        collect_captures(e->u.range_expr.hi, params, pcount,
+                         cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_STRUCT_LIT:
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            collect_captures(e->u.struct_lit.fields[i].value, params, pcount,
+                             cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_AWAIT:
+        collect_captures(e->u.await_expr.expr, params, pcount,
+                         cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
+    case RS_EXPR_MATCH:
+        collect_captures(e->u.match_expr.subject, params, pcount,
+                         cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            collect_captures(e->u.match_expr.arms[i].guard, params, pcount,
+                             cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            collect_captures(e->u.match_expr.arms[i].body, params, pcount,
+                             cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        }
+        break;
+    case RS_EXPR_ASSERT:
+        collect_captures(e->u.assert_expr.cond, params, pcount,
+                         cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        break;
     default: break;
     }
 }
@@ -1764,11 +1809,49 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
 static void collect_captures_block(const RsBlock *blk, const RsParam *params, size_t pcount,
                                    const char *cap_names[4], size_t cap_lens[4],
                                    RsTypeKind cap_types[4], int cap_sids[4], size_t *cap_count) {
+    if (!blk) return;
     for (size_t i = 0; i < blk->count; i++) {
         const RsStmt *s = blk->items[i];
-        if (s->kind == RS_STMT_LET) collect_captures(s->u.let_s.init, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
-        else if (s->kind == RS_STMT_EXPR) collect_captures(s->u.expr, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
-        else if (s->kind == RS_STMT_RETURN) collect_captures(s->u.ret_expr, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+        switch (s->kind) {
+        case RS_STMT_LET:
+            collect_captures(s->u.let_s.init, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            break;
+        case RS_STMT_EXPR:
+            collect_captures(s->u.expr, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            break;
+        case RS_STMT_RETURN:
+        case RS_STMT_BREAK:
+            collect_captures(s->u.ret_expr, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            break;
+        case RS_STMT_IF:
+            collect_captures(s->u.if_s.cond, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            collect_captures_block(&s->u.if_s.then_blk, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            if (s->u.if_s.has_else)
+                collect_captures_block(&s->u.if_s.else_blk, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            break;
+        case RS_STMT_WHILE:
+            collect_captures(s->u.while_s.cond, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            collect_captures_block(&s->u.while_s.body, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            break;
+        case RS_STMT_FOR:
+            collect_captures(s->u.for_s.start, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            collect_captures(s->u.for_s.end, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            collect_captures_block(&s->u.for_s.body, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            break;
+        case RS_STMT_LOOP:
+            collect_captures_block(&s->u.loop_s.body, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            break;
+        case RS_STMT_BLOCK:
+            collect_captures_block(&s->u.block_s, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            break;
+        case RS_STMT_ASSIGN:
+            collect_captures(s->u.assign_s.value, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            collect_captures(s->u.assign_s.index, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            collect_captures(s->u.assign_s.target, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
+            break;
+        default:
+            break;
+        }
     }
     collect_captures(blk->tail, params, pcount, cap_names, cap_lens, cap_types, cap_sids, cap_count);
 }
@@ -1785,7 +1868,7 @@ static const RsClosureAlias *find_closure_alias(const char *name, size_t len) {
 
 static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                               const char *var_name, size_t var_len) {
-    RS_SHIM(RS_SHIM_PARSER_GENERIC_INFER_I64, let_tok.span);
+    RS_SHIM(RS_SHIM_PARSER_GENERIC_UNKNOWN, let_tok.span);
     RsParam tmp[16];
     size_t pcount = 0;
     if (match(p, RS_TOK_OROR)) {
@@ -1811,7 +1894,9 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                                 .name = ename.text,
                                 .name_len = ename.text_len,
                                 .is_mut = emut,
-                                .type = RS_TY_I64,
+                                .type = rs_type_unknown(p->mod, ename.span,
+                                                        RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                                        "untyped closure parameter"),
                                 .struct_id = -1,
                                 .span = ename.span
                             };
@@ -1843,7 +1928,9 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                                     .name = ename.text,
                                     .name_len = ename.text_len,
                                     .is_mut = emut,
-                                    .type = RS_TY_I64,
+                                    .type = rs_type_unknown(p->mod, ename.span,
+                                                            RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                                            "untyped closure parameter"),
                                     .struct_id = -1,
                                     .span = ename.span
                                 };
@@ -1859,7 +1946,9 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                 }
                 RsTok pname = expect(p, RS_TOK_ID);
                 int psid = -1;
-                RsTypeKind pty = RS_TY_I64;
+                RsTypeKind pty = rs_type_unknown(p->mod, pname.span,
+                                                  RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                                  "untyped closure parameter");
                 if (match(p, RS_TOK_COLON)) {
                     pty = parse_type(p, &psid);
                 }
@@ -1878,7 +1967,9 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
         expect(p, RS_TOK_PIPE);
     }
 
-    RsTypeKind ret_ty = RS_TY_I64;
+    RsTypeKind ret_ty = rs_type_unknown(p->mod, let_tok.span,
+                                         RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                         "closure return type inferred later");
     int ret_sid = -1;
     bool inferred_ret = true;
     if (match(p, RS_TOK_ARROW)) {
@@ -1912,7 +2003,11 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
         tmp[pcount++] = (RsParam){
             .name = cap_names[ci],
             .name_len = cap_lens[ci],
-            .type = (cap_types[ci] == RS_TY_INFER) ? RS_TY_I64 : cap_types[ci],
+            .type = (cap_types[ci] == RS_TY_INFER)
+                        ? rs_type_unknown(p->mod, let_tok.span,
+                                          RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                          "closure capture type unknown")
+                        : cap_types[ci],
             .struct_id = cap_sids[ci],
             .span = let_tok.span
         };
@@ -2930,7 +3025,9 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                     int ps[8];
                     size_t pc[8] = {0};
                     for (size_t k = 0; k < tpc; k++) {
-                        pa[k] = RS_TY_I64;
+                        pa[k] = rs_type_unknown(p->mod, span,
+                                                RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                                "generic type arguments unavailable");
                         if (tkind == RS_TY_STRUCT &&
                             p->mod->structs[tsid].type_params[k].is_const)
                             pa[k] = RS_TY_USIZE;
@@ -3458,7 +3555,9 @@ static RsExpr *parse_primary(RsParser *p) {
                                     .name = ename.text,
                                     .name_len = ename.text_len,
                                     .is_mut = emut,
-                                    .type = RS_TY_I64,
+                                    .type = rs_type_unknown(p->mod, ename.span,
+                                                            RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                                            "untyped closure parameter"),
                                     .struct_id = -1,
                                     .span = ename.span
                                 };
@@ -3490,7 +3589,9 @@ static RsExpr *parse_primary(RsParser *p) {
                                         .name = ename.text,
                                         .name_len = ename.text_len,
                                         .is_mut = emut,
-                                        .type = RS_TY_I64,
+                                        .type = rs_type_unknown(p->mod, ename.span,
+                                                                RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                                                "untyped closure parameter"),
                                         .struct_id = -1,
                                         .span = ename.span
                                     };
@@ -3506,7 +3607,9 @@ static RsExpr *parse_primary(RsParser *p) {
                     }
                     RsTok pname = expect(p, RS_TOK_ID);
                     int psid = -1;
-                    RsTypeKind pty = RS_TY_I64;
+                    RsTypeKind pty = rs_type_unknown(p->mod, pname.span,
+                                                      RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                                      "untyped closure parameter");
                     if (match(p, RS_TOK_COLON)) {
                         pty = parse_type(p, &psid);
                     }
@@ -3524,7 +3627,9 @@ static RsExpr *parse_primary(RsParser *p) {
             }
             expect(p, RS_TOK_PIPE);
         }
-        RsTypeKind ret_ty = RS_TY_I64;
+        RsTypeKind ret_ty = rs_type_unknown(p->mod, tok.span,
+                                             RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                             "closure return type inferred later");
         int ret_sid = -1;
         bool inferred_ret = true;
         if (match(p, RS_TOK_ARROW)) {
@@ -3569,7 +3674,11 @@ static RsExpr *parse_primary(RsParser *p) {
             tmp[pcount++] = (RsParam){
                 .name = cap_names[ci],
                 .name_len = cap_lens[ci],
-                .type = (cap_types[ci] == RS_TY_INFER) ? RS_TY_I64 : cap_types[ci],
+                .type = (cap_types[ci] == RS_TY_INFER)
+                            ? rs_type_unknown(p->mod, tok.span,
+                                              RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                              "closure capture type unknown")
+                            : cap_types[ci],
                 .struct_id = cap_sids[ci],
                 .span = tok.span
             };
@@ -8274,8 +8383,14 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
         s_active_subst = true;
         for (size_t k = 0; k < arg_count; k++) {
             bool infer = !tpl->tps[k].is_const && args[k] == RS_TY_INFER;
-            if (infer) rs_shim_use(RS_SHIM_PARSER_GENERIC_INFER_I64, 1, 1);
-            s_active_subst_types[k] = infer ? RS_TY_I64 : args[k];
+            if (infer) {
+                RsSpan usp = tpl->body_start.lex.cur.span;
+                s_active_subst_types[k] = rs_type_unknown(
+                    mod, usp, RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                    "unresolved generic impl argument");
+            } else {
+                s_active_subst_types[k] = args[k];
+            }
             s_active_subst_sids[k] = infer ? -1 : arg_sids[k];
             s_active_subst_consts[k] = const_args ? const_args[k] : 0;
             s_active_subst_arr_lens[k] = s_last_arg_arr_lens[k];
