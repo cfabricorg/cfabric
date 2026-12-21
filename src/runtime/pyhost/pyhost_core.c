@@ -117,7 +117,7 @@ static CfPyObj *cf_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, intp
     int ar = f->arity;
     uint32_t fm = f->fp_mask;
     if (fm == 0) {
-        int64_t a[3] = {0, 0, 0};
+        int64_t a[6] = {0, 0, 0, 0, 0, 0};
         for (int i = 0; i < ar; i++) {
             if (args[i]->ob_type != s_PyLong_Type)
                 return cf_fastcall_fallback(f, args, nargs);
@@ -129,6 +129,9 @@ static CfPyObj *cf_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, intp
             else if (ar == 1) r = ((double (*)(int64_t))(uintptr_t)f->addr)(a[0]);
             else if (ar == 2) r = ((double (*)(int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1]);
             else if (ar == 3) r = ((double (*)(int64_t, int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1], a[2]);
+            else if (ar == 4) r = ((double (*)(int64_t, int64_t, int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1], a[2], a[3]);
+            else if (ar == 5) r = ((double (*)(int64_t, int64_t, int64_t, int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1], a[2], a[3], a[4]);
+            else if (ar == 6) r = ((double (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1], a[2], a[3], a[4], a[5]);
             else return cf_fastcall_fallback(f, args, nargs);
             return s_PyFloat_FromDouble(r);
         } else {
@@ -137,11 +140,14 @@ static CfPyObj *cf_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, intp
             else if (ar == 1) r = ((int64_t (*)(int64_t))(uintptr_t)f->addr)(a[0]);
             else if (ar == 2) r = ((int64_t (*)(int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1]);
             else if (ar == 3) r = ((int64_t (*)(int64_t, int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1], a[2]);
+            else if (ar == 4) r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1], a[2], a[3]);
+            else if (ar == 5) r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1], a[2], a[3], a[4]);
+            else if (ar == 6) r = ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t))(uintptr_t)f->addr)(a[0], a[1], a[2], a[3], a[4], a[5]);
             else return cf_fastcall_fallback(f, args, nargs);
             return s_PyLong_FromLongLong((long long)r);
         }
     } else if (ar > 0 && fm == ((1u << ar) - 1u)) {
-        double d[3] = {0.0, 0.0, 0.0};
+        double d[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
         for (int i = 0; i < ar; i++) {
             if (!cf_read_f64(args[i], &d[i]))
                 return cf_fastcall_fallback(f, args, nargs);
@@ -151,6 +157,9 @@ static CfPyObj *cf_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, intp
             if (ar == 1) r = ((double (*)(double))(uintptr_t)f->addr)(d[0]);
             else if (ar == 2) r = ((double (*)(double, double))(uintptr_t)f->addr)(d[0], d[1]);
             else if (ar == 3) r = ((double (*)(double, double, double))(uintptr_t)f->addr)(d[0], d[1], d[2]);
+            else if (ar == 4) r = ((double (*)(double, double, double, double))(uintptr_t)f->addr)(d[0], d[1], d[2], d[3]);
+            else if (ar == 5) r = ((double (*)(double, double, double, double, double))(uintptr_t)f->addr)(d[0], d[1], d[2], d[3], d[4]);
+            else if (ar == 6) r = ((double (*)(double, double, double, double, double, double))(uintptr_t)f->addr)(d[0], d[1], d[2], d[3], d[4], d[5]);
             else return cf_fastcall_fallback(f, args, nargs);
             return s_PyFloat_FromDouble(r);
         } else {
@@ -158,9 +167,44 @@ static CfPyObj *cf_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, intp
             if (ar == 1) r = ((int64_t (*)(double))(uintptr_t)f->addr)(d[0]);
             else if (ar == 2) r = ((int64_t (*)(double, double))(uintptr_t)f->addr)(d[0], d[1]);
             else if (ar == 3) r = ((int64_t (*)(double, double, double))(uintptr_t)f->addr)(d[0], d[1], d[2]);
+            else if (ar == 4) r = ((int64_t (*)(double, double, double, double))(uintptr_t)f->addr)(d[0], d[1], d[2], d[3]);
+            else if (ar == 5) r = ((int64_t (*)(double, double, double, double, double))(uintptr_t)f->addr)(d[0], d[1], d[2], d[3], d[4]);
+            else if (ar == 6) r = ((int64_t (*)(double, double, double, double, double, double))(uintptr_t)f->addr)(d[0], d[1], d[2], d[3], d[4], d[5]);
             else return cf_fastcall_fallback(f, args, nargs);
             return s_PyLong_FromLongLong((long long)r);
         }
+    } else if (ar == 2) {
+        if (fm == 1u) { /* (double, int64) */
+            double d0 = 0.0;
+            if (!cf_read_f64(args[0], &d0) || args[1]->ob_type != s_PyLong_Type)
+                return cf_fastcall_fallback(f, args, nargs);
+            int64_t i1 = (int64_t)s_PyLong_AsLongLong(args[1]);
+            return f->ret_fp ? s_PyFloat_FromDouble(((double (*)(double, int64_t))(uintptr_t)f->addr)(d0, i1))
+                             : s_PyLong_FromLongLong(((int64_t (*)(double, int64_t))(uintptr_t)f->addr)(d0, i1));
+        } else if (fm == 2u) { /* (int64, double) */
+            double d1 = 0.0;
+            if (args[0]->ob_type != s_PyLong_Type || !cf_read_f64(args[1], &d1))
+                return cf_fastcall_fallback(f, args, nargs);
+            int64_t i0 = (int64_t)s_PyLong_AsLongLong(args[0]);
+            return f->ret_fp ? s_PyFloat_FromDouble(((double (*)(int64_t, double))(uintptr_t)f->addr)(i0, d1))
+                             : s_PyLong_FromLongLong(((int64_t (*)(int64_t, double))(uintptr_t)f->addr)(i0, d1));
+        }
+    } else if (ar == 3 && fm == 4u) { /* (int64, int64, double) */
+        double d2 = 0.0;
+        if (args[0]->ob_type != s_PyLong_Type || args[1]->ob_type != s_PyLong_Type || !cf_read_f64(args[2], &d2))
+            return cf_fastcall_fallback(f, args, nargs);
+        int64_t i0 = (int64_t)s_PyLong_AsLongLong(args[0]);
+        int64_t i1 = (int64_t)s_PyLong_AsLongLong(args[1]);
+        return f->ret_fp ? s_PyFloat_FromDouble(((double (*)(int64_t, int64_t, double))(uintptr_t)f->addr)(i0, i1, d2))
+                         : s_PyLong_FromLongLong(((int64_t (*)(int64_t, int64_t, double))(uintptr_t)f->addr)(i0, i1, d2));
+    } else if (ar == 3 && fm == 1u) { /* (double, int64, int64) */
+        double d0 = 0.0;
+        if (!cf_read_f64(args[0], &d0) || args[1]->ob_type != s_PyLong_Type || args[2]->ob_type != s_PyLong_Type)
+            return cf_fastcall_fallback(f, args, nargs);
+        int64_t i1 = (int64_t)s_PyLong_AsLongLong(args[1]);
+        int64_t i2 = (int64_t)s_PyLong_AsLongLong(args[2]);
+        return f->ret_fp ? s_PyFloat_FromDouble(((double (*)(double, int64_t, int64_t))(uintptr_t)f->addr)(d0, i1, i2))
+                         : s_PyLong_FromLongLong(((int64_t (*)(double, int64_t, int64_t))(uintptr_t)f->addr)(d0, i1, i2));
     }
     return cf_fastcall_fallback(f, args, nargs);
 }
@@ -168,8 +212,10 @@ static CfPyObj *cf_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, intp
 static CfPyObj *cfrt_py_make_fastcall(int64_t addr, int arity, uint32_t fp_mask,
                                       int ret_fp, const char *name, CfPyObj *orig_fn) {
     if (!s_fastcall_ok || !addr || !orig_fn) return NULL;
-    if (arity < 0 || arity > 3) return NULL;
-    if (fp_mask != 0 && fp_mask != ((1u << arity) - 1u)) return NULL;
+    if (arity < 0 || arity > 6) return NULL;
+    int supported_mixed = (arity == 2 && (fp_mask == 1u || fp_mask == 2u)) ||
+                          (arity == 3 && (fp_mask == 1u || fp_mask == 4u));
+    if (fp_mask != 0 && fp_mask != ((1u << arity) - 1u) && !supported_mixed) return NULL;
     CfFastFn *f = (CfFastFn *)calloc(1, sizeof(*f));
     if (!f) return NULL;
     f->addr = (void *)(uintptr_t)addr;
@@ -373,7 +419,9 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "    for node in ast.walk(fd):\n"
         "        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):\n"
         "            locals_.add(node.id)\n"
-        "    allowed_names = locals_ | _cf_builtins_ok | {'math', 'True', 'False', 'None'}\n"
+        "    allowed_names = locals_ | _cf_builtins_ok | {'math', 'True', 'False', 'None', fd.name}\n"
+        "    has_loop = any(isinstance(n, (ast.For, ast.While)) for n in ast.walk(fd))\n"
+        "    has_self_rec = any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == fd.name for n in ast.walk(fd))\n"
         "    for node in ast.walk(fd):\n"
         "        if not isinstance(node, _cf_allowed_nodes):\n"
         "            return _cf_skip(f'ast:{type(node).__name__}')\n"
@@ -383,13 +431,16 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "        if isinstance(node, ast.Attribute):\n"
         "            if not (isinstance(node.value, ast.Name) and node.value.id == 'math'):\n"
         "                return _cf_skip('attr_access')\n"
-        "        if isinstance(node, ast.Return) and isinstance(node.value, ast.Name) and node.value.id in param_names:\n"
+        "        if not (has_loop or has_self_rec) and isinstance(node, ast.Return) and isinstance(node.value, ast.Name) and node.value.id in param_names:\n"
         "            return _cf_skip('passthrough')\n"
         "        if isinstance(node, ast.Return) and isinstance(node.value, (ast.Tuple, ast.List, ast.Dict)):\n"
         "            return _cf_skip('container_ret')\n"
         "        if isinstance(node, ast.Call):\n"
         "            if isinstance(node.func, ast.Name):\n"
-        "                if node.func.id not in _cf_builtins_ok:\n"
+        "                if node.func.id == fd.name:\n"
+        "                    if len(node.args) != len(fd.args.args) or node.keywords:\n"
+        "                        return _cf_skip('call_other')\n"
+        "                elif node.func.id not in _cf_builtins_ok:\n"
         "                    return _cf_skip('call_other')\n"
         "            elif isinstance(node.func, ast.Attribute):\n"
         "                if not (isinstance(node.func.value, ast.Name) and node.func.value.id == 'math'):\n"
@@ -398,10 +449,8 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "                return _cf_skip('call_dyn')\n"
         "            if node.keywords:\n"
         "                return _cf_skip('call_kwargs')\n"
-        "    if not allow_trivial:\n"
-        "        has_loop = any(isinstance(n, (ast.For, ast.While)) for n in ast.walk(fd))\n"
-        "        if not has_loop:\n"
-        "            return _cf_skip('trivial_no_loop')\n"
+        "    if not allow_trivial and not (has_loop or has_self_rec):\n"
+        "        return _cf_skip('trivial_no_loop')\n"
         "    return src\n"
         "def _cf_jit_compile(fn, allow_trivial=False):\n"
         "    src = _cf_is_eligible(fn, allow_trivial=allow_trivial)\n"
@@ -433,7 +482,7 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "    has_defs = any(p.default is not inspect.Parameter.empty for p in pysig.parameters.values())\n"
         "    _cf_stats['compiled'] += 1\n"
         "    _cf_stats['fns'].append(f\"{fn.__module__}.{fn.__name__}\")\n"
-        "    if _cf_fc_cb is not None and not has_defs and ar <= 3 and (not has_fp or all_fp):\n"
+        "    if _cf_fc_cb is not None and not has_defs and ar <= 6:\n"
         "        try:\n"
         "            cfn = _cf_fc_cb(addr, ar, fp_mask, ret_fp_out.value, fn.__name__.encode('utf-8'), fn)\n"
         "            if cfn is not None:\n"

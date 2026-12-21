@@ -66,7 +66,7 @@ Inspect all registered capabilities with `./cfabric --rt-list`.
 - **Additional syntax & dynamic CORE**: `with <expr> [as <var>]:` context managers (`open()` auto-close + `__enter__`/`__exit__`), keyword arguments at call sites, parenthesized tuple literals + `for a, b in iter:` unpacking, module-level globals, `CfDynBox` tagged values, dict methods (`.pop/.setdefault/.update/.keys/.values`), multiple inheritance with C3 MRO (`class D(B, C):`), `getattr`/`setattr`/`hasattr`/`delattr`/`issubclass`, `cls.__name__`, `obj.__class__`, `__init_subclass__`, `async def` / `await` / `asyncio.run` on `CF_RT_GROUP_ASYNC` (`cfrt_fiber_*`).
 - **Built-in native HTTP/1.1 (`CF_RT_GROUP_HTTP`)**: optional, **enabled by default** (`CF_RT_HTTP ?= 1`; disable with `make CF_RT_HTTP=0`). Exposes `cf_http.app()`, `cf_http.route()`, `cf_http.dispatch()`, `cf_http.serve()` backed by a reusable POSIX keep-alive router & TCP server (`src/runtime/http/http_core.{h,c}`).
 - **PyPI `requirements.txt` support**: `cfpkg import-requirements` parses standard `pip` `requirements.txt`, downloads pure-Python `.whl`/`.tar.gz` archives from PyPI, verifies SHA-256 via `tools/cfpkg/sha256.c`, unpacks to `vendor/<pkg>/`, and wires them into `cfabric.toml` (tested end-to-end on unmodified PyPI `roman==4.2` in [`examples/cfpkg-pypi-demo`](../examples/cfpkg-pypi-demo)).
-- **Hybrid `pyhost` + Auto-JIT (`--py-hybrid`)**: `dlopen()`s `libpython` via Stable ABI (`abi3`, zero compile-time `<Python.h>` dependency) to run unmodified PyPI `fastapi`/`pydantic`/`uvicorn` while automatically JIT-compiling eligible functions straight to native ARM64 (`--py-jit-threshold`, `--py-jit-all`, `--py-jit-stats`, with default-arg/kwarg wrapper binding).
+- **Hybrid `pyhost` + Auto-JIT (`--py-hybrid`)**: `dlopen()`s `libpython` via Stable ABI (`abi3`, zero compile-time `<Python.h>` dependency) to run unmodified PyPI `fastapi`/`pydantic`/`uvicorn` while automatically JIT-compiling eligible functions straight to native ARM64 via a zero-`ctypes` **`METH_FASTCALL` C trampoline** (runtime `ob_type` self-check, automatic `ctypes` fallback, arity `0..6` `int`/`float`/mixed signatures, loop + self-recursion cost gate, zero-fallback `global_ref`/`posonlyargs`/`container_ret` checks, `--py-jit-threshold`, `--py-jit-all`, `--py-jit-stats`).
 - **Execution Modes**: in-process JIT (`./cfabric file.py`), standalone native executables (`./cfabric -o app file.py`, linking only referenced CORE groups via `cf_rt_core_symbols_groups_text()`), **and** hybrid `--py-hybrid` mode.
 
 ## `cfpkg` Workflow
@@ -108,7 +108,12 @@ Measured on Apple Silicon (ARM64) with real PyPI `fastapi 0.168.3` + `pydantic 2
 | `/compute/prime_count/10000` | 164 | 1,154 | **`2,306`** | **`14.0×`** | **`0.425ms`** | 6.40ms |
 
 - At concurrency `C=8` on `Hybrid+FastAPI`, `/compute/collatz_max/2000` reached **`2,584 RPS` vs `90 RPS`** (**`28.65×`** higher throughput, **`4.93 ms` vs `103.95 ms`** p99 latency).
-- On `--py-jit-all` across all `1,385` functions in `app.py` + `fastapi` + `starlette` + `pydantic` + `httpx` + stdlib, **100%** of `app.py` compute functions compiled to ARM64; default-arg wrapper binding cut `varargs_or_kwargs` skips from `537` → `312`.
+- On `--py-jit-all` across all `1,385` functions in `app.py` + `fastapi` + `starlette` + `pydantic` + `httpx` + stdlib: **`eligible=4 compiled=4 fallback=0 compile_total=0.583ms`** (**100%** of `app.py` compute functions compiled to ARM64; zero wasted fallbacks).
+- **Zero-`ctypes` `METH_FASTCALL` micro-benchmarks** (CPython 3.15, ARM64):
+  - `lerp(1.5, 5.5, 0.25)` × 200k: **`10.745 ms` (`53.7 ns/call`)** vs `11.654 ms` CPython (**1.08× faster**, **19.1×** vs old `ctypes`)
+  - `dist2(3.0, 4.0)` × 200k: **`11.456 ms` (`57.3 ns/call`)** vs `16.405 ms` CPython (**1.43× faster**, **14.8×** vs old `ctypes`)
+  - `harmonic(200_000)` × 20 (`float64` ABI): **`4.675 ms`** vs `153.640 ms` CPython (**32.9× faster**)
+  - FastAPI `collatz_len(1..20000)`: **`4.60 ms`** (**3.68×** vs old `ctypes` `16.95 ms`)
 
 ## Performance Matrix vs CPython & Numba
 
