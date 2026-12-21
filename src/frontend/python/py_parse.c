@@ -232,11 +232,19 @@ static PyExpr *parse_postfix(Parser *p) {
             call->a = e;
             size_t cap = 0;
             while (peek(p)->kind != PY_TOK_RPAREN && peek(p)->kind != PY_TOK_EOF) {
+                char *kw = NULL;
+                if (peek(p)->kind == PY_TOK_IDENT && peek_at(p, 1)->kind == PY_TOK_EQ) {
+                    PyToken *kt = advance(p);
+                    advance(p);
+                    kw = dup_str(kt->text, kt->len);
+                }
                 PyExpr *arg = parse_expr(p);
                 if (call->arg_count == cap) {
                     cap = cap ? cap * 2 : 4;
                     call->args = (PyExpr **)realloc(call->args, cap * sizeof(*call->args));
+                    call->arg_names = (char **)realloc(call->arg_names, cap * sizeof(*call->arg_names));
                 }
+                call->arg_names[call->arg_count] = kw;
                 call->args[call->arg_count++] = arg;
                 if (!match(p, PY_TOK_COMMA)) break;
             }
@@ -545,7 +553,8 @@ static void ensure_module_loaded(Parser *p, const char *mod_name) {
     if (!strcmp(mod_name, "math") || !strcmp(mod_name, "sys") ||
         !strcmp(mod_name, "time") || !strcmp(mod_name, "random") ||
         !strcmp(mod_name, "os") || !strcmp(mod_name, "string") ||
-        !strcmp(mod_name, "hashlib") || !strcmp(mod_name, "binascii"))
+        !strcmp(mod_name, "hashlib") || !strcmp(mod_name, "binascii") ||
+        !strcmp(mod_name, "re") || !strcmp(mod_name, "json"))
         return; /* built-in direct-IR stdlib module */
     if (find_loaded_mod(p->prog, mod_name)) return;
     const char *src_path = NULL;
@@ -642,6 +651,18 @@ static PyStmt *parse_stmt(Parser *p) {
         if (peek(p)->kind != PY_TOK_NEWLINE && peek(p)->kind != PY_TOK_EOF)
             s->expr = parse_expr(p);
         match(p, PY_TOK_NEWLINE);
+        return s;
+    }
+    if (t->kind == PY_TOK_KW_WITH) {
+        advance(p);
+        PyStmt *s = new_stmt(PY_STMT_WITH, t->line, t->col);
+        s->expr = parse_expr(p);
+        if (match(p, PY_TOK_KW_AS)) {
+            PyToken *an = expect(p, PY_TOK_IDENT, "context manager variable");
+            s->name = dup_str(an->text, an->len);
+        }
+        expect(p, PY_TOK_COLON, "':'");
+        parse_suite(p, &s->else_body, &s->else_count);
         return s;
     }
     if (t->kind == PY_TOK_KW_TRY) {

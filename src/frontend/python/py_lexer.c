@@ -35,6 +35,7 @@ static PyTokKind lookup_kw(const char *s, size_t n) {
         if (!memcmp(s, "True", 4)) return PY_TOK_KW_TRUE;
         if (!memcmp(s, "None", 4)) return PY_TOK_KW_NONE;
         if (!memcmp(s, "from", 4)) return PY_TOK_KW_FROM;
+        if (!memcmp(s, "with", 4)) return PY_TOK_KW_WITH;
     } else if (n == 5) {
         if (!memcmp(s, "while", 5)) return PY_TOK_KW_WHILE;
         if (!memcmp(s, "break", 5)) return PY_TOK_KW_BREAK;

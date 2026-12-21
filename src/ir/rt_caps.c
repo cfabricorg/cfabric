@@ -288,6 +288,33 @@ static const char s_hash_core_unit[] =
 #include "hash_core_unit.inc"
 ;
 
+static const char s_re_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n";
+
+static const char s_re_core_unit[] =
+#include "re_core_unit.inc"
+;
+
+static const char s_json_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
+    "typedef unsigned long size_t;\n"
+    "#endif\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void *malloc(size_t);\n"
+    "void abort(void);\n";
+
+static const char s_json_core_unit[] =
+#include "json_core_unit.inc"
+;
+
 static const char s_wren_aux_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
@@ -3376,6 +3403,36 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary = "Crypto/codec: SHA-256 hex digest (CORE)", .verilog_ok = false,
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_HASH,
     },
+    [CF_RT_CAP_RE_MATCH] = {
+        .name = "cfrt_re_match", .ret_base = TY_U64,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "Regex: anchored match at start (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_RE, .source = s_re_core_unit,
+    },
+    [CF_RT_CAP_RE_SEARCH] = {
+        .name = "cfrt_re_search", .ret_base = TY_I64,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "Regex: search returning offset or -1 (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_RE,
+    },
+    [CF_RT_CAP_JSON_QUOTE] = {
+        .name = "cfrt_json_quote", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "JSON: quote/escape string (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_JSON, .source = s_json_core_unit,
+    },
+    [CF_RT_CAP_JSON_GET_STR] = {
+        .name = "cfrt_json_get_str", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "JSON: extract string field by key (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_JSON,
+    },
+    [CF_RT_CAP_JSON_GET_I64] = {
+        .name = "cfrt_json_get_i64", .ret_base = TY_I64,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "JSON: extract int64 field by key (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_JSON,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -3397,6 +3454,8 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_STROPS] = s_strops_core_prelude,
     [CF_RT_GROUP_RNG] = s_rng_core_prelude,
     [CF_RT_GROUP_HASH] = s_hash_core_prelude,
+    [CF_RT_GROUP_RE] = s_re_core_prelude,
+    [CF_RT_GROUP_JSON] = s_json_core_prelude,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

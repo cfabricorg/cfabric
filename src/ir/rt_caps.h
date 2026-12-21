@@ -231,6 +231,11 @@ typedef enum {
     CF_RT_CAP_RNG_UNIFORM01,
     CF_RT_CAP_HEX_ENCODE,    /* reusable hex & SHA-256 */
     CF_RT_CAP_SHA256_HEX,
+    CF_RT_CAP_RE_MATCH,      /* reusable compact regex matcher */
+    CF_RT_CAP_RE_SEARCH,
+    CF_RT_CAP_JSON_QUOTE,    /* reusable JSON helpers */
+    CF_RT_CAP_JSON_GET_STR,
+    CF_RT_CAP_JSON_GET_I64,
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -273,8 +278,8 @@ enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
        CF_RT_GROUP_STR = 6, CF_RT_GROUP_IC = 7, CF_RT_GROUP_WREN = 8,
        CF_RT_GROUP_EXC = 9, CF_RT_GROUP_VEC = 10, CF_RT_GROUP_INTERN = 11,
        CF_RT_GROUP_OBJ = 12, CF_RT_GROUP_STROPS = 13, CF_RT_GROUP_RNG = 14,
-       CF_RT_GROUP_HASH = 15,
-       CF_RT_GROUP_COUNT = 16 };
+       CF_RT_GROUP_HASH = 15, CF_RT_GROUP_RE = 16, CF_RT_GROUP_JSON = 17,
+       CF_RT_GROUP_COUNT = 18 };
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name
  * unless the runtime already owns the symbol (the TypeScript runtime's helpers

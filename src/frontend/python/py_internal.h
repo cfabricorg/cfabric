@@ -85,6 +85,7 @@ typedef enum {
     PY_TOK_KW_EXCEPT,
     PY_TOK_KW_FINALLY,
     PY_TOK_KW_RAISE,
+    PY_TOK_KW_WITH,
     PY_TOK_AT
 } PyTokKind;
 
@@ -147,6 +148,7 @@ struct PyExpr {
     PyExpr *b;
     PyExpr *c;
     PyExpr **args;
+    char **arg_names;   /* optional keyword arg names for PY_EXPR_CALL */
     size_t arg_count;
     char **params;      /* for PY_EXPR_LAMBDA */
     size_t param_count;
@@ -173,6 +175,7 @@ typedef enum {
     PY_STMT_CLASS,
     PY_STMT_TRY,
     PY_STMT_RAISE,
+    PY_STMT_WITH,
     PY_STMT_NONLOCAL,
     PY_STMT_GLOBAL,
     PY_STMT_IMPORT,

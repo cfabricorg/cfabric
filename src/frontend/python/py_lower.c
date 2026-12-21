@@ -1480,13 +1480,26 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             }
             for (size_t i = 0; i < target->arity; i++) {
                 uint16_t av;
-                if (i < e->arg_count)
-                    av = lower_expr(l, e->args[i]).wire;
-                else if (target->def->defaults && target->def->defaults[i])
-                    av = lower_expr(l, target->def->defaults[i]).wire;
-                else
-                    cf_micro_diag_error_at(e->line, e->col, "python: '%s' expects %zu args, got %zu",
-                                           target->name, target->arity, e->arg_count);
+                bool found_kw = false;
+                if (e->arg_names && target->def && target->def->params) {
+                    const char *pname = target->def->params[i];
+                    for (size_t ai = 0; ai < e->arg_count; ai++) {
+                        if (e->arg_names[ai] && !strcmp(e->arg_names[ai], pname)) {
+                            av = lower_expr(l, e->args[ai]).wire;
+                            found_kw = true;
+                            break;
+                        }
+                    }
+                }
+                if (!found_kw) {
+                    if (i < e->arg_count && (!e->arg_names || !e->arg_names[i]))
+                        av = lower_expr(l, e->args[i]).wire;
+                    else if (target->def && target->def->defaults && target->def->defaults[i])
+                        av = lower_expr(l, target->def->defaults[i]).wire;
+                    else
+                        cf_micro_diag_error_at(e->line, e->col, "python: '%s' expects %zu args, got %zu",
+                                               target->name, target->arity, e->arg_count);
+                }
                 uint16_t arg = emit_node(OP_ARG, 0, (uint8_t)i, av, WIRE_NONE, WIRE_NONE, 8);
                 g_cf.nodes[arg].next = UINT16_MAX;
             }
@@ -1501,6 +1514,35 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             is_mod_alias_for(l->mod, e->a->a->name, "math")) {
             PyVal mout;
             if (lower_math_fn(l, e->a->name, e, &mout)) return mout;
+        }
+        /* re.match / re.search */
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
+            is_mod_alias_for(l->mod, e->a->a->name, "re") && e->arg_count == 2) {
+            if (!strcmp(e->a->name, "match"))
+                return (PyVal){call_ext_2(l, "cfrt_re_match",
+                                          lower_expr(l, e->args[0]).wire,
+                                          lower_expr(l, e->args[1]).wire), PYV_BOOL};
+            if (!strcmp(e->a->name, "search"))
+                return (PyVal){call_ext_2(l, "cfrt_re_search",
+                                          lower_expr(l, e->args[0]).wire,
+                                          lower_expr(l, e->args[1]).wire), PYV_INT};
+        }
+        /* json.dumps / json.get_str / json.get_i64 */
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
+            is_mod_alias_for(l->mod, e->a->a->name, "json")) {
+            if (!strcmp(e->a->name, "dumps") && e->arg_count == 1) {
+                PyVal v = lower_expr(l, e->args[0]);
+                if (v.kind == PYV_STR) return (PyVal){call_ext_1(l, "cfrt_json_quote", v.wire), PYV_STR};
+                return (PyVal){call_ext_1(l, "cfrt_so_from_i64", v.wire), PYV_STR};
+            }
+            if (!strcmp(e->a->name, "get_str") && e->arg_count == 2)
+                return (PyVal){call_ext_2(l, "cfrt_json_get_str",
+                                          lower_expr(l, e->args[0]).wire,
+                                          lower_expr(l, e->args[1]).wire), PYV_STR};
+            if (!strcmp(e->a->name, "get_i64") && e->arg_count == 2)
+                return (PyVal){call_ext_2(l, "cfrt_json_get_i64",
+                                          lower_expr(l, e->args[0]).wire,
+                                          lower_expr(l, e->args[1]).wire), PYV_INT};
         }
         /* hashlib.sha256_hex(s) / binascii.hexlify(s) */
         if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
@@ -1776,6 +1818,36 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
             uint16_t fb = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)l->gen_fiber_slot);
             store_slot_i64(st, 8, val);
             (void)call_ext_1(l, "cfrt_fiber_yield", fb);
+        }
+        return;
+    }
+    case PY_STMT_WITH: {
+        PyVal ctx = lower_expr(l, s->expr);
+        unsigned cs = new_slot(l->core);
+        emit_node(OP_FFLOP_WR, 0, 0, ctx.wire, WIRE_NONE, WIRE_NONE, (int32_t)cs);
+        if (s->name) {
+            PyLocal *loc = get_or_add_local(l, s->name, ctx.kind);
+            if (ctx.kind == PYV_OBJ) {
+                uint16_t enter_fn = call_ext_2(l, "cfrt_obj_get_attr", ctx.wire, emit_str_addr("__enter__", 9));
+                uint16_t a0[1] = {ctx.wire};
+                uint16_t ev = call_ind(l, enter_fn, 1, a0);
+                write_local_val(l, loc, ev);
+            } else {
+                write_local_val(l, loc, ctx.wire);
+            }
+        } else if (ctx.kind == PYV_OBJ) {
+            uint16_t enter_fn = call_ext_2(l, "cfrt_obj_get_attr", ctx.wire, emit_str_addr("__enter__", 9));
+            uint16_t a0[1] = {ctx.wire};
+            (void)call_ind(l, enter_fn, 1, a0);
+        }
+        lower_stmts(l, s->else_body, s->else_count);
+        uint16_t cw = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cs);
+        if (ctx.kind == PYV_FILE) {
+            (void)call_ext_1(l, "fclose", cw);
+        } else if (ctx.kind == PYV_OBJ) {
+            uint16_t exit_fn = call_ext_2(l, "cfrt_obj_get_attr", cw, emit_str_addr("__exit__", 8));
+            uint16_t a0[1] = {cw};
+            (void)call_ind(l, exit_fn, 1, a0);
         }
         return;
     }
