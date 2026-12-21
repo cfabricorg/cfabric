@@ -7405,6 +7405,16 @@ static VValue interface_payload(VParser *p, VValue value, VType target, int at) 
     return cast;
 }
 
+static VValue narrowed_record_storage(VParser *p, VValue value, int at) {
+    if (!sum_type(value.type) && !sum_type(single_pointer_target(value.type))) return value;
+    VValue payload = narrow_variant_value(p, value, at);
+    if (!record_type(payload.type) || payload.type == value.type) return value;
+    payload.addressable_record = value.addressable_record;
+    payload.stable_record = value.stable_record;
+    payload.writable = value.writable;
+    return payload;
+}
+
 static VValue variant_cast(VParser *p, VValue value, VToken op) {
     CfStr spelling = token(p).text;
     VType target = parse_type(p);
@@ -7881,7 +7891,7 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, int at) {
     while (kind(p) == '.' || (indexed_fields && kind(p) == '[')) {
         if (path.field.type) path.base = load_field(p, path.base, &path.field);
         path.field = (VField){0};
-        path.base = narrow_option_member(p, path.base);
+        path.base = narrowed_record_storage(p, narrow_option_member(p, path.base), at);
         VType target = accessible_pointer_target(p, path.base.type, at);
         if (target) {
             guard_or_panic(p, path.base.wire, "cannot dereference a nil reference");
@@ -8092,6 +8102,7 @@ static VValue variable_address(VParser *p, int at) {
             return field_address(p, false, at);
         }
         VValue value = local_value(p, local);
+        value = narrowed_record_storage(p, value, at);
         if (indexed_pointer_target(value.type) && take(p, '[')) return scalar_pointer_index(p, value, at);
         bool indexed = kind(p) == '[';
         VType array = array_pointer_target(value.type);
@@ -11134,6 +11145,7 @@ static bool parenthesized_index_update(VParser *p, bool lower) {
 }
 
 static VField mutable_field(VParser *p, VValue *base, VToken member) {
+    *base = narrowed_record_storage(p, *base, member.line);
     VType target = accessible_pointer_target(p, base->type, member.line);
     if (record_type(target)) {
         guard_or_panic(p, base->wire, "cannot dereference a nil struct reference");

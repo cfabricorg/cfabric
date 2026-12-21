@@ -2701,6 +2701,13 @@ mut:
 }
 fn (i Item) name() string { return 'item${i.n}' }
 type Choice = Item | string
+fn update_choice(mut choice Choice) &Item {
+    if choice is Item {
+        choice.n = 11
+        return &choice
+    }
+    panic("missing item")
+}
 fn maybe(items ?[]Item) ?[]Named { return items }
 fn change(mut needle Item, items []Named) []Named {
     needle.n = 9
@@ -2717,6 +2724,9 @@ fn grow(mut a []i64) i64 {
     return 42
 }
 fn main() {
+    mut selected := Choice(Item{3})
+    current := update_choice(mut selected)
+    assert current.n == 11 && (selected as Item).n == 11
     mut a := []i64{cap: 1}
     mut receiver := Item{1}
     alias := receiver.identity()
