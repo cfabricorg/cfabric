@@ -3147,6 +3147,7 @@ fn main() {
 def test_callback_parameter_compatibility():
     run(CFABRIC, "--lang=v", "-e", """
 type Transform = fn (string) string
+type MaybeTransform = Transform | int
 fn wrap(cb fn (Transform) string) string { return cb(identity) }
 fn identity(x string) string { return x }
 fn apply(cb fn (string) string) string { return cb('ok') }
@@ -3157,6 +3158,12 @@ struct Holder {
 fn ready(h &Holder) bool { return h.cb != none }
 fn main() {
     assert wrap(apply) == 'ok'
+    variant := MaybeTransform(Transform(identity))
+    if variant is Transform {
+        assert variant('ok') == 'ok'
+    } else { panic('missing callback') }
+    maybe := ?Transform(identity)
+    if maybe != none { assert maybe('ok') == 'ok' }
     h := Holder{cb: ready, numbers: [42]}
     if h.cb != none && h.numbers != none {
         assert h.cb(&h)

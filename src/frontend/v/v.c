@@ -1097,6 +1097,7 @@ static VValue foreign_callback_value(VParser *p, VValue value);
 static VValue borrow_array_view(VParser *p, VType type, VValue array);
 static VValue retain_record_storage(VParser *p, VValue value, int at);
 static VValue narrow_option_member(VParser *p, VValue value);
+static VValue narrow_variant_value(VParser *p, VValue value, int at);
 
 static bool translated_file(const VParser *p) {
     return p->program->files[p->file].translated;
@@ -5924,6 +5925,8 @@ static VValue parse_function_args(VParser *p, int id, const VValue *receiver) {
 }
 
 static VValue parse_callback_args(VParser *p, VValue callable, int at) {
+    if (!callback_type(callable.type))
+        callable = narrow_variant_value(p, narrow_option_member(p, callable), at);
     if (!callback_type(callable.type)) cf_die(at, "V: value is not a function");
     /* Parsing a nested function literal in an argument may grow the type table. */
     VCallback signature = *callback_of(callable.type);
@@ -8279,7 +8282,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 cf_die(at, "V: type arguments do not match callback '%s'", type_name(value.type));
         }
         if (take(p, '(')) {
-            value = parse_callback_args(p, narrow_option_member(p, value), at);
+            value = parse_callback_args(p, value, at);
             continue;
         }
         bool gated = take(p, '#');
