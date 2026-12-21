@@ -1726,7 +1726,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             break;
         }
         const RsFn *fn = find_fn(ctx->mod, e->u.call.name, e->u.call.name_len);
-        if (!fn && e->u.call.name_len > 0) {
+        if (!fn && e->u.call.name_len > 0 &&
+            !find_sym(ctx, e->u.call.name, e->u.call.name_len)) {
             for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
                 const RsFn *cf = &ctx->mod->fns[fi];
                 if (cf->name_len <= e->u.call.name_len + 2) continue;

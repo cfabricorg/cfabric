@@ -1660,6 +1660,28 @@ def test_closure_captures_if_let_binding():
     """, expect_out="42")
 
 
+def test_nested_generic_fn_in_generic_impl_method():
+    run_rs("""
+        struct S { x: Option<i32> }
+        impl S {
+            fn f(&self) -> i32 {
+                fn unwrap_option<T>(value: Option<T>) -> T {
+                    match value {
+                        None => 0,
+                        Some(value) => value,
+                    }
+                }
+                unwrap_option(self.x)
+            }
+        }
+        fn main() -> i32 {
+            let s = S { x: Some(42) };
+            println!("{}", s.f());
+            0
+        }
+    """, expect_out="42")
+
+
 def test_nested_fn_same_name_distinct_arities():
     run_rs("""
         fn a() -> i32 {
@@ -4077,6 +4099,7 @@ def main():
     test_match_binding_preserves_mutable_reference()
     test_closure_captures_if_let_binding()
     test_nested_fn_same_name_distinct_arities()
+    test_nested_generic_fn_in_generic_impl_method()
     test_local_import_struct_constructors()
     test_box_field_autoderef()
     test_let_struct_pattern_mut_shorthand()

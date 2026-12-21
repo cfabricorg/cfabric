@@ -237,10 +237,167 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
     case RS_EXPR_STRUCT_LIT:
         if (out_sid) *out_sid = e->u.struct_lit.struct_id;
         return RS_TY_STRUCT;
-    default:
-        return rs_type_unknown(ctx->mod, e->span, RS_SHIM_PARSER_GENERIC_UNKNOWN,
-                               "generic argument type not inferred");
+    case RS_EXPR_FIELD: {
+        int bsid = -1;
+        RsTypeKind bty = infer_arg_type(ctx, e->u.field.base, &bsid);
+        if (bty == RS_TY_PTR && bsid >= 0 && (size_t)bsid < ctx->mod->ptr_count) {
+            bty = ctx->mod->ptrs[bsid].elem_type;
+            bsid = ctx->mod->ptrs[bsid].elem_struct_id;
+        }
+        if (bty == RS_TY_STRUCT && bsid >= 0 &&
+            (size_t)bsid < ctx->mod->struct_count) {
+            const RsStructDef *sd = &ctx->mod->structs[bsid];
+            for (size_t i = 0; i < sd->field_count; i++) {
+                if (sd->fields[i].name_len == e->u.field.name_len &&
+                    memcmp(sd->fields[i].name, e->u.field.name,
+                           e->u.field.name_len) == 0) {
+                    if (out_sid) *out_sid = sd->fields[i].struct_id;
+                    return sd->fields[i].type;
+                }
+            }
+        }
+        break;
     }
+    case RS_EXPR_METHOD_CALL: {
+        int rsid = -1;
+        RsTypeKind rty = infer_arg_type(ctx, e->u.method_call.receiver, &rsid);
+        if (rty == RS_TY_PTR && rsid >= 0 && (size_t)rsid < ctx->mod->ptr_count) {
+            rty = ctx->mod->ptrs[rsid].elem_type;
+            rsid = ctx->mod->ptrs[rsid].elem_struct_id;
+        }
+        const char *mn = e->u.method_call.name;
+        size_t ml = e->u.method_call.name_len;
+        if (rty == RS_TY_ENUM && rsid >= 0 &&
+            (size_t)rsid < ctx->mod->enum_count &&
+            ((ml == 4 && memcmp(mn, "take", 4) == 0) ||
+             (ml == 5 && memcmp(mn, "clone", 5) == 0) ||
+             (ml == 6 && memcmp(mn, "as_ref", 6) == 0) ||
+             (ml == 6 && memcmp(mn, "as_mut", 6) == 0))) {
+            if (out_sid) *out_sid = rsid;
+            return rty;
+        }
+        if ((rty == RS_TY_STRUCT || rty == RS_TY_ENUM) && rsid >= 0 &&
+            ml == 5 && memcmp(mn, "clone", 5) == 0) {
+            if (out_sid) *out_sid = rsid;
+            return rty;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    return rs_type_unknown(ctx->mod, e->span, RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                           "generic argument type not inferred");
+}
+
+static void mono_subst_nested_type(RsModule *mod, RsTypeKind *ty, int *sid,
+                                   const RsTypeKind *tp_types,
+                                   const int *tp_sids, size_t tp_count,
+                                   RsSpan span) {
+    if (!ty || tp_count != 1) return;
+    if (*ty == RS_TY_INFER) {
+        *ty = tp_types[0];
+        *sid = tp_sids[0];
+        return;
+    }
+    if (*ty == RS_TY_ENUM && *sid >= 0 && (size_t)*sid < mod->enum_count) {
+        RsEnumDef ed = mod->enums[*sid];
+        if (ed.is_instance && ed.template_eid >= 0 &&
+            ed.template_arg_count >= 1 &&
+            rs_type_is_unresolved(ed.template_args[0])) {
+            int nid = rs_intern_generic_enum1(mod, ed.template_eid,
+                                              tp_types[0], tp_sids[0], span);
+            if (nid >= 0) *sid = nid;
+        }
+        return;
+    }
+    if (*ty == RS_TY_STRUCT && *sid >= 0 && (size_t)*sid < mod->struct_count) {
+        RsStructDef sd = mod->structs[*sid];
+        if (sd.is_instance && sd.template_sid >= 0 &&
+            sd.template_arg_count >= 1 &&
+            rs_type_is_unresolved(sd.template_args[0])) {
+            int nid = rs_intern_generic_struct1(mod, sd.template_sid,
+                                                tp_types[0], tp_sids[0], span);
+            if (nid >= 0) *sid = nid;
+        }
+        return;
+    }
+    if (*ty == RS_TY_PTR && *sid >= 0 && (size_t)*sid < mod->ptr_count) {
+        RsPtrDef pd = mod->ptrs[*sid];
+        if (rs_type_is_unresolved(pd.elem_type)) {
+            int nid = rs_intern_ptr(mod, tp_types[0], tp_sids[0], pd.is_mut);
+            if (nid >= 0) *sid = nid;
+        }
+        return;
+    }
+    if (*ty == RS_TY_SLICE && *sid >= 0 && (size_t)*sid < mod->slice_count) {
+        RsSliceDef sl = mod->slices[*sid];
+        if (rs_type_is_unresolved(sl.elem_type)) {
+            int nid = rs_intern_slice(mod, tp_types[0], tp_sids[0], sl.is_mut);
+            if (nid >= 0) *sid = nid;
+        }
+        return;
+    }
+}
+
+static bool mono_infer_nested_param(RsModule *mod, const RsParam *pm,
+                                    RsTypeKind arg_ty, int arg_sid,
+                                    RsTypeKind *tp_types, int *tp_sids,
+                                    size_t tp_count) {
+    if (tp_count != 1 || !pm) return false;
+    if (pm->type == RS_TY_ENUM && pm->struct_id >= 0 &&
+        (size_t)pm->struct_id < mod->enum_count) {
+        const RsEnumDef *ped = &mod->enums[pm->struct_id];
+        if (ped->is_instance && ped->template_eid >= 0 &&
+            ped->template_arg_count >= 1 &&
+            rs_type_is_unresolved(ped->template_args[0]) &&
+            arg_ty == RS_TY_ENUM && arg_sid >= 0 &&
+            (size_t)arg_sid < mod->enum_count) {
+            const RsEnumDef *aed = &mod->enums[arg_sid];
+            if (aed->is_instance && aed->template_eid == ped->template_eid &&
+                aed->template_arg_count >= 1) {
+                tp_types[0] = aed->template_args[0];
+                tp_sids[0] = aed->template_arg_sids[0];
+                return true;
+            }
+        }
+    }
+    if (pm->type == RS_TY_STRUCT && pm->struct_id >= 0 &&
+        (size_t)pm->struct_id < mod->struct_count) {
+        const RsStructDef *psd = &mod->structs[pm->struct_id];
+        if (psd->is_instance && psd->template_sid >= 0 &&
+            psd->template_arg_count >= 1 &&
+            rs_type_is_unresolved(psd->template_args[0]) &&
+            arg_ty == RS_TY_STRUCT && arg_sid >= 0 &&
+            (size_t)arg_sid < mod->struct_count) {
+            const RsStructDef *asd = &mod->structs[arg_sid];
+            if (asd->is_instance && asd->template_sid == psd->template_sid &&
+                asd->template_arg_count >= 1) {
+                tp_types[0] = asd->template_args[0];
+                tp_sids[0] = asd->template_arg_sids[0];
+                return true;
+            }
+        }
+    }
+    if (pm->type == RS_TY_PTR && pm->struct_id >= 0 &&
+        (size_t)pm->struct_id < mod->ptr_count &&
+        rs_type_is_unresolved(mod->ptrs[pm->struct_id].elem_type) &&
+        arg_ty == RS_TY_PTR && arg_sid >= 0 &&
+        (size_t)arg_sid < mod->ptr_count) {
+        tp_types[0] = mod->ptrs[arg_sid].elem_type;
+        tp_sids[0] = mod->ptrs[arg_sid].elem_struct_id;
+        return true;
+    }
+    if (pm->type == RS_TY_SLICE && pm->struct_id >= 0 &&
+        (size_t)pm->struct_id < mod->slice_count &&
+        rs_type_is_unresolved(mod->slices[pm->struct_id].elem_type) &&
+        arg_ty == RS_TY_SLICE && arg_sid >= 0 &&
+        (size_t)arg_sid < mod->slice_count) {
+        tp_types[0] = mod->slices[arg_sid].elem_type;
+        tp_sids[0] = mod->slices[arg_sid].elem_struct_id;
+        return true;
+    }
+    return false;
 }
 
 static int find_fn_idx(const RsModule *mod, const char *name, size_t len) {
@@ -390,6 +547,9 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
                     }
                 }
             }
+            mono_subst_nested_type(mod, &inst.params[i].type,
+                                   &inst.params[i].struct_id, tp_types,
+                                   tp_sids, tpl->type_param_count, tpl->span);
         }
     }
     inst.ret_type = tpl->ret_type;
@@ -405,6 +565,8 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
             }
         }
     }
+    mono_subst_nested_type(mod, &inst.ret_type, &inst.ret_struct_id,
+                           tp_types, tp_sids, tpl->type_param_count, tpl->span);
     clone_block(&mod->arena, &tpl->body, &inst.body);
 
     if (mod->fn_count == mod->fn_cap) {
@@ -755,7 +917,16 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
             size_t fn_lens[16] = {0};
             bool has_fn_target = false;
             for (size_t i = 0; i < tpl->param_count; i++) {
-                if (!tpl->params[i].type_param) continue;
+                if (!tpl->params[i].type_param) {
+                    if (i < e->u.call.args.count) {
+                        int nsid = -1;
+                        RsTypeKind nty = infer_arg_type(ctx, e->u.call.args.items[i], &nsid);
+                        mono_infer_nested_param(ctx->mod, &tpl->params[i], nty,
+                                                nsid, tp_types, tp_sids,
+                                                tpl->type_param_count);
+                    }
+                    continue;
+                }
                 RsExpr *arg = e->u.call.args.items[i];
                 if (i < 16 && arg->kind == RS_EXPR_VAR) {
                     int tidx = find_fn_idx(ctx->mod, arg->u.var.name, arg->u.var.len);
@@ -1014,7 +1185,16 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 }
                 for (size_t i = 0; i < e->u.method_call.args.count; i++) {
                     RsParam *pm = &tpl->params[i + 1];
-                    if (!pm->type_param) continue;
+                    if (!pm->type_param) {
+                        int nsid = -1;
+                        RsTypeKind nty = infer_arg_type(ctx,
+                                                        e->u.method_call.args.items[i],
+                                                        &nsid);
+                        mono_infer_nested_param(ctx->mod, pm, nty, nsid,
+                                                tp_types, tp_sids,
+                                                tpl->type_param_count);
+                        continue;
+                    }
                     RsExpr *arg = e->u.method_call.args.items[i];
                     if (i + 1 < 16 && arg->kind == RS_EXPR_VAR) {
                         int tidx = find_fn_idx(ctx->mod, arg->u.var.name, arg->u.var.len);

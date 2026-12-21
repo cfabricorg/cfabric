@@ -561,6 +561,19 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
     return idx;
 }
 
+int rs_intern_generic_enum1(RsModule *mod, int tpl_eid, RsTypeKind arg,
+                            int arg_sid, RsSpan span) {
+    if (tpl_eid < 0 || (size_t)tpl_eid >= mod->enum_count ||
+        mod->enums[tpl_eid].type_param_count != 1)
+        return -1;
+    for (size_t i = 0; i < 4; i++) {
+        s_last_arg_arr_lens[i] = 0;
+        s_last_arg_elem_types[i] = RS_TY_INFER;
+        s_last_arg_elem_sids[i] = -1;
+    }
+    return instantiate_generic_enum(mod, tpl_eid, &arg, &arg_sid, 1, span);
+}
+
 static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
                                   RsTypeKind *out_elem_type, int *out_elem_sid,
                                   size_t *out_arr_len) {
@@ -9745,13 +9758,16 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         }
     }
 
-    if (tp_count > 0 && prefix && prefix_len > 0)
+    bool is_nested_fn_prefix =
+        prefix && prefix_len >= 7 && memcmp(prefix, "_rs_nf_", 7) == 0;
+    if (tp_count > 0 && prefix && prefix_len > 0 && !is_nested_fn_prefix)
         rs_record_generic_method(p->mod, prefix, prefix_len,
                                  name.text, name.text_len);
     bool is_retain_mut = (tp_count > 0 && prefix && prefix_len > 0 && s_active_subst &&
                           name.text_len == 10 && memcmp(name.text, "retain_mut", 10) == 0 &&
                           param_count == 2);
     if (tp_count > 0 && prefix && prefix_len > 0 && s_active_subst &&
+        !is_nested_fn_prefix &&
         !(name.text_len == 11 && memcmp(name.text, "resize_with", 11) == 0) &&
         !is_retain_mut) {
         skip_parser_braces(p);
