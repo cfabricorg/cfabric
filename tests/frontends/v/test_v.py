@@ -3870,6 +3870,10 @@ mut:
     name string
 }
 
+type WordAlias = string
+type BothWords = WordAlias | string
+type NestedValues = int | []NestedValues
+type NullableName = string | charptr
 type Choice = string | int | i32
 type Sequence = int | []int
 fn fill(mut seq Sequence) {
@@ -3926,6 +3930,12 @@ fn classify[T](value T) string {
 
 fn main() {
     assert Choice{} == Choice('')
+    assert Choice(WordAlias('x')) is WordAlias
+    assert BothWords('x') !is WordAlias
+    assert BothWords(WordAlias('x')) !is string
+    assert NullableName(unsafe { nil }) is charptr
+    nested := NestedValues([1, 2])
+    assert (nested as []NestedValues)[1] == NestedValues(2)
     assert Sequence{} == Sequence(0)
     mut opts := Options{}
     types := inspect(mut opts)

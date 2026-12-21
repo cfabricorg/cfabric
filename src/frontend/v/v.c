@@ -1817,6 +1817,14 @@ static int sum_variant_index(const VRecord *sum, VType type, CfStr spelling) {
         if (spelling.len && cf_str_eq(sum->fields[i].name, spelling)) return i;
         if (match < 0 || cf_str_eq(sum->fields[i].name, canonical)) match = i;
     }
+    if (match >= 0) return match;
+    /* An explicit alias variant has its own tag. Only fall back when
+     * the underlying type identifies a single variant. */
+    for (uint8_t i = 0; i < sum->field_count; i++) {
+        if (underlying(sum->fields[i].type) != underlying(type)) continue;
+        if (match >= 0) return -1;
+        match = i;
+    }
     return match;
 }
 
@@ -1830,6 +1838,22 @@ static VValue sum_value(VParser *p, VType type, VValue payload, int variant) {
 static VValue pack_sum(VParser *p, VType type, VValue payload, int at) {
     const VRecord *sum = record_of(type);
     int variant = sum_variant_index(sum, payload.type, payload.numeric_spelling);
+    if (variant < 0 && (payload.type == VT_NIL || array_type(payload.type))) {
+        for (uint32_t i = 0; i < sum->field_count; i++) {
+            VType candidate = sum->fields[i].type;
+            if (payload.type == VT_NIL) {
+                if (!c_pointer(candidate)) continue;
+            } else {
+                if (!array_type(candidate) || array_of(candidate).length) continue;
+                VType element = array_of(candidate).element;
+                if (!sum_type(element) ||
+                    sum_variant_index(record_of(element), array_of(payload.type).element, (CfStr){0}) < 0) continue;
+            }
+            if (variant >= 0) cf_die(at, "V: ambiguous variant of '%s', use an explicit cast", sum->name);
+            variant = (int)i;
+        }
+        if (variant >= 0) payload = coerce(p, sum->fields[variant].type, payload, at, false);
+    }
     if (variant < 0 && callback_type(payload.type) && !alias_type(payload.type)) {
         for (uint32_t i = 0; i < sum->field_count; i++) {
             if (underlying(sum->fields[i].type) != payload.type) continue;
@@ -7055,7 +7079,9 @@ static VValue variant_cast(VParser *p, VValue value, VToken op) {
     VValue matches = variant_test(p, value, target, spelling, op);
     if (sum_type(value.type)) {
         guard_or_panic(p, matches.wire, "sum type cast failed");
-        return load_field(p, value, &record_of(value.type)->fields[sum_type_index(value.type, target, spelling, op.line)]);
+        VValue payload = load_field(p, value, &record_of(value.type)->fields[sum_type_index(value.type, target, spelling, op.line)]);
+        payload.type = target;
+        return payload;
     }
     guard_or_panic(p, matches.wire, "interface cast failed");
     return interface_payload(p, value, target, op.line);
