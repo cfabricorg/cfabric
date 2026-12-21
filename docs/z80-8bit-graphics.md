@@ -96,6 +96,8 @@ mame cpc664 -flop1 build/cpc/mandel_cpc.dsk
 mame cpc464 -snapshot build/cpc/mandel_cpc.sna
 ```
 
+MAME needs the Amstrad system ROMs (`cpc464.zip` / `cpc664.zip`) in its rompath; they are not part of CFabric.
+
 ---
 
 ## 4. Game Boy (Sharp SM83 / LR35902) Mode (`--arch=gb` / `--arch=sm83`)
