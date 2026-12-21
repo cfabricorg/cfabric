@@ -228,6 +228,13 @@ static bool operator_method_name(int kind) {
     return arithmetic_method_name(kind) || kind == V_EQ || kind == '<';
 }
 
+static VToken index_method_name(VParser *p) {
+    VToken name = expect(p, '[', "'[' in index operator");
+    expect(p, ']', "']' in index operator");
+    name.text = take(p, '=') ? CF_STR_LIT("[]=") : CF_STR_LIT("[]");
+    return name;
+}
+
 static CfStr static_method_owner(VParser *p, bool has_receiver, VToken *name) {
     if (has_receiver || !take(p, '.')) return (CfStr){0};
     VToken owner = *name;
@@ -275,7 +282,8 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     }
     VToken name = token(p);
     bool operator = function.receiver && operator_method_name(name.kind);
-    if (operator) v_advance(&p->lex);
+    if (function.receiver && name.kind == '[') name = index_method_name(p);
+    else if (operator) v_advance(&p->lex);
     else if (function.receiver) name = expect_member_name(p, "a method name");
     else name = expect(p, V_NAME, "a function or method name");
     function.owner = static_method_owner(p, function.receiver != VT_VOID, &name);
@@ -316,6 +324,13 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     uint8_t num_params = native_parameter_count(result, count + sized_receiver + sized_result, name.line);
     if (attrs.conditional && result != VT_VOID)
         cf_die(name.line, "V: conditional functions cannot return values");
+    if (name.kind == '[') {
+        bool setter = name.text.len == 3;
+        if (count != (setter ? 3 : 2) || function.variadic || (result == VT_VOID) != setter ||
+            (setter && !parameter_bit(function.mutable_params, 0)) ||
+            parameter_bit(function.mutable_params, 1) || parameter_bit(function.mutable_params, 2))
+            cf_die(name.line, "V: invalid index operator signature");
+    }
     if (operator && (count != 2 || function.variadic || result == VT_VOID))
         cf_die(name.line, "V: a binary operator method requires one argument and a return value");
     if (operator && (name.kind == V_EQ || name.kind == '<') &&
@@ -558,7 +573,8 @@ static bool register_generic_function(VParser *p, bool public, VAttributes attrs
     bool has_receiver = take(p, '(');
     if (has_receiver) read_generic_receiver(p, &generic);
     VToken name = token(p);
-    if (has_receiver && operator_method_name(name.kind)) v_advance(&p->lex);
+    if (has_receiver && name.kind == '[') name = index_method_name(p);
+    else if (has_receiver && operator_method_name(name.kind)) v_advance(&p->lex);
     else if (has_receiver) name = expect_member_name(p, "a method name");
     else name = expect(p, V_NAME, "a function or method name");
     generic.owner = static_method_owner(p, has_receiver, &name);

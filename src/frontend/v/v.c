@@ -7325,7 +7325,31 @@ static VValue scalar_pointer_index(VParser *p, VValue pointer, int at) {
     return offset_scalar_pointer(p, pointer, index, OP_ADD, at);
 }
 
+static int index_method(VParser *p, VValue receiver, bool setter, int at) {
+    receiver.type = method_receiver_type(receiver.type);
+    if (!record_type(receiver.type) || map_type(receiver.type)) return -1;
+    VToken name = {.text = setter ? CF_STR_LIT("[]=") : CF_STR_LIT("[]"), .line = at};
+    int id = find_method(p, receiver, name, false);
+    if (id >= 0 && parameter_bit(functions[id].mutable_params, 0) && !receiver.writable)
+        cf_die(at, "V: index operator requires a mutable receiver");
+    return id;
+}
+
+static VValue invoke_index_getter(VParser *p, int id, VValue receiver, VValue index, int at) {
+    VValue args[] = {
+        operator_argument(p, functions[id].params[0], receiver, at),
+        coerce(p, functions[id].params[1], index, at, false),
+    };
+    return invoke_function(p, id, args, at);
+}
+
 static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
+    int getter = gated ? -1 : index_method(p, collection, false, at);
+    if (getter >= 0) {
+        VValue index = typed_expression(p, 1, functions[getter].params[1]);
+        expect(p, ']', "']' after index");
+        return invoke_index_getter(p, getter, collection, index, at);
+    }
     VType scalar = scalar_pointer_target(collection.type);
     if (!gated && scalar)
         return load_field(p, scalar_pointer_index(p, collection, at),
@@ -10368,6 +10392,35 @@ static VValue mutable_global_record(VParser *p, const VGlobal *global) {
     return base;
 }
 
+static bool assign_index_method(VParser *p, VToken name, VLexer path, VToken oper, uint8_t arithmetic) {
+    if (path.token.kind != '[' || oper.kind == V_DECLARE) return false;
+    int local = find_local(p, name.text);
+    if (local < 0 || !record_type(method_receiver_type(p->locals[local].type)) ||
+        map_type(method_receiver_type(p->locals[local].type))) return false;
+    VValue receiver = local_value(p, local);
+    int setter = index_method(p, receiver, true, oper.line);
+    if (setter < 0) return false;
+    VType key = functions[setter].params[1], type = functions[setter].params[2];
+    p->lex = path;
+    v_advance(&p->lex);
+    VValue index = coerce(p, key, typed_expression(p, 1, key), oper.line, false);
+    expect(p, ']', "']' after index");
+    expect(p, oper.kind, "assignment after overloaded index");
+    VValue before = {0};
+    if (arithmetic) {
+        int getter = index_method(p, receiver, false, oper.line);
+        if (getter < 0) cf_die(oper.line, "V: updating an index requires a getter");
+        before = invoke_index_getter(p, getter, receiver, index, oper.line);
+    }
+    VValue value = oper.kind == V_INC || oper.kind == V_DEC ? constant(p, VT_INT, 1)
+        : typed_expression(p, 1, type);
+    if (arithmetic) value = updated_value(p, before, value, arithmetic, oper.line);
+    VValue args[] = {operator_argument(p, functions[setter].params[0], receiver, oper.line),
+                      index, coerce(p, type, value, oper.line, false)};
+    invoke_function(p, setter, args, oper.line);
+    return true;
+}
+
 static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, uint8_t arithmetic) {
     if ((path.token.kind != '[' && path.token.kind != '.' && path.token.kind != '?') || oper.kind == V_DECLARE) return false;
     int local = find_local(p, name.text);
@@ -11000,6 +11053,7 @@ static void assignment_body(VParser *p, VAssignment context) {
                         (oper.kind >= V_ADD_ASSIGN && oper.kind <= V_USHR_ASSIGN))))
         cf_die(oper.line, "V: expected an assignment or update");
     v_advance(&p->lex);
+    if (count == 1 && !mutable[0] && assign_index_method(p, names[0], paths[0], oper, arithmetic)) return;
     if (count == 1 && !mutable[0] && assign_map_index(p, names[0], paths[0], oper, arithmetic)) return;
     VType expected[V_MAX_TUPLE_ITEMS] = {0};
     if (oper.kind == '=' || arithmetic) {

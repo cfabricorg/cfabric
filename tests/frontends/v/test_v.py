@@ -3071,6 +3071,29 @@ fn main() {{
     assert failed.returncode and "too many parameters with implicit return storage" in failed.stderr, failed
 
 
+def test_index_operators():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Indexed[T] {
+mut:
+    values []T
+}
+fn (b Indexed[T]) [] (i int) T { return b.values[i] }
+fn (mut b Indexed[T]) []= (i int, value T) { b.values[i] = value }
+fn next(mut calls []int) int {
+    calls[0]++
+    return 0
+}
+fn main() {
+    mut calls := [0]
+    mut b := Indexed[string]{values: ['first']}
+    b[0] = 'updated'
+    b[next(mut calls)] += '!'
+    assert calls == [1]
+    assert b[0] == 'updated!'
+}
+""")
+
+
 def test_unsafe_field_defaults():
     run(CFABRIC, "--lang=v", "-e", """
 struct Defaults {
@@ -5504,6 +5527,7 @@ def main():
     test_variadic_functions()
     test_option_pointers()
     test_wide_calls()
+    test_index_operators()
     test_unsafe_field_defaults()
     test_optional_interface_method()
     test_generic_struct_literals()
