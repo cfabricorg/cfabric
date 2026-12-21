@@ -1827,16 +1827,19 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             continue;
         }
 
-        /* 4c-bis (x86-64 only): two-operand destination tying. x86-64 ALU/FP
+        /* 4c-bis (x86-64, and fmla on ARM64): two-operand destination tying. x86-64 ALU/FP
          * ops are destructive, so the emitter emits `mov rd, rn; op rd, rm`
          * whenever the destination lands in a fresh register. When an input
          * wire dies at this node, hand its register to the destination: the
          * leading move disappears and the op becomes one instruction.
          * Both x64 pools are caller-saved, and 4c already spilled anything
          * that crosses a call, so no extra call-crossing check is needed. */
-        if (target_arch == ARCH_X64 && s_last_use[i] > i && s_last_use[i] < end) {
+        if ((target_arch == ARCH_X64 || (target_arch == ARCH_ARM64 && n->op == OP_VFMA)) &&
+            s_last_use[i] > i && s_last_use[i] < end) {
             uint16_t tie = WIRE_NONE;
-            if (!is_fp) {
+            if (target_arch == ARCH_ARM64) {
+                tie = n->in2; /* fmla adds to its destination */
+            } else if (!is_fp) {
                 uint8_t op = n->op;
                 if (op == OP_ADD || op == OP_SUB || op == OP_AND ||
                     op == OP_OR || op == OP_XOR || op == OP_MUL) {
