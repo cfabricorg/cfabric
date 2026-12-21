@@ -115,7 +115,7 @@ typedef struct {
     VType type;
     uint32_t string_offset, scalar_offset, literal_path;
     CfStr numeric_spelling;
-    uint16_t buffer_slot, string_size, scalar_address_slot, element_owner;
+    uint16_t buffer_slot, string_size, scalar_address_slot, element_owner, aggregate_slot;
     bool shared, mutable, element_ref, iteration_ref, borrowed_array, array_binding, addressable_record;
     bool array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter, local_method;
 } VLocal;
@@ -7302,6 +7302,8 @@ static VValue operand(VParser *p) {
             if (id >= 0) return function_reference(p, id, tok);
             cf_die(tok.line, "V: unknown variable '%.*s'", CF_STR_FMT(tok.text));
         }
+        if (p->locals[index].aggregate_slot && (kind(p) == V_IS || kind(p) == V_NOT_IS || kind(p) == V_AS))
+            index = p->locals[index].aggregate_slot - 1;
         return local_value(p, index);
     }
     cf_die(tok.line, "V: expected expression");
@@ -12465,6 +12467,7 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
         uint32_t next = label(p), bodies[V_MAX_SUM_VARIANTS];
         int variants[V_MAX_SUM_VARIANTS];
         bool specialize = sum && local.kind;
+        int source = specialize ? find_local(p, local.text) : -1;
         bodies[0] = label(p);
         unsigned count = 0;
         int variant = 0;
@@ -12513,6 +12516,7 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
                 uint32_t fact = save_narrowing((VNarrowing){.address = subject.wire, .target = type}, line(p));
                 p->narrowing = join_narrowing(fact, previous, line(p));
             }
+            if (specialize && count > 1) p->locals[p->local].aggregate_slot = source + 1;
             bool arm_terminates = block(p, join);
             p->local = locals;
             p->narrowing = previous;

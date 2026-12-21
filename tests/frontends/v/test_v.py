@@ -2250,6 +2250,12 @@ mut:
     value int
 }
 type Mixed = Small | Wide | bool
+fn is_small(item Mixed) bool {
+    return match item {
+        Small, Wide { item is Small }
+        bool { false }
+    }
+}
 fn bump(mut item Mixed) int {
     match mut item {
         Small, Wide { item.value += 1 }
@@ -2263,6 +2269,7 @@ fn bump(mut item Mixed) int {
 fn main() {
     mut first := Mixed(Small{1})
     mut second := Mixed(Wide{'pad', 3})
+    assert is_small(first) && !is_small(second)
     assert bump(mut first) == 2
     assert bump(mut second) == 4
     assert (second as Wide).pad == 'pad'
