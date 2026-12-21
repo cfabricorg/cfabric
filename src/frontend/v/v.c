@@ -4846,13 +4846,18 @@ static void specialized_name(char *dest, CfStr name, const VTypeBindings *bindin
     memcpy(dest + length, "]", 2);
 }
 
+static bool infer_literal_bindings(VParser *p, const VGenericRecord *generic, VTypeBindings *bindings);
+
 static VType specialize_type(VParser *p, int id, VToken name, bool layout) {
     const VGenericRecord *generic = &generic_records.data[id];
     if (!generic->public && generic->module != current_module(p))
         cf_die(name.line, "V: type '%.*s' is private", CF_STR_FMT(name.text));
-    if (kind(p) != '[') cf_die(name.line, "V: generic type '%.*s' requires type arguments", CF_STR_FMT(name.text));
     VTypeBindings bindings = {.params = generic->type_params};
-    parse_type_arguments(p, &bindings, 0);
+    if (kind(p) == '[') {
+        parse_type_arguments(p, &bindings, 0);
+    } else if (kind(p) != '{' || !infer_literal_bindings(p, generic, &bindings)) {
+        cf_die(name.line, "V: generic type '%.*s' requires type arguments", CF_STR_FMT(name.text));
+    }
     size_t count = generic->is_alias ? named_types.count : record_count;
     for (size_t i = 0; i < count; i++) {
         VType type = (VType)((generic->is_alias ? VT_ALIAS_BASE : VT_RECORD_BASE) + i);
@@ -6895,6 +6900,8 @@ static VValue operand(VParser *p) {
             }
             if (!type) type = named_type(p, current_module(p), tok);
             if (type) return named_initializer(p, type, tok.line);
+            int generic = unqualified_generic_record(p, tok.text);
+            if (generic >= 0) return generic_initializer(p, generic, tok);
         }
         if (index < 0 && kind(p) == '[') {
             int generic = unqualified_generic_record(p, tok.text);
@@ -6926,10 +6933,10 @@ static VValue operand(VParser *p) {
                 }
                 VType type = kind(p) == '{' ? named_type(p, (uint16_t)module, member) : VT_VOID;
                 if (type) return named_initializer(p, type, member.line);
-                if (kind(p) == '[') {
+                if (kind(p) == '[' || kind(p) == '{') {
                     int generic = find_generic_record((uint16_t)module, member.text);
                     if (generic >= 0) return generic_initializer(p, generic, member);
-                    int id = specialize_function(p, (uint16_t)module, member, VT_VOID, true);
+                    int id = kind(p) == '[' ? specialize_function(p, (uint16_t)module, member, VT_VOID, true) : -1;
                     if (id >= 0) {
                         if (!take(p, '(')) return function_reference(p, id, member);
                         return parse_function_args(p, id, NULL);

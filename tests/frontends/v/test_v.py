@@ -3069,6 +3069,26 @@ fn main() {{
 
 
 def test_generic_struct_literals():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Pair[A, B] {
+    left A
+    right B
+}
+struct Batch[T] {
+    items []T
+}
+fn wrap[T](x T) string {
+    pair := Pair{right: 2, left: x}
+    return '${pair.left} ${pair.right}'
+}
+fn main() {
+    assert wrap('ok') == 'ok 2'
+    assert wrap(1) == '1 2'
+    batch := Batch{[1, 2]}
+    assert typeof(batch).name == 'Batch[int]'
+    assert batch.items[1] == 2
+}
+""")
     declarations = """
 struct Config {
     name string @[required]

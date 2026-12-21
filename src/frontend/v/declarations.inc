@@ -1032,7 +1032,11 @@ static void infer_specialization(VTypeBindings *bindings, VLexer pattern, VType 
     }
 }
 
-static void infer_callback_component(VTypeBindings *bindings, uint16_t module, VLexer pattern, VType actual) {
+static void infer_type_component(VTypeBindings *bindings, uint16_t module, VLexer pattern, VType actual) {
+    if (pattern.token.kind == '&' && single_pointer_target(actual)) {
+        actual = single_pointer_target(actual);
+        v_advance(&pattern);
+    }
     if (pattern.token.kind == '?' && option_type(actual)) {
         actual = record_of(actual)->fields[0].type;
         v_advance(&pattern);
@@ -1049,7 +1053,7 @@ static void infer_callback_component(VTypeBindings *bindings, uint16_t module, V
         const VRecord *tuple = record_of(actual);
         for (unsigned i = 0; i < tuple->field_count; i++) {
             v_advance(&pattern);
-            infer_callback_component(bindings, module, pattern, tuple->fields[i].type);
+            infer_type_component(bindings, module, pattern, tuple->fields[i].type);
             while (pattern.token.kind && pattern.token.kind != ',' && pattern.token.kind != ')')
                 v_advance(&pattern);
             if (pattern.token.kind != ',') break;
@@ -1066,6 +1070,56 @@ static void infer_callback_component(VTypeBindings *bindings, uint16_t module, V
     }
 }
 
+/* Inspect initializer expressions without emitting code. The ordinary
+ * specialized initializer still checks and evaluates each field once. */
+static bool infer_literal_bindings(VParser *p, const VGenericRecord *generic, VTypeBindings *bindings) {
+    if (generic->is_alias || generic->is_interface || generic->is_sum) return false;
+    VLexer item = p->lex;
+    p->lex = generic->body;
+    skip_implements(p);
+    VLexer body = p->lex, positional = body;
+    p->lex = item;
+    if (body.token.kind != '{') return false;
+    v_advance(&item);
+    v_advance(&positional);
+    while (item.token.kind && item.token.kind != '}') {
+        VLexer after = item;
+        v_advance(&after);
+        bool named = after.token.kind == ':';
+        VLexer field = named ? body : positional;
+        if (named) v_advance(&field);
+        for (;;) {
+            if (field.token.kind == V_PUB) v_advance(&field);
+            if (field.token.kind == V_MUT) v_advance(&field);
+            if (field.token.kind == ':') v_advance(&field);
+            if (!word_token(field.token)) return false;
+            VToken name = field.token;
+            v_advance(&field);
+            VLexer pattern = field;
+            VLexer saved = p->lex;
+            p->lex = field;
+            skip_alias_target(p);
+            field = p->lex;
+            p->lex = saved;
+            if (field.token.kind == ';') v_advance(&field);
+            if (named && !cf_str_eq(name.text, item.token.text)) continue;
+            if (named) {
+                item = after;
+                v_advance(&item);
+            } else positional = field;
+            VType actual = inference_expression(p, &item, 1, 0).type;
+            if (!actual) return false;
+            infer_type_component(bindings, generic->module, pattern, actual);
+            break;
+        }
+        unsigned i = 0;
+        while (i < bindings->params.count && bindings->types[i]) i++;
+        if (i == bindings->params.count) return true;
+        if (item.token.kind == ',') v_advance(&item);
+    }
+    return false;
+}
+
 static void infer_callback_bindings(VTypeBindings *bindings, uint16_t module, VLexer pattern, VType actual) {
     if (!callback_type(actual)) return;
     VCallback sig = *callback_of(actual);
@@ -1079,7 +1133,7 @@ static void infer_callback_bindings(VTypeBindings *bindings, uint16_t module, VL
             v_advance(&next);
             if (type_starts(next.token.kind)) pattern = next;
         }
-        infer_callback_component(bindings, module, pattern, sig.params[i]);
+        infer_type_component(bindings, module, pattern, sig.params[i]);
         while (pattern.token.kind && pattern.token.kind != ',' && pattern.token.kind != ')') {
             if (pattern.token.kind == '[' || pattern.token.kind == '(') {
                 if (!v_skip_group(&pattern, pattern.token.kind)) return;
@@ -1089,7 +1143,7 @@ static void infer_callback_bindings(VTypeBindings *bindings, uint16_t module, VL
     }
     if (pattern.token.kind == ')' && sig.result) {
         v_advance(&pattern);
-        infer_callback_component(bindings, module, pattern, sig.result);
+        infer_type_component(bindings, module, pattern, sig.result);
     }
 }
 
@@ -1125,7 +1179,7 @@ static void infer_lambda_result(VParser *p, VTypeBindings *bindings, uint16_t mo
     p->inference_names = &params;
     VNumericOperand result = infer_argument(p, body, depth + 1);
     p->inference_names = saved;
-    if (result.type) infer_callback_component(bindings, module, pattern, result.type);
+    if (result.type) infer_type_component(bindings, module, pattern, result.type);
 }
 
 static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLexer argument,
