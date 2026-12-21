@@ -35,8 +35,13 @@ static void push_slot_full(RsBorrowCtx *ctx, bool is_mut, RsTypeKind ty, int sid
     else if (ty == RS_TY_SLICE && ctx->mod && sid >= 0 &&
              (size_t)sid < ctx->mod->slice_count)
         indirect = ctx->mod->slices[sid].is_mut;
+    bool is_copy = ty != RS_TY_STRUCT;
+    if (!is_copy && ctx->mod && sid >= 0 &&
+        (size_t)sid < ctx->mod->struct_count &&
+        ctx->mod->structs[sid].derive_copy)
+        is_copy = true;
     ctx->slots[ctx->count++] = (RsBorrowSlot){
-        .is_mut = is_mut, .is_copy = ty != RS_TY_STRUCT,
+        .is_mut = is_mut, .is_copy = is_copy,
         .indirect_mut = indirect, .state = state
     };
 }

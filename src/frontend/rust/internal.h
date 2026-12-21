@@ -167,6 +167,7 @@ typedef enum {
     RS_ATTR_DERIVE_PROPS,
     RS_ATTR_DERIVE_DEFAULT,
     RS_ATTR_DERIVE_CLONE,
+    RS_ATTR_DERIVE_COPY,
     RS_ATTR_COMPONENT,
     RS_ATTR_WITH_LAYOUT_STYLE_PROPS,
     RS_ATTR_DEFAULT
@@ -584,6 +585,7 @@ typedef struct {
     bool derive_default;
     bool derive_props;
     bool derive_clone;
+    bool derive_copy;
     bool layout_style_props;
     bool placeholder;
     bool is_instance;
@@ -658,6 +660,7 @@ typedef struct {
     bool has_any_payload;
     bool derive_default;
     bool derive_clone;
+    bool derive_copy;
     int default_variant;
     bool placeholder;
     bool is_instance;

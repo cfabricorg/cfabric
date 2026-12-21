@@ -310,6 +310,7 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
     inst.derive_default = tpl->derive_default;
     inst.derive_props = tpl->derive_props;
     inst.derive_clone = tpl->derive_clone;
+    inst.derive_copy = tpl->derive_copy;
     inst.layout_style_props = tpl->layout_style_props;
     inst.span = tpl->span;
     inst.is_instance = true;
@@ -469,6 +470,7 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
     inst.has_any_payload = tpl->has_any_payload;
     inst.derive_default = tpl->derive_default;
     inst.derive_clone = tpl->derive_clone;
+    inst.derive_copy = tpl->derive_copy;
     inst.default_variant = tpl->default_variant;
     inst.span = tpl->span;
     inst.is_instance = true;
@@ -1669,7 +1671,7 @@ typedef struct {
 static RsParseLocal s_parse_locals[128];
 static RsParseParam s_fn_params[64];
 static size_t s_fn_param_count = 0;
-static bool s_capture_muts[4];
+static bool s_capture_muts[16];
 static size_t s_parse_local_count = 0;
 static const RsParseLocal *find_parse_local(const char *name, size_t len) {
     for (size_t i = s_parse_local_count; i > 0; i--) {
@@ -1686,8 +1688,8 @@ typedef struct {
     size_t local_len;
     const char *fn_name;
     size_t fn_len;
-    const char *cap_names[4];
-    size_t cap_lens[4];
+    const char *cap_names[16];
+    size_t cap_lens[16];
     size_t cap_count;
 } RsClosureAlias;
 
@@ -1696,13 +1698,13 @@ static size_t s_closure_count = 0;
 static size_t s_closure_seq = 0;
 
 static void collect_captures_block(const RsBlock *blk, const RsParam *params, size_t pcount,
-                                   const char *cap_names[4], size_t cap_lens[4],
-                                   RsTypeKind cap_types[4], int cap_sids[4], size_t *cap_count);
+                                   const char *cap_names[16], size_t cap_lens[16],
+                                   RsTypeKind cap_types[16], int cap_sids[16], size_t *cap_count);
 
 static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcount,
-                             const char *cap_names[4], size_t cap_lens[4],
-                             RsTypeKind cap_types[4], int cap_sids[4], size_t *cap_count) {
-    if (!e || *cap_count >= 4) return;
+                             const char *cap_names[16], size_t cap_lens[16],
+                             RsTypeKind cap_types[16], int cap_sids[16], size_t *cap_count) {
+    if (!e ||  *cap_count >= 16) return;
     switch (e->kind) {
     case RS_EXPR_VAR: {
         for (size_t i = 0; i < pcount; i++) {
@@ -1729,14 +1731,14 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
                 }
             }
         }
-        if (pl && *cap_count < 4) {
+        if (pl && *cap_count < 16) {
             cap_names[*cap_count] = e->u.var.name;
             cap_lens[*cap_count] = e->u.var.len;
             cap_types[*cap_count] = pl->type;
             cap_sids[*cap_count] = pl->struct_id;
             s_capture_muts[*cap_count] = pl->is_mut;
             (*cap_count)++;
-        } else if (!pl && found_frame && *cap_count < 4) {
+        } else if (!pl && found_frame && *cap_count < 16) {
             cap_names[*cap_count] = e->u.var.name;
             cap_lens[*cap_count] = e->u.var.len;
             cap_types[*cap_count] = frame_type;
@@ -1754,7 +1756,7 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
             (*cap_count)++;
         } else if (!pl && e->u.var.len == 4 &&
                    memcmp(e->u.var.name, "self", 4) == 0 &&
-                   *cap_count < 4) {
+                   *cap_count < 16) {
             RS_SHIM(RS_SHIM_MONO_CLOSURE_CAPTURE_FALLBACK, e->span);
             cap_names[*cap_count] = e->u.var.name;
             cap_lens[*cap_count] = e->u.var.len;
@@ -1774,7 +1776,7 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
     case RS_EXPR_CALL: {
         const char *cn = e->u.call.name;
         size_t cl = e->u.call.name_len;
-        if (cn && cl > 0 && *cap_count < 4) {
+        if (cn && cl > 0 && *cap_count < 16) {
             bool is_param = false;
             for (size_t i = 0; i < pcount; i++) {
                 if (params[i].name_len == cl &&
@@ -1907,8 +1909,8 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
 }
 
 static void collect_captures_block(const RsBlock *blk, const RsParam *params, size_t pcount,
-                                   const char *cap_names[4], size_t cap_lens[4],
-                                   RsTypeKind cap_types[4], int cap_sids[4], size_t *cap_count) {
+                                   const char *cap_names[16], size_t cap_lens[16],
+                                   RsTypeKind cap_types[16], int cap_sids[16], size_t *cap_count) {
     if (!blk) return;
     for (size_t i = 0; i < blk->count; i++) {
         const RsStmt *s = blk->items[i];
@@ -2087,10 +2089,10 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
     fn.ret_struct_id = ret_sid;
     fn.inferred_ret = inferred_ret;
     fn.span = let_tok.span;
-    const char *cap_names[4] = {0};
-    size_t cap_lens[4] = {0};
-    RsTypeKind cap_types[4] = {0};
-    int cap_sids[4] = {0};
+    const char *cap_names[16] = {0};
+    size_t cap_lens[16] = {0};
+    RsTypeKind cap_types[16] = {0};
+    int cap_sids[16] = {0};
     size_t cap_count = 0;
     if (cur(p)->kind == RS_TOK_LBRACE) {
         parse_block(p, &fn.body);
@@ -3790,10 +3792,10 @@ static RsExpr *parse_primary(RsParser *p) {
         } else {
             fn.body.tail = parse_expr(p);
         }
-        const char *cap_names[4] = {0};
-        size_t cap_lens[4] = {0};
-        RsTypeKind cap_types[4] = {0};
-        int cap_sids[4] = {0};
+        const char *cap_names[16] = {0};
+        size_t cap_lens[16] = {0};
+        RsTypeKind cap_types[16] = {0};
+        int cap_sids[16] = {0};
         size_t cap_count = 0;
         memset(s_capture_muts, 0, sizeof(s_capture_muts));
         collect_captures_block(&fn.body, tmp, pcount, cap_names, cap_lens,
@@ -6894,6 +6896,9 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
                     } else if (t.text_len == 5 && memcmp(t.text, "Clone", 5) == 0) {
                         ak = RS_ATTR_DERIVE_CLONE;
                         make = true;
+                    } else if (t.text_len == 4 && memcmp(t.text, "Copy", 4) == 0) {
+                        ak = RS_ATTR_DERIVE_COPY;
+                        make = true;
                     }
                     if (make) {
                         RsAttr *attr = (RsAttr *)rs_alloc(&p->mod->arena, sizeof(RsAttr));
@@ -7322,6 +7327,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
         sd.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
         sd.derive_props = attrs_have_kind(attrs, RS_ATTR_DERIVE_PROPS);
         sd.derive_clone = attrs_have_kind(attrs, RS_ATTR_DERIVE_CLONE);
+        sd.derive_copy = attrs_have_kind(attrs, RS_ATTR_DERIVE_COPY);
         sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
         sd.span = stok.span;
         (void)store_or_replace_struct(p->mod, sd);
@@ -7394,6 +7400,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
         sd.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
         sd.derive_props = attrs_have_kind(attrs, RS_ATTR_DERIVE_PROPS);
         sd.derive_clone = attrs_have_kind(attrs, RS_ATTR_DERIVE_CLONE);
+        sd.derive_copy = attrs_have_kind(attrs, RS_ATTR_DERIVE_COPY);
         sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
         sd.span = stok.span;
         if (count > 0) {
@@ -7558,6 +7565,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
     sd.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
     sd.derive_props = attrs_have_kind(attrs, RS_ATTR_DERIVE_PROPS);
     sd.derive_clone = attrs_have_kind(attrs, RS_ATTR_DERIVE_CLONE);
+    sd.derive_copy = attrs_have_kind(attrs, RS_ATTR_DERIVE_COPY);
     sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
     sd.span = stok.span;
     if (count > 0) {
@@ -7894,6 +7902,7 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
     ed.has_any_payload = has_any_payload;
     ed.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
     ed.derive_clone = attrs_have_kind(attrs, RS_ATTR_DERIVE_CLONE);
+    ed.derive_copy = attrs_have_kind(attrs, RS_ATTR_DERIVE_COPY);
     ed.default_variant = default_variant_seen;
     ed.span = etok.span;
     if (count > 0) {
