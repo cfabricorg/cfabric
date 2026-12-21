@@ -3691,6 +3691,57 @@ def test_string_words():
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
 
 
+def test_borrowed_compares_and_remainders():
+    # Comparing a local borrows it, unless the other operand reassigns it.
+    # Remainders by a constant are inline for exact non-negative integers.
+    source = r'''
+        const vals: number[] = [0, -0, 1, -1, 5, 6, 7, -6, -7, 0.5, -0.5, 6.5, 1e15, 9007199254740991, 9007199254740992, 1e300, -1e300, 1 / 0, -1 / 0, 0 / 0, 5e-324, 4294967296, 2147483648, -2147483648, 123456789012345];
+        const f = (x: number): string => Object.is(x, -0) ? "-0" : String(x);
+        for (let i = 0; i < vals.length; i++) {
+          const x = vals[i];
+          console.log(f(x % 6), f(x % 1), f(x % 2), f(x % 1000), f(x % 2147483647), f(x % 9007199254740991), f(x % 2.5), f(x % -3), f(x % 0), f(x % 1e300));
+        }
+        let s: string = "a"; let n = 0;
+        function same(a: string, b: string): boolean { return a === b; }
+        for (let i = 0; i < 1000; i++) { s = s === "ab" ? "a" + String(i % 3) : "ab"; if (s === (s = "a" + String(i % 2))) n++; if (same(s, "a1")) n += 2; if (s !== s) n = -1; }
+        console.log(s, n);
+        let e: any = "x"; let m = 0;
+        for (let i = 0; i < 100; i++) { if (e === "x") { e = i; m++; } else if (e !== "y") { e = i % 2 ? "x" : "y" + i; } else e = "x"; }
+        console.log(m, e);
+    '''
+    want = """\
+0 0 0 0 0 0 0 0 NaN 0
+-0 -0 -0 -0 -0 -0 -0 -0 NaN -0
+1 0 1 1 1 1 1 1 NaN 1
+-1 -0 -1 -1 -1 -1 -1 -1 NaN -1
+5 0 1 5 5 5 0 2 NaN 5
+0 0 0 6 6 6 1 0 NaN 6
+1 0 1 7 7 7 2 1 NaN 7
+-0 -0 -0 -6 -6 -6 -1 -0 NaN -6
+-1 -0 -1 -7 -7 -7 -2 -1 NaN -7
+0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 NaN 0.5
+-0.5 -0.5 -0.5 -0.5 -0.5 -0.5 -0.5 -0.5 NaN -0.5
+0.5 0.5 0.5 6.5 6.5 6.5 1.5 0.5 NaN 6.5
+4 0 0 0 617454333 1000000000000000 0 1 NaN 1000000000000000
+1 0 1 991 4194303 0 1 1 NaN 9007199254740991
+2 0 0 992 4194304 1 2 2 NaN 9007199254740992
+0 0 0 160 260391960 3630557584031773 0 0 NaN 0
+-0 -0 -0 -160 -260391960 -3630557584031773 -0 -0 NaN -0
+NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN
+NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN
+NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN
+5e-324 5e-324 5e-324 5e-324 5e-324 5e-324 5e-324 5e-324 NaN 5e-324
+4 0 0 296 2 4294967296 1 1 NaN 4294967296
+2 0 0 648 1 2147483648 0.5 2 NaN 2147483648
+-2 -0 -0 -648 -1 -2147483648 -0.5 -2 NaN -2147483648
+3 0 1 345 101629962 123456789012345 0 0 NaN 123456789012345
+a1 1000
+50 x
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+
+
 def test_node_url():
     source = """
         import {pathToFileURL, fileURLToPath} from 'node:url';
@@ -4148,6 +4199,7 @@ if __name__ == "__main__":
         test_collection_helpers()
         test_node_util()
         test_string_words()
+        test_borrowed_compares_and_remainders()
         test_node_url()
         test_node_crypto()
         test_node_os()

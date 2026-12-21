@@ -565,8 +565,9 @@ static TsValue dynamic_binary(TsParser *p, TsToken token, TsValue lhs, TsValue r
     bool add = token.kind == '+';
     if (!add && string_is_literal(lhs)) { TsValue swap = lhs; lhs = rhs; rhs = swap; }
     if (!add && lhs.type == TS_TYPE_ANY && string_is_literal(rhs)) {
+        bool borrowed = cancel_local_retain(p, &lhs, false);
         TsValue equal = ts_value(TY_BOOL, box_equals_literal(p, lhs.wire, rhs));
-        release_value(p, lhs);
+        if (!borrowed) release_value(p, lhs);
         if (token.kind == TS_NE) equal.wire = op(p, OP_LNOT, FLAG_BOOL, equal.wire, WIRE_NONE);
         return equal;
     }
@@ -600,6 +601,43 @@ static TsValue dynamic_binary(TsParser *p, TsToken token, TsValue lhs, TsValue r
     return result;
 }
 
+/* x % n for a constant integer n.  Integers 0 <= x < 2^53 divide exactly;
+ * negative ones may give -0, and those, fractions and NaN take the call.  The
+ * final subtraction keeps the sign of x == -0, which passes the first test. */
+static TsValue remainder_by_constant(TsParser *p, TsValue lhs, TsValue rhs, int64_t n) {
+    uint32_t slow = label(p), done = label(p);
+    uint16_t out = slot(p, TY_F64);
+    branch(p, OP_BRZ, compare(p, TS_GE, lhs, number_value(p, 0)), slow);
+    branch(p, OP_BRZ, compare(p, '<', lhs, number_value(p, 9007199254740992.0)), slow);
+    uint16_t whole = op(p, OP_FTOI, 0, lhs.wire, WIRE_NONE);
+    uint16_t back = op(p, OP_ITOF, FLAG_FLOAT, whole, WIRE_NONE);
+    branch(p, OP_BRZ, emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, back, lhs.wire, 0), slow);
+    uint16_t by = constant(p, FLAG_NONNEG, n);
+    uint16_t multiple = op(p, OP_MUL, 0, op(p, OP_UDIV, 0, whole, by), by);
+    uint16_t rest = op(p, OP_FSUB, FLAG_FLOAT, lhs.wire, op(p, OP_ITOF, FLAG_FLOAT, multiple, WIRE_NONE));
+    write_slot(p, ts_value(TY_F64, rest), out);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    branch(p, OP_LABEL, WIRE_NONE, slow);
+    TsValue args[] = {lhs, rhs};
+    write_slot(p, runtime_call(p, CF_STR_LIT("__cf_ts_remainder"), TY_F64, args, 2), out);
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    return ts_value(TY_F64, read_slot(p, TY_F64, out));
+}
+
+static bool positive_integer_constant(TsValue value, int64_t *out) {
+    const Node *n = &g_cf.nodes[value.wire];
+    if (n->op != OP_CONST) return false;
+    if (value.type == TS_TYPE_INT) *out = g_cf.consts[n->imm];
+    else if (value.type == TY_F64 && (n->flags & FLAG_FLOAT)) {
+        double d;
+        memcpy(&d, &g_cf.consts[n->imm], sizeof(d));
+        if (!(d >= 1 && d <= 9007199254740991.0)) return false;
+        *out = (int64_t)d;
+        return (double)*out == d;
+    } else return false;
+    return *out > 0;
+}
+
 static TsValue arithmetic(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) {
     if (token.kind == '+') {
         if (string_like(lhs) || string_like(rhs)) return concatenate(p, lhs, rhs, token.line);
@@ -607,8 +645,11 @@ static TsValue arithmetic(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) 
     }
     if (boxed_numeric(lhs) || boxed_numeric(rhs))
         return numeric_op(p, token.line, token.kind == TS_POWER ? 'P' : token.kind, lhs, rhs);
+    int64_t divisor = 0;
+    if (token.kind != '%' || !positive_integer_constant(rhs, &divisor)) divisor = 0;
     lhs = coerce(p, token.line, TY_F64, lhs);
     rhs = coerce(p, token.line, TY_F64, rhs);
+    if (divisor) return remainder_by_constant(p, lhs, rhs, divisor);
     if (token.kind == '%' || token.kind == TS_POWER) {
         TsValue args[] = {lhs, rhs};
         CfStr helper = token.kind == '%' ? CF_STR_LIT("__cf_ts_remainder") : CF_STR_LIT("pow");
@@ -748,11 +789,12 @@ static TsValue expression_for(TsParser *p, int min_precedence, uint8_t expected)
             TsValue args[2];
             args[0] = materialize(p, lhs);
             args[1] = materialize(p, rhs);
+            bool borrowed[2] = {cancel_local_retain(p, &args[0], false), cancel_local_retain(p, &args[1], false)};
             lhs = string_is_literal(args[1]) ? ts_value(TY_BOOL, equals_literal(p, args[0].wire, args[1]))
                 : string_is_literal(args[0]) ? ts_value(TY_BOOL, equals_literal(p, args[1].wire, args[0]))
                 : runtime_call(p, CF_STR_LIT("__cf_ts_string_equal"), TY_BOOL, args, 2);
-            release_value(p, args[1]);
-            release_value(p, args[0]);
+            if (!borrowed[1]) release_value(p, args[1]);
+            if (!borrowed[0]) release_value(p, args[0]);
             if (tok.kind == TS_NE) lhs.wire = op(p, OP_LNOT, FLAG_BOOL, lhs.wire, WIRE_NONE);
         } else if (prec == PREC_EQUAL && lhs.type != rhs.type &&
                    !((lhs.type == TY_F64 || lhs.type == TS_TYPE_INT) &&
