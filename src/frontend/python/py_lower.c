@@ -1223,6 +1223,12 @@ static bool expr_uses_param_as_str(const PyExpr *e, const char *pname) {
         if (e->a && e->a->kind == PY_EXPR_IDENT && !strcmp(e->a->name, pname) &&
             e->b && e->b->kind == PY_EXPR_SLICE) return true;
     }
+    if (e->kind == PY_EXPR_BIN && e->op == PY_TOK_PLUS) {
+        if (e->a && e->a->kind == PY_EXPR_IDENT && !strcmp(e->a->name, pname) &&
+            e->b && e->b->kind == PY_EXPR_STR) return true;
+        if (e->b && e->b->kind == PY_EXPR_IDENT && !strcmp(e->b->name, pname) &&
+            e->a && e->a->kind == PY_EXPR_STR) return true;
+    }
     if (e->kind == PY_EXPR_CALL && e->a && e->a->kind == PY_EXPR_IDENT &&
         !strcmp(e->a->name, "int") && e->arg_count == 1 && e->args &&
         e->args[0]->kind == PY_EXPR_IDENT && !strcmp(e->args[0]->name, pname))
@@ -2012,6 +2018,16 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 uint16_t args[4] = {app, method, path, fn_ptr};
                 (void)call_ext_n(l, "cfrt_http_route", 4, args);
                 return (PyVal){emit_i64(0), PYV_NONE};
+            }
+            if (!strcmp(e->a->name, "route_match") && e->arg_count == 2) {
+                uint16_t pat = lower_expr(l, e->args[0]).wire;
+                uint16_t req = lower_expr(l, e->args[1]).wire;
+                return (PyVal){call_ext_2(l, "cfrt_http_route_match", pat, req), PYV_INT};
+            }
+            if (!strcmp(e->a->name, "query_get") && e->arg_count == 2) {
+                uint16_t path = lower_expr(l, e->args[0]).wire;
+                uint16_t key = lower_expr(l, e->args[1]).wire;
+                return (PyVal){call_ext_2(l, "cfrt_http_query_get", path, key), PYV_STR};
             }
             if (!strcmp(e->a->name, "dispatch") && e->arg_count == 4) {
                 uint16_t args[4] = {

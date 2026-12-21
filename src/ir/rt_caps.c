@@ -281,7 +281,9 @@ static const char s_http_core_prelude[] =
     "int accept(int fd, void *addr, void *len);\n"
     "long long read(int fd, void *buf, size_t n);\n"
     "long long write(int fd, const void *buf, size_t n);\n"
-    "int close(int fd);\n";
+    "int close(int fd);\n"
+    "typedef struct CfPollFd { int fd; short events; short revents; } CfPollFd;\n"
+    "int poll(CfPollFd *fds, unsigned long nfds, int timeout);\n";
 
 static const char s_http_core_unit[] =
 #include "http_core_unit.inc"
@@ -3599,6 +3601,18 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .name = "cfrt_http_route", .ret_base = TY_VOID,
         .param_base = { TY_VOID, TY_VOID, TY_VOID, TY_VOID }, .param_ptr = { 1, 1, 1, 1 }, .nparams = 4,
         .summary = "HTTP: register exact or {param} route (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_HTTP,
+    },
+    [CF_RT_CAP_HTTP_ROUTE_MATCH] = {
+        .name = "cfrt_http_route_match", .ret_base = TY_I64,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "HTTP: match exact or {param} route (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_HTTP,
+    },
+    [CF_RT_CAP_HTTP_QUERY_GET] = {
+        .name = "cfrt_http_query_get", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "HTTP: extract query string parameter (CORE)", .verilog_ok = false,
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_HTTP,
     },
     [CF_RT_CAP_HTTP_DISPATCH] = {

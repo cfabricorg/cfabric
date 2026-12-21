@@ -76,8 +76,13 @@ def handle_prime_count(param):
     return '{"limit":' + str(lim) + ',"count":' + str(cnt) + '}'
 
 
+def handle_echo(body):
+    return '{"echo":' + body + '}'
+
+
 app = cf_http.app()
 cf_http.route(app, "GET", "/health", health)
+cf_http.route(app, "POST", "/echo", handle_echo)
 cf_http.route(app, "GET", "/compute/prime/{n}", handle_prime)
 cf_http.route(app, "GET", "/compute/collatz/{n}", handle_collatz)
 cf_http.route(app, "GET", "/compute/collatz_max/{limit}", handle_collatz_max)

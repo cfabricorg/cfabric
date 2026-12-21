@@ -190,14 +190,46 @@ uint64_t cfrt_http_serve(void *app_ptr, uint64_t port, uint64_t max_requests) {
     uint64_t served = 0u;
     char req[4096];
     char hdr[512];
+    /* poll() multiplexed keep-alive loop (up to 64 concurrent sockets, zero pthread dep) */
+    CfPollFd pfds[65];
+    pfds[0].fd = sfd;
+    pfds[0].events = 1 /* POLLIN */;
+    pfds[0].revents = 0;
+    uint64_t nfds = 1u;
+
     while (max_requests == 0u || served < max_requests) {
-        int cfd = accept(sfd, (void *)0, (void *)0);
-        if (cfd < 0) continue;
-        while (max_requests == 0u || served < max_requests) {
-            long long n = read(cfd, req, sizeof(req) - 1u);
-            if (n <= 0) break;
+        int pr = poll(pfds, (unsigned long)nfds, -1);
+        if (pr <= 0) continue;
+
+        /* Accept new clients when listener is readable */
+        if (pfds[0].revents & 1) {
+            int cfd = accept(sfd, (void *)0, (void *)0);
+            if (cfd >= 0) {
+                if (nfds < 65u) {
+                    pfds[nfds].fd = cfd;
+                    pfds[nfds].events = 1 /* POLLIN */;
+                    pfds[nfds].revents = 0;
+                    nfds++;
+                } else {
+                    close(cfd);
+                }
+            }
+        }
+
+        /* Service readable client sockets without head-of-line blocking */
+        for (uint64_t idx = 1u; idx < nfds && (max_requests == 0u || served < max_requests); ) {
+            short re = pfds[idx].revents;
+            pfds[idx].revents = 0;
+            if (!re) { idx++; continue; }
+            int cfd = pfds[idx].fd;
+            long long n = (re & 1) ? read(cfd, req, sizeof(req) - 1u) : -1;
+            if (n <= 0) {
+                close(cfd);
+                nfds--;
+                pfds[idx] = pfds[nfds];
+                continue;
+            }
             req[n] = '\0';
-            /* Parse request line: METHOD PATH HTTP/1.x */
             char method[16];
             char path[512];
             int mi = 0, pi = 0, i = 0;
@@ -241,9 +273,10 @@ uint64_t cfrt_http_serve(void *app_ptr, uint64_t port, uint64_t max_requests) {
                 cf_http_write_all(cfd, nf, blen);
             }
             served++;
+            idx++;
         }
-        close(cfd);
     }
+    for (uint64_t idx = 1u; idx < nfds; idx++) close(pfds[idx].fd);
     close(sfd);
     return 0u;
 }
