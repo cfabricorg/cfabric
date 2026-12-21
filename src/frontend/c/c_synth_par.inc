@@ -106,19 +106,42 @@ static bool par_decls_name(uint32_t s, uint32_t e, CfStr name) {
     return false;
 }
 
-/* Every occurrence of `name` must be the target of the same compound
- * assignment, and only order-independent ops are supported. */
-static uint8_t par_reduction(uint32_t s, uint32_t e, CfStr name) {
-    uint16_t op = 0;
-    for (uint32_t p = s; p < e; p++) {
-        if (!tok_is_ident_eq(&g_cf.tokens[p], name)) continue;
-        if (p+1 >= e || (op && g_cf.tokens[p+1].kind != op)) return 0;
-        if (p > s && (g_cf.tokens[p-1].kind == TOK_AMP ||
-                      g_cf.tokens[p-1].kind == TOK_INC || g_cf.tokens[p-1].kind == TOK_DEC)) return 0;
-        op = g_cf.tokens[p+1].kind;
-        if (op != TOK_PLUSEQ && op != TOK_CARETEQ && op != TOK_PIPEEQ) return 0;
+/* A reduction must discard the update's value. In particular, x = n++
+ * and sum += (n += i) observe the running accumulator. */
+static bool par_statement_start(const Token *t, uint32_t s, uint32_t p) {
+    if (p == s) return true;
+    uint16_t prev = t[--p].kind;
+    if (prev != TOK_RPAREN)
+        return prev == TOK_LBRACE || prev == TOK_RBRACE || prev == TOK_SEMI || prev == TOK_KW_ELSE;
+    unsigned depth = 1;
+    while (p > s && depth) {
+        uint16_t k = t[--p].kind;
+        depth += (k == TOK_RPAREN) - (k == TOK_LPAREN);
     }
-    return op == TOK_PLUSEQ ? OP_ADD : op == TOK_CARETEQ ? OP_XOR : op == TOK_PIPEEQ ? OP_OR : 0;
+    return p > s && (t[p-1].kind == TOK_KW_IF || t[p-1].kind == TOK_KW_FOR || t[p-1].kind == TOK_KW_WHILE);
+}
+
+static uint8_t par_reduction(uint32_t s, uint32_t e, CfStr name) {
+    const Token *t = g_cf.tokens;
+    uint8_t op = 0;
+    int depth = 0;
+    for (uint32_t p = s; p < e; p++) {
+        depth += (t[p].kind == TOK_LPAREN) - (t[p].kind == TOK_RPAREN);
+        if (!tok_is_ident_eq(&t[p], name)) continue;
+        if (depth) return 0;
+        bool prefix = p > s && (t[p-1].kind == TOK_INC || t[p-1].kind == TOK_DEC);
+        if (p+1 >= e || !par_statement_start(t, s, p-prefix)) return 0;
+        uint16_t k = prefix ? t[p-1].kind : t[p+1].kind;
+        if (k == TOK_INC || k == TOK_DEC) {
+            uint32_t end = p + (prefix ? 1 : 2);
+            if (end >= e || t[end].kind != TOK_SEMI) return 0;
+            k = TOK_PLUSEQ;
+        }
+        uint8_t next = k == TOK_PLUSEQ ? OP_ADD : k == TOK_CARETEQ ? OP_XOR : k == TOK_PIPEEQ ? OP_OR : 0;
+        if (!next || (op && op != next)) return 0;
+        op = next;
+    }
+    return op;
 }
 
 /* Reject control flow that would cross the parallel split. */

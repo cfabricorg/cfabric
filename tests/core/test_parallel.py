@@ -334,6 +334,9 @@ int main(void) {
                   'IP Core: __cf_par_' not in nl.stderr, nl.stderr[:200])
 
         bench = runpy.run_path(os.path.join(ROOT, 'bench', 'benchmark_parallel.py'))
+        check_loop('#include <stdint.h>\n' + dict(bench['kernels']())['Collatz 1..100k'] +
+                   'int main(void){printf("%lld",(long long)bench_kernel(1));return 0;}',
+                   '10753929', 'integer reduction')
         render = dict(bench['kernels']())['Raytracer 320x200 (f64)']
         with open(path, 'w') as f:
             f.write('#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n'
@@ -363,6 +366,12 @@ int main(void) {
     check_loop('long f(int n){long s=0;for(int i=1;i<=n;i+=3){s+=i;}return s;}'
                'int main(void){printf("%ld %ld %ld",f(0),f(1),f(8));return 0;}',
                '0 1 12', 'outlined')
+
+    for body, result, reason in [('++s;s++;if(i&1)--s;else s--;s+=2;', '310', 'integer reduction'),
+                                 ('int v=s++;', '110', 'modified capture'),
+                                 ('int v=++s;', '110', 'modified capture')]:
+        check_loop('long f(int n){long s=10;for(int i=0;i<n;i++){' + body +
+                   ' }return s;}int main(void){printf("%ld",f(100));return 0;}', result, reason)
 
     for cond, step, sign in [('<=', '+=3', ''), ('>=', '-=3', '-')]:
         check_loop(f'long f(long a,long b){{long s=7;for(long i=a;i{cond}b;i{step}){{s+=1;}}return s;}}'
