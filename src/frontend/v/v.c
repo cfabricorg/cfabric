@@ -93,6 +93,7 @@ typedef struct {
     uint16_t wire, string_binding, shared_address;
     uint16_t string_size; /* Byte-count wire plus one, or zero when absent. */
     uint16_t string_address; /* Address of a string binding, plus one. */
+    uint16_t iteration_address; /* Address of a mutable iteration element, plus one. */
     uint16_t enum_slot, enum_address; /* Writable enum slot or address wire, plus one. */
     uint16_t array_binding; /* Wire to a writable array header, plus one. */
     uint16_t option_address; /* Original field address before an interface read, plus one. */
@@ -1103,6 +1104,8 @@ static VValue convert_array_elements(VParser *p, VType type, VValue source, int 
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
     if (value.type == type) return value;
+    if (!explicit && value.iteration_address && single_pointer_target(type) == value.type)
+        return (VValue){.type = type, .wire = value.iteration_address - 1};
     if (!explicit && value.pointer_identity && type && type == scalar_pointer_target(value.type))
         return load_field(p, value, &(VField){.type = type});
     if (record_type(type) && record_type(value.type)) {
@@ -2015,6 +2018,7 @@ static VValue local_value(VParser *p, int index) {
         uint16_t address = value.wire;
         value.element_owner = local->element_owner;
         value = load_field(p, value, &(VField){.type = local->type});
+        if (local->iteration_ref && p->unsafe) value.iteration_address = address + 1;
         if (local->mutable && enum_type(local->type)) value.enum_address = address + 1;
     } else if (local->mutable && enum_type(local->type)) {
         value.enum_slot = index + 1;
@@ -2909,6 +2913,7 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     VType base = numeric_base(expected);
     p->expected_integer = wide_integer(base) ? base : VT_VOID;
     p->expected_branch = tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
+        (kind(p) == V_UNSAFE && pointer_type(expected)) ||
         (record_type(payload) && record_of(payload)->anonymous_source) ? expected : VT_VOID;
     p->expected_branch_depth = p->depth + 1;
     VValue value = expression(p, min_prec);
@@ -4053,7 +4058,8 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
             node->flags = FLAG_PURE | (number >= 0 ? FLAG_NONNEG : 0);
             join->pending_enum = entry.previous;
         }
-        if (variant_destination(join->expected)) value = coerce(p, join->expected, value, at, false);
+        if (variant_destination(join->expected) || (value.iteration_address && pointer_type(join->expected)))
+            value = coerce(p, join->expected, value, at, false);
         join->type = value.type;
         if (record_type(value.type)) {
             const VRecord *record = record_of(value.type);
@@ -6043,6 +6049,18 @@ static VValue parse_cast(VParser *p, VToken name, VType type) {
     }
     VValue value = cast_operand(p, type);
     expect(p, ')', "')' after cast operand");
+    VType fixed = array_pointer_target(value.type);
+    if (type == VT_POINTER && fixed && array_of(fixed).length) {
+        /* A V fixed array starts at its first element. The descriptor is
+         * private to the frontend, so expose only the backing storage. */
+        uint16_t slot = typed_slot(p, VT_POINTER);
+        uint32_t done = label(p);
+        write_slot(p, slot, constant(p, VT_POINTER, 0));
+        branch(p, OP_BRZ, value.wire, done);
+        write_slot(p, slot, (VValue){.type = VT_POINTER, .wire = array_data(p, value)});
+        mark(p, done);
+        return read_slot(p, VT_POINTER, slot);
+    }
     if (underlying(value.type) == VT_ARRAY_VIEW && array_type(type) && !array_of(type).length) {
         if (!p->unsafe) cf_die(name.line, "V: casting an array descriptor requires unsafe");
         VValue size = load_field(p, value, &(VField){.type = VT_INT, .offset = V_ARRAY_ELEMENT_SIZE});
@@ -9939,8 +9957,14 @@ static void set_map_entry(VParser *p, VValue map, VValue key, VValue value) {
     insert_map_entry(p, map, keys, values, owner, key, value);
     jump(p, done);
     mark(p, replace);
-    VValue address = element_address(p, values, index);
-    store_field(p, address, &(VField){.type = value_type}, value);
+    if (array_type(value_type) && array_of(value_type).length) {
+        VValue row = load_element(p, values, index);
+        VValue data = {.type = VT_POINTER, .wire = array_data(p, row)};
+        store_field(p, data, &(VField){.type = value_type, .inline_array = true}, value);
+    } else {
+        VValue address = element_address(p, values, index);
+        store_field(p, address, &(VField){.type = value_type}, value);
+    }
     mark(p, done);
 }
 
@@ -10359,6 +10383,21 @@ static void append_array_reference(VParser *p, VValue array, int at) {
 static bool parenthesized_index_update(VParser *p, bool lower) {
     if (kind(p) != '(') return false;
     if (peek(p) != '*') {
+        VLexer end = p->lex;
+        if (v_skip_group(&end, '(') && end.token.kind == '[' && v_skip_group(&end, '[') && end.token.kind == '=') {
+            if (!lower) return true;
+            v_advance(&p->lex);
+            VValue pointer = expression(p, 1);
+            expect(p, ')', "')' after pointer expression");
+            VType target = scalar_pointer_target(pointer.type);
+            if (!target) cf_die(line(p), "V: indexed pointer assignment requires a scalar pointer");
+            expect(p, '[', "'[' after pointer expression");
+            VValue address = scalar_pointer_index(p, pointer, end.token.line);
+            expect(p, '=', "'=' after pointer index");
+            VValue item = typed_expression(p, 1, target);
+            store_field(p, address, &(VField){.type = target}, coerce(p, target, item, end.token.line, false));
+            return true;
+        }
         VLexer path = p->lex;
         unsigned groups = 0;
         do {
@@ -11024,6 +11063,8 @@ static void assignment_body(VParser *p, VAssignment context) {
             base.element_owner = local->element_owner;
         }
         VType target = field ? field->type : local->type;
+        if (local && local->iteration_ref && !has_path && array_type(target) && array_of(target).length)
+            field = NULL; /* Write into the existing row, preserving outstanding references. */
         if (field && (field->array_binding || (base.element_owner && array_type(target))) && oper.kind == '=') {
             VValue binding = field->array_binding ? record_at(p, base, field->type, field->offset)
                                                   : mutable_argument(p, load_field(p, base, field));
@@ -12197,7 +12238,9 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     VType map = map_pointer_target(source.type);
     if (map) source = read_map_reference(p, source, map);
     VValue keys = {0}, owner = {0};
-    bool reference_values = (array || by_reference) && !mutable, copy_options = false;
+    bool reference_values = array || by_reference, copy_values = false;
+    if (array && binding >= 0 && p->locals[binding].element_ref && p->locals[binding].mutable)
+        reference_values = false;
     if (map_type(source.type)) {
         if (!index.kind) cf_die(at, "V: map iteration requires a key and a value");
         const VRecord *record = record_of(source.type);
@@ -12206,22 +12249,28 @@ static void emit_iteration(VParser *p, VLoop *loop) {
         VType value_type = array_of(values.type).element;
         bool mutable_parameter = binding >= 0 && p->locals[binding].element_ref &&
                                  map_pointer_target(p->locals[binding].type) == map;
-        if (map && !mutable_parameter) {
-            copy_options = option_type(value_type);
-            reference_values = !copy_options;
-        }
+        reference_values = map && !mutable_parameter;
         if (mutable && array_type(value_type)) owner = map_allocation_owner(p, source);
         values.writable = source.writable;
         source = values;
+    }
+    /* Referenced containers expose element addresses, except for pointers
+     * and options, which are already complete iteration values. */
+    if (reference_values && array_type(source.type)) {
+        VType element = array_of(source.type).element;
+        if (pointer_type(element) || option_type(element)) {
+            reference_values = false;
+            copy_values = true;
+        }
     }
     VValue first, last;
     VType counter_type = VT_INT;
     bool range = take(p, V_RANGE);
     bool references = array_type(source.type) && record_type(single_pointer_target(array_of(source.type).element));
-    if (mutable && !reference_values && !copy_options &&
+    if (mutable && !reference_values && !copy_values &&
         (range || !array_type(source.type) || (!source.writable && !(references && source.slice_view))))
         cf_die(at, "V: mutable iteration requires a mutable array or map");
-    if (mutable && source.array_binding && array_type(array_of(source.type).element)) {
+    if (mutable && !reference_values && source.array_binding && array_type(array_of(source.type).element)) {
         VValue binding = {.type = source.type, .wire = source.array_binding - 1};
         owner = array_binding_owner(p, binding);
     }
@@ -12277,7 +12326,7 @@ static void emit_iteration(VParser *p, VLoop *loop) {
             VValue address = array_type(element) ? load_element(p, source, current) : element_address(p, source, current);
             address.type = typed_pointer_tag(element, 1, at);
             store_local(p, item, mutable, address);
-        } else if (mutable && !references && !copy_options) {
+        } else if (mutable && !references && !copy_values) {
             uint16_t element = add_local(p, item, VT_POINTER, true);
             p->locals[element].type = array_of(source.type).element;
             p->locals[element].element_ref = true;

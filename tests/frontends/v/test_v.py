@@ -2604,6 +2604,27 @@ fn main() {
     assert (values or { []int{} }) == [1, 2]
 }
 """, env=env)
+        run(CFABRIC, "--lang=v", "-e", """
+fn main() {
+    mut entries := {'row': [1, 2]!}
+    mut retained := voidptr(0)
+    for _, mut row in &entries {
+        retained = voidptr(row)
+    }
+    unsafe { (&int(retained))[1] = 9 }
+    assert entries['row'][1] == 9
+    entries['row'] = [3, 4]!
+    unsafe { assert (&int(retained))[0] == 3 }
+    mut values := [5, 6]
+    groups := [&values]
+    mut refs := []&int{}
+    for group in &groups {
+        for item in group { refs << item }
+    }
+    unsafe { *refs[0] = 7 }
+    assert values[0] == 7
+}
+""", env=env)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "array-fields"
         run(CFABRIC, "-o", exe, source)
