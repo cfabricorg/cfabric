@@ -968,6 +968,20 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         return value;
     } else if (take(p, V_NAME)) {
         entry = static_constant_reference(p, literal_token);
+        while (take(p, '[')) {
+            int at = line(p);
+            enter(p);
+            VStaticValue index = parse_static_value(p, name);
+            p->depth--;
+            expect(p, ']', "']' after constant index");
+            if (p->scanning_static) continue;
+            if (!array_type(entry.type) || !integer_width(index.type) || index.runtime)
+                cf_die(at, "V: expected a constant array and integer index");
+            if ((uint64_t)index.value.integer >= entry.count)
+                cf_die(at, "V: constant array index out of bounds");
+            entry = array_constants.data[entry.first + (entry.repeated ? 0 : (uint32_t)index.value.integer)];
+            if (!entry.type) cf_die(at, "V: cannot index an implicit default in a constant initializer");
+        }
         if (negative || positive) entry = signed_static_value(entry, literal_token, negative);
     } else {
         cf_die(literal_token.line, "V: unsupported initializer for constant '%.*s'", CF_STR_FMT(name));

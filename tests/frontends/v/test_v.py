@@ -4162,6 +4162,7 @@ const copy = saved
 const dependency = prepare()
 const chunk = (128 * (1024 + 1)) - (1 << 7)
 const words = [['desktop', 'help'], []string{}, ['version']]
+const selections = [Config{words[0][1], time_units[1][0], 10}]
 const magic = u32(0xf000)
 const missing = $if freestanding || syscalls { 2 } $else $if windows { 2 } $else { int(C.ENOENT) }
 const seconds_per_hour = 60 * seconds_per_minute
@@ -4202,6 +4203,7 @@ fn main() {
     assert copy == 42 && saved == 42 && dependency == 40 && chunk == 131072
     assert rules[0].check(42) && !rules[0].check(1)
     assert words[0][1] == 'help' && words[1].len == 0 && words[2][0] == 'version'
+    assert selections[0].name == 'help' && selections[0].width == 86400
     assert int(magic) == 61440
     assert missing == 2 && C.O_RDONLY == 0
     assert C.ETIMEDOUT > 0
