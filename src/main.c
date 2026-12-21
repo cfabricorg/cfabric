@@ -285,6 +285,7 @@ static void print_usage(void) {
         "  --arch=xtensa           ESP32/S2/S3 (Xtensa LX6/LX7); requires --bare-metal\n"
         "  --arch=z80              Zilog Z80 (CP/M .COM, ZX Spectrum .SNA, MSX1 .ROM)\n"
         "  --cpc                   Amstrad CPC 464/664 (.SNA snapshot or .DSK disk)\n"
+        "  --msx2                  MSX2/V9938 (.ROM cartridge or .DSK MSX-DOS disk)\n"
         "  --arch=6502             MOS 6502 (C64 .prg, Apple II .a2, Apple I .a1/.mon)\n"
         "  --arch=8086             Intel 8086 MS-DOS real-mode .COM/.EXE (run in DOSBox)\n"
         "  --cpu=386|8086          MS-DOS instruction level (default: 386)\n"
@@ -3356,6 +3357,13 @@ int main(int argc, char **argv) {
             g_cf.cli_flags |= CLI_BARE_METAL;
             continue;
         }
+        if (strcmp(a, "--msx2") == 0 || strcmp(a, "--arch=msx2") == 0 ||
+            strcmp(a, "--target=msx2") == 0) {
+            g_cf.target_arch = ARCH_Z80;
+            g_cf.z80_machine = CF_Z80_MACHINE_MSX2;
+            g_cf.cli_flags |= CLI_BARE_METAL;
+            continue;
+        }
         if (strcmp(a, "--arch=6502") == 0) {
             g_cf.target_arch = ARCH_6502;
             g_cf.cli_flags |= CLI_BARE_METAL;
@@ -3916,18 +3924,28 @@ int main(int argc, char **argv) {
     if (g_cf.target_arch == ARCH_Z80) {
         g_cf.z80_code_base = 0u;
         if (!out_path && g_cf.z80_machine == CF_Z80_MACHINE_CPC) out_path = "a.sna";
+        if (!out_path && g_cf.z80_machine == CF_Z80_MACHINE_MSX2) out_path = "a.rom";
         if (out_path) {
             size_t olen = strlen(out_path);
             bool sna_out = olen >= 4 && strcmp(out_path + olen - 4, ".sna") == 0;
             bool dsk_out = olen >= 4 && strcmp(out_path + olen - 4, ".dsk") == 0;
-            if (dsk_out) g_cf.z80_machine = CF_Z80_MACHINE_CPC;
+            bool rom_out = olen >= 4 && strcmp(out_path + olen - 4, ".rom") == 0;
             if (sna_out) {
+                if (g_cf.z80_machine == CF_Z80_MACHINE_MSX2)
+                    cf_die(0, "--msx2 does not produce .sna snapshots; use .rom or .dsk");
                 /* A .sna is a ZX Spectrum snapshot unless --cpc selected. */
                 g_cf.z80_code_base = (g_cf.z80_machine == CF_Z80_MACHINE_CPC) ? 0x4010u : 0x8000u;
             } else if (dsk_out) {
-                g_cf.z80_code_base = 0x4010u;
-            } else if (olen >= 4 && strcmp(out_path + olen - 4, ".rom") == 0) {
-                g_cf.z80_code_base = 0x4011u;
+                if (g_cf.z80_machine == CF_Z80_MACHINE_MSX2) {
+                    g_cf.z80_code_base = 0u;       /* MSX-DOS .COM at 0x0100 */
+                } else {
+                    g_cf.z80_machine = CF_Z80_MACHINE_CPC;
+                    g_cf.z80_code_base = 0x4010u;
+                }
+            } else if (rom_out) {
+                g_cf.z80_code_base = 0x4012u;
+                if (g_cf.z80_machine == CF_Z80_MACHINE_GENERIC)
+                    g_cf.z80_machine = CF_Z80_MACHINE_MSX1;
             } else if (olen >= 3 && strcmp(out_path + olen - 3, ".gb") == 0) {
                 g_cf.z80_is_gb = 1u;
             }

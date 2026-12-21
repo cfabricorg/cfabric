@@ -200,8 +200,10 @@
 #define ARCH_Z80          8   /* Zilog Z80: 8-bit CPU, 16-bit addressing */
 
 /* Z80 output platform, selected by the CLI/extension (see CFState.z80_machine). */
-#define CF_Z80_MACHINE_GENERIC 0   /* CP/M, ZX Spectrum, MSX1, Game Boy */
+#define CF_Z80_MACHINE_GENERIC 0   /* CP/M, ZX Spectrum, Game Boy */
 #define CF_Z80_MACHINE_CPC     1   /* Amstrad CPC 464/664 */
+#define CF_Z80_MACHINE_MSX1    2   /* MSX1 (TMS9918A) */
+#define CF_Z80_MACHINE_MSX2    3   /* MSX2 (V9938) */
 #define ARCH_6502         9   /* MOS 6502: 8-bit CPU, 16-bit addressing */
 #define ARCH_M68K         10  /* Motorola 68000: 32-bit big-endian ILP32 */
 #define ARCH_X86          11  /* Intel IA-32: 32-bit little-endian ILP32 */
