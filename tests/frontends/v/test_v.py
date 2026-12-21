@@ -3226,6 +3226,11 @@ struct Pair[A, B] {
 struct Batch[T] {
     items []T
 }
+fn option_names[T](mut x ?T) string {
+    before := typeof(x).name
+    if x != none { return before + ' ' + typeof(x).name }
+    return before
+}
 fn format_default[T](x T) string { return '${x:_}' }
 fn wrap[T](x T) string {
     pair := Pair{right: 2, left: x}
@@ -3236,6 +3241,8 @@ fn main() {
     assert typeof[[]Pair[int, Pair[string, int]]]().name == '[]Pair[int, Pair[string, int]]'
     assert typeof[?fn (int) int]().name == '?fn (int) int'
     assert format_default('ok') == 'ok'
+    mut item := ?int(1)
+    assert option_names(mut item) == '?&int &int'
     n := -42
     assert '${n:o} ${n:08o} ${n:5o}' == '-52 -0000052   -52'
     assert '${u64(42):o}' == '52'

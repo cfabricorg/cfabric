@@ -12297,20 +12297,40 @@ static VValue parse_typeof_name(VParser *p, int at) {
     }
     if (!type) cf_die(at, "V: cannot infer the typeof operand");
     expect(p, ')', "')' after typeof operand");
-    if (simple && array_type(type) && p->core) {
-        int id = find_local(p, first.text);
+    int id = simple && p->core ? find_local(p, first.text) : -1;
+    if (id >= 0) {
         const VFunction *fn = &functions[p->core - g_cf.cores];
-        if (fn->variadic && id >= 0 && id + 1 == fn->param_count) {
+        int param = id - indirect_result(fn->result);
+        bool parameter = param >= 0 && param < fn->param_count;
+        bool mutable = parameter && parameter_bit(fn->mutable_params, param);
+        if (option_type(type) && p->narrowing &&
+            find_narrowing(p->narrowing, read_slot(p, type, id).wire, false))
+            type = record_of(type)->fields[0].type;
+        if (interface_type(type)) {
+            VType narrowed = narrowed_local_type(p->narrowing, id);
+            if (narrowed) type = record_type(narrowed) ? typed_pointer_tag(narrowed, 1, at) : narrowed;
+        }
+        /* A mutable option borrows its payload, so the reference marker
+         * follows the option marker until a guard unwraps it. */
+        const char *format = NULL;
+        VType payload = type;
+        if (parameter && fn->variadic && param + 1 == fn->param_count && array_type(type)) {
+            format = "...%s";
+            payload = array_of(type).element;
+        } else if (mutable && (record_type(type) || array_type(type) || option_type(fn->params[param]))) {
+            format = option_type(type) ? "?&%s" : "&%s";
+            if (option_type(type)) payload = record_of(type)->fields[0].type;
+        }
+        if (format) {
             VLexer prop = p->lex;
             if (prop.token.kind == '.') v_advance(&prop);
             if (kind(p) != '.' || cf_str_eq(prop.token.text, CF_STR_LIT("name"))) {
                 if (take(p, '.')) v_advance(&p->lex);
-                return format_string(p, "...%s", (VValue[4]){[3] = type_name_value(p, array_of(type).element, at)}, 4, at);
+                return format_string(p, format, (VValue[4]){[3] = type_name_value(p, payload, at)}, 4, at);
             }
         }
     }
     if (!take(p, '.')) {
-        int id = simple ? find_local(p, first.text) : -1;
         if (id >= 0 && (sum_type(type) || interface_type(type))) return dynamic_type_name(p, local_value(p, id), at);
         return type_name_value(p, type, at);
     }
