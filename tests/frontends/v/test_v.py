@@ -1262,6 +1262,18 @@ fn push(mut xs ?[]int) int {
         items.len
     } else { -1 }
 }
+fn borrow(mut words ?[]string) &[]string {
+    if mut items := words { return &items }
+    panic('missing words')
+}
+@[noinline]
+fn temporary() &[]string { return borrow(mut ['one', 'two']) }
+@[noinline]
+fn overwrite() int {
+    mut scratch := [512]int{}
+    for i in 0 .. scratch.len { scratch[i] = i + 1 }
+    return scratch[13]
+}
 fn bump[T](mut x ?T) {
     if x != none {
         if mut n := x { n++ }
@@ -1285,6 +1297,13 @@ fn main() {
     assert xs or { []int{} } == [1, 2, 4]
     xs = none
     assert push(mut xs) == -1
+    saved := temporary()
+    assert overwrite() == 14
+    assert *saved == ['one', 'two']
+    mut words := ?[]string(['a'])
+    mut ref := borrow(mut words)
+    ref << 'b'
+    assert words or { []string{} } == ['a', 'b']
     mut n := ?int(41)
     bump(mut n)
     assert n or { 0 } == 42

@@ -12084,13 +12084,18 @@ static void retain_returned_array_reference(VParser *p, const VFunction *functio
         VValue input = read_slot(p, type, i + result);
         branch(p, OP_BRNZ, compare(p, CC_EQ, array, input).wire, done);
     }
-    /* A mutable receiver already has a binding in the caller's scope. */
+    /* A guard can create a persistent header over a temporary argument's
+     * data. Keep that header shared, but move the data before its frame exits. */
     VValue owner = load_field(p, array, &array_field_owner);
     uint32_t retain = label(p);
     branch(p, OP_BRZ, owner.wire, retain);
-    branch(p, OP_BRNZ, compare(p, CC_NE, owner, p->array_scope).wire, done);
-    mark(p, retain);
+    branch(p, OP_BRNZ, compare(p, CC_EQ, owner, p->array_scope).wire, retain);
+    VValue backing = load_field(p, array, &array_data_owner);
+    branch(p, OP_BRNZ, compare(p, CC_NE, backing, p->array_scope).wire, done);
     array.type = target;
+    replace_array_binding(p, array, array);
+    jump(p, done);
+    mark(p, retain);
     VValue retained = transfer_array(p, array, application_allocations(p, line(p)), V_RECORD_TRANSFER, true);
     retained.type = type;
     if (result) store_result_payload(p, destination, retained);
