@@ -1,5 +1,37 @@
 # Reference V compatibility notes
 
+## ARM64 drops writes through a captured reflected field
+
+On macOS ARM64, V `324d49a5c9` built with `-compile-backend arm64`
+prints `1` and `2` with `v -gc none -b arm64 run main.v`. It reports
+`build_stmt: unsupported node kind: struct_init` twice and exits
+successfully. Both increments are missing.
+
+```v
+struct Row {
+mut:
+    a int
+    b int
+}
+
+fn main() {
+    row := &Row{1, 2}
+    $for field in Row.fields {
+        inc := fn [row, field] () {
+            (*row).$(field.name) += 1
+        }
+        inc()
+    }
+    println(row.a)
+    println(row.b)
+}
+```
+
+Both CFabric and `v -gc none -cc clang run main.v` print `2` and `3`.
+The C backend also emits two unsupported `struct_init` diagnostics for
+`FieldData`. Changing the selector to `row.$(field.name)` restores the
+increments on ARM64, though the diagnostics remain.
+
 ## Compile-time comparisons and reflection on V `324d49a5c9`
 
 I built V 0.5.3 from this revision on macOS ARM64, including its ARM64
