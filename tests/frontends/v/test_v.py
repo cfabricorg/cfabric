@@ -2619,6 +2619,10 @@ fn main() {
 def test_array_fields():
     run(CFABRIC, "--lang=v", "-e", """
 fn main() {
+    mut numbers := [1, 2]
+    addresses := numbers.map(&it)
+    numbers[0] = 9
+    assert *addresses[0] == 9 && *addresses[1] == 2
     entries := [['a']]
     selected := 0
     text := if selected >= 0 {

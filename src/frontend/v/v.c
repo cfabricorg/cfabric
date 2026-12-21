@@ -422,7 +422,7 @@ static CF_VEC(VLiteralField) literal_fields;
 static CF_VEC(VGenericRecord) generic_records;
 typedef struct {
     CfStr name;
-    bool field, explicit_address, direct, mutable_capture, spawned;
+    bool field, explicit_address, direct, mutable_capture, escapes_array;
 } VAddressedName;
 
 static CF_VEC(VAddressedName) addressed_names;
@@ -2175,7 +2175,7 @@ static VValue local_value(VParser *p, int index) {
 }
 
 static VValue snapshot_fixed_array(VParser *p, VValue value);
-static VValue retain_local_array(VParser *p, VValue value, int at, bool spawned);
+static VValue retain_local_array(VParser *p, VValue value, int at, bool retain_backing);
 
 static void init_string_local(VParser *p, uint16_t index, VValue value) {
     uint32_t offset = reserve_stack(p, 8, 8);
@@ -2217,11 +2217,11 @@ static void bind_value(VParser *p, VToken name, bool mutable, VValue value, bool
     if (mutable && map_type(value.type) && !retain_local_record(value.type, addressed)) {
         value = transfer_array_value(p, value, p->array_scope);
         p->array_scope_used = true;
-    } else if (addressed && addressed->spawned && mutable && array_type(value.type) && !value.slice_view && has_runtime()) {
-        /* Retain the binding before its first use so the caller and worker
-         * observe the same header, including after an append. */
+    } else if (addressed && addressed->escapes_array && array_type(value.type) && !value.slice_view && has_runtime()) {
+        /* Retain the binding before its first use so workers and mapped
+         * element references observe writes through the original array. */
         value = retain_local_array(p, value, name.line, true);
-        p->locals[index].array_binding = !array_of(value.type).length;
+        p->locals[index].borrowed_array = !array_of(value.type).length;
         p->locals[index].stable_record = true;
     } else if (addressed && addressed->explicit_address && !addressed->field && array_type(value.type) &&
                !array_of(value.type).length && has_runtime()) {
@@ -3811,8 +3811,8 @@ static VValue transfer_array(VParser *p, VValue source, VValue owner, VRecordOpe
     return read_slot(p, source.type, result);
 }
 
-static VValue retain_local_array(VParser *p, VValue value, int at, bool spawned) {
-    if (spawned) return transfer_array(p, value, application_allocations(p, at), V_RECORD_TRANSFER, true);
+static VValue retain_local_array(VParser *p, VValue value, int at, bool retain_backing) {
+    if (retain_backing) return transfer_array(p, value, application_allocations(p, at), V_RECORD_TRANSFER, true);
     /* A slice, including one selected by an expression, must keep its
      * byte offset and alias the original data. Returned slice references
      * are copied out of this scope by retain_returned_array_reference. */
@@ -11069,12 +11069,23 @@ static void extend_array_binding(VParser *p, VValue binding, VValue item, VValue
     extend_array(p, binding, item, owner, owned.wire, prepend, at);
 }
 
+static bool maps_element_address(VLexer args) {
+    if (args.token.kind != '&') return false;
+    v_advance(&args);
+    if (!cf_str_eq(args.token.text, CF_STR_LIT("it"))) return false;
+    v_advance(&args);
+    return args.token.kind == ')';
+}
+
 static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOperation mode) {
     int at = member.line;
     VType element = array_of(array.type).element;
     bool filter = mode == V_ARRAY_OP_FILTER, count = mode == V_ARRAY_OP_COUNT;
     bool all = mode == V_ARRAY_OP_ALL;
     bool map = mode == V_ARRAY_OP_MAP;
+    bool addresses = map && maps_element_address(p->lex);
+    if (addresses && !array.stable_record)
+        array = retain_local_array(p, array, at, true);
     VType scalar = count ? VT_INT : VT_BOOL;
     VValue result = {0};
     uint16_t matches = WIRE_NONE;
@@ -11120,7 +11131,15 @@ static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOpe
      * runs after each element has been bound. */
     mark(p, evaluate);
     uint32_t first = g_cf.node_count;
-    VValue operation = expression(p, 1);
+    VValue operation;
+    if (addresses) {
+        v_advance(&p->lex);
+        v_advance(&p->lex);
+        VValue current = read_slot(p, VT_INT, counter);
+        operation = array_type(element) ? mutable_argument(p, load_element(p, array, current))
+                                        : element_address(p, array, current);
+        operation.type = typed_pointer_tag(element, 1, at);
+    } else operation = expression(p, 1);
     expect(p, ')', "')' after array operation");
     p->local = saved;
     bool callback = !lambda && callback_type(operation.type);
@@ -14975,13 +14994,18 @@ static VType option_tag(VParser *p, VType payload, int at) {
 
 /* A method value can keep the address of its receiver. Mark candidate
  * locals before allocating their storage, just as for an explicit &. */
-static bool borrows_method_receiver(VLexer path) {
+static bool borrows_method_receiver(VLexer path, bool *escapes_array) {
     if (path.token.kind != '.') return false;
     v_advance(&path);
     VToken member = path.token;
     if (member.kind != V_NAME) return false;
     v_advance(&path);
-    if (path.token.kind == '(') return false;
+    if (path.token.kind == '(') {
+        if (!cf_str_eq(member.text, CF_STR_LIT("map"))) return false;
+        v_advance(&path);
+        *escapes_array = maps_element_address(path);
+        return *escapes_array;
+    }
     for (uint16_t link = function_heads[cf_str_hash(member.text) % MAX_CORES]; link; link = function_next[link - 1]) {
         const VFunction *fn = &functions[link - 1];
         if (fn->receiver && cf_str_eq(member.text, fn->name) &&
@@ -15027,9 +15051,9 @@ static unsigned inspect_body_tokens(VLexer lex, const char *expression_end, cons
             VLexer end = lex;
             if (v_skip_group(&end, '[')) captures_end = end.token.text.ptr;
         }
-        bool spawned = mut_argument && spawn_end && previous.text.ptr < spawn_end;
+        bool escapes_array = mut_argument && spawn_end && previous.text.ptr < spawn_end;
         bool capture = mut_argument && captures_end && previous.text.ptr < captures_end;
-        bool receiver = previous.kind == V_NAME && borrows_method_receiver(lex);
+        bool receiver = previous.kind == V_NAME && borrows_method_receiver(lex, &escapes_array);
         if (receiver || address || (mut_argument && lex.token.kind == V_NAME)) {
             VLexer after = lex;
             VToken name = receiver ? previous : lex.token;
@@ -15052,7 +15076,7 @@ static unsigned inspect_body_tokens(VLexer lex, const char *expression_end, cons
                 known->field |= field;
                 known->explicit_address |= address;
                 known->mutable_capture |= capture;
-                known->spawned |= spawned;
+                known->escapes_array |= escapes_array;
                 known->direct |= direct;
                 continue;
             }
@@ -15061,7 +15085,7 @@ static unsigned inspect_body_tokens(VLexer lex, const char *expression_end, cons
             if (!names) cf_die(lex.token.line, "V: cannot collect address-taken locals");
             addressed_names.data = names;
             names[addressed_names.count++] = (VAddressedName){.name = name.text, .field = field,
-                .explicit_address = address, .direct = direct, .mutable_capture = capture, .spawned = spawned};
+                .explicit_address = address, .direct = direct, .mutable_capture = capture, .escapes_array = escapes_array};
         }
     } while (expression_end ? lex.token.text.ptr != expression_end && lex.token.kind : depth);
     return count;
