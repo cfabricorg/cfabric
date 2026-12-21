@@ -294,16 +294,15 @@ static CfTsAny *parse_number(JsonParser *p) {
         }
         do { at++; } while (at < length && units[at] >= '0' && units[at] <= '9');
     } else if (has_fraction) {
-        /* Binary-exact decimals (3.5, 0.25, ...) avoid strtod. */
+        /* Up to 15 digits, both operands are exact and the quotient is
+         * correctly rounded, so strtod could not return anything else. */
         size_t integer_digits = at - fraction_digits - 1 - digits;
         if (fraction_digits <= 15 && integer_digits + fraction_digits <= 15) {
-            uint64_t p5 = 1, p10 = 1;
-            for (size_t i = 0; i < fraction_digits; i++) { p5 *= 5; p10 *= 10; }
-            if (fraction % p5 == 0) {
-                double value = (double)(integer * p10 + fraction) / (double)p10;
-                p->at = at;
-                return __cf_ts_any_from_number(negative ? -value : value);
-            }
+            uint64_t p10 = 1;
+            for (size_t i = 0; i < fraction_digits; i++) p10 *= 10;
+            double value = (double)(integer * p10 + fraction) / (double)p10;
+            p->at = at;
+            return __cf_ts_any_from_number(negative ? -value : value);
         }
     }
     p->at = at;
@@ -420,22 +419,19 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
                 int after = at < length ? units[at] : -1;
                 if (fdigits >= 1 && fdigits <= 3 && (dot - start) + fdigits <= 15 &&
                     after != 'e' && after != 'E') {
-                    uint64_t p5 = fdigits == 1 ? 5 : fdigits == 2 ? 25 : 125;
                     uint64_t p10 = fdigits == 1 ? 10 : fdigits == 2 ? 100 : 1000;
-                    if (frac % p5 == 0) {
-                        double val = (double)(integer * p10 + frac) / (double)p10;
-                        CfTsAny *box;
-                        if (cf_ts_box_pool) {
-                            box = cf_ts_box_pool;
-                            cf_ts_box_pool = *(CfTsAny **)box;
-                            cf_ts_box_pool_count--;
-                        } else box = cf_ts_box_alloc();
-                        box->lifetime.refs = 1;
-                        box->tag = CF_TS_NUMBER;
-                        box->as.number = val;
-                        entry = box;
-                        goto object_have_entry;
-                    }
+                    double val = (double)(integer * p10 + frac) / (double)p10;
+                    CfTsAny *box;
+                    if (cf_ts_box_pool) {
+                        box = cf_ts_box_pool;
+                        cf_ts_box_pool = *(CfTsAny **)box;
+                        cf_ts_box_pool_count--;
+                    } else box = cf_ts_box_alloc();
+                    box->lifetime.refs = 1;
+                    box->tag = CF_TS_NUMBER;
+                    box->as.number = val;
+                    entry = box;
+                    goto object_have_entry;
                 }
                 fallback = true;
             } else if (!fallback && at < length && (units[at] == 'e' || units[at] == 'E')) {

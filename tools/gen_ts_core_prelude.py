@@ -436,7 +436,7 @@ static void cf_ts_core_part_to_string(CfTsStringPart *part) {
 /* ts_json.c is generated from its own source, so it keeps calling these names. */
 static void cf_ts_runtime_error(const char *message) { cf_ts_core_error(message); }
 static int cf_ts_core_isfinite(double value) {
-    return value == value && value < 1.7976931348623158e308 && value > -1.7976931348623158e308;
+    return value - value == 0;
 }
 #define isfinite(value) cf_ts_core_isfinite(value)
 

@@ -3644,6 +3644,53 @@ def test_native_callbacks():
     """, stdout="false\ntail\ntrue\n0\nbad\n")
 
 
+def test_string_words():
+    # Strings are compared a word of four units at a time, so whatever builds
+    # one must leave zeros after its text. Dirty the allocation pools first.
+    source = r'''
+        import path from "node:path";
+        let dirt = "";
+        for (let i = 0; i < 400; i++) dirt = ("~~~~~~~~~~~~~~~~~~~~~~~~" + i).slice(0, i % 24) + "~";
+        const same = (a: any, b: string): void => {
+            const o: any = {}; o[b] = 1;
+            console.log(a === b, b === a, o[a] === 1, a === b + "x", a.slice(0, -1) === b.slice(0, b.length - 1));
+        };
+        same(path.join("a", ".", "b"), "a/b");
+        same(path.normalize("x/./y/../zz/"), "x/zz/");
+        same(path.relative("/a/b/c", "/a/d"), "../../d");
+        same((255n).toString(16), "ff");
+        same((-123456789n).toString(), "-123456789");
+        same(atob("aGk="), "hi");
+        same(btoa("hey you"), "aGV5IHlvdQ==");
+        same(Buffer.from("h\u00e9llo").toString(), "h\u00e9llo");
+        same(["ab", "cd"].join("-"), "ab-cd");
+        same("ABCDEFGHI".toLowerCase(), "abcdefghi");
+        same("  pad ".trim(), "pad");
+        same("ab".repeat(5), "ababababab");
+        same("a-b-c-d-e".replace("b", "xyz"), "a-xyz-c-d-e");
+        same("v" + 12.5 + true, "v12.5true");
+        same(JSON.parse('"te\\u0073t\\n!"'), "test\n!");
+        const text: string = "abcd\0";
+        console.log(text === "abcd", text === "abcd\0", "abc" + "\0" === "abc", "" === "\0");
+        const kind = (e: any): number => {
+            switch (e) { case "": return 1; case "abcd": return 2; case "abcde": return 3;
+                         case "abcdefghi": return 4; case 5: return 5; default: return 0; }
+        };
+        console.log(kind(""), kind("abcd"), kind("abcde"), kind("abcdefghi"), kind(5), kind("abc"), kind(null), kind("abcd\0"));
+        console.log(0.1 + 0.2, 19.99, 1e-7, 0.000001, 123456.789, -0.5, 1 / 3, 5e-324, 2.2250738585072014e-308, 1.005, 100.1);
+        console.log(JSON.stringify(JSON.parse("[19.99,0.1,1234567.891,-3.14159,0.30000000000000004,1.7976931348623157e308]")));
+        const hay = "abcabcabd\u6f22xyz";
+        console.log(hay.indexOf("abd"), hay.indexOf("abcabd"), hay.indexOf("z"), hay.indexOf("zz"), hay.indexOf("\u6f22x"), hay.indexOf("abc", 1));
+    '''
+    want = "true true true false true\n" * 15 + (
+        "false true false false\n1 2 3 4 5 0 0 0\n"
+        "0.30000000000000004 19.99 1e-7 0.000001 123456.789 -0.5 0.3333333333333333 5e-324 "
+        "2.2250738585072014e-308 1.005 100.1\n"
+        "[19.99,0.1,1234567.891,-3.14159,0.30000000000000004,1.7976931348623157e+308]\n6 3 12 -1 9 3\n")
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+
+
 def test_node_url():
     source = """
         import {pathToFileURL, fileURLToPath} from 'node:url';
@@ -4100,6 +4147,7 @@ if __name__ == "__main__":
         test_collections()
         test_collection_helpers()
         test_node_util()
+        test_string_words()
         test_node_url()
         test_node_crypto()
         test_node_os()

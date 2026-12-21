@@ -58,10 +58,35 @@ static size_t cf_ts_format_number(double number, char *text) {
             return (size_t)(out - text);
         }
     }
+    /* Prices, ratios and other short decimals: find the fewest decimals whose
+     * quotient is this double.  The division of two exact values is correctly
+     * rounded, so it is what parsing the text returns, and no other decimal of
+     * up to 15 digits is as short.  Smaller magnitudes use exponents. */
+    {
+        double magnitude = number < 0 ? -number : number, scale = 1;
+        int decimals;
+        for (decimals = 1; magnitude >= 1e-6 && decimals <= 9; decimals++) {
+            unsigned long long units, power;
+            scale *= 10;
+            if (magnitude * scale >= 999999999999999.0) break;
+            units = (unsigned long long)(magnitude * scale + 0.5);
+            if ((double)units / scale != magnitude) continue;
+            if (number < 0) *out++ = '-';
+            for (power = (unsigned long long)scale; units / power >= 10; ) power *= 10;
+            for (; power; power /= 10) {
+                *out++ = (char)('0' + units / power % 10);
+                /* The point follows the unit that weighs 10^decimals. */
+                if ((double)power == scale) *out++ = '.';
+            }
+            return (size_t)(out - text);
+        }
+    }
     /* Shortest round-trip digits, without a dedicated float printer: raise
      * the precision until the decimal text parses back to the same double.
-     * This is what ryu computes in one pass; 17 attempts is the whole cost. */
-    for (precision = 0; precision < 17; precision++) {
+     * Up to 15 digits always survive in a normal number, so for those the
+     * shorter attempts could only find the same digits without the zeros. */
+    precision = number > -2.2250738585072014e-308 && number < 2.2250738585072014e-308 ? 0 : 14;
+    for (; precision < 17; precision++) {
         snprintf(buffer, sizeof buffer, "%.*e", precision, number);
         if (strtod(buffer, 0) == number) break;
     }
