@@ -58,8 +58,15 @@ typedef struct CfPkgBuildRequest {
 } CfPkgBuildRequest;
 
 typedef struct CfPkgProvider {
-    const char *language;    /* stable lowercase id: "rust", "vala", "v" */
-    const char *description; /* human-readable summary */
+    const char *language;          /* stable lowercase id: "rust", "python", "vala", "v" */
+    const char *description;       /* human-readable summary */
+    const char *source_ext;        /* primary source extension: ".rs", ".py" */
+    const char *default_bin_path;  /* default binary root: "src/main.rs", "src/main.py" */
+    const char *default_lib_path;  /* default library root: "src/lib.rs", "src/lib.py" */
+    const char *default_bin_dir;   /* default multi-bin directory: "src/bin" */
+    const char *build_script_name; /* auto-detected build script: "build.rs" or NULL */
+    const char *bin_template;      /* scaffold binary template source */
+    const char *lib_template;      /* scaffold library template source */
     /* Validate language-specific manifest constraints. Returns 0 on success,
      * -1 with a message in error on failure. */
     int (*validate)(const struct CfPkgManifest *manifest, int test_mode,

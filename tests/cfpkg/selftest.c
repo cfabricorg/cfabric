@@ -428,12 +428,12 @@ static void test_toml_builder(void) {
 }
 
 static void test_provider_registry(void) {
-    static const CfPkgProvider fake = {"fake", "fake provider for core tests",
-                                       NULL, NULL};
-    static const CfPkgProvider fake_duplicate = {"fake", "duplicate", NULL,
-                                                 NULL};
-    static const CfPkgProvider second = {"second", "second provider", NULL,
-                                         NULL};
+    static const CfPkgProvider fake = {.language = "fake",
+                                       .description = "fake provider for core tests"};
+    static const CfPkgProvider fake_duplicate = {.language = "fake",
+                                                 .description = "duplicate"};
+    static const CfPkgProvider second = {.language = "second",
+                                         .description = "second provider"};
 
     cfpkg_provider_registry_reset();
     CHECK(cfpkg_provider_count() == 0);
@@ -451,13 +451,14 @@ static void test_provider_registry(void) {
     CHECK(cfpkg_provider_find("second") == &second);
     CHECK(cfpkg_provider_count() == 2);
 
-    static const CfPkgProvider bad_language = {"Bad", "description", NULL,
-                                               NULL};
-    static const CfPkgProvider empty_language = {"", "description", NULL,
-                                                 NULL};
-    static const CfPkgProvider bad_key = {"has space", "description", NULL,
-                                          NULL};
-    static const CfPkgProvider no_description = {"valid", "", NULL, NULL};
+    static const CfPkgProvider bad_language = {.language = "Bad",
+                                               .description = "description"};
+    static const CfPkgProvider empty_language = {.language = "",
+                                                 .description = "description"};
+    static const CfPkgProvider bad_key = {.language = "has space",
+                                          .description = "description"};
+    static const CfPkgProvider no_description = {.language = "valid",
+                                                 .description = ""};
     CHECK(cfpkg_provider_register(NULL) != 0);
     CHECK(cfpkg_provider_register(&bad_language) != 0);
     CHECK(cfpkg_provider_register(&empty_language) != 0);
@@ -758,8 +759,20 @@ static void test_manifest(void) {
                   "language = \"rust\"\n",
                   "invalid package version", 3);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
-                  "language = \"python\"\n",
+                  "language = \"cobol\"\n",
                   "unsupported language", 4);
+    CfPkgManifest *py_bin = MANIFEST_OK(
+        "[package]\nname = \"pydemo\"\nversion = \"0.1.0\"\n"
+        "language = \"python\"\n");
+    CHECK(strcmp(py_bin->language, "python") == 0);
+    CHECK(strcmp(py_bin->bin_path, "src/main.py") == 0);
+    cfpkg_manifest_free(py_bin);
+    CfPkgManifest *py_lib = MANIFEST_OK(
+        "[package]\nname = \"pylib\"\nversion = \"0.1.0\"\n"
+        "language = \"python\"\nkind = \"lib\"\n");
+    CHECK(strcmp(py_lib->language, "python") == 0);
+    CHECK(strcmp(py_lib->lib_path, "src/lib.py") == 0);
+    cfpkg_manifest_free(py_lib);
     MANIFEST_FAIL("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"
                   "language = \"rust\"\nkind = \"dylib\"\n",
                   "invalid package kind", 5);

@@ -168,14 +168,14 @@ static const char *base_name(const char *path) {
 }
 
 static int manifest_template(char *buffer, size_t size, const char *name,
-                             const char *kind) {
+                             const char *language, const char *kind) {
     int written = snprintf(buffer, size,
                            "[package]\n"
                            "name = \"%s\"\n"
                            "version = \"0.1.0\"\n"
-                           "language = \"rust\"\n"
+                           "language = \"%s\"\n"
                            "kind = \"%s\"\n",
-                           name, kind);
+                           name, language, kind);
     return written > 0 && (size_t)written < size;
 }
 
@@ -196,6 +196,7 @@ static const char *const workspace_template_manifest =
 typedef struct {
     const char *path;
     const char *name;
+    const char *lang;
     int lib;
     int bin;
     int workspace;
@@ -239,6 +240,22 @@ static int parse_scaffold_options(int argc, char **argv,
             opts->name = arg + 7;
             continue;
         }
+        if (!strcmp(arg, "--lang")) {
+            if (i + 1 >= argc) {
+                errorf("--lang requires a language name");
+                return -1;
+            }
+            opts->lang = argv[++i];
+            continue;
+        }
+        if (!strncmp(arg, "--lang=", 7)) {
+            if (!arg[7]) {
+                errorf("--lang requires a language name");
+                return -1;
+            }
+            opts->lang = arg + 7;
+            continue;
+        }
         if (arg[0] == '-' && arg[1] != '\0') {
             errorf("unknown option '%s'", arg);
             return -1;
@@ -254,8 +271,12 @@ static int parse_scaffold_options(int argc, char **argv,
         return -1;
     }
     if (opts->workspace &&
-        (opts->lib || opts->bin || opts->name)) {
-        errorf("--workspace cannot be combined with --lib, --bin or --name");
+        (opts->lib || opts->bin || opts->name || opts->lang)) {
+        errorf("--workspace cannot be combined with --lib, --bin, --name or --lang");
+        return -1;
+    }
+    if (opts->lang && !cfpkg_provider_find(opts->lang)) {
+        errorf("unsupported language '%s'", opts->lang);
         return -1;
     }
     if (opts->name && !cfpkg_valid_package_name(opts->name)) {
@@ -267,7 +288,8 @@ static int parse_scaffold_options(int argc, char **argv,
 }
 
 static int write_scaffold_manifest(const char *dir, const char *name,
-                                   const char *kind, const char *source_name,
+                                   const char *language, const char *kind,
+                                   const char *source_name,
                                    const char *source_text, int preserve_source,
                                    char *error, size_t error_size) {
     char *manifest_path = join_path(dir, "cfabric.toml");
@@ -281,7 +303,7 @@ static int write_scaffold_manifest(const char *dir, const char *name,
         return -1;
     }
     char manifest[256];
-    if (!manifest_template(manifest, sizeof(manifest), name, kind)) {
+    if (!manifest_template(manifest, sizeof(manifest), name, language, kind)) {
         snprintf(error, error_size, "package name is too long");
         free(manifest_path);
         free(src_dir);
@@ -375,12 +397,15 @@ int cfpkg_cmd_new(int argc, char **argv) {
         return 1;
     }
     int is_lib = opts.lib;
+    const char *language = opts.lang ? opts.lang : "rust";
+    const CfPkgProvider *provider = cfpkg_provider_find(language);
     const char *kind = is_lib ? "lib" : "bin";
-    const char *source_name = is_lib ? "lib.rs" : "main.rs";
-    const char *source_text = is_lib ? lib_template_source
-                                     : manifest_template_source;
-    if (write_scaffold_manifest(dir, name, kind, source_name, source_text, 0,
-                                error, sizeof(error)) != 0) {
+    const char *source_name = is_lib ? (provider && provider->default_lib_path ? base_name(provider->default_lib_path) : "lib.rs")
+                                     : (provider && provider->default_bin_path ? base_name(provider->default_bin_path) : "main.rs");
+    const char *source_text = is_lib ? (provider && provider->lib_template ? provider->lib_template : lib_template_source)
+                                     : (provider && provider->bin_template ? provider->bin_template : manifest_template_source);
+    if (write_scaffold_manifest(dir, name, language, kind, source_name,
+                                source_text, 0, error, sizeof(error)) != 0) {
         errorf("%s", error);
         free(dir);
         return 1;
@@ -477,12 +502,15 @@ int cfpkg_cmd_init(int argc, char **argv) {
         return 1;
     }
     int is_lib = opts.lib;
+    const char *language = opts.lang ? opts.lang : "rust";
+    const CfPkgProvider *provider = cfpkg_provider_find(language);
     const char *kind = is_lib ? "lib" : "bin";
-    const char *source_name = is_lib ? "lib.rs" : "main.rs";
-    const char *source_text = is_lib ? lib_template_source
-                                     : manifest_template_source;
-    if (write_scaffold_manifest(dir, name, kind, source_name, source_text, 1,
-                                error, sizeof(error)) != 0) {
+    const char *source_name = is_lib ? (provider && provider->default_lib_path ? base_name(provider->default_lib_path) : "lib.rs")
+                                     : (provider && provider->default_bin_path ? base_name(provider->default_bin_path) : "main.rs");
+    const char *source_text = is_lib ? (provider && provider->lib_template ? provider->lib_template : lib_template_source)
+                                     : (provider && provider->bin_template ? provider->bin_template : manifest_template_source);
+    if (write_scaffold_manifest(dir, name, language, kind, source_name,
+                                source_text, 1, error, sizeof(error)) != 0) {
         errorf("%s", error);
         free(manifest_path);
         free(dir);
@@ -1342,9 +1370,9 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             free(dep_packages);
             return 1;
         }
-        if (strcmp(dep_manifest->language, "rust") != 0) {
-            errorf("dependency '%s' uses language '%s' (only Rust path dependencies are supported yet)",
-                   dep->name, dep_manifest->language);
+        if (strcmp(dep_manifest->language, manifest->language) != 0) {
+            errorf("dependency '%s' uses language '%s' (expected '%s' to match '%s')",
+                   dep->name, dep_manifest->language, manifest->language, manifest->name);
             cfpkg_manifest_free(dep_manifest);
             free(dep_manifest_path);
             free(dep_root);
@@ -3174,7 +3202,11 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
                 return -1;
             }
         } else {
-            char *candidate = join_path(node->root, "build.rs");
+            const CfPkgProvider *node_provider =
+                manifest->language ? cfpkg_provider_find(manifest->language) : NULL;
+            if (!node_provider || !node_provider->build_script_name)
+                continue;
+            char *candidate = join_path(node->root, node_provider->build_script_name);
             if (!candidate) {
                 snprintf(error, error_size, "out of memory");
                 script_cfg_list_free(out);

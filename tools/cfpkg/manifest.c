@@ -244,12 +244,13 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
                                         pkg_column);
     if (!manifest->language) return 0;
     if (strcmp(manifest->language, "rust") != 0 &&
+        strcmp(manifest->language, "python") != 0 &&
         strcmp(manifest->language, "vala") != 0 &&
         strcmp(manifest->language, "v") != 0) {
         CfPkgTomlEntry *entry = find_entry(package, "language");
         fail(ctx, entry ? entry->value->line : pkg_line,
              entry ? entry->value->column : pkg_column,
-             "unsupported language '%s' (expected rust, vala or v)",
+             "unsupported language '%s' (expected rust, python, vala or v)",
              manifest->language);
         return 0;
     }
@@ -300,12 +301,24 @@ static char *dup_literal(const char *text) {
     return dup_string(text, strlen(text));
 }
 
-static char *bin_name_from_path(const char *path, const char *package_name) {
+static const char *lang_source_ext(const char *language) {
+    if (language && !strcmp(language, "python")) return ".py";
+    if (language && !strcmp(language, "vala")) return ".vala";
+    if (language && !strcmp(language, "v")) return ".v";
+    return ".rs";
+}
+
+static char *bin_name_from_path(const char *path, const char *package_name,
+                                const char *language) {
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
-    if (!strcmp(base, "main.rs")) return dup_literal(package_name);
+    const char *ext = lang_source_ext(language);
+    char main_name[32];
+    snprintf(main_name, sizeof(main_name), "main%s", ext);
+    if (!strcmp(base, main_name)) return dup_literal(package_name);
     size_t len = strlen(base);
-    if (len > 3 && !strcmp(base + len - 3, ".rs")) len -= 3;
+    size_t elen = strlen(ext);
+    if (len > elen && !strcmp(base + len - elen, ext)) len -= elen;
     return dup_string(base, len);
 }
 
@@ -346,7 +359,7 @@ static int append_bin(Ctx *ctx, CfPkgManifest *manifest,
         }
     }
     if (!name && path) {
-        name = bin_name_from_path(path, manifest->name);
+        name = bin_name_from_path(path, manifest->name, manifest->language);
         if (!name) {
             free(path);
             fail(ctx, 1, 1, "out of memory");
@@ -369,10 +382,11 @@ static int append_bin(Ctx *ctx, CfPkgManifest *manifest,
             fail(ctx, 1, 1, "out of memory");
             return 0;
         }
+        const char *ext = lang_source_ext(manifest->language);
         if (!strcmp(name, manifest->name))
-            snprintf(path, plen, "src/main.rs");
+            snprintf(path, plen, "src/main%s", ext);
         else
-            snprintf(path, plen, "src/bin/%s.rs", name);
+            snprintf(path, plen, "src/bin/%s%s", name, ext);
     }
     if (!valid_bin_name(name)) {
         fail(ctx, line, column, "invalid binary name '%s'", name);
@@ -480,7 +494,12 @@ static int validate_lib(Ctx *ctx, const CfPkgTomlValue *root,
     if (strcmp(manifest->kind, "lib") != 0 && !lib_entry) return 1;
     manifest->has_lib = 1;
     manifest->lib_name = dup_string(manifest->name, strlen(manifest->name));
-    manifest->lib_path = dup_string("src/lib.rs", strlen("src/lib.rs"));
+    {
+        char lib_rel[32];
+        snprintf(lib_rel, sizeof(lib_rel), "src/lib%s",
+                 lang_source_ext(manifest->language));
+        manifest->lib_path = dup_string(lib_rel, strlen(lib_rel));
+    }
     if (!manifest->lib_name || !manifest->lib_path) {
         fail(ctx, 1, 1, "out of memory");
         return 0;

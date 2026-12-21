@@ -253,6 +253,25 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
 const CfPkgProvider cfpkg_provider_rust = {
     .language = "rust",
     .description = "Rust frontend (whole-graph single TU)",
+    .source_ext = ".rs",
+    .default_bin_path = "src/main.rs",
+    .default_lib_path = "src/lib.rs",
+    .default_bin_dir = "src/bin",
+    .build_script_name = "build.rs",
+    .bin_template =
+        "fn main() -> i32 {\n"
+        "    println!(\"Hello, world!\");\n"
+        "    0\n"
+        "}\n",
+    .lib_template =
+        "pub fn add(left: i32, right: i32) -> i32 {\n"
+        "    left + right\n"
+        "}\n"
+        "\n"
+        "#[test]\n"
+        "fn it_works() {\n"
+        "    assert_eq!(add(2, 2), 4);\n"
+        "}\n",
     .validate = rust_validate,
     .build = rust_build,
 };

@@ -159,12 +159,14 @@ CFPKG_SRCS      := tools/cfpkg/main.c tools/cfpkg/commands.c \
                    tools/cfpkg/manifest.c tools/cfpkg/util.c \
                    tools/cfpkg/sha256.c tools/cfpkg/toml.c \
                    tools/cfpkg/provider.c tools/cfpkg/provider_rust.c \
-                   tools/cfpkg/import_cargo.c
+                   tools/cfpkg/provider_python.c \
+                   tools/cfpkg/import_cargo.c tools/cfpkg/import_pyproject.c
 CFPKG_HEADERS   := tools/cfpkg/cfpkg.h tools/cfpkg/commands.h \
                    tools/cfpkg/manifest.h tools/cfpkg/util.h \
                    tools/cfpkg/sha256.h tools/cfpkg/toml.h \
                    tools/cfpkg/provider.h tools/cfpkg/provider_rust.h \
-                   tools/cfpkg/import_cargo.h
+                   tools/cfpkg/provider_python.h \
+                   tools/cfpkg/import_cargo.h tools/cfpkg/import_pyproject.h
 CFPKG_SELFTEST  := build/cfpkg_selftest
 
 ifeq ($(UNAME_S),Darwin)
