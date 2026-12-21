@@ -2811,6 +2811,8 @@ fn main() {
     run(CFABRIC, "--lang=v", "-e", """
 @[has_globals; translated]
 module main
+type RowLabel = string
+fn row_label(text string) &RowLabel { return &RowLabel(text) }
 struct TranslatedRow {
     Data [2]u8
 }
@@ -2820,6 +2822,9 @@ __global empty_row &TranslatedRow = 0
 fn main() {
     row := TranslatedRow{Data: [u8(4), 5]!}
     assert row.Data[1] == 5
+    label := row_label('abc')
+    assert *label == 'abc' && label.len == 3
+    assert bool(0.5) && bool(f32(-0.5)) && !bool(-0.0)
     b := u8(200)
     assert b + b > 300
     assert isnil(empty_row)

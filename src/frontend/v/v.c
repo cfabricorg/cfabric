@@ -1160,6 +1160,7 @@ static bool compatible_callback(VType left, VType right, unsigned depth) {
 }
 
 static VValue none_error(VParser *p);
+static VValue compare(VParser *p, uint8_t cc, VValue a, VValue b);
 
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
@@ -1321,11 +1322,9 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     }
     if (explicit && value.type == VT_BOOL && integer_width(type))
         return (VValue){.type = type, .wire = value.wire};
-    if (explicit && type == VT_BOOL && integer_width(value.type)) {
-        if (!p->unsafe) cf_die(at, "V: casting an integer to bool requires unsafe");
-        VValue zero = constant(p, value.type, 0);
-        return (VValue){.type = VT_BOOL, .wire = emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
-                                                   value.wire, zero.wire, WIRE_NONE, 0)};
+    if (explicit && type == VT_BOOL && (integer_width(value.type) || floating(value.type))) {
+        if (!p->unsafe) cf_die(at, "V: casting a number to bool requires unsafe");
+        return compare(p, CC_NE, value, constant(p, value.type, 0));
     }
     if ((type == VT_INT && narrow_integer(value.type)) ||
         (type == VT_U16 && value.type == VT_BYTE) ||
@@ -9197,6 +9196,8 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
     expect(p, '(', "'(' after reference type");
     VValue value = cast_operand(p, reference);
     expect(p, ')', "')' after reference operand");
+    if (alias_type(target) && underlying(target) == VT_STRING && underlying(value.type) == VT_STRING)
+        return allocate_string_reference(p, value, reference, at);
     VType source_sum = single_pointer_target(value.type);
     if (p->unsafe && sum_type(source_sum) && record_type(target)) {
         const VRecord *sum = record_of(source_sum);
