@@ -236,6 +236,31 @@ static bool is_int_const(uint16_t w, int64_t *out) {
     return false;
 }
 
+/* (a ^ b) == 0 is a == b, and testing a comparison against zero repeats or
+ * inverts it. */
+static bool fold_zero_test(Node *n, uint32_t bb_start) {
+    if (n->in0 == WIRE_NONE || n->in0 < bb_start) return false;
+    bool equal = n->op == OP_LNOT || n->aux == CC_EQ;
+    if (!equal && n->aux != CC_NE) return false;
+    const Node *source = &g_cf.nodes[n->in0];
+    if (source->flags & FLAG_FLOAT) return false;
+    if (source->op == OP_XOR && source->in0 != WIRE_NONE && source->in1 != WIRE_NONE) {
+        n->op  = OP_CMP;
+        n->aux = equal ? CC_EQ : CC_NE;
+        n->in0 = source->in0;
+        n->in1 = source->in1;
+        n->imm = 0;
+        return true;
+    }
+    if (source->op != OP_CMP && source->op != OP_CMP_IMM) return false;
+    n->op  = source->op;
+    n->aux = equal ? invert_cc(source->aux) : source->aux;
+    n->in0 = source->in0;
+    n->in1 = source->in1;
+    n->imm = source->imm;
+    return true;
+}
+
 static bool is_fp_const_val(uint16_t w, double *out) {
     if (w == WIRE_NONE) return false;
     const Node *n = &g_cf.nodes[w];
@@ -1439,6 +1464,11 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
                 if (c1 >= 0) n->flags |= FLAG_NONNEG;
                 op = OP_AND_IMM;
             }
+        } else if (((op == OP_CMP && k1 && c1 == 0) || (op == OP_CMP_IMM && n->imm == 0) ||
+                    (op == OP_LNOT && !(n->flags & FLAG_FLOAT))) &&
+                   fold_zero_test(n, bb_start)) {
+            op = n->op;
+            goto node_done;
         } else if (op == OP_CMP && k1 &&
                    (c1 >= 0 && (c1 <= 4095 || ((c1 & 4095) == 0 && c1 <= 61440)))) {
             n->op  = OP_CMP_IMM;
