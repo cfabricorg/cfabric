@@ -2467,6 +2467,61 @@ def test_array_fields():
         run(CFABRIC, EXAMPLES / "callbacks_test.v", env=env)
         run(CFABRIC, buffers, env=env)
         run(CFABRIC, initializers, env=env)
+        run(CFABRIC, "--lang=v", "-e", """
+interface Named {
+    name() string
+}
+struct Item {
+mut:
+    n int
+}
+fn (i Item) name() string { return 'item${i.n}' }
+type Choice = Item | string
+fn maybe(items ?[]Item) ?[]Named { return items }
+fn change(mut needle Item, items []Named) []Named {
+    needle.n = 9
+    return items
+}
+struct Mapper {
+    callback fn (int) int
+}
+fn twice(n int) int { return n * 2 }
+fn base(mut a []i64) &[]i64 { return &a }
+fn grow(mut a []i64) i64 {
+    for i in 0 .. 64 { a << i64(i) }
+    return 42
+}
+fn main() {
+    mut a := []i64{cap: 1}
+    a << 1
+    unsafe { (*base(mut a))[0] = grow(mut a) }
+    assert a.len == 65 && a[0] == 42
+    items := [Item{1}, Item{2}]
+    rows := [][]Named([items, []Item{}])
+    assert rows[0].map(it.name()) == ['item1', 'item2']
+    assert rows[1].len == 0
+    named := maybe(items) or { panic('missing items') }
+    assert maybe(none) == none
+    mut needle := Item{1}
+    assert needle in change(mut needle, named)
+    assert needle !in named
+    mut choices := []Choice(items)
+    choices << 'extra'
+    assert items.len == 2 && choices.len == 3
+    callbacks := [Mapper{callback: twice}].map(it.callback)
+    assert callbacks[0](21) == 42
+    words := ['one', 'two']
+    word := 'two'
+    ref := &word
+    assert ref in words
+    mut item := Item{4}
+    unsafe {
+        ptr := &(&item.n)[0]
+        *ptr += 3
+    }
+    assert item.n == 7
+}
+""", env=env)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "array-fields"
         run(CFABRIC, "-o", exe, source)

@@ -1097,6 +1097,7 @@ static uint16_t array_data(VParser *p, VValue array);
 static VValue convert_anonymous(VParser *p, VType type, VValue value, int at);
 static VValue load_field(VParser *p, VValue base, const VField *field);
 static VType scalar_pointer_target(VType type);
+static VValue convert_array_elements(VParser *p, VType type, VValue source, int at);
 
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
@@ -1191,6 +1192,12 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
             underlying(expected.element) == underlying(actual.element)) {
             value.type = type;
             return value;
+        }
+        if (!expected.length && !actual.length) {
+            VType leaf = expected.element;
+            while (array_type(leaf) && !array_of(leaf).length) leaf = array_of(leaf).element;
+            if (interface_type(leaf) || sum_type(leaf))
+                return convert_array_elements(p, type, value, at);
         }
     }
     if (option_type(type)) return pack_option(p, type, value, at);
@@ -2813,6 +2820,7 @@ static VType tuple_tag(VParser *p, const VType *items, uint8_t count, int at);
 static VValue map_literal(VParser *p, VType expected);
 static VValue empty_array(VParser *p, VType type);
 static bool type_starts(int k);
+static bool fixed_array_type_followed_by(VLexer lex, int delimiter);
 static VValue array_literal(VParser *p, VType expected);
 
 static bool ends_expression(int next) {
@@ -2866,11 +2874,14 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
         p->depth--;
         return value;
     }
-    if (kind(p) == '[' && alias_type(expected) && array_type(expected) && array_of(expected).length) {
+    if (kind(p) == '[' && peek(p) != ']' && array_type(expected)) {
         VLexer after = p->lex;
-        if (v_skip_group(&after, '[') && after.token.kind == '!') {
-            v_advance(&after);
-            if (ends_expression(after.token.kind)) {
+        if (v_skip_group(&after, '[')) {
+            bool fixed = after.token.kind == '!';
+            if (fixed) v_advance(&after);
+            if (fixed == (array_of(expected).length != 0) && ends_expression(after.token.kind) &&
+                !fixed_array_type_followed_by(p->lex, '{') && !fixed_array_type_followed_by(p->lex, '[') &&
+                !fixed_array_type_followed_by(p->lex, '(')) {
                 enter(p);
                 VValue value = array_literal(p, expected);
                 p->depth--;
@@ -3869,7 +3880,6 @@ static VValue finish_array_items(VParser *p, VType type, size_t base) {
     return array;
 }
 
-static bool fixed_array_type_followed_by(VLexer lex, int delimiter);
 static void extend_array_range(VParser *p, VValue array, VValue source, VValue count,
                                VValue owner, uint16_t owns_data, VValue index);
 static void extend_array(VParser *p, VValue array, VValue item, VValue owner, uint16_t owns_data,
@@ -7479,6 +7489,13 @@ static VValue variable_address(VParser *p, int at) {
     bool field = false;
     if (scan_address_path(&after, &root, &field, 0) && field)
         return field_address(p, true, at);
+    if (take(p, '(')) {
+        VValue pointer = expression(p, 1);
+        expect(p, ')', "')' after pointer expression");
+        if (!scalar_pointer_target(pointer.type)) cf_die(at, "V: expected a scalar pointer");
+        expect(p, '[', "'[' after pointer expression");
+        return scalar_pointer_index(p, pointer, at);
+    }
     VLexer begin = p->lex;
     VToken name = expect(p, V_NAME, "a variable name");
     int local = find_local(p, name.text);
@@ -9192,15 +9209,17 @@ static VValue expression(VParser *p, int min_prec) {
         }
         bool reference_comparison = prec == 3 && record_type(single_pointer_target(lhs.type));
         int comparison_method = prec == 3 && !reference_comparison ? find_comparison_method(p, lhs, tok) : -1;
-        if (comparison_method >= 0 && !functions[comparison_method].borrow_receiver &&
-            record_type(lhs.type) && lhs.writable)
+        if (record_type(lhs.type) && lhs.writable &&
+            (tok.kind == V_IN || tok.kind == V_NOT_IN ||
+             (comparison_method >= 0 && !functions[comparison_method].borrow_receiver)))
             lhs = snapshot_record(p, lhs);
         bool equality = tok.kind == V_EQ || tok.kind == V_NE;
         VType lhs_enum_target = equality ? scalar_pointer_target(lhs.type) : VT_VOID;
         VType expected_rhs = enum_type(lhs_enum_target) ? lhs_enum_target : lhs.type;
         bool typed_rhs = enum_type(expected_rhs) ||
             (equality && record_type(lhs.type) && record_of(lhs.type)->anonymous_source && kind(p) == V_STRUCT) ||
-            (equality && array_type(lhs.type) && (enum_type(array_of(lhs.type).element) ||
+            (equality && array_type(lhs.type) && (interface_type(array_of(lhs.type).element) ||
+                enum_type(array_of(lhs.type).element) ||
                 (kind(p) == '[' && peek(p) == ']'))) ||
             (wide_integer(numeric_base(lhs.type)) && tok.kind != V_SHL && tok.kind != V_SHR && tok.kind != V_USHR);
         VValue rhs;
@@ -9288,6 +9307,10 @@ static VValue expression(VParser *p, int min_prec) {
             if (map) rhs = load_field(p, rhs, &record_of(rhs.type)->fields[0]);
             if (!array_type(rhs.type)) cf_die(tok.line, "V: membership requires an array or map");
             VType element = array_of(rhs.type).element;
+            if (underlying(element) == VT_STRING && string_reference(lhs.type)) {
+                guard_or_panic(p, lhs.wire, "nil string reference");
+                lhs = read_string_reference(p, lhs, element);
+            }
             if (!rune_integer_pair(lhs.type, element)) lhs = coerce(p, element, lhs, tok.line, false);
             VValue index = map ? map_key_index(p, lhs, rhs) : array_index_of(p, lhs, rhs);
             lhs = compare(p, tok.kind == V_NOT_IN ? CC_LT : CC_GE, index, constant(p, VT_INT, 0));
@@ -9721,7 +9744,8 @@ static bool assignment_start(const VParser *p) {
             if (after.token.kind == '=') return true;
         }
         while (assignment_path(&after)) {
-            if (after.token.kind != '(') return after.token.kind == '=';
+            if (after.token.kind != '(')
+                return after.token.kind == '=' || (after.token.kind >= V_ADD_ASSIGN && after.token.kind <= V_USHR_ASSIGN);
             if (!v_skip_group(&after, '(')) break;
         }
         return false;
@@ -10203,12 +10227,14 @@ static void assign_indexed_array_reference(VParser *p, VValue array, VLexer rhs,
     expect(p, ']', "']' after array index");
     if (token(p).text.ptr != oper.text.ptr)
         cf_die(oper.line, "V: expected a direct element assignment through an array pointer");
-    check_index_bounds(p, array, index, oper.line);
-    VValue address = element_address(p, array, index);
     VField field = {.type = array_of(array.type).element};
     p->lex = rhs;
     VValue value = oper.kind == V_INC || oper.kind == V_DEC ? constant(p, VT_INT, 1)
         : typed_expression(p, 1, field.type);
+    /* The right-hand side can resize the array. Resolve the element in
+     * the current storage after evaluating the base, index and value. */
+    check_index_bounds(p, array, index, oper.line);
+    VValue address = element_address(p, array, index);
     if (oper.kind == '=') {
         value = coerce(p, field.type, value, oper.line, false);
         if (borrows_array(field.type)) {
@@ -10391,6 +10417,16 @@ static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOpe
     expect(p, ')', "')' after array operation");
     p->local = saved;
     bool callback = !lambda && callback_type(operation.type);
+    if (callback) {
+        for (uint32_t i = first; i < g_cf.node_count; i++) {
+            const Node *node = &g_cf.nodes[i];
+            if (node->op != OP_FFLOP_RD || node->imm != it) continue;
+            if (!map) cf_die(at, "V: a %.*s callback expression cannot refer to 'it'", CF_STR_FMT(member.text));
+            /* Mapping a function field produces an array of callbacks. */
+            callback = false;
+            break;
+        }
+    }
     VType output = callback ? callback_of(operation.type)->result : operation.type;
     uint32_t fixed = array_of(array.type).length;
     VType mapped_type = map ? array_tag(output, fixed, at) : VT_VOID;
@@ -10403,11 +10439,6 @@ static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOpe
             (!map && output != VT_BOOL) || underlying(signature->params[0]) != underlying(element))
             cf_die(at, "V: %.*s requires a function of one array element%s", CF_STR_FMT(member.text),
                    map ? "" : " returning bool");
-        for (uint32_t i = first; i < g_cf.node_count; i++) {
-            const Node *node = &g_cf.nodes[i];
-            if (node->op == OP_FFLOP_RD && node->imm == it)
-                cf_die(at, "V: a %.*s callback expression cannot refer to 'it'", CF_STR_FMT(member.text));
-        }
         callable = typed_slot(p, operation.type);
         write_slot(p, callable, operation);
         jump(p, initialize);
@@ -10632,10 +10663,16 @@ static void assign_pointer(VParser *p, int at) {
     VType type = single_pointer_target(address.type);
     if (!type) cf_die(at, "V: assignment through a pointer requires a typed reference");
     bool option = option_type(type);
-    expect(p, '=', "'=' after dereferenced value");
+    uint8_t arithmetic = 0;
+    if (kind(p) >= V_ADD_ASSIGN && kind(p) <= V_USHR_ASSIGN) {
+        arithmetic = arith_op(kind(p));
+        v_advance(&p->lex);
+    } else expect(p, '=', "'=' after dereferenced value");
     VType expected = option ? record_of(type)->fields[0].type : type;
     VValue value = typed_expression(p, 1, expected);
     guard_or_panic(p, address.wire, "cannot assign through a nil reference");
+    if (arithmetic)
+        value = updated_value(p, load_field(p, address, &(VField){.type = type}), value, arithmetic, at);
     if (option && value.type == VT_NONE) {
         store_field(p, address, &sum_tag_field, constant(p, VT_INT, 0));
     } else {

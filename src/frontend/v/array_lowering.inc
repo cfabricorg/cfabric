@@ -127,6 +127,25 @@ static void extend_array_range(VParser *p, VValue array, VValue source, VValue c
 /* Evaluate the source once and materialize converted elements before the
  * destination grows. This also keeps self-insertion and slices independent
  * of any movement of the destination's backing store. */
+static VValue convert_array_elements(VParser *p, VType type, VValue source, int at) {
+    VType element = array_of(type).element;
+    VValue count = array_length(p, source);
+    p->array_scope_used = true;
+    VValue converted = allocate_array(p, type, count, count, p->array_scope);
+    uint16_t counter = typed_slot(p, VT_INT);
+    uint32_t loop = label(p), done = label(p);
+    write_slot(p, counter, constant(p, VT_INT, 0));
+    mark(p, loop);
+    VValue index = read_slot(p, VT_INT, counter);
+    branch(p, OP_BRNZ, compare(p, CC_GE, index, count).wire, done);
+    VValue item = coerce(p, element, load_element(p, source, index), at, false);
+    store_field(p, element_address(p, converted, index), &(VField){.type = element}, item);
+    write_slot(p, counter, int_op(p, OP_ADD, index, constant(p, VT_INT, 1)));
+    jump(p, loop);
+    mark(p, done);
+    return converted;
+}
+
 static VValue array_growth_argument(VParser *p, VType element, int at) {
     bool spread = take(p, V_INCLUSIVE);
     if (kind(p) == '[' && peek(p) != ']' && (array_type(element) || sum_type(element))) {
@@ -151,7 +170,10 @@ static VValue array_growth_argument(VParser *p, VType element, int at) {
             }
         }
     }
-    VValue source = typed_expression(p, 1, element);
+    /* A nonempty literal may supply one row or a batch of rows. Infer its
+     * dimensions before deciding which form of append to use. */
+    bool infer = array_type(element) && kind(p) == '[' && peek(p) != ']' && !empty_array_depth(p->lex);
+    VValue source = infer ? expression(p, 1) : typed_expression(p, 1, element);
     if (!array_type(source.type)) return source;
     VArrayType input = array_of(source.type);
     if (!input.length && underlying(input.element) == underlying(element)) return source;
@@ -162,22 +184,7 @@ static VValue array_growth_argument(VParser *p, VType element, int at) {
             if (sum_variant_index(record_of(element), source.type, (CfStr){0}) >= 0) return source;
         } else return source;
     }
-    VValue count = array_length(p, source);
-    VType type = array_tag(element, 0, at);
-    p->array_scope_used = true;
-    VValue converted = allocate_array(p, type, count, count, p->array_scope);
-    uint16_t counter = typed_slot(p, VT_INT);
-    uint32_t loop = label(p), done = label(p);
-    write_slot(p, counter, constant(p, VT_INT, 0));
-    mark(p, loop);
-    VValue index = read_slot(p, VT_INT, counter);
-    branch(p, OP_BRNZ, compare(p, CC_GE, index, count).wire, done);
-    VValue item = coerce(p, element, load_element(p, source, index), at, false);
-    store_field(p, element_address(p, converted, index), &(VField){.type = element}, item);
-    write_slot(p, counter, int_op(p, OP_ADD, index, constant(p, VT_INT, 1)));
-    jump(p, loop);
-    mark(p, done);
-    return converted;
+    return convert_array_elements(p, array_tag(element, 0, at), source, at);
 }
 
 static void extend_array_at(VParser *p, VValue array, VValue item, VValue owner, uint16_t owns_data,

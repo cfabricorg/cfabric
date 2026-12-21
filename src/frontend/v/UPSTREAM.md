@@ -16,6 +16,36 @@ The test paths below are relative to `vlib/v/tests`. Each example was
 checked with both V backends and CFabric. Variable results are examples
 from individual runs.
 
+### ARM64 loses an indexed write when the right-hand side grows the array
+
+Clang and CFabric print `10001` and `42`. ARM64 prints `10001` and `1`.
+The call to `grow` reallocates the array before the assignment stores its
+result. Replacing `(*base(mut a))[0]` with `a[0]` makes ARM64 print `42`
+as well.
+
+Upstream test `array_scalar_store_test.v`.
+
+```v
+fn grow(mut a []i64) i64 {
+	for i in 0 .. 10000 {
+		a << i64(i)
+	}
+	return 42
+}
+
+fn base(mut a []i64) &[]i64 {
+	return &a
+}
+
+fn main() {
+	mut a := []i64{cap: 1}
+	a << 1
+	unsafe { (*base(mut a))[0] = grow(mut a) }
+	println(a.len)
+	println(a[0])
+}
+```
+
 ### ARM64 loses the closed-channel error in a receive fallback
 
 Clang and CFabric print `channel closed`, `false` and `99`. ARM64 prints an
