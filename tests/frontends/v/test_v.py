@@ -2545,6 +2545,9 @@ fn main() {
     assert dynamic == [3, 4]
     dynamic << 5
     assert [2]int(dynamic) == [3, 4]!
+    assert [3, 4].to_fixed_size() == [3, 4]!
+    assert (dynamic.get(1) or { -1 }) == 4
+    assert (dynamic.get(-1) or { -1 }) == -1
     n, values := converted()
     assert n == 7
     assert (values or { []int{} }) == [1, 2]
@@ -4269,6 +4272,13 @@ fn C.memset(dest voidptr, value int, length usize) voidptr
 __global buffer = [16]u64{}
 __global inline_rows = [[1, 2], [3, 4]]!
 __global initialized = []int{len: 3, init: index + 10}
+struct State {
+mut:
+    nums []int
+    names map[int]string
+}
+__global state = State{}
+
 
 fn buffer_ptr() voidptr {
     return unsafe { voidptr(&buffer[0]) }
@@ -4282,6 +4292,10 @@ fn main() {
     assert buffer[1..3].len == 2
     assert inline_rows[1] == [3, 4]
     assert initialized == [10, 11, 12]
+    state.nums << 4
+    state.names[4] = 'four'
+    assert state.nums[0] == 4
+    assert state.names[4] == 'four'
 }
 """
     run(CFABRIC, "--lang=v", "-e", source)

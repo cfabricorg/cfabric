@@ -4010,7 +4010,19 @@ static VValue array_literal(VParser *p, VType expected) {
     }
     size_t count = array_items.count - base;
     if (count > UINT32_MAX) cf_die(at, "V: array literal is too large");
-    bool fixed = take(p, '!') || (expected && array_of(expected).length);
+    bool fixed = take(p, '!');
+    if (!fixed && kind(p) == '.') {
+        VLexer after = p->lex;
+        v_advance(&after);
+        if (cf_str_eq(after.token.text, CF_STR_LIT("to_fixed_size"))) {
+            p->lex = after;
+            v_advance(&p->lex);
+            expect(p, '(', "'(' after to_fixed_size");
+            expect(p, ')', "')' after to_fixed_size");
+            fixed = true;
+        }
+    }
+    fixed = fixed || (expected && array_of(expected).length);
     VType type = array_tag(element, fixed ? (uint32_t)count : 0, at);
     if (expected && type == underlying(expected)) type = expected;
     return finish_array_items(p, type, base);
@@ -8298,6 +8310,15 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
+            if (method < 0 && array_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("get"))) {
+                method = find_method(p, value, member, false);
+                if (method < 0) {
+                    VValue index = subscript_expression(p, member.line);
+                    expect(p, ')', "')' after array index");
+                    value = optional_index(p, value, index, member.line);
+                    continue;
+                }
+            }
             VArrayOperation operation = array_type(value.type) ? array_operation_kind(member.text) : V_ARRAY_OP_NONE;
             if (method < 0 && operation) {
                 method = find_method(p, value, member, false);
@@ -9747,7 +9768,10 @@ static bool array_append_start(const VParser *p) {
     VLexer after = p->lex;
     v_advance(&after);
     if (after.token.kind != V_SHL && after.token.kind != '.' && after.token.kind != '[' && after.token.kind != '?') return false;
-    if (after.token.kind != V_SHL && find_local(p, token(p).text) < 0) return false;
+    if (after.token.kind != V_SHL && find_local(p, token(p).text) < 0) {
+        const VGlobal *global = find_global(current_module(p), token(p).text);
+        if (!global || !record_type(global->type) || after.token.kind != '.') return false;
+    }
     VType type = path_value_type(p, local_or_global_type(p, token(p)), &after, true);
     if (after.token.kind == '?' && option_type(type)) {
         type = record_of(type)->fields[0].type;
@@ -10198,18 +10222,25 @@ static VValue unwrap_assignment_target(VParser *p, VValue base, int at) {
     return payload;
 }
 
+static VValue mutable_global_record(VParser *p, const VGlobal *global) {
+    VValue base = global_address(p, global);
+    base.type = global->type;
+    base.writable = true;
+    return base;
+}
+
 static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, uint8_t arithmetic) {
     if ((path.token.kind != '[' && path.token.kind != '.' && path.token.kind != '?') || oper.kind == V_DECLARE) return false;
     int local = find_local(p, name.text);
     const VGlobal *global = local < 0 ? find_global(current_module(p), name.text) : NULL;
-    if (local < 0 && (!global || !map_type(global->type))) return false;
+    if (local < 0 && (!global || !record_type(global->type))) return false;
     VLexer index_path = path;
     VType map_type_tag = assignment_target_type(p, name, &index_path);
     if (index_path.token.kind != '[' || !map_type(map_type_tag)) return false;
     if (!global && !p->locals[local].mutable && !map_pointer_target(p->locals[local].type) &&
         !shared_field_path(p->locals[local].type, path, NULL))
         cf_die(name.line, "V: cannot assign to immutable '%.*s'", CF_STR_FMT(name.text));
-    VValue map = global ? global_value(p, global) : local_value(p, local);
+    VValue map = global ? mutable_global_record(p, global) : local_value(p, local);
     VLexer rhs = p->lex;
     p->lex = path;
     while (token(p).text.ptr != index_path.token.text.ptr) {
@@ -10652,8 +10683,9 @@ static void append_array_statement(VParser *p) {
         append_optional_array(p, local_value(p, index), name.line);
         return;
     }
-    if (local && (kind(p) == '.' || kind(p) == '[')) {
-        VValue base = local_value(p, index);
+    const VGlobal *global = local ? NULL : find_global(current_module(p), name.text);
+    if (kind(p) == '.' || kind(p) == '[') {
+        VValue base = global ? mutable_global_record(p, global) : local_value(p, index);
         if (map) {
             if (!p->unsafe) cf_die(name.line, "V: indexing a map pointer requires unsafe");
             base = mutable_map_reference(p, base, map);
@@ -10662,7 +10694,6 @@ static void append_array_statement(VParser *p) {
         return;
     }
     expect(p, V_SHL, "'<<' after array name");
-    const VGlobal *global = local ? NULL : find_global(current_module(p), name.text);
     VType type = local ? local->type : global->type;
     VType target = array_pointer_target(type);
     if (target) {
@@ -10884,9 +10915,7 @@ static void assignment_body(VParser *p, VAssignment context) {
         } else if (has_path) {
             if (global) {
                 if (!record_type(global->type)) cf_die(name.line, "V: global field assignment requires a struct");
-                base = global_address(p, global);
-                base.type = global->type;
-                base.writable = true;
+                base = mutable_global_record(p, global);
             } else {
                 base = local_value(p, index);
             }
