@@ -7448,11 +7448,14 @@ static VValue clamp_slice_bound(VParser *p, VValue bound, VValue length) {
 
 static VValue copy_array_storage(VParser *p, VValue source, VValue length, VValue capacity, VValue owner);
 
+static void propagate_bounds(VParser *p, VValue present, int at, const char *message);
+
 static VValue slice_collection(VParser *p, VValue array, VValue start, bool gated, int at) {
     VValue length = collection_length(p, array, at);
     bool to_end = kind(p) == ']';
     VValue end = to_end ? length : collection_bound(p, expression(p, 1), at);
     expect(p, ']', "']' after slice bounds");
+    bool propagate = !gated && !p->lex.newline_before && take(p, '!');
     if (gated) {
         start = clamp_slice_bound(p, start, length);
         if (!to_end) {
@@ -7464,7 +7467,9 @@ static VValue slice_collection(VParser *p, VValue array, VValue start, bool gate
         uint16_t nonnegative = compare(p, CC_GE, start, constant(p, VT_INT, 0)).wire;
         uint16_t ordered = compare(p, CC_LE, start, end).wire;
         uint16_t in_range = compare(p, CC_LE, end, length).wire;
-        guard_or_panic(p, op(p, OP_AND, nonnegative, op(p, OP_AND, ordered, in_range)), "slice out of range");
+        VValue valid = {.type = VT_BOOL, .wire = op(p, OP_AND, nonnegative, op(p, OP_AND, ordered, in_range))};
+        if (propagate) propagate_bounds(p, valid, at, "slice out of range");
+        else guard_or_panic(p, valid.wire, "slice out of range");
     }
     if (underlying(array.type) == VT_STRING) return slice_string(p, array, start, end, length, to_end, at);
     VType element = array_of(array.type).element;
@@ -7475,8 +7480,8 @@ static VValue slice_collection(VParser *p, VValue array, VValue start, bool gate
     VType type = array_of(array.type).length ? array_tag(element, 0, at) : array.type;
     VValue result = stack_value(p, type, reserve_stack(p, V_ARRAY_HEADER, 8));
     VValue size = int_op(p, OP_SUB, end, start);
-    if (array.fixed_slice) {
-        /* Slicing a fixed array view again creates an independent element buffer. */
+    if (array.fixed_slice || (propagate && array_of(array.type).length)) {
+        /* Propagated fixed slices and resliced views own their elements. */
         init_array_capacity(p, result, data, size, size, offset, constant(p, array_flags_type, 0));
         result = copy_array_storage(p, result, size, size, p->array_scope);
         result.writable = array.writable || !borrows_array(element);
@@ -8185,9 +8190,8 @@ static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bo
     return check_option_value(p, value, at, fallback, discard, NULL);
 }
 
-static VValue propagate_index(VParser *p, VValue option, int at, const char *message) {
+static void propagate_bounds(VParser *p, VValue present, int at, const char *message) {
     if (p->in_defer) cf_die(at, "V: error propagation is illegal inside defer");
-    VValue present = load_field(p, option, &sum_tag_field);
     if (result_type(p->result_type)) {
         uint32_t done = label(p);
         branch(p, OP_BRNZ, present.wire, done);
@@ -8198,6 +8202,10 @@ static VValue propagate_index(VParser *p, VValue option, int at, const char *mes
     } else {
         cf_die(at, "V: ! propagation requires a result-returning function");
     }
+}
+
+static VValue propagate_index(VParser *p, VValue option, int at, const char *message) {
+    propagate_bounds(p, load_field(p, option, &sum_tag_field), at, message);
     return load_option_payload(p, option);
 }
 

@@ -2618,7 +2618,16 @@ fn main() {
 
 def test_array_fields():
     run(CFABRIC, "--lang=v", "-e", """
+fn slice_prefix(n int) ![]int {
+    a := [1, 2]!
+    return a[..n]!
+}
 fn main() {
+    mut source := [1, 2, 3]!
+    middle := source[1..3]!
+    source[1] = 9
+    assert middle == [2, 3]
+    assert (slice_prefix(4) or { [-1] }) == [-1]
     mut numbers := [1, 2]
     addresses := numbers.map(&it)
     numbers[0] = 9
