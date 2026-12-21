@@ -681,16 +681,15 @@ static void synth_stmt_value(ExprVal *value) {
             uint32_t body_len = body_end - body_pos;
             dynamic_start = !const_init_match && stable &&
                             iv_loc >= &s_locals[prev_locals] && s_var_wire[iv_loc->slot] != WIRE_NONE;
-            if (cond_ne) {
-                if (!const_init_match || !bound_is_const || !step_is_const ||
-                    init_c0 < 0 || init_c0 > INT32_MAX || bound_c < 0 || bound_c > INT32_MAX ||
-                    (bound_c - init_c0) % step_c || (bound_c - init_c0) / step_c < 0)
-                    goto generic_for;
-                descending = step_c < 0;
-            }
-            par_eligible = iv_ok_nested && (const_init_match || dynamic_start) && step_is_const &&
+            /* `!=` counts like an ordered test only when the step lands on the bound. */
+            bool ne_exact = !cond_ne ||
+                (const_init_match && bound_is_const && step_is_const &&
+                 init_c0 >= 0 && init_c0 <= INT32_MAX && bound_c >= 0 && bound_c <= INT32_MAX &&
+                 (bound_c - init_c0) % step_c == 0 && (bound_c - init_c0) / step_c >= 0);
+            if (cond_ne) descending = step_c < 0;
+            par_eligible = ne_exact && iv_ok_nested && (const_init_match || dynamic_start) && step_is_const &&
                            (bound_is_const || bound_is_var);
-            if (inclusive || descending || cond_ne) goto generic_for;
+            if (inclusive || descending) goto generic_for;
             uint32_t in_s = body_pos, in_e = body_end;
             if (body_len >= 2 && g_cf.tokens[in_s].kind == TOK_LBRACE &&
                 g_cf.tokens[in_e-1].kind == TOK_RBRACE) {
@@ -715,13 +714,17 @@ static void synth_stmt_value(ExprVal *value) {
                 }
             }
 
+            /* Only the blit above accepts a runtime `!=` bound: counting up from
+             * zero, a negative one could be reached only by signed overflow. */
+            if (cond_ne) goto generic_for;
+
             /* SIMD before unroll.  Both paths are profitable, but unrolling
              * destroys the loop the vectorizer needs, and one 2-lane iteration
              * is cheaper than the equivalent unrolled scalar bodies.  Without
              * this ordering a 3-trip integrator loop - the shape that dominates
              * N-body kernels - is always unrolled and never vectorised. */
             /* 34 covers a braced two-statement FP pair body (2x16 + braces). */
-            if (iv_ok && !cond_ne && !has_branch && !has_ctrl && !has_call && !has_decl &&
+            if (iv_ok && !has_branch && !has_ctrl && !has_call && !has_decl &&
                 body_len <= 34 && (bound_is_const || bound_is_var) &&
                 step_is_const && step_c == 1) {
                 if (try_synth_simd_for(in_s, in_e, body_pos, iv_name, iv_loc,
@@ -734,7 +737,7 @@ static void synth_stmt_value(ExprVal *value) {
 
             /* Case A: Full unroll small constant-trip inner loops (1..4 trips, 5..12 call-free trips
              * within size budget, or tiny 1..4-trip call-free nested loops like 3x3/3-body). */
-            if (!cond_ne && (iv_ok || (iv_ok_nested && has_nested)) &&
+            if ((iv_ok || (iv_ok_nested && has_nested)) &&
                 const_init_match && bound_is_const && step_is_const && step_c > 0 &&
                 bound_c > init_c0 && body_len <= 160) {
                 int64_t trips = (bound_c - init_c0 + step_c - 1) / step_c;

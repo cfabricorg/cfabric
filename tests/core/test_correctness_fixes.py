@@ -54,6 +54,43 @@ def oracle(path, td, tag):
 def differential_cases():
     out = {}
 
+    # A masked blit counted with `!=` takes the SIMD path; widths, reversed
+    # steps, overlap and an inexact constant `!=` bound must all stay exact.
+    out["masked_blit_not_equal_bound"] = r"""
+        #include <stdio.h>
+        #include <stdint.h>
+        static uint8_t src[80], dst[80];
+        static void blit(uint8_t *d, uint8_t *s, int w, int ds, int ss) {
+            for (int x = 0; x != w; ++x) { *d = *s ? *s : *d; s += ss; d += ds; }
+        }
+        static void fill(uint8_t *d, uint8_t *s, int w, int ds, int ss, uint8_t c) {
+            for (int x = 0; x != w; ++x) { *d = *s ? c : *d; s += ss; d += ds; }
+        }
+        static void reset(void) {
+            for (int i = 0; i < 80; i++) { src[i] = (uint8_t)(i % 3 ? i : 0); dst[i] = (uint8_t)(200 - i); }
+        }
+        static unsigned hash(void) {
+            unsigned h = 2166136261u;
+            for (int i = 0; i < 80; i++) h = (h ^ dst[i] ^ (src[i] * 7u)) * 16777619u;
+            return h;
+        }
+        int main(void) {
+            for (int w = 0; w <= 70; w++) {
+                unsigned h[5];
+                reset(); blit(dst + 1, src + 2, w, 1, 1); h[0] = hash();
+                reset(); blit(dst + 1, src + 72, w, 1, -1); h[1] = hash();
+                reset(); fill(dst + 3, src, w, 1, 1, 9); h[2] = hash();
+                reset(); blit(src + 5, src, w, 1, 1); h[3] = hash();
+                reset(); blit(src, src + 5, w, 1, 1); h[4] = hash();
+                printf("%d %u %u %u %u %u\n", w, h[0], h[1], h[2], h[3], h[4]);
+            }
+            int trips = 0;
+            for (int i = 0; i != 7; i += 2) { if (++trips == 20) break; }
+            printf("%d\n", trips);
+            return 0;
+        }
+    """
+
     # Vectorized byte sums used 32-bit lanes for 64-bit totals, and match
     # counts (accumulated as 255 per hit) wrapped after 16.8M hits.
     out["byte_sum_beyond_32_bits"] = r"""
