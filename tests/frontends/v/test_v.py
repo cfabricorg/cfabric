@@ -4119,6 +4119,21 @@ fn main() {
 
 
 def test_v_recursive_collections_and_spawn():
+    run(CFABRIC, "--lang=v", "-e", """
+type Message = int | string
+fn read_message(msg Message) int {
+    return match msg {
+        int { msg }
+        string { msg.len }
+    }
+}
+fn main() {
+    a := spawn read_message(Message(37))
+    b := spawn read_message(Message('hello'))
+    assert a.wait() == 37
+    assert b.wait() == 5
+}
+""")
     source = """
 struct Tree {
     label string

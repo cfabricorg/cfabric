@@ -48,7 +48,6 @@ static bool spawn_value_type(VType type) {
     const VRecord *record = record_of(type);
     if (record->is_union || record->is_interface || record->module == V_C_NAMESPACE) return false;
     if (record->has_array) return true;
-    if (record->is_sum) return false;
     for (uint32_t i = 0; i < record->field_count; i++)
         if (!spawn_value_type(record->fields[i].type)) return false;
     return true;
@@ -81,6 +80,22 @@ static void store_spawn_value(VParser *p, VValue base, const VField *field, VVal
     if (record_type(value.type)) {
         const VRecord *record = record_of(value.type);
         VValue output = record_at(p, base, value.type, field->offset);
+        if (record->is_sum) {
+            /* Variants overlap. Copy only the live payload, including any strings. */
+            VValue tag = load_field(p, value, &sum_tag_field);
+            store_field(p, output, &sum_tag_field, tag);
+            uint32_t done = label(p);
+            for (uint32_t i = 0; i < record->field_count; i++) {
+                uint32_t next = label(p);
+                branch(p, OP_BRZ, compare(p, CC_EQ, tag, constant(p, VT_INT, i)).wire, next);
+                const VField *member = &record->fields[i];
+                store_spawn_value(p, output, member, load_field(p, value, member), at);
+                jump(p, done);
+                mark(p, next);
+            }
+            mark(p, done);
+            return;
+        }
         for (uint32_t i = 0; i < record->field_count; i++) {
             const VField *member = &record->fields[i];
             store_spawn_value(p, output, member, load_field(p, value, member), at);
