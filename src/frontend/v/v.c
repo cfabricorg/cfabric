@@ -3132,6 +3132,9 @@ static bool block(VParser *p, VJoin *join);
 static VValue comptime_field_value(VParser *p, VToken name);
 static VValue comptime_variant_value(VParser *p, VToken name);
 static VStaticValue comptime_local_value(const VParser *p, CfStr name);
+static VStaticValue parse_comptime_value(VParser *p);
+static bool comptime_value_function(VParser *p, VToken name);
+static VStaticValue comptime_local_path(VParser *p, VStaticValue value);
 static VValue raw_string_literal(VParser *p, int at);
 static VToken reflected_method_selector(const VParser *p, VToken token);
 static void specialize_reflected_methods(VParser *p, VType type);
@@ -7245,6 +7248,12 @@ static VValue operand(VParser *p) {
             return literal(p, offset);
         }
         return literal(p, v_store_string_text(name, tok.line));
+    }
+    if (kind(p) == V_CT_EVAL || (kind(p) == '$' && tok.text.len > 1)) {
+        VStaticValue value = parse_comptime_value(p);
+        if (!integer_width(value.type) && !floating(value.type) && value.type != VT_STRING && value.type != VT_BOOL)
+            cf_die(tok.line, "V: expected a scalar compile-time result");
+        return scalar_value(p, value.type, value.value);
     }
     if (take(p, V_CT_ZERO) || take(p, V_CT_NEW))
         return comptime_default(p, tok.kind == V_CT_NEW, tok.line);
@@ -13757,7 +13766,7 @@ static VType builtin_type(VToken name) {
 
 static bool type_starts(int k) {
     return k == V_NAME || k == '[' || k == '(' || k == '&' || k == V_AND || k == V_FN ||
-           k == V_CHAN || k == '?' || k == V_CT_EVAL || k == V_STRUCT || k == V_UNION;
+           k == V_CHAN || k == '?' || k == '$' || k == V_CT_EVAL || k == V_STRUCT || k == V_UNION;
 }
 
 static VType parse_return_type(VParser *p) {
@@ -13986,7 +13995,7 @@ static VType parse_type(VParser *p) {
         }
     }
     if (kind(p) == V_STRUCT || kind(p) == V_UNION) return comptime_anonymous_struct(p, at);
-    if (take(p, V_CT_EVAL)) return parse_computed_type(p, start);
+    if (take(p, V_CT_EVAL) || (start.text.len > 1 && take(p, '$'))) return parse_computed_type(p, start);
     if (take(p, V_CHAN)) {
         enter(p);
         VType element = parse_type(p);
@@ -14409,9 +14418,10 @@ static void skip_alias_target(VParser *p) {
         }
         return;
     }
-    if (kind(p) == V_CT_EVAL) {
+    if (kind(p) == V_CT_EVAL || (kind(p) == '$' && token(p).text.len > 1)) {
         int at = line(p);
         v_advance(&p->lex);
+        if (kind(p) == '[' && !v_skip_group(&p->lex, '[')) cf_die(at, "V: invalid type arguments");
         if (!v_skip_group(&p->lex, '(')) cf_die(at, "V: expected a $comptime(...) type");
         return;
     }
@@ -16423,7 +16433,7 @@ void v_compile_pipeline(const char *source, const char *path) {
     pointer_types.count = 0;
     generic_functions.count = 0;
     body_ends.count = next_body = 0;
-    comptime_type_functions.count = 0;
+    comptime_functions.count = 0;
     computed_types.count = 0;
     for (size_t i = 0; i < generated_field_names.count; i++) free(generated_field_names.data[i]);
     generated_field_names.count = 0;

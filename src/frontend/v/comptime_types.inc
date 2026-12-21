@@ -3,8 +3,8 @@ typedef struct {
     VLexer parameters;
     VTypeParams type_params;
     uint16_t file, module;
-    bool public;
-} VComptimeTypeFunction;
+    bool public, returns_type;
+} VComptimeFunction;
 
 typedef struct {
     const char *request;
@@ -16,6 +16,7 @@ typedef struct {
     CfStr name;
     VStaticValue value;
     VType builder;
+    bool mutable;
 } VComptimeLocal;
 
 typedef struct {
@@ -27,15 +28,16 @@ struct VComptimeFrame {
     VComptimeLocal locals[MAX_CALL_ARGS];
     unsigned count;
     VComptimeEvaluation *evaluation;
+    VStaticValue *result;
 };
 
-static CF_VEC(VComptimeTypeFunction) comptime_type_functions;
+static CF_VEC(VComptimeFunction) comptime_functions;
 static CF_VEC(VComputedType) computed_types;
 static CF_VEC(char *) generated_field_names;
 
-static const VComptimeLocal *find_comptime_local(const VComptimeFrame *frame, CfStr name) {
+static VComptimeLocal *find_comptime_local(VComptimeFrame *frame, CfStr name) {
     for (unsigned i = frame->count; i > 0; i--) {
-        const VComptimeLocal *local = &frame->locals[i - 1];
+        VComptimeLocal *local = &frame->locals[i - 1];
         if (cf_str_eq(local->name, name)) return local;
     }
     return NULL;
@@ -51,6 +53,22 @@ static VComptimeLocal *add_comptime_local(VComptimeFrame *frame, VToken name, VS
     VComptimeLocal *local = &frame->locals[frame->count++];
     *local = (VComptimeLocal){.name = name.text, .value = value};
     return local;
+}
+
+static VStaticValue comptime_string_value(VStaticValue value, int at) {
+    if (value.type == VT_BOOL) {
+        CfStr boolean = value.value.integer ? CF_STR_LIT("true") : CF_STR_LIT("false");
+        value.value.string = v_store_string_text(boolean, at);
+    } else if (integer_width(value.type)) {
+        char number[32];
+        if (unsigned_integer(value.type)) snprintf(number, sizeof(number), "%" PRIu64, (uint64_t)value.value.integer);
+        else snprintf(number, sizeof(number), "%" PRId64, value.value.integer);
+        value.value.string = v_store_string_text(cf_str_cstr(number), at);
+    } else if (value.type != VT_STRING) {
+        cf_die(at, "V: unsupported compile-time interpolation type '%s'", type_name(value.type));
+    }
+    value.type = VT_STRING;
+    return value;
 }
 
 static VStaticValue comptime_interpolated_string(VParser *p, VToken text) {
@@ -74,17 +92,7 @@ static VStaticValue comptime_interpolated_string(VParser *p, VToken text) {
         if (kind(p) != '}') cf_die(line(p), "V: expected '}' in compile-time interpolation");
         s = part = p->lex.next;
         p->lex = after;
-        if (value.type == VT_BOOL) {
-            CfStr boolean = value.value.integer ? CF_STR_LIT("true") : CF_STR_LIT("false");
-            value.value.string = v_store_string_text(boolean, text.line);
-        } else if (integer_width(value.type)) {
-            char number[32];
-            if (unsigned_integer(value.type)) snprintf(number, sizeof(number), "%" PRIu64, (uint64_t)value.value.integer);
-            else snprintf(number, sizeof(number), "%" PRId64, value.value.integer);
-            value.value.string = v_store_string_text(cf_str_cstr(number), text.line);
-        } else if (value.type != VT_STRING) {
-            cf_die(text.line, "V: unsupported compile-time interpolation type '%s'", type_name(value.type));
-        }
+        value = comptime_string_value(value, text.line);
         result = concat_static_strings(p, result, value);
     }
     VStaticValue suffix = {.type = VT_STRING,
@@ -92,16 +100,17 @@ static VStaticValue comptime_interpolated_string(VParser *p, VToken text) {
     return concat_static_strings(p, result, suffix);
 }
 
-static const VComptimeTypeFunction *find_comptime_type_function(uint16_t module, CfStr name) {
-    for (size_t i = 0; i < comptime_type_functions.count; i++) {
-        const VComptimeTypeFunction *function = &comptime_type_functions.data[i];
+static const VComptimeFunction *find_comptime_function(uint16_t module, CfStr name) {
+    for (size_t i = 0; i < comptime_functions.count; i++) {
+        const VComptimeFunction *function = &comptime_functions.data[i];
         if (function->module == module && cf_str_eq(function->name, name)) return function;
     }
     return NULL;
 }
 
-/* Type functions must be visible while aliases and record layouts are being resolved. */
-static bool register_comptime_type_function(VParser *p, bool public, bool attributed, bool inactive) {
+/* Register signatures early for alias, field and enum initializers. Scalar
+ * functions also follow normal registration for calls with runtime inputs. */
+static bool register_comptime_function(VParser *p, bool public, bool attributed, bool inactive) {
     VLexer after = p->lex;
     v_advance(&after);
     VToken name = after.token;
@@ -109,29 +118,34 @@ static bool register_comptime_type_function(VParser *p, bool public, bool attrib
     v_advance(&after);
     VLexer signature = after;
     if (after.token.kind == '[' && !v_skip_group(&after, '[')) return false;
-    if (!v_skip_group(&after, '(') || !cf_str_eq(after.token.text, CF_STR_LIT("type"))) return false;
+    if (!v_skip_group(&after, '(')) return false;
+    bool returns_type = cf_str_eq(after.token.text, CF_STR_LIT("type"));
+    if (!returns_type && (!attributed || !p->declaring_records)) return false;
     if (!attributed) cf_die(name.line, "V: a function returning type requires comptime fn");
-    v_advance(&after);
-    if (after.token.kind != '{') cf_die(after.token.line, "V: expected a compile-time function body");
-    skip_block(&after);
+    if (returns_type) {
+        v_advance(&after);
+        if (after.token.kind != '{') cf_die(after.token.line, "V: expected a compile-time function body");
+        skip_block(&after);
+    }
+    VLexer start = p->lex;
     if (p->declaring_records && !inactive) {
-        VComptimeTypeFunction function = {.name = name.text, .file = p->file,
-                                          .module = current_module(p), .public = public};
+        VComptimeFunction function = {.name = name.text, .file = p->file,
+                                          .module = current_module(p), .public = public, .returns_type = returns_type};
         p->lex = signature;
         if (take(p, '[')) function.type_params = type_parameter_names(p);
         function.parameters = p->lex;
-        if (find_comptime_type_function(function.module, function.name))
+        if (find_comptime_function(function.module, function.name))
             cf_die(name.line, "V: duplicate compile-time function '%.*s'", CF_STR_FMT(name.text));
-        VComptimeTypeFunction *data = V_RESERVE(comptime_type_functions, comptime_type_functions.count + 1,
-                                               name.line, "V: cannot collect compile-time functions");
-        data[comptime_type_functions.count++] = function;
+        VComptimeFunction *data = V_RESERVE(comptime_functions, comptime_functions.count + 1,
+                                         name.line, "V: cannot collect compile-time functions");
+        data[comptime_functions.count++] = function;
     }
-    p->lex = after;
-    return true;
+    p->lex = returns_type ? after : start;
+    return returns_type;
 }
 
 static VType comptime_type_expression(VParser *p);
-static VType comptime_type_block(VParser *p);
+static VType comptime_function_block(VParser *p);
 
 static VRecord *comptime_record(VParser *p, uint16_t module, int at) {
     VRecord *record = add_record(at);
@@ -224,7 +238,7 @@ static void add_comptime_field(VParser *p, VToken receiver) {
 
 static void comptime_step(VParser *p) {
     unsigned *remaining = &p->comptime_frame->evaluation->steps_left;
-    if (!*remaining) cf_die(line(p), "V: compile-time type evaluation exceeded its step limit");
+    if (!*remaining) cf_die(line(p), "V: compile-time evaluation exceeded its step limit");
     --*remaining;
 }
 
@@ -266,7 +280,7 @@ static VType comptime_type_branch(VParser *p, bool conditional, bool expression)
                 result = comptime_type_expression(p);
                 expect(p, '}', "'}' after compile-time type expression");
             } else {
-                result = comptime_type_block(p);
+                result = comptime_function_block(p);
             }
         } else {
             skip_block(&p->lex);
@@ -279,7 +293,7 @@ static VType comptime_type_branch(VParser *p, bool conditional, bool expression)
     return result;
 }
 
-static VType comptime_type_loop(VParser *p) {
+static VType comptime_function_loop(VParser *p) {
     VToken item = expect(p, V_NAME, "a compile-time iteration variable"), index = {0};
     if (take(p, ',')) {
         index = item;
@@ -320,7 +334,7 @@ static VType comptime_type_loop(VParser *p) {
         if (index.kind) add_comptime_local(frame, index, (VStaticValue){.type = VT_INT, .value.integer = i});
         add_comptime_local(frame, item, value);
         p->lex = body;
-        result = comptime_type_block(p);
+        result = comptime_function_block(p);
         frame->count = locals;
         if (range) source = integer_bits(source.type, (uint64_t)source.value.integer + 1);
     }
@@ -329,7 +343,7 @@ static VType comptime_type_loop(VParser *p) {
     return result;
 }
 
-static VType comptime_type_block(VParser *p) {
+static VType comptime_function_block(VParser *p) {
     VLexer end = p->lex;
     if (kind(p) != '{') cf_die(line(p), "V: expected a compile-time block");
     skip_block(&end);
@@ -339,19 +353,29 @@ static VType comptime_type_block(VParser *p) {
     while (!result && kind(p) != '}') {
         comptime_step(p);
         if (take(p, V_RETURN)) {
-            result = comptime_type_expression(p);
-            if (precedence(kind(p))) cf_die(line(p), "V: expected a type after return");
+            if (p->comptime_frame->result) {
+                *p->comptime_frame->result = parse_static_value(p, CF_STR_LIT("compile-time return"));
+                result = p->comptime_frame->result->type;
+            } else {
+                result = comptime_type_expression(p);
+                if (precedence(kind(p))) cf_die(line(p), "V: expected a type after return");
+            }
         } else if (kind(p) == V_IF || kind(p) == V_CT_IF) {
             bool conditional = take(p, V_CT_IF);
             if (!conditional) v_advance(&p->lex);
             result = comptime_type_branch(p, conditional, false);
         } else if (take(p, V_FOR)) {
-            result = comptime_type_loop(p);
+            result = comptime_function_loop(p);
         } else {
             bool mutable = take(p, V_MUT);
-            VToken name = expect(p, V_NAME, "a local declaration or return in a compile-time type function");
+            VToken name = expect(p, V_NAME, "a local declaration or return in a compile-time function");
             if (!mutable && take(p, '.')) {
                 add_comptime_field(p, name);
+            } else if (!mutable && take(p, '=')) {
+                VComptimeLocal *local = find_comptime_local(p->comptime_frame, name.text);
+                if (!local || !local->mutable) cf_die(name.line, "V: expected a mutable compile-time local");
+                VStaticValue value = parse_static_value(p, name.text);
+                local->value = coerce_static_element(value, local->value.type, name.line);
             } else {
                 expect(p, V_DECLARE, "':=' in compile-time local declaration");
                 if (take(p, V_CT_STRUCT)) {
@@ -362,9 +386,8 @@ static VType comptime_type_block(VParser *p) {
                     VRecord *record = comptime_record(p, frame->evaluation->module, name.line);
                     add_comptime_local(frame, name, (VStaticValue){0})->builder = record->type;
                 } else {
-                    if (mutable) cf_die(name.line, "V: expected $struct() for a mutable compile-time local");
                     VStaticValue value = parse_static_value(p, name.text);
-                    add_comptime_local(p->comptime_frame, name, value);
+                    add_comptime_local(p->comptime_frame, name, value)->mutable = mutable;
                 }
             }
         }
@@ -385,11 +408,14 @@ static VStaticValue comptime_argument(VStaticValue value, VType type, int at) {
             return value;
         }
     }
+    if (value.untyped_integer && value.type == VT_I64 && expected == VT_U32 &&
+        (uint64_t)value.value.integer <= UINT32_MAX) return integer_bits(expected, value.value.integer);
     if (value.untyped_integer || value.untyped_float) return coerce_static_element(value, type, at);
     cf_die(at, "V: compile-time argument expects %s, got %s", type_name(type), type_name(value.type));
 }
 
-static VType evaluate_type_function(VParser *p, const VComptimeTypeFunction *function, VToken name) {
+static VType evaluate_comptime_function(VParser *p, const VComptimeFunction *function, VToken name,
+                                        VStaticValue *output) {
     VTypeBindings bindings = {.params = function->type_params};
     enter(p);
     bool explicit_types = kind(p) == '[';
@@ -412,7 +438,7 @@ static VType evaluate_type_function(VParser *p, const VComptimeTypeFunction *fun
     }
     VLexer after = p->lex;
     uint16_t file = p->file, saved_bindings = p->bindings;
-    VComptimeFrame *caller = p->comptime_frame, frame = {.evaluation = caller->evaluation};
+    VComptimeFrame *caller = p->comptime_frame, frame = {.evaluation = caller->evaluation, .result = output};
     const char *path = g_cf.diagnostic_file;
     p->lex = function->parameters;
     p->file = function->file;
@@ -438,10 +464,16 @@ static VType evaluate_type_function(VParser *p, const VComptimeTypeFunction *fun
         expect(p, ')', "')' after compile-time parameters");
     }
     if (frame.count != count) cf_die(line(p), "V: too many compile-time arguments");
-    if (!cf_str_eq(token(p).text, CF_STR_LIT("type"))) cf_die(line(p), "V: expected type as the compile-time result");
-    v_advance(&p->lex);
-    VType result = comptime_type_block(p);
-    if (!result) cf_die(line(p), "V: compile-time function did not return a type");
+    VType expected = VT_VOID;
+    if (output) expected = parse_type(p);
+    else v_advance(&p->lex); /* type */
+    VType result = comptime_function_block(p);
+    if (!result) cf_die(line(p), "V: compile-time function did not return %s", output ? "a value" : "a type");
+    if (output) {
+        if (integer_width(expected) && integer_width(result))
+            *output = integer_bits(expected, (uint64_t)output->value.integer);
+        else *output = comptime_argument(*output, expected, name.line);
+    }
     p->lex = after;
     p->file = file;
     p->bindings = saved_bindings;
@@ -496,29 +528,151 @@ static VType comptime_type_expression(VParser *p) {
                 p->lex = call;
                 return record->type;
             }
-            if (!find_comptime_type_function((uint16_t)module, name.text))
+            if (!find_comptime_function((uint16_t)module, name.text))
                 module = v_find_import(scope, name.text, true);
         }
         if (call.token.kind == '(' || type_application_followed_by(call, '(')) {
-            const VComptimeTypeFunction *function = module < 0 ? NULL :
-                find_comptime_type_function((uint16_t)module, name.text);
-            if (!function) cf_die(name.line, "V: expected a compile-time function returning type");
+            const VComptimeFunction *function = module < 0 ? NULL :
+                find_comptime_function((uint16_t)module, name.text);
+            if (!function || !function->returns_type) cf_die(name.line, "V: expected a compile-time function returning type");
             if ((uint16_t)module != current_module(p) && !function->public)
                 cf_die(name.line, "V: compile-time function '%.*s' is private", CF_STR_FMT(name.text));
             p->lex = call;
-            return evaluate_type_function(p, function, name);
+            return evaluate_comptime_function(p, function, name, NULL);
         }
     }
     return parse_type(p);
 }
 
+static bool comptime_value_function(VParser *p, VToken name) {
+    const VComptimeFunction *fn = find_comptime_function(current_module(p), name.text);
+    if (fn) return !fn->returns_type;
+    return p->comptime_frame && find_function(p, current_module(p), name.text, VT_VOID) >= 0;
+}
+
+static VStaticValue comptime_local_path(VParser *p, VStaticValue value) {
+    while (kind(p) == '[' || kind(p) == '.') {
+        int at = line(p);
+        if (take(p, '[')) {
+            enter(p);
+            VStaticValue index = parse_static_value(p, CF_STR_LIT("compile-time index"));
+            p->depth--;
+            expect(p, ']', "']' after compile-time index");
+            if (!array_type(value.type) || !integer_width(index.type) || (uint64_t)index.value.integer >= value.count)
+                cf_die(at, "V: invalid compile-time array index");
+            value = array_constants.data[value.first + (value.repeated ? 0 : (uint32_t)index.value.integer)];
+            continue;
+        }
+        v_advance(&p->lex);
+        VToken member = expect(p, V_NAME, "a compile-time member");
+        if (array_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("len"))) {
+            value = (VStaticValue){.type = VT_INT, .value.integer = value.count};
+        } else if (cf_str_eq(member.text, CF_STR_LIT("str")) && take(p, '(')) {
+            expect(p, ')', "')' after str");
+            value = comptime_string_value(value, at);
+        } else cf_die(at, "V: unsupported compile-time member '%.*s'", CF_STR_FMT(member.text));
+    }
+    return value;
+}
+
+/* Reuse the ordinary signature parser for the short $function(args) form. */
+static void expand_comptime_call(VParser *p, VToken request) {
+    request.kind = V_NAME;
+    request.text.ptr++;
+    request.text.len--;
+    p->lex = (VLexer){.token = request, .next = request.text.ptr + request.text.len};
+}
+
+static VStaticValue comptime_value_block(VParser *p) {
+    VComptimeFrame *frame = p->comptime_frame;
+    unsigned base = frame->count;
+    expect(p, '{', "'{' before compile-time expression");
+    while (kind(p) == V_NAME && peek(p) == V_DECLARE) {
+        comptime_step(p);
+        VToken name = token(p);
+        v_advance(&p->lex);
+        v_advance(&p->lex);
+        VStaticValue local = parse_static_value(p, name.text);
+        add_comptime_local(frame, name, local);
+        take(p, ';');
+    }
+    VStaticValue result = parse_static_value(p, CF_STR_LIT("compile-time block"));
+    take(p, ';');
+    expect(p, '}', "'}' after compile-time expression");
+    frame->count = base;
+    return result;
+}
+
+static VStaticValue parse_comptime_value(VParser *p) {
+    VToken request = token(p);
+    bool wrapped = take(p, V_CT_EVAL);
+    if (p->scanning_static) {
+        if (!wrapped) v_advance(&p->lex);
+        if (wrapped && kind(p) == '{') skip_block(&p->lex);
+        else {
+            if (kind(p) == '[' && !v_skip_group(&p->lex, '[')) cf_die(request.line, "V: invalid type arguments");
+            expect(p, '(', "'(' before compile-time arguments");
+            skip_constant_args(p);
+        }
+        return (VStaticValue){0};
+    }
+    VComptimeEvaluation evaluation = {.steps_left = 65536, .module = current_module(p)};
+    VComptimeFrame *caller = p->comptime_frame;
+    VComptimeFrame frame = {.evaluation = &evaluation};
+    VType expected = p->expected_integer;
+    bool saving = p->saving_static;
+    int local = p->local;
+    p->local = -1;
+    p->expected_integer = VT_VOID;
+    p->saving_static = true;
+    if (!caller) p->comptime_frame = &frame;
+    enter(p);
+    comptime_step(p);
+    VStaticValue result = {0};
+    if (wrapped && kind(p) == '{') result = comptime_value_block(p);
+    else if (wrapped) {
+        expect(p, '(', "'(' after $comptime");
+        result = parse_static_value(p, CF_STR_LIT("compile-time expression"));
+        expect(p, ')', "')' after compile-time expression");
+    } else {
+        if (request.kind == '$') expand_comptime_call(p, request);
+        VToken name = expect(p, V_NAME, "a compile-time function");
+        const VComptimeFunction *fn = find_comptime_function(current_module(p), name.text);
+        VComptimeFunction source = {0};
+        if (!fn) {
+            int id = find_function(p, current_module(p), name.text, VT_VOID);
+            if (id < 0 || !functions[id].body.token.kind)
+                cf_die(name.line, "V: unknown compile-time function '%.*s'", CF_STR_FMT(name.text));
+            const VFunction *function = &functions[id];
+            source.file = function->file;
+            source.parameters.next = function->name.ptr + function->name.len;
+            source.parameters.token.line = (int)function->name_line;
+            v_advance(&source.parameters);
+            fn = &source;
+        }
+        if (fn->returns_type) cf_die(name.line, "V: expected a value-returning function");
+        evaluate_comptime_function(p, fn, name, &result);
+    }
+    p->depth--;
+    p->local = local;
+    p->saving_static = saving;
+    p->expected_integer = expected;
+    p->comptime_frame = caller;
+    return result;
+}
+
 static VType parse_computed_type(VParser *p, VToken request) {
-    expect(p, '(', "'(' after $comptime");
+    bool shorthand = request.kind == '$';
+    if (!shorthand) expect(p, '(', "'(' after $comptime");
     VComptimeFrame *caller = p->comptime_frame;
     if (!caller) {
         for (size_t i = 0; i < computed_types.count; i++) {
             VComputedType resolved = computed_types.data[i];
             if (resolved.request == request.text.ptr && resolved.bindings == p->bindings) {
+                if (shorthand) {
+                    if (kind(p) == '[' && !v_skip_group(&p->lex, '[')) cf_die(request.line, "V: invalid type arguments");
+                    expect(p, '(', "'(' in computed type");
+                }
                 skip_constant_args(p);
                 return resolved.type;
             }
@@ -534,9 +688,10 @@ static VType parse_computed_type(VParser *p, VToken request) {
     p->expected_integer = VT_VOID;
     p->saving_static = true;
     enter(p);
+    if (shorthand) expand_comptime_call(p, request);
     VType type = comptime_type_expression(p);
     if (!type) cf_die(request.line, "V: $comptime must produce a type in this declaration");
-    expect(p, ')', "')' after computed type");
+    if (!shorthand) expect(p, ')', "')' after computed type");
     p->depth--;
     p->comptime_frame = caller;
     p->local = local;

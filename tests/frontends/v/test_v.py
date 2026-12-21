@@ -4577,6 +4577,62 @@ fn main() {
         run(exe)
 
 
+def test_v_comptime_execution():
+    source = """
+comptime fn word(n int) type {
+    if n < 5 { return u32 }
+    return u64
+}
+type Small = $word(4)
+struct Numbers { large $word(8) }
+comptime fn sum(n int) int {
+    if n == 0 { return 0 }
+    return n + sum(n - 1)
+}
+comptime fn tail[T](a []T) T { return a[a.len - 1] }
+comptime fn invert(n u8) int {
+    mut local := n
+    local = ~local
+    return int(local)
+}
+fn square(x int) int { return x * x }
+fn as_text(x int) string { return x.str() }
+enum Values {
+    first = sum(6)
+    second = invert(128)
+}
+const total = $comptime {
+    n := 5
+    sum(n) + $square(3)
+}
+const computed = sum(5)
+fn main() {
+    assert sizeof(Small) == 4
+    assert sizeof(Numbers) == 8
+    assert computed == 15
+    assert int(Values.first) == 21
+    assert int(Values.second) == 127
+    assert total == 24
+    assert $tail[string](['first', 'last']) == 'last'
+    assert $comptime(as_text(square(6))) == '36'
+    n := 3
+    assert $comptime { n := 7 n * 6 } == 42
+    assert n == 3
+    assert $sum(7) + $square(2) == 32
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+    for code, error in [
+        ("comptime fn loop(n int) int { return loop(n) } fn main() { _ = $loop(0) }",
+         "nesting limit exceeded"),
+        ("comptime fn first(a []int) int { return a[1] } fn main() { _ = $first([1]) }",
+         "invalid compile-time array index"),
+        ("fn main() { _ = $comptime { x := 1 x + 1 } println(x) }", "unknown variable"),
+    ]:
+        failed = run(CFABRIC, "--lang=v", "-e", code, check=False)
+        assert failed.returncode and error in failed.stderr, failed
+
+
 def test_v_comptime_values():
     source = """
 $match @MOD {
@@ -6487,6 +6543,7 @@ def main():
     test_module_initializers()
     test_v_binary_strings_and_defaults()
     test_v_recursive_collections_and_spawn()
+    test_v_comptime_execution()
     test_v_comptime_values()
     test_v_comptime_field_conditions()
     test_v_comptime_metadata()

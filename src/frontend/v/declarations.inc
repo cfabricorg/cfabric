@@ -1836,7 +1836,7 @@ static void register_declarations(VParser *p) {
         }
         else if ((kind(p) == V_STRUCT || kind(p) == V_UNION) && p->declaring_records)
             register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.layout, attrs.metadata);
-        else if (kind(p) == V_FN && register_comptime_type_function(p, public, attrs.comptime, attrs.inactive)) {
+        else if (kind(p) == V_FN && register_comptime_function(p, public, attrs.comptime, attrs.inactive)) {
             continue;
         }
         else if (kind(p) == V_FN && !p->declaring_records) {

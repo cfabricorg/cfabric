@@ -787,6 +787,9 @@ static VStaticValue static_string_literal(VParser *p, VToken text) {
 }
 
 static VStaticValue parse_static_atom(VParser *p, CfStr name) {
+    if (kind(p) == V_CT_EVAL || (kind(p) == '$' && token(p).text.len > 1) ||
+        (kind(p) == V_NAME && peek(p) == '(' && comptime_value_function(p, token(p))))
+        return parse_comptime_value(p);
     if (p->comptime_frame && take(p, '!')) {
         int at = line(p);
         enter(p);
@@ -835,10 +838,11 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
     bool negative = take(p, '-');
     bool positive = !negative && take(p, '+');
     VToken literal_token = token(p);
-    if (p->comptime_frame && !p->scanning_static && literal_token.kind == V_NAME && peek(p) != '.') {
+    if (p->comptime_frame && !p->scanning_static && literal_token.kind == V_NAME) {
         VStaticValue value = comptime_local_value(p, literal_token.text);
         if (value.type) {
             v_advance(&p->lex);
+            value = comptime_local_path(p, value);
             return negative || positive ? signed_static_value(value, literal_token, negative) : value;
         }
     }
@@ -852,8 +856,11 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
     } else if (take(p, V_INTEGER)) {
         entry.type = p->expected_integer ? p->expected_integer : VT_I64;
         entry.untyped_integer = !p->expected_integer;
-        entry.value.integer = signed_integer_literal(literal_token, negative, entry.type);
-        if (entry.untyped_integer && entry.value.integer >= INT32_MIN && entry.value.integer <= INT32_MAX)
+        if (p->comptime_frame && entry.untyped_integer && !negative) {
+            entry.value.integer = signed_integer_literal(literal_token, false, VT_USIZE);
+            if (entry.value.integer < 0) entry.type = VT_USIZE;
+        } else entry.value.integer = signed_integer_literal(literal_token, negative, entry.type);
+        if (entry.untyped_integer && entry.type == VT_I64 && entry.value.integer >= INT32_MIN && entry.value.integer <= INT32_MAX)
             entry.type = VT_INT;
     } else if (take(p, '(')) {
         enter(p);
@@ -964,7 +971,9 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         p->depth--;
         expect(p, ')', "')' after constant cast operand");
         if (!value.type) return value;
-        value = cast_static_value(value, type, literal_token.line);
+        if (p->comptime_frame && integer_width(value.type) && integer_width(type))
+            value = integer_bits(type, (uint64_t)value.value.integer);
+        else value = cast_static_value(value, type, literal_token.line);
         if (alias_cast) value.type = alias_cast;
         return value;
     } else if (take(p, V_NAME)) {
@@ -1282,6 +1291,10 @@ static void resolve_constant(VParser *p, VConstant *value) {
         g_cf.diagnostic_file = p->program->files[p->file].path;
         VLexer initializer = value->expression, cast = initializer;
         bool static_value = constant_alias_cast(p, &cast) || enum_constant_initializer(p, initializer);
+        if (!static_value && initializer.token.kind == V_NAME && comptime_value_function(p, initializer.token)) {
+            v_advance(&initializer);
+            static_value = initializer.token.kind == '(';
+        }
         value = &constants.data[index];
         if (static_value) {
             value->static_initializer = value->expression;

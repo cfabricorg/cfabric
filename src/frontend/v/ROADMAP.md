@@ -542,7 +542,12 @@ The `compile_time.v` example combines named options, a `$if` branch,
 and a conditional trace function.
 A `comptime fn` returning `type` can supply an alias target, field
 type, parameter type, or return type through `$comptime(function(args))`.
-The older `@[comptime]` spelling is also accepted.
+The shorthand `$function(args)` and the older `@[comptime]` spelling
+are also accepted. Scalar compile-time functions can compute constants
+and enum members using arithmetic, conditionals, local variables,
+recursive calls and indexed array arguments. `$comptime(expr)` evaluates
+an expression, and `$comptime { ... }` supports local bindings followed by
+a final expression. Evaluation shares a step budget across nested calls.
 Arguments must be compile-time values. Type functions can select named or
 generic types using conditions and calls to other type functions. Return
 `struct { ... }` for a fixed layout, or populate a `$struct()` builder with
