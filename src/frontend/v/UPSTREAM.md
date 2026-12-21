@@ -1,5 +1,41 @@
 # Reference V compatibility notes
 
+## A concrete field loop loses its binding in a mutable option argument
+
+On macOS ARM64, V `324d49a5c9` rejects the call to `bump` with both
+`v -gc none -cc clang run main.v` and `v -gc none -b arm64 run main.v`.
+The checker says `field` is an unknown `$for` variable even though the
+call is inside the loop over `Row.fields`. CFabric prints `Option(7)`.
+
+```v
+struct Row {
+mut:
+    n ?int
+}
+
+fn bump[T](mut x T) {
+    $if T is int {
+        x += 2
+    }
+}
+
+fn update() {
+    mut row := Row{n: 5}
+    $for field in Row.fields {
+        $if field.typ is $option {
+            bump(mut row.$(field.name)?)
+        }
+    }
+    println(row.n)
+}
+
+fn main() { update() }
+```
+
+Changing the declaration to `fn update[T]()`, using `T{n: 5}` and
+`T.fields`, and calling `update[Row]()` makes both V backends print
+`Option(7)` as well.
+
 ## ARM64 drops writes through a captured reflected field
 
 On macOS ARM64, V `324d49a5c9` built with `-compile-backend arm64`

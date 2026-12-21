@@ -4857,6 +4857,12 @@ fn main() {
     update(mut row)
     update(mut row)
     assert row.number? == 2
+    $for field in Row.fields {
+        $if field.typ is $option {
+            increment(mut row.$(field.name)?)
+        }
+    }
+    assert row.number? == 3
 }
 """
     run(CFABRIC, "--lang=v", "-e", source)
