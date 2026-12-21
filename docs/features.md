@@ -81,7 +81,7 @@ Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[h
 
 ### Embedded & retro
 - **Xtensa LX6/LX7** (ESP32 family), integer C only.
-- **Z80**: CP/M `.COM`, ZX Spectrum `.SNA`, MSX1 `.ROM`.
+- **Z80**: CP/M `.COM`, ZX Spectrum `.SNA`, MSX1 `.ROM`, Amstrad CPC 464/664 `.DSK` and `.SNA` (`--cpc`).
 - **6502**: C64 `.prg`, Apple II, Apple I.
 - **68000**: Atari ST, Amiga.
 - **8086**: MS-DOS real-mode `.COM`/`.EXE` with an embedded DOS C runtime.

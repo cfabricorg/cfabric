@@ -60,7 +60,7 @@ Overview of classic 8-bit computer graphics hardware, focusing on Z80-based mach
 - **Types**: `int` and pointers are 16-bit; `char` is 8-bit.
 - **Supported ops**: 16-bit integer arithmetic (`+`, `-`, `*`, `/`, `%`, shifts, bitwise ops), signed/unsigned comparisons, loops, recursion, and 8/16-bit memory-mapped pointers (`volatile unsigned char *`).
 - **Built-in intrinsics** (declare in C without a header):
-  - `int putchar(int c);` — CP/M BDOS console output (`LD E, L; LD C, 2; CALL 0x0005`)
+  - `int putchar(int c);` — console output: CP/M BDOS (`LD E, L; LD C, 2; CALL 0x0005`), or the CPC firmware `TXT_OUTPUT` (`&BB5A`) under `--cpc`
   - `void outp(int port, int val);` — Z80 I/O port write (`OUT (C), A`)
 
 ### Output Formats (Selected by `-o` Extension)
@@ -68,6 +68,8 @@ Overview of classic 8-bit computer graphics hardware, focusing on Z80-based mach
 | :--- | :--- | :--- |
 | `.com` | CP/M binary | `0x0100` (optional initializer call, then `main` and `RET`) |
 | `.sna` | ZX Spectrum 48K snapshot | `0x8000` (48 KB RAM `0x4000–0xFFFF`, `SP=0xFF00`) |
+| `.sna` with `--cpc` | Amstrad CPC 464/664 CPCEMU snapshot | `0x4000` (stub; code at `0x4010`, `SP=0xBFF0`) |
+| `.dsk` | Amstrad CPC 664 / 464+DDI-1 AMSDOS disk | `0x4000` (stub; code at `0x4010`, `SP=0xBFF0`) |
 | `.rom` | MSX1 16 KB cartridge ROM | `0x4011` (`"AB"` header at `0x4000`, `DI` + `CALL main`) |
 | `.gb` | Nintendo Game Boy 32 KB ROM | `0x015D` (Nintendo logo + checksums at `0x0100–0x014F`, `SP=0xDFFF`) |
 
@@ -85,6 +87,13 @@ zesarux --noconfig --machine 48k --snap build/z80/mandel_spectrum.sna
 
 # 3. MSX1 Graphics 2 (256x192)
 openmsx -machine C-BIOS_MSX1 -cart build/z80/mandel_msx.rom
+
+# 4. Amstrad CPC 464/664 (Mode 1, 320x200x4): disk and snapshot
+make cpc-mandelbrot
+# CPC 664 (AMSDOS/BASIC): RUN"MANDEL
+mame cpc664 -flop1 build/cpc/mandel_cpc.dsk
+# CPC 464/664 snapshot
+mame cpc464 -snapshot build/cpc/mandel_cpc.sna
 ```
 
 ---
@@ -114,5 +123,32 @@ make gb-mandelbrot
 ./build/gb/gb_cli --rom build/gb/mandel_gb.gb --frames 25000 --ppm build/gb/mandel_gb.ppm
 ```
 
-### 5. Amstrad CPC
-- Uses a **Motorola 6845 CRTC** paired with a **Gate Array** for palette/mode selection (`Mode 0`: 160×200×16, `Mode 1`: 320×200×4, `Mode 2`: 640×200×2) mapped directly into Z80 RAM (`0xC000`–`0xFFFF` by default).
+### 5. Amstrad CPC 464/664 (`.dsk` / `.sna` via `--cpc`)
+- **Video hardware**: a Motorola 6845 CRTC generates the character/raster addresses; an Amstrad **Gate Array** turns them into pixels and owns the mode and palette. There are no sprites and no scrolling registers in the usual sense.
+- **Screen RAM**: 16 KB at `&C000–&FFFF`, sitting underneath the BASIC/AMSDOS upper ROM. Disable the upper ROM before writing pixels (Gate Array command `0x89` selects Mode 1, upper ROM off, lower ROM on). Writes to a ROM-enabled area still reach the RAM underneath on a real CPC, but reads return ROM, so disabling it is the safe, conventional choice.
+- **Modes**:
+  | Mode | Resolution | Colours | Bytes per pixel group |
+  | :--- | :--- | :--- | :--- |
+  | 0 | 160×200 | 16 | 2 pixels per byte |
+  | 1 | 320×200 | 4 | 4 pixels per byte |
+  | 2 | 640×200 | 2 | 8 pixels per byte |
+- **Address layout** (the part that surprises most people): the 16 KB screen is not linear by scanline. Each character row is 8 scanlines of 80 bytes, but the 8 scanlines of one row are `&800` apart:
+  ```
+  addr = &C000 + (y / 8) * 80 + (y % 8) * 0x800 + byte_in_line
+  ```
+  This comes from the CRTC: `MA` supplies the 80-byte line offset, while `RA` (raster address 0–7) selects bits 11–13 of the video address. The standard CRTC start is `MA = 0x3000` (R12/R13), which maps to `&C000`.
+- **Mode 1 packing** (used by `examples/mandelbrot_cpc.c`): pixel `p` in a byte uses bit `7-p` for colour bit 0 and bit `3-p` for colour bit 1:
+  ```
+  byte = (colour & 1) ? (0x80 >> p) : 0
+       | (colour & 2) ? (0x08 >> p) : 0
+  ```
+  Each byte holds four pixels; the two bytes of a CRTC character hold eight.
+- **Ports** (all 16-bit port addresses; the low byte is usually ignored):
+  - `&7Fxx` Gate Array: write `pen` to select a pen, `0x40|colour` to set its colour, `0x80|mode` to set mode/ROM configuration (`mode` bits 0–1, bit 2 = lower ROM disable, bit 3 = upper ROM disable).
+  - `&BCxx` / `&BDxx` CRTC register select / data.
+  - `&F4xx` / `&F5xx` / `&F6xx` / `&F7xx` 8255 PPI ports A/B/C/control (keyboard, tape, sound; ROM paging is via the Gate Array).
+- **Palette**: 27 colours; the Gate Array takes a 5-bit hardware colour number. `20` = black, `11` = bright white, `21` = bright blue, `18` = bright green.
+- **Outputs**:
+  - `.dsk`: CPCEMU DSK, 40 tracks × 1 side × 9 sectors × 512 bytes, with an AMSDOS `MANDEL.BIN` binary loaded at `&4000`. On a 664 (or a 464 with DDI-1) run it from BASIC with `RUN"MANDEL`.
+  - `.sna`: CPCEMU 64 KB snapshot (`"MV - SNA"`, 256-byte header + 64 KB RAM) accepted by MAME, Caprice32, WinAPE and Arnold.
+- **Example**: [examples/mandelbrot_cpc.c](file:///home/lasarux/git/cfabric/examples/mandelbrot_cpc.c) (320×200 Mode 1 Mandelbrot with Q4.6 fixed point).
