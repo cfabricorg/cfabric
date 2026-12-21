@@ -4,9 +4,10 @@ CFabric includes a dedicated direct-IR Python frontend (`src/frontend/python/`)
 that compiles Python AST directly into CFabric's flat 16-byte netlist IR with
 **zero C transpilation**.
 
-> The legacy MicroPython HLS translator remains available via
-> `--lang=micropython` and is automatically used when `.py` is compiled with
-> `--verilog`.
+> Both `--lang=micropython` and `.py --verilog` now also route through the
+> direct-IR Python frontend (`src/frontend/python/`, zero C transpilation).
+> The legacy MicroPython HLS translator (`src/micro/micro_python.c`) is kept
+> only as a fallback when built with `CF_FRONTEND_PYTHON=0`.
 
 ## Reusable CORE Runtime Groups
 

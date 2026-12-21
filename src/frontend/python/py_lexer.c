@@ -263,10 +263,28 @@ void py_lex(const char *source, const char *path, PyTokenVec *out) {
             }
             continue;
         }
-        /* String literal (single, double, triple-quoted, optional f-string prefix) */
-        if (*p == '\'' || *p == '"' || ((*p == 'f' || *p == 'F') && (p[1] == '\'' || p[1] == '"'))) {
-            bool is_fstr = (*p == 'f' || *p == 'F');
-            if (is_fstr) p++;
+        /* Semicolon statement separator */
+        if (*p == ';') {
+            tv_push(out, (PyToken){.kind = PY_TOK_NEWLINE, .line = line, .col = col});
+            p++;
+            continue;
+        }
+        /* String literal (single, double, triple-quoted, optional f/b/r/u prefix) */
+        if (*p == '\'' || *p == '"' ||
+            ((*p == 'f' || *p == 'F' || *p == 'b' || *p == 'B' ||
+              *p == 'r' || *p == 'R' || *p == 'u' || *p == 'U') &&
+             (p[1] == '\'' || p[1] == '"')) ||
+            (((*p == 'r' || *p == 'R') && (p[1] == 'b' || p[1] == 'B' || p[1] == 'f' || p[1] == 'F')) &&
+             (p[2] == '\'' || p[2] == '"')) ||
+            (((*p == 'b' || *p == 'B' || *p == 'f' || *p == 'F') && (p[1] == 'r' || p[1] == 'R')) &&
+             (p[2] == '\'' || p[2] == '"'))) {
+            bool is_fstr = false, is_raw = false;
+            while (*p == 'f' || *p == 'F' || *p == 'b' || *p == 'B' ||
+                   *p == 'r' || *p == 'R' || *p == 'u' || *p == 'U') {
+                if (*p == 'f' || *p == 'F') is_fstr = true;
+                if (*p == 'r' || *p == 'R') is_raw = true;
+                p++;
+            }
             char quote = *p;
             bool triple = (p[1] == quote && p[2] == quote);
             p += triple ? 3 : 1;
@@ -286,7 +304,15 @@ void py_lex(const char *source, const char *path, PyTokenVec *out) {
             else if (!triple && *p == quote) p += 1;
             else cf_micro_diag_error_at(line, col, "python: unterminated string literal");
             size_t slen = 0;
-            char *decoded = decode_string(start, raw_len, &slen, line, col);
+            char *decoded;
+            if (is_raw) {
+                decoded = (char *)malloc(raw_len + 1);
+                memcpy(decoded, start, raw_len);
+                decoded[raw_len] = '\0';
+                slen = raw_len;
+            } else {
+                decoded = decode_string(start, raw_len, &slen, line, col);
+            }
             tv_push(out, (PyToken){.kind = PY_TOK_STR, .text = start, .len = raw_len,
                                    .str_val = decoded, .str_len = slen,
                                    .int_val = is_fstr ? 1 : 0,

@@ -229,16 +229,10 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
 #endif
 #if CF_FRONTEND_PYTHON
     case CF_LANG_PYTHON:
-        if ((g_cf.cli_flags & CLI_VERILOG) && CF_LEGACY_MICRO) {
-#if CF_LEGACY_MICRO
-            micro_compile(CF_LANG_PYTHON, source, path);
-#endif
-            return;
-        }
+    case CF_LANG_MICROPYTHON:
         python_compile_pipeline(source, path);
         return;
-#endif
-#if CF_LEGACY_MICRO
+#elif CF_LEGACY_MICRO
     case CF_LANG_MICROPYTHON:
         micro_compile(CF_LANG_PYTHON, source, path);
         return;

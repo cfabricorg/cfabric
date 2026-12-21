@@ -624,7 +624,10 @@ static void emit_exit(Lower *l, int code) {
 static void setup_core(unsigned core_id, const char *name, size_t arity, bool is_main) {
     IPCore *core = &g_cf.cores[core_id];
     cf_reset_core(core);
-    snprintf(core->name, sizeof(core->name), "%s", name);
+    const char *emit_name = name;
+    if ((g_cf.cli_flags & CLI_VERILOG) && name && !strncmp(name, "__cf_py_", 8) && name[8])
+        emit_name = name + 8;
+    snprintf(core->name, sizeof(core->name), "%s", emit_name);
     core->is_defined = true;
     core->is_static = !is_main && !g_cf.lib_mode;
     core->ret_type = (CType){.base = is_main ? TY_I32 : TY_I64};
@@ -1750,16 +1753,26 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
     case PY_EXPR_BOOLOP: {
         unsigned slot = new_slot(l->core);
         uint32_t lbl_end = cf_new_label(0);
-        uint16_t a = lower_bool_expr(l, e->a);
-        emit_node(OP_FFLOP_WR, 0, 0, a, WIRE_NONE, WIRE_NONE, (int32_t)slot);
+        PyVal av = lower_expr(l, e->a);
+        emit_node(OP_FFLOP_WR, (av.kind == PYV_FLOAT) ? FLAG_FLOAT : 0, 0,
+                  av.wire, WIRE_NONE, WIRE_NONE, (int32_t)slot);
+        uint16_t truth = (av.kind == PYV_STR) ? call_ext_1(l, "cfrt_so_len", av.wire)
+                       : (av.kind == PYV_LIST) ? call_ext_1(l, "cfrt_vec_len", av.wire)
+                       : (av.kind == PYV_DICT) ? call_ext_1(l, "cfrt_dict_len", av.wire)
+                       : (av.kind == PYV_FLOAT) ? emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                                            av.wire, emit_f64(0.0), WIRE_NONE, 0)
+                       : av.wire;
         if (e->op == PY_TOK_KW_AND)
-            emit_node(OP_BRZ, 0, 0, a, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
+            emit_node(OP_BRZ, 0, 0, truth, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
         else
-            emit_node(OP_BRNZ, 0, 0, a, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
-        uint16_t b = lower_bool_expr(l, e->b);
-        emit_node(OP_FFLOP_WR, 0, 0, b, WIRE_NONE, WIRE_NONE, (int32_t)slot);
+            emit_node(OP_BRNZ, 0, 0, truth, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
+        PyVal bv = lower_expr(l, e->b);
+        emit_node(OP_FFLOP_WR, (bv.kind == PYV_FLOAT) ? FLAG_FLOAT : 0, 0,
+                  bv.wire, WIRE_NONE, WIRE_NONE, (int32_t)slot);
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
-        return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)slot), PYV_BOOL};
+        PyValKind rk = (av.kind == bv.kind) ? av.kind : PYV_INT;
+        return (PyVal){emit_node(OP_FFLOP_RD, (rk == PYV_FLOAT) ? FLAG_FLOAT : 0, 0,
+                                 WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)slot), rk};
     }
     case PY_EXPR_TERNARY: {
         unsigned slot = new_slot(l->core);
@@ -1813,6 +1826,40 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
                 emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
                 return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)accs), PYV_INT};
+            }
+            if (!strcmp(name, "list") && e->arg_count == 0) {
+                return (PyVal){call_ext_n(l, "cfrt_vec_new", 0, NULL), PYV_LIST};
+            }
+            if (!strcmp(name, "dict") && e->arg_count == 0) {
+                return (PyVal){call_ext_n(l, "cfrt_dict_new", 0, NULL), PYV_DICT};
+            }
+            if (!strcmp(name, "set") && e->arg_count == 0) {
+                return (PyVal){call_ext_n(l, "cfrt_dict_new", 0, NULL), PYV_DICT};
+            }
+            if (!strcmp(name, "pow") && e->arg_count == 2) {
+                PyVal a = lower_expr(l, e->args[0]);
+                PyVal b = lower_expr(l, e->args[1]);
+                uint16_t res = call_libm_2(l, "pow", ensure_f64(a), ensure_f64(b));
+                if (a.kind == PYV_FLOAT || b.kind == PYV_FLOAT)
+                    return (PyVal){res, PYV_FLOAT};
+                return (PyVal){emit_node(OP_FTOI, FLAG_PURE, 0, res, WIRE_NONE, WIRE_NONE, 0), PYV_INT};
+            }
+            if (!strcmp(name, "repr") && e->arg_count == 1) {
+                PyVal a = lower_expr(l, e->args[0]);
+                if (a.kind == PYV_STR) return (PyVal){call_ext_1(l, "cfrt_json_quote", a.wire), PYV_STR};
+                if (a.kind == PYV_BOOL) {
+                    unsigned slot = new_slot(l->core);
+                    uint32_t lf = cf_new_label(0), le = cf_new_label(0);
+                    emit_node(OP_BRZ, 0, 0, a.wire, WIRE_NONE, WIRE_NONE, (int32_t)lf);
+                    emit_node(OP_FFLOP_WR, 0, 0, emit_str_addr("True", 4), WIRE_NONE, WIRE_NONE, (int32_t)slot);
+                    emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)le);
+                    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lf);
+                    emit_node(OP_FFLOP_WR, 0, 0, emit_str_addr("False", 5), WIRE_NONE, WIRE_NONE, (int32_t)slot);
+                    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)le);
+                    return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)slot), PYV_STR};
+                }
+                if (a.kind == PYV_FLOAT) return (PyVal){call_ext_1(l, "cfrt_so_from_i64", emit_node(OP_FTOI, FLAG_PURE, 0, a.wire, WIRE_NONE, WIRE_NONE, 0)), PYV_STR};
+                return (PyVal){call_ext_1(l, "cfrt_so_from_i64", a.wire), PYV_STR};
             }
             if (!strcmp(name, "abs") && e->arg_count == 1) {
                 PyVal v = lower_expr(l, e->args[0]);

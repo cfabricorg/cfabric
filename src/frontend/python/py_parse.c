@@ -457,32 +457,46 @@ static bool is_cmp_op(PyTokKind k) {
 
 static PyExpr *parse_cmp(Parser *p) {
     PyExpr *left = parse_bitor(p);
+    PyExpr *chain = NULL;
+    PyExpr *prev_rhs = left;
     for (;;) {
+        bool neg_in = false;
+        PyToken *t = NULL;
+        PyTokKind op = 0;
         if (peek(p)->kind == PY_TOK_KW_NOT && peek_at(p, 1)->kind == PY_TOK_KW_IN) {
-            PyToken *t = advance(p);
+            t = advance(p);
             advance(p);
-            PyExpr *e = new_expr(PY_EXPR_CMP, t->line, t->col);
-            e->op = PY_TOK_KW_IN;
-            e->a = left;
-            e->b = parse_bitor(p);
+            op = PY_TOK_KW_IN;
+            neg_in = true;
+        } else if (is_cmp_op(peek(p)->kind)) {
+            t = advance(p);
+            op = t->kind;
+        } else {
+            break;
+        }
+        PyExpr *rhs = parse_bitor(p);
+        PyExpr *cmp = new_expr(PY_EXPR_CMP, t->line, t->col);
+        cmp->op = op;
+        cmp->a = prev_rhs;
+        cmp->b = rhs;
+        if (neg_in) {
             PyExpr *neg = new_expr(PY_EXPR_UNARY, t->line, t->col);
             neg->op = PY_TOK_KW_NOT;
-            neg->a = e;
-            left = neg;
-            continue;
+            neg->a = cmp;
+            cmp = neg;
         }
-        if (is_cmp_op(peek(p)->kind)) {
-            PyToken *t = advance(p);
-            PyExpr *e = new_expr(PY_EXPR_CMP, t->line, t->col);
-            e->op = t->kind;
-            e->a = left;
-            e->b = parse_bitor(p);
-            left = e;
-            continue;
+        if (!chain) {
+            chain = cmp;
+        } else {
+            PyExpr *conj = new_expr(PY_EXPR_BOOLOP, t->line, t->col);
+            conj->op = PY_TOK_KW_AND;
+            conj->a = chain;
+            conj->b = cmp;
+            chain = conj;
         }
-        break;
+        prev_rhs = rhs;
     }
-    return left;
+    return chain ? chain : left;
 }
 
 static PyExpr *parse_not(Parser *p) {
@@ -640,6 +654,7 @@ static PyStmt *parse_stmt(Parser *p) {
             if (dt->len == 12 && !memcmp(dt->text, "staticmethod", 12)) dec_flags |= PY_DEC_STATICMETHOD;
             else if (dt->len == 11 && !memcmp(dt->text, "classmethod", 11)) dec_flags |= PY_DEC_CLASSMETHOD;
             else if (dt->len == 8 && !memcmp(dt->text, "property", 8)) dec_flags |= PY_DEC_PROPERTY;
+            else if (dt->len == 2 && !memcmp(dt->text, "hw", 2)) dec_flags |= PY_DEC_HW;
             else {
                 advance(p);
                 if (peek(p)->kind == PY_TOK_DOT) {
