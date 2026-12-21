@@ -65,10 +65,14 @@ message expression runs only when the assertion fails.
   `!` propagation. Comparing a result with `== none` tests for failure and
   `!= none` tests for success. Scalar and scalar-only struct payloads use caller-owned
   storage, and `error(message)` supplies the message exposed by `err.msg()`.
+  In a function returning `!IError`, returning a stored error value succeeds.
+  Returning `error(message)` directly, rethrowing the fallback's `err`, or
+  propagating a failure with `!` takes the error path.
 - Option types `?T` can be used in fields and function signatures, including
-  optional `IError` values. Tagged errors retain their concrete struct
-  type through propagation and dispatch `msg()` and `code()` on that
-  struct. Stateless errors and literal message errors use static storage.
+  optional `IError` values. If a generic argument is already an option,
+  `?T` keeps that single option layer. Tagged errors retain the concrete
+  struct, integer alias or enum type for `msg()` and `code()` dispatch.
+  Stateless errors and literal message errors use static storage.
   Options support `none`, `or` fallbacks,
   comparisons with `none`, and `?` propagation to an option-returning function.
   An empty `?T{}` yields `none`. A populated struct or array initializer wraps
@@ -80,12 +84,15 @@ message expression runs only when the assertion fails.
   place. Writes through the pointer require `unsafe`.
 - An `if value := call()` guard binds an option or result payload in the
   successful branch. A direct `else` can access the error from a result.
+  With a mutable option argument, `if mut value := arg` binds the caller's
+  payload. Passing a plain value to a mutable option parameter still
+  needs work for changes through the temporary option to reach the caller.
 - An array or string index can use an `or` fallback or an `if` guard to
   handle an out-of-range index.
 - Runtime map literals evaluate key and value expressions in order. Later
   entries whose keys evaluate to the same value replace earlier entries.
 - Option checks against `none` expose the payload to member access, local
-  bindings, and typed arguments in guarded branches and short-circuit
+  bindings, interpolation and typed arguments in guarded branches and short-circuit
   expressions.
 - A standalone call can handle an option or result with an `or` block that
   performs side effects or is empty.
@@ -406,7 +413,9 @@ Struct aliases reuse the original layout and can call methods on the original
 type. The frontend accepts `vtk.Cell` as an alias of `render.Cell`.
 Arithmetic expressions and compound assignments look up overloaded
 `+`, `-`, `*`, `/`, and `%` methods before converting aliases to their
-underlying types. This includes aliases of scalars and arrays. A struct
+underlying types. This includes aliases of scalars and arrays. A literal
+on the left can use the numeric alias on the right for operator lookup.
+`typeof` uses the numeric operator's return type. A struct
 alias can override an operator inherited from the original struct.
 Empty interfaces store a concrete type tag and an inline scalar or pointer.
 They work in parameter, return, and option types, and support `is`, `!is`,
@@ -491,6 +500,9 @@ references. Each generic specialization keeps its own storage.
 Static structs with scalar fields and constant defaults also use persistent
 storage. Taking their address preserves the same storage across calls.
 Options structs use `@[params]` and can receive named fields or defaults.
+Calls can omit trailing option arguments, including those before named
+`@[params]` fields. Each omitted argument receives a typed `none`.
+Named fields can also initialize a parameter of type `?Box` or `?&Box`.
 Scalar field defaults can refer to compile-time constants, including
 backtick rune literals that fit the field's integer type.
 Built-in integer limits such as `max_i64` work in both compile-time and
