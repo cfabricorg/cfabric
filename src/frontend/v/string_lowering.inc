@@ -40,9 +40,7 @@ static VValue clone_string(VParser *p, VValue text, int at) {
     return value;
 }
 
-static VValue free_string(VParser *p, VValue text, int at) {
-    if (!p->unsafe) cf_die(at, "V: string.free requires unsafe");
-    expect(p, ')', "')' after free");
+static VValue release_string(VParser *p, VValue text, int at) {
     VValue allocation = take_string_allocation(p, text, at);
     uint32_t done = label(p);
     branch(p, OP_BRZ, allocation.wire, done);

@@ -8408,6 +8408,35 @@ static bool discard_fallback_value(const VParser *p) {
 
 static VField mutable_field(VParser *p, VValue *base, VToken member);
 
+/* Only inline fields belong to an aggregate. Array and map storage is
+ * managed by its allocation scope, and pointer fields can be borrowed. */
+static void release_record_fields(VParser *p, VValue value, VToken name) {
+    const VRecord *record = record_of(value.type);
+    if (record->is_union || record->is_interface || record->is_map) return;
+    enter(p);
+    for (uint32_t i = 0; i < record->field_count; i++) {
+        const VField *field = &record->fields[i];
+        if (field->shared || (underlying(field->type) != VT_STRING && !record_type(field->type))) continue;
+        uint32_t skip = 0;
+        if (record->is_option || record->is_sum) {
+            skip = label(p);
+            VValue tag = load_field(p, value, &sum_tag_field);
+            VValue active = constant(p, VT_INT, record->is_option ? 1 : i);
+            branch(p, OP_BRZ, compare(p, CC_EQ, tag, active).wire, skip);
+        }
+        VValue item = load_field(p, value, field);
+        if (underlying(item.type) == VT_STRING) {
+            release_string(p, item, name.line);
+        } else {
+            int method = find_method(p, item, name, false);
+            if (method < 0) release_record_fields(p, item, name);
+            else if (functions[method].param_count == 1) invoke_function(p, method, &item, name.line);
+        }
+        if (record->is_option || record->is_sum) mark(p, skip);
+    }
+    p->depth--;
+}
+
 static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool receiving) {
     while (kind(p) == '.' || kind(p) == '[' || (kind(p) == '#' && peek(p) == '[') ||
            kind(p) == '(' || kind(p) == V_AS ||
@@ -8609,7 +8638,9 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 if (cf_str_eq(member.text, CF_STR_LIT("free"))) {
                     method = find_method(p, value, member, false);
                     if (method < 0) {
-                        value = free_string(p, value, member.line);
+                        if (!p->unsafe) cf_die(member.line, "V: string.free requires unsafe");
+                        expect(p, ')', "')' after free");
+                        value = release_string(p, value, member.line);
                         continue;
                     }
                 }
@@ -8901,6 +8932,20 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             if (method < 0 && vlib_scalar_receiver(underlying(value.type))) {
                 method = register_vlib_function(p, underlying(value.type), member);
                 if (method >= 0) value.type = functions[method].receiver;
+            }
+            if (method < 0 && array_free && (record_type(value.type) || underlying(value.type) == VT_ERROR)) {
+                if (!p->unsafe) cf_die(member.line, "V: free requires unsafe");
+                expect(p, ')', "')' after free");
+                if (underlying(value.type) == VT_ERROR) {
+                    uint32_t done = label(p);
+                    branch(p, OP_BRZ, value.wire, done);
+                    release_string(p, load_field(p, value, &error_message_field), member.line);
+                    mark(p, done);
+                } else {
+                    release_record_fields(p, value, member);
+                }
+                value = (VValue){.type = VT_VOID, .wire = WIRE_NONE};
+                continue;
             }
             if (method < 0) method = find_method(p, value, member, true);
             /* V also permits a reflected call to a mutable method on a value receiver. */
