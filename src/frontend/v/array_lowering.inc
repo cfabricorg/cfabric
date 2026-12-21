@@ -434,11 +434,23 @@ static VValue reverse_in_place(VParser *p, VValue array, int at) {
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
-static VValue reverse_array(VParser *p, VValue array) {
-    expect(p, ')', "')' after reverse");
+static VValue copy_array_ordered(VParser *p, VValue array, VToken method, bool repeat) {
+    VValue count = {0};
+    if (repeat) {
+        count = coerce(p, VT_INT, typed_expression(p, 1, VT_INT), method.line, false);
+        guard_or_panic(p, compare(p, CC_GE, count, constant(p, VT_INT, 0)).wire, "array.repeat: count is negative");
+    }
+    expect(p, ')', "')' after array method");
     VType element = array_of(array.type).element;
     VValue length = array_length(p, array);
-    VValue reversed = allocate_array(p, array.type, length, array_capacity(p, array), p->array_scope);
+    VValue size = length;
+    if (repeat) {
+        count.type = VT_I64;
+        size = int_op(p, OP_MUL, count, length);
+        guard_or_panic(p, compare(p, CC_LE, size, constant(p, VT_I64, INT32_MAX)).wire, "array.repeat: length overflow");
+        size.type = VT_INT;
+    }
+    VValue result = allocate_array(p, array.type, size, repeat ? size : array_capacity(p, array), p->array_scope);
     p->array_scope_used = true;
     uint16_t cursor = typed_slot(p, VT_INT);
     VValue one = constant(p, VT_INT, 1);
@@ -447,14 +459,15 @@ static VValue reverse_array(VParser *p, VValue array) {
     write_slot(p, cursor, constant(p, VT_INT, 0));
     mark(p, next);
     VValue index = read_slot(p, VT_INT, cursor);
-    branch(p, OP_BRNZ, compare(p, CC_GE, index, length).wire, done);
-    VValue item = load_element(p, array, int_op(p, OP_SUB, last, index));
+    branch(p, OP_BRNZ, compare(p, CC_GE, index, size).wire, done);
+    VValue source = repeat ? int_op(p, OP_SMOD, index, length) : int_op(p, OP_SUB, last, index);
+    VValue item = load_element(p, array, source);
     if (borrows_array(element)) item = transfer_array_value(p, item, p->array_scope);
-    store_field(p, element_address(p, reversed, index), &(VField){.type = element}, item);
+    store_field(p, element_address(p, result, index), &(VField){.type = element}, item);
     write_slot(p, cursor, int_op(p, OP_ADD, index, one));
     jump(p, next);
     mark(p, done);
-    return reversed;
+    return result;
 }
 
 static VValue array_end(VParser *p, VValue array, VToken method) {

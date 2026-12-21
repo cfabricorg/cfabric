@@ -7902,7 +7902,7 @@ static VValue prepend_array(VParser *p, VValue array, int at);
 static VValue array_end(VParser *p, VValue array, VToken method);
 static VValue push_array_items(VParser *p, VValue array, int at);
 static VValue trim_array(VParser *p, VValue array, int at);
-static VValue reverse_array(VParser *p, VValue array);
+static VValue copy_array_ordered(VParser *p, VValue array, VToken method, bool repeat);
 static VValue reverse_in_place(VParser *p, VValue array, int at);
 static VValue insert_array_elements(VParser *p, VValue array, int at);
 static VValue delete_array_elements(VParser *p, VValue array, VToken method);
@@ -8511,10 +8511,12 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
-            if (method < 0 && array_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("reverse"))) {
+            bool repeat = cf_str_eq(member.text, CF_STR_LIT("repeat"));
+            if (method < 0 && array_type(value.type) &&
+                (cf_str_eq(member.text, CF_STR_LIT("reverse")) || (repeat && !array_of(value.type).length))) {
                 method = find_method(p, value, member, false);
                 if (method < 0) {
-                    value = reverse_array(p, value);
+                    value = copy_array_ordered(p, value, member, repeat);
                     continue;
                 }
             }

@@ -3831,6 +3831,10 @@ fn main() {
     assert type.starts_with('text/')
     assert milliseconds(2000000) == 2
     mut list := ['a', 'b', 'c']
+    assert list.repeat(2) == ['a', 'b', 'c', 'a', 'b', 'c']
+    assert list.repeat(0).len == 0
+    assert []int{}.repeat(3).len == 0
+    assert list.reverse() == ['c', 'b', 'a']
     list.reverse_in_place()
     assert list == ['c', 'b', 'a']
     assert (lookup({'a': 42}, 'a') or { 0 }) == 42
