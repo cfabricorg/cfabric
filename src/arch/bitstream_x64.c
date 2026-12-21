@@ -2755,22 +2755,24 @@ static void emit_one_core_x64(IPCore *core) {
             bool copy = n->in1 != WIRE_NONE;
             uint32_t bytes = (uint32_t)n->imm;
             if (!bytes) break;
-            /* Unroll small blocks instead of setting up a rep string op. */
+            /* Unroll small blocks instead of setting up a rep string op.
+             * rcx is emitter scratch and is never allocated, so the copy
+             * temporary cannot alias the source or destination base. */
             if (bytes <= 64) {
                 int dreg = load_xint(n->in0, X_RAX);
                 int sreg = copy ? load_xint(n->in1, X_RDX) : -1;
-                if (!copy) { rex(false, 0, 0, X_R11); eb(0x31); modrm_rr(X_R11, X_R11); }
+                if (!copy) { rex(false, 0, 0, X_RCX); eb(0x31); modrm_rr(X_RCX, X_RCX); }
                 uint32_t off = 0;
                 for (; off + 8 <= bytes; off += 8) {
-                    if (copy) emit_x64_mem_op(false, MEM_I64, X_R11, sreg, -1, 0, (int32_t)off);
-                    emit_x64_mem_op(true, MEM_I64, X_R11, dreg, -1, 0, (int32_t)off);
+                    if (copy) emit_x64_mem_op(false, MEM_I64, X_RCX, sreg, -1, 0, (int32_t)off);
+                    emit_x64_mem_op(true, MEM_I64, X_RCX, dreg, -1, 0, (int32_t)off);
                 }
                 for (; off < bytes;) {
                     uint32_t left = bytes - off;
                     unsigned width = left >= 4 ? 4 : left >= 2 ? 2 : 1;
                     uint8_t kind = width == 4 ? MEM_U32 : width == 2 ? MEM_U16 : MEM_U8;
-                    if (copy) emit_x64_mem_op(false, kind, X_R11, sreg, -1, 0, (int32_t)off);
-                    emit_x64_mem_op(true, kind, X_R11, dreg, -1, 0, (int32_t)off);
+                    if (copy) emit_x64_mem_op(false, kind, X_RCX, sreg, -1, 0, (int32_t)off);
+                    emit_x64_mem_op(true, kind, X_RCX, dreg, -1, 0, (int32_t)off);
                     off += width;
                 }
                 break;
