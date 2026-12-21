@@ -3259,6 +3259,7 @@ def test_callback_parameter_compatibility():
     run(CFABRIC, "--lang=v", "-e", """
 type Transform = fn (string) string
 type MaybeTransform = Transform | int
+type Dispatch = map[string]fn (Dispatch) int
 fn wrap(cb fn (Transform) string) string { return cb(identity) }
 fn identity(x string) string { return x }
 fn apply(cb fn (string) string) string { return cb('ok') }
@@ -3268,6 +3269,9 @@ struct Holder {
 }
 fn ready(h &Holder) bool { return h.cb != none }
 fn main() {
+    mut handlers := Dispatch(map[string]fn (Dispatch) int{})
+    handlers['size'] = fn (all Dispatch) int { return all.len }
+    assert unsafe { handlers['size'](handlers) } == 1
     assert wrap(apply) == 'ok'
     label := 'done'
     assert apply(fn [label] () string { return label }) == 'done'

@@ -13363,7 +13363,14 @@ static VCallback parse_callback_signature(VParser *p, CfStr *names, bool interfa
                 v_advance(&p->lex);
             }
             if (references && kind(p) == '&') set_parameter_bit(references, signature.count);
-            VType type = parse_parameter_type(p, mutable, &signature.variadic);
+            /* A callback stores the parameter type ID without laying it out.
+             * This breaks cycles such as a map of callbacks taking that map. */
+            VType type = kind(p) == V_NAME && !mutable && !bound_type(p, token(p).text)
+                ? find_alias(current_module(p), token(p).text) : VT_VOID;
+            if (type && alias_of(type)->resolving && (peek(p) == ',' || peek(p) == ')'))
+                v_advance(&p->lex);
+            else
+                type = parse_parameter_type(p, mutable, &signature.variadic);
             if (mutable) set_parameter_bit(&signature.mutable_params, signature.count);
             signature.params[signature.count++] = type;
         } while (take(p, ',') && kind(p) != ')');
