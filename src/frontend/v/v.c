@@ -295,7 +295,7 @@ typedef struct {
     uint32_t offset, default_expression;
     VMemberAttributes attributes;
     VType type;
-    bool shared, public, mutable, embedded, inline_array, array_binding, required, borrowed_record;
+    bool shared, public, mutable, embedded, inline_array, array_binding, required, borrowed_record, reference_parameter;
     bool has_default, reference, unsafe_call, interface_field, sized_string;
     VScalar initial;
 } VField;
@@ -5913,7 +5913,10 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             continue;
         }
         VType target = array_pointer_target(type), source = array_pointer_target(value.type);
-        if (!mutable && target && source && !array_of(target).length && array_of(source).length &&
+        if (!mutable && argument.kind == V_RAWSTRING && underlying(value.type) == VT_STRING &&
+            byte_pointer(type) && g_cf.nodes[value.wire].op == OP_STR_ADDR) {
+            value.type = type;
+        } else if (!mutable && target && source && !array_of(target).length && array_of(source).length &&
             underlying(array_of(target).element) == underlying(array_of(source).element)) {
             value.type = type;
         } else if (reference && underlying(value.type) == VT_STRING) {
@@ -7041,6 +7044,11 @@ static VValue operand(VParser *p) {
     if (take(p, V_CSTRING)) {
         tok.text = cf_str(tok.text.ptr + 1, tok.text.len - 1);
         VValue value = literal(p, v_store_string(tok));
+        if (!p->lex.newline_before && kind(p) == '(' && peek(p) == ')') {
+            v_advance(&p->lex);
+            v_advance(&p->lex);
+            return value;
+        }
         value.type = VT_C_STRING;
         return value;
     }
@@ -7909,6 +7917,11 @@ static VValue constant_array_address(VParser *p, const VConstant *value, int at)
 }
 
 static VValue variable_address(VParser *p, int at) {
+    if (take(p, '*')) {
+        VValue pointer = prefix(p);
+        if (!pointer_type(pointer.type)) cf_die(at, "V: expected a pointer after &*");
+        return pointer;
+    }
     if (kind(p) == V_CSTRING) {
         VValue text = operand(p);
         expect(p, '[', "'[' after C string address");
@@ -15536,7 +15549,8 @@ static void lower_function(VParser *p, uint32_t id) {
         bool borrowed = mutable || (!i && function.borrow_receiver);
         VLocal *local = &p->locals[index];
         local->shared = parameter_bit(function.shared_params, i);
-        local->reference_parameter = parameter_bit(function.reference_params, i);
+        local->reference_parameter = parameter_bit(function.reference_params, i) ||
+                                     (alias_type(type) && record_type(single_pointer_target(type)));
         VType base = underlying(type);
         if (mutable && uses_mutable_cell(type) && (i || !function.receiver)) {
             local->element_ref = true;

@@ -30,6 +30,8 @@ UPSTREAM = {
     "generics/generic_fn_type_value_explicit_call_issue_28945_test.v": "",
     "pointers/translated_pointer_borrow_test.v": "",
     "translated_test.v": "",
+    "string_literal_str_field_test.v": "",
+    "structs/struct_address_of_field_comparison_test.v": "",
     "interfaces/nested_empty_interface_str_test.v": "",
     "infix_negated_right_operand_test.v": "",
     "comptime/comptime_anonymous_return/main_test.v": "",

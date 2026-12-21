@@ -69,7 +69,8 @@ static uint32_t read_closure_captures(VParser *p, uint32_t start, uint32_t *alig
         if (closure_captures.count == UINT32_MAX) cf_die(name.line, "V: too many closure captures");
         VField *data = V_RESERVE(closure_captures, closure_captures.count + 1, name.line, "V: cannot allocate closure captures");
         data[closure_captures.count++] = (VField){.name = name.text, .type = type, .offset = size,
-            .mutable = mutable, .array_binding = binding, .borrowed_record = borrowed_record};
+            .mutable = mutable, .array_binding = binding, .borrowed_record = borrowed_record,
+            .reference_parameter = p->locals[local].reference_parameter};
         size += bytes;
         if (!take(p, ',') && kind(p) != ']') cf_die(line(p), "V: expected ',' or ']' after closure capture");
     }
@@ -124,6 +125,7 @@ static void bind_closure_captures(VParser *p, const VFunction *function) {
         VLocal *binding = &p->locals[local];
         binding->addressable_record = record_type(capture->type);
         binding->borrowed_record = capture->borrowed_record;
+        binding->reference_parameter = capture->reference_parameter;
         binding->stable_record = binding->addressable_record;
         binding->array_binding = capture->array_binding;
         binding->element_ref = !binding->addressable_record && !binding->array_binding;
