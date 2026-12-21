@@ -16,10 +16,10 @@ static void print_help(FILE *out) {
           "Commands:\n"
           "  new <path>       Create a new binary package\n"
           "  init [path]      Create a package in an existing directory\n"
-          "  build            Build the package\n"
-          "  run              Build and run the executable\n"
-          "  check            Type-check the package without building an artifact\n"
-          "  test             Build and run the package's tests\n"
+          "  build, b         Build the package\n"
+          "  run, r           Build and run the executable\n"
+          "  check, c         Type-check the package without building an artifact\n"
+          "  test, t          Build and run the package's tests\n"
           "  clean            Remove the package's target directory\n"
           "  tree             Show the dependency tree\n"
           "  metadata         Print package metadata as JSON\n"
@@ -41,6 +41,14 @@ static void print_help(FILE *out) {
           out);
 }
 
+static const char *command_name(const char *arg) {
+    if (!strcmp(arg, "b")) return "build";
+    if (!strcmp(arg, "r")) return "run";
+    if (!strcmp(arg, "c")) return "check";
+    if (!strcmp(arg, "t")) return "test";
+    return arg;
+}
+
 static int extra_argument(const char *command, int argc, char **argv) {
     if (argc <= 2) return 0;
     fprintf(stderr, "cfpkg: error: unexpected argument '%s' for '%s'\n",
@@ -57,7 +65,7 @@ int main(int argc, char **argv) {
         print_help(stderr);
         return 2;
     }
-    const char *arg = argv[1];
+    const char *arg = command_name(argv[1]);
     if (!strcmp(arg, "help")) {
         if (argc == 2) {
             print_help(stdout);
@@ -68,7 +76,7 @@ int main(int argc, char **argv) {
                     argv[3]);
             return 2;
         }
-        const char *cmd = argv[2];
+        const char *cmd = command_name(argv[2]);
         if (!strcmp(cmd, "help")) {
             print_help(stdout);
             return 0;

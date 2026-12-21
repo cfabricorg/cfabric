@@ -84,6 +84,14 @@ def test_help_command():
         assert res.returncode == 0, f"help {command} failed: {res.stderr!r}"
         assert res.stdout.startswith(f"Usage: cfpkg {command}"), res.stdout
         assert res.stderr == ""
+    for command in ("build", "run", "check", "test"):
+        alias = command[0]
+        expected = run([command, "--help"]).stdout
+        assert "-r, --release" in expected
+        for args in ([alias, "--help"], ["help", alias]):
+            res = run(args)
+            assert res.returncode == 0, res.stderr
+            assert res.stdout == expected
     res = run(["help", "version"])
     assert res.returncode == 0
     assert res.stdout.strip() == f"cfpkg {re.search(r'cfpkg (\S+)', run(['--version']).stdout).group(1)}"
@@ -167,17 +175,21 @@ def test_new_build_run_clean():
         assert "Compiling" not in res.stderr
 
         mtime = dev_bin.stat().st_mtime_ns
-        res = run(["build"], cwd=demo)
+        res = run(["b"], cwd=demo)
         assert res.returncode == 0, res.stderr
         assert "Fresh demo v0.1.0 (dev)" in res.stderr
         assert dev_bin.stat().st_mtime_ns == mtime
+
+        res = run(["b", "-r"], cwd=demo)
+        assert res.returncode == 0, res.stderr
+        assert "Compiling demo v0.1.0 (release)" in res.stderr
 
         res = run(["run", "--release"], cwd=demo)
         assert res.returncode == 0, res.stderr
         assert res.stdout == "Hello, world!\n"
         rel_bin = demo / "target" / "host" / "release" / "bin" / "demo"
         assert rel_bin.is_file()
-        assert "Compiling demo v0.1.0 (release)" in res.stderr
+        assert "Fresh demo v0.1.0 (release)" in res.stderr
 
         res = run(["clean"], cwd=demo)
         assert res.returncode == 0, res.stderr

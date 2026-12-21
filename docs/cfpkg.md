@@ -15,6 +15,10 @@ make cfpkg
 `cfpkg` looks for `cfabric` via `--cfabric <path>`, `$CFABRIC`, a sibling of the
 `cfpkg` executable, or `PATH`.
 
+Use `b` for `build`, `r` for `run`, `c` for `check`, and `t` for `test`.
+The `-r` flag selects the release profile. For example, `cfpkg b -r` runs
+`cfpkg build --release`, and `cfpkg help b` shows the build options.
+
 ## Checked-in examples
 
 Two real workspaces live under `examples/`:

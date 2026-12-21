@@ -49,7 +49,7 @@ static const char *const build_help =
     "\n"
     "Options:\n"
     "  --profile <name>   Build with profile <name> (default: dev)\n"
-    "  --release          Shorthand for --profile release\n"
+    "  -r, --release      Shorthand for --profile release\n"
     "  --target <name>    Build target (default: host)\n"
     "  --bin <name>       Build only the named binary target\n"
     "  --workspace        Build all workspace members\n"
@@ -63,7 +63,7 @@ static const char *const run_help =
     "\n"
     "Options:\n"
     "  --profile <name>   Build with profile <name> (default: dev)\n"
-    "  --release          Shorthand for --profile release\n"
+    "  -r, --release      Shorthand for --profile release\n"
     "  --target <name>    Build target (default: host)\n"
     "  --bin <name>       Run the named binary target\n"
     "  --lib              Select the library target (cannot be run)\n"
@@ -85,7 +85,7 @@ static const char *const check_help =
     "\n"
     "Options:\n"
     "  --profile <name>        Use profile <name> (default: dev)\n"
-    "  --release               Shorthand for --profile release\n"
+    "  -r, --release           Shorthand for --profile release\n"
     "  --target <name>         Target name (default: host)\n"
     "  --bin <name>            Check only the named binary target\n"
     "  --lib                   Check only the library target\n"
@@ -103,7 +103,7 @@ static const char *const test_help =
     "\n"
     "Options:\n"
     "  --profile <name>        Use profile <name> (default: dev)\n"
-    "  --release               Shorthand for --profile release\n"
+    "  -r, --release           Shorthand for --profile release\n"
     "  --bin <name>            Test only the named binary target\n"
     "  --lib                   Test only the library target\n"
     "  --workspace             Test all workspace members\n"
@@ -569,7 +569,7 @@ static int parse_build_options(int argc, char **argv, int run_mode,
             opts->help = 1;
             return 0;
         }
-        if (!strcmp(arg, "--release")) {
+        if (!strcmp(arg, "-r") || !strcmp(arg, "--release")) {
             opts->release = 1;
             continue;
         }
@@ -7350,7 +7350,7 @@ static void install_help(FILE *out) {
           "  --root <dir>            Install prefix (default: $HOME/.local)\n"
           "  --bin <name>            Install only the named binary target\n"
           "  --profile <name>        Profile to build (default: release)\n"
-          "  --release               Shorthand for --profile release\n"
+          "  -r, --release           Shorthand for --profile release\n"
           "  --target <name>         Build target (default: host)\n"
           "  --features <list>       Enable comma- or space-separated features\n"
           "  --no-default-features   Disable the default feature set\n"
