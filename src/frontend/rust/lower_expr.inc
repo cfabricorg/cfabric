@@ -1559,6 +1559,8 @@ static Value method(Lower *l, const RsExpr *e) {
 
 static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
     if (!lo) return num(1);
+    if (lo->kind == RS_EXPR_AT_PATTERN)
+        return pattern_value(l, subject, lo->u.at_pattern.subpat);
     if (lo->kind == RS_EXPR_VAR) return num(1);
     if (lo->kind == RS_EXPR_PATH && subject.type.kind == RS_TY_ENUM) {
         const RsEnumDef *ed = &l->mod->enums[subject.type.id];
@@ -1643,6 +1645,13 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
 
 static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
     if (!lo) return;
+    if (lo->kind == RS_EXPR_AT_PATTERN) {
+        if (!named(lo->u.at_pattern.name, lo->u.at_pattern.name_len, "_"))
+            bind(l, direct(subject), false, true,
+                 lo->u.at_pattern.name, lo->u.at_pattern.name_len);
+        bind_pattern_vars(l, subject, lo->u.at_pattern.subpat);
+        return;
+    }
     if (lo->kind == RS_EXPR_VAR) {
         if (!named(lo->u.var.name, lo->u.var.len, "_"))
             bind(l, direct(subject), false, true, lo->u.var.name, lo->u.var.len);
@@ -1712,6 +1721,8 @@ static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
 static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
     if (p->is_wildcard) return num(1);
     const RsExpr *lo = p->lo;
+    if (lo && lo->kind == RS_EXPR_AT_PATTERN)
+        return pattern_value(l, subject, lo->u.at_pattern.subpat);
     if (lo->kind == RS_EXPR_PATH && subject.type.kind == RS_TY_ENUM) {
         const RsEnumDef *ed = &l->mod->enums[subject.type.id];
         int vid = rs_find_enum_variant(ed, lo->u.path.member, lo->u.path.member_len);
@@ -2092,6 +2103,8 @@ static Value expression(Lower *l, const RsExpr *e) {
         return default_value(l, t);
     case RS_EXPR_RANGE:
         return iter_range(l, e);
+    case RS_EXPR_AT_PATTERN:
+        return unit();
     case RS_EXPR_SIZEOF:
         return value(t, num(layout(l, (Type){e->elem_type, e->struct_id, e->u.sizeof_elem,
                                                e->elem_struct_id, e->array_len}).size));

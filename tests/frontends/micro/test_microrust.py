@@ -78,6 +78,32 @@ def test_rust_shim_registry_and_strict_mode():
     )
 
 
+def test_at_pattern_binds_whole_value():
+    run_rs("""
+        fn main() -> i32 {
+            let x: (i32, Option<i32>) = (0, Some(0));
+            let y = match x {
+                size @ (0, Some(0)) => size.0 + size.1.unwrap(),
+                _ => -1,
+            };
+            println!("{}", y);
+            0
+        }
+    """, expect_out="0")
+
+
+def test_closure_capture_tuple_and_nested_block():
+    run_rs("""
+        fn main() -> i32 {
+            let x: i32 = 5;
+            let f = || (x, x + 1);
+            let p = f();
+            println!("{}", p.0 + p.1);
+            0
+        }
+    """, expect_out="11")
+
+
 def test_rust_shim_registry_inventory():
     import re
     root = os.path.join(ROOT, "src", "frontend", "rust")
@@ -3232,6 +3258,8 @@ def main():
     test_generic_trait_impl_and_box_from_raw()
     test_char_indices_and_iterator_adapters()
     test_unsafe_expression_blocks()
+    test_at_pattern_binds_whole_value()
+    test_closure_capture_tuple_and_nested_block()
     test_rust_shim_registry_inventory()
     test_rust_shim_registry_and_strict_mode()
     test_diagnostics()

@@ -129,11 +129,6 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         "surface unresolved/unknown types as explicit lowering errors",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
-    [RS_SHIM_PARSER_PATTERN_AT_TUPLE_HACK] = {
-        RS_SHIM_PARSER_PATTERN_AT_TUPLE_HACK, "parser.pattern_at_tuple_hack", RS_SHIM_CAT_PATTERN,
-        "encode ident @ pat as a two-element tuple pattern due to missing pattern AST",
-        "test_microrust.py::test_rust_shim_registry_and_strict_mode"
-    },
     [RS_SHIM_PARSER_PATTERN_BARE_VARIANT] = {
         RS_SHIM_PARSER_PATTERN_BARE_VARIANT, "parser.pattern_bare_variant", RS_SHIM_CAT_PATTERN,
         "contextualize bare Some/Ok/Err/None patterns into Option/Result paths",
@@ -156,7 +151,7 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
     },
     [RS_SHIM_CHECK_INDEX_PLACEHOLDER] = {
         RS_SHIM_CHECK_INDEX_PLACEHOLDER, "check.index_placeholder", RS_SHIM_CAT_MUTABILITY,
-        "accept indexing on placeholder/container approximations as inferred",
+        "accept indexing on placeholder/container/Index-trait approximations as inferred",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
     [RS_SHIM_CHECK_FIELD_ACCESS_FALLBACK] = {

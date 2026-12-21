@@ -70,6 +70,25 @@ static int find_field(const RsModule *mod, int struct_id,
     return -1;
 }
 
+static bool type_name_starts_with_ident(const char *name, size_t len,
+                                        const char *prefix) {
+    size_t pl = strlen(prefix);
+    if (pl == 0 || len < pl) return false;
+    if (memcmp(name, prefix, pl) == 0 &&
+        (len == pl || (len > pl + 1 && name[pl] == '_' && name[pl + 1] == '_')))
+        return true;
+    for (size_t i = 0; i + 2 + pl <= len; i++) {
+        if (name[i] == '_' && name[i + 1] == '_' &&
+            memcmp(name + i + 2, prefix, pl) == 0) {
+            size_t end = i + 2 + pl;
+            if (end == len ||
+                (end + 1 < len && name[end] == '_' && name[end + 1] == '_'))
+                return true;
+        }
+    }
+    return false;
+}
+
 static bool is_hls_helper(const char *name, size_t len) {
     return (len == 11 && !memcmp(name, "cf_q8_8_mul", 11)) ||
            (len == 13 && !memcmp(name, "cf_q16_16_mul", 13)) ||
@@ -282,6 +301,16 @@ static void check_pattern_value_mut(RsCheckCtx *ctx, RsTypeKind ty, int sid,
         check_pattern_value_mut(ctx, ty, sid, pat->u.borrow.expr, bind_mut);
         return;
     }
+    if (pat->kind == RS_EXPR_AT_PATTERN) {
+        const char *nm = pat->u.at_pattern.name;
+        size_t nl = pat->u.at_pattern.name_len;
+        if (!(nl == 1 && nm[0] == '_'))
+            push_sym(ctx, nm, nl, bind_mut || pat->u.at_pattern.is_mut,
+                     ty, sid, pat->span);
+        check_pattern_value_mut(ctx, ty, sid, pat->u.at_pattern.subpat,
+                                bind_mut || pat->u.at_pattern.is_mut);
+        return;
+    }
     if (pat->kind == RS_EXPR_VAR) {
         if (!(pat->u.var.len == 1 && pat->u.var.name[0] == '_'))
             push_sym(ctx, pat->u.var.name, pat->u.var.len, bind_mut, ty, sid, pat->span);
@@ -418,6 +447,30 @@ static void check_pattern_value_mut(RsCheckCtx *ctx, RsTypeKind ty, int sid,
         return;
     }
     check_expr(ctx, pat);
+}
+
+static bool check_struct_has_index_trait(const RsCheckCtx *ctx, int sid) {
+    if (sid < 0 || (size_t)sid >= ctx->mod->struct_count) return false;
+    const RsStructDef *sd = &ctx->mod->structs[sid];
+    const RsStructDef *tpl = (sd->template_sid >= 0 &&
+                              (size_t)sd->template_sid < ctx->mod->struct_count)
+                                 ? &ctx->mod->structs[sd->template_sid] : NULL;
+    for (size_t i = 0; i < ctx->mod->trait_impl_count; i++) {
+        const RsTraitImpl *ti = &ctx->mod->trait_impls[i];
+        bool type_match =
+            (ti->type_len == sd->name_len &&
+             memcmp(ti->type_name, sd->name, sd->name_len) == 0) ||
+            (tpl && ti->type_len == tpl->name_len &&
+             memcmp(ti->type_name, tpl->name, tpl->name_len) == 0);
+        if (!type_match)
+            continue;
+        if ((ti->trait_len >= 5 &&
+             memcmp(ti->trait_name + ti->trait_len - 5, "Index", 5) == 0) ||
+            (ti->trait_len >= 8 &&
+             memcmp(ti->trait_name + ti->trait_len - 8, "IndexMut", 8) == 0))
+            return true;
+    }
+    return false;
 }
 
 static void check_index(RsCheckCtx *ctx, RsExpr *e) {
@@ -1046,6 +1099,28 @@ static bool check_iter_method(RsCheckCtx *ctx, RsExpr *e, const RsExpr *recv) {
     return false;
 }
 
+static bool is_option_result_method_value(const char *tn, size_t tl,
+                                          const char *mn, size_t ml) {
+    bool is_optres =
+        (tl == 6 && (memcmp(tn, "Option", 6) == 0 ||
+                     memcmp(tn, "Result", 6) == 0)) ||
+        (tl > 8 && (memcmp(tn, "Option__", 8) == 0 ||
+                    memcmp(tn, "Result__", 8) == 0));
+    if (!is_optres) return false;
+    static const char *const methods[] = {
+        "ok", "err", "flatten", "transpose", "map", "and_then", "or_else",
+        "filter", "is_some", "is_none", "is_ok", "is_err", "is_some_and",
+        "is_ok_and", "unwrap", "unwrap_or", "unwrap_or_else",
+        "unwrap_or_default", "expect", "as_ref", "as_mut", "take", "replace",
+        "clone", "iter", "into_iter", "as_deref"
+    };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        size_t l = strlen(methods[i]);
+        if (l == ml && memcmp(methods[i], mn, ml) == 0) return true;
+    }
+    return false;
+}
+
 static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     if (!e) return;
     switch (e->kind) {
@@ -1065,6 +1140,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->struct_id = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, false);
         e->elem_type = RS_TY_U8;
         e->elem_struct_id = -1;
+        break;
+    case RS_EXPR_AT_PATTERN:
         break;
     case RS_EXPR_VAR: {
         const RsSym *s = find_sym(ctx, e->u.var.name, e->u.var.len);
@@ -1786,6 +1863,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
         }
+        if (base_ty == RS_TY_PTR && base_sid >= 0 &&
+            (size_t)base_sid < ctx->mod->ptr_count &&
+            ctx->mod->ptrs[base_sid].elem_type == RS_TY_STRUCT) {
+            /* Auto-deref through &mut Vec<T>/&Vec<T> style places. */
+            base_ty = RS_TY_STRUCT;
+            base_sid = ctx->mod->ptrs[base_sid].elem_struct_id;
+        }
         if (base_ty != RS_TY_ARRAY && base_ty != RS_TY_SLICE) {
             bool container_struct = false;
             if (base_ty == RS_TY_STRUCT && base_sid >= 0 &&
@@ -1798,22 +1882,19 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 };
                 for (size_t ci = 0;
                      ci < sizeof(cprefixes) / sizeof(cprefixes[0]); ci++) {
-                    size_t cl = strlen(cprefixes[ci]);
-                    if ((bl == cl && memcmp(bn, cprefixes[ci], cl) == 0) ||
-                        (bl > cl + 2 && memcmp(bn, cprefixes[ci], cl) == 0 &&
-                         bn[cl] == '_' && bn[cl + 1] == '_')) {
+                    if (type_name_starts_with_ident(bn, bl, cprefixes[ci])) {
                         container_struct = true;
                         break;
                     }
                 }
             }
-            if (e->u.index.implicit_for || container_struct ||
+            bool index_trait = base_ty == RS_TY_STRUCT &&
+                check_struct_has_index_trait(ctx, base_sid);
+            if (e->u.index.implicit_for || container_struct || index_trait ||
                 base_ty == RS_TY_INFER || base_ty == RS_TY_UNKNOWN) {
-                /* I64 is the parser's placeholder for generic types that
-                 * could not be resolved (e.g. T: AsRef<[u8]>). */
                 if (!e->u.index.implicit_for)
                     RS_SHIM(RS_SHIM_CHECK_INDEX_PLACEHOLDER, e->span);
-                e->type = base_ty;
+                e->type = rs_type_is_unresolved(base_ty) ? base_ty : RS_TY_UNKNOWN;
                 e->struct_id = -1;
                 break;
             }
@@ -2621,6 +2702,19 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             if (rs_find_enum_variant(&ctx->mod->enums[eid],
                                      e->u.path.member, e->u.path.member_len) < 0) {
+                if (!e->u.path.is_call &&
+                    is_option_result_method_value(e->u.path.type_name,
+                                                  e->u.path.type_len,
+                                                  e->u.path.member,
+                                                  e->u.path.member_len)) {
+                    /* Associated function used as a value (e.g. Result::ok
+                     * passed to Option::map). Represent as an opaque function
+                     * value; method adapters handle it generically below. */
+                    RS_SHIM(RS_SHIM_CHECK_ASSOCIATED_FN_FALLBACK, e->span);
+                    e->type = RS_TY_PTR;
+                    e->struct_id = -1;
+                    break;
+                }
                 cf_micro_diag_error_at(e->span.line, e->span.col,
                                        "enum '%.*s' has no variant '%.*s'",
                                        (int)e->u.path.type_len, e->u.path.type_name,
@@ -2658,6 +2752,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 RsMatchPat *pat = &arm->pats[j];
                 if (!pat->is_wildcard) {
                     bool pat_done = false;
+                    if (pat->lo && pat->lo->kind == RS_EXPR_AT_PATTERN) {
+                        check_pattern_value_mut(ctx,
+                                                e->u.match_expr.subject->type,
+                                                e->u.match_expr.subject->struct_id,
+                                                pat->lo, subject_mut);
+                        pat_done = true;
+                    }
                     if (pat->lo && e->u.match_expr.subject->type != RS_TY_ENUM &&
                         pat->lo->kind == RS_EXPR_PATH &&
                         pat->lo->u.path.type_len > 0) {
@@ -3606,6 +3707,17 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     if (cf && !rs_type_is_unresolved(cf->ret_type) &&
                         cf->ret_type != RS_TY_VOID) {
                         int oeid = find_or_intern_option_enum(ctx->mod, cf->ret_type, cf->ret_struct_id);
+                        if (oeid >= 0) {
+                            e->type = RS_TY_ENUM;
+                            e->struct_id = oeid;
+                            e->u.method_call.recv_struct_id = recv->struct_id;
+                            break;
+                        }
+                    }
+                    if (fn_e && fn_e->kind == RS_EXPR_PATH &&
+                        !fn_e->u.path.is_call) {
+                        int oeid = find_or_intern_option_enum(ctx->mod,
+                                                              RS_TY_UNKNOWN, -1);
                         if (oeid >= 0) {
                             e->type = RS_TY_ENUM;
                             e->struct_id = oeid;

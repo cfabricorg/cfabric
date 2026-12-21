@@ -1657,7 +1657,16 @@ typedef struct {
     int elem_sid;
 } RsParseLocal;
 
+typedef struct {
+    const char *name;
+    size_t len;
+    RsTypeKind type;
+    int struct_id;
+} RsParseParam;
+
 static RsParseLocal s_parse_locals[128];
+static RsParseParam s_fn_params[64];
+static size_t s_fn_param_count = 0;
 static size_t s_parse_local_count = 0;
 static const RsParseLocal *find_parse_local(const char *name, size_t len) {
     for (size_t i = s_parse_local_count; i > 0; i--) {
@@ -1702,11 +1711,32 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
                 memcmp(cap_names[i], e->u.var.name, e->u.var.len) == 0) return;
         }
         const RsParseLocal *pl = find_parse_local(e->u.var.name, e->u.var.len);
+        RsTypeKind frame_type = RS_TY_INFER;
+        int frame_sid = -1;
+        bool found_frame = false;
+        if (!pl) {
+            for (size_t fi = s_fn_param_count; fi > 0; fi--) {
+                if (s_fn_params[fi - 1].len == e->u.var.len &&
+                    memcmp(s_fn_params[fi - 1].name, e->u.var.name,
+                           e->u.var.len) == 0) {
+                    frame_type = s_fn_params[fi - 1].type;
+                    frame_sid = s_fn_params[fi - 1].struct_id;
+                    found_frame = true;
+                    break;
+                }
+            }
+        }
         if (pl && *cap_count < 4) {
             cap_names[*cap_count] = e->u.var.name;
             cap_lens[*cap_count] = e->u.var.len;
             cap_types[*cap_count] = pl->type;
             cap_sids[*cap_count] = pl->struct_id;
+            (*cap_count)++;
+        } else if (!pl && found_frame && *cap_count < 4) {
+            cap_names[*cap_count] = e->u.var.name;
+            cap_lens[*cap_count] = e->u.var.len;
+            cap_types[*cap_count] = frame_type;
+            cap_sids[*cap_count] = frame_sid;
             (*cap_count)++;
         } else if (!pl && e->u.var.len == 4 &&
                    memcmp(e->u.var.name, "self", 4) == 0 &&
@@ -3908,14 +3938,25 @@ static RsExpr *parse_primary(RsParser *p) {
                         pat.lo = ne;
                     }
                     if (match(p, RS_TOK_AT)) {
-                        RS_SHIM(RS_SHIM_PARSER_PATTERN_AT_TUPLE_HACK, pat.lo->span);
                         RsExpr *rhs = parse_primary(p);
-                        RsExpr *t = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_LIT, pat.lo->span);
-                        t->type = RS_TY_TUPLE;
-                        t->struct_id = -1;
-                        rs_expr_list_push(&p->mod->arena, &t->u.tuple_lit.elems, pat.lo);
-                        rs_expr_list_push(&p->mod->arena, &t->u.tuple_lit.elems, rhs);
-                        pat.lo = t;
+                        if (pat.lo->kind == RS_EXPR_VAR) {
+                            RsExpr *ap = rs_new_expr(&p->mod->arena,
+                                                     RS_EXPR_AT_PATTERN,
+                                                     pat.lo->span);
+                            ap->struct_id = -1;
+                            ap->u.at_pattern.name = pat.lo->u.var.name;
+                            ap->u.at_pattern.name_len = pat.lo->u.var.len;
+                            ap->u.at_pattern.subpat = rhs;
+                            ap->u.at_pattern.is_mut = false;
+                            pat.lo = ap;
+                        } else {
+                            RsExpr *t = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_LIT, pat.lo->span);
+                            t->type = RS_TY_TUPLE;
+                            t->struct_id = -1;
+                            rs_expr_list_push(&p->mod->arena, &t->u.tuple_lit.elems, pat.lo);
+                            rs_expr_list_push(&p->mod->arena, &t->u.tuple_lit.elems, rhs);
+                            pat.lo = t;
+                        }
                     } else if (pat.lo->kind == RS_EXPR_PATH && pat.lo->u.path.is_call &&
                         pat.lo->u.path.args.count == 1 &&
                         pat.lo->u.path.args.items[0]->kind == RS_EXPR_VAR) {
@@ -4892,8 +4933,16 @@ static RsExpr *parse_expr(RsParser *p) {
         lhs = parse_bin(p, 1);
     }
     if (match(p, RS_TOK_AT)) {
-        RS_SHIM(RS_SHIM_PARSER_PATTERN_AT_TUPLE_HACK, lhs->span);
         RsExpr *rhs = parse_bin(p, 1);
+        if (lhs->kind == RS_EXPR_VAR) {
+            RsExpr *ap = rs_new_expr(&p->mod->arena, RS_EXPR_AT_PATTERN, lhs->span);
+            ap->struct_id = -1;
+            ap->u.at_pattern.name = lhs->u.var.name;
+            ap->u.at_pattern.name_len = lhs->u.var.len;
+            ap->u.at_pattern.subpat = rhs;
+            ap->u.at_pattern.is_mut = false;
+            return ap;
+        }
         RsExpr *t = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_LIT, lhs->span);
         t->type = RS_TY_TUPLE;
         t->struct_id = -1;
@@ -5065,6 +5114,17 @@ static void collect_pattern_bindings(const RsExpr *e, const char **names,
             lens[*count] = e->u.var.len;
             (*count)++;
         }
+        return;
+    }
+    if (e->kind == RS_EXPR_AT_PATTERN) {
+        const char *nm = e->u.at_pattern.name;
+        size_t nl = e->u.at_pattern.name_len;
+        if (!(nl == 1 && nm[0] == '_')) {
+            names[*count] = nm;
+            lens[*count] = nl;
+            (*count)++;
+        }
+        collect_pattern_bindings(e->u.at_pattern.subpat, names, lens, count);
         return;
     }
     if (e->kind == RS_EXPR_PATH) {
@@ -7942,6 +8002,14 @@ static bool is_builtin_trait_name(const char *name, size_t len) {
     return false;
 }
 
+static bool builtin_trait_allows_generic_impl(const char *name, size_t len) {
+    return mg_text_eq(name, len, "Default") ||
+           mg_text_eq(name, len, "Deref") ||
+           mg_text_eq(name, len, "DerefMut") ||
+           mg_text_eq(name, len, "Index") ||
+           mg_text_eq(name, len, "IndexMut");
+}
+
 static void parse_impl(RsParser *p) {
     RsTok itok = expect(p, RS_TOK_IMPL);
     RsTypeParam impl_tps[8];
@@ -8043,9 +8111,7 @@ static void parse_impl(RsParser *p) {
             trait_name = last_trait;
             trait_len = last_trait_len;
             if (impl_tp_count > 0 &&
-                !mg_text_eq(trait_name, trait_len, "Default") &&
-                !mg_text_eq(trait_name, trait_len, "Deref") &&
-                !mg_text_eq(trait_name, trait_len, "DerefMut")) {
+                !builtin_trait_allows_generic_impl(trait_name, trait_len)) {
                 skip_parser_item_tail(p);
                 return;
             }
@@ -8068,9 +8134,7 @@ static void parse_impl(RsParser *p) {
             trait_name = first_path.segs[0];
             trait_len = first_path.lens[0];
             if (impl_tp_count > 0 &&
-                !mg_text_eq(trait_name, trait_len, "Default") &&
-                !mg_text_eq(trait_name, trait_len, "Deref") &&
-                !mg_text_eq(trait_name, trait_len, "DerefMut")) {
+                !builtin_trait_allows_generic_impl(trait_name, trait_len)) {
                 skip_parser_item_tail(p);
                 return;
             }
@@ -9092,6 +9156,14 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         fn.source = s_mg.modules[s_parse_module_id].source;
     }
     size_t saved_locals = s_parse_local_count;
+    size_t saved_fn_params = s_fn_param_count;
+    s_fn_param_count = 0;
+    for (size_t i = 0; i < param_count && s_fn_param_count < 64; i++) {
+        s_fn_params[s_fn_param_count++] = (RsParseParam){
+            fn.params[i].name, fn.params[i].name_len,
+            fn.params[i].type, fn.params[i].struct_id
+        };
+    }
     for (size_t i = 0; i < param_count && s_parse_local_count < 128; i++) {
         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
             fn.params[i].name, fn.params[i].name_len,
@@ -9110,6 +9182,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         fn.body = nb;
     }
     s_parse_local_count = saved_locals;
+    s_fn_param_count = saved_fn_params;
     s_active_fn_tps = saved_fn_tps;
     s_active_fn_tp_count = saved_fn_tp_count;
     s_parse_import_scope = saved_import_scope;
@@ -11012,6 +11085,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 }
 
 static void reset_parse_state(void) {
+    s_fn_param_count = 0;
     s_closure_count = 0;
     s_closure_seq = 0;
     s_parse_local_count = 0;

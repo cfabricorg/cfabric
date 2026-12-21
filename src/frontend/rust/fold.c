@@ -192,6 +192,9 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
     case RS_EXPR_TUPLE_INDEX:
         e->u.tuple_index.base = fold_expr(ctx, e->u.tuple_index.base);
         return e;
+    case RS_EXPR_AT_PATTERN:
+        e->u.at_pattern.subpat = fold_expr(ctx, e->u.at_pattern.subpat);
+        return e;
     case RS_EXPR_BORROW:
         e->u.borrow.expr = fold_expr(ctx, e->u.borrow.expr);
         return e;

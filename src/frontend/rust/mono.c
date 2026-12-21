@@ -192,6 +192,9 @@ static RsExpr *clone_expr(RsArena *arena, const RsExpr *e) {
     case RS_EXPR_TUPLE_INDEX:
         d->u.tuple_index.base = clone_expr(arena, e->u.tuple_index.base);
         break;
+    case RS_EXPR_AT_PATTERN:
+        d->u.at_pattern.subpat = clone_expr(arena, e->u.at_pattern.subpat);
+        break;
     case RS_EXPR_BORROW:
         d->u.borrow.expr = clone_expr(arena, e->u.borrow.expr);
         break;

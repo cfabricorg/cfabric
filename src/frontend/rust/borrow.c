@@ -97,6 +97,16 @@ static void pattern_bind_slots(RsBorrowCtx *ctx, const RsExpr *lo,
         pattern_bind_slots(ctx, lo->u.borrow.expr, is_mut || lo->u.borrow.is_mut);
         return;
     }
+    if (lo->kind == RS_EXPR_AT_PATTERN) {
+        const char *nm = lo->u.at_pattern.name;
+        size_t nl = lo->u.at_pattern.name_len;
+        if (!(nl == 1 && nm[0] == '_'))
+            push_slot(ctx, is_mut || lo->u.at_pattern.is_mut,
+                      RS_TY_INFER, RS_STATE_INIT);
+        pattern_bind_slots(ctx, lo->u.at_pattern.subpat,
+                           is_mut || lo->u.at_pattern.is_mut);
+        return;
+    }
     if (lo->kind == RS_EXPR_VAR) {
         if (!(lo->u.var.len == 1 && lo->u.var.name[0] == '_'))
             push_slot(ctx, is_mut, RS_TY_INFER, RS_STATE_INIT);
@@ -172,6 +182,9 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
     case RS_EXPR_STR:
     case RS_EXPR_BSTR:
     case RS_EXPR_DEFAULT:
+        break;
+    case RS_EXPR_AT_PATTERN:
+        borrow_expr(ctx, e->u.at_pattern.subpat, false);
         break;
     case RS_EXPR_VAR: {
         if (e->constant) break;

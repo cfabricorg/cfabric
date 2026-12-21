@@ -333,6 +333,11 @@ static void dump_expr(const RsExpr *e, FILE *out, int depth) {
     case RS_EXPR_VAR:
         fwrite(e->u.var.name, 1, e->u.var.len, out);
         break;
+    case RS_EXPR_AT_PATTERN:
+        fprintf(out, "(@%.*s ", (int)e->u.at_pattern.name_len, e->u.at_pattern.name);
+        dump_expr(e->u.at_pattern.subpat, out, depth + 1);
+        fputc(')', out);
+        break;
     case RS_EXPR_UNARY:
         fputs(e->u.unary.op == RS_UN_NEG ? "-" :
                      e->u.unary.op == RS_UN_NOT ? "!" : "~", out);

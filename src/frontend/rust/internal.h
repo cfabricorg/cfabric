@@ -208,7 +208,8 @@ typedef enum {
     RS_EXPR_ASSERT,
     RS_EXPR_SIZEOF,
     RS_EXPR_DEFAULT,
-    RS_EXPR_RANGE
+    RS_EXPR_RANGE,
+    RS_EXPR_AT_PATTERN
 } RsExprKind;
 
 typedef enum {
@@ -309,6 +310,12 @@ struct RsExpr {
             size_t byte_len;
         } bstr_lit;
         struct { const char *name; size_t len; } var;
+        struct {
+            const char *name;
+            size_t name_len;
+            RsExpr *subpat;
+            bool is_mut;
+        } at_pattern;
         struct { RsUnaryOp op; RsExpr *operand; } unary;
         struct { RsBinaryOp op; RsExpr *lhs; RsExpr *rhs; } binary;
         struct { RsExpr *expr; RsTypeKind target; int target_struct_id; } cast;
