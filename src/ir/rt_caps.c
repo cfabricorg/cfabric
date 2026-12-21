@@ -260,6 +260,16 @@ static const char s_strops_core_unit[] =
 #include "strops_core_unit.inc"
 ;
 
+static const char s_rng_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n";
+
+static const char s_rng_core_unit[] =
+#include "rng_core_unit.inc"
+;
+
 static const char s_wren_aux_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
@@ -3314,6 +3324,28 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary = "String ops: first byte code point (CORE)", .verilog_ok = false,
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
     },
+    [CF_RT_CAP_RNG_SEED] = {
+        .name = "cfrt_rng_seed", .ret_base = TY_VOID,
+        .param_base = { TY_U64 }, .param_ptr = { 0 }, .nparams = 1,
+        .summary = "PRNG: seed xoshiro256** (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_RNG, .source = s_rng_core_unit,
+    },
+    [CF_RT_CAP_RNG_NEXT_U64] = {
+        .name = "cfrt_rng_next_u64", .ret_base = TY_U64, .nparams = 0,
+        .summary = "PRNG: next 64-bit random value (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_RNG,
+    },
+    [CF_RT_CAP_RNG_RANDINT] = {
+        .name = "cfrt_rng_randint", .ret_base = TY_I64,
+        .param_base = { TY_I64, TY_I64 }, .param_ptr = { 0, 0 }, .nparams = 2,
+        .summary = "PRNG: inclusive integer in [lo, hi] (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_RNG,
+    },
+    [CF_RT_CAP_RNG_UNIFORM01] = {
+        .name = "cfrt_rng_uniform01", .ret_base = TY_F64, .nparams = 0,
+        .summary = "PRNG: uniform double in [0, 1) (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_RNG,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -3333,6 +3365,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_INTERN] = s_intern_core_prelude,
     [CF_RT_GROUP_OBJ] = s_obj_core_prelude,
     [CF_RT_GROUP_STROPS] = s_strops_core_prelude,
+    [CF_RT_GROUP_RNG] = s_rng_core_prelude,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

@@ -1565,7 +1565,7 @@ static char *core_runtime_text(const char *input, const char *source_text, CfLan
     if (lang == CF_LANG_PYTHON) {
         uint32_t groups = (1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_FIBER) |
                           (1u << CF_RT_GROUP_EXC) | (1u << CF_RT_GROUP_VEC) |
-                          (1u << CF_RT_GROUP_STROPS);
+                          (1u << CF_RT_GROUP_STROPS) | (1u << CF_RT_GROUP_RNG);
         return cf_rt_core_groups_text(groups);
     }
     if (lang == CF_LANG_WRENNATIVE) {
@@ -1652,7 +1652,7 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
     } else if (lang == CF_LANG_PYTHON) {
         uint32_t groups = (1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_FIBER) |
                           (1u << CF_RT_GROUP_EXC) | (1u << CF_RT_GROUP_VEC) |
-                          (1u << CF_RT_GROUP_STROPS);
+                          (1u << CF_RT_GROUP_STROPS) | (1u << CF_RT_GROUP_RNG);
         unit = cf_rt_core_groups_text(groups);
     } else if (lang == CF_LANG_WRENNATIVE) {
         extern uint32_t g_cf_wren_core_groups;
@@ -3818,7 +3818,7 @@ int main(int argc, char **argv) {
         if (py_jit)
             cf_rt_core_prepare_groups((1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_FIBER) |
                                       (1u << CF_RT_GROUP_EXC) | (1u << CF_RT_GROUP_VEC) |
-                                      (1u << CF_RT_GROUP_STROPS),
+                                      (1u << CF_RT_GROUP_STROPS) | (1u << CF_RT_GROUP_RNG),
                                       "<python core runtime>");
         python_set_pkg_graph_path(g_py_pkg_graph);
         python_set_test_mode(g_py_test_mode);

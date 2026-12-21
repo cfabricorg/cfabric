@@ -575,8 +575,10 @@ static uint16_t read_local_val(Lower *l, PyLocal *loc) {
         uint16_t cell = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
         return call_ext_1(l, "cfrt_cell_get", cell);
     }
-    uint8_t fl = (loc->kind == PYV_FLOAT) ? FLAG_FLOAT : 0;
-    return emit_node(OP_FFLOP_RD, fl, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
+    uint8_t fl = (loc->kind == PYV_FLOAT) ? (FLAG_PURE | FLAG_FLOAT) : 0;
+    uint16_t w = emit_node(OP_FFLOP_RD, fl, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
+    if (loc->kind == PYV_FLOAT) cf_ir_set_node_bits(w, 64, false);
+    return w;
 }
 
 static void write_local_val(Lower *l, PyLocal *loc, uint16_t val) {
@@ -585,7 +587,9 @@ static void write_local_val(Lower *l, PyLocal *loc, uint16_t val) {
         (void)call_ext_2(l, "cfrt_cell_set", cell, val);
     } else {
         uint8_t fl = (loc->kind == PYV_FLOAT) ? FLAG_FLOAT : 0;
-        emit_node(OP_FFLOP_WR, fl, 0, val, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
+        if (loc->kind == PYV_FLOAT) l->core->slots[loc->slot].is_fp = 1;
+        uint16_t w = emit_node(OP_FFLOP_WR, fl, 0, val, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
+        if (loc->kind == PYV_FLOAT) cf_ir_set_node_bits(w, 64, false);
     }
 }
 
@@ -1120,6 +1124,32 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             if (lookup_math_const(e->name, &cval))
                 return (PyVal){emit_f64(cval), PYV_FLOAT};
         }
+        if (e->a && e->a->kind == PY_EXPR_IDENT && is_mod_alias_for(l->mod, e->a->name, "sys")) {
+            if (!strcmp(e->name, "platform"))
+#if defined(__APPLE__)
+                return (PyVal){emit_str_addr("darwin", 6), PYV_STR};
+#elif defined(_WIN32)
+                return (PyVal){emit_str_addr("win32", 5), PYV_STR};
+#else
+                return (PyVal){emit_str_addr("linux", 5), PYV_STR};
+#endif
+            if (!strcmp(e->name, "version"))
+                return (PyVal){emit_str_addr("3.12 (cfabric direct-ir)", 24), PYV_STR};
+            if (!strcmp(e->name, "maxsize"))
+                return (PyVal){emit_i64(9223372036854775807LL), PYV_INT};
+        }
+        if (e->a && e->a->kind == PY_EXPR_IDENT && is_mod_alias_for(l->mod, e->a->name, "string")) {
+            if (!strcmp(e->name, "digits"))
+                return (PyVal){emit_str_addr("0123456789", 10), PYV_STR};
+            if (!strcmp(e->name, "hexdigits"))
+                return (PyVal){emit_str_addr("0123456789abcdefABCDEF", 22), PYV_STR};
+            if (!strcmp(e->name, "ascii_lowercase"))
+                return (PyVal){emit_str_addr("abcdefghijklmnopqrstuvwxyz", 26), PYV_STR};
+            if (!strcmp(e->name, "ascii_uppercase"))
+                return (PyVal){emit_str_addr("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 26), PYV_STR};
+            if (!strcmp(e->name, "ascii_letters"))
+                return (PyVal){emit_str_addr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", 52), PYV_STR};
+        }
         PyVal obj = lower_expr(l, e->a);
         uint16_t key = emit_str_addr(e->name, strlen(e->name));
         return (PyVal){call_ext_2(l, "cfrt_obj_get_attr", obj.wire, key), PYV_INT};
@@ -1230,7 +1260,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             case PY_TOK_GE:   cc = CC_GE; break;
             default: break;
             }
-            return (PyVal){emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL | FLAG_FLOAT, cc,
+            return (PyVal){emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, cc,
                                      ensure_f64(a), ensure_f64(b), WIRE_NONE, 0), PYV_BOOL};
         }
         return (PyVal){emit_cmp_op(e->op, a.wire, b.wire), PYV_BOOL};
@@ -1411,6 +1441,64 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             is_mod_alias_for(l->mod, e->a->a->name, "math")) {
             PyVal mout;
             if (lower_math_fn(l, e->a->name, e, &mout)) return mout;
+        }
+        /* random.* */
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
+            is_mod_alias_for(l->mod, e->a->a->name, "random")) {
+            if (!strcmp(e->a->name, "seed") && e->arg_count == 1) {
+                (void)call_ext_1(l, "cfrt_rng_seed", lower_expr(l, e->args[0]).wire);
+                return (PyVal){emit_i64(0), PYV_NONE};
+            }
+            if (!strcmp(e->a->name, "randint") && e->arg_count == 2) {
+                return (PyVal){call_ext_2(l, "cfrt_rng_randint",
+                                          lower_expr(l, e->args[0]).wire,
+                                          lower_expr(l, e->args[1]).wire), PYV_INT};
+            }
+            if (!strcmp(e->a->name, "random") && e->arg_count == 0) {
+                uint16_t raw = call_ext_2(l, "cfrt_rng_randint", emit_i64(0), emit_i64(999999999));
+                uint16_t flt = emit_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, raw, WIRE_NONE, WIRE_NONE, 0);
+                uint16_t scale = emit_f64(1000000000.0);
+                return (PyVal){emit_node(OP_FDIV, FLAG_PURE | FLAG_FLOAT, 0, flt, scale, WIRE_NONE, 0), PYV_FLOAT};
+            }
+        }
+        /* sys.exit(code) */
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
+            is_mod_alias_for(l->mod, e->a->a->name, "sys") && !strcmp(e->a->name, "exit")) {
+            CType p = {.base = TY_I32};
+            int id = ensure_ext(l, "exit", 1, false, (CType){.base = TY_VOID}, &p);
+            uint16_t code = e->arg_count > 0 ? lower_expr(l, e->args[0]).wire : emit_i64(0);
+            uint16_t a0 = emit_node(OP_ARG, 0, 0, code, WIRE_NONE, WIRE_NONE, 4);
+            g_cf.nodes[a0].next = UINT16_MAX;
+            emit_node(OP_EXTERN_CALL, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+            l->core->has_calls = true;
+            return (PyVal){emit_i64(0), PYV_NONE};
+        }
+        /* time.time() */
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
+            is_mod_alias_for(l->mod, e->a->a->name, "time") && !strcmp(e->a->name, "time")) {
+            uint16_t sec = call_ext_1(l, "time", emit_i64(0));
+            return (PyVal){emit_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, sec, WIRE_NONE, WIRE_NONE, 0), PYV_FLOAT};
+        }
+        /* os.getenv(name[, default]) / os.remove(path) / os.rename(a, b) */
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
+            is_mod_alias_for(l->mod, e->a->a->name, "os")) {
+            if (!strcmp(e->a->name, "getenv") && e->arg_count >= 1) {
+                uint16_t val = call_ext_1(l, "getenv", lower_expr(l, e->args[0]).wire);
+                if (e->arg_count >= 2) {
+                    uint16_t def = lower_expr(l, e->args[1]).wire;
+                    uint16_t is_null = emit_cmp_op(PY_TOK_EQEQ, val, emit_i64(0));
+                    val = emit_node(OP_MUX, FLAG_PURE, 0, def, val, is_null, 0);
+                }
+                return (PyVal){val, PYV_STR};
+            }
+            if (!strcmp(e->a->name, "remove") && e->arg_count == 1) {
+                (void)call_ext_1(l, "remove", lower_expr(l, e->args[0]).wire);
+                return (PyVal){emit_i64(0), PYV_NONE};
+            }
+            if (!strcmp(e->a->name, "rename") && e->arg_count == 2) {
+                (void)call_ext_2(l, "rename", lower_expr(l, e->args[0]).wire, lower_expr(l, e->args[1]).wire);
+                return (PyVal){emit_i64(0), PYV_NONE};
+            }
         }
         /* list methods: .append / .pop / .reverse / .clear / .extend */
         if (e->a->kind == PY_EXPR_ATTR && e->a->a) {

@@ -209,6 +209,24 @@ except ValueError:
 except Exception:
     print("caught Exception")
 """),
+    ("stdlib_tier1", """
+import sys
+import random
+import string
+import os
+import time
+
+print(sys.maxsize > 0)
+print(len(string.digits))
+print(len(string.ascii_lowercase))
+random.seed(42)
+r = random.randint(1, 10)
+print(r >= 1 and r <= 10)
+u = random.random()
+print(u >= 0.0 and u < 1.0)
+print(os.getenv("CFABRIC_MISSING_ENV_XYZ", "fallback"))
+print(time.time() > 0)
+"""),
 ]
 
 
@@ -234,7 +252,7 @@ def run_case(name, code, tmpdir):
 
     if name in ("closures_nonlocal_lambda", "classes_inherit_super", "generators_yield",
                 "lists_vec_core", "dicts_sets_unpack_comp", "strings_fstrings_methods",
-                "exceptions_try_finally"):
+                "exceptions_try_finally", "stdlib_tier1"):
         print(f"PASS {name} (jit)")
         return True
     if name == "floats_and_math":
