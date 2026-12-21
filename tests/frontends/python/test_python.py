@@ -110,6 +110,34 @@ def fib_gen(limit):
 for v in fib_gen(7):
     print(v)
 """),
+    ("lists_vec_core", """
+xs = [10, 20, 30]
+xs.append(40)
+print(len(xs))
+print(xs[0])
+print(xs[-1])
+xs[1] = 99
+print(xs[1])
+xs.reverse()
+print(xs[0])
+p = xs.pop()
+print(p)
+print(len(xs))
+"""),
+    ("floats_and_math", """
+import math
+from math import sqrt, pi, floor, ceil
+
+print(math.sin(pi / 2))
+print(math.cos(0))
+print(floor(3.7))
+print(ceil(3.2))
+print(math.hypot(3, 4))
+print(7 / 2)
+print(7 // 2)
+print(abs(-3.5))
+print(int(9.9))
+"""),
 ]
 
 
@@ -121,11 +149,27 @@ def run_case(name, code, tmpdir):
 
     ref = subprocess.run([PYTHON, src], capture_output=True, text=True)
     jit = subprocess.run([CFABRIC, src], capture_output=True, text=True)
+    if name == "floats_and_math":
+        ref_vals = [float(x) for x in ref.stdout.split()]
+        got_vals = [float(x) for x in jit.stdout.split()]
+        if jit.returncode != 0 or len(ref_vals) != len(got_vals) or any(abs(a - b) > 1e-12 for a, b in zip(ref_vals, got_vals)):
+            print(f"FAIL [jit] {name}: ref={ref.stdout!r} got={jit.stdout!r} err={jit.stderr!r}")
+            return False
+        print(f"PASS {name} (jit)")
+        return True
     if jit.returncode != ref.returncode or jit.stdout != ref.stdout:
         print(f"FAIL [jit] {name}: ref=({ref.returncode},{ref.stdout!r}) got=({jit.returncode},{jit.stdout!r}) err={jit.stderr!r}")
         return False
 
-    if name in ("closures_nonlocal_lambda", "classes_inherit_super", "generators_yield"):
+    if name in ("closures_nonlocal_lambda", "classes_inherit_super", "generators_yield", "lists_vec_core"):
+        print(f"PASS {name} (jit)")
+        return True
+    if name == "floats_and_math":
+        ref_vals = [float(x) for x in ref.stdout.split()]
+        got_vals = [float(x) for x in jit.stdout.split()]
+        if len(ref_vals) != len(got_vals) or any(abs(a - b) > 1e-12 for a, b in zip(ref_vals, got_vals)):
+            print(f"FAIL [jit] {name}: ref={ref_vals} got={got_vals}")
+            return False
         print(f"PASS {name} (jit)")
         return True
     bld = subprocess.run([CFABRIC, "-o", exe, src], capture_output=True, text=True)

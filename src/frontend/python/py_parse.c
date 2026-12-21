@@ -99,6 +99,12 @@ static PyExpr *parse_primary(Parser *p) {
         e->int_val = t->int_val;
         return e;
     }
+    if (t->kind == PY_TOK_FLOAT) {
+        advance(p);
+        PyExpr *e = new_expr(PY_EXPR_FLOAT, t->line, t->col);
+        e->float_val = t->float_val;
+        return e;
+    }
     if (t->kind == PY_TOK_KW_TRUE || t->kind == PY_TOK_KW_FALSE) {
         advance(p);
         PyExpr *e = new_expr(PY_EXPR_BOOL, t->line, t->col);
@@ -450,6 +456,7 @@ static PyModule *find_loaded_mod(PyProgram *prog, const char *name) {
 }
 
 static void ensure_module_loaded(Parser *p, const char *mod_name) {
+    if (!strcmp(mod_name, "math")) return; /* built-in direct-IR stdlib module */
     if (find_loaded_mod(p->prog, mod_name)) return;
     const char *src_path = NULL;
     const char *pkg_root = NULL;

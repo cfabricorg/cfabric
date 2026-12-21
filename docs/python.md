@@ -41,6 +41,8 @@ Inspect them with `./cfabric --rt-list`.
 - Cross-module imports (`import mod [as alias]`, `from mod import sym [as alias]`)
 - Closures: nested `def`, `nonlocal`, `lambda`, default parameters (via `cfrt_cell_*` + `cfrt_closure_*` + `OP_CALL_IND`)
 - Classes: `class Name(Base):`, `__init__`, `self`, methods, `super()`, `isinstance()`, `__len__` (via `cfrt_class_*` + `cfrt_obj_*`)
+- Lists: `[a, b, c]`, `.append()`, `.pop()`, `.reverse()`, `.clear()`, `.extend()`, `len()`, indexing (incl. negative), index assignment, slicing (via `cfrt_vec_*`)
+- Native `f64` floats & built-in `math`: `import math [as m]`, `from math import ...` (`pi`, `e`, `tau`, `inf`, `nan`, `sqrt`, `fabs`, `floor`, `ceil`, `trunc`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `exp`, `log`, `log10`, `log2`, `pow`, `atan2`, `hypot`, `fmod`), true `/` vs floor `//`, `float()`, `int()`, `abs()`
 - Generators: `yield`, `next()`, `for x in gen()` (via `cfrt_fiber_*` cooperative fibers)
 - `--py-pkg-graph <file>` for `cfpkg` dependency graphs
 - `--py-test` for discovering and running top-level `test_*()` functions

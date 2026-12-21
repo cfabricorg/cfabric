@@ -174,26 +174,59 @@ void py_lex(const char *source, const char *path, PyTokenVec *out) {
             tv_push(out, (PyToken){.kind = kw, .text = start, .len = len, .line = line, .col = col});
             continue;
         }
-        /* Number literal */
-        if (isdigit((unsigned char)*p)) {
+        /* Number literal (int or float) */
+        if (isdigit((unsigned char)*p) || (*p == '.' && isdigit((unsigned char)p[1]))) {
             const char *start = p;
-            int base = 10;
-            if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { base = 16; p += 2; }
-            else if (p[0] == '0' && (p[1] == 'b' || p[1] == 'B')) { base = 2; p += 2; }
-            else if (p[0] == '0' && (p[1] == 'o' || p[1] == 'O')) { base = 8; p += 2; }
-            int64_t val = 0;
-            while (*p) {
-                if (*p == '_') { p++; continue; }
-                int d = -1;
-                if (*p >= '0' && *p <= '9') d = *p - '0';
-                else if (base == 16 && *p >= 'a' && *p <= 'f') d = 10 + *p - 'a';
-                else if (base == 16 && *p >= 'A' && *p <= 'F') d = 10 + *p - 'A';
-                if (d < 0 || d >= base) break;
-                val = val * base + d;
-                p++;
+            if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X' || p[1] == 'b' || p[1] == 'B' || p[1] == 'o' || p[1] == 'O')) {
+                int base = (p[1] == 'x' || p[1] == 'X') ? 16 : (p[1] == 'b' || p[1] == 'B') ? 2 : 8;
+                p += 2;
+                int64_t val = 0;
+                while (*p) {
+                    if (*p == '_') { p++; continue; }
+                    int d = -1;
+                    if (*p >= '0' && *p <= '9') d = *p - '0';
+                    else if (base == 16 && *p >= 'a' && *p <= 'f') d = 10 + *p - 'a';
+                    else if (base == 16 && *p >= 'A' && *p <= 'F') d = 10 + *p - 'A';
+                    if (d < 0 || d >= base) break;
+                    val = val * base + d;
+                    p++;
+                }
+                tv_push(out, (PyToken){.kind = PY_TOK_INT, .text = start, .len = (size_t)(p - start),
+                                       .int_val = val, .line = line, .col = col});
+                continue;
             }
-            tv_push(out, (PyToken){.kind = PY_TOK_INT, .text = start, .len = (size_t)(p - start),
-                                   .int_val = val, .line = line, .col = col});
+            bool is_float = false;
+            while (isdigit((unsigned char)*p) || *p == '_') p++;
+            if (*p == '.') {
+                is_float = true;
+                p++;
+                while (isdigit((unsigned char)*p) || *p == '_') p++;
+            }
+            if (*p == 'e' || *p == 'E') {
+                is_float = true;
+                p++;
+                if (*p == '+' || *p == '-') p++;
+                while (isdigit((unsigned char)*p) || *p == '_') p++;
+            }
+            if (is_float) {
+                char numbuf[128];
+                size_t w = 0;
+                for (const char *q = start; q < p && w + 1 < sizeof(numbuf); q++) {
+                    if (*q != '_') numbuf[w++] = *q;
+                }
+                numbuf[w] = '\0';
+                double fval = strtod(numbuf, NULL);
+                tv_push(out, (PyToken){.kind = PY_TOK_FLOAT, .text = start, .len = (size_t)(p - start),
+                                       .float_val = fval, .line = line, .col = col});
+            } else {
+                int64_t val = 0;
+                for (const char *q = start; q < p; q++) {
+                    if (*q == '_') continue;
+                    val = val * 10 + (*q - '0');
+                }
+                tv_push(out, (PyToken){.kind = PY_TOK_INT, .text = start, .len = (size_t)(p - start),
+                                       .int_val = val, .line = line, .col = col});
+            }
             continue;
         }
         /* String literal (single, double, triple-quoted) */

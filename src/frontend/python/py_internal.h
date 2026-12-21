@@ -12,6 +12,7 @@ typedef enum {
     PY_TOK_DEDENT,
     PY_TOK_IDENT,
     PY_TOK_INT,
+    PY_TOK_FLOAT,
     PY_TOK_STR,
     PY_TOK_LPAREN,
     PY_TOK_RPAREN,
@@ -88,6 +89,7 @@ typedef struct {
     char *str_val; /* unescaped string literal if PY_TOK_STR */
     size_t str_len;
     int64_t int_val;
+    double float_val;
     int line;
     int col;
 } PyToken;
@@ -100,6 +102,7 @@ typedef struct {
 
 typedef enum {
     PY_EXPR_INT = 0,
+    PY_EXPR_FLOAT,
     PY_EXPR_BOOL,
     PY_EXPR_NONE,
     PY_EXPR_STR,
@@ -127,6 +130,7 @@ struct PyExpr {
     int col;
     int op; /* PyTokKind */
     int64_t int_val;
+    double float_val;
     char *str_val;
     size_t str_len;
     char *name;
