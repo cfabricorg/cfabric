@@ -256,18 +256,37 @@ static void a_vmov_reg(uint32_t vd, uint32_t vn) {
 }
 
 static void a_mov_imm64(uint32_t rd, uint64_t val) {
-    int64_t sv = (int64_t)val;
-    if (sv < 0 && (~val >> 16) == 0) {
-        emit32(0x92800000u | (((uint32_t)(~val) & 0xFFFFu) << 5) | rd); /* MOVN */
-        return;
+    unsigned zeros = 0, ones = 0;
+    for (uint32_t hw = 0; hw < 4; hw++) {
+        uint32_t chunk = (uint32_t)(val >> (hw * 16)) & 0xFFFFu;
+        zeros += chunk == 0;
+        ones  += chunk == 0xFFFFu;
     }
-    emit32(0xD2800000u | (((uint32_t)val & 0xFFFFu) << 5) | rd); /* MOVZ */
-    for (uint32_t hw = 1; hw < 4; hw++) {
-        uint32_t chunk = (uint32_t)((val >> (hw * 16)) & 0xFFFFu);
-        if (chunk != 0) {
-            emit32(0xF2800000u | (hw << 21) | (chunk << 5) | rd); /* MOVK */
+    uint8_t n, immr, imms;
+    if (zeros < 3 && ones < 3) {
+        /* Runs and repeated patterns fit a single orr rd, xzr, #imm. */
+        if (cf_arm64_encode_logical_imm(val, true, &n, &immr, &imms)) {
+            emit32(0xB2000000u | ((uint32_t)n << 22) | ((uint32_t)immr << 16) | ((uint32_t)imms << 10) |
+                   (31u << 5) | rd);
+            return;
+        }
+        if (!zeros && !ones && (uint32_t)val == (uint32_t)(val >> 32)) {
+            a_mov_imm64(rd, (uint32_t)val);
+            emit32(0xAA008000u | (rd << 16) | (rd << 5) | rd); /* orr rd, rd, rd, lsl #32 */
+            return;
         }
     }
+    /* movz/movn sets every other chunk to zeros or ones, movk fills the rest. */
+    uint32_t rest = ones > zeros ? 0xFFFFu : 0u;
+    bool first = true;
+    for (uint32_t hw = 0; hw < 4; hw++) {
+        uint32_t chunk = (uint32_t)(val >> (hw * 16)) & 0xFFFFu;
+        if (chunk == rest) continue;
+        uint32_t opc = !first ? 0xF2800000u : rest ? 0x92800000u : 0xD2800000u;
+        emit32(opc | (hw << 21) | ((first && rest ? chunk ^ 0xFFFFu : chunk) << 5) | rd);
+        first = false;
+    }
+    if (first) emit32((rest ? 0x92800000u : 0xD2800000u) | rd);
 }
 
 /* Always four instructions, unlike a_mov_imm64() which drops zero chunks.
