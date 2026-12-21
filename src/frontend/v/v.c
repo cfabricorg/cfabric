@@ -9782,6 +9782,12 @@ static VValue expression(VParser *p, int min_prec) {
         } else {
             rhs = typed_rhs ? typed_expression(p, prec + 1, expected_rhs) : expression(p, prec + 1);
         }
+        if (equality && translated_file(p)) {
+            if (array_type(lhs.type) && array_of(lhs.type).length && single_pointer_target(rhs.type))
+                lhs = coerce(p, rhs.type, lhs, tok.line, false);
+            else if (array_type(rhs.type) && array_of(rhs.type).length && single_pointer_target(lhs.type))
+                rhs = coerce(p, lhs.type, rhs, tok.line, false);
+        }
         if (equality && callback_type(lhs.type) && callback_type(rhs.type) &&
             compatible_callback(lhs.type, rhs.type, 0))
             rhs.type = lhs.type;
