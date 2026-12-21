@@ -7522,7 +7522,7 @@ static VValue slice_value(VParser *p, VValue array, VValue start, VValue end, VV
     return result;
 }
 
-static VValue slice_fallback(VParser *p, VValue value, uint32_t missing, int at);
+static VValue bounds_fallback(VParser *p, VValue value, uint32_t missing, int at, const char *failure);
 static void propagate_bounds(VParser *p, VValue present, int at, const char *message);
 
 static VValue slice_collection(VParser *p, VValue array, VValue start, bool gated, int at) {
@@ -7550,7 +7550,7 @@ static VValue slice_collection(VParser *p, VValue array, VValue start, bool gate
         else guard_or_panic(p, valid.wire, "slice out of range");
     }
     VValue value = slice_value(p, array, start, end, length, to_end, propagate || fallback, at);
-    return fallback ? slice_fallback(p, value, missing, at) : value;
+    return fallback ? bounds_fallback(p, value, missing, at, "slice out of range") : value;
 }
 
 static VValue subscript_expression(VParser *p, int at) {
@@ -7760,7 +7760,10 @@ static VValue array_element_reference(VParser *p, VValue array, int at) {
         VType element = array_of(array.type).element;
         VValue index = subscript_expression(p, at);
         expect(p, ']', "']' after array index");
-        check_index_bounds(p, array, index, at);
+        bool fallback = take(p, V_OR_BLOCK);
+        uint32_t missing = fallback ? label(p) : 0;
+        if (fallback) branch(p, OP_BRZ, index_in_bounds(p, array, index, at), missing);
+        else check_index_bounds(p, array, index, at);
         VValue address = array_type(element) ? load_element(p, array, index) : element_address(p, array, index);
         if (take(p, '[')) {
             array = address;
@@ -7770,7 +7773,7 @@ static VValue array_element_reference(VParser *p, VValue array, int at) {
         address.type = typed_pointer_tag(element, 1, at);
         if (underlying(element) == VT_BYTE)
             address.buffer_capacity = int_op(p, OP_SUB, array_capacity(p, array), index).wire + 1;
-        return address;
+        return fallback ? bounds_fallback(p, address, missing, at, "index out of range") : address;
     }
 }
 
@@ -8573,7 +8576,7 @@ static bool discard_fallback_value(const VParser *p) {
     return p->depth == p->discard_expression_depth && kind(p) == '{' && terminal_fallback(p->lex);
 }
 
-static VValue slice_fallback(VParser *p, VValue value, uint32_t missing, int at) {
+static VValue bounds_fallback(VParser *p, VValue value, uint32_t missing, int at, const char *failure) {
     bool discard = discard_fallback_value(p);
     VJoin join = fallback_join(p, value.type, discard);
     if (!discard) store_join_value(p, &join, value, at);
@@ -8581,7 +8584,7 @@ static VValue slice_fallback(VParser *p, VValue value, uint32_t missing, int at)
     jump(p, done);
     mark(p, missing);
     int locals = p->local;
-    bind_error(p, message_error(p, string_constant(p, "slice out of range"), constant(p, VT_INT, 0), at));
+    bind_error(p, message_error(p, string_constant(p, failure), constant(p, VT_INT, 0), at));
     block(p, &join);
     p->local = locals;
     mark(p, done);
@@ -13406,7 +13409,8 @@ static bool statement(VParser *p) {
              (after_name.token.kind == '.' || after_name.token.kind == '(')) ||
              (tok.kind == V_NAME && (peek(p) == '(' || peek(p) == '.' || peek(p) == V_ARROW ||
              type_application_followed_by(after_name, '(') ||
-             (peek(p) == '[' && assignment_path(&after_name) && after_name.token.kind == '(')))) {
+             (peek(p) == '[' && assignment_path(&after_name) &&
+              (after_name.token.kind == '(' || after_name.token.kind == V_OR_BLOCK))))) {
         unsigned outer = p->discard_expression_depth;
         p->discard_expression_depth = p->depth + 1;
         VValue discarded = expression(p, 1);

@@ -2654,6 +2654,13 @@ fn main() {
     assert (source[2..1] or { [-1] }) == [-1]
     assert ('abc'[..4] or { 'missing' }) == 'missing'
     mut numbers := [1, 2]
+    for i in 0 .. 3 {
+        numbers[i] or { break }
+        assert i < 2
+    }
+    first := &numbers[0] or { panic(err) }
+    other := &numbers[3] or { first }
+    assert *other == 1
     addresses := numbers.map(&it)
     numbers[0] = 9
     assert *addresses[0] == 9 && *addresses[1] == 2
