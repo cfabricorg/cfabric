@@ -2672,6 +2672,23 @@ fn main() {
 
 def test_array_fields():
     run(CFABRIC, "--lang=v", "-e", """
+@[heap]
+struct Large {
+    data [1048576]int
+    marker int = 42
+}
+fn make_large() &Large {
+    item := Large{}
+    return &item
+}
+fn main() {
+    a := make_large()
+    b := Large{marker: 7}
+    assert a.data[1048575] == 0 && b.data[0] == 0
+    assert a.marker == 42 && b.marker == 7
+}
+""")
+    run(CFABRIC, "--lang=v", "-e", """
 fn slice_prefix(n int) ![]int {
     a := [1, 2]!
     return a[..n]!

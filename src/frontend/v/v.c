@@ -4746,7 +4746,11 @@ static void initialize_field(VParser *p, const VRecord *record, VValue value, co
     VValue initial;
     if (field->default_expression) initial = initialize_field_default(p, record, field);
     else if (field->has_default) initial = scalar_value(p, field->type, field->initial);
-    else initial = default_value(p, field->type);
+    else if (field->inline_array && !field->shared) {
+        /* Initialize the inline data directly instead of building a second array on the stack. */
+        fill_array(p, load_field(p, value, field), (VValue){0}, NULL);
+        return;
+    } else initial = default_value(p, field->type);
     store_field(p, value, field, initial);
 }
 
@@ -4763,6 +4767,17 @@ static void zero_record(VParser *p, const VRecord *record, VValue value) {
     native_call(p, "memset", VT_POINTER, args, 3, 3);
 }
 
+static VValue record_initializer_storage(VParser *p, VType type) {
+    const VRecord *record = record_of(type);
+    if (!record->heap || !has_runtime()) return new_record(p, type);
+    /* A heap literal still needs temporary storage until its caller takes ownership. */
+    p->array_scope_used = true;
+    VValue value = allocate_linked(p, p->array_scope, constant(p, VT_USIZE, record->size),
+                                   record->alignment, "cannot allocate V struct literal");
+    value.type = type;
+    return value;
+}
+
 static VValue default_value(VParser *p, VType type) {
     if (option_type(type)) return pack_option(p, type, (VValue){.type = VT_NONE}, line(p));
     if (channel_type(type)) return new_channel(p, type, constant(p, VT_INT, 0), line(p));
@@ -4775,7 +4790,7 @@ static VValue default_value(VParser *p, VType type) {
         const VRecord *record = record_of(type);
         if (record->is_sum)
             return sum_value(p, type, default_value(p, record->fields[0].type), 0);
-        VValue value = new_record(p, type);
+        VValue value = record_initializer_storage(p, type);
         enter(p);
         if (record->type == VT_ARRAY_VIEW || record->is_union || record->module == V_C_NAMESPACE || int128_type(type)) {
             zero_record(p, record, value);
@@ -4887,7 +4902,7 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
         cf_die(opening_line, "V: sum type '%s' requires a variant value", record->name);
     if (end == '}' && record->noinit && record->module != current_module(p))
         cf_die(opening_line, "V: @[noinit] struct '%s' can only be initialized in its own module", record->name);
-    VValue value = new_record(p, record_tag(record));
+    VValue value = record_initializer_storage(p, record_tag(record));
     if (record->type == VT_ARRAY_VIEW || record->is_union || record->module == V_C_NAMESPACE)
         zero_record(p, record, value);
     if (kind(p) == end && record->union_default)
