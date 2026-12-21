@@ -3925,6 +3925,8 @@ fn classify[T](value T) string {
 }
 
 fn main() {
+    assert Choice{} == Choice('')
+    assert Sequence{} == Sequence(0)
     mut opts := Options{}
     types := inspect(mut opts)
     assert types['limit'] == 'int' && types['name'] == 'string'

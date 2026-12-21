@@ -4651,6 +4651,8 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
         cf_die(opening_line, "V: expected a struct type in literal");
     if (record->is_interface)
         cf_die(opening_line, "V: interface '%s' requires an implementing value", record->name);
+    if (sum_type(record->type) && end == '}' && take(p, end))
+        return default_value(p, record->type);
     if (record->is_sum)
         cf_die(opening_line, "V: sum type '%s' requires a variant value", record->name);
     if (end == '}' && record->noinit && record->module != current_module(p))
