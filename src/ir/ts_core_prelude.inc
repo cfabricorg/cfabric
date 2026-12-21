@@ -80,6 +80,7 @@
 "        CfTsAny *pending_release;\n"
 "    } lifetime;\n"
 "    enum CfTsTag tag;\n"
+"    uint32_t accessors; /* an object that has or had any; compiled code tests it with the tag */\n"
 "    union {\n"
 "        bool boolean;\n"
 "        double number;\n"

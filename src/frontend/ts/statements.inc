@@ -434,7 +434,8 @@ enum {
     LF_HDR_STEP = 1 << 3,
     LF_HDR_RHS  = 1 << 4,
     LF_CMP      = 1 << 5,
-    LF_DOWN     = 1 << 6 /* a step may be negative */
+    LF_DOWN     = 1 << 6, /* a step may be negative */
+    LF_INDEXED  = 1 << 7
 };
 
 typedef struct {
@@ -449,6 +450,11 @@ typedef struct {
 static void loop_mark(TsParser *p, TsLoopScan *s, CfStr name, uint8_t flag) {
     TsLocal *loc = find_local(p, name);
     if (loc) s->lf[loc - p->locals] |= flag;
+}
+
+static bool quiet_function(TsParser *p, CfStr name) {
+    int id = find_local(p, name) ? -1 : find_function(p->file, name);
+    return id >= 0 && functions[id].quiet;
 }
 
 static bool is_small_int_tok(TsToken t) {
@@ -478,7 +484,8 @@ static bool scan_loop_stmt(TsParser *p, TsLoopScan *s) {
             s->has_return_or_labeled = true;
         if (k == TS_FOR || k == TS_WHILE || k == TS_DO) s->has_loops = true;
         if (k == '(' && (prev == TS_NAME || prev == ']' || prev == ')'))
-            s->has_calls = true;
+            s->has_calls |= prev != TS_NAME || !quiet_function(p, prev_name);
+        if (k == '[' && prev == TS_NAME) loop_mark(p, s, prev_name, LF_INDEXED);
         if (k == '<' || k == '>' || k == TS_LE || k == TS_GE) {
             if (prev == TS_NAME) {
                 TsLexer pk = p->lex;
@@ -578,7 +585,8 @@ static bool scan_loop_hoistable(TsParser *p, bool counted, TsLoopScan *s) {
             return false;
         }
         if (k == '(' && (prev == TS_NAME || prev == ']' || prev == ')'))
-            s->has_calls = true;
+            s->has_calls |= prev != TS_NAME || !quiet_function(p, prev_name);
+        if (k == '[' && prev == TS_NAME) loop_mark(p, s, prev_name, LF_INDEXED);
         if (counted && k == ';' && paren == 1) in_for_inc = true;
         if (k == '<' || k == '>' || k == TS_LE || k == TS_GE) {
             if (prev == TS_NAME) {
@@ -635,6 +643,7 @@ static void emit_loop_core(TsParser *p, bool counted) {
     uint32_t head = label(p);
     TsControl loop = {.first_local = p->local_count, .step = head, .end = label(p), .outer = p->control};
     branch(p, OP_LABEL, WIRE_NONE, head);
+    refresh_views(p);
     if (!counted || p->lex.token.kind != ';') {
         if (counted) {
             condition_into(p, ';', loop.end);
@@ -1552,6 +1561,22 @@ static void lower_loop(TsParser *p, bool counted) {
             hoisted_idx[hoisted_cnt++] = i;
         }
     }
+    unsigned viewed_idx[4], viewed_cnt = 0;
+    if (hoistable && !scan.has_calls && !scan.all_written && !scan.has_subscript_write &&
+        p->core->num_locals + 64 < MAX_LOCALS) {
+        for (unsigned i = 0; i < p->local_count && viewed_cnt < 4; i++) {
+            TsLocal *loc = &p->locals[i];
+            if (loc->type != TS_TYPE_ANY || loc->cell || loc->dense_base_slot || loc->view_length ||
+                loc->elem_type != TY_VOID || !loc->name.len) continue;
+            if (!(scan.lf[i] & LF_INDEXED) || (scan.lf[i] & LF_WRITTEN)) continue;
+            loc->view_entries = slot(p, TY_I64);
+            loc->view_length = slot(p, TY_I64);
+            uint16_t zero = constant(p, FLAG_NONNEG, 0);
+            write_slot(p, ts_value(TY_I64, zero), loc->view_entries);
+            write_slot(p, ts_value(TY_I64, zero), loc->view_length);
+            viewed_idx[viewed_cnt++] = i;
+        }
+    }
     /* Speculatively specialize small call-free, return-free loops whose index
      * variables are exact 32-bit integers into an unboxed int64_t fast path,
      * falling back to the general IEEE-754 double loop on fractional/NaN/large inputs. */
@@ -1660,6 +1685,8 @@ static void lower_loop(TsParser *p, bool counted) {
     } else {
         emit_loop_core(p, counted);
     }
+    for (unsigned k = 0; k < viewed_cnt; k++)
+        p->locals[viewed_idx[k]].view_entries = p->locals[viewed_idx[k]].view_length = 0;
     for (unsigned k = 0; k < hoisted_cnt; k++) {
         p->locals[hoisted_idx[k]].dense_base_slot = 0;
         p->locals[hoisted_idx[k]].dense_len_slot = 0;

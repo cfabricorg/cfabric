@@ -39,6 +39,7 @@ struct CfTsAny {
         CfTsAny *pending_release;
     } lifetime;
     enum CfTsTag tag;
+    uint32_t accessors; /* an object that has or had any; compiled code tests it with the tag */
     union {
         bool boolean;
         double number;

@@ -55,6 +55,7 @@ static bool cf_ts_define_field(CfTsAny *obj, CfTsString *key, CfTsAny *desc) {
     if (get || set) {
         if (value || cf_ts_node_get(desc, "writable")) return false;
         flags |= CF_TS_ACCESSOR;
+        obj->accessors = 1;
         value = __cf_ts_any_object();
         if (get) cf_ts_node_field(value, "get", __cf_ts_any_retain(get));
         if (set) cf_ts_node_field(value, "set", __cf_ts_any_retain(set));
@@ -283,6 +284,7 @@ void __cf_ts_install_member(CfTsAny *target, CfTsString *key, CfTsAny *fn, long 
         }
         cf_ts_node_field(field->value, (mode & 3) == 1 ? "get" : "set", __cf_ts_any_retain(fn));
         flags |= CF_TS_ACCESSOR;
+        target->accessors = 1;
     }
     cf_ts_own_field(target, key)->flags = flags;
 }

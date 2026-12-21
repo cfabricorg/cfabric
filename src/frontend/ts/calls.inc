@@ -360,14 +360,8 @@ static TsValue typed_array_length(TsParser *p, TsValue object, TsToken name) {
         branch(p, OP_BRZ, dense, slow);
         length = read_slot(p, TY_I64, cached->dense_len_slot);
     } else {
-        uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, object.wire, WIRE_NONE,
-                            (int32_t)offsetof(CfTsAny, tag));
-        uint16_t tag_ok = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_ARRAY);
-        branch(p, OP_BRZ, tag_ok, slow);
-        uint16_t collection = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE,
-                                   (int32_t)offsetof(CfTsAny, as));
-        length = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
-                      (int32_t)offsetof(CfTsCollection, length));
+        check_array(p, object.wire, slow);
+        length = header_field(p, object.wire, MEM_I64, offsetof(CfTsCollection, length));
     }
     uint16_t length_f = op(p, OP_UTOF, FLAG_FLOAT, length, WIRE_NONE);
     write_slot(p, ts_value(TY_F64, length_f), out);

@@ -99,6 +99,42 @@ static TsSignature call_signature(uint8_t kind, int id) {
     return (TsSignature){core->param_offset, core->num_params, core->ret_type.base};
 }
 
+/* A loop keeps the entries and the length of the boxed arrays it indexes in
+ * slots. The length is zero while they are not known: after any call that may
+ * run other code or change an array, until the next iteration. */
+static const TsLocal *viewed_local(TsParser *p, uint16_t wire) {
+    if (wire >= g_cf.node_count || g_cf.nodes[wire].op != OP_FFLOP_RD) return NULL;
+    for (unsigned i = 0; i < p->local_count; i++)
+        if (p->locals[i].view_length && p->locals[i].slot == g_cf.nodes[wire].imm) return &p->locals[i];
+    return NULL;
+}
+
+static void forget_views(TsParser *p) {
+    uint16_t zero = WIRE_NONE;
+    for (unsigned i = 0; i < p->local_count; i++) {
+        if (!p->locals[i].view_length) continue;
+        if (zero == WIRE_NONE) zero = constant(p, FLAG_NONNEG, 0);
+        write_slot(p, ts_value(TY_I64, zero), p->locals[i].view_length);
+    }
+}
+
+/* Runtime helpers that neither run code of the program nor change an array. */
+static bool harmless_helper(CfStr name) {
+    static const CfStr names[] = {
+        CF_STR_INIT("__cf_ts_any_retain"), CF_STR_INIT("__cf_ts_any_release"),
+        CF_STR_INIT("__cf_ts_string_retain"), CF_STR_INIT("__cf_ts_string_release"),
+        CF_STR_INIT("__cf_ts_any_from_number"), CF_STR_INIT("__cf_ts_any_from_string"),
+        CF_STR_INIT("__cf_ts_any_expect_number"), CF_STR_INIT("__cf_ts_any_expect_string"),
+        CF_STR_INIT("__cf_ts_any_expect_bool"), CF_STR_INIT("__cf_ts_any_truthy"),
+        CF_STR_INIT("__cf_ts_string_equal"), CF_STR_INIT("__cf_ts_string_compare"),
+        CF_STR_INIT("__cf_ts_remainder"), CF_STR_INIT("__cf_ts_bitwise"), CF_STR_INIT("pow"),
+        CF_STR_INIT("__cf_ts_pending"), CF_STR_INIT("__cf_ts_guard"),
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++)
+        if (cf_str_eq(names[i], name)) return true;
+    return false;
+}
+
 static TsValue emit_call(TsParser *p, uint8_t kind, int id, TsSignature sig, const TsValue *args) {
     uint16_t wires[TS_MAX_PARAMS];
     for (uint8_t i = 0; i < sig.count; i++) {
@@ -120,6 +156,11 @@ static TsValue emit_call(TsParser *p, uint8_t kind, int id, TsSignature sig, con
     bool native_bool = kind == OP_EXTERN_CALL && type == TY_BOOL;
     uint16_t wire = emit(p, kind, native_bool ? 0 : value_flags(type), sig.count, WIRE_NONE, WIRE_NONE, id);
     p->core->has_calls = true;
+    if (kind == OP_EXTERN_CALL ? !harmless_helper(cf_str_cstr(g_cf.externs[id].name)) : !functions[id].quiet) {
+        forget_views(p);
+        p->unknown.call = wire;
+        p->unknown.end = g_cf.node_count;
+    }
     if (type == TY_I32) {
         wire = op(p, OP_SXTW, 0, wire, WIRE_NONE);
         return ts_value(TY_F64, op(p, OP_ITOF, FLAG_FLOAT, wire, WIRE_NONE));
@@ -284,45 +325,57 @@ static void release_counted(TsParser *p, TsValue value) {
     branch(p, OP_LABEL, WIRE_NONE, done);
 }
 
-/* The address of an array element or of a property found where this read found
- * it last time; anything else branches to `slow`. */
-static uint16_t element_address(TsParser *p, TsValue object, TsValue index, uint32_t slow, uint16_t *collection) {
-    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, object.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
-    branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_ARRAY), slow);
-    const Node *node = &g_cf.nodes[index.wire];
-    uint16_t i;
-    if (node->op == OP_ITOF) {
-        i = node->in0;
-    } else {
-        i = op(p, OP_FTOU, 0, index.wire, WIRE_NONE);
-        uint16_t back = op(p, OP_UTOF, FLAG_FLOAT, i, WIRE_NONE);
-        branch(p, OP_BRZ, emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, back, index.wire, 0), slow);
-    }
-    *collection = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, as));
-    uint16_t length = emit(p, OP_MEM_LD, 0, MEM_I64, *collection, WIRE_NONE, (int32_t)offsetof(CfTsCollection, length));
-    branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, length, 0), slow);
-    return i;
+/* The header of a collection is part of its box. */
+static uint16_t header_field(TsParser *p, uint16_t box, uint8_t kind, size_t field) {
+    return emit(p, OP_MEM_LD, 0, kind, box, WIRE_NONE, (int32_t)(offsetof(TsAggregate, collection) + field));
 }
 
-static uint16_t entry_address(TsParser *p, uint16_t collection, uint16_t i) {
-    uint16_t entries = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE, (int32_t)offsetof(CfTsCollection, entries));
+static uint16_t entry_address(TsParser *p, uint16_t entries, uint16_t i) {
     return op(p, OP_ADD, 0, entries, op(p, OP_MUL, 0, i, constant(p, FLAG_NONNEG, sizeof(CfTsProperty))));
 }
 
+static void check_array(TsParser *p, uint16_t box, uint32_t slow) {
+    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, box, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
+    branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_ARRAY), slow);
+}
+
+static uint16_t array_index(TsParser *p, TsValue index, uint32_t slow) {
+    const Node *node = &g_cf.nodes[index.wire];
+    if (node->op == OP_ITOF) return node->in0;
+    uint16_t i = op(p, OP_FTOU, 0, index.wire, WIRE_NONE);
+    uint16_t back = op(p, OP_UTOF, FLAG_FLOAT, i, WIRE_NONE);
+    branch(p, OP_BRZ, emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, back, index.wire, 0), slow);
+    return i;
+}
+
+/* The entry of a property found where this read found it last time; anything
+ * else branches to `slow`. The word with the tag also tells of accessors. */
 static uint16_t field_address(TsParser *p, TsValue object, TsValue site, uint32_t slow) {
-    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, object.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
+    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
     branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_OBJECT), slow);
-    uint16_t collection = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, as));
-    uint16_t length = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE, (int32_t)offsetof(CfTsCollection, length));
+    uint16_t length = header_field(p, object.wire, MEM_I64, offsetof(CfTsCollection, length));
     uint16_t i = emit(p, OP_MEM_LD, 0, MEM_I64, site.wire, WIRE_NONE, 8);
     branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, length, 0), slow);
-    uint16_t entry = entry_address(p, collection, i);
+    uint16_t entry = entry_address(p, header_field(p, object.wire, MEM_I64, offsetof(CfTsCollection, entries)), i);
     uint16_t key = emit(p, OP_MEM_LD, 0, MEM_I64, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, key));
     uint16_t known = emit(p, OP_MEM_LD, 0, MEM_I64, site.wire, WIRE_NONE, 0);
     branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, key, known, 0), slow);
-    uint16_t flags = emit(p, OP_MEM_LD, 0, MEM_U32, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, flags));
-    branch(p, OP_BRNZ, op(p, OP_AND, 0, flags, constant(p, FLAG_NONNEG, CF_TS_ACCESSOR)), slow);
     return entry;
+}
+
+static void refresh_views(TsParser *p) {
+    for (unsigned i = 0; i < p->local_count; i++) {
+        const TsLocal *local = &p->locals[i];
+        if (!local->view_length) continue;
+        uint32_t known = label(p);
+        branch(p, OP_BRNZ, read_slot(p, TY_I64, local->view_length), known);
+        uint16_t box = read_slot(p, TS_TYPE_ANY, local->slot);
+        check_array(p, box, known);
+        branch(p, OP_BRNZ, header_field(p, box, MEM_U8, offsetof(CfTsCollection, dense_kind)), known);
+        write_slot(p, ts_value(TY_I64, header_field(p, box, MEM_I64, offsetof(CfTsCollection, entries))), local->view_entries);
+        write_slot(p, ts_value(TY_I64, header_field(p, box, MEM_I64, offsetof(CfTsCollection, length))), local->view_length);
+        branch(p, OP_LABEL, WIRE_NONE, known);
+    }
 }
 
 /* When the last thing computed is an array element or a property, look at it
@@ -345,19 +398,21 @@ static TsElement take_element_or_number(TsParser *p, TsValue *value, uint16_t nu
         args[i] = ts_value(i == 0 ? TS_TYPE_ANY : !named ? TY_F64 : i == 1 ? TS_TYPE_STRING : TY_I64,
                            g_cf.nodes[w - count + i].in0);
     }
-    uint32_t last = w;
+    /* The call may have made the views of the loop unknown. */
+    uint32_t next = p->unknown.call == w ? p->unknown.end : w + 1, last = next - 1;
     bool held = p->held.wire == w && p->held.element.taken && p->held.end <= g_cf.node_count;
     if (held) {
         if (p->held.element.count == 4) return element;
         last = p->held.end - 1;
-    } else if (w + 2 < g_cf.node_count && g_cf.nodes[w + 1].op == OP_ARG && g_cf.nodes[w + 1].in0 == args[0].wire &&
-               is_extern_call(w + 2, 1, CF_STR_LIT("__cf_ts_any_release"))) last = w + 2;
+    } else if (next + 1 < g_cf.node_count && g_cf.nodes[next].op == OP_ARG && g_cf.nodes[next].in0 == args[0].wire &&
+               is_extern_call(next + 1, 1, CF_STR_LIT("__cf_ts_any_release"))) last = next + 1;
+    bool releases = !held && last > next;
     if (!quiet_since(last, w)) return element;
     kill_nodes(w - count, count + 1u);
     if (last != w) kill_nodes(w + 1, last - w);
     if (held) element = p->held.element;
-    else if (last != w) element.array[element.arrays++] = args[0].wire;
-    p->held.wire = 0;
+    else if (releases) element.array[element.arrays++] = args[0].wire;
+    p->held.wire = p->unknown.call = 0;
     element.taken = true;
 
     uint32_t slow = label(p), done = label(p);
@@ -367,20 +422,34 @@ static TsElement take_element_or_number(TsParser *p, TsValue *value, uint16_t nu
     if (named) {
         entry = field_address(p, args[0], args[2], slow);
     } else {
-        uint16_t collection, i = element_address(p, args[0], args[1], slow, &collection);
-        uint16_t dense = emit(p, OP_MEM_LD, 0, MEM_U8, collection, WIRE_NONE, (int32_t)offsetof(CfTsCollection, dense_kind));
+        uint16_t i = array_index(p, args[1], slow);
+        const TsLocal *view = viewed_local(p, args[0].wire);
+        if (view) {
+            uint32_t unknown = label(p);
+            branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, read_slot(p, TY_I64, view->view_length), 0), unknown);
+            entry = entry_address(p, read_slot(p, TY_I64, view->view_entries), i);
+            write_slot(p, ts_value(TS_TYPE_ANY, emit(p, OP_MEM_LD, 0, MEM_I64, entry, WIRE_NONE,
+                                                     (int32_t)offsetof(CfTsProperty, value))), out);
+            write_slot(p, ts_value(TS_TYPE_ANY, zero), owner);
+            branch(p, OP_JMP, WIRE_NONE, done);
+            branch(p, OP_LABEL, WIRE_NONE, unknown);
+        }
+        check_array(p, args[0].wire, slow);
+        uint16_t length = header_field(p, args[0].wire, MEM_I64, offsetof(CfTsCollection, length));
+        branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, length, 0), slow);
+        uint16_t dense = header_field(p, args[0].wire, MEM_U8, offsetof(CfTsCollection, dense_kind));
         if (number != WIRE_NONE) {
             uint32_t boxed = label(p);
             branch(p, OP_BRZ, dense, boxed);
             branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, dense, WIRE_NONE, CF_TS_DENSE_NUMBER), slow);
-            uint16_t data = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE, (int32_t)offsetof(CfTsCollection, dense_data));
+            uint16_t data = header_field(p, args[0].wire, MEM_I64, offsetof(CfTsCollection, dense_data));
             write_slot(p, ts_value(TY_F64, emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_AUX(MEM_F64, 3), data, i, 0)), number);
             write_slot(p, ts_value(TS_TYPE_ANY, zero), out);
             write_slot(p, ts_value(TS_TYPE_ANY, zero), owner);
             branch(p, OP_JMP, WIRE_NONE, done);
             branch(p, OP_LABEL, WIRE_NONE, boxed);
         } else branch(p, OP_BRNZ, dense, slow);
-        entry = entry_address(p, collection, i);
+        entry = entry_address(p, header_field(p, args[0].wire, MEM_I64, offsetof(CfTsCollection, entries)), i);
     }
     uint16_t item = emit(p, OP_MEM_LD, 0, MEM_I64, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, value));
     write_slot(p, ts_value(TS_TYPE_ANY, item), out);

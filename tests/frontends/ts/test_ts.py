@@ -4057,6 +4057,37 @@ v3 v1 3
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
 
 
+def test_array_views():
+    # Loops keep the entries of an array while calls change, empty or grow it.
+    source = r'''
+        // Arrays indexed in loops while calls change, replace or grow them.
+        const list: any[] = [{ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }];
+        const grow: any = { get v() { if (list.length < 8) list.push({ v: 10 }); return 5; } };
+        const shrink: any = { get v() { list.length = 2; return 7; } };
+        function total(a: any): any { let t = 0; for (let i = 0; i < a.length; i++) { t += a[i].v; } return t; }
+        console.log(total(list));
+        list[1] = grow; console.log(total(list), list.length);
+        list[2] = shrink; console.log(total(list), list.length);
+        function twice(a: any, b: any): any { let t = 0; for (let i = 0; i < a.length; i++) { for (let j = 0; j < b.length; j++) { t += a[i].v * b[j].v; } } return t; }
+        console.log(twice([{ v: 1 }, { v: 2 }], [{ v: 3 }, { v: 4 }]));
+        function clear(a: any): any { a.length = 0; return 1; }
+        function wiped(a: any): any { let t = 0; for (let i = 0; i < a.length; i++) { t += a[i].v; t += clear(a); } return t; }
+        console.log(wiped([{ v: 1 }, { v: 2 }, { v: 3 }]));
+        function names(a: any): any { let n = 0; for (let i = 0; i < 5; i++) { if (a[i] === undefined) n++; } return n; }
+        console.log(names([1, "x", null]), names("abc"), names([1, 2, 3, 4, 5]));
+    '''
+    want = """\
+10
+23 5
+13 2
+21
+2
+2 2 0
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+
+
 def test_node_url():
     source = """
         import {pathToFileURL, fileURLToPath} from 'node:url';
@@ -4519,6 +4550,7 @@ if __name__ == "__main__":
         test_module_variables()
         test_property_sites()
         test_integer_loops()
+        test_array_views()
         test_node_url()
         test_node_crypto()
         test_node_os()
