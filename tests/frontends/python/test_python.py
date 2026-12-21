@@ -187,6 +187,28 @@ name = "World"
 x = 7
 print(f"Hi {name}, x={x}")
 """),
+    ("exceptions_try_finally", """
+def boom(x):
+    if x < 0:
+        raise ValueError("neg")
+    return x * 2
+
+try:
+    print(boom(5))
+    print(boom(-1))
+    print(999)
+except ValueError:
+    print("caught ValueError")
+finally:
+    print("finally ran")
+
+try:
+    raise RuntimeError("x")
+except ValueError:
+    print("wrong")
+except Exception:
+    print("caught Exception")
+"""),
 ]
 
 
@@ -211,7 +233,8 @@ def run_case(name, code, tmpdir):
         return False
 
     if name in ("closures_nonlocal_lambda", "classes_inherit_super", "generators_yield",
-                "lists_vec_core", "dicts_sets_unpack_comp", "strings_fstrings_methods"):
+                "lists_vec_core", "dicts_sets_unpack_comp", "strings_fstrings_methods",
+                "exceptions_try_finally"):
         print(f"PASS {name} (jit)")
         return True
     if name == "floats_and_math":

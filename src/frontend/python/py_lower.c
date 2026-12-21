@@ -99,6 +99,12 @@ typedef struct {
     bool has_env;
     /* Deferred nested/lambda bodies emitted after current function */
     PyFnEntry *cur_fn;
+    /* Portable exception state (global flag, tag, msg ptr) + handler stack */
+    uint32_t exc_flag_off;
+    uint32_t exc_tag_off;
+    uint32_t exc_msg_off;
+    uint32_t exc_handlers[16];
+    int exc_depth;
 } Lower;
 
 static uint16_t emit_node(uint8_t op, uint8_t flags, uint8_t aux,
@@ -650,6 +656,54 @@ static PyFnEntry *alloc_fn(Lower *l, const char *sym, const char *name, PyModule
     fe->class_idx = class_idx;
     if (def) fe->is_generator = stmts_have_yield(def->else_body, def->else_count);
     return fe;
+}
+
+static int64_t exc_tag_for_name(const char *name) {
+    if (!name) return 1;
+    if (!strcmp(name, "Exception"))         return 1;
+    if (!strcmp(name, "BaseException"))     return 1;
+    if (!strcmp(name, "AssertionError"))    return 2;
+    if (!strcmp(name, "ValueError"))        return 3;
+    if (!strcmp(name, "TypeError"))         return 4;
+    if (!strcmp(name, "KeyError"))          return 5;
+    if (!strcmp(name, "IndexError"))        return 6;
+    if (!strcmp(name, "AttributeError"))    return 7;
+    if (!strcmp(name, "ZeroDivisionError")) return 8;
+    if (!strcmp(name, "RuntimeError"))      return 9;
+    if (!strcmp(name, "StopIteration"))     return 10;
+    if (!strcmp(name, "ImportError"))       return 11;
+    return 1;
+}
+
+static void emit_raise(Lower *l, int64_t tag, uint16_t msg_w) {
+    store_global_ptr(l->exc_flag_off, emit_i64(1));
+    store_global_ptr(l->exc_tag_off, emit_i64(tag));
+    store_global_ptr(l->exc_msg_off, msg_w);
+    if (l->exc_depth > 0) {
+        emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                  (int32_t)l->exc_handlers[l->exc_depth - 1]);
+    } else if (l->cur_fn) {
+        emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
+    } else {
+        emit_printf_str(l, "Exception\n", 10);
+        emit_exit(l, 1);
+    }
+}
+
+static void emit_check_exc(Lower *l) {
+    uint16_t flag = load_global_ptr(l->exc_flag_off);
+    uint32_t ok_lbl = cf_new_label(0);
+    emit_node(OP_BRZ, 0, 0, flag, WIRE_NONE, WIRE_NONE, (int32_t)ok_lbl);
+    if (l->exc_depth > 0) {
+        emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                  (int32_t)l->exc_handlers[l->exc_depth - 1]);
+    } else if (l->cur_fn) {
+        emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
+    } else {
+        emit_printf_str(l, "Exception\n", 10);
+        emit_exit(l, 1);
+    }
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)ok_lbl);
 }
 
 static PyVal lower_expr(Lower *l, const PyExpr *e);
@@ -1349,6 +1403,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             uint16_t res = emit_node(OP_CORE_CALL, 0, (uint8_t)target->arity, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                                      (int32_t)target->core_id);
             l->core->has_calls = true;
+            emit_check_exc(l);
             return (PyVal){res, stmt_returns_closure(target->def) ? PYV_CLOSURE : PYV_INT};
         }
         /* math.fn(...) */
@@ -1548,6 +1603,54 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         }
         return;
     }
+    case PY_STMT_RAISE: {
+        int64_t tag = 1;
+        uint16_t msg = emit_str_addr("error", 5);
+        if (s->expr) {
+            if (s->expr->kind == PY_EXPR_CALL && s->expr->a && s->expr->a->kind == PY_EXPR_IDENT) {
+                tag = exc_tag_for_name(s->expr->a->name);
+                if (s->expr->arg_count > 0)
+                    msg = lower_expr(l, s->expr->args[0]).wire;
+            } else if (s->expr->kind == PY_EXPR_IDENT) {
+                tag = exc_tag_for_name(s->expr->name);
+            } else {
+                msg = lower_expr(l, s->expr).wire;
+            }
+        }
+        emit_raise(l, tag, msg);
+        return;
+    }
+    case PY_STMT_TRY: {
+        uint32_t catch_lbl = cf_new_label(0);
+        uint32_t finally_lbl = cf_new_label(0);
+        uint32_t end_lbl = cf_new_label(0);
+        l->exc_handlers[l->exc_depth++] = catch_lbl;
+        lower_stmts(l, s->branches[0].body, s->branches[0].body_count);
+        l->exc_depth--;
+        emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)finally_lbl);
+
+        emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)catch_lbl);
+        uint16_t tag = load_global_ptr(l->exc_tag_off);
+        for (size_t i = 1; i < s->branch_count; i++) {
+            uint32_t next_h = cf_new_label(0);
+            if (s->branches[i].cond && s->branches[i].cond->kind == PY_EXPR_IDENT) {
+                int64_t want = exc_tag_for_name(s->branches[i].cond->name);
+                if (want != 1) {
+                    emit_node(OP_BRZ, 0, 0, emit_cmp_op(PY_TOK_EQEQ, tag, emit_i64(want)),
+                              WIRE_NONE, WIRE_NONE, (int32_t)next_h);
+                }
+            }
+            store_global_ptr(l->exc_flag_off, emit_i64(0));
+            lower_stmts(l, s->branches[i].body, s->branches[i].body_count);
+            emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)finally_lbl);
+            emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next_h);
+        }
+        emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)finally_lbl);
+        if (s->else_count > 0)
+            lower_stmts(l, s->else_body, s->else_count);
+        emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_lbl);
+        return;
+    }
     case PY_STMT_ASSERT: {
         uint16_t cond = lower_bool_expr(l, s->expr);
         uint32_t ok_lbl = cf_new_label(0);
@@ -1698,6 +1801,9 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
     memset(&l, 0, sizeof(l));
     l.prog = prog;
     l.cur_class_idx = -1;
+    l.exc_flag_off = reserve_global_ptr("__cf_py_exc_flag");
+    l.exc_tag_off = reserve_global_ptr("__cf_py_exc_tag");
+    l.exc_msg_off = reserve_global_ptr("__cf_py_exc_msg");
 
     /* Pass 1: register top-level defs and classes across all loaded modules */
     for (size_t mi = 0; mi < prog->mod_count; mi++) {

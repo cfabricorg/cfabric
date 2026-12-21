@@ -81,6 +81,10 @@ typedef enum {
     PY_TOK_KW_LAMBDA,
     PY_TOK_KW_CLASS,
     PY_TOK_KW_YIELD,
+    PY_TOK_KW_TRY,
+    PY_TOK_KW_EXCEPT,
+    PY_TOK_KW_FINALLY,
+    PY_TOK_KW_RAISE,
     PY_TOK_AT
 } PyTokKind;
 
@@ -167,6 +171,8 @@ typedef enum {
     PY_STMT_ASSERT,
     PY_STMT_DEF,
     PY_STMT_CLASS,
+    PY_STMT_TRY,
+    PY_STMT_RAISE,
     PY_STMT_NONLOCAL,
     PY_STMT_GLOBAL,
     PY_STMT_IMPORT,

@@ -632,6 +632,54 @@ static PyStmt *parse_stmt(Parser *p) {
         match(p, PY_TOK_NEWLINE);
         return s;
     }
+    if (t->kind == PY_TOK_KW_RAISE) {
+        advance(p);
+        PyStmt *s = new_stmt(PY_STMT_RAISE, t->line, t->col);
+        if (peek(p)->kind != PY_TOK_NEWLINE && peek(p)->kind != PY_TOK_EOF)
+            s->expr = parse_expr(p);
+        match(p, PY_TOK_NEWLINE);
+        return s;
+    }
+    if (t->kind == PY_TOK_KW_TRY) {
+        advance(p);
+        expect(p, PY_TOK_COLON, "':'");
+        PyStmt *s = new_stmt(PY_STMT_TRY, t->line, t->col);
+        /* branches[0] = try body; branches[1..] = except handlers (cond holds ExcType expr) */
+        s->branches = (PyBranch *)calloc(1, sizeof(PyBranch));
+        s->branch_count = 1;
+        parse_suite(p, &s->branches[0].body, &s->branches[0].body_count);
+        while (peek(p)->kind == PY_TOK_KW_EXCEPT) {
+            advance(p);
+            size_t idx = s->branch_count++;
+            s->branches = (PyBranch *)realloc(s->branches, s->branch_count * sizeof(PyBranch));
+            memset(&s->branches[idx], 0, sizeof(PyBranch));
+            if (peek(p)->kind != PY_TOK_COLON) {
+                s->branches[idx].cond = parse_expr(p);
+                if (match(p, PY_TOK_KW_AS)) {
+                    PyToken *an = expect(p, PY_TOK_IDENT, "exception alias");
+                    s->alias = dup_str(an->text, an->len);
+                }
+            }
+            expect(p, PY_TOK_COLON, "':'");
+            parse_suite(p, &s->branches[idx].body, &s->branches[idx].body_count);
+        }
+        if (match(p, PY_TOK_KW_ELSE)) {
+            expect(p, PY_TOK_COLON, "':'");
+            /* store optional else in imports/expr? Keep simple: skip into try tail or skip */
+            PyStmt **eb = NULL; size_t ec = 0;
+            parse_suite(p, &eb, &ec);
+            size_t orig = s->branches[0].body_count;
+            s->branches[0].body = (PyStmt **)realloc(s->branches[0].body, (orig + ec) * sizeof(PyStmt *));
+            for (size_t i = 0; i < ec; i++) s->branches[0].body[orig + i] = eb[i];
+            s->branches[0].body_count = orig + ec;
+            free(eb);
+        }
+        if (match(p, PY_TOK_KW_FINALLY)) {
+            expect(p, PY_TOK_COLON, "':'");
+            parse_suite(p, &s->else_body, &s->else_count);
+        }
+        return s;
+    }
     if (t->kind == PY_TOK_KW_ASSERT) {
         advance(p);
         PyStmt *s = new_stmt(PY_STMT_ASSERT, t->line, t->col);

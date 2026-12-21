@@ -27,6 +27,7 @@ static PyTokKind lookup_kw(const char *s, size_t n) {
         if (!memcmp(s, "for", 3)) return PY_TOK_KW_FOR;
         if (!memcmp(s, "and", 3)) return PY_TOK_KW_AND;
         if (!memcmp(s, "not", 3)) return PY_TOK_KW_NOT;
+        if (!memcmp(s, "try", 3)) return PY_TOK_KW_TRY;
     } else if (n == 4) {
         if (!memcmp(s, "elif", 4)) return PY_TOK_KW_ELIF;
         if (!memcmp(s, "else", 4)) return PY_TOK_KW_ELSE;
@@ -40,12 +41,16 @@ static PyTokKind lookup_kw(const char *s, size_t n) {
         if (!memcmp(s, "False", 5)) return PY_TOK_KW_FALSE;
         if (!memcmp(s, "class", 5)) return PY_TOK_KW_CLASS;
         if (!memcmp(s, "yield", 5)) return PY_TOK_KW_YIELD;
+        if (!memcmp(s, "raise", 5)) return PY_TOK_KW_RAISE;
     } else if (n == 6) {
         if (!memcmp(s, "return", 6)) return PY_TOK_KW_RETURN;
         if (!memcmp(s, "assert", 6)) return PY_TOK_KW_ASSERT;
         if (!memcmp(s, "import", 6)) return PY_TOK_KW_IMPORT;
         if (!memcmp(s, "global", 6)) return PY_TOK_KW_GLOBAL;
         if (!memcmp(s, "lambda", 6)) return PY_TOK_KW_LAMBDA;
+        if (!memcmp(s, "except", 6)) return PY_TOK_KW_EXCEPT;
+    } else if (n == 7) {
+        if (!memcmp(s, "finally", 7)) return PY_TOK_KW_FINALLY;
     } else if (n == 8) {
         if (!memcmp(s, "continue", 8)) return PY_TOK_KW_CONTINUE;
         if (!memcmp(s, "nonlocal", 8)) return PY_TOK_KW_NONLOCAL;
