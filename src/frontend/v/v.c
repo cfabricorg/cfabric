@@ -8727,7 +8727,8 @@ static bool reference_type_followed_by(const VParser *p, int end) {
 
 static VValue new_array_reference(VParser *p, VType type, int at) {
     if (!has_runtime()) cf_die(at, "V: array references require a V application or test entry point");
-    VValue value = sized_array_literal(p, type);
+    VValue value = type ? sized_array_literal(p, type) : array_literal(p, VT_VOID);
+    type = value.type;
     VValue storage = transfer_array(p, value, application_allocations(p, at), V_RECORD_CLONE, true);
     storage.type = typed_pointer_tag(type, 1, at);
     return storage;
@@ -8828,7 +8829,11 @@ static VValue prefix(VParser *p) {
     VToken tok = token(p);
     uint32_t start = g_cf.node_count;
     if (tok.kind == '&' && peek(p) == '[') {
-        VType pointer = parse_type(p);
+        v_advance(&p->lex);
+        if (peek(p) != ']' && !fixed_array_type_followed_by(p->lex, '{') &&
+            !fixed_array_type_followed_by(p->lex, '('))
+            return postfix(p, new_array_reference(p, VT_VOID, tok.line), start, false);
+        VType pointer = typed_pointer_tag(parse_type(p), 1, tok.line);
         VType target = array_pointer_target(pointer);
         if (kind(p) == '{') return postfix(p, new_array_reference(p, target, tok.line), start, false);
         expect(p, '(', "'(' after array pointer type");

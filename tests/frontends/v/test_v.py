@@ -3944,6 +3944,10 @@ fn main() {
     nested := NestedValues([1, 2])
     assert (nested as []NestedValues)[1] == NestedValues(2)
     assert Sequence{} == Sequence(0)
+    items := &[10, 20]
+    assert (Sequence(items) as []int)[1] == 20
+    fixed_items := &[10, 20]!
+    assert (*fixed_items)[0] == 10
     mut opts := Options{}
     types := inspect(mut opts)
     assert types['limit'] == 'int' && types['name'] == 'string'
