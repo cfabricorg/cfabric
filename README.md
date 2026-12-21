@@ -96,9 +96,9 @@ packaging/vendoring). Checked-in examples live in
 | :---: | :---: | :---: |
 | ![68000 Mandelbrot](docs/img/mandel_68k.png) | ![PDP-11 Mandelbrot](docs/img/mandel_pdp11.png) | ![Amstrad CPC Mandelbrot](docs/img/mandel_cpc.png) |
 
-| MSX2 (V9938, SCREEN 5) | MS-DOS VGA (320×200×256) |
-| :---: | :---: |
-| ![MSX2 Mandelbrot](docs/img/mandel_msx2.png) | ![MS-DOS VGA Mandelbrot](docs/img/mandel_dos32.png) |
+| MSX2 (V9938, SCREEN 5) | BBC Micro (Mode 5, Acorn DFS) | MS-DOS VGA (320×200×256) |
+| :---: | :---: | :---: |
+| ![MSX2 Mandelbrot](docs/img/mandel_msx2.png) | ![BBC Micro Mandelbrot](docs/img/mandel_bbc.png) | ![MS-DOS VGA Mandelbrot](docs/img/mandel_dos32.png) |
 
 ---
 
