@@ -381,6 +381,49 @@ static void pass_switch_tail_dup(IPCore *core) {
  * into an iterative accumulator loop (cuts fib calls by 50%, turns fact/sum
  * into 0-call loops!).
  * ============================================================================ */
+/* `slot = ext32(slot)`: entry normalization of a 32-bit parameter. */
+static bool is_param_normalization(const IPCore *core, uint32_t i) {
+    const Node *n = &g_cf.nodes[i];
+    if (n->op != OP_FFLOP_WR || n->imm < 0 || n->imm >= core->num_params ||
+        n->in0 == WIRE_NONE || n->in0 < core->start_node || n->in0 >= i) return false;
+    const Node *x = &g_cf.nodes[n->in0];
+    if ((x->op != OP_SXTW && x->op != OP_UXTW) || x->in0 == WIRE_NONE ||
+        x->in0 < core->start_node || x->in0 >= i) return false;
+    const Node *rd = &g_cf.nodes[x->in0];
+    return rd->op == OP_FFLOP_RD && rd->imm == n->imm;
+}
+
+/* A 32-bit result only defines its low half, and + * | ^ never move high bits
+ * down.  Drop the extension of a recursive result feeding the returned value
+ * so `f(n-1) + f(n-2)` has the same shape for int as for int64_t. */
+static void strip_tail_accum_extensions(const IPCore *core, uint32_t cid) {
+    if (core->ret_type.ptr_depth || core->ret_type.is_array ||
+        (core->ret_type.base != TY_I32 && core->ret_type.base != TY_U32)) return;
+    uint32_t start = core->start_node, end = core->end_node;
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if ((n->flags & FLAG_DEAD) || n->op != OP_RET || n->in0 == WIRE_NONE) continue;
+        uint16_t rv = n->in0;
+        if (rv >= start && rv < i && s_dsp_uses[rv] == 1 &&
+            (g_cf.nodes[rv].op == OP_SXTW || g_cf.nodes[rv].op == OP_UXTW)) rv = g_cf.nodes[rv].in0;
+        if (rv < start || rv >= i || s_dsp_uses[rv] != 1) continue;
+        Node *sum = &g_cf.nodes[rv];
+        if (sum->op != OP_ADD && sum->op != OP_MUL && sum->op != OP_OR && sum->op != OP_XOR) continue;
+        uint16_t *ins[2] = { &sum->in0, &sum->in1 };
+        for (int k = 0; k < 2; k++) {
+            uint16_t w = *ins[k];
+            if (w == WIRE_NONE || w < start || w >= rv || s_dsp_uses[w] != 1) continue;
+            Node *x = &g_cf.nodes[w];
+            if ((x->op != OP_SXTW && x->op != OP_UXTW) || x->in0 < start || x->in0 >= w ||
+                s_dsp_uses[x->in0] != 1) continue;
+            const Node *call = &g_cf.nodes[x->in0];
+            if (call->op != OP_CORE_CALL || (uint32_t)call->imm != cid) continue;
+            *ins[k] = x->in0;
+            x->flags |= FLAG_DEAD;
+        }
+    }
+}
+
 static bool pass_tail_accum_loop(uint32_t cid) {
     if (g_cf.cli_flags & CLI_VERILOG) return false;
     IPCore *core = &g_cf.cores[cid];
@@ -428,6 +471,7 @@ static bool pass_tail_accum_loop(uint32_t cid) {
         if (n->in1 != WIRE_NONE && n->in1 >= start && n->in1 < end) s_dsp_uses[n->in1]++;
         if (n->in2 != WIRE_NONE && n->in2 >= start && n->in2 < end) s_dsp_uses[n->in2]++;
     }
+    strip_tail_accum_extensions(core, cid);
 
     typedef struct {
         uint32_t ret_pos;
@@ -524,6 +568,8 @@ static bool pass_tail_accum_loop(uint32_t cid) {
                 if (op == OP_BR_CMP_IMM || op == OP_BR_CMP || op == OP_BRZ || op == OP_BRNZ ||
                     (is_fp_accum && op == OP_BR_FCMP)) {
                     br_p = i;
+                } else if (is_param_normalization(core, i)) {
+                    continue; /* idempotent, so the latch may repeat it */
                 } else if (op == OP_LABEL || op == OP_CORE_CALL || op == OP_EXTERN_CALL ||
                            op == OP_CALL_IND || op == OP_MEM_ST || op == OP_FFLOP_WR ||
                            op == OP_X87 ||
@@ -681,7 +727,8 @@ static bool pass_tail_accum_loop(uint32_t cid) {
                     if (i > ow_pos) {
                         uint16_t ins[3] = { n->in0, n->in1, n->in2 };
                         for (int k = 0; k < 3; k++) {
-                            if (ins[k] != WIRE_NONE && ins[k] > rot_rec_lbl_pos && ins[k] <= ow_pos) {
+                            if (ins[k] != WIRE_NONE && ins[k] > rot_rec_lbl_pos && ins[k] <= ow_pos &&
+                                g_cf.nodes[ins[k]].op != OP_FFLOP_RD && g_cf.nodes[ins[k]].op != OP_CONST) {
                                 indep = false;
                                 break;
                             }
@@ -697,6 +744,23 @@ static bool pass_tail_accum_loop(uint32_t cid) {
         uint16_t accum_rhs = WIRE_NONE;
 
         if (swap_calls) {
+            /* Part B may share slot reads and constants with Part A; no slot is
+             * written in between, so give it its own copies. */
+            for (uint32_t i = rot_rec_lbl_pos + 1; i < ow_pos; i++) {
+                const Node *sn = &g_cf.nodes[i];
+                if ((sn->flags & FLAG_DEAD) || (sn->op != OP_FFLOP_RD && sn->op != OP_CONST)) continue;
+                bool used_in_b = false;
+                for (uint32_t j = ow_pos + 1; j <= sites[0].call_pos && !used_in_b; j++) {
+                    const Node *bn = &g_cf.nodes[j];
+                    used_in_b = !(bn->flags & FLAG_DEAD) && (bn->in0 == i || bn->in1 == i || bn->in2 == i);
+                }
+                if (!used_in_b) continue;
+                if (out_cnt >= INLINE_BUF_CAP) return false;
+                Node cn = *sn;
+                cn.reg = REG_NONE;
+                s_caller_map[i] = (uint16_t)out_cnt;
+                rewrite_node(out_cnt++, cn, i);
+            }
             /* 3a. Emit Part B + Call B first: computes larger-step recursive call (e.g. fib(n-2)) */
             for (uint32_t i = ow_pos + 1; i <= sites[0].call_pos; i++) {
                 Node n = g_cf.nodes[i];

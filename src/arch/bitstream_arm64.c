@@ -1438,14 +1438,29 @@ static void emit_arm64_epilogue_restore(bool arm_merged) {
     if (s_win_va_home) a_add_imm(31, 31, 64);
 }
 
+/* Entry normalization `slot = ext32(slot)` seen by the shrink-wrapper, which
+ * repeats it on the incoming register: extension op and position, per param. */
+static uint8_t  s_sw_ext[8];
+static uint32_t s_sw_ext_pos[8];
+
 static bool sw_param_gp(const IPCore *core, uint16_t w, const uint8_t param_gp[8], uint8_t *out_gp) {
     uint32_t s = core->start_node, e = core->end_node;
     if (w == WIRE_NONE || w < s || w >= e) return false;
     const Node *n = &g_cf.nodes[w];
+    uint8_t ext = 0;
+    if (!(n->flags & FLAG_DEAD) && (n->op == OP_SXTW || n->op == OP_UXTW)) {
+        ext = n->op;
+        w = n->in0;
+        if (w == WIRE_NONE || w < s || w >= e) return false;
+        n = &g_cf.nodes[w];
+    }
     if ((n->flags & FLAG_DEAD) || n->op != OP_FFLOP_RD || n->imm < 0 || n->imm >= core->num_params)
         return false;
     uint8_t gp = param_gp[n->imm];
     if (gp >= 8u) return false;
+    /* The register holds the normalized value: a read of the raw one, or a
+     * different extension, is not available. */
+    if (ext ? s_sw_ext[n->imm] != ext : (s_sw_ext[n->imm] && w < s_sw_ext_pos[n->imm])) return false;
     *out_gp = gp;
     return true;
 }
@@ -1522,6 +1537,7 @@ static uint32_t try_emit_arm64_shrink_wrap(const IPCore *core, uint32_t *out_ski
             int_arg++;
         }
     }
+    memset(s_sw_ext, 0, sizeof(s_sw_ext));
 
     uint32_t start = core->start_node, end = core->end_node;
     int32_t  acc_slot = -1;
@@ -1539,6 +1555,19 @@ static uint32_t try_emit_arm64_shrink_wrap(const IPCore *core, uint32_t *out_ski
         if (op == OP_FFLOP_RD) {
             if (n->imm < 0) return UINT32_MAX;
             if (n->imm >= core->num_params && n->imm != acc_slot) return UINT32_MAX;
+            continue;
+        }
+        if (op == OP_SXTW || op == OP_UXTW) continue; /* checked where it is used */
+        if (op == OP_FFLOP_WR && n->imm >= 0 && n->imm < core->num_params) {
+            if (saw_label || acc_slot >= 0 || param_gp[n->imm] >= 8u || s_sw_ext[n->imm] ||
+                n->in0 == WIRE_NONE || n->in0 < start || n->in0 >= i) return UINT32_MAX;
+            const Node *x = &g_cf.nodes[n->in0];
+            if ((x->op != OP_SXTW && x->op != OP_UXTW) || x->in0 == WIRE_NONE ||
+                x->in0 < start || x->in0 >= i) return UINT32_MAX;
+            const Node *rd = &g_cf.nodes[x->in0];
+            if (rd->op != OP_FFLOP_RD || rd->imm != n->imm) return UINT32_MAX;
+            s_sw_ext[n->imm] = x->op;
+            s_sw_ext_pos[n->imm] = i;
             continue;
         }
         if (op == OP_FFLOP_WR) {
@@ -1605,6 +1634,13 @@ static uint32_t try_emit_arm64_shrink_wrap(const IPCore *core, uint32_t *out_ski
     if (!sw_resolve_ret_expr(core, ret_node->in0, param_gp, acc_slot, acc_init,
                              &ret_is_const, &ret_val, &ret_gp, &ret_ext)) {
         return UINT32_MAX;
+    }
+
+    /* Idempotent, so the slow path may repeat it after the prologue. */
+    for (uint8_t p = 0; p < core->num_params; p++) {
+        uint32_t gp = param_gp[p];
+        if (s_sw_ext[p] == OP_SXTW) emit32(0x93407C00u | (gp << 5) | gp);
+        else if (s_sw_ext[p] == OP_UXTW) emit32(0x2A0003E0u | (gp << 16) | gp);
     }
 
     uint32_t slow_lbl = cf_new_label(0);

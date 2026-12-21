@@ -54,6 +54,34 @@ def oracle(path, td, tag):
 def differential_cases():
     out = {}
 
+    # Accumulator recursion on 32-bit types: wraparound, garbage in the high
+    # half of incoming registers, both call orders and each folded operator.
+    out["int_accumulator_recursion"] = r"""
+        #include <stdio.h>
+        #include <stdint.h>
+        static int fib(int n) { if (n <= 1) return n; return fib(n - 1) + fib(n - 2); }
+        static int bif(int n) { if (n <= 1) return n; return bif(n - 2) + bif(n - 1); }
+        static unsigned ufib(unsigned n) { if (n < 2u) return n + 0xfffffff0u; return ufib(n - 1) + ufib(n - 2); }
+        static int fact(int n) { if (n <= 1) return 1; return n * fact(n - 1); }
+        static unsigned ufact(unsigned n) { if (n <= 1) return 1; return n * ufact(n - 1); }
+        static int bits(int n) { if (n <= 0) return -5; return (n << 27) ^ bits(n - 3); }
+        static unsigned ors(unsigned n, int k) { if (!n) return (unsigned)k; return (n << 20) | ors(n - 1, k); }
+        static unsigned down(unsigned n) { if (n > 0xfffffff0u) return 7u; return n + down(n - 1); }
+        static int pair(int a, int b) { if (a >= b) return a; return pair(a + 1, b) + pair(a + 2, b); }
+        static int64_t high;
+        int (*volatile call)(int) = fib;
+        int main(void) {
+            high = 0x500000014LL;
+            for (int i = -2; i < 24; i++)
+                printf("%d %d %u %d %u %d %u %u %d\n", fib(i), bif(i), i < 0 ? 0u : ufib((unsigned)i),
+                       i < 13 ? fact(i) : 0, i < 0 ? 0u : ufact((unsigned)i), bits(i),
+                       i < 0 ? 0u : ors((unsigned)i, i), i < 0 ? 0u : down((unsigned)i), pair(i, 20));
+            long long wide = (long long)ufib(20u) + fib((int)high) + call((int)high);
+            printf("%lld %lld\n", wide, (long long)bits(9));
+            return 0;
+        }
+    """
+
     # A masked blit counted with `!=` takes the SIMD path; widths, reversed
     # steps, overlap and an inexact constant `!=` bound must all stay exact.
     out["masked_blit_not_equal_bound"] = r"""
