@@ -164,6 +164,29 @@ typedef enum {
     CF_RT_CAP_STR_CONTAINS,/* byte-substring search */
     CF_RT_CAP_IC_GET,      /* monomorphic inline-cache lookup/resolve */
     CF_RT_CAP_IC_CLEAR,    /* invalidate an inline-cache entry */
+    CF_RT_CAP_EXC_CREATE,  /* create a reusable exception frame stack */
+    CF_RT_CAP_EXC_FREE,
+    CF_RT_CAP_EXC_SET_HOOKS,
+    CF_RT_CAP_EXC_PUSH,
+    CF_RT_CAP_EXC_POP,
+    CF_RT_CAP_EXC_THROW,
+    CF_RT_CAP_EXC_CURRENT_TAG,
+    CF_RT_CAP_EXC_CURRENT_PAYLOAD,
+    CF_RT_CAP_EXC_CLEAR,
+    CF_RT_CAP_VEC_CREATE,  /* create a reusable dynamic 64-bit value vector */
+    CF_RT_CAP_VEC_FREE,
+    CF_RT_CAP_VEC_LEN,
+    CF_RT_CAP_VEC_GET,
+    CF_RT_CAP_VEC_SET,
+    CF_RT_CAP_VEC_PUSH,
+    CF_RT_CAP_VEC_POP,
+    CF_RT_CAP_VEC_CLEAR,
+    CF_RT_CAP_VEC_REVERSE,
+    CF_RT_CAP_VEC_EXTEND,
+    CF_RT_CAP_VEC_SLICE,
+    CF_RT_CAP_INTERN_CREATE, /* create a reusable string interning table */
+    CF_RT_CAP_INTERN_FREE,
+    CF_RT_CAP_INTERN_GET,
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -204,7 +227,8 @@ bool cf_rt_cap_keep_call(CfRtCap cap);
 enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
        CF_RT_GROUP_GC = 3, CF_RT_GROUP_FIBER = 4, CF_RT_GROUP_MAP = 5,
        CF_RT_GROUP_STR = 6, CF_RT_GROUP_IC = 7, CF_RT_GROUP_WREN = 8,
-       CF_RT_GROUP_COUNT = 9 };
+       CF_RT_GROUP_EXC = 9, CF_RT_GROUP_VEC = 10, CF_RT_GROUP_INTERN = 11,
+       CF_RT_GROUP_COUNT = 12 };
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name
  * unless the runtime already owns the symbol (the TypeScript runtime's helpers

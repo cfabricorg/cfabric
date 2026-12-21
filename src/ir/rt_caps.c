@@ -156,6 +156,70 @@ static const char s_ic_core_unit[] =
 #include "ic_core_unit.inc"
 ;
 
+static const char s_exc_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
+    "typedef unsigned long size_t;\n"
+    "#endif\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void *calloc(size_t, size_t);\n"
+    "void *realloc(void *, size_t);\n"
+    "void free(void *);\n"
+    "void abort(void);\n";
+
+static const char s_exc_core_unit[] =
+#include "exc_core_unit.inc"
+;
+
+static const char s_vec_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
+    "typedef unsigned long size_t;\n"
+    "#endif\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void *calloc(size_t, size_t);\n"
+    "void *realloc(void *, size_t);\n"
+    "void free(void *);\n"
+    "void *memcpy(void *, const void *, size_t);\n"
+    "void abort(void);\n";
+
+static const char s_vec_core_unit[] =
+#include "vec_core_unit.inc"
+;
+
+static const char s_intern_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
+    "typedef unsigned long size_t;\n"
+    "#endif\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void *malloc(size_t);\n"
+    "void *calloc(size_t, size_t);\n"
+    "void free(void *);\n"
+    "void abort(void);\n";
+
+static const char s_intern_core_unit[] =
+#include "intern_core_unit.inc"
+;
+
 static const char s_wren_aux_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
@@ -2601,6 +2665,264 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_IC,
     },
+    [CF_RT_CAP_EXC_CREATE] = {
+        .name       = "cfrt_exc_create",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .nparams    = 0,
+        .summary    = "Exception stack: allocate frame stack (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_EXC,
+        .source     = s_exc_core_unit,
+    },
+    [CF_RT_CAP_EXC_FREE] = {
+        .name       = "cfrt_exc_free",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Exception stack: free frame stack (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_EXC,
+    },
+    [CF_RT_CAP_EXC_SET_HOOKS] = {
+        .name       = "cfrt_exc_set_hooks",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID, TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1, 1, 1 },
+        .nparams    = 4,
+        .summary    = "Exception stack: install unwind and GC-root restore hooks (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_EXC,
+    },
+    [CF_RT_CAP_EXC_PUSH] = {
+        .name       = "cfrt_exc_push",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 1, 0 },
+        .nparams    = 3,
+        .summary    = "Exception stack: push handler frame (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_EXC,
+    },
+    [CF_RT_CAP_EXC_POP] = {
+        .name       = "cfrt_exc_pop",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Exception stack: pop handler frame (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_EXC,
+    },
+    [CF_RT_CAP_EXC_THROW] = {
+        .name       = "cfrt_exc_throw",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_U64, TY_VOID },
+        .param_ptr  = { 1, 0, 1 },
+        .nparams    = 3,
+        .summary    = "Exception stack: unwind to top handler (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_EXC,
+    },
+    [CF_RT_CAP_EXC_CURRENT_TAG] = {
+        .name       = "cfrt_exc_current_tag",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Exception stack: current exception tag (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_EXC,
+    },
+    [CF_RT_CAP_EXC_CURRENT_PAYLOAD] = {
+        .name       = "cfrt_exc_current_payload",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Exception stack: current exception payload (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_EXC,
+    },
+    [CF_RT_CAP_EXC_CLEAR] = {
+        .name       = "cfrt_exc_clear",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Exception stack: clear current exception (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_EXC,
+    },
+    [CF_RT_CAP_VEC_CREATE] = {
+        .name       = "cfrt_vec_create",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_U64 },
+        .param_ptr  = { 0 },
+        .nparams    = 1,
+        .summary    = "Vector: allocate dynamic 64-bit value vector (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_VEC,
+        .source     = s_vec_core_unit,
+    },
+    [CF_RT_CAP_VEC_FREE] = {
+        .name       = "cfrt_vec_free",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Vector: free vector (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_VEC,
+    },
+    [CF_RT_CAP_VEC_LEN] = {
+        .name       = "cfrt_vec_len",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Vector: element count (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_VEC,
+    },
+    [CF_RT_CAP_VEC_GET] = {
+        .name       = "cfrt_vec_get",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "Vector: read element by index (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_VEC,
+    },
+    [CF_RT_CAP_VEC_SET] = {
+        .name       = "cfrt_vec_set",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_U64, TY_U64 },
+        .param_ptr  = { 1, 0, 0 },
+        .nparams    = 3,
+        .summary    = "Vector: write element by index (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_VEC,
+    },
+    [CF_RT_CAP_VEC_PUSH] = {
+        .name       = "cfrt_vec_push",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "Vector: append element (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_VEC,
+    },
+    [CF_RT_CAP_VEC_POP] = {
+        .name       = "cfrt_vec_pop",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Vector: pop last element (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_VEC,
+    },
+    [CF_RT_CAP_VEC_CLEAR] = {
+        .name       = "cfrt_vec_clear",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Vector: reset length to zero (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_VEC,
+    },
+    [CF_RT_CAP_VEC_REVERSE] = {
+        .name       = "cfrt_vec_reverse",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Vector: reverse elements in place (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_VEC,
+    },
+    [CF_RT_CAP_VEC_EXTEND] = {
+        .name       = "cfrt_vec_extend",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "Vector: append all elements of another vector (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_VEC,
+    },
+    [CF_RT_CAP_VEC_SLICE] = {
+        .name       = "cfrt_vec_slice",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_U64, TY_U64, TY_U64 },
+        .param_ptr  = { 1, 0, 0, 0 },
+        .nparams    = 4,
+        .summary    = "Vector: slice [start:stop:step] with negative indices (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_VEC,
+    },
+    [CF_RT_CAP_INTERN_CREATE] = {
+        .name       = "cfrt_intern_create",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .nparams    = 0,
+        .summary    = "String intern: allocate interning table (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_INTERN,
+        .source     = s_intern_core_unit,
+    },
+    [CF_RT_CAP_INTERN_FREE] = {
+        .name       = "cfrt_intern_free",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "String intern: free interning table (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_INTERN,
+    },
+    [CF_RT_CAP_INTERN_GET] = {
+        .name       = "cfrt_intern_get",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 1, 0 },
+        .nparams    = 3,
+        .summary    = "String intern: return canonical NUL-terminated string (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_INTERN,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -2615,6 +2937,9 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_STR] = s_utf8_core_prelude,
     [CF_RT_GROUP_IC] = s_ic_core_prelude,
     [CF_RT_GROUP_WREN] = s_wren_aux_core_prelude,
+    [CF_RT_GROUP_EXC] = s_exc_core_prelude,
+    [CF_RT_GROUP_VEC] = s_vec_core_prelude,
+    [CF_RT_GROUP_INTERN] = s_intern_core_prelude,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {
