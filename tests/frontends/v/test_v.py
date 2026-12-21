@@ -2239,6 +2239,35 @@ fn main() {
 
 
 def test_sum_types():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Wide {
+    pad string
+mut:
+    value int
+}
+struct Small {
+mut:
+    value int
+}
+type Mixed = Small | Wide | bool
+fn bump(mut item Mixed) int {
+    match mut item {
+        Small, Wide { item.value += 1 }
+        bool { return 0 }
+    }
+    return match item {
+        Small, Wide { item.value }
+        bool { 0 }
+    }
+}
+fn main() {
+    mut first := Mixed(Small{1})
+    mut second := Mixed(Wide{'pad', 3})
+    assert bump(mut first) == 2
+    assert bump(mut second) == 4
+    assert (second as Wide).pad == 'pad'
+}
+""")
     cases = (
         ("type Choice[T] = T | string\nfn main() { _ := Choice[int](false) }",
          "'bool' is not a variant of 'Choice[int]'"),

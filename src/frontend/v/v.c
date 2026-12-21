@@ -12461,7 +12461,10 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
     bool terminates = true;
     expect(p, '{', "'{' in match");
     while (kind(p) && kind(p) != '}' && kind(p) != V_ELSE) {
-        uint32_t body = label(p), next = label(p);
+        uint32_t next = label(p), bodies[V_MAX_SUM_VARIANTS];
+        int variants[V_MAX_SUM_VARIANTS];
+        bool specialize = sum && local.kind;
+        bodies[0] = label(p);
         unsigned count = 0;
         int variant = 0;
         VType type;
@@ -12480,31 +12483,41 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
                 variant = interface_tag(type);
             }
             VValue matches = compare(p, CC_EQ, tag, constant(p, VT_INT, variant));
-            branch(p, OP_BRNZ, matches.wire, body);
+            if (specialize) {
+                variants[count] = variant;
+                if (count) bodies[count] = label(p);
+            }
+            branch(p, OP_BRNZ, matches.wire, bodies[specialize ? count : 0]);
             count++;
         } while (take(p, ',') && kind(p) != '{');
         jump(p, next);
-        mark(p, body);
-        int locals = p->local;
-        uint32_t previous = p->narrowing;
-        if (sum && local.kind && count == 1 && mutable) {
-            bind_mutable_variant(p, local, subject, &sum->fields[variant], local.line);
-        } else if (sum && local.kind && count == 1) {
-            VValue value = load_field(p, subject, &sum->fields[variant]);
-            uint16_t slot = typed_slot(p, value.type);
-            p->locals[slot] = (VLocal){.name = local.text, .previous = locals, .type = value.type};
-            p->local = slot;
-            if (underlying(value.type) == VT_STRING) init_string_local(p, slot, value);
-            else write_slot(p, slot, value);
-        } else if (!sum && count == 1) {
-            uint32_t fact = save_narrowing((VNarrowing){.address = subject.wire, .target = type}, line(p));
-            p->narrowing = join_narrowing(fact, previous, line(p));
+        /* Each sum variant can place a shared field at a different offset. */
+        VLexer arm = p->lex;
+        for (unsigned i = 0; i < (specialize ? count : 1); i++) {
+            p->lex = arm;
+            mark(p, bodies[i]);
+            if (specialize) variant = variants[i];
+            int locals = p->local;
+            uint32_t previous = p->narrowing;
+            if (specialize && mutable) {
+                bind_mutable_variant(p, local, subject, &sum->fields[variant], local.line);
+            } else if (specialize) {
+                VValue value = load_field(p, subject, &sum->fields[variant]);
+                uint16_t slot = typed_slot(p, value.type);
+                p->locals[slot] = (VLocal){.name = local.text, .previous = locals, .type = value.type};
+                p->local = slot;
+                if (underlying(value.type) == VT_STRING) init_string_local(p, slot, value);
+                else write_slot(p, slot, value);
+            } else if (!sum && count == 1) {
+                uint32_t fact = save_narrowing((VNarrowing){.address = subject.wire, .target = type}, line(p));
+                p->narrowing = join_narrowing(fact, previous, line(p));
+            }
+            bool arm_terminates = block(p, join);
+            p->local = locals;
+            p->narrowing = previous;
+            terminates &= arm_terminates;
+            if (!arm_terminates) jump(p, end);
         }
-        bool arm_terminates = block(p, join);
-        p->local = locals;
-        p->narrowing = previous;
-        terminates &= arm_terminates;
-        if (!arm_terminates) jump(p, end);
         mark(p, next);
     }
     if (take(p, V_ELSE)) {
