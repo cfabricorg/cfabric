@@ -529,25 +529,7 @@ int64_t cf_now_ns(void) {
  * and the calling thread participates as a worker to save one spawn.
  * ============================================================================ */
 #define CF_PAR_MAX_THREADS  64
-#define CF_PAR_MIN_PER_THR  16   /* below this, run the region inline */
-
-static pthread_t      s_par_tids[CF_PAR_MAX_THREADS];
-static pthread_mutex_t s_par_lock = PTHREAD_MUTEX_INITIALIZER;      /* region owner */
-static pthread_mutex_t s_par_next_lock = PTHREAD_MUTEX_INITIALIZER; /* chunk ticket */
-
-static struct {
-    cf_par_fn fn;
-    int64_t   nchunks;
-    void     *ctx;
-} s_par_job;
-
-/* The ticket counter and the nesting state used to be `atomic_int` and
- * `_Thread_local`.  Both are C11, and a mutex is all this needs: the counter is a
- * single int incremented between chunks (never held across user code), and the
- * nesting check is already answered by s_par_lock -- a thread that is inside a
- * region either owns the lock or watches someone else own it, so its trylock
- * fails either way and the nested region runs inline. */
-static int s_par_next;
+bool cf_par_trace;
 static int s_par_cap;     /* 0 = use all online CPUs */
 
 void cf_set_par_threads(int n) { s_par_cap = (n > 0) ? n : 0; }
@@ -562,57 +544,9 @@ int cf_hw_threads(void) {
     return s_cached;
 }
 
-static int cf_par_take_chunk(void) {
-    pthread_mutex_lock(&s_par_next_lock);
-    int c = s_par_next++;
-    pthread_mutex_unlock(&s_par_next_lock);
-    return c;
-}
-
-static void *cf_par_worker(void *arg) {
-    (void)arg;
-    for (;;) {
-        int c = cf_par_take_chunk();
-        if ((int64_t)c >= s_par_job.nchunks) break;
-        s_par_job.fn((int64_t)c, s_par_job.nchunks, s_par_job.ctx);
-    }
-    return NULL;
-}
-
-void cf_run_parallel(cf_par_fn fn, int nchunks, void *ctx, int64_t trips) {
-    if (!fn || nchunks <= 0) return;
-
-    /* Too little work to pay for a spawn: run inline. */
-    int hw = cf_hw_threads();
-    int nt  = (int)(trips / CF_PAR_MIN_PER_THR);
-    if (nt > nchunks) nt = nchunks;
-    if (nt > hw)      nt = hw;
-    if (nt <= 1) {
-        for (int c = 0; c < nchunks; c++) fn((int64_t)c, (int64_t)nchunks, ctx);
-        return;
-    }
-    /* A region is already running -- this thread is inside it (owner), or
-     * another host thread is (nested region from a caller).  Degrade to inline
-     * rather than deadlock or spawn a second wave. */
-    if (pthread_mutex_trylock(&s_par_lock) != 0) {
-        for (int c = 0; c < nchunks; c++) fn((int64_t)c, (int64_t)nchunks, ctx);
-        return;
-    }
-
-    s_par_job.fn      = fn;
-    s_par_job.nchunks = nchunks;
-    s_par_job.ctx     = ctx;
-    s_par_next        = 0;   /* no worker from the previous region is alive */
-
-    int spawned = 0;
-    for (int i = 0; i < nt - 1; i++) {
-        if (pthread_create(&s_par_tids[spawned], NULL, cf_par_worker, NULL) == 0) spawned++;
-    }
-    cf_par_worker(NULL);                     /* the calling thread works too */
-    for (int i = 0; i < spawned; i++) pthread_join(s_par_tids[i], NULL);
-
-    pthread_mutex_unlock(&s_par_lock);
-}
+#define CF_PAR_SOURCE(...) __VA_ARGS__
+#include "parallel_dispatch.inc"
+#undef CF_PAR_SOURCE
 
 void cf_diagnostic_begin(CfDiagnosticStage stage, const char *path) {
     cf_link_result->stage = stage;

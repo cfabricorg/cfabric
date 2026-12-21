@@ -51,7 +51,9 @@ def test_alias_dispatch():
         check(f'array alias checks at {jobs} threads',
               result.returncode == 0 and result.stdout == expected and
               result.stderr.count('runtime alias check') == 4 and
-              'stride=-4' in result.stderr, result.stderr[:400])
+              'stride=-4' in result.stderr and
+              result.stderr.count('[dispatch] chunks=1 ') == 7 and
+              result.stderr.count('[dispatch] chunks=32 ') == 4, result.stderr[:400])
 
     # Inspect the actual dispatch argument independently of timing. A
     # fallback that always picked one chunk would also pass the output test.

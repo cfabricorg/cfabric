@@ -1771,6 +1771,7 @@ static inline bool cf_par_addr_shared(uint16_t w, uint32_t depth) {
 /* --- Fork-Join Parallel Loop Runtime (runtime.c) --- */
 typedef void (*cf_par_fn)(int64_t chunk, int64_t nchunks, void *ctx);
 void     cf_run_parallel(cf_par_fn fn, int nchunks, void *ctx, int64_t trips);
+extern bool cf_par_trace;
 void     cf_set_par_threads(int n);
 int      cf_hw_threads(void);
 

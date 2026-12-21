@@ -291,7 +291,7 @@ static void print_usage(void) {
         "  --jobs[=N]             Compile TUs concurrently for hosted links and --link\n"
         "  --gc-functions        Discard unreachable functions from generated programs\n"
         "  --keep-function=NAME  Keep a function and its dependencies with --gc-functions\n"
-        "  --explain-parallel    Enable parallelism and explain C loop decisions on stderr\n"
+        "  --explain-parallel    Explain C loops and report runtime worker counts\n"
         "  --parallel[=N]         Split eligible loops across N threads (default: all CPUs)\n"
         "  --par-unroll[=N]       Force spatial unroll (N lanes, no threads; testing)\n"
         "  --verilog              Emit Verilator-clean Verilog-2001 RTL\n"
@@ -941,56 +941,15 @@ static int write_par_runtime_c(const char *path, int max_threads) {
         return 1;
     }
     fprintf(f,
-        "#include <stdint.h>\n"
-        "#include <stdlib.h>\n"
-        "#include <unistd.h>\n"
-        "#include <pthread.h>\n"
+        "#include <stdint.h>\n#include <stdio.h>\n#include <pthread.h>\n"
         "typedef void (*cf_par_fn)(int64_t, int64_t, void *);\n"
-        "static pthread_mutex_t s_par_lock = PTHREAD_MUTEX_INITIALIZER;\n"
-        "static pthread_mutex_t s_par_next_lock = PTHREAD_MUTEX_INITIALIZER;\n"
-        "static struct { cf_par_fn fn; int64_t nchunks; void *ctx; } s_par_job;\n"
-        "static int s_par_next;\n"
-        "static int cf_par_threads(void) {\n"
-        "    int cap = %d;\n"
-        "    if (cap <= 0) {\n"
-        "        long n = sysconf(_SC_NPROCESSORS_ONLN);\n"
-        "        cap = (n > 0) ? (int)n : 4;\n"
-        "    }\n"
-        "    if (cap > 64) cap = 64;\n"
-        "    return cap;\n"
-        "}\n"
-        "static void *cf_par_worker(void *arg) {\n"
-        "    (void)arg;\n"
-        "    for (;;) {\n"
-        "        pthread_mutex_lock(&s_par_next_lock);\n"
-        "        int c = s_par_next++;\n"
-        "        pthread_mutex_unlock(&s_par_next_lock);\n"
-        "        if ((int64_t)c >= s_par_job.nchunks) break;\n"
-        "        s_par_job.fn((int64_t)c, s_par_job.nchunks, s_par_job.ctx);\n"
-        "    }\n"
-        "    return NULL;\n"
-        "}\n"
-        "void cf_run_parallel(cf_par_fn fn, int nchunks, void *ctx, int64_t trips) {\n"
-        "    if (!fn || nchunks <= 0) return;\n"
-        "    int hw = cf_par_threads();\n"
-        "    int nt = (int)(trips / 16);\n"
-        "    if (nt > nchunks) nt = nchunks;\n"
-        "    if (nt > hw) nt = hw;\n"
-        "    if (nt <= 1 || pthread_mutex_trylock(&s_par_lock) != 0) {\n"
-        "        for (int c = 0; c < nchunks; c++) fn((int64_t)c, (int64_t)nchunks, ctx);\n"
-        "        return;\n"
-        "    }\n"
-        "    pthread_t tids[64];\n"
-        "    s_par_job.fn = fn; s_par_job.nchunks = nchunks; s_par_job.ctx = ctx;\n"
-        "    s_par_next = 0;\n"
-        "    int spawned = 0;\n"
-        "    for (int i = 0; i < nt - 1; i++) {\n"
-        "        if (pthread_create(&tids[spawned], NULL, cf_par_worker, NULL) == 0) spawned++;\n"
-        "    }\n"
-        "    cf_par_worker(NULL);\n"
-        "    for (int i = 0; i < spawned; i++) pthread_join(tids[i], NULL);\n"
-        "    pthread_mutex_unlock(&s_par_lock);\n"
-        "}\n", max_threads);
+        "static int cf_hw_threads(void) { return %d; }\n"
+        "static const int cf_par_trace = %d;\n", max_threads, g_cf.explain_parallel);
+#define CF_PAR_SOURCE(...) #__VA_ARGS__
+    fputs(
+#include "parallel_dispatch.inc"
+        "\n", f);
+#undef CF_PAR_SOURCE
     int err = ferror(f);
     if (fclose(f) != 0 || err) {
         fprintf(stderr, "cfabric: cannot write parallel runtime helper '%s'\n", path);
@@ -3838,6 +3797,7 @@ int main(int argc, char **argv) {
             break;
         }
     }
+    cf_par_trace = g_cf.explain_parallel;
     cf_set_par_threads(g_cf.par_threads);
 
     bool batched_object = g_cf.object_ir_batched;
