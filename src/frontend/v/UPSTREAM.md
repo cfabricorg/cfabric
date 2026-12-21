@@ -1,6 +1,6 @@
 # Reference V compatibility notes
 
-## Error payloads and numeric aliases on V `ddfe518035`
+## Mutable options, error payloads and numeric aliases on V `ddfe518035`
 
 I built V 0.5.3 from the same checkout as the tests on macOS ARM64.
 Save each example as `main.v` and run it with each compiler.
@@ -9,6 +9,27 @@ Save each example as `main.v` and run it with each compiler.
 v -gc none -cc clang run main.v
 v -gc none -b arm64 run main.v
 cfabric main.v
+```
+
+### ARM64 crashes when appending through a mutable option guard
+
+Clang and CFabric print `[1, 2, 4]`. With `v -gc none -b arm64 -o probe main.v`,
+compilation succeeds, but running `./probe` exits with status 139 before
+printing anything. This reduces the first case in
+`vlib/v/tests/options/option_mut_param_guard_binding_test.v`.
+
+```v
+fn push(mut a ?[]int) {
+	if mut xs := a {
+		xs << 4
+	}
+}
+
+fn main() {
+	mut opt := ?[]int([1, 2])
+	push(mut opt)
+	println(opt or { []int{} })
+}
 ```
 
 ### ARM64 treats a stored IError payload as a failure
