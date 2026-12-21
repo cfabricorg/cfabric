@@ -220,6 +220,27 @@ static const char s_intern_core_unit[] =
 #include "intern_core_unit.inc"
 ;
 
+static const char s_obj_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
+    "typedef unsigned long size_t;\n"
+    "#endif\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void *malloc(size_t);\n"
+    "void *calloc(size_t, size_t);\n"
+    "void free(void *);\n"
+    "void abort(void);\n";
+
+static const char s_obj_core_unit[] =
+#include "obj_core_unit.inc"
+;
+
 static const char s_wren_aux_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
@@ -2923,6 +2944,191 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_INTERN,
     },
+    [CF_RT_CAP_CELL_NEW] = {
+        .name       = "cfrt_cell_new",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_U64 },
+        .param_ptr  = { 0 },
+        .nparams    = 1,
+        .summary    = "Object/closure: allocate mutable captured cell (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+        .source     = s_obj_core_unit,
+    },
+    [CF_RT_CAP_CELL_GET] = {
+        .name       = "cfrt_cell_get",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Object/closure: read cell value (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_CELL_SET] = {
+        .name       = "cfrt_cell_set",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "Object/closure: write cell value (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_CLOSURE_NEW] = {
+        .name       = "cfrt_closure_new",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "Object/closure: allocate closure record (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_CLOSURE_SET_CELL] = {
+        .name       = "cfrt_closure_set_cell",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_U64, TY_VOID },
+        .param_ptr  = { 1, 0, 1 },
+        .nparams    = 3,
+        .summary    = "Object/closure: store captured cell slot (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_CLOSURE_GET_CELL] = {
+        .name       = "cfrt_closure_get_cell",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "Object/closure: load captured cell slot (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_CLOSURE_FN] = {
+        .name       = "cfrt_closure_fn",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Object/closure: read function pointer (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_CLASS_NEW] = {
+        .name       = "cfrt_class_new",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "Object/class: allocate class descriptor (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_CLASS_SET_ATTR] = {
+        .name       = "cfrt_class_set_attr",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 1, 0 },
+        .nparams    = 3,
+        .summary    = "Object/class: define class attribute or method (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_CLASS_GET_ATTR] = {
+        .name       = "cfrt_class_get_attr",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "Object/class: lookup attribute along base chain (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_CLASS_BASE] = {
+        .name       = "cfrt_class_base",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Object/class: return base class pointer (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_OBJ_NEW] = {
+        .name       = "cfrt_obj_new",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Object: allocate instance of class (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_OBJ_CLASS] = {
+        .name       = "cfrt_obj_class",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Object: return instance class pointer (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_OBJ_ISINSTANCE] = {
+        .name       = "cfrt_obj_isinstance",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "Object: check class or base-class membership (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_OBJ_SET_ATTR] = {
+        .name       = "cfrt_obj_set_attr",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 1, 0 },
+        .nparams    = 3,
+        .summary    = "Object: set instance attribute (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_OBJ_GET_ATTR] = {
+        .name       = "cfrt_obj_get_attr",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "Object: get instance or inherited class attribute (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_OBJ,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -2940,6 +3146,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_EXC] = s_exc_core_prelude,
     [CF_RT_GROUP_VEC] = s_vec_core_prelude,
     [CF_RT_GROUP_INTERN] = s_intern_core_prelude,
+    [CF_RT_GROUP_OBJ] = s_obj_core_prelude,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

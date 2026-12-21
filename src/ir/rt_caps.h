@@ -187,6 +187,22 @@ typedef enum {
     CF_RT_CAP_INTERN_CREATE, /* create a reusable string interning table */
     CF_RT_CAP_INTERN_FREE,
     CF_RT_CAP_INTERN_GET,
+    CF_RT_CAP_CELL_NEW,      /* reusable closure cell box */
+    CF_RT_CAP_CELL_GET,
+    CF_RT_CAP_CELL_SET,
+    CF_RT_CAP_CLOSURE_NEW,   /* reusable closure (fn + cells) */
+    CF_RT_CAP_CLOSURE_SET_CELL,
+    CF_RT_CAP_CLOSURE_GET_CELL,
+    CF_RT_CAP_CLOSURE_FN,
+    CF_RT_CAP_CLASS_NEW,     /* reusable class descriptor with single inheritance */
+    CF_RT_CAP_CLASS_SET_ATTR,
+    CF_RT_CAP_CLASS_GET_ATTR,
+    CF_RT_CAP_CLASS_BASE,
+    CF_RT_CAP_OBJ_NEW,       /* reusable object instance */
+    CF_RT_CAP_OBJ_CLASS,
+    CF_RT_CAP_OBJ_ISINSTANCE,
+    CF_RT_CAP_OBJ_SET_ATTR,
+    CF_RT_CAP_OBJ_GET_ATTR,
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -228,7 +244,8 @@ enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
        CF_RT_GROUP_GC = 3, CF_RT_GROUP_FIBER = 4, CF_RT_GROUP_MAP = 5,
        CF_RT_GROUP_STR = 6, CF_RT_GROUP_IC = 7, CF_RT_GROUP_WREN = 8,
        CF_RT_GROUP_EXC = 9, CF_RT_GROUP_VEC = 10, CF_RT_GROUP_INTERN = 11,
-       CF_RT_GROUP_COUNT = 12 };
+       CF_RT_GROUP_OBJ = 12,
+       CF_RT_GROUP_COUNT = 13 };
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name
  * unless the runtime already owns the symbol (the TypeScript runtime's helpers
