@@ -3138,6 +3138,7 @@ static VStaticValue parse_define_value(VParser *p, int at);
 static VStaticValue integer_bits(VType type, uint64_t bits);
 static VStaticValue cast_static_value(VStaticValue value, VType type, int at);
 static VStaticValue fold_float(VStaticValue left, VStaticValue right, VToken op);
+static VStaticValue fold_integer(VStaticValue left, VStaticValue right, VToken op);
 static void resolve_alias_type(VParser *p, VType type);
 static uint16_t register_function_literal(VParser *p, int at, VType expected);
 static VValue function_reference(VParser *p, int id, VToken name);
@@ -9995,6 +9996,16 @@ static VValue expression(VParser *p, int min_prec) {
                 }
             }
             bool shift = tok.kind == V_SHL || tok.kind == V_SHR || tok.kind == V_USHR;
+            if (lhs.untyped_integer && rhs.untyped_integer && lhs.type == VT_INT && rhs.type == VT_INT &&
+                !shift && g_cf.nodes[lhs.wire].op == OP_CONST && g_cf.nodes[rhs.wire].op == OP_CONST) {
+                VStaticValue a = {.type = VT_INT, .value.integer = g_cf.consts[g_cf.nodes[lhs.wire].imm]};
+                VStaticValue b = {.type = VT_INT, .value.integer = g_cf.consts[g_cf.nodes[rhs.wire].imm]};
+                if (b.value.integer || (tok.kind != '/' && tok.kind != '%')) {
+                    lhs = constant(p, VT_INT, fold_integer(a, b, tok).value.integer);
+                    lhs.untyped_integer = true;
+                    continue;
+                }
+            }
             VType type = lhs.type == array_flags_type || (shift && integer_width(lhs.type))
                 ? lhs.type : numeric_width(lhs, rhs);
             if (translated_file(p) && narrow_integer(type)) type = VT_INT;

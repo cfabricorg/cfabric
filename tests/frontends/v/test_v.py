@@ -1365,6 +1365,7 @@ const sign = i64(-1) >> 63
 const select_state_scanning = u32(4_294_967_295)
 const int_bits = int(sizeof(int)) * 8
 const upper_score = max_i64
+fn accept_word(value u32) u32 { return value }
 const unsigned_limit = max_u64 - 1
 
 struct TileNeighbor {
@@ -1379,6 +1380,7 @@ fn wrap_add(left u64, right u64) u64 {
 
 fn main() {
     assert i8(-2) < u16(1)
+    assert accept_word(72 + 80 * 2) == 232
     assert int(-1) != u32(0xffffffff)
     assert i64(-2) < u64(0xfffffffffffffffe)
     assert duration_parse_limit > u64(9_223_372_036_854_775_807)
