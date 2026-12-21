@@ -694,9 +694,12 @@ static void z80_emit_core(IPCore *core) {
         }
         case OP_EXTERN_CALL: {
             if (s_argc == 2) {
-                /* outp(port, val): LD C, port; LD A, val; OUT (C), A (0xED 0x79) */
+                /* outp(port, val): LD BC, port; LD A, val; OUT (C), A (0xED 0x79)
+                 * The full 16-bit port matters on machines that decode A15..A8
+                 * (the CPC Gate Array is selected by A15=0, A14=1 at &7Fxx). */
                 z80_load_slot_hl((uint16_t)(core->num_extra_flops + g_cf.nodes[s_args[0].wire].next));
                 z80_ld_r_r(&s_b, Z80_R_C, Z80_R_L);
+                z80_ld_r_r(&s_b, Z80_R_B, Z80_R_H);
                 z80_load_slot_hl((uint16_t)(core->num_extra_flops + g_cf.nodes[s_args[1].wire].next));
                 z80_ld_r_r(&s_b, Z80_R_A, Z80_R_L);
                 z80_emit8(&s_b, 0xedu);

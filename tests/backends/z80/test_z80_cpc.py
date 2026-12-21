@@ -145,15 +145,19 @@ def main():
         payload_path = os.path.join(td, "payload.bin")
         open(payload_path, "wb").write(payload)
 
+        def run_cpc(args):
+            lines = subprocess.check_output(args).decode().splitlines()
+            assert lines[-1] == "HL=0", lines
+            assert lines[-2] == "GA=89 INKS=20,11,12,10,20", lines
+            return lines
+
         vram_dsk = os.path.join(td, "vram_dsk.bin")
-        out = subprocess.check_output([runner, "--cpc", payload_path, vram_dsk])
-        assert out.strip() == b"HL=0", out
+        run_cpc([runner, "--cpc", payload_path, vram_dsk])
         reference(open(vram_dsk, "rb").read())
         print("test_z80_cpc [dsk]: 320x200 Mode 1 frame buffer matches reference (PASS)")
 
         vram_sna = os.path.join(td, "vram_sna.bin")
-        out = subprocess.check_output([runner, "--cpc-sna", sna, vram_sna])
-        assert out.strip() == b"HL=0", out
+        run_cpc([runner, "--cpc-sna", sna, vram_sna])
         assert open(vram_dsk, "rb").read() == open(vram_sna, "rb").read()
         print("test_z80_cpc [sna]: renders the same frame buffer as the DSK (PASS)")
 

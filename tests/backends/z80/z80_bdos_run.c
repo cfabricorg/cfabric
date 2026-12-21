@@ -56,8 +56,16 @@ static int cc_ok(uint8_t cc) {
 
 static uint8_t vram[16384], vdp_regs[8], vdp_latch, vdp_flip;
 static uint16_t vdp_addr;
+static uint8_t cpc_pen, cpc_inks[17], cpc_mode;
 
-static void vdp_out(uint8_t port, uint8_t val) {
+static void vdp_out(uint16_t port, uint8_t val) {
+    /* Amstrad CPC Gate Array: selected when A15=0 and A14=1 (&7Fxx). */
+    if ((port & 0xC000u) == 0x4000u) {
+        if ((val & 0xC0u) == 0x00u) cpc_pen = (val & 0x10u) ? 16u : (val & 0x0Fu);
+        else if ((val & 0xC0u) == 0x40u) cpc_inks[cpc_pen] = val & 0x1Fu;
+        else if ((val & 0xC0u) == 0x80u) cpc_mode = val;
+        return;
+    }
     if (port == 0x99) {
         if (!vdp_flip) { vdp_latch = val; vdp_flip = 1; }
         else {
@@ -196,7 +204,7 @@ int main(int argc, char **argv) {
         if (op == 0xF3) continue; /* DI */
         if (op == 0xED) {
             uint8_t ed = mem[PC++];
-            if (ed == 0x79) { vdp_out(C, A); continue; }
+            if (ed == 0x79) { vdp_out(BC(), A); continue; }
             if ((ed & 0xCF) == 0x42 || (ed & 0xCF) == 0x4A) {
                 uint8_t rp = (ed >> 4) & 3;
                 uint32_t rhs = (rp == 0) ? BC() : (rp == 1) ? DE() : (rp == 2) ? HL() : SP;
@@ -231,6 +239,10 @@ int main(int argc, char **argv) {
     if ((is_cpc || is_cpc_sna) && argc >= 4) {
         FILE *vf = fopen(argv[3], "wb");
         if (vf) { fwrite(mem + 0xC000, 1, 0x4000, vf); fclose(vf); }
+    }
+    if (is_cpc || is_cpc_sna) {
+        printf("GA=%02X INKS=%u,%u,%u,%u,%u\n", cpc_mode,
+               cpc_inks[0], cpc_inks[1], cpc_inks[2], cpc_inks[3], cpc_inks[16]);
     }
     printf("HL=%u\n", (unsigned)HL());
     return 0;
