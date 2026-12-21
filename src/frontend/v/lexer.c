@@ -341,6 +341,20 @@ static uint32_t store_string_bytes(CfStr text, int line, bool c_string, uint32_t
         if (ch == '\\') {
             if (s == end) cf_die(line, "V: incomplete string escape");
             switch (ch = *s++) {
+            case 'a': ch = '\a'; break;
+            case 'b': ch = '\b'; break;
+            case 'f': ch = '\f'; break;
+            case 'v': ch = '\v'; break;
+            case '0': case '1': case '2': case '3':
+            case '4': case '5': case '6': case '7':
+                if (end - s >= 2 && s[0] >= '0' && s[0] <= '7' && s[1] >= '0' && s[1] <= '7') {
+                    s--;
+                    unsigned byte = escape_digits(&s, end, 3, 8, line, "octal string");
+                    if (byte > 255) cf_die(line, "V: string byte escape is out of range");
+                    ch = (char)byte;
+                } else if (ch == '0') ch = '\0';
+                else *out++ = '\\';
+                break;
             case 'n': ch = '\n'; break;
             case 'r': ch = '\r'; break;
             case 't': ch = '\t'; break;

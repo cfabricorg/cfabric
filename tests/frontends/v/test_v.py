@@ -294,6 +294,9 @@ second')
     run(CFABRIC, "--lang=v", "-e", r"""
 fn main() {
     assert `'` == 39 && `"` == 34 && `\t` == 9
+    assert '\a\b\f\v\044' == '\x07\x08\x0c\x0b$'
+    assert '\44x' == r'\44x'
+    assert '\0x'.len == 2
     assert `🚀` == `\U0001f680` && `★` == `\u2605`
     assert `★` == `\xe2\x98\x85` && `★` == `\342\230\205`
 }
