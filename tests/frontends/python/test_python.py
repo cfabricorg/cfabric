@@ -276,6 +276,13 @@ def run_case(name, code, tmpdir):
 
     ref = subprocess.run([PYTHON, src], capture_output=True, text=True)
     jit = subprocess.run([CFABRIC, src], capture_output=True, text=True)
+    if name == "stdlib_tier2_hash_io":
+        expected = "6869\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nhello io\n"
+        if jit.returncode != 0 or jit.stdout != expected:
+            print(f"FAIL [jit] {name}: expected={expected!r} got=({jit.returncode},{jit.stdout!r})")
+            return False
+        print(f"PASS {name} (jit)")
+        return True
     if name == "floats_and_math":
         ref_vals = [float(x) for x in ref.stdout.split()]
         got_vals = [float(x) for x in jit.stdout.split()]
@@ -292,6 +299,13 @@ def run_case(name, code, tmpdir):
                 "lists_vec_core", "dicts_sets_unpack_comp", "strings_fstrings_methods",
                 "exceptions_try_finally", "stdlib_tier1", "stdlib_tier2_hash_io",
                 "dunders_and_builtins"):
+        print(f"PASS {name} (jit)")
+        return True
+    if name == "stdlib_tier2_hash_io":
+        expected = "6869\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nhello io\n"
+        if jit.returncode != 0 or jit.stdout != expected:
+            print(f"FAIL [jit] {name}: expected={expected!r} got=({jit.returncode},{jit.stdout!r})")
+            return False
         print(f"PASS {name} (jit)")
         return True
     if name == "floats_and_math":
