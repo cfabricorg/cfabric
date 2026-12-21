@@ -139,9 +139,12 @@ next to it.
 
 The C frontend filters candidates while parsing a counted loop, then checks
 the outlined body in the netlist before optimization. The counter must be
-local to the loop. The frontend recognizes signed 32-bit inclusive bounds,
+local to the loop. The frontend recognizes signed 32-bit and 64-bit inclusive bounds,
 invariant starting values, reversed comparisons and constant steps in
 either direction. A `!=` exit needs a proven reachable endpoint.
+Array proofs currently require a signed 32-bit counter. For 64-bit scalar
+loops the dispatcher uses a single chunk near the signed limit to prevent
+overflow from an inactive lane or a cyclic step.
 The compiler binds the caller's guard constants and endpoint order after
 checking the worker. Only rejected outlines require another lowering pass.
 If a proof fails on replay, a final pass keeps all sites serial.
@@ -189,13 +192,12 @@ fresh, unpublished allocation. The sudoku helper that writes through a
 pointer to global `CAND` fails the private argument check. These facts live
 in temporary tables and leave the 16-byte node layout unchanged.
 
-**R3 — Reductions.** `sum += expr`, `sum ^= expr` or `sum |= expr` on a local
-declared **outside** the loop becomes a per-chunk partial folded after the join
-in **chunk-index order**. Integer addition, xor and or are exactly associative,
-so the result is bit-identical to the serial loop; *floating-point* accumulators
-are therefore **rejected** — reordering FP addition changes the rounding, and
-that is not an optimization. `*=`, `&=`, `-=` are rejected too (no neutral
-element, or non-commutative).
+**R3 — Reductions.** Independent integer accumulators may use `+=`, `^=`
+or `|=`. Standalone prefix and postfix `++` and `--` count as additive
+updates. Each accumulator uses one operator and folds its partials into
+the original value in chunk order. Reading a running result, including
+through another accumulator, prevents threading. Floating-point reductions
+stay serial to preserve rounding.
 
 **R4 — Captures.** Any outer local the body reads (`img`, `W`, `H`) is captured
 by value into a context struct on the **caller's stack**, whose address is
@@ -250,7 +252,8 @@ end:
 ```
 
 The dispatcher selects 32 chunks or one for a failed range check.
-Only reductions reserve the 32 partial slots.
+Each reduction reserves 32 partial slots. All captures together, including
+the dynamic bound and reductions, share the 12-capture limit.
 
 ### 4.2 Runtime
 
@@ -323,7 +326,7 @@ A parallel loop is a pure optimization, so the test is differential:
 - `src/frontend/c/c_synth_par.inc` — `try_synth_parallel_for()` (eligibility, capture scan,
   reduction classification, call-site emission), `synth_parallel_sites()`
   (deferred outlined-core synthesis), hooked into the generic `for` lowering so
-  that all existing unroll/SIMD specializations keep priority.
+  that SIMD keeps priority and multiple reductions can precede scalar unrolling.
 - `src/runtime.c` — `cf_run_parallel()`, `cf_hw_threads()`,
   `cf_set_par_threads()`; pre-bound in `cf_resolve_extern()`.
 - `src/ir/opt.c` — `cf_opt_validate_parallel()`: proves every `__cf_par_*` core
@@ -368,10 +371,7 @@ A parallel loop is a pure optimization, so the test is differential:
   self-recursive pure function like the raytracer's `shade()` is not mistaken
   for impure.
 - One nest level: a loop inside an already-outlined body is not itself outlined.
-- Reductions are integer-only and limited to `+=`, `^=`, `|=`. `*=`, `&=`, `-=`
-  and every floating-point accumulator are rejected rather than mis-folded — an
-  earlier revision folded every reduction with `OP_ADD` and silently corrupted
-  `xor_s` in `sort_quick.c`, which is why the op is now recorded per site.
+- Each integer accumulator has its own fold operator (see R3).
 - Index disjointness is guaranteed only by "the store address depends on the
   parallel iv" plus the validity check; `a[iv % 2]` would slip through. The
   constant-coefficient Banerjee test in R1 is the next soundness step.
@@ -383,9 +383,6 @@ A parallel loop is a pure optimization, so the test is differential:
   call. The module exposes one external memory port, so two lanes could not
   issue a load in the same cycle; and the backend has no cross-module call
   mechanism. This is a datapath-synthesis feature, not a general parallelizer.
-- Coverage is honest: 2 of 9 benchmark kernels are eligible. Collatz, the sieve,
-  `fib`, both sudokus and both sorts are loop-carried or recursion-bound, and
-  parallelizing them needs algorithmic changes, not a compiler flag.
 - Guarded off for `--verilog`, `--bare-metal`, wasm32 and RV64.
 
 ### 7.4 RV64 multi-hart: scaffolding landed, end-to-end blocked
@@ -449,10 +446,13 @@ interface (and of the Verilator testbench), not a flag.
 **RV64 bare metal.** See §7.4: the stub and dispatcher are done and
 regression-tested, but a parallel region livelocks with no trap logged.
 
-**Coverage.** 2 of 9 benchmark kernels are eligible. The other seven (Collatz,
-the sieve, `fib`, both sudokus, both sorts) are loop-carried or recursion-bound:
-parallelising them is an algorithmic change, not a compiler one. More analysis
-will not move that number.
+**Coverage.** Three of 17 standard kernels outline loops (Mandelbrot,
+Collatz and raytracer). The Collatz outer loop has independent trajectories
+and a shared integer count. On an M1 Max, 11 runs of the unchanged source
+gave medians of 10.842 ms serial and 1.586 ms parallel. In a separate
+13-pair comparison against `678f312f`, median compilation with `--parallel`
+rose from 326 to 393 µs. Both optional alias probes also outline loops,
+with the overlapping case using one chunk.
 
 ---
 

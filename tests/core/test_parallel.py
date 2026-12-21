@@ -334,6 +334,9 @@ int main(void) {
                   'IP Core: __cf_par_' not in nl.stderr, nl.stderr[:200])
 
         bench = runpy.run_path(os.path.join(ROOT, 'bench', 'benchmark_parallel.py'))
+        check_loop('#include <stdint.h>\n' + dict(bench['kernels']())['Collatz 1..100k'] +
+                   'int main(void){printf("%lld",(long long)bench_kernel(1));return 0;}',
+                   '10753929', 'integer reduction')
         render = dict(bench['kernels']())['Raytracer 320x200 (f64)']
         with open(path, 'w') as f:
             f.write('#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n'
@@ -363,6 +366,31 @@ int main(void) {
     check_loop('long f(int n){long s=0;for(int i=1;i<=n;i+=3){s+=i;}return s;}'
                'int main(void){printf("%ld %ld %ld",f(0),f(1),f(8));return 0;}',
                '0 1 12', 'outlined')
+
+    check_loop('void f(int n){long sum=7;int bits=8,x=11,count=3;for(int i=0;i<n;i++){'
+               'sum+=i;bits|=i;x^=i;count++;}printf("%ld %d %d %d ",sum,bits,x,count);}'
+               'int main(void){f(0);f(1000001);return 0;}',
+               '7 8 11 3 500000500007 1048575 1000011 1000004 ', '4 integer reductions')
+    check_loop('long f(int n){long a=1,b=2;for(int i=0;i<=n;i++){a+=i;b+=a;}return b;}'
+               'int main(void){printf("%ld",f(3));return 0;}', '16', 'modified capture')
+    check_loop('int buf[10];void f(int *a,int *b,int n){int s=5,x=9;for(int i=0;i<n;i++){'
+               'int v=b[i]+1;a[i]=v;s+=v;x^=v;}printf("%d %d",s,x);}'
+               'int main(void){f(buf+1,buf,9);return 0;}', '50 8', 'chunks=1 ')
+
+    for body, result, reason in [('++s;s++;if(i&1)--s;else s--;s+=2;', '310', 'integer reduction'),
+                                 ('int v=s++;', '110', 'modified capture'),
+                                 ('int v=++s;', '110', 'modified capture')]:
+        check_loop('long f(int n){long s=10;for(int i=0;i<n;i++){' + body +
+                   ' }return s;}int main(void){printf("%ld",f(100));return 0;}', result, reason)
+
+    check_loop('int main(void){long s=0;for(long i=4294967296L;i<=4295967296L;i++){s+=i;}'
+               'printf("%ld",s);return 0;}', str(4295467296 * 1000001), 'chunks=32 ')
+
+    for cond, step, sign in [('<=', '+=3', ''), ('>=', '-=3', '-')]:
+        check_loop(f'long f(long a,long b){{long s=7;for(long i=a;i{cond}b;i{step}){{s+=1;}}return s;}}'
+                   f'int main(void){{printf("%ld %ld %ld",f({sign}4294967296L,{sign}4294967396L),'
+                   f'f({sign}9223372036854775799L,{sign}9223372036854775804L),f({sign}5,0));return 0;}}',
+                   '41 9 7', 'chunks=1 ')
 
     for cond, inc in [('i>=n','i-=3'), ('n<=i','i=i-3'), ('i>n','--i')]:
         check_loop(f'long f(int k,int n){{long s=0;for(int i=k;{cond};{inc}){{s+=i;}}return s;}}'
