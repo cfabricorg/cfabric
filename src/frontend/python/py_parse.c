@@ -640,6 +640,15 @@ static PyStmt *parse_stmt(Parser *p) {
             if (dt->len == 12 && !memcmp(dt->text, "staticmethod", 12)) dec_flags |= PY_DEC_STATICMETHOD;
             else if (dt->len == 11 && !memcmp(dt->text, "classmethod", 11)) dec_flags |= PY_DEC_CLASSMETHOD;
             else if (dt->len == 8 && !memcmp(dt->text, "property", 8)) dec_flags |= PY_DEC_PROPERTY;
+            else {
+                advance(p);
+                if (peek(p)->kind == PY_TOK_DOT) {
+                    advance(p);
+                    PyToken *sub = peek(p);
+                    if (sub->kind == PY_TOK_IDENT && sub->len == 6 && !memcmp(sub->text, "setter", 6))
+                        dec_flags |= PY_DEC_SETTER;
+                }
+            }
         }
         while (peek(p)->kind != PY_TOK_NEWLINE && peek(p)->kind != PY_TOK_EOF) advance(p);
         match(p, PY_TOK_NEWLINE);

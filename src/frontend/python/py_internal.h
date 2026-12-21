@@ -185,7 +185,8 @@ typedef enum {
 enum {
     PY_DEC_STATICMETHOD = 1u,
     PY_DEC_CLASSMETHOD  = 2u,
-    PY_DEC_PROPERTY     = 4u
+    PY_DEC_PROPERTY     = 4u,
+    PY_DEC_SETTER       = 8u
 };
 
 typedef struct {
