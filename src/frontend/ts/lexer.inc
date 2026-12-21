@@ -261,9 +261,45 @@ static void skip_to_closing(TsParser *p, int open, int close) {
     bool bracket_destr[32] = {0};
     unsigned bracket_depth = 0;
     bool last_bracket_destr = true;
+    uint16_t paren_owner[32] = {0};
+    unsigned paren_depth = 0;
+    uint16_t closed_paren_owner = 0;
+    uint64_t method_braces = 0;
+    unsigned method_depth = 0;
     while (p->lex.token.kind) {
         int kind = p->lex.token.kind;
         if (p->registering && open == '{') {
+            if (kind == '(') {
+                if (paren_depth < 32) paren_owner[paren_depth] = (uint16_t)prev_kind;
+                paren_depth++;
+            } else if (kind == ')') {
+                if (paren_depth > 0) {
+                    paren_depth--;
+                    closed_paren_owner = paren_depth < 32 ? paren_owner[paren_depth] : 0;
+                } else {
+                    closed_paren_owner = 0;
+                }
+            } else if (kind == '{') {
+                /* A brace after a member/literal parameter list is a
+                 * shorthand method, class method or nested function body.
+                 * Control statements (if/for/while/switch/catch) have their
+                 * keyword as owner and are ordinary blocks. */
+                bool method = prev_kind == ')' &&
+                    (closed_paren_owner == TS_NAME || closed_paren_owner == TS_STRING ||
+                     closed_paren_owner == TS_NUM || closed_paren_owner == ']');
+                if (method) {
+                    p->saw_closure = true;
+                    if (depth + 1 < 64) {
+                        method_braces |= UINT64_C(1) << (depth + 1);
+                        method_depth++;
+                    }
+                }
+            } else if (kind == '}') {
+                if (depth < 64 && (method_braces & (UINT64_C(1) << depth))) {
+                    method_braces &= ~(UINT64_C(1) << depth);
+                    if (method_depth) method_depth--;
+                }
+            }
             if (kind == '[') {
                 bool is_destr = (prev_kind != TS_NAME && prev_kind != ')' && prev_kind != ']');
                 if (bracket_depth < 32) bracket_destr[bracket_depth] = is_destr;
@@ -295,12 +331,11 @@ static void skip_to_closing(TsParser *p, int open, int close) {
                 p->write_names = UINT64_MAX;
             /* Overestimate callback references. An arrow or function can
              * extend to the next outer semicolon. Shorthand method bodies
-             * sit inside both object and method braces. Hash collisions
-             * and missing semicolons only keep extra bindings shared. */
+             * are tracked by method_depth while their braces are open. Hash
+             * collisions and missing semicolons only keep extra bindings shared. */
             if (kind == TS_ARROW || kind == TS_FUNCTION) closure = true;
-            if (depth >= 2 && prev_kind == ')' && kind == '{') p->saw_closure = true;
             if (kind == ';' && depth == 1) closure = false;
-            if (kind == TS_NAME && (closure || depth >= 3))
+            if (kind == TS_NAME && (closure || method_depth > 0))
                 p->capture_names |= capture_bit(p->lex.token.text);
         }
         prev_kind = kind;

@@ -118,8 +118,8 @@ def main():
                         help="process runs per probe timing (default: 5)")
     parser.add_argument("--build-runs", type=int, default=3,
                         help="build iterations for wall/artifact medians (default: 3)")
-    parser.add_argument("--startup-runs", type=int, default=9,
-                        help="runs for the empty-program startup baseline (default: 9)")
+    parser.add_argument("--startup-runs", type=int, default=15,
+                        help="rounds for the empty-program startup baseline (default: 15)")
     parser.add_argument("--programs", nargs="+",
                         help="program sources (default: bench/ts/programs/*.ts)")
     parser.add_argument("--out", help="write the Markdown result here")
@@ -285,10 +285,17 @@ def main():
             "bun_compile": [str(startup_bins["bun_compile"])],
             "bun_aot": [str(startup_bins["bun_aot"])],
         }
-        for engine, cmd in startup_cmds.items():
-            run(cmd)  # warm up
-            times = [run(cmd)[0] for _ in range(args.startup_runs)]
-            startup[engine] = statistics.median(times)
+        for cmd in startup_cmds.values():
+            run(cmd)  # warm up each mode
+        startup_times = {engine: [] for engine in startup_cmds}
+        for _ in range(args.startup_runs):
+            for engine, cmd in startup_cmds.items():
+                startup_times[engine].append(run(cmd)[0])
+        for engine, times in startup_times.items():
+            # Fastest observed startup is the least contaminated by scheduler
+            # noise; a transiently loaded median can exceed a short program's
+            # whole wall time and clamp its startup-subtracted cost to zero.
+            startup[engine] = min(times)
 
     modes = [
         ("cfabric", "CFabric"),
@@ -305,7 +312,7 @@ def main():
         f"- Method: probe timings are medians of {args.probe_runs} process runs; "
         f"program execution timings are medians of {args.runs} process runs; "
         f"build timings are medians of {args.build_runs} builds; startup baseline "
-        f"medians: "
+        f"is the fastest of {args.startup_runs} runs: "
         + ", ".join(f"{label} {startup[key]:.2f} ms" for key, label in modes),
         f"- Probe source: `bench/ts/codegen.ts`, `bench/ts/codegen.c`, "
         f"`bench/ts/codegen_bun.ts`",
@@ -376,7 +383,7 @@ def main():
 
     lines += [
         "",
-        "Startup baselines subtracted above (median wall time of "
+        "Startup baselines subtracted above (fastest wall time of "
         f"`{STARTUP_SOURCE.relative_to(ROOT)}` built/run the same way): "
         + ", ".join(f"{label} {startup[key]:.2f} ms" for key, label in modes) + ".",
         "",
@@ -388,13 +395,18 @@ def main():
     bun_modes = [key for key, _ in modes if key != "cfabric"]
     gaps = []
     for row in program_rows:
-        best_key = min(bun_modes, key=lambda key: max(0.0, row["exec"][key] - startup[key]))
-        best = max(0.0, row["exec"][best_key] - startup[best_key])
+        nets = {key: max(0.0, row["exec"][key] - startup[key]) for key in bun_modes}
+        positive = [key for key in bun_modes if nets[key] > 0]
+        best_key = min(positive or bun_modes, key=lambda key: nets[key])
+        best = nets[best_key]
         cf = max(0.0, row["exec"]["cfabric"] - startup["cfabric"])
         label = dict(modes)[best_key]
-        gaps.append((cf / best if best else float("inf"), row["name"], label, cf, best))
-    for ratio, name, label, cf, best in sorted(gaps, reverse=True):
-        lines.append(f"| `{name}` | {label} | **{ratio:.2f}×** |")
+        ratio = cf / best if best > 0 else None
+        sort_key = ratio if ratio is not None else float("inf")
+        gaps.append((sort_key, ratio, row["name"], label))
+    for _, ratio, name, label in sorted(gaps, reverse=True):
+        shown = f"**{ratio:.2f}×**" if ratio is not None else "**n/a**"
+        lines.append(f"| `{name}` | {label} | {shown} |")
 
     lines += [
         "",

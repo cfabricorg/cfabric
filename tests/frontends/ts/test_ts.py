@@ -731,6 +731,51 @@ def test_concat_lowering():
     run("--lang=ts", "-e", source, stdout="result: number=42, true\n")
 
 
+def test_nested_blocks_are_not_closures():
+    nested = """
+        function sumBlocks(n: number): number {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                if (i > 2) {
+                    for (let j = 0; j < 2; j++) s += i + j;
+                }
+            }
+            return s;
+        }
+        console.log(sumBlocks(5));
+    """
+    env = os.environ.copy()
+    env["CF_NO_OPT"] = "1"
+    result = subprocess.run([COMPILER, "--netlist", "--emit-only", "--lang=ts", "-e", nested],
+                            env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result
+    # A nested if/for block is not a callback: locals must stay unboxed.
+    for helper in ("__cf_ts_any_array", "__cf_ts_item", "__cf_ts_write_cell"):
+        assert f"extern={helper}" not in result.stderr, (helper, result.stderr)
+    run("--lang=ts", "-e", nested, stdout="16\n")
+
+    captured = """
+        function closure(n: number): number {
+            let s = 0;
+            const read = () => s;
+            for (let i = 0; i < n; i++) s += i + read();
+            return s;
+        }
+        function method(n: number): number {
+            let s = 0;
+            const o = { add() { s += n; return s; } };
+            o.add();
+            return s;
+        }
+        console.log(closure(3), method(4));
+    """
+    result = subprocess.run([COMPILER, "--netlist", "--emit-only", "--lang=ts", "-e", captured],
+                            env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result
+    assert "extern=__cf_ts_write_cell" in result.stderr, result.stderr
+    run("--lang=ts", "-e", captured, stdout="4 4\n")
+
+
 def test_examples():
     examples = ROOT / "examples" / "ts"
     outputs = {
@@ -3994,6 +4039,7 @@ if __name__ == "__main__":
         test_dynamic_values()
         test_json()
         test_concat_lowering()
+        test_nested_blocks_are_not_closures()
         test_examples()
         test_switch()
         test_enums()
