@@ -4872,6 +4872,13 @@ __global initialized = []int{len: 3, init: index + 10}
 __global empty_numbers = []int{}
 fn append_number(mut numbers []int) { numbers << 23 }
 fn write_buffer(mut numbers [16]u64) { numbers[4] = 33 }
+fn global_buffer() &[16]u64 { return &buffer }
+fn pick(numbers ...&[]int) &[]int { return numbers[1] }
+fn picked() &[]int {
+    a := [1, 2]!
+    b := [3, 4]!
+    return pick(a, b)
+}
 struct State {
 mut:
     nums []int
@@ -4900,8 +4907,12 @@ fn main() {
     empty_numbers = [42]
     append_number(mut empty_numbers)
     assert empty_numbers == [42, 23]
+    kept := picked()
+    ptr := global_buffer()
     write_buffer(mut buffer)
     assert buffer[4] == 33
+    assert ptr[4] == 33
+    assert *kept == [3, 4]
     buffer = [16]u64{}
     assert buffer[4] == 0
     mut pairs := {'one': 1, 'two': 2}

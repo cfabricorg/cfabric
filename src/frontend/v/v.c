@@ -5827,6 +5827,12 @@ static VValue named_record_argument(VParser *p, VType type, VRecord *record, int
     return value;
 }
 
+static bool array_reference_argument(VType target, VType source) {
+    return target && array_type(source) &&
+        (target == source || (!array_of(target).length && array_of(source).length &&
+                              array_of(target).element == array_of(source).element));
+}
+
 static VValue parse_variadic_args(VParser *p, VType type) {
     int at = line(p);
     if (take(p, V_INCLUSIVE)) {
@@ -5848,6 +5854,10 @@ static VValue parse_variadic_args(VParser *p, VType type) {
         VValue item = record && word_token(token(p)) && peek(p) == ':'
             ? named_record_argument(p, element, record, element_line)
             : typed_expression(p, 1, element);
+        if (array_reference_argument(array_pointer_target(element), item.type)) {
+            item = transfer_array(p, item, application_allocations(p, element_line), V_RECORD_TRANSFER, true);
+            item.type = element;
+        }
         collect_array_item(p, item, element, element_line);
         if (!take(p, ',')) break;
     }
@@ -6029,9 +6039,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                 value = cell;
             }
             value.type = type;
-        } else if (!mutable && target && array_type(value.type) &&
-                   (target == value.type || (!array_of(target).length && array_of(value.type).length &&
-                    array_of(target).element == array_of(value.type).element))) {
+        } else if (!mutable && array_reference_argument(target, value.type)) {
             if (!short_record_borrow(p, function, i, 0))
                 value = transfer_array(p, value, application_allocations(p, at), V_RECORD_TRANSFER, true);
             value.type = type;
@@ -8143,6 +8151,13 @@ static VValue variable_address(VParser *p, int at) {
         }
     }
     if (!global || !array_type(global->type)) cf_die(at, "V: address-taking currently requires a global array");
+    if (kind(p) != '[') {
+        VValue address = array_of(global->type).length
+            ? new_array_binding(p, global_value(p, global), application_allocations(p, at))
+            : global_address(p, global);
+        address.type = typed_pointer_tag(global->type, 1, at);
+        return address;
+    }
     expect(p, '[', "'[' after global array");
     VValue index = subscript_expression(p, at);
     expect(p, ']', "']' after global array index");
