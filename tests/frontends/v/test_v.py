@@ -3307,12 +3307,18 @@ fn option_names[T](mut x ?T) string {
     if x != none { return before + ' ' + typeof(x).name }
     return before
 }
+fn initial[T](items []T) T { return items[0] }
+fn option_item[T](items []?T) T { return items[0] or { panic("missing") } }
 fn format_default[T](x T) string { return '${x:_}' }
 fn wrap[T](x T) string {
     pair := Pair{right: 2, left: x}
     return '${pair.left} ${pair.right}'
 }
 fn main() {
+    values := [1, 2]
+    assert initial(values.reverse()) == 2
+    assert initial(values.repeat(2)) == 1
+    assert option_item([?int(3)]) == 3
     assert wrap('ok') == 'ok 2'
     assert typeof[[]Pair[int, Pair[string, int]]]().name == '[]Pair[int, Pair[string, int]]'
     assert typeof[?fn (int) int]().name == '?fn (int) int'

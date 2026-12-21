@@ -670,7 +670,9 @@ static VType inference_array_call(VParser *p, VType type, VToken member, VLexer 
     else if (cf_str_eq(member.text, CF_STR_LIT("sorted")) ||
              cf_str_eq(member.text, CF_STR_LIT("sorted_with_compare")))
         result = array_of(type).length ? array_tag(array_of(type).element, 0, member.line) : type;
-    else if (cf_str_eq(member.text, CF_STR_LIT("clone")))
+    else if (cf_str_eq(member.text, CF_STR_LIT("clone")) ||
+             cf_str_eq(member.text, CF_STR_LIT("reverse")) ||
+             (!array_of(type).length && cf_str_eq(member.text, CF_STR_LIT("repeat"))))
         result = type;
     else if (cf_str_eq(member.text, CF_STR_LIT("count")) ||
              cf_str_eq(member.text, CF_STR_LIT("index")) ||
@@ -1279,6 +1281,8 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
             if (!v_skip_group(&parameter, '[')) return false;
             arrays++;
         }
+        bool optional_element = arrays && parameter.token.kind == '?';
+        if (optional_element) v_advance(&parameter);
         int index = parameter.token.kind == V_NAME ? parameter_index(&bindings->params, parameter.token.text) : -1;
         VLexer pattern = parameter;
         v_advance(&parameter);
@@ -1336,6 +1340,7 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
                 }
                 for (unsigned level = 0; level < arrays; level++)
                     actual.type = array_type(actual.type) ? array_of(actual.type).element : VT_VOID;
+                if (optional_element && option_type(actual.type)) actual.type = record_of(actual.type)->fields[0].type;
                 if (pattern.token.kind == V_FN) infer_callback_bindings(bindings, generic->module, pattern, actual.type);
                 if (nested >= 0) infer_specialization(bindings, pattern, actual.type, nested);
                 if (infer_value && !reference && !arrays && !map && actual.constant &&
