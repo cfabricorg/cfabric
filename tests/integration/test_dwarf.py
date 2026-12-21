@@ -129,7 +129,7 @@ def test_frontends(td):
             # The method body, loop and print are emitted in different scopes.
             assert {5, 10, 11} <= numbers, numbers
         if source.suffix == ".py":
-            assert {4, 10} <= numbers
+            assert {4, 9} <= numbers, numbers
     direct = td / "direct.tforth"
     direct.write_text(": gcd ( i64 i64 -- i64 )\n    begin dup 0 <> while\n"
                       "        swap over mod\n    repeat\n    drop\n;\n")

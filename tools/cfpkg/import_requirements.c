@@ -6,6 +6,7 @@
 #include "util.h"
 
 #include <ctype.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -271,27 +272,35 @@ static void normalize_semver(const char *ver, char *out, size_t out_size) {
     snprintf(out, out_size, "%d.%d.%d", parts[0], parts[1], parts[2]);
 }
 
+static int path_fmt(char *buf, size_t cap, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, cap, fmt, ap);
+    va_end(ap);
+    return (n >= 0 && (size_t)n < cap) ? 0 : -1;
+}
+
 static int find_python_entry(const char *pkg_dir, const char *mod_name,
                              char *out_rel, size_t out_size) {
     char cand[CFPKG_PATH_MAX];
-    snprintf(cand, sizeof(cand), "%s/%s.py", pkg_dir, mod_name);
-    if (cfpkg_is_regular_file(cand)) {
-        snprintf(out_rel, out_size, "%s.py", mod_name);
+    if (path_fmt(cand, sizeof(cand), "%s/%s.py", pkg_dir, mod_name) == 0 &&
+        cfpkg_is_regular_file(cand)) {
+        path_fmt(out_rel, out_size, "%s.py", mod_name);
         return 0;
     }
-    snprintf(cand, sizeof(cand), "%s/%s/__init__.py", pkg_dir, mod_name);
-    if (cfpkg_is_regular_file(cand)) {
-        snprintf(out_rel, out_size, "%s/__init__.py", mod_name);
+    if (path_fmt(cand, sizeof(cand), "%s/%s/__init__.py", pkg_dir, mod_name) == 0 &&
+        cfpkg_is_regular_file(cand)) {
+        path_fmt(out_rel, out_size, "%s/__init__.py", mod_name);
         return 0;
     }
-    snprintf(cand, sizeof(cand), "%s/src/%s.py", pkg_dir, mod_name);
-    if (cfpkg_is_regular_file(cand)) {
-        snprintf(out_rel, out_size, "src/%s.py", mod_name);
+    if (path_fmt(cand, sizeof(cand), "%s/src/%s.py", pkg_dir, mod_name) == 0 &&
+        cfpkg_is_regular_file(cand)) {
+        path_fmt(out_rel, out_size, "src/%s.py", mod_name);
         return 0;
     }
-    snprintf(cand, sizeof(cand), "%s/src/%s/__init__.py", pkg_dir, mod_name);
-    if (cfpkg_is_regular_file(cand)) {
-        snprintf(out_rel, out_size, "src/%s/__init__.py", mod_name);
+    if (path_fmt(cand, sizeof(cand), "%s/src/%s/__init__.py", pkg_dir, mod_name) == 0 &&
+        cfpkg_is_regular_file(cand)) {
+        path_fmt(out_rel, out_size, "src/%s/__init__.py", mod_name);
         return 0;
     }
     return -1;
@@ -428,10 +437,10 @@ int cfpkg_cmd_import_requirements(int argc, char **argv) {
         char stamp_path[CFPKG_PATH_MAX];
         char manifest_out[CFPKG_PATH_MAX];
         char rel_vendor[CFPKG_PATH_MAX];
-        snprintf(pkg_dir, sizeof(pkg_dir), "%s/%s", vendor_dir, r->mod_name);
-        snprintf(stamp_path, sizeof(stamp_path), "%s/.cfpkg-sha256", pkg_dir);
-        snprintf(manifest_out, sizeof(manifest_out), "%s/cfabric.toml", pkg_dir);
-        snprintf(rel_vendor, sizeof(rel_vendor), "%s/%s", vendor_dir, r->mod_name);
+        path_fmt(pkg_dir, sizeof(pkg_dir), "%s/%s", vendor_dir, r->mod_name);
+        path_fmt(stamp_path, sizeof(stamp_path), "%s/.cfpkg-sha256", pkg_dir);
+        path_fmt(manifest_out, sizeof(manifest_out), "%s/cfabric.toml", pkg_dir);
+        path_fmt(rel_vendor, sizeof(rel_vendor), "%s/%s", vendor_dir, r->mod_name);
 
         if (offline && cfpkg_is_regular_file(manifest_out)) {
             printf("cfpkg: using vendored %s (offline)\n", r->mod_name);
@@ -484,7 +493,11 @@ int cfpkg_cmd_import_requirements(int argc, char **argv) {
         }
 
         char archive_path[CFPKG_PATH_MAX];
-        snprintf(archive_path, sizeof(archive_path), "%s/%s", cache_dir, fname);
+        if (path_fmt(archive_path, sizeof(archive_path), "%s/%s", cache_dir, fname) != 0) {
+            cfpkg_reqs_free(reqs, req_count);
+            fprintf(stderr, "cfpkg: error: archive path too long for %s\n", fname);
+            return 1;
+        }
         char *curl_dl[] = {"/usr/bin/curl", "-fsSL", "-o", archive_path, dl_url, NULL};
         if (cfpkg_run_process(curl_dl) != 0) {
             cfpkg_reqs_free(reqs, req_count);

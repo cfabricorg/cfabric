@@ -2501,6 +2501,8 @@ static void lower_stmts(Lower *l, PyStmt **stmts, size_t count) {
 }
 
 static void lower_stmt(Lower *l, const PyStmt *s) {
+    if (CF_DEBUG && s && s->line > 0)
+        cf_debug_location(g_cf.diagnostic_file ? g_cf.diagnostic_file : "<python>", (uint32_t)s->line);
     if (!s) return;
     if (CF_DEBUG) cf_debug_mark(g_cf.node_count, 1, s->line);
     switch (s->kind) {
