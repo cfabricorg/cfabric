@@ -108,30 +108,17 @@ static bool par_decls_name(uint32_t s, uint32_t e, CfStr name) {
 
 /* Every occurrence of `name` must be the target of the same compound
  * assignment, and only order-independent ops are supported. */
-static bool par_reduction_only(uint32_t s, uint32_t e, CfStr name,
-                               bool *seen, uint8_t *op_out) {
-    *seen = false;
-    uint16_t first = 0;
+static uint8_t par_reduction(uint32_t s, uint32_t e, CfStr name) {
+    uint16_t op = 0;
     for (uint32_t p = s; p < e; p++) {
         if (!tok_is_ident_eq(&g_cf.tokens[p], name)) continue;
-        if (p > s) {
-            uint16_t prev = g_cf.tokens[p - 1].kind;
-            if (prev == TOK_INC || prev == TOK_DEC || prev == TOK_AMP) return false;
-        }
-        if (p + 1 >= e) return false;
-        uint16_t next = g_cf.tokens[p + 1].kind;
-        if (next != TOK_PLUSEQ && next != TOK_MINUSEQ && next != TOK_STAREQ &&
-            next != TOK_PIPEEQ && next != TOK_AMPEQ && next != TOK_CARETEQ &&
-            next != TOK_LSHIFTEQ && next != TOK_RSHIFTEQ) return false;
-        if (!*seen) { first = next; *seen = true; }
-        else if (next != first) return false;
+        if (p+1 >= e || (op && g_cf.tokens[p+1].kind != op)) return 0;
+        if (p > s && (g_cf.tokens[p-1].kind == TOK_AMP ||
+                      g_cf.tokens[p-1].kind == TOK_INC || g_cf.tokens[p-1].kind == TOK_DEC)) return 0;
+        op = g_cf.tokens[p+1].kind;
+        if (op != TOK_PLUSEQ && op != TOK_CARETEQ && op != TOK_PIPEEQ) return 0;
     }
-    /* Only ops whose neutral per-chunk accumulator is 0 fold correctly here. */
-    if      (first == TOK_PLUSEQ)  *op_out = OP_ADD;
-    else if (first == TOK_CARETEQ) *op_out = OP_XOR;
-    else if (first == TOK_PIPEEQ)  *op_out = OP_OR;
-    else return false;
-    return true;
+    return op == TOK_PLUSEQ ? OP_ADD : op == TOK_CARETEQ ? OP_XOR : op == TOK_PIPEEQ ? OP_OR : 0;
 }
 
 /* Reject control flow that would cross the parallel split. */
@@ -171,7 +158,7 @@ static int par_get_extern_id(void) {
 }
 
 static bool par_cap_ok(CType t) {
-    if (t.is_array || ty_is_struct(t)) return false;
+    if (t.volatile_quals || t.is_array || ty_is_struct(t)) return false;
     if (ty_is_f32(t)) return false;          /* keep 8-byte ctx slots exact */
     if (t.ptr_depth > 0) return true;
     return t.base == TY_I8 || t.base == TY_U8 || t.base == TY_I16 || t.base == TY_U16 ||
@@ -180,12 +167,8 @@ static bool par_cap_ok(CType t) {
 }
 
 static bool par_add_capture(ParSite *ps, CfStr name, CType ty, bool is_red) {
-    for (uint32_t i = 0; i < ps->ncaps; i++) {
-        if (cf_str_eq(ps->caps[i].name, name)) return true;
-    }
     if (ps->ncaps >= CF_PAR_MAX_CAPS) return false;
     ParCap *c = &ps->caps[ps->ncaps];
-    memset(c, 0, sizeof(*c));
     c->name = name;
     c->type    = ty;
     c->ctx_off = ps->ncaps * 8u;
@@ -442,9 +425,21 @@ static bool par_candidate_accesses(ParSite *ps) {
             if (global >= 0 && (ps->narrays || g_cf.globals[global].type.ptr_depth ||
                                 ident_modified_in_tokens(ps->body_pos, end, name))) return false;
             if (ext >= 0 && g_cf.externs[ext].is_var) return false;
+            if (global >= 0 && p+1 < end && t[p+1].kind == TOK_LBRACK) {
+                uint32_t q = for_clause_end(p+2, TOK_RBRACK);
+                if (q+1 < end && (t[q+1].kind == TOK_ASSIGN ||
+                    (t[q+1].kind >= TOK_PLUSEQ && t[q+1].kind <= TOK_RSHIFTEQ))) return false;
+            }
         }
         if (!ps->narrays) continue;
         if (t[p].kind == TOK_ARROW) return false;
+        /* A data-dependent inner walk cannot supply a bounded induction
+         * fact. Avoid speculatively outlining its moving subscripts. */
+        if (t[p].kind == TOK_KW_WHILE || t[p].kind == TOK_KW_DO) {
+            for (uint32_t q = p+1; q+2 < end; q++)
+                if (t[q].kind == TOK_LBRACK && t[q+1].kind == TOK_IDENT &&
+                    ident_modified_in_tokens(p, end, tok_name(&t[q+1]))) return false;
+        }
         /* Permit bit masks such as (x + y) & 31, never &array[i]. */
         if (t[p].kind == TOK_AMP && (p + 1 >= end || t[p + 1].kind != TOK_INT)) {
             if (p + 1 >= end || t[p+1].kind != TOK_IDENT ||
@@ -617,6 +612,17 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     ps->bound_c        = bound_c;
     ps->red_cap        = -1;
 
+    ps->work_shift = par_work_shift(body_pos, body_end);
+    int64_t limit = bound_c;
+    int64_t magnitude = step_c < 0 ? -step_c : step_c;
+    if (!dynamic_start && (bound_is_const || slot_const_value(bound_loc->slot, &limit))) {
+        int64_t distance;
+        if (__builtin_sub_overflow(step_c < 0 ? init_c : limit, step_c < 0 ? limit : init_c, &distance))
+            PAR_REJECT("trip count overflow");
+        if (distance <= ((32LL << ps->work_shift) - 1) * magnitude - inclusive)
+            PAR_REJECT("too little work for two workers");
+    }
+
     /* The bound is evaluated in the outlined core, so capture it if dynamic. */
     if (!bound_is_const) {
         if (!bound_loc || !par_cap_ok(bound_loc->type)) PAR_REJECT("unsupported bound");
@@ -638,41 +644,25 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         if (cf_str_eq(nm, iv_name)) continue;
         int li = cf_synth_find_local(nm);
         if (li < 0) continue;  /* body-local, global or function */
+        unsigned j = 0;
+        while (j < ps->ncaps && !cf_str_eq(ps->caps[j].name, nm)) j++;
+        if (j < ps->ncaps) continue;
         if (par_decls_name(body_pos, body_end, nm)) PAR_REJECT("shadowed capture");
         LocalVar *lv = &s_locals[li];
         if (lv->on_stack || !par_cap_ok(lv->type)) PAR_REJECT("uncapturable local");
 
-        bool seen = false;
-        uint8_t rop = 0;
-        bool red = par_reduction_only(body_pos, body_end, nm, &seen, &rop);
-        if (!red) {
-            /* read-only use: reject if the body writes it at all */
-            if (ident_modified_in_tokens(body_pos, body_end, nm)) PAR_REJECT("modified capture");
-            if (!par_add_capture(ps, nm, lv->type, false)) PAR_REJECT("capture limit");
-        } else {
-            if (ps->red_cap >= 0) PAR_REJECT("multiple reductions");                 /* one reduction in v1 */
-            /* Integer reductions are exactly associative, so folding per-chunk
-             * partials is bit-identical to the serial loop. FP addition is not,
-             * and changing a program's rounding is not an "optimization". */
-            if (ty_is_float(lv->type)) PAR_REJECT("floating-point reduction");
-            if (!par_add_capture(ps, nm, lv->type, true)) PAR_REJECT("capture limit");
-            ps->red_cap = (int32_t)(ps->ncaps - 1);
-            ps->red_op  = rop;
+        uint8_t op = par_reduction(body_pos, body_end, nm);
+        if (!op && ident_modified_in_tokens(body_pos, body_end, nm)) PAR_REJECT("modified capture");
+        if (op && ps->red_cap >= 0) PAR_REJECT("multiple reductions");
+        if (op && ty_is_float(lv->type)) PAR_REJECT("floating-point reduction");
+        if (!par_add_capture(ps, nm, lv->type, op != 0)) PAR_REJECT("capture limit");
+        if (op) {
+            ps->red_cap = (int32_t)ps->ncaps - 1;
+            ps->red_op = op;
         }
     }
 
     if (!par_candidate_accesses(ps)) PAR_REJECT("unproven pointer independence");
-
-    ps->work_shift = par_work_shift(body_pos, body_end);
-    int64_t limit = bound_c;
-    int64_t magnitude = step_c < 0 ? -step_c : step_c;
-    if (!dynamic_start && (bound_is_const || slot_const_value(bound_loc->slot, &limit))) {
-        int64_t distance;
-        if (__builtin_sub_overflow(step_c < 0 ? init_c : limit, step_c < 0 ? limit : init_c, &distance))
-            PAR_REJECT("trip count overflow");
-        if (distance <= ((32LL << ps->work_shift) - 1) * magnitude - inclusive)
-            PAR_REJECT("too little work for two workers");
-    }
 
     if (s_par_previous_count >= 0) {
         int i = 0;

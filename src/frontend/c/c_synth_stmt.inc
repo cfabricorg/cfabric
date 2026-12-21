@@ -1399,7 +1399,7 @@ generic_for: ;
         else if (cf_ptr_size() != 8) s_par_reject = "requires 64-bit range checks";
         else if (g_cf.target_arch != HOST_ARCH || (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)))
             s_par_reject = "requires hosted native runtime";
-        else if (!g_cf.par_threads) s_par_reject = "threading disabled";
+        else if (!g_cf.par_threads || g_cf.par_unroll) s_par_reject = "threading disabled";
         else if (g_cf.core_count >= MAX_CORES) s_par_reject = "core capacity";
         else if (try_synth_parallel_for(body_pos, body_end, iv_name, iv_loc,
                                    bound_is_const, bound_c, bound_loc,

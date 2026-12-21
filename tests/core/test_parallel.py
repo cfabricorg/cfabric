@@ -356,8 +356,8 @@ int main(void) {
         check_loop('typedef double D; void f(D *d,D *u,D scale,int n){for(int i=0;i<n;i++){'
                    'D v='+expr+';d[i]=v;}} D a[2]={2,3},b[2];int main(void){f(b,a,4,2);'
                    'printf("%d",(int)b[1]);return 0;}', '12', 'runtime alias check')
-    check_loop('typedef int I;int main(void){int v=5,n=80;long s=0;'
-               'for(int i=0;i<n;i++){s+=v;{I v=1;s+=v;}}printf("%ld",s);return 0;}',
+    check_loop('typedef int I;long f(int n){int v=5;long s=0;'
+               'for(int i=0;i<n;i++){s+=v;{I v=1;s+=v;}}return s;}int main(void){printf("%ld",f(80));return 0;}',
                '480', 'shadowed capture')
 
     check_loop('long f(int n){long s=0;for(int i=1;i<=n;i+=3){s+=i;}return s;}'
