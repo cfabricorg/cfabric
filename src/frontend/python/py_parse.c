@@ -75,17 +75,32 @@ static PyStmt *new_stmt(PyStmtKind kind, int line, int col) {
     return s;
 }
 
-static void skip_type_ann(Parser *p) {
+static int skip_type_ann_is_float(Parser *p) {
+    int is_flt = 0;
+    int toks = 0;
     int depth = 0;
     while (peek(p)->kind != PY_TOK_EOF) {
-        PyTokKind k = peek(p)->kind;
-        if (k == PY_TOK_LPAREN || k == PY_TOK_LBRACKET) { depth++; advance(p); continue; }
-        if ((k == PY_TOK_RPAREN || k == PY_TOK_RBRACKET) && depth > 0) { depth--; advance(p); continue; }
+        PyToken *tk = peek(p);
+        PyTokKind k = tk->kind;
+        if (k == PY_TOK_LPAREN || k == PY_TOK_LBRACKET) { depth++; toks++; advance(p); continue; }
+        if ((k == PY_TOK_RPAREN || k == PY_TOK_RBRACKET) && depth > 0) { depth--; toks++; advance(p); continue; }
         if (depth == 0 && (k == PY_TOK_COMMA || k == PY_TOK_RPAREN || k == PY_TOK_EQ ||
                            k == PY_TOK_NEWLINE || k == PY_TOK_COLON))
             break;
+        if (toks == 0 && depth == 0 && k == PY_TOK_IDENT &&
+            tk->len == 5 && memcmp(tk->text, "float", 5) == 0) {
+            is_flt = 1;
+        } else {
+            is_flt = 0;
+        }
+        toks++;
         advance(p);
     }
+    return is_flt && toks == 1;
+}
+
+static void skip_type_ann(Parser *p) {
+    (void)skip_type_ann_is_float(p);
 }
 
 static PyExpr *parse_expr(Parser *p);
@@ -823,13 +838,19 @@ static PyStmt *parse_stmt(Parser *p) {
             }
             s->params[s->param_count] = dup_str(pt->text, pt->len);
             s->defaults[s->param_count] = NULL;
-            if (match(p, PY_TOK_COLON)) skip_type_ann(p);
+            if (match(p, PY_TOK_COLON)) {
+                if (skip_type_ann_is_float(p) && s->param_count < 32)
+                    s->param_float_mask |= (1u << s->param_count);
+            }
             if (match(p, PY_TOK_EQ)) s->defaults[s->param_count] = parse_expr(p);
             s->param_count++;
             if (!match(p, PY_TOK_COMMA)) break;
         }
         expect(p, PY_TOK_RPAREN, "')'");
-        if (match(p, PY_TOK_ARROW)) skip_type_ann(p);
+        if (match(p, PY_TOK_ARROW)) {
+            if (skip_type_ann_is_float(p))
+                s->ret_is_float = 1;
+        }
         expect(p, PY_TOK_COLON, "':'");
         parse_suite(p, &s->else_body, &s->else_count);
         return s;

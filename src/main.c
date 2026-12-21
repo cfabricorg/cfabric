@@ -504,7 +504,8 @@ static int g_py_jit_stats = 0;
 static const char *g_py_site_packages = NULL;
 
 #if CF_FRONTEND_PYTHON
-static int64_t cfabric_py_jit_compile_cb(const char *src, const char *fn_name, int *out_arity) {
+static int64_t cfabric_py_jit_compile_cb(const char *src, const char *fn_name,
+                                         int *out_arity, uint32_t *out_fp_mask, int *out_ret_fp) {
     if (!src || !fn_name) return 0;
     if (cf_fabric_init() != 0) return 0;
     if (!g_cf.jit_slab_cur) g_cf.jit_slab_cur = g_cf.jit_buf;
@@ -544,6 +545,14 @@ static int64_t cfabric_py_jit_compile_cb(const char *src, const char *fn_name, i
         if (!strcmp(core->name, sym)) {
             addr = (int64_t)(uintptr_t)(slot_buf + core->jit_offset);
             if (out_arity) *out_arity = (int)core->num_params;
+            if (out_fp_mask) {
+                uint32_t mask = 0;
+                for (uint32_t p = 0; p < core->num_params && p < 32; p++) {
+                    if (core->slots[p].is_fp) mask |= (1u << p);
+                }
+                *out_fp_mask = mask;
+            }
+            if (out_ret_fp) *out_ret_fp = (core->ret_type.base == TY_F64) ? 1 : 0;
             break;
         }
     }

@@ -2392,8 +2392,22 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         return;
     }
     case PY_STMT_RETURN: {
-        uint16_t w = s->expr ? lower_expr(l, s->expr).wire : emit_i64(0);
-        emit_node(OP_RET, 0, 0, w, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t w;
+        uint8_t rfl = 0;
+        if (s->expr) {
+            PyVal rv = lower_expr(l, s->expr);
+            w = rv.wire;
+            if (rv.kind == PYV_FLOAT) {
+                rfl = FLAG_FLOAT;
+                if (l->cur_fn && !l->cur_fn->is_generator &&
+                    l->core && l->core->ret_type.base != TY_I32) {
+                    l->core->ret_type = (CType){.base = TY_F64};
+                }
+            }
+        } else {
+            w = emit_i64(0);
+        }
+        emit_node(OP_RET, rfl, 0, w, WIRE_NONE, WIRE_NONE, 0);
         l->has_ret = true;
         return;
     }
@@ -2783,8 +2797,13 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                 } else {
                     PyValKind pk = (f->is_method && pi == 0)
                                  ? (!strcmp(f->name, "__init_subclass__") ? PYV_CLASS : PYV_OBJ)
+                                 : (pi < 32 && (f->def->param_float_mask & (1u << pi))) ? PYV_FLOAT
                                  : stmts_use_param_as_str(f->def->else_body, f->def->else_count, pname) ? PYV_STR
                                  : PYV_INT;
+                    if (pk == PYV_FLOAT) {
+                        l.core->slots[pi].is_fp = 1;
+                        g_cf.param_types[l.core->param_offset + pi] = (CType){.base = TY_F64};
+                    }
                     l.locals[l.local_count++] = (PyLocal){
                         .name = (char *)pname, .slot = (unsigned)pi,
                         .kind = pk,
@@ -2792,6 +2811,7 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                     };
                 }
             }
+            if (f->def->ret_is_float) l.core->ret_type = (CType){.base = TY_F64};
             if (f->is_method && f->arity > 0) l.cur_self_slot = 0;
             lower_stmts(&l, f->def->else_body, f->def->else_count);
             if (!l.has_ret) emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);

@@ -3,7 +3,8 @@
 
 #include <stdint.h>
 
-typedef int64_t (*CfRtPyJitFn)(const char *src, const char *fn_name, int *out_arity);
+typedef int64_t (*CfRtPyJitFn)(const char *src, const char *fn_name,
+                               int *out_arity, uint32_t *out_fp_mask, int *out_ret_fp);
 
 /* Dynamically loads libpython via dlopen() (zero compile-time Python.h dep)
  * and initializes an embedded CPython interpreter. Returns 0 on success. */

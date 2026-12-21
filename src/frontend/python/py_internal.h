@@ -210,6 +210,8 @@ struct PyStmt {
     char **params;
     size_t param_count;
     PyExpr **defaults;      /* length == param_count; NULL entries have no default */
+    uint32_t param_float_mask; /* bit i set if param i is annotated ': float' */
+    uint8_t ret_is_float;   /* 1 if return is annotated '-> float' */
     bool is_generator;      /* true if body contains yield */
     PyImportItem *imports;
     size_t import_count;
