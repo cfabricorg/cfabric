@@ -219,7 +219,9 @@ struct PyStmt {
     size_t param_count;
     PyExpr **defaults;      /* length == param_count; NULL entries have no default */
     uint32_t param_float_mask; /* bit i set if param i is annotated ': float' */
-    uint8_t ret_is_float;   /* 1 if return is annotated '-> float' */
+    uint8_t param_widths[32];  /* 0 = default, or 8/16/32/64 for ': i8'/'i16'/'i32'/'i64' */
+    uint8_t ret_is_float;      /* 1 if return is annotated '-> float' */
+    uint8_t ret_width;         /* 0 = default, or 8/16/32/64 for '-> i8'/'i16'/'i32'/'i64' */
     uint8_t dec_flags;      /* PY_DEC_* bitmask */
     bool is_generator;      /* true if body contains yield */
     PyImportItem *imports;

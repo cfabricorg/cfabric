@@ -3083,6 +3083,17 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                 }
             }
             if (f->def->ret_is_float) l.core->ret_type = (CType){.base = TY_F64};
+            else if (f->def->ret_width == 8) l.core->ret_type = (CType){.base = TY_I8};
+            else if (f->def->ret_width == 16) l.core->ret_type = (CType){.base = TY_I16};
+            else if (f->def->ret_width == 32) l.core->ret_type = (CType){.base = TY_I32};
+            else if (f->def->ret_width == 64) l.core->ret_type = (CType){.base = TY_I64};
+            for (size_t pi = 0; pi < f->arity && pi < 32; pi++) {
+                uint8_t pw = f->def->param_widths[pi];
+                if (pw == 8) g_cf.param_types[l.core->param_offset + pi] = (CType){.base = TY_I8};
+                else if (pw == 16) g_cf.param_types[l.core->param_offset + pi] = (CType){.base = TY_I16};
+                else if (pw == 32) g_cf.param_types[l.core->param_offset + pi] = (CType){.base = TY_I32};
+                else if (pw == 64) g_cf.param_types[l.core->param_offset + pi] = (CType){.base = TY_I64};
+            }
             if (f->is_method && f->arity > 0) l.cur_self_slot = 0;
             lower_stmts(&l, f->def->else_body, f->def->else_count);
             if (!l.has_ret) emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
