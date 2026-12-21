@@ -1,5 +1,34 @@
 # Reference V compatibility notes
 
+## Slice bounds failures bypass result propagation on V `ddfe518035`
+
+Reproduced on macOS ARM64 with V 0.5.3 built from the same checkout as
+`vlib/v/tests/fixed_array_slice_propagation_test.v`. That test covers valid
+bounds. This example exercises the error path.
+
+```v
+fn head(n int) ![]int {
+    a := [1, 2]!
+    return a[..n]!
+}
+
+fn main() {
+    println(head(3) or {
+        println('caught')
+        return
+    })
+}
+```
+
+With `v -gc none -cc clang run main.v`, V accepts the program and panics in
+`array.slice` with `slice bounds out of range (3 >= 2)`. The native ARM64
+backend also reports the bounds failure without entering the caller’s
+`or` block. CFabric prints `caught`, as expected when `!` propagates the
+failure. Changing the array to `[1, 2]` reproduces the panic with Clang,
+even with `return a[..n] or { return error('slice') }`. As a control,
+changing the return type to `!int` and the expression to `a[n]!` prints
+`caught` with both V’s C backend and CFabric.
+
 ## Open findings on V `cab2e7f328`
 
 These standalone programs reproduce differences on macOS ARM64 with V
