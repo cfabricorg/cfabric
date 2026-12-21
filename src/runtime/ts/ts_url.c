@@ -27,7 +27,7 @@ CfTsAny *__cf_ts_path_to_file_url(const CfTsString *path) {
     free(bytes);
     if (path->length && path->text[path->length-1] == '/' && href->text[used-1] != '/')
         href->text[used++] = '/';
-    href->length = used;
+    cf_ts_shrink_string(href, used);
     CfTsAny *url = __cf_ts_any_object();
     ((TsAggregate *)url)->file_url = true;
     cf_ts_node_field(url, "href", cf_ts_box_owned_string(href));

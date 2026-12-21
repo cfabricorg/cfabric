@@ -6,12 +6,18 @@ static uint32_t literal_storage(size_t bytes) {
     return cf_reserve_literal(bytes);
 }
 
+/* See CfTsString: the text is padded to words, plus one. */
+static size_t cf_ts_string_bytes(size_t length) {
+    return sizeof(CfTsString) + 2 * sizeof(uint64_t) +
+           (length & ~(size_t)(CF_TS_WORD_UNITS - 1)) * sizeof(uint16_t);
+}
+
 static uint32_t allocate_literal(size_t length) {
-    if (length > (INT32_MAX - sizeof(CfTsString)) / sizeof(uint16_t))
+    if (length > INT32_MAX / 4)
         ts_die(0, "string literal is too long");
-    uint32_t offset = literal_storage(sizeof(CfTsString) + length * sizeof(uint16_t));
+    uint32_t offset = literal_storage(cf_ts_string_bytes(length));
     CfTsString *string = (CfTsString *)(g_cf.str_pool + offset);
-    string->refs = 0;
+    memset(string, 0, cf_ts_string_bytes(length));
     string->length = length;
     return offset;
 }

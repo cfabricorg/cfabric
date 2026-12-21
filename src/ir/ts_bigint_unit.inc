@@ -598,7 +598,7 @@
 "        s->text[i] = s->text[n - i - 1];\n"
 "        s->text[n - i - 1] = c;\n"
 "    }\n"
-"    s->length = n;\n"
+"    cf_ts_shrink_string(s, n);\n"
 "    return s;\n"
 "}\n"
 "\n"

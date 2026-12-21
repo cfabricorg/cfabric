@@ -1688,7 +1688,8 @@ static bool lower_switch(TsParser *p) {
             TsValue key = expression(p, 1);
             TsValue value = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index));
             TsToken equality = {.kind = TS_EQ, .line = clause.line};
-            TsValue match = dynamic_binary(p, equality, retain_value(p, value), key);
+            TsValue match = string_is_literal(key) ? ts_value(TY_BOOL, box_equals_literal(p, value.wire, key))
+                                                   : dynamic_binary(p, equality, retain_value(p, value), key);
             test = label(p);
             branch(p, OP_BRZ, match.wire, test);
         } else if (take(p, TS_DEFAULT)) {

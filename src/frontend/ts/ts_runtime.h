@@ -17,6 +17,13 @@ typedef struct CfTsString {
     uint16_t text[];
 } CfTsString;
 
+/* Text is stored in whole 64-bit words of four code units.  The units after the
+ * last one are zero, and at least one further word follows, so comparing two
+ * strings never needs a tail loop, every string has 16 readable bytes, and a
+ * word read at any unit up to `length` stays inside the allocation.  Both
+ * allocators, literals.inc and the unit's prelude, define cf_ts_string_bytes. */
+enum { CF_TS_WORD_UNITS = 4 };
+
 enum { CF_TS_NUMBER_TEXT = 32 };
 
 CfTsString *__cf_ts_string_retain(CfTsString *string);

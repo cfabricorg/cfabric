@@ -77,7 +77,7 @@ static CfTsAny *cf_ts_base64(CfTsString *input, bool encode) {
         if (bits) text->text[used++] = table[(acc << (6-bits)) & 63];
         while (used % 4) text->text[used++] = '=';
     } else if (bits == 6 || (pad && pad*2 != bits)) goto invalid;
-    text->length = used;
+    cf_ts_shrink_string(text, used);
     return cf_ts_box_owned_string(text);
 invalid:
     __cf_ts_string_release(text);

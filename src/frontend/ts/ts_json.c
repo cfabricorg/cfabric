@@ -22,21 +22,31 @@ typedef struct {
     size_t length, capacity;
 } JsonText;
 
+/* The keywords as words of UTF-16 units, first unit lowest. */
+static const uint64_t JSON_TRUE = 0x0065007500720074ULL;
+static const uint64_t JSON_ALSE = 0x00650073006C0061ULL;
+static const uint64_t JSON_NULL = 0x006C006C0075006EULL;
+
 enum { JSON_STRING_CACHE = 512 };
 static CfTsString *json_string_cache[JSON_STRING_CACHE];
 
-static CfTsString *json_intern_text(const uint16_t *units, size_t length) {
-    unsigned slot;
-    if (length) {
-        slot = (unsigned)(length * 131u + units[0] * 7u +
-                          units[length >> 1] * 17u + units[length - 1] * 29u);
-    } else slot = 0;
-    slot &= JSON_STRING_CACHE - 1;
+/* Four UTF-16 units in one word.  The tests below flag lanes in their top bits;
+ * the lowest flag is always exact, a borrow can only reach the lanes above.
+ * Flipping bit 1 puts '"' next to the control characters: c ^ 2 < 0x21. */
+static const uint64_t JSON_ONES = 0x0001000100010001ULL;
+static const uint64_t JSON_TWOS = 0x0002000200020002ULL;
+static const uint64_t JSON_TOPS = 0x8000800080008000ULL;
+static const uint64_t JSON_QUOTES = 0x0021002100210021ULL;
+static const uint64_t JSON_SLASHES = 0x005C005C005C005CULL;
+
+/* `tail` is the last, zero padded word of the text and `hash` covers it all. */
+static CfTsString *json_intern(const uint16_t *units, size_t length, uint64_t tail, uint64_t hash) {
+    unsigned slot = (unsigned)(hash >> 23) & (JSON_STRING_CACHE - 1);
     CfTsString *entry = json_string_cache[slot];
     if (entry && entry->length == length) {
-        size_t i = 0;
-        while (i < length && entry->text[i] == units[i]) i++;
-        if (i == length) {
+        size_t whole = length & ~(size_t)3, i = 0;
+        while (i < whole && *(const uint64_t *)(entry->text + i) == *(const uint64_t *)(units + i)) i += 4;
+        if (i >= whole && *(const uint64_t *)(entry->text + whole) == tail) {
             if (entry->refs) entry->refs++;
             return entry;
         }
@@ -54,6 +64,14 @@ static CfTsString *json_intern_text(const uint16_t *units, size_t length) {
         if (text->refs) text->refs++;
     }
     return text;
+}
+
+static CfTsString *json_intern_text(const uint16_t *units, size_t length) {
+    uint64_t hash = 0, tail = 0;
+    size_t i = 0;
+    for (; i + 4 <= length; i += 4) hash = cf_ts_mix_word(hash, *(const uint64_t *)(units + i));
+    for (size_t k = i; k < length; k++) tail |= (uint64_t)units[k] << ((k - i) * 16);
+    return json_intern(units, length, tail, cf_ts_mix_word(hash, tail));
 }
 
 static void json_reserve(JsonText *out, size_t extra) {
@@ -174,6 +192,8 @@ static uint16_t parse_escape(JsonParser *p) {
     return (uint16_t)c;
 }
 
+/* Parse the string whose opening quote is at p->at.  Scan and hash it a word at
+ * a time: the zero padding after the source text ends an unterminated one. */
 static CfTsString *parse_string(JsonParser *p) {
     const uint16_t *units = p->source->text;
     size_t length = p->source->length;
@@ -181,15 +201,24 @@ static CfTsString *parse_string(JsonParser *p) {
     if (at >= length || units[at] != '"') invalid_json(p);
     at++;
     size_t start = at;
-    while (at < length) {
-        uint16_t c = units[at];
-        if (c == '"') {
-            CfTsString *text = json_intern_text(units + start, at - start);
-            p->at = at + 1;
-            return text;
-        }
-        if (c == '\\' || c < 0x20) break;
-        at++;
+    uint64_t hash = 0, word, stop;
+    for (;;) {
+        word = *(const uint64_t *)(units + at);
+        stop = (((word ^ JSON_TWOS) - JSON_QUOTES) | ((word ^ JSON_SLASHES) - JSON_ONES)) & ~word & JSON_TOPS;
+        if (stop) break;
+        hash = cf_ts_mix_word(hash, word);
+        at += 4;
+    }
+    /* Branch on the length instead of computing it: the parser can then run
+     * ahead of this load on a predicted length. */
+    uint64_t tail;
+    if (stop & 0x8000) tail = 0;
+    else if (stop & 0x80000000ULL) { tail = word & 0xFFFF; at += 1; }
+    else if (stop & 0x800000000000ULL) { tail = word & 0xFFFFFFFFULL; at += 2; }
+    else { tail = word & 0xFFFFFFFFFFFFULL; at += 3; }
+    if (units[at] == '"') {
+        p->at = at + 1;
+        return json_intern(units + start, at - start, tail, cf_ts_mix_word(hash, tail));
     }
     /* Escaped or control-character string: collect through scratch space. */
     p->at = start;
@@ -348,22 +377,9 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
                                    units[at] == '\n' || units[at] == '\r')) at++;
         }
         if (at >= length || units[at] != '"') { p->at = at; invalid_json(p); }
-        at++;
-        size_t key_start = at;
-        while (at < length) {
-            uint16_t key_c = units[at];
-            if (key_c == '"' || key_c == '\\' || key_c < 0x20) break;
-            at++;
-        }
-        CfTsString *key;
-        if (at < length && units[at] == '"') {
-            key = json_intern_text(units + key_start, at - key_start);
-            at++;
-        } else {
-            p->at = key_start - 1;
-            key = parse_string(p);
-            at = p->at;
-        }
+        p->at = at;
+        CfTsString *key = parse_string(p);
+        at = p->at;
         if (at < length && units[at] <= ' ') {
             while (at < length && (units[at] == ' ' || units[at] == '\t' ||
                                    units[at] == '\n' || units[at] == '\r')) at++;
@@ -440,22 +456,9 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
                 entry = &cf_ts_core_small_numbers[slot];
             } else entry = __cf_ts_any_from_number((double)integer);
         } else if (token == '"') {
-            at++;
-            size_t text_start = at;
-            while (at < length) {
-                uint16_t c = units[at];
-                if (c == '"' || c == '\\' || c < 0x20) break;
-                at++;
-            }
-            CfTsString *text;
-            if (at < length && units[at] == '"') {
-                text = json_intern_text(units + text_start, at - text_start);
-                at++;
-            } else {
-                p->at = text_start - 1;
-                text = parse_string(p);
-                at = p->at;
-            }
+            p->at = at;
+            CfTsString *text = parse_string(p);
+            at = p->at;
             CfTsAny *box;
             if (cf_ts_box_pool) {
                 box = cf_ts_box_pool;
@@ -471,7 +474,7 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
             entry = token == '{' ? parse_object(p, depth + 1) : parse_array(p, depth + 1);
             at = p->at;
         } else if (token == 't') {
-            if (at + 4 > length || units[at + 1] != 'r' || units[at + 2] != 'u' || units[at + 3] != 'e') {
+            if (*(const uint64_t *)(units + at) != JSON_TRUE) {
                 p->at = at; invalid_json(p);
             }
             at += 4;
@@ -481,8 +484,7 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
             bv->as.boolean = true;
             entry = bv;
         } else if (token == 'f') {
-            if (at + 5 > length || units[at + 1] != 'a' || units[at + 2] != 'l' ||
-                units[at + 3] != 's' || units[at + 4] != 'e') {
+            if (*(const uint64_t *)(units + at + 1) != JSON_ALSE) {
                 p->at = at; invalid_json(p);
             }
             at += 5;
@@ -492,7 +494,7 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
             bv->as.boolean = false;
             entry = bv;
         } else if (token == 'n') {
-            if (at + 4 > length || units[at + 1] != 'u' || units[at + 2] != 'l' || units[at + 3] != 'l') {
+            if (*(const uint64_t *)(units + at) != JSON_NULL) {
                 p->at = at; invalid_json(p);
             }
             at += 4;
@@ -508,11 +510,8 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
         for (size_t i = 0; i < count; i++) {
             CfTsString *other = items->entries[i].key;
             bool same = other == key;
-            if (!same && other->length == key->length) {
-                size_t j = 0;
-                while (j < key->length && other->text[j] == key->text[j]) j++;
-                same = j == key->length;
-            }
+            if (!same && other->length == key->length)
+                same = cf_ts_same_words(other->text, key->text, key->length);
             if (same) {
                 CfTsAny *old = items->entries[i].value;
                 items->entries[i].value = entry;
@@ -646,22 +645,9 @@ static CfTsAny *parse_array(JsonParser *p, unsigned depth) {
                 entry = &cf_ts_core_small_numbers[slot];
             } else entry = __cf_ts_any_from_number((double)integer);
         } else if (token == '"') {
-            at++;
-            size_t text_start = at;
-            while (at < length) {
-                uint16_t c = units[at];
-                if (c == '"' || c == '\\' || c < 0x20) break;
-                at++;
-            }
-            CfTsString *text;
-            if (at < length && units[at] == '"') {
-                text = json_intern_text(units + text_start, at - text_start);
-                at++;
-            } else {
-                p->at = text_start - 1;
-                text = parse_string(p);
-                at = p->at;
-            }
+            p->at = at;
+            CfTsString *text = parse_string(p);
+            at = p->at;
             CfTsAny *box;
             if (cf_ts_box_pool) {
                 box = cf_ts_box_pool;
@@ -677,20 +663,19 @@ static CfTsAny *parse_array(JsonParser *p, unsigned depth) {
             entry = token == '{' ? parse_object(p, depth + 1) : parse_array(p, depth + 1);
             at = p->at;
         } else if (token == 't') {
-            if (at + 4 > length || units[at + 1] != 'r' || units[at + 2] != 'u' || units[at + 3] != 'e') {
+            if (*(const uint64_t *)(units + at) != JSON_TRUE) {
                 p->at = at; invalid_json(p);
             }
             at += 4;
             entry = __cf_ts_any_from_bool(true);
         } else if (token == 'f') {
-            if (at + 5 > length || units[at + 1] != 'a' || units[at + 2] != 'l' ||
-                units[at + 3] != 's' || units[at + 4] != 'e') {
+            if (*(const uint64_t *)(units + at + 1) != JSON_ALSE) {
                 p->at = at; invalid_json(p);
             }
             at += 5;
             entry = __cf_ts_any_from_bool(false);
         } else if (token == 'n') {
-            if (at + 4 > length || units[at + 1] != 'u' || units[at + 2] != 'l' || units[at + 3] != 'l') {
+            if (*(const uint64_t *)(units + at) != JSON_NULL) {
                 p->at = at; invalid_json(p);
             }
             at += 4;
@@ -752,23 +737,27 @@ CfTsAny *__cf_ts_json_parse(const CfTsString *text) {
     return value;
 }
 
+/* Append a quoted string.  Copies whole words, so
+ * reserve the three units the last one can run over. */
 static void append_quoted(JsonText *out, const CfTsString *string) {
     size_t length = string->length;
     const uint16_t *src = string->text;
-    bool plain = true;
-    for (size_t i = 0; i < length; i++) {
-        uint16_t c = src[i];
-        if (c == '"' || c == '\\' || c < 0x20 || (c >= 0xd800 && c <= 0xdfff)) {
-            plain = false;
-            break;
-        }
+    if (length > (size_t)-1 - 8) abort();
+    if (!out->units || out->capacity - out->length < length + 5) json_reserve(out, length + 5);
+    uint16_t *plain = out->units + out->length;
+    plain[0] = '"';
+    size_t at = 0;
+    for (; at < length; at += 4) {
+        uint64_t word = *(const uint64_t *)(src + at);
+        *(uint64_t *)(plain + 1 + at) = word;
+        /* The padding is not part of the text: make it look like spaces. */
+        if (length - at < 4) word |= 0x0020002000200020ULL << ((length - at) * 16);
+        uint64_t surrogate = (word & 0xF800F800F800F800ULL) ^ 0xD800D800D800D800ULL;
+        if (((((word ^ JSON_TWOS) - JSON_QUOTES) | ((word ^ JSON_SLASHES) - JSON_ONES)) & ~word & JSON_TOPS) ||
+            ((surrogate - JSON_ONES) & ~surrogate & JSON_TOPS)) break;
     }
-    if (plain) {
-        json_reserve(out, length + 2);
-        uint16_t *dst = out->units + out->length;
-        dst[0] = '"';
-        for (size_t i = 0; i < length; i++) dst[i + 1] = src[i];
-        dst[length + 1] = '"';
+    if (at >= length) {
+        plain[length + 1] = '"';
         out->length += length + 2;
         return;
     }
@@ -828,52 +817,28 @@ static void stringify_object(JsonText *out, const CfTsAny *object, unsigned dept
                 out->units[out->length++] = ',';
             }
             first = false;
-            const CfTsString *key = field->key;
-            size_t key_length = key->length;
-            if (out->length + key_length + 3 > out->capacity)
-                json_reserve(out, key_length + 3);
-            uint16_t *kdst = out->units + out->length;
-            kdst[0] = '"';
-            bool key_plain = true;
-            for (size_t j = 0; j < key_length; j++) {
-                uint16_t c = key->text[j];
-                if (c == '"' || c == '\\' || c < 0x20 || (c >= 0xd800 && c <= 0xdfff)) {
-                    key_plain = false;
-                    break;
-                }
-                kdst[j + 1] = c;
-            }
-            if (key_plain) {
-                kdst[key_length + 1] = '"';
-                kdst[key_length + 2] = ':';
-                out->length += key_length + 3;
-            } else {
-                append_quoted(out, key);
-                if (out->length >= out->capacity) json_reserve(out, 1);
-                out->units[out->length++] = ':';
-            }
+            append_quoted(out, field->key);
+            if (out->length >= out->capacity) json_reserve(out, 1);
+            out->units[out->length++] = ':';
             if (value->tag == CF_TS_NULL) {
                 if (out->length + 4 > out->capacity) json_reserve(out, 4);
-                uint16_t *dst = out->units + out->length;
-                dst[0] = 'n'; dst[1] = 'u'; dst[2] = 'l'; dst[3] = 'l';
+                *(uint64_t *)(out->units + out->length) = JSON_NULL;
                 out->length += 4;
             } else if (value->tag == CF_TS_BOOLEAN) {
                 if (value->as.boolean) {
                     if (out->length + 4 > out->capacity) json_reserve(out, 4);
-                    uint16_t *dst = out->units + out->length;
-                    dst[0] = 't'; dst[1] = 'r'; dst[2] = 'u'; dst[3] = 'e';
+                    *(uint64_t *)(out->units + out->length) = JSON_TRUE;
                     out->length += 4;
                 } else {
                     if (out->length + 5 > out->capacity) json_reserve(out, 5);
-                    uint16_t *dst = out->units + out->length;
-                    dst[0] = 'f'; dst[1] = 'a'; dst[2] = 'l'; dst[3] = 's'; dst[4] = 'e';
+                    out->units[out->length] = 'f';
+                    *(uint64_t *)(out->units + out->length + 1) = JSON_ALSE;
                     out->length += 5;
                 }
             } else if (value->tag == CF_TS_NUMBER) {
                 if (!isfinite(value->as.number)) {
                     if (out->length + 4 > out->capacity) json_reserve(out, 4);
-                    uint16_t *dst = out->units + out->length;
-                    dst[0] = 'n'; dst[1] = 'u'; dst[2] = 'l'; dst[3] = 'l';
+                    *(uint64_t *)(out->units + out->length) = JSON_NULL;
                     out->length += 4;
                 } else {
                     double number_value = value->as.number;
@@ -907,25 +872,7 @@ static void stringify_object(JsonText *out, const CfTsAny *object, unsigned dept
                     }
                 }
             } else if (value->tag == CF_TS_STRING) {
-                const CfTsString *text = value->as.string;
-                size_t text_length = text->length;
-                if (out->length + text_length + 2 > out->capacity)
-                    json_reserve(out, text_length + 2);
-                uint16_t *sdst = out->units + out->length;
-                sdst[0] = '"';
-                bool text_plain = true;
-                for (size_t j = 0; j < text_length; j++) {
-                    uint16_t c = text->text[j];
-                    if (c == '"' || c == '\\' || c < 0x20 || (c >= 0xd800 && c <= 0xdfff)) {
-                        text_plain = false;
-                        break;
-                    }
-                    sdst[j + 1] = c;
-                }
-                if (text_plain) {
-                    sdst[text_length + 1] = '"';
-                    out->length += text_length + 2;
-                } else append_quoted(out, text);
+                append_quoted(out, value->as.string);
             }
         }
         if (out->length >= out->capacity) json_reserve(out, 1);

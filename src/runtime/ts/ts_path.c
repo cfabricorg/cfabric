@@ -105,7 +105,7 @@ static CfTsString *cf_ts_path_clean(const CfTsString *s, bool trailing) {
     if (!n) out->text[n++] = '.';
     if (trailing && s->length && s->text[s->length - 1] == '/' && out->text[n - 1] != '/')
         out->text[n++] = '/';
-    out->length = n;
+    cf_ts_shrink_string(out, n);
     return out;
 }
 
@@ -191,7 +191,7 @@ CfTsString *__cf_ts_path_relative(const CfTsString *from, const CfTsString *to) 
     }
     if (n && common < b->length) out->text[n++] = '/';
     for (i = common; i < b->length; i++) out->text[n++] = b->text[i];
-    out->length = n;
+    cf_ts_shrink_string(out, n);
     __cf_ts_string_release(a);
     __cf_ts_string_release(b);
     return out;

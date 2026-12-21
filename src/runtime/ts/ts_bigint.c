@@ -192,7 +192,7 @@ CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix) {
         s->text[i] = s->text[n - i - 1];
         s->text[n - i - 1] = c;
     }
-    s->length = n;
+    cf_ts_shrink_string(s, n);
     return s;
 }
 

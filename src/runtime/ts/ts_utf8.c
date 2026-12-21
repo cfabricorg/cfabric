@@ -61,7 +61,7 @@ static CfTsString *cf_ts_decode_utf8(const unsigned char *bytes, size_t length) 
         }
         text->text[n++] = c;
     }
-    text->length = n;
+    cf_ts_shrink_string(text, n);
     return text;
 }
 

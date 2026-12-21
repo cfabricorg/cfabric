@@ -7,17 +7,22 @@ static double cf_ts_find_string(const CfTsString *text, const CfTsString *needle
     if (!needle->length) return (double)i;
     if (needle->length > text->length) return -1.0;
     const uint16_t *units = text->text, *search = needle->text;
-    uint16_t first = search[0];
     size_t count = needle->length;
-    for (; i <= text->length - count; i++) {
-        if (units[i] != first) continue;
-        if (count <= 8) {
-            size_t j = 1;
-            while (j < count && units[i + j] == search[j]) j++;
-            if (j == count) return (double)i;
-        } else if (!memcmp(units + i, search, count * sizeof(uint16_t))) {
-            return (double)i;
-        }
+    /* Look for the first unit four at a time.  The lowest flagged lane is always
+     * exact; the subtraction can only borrow into the lanes above it. */
+    uint64_t first = search[0] * 0x0001000100010001ULL;
+    uint64_t head = *(const uint64_t *)search;
+    uint64_t mask = count < 4 ? (1ULL << (count * 16)) - 1 : ~0ULL;
+    size_t last = text->length - count;
+    while (i <= last) {
+        uint64_t word = *(const uint64_t *)(units + i), other = word ^ first;
+        uint64_t hit = (other - 0x0001000100010001ULL) & ~other & 0x8000800080008000ULL;
+        if (!hit) { i += 4; continue; }
+        i += (size_t)__builtin_ctzll(hit) >> 4;
+        if (i > last) break;
+        if (!((*(const uint64_t *)(units + i) ^ head) & mask) &&
+            (count <= 4 || !memcmp(units + i, search, count * sizeof(uint16_t)))) return (double)i;
+        i++;
     }
     return -1.0;
 }

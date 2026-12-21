@@ -82,6 +82,52 @@ static void cf_ts_core_expect_tag(const CfTsAny *value, int tag, const char *nam
     exit(1);
 }
 
+static size_t cf_ts_string_bytes(size_t length) {
+    return sizeof(CfTsString) + 2 * sizeof(uint64_t) +
+           (length & ~(size_t)3) * sizeof(uint16_t);
+}
+
+/* Zero the last words of a new string, before its text is written: they hold
+ * the padding CfTsString promises, and up to three units of text. */
+static void cf_ts_pad_string(CfTsString *string, size_t length) {
+    uint64_t *tail = (uint64_t *)(string->text + (length & ~(size_t)3));
+    tail[0] = 0;
+    tail[1] = 0;
+}
+
+/* End a string early, once its text is written. */
+static void cf_ts_shrink_string(CfTsString *string, size_t length) {
+    size_t i;
+    if (length >= string->length) return;
+    string->length = length;
+    for (i = length; i < (length & ~(size_t)3) + 8; i++) string->text[i] = 0;
+}
+
+/* Compare the padded text of two strings of the same length. */
+static bool cf_ts_same_words(const uint16_t *left, const uint16_t *right, size_t length) {
+    size_t i = 0;
+    do {
+        if (*(const uint64_t *)(left + i) != *(const uint64_t *)(right + i)) return false;
+        i += 4;
+    } while (i < length);
+    return true;
+}
+
+static uint64_t cf_ts_mix_word(uint64_t hash, uint64_t word) {
+    hash = (hash ^ word) * 0x9E3779B97F4A7C15ULL;
+    return hash ^ (hash >> 32);
+}
+
+static uint64_t cf_ts_text_hash(const CfTsString *key) {
+    uint64_t hash = 0;
+    size_t i = 0;
+    do {
+        hash = cf_ts_mix_word(hash, *(const uint64_t *)(key->text + i));
+        i += 4;
+    } while (i < key->length);
+    return hash;
+}
+
 static CfTsAny *cf_ts_byte_field(const CfTsAny *bytes, const CfTsString *key);
 static unsigned char cf_ts_buffer_byte(double n);
 static CfTsAny *cf_ts_property_value(const CfTsAny *receiver, const CfTsProperty *field);
@@ -189,12 +235,10 @@ static bool cf_ts_spread_object(CfTsAny *out, const CfTsAny *source);
 static CfTsAny *cf_ts_table_each(CfTsAny *self, CfTsAny *fn, CfTsAny *receiver);
 
 /* The property lookup both object_set and any_get use: open addressing over a
- * table twice the capacity, FNV-1a on the UTF-16 code units. */
+ * table twice the capacity. */
 static size_t *cf_ts_core_find_property(const CfTsCollection *collection, const CfTsString *key) {
-    uint64_t hash = 0xCBF29CE484222325ULL;
-    size_t i, mask, slot, entry;
-    for (i = 0; i < key->length; i++)
-        hash = (hash ^ key->text[i]) * 0x100000001B3ULL;
+    uint64_t hash = cf_ts_text_hash(key);
+    size_t mask, slot, entry;
     mask = collection->capacity * 2 - 1;
     slot = (size_t)hash & mask;
     while (collection->lookup[slot]) {

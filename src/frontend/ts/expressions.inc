@@ -524,8 +524,52 @@ static TsValue materialize(TsParser *p, TsValue value) {
     return folded.type == TS_TYPE_STRING ? folded : emit_parts(p, count, false);
 }
 
+/* Whether `text`, which is borrowed, equals a literal.  Strings are zero padded
+ * and always have 16 readable bytes, so up to eight units are one or two
+ * integer comparisons. */
+static uint16_t equals_literal(TsParser *p, uint16_t text, TsValue literal) {
+    const CfTsString *string = literal_string((uint32_t)g_cf.nodes[literal.wire].imm);
+    if (string->length > 2 * CF_TS_WORD_UNITS) {
+        TsValue args[2] = {ts_value(TS_TYPE_STRING, text), literal};
+        return runtime_call(p, CF_STR_LIT("__cf_ts_string_equal"), TY_BOOL, args, 2).wire;
+    }
+    uint64_t words[2];
+    size_t length = string->length;
+    memcpy(words, string->text, sizeof(words));
+    uint16_t units = emit(p, OP_MEM_LD, FLAG_PURE, MEM_I64, text, WIRE_NONE, offsetof(CfTsString, length));
+    uint16_t differ = op(p, OP_XOR, FLAG_PURE, units, constant(p, FLAG_NONNEG, (int64_t)length));
+    for (size_t i = 0; i < 2 && (!i || length > CF_TS_WORD_UNITS); i++) {
+        uint16_t word = emit(p, OP_MEM_LD, FLAG_PURE, MEM_I64, text, WIRE_NONE,
+                             (int32_t)(offsetof(CfTsString, text) + i * sizeof(uint64_t)));
+        uint16_t other = op(p, OP_XOR, FLAG_PURE, word,
+                            constant(p, (int64_t)words[i] >= 0 ? FLAG_NONNEG : 0, (int64_t)words[i]));
+        differ = op(p, OP_OR, FLAG_PURE, differ, other);
+    }
+    return emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, differ, WIRE_NONE, 0);
+}
+
+/* The same for a boxed value, which must hold a string at all. */
+static uint16_t box_equals_literal(TsParser *p, uint16_t box, TsValue literal) {
+    uint32_t done = label(p);
+    uint16_t out = slot(p, TY_BOOL);
+    write_slot(p, ts_value(TY_BOOL, constant(p, FLAG_BOOL | FLAG_NONNEG, 0)), out);
+    uint16_t tag = emit(p, OP_MEM_LD, FLAG_PURE, MEM_U32, box, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
+    branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_STRING), done);
+    uint16_t text = emit(p, OP_MEM_LD, FLAG_PURE, MEM_I64, box, WIRE_NONE, (int32_t)offsetof(CfTsAny, as));
+    write_slot(p, ts_value(TY_BOOL, equals_literal(p, text, literal)), out);
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    return read_slot(p, TY_BOOL, out);
+}
+
 static TsValue dynamic_binary(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) {
     bool add = token.kind == '+';
+    if (!add && string_is_literal(lhs)) { TsValue swap = lhs; lhs = rhs; rhs = swap; }
+    if (!add && lhs.type == TS_TYPE_ANY && string_is_literal(rhs)) {
+        TsValue equal = ts_value(TY_BOOL, box_equals_literal(p, lhs.wire, rhs));
+        release_value(p, lhs);
+        if (token.kind == TS_NE) equal.wire = op(p, OP_LNOT, FLAG_BOOL, equal.wire, WIRE_NONE);
+        return equal;
+    }
     if (add && lhs.type == TS_TYPE_ANY && (rhs.type == TY_F64 || rhs.type == TS_TYPE_INT)) {
         TsValue rf = coerce(p, token.line, TY_F64, rhs);
         uint32_t slow = label(p), done = label(p);
@@ -704,7 +748,9 @@ static TsValue expression_for(TsParser *p, int min_precedence, uint8_t expected)
             TsValue args[2];
             args[0] = materialize(p, lhs);
             args[1] = materialize(p, rhs);
-            lhs = runtime_call(p, CF_STR_LIT("__cf_ts_string_equal"), TY_BOOL, args, 2);
+            lhs = string_is_literal(args[1]) ? ts_value(TY_BOOL, equals_literal(p, args[0].wire, args[1]))
+                : string_is_literal(args[0]) ? ts_value(TY_BOOL, equals_literal(p, args[1].wire, args[0]))
+                : runtime_call(p, CF_STR_LIT("__cf_ts_string_equal"), TY_BOOL, args, 2);
             release_value(p, args[1]);
             release_value(p, args[0]);
             if (tok.kind == TS_NE) lhs.wire = op(p, OP_LNOT, FLAG_BOOL, lhs.wire, WIRE_NONE);
