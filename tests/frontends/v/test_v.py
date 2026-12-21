@@ -1150,6 +1150,67 @@ fn test_propagation() { helper() }
         assert failed.returncode and "error propagation is illegal inside defer" in failed.stderr, failed
 
 
+def test_error_payloads():
+    source = """
+type Code = int
+type OtherCode = Code
+fn (x Code) msg() string { return 'code ${int(x)}' }
+fn (x Code) code() int { return int(x) }
+
+struct Detail { n int }
+fn (d Detail) msg() string { return 'detail' }
+fn (d Detail) code() int { return d.n }
+interface Message { msg() string }
+fn as_message() !Message { return Detail{42} }
+fn as_pointer() !voidptr { return &Detail{42} }
+fn as_detail(e IError) !Detail {
+    return match e {
+        Detail { e }
+        else { error('not a detail') }
+    }
+}
+
+fn fail() !IError { return error_with_code('outer', 7) }
+fn propagated() !IError { return fail()! }
+fn rethrown() !IError { fail() or { return err } return error('unreachable') }
+fn recovered() !IError {
+    fail() or {
+        return unsafe {
+            _, err := 1, error('payload')
+            err
+        }
+    }
+    return error('unreachable')
+}
+
+fn main() {
+    assert recovered()!.msg() == 'payload'
+    if _ := propagated() { assert false } else { assert err.code() == 7 }
+    if _ := rethrown() { assert false } else { assert err.msg() == 'outer' }
+    assert as_message()!.msg() == 'detail'
+    p := as_pointer()!
+    assert unsafe { (&Detail(p)).n } == 42
+    assert as_detail(IError(Detail{8}))!.n == 8
+    code := Code(-3)
+    mut errors := [IError(&code), IError(OtherCode(0))]
+    errors << [Detail{5}]
+    assert errors.map(it.code()) == [-3, 0, 5]
+    assert errors[0].msg() == 'code -3'
+    assert errors[1] is OtherCode
+    assert errors[1] as OtherCode == OtherCode(0)
+    if _ := as_detail(errors[1]) { assert false } else { assert err.msg() == 'not a detail' }
+}
+"""
+    for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+        run(CFABRIC, "--lang=v", "-e", source, env=env)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "payloads.v"
+        exe = Path(tmp) / "payloads"
+        path.write_text(source)
+        run(CFABRIC, "-o", exe, path)
+        run(exe)
+
+
 def test_option_literals():
     source = """
 struct Item {
@@ -6037,6 +6098,7 @@ def main():
     test_template_and_embedded_file()
     test_manifest_literal()
     test_results()
+    test_error_payloads()
     test_option_literals()
     test_flag_enum_argument_evaluated_once()
     test_dump()

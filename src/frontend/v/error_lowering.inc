@@ -72,7 +72,14 @@ static VValue message_error(VParser *p, VValue message, VValue code, int at) {
 
 static bool error_method(const VParser *p, VType type, CfStr name, VType result,
                          bool inherited, int *id) {
-    *id = find_function(p, record_of(type)->module, name, type);
+    *id = -1;
+    while (alias_type(type)) {
+        *id = find_function(p, alias_of(type)->module, name, type);
+        if (*id >= 0) break;
+        type = alias_of(type)->aliased;
+    }
+    if (*id < 0 && record_type(type))
+        *id = find_function(p, record_of(type)->module, name, type);
     if (*id < 0) return inherited;
     const VFunction *function = &functions[*id];
     return function->result == result && function->param_count == 1 && !function->variadic &&
@@ -88,14 +95,28 @@ static bool empty_error_record(VType type) {
     return true;
 }
 
+static bool scalar_error_type(VType type) {
+    return alias_type(type) && integer_width(underlying(type));
+}
+
 static VValue pack_record_error(VParser *p, VValue value, int at) {
     VType tag = interface_tag(value.type);
-    if (!record_type(tag)) return (VValue){0};
+    VType target = single_pointer_target(value.type);
+    if (scalar_error_type(target)) tag = target;
+    if (!record_type(tag) && !scalar_error_type(tag)) return (VValue){0};
     bool inherited = embeds_error(tag);
     int msg, code;
     if (!error_method(p, tag, CF_STR_LIT("msg"), VT_STRING, inherited, &msg) ||
         !error_method(p, tag, CF_STR_LIT("code"), VT_INT, inherited, &code)) return (VValue){0};
-    if (record_type(value.type)) {
+    if (scalar_error_type(tag)) {
+        /* Integer receivers use the same argument register as the data
+         * pointer. Keep all bits, including zero, in the data word. */
+        if (target) {
+            guard_or_panic(p, value.wire, "cannot box a nil error reference");
+            value = load_field(p, value, &(VField){.type = tag});
+        }
+        value.type = VT_POINTER;
+    } else if (record_type(value.type)) {
         uint32_t alignment = storage_alignment(tag);
         if (msg < 0 && code < 0 && alignment <= 8 && empty_error_record(tag))
             return static_error(p, tag, 0, NULL, record_of(tag)->size, at);

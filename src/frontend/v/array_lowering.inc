@@ -189,7 +189,7 @@ static VValue array_growth_argument(VParser *p, VType element, int at) {
             if (!record_of(element)->field_count) return source;
         } else if (sum_type(element) && !option_type(element)) {
             if (sum_variant_index(record_of(element), source.type, (CfStr){0}) >= 0) return source;
-        } else return source;
+        } else if (underlying(element) != VT_ERROR) return source;
     }
     return convert_array_elements(p, array_tag(element, 0, at), source, at);
 }

@@ -105,6 +105,7 @@ typedef struct {
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
+    bool failure;
     bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
 
@@ -116,7 +117,7 @@ typedef struct {
     uint32_t string_offset, scalar_offset, literal_path;
     CfStr numeric_spelling;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner, aggregate_slot;
-    bool shared, mutable, element_ref, iteration_ref, borrowed_array, array_binding, addressable_record;
+    bool implicit, shared, mutable, element_ref, iteration_ref, borrowed_array, array_binding, addressable_record;
     bool array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter, local_method;
 } VLocal;
 
@@ -1391,7 +1392,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
                g_cf.consts[g_cf.nodes[value.wire].imm] >= 0))) {
         value.type = type;
         return value;
-    } else if ((type == VT_POINTER && (c_pointer(value.type) || is_int_zero(value))) ||
+    } else if ((underlying(type) == VT_POINTER && (c_pointer(value.type) || is_int_zero(value))) ||
                ((pointer_type(type) || underlying(type) == VT_C_STRING) && underlying(value.type) == VT_POINTER) ||
                (c_pointer(type) && (value.type == VT_NIL || (translated_file(p) && is_int_zero(value)) ||
                                     (explicit && (c_pointer(value.type) || is_int_zero(value)))))) {
@@ -2067,7 +2068,8 @@ static int find_local(const VParser *p, CfStr name) {
 
 static uint16_t bind_local(VParser *p, VToken name, VType type, bool mutable, bool iteration) {
     int previous = find_local(p, name.text);
-    if (previous >= 0 && (!iteration || p->locals[previous].block_depth >= p->block_depth))
+    if (previous >= 0 && !p->locals[previous].implicit &&
+        (!iteration || p->locals[previous].block_depth >= p->block_depth))
         cf_die(name.line, "V: redefinition of '%.*s'", CF_STR_FMT(name.text));
     uint16_t index = typed_slot(p, type);
     if (!cf_str_eq(name.text, CF_STR_LIT("_"))) {
@@ -2161,6 +2163,7 @@ static VValue local_value(VParser *p, int index) {
     }
     value.borrowed_array = local->borrowed_array && local->array_parameter;
     value.numeric_spelling = local->numeric_spelling;
+    value.failure = local->implicit && cf_str_eq(local->name, CF_STR_LIT("err"));
     value.local_method = local->local_method;
     value.addressable_record = local->addressable_record;
     value.shared = local->shared;
@@ -6402,6 +6405,7 @@ static VValue parse_cast(VParser *p, VToken name, VType type) {
     value.enum_slot = value.enum_address = 0;
     value.untyped_float = false;
     value.untyped_integer = false;
+    value.failure = false;
     value = coerce(p, type, value, name.line, true);
     if (integer_width(type)) value.numeric_spelling = name.text;
     return value;
@@ -6772,7 +6776,9 @@ static VValue parse_call(VParser *p, VToken name, uint16_t module) {
             code = coerce(p, VT_INT, typed_expression(p, 1, VT_INT), name.line, false);
         }
         expect(p, ')', "')' after error message");
-        return message_error(p, message, code, name.line);
+        VValue error = message_error(p, message, code, name.line);
+        error.failure = true;
+        return error;
     }
     if (id < 0 && local) id = register_vlib_function(p, VT_VOID, name);
     if (id < 0 || id == g_cf.main_core_id)
@@ -7165,8 +7171,7 @@ static VValue operand(VParser *p) {
     if (take(p, V_IF) || take(p, V_MATCH) || take(p, V_CT_IF) || take(p, V_CT_MATCH) || take(p, V_UNSAFE)) {
         VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
         VJoin join = {.slot = WIRE_NONE, .expected = expected,
-                      .returns_result = p->result_return_depth == p->depth && result_type(p->result_type) &&
-                                        underlying(result_payload_type(p->result_type)) != VT_ERROR};
+                      .returns_result = p->result_return_depth == p->depth && result_type(p->result_type)};
         bool terminates;
         if (tok.kind == V_IF) terminates = if_control(p, &join);
         else if (tok.kind == V_MATCH) terminates = match_control(p, &join);
@@ -7399,7 +7404,8 @@ static VValue variant_test(VParser *p, VValue value, VType target, CfStr spellin
     VValue tag;
     VType expected = interface_tag(target);
     if (underlying(value.type) == VT_ERROR) {
-        if (!record_type(expected)) cf_die(op.line, "V: IError type tests require an error struct");
+        if (!record_type(expected) && !scalar_error_type(expected))
+            cf_die(op.line, "V: IError type tests require an error type");
         if (expected == VT_MESSAGE_ERROR) expected = VT_ERROR;
         tag = error_tag(p, value);
     } else {
@@ -7420,7 +7426,7 @@ static VValue interface_payload(VParser *p, VValue value, VType target, int at) 
     }
     VField field = {.type = record_type(target) ? typed_pointer_tag(target, 1, at) : target, .offset = 8};
     VValue cast = load_field(p, value, &field);
-    if (underlying(value.type) == VT_ERROR) cast = error_inline_data(p, value, cast);
+    if (underlying(value.type) == VT_ERROR && !scalar_error_type(target)) cast = error_inline_data(p, value, cast);
     cast.type = target;
     return cast;
 }
@@ -8223,7 +8229,7 @@ static void emit_return(VParser *p, VValue value);
 
 static void bind_error(VParser *p, VValue error) {
     uint16_t slot = typed_slot(p, VT_ERROR);
-    p->locals[slot] = (VLocal){.name = CF_STR_INIT("err"), .previous = p->local, .type = VT_ERROR};
+    p->locals[slot] = (VLocal){.name = CF_STR_INIT("err"), .previous = p->local, .type = VT_ERROR, .implicit = true};
     p->local = slot;
     write_slot(p, slot, error);
 }
@@ -8310,7 +8316,9 @@ static void propagate_bounds(VParser *p, VValue present, int at, const char *mes
     if (result_type(p->result_type)) {
         uint32_t done = label(p);
         branch(p, OP_BRNZ, present.wire, done);
-        return_result(p, message_error(p, string_constant(p, message ? message : ""), constant(p, VT_INT, 0), at), at);
+        VValue error = message_error(p, string_constant(p, message ? message : ""), constant(p, VT_INT, 0), at);
+        error.failure = true;
+        return_result(p, error, at);
         mark(p, done);
     } else if (panic_on_propagation(p)) {
         guard_or_panic(p, present.wire, message ? message : "index out of range");
@@ -8333,6 +8341,7 @@ static VValue checked_result(VParser *p, VValue result, int at, bool fallback, b
         if (p->in_defer) cf_die(at, "V: error propagation is illegal inside defer");
         branch(p, OP_BRZ, error.wire, done);
         if (result_type(p->result_type)) {
+            error.failure = true;
             return_result(p, error, at);
         } else if (panic_on_propagation(p)) {
             failure_exit(p, "V panic: ", error_value(p, error, true));
@@ -12055,12 +12064,27 @@ static VValue transfer_returned_array(VParser *p, VValue value) {
 static VValue result_expression_value(VParser *p, VValue value, int at) {
     VType type = p->result_type;
     VType payload_type = result_payload_type(type);
+    /* A value that fits the success type takes precedence over implicit
+     * IError boxing, including a narrowed reference to a concrete error. */
+    if (record_type(payload_type) && underlying(single_pointer_target(value.type)) == underlying(payload_type))
+        return coerce(p, payload_type, value, at, false);
+    if ((underlying(payload_type) == VT_POINTER && c_pointer(value.type)) ||
+        (interface_type(payload_type) && record_type(interface_tag(value.type)) &&
+         comptime_implements(p, value.type, payload_type)))
+        return value;
     if (value.type != type && underlying(value.type) != VT_ERROR &&
         underlying(value.type) != underlying(payload_type)) {
         VValue error = pack_record_error(p, value, at);
         if (error.type) value = error;
     }
     return value;
+}
+
+static bool result_failure(VType result, VValue value) {
+    /* In !IError an ordinary error value is a payload. Only a direct
+     * constructor, a rethrown err or propagation signals failure. */
+    return underlying(value.type) == VT_ERROR &&
+           (value.failure || underlying(result_payload_type(result)) != VT_ERROR);
 }
 
 static void return_result(VParser *p, VValue value, int at) {
@@ -12070,7 +12094,7 @@ static void return_result(VParser *p, VValue value, int at) {
     VType payload_type = result_payload_type(type);
     VValue destination = read_slot(p, type, 0);
     value = result_expression_value(p, value, at);
-    if (underlying(value.type) == VT_ERROR && underlying(payload_type) != VT_ERROR) {
+    if (result_failure(type, value)) {
         store_field(p, destination, &result_error_field, value);
     } else if (result_type(value.type)) {
         if ((payload_type == VT_VOID) != (result_payload_type(value.type) == VT_VOID))
@@ -12314,12 +12338,13 @@ static bool block(VParser *p, VJoin *join) {
             if (kind(p) != '}' && value.type != VT_VOID && !call_statement)
                 cf_die(at, "V: branch value must be the final expression");
             if (kind(p) == '}' && value.type != VT_VOID) {
-                if (join->returns_result && result_type(p->result_type))
+                if (join->returns_result && result_type(p->result_type)) {
                     value = result_expression_value(p, value, at);
-                if (join->returns_result && underlying(value.type) == VT_ERROR) {
-                    return_result(p, value, at);
-                    terminates = true;
-                    continue;
+                    if (result_type(value.type) || result_failure(p->result_type, value)) {
+                        return_result(p, value, at);
+                        terminates = true;
+                        continue;
+                    }
                 }
                 /* An option context permits none but ordinary defaults still match the payload. */
                 if (join->fallback_payload && value.type != VT_NONE && value.type != join->expected)
@@ -12498,7 +12523,8 @@ static bool if_control(VParser *p, VJoin *join) {
 
 static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local, bool mutable) {
     const VRecord *sum = sum_type(subject.type) ? record_of(subject.type) : NULL;
-    VValue tag = load_field(p, subject, &sum_tag_field);
+    bool error = underlying(subject.type) == VT_ERROR;
+    VValue tag = error ? error_tag(p, subject) : load_field(p, subject, &sum_tag_field);
     uint32_t end = label(p);
     uint64_t covered = 0;
     bool terminates = true;
@@ -12525,6 +12551,7 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
                 if (interface_type(type))
                     cf_die(at, "V: interface match cases require concrete types");
                 variant = interface_tag(type);
+                if (error && variant == VT_MESSAGE_ERROR) variant = VT_ERROR;
             }
             VValue matches = compare(p, CC_EQ, tag, constant(p, VT_INT, variant));
             if (specialize) {
@@ -12644,7 +12671,8 @@ static bool match_control(VParser *p, VJoin *join) {
         subject = narrow_variant_value(p, subject, at);
     if (mutable && local.kind && !p->locals[find_local(p, local.text)].mutable && !pointer_type(subject.type))
         cf_die(at, "V: expected a mutable variant");
-    if (sum_type(subject.type) || interface_type(subject.type))
+    if (sum_type(subject.type) || interface_type(subject.type) ||
+        (underlying(subject.type) == VT_ERROR && match_starts_with_type(p)))
         return match_variants(p, join, subject, local, mutable);
     if (subject.type == VT_VOID || result_type(subject.type))
         cf_die(at, "V: match requires a value");
