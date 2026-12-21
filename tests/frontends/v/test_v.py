@@ -3310,6 +3310,8 @@ struct Pair[A, B] {
 struct Batch[T] {
     items []T
 }
+type Selection[T] = T | int | string
+fn select_value[T](v Selection[T]) Selection[T] { return v }
 fn option_names[T](mut x ?T) string {
     before := typeof(x).name
     if x != none { return before + ' ' + typeof(x).name }
@@ -3324,6 +3326,8 @@ fn wrap[T](x T) string {
 }
 fn main() {
     values := [1, 2]
+    assert select_value(4) == Selection[int](4)
+    assert select_value(true) == Selection[bool](true)
     assert initial(values.reverse()) == 2
     assert initial(values.repeat(2)) == 1
     assert initial(if values.len > 0 { values.reverse() } else { []int{} }) == 2

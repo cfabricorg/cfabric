@@ -329,7 +329,7 @@ typedef struct {
     uint32_t alignment;
     uint16_t module, file;
     uint8_t pack;
-    bool public, params, noinit, heap, is_sum, is_interface, is_alias;
+    bool public, params, noinit, heap, is_sum, is_interface, is_alias, direct_variant;
 } VGenericRecord;
 
 typedef struct {
@@ -14033,7 +14033,11 @@ static void register_alias(VParser *p, bool public) {
         return;
     }
     bool sum = kind(p) == '|';
-    while (take(p, '|')) skip_alias_target(p);
+    bool direct_variant = params.count == 1 && cf_str_eq(params.names[0], target.token.text);
+    while (take(p, '|')) {
+        if (params.count == 1 && cf_str_eq(params.names[0], token(p).text)) direct_variant = true;
+        skip_alias_target(p);
+    }
     if (!p->declaring_records) return;
     uint16_t module = current_module(p);
     if (!sum && !params.count) {
@@ -14046,6 +14050,7 @@ static void register_alias(VParser *p, bool public) {
     if (params.count) {
         VGenericRecord *generic = register_generic_record(p, name, params, target, public);
         generic->is_sum = sum;
+        generic->direct_variant = sum && direct_variant;
         generic->is_alias = !sum;
     } else {
         register_concrete_record(p, name, target, public)->is_sum = true;
@@ -14375,14 +14380,23 @@ static void layout_sum(VParser *p, VRecord *sum) {
         VToken variant = token(p);
         VType type = parse_type(p);
         if (sum->field_count == V_MAX_SUM_VARIANTS) cf_die(variant.line, "V: too many variants in '%s'", sum->name);
+        bool repeated = false;
         for (uint8_t i = 0; i < sum->field_count; i++) {
-            const VField *other = &sum->fields[i];
+            VField *other = &sum->fields[i];
             if (other->type != type) continue;
             /* Distinct V numeric names can share one native representation. */
             if (builtin_type(variant) && builtin_type((VToken){.text = other->name}) &&
                 !cf_str_eq(variant.text, other->name)) continue;
+            /* Specializing T | int with T = int leaves one runtime tag.
+             * Keep the concrete spelling to diagnose further duplicates. */
+            if (bound_type(p, variant.text) || bound_type(p, other->name)) {
+                if (!bound_type(p, variant.text)) other->name = variant.text;
+                repeated = true;
+                break;
+            }
             cf_die(variant.line, "V: duplicate variant '%.*s'", CF_STR_FMT(variant.text));
         }
+        if (repeated) continue;
         uint32_t size;
         if (record_type(type)) {
             VRecord *member = record_of(type);

@@ -1104,7 +1104,15 @@ static void infer_specialization(VTypeBindings *bindings, VLexer pattern, VType 
         source = alias_of(actual)->bindings;
     else if (record_type(actual) && record_of(actual)->generic == generic + 1)
         source = record_of(actual)->bindings;
-    else return;
+    else if (generic_records.data[generic].direct_variant && actual) {
+        /* A value passed to Sum[T] can directly supply its T variant. */
+        v_advance(&pattern);
+        v_advance(&pattern);
+        int index = parameter_index(&bindings->params, pattern.token.text);
+        v_advance(&pattern);
+        if (pattern.token.kind == ']' && index >= 0 && !bindings->types[index]) bindings->types[index] = actual;
+        return;
+    } else return;
     const VTypeBindings *concrete = &type_bindings.data[source - 1];
     v_advance(&pattern);
     for (uint8_t i = 0; i < concrete->params.count; i++) {
