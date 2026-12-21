@@ -282,7 +282,7 @@ typedef struct {
 typedef union {
     int64_t integer;
     double real;
-    uint32_t string;
+    uint32_t string, function;
 } VScalar;
 
 typedef struct {
@@ -3596,6 +3596,9 @@ static VValue lower_static_value(VParser *p, VStaticValue value) {
         initialized_fields.count = initialized;
         return result;
     }
+    if (callback_type(value.type) && value.value.function)
+        return (VValue){.type = value.type, .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0,
+                        WIRE_NONE, WIRE_NONE, WIRE_NONE, value.value.function - 1)};
     if (!array_type(value.type)) return scalar_value(p, value.type, value.value);
     if (!value.count) return empty_array(p, value.type);
     VValue array = reserve_array_literal(p, value.type, value.count);
@@ -5964,15 +5967,19 @@ static VValue parse_interface_method(VParser *p, VValue receiver, VToken name) {
     return invoke(p, OP_CALL_IND, callable.wire, signature.result, args, signature.count);
 }
 
-static VValue function_reference(VParser *p, int id, VToken name) {
+static VType function_reference_type(VParser *p, int id, VToken name) {
     const VFunction *function = &functions[id];
     if (id == g_cf.main_core_id || function->unsafe_call)
         cf_die(name.line, "V: cannot take this function as a callback");
     if (p->program->files[function->file].module != current_module(p) && !function->public)
         cf_die(name.line, "V: function '%.*s' is private", CF_STR_FMT(name.text));
     report_deprecation(p, function, name.line);
-    VType type = callback_tag(function->result, function->params, function->param_count,
-                              function->mutable_params, function->variadic, name.line);
+    return callback_tag(function->result, function->params, function->param_count,
+                        function->mutable_params, function->variadic, name.line);
+}
+
+static VValue function_reference(VParser *p, int id, VToken name) {
+    VType type = function_reference_type(p, id, name);
     return (VValue){.type = type, .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id)};
 }
 

@@ -4147,6 +4147,14 @@ struct Config {
     height int
 }
 
+type Validator = fn (u8) bool
+struct Rule {
+    ch rune
+    check Validator = unsafe { nil }
+}
+fn valid(c u8) bool { return c == 42 }
+const rules = [Rule{`w`, valid}]
+
 const config = Config{...defaults, name: 'updated', height: 30}
 const defaults = Config{name: 'original', width: 70, height: 20}
 const saved = capture()
@@ -4192,6 +4200,7 @@ fn main() {
     assert config.name == 'updated' && config.width == 70 && config.height == 30
     assert defaults.name == 'original' && defaults.height == 20
     assert copy == 42 && saved == 42 && dependency == 40 && chunk == 131072
+    assert rules[0].check(42) && !rules[0].check(1)
     assert words[0][1] == 'help' && words[1].len == 0 && words[2][0] == 'version'
     assert int(magic) == 61440
     assert missing == 2 && C.O_RDONLY == 0

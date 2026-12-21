@@ -562,7 +562,17 @@ static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer 
         mark_field_initialized(record, initialized + (size_t)index, field_at);
         VType expected = p->expected_enum;
         p->expected_enum = enum_type(field->type) ? field->type : VT_VOID;
-        VStaticValue value = coerce_static_element(parse_static_value(p, constant_name), field->type, field_at);
+        VStaticValue value;
+        int id = callback_type(field->type) && kind(p) == V_NAME ?
+                 find_function(p, current_module(p), token(p).text, VT_VOID) : -1;
+        if (id >= 0) {
+            VToken name = expect(p, V_NAME, "a callback");
+            if (!compatible_callback(field->type, function_reference_type(p, id, name), 0))
+                cf_die(field_at, "V: incompatible callback for field '%.*s'", CF_STR_FMT(field->name));
+            value = (VStaticValue){.type = field->type, .value.function = (uint32_t)id + 1};
+        } else {
+            value = coerce_static_element(parse_static_value(p, constant_name), field->type, field_at);
+        }
         static_array_items.data[base + (size_t)index] = value;
         p->expected_enum = expected;
         if (!take(p, ',') && kind(p) != '}' && (!named || line(p) == field_at))
