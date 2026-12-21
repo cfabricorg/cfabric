@@ -335,7 +335,8 @@ void ts_compile_pipeline(const char *source, const char *path) {
     import_used = binding_count = export_count = star_count = initializer_count = file_order_count = 0;
     g_cf.diagnostic_file = path;
     cf_micro_diag_set_source("TypeScript", path, source);
-    bool native = (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64) &&
+    bool native = (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
+                   g_cf.target_arch == ARCH_WASM) &&
                   !(g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL));
     g_cf.console_only = cf_target_8086() || cf_target_cpm();
     bool freestanding = (cf_target_dos32() || g_cf.console_only) && (g_cf.cli_flags & CLI_BARE_METAL) &&

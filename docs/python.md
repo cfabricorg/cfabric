@@ -194,6 +194,37 @@ All 10 benchmarks from [`bench/python/`](../bench/python/) compiled with `./cfab
 | `sqrt_sum` | 92ms | 49.2KB | 320.73ms | 6.90ms | **46.5×** | PASS |
 | `sum_sq` | 97ms | 49.2KB | 47.80ms | 0.21ms | **223.2×** | PASS |
 
+### WebAssembly (`--target=wasm`, `--wasm-js`, `--target=wasm32-wasi`)
+CFabric compiles Python, C, and scalar TypeScript directly to compact, `wasm-validate`-clean WebAssembly modules suitable for **Cloudflare Workers, browsers, Node, Bun, and WASI**:
+- **Clean exports**: internal `__cf_py_` prefixes are stripped (e.g. `exports.run()`, `exports.collatz_len()`).
+- **ES-module glue (`--wasm-js`)**: emits `<out>.mjs` exporting `instantiate(wasmSource, extraEnv = {})` with `Math.*`, `fmod`, and a lightweight `printf` reader over linear `memory`.
+- **Minimal WASI (`--target=wasm32-wasi` / `--wasm-wasi`)**: imports `wasi_snapshot_preview1.proc_exit` and exports `_start()`.
+
+```sh
+cfabric --target=wasm --wasm-js -o collatz.wasm bench/python/collatz.py
+```
+
+```js
+// Cloudflare Worker / Node / Bun / Browser
+import wasm from "./collatz.wasm";
+import { instantiate } from "./collatz.mjs";
+const { exports } = await instantiate(wasm);
+console.log(exports.run()); // 323 (560-byte .wasm)
+```
+
+| Benchmark | `.wasm` size | `wasm-validate` | Node/V8 |
+| :--- | ---: | :--- | ---: |
+| `collatz` | **`560 B`** | `VALID` | `16.23 ms` |
+| `fib_rec` | **`336 B`** | `VALID` | `11.02 ms` |
+| `gcd_sum` | **`472 B`** | `VALID` | `26.82 ms` |
+| `harmonic` | **`512 B`** | `VALID` | `21.08 ms` |
+| `mandelbrot` | **`743 B`** | `VALID` | `4.45 ms` |
+| `pi_leibniz` | **`640 B`** | `VALID` | `20.67 ms` |
+| `sieve_count` | **`699 B`** | `VALID` | `1.58 ms` |
+| `sin_sum` | **`609 B`** | `VALID` | `54.26 ms` |
+| `sqrt_sum` | **`446 B`** | `VALID` | `21.45 ms` |
+| `sum_sq` | **`393 B`** | `VALID` | `1.24 ms` |
+
 ### ARM64 & Direct-IR Optimizations Applied
 1. **Strength reduction** in `src/frontend/python/py_lower.c`: exact two's-complement `x % 2^k` → `OP_AND(x, 2^k-1)`, `x // 2^k` → `OP_ASR(x, k)`, `x * 2^k` → `OP_SHL(x, k)`, plus float `2.0 * x` → `OP_FADD(x, x)` and `x / 2.0` → `OP_FMUL(x, 0.5)`.
 2. **Zero-cost exceptions**: skips `__cf_py_exc_*` globals and `emit_check_exc()` when no `raise`/`try` exists in the program.
@@ -213,6 +244,7 @@ python3 tests/frontends/python/test_decorators.py
 python3 tests/frontends/python/test_coverage_ext.py
 python3 tests/frontends/python/test_security_hardening.py
 python3 tests/frontends/python/test_production_features.py
+python3 tests/test_wasm_multi.py
 python3 tests/frontends/micro/test_micro_samples.py
 make CC=clang CF_RT_HTTP=0 cfabric   # optional HTTP disable build check
 ```

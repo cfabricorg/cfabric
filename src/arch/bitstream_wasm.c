@@ -1718,6 +1718,15 @@ static void emit_function(const IPCore *core, int func_index) {
     w8(W_END);
 }
 
+/* Exported WASI mode flag (enabled via --wasm-wasi or --target=wasm32-wasi). */
+int g_wasm_wasi = 0;
+
+static const char *wasm_export_name(const char *core_name) {
+    if (core_name && strncmp(core_name, "__cf_py_", 8) == 0 && core_name[8])
+        return core_name + 8;
+    return core_name;
+}
+
 /* ---- module assembly ---- */
 void cf_bitstream_emit_wasm(void) {
     uint32_t i, ndef = 0, nfunc;
@@ -1762,6 +1771,10 @@ void cf_bitstream_emit_wasm(void) {
      * function indices occupy 0..nimports-1, so defined cores shift by that
      * amount (see s_core_func below). */
     s_nwimports = 0;
+    int32_t wasi_exit_fn = -1;
+    int32_t wasi_exit_type = -1;
+    int32_t start_type = -1;
+    int emit_wasi_start = (g_wasm_wasi && g_cf.main_core_id >= 0 && g_cf.cores[g_cf.main_core_id].is_defined);
     for (i = 0; i < g_cf.node_count; i++) s_ext_import[i] = -1;
     for (i = 0; i < ndef; i++) {
         const IPCore *c = &g_cf.cores[def_ids[i]];
@@ -1778,11 +1791,19 @@ void cf_bitstream_emit_wasm(void) {
             s_ext_import[n] = w_import_intern(ef->name, ti);
         }
     }
+    if (emit_wasi_start) {
+        uint8_t ps1[1] = { WT_I32 };
+        wasi_exit_type = w_type_intern(1, ps1, WT_EMPTY);
+        start_type = w_type_intern(0, NULL, WT_EMPTY);
+        wasi_exit_fn = (int32_t)s_nwimports;
+    }
+    uint32_t nimports_total = (uint32_t)s_nwimports + (emit_wasi_start ? 1u : 0u);
     for (i = 0; i < ndef; i++) {
-        s_core_func[def_ids[i]] = (int32_t)(s_nwimports + i);
+        s_core_func[def_ids[i]] = (int32_t)(nimports_total + i);
         s_core_slot[def_ids[i]] = (int32_t)i;
     }
-    nfunc = ndef + (has_init ? 1u : 0u);
+    int32_t wasi_start_func_idx = emit_wasi_start ? (int32_t)(nimports_total + ndef + (has_init ? 1u : 0u)) : -1;
+    nfunc = ndef + (has_init ? 1u : 0u) + (emit_wasi_start ? 1u : 0u);
 
     /* Indirect-call signatures (call_indirect needs an exact type index). */
     for (i = 0; i < g_cf.node_count; i++) s_ind_type[i] = -1;
@@ -1812,15 +1833,21 @@ void cf_bitstream_emit_wasm(void) {
     section(1, s_sec, s_cur_len);
 
     /* import section: every referenced extern as an "env" function import */
-    if (s_nwimports > 0) {
+    if (nimports_total > 0) {
         int k;
         set_buf(s_sec, WASM_SEC_SIZE);
-        wuleb((uint32_t)s_nwimports);
+        wuleb(nimports_total);
         for (k = 0; k < s_nwimports; k++) {
             wname("env");
             wname(s_wimports[k].name);
             w8(0x00);                       /* import kind: function */
             wuleb((uint32_t)s_wimports[k].type);
+        }
+        if (emit_wasi_start) {
+            wname("wasi_snapshot_preview1");
+            wname("proc_exit");
+            w8(0x00);
+            wuleb((uint32_t)wasi_exit_type);
         }
         section(2, s_sec, s_cur_len);
     }
@@ -1830,6 +1857,7 @@ void cf_bitstream_emit_wasm(void) {
     wuleb(nfunc);
     for (i = 0; i < ndef; i++) wuleb((uint32_t)s_core_type[i]);
     if (has_init) wuleb((uint32_t)s_init_type);
+    if (emit_wasi_start) wuleb((uint32_t)start_type);
     section(3, s_sec, s_cur_len);
 
     /* table section: table[i] = function i; pointers hold i + 1 so 0 is NULL */
@@ -1855,14 +1883,20 @@ void cf_bitstream_emit_wasm(void) {
      * invoke C comparators through call_indirect. */
     set_buf(s_sec, WASM_SEC_SIZE);
     uint32_t exports = ndef ? 2u : 1u;
+    if (emit_wasi_start) exports++;
     for (i = 0; i < ndef; i++)
         if (!(g_cf.cli_flags & CLI_GC_FUNCTIONS) || !g_cf.cores[def_ids[i]].is_static) exports++;
     wuleb(exports);
     for (i = 0; i < ndef; i++) {
         if ((g_cf.cli_flags & CLI_GC_FUNCTIONS) && g_cf.cores[def_ids[i]].is_static) continue;
-        wname(g_cf.cores[def_ids[i]].name);
+        wname(wasm_export_name(g_cf.cores[def_ids[i]].name));
         w8(0x00);
         wuleb((uint32_t)s_core_func[def_ids[i]]);
+    }
+    if (emit_wasi_start) {
+        wname("_start");
+        w8(0x00);
+        wuleb((uint32_t)wasi_start_func_idx);
     }
     wname("memory"); w8(0x02); wuleb(0);
     if (ndef) { wname("table"); w8(0x01); wuleb(0); }
@@ -1902,6 +1936,23 @@ void cf_bitstream_emit_wasm(void) {
             set_buf(s_func, WASM_FUNC_SIZE);
             wuleb(0);                       /* no locals */
             w8(W_CALL); wuleb((uint32_t)s_core_func[g_cf.init_core_id]);
+            w8(W_END);
+            raw_uleb(s_sec, &sec_len, s_cur_len);
+            memcpy(s_sec + sec_len, s_func, s_cur_len);
+            sec_len += s_cur_len;
+        }
+        if (emit_wasi_start) {
+            const IPCore *mc = &g_cf.cores[g_cf.main_core_id];
+            uint8_t mret = wasm_ctype(mc->ret_type);
+            set_buf(s_func, WASM_FUNC_SIZE);
+            wuleb(0);                       /* no locals */
+            w8(W_CALL); wuleb((uint32_t)s_core_func[g_cf.main_core_id]);
+            if (mret == WT_EMPTY) {
+                w8(W_I32_CONST); wsleb(0);
+            } else if (mret == WT_I64) {
+                w8(0xA7); /* i32.wrap_i64 */
+            }
+            w8(W_CALL); wuleb((uint32_t)wasi_exit_fn);
             w8(W_END);
             raw_uleb(s_sec, &sec_len, s_cur_len);
             memcpy(s_sec + sec_len, s_func, s_cur_len);
