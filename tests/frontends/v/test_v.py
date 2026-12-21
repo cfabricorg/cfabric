@@ -3310,6 +3310,8 @@ struct Pair[A, B] {
 struct Batch[T] {
     items []T
 }
+fn retained[T](group &Batch[T]) &Batch[T] { return group }
+fn from_pair[A, B](pair Pair[B, A], right A) B { return pair.left }
 fn batch_first[T](group Batch[T]) T { return group.items[0] }
 fn field_pair[T](args T) string { return '${args.left} ${args.right}' }
 type Selection[T] = T | int | string
@@ -3336,6 +3338,9 @@ fn wrap[T](x T) string {
 fn main() {
     values := [1, 2]
     assert batch_first(items: [2, 1]) == 2
+    saved := retained(items: [3])
+    assert saved.items[0] == 3
+    assert from_pair(left: 7, 'tag') == 7
     assert field_pair(left: 5, right: 'items') == '5 items'
     assert group_first(Batch{[0.5]}) == 0.5
     assert select_value(4) == Selection[int](4)

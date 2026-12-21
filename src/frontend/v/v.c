@@ -4881,6 +4881,15 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
         initial = coerce(p, field.type, initial, at, convert);
         if (field.sized_string) initial.string_size = collection_length(p, initial, at).wire + 1;
         store_field(p, value, &field, initial);
+        if (end == ')' && kind(p) == ',') {
+            VLexer next = p->lex;
+            v_advance(&next);
+            if (next.token.kind != ')') {
+                if (!word_token(next.token)) break;
+                v_advance(&next);
+                if (next.token.kind != ':') break;
+            }
+        }
         if (!take(p, ',') && kind(p) != end && (!named || line(p) == at))
             cf_die(line(p), "V: expected ',' or '%c' after field value", end);
         if (record->is_union && kind(p) != end)
@@ -5026,7 +5035,7 @@ static void specialized_name(char *dest, CfStr name, const VTypeBindings *bindin
     memcpy(dest + length, "]", 2);
 }
 
-static bool infer_literal_bindings(VParser *p, const VGenericRecord *generic, VTypeBindings *bindings);
+static bool infer_literal_bindings(VParser *p, const VGenericRecord *generic, VTypeBindings *bindings, VLexer *argument);
 
 static VType specialize_type(VParser *p, int id, VToken name, bool layout) {
     const VGenericRecord *generic = &generic_records.data[id];
@@ -5035,7 +5044,7 @@ static VType specialize_type(VParser *p, int id, VToken name, bool layout) {
     VTypeBindings bindings = {.params = generic->type_params};
     if (kind(p) == '[') {
         parse_type_arguments(p, &bindings, 0);
-    } else if (kind(p) != '{' || !infer_literal_bindings(p, generic, &bindings)) {
+    } else if (kind(p) != '{' || !infer_literal_bindings(p, generic, &bindings, NULL)) {
         cf_die(name.line, "V: generic type '%.*s' requires type arguments", CF_STR_FMT(name.text));
     }
     size_t count = generic->is_alias ? named_types.count : record_count;
@@ -5752,6 +5761,22 @@ static VValue lower_record_comparison(VParser *p, int id, VToken operator, VValu
     return value;
 }
 
+static VRecord *argument_record(VType type) {
+    if (pointer_type(type)) type = single_pointer_target(type);
+    return record_type(type) ? record_of(type) : NULL;
+}
+
+static VValue named_record_argument(VParser *p, VType type, VRecord *record, int at) {
+    if (record->noinit && !record->params && record->module != current_module(p))
+        cf_die(at, "V: @[noinit] struct '%s' can only be initialized in its own module", record->name);
+    VValue value = record_init(p, record, ')', at);
+    if (pointer_type(type)) {
+        value = retain_record_storage(p, value, at);
+        value.type = type;
+    }
+    return value;
+}
+
 static VValue parse_variadic_args(VParser *p, VType type) {
     int at = line(p);
     if (take(p, V_INCLUSIVE)) {
@@ -5769,8 +5794,9 @@ static VValue parse_variadic_args(VParser *p, VType type) {
     while (kind(p) != ')') {
         int element_line = line(p);
         if (kind(p) == V_INCLUSIVE) cf_die(element_line, "V: a spread must supply all variadic arguments");
-        VValue item = record_type(element) && word_token(token(p)) && peek(p) == ':'
-            ? record_init(p, record_of(element), ')', element_line)
+        VRecord *record = argument_record(element);
+        VValue item = record && word_token(token(p)) && peek(p) == ':'
+            ? named_record_argument(p, element, record, element_line)
             : typed_expression(p, 1, element);
         collect_array_item(p, item, element, element_line);
         if (!take(p, ',')) break;
@@ -5866,14 +5892,12 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
     for (uint8_t i = first; i < fixed; i++) {
         VType type = params[i];
         bool mutable = parameter_bit(mutable_params, i);
-        VRecord *options = !mutable && i + 1 == count && record_type(type) ? record_of(type) : NULL;
+        VRecord *options = !mutable ? argument_record(type) : NULL;
         if (i > first && !(options && options->params && kind(p) == ')')) expect(p, ',', "',' between arguments");
         int at = line(p);
-        if (options && ((options->params && kind(p) == ')') || (word_token(token(p)) && peek(p) == ':'))) {
-            if (options->noinit && !options->params && options->module != current_module(p))
-                cf_die(at, "V: @[noinit] struct '%s' can only be initialized in its own module", options->name);
-            args[i] = record_init(p, options, ')', at);
-            break;
+        if (options && ((i + 1 == count && options->params && kind(p) == ')') || (word_token(token(p)) && peek(p) == ':'))) {
+            args[i] = named_record_argument(p, type, options, at);
+            continue;
         }
         if (function && parameter_bit(function->shared_params, i)) {
             if (!shared_modifier(p)) cf_die(at, "V: shared parameter requires a shared argument");

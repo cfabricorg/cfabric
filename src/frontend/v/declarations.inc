@@ -1203,15 +1203,16 @@ static void infer_type_component(VTypeBindings *bindings, uint16_t module, VLexe
 
 /* Inspect initializer expressions without emitting code. The ordinary
  * specialized initializer still checks and evaluates each field once. */
-static bool infer_literal_bindings(VParser *p, const VGenericRecord *generic, VTypeBindings *bindings) {
+static bool infer_literal_bindings(VParser *p, const VGenericRecord *generic, VTypeBindings *bindings, VLexer *argument) {
     if (generic->is_alias || generic->is_interface || generic->is_sum) return false;
-    VLexer item = p->lex;
+    VLexer saved_lex = p->lex;
+    VLexer item = argument ? *argument : saved_lex;
     p->lex = generic->body;
     skip_implements(p);
     VLexer body = p->lex, positional = body;
-    p->lex = item;
+    p->lex = saved_lex;
     if (body.token.kind != '{') return false;
-    if (item.token.kind == '{') v_advance(&item);
+    if (!argument) v_advance(&item);
     v_advance(&positional);
     while (item.token.kind && item.token.kind != '}') {
         VLexer after = item;
@@ -1245,7 +1246,15 @@ static bool infer_literal_bindings(VParser *p, const VGenericRecord *generic, VT
         }
         unsigned i = 0;
         while (i < bindings->params.count && bindings->types[i]) i++;
-        if (i == bindings->params.count) return true;
+        if (argument) {
+            *argument = item;
+            if (item.token.kind != ',') return true;
+            VLexer next = item;
+            v_advance(&next);
+            if (!word_token(next.token)) return true;
+            v_advance(&next);
+            if (next.token.kind != ':') return true;
+        } else if (i == bindings->params.count) return true;
         if (item.token.kind == ',') v_advance(&item);
     }
     return false;
@@ -1391,15 +1400,13 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
                 VNumericOperand actual;
                 VLexer next = argument;
                 if (word_token(argument.token)) v_advance(&next);
-                if (!evaluated && parameter.token.kind == ')' && next.token.kind == ':') {
+                if (!evaluated && next.token.kind == ':' && (nested >= 0 || parameter.token.kind == ')')) {
                     if (nested >= 0) {
                         const VGenericRecord *record = &generic_records.data[nested];
                         VTypeBindings fields = {.params = record->type_params};
-                        VLexer saved = p->lex;
-                        p->lex = argument;
-                        bool inferred = infer_literal_bindings(p, record, &fields);
-                        p->lex = saved;
-                        if (inferred) infer_record_parameters(bindings, pattern, &fields);
+                        if (infer_literal_bindings(p, record, &fields, &argument))
+                            infer_record_parameters(bindings, pattern, &fields);
+                        if (argument.token.kind == ',') v_advance(&argument);
                     } else if (infer_value) {
                         VToken start = argument.token;
                         start.kind = V_STRUCT;
