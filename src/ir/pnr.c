@@ -2162,6 +2162,74 @@ ppc_spill_only:;
         }
         (void)n_slot_fp;
     }
+
+    /* ---- Portable loop-scoped register pressure summary (CF_PNR_CHECK=1) ---
+     * Measures exact peak simultaneous live slots & combinational wires both
+     * overall and inside loops, plus call-crossing live count. */
+    if (getenv("CF_PNR_CHECK")) {
+        uint32_t int_bud = (target_arch == ARCH_ARM64) ? 14u
+                         : (target_arch == ARCH_RV64)  ? 15u
+                         : (target_arch == ARCH_X64)   ? 8u  : 8u;
+        uint32_t fp_bud  = (target_arch == ARCH_ARM64) ? 20u
+                         : (target_arch == ARCH_RV64)  ? 17u
+                         : (target_arch == ARCH_X64)   ? 8u  : 8u;
+        uint32_t peak_is = 0, peak_fs = 0, loop_is = 0, loop_fs = 0;
+        uint32_t peak_ic = 0, peak_fc = 0, loop_ic = 0, loop_fc = 0;
+        uint32_t call_xi = 0, call_xf = 0;
+        uint32_t n_isp = 0, n_fsp = 0, n_rem = 0, n_vec = 0;
+        for (uint16_t s = 0; s < core->num_locals; s++) {
+            if (!slot_used[s]) continue;
+            if (core->slots[s].is_vec) n_vec++;
+            if (core->slots[s].phys == REG_SPILLED) {
+                if (core->slots[s].is_fp) n_fsp++; else n_isp++;
+            }
+        }
+        for (uint32_t i = start; i < end; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if (n->flags & FLAG_DEAD) continue;
+            if (g_cf_remat[i]) n_rem++;
+            uint32_t cur_is = 0, cur_fs = 0;
+            for (uint16_t s = 0; s < core->num_locals; s++) {
+                if (!slot_used[s]) continue;
+                if (slot_first[s] <= i && i <= slot_last[s]) {
+                    if (core->slots[s].is_fp) cur_fs++; else cur_is++;
+                }
+            }
+            uint32_t cur_ic = 0, cur_fc = 0;
+            for (uint32_t j = start; j <= i; j++) {
+                const Node *jn = &g_cf.nodes[j];
+                if ((jn->flags & FLAG_DEAD) || !op_produces_value(jn->op)) continue;
+                if (jn->op == OP_FFLOP_RD || jn->op == OP_FFLOP_WR) continue;
+                if (s_last_use[j] > i) {
+                    if (jn->flags & FLAG_FLOAT) cur_fc++; else cur_ic++;
+                }
+            }
+            if (cur_is > peak_is) peak_is = cur_is;
+            if (cur_fs > peak_fs) peak_fs = cur_fs;
+            if (cur_ic > peak_ic) peak_ic = cur_ic;
+            if (cur_fc > peak_fc) peak_fc = cur_fc;
+            if (s_loop_depth[i] > 0) {
+                if (cur_is > loop_is) loop_is = cur_is;
+                if (cur_fs > loop_fs) loop_fs = cur_fs;
+                if (cur_ic > loop_ic) loop_ic = cur_ic;
+                if (cur_fc > loop_fc) loop_fc = cur_fc;
+            }
+            if (n->op == OP_CORE_CALL || n->op == OP_EXTERN_CALL || n->op == OP_CALL_IND) {
+                if (cur_is > call_xi) call_xi = cur_is;
+                if (cur_fs > call_xf) call_xf = cur_fs;
+            }
+        }
+        fprintf(stderr,
+                "[pnr-pressure] %-20s int=%u/%u(loop=%u) fp=%u/%u(loop=%u) "
+                "comb=%ui/%uf(loop=%ui/%uf) call_cross=%ui/%uf "
+                "spills=%u(int=%u,fp=%u,remat=%u) vec=%u\n",
+                core->name,
+                peak_is, int_bud, loop_is,
+                peak_fs, fp_bud,  loop_fs,
+                peak_ic, peak_fc, loop_ic, loop_fc,
+                call_xi, call_xf,
+                (unsigned)core->num_spills, n_isp, n_fsp, n_rem, n_vec);
+    }
 }
 
 void cf_pnr_allocate(int target_arch) {

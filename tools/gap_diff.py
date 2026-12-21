@@ -144,6 +144,60 @@ def parse_timing(stderr: str):
     return rows
 
 
+def parse_pnr_pressure(stderr: str):
+    """Parse `[pnr-pressure]` lines emitted by CF_PNR_CHECK=1 -> dict[core_name, metrics]."""
+    out = {}
+    pat = re.compile(
+        r"^\[pnr-pressure\]\s+(\S+)\s+"
+        r"int=(\d+)/(\d+)\(loop=(\d+)\)\s+"
+        r"fp=(\d+)/(\d+)\(loop=(\d+)\)\s+"
+        r"comb=(\d+)i/(\d+)f\(loop=(\d+)i/(\d+)f\)\s+"
+        r"call_cross=(\d+)i/(\d+)f\s+"
+        r"spills=(\d+)\(int=(\d+),fp=(\d+),remat=(\d+)\)\s+"
+        r"vec=(\d+)"
+    )
+    for line in stderr.splitlines():
+        m = pat.match(line.strip())
+        if not m:
+            continue
+        out[m.group(1)] = {
+            "int_peak": int(m.group(2)), "int_bud": int(m.group(3)), "int_loop": int(m.group(4)),
+            "fp_peak": int(m.group(5)),  "fp_bud": int(m.group(6)),  "fp_loop": int(m.group(7)),
+            "comb_int": int(m.group(8)), "comb_fp": int(m.group(9)),
+            "comb_int_loop": int(m.group(10)), "comb_fp_loop": int(m.group(11)),
+            "call_cross_int": int(m.group(12)), "call_cross_fp": int(m.group(13)),
+            "spills": int(m.group(14)), "int_spills": int(m.group(15)),
+            "fp_spills": int(m.group(16)), "remat": int(m.group(17)),
+            "vec": int(m.group(18)),
+        }
+    return out
+
+
+def parse_par_diag(stderr: str, rc: int):
+    """Parse `[par]` lines from CF_PAR_DIAG=1 and any `--parallel:` validator errors."""
+    ready = []
+    rejected = []
+    val_errors = []
+    pat = re.compile(r"^\[par\]\s+(\S+)\s+line=(\d+)\s+iv=(\S+)\s+(READY|REJECT):\s+(.+)$")
+    for line in stderr.splitlines():
+        s = line.strip()
+        m = pat.match(s)
+        if m:
+            entry = {"core": m.group(1), "line": int(m.group(2)), "iv": m.group(3), "detail": m.group(5)}
+            if m.group(4) == "READY":
+                ready.append(entry)
+            else:
+                rejected.append(entry)
+        elif "--parallel:" in s:
+            val_errors.append(s)
+    return {
+        "rc": rc,
+        "ready": ready,
+        "rejected": rejected,
+        "val_errors": val_errors,
+    }
+
+
 def parse_entropy(stderr: str):
     """Parse the `[PGO] Branch Entropy Report` block -> rows of (core, ord, taken, not_taken, p, H, class).
 
@@ -463,7 +517,8 @@ def classify_gaps(cf_m, o3_m, hot_calls_ir, timing=None):
     return tags
 
 
-def analyze_benchmark(name: str, src_code: str, reps: int):
+def analyze_benchmark(name: str, src_code: str, reps: int,
+                      want_escape: bool = False, parallel_probe: bool = False):
     with tempfile.TemporaryDirectory() as td:
         src = os.path.join(td, "bench.c")
         pub = os.path.join(td, "bench_pub.c")
@@ -504,11 +559,38 @@ def analyze_benchmark(name: str, src_code: str, reps: int):
         with open(pub, "w") as f:
             f.write(strip_static_for(src_code, keep_pub))
 
-        # 3. Compile both to .o and disassemble
-        subprocess.run([CF, "-c", "-o", cf_o, pub], capture_output=True, text=True, check=True)
+        # 3. Compile both to .o (with CF_PNR_CHECK=1 for pressure telemetry) and disassemble
+        pnr_env = dict(os.environ, CF_PNR_CHECK="1")
+        cf_cc = subprocess.run([CF, "-c", "-o", cf_o, pub], env=pnr_env,
+                               capture_output=True, text=True, check=True)
+        pnr_pressure = parse_pnr_pressure(cf_cc.stderr)
         subprocess.run(["clang", "-O3", "-c", pub, "-o", o3_o], capture_output=True, text=True, check=True)
         cf_asm = parse_objdump_arm64(cf_o)
         o3_asm = parse_objdump_arm64(o3_o)
+
+        # 4. Compiler-backed --parallel escape diagnostics (and optional live probe)
+        par_diag = None
+        t_par = None
+        if want_escape or parallel_probe:
+            par_env = dict(os.environ, CF_PAR_DIAG="1")
+            pr = subprocess.run([CF, "--parallel", "--emit-only", src], env=par_env,
+                                capture_output=True, text=True)
+            par_diag = parse_par_diag(pr.stderr, pr.returncode)
+            if parallel_probe and par_diag["rc"] == 0 and par_diag["ready"]:
+                par_times = []
+                ok_par = True
+                for _ in range(reps):
+                    rp = subprocess.run([CF, "--parallel", src], capture_output=True, text=True)
+                    if rp.returncode != 0 or not rp.stdout.strip():
+                        ok_par = False
+                        break
+                    p3 = rp.stdout.strip().splitlines()[-1].split()
+                    if p3[0] != cf_chk:
+                        ok_par = False
+                        break
+                    par_times.append(float(p3[1]))
+                if ok_par and par_times:
+                    t_par = statistics.median(par_times)
 
         hotspots = []
         acc = 0.0
@@ -541,6 +623,7 @@ def analyze_benchmark(name: str, src_code: str, reps: int):
                 "topo_violations": topo_viols,
                 "entropy": ent,
                 "timing": tim,
+                "pressure": pnr_pressure.get(c["name"]),
             })
             acc += share
             if acc >= 0.90 or len(hotspots) >= 3:
@@ -550,7 +633,9 @@ def analyze_benchmark(name: str, src_code: str, reps: int):
             "name": name,
             "t_cf": t_cf,
             "t_o3": t_o3,
+            "t_par": t_par,
             "ratio": t_cf / t_o3 if t_o3 > 0 else 1.0,
+            "par_diag": par_diag,
             "hotspots": hotspots,
         }
 
@@ -604,6 +689,88 @@ def print_entropy_inspector(results):
         print(f"     {bn:<28} {core:<20} ord {b['ord']:<4} exec={fmt_count(b['exec']):<8} H={b['h']:.3f}")
 
 
+def print_pressure_inspector(results):
+    """Print loop-scoped register pressure & spill breakdown per hotspot."""
+    print("\n=== Register Pressure Inspector (Peak Live Slots/Comb & Spill Causes) ===")
+    print(f"{'Benchmark :: Hotspot':<44} | {'Int(lp/pk)':>10} | {'FP(lp/pk)':>10} | {'Comb(lp)':>9} | {'CallX':>7} | {'Spills(i/f/rm)':>14} | Flags")
+    print("-" * 120)
+    for r in results:
+        for h in r["hotspots"]:
+            pr = h.get("pressure")
+            if not pr:
+                continue
+            flags = []
+            if pr["int_loop"] >= int(pr["int_bud"] * 0.85) or pr["int_spills"] > 0:
+                flags.append(f"INT_SAT({pr['int_loop']}/{pr['int_bud']})")
+            if pr["fp_loop"] >= int(pr["fp_bud"] * 0.85) or pr["fp_spills"] > 0:
+                flags.append(f"FP_SAT({pr['fp_loop']}/{pr['fp_bud']})")
+            if pr["spills"] > 0 and pr["int_spills"] == 0 and pr["fp_spills"] == 0:
+                flags.append(f"COMB_SPILL({pr['spills']})")
+            if pr["call_cross_int"] > 10 or pr["call_cross_fp"] > 8:
+                flags.append(f"CALL_CLOBBER({pr['call_cross_int']}i/{pr['call_cross_fp']}f)")
+            if not flags and pr["spills"] == 0 and pr["int_loop"] < 8 and pr["fp_loop"] < 8:
+                continue
+            label = f"{r['name']} :: {h['name']}"
+            if len(label) > 44:
+                label = label[:41] + "..."
+            int_s = f"{pr['int_loop']}/{pr['int_peak']}/{pr['int_bud']}"
+            fp_s = f"{pr['fp_loop']}/{pr['fp_peak']}/{pr['fp_bud']}"
+            comb_s = f"{pr['comb_int_loop']}i/{pr['comb_fp_loop']}f"
+            cx_s = f"{pr['call_cross_int']}i/{pr['call_cross_fp']}f"
+            sp_s = f"{pr['spills']}({pr['int_spills']}/{pr['fp_spills']}/{pr['remat']})"
+            print(f"{label:<44} | {int_s:>10} | {fp_s:>10} | {comb_s:>9} | {cx_s:>7} | {sp_s:>14} | {', '.join(flags) or 'OK'}")
+
+
+def print_escape_inspector(results):
+    """Print compiler-backed SIMD & --parallel escape status and exact rejection reasons."""
+    print("\n=== Parallelization & Escape-Hatch Inspector (SIMD & --parallel) ===")
+    print(f"{'Benchmark':<28} | {'Ratio':>6} | {'SIMD Escape':<20} | {'--parallel Escape (Compiler Diag)':<40} | Par Speedup")
+    print("-" * 120)
+    for r in results:
+        cf_simd = sum(((h.get("cf") or {}).get("simd", 0)) for h in r["hotspots"])
+        o3_simd = sum(((h.get("o3") or {}).get("simd", 0)) for h in r["hotspots"])
+        if cf_simd > 0 and cf_simd * 2 >= o3_simd:
+            simd_s = f"ACTIVE({cf_simd})"
+        elif o3_simd >= 4:
+            simd_s = f"GAP(cf={cf_simd},o3={o3_simd})"
+        elif cf_simd > 0:
+            simd_s = f"PARTIAL({cf_simd}/{o3_simd})"
+        else:
+            simd_s = "-"
+
+        pd = r.get("par_diag") or {}
+        ready = pd.get("ready") or []
+        rej = pd.get("rejected") or []
+        verr = pd.get("val_errors") or []
+        if verr:
+            par_s = f"VAL_ERR: {verr[0].split('--parallel:')[-1].strip()[:31]}"
+        elif ready:
+            cores = ", ".join(f"{x['core']}:{x['iv']}" for x in ready[:2])
+            par_s = f"READY({len(ready)}: {cores})"
+        elif rej:
+            # Summarize unique rejection reasons in hotspots first, then any core
+            hot_names = {h["name"] for h in r["hotspots"]}
+            hot_rej = [x for x in rej if x["core"] in hot_names] or rej
+            reasons = []
+            seen = set()
+            for x in hot_rej:
+                if x["detail"] not in seen:
+                    seen.add(x["detail"])
+                    reasons.append(x["detail"])
+            par_s = f"REJECT({', '.join(reasons[:3])})"
+        else:
+            par_s = "NO_COUNTED_FOR"
+        if len(par_s) > 40:
+            par_s = par_s[:37] + "..."
+
+        t_par = r.get("t_par")
+        if t_par is not None and t_par > 0:
+            sp_s = f"{t_par:5.2f}ms ({r['t_cf']/t_par:.2f}x cf)"
+        else:
+            sp_s = "-"
+        print(f"{r['name']:<28} | {r['ratio']:5.3f}x | {simd_s:<20} | {par_s:<40} | {sp_s}")
+
+
 def print_baseline_diff(results, baseline_path: str):
     """Compare current scan against a saved --json baseline to flag dirty areas / regressions."""
     with open(baseline_path) as f:
@@ -653,10 +820,19 @@ def main():
     ap.add_argument("--reps", type=int, default=3, help="Timed runs per engine (default: 3)")
     ap.add_argument("--topo", action="store_true", help="Print CFG & natural-loop Topology Error Inspector")
     ap.add_argument("--entropy", action="store_true", help="Print the Branch Entropy Inspector")
-    ap.add_argument("--deep", action="store_true", help="Run unified deep diagnostics (--topo --entropy + tools/ suite)")
+    ap.add_argument("--pressure", action="store_true", help="Print Loop-Scoped Register Pressure Inspector")
+    ap.add_argument("--escape", action="store_true", help="Print Compiler-Backed SIMD & --parallel Escape Inspector")
+    ap.add_argument("--parallel-probe", action="store_true", help="Also run eligible benchmarks with --parallel to measure speedup")
+    ap.add_argument("--deep", action="store_true", help="Run unified deep diagnostics (--topo --entropy --pressure --escape + tools/ suite)")
     ap.add_argument("--baseline", dest="baseline_in", help="Compare against a previous --json scan to flag dirty areas")
     ap.add_argument("--json", dest="json_out", help="Optional path to write JSON report")
     args = ap.parse_args()
+
+    if args.deep:
+        args.topo = True
+        args.entropy = True
+        args.pressure = True
+        args.escape = True
 
     sys.path.insert(0, os.path.join(ROOT, "bench"))
     import benchmark_vs_clang as b
@@ -692,7 +868,9 @@ def main():
     cat_excess_pct = collections.defaultdict(float)
 
     for name, src_code in items:
-        res = analyze_benchmark(name, src_code, args.reps)
+        res = analyze_benchmark(name, src_code, args.reps,
+                                want_escape=args.escape,
+                                parallel_probe=args.parallel_probe)
         results.append(res)
         top = res["hotspots"][0] if res["hotspots"] else None
         top_s = f"{top['name']} ({top['crit_share']*100:.0f}%)" if top else "-"
@@ -735,27 +913,47 @@ def main():
     if args.entropy:
         print_entropy_inspector(results)
 
+    if args.pressure:
+        print_pressure_inspector(results)
+
+    if args.escape or args.parallel_probe:
+        print_escape_inspector(results)
+
     if args.baseline_in:
         print_baseline_diff(results, args.baseline_in)
 
     if args.deep:
-        args.topo = True
-        args.entropy = True
         print("\n=== Unified Deep Diagnostics ===")
-        for tool in ["cost_attribution.py", "simd_survey.py", "simd_value.py", "frame_check.py", "density_report.py"]:
-            tpath = os.path.join(os.path.dirname(__file__), tool)
-            if os.path.exists(tpath):
-                print(f"\n--- {tool} ---")
-                try:
-                    r = subprocess.run([sys.executable, tpath], capture_output=True, text=True, timeout=90)
-                    out = (r.stdout or "") + (r.stderr or "")
-                    lines = [ln for ln in out.splitlines() if ln.strip()]
-                    for ln in lines[:20]:
-                        print(f"  {ln}")
-                    if len(lines) > 20:
-                        print(f"  ... ({len(lines) - 20} more lines)")
-                except subprocess.TimeoutExpired:
-                    print(f"  [TIMEOUT] {tool} exceeded 90s")
+        with tempfile.TemporaryDirectory(prefix="cfabric-deep-bms-") as bdir:
+            bm_files = []
+            for idx, (bname, bsrc) in enumerate(items):
+                slug = re.sub(r"[^a-zA-Z0-9]+", "_", bname).strip("_").lower()
+                bp = os.path.join(bdir, f"bm_{idx:02d}_{slug}.c")
+                with open(bp, "w") as bf:
+                    bf.write(bsrc)
+                bm_files.append(bp)
+            tool_cmds = [
+                ("cost_attribution.py", bm_files),
+                ("simd_survey.py", ["--dir", bdir]),
+                ("simd_value.py", ["--dir", bdir]),
+                ("frame_check.py", bm_files),
+                ("density_report.py", []),
+            ]
+            for tool, targs in tool_cmds:
+                tpath = os.path.join(os.path.dirname(__file__), tool)
+                if os.path.exists(tpath):
+                    print(f"\n--- {tool} ---")
+                    try:
+                        r = subprocess.run([sys.executable, tpath, *targs],
+                                           capture_output=True, text=True, timeout=180)
+                        out = (r.stdout or "") + (r.stderr or "")
+                        lines = [ln for ln in out.splitlines() if ln.strip()]
+                        for ln in lines[:30]:
+                            print(f"  {ln}")
+                        if len(lines) > 30:
+                            print(f"  ... ({len(lines) - 30} more lines)")
+                    except subprocess.TimeoutExpired:
+                        print(f"  [TIMEOUT] {tool} exceeded 180s")
 
     if args.json_out:
         with open(args.json_out, "w") as f:

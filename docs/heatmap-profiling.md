@@ -206,9 +206,13 @@ python3 tools/gap_diff.py path/to/file.c
 # Every adapted algorithm example in examples/c/allalgorithms/ (same scan, its own table and geomean)
 python3 tools/gap_diff.py --examples --reps 3
 
-# Export structured JSON baseline, and print the CFG/loop Topology Error Inspector
-# and the Branch Entropy Inspector
-python3 tools/gap_diff.py --all --topo --entropy --json /tmp/gaps_base.json
+# Export structured JSON baseline, and print the Topology, Branch Entropy,
+# Register Pressure, and Parallelization Escape inspectors
+python3 tools/gap_diff.py --all --topo --entropy --pressure --escape --json /tmp/gaps_base.json
+
+# Run the full unified deep diagnostics (--topo --entropy --pressure --escape + tools/ suite)
+# and optionally time eligible benchmarks under --parallel
+python3 tools/gap_diff.py --all --deep --parallel-probe --json /tmp/gaps_deep.json
 
 # After a compiler change, diff against the saved baseline to flag regressions / dirty areas
 python3 tools/gap_diff.py --all --topo --baseline /tmp/gaps_base.json
@@ -234,6 +238,9 @@ python3 tools/gap_diff.py --all --topo --baseline /tmp/gaps_base.json
    - `HOT_COLD_OVERLAP` — Cold `ret`/`bl` blocks laid out spatially inside a loop's address span.
 6. **Consecutive-Scan Baseline Diff (`--baseline <prev.json>`)**: Compares the current scan against a previous `--json` baseline, reporting per-benchmark ratio delta, loop-spill delta (`prev->curr`), geomean change, and flagging `DIRTY / REGRESSED` areas (`> +2%` slowdown or new topology violations).
 7. **Branch Entropy Inspector (`--entropy`)**: Parses the `[PGO] Branch Entropy Report` that `--profile-use --heatmap` prints (section 2) and, per hotspot, counts the branches by class (`HIGH (MUX)` / `MED` / `LOW (BR/OUTLINE)`) and lists the ones that are both hard to predict (`H ≥ 0.70`) and executed inside the hot loop (at least 10% of the core's peak heat). Each such branch is ranked by *exposure* = `(taken + not_taken) × H(p)`: executions scaled by unpredictability, a mispredict-exposure proxy from the heat model rather than a measured miss count. A hotspot with one gets the `BRENTROPY(exec=…,H=…)` root-cause tag, the dynamic counterpart of the static `IFCONV` tag, and every hotspot's entropy summary is written to the `--json` report.
+8. **Register Pressure Inspector (`--pressure`)**: Compiles with `CF_PNR_CHECK=1` so Place & Route (`src/ir/pnr.c`) emits a portable `[pnr-pressure]` summary per core with exact peak simultaneous live Int/FP Flip-Flop slots (overall and inside loops), combinational wire peaks, call-crossing live counts, and spill/rematerialization totals. Hotspots are flagged with `INT_SAT`, `FP_SAT`, `COMB_SPILL` (combinational spills caused by slots starving the combinational window), or `CALL_CLOBBER` (live values crossing a call exceeding callee-saved registers).
+9. **Parallelization & Escape-Hatch Inspector (`--escape`, `--parallel-probe`)**: Runs a `--parallel --emit-only` dry-run with `CF_PAR_DIAG=1` so `src/frontend/c/c_synth_par.inc` prints exact `[par]` `READY` / `REJECT: <reason>` lines (and any `cf_opt_validate_parallel()` diagnostic) for every counted `for` loop, paired with the hotspot's SIMD status. Passing `--parallel-probe` additionally times eligible (`READY`) benchmarks under `--parallel` with checksum verification to report measured multi-core speedup.
+10. **Unified Deep Diagnostics (`--deep`)**: Enables `--topo --entropy --pressure --escape` together and materializes the scanned benchmarks into a temporary directory to run `tools/cost_attribution.py`, `tools/simd_survey.py`, `tools/simd_value.py`, `tools/frame_check.py`, and `tools/density_report.py` in one pass.
 
 ## 7. Static Timing (`--timing`)
 

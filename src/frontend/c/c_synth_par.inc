@@ -576,7 +576,14 @@ static void par_print_reports(void) {
 }
 
 static const char *s_par_reject = "ok";
-#define PAR_REJECT(r) do { s_par_reject = (r); return false; } while (0)
+#define PAR_REJECT(r) do { \
+    s_par_reject = (r); \
+    if (getenv("CF_PAR_DIAG")) \
+        fprintf(stderr, "[par] %-20s line=%u iv=%.*s REJECT: %s\n", \
+                s_cur_core->name, g_cf.tokens[body_pos].line, \
+                (int)iv_name.len, iv_name.ptr, (r)); \
+    return false; \
+} while (0)
 
 static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
                                    CfStr iv_name, const LocalVar *iv_loc,
@@ -775,6 +782,12 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         write_flop(lv->slot, coerce_wire(sum, make_type(TY_I64), lv->type));
     }
 
+    if (getenv("CF_PAR_DIAG")) {
+        fprintf(stderr, "[par] %-20s line=%u iv=%.*s READY: %s (caps=%u%s)\n",
+                s_cur_core->name, g_cf.tokens[body_pos].line,
+                (int)iv_name.len, iv_name.ptr, pc->name, ps->ncaps,
+                ps->red_cap >= 0 ? ", reduction" : "");
+    }
     s_par_site_count++;
     return true;
 }
