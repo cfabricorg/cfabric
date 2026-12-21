@@ -422,6 +422,17 @@ static void reset_trace(unsigned fail_attempt) {
     trace.fail_attempt = fail_attempt;
 }
 
+static void *jit_fn(const char *name) {
+    if (!name || !g_cf.jit_buf) return NULL;
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        const IPCore *core = &g_cf.cores[i];
+        if (core->is_defined && !core->private_abi && core->jit_offset < g_cf.jit_len &&
+            strcmp(core->name, name) == 0)
+            return g_cf.jit_buf + core->jit_offset;
+    }
+    return NULL;
+}
+
 static void check_lowering(int argc, char **argv) {
     CfCheckedError error;
     cf_reset_ir();
@@ -449,11 +460,11 @@ static void check_lowering(int argc, char **argv) {
     assert(cf_ir_validate("checked heap lowering"));
     assert(cf_codegen(start, start, cf_now_ns()) == 0);
 
-    int64_t (*entry)(bool, bool, int64_t) = (int64_t (*)(bool, bool, int64_t))cf_get_fn(conditional.name);
-    int64_t (*replace)(bool, bool, int64_t) = (int64_t (*)(bool, bool, int64_t))cf_get_fn(replacement.name);
-    int64_t (*slice)(int64_t, int64_t, int64_t) = (int64_t (*)(int64_t, int64_t, int64_t))cf_get_fn(slices.name);
-    int64_t (*field)(bool, int64_t) = (int64_t (*)(bool, int64_t))cf_get_fn(fields.name);
-    int64_t (*strong_cell)(bool, int64_t) = (int64_t (*)(bool, int64_t))cf_get_fn(strong.name);
+    int64_t (*entry)(bool, bool, int64_t) = (int64_t (*)(bool, bool, int64_t))jit_fn(conditional.name);
+    int64_t (*replace)(bool, bool, int64_t) = (int64_t (*)(bool, bool, int64_t))jit_fn(replacement.name);
+    int64_t (*slice)(int64_t, int64_t, int64_t) = (int64_t (*)(int64_t, int64_t, int64_t))jit_fn(slices.name);
+    int64_t (*field)(bool, int64_t) = (int64_t (*)(bool, int64_t))jit_fn(fields.name);
+    int64_t (*strong_cell)(bool, int64_t) = (int64_t (*)(bool, int64_t))jit_fn(strong.name);
     assert(entry && replace && slice && field && strong_cell);
     if (argc == 2) {
         struct rlimit no_core = {0, 0};

@@ -190,6 +190,17 @@ static void check_verifier(void) {
     assert(cf_checked_verify(&fn, &scratch, &error));
 }
 
+static void *jit_fn(const char *name) {
+    if (!name || !g_cf.jit_buf) return NULL;
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        const IPCore *core = &g_cf.cores[i];
+        if (core->is_defined && !core->private_abi && core->jit_offset < g_cf.jit_len &&
+            strcmp(core->name, name) == 0)
+            return g_cf.jit_buf + core->jit_offset;
+    }
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     bool verilog = false, reject_join = false, bench = false, baseline = false;
     bool move = false, use_copy = false;
@@ -246,7 +257,7 @@ int main(int argc, char **argv) {
     }
 
     int64_t compiled = cf_now_ns();
-    long long (*entry)(bool) = (long long (*)(bool))cf_get_fn(join.name);
+    long long (*entry)(bool) = (long long (*)(bool))(baseline ? cf_get_fn(join.name) : jit_fn(join.name));
     if (!entry || entry(false) != 19 || entry(true) != 23) return 2;
     if (bench) {
         int64_t begin = cf_now_ns();

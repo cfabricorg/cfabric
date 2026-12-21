@@ -253,6 +253,17 @@ static void check_call_result(const CfCheckedFunction *caller) {
     reject(&bad, "access conflicts with an active loan", 4, 2);
 }
 
+static void *jit_fn(const char *name) {
+    if (!name || !g_cf.jit_buf) return NULL;
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        const IPCore *core = &g_cf.cores[i];
+        if (core->is_defined && !core->private_abi && core->jit_offset < g_cf.jit_len &&
+            strcmp(core->name, name) == 0)
+            return g_cf.jit_buf + core->jit_offset;
+    }
+    return NULL;
+}
+
 static void check_lowering(void) {
     CfCheckedError error;
     cf_reset_ir();
@@ -303,11 +314,11 @@ static void check_lowering(void) {
         stores += node->op == OP_MEM_ST;
     }
     assert(branches == 2 && loads && stores); /* Only the fixture branches, with no null guards. */
-    long long (*single)(bool) = (long long (*)(bool))cf_get_fn(straight.name);
-    long long (*select)(bool) = (long long (*)(bool))cf_get_fn(joined.name);
-    long long (*iterate)(bool) = (long long (*)(bool))cf_get_fn(loop.name);
-    bool (*flag)(bool) = (bool (*)(bool))cf_get_fn(bool_argument.name);
-    long long (*call)(bool) = (long long (*)(bool))cf_get_fn(caller.name);
+    long long (*single)(bool) = (long long (*)(bool))jit_fn(straight.name);
+    long long (*select)(bool) = (long long (*)(bool))jit_fn(joined.name);
+    long long (*iterate)(bool) = (long long (*)(bool))jit_fn(loop.name);
+    bool (*flag)(bool) = (bool (*)(bool))jit_fn(bool_argument.name);
+    long long (*call)(bool) = (long long (*)(bool))jit_fn(caller.name);
     assert(single && single(false) == 19);
     assert(select && select(true) == 19 && select(false) == 23);
     assert(iterate && iterate(true) == 23 && iterate(false) == 19);
@@ -333,7 +344,7 @@ static int measure(bool legacy) {
             return 2;
     }
     int64_t compiled = cf_now_ns();
-    long long (*entry)(bool) = (long long (*)(bool))cf_get_fn(joined.name);
+    long long (*entry)(bool) = (long long (*)(bool))(legacy ? cf_get_fn(joined.name) : jit_fn(joined.name));
     if (!entry) return 2;
     int64_t begin = cf_now_ns(), total = 0;
     for (unsigned i = 0; i < 10000000; i++) total += entry((i & 1u) != 0);

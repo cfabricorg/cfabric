@@ -96,6 +96,17 @@ static void check_owners(void) {
     verify_failure(&fn, "checked function exceeds netlist capacity");
 }
 
+static void *jit_fn(const char *name) {
+    if (!name || !g_cf.jit_buf) return NULL;
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        const IPCore *core = &g_cf.cores[i];
+        if (core->is_defined && !core->private_abi && core->jit_offset < g_cf.jit_len &&
+            strcmp(core->name, name) == 0)
+            return g_cf.jit_buf + core->jit_offset;
+    }
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     bool verilog = false, measure = false, direct = false, ordered = false, never = false;
     for (int i = 1; i < argc; i++) {
@@ -149,7 +160,7 @@ int main(int argc, char **argv) {
     }
 
     int64_t compiled = cf_now_ns();
-    long long (*entry)(bool, int64_t) = (long long (*)(bool, int64_t))cf_get_fn(fn.name);
+    long long (*entry)(bool, int64_t) = (long long (*)(bool, int64_t))jit_fn(fn.name);
     if (!entry) return 2;
     uint64_t trace;
     for (unsigned i = 0; i < 4; i++) {
