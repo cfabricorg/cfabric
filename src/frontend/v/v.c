@@ -13625,7 +13625,7 @@ static VType parse_return_type(VParser *p) {
     int at = line(p);
     if (take(p, '?')) {
         VType payload = line(p) == at && type_starts(kind(p)) ? parse_type(p) : VT_VOID;
-        return option_tag(p, payload, at);
+        return option_type(payload) ? payload : option_tag(p, payload, at);
     }
     if (take(p, '!')) {
         VType payload = line(p) == at && type_starts(kind(p)) ? parse_type(p) : VT_VOID;
@@ -13858,7 +13858,8 @@ static VType parse_type(VParser *p) {
         enter(p);
         VType payload = parse_type(p);
         p->depth--;
-        return option_tag(p, payload, at);
+        /* A generic T or a named alias can itself resolve to ?U. */
+        return option_type(payload) ? payload : option_tag(p, payload, at);
     }
     if (take(p, V_FN)) {
         enter(p);

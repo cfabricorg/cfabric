@@ -1321,6 +1321,19 @@ fn main() {
 
 
 def test_option_literals():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Box[T] { item ?T }
+fn (b Box[T]) get() ?T { return b.item }
+fn main() {
+    b := Box[?int]{item: 42}
+    assert '${b.item}' == 'Option(42)'
+    assert '${b.get()}' == 'Option(42)'
+    assert Box[?int]{}.get() == none
+    if b.item != none {
+        assert 'value ${b.item:04d}' == 'value 0042'
+    } else { assert false }
+}
+""")
     source = """
 struct Item {
     count int = 9

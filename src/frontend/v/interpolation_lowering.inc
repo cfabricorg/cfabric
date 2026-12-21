@@ -949,7 +949,7 @@ static VValue interpolate_string(VParser *p, VToken text) {
         int value_line = at;
         p->lex = (VLexer){.next = s + 2, .token.line = at};
         v_advance(&p->lex);
-        VValue value = expression(p, 1);
+        VValue value = narrow_option_member(p, expression(p, 1));
         VInterpolationFormat spec = {0};
         if (kind(p) == ':') {
             const char *format = p->lex.next;
