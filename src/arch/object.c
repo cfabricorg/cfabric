@@ -4,7 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef CF_EMBED
 #include <unistd.h>
+#endif
 
 /* Preserve source order for writes to the same aligned word, including
  * repeated designators. Every supported scalar fits in a single word. */
@@ -447,6 +449,7 @@ int cf_object_section_class(const char *name, uint32_t type, uint64_t flags) {
     return CF_OSEC_RO;
 }
 
+#ifndef CF_EMBED
 bool cf_object_load_archive(void *ctx, CfObjectFileLoader loader, const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "cfabric: cannot open '%s'\n", path); return false; }
@@ -540,6 +543,7 @@ bool cf_object_load_archive(void *ctx, CfObjectFileLoader loader, const char *pa
     }
     return true;
 }
+#endif
 
 bool cf_object_write_asm(FILE *out, bool macho) {
     bool asm_input = cf_standalone_asm();
