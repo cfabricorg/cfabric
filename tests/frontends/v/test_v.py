@@ -3152,11 +3152,16 @@ fn identity(x string) string { return x }
 fn apply(cb fn (string) string) string { return cb('ok') }
 struct Holder {
     cb ?fn (voidptr) bool
+    numbers ?[]int
 }
 fn ready(h &Holder) bool { return h.cb != none }
 fn main() {
     assert wrap(apply) == 'ok'
-    h := Holder{cb: ready}
+    h := Holder{cb: ready, numbers: [42]}
+    if h.cb != none && h.numbers != none {
+        assert h.cb(&h)
+        assert h.numbers[0] == 42
+    } else { panic('missing fields') }
     check := h.cb or { panic('missing') }
     assert check(&h)
     assert ready == check && check == ready

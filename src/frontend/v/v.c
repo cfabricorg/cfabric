@@ -8279,12 +8279,12 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 cf_die(at, "V: type arguments do not match callback '%s'", type_name(value.type));
         }
         if (take(p, '(')) {
-            value = parse_callback_args(p, value, at);
+            value = parse_callback_args(p, narrow_option_member(p, value), at);
             continue;
         }
         bool gated = take(p, '#');
         if (take(p, '[')) {
-            value = narrow_variant_value(p, value, at);
+            value = narrow_variant_value(p, narrow_option_member(p, value), at);
             value = indexed_value(p, value, gated, at);
             continue;
         }
@@ -8710,10 +8710,12 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 if (method < 0) {
                     VField field;
                     const VRecord *owner = select_field(record_of(value.type), member, &field);
-                    if (owner && (callback_type(field.type) || callback_type(single_pointer_target(field.type)))) {
+                    if (owner && (callback_type(field.type) || callback_type(single_pointer_target(field.type)) ||
+                                  (option_type(field.type) && callback_type(record_of(field.type)->fields[0].type)))) {
                         check_reflected_field_access(p, owner, &field, reflected, member.line);
-                        VValue callable = read_selected_field(p, value, field);
-                        if (!callback_type(field.type)) {
+                        VValue callable = narrow_option_member(p, read_selected_field(p, value, field));
+                        if (option_type(callable.type)) cf_die(member.line, "V: unwrap an optional callback before calling it");
+                        if (!callback_type(callable.type)) {
                             guard_or_panic(p, callable.wire, "cannot call a nil function reference");
                             callable = load_field(p, callable, &(VField){.type = single_pointer_target(field.type)});
                         }
