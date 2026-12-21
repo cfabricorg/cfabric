@@ -31,6 +31,10 @@ static void py_note_rt_symbol(const char *name) {
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_JSON);
     else if (!strncmp(name, "cfrt_async_", 11))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_ASYNC) | (1u << CF_RT_GROUP_FIBER);
+#if CF_RT_HTTP
+    else if (!strncmp(name, "cfrt_http_", 10))
+        g_cf_py_core_groups |= (1u << CF_RT_GROUP_HTTP);
+#endif
 }
 
 static uint32_t py_scan_expr_groups(const PyExpr *e) {
@@ -174,6 +178,10 @@ static uint32_t py_scan_stmts_groups(PyStmt **stmts, size_t count, int fn_depth)
                     g |= (1u << CF_RT_GROUP_ASYNC) | (1u << CF_RT_GROUP_FIBER);
                 else if (!strcmp(s->name, "typing"))
                     g |= (1u << CF_RT_GROUP_OBJ);
+#if CF_RT_HTTP
+                else if (!strcmp(s->name, "cf_http"))
+                    g |= (1u << CF_RT_GROUP_HTTP);
+#endif
             }
             for (size_t ii = 0; ii < s->import_count; ii++) {
                 const char *in = s->imports[ii].name;
@@ -1215,6 +1223,10 @@ static bool expr_uses_param_as_str(const PyExpr *e, const char *pname) {
         if (e->a && e->a->kind == PY_EXPR_IDENT && !strcmp(e->a->name, pname) &&
             e->b && e->b->kind == PY_EXPR_SLICE) return true;
     }
+    if (e->kind == PY_EXPR_CALL && e->a && e->a->kind == PY_EXPR_IDENT &&
+        !strcmp(e->a->name, "int") && e->arg_count == 1 && e->args &&
+        e->args[0]->kind == PY_EXPR_IDENT && !strcmp(e->args[0]->name, pname))
+        return true;
     if (e->kind == PY_EXPR_CALL && e->a && e->a->kind == PY_EXPR_ATTR && e->a->name) {
         const char *m = e->a->name;
         if (e->a->a && e->a->a->kind == PY_EXPR_IDENT && !strcmp(e->a->a->name, pname) &&
@@ -1775,6 +1787,8 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 PyVal v = lower_expr(l, e->args[0]);
                 if (v.kind == PYV_FLOAT)
                     return (PyVal){emit_node(OP_FTOI, FLAG_PURE, 0, v.wire, WIRE_NONE, WIRE_NONE, 0), PYV_INT};
+                if (v.kind == PYV_STR)
+                    return (PyVal){call_ext_1(l, "atoll", v.wire), PYV_INT};
                 return (PyVal){v.wire, PYV_INT};
             }
             {
@@ -1972,6 +1986,44 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             if (lower_math_fn(l, e->a->name, e, &mout)) return mout;
         }
         /* re.match / re.search */
+#if CF_RT_HTTP
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
+            is_mod_alias_for(l->mod, e->a->a->name, "cf_http")) {
+            if (!strcmp(e->a->name, "app") && e->arg_count == 0) {
+                int id = ensure_ext(l, "cfrt_http_app_new", 0, false, (CType){.base = TY_VOID, .ptr_depth = 1}, NULL);
+                uint16_t res = emit_node(OP_EXTERN_CALL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+                l->core->has_calls = true;
+                return (PyVal){res, PYV_OBJ};
+            }
+            if (!strcmp(e->a->name, "route") && e->arg_count == 4) {
+                uint16_t app = lower_expr(l, e->args[0]).wire;
+                uint16_t method = lower_expr(l, e->args[1]).wire;
+                uint16_t path = lower_expr(l, e->args[2]).wire;
+                PyFnEntry *hf = resolve_call_target(l, e->args[3]);
+                uint16_t fn_ptr = hf
+                    ? emit_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)hf->core_id)
+                    : lower_expr(l, e->args[3]).wire;
+                uint16_t args[4] = {app, method, path, fn_ptr};
+                (void)call_ext_n(l, "cfrt_http_route", 4, args);
+                return (PyVal){emit_i64(0), PYV_NONE};
+            }
+            if (!strcmp(e->a->name, "dispatch") && e->arg_count == 4) {
+                uint16_t args[4] = {
+                    lower_expr(l, e->args[0]).wire,
+                    lower_expr(l, e->args[1]).wire,
+                    lower_expr(l, e->args[2]).wire,
+                    lower_expr(l, e->args[3]).wire,
+                };
+                return (PyVal){call_ext_n(l, "cfrt_http_dispatch", 4, args), PYV_STR};
+            }
+            if (!strcmp(e->a->name, "serve") && (e->arg_count == 2 || e->arg_count == 3)) {
+                uint16_t app = lower_expr(l, e->args[0]).wire;
+                uint16_t port = lower_expr(l, e->args[1]).wire;
+                uint16_t maxr = e->arg_count == 3 ? lower_expr(l, e->args[2]).wire : emit_i64(0);
+                return (PyVal){call_ext_3(l, "cfrt_http_serve", app, port, maxr), PYV_INT};
+            }
+        }
+#endif
         if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
             is_mod_alias_for(l->mod, e->a->a->name, "asyncio")) {
             if (!strcmp(e->a->name, "run") && e->arg_count >= 1)

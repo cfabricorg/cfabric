@@ -262,6 +262,32 @@ static const char s_async_core_unit[] =
 #include "async_core_unit.inc"
 ;
 
+#if CF_RT_HTTP
+static const char s_http_core_prelude[] =
+    "typedef unsigned long size_t;\n"
+    "typedef long long int64_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef int int32_t;\n"
+    "typedef unsigned long uintptr_t;\n"
+    "void *calloc(size_t n, size_t sz);\n"
+    "void *realloc(void *p, size_t sz);\n"
+    "void abort(void);\n"
+    "int snprintf(char *buf, size_t n, const char *fmt, ...);\n"
+    "int socket(int domain, int type, int proto);\n"
+    "int setsockopt(int fd, int level, int opt, const void *val, uint32_t len);\n"
+    "int bind(int fd, const void *addr, uint32_t len);\n"
+    "int listen(int fd, int backlog);\n"
+    "int accept(int fd, void *addr, void *len);\n"
+    "long long read(int fd, void *buf, size_t n);\n"
+    "long long write(int fd, const void *buf, size_t n);\n"
+    "int close(int fd);\n";
+
+static const char s_http_core_unit[] =
+#include "http_core_unit.inc"
+;
+#endif
+
 static const char s_strops_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
@@ -3562,6 +3588,32 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary = "Async: completed task result value (CORE)", .verilog_ok = false,
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_ASYNC,
     },
+#if CF_RT_HTTP
+    [CF_RT_CAP_HTTP_APP_NEW] = {
+        .name = "cfrt_http_app_new", .ret_base = TY_VOID, .ret_ptr = 1,
+        .nparams = 0,
+        .summary = "HTTP: create native HTTP/1.1 router (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_HTTP, .source = s_http_core_unit,
+    },
+    [CF_RT_CAP_HTTP_ROUTE] = {
+        .name = "cfrt_http_route", .ret_base = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID, TY_VOID, TY_VOID }, .param_ptr = { 1, 1, 1, 1 }, .nparams = 4,
+        .summary = "HTTP: register exact or {param} route (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_HTTP,
+    },
+    [CF_RT_CAP_HTTP_DISPATCH] = {
+        .name = "cfrt_http_dispatch", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID, TY_VOID, TY_VOID, TY_VOID }, .param_ptr = { 1, 1, 1, 1 }, .nparams = 4,
+        .summary = "HTTP: dispatch request to route handler (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_HTTP,
+    },
+    [CF_RT_CAP_HTTP_SERVE] = {
+        .name = "cfrt_http_serve", .ret_base = TY_U64,
+        .param_base = { TY_VOID, TY_U64, TY_U64 }, .param_ptr = { 1, 0, 0 }, .nparams = 3,
+        .summary = "HTTP: run keep-alive HTTP/1.1 TCP server (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_HTTP,
+    },
+#endif
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -3586,6 +3638,9 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_RE] = s_re_core_prelude,
     [CF_RT_GROUP_JSON] = s_json_core_prelude,
     [CF_RT_GROUP_ASYNC] = s_async_core_prelude,
+#if CF_RT_HTTP
+    [CF_RT_GROUP_HTTP] = s_http_core_prelude,
+#endif
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

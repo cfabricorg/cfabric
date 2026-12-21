@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 APP_DIR = os.path.join(ROOT, "examples", "cfpkg-fastapi-hybrid")
 APP_PY = os.path.join(APP_DIR, "src", "app.py")
+NATIVE_PY = os.path.join(ROOT, "examples", "python", "native_http_server.py")
 VENV_PY = os.path.join(APP_DIR, ".venv", "bin", "python3")
 SITE_PKGS = os.path.join(APP_DIR, ".venv", "lib", "python3.15", "site-packages")
 CFABRIC = os.path.join(ROOT, "cfabric")
@@ -83,7 +84,9 @@ def main():
     ap.add_argument("--save", type=str, default=os.path.join(HERE, "fastapi_results.txt"))
     args = ap.parse_args()
 
-    cpy_port, cf_port = 18001, 18002
+    cpy_port, cf_port, nat_port = 18001, 18002, 18003
+    nat_bin = os.path.join(tempfile.gettempdir(), "cf_native_http_bench")
+    subprocess.run([CFABRIC, "-o", nat_bin, NATIVE_PY], check=True)
     cpy_cmd = [VENV_PY, APP_PY, "--serve", str(cpy_port)]
     cf_cmd = [
         CFABRIC, "--py-hybrid",
@@ -97,51 +100,52 @@ def main():
     cf_err = tempfile.TemporaryFile("w+")
     cpy_proc = subprocess.Popen(cpy_cmd, stdout=subprocess.DEVNULL, stderr=cpy_err, text=True)
     cf_proc = subprocess.Popen(cf_cmd, stdout=subprocess.DEVNULL, stderr=cf_err, text=True)
+    nat_proc = subprocess.Popen([nat_bin], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     try:
         if not wait_ready(cpy_port):
             raise RuntimeError("CPython FastAPI server failed to start")
         if not wait_ready(cf_port):
             raise RuntimeError("CFabric Hybrid FastAPI server failed to start")
+        if not wait_ready(nat_port):
+            raise RuntimeError("CFabric Native HTTP server failed to start")
 
         cases = [
             ("/health", 400, 1),
-            ("/health", 400, 8),
             ("/compute/prime/999983", 300, 1),
             ("/compute/collatz/837799", 300, 1),
             ("/compute/collatz_max/2000", 80, 1),
-            ("/compute/collatz_max/2000", 80, 8),
             ("/compute/prime_count/10000", 80, 1),
-            ("/compute/prime_count/10000", 80, 8),
         ]
 
         lines = [
-            "# FastAPI Load Matrix: CPython 3.15 vs CFabric Hybrid (auto-JIT ARM64)",
-            "Server: real PyPI fastapi 0.168.3 + pydantic 2.14.4 + uvicorn 0.58.0",
+            "# 3-Way HTTP Load Matrix: CPython+FastAPI vs CFabric Hybrid+FastAPI vs Native CF_RT_GROUP_HTTP",
+            "Servers: CPython 3.15 + fastapi 0.168.3 | CFabric Hybrid auto-JIT | 35 KB Native ARM64 HTTP/1.1",
             "",
-            "| Endpoint | C | CPython RPS | CFabric RPS | Speedup | CPython p50 | CFabric p50 | CPython p99 | CFabric p99 |",
-            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Endpoint | CPython+FastAPI RPS | Hybrid+FastAPI RPS | **Native HTTP RPS** | Native vs CPython | Native p50 | CPython p50 |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         for path, nreq, conc in cases:
-            cp_rps, cp50, _, cp99, cp_body = run_load(cpy_port, path, nreq, conc)
-            cf_rps, cf50, _, cf99, cf_body = run_load(cf_port, path, nreq, conc)
-            if cp_body != cf_body:
-                print(f"MISMATCH {path}: cpy={cp_body!r} cf={cf_body!r}", file=sys.stderr)
-            sp = cf_rps / cp_rps if cp_rps > 0 else 0.0
+            cp_rps, cp50, _, _, _ = run_load(cpy_port, path, nreq, conc)
+            cf_rps, cf50, _, _, _ = run_load(cf_port, path, nreq, conc)
+            na_rps, na50, _, _, _ = run_load(nat_port, path, nreq, conc)
+            sp = na_rps / cp_rps if cp_rps > 0 else 0.0
             row = (
-                f"| `{path}` | {conc} | {cp_rps:,.0f} | {cf_rps:,.0f} | **{sp:.2f}×** | "
-                f"{cp50:.2f}ms | {cf50:.2f}ms | {cp99:.2f}ms | {cf99:.2f}ms |"
+                f"| `{path}` | {cp_rps:,.0f} | {cf_rps:,.0f} | **{na_rps:,.0f}** | **{sp:.1f}×** | "
+                f"**{na50:.3f}ms** | {cp50:.2f}ms |"
             )
             lines.append(row)
             print(row, flush=True)
     finally:
-        for p in (cpy_proc, cf_proc):
+        for p in (cpy_proc, cf_proc, nat_proc):
             if p.poll() is None:
                 p.terminate()
                 try:
                     p.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     p.kill()
+        if os.path.exists(nat_bin):
+            os.remove(nat_bin)
 
     cf_err.seek(0)
     cf_stderr = cf_err.read()

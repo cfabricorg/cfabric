@@ -6,7 +6,8 @@ UNAME_M := $(shell uname -m)
 
 CC      := cc
 CFABRIC_VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
-CFLAGS  := -O2 -Wall -Wextra -std=c99 -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga -Isrc/micro -Isrc/link -Iinclude -MMD -MP
+CF_RT_HTTP ?= 1
+CFLAGS  := -O2 -Wall -Wextra -std=c99 -DCF_RT_HTTP=$(CF_RT_HTTP) -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga -Isrc/micro -Isrc/link -Iinclude -MMD -MP
 
 FRONTENDS ?= c fab vala v ts tforth lisp swift rust python holyc
 LEGACY_MICRO ?= $(if $(filter c,$(FRONTENDS)),1,0)

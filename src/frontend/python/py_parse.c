@@ -581,7 +581,7 @@ static void ensure_module_loaded(Parser *p, const char *mod_name) {
         !strcmp(mod_name, "hashlib") || !strcmp(mod_name, "binascii") ||
         !strcmp(mod_name, "re") || !strcmp(mod_name, "json") ||
         !strcmp(mod_name, "argparse") || !strcmp(mod_name, "asyncio") ||
-        !strcmp(mod_name, "typing"))
+        !strcmp(mod_name, "typing") || !strcmp(mod_name, "cf_http"))
         return; /* built-in direct-IR stdlib module */
     if (find_loaded_mod(p->prog, mod_name)) return;
     const char *src_path = NULL;
