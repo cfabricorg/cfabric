@@ -259,6 +259,8 @@ typedef struct {
 typedef struct {
     char *name;
     char *base_name;
+    char *base_names[8];
+    size_t base_count;
     PyModule *mod;
     PyStmt *stmt;
     uint32_t global_off; /* data arena offset storing CfObjClass* */
@@ -1537,6 +1539,10 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 return (PyVal){emit_str_addr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", 52), PYV_STR};
         }
         PyVal obj = lower_expr(l, e->a);
+        if (!strcmp(e->name, "__name__") && obj.kind == PYV_CLASS)
+            return (PyVal){call_ext_1(l, "cfrt_class_name", obj.wire), PYV_STR};
+        if (!strcmp(e->name, "__class__") && obj.kind == PYV_OBJ)
+            return (PyVal){call_ext_1(l, "cfrt_obj_class", obj.wire), PYV_CLASS};
         uint16_t key = emit_str_addr(e->name, strlen(e->name));
         return (PyVal){call_ext_2(l, "cfrt_obj_get_attr", obj.wire, key), PYV_INT};
     }
@@ -1966,6 +1972,13 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             if (lower_math_fn(l, e->a->name, e, &mout)) return mout;
         }
         /* re.match / re.search */
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
+            is_mod_alias_for(l->mod, e->a->a->name, "asyncio")) {
+            if (!strcmp(e->a->name, "run") && e->arg_count >= 1)
+                return lower_expr(l, e->args[0]);
+            if (!strcmp(e->a->name, "sleep"))
+                return (PyVal){emit_i64(0), PYV_NONE};
+        }
         if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
             is_mod_alias_for(l->mod, e->a->a->name, "argparse")) {
             return (PyVal){emit_i64(0), PYV_OBJ};
@@ -2613,10 +2626,14 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                 l.classes[cidx] = (PyClassEntry){
                     .name = s->name,
                     .base_name = (s->expr && s->expr->kind == PY_EXPR_IDENT) ? s->expr->name : NULL,
+                    .base_count = 0,
                     .mod = m,
                     .stmt = s,
                     .global_off = reserve_global_ptr(gname)
                 };
+                for (size_t bi = 0; bi < s->param_count && bi < 8; bi++) {
+                    l.classes[cidx].base_names[l.classes[cidx].base_count++] = s->params[bi];
+                }
                 for (size_t bi = 0; bi < s->else_count; bi++) {
                     PyStmt *ms = s->else_body[bi];
                     if (ms->kind != PY_STMT_DEF) continue;
@@ -2712,7 +2729,8 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                         .name = (char *)pname, .slot = cs, .kind = PYV_INT, .is_cell = true, .env_capture_idx = -1
                     };
                 } else {
-                    PyValKind pk = (f->is_method && pi == 0) ? PYV_OBJ
+                    PyValKind pk = (f->is_method && pi == 0)
+                                 ? (!strcmp(f->name, "__init_subclass__") ? PYV_CLASS : PYV_OBJ)
                                  : stmts_use_param_as_str(f->def->else_body, f->def->else_count, pname) ? PYV_STR
                                  : PYV_INT;
                     l.locals[l.local_count++] = (PyLocal){
@@ -2747,12 +2765,31 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
     /* Initialize all class descriptors & bind methods */
     for (size_t ci = 0; ci < l.class_count; ci++) {
         PyClassEntry *ce = &l.classes[ci];
-        uint16_t base = emit_i64(0);
-        if (ce->base_name) {
-            int bidx = find_class_idx(&l, ce->mod, ce->base_name);
-            if (bidx >= 0) base = load_global_ptr(l.classes[bidx].global_off);
+        uint16_t cls;
+        if (ce->base_count > 1) {
+            CType mp[2] = {{.base = TY_U64}, {.base = TY_U64}};
+            int mid = ensure_ext(&l, "calloc", 2, false, (CType){.base = TY_VOID, .ptr_depth = 1}, mp);
+            uint16_t a0 = emit_node(OP_ARG, 0, 0, emit_i64((int64_t)ce->base_count), WIRE_NONE, WIRE_NONE, 8);
+            g_cf.nodes[a0].next = UINT16_MAX;
+            uint16_t a1 = emit_node(OP_ARG, 0, 1, emit_i64(8), WIRE_NONE, WIRE_NONE, 8);
+            g_cf.nodes[a1].next = UINT16_MAX;
+            uint16_t barr = emit_node(OP_EXTERN_CALL, 0, 2, WIRE_NONE, WIRE_NONE, WIRE_NONE, mid);
+            l.core->has_calls = true;
+            for (size_t bi = 0; bi < ce->base_count; bi++) {
+                int bidx = find_class_idx(&l, ce->mod, ce->base_names[bi]);
+                uint16_t bptr = (bidx >= 0) ? load_global_ptr(l.classes[bidx].global_off) : emit_i64(0);
+                store_slot_i64(barr, (int64_t)(bi * 8), bptr);
+            }
+            cls = call_ext_3(&l, "cfrt_class_new_multi", emit_str_addr(ce->name, strlen(ce->name)),
+                             barr, emit_i64((int64_t)ce->base_count));
+        } else {
+            uint16_t base = emit_i64(0);
+            if (ce->base_name) {
+                int bidx = find_class_idx(&l, ce->mod, ce->base_name);
+                if (bidx >= 0) base = load_global_ptr(l.classes[bidx].global_off);
+            }
+            cls = call_ext_2(&l, "cfrt_class_new", emit_str_addr(ce->name, strlen(ce->name)), base);
         }
-        uint16_t cls = call_ext_2(&l, "cfrt_class_new", emit_str_addr(ce->name, strlen(ce->name)), base);
         store_global_ptr(ce->global_off, cls);
         for (size_t fi = 0; fi < l.fn_count; fi++) {
             PyFnEntry *fe = &l.fns[fi];
@@ -2760,6 +2797,19 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
             uint16_t fn_ptr = emit_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                                         (int32_t)fe->core_id);
             (void)call_ext_3(&l, "cfrt_class_set_attr", cls, emit_str_addr(fe->name, strlen(fe->name)), fn_ptr);
+        }
+        /* Invoke base.__init_subclass__(cls) hook when defined on a parent class */
+        if (ce->base_name) {
+            int bidx = find_class_idx(&l, ce->mod, ce->base_name);
+            if (bidx >= 0) {
+                uint16_t bcls = load_global_ptr(l.classes[bidx].global_off);
+                uint16_t hook = call_ext_2(&l, "cfrt_class_get_attr", bcls, emit_str_addr("__init_subclass__", 17));
+                uint32_t skip_hook = cf_new_label(0);
+                emit_node(OP_BRZ, 0, 0, hook, WIRE_NONE, WIRE_NONE, (int32_t)skip_hook);
+                uint16_t hargs[1] = {cls};
+                (void)call_ind(&l, hook, 1, hargs);
+                emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)skip_hook);
+            }
         }
     }
 

@@ -328,6 +328,10 @@ static PyExpr *parse_postfix(Parser *p) {
 
 static PyExpr *parse_unary(Parser *p) {
     PyToken *t = peek(p);
+    if (t->kind == PY_TOK_IDENT && t->len == 5 && !strncmp(t->text, "await", 5)) {
+        advance(p);
+        return parse_unary(p);
+    }
     if (t->kind == PY_TOK_MINUS || t->kind == PY_TOK_PLUS || t->kind == PY_TOK_TILDE) {
         advance(p);
         PyExpr *e = new_expr(PY_EXPR_UNARY, t->line, t->col);
@@ -794,10 +798,19 @@ static PyStmt *parse_stmt(Parser *p) {
         match(p, PY_TOK_NEWLINE);
         return s;
     }
-    if (t->kind == PY_TOK_KW_DEF) {
+    if (t->kind == PY_TOK_KW_DEF ||
+        (t->kind == PY_TOK_IDENT && t->len == 5 && !strncmp(t->text, "async", 5) &&
+         p->pos + 1 < p->tv.count && p->tv.items[p->pos + 1].kind == PY_TOK_KW_DEF)) {
+        int is_async = 0;
+        if (t->kind == PY_TOK_IDENT) {
+            is_async = 1;
+            advance(p);
+            t = peek(p);
+        }
         advance(p);
         PyToken *fn = expect(p, PY_TOK_IDENT, "function name");
         PyStmt *s = new_stmt(PY_STMT_DEF, t->line, t->col);
+        s->op = is_async;
         s->name = dup_str(fn->text, fn->len);
         expect(p, PY_TOK_LPAREN, "'('");
         size_t pcap = 0;
@@ -827,8 +840,19 @@ static PyStmt *parse_stmt(Parser *p) {
         PyStmt *s = new_stmt(PY_STMT_CLASS, t->line, t->col);
         s->name = dup_str(cn->text, cn->len);
         if (match(p, PY_TOK_LPAREN)) {
-            if (peek(p)->kind != PY_TOK_RPAREN)
-                s->expr = parse_expr(p);
+            size_t bcap = 0;
+            while (peek(p)->kind != PY_TOK_RPAREN && peek(p)->kind != PY_TOK_EOF) {
+                PyExpr *be = parse_expr(p);
+                if (!s->expr) s->expr = be;
+                if (be && be->kind == PY_EXPR_IDENT) {
+                    if (s->param_count == bcap) {
+                        bcap = bcap ? bcap * 2 : 4;
+                        s->params = (char **)realloc(s->params, bcap * sizeof(*s->params));
+                    }
+                    s->params[s->param_count++] = dup_str(be->name, strlen(be->name));
+                }
+                if (!match(p, PY_TOK_COMMA)) break;
+            }
             expect(p, PY_TOK_RPAREN, "')'");
         }
         expect(p, PY_TOK_COLON, "':'");

@@ -47,6 +47,60 @@ delattr(c, "score")
 print(hasattr(c, "score"))
 print(getattr(c, "score", 77))
 """),
+    ("d2_multiple_inheritance_mro", """
+class A:
+    def who(self):
+        return 1
+
+class B(A):
+    def who(self):
+        return 2
+
+class C(A):
+    def who(self):
+        return 3
+    def extra(self):
+        return 30
+
+class D(B, C):
+    pass
+
+d = D()
+print(d.who())
+print(d.extra())
+print(issubclass(D, B))
+print(issubclass(D, C))
+print(issubclass(D, A))
+print(isinstance(d, C))
+"""),
+    ("d3_async_await", """
+import asyncio
+
+async def add_one(x):
+    await asyncio.sleep(0)
+    return x + 1
+
+async def main_coro():
+    a = await add_one(10)
+    b = await add_one(a)
+    return b * 2
+
+print(asyncio.run(main_coro()))
+"""),
+    ("d5_class_hooks", """
+class Registry:
+    def __init_subclass__(cls):
+        print(cls.__name__)
+
+class PluginA(Registry):
+    pass
+
+class PluginB(Registry):
+    pass
+
+p = PluginA()
+print(p.__class__.__name__)
+"""),
 ]
 
 
