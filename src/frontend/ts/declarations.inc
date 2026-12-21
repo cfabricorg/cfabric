@@ -14,6 +14,38 @@ static bool initializer_range_closures(const char *from, const char *to) {
     return false;
 }
 
+/* Whether a function only compares its strings, numbers and booleans. It runs
+ * no other code then, so its caller need not keep the arguments alive. */
+static bool quiet_body(TsLexer lex, const CfStr *names, const CType *params, uint8_t count) {
+    for (uint8_t i = 0; i < count; i++)
+        if (params[i].base != TS_TYPE_STRING && params[i].base != TY_F64 && params[i].base != TY_BOOL) return false;
+    unsigned depth = 0;
+    int prev = 0;
+    do {
+        int kind = lex.token.kind;
+        switch (kind) {
+        case '{': depth++; break;
+        case '}': depth--; break;
+        case '(': if (prev == TS_NAME || prev == ')') return false; break;
+        case TS_STRING: if (lex.token.text.ptr[0] == '`') return false; break;
+        case TS_NAME: {
+            bool known = false;
+            for (uint8_t i = 0; i < count; i++) known |= cf_str_eq(names[i], lex.token.text);
+            if (!known) return false;
+            break;
+        }
+        case ')': case ';': case ':': case '?': case '!': case '<': case '>': case '-':
+        case TS_RETURN: case TS_IF: case TS_ELSE: case TS_SWITCH: case TS_CASE: case TS_DEFAULT: case TS_BREAK:
+        case TS_NUM: case TS_TRUE: case TS_FALSE: case TS_EQ: case TS_NE: case TS_LE: case TS_GE:
+        case TS_AND: case TS_OR: break;
+        default: return false;
+        }
+        prev = kind;
+        advance(&lex);
+    } while (depth);
+    return true;
+}
+
 static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, bool internal, int replace) {
     if (!internal && find_extern(name.text) >= 0)
         ts_die(name.line, "function '%.*s' conflicts with a native symbol", CF_STR_FMT(name.text));
@@ -80,6 +112,7 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     functions[id].capture_names = p->capture_names;
     functions[id].write_names = p->write_names;
     functions[id].borrow_params = !p->saw_write && !p->saw_closure && !js_class_file(files[p->file].path);
+    functions[id].quiet = !class_id && !rest && default_count == first_default && quiet_body(functions[id].body, names, params, count);
     functions[id].arguments = class_id && p->saw_arguments && js_class_file(files[p->file].path);
     functions[id].dynamic = !class_id && p->saw_receiver && result == TS_TYPE_ANY &&
                             js_class_file(files[p->file].path);
@@ -160,21 +193,26 @@ static void activate_namespace(uint32_t file) {
     g_cf.diagnostic_file = path;
 }
 
-static uint32_t allocate_global(int line) {
-    if (g_cf.global_count >= MAX_GLOBALS || g_cf.data_used > DATA_ARENA_SIZE - 8)
+/* Module memory: a variable, or with type void data that needs no release. */
+static uint32_t allocate_data(int line, uint8_t type, uint32_t size) {
+    if (g_cf.global_count >= MAX_GLOBALS || g_cf.data_used > DATA_ARENA_SIZE - size)
         ts_die(line, "too many module constants");
     uint32_t id = g_cf.global_count++;
     global_classes[id] = 0;
-    global_types[id] = TS_TYPE_ANY;
+    global_types[id] = type;
     global_shared[id] = global_ready[id] = global_promoted[id] = false;
     global_const_str[id] = (TsToken){0};
     GlobalVar *global = &g_cf.globals[id];
     *global = (GlobalVar){.type = abi_type(TS_TYPE_ANY), .data_off = g_cf.data_used,
-                          .byte_size = 8, .alignment = 8, .is_static = true};
+                          .byte_size = size, .alignment = 8, .is_static = true};
     snprintf(global->name, sizeof(global->name), ".Lcf_ts_const_%u", id);
-    memset(g_cf.data_arena + g_cf.data_used, 0, 8);
-    g_cf.data_used += 8;
+    memset(g_cf.data_arena + g_cf.data_used, 0, size);
+    g_cf.data_used += size;
     return id;
+}
+
+static uint32_t allocate_global(int line) {
+    return allocate_data(line, TS_TYPE_ANY, 8);
 }
 
 #include "classes.inc"
@@ -809,7 +847,7 @@ static void lower_initializers(TsParser *p) {
 static void release_globals(TsParser *p, uint32_t count) {
     while (count) {
         uint32_t id = --count;
-        if (unboxed_global(id)) continue;
+        if (unboxed_global(id) || global_types[id] == TY_VOID) continue;
         bool promoted = global_promoted[id];
         global_promoted[id] = false;
         TsValue value = global_value(p, id);

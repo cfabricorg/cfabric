@@ -287,7 +287,7 @@ static void assign_local(TsParser *p, TsToken name, TsValue value) {
         ts_die(name.line, "assignment changes the instance type");
     uint32_t inferred = global ? global->id + 1 : local->global;
     uint8_t type = global ? global_types[global->id] : local->type;
-    if (inferred && type != TS_TYPE_ANY) {
+    if (inferred && type != TS_TYPE_ANY && type != TS_TYPE_INT) {
         value = materialize(p, value);
         if (value.type == TS_TYPE_INT) value = coerce(p, name.line, TY_F64, value);
         if (value.type != type) restart_with(&global_dynamic[inferred - 1]);

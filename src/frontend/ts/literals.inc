@@ -259,8 +259,24 @@ static TsValue object_key(TsParser *p, TsLexer *start) {
 
 /* Borrow the receiver and consume the key. Keep native keys unboxed even
  * when the receiver's type is only known at run time. */
+/* Remember per property read where the property was. Code outside loops and
+ * functions runs once and has no use for that. A Map has its own `size`. */
+static bool property_site(TsParser *p, TsValue key, TsValue *site) {
+    if (!string_is_literal(key) || (!p->control && !lowering_functions) ||
+        g_cf.global_count > MAX_GLOBALS / 2) return false;
+    const CfTsString *name = literal_string((uint32_t)g_cf.nodes[key.wire].imm);
+    if (name->length == 4 && name->text[0] == 's' && name->text[1] == 'i') return false;
+    uint32_t id = allocate_data(p->lex.token.line, TY_VOID, 16);
+    *site = ts_value(TY_I64, emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, g_cf.globals[id].data_off));
+    return true;
+}
+
 static TsValue get_property(TsParser *p, TsValue object, TsValue key, int line) {
     key = materialize(p, key);
+    p->held.wire = 0;
+    TsValue at[3] = {object, key};
+    if (property_site(p, key, &at[2]))
+        return runtime_call(p, CF_STR_LIT("__cf_ts_get_name_at"), TS_TYPE_ANY, at, 3);
     CfStr helper;
     if (key.type == TS_TYPE_STRING) helper = CF_STR_LIT("__cf_ts_get_name");
     else if (key.type == TY_F64 || key.type == TS_TYPE_INT) {

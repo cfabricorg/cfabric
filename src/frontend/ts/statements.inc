@@ -314,7 +314,10 @@ static void declaration(TsParser *p, bool loop) {
             expect(p, '=', "'=' in local declaration");
             value = local_initializer(p, type);
             if (value.type == TY_VOID) ts_die(name.line, "a local requires a value");
+            if (type == TY_VOID || type == TS_TYPE_ANY) value = own_element(p, value);
             value = type == TY_VOID ? materialize(p, value) : coerce(p, name.line, type, value);
+            /* A later assignment may store a fraction. */
+            if (value.type == TS_TYPE_INT && (!read_only || p->has_closures)) value = coerce(p, name.line, TY_F64, value);
         }
         uint32_t const_bi_off = 0;
         if (value.type == TS_TYPE_BIGINT && !p->has_closures) {
@@ -332,6 +335,7 @@ static void declaration(TsParser *p, bool loop) {
         }
         add_local(p, name, value.type, read_only);
         p->locals[p->local_count - 1].elem_type = elem;
+        p->locals[p->local_count - 1].nonneg = value.type == TS_TYPE_INT && value.nonneg;
         p->locals[p->local_count - 1].class_id = value.class_id;
         p->locals[p->local_count - 1].const_bi_off = const_bi_off;
         write_slot(p, value, p->locals[p->local_count - 1].slot);
@@ -429,7 +433,8 @@ enum {
     LF_NON_STEP = 1 << 2,
     LF_HDR_STEP = 1 << 3,
     LF_HDR_RHS  = 1 << 4,
-    LF_CMP      = 1 << 5
+    LF_CMP      = 1 << 5,
+    LF_DOWN     = 1 << 6 /* a step may be negative */
 };
 
 typedef struct {
@@ -437,6 +442,7 @@ typedef struct {
     bool all_written;
     bool has_return_or_labeled;
     bool has_subscript_write;
+    bool has_calls, has_loops;
     unsigned token_count;
 } TsLoopScan;
 
@@ -470,8 +476,9 @@ static bool scan_loop_stmt(TsParser *p, TsLoopScan *s) {
         if (k == TS_RETURN) s->has_return_or_labeled = true;
         if ((prev == TS_BREAK || prev == TS_CONTINUE) && k == TS_NAME)
             s->has_return_or_labeled = true;
+        if (k == TS_FOR || k == TS_WHILE || k == TS_DO) s->has_loops = true;
         if (k == '(' && (prev == TS_NAME || prev == ']' || prev == ')'))
-            return false;
+            s->has_calls = true;
         if (k == '<' || k == '>' || k == TS_LE || k == TS_GE) {
             if (prev == TS_NAME) {
                 TsLexer pk = p->lex;
@@ -487,12 +494,12 @@ static bool scan_loop_stmt(TsParser *p, TsLoopScan *s) {
         if (k == TS_NAME) {
             loop_mark(p, s, p->lex.token.text, LF_USED);
             if (prev == TS_INC || prev == TS_DEC)
-                loop_mark(p, s, p->lex.token.text, LF_WRITTEN);
+                loop_mark(p, s, p->lex.token.text, prev == TS_DEC ? LF_WRITTEN | LF_DOWN : LF_WRITTEN);
         }
         if (k == '=' || k == TS_COMPOUND || k == TS_LOGICAL_ASSIGN) {
             if (prev == TS_NAME) {
                 if (cf_str_eq(prev_name, CF_STR_LIT("length"))) return false;
-                loop_mark(p, s, prev_name, LF_WRITTEN);
+                loop_mark(p, s, prev_name, LF_WRITTEN | (p->lex.token.text.ptr[0] == '+' ? 0 : LF_DOWN));
                 bool ok_step = false;
                 if (k == TS_COMPOUND && p->lex.token.text.len == 2 &&
                     (p->lex.token.text.ptr[0] == '+' || p->lex.token.text.ptr[0] == '-')) {
@@ -512,7 +519,7 @@ static bool scan_loop_stmt(TsParser *p, TsLoopScan *s) {
                 s->all_written = true;
             }
         } else if ((k == TS_INC || k == TS_DEC) && prev == TS_NAME) {
-            loop_mark(p, s, prev_name, LF_WRITTEN);
+            loop_mark(p, s, prev_name, k == TS_DEC ? LF_WRITTEN | LF_DOWN : LF_WRITTEN);
         }
         if (k == '{') { brace++; started = true; }
         else if (k == '}') {
@@ -549,7 +556,7 @@ static bool scan_loop_hoistable(TsParser *p, bool counted, TsLoopScan *s) {
     memset(s->lf, 0, p->local_count);
     s->all_written = false;
     s->has_return_or_labeled = false;
-    s->has_subscript_write = false;
+    s->has_subscript_write = s->has_calls = s->has_loops = false;
     s->token_count = 0;
     int prev = 0;
     CfStr prev_name = {0};
@@ -570,10 +577,8 @@ static bool scan_loop_hoistable(TsParser *p, bool counted, TsLoopScan *s) {
             p->lex = saved;
             return false;
         }
-        if (k == '(' && (prev == TS_NAME || prev == ']' || prev == ')')) {
-            p->lex = saved;
-            return false;
-        }
+        if (k == '(' && (prev == TS_NAME || prev == ']' || prev == ')'))
+            s->has_calls = true;
         if (counted && k == ';' && paren == 1) in_for_inc = true;
         if (k == '<' || k == '>' || k == TS_LE || k == TS_GE) {
             if (prev == TS_NAME) {
@@ -590,10 +595,10 @@ static bool scan_loop_hoistable(TsParser *p, bool counted, TsLoopScan *s) {
         if (k == TS_NAME) {
             loop_mark(p, s, p->lex.token.text, LF_USED);
             if (prev == TS_INC || prev == TS_DEC)
-                loop_mark(p, s, p->lex.token.text, LF_WRITTEN);
+                loop_mark(p, s, p->lex.token.text, prev == TS_DEC ? LF_WRITTEN | LF_DOWN : LF_WRITTEN);
         }
         if ((k == '=' || k == TS_COMPOUND || k == TS_LOGICAL_ASSIGN) && prev == TS_NAME) {
-            loop_mark(p, s, prev_name, LF_WRITTEN);
+            loop_mark(p, s, prev_name, LF_WRITTEN | (p->lex.token.text.ptr[0] == '+' ? 0 : LF_DOWN));
             bool ok_step = false;
             if (k == TS_COMPOUND && p->lex.token.text.len == 2 &&
                 (p->lex.token.text.ptr[0] == '+' || p->lex.token.text.ptr[0] == '-')) {
@@ -606,13 +611,13 @@ static bool scan_loop_hoistable(TsParser *p, bool counted, TsLoopScan *s) {
                     ok_step = true;
                 } else if (delim && in_for_inc && pk.token.kind == TS_NAME) {
                     ok_step = true;
-                    loop_mark(p, s, prev_name, LF_HDR_STEP);
+                    loop_mark(p, s, prev_name, LF_HDR_STEP | LF_DOWN);
                     loop_mark(p, s, pk.token.text, LF_HDR_RHS);
                 }
             }
             if (!ok_step) loop_mark(p, s, prev_name, LF_NON_STEP);
         } else if ((k == TS_INC || k == TS_DEC) && prev == TS_NAME) {
-            loop_mark(p, s, prev_name, LF_WRITTEN);
+            loop_mark(p, s, prev_name, k == TS_DEC ? LF_WRITTEN | LF_DOWN : LF_WRITTEN);
         }
         if (k == '(') paren++;
         else if (k == ')') paren--;
@@ -1506,7 +1511,7 @@ static void lower_loop(TsParser *p, bool counted) {
     unsigned hoisted_cnt = 0;
     TsLoopScan scan = {0};
     bool hoistable = !p->in_closure && scan_loop_hoistable(p, counted, &scan);
-    if (hoistable && !scan.all_written) {
+    if (hoistable && !scan.has_calls && !scan.all_written) {
         for (unsigned i = 0; i < p->local_count && hoisted_cnt < 8; i++) {
             TsLocal *loc = &p->locals[i];
             if (loc->type != TS_TYPE_ANY || loc->cell || loc->dense_base_slot) continue;
@@ -1553,7 +1558,7 @@ static void lower_loop(TsParser *p, bool counted) {
     unsigned iv_idx[4], bnd_idx[4];
     unsigned iv_cnt = 0, bnd_cnt = 0;
     bool can_version = hoistable && !scan.all_written && p->version_depth < 2 &&
-                       !scan.has_return_or_labeled &&
+                       !scan.has_return_or_labeled && !(scan.has_calls && scan.has_loops) &&
                        scan.token_count <= 160 && p->core->num_locals + 12 < MAX_LOCALS;
     if (can_version) {
         bool hdr_rhs_ok = true;
@@ -1580,6 +1585,7 @@ static void lower_loop(TsParser *p, bool counted) {
     if (can_version && iv_cnt > 0) {
         uint32_t slow_loop = label(p), after_loop = label(p);
         uint16_t iv_orig[4], iv_slot[4], bnd_orig[4], bnd_slot[4];
+        bool iv_nonneg[4];
         for (unsigned k = 0; k < hoisted_cnt; k++) {
             uint16_t base = read_slot(p, TY_I64, p->locals[hoisted_idx[k]].dense_base_slot);
             branch(p, OP_BRZ, base, slow_loop);
@@ -1595,6 +1601,10 @@ static void lower_loop(TsParser *p, bool counted) {
             uint16_t ok = emit(p, OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, back, fv, 0);
             branch(p, OP_BRZ, ok, slow_loop);
             write_slot(p, ts_value(TY_I64, iv32), iv_slot[k]);
+            iv_nonneg[k] = !(scan.lf[iv_idx[k]] & LF_DOWN);
+            if (iv_nonneg[k])
+                branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, iv32,
+                                       constant(p, FLAG_NONNEG, 0), 0), slow_loop);
         }
         for (unsigned k = 0; k < bnd_cnt; k++) {
             TsLocal *loc = &p->locals[bnd_idx[k]];
@@ -1614,6 +1624,7 @@ static void lower_loop(TsParser *p, bool counted) {
         for (unsigned k = 0; k < iv_cnt; k++) {
             p->locals[iv_idx[k]].slot = iv_slot[k];
             p->locals[iv_idx[k]].type = TS_TYPE_INT;
+            p->locals[iv_idx[k]].nonneg = iv_nonneg[k];
         }
         for (unsigned k = 0; k < bnd_cnt; k++) {
             p->locals[bnd_idx[k]].slot = bnd_slot[k];
@@ -1629,6 +1640,7 @@ static void lower_loop(TsParser *p, bool counted) {
         for (unsigned k = 0; k < iv_cnt; k++) {
             p->locals[iv_idx[k]].slot = iv_orig[k];
             p->locals[iv_idx[k]].type = TY_F64;
+            p->locals[iv_idx[k]].nonneg = false;
             if (iv_idx[k] < first) {
                 uint16_t v = read_slot(p, TY_I64, iv_slot[k]);
                 write_slot(p, ts_value(TY_F64, op(p, OP_ITOF, FLAG_FLOAT, v, WIRE_NONE)), iv_orig[k]);
@@ -1658,11 +1670,45 @@ static void lower_loop(TsParser *p, bool counted) {
     p->local_count = first;
 }
 
+/* Whether all cases of the switch body at `lex` are plain literals: testing
+ * them runs no code that could change the value tested. */
+static bool literal_cases(TsLexer lex) {
+    unsigned depth = 0;
+    do {
+        int kind = lex.token.kind;
+        if (kind == '{') depth++;
+        else if (kind == '}') depth--;
+        else if (!kind) return false;
+        advance(&lex);
+        if (kind != TS_CASE || depth != 1) continue;
+        if (lex.token.kind == '-') advance(&lex);
+        if ((lex.token.kind != TS_NUM && lex.token.kind != TS_STRING) || lex.token.text.ptr[0] == '`') return false;
+        advance(&lex);
+        if (lex.token.kind != ':') return false;
+    } while (depth);
+    return true;
+}
+
 static bool lower_switch(TsParser *p) {
     int line = p->lex.token.line;
     expect(p, '(', "'(' after switch");
     TsValue subject = coerce(p, line, TS_TYPE_ANY, expression(p, 1));
     expect(p, ')', "')' after switch value");
+    TsElement element = {0};
+    uint16_t tested = WIRE_NONE;
+    if (literal_cases(p->lex)) element = take_element(p, &subject);
+    if (element.taken && element.count == 1 && !element.arrays) {
+        /* Test the value in place. The hidden local below gets the owner, or
+         * an immortal value if there is none. */
+        tested = slot(p, TS_TYPE_ANY);
+        write_slot(p, subject, tested);
+        uint32_t owned = label(p);
+        uint16_t owner = element.owners[0];
+        branch(p, OP_BRNZ, read_slot(p, TS_TYPE_ANY, owner), owned);
+        write_slot(p, ts_value(TS_TYPE_ANY, bool_box_pointer(p, constant(p, FLAG_BOOL | FLAG_NONNEG, 0))), owner);
+        branch(p, OP_LABEL, WIRE_NONE, owned);
+        subject.wire = read_slot(p, TS_TYPE_ANY, owner);
+    } else if (element.taken) subject = own_taken(p, element, subject);
     expect(p, '{', "'{' before cases");
 
     /* A hidden local owns the discriminant until the switch exits. Returns
@@ -1670,6 +1716,7 @@ static bool lower_switch(TsParser *p) {
     unsigned first = p->local_count;
     uint16_t index = slot(p, TS_TYPE_ANY);
     write_slot(p, subject, index);
+    if (tested == WIRE_NONE) tested = index;
     p->locals[p->local_count++] = (TsLocal){.slot = index, .type = TS_TYPE_ANY, .read_only = true};
     TsControl control = {.first_local = p->local_count, .end = label(p), .outer = p->control,
                          .is_switch = true};
@@ -1686,9 +1733,10 @@ static bool lower_switch(TsParser *p) {
         if (take(p, TS_CASE)) {
             branch(p, OP_LABEL, WIRE_NONE, test);
             TsValue key = expression(p, 1);
-            TsValue value = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index));
+            TsValue value = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, tested));
             TsToken equality = {.kind = TS_EQ, .line = clause.line};
             TsValue match = string_is_literal(key) ? ts_value(TY_BOOL, box_equals_literal(p, value.wire, key))
+                : plain_number(key) ? ts_value(TY_BOOL, box_equals_number(p, value.wire, key))
                                                    : dynamic_binary(p, equality, retain_value(p, value), key);
             test = label(p);
             branch(p, OP_BRZ, match.wire, test);

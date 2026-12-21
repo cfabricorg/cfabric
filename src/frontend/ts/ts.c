@@ -105,6 +105,7 @@ typedef struct {
     uint8_t original_count;
     uint8_t param_elems[TS_MAX_PARAMS];
     uint32_t wrapper, mutable_slot;
+    bool quiet; /* only compares its scalar parameters: runs no other code */
 } TsFunction;
 
 typedef struct {
@@ -124,6 +125,7 @@ typedef struct {
     uint16_t wire;
     uint16_t dense_local; /* 1-based local index when dense_base/len are hoisted, else 0. */
     uint32_t class_id; /* Known instance type, zero for other boxed values. */
+    bool nonneg; /* TS_TYPE_INT known to be at least zero */
 } TsValue;
 
 static TsValue ts_value(uint8_t type, uint16_t wire) {
@@ -144,6 +146,7 @@ typedef struct {
     uint32_t class_id;
     bool cell;
     bool borrowed;
+    bool nonneg; /* integer loop variable that starts at zero or more and only grows */
     uint16_t dense_base_slot, dense_len_slot;
     uint8_t dense_kind_cached;
     bool dense_readonly;
@@ -158,9 +161,19 @@ typedef struct TsControl {
     bool is_switch, has_break;
 } TsControl;
 
+/* Values to release once a borrowed property or element was used: a slot is
+ * zero if there is nothing to release. The last one owns the value itself. */
+typedef struct {
+    bool taken;
+    uint8_t count, arrays;
+    uint16_t owners[4], array[4];
+} TsElement;
+
 typedef struct {
     TsLexer lex;
     IPCore *core;
+    /* The last property read, and the nodes releasing what it borrowed. */
+    struct { TsElement element; uint32_t wire, first, end; } held;
     uint32_t file;
     TsControl *control, *callback, *handler;
     struct TsHoists *hoists;
@@ -300,6 +313,7 @@ static TsValue namespace_value(TsParser *p, uint32_t file);
 #include "values.inc"
 static void begin_throwing_call(TsParser *p);
 static void end_throwing_call(TsParser *p);
+static uint32_t allocate_data(int line, uint8_t type, uint32_t size);
 #include "literals.inc"
 #include "native.inc"
 static bool arrow_head(TsLexer lex);

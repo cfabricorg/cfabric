@@ -3927,6 +3927,136 @@ x1 1 0
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
 
 
+def test_property_sites():
+    # Reads remember where a property was and borrow what they find: shapes, getters, deletes.
+    source = r'''
+        // property reads remember where the property was; objects of other shapes must not be confused
+        const objs: any[] = [{ a: 1, b: "x" }, { b: "y", a: 2 }, { c: 0, a: 3 }, { a: { valueOf() { return 7; } } }, { get a() { return 9; }, b: "g" }, { b: "none" }, [5, 6], "text", { a: null }, { a: undefined }, { a: "str" }, { a: true }, { a: 5n }];
+        function read(o: any): any { return o.a; }
+        function kindOf(o: any): string { switch (o.b) { case "x": return "X"; case "y": return "Y"; case "g": return "G"; default: return typeof o.b; } }
+        function num(o: any): string { switch (o.a) { case 1: return "one"; case 2: return "two"; case -3: return "neg"; default: return "?"; } }
+        for (let r = 0; r < 3; r++) for (let i = 0; i < objs.length; i++) { const v = read(objs[i]); console.log(i, typeof v, v === 2, objs[i].a === 3, objs[i].a === "str", kindOf(objs[i]), num(objs[i]), objs[i].a !== 1, 9 === objs[i].a); }
+        const cmp: any[] = [{ n: 1 }, { n: 2.5 }, { n: 0 / 0 }, { n: -1 }]; for (let i = 0; i < 4; i++) console.log((cmp[i].n < 2), (2 >= cmp[i].n), (cmp[i].n > cmp[(i + 1) % 4].n), cmp[i].n * 2, 3 - cmp[i].n);
+        // the shape changes at one site
+        const o: any = { p: 1, q: 2 }; let seen = ""; for (let i = 0; i < 6; i++) { seen += o.q + ","; if (i === 1) delete o.p; if (i === 2) o.q = "s"; if (i === 3) Object.defineProperty(o, "q", { get() { return "got"; }, configurable: true }); if (i === 4) { delete o.q; o.z = 1; } } console.log(seen);
+        const many: any = {}; for (let i = 0; i < 40; i++) many["k" + i] = i; let ms = 0; for (let i = 0; i < 5; i++) { ms += many.k33; many.k33++; if (i === 2) delete many.k5; } console.log(ms, many.k5, many.k39);
+        class Base { v = 1; hi() { return "hi" + this.v; } } class Der extends Base { w = 2; } const ds: any[] = [new Base(), new Der()]; for (let i = 0; i < 4; i++) console.log(ds[i % 2].v, ds[i % 2].w, ds[i % 2].hi());
+        const mp: any = new Map([["a", 1]]); for (let i = 0; i < 2; i++) console.log(mp.size, mp.a); const err: any = new Error("boom"); for (let i = 0; i < 2; i++) console.log(err.message);
+        // getters that change what is being read, in a loop
+        const live: any[] = []; for (let i = 0; i < 4; i++) live.push({ id: i, tag: "t" + i, get boom() { live.length = 2; for (let k = 0; k < 30; k++) ({ junk: "j" + k }); return this.tag; } });
+        function quiet(s: string): number { if (s === "t3") return 3; return s === "t1" ? 1 : 0; }
+        let acc = ""; for (let i = 0; i < 4; i++) { if (live[3 - i]) acc += live[3 - i].boom + quiet(live[0].tag) + ";"; } console.log(acc, live.length);
+        let nested = 0; const deep: any[] = [{ l: [{ m: { n: 1 } }, { m: { n: 2 } }] }, { l: [{ m: { n: "3" } }] }]; for (let i = 0; i < deep.length; i++) for (let j = 0; j < deep[i].l.length; j++) nested += Number(deep[i].l[j].m.n) + (deep[i].l[j].m.n === 2 ? 10 : 0); console.log(nested);
+        function strs(a: string[]): string { let out = ""; for (let i = 0; i < a.length; i++) { const s = a[i]; a[i] = s + "!"; out += s + a[i] + quiet(a[i]); } return out; } console.log(strs(["t1", "t3", "zz"]));
+    '''
+    want = """\
+0 number false false false X one false false
+1 number true false false Y two true false
+2 number false true false undefined ? true false
+3 object false false false undefined ? true false
+4 number false false false G ? true true
+5 undefined false false false string ? true false
+6 undefined false false false undefined ? true false
+7 undefined false false false undefined ? true false
+8 object false false false undefined ? true false
+9 undefined false false false undefined ? true false
+10 string false false true undefined ? true false
+11 boolean false false false undefined ? true false
+12 bigint false false false undefined ? true false
+0 number false false false X one false false
+1 number true false false Y two true false
+2 number false true false undefined ? true false
+3 object false false false undefined ? true false
+4 number false false false G ? true true
+5 undefined false false false string ? true false
+6 undefined false false false undefined ? true false
+7 undefined false false false undefined ? true false
+8 object false false false undefined ? true false
+9 undefined false false false undefined ? true false
+10 string false false true undefined ? true false
+11 boolean false false false undefined ? true false
+12 bigint false false false undefined ? true false
+0 number false false false X one false false
+1 number true false false Y two true false
+2 number false true false undefined ? true false
+3 object false false false undefined ? true false
+4 number false false false G ? true true
+5 undefined false false false string ? true false
+6 undefined false false false undefined ? true false
+7 undefined false false false undefined ? true false
+8 object false false false undefined ? true false
+9 undefined false false false undefined ? true false
+10 string false false true undefined ? true false
+11 boolean false false false undefined ? true false
+12 bigint false false false undefined ? true false
+true true false 2 2
+false false false 5 0.5
+false false false NaN NaN
+true true false -2 4
+2,2,2,s,got,undefined,
+175 undefined 39
+1 undefined hi1
+1 2 hi1
+1 undefined hi1
+1 2 hi1
+1 undefined
+1 undefined
+boom
+boom
+t30;t10;t00; 2
+16
+t1t1!0t3t3!0zzzz!0
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+
+
+def test_integer_loops():
+    # Integer loop variables stay integers through %, bit operations and calls.
+    source = r'''
+        // integer loop variables in expressions, with and without calls in the loop
+        function id(n: number): number { return n; }
+        function show(label: string, v: number): void { console.log(label, v === 0 ? 0 : v, Object.is(v, -0) ? "-0" : ""); }
+        function ops(from: number, to: number, step: number): number {
+            let h = 0;
+            for (let i = from; i < to; i++) {
+                const r = i % 7, a = i & 5, o = i | 8, x = i ^ -3, l = i << 30, s = i >> 1, u = i >>> 1, m = -i >>> 28, up = i + 3, dn = i - 9;
+                h = (h * 31 + r + a * 3 + o * 5 + x * 7 + l + s + u % 1000 + m + up * 2 + dn / 2) % 1000003; h += id(i) * 0.5;
+                if (r === 0 && i <= 0) show("rem", r);
+                let q = i + 1; q = q / 2; h += q; let z = i & 3; z += 0.25; h += z;
+            }
+            for (let i = to; i > from; i -= 2) { h += i % 5; h += id(i % 3); } for (let i = from; i < to; i += step) h += i % 4;
+            let k = from; while (k < to) { h += (k % 3) * id(1); k += 3; } return h;
+        }
+        show("a", ops(-20, 20, 1)); show("b", ops(0, 100, 3)); show("c", ops(2147483600, 2147483660, 7)); show("d", ops(0.5, 9.5, 1.5)); show("e", ops(-0, 3, 1));
+        for (let i = 0; i < 3; i++) { const j = i % 2; console.log(i % 2, `${i % 2}`, i & 1, typeof (i % 2), j === 1, j ? "odd" : "even", [i % 2, i + 1].length, JSON.stringify({ v: i % 2 }), String(i % 2), i % 2 === 0, (i % 2) / 0, 1 / -(i % 2), i % 2 || "zero", (i + 1) * 0.5, i - 1 < 0); }
+        const m = new Map<number, string>(); for (let i = 0; i < 4; i++) m.set(i % 3, "v" + i); console.log(m.get(0), m.get(1), m.size);
+        let big = 0; for (let i = 2147483640; i < 2147483655; i++) { big += id(i | 0); big += i >>> 0; } console.log(big);
+        for (let i = 0; i < 2; i++) { const xs = [10, 20, 30]; xs[i % 2] += i + 1; xs[(i + 1) % 3] = i; console.log(JSON.stringify(xs), xs[i - 1], "abc"[i % 2], "abc".charAt(i + 1)); }
+    '''
+    want = """\
+rem 0 -0
+rem 0 -0
+rem 0 
+a -236092 
+rem 0 
+b -705838 
+c 2148426532 
+d -307135.5 
+rem 0 -0
+e -558693.25 
+0 0 0 number false even 2 {"v":0} 0 true NaN -Infinity zero 0.5 true
+1 1 1 number true odd 2 {"v":1} 1 false Infinity -1 1 1 false
+0 0 0 number false even 2 {"v":0} 0 true NaN -Infinity zero 1.5 false
+v3 v1 3
+34359738338
+[11,0,30] undefined a b
+[10,22,1] 10 b c
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+
+
 def test_node_url():
     source = """
         import {pathToFileURL, fileURLToPath} from 'node:url';
@@ -4387,6 +4517,8 @@ if __name__ == "__main__":
         test_borrowed_compares_and_remainders()
         test_borrowed_elements()
         test_module_variables()
+        test_property_sites()
+        test_integer_loops()
         test_node_url()
         test_node_crypto()
         test_node_os()

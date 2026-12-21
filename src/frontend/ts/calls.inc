@@ -528,8 +528,17 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
                    (p->lex.token.kind == ';' || p->lex.token.kind == '}')) {
             value = typed_number_get(p, object, key);
         } else value = get_property(p, object, key, access.line);
-        if (element.taken) release_element(p, element);
-        else if (!borrowed) release_value(p, object);
+        if (element.taken) {
+            uint32_t first = g_cf.node_count;
+            release_element(p, element);
+            p->held.element = element;
+            p->held.wire = value.type == TS_TYPE_ANY ? value.wire : 0;
+            p->held.first = first;
+            p->held.end = g_cf.node_count;
+        } else {
+            p->held.wire = 0;
+            if (!borrowed) release_value(p, object);
+        }
     }
     if (prefix) ts_die(p->lex.token.line, "invalid update target");
     if (result != WIRE_NONE) {
@@ -733,6 +742,22 @@ static TsValue parse_cf_http_call(TsParser *p) {
 }
 #endif
 
+/* The string in a taken element. Any other value is an error. */
+static TsValue lend_string(TsParser *p, TsValue value) {
+    uint32_t slow = label(p), done = label(p);
+    uint16_t text = slot(p, TS_TYPE_STRING);
+    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, value.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
+    branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_STRING), slow);
+    write_slot(p, ts_value(TS_TYPE_STRING, emit(p, OP_MEM_LD, 0, MEM_I64, value.wire, WIRE_NONE,
+                                                (int32_t)offsetof(CfTsAny, as))), text);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    branch(p, OP_LABEL, WIRE_NONE, slow);
+    runtime_call(p, CF_STR_LIT("__cf_ts_any_expect_string"), TS_TYPE_STRING, &value, 1); /* does not return */
+    write_slot(p, ts_value(TS_TYPE_STRING, value.wire), text);
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    return ts_value(TS_TYPE_STRING, read_slot(p, TS_TYPE_STRING, text));
+}
+
 /* For a class method the first ABI argument is the instance. The caller
  * keeps it for a constructor. Only explicit arguments consume expressions. */
 static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, const TsValue *receiver) {
@@ -744,6 +769,7 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
     unsigned fixed = sig.count - rest;
     TsValue args[TS_MAX_PARAMS] = {0};
     bool arg_borrowed[TS_MAX_PARAMS] = {0};
+    TsElement lent = {0};
     unsigned count = 0;
     if (receiver) args[count++] = *receiver;
     if (rest) args[fixed] = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
@@ -759,6 +785,18 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
             TsToken arg_tok = p->lex.token;
             TsValue arg = expression(p, 1);
             uint8_t type = g_cf.param_types[sig.param_offset + count].base;
+            /* Nothing runs between the last argument and a callee that only
+             * compares it: lend it the string inside the array or object. */
+            if (fn && fn->quiet && !fn->async && count < required && type == TS_TYPE_STRING &&
+                p->lex.token.kind == ')' && arg.type == TS_TYPE_ANY && inline_counts(p)) {
+                lent = take_element(p, &arg);
+                if (lent.taken) {
+                    args[count] = lend_string(p, arg);
+                    arg_borrowed[count++] = true;
+                    continue;
+                }
+            }
+            if (type == TS_TYPE_ANY) arg = own_element(p, arg);
             args[count] = count >= required ? materialize(p, arg)
                 : coerce(p, name.line, type == TY_I32 ? TY_F64 : type, arg);
             if (count < required && !p->has_closures && (!fn || !fn->async) &&
@@ -796,7 +834,8 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
     if (fn) result.class_id = fn->result_class;
     bool constructor = receiver && cf_str_eq(fn->name, CF_STR_LIT("constructor"));
     for (unsigned i = constructor ? 1 : 0; i < sig.count; i++)
-        if (!arg_borrowed[i]) release_value(p, args[i]);
+        if (!arg_borrowed[i]) release_counted(p, args[i]);
+    if (lent.taken) release_element(p, lent);
     if (fn && fn->async)
         return runtime_call(p, CF_STR_LIT("__cf_ts_finish_async"), TS_TYPE_ANY, &result, 1);
     if (kind == OP_CORE_CALL) end_throwing_call(p);
