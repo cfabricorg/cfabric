@@ -399,11 +399,19 @@ test-xtensa-enc:
 test-z80-enc:
 	@python3 tests/backends/z80/test_z80_enc.py
 
+test-z80-cpc: $(TARGET)
+	@python3 tests/backends/z80/test_z80_cpc.py
+
 z80-mandelbrot: $(TARGET)
 	@mkdir -p build/z80
 	./$(TARGET) --arch=z80 -o build/z80/mandel_cpm.com examples/mandelbrot_z80.c
 	./$(TARGET) --arch=z80 -o build/z80/mandel_spectrum.sna examples/mandelbrot_spectrum.c
 	./$(TARGET) --arch=z80 -o build/z80/mandel_msx.rom examples/mandelbrot_msx.c
+
+cpc-mandelbrot: $(TARGET)
+	@mkdir -p build/cpc
+	./$(TARGET) --cpc -o build/cpc/mandel_cpc.dsk examples/mandelbrot_cpc.c
+	./$(TARGET) --cpc -o build/cpc/mandel_cpc.sna examples/mandelbrot_cpc.c
 
 gb-mandelbrot: $(TARGET)
 	@mkdir -p build/gb

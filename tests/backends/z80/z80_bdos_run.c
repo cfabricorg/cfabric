@@ -75,7 +75,9 @@ int main(int argc, char **argv) {
     if (argc < 2) return 2;
     int is_sna = (argc >= 3 && strcmp(argv[1], "--sna") == 0);
     int is_msx = (argc >= 3 && strcmp(argv[1], "--msx") == 0);
-    const char *path = (is_sna || is_msx) ? argv[2] : argv[1];
+    int is_cpc = (argc >= 3 && strcmp(argv[1], "--cpc") == 0);
+    int is_cpc_sna = (argc >= 3 && strcmp(argv[1], "--cpc-sna") == 0);
+    const char *path = (is_sna || is_msx || is_cpc || is_cpc_sna) ? argv[2] : argv[1];
     FILE *f = fopen(path, "rb");
     if (!f) return 2;
     if (is_sna) {
@@ -92,6 +94,19 @@ int main(int argc, char **argv) {
         if (n == 0) return 2;
         PC = rd16(0x4002);
         SP = 0xF380;
+    } else if (is_cpc) {
+        size_t n = fread(mem + 0x4000, 1, 65536 - 0x4000, f);
+        fclose(f);
+        if (n == 0) return 2;
+        PC = 0x4000;
+        SP = 0xBFFF;
+    } else if (is_cpc_sna) {
+        uint8_t hdr[0x100];
+        if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
+            fread(mem, 1, 65536, f) != 65536) { fclose(f); return 2; }
+        fclose(f);
+        PC = (uint16_t)(hdr[0x23] | (hdr[0x24] << 8));
+        SP = (uint16_t)(hdr[0x21] | (hdr[0x22] << 8));
     } else {
         size_t n = fread(mem + 0x0100, 1, 65536 - 0x0100, f);
         fclose(f);
@@ -100,7 +115,7 @@ int main(int argc, char **argv) {
         SP = 0xFFFE;
     }
     for (int steps = 0; steps < 500000000; steps++) {
-        if (PC == 0 && !is_sna && !is_msx) break; /* RET to CP/M */
+        if (PC == 0 && !is_sna && !is_msx && !is_cpc && !is_cpc_sna) break; /* RET to CP/M */
         if (PC == 0x0005) {
             if (C == 0) break;
             if (C == 2) putchar(E);
@@ -212,6 +227,10 @@ int main(int argc, char **argv) {
     if (is_msx && argc >= 4) {
         FILE *vf = fopen(argv[3], "wb");
         if (vf) { fwrite(vram, 1, 16384, vf); fclose(vf); }
+    }
+    if ((is_cpc || is_cpc_sna) && argc >= 4) {
+        FILE *vf = fopen(argv[3], "wb");
+        if (vf) { fwrite(mem + 0xC000, 1, 0x4000, vf); fclose(vf); }
     }
     printf("HL=%u\n", (unsigned)HL());
     return 0;
