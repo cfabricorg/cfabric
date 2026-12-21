@@ -14240,7 +14240,14 @@ static void layout_fields(VParser *p, VRecord *record) {
                 if (record->union_default) cf_die(field.line, "V: a union can have only one field default");
                 record->union_default = record->field_count + 1;
             }
-            if (option_type(type)) {
+            if (kind(p) == V_UNSAFE && !c_pointer(type) && !callback_type(type)) {
+                save_field_default(&member, p->lex);
+                v_advance(&p->lex);
+                skip_block(&p->lex);
+            } else if (kind(p) == V_CSTRING && c_pointer(type)) {
+                save_field_default(&member, p->lex);
+                v_advance(&p->lex);
+            } else if (option_type(type)) {
                 if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("none"))) {
                     v_advance(&p->lex);
                 } else {

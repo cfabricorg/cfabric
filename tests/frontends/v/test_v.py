@@ -3071,6 +3071,23 @@ fn main() {{
     assert failed.returncode and "too many parameters with implicit return storage" in failed.stderr, failed
 
 
+def test_unsafe_field_defaults():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Defaults {
+    value int = unsafe { answer() }
+    maybe ?int = unsafe { none }
+    label &char = c'abc'
+}
+fn answer() int { return 42 }
+fn main() {
+    d := Defaults{}
+    assert d.value == 42
+    assert d.maybe == none
+    assert unsafe { *d.label } == 97
+}
+""")
+
+
 def test_optional_interface_method():
     run(CFABRIC, "--lang=v", "-e", """
 interface Runner {
@@ -5481,6 +5498,7 @@ def main():
     test_variadic_functions()
     test_option_pointers()
     test_wide_calls()
+    test_unsafe_field_defaults()
     test_optional_interface_method()
     test_generic_struct_literals()
     test_generic_constraints()
