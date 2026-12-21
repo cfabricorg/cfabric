@@ -7,6 +7,8 @@
  * Entry points:
  *   cfrt_http_app_new()                      -> allocate router handle
  *   cfrt_http_route(app, method, path, fn)   -> register exact or {param} route
+ *   cfrt_http_route_match(pat, req)          -> match exact or {param} route (0/1)
+ *   cfrt_http_query_get(path, key)           -> extract ?key=value (or "")
  *   cfrt_http_dispatch(app, method, path, b) -> match & invoke handler(param_or_body)
  *   cfrt_http_serve(app, port, max_requests) -> HTTP/1.1 keep-alive TCP server */
 
@@ -62,6 +64,43 @@ static int cf_http_match_route(const char *pat, const char *req, char *param_out
     }
     if (*r == '?') return *p == '\0';
     return *p == '\0' && *r == '\0';
+}
+
+static char s_cf_http_qbuf[256];
+
+int64_t cfrt_http_route_match(const char *pat, const char *req) {
+    if (!pat || !req) return 0;
+    return cf_http_match_route(pat, req, (char *)0, 0u) ? 1 : 0;
+}
+
+const char *cfrt_http_query_get(const char *path, const char *key) {
+    s_cf_http_qbuf[0] = '\0';
+    if (!path || !key || !key[0]) return s_cf_http_qbuf;
+    const char *q = path;
+    while (*q && *q != '?') q++;
+    if (*q != '?') return s_cf_http_qbuf;
+    q++;
+    uint64_t klen = cf_http_strlen(key);
+    while (*q) {
+        int match = 1;
+        uint64_t i = 0u;
+        while (i < klen && q[i] && q[i] != '=' && q[i] != '&') {
+            if (q[i] != key[i]) { match = 0; break; }
+            i++;
+        }
+        if (match && i == klen && q[i] == '=') {
+            q += i + 1u;
+            uint64_t o = 0u;
+            while (*q && *q != '&' && o + 1u < sizeof(s_cf_http_qbuf)) {
+                s_cf_http_qbuf[o++] = *q++;
+            }
+            s_cf_http_qbuf[o] = '\0';
+            return s_cf_http_qbuf;
+        }
+        while (*q && *q != '&') q++;
+        if (*q == '&') q++;
+    }
+    return s_cf_http_qbuf;
 }
 
 void *cfrt_http_app_new(void) {
@@ -168,7 +207,17 @@ uint64_t cfrt_http_serve(void *app_ptr, uint64_t port, uint64_t max_requests) {
             while (i < n && req[i] != ' ' && req[i] != '\r' && pi < 511) path[pi++] = req[i++];
             path[pi] = '\0';
 
-            const char *resp = cfrt_http_dispatch(app_ptr, method, path, "");
+            /* Locate optional POST/PUT request body after \r\n\r\n */
+            const char *body = "";
+            for (long long bi = 0; bi + 3 < n; bi++) {
+                if (req[bi] == '\r' && req[bi + 1] == '\n' &&
+                    req[bi + 2] == '\r' && req[bi + 3] == '\n') {
+                    body = req + bi + 4;
+                    break;
+                }
+            }
+
+            const char *resp = cfrt_http_dispatch(app_ptr, method, path, body);
             if (resp) {
                 uint64_t blen = cf_http_strlen(resp);
                 int hlen = snprintf(hdr, sizeof(hdr),
