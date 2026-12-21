@@ -260,6 +260,8 @@ PyModule *py_parse_module(PyProgram *prog, const char *mod_name,
 void py_program_free(PyProgram *prog);
 
 /* Direct IR lowering */
+extern uint32_t g_cf_py_core_groups;
+uint32_t py_scan_core_groups(PyProgram *prog);
 void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns);
 
 /* CLI setters */

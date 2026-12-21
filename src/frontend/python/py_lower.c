@@ -2,6 +2,208 @@
 #include "cfabric_ir.h"
 #include "cf_str.h"
 #include "frontend/diag.h"
+#include "ir/rt_caps.h"
+
+uint32_t g_cf_py_core_groups = 0;
+
+static void py_note_rt_symbol(const char *name) {
+    if (!name || strncmp(name, "cfrt_", 5) != 0) return;
+    if (!strncmp(name, "cfrt_obj_", 9) || !strncmp(name, "cfrt_cell_", 10) ||
+        !strncmp(name, "cfrt_closure_", 13) || !strncmp(name, "cfrt_class_", 11) ||
+        !strncmp(name, "cfrt_dict_", 10))
+        g_cf_py_core_groups |= (1u << CF_RT_GROUP_OBJ);
+    else if (!strncmp(name, "cfrt_vec_", 9))
+        g_cf_py_core_groups |= (1u << CF_RT_GROUP_VEC);
+    else if (!strncmp(name, "cfrt_fiber_", 11))
+        g_cf_py_core_groups |= (1u << CF_RT_GROUP_FIBER);
+    else if (!strncmp(name, "cfrt_exc_", 9))
+        g_cf_py_core_groups |= (1u << CF_RT_GROUP_EXC);
+    else if (!strncmp(name, "cfrt_so_", 8))
+        g_cf_py_core_groups |= (1u << CF_RT_GROUP_STROPS);
+    else if (!strncmp(name, "cfrt_rng_", 9))
+        g_cf_py_core_groups |= (1u << CF_RT_GROUP_RNG);
+    else if (!strncmp(name, "cfrt_sha256_", 12) || !strncmp(name, "cfrt_hex_", 9))
+        g_cf_py_core_groups |= (1u << CF_RT_GROUP_HASH);
+    else if (!strncmp(name, "cfrt_re_", 8))
+        g_cf_py_core_groups |= (1u << CF_RT_GROUP_RE);
+    else if (!strncmp(name, "cfrt_json_", 10))
+        g_cf_py_core_groups |= (1u << CF_RT_GROUP_JSON);
+}
+
+static uint32_t py_scan_expr_groups(const PyExpr *e) {
+    if (!e) return 0;
+    uint32_t g = 0;
+    switch (e->kind) {
+    case PY_EXPR_LIST:
+    case PY_EXPR_INDEX:
+    case PY_EXPR_SLICE:
+        g |= (1u << CF_RT_GROUP_VEC);
+        break;
+    case PY_EXPR_LISTCOMP:
+        g |= (1u << CF_RT_GROUP_VEC) | (1u << CF_RT_GROUP_OBJ);
+        break;
+    case PY_EXPR_DICT:
+    case PY_EXPR_SET:
+        g |= (1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_VEC);
+        break;
+    case PY_EXPR_LAMBDA:
+        g |= (1u << CF_RT_GROUP_OBJ);
+        break;
+    case PY_EXPR_YIELD:
+        g |= (1u << CF_RT_GROUP_FIBER) | (1u << CF_RT_GROUP_OBJ);
+        break;
+    case PY_EXPR_STR:
+        if (e->int_val == 1) g |= (1u << CF_RT_GROUP_STROPS);
+        break;
+    case PY_EXPR_ATTR:
+        if (e->a && e->a->kind == PY_EXPR_IDENT) {
+            if (!strcmp(e->a->name, "math") || !strcmp(e->a->name, "sys") ||
+                !strcmp(e->a->name, "time") || !strcmp(e->a->name, "os") ||
+                !strcmp(e->a->name, "string")) {
+                break;
+            }
+            if (!strcmp(e->a->name, "random")) { g |= (1u << CF_RT_GROUP_RNG); break; }
+            if (!strcmp(e->a->name, "hashlib") || !strcmp(e->a->name, "binascii")) {
+                g |= (1u << CF_RT_GROUP_HASH); break;
+            }
+            if (!strcmp(e->a->name, "re")) { g |= (1u << CF_RT_GROUP_RE); break; }
+            if (!strcmp(e->a->name, "json")) { g |= (1u << CF_RT_GROUP_JSON); break; }
+        }
+        g |= (1u << CF_RT_GROUP_OBJ);
+        break;
+    case PY_EXPR_CALL:
+        if (e->a && e->a->kind == PY_EXPR_IDENT) {
+            const char *n = e->a->name;
+            if (!strcmp(n, "str") || !strcmp(n, "chr") || !strcmp(n, "ord") || !strcmp(n, "repr"))
+                g |= (1u << CF_RT_GROUP_STROPS);
+            else if (!strcmp(n, "len") || !strcmp(n, "list") || !strcmp(n, "sum"))
+                g |= (1u << CF_RT_GROUP_VEC) | (1u << CF_RT_GROUP_STROPS);
+            else if (!strcmp(n, "dict") || !strcmp(n, "set") || !strcmp(n, "isinstance"))
+                g |= (1u << CF_RT_GROUP_OBJ);
+            else if (!strcmp(n, "next"))
+                g |= (1u << CF_RT_GROUP_FIBER) | (1u << CF_RT_GROUP_OBJ);
+            else if (!strcmp(n, "super"))
+                g |= (1u << CF_RT_GROUP_OBJ);
+        } else if (e->a && e->a->kind == PY_EXPR_ATTR) {
+            const char *m = e->a->name;
+            if (m && (!strcmp(m, "append") || !strcmp(m, "pop") || !strcmp(m, "reverse") ||
+                      !strcmp(m, "clear") || !strcmp(m, "extend")))
+                g |= (1u << CF_RT_GROUP_VEC);
+            else if (m && (!strcmp(m, "upper") || !strcmp(m, "lower") || !strcmp(m, "strip") ||
+                           !strcmp(m, "lstrip") || !strcmp(m, "rstrip") || !strcmp(m, "replace") ||
+                           !strcmp(m, "find") || !strcmp(m, "startswith") || !strcmp(m, "endswith") ||
+                           !strcmp(m, "split") || !strcmp(m, "join") || !strcmp(m, "isdigit") ||
+                           !strcmp(m, "isalpha")))
+                g |= (1u << CF_RT_GROUP_STROPS);
+            else if (e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
+                     (!strcmp(e->a->a->name, "math") || !strcmp(e->a->a->name, "sys") ||
+                      !strcmp(e->a->a->name, "time") || !strcmp(e->a->a->name, "os")))
+                ;
+            else
+                g |= (1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_VEC) | (1u << CF_RT_GROUP_STROPS);
+        }
+        break;
+    case PY_EXPR_CMP:
+        if (e->op == PY_TOK_KW_IN)
+            g |= (1u << CF_RT_GROUP_VEC) | (1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_STROPS);
+        break;
+    case PY_EXPR_BIN:
+        if (e->op == PY_TOK_PLUS || e->op == PY_TOK_STAR) {
+            if ((e->a && e->a->kind == PY_EXPR_STR) || (e->b && e->b->kind == PY_EXPR_STR))
+                g |= (1u << CF_RT_GROUP_STROPS);
+        }
+        break;
+    default:
+        break;
+    }
+    g |= py_scan_expr_groups(e->a);
+    g |= py_scan_expr_groups(e->b);
+    g |= py_scan_expr_groups(e->c);
+    if (e->args) {
+        for (size_t i = 0; i < e->arg_count; i++)
+            g |= py_scan_expr_groups(e->args[i]);
+    }
+    return g;
+}
+
+static uint32_t py_scan_stmts_groups(PyStmt **stmts, size_t count, int fn_depth) {
+    if (!stmts) return 0;
+    uint32_t g = 0;
+    for (size_t i = 0; i < count; i++) {
+        const PyStmt *s = stmts[i];
+        if (!s) continue;
+        switch (s->kind) {
+        case PY_STMT_RAISE:
+        case PY_STMT_TRY:
+            g |= (1u << CF_RT_GROUP_EXC);
+            break;
+        case PY_STMT_CLASS:
+            g |= (1u << CF_RT_GROUP_OBJ);
+            break;
+        case PY_STMT_DEF:
+            if (fn_depth > 0) g |= (1u << CF_RT_GROUP_OBJ);
+            if (s->is_generator) g |= (1u << CF_RT_GROUP_FIBER) | (1u << CF_RT_GROUP_OBJ);
+            for (size_t d = 0; d < s->param_count; d++)
+                if (s->defaults && s->defaults[d]) g |= py_scan_expr_groups(s->defaults[d]);
+            break;
+        case PY_STMT_YIELD:
+            g |= (1u << CF_RT_GROUP_FIBER) | (1u << CF_RT_GROUP_OBJ);
+            break;
+        case PY_STMT_INDEX_ASSIGN:
+            g |= (1u << CF_RT_GROUP_VEC) | (1u << CF_RT_GROUP_OBJ);
+            break;
+        case PY_STMT_ATTR_ASSIGN:
+        case PY_STMT_WITH:
+            g |= (1u << CF_RT_GROUP_OBJ);
+            break;
+        case PY_STMT_FOR_ITER:
+            g |= (1u << CF_RT_GROUP_VEC) | (1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_FIBER);
+            break;
+        case PY_STMT_IMPORT:
+        case PY_STMT_FROM_IMPORT:
+            if (s->name) {
+                if (!strcmp(s->name, "random")) g |= (1u << CF_RT_GROUP_RNG);
+                else if (!strcmp(s->name, "hashlib") || !strcmp(s->name, "binascii"))
+                    g |= (1u << CF_RT_GROUP_HASH);
+                else if (!strcmp(s->name, "re")) g |= (1u << CF_RT_GROUP_RE);
+                else if (!strcmp(s->name, "json")) g |= (1u << CF_RT_GROUP_JSON);
+            }
+            for (size_t ii = 0; ii < s->import_count; ii++) {
+                const char *in = s->imports[ii].name;
+                if (!in) continue;
+                if (!strcmp(in, "random")) g |= (1u << CF_RT_GROUP_RNG);
+                else if (!strcmp(in, "hashlib") || !strcmp(in, "binascii"))
+                    g |= (1u << CF_RT_GROUP_HASH);
+                else if (!strcmp(in, "re")) g |= (1u << CF_RT_GROUP_RE);
+                else if (!strcmp(in, "json")) g |= (1u << CF_RT_GROUP_JSON);
+            }
+            break;
+        default:
+            break;
+        }
+        g |= py_scan_expr_groups(s->expr);
+        g |= py_scan_expr_groups(s->expr2);
+        g |= py_scan_expr_groups(s->expr3);
+        if (s->branches) {
+            for (size_t bi = 0; bi < s->branch_count; bi++) {
+                g |= py_scan_expr_groups(s->branches[bi].cond);
+                g |= py_scan_stmts_groups(s->branches[bi].body, s->branches[bi].body_count, fn_depth);
+            }
+        }
+        int next_depth = (s->kind == PY_STMT_DEF) ? fn_depth + 1 : fn_depth;
+        if (s->else_body)
+            g |= py_scan_stmts_groups(s->else_body, s->else_count, next_depth);
+    }
+    return g;
+}
+
+uint32_t py_scan_core_groups(PyProgram *prog) {
+    uint32_t g = 0;
+    for (size_t mi = 0; mi < prog->mod_count; mi++) {
+        g |= py_scan_stmts_groups(prog->mods[mi]->stmts, prog->mods[mi]->stmt_count, 0);
+    }
+    return g;
+}
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,6 +303,7 @@ typedef struct {
     /* Deferred nested/lambda bodies emitted after current function */
     PyFnEntry *cur_fn;
     /* Portable exception state (global flag, tag, msg ptr) + handler stack */
+    bool uses_exceptions;
     uint32_t exc_flag_off;
     uint32_t exc_tag_off;
     uint32_t exc_msg_off;
@@ -298,6 +501,7 @@ static void store_slot_i64(uint16_t base_ptr, int64_t byte_off, uint16_t val) {
 
 static int ensure_ext(Lower *l, const char *name, uint8_t nparams, bool variadic,
                       CType ret, const CType *params) {
+    py_note_rt_symbol(name);
     for (size_t i = 0; i < l->ext_count; i++) {
         if (!strcmp(l->exts[i].name, name)) return l->exts[i].ext_id;
     }
@@ -696,6 +900,7 @@ static void emit_raise(Lower *l, int64_t tag, uint16_t msg_w) {
 }
 
 static void emit_check_exc(Lower *l) {
+    if (!l->uses_exceptions) return;
     uint16_t flag = load_global_ptr(l->exc_flag_off);
     uint32_t ok_lbl = cf_new_label(0);
     emit_node(OP_BRZ, 0, 0, flag, WIRE_NONE, WIRE_NONE, (int32_t)ok_lbl);
@@ -736,7 +941,31 @@ static uint16_t emit_cmp_op(int op, uint16_t a, uint16_t b) {
     return emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, a, b, WIRE_NONE, 0);
 }
 
-static uint16_t emit_bin_op(int op, uint16_t a, uint16_t b) {
+static int64_t pow2_shift(int64_t val) {
+    if (val <= 0 || (val & (val - 1)) != 0) return -1;
+    int64_t s = 0;
+    while ((val >> s) > 1) s++;
+    return s;
+}
+
+static uint16_t emit_bin_op_rhs(int op, uint16_t a, uint16_t b, const PyExpr *rhs) {
+    if (rhs && rhs->kind == PY_EXPR_INT) {
+        int64_t k = rhs->int_val;
+        int64_t sh = pow2_shift(k);
+        if (sh >= 0) {
+            if (op == PY_TOK_PERCENT) {
+                /* Two's complement floor-mod: x % 2^k == x & (2^k - 1) for all signed ints. */
+                return emit_node(OP_AND, FLAG_PURE, 0, a, emit_i64(k - 1), WIRE_NONE, 0);
+            }
+            if (op == PY_TOK_DBLSLASH && sh > 0) {
+                /* Two's complement floor-div: x // 2^k == x >> k (ASR) for all signed ints. */
+                return emit_node(OP_ASR, FLAG_PURE, 0, a, emit_i64(sh), WIRE_NONE, 0);
+            }
+            if (op == PY_TOK_STAR && sh > 0) {
+                return emit_node(OP_SHL, FLAG_PURE, 0, a, emit_i64(sh), WIRE_NONE, 0);
+            }
+        }
+    }
     switch (op) {
     case PY_TOK_PLUS:     return emit_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
     case PY_TOK_MINUS:    return emit_node(OP_SUB, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
@@ -751,6 +980,44 @@ static uint16_t emit_bin_op(int op, uint16_t a, uint16_t b) {
     case PY_TOK_RSHIFT:   return emit_node(OP_ASR, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
     default:              return emit_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
     }
+}
+
+static void emit_cond_branch(Lower *l, const PyExpr *cond,
+                             uint32_t true_lbl, uint32_t false_lbl,
+                             bool fallthrough_is_true) {
+    if (cond->kind == PY_EXPR_BOOLOP && cond->op == PY_TOK_KW_AND) {
+        if (fallthrough_is_true) {
+            emit_cond_branch(l, cond->a, 0, false_lbl, true);
+            emit_cond_branch(l, cond->b, true_lbl, false_lbl, true);
+        } else {
+            uint32_t skip_lbl = cf_new_label(0);
+            emit_cond_branch(l, cond->a, 0, skip_lbl, true);
+            emit_cond_branch(l, cond->b, true_lbl, false_lbl, false);
+            emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)skip_lbl);
+        }
+        return;
+    }
+    if (cond->kind == PY_EXPR_BOOLOP && cond->op == PY_TOK_KW_OR) {
+        if (!fallthrough_is_true) {
+            emit_cond_branch(l, cond->a, true_lbl, 0, false);
+            emit_cond_branch(l, cond->b, true_lbl, false_lbl, false);
+        } else {
+            uint32_t ok_lbl = cf_new_label(0);
+            emit_cond_branch(l, cond->a, ok_lbl, 0, false);
+            emit_cond_branch(l, cond->b, true_lbl, false_lbl, true);
+            emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)ok_lbl);
+        }
+        return;
+    }
+    if (cond->kind == PY_EXPR_UNARY && cond->op == PY_TOK_KW_NOT && cond->a) {
+        emit_cond_branch(l, cond->a, false_lbl, true_lbl, !fallthrough_is_true);
+        return;
+    }
+    uint16_t w = lower_bool_expr(l, cond);
+    if (fallthrough_is_true)
+        emit_node(OP_BRZ, 0, 0, w, WIRE_NONE, WIRE_NONE, (int32_t)false_lbl);
+    else
+        emit_node(OP_BRNZ, 0, 0, w, WIRE_NONE, WIRE_NONE, (int32_t)true_lbl);
 }
 
 static PyVal lower_print_call(Lower *l, const PyExpr *call) {
@@ -1191,6 +1458,20 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         if (e->op == PY_TOK_SLASH || a.kind == PYV_FLOAT || b.kind == PYV_FLOAT) {
             uint16_t fa = ensure_f64(a);
             uint16_t fb = ensure_f64(b);
+            if (e->op == PY_TOK_STAR) {
+                if (e->a->kind == PY_EXPR_FLOAT && e->a->float_val == 2.0)
+                    return (PyVal){emit_node(OP_FADD, FLAG_PURE | FLAG_FLOAT, 0, fb, fb, WIRE_NONE, 0), PYV_FLOAT};
+                if (e->b->kind == PY_EXPR_FLOAT && e->b->float_val == 2.0)
+                    return (PyVal){emit_node(OP_FADD, FLAG_PURE | FLAG_FLOAT, 0, fa, fa, WIRE_NONE, 0), PYV_FLOAT};
+                if (e->a->kind == PY_EXPR_FLOAT && e->a->float_val == 1.0)
+                    return (PyVal){fb, PYV_FLOAT};
+                if (e->b->kind == PY_EXPR_FLOAT && e->b->float_val == 1.0)
+                    return (PyVal){fa, PYV_FLOAT};
+            }
+            if ((e->op == PY_TOK_SLASH || e->op == PY_TOK_DBLSLASH) &&
+                e->b->kind == PY_EXPR_FLOAT && e->b->float_val == 2.0) {
+                return (PyVal){emit_node(OP_FMUL, FLAG_PURE | FLAG_FLOAT, 0, fa, emit_f64(0.5), WIRE_NONE, 0), PYV_FLOAT};
+            }
             uint8_t fop = OP_FADD;
             switch (e->op) {
             case PY_TOK_PLUS:  fop = OP_FADD; break;
@@ -1204,7 +1485,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             }
             return (PyVal){emit_node(fop, FLAG_PURE | FLAG_FLOAT, 0, fa, fb, WIRE_NONE, 0), PYV_FLOAT};
         }
-        return (PyVal){emit_bin_op(e->op, a.wire, b.wire), PYV_INT};
+        return (PyVal){emit_bin_op_rhs(e->op, a.wire, b.wire, e->b), PYV_INT};
     }
     case PY_EXPR_CMP: {
         if (e->a->kind == PY_EXPR_IDENT && !strcmp(e->a->name, "__name__") &&
@@ -1801,7 +2082,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
             cf_micro_diag_error_at(s->line, s->col, "python: undefined variable '%s'", s->name);
         uint16_t cur = read_local_val(l, loc);
         PyVal rhs = lower_expr(l, s->expr);
-        uint16_t res = emit_bin_op(aug_to_bin(s->op), cur, rhs.wire);
+        uint16_t res = emit_bin_op_rhs(aug_to_bin(s->op), cur, rhs.wire, s->expr);
         write_local_val(l, loc, res);
         return;
     }
@@ -1917,8 +2198,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         uint32_t end_lbl = cf_new_label(0);
         for (size_t i = 0; i < s->branch_count; i++) {
             uint32_t next_lbl = cf_new_label(0);
-            uint16_t cond = lower_bool_expr(l, s->branches[i].cond);
-            emit_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)next_lbl);
+            emit_cond_branch(l, s->branches[i].cond, 0, next_lbl, true);
             lower_stmts(l, s->branches[i].body, s->branches[i].body_count);
             emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_lbl);
             emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next_lbl);
@@ -1932,8 +2212,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         uint32_t head = cf_new_label(0);
         uint32_t end = cf_new_label(0);
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
-        uint16_t cond = lower_bool_expr(l, s->expr);
-        emit_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)end);
+        emit_cond_branch(l, s->expr, 0, end, true);
         l->loops[l->loop_depth++] = (PyLoopCtx){.break_label = end, .cont_label = head};
         lower_stmts(l, s->else_body, s->else_count);
         l->loop_depth--;
@@ -2049,9 +2328,14 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
     memset(&l, 0, sizeof(l));
     l.prog = prog;
     l.cur_class_idx = -1;
-    l.exc_flag_off = reserve_global_ptr("__cf_py_exc_flag");
-    l.exc_tag_off = reserve_global_ptr("__cf_py_exc_tag");
-    l.exc_msg_off = reserve_global_ptr("__cf_py_exc_msg");
+    uint32_t scan_groups = py_scan_core_groups(prog);
+    g_cf_py_core_groups = scan_groups;
+    l.uses_exceptions = (scan_groups & (1u << CF_RT_GROUP_EXC)) != 0;
+    if (l.uses_exceptions) {
+        l.exc_flag_off = reserve_global_ptr("__cf_py_exc_flag");
+        l.exc_tag_off = reserve_global_ptr("__cf_py_exc_tag");
+        l.exc_msg_off = reserve_global_ptr("__cf_py_exc_msg");
+    }
 
     /* Pass 1: register top-level defs and classes across all loaded modules */
     for (size_t mi = 0; mi < prog->mod_count; mi++) {

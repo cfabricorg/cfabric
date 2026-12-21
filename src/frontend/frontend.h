@@ -103,6 +103,7 @@ void rust_set_test_mode(int enabled);
 void python_compile_pipeline(const char *source, const char *path);
 void python_set_pkg_graph_path(const char *path);
 void python_set_test_mode(int enabled);
+void python_set_jit_mode(int enabled);
 #endif
 #if CF_FRONTEND_HOLYC
 void holyc_compile_pipeline(const char *source, const char *path);

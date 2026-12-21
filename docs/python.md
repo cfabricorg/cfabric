@@ -88,12 +88,27 @@ Standalone examples (`raytracer.py`, `rule110.py`, `sudoku.py`, `sudoku_dlx.py`,
 ## Performance Matrix vs CPython & Numba
 
 Benchmark suite: [`bench/python/run.py`](../bench/python/run.py) (results in [`bench/python/results.txt`](../bench/python/results.txt)).
-Measured on Apple Silicon against `/opt/homebrew/bin/python3` (`numba 0.68.1`):
+Measured on Apple Silicon (ARM64) against `/opt/homebrew/bin/python3` (`numba 0.68.1`) using in-process `./cfabric --stats` timings (`exec=` and `compile=`):
 
-- **CFabric `-o` vs CPython 3**: **11.2× faster geometric mean** (up to **20.6×** on `sqrt_sum`, **19.9×** on `pi_leibniz`, **12.3×** on `harmonic`)
-- **CFabric compile (`-o`)**: **50.7 ms geometric mean** (**2.6× faster** than Numba `@njit` cold compile+1st call at 133.8 ms)
+- **CFabric `exec=` vs CPython 3**: **43.2× faster geometric mean** (up to **59×** on `pi_leibniz`, **58×** on `collatz`, **53×** on `sqrt_sum`, **67×** on `sieve_count`)
+- **CFabric JIT compile (`--stats`)**: **0.191 ms geometric mean** (**719× faster** than Numba `@njit` cold compile+1st call at `137.23 ms`; up to **1,428×** on `collatz`)
+- **CFabric `exec=` vs Numba warm** (non-trivial loops):
+  - **`gcd_sum`**: `17.02 ms` vs `23.90 ms` (**1.40× faster**)
+  - **`collatz`**: `5.13 ms` vs `5.23 ms` (**1.02× faster**, down from `15.12 ms` after `% 2`/`// 2` strength reduction)
+  - **`sqrt_sum`**: `4.85 ms` vs `4.94 ms` (**1.02× faster**)
+  - **`pi_leibniz`**: `4.86 ms` vs `4.89 ms` (**1.01× faster**)
+  - **`harmonic`**: `4.93 ms` vs `4.92 ms` (**1.00× tie**)
+  - **`sieve_count`**: `0.683 ms` vs `0.593 ms` (**0.87×**)
+  - **`mandelbrot`**: `1.79 ms` vs `1.52 ms` (**0.84×**, down from `2.01 ms` after direct short-circuit branching & `2.0*x`→`x+x`)
+  - **`sin_sum`**: `6.63 ms` vs `5.07 ms` (**0.77×**)
+  - *(Note: `sum_sq` is folded to O(1) `0.000 ms` by Numba/LLVM.)*
 - **Standalone binary size**: **33 KB**
-- **`gcd_sum`**: CFabric `-o` (`21.83 ms`) **beats Numba warm (`23.12 ms`, 1.06×)**
+
+### ARM64 & Direct-IR Optimizations Applied
+1. **Strength reduction** in `src/frontend/python/py_lower.c`: exact two's-complement `x % 2^k` → `OP_AND(x, 2^k-1)`, `x // 2^k` → `OP_ASR(x, k)`, `x * 2^k` → `OP_SHL(x, k)`, plus float `2.0 * x` → `OP_FADD(x, x)` and `x / 2.0` → `OP_FMUL(x, 0.5)`.
+2. **Zero-cost exceptions**: skips `__cf_py_exc_*` globals and `emit_check_exc()` when no `raise`/`try` exists in the program.
+3. **On-demand CORE runtime groups**: `py_scan_core_groups()` prepares and links only the `CF_RT_GROUP_*` groups actually used (drops numeric compile time from `5.8 ms` → `~0.19 ms`).
+4. **Direct short-circuit branching**: `emit_cond_branch()` eliminates temporary flop slots and redundant `cmp; cset; cmp; b` sequences on `and`/`or`/`not` inside `if`/`while`.
 
 ## Verification
 

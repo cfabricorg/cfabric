@@ -1563,12 +1563,9 @@ static int internal_host_link_objects(int kind, void *const *objects, int count,
 static char *core_runtime_text(const char *input, const char *source_text, CfLanguage lang) {
     if (lang == CF_LANG_TS) return cf_rt_core_group_text(CF_RT_GROUP_TS);
     if (lang == CF_LANG_PYTHON) {
-        uint32_t groups = (1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_FIBER) |
-                          (1u << CF_RT_GROUP_EXC) | (1u << CF_RT_GROUP_VEC) |
-                          (1u << CF_RT_GROUP_STROPS) | (1u << CF_RT_GROUP_RNG) |
-                          (1u << CF_RT_GROUP_HASH) | (1u << CF_RT_GROUP_RE) |
-                          (1u << CF_RT_GROUP_JSON);
-        return cf_rt_core_groups_text(groups);
+        extern uint32_t g_cf_py_core_groups;
+        if (!g_cf_py_core_groups) return NULL;
+        return cf_rt_core_groups_text(g_cf_py_core_groups);
     }
     if (lang == CF_LANG_WRENNATIVE) {
         extern uint32_t g_cf_wren_core_groups;
@@ -1652,12 +1649,9 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
     if (lang == CF_LANG_TS) {
         unit = cf_rt_core_group_text(CF_RT_GROUP_TS);
     } else if (lang == CF_LANG_PYTHON) {
-        uint32_t groups = (1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_FIBER) |
-                          (1u << CF_RT_GROUP_EXC) | (1u << CF_RT_GROUP_VEC) |
-                          (1u << CF_RT_GROUP_STROPS) | (1u << CF_RT_GROUP_RNG) |
-                          (1u << CF_RT_GROUP_HASH) | (1u << CF_RT_GROUP_RE) |
-                          (1u << CF_RT_GROUP_JSON);
-        unit = cf_rt_core_groups_text(groups);
+        extern uint32_t g_cf_py_core_groups;
+        if (!g_cf_py_core_groups) return 0;
+        unit = cf_rt_core_groups_text(g_cf_py_core_groups);
     } else if (lang == CF_LANG_WRENNATIVE) {
         extern uint32_t g_cf_wren_core_groups;
         uint32_t groups = g_cf_wren_core_groups ? g_cf_wren_core_groups
@@ -3819,13 +3813,7 @@ int main(int argc, char **argv) {
         rust_set_test_mode(g_rust_test_mode);
 #endif
 #if CF_FRONTEND_PYTHON
-        if (py_jit)
-            cf_rt_core_prepare_groups((1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_FIBER) |
-                                      (1u << CF_RT_GROUP_EXC) | (1u << CF_RT_GROUP_VEC) |
-                                      (1u << CF_RT_GROUP_STROPS) | (1u << CF_RT_GROUP_RNG) |
-                                      (1u << CF_RT_GROUP_HASH) | (1u << CF_RT_GROUP_RE) |
-                                      (1u << CF_RT_GROUP_JSON),
-                                      "<python core runtime>");
+        python_set_jit_mode(py_jit ? 1 : 0);
         python_set_pkg_graph_path(g_py_pkg_graph);
         python_set_test_mode(g_py_test_mode);
 #endif
