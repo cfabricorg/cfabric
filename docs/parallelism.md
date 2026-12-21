@@ -78,14 +78,13 @@ such subtlety.
 CFabric targets (a 2.7 ms raytracer pays ~2 % overhead). No thread pool is
 required for v1.
 
-The C frontend estimates work before dispatch. A nested loop keeps the
-runtime minimum of 32 trips for two workers. For flat loops, count body
-tokens and add 128 per apparent call. Weights up to 48, up to 128 and above
-128 use respective thresholds of 262,144, 65,536 and 8,192 trips. Smaller
-known loops stay serial. Dynamic bounds scale the runtime work estimate,
-leaving actual iteration bounds unchanged. For dynamic non-unit steps the
-estimate rounds the step down to a power of two. These heuristics reflect
-measurements on one host and can misprice a short inner loop or costly call.
+The C frontend estimates work in units of 16 per worker. Flat loops use
+thresholds of 262,144, 65,536 or 8,192 iterations for two workers according
+to body size and calls. Literal inner bounds reduce these thresholds in
+powers of two, down to 32 outer trips. Unknown inner bounds keep the full
+worker budget. The heuristic can misprice early exits and sibling loops.
+Known small loops stay serial. Dynamic loops scale the dispatch estimate
+independently of the real induction step.
 
 ### 2.3 Scaling
 
@@ -140,11 +139,12 @@ next to it.
 
 The C frontend filters candidates while parsing a counted loop, then checks
 the outlined body in the netlist before optimization. The counter must be
-local to the loop. When a candidate fails or requires a runtime alias check,
-lowering runs again to remove rejected sites and insert the checks in the
-caller. The compiler verifies each guarded window again on replay. If a
-proof fails on replay, a final pass keeps all sites serial to preserve source
-order. These extra passes can increase compile time.
+local to the loop. The frontend recognizes signed 32-bit inclusive bounds,
+invariant starting values, reversed comparisons and constant steps in
+either direction. A `!=` exit needs a proven reachable endpoint.
+The compiler binds the caller's guard constants and endpoint order after
+checking the worker. Only rejected outlines require another lowering pass.
+If a proof fails on replay, a final pass keeps all sites serial.
 
 **R1 — Disjoint writes.** Private stack slots belong to each worker. For each
 captured array, [affine analysis](../src/ir/affine.h) uses constants,
@@ -156,8 +156,10 @@ at least as large as the entire interval, including the last byte accessed.
 For `img[(y*320+x)*3+k]`, where `0 <= x < 320` and `0 <= k < 3`, row
 `y` touches bytes `960*y` through `960*y+959`. The next row starts at
 `960*y+960`. A recurrence such as `a[i] = a[i-1]+1` spans two elements
-with a stride of one, so it fails. Derived row pointers and unknown bounds
-that prevent a proof stay serial.
+with a stride of one, so it fails. A single entry-block definition can
+supply a row offset or derived base across a nested loop. Signed two-sided
+integer clamps and nonnegative constant masks bound indirect reads.
+Ambiguous writes, floating-point clamps and unproven narrowing stay serial.
 
 **Multiple arrays.** Two inputs can overlap if both are read-only. For each
 pair involving a write, the compiler first looks for evidence of a separate
@@ -166,8 +168,8 @@ of a different live capture. Two names for the same IR value stay serial
 when either is written.
 
 If separation remains unknown on a 64-bit host, the caller compares inclusive
-byte ranges before dispatch. The ranges cover offsets from the base through
-the final possible iteration, including negative strides and access widths.
+byte ranges before dispatch. They include the first and last visited
+indices, negative strides and the width of every access.
 They can cover unused gaps. Address wrap, an empty range or possible overlap
 selects one chunk. That worker uses the original iteration step, and unused
 reduction slots start at zero. Running 32 cyclic chunks on a single thread
@@ -214,7 +216,7 @@ error, and it must never change its results.
 
 Three layers; the third requires no changes at all.
 
-### 4.1 Frontend — `try_synth_parallel_for()` (`src/c_synth.c`)
+### 4.1 Frontend — `try_synth_parallel_for()` (`src/frontend/c/c_synth_par.inc`)
 
 Hooked immediately after the SIMD attempt at `c_synth.c:3818`, where
 `in_s / in_e / body_pos / iv_name / iv_loc / bound / step` are all in hand.
@@ -247,28 +249,21 @@ end:
     ret
 ```
 
-`nchunks` is a compile-time constant (`CF_PAR_CHUNKS`, 32), so `partial[]` is a
-fixed-size stack array and the fold is 32 loads plus 32 combines.
+The dispatcher selects 32 chunks or one for a failed range check.
+Only reductions reserve the 32 partial slots.
 
-### 4.2 Runtime — `cf_run_parallel()` (`src/runtime.c`)
+### 4.2 Runtime
 
-```c
-typedef void (*cf_par_fn)(int64_t chunk, int64_t nchunks, void *ctx);
-void cf_run_parallel(cf_par_fn fn, int nchunks, void *ctx, int64_t trips);
-```
+The [shared dispatcher](../src/ir/parallel_dispatch.inc) is compiled into
+the JIT and embedded in the C helper for native builds. It uses a per-call
+job with a relaxed atomic ticket counter. The caller also runs work.
+The region lock keeps nested or competing calls inline. No pool is retained.
 
-`trips` is the caller's trip-count estimate; it exists only so a 3-iteration loop
-runs the chunks inline (`nt = trips / 16`) instead of paying for a spawn.
-
-- static `pthread_t[64]`, no allocation, no pool;
-- workers pull chunks from a static `_Atomic int` counter, so a slow E-core
-  thread cannot stall the P-cores on a static split;
-- the calling thread participates as a worker (saves one spawn);
-- if already inside a parallel region on this thread (thread-local guard), it
-  runs serially — nested parallel regions degrade instead of deadlocking;
-- exported and **pre-bound** in `cf_resolve_extern()`'s fast table (the same
-  mechanism that binds `printf` and `malloc`), so the JIT'd call needs no
-  `dlsym` and no `-rdynamic`.
+`--explain-parallel` prints one `[dispatch]` line per invocation on stderr.
+`threads` counts the caller and successful launches. `active` counts threads
+that claimed chunks. A single chunk preserves iteration order on overlap,
+address wrap or an empty range. A 32-chunk job may still run inline when
+the thread limit or estimated work is low, or the region lock is busy.
 
 ### 4.3 Backends
 
@@ -286,8 +281,7 @@ runs the chunks inline (`nt = trips / 16`) instead of paying for a spawn.
 
 - Loops are eligible in **any** core, not just `main`: the context block lives
   in the caller's frame, so a region is re-entrant, and a region entered from
-  inside another one degrades to serial via the runtime's thread-local depth
-  guard. Recursive callees are classified co-inductively (assume pure on a back
+  inside another one degrades to serial via the runtime's region lock. Recursive callees are classified co-inductively (assume pure on a back
   edge), so a self-recursive pure function like the raytracer's `shade()` is not
   mistaken for impure.
 - One loop nest level: a loop inside an already-outlined body is not itself
@@ -326,23 +320,23 @@ A parallel loop is a pure optimization, so the test is differential:
 
 ### 7.1 What is implemented
 
-- `src/c_synth.c` — `try_synth_parallel_for()` (eligibility, capture scan,
+- `src/frontend/c/c_synth_par.inc` — `try_synth_parallel_for()` (eligibility, capture scan,
   reduction classification, call-site emission), `synth_parallel_sites()`
   (deferred outlined-core synthesis), hooked into the generic `for` lowering so
   that all existing unroll/SIMD specializations keep priority.
 - `src/runtime.c` — `cf_run_parallel()`, `cf_hw_threads()`,
   `cf_set_par_threads()`; pre-bound in `cf_resolve_extern()`.
-- `src/opt.c` — `cf_opt_validate_parallel()`: proves every `__cf_par_*` core
+- `src/ir/opt.c` — `cf_opt_validate_parallel()`: proves every `__cf_par_*` core
   free of shared stores, impure externs, impure callees, shared-address
   arguments (`OP_ARG` fed by `OP_GLOB_ADDR`/`OP_STR_ADDR`) and port I/O before
   any optimization runs, and aborts with a diagnostic otherwise.
 - `src/main.c` — `--parallel`, `--parallel=N`, `--par-unroll=N` (forces the
   spatial-unroll path on a native target so the transformation is testable by
   differential comparison).
-- `src/c_synth.c` — `try_synth_unroll_for()`: N lanes plus a serial tail loop,
+- `src/frontend/c/c_synth_par.inc` — `try_synth_unroll_for()`: N lanes plus a serial tail loop,
   guarded by `par_body_unrollable()` (no memory subscript, no call, no control
   flow).
-- `src/opt.c` — `cf_opt_validate_unrolled()`: the netlist-level backstop over
+- `src/ir/opt.c` — `cf_opt_validate_unrolled()`: the netlist-level backstop over
   just the unrolled node range (no memory/call/I/O op inside it).
 
 ### 7.2 Verified behaviour
@@ -369,7 +363,7 @@ A parallel loop is a pure optimization, so the test is differential:
 
 - Loops are eligible in **any** core. The context block lives in the caller's
   frame, so a region is re-entrant; a region entered from inside another one
-  degrades to serial via the runtime's thread-local depth guard. Recursive
+  degrades to serial via the runtime's region lock. Recursive
   callees are classified co-inductively (assume pure on a back edge), so a
   self-recursive pure function like the raytracer's `shade()` is not mistaken
   for impure.

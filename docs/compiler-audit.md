@@ -244,14 +244,14 @@ can serialize views that only overlap in unused gaps.
 
 ## Loop canonicalization and array analysis
 
-Reviewed at `3bb9be60` on macOS ARM64. These are proposed decisions for
-generated C programs. The earlier [multi-array results](#multi-array-alias-analysis)
+Reviewed at `3bb9be60` on macOS ARM64. The examples below describe the original
+C frontend. The earlier [multi-array results](#multi-array-alias-analysis)
 remain the performance baseline. The [compiler and runtime register](#additional-decisions)
 tracks scheduling, worker reuse, API controls and reproducibility separately.
 
 ### Evidence that affects priority
 
-**L01 reproduces a compilation failure.** Save this as `capture.c` and compare
+**L01 reproduced a compilation failure.** Save this as `capture.c` and compare
 `./cfabric capture.c` with `./cfabric --explain-parallel capture.c`.
 
 ```c
@@ -266,10 +266,9 @@ int main(void) { return 0; }
 
 Serial compilation succeeded. Parallel compilation exited 1 with
 `undeclared identifier 'u'`. Both `u[i] * scale` and `scale * (u[i])`
-compiled with a runtime alias check. The [declaration scan](../src/frontend/c/c_synth_par.inc#L130)
-treats any identifier as a possible type followed by stars and a name.
-That can misclassify multiplication as a pointer declaration. Verify the
-root cause with a regression test before replacing the scan.
+compiled with a runtime alias check. The [declaration scan](../src/frontend/c/c_synth_par.inc)
+treated any identifier as a possible type followed by stars and a name.
+That misclassified multiplication as a pointer declaration.
 
 **Loop form is only the first filter.** In temporary copies of the benchmark
 sources, the original 2D and 3D fluid kernels reported 9 and 18 unsupported
@@ -279,26 +278,37 @@ L01 under parallel compilation. Replacing the 3D `<= NS3_N` bounds with
 `< 25` preserved output `84966`. All 18 previously unsupported sites then
 reported too little work. Neither experiment establishes a speedup.
 
-### Proposed decisions
+### Loop decisions on 2026-12-21
 
-| ID | Priority | Finding | Proposed decision | Evidence required to close | Status |
-|---|---|---|---|---|---|
-| L01 | High | A valid multiplication can lose a captured pointer. | Resolve declarations using actual types and lexical scope. Decline uncertain outlines before lowering. | Compile and execute all three spellings above, typedefs and shadowed names. Retest modified 2D advection. | Open |
-| L02 | Medium | [Counted loop detection](../src/frontend/c/c_synth_stmt.inc#L674) and specialized paths use overlapping rules. | Share one description of the counter, bounds, step, signedness and exit condition. Keep each transformation's eligibility separate. | Compare recognized loops, generated code and compile time across scalar, SIMD, unrolled and threaded paths. | Open |
-| L03 | Medium | Inclusive bounds miss the threading path. | Represent inclusive endpoints directly or widen arithmetic before computing trip counts. | Test empty and singleton ranges, non-unit steps and extreme bounds without overflowing. Recheck both fluid kernels. | Open |
-| L04 | Medium | Threading requires a known start and positive constant step. | Support invariant starts, descending loops and alternative increments in stages. Require a termination proof for unequal endpoints. | Exercise zero trips, uneven tails, reversed comparisons, mutated bounds and unreachable endpoints. | Open |
-| L05 | Medium | [Affine evaluation](../src/ir/affine.h#L44) relies on scoped facts and a limited expression set. | Propagate derived counters and row offsets through proven definitions. Invalidate facts on writes, escapes and uncertain joins. | Compare direct expressions with temporaries and running offsets. Reject branch-dependent or wrapping updates. | Open |
-| L06 | Medium | Derived pointers can obscure the original array. | Normalize subscripts and pointer arithmetic to a base plus byte offset. Retain width and allocation identity. | Require equivalent results for row pointers, flattened indexing, casts, negative strides and partially overlapping views. | Open |
-| L07 | Medium | [Runtime checks](../src/frontend/c/c_synth_par.inc#L526) include unused gaps and the base address. | Measure false overlap first. Tighten endpoints for nonzero starts before considering strided sets. | Record actual chunk counts for interleaved views, adjacent intervals, one-byte overlaps and address wrap. | Open |
-| L08 | Medium | Bounded data-dependent reads in advection fall outside the affine proof. | Consider conservative read ranges from proven clamps. Preserve source order for in-place solver dependencies. | Compare complete fields against serial results across seeds, boundary cells, aliases and worker counts. Keep Floyd–Warshall as a negative control. | Open |
-| L09 | Medium | [Dispatch cost](../src/frontend/c/c_synth_par.inc#L559) discounts flat loops and treats nested loops uniformly. | Estimate total work across the nest. Evaluate row grouping or flattening only for independent iterations. | Measure 24³ and 64² cases including startup, guard cost and short-loop regressions. Coordinate with R06. | Open |
-| L10 | Medium | [Guard insertion](../src/frontend/c/c_synth.c#L3010) can repeat lowering for the whole unit. | Attribute time to replay before choosing local re-lowering or delayed guard emission. | Compare units with zero, one and many guards, mixed rejections, peak nodes and diagnostics. | Open |
-| L11 | Medium | Runtime interval checks currently require 64-bit pointers. | Keep other widths serial pending a target-specific arithmetic proof and a supported threaded runtime. | Verify native and cross-target behavior, address wrap and safe fallback before enabling another target. | Open |
-| L12 | Low | An outlined loop may execute one chunk. The compiler report cannot identify the runtime path. | Add opt-in counts for guards, overlaps, chunks and workers if the dispatcher test proves insufficient. | Separate eligibility from actual concurrency. Check output stability and overhead with reporting disabled. | Open |
+| ID | Commit | Decision and verification | Limit or revisit condition |
+|---|---|---|---|
+| L01 | `2ad3ea20` | Check type names during capture. All three products compile and modified 2D advection returns 203220. | Decline ambiguous shadowing. |
+| L02 | `35934324` | Share counter, bound, step and mutation checks across C lowering paths. Differential tests cover unrolling and threading. | Keep eligibility specific to each transformation. |
+| L03 | `40802fef` | Widen trip arithmetic for inclusive signed bounds. Check empty, singleton and uneven tails. | Preserve the original endpoint to avoid adding one in the source type. |
+| L04 | `60b19480` | Snapshot starts and accept descending steps and reversed comparisons. An unreachable step-two endpoint stays serial. | Require exact constant reachability for `!=`. |
+| L05 | `3ed0cf1a` | Propagate unique entry definitions through inner loops. The 4096×64 row test returns 4158. | Reject ambiguous joins and loop-carried offsets. |
+| L06 | `6192ce70` | Normalize pointer offsets in bytes. Accept 64-element rows and reject stride 63 for 64 writes. | Decline uncertain narrowing and wrapping offsets. |
+| L07 | `7003134a` | Check actual first and last visits. Adjacent buffers use 32 chunks. One-byte overlap and address wrap use one. | Overlapping intervals still cover holes between strides. |
+| L08 | `2f3d8498` | Bound signed integer clamps and masked reads. Check the clamp operands and reject mismatches. | Floating-point advection and in-place dependencies remain serial. |
+| L09 | `7c650a50`, `bfa66036` | Scale work by inner trips and omit unused reduction storage. Keeping 64² fluid serial cut the intermediate build's 7.57 ms to 5.75 ms. | Recheck thresholds on other CPUs and irregular nests. |
+| L10 | `117de907`, `491409f7` | Bind guards before optimization and reject cheap candidates early. Eight guarded functions took 84.9 µs in IR lowering versus 106.1 µs immediately before L10. | Reported nodes grew from 866 to 914. Failed proofs can still replay lowering. |
+| L11 | `2c6eca21` | Restrict threading to supported native 64-bit targets. RV32, ARM32 and x86 ELF32 objects had no dispatcher import. | Require checked target arithmetic and runtime support before enabling more widths. |
+| L12 | `90983356` | Share the dispatcher and report chunks, launches plus caller, active workers and mode with `--explain-parallel`. Verified JIT and standalone output. | Single-chunk reports group empty ranges, wrap and overlap. |
 
-Start with L01. Review L02 and L03 together once the reproducer passes.
-L05 and L06 provide the facts needed for L07 and L08. L09 and L10 can
-be measured independently. For each accepted or deferred proposal, add its
-date, rationale, tradeoff and verification or revisit condition to the
-[decision log](#decision-log). Keep the original benchmark set separate
-from additional probes so coverage remains comparable.
+### Performance checks on Apple M1 Max
+
+`python3 bench/benchmark_parallel.py --cf-runs 11 --include-alias --json /tmp/alias.json`
+found zero output mismatches. Two of 17 standard kernels outlined loops
+(Mandelbrot 4.43× and raytracer 5.41× versus serial). Both additional alias
+probes outlined loops (adjacent 5.22×, overlapping 1.00×). Separate checks
+compared all six 2D and eight 3D fluid arrays against serial for seeds 0 and 1
+with worker caps of 1, 2, 4 and 8. Both small fluid workloads stayed serial.
+
+Alternating `8e80269b` and `bfa66036` for 13 pairs per kernel with
+`--parallel --stats` and seed 1 reduced the sum of 19 median compile times
+from 16.686 to 16.551 ms. Floyd–Warshall regressed from 495 to 529 µs.
+The median execution ratio across kernels was 1.002 (effectively flat).
+A separate 1024×64 flattened row probe with 36 arithmetic iterations per
+cell improved from 0.572 to 0.287 ms. Its row-pointer variant dropped from
+47.956 to 0.274 ms by avoiding repeated inner dispatches. These synthetic
+cases are excluded from the 19-kernel comparison.
