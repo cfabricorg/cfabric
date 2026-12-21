@@ -4629,13 +4629,14 @@ static void check_field_access(VParser *p, const VRecord *record, const VField *
         cf_die(at, "V: field '%.*s' of '%s' is private", CF_STR_FMT(field->name), record->name);
 }
 
-static void check_reflected_field_access(VParser *p, const VRecord *record, const VField *field,
+static bool check_reflected_field_access(VParser *p, const VRecord *record, const VField *field,
                                          const VField *reflected, int at) {
     if (reflected) {
         int index = field_index(record, field->name);
-        if (index >= 0 && reflected == &record->fields[index]) return;
+        if (index >= 0 && reflected == &record->fields[index]) return true;
     }
     check_field_access(p, record, field, at);
+    return false;
 }
 
 static void lower_sum_field(VParser *p, VValue base, VToken name, uint16_t address, VJoin *join) {
@@ -8740,7 +8741,7 @@ static VValue bounds_fallback(VParser *p, VValue value, uint32_t missing, int at
     return discard ? (VValue){.type = VT_VOID, .wire = WIRE_NONE} : join_value(p, join);
 }
 
-static VField mutable_field(VParser *p, VValue *base, VToken member);
+static VField mutable_field(VParser *p, VValue *base, VToken member, const VField *reflected);
 
 /* Only inline fields belong to an aggregate. Array and map storage is
  * managed by its allocation scope, and pointer fields can be borrowed. */
@@ -8851,7 +8852,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             }
         }
         if (value.reference_result && kind(p) == '=' && p->depth == p->discard_expression_depth) {
-            VField field = mutable_field(p, &value, member);
+            VField field = mutable_field(p, &value, member, reflected);
             v_advance(&p->lex);
             VValue item = coerce(p, field.type, typed_expression(p, 1, field.type), member.line, false);
             if (field.array_binding) {
@@ -10886,6 +10887,7 @@ static void extend_array_binding(VParser *p, VValue binding, VValue item, VValue
 typedef struct {
     VToken member;
     VValue index;
+    const VField *reflected;
     VType type;
     bool temporary_default;
 } VMapPathPart;
@@ -10901,7 +10903,7 @@ static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VTo
         VMapPathPart *part = &parts[count];
         int at = line(p);
         if (take(p, '.')) {
-            part->member = field_selector(p, "an assigned field name", NULL);
+            part->member = field_selector(p, "an assigned field name", &part->reflected);
             VType receiver = option_type(type) ? record_of(type)->fields[0].type : type;
             receiver = method_receiver_type(receiver);
             VField field;
@@ -10950,7 +10952,7 @@ static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VTo
         bool last = i + 1 == count;
         if (part->member.kind) {
             base = narrow_option_member(p, base);
-            field = mutable_field(p, &base, part->member);
+            field = mutable_field(p, &base, part->member, part->reflected);
         } else if (map_type(base.type)) {
             if (!base.writable) cf_die(oper.line, "V: map assignment requires a mutable map");
             if (last && !append) {
@@ -11085,7 +11087,9 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
         if (take(p, '?')) {
             map = unwrap_assignment_target(p, map, at);
         } else if (take(p, '.')) {
-            VField field = mutable_field(p, &map, field_selector(p, "a field name", NULL));
+            const VField *reflected = NULL;
+            VToken member = field_selector(p, "a field name", &reflected);
+            VField field = mutable_field(p, &map, member, reflected);
             map = load_field(p, map, &field);
         } else {
             expect(p, '[', "'[' before array index");
@@ -11263,7 +11267,7 @@ static bool parenthesized_index_update(VParser *p, bool lower) {
     return true;
 }
 
-static VField mutable_field(VParser *p, VValue *base, VToken member) {
+static VField mutable_field(VParser *p, VValue *base, VToken member, const VField *reflected) {
     *base = narrowed_record_storage(p, *base, member.line);
     VType target = accessible_pointer_target(p, base->type, member.line);
     if (record_type(target)) {
@@ -11282,7 +11286,9 @@ static VField mutable_field(VParser *p, VValue *base, VToken member) {
     } else {
         const VRecord *owner = select_field(record, member, &field);
         if (!owner) cf_die(member.line, "V: unknown field '%.*s' of '%s'", CF_STR_FMT(member.text), record->name);
-        check_field_access(p, owner, &field, member.line);
+        /* A reflected write initializes the exact field being visited. The
+         * assignment still requires a mutable receiver and a matching owner. */
+        if (check_reflected_field_access(p, owner, &field, reflected, member.line)) field.mutable = true;
         resolve_interface_field(p, base, &field);
     }
     if (field.shared) {
@@ -11551,7 +11557,7 @@ static void append_array_path(VParser *p, VValue base, int at) {
             return;
         }
         if (!take(p, '.')) cf_die(at, "V: cannot append to borrowed array storage");
-        VField field = mutable_field(p, &base, expect_member_name(p, "an array field name"));
+        VField field = mutable_field(p, &base, expect_member_name(p, "an array field name"), NULL);
         if (option_type(field.type) && take(p, '?')) {
             append_optional_array(p, load_field(p, base, &field), at);
             return;
@@ -11876,7 +11882,8 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
                     continue;
                 }
                 expect(p, '.', "'.' before assigned field");
-                VToken member = field_selector(p, "an assigned field name", NULL);
+                const VField *reflected = NULL;
+                VToken member = field_selector(p, "an assigned field name", &reflected);
                 base = narrow_option_member(p, base);
                 retained_target |= record_type(single_pointer_target(base.type));
                 if (underlying(base.type) == VT_STRING && cf_str_eq(member.text, CF_STR_LIT("str")) && kind(p) == '[') {
@@ -11895,7 +11902,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
                     base = array_method_binding(p, base, "assigning array flags", member.line);
                     storage = (VField){.type = array_flags_type, .offset = V_ARRAY_FLAGS};
                 } else {
-                    storage = mutable_field(p, &base, member);
+                    storage = mutable_field(p, &base, member, reflected);
                 }
             }
             p->lex = after;

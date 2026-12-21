@@ -4622,6 +4622,61 @@ fn main() {
     run(CFABRIC, "--lang=v", "-e", source)
 
 
+def test_v_comptime_field_conditions():
+    source = """
+struct Item { code int }
+struct Row {
+    item Item
+    tags map[string]int
+    opt ?int
+}
+fn init_row[T](mut row T) {
+    $for field in T.fields {
+        $if field.is_struct {
+            assert field.is_struct
+            row.$(field.name) = Item{7}
+        } $else $if field is $map {
+            assert field.is_map
+            row.$(field.name) = {'x': 2}
+        } $else $if field is $option {
+            assert field.is_option
+        } $else { missing() }
+    }
+    $if row.item.code in [$int, string] && row.opt is ?int {
+        assert row.item.code == 7
+    } $else { missing() }
+}
+fn check_ref[T](value T) bool {
+    $if int is T.pointee_type { return true }
+    return false
+}
+fn main() {
+    mut row := Row{}
+    init_row(mut row)
+    assert row.tags['x'] == 2
+    x := 1
+    assert check_ref(&x)
+    assert !check_ref(x)
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+    for declaration, assignment, error in [
+        ("mut x := Item{}", "x.code = 1", "field 'code' is immutable"),
+        ("x := Item{}", "x.$(f.name) = 1", "cannot assign to immutable"),
+        ("mut x := Other{}", "x.$(f.name) = 1", "field 'code' is immutable"),
+    ]:
+        invalid = f"""
+struct Item {{ code int }}
+struct Other {{ code int }}
+fn main() {{
+    {declaration}
+    $for f in Item.fields {{ {assignment} }}
+}}
+"""
+        failed = run(CFABRIC, "--lang=v", "-e", invalid, check=False)
+        assert failed.returncode and error in failed.stderr, failed
+
+
 def test_v_reflected_arguments():
     source = """
 struct Options {
@@ -6342,6 +6397,7 @@ def main():
     test_v_binary_strings_and_defaults()
     test_v_recursive_collections_and_spawn()
     test_v_comptime_values()
+    test_v_comptime_field_conditions()
     test_v_reflected_arguments()
     test_constant_initialization()
     test_program_arguments()

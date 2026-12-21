@@ -112,14 +112,19 @@ static VValue typed_attributes(VParser *p, VMemberAttributes attrs, int at) {
     return array;
 }
 
+static bool comptime_struct_type(VType type);
+
 static int comptime_field_flag(const VField *field, CfStr name) {
     if (cf_str_eq(name, CF_STR_LIT("is_embed"))) return field->embedded;
     if (cf_str_eq(name, CF_STR_LIT("is_pub"))) return field->public;
     if (cf_str_eq(name, CF_STR_LIT("is_mut"))) return field->mutable;
-    if (cf_str_eq(name, CF_STR_LIT("is_array"))) {
-        VType type = option_type(field->type) ? record_of(field->type)->fields[0].type : field->type;
-        return array_type(type);
-    }
+    VType type = option_type(field->type) ? record_of(field->type)->fields[0].type : field->type;
+    if (cf_str_eq(name, CF_STR_LIT("is_array"))) return array_type(type);
+    if (cf_str_eq(name, CF_STR_LIT("is_map"))) return map_type(type);
+    if (cf_str_eq(name, CF_STR_LIT("is_chan"))) return channel_type(type);
+    if (cf_str_eq(name, CF_STR_LIT("is_enum"))) return enum_type(type);
+    if (cf_str_eq(name, CF_STR_LIT("is_struct"))) return comptime_struct_type(type);
+    if (cf_str_eq(name, CF_STR_LIT("is_alias"))) return alias_type(type) && enum_identity(type) != type;
     if (cf_str_eq(name, CF_STR_LIT("is_option"))) return option_type(field->type);
     if (cf_str_eq(name, CF_STR_LIT("is_shared"))) return field->shared;
     return -1;
@@ -171,6 +176,8 @@ static VValue comptime_field_value(VParser *p, VToken name) {
         return type_name_value(p, field->type, member.line);
     if (cf_str_eq(member.text, CF_STR_LIT("name")))
         return literal(p, v_store_string_text(field->name, member.line));
+    if (cf_str_eq(member.text, CF_STR_LIT("indirections")))
+        return constant(p, VT_BYTE, pointer_depth(field->type));
     int flag = comptime_field_flag(field, member.text);
     if (flag >= 0) return constant(p, VT_BOOL, flag);
     cf_die(member.line, "V: unsupported compile-time field property '%.*s'", CF_STR_FMT(member.text));
@@ -430,18 +437,30 @@ static bool comptime_type_condition(VParser *p, VToken subject) {
         if (!cf_str_eq(member.text, CF_STR_LIT("return_type")))
             cf_die(member.line, "V: unsupported compile-time method property '%.*s'", CF_STR_FMT(member.text));
         type = binding->method->result;
-    } else if (field) {
-        expect(p, '.', "'.' before compile-time field property");
+    } else if (field && take(p, '.')) {
         VToken member = expect(p, V_NAME, "a compile-time field property");
         int flag = comptime_field_flag(field, member.text);
         if (flag >= 0)
             return comptime_scalar_condition(p, (VStaticValue){.type = VT_BOOL, .value.integer = flag});
+        if (cf_str_eq(member.text, CF_STR_LIT("indirections")))
+            return comptime_integer_comparison(p, (VStaticValue){.type = VT_INT, .value.integer = pointer_depth(field->type)});
         type = comptime_type_property(field->type, member);
     } else {
-        type = comptime_subject_type(p, subject);
+        type = field ? field->type : comptime_subject_type(p, subject);
     }
+    bool instance = !binding && p->core && find_local(p, subject.text) >= 0;
     while (take(p, '.')) {
         VToken member = expect(p, V_NAME, "a compile-time type property");
+        VType receiver = method_receiver_type(type);
+        VField selected;
+        const VRecord *owner = instance && record_type(receiver)
+            ? select_field(record_of(receiver), member, &selected) : NULL;
+        if (owner) {
+            check_field_access(p, owner, &selected, member.line);
+            type = selected.type;
+            continue;
+        }
+        instance = false;
         if (cf_str_eq(member.text, CF_STR_LIT("indirections")))
             return comptime_integer_comparison(p, (VStaticValue){.type = VT_INT, .value.integer = pointer_depth(type)});
         type = comptime_type_property(type, member);
@@ -451,8 +470,17 @@ static bool comptime_type_condition(VParser *p, VToken subject) {
         v_advance(&p->lex);
         expect(p, '[', "'[' before compile-time type list");
         do {
-            VType expected = parse_type(p);
-            match |= comptime_base_type(type) == comptime_base_type(expected);
+            VToken item = token(p);
+            if (item.kind == '$' || item.kind == V_CT_STRUCT) {
+                v_advance(&p->lex);
+                match |= comptime_type_group(type, item);
+            } else if (cf_str_eq(item.text, CF_STR_LIT("map")) && peek(p) != '[') {
+                v_advance(&p->lex);
+                match |= map_type(type);
+            } else {
+                VType expected = parse_type(p);
+                match |= comptime_base_type(type) == comptime_base_type(expected);
+            }
         } while (take(p, ',') && kind(p) != ']');
         expect(p, ']', "']' after compile-time type list");
         return match != negate;
@@ -465,9 +493,12 @@ static bool comptime_type_condition(VParser *p, VToken subject) {
         v_advance(&p->lex);
         matches = comptime_type_group(type, target);
     } else {
-        VType expected = comptime_base_type(parse_type(p));
-        matches = comptime_base_type(type) == expected ||
-                  (interface_type(expected) && comptime_implements(p, type, expected));
+        VType expected = parse_type(p);
+        while (take(p, '.'))
+            expected = comptime_type_property(expected, expect(p, V_NAME, "a compile-time type property"));
+        expected = comptime_base_type(expected);
+        matches = expected && (comptime_base_type(type) == expected ||
+                  (interface_type(expected) && comptime_implements(p, type, expected)));
     }
     return matches != negate;
 }
