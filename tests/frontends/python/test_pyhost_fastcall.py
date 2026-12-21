@@ -40,6 +40,28 @@ def sum4(a, b, c, d):
         s = s + b + c + d
     return s
 
+def is_prime_cg(n):
+    if n < 2:
+        return 0
+    if n == 2:
+        return 1
+    if n % 2 == 0:
+        return 0
+    d = 3
+    while d * d <= n:
+        if n % d == 0:
+            return 0
+        d += 2
+    return 1
+
+def prime_count_cg(limit):
+    cnt = 0
+    n = 2
+    while n <= limit:
+        cnt += is_prime_cg(n)
+        n += 1
+    return cnt
+
 def cfabric_run():
     global lerp, dist2, scale_int_flt
 
@@ -79,6 +101,10 @@ def cfabric_run():
     assert abs(dist2(3.0, 4.0) - 5.0) < 1e-12
     assert abs(scale_int_flt(5, 2.5) - 12.5) < 1e-12
     assert abs(scale_int_flt(5, 3) - 15.0) < 1e-12
+
+    # Pure same-module call-graph compilation (prime_count_cg -> is_prime_cg)
+    assert _cfn.is_native(prime_count_cg), "prime_count_cg should compile via call-graph JIT"
+    assert prime_count_cg(1000) == 168
 
     print("PASS pyhost_fastcall")
 """
