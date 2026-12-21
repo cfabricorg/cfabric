@@ -11762,17 +11762,24 @@ static VValue transfer_returned_array(VParser *p, VValue value) {
     return copy_array_value(p, value, read_slot(p, VT_POINTER, p->array_owner_slot), V_RECORD_RETURN);
 }
 
+static VValue result_expression_value(VParser *p, VValue value, int at) {
+    VType type = p->result_type;
+    VType payload_type = result_payload_type(type);
+    if (value.type != type && underlying(value.type) != VT_ERROR &&
+        underlying(value.type) != underlying(payload_type)) {
+        VValue error = pack_record_error(p, value, at);
+        if (error.type) value = error;
+    }
+    return value;
+}
+
 static void return_result(VParser *p, VValue value, int at) {
     if (p->in_defer) cf_die(at, "V: return is illegal inside defer");
     if (p->noreturn) cf_die(at, "V: @[noreturn] functions cannot return");
     VType type = p->result_type;
     VType payload_type = result_payload_type(type);
     VValue destination = read_slot(p, type, 0);
-    if (value.type != type && underlying(value.type) != VT_ERROR &&
-        underlying(value.type) != underlying(payload_type)) {
-        VValue error = pack_record_error(p, value, at);
-        if (error.type) value = error;
-    }
+    value = result_expression_value(p, value, at);
     if (underlying(value.type) == VT_ERROR && underlying(payload_type) != VT_ERROR) {
         store_field(p, destination, &result_error_field, value);
     } else if (result_type(value.type)) {
@@ -12015,6 +12022,8 @@ static bool block(VParser *p, VJoin *join) {
             if (kind(p) != '}' && value.type != VT_VOID && !call_statement)
                 cf_die(at, "V: branch value must be the final expression");
             if (kind(p) == '}' && value.type != VT_VOID) {
+                if (join->returns_result && result_type(p->result_type))
+                    value = result_expression_value(p, value, at);
                 if (join->returns_result && underlying(value.type) == VT_ERROR) {
                     return_result(p, value, at);
                     terminates = true;
