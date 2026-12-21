@@ -640,7 +640,39 @@ static bool positive_integer_constant(TsValue value, int64_t *out) {
     return *out > 0;
 }
 
+static bool plain_number(TsValue value) {
+    return value.type == TY_F64 || value.type == TS_TYPE_INT;
+}
+
+/* A number and a boxed value under - * /, or a sum stored in a number: the
+ * result is a number or an error, so it needs no box of its own. */
+static TsValue number_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) {
+    bool boxed_left = lhs.type == TS_TYPE_ANY;
+    TsValue number = coerce(p, token.line, TY_F64, boxed_left ? rhs : lhs), box = boxed_left ? lhs : rhs;
+    uint32_t slow = label(p), done = label(p);
+    uint16_t out = slot(p, TY_F64);
+    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, box.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
+    branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_NUMBER), slow);
+    uint16_t other = emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_F64, box.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, as));
+    uint8_t kind = token.kind == '+' ? OP_FADD : token.kind == '-' ? OP_FSUB : token.kind == '*' ? OP_FMUL : OP_FDIV;
+    write_slot(p, ts_value(TY_F64, op(p, kind, FLAG_FLOAT, boxed_left ? other : number.wire,
+                                      boxed_left ? number.wire : other)), out);
+    release_value(p, box);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    branch(p, OP_LABEL, WIRE_NONE, slow);
+    lhs = boxed_left ? box : number;
+    rhs = boxed_left ? number : box;
+    TsValue result = token.kind == '+' ? dynamic_binary(p, token, lhs, rhs)
+                                       : numeric_op(p, token.line, token.kind, lhs, rhs);
+    write_slot(p, coerce(p, token.line, TY_F64, result), out);
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    return ts_value(TY_F64, read_slot(p, TY_F64, out));
+}
+
 static TsValue arithmetic(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) {
+    if ((token.kind == '-' || token.kind == '*' || token.kind == '/') &&
+        ((plain_number(lhs) && rhs.type == TS_TYPE_ANY) || (lhs.type == TS_TYPE_ANY && plain_number(rhs))))
+        return number_with_boxed(p, token, lhs, rhs);
     if (token.kind == '+') {
         if (string_like(lhs) || string_like(rhs)) return concatenate(p, lhs, rhs, token.line);
         if (lhs.type == TS_TYPE_ANY || rhs.type == TS_TYPE_ANY) return dynamic_binary(p, token, lhs, rhs);

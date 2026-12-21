@@ -19,7 +19,7 @@ static void keep_logical_value(TsParser *p, char op, TsValue old, uint32_t keep)
 }
 
 static TsValue updated_value(TsParser *p, TsValue old, TsValue *result, int prefix,
-                             uint8_t rhs_expected, bool discard) {
+                             uint8_t rhs_expected, bool discard, bool number_target) {
     TsValue value;
     if (prefix) {
         int line = p->lex.token.line;
@@ -76,7 +76,8 @@ static TsValue updated_value(TsParser *p, TsValue old, TsValue *result, int pref
         if (op.kind == '*' && op.text.len == 3) op.kind = TS_POWER;
         if (op.kind == '<') op.kind = TS_SHL;
         if (op.kind == '>') op.kind = op.text.len == 4 ? TS_USHR : TS_SHR;
-        value = precedence(op.kind) >= PREC_ADD ? arithmetic(p, op, old, rhs) :
+        value = number_target && op.kind == '+' && rhs.type == TS_TYPE_ANY ? number_with_boxed(p, op, old, rhs) :
+                precedence(op.kind) >= PREC_ADD ? arithmetic(p, op, old, rhs) :
                                                 bitwise_op(p, op, old, rhs);
         if (postfix) return value;
     }
@@ -245,7 +246,7 @@ static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValu
         if (object.elem_type == TY_F64) value_expected = TY_F64;
         else if (object.elem_type == TY_BOOL) value_expected = TY_BOOL;
     }
-    TsValue value = updated_value(p, old, &result, prefix, value_expected, false);
+    TsValue value = updated_value(p, old, &result, prefix, value_expected, false, false);
     if (!prefix && !logical && old.type == TY_VOID)
         borrowed_object = cancel_local_retain(p, &object, false);
     if (logical) write_slot(p, coerce(p, name.line, TS_TYPE_ANY, result), index);
@@ -320,7 +321,7 @@ static TsValue update_local_mode(TsParser *p, TsToken name, int prefix, bool dis
         branch(p, OP_LABEL, WIRE_NONE, keep);
         return ts_value(type, read_slot(p, type, index));
     }
-    TsValue value = updated_value(p, old, &result, prefix, TY_VOID, discard);
+    TsValue value = updated_value(p, old, &result, prefix, TY_VOID, discard, old.type == TY_F64);
     assign_local(p, name, value);
     return result;
 }
