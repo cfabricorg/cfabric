@@ -3851,6 +3851,82 @@ alive 0
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
 
 
+def test_module_variables():
+    # Module variables live in registers or unboxed memory when they can.
+    source = r'''
+        // module variables: inferred types, sharing with functions, initialization order
+        let n = 1, neg = -2.5, flag = true, s = "s", big = 5n, u: number | undefined, any1: any = 1;
+        const c1 = 7, c2 = "c" + c1, c3 = [1, 2], c4 = { a: 1 }, c5 = c1 > 3, c6 = c1 * 2;
+        n += 2; n++; n--; neg *= 2; flag = !flag; s += n; s += flag; big += 2n; big++; u = 4; any1 = "now text";
+        console.log(n, neg, flag, s, String(big), u, any1, c1, c2, c3.length, c4.a, c5, c6);
+        // becomes something else than it started as
+        let mut = 0; const src: any = JSON.parse('["text", null, 3, true]');
+        mut = src[0]; console.log(mut, typeof mut); mut = src[1]; console.log(mut); mut = src[2]; console.log(mut + 1);
+        let mut2 = true; mut2 = src[0]; console.log(mut2);
+        let mut3 = "x"; mut3 = src[1]; console.log(mut3);
+        let viaFn = 0; function setIt(v: any): void { viaFn = v; } setIt("str"); console.log(viaFn); setIt(4); console.log(viaFn + 1);
+        // shared with functions and closures
+        let hits = 0, on = false, total: number = 0;
+        function hit(k: number): number { hits++; total += k; on = !on; return hits; }
+        for (let i = 0; i < 5; i++) hit(i); console.log(hits, total, on, hit(1) + hits);
+        let inArrow = 0; const add = (k: number): number => { inArrow += k; return inArrow; }; add(2); inArrow++; add(3); console.log(inArrow);
+        let inMethod = 0; const holder = { go() { inMethod++; return inMethod; } }; holder.go(); inMethod += 10; console.log(holder.go(), inMethod);
+        let cbSum = 0; [1, 2, 3].forEach((x: number) => { cbSum += x; }); console.log(cbSum);
+        class K { static made = 0; v: number; constructor() { K.made++; made++; this.v = made; } }
+        let made = 0; new K(); new K(); console.log(made, K.made);
+        // read or written too early
+        function early(): number { return late; } function earlyWrite(): void { late2 = 5; } function earlyFlag(): boolean { return lateFlag; }
+        let late = 3, lateFlag = true; console.log(early(), earlyFlag());
+        let late2 = 1; earlyWrite(); console.log(late2);
+        // shadowing, blocks, loops, NaN and -0
+        let i = 100; for (let i = 0; i < 2; i++) { const n = i * 10; console.log(n); } console.log(i, n);
+        { let s = 5; s++; console.log(s); } console.log(s);
+        let nan = 0; nan = nan / 0; console.log(nan, Object.is(-0 * c1, -0)); function readNan(): number { return nan2; } let nan2 = 0; nan2 = 0 / nan2; console.log(readNan());
+        let arr: string[] = ["a", "b"], cur = arr; arr = ["c"]; console.log(cur.length, arr[0], cur[1], cur === arr);
+        let w = 3; while (w--) { if (w === 1) continue; console.log("w", w); } let sw = 2; switch (sw) { case 2: sw = 9; break; } console.log(sw);
+        const nums: number[] = [1, 2, 3]; console.log(nums[7]); let sum = 0; for (const x of nums) sum += x; for (let k = 0; k < nums.length; k++) sum += nums[k]; console.log(sum);
+        let obj = { k: 1 }; const same = obj; obj.k++; obj = { k: 50 }; console.log(same.k, obj.k); let und; console.log(und); und = 5; console.log(und);
+        try { let t = 1; hits = 0; throw new Error("x" + t); } catch (e: any) { sum = 1; console.log(e.message, sum, hits); } finally { sum++; } console.log(sum);
+    '''
+    want = """\
+3 -5 false s3false 8 4 now text 7 c7 2 1 true 14
+text string
+null
+4
+text
+null
+str
+5
+5 10 true 12
+6
+12 12
+6
+2 2
+3 true
+5
+0
+10
+100 3
+6
+s3false
+NaN true
+NaN
+2 c b false
+w 2
+w 0
+9
+undefined
+12
+2 50
+undefined
+5
+x1 1 0
+2
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+
+
 def test_node_url():
     source = """
         import {pathToFileURL, fileURLToPath} from 'node:url';
@@ -4310,6 +4386,7 @@ if __name__ == "__main__":
         test_string_words()
         test_borrowed_compares_and_remainders()
         test_borrowed_elements()
+        test_module_variables()
         test_node_url()
         test_node_crypto()
         test_node_os()

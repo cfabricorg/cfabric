@@ -1,6 +1,7 @@
 #if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
 #define _XOPEN_SOURCE 700
 #endif
+#include <setjmp.h>
 #include "frontend/frontend.h"
 #include "cfabric_ir.h"
 #include "frontend/diag.h"
@@ -14,7 +15,18 @@
 #include <stdlib.h>
 
 static void ts_die(int line, const char *fmt, ...) __attribute__((noreturn));
+/* Module variables get inferred types and may live in registers. A program can
+ * still use one in a way the inference excluded: compile it again, with that
+ * variable boxed, or with none inferred if the reason is not known. */
+static jmp_buf ts_restart;
+static bool ts_inferring;
+static unsigned ts_restarts;
+
 static void ts_die(int line, const char *fmt, ...) {
+    if (ts_inferring) {
+        ts_inferring = false;
+        longjmp(ts_restart, 1);
+    }
     va_list ap;
     va_start(ap, fmt);
     cf_micro_diag_v_error_at(line, 0, fmt, ap);
@@ -135,6 +147,7 @@ typedef struct {
     uint16_t dense_base_slot, dense_len_slot;
     uint8_t dense_kind_cached;
     bool dense_readonly;
+    uint32_t global; /* 1-based module variable held by this entry local, else 0. */
     uint32_t const_bi_off; /* 1-based str_pool offset for const folded BigInt, else 0. */
 } TsLocal;
 
@@ -205,6 +218,7 @@ typedef struct {
     TsToken key;
     bool read_only;
     bool closures; /* source range contains an arrow or function expression */
+    const char *end;
 } TsInitializer;
 
 static TsFile files[TS_MAX_FILES];
@@ -236,6 +250,12 @@ static bool uses_import_call;
 static TsFunction functions[MAX_CORES];
 static uint32_t class_count, field_count;
 static uint32_t global_classes[MAX_GLOBALS];
+static uint8_t global_types[MAX_GLOBALS]; /* representation of the module variable */
+/* Mentioned by a function; initialized already; lives in an entry local. */
+static bool global_shared[MAX_GLOBALS], global_ready[MAX_GLOBALS], global_promoted[MAX_GLOBALS];
+/* What earlier attempts at this compilation found out. */
+static bool global_dynamic[MAX_GLOBALS], global_captured[MAX_GLOBALS];
+static bool lowering_functions;
 static TsToken global_const_str[MAX_GLOBALS];
 typedef struct {
     TsToken token;
@@ -320,15 +340,21 @@ static bool try_emit_ts_parallel_loop(TsParser *p, unsigned first);
 #include "declarations.inc"
 #include "syntax.inc"
 
-void ts_compile_pipeline(const char *source, const char *path) {
+static void compile_program(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     reset_batches();
     ts_reset_parallel();
     cf_reset_ir();
-    g_cf.str_used = 0;
     dirent_class = emitter_class = capture_count = 0;
     memset(closures, 0, sizeof(closures));
     memset(functions, 0, sizeof(functions));
+    memset(classes, 0, sizeof(classes));
+    memset(files, 0, sizeof(files));
+    memset(namespace_body, 0, sizeof(namespace_body));
+    memset(g_cf.str_pool, 0, g_cf.str_used); /* a literal is padded with zeros */
+    bool_boxes_ready = false;
+    fold_used = 0;
+    g_cf.str_used = 0;
     field_count = class_count = module_count = method_count = default_count = type_param_count = 0;
     file_count = 1;
     memset(namespace_parent, 0, sizeof(namespace_parent));
@@ -362,6 +388,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     if (entry >= 0 && (functions[entry].file || functions[entry].async || functions[entry].generator)) entry = -1;
     int64_t parsed = cf_now_ns();
     uint32_t next = 0;
+    lowering_functions = true;
     while (next < g_cf.core_count) {
         lower_function(&p, next++);
         save_batch(false);
@@ -380,4 +407,14 @@ void ts_compile_pipeline(const char *source, const char *path) {
     }
     emit_program(start, parsed);
     g_cf.diagnostic_file = NULL;
+}
+
+void ts_compile_pipeline(const char *source, const char *path) {
+    memset(global_dynamic, 0, sizeof(global_dynamic));
+    memset(global_captured, 0, sizeof(global_captured));
+    ts_restarts = 0;
+    ts_inferring = true;
+    if (setjmp(ts_restart) && ++ts_restarts > 4) ts_inferring = false;
+    compile_program(source, path);
+    ts_inferring = false;
 }

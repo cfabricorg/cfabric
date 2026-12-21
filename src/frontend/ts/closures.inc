@@ -112,6 +112,11 @@ static TsValue inline_closure(TsParser *p) {
         prev = lex.token.kind;
         advance(&lex);
     }
+    /* Module variables are shared through their own memory, not captured. */
+    bool escapes = false;
+    for (unsigned i = 0; i < p->local_count; i++)
+        if (used[i] && p->locals[i].global) escapes = global_captured[p->locals[i].global - 1] = true;
+    if (escapes) longjmp(ts_restart, 1);
     for (unsigned i = 0; i < p->local_count; i++) {
         if (!used[i]) continue;
         TsLocal local = p->locals[i];

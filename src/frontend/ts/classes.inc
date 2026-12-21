@@ -222,6 +222,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
                 p->syntax_only = true;
                 syntax_expr(p, 1);
                 p->syntax_only = false;
+                initializers[init_index].end = p->lex.token.text.ptr;
                 initializers[init_index].closures = initializer_range_closures(
                     initializers[init_index].lex.token.text.ptr, p->lex.token.text.ptr);
             }

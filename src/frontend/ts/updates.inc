@@ -285,6 +285,20 @@ static void assign_local(TsParser *p, TsToken name, TsValue value) {
     uint32_t known = global ? global_classes[global->id] : local->class_id;
     if (!js_class_file(files[p->file].path) && known && value.class_id != known)
         ts_die(name.line, "assignment changes the instance type");
+    uint32_t inferred = global ? global->id + 1 : local->global;
+    uint8_t type = global ? global_types[global->id] : local->type;
+    if (inferred && type != TS_TYPE_ANY) {
+        value = materialize(p, value);
+        if (value.type == TS_TYPE_INT) value = coerce(p, name.line, TY_F64, value);
+        if (value.type != type) restart_with(&global_dynamic[inferred - 1]);
+    }
+    if (global && unboxed_global(global->id)) {
+        /* Assigning before the initializer ran is an error, too. */
+        if (!global_ready[global->id] || p->core != &g_cf.cores[g_cf.main_core_id])
+            unboxed_global_value(p, global->id);
+        store_part_word(p, global_address(p, global->id), 0, value.wire, type == TY_F64);
+        return;
+    }
     if (global) {
         value = coerce(p, name.line, TS_TYPE_ANY, value);
         release_value(p, global_value(p, global->id));
@@ -321,7 +335,8 @@ static TsValue update_local_mode(TsParser *p, TsToken name, int prefix, bool dis
         branch(p, OP_LABEL, WIRE_NONE, keep);
         return ts_value(type, read_slot(p, type, index));
     }
-    TsValue value = updated_value(p, old, &result, prefix, TY_VOID, discard, old.type == TY_F64);
+    TsValue value = updated_value(p, old, &result, prefix, TY_VOID, discard,
+                                  old.type == TY_F64 && !js_class_file(files[p->file].path));
     assign_local(p, name, value);
     return result;
 }

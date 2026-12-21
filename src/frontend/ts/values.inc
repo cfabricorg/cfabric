@@ -462,11 +462,44 @@ static TsValue to_condition(TsParser *p, TsValue value, int line) {
     return result;
 }
 
+static void restart_with(bool *finding) {
+    *finding = true;
+    longjmp(ts_restart, 1);
+}
+
 static uint16_t global_address(TsParser *p, uint32_t id) {
+    if (lowering_functions) global_shared[id] = true;
+    if (global_promoted[id]) restart_with(&global_captured[id]);
     return emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, g_cf.globals[id].data_off);
 }
 
+/* An unboxed module variable holds this until it is initialized. Arithmetic
+ * never makes this NaN: it would have to read one first. */
+#define TS_UNSET_NUMBER INT64_C(0x7ff4cfab5e7d1ead)
+#define TS_UNSET_BOOLEAN 2
+
+static bool unboxed_global(uint32_t id) {
+    return global_types[id] == TY_F64 || global_types[id] == TY_BOOL;
+}
+
+static TsValue unboxed_global_value(TsParser *p, uint32_t id) {
+    bool number = global_types[id] == TY_F64;
+    uint16_t address = global_address(p, id);
+    uint16_t wire = emit(p, OP_MEM_LD, number ? FLAG_FLOAT : 0, number ? MEM_F64 : MEM_I64, address, WIRE_NONE, 0);
+    if (!global_ready[id] || p->core != &g_cf.cores[g_cf.main_core_id]) {
+        uint32_t ready = label(p);
+        uint16_t bits = number ? emit(p, OP_MEM_LD, 0, MEM_I64, address, WIRE_NONE, 0) : wire;
+        uint16_t unset = constant(p, FLAG_NONNEG, number ? TS_UNSET_NUMBER : TS_UNSET_BOOLEAN);
+        branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, bits, unset, 0), ready);
+        TsValue none = ts_value(TS_TYPE_ANY, constant(p, FLAG_NONNEG, 0));
+        runtime_call(p, CF_STR_LIT("__cf_ts_any_retain"), TS_TYPE_ANY, &none, 1);
+        branch(p, OP_LABEL, WIRE_NONE, ready);
+    }
+    return ts_value(global_types[id], number ? wire : boolean_bit(p, wire));
+}
+
 static TsValue global_value(TsParser *p, uint32_t id) {
+    if (unboxed_global(id)) return unboxed_global_value(p, id);
     uint16_t wire = emit(p, OP_MEM_LD, 0, MEM_I64, global_address(p, id), WIRE_NONE, 0);
     return (TsValue){.type = TS_TYPE_ANY, .wire = wire, .class_id = global_classes[id]};
 }

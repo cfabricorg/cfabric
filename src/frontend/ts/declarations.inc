@@ -165,6 +165,8 @@ static uint32_t allocate_global(int line) {
         ts_die(line, "too many module constants");
     uint32_t id = g_cf.global_count++;
     global_classes[id] = 0;
+    global_types[id] = TS_TYPE_ANY;
+    global_shared[id] = global_ready[id] = global_promoted[id] = false;
     global_const_str[id] = (TsToken){0};
     GlobalVar *global = &g_cf.globals[id];
     *global = (GlobalVar){.type = abi_type(TS_TYPE_ANY), .data_off = g_cf.data_used,
@@ -325,6 +327,20 @@ static bool end_declarator(TsParser *p, TsToken name) {
     return false;
 }
 
+/* The type of a module variable that starts as a number or a boolean. The
+ * initializer is checked again when it is lowered. */
+static uint8_t initial_type(TsLexer lex) {
+    if (lex.token.kind == '-') {
+        advance(&lex);
+        if (lex.token.kind != TS_NUM) return TS_TYPE_ANY;
+    }
+    uint8_t type = lex.token.kind == TS_NUM ? TY_F64 :
+                   lex.token.kind == TS_TRUE || lex.token.kind == TS_FALSE ? TY_BOOL : TS_TYPE_ANY;
+    advance(&lex);
+    return !lex.token.kind || lex.token.kind == ';' || lex.token.kind == ',' ||
+           lex.previous_line != lex.token.line ? type : TS_TYPE_ANY;
+}
+
 static bool register_global(TsParser *p, TsToken name, bool exported, bool is_enum, bool writable) {
     if (initializer_count == MAX_CORES)
         ts_die(name.line, "too many module initializers");
@@ -365,6 +381,14 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
             global_const_str[id] = lit;
         p->lex = saved;
     }
+    if (ts_inferring && !global_dynamic[id] && !is_enum && !empty) {
+        uint8_t known = type == TY_VOID ? initial_type(p->lex) : type;
+        if (known == TY_F64 || known == TY_BOOL) {
+            int64_t unset = known == TY_F64 ? TS_UNSET_NUMBER : TS_UNSET_BOOLEAN;
+            global_types[id] = known;
+            memcpy(g_cf.data_arena + g_cf.globals[id].data_off, &unset, sizeof(unset));
+        }
+    }
     enum TsBindingKind kind = is_enum ? TS_ENUM_OBJECT : writable ? TS_MUTABLE : TS_GLOBAL;
     TsBinding *binding = bind_name(p, name, kind, id, exported);
     binding->deferred = empty && type == TY_VOID;
@@ -382,6 +406,7 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
     p->syntax_only = true;
     syntax_expr(p, 1);
     p->syntax_only = false;
+    initializers[init_index].end = p->lex.token.text.ptr;
     initializers[init_index].closures = initializer_range_closures(
         initializers[init_index].lex.token.text.ptr, p->lex.token.text.ptr);
     return end_declarator(p, name);
@@ -522,6 +547,7 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
                     syntax_statement(p);
                     p->syntax_only = false;
                 }
+                initializers[init_index].end = p->lex.token.text.ptr;
                 initializers[init_index].closures = initializer_range_closures(
                     initializers[init_index].lex.token.text.ptr, p->lex.token.text.ptr);
             } else {
@@ -628,7 +654,80 @@ static IPCore *begin_entry(TsParser *p) {
     return core;
 }
 
+/* Top-level code is one function, so a module variable that no function or
+ * other file mentions can be a local of it like any other. */
+static const TsBinding *promotable(TsParser *p, const TsInitializer *init) {
+    uint32_t id = (uint32_t)init->global;
+    if (!ts_inferring || init->is_enum || init->empty || global_shared[id] || global_captured[id] ||
+        global_const_str[id].text.ptr || p->local_count >= MAX_LOCALS / 4) return NULL;
+    const TsBinding *found = NULL;
+    for (uint32_t i = 0; i < binding_count; i++) {
+        const TsBinding *item = &bindings[i];
+        if (!global_binding(item) || item->id != id) continue;
+        if (found || item->exported || item->file != p->file) return NULL;
+        found = item;
+    }
+    if (!found || !found->name.len) return NULL;
+    for (uint32_t i = 0; i < export_count; i++)
+        if (exports[i].binding == found) return NULL;
+    /* Closures are lowered later. Any mention next to one is enough. */
+    for (uint32_t i = 0; i < initializer_count; i++) {
+        const TsInitializer *item = &initializers[i];
+        if (item->file != p->file || !item->closures || !item->end) continue;
+        const char *s = item->lex.token.text.ptr, *last = item->end - found->name.len;
+        for (; s && s <= last; s++) {
+            s = memchr(s, found->name.ptr[0], (size_t)(last - s) + 1);
+            if (!s) break;
+            if (!memcmp(s, found->name.ptr, found->name.len) && !name_start(s[-1]) && !name_start(s[found->name.len]))
+                return NULL;
+        }
+    }
+    return found;
+}
+
+static void promote_global(TsParser *p, const TsInitializer *init, const TsBinding *binding, TsValue value) {
+    uint32_t id = (uint32_t)init->global;
+    bool read_only = binding->kind != TS_MUTABLE;
+    value = materialize(p, value);
+    if (value.type == TS_TYPE_INT) value = coerce(p, 0, TY_F64, value);
+    if ((!read_only && global_dynamic[id]) || (value.type != TY_F64 && value.type != TY_BOOL && !managed_type(value.type)))
+        value = coerce(p, 0, TS_TYPE_ANY, value);
+    uint16_t index = slot(p, value.type);
+    write_slot(p, value, index);
+    p->locals[p->local_count++] = (TsLocal){.name = binding->name, .slot = index, .type = value.type,
+        .elem_type = TY_VOID, .read_only = read_only, .class_id = value.class_id, .global = id + 1};
+    global_types[id] = value.type;
+    global_promoted[id] = true;
+}
+
+/* Put promoted variables back into module memory: all of them for the next
+ * initializer group, or at the end of a file those that need a release. */
+static void store_promoted(TsParser *p, bool all) {
+    for (unsigned i = 0; i < p->local_count; i++) {
+        const TsLocal *local = &p->locals[i];
+        if (!all && !managed_type(local->type)) continue;
+        global_promoted[local->global - 1] = false;
+        store_part_word(p, global_address(p, local->global - 1), 0,
+                        read_slot(p, local->type, local->slot), local->type == TY_F64);
+        global_promoted[local->global - 1] = true;
+    }
+}
+
+static void load_promoted(TsParser *p) {
+    for (unsigned i = 0; i < p->local_count; i++) {
+        TsLocal *local = &p->locals[i];
+        bool number = local->type == TY_F64;
+        global_promoted[local->global - 1] = false;
+        uint16_t wire = emit(p, OP_MEM_LD, number ? FLAG_FLOAT : 0, number ? MEM_F64 : MEM_I64,
+                             global_address(p, local->global - 1), WIRE_NONE, 0);
+        global_promoted[local->global - 1] = true;
+        local->slot = slot(p, local->type);
+        write_slot(p, ts_value(local->type, local->type == TY_BOOL ? boolean_bit(p, wire) : wire), local->slot);
+    }
+}
+
 static void finish_initializers(TsParser *p, uint32_t *groups, unsigned *count) {
+    store_promoted(p, true);
     IPCore *core = p->core;
     uint32_t id = g_cf.main_core_id;
     snprintf(core->name, sizeof(core->name), ".Lcf_ts_init_%u", id);
@@ -640,6 +739,7 @@ static void finish_initializers(TsParser *p, uint32_t *groups, unsigned *count) 
     groups[(*count)++] = id;
     save_batch(false);
     begin_entry(p);
+    load_promoted(p);
 }
 
 static void lower_initializers(TsParser *p) {
@@ -659,6 +759,7 @@ static void lower_initializers(TsParser *p) {
         if (g_cf.node_count >= MAX_NODES / 3) finish_initializers(p, groups, &count);
         initialize_class(p, id);
     }
+    lowering_functions = false;
     /* Dependencies run before their importers, even for an import appearing
      * after the first executable statement of the importing file. */
     for (uint32_t f = 0; f < file_order_count; f++) {
@@ -671,6 +772,7 @@ static void lower_initializers(TsParser *p) {
                 finish_initializers(p, groups, &count);
             p->lex = init.lex;
             p->has_closures = init.closures;
+            p->scope_start = p->local_count;
             if (init.global < 0) {
                 statement(p);
             } else if (init.prototype_of) {
@@ -680,11 +782,19 @@ static void lower_initializers(TsParser *p) {
                 TsValue value = init.empty ? empty_value(p, false) : init.is_enum ? enum_object(p) : expression(p, 1);
                 if (!init.empty && !init.is_enum && p->lex.token.kind != ',') syntax_end(p);
                 if (!init.empty && init.type != TY_VOID) value = coerce(p, line, init.type, value);
-                value = coerce(p, line, TS_TYPE_ANY, value);
+                const TsBinding *binding = promotable(p, &init);
+                if (binding) {
+                    promote_global(p, &init, binding, value);
+                    continue;
+                }
+                value = coerce(p, line, global_types[init.global], value);
                 global_classes[init.global] = value.class_id;
-                store_part_word(p, global_address(p, init.global), 0, value.wire, false);
+                store_part_word(p, global_address(p, init.global), 0, value.wire, value.type == TY_F64);
+                global_ready[init.global] = true;
             }
         }
+        store_promoted(p, false);
+        p->local_count = p->scope_start = 0;
         if (files[p->file].exports_slot) publish_namespace(p, p->file);
     }
     if (count) {
@@ -699,8 +809,14 @@ static void lower_initializers(TsParser *p) {
 static void release_globals(TsParser *p, uint32_t count) {
     while (count) {
         uint32_t id = --count;
-        release_value(p, global_value(p, id));
+        if (unboxed_global(id)) continue;
+        bool promoted = global_promoted[id];
+        global_promoted[id] = false;
+        TsValue value = global_value(p, id);
+        value.type = global_types[id];
+        release_value(p, value);
         store_part_word(p, global_address(p, id), 0, constant(p, 0, 0), false);
+        global_promoted[id] = promoted; /* closures are still to be lowered */
     }
 }
 
