@@ -3382,6 +3382,7 @@ fn main() {
     assert select_value(4) == Selection[int](4)
     assert select_value(true) == Selection[bool](true)
     assert initial(values.reverse()) == 2
+    assert wrap([1, 2]!.map(it * 2)) == '[2, 4] 2'
     assert initial(values.repeat(2)) == 1
     assert initial(if values.len > 0 { values.reverse() } else { []int{} }) == 2
     assert initial(match values.len { 2 { values.clone() } else { []int{} } }) == 1

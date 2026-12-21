@@ -890,7 +890,7 @@ static VType inference_array_literal(VParser *p, VLexer start, VLexer *argument,
         v_advance(&after);
     }
     *argument = after;
-    return path_value_type(p, array_tag(element, count, start.token.line), argument, true);
+    return inference_call_path(p, array_tag(element, count, start.token.line), argument, depth);
 }
 
 static VType inference_map_literal(VParser *p, VLexer start, VLexer *argument, unsigned depth) {
