@@ -226,7 +226,8 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
     uint32_t first_arg = g_cf.node_count;
     VValue args[MAX_CALL_ARGS];
     if (receiver.type) args[0] = (VValue){.type = VT_POINTER, .wire = receiver.wire};
-    parse_call_arguments(p, function->params, receiver.type ? 1 : 0, count, function->mutable_params, false, args, function);
+    parse_call_arguments(p, function->params, receiver.type ? 1 : 0, count, function->mutable_params,
+                         false, args, function, false);
     for (uint8_t i = receiver.type ? 1 : 0; i < count; i++) {
         if (!parameter_bit(function->mutable_params, i)) continue;
         if (!args[i].stable_record) {

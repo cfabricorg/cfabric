@@ -284,7 +284,15 @@ static VValue comptime_field_value(VParser *p, VToken name) {
 }
 
 static VToken reflected_method_selector(const VParser *p, VToken token) {
-    if (token.kind != '$' || !cf_str_eq(token.text, CF_STR_LIT("$method"))) return (VToken){0};
+    if (token.kind != '$' || token.text.len <= 1) return (VToken){0};
+    if (!cf_str_eq(token.text, CF_STR_LIT("$method"))) {
+        CfStr name = cf_str_between(token.text.ptr + 1, token.text.ptr + token.text.len);
+        int id = find_local(p, name);
+        if (id < 0 || !p->locals[id].literal_path) return (VToken){0};
+        uint32_t offset = p->locals[id].literal_path - 1;
+        if (binary_literal_size(offset)) cf_die(token.line, "V: invalid compile-time method name");
+        return (VToken){cf_str_cstr(g_cf.str_pool + offset), V_NAME, token.line};
+    }
     for (const VComptimeField *binding = p->comptime_field; binding; binding = binding->outer) {
         if (!binding->method) continue;
         return (VToken){binding->method->name, V_NAME, token.line};

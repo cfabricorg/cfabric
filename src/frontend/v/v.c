@@ -5999,9 +5999,35 @@ static VValue call_argument(VParser *p, VType type, bool short_record) {
 static bool slice_path(VLexer path);
 #include "borrowing.inc"
 
+/* Reflected calls decompose a trailing array into the remaining fixed
+ * parameters. Evaluate the array once, including when no slots remain. */
+static void spread_method_arguments(VParser *p, const VFunction *fn, uint8_t first, VValue *args, int at) {
+    VValue list = expression(p, 1);
+    if (!array_type(list.type)) cf_die(at, "V: a reflected spread requires an array");
+    expect(p, ')', "')' after reflected spread");
+    if (first == fn->param_count) return;
+    VValue needed = constant(p, VT_INT, fn->param_count - first);
+    guard_or_panic(p, compare(p, CC_GE, array_length(p, list), needed).wire,
+                   "too few elements in reflected method spread");
+    for (uint8_t i = first; i < fn->param_count; i++) {
+        if (parameter_bit(fn->mutable_params, i) || parameter_bit(fn->shared_params, i))
+            cf_die(at, "V: a spread cannot supply a mutable or shared argument");
+        VValue item = load_element(p, list, constant(p, VT_INT, i - first));
+        VType type = underlying(fn->params[i]);
+        if (underlying(item.type) == VT_STRING && (integer_width(type) || floating(type) || type == VT_BOOL)) {
+            VToken method = {cf_str_cstr(type == VT_USIZE ? "u64" : type_name(type)), V_NAME, at};
+            int id = register_vlib_function(p, VT_STRING, method);
+            if (id < 0 || functions[id].param_count != 1)
+                cf_die(at, "V: cannot convert a spread string to %s", type_name(type));
+            item = invoke_function(p, id, &item, at);
+        }
+        args[i] = snapshot_array_value(p, coerce(p, fn->params[i], item, at, false));
+    }
+}
+
 static void parse_call_arguments(VParser *p, const VType *params, uint8_t first, uint8_t count,
                                  VParameterMask mutable_params, bool variadic, VValue args[MAX_CALL_ARGS],
-                                 const VFunction *function) {
+                                 const VFunction *function, bool reflected) {
     uint8_t fixed = count - variadic;
     bool pending_fields = false;
     for (uint8_t i = first; i < fixed; i++) {
@@ -6012,6 +6038,10 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         VRecord *options = !mutable && !shared ? argument_record(type) : NULL;
         if (i > first && !pending_fields && kind(p) != ')') expect(p, ',', "',' between arguments");
         int at = line(p);
+        if (reflected && !variadic && take(p, V_INCLUSIVE)) {
+            spread_method_arguments(p, function, i, args, at);
+            return;
+        }
         bool named = word_token(token(p)) && peek(p) == ':';
         /* Keep the same field list pending while filling skipped options
          * before the trailing @[params] argument. */
@@ -6152,6 +6182,13 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             args[i] = snapshot_array_value(p, args[i]);
         }
     }
+    if (reflected && !variadic && (first == fixed || (kind(p) == ',' && peek(p) == V_INCLUSIVE))) {
+        if (first != fixed) v_advance(&p->lex);
+        if (take(p, V_INCLUSIVE)) {
+            spread_method_arguments(p, function, fixed, args, line(p));
+            return;
+        }
+    }
     if (variadic) {
         if (fixed > first && kind(p) != ')') expect(p, ',', "',' before variadic arguments");
         args[fixed] = parse_variadic_args(p, params[fixed]);
@@ -6161,10 +6198,10 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
 
 static void parse_args(VParser *p, const VType *params, uint8_t first, uint8_t count, VParameterMask mutable_params,
                        bool variadic, VValue args[MAX_CALL_ARGS]) {
-    parse_call_arguments(p, params, first, count, mutable_params, variadic, args, NULL);
+    parse_call_arguments(p, params, first, count, mutable_params, variadic, args, NULL, false);
 }
 
-static VValue parse_function_args(VParser *p, int id, const VValue *receiver) {
+static VValue parse_function_call(VParser *p, int id, const VValue *receiver, bool reflected) {
     const VFunction *function = &functions[id];
     uint32_t first_arg = g_cf.node_count;
     int at = line(p);
@@ -6188,7 +6225,7 @@ static VValue parse_function_args(VParser *p, int id, const VValue *receiver) {
         expect(p, ')', "')' after print argument");
     } else {
         parse_call_arguments(p, function->params, receiver ? 1 : 0, function->param_count,
-                             function->mutable_params, function->variadic, args, function);
+                             function->mutable_params, function->variadic, args, function, reflected);
     }
     VValue value = invoke_function(p, id, args, at);
     /* A disabled call still checks its arguments, including their types. */
@@ -6197,6 +6234,10 @@ static VValue parse_function_args(VParser *p, int id, const VValue *receiver) {
         return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
     }
     return value;
+}
+
+static VValue parse_function_args(VParser *p, int id, const VValue *receiver) {
+    return parse_function_call(p, id, receiver, false);
 }
 
 static VValue parse_callback_args(VParser *p, VValue callable, int at) {
@@ -8903,7 +8944,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 int direct = find_method(p, value, member, false);
                 if (direct >= 0) {
                     v_advance(&p->lex);
-                    value = parse_function_args(p, direct, &value);
+                    value = parse_function_call(p, direct, &value, reflected_call);
                     continue;
                 }
             }
@@ -9354,7 +9395,9 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             if (method < 0) method = find_method(p, value, member, true);
             /* V also permits a reflected call to a mutable method on a value receiver. */
             if (record_type(target) || reflected_call) value.writable = true;
-            value = parse_function_args(p, method, &value);
+            value = parse_function_call(p, method, &value, reflected_call);
+            if (reflected_call && !option_type(value.type) && !result_type(value.type) && take(p, V_OR_BLOCK))
+                skip_block(&p->lex);
             if (functions[method].inactive) g_cf.node_count = first_operand;
         } else if (array_type(value.type) && cf_str_eq(member.text, CF_STR_LIT("flags"))) {
             value = array_flags_member(p, value);

@@ -1148,6 +1148,21 @@ static bool uses_numeric_conversion(VLexer lex) {
             v_advance(&lex);
             continue;
         }
+        /* A reflected spread can generate string.int() and similar
+         * conversions for parameters only known during specialization. */
+        if (lex.token.kind == '$' && lex.token.text.len > 1) {
+            VLexer call = lex;
+            v_advance(&call);
+            if (take(&call, '(')) {
+                while (call.token.kind && call.token.kind != ')') {
+                    if (call.token.kind == V_INCLUSIVE) return true;
+                    int k = call.token.kind;
+                    if (k == '(' || k == '[' || k == '{') {
+                        if (!v_skip_group(&call, k)) break;
+                    } else v_advance(&call);
+                }
+            }
+        }
         if (lex.token.kind != V_NAME) continue;
         CfStr name = lex.token.text;
         v_advance(&lex);

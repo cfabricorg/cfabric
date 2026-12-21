@@ -4794,6 +4794,37 @@ fn main() {
     assert failed.returncode and "option not set" in failed.stderr, failed
 
 
+def test_v_comptime_method_spread():
+    source = """struct App {}
+struct Context { mut: text string }
+fn (app App) record(mut ctx Context, name string, n int) {
+    ctx.text = '${name}:${n}'
+}
+fn (app App) plain() string { return 'plain' }
+fn dispatch[T](app T, mut ctx Context, args []string) {
+    $for method in T.methods {
+        $if method.name == 'record' {
+            assert method.location.ends_with(':3:13')
+            app.$method(mut ctx, ...args[1..]) or { assert false }
+        } $else {
+            assert app.$method(...[]string{}) == 'plain'
+        }
+    }
+}
+fn main() {
+    mut ctx := Context{}
+    app := App{}
+    name := 'plain'
+    assert app.$name() == 'plain'
+    dispatch(app, mut ctx, ['unused', 'value', '42'])
+    assert ctx.text == 'value:42'
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+    failed = run(CFABRIC, "--lang=v", "-e", source.replace(", '42'", ""), check=False)
+    assert failed.returncode and "too few elements" in failed.stderr, failed
+
+
 def test_v_comptime_metadata():
     source = """
 enum Color { red = 3 green = 5 }
@@ -6609,6 +6640,7 @@ def main():
     test_v_comptime_mutable_borrow()
     test_v_comptime_field_conditions()
     test_v_comptime_option_unwrap()
+    test_v_comptime_method_spread()
     test_v_comptime_metadata()
     test_v_comptime_attribute_guards()
     test_v_reflected_arguments()

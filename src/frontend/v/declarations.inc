@@ -378,7 +378,8 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     const char *line_start = name_start;
     const char *start = p->program->files[p->file].declarations.token.text.ptr;
     while (line_start > start && line_start[-1] != '\n') line_start--;
-    function.name_column = (uint32_t)(name_start - line_start) + 1;
+    /* Method metadata uses a one-based line and a zero-based byte column. */
+    function.name_column = (uint32_t)(name_start - line_start);
     function.attributes = attrs.metadata;
     function.body = p->lex;
     function.result = result;
