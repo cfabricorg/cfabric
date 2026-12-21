@@ -189,13 +189,12 @@ fresh, unpublished allocation. The sudoku helper that writes through a
 pointer to global `CAND` fails the private argument check. These facts live
 in temporary tables and leave the 16-byte node layout unchanged.
 
-**R3 — Reductions.** `sum += expr`, `sum ^= expr` or `sum |= expr` on a local
-declared **outside** the loop becomes a per-chunk partial folded after the join
-in **chunk-index order**. Integer addition, xor and or are exactly associative,
-so the result is bit-identical to the serial loop; *floating-point* accumulators
-are therefore **rejected** — reordering FP addition changes the rounding, and
-that is not an optimization. `*=`, `&=`, `-=` are rejected too (no neutral
-element, or non-commutative).
+**R3 — Reductions.** Independent integer accumulators may use `+=`, `^=`
+or `|=`. Standalone prefix and postfix `++` and `--` count as additive
+updates. Each accumulator uses one operator and folds its partials into
+the original value in chunk order. Reading a running result, including
+through another accumulator, prevents threading. Floating-point reductions
+stay serial to preserve rounding.
 
 **R4 — Captures.** Any outer local the body reads (`img`, `W`, `H`) is captured
 by value into a context struct on the **caller's stack**, whose address is
@@ -250,7 +249,8 @@ end:
 ```
 
 The dispatcher selects 32 chunks or one for a failed range check.
-Only reductions reserve the 32 partial slots.
+Each reduction reserves 32 partial slots. All captures together, including
+the dynamic bound and reductions, share the 12-capture limit.
 
 ### 4.2 Runtime
 
@@ -323,7 +323,7 @@ A parallel loop is a pure optimization, so the test is differential:
 - `src/frontend/c/c_synth_par.inc` — `try_synth_parallel_for()` (eligibility, capture scan,
   reduction classification, call-site emission), `synth_parallel_sites()`
   (deferred outlined-core synthesis), hooked into the generic `for` lowering so
-  that all existing unroll/SIMD specializations keep priority.
+  that SIMD keeps priority and multiple reductions can precede scalar unrolling.
 - `src/runtime.c` — `cf_run_parallel()`, `cf_hw_threads()`,
   `cf_set_par_threads()`; pre-bound in `cf_resolve_extern()`.
 - `src/ir/opt.c` — `cf_opt_validate_parallel()`: proves every `__cf_par_*` core
@@ -368,10 +368,7 @@ A parallel loop is a pure optimization, so the test is differential:
   self-recursive pure function like the raytracer's `shade()` is not mistaken
   for impure.
 - One nest level: a loop inside an already-outlined body is not itself outlined.
-- Reductions are integer-only and limited to `+=`, `^=`, `|=`. `*=`, `&=`, `-=`
-  and every floating-point accumulator are rejected rather than mis-folded — an
-  earlier revision folded every reduction with `OP_ADD` and silently corrupted
-  `xor_s` in `sort_quick.c`, which is why the op is now recorded per site.
+- Each integer accumulator has its own fold operator (see R3).
 - Index disjointness is guaranteed only by "the store address depends on the
   parallel iv" plus the validity check; `a[iv % 2]` would slip through. The
   constant-coefficient Banerjee test in R1 is the next soundness step.

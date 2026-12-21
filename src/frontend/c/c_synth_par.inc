@@ -55,7 +55,7 @@ typedef struct {
     CfStr    name;
     CType    type;
     uint32_t ctx_off;
-    uint8_t  is_red;
+    uint8_t  red_op;
     uint16_t slot;
     bool known;
     bool fresh;
@@ -88,8 +88,7 @@ typedef struct {
     const char *rejected;
     uint8_t work_shift;
     uint32_t ctx_size;
-    int32_t  red_cap;
-    uint8_t  red_op;          /* OP_ADD / OP_XOR / OP_OR */
+    uint32_t nred;
 } ParSite;
 
 static ParSite  s_par_sites[CF_PAR_MAX_SITES];
@@ -189,13 +188,13 @@ static bool par_cap_ok(CType t) {
            t.base == TY_F64;
 }
 
-static bool par_add_capture(ParSite *ps, CfStr name, CType ty, bool is_red) {
+static bool par_add_capture(ParSite *ps, CfStr name, CType ty, uint8_t red_op) {
     if (ps->ncaps >= CF_PAR_MAX_CAPS) return false;
     ParCap *c = &ps->caps[ps->ncaps];
     c->name = name;
     c->type    = ty;
-    c->ctx_off = ps->ncaps * 8u;
-    c->is_red  = is_red ? 1 : 0;
+    c->red_op = red_op;
+    if (red_op) c->ctx_off = ps->nred++ * CF_PAR_CHUNKS * 8u;
     ps->ncaps++;
     return true;
 }
@@ -430,7 +429,7 @@ static bool par_candidate_accesses(ParSite *ps) {
     for (uint32_t i = 0; i < ps->ncaps; i++) {
         ParCap *cap = &ps->caps[i];
         if (!cap->type.ptr_depth) continue;
-        if (cap->type.ptr_depth != 1 || cap->is_red || cap->type.volatile_quals)
+        if (cap->type.ptr_depth != 1 || cap->red_op || cap->type.volatile_quals)
             return false;
         ps->arrays[ps->narrays++] = cap;
     }
@@ -593,7 +592,7 @@ static void par_print_reports(void) {
                     (long long)window.stride * ps->step_c,
                     (long long)window.hi - window.lo + 1);
         }
-        if (ps->red_cap >= 0) fprintf(stderr, " integer reduction");
+        if (ps->nred) fprintf(stderr, " %u integer reduction%s", ps->nred, ps->nred == 1 ? "" : "s");
         fprintf(stderr, " worker threshold=%u trips\n", 32u << ps->work_shift);
     }
 }
@@ -612,7 +611,13 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
                                    CfStr iv_name, const LocalVar *iv_loc,
                                    bool bound_is_const, int64_t bound_c,
                                    const LocalVar *bound_loc,
-                                   int64_t init_c, int64_t step_c, bool inclusive, bool dynamic_start) {
+                                   int64_t init_c, int64_t step_c, bool inclusive, bool dynamic_start,
+                                   uint32_t prev_locals, bool multi_only) {
+    if (iv_loc < &s_locals[prev_locals]) PAR_REJECT("loop counter visible after join");
+    if (cf_ptr_size() != 8) PAR_REJECT("requires 64-bit range checks");
+    if (g_cf.target_arch != HOST_ARCH || (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)))
+        PAR_REJECT("requires hosted native runtime");
+    if (!g_cf.par_threads || g_cf.par_unroll) PAR_REJECT("threading disabled");
     if (s_in_par_synth) PAR_REJECT("nested");                     /* no nested regions */
     if (strncmp(s_cur_core->name, "__cf_par_", 9) == 0) PAR_REJECT("in par core");
     if (s_par_site_count >= CF_PAR_MAX_SITES) PAR_REJECT("max sites");
@@ -643,7 +648,6 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     ps->step_c         = step_c;
     ps->bound_is_const = bound_is_const ? 1 : 0;
     ps->bound_c        = bound_c;
-    ps->red_cap        = -1;
 
     ps->work_shift = par_work_shift(body_pos, body_end);
     int64_t limit = bound_c;
@@ -686,15 +690,11 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
 
         uint8_t op = par_reduction(body_pos, body_end, nm);
         if (!op && ident_modified_in_tokens(body_pos, body_end, nm)) PAR_REJECT("modified capture");
-        if (op && ps->red_cap >= 0) PAR_REJECT("multiple reductions");
         if (op && ty_is_float(lv->type)) PAR_REJECT("floating-point reduction");
-        if (!par_add_capture(ps, nm, lv->type, op != 0)) PAR_REJECT("capture limit");
-        if (op) {
-            ps->red_cap = (int32_t)ps->ncaps - 1;
-            ps->red_op = op;
-        }
+        if (!par_add_capture(ps, nm, lv->type, op)) PAR_REJECT("capture limit");
     }
 
+    if (multi_only && ps->nred < 2) return false;
     if (!par_candidate_accesses(ps)) PAR_REJECT("unproven pointer independence");
 
     if (s_par_previous_count >= 0) {
@@ -704,7 +704,7 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         if (s_par_previous[i].reason) PAR_REJECT(s_par_previous[i].reason);
     }
     /* ---- Reserve the outlined core ---- */
-    if (g_cf.core_count >= MAX_CORES) return false;
+    if (g_cf.core_count >= MAX_CORES) PAR_REJECT("core capacity");
     int cid = (int)g_cf.core_count++;
     IPCore *pc = &g_cf.cores[cid];
     cf_reset_core(pc);
@@ -722,7 +722,9 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     pc->is_static  = 1;
 
     ps->core_id  = cid;
-    ps->ctx_size = (ps->ncaps + (ps->red_cap >= 0 ? CF_PAR_CHUNKS : 0) + dynamic_start) * 8u;
+    uint32_t partial_bytes = ps->nred * CF_PAR_CHUNKS * 8u;
+    uint32_t capture = partial_bytes;
+    ps->ctx_size = partial_bytes + (ps->ncaps - ps->nred + dynamic_start) * 8u;
     if (!ps->ctx_size) ps->ctx_size = 8;
 
     /* ---- Call site: ctx on the caller's stack ---- */
@@ -733,12 +735,14 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
 
     for (uint32_t i = 0; i < ps->ncaps; i++) {
         ParCap *c = &ps->caps[i];
-        if (c->is_red) continue;                    /* caller's value folded after join */
+        if (c->red_op) continue;
+        c->ctx_off = capture;
+        capture += 8u;
         int li = cf_synth_find_local(c->name);
         if (li < 0) return false;
         LocalVar *lv = &s_locals[li];
         int64_t value;
-        if (!c->is_red && is_unroll_int_var(lv) && slot_const_value(lv->slot, &value) &&
+        if (is_unroll_int_var(lv) && slot_const_value(lv->slot, &value) &&
             value >= INT32_MIN && value <= INT32_MAX) {
             c->value = (int32_t)value;
             c->known = true;
@@ -780,12 +784,9 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         uint16_t ok = par_binary(OP_AND, par_compare(cc, start, edge), par_compare(cc, bound, edge));
         nch_w = emit_node(OP_MUX, FLAG_PURE, 0, nch_w, emit_const_int(1), ok, 0);
     }
-    if (ps->needs_guard || iv_loc->type.base == TY_I64) {
-        /* A fallback writes only the first partial. Keep the remaining fold
-         * inputs at the integer reduction identity. */
-        if (ps->red_cap >= 0)
-            emit_zero_stack_bytes(ctx_off + ps->ncaps * 8u, CF_PAR_CHUNKS * 8u);
-    }
+    /* A single chunk writes only the first partial of each reduction. */
+    if (ps->nred && (ps->needs_guard || iv_loc->type.base == TY_I64))
+        emit_zero_stack_bytes(ctx_off, partial_bytes);
     uint16_t argw[4] = { body_ptr, nch_w, ctxp, trips_w };
     for (uint8_t i = 0; i < 4; i++) {
         uint16_t an = emit_node(OP_ARG, 0, i, argw[i], WIRE_NONE, WIRE_NONE, 0);
@@ -795,30 +796,28 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     flush_dirty_flops();
     emit_node(OP_EXTERN_CALL, 0, 4, WIRE_NONE, WIRE_NONE, WIRE_NONE, eid);
 
-    /* ---- Fold the per-chunk partials back into the reduction ---- */
-    if (ps->red_cap >= 0) {
-        ParCap *rc = &ps->caps[ps->red_cap];
+    /* Fold each accumulator with its own operator and original value. */
+    for (uint32_t i = 0; i < ps->ncaps; i++) {
+        ParCap *rc = &ps->caps[i];
+        if (!rc->red_op) continue;
         int li = cf_synth_find_local(rc->name);
         if (li < 0) return false;
         LocalVar *lv = &s_locals[li];
         uint8_t mk = type_to_mem_kind(rc->type);
-        uint16_t acc = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(mk, 0), ctxp, WIRE_NONE, WIRE_NONE,
-                                 (int32_t)(ps->ncaps * 8u));
-        for (uint32_t c = 1; c < CF_PAR_CHUNKS; c++) {
+        uint16_t acc = read_flop(lv->slot);
+        for (uint32_t c = 0; c < CF_PAR_CHUNKS; c++) {
             uint16_t part = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(mk, 0), ctxp, WIRE_NONE, WIRE_NONE,
-                                      (int32_t)(ps->ncaps * 8u + c * 8u));
-            acc = par_binary(ps->red_op, acc, part);
+                                      (int32_t)(rc->ctx_off + c * 8u));
+            acc = par_binary(rc->red_op, acc, part);
         }
-        uint16_t prev = read_flop(lv->slot);
-        uint16_t sum  = par_binary(ps->red_op, prev, acc);
-        write_flop(lv->slot, coerce_wire(sum, make_type(TY_I64), lv->type));
+        write_flop(lv->slot, coerce_wire(acc, make_type(TY_I64), lv->type));
     }
 
     if (getenv("CF_PAR_DIAG")) {
         fprintf(stderr, "[par] %-20s line=%u iv=%.*s READY: %s (caps=%u%s)\n",
                 s_cur_core->name, g_cf.tokens[body_pos].line,
                 (int)iv_name.len, iv_name.ptr, pc->name, ps->ncaps,
-                ps->red_cap >= 0 ? ", reduction" : "");
+                ps->nred ? ", reduction" : "");
     }
     s_par_site_count++;
     return true;
@@ -1052,10 +1051,8 @@ static void synth_parallel_sites(void) {
             if (c->known)
                 par_add_fact(ps, lv->slot, core->start_node, MAX_NODES,
                              (CfAffine){0, c->value, c->value});
-            if (c->is_red) {
-                uint16_t z = ty_is_float(c->type) ? emit_const_f64(0) : emit_const_int(0);
-                write_flop(lv->slot, coerce_wire(z, ty_is_float(c->type) ? make_type(TY_F64)
-                                                                         : make_type(TY_I64), c->type));
+            if (c->red_op) {
+                write_flop(lv->slot, emit_const_int(0));
                 continue;
             }
             uint8_t mk = type_to_mem_kind(c->type);
@@ -1130,13 +1127,13 @@ static void synth_parallel_sites(void) {
         emit_cond_branch(OP_BRNZ, c2, lbl_top);
         emit_label(lbl_end);
 
-        if (ps->red_cap >= 0) {
-            ParCap *rc = &ps->caps[ps->red_cap];
-            uint16_t st = read_flop(rc->slot);
+        if (ps->nred) {
             uint16_t off = par_binary(OP_MUL, read_flop(0), emit_const_int(8));
             uint16_t addr = par_binary(OP_ADD, read_flop(ctx_slot), off);
-            flush_dirty_flops();
-            par_ctx_store(addr, ps->ncaps * 8u, rc->type, st);
+            for (uint32_t i = 0; i < ps->ncaps; i++) {
+                ParCap *rc = &ps->caps[i];
+                if (rc->red_op) par_ctx_store(addr, rc->ctx_off, rc->type, read_flop(rc->slot));
+            }
         }
         flush_and_invalidate_flops();
         emit_node(OP_RET, FLAG_PURE, 0, emit_const_int(0), WIRE_NONE, WIRE_NONE, 0);

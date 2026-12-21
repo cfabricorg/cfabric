@@ -367,6 +367,16 @@ int main(void) {
                'int main(void){printf("%ld %ld %ld",f(0),f(1),f(8));return 0;}',
                '0 1 12', 'outlined')
 
+    check_loop('void f(int n){long sum=7;int bits=8,x=11,count=3;for(int i=0;i<n;i++){'
+               'sum+=i;bits|=i;x^=i;count++;}printf("%ld %d %d %d ",sum,bits,x,count);}'
+               'int main(void){f(0);f(1000001);return 0;}',
+               '7 8 11 3 500000500007 1048575 1000011 1000004 ', '4 integer reductions')
+    check_loop('long f(int n){long a=1,b=2;for(int i=0;i<=n;i++){a+=i;b+=a;}return b;}'
+               'int main(void){printf("%ld",f(3));return 0;}', '16', 'modified capture')
+    check_loop('int buf[10];void f(int *a,int *b,int n){int s=5,x=9;for(int i=0;i<n;i++){'
+               'int v=b[i]+1;a[i]=v;s+=v;x^=v;}printf("%d %d",s,x);}'
+               'int main(void){f(buf+1,buf,9);return 0;}', '50 8', 'chunks=1 ')
+
     for body, result, reason in [('++s;s++;if(i&1)--s;else s--;s+=2;', '310', 'integer reduction'),
                                  ('int v=s++;', '110', 'modified capture'),
                                  ('int v=++s;', '110', 'modified capture')]:
