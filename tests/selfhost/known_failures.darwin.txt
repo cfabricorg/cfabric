@@ -24,6 +24,7 @@ src/frontend/vala/parser.c  # cfabric: line 4144: expected constant expression
 src/ir/opt.c  # cfabric: line 1196: implicit declaration of function '__builtin_add_overflow' (add its header or a prototype)
 src/ir/rt_caps.c  # cfabric: line 4487: string literal exceeds 65535 bytes
 src/main.c  # cfabric: line 1339: struct/union 'mach_header_64' has no field 'magic'
+src/runtime/pyhost/pyhost_core.c  # cfabric: preprocessor buffer exceeds the static capacity (use --grow-buffers)
 src/micro/micro_wren_native.c  # cfabric: line 4147: string literal exceeds 65535 bytes
 third_party/wren/src/vm/wren_compiler.c  # cfabric: line 2831: non-static declaration of 'parsePrecedence' follows static declaration
 third_party/wren/src/vm/wren_core.c  # cfabric: line 717: undeclared identifier 'CLOCKS_PER_SEC'
