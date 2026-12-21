@@ -2818,6 +2818,8 @@ __global empty_row &TranslatedRow = 0
 fn main() {
     row := TranslatedRow{Data: [u8(4), 5]!}
     assert row.Data[1] == 5
+    b := u8(200)
+    assert b + b > 300
     assert isnil(empty_row)
     p := &u8(c'abc')
     assert p[1] == 98

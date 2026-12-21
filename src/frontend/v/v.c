@@ -9997,6 +9997,7 @@ static VValue expression(VParser *p, int min_prec) {
             bool shift = tok.kind == V_SHL || tok.kind == V_SHR || tok.kind == V_USHR;
             VType type = lhs.type == array_flags_type || (shift && integer_width(lhs.type))
                 ? lhs.type : numeric_width(lhs, rhs);
+            if (translated_file(p) && narrow_integer(type)) type = VT_INT;
             bool mixed_word = integer_width(lhs.type) && integer_width(rhs.type) &&
                               (lhs.type == VT_USIZE || rhs.type == VT_USIZE);
             lhs = coerce(p, type, lhs, tok.line, mixed_word || (unsigned_word(type) && integer_width(lhs.type)));
