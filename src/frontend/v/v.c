@@ -8497,9 +8497,11 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                                             : checked_result(p, value, at, fallback, discard);
             continue;
         }
-        if (kind(p) == '[' && callback_type(value.type) && alias_type(value.type) &&
-            alias_of(value.type)->bindings && type_application_followed_by(p->lex, '(')) {
-            uint16_t binding = alias_of(value.type)->bindings;
+        if (kind(p) == '[' && callback_type(value.type) && type_application_followed_by(p->lex, '(')) {
+            /* Generic aliases retain their own bindings. Inline callback
+             * parameters and closures are specialized with the enclosing body. */
+            uint16_t binding = alias_type(value.type) ? alias_of(value.type)->bindings : p->bindings;
+            if (!binding) cf_die(at, "V: callback has no type parameters");
             VTypeBindings given = {.params = type_bindings.data[binding - 1].params};
             parse_type_arguments(p, &given, 0);
             if (memcmp(given.types, type_bindings.data[binding - 1].types,

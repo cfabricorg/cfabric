@@ -22,6 +22,7 @@ UPSTREAM = {
     "builtin_maps/map_guard_error_test.v": "",
     "error_sentinel_test.v": "",
     "fns/indexed_function_pointer_call_test.v": "",
+    "generics/generic_fn_type_value_explicit_call_issue_28945_test.v": "",
     "pointers/translated_pointer_borrow_test.v": "",
     "translated_test.v": "",
     "interfaces/nested_empty_interface_str_test.v": "",
