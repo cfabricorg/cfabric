@@ -11260,7 +11260,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
         if (count == V_MAX_TUPLE_ITEMS) cf_die(line(p), "V: too many assignment targets");
         shared[count] = shared_modifier(p);
         if (shared[count]) v_advance(&p->lex);
-        mutable[count] = shared[count] || take(p, V_MUT);
+        mutable[count] = shared[count] || take(p, V_MUT) || (count && mutable[0] && !shared[0]);
         names[count] = expect(p, V_NAME, "a variable name");
         paths[count] = p->lex;
         if (!assignment_path(&p->lex)) cf_die(names[count].line, "V: invalid assignment target");

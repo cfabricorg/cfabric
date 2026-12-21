@@ -2271,6 +2271,10 @@ type PairAlias = (int, string)
 fn pair() (int, string) { return 7, 'text' }
 
 fn main() {
+    mut n, text := pair()
+    n++
+    text += '!'
+    assert n == 8 && text == 'text!'
     leaf := Leaf{n: 2}
     value := Pair{right: &leaf}
     println(Node{child: value})
