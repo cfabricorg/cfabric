@@ -220,6 +220,28 @@ static bool try_rel8(uint8_t opcode, uint32_t lbl) {
     return true;
 }
 
+/* Pad to a power-of-two boundary with the recommended long NOPs: each decodes
+ * as one instruction, unlike a run of 0x90 on a loop's entry path. */
+static void x64_align(uint32_t boundary) {
+    static const uint8_t nops[9][9] = {
+        {0x90},
+        {0x66, 0x90},
+        {0x0F, 0x1F, 0x00},
+        {0x0F, 0x1F, 0x40, 0x00},
+        {0x0F, 0x1F, 0x44, 0x00, 0x00},
+        {0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00},
+        {0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00},
+        {0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+        {0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+    };
+    uint32_t pad = (0u - s_off) & (boundary - 1u);
+    while (pad) {
+        uint32_t n = pad < 9u ? pad : 9u;
+        for (uint32_t i = 0; i < n; i++) eb(nops[n - 1u][i]);
+        pad -= n;
+    }
+}
+
 static inline void rex(bool w, int r, int x, int b) {
     uint8_t v = 0x40u | (w ? 8u : 0u) | ((r & 8) ? 4u : 0u) | ((x & 8) ? 2u : 0u) | ((b & 8) ? 1u : 0u);
     if (v != 0x40u) eb(v);
@@ -392,6 +414,20 @@ static void x_object_addr(int dst, enum CfObjectTarget kind, uint32_t target) {
     eb(0x8D);
     eb(0x05u | ((dst & 7) << 3));
     e32(0);
+}
+
+/* Functions of one ELF object share a contiguous .text unless each gets its own
+ * section, so a call to one that cannot be interposed needs no relocation.
+ * Mach-O output is split into atoms by its linker and keeps symbolic calls. */
+static bool x64_direct_core(uint32_t target) {
+    if (!x64_native_object()) return true;
+#ifdef CF_EMBED
+    (void)target;
+    return false;
+#else
+    return g_cf.target_os != CF_OS_DARWIN && !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
+           g_cf.cores[target].is_defined && !cf_preemptible_function(&g_cf.cores[target]);
+#endif
 }
 
 static void x_mov_extern(int dst, ExternFn *ef) {
@@ -1206,7 +1242,7 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
                 rex(false, 0, 0, r); eb((uint8_t)(0x58 + (r & 7)));
             }
             if (!s_cur_x64_frameless) eb(0x5D);
-            if (x64_native_object()) {
+            if (!x64_direct_core((uint32_t)cn->imm)) {
                 x_object_addr(X_R11, CF_OBJ_CORE, (uint32_t)cn->imm);
                 rex(false, 0, 0, X_R11); eb(0xFF); modrm_rr(4, X_R11);
             } else {
@@ -1218,7 +1254,7 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
     }
 
     if (cn->op == OP_CORE_CALL) {
-        if (x64_native_object()) {
+        if (!x64_direct_core((uint32_t)cn->imm)) {
             x_object_addr(X_R11, CF_OBJ_CORE, (uint32_t)cn->imm);
             rex(false, 0, 0, X_R11); eb(0xFF); modrm_rr(2, X_R11);
         } else {
@@ -1467,14 +1503,14 @@ static void emit_one_core_x64(IPCore *core) {
         cur += 176;
         s_va_off = cur;
     }
-    /* Incoming GPRs can overlap PnR destinations, so stage the integer parameters.
+    /* Windows stages every parameter; SysV moves them between registers.
      * x87 `long double` parameters are memory-class and consume no register. */
     int n_int_params = 0;
     for (uint8_t p = 0; p < core->num_params; p++) {
         if (ty_is_quad(g_cf.param_types[core->param_offset + p])) continue;
         if (!core->slots[p].is_fp) n_int_params++;
     }
-    int n_param_slots = s_win64 ? (int)core->num_params : n_int_params;
+    int n_param_slots = s_win64 ? (int)core->num_params : 0;
     s_param_off = cur + 8;
     cur += n_param_slots * 8;
 
@@ -1540,7 +1576,7 @@ static void emit_one_core_x64(IPCore *core) {
                       !has_x87_scratch &&
                       !core->uses_va_start && !core->dynamic_stack &&
                       core->local_mem_bytes == 0 && core->num_spills == 0 &&
-                      core->num_extra_flops == 0 && n_int_params == 0 && core->num_params <= 8 &&
+                      core->num_extra_flops == 0 && n_int_params <= 6 && core->num_params <= 8 &&
                       (!s_win64 || core->num_params == 0)); /* Win64 stages parameters through rbp */
     s_cur_x64_core_idx  = (uint32_t)(core - g_cf.cores);
     s_cur_x64_frameless = frameless;
@@ -1587,10 +1623,9 @@ static void emit_one_core_x64(IPCore *core) {
     core->body_offset = s_off;
 
     /* Move incoming parameters into their PnR-assigned Flip-Flop locations.
-     * Integer parameters are staged on the stack first: their destinations
-     * are allocatable registers that overlap the incoming argument registers,
-     * so a direct sequential copy can clobber a parameter that has not been
-     * read yet (observed as `ny` in r8 being overwritten by `path` in rdi).
+     * Integer destinations overlap the incoming argument registers, so SysV
+     * orders the copies: a register is written only once no pending copy
+     * reads it (observed otherwise as `ny` in r8 overwritten by `path` in rdi).
      * SysV copies FP params in reverse order because destinations xmm4..xmm11
      * are above the xmm0..xmm7 argument registers.
      *
@@ -1644,6 +1679,11 @@ static void emit_one_core_x64(IPCore *core) {
     int int_arg = 0, fp_total = 0, stack_arg = 16;
     uint8_t fp_param_idx[MAX_CALL_ARGS];
     int32_t fp_stack_off[MAX_CALL_ARGS];
+    typedef struct { uint8_t dst, src; } X64IntParMv;
+    X64IntParMv int_mv[6];
+    int n_int_mv = 0, n_late = 0;
+    uint8_t late[MAX_CALL_ARGS];
+    int32_t late_off[MAX_CALL_ARGS];
 
     for (uint8_t p = 0; p < core->num_params; p++) {
         if (ty_is_quad(g_cf.param_types[core->param_offset + p])) {
@@ -1663,30 +1703,45 @@ static void emit_one_core_x64(IPCore *core) {
             fp_param_idx[fp_total++] = p;
             continue;
         }
+        uint8_t phys = core->slots[p].phys;
+        bool in_reg = phys != REG_SPILLED && phys != REG_NONE;
+        int32_t home = s_extra_flop_off + (int32_t)core->slots[p].spill_idx * x64_flop_stride();
         if (int_arg < 6) {
-            x_str_rbp(X64_ARG_GPR[int_arg], s_param_off + int_arg * 8);
+            uint8_t src = X64_ARG_GPR[int_arg];
+            if (!in_reg) x_str_rbp(src, home);
+            else if (phys != src) int_mv[n_int_mv++] = (X64IntParMv){phys, src};
         } else {
-            rex(true, X_RAX, 0, X_RBP); eb(0x8B);
-            modrm_mem(X_RAX, X_RBP, -1, 0, stack_arg);
+            /* Loaded once every register argument has been read. */
+            late[n_late++] = p;
+            late_off[p] = stack_arg;
             stack_arg += 8;
-            x_str_rbp(X_RAX, s_param_off + int_arg * 8);
         }
         int_arg++;
     }
 
-    int_arg = 0;
-    for (uint8_t p = 0; p < core->num_params; p++) {
-        uint8_t phys;
-        if (core->slots[p].is_fp) continue;
-        if (ty_is_quad(g_cf.param_types[core->param_offset + p])) continue;
-        phys = core->slots[p].phys;
-        if (phys != REG_SPILLED && phys != REG_NONE) {
-            x_ldr_rbp(phys, s_param_off + int_arg * 8);
-        } else {
-            x_ldr_rbp(X_RAX, s_param_off + int_arg * 8);
-            x_str_rbp(X_RAX, s_extra_flop_off + (int32_t)core->slots[p].spill_idx * x64_flop_stride());
+    while (n_int_mv) {
+        int pick = -1;
+        for (int k = 0; k < n_int_mv && pick < 0; k++) {
+            bool busy = false;
+            for (int m = 0; m < n_int_mv; m++) busy |= m != k && int_mv[m].src == int_mv[k].dst;
+            if (!busy) pick = k;
         }
-        int_arg++;
+        if (pick >= 0) {
+            x_mov_rr(int_mv[pick].dst, int_mv[pick].src);
+            int_mv[pick] = int_mv[--n_int_mv];
+        } else {
+            /* Only cycles remain: free one register through rax, which is
+             * neither an argument nor allocatable. */
+            x_mov_rr(X_RAX, int_mv[0].src);
+            int_mv[0].src = X_RAX;
+        }
+    }
+    for (int k = 0; k < n_late; k++) {
+        uint8_t p = late[k], phys = core->slots[p].phys;
+        bool in_reg = phys != REG_SPILLED && phys != REG_NONE;
+        x_ldr_rbp(in_reg ? phys : X_RAX, -late_off[p]);
+        if (!in_reg)
+            x_str_rbp(X_RAX, s_extra_flop_off + (int32_t)core->slots[p].spill_idx * x64_flop_stride());
     }
     int fp_regs = fp_total < 8 ? fp_total : 8;
     typedef struct { uint8_t dst, src; bool is_f32, done; } X64FpParMv;
@@ -2819,7 +2874,7 @@ static void emit_one_core_x64(IPCore *core) {
             if (i < (core->cold_start ? core->cold_start : core->end_node) &&
                 cf_pnr_is_loop_header((uint32_t)n->imm, i)) {
                 unsigned al = (g_cf.cli_flags & CLI_DENSITY) ? 4u : 16u;
-                while ((s_off & (al - 1u)) != 0) eb(0x90); /* nop */
+                x64_align(al);
             }
             s_lbl_off[n->imm] = s_off;
             s_lbl_seen[n->imm] = 1;
@@ -3272,7 +3327,7 @@ void cf_x64_emit_batch(void) {
             g_cf.cores[c].start_node == g_cf.cores[c].end_node) continue;
         /* Align each function entry to 16 bytes; 4 is enough for --density. */
         unsigned fentry = (g_cf.cli_flags & CLI_DENSITY) ? 4u : 16u;
-        while (s_off & (fentry - 1u)) eb(0x90);
+        x64_align(fentry);
         uint32_t first_fixup = s_fix_cnt;
         emit_one_core_x64(&g_cf.cores[c]);
         if (split && s_fp_pool_cnt) {
