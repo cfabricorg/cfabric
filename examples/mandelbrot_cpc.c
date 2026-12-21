@@ -18,14 +18,16 @@ void outp(int port, int val);
 /* Gate Array hardware colour numbers (5-bit CPC palette). */
 #define BLACK   20
 #define WHITE   11
-#define BLUE    21
-#define GREEN   18
+#define RED     12
+#define YELLOW  10
+
+#define MAX_ITER 24
 
 static int mandel_iter(int cx, int cy) {
     int x = 0;
     int y = 0;
     int iter = 0;
-    while (iter < 16) {
+    while (iter < MAX_ITER) {
         /* Keep x*x inside signed 16-bit range on the Z80. */
         if (x > 128 || x < -128 || y > 128 || y < -128) break;
         int xx = (x * x) >> 6;
@@ -50,23 +52,23 @@ int main(void) {
 
     set_ink(0, BLACK);
     set_ink(1, WHITE);
-    set_ink(2, BLUE);
-    set_ink(3, GREEN);
+    set_ink(2, RED);
+    set_ink(3, YELLOW);
     set_ink(16, BLACK); /* border */
 
     int y = 0;
     while (y < 200) {
         int line = (y >> 3) * 80 + (y & 7) * 0x800;
-        int cy = -76 + ((y * 5) >> 3);
+        int cy = -62 + ((y * 5) >> 3);
         int bx = 0;
         while (bx < 80) {
             int val = 0;
             int p = 0;
             while (p < 4) {
                 int x = (bx << 2) + p;
-                int cx = -140 + ((x * 3) >> 2);
+                int cx = -132 + ((x * 5) >> 3);
                 int it = mandel_iter(cx, cy);
-                int col = (it >= 16) ? 0 : 1 + (it % 3);
+                int col = (it >= MAX_ITER) ? 0 : 1 + (it % 3);
                 if (col & 1) val = val | (0x80 >> p);
                 if (col & 2) val = val | (0x08 >> p);
                 p = p + 1;

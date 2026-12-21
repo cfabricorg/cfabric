@@ -157,8 +157,8 @@ static void write_gb_rom(const char *out_path, const uint8_t *code, uint32_t cod
 /* Gate Array hardware colour numbers (5-bit) for a few CPC palette entries. */
 #define CPC_COL_BLACK   20u
 #define CPC_COL_WHITE   11u
-#define CPC_COL_BLUE    21u
-#define CPC_COL_GREEN   18u
+#define CPC_COL_RED     12u
+#define CPC_COL_YELLOW  10u
 
 /* Mode 1, upper ROM disabled, lower ROM enabled: Gate Array command 0x89. */
 #define CPC_MODE1_NOROM 0x89u
@@ -211,8 +211,8 @@ static void write_cpc_sna(const char *out_path, const uint8_t *code, uint32_t co
     hdr[0x2E] = 0;                          /* selected pen */
     hdr[0x2F + 0] = CPC_COL_BLACK;
     hdr[0x2F + 1] = CPC_COL_WHITE;
-    hdr[0x2F + 2] = CPC_COL_BLUE;
-    hdr[0x2F + 3] = CPC_COL_GREEN;
+    hdr[0x2F + 2] = CPC_COL_RED;
+    hdr[0x2F + 3] = CPC_COL_YELLOW;
     hdr[0x2F + 16] = CPC_COL_BLACK;         /* border */
     hdr[0x40] = CPC_MODE1_NOROM;            /* mode 1, upper ROM off */
     hdr[0x41] = 0x00;                       /* default RAM configuration */

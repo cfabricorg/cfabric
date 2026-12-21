@@ -75,12 +75,16 @@ def parse_sna(path):
     assert hdr[0x43 + 13] == 0x00
     assert (hdr[0x6B] | hdr[0x6C] << 8) == 64
     assert hdr[0x2F] == 20 and hdr[0x2F + 1] == 11
+    assert hdr[0x2F + 2] == 12 and hdr[0x2F + 3] == 10
     return hdr, ram
+
+
+MAX_ITER = 24
 
 
 def mandel(cx, cy):
     x = y = 0
-    for i in range(16):
+    for i in range(MAX_ITER):
         if x > 128 or x < -128 or y > 128 or y < -128:
             return i
         xx = (x * x) >> 6
@@ -90,7 +94,7 @@ def mandel(cx, cy):
         xy = (x * y) >> 5
         x = xx - yy + cx
         y = xy + cy
-    return 16
+    return MAX_ITER
 
 
 def reference(vram):
@@ -98,15 +102,15 @@ def reference(vram):
     bad = 0
     for y in range(200):
         line = (y >> 3) * 80 + (y & 7) * 0x800
-        cy = -76 + ((y * 5) >> 3)
+        cy = -62 + ((y * 5) >> 3)
         for bx in range(80):
             b = vram[line + bx]
             for p in range(4):
                 got = (1 if b & (0x80 >> p) else 0) | (2 if b & (0x08 >> p) else 0)
                 x = (bx << 2) + p
-                cx = -140 + ((x * 3) >> 2)
+                cx = -132 + ((x * 5) >> 3)
                 it = mandel(cx, cy)
-                exp = 0 if it >= 16 else 1 + (it % 3)
+                exp = 0 if it >= MAX_ITER else 1 + (it % 3)
                 if got != exp:
                     bad += 1
     assert bad == 0, f"{bad} pixels differ from the reference"
