@@ -33,6 +33,7 @@ typedef struct {
     bool        keep_call;    /* emit as a shared helper core, never inline */
 } CfRtCapEntry;
 
+#ifndef CF_EMBED
 /* The TypeScript prelude is generated from the runtime's own headers by
  * tools/gen_ts_core_prelude.py and committed, so the layouts a CORE unit sees
  * cannot drift from the ones the linked runtime uses. `make test-rt` fails when
@@ -430,9 +431,11 @@ static const char s_lisp_vm_capture_unit[] =
 static const char s_sched_unit[] =
 #include "sched_unit.inc"
 ;
+#endif
 
 static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
     [CF_RT_CAP_NONE] = { .name = 0 },
+#ifndef CF_EMBED
     [CF_RT_CAP_CRC32] = {
         .name       = "cfrt_crc32",
         .ret_base   = TY_U32,
@@ -3630,12 +3633,14 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_HTTP,
     },
 #endif
+#endif
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
  * source stays self-contained -- it is the unit that must not repeat a typedef. */
 static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_C] = NULL,
+#ifndef CF_EMBED
     [CF_RT_GROUP_TS] = s_ts_core_prelude,
     [CF_RT_GROUP_LISP] = NULL,
     [CF_RT_GROUP_GC] = s_gc_core_prelude,
@@ -3656,6 +3661,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_ASYNC] = s_async_core_prelude,
 #if CF_RT_HTTP
     [CF_RT_GROUP_HTTP] = s_http_core_prelude,
+#endif
 #endif
 };
 
@@ -3717,6 +3723,7 @@ bool cf_rt_cap_signature(CfRtCap cap, CType *ret, CType *params, uint8_t *nparam
     return true;
 }
 
+#ifndef CF_EMBED
 /* --- netlist emission helpers ------------------------------------------- */
 
 static uint16_t rt_node(uint8_t op, uint8_t flags, uint8_t aux,
@@ -4335,8 +4342,14 @@ static void emit_actor_native_ready(IPCore *core) {
     rt_node(OP_RET, 0, 0, ready, WIRE_NONE, WIRE_NONE, 0);
 }
 
+#endif
+
 void cf_rt_cap_emit(IPCore *core, CfRtCap cap) {
+#ifdef CF_EMBED
+    (void)core;
+#endif
     switch (cap) {
+#ifndef CF_EMBED
     case CF_RT_CAP_CRC32:       emit_crc32(core); break;
     case CF_RT_CAP_SAT_ADD_I16: emit_sat_add_i16(core); break;
     case CF_RT_CAP_RING_INIT:   emit_ring_init(core); break;
@@ -4358,11 +4371,13 @@ void cf_rt_cap_emit(IPCore *core, CfRtCap cap) {
     case CF_RT_CAP_ACTOR_SEND:  emit_fifo_native_push(core); break;
     case CF_RT_CAP_ACTOR_RECV:  emit_fifo_native_pop(core); break;
     case CF_RT_CAP_ACTOR_READY: emit_actor_native_ready(core); break;
+#endif
     default:
         cf_die(0, "runtime capability '%s' has no emitter", cf_rt_cap_name(cap));
     }
 }
 
+#ifndef CF_EMBED
 /* --- listing ------------------------------------------------------------- */
 
 static const char *ty_name(uint16_t base) {
@@ -4402,3 +4417,4 @@ void cf_rt_cap_list(FILE *out) {
         fputc('\n', out);
     }
 }
+#endif
