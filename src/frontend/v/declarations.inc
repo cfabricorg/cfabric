@@ -980,6 +980,12 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
 static VNumericOperand inference_expression(VParser *p, VLexer *argument, int min_prec, unsigned depth) {
     if (depth >= V_MAX_DEPTH) return (VNumericOperand){0};
     VNumericOperand lhs = inference_operand(p, argument, depth);
+    if (argument->token.kind == V_OR_BLOCK && (option_type(lhs.type) || result_type(lhs.type))) {
+        v_advance(argument);
+        if (!v_skip_group(argument, '{')) return (VNumericOperand){0};
+        lhs = (VNumericOperand){.type = result_type(lhs.type) ? result_payload_type(lhs.type) :
+                                record_of(lhs.type)->fields[0].type};
+    }
     for (int prec; (prec = precedence(argument->token.kind)) >= min_prec;) {
         int op = argument->token.kind;
         if (op == V_ARROW || op == V_IS || op == V_NOT_IS) return (VNumericOperand){0};

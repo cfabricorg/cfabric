@@ -218,6 +218,7 @@ UPSTREAM = {
     "tmpl_html_directive_test.v": "",
     "tmpl_html_directive_typed_test.v": "",
     "tmpl_html_params_test.v": "",
+    "tmpl_html_params_struct_test.v": "",
     "tmpl_literal_dollar_test.v": "",
     "value_branch_negative_float_operand_test.v": "",
 }
@@ -729,6 +730,8 @@ fn main() {
     assert echo(7) == 7
     ticket := selected.Ticket{id: 7}
     assert ticket.str() == 'choice.Ticket{\\n    id: 7\\n}'
+    maybe := ?int(3)
+    assert identity(maybe or { 0 }) == 3
     point := identity(Point{3})
     assert count(&point) == 5
     read := captured_value()
