@@ -518,7 +518,10 @@ static uint8_t par_work_shift(uint32_t first, uint32_t end) {
         if (t[p].kind != TOK_KW_FOR) continue;
         uint32_t q = for_clause_end(p+2, TOK_SEMI);
         if (q+4 >= end || t[q+4].kind != TOK_SEMI || t[q+3].kind != TOK_INT) return 0;
-        for (int64_t n = t[q+3].val; n > 1; n >>= 1) credit++;
+        /* Round the estimated work up so a nearly full batch can use
+         * all available workers, e.g. 240 expensive samples per row. */
+        int64_t n = t[q+3].val;
+        if (n > 1) for (n--; n && credit < 13; n >>= 1) credit++;
     }
     unsigned shift = weight <= 48 ? 13 : weight <= 128 ? 11 : 8;
     return credit < shift ? shift - credit : 0;
