@@ -48,8 +48,10 @@ static VValue format_string(VParser *p, const char *format, VValue *args, uint8_
 static VValue error_string(VParser *p, VValue error, int at) {
     uint16_t result = typed_slot(p, VT_STRING);
     uint32_t done = label(p);
-    write_slot(p, result, string_constant(p, "none"));
+    write_slot(p, result, string_constant(p, "nil"));
     branch(p, OP_BRZ, error.wire, done);
+    write_slot(p, result, string_constant(p, "none"));
+    branch(p, OP_BRZ, load_field(p, error, &sum_tag_field).wire, done);
     VValue code = error_value(p, error, false);
     VValue message = error_value(p, error, true);
     write_slot(p, result, message);

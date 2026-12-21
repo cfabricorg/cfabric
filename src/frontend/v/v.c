@@ -182,7 +182,7 @@ typedef struct {
     int startup_core, exit_core, failure_core, interface_equal_core;
     int string_alloc_core, literal_size_core;
     uint32_t arguments_offset, allocations_offset, strings_offset, exit_callbacks_offset;
-    uint32_t workers_offset, sentinel_offset;
+    uint32_t workers_offset, sentinel_offset, none_error_offset;
     VType result_type, expected_enum, expected_integer, expected_record_reference, expected_branch;
     bool in_defer, in_constant, unsafe, tests, declaring_records, direct_array_access, noreturn;
     bool scanning_static, saving_static, array_scope_used, load_builtin_declarations, short_record_argument;
@@ -1159,6 +1159,8 @@ static bool compatible_callback(VType left, VType right, unsigned depth) {
     return true;
 }
 
+static VValue none_error(VParser *p);
+
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
     if (value.type == type) return value;
@@ -1176,7 +1178,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return value;
     }
     if (underlying(type) == VT_ERROR) {
-        if (value.type == VT_NONE) return constant(p, type, 0);
+        if (value.type == VT_NONE) value = none_error(p);
         if (underlying(value.type) != VT_ERROR) value = pack_record_error(p, value, at);
         if (!value.type) cf_die(at, "V: value does not implement IError");
         value.type = type;
@@ -9674,7 +9676,7 @@ static VValue expression(VParser *p, int min_prec) {
         if ((tok.kind == V_IS || tok.kind == V_NOT_IS) && underlying(lhs.type) == VT_ERROR &&
             kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("none"))) {
             v_advance(&p->lex);
-            lhs = compare(p, tok.kind == V_IS ? CC_EQ : CC_NE, lhs, constant(p, VT_ERROR, 0));
+            lhs = compare(p, tok.kind == V_IS ? CC_EQ : CC_NE, error_tag(p, lhs), constant(p, VT_INT, 0));
             continue;
         }
         if (tok.kind == V_IS || tok.kind == V_NOT_IS) {
@@ -9850,7 +9852,7 @@ static VValue expression(VParser *p, int min_prec) {
                     VValue error = load_field(p, option, &result_error_field);
                     lhs = compare(p, tok.kind == V_EQ ? CC_NE : CC_EQ, error, constant(p, VT_ERROR, 0));
                 } else if (underlying(option.type) == VT_ERROR) {
-                    lhs = compare(p, comparison(tok.kind), option, constant(p, VT_ERROR, 0));
+                    lhs = compare(p, comparison(tok.kind), error_tag(p, option), constant(p, VT_INT, 0));
                 } else {
                     cf_die(tok.line, "V: none requires an option, result or IError for comparison");
                 }
@@ -12242,7 +12244,7 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
 static VValue compare_match_pattern(VParser *p, uint8_t cc, VValue subject, VValue pattern, int at) {
     if (cc == CC_EQ) {
         if (pattern.type == VT_NONE && underlying(subject.type) == VT_ERROR)
-            return compare(p, CC_EQ, subject, constant(p, VT_ERROR, 0));
+            return compare(p, CC_EQ, error_tag(p, subject), constant(p, VT_INT, 0));
         if (record_type(single_pointer_target(subject.type)) && record_type(pattern.type)) {
             guard_or_panic(p, subject.wire, "cannot match a nil struct reference");
             subject.type = single_pointer_target(subject.type);

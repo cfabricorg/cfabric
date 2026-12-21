@@ -21,6 +21,7 @@ UPSTREAM = {
     "assign/complex_assign_test.v": "",
     "builtin_maps/map_guard_error_test.v": "",
     "error_sentinel_test.v": "",
+    "interfaces/nested_empty_interface_str_test.v": "",
     "infix_negated_right_operand_test.v": "",
     "comptime/comptime_anonymous_return/main_test.v": "",
     "alias_cast_to_fixed_array_test.v": (
