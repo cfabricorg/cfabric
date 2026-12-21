@@ -54,6 +54,44 @@ def oracle(path, td, tag):
 def differential_cases():
     out = {}
 
+    # unsigned and size_t counters reach the SIMD templates; mixed-sign and
+    # mixed-width comparisons must keep their C meaning.
+    out["unsigned_simd_counters"] = r"""
+        #include <stdio.h>
+        #include <stddef.h>
+        #include <stdint.h>
+        static uint8_t b[300], c[300];
+        static int v[300], w[300];
+        static double d[300], e[300];
+        static uint64_t sum8(const uint8_t *p, size_t n) { uint64_t s = 0; for (size_t i = 0; i < n; i++) s += p[i]; return s; }
+        static int sum32(const int *p, unsigned n) { int s = 0; for (unsigned i = 0; i < n; i++) s += p[i]; return s; }
+        static void copy(uint8_t *a, const uint8_t *p, size_t n) { for (size_t i = 0; i < n; i++) a[i] = p[i]; }
+        static void fill(int *p, unsigned from, unsigned n, int x) { for (unsigned i = from; i < n; i++) p[i] = x; }
+        static void axpy(double *y, const double *x, double k, size_t n) { for (size_t i = 0; i < n; i++) y[i] += k * x[i]; }
+        static void add(int *p, const int *q, size_t n) { size_t i; for (i = 0; i < n; i++) p[i] += q[i]; p[0] += (int)i; }
+        static int mixed(const int *p, int from, unsigned n) { int s = 0; for (int i = from; i < n; i++) s += p[i]; return s; }
+        static int narrow(const int *p, unsigned n) { int s = 0; for (unsigned i = 0; i < 37u; i++) s += p[i]; return s + (int)n; }
+        static unsigned hash(const void *p, size_t n) {
+            const uint8_t *q = p; unsigned h = 2166136261u;
+            for (size_t i = 0; i < n; i++) h = (h ^ q[i]) * 16777619u;
+            return h;
+        }
+        int main(void) {
+            for (unsigned n = 0; n < 140; n += n < 70 ? 1 : 13) {
+                for (int i = 0; i < 300; i++) {
+                    b[i] = (uint8_t)(i * 7); c[i] = (uint8_t)i; v[i] = i * 77777; w[i] = -i; d[i] = i; e[i] = i * 0.5;
+                }
+                uint64_t s = sum8(b + 1, n);
+                int t = sum32(v + 1, n);
+                copy(c + 3, b, n); copy(b + 5, b, n);
+                fill(w, 2, n, 9); axpy(d, e, 3.0, n); add(v, w, n);
+                printf("%u %llu %d %u %u %u %u %u %d %d\n", n, (unsigned long long)s, t, hash(c, 300), hash(b, 300),
+                       hash(w, sizeof w), hash(d, sizeof d), hash(v, sizeof v), mixed(v, -1, n), narrow(w, n));
+            }
+            return 0;
+        }
+    """
+
     # Accumulator recursion on 32-bit types: wraparound, garbage in the high
     # half of incoming registers, both call orders and each folded operator.
     out["int_accumulator_recursion"] = r"""

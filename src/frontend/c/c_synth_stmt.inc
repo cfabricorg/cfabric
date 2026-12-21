@@ -724,8 +724,13 @@ static void synth_stmt_value(ExprVal *value) {
              * this ordering a 3-trip integrator loop - the shape that dominates
              * N-body kernels - is always unrolled and never vectorised. */
             /* 34 covers a braced two-statement FP pair body (2x16 + braces). */
-            if (iv_ok && !has_branch && !has_ctrl && !has_call && !has_decl &&
-                body_len <= 34 && (bound_is_const || bound_is_var) &&
+            bool simd_iv = iv_ok && (bound_is_const || bound_is_var);
+            if (!simd_iv && is_unsigned_simd_count(iv_loc, bound_is_const, bound_c, bound_loc))
+                simd_iv = !has_jump && !has_nested && !(s_par_body && s_par_body->narrays) &&
+                          !ident_modified_in_tokens(body_pos, body_end, iv_name) &&
+                          (bound_is_const || !ident_modified_in_tokens(body_pos, body_end, bound_name));
+            if (simd_iv && !has_branch && !has_ctrl && !has_call && !has_decl &&
+                body_len <= 34 &&
                 step_is_const && step_c == 1) {
                 if (try_synth_simd_for(in_s, in_e, body_pos, iv_name, iv_loc,
                                        bound_is_const, bound_c, bound_loc)) {

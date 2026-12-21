@@ -3099,6 +3099,22 @@ static void emit_one_core_x64(IPCore *core) {
             store_xvec(n, xd);
             break;
         }
+        case OP_VPADAL: {
+            /* psadbw against zero sums each half's 8 bytes into a qword, which
+             * serves u64x2 lanes and, being below 2^32, u32x4 lanes as well. */
+            int va = load_xvec(n->in0, 0);
+            int vs = load_xvec(n->in1, 1);
+            int xd = dst_xfp(n, 0);
+            int t = va == 1 ? 0 : 1; /* xmm0..xmm2 are never allocated */
+            if (vs != t) x_movsd_rr(t, vs, false);
+            eb(0x66); eb(0x0F); eb(0xEF); modrm_rr(2, 2);                        /* pxor xmm2, xmm2 */
+            eb(0x66); eb(0x0F); eb(0xF6); modrm_rr(t, 2);                        /* psadbw t, xmm2 */
+            uint8_t add = n->aux == VEC_I64x2 ? 0xD4 : 0xFE;                     /* paddq / paddd */
+            eb(0x66); rex(false, t, 0, va); eb(0x0F); eb(add); modrm_rr(t, va);
+            if (xd != t) x_movsd_rr(xd, t, false);
+            store_xvec(n, xd);
+            break;
+        }
         case OP_VPACK2: {
             int xn = load_xfp(n->in0, 0);
             int xm = load_xfp(n->in1, 1);

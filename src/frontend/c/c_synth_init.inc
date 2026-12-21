@@ -882,6 +882,22 @@ static bool is_unroll_int_var(const LocalVar *lv) {
            (lv->type.base == TY_I32 || lv->type.base == TY_I64);
 }
 
+/* Unsigned counterpart for the SIMD templates.  They compare signed 64-bit
+ * values: 32-bit counters are kept zero-extended, and a 64-bit index above
+ * INT64_MAX cannot address an array element.  The bound must be unsigned and no
+ * wider, or a mixed comparison (or a wrapping counter) would change meaning. */
+static bool is_unsigned_simd_count(const LocalVar *iv, bool bound_is_const, int64_t bound_c,
+                                   const LocalVar *bound) {
+    const LocalVar *vars[2] = { iv, bound_is_const ? iv : bound };
+    for (int i = 0; i < 2; i++) {
+        const LocalVar *lv = vars[i];
+        if (!lv || lv->on_stack || lv->type.ptr_depth || lv->type.is_array || lv->type.volatile_quals ||
+            (lv->type.base != TY_U32 && lv->type.base != TY_U64)) return false;
+    }
+    if (bound_is_const) return bound_c >= 0 && (iv->type.base == TY_U64 || bound_c <= UINT32_MAX);
+    return bound != iv && (iv->type.base == TY_U64 || bound->type.base == TY_U32);
+}
+
 /* Current compile-time value of a local, when its Flip-Flop wire is already a
  * folded OP_CONST.  This is what makes `for (j = i + 1; j < 3; j++)` unrollable:
  * while the enclosing loop is being unrolled, `i` is a literal, so the inner

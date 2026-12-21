@@ -1468,11 +1468,9 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 else if (a_arr.base_ty == TY_I32 && acc_loc->type.base == TY_I32) ok_red = true;
                 else if (a_arr.base_ty == TY_I64 && acc_loc->type.base == TY_I64 && !is_dot) ok_red = true;
                 /* u8 sums widen each 16-byte load into lanes as wide as the
-                 * accumulator (OP_VPADAL), so no lane overflows early.  The x64 SWAR path is kept:
-                 * its allocator has no register outside every pool to use as
-                 * scratch, unlike ARM64's v8-v15. */
+                 * accumulator (OP_VPADAL), so no lane overflows early. */
                 else if (a_arr.base_ty == TY_U8 && !is_dot &&
-                         g_cf.target_arch == ARCH_ARM64 && !(g_cf.cli_flags & CLI_VERILOG) &&
+                         (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64) &&
                          (acc_loc->type.base == TY_I32 || acc_loc->type.base == TY_U32 ||
                           acc_loc->type.base == TY_I64 || acc_loc->type.base == TY_U64))
                     ok_red = true;
@@ -1591,8 +1589,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
      *        compare to zero) and widens that too.  A mask byte is 0xFF, so the
      *        accumulated total counts 255 per match and one exact /255 at the
      *        end recovers the hit count.
-     * ARM64 only, since OP_VPADAL lowers there. */
-    if (g_cf.target_arch == ARCH_ARM64 && in_len == 18 &&
+     * Win64 has too few volatile xmm registers for the four vector slots. */
+    if ((g_cf.target_arch == ARCH_ARM64 || (g_cf.target_arch == ARCH_X64 && !cf_target_windows())) && in_len == 18 &&
         g_cf.tokens[in_s].kind == TOK_IDENT &&
         g_cf.tokens[in_s + 1].kind == TOK_PLUSEQ &&
         tok_is_arr_iv(in_s + 2, iv_name, &n0) &&
