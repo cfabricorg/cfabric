@@ -4810,7 +4810,17 @@ fn main() {{
 
 def test_v_comptime_option_unwrap():
     source = """
-struct Row { number ?int }
+struct Row { mut: number ?int }
+fn increment[T](mut n T) {
+    $if T is int { n++ }
+}
+fn update[T](mut row T) {
+    $for field in T.fields {
+        $if field.is_option {
+            increment(mut row.$(field.name)?)
+        }
+    }
+}
 fn collect[T](row T) []int {
     mut out := []int{}
     $for field in T.fields {
@@ -4832,6 +4842,10 @@ fn propagate(row Row) ?int {
 fn main() {
     assert collect(Row{7}) == [7, 7]
     assert (propagate(Row{}) or { -1 }) == -1
+    mut row := Row{}
+    update(mut row)
+    update(mut row)
+    assert row.number? == 2
 }
 """
     run(CFABRIC, "--lang=v", "-e", source)

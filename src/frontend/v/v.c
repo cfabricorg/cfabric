@@ -8054,11 +8054,12 @@ typedef struct {
 static VValue map_entry_address(VParser *p, VValue map, VValue key, bool insert);
 static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bool discard);
 
-static VAddressPath address_path(VParser *p, bool indexed_fields, int at) {
+static VAddressPath address_path(VParser *p, bool indexed_fields, bool mutable_argument, int at) {
     VAddressPath path = {0};
+    bool reflected_field = false;
     if (take(p, '(')) {
         enter(p);
-        path = address_path(p, indexed_fields, at);
+        path = address_path(p, indexed_fields, mutable_argument, at);
         expect(p, ')', "')' after addressed expression");
         p->depth--;
     } else {
@@ -8096,6 +8097,7 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, int at) {
         }
     }
     while (kind(p) == '.' || (indexed_fields && kind(p) == '[')) {
+        reflected_field = false;
         if (path.field.type) path.base = load_field(p, path.base, &path.field);
         path.field = (VField){0};
         path.base = narrowed_record_storage(p, narrow_option_member(p, path.base), at);
@@ -8149,7 +8151,7 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, int at) {
             cf_die(member.line, "V: address-taking requires an inline struct field");
         const VRecord *owner = select_field(record_of(path.base.type), member, &path.field);
         if (!owner) cf_die(member.line, "V: unknown field '%.*s'", CF_STR_FMT(member.text));
-        check_reflected_field_access(p, owner, &path.field, reflected, member.line);
+        reflected_field = check_reflected_field_access(p, owner, &path.field, reflected, member.line);
         resolve_interface_field(p, &path.base, &path.field);
     }
     if (option_type(path.field.type)) {
@@ -8157,8 +8159,20 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, int at) {
         if (find_narrowing(p->narrowing, option.wire, false))
             cf_die(at, "V: cannot take the address of a narrowed option field");
         if (take(p, '?')) {
-            (void)checked_option(p, option, at, false, false);
-            path.field = record_of(option.type)->fields[0];
+            const VField *payload = &record_of(option.type)->fields[0];
+            option.writable = path.base.writable && path.field.mutable;
+            if (mutable_argument && reflected_field && option.writable && payload->type) {
+                /* A reflected decoder can initialize an absent payload in
+                 * place. Never overwrite an existing value on a later call. */
+                uint32_t ready = label(p);
+                branch(p, OP_BRNZ, load_field(p, option, &sum_tag_field).wire, ready);
+                store_field(p, option, payload, default_value(p, payload->type));
+                store_field(p, option, &sum_tag_field, constant(p, VT_INT, 1));
+                mark(p, ready);
+            } else {
+                (void)checked_option(p, option, at, false, false);
+            }
+            path.field = *payload;
             path.base = option;
         }
     }
@@ -8166,7 +8180,7 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, int at) {
 }
 
 static VValue mutable_field_address(VParser *p, VType type, int at) {
-    VAddressPath path = address_path(p, true, at);
+    VAddressPath path = address_path(p, true, true, at);
     if (!path.base.writable || !path.field.mutable || path.field.type != type)
         cf_die(at, "V: mut argument must be a mutable field of type %s", type_name(type));
     if (!p->unsafe && path.storage_error) cf_die(at, "V: %s", path.storage_error);
@@ -8187,7 +8201,7 @@ static VValue addressable_array_field(VParser *p, VValue base, const VField *fie
 }
 
 static VValue field_address(VParser *p, bool indexed_fields, int at) {
-    VAddressPath path = address_path(p, indexed_fields, at);
+    VAddressPath path = address_path(p, indexed_fields, false, at);
     VField field = path.field;
     if (!p->unsafe && path.storage_error) cf_die(at, "V: %s", path.storage_error);
     if (field.sized_string && (path.base.writable || p->unsafe)) {
