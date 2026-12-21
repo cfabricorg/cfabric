@@ -4029,6 +4029,10 @@ struct PlainWorker {
 mut:
     value int
 }
+fn worker_append(mut items []int) {
+    items[0]++
+    items << 7
+}
 fn update_plain(mut worker PlainWorker) { worker.value = 42 }
 interface Updatable {
 mut:
@@ -4129,6 +4133,10 @@ fn main() {
     assert (wrapped({'a': 42}, 'b') or { assert err.msg() == 'missing'; -1 }) == -1
     assert (at([42], 1) or { -1 }) == -1
     mut worker := &Worker{}
+    mut pending := [2]
+    append_task := spawn worker_append(mut pending)
+    append_task.wait()
+    assert pending == [3, 7]
     mut plain := &PlainWorker{}
     update := spawn update_plain(mut plain)
     update.wait()
