@@ -32,6 +32,44 @@ def collatz_len(n):
     return steps
 
 
+def collatz_max(limit):
+    best = 0
+    i = 1
+    while i <= limit:
+        n = i
+        steps = 0
+        while n > 1:
+            if n % 2 == 0:
+                n = n // 2
+            else:
+                n = 3 * n + 1
+            steps += 1
+        if steps > best:
+            best = steps
+        i += 1
+    return best
+
+
+def prime_count(limit):
+    count = 0
+    n = 2
+    while n <= limit:
+        ok = 1
+        if n > 2:
+            if n % 2 == 0:
+                ok = 0
+            else:
+                d = 3
+                while d * d <= n:
+                    if n % d == 0:
+                        ok = 0
+                        break
+                    d += 2
+        count += ok
+        n += 1
+    return count
+
+
 class PrimeResult(BaseModel):
     n: int
     is_prime: bool
@@ -53,12 +91,22 @@ async def collatz(n: int):
     return {"n": n, "steps": collatz_len(n), "engine": "cfabric-arm64"}
 
 
+@app.get("/compute/collatz_max/{limit}")
+async def collatz_max_route(limit: int):
+    return {"limit": limit, "best": collatz_max(limit)}
+
+
+@app.get("/compute/prime_count/{limit}")
+async def prime_count_route(limit: int):
+    return {"limit": limit, "count": prime_count(limit)}
+
+
 def cfabric_run():
     if "--serve" in sys.argv:
         import uvicorn
         idx = sys.argv.index("--serve")
         port = int(sys.argv[idx + 1]) if idx + 1 < len(sys.argv) else 8080
-        uvicorn.run(app, host="127.0.0.1", port=port)
+        uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
         return
 
     from fastapi.testclient import TestClient
