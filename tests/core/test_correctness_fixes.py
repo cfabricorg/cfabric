@@ -54,6 +54,80 @@ def oracle(path, td, tag):
 def differential_cases():
     out = {}
 
+    # Short string compares and copies become word-sized integer operations:
+    # check every length, every differing byte, and strings that end exactly
+    # at an unmapped page.
+    lits = ["", "a", "GET", "null", "false", "string", "private", "continue", "interface",
+            "constructor", "Content-Length", "fifteen_letters"]
+    checks = "\n".join(
+        f"""static void t{i}(const char *s) {{
+            int r = 0;
+            r |= (strcmp(s, "{t}") == 0) << 0; r |= (!strcmp("{t}", s)) << 1;
+            if (strcmp(s, "{t}")) r |= 4;
+            r |= (strncmp(s, "{t}", {len(t)}) == 0) << 3; r |= (strncmp(s, "{t}", {len(t) + 3}) != 0) << 4;
+            r |= (strncmp(s, "{t}", 2) == 0 && s) << 5; r |= (strcmp(s, "{t}") < 0) << 6;
+            int w = 0;
+            w |= (cmp(s, "{t}") == 0) << 0; w |= (cmp(s, "{t}") == 0) << 1; w |= (cmp(s, "{t}") != 0) << 2;
+            w |= (ncmp(s, "{t}", {len(t)}) == 0) << 3; w |= (ncmp(s, "{t}", {len(t) + 3}) != 0) << 4;
+            w |= (ncmp(s, "{t}", 2) == 0) << 5; w |= (cmp(s, "{t}") < 0) << 6;
+            total += r + 1; if (r != w) {{ bad++; printf("str {i} '%s' %d %d\\n", s, r, w); }}
+        }}""" for i, t in enumerate(lits))
+    mem = "\n".join(
+        f"""static void m{n}(unsigned char *p, unsigned char *q) {{
+            for (int i = 0; i < {n}; i++) p[i] = q[i] = (unsigned char)(i * 37 + 200);
+            if (memcmp(p, q, {n}) != 0) bad++;
+            for (int i = 0; i < {n}; i++) {{ q[i] ^= 128; if (!memcmp(p, q, {n})) bad++; q[i] ^= 128; }}
+            unsigned char d[{n} + 2]; d[0] = d[{n} + 1] = 77;
+            if (memcpy(d + 1, p, {n}) != d + 1 || mcmp(d + 1, p, {n}) || d[0] != 77 || d[{n} + 1] != 77) bad++;
+            total++;
+        }}""" for n in range(1, 34))
+    out["short_string_words"] = (r"""
+        #include <stdio.h>
+        #include <string.h>
+        #include <stdint.h>
+        #include <unistd.h>
+        #include <sys/mman.h>
+        static int (*volatile cmp)(const char *, const char *) = strcmp;
+        static int (*volatile ncmp)(const char *, const char *, size_t) = strncmp;
+        static int (*volatile mcmp)(const void *, const void *, size_t) = memcmp;
+        static int bad; static long total;
+        """ + checks + "\n" + mem + r"""
+        static uint64_t bits(double d) { uint64_t u; memcpy(&u, &d, sizeof u); return u; }
+        static double back(uint64_t u) { double d; memcpy(&d, &u, sizeof d); return d; }
+        static uint32_t fbits(float d) { uint32_t u; memcpy(&u, &d, sizeof u); return u; }
+        struct P { char tag[4]; int n; };
+        static int tag(struct P *p) { memcpy(p->tag, "LIST", 4); p->n = 7; return memcmp(p->tag, "LIST", 4) == 0; }
+        int main(void) {
+            long page = sysconf(_SC_PAGESIZE);
+            char *base = mmap(0, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (mprotect(base + page, page, PROT_NONE)) return 1;
+            const char *lits[] = { LITS };
+            for (int l = 0; l < COUNT; l++) {
+                size_t n = strlen(lits[l]);
+                /* The literal, each prefix, each changed byte and a longer string. */
+                for (int gap = 0; gap < 20; gap++)
+                    for (size_t cut = 0; cut <= n + 1; cut++)
+                        for (int kind = 0; kind < 2; kind++) {
+                            memset(base + page - 64, 'x', 64);
+                            size_t used = cut > n ? n + 2 : cut < n && !kind ? cut + 1 : n + 1;
+                            char *s = base + page - gap - used;
+                            for (size_t i = 0; i + 1 < used; i++) s[i] = i < n ? lits[l][i] : 'q';
+                            s[used - 1] = 0;
+                            if (cut < n && kind) s[cut] = '~';
+                            CALLS
+                        }
+            }
+            unsigned char *hi = (unsigned char *)base + page;
+            static unsigned char other[64];
+            MEMS
+            struct P p;
+            printf("%d %ld %llx %g %x %d\n", bad, total, (unsigned long long)bits(-2.5), back(bits(1.75)), fbits(1.5f), tag(&p));
+            return 0;
+        }
+        """.replace("LITS", ", ".join(f'"{t}"' for t in lits)).replace("COUNT", str(len(lits)))
+           .replace("CALLS", " ".join(f"t{i}(s);" for i in range(len(lits))))
+           .replace("MEMS", " ".join(f"m{n}(hi - {n}, other);" for n in range(1, 34))))
+
     # unsigned and size_t counters reach the SIMD templates; mixed-sign and
     # mixed-width comparisons must keep their C meaning.
     out["unsigned_simd_counters"] = r"""

@@ -18,6 +18,7 @@ static uint32_t parse_label_address(void);
 static uint16_t lval_address(LVal lv);
 static void emit_object_copy(uint16_t dst, uint16_t src, uint32_t bytes, uint8_t dst_aux, uint8_t src_aux);
 static void emit_struct_copy(uint16_t dst_addr, uint16_t src_addr, uint32_t bytes);
+static int alloc_temp_int_slot(void);
 
 static uint8_t volatile_mem_aux(CType type) {
     return cf_volatile_qualified(type) ? MEM_AUX_VOLATILE : 0;
@@ -286,6 +287,8 @@ static ExprVal lval_to_rval(LVal lv) {
 static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_t bucket);
 static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32_t bucket, const ExprVal *args,
                                                uint8_t nargs);
+static CF_NOINLINE ExprVal emit_extern_call(CfStr name, uint32_t line, int eid, const ExprVal *args,
+                                            uint8_t nargs);
 
 /* Parse postfix / primary returning either LVal (if out_lv != NULL and lvalue) or ExprVal */
 static CType fn_ptr_type_for_core(int cid) {
@@ -2387,6 +2390,169 @@ static bool fold_string_builtin(CfStr name, const ExprVal *args, uint8_t nargs,
     return true;
 }
 
+/* Largest comparisons and copies the string builtins expand in place.  The
+ * string bound is one page-guarded pair of words. */
+enum { INLINE_MEMORY_BYTES = 32, INLINE_STRING_BYTES = 16 };
+
+static bool ends_equality_operand(uint16_t kind) {
+    return kind == TOK_RPAREN || kind == TOK_RBRACK || kind == TOK_RBRACE || kind == TOK_SEMI ||
+           kind == TOK_COMMA || kind == TOK_COLON || kind == TOK_QUEST || kind == TOK_LAND || kind == TOK_LOR;
+}
+
+/* Whether the call that ends just before the current token only has its result
+ * tested against zero.  Only the sign of a string comparison is specified, so
+ * the expansions below may replace nothing else. */
+static bool call_tested_for_zero(CfStr name) {
+    uint32_t end = cf_token_pos, at = end, depth = 0;
+    if (!end || end + 2 >= g_cf.tok_count || g_cf.tokens[end - 1].kind != TOK_RPAREN) return false;
+    do {
+        if (!at--) return false;
+        if (g_cf.tokens[at].kind == TOK_RPAREN) depth++;
+        if (g_cf.tokens[at].kind == TOK_LPAREN) depth--;
+    } while (depth);
+    if (at < 3 || g_cf.tokens[at - 1].kind != TOK_IDENT ||
+        !cf_str_eq(tok_name(&g_cf.tokens[at - 1]), name)) return false;
+    uint16_t before = g_cf.tokens[at - 2].kind, after = g_cf.tokens[end].kind;
+    if (before == TOK_BANG) return true;
+    bool starts = before == TOK_LPAREN || before == TOK_LAND || before == TOK_LOR || before == TOK_ASSIGN ||
+                  before == TOK_KW_RETURN || before == TOK_COMMA || before == TOK_QUEST ||
+                  before == TOK_COLON || before == TOK_SEMI || before == TOK_LBRACE;
+    if (!starts) return false;
+    if (after == TOK_EQ || after == TOK_NE)
+        return g_cf.tokens[end + 1].kind == TOK_INT && g_cf.tokens[end + 1].val == 0 &&
+               ends_equality_operand(g_cf.tokens[end + 2].kind);
+    if (after == TOK_LAND || after == TOK_LOR || after == TOK_QUEST) return true;
+    if (after != TOK_RPAREN) return false;
+    return before == TOK_LAND || before == TOK_LOR ||
+           (before == TOK_LPAREN && (g_cf.tokens[at - 3].kind == TOK_KW_IF ||
+                                     g_cf.tokens[at - 3].kind == TOK_KW_WHILE));
+}
+
+static bool constant_size(ExprVal value, uint64_t limit, uint32_t *size) {
+    if (value.wire == WIRE_NONE || ty_is_float(value.type)) return false;
+    const Node *n = &g_cf.nodes[value.wire];
+    if (n->op != OP_CONST || (n->flags & FLAG_FLOAT)) return false;
+    uint64_t bytes = (uint64_t)g_cf.consts[n->imm];
+    *size = (uint32_t)bytes;
+    return bytes <= limit;
+}
+
+static uint64_t little_endian_word(const char *bytes, uint32_t width) {
+    uint64_t word = 0;
+    for (uint32_t i = 0; i < width; i++) word |= (uint64_t)(uint8_t)bytes[i] << (8 * i);
+    return word;
+}
+
+static uint16_t load_word(uint16_t base, uint32_t offset, uint32_t width) {
+    uint8_t kind = width == 8 ? MEM_I64 : width == 4 ? MEM_U32 : width == 2 ? MEM_U16 : MEM_U8;
+    return emit_node(OP_MEM_LD, FLAG_PURE | (width < 8 ? FLAG_NONNEG : 0), MEM_AUX(kind, 0),
+                     base, WIRE_NONE, WIRE_NONE, (int32_t)offset);
+}
+
+/* Nonzero iff the first `size` bytes differ.  Reads exactly those bytes, with
+ * the last word overlapping the previous one instead of a tail of small loads. */
+static uint16_t emit_bytes_differ(uint16_t left, uint16_t right, const char *text, uint32_t size) {
+    uint16_t result = WIRE_NONE;
+    for (uint32_t at = 0; at < size;) {
+        uint32_t width = size >= 8 ? 8 : size >= 4 ? 4 : size >= 2 ? 2 : 1;
+        if (at + width > size) at = size - width;
+        uint16_t a = load_word(left, at, width);
+        uint16_t b = text ? emit_const_int((int64_t)little_endian_word(text + at, width))
+                          : load_word(right, at, width);
+        uint16_t diff = emit_node(OP_XOR, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+        result = result == WIRE_NONE ? diff : emit_node(OP_OR, FLAG_PURE, 0, result, diff, WIRE_NONE, 0);
+        at += width;
+    }
+    return result == WIRE_NONE ? emit_const_int(0) : result;
+}
+
+static uint16_t emit_nonzero(uint16_t wire) {
+    return emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, wire, emit_const_int(0), WIRE_NONE, 0);
+}
+
+static bool inline_string_builtins(CfStr name, uint32_t bucket, int *eid) {
+    if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||
+        (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL | CLI_GPU_RUN | CLI_GPU_DUMP | CLI_DENSITY)))
+        return false;
+    *eid = find_symbol_in_bucket(SYM_EXTERN, name, bucket);
+    return *eid >= 0 && !g_cf.externs[*eid].is_var && find_symbol_in_bucket(SYM_CORE, name, bucket) < 0;
+}
+
+/* Expand small fixed-size copies, and equality tests of short strings, into
+ * integer loads and compares. */
+static bool expand_string_builtin(CfStr name, uint32_t line, uint32_t bucket, const ExprVal *args,
+                                  uint8_t nargs, ExprVal *out) {
+    if (nargs < 2 || nargs > 3 || name.len != (nargs == 2 ? 6 : name.ptr[0] == 's' ? 7 : 6)) return false;
+    bool copy = nargs == 3 && cf_str_eq(name, CF_STR_LIT("memcpy"));
+    bool memory = nargs == 3 && cf_str_eq(name, CF_STR_LIT("memcmp"));
+    bool bounded = nargs == 3 && cf_str_eq(name, CF_STR_LIT("strncmp"));
+    if (!copy && !memory && !bounded && !(nargs == 2 && cf_str_eq(name, CF_STR_LIT("strcmp")))) return false;
+    int eid;
+    if (!inline_string_builtins(name, bucket, &eid)) return false;
+    uint32_t size = 0;
+    if (nargs == 3 && !constant_size(args[2], bounded ? INT32_MAX : INLINE_MEMORY_BYTES, &size)) return false;
+    CType type = g_cf.externs[eid].ret_type;
+    if (copy) {
+        emit_object_copy(args[0].wire, args[1].wire, size, 0, 0);
+        *out = (ExprVal){args[0].wire, type};
+        return true;
+    }
+    if (!call_tested_for_zero(name)) return false;
+    const char *text = NULL;
+    uint16_t left = args[0].wire, right = args[1].wire;
+    if (!literal_text(right, &text) && literal_text(left, &text)) left = right;
+    if (memory) {
+        if (text && text + size > g_cf.str_pool + g_cf.str_used) return false;
+        *out = (ExprVal){emit_nonzero(emit_bytes_differ(left, right, text, size)), type};
+        return true;
+    }
+    if (!text) return false;
+    uint64_t need = strlen(text) + 1;
+    if (bounded && size < need) need = size;
+    if (!need || need > INLINE_STRING_BYTES) return false;
+
+    /* The other string may end before the literal does.  Reading past its
+     * terminator is harmless while the words stay within the page that holds
+     * its first byte; next to a page boundary let the library decide. */
+    uint32_t span = need > 8 ? 16 : need & (need - 1) ? 8 : (uint32_t)need;
+    uint32_t slow = alloc_label(), end = alloc_label();
+    int slot = alloc_temp_int_slot();
+    uint16_t page = emit_node(OP_AND, FLAG_PURE | FLAG_NONNEG, 0, left, emit_const_int(4095), WIRE_NONE, 0);
+    uint16_t fits = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE, page, emit_const_int(4096 - span), WIRE_NONE, 0);
+    emit_cond_branch(OP_BRZ, fits, slow);
+    uint16_t differ = WIRE_NONE;
+    for (uint32_t at = 0; at < need; at += 8) {
+        uint32_t used = need - at < 8 ? (uint32_t)(need - at) : 8;
+        /* A power-of-two piece needs no mask, only a narrower load. */
+        uint32_t width = used & (used - 1) ? 8 : used;
+        uint16_t word = load_word(left, at, width);
+        uint16_t diff = emit_node(OP_XOR, FLAG_PURE, 0, word,
+                                  emit_const_int((int64_t)little_endian_word(text + at, used)), WIRE_NONE, 0);
+        if (width != used)
+            diff = emit_node(OP_SHL_IMM, FLAG_PURE, (uint8_t)(64 - 8 * used), diff, WIRE_NONE, WIRE_NONE, 0);
+        differ = at ? emit_node(OP_OR, FLAG_PURE, 0, differ, diff, WIRE_NONE, 0) : diff;
+    }
+    emit_node(OP_FFLOP_WR, 0, 0, emit_nonzero(differ), WIRE_NONE, WIRE_NONE, slot);
+    flush_and_invalidate_flops();
+    emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+    emit_label(slow);
+    ExprVal again[3];
+    for (uint8_t i = 0; i < nargs; i++) {
+        again[i] = args[i];
+        /* Keep the literal's address off the fast path. */
+        if (args[i].wire == left || !literal_text(args[i].wire, &text)) continue;
+        Node *address = &g_cf.nodes[args[i].wire];
+        again[i].wire = emit_node(OP_STR_ADDR, address->flags, address->aux,
+                                  WIRE_NONE, WIRE_NONE, WIRE_NONE, address->imm);
+        address->flags |= FLAG_DEAD;
+    }
+    ExprVal called = emit_extern_call(name, line, eid, again, nargs);
+    emit_node(OP_FFLOP_WR, 0, 0, emit_nonzero(called.wire), WIRE_NONE, WIRE_NONE, slot);
+    emit_block_label(end);
+    *out = (ExprVal){emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_BOOL, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, slot), type};
+    return true;
+}
+
 /* Reverse the byte order of an integer of `bytes` bytes. */
 static uint16_t emit_byte_swap(uint16_t wire, unsigned bytes) {
     uint16_t result = WIRE_NONE;
@@ -2782,7 +2948,8 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
                                                uint8_t nargs) {
     {
         ExprVal folded;
-        if (fold_string_builtin(name, args, nargs, bucket, &folded)) return folded;
+        if (fold_string_builtin(name, args, nargs, bucket, &folded) ||
+            expand_string_builtin(name, line, bucket, args, nargs, &folded)) return folded;
     }
 
     /* A bare-metal printf is expanded into the fixed-arity runtime call when
@@ -2860,6 +3027,11 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
         cf_die((int)line, "implicit declaration of function '%.*s' "
                           "(add its header or a prototype)", CF_STR_FMT(name));
     }
+    return emit_extern_call(name, line, eid, args, nargs);
+}
+
+static CF_NOINLINE ExprVal emit_extern_call(CfStr name, uint32_t line, int eid, const ExprVal *args,
+                                            uint8_t nargs) {
     ExternFn *ef = &g_cf.externs[eid];
     if (ef->is_var) cf_die((int)line, "'%.*s' is a variable, not a function", CF_STR_FMT(name));
     check_call_arity((int)line, name, (unsigned)nargs,
