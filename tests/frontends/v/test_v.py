@@ -2701,6 +2701,7 @@ mut:
 }
 fn (i Item) name() string { return 'item${i.n}' }
 type Choice = Item | string
+fn optional_choice() ?Choice { return Choice(Item{12}) }
 fn update_choice(mut choice Choice) &Item {
     if choice is Item {
         choice.n = 11
@@ -2726,6 +2727,7 @@ fn grow(mut a []i64) i64 {
 fn main() {
     mut selected := Choice(Item{3})
     current := update_choice(mut selected)
+    assert (optional_choice() as Item).n == 12
     assert current.n == 11 && (selected as Item).n == 11
     mut a := []i64{cap: 1}
     mut receiver := Item{1}

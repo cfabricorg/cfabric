@@ -7419,6 +7419,10 @@ static VValue variant_cast(VParser *p, VValue value, VToken op) {
     CfStr spelling = token(p).text;
     VType target = parse_type(p);
     if (value.type == target) return value;
+    if (option_type(value.type) && sum_type(record_of(value.type)->fields[0].type)) {
+        guard_or_panic(p, load_field(p, value, &sum_tag_field).wire, "option not set");
+        value = load_option_payload(p, value);
+    }
     value = variant_receiver(p, value);
     if (value.type == target) return value;
     VValue matches = variant_test(p, value, target, spelling, op);
