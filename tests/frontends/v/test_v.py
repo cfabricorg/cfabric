@@ -2710,6 +2710,7 @@ struct Mapper {
     callback fn (int) int
 }
 fn twice(n int) int { return n * 2 }
+fn (mut i Item) identity() &Item { return unsafe { i } }
 fn base(mut a []i64) &[]i64 { return &a }
 fn grow(mut a []i64) i64 {
     for i in 0 .. 64 { a << i64(i) }
@@ -2717,6 +2718,10 @@ fn grow(mut a []i64) i64 {
 }
 fn main() {
     mut a := []i64{cap: 1}
+    mut receiver := Item{1}
+    alias := receiver.identity()
+    receiver.n = 5
+    assert alias.n == 5
     a << 1
     (*base(mut a))[0] = grow(mut a)
     assert a.len == 65 && a[0] == 42

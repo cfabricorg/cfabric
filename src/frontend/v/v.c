@@ -4267,6 +4267,8 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
             join->pending_enum = entry.previous;
         }
         if (floating(join->expected) || variant_destination(join->expected) || interface_type(single_pointer_target(join->expected)) ||
+            (value.addressable_record && record_type(value.type) &&
+             underlying(single_pointer_target(join->expected)) == underlying(value.type)) ||
             (value.iteration_address && pointer_type(join->expected)))
             value = coerce(p, join->expected, value, at, false);
         join->type = value.type;
