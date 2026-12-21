@@ -3333,8 +3333,7 @@ fn wrap[T](x T) string {
 }
 fn main() {
     values := [1, 2]
-    floats := Batch{[0.5]}
-    assert group_first(floats) == 0.5
+    assert group_first(Batch{[0.5]}) == 0.5
     assert select_value(4) == Selection[int](4)
     assert select_value(true) == Selection[bool](true)
     assert initial(values.reverse()) == 2

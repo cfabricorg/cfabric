@@ -1019,8 +1019,9 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     case '{': return (VNumericOperand){.type = inference_map_literal(p, start, argument, depth)};
     case V_AND: case '?': return (VNumericOperand){.type = inference_typed_literal(p, start, argument)};
     case V_NAME: {
-        if (argument->token.kind == '[' && !local_or_global_type(p, value) &&
-            (cf_str_eq(value.text, CF_STR_LIT("map")) || unqualified_generic_record(p, value.text) >= 0))
+        if ((argument->token.kind == '[' || argument->token.kind == '{') && !local_or_global_type(p, value) &&
+            ((argument->token.kind == '[' && cf_str_eq(value.text, CF_STR_LIT("map"))) ||
+             unqualified_generic_record(p, value.text) >= 0))
             return (VNumericOperand){.type = inference_typed_literal(p, start, argument)};
         VNumericOperand operand = {0};
         operand.type = inference_named_operand(p, value, argument, depth, &operand);
