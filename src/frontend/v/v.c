@@ -12211,6 +12211,13 @@ static CfPkgConfig *source_packages(VParser *p) {
 #include "comptime_lowering.inc"
 
 static void reflected_name(VParser *p, VType type, char *out, size_t capacity, int at, uint16_t scope) {
+    if (!alias_type(type) && array_type(type)) {
+        VArrayType array = array_of(type);
+        int n = array.length ? snprintf(out, capacity, "[%u]", array.length) : snprintf(out, capacity, "[]");
+        if (n < 0 || (size_t)n >= capacity) cf_die(at, "V: type name is too long");
+        reflected_name(p, array.element, out + n, capacity - n, at, scope);
+        return;
+    }
     if (!alias_type(type) && pointer_type(type)) {
         const VPointerType *ptr = &pointer_types.data[type - VT_POINTER_BASE];
         if (ptr->depth >= capacity) cf_die(at, "V: type name is too long");
@@ -12231,8 +12238,9 @@ static void reflected_name(VParser *p, VType type, char *out, size_t capacity, i
     const VTypeBindings *bindings = &type_bindings.data[record->bindings - 1];
     size_t used = n;
     for (unsigned i = 0; i < bindings->params.count; i++) {
-        if (used + 1 >= capacity) cf_die(at, "V: type name is too long");
+        if (used + (i ? 2 : 1) >= capacity) cf_die(at, "V: type name is too long");
         out[used++] = i ? ',' : '[';
+        if (i) out[used++] = ' ';
         reflected_name(p, bindings->types[i], out + used, capacity - used, at, scope);
         used += strlen(out + used);
     }
@@ -12248,7 +12256,11 @@ static VValue display_type_name(VParser *p, VType type, int at) {
 
 static VValue type_name_value(VParser *p, VType type, int at) {
     VType leaf = type;
-    while (!alias_type(leaf) && (array_type(leaf) || map_type(leaf))) {
+    while (!alias_type(leaf) && (array_type(leaf) || map_type(leaf) || option_type(leaf))) {
+        if (option_type(leaf)) {
+            leaf = record_of(leaf)->fields[0].type;
+            continue;
+        }
         if (map_type(leaf)) leaf = record_of(leaf)->fields[1].type;
         leaf = array_of(leaf).element;
     }

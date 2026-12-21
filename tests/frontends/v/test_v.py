@@ -3233,6 +3233,8 @@ fn wrap[T](x T) string {
 }
 fn main() {
     assert wrap('ok') == 'ok 2'
+    assert typeof[[]Pair[int, Pair[string, int]]]().name == '[]Pair[int, Pair[string, int]]'
+    assert typeof[?fn (int) int]().name == '?fn (int) int'
     assert format_default('ok') == 'ok'
     n := -42
     assert '${n:o} ${n:08o} ${n:5o}' == '-52 -0000052   -52'
