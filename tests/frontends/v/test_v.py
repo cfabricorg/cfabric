@@ -3311,6 +3311,13 @@ struct Batch[T] {
     items []T
 }
 type Selection[T] = T | int | string
+type Group[T] = int | Batch[T]
+fn group_first[T](group Group[T]) T {
+    return match group {
+        int { 0 }
+        Batch[T] { group.items[0] }
+    }
+}
 fn select_value[T](v Selection[T]) Selection[T] { return v }
 fn option_names[T](mut x ?T) string {
     before := typeof(x).name
@@ -3326,6 +3333,8 @@ fn wrap[T](x T) string {
 }
 fn main() {
     values := [1, 2]
+    floats := Batch{[0.5]}
+    assert group_first(floats) == 0.5
     assert select_value(4) == Selection[int](4)
     assert select_value(true) == Selection[bool](true)
     assert initial(values.reverse()) == 2

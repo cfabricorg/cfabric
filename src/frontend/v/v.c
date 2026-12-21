@@ -3066,7 +3066,7 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     p->expected_enum = enum_type(payload) ? payload : VT_VOID;
     VType base = numeric_base(expected);
     p->expected_integer = wide_integer(base) ? base : VT_VOID;
-    p->expected_branch = tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
+    p->expected_branch = floating(expected) || tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
         interface_type(single_pointer_target(expected)) ||
         (kind(p) == V_UNSAFE && pointer_type(expected)) ||
         (record_type(payload) && record_of(payload)->anonymous_source) ? expected : VT_VOID;
@@ -4223,7 +4223,7 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
             node->flags = FLAG_PURE | (number >= 0 ? FLAG_NONNEG : 0);
             join->pending_enum = entry.previous;
         }
-        if (variant_destination(join->expected) || interface_type(single_pointer_target(join->expected)) ||
+        if (floating(join->expected) || variant_destination(join->expected) || interface_type(single_pointer_target(join->expected)) ||
             (value.iteration_address && pointer_type(join->expected)))
             value = coerce(p, join->expected, value, at, false);
         join->type = value.type;

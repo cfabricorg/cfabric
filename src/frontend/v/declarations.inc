@@ -1096,13 +1096,41 @@ static int optional_return_parameter(const VGenericFunction *generic) {
     return result.token.kind == '{' ? parameter_index(&generic->type_params, payload.text) : -1;
 }
 
+/* For Chain[T] = Empty | Node[T], Node[int] supplies the same binding
+ * as Chain[int]. Only forward an unchanged single type parameter. */
+static bool forwards_sum_parameter(const VGenericRecord *sum, VType actual) {
+    if (!sum->is_sum || sum->type_params.count != 1 || !record_type(actual)) return false;
+    const VRecord *record = record_of(actual);
+    if (!record->generic) return false;
+    const VGenericRecord *member = &generic_records.data[record->generic - 1];
+    if (member->module != sum->module || member->type_params.count != 1) return false;
+    VLexer arm = sum->body;
+    while (arm.token.kind == V_NAME) {
+        bool matches = cf_str_eq(arm.token.text, member->name);
+        v_advance(&arm);
+        if (arm.token.kind == '[') {
+            VLexer arg = arm;
+            if (!v_skip_group(&arm, '[')) return false;
+            v_advance(&arg);
+            if (matches && cf_str_eq(arg.token.text, sum->type_params.names[0])) {
+                v_advance(&arg);
+                if (arg.token.kind == ']') return true;
+            }
+        }
+        if (arm.token.kind != '|') break;
+        v_advance(&arm);
+    }
+    return false;
+}
+
 /* Infer type arguments from the concrete specialization of a parameter
  * such as Pair[B, A]. The ordinary argument check still verifies its type. */
 static void infer_specialization(VTypeBindings *bindings, VLexer pattern, VType actual, int generic) {
     uint16_t source;
     if (alias_type(actual) && alias_of(actual)->generic == generic + 1)
         source = alias_of(actual)->bindings;
-    else if (record_type(actual) && record_of(actual)->generic == generic + 1)
+    else if ((record_type(actual) && record_of(actual)->generic == generic + 1) ||
+             forwards_sum_parameter(&generic_records.data[generic], actual))
         source = record_of(actual)->bindings;
     else if (generic_records.data[generic].direct_variant && actual) {
         /* A value passed to Sum[T] can directly supply its T variant. */
