@@ -31,7 +31,7 @@ CF_EXAMPLES = os.path.join(ROOT, "examples", "c", "allalgorithms")
 BR_COND_RE = re.compile(r"^(b\.[a-z]+|cbz|cbnz|tbz|tbnz)$")
 SELECT_RE  = re.compile(r"^(csel|cset|csetm|csinc|csinv|csneg|cinc|cinv|cneg|fcsel)$")
 MEM_RE     = re.compile(r"^(ldr|ldrb|ldrh|ldrsb|ldrsh|ldrsw|ldur|ldp|ldnp|str|strb|strh|stur|stp|stnp)$")
-SIMD_OP_RE = re.compile(r"\.(2d|4s|2s|4h|8h|8b|16b)\b")
+SIMD_OP_RE = re.compile(r"\.(2d|4s|2s|4h|8h|8b|16b)\b|\bq(?:[0-9]|[12][0-9]|3[01])\b")
 FP_MNEM_RE = re.compile(r"^f(add|sub|mul|div|madd|msub|nmadd|nmsub|sqrt|abs|neg|min|max|cmp|cvt|mov)")
 
 # Branch-entropy thresholds.  ENTROPY_HOT_H mirrors cf_branch_entropy()'s own
@@ -171,6 +171,24 @@ def parse_pnr_pressure(stderr: str):
             "vec": int(m.group(18)),
         }
     return out
+
+
+def parse_simd_diag(stderr: str):
+    """Parse `[simd]` lines emitted by CF_SIMD_DEBUG=1 / CF_VEC_DIAG=1."""
+    hits = []
+    misses = []
+    pat = re.compile(r"^\[simd\]\s+(MATCH|no match)\s+core=(\S+)\s+L(\d+)\s+in_len=(\d+)\s+reason=(\S+)")
+    for line in stderr.splitlines():
+        m = pat.match(line.strip())
+        if not m:
+            continue
+        entry = {"core": m.group(2), "line": int(m.group(3)),
+                 "in_len": int(m.group(4)), "reason": m.group(5)}
+        if m.group(1) == "MATCH":
+            hits.append(entry)
+        else:
+            misses.append(entry)
+    return {"hits": hits, "misses": misses}
 
 
 def parse_par_diag(stderr: str, rc: int):
@@ -559,14 +577,17 @@ def analyze_benchmark(name: str, src_code: str, reps: int,
         with open(pub, "w") as f:
             f.write(strip_static_for(src_code, keep_pub))
 
-        # 3. Compile both to .o (with CF_PNR_CHECK=1 for pressure telemetry) and disassemble
-        pnr_env = dict(os.environ, CF_PNR_CHECK="1")
+        # 3. Compile both to .o (with CF_PNR_CHECK=1 + CF_VEC_DIAG=1) and disassemble
+        pnr_env = dict(os.environ, CF_PNR_CHECK="1", CF_VEC_DIAG="1")
         cf_cc = subprocess.run([CF, "-c", "-o", cf_o, pub], env=pnr_env,
                                capture_output=True, text=True, check=True)
         pnr_pressure = parse_pnr_pressure(cf_cc.stderr)
+        simd_diag = parse_simd_diag(cf_cc.stderr)
         subprocess.run(["clang", "-O3", "-c", pub, "-o", o3_o], capture_output=True, text=True, check=True)
         cf_asm = parse_objdump_arm64(cf_o)
         o3_asm = parse_objdump_arm64(o3_o)
+        cf_simd_total = sum(m.get("simd", 0) for m in cf_asm.values())
+        o3_simd_total = sum(m.get("simd", 0) for m in o3_asm.values())
 
         # 4. Compiler-backed --parallel escape diagnostics (and optional live probe)
         par_diag = None
@@ -635,6 +656,9 @@ def analyze_benchmark(name: str, src_code: str, reps: int,
             "t_o3": t_o3,
             "t_par": t_par,
             "ratio": t_cf / t_o3 if t_o3 > 0 else 1.0,
+            "cf_simd_total": cf_simd_total,
+            "o3_simd_total": o3_simd_total,
+            "simd_diag": simd_diag,
             "par_diag": par_diag,
             "hotspots": hotspots,
         }
@@ -724,26 +748,35 @@ def print_pressure_inspector(results):
 def print_escape_inspector(results):
     """Print compiler-backed SIMD & --parallel escape status and exact rejection reasons."""
     print("\n=== Parallelization & Escape-Hatch Inspector (SIMD & --parallel) ===")
-    print(f"{'Benchmark':<28} | {'Ratio':>6} | {'SIMD Escape':<20} | {'--parallel Escape (Compiler Diag)':<40} | Par Speedup")
-    print("-" * 120)
+    print(f"{'Benchmark':<28} | {'Ratio':>6} | {'SIMD Escape (128b)':<28} | {'--parallel Escape (Compiler Diag)':<38} | Par Speedup")
+    print("-" * 126)
     for r in results:
-        cf_simd = sum(((h.get("cf") or {}).get("simd", 0)) for h in r["hotspots"])
-        o3_simd = sum(((h.get("o3") or {}).get("simd", 0)) for h in r["hotspots"])
+        cf_simd = r.get("cf_simd_total", sum(((h.get("cf") or {}).get("simd", 0)) for h in r["hotspots"]))
+        o3_simd = r.get("o3_simd_total", sum(((h.get("o3") or {}).get("simd", 0)) for h in r["hotspots"]))
+        sd = r.get("simd_diag") or {}
+        hits = sd.get("hits") or []
+        misses = sd.get("misses") or []
         if cf_simd > 0 and cf_simd * 2 >= o3_simd:
-            simd_s = f"ACTIVE({cf_simd})"
+            tag = f": {hits[0]['reason']}" if hits else ""
+            simd_s = f"ACTIVE({cf_simd}{tag})"
         elif o3_simd >= 4:
-            simd_s = f"GAP(cf={cf_simd},o3={o3_simd})"
+            hot_names = {h["name"] for h in r["hotspots"]}
+            hm = [m for m in misses if m["core"] in hot_names] or misses
+            why = f": {hm[0]['reason']}" if hm else ""
+            simd_s = f"GAP({cf_simd}/{o3_simd}{why})"
         elif cf_simd > 0:
             simd_s = f"PARTIAL({cf_simd}/{o3_simd})"
         else:
             simd_s = "-"
+        if len(simd_s) > 28:
+            simd_s = simd_s[:25] + "..."
 
         pd = r.get("par_diag") or {}
         ready = pd.get("ready") or []
         rej = pd.get("rejected") or []
         verr = pd.get("val_errors") or []
         if verr:
-            par_s = f"VAL_ERR: {verr[0].split('--parallel:')[-1].strip()[:31]}"
+            par_s = f"VAL_ERR: {verr[0].split('--parallel:')[-1].strip()[:29]}"
         elif ready:
             cores = ", ".join(f"{x['core']}:{x['iv']}" for x in ready[:2])
             par_s = f"READY({len(ready)}: {cores})"
@@ -760,15 +793,15 @@ def print_escape_inspector(results):
             par_s = f"REJECT({', '.join(reasons[:3])})"
         else:
             par_s = "NO_COUNTED_FOR"
-        if len(par_s) > 40:
-            par_s = par_s[:37] + "..."
+        if len(par_s) > 38:
+            par_s = par_s[:35] + "..."
 
         t_par = r.get("t_par")
         if t_par is not None and t_par > 0:
             sp_s = f"{t_par:5.2f}ms ({r['t_cf']/t_par:.2f}x cf)"
         else:
             sp_s = "-"
-        print(f"{r['name']:<28} | {r['ratio']:5.3f}x | {simd_s:<20} | {par_s:<40} | {sp_s}")
+        print(f"{r['name']:<28} | {r['ratio']:5.3f}x | {simd_s:<28} | {par_s:<38} | {sp_s}")
 
 
 def print_baseline_diff(results, baseline_path: str):

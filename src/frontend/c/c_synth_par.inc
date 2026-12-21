@@ -1131,28 +1131,32 @@ static uint32_t simd_split_pair2(uint32_t in_s, uint32_t in_e) {
     return 0;
 }
 
+static const char *s_simd_reason = "unmatched_shape";
+
 static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                CfStr iv_name, LocalVar *iv_loc,
                                bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
-    if (g_cf.cli_flags & CLI_VERILOG) return false;
+    s_simd_reason = "unmatched_shape";
+    if (g_cf.cli_flags & CLI_VERILOG) { s_simd_reason = "verilog"; return false; }
     /* The SIMD templates emit their own arithmetic, which would bypass the
      * per-operation overflow checks; keep those loops scalar when enabled. */
-    if (s_check_overflow) return false;
-    if (g_cf.target_arch == ARCH_RV64) return false; /* RV64IMAFD baseline: scalar/unrolled path */
+    if (s_check_overflow) { s_simd_reason = "overflow_check"; return false; }
+    if (g_cf.target_arch == ARCH_RV64) { s_simd_reason = "no_simd_arch"; return false; }
     if (g_cf.target_arch == ARCH_XTENSA || g_cf.target_arch == ARCH_Z80 ||
         g_cf.target_arch == ARCH_6502 || g_cf.target_arch == ARCH_M68K ||
         g_cf.target_arch == ARCH_I8086 || g_cf.target_arch == ARCH_PDP11 ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
         g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K ||
         g_cf.target_arch == ARCH_S390X || g_cf.target_arch == ARCH_X86)
-        return false; /* no 128-bit SIMD on these targets */
-    if (g_cf.target_arch == ARCH_LLVM) return false; /* Leave vectorization to LLVM. */
-    if (g_cf.target_arch == ARCH_WASM) return false; /* scalar MVP; Wasm SIMD is a later phase */
-    if (g_cf.target_arch == ARCH_JVM) return false;  /* scalar stack IR; SIMD is a later phase */
-    if (g_cf.target_arch == ARCH_X64 && (g_cf.cli_flags & CLI_BARE_METAL)) return false;
-    if (s_cur_core->num_locals + 10 >= MAX_LOCALS) return false;
+        { s_simd_reason = "no_simd_arch"; return false; }
+    if (g_cf.target_arch == ARCH_LLVM) { s_simd_reason = "llvm_backend"; return false; }
+    if (g_cf.target_arch == ARCH_WASM) { s_simd_reason = "wasm_mvp"; return false; }
+    if (g_cf.target_arch == ARCH_JVM)  { s_simd_reason = "jvm_scalar"; return false; }
+    if (g_cf.target_arch == ARCH_X64 && (g_cf.cli_flags & CLI_BARE_METAL))
+        { s_simd_reason = "x64_bare_metal"; return false; }
+    if (s_cur_core->num_locals + 10 >= MAX_LOCALS) { s_simd_reason = "locals_full"; return false; }
     uint32_t in_len = (in_e > in_s) ? (in_e - in_s) : 0;
-    if (in_len < 6 || g_cf.tokens[in_e - 1].kind != TOK_SEMI) return false;
+    if (in_len < 6 || g_cf.tokens[in_e - 1].kind != TOK_SEMI) { s_simd_reason = "body_too_short"; return false; }
 
     CfStr n0, n1, n2;
 
@@ -1995,7 +1999,7 @@ static bool try_synth_simd_for(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                CfStr iv_name, LocalVar *iv_loc,
                                bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
     static int dbg = -1;
-    if (dbg < 0) dbg = getenv("CF_SIMD_DEBUG") ? 1 : 0;
+    if (dbg < 0) dbg = (getenv("CF_SIMD_DEBUG") || getenv("CF_VEC_DIAG")) ? 1 : 0;
     /* CF_NO_SIMD=1 disables vectorisation entirely, so the value of the SIMD
      * templates can be measured instead of assumed. */
     static int no_simd = -1;
@@ -2006,9 +2010,9 @@ static bool try_synth_simd_for(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
     if (dbg) {
         uint32_t in_len = (in_e > in_s) ? (in_e - in_s) : 0;
         uint32_t line = (in_s < g_cf.tok_count) ? g_cf.tokens[in_s].line : 0u;
-        fprintf(stderr, "[simd] %-8s L%-4u in_len=%-3u arch=%d bound_const=%d | ",
-                ok ? "MATCH" : "no match", line, in_len, (int)g_cf.target_arch,
-                (int)bound_is_const);
+        fprintf(stderr, "[simd] %-8s core=%-20s L%-4u in_len=%-3u reason=%-16s | ",
+                ok ? "MATCH" : "no match", s_cur_core->name, line, in_len,
+                ok ? "template" : s_simd_reason);
         for (uint32_t k = in_s; k < in_e && k < in_s + 14u; k++) {
             const Token *t = &g_cf.tokens[k];
             if (t->kind == TOK_IDENT || t->kind == TOK_INT)
@@ -2176,6 +2180,11 @@ static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t bod
     write_flop(iv_loc->slot, fiv);
     flush_and_invalidate_flops();
     emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
+    if (getenv("CF_SIMD_DEBUG") || getenv("CF_VEC_DIAG")) {
+        uint32_t line = (in_s < g_cf.tok_count) ? g_cf.tokens[in_s].line : 0u;
+        fprintf(stderr, "[simd] MATCH    core=%-20s L%-4u in_len=%-3u reason=minmax\n",
+                s_cur_core->name, line, in_len);
+    }
     return true;
 }
 
