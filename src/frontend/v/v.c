@@ -2195,11 +2195,14 @@ static VValue snapshot_array_value(VParser *p, VValue value) {
     return (value.array_slot || value.slice_view) && array_type(value.type) ? snapshot_array(p, value) : value;
 }
 
+static VValue clone_bound_slice(VParser *p, VValue value, bool mutable);
+
 static void bind_value(VParser *p, VToken name, bool mutable, VValue value, bool iteration) {
     if (value.type == VT_VOID) cf_die(name.line, "V: declaration needs a value");
     if (result_type(value.type)) cf_die(name.line, "V: handle the result with or or !");
     if (value.type == VT_NONE) cf_die(name.line, "V: none requires an option type");
     if (cf_str_eq(name.text, CF_STR_LIT("_"))) return;
+    value = clone_bound_slice(p, value, mutable);
     uint16_t index = bind_local(p, name, value.type, mutable, iteration);
     p->locals[index].numeric_spelling = value.numeric_spelling;
     p->locals[index].local_method = value.local_method;
@@ -3933,6 +3936,12 @@ static VValue transfer_array_value(VParser *p, VValue value, VValue owner) {
     return copy_array_value(p, value, owner, V_RECORD_TRANSFER);
 }
 
+static VValue clone_bound_slice(VParser *p, VValue value, bool mutable) {
+    if (!value.slice_view || p->unsafe || (!mutable && !value.writable)) return value;
+    p->array_scope_used = true;
+    return copy_array_value(p, value, p->array_scope, V_RECORD_CLONE);
+}
+
 static VValue snapshot_fixed_array(VParser *p, VValue value) {
     if (!array_type(value.type)) return value;
     VArrayType array = array_of(value.type);
@@ -4889,6 +4898,7 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
         else mark_field_initialized(record, initialized + (size_t)index, at);
         check_field_access(p, owner, &field, at);
         VValue initial = typed_expression(p, 1, field.type);
+        initial = clone_bound_slice(p, initial, field.mutable);
         bool convert = owner->module == V_C_NAMESPACE && c_integer_conversion(field.type, initial.type);
         initial = coerce(p, field.type, initial, at, convert);
         if (field.sized_string) initial.string_size = collection_length(p, initial, at).wire + 1;
@@ -10304,7 +10314,7 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
                 continue;
             }
             VType element = array_type(type) ? array_of(type).element : indexed_pointer_target(type);
-            if (read && array_type(type) && slice_path(*path)) {
+            if (array_type(type) && slice_path(*path)) {
                 element = array_of(type).length ? array_tag(element, 0, path->token.line) : underlying(type);
             } else if (read && underlying(type) == VT_STRING) {
                 element = slice_path(*path) ? VT_STRING : VT_BYTE;
@@ -10957,9 +10967,19 @@ static bool parenthesized_index_update(VParser *p, bool lower) {
             VValue pointer = expression(p, 1);
             expect(p, ')', "')' after pointer expression");
             VType target = scalar_pointer_target(pointer.type);
-            if (!target) cf_die(line(p), "V: indexed pointer assignment requires a scalar pointer");
-            expect(p, '[', "'[' after pointer expression");
-            VValue address = scalar_pointer_index(p, pointer, end.token.line);
+            expect(p, '[', "'[' after indexed expression");
+            VValue address;
+            if (array_type(pointer.type) && pointer.slice_view) {
+                if (!pointer.writable) cf_die(line(p), "V: indexed assignment requires a mutable array");
+                target = array_of(pointer.type).element;
+                VValue index = subscript_expression(p, end.token.line);
+                expect(p, ']', "']' after slice index");
+                check_index_bounds(p, pointer, index, end.token.line);
+                address = element_address(p, pointer, index);
+            } else {
+                if (!target) cf_die(line(p), "V: indexed pointer assignment requires a scalar pointer");
+                address = scalar_pointer_index(p, pointer, end.token.line);
+            }
             expect(p, '=', "'=' after pointer index");
             VValue item = typed_expression(p, 1, target);
             store_field(p, address, &(VField){.type = target}, coerce(p, target, item, end.token.line, false));
@@ -11606,6 +11626,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
                 }
                 field = &storage;
                 bool gated = take(p, '#');
+                bool slice = kind(p) == '[' && slice_path(p->lex);
                 if (take(p, '[')) {
                     VType scalar = gated ? VT_VOID : scalar_pointer_target(base.type);
                     if (scalar) {
@@ -11621,6 +11642,12 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
                     }
                     if (!array_type(base.type) || !base.writable)
                         cf_die(name.line, "V: indexed assignment requires a mutable array");
+                    if (slice) {
+                        base = indexed_value(p, base, gated, name.line);
+                        if (kind(p) != '[') cf_die(name.line, "V: expected an element after an assigned slice");
+                        field = NULL;
+                        continue;
+                    }
                     VValue subscript = subscript_expression(p, name.line);
                     expect(p, ']', "']' after array index");
                     if (gated) subscript = relative_index(p, collection_bound(p, subscript, name.line), array_length(p, base));

@@ -2627,6 +2627,15 @@ fn main() {
     middle := source[1..3]!
     source[1] = 9
     assert middle == [2, 3]
+    snapshot := source[1..]
+    source[1..][0] += 1
+    (source[..2])[0] = 4
+    assert source == [4, 10, 3]!
+    assert snapshot == [9, 3]
+    matrix := [[1, 2], [3, 4]]
+    mut rows := matrix[1..]
+    rows[0][0] = 7
+    assert matrix[1][0] == 3
     assert (slice_prefix(4) or { [-1] }) == [-1]
     mut numbers := [1, 2]
     addresses := numbers.map(&it)
