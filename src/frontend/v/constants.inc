@@ -911,8 +911,9 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
     } else if (c_constant_reference(p->lex)) {
         v_advance(&p->lex);
         expect(p, '.', "'.' before C symbol");
-        entry = c_integer_constant(p, expect(p, V_NAME, "a C integer constant"));
-        if (negative) entry = integer_bits(entry.type, 0 - (uint64_t)entry.value.integer);
+        entry = c_numeric_constant(p, expect(p, V_NAME, "a C numeric constant"));
+        if (negative && floating(entry.type)) entry.value.real = -entry.value.real;
+        else if (negative) entry = integer_bits(entry.type, 0 - (uint64_t)entry.value.integer);
     } else if (kind(p) == V_NAME && peek(p) == '[' && cf_str_eq(literal_token.text, CF_STR_LIT("typeof"))) {
         v_advance(&p->lex);
         VType type = VT_VOID;

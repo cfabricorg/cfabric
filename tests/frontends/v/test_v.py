@@ -4051,6 +4051,9 @@ fn main() {
     assert words[0][1] == 'help' && words[1].len == 0 && words[2][0] == 'version'
     assert int(magic) == 61440
     assert missing == 2 && C.O_RDONLY == 0
+    assert C.ETIMEDOUT > 0
+    assert f64(C.FLT_EPSILON) == reciprocal_2_23rd
+    assert C.DBL_EPSILON == reciprocal_2_52nd
     assert (C.LOCK_EX | C.LOCK_NB) != C.LOCK_SH && C.LOCK_UN != C.LOCK_EX
     assert time_units[0][0] == 60 && time_units[0][1] == 3600 && time_units[1][0] == 86400
     assert comma_free_units[0] == 60 && comma_free_units[1] == 3600

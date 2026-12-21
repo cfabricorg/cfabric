@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <float.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
@@ -2286,13 +2287,13 @@ static size_t c_header_scope(const VProgram *program, uint16_t module, uint16_t 
     return file_count;
 }
 
-static VStaticValue c_integer_constant(VParser *p, VToken name) {
+static VStaticValue c_numeric_constant(VParser *p, VToken name) {
 #define V_C_INT(symbol) {CF_STR_INIT(#symbol), (int64_t)(symbol)}
     static const struct { CfStr name; int64_t value; } entries[] = {
         V_C_INT(EACCES), V_C_INT(EADDRNOTAVAIL), V_C_INT(EAFNOSUPPORT), V_C_INT(EAGAIN), V_C_INT(EBADF),
         V_C_INT(EEXIST), V_C_INT(EINPROGRESS), V_C_INT(EINTR), V_C_INT(EPROTONOSUPPORT),
         V_C_INT(EINVAL), V_C_INT(EIO), V_C_INT(ENOENT), V_C_INT(ENOMEM), V_C_INT(ENOSYS),
-        V_C_INT(ENOTDIR), V_C_INT(EPERM), V_C_INT(EPIPE), V_C_INT(EWOULDBLOCK),
+        V_C_INT(ENOTDIR), V_C_INT(EPERM), V_C_INT(EPIPE), V_C_INT(ETIMEDOUT), V_C_INT(EWOULDBLOCK),
         V_C_INT(STDIN_FILENO), V_C_INT(STDOUT_FILENO), V_C_INT(STDERR_FILENO),
         V_C_INT(SIGHUP), V_C_INT(SIGINT), V_C_INT(SIGKILL), V_C_INT(SIGPIPE), V_C_INT(SIGSTOP), V_C_INT(SIGTERM),
         V_C_INT(SIGTSTP), V_C_INT(SIGWINCH), V_C_INT(WNOHANG),
@@ -2338,6 +2339,10 @@ static VStaticValue c_integer_constant(VParser *p, VToken name) {
     };
 #undef V_C_INT
     if (g_cf.target_arch == HOST_ARCH && !strcmp(v_target_platform(), v_host_platform())) {
+        if (cf_str_eq(name.text, CF_STR_LIT("FLT_EPSILON")))
+            return (VStaticValue){.type = VT_F32, .value.real = FLT_EPSILON};
+        if (cf_str_eq(name.text, CF_STR_LIT("DBL_EPSILON")))
+            return (VStaticValue){.type = VT_F64, .value.real = DBL_EPSILON};
         for (size_t i = 0; i < sizeof(entries) / sizeof(*entries); i++) {
             if (!cf_str_eq(name.text, entries[i].name)) continue;
             int64_t value = entries[i].value;
@@ -6907,7 +6912,7 @@ static VValue operand(VParser *p) {
                 return (VValue){.type = callback, .wire = address};
             }
             if (cf_str_eq(symbol.text, CF_STR_LIT("NULL"))) return constant(p, VT_NIL, 0);
-            VStaticValue value = c_integer_constant(p, symbol);
+            VStaticValue value = c_numeric_constant(p, symbol);
             return scalar_value(p, value.type, value.value);
         }
         int index = find_local(p, tok.text);
