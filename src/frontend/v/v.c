@@ -299,7 +299,7 @@ typedef struct {
     VMemberAttributes attributes;
     VType type;
     bool shared, public, mutable, embedded, inline_array, array_binding, required, borrowed_record, reference_parameter;
-    bool has_default, reference, unsafe_call, interface_field, sized_string, explicit_i32;
+    bool has_default, reference, unsafe_call, interface_field, sized_string, explicit_i32, reflected_write;
     VScalar initial;
 } VField;
 
@@ -11445,7 +11445,8 @@ static VField mutable_field(VParser *p, VValue *base, VToken member, const VFiel
         if (!owner) cf_die(member.line, "V: unknown field '%.*s' of '%s'", CF_STR_FMT(member.text), record->name);
         /* A reflected write initializes the exact field being visited. The
          * assignment still requires a mutable receiver and a matching owner. */
-        if (check_reflected_field_access(p, owner, &field, reflected, member.line)) field.mutable = true;
+        if (check_reflected_field_access(p, owner, &field, reflected, member.line))
+            field.mutable = field.reflected_write = true;
         resolve_interface_field(p, base, &field);
     }
     if (field.shared) {
@@ -12114,7 +12115,12 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
             VValue before = field && (!local || has_path) ? load_field(p, base, field) : local_value(p, index);
             value = updated_value(p, before, value, arithmetic, oper.line);
         } else {
-            value = coerce(p, target, value, oper.line, false);
+            if (field && field->reflected_write && enum_type(target) && integer_width(value.type)) {
+                /* Reflected initialization accepts the enum's underlying
+                 * integer. Keep the usual range checks for that type. */
+                value = coerce(p, underlying(target), value, oper.line, false);
+                value.type = target;
+            } else value = coerce(p, target, value, oper.line, false);
             if (map) {
                 VValue current = field ? load_field(p, base, field) : local_value(p, index);
                 value = transfer_array_value(p, value, map_allocation_owner(p, current));

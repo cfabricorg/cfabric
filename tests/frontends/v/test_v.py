@@ -4756,10 +4756,15 @@ fn main() {
 def test_v_comptime_field_conditions():
     source = """
 struct Item { code int }
+enum Color {
+    red = 1
+    blue = 2
+}
 struct Row {
     item Item
     tags map[string]int
     opt ?int
+    color Color
 }
 fn init_row[T](mut row T) {
     $for field in T.fields {
@@ -4771,6 +4776,8 @@ fn init_row[T](mut row T) {
             row.$(field.name) = {'x': 2}
         } $else $if field is $option {
             assert field.is_option
+        } $else $if field.is_enum {
+            row.$(field.name) = 2
         } $else { missing() }
     }
     $if row.item.code in [$int, string] && row.opt is ?int {
@@ -4785,12 +4792,16 @@ fn main() {
     mut row := Row{}
     init_row(mut row)
     assert row.tags['x'] == 2
+    assert row.color == .blue
     x := 1
     assert check_ref(&x)
     assert !check_ref(x)
 }
 """
     run(CFABRIC, "--lang=v", "-e", source)
+    ordinary = "enum Color { red } struct Row { mut: color Color } fn main() { mut row := Row{} row.color = 1 }"
+    failed = run(CFABRIC, "--lang=v", "-e", ordinary, check=False)
+    assert failed.returncode and "expected Color, got int" in failed.stderr, failed
     for declaration, assignment, error in [
         ("mut x := Item{}", "x.code = 1", "field 'code' is immutable"),
         ("x := Item{}", "x.$(f.name) = 1", "cannot assign to immutable"),
