@@ -4258,18 +4258,23 @@ static void emit_one_core_arm64(IPCore *core) {
         case OP_VPADAL: {
             /* acc.4s += pairwise-widen(u8 src) twice: uaddlp to u16, then
              * uadalp to u32.  All 16 source bytes land in the accumulator.
+             * VEC_I64x2 widens once more, for totals that can exceed 32 bits.
              * v0-v2 are the only scratch registers (as VFMA assumes); v8-v15
              * are call-crossing slots and v16-v31 combinational wires. */
             uint32_t va = load_fp_op(n->in0, 0);
             uint32_t vs = load_fp_op(n->in1, 1);
             uint32_t vd = dst_fp_reg(n, 0);
+            bool wide = n->aux == VEC_I64x2;
+            uint32_t accum = wide ? 0x6EA06800u : 0x6E606800u; /* uadalp .2d,.4s / .4s,.8h */
             if (vd == va) {
                 uint32_t tmp = (vs != 0u && va != 0u) ? 0u : (vs != 1u && va != 1u) ? 1u : 2u;
                 emit32(0x6E202800u | (vs << 5) | tmp);  /* uaddlp tmp.8h, vs.16b */
-                emit32(0x6E606800u | (tmp << 5) | va);  /* uadalp va.4s, tmp.8h */
+                if (wide) emit32(0x6E602800u | (tmp << 5) | tmp); /* uaddlp tmp.4s, tmp.8h */
+                emit32(accum | (tmp << 5) | va);
             } else {
                 emit32(0x6E202800u | (vs << 5) | vd);   /* uaddlp vd.8h, vs.16b */
-                emit32(0x6E606800u | (vd << 5) | va);   /* uadalp va.4s, vd.8h */
+                if (wide) emit32(0x6E602800u | (vd << 5) | vd); /* uaddlp vd.4s, vd.8h */
+                emit32(accum | (vd << 5) | va);
                 a_vmov_reg(vd, va);
             }
             store_fp_dst(n, vd);

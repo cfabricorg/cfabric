@@ -54,6 +54,42 @@ def oracle(path, td, tag):
 def differential_cases():
     out = {}
 
+    # Vectorized byte sums used 32-bit lanes for 64-bit totals, and match
+    # counts (accumulated as 255 per hit) wrapped after 16.8M hits.
+    out["byte_sum_beyond_32_bits"] = r"""
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <string.h>
+        #include <stdint.h>
+        static int64_t wide(const uint8_t *p, int64_t n) {
+            int64_t s = 0; for (int64_t i = 0; i < n; i++) s += p[i]; return s;
+        }
+        static uint32_t narrow(const uint8_t *p, int64_t n) {
+            uint32_t s = 0; for (int64_t i = 0; i < n; i++) s += p[i]; return s;
+        }
+        static void scan(const uint8_t *p, int64_t n, uint64_t *sum, int *hits) {
+            uint64_t s = 0; int h = 0;
+            for (int64_t i = 0; i < n; i++) { s += p[i]; h += (p[i] == 255); }
+            *sum = s; *hits = h;
+        }
+        int main(void) {
+            int64_t sizes[] = {0, 31, 33, 1000001, 9000000, 20000003};
+            for (int k = 0; k < 6; k++) {
+                int64_t n = sizes[k];
+                uint8_t *p = malloc((size_t)n + 1);
+                memset(p, 255, (size_t)n);
+                if (n > 40) p[37] = 3;
+                uint64_t sum; int hits;
+                scan(p, n, &sum, &hits);
+                uint64_t low = narrow(p, n);
+                printf("%lld %lld %llu %llu %d\n", (long long)n, (long long)wide(p, n),
+                       (unsigned long long)low, (unsigned long long)sum, hits);
+                free(p);
+            }
+            return 0;
+        }
+    """
+
     out["tentative_global_address_initializer"] = r"""
         #include <stdio.h>
         int value;

@@ -1467,8 +1467,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 else if (a_arr.base_ty == TY_F32 && acc_loc->type.base == TY_F32) ok_red = true;
                 else if (a_arr.base_ty == TY_I32 && acc_loc->type.base == TY_I32) ok_red = true;
                 else if (a_arr.base_ty == TY_I64 && acc_loc->type.base == TY_I64 && !is_dot) ok_red = true;
-                /* u8 sums widen each 16-byte load into u32 lanes (OP_VPADAL),
-                 * so a byte lane never overflows.  The x64 SWAR path is kept:
+                /* u8 sums widen each 16-byte load into lanes as wide as the
+                 * accumulator (OP_VPADAL), so no lane overflows early.  The x64 SWAR path is kept:
                  * its allocator has no register outside every pool to use as
                  * scratch, unlike ARM64's v8-v15. */
                 else if (a_arr.base_ty == TY_U8 && !is_dot &&
@@ -1496,8 +1496,11 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
 
                     bool is_fp = (a_arr.base_ty == TY_F32 || a_arr.base_ty == TY_F64);
                     bool u8_sum = (a_arr.base_ty == TY_U8);
-                    /* Byte sums accumulate in 32-bit lanes after widening. */
-                    uint8_t acc_kind = u8_sum ? VEC_I32x4 : a_arr.vec_kind;
+                    /* 32-bit lanes wrap exactly like a 32-bit accumulator; a
+                     * 64-bit one needs 64-bit lanes. */
+                    bool wide_sum = u8_sum && (acc_loc->type.base == TY_I64 || acc_loc->type.base == TY_U64);
+                    uint8_t acc_kind = wide_sum ? VEC_I64x2 : u8_sum ? VEC_I32x4 : a_arr.vec_kind;
+                    uint8_t pad_kind = wide_sum ? VEC_I64x2 : VEC_I8x16;
                     uint16_t z_sc = is_fp ? (a_arr.base_ty == TY_F32 ? emit_const_f32(0.0f) : emit_const_f64(0))
                                           : emit_const_int(0);
                     uint16_t vz   = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, acc_kind, z_sc, WIRE_NONE, WIRE_NONE, 0);
@@ -1533,8 +1536,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                                 ac1 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, ac1, m1, WIRE_NONE, 0);
                             }
                         } else if (u8_sum) {
-                            ac0 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, VEC_I8x16, ac0, a0, WIRE_NONE, 0);
-                            ac1 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, VEC_I8x16, ac1, a1, WIRE_NONE, 0);
+                            ac0 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, pad_kind, ac0, a0, WIRE_NONE, 0);
+                            ac1 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, pad_kind, ac1, a1, WIRE_NONE, 0);
                         } else {
                             ac0 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, ac0, a0, WIRE_NONE, 0);
                             ac1 = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, a_arr.vec_kind, ac1, a1, WIRE_NONE, 0);
@@ -1564,6 +1567,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                         uint16_t new_acc = emit_node(is_fp ? OP_FADD : OP_ADD, hfl, 0, cur_acc, hsm, WIRE_NONE, 0);
                         if (acc_loc->type.base == TY_I32) {
                             new_acc = emit_node(OP_SXTW, FLAG_PURE, 0, new_acc, WIRE_NONE, WIRE_NONE, 0);
+                        } else if (acc_loc->type.base == TY_U32) {
+                            new_acc = emit_node(OP_UXTW, FLAG_PURE | FLAG_NONNEG, 0, new_acc, WIRE_NONE, WIRE_NONE, 0);
                         }
                         write_flop(acc_loc->slot, new_acc);
                         uint16_t p0   = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p0_slot);
@@ -1581,7 +1586,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
 
     /* --- V9: 32B/iter byte scan: sum += a[iv]; hits += (a[iv] == K); --------
      * Two reductions share one loaded 16-byte vector:
-     *   sum  widens the bytes with OP_VPADAL (u8 -> u32 lanes, no overflow);
+     *   sum  widens the bytes with OP_VPADAL (u8 -> u64 lanes, no overflow);
      *   hits turns the bytes into an all-ones mask (xor with the splatted key,
      *        compare to zero) and widens that too.  A mask byte is 0xFF, so the
      *        accumulated total counts 255 per match and one exact /255 at the
@@ -1632,7 +1637,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 flush_dirty_flops();
                 emit_node(OP_BRZ, 0, 0, c0, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem_check);
 
-                uint16_t z32 = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, VEC_I32x4,
+                uint16_t z32 = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, VEC_I64x2,
                                          emit_const_int(0), WIRE_NONE, WIRE_NONE, 0);
                 uint16_t kv  = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, VEC_I8x16,
                                          emit_const_int(key), WIRE_NONE, WIRE_NONE, 0);
@@ -1654,14 +1659,14 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     uint16_t ksv = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, vk_sl);
                     uint16_t a0  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, VEC_I8x16, p0, WIRE_NONE, WIRE_NONE, 0);
                     uint16_t a1  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, VEC_I8x16, p0, WIRE_NONE, WIRE_NONE, 16);
-                    ac0 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, VEC_I8x16, ac0, a0, WIRE_NONE, 0);
-                    ac1 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, VEC_I8x16, ac1, a1, WIRE_NONE, 0);
+                    ac0 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, VEC_I64x2, ac0, a0, WIRE_NONE, 0);
+                    ac1 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, VEC_I64x2, ac1, a1, WIRE_NONE, 0);
                     uint16_t x0 = emit_node(OP_VBIT, FLAG_PURE | FLAG_FLOAT, 2, a0, ksv, WIRE_NONE, 0);
                     uint16_t x1 = emit_node(OP_VBIT, FLAG_PURE | FLAG_FLOAT, 2, a1, ksv, WIRE_NONE, 0);
                     uint16_t m0 = emit_node(OP_VCMPEQZ, FLAG_PURE | FLAG_FLOAT, VEC_I8x16, x0, WIRE_NONE, WIRE_NONE, 0);
                     uint16_t m1 = emit_node(OP_VCMPEQZ, FLAG_PURE | FLAG_FLOAT, VEC_I8x16, x1, WIRE_NONE, WIRE_NONE, 0);
-                    cc0 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, VEC_I8x16, cc0, m0, WIRE_NONE, 0);
-                    cc0 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, VEC_I8x16, cc0, m1, WIRE_NONE, 0);
+                    cc0 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, VEC_I64x2, cc0, m0, WIRE_NONE, 0);
+                    cc0 = emit_node(OP_VPADAL, FLAG_PURE | FLAG_FLOAT, VEC_I64x2, cc0, m1, WIRE_NONE, 0);
                     emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, ac0, WIRE_NONE, WIRE_NONE, va0_sl);
                     emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, ac1, WIRE_NONE, WIRE_NONE, va1_sl);
                     emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, cc0, WIRE_NONE, WIRE_NONE, vc0_sl);
@@ -1676,16 +1681,18 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                 {
                     uint16_t ac0 = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, va0_sl);
                     uint16_t ac1 = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, va1_sl);
-                    uint16_t vsm = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, VEC_I32x4, ac0, ac1, WIRE_NONE, 0);
-                    uint16_t hsm = emit_node(OP_VHSUM, FLAG_PURE, VEC_I32x4, vsm, WIRE_NONE, WIRE_NONE, 0);
+                    uint16_t vsm = emit_node(OP_VADD, FLAG_PURE | FLAG_FLOAT, VEC_I64x2, ac0, ac1, WIRE_NONE, 0);
+                    uint16_t hsm = emit_node(OP_VHSUM, FLAG_PURE, VEC_I64x2, vsm, WIRE_NONE, WIRE_NONE, 0);
                     uint16_t cur = read_flop(sum_loc->slot);
                     uint16_t na  = emit_node(OP_ADD, FLAG_PURE, 0, cur, hsm, WIRE_NONE, 0);
                     if (sum_loc->type.base == TY_I32)
                         na = emit_node(OP_SXTW, FLAG_PURE, 0, na, WIRE_NONE, WIRE_NONE, 0);
+                    else if (sum_loc->type.base == TY_U32)
+                        na = emit_node(OP_UXTW, FLAG_PURE | FLAG_NONNEG, 0, na, WIRE_NONE, WIRE_NONE, 0);
                     write_flop(sum_loc->slot, na);
 
                     uint16_t cc0 = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, vc0_sl);
-                    uint16_t hc  = emit_node(OP_VHSUM, FLAG_PURE, VEC_I32x4, cc0, WIRE_NONE, WIRE_NONE, 0);
+                    uint16_t hc  = emit_node(OP_VHSUM, FLAG_PURE, VEC_I64x2, cc0, WIRE_NONE, WIRE_NONE, 0);
                     /* Each match contributed 0xFF per byte; the total is 255x. */
                     uint16_t hits = emit_node(OP_UDIV, FLAG_PURE | FLAG_NONNEG, 0, hc,
                                               emit_const_int(255), WIRE_NONE, 0);
@@ -1693,6 +1700,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     uint16_t nc   = emit_node(OP_ADD, FLAG_PURE, 0, curc, hits, WIRE_NONE, 0);
                     if (cnt_loc->type.base == TY_I32)
                         nc = emit_node(OP_SXTW, FLAG_PURE, 0, nc, WIRE_NONE, WIRE_NONE, 0);
+                    else if (cnt_loc->type.base == TY_U32)
+                        nc = emit_node(OP_UXTW, FLAG_PURE | FLAG_NONNEG, 0, nc, WIRE_NONE, WIRE_NONE, 0);
                     write_flop(cnt_loc->slot, nc);
 
                     uint16_t p0   = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p0_slot);
