@@ -800,6 +800,11 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         return bits;
     }
     if (take(p, V_CT_IF)) return parse_static_condition(p, name);
+    if (p->scanning_static && kind(p) == '&' && peek(p) == '{') {
+        v_advance(&p->lex);
+        skip_block(&p->lex);
+        return (VStaticValue){.runtime = true};
+    }
     if (kind(p) == '&' || kind(p) == V_AND) {
         VType type = VT_VOID;
         if (p->scanning_static) skip_alias_target(p);
@@ -1121,12 +1126,19 @@ static void register_constant(VParser *p, bool public, bool markused) {
             v_advance(&target);
             v_advance(&target);
         }
-        if (target.token.kind != '(' && target.token.kind != '[') {
+        if (target.token.kind == '[') {
+            VLexer saved = p->lex;
+            skip_alias_target(p);
+            if (kind(p) == '{') {
+                skip_block(&p->lex);
+                entry.expression = expression;
+            } else p->lex = saved;
+        } else if (target.token.kind != '(') {
             if (target.token.kind == '{') skip_block(&target);
             p->lex = target;
             entry.expression = expression;
         }
-    } else if (kind(p) == V_UNSAFE) {
+    } else if (kind(p) == V_UNSAFE || (kind(p) == '&' && peek(p) == '{')) {
         entry.expression = expression;
         v_advance(&p->lex);
         skip_block(&p->lex);

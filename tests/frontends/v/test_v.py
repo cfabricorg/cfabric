@@ -3345,6 +3345,9 @@ fn main() {
 def test_map_references():
     source = """
 type TableRef = &map[string]int
+const fixed_ref = &map[string]int{'a': 12}
+const inferred_ref = &{'b': 13}
+__global initial_ref = &{'c': 14}
 
 fn new_table() TableRef {
     mut table := map[string]int{'first': 3}
@@ -3352,6 +3355,9 @@ fn new_table() TableRef {
 }
 
 fn main() {
+    assert (*fixed_ref)['a'] == 12
+    assert (*inferred_ref)['b'] == 13
+    assert (*initial_ref)['c'] == 14
     reference := new_table()
     assert 'first' in reference
     (*reference)['first'] += 2

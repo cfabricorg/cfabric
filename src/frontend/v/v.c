@@ -8686,8 +8686,9 @@ static VValue new_array_reference(VParser *p, VType type, int at) {
 
 static VValue new_literal_reference(VParser *p, VType type, int at) {
     if (array_type(type)) return new_array_reference(p, type, at);
-    if (!record_type(type)) cf_die(at, "V: a reference literal requires a struct, array, or map");
-    VValue value = named_initializer(p, type, at);
+    if (type && !record_type(type)) cf_die(at, "V: a reference literal requires a struct, array, or map");
+    VValue value = type ? named_initializer(p, type, at) : map_literal(p, VT_VOID);
+    type = value.type;
     VValue storage = retain_record_storage(p, value, at);
     storage.type = typed_pointer_tag(type, 1, at);
     return storage;
@@ -8795,6 +8796,7 @@ static VValue prefix(VParser *p) {
         return postfix(p, value, start, false);
     }
     if (take(p, '&')) {
+        if (kind(p) == '{') return postfix(p, new_literal_reference(p, VT_VOID, tok.line), start, false);
         if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("map")) &&
             peek(p) == '[' && find_local(p, token(p).text) < 0) {
             VLexer type_start = p->lex;
