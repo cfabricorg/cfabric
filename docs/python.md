@@ -23,6 +23,8 @@ PHP, Wren, V, Rust) can reuse it directly:
 | `CF_RT_GROUP_STROPS` | `src/runtime/str/str_ops_core.c` | `cfrt_so_*` (concat, repeat, slice, upper/lower, strip, replace, find, chr/ord) |
 | `CF_RT_GROUP_RNG` | `src/runtime/rng/rng_core.c` | `cfrt_rng_*` (deterministic `xoshiro256**` PRNG) |
 | `CF_RT_GROUP_HASH` | `src/runtime/crypto/sha256_core.c` | `cfrt_sha256_hex`, `cfrt_hex_encode` |
+| `CF_RT_GROUP_RE` | `src/runtime/re/re_core.c` | `cfrt_re_match`, `cfrt_re_search` |
+| `CF_RT_GROUP_JSON` | `src/runtime/json/json_core.c` | `cfrt_json_quote`, `cfrt_json_get_str`, `cfrt_json_get_i64` |
 
 Inspect all registered capabilities with `./cfabric --rt-list`.
 
@@ -59,6 +61,9 @@ Inspect all registered capabilities with `./cfabric --rt-list`.
   - `string` (`digits`, `hexdigits`, `ascii_lowercase`, `ascii_uppercase`, `ascii_letters`)
   - `hashlib` (`sha256_hex` / `sha256` on `cfrt_sha256_hex`)
   - `binascii` (`hexlify` on `cfrt_hex_encode`)
+  - `re` (`match`, `search` on `cfrt_re_*`)
+  - `json` (`dumps`, `get_str`, `get_i64` on `cfrt_json_*`)
+- **Additional syntax**: `with <expr> [as <var>]:` context managers (`open()` auto-close + `__enter__`/`__exit__`), keyword arguments at call sites
 - **Execution Modes**: in-process JIT (`./cfabric file.py`) **and** standalone
   native executables (`./cfabric -o app file.py`, linking CORE groups automatically)
 

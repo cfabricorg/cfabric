@@ -46,15 +46,17 @@ make test-selfhost            # the compiler compiles its own sources
 ## Package tool (`cfpkg`)
 
 CFabric includes `cfpkg`, a standalone zero-dependency C99 package/build tool for
-cfabric packages and the Rust frontend:
+cfabric packages (Rust and Python frontends):
 
 ```sh
 make cfpkg
 ./cfpkg new demo && cd demo
+../cfpkg new --lang python py_demo
 ../cfpkg run
 ../cfpkg test
 ../cfpkg tree
 ../cfpkg import-cargo --workspace ../some-cargo-workspace
+../cfpkg import-pyproject --dry-run pyproject.toml
 ```
 
 It supports Cargo-style manifests, path dependencies (with renames, optional
@@ -66,7 +68,8 @@ metadata, source packing, and binary installation.
 See [`docs/cfpkg.md`](docs/cfpkg.md) for the full guide, manifest reference,
 known limitations, and the TODO/future-work list (including path-dependency
 packaging/vendoring). Checked-in examples live in
-[`examples/cfpkg-demo`](examples/cfpkg-demo) and
+[`examples/cfpkg-demo`](examples/cfpkg-demo),
+[`examples/cfpkg-python-demo`](examples/cfpkg-python-demo), and
 [`examples/cargo-import-demo`](examples/cargo-import-demo).
 
 ---
@@ -104,7 +107,8 @@ packaging/vendoring). Checked-in examples live in
 | **Vala** | **Experimental** | `.vala` / `--lang=vala` | Direct netlist frontend (typed inference, structs/classes, native ABI, `--verilog`). [Guide](docs/vala.md) |
 | **V** | **Experimental** | `.v` / `--lang=v` | Direct netlist frontend (modules, cross-file C headers, joinable threads/`spawn`, collections/maps/moves/checked indexing, embedded-zero strings, sum-type reflection, generics, Darwin 64-bit inode ABI, JIT/objects, `--verilog`). [Roadmap](src/frontend/v/ROADMAP.md) |
 | **Rust** | **Experimental** | `.rs` / `--lang=rust` / `--lang=microrust` | Direct IR lowering from the typed, borrow-checked AST. Tiers 1–22 (`fn<T>`, `struct<T, const N>`, tagged `enum`, `match` guards/tuple patterns, `trait`/`Self`/`where`/assoc consts, `&[T]`/`&mut [T]` sub-slices, raw ptrs, `i128`/`u128`, endian/wrapping/saturating methods, move-aware `Drop`, multi-arm `macro_rules!`, `const fn`, `static`, `unsafe`, `#[hw]`/`--verilog`, self-contained `-o` exes). [Guide](docs/rust.md) · [Benchmarks](bench/rust/) |
-| **Tier-1 FPGA Micro-Languages** | **Experimental** | **MicroZig** (`.zig`), **MicroMATLAB** (`.m`), **MicroPython** (`.py`) | FPGA-focused subsets (`src/micro/`) with explicit `i8`–`u64` widths, `@hw`/`@hls` directives, and opt-in fixed-point helpers (`cf_q8_8_mul`, `cf_q16_16_mul`, `cf_q15_sat_add`). [HLS Guide](docs/fpga-hls.md) |
+| **Python** | **Experimental** | `.py` / `--lang=python` | Direct netlist IR frontend (zero C transpilation) with reusable CORE runtime groups (`exc`, `vec`, `intern`, `obj`, `strops`, `rng`, `hash`, `re`, `json`): closures/`nonlocal`/`lambda`, classes/inheritance/`super()`/dunders, `yield` generators on `cfrt_fiber_*`, lists/dicts/sets/comprehensions, strings/f-strings, `f64` floats, `try`/`except`/`finally`/`raise`, `with`, keyword args, built-in `math`/`sys`/`time`/`random`/`os`/`string`/`hashlib`/`binascii`/`re`/`json`/`open()`, JIT + standalone `-o` exes, and `cfpkg --lang python` + `import-pyproject`. [Guide](docs/python.md) |
+| **Tier-1 FPGA Micro-Languages** | **Experimental** | **MicroZig** (`.zig`), **MicroMATLAB** (`.m`), **MicroPython** (`--lang=micropython` / `.py` + `--verilog`) | FPGA-focused subsets (`src/micro/`) with explicit `i8`–`u64` widths, `@hw`/`@hls` directives, and opt-in fixed-point helpers (`cf_q8_8_mul`, `cf_q16_16_mul`, `cf_q15_sat_add`). [HLS Guide](docs/fpga-hls.md) |
 | **MicroWren** | **Experimental** | `.wren` / `--lang=wren` | Closed-world Wren-syntax subset: classes, getters, methods and scalar fields, statically resolved for native and synthesizable integer HLS. [Guide](docs/micro-wren.md) |
 | **Hosted Wren** | **Baseline** | `--lang=wrenvm` | Full Wren on the embedded upstream VM (GC, fibers, closures, modules); semantic oracle and future fallback for native compilation. Direct host run only. [Guide](docs/wren-hosted.md) |
 | **Native Wren** | **Experimental** | `--lang=wren-native` | Closed-world dynamic Wren classes/methods with boxed values, shared CORE GC/fibers/maps/strings/IC, shadow-rooted frames, numeric fast paths with bytecode deopt, optional embedded `meta` runtime VM, and in-process hosted linking; tested differentially against hosted Wren and upstream suites. [Guide](docs/wren-native.md) |

@@ -52,6 +52,7 @@ cfpkg run
 - `--bin` — create a binary package (default)
 - `--name <name>` — override the package name derived from the directory
 - `--workspace` — create a virtual workspace with `members = ["crates/*"]`
+- `--lang <language>` — choose package language (`rust` default, or `python` creating `src/main.py` / `src/lib.py` and `language = "python"`)
 
 `cfpkg init [path]` accepts the same `--lib`, `--bin`, `--name`, and
 `--workspace` options in an existing or new directory. Existing source files
