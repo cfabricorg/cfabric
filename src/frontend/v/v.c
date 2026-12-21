@@ -6157,6 +6157,22 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                 value = retain_record_storage(p, value, at);
             value.type = type;
         }
+        if (reflected && mutable && record_type(type) && type != value.type) {
+            if (single_pointer_target(value.type) == type) {
+                guard_or_panic(p, value.wire, "cannot pass a nil mutable reference");
+                value.type = type;
+            } else if (record_type(value.type) && value.writable) {
+                /* A custom context can embed the method's context. Pass
+                 * its actual address, even when it follows another base. */
+                const VRecord *record = record_of(type);
+                CfStr name = record->generic ? generic_records.data[record->generic - 1].name :
+                                              cf_str_cstr(record->name);
+                VField field;
+                if (select_field(record_of(value.type), (VToken){name, V_NAME, at}, &field) &&
+                    field.embedded && field.type == type)
+                    value = load_field(p, value, &field);
+            }
+        }
         if (mutable && array_type(type) && !array_of(type).length && array_type(value.type) &&
             array_of(value.type).length && underlying(array_of(type).element) == underlying(array_of(value.type).element)) {
             /* The temporary header shares the fixed backing for element writes. */
@@ -12716,9 +12732,10 @@ static VValue branch_if_false(VParser *p, uint32_t otherwise, VValue *test) {
 }
 
 static bool incompatible_method_arm(const VParser *p);
+static int reflected_name_guard(const VParser *p);
 
-static bool runtime_if_arm(VParser *p, VJoin *join) {
-    if (!join && p->comptime_field && incompatible_method_arm(p)) {
+static bool runtime_if_arm(VParser *p, VJoin *join, bool unreachable) {
+    if (unreachable || (!join && p->comptime_field && incompatible_method_arm(p))) {
         skip_block(&p->lex);
         return false;
     }
@@ -12728,6 +12745,7 @@ static bool runtime_if_arm(VParser *p, VJoin *join) {
 static bool if_control(VParser *p, VJoin *join) {
     uint32_t end = label(p);
     bool terminates = true;
+    bool selected = false;
     int locals = p->local;
     uint32_t outer = p->narrowing;
     VValue error;
@@ -12735,9 +12753,11 @@ static bool if_control(VParser *p, VJoin *join) {
         uint32_t otherwise = label(p);
         VValue test = {0};
         uint32_t previous = p->narrowing;
+        int guard = !join && p->comptime_field ? reflected_name_guard(p) : -1;
         error = branch_if_false(p, otherwise, &test);
         p->narrowing = join_narrowing(previous, test.narrow_if_true, line(p));
-        bool arm_terminates = runtime_if_arm(p, join);
+        bool arm_terminates = runtime_if_arm(p, join, selected || guard == 0);
+        selected |= guard == 1;
         p->narrowing = join_narrowing(previous, test.narrow_if_false, line(p));
         p->local = locals;
         terminates &= arm_terminates;
@@ -12751,7 +12771,7 @@ static bool if_control(VParser *p, VJoin *join) {
         }
     } while (take(p, V_IF));
     if (error.type) bind_error(p, error);
-    terminates &= runtime_if_arm(p, join);
+    terminates &= runtime_if_arm(p, join, selected);
     p->local = locals;
     p->narrowing = outer;
     mark(p, end);

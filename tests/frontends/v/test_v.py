@@ -4874,6 +4874,42 @@ fn main() {
         assert failed.returncode and message in failed.stderr, failed
 
 
+def test_v_comptime_method_guards():
+    source = """
+struct App {}
+struct Header { tag int }
+struct Context { mut: n int }
+struct Custom {
+    Header
+    Context
+}
+type Callback = fn (int) int
+fn (app App) apply(n int) int { return n * 2 }
+fn (app App) bump(mut ctx Context) { ctx.n++ }
+fn (app App) add(mut ctx &Context) { ctx.n += 10 }
+fn main() {
+    app := App{}
+    mut ctx := Custom{tag: 99}
+    mut p := &ctx.Context
+    $for method in App.methods {
+        $if method is Callback {
+            assert app.$method(21) == 42
+        } $else {
+            if method.name == 'bump' {
+                app.$method(mut ctx)
+                app.$method(mut p)
+            } else {
+                app.$method(mut p)
+            }
+        }
+    }
+    assert ctx.tag == 99
+    assert ctx.n == 12
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+
+
 def test_v_comptime_method_arity():
     source = """
 struct App {}
@@ -6748,6 +6784,7 @@ def main():
     test_v_comptime_field_conditions()
     test_v_comptime_option_unwrap()
     test_v_comptime_captures()
+    test_v_comptime_method_guards()
     test_v_comptime_method_arity()
     test_v_comptime_method_spread()
     test_v_comptime_metadata()

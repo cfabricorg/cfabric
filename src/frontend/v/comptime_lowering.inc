@@ -321,6 +321,30 @@ static const VFunction *active_comptime_method(const VParser *p) {
     return NULL;
 }
 
+/* Only a complete comparison has a known result. In particular a
+ * following && or || can still depend on runtime values. */
+static int reflected_name_guard(const VParser *p) {
+    VLexer scan = p->lex;
+    if (scan.token.kind != V_NAME || find_local(p, scan.token.text) >= 0) return -1;
+    const VComptimeField *binding = find_comptime_binding(p, scan.token.text);
+    if (!binding || !binding->method) return -1;
+    v_advance(&scan);
+    if (scan.token.kind != '.') return -1;
+    v_advance(&scan);
+    if (!cf_str_eq(scan.token.text, CF_STR_LIT("name"))) return -1;
+    v_advance(&scan);
+    int op = scan.token.kind;
+    if (op != V_EQ && op != V_NE) return -1;
+    v_advance(&scan);
+    VToken text = scan.token;
+    if (text.kind != V_STRING && text.kind != V_RAWSTRING) return -1;
+    v_advance(&scan);
+    if (scan.token.kind != '{') return -1;
+    uint32_t offset = store_v_literal(text);
+    bool same = !binary_literal_size(offset) && cf_str_eq(binding->method->name, cf_str_cstr(g_cf.str_pool + offset));
+    return same == (op == V_EQ);
+}
+
 /* A runtime guard can choose between calls of different arities. When the
  * sole statement in an arm ends in an incompatible call, omit the entire
  * statement (including an append or assignment using the return value).
@@ -631,6 +655,16 @@ static bool attribute_matches(VFieldAttribute attribute, VType expected) {
 
 static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *guard) {
     const VComptimeField *binding = find_comptime_binding(p, subject.text);
+    if (binding && binding->method && (kind(p) == V_IS || kind(p) == V_NOT_IS)) {
+        bool negate = kind(p) == V_NOT_IS;
+        v_advance(&p->lex);
+        VType expected = parse_type(p);
+        const VFunction *method = binding->method;
+        VType full = callback_tag(method->result, method->params, method->param_count,
+                                  method->mutable_params, method->variadic, subject.line);
+        VType bound = bound_callback_type(*callback_of(full), subject.line);
+        return compatible_callback(bound, expected, 0) != negate;
+    }
     if (binding && binding->attribute.name.len && (kind(p) == V_IS || kind(p) == V_NOT_IS)) {
         bool negate = kind(p) == V_NOT_IS;
         v_advance(&p->lex);
