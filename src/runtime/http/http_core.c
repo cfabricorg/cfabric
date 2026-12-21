@@ -150,6 +150,31 @@ static void cf_http_write_all(int fd, const char *buf, uint64_t len) {
     }
 }
 
+static int cf_http_hdr_eq(const char *a, uint64_t alen, const char *b) {
+    uint64_t i = 0u;
+    while (i < alen && b[i]) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+        if (ca != cb) return 0;
+        i++;
+    }
+    return i == alen && b[i] == '\0';
+}
+
+static void cf_http_send_err(int fd, char *hdr, uint64_t hcap, const char *status, const char *body) {
+    uint64_t blen = cf_http_strlen(body);
+    int hlen = snprintf(hdr, (size_t)hcap,
+        "HTTP/1.1 %s\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: %llu\r\n"
+        "Connection: close\r\n\r\n",
+        status, (unsigned long long)blen);
+    if (hlen > 0) cf_http_write_all(fd, hdr, (uint64_t)hlen);
+    cf_http_write_all(fd, body, blen);
+}
+
 uint64_t cfrt_http_serve(void *app_ptr, uint64_t port, uint64_t max_requests) {
     int sfd = socket(2 /* AF_INET */, 1 /* SOCK_STREAM */, 0);
     if (sfd < 0) return 1u;
@@ -198,7 +223,7 @@ uint64_t cfrt_http_serve(void *app_ptr, uint64_t port, uint64_t max_requests) {
     uint64_t nfds = 1u;
 
     while (max_requests == 0u || served < max_requests) {
-        int pr = poll(pfds, (unsigned long)nfds, -1);
+        int pr = poll(pfds, (unsigned long)nfds, 30000);
         if (pr <= 0) continue;
 
         /* Accept new clients when listener is readable */
@@ -230,24 +255,113 @@ uint64_t cfrt_http_serve(void *app_ptr, uint64_t port, uint64_t max_requests) {
                 continue;
             }
             req[n] = '\0';
-            char method[16];
-            char path[512];
-            int mi = 0, pi = 0, i = 0;
-            while (i < n && req[i] != ' ' && req[i] != '\r' && mi < 15) method[mi++] = req[i++];
-            method[mi] = '\0';
-            while (i < n && req[i] == ' ') i++;
-            while (i < n && req[i] != ' ' && req[i] != '\r' && pi < 511) path[pi++] = req[i++];
-            path[pi] = '\0';
 
-            /* Locate optional POST/PUT request body after \r\n\r\n */
-            const char *body = "";
+            /* Require header terminator \r\n\r\n */
+            long long hdr_end = -1;
             for (long long bi = 0; bi + 3 < n; bi++) {
                 if (req[bi] == '\r' && req[bi + 1] == '\n' &&
                     req[bi + 2] == '\r' && req[bi + 3] == '\n') {
-                    body = req + bi + 4;
+                    hdr_end = bi + 4;
                     break;
                 }
             }
+            if (hdr_end < 0) {
+                cf_http_send_err(cfd, hdr, sizeof(hdr), "400 Bad Request", "{\"detail\":\"Bad Request\"}");
+                close(cfd);
+                nfds--;
+                pfds[idx] = pfds[nfds];
+                served++;
+                continue;
+            }
+
+            char method[16];
+            char path[512];
+            int mi = 0, pi = 0;
+            long long i = 0;
+            int bad = 0;
+            while (i < hdr_end && req[i] != ' ' && req[i] != '\r' && req[i] != '\n') {
+                if (mi >= 15 || (unsigned char)req[i] < 0x21 || (unsigned char)req[i] == 0x7f) { bad = 1; break; }
+                method[mi++] = req[i++];
+            }
+            method[mi] = '\0';
+            if (bad || mi == 0 || i >= hdr_end || req[i] != ' ') {
+                cf_http_send_err(cfd, hdr, sizeof(hdr), "400 Bad Request", "{\"detail\":\"Bad Request\"}");
+                close(cfd);
+                nfds--;
+                pfds[idx] = pfds[nfds];
+                served++;
+                continue;
+            }
+            while (i < hdr_end && req[i] == ' ') i++;
+            while (i < hdr_end && req[i] != ' ' && req[i] != '\r' && req[i] != '\n') {
+                if (pi >= 511 || (unsigned char)req[i] < 0x21 || (unsigned char)req[i] == 0x7f) { bad = 1; break; }
+                path[pi++] = req[i++];
+            }
+            path[pi] = '\0';
+            if (bad || pi == 0 || path[0] != '/') {
+                cf_http_send_err(cfd, hdr, sizeof(hdr), "400 Bad Request", "{\"detail\":\"Bad Request\"}");
+                close(cfd);
+                nfds--;
+                pfds[idx] = pfds[nfds];
+                served++;
+                continue;
+            }
+
+            /* Validate headers: count cap + anti-smuggling (duplicate CL / CL+TE) */
+            long long hpos = 0;
+            while (hpos + 1 < hdr_end && !(req[hpos] == '\r' && req[hpos + 1] == '\n')) hpos++;
+            if (hpos + 1 < hdr_end) hpos += 2;
+            int hcount = 0, has_cl = 0, has_te = 0, too_large = 0;
+            uint64_t content_len = 0u;
+            while (hpos < hdr_end - 2) {
+                long long lend = hpos;
+                while (lend + 1 < hdr_end && !(req[lend] == '\r' && req[lend + 1] == '\n')) lend++;
+                if (lend == hpos) break;
+                if (++hcount > 64) { bad = 1; break; }
+                long long colon = hpos;
+                while (colon < lend && req[colon] != ':') colon++;
+                if (colon == hpos || colon >= lend) { bad = 1; break; }
+                const char *hname = req + hpos;
+                uint64_t hlen_name = (uint64_t)(colon - hpos);
+                if (cf_http_hdr_eq(hname, hlen_name, "content-length")) {
+                    if (has_cl) { bad = 1; break; }
+                    has_cl = 1;
+                    long long vp = colon + 1;
+                    while (vp < lend && (req[vp] == ' ' || req[vp] == '\t')) vp++;
+                    if (vp >= lend) { bad = 1; break; }
+                    uint64_t val = 0u;
+                    while (vp < lend) {
+                        unsigned char ch = (unsigned char)req[vp];
+                        if (ch < '0' || ch > '9') { bad = 1; break; }
+                        if (val > 100000000u) { too_large = 1; break; }
+                        val = val * 10u + (uint64_t)(ch - '0');
+                        vp++;
+                    }
+                    content_len = val;
+                    if (bad || too_large) break;
+                } else if (cf_http_hdr_eq(hname, hlen_name, "transfer-encoding")) {
+                    has_te = 1;
+                }
+                hpos = lend + 2;
+            }
+            if (bad || (has_cl && has_te)) {
+                cf_http_send_err(cfd, hdr, sizeof(hdr), "400 Bad Request", "{\"detail\":\"Bad Request\"}");
+                close(cfd);
+                nfds--;
+                pfds[idx] = pfds[nfds];
+                served++;
+                continue;
+            }
+            if (too_large || (has_cl && content_len > (uint64_t)((long long)(sizeof(req) - 1u) - hdr_end))) {
+                cf_http_send_err(cfd, hdr, sizeof(hdr), "413 Payload Too Large", "{\"detail\":\"Payload Too Large\"}");
+                close(cfd);
+                nfds--;
+                pfds[idx] = pfds[nfds];
+                served++;
+                continue;
+            }
+
+            const char *body = req + hdr_end;
 
             const char *resp = cfrt_http_dispatch(app_ptr, method, path, body);
             if (resp) {

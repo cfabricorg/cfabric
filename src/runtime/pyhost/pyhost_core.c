@@ -41,6 +41,7 @@ typedef CfPyObj *(*FnPyObjectCall)(CfPyObj *, CfPyObj *, CfPyObj *);
 typedef void (*FnPyIncRef)(CfPyObj *);
 typedef void (*FnPyDecRef)(CfPyObj *);
 typedef void (*FnPyErrClear)(void);
+typedef void *(*FnPyErrOccurred)(void);
 
 static void *s_py_lib = NULL;
 static FnPyInitializeEx s_Py_InitializeEx = NULL;
@@ -65,6 +66,7 @@ static FnPyObjectCall s_PyObject_Call = NULL;
 static FnPyIncRef s_Py_IncRef = NULL;
 static FnPyDecRef s_Py_DecRef = NULL;
 static FnPyErrClear s_PyErr_Clear = NULL;
+static FnPyErrOccurred s_PyErr_Occurred = NULL;
 static void *s_PyLong_Type = NULL;
 static void *s_PyFloat_Type = NULL;
 static void *s_PyUnicode_Type = NULL;
@@ -101,15 +103,28 @@ static CfPyObj *cf_fastcall_fallback(CfFastFn *f, CfPyObj *const *args, intptr_t
     return res;
 }
 
-static inline int cf_read_f64(CfPyObj *o, double *out) {
+static inline int cf_read_i64(CfPyObj *o, int64_t *out) {
+    if (!o || o->ob_type != s_PyLong_Type) return 0;
+    long long v = s_PyLong_AsLongLong(o);
+    if (v == -1 && s_PyErr_Occurred && s_PyErr_Occurred()) {
+        if (s_PyErr_Clear) s_PyErr_Clear();
+        return 0;
+    }
+    *out = (int64_t)v;
+    return 1;
+}
+
+static int cf_read_f64(CfPyObj *o, double *out) {
+    if (!o) return 0;
     if (o->ob_type == s_PyFloat_Type) {
         *out = s_PyFloat_AsDouble(o);
         return 1;
     }
     if (o->ob_type == s_PyLong_Type) {
         long long v = s_PyLong_AsLongLong(o);
-        if (v == -1 && s_PyErr_Clear) {
-            /* let overflow fall back cleanly */
+        if (v == -1 && s_PyErr_Occurred && s_PyErr_Occurred()) {
+            if (s_PyErr_Clear) s_PyErr_Clear();
+            return 0;
         }
         *out = (double)v;
         return 1;
@@ -127,9 +142,8 @@ static CfPyObj *cf_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, intp
     if (fm == 0) {
         int64_t a[6] = {0, 0, 0, 0, 0, 0};
         for (int i = 0; i < ar; i++) {
-            if (args[i]->ob_type != s_PyLong_Type)
+            if (!cf_read_i64(args[i], &a[i]))
                 return cf_fastcall_fallback(f, args, nargs);
-            a[i] = (int64_t)s_PyLong_AsLongLong(args[i]);
         }
         if (f->ret_fp) {
             double r = 0.0;
@@ -188,35 +202,49 @@ static CfPyObj *cf_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, intp
     } else if (ar == 2) {
         if (fm == 1u) { /* (double, int64) */
             double d0 = 0.0;
-            if (!cf_read_f64(args[0], &d0) || args[1]->ob_type != s_PyLong_Type)
+            int64_t i1 = 0;
+            if (!cf_read_f64(args[0], &d0) || !cf_read_i64(args[1], &i1))
                 return cf_fastcall_fallback(f, args, nargs);
-            int64_t i1 = (int64_t)s_PyLong_AsLongLong(args[1]);
-            return f->ret_fp ? s_PyFloat_FromDouble(((double (*)(double, int64_t))(uintptr_t)f->addr)(d0, i1))
-                             : s_PyLong_FromLongLong(((int64_t (*)(double, int64_t))(uintptr_t)f->addr)(d0, i1));
+            if (f->ret_fp)
+                return s_PyFloat_FromDouble(((double (*)(double, int64_t))(uintptr_t)f->addr)(d0, i1));
+            int64_t r = ((int64_t (*)(double, int64_t))(uintptr_t)f->addr)(d0, i1);
+            if (f->has_raise_guard && r == CF_PY_RAISE_SENTINEL)
+                return cf_fastcall_fallback(f, args, nargs);
+            return s_PyLong_FromLongLong((long long)r);
         } else if (fm == 2u) { /* (int64, double) */
+            int64_t i0 = 0;
             double d1 = 0.0;
-            if (args[0]->ob_type != s_PyLong_Type || !cf_read_f64(args[1], &d1))
+            if (!cf_read_i64(args[0], &i0) || !cf_read_f64(args[1], &d1))
                 return cf_fastcall_fallback(f, args, nargs);
-            int64_t i0 = (int64_t)s_PyLong_AsLongLong(args[0]);
-            return f->ret_fp ? s_PyFloat_FromDouble(((double (*)(int64_t, double))(uintptr_t)f->addr)(i0, d1))
-                             : s_PyLong_FromLongLong(((int64_t (*)(int64_t, double))(uintptr_t)f->addr)(i0, d1));
+            if (f->ret_fp)
+                return s_PyFloat_FromDouble(((double (*)(int64_t, double))(uintptr_t)f->addr)(i0, d1));
+            int64_t r = ((int64_t (*)(int64_t, double))(uintptr_t)f->addr)(i0, d1);
+            if (f->has_raise_guard && r == CF_PY_RAISE_SENTINEL)
+                return cf_fastcall_fallback(f, args, nargs);
+            return s_PyLong_FromLongLong((long long)r);
         }
     } else if (ar == 3 && fm == 4u) { /* (int64, int64, double) */
+        int64_t i0 = 0, i1 = 0;
         double d2 = 0.0;
-        if (args[0]->ob_type != s_PyLong_Type || args[1]->ob_type != s_PyLong_Type || !cf_read_f64(args[2], &d2))
+        if (!cf_read_i64(args[0], &i0) || !cf_read_i64(args[1], &i1) || !cf_read_f64(args[2], &d2))
             return cf_fastcall_fallback(f, args, nargs);
-        int64_t i0 = (int64_t)s_PyLong_AsLongLong(args[0]);
-        int64_t i1 = (int64_t)s_PyLong_AsLongLong(args[1]);
-        return f->ret_fp ? s_PyFloat_FromDouble(((double (*)(int64_t, int64_t, double))(uintptr_t)f->addr)(i0, i1, d2))
-                         : s_PyLong_FromLongLong(((int64_t (*)(int64_t, int64_t, double))(uintptr_t)f->addr)(i0, i1, d2));
+        if (f->ret_fp)
+            return s_PyFloat_FromDouble(((double (*)(int64_t, int64_t, double))(uintptr_t)f->addr)(i0, i1, d2));
+        int64_t r = ((int64_t (*)(int64_t, int64_t, double))(uintptr_t)f->addr)(i0, i1, d2);
+        if (f->has_raise_guard && r == CF_PY_RAISE_SENTINEL)
+            return cf_fastcall_fallback(f, args, nargs);
+        return s_PyLong_FromLongLong((long long)r);
     } else if (ar == 3 && fm == 1u) { /* (double, int64, int64) */
         double d0 = 0.0;
-        if (!cf_read_f64(args[0], &d0) || args[1]->ob_type != s_PyLong_Type || args[2]->ob_type != s_PyLong_Type)
+        int64_t i1 = 0, i2 = 0;
+        if (!cf_read_f64(args[0], &d0) || !cf_read_i64(args[1], &i1) || !cf_read_i64(args[2], &i2))
             return cf_fastcall_fallback(f, args, nargs);
-        int64_t i1 = (int64_t)s_PyLong_AsLongLong(args[1]);
-        int64_t i2 = (int64_t)s_PyLong_AsLongLong(args[2]);
-        return f->ret_fp ? s_PyFloat_FromDouble(((double (*)(double, int64_t, int64_t))(uintptr_t)f->addr)(d0, i1, i2))
-                         : s_PyLong_FromLongLong(((int64_t (*)(double, int64_t, int64_t))(uintptr_t)f->addr)(d0, i1, i2));
+        if (f->ret_fp)
+            return s_PyFloat_FromDouble(((double (*)(double, int64_t, int64_t))(uintptr_t)f->addr)(d0, i1, i2));
+        int64_t r = ((int64_t (*)(double, int64_t, int64_t))(uintptr_t)f->addr)(d0, i1, i2);
+        if (f->has_raise_guard && r == CF_PY_RAISE_SENTINEL)
+            return cf_fastcall_fallback(f, args, nargs);
+        return s_PyLong_FromLongLong((long long)r);
     }
     return cf_fastcall_fallback(f, args, nargs);
 }
@@ -320,6 +348,7 @@ int cfrt_py_init(const char *libpython_path, const char *site_packages_dir) {
     s_Py_IncRef = (FnPyIncRef)(uintptr_t)dlsym(s_py_lib, "Py_IncRef");
     s_Py_DecRef = (FnPyDecRef)(uintptr_t)dlsym(s_py_lib, "Py_DecRef");
     s_PyErr_Clear = (FnPyErrClear)(uintptr_t)dlsym(s_py_lib, "PyErr_Clear");
+    s_PyErr_Occurred = (FnPyErrOccurred)(uintptr_t)dlsym(s_py_lib, "PyErr_Occurred");
     s_PyLong_Type = dlsym(s_py_lib, "PyLong_Type");
     s_PyFloat_Type = dlsym(s_py_lib, "PyFloat_Type");
     s_PyUnicode_Type = dlsym(s_py_lib, "PyUnicode_Type");
@@ -327,7 +356,8 @@ int cfrt_py_init(const char *libpython_path, const char *site_packages_dir) {
         s_PyLong_AsLongLong && s_PyLong_FromLongLong &&
         s_PyFloat_AsDouble && s_PyFloat_FromDouble &&
         s_PyTuple_New && s_PyTuple_SetItem && s_PyObject_Call &&
-        s_Py_IncRef && s_Py_DecRef && s_PyLong_Type && s_PyFloat_Type) {
+        s_Py_IncRef && s_Py_DecRef && s_PyErr_Clear && s_PyErr_Occurred &&
+        s_PyLong_Type && s_PyFloat_Type) {
         CfPyObj *tl = s_PyLong_FromLongLong(42);
         CfPyObj *tf = s_PyFloat_FromDouble(1.5);
         if (tl && tf && tl->ob_type == s_PyLong_Type && tf->ob_type == s_PyFloat_Type) {
@@ -549,6 +579,11 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "        return None\n"
         "    ar = arity_out.value\n"
         "    fp_mask = fp_mask_out.value\n"
+        "    has_rg = 1 if ('-9223372036854775807' in src) else 0\n"
+        "    if has_rg and ret_fp_out.value:\n"
+        "        _cf_stats['fallback'] += 1\n"
+        "        _cf_stats['fallback_fns'].append(f\"{fn.__module__}.{fn.__name__}\")\n"
+        "        return None\n"
         "    ret_t = ctypes.c_double if ret_fp_out.value else ctypes.c_int64\n"
         "    arg_is_fp = [bool(fp_mask & (1 << i)) for i in range(ar)]\n"
         "    arg_ts = [ctypes.c_double if f else ctypes.c_int64 for f in arg_is_fp]\n"
@@ -561,7 +596,6 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "    _cf_stats['fns'].append(f\"{fn.__module__}.{fn.__name__}\")\n"
         "    if _cf_fc_cb is not None and not has_defs and ar <= 6:\n"
         "        try:\n"
-        "            has_rg = 1 if ('-9223372036854775807' in src) else 0\n"
         "            cfn = _cf_fc_cb(addr, ar, fp_mask, ret_fp_out.value, has_rg, fn.__name__.encode('utf-8'), fn)\n"
         "            if cfn is not None:\n"
         "                _cf_native_ids.add(id(cfn))\n"
@@ -637,6 +671,9 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
         "    if not isinstance(mod, types.ModuleType):\n"
         "        return\n"
         "    mdict = mod.__dict__\n"
+        "    mname = (mdict.get('__name__') or '').split('.')[0]\n"
+        "    if mname in ('hashlib', 'hmac', 'secrets', 'ssl', 'cryptography', 'decimal'):\n"
+        "        return\n"
         "    mfile = mdict.get('__file__', '') or ''\n"
         "    if not force and not _cf_scan_all and ('site-packages' in mfile or '/lib/python' in mfile or 'Cellar/python' in mfile):\n"
         "        return\n"
