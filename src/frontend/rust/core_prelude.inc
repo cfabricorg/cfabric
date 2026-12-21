@@ -157,6 +157,11 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         pe->u.path.type_len = mod_tok.text_len;
         pe->u.path.member = fn_tok.text;
         pe->u.path.member_len = fn_tok.text_len;
+        if (cur(p)->kind == RS_TOK_LPAREN) {
+            advance(p);
+            pe->u.path.is_call = true;
+            parse_call_args_list(p, &pe->u.path.args);
+        }
         return pe;
     }
     if (core_tok.text_len == 3 && !memcmp(core_tok.text, "mem", 3) &&

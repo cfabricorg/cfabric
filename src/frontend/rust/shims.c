@@ -69,6 +69,11 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         "synthesize empty container struct literals for constructors/from_iter",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
+    [RS_SHIM_CHECK_CONTAINER_METHODS] = {
+        RS_SHIM_CHECK_CONTAINER_METHODS, "check.container_methods", RS_SHIM_CAT_STD_TYPE,
+        "derive container get/index pointers from generic template arguments",
+        "test_microrust.py::test_rust_shim_registry_and_strict_mode"
+    },
     [RS_SHIM_CHECK_BOX_ASSOCIATED] = {
         RS_SHIM_CHECK_BOX_ASSOCIATED, "check.box_associated", RS_SHIM_CAT_STD_TYPE,
         "model Box::new/pin/from/into_raw/from_raw without heap lowering metadata",

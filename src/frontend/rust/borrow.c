@@ -11,6 +11,7 @@ typedef enum {
 typedef struct {
     bool is_mut;
     bool is_copy;
+    bool indirect_mut;
     RsInitState state;
 } RsBorrowSlot;
 
@@ -23,12 +24,25 @@ typedef struct {
 
 /* Use the checker's binding indices for both the live-state table and
  * alias checks. Only the small state table is copied at branch points. */
-static void push_slot(RsBorrowCtx *ctx, bool is_mut, RsTypeKind ty, RsInitState state) {
+static void push_slot_full(RsBorrowCtx *ctx, bool is_mut, RsTypeKind ty, int sid,
+                           RsInitState state) {
     if (ctx->count >= sizeof(ctx->slots) / sizeof(ctx->slots[0]))
         cf_micro_diag_error_at(0, 0, "too many local bindings in scope");
+    bool indirect = rs_type_is_unresolved(ty);
+    if (ty == RS_TY_PTR && ctx->mod && sid >= 0 &&
+        (size_t)sid < ctx->mod->ptr_count)
+        indirect = ctx->mod->ptrs[sid].is_mut;
+    else if (ty == RS_TY_SLICE && ctx->mod && sid >= 0 &&
+             (size_t)sid < ctx->mod->slice_count)
+        indirect = ctx->mod->slices[sid].is_mut;
     ctx->slots[ctx->count++] = (RsBorrowSlot){
-        .is_mut = is_mut, .is_copy = ty != RS_TY_STRUCT, .state = state
+        .is_mut = is_mut, .is_copy = ty != RS_TY_STRUCT,
+        .indirect_mut = indirect, .state = state
     };
+}
+
+static void push_slot(RsBorrowCtx *ctx, bool is_mut, RsTypeKind ty, RsInitState state) {
+    push_slot_full(ctx, is_mut, ty, -1, state);
 }
 
 static void check_live(const RsBorrowSlot *s, const char *name, size_t len, RsSpan span) {
@@ -95,6 +109,11 @@ static void pattern_bind_slots(RsBorrowCtx *ctx, const RsExpr *lo,
     if (!lo) return;
     if (lo->kind == RS_EXPR_BORROW) {
         pattern_bind_slots(ctx, lo->u.borrow.expr, is_mut || lo->u.borrow.is_mut);
+        return;
+    }
+    if (lo->kind == RS_EXPR_BINARY) {
+        pattern_bind_slots(ctx, lo->u.binary.lhs, is_mut);
+        pattern_bind_slots(ctx, lo->u.binary.rhs, is_mut);
         return;
     }
     if (lo->kind == RS_EXPR_AT_PATTERN) {
@@ -230,6 +249,13 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         }
         break;
     case RS_EXPR_IF: {
+        if (e->u.if_expr.cond && e->u.if_expr.cond->kind == RS_EXPR_BOOL) {
+            if (e->u.if_expr.cond->u.bool_val)
+                borrow_block(ctx, &e->u.if_expr.then_blk, consume);
+            else if (e->u.if_expr.has_else)
+                borrow_block(ctx, &e->u.if_expr.else_blk, consume);
+            break;
+        }
         borrow_expr(ctx, e->u.if_expr.cond, false);
         size_t base = ctx->count;
         RsBorrowCtx then_ctx = *ctx;
@@ -308,11 +334,26 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
              * value usable mutably (match ergonomics). */
             for (size_t j = 0; j < arm->pat_count; j++) {
                 const RsMatchPat *pat = &arm->pats[j];
-                if (pat->bind_name)
-                    push_slot(&arm_ctx, subject_mut_ref, RS_TY_INFER,
-                              RS_STATE_INIT);
-                else
+                if (pat->bind_name) {
+                    RsTypeKind bty = RS_TY_INFER;
+                    int bsid = -1;
+                    if (subject->type == RS_TY_ENUM && subject->struct_id >= 0 &&
+                        (size_t)subject->struct_id < ctx->mod->enum_count &&
+                        pat->lo && pat->lo->kind == RS_EXPR_PATH) {
+                        const RsEnumDef *sed = &ctx->mod->enums[subject->struct_id];
+                        int vid = rs_find_enum_variant(sed,
+                                                       pat->lo->u.path.member,
+                                                       pat->lo->u.path.member_len);
+                        if (vid >= 0) {
+                            bty = sed->variants[vid].payload_type;
+                            bsid = sed->variants[vid].payload_struct_id;
+                        }
+                    }
+                    push_slot_full(&arm_ctx, subject_mut_ref, bty, bsid,
+                                   RS_STATE_INIT);
+                } else {
                     pattern_bind_slots(&arm_ctx, pat->lo, subject_mut_ref);
+                }
             }
             if (arm->guard) borrow_expr(&arm_ctx, arm->guard, false);
             borrow_expr(&arm_ctx, arm->body, consume);
@@ -369,7 +410,8 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                            base->type == RS_TY_PTR ? (base->struct_id >= 0 &&
                                                       (size_t)base->struct_id < ctx->mod->ptr_count &&
                                                       ctx->mod->ptrs[base->struct_id].is_mut) :
-                           !base->constant && ctx->slots[base->binding].is_mut;
+                           !base->constant && (ctx->slots[base->binding].is_mut ||
+                                               ctx->slots[base->binding].indirect_mut);
             if (!mutable)
                 cf_micro_diag_error_at(e->span.line, e->span.col, "cannot borrow immutable variable as mutable");
         }
@@ -390,13 +432,41 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
     }
 }
 
+static bool borrow_expr_is_mut_place(const RsExpr *e) {
+    if (!e) return false;
+    switch (e->kind) {
+    case RS_EXPR_METHOD_CALL: {
+        const char *mn = e->u.method_call.name;
+        size_t ml = e->u.method_call.name_len;
+        return (ml >= 4 && memcmp(mn + ml - 4, "_mut", 4) == 0) ||
+               (ml == 4 && memcmp(mn, "lock", 4) == 0) ||
+               (ml == 8 && memcmp(mn, "try_lock", 8) == 0) ||
+               (ml == 7 && memcmp(mn, "get_mut", 7) == 0) ||
+               (ml == 6 && memcmp(mn, "as_mut", 6) == 0) ||
+               (ml == 10 && memcmp(mn, "as_pin_mut", 10) == 0) ||
+               (ml == 7 && memcmp(mn, "project", 7) == 0);
+    }
+    case RS_EXPR_BORROW:
+        return e->u.borrow.is_mut;
+    case RS_EXPR_FIELD:
+        return borrow_expr_is_mut_place(e->u.field.base);
+    case RS_EXPR_TUPLE_INDEX:
+        return borrow_expr_is_mut_place(e->u.tuple_index.base);
+    case RS_EXPR_INDEX:
+        return borrow_expr_is_mut_place(e->u.index.base);
+    default:
+        return false;
+    }
+}
+
 static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
     if (ctx->terminated) return;
     switch (s->kind) {
     case RS_STMT_LET:
         borrow_expr(ctx, s->u.let_s.init, true);
-        push_slot(ctx, s->u.let_s.is_mut, s->u.let_s.type,
-                  s->u.let_s.init ? RS_STATE_INIT : RS_STATE_UNINIT);
+        push_slot_full(ctx, s->u.let_s.is_mut || borrow_expr_is_mut_place(s->u.let_s.init),
+                       s->u.let_s.type, s->u.let_s.struct_id,
+                       s->u.let_s.init ? RS_STATE_INIT : RS_STATE_UNINIT);
         break;
     case RS_STMT_ASSIGN: {
         borrow_expr(ctx, s->u.assign_s.value, true);
@@ -419,7 +489,8 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         if (s->u.assign_s.field || s->u.assign_s.index || s->u.assign_s.op != RS_ASSIGN_EQ) {
             check_live(slot, s->u.assign_s.name, s->u.assign_s.name_len, s->span);
         } else {
-            if (!slot->is_mut && slot->state != RS_STATE_UNINIT) {
+            if (!slot->is_mut && !slot->indirect_mut &&
+                slot->state != RS_STATE_UNINIT) {
                 cf_micro_diag_error_at(s->span.line, s->span.col,
                                        "cannot assign to immutable variable '%.*s'",
                                        (int)s->u.assign_s.name_len, s->u.assign_s.name);
@@ -503,7 +574,8 @@ static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
     ctx.mod = mod;
     for (size_t j = 0; j < fn->param_count; j++) {
         const RsParam *p = &fn->params[j];
-        push_slot(&ctx, p->is_mut, p->is_ref ? RS_TY_PTR : p->type, RS_STATE_INIT);
+        push_slot_full(&ctx, p->is_mut, p->is_ref ? RS_TY_PTR : p->type,
+                       p->struct_id, RS_STATE_INIT);
     }
     borrow_block(&ctx, &fn->body, true);
 }
