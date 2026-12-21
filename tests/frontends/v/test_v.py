@@ -3874,6 +3874,7 @@ type WordAlias = string
 type BothWords = WordAlias | string
 type NestedValues = int | []NestedValues
 type NullableName = string | charptr
+type DepthChoice = Options | &Options | &&Options
 type Choice = string | int | i32
 type Sequence = int | []int
 fn fill(mut seq Sequence) {
@@ -3934,6 +3935,12 @@ fn main() {
     assert BothWords('x') !is WordAlias
     assert BothWords(WordAlias('x')) !is string
     assert NullableName(unsafe { nil }) is charptr
+    original := Options{}
+    ptr := &original
+    assert DepthChoice(ptr) is &Options
+    assert DepthChoice(&ptr) is &&Options
+    number := 23
+    assert Choice(&number) == Choice(23)
     nested := NestedValues([1, 2])
     assert (nested as []NestedValues)[1] == NestedValues(2)
     assert Sequence{} == Sequence(0)
