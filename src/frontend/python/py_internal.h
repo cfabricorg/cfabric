@@ -182,6 +182,12 @@ typedef enum {
     PY_STMT_FROM_IMPORT
 } PyStmtKind;
 
+enum {
+    PY_DEC_STATICMETHOD = 1u,
+    PY_DEC_CLASSMETHOD  = 2u,
+    PY_DEC_PROPERTY     = 4u
+};
+
 typedef struct {
     PyExpr *cond;
     PyStmt **body;
@@ -212,6 +218,7 @@ struct PyStmt {
     PyExpr **defaults;      /* length == param_count; NULL entries have no default */
     uint32_t param_float_mask; /* bit i set if param i is annotated ': float' */
     uint8_t ret_is_float;   /* 1 if return is annotated '-> float' */
+    uint8_t dec_flags;      /* PY_DEC_* bitmask */
     bool is_generator;      /* true if body contains yield */
     PyImportItem *imports;
     size_t import_count;

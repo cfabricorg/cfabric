@@ -849,6 +849,22 @@ static void write_local_val(Lower *l, PyLocal *loc, uint16_t val) {
     }
 }
 
+static PyFnEntry *find_method_entry(const Lower *l, int class_idx, const char *name) {
+    if (!name) return NULL;
+    for (size_t i = 0; i < l->fn_count; i++) {
+        PyFnEntry *fe = &l->fns[i];
+        if (!fe->is_method || !fe->def) continue;
+        if (class_idx >= 0 && fe->class_idx != class_idx) continue;
+        if (!strcmp(fe->name, name)) return fe;
+    }
+    return NULL;
+}
+
+static uint8_t method_dec_flags(const Lower *l, int class_idx, const char *name) {
+    PyFnEntry *fe = find_method_entry(l, class_idx, name);
+    return (fe && fe->def) ? fe->def->dec_flags : 0;
+}
+
 static PyFnEntry *find_fn(Lower *l, PyModule *mod, const char *name) {
     for (size_t i = 0; i < l->fn_count; i++) {
         if (l->fns[i].mod == mod && !l->fns[i].is_method && !strcmp(l->fns[i].name, name))
@@ -1278,7 +1294,9 @@ static bool stmts_return_str(PyStmt **stmts, size_t count) {
     for (size_t i = 0; i < count; i++) {
         const PyStmt *s = stmts[i];
         if (!s) continue;
-        if (s->kind == PY_STMT_RETURN && s->expr && s->expr->kind == PY_EXPR_STR)
+        if (s->kind == PY_STMT_RETURN && s->expr &&
+            (s->expr->kind == PY_EXPR_STR ||
+             (s->expr->kind == PY_EXPR_ATTR && s->expr->name && !strcmp(s->expr->name, "__name__"))))
             return true;
         if (s->branches) {
             for (size_t bi = 0; bi < s->branch_count; bi++)
@@ -1561,6 +1579,13 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             return (PyVal){call_ext_1(l, "cfrt_class_name", obj.wire), PYV_STR};
         if (!strcmp(e->name, "__class__") && obj.kind == PYV_OBJ)
             return (PyVal){call_ext_1(l, "cfrt_obj_class", obj.wire), PYV_CLASS};
+        if (obj.kind == PYV_OBJ && (method_dec_flags(l, -1, e->name) & PY_DEC_PROPERTY)) {
+            PyFnEntry *fe = find_method_entry(l, -1, e->name);
+            uint16_t fn = call_ext_2(l, "cfrt_obj_get_attr", obj.wire, emit_str_addr(e->name, strlen(e->name)));
+            uint16_t args[1] = {obj.wire};
+            PyValKind rk = (fe && stmt_returns_str(fe->def)) ? PYV_STR : PYV_INT;
+            return (PyVal){call_ind(l, fn, 1, args), rk};
+        }
         uint16_t key = emit_str_addr(e->name, strlen(e->name));
         return (PyVal){call_ext_2(l, "cfrt_obj_get_attr", obj.wire, key), PYV_INT};
     }
@@ -2270,15 +2295,52 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 }
             }
         }
+        /* Cls.method(args...) for @staticmethod and @classmethod */
+        if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT) {
+            int cidx = find_class_idx(l, l->mod, e->a->a->name);
+            if (cidx >= 0) {
+                PyFnEntry *fe = find_method_entry(l, cidx, e->a->name);
+                uint8_t df = (fe && fe->def) ? fe->def->dec_flags : 0;
+                PyValKind rk = (fe && stmt_returns_str(fe->def)) ? PYV_STR : PYV_INT;
+                uint16_t cls = load_global_ptr(l->classes[cidx].global_off);
+                uint16_t fn = call_ext_2(l, "cfrt_class_get_attr", cls, emit_str_addr(e->a->name, strlen(e->a->name)));
+                uint16_t args[8];
+                if (df & PY_DEC_STATICMETHOD) {
+                    size_t n = e->arg_count < 8 ? e->arg_count : 8;
+                    for (size_t i = 0; i < n; i++) args[i] = lower_expr(l, e->args[i]).wire;
+                    return (PyVal){call_ind(l, fn, (uint8_t)n, args), rk};
+                }
+                if (df & PY_DEC_CLASSMETHOD) {
+                    args[0] = cls;
+                    size_t n = e->arg_count < 7 ? e->arg_count : 7;
+                    for (size_t i = 0; i < n; i++) args[i + 1] = lower_expr(l, e->args[i]).wire;
+                    return (PyVal){call_ind(l, fn, (uint8_t)(n + 1), args), rk};
+                }
+            }
+        }
         /* obj.method(args...) */
         if (e->a->kind == PY_EXPR_ATTR) {
             uint16_t obj = lower_expr(l, e->a->a).wire;
             uint16_t fn = call_ext_2(l, "cfrt_obj_get_attr", obj, emit_str_addr(e->a->name, strlen(e->a->name)));
+            PyFnEntry *fe = find_method_entry(l, -1, e->a->name);
+            uint8_t df = (fe && fe->def) ? fe->def->dec_flags : 0;
+            PyValKind rk = (fe && stmt_returns_str(fe->def)) ? PYV_STR : PYV_INT;
             uint16_t args[8];
+            if (df & PY_DEC_STATICMETHOD) {
+                size_t n = e->arg_count < 8 ? e->arg_count : 8;
+                for (size_t i = 0; i < n; i++) args[i] = lower_expr(l, e->args[i]).wire;
+                return (PyVal){call_ind(l, fn, (uint8_t)n, args), rk};
+            }
+            if (df & PY_DEC_CLASSMETHOD) {
+                args[0] = call_ext_1(l, "cfrt_obj_class", obj);
+                size_t n = e->arg_count < 7 ? e->arg_count : 7;
+                for (size_t i = 0; i < n; i++) args[i + 1] = lower_expr(l, e->args[i]).wire;
+                return (PyVal){call_ind(l, fn, (uint8_t)(n + 1), args), rk};
+            }
             args[0] = obj;
             size_t n = e->arg_count < 7 ? e->arg_count : 7;
             for (size_t i = 0; i < n; i++) args[i + 1] = lower_expr(l, e->args[i]).wire;
-            return (PyVal){call_ind(l, fn, (uint8_t)(n + 1), args), PYV_INT};
+            return (PyVal){call_ind(l, fn, (uint8_t)(n + 1), args), rk};
         }
         /* Generic closure call expression, e.g. make_adder(5)(3) */
         PyVal callee_v = lower_expr(l, e->a);
@@ -2817,8 +2879,8 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                         .name = (char *)pname, .slot = cs, .kind = PYV_INT, .is_cell = true, .env_capture_idx = -1
                     };
                 } else {
-                    PyValKind pk = (f->is_method && pi == 0)
-                                 ? (!strcmp(f->name, "__init_subclass__") ? PYV_CLASS : PYV_OBJ)
+                    PyValKind pk = (f->is_method && pi == 0 && !(f->def->dec_flags & PY_DEC_STATICMETHOD))
+                                 ? (((f->def->dec_flags & PY_DEC_CLASSMETHOD) || !strcmp(f->name, "__init_subclass__")) ? PYV_CLASS : PYV_OBJ)
                                  : (pi < 32 && (f->def->param_float_mask & (1u << pi))) ? PYV_FLOAT
                                  : stmts_use_param_as_str(f->def->else_body, f->def->else_count, pname) ? PYV_STR
                                  : PYV_INT;

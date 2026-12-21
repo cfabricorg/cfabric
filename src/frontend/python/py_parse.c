@@ -632,8 +632,15 @@ static void ensure_module_loaded(Parser *p, const char *mod_name) {
 
 static PyStmt *parse_stmt(Parser *p) {
     PyToken *t = peek(p);
-    /* Skip decorators on functions for now */
+    uint8_t dec_flags = 0;
     while (t->kind == PY_TOK_AT) {
+        advance(p);
+        PyToken *dt = peek(p);
+        if (dt->kind == PY_TOK_IDENT) {
+            if (dt->len == 12 && !memcmp(dt->text, "staticmethod", 12)) dec_flags |= PY_DEC_STATICMETHOD;
+            else if (dt->len == 11 && !memcmp(dt->text, "classmethod", 11)) dec_flags |= PY_DEC_CLASSMETHOD;
+            else if (dt->len == 8 && !memcmp(dt->text, "property", 8)) dec_flags |= PY_DEC_PROPERTY;
+        }
         while (peek(p)->kind != PY_TOK_NEWLINE && peek(p)->kind != PY_TOK_EOF) advance(p);
         match(p, PY_TOK_NEWLINE);
         t = peek(p);
@@ -826,6 +833,7 @@ static PyStmt *parse_stmt(Parser *p) {
         PyToken *fn = expect(p, PY_TOK_IDENT, "function name");
         PyStmt *s = new_stmt(PY_STMT_DEF, t->line, t->col);
         s->op = is_async;
+        s->dec_flags = dec_flags;
         s->name = dup_str(fn->text, fn->len);
         expect(p, PY_TOK_LPAREN, "'('");
         size_t pcap = 0;
