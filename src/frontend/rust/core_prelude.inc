@@ -371,18 +371,42 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     }
 
     /* Optional turbofish on core intrinsics (e.g. mem::transmute::<A, B>). */
+    bool tf_have = false;
+    RsTypeKind tf_type = RS_TY_INFER;
+    int tf_sid = -1;
     if (cur(p)->kind == RS_TOK_COLONCOLON) {
         advance(p);
         if (match(p, RS_TOK_LT)) {
-            int depth = 1;
-            while (depth > 0 && cur(p)->kind != RS_TOK_EOF) {
-                if (cur(p)->kind == RS_TOK_LT) depth++;
-                else if (cur(p)->kind == RS_TOK_GT) depth--;
-                else if (cur(p)->kind == RS_TOK_SHR) {
-                    if (depth >= 2) depth -= 2;
-                    else { p->lex.cur.kind = RS_TOK_GT; p->lex.cur.text_len = 1; depth = 0; break; }
+            if (is_mem && fn_tok.text_len >= 9 &&
+                (!memcmp(fn_tok.text, "transmute", 9) ||
+                 (fn_tok.text_len == 14 &&
+                  !memcmp(fn_tok.text, "transmute_copy", 14)))) {
+                for (;;) {
+                    split_shl_to_lt(p);
+                    int tsid = -1;
+                    RsTypeKind tty = parse_type_full(p, &tsid, NULL, NULL, NULL);
+                    tf_type = tty;
+                    tf_sid = tsid;
+                    tf_have = true;
+                    if (!match(p, RS_TOK_COMMA)) break;
                 }
-                advance(p);
+                if (cur(p)->kind == RS_TOK_SHR) {
+                    p->lex.cur.kind = RS_TOK_GT;
+                    p->lex.cur.text_len = 1;
+                    p->lex.cur.span.len = 1;
+                }
+                expect(p, RS_TOK_GT);
+            } else {
+                int depth = 1;
+                while (depth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                    if (cur(p)->kind == RS_TOK_LT) depth++;
+                    else if (cur(p)->kind == RS_TOK_GT) depth--;
+                    else if (cur(p)->kind == RS_TOK_SHR) {
+                        if (depth >= 2) depth -= 2;
+                        else { p->lex.cur.kind = RS_TOK_GT; p->lex.cur.text_len = 1; depth = 0; break; }
+                    }
+                    advance(p);
+                }
             }
         }
     }
@@ -434,10 +458,24 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return blk;
     }
     if (is_mem && fn_tok.text_len == 9 && !memcmp(fn_tok.text, "transmute", 9) && a) {
-        return a;
+        if (!tf_have) return a;
+        RsExpr *cast = rs_new_expr(arena, RS_EXPR_CAST, core_tok.span);
+        cast->u.cast.expr = a;
+        cast->u.cast.target = tf_type;
+        cast->u.cast.target_struct_id = tf_sid;
+        cast->type = tf_type;
+        cast->struct_id = tf_sid;
+        return cast;
     }
     if (is_mem && fn_tok.text_len == 14 && !memcmp(fn_tok.text, "transmute_copy", 14) && a) {
-        return a;
+        if (!tf_have) return a;
+        RsExpr *cast = rs_new_expr(arena, RS_EXPR_CAST, core_tok.span);
+        cast->u.cast.expr = a;
+        cast->u.cast.target = tf_type;
+        cast->u.cast.target_struct_id = tf_sid;
+        cast->type = tf_type;
+        cast->struct_id = tf_sid;
+        return cast;
     }
     if (is_mem && fn_tok.text_len == 6 && !memcmp(fn_tok.text, "forget", 6) && a) {
         RsExpr *blk = cp_unit(arena, core_tok.span);

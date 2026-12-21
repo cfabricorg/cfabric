@@ -104,6 +104,9 @@ static Value convert(Lower *l, Type t, Value v) {
     if (t.kind == RS_TY_PTR && from.kind == RS_TY_SLICE) {
         return value(t, v.w);
     }
+    if (t.kind == RS_TY_PTR && record(l, from)) {
+        return value(t, v.w);
+    }
     if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_STRUCT &&
         t.id >= 0 && (size_t)t.id < l->mod->struct_count &&
         from.id >= 0 && (size_t)from.id < l->mod->struct_count &&

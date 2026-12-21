@@ -3507,6 +3507,41 @@ def test_future_poll_fn_eager():
            expect_stderr_contains="rust-shim check.future_poll_fn [std-type]")
 
 
+def test_transmute_reference_target_type():
+    run_rs("""
+        use core::mem;
+        struct S { v: i32 }
+        impl S {
+            fn set(&mut self) {
+                let s2 = unsafe { mem::transmute::<&mut Self, &mut S>(self) };
+                s2.v = 42;
+            }
+        }
+        fn main() -> i32 {
+            let mut s = S { v: 0 };
+            s.set();
+            println!("{}", s.v);
+            0
+        }
+    """, expect_out="42")
+
+
+def test_synthetic_container_lowering_placeholders():
+    run_rs("""
+        struct S { v: Vec<i32> }
+        fn main() -> i32 {
+            let mut s = S { v: Vec::new() };
+            s.v.push(1);
+            let _ = s.v.pop();
+            let n = s.v.len();
+            let _ = s.v.as_slice();
+            println!("{}", n);
+            0
+        }
+    """, expect_out="0", env_extra={"CFABRIC_RS_SHIM_TRACE": "1"},
+           expect_stderr_contains="rust-shim lower.container_methods [lowering-placeholder]")
+
+
 def test_std_io_stream_handles():
     run_rs("""
         use std::io::{self, stdout, stderr};
@@ -4160,6 +4195,8 @@ def main():
     test_shared_cfrt_core_from_rust()
     test_async_await_eager()
     test_future_poll_fn_eager()
+    test_transmute_reference_target_type()
+    test_synthetic_container_lowering_placeholders()
     test_std_io_stream_handles()
     test_closure_reborrows_captured_self()
     test_iterator_index_adapter_unknown_chain()

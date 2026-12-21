@@ -169,6 +169,11 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         "lower synthetic Vec/container as_slice as handle pointer with unknown length",
         "test_microrust.py::test_if_let_slice_pattern_from_vec_as_slice"
     },
+    [RS_SHIM_LOWER_CONTAINER_METHODS] = {
+        RS_SHIM_LOWER_CONTAINER_METHODS, "lower.container_methods", RS_SHIM_CAT_LOWERING,
+        "lower synthetic Vec/container push/pop/len methods as stack placeholder results",
+        "test_microrust.py::test_synthetic_container_lowering_placeholders"
+    },
     [RS_SHIM_PARSER_PATTERN_BARE_VARIANT] = {
         RS_SHIM_PARSER_PATTERN_BARE_VARIANT, "parser.pattern_bare_variant", RS_SHIM_CAT_PATTERN,
         "contextualize bare Some/Ok/Err/None patterns into Option/Result paths",

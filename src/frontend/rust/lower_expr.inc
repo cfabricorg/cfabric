@@ -1221,6 +1221,14 @@ static Value iter_range(Lower *l, const RsExpr *e) {
     return value(rt, dest);
 }
 
+static bool lower_container_name_starts(const char *name, size_t len,
+                                        const char *prefix) {
+    size_t pl = strlen(prefix);
+    if (len == pl && memcmp(name, prefix, pl) == 0) return true;
+    return len > pl + 1 && memcmp(name, prefix, pl) == 0 &&
+           name[pl] == '_' && name[pl + 1] == '_';
+}
+
 static bool any_dyn_method(Lower *l, const RsExpr *e, Value *out) {
     const RsExprList *list = &e->u.method_call.args;
     if (list->count != 0) return false;
@@ -1288,6 +1296,59 @@ static Value method(Lower *l, const RsExpr *e) {
     Value args[8];
     if (list->count > 8) cf_micro_diag_error_at(e->span.line, e->span.col, "invalid builtin method");
     for (size_t i = 0; i < list->count; i++) args[i] = expression(l, list->items[i]);
+    if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
+        (size_t)a.type.id < l->mod->struct_count) {
+        const RsStructDef *csd = &l->mod->structs[a.type.id];
+        bool container =
+            lower_container_name_starts(csd->name, csd->name_len, "Vec") ||
+            lower_container_name_starts(csd->name, csd->name_len, "VecDeque") ||
+            lower_container_name_starts(csd->name, csd->name_len, "HashMap") ||
+            lower_container_name_starts(csd->name, csd->name_len, "BTreeMap") ||
+            lower_container_name_starts(csd->name, csd->name_len, "String");
+        if (container) {
+            const char *mn = e->u.method_call.name;
+            size_t ml = e->u.method_call.name_len;
+            if ((ml == 4 && memcmp(mn, "push", 4) == 0) ||
+                (ml == 9 && memcmp(mn, "push_back", 9) == 0) ||
+                (ml == 10 && memcmp(mn, "push_front", 10) == 0) ||
+                (ml == 5 && memcmp(mn, "clear", 5) == 0) ||
+                (ml == 6 && memcmp(mn, "insert", 6) == 0) ||
+                (ml == 6 && memcmp(mn, "remove", 6) == 0) ||
+                (ml == 6 && memcmp(mn, "retain", 6) == 0) ||
+                (ml == 7 && memcmp(mn, "reserve", 7) == 0) ||
+                (ml == 8 && memcmp(mn, "truncate", 8) == 0) ||
+                (ml == 6 && memcmp(mn, "resize", 6) == 0) ||
+                (ml == 7 && memcmp(mn, "reverse", 7) == 0) ||
+                (ml == 4 && memcmp(mn, "sort", 4) == 0) ||
+                (ml == 8 && memcmp(mn, "push_str", 8) == 0)) {
+                RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
+                return unit();
+            }
+            if ((ml == 3 && memcmp(mn, "pop", 3) == 0) ||
+                (ml == 8 && memcmp(mn, "pop_back", 8) == 0) ||
+                (ml == 9 && memcmp(mn, "pop_front", 9) == 0) ||
+                (ml == 5 && memcmp(mn, "first", 5) == 0) ||
+                (ml == 4 && memcmp(mn, "last", 4) == 0) ||
+                (ml == 3 && memcmp(mn, "get", 3) == 0) ||
+                (ml == 7 && memcmp(mn, "get_mut", 7) == 0) ||
+                (ml == 9 && memcmp(mn, "first_mut", 9) == 0) ||
+                (ml == 8 && memcmp(mn, "last_mut", 8) == 0)) {
+                RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
+                return default_value(l, expr_type(e));
+            }
+            if ((ml == 3 && memcmp(mn, "len", 3) == 0) ||
+                (ml == 5 && memcmp(mn, "count", 5) == 0) ||
+                (ml == 8 && memcmp(mn, "capacity", 8) == 0)) {
+                RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
+                return value(scalar(RS_TY_USIZE), num(0));
+            }
+            if (ml == 8 && memcmp(mn, "is_empty", 8) == 0) {
+                RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
+                return value(scalar(RS_TY_BOOL), num(1));
+            }
+            if (ml == 5 && memcmp(mn, "clone", 5) == 0) return a;
+        }
+    }
     if (a.type.kind == RS_TY_PTR) {
         if (!list->count) return a;
         return value(a.type, indexed(l, a.w, element(l, a.type), args[0].w));

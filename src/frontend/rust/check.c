@@ -213,6 +213,54 @@ static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
                            pd->elem_struct_id);
         return;
     }
+    if (ty == RS_TY_STRUCT && sid >= 0 &&
+        (size_t)sid < mod->struct_count) {
+        const RsStructDef *tsd = &mod->structs[sid];
+        const char *tpl_name = tsd->name;
+        size_t tpl_len = tsd->name_len;
+        if (tsd->is_instance && tsd->template_sid >= 0 &&
+            (size_t)tsd->template_sid < mod->struct_count) {
+            tpl_name = mod->structs[tsd->template_sid].name;
+            tpl_len = mod->structs[tsd->template_sid].name_len;
+        }
+        if (e->kind == RS_EXPR_PATH && e->u.path.is_call) {
+            bool matches_target =
+                (e->u.path.type_len == tsd->name_len &&
+                 memcmp(e->u.path.type_name, tsd->name, tsd->name_len) == 0) ||
+                (e->u.path.type_len == tpl_len &&
+                 memcmp(e->u.path.type_name, tpl_name, tpl_len) == 0);
+            if (matches_target) {
+                e->u.path.type_name = tsd->name;
+                e->u.path.type_len = tsd->name_len;
+                e->type = RS_TY_STRUCT;
+                e->struct_id = sid;
+            }
+            return;
+        }
+        if (e->kind == RS_EXPR_STRUCT_LIT &&
+            e->u.struct_lit.struct_id != sid) {
+            int csid = e->u.struct_lit.struct_id;
+            const RsStructDef *csd = (csid >= 0 &&
+                                      (size_t)csid < mod->struct_count)
+                                         ? &mod->structs[csid] : NULL;
+            bool same_template = csd && tsd->is_instance && csd->is_instance &&
+                                 tsd->template_sid >= 0 &&
+                                 csd->template_sid == tsd->template_sid;
+            bool name_matches = csd &&
+                                ((csd->name_len == tsd->name_len &&
+                                  memcmp(csd->name, tsd->name, tsd->name_len) == 0) ||
+                                 (csd->name_len == tpl_len &&
+                                  memcmp(csd->name, tpl_name, tpl_len) == 0));
+            if (same_template || name_matches) {
+                e->u.struct_lit.struct_id = sid;
+                e->u.struct_lit.name = tsd->name;
+                e->u.struct_lit.name_len = tsd->name_len;
+                e->type = RS_TY_STRUCT;
+                e->struct_id = sid;
+            }
+        }
+        return;
+    }
     if (ty != RS_TY_ENUM || sid < 0 ||
         (size_t)sid >= mod->enum_count)
         return;
