@@ -432,7 +432,7 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
         const char *arg = argv[i];
         if (!strcmp(arg, "--")) break;
         if (!files && !strcmp(arg, "-M")) return false;
-        if (!strcmp(arg, "-MT") || !strcmp(arg, "--pkg") || !strcmp(arg, "--crate-graph") || !strcmp(arg, "--cfg") || cf_frontend_option_has_arg(arg)) { i++; continue; }
+        if (!strcmp(arg, "-MT") || !strcmp(arg, "--pkg") || !strcmp(arg, "--crate-graph") || !strcmp(arg, "--py-pkg-graph") || !strcmp(arg, "--cfg") || cf_frontend_option_has_arg(arg)) { i++; continue; }
         if (!strcmp(arg, "-c")) { *compile_only = true; return false; }
         if (!strcmp(arg, "-e")) return false;
         if (!strcmp(arg, "--link")) {
@@ -492,6 +492,10 @@ static const char *g_rust_crate_graph = NULL;
 static const char *g_rust_cfg_specs[64];
 static size_t g_rust_cfg_count = 0;
 static int g_rust_test_mode = 0;
+#endif
+#if CF_FRONTEND_PYTHON
+static const char *g_py_pkg_graph = NULL;
+static int g_py_test_mode = 0;
 #endif
 
 static enum {
@@ -2147,6 +2151,10 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
     rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
     rust_set_test_mode(g_rust_test_mode);
 #endif
+#if CF_FRONTEND_PYTHON
+    python_set_pkg_graph_path(g_py_pkg_graph);
+    python_set_test_mode(g_py_test_mode);
+#endif
     cf_frontend_compile(language, text, source);
 #if CF_FRONTEND_V
     if (language == CF_LANG_V) {
@@ -2722,6 +2730,18 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(a, "--rust-test")) {
             g_rust_test_mode = 1;
+            continue;
+        }
+#endif
+#if CF_FRONTEND_PYTHON
+        if (!strcmp(a, "--py-pkg-graph") || !strncmp(a, "--py-pkg-graph=", 15)) {
+            const char *value = a[14] == '=' ? a + 15 : (i + 1 < argc ? argv[++i] : "");
+            if (!*value) cf_die(0, "--py-pkg-graph requires a path");
+            g_py_pkg_graph = value;
+            continue;
+        }
+        if (!strcmp(a, "--py-test")) {
+            g_py_test_mode = 1;
             continue;
         }
 #endif
@@ -3779,6 +3799,10 @@ int main(int argc, char **argv) {
         rust_set_crate_graph_path(g_rust_crate_graph);
         rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
         rust_set_test_mode(g_rust_test_mode);
+#endif
+#if CF_FRONTEND_PYTHON
+        python_set_pkg_graph_path(g_py_pkg_graph);
+        python_set_test_mode(g_py_test_mode);
 #endif
         cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL :
                             stdin_source ? "<stdin>" : input_arg);

@@ -1,0 +1,771 @@
+#include "py_internal.h"
+#include "frontend/diag.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    PyTokenVec tv;
+    size_t pos;
+    PyProgram *prog;
+    PyModule *mod;
+} Parser;
+
+static char *dup_str(const char *s, size_t n) {
+    char *p = (char *)malloc(n + 1);
+    if (!p) cf_micro_diag_error_at(0, 0, "python: out of memory");
+    if (n) memcpy(p, s, n);
+    p[n] = '\0';
+    return p;
+}
+
+static char *read_text_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); return NULL; }
+    rewind(f);
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); return NULL; }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[got] = '\0';
+    return buf;
+}
+
+static PyToken *peek(Parser *p) { return &p->tv.items[p->pos]; }
+static PyToken *peek_at(Parser *p, size_t off) {
+    size_t idx = p->pos + off;
+    if (idx >= p->tv.count) idx = p->tv.count - 1;
+    return &p->tv.items[idx];
+}
+static PyToken *advance(Parser *p) {
+    PyToken *t = &p->tv.items[p->pos];
+    if (p->pos + 1 < p->tv.count) p->pos++;
+    return t;
+}
+static bool match(Parser *p, PyTokKind k) {
+    if (peek(p)->kind == k) { advance(p); return true; }
+    return false;
+}
+static PyToken *expect(Parser *p, PyTokKind k, const char *what) {
+    PyToken *t = peek(p);
+    if (t->kind != k)
+        cf_micro_diag_error_at(t->line, t->col, "python: expected %s", what);
+    return advance(p);
+}
+
+static PyExpr *new_expr(PyExprKind kind, int line, int col) {
+    PyExpr *e = (PyExpr *)calloc(1, sizeof(*e));
+    if (!e) cf_micro_diag_error_at(line, col, "python: out of memory");
+    e->kind = kind;
+    e->line = line;
+    e->col = col;
+    return e;
+}
+
+static PyStmt *new_stmt(PyStmtKind kind, int line, int col) {
+    PyStmt *s = (PyStmt *)calloc(1, sizeof(*s));
+    if (!s) cf_micro_diag_error_at(line, col, "python: out of memory");
+    s->kind = kind;
+    s->line = line;
+    s->col = col;
+    return s;
+}
+
+static void skip_type_ann(Parser *p) {
+    int depth = 0;
+    while (peek(p)->kind != PY_TOK_EOF) {
+        PyTokKind k = peek(p)->kind;
+        if (k == PY_TOK_LPAREN || k == PY_TOK_LBRACKET) { depth++; advance(p); continue; }
+        if ((k == PY_TOK_RPAREN || k == PY_TOK_RBRACKET) && depth > 0) { depth--; advance(p); continue; }
+        if (depth == 0 && (k == PY_TOK_COMMA || k == PY_TOK_RPAREN || k == PY_TOK_EQ ||
+                           k == PY_TOK_NEWLINE || k == PY_TOK_COLON))
+            break;
+        advance(p);
+    }
+}
+
+static PyExpr *parse_expr(Parser *p);
+static PyStmt *parse_stmt(Parser *p);
+
+static PyExpr *parse_primary(Parser *p) {
+    PyToken *t = peek(p);
+    if (t->kind == PY_TOK_INT) {
+        advance(p);
+        PyExpr *e = new_expr(PY_EXPR_INT, t->line, t->col);
+        e->int_val = t->int_val;
+        return e;
+    }
+    if (t->kind == PY_TOK_KW_TRUE || t->kind == PY_TOK_KW_FALSE) {
+        advance(p);
+        PyExpr *e = new_expr(PY_EXPR_BOOL, t->line, t->col);
+        e->int_val = (t->kind == PY_TOK_KW_TRUE) ? 1 : 0;
+        return e;
+    }
+    if (t->kind == PY_TOK_KW_NONE) {
+        advance(p);
+        return new_expr(PY_EXPR_NONE, t->line, t->col);
+    }
+    if (t->kind == PY_TOK_STR) {
+        advance(p);
+        PyExpr *e = new_expr(PY_EXPR_STR, t->line, t->col);
+        e->str_val = dup_str(t->str_val ? t->str_val : "", t->str_len);
+        e->str_len = t->str_len;
+        return e;
+    }
+    if (t->kind == PY_TOK_IDENT) {
+        advance(p);
+        PyExpr *e = new_expr(PY_EXPR_IDENT, t->line, t->col);
+        e->name = dup_str(t->text, t->len);
+        return e;
+    }
+    if (t->kind == PY_TOK_LPAREN) {
+        advance(p);
+        PyExpr *e = parse_expr(p);
+        expect(p, PY_TOK_RPAREN, "')'");
+        return e;
+    }
+    if (t->kind == PY_TOK_LBRACKET) {
+        advance(p);
+        PyExpr *e = new_expr(PY_EXPR_LIST, t->line, t->col);
+        size_t cap = 0;
+        while (peek(p)->kind != PY_TOK_RBRACKET && peek(p)->kind != PY_TOK_EOF) {
+            PyExpr *item = parse_expr(p);
+            if (e->arg_count == cap) {
+                cap = cap ? cap * 2 : 8;
+                e->args = (PyExpr **)realloc(e->args, cap * sizeof(*e->args));
+            }
+            e->args[e->arg_count++] = item;
+            if (!match(p, PY_TOK_COMMA)) break;
+        }
+        expect(p, PY_TOK_RBRACKET, "']'");
+        return e;
+    }
+    cf_micro_diag_error_at(t->line, t->col, "python: unexpected token in expression");
+    return NULL;
+}
+
+static PyExpr *parse_postfix(Parser *p) {
+    PyExpr *e = parse_primary(p);
+    for (;;) {
+        PyToken *t = peek(p);
+        if (t->kind == PY_TOK_LPAREN) {
+            advance(p);
+            PyExpr *call = new_expr(PY_EXPR_CALL, t->line, t->col);
+            call->a = e;
+            size_t cap = 0;
+            while (peek(p)->kind != PY_TOK_RPAREN && peek(p)->kind != PY_TOK_EOF) {
+                PyExpr *arg = parse_expr(p);
+                if (call->arg_count == cap) {
+                    cap = cap ? cap * 2 : 4;
+                    call->args = (PyExpr **)realloc(call->args, cap * sizeof(*call->args));
+                }
+                call->args[call->arg_count++] = arg;
+                if (!match(p, PY_TOK_COMMA)) break;
+            }
+            expect(p, PY_TOK_RPAREN, "')'");
+            e = call;
+        } else if (t->kind == PY_TOK_DOT) {
+            advance(p);
+            PyToken *id = expect(p, PY_TOK_IDENT, "attribute name");
+            PyExpr *attr = new_expr(PY_EXPR_ATTR, t->line, t->col);
+            attr->a = e;
+            attr->name = dup_str(id->text, id->len);
+            e = attr;
+        } else if (t->kind == PY_TOK_LBRACKET) {
+            advance(p);
+            PyExpr *start = NULL, *stop = NULL, *step = NULL;
+            if (peek(p)->kind == PY_TOK_COLON) {
+                advance(p);
+                if (peek(p)->kind != PY_TOK_COLON && peek(p)->kind != PY_TOK_RBRACKET)
+                    stop = parse_expr(p);
+                if (match(p, PY_TOK_COLON) && peek(p)->kind != PY_TOK_RBRACKET)
+                    step = parse_expr(p);
+                expect(p, PY_TOK_RBRACKET, "']'");
+                PyExpr *sl = new_expr(PY_EXPR_SLICE, t->line, t->col);
+                sl->a = e; sl->b = start; sl->c = stop;
+                if (step) {
+                    sl->args = (PyExpr **)malloc(sizeof(*sl->args));
+                    sl->args[0] = step;
+                    sl->arg_count = 1;
+                }
+                e = sl;
+            } else {
+                start = parse_expr(p);
+                if (match(p, PY_TOK_COLON)) {
+                    if (peek(p)->kind != PY_TOK_COLON && peek(p)->kind != PY_TOK_RBRACKET)
+                        stop = parse_expr(p);
+                    if (match(p, PY_TOK_COLON) && peek(p)->kind != PY_TOK_RBRACKET)
+                        step = parse_expr(p);
+                    expect(p, PY_TOK_RBRACKET, "']'");
+                    PyExpr *sl = new_expr(PY_EXPR_SLICE, t->line, t->col);
+                    sl->a = e; sl->b = start; sl->c = stop;
+                    if (step) {
+                        sl->args = (PyExpr **)malloc(sizeof(*sl->args));
+                        sl->args[0] = step;
+                        sl->arg_count = 1;
+                    }
+                    e = sl;
+                } else {
+                    expect(p, PY_TOK_RBRACKET, "']'");
+                    PyExpr *ix = new_expr(PY_EXPR_INDEX, t->line, t->col);
+                    ix->a = e; ix->b = start;
+                    e = ix;
+                }
+            }
+        } else {
+            break;
+        }
+    }
+    return e;
+}
+
+static PyExpr *parse_unary(Parser *p) {
+    PyToken *t = peek(p);
+    if (t->kind == PY_TOK_MINUS || t->kind == PY_TOK_PLUS || t->kind == PY_TOK_TILDE) {
+        advance(p);
+        PyExpr *e = new_expr(PY_EXPR_UNARY, t->line, t->col);
+        e->op = t->kind;
+        e->a = parse_unary(p);
+        return e;
+    }
+    return parse_postfix(p);
+}
+
+static PyExpr *parse_power(Parser *p) {
+    PyExpr *left = parse_unary(p);
+    if (peek(p)->kind == PY_TOK_DBLSTAR) {
+        PyToken *t = advance(p);
+        PyExpr *e = new_expr(PY_EXPR_BIN, t->line, t->col);
+        e->op = t->kind;
+        e->a = left;
+        e->b = parse_power(p);
+        return e;
+    }
+    return left;
+}
+
+static PyExpr *parse_mul(Parser *p) {
+    PyExpr *left = parse_power(p);
+    while (peek(p)->kind == PY_TOK_STAR || peek(p)->kind == PY_TOK_SLASH ||
+           peek(p)->kind == PY_TOK_DBLSLASH || peek(p)->kind == PY_TOK_PERCENT) {
+        PyToken *t = advance(p);
+        PyExpr *e = new_expr(PY_EXPR_BIN, t->line, t->col);
+        e->op = t->kind;
+        e->a = left;
+        e->b = parse_power(p);
+        left = e;
+    }
+    return left;
+}
+
+static PyExpr *parse_add(Parser *p) {
+    PyExpr *left = parse_mul(p);
+    while (peek(p)->kind == PY_TOK_PLUS || peek(p)->kind == PY_TOK_MINUS) {
+        PyToken *t = advance(p);
+        PyExpr *e = new_expr(PY_EXPR_BIN, t->line, t->col);
+        e->op = t->kind;
+        e->a = left;
+        e->b = parse_mul(p);
+        left = e;
+    }
+    return left;
+}
+
+static PyExpr *parse_shift(Parser *p) {
+    PyExpr *left = parse_add(p);
+    while (peek(p)->kind == PY_TOK_LSHIFT || peek(p)->kind == PY_TOK_RSHIFT) {
+        PyToken *t = advance(p);
+        PyExpr *e = new_expr(PY_EXPR_BIN, t->line, t->col);
+        e->op = t->kind;
+        e->a = left;
+        e->b = parse_add(p);
+        left = e;
+    }
+    return left;
+}
+
+static PyExpr *parse_bitand(Parser *p) {
+    PyExpr *left = parse_shift(p);
+    while (peek(p)->kind == PY_TOK_AMP) {
+        PyToken *t = advance(p);
+        PyExpr *e = new_expr(PY_EXPR_BIN, t->line, t->col);
+        e->op = t->kind;
+        e->a = left;
+        e->b = parse_shift(p);
+        left = e;
+    }
+    return left;
+}
+
+static PyExpr *parse_bitxor(Parser *p) {
+    PyExpr *left = parse_bitand(p);
+    while (peek(p)->kind == PY_TOK_CARET) {
+        PyToken *t = advance(p);
+        PyExpr *e = new_expr(PY_EXPR_BIN, t->line, t->col);
+        e->op = t->kind;
+        e->a = left;
+        e->b = parse_bitand(p);
+        left = e;
+    }
+    return left;
+}
+
+static PyExpr *parse_bitor(Parser *p) {
+    PyExpr *left = parse_bitxor(p);
+    while (peek(p)->kind == PY_TOK_PIPE) {
+        PyToken *t = advance(p);
+        PyExpr *e = new_expr(PY_EXPR_BIN, t->line, t->col);
+        e->op = t->kind;
+        e->a = left;
+        e->b = parse_bitxor(p);
+        left = e;
+    }
+    return left;
+}
+
+static bool is_cmp_op(PyTokKind k) {
+    return k == PY_TOK_EQEQ || k == PY_TOK_NEQ || k == PY_TOK_LT ||
+           k == PY_TOK_LE || k == PY_TOK_GT || k == PY_TOK_GE;
+}
+
+static PyExpr *parse_cmp(Parser *p) {
+    PyExpr *left = parse_bitor(p);
+    while (is_cmp_op(peek(p)->kind)) {
+        PyToken *t = advance(p);
+        PyExpr *e = new_expr(PY_EXPR_CMP, t->line, t->col);
+        e->op = t->kind;
+        e->a = left;
+        e->b = parse_bitor(p);
+        left = e;
+    }
+    return left;
+}
+
+static PyExpr *parse_not(Parser *p) {
+    if (peek(p)->kind == PY_TOK_KW_NOT) {
+        PyToken *t = advance(p);
+        PyExpr *e = new_expr(PY_EXPR_UNARY, t->line, t->col);
+        e->op = PY_TOK_KW_NOT;
+        e->a = parse_not(p);
+        return e;
+    }
+    return parse_cmp(p);
+}
+
+static PyExpr *parse_and(Parser *p) {
+    PyExpr *left = parse_not(p);
+    while (peek(p)->kind == PY_TOK_KW_AND) {
+        PyToken *t = advance(p);
+        PyExpr *e = new_expr(PY_EXPR_BOOLOP, t->line, t->col);
+        e->op = PY_TOK_KW_AND;
+        e->a = left;
+        e->b = parse_not(p);
+        left = e;
+    }
+    return left;
+}
+
+static PyExpr *parse_or(Parser *p) {
+    PyExpr *left = parse_and(p);
+    while (peek(p)->kind == PY_TOK_KW_OR) {
+        PyToken *t = advance(p);
+        PyExpr *e = new_expr(PY_EXPR_BOOLOP, t->line, t->col);
+        e->op = PY_TOK_KW_OR;
+        e->a = left;
+        e->b = parse_and(p);
+        left = e;
+    }
+    return left;
+}
+
+static PyExpr *parse_expr(Parser *p) {
+    PyExpr *e = parse_or(p);
+    if (peek(p)->kind == PY_TOK_KW_IF) {
+        PyToken *t = advance(p);
+        PyExpr *cond = parse_or(p);
+        expect(p, PY_TOK_KW_ELSE, "'else'");
+        PyExpr *else_e = parse_expr(p);
+        PyExpr *tern = new_expr(PY_EXPR_TERNARY, t->line, t->col);
+        tern->a = cond;
+        tern->b = e;
+        tern->c = else_e;
+        return tern;
+    }
+    return e;
+}
+
+static void parse_suite(Parser *p, PyStmt ***out_body, size_t *out_count) {
+    size_t cap = 0;
+    *out_body = NULL;
+    *out_count = 0;
+    expect(p, PY_TOK_NEWLINE, "newline");
+    expect(p, PY_TOK_INDENT, "indented block");
+    while (peek(p)->kind != PY_TOK_DEDENT && peek(p)->kind != PY_TOK_EOF) {
+        while (match(p, PY_TOK_NEWLINE)) {}
+        if (peek(p)->kind == PY_TOK_DEDENT || peek(p)->kind == PY_TOK_EOF) break;
+        PyStmt *s = parse_stmt(p);
+        if (!s) continue;
+        if (*out_count == cap) {
+            cap = cap ? cap * 2 : 8;
+            *out_body = (PyStmt **)realloc(*out_body, cap * sizeof(**out_body));
+        }
+        (*out_body)[(*out_count)++] = s;
+    }
+    match(p, PY_TOK_DEDENT);
+}
+
+static bool is_aug_assign(PyTokKind k) {
+    return k == PY_TOK_PLUSEQ || k == PY_TOK_MINUSEQ || k == PY_TOK_STAREQ ||
+           k == PY_TOK_SLASHEQ || k == PY_TOK_DBLSLASHEQ || k == PY_TOK_PERCENTEQ ||
+           k == PY_TOK_AMPEQ || k == PY_TOK_PIPEEQ || k == PY_TOK_CARETEQ ||
+           k == PY_TOK_LSHIFTEQ || k == PY_TOK_RSHIFTEQ;
+}
+
+static PyModule *find_loaded_mod(PyProgram *prog, const char *name) {
+    for (size_t i = 0; i < prog->mod_count; i++) {
+        if (!strcmp(prog->mods[i]->mod_name, name)) return prog->mods[i];
+    }
+    return NULL;
+}
+
+static void ensure_module_loaded(Parser *p, const char *mod_name) {
+    if (find_loaded_mod(p->prog, mod_name)) return;
+    const char *src_path = NULL;
+    const char *pkg_root = NULL;
+    for (size_t i = 0; i < p->prog->graph_count; i++) {
+        if (!strcmp(p->prog->graph[i].name, mod_name)) {
+            src_path = p->prog->graph[i].source_path;
+            pkg_root = p->prog->graph[i].pkg_root;
+            break;
+        }
+    }
+    char fallback[1024];
+    if (!src_path && p->mod->path) {
+        const char *slash = strrchr(p->mod->path, '/');
+        if (slash) {
+            size_t dlen = (size_t)(slash - p->mod->path);
+            snprintf(fallback, sizeof(fallback), "%.*s/%s.py", (int)dlen, p->mod->path, mod_name);
+        } else {
+            snprintf(fallback, sizeof(fallback), "%s.py", mod_name);
+        }
+        src_path = fallback;
+    }
+    if (!src_path) return;
+    char *src = read_text_file(src_path);
+    if (!src) {
+        cf_micro_diag_error_at(peek(p)->line, peek(p)->col,
+                               "python: cannot import module '%s' (%s)", mod_name, src_path);
+        return;
+    }
+    py_parse_module(p->prog, mod_name, src, src_path, pkg_root, false);
+    free(src);
+}
+
+static PyStmt *parse_stmt(Parser *p) {
+    PyToken *t = peek(p);
+    /* Skip decorators on functions for now */
+    while (t->kind == PY_TOK_AT) {
+        while (peek(p)->kind != PY_TOK_NEWLINE && peek(p)->kind != PY_TOK_EOF) advance(p);
+        match(p, PY_TOK_NEWLINE);
+        t = peek(p);
+    }
+    if (t->kind == PY_TOK_KW_PASS) {
+        advance(p);
+        match(p, PY_TOK_NEWLINE);
+        return new_stmt(PY_STMT_PASS, t->line, t->col);
+    }
+    if (t->kind == PY_TOK_KW_BREAK) {
+        advance(p);
+        match(p, PY_TOK_NEWLINE);
+        return new_stmt(PY_STMT_BREAK, t->line, t->col);
+    }
+    if (t->kind == PY_TOK_KW_CONTINUE) {
+        advance(p);
+        match(p, PY_TOK_NEWLINE);
+        return new_stmt(PY_STMT_CONTINUE, t->line, t->col);
+    }
+    if (t->kind == PY_TOK_KW_RETURN) {
+        advance(p);
+        PyStmt *s = new_stmt(PY_STMT_RETURN, t->line, t->col);
+        if (peek(p)->kind != PY_TOK_NEWLINE && peek(p)->kind != PY_TOK_EOF)
+            s->expr = parse_expr(p);
+        match(p, PY_TOK_NEWLINE);
+        return s;
+    }
+    if (t->kind == PY_TOK_KW_ASSERT) {
+        advance(p);
+        PyStmt *s = new_stmt(PY_STMT_ASSERT, t->line, t->col);
+        s->expr = parse_expr(p);
+        if (match(p, PY_TOK_COMMA))
+            s->expr2 = parse_expr(p);
+        match(p, PY_TOK_NEWLINE);
+        return s;
+    }
+    if (t->kind == PY_TOK_KW_IMPORT) {
+        advance(p);
+        PyStmt *s = new_stmt(PY_STMT_IMPORT, t->line, t->col);
+        PyToken *m = expect(p, PY_TOK_IDENT, "module name");
+        char *mname = dup_str(m->text, m->len);
+        char *alias = dup_str(m->text, m->len);
+        if (match(p, PY_TOK_KW_AS)) {
+            PyToken *a = expect(p, PY_TOK_IDENT, "alias");
+            free(alias);
+            alias = dup_str(a->text, a->len);
+        }
+        s->name = mname;
+        s->alias = alias;
+        p->mod->mod_aliases = (PyImportItem *)realloc(
+            p->mod->mod_aliases, (p->mod->mod_alias_count + 1) * sizeof(*p->mod->mod_aliases));
+        p->mod->mod_aliases[p->mod->mod_alias_count].name = dup_str(mname, strlen(mname));
+        p->mod->mod_aliases[p->mod->mod_alias_count].alias = dup_str(alias, strlen(alias));
+        p->mod->mod_alias_count++;
+        ensure_module_loaded(p, mname);
+        match(p, PY_TOK_NEWLINE);
+        return s;
+    }
+    if (t->kind == PY_TOK_KW_FROM) {
+        advance(p);
+        PyStmt *s = new_stmt(PY_STMT_FROM_IMPORT, t->line, t->col);
+        PyToken *m = expect(p, PY_TOK_IDENT, "module name");
+        s->name = dup_str(m->text, m->len);
+        expect(p, PY_TOK_KW_IMPORT, "'import'");
+        size_t cap = 0;
+        do {
+            PyToken *sym = expect(p, PY_TOK_IDENT, "imported name");
+            char *sname = dup_str(sym->text, sym->len);
+            char *salias = dup_str(sym->text, sym->len);
+            if (match(p, PY_TOK_KW_AS)) {
+                PyToken *a = expect(p, PY_TOK_IDENT, "alias");
+                free(salias);
+                salias = dup_str(a->text, a->len);
+            }
+            if (s->import_count == cap) {
+                cap = cap ? cap * 2 : 4;
+                s->imports = (PyImportItem *)realloc(s->imports, cap * sizeof(*s->imports));
+            }
+            s->imports[s->import_count].name = sname;
+            s->imports[s->import_count].alias = salias;
+            s->import_count++;
+
+            p->mod->sym_imports = realloc(
+                p->mod->sym_imports, (p->mod->sym_import_count + 1) * sizeof(*p->mod->sym_imports));
+            p->mod->sym_imports[p->mod->sym_import_count].local_name = dup_str(salias, strlen(salias));
+            p->mod->sym_imports[p->mod->sym_import_count].target_mod = dup_str(s->name, strlen(s->name));
+            p->mod->sym_imports[p->mod->sym_import_count].target_sym = dup_str(sname, strlen(sname));
+            p->mod->sym_import_count++;
+        } while (match(p, PY_TOK_COMMA));
+        ensure_module_loaded(p, s->name);
+        match(p, PY_TOK_NEWLINE);
+        return s;
+    }
+    if (t->kind == PY_TOK_KW_DEF) {
+        advance(p);
+        PyToken *fn = expect(p, PY_TOK_IDENT, "function name");
+        PyStmt *s = new_stmt(PY_STMT_DEF, t->line, t->col);
+        s->name = dup_str(fn->text, fn->len);
+        expect(p, PY_TOK_LPAREN, "'('");
+        size_t pcap = 0;
+        while (peek(p)->kind != PY_TOK_RPAREN && peek(p)->kind != PY_TOK_EOF) {
+            PyToken *pt = expect(p, PY_TOK_IDENT, "parameter name");
+            if (s->param_count == pcap) {
+                pcap = pcap ? pcap * 2 : 4;
+                s->params = (char **)realloc(s->params, pcap * sizeof(*s->params));
+            }
+            s->params[s->param_count++] = dup_str(pt->text, pt->len);
+            if (match(p, PY_TOK_COLON)) skip_type_ann(p);
+            if (!match(p, PY_TOK_COMMA)) break;
+        }
+        expect(p, PY_TOK_RPAREN, "')'");
+        if (match(p, PY_TOK_ARROW)) skip_type_ann(p);
+        expect(p, PY_TOK_COLON, "':'");
+        parse_suite(p, &s->else_body, &s->else_count);
+        return s;
+    }
+    if (t->kind == PY_TOK_KW_IF) {
+        advance(p);
+        PyStmt *s = new_stmt(PY_STMT_IF, t->line, t->col);
+        s->branches = (PyBranch *)calloc(1, sizeof(PyBranch));
+        s->branch_count = 1;
+        s->branches[0].cond = parse_expr(p);
+        expect(p, PY_TOK_COLON, "':'");
+        parse_suite(p, &s->branches[0].body, &s->branches[0].body_count);
+        while (peek(p)->kind == PY_TOK_KW_ELIF) {
+            advance(p);
+            size_t idx = s->branch_count++;
+            s->branches = (PyBranch *)realloc(s->branches, s->branch_count * sizeof(PyBranch));
+            memset(&s->branches[idx], 0, sizeof(PyBranch));
+            s->branches[idx].cond = parse_expr(p);
+            expect(p, PY_TOK_COLON, "':'");
+            parse_suite(p, &s->branches[idx].body, &s->branches[idx].body_count);
+        }
+        if (match(p, PY_TOK_KW_ELSE)) {
+            expect(p, PY_TOK_COLON, "':'");
+            parse_suite(p, &s->else_body, &s->else_count);
+        }
+        return s;
+    }
+    if (t->kind == PY_TOK_KW_WHILE) {
+        advance(p);
+        PyStmt *s = new_stmt(PY_STMT_WHILE, t->line, t->col);
+        s->expr = parse_expr(p);
+        expect(p, PY_TOK_COLON, "':'");
+        parse_suite(p, &s->else_body, &s->else_count);
+        return s;
+    }
+    if (t->kind == PY_TOK_KW_FOR) {
+        advance(p);
+        PyToken *var = expect(p, PY_TOK_IDENT, "loop variable");
+        expect(p, PY_TOK_KW_IN, "'in'");
+        PyToken *rn = expect(p, PY_TOK_IDENT, "'range'");
+        if (rn->len != 5 || memcmp(rn->text, "range", 5) != 0)
+            cf_micro_diag_error_at(rn->line, rn->col, "python: only for-in-range is supported in this milestone");
+        expect(p, PY_TOK_LPAREN, "'('");
+        PyStmt *s = new_stmt(PY_STMT_FOR_RANGE, t->line, t->col);
+        s->name = dup_str(var->text, var->len);
+        PyExpr *e1 = parse_expr(p);
+        if (match(p, PY_TOK_COMMA)) {
+            s->expr = e1;
+            s->expr2 = parse_expr(p);
+            if (match(p, PY_TOK_COMMA)) s->expr3 = parse_expr(p);
+        } else {
+            s->expr = new_expr(PY_EXPR_INT, t->line, t->col);
+            s->expr->int_val = 0;
+            s->expr2 = e1;
+        }
+        expect(p, PY_TOK_RPAREN, "')'");
+        expect(p, PY_TOK_COLON, "':'");
+        parse_suite(p, &s->else_body, &s->else_count);
+        return s;
+    }
+
+    /* Simple assignment / annotated assignment / augmented assignment / index assignment / expr */
+    if (t->kind == PY_TOK_IDENT && peek_at(p, 1)->kind == PY_TOK_COLON) {
+        advance(p);
+        advance(p);
+        skip_type_ann(p);
+        if (match(p, PY_TOK_EQ)) {
+            PyStmt *s = new_stmt(PY_STMT_ASSIGN, t->line, t->col);
+            s->name = dup_str(t->text, t->len);
+            s->expr = parse_expr(p);
+            match(p, PY_TOK_NEWLINE);
+            return s;
+        }
+        match(p, PY_TOK_NEWLINE);
+        return new_stmt(PY_STMT_PASS, t->line, t->col);
+    }
+    if (t->kind == PY_TOK_IDENT && peek_at(p, 1)->kind == PY_TOK_EQ) {
+        advance(p);
+        advance(p);
+        PyStmt *s = new_stmt(PY_STMT_ASSIGN, t->line, t->col);
+        s->name = dup_str(t->text, t->len);
+        s->expr = parse_expr(p);
+        match(p, PY_TOK_NEWLINE);
+        return s;
+    }
+    if (t->kind == PY_TOK_IDENT && is_aug_assign(peek_at(p, 1)->kind)) {
+        advance(p);
+        PyToken *op = advance(p);
+        PyStmt *s = new_stmt(PY_STMT_AUG_ASSIGN, t->line, t->col);
+        s->name = dup_str(t->text, t->len);
+        s->op = op->kind;
+        s->expr = parse_expr(p);
+        match(p, PY_TOK_NEWLINE);
+        return s;
+    }
+
+    PyExpr *lhs = parse_expr(p);
+    if (lhs->kind == PY_EXPR_INDEX && match(p, PY_TOK_EQ)) {
+        PyStmt *s = new_stmt(PY_STMT_INDEX_ASSIGN, t->line, t->col);
+        s->expr = lhs->a;
+        s->expr2 = lhs->b;
+        s->expr3 = parse_expr(p);
+        match(p, PY_TOK_NEWLINE);
+        return s;
+    }
+    PyStmt *s = new_stmt(PY_STMT_EXPR, t->line, t->col);
+    s->expr = lhs;
+    match(p, PY_TOK_NEWLINE);
+    return s;
+}
+
+void py_load_pkg_graph(PyProgram *prog, const char *graph_path) {
+    char *text = read_text_file(graph_path);
+    if (!text) return;
+    char *line = text;
+    while (*line) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        if (!strncmp(line, "root ", 5)) {
+            free(prog->root_name);
+            prog->root_name = dup_str(line + 5, strlen(line + 5));
+        } else if (!strncmp(line, "module ", 7)) {
+            char *name = line + 7;
+            char *sp1 = strchr(name, ' ');
+            if (sp1) {
+                *sp1 = '\0';
+                char *src = sp1 + 1;
+                char *sp2 = strchr(src, ' ');
+                char *root = "";
+                if (sp2) { *sp2 = '\0'; root = sp2 + 1; }
+                prog->graph = (PyGraphEntry *)realloc(
+                    prog->graph, (prog->graph_count + 1) * sizeof(*prog->graph));
+                prog->graph[prog->graph_count].name = dup_str(name, strlen(name));
+                prog->graph[prog->graph_count].source_path = dup_str(src, strlen(src));
+                prog->graph[prog->graph_count].pkg_root = dup_str(root, strlen(root));
+                prog->graph_count++;
+            }
+        }
+        if (!nl) break;
+        line = nl + 1;
+    }
+    free(text);
+}
+
+PyModule *py_parse_module(PyProgram *prog, const char *mod_name,
+                          const char *source, const char *path,
+                          const char *pkg_root, bool is_root) {
+    PyModule *existing = find_loaded_mod(prog, mod_name);
+    if (existing) return existing;
+
+    PyModule *mod = (PyModule *)calloc(1, sizeof(*mod));
+    if (!mod) cf_micro_diag_error_at(0, 0, "python: out of memory");
+    mod->mod_name = dup_str(mod_name, strlen(mod_name));
+    mod->path = path ? dup_str(path, strlen(path)) : dup_str("<stdin>", 7);
+    mod->pkg_root = pkg_root ? dup_str(pkg_root, strlen(pkg_root)) : NULL;
+    mod->is_root = is_root;
+    if (prog->mod_count < 64) prog->mods[prog->mod_count++] = mod;
+
+    Parser p;
+    memset(&p, 0, sizeof(p));
+    p.prog = prog;
+    p.mod = mod;
+    py_lex(source, path, &p.tv);
+
+    while (peek(&p)->kind != PY_TOK_EOF) {
+        while (match(&p, PY_TOK_NEWLINE)) {}
+        if (peek(&p)->kind == PY_TOK_EOF) break;
+        PyStmt *s = parse_stmt(&p);
+        if (!s) continue;
+        if (mod->stmt_count == mod->stmt_cap) {
+            mod->stmt_cap = mod->stmt_cap ? mod->stmt_cap * 2 : 16;
+            mod->stmts = (PyStmt **)realloc(mod->stmts, mod->stmt_cap * sizeof(*mod->stmts));
+        }
+        mod->stmts[mod->stmt_count++] = s;
+    }
+    py_tokens_free(&p.tv);
+    return mod;
+}
+
+void py_program_free(PyProgram *prog) {
+    for (size_t i = 0; i < prog->graph_count; i++) {
+        free(prog->graph[i].name);
+        free(prog->graph[i].source_path);
+        free(prog->graph[i].pkg_root);
+    }
+    free(prog->graph);
+    free(prog->root_name);
+}

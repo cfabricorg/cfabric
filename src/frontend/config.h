@@ -31,6 +31,9 @@
 #ifndef CF_FRONTEND_RUST
 #define CF_FRONTEND_RUST 1
 #endif
+#ifndef CF_FRONTEND_PYTHON
+#define CF_FRONTEND_PYTHON 1
+#endif
 #ifndef CF_FRONTEND_HOLYC
 #define CF_FRONTEND_HOLYC 1
 #endif

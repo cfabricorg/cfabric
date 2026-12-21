@@ -10,6 +10,7 @@ typedef enum {
     CF_LANG_C,
     CF_LANG_FAB,
     CF_LANG_PYTHON,
+    CF_LANG_MICROPYTHON,
     CF_LANG_RUST,
     CF_LANG_GO,
     CF_LANG_JS,
@@ -97,6 +98,11 @@ void rust_compile_pipeline(const char *source, const char *path);
 void rust_set_crate_graph_path(const char *path);
 void rust_set_cfg(const char *const *specs, size_t count);
 void rust_set_test_mode(int enabled);
+#endif
+#if CF_FRONTEND_PYTHON
+void python_compile_pipeline(const char *source, const char *path);
+void python_set_pkg_graph_path(const char *path);
+void python_set_test_mode(int enabled);
 #endif
 #if CF_FRONTEND_HOLYC
 void holyc_compile_pipeline(const char *source, const char *path);
