@@ -1183,6 +1183,11 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     }
     if (array_type(type) && array_type(value.type)) {
         VArrayType expected = array_of(type), actual = array_of(value.type);
+        if (explicit && expected.length == actual.length && underlying(expected.element) == VT_POINTER &&
+            pointer_type(actual.element)) {
+            value.type = type;
+            return value;
+        }
         if (expected.length == actual.length && underlying(actual.element) == VT_C_STRING &&
             integer_width(underlying(single_pointer_target(expected.element))) == 8) {
             value.type = type;
@@ -1193,7 +1198,12 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
             value.type = type;
             return value;
         }
-        if (!expected.length && !actual.length) {
+        if (explicit && expected.length && !actual.length &&
+            underlying(expected.element) == underlying(actual.element))
+            return convert_array_elements(p, type, value, at);
+        if (!expected.length) {
+            if (actual.length && underlying(expected.element) == underlying(actual.element))
+                return convert_array_elements(p, type, value, at);
             VType leaf = expected.element;
             while (array_type(leaf) && !array_of(leaf).length) leaf = array_of(leaf).element;
             if (interface_type(leaf) || sum_type(leaf))
@@ -2879,7 +2889,7 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
         if (v_skip_group(&after, '[')) {
             bool fixed = after.token.kind == '!';
             if (fixed) v_advance(&after);
-            if (fixed == (array_of(expected).length != 0) && ends_expression(after.token.kind) &&
+            if ((!fixed || array_of(expected).length) && ends_expression(after.token.kind) &&
                 !fixed_array_type_followed_by(p->lex, '{') && !fixed_array_type_followed_by(p->lex, '[') &&
                 !fixed_array_type_followed_by(p->lex, '(')) {
                 enter(p);
@@ -3998,7 +4008,8 @@ static VValue array_literal(VParser *p, VType expected) {
     }
     size_t count = array_items.count - base;
     if (count > UINT32_MAX) cf_die(at, "V: array literal is too large");
-    VType type = array_tag(element, take(p, '!') ? (uint32_t)count : 0, at);
+    bool fixed = take(p, '!') || (expected && array_of(expected).length);
+    VType type = array_tag(element, fixed ? (uint32_t)count : 0, at);
     if (expected && type == underlying(expected)) type = expected;
     return finish_array_items(p, type, base);
 }
@@ -5710,7 +5721,14 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                 value = retain_record_storage(p, value, at);
             value.type = type;
         }
-        if (mutable && interface_type(type) && record_type(value.type) && !interface_type(value.type) && value.writable) {
+        if (mutable && array_type(type) && !array_of(type).length && array_type(value.type) &&
+            array_of(value.type).length && underlying(array_of(type).element) == underlying(array_of(value.type).element)) {
+            /* The temporary header shares the fixed backing for element writes. */
+            p->array_scope_used = true;
+            args[i] = new_array_binding(p, value, p->array_scope);
+            args[i].type = type;
+            args[i].writable = value.writable;
+        } else if (mutable && interface_type(type) && record_type(value.type) && !interface_type(value.type) && value.writable) {
             if (!value.stable_record && !short_record_borrow(p, function, i, 0))
                 cf_die(at, "V: mutable interface conversion requires a stable record or a short borrowing parameter");
             args[i] = pack_interface(p, type, value, at, true);
@@ -11182,7 +11200,18 @@ static VValue tuple_expression(VParser *p, VType type, int at) {
     int start = kind(p);
     bool control = start == V_IF || start == V_MATCH || start == V_CT_IF || start == V_CT_MATCH || start == V_UNSAFE;
     VValue first = typed_expression(p, 1, control ? payload : tuple->fields[0].type);
-    if (kind(p) != ',') return first;
+    if (kind(p) != ',') {
+        if (!tuple_type(first.type) || first.type == payload) return first;
+        const VRecord *source = record_of(first.type);
+        if (source->field_count != tuple->field_count) return first;
+        VValue converted = new_record(p, payload);
+        for (uint32_t i = 0; i < tuple->field_count; i++) {
+            const VField *dst = &tuple->fields[i];
+            VValue item = load_field(p, first, &source->fields[i]);
+            store_field(p, converted, dst, coerce(p, dst->type, item, at, false));
+        }
+        return converted;
+    }
     VValue value = new_record(p, payload);
     store_field(p, value, &tuple->fields[0], coerce(p, tuple->fields[0].type, first, at, false));
     for (uint8_t i = 1; i < tuple->field_count; i++) {

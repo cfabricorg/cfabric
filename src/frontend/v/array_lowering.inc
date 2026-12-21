@@ -131,7 +131,14 @@ static VValue convert_array_elements(VParser *p, VType type, VValue source, int 
     VType element = array_of(type).element;
     VValue count = array_length(p, source);
     p->array_scope_used = true;
-    VValue converted = allocate_array(p, type, count, count, p->array_scope);
+    uint32_t fixed = array_of(type).length;
+    if (fixed) {
+        VValue required = constant(p, VT_INT, fixed);
+        guard_or_panic(p, compare(p, CC_GE, count, required).wire, "array too short for fixed array cast");
+        count = required;
+    }
+    VValue converted = fixed ? reserve_array_literal(p, type, fixed)
+                             : allocate_array(p, type, count, count, p->array_scope);
     uint16_t counter = typed_slot(p, VT_INT);
     uint32_t loop = label(p), done = label(p);
     write_slot(p, counter, constant(p, VT_INT, 0));

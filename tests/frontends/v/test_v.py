@@ -2522,6 +2522,25 @@ fn main() {
     assert item.n == 7
 }
 """, env=env)
+        run(CFABRIC, "--lang=v", "-e", """
+fn row(n int) [2]int { return [n, n + 1] }
+fn pair() (int, ?[2]int) { return 7, row(1) }
+fn converted() (int, ?[]int) { return pair() }
+fn set_first(mut values []int) { values[0] = 9 }
+fn main() {
+    mut fixed := row(3)
+    mut dynamic := []int{}
+    dynamic = fixed
+    set_first(mut fixed)
+    assert fixed == [9, 4]!
+    assert dynamic == [3, 4]
+    dynamic << 5
+    assert [2]int(dynamic) == [3, 4]!
+    n, values := converted()
+    assert n == 7
+    assert (values or { []int{} }) == [1, 2]
+}
+""", env=env)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "array-fields"
         run(CFABRIC, "-o", exe, source)
