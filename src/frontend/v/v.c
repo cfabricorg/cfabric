@@ -8102,7 +8102,7 @@ static VValue variable_address(VParser *p, int at) {
         if (take(p, '[')) return array_element_reference(p, value, at);
         value = mutable_argument(p, value);
         value.type = typed_pointer_tag(value.type, 1, at);
-        value.writable = false;
+        if (!record_type(single_pointer_target(value.type))) value.writable = false;
         return value;
     }
     const VGlobal *global = find_global(current_module(p), name.text);

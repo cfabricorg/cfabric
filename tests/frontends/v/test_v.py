@@ -2735,6 +2735,8 @@ fn main() {
     assert maybe(none) == none
     mut needle := Item{1}
     assert needle in change(mut needle, named)
+    _ = change(mut &receiver, named)
+    assert alias.n == 9
     assert needle !in named
     mut choices := []Choice(items)
     choices << 'extra'
