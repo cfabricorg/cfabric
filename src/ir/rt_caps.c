@@ -213,6 +213,7 @@ static const char s_intern_core_prelude[] =
     "#endif\n"
     "void *malloc(size_t);\n"
     "void *calloc(size_t, size_t);\n"
+    "void *realloc(void *, size_t);\n"
     "void free(void *);\n"
     "void abort(void);\n";
 
@@ -234,11 +235,31 @@ static const char s_obj_core_prelude[] =
     "#endif\n"
     "void *malloc(size_t);\n"
     "void *calloc(size_t, size_t);\n"
+    "void *realloc(void *, size_t);\n"
     "void free(void *);\n"
     "void abort(void);\n";
 
 static const char s_obj_core_unit[] =
 #include "obj_core_unit.inc"
+;
+
+static const char s_async_core_prelude[] =
+    "typedef unsigned long size_t;\n"
+    "typedef long long int64_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef int int32_t;\n"
+    "typedef unsigned long uintptr_t;\n"
+    "void *calloc(size_t n, size_t sz);\n"
+    "void *realloc(void *p, size_t sz);\n"
+    "void abort(void);\n"
+    "void *cfrt_fiber_create(void *entry, void *arg, uint64_t stack_size);\n"
+    "void *cfrt_fiber_resume(void *handle, void *arg);\n"
+    "void *cfrt_fiber_yield(void *value);\n"
+    "uint32_t cfrt_fiber_done(void *handle);\n";
+
+static const char s_async_core_unit[] =
+#include "async_core_unit.inc"
 ;
 
 static const char s_strops_core_prelude[] =
@@ -3279,6 +3300,78 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_OBJ,
     },
+    [CF_RT_CAP_CLASS_NEW_MULTI] = {
+        .name = "cfrt_class_new_multi", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID, TY_VOID, TY_U64 }, .param_ptr = { 1, 1, 0 }, .nparams = 3,
+        .summary = "Class: allocate with multiple bases & C3 MRO (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_CLASS_NAME] = {
+        .name = "cfrt_class_name", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "Class: name string (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_CLASS_ISSUBCLASS] = {
+        .name = "cfrt_class_issubclass", .ret_base = TY_U64,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "Class: MRO subclass test (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_OBJ_HAS_ATTR] = {
+        .name = "cfrt_obj_has_attr", .ret_base = TY_U64,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "Object: attribute presence test (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_OBJ_DEL_ATTR] = {
+        .name = "cfrt_obj_del_attr", .ret_base = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "Object: delete instance attribute (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_DYN_BOX] = {
+        .name = "cfrt_dyn_box", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_U64, TY_U64 }, .param_ptr = { 0, 0 }, .nparams = 2,
+        .summary = "Dynamic: box tagged value (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_DYN_KIND] = {
+        .name = "cfrt_dyn_kind", .ret_base = TY_U64,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "Dynamic: value tag (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_DYN_UNBOX] = {
+        .name = "cfrt_dyn_unbox", .ret_base = TY_U64,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "Dynamic: value payload (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_DICT_DEL] = {
+        .name = "cfrt_dict_del", .ret_base = TY_U64,
+        .param_base = { TY_VOID, TY_U64, TY_U64 }, .param_ptr = { 1, 0, 0 }, .nparams = 3,
+        .summary = "Dict: delete entry preserving order (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_DICT_POP] = {
+        .name = "cfrt_dict_pop", .ret_base = TY_U64,
+        .param_base = { TY_VOID, TY_U64, TY_U64, TY_U64 }, .param_ptr = { 1, 0, 0, 0 }, .nparams = 4,
+        .summary = "Dict: pop entry with default (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_DICT_UPDATE] = {
+        .name = "cfrt_dict_update", .ret_base = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "Dict: merge src entries into dst (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_OBJ,
+    },
+    [CF_RT_CAP_DICT_SETDEFAULT] = {
+        .name = "cfrt_dict_setdefault", .ret_base = TY_U64,
+        .param_base = { TY_VOID, TY_U64, TY_U64, TY_U64 }, .param_ptr = { 1, 0, 0, 0 }, .nparams = 4,
+        .summary = "Dict: get or insert default (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_OBJ,
+    },
     [CF_RT_CAP_SO_LEN] = {
         .name = "cfrt_so_len", .ret_base = TY_U64,
         .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
@@ -3433,6 +3526,42 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary = "JSON: extract int64 field by key (CORE)", .verilog_ok = false,
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_JSON,
     },
+    [CF_RT_CAP_ASYNC_SPAWN] = {
+        .name = "cfrt_async_spawn", .ret_base = TY_VOID, .ret_ptr = 1,
+        .param_base = { TY_VOID, TY_VOID }, .param_ptr = { 1, 1 }, .nparams = 2,
+        .summary = "Async: spawn cooperative task on fiber (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_ASYNC, .source = s_async_core_unit,
+    },
+    [CF_RT_CAP_ASYNC_RUN] = {
+        .name = "cfrt_async_run", .ret_base = TY_U64,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "Async: run event loop until task completes (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_ASYNC,
+    },
+    [CF_RT_CAP_ASYNC_AWAIT] = {
+        .name = "cfrt_async_await", .ret_base = TY_U64,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "Async: await task completion (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_ASYNC,
+    },
+    [CF_RT_CAP_ASYNC_YIELD_NOW] = {
+        .name = "cfrt_async_yield_now", .ret_base = TY_VOID,
+        .nparams = 0,
+        .summary = "Async: yield one scheduler turn (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_ASYNC,
+    },
+    [CF_RT_CAP_ASYNC_DONE] = {
+        .name = "cfrt_async_done", .ret_base = TY_U64,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "Async: task completion predicate (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_ASYNC,
+    },
+    [CF_RT_CAP_ASYNC_RESULT] = {
+        .name = "cfrt_async_result", .ret_base = TY_U64,
+        .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "Async: completed task result value (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_ASYNC,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -3456,6 +3585,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_HASH] = s_hash_core_prelude,
     [CF_RT_GROUP_RE] = s_re_core_prelude,
     [CF_RT_GROUP_JSON] = s_json_core_prelude,
+    [CF_RT_GROUP_ASYNC] = s_async_core_prelude,
 };
 
 const char *cf_rt_cap_group_prelude(int group) {

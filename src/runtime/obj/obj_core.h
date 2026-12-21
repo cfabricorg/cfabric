@@ -36,9 +36,34 @@ typedef struct CfObjAttrMap {
     uint64_t count;
 } CfObjAttrMap;
 
+typedef enum CfDynKind {
+    CF_DYN_NONE = 0,
+    CF_DYN_BOOL = 1,
+    CF_DYN_INT = 2,
+    CF_DYN_FLOAT = 3,
+    CF_DYN_STR = 4,
+    CF_DYN_LIST = 5,
+    CF_DYN_DICT = 6,
+    CF_DYN_OBJ = 7,
+    CF_DYN_CLASS = 8,
+    CF_DYN_FN = 9,
+    CF_DYN_CLOSURE = 10,
+    CF_DYN_CORO = 11
+} CfDynKind;
+
+typedef struct CfDynBox {
+    uint32_t kind;
+    uint32_t reserved;
+    uint64_t payload;
+} CfDynBox;
+
 typedef struct CfObjClass {
     const char *name;
     struct CfObjClass *base;
+    struct CfObjClass **bases;
+    uint64_t n_bases;
+    struct CfObjClass **mro;
+    uint64_t mro_len;
     CfObjAttrMap attrs;
 } CfObjClass;
 

@@ -236,6 +236,24 @@ typedef enum {
     CF_RT_CAP_JSON_QUOTE,    /* reusable JSON helpers */
     CF_RT_CAP_JSON_GET_STR,
     CF_RT_CAP_JSON_GET_I64,
+    CF_RT_CAP_CLASS_NEW_MULTI,
+    CF_RT_CAP_CLASS_NAME,
+    CF_RT_CAP_CLASS_ISSUBCLASS,
+    CF_RT_CAP_OBJ_HAS_ATTR,
+    CF_RT_CAP_OBJ_DEL_ATTR,
+    CF_RT_CAP_DYN_BOX,
+    CF_RT_CAP_DYN_KIND,
+    CF_RT_CAP_DYN_UNBOX,
+    CF_RT_CAP_DICT_DEL,
+    CF_RT_CAP_DICT_POP,
+    CF_RT_CAP_DICT_UPDATE,
+    CF_RT_CAP_DICT_SETDEFAULT,
+    CF_RT_CAP_ASYNC_SPAWN,
+    CF_RT_CAP_ASYNC_RUN,
+    CF_RT_CAP_ASYNC_AWAIT,
+    CF_RT_CAP_ASYNC_YIELD_NOW,
+    CF_RT_CAP_ASYNC_DONE,
+    CF_RT_CAP_ASYNC_RESULT,
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -279,7 +297,7 @@ enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
        CF_RT_GROUP_EXC = 9, CF_RT_GROUP_VEC = 10, CF_RT_GROUP_INTERN = 11,
        CF_RT_GROUP_OBJ = 12, CF_RT_GROUP_STROPS = 13, CF_RT_GROUP_RNG = 14,
        CF_RT_GROUP_HASH = 15, CF_RT_GROUP_RE = 16, CF_RT_GROUP_JSON = 17,
-       CF_RT_GROUP_COUNT = 18 };
+       CF_RT_GROUP_ASYNC = 18, CF_RT_GROUP_COUNT = 19 };
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name
  * unless the runtime already owns the symbol (the TypeScript runtime's helpers

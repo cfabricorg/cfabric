@@ -29,6 +29,8 @@ static void py_note_rt_symbol(const char *name) {
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_RE);
     else if (!strncmp(name, "cfrt_json_", 10))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_JSON);
+    else if (!strncmp(name, "cfrt_async_", 11))
+        g_cf_py_core_groups |= (1u << CF_RT_GROUP_ASYNC) | (1u << CF_RT_GROUP_FIBER);
 }
 
 static uint32_t py_scan_expr_groups(const PyExpr *e) {
@@ -168,6 +170,10 @@ static uint32_t py_scan_stmts_groups(PyStmt **stmts, size_t count, int fn_depth)
                     g |= (1u << CF_RT_GROUP_HASH);
                 else if (!strcmp(s->name, "re")) g |= (1u << CF_RT_GROUP_RE);
                 else if (!strcmp(s->name, "json")) g |= (1u << CF_RT_GROUP_JSON);
+                else if (!strcmp(s->name, "asyncio"))
+                    g |= (1u << CF_RT_GROUP_ASYNC) | (1u << CF_RT_GROUP_FIBER);
+                else if (!strcmp(s->name, "typing"))
+                    g |= (1u << CF_RT_GROUP_OBJ);
             }
             for (size_t ii = 0; ii < s->import_count; ii++) {
                 const char *in = s->imports[ii].name;
@@ -1775,6 +1781,40 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 uint16_t w = lower_bool_expr(l, e->args[0]);
                 return (PyVal){emit_cmp_op(PY_TOK_NEQ, w, emit_i64(0)), PYV_BOOL};
             }
+            if (!strcmp(name, "getattr") && (e->arg_count == 2 || e->arg_count == 3)) {
+                uint16_t obj = lower_expr(l, e->args[0]).wire;
+                uint16_t key = lower_expr(l, e->args[1]).wire;
+                uint16_t val = call_ext_2(l, "cfrt_obj_get_attr", obj, key);
+                if (e->arg_count == 3) {
+                    uint16_t has = call_ext_2(l, "cfrt_obj_has_attr", obj, key);
+                    uint16_t def = lower_expr(l, e->args[2]).wire;
+                    val = emit_node(OP_MUX, FLAG_PURE, 0, val, def, has, 0);
+                }
+                return (PyVal){val, PYV_INT};
+            }
+            if (!strcmp(name, "setattr") && e->arg_count == 3) {
+                uint16_t obj = lower_expr(l, e->args[0]).wire;
+                uint16_t key = lower_expr(l, e->args[1]).wire;
+                uint16_t val = lower_expr(l, e->args[2]).wire;
+                (void)call_ext_3(l, "cfrt_obj_set_attr", obj, key, val);
+                return (PyVal){emit_i64(0), PYV_NONE};
+            }
+            if (!strcmp(name, "hasattr") && e->arg_count == 2) {
+                uint16_t obj = lower_expr(l, e->args[0]).wire;
+                uint16_t key = lower_expr(l, e->args[1]).wire;
+                return (PyVal){call_ext_2(l, "cfrt_obj_has_attr", obj, key), PYV_BOOL};
+            }
+            if (!strcmp(name, "delattr") && e->arg_count == 2) {
+                uint16_t obj = lower_expr(l, e->args[0]).wire;
+                uint16_t key = lower_expr(l, e->args[1]).wire;
+                (void)call_ext_2(l, "cfrt_obj_del_attr", obj, key);
+                return (PyVal){emit_i64(0), PYV_NONE};
+            }
+            if (!strcmp(name, "issubclass") && e->arg_count == 2) {
+                uint16_t cls = lower_expr(l, e->args[0]).wire;
+                uint16_t base = lower_expr(l, e->args[1]).wire;
+                return (PyVal){call_ext_2(l, "cfrt_class_issubclass", cls, base), PYV_BOOL};
+            }
             if (!strcmp(name, "isinstance") && e->arg_count == 2) {
                 PyVal ov = lower_expr(l, e->args[0]);
                 if (e->args[1]->kind == PY_EXPR_IDENT) {
@@ -2095,11 +2135,51 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 }
             }
             if (recv.kind == PYV_DICT) {
-                if (!strcmp(e->a->name, "get") && (e->arg_count == 1 || e->arg_count == 2)) {
+                const char *dn = e->a->name;
+                if (!strcmp(dn, "get") && (e->arg_count == 1 || e->arg_count == 2)) {
                     PyVal k = lower_expr(l, e->args[0]);
                     uint16_t def = e->arg_count == 2 ? lower_expr(l, e->args[1]).wire : emit_i64(0);
                     uint16_t args[4] = {recv.wire, k.wire, emit_i64(k.kind == PYV_STR ? 1 : 0), def};
                     return (PyVal){call_ext_n(l, "cfrt_dict_get", 4, args), PYV_INT};
+                }
+                if (!strcmp(dn, "pop") && (e->arg_count == 1 || e->arg_count == 2)) {
+                    PyVal k = lower_expr(l, e->args[0]);
+                    uint16_t def = e->arg_count == 2 ? lower_expr(l, e->args[1]).wire : emit_i64(0);
+                    uint16_t args[4] = {recv.wire, k.wire, emit_i64(k.kind == PYV_STR ? 1 : 0), def};
+                    return (PyVal){call_ext_n(l, "cfrt_dict_pop", 4, args), PYV_INT};
+                }
+                if (!strcmp(dn, "setdefault") && (e->arg_count == 1 || e->arg_count == 2)) {
+                    PyVal k = lower_expr(l, e->args[0]);
+                    uint16_t def = e->arg_count == 2 ? lower_expr(l, e->args[1]).wire : emit_i64(0);
+                    uint16_t args[4] = {recv.wire, k.wire, emit_i64(k.kind == PYV_STR ? 1 : 0), def};
+                    return (PyVal){call_ext_n(l, "cfrt_dict_setdefault", 4, args), PYV_INT};
+                }
+                if (!strcmp(dn, "update") && e->arg_count == 1) {
+                    PyVal src = lower_expr(l, e->args[0]);
+                    (void)call_ext_2(l, "cfrt_dict_update", recv.wire, src.wire);
+                    return (PyVal){emit_i64(0), PYV_NONE};
+                }
+                if ((!strcmp(dn, "keys") || !strcmp(dn, "values")) && e->arg_count == 0) {
+                    const char *getter = !strcmp(dn, "keys") ? "cfrt_dict_key_at" : "cfrt_dict_val_at";
+                    uint16_t vec = call_ext_1(l, "cfrt_vec_create", emit_i64(8));
+                    uint16_t n = call_ext_1(l, "cfrt_dict_len", recv.wire);
+                    unsigned vs = new_slot(l->core), ns = new_slot(l->core), is = new_slot(l->core);
+                    emit_node(OP_FFLOP_WR, 0, 0, vec, WIRE_NONE, WIRE_NONE, (int32_t)vs);
+                    emit_node(OP_FFLOP_WR, 0, 0, n, WIRE_NONE, WIRE_NONE, (int32_t)ns);
+                    emit_node(OP_FFLOP_WR, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, (int32_t)is);
+                    uint32_t head = cf_new_label(0), end = cf_new_label(0);
+                    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
+                    uint16_t ci = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)is);
+                    uint16_t cn = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)ns);
+                    emit_node(OP_BRZ, 0, 0, emit_cmp_op(PY_TOK_LT, ci, cn), WIRE_NONE, WIRE_NONE, (int32_t)end);
+                    uint16_t item = call_ext_2(l, getter, recv.wire, ci);
+                    (void)call_ext_2(l, "cfrt_vec_push",
+                                     emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)vs), item);
+                    emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, ci, emit_i64(1), WIRE_NONE, 0),
+                              WIRE_NONE, WIRE_NONE, (int32_t)is);
+                    emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
+                    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
+                    return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)vs), PYV_LIST};
                 }
             }
         }
