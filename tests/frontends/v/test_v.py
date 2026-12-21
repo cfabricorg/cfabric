@@ -3144,6 +3144,31 @@ fn main() {
 """)
 
 
+def test_callback_parameter_compatibility():
+    run(CFABRIC, "--lang=v", "-e", """
+type Transform = fn (string) string
+fn wrap(cb fn (Transform) string) string { return cb(identity) }
+fn identity(x string) string { return x }
+fn apply(cb fn (string) string) string { return cb('ok') }
+struct Holder {
+    cb ?fn (voidptr) bool
+}
+fn ready(h &Holder) bool { return h.cb != none }
+fn main() {
+    assert wrap(apply) == 'ok'
+    h := Holder{cb: ready}
+    check := h.cb or { panic('missing') }
+    assert check(&h)
+}
+""")
+    bad = run(CFABRIC, "--lang=v", "-e", """
+fn accept(cb fn (int) int) int { return cb(1) }
+fn size(x string) int { return x.len }
+fn main() { accept(size) }
+""", check=False)
+    assert bad.returncode and 'expected function' in bad.stderr, bad
+
+
 def test_optional_interface_method():
     run(CFABRIC, "--lang=v", "-e", """
 interface Runner {
@@ -5569,6 +5594,7 @@ def main():
     test_unbuffered_select()
     test_index_operators()
     test_unsafe_field_defaults()
+    test_callback_parameter_compatibility()
     test_optional_interface_method()
     test_generic_struct_literals()
     test_generic_constraints()

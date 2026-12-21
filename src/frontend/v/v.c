@@ -1109,6 +1109,25 @@ static VValue load_field(VParser *p, VValue base, const VField *field);
 static VType scalar_pointer_target(VType type);
 static VValue convert_array_elements(VParser *p, VType type, VValue source, int at);
 
+static bool compatible_callback(VType left, VType right, unsigned depth) {
+    if (underlying(left) == underlying(right)) return true;
+    if (depth == V_MAX_DEPTH || !callback_type(left) || !callback_type(right)) return false;
+    const VCallback *a = callback_of(left), *b = callback_of(right);
+    if (a->count != b->count || a->variadic != b->variadic ||
+        !same_parameter_mask(a->mutable_params, b->mutable_params) ||
+        underlying(a->result) != underlying(b->result)) return false;
+    for (uint8_t i = 0; i < a->count; i++) {
+        VType x = underlying(a->params[i]), y = underlying(b->params[i]);
+        if (x == y) continue;
+        if (parameter_bit(a->mutable_params, i)) return false;
+        if ((x == VT_POINTER && c_pointer(y)) || (y == VT_POINTER && c_pointer(x))) continue;
+        VType xt = single_pointer_target(x), yt = single_pointer_target(y);
+        if (xt && yt && underlying(xt) == underlying(yt)) continue;
+        if (!compatible_callback(x, y, depth + 1)) return false;
+    }
+    return true;
+}
+
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
     if (value.type == type) return value;
@@ -1227,7 +1246,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     if (sum_type(type)) return pack_sum(p, type, value, at);
     if (interface_type(type)) return pack_interface(p, type, value, at, false);
     if (callback_type(type) &&
-        (underlying(type) == underlying(value.type) || value.type == VT_NIL ||
+        (compatible_callback(type, value.type, 0) || value.type == VT_NIL ||
          (explicit && underlying(value.type) == VT_POINTER))) {
         if (value.type == VT_POINTER) value = foreign_callback_value(p, value);
         value.type = type;
