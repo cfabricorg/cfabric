@@ -72,7 +72,7 @@ Inspect all registered capabilities with `./cfabric --rt-list`.
   1. In-process JIT (`./cfabric file.py`)
   2. Standalone native executables (`./cfabric -o app file.py`, `33 KB` zero-dependency binary linking only referenced CORE groups via `cf_rt_core_symbols_groups_text()`)
   3. Hybrid `--py-hybrid` mode (embedded CPython + PEP 669 `sys.monitoring` runtime hot-JIT)
-  4. Ahead-of-time C-extension builder (`./cfabric --py-build-ext -o mod.so mod.py`, ~`49 KB` `.so` imported directly by stock CPython with zero runtime JIT/W^X)
+  4. Ahead-of-time C-extension builder (`./cfabric --build-py-ext -o mod.so mod.py`, or any native frontend, `~49 KB` `.so` imported directly by stock CPython with zero runtime JIT/W^X; see [Multi-Language Extensions](#multi-language-extensions---build-py-ext))
 
 ## Production Controls, Runtime Hot-JIT & Security Hardening
 
@@ -85,7 +85,8 @@ Inspect all registered capabilities with `./cfabric --rt-list`.
 | `--py-jit-threshold=N` | PEP 669 `sys.monitoring` hot-function call threshold (default `10`; `0` disables monitoring hook) |
 | `--py-jit-stats` | Plain-text JIT summary on `stderr` (`eligible`, `compiled`, `hot_promoted`, `overflow_fallbacks`, `compile_total`) |
 | `--py-jit-stats-json` | Single-line structured JSON stats on `stderr` for Prometheus / log ingestion |
-| `--py-build-ext` | Emit a standalone Stable-ABI `.so` C-extension (`METH_FASTCALL`, no `<Python.h>` required) |
+| `--py-build-ext` / `--build-py-ext` | Emit a standalone Stable-ABI `.so` C-extension (`METH_FASTCALL`, no `<Python.h>` required) from the selected frontend |
+| `--py-export=a,b` | With `--build-py-ext`, export only the named functions (overrides the default visibility rules) |
 
 ### Runtime Hot-Function Auto-JIT (PEP 669 `sys.monitoring`)
 - When `--py-hybrid` runs with `--py-jit-threshold > 0`, CFabric claims the first free `sys.monitoring` tool ID (`1..5`) and registers a lightweight `PY_START` callback.
@@ -194,6 +195,52 @@ All 10 benchmarks from [`bench/python/`](../bench/python/) compiled with `./cfab
 | `sin_sum` | 77ms | 49.3KB | 116.09ms | 11.42ms | **10.2×** | PASS |
 | `sqrt_sum` | 92ms | 49.2KB | 320.73ms | 6.90ms | **46.5×** | PASS |
 | `sum_sq` | 97ms | 49.2KB | 47.80ms | 0.21ms | **223.2×** | PASS |
+
+### Multi-Language Extensions (`--build-py-ext`)
+
+`--py-build-ext` (alias `--build-py-ext`) is not limited to Python sources. Any
+frontend that lowers a function to a scalar C-ABI core can be compiled into the
+same standalone Stable-ABI CPython extension:
+
+```sh
+./cfabric --build-py-ext -o ckern.so ckern.c
+./cfabric --build-py-ext -o rkern.so rkern.rs
+python3 -c 'import ckern; print(ckern.add(20, 22))'
+```
+
+The builder compiles the input to a relocatable object, generates a small
+`METH_FASTCALL` shim with `cc -O2 -shared`, and links it into the `.so` (no
+`libpython`, no `<Python.h>`, no runtime JIT). The output basename is the
+module name (`-o kernels.so` → `import kernels`).
+
+| Frontend | Exported by default | Notes |
+| :--- | :--- | :--- |
+| Python | top-level functions | existing `--py-build-ext` behaviour |
+| C | non-`static` functions | plain C names |
+| Vala | non-`private` top-level functions | scalar parameters/returns only |
+| TypeScript | top-level `export function` declarations | `export default function` is exported as `default` |
+| Typed Forth | all user-defined words | use `--py-export` to pick a subset |
+| Rust | `pub fn` | non-generic functions only |
+| V | functions marked `@[export: 'name']` | plain `pub fn` stays internal; export attribute is V's C-ABI convention |
+| Fab | all top-level functions | scalar signatures only |
+| HolyC | `public` functions | non-public functions are internal |
+
+Export conventions:
+- Explicit selection: `--py-export=add,scale` limits the module to those cores
+  (matched against the core name or the Python-visible name), even if they
+  would otherwise be hidden. With no match the build fails with
+  "no exportable pure scalar functions".
+- Exportable signatures are scalar only: `i8`–`u64`, `f32`/`f64`, `bool`, and
+  `void` returns, up to 6 parameters. Pointer, slice, struct, string, generic
+  and variadic functions are skipped. Python `int` arguments are checked
+  strictly (`PyLong_Type`); floats accept `int` or `float`; wrong arity/type
+  raises `TypeError`, out-of-range or negative-to-unsigned raises
+  `OverflowError`, and `void` returns `None`.
+- Wrapper names that would not be valid Python identifiers (or that collide
+  with an earlier core) are skipped.
+- The `.so` is AOT: there is no fallback interpreter inside it. Use
+  `--py-hybrid` when a module needs dynamic Python features at runtime.
+- Tests: `make test-py-ext` (`tests/frontends/python/test_py_ext_multilang.py`).
 
 ### WebAssembly (`--target=wasm`, `--wasm-js`, `--target=wasm32-wasi`)
 CFabric compiles Python, C, and scalar TypeScript directly to compact, `wasm-validate`-clean WebAssembly modules suitable for **Cloudflare Workers, browsers, Node, Bun, and WASI**:
