@@ -1,5 +1,120 @@
 # Reference V compatibility notes
 
+## Error payloads and numeric aliases on V `ddfe518035`
+
+I built V 0.5.3 from the same checkout as the tests on macOS ARM64.
+Save each example as `main.v` and run it with each compiler.
+
+```sh
+v -gc none -cc clang run main.v
+v -gc none -b arm64 run main.v
+cfabric main.v
+```
+
+### ARM64 treats a stored IError payload as a failure
+
+Clang and CFabric print `success stored`. ARM64 prints `error stored`.
+Returning `error('stored')` directly instead of binding it to `x` makes
+all three take the failure branch.
+
+```v
+fn payload() !IError {
+	x := error('stored')
+	return x
+}
+
+fn main() {
+	if v := payload() {
+		println('success ${v.msg()}')
+	} else {
+		println('error ${err.msg()}')
+	}
+}
+```
+
+The same difference occurs in
+`vlib/v/tests/options/result_error_shadow_multi_assign_test.v`. In this
+reduction the local `err` shadows the fallback binding. Clang and CFabric
+print `success: payload`, while ARM64 prints `failure: payload`. The
+message shows that ARM64 selected the local value but returned it through
+the failure branch.
+
+```v
+fn fail() !IError {
+	return error('outer')
+}
+
+fn recover_error() !IError {
+	fail() or {
+		return unsafe {
+			_, err := 1, error('payload')
+			err
+		}
+	}
+	return error('unreachable')
+}
+
+fn main() {
+	e := recover_error() or {
+		println('failure: ${err.msg()}')
+		return
+	}
+	println('success: ${e.msg()}')
+}
+```
+
+### ARM64 loses the methods and type tag of an integer alias in an IError array
+
+Clang and CFabric print `code 7`, `7`, `true` for each of the first two
+entries and `code 9`, `9`, `true` for the third. ARM64 prints an empty
+line, `0` and `false` for every entry. This covers both a value and its
+address, as in `vlib/v/tests/interfaces/ierror_nonstruct_implementer_test.v`.
+
+```v
+type Code = int
+
+fn (x Code) msg() string { return 'code ${int(x)}' }
+fn (x Code) code() int { return int(x) }
+
+fn main() {
+	x := Code(7)
+	values := [IError(x), IError(&x), IError(Code(9))]
+	for e in values {
+		println(e.msg())
+		println(e.code())
+		println(e is Code)
+	}
+}
+```
+
+### typeof loses the return type of an overloaded numeric operator
+
+Both V backends print `Counter`, `int` and `2003`. The assigned value has
+the operator's declared return type, but applying `typeof` directly to
+the same expression gives the underlying integer type. Reversing the
+operands gives the same type discrepancy and the value `3002`. CFabric
+reports `Counter` in both forms.
+
+`vlib/v/tests/aliases/alias_operator_literal_operand_test.v` compares the
+two expression types to each other. Both can therefore lose the alias
+without failing that assertion.
+
+```v
+type Counter = int
+
+fn (a Counter) * (b Counter) Counter {
+	return Counter(int(a) * 1000 + int(b))
+}
+
+fn main() {
+	c := Counter(3)
+	product := 2 * c
+	println(typeof(product).name)
+	println(typeof(2 * c).name)
+	println(int(product))
+}
+```
+
 ## Slice bounds failures bypass result propagation on V `ddfe518035`
 
 Reproduced on macOS ARM64 with V 0.5.3 built from the same checkout as
