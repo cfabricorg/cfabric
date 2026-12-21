@@ -1378,6 +1378,9 @@ fn wrap_add(left u64, right u64) u64 {
 }
 
 fn main() {
+    assert i8(-2) < u16(1)
+    assert int(-1) != u32(0xffffffff)
+    assert i64(-2) < u64(0xfffffffffffffffe)
     assert duration_parse_limit > u64(9_223_372_036_854_775_807)
     assert half == u64(4_611_686_018_427_387_904)
     assert sign == -1
@@ -3165,8 +3168,13 @@ fn main() {{
 
 def test_unbuffered_select():
     run(CFABRIC, "--lang=v", "-e", """
+type Number = int
+fn as_numbers(ch chan Number) chan int { return ch }
 fn send_number(out chan int) { out <- 42 }
 fn main() {
+    aliases := chan Number{cap: 1}
+    send_number(as_numbers(aliases))
+    assert <-aliases == 42
     a := chan int{}
     b := chan int{}
     worker := spawn send_number(b)
