@@ -2834,6 +2834,13 @@ static VType scalar_pointer_target(VType type) {
     return target && (c_abi_scalar(target) || c_pointer(target)) ? pointee : VT_VOID;
 }
 
+static VType indexed_pointer_target(VType type) {
+    VType scalar = scalar_pointer_target(type);
+    if (scalar) return scalar;
+    VType target = single_pointer_target(type);
+    return callback_type(target) || (record_type(target) && !map_type(target)) ? target : VT_VOID;
+}
+
 static VValue offset_scalar_pointer(VParser *p, VValue pointer, VValue offset, uint8_t arithmetic, int at) {
     const char *name = byte_pointer(pointer.type) ? "byte pointer" : "scalar pointer";
     if (!p->unsafe) cf_die(at, "V: %s arithmetic requires unsafe", name);
@@ -2841,7 +2848,8 @@ static VValue offset_scalar_pointer(VParser *p, VValue pointer, VValue offset, u
         cf_die(at, "V: %s arithmetic requires addition or subtraction", name);
     if (!integer_width(underlying(offset.type)))
         cf_die(at, "V: %s offset must be an integer", name);
-    uint32_t stride = cf_type_size(abi_type(scalar_pointer_target(pointer.type)));
+    VType target = indexed_pointer_target(pointer.type);
+    uint32_t stride = record_type(target) ? record_of(target)->size : cf_type_size(abi_type(target));
     if (stride != 1) offset.wire = op(p, OP_MUL, offset.wire, constant(p, VT_USIZE, stride).wire);
     return (VValue){.type = pointer.type, .wire = op(p, arithmetic, pointer.wire, offset.wire)};
 }
@@ -7596,7 +7604,7 @@ static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
         expect(p, ']', "']' after index");
         return invoke_index_getter(p, getter, collection, index, at);
     }
-    VType scalar = scalar_pointer_target(collection.type);
+    VType scalar = indexed_pointer_target(collection.type);
     if (!gated && scalar)
         return load_field(p, scalar_pointer_index(p, collection, at),
                           &(VField){.type = scalar});
@@ -7883,6 +7891,11 @@ static VValue constant_array_address(VParser *p, const VConstant *value, int at)
 }
 
 static VValue variable_address(VParser *p, int at) {
+    if (kind(p) == V_CSTRING) {
+        VValue text = operand(p);
+        expect(p, '[', "'[' after C string address");
+        return scalar_pointer_index(p, text, at);
+    }
     VLexer after = p->lex;
     VToken root;
     bool field = false;
@@ -7902,7 +7915,7 @@ static VValue variable_address(VParser *p, int at) {
             pointer.writable = false;
             return pointer;
         }
-        if (!scalar_pointer_target(pointer.type)) cf_die(at, "V: expected a scalar pointer");
+        if (!indexed_pointer_target(pointer.type)) cf_die(at, "V: expected an indexable pointer");
         expect(p, '[', "'[' after pointer expression");
         return scalar_pointer_index(p, pointer, at);
     }
@@ -7939,7 +7952,7 @@ static VValue variable_address(VParser *p, int at) {
             return field_address(p, false, at);
         }
         VValue value = local_value(p, local);
-        if (scalar_pointer_target(value.type) && take(p, '[')) return scalar_pointer_index(p, value, at);
+        if (indexed_pointer_target(value.type) && take(p, '[')) return scalar_pointer_index(p, value, at);
         bool indexed = kind(p) == '[';
         VType array = array_pointer_target(value.type);
         if (indexed && array) {
@@ -10184,7 +10197,7 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
                 if (!v_skip_group(path, '[')) return VT_VOID;
                 continue;
             }
-            VType element = array_type(type) ? array_of(type).element : scalar_pointer_target(type);
+            VType element = array_type(type) ? array_of(type).element : indexed_pointer_target(type);
             if (read && array_type(type) && slice_path(*path)) {
                 element = array_of(type).length ? array_tag(element, 0, path->token.line) : underlying(type);
             } else if (read && underlying(type) == VT_STRING) {
