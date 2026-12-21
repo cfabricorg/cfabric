@@ -63,9 +63,11 @@ Inspect all registered capabilities with `./cfabric --rt-list`.
   - `binascii` (`hexlify` on `cfrt_hex_encode`)
   - `re` (`match`, `search` on `cfrt_re_*`)
   - `json` (`dumps`, `get_str`, `get_i64` on `cfrt_json_*`)
-- **Additional syntax**: `with <expr> [as <var>]:` context managers (`open()` auto-close + `__enter__`/`__exit__`), keyword arguments at call sites
-- **Execution Modes**: in-process JIT (`./cfabric file.py`) **and** standalone
-  native executables (`./cfabric -o app file.py`, linking CORE groups automatically)
+- **Additional syntax & dynamic CORE**: `with <expr> [as <var>]:` context managers (`open()` auto-close + `__enter__`/`__exit__`), keyword arguments at call sites, parenthesized tuple literals + `for a, b in iter:` unpacking, module-level globals, `CfDynBox` tagged values, dict methods (`.pop/.setdefault/.update/.keys/.values`), multiple inheritance with C3 MRO (`class D(B, C):`), `getattr`/`setattr`/`hasattr`/`delattr`/`issubclass`, `cls.__name__`, `obj.__class__`, `__init_subclass__`, `async def` / `await` / `asyncio.run` on `CF_RT_GROUP_ASYNC` (`cfrt_fiber_*`).
+- **Built-in native HTTP/1.1 (`CF_RT_GROUP_HTTP`)**: optional, **enabled by default** (`CF_RT_HTTP ?= 1`; disable with `make CF_RT_HTTP=0`). Exposes `cf_http.app()`, `cf_http.route()`, `cf_http.dispatch()`, `cf_http.serve()` backed by a reusable POSIX keep-alive router & TCP server (`src/runtime/http/http_core.{h,c}`).
+- **PyPI `requirements.txt` support**: `cfpkg import-requirements` parses standard `pip` `requirements.txt`, downloads pure-Python `.whl`/`.tar.gz` archives from PyPI, verifies SHA-256 via `tools/cfpkg/sha256.c`, unpacks to `vendor/<pkg>/`, and wires them into `cfabric.toml` (tested end-to-end on unmodified PyPI `roman==4.2` in [`examples/cfpkg-pypi-demo`](../examples/cfpkg-pypi-demo)).
+- **Hybrid `pyhost` + Auto-JIT (`--py-hybrid`)**: `dlopen()`s `libpython` via Stable ABI (`abi3`, zero compile-time `<Python.h>` dependency) to run unmodified PyPI `fastapi`/`pydantic`/`uvicorn` while automatically JIT-compiling eligible functions straight to native ARM64 (`--py-jit-threshold`, `--py-jit-all`, `--py-jit-stats`, with default-arg/kwarg wrapper binding).
+- **Execution Modes**: in-process JIT (`./cfabric file.py`), standalone native executables (`./cfabric -o app file.py`, linking only referenced CORE groups via `cf_rt_core_symbols_groups_text()`), **and** hybrid `--py-hybrid` mode.
 
 ## `cfpkg` Workflow
 
@@ -80,10 +82,33 @@ cfpkg test -p py_math
 
 # Convert a PEP 621 pyproject.toml to cfabric.toml
 cfpkg import-pyproject --dry-run pyproject.toml
+
+# Fetch & SHA-256-verify pure-Python deps from requirements.txt into vendor/
+cfpkg import-requirements
 ```
 
-Checked-in example workspace: [`examples/cfpkg-python-demo`](../examples/cfpkg-python-demo).
+Checked-in example workspaces:
+- [`examples/cfpkg-python-demo`](../examples/cfpkg-python-demo) — multi-package path dependency demo
+- [`examples/cfpkg-pypi-demo`](../examples/cfpkg-pypi-demo) — real PyPI `roman==4.2` fetched via `requirements.txt` and compiled natively
+- [`examples/cfpkg-fastapi-hybrid`](../examples/cfpkg-fastapi-hybrid) — real PyPI `fastapi` + `pydantic` + `uvicorn` with CFabric auto-JIT ARM64 compute
+- [`examples/python/native_http_server.py`](../examples/python/native_http_server.py) — `35 KB` standalone native ARM64 HTTP/1.1 JSON server (zero `libpython`)
 Standalone examples (`raytracer.py`, `rule110.py`, `sudoku.py`, `sudoku_dlx.py`, `quicksort.py`, `world3.py`, `math_mandelbrot.py`, `closures_oop.py`, `generators.py`, `collections_comp.py`, `exceptions_io.py`, `hello.py`): [`examples/python/`](../examples/python/).
+
+## 3-Way HTTP Load Matrix (CPython+FastAPI vs Hybrid+FastAPI vs Native HTTP)
+
+Benchmark suite: [`bench/python/fastapi_load.py`](../bench/python/fastapi_load.py) (results in [`bench/python/fastapi_results.txt`](../bench/python/fastapi_results.txt)).
+Measured on Apple Silicon (ARM64) with real PyPI `fastapi 0.168.3` + `pydantic 2.14.4` + `uvicorn 0.58.0` vs standalone `35 KB` `CF_RT_GROUP_HTTP` binary (zero `libpython`):
+
+| Endpoint | CPython+FastAPI RPS | Hybrid+FastAPI RPS | **35 KB Native HTTP RPS** | **Native vs CPython** | **Native p50** | CPython p50 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `/health` | 1,986 | 2,002 | **`8,321`** | **`4.2×`** | **`0.110ms`** | 0.48ms |
+| `/compute/prime/999983` | 2,031 | 1,914 | **`8,213`** | **`4.0×`** | **`0.147ms`** | 0.47ms |
+| `/compute/collatz/837799` | 1,660 | 1,853 | **`7,571`** | **`4.6×`** | **`0.149ms`** | 0.60ms |
+| `/compute/collatz_max/2000` | 83 | 1,126 | **`2,193`** | **`26.4×`** | **`0.427ms`** | 11.90ms |
+| `/compute/prime_count/10000` | 164 | 1,154 | **`2,306`** | **`14.0×`** | **`0.425ms`** | 6.40ms |
+
+- At concurrency `C=8` on `Hybrid+FastAPI`, `/compute/collatz_max/2000` reached **`2,584 RPS` vs `90 RPS`** (**`28.65×`** higher throughput, **`4.93 ms` vs `103.95 ms`** p99 latency).
+- On `--py-jit-all` across all `1,385` functions in `app.py` + `fastapi` + `starlette` + `pydantic` + `httpx` + stdlib, **100%** of `app.py` compute functions compiled to ARM64; default-arg wrapper binding cut `varargs_or_kwargs` skips from `537` → `312`.
 
 ## Performance Matrix vs CPython & Numba
 
@@ -116,5 +141,7 @@ Measured on Apple Silicon (ARM64) against `/opt/homebrew/bin/python3` (`numba 0.
 make CC=clang -j8
 make CC=clang build/cfpkg_selftest && ./build/cfpkg_selftest
 python3 tests/frontends/python/test_python.py
+python3 tests/frontends/python/test_dynamic_core.py
 python3 tests/frontends/micro/test_micro_samples.py
+make CC=clang CF_RT_HTTP=0 cfabric   # optional HTTP disable build check
 ```
