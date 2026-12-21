@@ -55,6 +55,7 @@ typedef struct CfPkgManifest {
     char *version;
     char *language;
     char *kind;
+    int use_cargo; /* explicit package.toolchain = "cargo" */
     char *build_script_path; /* explicit build script path, or NULL */
     int build_disabled;      /* package.build = false */
     char *bin_name; /* first binary target (compat mirror) */

@@ -198,7 +198,7 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
     }
     const CfPkgTomlValue *package = package_entry->value;
     static const char *allowed[] = {"name", "version", "language", "kind",
-                                    "build", NULL};
+                                    "build", "toolchain", NULL};
     for (size_t i = 0; i < package->as.table.count; i++) {
         CfPkgTomlEntry *entry = &package->as.table.entries[i];
         int ok = 0;
@@ -253,6 +253,20 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
              "unsupported language '%s' (expected rust, python, vala or v)",
              manifest->language);
         return 0;
+    }
+    CfPkgTomlEntry *tool = find_entry(package, "toolchain");
+    if (tool) {
+        char *name = take_string(ctx, tool->value, "package.toolchain");
+        if (!name) return 0;
+        manifest->use_cargo = !strcmp(name, "cargo");
+        int valid = !strcmp(name, "cfabric") ||
+                    (manifest->use_cargo && !strcmp(manifest->language, "rust"));
+        free(name);
+        if (!valid) {
+            fail(ctx, tool->line, tool->column,
+                 "package.toolchain must be 'cfabric' or, for Rust, 'cargo'");
+            return 0;
+        }
     }
     CfPkgTomlEntry *kind_entry = find_entry(package, "kind");
     if (kind_entry) {

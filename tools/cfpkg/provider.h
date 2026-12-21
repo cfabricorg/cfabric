@@ -67,11 +67,12 @@ typedef struct CfPkgProvider {
     const char *build_script_name; /* auto-detected build script: "build.rs" or NULL */
     const char *bin_template;      /* scaffold binary template source */
     const char *lib_template;      /* scaffold library template source */
+    int native_lib_object;        /* supports -c for native library roots */
     /* Validate language-specific manifest constraints. Returns 0 on success,
      * -1 with a message in error on failure. */
     int (*validate)(const struct CfPkgManifest *manifest, int test_mode,
                     char *error, size_t error_size);
-    /* Build an executable at output_path (relative to the package root), or
+    /* Build an executable or library object at output_path (relative to the package root), or
      * typecheck when check_only is set. Returns 0 on success; returns the
      * compiler's exit status on failure, or 1 with error set for tool errors. */
     int (*build)(const CfPkgBuildRequest *request, char *error,

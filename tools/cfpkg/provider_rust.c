@@ -50,10 +50,9 @@ static void text_append(TextBuf *buf, const char *fmt, ...) {
 
 static int rust_validate(const CfPkgManifest *manifest, int test_mode,
                          char *error, size_t error_size) {
-    if (!test_mode && manifest->bin_count == 0) {
+    if (!test_mode && !manifest->has_lib && manifest->bin_count == 0) {
         if (error && error_size)
-            snprintf(error, error_size,
-                     "cannot build a library package as the root yet (use it as a path dependency)");
+            snprintf(error, error_size, "no Rust targets to build");
         return -1;
     }
     return 0;
@@ -102,12 +101,6 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
     const CfPkgTarget *target = request->target;
     const char *backend = target && target->backend ? target->backend : "native";
     int test_mode = request->test_mode;
-    if (!test_mode && !request->check_only && manifest->bin_count == 0) {
-        if (error && error_size)
-            snprintf(error, error_size,
-                     "cannot build a library package as the root yet (use it as a path dependency)");
-        return 1;
-    }
 
     const char *base = request->target_dir ? request->target_dir : "target";
     /* Fixed buffers: the target directory is user input, so it must not decide
@@ -184,7 +177,9 @@ static int rust_build(const CfPkgBuildRequest *request, char *error,
     if (request->check_only) {
         argv[argc++] = (char *)"--emit-only";
     } else if (!request->test_mode) {
-        if (!strcmp(backend, "wasm")) argv[argc++] = (char *)"--wasm";
+        if (request->build_kind && !strcmp(request->build_kind, "lib"))
+            argv[argc++] = (char *)"-c";
+        else if (!strcmp(backend, "wasm")) argv[argc++] = (char *)"--wasm";
         else if (!strcmp(backend, "verilog")) argv[argc++] = (char *)"--verilog";
     }
     if (!request->check_only) {
@@ -272,6 +267,7 @@ const CfPkgProvider cfpkg_provider_rust = {
         "fn it_works() {\n"
         "    assert_eq!(add(2, 2), 4);\n"
         "}\n",
+    .native_lib_object = 1,
     .validate = rust_validate,
     .build = rust_build,
 };

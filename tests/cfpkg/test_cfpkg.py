@@ -233,8 +233,16 @@ def test_scaffold_variants():
         res = run(["check"], cwd=libpkg)
         assert res.returncode == 0, res.stderr
         res = run(["build"], cwd=libpkg)
-        assert res.returncode != 0
-        assert "cannot build a library package as the root" in res.stderr
+        assert res.returncode == 0, res.stderr
+        obj = libpkg / "target" / "host" / "dev" / "lib" / "liblibpkg.o"
+        assert obj.stat().st_size > 0
+        res = run(["build", "--lib"], cwd=libpkg)
+        assert res.returncode == 0 and "Fresh libpkg" in res.stderr, res.stderr
+        obj.unlink()
+        res = run(["build"], cwd=libpkg)
+        assert res.returncode == 0 and obj.is_file(), res.stderr
+        res = run(["run"], cwd=libpkg)
+        assert res.returncode != 0 and "cannot run a library" in res.stderr
 
         res = run(["new", "--bin", "binpkg"], cwd=tmp)
         assert res.returncode == 0, res.stderr
@@ -465,6 +473,33 @@ def write_app(root, name, source, deps=""):
     (root / "src" / "main.rs").write_text(source)
 
 
+def test_cargo_toolchain():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        write_lib(tmp, "my-lib", "pub fn answer() -> i32 { 42 }", 'toolchain = "cargo"\n')
+        res = run(["build"], cwd=tmp)
+        assert res.returncode != 0 and "local Cargo.toml" in res.stderr
+        (tmp / "Cargo.toml").write_text('[package]\nname = "my-lib"\nversion = "0.1.0"\n')
+        # Check forwarding without requiring a Rust installation in the test suite.
+        cargo = tmp / "cargo"
+        cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit "${EXIT_STATUS:-0}"\n')
+        cargo.chmod(0o755)
+        env = dict(os.environ, PATH=str(tmp) + os.pathsep + os.environ["PATH"])
+        common = ["--manifest-path", "Cargo.toml", "--package", "my-lib",
+                  "--target-dir", str(tmp.resolve() / "target")]
+        for cmd in ("build", "check", "test"):
+            res = run([cmd, "--release", "--lib", "--features", "a,b"], cwd=tmp / "src", env=env)
+            assert res.returncode == 0, res.stderr
+            assert res.stdout.splitlines() == [cmd, *common, "--release", "--lib", "--features", "a,b"]
+        res = run(["test"], cwd=tmp, env=dict(env, EXIT_STATUS="17"))
+        assert res.returncode == 17 and res.stdout.splitlines() == ["test", *common]
+        res = run(["build", "--cfabric", str(CFABRIC)], cwd=tmp, env=env)
+        assert res.returncode == 0 and (tmp / "target/host/dev/lib/libmy-lib.o").is_file()
+        write_lib(tmp, "my-lib", "", 'toolchain = "unknown"\n')
+        res = run(["build"], cwd=tmp, env=env)
+        assert res.returncode != 0 and "package.toolchain" in res.stderr
+
+
 def test_path_dependencies_and_crate_namespaces():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -515,10 +550,13 @@ fn main() -> i32 {
         assert "dep util base" in graph_text
         assert "dep app util" in graph_text
 
-        # Library packages cannot be built as the root entry.
+        # Build both a leaf library and one with a transitive crate graph.
         res = run(["build"], cwd=base)
-        assert res.returncode != 0
-        assert "cannot build a library package as the root" in res.stderr
+        assert res.returncode == 0, res.stderr
+        assert (base / "target/host/dev/lib/libbase.o").is_file()
+        res = run(["build", "--release"], cwd=util)
+        assert res.returncode == 0, res.stderr
+        assert (util / "target/host/release/lib/libutil.o").is_file()
 
         # Cross-crate privacy.
         write_app(
@@ -901,7 +939,10 @@ def test_workspaces():
         assert not (tmp / "target" / "host" / "dev" / "bin" / "ignored").exists()
         assert "Compiling app1 v0.1.0 (dev)" in res.stderr
         assert "Compiling app2 v0.1.0 (dev)" in res.stderr
-        assert "Checking shared v0.1.0 (dev)" in res.stderr
+        assert "Compiling shared v0.1.0 (dev)" in res.stderr
+        assert (tmp / "target/host/dev/lib/libshared.o").is_file()
+        res = run(["build", "-p", "shared", "--lib"], cwd=tmp)
+        assert res.returncode == 0 and "Fresh shared" in res.stderr, res.stderr
 
         lock = (tmp / "cfpkg.lock").read_text()
         for name in ('"app1"', '"app2"', '"shared"'):
@@ -1123,8 +1164,8 @@ def test_mixed_library_and_binary_package():
         assert res.returncode == 0, res.stderr
         assert "tool_test ... ok" in res.stdout
         res = run(["build", "--lib"], cwd=demo)
-        assert res.returncode != 0
-        assert "cannot build a library package as the root" in res.stderr
+        assert res.returncode == 0, res.stderr
+        assert (demo / "target/host/dev/lib/libcalc.o").is_file()
         res = run(["run", "--lib"], cwd=demo)
         assert res.returncode != 0
         assert "cannot run a library target" in res.stderr
@@ -3043,7 +3084,7 @@ def test_examples_cfpkg_demo():
 
         res = run(["build", "--workspace"], cwd=demo)
         assert res.returncode == 0, res.stderr
-        assert "Checking checksum v0.1.0 (dev)" in res.stderr
+        assert "Compiling checksum v0.1.0 (dev)" in res.stderr
 
         res = run(["tree", "--workspace"], cwd=demo)
         assert res.returncode == 0, res.stderr
@@ -3220,6 +3261,7 @@ def main():
         test_scaffold_variants,
         test_build_from_subdirectory,
         test_build_failures,
+        test_cargo_toolchain,
         test_path_dependencies_and_crate_namespaces,
         test_check_features,
         test_test_harness,

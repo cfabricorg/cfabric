@@ -120,7 +120,7 @@ Key rules:
 | :--- | :--- |
 | `cfpkg new [options] <path>` | Create a binary/library package or workspace |
 | `cfpkg init [options] [path]` | Initialize a package/workspace in an existing directory |
-| `cfpkg build [options]` | Build package binaries (library-only members are checked) |
+| `cfpkg build [options]` | Build binaries or a standalone library |
 | `cfpkg run [options] [-- args...]` | Build and run a binary |
 | `cfpkg check [options]` | Type-check targets without emitting artifacts |
 | `cfpkg test [options]` | Run `#[test]` functions across targets |
@@ -145,6 +145,30 @@ Common build options:
 - `--workspace` — select all workspace members
 - `--features <list>` / `--no-default-features` / `--all-features`
 - `--cfabric <path>`
+
+### Standalone libraries
+
+Run `cfpkg build` inside a library package, or `cfpkg build -p mylib` from
+its workspace. For packages with both binaries and a library, use
+`cfpkg build --lib` to select the library. Native Rust builds emit a
+relocatable object at `target/host/dev/lib/lib<name>.o` by default.
+Other backends check the library without emitting an object.
+`cfpkg test --lib` compiles and runs the library's unit tests separately.
+`cfpkg run` requires a binary.
+
+### Rust packages requiring the standard library
+
+CFabric is the default compiler. For a Rust package with a matching
+`Cargo.toml`, set `toolchain = "cargo"` under `[package]` in `cfabric.toml`
+to use Cargo on the host for `build`, `check`, `test`, and `run`. This requires
+`cargo` on PATH. Pass `--cfabric <path>` to explicitly use CFabric instead.
+
+cfpkg selects the package by name and sets its target directory. Cargo uses
+the local Cargo manifest, its own dependency graph, build scripts, profiles
+and lockfile. A plain `cfpkg test` includes Cargo integration tests and
+doctests. Use `--lib` to restrict the run to library unit tests.
+This setting applies to the selected root, not to dependencies compiled as
+part of a CFabric graph. It does not support `cfpkg install` or cross targets.
 
 ### Dependency features
 
@@ -183,7 +207,7 @@ default-members = ["crates/app"]
 - `default-members` limits the packages selected by root workspace commands
   unless `--workspace` or `-p` is passed.
 - Selecting a member with `-p` works from the workspace root or member dirs.
-- `cfpkg build` builds binary members and checks library-only members.
+- `cfpkg build` builds binaries and standalone libraries in the shared target directory.
 - `cfpkg run` requires a single binary or an explicit `-p`/`--bin`.
 
 ## Lockfile and cache
@@ -323,8 +347,8 @@ unrepresentable dependency entries where possible.
   invocation, so same-named cfg values can be visible across crates in one
   graph. Dependency features are propagated in graph resolution and passed as
   cfabric `--cfg` flags.
-- Library targets have no standalone artifact; they are type-checked/tested and
-  consumed by dependent binaries.
+- Native Rust library objects contain machine code without Rust crate metadata.
+  Path dependencies are still compiled from source as part of the crate graph.
 - Build scripts do not support linker directives.
 - The Rust frontend supports `env!("NAME")` but not `option_env!`.
 - `env!` values from all build scripts share the single compilation
@@ -363,6 +387,6 @@ Possible next steps, roughly in priority order:
 - [ ] **Per-crate cfg/config scoping:** avoid leaking feature/build-script cfg
   values across crates in whole-graph single-TU builds where Cargo semantics
   differ.
-- [ ] **Standalone library artifacts:** emit consumer-ready library outputs
+- [ ] **Standalone library artifacts:** emit reusable Rust crate metadata
   if/when cfabric gains a stable Rust library artifact format.
 

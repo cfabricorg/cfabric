@@ -52,6 +52,7 @@ static const char *const build_help =
     "  -r, --release      Shorthand for --profile release\n"
     "  --target <name>    Build target (default: host)\n"
     "  --bin <name>       Build only the named binary target\n"
+    "  --lib              Build only the library target\n"
     "  --workspace        Build all workspace members\n"
     "  --cfabric <path>   Path to the cfabric executable\n"
     "  -h, --help         Show this help\n";
@@ -3785,6 +3786,13 @@ static int do_build(const CfPkgManifest *manifest,
                manifest->language);
         return 1;
     }
+    const char *backend = target->backend ? target->backend : "native";
+    int library_object = spec->is_lib && !test_mode && !check_only;
+    if (library_object && (!provider->native_lib_object || strcmp(backend, "native"))) {
+        /* Backends without a library artifact can still validate the graph. */
+        library_object = 0;
+        check_only = 1;
+    }
     FeatureSet effective_features = *features;
     for (size_t n = 0; n < graph->node_count; n++) {
         const CfPkgPackageNode *node = &graph->nodes[n];
@@ -3813,7 +3821,6 @@ static int do_build(const CfPkgManifest *manifest,
         errorf("source file '%s' not found", source_rel ? source_rel : "(none)");
         return 1;
     }
-    const char *backend = target->backend ? target->backend : "native";
     char *target_dir = join_path(target_base, "target");
     if (!target_dir) {
         errorf("out of memory");
@@ -3850,7 +3857,8 @@ static int do_build(const CfPkgManifest *manifest,
     else
         snprintf(target_key, sizeof(target_key), "%s", spec->name);
     const char *base_name = target_key;
-    const char *subdir = !strcmp(backend, "verilog") ? "rtl" : "bin";
+    const char *subdir = library_object ? "lib" :
+                         !strcmp(backend, "verilog") ? "rtl" : "bin";
     size_t out_dir_len = strlen(target_dir) + strlen(target->name) +
                          strlen(profile->name) + strlen(subdir) + 16;
     char *out_dir = (char *)malloc(out_dir_len);
@@ -3877,6 +3885,8 @@ static int do_build(const CfPkgManifest *manifest,
         }
         if (test_mode)
             snprintf(artifact, name_len, "%s/%s-test", out_dir, base_name);
+        else if (library_object)
+            snprintf(artifact, name_len, "%s/lib%s.o", out_dir, spec->name);
         else if (!strcmp(backend, "wasm"))
             snprintf(artifact, name_len, "%s/%s.wasm", out_dir, base_name);
         else if (!strcmp(backend, "verilog"))
@@ -4028,11 +4038,7 @@ static int ensure_target_graph(LoadedPackage *pkg, const BuildSpec *spec,
                                &features->activation, 0);
 }
 
-static int prepare_build(const BuildOptions *opts, const char *argv0,
-                         LoadedPackage *pkg, CfPkgProfile *profile,
-                         const CfPkgTarget **target_out, FeatureSet *features,
-                         char **cfabric_path, int include_dev) {
-    (void)include_dev;
+static int load_build_package(LoadedPackage *pkg) {
     if (load_package(pkg) != 0) return 1;
     char error[512];
     if (build_lock_graph(pkg, 1) != 0) {
@@ -4045,6 +4051,14 @@ static int prepare_build(const BuildOptions *opts, const char *argv0,
         return 1;
     }
     reset_package_graph(pkg);
+    return 0;
+}
+
+static int prepare_build(const BuildOptions *opts, const char *argv0,
+                         LoadedPackage *pkg, CfPkgProfile *profile,
+                         const CfPkgTarget **target_out, FeatureSet *features,
+                         char **cfabric_path) {
+    char error[512];
     const char *profile_name =
         opts->profile ? opts->profile : (opts->release ? "release" : "dev");
     if (resolve_profile(pkg->manifest, profile_name, profile, error,
@@ -4082,14 +4096,14 @@ static int prepare_build(const BuildOptions *opts, const char *argv0,
 /* build / run / check / test / clean                                  */
 /* ------------------------------------------------------------------ */
 
-static int single_build(const BuildOptions *opts, const char *argv0) {
-    LoadedPackage pkg;
+static int single_build(const BuildOptions *opts, const char *argv0,
+                        LoadedPackage pkg) {
     CfPkgProfile profile;
     const CfPkgTarget *target = NULL;
     FeatureSet features;
     char *cfabric_path = NULL;
     int status = prepare_build(opts, argv0, &pkg, &profile, &target,
-                               &features, &cfabric_path, 0);
+                               &features, &cfabric_path);
     if (status != 0) return status;
     const CfPkgBinary *selected_bin = NULL;
     int selected_lib = 0;
@@ -4099,11 +4113,10 @@ static int single_build(const BuildOptions *opts, const char *argv0) {
                                  sizeof(selection_error)) != 0) {
         errorf("%s", selection_error);
         status = 1;
-    } else if (selected_lib) {
-        errorf("cannot build a library package as the root yet (use it as a path dependency)");
-        status = 1;
-    } else if (selected_bin) {
-        BuildSpec spec = {0, selected_bin->name, selected_bin->path};
+    } else if (selected_bin || selected_lib || !pkg.manifest->bin_count) {
+        BuildSpec spec = selected_bin
+            ? (BuildSpec){0, selected_bin->name, selected_bin->path}
+            : (BuildSpec){1, pkg.manifest->lib_name, pkg.manifest->lib_path};
         if (ensure_target_graph(&pkg, &spec, 0, &features) != 0) {
             status = 1;
         } else {
@@ -4111,9 +4124,6 @@ static int single_build(const BuildOptions *opts, const char *argv0) {
                               pkg.target_base, target, &features, &spec,
                               cfabric_path, 0, 0, NULL);
         }
-    } else if (pkg.manifest->bin_count == 0) {
-        errorf("cannot build a library package as the root yet (use it as a path dependency)");
-        status = 1;
     } else {
         status = 0;
         for (size_t i = 0; i < pkg.manifest->bin_count; i++) {
@@ -4217,14 +4227,13 @@ static char *write_wasm_runner(const char *target_base, char *error,
 }
 
 static int single_run(int argc, char **argv, const BuildOptions *opts,
-                      const char *argv0) {
-    LoadedPackage pkg;
+                      const char *argv0, LoadedPackage pkg) {
     CfPkgProfile profile;
     const CfPkgTarget *target = NULL;
     FeatureSet features;
     char *cfabric_path = NULL;
     int status = prepare_build(opts, argv0, &pkg, &profile, &target,
-                               &features, &cfabric_path, 0);
+                               &features, &cfabric_path);
     if (status != 0) return status;
     const CfPkgBinary *selected_bin = NULL;
     int selected_lib = 0;
@@ -4237,7 +4246,7 @@ static int single_run(int argc, char **argv, const BuildOptions *opts,
         free_loaded(&pkg);
         return 1;
     }
-    if (selected_lib) {
+    if (selected_lib || !pkg.manifest->bin_count) {
         errorf("cannot run a library target");
         free(cfabric_path);
         free_loaded(&pkg);
@@ -4245,12 +4254,6 @@ static int single_run(int argc, char **argv, const BuildOptions *opts,
     }
     const CfPkgBinary *chosen_bin = selected_bin;
     if (!chosen_bin) {
-        if (pkg.manifest->bin_count == 0) {
-            errorf("cannot build a library package as the root yet (use it as a path dependency)");
-            free(cfabric_path);
-            free_loaded(&pkg);
-            return 1;
-        }
         if (pkg.manifest->bin_count > 1) {
             errorf("package '%s' has multiple binary targets; use --bin <name>",
                    pkg.manifest->name);
@@ -4405,14 +4408,14 @@ static int single_run(int argc, char **argv, const BuildOptions *opts,
     return status;
 }
 
-static int single_check(const BuildOptions *opts, const char *argv0) {
-    LoadedPackage pkg;
+static int single_check(const BuildOptions *opts, const char *argv0,
+                        LoadedPackage pkg) {
     CfPkgProfile profile;
     const CfPkgTarget *target = NULL;
     FeatureSet features;
     char *cfabric_path = NULL;
     int status = prepare_build(opts, argv0, &pkg, &profile, &target,
-                               &features, &cfabric_path, 0);
+                               &features, &cfabric_path);
     if (status != 0) return status;
     const CfPkgBinary *selected_bin = NULL;
     int selected_lib = 0;
@@ -4546,14 +4549,14 @@ static int run_test_artifact(char *artifact, size_t *passed_total,
     return 0;
 }
 
-static int single_test(const BuildOptions *opts, const char *argv0) {
-    LoadedPackage pkg;
+static int single_test(const BuildOptions *opts, const char *argv0,
+                        LoadedPackage pkg) {
     CfPkgProfile profile;
     const CfPkgTarget *target = NULL;
     FeatureSet features;
     char *cfabric_path = NULL;
     int status = prepare_build(opts, argv0, &pkg, &profile, &target,
-                               &features, &cfabric_path, 1);
+                               &features, &cfabric_path);
     if (status != 0) return status;
     const char *backend = target->backend ? target->backend : "native";
     if (strcmp(backend, "native") != 0) {
@@ -4650,6 +4653,84 @@ typedef enum {
     CMD_TEST
 } CmdKind;
 
+/* Cargo owns target discovery, dependency resolution and caching for
+ * opted-in packages. Never retry a failed CFabric compilation with Cargo. */
+static int cargo_command(const LoadedPackage *pkg, CmdKind kind,
+                         const BuildOptions *opts, int argc, char **argv) {
+    if (!cfpkg_is_regular_file("Cargo.toml")) {
+        errorf("package.toolchain = 'cargo' requires a local Cargo.toml");
+        return 1;
+    }
+    if (strcmp(opts->target, "host")) {
+        errorf("the Cargo toolchain only supports --target host");
+        return 2;
+    }
+    if (kind == CMD_RUN && (opts->lib_requested || !pkg->manifest->bin_count)) {
+        errorf("cannot run a library target");
+        return 1;
+    }
+    char *dir = join_path(pkg->target_base, "target");
+    size_t capacity = 20 + 2 * opts->feature_arg_count +
+                      (size_t)(argc - opts->arg_start);
+    char **args = calloc(capacity, sizeof(*args));
+    if (!dir || !args) {
+        free(dir);
+        free(args);
+        errorf("out of memory");
+        return 1;
+    }
+    size_t n = 0;
+    args[n++] = "cargo";
+    args[n++] = kind == CMD_BUILD ? "build" : kind == CMD_CHECK ? "check" :
+                kind == CMD_RUN ? "run" : "test";
+    args[n++] = "--manifest-path";
+    args[n++] = "Cargo.toml";
+    args[n++] = "--package";
+    args[n++] = pkg->manifest->name;
+    args[n++] = "--target-dir";
+    args[n++] = dir;
+    if (opts->release) args[n++] = "--release";
+    if (opts->profile) {
+        args[n++] = "--profile";
+        args[n++] = (char *)opts->profile;
+    }
+    if (opts->lib_requested) args[n++] = "--lib";
+    if (opts->bin) {
+        args[n++] = "--bin";
+        args[n++] = (char *)opts->bin;
+    }
+    if (opts->all_features) args[n++] = "--all-features";
+    if (opts->no_default_features) args[n++] = "--no-default-features";
+    for (size_t i = 0; i < opts->feature_arg_count; i++) {
+        args[n++] = "--features";
+        args[n++] = (char *)opts->feature_args[i];
+    }
+    if (opts->arg_start < argc) {
+        args[n++] = "--";
+        for (int i = opts->arg_start; i < argc; i++) args[n++] = argv[i];
+    }
+    fprintf(stderr, "   Using Cargo for %s\n", pkg->manifest->name);
+    int status = cfpkg_run_process(args);
+    free(args);
+    free(dir);
+    return status < 0 ? 1 : status;
+}
+
+static int dispatch_single(CmdKind kind, int argc, char **argv,
+                           const BuildOptions *opts, const char *argv0) {
+    LoadedPackage pkg;
+    if (load_build_package(&pkg) != 0) return 1;
+    if (pkg.manifest->use_cargo && !opts->cfabric) {
+        int status = cargo_command(&pkg, kind, opts, argc, argv);
+        free_loaded(&pkg);
+        return status;
+    }
+    if (kind == CMD_BUILD) return single_build(opts, argv0, pkg);
+    if (kind == CMD_RUN) return single_run(argc, argv, opts, argv0, pkg);
+    if (kind == CMD_CHECK) return single_check(opts, argv0, pkg);
+    return single_test(opts, argv0, pkg);
+}
+
 static int run_single_at(const char *dir, CmdKind kind, int argc, char **argv,
                          const BuildOptions *opts, const char *argv0) {
     char cwd[4096];
@@ -4661,11 +4742,7 @@ static int run_single_at(const char *dir, CmdKind kind, int argc, char **argv,
         errorf("cannot enter package directory '%s': %s", dir, strerror(errno));
         return 1;
     }
-    int status;
-    if (kind == CMD_BUILD) status = single_build(opts, argv0);
-    else if (kind == CMD_RUN) status = single_run(argc, argv, opts, argv0);
-    else if (kind == CMD_CHECK) status = single_check(opts, argv0);
-    else status = single_test(opts, argv0);
+    int status = dispatch_single(kind, argc, argv, opts, argv0);
     if (restore_cwd(cwd, NULL, 0) != 0) {
         errorf("cannot restore working directory '%s': %s", cwd, strerror(errno));
         if (status == 0) status = 1;
@@ -4944,10 +5021,7 @@ static int dispatch_workspace_command(CmdKind kind, int argc, char **argv,
                     cfpkg_manifest_free(member);
                     continue;
                 }
-                CmdKind effective = kind;
-                if (kind == CMD_BUILD && member->bin_count == 0)
-                    effective = CMD_CHECK;
-                int rc = run_single_at(dirs[i], effective, argc, argv, opts,
+                int rc = run_single_at(dirs[i], kind, argc, argv, opts,
                                        argv0);
                 if (rc != 0) any_failed = 1;
                 cfpkg_manifest_free(member);
@@ -4977,10 +5051,7 @@ static int dispatch_command(CmdKind kind, int argc, char **argv,
     int status = dispatch_workspace_command(kind, argc, argv, opts, argv0,
                                             &handled);
     if (handled) return status;
-    if (kind == CMD_BUILD) return single_build(opts, argv0);
-    if (kind == CMD_RUN) return single_run(argc, argv, opts, argv0);
-    if (kind == CMD_CHECK) return single_check(opts, argv0);
-    return single_test(opts, argv0);
+    return dispatch_single(kind, argc, argv, opts, argv0);
 }
 
 int cfpkg_cmd_build(int argc, char **argv, const char *argv0) {
@@ -7447,8 +7518,15 @@ int cfpkg_cmd_install(int argc, char **argv, const char *argv0) {
     const CfPkgTarget *target = NULL;
     FeatureSet features;
     char *cfabric_path = NULL;
-    int status = prepare_build(&opts, argv0, &pkg, &profile, &target,
-                               &features, &cfabric_path, 0);
+    int status = load_build_package(&pkg);
+    if (!status && pkg.manifest->use_cargo && !opts.cfabric) {
+        errorf("cfpkg install does not support the Cargo toolchain");
+        free_loaded(&pkg);
+        status = 1;
+    }
+    if (!status)
+        status = prepare_build(&opts, argv0, &pkg, &profile, &target,
+                               &features, &cfabric_path);
     if (status != 0) {
         free(root_abs);
         return status;
