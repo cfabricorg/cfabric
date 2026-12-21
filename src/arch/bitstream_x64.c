@@ -598,6 +598,19 @@ static void x_floor_sse2(int xd, int xn, bool is_f32) {
 }
 
 /* pmulld / pminsd / pmaxsd, one lane at a time through the stack. */
+static void x_i32x4_lanes_sse2(uint8_t op, int xd, int xm);
+
+/* xmm0 = xmm0 op xmm1 for a horizontal reduction: sum, or OP_VMIN/OP_VMAX. */
+static void x_i32x4_reduce_step(int32_t op) {
+    if (op != OP_VMIN && op != OP_VMAX) {
+        eb(0x66); eb(0x0F); eb(0xFE); modrm_rr(0, 1); /* paddd */
+    } else if (!X64_HAS(SSE41)) {
+        x_i32x4_lanes_sse2((uint8_t)op, 0, 1);
+    } else {
+        eb(0x66); eb(0x0F); eb(0x38); eb(op == OP_VMIN ? 0x39 : 0x3D); modrm_rr(0, 1); /* pminsd / pmaxsd */
+    }
+}
+
 static void x_i32x4_lanes_sse2(uint8_t op, int xd, int xm) {
     eb(0x48); eb(0x83); eb(0xEC); eb(32);                                  /* sub rsp, 32 */
     eb(0xF3); rex(false, xd, 0, X_RSP); eb(0x0F); eb(0x7F); modrm_mem(xd, X_RSP, -1, 0, 0);   /* movdqu */
@@ -3162,9 +3175,9 @@ static void emit_one_core_x64(IPCore *core) {
                 int rd = dst_xint(n, X_RAX);
                 eb(0x66); rex(false, 1, 0, xn); eb(0x0F); eb(0x70); modrm_rr(1, xn); eb(0xEE); /* pshufd xmm1, xn, 0xEE */
                 x_movsd_rr(0, xn, false);
-                eb(0x66); eb(0x0F); eb(0xFE); modrm_rr(0, 1); /* paddd xmm0, xmm1 */
+                x_i32x4_reduce_step(n->imm);
                 eb(0x66); eb(0x0F); eb(0x70); modrm_rr(1, 0); eb(0x55); /* pshufd xmm1, xmm0, 0x55 */
-                eb(0x66); eb(0x0F); eb(0xFE); modrm_rr(0, 1); /* paddd xmm0, xmm1 */
+                x_i32x4_reduce_step(n->imm);
                 eb(0x66); eb(0x0F); eb(0x7E); modrm_rr(0, X_RAX); /* movd eax, xmm0 */
                 rex(true, rd, 0, X_RAX); eb(0x63); modrm_rr(rd, X_RAX); /* movsxd rd, eax */
                 store_xint(n, rd);

@@ -614,7 +614,8 @@ enum NetOp {
     OP_VMIN,          /* 128-bit lane min (aux=VEC_I32x4/VEC_F32x4/VEC_F64x2) */
     OP_VMAX,          /* 128-bit lane max (aux=VEC_I32x4/VEC_F32x4/VEC_F64x2) */
     OP_VCMPEQZ,       /* 128-bit lane compare against zero -> all-ones mask (aux=VEC_*) */
-    OP_VHSUM,         /* horizontal sum of 128-bit in0 (aux=VEC_*) -> scalar */
+    OP_VHSUM,         /* horizontal sum of 128-bit in0 (aux=VEC_*) -> scalar;
+                       * imm = OP_VMIN/OP_VMAX reduces VEC_I32x4 with that instead */
     OP_VPADAL,        /* in0 = accumulator, in1 = u8x16 source: acc += pairwise-widen(src)
                        * into u32x4 lanes (aux = VEC_I8x16) or u64x2 lanes (aux = VEC_I64x2) */
     OP_VPACK2,        /* pack two f64 scalars (in0, in1) into VEC_F64x2 */

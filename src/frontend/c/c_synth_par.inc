@@ -2226,6 +2226,177 @@ static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t bod
     return true;
 }
 
+/* A token range, for matching expressions with macro-style parentheses. */
+typedef struct { uint32_t s, e; } TokRange;
+
+/* Drop parentheses that enclose the whole range. */
+static TokRange tok_strip_parens(TokRange r) {
+    while (r.e > r.s + 1u && g_cf.tokens[r.s].kind == TOK_LPAREN) {
+        uint32_t depth = 0, p = r.s;
+        for (; p < r.e; p++) {
+            uint16_t k = g_cf.tokens[p].kind;
+            if (k == TOK_LPAREN) depth++;
+            else if (k == TOK_RPAREN && --depth == 0) break;
+        }
+        if (p != r.e - 1u) break;
+        r.s++;
+        r.e--;
+    }
+    return r;
+}
+
+/* Position of the only `kind` token outside parentheses, or r.e. */
+static uint32_t tok_find_top(TokRange r, uint16_t kind) {
+    uint32_t found = r.e, depth = 0;
+    for (uint32_t p = r.s; p < r.e; p++) {
+        uint16_t k = g_cf.tokens[p].kind;
+        if (k == TOK_LPAREN) depth++;
+        else if (k == TOK_RPAREN) { if (depth) depth--; }
+        else if (k == kind && !depth) {
+            if (found != r.e) return r.e;
+            found = p;
+        }
+    }
+    return found;
+}
+
+/* 1 when the range is arr[iv], 0 when it is `acc`, -1 for anything else. */
+static int tok_minmax_side(TokRange r, CfStr iv_name, CfStr acc, CfStr *arr) {
+    CfStr name;
+    r = tok_strip_parens(r);
+    if (r.e == r.s + 1u) return tok_is_ident_eq(&g_cf.tokens[r.s], acc) ? 0 : -1;
+    if (r.e != r.s + 4u || !tok_is_arr_iv(r.s, iv_name, &name)) return -1;
+    if (arr->len && !cf_str_eq(*arr, name)) return -1;
+    *arr = name;
+    return 1;
+}
+
+/* Match `acc = max(acc, arr[iv])` or min, spelled as
+ *     if (arr[iv] > acc) acc = arr[iv];     acc = arr[iv] > acc ? arr[iv] : acc;
+ * in either operand order.  The four comparisons differ only in which of two
+ * equal integers they keep. */
+static bool tok_match_minmax_reduce(TokRange r, CfStr iv_name, CfStr *acc, CfStr *arr, bool *is_max) {
+    const Token *t = g_cf.tokens;
+    TokRange cond, yes, no = {0, 0};
+    if (r.e < r.s + 14u) return false;
+    if (t[r.s].kind == TOK_KW_IF) {
+        uint32_t p = r.s + 1u, depth = 0;
+        for (; p < r.e; p++) {
+            if (t[p].kind == TOK_LPAREN) depth++;
+            else if (t[p].kind == TOK_RPAREN && --depth == 0) break;
+        }
+        if (p >= r.e) return false;
+        cond = (TokRange){ r.s + 1u, p + 1u };
+        yes  = (TokRange){ p + 1u, r.e };
+        if (yes.e > yes.s && t[yes.s].kind == TOK_LBRACE && t[yes.e - 1u].kind == TOK_RBRACE) { yes.s++; yes.e--; }
+        if (yes.e < yes.s + 7u || t[yes.s + 1u].kind != TOK_ASSIGN) return false;
+        *acc = tok_name(&t[yes.s]);
+    } else {
+        if (t[r.s].kind != TOK_IDENT || t[r.s + 1u].kind != TOK_ASSIGN) return false;
+        *acc = tok_name(&t[r.s]);
+        cond = yes = r;
+    }
+    if (t[yes.s].kind != TOK_IDENT || t[yes.e - 1u].kind != TOK_SEMI) return false;
+    yes.s += 2u;
+    yes.e--;
+    if (t[r.s].kind != TOK_KW_IF) {
+        TokRange value = tok_strip_parens(yes);
+        uint32_t q = tok_find_top(value, TOK_QUEST), c = tok_find_top(value, TOK_COLON);
+        if (q == value.e || c == value.e || c < q) return false;
+        cond = (TokRange){ value.s, q };
+        yes  = (TokRange){ q + 1u, c };
+        no   = (TokRange){ c + 1u, value.e };
+    }
+    cond = tok_strip_parens(cond);
+    static const uint16_t kinds[4] = { TOK_GT, TOK_GE, TOK_LT, TOK_LE };
+    uint32_t at = cond.e;
+    bool greater = false;
+    for (int k = 0; k < 4 && at == cond.e; k++) {
+        at = tok_find_top(cond, kinds[k]);
+        greater = k < 2;
+    }
+    if (at == cond.e) return false;
+    int left  = tok_minmax_side((TokRange){ cond.s, at }, iv_name, *acc, arr);
+    int right = tok_minmax_side((TokRange){ at + 1u, cond.e }, iv_name, *acc, arr);
+    int taken = tok_minmax_side(yes, iv_name, *acc, arr);
+    if (left < 0 || right < 0 || taken < 0 || left == right) return false;
+    if (no.e) {
+        int other = tok_minmax_side(no, iv_name, *acc, arr);
+        if (other < 0 || other == taken) return false;
+    } else if (taken != 1) {
+        return false;
+    }
+    *is_max = greater == (taken == left);
+    return true;
+}
+
+/* --- 32B/iter int32 minimum/maximum reduction ------------------------------
+ * Floats stay scalar: `a > m` drops NaNs where a vector maximum keeps them. */
+static bool try_synth_simd_minmax_reduce_for(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
+                                             CfStr iv_name, LocalVar *iv_loc,
+                                             bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
+    if (getenv("CF_NO_SIMD") || (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)) || cf_target_gpu()) return false;
+    if (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) return false;
+    if (s_cur_core->num_locals + 10 >= MAX_LOCALS) return false;
+
+    CfStr acc_name = {0}, arr_name = {0};
+    bool is_max = false;
+    if (!tok_match_minmax_reduce((TokRange){ in_s, in_e }, iv_name, &acc_name, &arr_name, &is_max)) return false;
+    int ai = cf_synth_find_local(acc_name);
+    if (ai < 0 || s_locals[ai].on_stack || s_locals[ai].type.ptr_depth != 0 || s_locals[ai].type.is_array ||
+        s_locals[ai].type.base != TY_I32 || &s_locals[ai] == iv_loc || &s_locals[ai] == bound_loc) return false;
+    LocalVar *acc = &s_locals[ai];
+    SimdArr arr;
+    if (!resolve_simd_arr(arr_name, iv_loc, bound_loc, &arr) || arr.base_ty != TY_I32) return false;
+
+    uint8_t mop = is_max ? OP_VMAX : OP_VMIN;
+    int p_slot = alloc_temp_int_slot(), e_slot = alloc_temp_int_slot();
+    int v_slot[2] = { alloc_temp_vec_slot(), alloc_temp_vec_slot() };
+    uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
+
+    uint16_t bound = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
+    uint16_t lim = emit_node(OP_SUB, FLAG_PURE, 0, bound, emit_const_int(arr.lanes * 2 - 1), WIRE_NONE, 0);
+    uint16_t iv0 = read_flop(iv_loc->slot);
+    uint16_t enter = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv0, lim, WIRE_NONE, 0);
+    flush_dirty_flops();
+    emit_node(OP_BRZ, 0, 0, enter, WIRE_NONE, WIRE_NONE, (int32_t)lbl_rem_check);
+
+    uint16_t base = emit_simd_arr_base(&arr);
+    uint16_t first = emit_node(OP_ADD, FLAG_PURE, 0, base, emit_simd_scaled_iv(iv0, arr.elem_sh), WIRE_NONE, 0);
+    uint16_t last  = emit_node(OP_ADD, FLAG_PURE, 0, base, emit_simd_scaled_iv(lim, arr.elem_sh), WIRE_NONE, 0);
+    uint16_t splat = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, arr.vec_kind, read_flop(acc->slot), WIRE_NONE, WIRE_NONE, 0);
+    emit_node(OP_FFLOP_WR, 0, 0, first, WIRE_NONE, WIRE_NONE, p_slot);
+    emit_node(OP_FFLOP_WR, 0, 0, last, WIRE_NONE, WIRE_NONE, e_slot);
+    for (int k = 0; k < 2; k++) emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, splat, WIRE_NONE, WIRE_NONE, v_slot[k]);
+
+    emit_block_label(lbl_vec);
+    uint16_t ptr = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p_slot);
+    for (int k = 0; k < 2; k++) {
+        uint16_t best = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, v_slot[k]);
+        uint16_t val  = emit_node(OP_VLOAD, FLAG_PURE | FLAG_FLOAT, arr.vec_kind, ptr, WIRE_NONE, WIRE_NONE, 16 * k);
+        best = emit_node(mop, FLAG_PURE | FLAG_FLOAT, arr.vec_kind, best, val, WIRE_NONE, 0);
+        emit_node(OP_FFLOP_WR, FLAG_FLOAT, 0, best, WIRE_NONE, WIRE_NONE, v_slot[k]);
+    }
+    uint16_t next = emit_node(OP_ADD, FLAG_PURE, 0, ptr, emit_const_int(32), WIRE_NONE, 0);
+    emit_node(OP_FFLOP_WR, 0, 0, next, WIRE_NONE, WIRE_NONE, p_slot);
+    uint16_t stop = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, e_slot);
+    uint16_t more = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, next, stop, WIRE_NONE, 0);
+    emit_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)lbl_vec);
+    flush_and_invalidate_flops();
+
+    uint16_t half[2];
+    for (int k = 0; k < 2; k++)
+        half[k] = emit_node(OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, v_slot[k]);
+    uint16_t both = emit_node(mop, FLAG_PURE | FLAG_FLOAT, arr.vec_kind, half[0], half[1], WIRE_NONE, 0);
+    write_flop(acc->slot, emit_node(OP_VHSUM, FLAG_PURE, arr.vec_kind, both, WIRE_NONE, WIRE_NONE, mop));
+    ptr = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p_slot);
+    uint16_t done = emit_node(OP_SUB, FLAG_PURE, 0, ptr, emit_simd_arr_base(&arr), WIRE_NONE, 0);
+    write_flop(iv_loc->slot, emit_node(OP_LSR_IMM, FLAG_PURE, arr.elem_sh, done, WIRE_NONE, WIRE_NONE, 0));
+    flush_and_invalidate_flops();
+    emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
+    return true;
+}
+
 /* --- V6b: 32B/iter shifted-index max/min relaxation ------------------------
  * Matches the DP/update shape
  *     dst[iv] = max_int(c + src[iv - k], dst[iv]);

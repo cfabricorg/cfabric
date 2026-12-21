@@ -67,6 +67,60 @@ def differential_cases():
         int main(void) { for (long r = 0; r < 4; r++) for (long x = 0; x < 6; x++) for (long y = 0; y < 3; y++) printf("%ld %ld %ld %ld %ld\n", A(r,x,y), B(r,x,y), C(r,x,y), D(r,x,y), E(r,x,y)); return 0; }
     """
 
+    # Integer min/max reductions run on vectors; similar loops must not, and
+    # constant stores are reordered to pair up.
+    out["minmax_reductions"] = r"""
+        #include <stdio.h>
+        #define MAX(a,b) ((a) > (b) ? (a) : (b))
+        #define MIN(a,b) (((a) < (b)) ? (a) : (b))
+        static int f0(const int *a, int s, int n) { int m = a[0]; for (int i = s; i < n; i++) if (a[i] > m) m = a[i]; return m; }
+        static int f1(const int *a, int s, int n) { int m = a[0]; for (int i = s; i < n; i++) { if (m >= a[i]) { m = a[i]; } } return m; }
+        static int f2(const int *a, int s, int n) { int m = a[0]; for (int i = s; i < n; i++) m = MAX(m, a[i]); return m; }
+        static int f3(const int *a, int s, int n) { int m = a[0]; for (int i = s; i < n; i++) m = MIN(a[i], m); return m; }
+        static int f4(const int *a, int s, int n) { int m = a[0]; for (int i = s; i < n; i++) m = a[i] < m ? m : a[i]; return m; }
+        static int f5(const int *a, int s, int n) { int m = a[0]; for (int i = s; i < n; i++) m = (m <= a[i]) ? m : a[i]; return m; }
+        /* look-alikes that are not reductions of this kind */
+        static int g0(const int *a, int s, int n) { int m = a[0]; for (int i = s; i < n; i++) m = a[i] > (m ? a[i] : m); return m; }
+        static int g1(const int *a, int s, int n) { int m = a[0]; for (int i = s; i < n; i++) if (a[i] > m) m = a[0]; return m; }
+        static int g2(const int *a, int s, int n) { int m = a[0]; for (int i = s; i < n; i++) m = a[i] > m ? a[i] : a[i]; return m; }
+        static unsigned g3(const unsigned *a, int s, int n) { unsigned m = a[0]; for (int i = s; i < n; i++) if (a[i] > m) m = a[i]; return m; }
+        static long g4(const int *a, int s, int n) { long m = a[0]; for (int i = s; i < n; i++) if (a[i] > m) m = a[i]; return m; }
+        static double g5(const double *a, int s, int n) { double m = a[0]; for (int i = s; i < n; i++) if (a[i] > m) m = a[i]; return m; }
+        static int g6(const int *a, int s, int n) { int m = a[0], c = 0; for (int i = s; i < n; i++) if (a[i] > m) { m = a[i]; c++; } return m ^ c; }
+        static int g7(const int *a, int s, int n) { int m = a[0], at = 0; for (int i = s; i < n; i++) if (a[i] > m) { m = a[i]; at = i; } return m ^ at; }
+        static int g8(const int *a, int s, int n) { int m = a[0]; for (int i = s; i < n; i++) if (a[i] > m) m = a[i]; else m ^= 1; return m; }
+        static int g[70];
+        static int glob(void) { int m = 5; for (int i = 0; i < 70; i++) m = MIN(m, g[i]); return m; }
+        struct P { double a, b, c, d; long e, f, g; int h, i, j; float x, y, z; };
+        static void __attribute__((noinline)) init(struct P *p, struct P *q) {
+            p->a = 1.0; p->b = 2.5; p->c = -3.0; p->d = 4.75; p->e = 5; p->f = 6; p->g = -7; p->h = 8; p->i = 9; p->j = 10; p->x = 1.5f; p->y = 2.5f; p->z = 3.5f;
+            q->b = 9.0; q->a = 8.0; q->f = 0; q->e = 77; q->e = 78; q->h = 3; q->i = 3; q->j = 0x7fffffff; q->g = 0x123456789abcL;
+        }
+        int main(void) {
+            static int a[64]; static double d[64]; unsigned x = 2463534242u; unsigned long h = 1469598103934665603ul;
+            for (int r = 0; r < 40; r++) {
+                for (int i = 0; i < 64; i++) {
+                    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+                    a[i] = (r & 3) == 0 ? (int)x : (r & 3) == 1 ? (int)(x % 9) - 4 : (r & 3) == 2 ? (int)(x | 0x80000000u) : (x & 1 ? 2147483647 : -2147483647 - 1);
+                    d[i] = (double)a[i] / 3; if ((x & 31) == 0) d[i] = 0.0 / 0.0;
+                }
+                for (int i = 0; i < 70; i++) g[i] = a[i & 63] >> 3;
+                for (int n = 0; n <= 40; n++) for (int s = 0; s < 6; s++) {
+        #define H(v) h = (h ^ (unsigned long)(v)) * 1099511628211ul
+                    H(f0(a, s, n)); H(f1(a, s, n)); H(f2(a, s, n)); H(f3(a, s, n)); H(f4(a, s, n)); H(f5(a, s, n));
+                    H(g0(a, s, n)); H(g1(a, s, n)); H(g2(a, s, n)); H(g3((unsigned *)a, s, n)); H(g4(a, s, n)); H(g6(a, s, n)); H(g7(a, s, n)); H(g8(a, s, n));
+                    double v = g5(d, s, n); H(v == v ? (long)v : 12345);
+                }
+                H(glob());
+                if (r % 10 == 9) printf("%d %lx\n", r, h);
+            }
+            struct P p = {0}, q = {0}; init(&p, &q); init(&q, &q);
+            printf("%g %g %g %g %ld %ld %ld %d %d %d %g %g %g\n", p.a, p.b, p.c, p.d, p.e, p.f, p.g, p.h, p.i, p.j, p.x, p.y, p.z);
+            printf("%g %g %g %g %ld %ld %ld %d %d %d %g %g %g\n", q.a, q.b, q.c, q.d, q.e, q.f, q.g, q.h, q.i, q.j, q.x, q.y, q.z);
+            return 0;
+        }
+    """
+
     # Short string compares and copies become word-sized integer operations:
     # check every length, every differing byte, and strings that end exactly
     # at an unmapped page.

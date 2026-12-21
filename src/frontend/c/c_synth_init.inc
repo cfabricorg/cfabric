@@ -806,7 +806,19 @@ static uint32_t skip_for_body_stmt(uint32_t pos) {
         }
         return 0;
     }
-    if (k == TOK_KW_IF || k == TOK_KW_FOR || k == TOK_KW_WHILE ||
+    if (k == TOK_KW_IF) {
+        /* Same as the braced spelling: the arms are skipped one by one. */
+        uint32_t p = pos + 1u;
+        int depth = 0;
+        for (; g_cf.tokens[p].kind != TOK_EOF; p++) {
+            if (g_cf.tokens[p].kind == TOK_LPAREN) depth++;
+            else if (g_cf.tokens[p].kind == TOK_RPAREN && --depth == 0) break;
+        }
+        if (g_cf.tokens[p].kind == TOK_EOF) return 0;
+        p = skip_for_body_stmt(p + 1u);
+        return p && g_cf.tokens[p].kind == TOK_KW_ELSE ? skip_for_body_stmt(p + 1u) : p;
+    }
+    if (k == TOK_KW_FOR || k == TOK_KW_WHILE ||
         k == TOK_KW_DO || k == TOK_KW_SWITCH || k == TOK_EOF) {
         return 0;
     }
@@ -839,6 +851,13 @@ static bool ident_modified_in_tokens(uint32_t start, uint32_t end, CfStr name) {
     return false;
 }
 
+/* `name :` is a label only where a statement can start, not in `c ? name : x`. */
+static bool tok_is_ternary_arm(uint32_t start, uint32_t p) {
+    if (p == start) return false;
+    uint16_t prev = g_cf.tokens[p - 1].kind;
+    return prev == TOK_QUEST || prev == TOK_PLUS || prev == TOK_MINUS || prev == TOK_STAR || prev == TOK_SLASH;
+}
+
 static void scan_for_body_features(uint32_t start, uint32_t end,
                                    bool *has_nested, bool *has_ctrl, bool *has_cont,
                                    bool *has_branch, bool *has_call, bool *has_decl, bool *has_jump) {
@@ -849,7 +868,7 @@ static void scan_for_body_features(uint32_t start, uint32_t end,
         if (tk == TOK_KW_FOR || tk == TOK_KW_WHILE || tk == TOK_KW_DO || tk == TOK_KW_SWITCH) {
             *has_nested = true;
         } else if (tk == TOK_KW_GOTO || tk == TOK_KW_CASE || tk == TOK_KW_DEFAULT ||
-                   (tk == TOK_IDENT && g_cf.tokens[p + 1].kind == TOK_COLON)) {
+                   (tk == TOK_IDENT && g_cf.tokens[p + 1].kind == TOK_COLON && !tok_is_ternary_arm(start, p))) {
             /* An enclosing switch can jump directly to a label in the loop. */
             *has_jump = true;
         } else if (tk == TOK_KW_BREAK || tk == TOK_KW_RETURN) {

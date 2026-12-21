@@ -916,7 +916,9 @@ static void synth_stmt_value(ExprVal *value) {
                 step_is_const && step_c == 1 && body_len <= 36 &&
                 (bound_is_const || bound_is_var)) {
                 if (try_synth_simd_minmax_for(in_s, in_e, body_pos, iv_name, iv_loc,
-                                              bound_is_const, bound_c, bound_loc)) {
+                                              bound_is_const, bound_c, bound_loc) ||
+                    try_synth_simd_minmax_reduce_for(in_s, in_e, body_pos, iv_name, iv_loc,
+                                                     bound_is_const, bound_c, bound_loc)) {
                     cf_token_pos = body_end;
                     s_local_count = prev_locals;
                     return;
