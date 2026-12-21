@@ -3948,6 +3948,12 @@ fn lengths(a string, b string) int { return a.len + b.len }
 fn copy_char(p &char) string { return string{str: &u8(p), len: 1}.clone() }
 fn set_message() { message = 'joined' }
 fn main() {
+    labels := {
+        State.on: 'yes'
+        .off: 'no'
+    }
+    assert labels[.off] == 'no'
+    assert [State.off .on] == [State.off, State.on]
     assert packed.len == 6 && last(packed) == 122
     assert identity(packed).len == 6
     assert binary_text() == 'a\x00b'

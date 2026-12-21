@@ -8560,6 +8560,16 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
            (!receiving && kind(p) == V_OR_BLOCK) || (kind(p) == '?' && option_type(value.type)) ||
            (kind(p) == '!' && result_type(value.type))) {
         if (word_token(token(p)) && peek(p) == ':') break;
+        /* A shorthand enum key or element can follow a value without a comma. */
+        if (kind(p) == '.' && (p->lex.newline_before ||
+            (enum_type(value.type) && isspace((unsigned char)token(p).text.ptr[-1])))) {
+            VLexer next = p->lex;
+            v_advance(&next);
+            VToken member = next.token;
+            v_advance(&next);
+            if (next.token.kind == ':' || (enum_type(value.type) && next.token.kind != '(' &&
+                lookup_enum_member(value.type, member.text))) break;
+        }
         /* A new line starts an array expression, as does an empty pair of brackets. */
         if (kind(p) == '[' && (p->lex.newline_before || peek(p) == ']')) break;
         if (kind(p) == '(' && enum_type(value.type)) break;
