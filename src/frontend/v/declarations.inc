@@ -1057,7 +1057,7 @@ static VNumericOperand inference_expression(VParser *p, VLexer *argument, int mi
                                 record_of(lhs.type)->fields[0].type};
     }
     for (int prec; (prec = precedence(argument->token.kind)) >= min_prec;) {
-        int op = argument->token.kind;
+        int op = argument->token.kind, at = argument->token.line;
         if (op == V_ARROW || op == V_IS || op == V_NOT_IS) return (VNumericOperand){0};
         v_advance(argument);
         VNumericOperand rhs = inference_expression(p, argument, prec + 1, depth + 1);
@@ -1065,6 +1065,13 @@ static VNumericOperand inference_expression(VParser *p, VLexer *argument, int mi
         if (prec <= 3) {
             lhs = (VNumericOperand){.type = VT_BOOL};
             continue;
+        }
+        if (numeric_base(lhs.type) != lhs.type || (lhs.constant && numeric_base(rhs.type) != rhs.type)) {
+            int method = arithmetic_operator(p, lhs.type, lhs.constant, rhs.type, arith_op(op), at);
+            if (method >= 0) {
+                lhs = (VNumericOperand){.type = functions[method].result};
+                continue;
+            }
         }
         lhs.type = numeric_base(lhs.type);
         rhs.type = numeric_base(rhs.type);

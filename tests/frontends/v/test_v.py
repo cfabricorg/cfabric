@@ -1211,6 +1211,26 @@ fn main() {
         run(exe)
 
 
+def test_numeric_alias_operators():
+    run(CFABRIC, "--lang=v", "-e", """
+type Counter = int
+fn (a Counter) * (b Counter) Counter { return Counter(int(a) * 1000 + int(b)) }
+type Ratio = f64
+fn (a Ratio) - (b Ratio) Ratio { return Ratio(f64(a) * 10 - f64(b)) }
+fn main() {
+    c := Counter(3)
+    assert 2 * c * c == Counter(2003003)
+    assert -2 * c == Counter(-1997)
+    assert c * 2 == Counter(3002)
+    assert typeof(2 * c).name == 'Counter'
+    assert typeof(c * 2).name == 'Counter'
+    assert 2 + c == 5
+    assert int(2) * c == 6
+    assert 2.5 - Ratio(3) == Ratio(22)
+}
+""")
+
+
 def test_nested_array_bindings():
     run(CFABRIC, "--lang=v", "-e", """
 fn rows() ?[][]int { return [[1, 2], [3]] }
@@ -6112,6 +6132,7 @@ def main():
     test_manifest_literal()
     test_results()
     test_error_payloads()
+    test_numeric_alias_operators()
     test_nested_array_bindings()
     test_option_literals()
     test_flag_enum_argument_evaluated_once()

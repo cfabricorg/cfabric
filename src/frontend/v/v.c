@@ -105,7 +105,7 @@ typedef struct {
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool failure;
+    bool failure, numeric_literal;
     bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
 
@@ -5761,11 +5761,13 @@ static VValue operator_argument(VParser *p, VType type, VValue operand, int at) 
     return coerce(p, type, operand, at, false);
 }
 
-static VValue arithmetic_method(VParser *p, VValue lhs, VValue rhs, uint8_t operation, int at) {
-    VValue receiver = lhs;
-    VType array = array_pointer_target(lhs.type);
-    receiver.type = array ? array : method_receiver_type(lhs.type);
-    if (!alias_type(receiver.type) && !record_type(receiver.type)) return (VValue){0};
+static int arithmetic_operator(VParser *p, VType lhs, bool literal, VType rhs, uint8_t operation, int at) {
+    VType array = array_pointer_target(lhs);
+    VType receiver = array ? array : method_receiver_type(lhs);
+    /* A literal can take the right operand's numeric alias. Keep the
+     * original operand order when calling the operator method. */
+    if (literal && numeric_base(rhs) != rhs) receiver = rhs;
+    if (!alias_type(receiver) && !record_type(receiver)) return -1;
     VToken name = {.line = at};
     switch (operation) {
     case OP_ADD: name.text = CF_STR_LIT("+"); break;
@@ -5773,10 +5775,15 @@ static VValue arithmetic_method(VParser *p, VValue lhs, VValue rhs, uint8_t oper
     case OP_MUL: name.text = CF_STR_LIT("*"); break;
     case OP_SDIV: name.text = CF_STR_LIT("/"); break;
     case OP_SMOD: name.text = CF_STR_LIT("%"); break;
-    default: return (VValue){0};
+    default: return -1;
     }
-    int id = find_method(p, receiver, name, record_type(lhs.type));
+    return find_method(p, (VValue){.type = receiver}, name, record_type(lhs));
+}
+
+static VValue arithmetic_method(VParser *p, VValue lhs, VValue rhs, uint8_t operation, int at) {
+    int id = arithmetic_operator(p, lhs.type, lhs.numeric_literal, rhs.type, operation, at);
     if (id < 0) return (VValue){0};
+    VType array = array_pointer_target(lhs.type);
     if (array) {
         guard_or_panic(p, lhs.wire, "nil array reference");
         lhs.type = array;
@@ -6408,6 +6415,7 @@ static VValue parse_cast(VParser *p, VToken name, VType type) {
     value.enum_slot = value.enum_address = 0;
     value.untyped_float = false;
     value.untyped_integer = false;
+    value.numeric_literal = false;
     value.failure = false;
     value = coerce(p, type, value, name.line, true);
     if (integer_width(type)) value.numeric_spelling = name.text;
@@ -6934,6 +6942,7 @@ static VValue runtime_integer_literal(VParser *p, VToken tok, bool negative) {
         type = VT_INT;
     VValue result = constant(p, type, value);
     result.untyped_integer = type == VT_INT;
+    result.numeric_literal = true;
     return result;
 }
 
@@ -7105,7 +7114,11 @@ static VValue operand(VParser *p) {
     if (kind(p) == '{') return map_literal(p, VT_VOID);
     if (take(p, V_INTEGER)) return runtime_integer_literal(p, tok, false);
     if (take(p, V_RUNE)) return constant(p, VT_RUNE, v_rune_value(tok));
-    if (take(p, V_FLOAT)) return untyped_float_constant(p, float_literal(tok));
+    if (take(p, V_FLOAT)) {
+        VValue value = untyped_float_constant(p, float_literal(tok));
+        value.numeric_literal = true;
+        return value;
+    }
     if (take(p, V_STRING)) return v_string_literal(p, store_v_literal(tok));
     if (take(p, V_RAWSTRING)) return literal(p, v_store_string(tok));
     if (take(p, V_INTERPOLATED_STRING)) return interpolate_string(p, tok);
@@ -9503,7 +9516,9 @@ static VValue prefix(VParser *p) {
         }
         if (tok.kind == '-' && kind(p) == V_FLOAT) {
             VToken number = expect(p, V_FLOAT, "a float");
-            return postfix(p, untyped_float_constant(p, -float_literal(number)), start, false);
+            VValue value = untyped_float_constant(p, -float_literal(number));
+            value.numeric_literal = true;
+            return postfix(p, value, start, false);
         }
         VValue arg = expression(p, 6);
         if (tok.kind == '!') {
