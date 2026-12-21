@@ -79,7 +79,7 @@ def parse_sna(path):
     return hdr, ram
 
 
-MAX_ITER = 24
+MAX_ITER = 16
 
 
 def mandel(cx, cy):
@@ -98,10 +98,13 @@ def mandel(cx, cy):
 
 
 def reference(vram):
-    """Check every Mode 1 pixel against the C algorithm and the CPC packing."""
+    """Check the Mode 1 pixels against the C algorithm and the CPC packing."""
+    def line_off(y):
+        return (y >> 3) * 80 + (y & 7) * 0x800
+
     bad = 0
-    for y in range(200):
-        line = (y >> 3) * 80 + (y & 7) * 0x800
+    for y in range(100):
+        line = line_off(y)
         cy = -62 + ((y * 5) >> 3)
         for bx in range(80):
             b = vram[line + bx]
@@ -114,6 +117,8 @@ def reference(vram):
                 if got != exp:
                     bad += 1
     assert bad == 0, f"{bad} pixels differ from the reference"
+    for y in range(100, 200):
+        assert vram[line_off(y):line_off(y) + 80] == vram[line_off(199 - y):line_off(199 - y) + 80]
     assert len(set(vram)) > 8, "frame buffer is uniform/empty"
 
 

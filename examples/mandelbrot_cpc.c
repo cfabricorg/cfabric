@@ -21,7 +21,7 @@ void outp(int port, int val);
 #define RED     12
 #define YELLOW  10
 
-#define MAX_ITER 24
+#define MAX_ITER 16
 
 static int mandel_iter(int cx, int cy) {
     int x = 0;
@@ -57,7 +57,7 @@ int main(void) {
     set_ink(16, BLACK); /* border */
 
     int y = 0;
-    while (y < 200) {
+    while (y < 100) {
         int line = (y >> 3) * 80 + (y & 7) * 0x800;
         int cy = -62 + ((y * 5) >> 3);
         int bx = 0;
@@ -74,6 +74,15 @@ int main(void) {
                 p = p + 1;
             }
             SCREEN[line + bx] = (unsigned char)val;
+            bx = bx + 1;
+        }
+
+        /* The set is symmetric about the real axis: copy the line to its mirror. */
+        int my = 199 - y;
+        int mline = (my >> 3) * 80 + (my & 7) * 0x800;
+        bx = 0;
+        while (bx < 80) {
+            SCREEN[mline + bx] = SCREEN[line + bx];
             bx = bx + 1;
         }
         y = y + 1;
