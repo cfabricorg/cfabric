@@ -4237,6 +4237,7 @@ fn main() {
     assert selections[0].name == 'help' && selections[0].width == 86400
     assert int(magic) == 61440
     assert missing == 2 && C.O_RDONLY == 0
+    assert C.SIG_ERR != C.SIG_DFL && C.SIG_IGN != C.SIG_ERR
     assert C.ETIMEDOUT > 0
     assert f64(C.FLT_EPSILON) == reciprocal_2_23rd
     assert C.DBL_EPSILON == reciprocal_2_52nd

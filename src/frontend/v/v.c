@@ -2417,6 +2417,13 @@ static VStaticValue c_numeric_constant(VParser *p, VToken name) {
     };
 #undef V_C_INT
     if (g_cf.target_arch == HOST_ARCH && !strcmp(v_target_platform(), v_host_platform())) {
+        /* C signal handler sentinels are function pointers, not integer macros. */
+        if (cf_str_eq(name.text, CF_STR_LIT("SIG_ERR")))
+            return (VStaticValue){.type = VT_POINTER, .value.integer = (intptr_t)SIG_ERR};
+        if (cf_str_eq(name.text, CF_STR_LIT("SIG_DFL")))
+            return (VStaticValue){.type = VT_POINTER, .value.integer = (intptr_t)SIG_DFL};
+        if (cf_str_eq(name.text, CF_STR_LIT("SIG_IGN")))
+            return (VStaticValue){.type = VT_POINTER, .value.integer = (intptr_t)SIG_IGN};
         if (cf_str_eq(name.text, CF_STR_LIT("FLT_EPSILON")))
             return (VStaticValue){.type = VT_F32, .value.real = FLT_EPSILON};
         if (cf_str_eq(name.text, CF_STR_LIT("DBL_EPSILON")))
