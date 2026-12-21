@@ -11787,6 +11787,7 @@ static bool lower_untyped_enum_branch(VParser *p, VJoin *join) {
 static bool block(VParser *p, VJoin *join) {
     enter(p);
     p->block_depth++;
+    uint16_t first_slot = p->reuse_slot < p->reuse_end ? p->reuse_slot : p->core->num_locals;
     expect(p, '{', "'{'");
     VType outer_record = p->local_record;
     int locals = p->local;
@@ -11846,6 +11847,13 @@ static bool block(VParser *p, VJoin *join) {
     p->local_record = outer_record;
     p->local = locals;
     p->narrowing = narrowing;
+    /* Statement blocks release their locals after ordinary defers run.
+     * Joins and function-scoped defers can still read slots outside the block. */
+    if (!join && p->block_depth > 1 && p->function_defer_base == WIRE_NONE &&
+        !p->comptime_field && !p->in_defer && !p->in_constant && p->core->num_locals >= MAX_LOCALS / 2) {
+        p->reuse_slot = first_slot;
+        p->reuse_end = p->core->num_locals;
+    }
     p->block_depth--;
     p->depth--;
     return terminates;
@@ -15110,6 +15118,7 @@ static void lower_constant_getter(VParser *p, const VConstant *value) {
     p->defer_count = p->root_defer_count = p->function_defer_count = 0;
     p->block_depth = 1;
     p->in_constant = true;
+    p->reuse_slot = p->reuse_end = 0;
     p->core = &g_cf.cores[value->getter];
     if (CF_DEBUG) cf_debug_location(g_cf.diagnostic_file, p->lex.token.line);
     p->core->start_node = g_cf.node_count;
@@ -15258,6 +15267,7 @@ static void lower_function(VParser *p, uint32_t id) {
     g_cf.diagnostic_file = p->program->files[p->file].path;
     p->local = -1;
     p->defer_count = p->function_defer_count = p->root_defer_count = p->label_count = p->return_count = 0;
+    p->reuse_slot = p->reuse_end = 0;
     p->function_defer_base = p->return_slot = WIRE_NONE;
     p->exit_label = UINT32_MAX;
     p->exit_slot = p->array_owner_slot = WIRE_NONE;
@@ -15381,6 +15391,7 @@ static void lower_function(VParser *p, uint32_t id) {
     }
     p->core->end_node = g_cf.node_count;
     p->core->is_defined = true;
+    p->reuse_slot = p->reuse_end = 0;
     p->unsafe = previous_unsafe;
     addressed_names.count = 0;
 }

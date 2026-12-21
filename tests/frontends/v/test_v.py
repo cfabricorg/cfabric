@@ -3641,6 +3641,9 @@ fn main() {{
 
 
 def test_large_record_fields():
+    blocks = "\n".join(f"if total >= 0 {{ x := {i} total += x }}" for i in range(540))
+    run(CFABRIC, "--lang=v", "-e",
+        f"fn main() {{ mut total := 0\n{blocks}\nassert total == {sum(range(540))} }}")
     fields = "\n".join(f"    field_{i} int = {i}" for i in range(300))
     positional = ", ".join(str(i + 1) for i in range(300))
     source = f"""
