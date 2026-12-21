@@ -25,6 +25,8 @@ UPSTREAM = {
     "return_match_expr_with_custom_error_test.v": "",
     "return_or_block_with_custom_error_test.v": "",
     "fns/indexed_function_pointer_call_test.v": "",
+    "fns/multi_return_mixed_args_test.v": "",
+    "multi_return_test.v": "",
     "generics/generic_fn_type_value_explicit_call_issue_28945_test.v": "",
     "pointers/translated_pointer_borrow_test.v": "",
     "translated_test.v": "",

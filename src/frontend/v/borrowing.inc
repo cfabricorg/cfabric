@@ -96,7 +96,8 @@ static bool short_record_borrow(VParser *p, const VFunction *function, unsigned 
     bool mutable = parameter_bit(function->mutable_params, parameter);
     bool interface = mutable && interface_type(function->params[parameter]);
     VType target = single_pointer_target(function->params[parameter]);
-    if (!interface && (mutable || !record_type(target))) return false;
+    bool array = array_type(target) && c_abi_scalar(array_of(target).element);
+    if (!interface && (mutable || (!record_type(target) && !array))) return false;
     CfStr name = function_parameter_name(function, parameter);
     VToken previous[4] = {0};
     VBorrowCall calls[V_MAX_DEPTH];
@@ -124,7 +125,8 @@ static bool short_record_borrow(VParser *p, const VFunction *function, unsigned 
         if (token.kind == V_NAME && cf_str_eq(token.text, name)) {
             int before = previous[0].kind;
             if (before == '&' || (!interface && before == V_MUT)) return false;
-            bool direct_method = false;
+            if (array && (body.token.kind != '[' || slice_path(body))) return false;
+            bool direct_method = array;
             if (interface && body.token.kind == '.') {
                 VLexer member = body;
                 v_advance(&member);

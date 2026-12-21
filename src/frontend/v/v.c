@@ -3067,6 +3067,7 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     VType base = numeric_base(expected);
     p->expected_integer = wide_integer(base) ? base : VT_VOID;
     p->expected_branch = tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
+        interface_type(single_pointer_target(expected)) ||
         (kind(p) == V_UNSAFE && pointer_type(expected)) ||
         (record_type(payload) && record_of(payload)->anonymous_source) ? expected : VT_VOID;
     p->expected_branch_depth = p->depth + 1;
@@ -4222,7 +4223,8 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
             node->flags = FLAG_PURE | (number >= 0 ? FLAG_NONNEG : 0);
             join->pending_enum = entry.previous;
         }
-        if (variant_destination(join->expected) || (value.iteration_address && pointer_type(join->expected)))
+        if (variant_destination(join->expected) || interface_type(single_pointer_target(join->expected)) ||
+            (value.iteration_address && pointer_type(join->expected)))
             value = coerce(p, join->expected, value, at, false);
         join->type = value.type;
         if (record_type(value.type)) {
@@ -5854,6 +5856,7 @@ static VValue call_argument(VParser *p, VType type, bool short_record) {
     return value;
 }
 
+static bool slice_path(VLexer path);
 #include "borrowing.inc"
 
 static void parse_call_arguments(VParser *p, const VType *params, uint8_t first, uint8_t count,
@@ -5897,6 +5900,18 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         int next = peek(p);
         bool short_record = argument.kind == '&' && !mutable && short_record_borrow(p, function, i, 0);
         VValue value = call_argument(p, type, short_record);
+        if (!tuple_type(type) && tuple_type(value.type) && fixed - i > 1) {
+            const VRecord *tuple = record_of(value.type);
+            if (tuple->field_count > (unsigned)(fixed - i)) cf_die(at, "V: too many arguments from tuple");
+            for (uint32_t j = 0; j < tuple->field_count; j++) {
+                if (j) i++;
+                if (parameter_bit(mutable_params, i) || (function && parameter_bit(function->shared_params, i)))
+                    cf_die(at, "V: a tuple cannot supply mutable or shared arguments");
+                VValue item = load_field(p, value, &tuple->fields[j]);
+                args[i] = snapshot_array_value(p, coerce(p, params[i], item, at, false));
+            }
+            continue;
+        }
         VType target = array_pointer_target(type), source = array_pointer_target(value.type);
         if (!mutable && target && source && !array_of(target).length && array_of(source).length &&
             underlying(array_of(target).element) == underlying(array_of(source).element)) {
@@ -5937,8 +5952,11 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                 value = cell;
             }
             value.type = type;
-        } else if (!mutable && array_type(value.type) && single_pointer_target(type) == value.type) {
-            value = transfer_array(p, value, application_allocations(p, at), V_RECORD_TRANSFER, true);
+        } else if (!mutable && target && array_type(value.type) &&
+                   (target == value.type || (!array_of(target).length && array_of(value.type).length &&
+                    array_of(target).element == array_of(value.type).element))) {
+            if (!short_record_borrow(p, function, i, 0))
+                value = transfer_array(p, value, application_allocations(p, at), V_RECORD_TRANSFER, true);
             value.type = type;
         } else if (!mutable && record_type(value.type) && !option_type(value.type) &&
                    underlying(single_pointer_target(type)) == underlying(value.type)) {
@@ -12861,7 +12879,7 @@ static void emit_iteration(VParser *p, VLoop *loop) {
             VValue address = array_type(element) ? load_element(p, source, current) : element_address(p, source, current);
             address.type = typed_pointer_tag(element, 1, at);
             bind_value(p, item, mutable, address, true);
-        } else if (mutable && !references && !copy_values) {
+        } else if (mutable && (!references || source.writable) && !copy_values) {
             uint16_t element = bind_local(p, item, VT_POINTER, true, true);
             p->locals[element].type = array_of(source.type).element;
             p->locals[element].element_ref = true;
