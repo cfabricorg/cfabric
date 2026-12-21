@@ -1273,6 +1273,14 @@ static bool is_compound_literal(uint32_t pos) {
     return close && g_cf.tokens[close + 1].kind == TOK_LBRACE;
 }
 
+/* Redundant grouping around a compound literal: ((T){...}). */
+static bool is_grouped_compound_literal(uint32_t pos) {
+    while (g_cf.tokens[pos].kind == TOK_LPAREN && g_cf.tokens[pos + 1].kind == TOK_LPAREN &&
+           !cf_is_type_start(pos + 1))
+        pos++;
+    return is_compound_literal(pos);
+}
+
 /* Recognize the grouped postfix chains for which the caller needs an lvalue.
  * Subscripts and grouped bases can contain arbitrary expressions. */
 static bool paren_group_is_lvalue(uint32_t lp) {
@@ -2379,6 +2387,139 @@ static bool fold_string_builtin(CfStr name, const ExprVal *args, uint8_t nargs,
     return true;
 }
 
+/* Reverse the byte order of an integer of `bytes` bytes. */
+static uint16_t emit_byte_swap(uint16_t wire, unsigned bytes) {
+    uint16_t result = WIRE_NONE;
+    for (unsigned i = 0; i < bytes; i++) {
+        uint16_t piece = wire;
+        if (i) piece = emit_node(OP_LSR_IMM, FLAG_PURE, i * 8, piece, WIRE_NONE, WIRE_NONE, 0);
+        piece = mask_wire(piece, 0xff);
+        unsigned shift = (bytes - 1 - i) * 8;
+        if (shift) piece = emit_node(OP_SHL_IMM, FLAG_PURE, shift, piece, WIRE_NONE, WIRE_NONE, 0);
+        result = i ? emit_node(OP_OR, FLAG_PURE, 0, result, piece, WIRE_NONE, 0) : piece;
+    }
+    return result;
+}
+
+static ExprVal synth_bswap(unsigned bytes, uint32_t line) {
+    ExprVal value = synth_assign();
+    expect_tok(TOK_RPAREN, "')' after the byte-swap operand");
+    if (value.type.ptr_depth || value.type.is_array ||
+        value.type.base < TY_BOOL || value.type.base > TY_U64)
+        cf_die((int)line, "byte-swap requires an integer operand");
+    CType type = make_type(bytes == 2 ? TY_U16 : bytes == 4 ? TY_U32 : TY_U64);
+    return (ExprVal){emit_byte_swap(coerce_wire(value.wire, value.type, type), bytes), type};
+}
+
+enum OverflowOp { OVERFLOW_ADD, OVERFLOW_SUB, OVERFLOW_MUL };
+
+/* Two's-complement magnitude as an unsigned 64-bit wire; INT64_MIN -> 2^63. */
+static uint16_t unsigned_magnitude(uint16_t wire) {
+    uint16_t mask = emit_node(OP_ASR_IMM, FLAG_PURE, 63, wire, WIRE_NONE, WIRE_NONE, 0);
+    return emit_node(OP_SUB, FLAG_PURE, 0,
+                     emit_node(OP_XOR, FLAG_PURE, 0, wire, mask, WIRE_NONE, 0),
+                     mask, WIRE_NONE, 0);
+}
+
+static uint16_t emit_bool_and(uint16_t a, uint16_t b) {
+    return emit_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, a, b, WIRE_NONE, 0);
+}
+
+static uint16_t emit_bool_or(uint16_t a, uint16_t b) {
+    return emit_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, a, b, WIRE_NONE, 0);
+}
+
+/* __builtin_{add,sub,mul}_overflow: store the wrapped result through the
+ * destination pointer and yield whether the mathematical result fits its
+ * type. */
+static ExprVal synth_overflow_builtin(enum OverflowOp op, uint32_t line) {
+    ExprVal a = synth_assign();
+    expect_tok(TOK_COMMA, "',' before the second operand");
+    ExprVal b = synth_assign();
+    expect_tok(TOK_COMMA, "',' before the result pointer");
+    ExprVal out = synth_assign();
+    expect_tok(TOK_RPAREN, "')' after the result pointer");
+    CType res = cf_deref_type(out.type);
+    if (out.type.ptr_depth != 1 || out.type.is_array || res.ptr_depth || res.is_array ||
+        res.base < TY_BOOL || res.base > TY_U64)
+        cf_die((int)line, "the result argument must point to an integer");
+
+    bool is_signed = !ty_is_unsigned(res);
+    CType work = make_type(is_signed ? TY_I64 : TY_U64);
+    uint16_t aw = coerce_wire(a.wire, a.type, work);
+    uint16_t bw = coerce_wire(b.wire, b.type, work);
+    uint8_t opcode = op == OVERFLOW_ADD ? OP_ADD : op == OVERFLOW_SUB ? OP_SUB : OP_MUL;
+    uint16_t sum = emit_node(opcode, FLAG_PURE, 0, aw, bw, WIRE_NONE, 0);
+    LVal lv = {LV_MEM, 0, out.wire, WIRE_NONE, 0, 0, res};
+    emit_mem_store(lv, coerce_wire(sum, work, res));
+
+    unsigned width = (unsigned)cf_type_size(res) * 8;
+    if (width < 64) {
+        /* The operands were widened to 64 bits, so the wrapped sum only
+         * needs to be range-checked against the destination type. */
+        int64_t max = is_signed ? (int64_t)((1ULL << (width - 1)) - 1)
+                                : (int64_t)((1ULL << width) - 1);
+        uint16_t hi = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL,
+                                is_signed ? CC_GT : CC_HI, sum, emit_const_int(max),
+                                WIRE_NONE, 0);
+        if (!is_signed) return (ExprVal){hi, make_type(TY_BOOL)};
+        uint16_t lo = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, sum,
+                                emit_const_int(-(int64_t)(1ULL << (width - 1))),
+                                WIRE_NONE, 0);
+        return (ExprVal){emit_bool_or(lo, hi), make_type(TY_BOOL)};
+    }
+
+    uint16_t overflow;
+    if (op == OVERFLOW_ADD) {
+        if (is_signed) {
+            uint16_t signs = emit_node(OP_AND, FLAG_PURE, 0,
+                                       emit_node(OP_XOR, FLAG_PURE, 0, aw, sum, WIRE_NONE, 0),
+                                       emit_node(OP_XOR, FLAG_PURE, 0, bw, sum, WIRE_NONE, 0),
+                                       WIRE_NONE, 0);
+            overflow = emit_node(OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_LT, signs,
+                                 WIRE_NONE, WIRE_NONE, 0);
+        } else {
+            overflow = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, sum, aw, WIRE_NONE, 0);
+        }
+    } else if (op == OVERFLOW_SUB) {
+        if (is_signed) {
+            uint16_t signs = emit_node(OP_AND, FLAG_PURE, 0,
+                                       emit_node(OP_XOR, FLAG_PURE, 0, aw, bw, WIRE_NONE, 0),
+                                       emit_node(OP_XOR, FLAG_PURE, 0, aw, sum, WIRE_NONE, 0),
+                                       WIRE_NONE, 0);
+            overflow = emit_node(OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_LT, signs,
+                                 WIRE_NONE, WIRE_NONE, 0);
+        } else {
+            overflow = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, aw, bw, WIRE_NONE, 0);
+        }
+    } else {
+        /* |a| * |b| overflows when it exceeds the largest magnitude the
+         * destination sign allows: 2^63-1 positive, 2^63 negative. Check
+         * |b| > limit / |a| without dividing by zero. */
+        uint16_t ua = is_signed ? unsigned_magnitude(aw) : aw;
+        uint16_t ub = is_signed ? unsigned_magnitude(bw) : bw;
+        uint16_t limit = emit_const_int(-1);
+        if (is_signed) {
+            uint16_t negative = emit_node(OP_LSR_IMM, FLAG_PURE, 63,
+                                          emit_node(OP_XOR, FLAG_PURE, 0, aw, bw, WIRE_NONE, 0),
+                                          WIRE_NONE, WIRE_NONE, 0);
+            limit = emit_node(OP_ADD, FLAG_PURE, 0, emit_const_int(INT64_MAX), negative,
+                              WIRE_NONE, 0);
+        }
+        uint16_t nonzero = emit_node(OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_NE, ua,
+                                     WIRE_NONE, WIRE_NONE, 0);
+        uint16_t divisor = emit_node(OP_OR, FLAG_PURE, 0, ua,
+                                     emit_node(OP_XOR, FLAG_PURE, 0, nonzero,
+                                               emit_const_int(1), WIRE_NONE, 0),
+                                     WIRE_NONE, 0);
+        uint16_t quotient = emit_node(OP_UDIV, FLAG_PURE, 0, limit, divisor, WIRE_NONE, 0);
+        uint16_t too_big = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HI, ub, quotient,
+                                     WIRE_NONE, 0);
+        overflow = emit_bool_and(nonzero, too_big);
+    }
+    return (ExprVal){overflow, make_type(TY_BOOL)};
+}
+
 static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_t bucket) {
     expect_tok(TOK_LPAREN, "'('");
 
@@ -2423,6 +2564,13 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         uint16_t address = emit_node(OP_ALLOCA, 0, 0, size, WIRE_NONE, WIRE_NONE, 0);
         return (ExprVal){address, addr_of_type(make_type(TY_VOID))};
     }
+
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_bswap16"))) return synth_bswap(2, line);
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_bswap32"))) return synth_bswap(4, line);
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_bswap64"))) return synth_bswap(8, line);
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_add_overflow"))) return synth_overflow_builtin(OVERFLOW_ADD, line);
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_sub_overflow"))) return synth_overflow_builtin(OVERFLOW_SUB, line);
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_mul_overflow"))) return synth_overflow_builtin(OVERFLOW_MUL, line);
 
     if (name.len > 18 && !memcmp(name.ptr, "__builtin_ptrauth_", 18)) return synth_ptrauth_builtin(name, line);
 

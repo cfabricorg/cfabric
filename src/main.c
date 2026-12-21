@@ -4152,21 +4152,21 @@ int main(int argc, char **argv) {
         int jit_enabled = !(env_jit && strcmp(env_jit, "0") == 0);
         if (jit_enabled && cf_fabric_init() != 0)
             cf_die(0, "failed to initialize JIT fabric for hybrid Python");
-        if (cfrt_py_init(NULL, g_py_site_packages) != 0)
+        if (cf_py_init(NULL, g_py_site_packages) != 0)
             return 1;
         if (jit_enabled) {
-            cfrt_py_set_allowlist(g_py_jit_allowlist);
-            cfrt_py_set_stats_json(g_py_jit_stats_json);
-            if (cfrt_py_install_autojit(cfabric_py_jit_compile_cb, g_py_jit_threshold,
+            cf_py_set_allowlist(g_py_jit_allowlist);
+            cf_py_set_stats_json(g_py_jit_stats_json);
+            if (cf_py_install_autojit(cfabric_py_jit_compile_cb, g_py_jit_threshold,
                                         g_py_jit_all, g_py_jit_stats) != 0) {
-                cfrt_py_finalize();
+                cf_py_finalize();
                 return 1;
             }
         }
         int py_argc = (prog_arg_start < argc) ? (argc - prog_arg_start) : 0;
         const char **py_argv = (prog_arg_start < argc) ? (const char **)(argv + prog_arg_start) : NULL;
-        int rc = cfrt_py_exec_file(input_arg, py_argc, py_argv);
-        cfrt_py_finalize();
+        int rc = cf_py_exec_file(input_arg, py_argc, py_argv);
+        cf_py_finalize();
         return rc == 0 ? 0 : 1;
     }
 #endif

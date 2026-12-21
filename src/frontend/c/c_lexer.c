@@ -2464,6 +2464,9 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
 
     /* Built-in target identification macros */
     DEFINE_MACRO("__CFABRIC__", "1");
+    /* The target ABI, for headers that must key on it even when the program is
+     * compiled without --hosted (where __APPLE__ is not predefined). */
+    if (g_cf.target_os == CF_OS_DARWIN) DEFINE_MACRO("__CF_TARGET_DARWIN__", "1");
     if (g_cf.cli_flags & CLI_VERILOG)
         DEFINE_MACRO("__VERILOG__", "1");
     if (g_cf.target_arch == ARCH_CUDA || g_cf.target_arch == ARCH_HIP ||

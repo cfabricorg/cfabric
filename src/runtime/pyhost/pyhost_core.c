@@ -53,15 +53,15 @@ static int s_autojit_installed = 0;
 static const char *s_allowlist = NULL;
 static uint64_t s_overflow_fallbacks = 0;
 
-void cfrt_py_set_allowlist(const char *csv) {
+void cf_py_set_allowlist(const char *csv) {
     s_allowlist = (csv && csv[0]) ? csv : NULL;
 }
 
-void cfrt_py_set_stats_json(int enable) {
+void cf_py_set_stats_json(int enable) {
     s_stats_json = enable ? 1 : 0;
 }
 
-static uint64_t cfrt_py_get_overflow_fallbacks(void) {
+static uint64_t cf_py_get_overflow_fallbacks(void) {
     return s_overflow_fallbacks;
 }
 
@@ -181,7 +181,7 @@ static CfPyObj *cf_str_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, 
     return cf_fastcall_fallback(f, args, nargs);
 }
 
-static CfPyObj *cfrt_py_make_str_fastcall(int64_t addr, int arity, int ret_str,
+static CfPyObj *cf_py_make_str_fastcall(int64_t addr, int arity, int ret_str,
                                           const char *name, CfPyObj *orig_fn) {
     if (!s_fastcall_ok || !s_unicode_ok || !addr || !orig_fn || arity != 1) return NULL;
     CfFastFn *f = (CfFastFn *)calloc(1, sizeof(*f));
@@ -324,7 +324,7 @@ static CfPyObj *cf_fastcall_trampoline(CfPyObj *self, CfPyObj *const *args, intp
     return cf_fastcall_fallback(f, args, nargs);
 }
 
-static CfPyObj *cfrt_py_make_fastcall(int64_t addr, int arity, uint32_t fp_mask,
+static CfPyObj *cf_py_make_fastcall(int64_t addr, int arity, uint32_t fp_mask,
                                       int ret_fp, int has_raise_guard, const char *name, CfPyObj *orig_fn) {
     if (!s_fastcall_ok || !addr || !orig_fn) return NULL;
     if (arity < 0 || arity > 6) return NULL;
@@ -391,7 +391,7 @@ static void *try_open_libpython(const char *explicit_path) {
     return NULL;
 }
 
-int cfrt_py_init(const char *libpython_path, const char *site_packages_dir) {
+int cf_py_init(const char *libpython_path, const char *site_packages_dir) {
     if (s_py_lib) return 0;
     s_py_lib = try_open_libpython(libpython_path);
     if (!s_py_lib) {
@@ -484,15 +484,15 @@ int cfrt_py_init(const char *libpython_path, const char *site_packages_dir) {
     return 0;
 }
 
-int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int show_stats) {
+int cf_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int show_stats) {
     if (!s_PyRun_SimpleString) return -1;
     s_show_stats = show_stats;
     s_autojit_installed = 1;
     char script[32768];
     uintptr_t ptr = (uintptr_t)jit_fn;
-    uintptr_t fc_ptr = s_fastcall_ok ? (uintptr_t)cfrt_py_make_fastcall : 0u;
-    uintptr_t str_fc_ptr = (s_fastcall_ok && s_unicode_ok) ? (uintptr_t)cfrt_py_make_str_fastcall : 0u;
-    uintptr_t ovf_ptr = (uintptr_t)cfrt_py_get_overflow_fallbacks;
+    uintptr_t fc_ptr = s_fastcall_ok ? (uintptr_t)cf_py_make_fastcall : 0u;
+    uintptr_t str_fc_ptr = (s_fastcall_ok && s_unicode_ok) ? (uintptr_t)cf_py_make_str_fastcall : 0u;
+    uintptr_t ovf_ptr = (uintptr_t)cf_py_get_overflow_fallbacks;
     const char *allow_csv = s_allowlist ? s_allowlist : "";
     int sn = snprintf(script, sizeof(script),
         "import ast, builtins, ctypes, inspect, json, sys, time, types\n"
@@ -885,12 +885,12 @@ int cfrt_py_install_autojit(CfRtPyJitFn jit_fn, int threshold, int scan_all, int
     return s_PyRun_SimpleString(script);
 }
 
-int cfrt_py_exec(const char *source) {
+int cf_py_exec(const char *source) {
     if (!s_PyRun_SimpleString || !source) return -1;
     return s_PyRun_SimpleString(source);
 }
 
-int cfrt_py_exec_file(const char *path, int argc, const char **argv) {
+int cf_py_exec_file(const char *path, int argc, const char **argv) {
     if (!s_PyRun_SimpleString || !path) return -1;
     size_t plen = strlen(path);
     size_t cap = plen + 2048;
@@ -938,7 +938,7 @@ int cfrt_py_exec_file(const char *path, int argc, const char **argv) {
     return rc;
 }
 
-void cfrt_py_finalize(void) {
+void cf_py_finalize(void) {
     if (s_autojit_installed && s_PyRun_SimpleString) {
         s_PyRun_SimpleString("import _cfabric_native as _cfn; _cfn.stop_monitoring()");
         if (s_show_stats)

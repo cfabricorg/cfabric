@@ -824,7 +824,7 @@ test-cfpkg: $(CFPKG_TARGET) $(CFPKG_SELFTEST)
 # set of -D/-I is not self-hosted.  A `--link` compile never sets CLI_HOSTED, so
 # the preprocessor's hosted block leaves __APPLE__/__MACH__ to the toolchain;
 # pass them here or src/main.c drops its whole POSIX half.
-SELFHOST_FLAGS := $(FRONTEND_FLAGS) -D_GNU_SOURCE \
+SELFHOST_FLAGS := $(FRONTEND_FLAGS) -D_GNU_SOURCE --grow-buffers \
                   -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga \
                   -Isrc/micro -Isrc/link -Iinclude -Ibuild
 ifeq ($(LEGACY_MICRO),1)

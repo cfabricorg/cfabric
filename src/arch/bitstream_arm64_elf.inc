@@ -1,9 +1,5 @@
 /* Native Linux ARM64 objects use the emitter's machine code and fixups. */
-#ifdef __APPLE__
 #include "cf_elf.h"
-#else
-#include <elf.h>
-#endif
 
 enum {
     E_NULL, E_TEXT, E_RODATA, E_DATA, E_BSS, E_INIT, E_STACK,

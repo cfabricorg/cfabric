@@ -54,7 +54,7 @@
  * Darwin passes them on the stack, Linux in registers -- keyed wrongly, a
  * variadic call silently passes its arguments in the wrong place (the JIT'd
  * compiler printed "hi 1868884960" for "hi %d" with 42). */
-#if defined(__APPLE__) || defined(__CFABRIC__)
+#if defined(__APPLE__) || (defined(__CFABRIC__) && defined(__CF_TARGET_DARWIN__))
 #define CF_ABI_DARWIN 1
 #else
 #define CF_ABI_DARWIN 0

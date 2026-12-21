@@ -124,7 +124,7 @@ enum {
     VH_FLOAT = 17,
     VH_TERMIOS = 31, VH_RESOURCE, VH_SOCKET, VH_INET, VH_ARPA_INET, VH_UNIX, VH_IOCTL, VH_GRP,
     VH_NETDB, VH_NET_IF, VH_SIGSET, VH_POLL, VH_PTRACE, VH_UIO, VH_SHM, VH_XATTR, VH_MALLOC,
-    VH_ATOMICS, VH_PTRAUTH, VH_ARM64_PTRACE, VH_SPAWN, VH_WIN_TIME_T, VH_MOUNT, VH_COUNT
+    VH_ATOMICS, VH_PTRAUTH, VH_ARM64_PTRACE, VH_SPAWN, VH_WIN_TIME_T, VH_MOUNT, VH_WAIT, VH_COUNT
 };
 static uint8_t  s_vhdr_seen[VH_COUNT]; /* prevent duplicate virtual header injection */
 
@@ -294,6 +294,7 @@ static void inject_termios(void) {
     DEFINE_HOST_INT(INLCR);
     DEFINE_HOST_INT(IGNCR);
     DEFINE_HOST_INT(ICRNL);
+    DEFINE_HOST_INT(INPCK);
     DEFINE_HOST_INT(IMAXBEL);
     DEFINE_HOST_INT(IXON);
     DEFINE_HOST_INT(IXOFF);
@@ -544,6 +545,7 @@ static bool stdatomic_available(void) {
 static void inject_stdatomic(void) {
     if (s_vhdr_seen[VH_ATOMICS]) return;
     s_vhdr_seen[VH_ATOMICS] = 1;
+    cf_pp_inject_virtual_header(CF_STR_LIT("stdint.h"));
     EMIT_DECLS(vdecl_stdatomic_types,
         "typedef enum { memory_order_relaxed = 0, memory_order_consume = 1,\n"
         "    memory_order_acquire = 2, memory_order_release = 3,\n"
@@ -561,6 +563,8 @@ static void inject_stdatomic(void) {
         "typedef _Atomic(long long) atomic_llong;\n"
         "typedef _Atomic(unsigned long long) atomic_ullong;\n"
         "typedef _Atomic(size_t) atomic_size_t;\n"
+        "typedef _Atomic(uintptr_t) atomic_uintptr_t;\n"
+        "typedef _Atomic(intptr_t) atomic_intptr_t;\n"
         "typedef struct { unsigned char __value; } atomic_flag;\n"
     );
     DEFINE_MACRO("ATOMIC_FLAG_INIT", "{ 0 }");
@@ -727,6 +731,19 @@ static void inject_socket(void) {
     DEFINE_HOST_INT(SO_RCVTIMEO);
     DEFINE_HOST_INT(SO_REUSEADDR);
     DEFINE_HOST_INT(SO_SNDBUF);
+    DEFINE_HOST_INT(SO_SNDTIMEO);
+#ifdef SO_NOSIGPIPE
+    DEFINE_HOST_INT(SO_NOSIGPIPE);
+#endif
+    DEFINE_HOST_INT(SO_BROADCAST);
+    DEFINE_HOST_INT(SO_DEBUG);
+    DEFINE_HOST_INT(SO_DONTROUTE);
+    DEFINE_HOST_INT(SO_KEEPALIVE);
+    DEFINE_HOST_INT(SO_OOBINLINE);
+    DEFINE_HOST_INT(SO_RCVBUF);
+    DEFINE_HOST_INT(SO_RCVLOWAT);
+    DEFINE_HOST_INT(SO_SNDLOWAT);
+    DEFINE_HOST_INT(SO_TYPE);
     DEFINE_HOST_INT(SHUT_RD);
     DEFINE_HOST_INT(SHUT_WR);
     DEFINE_HOST_INT(SHUT_RDWR);
@@ -773,6 +790,10 @@ static void inject_inet(void) {
     DEFINE_HOST_INT(IPPROTO_TCP);
     DEFINE_HOST_INT(IPPROTO_UDP);
     DEFINE_HOST_INT(IPPROTO_IPV6);
+    DEFINE_HOST_INT(IPPROTO_ICMP);
+    DEFINE_HOST_INT(IPPROTO_ICMPV6);
+    DEFINE_HOST_INT(IPPROTO_RAW);
+    DEFINE_HOST_INT(IPV6_V6ONLY);
     DEFINE_MACRO("INADDR_ANY", STRINGIFY_HOST(INADDR_ANY));
     DEFINE_MACRO("INADDR_LOOPBACK", STRINGIFY_HOST(INADDR_LOOPBACK));
     DEFINE_MACRO("INADDR_BROADCAST", STRINGIFY_HOST(INADDR_BROADCAST));
@@ -2072,6 +2093,10 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             DEFINE_HOST_INT(EINPROGRESS);
             DEFINE_HOST_INT(ETIMEDOUT);
             DEFINE_HOST_INT(EADDRINUSE);
+            DEFINE_HOST_INT(EADDRNOTAVAIL);
+            DEFINE_HOST_INT(EAFNOSUPPORT);
+            DEFINE_HOST_INT(EPROTONOSUPPORT);
+            DEFINE_HOST_INT(ENOMEM);
             DEFINE_HOST_INT(EACCES);
             DEFINE_HOST_INT(EEXIST);
             DEFINE_HOST_INT(EBUSY);
@@ -2138,6 +2163,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
     } else if (cf_str_eq(hdr, CF_STR_LIT("time.h"))) {
         if (!s_vhdr_seen[5]) {
             s_vhdr_seen[5] = 1;
+            DEFINE_HOST_INT(CLOCKS_PER_SEC);
 #ifdef __APPLE__
             DEFINE_MACRO("CLOCK_REALTIME",  "0");
             DEFINE_MACRO("CLOCK_MONOTONIC", "6");
@@ -2511,8 +2537,8 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
 #endif
 #endif
     } else if (cf_str_eq(hdr, CF_STR_LIT("sys/wait.h"))) {
-        if (!s_vhdr_seen[17]) {
-            s_vhdr_seen[17] = 1;
+        if (!s_vhdr_seen[VH_WAIT]) {
+            s_vhdr_seen[VH_WAIT] = 1;
             inject_sys_types();
             DEFINE_HOST_INT(WNOHANG);
             DEFINE_HOST_INT(WUNTRACED);
@@ -2735,6 +2761,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             DEFINE_MACRO("FIONREAD", STRINGIFY_HOST(FIONREAD));
             DEFINE_MACRO("FIONBIO", STRINGIFY_HOST(FIONBIO));
             DEFINE_MACRO("TIOCGWINSZ", STRINGIFY_HOST(TIOCGWINSZ));
+            DEFINE_MACRO("TIOCSCTTY", STRINGIFY_HOST(TIOCSCTTY));
             DEFINE_MACRO("TIOCSWINSZ", STRINGIFY_HOST(TIOCSWINSZ));
             CfStr args[] = {CF_STR_LIT("type"), CF_STR_LIT("number"), CF_STR_LIT("payload")};
             cf_pp_define_macro(CF_STR_LIT("_IO"), CF_STR_LIT(STRINGIFY_HOST(_IO(type, number))),
@@ -2866,6 +2893,8 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             EMIT_HOST_OPAQUE(pthread_mutexattr_t);
             EMIT_HOST_OPAQUE(pthread_cond_t);
             EMIT_HOST_OPAQUE(pthread_condattr_t);
+            EMIT_HOST_OPAQUE(pthread_rwlock_t);
+            EMIT_HOST_OPAQUE(pthread_rwlockattr_t);
             char key_type[64];
             snprintf(key_type, sizeof(key_type), "typedef %sint%zu_t pthread_key_t;\n",
                      (pthread_key_t)-1 > 0 ? "u" : "", 8 * sizeof(pthread_key_t));
@@ -2900,7 +2929,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
                 "extern int pthread_join(pthread_t, void **);\n"
                 "extern int pthread_once(pthread_once_t *, void (*)(void));\n"
                 "extern int pthread_key_create(pthread_key_t *, void (*)(void *));\n"
-                "extern int pthread_key_delete(pthread_key_t);\n"
+                                                                                                "extern int pthread_key_delete(pthread_key_t);\n"
                 "extern void *pthread_getspecific(pthread_key_t);\n"
                 "extern int pthread_setspecific(pthread_key_t, const void *);\n"
                 "extern int pthread_mutexattr_init(pthread_mutexattr_t *);\n"

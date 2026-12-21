@@ -1151,7 +1151,61 @@ static CType char_literal_type(const Token *t) {
     return make_type(t->len > 1 ? (uint16_t)(t->len - 1) : (cf_target_8086() ? TY_I16 : TY_I32));
 }
 
-static ConstInt parse_const_primary(bool evaluate) {
+static void skip_const_generic_assoc(void) {
+    int depth = 0;
+    while (peek_kind() != TOK_EOF) {
+        uint16_t tk = peek_kind();
+        if (depth == 0 && (tk == TOK_COMMA || tk == TOK_RPAREN)) break;
+        if (tk == TOK_LPAREN || tk == TOK_LBRACK || tk == TOK_LBRACE) depth++;
+        else if (tk == TOK_RPAREN || tk == TOK_RBRACK || tk == TOK_RBRACE) {
+            if (depth > 0) depth--;
+        }
+        cf_token_pos++;
+    }
+}
+
+/* _Generic in a constant expression: pick the association by the controlling
+ * expression's type, then evaluate only that one. */
+static ConstInt parse_const_generic(bool evaluate) {
+    uint32_t line = cur_line();
+    cf_token_pos++; /* _Generic */
+    expect_tok(TOK_LPAREN, "'(' after _Generic");
+    ConstInt ctrl = parse_const_cond(evaluate);
+    CType ctype = ctrl.type;
+    if (ctype.is_array) {
+        ctype.is_array = 0;
+        ctype = cf_ptr_to(ctype);
+    }
+    expect_tok(TOK_COMMA, "',' after _Generic controlling expression");
+    int32_t match_pos = -1, default_pos = -1;
+    while (peek_kind() != TOK_RPAREN && peek_kind() != TOK_EOF) {
+        if (peek_kind() == TOK_KW_DEFAULT) {
+            cf_token_pos++;
+            expect_tok(TOK_COLON, "':' after default in _Generic");
+            if (default_pos < 0) default_pos = (int32_t)cf_token_pos;
+        } else {
+            CType assoc = cf_parse_type_name();
+            expect_tok(TOK_COLON, "':' after type in _Generic");
+            if (match_pos < 0 && assoc.base == ctype.base && assoc.ptr_depth == ctype.ptr_depth &&
+                assoc.fn_sig == ctype.fn_sig)
+                match_pos = (int32_t)cf_token_pos;
+        }
+        skip_const_generic_assoc();
+        if (peek_kind() == TOK_COMMA) cf_token_pos++;
+        else break;
+    }
+    expect_tok(TOK_RPAREN, "')' after _Generic");
+    int32_t chosen = match_pos >= 0 ? match_pos : default_pos;
+    if (chosen < 0) cf_die((int)line, "_Generic: no matching type and no default");
+    uint32_t end_pos = cf_token_pos;
+    cf_token_pos = (uint32_t)chosen;
+    ConstInt result = parse_const_cond(evaluate);
+    cf_token_pos = end_pos;
+    return result;
+}
+
+static ConstInt parse_const_primary(bool evaluate);
+static ConstInt parse_const_primary_base(bool evaluate) {
     CF_CHECK_STACK();
     Token *t = cur_tok();
     CType int_type = cf_int_type(false);
@@ -1184,6 +1238,7 @@ static ConstInt parse_const_primary(bool evaluate) {
             expect_tok(TOK_LPAREN, "'(' after offsetof");
             return int_constant(parse_offsetof_args(), word_int_type(true));
         }
+        if (cf_str_eq(name, CF_STR_LIT("_Generic"))) return parse_const_generic(evaluate);
         int e = cf_synth_find_symbol(SYM_ENUM, name);
         if (e >= 0) {
             cf_token_pos++;
@@ -1322,6 +1377,32 @@ static ConstInt parse_const_prec(int min_prec, bool evaluate) {
         bool eval_rhs = evaluate && (op != TOK_LAND || const_truth(lhs)) && (op != TOK_LOR || !const_truth(lhs));
         lhs = const_binary(op, lhs, parse_const_prec(prec + 1, eval_rhs), evaluate, line);
     }
+}
+
+/* Postfix member access on a constant: `((struct tm *)0)->tm_sec` and the
+ * like appear in static initializers that describe host layouts.  The value is
+ * the base constant plus the member offset; the type is what callers need. */
+static ConstInt parse_const_primary(bool evaluate) {
+    ConstInt value = parse_const_primary_base(evaluate);
+    for (;;) {
+        uint16_t k = peek_kind();
+        if (k != TOK_DOT && k != TOK_ARROW) break;
+        bool arrow = k == TOK_ARROW;
+        cf_token_pos++;
+        if (peek_kind() != TOK_IDENT) cf_die((int)cur_line(), "expected a member name");
+        CfStr name = tok_name(cur_tok());
+        cf_token_pos++;
+        CType type = value.type;
+        if (arrow) {
+            if (!type.ptr_depth) cf_die((int)cur_line(), "'->' on a non-pointer");
+            type = cf_deref_type(type);
+        }
+        if (!ty_is_struct(type)) cf_die((int)cur_line(), "member access on a non-struct");
+        RecordMember member = require_field(type_record(type), name);
+        value = int_constant((int64_t)((uint64_t)value.bits + member.offset),
+                             member.field->type);
+    }
+    return value;
 }
 
 static ConstInt parse_const_cond(bool evaluate) {
@@ -1631,6 +1712,16 @@ static uint32_t parse_glob_init_into(uint32_t data_off, CType *ty, bool standalo
     CF_CHECK_STACK();
     bool flexible = standalone && ty_is_struct(*ty);
     uint32_t extent = 0;
+    /* Peel redundant grouping around the literal, e.g. ((T){...}); the
+     * matching ')' is consumed once the initializer is done. */
+    uint32_t grouped = 0;
+    while (ty_is_struct(*ty) &&
+           g_cf.tokens[cf_token_pos + grouped].kind == TOK_LPAREN &&
+           g_cf.tokens[cf_token_pos + grouped + 1].kind == TOK_LPAREN &&
+           !cf_is_type_start(cf_token_pos + grouped + 1) &&
+           is_compound_literal(cf_token_pos + grouped + 1))
+        grouped++;
+    cf_token_pos += grouped;
     if (ty_is_struct(*ty) && is_compound_literal(cf_token_pos)) {
         cf_token_pos++;
         CType literal = cf_parse_type_name();
@@ -1655,8 +1746,13 @@ static uint32_t parse_glob_init_into(uint32_t data_off, CType *ty, bool standalo
             InitSlot slot = init_next_slot(&cursor);
             if (peek_kind() != TOK_LBRACE) {
                 CType value = make_type(TY_VOID);
-                if ((is_init_array(slot.type) || ty_is_struct(slot.type)) && is_compound_literal(cf_token_pos)) {
-                    uint32_t saved = cf_token_pos++;
+                if ((is_init_array(slot.type) || ty_is_struct(slot.type)) && is_grouped_compound_literal(cf_token_pos)) {
+                    uint32_t saved = cf_token_pos;
+                    while (g_cf.tokens[cf_token_pos].kind == TOK_LPAREN &&
+                           g_cf.tokens[cf_token_pos + 1].kind == TOK_LPAREN &&
+                           !cf_is_type_start(cf_token_pos + 1))
+                        cf_token_pos++;
+                    cf_token_pos++; /* the literal's '(' */
                     value = cf_parse_type_name();
                     cf_token_pos = saved;
                 }
@@ -1698,6 +1794,7 @@ static uint32_t parse_glob_init_into(uint32_t data_off, CType *ty, bool standalo
     } else {
         parse_glob_scalar_init(data_off, *ty);
     }
+    while (grouped--) expect_tok(TOK_RPAREN, "')' after record literal initializer");
     uint32_t nominal = cf_type_size(*ty);
     return extent > nominal ? extent : nominal;
 }
