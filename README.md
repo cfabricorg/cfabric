@@ -92,9 +92,9 @@ packaging/vendoring). Checked-in examples live in
 | :---: | :---: | :---: |
 | ![Z80 Mandelbrot](docs/img/mandel_z80.png) | ![Game Boy Mandelbrot](docs/img/mandel_gb.png) | ![6502 Mandelbrot](docs/img/mandel_6502.png) |
 
-| Motorola 68000 (Atari ST, Amiga) | Digital PDP-11 (in-tree interpreter) |
-| :---: | :---: |
-| ![68000 Mandelbrot](docs/img/mandel_68k.png) | ![PDP-11 Mandelbrot](docs/img/mandel_pdp11.png) |
+| Motorola 68000 (Atari ST, Amiga) | Digital PDP-11 (in-tree interpreter) | Amstrad CPC 464/664 (Mode 1, `.dsk`/`.sna`) |
+| :---: | :---: | :---: |
+| ![68000 Mandelbrot](docs/img/mandel_68k.png) | ![PDP-11 Mandelbrot](docs/img/mandel_pdp11.png) | ![Amstrad CPC Mandelbrot](docs/img/mandel_cpc.png) |
 
 ---
 
