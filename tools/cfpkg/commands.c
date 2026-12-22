@@ -4040,6 +4040,7 @@ static int ensure_target_graph(LoadedPackage *pkg, const BuildSpec *spec,
 
 static int load_build_package(LoadedPackage *pkg) {
     if (load_package(pkg) != 0) return 1;
+    if (pkg->manifest->use_make) return 0;
     char error[512];
     if (build_lock_graph(pkg, 1) != 0) {
         free_loaded(pkg);
@@ -4716,10 +4717,78 @@ static int cargo_command(const LoadedPackage *pkg, CmdKind kind,
     return status < 0 ? 1 : status;
 }
 
+/* C bootstrap packages delegate compilation to Make. The Makefile owns the
+ * translation-unit list, frontend defines and host platform flags. */
+static int make_command(const LoadedPackage *pkg, CmdKind kind,
+                        const BuildOptions *opts, int argc, char **argv) {
+    if (!cfpkg_is_regular_file("Makefile")) {
+        errorf("package.toolchain = 'make' requires a local Makefile");
+        return 1;
+    }
+    if (strcmp(opts->target, "host")) {
+        errorf("the Make toolchain only supports --target host");
+        return 2;
+    }
+    if (opts->lib_requested || opts->bin || opts->all_features ||
+        opts->no_default_features || opts->feature_arg_count || opts->profile ||
+        opts->release || kind == CMD_CHECK || kind == CMD_TEST) {
+        errorf("the Make toolchain only supports build and run on the host target");
+        return 2;
+    }
+    const char *make_target = "all";
+    if (kind == CMD_RUN) {
+        if (pkg->manifest->bin_count != 1) {
+            errorf("the Make toolchain requires exactly one binary target to run");
+            return 1;
+        }
+        int status = make_command(pkg, CMD_BUILD, opts, argc, argv);
+        if (status != 0) return status;
+        char **run_args = calloc((size_t)(argc - opts->arg_start) + 2,
+                                 sizeof(*run_args));
+        if (!run_args) {
+            errorf("out of memory");
+            return 1;
+        }
+        char *named_artifact =
+            join_path(pkg->root, pkg->manifest->bins[0].name);
+        if (!named_artifact) {
+            free(run_args);
+            errorf("out of memory");
+            return 1;
+        }
+        run_args[0] = named_artifact;
+        for (int i = opts->arg_start; i < argc; i++)
+            run_args[i - opts->arg_start + 1] = argv[i];
+        status = cfpkg_run_process(run_args);
+        free(named_artifact);
+        free(run_args);
+        return status < 0 ? 1 : status;
+    }
+    char *args[] = {(char *)"make", (char *)make_target, NULL};
+    fprintf(stderr, "   Using Make for %s\n", pkg->manifest->name);
+    int status = cfpkg_run_process(args);
+    return status < 0 ? 1 : status;
+}
+
 static int dispatch_single(CmdKind kind, int argc, char **argv,
                            const BuildOptions *opts, const char *argv0) {
     LoadedPackage pkg;
     if (load_build_package(&pkg) != 0) return 1;
+    if (pkg.manifest->use_make) {
+        if (opts->cfabric) {
+            errorf("the Make toolchain does not support --cfabric");
+            free_loaded(&pkg);
+            return 2;
+        }
+        if (opts->package || opts->workspace) {
+            errorf("the Make toolchain does not support --package or --workspace");
+            free_loaded(&pkg);
+            return 2;
+        }
+        int status = make_command(&pkg, kind, opts, argc, argv);
+        free_loaded(&pkg);
+        return status;
+    }
     if (pkg.manifest->use_cargo && !opts->cfabric) {
         int status = cargo_command(&pkg, kind, opts, argc, argv);
         free_loaded(&pkg);
@@ -5133,8 +5202,36 @@ int cfpkg_cmd_clean(int argc, char **argv) {
         if (load_manifest_at(abs, &manifest, error, sizeof(error)) == 0) {
             if (manifest->has_workspace && !manifest->has_package)
                 ws_root = dup_text(abs, strlen(abs));
-            else
+            else if (!manifest->use_make)
                 ws_root = discover_workspace_root(abs, manifest);
+            if (manifest->use_make) {
+                char cwd[4096];
+                if (!getcwd(cwd, sizeof(cwd))) {
+                    errorf("cannot determine current directory: %s", strerror(errno));
+                    cfpkg_manifest_free(manifest);
+                    free(ws_root);
+                    free(abs);
+                    free(root);
+                    return 1;
+                }
+                if (chdir(abs) != 0) {
+                    errorf("cannot enter package directory '%s': %s", abs,
+                           strerror(errno));
+                    cfpkg_manifest_free(manifest);
+                    free(ws_root);
+                    free(abs);
+                    free(root);
+                    return 1;
+                }
+                char *make_args[] = {(char *)"make", (char *)"clean", NULL};
+                int status = cfpkg_run_process(make_args);
+                if (restore_cwd(cwd, error, sizeof(error)) != 0) status = -1;
+                cfpkg_manifest_free(manifest);
+                free(ws_root);
+                free(abs);
+                free(root);
+                return status < 0 ? 1 : status;
+            }
             cfpkg_manifest_free(manifest);
         } else {
             errorf("%s", error);
@@ -7519,8 +7616,10 @@ int cfpkg_cmd_install(int argc, char **argv, const char *argv0) {
     FeatureSet features;
     char *cfabric_path = NULL;
     int status = load_build_package(&pkg);
-    if (!status && pkg.manifest->use_cargo && !opts.cfabric) {
-        errorf("cfpkg install does not support the Cargo toolchain");
+    if (!status &&
+        (pkg.manifest->use_make ||
+         (pkg.manifest->use_cargo && !opts.cfabric))) {
+        errorf("cfpkg install does not support the Cargo or Make toolchain");
         free_loaded(&pkg);
         status = 1;
     }

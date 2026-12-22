@@ -170,6 +170,24 @@ doctests. Use `--lib` to restrict the run to library unit tests.
 This setting applies to the selected root, not to dependencies compiled as
 part of a CFabric graph. It does not support `cfpkg install` or cross targets.
 
+### C packages using Make
+
+For a C package, set `language = "c"` and `toolchain = "make"` under
+`[package]` to delegate compilation to the local `Makefile`. The Makefile owns
+the source list, include paths, frontend defines, and host platform flags.
+`cfpkg build` runs `make all`, `cfpkg run` builds and runs `./cfabric`, and
+`cfpkg clean` runs `make clean`. Other CFabric-specific build options and
+`cfpkg install` are not supported by this toolchain.
+
+The repository root uses this form in `cfabric.toml`, so the full compiler can
+be built with:
+
+```sh
+make cfpkg
+./cfpkg build
+./cfpkg run -- --version
+```
+
 ### Dependency features
 
 Dependencies support:

@@ -500,6 +500,55 @@ def test_cargo_toolchain():
         assert res.returncode != 0 and "package.toolchain" in res.stderr
 
 
+def test_make_toolchain():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "src").mkdir()
+        (tmp / "src/main.c").write_text("int main(void) { return 0; }\n")
+        (tmp / "src/api.c").write_text("int answer(void) { return 42; }\n")
+        (tmp / "cfabric.toml").write_text(
+            '[package]\nname = "cfabric"\nversion = "1.6.0"\n'
+            'language = "c"\nkind = "bin"\ntoolchain = "make"\n\n'
+            '[[bin]]\nname = "cfabric"\npath = "src/main.c"\n\n'
+            '[lib]\nname = "cfabric"\npath = "src/api.c"\n'
+        )
+        (tmp / "Makefile").write_text(
+            "all:\n"
+            "\t@printf 'built\\n'\n"
+            "clean:\n"
+            "\t@printf 'cleaned\\n'\n"
+        )
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        make = bin_dir / "make"
+        make.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$MAKE_CALLS"\n')
+        make.chmod(0o755)
+        cfabric = tmp / "cfabric"
+        cfabric.write_text('#!/bin/sh\nprintf "run:%s\\n" "$*"\n')
+        cfabric.chmod(0o755)
+        calls = tmp / "make-calls"
+        env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+                   MAKE_CALLS=str(calls))
+
+        res = run(["build"], cwd=tmp, env=env)
+        assert res.returncode == 0 and "Using Make for cfabric" in res.stderr
+        res = run(["run", "--", "--version"], cwd=tmp, env=env)
+        assert res.returncode == 0 and res.stdout == "run:--version\n"
+        res = run(["clean"], cwd=tmp, env=env)
+        assert res.returncode == 0
+        assert calls.read_text().splitlines() == ["all", "all", "clean"]
+        assert not (tmp / "cfpkg.lock").exists()
+
+        for args in (["build", "--release"], ["build", "--lib"],
+                     ["build", "--bin", "cfabric"], ["check"], ["test"]):
+            res = run(args, cwd=tmp, env=env)
+            assert res.returncode == 2 and "only supports build and run" in res.stderr
+
+        (tmp / "Makefile").unlink()
+        res = run(["build"], cwd=tmp, env=env)
+        assert res.returncode != 0 and "requires a local Makefile" in res.stderr
+
+
 def test_path_dependencies_and_crate_namespaces():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3262,6 +3311,7 @@ def main():
         test_build_from_subdirectory,
         test_build_failures,
         test_cargo_toolchain,
+        test_make_toolchain,
         test_path_dependencies_and_crate_namespaces,
         test_check_features,
         test_test_harness,

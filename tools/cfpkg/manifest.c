@@ -246,11 +246,12 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
     if (strcmp(manifest->language, "rust") != 0 &&
         strcmp(manifest->language, "python") != 0 &&
         strcmp(manifest->language, "vala") != 0 &&
-        strcmp(manifest->language, "v") != 0) {
+        strcmp(manifest->language, "v") != 0 &&
+        strcmp(manifest->language, "c") != 0) {
         CfPkgTomlEntry *entry = find_entry(package, "language");
         fail(ctx, entry ? entry->value->line : pkg_line,
              entry ? entry->value->column : pkg_column,
-             "unsupported language '%s' (expected rust, python, vala or v)",
+             "unsupported language '%s' (expected rust, python, vala, v or c)",
              manifest->language);
         return 0;
     }
@@ -259,12 +260,14 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
         char *name = take_string(ctx, tool->value, "package.toolchain");
         if (!name) return 0;
         manifest->use_cargo = !strcmp(name, "cargo");
+        manifest->use_make = !strcmp(name, "make");
         int valid = !strcmp(name, "cfabric") ||
-                    (manifest->use_cargo && !strcmp(manifest->language, "rust"));
+                    (manifest->use_cargo && !strcmp(manifest->language, "rust")) ||
+                    (manifest->use_make && !strcmp(manifest->language, "c"));
         free(name);
         if (!valid) {
             fail(ctx, tool->line, tool->column,
-                 "package.toolchain must be 'cfabric' or, for Rust, 'cargo'");
+                 "package.toolchain must be 'cfabric', 'make' for C, or, for Rust, 'cargo'");
             return 0;
         }
     }
@@ -317,6 +320,7 @@ static char *dup_literal(const char *text) {
 
 static const char *lang_source_ext(const char *language) {
     if (language && !strcmp(language, "python")) return ".py";
+    if (language && !strcmp(language, "c")) return ".c";
     if (language && !strcmp(language, "vala")) return ".vala";
     if (language && !strcmp(language, "v")) return ".v";
     return ".rs";

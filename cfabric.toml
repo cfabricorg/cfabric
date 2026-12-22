@@ -1,0 +1,14 @@
+[package]
+name = "cfabric"
+version = "1.6.0"
+language = "c"
+kind = "bin"
+toolchain = "make"
+
+[[bin]]
+name = "cfabric"
+path = "src/main.c"
+
+[lib]
+name = "cfabric"
+path = "src/api.c"
