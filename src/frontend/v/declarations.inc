@@ -362,6 +362,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     else if (module == 0 && free_function && !generic) cf_str_terminate(core->name, name.text);
     else snprintf(core->name, sizeof(core->name), ".Lcf_v_%u_%u", module, id);
     core->is_static = !is_main && !export_name.len;
+    core->py_export = export_name.len != 0;
     uint8_t hidden = indirect_result(result);
     bool owns = owns_array_result(result);
     core->ret_type = abi_type(is_main ? VT_INT : hidden ? VT_VOID : result);

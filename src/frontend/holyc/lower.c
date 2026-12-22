@@ -217,6 +217,7 @@ static int declare(HcLower *p, HcObj *fn) {
     /* Keep ordinary functions available to cf_get_fn and HLS callers. */
     core->is_static = fn->from_prelude || (!main && !fn->is_public &&
         (p->exe || cf_link_active() || (g_cf.cli_flags & CLI_HOSTED_OBJ)));
+    core->py_export = fn->is_public;
     core->is_defined = true;
     core->no_inline = !!(fn->hints & HINT_NOINLINE);
     core->inline_hint = !!(fn->hints & HINT_INLINE);

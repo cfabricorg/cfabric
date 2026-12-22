@@ -143,6 +143,7 @@ static void register_function(TsParser *p, bool exported, bool is_default, bool 
     bool anonymous = is_default && (p->lex.token.kind == '(' || p->lex.token.kind == '<');
     TsToken name = anonymous ? fallback : name_token(p);
     uint32_t id = register_callable(p, name, 0, async || generator || p->file || files[p->file].wrapped, -1);
+    g_cf.cores[id].py_export = exported;
     if (generator) mark_generator(id, name.line);
     if (async) mark_async(p, id, name.line);
     if (!anonymous) bind_name(p, name, TS_FUNC, id, exported && !is_default);

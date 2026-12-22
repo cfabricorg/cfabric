@@ -902,6 +902,7 @@ typedef struct {
                                 * survive a bare branch back to body_offset, so
                                 * the emitters give this core a real frame. */
     uint8_t  is_static;
+    uint8_t  py_export;         /* Frontend marks this as an exported entry point (py-ext). */
     bool     is_asm;           /* A standalone assembly label uses its literal object symbol name. */
     bool     has_checked_memory;
     bool     has_volatile_memory;
