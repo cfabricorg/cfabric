@@ -135,6 +135,7 @@ static bool harmless_helper(CfStr name) {
         CF_STR_INIT("__cf_ts_any_from_number"), CF_STR_INIT("__cf_ts_any_from_string"),
         CF_STR_INIT("__cf_ts_any_expect_number"), CF_STR_INIT("__cf_ts_any_expect_string"),
         CF_STR_INIT("__cf_ts_any_expect_bool"), CF_STR_INIT("__cf_ts_any_truthy"),
+        CF_STR_INIT("__cf_ts_field_at"), CF_STR_INIT("__cf_ts_key_field_at"),
         CF_STR_INIT("__cf_ts_string_equal"), CF_STR_INIT("__cf_ts_string_compare"),
         CF_STR_INIT("__cf_ts_remainder"), CF_STR_INIT("__cf_ts_bitwise"), CF_STR_INIT("pow"),
         CF_STR_INIT("__cf_ts_pending"), CF_STR_INIT("__cf_ts_guard"),
@@ -407,12 +408,23 @@ static bool site_slots(TsParser *p, uint16_t site, uint16_t *object, uint16_t *p
  * `boxed` a box. Seldom, and then here, the place is known but unlike that:
  * the results are the address and whether there is a box. Outside loops what
  * was seen is not worth keeping in slots. */
-static uint16_t find_place(TsParser *p, TsValue object, uint16_t site, bool boxed, uint32_t hit, uint32_t slow,
-                           uint16_t *box) {
+static uint16_t find_place(TsParser *p, TsValue object, uint16_t site, uint16_t key, bool boxed,
+                           uint32_t hit, uint32_t slow, uint16_t *box) {
     uint16_t saw = 0, place;
-    bool kept = site_slots(p, site, &saw, &place);
+    /* Computed keys can change or re-enter this site with another key.
+     * Always validate the site's current key before using its offsets. */
+    bool kept = key == WIRE_NONE && site_slots(p, site, &saw, &place);
+    if (key != WIRE_NONE) {
+        uint16_t saved = emit(p, OP_MEM_LD, 0, MEM_I64, site, WIRE_NONE, offsetof(CfTsKeySite, key));
+        uint32_t same = label(p);
+        branch(p, OP_BRNZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, key, saved, 0), same);
+        branch(p, OP_BRZ, saved, slow);
+        TsValue args[] = {ts_value(TS_TYPE_STRING, key), ts_value(TS_TYPE_STRING, saved)};
+        branch(p, OP_BRZ, runtime_call(p, CF_STR_LIT("__cf_ts_string_equal"), TY_BOOL, args, 2).wire, slow);
+        branch(p, OP_LABEL, WIRE_NONE, same);
+    }
     if (!kept) place = slot(p, TY_I64);
-    uint32_t miss = label(p), second = label(p), found = label(p), other = label(p), outside = label(p), have = label(p);
+    uint32_t miss = label(p), found = label(p), other = label(p), outside = label(p), have = label(p);
     uint16_t head = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
     if (kept) {
         branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, head, read_slot(p, TY_I64, saw), 0), miss);
@@ -421,12 +433,23 @@ static uint16_t find_place(TsParser *p, TsValue object, uint16_t site, bool boxe
         p->seldom++;
     }
     uint16_t at = slot(p, TY_I64), base = slot(p, TY_I64);
-    for (int way = 0; way < 2; way++) {
-        uint16_t seen = emit(p, OP_MEM_LD, 0, MEM_I64, site, WIRE_NONE, way * 16);
-        branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, head, seen, 0), way ? slow : second);
-        write_slot(p, ts_value(TY_I64, emit(p, OP_MEM_LD, 0, MEM_I64, site, WIRE_NONE, way * 16 + 8)), at);
-        branch(p, OP_JMP, WIRE_NONE, found);
-        if (!way) rare(p, second);
+    for (int way = 0; way <= CF_TS_SITE_FIXED; way++) {
+        uint16_t table = site;
+        int off = offsetof(CfTsSite, fixed) + way * sizeof(CfTsSeen);
+        if (way == CF_TS_SITE_FIXED) {
+            /* The shape occupies the high 32 bits. Scale its low bits by
+             * 16 bytes per entry as part of the shift. */
+            uint16_t index = op(p, OP_LSR, 0, head, constant(p, FLAG_NONNEG, 28));
+            index = op(p, OP_AND, 0, index, constant(p, FLAG_NONNEG, (CF_TS_SITE_BUCKETS - 1) * sizeof(CfTsSeen)));
+            table = op(p, OP_ADD, 0, site, index);
+            off = 0;
+        }
+        uint16_t seen = emit(p, OP_MEM_LD, 0, MEM_I64, table, WIRE_NONE, off);
+        uint16_t location = emit(p, OP_MEM_LD, 0, MEM_I64, table, WIRE_NONE, off + offsetof(CfTsSeen, place));
+        write_slot(p, ts_value(TY_I64, location), at);
+        uint16_t match = emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, head, seen, 0);
+        if (way < CF_TS_SITE_FIXED) branch(p, OP_BRNZ, match, found);
+        else branch(p, OP_BRZ, match, slow);
     }
     branch(p, OP_LABEL, WIRE_NONE, found);
     uint16_t where = read_slot(p, TY_I64, at);
@@ -451,12 +474,12 @@ static uint16_t find_place(TsParser *p, TsValue object, uint16_t site, bool boxe
 }
 
 /* Hand out the value of a property as `deliver` does for an entry. */
-static void deliver_field(TsParser *p, TsValue object, uint16_t site, uint16_t out, uint16_t owner, uint16_t number,
-                          uint32_t clean, uint32_t slow, bool own) {
+static void deliver_field(TsParser *p, TsValue object, uint16_t site, uint16_t key, uint16_t out,
+                          uint16_t owner, uint16_t number, uint32_t clean, uint32_t slow, bool own) {
     bool boxed = clean == NO_LABEL;
     uint32_t hit = label(p), got = label(p);
     unsigned seldom = p->seldom;
-    uint16_t kind, place = find_place(p, object, site, boxed, hit, slow, &kind);
+    uint16_t kind, place = find_place(p, object, site, key, boxed, hit, slow, &kind);
     uint16_t address = read_slot(p, TY_I64, p->place_at);
     uint32_t other = label(p);
     uint16_t box = op(p, OP_AND, 0, kind, constant(p, FLAG_NONNEG, PLACE_BOX));
@@ -550,7 +573,8 @@ static TsElement take_element_as(TsParser *p, TsValue *value, uint16_t number, u
     /* Each inline read uses two slots; leave room in very large functions. */
     if (value->type != TS_TYPE_ANY || w == WIRE_NONE || w < p->core->start_node + 3 || w >= g_cf.node_count ||
         p->core->num_locals + 64 > MAX_LOCALS) return element;
-    bool named = is_extern_call(w, 3, CF_STR_LIT("__cf_ts_get_name_at"));
+    bool computed = is_extern_call(w, 3, CF_STR_LIT("__cf_ts_get_key_at"));
+    bool named = computed || is_extern_call(w, 3, CF_STR_LIT("__cf_ts_get_name_at"));
     if (!named && !is_extern_call(w, 2, CF_STR_LIT("__cf_ts_get_index"))) return element;
     uint8_t count = named ? 3 : 2;
     TsValue args[3];
@@ -586,7 +610,8 @@ static TsElement take_element_as(TsParser *p, TsValue *value, uint16_t number, u
     element.owners[element.count++] = owner;
     uint16_t zero = constant(p, FLAG_NONNEG, 0), entry;
     if (named) {
-        deliver_field(p, args[0], args[2].wire, out, owner, number, clean, slow, own);
+        deliver_field(p, args[0], args[2].wire, computed ? args[1].wire : WIRE_NONE,
+                      out, owner, number, clean, slow, own);
     } else {
         uint16_t i = integer ? source : array_index(p, args[1], slow);
         const TsLocal *view = viewed_local(p, args[0].wire);
@@ -625,8 +650,21 @@ static TsElement take_element_as(TsParser *p, TsValue *value, uint16_t number, u
     p->seldom++;
     if (integer) args[1].wire = op(p, OP_ITOF, FLAG_FLOAT, source, WIRE_NONE);
     if (literal) args[1].wire = string_address(p, (uint32_t)text);
-    TsValue owned = runtime_call(p, named ? CF_STR_LIT("__cf_ts_get_name_at") : CF_STR_LIT("__cf_ts_get_index"),
-                                 TS_TYPE_ANY, args, count);
+    CfStr helper = computed ? CF_STR_LIT("__cf_ts_get_key_at") :
+                   named ? CF_STR_LIT("__cf_ts_get_name_at") : CF_STR_LIT("__cf_ts_get_index");
+    if (named && clean != NO_LABEL) {
+        /* Numeric misses, including objects without shapes, need no box either. */
+        CfStr lookup = computed ? CF_STR_LIT("__cf_ts_key_field_at") : CF_STR_LIT("__cf_ts_field_at");
+        uint16_t field = runtime_call(p, lookup, TY_I64, args, 3).wire;
+        uint32_t generic = label(p);
+        branch(p, OP_BRZ, field, generic);
+        deliver(p, field, out, owner, number, clean, generic, own);
+        branch(p, OP_JMP, WIRE_NONE, done);
+        rare(p, generic);
+        helper = CF_STR_LIT("__cf_ts_get_name");
+        count = 2;
+    }
+    TsValue owned = runtime_call(p, helper, TS_TYPE_ANY, args, count);
     write_slot(p, owned, out);
     if (!own) write_slot(p, owned, owner);
     p->seldom = seldom;

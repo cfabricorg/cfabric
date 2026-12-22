@@ -204,7 +204,7 @@ static void typed_number_set(TsParser *p, TsValue object, TsValue index, TsValue
 static void set_number_property(TsParser *p, TsValue object, TsValue key, TsValue site, uint16_t number) {
     uint32_t slow = label(p), done = label(p), hit = label(p);
     unsigned seldom = p->seldom;
-    uint16_t kind, place = find_place(p, object, site.wire, false, hit, slow, &kind);
+    uint16_t kind, place = find_place(p, object, site.wire, WIRE_NONE, false, hit, slow, &kind);
     branch(p, OP_BRNZ, kind, slow);
     store_literal_word(p, read_slot(p, TY_I64, p->place_at), 0, MEM_F64, number);
     branch(p, OP_JMP, WIRE_NONE, done);

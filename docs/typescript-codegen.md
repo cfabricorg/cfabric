@@ -342,12 +342,13 @@ furthest behind Bun. It lists what helped, what did not, and what got slower.
   that a property is in the same place. It is computed when a property access
   first needs it.
 
-Each property access in the program has a site with the last four shapes it saw
+At `bb2b69e7`, each property access had a site with the last four shapes it saw
 and the place of the property in each. Compiled code loads tag and shape as one
 word and compares it once. In a loop the last shape and place stay in registers
 (up to 16 accesses per outermost loop), so a hit costs two loads: that word and
 the value. A miss tries the first two entries of the site inline. The runtime
-tries all four, then searches the keys.
+tries all four, then searches the keys. See [dynamic property reads](#dynamic-property-reads)
+for the current cache layout and computed keys.
 
 ### Rules for changes to the runtime
 
@@ -453,8 +454,9 @@ The first three motivated the [follow-up below](#scalar-replacement-and-field-re
    as `split` values do within a function, or inline such small functions.
 4. **Large sets of objects (2× at 50,000).** Allocate room for as many
    properties as the literal has and move rarely used fields out.
-5. **Several shapes at one access (1.7×).** Only two are tested inline. Keep
-   the number unboxed when the runtime finds the property, too.
+5. **Several shapes at one access (1.7×).** Only two were tested inline.
+   [Dynamic property reads](#dynamic-property-reads) now keep the number
+   unboxed when the runtime finds the property, too.
 6. **JSON (1.7×).** Unchanged by this work. Records with the same keys could
    reuse the shape of the previous one, and their keys could be compared with
    the expected ones instead of being looked up. Profile it first: static
@@ -561,6 +563,52 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude bench/ts/field.c \
     "$out/field.dylib" -o "$out/field"
 "$out/field"
 ```
+
+### Dynamic property reads
+
+The [property probes](../bench/ts/properties.ts) sum different values from
+an array of objects. Every iteration reads a property and adds it to the
+running total in source order. The constant-time sum above cannot apply.
+
+On an Apple M1 Max with Bun 1.5.0, median elapsed milliseconds including
+startup over seven interleaved runs after one warm-up. Both CFabric builds
+used `--exe`. All four commands printed identical results for each probe.
+
+| Read | Objects | Layouts | `e7a92b8a` | After | Bun source | Bun compiled |
+|---|---:|---:|---:|---:|---:|---:|
+| `rows[i].x` | 1,200 | 1 | 39.41 | 39.02 | 66.77 | 52.02 |
+| `rows[i].x` | 1,200 | 2 | 56.53 | 55.18 | 79.36 | 64.18 |
+| `rows[i].x` | 1,200 | 3 | 160.14 | 66.43 | 99.16 | 83.85 |
+| `rows[i].x` | 1,200 | 4 | 213.04 | 67.84 | 83.97 | 68.07 |
+| `rows[i].x` | 1,200 | 5 | 669.06 | 72.08 | 100.92 | 86.41 |
+| `rows[i].x` | 50,000 | 1 | 64.91 | 63.06 | 66.49 | 52.08 |
+| `rows[i][key]` | 1,200 | 1 | 91.99 | 10.95 | 37.81 | 22.61 |
+| `rows[i][key]` | 1,200 | 3 | 93.31 | 14.23 | 40.22 | 25.64 |
+
+Named reads run 24 million times. Computed reads run 3,999,600 times
+with a string parameter. Run `python3 bench/ts/objects.py --properties`
+and optionally add `--baseline /path/to/old/cfabric`.
+
+- The [cache](../src/frontend/ts/ts_value.h) keeps the first three shapes
+  at fixed offsets. The low two bits of each further shape select one of
+  four buckets. [Generated code](../src/frontend/ts/values.inc) checks the
+  full tag and shape before using an offset. A collision replaces just one
+  bucket. Testing all four old entries inline helped three layouts but
+  still evicted an entry on every read with five cyclic layouts.
+- A named site costs 112 bytes of static data, up from 64. Computed reads
+  using a local string in a loop use 120 bytes. These sites check the
+  current key by identity or UTF-16 contents every time, including after a
+  getter re-enters the function. They only remember immortal strings.
+  Changing the key invalidates all offsets at that site.
+- On a miss, the [runtime](../src/ir/rt_caps.c) can lend the caller an own
+  data property for an immediate load. This avoids allocating a numeric
+  box even for objects that have no shape. Accessors, inherited properties
+  and missing keys still use ordinary lookup.
+- Large scans still trail compiled Bun. Reducing the inline capacity from
+  four fields to two shrank objects from 192 to 144 bytes. In a separate
+  trial it helped at 50,000 objects but slowed the 1,200-object single-layout
+  case from 39 to 54 ms and pushed three-field objects into a separate
+  allocation. The object layout stays unchanged.
 
 ## Reproduce
 

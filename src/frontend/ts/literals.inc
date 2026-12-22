@@ -257,8 +257,14 @@ static TsValue object_key(TsParser *p, TsLexer *start) {
     return ascii_literal(p, token.text);
 }
 
-/* Borrow the receiver and consume the key. Keep native keys unboxed even
- * when the receiver's type is only known at run time. */
+static TsValue new_property_site(TsParser *p, uint32_t size) {
+    uint32_t id = allocate_data(p->lex.token.line, TY_VOID, size);
+    /* No object looks like this. */
+    for (uint32_t way = 0; way < CF_TS_SITE_BUCKETS + CF_TS_SITE_FIXED; way++)
+        initial_word(id, sizeof(CfTsSeen) * way, -1);
+    return ts_value(TY_I64, emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, g_cf.globals[id].data_off));
+}
+
 /* Remember per property read where the property was. Code outside loops and
  * functions runs once and has no use for that. A Map has its own `size`. */
 static bool property_site(TsParser *p, TsValue key, TsValue *site) {
@@ -266,13 +272,12 @@ static bool property_site(TsParser *p, TsValue key, TsValue *site) {
         g_cf.global_count > MAX_GLOBALS / 2) return false;
     const CfTsString *name = literal_string((uint32_t)g_cf.nodes[key.wire].imm);
     if (name->length == 4 && name->text[0] == 's' && name->text[1] == 'i') return false;
-    uint32_t id = allocate_data(p->lex.token.line, TY_VOID, 64);
-    /* No object looks like this. */
-    for (uint32_t way = 0; way < 4; way++) initial_word(id, 16 * way, -1);
-    *site = ts_value(TY_I64, emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, g_cf.globals[id].data_off));
+    *site = new_property_site(p, sizeof(CfTsSite));
     return true;
 }
 
+/* Borrow the receiver and consume the key. Keep native keys unboxed even
+ * when the receiver's type is only known at run time. */
 static TsValue get_property(TsParser *p, TsValue object, TsValue key, int line) {
     key = materialize(p, key);
     p->held.wire = 0;

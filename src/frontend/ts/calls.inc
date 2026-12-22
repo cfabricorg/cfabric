@@ -503,6 +503,10 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
             prefix = 0;
             break;
         }
+        /* A local string stays alive during the lookup. Dropping its temporary
+         * retain also lets rows[i][key] borrow the row across the key read. */
+        bool local_key = key.type == TS_TYPE_STRING && inline_counts(p) &&
+                         g_cf.global_count <= MAX_GLOBALS / 2 && cancel_local_retain(p, &key, false);
         bool borrowed = borrow_local_read(p, &object);
         if (!borrowed) borrowed = cancel_local_retain(p, &object, false);
         /* Converting any other key can call its toString(). */
@@ -521,6 +525,9 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
         } else if (expected == TY_F64 && numeric_index && result == WIRE_NONE &&
                    (p->lex.token.kind == ';' || p->lex.token.kind == '}')) {
             value = typed_number_get(p, object, key);
+        } else if (local_key) {
+            TsValue args[] = {object, key, new_property_site(p, sizeof(CfTsKeySite))};
+            value = runtime_call(p, CF_STR_LIT("__cf_ts_get_key_at"), TS_TYPE_ANY, args, 3);
         } else value = get_property(p, object, key, access.line);
         if (element.taken) {
             uint32_t first = g_cf.node_count;

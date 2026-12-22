@@ -852,6 +852,7 @@ static TsValue split_operand(TsParser *p, int kind, TsValue value) {
          kind != TS_LE && kind != TS_GE) || value.type != TS_TYPE_ANY || value.split.read || !inline_counts(p) ||
         p->core->num_locals + 64 > MAX_LOCALS || p->lex.token.kind == TS_NUM || p->lex.token.kind == TS_STRING ||
         (!is_extern_call(value.wire, 3, CF_STR_LIT("__cf_ts_get_name_at")) &&
+         !is_extern_call(value.wire, 3, CF_STR_LIT("__cf_ts_get_key_at")) &&
          !is_extern_call(value.wire, 2, CF_STR_LIT("__cf_ts_get_index")))) return value;
     value = split_number(p, value);
     return split_value(p, value.split.number, value.split.box);

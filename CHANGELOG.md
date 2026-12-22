@@ -22,6 +22,10 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Changed
 
+- TypeScript loops read numeric fields faster across different object layouts
+  and when a local string selects the property. See
+  [dynamic property read timings](docs/typescript-codegen.md#dynamic-property-reads).
+
 - TypeScript loops that repeatedly add an unchanged numeric field or local
   can now run in constant time on ARM64 and x64 when every addition is exact.
   See [measurements and guard conditions](docs/typescript-codegen.md#exact-sums-of-invariant-fields).

@@ -4117,6 +4117,89 @@ x1 1 0
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
 
 
+def test_computed_property_sites():
+    # More shapes than cache entries, reordered fields, and a getter that
+    # re-enters the same read with a different key.
+    source = """
+        function column(rows: any[], key: string): number {
+            let v = 0;
+            for (let i = 0; i < rows.length; i++) v += rows[i][key];
+            return v;
+        }
+        function bump(rows: any[]): number {
+            let v = 0;
+            for (let i = 0; i < rows.length; i++) {
+                rows[i].x += 1;
+                v += rows[i].x;
+            }
+            return v;
+        }
+        function alternating(o: any, n: number): number {
+            let key = "x";
+            let v = 0;
+            for (let i = 0; i < n; i++) {
+                v += o[key];
+                key = key === "x" ? "y" : "x";
+            }
+            return v;
+        }
+        const a = {x: 1, y: 8};
+        const rows: any[] = [a, {y: 7, x: 2}, {p: 9, x: 3, y: 6}, {a: 1, b: 2, y: 5, x: 4},
+            {x: 5, d: 0, e: 0, f: 0, y: 4}, {a: 0, b: 1, c: 2, y: 3, x: 6},
+            {x: 7, u: 1, y: 2}, {f: 2, x: 8, y: 1}, {y: 0, a: 2, x: 9}];
+        console.log(column(rows, "x"), column(rows, "y"), bump(rows), bump(rows));
+        console.log(column(rows, "x"), alternating(a, 40));
+        let calls = 0;
+        const g = {get x() { calls++; return column(rows, "y"); }};
+        console.log(column([a, g, a, g], "x"), calls);
+        console.log(column([Object.create(a), Object.freeze({x: 4}), {x: true}], "x"));
+        console.log(column([{}, a], "x"), column(["cat", [1,2]], "length"));
+        function heapKey(s: string): number {
+            return column(rows, s.slice(1));
+        }
+        console.log(heapKey("!x"), heapKey("!y"), heapKey("!x"));
+        function labels(rows: any[], key: string): string {
+            let result = "";
+            for (let i = 0; i < rows.length; i++) result += rows[i][key];
+            return result;
+        }
+        const names: any[] = [{x: "a", y: "b"}, {x: "c", y: "d"}];
+        console.log(labels(names, "x"), labels(names, "y"));
+        const changed: any = {x: 4, y: 1};
+        console.log(column([changed], "x"));
+        console.log(delete changed.x);
+        changed.x = 11;
+        console.log(column([changed, changed], "x"));
+        Object.defineProperty(changed, "x", {get() { return ++calls; }});
+        console.log(column([changed, changed], "x"), calls);
+        console.log(column([new Map([["a", 1]])], "size"));
+    """
+    expected = """45 36 54 63
+63 220
+78 2
+8
+NaN 5
+63 36 63
+ac bd
+4
+true
+22
+7 4
+1
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, no_opt=no_opt, stdout=expected)
+    for arch in ("arm64", "x64"):
+        ir = subprocess.check_output(
+            [COMPILER, "--arch=" + arch, "--netlist", "--emit-only", "--lang=ts", "-e", source],
+            text=True, stderr=subprocess.STDOUT)
+        body = ir.split("=== IP Core: column ", 1)[1].split("=== IP Core:", 1)[0]
+        assert "extern=__cf_ts_key_field_at" in body
+        assert "extern=__cf_ts_string_retain" not in body
+        body = ir.split("=== IP Core: bump ", 1)[1].split("=== IP Core:", 1)[0]
+        assert "extern=__cf_ts_field_at" in body
+
+
 def test_property_sites():
     # Reads remember where a property was and borrow what they find: shapes, getters, deletes.
     source = r'''
@@ -5090,6 +5173,7 @@ if __name__ == "__main__":
         test_borrowed_compares_and_remainders()
         test_borrowed_elements()
         test_module_variables()
+        test_computed_property_sites()
         test_property_sites()
         test_integer_loops()
         test_array_views()

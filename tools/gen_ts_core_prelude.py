@@ -404,31 +404,35 @@ static uint32_t cf_ts_shape(CfTsAny *object) {
 /* The shapes of the objects a property access in the program saw last, and
  * where they have the property: compiled code looks there first. The place
  * counts from the object, or with the top bit from its entries. The low bits
- * tell of a box and of a number that must not change. Compiled code tests the
- * first two. */
-enum { CF_TS_SITE_WAYS = 4 };
-typedef struct { uint64_t object; uint64_t place; } CfTsSeen;
-typedef struct { CfTsSeen seen[CF_TS_SITE_WAYS]; } CfTsSite;
-
+ * tell of a box and of a number that must not change. */
 static CfTsProperty *cf_ts_site_field(CfTsAny *object, const CfTsString *key, CfTsSite *site) {
     CfTsCollection *c = object->as.collection;
     uint64_t head = (uint64_t)object->shape << 32 | object->tag;
-    for (int way = 0; object->shape && way < CF_TS_SITE_WAYS; way++)
-        if (site->seen[way].object == head) {
-            uint64_t place = site->seen[way].place;
+    CfTsSeen *seen;
+    for (int way = 0; object->shape && way <= CF_TS_SITE_FIXED; way++) {
+        seen = way < CF_TS_SITE_FIXED ? &site->fixed[way]
+                                      : &site->bucket[object->shape & (CF_TS_SITE_BUCKETS - 1)];
+        if (seen->object == head) {
+            uint64_t place = seen->place;
             char *base = place >> 63 ? (char *)c->entries : (char *)object;
             char *first = (char *)&c->entries->slot;
             return &c->entries[(size_t)(base + (place & 0x7ffffffffffffffcULL) - first) / sizeof(CfTsProperty)];
         }
+    }
     CfTsProperty *field = cf_ts_find_field(c, key);
     uint32_t shape = field ? cf_ts_shape(object) : 0;
     if (shape) {
         bool inside = c->entries == c->first;
         uint64_t place = (uint64_t)((char *)&field->slot - (inside ? (char *)object : (char *)c->entries));
         if (!inside) place |= 1ULL << 63;
-        for (int way = CF_TS_SITE_WAYS - 1; way; way--) site->seen[way] = site->seen[way - 1];
-        site->seen[0].object = (uint64_t)shape << 32 | object->tag;
-        site->seen[0].place = place | (field->numeric ? field->numeric & 2 : 1);
+        seen = &site->bucket[shape & (CF_TS_SITE_BUCKETS - 1)];
+        for (int way = 0; way < CF_TS_SITE_FIXED; way++)
+            if (site->fixed[way].object == (uint64_t)-1) {
+                seen = &site->fixed[way];
+                break;
+            }
+        seen->object = (uint64_t)shape << 32 | object->tag;
+        seen->place = place | (field->numeric ? field->numeric & 2 : 1);
     }
     return field;
 }

@@ -12,13 +12,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def measure(probe, out, baseline):
-    source = Path(__file__).with_name(probe + ".ts").read_text()
-    count = int(re.search(r"console\.log\(sum\((\d+)\)\)", source)[1])
+def measure(probe, out, baseline, program=None):
+    if program is None:
+        source = Path(__file__).with_name(probe + ".ts").read_text()
+        count = int(re.search(r"console\.log\(sum\((\d+)\)\)", source)[1])
+        programs = {1: source, 10: source.replace(f"sum({count})", f"sum({count * 10})")}
+    else:
+        programs = {1: program}
     commands = {}
-    for scale in (1, 10):
+    for scale, source in programs.items():
         path = out / f"{probe}{scale}.ts"
-        path.write_text(source.replace(f"sum({count})", f"sum({count * scale})"))
+        path.write_text(source)
         for mode, compiler in (("CFabric", ROOT / "cfabric"), ("Before", baseline)):
             if not compiler or (mode == "Before" and scale > 1):
                 continue
@@ -58,10 +62,26 @@ def measure(probe, out, baseline):
         print(flush=True)
 
 
+def properties(out, baseline):
+    source = Path(__file__).with_name("properties.ts").read_text()
+    for ways in range(1, 6):
+        call = f"console.log(sum(make(1200, {ways}), 20000));"
+        measure(f"named-{ways}", out, baseline, source + call)
+    measure("50k", out, baseline, source + "console.log(sum(make(50000, 1), 480));")
+    for ways in (1, 3):
+        call = f'console.log(column(make(1200, {ways}), 3333, "x"));'
+        measure(f"key-{ways}", out, baseline, source + call)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, help="older cfabric binary for the short runs")
+    parser.add_argument("--properties", action="store_true", help="measure named and computed keys across layouts")
     args = parser.parse_args()
+    baseline = args.baseline.resolve() if args.baseline else None
     with tempfile.TemporaryDirectory() as tmp:
-        for name in ("classes", "literals", "field"):
-            measure(name, Path(tmp), args.baseline.resolve() if args.baseline else None)
+        if args.properties:
+            properties(Path(tmp), baseline)
+        else:
+            for name in ("classes", "literals", "field"):
+                measure(name, Path(tmp), baseline)

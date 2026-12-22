@@ -28,6 +28,13 @@ enum {
     CF_TS_DENSE_NONE = 0, CF_TS_DENSE_NUMBER = 1, CF_TS_DENSE_BOOL = 2
 };
 
+/* Search the first three shapes directly. Further shapes share four
+ * buckets indexed by the low bits of the shape, with a full tag check. */
+enum { CF_TS_SITE_BUCKETS = 4, CF_TS_SITE_FIXED = 3 };
+typedef struct { uint64_t object; uint64_t place; } CfTsSeen;
+typedef struct { CfTsSeen bucket[CF_TS_SITE_BUCKETS], fixed[CF_TS_SITE_FIXED]; } CfTsSite;
+typedef struct { CfTsSite fields; const CfTsString *key; } CfTsKeySite;
+
 enum { CF_TS_INLINE_ENTRIES = 4 };
 
 typedef struct {
