@@ -812,11 +812,14 @@ static void x87_store80(int base, int32_t disp) {
 }
 /* Copy an 80-bit value, zeroing the padding in the destination. */
 static void x87_copy80(int dst_base, int32_t dst_disp, int src_base, int32_t src_disp) {
-    rex(true, X_RCX, 0, src_base); eb(0x8B); modrm_mem(X_RCX, src_base, -1, 0, src_disp);
-    rex(true, X_RCX, 0, dst_base); eb(0x89); modrm_mem(X_RCX, dst_base, -1, 0, dst_disp);
-    rex(false, X_RCX, 0, src_base); eb(0x0F); eb(0xB7);
-    modrm_mem(X_RCX, src_base, -1, 0, src_disp + 8);  /* movzx ecx, word [src+8] */
-    rex(true, X_RCX, 0, dst_base); eb(0x89); modrm_mem(X_RCX, dst_base, -1, 0, dst_disp + 8);
+    /* RCX may still hold argument four on entry. Only outgoing copies can
+     * have the source address in RAX, before the argument registers load. */
+    int tmp = src_base == X_RAX ? X_RCX : X_RAX;
+    rex(true, tmp, 0, src_base); eb(0x8B); modrm_mem(tmp, src_base, -1, 0, src_disp);
+    rex(true, tmp, 0, dst_base); eb(0x89); modrm_mem(tmp, dst_base, -1, 0, dst_disp);
+    rex(false, tmp, 0, src_base); eb(0x0F); eb(0xB7);
+    modrm_mem(tmp, src_base, -1, 0, src_disp + 8);
+    rex(true, tmp, 0, dst_base); eb(0x89); modrm_mem(tmp, dst_base, -1, 0, dst_disp + 8);
 }
 
 /* UCOMIS and FUCOMIP leave ZF/PF/CF. C comparisons are ordered except !=, which is
