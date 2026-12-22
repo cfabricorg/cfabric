@@ -479,8 +479,8 @@ static bool core_is_inlinable_impl(uint32_t cid, uint32_t caller_id, uint32_t si
     if (g_cf_pgo_gen_path[0] && cal->no_profile && !g_cf.cores[caller_id].no_profile) return false;
     if (g_cf.cores[caller_id].checked_scalar_inline) return checked_scalar_leaf(cal);
     if (cal->no_inline) return false;
-    uint32_t live = 0;
-    bool has_call = false;
+    uint32_t live = 0, warm = 0;
+    bool has_call = false, warm_call = false, cold = false;
     for (uint32_t i = cal->start_node; i < cal->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
@@ -488,9 +488,12 @@ static bool core_is_inlinable_impl(uint32_t cid, uint32_t caller_id, uint32_t si
         if (n->op == OP_CORE_CALL) {
             if ((uint32_t)n->imm == cid || (uint32_t)n->imm == caller_id) return false;
             has_call = true;
+            warm_call |= !cold;
         } else if (n->op == OP_EXTERN_CALL || n->op == OP_CALL_IND) {
             has_call = true;
-        }
+            warm_call |= !cold;
+        } else if (n->op == OP_LABEL) cold = (n->flags & FLAG_COLD) != 0;
+        warm += !cold;
         /* Even the hot-loop exception below is capped at 380 live nodes. */
         if (++live > 380) return false;
     }
@@ -504,6 +507,8 @@ static bool core_is_inlinable_impl(uint32_t cid, uint32_t caller_id, uint32_t si
         !(g_cf.target_arch == ARCH_X64 && site_heat >= 10u && live > 64)) return true;
     if (has_call && (g_cf.cli_flags & CLI_VERILOG)) return false;
     if (has_call && cal_loops == 0 && live <= 24) return true;
+    /* In a loop, a function that calls only from cold blocks is as good as a leaf. */
+    if (has_call && !warm_call && !cal_loops && site_heat >= 10u && warm <= INLINE_MAX_LEAF_NODES) return true;
     uint32_t cs = count_core_callsites(cid);
     if (cal_loops >= 2) {
         bool tiny_hot = (!has_call && cal_loops == 2 && site_heat >= 100u && live <= 80);
@@ -551,6 +556,14 @@ static bool core_is_inlinable(uint32_t cid, uint32_t caller_id, uint32_t site_he
                 count_core_callsites(cid), site_heat, (int)has_call, ok ? "YES" : "no");
     }
     return ok;
+}
+
+static bool cf_core_has_cold(const IPCore *core) {
+    for (uint32_t i = core->start_node; i < core->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->op == OP_LABEL && (n->flags & (FLAG_COLD | FLAG_DEAD)) == FLAG_COLD) return true;
+    }
+    return false;
 }
 
 static bool inline_into_core(uint32_t caller_id) {
@@ -696,7 +709,8 @@ static bool inline_into_core(uint32_t caller_id) {
                 if (caller_int_cnt + new_int_slots > limit) reg_ok = false;
                 if (new_fp_slots > 0 && caller_fp_cnt + new_fp_slots > fp_limit) reg_ok = false;
             } else if ((g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_RV64) &&
-                       cal_span > 96) {
+                       cal_span > 96 && !cf_core_has_cold(cal)) {
+                /* Slots of cold blocks would count as pressure on the loop. */
                 if (new_int_slots > 4 &&
                     caller_int_cnt + new_int_slots > ((g_cf.target_arch == ARCH_ARM64) ? 16u : 12u)) {
                     reg_ok = false;
