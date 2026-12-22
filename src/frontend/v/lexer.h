@@ -30,7 +30,7 @@ typedef struct {
     VToken token;
     int trailing_lines;
     unsigned indent;
-    bool newline_before;
+    bool newline_before, close_script;
 } VLexer;
 
 void v_advance(VLexer *lex);

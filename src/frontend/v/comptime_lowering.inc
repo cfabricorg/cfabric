@@ -808,7 +808,7 @@ static VValue comptime_default(VParser *p, bool allocate, int at) {
 static bool comptime_branch(VParser *p, VJoin *join, bool file_scope) {
     if (!file_scope) return block(p, join);
     expect(p, '{', "'{' before declarations");
-    register_declarations(p);
+    register_declarations(p, false);
     expect(p, '}', "'}' after declarations");
     return false;
 }

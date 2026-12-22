@@ -318,6 +318,34 @@ fn main() {
         assert "DSP_MADD" in lookup or "MUL " in lookup, lookup
 
 
+def test_script_entry():
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "hello_world.v"
+        script.write_text("println('Hello, World!')\n")
+        assert run(CFABRIC, script).stdout == "Hello, World!\n"
+        exe = Path(tmp) / "hello"
+        run(CFABRIC, "-o", exe, script)
+        assert run(exe).stdout == "Hello, World!\n"
+
+        script.write_text("fn main() {}\nprintln(1)\n")
+        failed = run(CFABRIC, script, check=False)
+        assert failed.returncode and "hello_world.v:2:" in failed.stderr and "explicit main" in failed.stderr, failed
+
+        script.write_text("module main\nfn main() {}\n")
+        entry = Path(tmp) / "main.v"
+        entry.write_text("module main\nprintln(1)\n")
+        failed = run(CFABRIC, entry, check=False)
+        assert failed.returncode and "duplicate function 'main'" in failed.stderr, failed
+
+    source = """fn twice(n int) int { return n * 2 }
+x := twice(3)
+if x == 6 { println(@LINE) }
+println(x) // no final newline"""
+    assert run(CFABRIC, "--lang=v", "-e", source).stdout == "3\n6\n"
+    for invalid in ("println(1) }", "if true { println(1)"):
+        assert run(CFABRIC, "--lang=v", "-e", invalid, check=False).returncode
+
+
 def test_examples():
     expected = "Hello, world!\n"
     assert run(CFABRIC, HELLO).stdout == expected
@@ -6870,6 +6898,7 @@ def main():
     parser.add_argument("--v3d", type=Path, help="run the Vec3 probe using this v3d checkout")
     args = parser.parse_args()
     test_examples()
+    test_script_entry()
     test_range_updates()
     test_dos32()
     test_optimization_flags()

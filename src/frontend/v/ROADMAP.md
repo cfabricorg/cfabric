@@ -30,9 +30,13 @@ make test-v
 ```
 
 Use `--lang=v` for inline source or for a file with another extension.
-Programs use a parameterless `fn main()`. For a `_test.v` file, CFabric
-generates an entry point that calls the parameterless `test_*` functions in
-source order. It runs `testsuite_begin` and `testsuite_end` when present.
+A single V file or inline program can use a parameterless `fn main()` or
+put statements after its imports and declarations. In the latter case,
+CFabric runs those statements as an implicit `main`.
+
+For a `_test.v` file, CFabric generates an entry point that calls the
+parameterless `test_*` functions in source order. It runs `testsuite_begin`
+and `testsuite_end` when present.
 Tests with an explicit module declaration also compile the ordinary sources
 in that module in the same directory. The harness selects test functions
 and hooks from the requested test file.

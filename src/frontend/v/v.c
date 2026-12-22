@@ -3153,7 +3153,7 @@ static bool comptime_control(VParser *p, VJoin *join, bool file_scope);
 static bool comptime_match(VParser *p, VJoin *join, bool file_scope);
 static bool assignment_start(const VParser *p);
 static bool statement(VParser *p);
-static void register_declarations(VParser *p);
+static void register_declarations(VParser *p, bool allow_script);
 static VType builtin_type(VToken name);
 static VType parse_type(VParser *p);
 static VType comptime_anonymous_struct(VParser *p, int at);
@@ -16734,7 +16734,9 @@ void v_compile_pipeline(const char *source, const char *path) {
             p.bridge_context = false;
             p.lex = program.files[i].declarations;
             g_cf.diagnostic_file = program.files[i].path;
-            register_declarations(&p);
+            bool entry = i == 0 && !p.tests && (!path || !strcmp(path, program.files[i].path)) &&
+                         cf_str_eq(program.modules[0].name, CF_STR_LIT("main"));
+            register_declarations(&p, entry);
             expect(&p, 0, "end of source");
         }
         if (p.declaring_records) {

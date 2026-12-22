@@ -227,6 +227,10 @@ static void scan_token(VLexer *lex, unsigned depth) {
             kind = end[1] == 'n' ? V_NOT_IN : V_NOT_IS;
             end += 2;
         }
+    } else if (lex->close_script) {
+        /* Emit the implicit main's closing brace once, before EOF. */
+        kind = '}';
+        lex->close_script = false;
     }
     lex->next = end;
     lex->token = (VToken){cf_str_between(start, end), kind, lex->token.line};

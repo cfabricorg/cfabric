@@ -245,6 +245,12 @@ static CfStr static_method_owner(VParser *p, bool has_receiver, VToken *name) {
     return owner.text;
 }
 
+static void index_function(uint32_t id) {
+    uint32_t bucket = cf_str_hash(functions[id].name) % MAX_CORES;
+    function_next[id] = function_heads[bucket];
+    function_heads[bucket] = (uint16_t)(id + 1);
+}
+
 static uint16_t register_function(VParser *p, bool public, VAttributes attrs, uint16_t generic) {
     CfStr export_name = attrs.export_name;
     expect(p, V_FN, "a function declaration");
@@ -389,11 +395,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     function.noreturn = attrs.noreturn;
     function.markused = attrs.markused;
     functions[id] = function;
-    if (replaced < 0 && !generic) {
-        uint32_t bucket = cf_str_hash(name.text) % MAX_CORES;
-        function_next[id] = function_heads[bucket];
-        function_heads[bucket] = (uint16_t)(id + 1);
-    }
+    if (replaced < 0 && !generic) index_function(id);
     skip_declared_body(p);
     return (uint16_t)id;
 }
@@ -1774,7 +1776,32 @@ static void register_global(VParser *p, bool cinit) {
     data[globals.count++] = global;
 }
 
-static void register_declarations(VParser *p) {
+/* The first statement starts an implicit main extending to EOF. Keep the
+ * original source positions and use the ordinary function body passes. */
+static void register_script(VParser *p) {
+    VToken first = token(p);
+    if (g_cf.main_core_id >= 0)
+        cf_die(first.line, "V: cannot use script statements with an explicit main");
+    VLexer body = {.next = first.text.ptr, .token = {cf_str(first.text.ptr, 0), '{', first.line},
+                   .close_script = true};
+    p->lex = body;
+    skip_declared_body(p);
+    if (p->lex.close_script || kind(p)) cf_die(line(p), "V: unexpected '}' in script");
+    if (p->declaring_records) return;
+
+    if (g_cf.core_count == MAX_CORES) cf_die(first.line, "V: too many functions for the script entry point");
+    uint32_t id = g_cf.core_count++;
+    IPCore *core = &g_cf.cores[id];
+    cf_reset_core(core);
+    strcpy(core->name, "main");
+    core->ret_type = abi_type(VT_INT);
+    functions[id] = (VFunction){.name = CF_STR_LIT("main"), .name_line = first.line,
+                                .body = body, .file = p->file, .result = VT_VOID};
+    index_function(id);
+    g_cf.main_core_id = (int32_t)id;
+}
+
+static void register_declarations(VParser *p, bool allow_script) {
     while (kind(p) && kind(p) != '}') {
         if (kind(p) == V_IMPORT) {
             v_skip_imports(&p->lex);
@@ -1880,6 +1907,8 @@ static void register_declarations(VParser *p) {
             while (kind(p) && kind(p) != '{' && kind(p) != '}') v_advance(&p->lex);
             if (kind(p) != '{') cf_die(line(p), "V: expected a declaration body");
             skip_block(&p->lex);
+        } else if (allow_script && attributes.token.text.ptr == token(p).text.ptr) {
+            register_script(p);
         } else {
             cf_die(line(p), "V: expected a function, type, or constant declaration");
         }
