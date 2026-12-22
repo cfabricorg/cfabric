@@ -251,6 +251,73 @@ def run(*args, check=True, env=None):
     return result
 
 
+def test_range_updates():
+    source = """
+struct Point {
+    x int
+    y int
+}
+fn repeat(start int, stop int, amount int) int {
+    mut total := 7
+    for _ in start .. stop { total += amount }
+    return total
+}
+fn field(start int, stop int, point Point) int {
+    mut total := -3
+    for _ in start .. stop { total -= point.x }
+    return total
+}
+fn lookup(start int, stop int, row map[string]int, key string) int {
+    mut total := 7
+    for _ in start .. stop { total += row[key] }
+    return total
+}
+fn bump(mut calls []int) int {
+    calls[0]++
+    return calls[0]
+}
+fn main() {
+    assert repeat(-4, 8, 3) == 43
+    assert repeat(2, 2, 10) == 7
+    assert repeat(20, 2, 10) == 7
+    assert repeat(0, 3, 2147483647) == -2147483644
+    assert field(2, 12, Point{3, 2}) == -33
+    assert lookup(-1, 5, {'x': 2, 'y': 3}, 'y') == 25
+    assert lookup(0, 8, {'x': 4}, 'missing') == 7
+    mut subtotal := u32(2)
+    for _ in 0 .. 10 { subtotal -= u32(1) }
+    assert subtotal == u32(4294967288)
+    mut large := i64(0)
+    for _ in 0 .. 10 { large += i64(2147483647) }
+    assert large == i64(21474836470)
+    mut sum := 1
+    for _ in 0 .. 5 { sum += sum }
+    assert sum == 32
+    mut m := {0: 2, 1: 3, 2: 5}
+    for i in 0 .. 3 { sum += m[i] }
+    assert sum == 42
+    for _ in 0 .. 3 {
+        sum += m[0]
+        m[0]++
+    }
+    assert sum == 51
+    mut calls := [0]
+    for _ in 0 .. 3 { sum += bump(mut calls) }
+    assert sum == 57 && calls[0] == 3
+    mut f := 0.0
+    for _ in 0 .. 10 { f += 0.1 }
+    assert f < 1.0
+    println(sum)
+}
+"""
+    for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+        assert run(CFABRIC, "--lang=v", "-e", source, env=env).stdout == "57\n"
+    for arch in ("arm64", "x64"):
+        ir = run(CFABRIC, "--arch=" + arch, "--netlist", "--emit-only", "--lang=v", "-e", source).stderr
+        lookup = ir.split("=== IP Core: lookup ", 1)[1].split("=== IP Core:", 1)[0]
+        assert "DSP_MADD" in lookup or "MUL " in lookup, lookup
+
+
 def test_examples():
     expected = "Hello, world!\n"
     assert run(CFABRIC, HELLO).stdout == expected
@@ -6742,6 +6809,7 @@ def main():
     parser.add_argument("--v3d", type=Path, help="run the Vec3 probe using this v3d checkout")
     args = parser.parse_args()
     test_examples()
+    test_range_updates()
     test_dos32()
     test_optimization_flags()
     test_macho_executable()

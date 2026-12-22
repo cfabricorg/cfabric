@@ -13408,6 +13408,80 @@ static void emit_iterator_loop(VParser *p, VLoop *loop, VValue source, VToken in
     jump(p, head);
 }
 
+/* A plain map read has an internal search loop and a missing-key branch.
+ * Allow those only for a single update with a simple key. */
+static bool range_map_update(VParser *p, VLexer body) {
+    v_advance(&body); /* { */
+    if (body.token.kind != V_NAME) return false;
+    v_advance(&body);
+    if (body.token.kind != V_ADD_ASSIGN && body.token.kind != V_SUB_ASSIGN) return false;
+    v_advance(&body);
+    if (body.token.kind != V_NAME) return false;
+    int map = find_local(p, body.token.text);
+    if (map < 0 || !map_type(p->locals[map].type)) return false;
+    v_advance(&body);
+    if (body.token.kind != '[') return false;
+    v_advance(&body);
+    if (body.token.kind != V_NAME && body.token.kind != V_STRING && body.token.kind != V_INTEGER) return false;
+    v_advance(&body);
+    if (body.token.kind != ']') return false;
+    v_advance(&body);
+    if (body.token.kind == ';') v_advance(&body);
+    return body.token.kind == '}';
+}
+
+/* The range comparison already skips empty ranges. Keep the ordinary RHS
+ * lowering, including coercions, field offsets and missing map keys. For a
+ * single integer update its low bits are the same whether we narrow after
+ * each addition or once after multiplying by the trip count. */
+static bool fold_range_update(VParser *p, VLexer body, uint32_t begin, uint16_t slots,
+                              uint16_t counter, VValue first, VValue last) {
+    if (g_cf.no_opt || g_cf.cli_no_opt || (g_cf.cli_flags & (CLI_OVERFLOW | CLI_VERILOG)) ||
+        g_cf.node_count < begin + 3 || getenv("CF_NO_OPT")) return false;
+    const Node *store = &g_cf.nodes[g_cf.node_count - 1];
+    if (store->op != OP_FFLOP_WR || store->imm == counter) return false;
+    int acc = p->local;
+    while (acc >= 0 && acc != store->imm) acc = p->locals[acc].previous;
+    if (acc < 0) return false;
+    const VLocal *local = &p->locals[acc];
+    VType type = local->type;
+    if (!local->mutable || local->scalar_offset || local->element_ref || local->shared ||
+        (type != VT_INT && type != VT_U32 && type != VT_I64 && type != VT_USIZE)) return false;
+
+    uint32_t update = g_cf.node_count - 2;
+    if (store->in0 != update) return false;
+    if (type == VT_INT || type == VT_U32) {
+        const Node *n = &g_cf.nodes[update];
+        if (n->op != (type == VT_INT ? OP_SXTW : OP_UXTW) || n->in0 != update - 1) return false;
+        update--;
+    }
+    Node arithmetic = g_cf.nodes[update];
+    /* Compound assignment evaluates the RHS before reading the destination. */
+    if ((arithmetic.op != OP_ADD && arithmetic.op != OP_SUB) || arithmetic.in0 < begin ||
+        arithmetic.in0 != update - 1 || arithmetic.in1 >= arithmetic.in0) return false;
+    const Node *left = &g_cf.nodes[arithmetic.in0];
+    if (left->op != OP_FFLOP_RD || left->imm != acc) return false;
+
+    bool map = range_map_update(p, body);
+    for (uint32_t i = begin; i < arithmetic.in0; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->op == OP_FFLOP_RD && (n->imm == counter || n->imm == acc)) return false;
+        if (n->flags & FLAG_PURE) continue;
+        if (!map) return false;
+        if (n->op == OP_FFLOP_WR && n->imm >= slots) continue;
+        if (n->op == OP_LABEL || n->op == OP_JMP || n->op == OP_BRNZ || n->op == OP_BRZ || n->op == OP_ARG) continue;
+        if (n->op == OP_EXTERN_CALL && !strcmp(g_cf.externs[n->imm].name, "strcmp")) continue;
+        return false;
+    }
+
+    g_cf.node_count = update;
+    uint16_t count = op(p, OP_SUB, last.wire, first.wire);
+    uint16_t delta = op(p, OP_MUL, count, arithmetic.in1);
+    uint16_t result = op(p, arithmetic.op, arithmetic.in0, delta);
+    write_slot(p, acc, normalize_register(p, (VValue){.type = type, .wire = result}));
+    return true;
+}
+
 static void emit_iteration(VParser *p, VLoop *loop) {
     bool mutable = take(p, V_MUT);
     VToken item = expect(p, V_NAME, "an iteration variable");
@@ -13550,7 +13624,11 @@ static void emit_iteration(VParser *p, VLoop *loop) {
             if (mutable && references) p->locals[p->local].iteration_ref = true;
         }
     }
+    VLexer body = p->lex;
+    uint32_t begin = g_cf.node_count;
+    uint16_t slots = p->core->num_locals;
     block(p, NULL);
+    if (range && fold_range_update(p, body, begin, slots, counter, first, last)) return;
     mark(p, loop->step);
     current = read_slot(p, underlying(counter_type), counter);
     write_slot(p, counter, numeric_op(p, OP_ADD, current, constant(p, VT_INT, 1), at));

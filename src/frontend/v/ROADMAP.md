@@ -51,6 +51,11 @@ message expression runs only when the assertion fails.
   in an initializer or post clause. `for … in` supports half-open integer
   ranges, read-only arrays, and string bytes. Array and string loops
   can bind the index and value. `break` and `continue` can name an outer loop.
+- A nonempty integer range whose only work is adding or subtracting an
+  unchanged integer can do one update. For example, `total += row[key]`
+  can search the map once and multiply by the range length. Empty ranges
+  skip the lookup. Floating-point updates, changing keys and calls with
+  side effects keep the loop.
 - `return`, lexical `defer`, function-scope `defer(fn)`, and function-local
   `goto` inside `unsafe`. Ordinary deferred blocks run on structured exits
   from their scope. The compiler evaluates return expressions before cleanup.
