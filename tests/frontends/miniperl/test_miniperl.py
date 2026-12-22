@@ -100,6 +100,20 @@ def check(tmp):
         'print $s; print " "; print $p; print "\\n";\n',
         "15 10\n")
 
+    # Exercise ARM64 array relocations even on hosts with a different ISA.
+    example = ROOT / "examples/miniperl/factorials.pl"
+    obj = Path(tmp) / "factorials.o"
+    r = compiler("--arch=arm64", "--os=linux", "-c", "-o", obj, example)
+    assert r.returncode == 0 and obj.stat().st_size > 0, r.stderr
+    count += 1
+
+    exe = Path(tmp) / "factorials"
+    r = compiler("--exe", "-o", exe, example)
+    assert r.returncode == 0, r.stderr
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=10)
+    assert r.returncode == 0 and r.stdout == "factorials sum to 870\n", (r.stdout, r.stderr)
+    count += 1
+
     # Subroutine with parameters and recursion.
     run("fact",
         'sub fact {\n'

@@ -308,20 +308,22 @@ static uint16_t mpl_arg_get(MplLower *l, unsigned i) {
     return mpl_slot_read(i);
 }
 
-/* Element address of @a[index]. */
-static uint16_t mpl_elem_addr(MplArray *a, uint16_t index) {
-    uint16_t base = mpl_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
-                             WIRE_NONE, (int32_t)(a->off + 8));
-    uint16_t bytes = mpl_node(OP_MUL, FLAG_PURE, 0, index, mpl_const(8),
-                              WIRE_NONE, 0);
-    return mpl_node(OP_ADD, FLAG_PURE, 0, base, bytes, WIRE_NONE, 0);
+/* Keep relocations on the array symbol. The memory displacement skips
+ * the length word, and the index scales by the size of an i64. */
+static uint16_t mpl_elem_load(MplArray *a, uint16_t index) {
+    return mpl_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_I64, 3),
+                    mpl_glob_addr(a->off), index, WIRE_NONE, 8);
+}
+
+static void mpl_elem_store(MplArray *a, uint16_t index, uint16_t value) {
+    mpl_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 3),
+             mpl_glob_addr(a->off), index, value, 8);
 }
 
 static uint16_t mpl_array_push(MplLower *l, MplArray *a, uint16_t v) {
     (void)l;
     uint16_t len = mpl_glob_load(a->off);
-    uint16_t addr = mpl_elem_addr(a, len);
-    mpl_node(OP_MEM_ST, 0, MEM_I64, addr, WIRE_NONE, v, 0);
+    mpl_elem_store(a, len, v);
     uint16_t newlen = mpl_node(OP_ADD, FLAG_PURE, 0, len, mpl_const(1),
                                WIRE_NONE, 0);
     mpl_glob_store(a->off, newlen);
@@ -333,9 +335,7 @@ static uint16_t mpl_array_pop(MplLower *l, MplArray *a) {
     uint16_t len = mpl_glob_load(a->off);
     uint16_t newlen = mpl_node(OP_SUB, FLAG_PURE, 0, len, mpl_const(1),
                                WIRE_NONE, 0);
-    uint16_t addr = mpl_elem_addr(a, newlen);
-    uint16_t v = mpl_node(OP_MEM_LD, FLAG_PURE, MEM_I64, addr, WIRE_NONE,
-                          WIRE_NONE, 0);
+    uint16_t v = mpl_elem_load(a, newlen);
     mpl_glob_store(a->off, newlen);
     return v;
 }
@@ -500,8 +500,7 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
             MplArray *a = mpl_array_find(e->a->text);
             if (!a) cf_micro_diag_error_at(e->line, 0, "miniperl: unknown array '%s'", e->a->text);
             uint16_t v = mpl_lower_expr(l, e->b);
-            uint16_t addr = mpl_elem_addr(a, mpl_const(0));
-            mpl_node(OP_MEM_ST, 0, MEM_I64, addr, WIRE_NONE, v, 0);
+            mpl_elem_store(a, mpl_const(0), v);
             mpl_glob_store(a->off, mpl_const(1));
             return v;
         }
@@ -667,8 +666,7 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
         uint16_t len = mpl_glob_load(a->off);
         uint16_t c = mpl_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, len, WIRE_NONE, 0);
         mpl_node(OP_BRZ, 0, 0, c, WIRE_NONE, WIRE_NONE, (int32_t)done);
-        uint16_t addr = mpl_elem_addr(a, i);
-        uint16_t elem = mpl_node(OP_MEM_LD, FLAG_PURE, MEM_I64, addr, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t elem = mpl_elem_load(a, i);
         mpl_slot_write(vslot, elem);
         mpl_lower_block(l, s->body, s->nbody);
         mpl_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cont);
