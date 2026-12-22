@@ -1230,74 +1230,123 @@ static void try_emit_ts_simd_bool_loop(TsParser *p, bool counted) {
     branch(p, OP_LABEL, WIRE_NONE, lbl_done);
 }
 
-/* Emit a 2x-unrolled 128-bit f64x2 NEON/SSE2 loop (4 doubles/iter in q4..q7)
- * for counting sum loops: `for (let i = ...; i < n; i++) s += i;` or
- * `while (i < n) { s += i; i++; }`. */
-static void try_emit_ts_simd_count_sum(TsParser *p, bool counted) {
-    if (!ts_simd_enabled() || p->core->num_locals + 10 >= MAX_LOCALS) return;
-    TsLexer lex = p->lex;
-    if (!counted) {
-        if (lex.token.kind != '(') return;
-        advance(&lex);
+static bool match_tok_str(TsLexer *lex, int kind, const char *s) {
+    if (lex->token.kind != kind) return false;
+    if (s && !cf_str_eq(lex->token.text, cf_str_cstr(s))) return false;
+    advance(lex);
+    return true;
+}
+
+static bool match_unit_increment(TsLexer *lex, CfStr name) {
+    bool prefix = lex_take(lex, TS_INC);
+    if (!cf_str_eq(lex->token.text, name) || !lex_take(lex, TS_NAME)) return false;
+    return prefix || lex_take(lex, TS_INC);
+}
+
+/* A loop with no other work can add an invariant in one step when every
+ * partial sum is exact. The triangle bound covers the product and every
+ * intermediate integer, even if the addend and initial sum have opposite
+ * signs. Keep the original doubles for the arithmetic to preserve -0. */
+static void emit_repeated_sum(TsParser *p, const TsLocal *iv, const TsLocal *acc,
+                              const TsLocal *term, CfStr key, uint16_t bound, uint16_t count) {
+    uint32_t scalar = label(p);
+    /* Leave short and empty loops alone, including nullish receivers. */
+    branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_GE, count, WIRE_NONE, 8), scalar);
+    TsValue step = ts_value(term->type, read_slot(p, term->type, term->slot));
+    if (key.ptr) {
+        TsValue args[] = {step, ascii_literal(p, key)};
+        step = runtime_call(p, CF_STR_LIT("__cf_ts_own_number"), TY_F64, args, 2);
     }
+    TsValue initial = ts_value(TY_F64, read_slot(p, TY_F64, acc->slot));
+    /* floor(x) >= x rejects fractions and NaN. The bound below rejects infinities. */
+    TsValue whole = ts_value(TY_F64, op(p, OP_FFLOOR, FLAG_FLOAT, step.wire, WIRE_NONE));
+    branch(p, OP_BRZ, compare(p, TS_GE, whole, step), scalar);
+    whole.wire = op(p, OP_FFLOOR, FLAG_FLOAT, initial.wire, WIRE_NONE);
+    branch(p, OP_BRZ, compare(p, TS_GE, whole, initial), scalar);
+    uint16_t trips = op(p, OP_ITOF, FLAG_FLOAT, count, WIRE_NONE);
+    uint16_t delta = op(p, OP_FMUL, FLAG_FLOAT, trips, step.wire);
+    uint16_t magnitude = op(p, OP_FADD, FLAG_FLOAT,
+                            op(p, OP_FABS, FLAG_FLOAT, initial.wire, WIRE_NONE),
+                            op(p, OP_FABS, FLAG_FLOAT, delta, WIRE_NONE));
+    branch(p, OP_BRZ, compare(p, '<', ts_value(TY_F64, magnitude), number_value(p, 0x1p53)), scalar);
+    write_slot(p, ts_value(TY_F64, op(p, OP_FADD, FLAG_FLOAT, initial.wire, delta)), acc->slot);
+    write_slot(p, ts_value(TY_I64, bound), iv->slot);
+    branch(p, OP_LABEL, WIRE_NONE, scalar);
+}
+
+/* Match a single addition and a unit increment. The integer version of
+ * the loop has already checked the counter and bound. */
+static void try_emit_ts_count_sum(TsParser *p, bool counted) {
+    if ((g_cf.cli_flags & CLI_VERILOG) ||
+        (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64)) return;
+    TsLexer lex = p->lex;
+    if (!counted && !lex_take(&lex, '(')) return;
     if (lex.token.kind != TS_NAME) return;
     CfStr iv_name = lex.token.text;
     advance(&lex);
-    if (lex.token.kind != '<') return;
-    advance(&lex);
-    if (lex.token.kind != TS_NAME) return;
-    CfStr bnd_name = lex.token.text;
-    advance(&lex);
-    if (counted) {
-        if (lex.token.kind != ';') return;
-        advance(&lex);
-        if (lex.token.kind == TS_INC) {
-            advance(&lex);
-            if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, iv_name)) return;
-            advance(&lex);
-        } else if (lex.token.kind == TS_NAME && cf_str_eq(lex.token.text, iv_name)) {
-            advance(&lex);
-            if (lex.token.kind != TS_INC) return;
-            advance(&lex);
-        } else return;
-    }
-    if (lex.token.kind != ')') return;
-    advance(&lex);
-    bool braced = false;
-    if (lex.token.kind == '{') { braced = true; advance(&lex); }
-    if (lex.token.kind != TS_NAME) return;
+    if (!lex_take(&lex, '<')) return;
+    TsToken limit = lex.token;
+    if (!lex_take(&lex, TS_NAME) && !lex_take(&lex, TS_NUM)) return;
+    if (counted && (!lex_take(&lex, ';') || !match_unit_increment(&lex, iv_name))) return;
+    if (!lex_take(&lex, ')')) return;
+    bool braced = lex_take(&lex, '{');
+    if (!counted && !braced) return;
     CfStr acc_name = lex.token.text;
-    advance(&lex);
-    if (lex.token.kind != TS_COMPOUND || !cf_str_eq(lex.token.text, CF_STR_LIT("+="))) return;
-    advance(&lex);
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, iv_name)) return;
-    advance(&lex);
-    if (lex.token.kind == ';') advance(&lex);
+    if (!lex_take(&lex, TS_NAME) || !match_tok_str(&lex, TS_COMPOUND, "+=")) return;
+    CfStr rhs = lex.token.text, key = {0};
+    if (!lex_take(&lex, TS_NAME)) return;
+    if (lex_take(&lex, '(')) {
+        int fn = find_function(p->file, rhs);
+        if (fn < 0 || find_local(p, rhs) || p->has_handlers || functions[fn].mutable_slot) return;
+        key = returned_field(fn);
+        rhs = lex.token.text;
+        if (!key.ptr || !lex_take(&lex, TS_NAME) || !lex_take(&lex, ')')) return;
+    } else if (lex_take(&lex, '.')) {
+        key = lex.token.text;
+        if (!lex_take(&lex, TS_NAME)) return;
+    }
+    /* Reject trailing operators and additional statements. */
+    bool terminated = lex_take(&lex, ';');
+    if (counted && !terminated && lex.token.kind != '}' && lex.token.kind) return;
     if (!counted) {
-        if (lex.token.kind == TS_INC) {
-            advance(&lex);
-            if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, iv_name)) return;
-            advance(&lex);
-        } else if (lex.token.kind == TS_NAME && cf_str_eq(lex.token.text, iv_name)) {
-            advance(&lex);
-            if (lex.token.kind != TS_INC) return;
-            advance(&lex);
-        } else return;
-        if (lex.token.kind == ';') advance(&lex);
+        if (!terminated && lex.token.kind != TS_NAME) return;
+        if (!match_unit_increment(&lex, iv_name)) return;
+        lex_take(&lex, ';');
     }
     if (braced && lex.token.kind != '}') return;
 
-    TsLocal *iv_loc = find_local(p, iv_name);
-    TsLocal *bnd_loc = find_local(p, bnd_name);
-    TsLocal *acc_loc = find_local(p, acc_name);
-    if (!iv_loc || iv_loc->type != TS_TYPE_INT || iv_loc->cell) return;
-    if (!bnd_loc || bnd_loc->type != TS_TYPE_INT || bnd_loc->cell) return;
-    if (!acc_loc || acc_loc->type != TY_F64 || acc_loc->cell) return;
+    const TsLocal *iv_loc = find_local(p, iv_name);
+    const TsLocal *acc_loc = find_local(p, acc_name);
+    const TsLocal *term = find_local(p, rhs);
+    if (!iv_loc || iv_loc->type != TS_TYPE_INT || iv_loc->cell ||
+        !acc_loc || acc_loc->type != TY_F64 || acc_loc->cell ||
+        !term || term->cell || term == acc_loc) return;
+    if (term == iv_loc) {
+        if (key.ptr || limit.kind != TS_NAME || !ts_simd_enabled() || p->core->num_locals + 10 >= MAX_LOCALS)
+            return;
+    } else if (key.ptr) {
+        if (term->type != TS_TYPE_ANY || term->class_id) return;
+    } else if (term->type != TY_F64) return;
 
-    uint32_t lbl_vec = label(p), lbl_done = label(p);
+    uint16_t bnd;
+    if (limit.kind == TS_NAME) {
+        const TsLocal *bound = find_local(p, limit.text);
+        if (!bound || bound->type != TS_TYPE_INT || bound->cell || bound == iv_loc) return;
+        bnd = read_slot(p, TY_I64, bound->slot);
+    } else {
+        double n = decimal_literal(limit);
+        if (!(n >= 0 && n <= INT32_MAX && n == (int32_t)n)) return;
+        bnd = constant(p, FLAG_NONNEG, (int64_t)n);
+    }
     uint16_t iv0 = read_slot(p, TY_I64, iv_loc->slot);
-    uint16_t bnd = read_slot(p, TY_I64, bnd_loc->slot);
     uint16_t rem = op(p, OP_SUB, 0, bnd, iv0);
+    if (term != iv_loc) {
+        emit_repeated_sum(p, iv_loc, acc_loc, term, key, bnd, rem);
+        return;
+    }
+
+    /* Sum the counter itself with a 2x-unrolled f64x2 NEON/SSE2 loop. */
+    uint32_t lbl_vec = label(p), lbl_done = label(p);
     branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, rem, constant(p, FLAG_NONNEG, 4), 0), lbl_done);
 
     uint16_t nvec = op(p, OP_AND, 0, rem, constant(p, 0, -4));
@@ -1345,13 +1394,6 @@ static void try_emit_ts_simd_count_sum(TsParser *p, bool counted) {
     write_slot(p, ts_value(TY_F64, op(p, OP_FADD, FLAG_FLOAT, read_slot(p, TY_F64, acc_loc->slot), hsum)), acc_loc->slot);
     write_slot(p, ts_value(TY_I64, read_slot(p, TY_I64, lim_sl)), iv_loc->slot);
     branch(p, OP_LABEL, WIRE_NONE, lbl_done);
-}
-
-static bool match_tok_str(TsLexer *lex, int kind, const char *s) {
-    if (lex->token.kind != kind) return false;
-    if (s && !cf_str_eq(lex->token.text, cf_str_cstr(s))) return false;
-    advance(lex);
-    return true;
 }
 
 /* Bit-exact 2-wide f64x2 NEON/SSE2 vectorization for independent Mandelbrot-style
@@ -1725,7 +1767,7 @@ static void lower_loop(TsParser *p, bool counted) {
         p->version_depth++;
         try_emit_ts_simd_array_sum(p, counted);
         try_emit_ts_simd_bool_loop(p, counted);
-        try_emit_ts_simd_count_sum(p, counted);
+        try_emit_ts_count_sum(p, counted);
         try_emit_ts_simd_mandelbrot(p, counted);
         emit_loop_core(p, counted);
         p->version_depth--;

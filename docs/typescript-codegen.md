@@ -481,8 +481,10 @@ the TypeScript frontend from `abe3b33d`. All outputs matched byte for byte.
 Startup accounts for much of the lead over Bun. To estimate the cost of
 each additional iteration, the harness also runs ten times as many iterations
 and divides the difference between medians by the extra iteration count.
-The class and literal loops are effectively tied. Bun still wins the field
-loop, where CFabric checks the shape and adds a double each time.
+At `48839ec5` the class and literal loops were effectively tied. Bun won the
+field loop, where CFabric checked the shape and added a double each time.
+The [next optimization](#exact-sums-of-invariant-fields) removes that loop
+when the sum is exact.
 
 | Probe | CFabric ns/iteration | Bun source | Bun compiled |
 |---|---:|---:|---:|
@@ -514,6 +516,51 @@ Run `python3 bench/ts/objects.py` from the repository root with Bun and a
 built compiler. Add `--baseline /path/to/old/cfabric` for the before column.
 The [native tests](../tests/frontends/ts/test_ts.py) check both target
 netlists and exercise identity, field order, mutation, captures and getters.
+
+### Exact sums of invariant fields
+
+The [field probe](../bench/ts/field.ts) reads the same number on every
+iteration. On ARM64 and x64 the [loop lowering](../src/frontend/ts/statements.inc)
+can replace `s += field(o)` with `s += (n - i) * value` and advance `i` to
+`n`. The same rule handles a direct property read or an unchanged numeric
+local. The body must contain only that addition and the counter increment.
+
+- Use the checked integer loop with a unit increment and at least eight
+  iterations. Empty loops never touch the receiver.
+- For a field, [probe](../src/ir/rt_caps.c) an own numeric data property
+  once. A getter, inherited property or missing key takes the usual path
+  without running any user code during the probe.
+- Require integer operands and `abs(s) + abs((n - i) * value) < 2^53`.
+  This bounds every intermediate sum, even when the signs differ. Keep
+  the operands as doubles to preserve signed zero. If any check fails,
+  run the original loop in order. Ten additions of `0.1`, for example,
+  still produce `0.9999999999999999`.
+
+On the same M1 Max, the 4M executable went from 9.45 ms to 4.32 ms,
+including startup. Compiled Bun took 18.36 ms. At 40M, CFabric took
+4.59 ms and compiled Bun took 36.89 ms. The difference between the two
+CFabric times is dominated by startup noise.
+
+The [C host](../bench/ts/field.c) times complete calls to `sum` in a
+shared library. It warms up, adjusts the batch size, varies the count by
+up to 15 and checks every result. These are medians of nine batches.
+
+| Requested iterations | Before | After |
+|---|---:|---:|
+| 4 million | 4.92 ms/call | 23.05 ns/call |
+| 40 million | 49.53 ms/call | 23.00 ns/call |
+
+The old cost was about 1.24 ns per iteration. The new path does constant
+work, so dividing its time by the requested count would give a misleading
+estimate of the cost of a property read. To reproduce on macOS, run
+
+```sh
+out=$(mktemp -d)
+./cfabric -shared -o "$out/field.dylib" bench/ts/field.ts
+cc -std=c11 -O2 -Wall -Wextra -Werror -Iinclude bench/ts/field.c \
+    "$out/field.dylib" -o "$out/field"
+"$out/field"
+```
 
 ## Reproduce
 

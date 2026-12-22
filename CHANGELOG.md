@@ -22,6 +22,10 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Changed
 
+- TypeScript loops that repeatedly add an unchanged numeric field or local
+  can now run in constant time on ARM64 and x64 when every addition is exact.
+  See [measurements and guard conditions](docs/typescript-codegen.md#exact-sums-of-invariant-fields).
+
 - **TypeScript code generation**: Small numeric class instances and object
   literals can stay in registers when a loop only reads their fields or calls
   simple arithmetic methods. Direct calls to functions returning a property

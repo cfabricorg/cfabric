@@ -1180,6 +1180,75 @@ def test_inheritance():
         run("--lang=ts", "-e", prefix + code, expected=1, error=error)
 
 
+def test_repeated_field_sum():
+    source = """
+        function read(o: any): any { return o.amount; }
+        function add(o: any, s: number, start: number, n: number): number {
+            for (let i = start; i < n; i++) s += read(o);
+            return s;
+        }
+        function direct(o: any, n: number): number {
+            let v = 1;
+            let j = 2;
+            while (j < n) { v += o.amount; j++; }
+            return v + j;
+        }
+        function by(n: number, step: number, s: number): number {
+            for (let i = 0; i < n; ++i) s += step;
+            return s;
+        }
+        function modified(o: any, n: number): number {
+            let s = 0;
+            for (let i = 0; i < n; i++) { s += read(o); o.amount++; }
+            for (let i = 0; i < n; i++) s += o.amount * 2;
+            for (let i = 0; i < n; i++) s += s;
+            return s;
+        }
+        const a = {amount: 2};
+        console.log(add(a, -1, 2, 19), add(a, 2, 5, 3), add(a, 3, 0, 13.5), direct(a, 19));
+        console.log(add({amount: -3}, 50, 0, 10), by(100, 4, -1), modified({amount: 2}, 10));
+        console.log(add({amount: 1}, 9007199254740991, 0, 10), add({amount: 0.1}, 0, 0, 10), by(10, 0.1, 0));
+        console.log(add({amount: 1}, 0.25, 0, 10), add({amount: 2}, 9007199254740992, 0, 10));
+        console.log(Object.is(add({amount: -0}, -0, 0, 10), -0), Object.is(add({amount: 0}, -0, 0, 10), 0));
+        console.log(add({amount: Number.NaN}, 0, 0, 10), add({amount: Number.POSITIVE_INFINITY}, 0, 0, 10));
+        let calls = 0;
+        const g = {get amount() { calls++; return calls; }};
+        console.log(add(g, 0, 0, 0), calls);
+        console.log(add(g, 0, 0, 10), calls);
+        console.log(add(Object.create({amount: 9}), 1, 0, 10));
+        console.log(add(null, 4, 1, 1));
+        function fixed(o: any): number {
+            let v = 1;
+            for (let k = 3; k < 15; k++) v += o.amount;
+            return v;
+        }
+        console.log(fixed(a), fixed({amount: true}), fixed({}));
+    """
+    want = """33 2 31 54
+20 399 312320
+9007199254740992 0.9999999999999999 0.9999999999999999
+10.25 9007199254741012
+true true
+NaN Infinity
+0 0
+55 10
+91
+4
+25 13 NaN
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, no_opt=no_opt, stdout=want)
+    for arch in ("arm64", "x64"):
+        ir = subprocess.check_output(
+            [COMPILER, "--arch=" + arch, "--netlist", "--emit-only", "--lang=ts", "-e", source],
+            text=True, stderr=subprocess.STDOUT)
+        for name in ("add", "direct", "fixed", "by", "modified"):
+            body = ir.split("=== IP Core: " + name + " ", 1)[1].split("=== IP Core:", 1)[0]
+            assert ("extern=__cf_ts_own_number" in body) == (name in ("add", "direct", "fixed")), name
+            if name != "modified":
+                assert "FMUL" in body, name
+
+
 def test_scalar_objects():
     source = """
         class Point {
@@ -4962,6 +5031,7 @@ if __name__ == "__main__":
         test_templates()
         test_exceptions()
         test_classes()
+        test_repeated_field_sum()
         test_scalar_objects()
         test_update_expressions()
         test_function_constructors()
