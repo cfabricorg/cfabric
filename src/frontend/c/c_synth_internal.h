@@ -182,6 +182,14 @@ static inline CType cf_wide_int_type(bool is_unsigned) {
     return make_type(is_unsigned ? TY_U64 : TY_I64);
 }
 
+static inline void cf_qualify_const(CType *type) {
+    if (type->ptr_depth < 31) type->const_quals |= 1u << type->ptr_depth;
+}
+
+static inline void cf_unqualify_const_top(CType *type) {
+    if (type->ptr_depth < 31) type->const_quals &= ~(1u << type->ptr_depth);
+}
+
 static inline bool atomic_object(CType type) {
     return (!type.is_array || type.ptr_to_arr) && type.atomic_level == type.ptr_depth + 1;
 }

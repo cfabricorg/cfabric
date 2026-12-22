@@ -7,6 +7,7 @@
 #include <stdlib.h>
 
 static CF_SCRATCH(CType, s_typedefs, MAX_TYPEDEFS);
+static bool         s_enum_incomplete[MAX_TYPEDEFS];
 static uint32_t     s_typedef_count;
 static bool         s_warned_about_attributes;
 
@@ -125,6 +126,7 @@ static bool lookup_typedef(CfStr name, CType *type) {
 
 void cf_decl_reset(void) {
     s_typedef_count = 0;
+    memset(s_enum_incomplete, 0, sizeof(s_enum_incomplete));
     s_volatile_count = 0;
     s_warned_about_attributes = false;
 }
@@ -144,6 +146,7 @@ CType cf_deref_type(CType t) {
         if (atomic_object(t)) t.atomic_level = 0;
         cf_unqualify_volatile(&t);
         t.ptr_depth--;
+        if (t.ptr_depth < 31) t.const_quals &= (1u << (t.ptr_depth + 1)) - 1u;
         if (t.ptr_to_arr) t.ptr_to_arr--;
         return t;
     }
@@ -222,6 +225,16 @@ bool cf_parse_array_dimensions(CType *type, bool parameter) {
             cf_die((int)cur_line(), "static array parameter requires a bound");
         if (count && peek_kind() == TOK_RBRACK)
             cf_die((int)cur_line(), "only the outer array dimension can omit its size");
+        if (parameter && !count && peek_kind() == TOK_STAR) {
+            /* `T x[qualifiers *]` is a variably modified parameter type with
+             * an unspecified bound; it adjusts to a pointer just like T x[]. */
+            if (minimum)
+                cf_die((int)cur_line(), "static array parameter requires a bound");
+            cf_token_pos++;
+            expect_tok(TOK_RBRACK, "']' after '*' array parameter");
+            lengths[count++] = 0;
+            continue;
+        }
         if (peek_kind() == TOK_RBRACK) {
             lengths[count++] = 0;
         } else {
@@ -474,6 +487,7 @@ void cf_parse_pointer_stars(CType *type) {
         while (is_type_qualifier(peek_kind()) || peek_kind() == TOK_KW_ATOMIC) {
             if (peek_kind() == TOK_KW_ATOMIC) qualify_atomic(type);
             if (peek_kind() == TOK_KW_VOLATILE) cf_qualify_volatile(type);
+            if (peek_kind() == TOK_KW_CONST) cf_qualify_const(type);
             cf_token_pos++;
         }
         parse_attributes(NULL);
@@ -546,6 +560,9 @@ uint16_t cf_register_fn_sig(FnSig sig) {
     return cf_append_fn_sig(sig, (int)cur_line());
 }
 
+static CType parse_declarator_suffix(CType type, CfStr *names);
+static CType parse_group_declarator(CType type, CfStr *out_name, CfStr *names);
+
 CfStr cf_parse_declarator_name(CType *type, bool parameter) {
     uint32_t first = cf_token_pos;
     while (peek_kind() == TOK_LPAREN) cf_token_pos++;
@@ -590,22 +607,34 @@ FnSig cf_parse_fn_parameters(CType ret_ty, CfStr *names) {
             CType fnptr;
             if (peek_kind() == TOK_LPAREN && cf_try_parse_fn_ptr_decl(pt, &name, &fnptr, NULL)) {
                 pt = fnptr;
-                if (is_function_type(pt)) pt.ptr_depth++;
             } else {
                 if (peek_kind() == TOK_IDENT) {
                     name = tok_name(cur_tok());
                     cf_token_pos++;
+                    if (peek_kind() == TOK_LPAREN)
+                        pt = parse_declarator_suffix(pt, NULL);
                 } else if (peek_kind() == TOK_LPAREN) {
-                    name = cf_parse_declarator_name(&pt, true);
-                }
-                bool volatile_pointer = cf_parse_array_dimensions(&pt, true);
-                if (pt.is_array && !pt.ptr_to_arr) {
-                    pt = cf_ptr_to(pt);
-                    if (volatile_pointer) cf_qualify_volatile(&pt);
-                } else if (is_function_type(pt)) {
-                    pt.ptr_depth++;
+                    uint16_t after = g_cf.tokens[cf_token_pos + 1].kind;
+                    if (after == TOK_RPAREN || after == TOK_ELLIPSIS ||
+                        cf_is_type_start(cf_token_pos + 1)) {
+                        /* Function parameter declarator with abstract parameter
+                         * list: `int f(int (), int)`. */
+                        pt = parse_declarator_suffix(pt, NULL);
+                    } else {
+                        /* Parenthesized/grouped abstract declarator such as
+                         * `int (int x)`, `int ([4])` or `int (*[4])(int)`. */
+                        pt = parse_group_declarator(pt, &name, NULL);
+                    }
                 }
             }
+            bool volatile_pointer = cf_parse_array_dimensions(&pt, true);
+            if (pt.is_array && !pt.ptr_to_arr) {
+                pt = cf_ptr_to(pt);
+                if (volatile_pointer) cf_qualify_volatile(&pt);
+            } else if (is_function_type(pt)) {
+                pt.ptr_depth++;
+            }
+            cf_unqualify_const_top(&pt);
             parse_attributes(NULL);
             if (names && name.len) {
                 for (uint8_t i = 0; i < sig.num_params; i++)
@@ -674,8 +703,6 @@ static CType parse_declarator_suffix(CType type, CfStr *names) {
     return type;
 }
 
-static CType parse_group_declarator(CType type, CfStr *out_name, CfStr *names);
-
 /* Inside a group, '(' opens another group unless it starts a parameter list:
  * `((*f))`, `((f))` but not `(int)` or `(T)` for a typedef name T. */
 static bool group_follows(void) {
@@ -688,7 +715,9 @@ static bool group_follows(void) {
 /* The declarator inside a group: stars, then a nested group or a name, then
  * suffixes.  The name may be absent, as in a type name. */
 static CType parse_inner_declarator(CType type, CfStr *out_name, CfStr *names) {
+    parse_attributes(NULL);
     cf_parse_pointer_stars(&type);
+    parse_attributes(NULL);
     if (group_follows()) return parse_group_declarator(type, out_name, names);
     if (peek_kind() == TOK_IDENT && !is_attribute(cur_tok())) {
         if (out_name) *out_name = tok_name(cur_tok());
@@ -881,7 +910,6 @@ static void parse_struct_body(int sid, bool is_union, DeclAttributes attrs) {
     uint64_t size = ((bits + 7) / 8 + sd->align - 1) & ~((uint64_t)sd->align - 1);
     if (size > UINT32_MAX) cf_die((int)cur_line(), "record type is too large");
     sd->size = (uint32_t)size;
-    if (sd->size == 0) sd->size = 1;
     sd->is_union = is_union;
     sd->defined = 1;
 }
@@ -937,7 +965,7 @@ static CType enum_type(int64_t min, int64_t max) {
     return make_type(min >= INT32_MIN && max <= INT32_MAX ? TY_I32 : TY_I64);
 }
 
-static CType parse_enum_body(void) {
+static CType parse_enum_body(int64_t *out_min, int64_t *out_max) {
     expect_tok(TOK_LBRACE, "'{' in enum");
     int64_t next_val = 0, min = 0, max = 0;
     bool first = true;
@@ -967,6 +995,8 @@ static CType parse_enum_body(void) {
         if (peek_kind() == TOK_COMMA) cf_token_pos++;
     }
     expect_tok(TOK_RBRACE, "'}' after enum");
+    if (out_min) *out_min = min;
+    if (out_max) *out_max = max;
     return enum_type(min, max);
 }
 
@@ -981,11 +1011,6 @@ static void add_enum_tag(CfStr tag, CType type) {
     s_typedefs[idx] = type;
 }
 
-static CType enum_tag_type(CfStr tag) {
-    int idx = cf_synth_find_symbol(SYM_ENUM_TAG, tag);
-    return idx >= 0 ? s_typedefs[idx] : cf_int_type(false);
-}
-
 CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAttributes *attrs) {
     CF_CHECK_STACK();
     if (out_is_extern) *out_is_extern = false;
@@ -997,6 +1022,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
     bool is_short = false, is_char = false;
     bool is_void = false, is_bool = false, is_float = false, is_double = false;
     bool got_base = false, named_type = false, atomic = false, is_volatile = false;
+    bool is_const = false;
     CType res;
 
     for (;;) {
@@ -1011,6 +1037,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
         }
         if (is_type_qualifier(k) || k == TOK_KW_REGISTER) {
             if (k == TOK_KW_VOLATILE) is_volatile = true;
+            if (k == TOK_KW_CONST) is_const = true;
             cf_token_pos++;
             continue;
         }
@@ -1128,10 +1155,40 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
                 cf_token_pos++;
             }
             if (peek_kind() == TOK_LBRACE) {
-                res = parse_enum_body();
-                if (tag.len) add_enum_tag(tag, res);
+                int64_t emin = 0, emax = 0;
+                res = parse_enum_body(&emin, &emax);
+                if (tag.len) {
+                    int prior = cf_synth_find_symbol(SYM_ENUM_TAG, tag);
+                    bool visible = prior >= 0 &&
+                        !(cf_synth_in_block_scope() &&
+                          !cf_synth_symbol_in_current_scope(SYM_ENUM_TAG, tag));
+                    if (visible && s_enum_incomplete[prior]) {
+                        s_enum_incomplete[prior] = false;
+                        /* Complete a forward-declared tag with a type that
+                         * agrees with the placeholder already used in earlier
+                         * prototypes when the enumerators fit in int. */
+                        if (emin >= INT32_MIN && emax <= INT32_MAX)
+                            res = make_type(TY_I32);
+                    }
+                    add_enum_tag(tag, res);
+                    int idx = cf_synth_find_symbol(SYM_ENUM_TAG, tag);
+                    if (idx >= 0) s_enum_incomplete[idx] = false;
+                }
+            } else if (tag.len) {
+                int idx = cf_synth_find_symbol(SYM_ENUM_TAG, tag);
+                bool visible = idx >= 0 &&
+                    !(cf_synth_in_block_scope() &&
+                      !cf_synth_symbol_in_current_scope(SYM_ENUM_TAG, tag));
+                if (!visible) {
+                    res = make_type(TY_I32);
+                    add_enum_tag(tag, res);
+                    idx = cf_synth_find_symbol(SYM_ENUM_TAG, tag);
+                    if (idx >= 0) s_enum_incomplete[idx] = true;
+                } else {
+                    res = s_typedefs[idx];
+                }
             } else {
-                res = tag.len ? enum_tag_type(tag) : cf_int_type(false);
+                res = cf_int_type(false);
             }
             named_type = true;
             continue;
@@ -1151,6 +1208,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
     if (named_type) {
         if (atomic) qualify_atomic(&res);
         if (is_volatile) cf_qualify_volatile(&res);
+        if (is_const) cf_qualify_const(&res);
         return res;
     }
     if (!got_base) {
@@ -1175,17 +1233,17 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
                                            : make_type(cf_target_8086() ? TY_I16 : TY_I32);
     if (atomic) qualify_atomic(&res);
     if (is_volatile) cf_qualify_volatile(&res);
+    if (is_const) cf_qualify_const(&res);
     return res;
 }
 
 CType cf_parse_type_name(void) {
     CType t = parse_type_spec(NULL, NULL);
     cf_parse_pointer_stars(&t);
-    if (is_fn_ptr_declarator()) {
-        CType fpt;
-        cf_try_parse_fn_ptr_decl(t, NULL, &fpt, NULL);
-        return fpt;
-    }
+    if (is_fn_ptr_declarator() ||
+        (peek_kind() == TOK_LPAREN &&
+         is_attribute(&g_cf.tokens[cf_token_pos + 1])))
+        return parse_group_declarator(t, NULL, NULL);
     cf_parse_array_dimensions(&t, false);
     return t;
 }

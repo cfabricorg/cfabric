@@ -746,6 +746,7 @@ typedef struct {
     uint32_t array_len;   /* Element count of the outermost array dimension */
     uint32_t inner_shape; /* Index + 1 of the remaining dimensions, or zero */
     uint32_t volatile_quals; /* C qualifier list, outermost depth first */
+    uint32_t const_quals;    /* Bit d set when pointer depth d is const-qualified */
 } CType;
 
 enum AtomicOrder {
