@@ -426,9 +426,12 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
         return list ? list : mpl_expr(MPL_E_LIST, line);
     }
     if (mpl_is_kw(lex, "my") || mpl_is_kw(lex, "our") || mpl_is_kw(lex, "local")) {
-        /* `my $x` and `my ($x, $y)` in an expression position. */
+        /* Preserve the lexical declaration in while (my $line = ...). */
         mpl_next(lex);
-        return mpl_parse_primary(lex);
+        MplExpr *var = mpl_parse_primary(lex);
+        if (var->kind != MPL_E_VAR) mpl_die(line, "expected a variable");
+        var->num = 1;
+        return var;
     }
     /* A call with the parens omitted, e.g. `print $x`, `push @a, $v`. */
     if (lex->t.kind == MPL_T_KW && (MPL_IS(lex->t.text, "print") ||

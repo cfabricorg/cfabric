@@ -298,6 +298,15 @@ def check(tmp):
     run("list_sub", 'sub twice { my ($x)=@_; return $x . $x; }'
         'my @a=("hi",2); for (@a) { print twice($_); }', "hihi22")
     run("list_ops", 'my @a=(1,2,"three"); print shift @a, " ", pop @a, " ", @a;', "1 three 2")
+    lines = write(tmp, "lines.pl", 'my @lines = <STDIN>; print join("|", @lines);')
+    streams(lines, "a\nb\n0", "a\n|b\n|0", "")
+    names = write(tmp, "names.pl", f'opendir my $dir, "{entries}";'
+                  'my @names = readdir($dir); closedir $dir; print join("|", sort @names);')
+    streams(names, "", "|".join(sorted([".", "..", *os.listdir(entries)])), "")
+    by_name = write(tmp, "byname.pl", f'opendir my $dir, "{entries}"; my %seen;'
+                    'while (my $name = readdir($dir)) { $seen{$name}++; }'
+                    'closedir $dir; print join("|", sort keys %seen);')
+    streams(by_name, "", "|".join(sorted([".", "..", *os.listdir(entries)])), "")
     run("number_length", 'my $a=-420; print length($a), length(0), length(17);', "412")
     streams(write(tmp, "eof.pl", 'my $s=<STDIN>; print length($s);'), "", "0", "")
     grow = write(tmp, "grow.pl", r"""

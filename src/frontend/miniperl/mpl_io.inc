@@ -85,22 +85,26 @@ static uint16_t mpl_dir_handle(MplLower *l, CfStr name, int line) {
     return mpl_read(v);
 }
 
-static uint16_t mpl_readdir(MplLower *l, MplExpr *e) {
-    mpl_require_stdio(e->line);
+static unsigned mpl_dir_layout(int line, const char **symbol) {
+    mpl_require_stdio(line);
     /* d_name is an inline array. Use the host SDK for native layouts and
      * the 64-bit inode ABI for cross-target Linux and Darwin. */
-    unsigned offset;
-    const char *symbol = mpl_inode64() ? "readdir$INODE64" : "readdir";
+    *symbol = mpl_inode64() ? "readdir$INODE64" : "readdir";
 #ifndef _WIN32
     if (g_cf.target_os == HOST_OS && g_cf.target_arch == HOST_ARCH)
-        offset = offsetof(struct dirent, d_name);
-    else
+        return offsetof(struct dirent, d_name);
 #endif
-    if (g_cf.target_os == CF_OS_DARWIN) offset = 21;
-    else if (g_cf.target_os == CF_OS_LINUX) {
-        if (cf_ptr_size() == 4) symbol = "readdir64";
-        offset = 19;
-    } else mpl_die(e->line, "unknown directory entry layout for this target");
+    if (g_cf.target_os == CF_OS_DARWIN) return 21;
+    if (g_cf.target_os == CF_OS_LINUX) {
+        if (cf_ptr_size() == 4) *symbol = "readdir64";
+        return 19;
+    }
+    mpl_die(line, "unknown directory entry layout for this target");
+}
+
+static uint16_t mpl_readdir(MplLower *l, MplExpr *e) {
+    const char *symbol;
+    unsigned offset = mpl_dir_layout(e->line, &symbol);
     uint16_t dir = mpl_dir_handle(l, e->text, e->line);
     int id = mpl_extern(symbol, 1, false, mpl_file, &mpl_file);
     uint16_t entry = mpl_call_ext1(l, id, dir);

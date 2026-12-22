@@ -9,7 +9,7 @@ typedef struct {
 
 typedef struct {
     MplCode body, globals;
-    bool arrays, hashes, shell, lines, argv;
+    bool arrays, hashes, shell, lines, dirs, argv;
     unsigned serial;
 } MplDynamic;
 
@@ -78,6 +78,12 @@ static const char *mpl_items(MplDynamic *d, MplExpr *e) {
         if ((MPL_IS(e->text, "keys") || MPL_IS(e->text, "values")) &&
             a->kind == MPL_E_VAR && a->text.ptr[0] == '%')
             return mpl_fmt("entries(&%s,%d)", mpl_name(d, a->text, '%'), MPL_IS(e->text, "values"));
+    }
+    if (e->kind == MPL_E_READ || e->kind == MPL_E_READDIR) {
+        char *name = mpl_fmt("list%u", d->serial++);
+        mpl_add(&d->body, mpl_fmt("Array %s={0};{V item;while((item=%s)!=0)push(&%s,item);}\n",
+                                  name, mpl_value(d, e), name));
+        return mpl_fmt("&%s", name);
     }
     if (e->kind == MPL_E_LIST) {
         char *name = mpl_fmt("list%u", d->serial++);
@@ -178,6 +184,9 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
         if (op.ptr[0] == '%') return mpl_fmt("integer(%s.len)", mpl_name(d, op, '%'));
         /* fall through */
     case MPL_E_INDEX: return mpl_access(d, e, false);
+    case MPL_E_READDIR:
+        d->dirs = true;
+        return mpl_fmt("read_name(%s)", mpl_dyn_stream(op));
     case MPL_E_READ:
         d->lines = true;
         return mpl_fmt("read_line(%s)", mpl_dyn_stream(op));
@@ -237,7 +246,7 @@ static void mpl_initialize(MplDynamic *d, CfStr var, MplExpr *e) {
         for (unsigned i = 0; i < e->nargs; i += 2)
             mpl_add(out, mpl_fmt("(*bucket(&%s,%s,1))->value=%s;\n", name,
                                  mpl_value(d, e->args[i]), mpl_value(d, e->args[i+1])));
-    } else if (mpl_is_list(e)) {
+    } else if (mpl_is_list(e) || e->kind == MPL_E_READ || e->kind == MPL_E_READDIR) {
         mpl_add(out, mpl_fmt("copy_array(&%s,%s);\n", name, mpl_items(d, e)));
     } else {
         mpl_add(out, mpl_fmt("%s.len=0;push(&%s,%s);\n", name, name, mpl_value(d, e)));
@@ -285,9 +294,10 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
         case MPL_S_WHILE: case MPL_S_IF: {
             bool loop = s->kind == MPL_S_WHILE;
             const char *cond = mpl_value(d, e);
-            if (loop && e->kind == MPL_E_READ) cond = mpl_fmt("((v__=%s)!=0)", cond);
-            else if (loop && e->kind == MPL_E_ASSIGN && e->b->kind == MPL_E_READ) {
-                mpl_declare(d, e->a->text, false);
+            if (loop && (e->kind == MPL_E_READ || e->kind == MPL_E_READDIR)) cond = mpl_fmt("((v__=%s)!=0)", cond);
+            else if (loop && e->kind == MPL_E_ASSIGN &&
+                     (e->b->kind == MPL_E_READ || e->b->kind == MPL_E_READDIR)) {
+                if (e->a->kind == MPL_E_VAR && e->a->num) mpl_declare(d, e->a->text, false);
                 cond = mpl_fmt("(%s!=0)", cond);
             } else cond = mpl_fmt("truth(%s)", cond);
             mpl_add(out, mpl_fmt("%s(%s){\n", loop ? "while" : "if", cond));
@@ -315,6 +325,19 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             else if (MPL_IS(s->text, "die"))
                 mpl_add(out, mpl_fmt("output(stderr,%s);release();exit(255);\n", mpl_value(d, e)));
             else mpl_add(out, mpl_fmt("{int code=(int)number(%s);release();exit(code);}\n", mpl_value(d, e)));
+            break;
+        case MPL_S_OPENDIR: {
+            d->dirs = true;
+            const char *fp = mpl_dyn_stream(s->handle);
+            mpl_add(out, mpl_fmt("void *%s=%s(text(%s));\n", fp,
+                                 mpl_inode64() ? "opendir$INODE64" : "opendir", mpl_value(d, e)));
+            mpl_add(out, mpl_fmt("if(!%s){output(stderr,%s);release();exit(1);}\n",
+                                 fp, mpl_value(d, s->error)));
+            break;
+        }
+        case MPL_S_CLOSEDIR:
+            d->dirs = true;
+            mpl_add(out, mpl_fmt("closedir(%s);\n", mpl_dyn_stream(s->handle)));
             break;
         case MPL_S_OPEN: {
             const char *fp = mpl_dyn_stream(s->handle);
@@ -355,6 +378,14 @@ static void mpl_dynamic_program(MplProgram *p) {
     mpl_add(&code, mpl_values);
     if (d.arrays || d.hashes) mpl_add(&code, mpl_arrays);
     if (d.hashes) mpl_add(&code, mpl_hashes);
+    if (d.dirs) {
+        const char *symbol;
+        unsigned offset = mpl_dir_layout(0, &symbol);
+        mpl_add(&code, mpl_fmt("extern void *%s(const char *); extern int closedir(void *);"
+                              "extern char *%s(void *);"
+                              "static V read_name(void *dir){char *p=%s(dir);return p?string(p+%u):0;}\n",
+                              mpl_inode64() ? "opendir$INODE64" : "opendir", symbol, symbol, offset));
+    }
     if (d.lines) mpl_add(&code, mpl_lines);
     if (d.shell) mpl_add(&code, mpl_shell);
     mpl_add(&code, d.globals.data);
