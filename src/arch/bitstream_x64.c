@@ -3673,7 +3673,11 @@ void *cf_x64_capture_object(void) {
     obj->data_len = g_cf.data_used;
     obj->data = (uint8_t *)malloc(obj->data_len ? obj->data_len : 1);
     if (!obj->data) cf_die(0, "cannot allocate x86-64 data snapshot");
-    if (obj->data_len) memcpy(obj->data, cf_jit_data_ptr(), obj->data_len);
+    if (obj->data_len) {
+        memcpy(obj->data, cf_jit_data_ptr(), obj->data_len);
+        /* The next unit takes its place and expects zeros. */
+        memset(cf_jit_data_ptr(), 0, obj->data_len);
+    }
 
     obj->main_offset = UINT32_MAX;
     if (g_cf.main_core_id >= 0 && (uint32_t)g_cf.main_core_id < g_cf.core_count) {
