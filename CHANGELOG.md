@@ -22,9 +22,9 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Changed
 
-- C and V can evaluate simple integer range sums in constant time. C also
-  handles sums of consecutive loop indices on ARM64, x64 and RV64. V can
-  reuse an unchanged map lookup for the whole range.
+- C and V can [sum consecutive loop indices](docs/performance.md#88-integer-range-sums-in-c-and-v)
+  or add an unchanged integer in constant time on ARM64, x64 and RV64.
+  V can reuse an unchanged map lookup for the whole range.
 
 - TypeScript loops read numeric fields faster across different object layouts
   and when a local string selects the property. See

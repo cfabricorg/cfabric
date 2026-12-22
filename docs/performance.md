@@ -1046,6 +1046,42 @@ macro lookup runs during preprocessing before tokens exist, so there is no token
 hash to reuse, and the parallel-prefix lexer forks, so intern ids could not cross
 the process boundary.
 
+### 8.8 Integer range sums in C and V
+
+For a unit-step loop from `first` up to but excluding `last`, both frontends
+can replace a single integer update such as `sum += point.x` with one
+multiply and add. The empty-range check stays ahead of the load. In V,
+`sum += row[key]` can also search the map once if the key and map stay
+unchanged. A changing key, a volatile C field or a floating-point sum
+keeps the original sequence of reads or additions.
+
+On ARM64, x64 and RV64, both frontends also handle `sum += i` and
+`sum -= i` for the loop counter itself. For a nonempty range of length
+`n`, the shared IR builder computes `n * first + (n >> 1) * ((n - 1) | 1)`.
+This halves the even factor of `n * (n - 1)` before multiplication, so
+the low 64 bits survive even for very large ranges. Overflow checking
+disables the transformation so intermediate overflows remain observable.
+
+On an Apple M1 Max, a separately compiled C driver called each function
+with a runtime bound around 20 million and checked every result. These
+are medians over nine timed batches after warmup, **per complete call**.
+The original code ran once per batch and the optimized versions ran two
+million times per batch, varying the bound from 20,000,000 to 20,000,015.
+
+| C loop body | Before | After | Clang `-O2` |
+|---|---:|---:|---:|
+| `int` sum of a parameter | 8.32 ms | 1.87 ns | 1.66 ns |
+| `long long` sum of `p->x` | 8.27 ms | 2.06 ns | 2.08 ns |
+| `long long` sum of `i` | 8.31 ms | 2.07 ns | 2.01 ns |
+
+The V measurements include process startup. A compiled program adding a
+parameter and a struct field about 20 million times each and looking up
+a string key about 2 million times fell from 61.56 ms to 3.49 ms
+(median of nine runs). A separate sum of the `i64` indices in
+`0 .. 20000000` fell from 12.27 ms to 3.90 ms (median of eleven runs).
+These speedups come from eliminating loops. They do not measure the cost
+of individual field reads or map lookups.
+
 ## 9. Key Takeaways
 
 1. **95.0% of Clang `-O3` speed on ARM64 (91.7% on x86-64) at 145×–465× faster compile time**: Under hot-P-core batched benchmarking with identical C99 source and identical `CLOCK_MONOTONIC` timing, CFabric achieves a **1.052× geometric mean vs. Clang `-O3` on ARM64** (beating `-O3` on **Sudoku MRV `0.83×`**, **Raytracer `0.88×`**, **Quick Sort `0.98×`**, and **Mandelbrot `0.99×`**, and tying **Collatz `1.00×`**) and **1.090× vs. Clang `-O3` on x86-64** (beating `-O3` on **Sudoku MRV `0.89×`**, **Merge Sort `0.90×`**, **Prime Sieve `0.94×`**, and **Quick Sort `0.96×`**).
