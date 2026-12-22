@@ -4521,6 +4521,29 @@ fn main() {
 
 def test_v_recursive_collections_and_spawn():
     run(CFABRIC, "--lang=v", "-e", """
+struct Batch {
+    items []int
+}
+fn first(batch &Batch) int { return batch.items[0] }
+fn same(batch &Batch, expected &Batch) bool {
+    return voidptr(batch) == voidptr(expected) && batch.items[0] == 42
+}
+fn (mut batch Batch) check(expected &Batch) {
+    job := spawn same(batch, expected)
+    matched := job.wait()
+    assert matched
+    assert same(batch, expected)
+}
+fn main() {
+    mut batch := Batch{items: [42]}
+    batch.check(&batch)
+    batches := [batch, Batch{items: [17]}]
+    jobs := batches.map(spawn first(&it))
+    values := jobs.wait()
+    assert values == [42, 17]
+}
+""")
+    run(CFABRIC, "--lang=v", "-e", """
 type Message = int | string
 fn read_message(msg Message) int {
     return match msg {

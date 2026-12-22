@@ -131,6 +131,7 @@ def check(tmp):
         ("squares", "333333833333500000\n"),
         ("stack", "101010\n"),
         ("gcd", "common period = 21\n"),
+        ("primes", "78498\n\n"),
     ]:
         example = examples / (name + ".pl")
         r = compiler(example)

@@ -6033,9 +6033,14 @@ static void spread_method_arguments(VParser *p, const VFunction *fn, uint8_t fir
     }
 }
 
+typedef enum { V_CALL_DIRECT, V_CALL_REFLECTED, V_CALL_SPAWN } VCallMode;
+
 static void parse_call_arguments(VParser *p, const VType *params, uint8_t first, uint8_t count,
                                  VParameterMask mutable_params, bool variadic, VValue args[MAX_CALL_ARGS],
-                                 const VFunction *function, bool reflected) {
+                                 const VFunction *function, VCallMode mode) {
+    bool reflected = mode == V_CALL_REFLECTED;
+    /* A spawned call can outlive the caller even if the worker only reads fields. */
+    const VFunction *borrow = mode == V_CALL_SPAWN ? NULL : function;
     uint8_t fixed = count - variadic;
     bool pending_fields = false;
     for (uint8_t i = first; i < fixed; i++) {
@@ -6091,7 +6096,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         bool reference = string_reference(type);
         VToken argument = token(p);
         int next = peek(p);
-        bool short_record = argument.kind == '&' && !mutable && short_record_borrow(p, function, i, 0);
+        bool short_record = argument.kind == '&' && !mutable && short_record_borrow(p, borrow, i, 0);
         VValue value = call_argument(p, type, short_record);
         if (!tuple_type(type) && tuple_type(value.type) && fixed - i > 1) {
             const VRecord *tuple = record_of(value.type);
@@ -6117,7 +6122,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             if (argument.kind == V_STRING && single)
                 cf_die(at, "V: a string literal cannot be passed by reference");
             if (value.string_binding == V_STRING_MEMBER) {
-                if (!value.string_address || !short_string_borrow(function, i))
+                if (!value.string_address || !short_string_borrow(borrow, i))
                     cf_die(at, "V: a string field or array element needs a short borrowing parameter");
                 value.wire = value.string_address - 1;
                 value.type = type;
@@ -6149,12 +6154,14 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             }
             value.type = type;
         } else if (!mutable && array_reference_argument(target, value.type)) {
-            if (!short_record_borrow(p, function, i, 0))
+            if (!short_record_borrow(p, borrow, i, 0))
                 value = transfer_array(p, value, application_allocations(p, at), V_RECORD_TRANSFER, true);
             value.type = type;
         } else if (!mutable && record_type(value.type) && !option_type(value.type) &&
                    underlying(single_pointer_target(type)) == underlying(value.type)) {
-            if (!value.stable_record && !short_record_borrow(p, function, i, 0))
+            /* A borrowed receiver already denotes the caller's struct. Copying
+             * it here would give each worker a separate object. */
+            if (!value.addressable_record && !value.stable_record && !short_record_borrow(p, borrow, i, 0))
                 value = retain_record_storage(p, value, at);
             value.type = type;
         }
@@ -6182,7 +6189,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             args[i].type = type;
             args[i].writable = value.writable;
         } else if (mutable && interface_type(type) && record_type(value.type) && !interface_type(value.type) && value.writable) {
-            if (!value.stable_record && !short_record_borrow(p, function, i, 0))
+            if (!value.stable_record && !short_record_borrow(p, borrow, i, 0))
                 cf_die(at, "V: mutable interface conversion requires a stable record or a short borrowing parameter");
             args[i] = pack_interface(p, type, value, at, true);
         } else {
@@ -6222,7 +6229,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
 
 static void parse_args(VParser *p, const VType *params, uint8_t first, uint8_t count, VParameterMask mutable_params,
                        bool variadic, VValue args[MAX_CALL_ARGS]) {
-    parse_call_arguments(p, params, first, count, mutable_params, variadic, args, NULL, false);
+    parse_call_arguments(p, params, first, count, mutable_params, variadic, args, NULL, V_CALL_DIRECT);
 }
 
 static VValue parse_function_call(VParser *p, int id, const VValue *receiver, bool reflected) {
@@ -6249,7 +6256,8 @@ static VValue parse_function_call(VParser *p, int id, const VValue *receiver, bo
         expect(p, ')', "')' after print argument");
     } else {
         parse_call_arguments(p, function->params, receiver ? 1 : 0, function->param_count,
-                             function->mutable_params, function->variadic, args, function, reflected);
+                             function->mutable_params, function->variadic, args, function,
+                             reflected ? V_CALL_REFLECTED : V_CALL_DIRECT);
     }
     VValue value = invoke_function(p, id, args, at);
     /* A disabled call still checks its arguments, including their types. */
@@ -11510,7 +11518,6 @@ static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOpe
     VValue index = read_slot(p, VT_INT, counter);
     branch(p, OP_BRNZ, compare(p, CC_GE, index, length).wire, done);
     VValue item = load_element(p, array, index);
-    if (record_type(element)) item = snapshot_record(p, item);
 
     int saved = p->local;
     CfStr parameter = CF_STR_LIT("it");
@@ -11519,8 +11526,14 @@ static VValue array_operation(VParser *p, VValue array, VToken member, VArrayOpe
         parameter = expect(p, V_NAME, "an array lambda parameter").text;
         expect(p, '|', "'|' after the array lambda parameter");
     }
+    /* An argument such as spawn read(&it) can outlive this iteration.
+     * The special map(&it) form below already uses the original elements. */
+    bool retain = !addresses && record_type(element) && retain_local_record(element, addressed_name(parameter));
+    if (record_type(element))
+        item = retain ? retain_record_storage(p, item, at) : snapshot_record(p, item);
     uint16_t it = typed_slot(p, element);
-    p->locals[it] = (VLocal){.name = parameter, .type = element, .previous = saved, .implicit = !lambda};
+    p->locals[it] = (VLocal){.name = parameter, .type = element, .previous = saved, .implicit = !lambda,
+                             .addressable_record = retain, .stable_record = retain};
     p->local = it;
     if (underlying(element) == VT_STRING) init_string_local(p, it, item);
     else write_slot(p, it, item);

@@ -13,6 +13,19 @@ make
 /tmp/factorials
 ```
 
+`examples/miniperl/` also holds a few ASCII-art programs that stay inside the
+subset: `triangle.pl`, `diamond.pl`, `sierpinski.pl`, `checker.pl`, and
+`codes.pl` (a message decoded from an array of character codes).
+
+`primes.pl` is a CPU-bound benchmark (trial-division prime counting). It stays
+inside the subset, so the same file runs under both, and both print the same
+count:
+
+```sh
+./cfabric examples/miniperl/primes.pl
+perl       examples/miniperl/primes.pl
+```
+
 ## What the subset covers
 
 | Feature | Examples |

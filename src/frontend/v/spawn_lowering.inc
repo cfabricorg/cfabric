@@ -42,7 +42,9 @@ static bool spawn_value_type(VType type) {
     type = underlying(type);
     if (channel_type(type) || enum_type(type) || c_abi_scalar(type) || type == VT_STRING ||
         callback_type(type) || array_type(type)) return true;
-    if (array_type(single_pointer_target(type))) return true;
+    /* Pass references by address, even when the referenced struct owns arrays. */
+    VType target = single_pointer_target(type);
+    if (array_type(target) || record_type(target)) return true;
     if (option_type(type)) return void_option(type) || spawn_value_type(record_of(type)->fields[0].type);
     if (!record_type(type)) return false;
     const VRecord *record = record_of(type);
@@ -227,7 +229,7 @@ static VValue spawn_call(VParser *p, int at, bool detached) {
     VValue args[MAX_CALL_ARGS];
     if (receiver.type) args[0] = (VValue){.type = VT_POINTER, .wire = receiver.wire};
     parse_call_arguments(p, function->params, receiver.type ? 1 : 0, count, function->mutable_params,
-                         false, args, function, false);
+                         false, args, function, V_CALL_SPAWN);
     for (uint8_t i = receiver.type ? 1 : 0; i < count; i++) {
         if (!parameter_bit(function->mutable_params, i)) continue;
         if (!args[i].stable_record) {
