@@ -791,8 +791,19 @@ static void synth_block(ExprVal *value) {
  *   B. 2x unrolling for constant even-trip inner loops (e.g. for (i=0; i<64; i++))
  *   C. 4x unrolling + 1x remainder for tight branch-free strided inner loops
  * ============================================================================ */
+static uint32_t skip_paren_group_tokens(uint32_t pos) {
+    if (g_cf.tokens[pos].kind != TOK_LPAREN) return 0;
+    int depth = 0;
+    for (uint32_t p = pos; g_cf.tokens[p].kind != TOK_EOF; p++) {
+        if (g_cf.tokens[p].kind == TOK_LPAREN) depth++;
+        else if (g_cf.tokens[p].kind == TOK_RPAREN && --depth == 0) return p + 1;
+    }
+    return 0;
+}
+
 static uint32_t skip_for_body_stmt(uint32_t pos) {
     uint16_t k = g_cf.tokens[pos].kind;
+    if (k == TOK_EOF) return 0;
     if (k == TOK_LBRACE) {
         int depth = 0;
         uint32_t p = pos;
@@ -807,30 +818,51 @@ static uint32_t skip_for_body_stmt(uint32_t pos) {
         return 0;
     }
     if (k == TOK_KW_IF) {
-        /* Same as the braced spelling: the arms are skipped one by one. */
+        uint32_t p = skip_paren_group_tokens(pos + 1u);
+        if (!p) return 0;
+        p = skip_for_body_stmt(p);
+        if (!p) return 0;
+        return g_cf.tokens[p].kind == TOK_KW_ELSE ? skip_for_body_stmt(p + 1u) : p;
+    }
+    if (k == TOK_KW_FOR || k == TOK_KW_WHILE || k == TOK_KW_SWITCH) {
+        uint32_t p = skip_paren_group_tokens(pos + 1u);
+        return p ? skip_for_body_stmt(p) : 0;
+    }
+    if (k == TOK_KW_DO) {
+        uint32_t p = skip_for_body_stmt(pos + 1u);
+        if (!p || g_cf.tokens[p].kind != TOK_KW_WHILE) return 0;
+        p = skip_paren_group_tokens(p + 1u);
+        return p && g_cf.tokens[p].kind == TOK_SEMI ? p + 1 : 0;
+    }
+    if (k == TOK_KW_CASE || k == TOK_KW_DEFAULT) {
+        /* Find the label colon, allowing a ternary inside the case constant. */
         uint32_t p = pos + 1u;
-        int depth = 0;
+        int pdepth = 0, quest = 0;
         for (; g_cf.tokens[p].kind != TOK_EOF; p++) {
-            if (g_cf.tokens[p].kind == TOK_LPAREN) depth++;
-            else if (g_cf.tokens[p].kind == TOK_RPAREN && --depth == 0) break;
+            uint16_t tk = g_cf.tokens[p].kind;
+            if (tk == TOK_LPAREN) pdepth++;
+            else if (tk == TOK_RPAREN) { if (pdepth > 0) pdepth--; }
+            else if (pdepth == 0 && tk == TOK_QUEST) quest++;
+            else if (pdepth == 0 && tk == TOK_COLON) {
+                if (quest == 0) break;
+                quest--;
+            }
         }
-        if (g_cf.tokens[p].kind == TOK_EOF) return 0;
-        p = skip_for_body_stmt(p + 1u);
-        return p && g_cf.tokens[p].kind == TOK_KW_ELSE ? skip_for_body_stmt(p + 1u) : p;
+        if (g_cf.tokens[p].kind != TOK_COLON) return 0;
+        return skip_for_body_stmt(p + 1u);
     }
-    if (k == TOK_KW_FOR || k == TOK_KW_WHILE ||
-        k == TOK_KW_DO || k == TOK_KW_SWITCH || k == TOK_EOF) {
-        return 0;
-    }
-    int pdepth = 0;
-    uint32_t p = pos;
-    while (g_cf.tokens[p].kind != TOK_EOF) {
+    if (k == TOK_IDENT && g_cf.tokens[pos + 1].kind == TOK_COLON)
+        return skip_for_body_stmt(pos + 2u);
+    int pdepth = 0, bdepth = 0;
+    for (uint32_t p = pos; g_cf.tokens[p].kind != TOK_EOF; p++) {
         uint16_t tk = g_cf.tokens[p].kind;
         if (tk == TOK_LPAREN || tk == TOK_LBRACK) pdepth++;
         else if (tk == TOK_RPAREN || tk == TOK_RBRACK) { if (pdepth > 0) pdepth--; }
-        else if (tk == TOK_SEMI && pdepth == 0) return p + 1;
-        else if (tk == TOK_LBRACE || tk == TOK_RBRACE) return 0;
-        p++;
+        else if (tk == TOK_LBRACE) bdepth++;
+        else if (tk == TOK_RBRACE) {
+            if (bdepth == 0) return 0;
+            bdepth--;
+        } else if (tk == TOK_SEMI && pdepth == 0 && bdepth == 0) return p + 1;
     }
     return 0;
 }

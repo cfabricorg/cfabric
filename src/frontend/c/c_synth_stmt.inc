@@ -1516,7 +1516,13 @@ generic_for: ;
         ExprVal test = synth_expr();
         expect_tok(TOK_RPAREN, "')'");
         uint32_t body = cf_token_pos;
-        expect_tok(TOK_LBRACE, "'{' after switch");
+        /* The body of a switch is any statement; C99 6.8.4.2 requires it to
+         * be a compound statement for case labels, but older/GNU sources and
+         * this suite use the unbraced form `switch (x) case 0: ...'. */
+        uint32_t body_end = skip_for_body_stmt(body);
+        if (!body_end) cf_die((int)g_cf.tokens[body].line, "expected statement after switch");
+        bool compound = g_cf.tokens[body].kind == TOK_LBRACE;
+        uint32_t scan_start = compound ? body + 1u : body;
 
         CType type = promote_vararg(test.type);
         uint16_t value = coerce_wire(test.wire, test.type, type);
@@ -1532,15 +1538,13 @@ generic_for: ;
          * compare chain. */
         uint32_t n_cases = 0;
         bool case_overflow = false;
-        int depth = 1;
-        for (uint32_t p = cf_token_pos; depth && g_cf.tokens[p].kind != TOK_EOF;) {
+        for (uint32_t p = scan_start; p < body_end && g_cf.tokens[p].kind != TOK_EOF;) {
             uint16_t tk = g_cf.tokens[p].kind;
             if (tk == TOK_KW_SWITCH) {
                 uint32_t close = paren_group_close(p + 1);
-                if (!close || g_cf.tokens[close + 1].kind != TOK_LBRACE)
-                    cf_die((int)g_cf.tokens[p].line, "expected compound body for nested switch");
-                p = skip_for_body_stmt(close + 1);
-                if (!p) cf_die((int)cur_line(), "unterminated nested switch");
+                uint32_t next = close ? skip_for_body_stmt(close + 1) : 0;
+                if (!next) cf_die((int)g_cf.tokens[p].line, "unterminated nested switch");
+                p = next;
             } else if (tk == TOK_KW_CASE || tk == TOK_KW_DEFAULT) {
                 uint32_t label = alloc_label();
                 cf_token_pos = p + 1;
@@ -1566,8 +1570,6 @@ generic_for: ;
                 s_switch_labels[s_switch_label_count++] = (SwitchLabel){p, cf_token_pos, label};
                 p = cf_token_pos;
             } else {
-                if (tk == TOK_LBRACE) depth++;
-                if (tk == TOK_RBRACE) depth--;
                 p++;
             }
         }
@@ -1651,12 +1653,13 @@ generic_for: ;
             s_switch_label_count = first;
             default_label = end_label;
             cf_token_pos = body;
-            for (uint32_t p = cf_token_pos, depth2 = 1;
-                 depth2 && g_cf.tokens[p].kind != TOK_EOF;) {
+            for (uint32_t p = scan_start; p < body_end && g_cf.tokens[p].kind != TOK_EOF;) {
                 uint16_t tk = g_cf.tokens[p].kind;
                 if (tk == TOK_KW_SWITCH) {
                     uint32_t close = paren_group_close(p + 1);
-                    p = skip_for_body_stmt(close + 1);
+                    uint32_t next = close ? skip_for_body_stmt(close + 1) : 0;
+                    if (!next) break;
+                    p = next;
                 } else if (tk == TOK_KW_CASE || tk == TOK_KW_DEFAULT) {
                     uint32_t label = alloc_label();
                     cf_token_pos = p + 1;
@@ -1685,8 +1688,6 @@ generic_for: ;
                     s_switch_labels[s_switch_label_count++] = (SwitchLabel){p, cf_token_pos, label};
                     p = cf_token_pos;
                 } else {
-                    if (tk == TOK_LBRACE) depth2++;
-                    if (tk == TOK_RBRACE) depth2--;
                     p++;
                 }
             }
@@ -1716,7 +1717,8 @@ generic_for: ;
         s_break_lbl[s_loop_sp] = end_label;
         s_loop_is_switch[s_loop_sp++] = 1;
         cf_token_pos = body;
-        synth_block(NULL);
+        if (compound) synth_block(NULL);
+        else          synth_stmt();
         s_loop_sp--;
         s_switch_body = outer;
         s_switch_label_count = first;
