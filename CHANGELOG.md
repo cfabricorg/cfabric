@@ -20,6 +20,14 @@ All notable changes to CFabric are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **TypeScript objects**: numbers are stored in the property itself, the first
+  four properties inside the object, and property accesses compare one shape
+  number instead of looking up the key. Reading and updating numeric properties
+  in loops is several times faster. Returning a numeric property as `any` is
+  slower, since it now has to make a box. See `docs/typescript-codegen.md`.
+
 ### Added
 
 - **s390x target (IBM z/Architecture, Linux and z/OS)**:

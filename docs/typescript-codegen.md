@@ -5,6 +5,8 @@ from keeping scalar values out of the boxed runtime. The 17 emitted bodies
 (including one callback) shrank from 4,216 to 1,736 bytes on ARM64 and from
 4,456 to 2,160 bytes on x86-64. The most useful remaining target is the dynamic
 array loop. It still makes 14 direct helper calls per successful iteration.
+For objects and `any` values, including what got slower and what is left to do,
+see [Objects, properties and boxed values](#objects-properties-and-boxed-values).
 
 ## From TypeScript to machine instructions
 
@@ -316,6 +318,148 @@ and `strings` 1.00×, while CFabric is faster than every Bun mode on `bigint`
 `choice`, `branch`, `truth`, and `textLength` probes are pinned near 1.29
 ns/call in CFabric by the C-host → shared-library call boundary in `codegen.c`,
 whereas Bun inlines them.
+
+## Objects, properties and boxed values
+
+This section covers the work from `b43e36b1` to `bb2b69e7` (2026-12-22): code
+that handles `any` values, objects and strings in loops, where CFabric was
+furthest behind Bun. It lists what helped, what did not, and what got slower.
+
+### How objects are stored
+
+[`ts_value.h`](../src/frontend/ts/ts_value.h) defines the layout. An object is
+192 bytes, three cache lines, and a static check in `ts.c` keeps it so.
+
+- A property entry is 24 bytes: key, an 8-byte slot, index, flags and
+  `numeric`. The slot holds a number itself when `numeric` is set, otherwise a
+  pointer to a box. `numeric` is 2 in a frozen object, so that compiled writes
+  leave it alone.
+- The first four entries are inside the object. The first line holds all that
+  a read of the first property needs. Larger objects move their entries to an
+  allocation.
+- `shape`, next to the tag, is a number for the keys, their order, which
+  values are numbers and whether the entries are inside. Equal shapes mean
+  that a property is in the same place. It is computed when a property access
+  first needs it.
+
+Each property access in the program has a site with the last four shapes it saw
+and the place of the property in each. Compiled code loads tag and shape as one
+word and compares it once. In a loop the last shape and place stay in registers
+(up to 16 accesses per outermost loop), so a hit costs two loads: that word and
+the value. A miss tries the first two entries of the site inline. The runtime
+tries all four, then searches the keys.
+
+### Rules for changes to the runtime
+
+- Anything that changes the keys, their order, flags or the kind of a value
+  must set `shape` to 0. A stale shape makes compiled code read the wrong
+  memory without any error.
+- Never read `slot.box` without checking `numeric`. `cf_ts_slot_box` and
+  `cf_ts_slot_set` take the owning collection so that they can reset the shape.
+- An object has no shape (0) if it has more than 64 properties, a key that is
+  not immortal, or a property with flags, which includes accessors. There are
+  at most 1,024 shapes in a program. Without a shape every access is a call.
+- Shapes are never freed, so what a loop keeps in registers stays valid.
+
+### Results
+
+Executables on an Apple M1 Max, best of 7 runs (4 for the last three rows), in
+ms **including startup**, which is about 3 ms for CFabric and 18 ms for Bun
+1.2.17 running the source. The outputs are identical. x64 was only checked for
+correctness, in an emulated container; it has no timings.
+
+| Program | `b43e36b1` | `62556d72` | `bb2b69e7` | Bun |
+|---|---:|---:|---:|---:|
+| 4M × `os[i].x += 1` | 202.5 | 200.2 | **14.4** | 26.2 |
+| 100M × `a[i].x` over 1,000 objects | 899.1 | 345.5 | **142.6** | 156.0 |
+| 100M × `gs[i % 6] === "patch"` | 975.5 | 202.7 | **215.0** | 249.7 |
+| 60M × `if` chain and `switch` on strings | 3839.8 | 379.9 | 365.2 | **344.0** |
+| 1M × literal with 6 properties | 93.1 | 70.5 | 37.2 | **25.2** |
+| 18M × `os[i].x`, three shapes | 370.4 | 210.0 | 116.2 | **68.3** |
+| 4M × `any` function returning `o.x` | 84.2 | 38.7 | 56.2 | **25.3** |
+| JSON round trip, 2,000 records × 150 | 235.6 | 238.0 | 230.1 | **136.3** |
+| 3M × literal with 3 properties | 199.1 | 165.2 | 82.5 | **27.0** |
+| 2M × `new P(i, 1)` and a method call | 505.2 | 476.2 | 451.3 | **25.9** |
+
+Summing one numeric field, in ns per read with startup subtracted:
+
+| Objects | CFabric | Bun |
+|---|---:|---:|
+| 50 | **1.27** | 1.35 |
+| 500 | **1.26** | 1.45 |
+| 1,000 | 1.44 | 1.43 |
+| 2,000 | 1.47 | 1.44 |
+| 8,000 | 1.52 | 1.45 |
+| 50,000 | 2.96 | **1.47** |
+
+### What we learned
+
+- **Count loads per object, not bytes.** A model of the read loop took 2.2 ns
+  with separate checks of length, key and kind, and 1.2 to 1.3 ns with one
+  shape comparison, both at 1,000 to 8,000 objects of the same size. This is
+  why the shape replaced the checks.
+- **NEON does not help here.** Each object is behind its own pointer, and
+  gathering fields costs the same loads. It pays off for packed arrays.
+  Alignment to cache lines and fewer loads did help.
+- **Avoid making the box instead of making it faster.** `split` values carry a
+  number and a possible box in separate slots until something needs the box.
+  Updating numbers in place took `os[i].x += 1` from 246 to 18 ms.
+- **Keep slow paths out of the loop.** Blocks marked cold go after the
+  function, and what only they need is computed there. The code that decides
+  about inlining must not count them.
+- **Keep the state of a loop with the loop.** The registers for sites are
+  reserved before the outermost loop. Storing that reservation in the parser
+  broke as soon as a function was compiled while a loop was open. It is now
+  part of the loop's own record.
+- **Do not use the register cache outside loops.** In a function without a loop
+  it starts empty at every call, so each access missed first. The string
+  `switch` benchmark took 1,119 ms that way, and 366 ms reading the site
+  from memory.
+- **One cached shape is not enough.** With two per site, the program with three
+  shapes was slower than before (354 against 247 ms with the JIT). Four fixed
+  it (153 ms).
+- **Bytes in the data arena can leak between units.** Initial values of sites
+  written for the program reached the runtime unit on x64 and crashed it.
+  Clearing the arena for every new IR broke linking of several C files; the fix
+  (`89965277`) clears it where a unit's data is captured.
+
+### What got slower
+
+| Case | Before → after | Since | Cause |
+|---|---:|---|---|
+| Numeric property read into an `any` result | 38.7 → 56.2 ms | `10a71eb9` | The number has no box any more, so every read allocates one and frees it later |
+| Strings read from a boxed array | 202.7 → 215.0 ms | `10a71eb9` | Every element read also loads and tests `numeric` |
+
+"Before" is `62556d72`. Both are still faster than at `b43e36b1`, and the second
+is still faster than Bun. Objects with one or two properties also take more
+memory than they need, since each has room for four. That is the likely reason,
+not yet confirmed, for the loss at 50,000 objects, where they no longer fit in
+the cache.
+
+### Still slower than Bun
+
+In order of the gap:
+
+1. **Class instances (17×).** Constructors store each field with
+   `__cf_ts_object_set`, and methods read `this.x` through calls, box the
+   number and multiply boxes with `__cf_ts_arithmetic`. Property code is inlined
+   only within loops, and these bodies have none. The shape of `new P()` and
+   the types of declared fields are known when compiling: allocate the object
+   with its final shape, and use fixed offsets with a check of the shape.
+2. **Object literals (3×).** About half of the samples were in
+   `cf_ts_box_free`. Objects that do not leave the loop body need no
+   allocation; the others need a shorter release for objects without boxes.
+3. **Numbers returned as `any` (2.2×).** Return a number and a box separately,
+   as `split` values do within a function, or inline such small functions.
+4. **Large sets of objects (2× at 50,000).** Allocate room for as many
+   properties as the literal has and move rarely used fields out.
+5. **Several shapes at one access (1.7×).** Only two are tested inline. Keep
+   the number unboxed when the runtime finds the property, too.
+6. **JSON (1.7×).** Unchanged by this work. Records with the same keys could
+   reuse the shape of the previous one, and their keys could be compared with
+   the expected ones instead of being looked up. Profile it first: static
+   functions have no symbols in executables, so samples are attributed to
+   whatever symbol precedes them.
 
 ## Reproduce
 
