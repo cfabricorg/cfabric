@@ -1,5 +1,6 @@
 /* ============================================================================
- * CFabric — MOS 6502 binary emitter: Raw .bin, C64 .prg, Apple II .a2, Apple I .a1/.mon
+ * CFabric — MOS 6502 binary emitter: Raw .bin, C64 .prg, Apple II .a2,
+ * Apple I .a1/.mon, BBC .ssd, Atari 800 .xex
  * ============================================================================ */
 #include "cfabric_ir.h"
 #include "m6502_enc.h"
@@ -9,6 +10,13 @@
 #include <string.h>
 
 #define ZP_SP 0x0Au
+/* Atari 800: the OS owns zero page $00-$7F, so the register file (and the
+ * software stack pointer at offset 8) lives at $80-$8D. */
+#define ATARI_ZP_SP      0x88u
+#define ATARI_STUB_SIZE  32u
+/* NES: PRG starts at $8000, so a 32-byte stub at $8000 puts code at $8020. */
+#define NES_STUB_SIZE    32u
+#define NES_PRG_SIZE     32768u
 
 static bool ends_with(const char *s, const char *suf) {
     size_t sl = strlen(s), xl = strlen(suf);
@@ -84,6 +92,131 @@ static uint32_t emit_startup_stub(uint8_t *stub, uint16_t stack_top, uint16_t co
     if (use_brk) m6502_brk(&b);
     else m6502_rts(&b);
     return 16u;
+}
+
+/* Atari 800 startup: set the software stack pointer, run init/main, then spin
+ * so the graphics screen stays visible.  32 bytes so a JSR init fits. */
+static uint32_t emit_atari_stub(uint8_t *stub, uint16_t stack_top, uint16_t code_base,
+                               uint32_t entry_off, uint32_t init_off, bool has_init) {
+    M6502Buf b = { stub, 0, ATARI_STUB_SIZE };
+    uint16_t stub_addr = (uint16_t)(code_base - ATARI_STUB_SIZE);
+    m6502_cld(&b);
+    m6502_lda_imm(&b, (uint8_t)(stack_top & 0xffu));
+    m6502_sta_zp(&b, ATARI_ZP_SP);
+    m6502_lda_imm(&b, (uint8_t)(stack_top >> 8));
+    m6502_sta_zp(&b, ATARI_ZP_SP + 1u);
+    if (has_init) {
+        m6502_jsr(&b, (uint16_t)(code_base + init_off));
+    } else {
+        m6502_nop(&b); m6502_nop(&b); m6502_nop(&b);
+    }
+    m6502_jsr(&b, (uint16_t)(code_base + entry_off));
+    uint32_t jmp_off = b.off;
+    m6502_jmp(&b, 0);
+    uint16_t self = (uint16_t)(stub_addr + jmp_off);
+    stub[jmp_off + 1u] = (uint8_t)(self & 0xffu);
+    stub[jmp_off + 2u] = (uint8_t)(self >> 8);
+    while (b.off < ATARI_STUB_SIZE) m6502_nop(&b);
+    return ATARI_STUB_SIZE;
+}
+
+/* Atari DOS 2.0S executable (.xex): a $FF $FF header, one load segment for the
+ * program, then a $02E0 segment that sets the run address. */
+static void write_atari_xex(const char *out_path, const uint8_t *stub, uint32_t stub_len,
+                            const uint8_t *code, uint32_t code_len,
+                            const uint8_t *str_pool, uint32_t str_len,
+                            uint16_t code_base) {
+    uint32_t total = stub_len + code_len + str_len;
+    uint16_t start = (uint16_t)(code_base - stub_len);
+    uint16_t end = (uint16_t)(start + total - 1u);
+
+    FILE *f = fopen(out_path, "wb");
+    if (!f) cf_die(0, "cannot open '%s'", out_path);
+    uint8_t hdr[6] = { 0xFF, 0xFF,
+                       (uint8_t)(start & 0xffu), (uint8_t)(start >> 8),
+                       (uint8_t)(end & 0xffu), (uint8_t)(end >> 8) };
+    uint8_t run[6] = { 0xE0, 0x02, 0xE1, 0x02,
+                      (uint8_t)(start & 0xffu), (uint8_t)(start >> 8) };
+    if (fwrite(hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
+        (stub_len && fwrite(stub, 1, stub_len, f) != stub_len) ||
+        (code_len && fwrite(code, 1, code_len, f) != code_len) ||
+        (str_len && fwrite(str_pool, 1, str_len, f) != str_len) ||
+        fwrite(run, 1, sizeof(run), f) != sizeof(run)) {
+        fclose(f);
+        cf_die(0, "failed writing Atari executable '%s'", out_path);
+    }
+    fclose(f);
+}
+
+/* NES startup: interrupts off, hardware stack at $01FF, software stack pointer
+ * set, init/main, then spin.  The NMI/IRQ vectors point at the trailing RTI so
+ * a stray interrupt returns instead of re-running the program. */
+static uint32_t emit_nes_stub(uint8_t *stub, uint16_t stack_top, uint16_t code_base,
+                             uint32_t entry_off, uint32_t init_off, bool has_init,
+                             uint32_t *rti_off) {
+    M6502Buf b = { stub, 0, NES_STUB_SIZE };
+    uint16_t stub_addr = (uint16_t)(code_base - NES_STUB_SIZE);
+    m6502_sei(&b);
+    m6502_cld(&b);
+    m6502_ldx_imm(&b, 0xFFu);
+    m6502_emit8(&b, 0x9Au); /* TXS */
+    m6502_lda_imm(&b, (uint8_t)(stack_top & 0xffu));
+    m6502_sta_zp(&b, ZP_SP);
+    m6502_lda_imm(&b, (uint8_t)(stack_top >> 8));
+    m6502_sta_zp(&b, ZP_SP + 1u);
+    if (has_init) {
+        m6502_jsr(&b, (uint16_t)(code_base + init_off));
+    } else {
+        m6502_nop(&b); m6502_nop(&b); m6502_nop(&b);
+    }
+    m6502_jsr(&b, (uint16_t)(code_base + entry_off));
+    uint32_t jmp_off = b.off;
+    m6502_jmp(&b, 0);
+    uint16_t self = (uint16_t)(stub_addr + jmp_off);
+    stub[jmp_off + 1u] = (uint8_t)(self & 0xffu);
+    stub[jmp_off + 2u] = (uint8_t)(self >> 8);
+    *rti_off = b.off;
+    m6502_emit8(&b, 0x40u); /* RTI */
+    while (b.off < NES_STUB_SIZE) m6502_nop(&b);
+    return NES_STUB_SIZE;
+}
+
+/* NES iNES cartridge: header, 32K PRG at $8000 (stub, code, strings, vectors)
+ * and CHR-RAM (the program uploads pattern data at runtime). */
+static void write_nes_rom(const char *out_path, const uint8_t *stub, uint32_t stub_len,
+                          const uint8_t *code, uint32_t code_len,
+                          const uint8_t *str_pool, uint32_t str_len,
+                          uint32_t rti_off) {
+    uint8_t *prg = (uint8_t *)malloc(NES_PRG_SIZE);
+    if (!prg) cf_die(0, "out of memory for NES PRG");
+    memset(prg, 0xFF, NES_PRG_SIZE);
+    uint32_t total = stub_len + code_len + str_len;
+    if (total > NES_PRG_SIZE - 16u) { free(prg); cf_die(0, "NES: program is too large"); }
+    memcpy(prg, stub, stub_len);
+    if (code_len) memcpy(prg + stub_len, code, code_len);
+    if (str_len) memcpy(prg + stub_len + code_len, str_pool, str_len);
+
+    /* Vectors at $FFFA: NMI, RESET, IRQ (little-endian). */
+    uint16_t rti = (uint16_t)(0x8000u + rti_off);
+    uint16_t reset = 0x8000u;
+    prg[0x7FFA] = (uint8_t)(rti & 0xffu);   prg[0x7FFB] = (uint8_t)(rti >> 8);
+    prg[0x7FFC] = (uint8_t)(reset & 0xffu); prg[0x7FFD] = (uint8_t)(reset >> 8);
+    prg[0x7FFE] = (uint8_t)(rti & 0xffu);   prg[0x7FFF] = (uint8_t)(rti >> 8);
+
+    FILE *f = fopen(out_path, "wb");
+    if (!f) { free(prg); cf_die(0, "cannot open '%s'", out_path); }
+    static const uint8_t ines_hdr[16] = {
+        'N', 'E', 'S', 0x1A,
+        2,                    /* 2 x 16K PRG banks */
+        0,                    /* CHR-RAM (no CHR-ROM banks) */
+        0x00,                 /* mapper 0, horizontal mirroring */
+        0x00, 0, 0, 0, 0, 0, 0, 0
+    };
+    bool ok = fwrite(ines_hdr, 1, sizeof(ines_hdr), f) == sizeof(ines_hdr) &&
+              fwrite(prg, 1, NES_PRG_SIZE, f) == NES_PRG_SIZE;
+    fclose(f);
+    free(prg);
+    if (!ok) cf_die(0, "failed writing NES ROM '%s'", out_path);
 }
 
 #define DFS_SECTOR_SIZE       256u
@@ -162,12 +295,34 @@ void cf_bm_6502_write(const char *out_path, const uint8_t *code, uint32_t code_l
     bool is_prg = ends_with(out_path, ".prg");
     bool is_mon = ends_with(out_path, ".mon");
     bool is_ssd = ends_with(out_path, ".ssd");
+    bool is_xex = ends_with(out_path, ".xex");
+    bool is_nes = ends_with(out_path, ".nes");
     bool is_raw = !is_prg && !ends_with(out_path, ".a2") && !ends_with(out_path, ".a1") &&
-                  !is_mon && !is_ssd;
+                  !is_mon && !is_ssd && !is_xex && !is_nes;
 
     uint8_t stub[BBC_STUB_SIZE];
-    uint32_t stub_len = emit_startup_stub(stub, stack_top, code_base, entry_off, init_off,
-                                         has_init, is_raw, is_ssd);
+    uint32_t stub_len;
+    uint32_t rti_off = 0u;
+    if (is_xex) {
+        stub_len = emit_atari_stub(stub, stack_top, code_base, entry_off, init_off, has_init);
+    } else if (is_nes) {
+        stub_len = emit_nes_stub(stub, stack_top, code_base, entry_off, init_off, has_init,
+                                 &rti_off);
+    } else {
+        stub_len = emit_startup_stub(stub, stack_top, code_base, entry_off, init_off,
+                                     has_init, is_raw, is_ssd);
+    }
+
+    if (is_xex) {
+        write_atari_xex(out_path, stub, stub_len, code, code_len, str_pool, str_len,
+                        code_base);
+        return;
+    }
+
+    if (is_nes) {
+        write_nes_rom(out_path, stub, stub_len, code, code_len, str_pool, str_len, rti_off);
+        return;
+    }
 
     if (is_ssd) {
         write_bbc_ssd(out_path, stub, stub_len, code, code_len, str_pool, str_len,

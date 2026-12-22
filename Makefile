@@ -98,6 +98,8 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/z80_enc.c \
              src/arch/bitstream_6502.c \
              src/arch/m6502_enc.c \
+             src/arch/bitstream_65816.c \
+             src/arch/w65816_enc.c \
              src/arch/bitstream_68k.c \
              src/arch/m68k_enc.c \
              src/arch/bitstream_8086.c \
@@ -133,6 +135,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/bm_xtensa.c \
              src/arch/bm_z80.c \
              src/arch/bm_6502.c \
+             src/arch/bm_65816.c \
              src/arch/bm_68k.c \
              src/arch/bm_8086.c \
              src/arch/bm_pdp11.c \
@@ -430,6 +433,18 @@ test-6502-enc:
 test-6502-bbc: $(TARGET)
 	@python3 tests/backends/6502/test_6502_bbc.py
 
+test-6502-atari: $(TARGET)
+	@python3 tests/backends/6502/test_6502_atari.py
+
+test-6502-nes: $(TARGET)
+	@python3 tests/backends/6502/test_6502_nes.py
+
+test-65816-emu:
+	@python3 tests/backends/65816/test_65816_emu.py
+
+test-65816-snes: $(TARGET)
+	@python3 tests/backends/65816/test_65816_snes.py
+
 test-6502-emu: $(TARGET)
 	@python3 tests/backends/6502/test_6502_emu.py
 
@@ -443,6 +458,18 @@ test-6502-emu: $(TARGET)
 bbc-mandelbrot: $(TARGET)
 	@mkdir -p build/bbc
 	./$(TARGET) --arch=6502 -o build/bbc/mandel_bbc.ssd examples/mandelbrot_6502_bbc.c
+
+atari-mandelbrot: $(TARGET)
+	@mkdir -p build/atari
+	./$(TARGET) --arch=6502 -o build/atari/mandel_atari.xex examples/mandelbrot_6502_atari800.c
+
+nes-mandelbrot: $(TARGET)
+	@mkdir -p build/nes
+	./$(TARGET) --arch=6502 -o build/nes/mandel_nes.nes examples/mandelbrot_6502_nes.c
+
+snes-mandelbrot: $(TARGET)
+	@mkdir -p build/snes
+	./$(TARGET) --arch=65816 -o build/snes/mandel_snes.sfc examples/mandelbrot_65816_snes.c
 
 test-68k-enc:
 	@python3 tests/backends/68k/test_68k_enc.py

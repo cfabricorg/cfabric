@@ -28,8 +28,8 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | Hexagon | - | not started |
 | legacy (Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4, TriCore) | - | not started |
 
-CFabric also targets non-QEMU ISAs (Z80, 6502, Game Boy SM83, PDP-11, 8086
-real mode) and non-ISA outputs (Verilog HLS, PTX/HIP/MSL).
+CFabric also targets non-QEMU ISAs (Z80, 6502, 65816, Game Boy SM83, PDP-11,
+8086 real mode) and non-ISA outputs (Verilog HLS, PTX/HIP/MSL).
 
 ## ARM32 backlog
 

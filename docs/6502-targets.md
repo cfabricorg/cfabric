@@ -1,6 +1,6 @@
 # CFabric MOS 6502 Backend & 8-Bit Target Guide (`--arch=6502`)
 
-Technical reference for `cfabric --arch=6502`, covering the compiler's 16-bit Zero Page + software stack codegen architecture and the hardware memory maps for **Commodore 64**, **Apple II**, **Apple I**, and the **BBC Micro**.
+Technical reference for `cfabric --arch=6502`, covering the compiler's 16-bit Zero Page + software stack codegen architecture and the hardware memory maps for **Commodore 64**, **Apple II**, **Apple I**, the **BBC Micro**, the **Atari 800** and the **NES**.
 
 ---
 
@@ -10,7 +10,7 @@ Unlike the Z80 (which provides 16-bit register pairs `HL`/`DE`/`BC`/`IX` and a 1
 
 ### Zero Page ABI (`$02–$0F`)
 
-The `$02–$0F` range is untouched by C64 KERNAL `CHROUT` (`$FFD2`), Apple II Monitor `COUT` (`$FDED`), and Apple I Wozmon `ECHO` (`$FFEF`), allowing one unified register layout across all targets:
+The `$02–$0F` range is untouched by C64 KERNAL `CHROUT` (`$FFD2`), Apple II Monitor `COUT` (`$FDED`), and Apple I Wozmon `ECHO` (`$FFEF`), allowing one unified register layout across all targets. The Atari OS owns `$00–$7F`, so the Atari 800 target moves the same layout to `$80–$8D` (the range cc65's Atari runtime uses):
 
 | Address | Symbol | Role |
 | :--- | :--- | :--- |
@@ -54,6 +54,8 @@ Output format, memory map, and `putchar(c)` vector are selected automatically fr
 | **Apple II** | `.a2` | `$0800` | `$0800` / `$0810` | `$95FF` | `ORA #$80; JSR $FDED` (Monitor `COUT`) |
 | **Apple I** | `.a1` / `.mon` | `$0300` | `$0300` / `$0310` | `$7FFF` | `ORA #$80; JSR $FFEF` (Wozmon `ECHO`) |
 | **BBC Micro** | `.ssd` | `$1900` (Acorn DFS) | `$1900` / `$19A0` | `$57FF` | `JSR $FFEE` (MOS `OSWRCH`) |
+| **Atari 800** | `.xex` | `$1FE0` (Atari DOS 2.0S) | `$1FE0` / `$2000` | `$CFFF` | IOCB 0 `PUTCHR` via `JSR $E456` (CIOV) |
+| **NES** | `.nes` | `$8000` (iNES, mapper 0) | `$8000` / `$8020` | `$07FF` | none (no-op; the PPU is written directly) |
 | **Raw Test Binary** | `.bin` | `$0800` | `$0800` / `$0810` | `$9FFF` | `JSR $FFD2` (`tests/backends/6502/m6502_run.c`) |
 
 ### 1. Commodore 64 / MOS VIC-II (`.prg` via `cfabric --arch=6502 -o out.prg`)
@@ -99,6 +101,24 @@ Output format, memory map, and `putchar(c)` vector are selected automatically fr
 - **Disk image**: 80 tracks × 10 sectors × 256 bytes (200 KB) Acorn DFS. The catalog is in sectors 0–1: 12-byte title, per-file 8-byte name/directory entries in the first sector and load/exec/length/start-sector metadata in the second, followed by the boot option and sector count. The image contains `!BOOT` and `MANDEL`, both binaries loaded and executed at `$1900`; the boot option is `RUN`, so Shift-Break starts it.
 - **Example**: [examples/mandelbrot_6502_bbc.c](file:///home/lasarux/git/cfabric/examples/mandelbrot_6502_bbc.c) (Mode 5, 160×256, 4 colours, vertical symmetry).
 
+### 5. Atari 800 / ANTIC (`.xex` via `cfabric --arch=6502 -o out.xex`)
+
+- **File format**: Atari DOS 2.0S executable: a `$FF $FF` header, one load segment `(start, end, data)` for the 32-byte startup stub plus code and strings, then a `$02E0–$02E1` segment that sets the run address to the stub.
+- **Memory map (48K machine)**: OS ROM `$D800–$FFFF`, hardware `$D000–$D7FF`, RAM `$0000–$CFFF`. Code sits at `$2000` (stub at `$1FE0`), the software stack at `$CFFF`.
+- **Zero page**: the OS owns `$00–$7F`, so the register file is at `$80–$8D` (`ZP_SP = $88`).
+- **`putchar(c)`**: fills IOCB 0 (`ICCOM = $0B` PUTCHR, `ICBAL/H` = one-byte buffer, `ICBLL/H = 1`) and calls the OS `CIOV` (`$E456`).
+- **ANTIC Mode 8 display** (as in the example): a display list of three `$70` blank rows, one `$48` (Mode 8 + LMS) row with the screen address, 23 plain `$08` rows, and a `$41` JVB entry back to the top. Mode 8 is 320×192, 1 bpp, 40 bytes per scanline, MSB first; one Mode 8 row covers 8 scanlines and 320 bytes. `DMACTL` (`$D400`) = `$22` (display-list DMA, normal width); colours in `COLBK` (`$D01A`) and `COLPF0–2` (`$D016–$D018`).
+- **Example**: [examples/mandelbrot_6502_atari800.c](file:///home/lasarux/git/cfabric/examples/mandelbrot_6502_atari800.c) (Mode 8, Q6 fixed point, 32 iterations, 2-iteration contour bands).
+
+### 6. NES / iNES cartridge (`.nes` via `cfabric --arch=6502 -o out.nes`)
+
+- **File format**: iNES: 16-byte header (`NES␚`, 2×16K PRG banks, 0 CHR banks = CHR-RAM, mapper 0), then 32K of PRG mapped at `$8000–$FFFF`. The program uploads its own pattern data to CHR-RAM at runtime.
+- **Vectors** (`$FFFA–$FFFF`): RESET points at the stub at `$8000`; NMI and IRQ point at a trailing `RTI`.
+- **Startup stub**: `SEI`, `CLD`, `LDX #$FF`, `TXS`, software stack pointer = `$07FF`, call init/main, then spin. The PPU warm-up (two vblanks) and all PPU setup are left to the program.
+- **PPU ports**: `$2000` PPUCTRL, `$2001` PPUMASK, `$2002` PPUSTATUS (vblank flag), `$2006` PPUADDR, `$2007` PPUDATA. CHR-RAM lives at `$0000–$1FFF` (pattern tables), nametables at `$2000–$2FFF`, palettes at `$3F00–$3F1F`.
+- **`putchar(c)`**: no console device exists, so it is a no-op; examples write the PPU directly.
+- **Example**: [examples/mandelbrot_6502_nes.c](file:///home/lasarux/git/cfabric/examples/mandelbrot_6502_nes.c) (144×112 across 252 unique CHR-RAM tiles, 18×14-tile nametable field, four-shade contour palette).
+
 ---
 
 ## Building, Testing & Running
@@ -128,4 +148,13 @@ make bbc-mandelbrot
 python3 tests/backends/6502/test_6502_bbc.py
 mame bbcb -flop1 build/bbc/mandel_bbc.ssd
 # at the BASIC prompt: *RUN !BOOT   (or Shift-Break)
+
+# 5. Atari 800 ANTIC Mode 8 (.xex), boot DOS 2.0S and run mandel_atari.xex
+make atari-mandelbrot
+atari800 -xl -disk build/atari/dos20s.atr build/atari/mandel_atari.xex
+# or from the Atari DOS prompt: D1:MANDEL_ATARI.XEX
+
+# 6. NES four-shade Mandelbrot (.nes)
+make nes-mandelbrot
+mesen build/nes/mandel_nes.nes    # or fceux / nestopia
 ```

@@ -1393,7 +1393,8 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             if (!(core->used_callee_fp_mask & (1u << r)))
                 active_fp_comb[n_active_fp_comb++] = REG_MAKE_FP(r);
         }
-    } else if (target_arch == ARCH_Z80 || target_arch == ARCH_6502 || target_arch == ARCH_M68K ||
+    } else if (target_arch == ARCH_Z80 || target_arch == ARCH_6502 || target_arch == ARCH_65816 ||
+               target_arch == ARCH_M68K ||
                target_arch == ARCH_I8086 || target_arch == ARCH_PDP11 ||
                target_arch == ARCH_ARM32 || target_arch == ARCH_RV32 ||
                target_arch == ARCH_PPC32 || target_arch == ARCH_MIPS32 ||

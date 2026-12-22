@@ -217,6 +217,7 @@
 #define ARCH_JVM          19  /* JVM: classfile v49, shadow-heap C99 subset */
 #define ARCH_LLVM         20  /* Readable LP64 LLVM IR for Clang. */
 #define ARCH_S390X        21  /* IBM z/Architecture (big-endian LP64): Linux, z/OS */
+#define ARCH_65816        22  /* WDC 65C816: 16-bit 6502-compatible, ILP16 */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -1060,7 +1061,7 @@ typedef struct {
     uint8_t   z80_machine;     /* CF_Z80_MACHINE_*: output platform for Z80 */
     uint16_t  m6502_code_base;
     uint16_t  m6502_stack_top;
-    uint8_t   m6502_target;    /* 0=raw, 1=c64(.prg), 2=apple2(.a2), 3=apple1(.a1/.mon), 4=bbc(.ssd) */
+    uint8_t   m6502_target;    /* 0=raw, 1=c64(.prg), 2=apple2(.a2), 3=apple1(.a1/.mon), 4=bbc(.ssd), 5=atari800(.xex), 6=nes(.nes) */
     uint32_t  m68k_code_base;
     uint8_t   m68k_target;     /* 0=raw(.bin), 1=atari_st(.prg/.tos), 2=amiga(.adf) */
     bool      i8086_exe;
@@ -1227,6 +1228,7 @@ static inline void cf_core_mark_dirty(IPCore *core) {
  * one place so the type system, struct layout and ABI cannot disagree. */
 static inline bool cf_target_ilp16(void) {
     return g_cf.target_arch == ARCH_Z80 || g_cf.target_arch == ARCH_6502 ||
+           g_cf.target_arch == ARCH_65816 ||
            g_cf.target_arch == ARCH_I8086 || g_cf.target_arch == ARCH_PDP11;
 }
 static inline bool cf_target_cpm(void) {
@@ -2105,6 +2107,7 @@ void     cf_bitstream_emit_x86(void);
 void     cf_bitstream_emit_xtensa(void);
 void     cf_bitstream_emit_z80(void);
 void     cf_bitstream_emit_6502(void);
+void     cf_bitstream_emit_65816(void);
 void     cf_bitstream_emit_68k(void);
 void     cf_bitstream_emit_8086(void);
 void     cf_bitstream_emit_pdp11(void);
@@ -2236,6 +2239,9 @@ void     cf_bm_z80_write_com(const char *out_path, const uint8_t *code, uint32_t
 void     cf_bm_6502_write(const char *out_path, const uint8_t *code, uint32_t code_len,
                           uint32_t entry_off, uint32_t init_off, bool has_init,
                           const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
+void     cf_bm_65816_write(const char *out_path, const uint8_t *code, uint32_t code_len,
+                           uint32_t entry_off, uint32_t init_off, bool has_init,
+                           const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
 void     cf_bm_68k_write(const char *out_path, const uint8_t *code, uint32_t code_len,
                          uint32_t entry_off, uint32_t init_off, bool has_init,
                          const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);

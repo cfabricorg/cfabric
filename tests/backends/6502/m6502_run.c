@@ -24,9 +24,33 @@ static void set_nz(uint8_t v) {
     if (v & 0x80u) P |= FLAG_N; else P &= (uint8_t)~FLAG_N;
 }
 
-static uint8_t rd(uint16_t addr) { return mem[addr]; }
+/* NES mode: capture PPU port traffic so tests can inspect nametable and CHR. */
+static int is_nes = 0;
+static uint8_t ppu_vram[0x4000];
+static uint16_t ppu_addr;
+static int ppu_latch; /* 0 = next $2006 write is the high byte */
+
+static uint8_t rd(uint16_t addr) {
+    if (is_nes && addr == 0x2002u) return 0x80u; /* vblank is always ready */
+    return mem[addr];
+}
 static uint16_t rd16(uint16_t addr) { return (uint16_t)mem[addr] | ((uint16_t)mem[(uint16_t)(addr + 1u)] << 8); }
-static void wr(uint16_t addr, uint8_t v) { mem[addr] = v; }
+static void wr(uint16_t addr, uint8_t v) {
+    if (is_nes) {
+        if (addr == 0x2006u) {
+            if (!ppu_latch) ppu_addr = (uint16_t)((ppu_addr & 0x00FFu) | ((uint16_t)(v & 0x3Fu) << 8));
+            else ppu_addr = (uint16_t)((ppu_addr & 0x3F00u) | v);
+            ppu_latch ^= 1;
+            return;
+        }
+        if (addr == 0x2007u) {
+            ppu_vram[ppu_addr & 0x3FFFu] = v;
+            ppu_addr = (uint16_t)((ppu_addr + 1u) & 0x3FFFu);
+            return;
+        }
+    }
+    mem[addr] = v;
+}
 static void push(uint8_t v) { mem[0x0100u + S] = v; S--; }
 static uint8_t pop(void) { S++; return mem[0x0100u + S]; }
 
@@ -152,6 +176,15 @@ static int step(void) {
         PC = (uint16_t)(((uint16_t)hi << 8) | lo) + 1u;
         break;
     }
+    case 0x9A: S = X; break;             /* TXS */
+    case 0xBA: X = S; set_nz(X); break;   /* TSX */
+    case 0x40: {                         /* RTI */
+        P = pop();
+        uint8_t lo = pop();
+        uint8_t hi = pop();
+        PC = (uint16_t)(((uint16_t)hi << 8) | lo);
+        break;
+    }
     default:
         fprintf(stderr, "m6502_run: unsupported opcode 0x%02X at $%04X\n", op, (uint16_t)(PC - 1u));
         return -1;
@@ -161,11 +194,13 @@ static int step(void) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <file.bin|.prg|.a2|.a1> [--max-steps N]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <file.bin|.prg|.a2|.a1|.xex> [--max-steps N] [--dump-mem=ADDR,LEN,PATH]\n", argv[0]);
         return 2;
     }
     const char *path = argv[1];
     const char *vram_path = NULL;
+    const char *memdump = NULL;
+    const char *ppu_path = NULL;
     uint64_t max_steps = 50000000ULL;
     int is_bbc = 0;
     for (int i = 2; i < argc; i++) {
@@ -173,6 +208,10 @@ int main(int argc, char **argv) {
             max_steps = strtoull(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "--dump-vram") == 0 && i + 1 < argc)
             vram_path = argv[++i];
+        else if (strncmp(argv[i], "--dump-ppu=", 11) == 0)
+            ppu_path = argv[i] + 11;
+        else if (strncmp(argv[i], "--dump-mem=", 11) == 0)
+            memdump = argv[i] + 11;
         else if (strcmp(argv[i], "--bbc") == 0)
             is_bbc = 1;
     }
@@ -184,6 +223,8 @@ int main(int argc, char **argv) {
     uint16_t load_addr = 0x0800u;
     uint16_t start_pc = 0x0800u;
     size_t sl = strlen(path);
+    int is_xex = 0;
+    size_t n = 0;
     if (is_bbc) {
         load_addr = 0x1900u;
         start_pc = 0x1900u;
@@ -194,9 +235,43 @@ int main(int argc, char **argv) {
     } else if (sl >= 3 && strcmp(path + sl - 3, ".a1") == 0) {
         load_addr = 0x0300u;
         start_pc = 0x0300u;
+    } else if (sl >= 4 && strcmp(path + sl - 4, ".xex") == 0) {
+        /* Atari DOS executable: $FF $FF then (start,end,data) segments; a
+         * $02E0 segment carries the run address. */
+        uint8_t hdr[2];
+        is_xex = 1;
+        if (fread(hdr, 1, 2, f) == 2 && hdr[0] == 0xFFu && hdr[1] == 0xFFu) {
+            for (;;) {
+                uint8_t se[4];
+                if (fread(se, 1, 4, f) != 4) break;
+                uint16_t s = (uint16_t)(se[0] | (se[1] << 8));
+                uint16_t e = (uint16_t)(se[2] | (se[3] << 8));
+                uint32_t len = (uint32_t)(e - s) + 1u;
+                if (fread(mem + s, 1, len, f) != len) break;
+            }
+            start_pc = (uint16_t)(mem[0x02E0] | (mem[0x02E1] << 8));
+            if (start_pc == 0) start_pc = 0x2000u;
+        }
+        n = 1; /* already loaded */
+    } else if (sl >= 4 && strcmp(path + sl - 4, ".nes") == 0) {
+        /* iNES cartridge: 32K PRG at $8000, CHR into the PPU pattern tables. */
+        uint8_t hdr[16];
+        is_nes = 1;
+        n = 0;
+        if (fread(hdr, 1, 16, f) == 16 && hdr[0] == 'N' && hdr[1] == 'E' &&
+            hdr[2] == 'S' && hdr[3] == 0x1A) {
+            uint32_t prg = (uint32_t)hdr[4] * 16384u;
+            uint32_t chr = (uint32_t)hdr[5] * 8192u;
+            if (prg > 32768u) prg = 32768u;
+            if (fread(mem + 0x8000, 1, prg, f) == prg) n = 1;
+            if (chr > sizeof(ppu_vram)) chr = sizeof(ppu_vram);
+            if (chr && fread(ppu_vram, 1, chr, f) != chr) n = 0;
+            start_pc = (uint16_t)(mem[0xFFFC] | (mem[0xFFFD] << 8));
+            if (start_pc == 0) start_pc = 0x8000u;
+        }
     }
 
-    size_t n = fread(mem + load_addr, 1, sizeof(mem) - load_addr, f);
+    if (!is_xex && !is_nes) n = fread(mem + load_addr, 1, sizeof(mem) - load_addr, f);
     fclose(f);
     if (n == 0) { fprintf(stderr, "Empty input\n"); return 1; }
 
@@ -213,8 +288,15 @@ int main(int argc, char **argv) {
             PC = (uint16_t)((lo | (hi << 8)) + 1u);
             continue;
         }
-        if (is_bbc && mem[PC] == 0x4Cu && rd16((uint16_t)(PC + 1u)) == PC)
-            break; /* startup stub's JMP-to-self */
+        if (is_xex && PC == 0xE456u) {
+            /* Atari CIOV: the test only needs the call to return. */
+            uint16_t lo = pop();
+            uint16_t hi = pop();
+            PC = (uint16_t)((lo | (hi << 8)) + 1u);
+            continue;
+        }
+        if (mem[PC] == 0x4Cu && rd16((uint16_t)(PC + 1u)) == PC)
+            break; /* JMP-to-self: the program is done (or spinning forever) */
         int r = step();
         if (r == 0) break;
         if (r < 0) return 1;
@@ -226,6 +308,28 @@ int main(int argc, char **argv) {
             if (is_bbc) fwrite(mem + 0x5800u, 1, 0x2800u, vf);
             else fwrite(mem + 0x2000u, 1, 8192u, vf);
             fclose(vf);
+        }
+    }
+
+    if (ppu_path) {
+        FILE *pf = fopen(ppu_path, "wb");
+        if (pf) {
+            fwrite(ppu_vram, 1, sizeof(ppu_vram), pf);
+            fclose(pf);
+        }
+    }
+
+    if (memdump) {
+        unsigned addr = 0, len = 0;
+        char dpath[512];
+        if (sscanf(memdump, "%i,%i,%511s", &addr, &len, dpath) == 3) {
+            addr &= 0xFFFFu;
+            if (len > 0x10000u - addr) len = 0x10000u - addr;
+            FILE *df = fopen(dpath, "wb");
+            if (df) {
+                fwrite(mem + addr, 1, len, df);
+                fclose(df);
+            }
         }
     }
 
