@@ -119,6 +119,36 @@ fn test_integer_range_types() {
 	}
 }
 
+fn sum_indices(start int, stop int) int {
+	mut total := 7
+	for i in start .. stop {
+		total += i
+	}
+	return total
+}
+
+fn test_range_sums() {
+	assert sum_indices(-4, 8) == 25
+	assert sum_indices(-8, -3) == -23
+	assert sum_indices(9, 8) == 7
+	assert sum_indices(4, 4) == 7
+	mut diff := i64(0)
+	for i in i64(1) .. i64(6) {
+		diff -= i
+	}
+	assert diff == -15
+	mut wide := u64(0)
+	for i in u64(18446744073709551611) .. u64(18446744073709551615) {
+		wide += i
+	}
+	assert wide == u64(18446744073709551602)
+	mut squares := 0
+	for i in 0 .. 10 {
+		squares += i * i
+	}
+	assert squares == 285
+}
+
 fn skipped_range_bound() int {
 	panic('the upper bound should be skipped')
 }

@@ -44,6 +44,21 @@ uint16_t cf_ir_div_overflow(uint16_t left, uint16_t right, int64_t minimum) {
     return cf_ir_append(OP_AND, FLAG_PURE | FLAG_BOOL, 0, is_min, is_neg1, WIRE_NONE, 0);
 }
 
+/* Sum count consecutive integers starting at first, modulo 2^64.
+ * For n*(n-1)/2 halve the even factor before multiplying. The two
+ * factors are then n >> 1 and (n-1) | 1 for either parity of n. */
+uint16_t cf_ir_integer_series(uint16_t first, uint16_t count) {
+    if (g_cf.node_count > MAX_NODES - 7u) cf_die(0, "netlist node limit exceeded");
+    uint16_t base = cf_ir_append(OP_MUL, FLAG_PURE, 0, count, first, WIRE_NONE, 0);
+    uint16_t half = cf_ir_append(OP_LSR_IMM, FLAG_PURE, 1, count, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t one = cf_ir_append(OP_CONST, FLAG_PURE | FLAG_NONNEG, 0,
+                                WIRE_NONE, WIRE_NONE, WIRE_NONE, cf_add_const(1));
+    uint16_t prev = cf_ir_append(OP_SUB, FLAG_PURE, 0, count, one, WIRE_NONE, 0);
+    uint16_t odd = cf_ir_append(OP_OR, FLAG_PURE, 0, prev, one, WIRE_NONE, 0);
+    uint16_t triangle = cf_ir_append(OP_MUL, FLAG_PURE, 0, half, odd, WIRE_NONE, 0);
+    return cf_ir_append(OP_ADD, FLAG_PURE, 0, base, triangle, WIRE_NONE, 0);
+}
+
 bool cf_ir_uses_arm_va_record(void) {
     return cf_abi_arch() == ARCH_ARM64 && !cf_target_darwin() && !cf_target_windows();
 }

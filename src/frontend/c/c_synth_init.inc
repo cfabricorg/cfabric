@@ -968,23 +968,14 @@ static bool try_synth_integer_sum(uint32_t start, uint32_t end, LocalVar *iv,
                                first, last, WIRE_NONE, 0);
     emit_cond_branch(OP_BRZ, enter, done);
     uint16_t count = emit_node(OP_SUB, FLAG_PURE, 0, last, first, WIRE_NONE, 0);
-    uint16_t term = first;
-    if (!series) {
+    uint16_t delta;
+    if (series) {
+        delta = cf_ir_integer_series(first, count);
+    } else {
         cf_token_pos = start + 2;
         ExprVal rhs = synth_expr();
-        term = coerce_wire(rhs.wire, rhs.type, wide);
-    }
-    uint16_t delta = emit_node(OP_MUL, FLAG_PURE, 0, count, term, WIRE_NONE, 0);
-    if (series) {
-        /* sum(first..last) = count*first + count*(count-1)/2.
-         * Halve the even factor before multiplying so the low 64 bits
-         * survive even when the undivided product would wrap. */
-        uint16_t half = emit_node(OP_LSR_IMM, FLAG_PURE, 1, count, WIRE_NONE, WIRE_NONE, 0);
-        uint16_t one = emit_const_int(1);
-        uint16_t prev = emit_node(OP_SUB, FLAG_PURE, 0, count, one, WIRE_NONE, 0);
-        uint16_t odd = emit_node(OP_OR, FLAG_PURE, 0, prev, one, WIRE_NONE, 0);
-        uint16_t triangle = emit_node(OP_MUL, FLAG_PURE, 0, half, odd, WIRE_NONE, 0);
-        delta = emit_node(OP_ADD, FLAG_PURE, 0, delta, triangle, WIRE_NONE, 0);
+        uint16_t term = coerce_wire(rhs.wire, rhs.type, wide);
+        delta = emit_node(OP_MUL, FLAG_PURE, 0, count, term, WIRE_NONE, 0);
     }
     uint8_t op = t[1].kind == TOK_PLUSEQ ? OP_ADD : OP_SUB;
     uint16_t result = emit_node(op, FLAG_PURE, 0, read_flop(acc->slot), delta, WIRE_NONE, 0);

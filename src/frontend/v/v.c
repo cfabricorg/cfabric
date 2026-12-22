@@ -13462,10 +13462,17 @@ static bool fold_range_update(VParser *p, VLexer body, uint32_t begin, uint16_t 
     const Node *left = &g_cf.nodes[arithmetic.in0];
     if (left->op != OP_FFLOP_RD || left->imm != acc) return false;
 
+    bool series = false;
     bool map = range_map_update(p, body);
     for (uint32_t i = begin; i < arithmetic.in0; i++) {
         const Node *n = &g_cf.nodes[i];
-        if (n->op == OP_FFLOP_RD && (n->imm == counter || n->imm == acc)) return false;
+        if (n->op == OP_FFLOP_RD && n->imm == acc) return false;
+        if (n->op == OP_FFLOP_RD && n->imm == counter) {
+            /* The counter must be the entire RHS, never a key or subexpression. */
+            if (i != arithmetic.in1 || (g_cf.target_arch != ARCH_ARM64 &&
+                g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_RV64)) return false;
+            series = true;
+        }
         if (n->flags & FLAG_PURE) continue;
         if (!map) return false;
         if (n->op == OP_FFLOP_WR && n->imm >= slots) continue;
@@ -13476,7 +13483,7 @@ static bool fold_range_update(VParser *p, VLexer body, uint32_t begin, uint16_t 
 
     g_cf.node_count = update;
     uint16_t count = op(p, OP_SUB, last.wire, first.wire);
-    uint16_t delta = op(p, OP_MUL, count, arithmetic.in1);
+    uint16_t delta = series ? cf_ir_integer_series(first.wire, count) : op(p, OP_MUL, count, arithmetic.in1);
     uint16_t result = op(p, arithmetic.op, arithmetic.in0, delta);
     write_slot(p, acc, normalize_register(p, (VValue){.type = type, .wire = result}));
     return true;
