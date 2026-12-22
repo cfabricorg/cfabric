@@ -4218,6 +4218,178 @@ undefined
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
 
 
+def test_number_updates():
+    # Updates of properties that hold numbers, other values, or change between them.
+    source = r'''
+        // Updates of properties that hold numbers, other values, or change between them.
+        function drop(o: any, k: any): void { delete o[k]; }
+        function bump(o: any, d: any): any { o.x += 1; o.x -= 0.5; o.x *= 2; o.x /= 4; o.x++; --o.x; o.x += d; return o.x; }
+        for (const d of [1, 0.25, -0]) for (let k = 0; k < 3; k++) console.log(bump({ x: k }, d), bump({ y: 1, x: k * 1.5 }, d));
+        function text(o: any, d: any): any { o.x += d; return o.x; }
+        for (let k = 0; k < 2; k++) console.log(text({ x: "a" }, 1), text({ x: 1 }, "b"), text({ x: null }, 1), text({ x: true }, 1), text({ x: 1.5 }, null), text({}, "z"), text({ x: 2 }, 3));
+        function big(o: any): any { o.x++; o.x += 2n; o.x *= 3n; return o.x; }
+        for (let k = 0; k < 2; k++) console.log(String(big({ x: 5n })));
+        function results(o: any): any { const a = o.x++, b = ++o.x, c = (o.x += 2), d = (o.x -= 1), e = o.x--; return [a, b, c, d, e, o.x].join(); }
+        for (let k = 0; k < 2; k++) console.log(results({ x: 1 }), results({ x: 0.5, y: "" }));
+        class P { constructor(public x: number, public n: any) {} step(): void { this.x += 1; this.n += this.x; } }
+        const q = new P(1, 2), r = new P(3, "s"); for (let k = 0; k < 3; k++) { q.step(); r.step(); } console.log(q.x, q.n, r.x, r.n);
+        function order(o: any): any { o.x += (o.x = 10, 5); o.x = o.x + (drop(o, "x"), 1); return o.x; }
+        for (let k = 0; k < 2; k++) console.log(order({ x: 1, z: 3 }));
+        const acc: any = { v: 1, get x() { return this.v; }, set x(n: any) { this.v = n * 2; } };
+        for (let k = 0; k < 3; k++) { acc.x += 1; acc.x = 4; acc.x++; } console.log(acc.x, acc.v);
+        const ro: any = {}; Object.defineProperty(ro, "x", { value: 3, writable: false, enumerable: true });
+        function put(o: any, n: number): any { try { o.x = n; } catch (e) { return "error"; } return o.x; }
+        const cold: any = Object.freeze({ x: 1 }); const warm: any = { x: 1 };
+        for (let k = 0; k < 3; k++) console.log(put(warm, k), put({ x: "t" }, k), put({}, k + 0.5), cold.x, ro.x);
+        const kid: any = Object.create({ x: 7 }); for (let k = 0; k < 2; k++) { kid.x += 1; console.log(kid.x, Object.keys(kid).join()); }
+        const many: any = {}; for (let k = 0; k < 12; k++) { many["k" + k] = k; many.k3 += 1; many.sum = (many.sum || 0) + k; } console.log(JSON.stringify(many));
+        drop(many, "k0"); drop(many, "k11"); many.k5 += 1; many.k0 = 2; console.log(JSON.stringify(many), many.k11);
+        let held: any = { x: 1 }; for (let k = 0; k < 2; k++) { held.x += (held = { x: 5 }, 1); console.log(held.x); }
+        const cells: any[] = [{ x: 1 }, { x: "s" }, { x: 2.5 }]; for (let k = 0; k < 4; k++) for (let i = 0; i < cells.length; i++) { cells[i].x += k; cells[i].y = i; } console.log(JSON.stringify(cells));
+    '''
+    want = """\
+1.25 1.25
+1.75 2
+2.25 2.75
+0.5 0.5
+1 1.25
+1.5 2
+0.25 0.25
+0.75 1
+1.25 1.75
+a1 1b 1 2 1.5 undefinedz 5
+a1 1b 1 2 1.5 undefinedz 5
+24
+24
+1,3,5,4,4,3 0.5,2.5,4.5,3.5,3.5,2.5
+1,3,5,4,4,3 0.5,2.5,4.5,3.5,3.5,2.5
+4 11 6 s456
+7
+7
+18 18
+0 0 0.5 1 3
+1 1 1.5 1 3
+2 2 2.5 1 3
+8 x
+9 x
+{"k0":0,"k3":12,"sum":66,"k1":1,"k2":2,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8,"k9":9,"k10":10,"k11":11}
+{"k3":12,"sum":66,"k1":1,"k2":2,"k4":4,"k5":6,"k6":6,"k7":7,"k8":8,"k9":9,"k10":10,"k0":2} undefined
+5
+5
+[{"x":7,"y":0},{"x":"s0123","y":1},{"x":8.5,"y":2}]
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+
+
+def test_likely_numbers():
+    # Operators on operands of unknown type, in chains and with changing types.
+    source = r'''
+        // Operators on operands of unknown type, in chains and with changing types.
+        function ops(a: any, b: any): any { return [a.x + b.x, a.x - b.x, a.x * b.x + a.x, a.x + b.x + "|", a.x + (b.x + a.x) * 2, a.x / b.x - 1, a.x + b.x < a.x * 3, a.x > b.x, a.x <= b.x + 1].join(" "); }
+        const xs: any[] = [{ x: 1 }, { x: 2.5 }, { x: -0 }, { x: 0 }, { x: 0 / 0 }, { x: 70000 }];
+        for (const a of xs) for (const b of xs) console.log(ops(a, b));
+        function add(a: any, b: any): any { const c = a.x + b.x; return c; }
+        const ys: any[] = [{ x: 1 }, { x: "s" }, { x: null }, { x: true }, {}, { x: { y: 1 } }];
+        for (const a of ys) for (const b of ys) console.log(add(a, b), a.x + b.x + 1, a.x + b.x + 2);
+        function big(a: any, b: any): any { return String(a.x + b.x * b.x - a.x); } console.log(big({ x: 3n }, { x: 4n }), big({ x: 3 }, { x: 4 }));
+        function chain(o: any): any { o.y = o.x + 1; o.z = o.y = o.x * o.y; o.w = o.z + "!"; o.v = o.name + o.x; return JSON.stringify(o); }
+        for (let k = 0; k < 3; k++) console.log(chain({ x: k, name: "n" }));
+        function deep(o: any): any { let s = 0; for (let i = 0; i < 3; i++) { s += o.a.b.c + o.a.d; s = s - o.a.b.c * o.a.b.c; if (o.a.b.c + i > o.a.d) s += 100; } return s; }
+        console.log(deep({ a: { b: { c: 2 }, d: 3 } }), deep({ a: { b: { c: 1.5 }, d: -1 } }));
+        function calls(o: any): any { let n = 0; const f = (): any => { n++; o.x = n * 10; return n; }; return [o.x + f(), f() + o.x, o.x * f() + o.x, o.x, n].join(); } console.log(calls({ x: 1 }));
+        function el(v: any, w: any): any { let t: any = 0; for (let i = 0; i < v.length; i++) { t = t + v[i] * w[i]; if (v[i] < w[i]) t = t + v[i] + w[i]; } return t; }
+        console.log(el([1, 2, 3], [4, 5, 6]), el([], []));
+        function pick(o: any, c: boolean): any { return (c ? o.x + o.y : o.y) + (o.x && o.x + 1) + (o.none ?? o.x + 2); } console.log(pick({ x: 1, y: 2 }, true), pick({ x: 1, y: "b" }, false));
+        let sum = 0; for (let i = 0; i < 5; i++) { const o: any = { a: i, b: i * 2, c: "x" }; sum += o.a + o.b; o.a + o.b; (o.a++, o.b--); sum += o.a * o.b; } console.log(sum);
+    '''
+    want = """\
+2 0 2 2| 5 0 true false true
+3.5 -1.5 3.5 3.5| 8 -0.6 false false true
+1 1 1 1| 3 -Infinity true true true
+1 1 1 1| 3 Infinity true true true
+NaN NaN NaN NaN| NaN NaN false false false
+70001 -69999 70001 70001| 140003 -0.9999857142857143 false false true
+3.5 1.5 5 3.5| 9.5 1.5 true true false
+5 0 8.75 5| 12.5 0 true false true
+2.5 2.5 2.5 2.5| 7.5 -Infinity true true false
+2.5 2.5 2.5 2.5| 7.5 Infinity true true false
+NaN NaN NaN NaN| NaN NaN false false false
+70002.5 -69997.5 175002.5 70002.5| 140007.5 -0.9999642857142857 false false true
+1 -1 0 1| 2 -1 false false true
+2.5 -2.5 0 2.5| 5 -1 false false true
+0 0 0 0| 0 NaN false false true
+0 0 0 0| 0 NaN false false true
+NaN NaN NaN NaN| NaN NaN false false false
+70000 -70000 0 70000| 140000 -1 false false true
+1 -1 0 1| 2 -1 false false true
+2.5 -2.5 0 2.5| 5 -1 false false true
+0 0 0 0| 0 NaN false false true
+0 0 0 0| 0 NaN false false true
+NaN NaN NaN NaN| NaN NaN false false false
+70000 -70000 0 70000| 140000 -1 false false true
+NaN NaN NaN NaN| NaN NaN false false false
+NaN NaN NaN NaN| NaN NaN false false false
+NaN NaN NaN NaN| NaN NaN false false false
+NaN NaN NaN NaN| NaN NaN false false false
+NaN NaN NaN NaN| NaN NaN false false false
+NaN NaN NaN NaN| NaN NaN false false false
+70001 69999 140000 70001| 210002 69999 true true false
+70002.5 69997.5 245000 70002.5| 210005 27999 true true false
+70000 70000 70000 70000| 210000 -Infinity true true false
+70000 70000 70000 70000| 210000 Infinity true true false
+NaN NaN NaN NaN| NaN NaN false false false
+140000 0 4900070000 140000| 350000 0 true false true
+2 3 4
+1s 1s1 1s2
+1 2 3
+2 3 4
+NaN NaN NaN
+1[object Object] 1[object Object]1 1[object Object]2
+s1 s11 s12
+ss ss1 ss2
+snull snull1 snull2
+strue strue1 strue2
+sundefined sundefined1 sundefined2
+s[object Object] s[object Object]1 s[object Object]2
+1 2 3
+nulls nulls1 nulls2
+0 1 2
+1 2 3
+NaN NaN NaN
+null[object Object] null[object Object]1 null[object Object]2
+2 3 4
+trues trues1 trues2
+1 2 3
+2 3 4
+NaN NaN NaN
+true[object Object] true[object Object]1 true[object Object]2
+NaN NaN NaN
+undefineds undefineds1 undefineds2
+NaN NaN NaN
+NaN NaN NaN
+NaN NaN NaN
+undefined[object Object] undefined[object Object]1 undefined[object Object]2
+[object Object]1 [object Object]11 [object Object]12
+[object Object]s [object Object]s1 [object Object]s2
+[object Object]null [object Object]null1 [object Object]null2
+[object Object]true [object Object]true1 [object Object]true2
+[object Object]undefined [object Object]undefined1 [object Object]undefined2
+[object Object][object Object] [object Object][object Object]1 [object Object][object Object]2
+16 16
+{"x":0,"name":"n","y":0,"z":0,"w":"0!","v":"n0"}
+{"x":1,"name":"n","y":2,"z":2,"w":"2!","v":"n1"}
+{"x":2,"name":"n","y":6,"z":6,"w":"6!","v":"n2"}
+103 294.75
+2,22,90,30,3
+53 0
+8 b23
+95
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+
+
 def test_node_url():
     source = """
         import {pathToFileURL, fileURLToPath} from 'node:url';
@@ -4683,6 +4855,8 @@ if __name__ == "__main__":
         test_array_views()
         test_text_literals()
         test_number_slots()
+        test_number_updates()
+        test_likely_numbers()
         test_node_url()
         test_node_crypto()
         test_node_os()

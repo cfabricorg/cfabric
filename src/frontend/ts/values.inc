@@ -570,6 +570,69 @@ static TsValue own_element(TsParser *p, TsValue value) {
     return value;
 }
 
+static TsValue box_unless(TsParser *p, uint16_t number, uint16_t box) {
+    uint32_t have = label(p);
+    branch(p, OP_BRNZ, read_slot(p, TS_TYPE_ANY, box), have);
+    TsValue made = ts_value(TY_F64, read_slot(p, TY_F64, number));
+    write_slot(p, runtime_call(p, CF_STR_LIT("__cf_ts_any_from_number"), TS_TYPE_ANY, &made, 1), box);
+    branch(p, OP_LABEL, WIRE_NONE, have);
+    return ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, box));
+}
+
+/* A value for the slots of a split one. */
+static TsValue split_value(TsParser *p, uint16_t number, uint16_t box) {
+    TsValue value = {0};
+    value.split.first = g_cf.node_count;
+    value.split.number = number;
+    value.split.box = box;
+    value.wire = box_unless(p, number, box).wire;
+    value.type = TS_TYPE_ANY;
+    value.split.read = value.wire;
+    return value;
+}
+
+static bool split_usable(const TsValue *value) {
+    uint16_t wire = value->wire;
+    if (value->type != TS_TYPE_ANY || !value->split.read || wire != value->split.read) return false;
+    for (uint32_t k = wire + 1u; k < g_cf.node_count; k++) {
+        const Node *n = &g_cf.nodes[k];
+        if (!(n->flags & FLAG_DEAD) && (n->in0 == wire || n->in1 == wire || n->in2 == wire)) return false;
+    }
+    return true;
+}
+
+/* Use the slots of a split value instead of its box, which is then not made.
+ * They hold the reference. */
+static bool split_taken(TsValue *value) {
+    if (!split_usable(value)) return false;
+    kill_nodes(value->split.first, value->split.read + 1u - value->split.first);
+    return true;
+}
+
+/* Split a value: only `split` of the result is to be used. */
+static TsValue split_number(TsParser *p, TsValue value) {
+    if (split_taken(&value)) return value;
+    uint16_t number = slot(p, TY_F64), box = slot(p, TS_TYPE_ANY);
+    write_slot(p, ts_value(TS_TYPE_ANY, constant(p, FLAG_NONNEG, 0)), box);
+    uint32_t other = label(p), done = label(p);
+    TsElement element = take_element_as(p, &value, number, done, true);
+    if (element.taken) p->seldom++;
+    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, value.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
+    branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_NUMBER), other);
+    write_slot(p, ts_value(TY_F64, emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_F64, value.wire, WIRE_NONE,
+                                        (int32_t)offsetof(CfTsAny, as))), number);
+    release_value(p, value);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    rare(p, other);
+    write_slot(p, value, box);
+    if (element.taken) p->seldom--;
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    if (element.taken) release_owners(p, element, element.count - 1u);
+    value.split.number = number;
+    value.split.box = box;
+    return value;
+}
+
 /* Put the number in `value`, a taken element, into the slot `number`, where a
  * packed array already has it. Other values branch to `slow`. */
 static void unbox_number(TsParser *p, TsValue value, uint16_t number, uint32_t slow) {
@@ -670,6 +733,21 @@ static TsValue coerce(TsParser *p, int line, uint8_t expected, TsValue value) {
     if (!helper.ptr) {
         require_type(line, expected, value.type);
         return value;
+    }
+    if (expected == TY_F64 && split_taken(&value)) {
+        uint32_t other = label(p), done = label(p);
+        uint16_t out = slot(p, TY_F64);
+        TsValue box = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, value.split.box));
+        branch(p, OP_BRNZ, box.wire, other);
+        write_slot(p, ts_value(TY_F64, read_slot(p, TY_F64, value.split.number)), out);
+        branch(p, OP_JMP, WIRE_NONE, done);
+        rare(p, other);
+        p->seldom++;
+        write_slot(p, runtime_call(p, helper, expected, &box, 1), out);
+        release_value(p, box);
+        p->seldom--;
+        branch(p, OP_LABEL, WIRE_NONE, done);
+        return ts_value(TY_F64, read_slot(p, TY_F64, out));
     }
     if (value.type == TS_TYPE_ANY && expected == TY_F64) {
         uint16_t number = slot(p, TY_F64);

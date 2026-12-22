@@ -31,9 +31,8 @@ static CfTsProperty *cf_ts_option(const CfTsAny *options, const CfTsString *word
 
 static CfTsAny *cf_ts_util_value(CfTsAny *values, const CfTsString *name) {
     CfTsCollection *items = values->as.collection;
-    cf_ts_prepare_lookup(items);
-    size_t index = items->capacity ? *cf_ts_core_find_property(items, name) : 0;
-    return index ? cf_ts_slot_box(&items->entries[index-1]) : 0;
+    CfTsProperty *field = cf_ts_find_field(items, name);
+    return field ? cf_ts_slot_box(field) : 0;
 }
 
 static void cf_ts_option_store(CfTsAny *values, CfTsProperty *option, CfTsAny *value) {

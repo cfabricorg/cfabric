@@ -47,28 +47,24 @@ static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
     }
     cf_ts_core_expect_tag(object, CF_TS_OBJECT, "object");
     CfTsCollection *collection = object->as.collection;
-    cf_ts_prepare_lookup(collection);
-    size_t *slot = collection->capacity ? cf_ts_core_find_property(collection, key) : 0;
-    if (slot && *slot) {
-        cf_ts_slot_set(&collection->entries[*slot - 1], value);
+    CfTsProperty *entry = cf_ts_find_field(collection, key);
+    if (entry) {
+        cf_ts_slot_set(entry, value);
         return;
     }
     if (collection->length == collection->capacity) {
-        size_t i;
         cf_ts_grow_entries(collection);
-        free(collection->lookup);
-        collection->lookup = calloc(collection->capacity * 2, sizeof(size_t));
-        if (!collection->lookup) abort();
-        for (i = 0; i < collection->length; i++)
-            *cf_ts_core_find_property(collection, collection->entries[i].key) = i + 1;
-        slot = cf_ts_core_find_property(collection, key);
+        if (collection->lookup) collection->stale = true;
     }
-    collection->entries[collection->length].key = key;
+    entry = &collection->entries[collection->length];
+    entry->key = key;
     if (key->refs) key->refs++;
-    cf_ts_slot_fill(&collection->entries[collection->length], value);
-    collection->entries[collection->length].flags = 0;
-    collection->entries[collection->length].index = cf_ts_core_array_index(key);
-    *slot = ++collection->length;
+    cf_ts_slot_fill(entry, value);
+    entry->flags = 0;
+    entry->index = cf_ts_core_array_index(key);
+    if (collection->lookup && !collection->stale)
+        *cf_ts_core_find_property(collection, key) = collection->length + 1;
+    collection->length++;
     cf_ts_count_plain(object);
 }
 
@@ -215,6 +211,23 @@ void __cf_ts_json_array_push(CfTsAny *array, CfTsAny *value) {
 void __cf_ts_object_set(CfTsAny *object, CfTsString *key, CfTsAny *value) {
     if (object->tag == CF_TS_OBJECT && cf_ts_property_write(object, key, value)) return;
     cf_ts_object_put(object, key, value);
+}
+
+/* Set a property to a number from a place in the program that did so before. */
+void __cf_ts_set_field(CfTsAny *object, CfTsString *key, CfTsSite *site, double number) {
+    if (object->tag == CF_TS_OBJECT && !((TsAggregate *)object)->collection.frozen) {
+        CfTsProperty *field = cf_ts_site_field(object->as.collection, key, site);
+        if (field && !field->flags) {
+            CfTsAny *old = field->numeric ? 0 : field->slot.box;
+            field->slot.number = number;
+            field->numeric = 1;
+            if (old && old->lifetime.refs) __cf_ts_any_release(old);
+            return;
+        }
+    }
+    CfTsAny *value = __cf_ts_any_from_number(number);
+    __cf_ts_object_set(object, key, value);
+    if (value->lifetime.refs) __cf_ts_any_release(value);
 }
 
 /* Numeric index writes keep the dense-array path free of a temporary string

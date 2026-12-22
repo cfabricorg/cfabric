@@ -128,6 +128,10 @@ typedef struct {
     uint16_t dense_local; /* 1-based local index when dense_base/len are hoisted, else 0. */
     uint32_t class_id; /* Known instance type, zero for other boxed values. */
     bool nonneg; /* TS_TYPE_INT known to be at least zero */
+    /* A value that may be a number has it in the slot `number` while the slot
+     * `box` is null. The nodes from `first` to `read` make a box for those who
+     * need one, see split_taken. */
+    struct { uint32_t first; uint16_t read, number, box; } split;
 } TsValue;
 
 static TsValue ts_value(uint8_t type, uint16_t wire) {

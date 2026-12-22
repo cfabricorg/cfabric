@@ -2,10 +2,7 @@
  * getter/setter pair there and dispatch against the original receiver. */
 static CfTsProperty *cf_ts_own_field(const CfTsAny *object, const CfTsString *key) {
     if (object->tag != CF_TS_OBJECT) return 0;
-    CfTsCollection *fields = object->as.collection;
-    cf_ts_prepare_lookup(fields);
-    size_t i = fields->capacity ? *cf_ts_core_find_property(fields, key) : 0;
-    return i ? fields->entries + i - 1 : 0;
+    return cf_ts_find_field(object->as.collection, key);
 }
 
 static CfTsAny *cf_ts_property_value(const CfTsAny *receiver, const CfTsProperty *field) {
@@ -255,9 +252,7 @@ bool __cf_ts_delete(CfTsAny *obj, CfTsAny *key) {
     fields->length--;
     cf_ts_count_plain(obj);
     for (; field < fields->entries + fields->length; field++) *field = field[1];
-    for (size_t i = 0; i < fields->capacity * 2; i++) fields->lookup[i] = 0;
-    for (size_t i = 0; i < fields->length; i++)
-        *cf_ts_core_find_property(fields, fields->entries[i].key) = i + 1;
+    if (fields->lookup) fields->stale = true;
     cf_ts_slot_drop(&old);
     return true;
 }

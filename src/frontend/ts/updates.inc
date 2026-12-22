@@ -199,6 +199,99 @@ static void typed_number_set(TsParser *p, TsValue object, TsValue index, TsValue
     branch(p, OP_LABEL, WIRE_NONE, done);
 }
 
+/* Store a number in a property. Where the property was before and still holds
+ * a number, that is all; `numeric` and `flags` are one word. */
+static void set_number_property(TsParser *p, TsValue object, TsValue key, TsValue site, uint16_t number) {
+    uint32_t slow = label(p), done = label(p);
+    uint16_t entry = field_address(p, object, site, slow);
+    uint16_t state = emit(p, OP_MEM_LD, 0, MEM_U32, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, flags));
+    branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, state, constant(p, FLAG_NONNEG, 1 << 16), 0), slow);
+    store_literal_word(p, entry, (int32_t)offsetof(CfTsProperty, slot), MEM_F64, number);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    rare(p, slow);
+    p->seldom++;
+    TsValue args[] = {object, key, site, ts_value(TY_F64, number)};
+    runtime_call(p, CF_STR_LIT("__cf_ts_set_field"), TY_VOID, args, 4);
+    invalidate_dense_caches(p);
+    p->seldom--;
+    branch(p, OP_LABEL, WIRE_NONE, done);
+}
+
+/* `o.x += n` and the like for a property that usually holds a number: neither
+ * the old nor the new value needs a box. Any other value goes the long way. */
+static bool update_number_property(TsParser *p, TsValue *object, TsToken name, TsValue key, int prefix, TsValue *result) {
+    TsToken token = p->lex.token;
+    bool step = prefix || token.kind == TS_INC || token.kind == TS_DEC;
+    char sign = step ? ((prefix ? prefix : token.kind) == TS_INC ? '+' : '-') : *token.text.ptr;
+    if (!step && (token.kind != TS_COMPOUND || token.text.len != 2 ||
+                  (sign != '+' && sign != '-' && sign != '*' && sign != '/'))) return false;
+    TsValue site;
+    if (!inline_counts(p) || p->core->num_locals + 64 > MAX_LOCALS || !property_site(p, key, &site)) return false;
+    if (is_extern_call(object->wire, 1, CF_STR_LIT("__cf_ts_any_retain")) && quiet_since(object->wire, object->wire)) {
+        uint16_t borrowed = g_cf.nodes[object->wire - 1].in0;
+        kill_nodes(object->wire - 1, 2);
+        object->wire = borrowed;
+        retain_inline(p, borrowed);
+    } else *object = own_element(p, *object);
+    /* The read may turn into code without the key, so it gets one of its own. */
+    TsValue own = ts_value(TS_TYPE_STRING, string_address(p, (uint32_t)g_cf.nodes[key.wire].imm));
+    TsValue read[] = {*object, own, site};
+    p->held.wire = 0;
+    TsValue was = split_number(p, runtime_call(p, CF_STR_LIT("__cf_ts_get_name_at"), TS_TYPE_ANY, read, 3));
+    uint16_t number = was.split.number, box = was.split.box;
+    if (!prefix) advance(&p->lex);
+    token.line = name.line;
+    token.kind = sign;
+    TsValue rhs = step ? number_value(p, 1) : materialize(p, expression_for(p, 1, TY_VOID));
+    if (rhs.type == TS_TYPE_INT) rhs = coerce(p, name.line, TY_F64, rhs);
+    if (rhs.type != TY_F64 && rhs.type != TS_TYPE_ANY) {
+        TsValue value = materialize(p, arithmetic(p, token, box_unless(p, number, box), rhs));
+        *result = retain_value(p, value);
+        set_property(p, *object, key, value, name.line);
+        invalidate_dense_caches(p);
+        return true;
+    }
+    uint16_t other = 0, other_box = 0;
+    bool boxed = rhs.type == TS_TYPE_ANY, any = boxed || step || sign == '+';
+    if (boxed) {
+        rhs = split_number(p, rhs);
+        other = rhs.split.number;
+        other_box = rhs.split.box;
+    }
+    uint32_t slow = label(p), done = label(p);
+    uint16_t out = slot(p, TY_F64), out_box = any ? slot(p, TS_TYPE_ANY) : 0;
+    if (any) write_slot(p, ts_value(TS_TYPE_ANY, constant(p, FLAG_NONNEG, 0)), out_box);
+    branch(p, OP_BRNZ, read_slot(p, TS_TYPE_ANY, box), slow);
+    if (boxed) branch(p, OP_BRNZ, read_slot(p, TS_TYPE_ANY, other_box), slow);
+    uint16_t before = read_slot(p, TY_F64, number);
+    uint16_t after = op(p, sign == '+' ? OP_FADD : sign == '-' ? OP_FSUB : sign == '*' ? OP_FMUL : OP_FDIV, FLAG_FLOAT,
+                        before, boxed ? read_slot(p, TY_F64, other) : rhs.wire);
+    set_number_property(p, *object, key, site, after);
+    write_slot(p, ts_value(TY_F64, step && !prefix ? before : after), out);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    rare(p, slow);
+    p->seldom++;
+    TsValue old = box_unless(p, number, box), kept = {0};
+    if (boxed) rhs = box_unless(p, other, other_box);
+    if (step && !prefix) kept = retain_value(p, old);
+    TsValue value = materialize(p, step ? numeric_op(p, name.line, sign == '+' ? 'I' : 'D', old, old)
+                                        : arithmetic(p, token, old, rhs));
+    if (!step || prefix) kept = retain_value(p, value);
+    set_property(p, *object, key, value, name.line);
+    invalidate_dense_caches(p);
+    write_slot(p, coerce(p, name.line, any ? TS_TYPE_ANY : TY_F64, kept), any ? out_box : out);
+    p->seldom--;
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    *result = any ? split_value(p, out, out_box) : ts_value(TY_F64, read_slot(p, TY_F64, out));
+    return true;
+}
+
+/* Drop the value of an expression statement; a number then gets no box. */
+static void drop_result(TsParser *p, TsValue value) {
+    if (split_taken(&value)) release_owner_at(p, value.split.box);
+    else release_value(p, value);
+}
+
 static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValue key, int prefix) {
     object = coerce(p, name.line, TS_TYPE_ANY, object);
     bool borrowed_object = false;
@@ -215,6 +308,10 @@ static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValu
     }
     bool numeric = key.type == TY_F64 || key.type == TS_TYPE_INT;
     TsValue result, old = ts_value(TY_VOID, WIRE_NONE);
+    if (getter < 0 && setter < 0 && !numeric && update_number_property(p, &object, name, key, prefix, &result)) {
+        release_counted(p, object);
+        return result;
+    }
     if (prefix || !take(p, '=')) {
         if (getter >= 0) {
             old = call_accessor(p, getter, retain_value(p, object), old, name.line);
@@ -246,9 +343,27 @@ static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValu
         if (object.elem_type == TY_F64) value_expected = TY_F64;
         else if (object.elem_type == TY_BOOL) value_expected = TY_BOOL;
     }
-    TsValue value = updated_value(p, old, &result, prefix, value_expected, false, false);
+    TsValue value = updated_value(p, old, &result, prefix, value_expected, old.type == TY_VOID && !logical && !numeric, false);
     if (!prefix && !logical && old.type == TY_VOID)
         borrowed_object = cancel_local_retain(p, &object, false);
+    bool plain = result.type == TY_VOID;
+    TsValue site;
+    if (plain && setter < 0 && split_usable(&value) && inline_counts(p) && property_site(p, key, &site) &&
+        split_taken(&value)) {
+        uint32_t other = label(p), done = label(p);
+        branch(p, OP_BRNZ, read_slot(p, TS_TYPE_ANY, value.split.box), other);
+        set_number_property(p, object, key, site, read_slot(p, TY_F64, value.split.number));
+        branch(p, OP_JMP, WIRE_NONE, done);
+        rare(p, other);
+        p->seldom++;
+        set_property(p, object, key, retain_value(p, ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, value.split.box))), name.line);
+        invalidate_dense_caches(p);
+        p->seldom--;
+        branch(p, OP_LABEL, WIRE_NONE, done);
+        if (!borrowed_object) release_value(p, object);
+        return split_value(p, value.split.number, value.split.box);
+    }
+    if (plain) result = retain_value(p, value);
     if (logical) write_slot(p, coerce(p, name.line, TS_TYPE_ANY, result), index);
     if (setter >= 0) release_value(p, call_accessor(p, setter, retain_value(p, object), value, name.line));
     else if (numeric && object.elem_type == TY_F64 && (value.type == TY_F64 || value.type == TS_TYPE_INT)) {
@@ -261,8 +376,13 @@ static TsValue update_property(TsParser *p, TsValue object, TsToken name, TsValu
         release_value(p, args[2]);
         invalidate_dense_caches(p);
     } else {
-        set_property(p, object, key, value, name.line);
-        invalidate_dense_caches(p);
+        if (!logical && old.type == TY_VOID && (value.type == TY_F64 || value.type == TS_TYPE_INT) &&
+            inline_counts(p) && property_site(p, key, &site))
+            set_number_property(p, object, key, site, coerce(p, name.line, TY_F64, value).wire);
+        else {
+            set_property(p, object, key, value, name.line);
+            invalidate_dense_caches(p);
+        }
     }
     if (logical) {
         branch(p, OP_LABEL, WIRE_NONE, keep);

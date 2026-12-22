@@ -11,7 +11,7 @@ static void discard_sequence(TsParser *p) {
             }
             p->lex = saved;
         }
-        release_value(p, materialize(p, expression(p, 1)));
+        drop_result(p, materialize(p, expression(p, 1)));
     } while (take(p, ','));
 }
 

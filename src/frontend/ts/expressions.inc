@@ -729,10 +729,13 @@ static TsValue number_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsValu
     bool boxed_left = lhs.type == TS_TYPE_ANY;
     TsValue number = coerce(p, token.line, TY_F64, boxed_left ? rhs : lhs), box = boxed_left ? lhs : rhs;
     uint32_t slow = label(p), done = label(p);
-    uint16_t out = slot(p, TY_F64), inside = slot(p, TY_F64);
+    bool split = split_taken(&box);
+    uint16_t out = slot(p, TY_F64), inside = split ? box.split.number : slot(p, TY_F64);
     uint32_t clean = label(p), first = g_cf.node_count;
-    TsElement element = take_element_or_number(p, &box, inside, clean);
-    if (!element.taken) {
+    TsElement element = {0};
+    if (!split) element = take_element_or_number(p, &box, inside, clean);
+    if (split) branch(p, OP_BRNZ, read_slot(p, TS_TYPE_ANY, box.split.box), slow);
+    else if (!element.taken) {
         uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, box.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
         branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_NUMBER), slow);
         write_slot(p, ts_value(TY_F64, emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_F64, box.wire, WIRE_NONE,
@@ -749,10 +752,11 @@ static TsValue number_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsValu
     write_slot(p, ts_value(TY_F64, op(p, kind, FLAG_FLOAT, boxed_left ? other : number.wire,
                                       boxed_left ? number.wire : other)), out);
     if (element.taken) release_owners(p, element, element.count - 1u);
-    else release_value(p, box);
+    else if (!split) release_value(p, box);
     branch(p, OP_JMP, WIRE_NONE, done);
     rare(p, slow);
     p->seldom++;
+    if (split) box = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, box.split.box));
     if (element.taken) box = own_taken(p, element, box);
     number.wire = read_again(p, number.wire);
     lhs = boxed_left ? box : number;
@@ -772,10 +776,13 @@ static TsValue compare_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsVal
     bool boxed_left = lhs.type == TS_TYPE_ANY;
     TsValue number = coerce(p, token.line, TY_F64, boxed_left ? rhs : lhs), box = boxed_left ? lhs : rhs;
     uint32_t slow = label(p), done = label(p);
-    uint16_t out = slot(p, TY_BOOL), inside = slot(p, TY_F64);
+    bool split = split_taken(&box);
+    uint16_t out = slot(p, TY_BOOL), inside = split ? box.split.number : slot(p, TY_F64);
     uint32_t clean = label(p);
-    TsElement element = take_element_or_number(p, &box, inside, clean);
-    if (!element.taken) {
+    TsElement element = {0};
+    if (!split) element = take_element_or_number(p, &box, inside, clean);
+    if (split) branch(p, OP_BRNZ, read_slot(p, TS_TYPE_ANY, box.split.box), slow);
+    else if (!element.taken) {
         uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, box.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
         branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_NUMBER), slow);
         write_slot(p, ts_value(TY_F64, emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_F64, box.wire, WIRE_NONE,
@@ -790,10 +797,11 @@ static TsValue compare_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsVal
     TsValue other = ts_value(TY_F64, read_slot(p, TY_F64, inside));
     write_slot(p, ts_value(TY_BOOL, compare(p, token.kind, boxed_left ? other : number, boxed_left ? number : other)), out);
     if (element.taken) release_owners(p, element, element.count - 1u);
-    else release_value(p, box);
+    else if (!split) release_value(p, box);
     branch(p, OP_JMP, WIRE_NONE, done);
     rare(p, slow);
     p->seldom++;
+    if (split) box = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, box.split.box));
     if (element.taken) box = own_taken(p, element, box);
     number = coerce(p, token.line, TS_TYPE_ANY, number);
     TsValue args[2] = {boxed_left ? box : number, boxed_left ? number : box};
@@ -804,12 +812,55 @@ static TsValue compare_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsVal
     return ts_value(TY_BOOL, read_slot(p, TY_BOOL, out));
 }
 
+/* + - * / where an operand is of unknown type but likely a number. */
+static TsValue likely_numbers(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) {
+    bool left = lhs.type == TS_TYPE_ANY, right = rhs.type == TS_TYPE_ANY;
+    if (!left) lhs = coerce(p, token.line, TY_F64, lhs);
+    if (!right) rhs = coerce(p, token.line, TY_F64, rhs);
+    if (right) rhs = split_number(p, rhs);
+    if (left) lhs = split_number(p, lhs);
+    uint32_t slow = label(p), done = label(p);
+    uint16_t out = slot(p, TY_F64), box = slot(p, TS_TYPE_ANY);
+    write_slot(p, ts_value(TS_TYPE_ANY, constant(p, FLAG_NONNEG, 0)), box);
+    if (left) branch(p, OP_BRNZ, read_slot(p, TS_TYPE_ANY, lhs.split.box), slow);
+    if (right) branch(p, OP_BRNZ, read_slot(p, TS_TYPE_ANY, rhs.split.box), slow);
+    uint8_t kind = token.kind == '+' ? OP_FADD : token.kind == '-' ? OP_FSUB : token.kind == '*' ? OP_FMUL : OP_FDIV;
+    write_slot(p, ts_value(TY_F64, op(p, kind, FLAG_FLOAT, left ? read_slot(p, TY_F64, lhs.split.number) : lhs.wire,
+                                      right ? read_slot(p, TY_F64, rhs.split.number) : rhs.wire)), out);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    rare(p, slow);
+    p->seldom++;
+    TsValue args[2] = {left ? box_unless(p, lhs.split.number, lhs.split.box) : coerce(p, token.line, TS_TYPE_ANY, lhs),
+                       right ? box_unless(p, rhs.split.number, rhs.split.box) : coerce(p, token.line, TS_TYPE_ANY, rhs)};
+    write_slot(p, token.kind == '+' ? throwing_builtin(p, CF_STR_LIT("__cf_ts_any_add"), TS_TYPE_ANY, args, 2)
+                                    : numeric_op(p, token.line, token.kind, args[0], args[1]), box);
+    p->seldom--;
+    branch(p, OP_LABEL, WIRE_NONE, done);
+    return split_value(p, out, box);
+}
+
+/* Read the left operand now if it is a property or an element, before the
+ * right one hides it. Next to a literal it can wait. */
+static TsValue split_operand(TsParser *p, int kind, TsValue value) {
+    if ((kind != '+' && kind != '-' && kind != '*' && kind != '/' && kind != '<' && kind != '>' &&
+         kind != TS_LE && kind != TS_GE) || value.type != TS_TYPE_ANY || value.split.read || !inline_counts(p) ||
+        p->core->num_locals + 64 > MAX_LOCALS || p->lex.token.kind == TS_NUM || p->lex.token.kind == TS_STRING ||
+        (!is_extern_call(value.wire, 3, CF_STR_LIT("__cf_ts_get_name_at")) &&
+         !is_extern_call(value.wire, 2, CF_STR_LIT("__cf_ts_get_index")))) return value;
+    value = split_number(p, value);
+    return split_value(p, value.split.number, value.split.box);
+}
+
 static TsValue arithmetic(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) {
     if ((token.kind == '-' || token.kind == '*' || token.kind == '/') &&
         ((plain_number(lhs) && rhs.type == TS_TYPE_ANY) || (lhs.type == TS_TYPE_ANY && plain_number(rhs))))
         return number_with_boxed(p, token, lhs, rhs);
+    if (token.kind == '+' && (string_like(lhs) || string_like(rhs))) return concatenate(p, lhs, rhs, token.line);
+    if ((token.kind == '+' || token.kind == '-' || token.kind == '*' || token.kind == '/') && inline_counts(p) &&
+        p->core->num_locals + 64 <= MAX_LOCALS && (lhs.type == TS_TYPE_ANY || rhs.type == TS_TYPE_ANY) &&
+        (lhs.type == TS_TYPE_ANY || plain_number(lhs)) && (rhs.type == TS_TYPE_ANY || plain_number(rhs)))
+        return likely_numbers(p, token, lhs, rhs);
     if (token.kind == '+') {
-        if (string_like(lhs) || string_like(rhs)) return concatenate(p, lhs, rhs, token.line);
         if (lhs.type == TS_TYPE_ANY || rhs.type == TS_TYPE_ANY) return dynamic_binary(p, token, lhs, rhs);
     }
     if (boxed_numeric(lhs) || boxed_numeric(rhs))
@@ -927,6 +978,7 @@ static TsValue expression_for(TsParser *p, int min_precedence, uint8_t expected)
             continue;
         }
 
+        lhs = split_operand(p, tok.kind, lhs);
         uint8_t rhs_expected = TY_VOID;
         if ((lhs.type == TY_F64 || lhs.type == TS_TYPE_INT) &&
             (tok.kind == '+' || tok.kind == '-' || tok.kind == '*' || tok.kind == '/' ||

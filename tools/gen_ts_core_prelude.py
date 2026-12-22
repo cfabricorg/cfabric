@@ -343,6 +343,38 @@ static void cf_ts_prepare_lookup(CfTsCollection *collection) {
         *cf_ts_core_find_property(collection, collection->entries[i].key) = i + 1;
 }
 
+/* The entry of an object's own property. A few entries are compared one by one
+ * and need no table. */
+static CfTsProperty *cf_ts_find_field(CfTsCollection *c, const CfTsString *key) {
+    if ((!c->lookup || c->stale) && c->length <= 8) {
+        CfTsProperty *field = c->entries, *end = field + c->length;
+        for (; field < end; field++)
+            if (field->key == key || (field->key->length == key->length &&
+                                      cf_ts_same_words(field->key->text, key->text, key->length))) return field;
+        return 0;
+    }
+    cf_ts_prepare_lookup(c);
+    size_t i = c->capacity ? *cf_ts_core_find_property(c, key) : 0;
+    return i ? &c->entries[i - 1] : 0;
+}
+
+/* Where a property access in the program found its property last time: compiled
+ * code looks there first. Only a key that is never freed can be remembered. */
+typedef struct { const CfTsString *key; size_t offset; uint64_t limit; } CfTsSite;
+
+static CfTsProperty *cf_ts_site_field(CfTsCollection *c, const CfTsString *key, CfTsSite *site) {
+    size_t i = site->offset / sizeof(CfTsProperty);
+    if (i < c->length && c->entries[i].key == site->key) return &c->entries[i];
+    CfTsProperty *field = cf_ts_find_field(c, key);
+    if (field && !field->key->refs) {
+        i = (size_t)(field - c->entries);
+        site->key = field->key;
+        site->offset = i * sizeof(CfTsProperty);
+        site->limit = (uint64_t)(i + 1) << 32; /* against `plain` above the tag */
+    }
+    return field;
+}
+
 /* An array index is a canonical decimal string: no leading zero, at most ten
  * digits, and it must fit a uint32. */
 static uint32_t cf_ts_core_array_index(const CfTsString *key) {

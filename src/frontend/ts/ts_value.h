@@ -21,7 +21,7 @@ typedef struct {
     } slot; /* a number itself when `numeric` is set, otherwise a box; see cf_ts_slot_box */
     uint32_t index; /* UINT32_MAX for a property that is not an array index. */
     uint16_t flags; /* zero for ordinary enumerable, writable properties */
-    uint16_t numeric;
+    uint16_t numeric; /* 1, or 2 in a frozen object */
 } CfTsProperty;
 
 enum {
