@@ -996,8 +996,24 @@ static CType int_literal_type(const Token *t) {
         if (v <= UINT32_MAX) return make_type(TY_U32);
         return make_type(u ? TY_U64 : TY_I64);
     }
-    bool wide = l || (u ? (uint64_t)t->val > UINT32_MAX : t->val > INT32_MAX || t->val < INT32_MIN);
-    return make_type(wide ? (u ? TY_U64 : TY_I64) : (u ? TY_U32 : TY_I32));
+    bool nondec = (t->len & 4) != 0;
+    uint64_t v = (uint64_t)t->val;
+    if (u && l) return make_type(TY_U64);
+    if (u) return make_type(v <= UINT32_MAX ? TY_U32 : TY_U64);
+    if (l) {
+        if (!nondec || v <= INT64_MAX) return make_type(TY_I64);
+        return make_type(TY_U64);
+    }
+    if (!nondec) {
+        if (v <= INT32_MAX) return make_type(TY_I32);
+        return make_type(v <= INT64_MAX ? TY_I64 : TY_U64);
+    }
+    /* Octal, hexadecimal and binary constants may take an unsigned type at
+     * each rank (C99 6.4.4.1). */
+    if (v <= INT32_MAX) return make_type(TY_I32);
+    if (v <= UINT32_MAX) return make_type(TY_U32);
+    if (v <= INT64_MAX) return make_type(TY_I64);
+    return make_type(TY_U64);
 }
 
 static ConstInt int_constant(uint64_t bits, CType type) {
