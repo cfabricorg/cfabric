@@ -85,6 +85,7 @@ typedef struct {
     int root_crate;
     int root_module;
     int order[RS_MG_MAX_CRATES];
+    int lower_crate; /* -1 lowers every non-trusted crate */
     RsMgModule modules[RS_MG_MAX_MODULES];
     RsMgItem items[RS_MG_MAX_ITEMS];
     RsMgUse uses[RS_MG_MAX_USES];
@@ -168,6 +169,7 @@ static void mg_reset(void) {
     memset(&s_mg, 0, sizeof(s_mg));
     s_mg.root_crate = 0;
     s_mg.root_module = 0;
+    s_mg.lower_crate = -1;
     s_parse_module_id = 0;
 }
 
@@ -1319,6 +1321,7 @@ static int mg_lookup_scope_ns(int from_module, int module, const char *name,
                                     err, errsz);
 }
 
+__attribute__((unused))
 static int mg_lookup_scope(int from_module, int module, const char *name,
                            size_t len, RsMgResolved *out, char *err,
                            size_t errsz) {
@@ -2094,6 +2097,8 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
     char line[4096 + 128]; /* Full package path plus directive and crate name. */
     char root_name[64];
     root_name[0] = '\0';
+    char lower_name[64];
+    lower_name[0] = '\0';
     char trusted_names[RS_MG_MAX_CRATES][64];
     int trusted_count = 0;
     MgDepLine deps[128];
@@ -2118,6 +2123,12 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
             char *name = mg_next_word(&cursor);
             if (!name) continue;
             snprintf(root_name, sizeof(root_name), "%s", name);
+            continue;
+        }
+        if (!strcmp(keyword, "lower")) {
+            char *name = mg_next_word(&cursor);
+            if (!name) continue;
+            snprintf(lower_name, sizeof(lower_name), "%s", name);
             continue;
         }
         if (!strcmp(keyword, "trusted")) {
@@ -2196,6 +2207,14 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
     for (int ti = 0; ti < trusted_count; ti++) {
         int ci = mg_find_crate(trusted_names[ti], strlen(trusted_names[ti]));
         if (ci >= 0) s_mg.crates[ci].trusted = 1;
+    }
+    if (lower_name[0]) {
+        int lc = mg_find_crate(lower_name, strlen(lower_name));
+        if (lc < 0)
+            cf_micro_diag_error_at(1, 1,
+                                   "lower crate '%s' is not in the crate graph",
+                                   lower_name);
+        s_mg.lower_crate = lc;
     }
     for (int i = 0; i < crate_lines; i++) {
         char *source = NULL;

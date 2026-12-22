@@ -139,6 +139,20 @@ typedef enum {
     RS_TY_UNKNOWN
 } RsTypeKind;
 
+/* A generic type parameter captured while parsing a template. Negative sids
+ * cannot alias real struct/enum/ptr/slice/tuple indices, and remain unresolved
+ * to existing rs_type_is_unresolved() checks until substitution. */
+#define RS_TYPE_PARAM_SID_BASE (-1000000)
+static inline int rs_type_param_sid(size_t index) {
+    return RS_TYPE_PARAM_SID_BASE - (int)index;
+}
+static inline int rs_type_param_sid_index(int sid) {
+    if (sid <= RS_TYPE_PARAM_SID_BASE &&
+        sid > RS_TYPE_PARAM_SID_BASE - 64)
+        return RS_TYPE_PARAM_SID_BASE - sid;
+    return -1;
+}
+
 typedef struct {
     RsTokKind kind;
     RsSpan span;
@@ -210,7 +224,8 @@ typedef enum {
     RS_EXPR_SIZEOF,
     RS_EXPR_DEFAULT,
     RS_EXPR_RANGE,
-    RS_EXPR_AT_PATTERN
+    RS_EXPR_AT_PATTERN,
+    RS_EXPR_VEC_LIT
 } RsExprKind;
 
 typedef enum {
@@ -323,7 +338,7 @@ struct RsExpr {
         } at_pattern;
         struct { RsUnaryOp op; RsExpr *operand; } unary;
         struct { RsBinaryOp op; RsExpr *lhs; RsExpr *rhs; } binary;
-        struct { RsExpr *expr; RsTypeKind target; int target_struct_id; } cast;
+        struct { RsExpr *expr; RsTypeKind target; int target_struct_id; bool transmute; } cast;
         struct { RsExpr *lo; RsExpr *hi; bool inclusive; } range_expr;
         struct { const char *name; size_t name_len; RsExprList args; RsExpr *callee_expr; } call;
         struct { const char *fmt; size_t fmt_len; RsExprList args; bool no_newline; } println;
@@ -348,6 +363,12 @@ struct RsExpr {
             RsExpr *val;
             size_t count;
         } array_repeat;
+        struct {
+            RsExprList elems;
+            RsExpr *repeat_val;
+            RsExpr *repeat_count;
+            bool is_repeat;
+        } vec_lit;
         struct {
             RsExpr *base;
             RsExpr *index;
@@ -503,6 +524,7 @@ typedef struct {
     RsTypeKind elem_type;
     int elem_struct_id;
     size_t array_len;
+    size_t array_inner_len;
     const char *type_param;
     size_t type_param_len;
     RsSpan span;
@@ -517,6 +539,15 @@ typedef struct {
     bool has_default;
     RsTypeKind default_type;
     int default_sid;
+    bool has_fn_sig;
+    RsTypeKind fn_arg_types[4];
+    int fn_arg_sids[4];
+    size_t fn_arg_count;
+    RsTypeKind fn_ret_type;
+    int fn_ret_sid;
+    bool has_iter_item;
+    RsTypeKind iter_item_type;
+    int iter_item_sid;
 } RsTypeParam;
 
 typedef struct {
@@ -556,6 +587,7 @@ typedef struct RsFn {
     RsSpan span;
     bool is_test;
     bool is_should_panic;
+    bool from_generic_template; /* parsed inside a generic template body */
     const char *test_name;    /* readable module/crate display path */
     size_t test_name_len;
     int module_id;
@@ -571,6 +603,7 @@ typedef struct {
     RsTypeKind elem_type;
     int elem_struct_id;
     size_t array_len;
+    size_t array_inner_len;
     const char *array_len_param;
     size_t array_len_param_len;
     const char *elem_type_param;
@@ -595,10 +628,15 @@ typedef struct {
     bool layout_style_props;
     bool placeholder;
     bool is_instance;
+    bool instantiating;
     bool from_placeholder;
     int template_sid;
     RsTypeKind template_args[8];
     int template_arg_sids[8];
+    RsTypeKind template_arg_elem_types[8];
+    int template_arg_elem_sids[8];
+    size_t template_arg_array_lens[8];
+    size_t template_arg_array_inner_lens[8];
     size_t template_const_args[8];
     size_t template_arg_count;
     RsSpan span;
@@ -607,11 +645,21 @@ typedef struct {
 typedef enum {
     RS_ITER_CHAR_INDICES,
     RS_ITER_MAP,
+    RS_ITER_FILTER,
     RS_ITER_FILTER_MAP,
     RS_ITER_SCAN,
     RS_ITER_CHAIN,
     RS_ITER_ONCE,
+    RS_ITER_REPEAT,
     RS_ITER_RANGE,
+    RS_ITER_ENUMERATE,
+    RS_ITER_SLICE,
+    RS_ITER_TAKE,
+    RS_ITER_SKIP,
+    RS_ITER_TAKE_WHILE,
+    RS_ITER_SKIP_WHILE,
+    RS_ITER_USER,
+    RS_ITER_FROM_FN,
     RS_ITER_ABSTRACT
 } RsIterKind;
 
@@ -625,6 +673,9 @@ typedef struct {
     int item_sid;
     RsTypeKind state_type;
     int state_sid;
+    RsTypeKind base_elem_type;
+    int base_elem_sid;
+    bool base_mut;
     int option_enum;
 } RsIterDef;
 
@@ -648,6 +699,7 @@ typedef struct {
     RsTypeKind payload_elem_type;
     int payload_elem_struct_id;
     size_t payload_array_len;
+    size_t payload_array_inner_len;
     const char *payload_type_param;
     size_t payload_type_param_len;
     bool is_struct_variant;
@@ -670,10 +722,15 @@ typedef struct {
     int default_variant;
     bool placeholder;
     bool is_instance;
+    bool instantiating;
     bool from_placeholder;
     int template_eid;
     RsTypeKind template_args[8];
     int template_arg_sids[8];
+    RsTypeKind template_arg_elem_types[8];
+    int template_arg_elem_sids[8];
+    size_t template_arg_array_lens[8];
+    size_t template_arg_array_inner_lens[8];
     size_t template_arg_count;
     RsSpan span;
 } RsEnumDef;
@@ -682,6 +739,10 @@ typedef struct {
 typedef struct {
     RsTypeKind types[RS_MAX_TUPLE];
     int struct_ids[RS_MAX_TUPLE];
+    RsTypeKind elem_types[RS_MAX_TUPLE];
+    int elem_struct_ids[RS_MAX_TUPLE];
+    size_t array_lens[RS_MAX_TUPLE];
+    size_t array_inner_lens[RS_MAX_TUPLE];
     size_t count;
 } RsTupleDef;
 
@@ -695,12 +756,33 @@ typedef struct {
     RsTypeKind elem_type;
     int elem_struct_id;
     bool is_mut;
+    bool is_fn;
+    RsTypeKind fn_arg_types[8];
+    int fn_arg_sids[8];
+    size_t fn_arg_count;
+    RsTypeKind fn_ret_type;
+    int fn_ret_sid;
 } RsPtrDef;
 
 typedef struct {
     const char *trait_name;
     size_t trait_len;
     bool is_mut;
+    bool is_fn;
+    RsTypeKind fn_arg_types[8];
+    int fn_arg_sids[8];
+    size_t fn_arg_count;
+    RsTypeKind fn_ret_type;
+    int fn_ret_sid;
+    const char *assoc_names[4];
+    size_t assoc_lens[4];
+    RsTypeKind assoc_types[4];
+    int assoc_sids[4];
+    RsTypeKind assoc_elem_types[4];
+    int assoc_elem_sids[4];
+    size_t assoc_array_lens[4];
+    size_t assoc_array_inner_lens[4];
+    size_t assoc_count;
 } RsDynDef;
 
 typedef struct {
@@ -819,19 +901,70 @@ RsTypeKind rs_type_unknown(RsModule *mod, RsSpan span, RsShimId shim,
                            const char *reason);
 RsTypeKind rs_parse_type_name(const char *s, size_t len);
 int rs_find_struct(const RsModule *mod, const char *name, size_t len);
+bool rs_lookup_impl_assoc_type(const char *self_name, size_t self_len,
+                               const char *name, size_t name_len,
+                               RsTypeKind *out_type, int *out_sid);
+bool rs_lookup_impl_assoc_type_trait(const char *self_name, size_t self_len,
+                                     const char *trait_name, size_t trait_len,
+                                     const char *name, size_t name_len,
+                                     RsTypeKind *out_type, int *out_sid);
 int rs_find_enum(const RsModule *mod, const char *name, size_t len);
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len);
 int rs_find_const(const RsModule *mod, const char *name, size_t len);
 int rs_find_trait(const RsModule *mod, const char *name, size_t len);
 int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_ids, size_t count);
+int rs_intern_tuple_ex(RsModule *mod, const RsTypeKind *types, const int *struct_ids,
+                       const RsTypeKind *elem_types, const int *elem_sids,
+                       const size_t *array_lens, const size_t *array_inner_lens,
+                       size_t count);
 int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
 int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
+int rs_intern_fn_ptr(RsModule *mod, const RsTypeKind *arg_types, const int *arg_sids,
+                     size_t arg_count, RsTypeKind ret_type, int ret_sid);
 int rs_intern_dyn(RsModule *mod, const char *trait_name, size_t trait_len, bool is_mut);
+int rs_instantiate_generic_struct(RsModule *mod, int tpl_sid,
+                                  RsTypeKind arg, int arg_sid, RsSpan span);
+int rs_intern_dyn_ex(RsModule *mod, const char *trait_name, size_t trait_len,
+                     bool is_mut, bool is_fn, const RsTypeKind *fn_arg_types,
+                     const int *fn_arg_sids, size_t fn_arg_count,
+                     RsTypeKind fn_ret_type, int fn_ret_sid);
+bool rs_subst_dyn_assoc_type(RsModule *mod, RsTypeKind *ty, int *sid,
+                             RsTypeKind *elem_ty, int *elem_sid,
+                             size_t *arr_len, size_t *arr_inner_len,
+                             int dyn_id, int depth);
+int rs_intern_dyn_assoc(RsModule *mod, const char *trait_name, size_t trait_len,
+                        bool is_mut, bool is_fn, const RsTypeKind *fn_arg_types,
+                        const int *fn_arg_sids, size_t fn_arg_count,
+                        RsTypeKind fn_ret_type, int fn_ret_sid,
+                        const char **assoc_names, const size_t *assoc_lens,
+                        const RsTypeKind *assoc_types, const int *assoc_sids,
+                        const RsTypeKind *assoc_elem_types,
+                        const int *assoc_elem_sids,
+                        const size_t *assoc_array_lens,
+                        const size_t *assoc_array_inner_lens,
+                        size_t assoc_count);
 int rs_intern_generic_struct1(RsModule *mod, int tpl_sid, RsTypeKind arg,
                               int arg_sid, RsSpan span);
+int rs_intern_opaque_builtin_struct(RsModule *mod, const char *name,
+                                    size_t len, size_t tp_count);
+int rs_intern_generic_struct_n(RsModule *mod, int tpl_sid,
+                               const RsTypeKind *args, const int *arg_sids,
+                               const size_t *const_args, size_t arg_count,
+                               RsSpan span);
+bool rs_subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
+                           RsTypeKind *elem_ty, int *elem_sid,
+                           size_t *arr_len, const RsTypeKind *args,
+                           const int *arg_sids, size_t arg_count, RsSpan span);
+int rs_intern_generic_enum_n(RsModule *mod, int tpl_eid,
+                             const RsTypeKind *args, const int *arg_sids,
+                             size_t arg_count, RsSpan span);
 int rs_intern_generic_enum1(RsModule *mod, int tpl_eid, RsTypeKind arg,
                             int arg_sid, RsSpan span);
 int rs_intern_abstract_iter(RsModule *mod, RsTypeKind item_type, int item_sid);
+int rs_intern_slice_iter(RsModule *mod, RsTypeKind elem_ty, int elem_sid,
+                         bool is_mut);
+int rs_intern_enumerate_iter(RsModule *mod, RsTypeKind elem_type, int elem_sid,
+                             bool is_mut);
 void rs_ast_dump(const RsModule *mod, FILE *out);
 
 /* Lexer (lex.c) */
@@ -855,6 +988,8 @@ int rs_module_crate_order(int position);
 const char *rs_module_crate_name(int crate, size_t *len);
 bool rs_module_crate_trusted(int module_id);
 bool rs_crate_trusted(int crate);
+bool rs_module_crate_active(int module_id);
+bool rs_module_crate_external(int module_id);
 bool rs_check_cache_active(void);
 void rs_report_crate_done(int crate);
 
@@ -877,4 +1012,6 @@ void rs_fold_crate(RsModule *mod, int crate);
 /* Direct netlist lowering (lower.c) */
 void rs_lower_module(RsModule *mod, const char *path);
 
+int rs_core_simd_type_bytes(const char *name, size_t len);
+int rs_intern_core_simd_type(RsModule *mod, const char *name, size_t len);
 #endif /* CF_MICRO_RUST_INTERNAL_H */

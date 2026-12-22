@@ -1,6 +1,7 @@
 #include "internal.h"
 #include "diag.h"
 #include <string.h>
+#include <stdlib.h>
 
 typedef enum {
     RS_STATE_UNINIT = 0,
@@ -15,6 +16,7 @@ typedef struct {
     RsInitState state;
 } RsBorrowSlot;
 
+static const char *s_borrow_fn = "";
 typedef struct {
     const RsModule *mod;
     RsBorrowSlot slots[256];
@@ -202,6 +204,10 @@ static void pattern_bind_slots(RsBorrowCtx *ctx, const RsExpr *lo,
         for (size_t k = 0; k < lo->u.array_lit.elems.count; k++)
             pattern_bind_slots(ctx, lo->u.array_lit.elems.items[k], is_mut);
     }
+    if (lo->kind == RS_EXPR_VEC_LIT && !lo->u.vec_lit.is_repeat) {
+        for (size_t k = 0; k < lo->u.vec_lit.elems.count; k++)
+            pattern_bind_slots(ctx, lo->u.vec_lit.elems.items[k], is_mut);
+    }
 }
 
 static void borrow_block(RsBorrowCtx *ctx, const RsBlock *blk, bool consume);
@@ -343,6 +349,15 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
     case RS_EXPR_ARRAY_REPEAT:
         borrow_expr(ctx, e->u.array_repeat.val, false);
         break;
+    case RS_EXPR_VEC_LIT:
+        if (e->u.vec_lit.is_repeat) {
+            borrow_expr(ctx, e->u.vec_lit.repeat_val, false);
+            borrow_expr(ctx, e->u.vec_lit.repeat_count, false);
+        } else {
+            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+                borrow_expr(ctx, e->u.vec_lit.elems.items[i], true);
+        }
+        break;
     case RS_EXPR_INDEX:
         borrow_expr(ctx, e->u.index.base, false);
         borrow_expr(ctx, e->u.index.index, false);
@@ -439,8 +454,15 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                                  ctx->mod->ptrs[recv->struct_id].is_mut);
             if (!recv_mut_ptr && (recv->constant || !ctx->slots[recv->binding].is_mut)) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
-                                       "cannot borrow immutable variable '%.*s' as mutable",
-                                       (int)recv->u.var.len, recv->u.var.name);
+                                       "cannot borrow immutable variable '%.*s' as mutable (fn=%s type=%d/%d is_mut=%d ptr_mut=%d)",
+                                       (int)recv->u.var.len, recv->u.var.name,
+                                       s_borrow_fn ? s_borrow_fn : "",
+                                       (int)recv->type, recv->struct_id,
+                                       recv->binding < ctx->count ?
+                                           (int)ctx->slots[recv->binding].is_mut : -1,
+                                       recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                                       (size_t)recv->struct_id < ctx->mod->ptr_count ?
+                                           (int)ctx->mod->ptrs[recv->struct_id].is_mut : -1);
             }
             for (size_t i = 0; i < e->u.method_call.args.count; i++) {
                 const RsExpr *arg = e->u.method_call.args.items[i];
@@ -494,7 +516,15 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                                                     ctx->mod->ptrs[base->struct_id].is_mut)
                                      : slot_mut;
             if (!mutable)
-                cf_micro_diag_error_at(e->span.line, e->span.col, "cannot borrow immutable variable as mutable");
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "cannot borrow immutable variable as mutable (fn=%s var=%.*s type=%d/%d slot_mut=%d ptr_mut=%d)",
+                                       s_borrow_fn ? s_borrow_fn : "",
+                                       (int)base->u.var.len, base->u.var.name,
+                                       (int)base->type, base->struct_id,
+                                       (int)slot_mut,
+                                       base->type == RS_TY_PTR && base->struct_id >= 0 &&
+                                       (size_t)base->struct_id < ctx->mod->ptr_count
+                                           ? (int)ctx->mod->ptrs[base->struct_id].is_mut : -1);
         }
         borrow_expr(ctx, e->u.borrow.expr, false);
         break;
@@ -652,6 +682,7 @@ static void borrow_block(RsBorrowCtx *ctx, const RsBlock *blk, bool consume) {
 }
 
 static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
+    s_borrow_fn = fn->name;
     RsBorrowCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.mod = mod;
@@ -667,6 +698,7 @@ void rs_borrow_check_crate(RsModule *mod, int crate) {
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
         if (fn->is_test && !mod->test_mode) continue;
+        if (!rs_module_crate_active(fn->module_id)) continue;
         if (rs_module_crate_index(fn->module_id) != crate) continue;
         borrow_check_fn(mod, fn);
     }
@@ -675,6 +707,7 @@ void rs_borrow_check_crate(RsModule *mod, int crate) {
 void rs_borrow_check_module(RsModule *mod) {
     for (size_t i = 0; i < mod->fn_count; i++) {
         if (mod->fns[i].is_test && !mod->test_mode) continue;
+        if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
         borrow_check_fn(mod, &mod->fns[i]);
     }
 }

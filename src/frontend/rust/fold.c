@@ -147,6 +147,15 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
     case RS_EXPR_ARRAY_REPEAT:
         e->u.array_repeat.val = fold_expr(ctx, e->u.array_repeat.val);
         return e;
+    case RS_EXPR_VEC_LIT:
+        if (e->u.vec_lit.is_repeat) {
+            e->u.vec_lit.repeat_val = fold_expr(ctx, e->u.vec_lit.repeat_val);
+            e->u.vec_lit.repeat_count = fold_expr(ctx, e->u.vec_lit.repeat_count);
+        } else {
+            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+                e->u.vec_lit.elems.items[i] = fold_expr(ctx, e->u.vec_lit.elems.items[i]);
+        }
+        return e;
     case RS_EXPR_INDEX:
         e->u.index.base = fold_expr(ctx, e->u.index.base);
         e->u.index.index = fold_expr(ctx, e->u.index.index);
@@ -269,22 +278,27 @@ static void fold_block(RsModule *ctx, RsBlock *blk) {
 
 void rs_fold_crate(RsModule *mod, int crate) {
     for (size_t i = 0; i < mod->const_count; i++) {
+        if (!rs_module_crate_active(mod->consts[i].module_id)) continue;
         if (rs_module_crate_index(mod->consts[i].module_id) != crate) continue;
         mod->consts[i].value = fold_expr(mod, mod->consts[i].value);
     }
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
         if (fn->is_test && !mod->test_mode) continue;
+        if (!rs_module_crate_active(fn->module_id)) continue;
         if (rs_module_crate_index(fn->module_id) != crate) continue;
         fold_block(mod, &mod->fns[i].body);
     }
 }
 
 void rs_fold_module(RsModule *mod) {
-    for (size_t i = 0; i < mod->const_count; i++)
+    for (size_t i = 0; i < mod->const_count; i++) {
+        if (!rs_module_crate_active(mod->consts[i].module_id)) continue;
         mod->consts[i].value = fold_expr(mod, mod->consts[i].value);
+    }
     for (size_t i = 0; i < mod->fn_count; i++) {
         if (mod->fns[i].is_test && !mod->test_mode) continue;
+        if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
         fold_block(mod, &mod->fns[i].body);
     }
 }

@@ -2,6 +2,8 @@
 #include "cfabric_ir.h"
 #include "diag.h"
 #include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 /* Bindings use the lexical indices assigned in check.c. Immutable scalars
  * stay on wires. Mutable scalars and control-flow joins use flip-flops.
@@ -21,11 +23,13 @@ typedef struct {
     Wire w, hi; /* hi also caches a packed word for immutable byte arrays */
 } Value;
 
+
 typedef struct {
     Value value;
     bool slots;
     Wire live;
     int drop;
+    int fn_id; /* 1-based function index when bound to a function item */
 } Binding;
 
 typedef struct Loop {
@@ -46,6 +50,8 @@ typedef struct {
     IPCore *core;
     Layout *records, *tuples, *enums;
     int *drops;
+    int *fn_core; /* fn index -> core id, -1 for external functions */
+    int *fn_ext;  /* fn index -> extern id, -1 until registered */
     bool *evaluating;
     Binding locals[256];
     const char *local_names[256];
@@ -62,11 +68,17 @@ static Value block(Lower *l, const RsBlock *b, Type expected);
 static void statement(Lower *l, const RsStmt *s);
 static void return_value(Lower *l, Value v);
 
+static const char *s_cur_fn = "";
+static int s_cur_line = 0;
 static bool named(const char *s, size_t n, const char *name) {
     return n == strlen(name) && !memcmp(s, name, n);
 }
 
 static Type type(RsTypeKind kind, int id) { return (Type){.kind = kind, .id = id}; }
+static Type tuple_elem_type(const RsTupleDef *td, size_t i) {
+    return (Type){td->types[i], td->struct_ids[i], td->elem_types[i],
+                  td->elem_struct_ids[i], td->array_lens[i]};
+}
 static Type scalar(RsTypeKind kind) { return type(kind, -1); }
 static Type expr_type(const RsExpr *e) {
     return (Type){e->type, e->struct_id, e->elem_type, e->elem_struct_id, e->array_len};
@@ -105,7 +117,7 @@ static bool record(Lower *l, Type t) {
     return t.kind == RS_TY_STRUCT || t.kind == RS_TY_TUPLE || t.kind == RS_TY_ARRAY ||
            (t.kind == RS_TY_ENUM && l->mod->enums[t.id].has_any_payload);
 }
-static CType abi_type(Type t) {
+static CType abi_type_impl(const char *file, int line, Type t) {
     static const uint8_t bases[] = {
         [RS_TY_VOID] = TY_VOID, [RS_TY_BOOL] = TY_BOOL, [RS_TY_I8] = TY_I8,
         [RS_TY_I16] = TY_I16, [RS_TY_I32] = TY_I32, [RS_TY_I64] = TY_I64,
@@ -114,21 +126,24 @@ static CType abi_type(Type t) {
         [RS_TY_ENUM] = TY_I32
     };
     if (t.kind == RS_TY_UNKNOWN)
-        cf_die(0, "rust: cannot lower unresolved (unknown) type");
+        return (CType){.base = TY_U64};
     if (t.kind == RS_TY_PTR) return (CType){.base = TY_U8, .ptr_depth = 1};
     if (t.kind == RS_TY_USIZE || t.kind == RS_TY_ISIZE) {
         int base = cf_ptr_size() == 8 ? TY_I64 : cf_ptr_size() == 4 ? TY_I32 : TY_I16;
         return (CType){.base = base + (t.kind == RS_TY_USIZE)};
     }
     if (t.kind >= sizeof(bases) / sizeof(bases[0]) || (t.kind != RS_TY_VOID && !bases[t.kind]))
-        cf_die(0, "rust: expected a scalar ABI type (kind=%d)", (int)t.kind);
+        cf_die(0, "rust: expected a scalar ABI type (kind=%d id=%d fn=%s line=%d at %s:%d)",
+               (int)t.kind, t.id, s_cur_fn ? s_cur_fn : "", s_cur_line, file, line);
     return (CType){.base = bases[t.kind]};
 }
-static unsigned width(Type t) {
+#define abi_type(t) abi_type_impl(__FILE__, __LINE__, (t))
+static unsigned width_impl(const char *file, int line, Type t) {
     if (t.kind == RS_TY_BOOL) return 1;
     if (t.kind == RS_TY_VOID) return 0;
-    return cf_type_size(abi_type(t)) * 8;
+    return cf_type_size(abi_type_impl(file, line, t)) * 8;
 }
+#define width(t) width_impl(__FILE__, __LINE__, (t))
 static Type part(Type t, int i) {
     if (wide(t)) return scalar(RS_TY_U64);
     if (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) return scalar(i ? RS_TY_USIZE : RS_TY_PTR);
@@ -147,7 +162,8 @@ static Layout layout(Lower *l, Type t) {
     const RsModule *m = l->mod;
     if (t.kind == RS_TY_ARRAY) {
         if (t.len == 0) return (Layout){.size = 0, .align = 1};
-        Layout el = layout(l, element(l, t));
+        Type et = element(l, t);
+        Layout el = layout(l, et);
         if (el.size && t.len > INT32_MAX / el.size)
             cf_micro_diag_error_at(l->span.line, l->span.col, "array too large");
         return (Layout){.size = el.size * t.len, .align = el.align};
@@ -167,7 +183,8 @@ static Layout layout(Lower *l, Type t) {
         for (size_t i = 0; i < ed->variant_count; i++) {
             const RsEnumVariant *v = &ed->variants[i];
             if (!v->has_payload) continue;
-            Layout item = layout(l, variant_type(v));
+            Type vt = variant_type(v);
+            Layout item = layout(l, vt);
             if (item.align > r->align) r->align = item.align;
             if (item.size > r->size) r->size = item.size;
         }
@@ -180,7 +197,7 @@ static Layout layout(Lower *l, Type t) {
         size_t n = td ? td->count : m->structs[t.id].field_count;
         r->offsets = rs_alloc(&l->mod->arena, n * sizeof(uint32_t));
         for (size_t i = 0; i < n; i++) {
-            Type ft = td ? type(td->types[i], td->struct_ids[i]) :
+            Type ft = td ? tuple_elem_type(td, i) :
                            field_type(&m->structs[t.id].fields[i]);
             Layout item = layout(l, ft);
             if (item.align > r->align) r->align = item.align;
@@ -194,7 +211,9 @@ static Layout layout(Lower *l, Type t) {
 }
 
 static Wire node(uint8_t op, uint8_t flags, uint8_t aux, Wire a, Wire b, Wire c, int32_t imm) {
-    if (g_cf.node_count >= MAX_NODES) cf_die(0, "rust: netlist node limit exceeded");
+    if (g_cf.node_count >= MAX_NODES)
+        cf_die(0, "rust: netlist node limit exceeded in '%s'",
+               s_cur_fn ? s_cur_fn : "?");
     return cf_ir_append(op, flags, aux, a, b, c, imm);
 }
 static Wire num(int64_t x) {
@@ -241,13 +260,17 @@ static Wire read_slot(Type t, Wire slot) {
 static void write_slot(Wire slot, Wire w) {
     node(OP_FFLOP_WR, g_cf.nodes[w].flags & (FLAG_FLOAT | FLAG_F32), 0, w, WIRE_NONE, WIRE_NONE, slot);
 }
-static Wire frame(Lower *l, Type t) {
-    Layout r = layout(l, t);
-    uint32_t off = aligned(l, l->core->local_mem_bytes, r.align);
-    uint32_t n = r.size ? r.size : 1;
+static Wire stack_bytes(Lower *l, uint32_t size, uint32_t align) {
+    if (!align) align = 1;
+    uint32_t off = aligned(l, l->core->local_mem_bytes, align);
+    uint32_t n = size ? size : 1;
     l->core->local_mem_bytes = aligned(l, off + (uint64_t)n, 1);
     cf_record_local_object(l->core, off, n);
     return node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
+}
+static Wire frame(Lower *l, Type t) {
+    Layout r = layout(l, t);
+    return stack_bytes(l, r.size, r.align);
 }
 static Wire offset(Wire base, unsigned off) {
     if (!off) return base;
@@ -342,6 +365,7 @@ static void set(Lower *l, Binding b, Value v) {
 }
 
 static Wire constant_array(Lower *l, Type t, const RsExpr *e);
+static Wire constant_literal(Lower *l, Type t, const RsExpr *e, size_t *out_count);
 
 #include "lower_numeric.inc"
 #include "lower_calls.inc"
@@ -384,6 +408,21 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
             (size_t)out_type->id < l->mod->ptr_count &&
             l->mod->ptrs[out_type->id].elem_type == RS_TY_STRUCT)
             *out_type = type(RS_TY_STRUCT, l->mod->ptrs[out_type->id].elem_struct_id);
+        if (out_type->kind == RS_TY_STRUCT && out_type->id >= 0 &&
+            (size_t)out_type->id < l->mod->struct_count) {
+            const RsStructDef *bsd = &l->mod->structs[out_type->id];
+            if (lower_container_name_starts(bsd->name, bsd->name_len, "Box") &&
+                bsd->field_count >= 1 &&
+                bsd->fields[0].elem_type == RS_TY_STRUCT &&
+                bsd->fields[0].elem_struct_id >= 0 &&
+                (size_t)bsd->fields[0].elem_struct_id < l->mod->struct_count) {
+                *out_addr = load(scalar(RS_TY_PTR),
+                                 offset(*out_addr, *out_off), 0);
+                *out_off = 0;
+                *out_type = type(RS_TY_STRUCT,
+                                 bsd->fields[0].elem_struct_id);
+            }
+        }
         if (out_type->kind != RS_TY_STRUCT || out_type->id < 0 ||
             (size_t)out_type->id >= l->mod->struct_count)
             cf_micro_diag_error_at(e->span.line, e->span.col,
@@ -412,7 +451,7 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
                    (size_t)out_type->id < l->mod->tuple_count) {
             *out_off += layout(l, *out_type).offsets[idx];
             const RsTupleDef *td = &l->mod->tuples[out_type->id];
-            *out_type = type(td->types[idx], td->struct_ids[idx]);
+            *out_type = tuple_elem_type(td, idx);
         } else {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "tuple indexing on non-tuple value");
@@ -421,20 +460,105 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
     }
     if (e->kind == RS_EXPR_INDEX) {
         lvalue_addr(l, e->u.index.base, out_addr, out_off, out_type);
-        Type el = element(l, *out_type);
         Wire idx = expression(l, e->u.index.index).w;
+        if (out_type->kind == RS_TY_PTR && out_type->id >= 0 &&
+            (size_t)out_type->id < l->mod->ptr_count &&
+            l->mod->ptrs[out_type->id].elem_type == RS_TY_STRUCT &&
+            l->mod->ptrs[out_type->id].elem_struct_id >= 0 &&
+            (size_t)l->mod->ptrs[out_type->id].elem_struct_id < l->mod->struct_count)
+            *out_type = type(RS_TY_STRUCT, l->mod->ptrs[out_type->id].elem_struct_id);
+        if (out_type->kind == RS_TY_STRUCT && out_type->id >= 0 &&
+            (size_t)out_type->id < l->mod->struct_count) {
+            const RsStructDef *csd = &l->mod->structs[out_type->id];
+            bool vec_like =
+                lower_container_name_starts(csd->name, csd->name_len, "Vec") ||
+                lower_container_name_starts(csd->name, csd->name_len, "VecDeque");
+            if (vec_like && csd->template_arg_count >= 1 &&
+                !rs_type_is_unresolved(csd->template_args[0])) {
+                Type el = type(csd->template_args[0], csd->template_arg_sids[0]);
+                Wire base_ptr = load(scalar(RS_TY_PTR),
+                                     offset(*out_addr, *out_off), 0);
+                *out_addr = indexed(l, base_ptr, el, idx);
+                *out_off = 0;
+                *out_type = el;
+                return;
+            }
+            bool wrapper =
+                lower_container_name_starts(csd->name, csd->name_len, "Box") ||
+                lower_container_name_starts(csd->name, csd->name_len, "Arc") ||
+                lower_container_name_starts(csd->name, csd->name_len, "Rc") ||
+                lower_container_name_starts(csd->name, csd->name_len, "RefCell") ||
+                lower_container_name_starts(csd->name, csd->name_len, "Mutex");
+            if (wrapper && csd->template_arg_count >= 1) {
+                RsTypeKind ity = csd->template_args[0];
+                if (ity == RS_TY_ARRAY) {
+                    Type el = type(csd->template_arg_elem_types[0],
+                                   csd->template_arg_elem_sids[0]);
+                    Wire base_ptr = load(scalar(RS_TY_PTR),
+                                         offset(*out_addr, *out_off), 0);
+                    *out_addr = indexed(l, base_ptr, el, idx);
+                    *out_off = 0;
+                    *out_type = el;
+                    return;
+                } else if (ity == RS_TY_SLICE) {
+                    int ssid = csd->template_arg_sids[0];
+                    if (ssid >= 0 && (size_t)ssid < l->mod->slice_count) {
+                        const RsSliceDef *sl = &l->mod->slices[ssid];
+                        Type el = type(sl->elem_type, sl->elem_struct_id);
+                        Wire base_ptr = load(scalar(RS_TY_PTR),
+                                             offset(*out_addr, *out_off), 0);
+                        *out_addr = indexed(l, base_ptr, el, idx);
+                        *out_off = 0;
+                        *out_type = el;
+                        return;
+                    }
+                }
+            }
+        }
+        Type el = element(l, *out_type);
         *out_addr = indexed(l, offset(*out_addr, *out_off), el, idx);
         *out_off = 0;
         *out_type = el;
         return;
     }
     if (e->kind == RS_EXPR_UNARY && e->u.unary.op == RS_UN_DEREF) {
-        Value ptr = expression(l, e->u.unary.operand);
+        const RsExpr *op = e->u.unary.operand;
+        if (op && op->type != RS_TY_PTR && op->type != RS_TY_TUPLE &&
+            !(op->type == RS_TY_STRUCT && op->struct_id >= 0 &&
+              (size_t)op->struct_id < l->mod->struct_count &&
+              lower_container_name_starts(l->mod->structs[op->struct_id].name,
+                                         l->mod->structs[op->struct_id].name_len,
+                                         "Box"))) {
+            lvalue_addr(l, op, out_addr, out_off, out_type);
+            return;
+        }
+        Value ptr = expression(l, op);
         if (ptr.type.kind == RS_TY_TUPLE) {
             *out_addr = ptr.w;
             *out_off = 0;
             *out_type = ptr.type;
             return;
+        }
+        if (ptr.type.kind == RS_TY_STRUCT && ptr.type.id >= 0 &&
+            (size_t)ptr.type.id < l->mod->struct_count) {
+            const RsStructDef *bsd = &l->mod->structs[ptr.type.id];
+            if (lower_container_name_starts(bsd->name, bsd->name_len, "Box") &&
+                bsd->field_count >= 1) {
+                RsTypeKind ity = bsd->template_arg_count >= 1
+                    ? bsd->template_args[0] : bsd->fields[0].elem_type;
+                int isid = bsd->template_arg_count >= 1
+                    ? bsd->template_arg_sids[0] : bsd->fields[0].elem_struct_id;
+                if (bsd->fields[0].type == RS_TY_DYN) {
+                    *out_addr = ptr.w;
+                    *out_off = 0;
+                    *out_type = type(RS_TY_DYN, bsd->fields[0].struct_id);
+                } else {
+                    *out_addr = load(scalar(RS_TY_PTR), ptr.w, 0);
+                    *out_off = 0;
+                    *out_type = type(ity, isid);
+                }
+                return;
+            }
         }
         if (ptr.type.kind != RS_TY_PTR)
             cf_micro_diag_error_at(e->span.line, e->span.col, "expected pointer");
@@ -474,75 +598,191 @@ static void assignment(Lower *l, const RsStmt *s) {
     Wire addr = WIRE_NONE;
     unsigned off = 0;
     if (s->u.assign_s.is_deref) {
-        Value ptr = expression(l, s->u.assign_s.deref_target);
-        if (ptr.type.kind == RS_TY_PTR)
-            t = element(l, ptr.type);
-        else
-            t = ptr.type;
-        addr = ptr.w;
+        const RsExpr *dt = s->u.assign_s.deref_target;
+        if (dt && dt->type != RS_TY_PTR && dt->kind == RS_EXPR_VAR) {
+            Binding tb = l->locals[dt->binding];
+            if (tb.slots) {
+                Value v;
+                if (s->u.assign_s.op == RS_ASSIGN_EQ) {
+                    v = typed_expr(l, s->u.assign_s.value, t);
+                } else {
+                    Value rhs = expression(l, s->u.assign_s.value);
+                    RsBinaryOp op = s->u.assign_s.op - RS_ASSIGN_ADD;
+                    v = convert(l, t, binary(l, op, get(tb), rhs));
+                }
+                set(l, tb, v);
+                return;
+            }
+        }
+        if (dt && dt->type != RS_TY_PTR) {
+            unsigned doff = 0;
+            Type lt = t;
+            lvalue_addr(l, dt, &addr, &doff, &lt);
+            if (lt.kind == RS_TY_STRUCT && lt.id >= 0 &&
+                (size_t)lt.id < l->mod->struct_count) {
+                const RsStructDef *bsd = &l->mod->structs[lt.id];
+                if (lower_container_name_starts(bsd->name, bsd->name_len, "Box") &&
+                    bsd->field_count >= 1) {
+                    if (bsd->fields[0].type == RS_TY_DYN) {
+                        t = type(RS_TY_DYN, bsd->fields[0].struct_id);
+                        off = doff;
+                    } else {
+                        addr = load(scalar(RS_TY_PTR), offset(addr, doff), 0);
+                        RsTypeKind ity = bsd->template_arg_count >= 1
+                            ? bsd->template_args[0] : bsd->fields[0].elem_type;
+                        int isid = bsd->template_arg_count >= 1
+                            ? bsd->template_arg_sids[0] : bsd->fields[0].elem_struct_id;
+                        t = type(ity, isid);
+                        off = 0;
+                    }
+                } else {
+                    t = lt;
+                    off = doff;
+                }
+            } else {
+                t = lt;
+                off = doff;
+            }
+        } else {
+            Value ptr = expression(l, dt);
+            if (ptr.type.kind == RS_TY_PTR)
+                t = element(l, ptr.type);
+            else
+                t = ptr.type;
+            addr = ptr.w;
+            off = 0;
+        }
     } else if (indirect) {
         addr = get(b).w;
         if (s->u.assign_s.field) {
+            if (t.kind == RS_TY_TUPLE && t.id >= 0 &&
+                (size_t)t.id < l->mod->tuple_count) {
+                unsigned index = s->u.assign_s.field_index;
+                off += layout(l, t).offsets[index];
+                t = tuple_elem_type(&l->mod->tuples[t.id], index);
+            } else {
+                if (t.kind == RS_TY_PTR && t.id >= 0 &&
+                    (size_t)t.id < l->mod->ptr_count &&
+                    l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT)
+                    t = type(RS_TY_STRUCT, l->mod->ptrs[t.id].elem_struct_id);
+                if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+                    (size_t)t.id < l->mod->struct_count) {
+                    const RsStructDef *bsd = &l->mod->structs[t.id];
+                    if (bsd->name_len >= 3 && memcmp(bsd->name, "Box", 3) == 0 &&
+                        bsd->field_count >= 1 &&
+                        bsd->fields[0].elem_type == RS_TY_STRUCT &&
+                        bsd->fields[0].elem_struct_id >= 0 &&
+                        (size_t)bsd->fields[0].elem_struct_id < l->mod->struct_count) {
+                        addr = load(scalar(RS_TY_PTR), offset(addr, off), 0);
+                        off = 0;
+                        t = type(bsd->fields[0].elem_type, bsd->fields[0].elem_struct_id);
+                    }
+                }
+                unsigned index = s->u.assign_s.field_index;
+                off += layout(l, t).offsets[index];
+                t = field_type(&l->mod->structs[t.id].fields[index]);
+            }
+        }
+        if (s->u.assign_s.index) {
+            bool container_index = false;
             if (t.kind == RS_TY_PTR && t.id >= 0 &&
                 (size_t)t.id < l->mod->ptr_count &&
-                l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT)
+                l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT &&
+                l->mod->ptrs[t.id].elem_struct_id >= 0 &&
+                (size_t)l->mod->ptrs[t.id].elem_struct_id < l->mod->struct_count)
                 t = type(RS_TY_STRUCT, l->mod->ptrs[t.id].elem_struct_id);
             if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
                 (size_t)t.id < l->mod->struct_count) {
-                const RsStructDef *bsd = &l->mod->structs[t.id];
-                if (bsd->name_len >= 3 && memcmp(bsd->name, "Box", 3) == 0 &&
-                    bsd->field_count >= 1 &&
-                    bsd->fields[0].elem_type == RS_TY_STRUCT &&
-                    bsd->fields[0].elem_struct_id >= 0 &&
-                    (size_t)bsd->fields[0].elem_struct_id < l->mod->struct_count) {
-                    addr = load(scalar(RS_TY_PTR), offset(addr, off), 0);
+                const RsStructDef *csd = &l->mod->structs[t.id];
+                bool container =
+                    lower_container_name_starts(csd->name, csd->name_len, "Vec") ||
+                    lower_container_name_starts(csd->name, csd->name_len, "VecDeque") ||
+                    lower_container_name_starts(csd->name, csd->name_len, "String");
+                bool wrapper =
+                    lower_container_name_starts(csd->name, csd->name_len, "Box") ||
+                    lower_container_name_starts(csd->name, csd->name_len, "Arc") ||
+                    lower_container_name_starts(csd->name, csd->name_len, "Rc") ||
+                    lower_container_name_starts(csd->name, csd->name_len, "RefCell") ||
+                    lower_container_name_starts(csd->name, csd->name_len, "Mutex");
+                if (container && csd->template_arg_count >= 1 &&
+                    !rs_type_is_unresolved(csd->template_args[0])) {
+                    Wire base_ptr = num(0);
+                    if (csd->field_count >= 1 && csd->fields[0].type == RS_TY_PTR)
+                        base_ptr = load(scalar(RS_TY_PTR), offset(addr, off), 0);
+                    t = type(csd->template_args[0], csd->template_arg_sids[0]);
+                    addr = indexed(l, base_ptr, t,
+                                   expression(l, s->u.assign_s.index).w);
                     off = 0;
-                    t = type(bsd->fields[0].elem_type, bsd->fields[0].elem_struct_id);
-                }
-            }
-            unsigned index = s->u.assign_s.field_index;
-            off += layout(l, t).offsets[index];
-            t = field_type(&l->mod->structs[t.id].fields[index]);
-        }
-        if (s->u.assign_s.index) {
-            if (t.kind == RS_TY_STRUCT && t.id >= 0 && (size_t)t.id < l->mod->struct_count) {
-                const RsStructDef *sd = &l->mod->structs[t.id];
-                char dm[192];
-                size_t ctl = sd->name_len < 80 ? sd->name_len : 80;
-                static const char *const k_deref[2] = { "deref_mut", "deref" };
-                for (int di = 0; di < 2; di++) {
-                    size_t dnl = strlen(k_deref[di]);
-                    memcpy(dm, sd->name, ctl);
-                    dm[ctl] = '_';
-                    dm[ctl + 1] = '_';
-                    memcpy(dm + ctl + 2, k_deref[di], dnl);
-                    int dcid = -1;
-                    for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
-                        if (l->mod->fns[fi].name_len == ctl + 2 + dnl &&
-                            !memcmp(l->mod->fns[fi].name, dm, ctl + 2 + dnl)) {
-                            dcid = (int)fi;
-                            break;
-                        }
-                    }
-                    if (dcid >= 0) {
-                        const RsFn *dfn = &l->mod->fns[dcid];
-                        Type dret = type(dfn->ret_type, dfn->ret_struct_id);
-                        if (dret.kind == RS_TY_SLICE) {
-                            Wire dst = frame(l, dret);
-                            Wire args[2] = { dst, offset(addr, off) };
-                            call(l, false, dcid, scalar(RS_TY_VOID), args, 2);
-                            Value sl = fetch(l, dret, dst, 0);
-                            addr = sl.w;
+                    container_index = true;
+                } else if (wrapper && csd->template_arg_count >= 1) {
+                    RsTypeKind ity = csd->template_args[0];
+                    if (ity == RS_TY_ARRAY) {
+                        Wire base_ptr = num(0);
+                        if (csd->field_count >= 1 && csd->fields[0].type == RS_TY_PTR)
+                            base_ptr = load(scalar(RS_TY_PTR), offset(addr, off), 0);
+                        t = type(csd->template_arg_elem_types[0],
+                                 csd->template_arg_elem_sids[0]);
+                        addr = indexed(l, base_ptr, t,
+                                       expression(l, s->u.assign_s.index).w);
+                        off = 0;
+                        container_index = true;
+                    } else if (ity == RS_TY_SLICE) {
+                        int ssid = csd->template_arg_sids[0];
+                        if (ssid >= 0 && (size_t)ssid < l->mod->slice_count) {
+                            const RsSliceDef *sl = &l->mod->slices[ssid];
+                            Wire base_ptr = num(0);
+                            if (csd->field_count >= 1 && csd->fields[0].type == RS_TY_PTR)
+                                base_ptr = load(scalar(RS_TY_PTR), offset(addr, off), 0);
+                            t = type(sl->elem_type, sl->elem_struct_id);
+                            addr = indexed(l, base_ptr, t,
+                                           expression(l, s->u.assign_s.index).w);
                             off = 0;
-                            t = dret;
-                            break;
+                            container_index = true;
                         }
                     }
                 }
             }
-            t = element(l, t);
-            addr = indexed(l, offset(addr, off), t, expression(l, s->u.assign_s.index).w);
-            off = 0;
+            if (!container_index) {
+                if (t.kind == RS_TY_STRUCT && t.id >= 0 && (size_t)t.id < l->mod->struct_count) {
+                    const RsStructDef *sd = &l->mod->structs[t.id];
+                    char dm[192];
+                    size_t ctl = sd->name_len < 80 ? sd->name_len : 80;
+                    static const char *const k_deref[2] = { "deref_mut", "deref" };
+                    for (int di = 0; di < 2; di++) {
+                        size_t dnl = strlen(k_deref[di]);
+                        memcpy(dm, sd->name, ctl);
+                        dm[ctl] = '_';
+                        dm[ctl + 1] = '_';
+                        memcpy(dm + ctl + 2, k_deref[di], dnl);
+                        int dcid = -1;
+                        for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
+                            if (l->mod->fns[fi].name_len == ctl + 2 + dnl &&
+                                !memcmp(l->mod->fns[fi].name, dm, ctl + 2 + dnl)) {
+                                dcid = (int)fi;
+                                break;
+                            }
+                        }
+                        if (dcid >= 0) {
+                            const RsFn *dfn = &l->mod->fns[dcid];
+                            Type dret = type(dfn->ret_type, dfn->ret_struct_id);
+                            if (dret.kind == RS_TY_SLICE) {
+                                Wire dst = frame(l, dret);
+                                Wire args[2] = { dst, offset(addr, off) };
+                                call_resolved(l, dcid, scalar(RS_TY_VOID), args, 2);
+                                Value sl = fetch(l, dret, dst, 0);
+                                addr = sl.w;
+                                off = 0;
+                                t = dret;
+                                break;
+                            }
+                        }
+                    }
+                }
+                t = element(l, t);
+                addr = indexed(l, offset(addr, off), t,
+                               expression(l, s->u.assign_s.index).w);
+                off = 0;
+            }
         }
     }
     Value v;
@@ -579,6 +819,136 @@ static bool flatten_int_items(const RsExpr *e, unsigned bytes, bool big_endian,
                                buf, index, limit))
             return false;
     return true;
+}
+
+static bool const_scalar_value(Lower *l, Type t, const RsExpr *e, uint64_t *out) {
+    if (!e) return false;
+    if (e->kind == RS_EXPR_INT) { *out = e->u.int_lit.val; return true; }
+    if (e->kind == RS_EXPR_BOOL) { *out = e->u.bool_val ? 1 : 0; return true; }
+    if (e->kind == RS_EXPR_UNARY && e->u.unary.op == RS_UN_NEG) {
+        uint64_t v = 0;
+        if (!const_scalar_value(l, t, e->u.unary.operand, &v)) return false;
+        *out = (uint64_t)(-(int64_t)v);
+        return true;
+    }
+    if (e->kind == RS_EXPR_PATH && t.kind == RS_TY_ENUM &&
+        t.id >= 0 && (size_t)t.id < l->mod->enum_count) {
+        const RsEnumDef *ed = &l->mod->enums[t.id];
+        int vid = rs_find_enum_variant(ed, e->u.path.member, e->u.path.member_len);
+        if (vid >= 0) { *out = (uint64_t)(int64_t)vid; return true; }
+    }
+    if (e->kind == RS_EXPR_VAR && e->constant) {
+        unsigned ci = e->constant - 1;
+        if (ci < l->mod->const_count && !l->evaluating[ci]) {
+            l->evaluating[ci] = true;
+            bool ok = const_scalar_value(l, t, l->mod->consts[ci].value, out);
+            l->evaluating[ci] = false;
+            if (ok) return true;
+        }
+    }
+    return false;
+}
+
+static bool const_encode(Lower *l, Type t, const RsExpr *e, char *buf) {
+    if (!e) return false;
+    if (t.kind == RS_TY_ARRAY) {
+        Type el = element(l, t);
+        unsigned size = layout(l, el).size;
+        if (e->kind == RS_EXPR_ARRAY_REPEAT) {
+            for (size_t i = 0; i < t.len; i++)
+                if (!const_encode(l, el, e->u.array_repeat.val, buf + i * size))
+                    return false;
+            return true;
+        }
+        if (e->kind != RS_EXPR_ARRAY_LIT) return false;
+        if (e->u.array_lit.elems.count != t.len) return false;
+        for (size_t i = 0; i < t.len; i++)
+            if (!const_encode(l, el, e->u.array_lit.elems.items[i], buf + i * size))
+                return false;
+        return true;
+    }
+    if (t.kind == RS_TY_TUPLE && t.id >= 0 &&
+        (size_t)t.id < l->mod->tuple_count) {
+        if (e->kind != RS_EXPR_TUPLE_LIT) return false;
+        const RsTupleDef *td = &l->mod->tuples[t.id];
+        if (e->u.tuple_lit.elems.count != td->count) return false;
+        Layout r = layout(l, t);
+        for (size_t i = 0; i < td->count; i++)
+            if (!const_encode(l, tuple_elem_type(td, i),
+                              e->u.tuple_lit.elems.items[i], buf + r.offsets[i]))
+                return false;
+        return true;
+    }
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count) {
+        if (e->kind != RS_EXPR_STRUCT_LIT) return false;
+        const RsStructDef *sd = &l->mod->structs[t.id];
+        Layout r = layout(l, t);
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++) {
+            const RsFieldInit *fi = &e->u.struct_lit.fields[i];
+            unsigned idx = fi->index;
+            if (idx >= sd->field_count) return false;
+            if (!const_encode(l, field_type(&sd->fields[idx]), fi->value,
+                              buf + r.offsets[idx]))
+                return false;
+        }
+        return true;
+    }
+    if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+        (size_t)t.id < l->mod->enum_count &&
+        l->mod->enums[t.id].has_any_payload)
+        return false;
+    uint64_t x = 0;
+    if (!const_scalar_value(l, t, e, &x)) return false;
+    unsigned bytes = layout(l, t).size;
+    bool big = cf_target_big_endian();
+    for (unsigned j = 0; j < bytes; j++) {
+        unsigned k = big ? bytes - j - 1 : j;
+        buf[j] = (char)(x >> (8 * k));
+    }
+    return true;
+}
+
+/* Constant arrays/slices of scalars or nested tuples/arrays can live directly
+ * in the literal pool instead of emitting per-element netlist nodes. */
+static Wire constant_literal(Lower *l, Type t, const RsExpr *e, size_t *out_count) {
+    if ((g_cf.cli_flags & CLI_VERILOG) || !e) return WIRE_NONE;
+    const RsExpr *arr = e;
+    if (t.kind == RS_TY_SLICE) {
+        if (arr->kind == RS_EXPR_BORROW) arr = arr->u.borrow.expr;
+    } else if (t.kind != RS_TY_ARRAY) {
+        return WIRE_NONE;
+    }
+    if (!arr) return WIRE_NONE;
+    Type at = t;
+    if (t.kind == RS_TY_SLICE) {
+        if (t.id < 0 || (size_t)t.id >= l->mod->slice_count) return WIRE_NONE;
+        const RsSliceDef *sd = &l->mod->slices[t.id];
+        size_t count = 0;
+        if (arr->kind == RS_EXPR_ARRAY_LIT) count = arr->u.array_lit.elems.count;
+        else if (arr->kind == RS_EXPR_ARRAY_REPEAT) count = arr->u.array_repeat.count;
+        else return WIRE_NONE;
+        at = (Type){RS_TY_ARRAY, -1, sd->elem_type, sd->elem_struct_id, count};
+    }
+    if (at.len == 0) {
+        if (out_count) *out_count = 0;
+        return node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                    cf_reserve_literal(0));
+    }
+    Type el = element(l, at);
+    Layout er = layout(l, el);
+    if (!er.size) return WIRE_NONE;
+    if (at.len > (size_t)INT32_MAX / er.size) return WIRE_NONE;
+    size_t bytes = er.size * at.len;
+    unsigned align = er.align ? er.align : 1;
+    unsigned pad = (0u - g_cf.str_used) & (align - 1);
+    uint32_t start = cf_reserve_literal(pad + bytes);
+    char *buf = g_cf.str_pool + start;
+    memset(buf, 0, pad + bytes);
+    if (!const_encode(l, at, arr, buf + pad)) return WIRE_NONE;
+    if (out_count) *out_count = at.len;
+    return node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                start + pad);
 }
 
 /* Immutable integer tables can be addressed directly in the literal pool.
@@ -629,6 +999,17 @@ static void let_statement(Lower *l, const RsStmt *s) {
             b = temporary(l, t);
             set(l, b, init);
         } else b = direct(init);
+    }
+    if (e) {
+        int fid = -1;
+        if (e->kind == RS_EXPR_VAR) {
+            int li = find_local_binding(l, e->u.var.name, e->u.var.len);
+            if (li >= 0 && l->locals[li].fn_id > 0)
+                fid = l->locals[li].fn_id - 1;
+            else
+                fid = find_fn_idx(l->mod, e);
+        }
+        if (fid >= 0) b.fn_id = fid + 1;
     }
     bind(l, b, true, e != NULL, s->u.let_s.name, s->u.let_s.name_len);
 }
@@ -710,12 +1091,30 @@ static void statement(Lower *l, const RsStmt *s) {
         Loop *to = l->loop;
         while (to && s->label && (to->stmt->label_len != s->label_len ||
                memcmp(to->stmt->label, s->label, s->label_len))) to = to->parent;
-        if (!to) cf_micro_diag_error_at(s->span.line, s->span.col, "no matching loop");
+        if (!to)
+            cf_micro_diag_error_at(s->span.line, s->span.col,
+                                   "no matching loop for %s%s%.*s (fn=%s)",
+                                   s->kind == RS_STMT_BREAK ? "break" : "continue",
+                                   s->label ? " '" : "",
+                                   (int)(s->label ? s->label_len : 0),
+                                   s->label ? s->label : "",
+                                   s_cur_fn ? s_cur_fn : "-");
         cleanup(l, to->base);
         jump(s->kind == RS_STMT_BREAK ? to->end : to->next);
         break;
     }
     }
+}
+
+static Value zero_value(Lower *l, Type t) {
+    if (t.kind == RS_TY_VOID) return unit();
+    if (record(l, t)) {
+        Wire dest = frame(l, t);
+        copy_bytes(dest, WIRE_NONE, layout(l, t).size);
+        return value(t, dest);
+    }
+    if (pair(t)) return (Value){t, num(0), num(0)};
+    return value(t, num(0));
 }
 
 static Value block(Lower *l, const RsBlock *b, Type expected) {
@@ -729,15 +1128,16 @@ static Value block(Lower *l, const RsBlock *b, Type expected) {
             cf_micro_diag_error_at(l->span.line, l->span.col, "expected a value from block");
         cleanup(l, base);
     } else if (expected.kind != RS_TY_VOID) {
-        result = default_value(l, expected);
+        result = zero_value(l, expected);
     }
     l->count = base;
     return result;
 }
 
-static void lower_function(Lower *l, unsigned id) {
-    const RsFn *fn = &l->mod->fns[id];
-    IPCore *c = &g_cf.cores[id];
+static void lower_function(Lower *l, unsigned fn_idx) {
+    const RsFn *fn = &l->mod->fns[fn_idx];
+    s_cur_fn = fn->name;
+    IPCore *c = &g_cf.cores[l->fn_core[fn_idx]];
     l->fn = fn;
     l->core = c;
     l->span = fn->span;
@@ -779,45 +1179,52 @@ static void lower_function(Lower *l, unsigned id) {
 }
 
 void rs_lower_module(RsModule *mod, const char *path) {
-    if (mod->fn_count > MAX_CORES) cf_die(0, "rust: too many functions");
+    size_t lowered_count = 0;
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (!rs_module_crate_active(fn->module_id)) continue;
+        if (fn->is_test && !mod->test_mode) continue;
+        lowered_count++;
+    }
+    if (lowered_count > MAX_CORES) cf_die(0, "rust: too many functions");
     Lower l = {.mod = mod};
     l.records = rs_alloc(&mod->arena, mod->struct_count * sizeof(Layout));
     l.tuples = rs_alloc(&mod->arena, mod->tuple_count * sizeof(Layout));
     l.enums = rs_alloc(&mod->arena, mod->enum_count * sizeof(Layout));
     l.drops = rs_alloc(&mod->arena, mod->struct_count * sizeof(int));
+    l.fn_core = rs_alloc(&mod->arena, mod->fn_count * sizeof(int));
+    l.fn_ext = rs_alloc(&mod->arena, mod->fn_count * sizeof(int));
     l.evaluating = rs_alloc(&mod->arena, mod->const_count * sizeof(bool));
     for (size_t i = 0; i < mod->struct_count; i++) l.drops[i] = -1;
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        l.fn_core[i] = -1;
+        l.fn_ext[i] = -1;
+    }
     if (CF_DEBUG) {
         CF_DEBUG->generated = false;
         cf_debug_location(path, 1);
     }
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
-        if (fn->is_test && !mod->test_mode) {
-            /* Keep core ids aligned with function indices even when test
-             * functions are excluded from normal builds. */
-            unsigned id = g_cf.core_count++;
-            if (id >= MAX_CORES) cf_die(0, "rust: too many functions");
-            IPCore *c = &g_cf.cores[id];
-            cf_reset_core(c);
-            size_t nl = fn->name_len < sizeof(c->name) - 1
-                            ? fn->name_len : sizeof(c->name) - 1;
-            memcpy(c->name, fn->name, nl);
-            c->name[nl] = '\0';
-            c->is_defined = false;
-            c->ret_type = abi_type(scalar(RS_TY_I32));
-            c->start_node = g_cf.node_count;
-            c->end_node = g_cf.node_count;
-            continue;
-        }
-        declare_function(&l, fn, path);
         if (fn->name_len > 6 && !memcmp(fn->name + fn->name_len - 6, "__drop", 6) &&
-            fn->param_count == 1 && fn->params[0].is_ref && fn->params[0].type == RS_TY_STRUCT)
-            l.drops[fn->params[0].struct_id] = i;
+            fn->param_count == 1 && fn->params[0].is_ref &&
+            fn->params[0].type == RS_TY_STRUCT &&
+            fn->params[0].struct_id >= 0 &&
+            (size_t)fn->params[0].struct_id < mod->struct_count &&
+            l.drops[fn->params[0].struct_id] < 0)
+            l.drops[fn->params[0].struct_id] = (int)i;
     }
     for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (!rs_module_crate_active(fn->module_id)) continue;
+        if (fn->is_test && !mod->test_mode) continue;
+        unsigned id = declare_function(&l, fn, path);
+        l.fn_core[i] = (int)id;
+    }
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
         if (mod->fns[i].is_test && !mod->test_mode) continue;
-        lower_function(&l, i);
+        lower_function(&l, (unsigned)i);
     }
     if (mod->test_mode) {
         unsigned id = g_cf.core_count++;
@@ -899,7 +1306,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
             Wire eq = call(&l, true, strcmp_id, scalar(RS_TY_I32), dargs, 2);
             unsigned next_lbl = label();
             branch(OP_BRNZ, eq, next_lbl);
-            call(&l, false, (int)i, scalar(RS_TY_VOID), NULL, 0);
+            call(&l, false, l.fn_core[i], scalar(RS_TY_VOID), NULL, 0);
             return_value(&l, value(scalar(RS_TY_I32), num(0)));
             mark(next_lbl);
         }

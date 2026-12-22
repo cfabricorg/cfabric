@@ -94,7 +94,7 @@ int rs_find_trait(const RsModule *mod, const char *name, size_t len) {
 }
 
 int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut) {
-    if (elem_type < RS_TY_STRUCT) elem_struct_id = -1;
+    if (elem_type < RS_TY_STRUCT && elem_struct_id >= 0) elem_struct_id = -1;
     for (size_t i = 0; i < mod->slice_count; i++) {
         if (mod->slices[i].elem_type == elem_type &&
             mod->slices[i].elem_struct_id == elem_struct_id && mod->slices[i].is_mut == is_mut) {
@@ -113,6 +113,7 @@ int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, boo
 
 int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut) {
     for (size_t i = 0; i < mod->ptr_count; i++) {
+        if (mod->ptrs[i].is_fn) continue;
         if (mod->ptrs[i].elem_type == elem_type &&
             mod->ptrs[i].elem_struct_id == elem_struct_id &&
             mod->ptrs[i].is_mut == is_mut) {
@@ -125,16 +126,92 @@ int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool 
         mod->ptr_cap = ncap;
     }
     int id = (int)mod->ptr_count;
-    mod->ptrs[mod->ptr_count++] = (RsPtrDef){ elem_type, elem_struct_id, is_mut };
+    memset(&mod->ptrs[mod->ptr_count], 0, sizeof(RsPtrDef));
+    mod->ptrs[mod->ptr_count].elem_type = elem_type;
+    mod->ptrs[mod->ptr_count].elem_struct_id = elem_struct_id;
+    mod->ptrs[mod->ptr_count].is_mut = is_mut;
+    mod->ptr_count++;
     return id;
 }
 
-int rs_intern_dyn(RsModule *mod, const char *trait_name, size_t trait_len, bool is_mut) {
+int rs_intern_fn_ptr(RsModule *mod, const RsTypeKind *arg_types, const int *arg_sids,
+                     size_t arg_count, RsTypeKind ret_type, int ret_sid) {
+    if (arg_count > 8) arg_count = 8;
+    for (size_t i = 0; i < mod->ptr_count; i++) {
+        RsPtrDef *pd = &mod->ptrs[i];
+        if (!pd->is_fn || pd->fn_arg_count != arg_count ||
+            pd->fn_ret_type != ret_type || pd->fn_ret_sid != ret_sid)
+            continue;
+        bool same = true;
+        for (size_t k = 0; k < arg_count; k++) {
+            if (pd->fn_arg_types[k] != arg_types[k] ||
+                pd->fn_arg_sids[k] != arg_sids[k]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return (int)i;
+    }
+    if (mod->ptr_count == mod->ptr_cap) {
+        size_t ncap = mod->ptr_cap ? mod->ptr_cap * 2 : 8;
+        mod->ptrs = (RsPtrDef *)realloc(mod->ptrs, ncap * sizeof(RsPtrDef));
+        mod->ptr_cap = ncap;
+    }
+    int id = (int)mod->ptr_count;
+    RsPtrDef *pd = &mod->ptrs[mod->ptr_count++];
+    memset(pd, 0, sizeof(*pd));
+    pd->elem_type = RS_TY_VOID;
+    pd->elem_struct_id = -1;
+    pd->is_fn = true;
+    pd->fn_arg_count = arg_count;
+    for (size_t k = 0; k < arg_count; k++) {
+        pd->fn_arg_types[k] = arg_types[k];
+        pd->fn_arg_sids[k] = arg_sids[k];
+    }
+    pd->fn_ret_type = ret_type;
+    pd->fn_ret_sid = ret_sid;
+    return id;
+}
+
+int rs_intern_dyn_assoc(RsModule *mod, const char *trait_name, size_t trait_len,
+                        bool is_mut, bool is_fn, const RsTypeKind *fn_arg_types,
+                        const int *fn_arg_sids, size_t fn_arg_count,
+                        RsTypeKind fn_ret_type, int fn_ret_sid,
+                        const char **assoc_names, const size_t *assoc_lens,
+                        const RsTypeKind *assoc_types, const int *assoc_sids,
+                        const RsTypeKind *assoc_elem_types,
+                        const int *assoc_elem_sids,
+                        const size_t *assoc_array_lens,
+                        const size_t *assoc_array_inner_lens,
+                        size_t assoc_count) {
+    if (fn_arg_count > 8) fn_arg_count = 8;
+    if (assoc_count > 4) assoc_count = 4;
     for (size_t i = 0; i < mod->dyn_count; i++) {
-        if (mod->dyns[i].trait_len == trait_len &&
-            memcmp(mod->dyns[i].trait_name, trait_name, trait_len) == 0 &&
-            mod->dyns[i].is_mut == is_mut) {
-            return (int)i;
+        const RsDynDef *d = &mod->dyns[i];
+        if (d->trait_len == trait_len &&
+            memcmp(d->trait_name, trait_name, trait_len) == 0 &&
+            d->is_mut == is_mut && d->is_fn == is_fn) {
+            bool same = d->fn_arg_count == fn_arg_count &&
+                        d->fn_ret_type == fn_ret_type &&
+                        d->fn_ret_sid == fn_ret_sid &&
+                        d->assoc_count == assoc_count;
+            for (size_t k = 0; same && k < fn_arg_count; k++) {
+                if (d->fn_arg_types[k] != fn_arg_types[k] ||
+                    d->fn_arg_sids[k] != fn_arg_sids[k])
+                    same = false;
+            }
+            for (size_t k = 0; same && k < assoc_count; k++) {
+                if (d->assoc_lens[k] != assoc_lens[k] ||
+                    memcmp(d->assoc_names[k], assoc_names[k], assoc_lens[k]) != 0 ||
+                    d->assoc_types[k] != assoc_types[k] ||
+                    d->assoc_sids[k] != assoc_sids[k] ||
+                    d->assoc_elem_types[k] != assoc_elem_types[k] ||
+                    d->assoc_elem_sids[k] != assoc_elem_sids[k] ||
+                    d->assoc_array_lens[k] != assoc_array_lens[k] ||
+                    d->assoc_array_inner_lens[k] != assoc_array_inner_lens[k])
+                    same = false;
+            }
+            if (same) return (int)i;
         }
     }
     if (mod->dyn_count == mod->dyn_cap) {
@@ -143,18 +220,108 @@ int rs_intern_dyn(RsModule *mod, const char *trait_name, size_t trait_len, bool 
         mod->dyn_cap = ncap;
     }
     int id = (int)mod->dyn_count;
-    mod->dyns[mod->dyn_count++] = (RsDynDef){ trait_name, trait_len, is_mut };
+    RsDynDef dd;
+    memset(&dd, 0, sizeof(dd));
+    dd.trait_name = trait_name;
+    dd.trait_len = trait_len;
+    dd.is_mut = is_mut;
+    dd.is_fn = is_fn;
+    dd.fn_arg_count = fn_arg_count;
+    for (size_t k = 0; k < fn_arg_count; k++) {
+        dd.fn_arg_types[k] = fn_arg_types ? fn_arg_types[k] : RS_TY_INFER;
+        dd.fn_arg_sids[k] = fn_arg_sids ? fn_arg_sids[k] : -1;
+    }
+    dd.fn_ret_type = fn_ret_type;
+    dd.fn_ret_sid = fn_ret_sid;
+    dd.assoc_count = assoc_count;
+    for (size_t k = 0; k < assoc_count; k++) {
+        dd.assoc_names[k] = assoc_names[k];
+        dd.assoc_lens[k] = assoc_lens[k];
+        dd.assoc_types[k] = assoc_types[k];
+        dd.assoc_sids[k] = assoc_sids[k];
+        dd.assoc_elem_types[k] = assoc_elem_types[k];
+        dd.assoc_elem_sids[k] = assoc_elem_sids[k];
+        dd.assoc_array_lens[k] = assoc_array_lens[k];
+        dd.assoc_array_inner_lens[k] = assoc_array_inner_lens[k];
+    }
+    mod->dyns[mod->dyn_count++] = dd;
     return id;
 }
 
-int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_ids, size_t count) {
+int rs_intern_dyn_ex(RsModule *mod, const char *trait_name, size_t trait_len,
+                     bool is_mut, bool is_fn, const RsTypeKind *fn_arg_types,
+                     const int *fn_arg_sids, size_t fn_arg_count,
+                     RsTypeKind fn_ret_type, int fn_ret_sid) {
+    return rs_intern_dyn_assoc(mod, trait_name, trait_len, is_mut, is_fn,
+                               fn_arg_types, fn_arg_sids, fn_arg_count,
+                               fn_ret_type, fn_ret_sid,
+                               NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0);
+}
+
+int rs_intern_dyn(RsModule *mod, const char *trait_name, size_t trait_len, bool is_mut) {
+    return rs_intern_dyn_ex(mod, trait_name, trait_len, is_mut, false,
+                            NULL, NULL, 0, RS_TY_VOID, -1);
+}
+int rs_intern_tuple_ex(RsModule *mod, const RsTypeKind *types, const int *struct_ids,
+                       const RsTypeKind *elem_types, const int *elem_sids,
+                       const size_t *array_lens, const size_t *array_inner_lens,
+                       size_t count) {
     if (count > RS_MAX_TUPLE) count = RS_MAX_TUPLE;
+    RsTypeKind ntypes[RS_MAX_TUPLE];
+    int nsids[RS_MAX_TUPLE];
+    RsTypeKind netypes[RS_MAX_TUPLE];
+    int nesids[RS_MAX_TUPLE];
+    size_t nlens[RS_MAX_TUPLE];
+    size_t ninners[RS_MAX_TUPLE];
+    for (size_t j = 0; j < count; j++) {
+        ntypes[j] = types[j];
+        nsids[j] = struct_ids[j];
+        /* Scalars carry no identity; canonicalize stray ids so equal tuple
+         * types intern to one definition. */
+        if (ntypes[j] != RS_TY_INFER && ntypes[j] != RS_TY_UNKNOWN &&
+            ntypes[j] != RS_TY_STRUCT && ntypes[j] != RS_TY_ENUM &&
+            ntypes[j] != RS_TY_ARRAY && ntypes[j] != RS_TY_TUPLE &&
+            ntypes[j] != RS_TY_SLICE && ntypes[j] != RS_TY_PTR &&
+            ntypes[j] != RS_TY_DYN)
+            nsids[j] = -1;
+        netypes[j] = elem_types ? elem_types[j] : RS_TY_INFER;
+        nesids[j] = elem_sids ? elem_sids[j] : -1;
+        nlens[j] = array_lens ? array_lens[j] : 0;
+        ninners[j] = array_inner_lens ? array_inner_lens[j] : 0;
+        if (types[j] == RS_TY_ARRAY) {
+            /* keep explicit array element metadata */
+        } else if (types[j] == RS_TY_SLICE && struct_ids[j] >= 0 &&
+                   (size_t)struct_ids[j] < mod->slice_count) {
+            const RsSliceDef *sl = &mod->slices[struct_ids[j]];
+            netypes[j] = sl->elem_type;
+            nesids[j] = sl->elem_struct_id;
+            nlens[j] = 0;
+            ninners[j] = 0;
+        } else if (types[j] == RS_TY_PTR && struct_ids[j] >= 0 &&
+                   (size_t)struct_ids[j] < mod->ptr_count &&
+                   !mod->ptrs[struct_ids[j]].is_fn) {
+            const RsPtrDef *pd = &mod->ptrs[struct_ids[j]];
+            netypes[j] = pd->elem_type;
+            nesids[j] = pd->elem_struct_id;
+            nlens[j] = 0;
+            ninners[j] = 0;
+        } else {
+            netypes[j] = RS_TY_INFER;
+            nesids[j] = -1;
+            nlens[j] = 0;
+            ninners[j] = 0;
+        }
+    }
     for (size_t i = 0; i < mod->tuple_count; i++) {
         const RsTupleDef *td = &mod->tuples[i];
         if (td->count != count) continue;
         bool same = true;
         for (size_t j = 0; j < count; j++) {
-            if (td->types[j] != types[j] || td->struct_ids[j] != struct_ids[j]) {
+            if (td->types[j] != ntypes[j] || td->struct_ids[j] != nsids[j] ||
+                td->elem_types[j] != netypes[j] ||
+                td->elem_struct_ids[j] != nesids[j] ||
+                td->array_lens[j] != nlens[j] ||
+                td->array_inner_lens[j] != ninners[j]) {
                 same = false;
                 break;
             }
@@ -170,12 +337,20 @@ int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_id
     memset(&td, 0, sizeof(td));
     td.count = count;
     for (size_t j = 0; j < count; j++) {
-        td.types[j] = types[j];
-        td.struct_ids[j] = struct_ids[j];
+        td.types[j] = ntypes[j];
+        td.struct_ids[j] = nsids[j];
+        td.elem_types[j] = netypes[j];
+        td.elem_struct_ids[j] = nesids[j];
+        td.array_lens[j] = nlens[j];
+        td.array_inner_lens[j] = ninners[j];
     }
     int id = (int)mod->tuple_count;
     mod->tuples[mod->tuple_count++] = td;
     return id;
+}
+
+int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_ids, size_t count) {
+    return rs_intern_tuple_ex(mod, types, struct_ids, NULL, NULL, NULL, NULL, count);
 }
 
 int rs_find_const(const RsModule *mod, const char *name, size_t len) {
@@ -416,6 +591,20 @@ static void dump_expr(const RsExpr *e, FILE *out, int depth) {
         fputc('[', out);
         dump_expr(e->u.array_repeat.val, out, depth);
         fprintf(out, "; %zu]", e->u.array_repeat.count);
+        break;
+    case RS_EXPR_VEC_LIT:
+        fputs("vec![", out);
+        if (e->u.vec_lit.is_repeat) {
+            dump_expr(e->u.vec_lit.repeat_val, out, depth);
+            fputs("; ", out);
+            dump_expr(e->u.vec_lit.repeat_count, out, depth);
+        } else {
+            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++) {
+                if (i) fputs(", ", out);
+                dump_expr(e->u.vec_lit.elems.items[i], out, depth);
+            }
+        }
+        fputc(']', out);
         break;
     case RS_EXPR_INDEX:
         dump_expr(e->u.index.base, out, depth);

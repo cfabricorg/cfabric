@@ -125,6 +125,15 @@ static int rs_cfg_builtin_match(const char *key, size_t klen,
         return rs_cfg_value_eq(value, vlen, vendor);
     if (klen == 13 && memcmp(key, "target_endian", 13) == 0)
         return rs_cfg_value_eq(value, vlen, endian);
+    if (klen == 14 && memcmp(key, "target_feature", 14) == 0) {
+        if (strcmp(arch, "aarch64") == 0)
+            return rs_cfg_value_eq(value, vlen, "neon") ||
+                   rs_cfg_value_eq(value, vlen, "fp") ||
+                   rs_cfg_value_eq(value, vlen, "asimd");
+        if (strcmp(arch, "x86_64") == 0)
+            return rs_cfg_value_eq(value, vlen, "sse2");
+        return 0;
+    }
     if (klen == 20 && memcmp(key, "target_pointer_width", 20) == 0)
         return (ptr_width == 64 && rs_cfg_value_eq(value, vlen, "64")) ||
                (ptr_width == 32 && rs_cfg_value_eq(value, vlen, "32"));

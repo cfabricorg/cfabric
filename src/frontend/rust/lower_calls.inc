@@ -3,7 +3,8 @@
  * for multiword results, including recursive calls. */
 static bool indirect_result(Lower *l, Type t) { return pair(t) || record(l, t); }
 
-static void declare_function(Lower *l, const RsFn *fn, const char *path) {
+static unsigned declare_function(Lower *l, const RsFn *fn, const char *path) {
+    s_cur_fn = fn->name;
     unsigned id = g_cf.core_count++;
     IPCore *c = &g_cf.cores[id];
     cf_reset_core(c);
@@ -56,6 +57,7 @@ static void declare_function(Lower *l, const RsFn *fn, const char *path) {
             c->hls_param_unsigned[i] = uns(params[i]);
         }
     }
+    return id;
 }
 
 static int runtime_strcmp(void) {
@@ -108,6 +110,59 @@ static Wire call(Lower *l, bool external, int id, Type ret, Wire *args, unsigned
 }
 
 static Value typed_expr(Lower *l, const RsExpr *e, Type t);
+static Value default_value(Lower *l, Type t);
+
+/* Register (once) an external declaration for a function owned by a trusted
+ * or non-selected crate. The signature mirrors declare_function's ABI. */
+static int extern_fn_id(Lower *l, const RsFn *fn) {
+    int fid = (int)(fn - l->mod->fns);
+    if (fid >= 0 && (size_t)fid < l->mod->fn_count && l->fn_ext[fid] >= 0)
+        return l->fn_ext[fid];
+    if (g_cf.extern_count == MAX_EXTERNS)
+        cf_die(0, "rust: too many external symbols");
+    int id = (int)g_cf.extern_count++;
+    ExternFn *e = &g_cf.externs[id];
+    memset(e, 0, sizeof(*e));
+    if (fn->name_len >= sizeof(e->name))
+        cf_micro_diag_error_at(fn->span.line, fn->span.col,
+                               "function name too long");
+    memcpy(e->name, fn->name, fn->name_len);
+    e->name[fn->name_len] = '\0';
+    Type ret = type(fn->ret_type, fn->ret_struct_id);
+    bool hidden = indirect_result(l, ret);
+    if (hidden) ret = scalar(RS_TY_VOID);
+    e->ret_type = abi_type(ret);
+    Type params[1 + 2 * 64];
+    unsigned n = 0;
+    if (hidden) params[n++] = scalar(RS_TY_PTR);
+    for (size_t i = 0; i < fn->param_count; i++) {
+        const RsParam *p = &fn->params[i];
+        Type t = param_type(p);
+        if (record(l, t) || p->is_ref) t = scalar(RS_TY_PTR);
+        params[n++] = part(t, 0);
+        if (pair(t)) params[n++] = part(t, 1);
+    }
+    if (n > MAX_CALL_ARGS)
+        cf_micro_diag_error_at(fn->span.line, fn->span.col,
+                               "too many ABI arguments");
+    e->num_params = (uint8_t)n;
+    e->param_offset = cf_reserve_param_types(n);
+    e->is_variadic = false;
+    for (unsigned i = 0; i < n; i++)
+        g_cf.param_types[e->param_offset + i] = abi_type(params[i]);
+    if (fid >= 0 && (size_t)fid < l->mod->fn_count)
+        l->fn_ext[fid] = id;
+    return id;
+}
+
+static Wire call_resolved(Lower *l, int fid, Type ret, Wire *args, unsigned n) {
+    if (fid < 0 || (size_t)fid >= l->mod->fn_count)
+        cf_die(0, "rust: invalid function target");
+    if (l->fn_core[fid] >= 0)
+        return call(l, false, l->fn_core[fid], ret, args, n);
+    int eid = extern_fn_id(l, &l->mod->fns[fid]);
+    return call(l, true, eid, ret, args, n);
+}
 
 static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprList *args) {
     Type ret = type(fn->ret_type, fn->ret_struct_id);
@@ -135,7 +190,8 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             if (pair(t)) argv[n++] = v.hi;
         }
     }
-    Wire w = call(l, false, fn - l->mod->fns, dest == WIRE_NONE ? ret : scalar(RS_TY_VOID), argv, n);
+    Wire w = call_resolved(l, (int)(fn - l->mod->fns),
+                           dest == WIRE_NONE ? ret : scalar(RS_TY_VOID), argv, n);
     if (dest != WIRE_NONE) return fetch(l, ret, dest, 0);
     if (ret.kind == RS_TY_VOID) return unit();
     return value(ret, fp(ret) ? w : narrow(ret, w));
@@ -159,6 +215,31 @@ static int runtime_alloc_fn(const char *name, unsigned nparams, bool returns_ptr
 }
 
 static Value fixed_point(Lower *l, const RsExpr *e) {
+    if ((named(e->u.call.name, e->u.call.name_len, "null") ||
+         named(e->u.call.name, e->u.call.name_len, "null_mut") ||
+         named(e->u.call.name, e->u.call.name_len, "dangling")) &&
+        e->u.call.args.count <= 1) {
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            (void)expression(l, e->u.call.args.items[i]);
+        return value(scalar(RS_TY_PTR), num(0));
+    }
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_std_env_var")) {
+        Type t = expr_type(e);
+        if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+            (size_t)t.id < l->mod->enum_count) {
+            const RsEnumDef *ed = &l->mod->enums[t.id];
+            int err_v = rs_find_enum_variant(ed, "Err", 3);
+            if (err_v >= 0) {
+                Wire dest = frame(l, t);
+                store(scalar(RS_TY_I32), dest, 0, num(err_v));
+                if (ed->variants[err_v].has_payload)
+                    put(l, dest, layout(l, t).offsets[0],
+                        default_value(l, variant_type(&ed->variants[err_v])));
+                return value(t, dest);
+            }
+        }
+        return default_value(l, t);
+    }
     if (named(e->u.call.name, e->u.call.name_len, "__cf_alloc_bytes")) {
         if (g_cf.cli_flags & CLI_VERILOG)
             cf_micro_diag_error_at(e->span.line, e->span.col, "alloc is not supported with --verilog");
@@ -276,6 +357,11 @@ static Value print_expr(Lower *l, const RsExpr *e) {
     for (size_t i = 0; i < n; i++) {
         if (s[i] == '{' && i + 1 < n && s[i + 1] == '}' && index < args->count) {
             Type t = expr_type(args->items[index++]);
+            if (t.kind == RS_TY_PTR && t.id >= 0 &&
+                (size_t)t.id < l->mod->ptr_count) {
+                RsTypeKind et = l->mod->ptrs[t.id].elem_type;
+                if (et >= RS_TY_BOOL && et <= RS_TY_USIZE) t = scalar(et);
+            }
             const char *spec = fp(t) ? "%g" : uns(t) ? "%llu" : "%lld";
             memcpy(fmt + len, spec, strlen(spec));
             len += strlen(spec);
@@ -291,6 +377,15 @@ static Value print_expr(Lower *l, const RsExpr *e) {
     argv[0] = literal(fmt, len);
     for (size_t i = 0; i < args->count; i++) {
         Value v = expression(l, args->items[i]);
+        Type at = expr_type(args->items[i]);
+        /* Display for references prints the referenced value. */
+        if (at.kind == RS_TY_PTR && at.id >= 0 &&
+            (size_t)at.id < l->mod->ptr_count &&
+            v.type.kind == RS_TY_PTR && v.type.id == at.id) {
+            RsTypeKind et = l->mod->ptrs[at.id].elem_type;
+            if (et >= RS_TY_BOOL && et <= RS_TY_USIZE)
+                v = fetch(l, scalar(et), v.w, 0);
+        }
         Type t = scalar(fp(v.type) ? RS_TY_F64 : uns(v.type) ? RS_TY_U64 : RS_TY_I64);
         argv[i + 1] = convert(l, t, v).w;
     }
@@ -327,7 +422,7 @@ static void drop_one(Lower *l, Binding b) {
     if (b.drop < 0) return;
     unsigned done = label();
     branch(OP_BRZ, read_slot(scalar(RS_TY_BOOL), b.live), done);
-    call(l, false, b.drop, scalar(RS_TY_VOID), &b.value.w, 1);
+    call_resolved(l, b.drop, scalar(RS_TY_VOID), &b.value.w, 1);
     mark(done);
 }
 static void cleanup(Lower *l, unsigned base) {

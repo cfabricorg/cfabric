@@ -191,8 +191,17 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
                                !memcmp(method.text, "assume_init", 11)))))) {
             return a;
         }
+        if (a && is_md && method.text_len == 4 &&
+            !memcmp(method.text, "take", 4)) {
+            RsExpr *d = rs_new_expr(arena, RS_EXPR_UNARY, core_tok.span);
+            d->u.unary.op = RS_UN_DEREF;
+            d->u.unary.operand = a;
+            d->struct_id = -1;
+            return d;
+        }
         RsExpr *blk = cp_unit(arena, core_tok.span);
-        blk->type = RS_TY_INFER;
+        blk->type = (is_md && method.text_len == 4 &&
+                     !memcmp(method.text, "drop", 4)) ? RS_TY_VOID : RS_TY_INFER;
         return blk;
     }
     bool bare_mod = (core_tok.text_len == 3 && !memcmp(core_tok.text, "mem", 3)) ||
@@ -245,12 +254,21 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
                                !memcmp(method.text, "write", 5)))))) {
             return a;
         }
+        if (a && is_md && method.text_len == 4 &&
+            !memcmp(method.text, "take", 4)) {
+            RsExpr *d = rs_new_expr(arena, RS_EXPR_UNARY, core_tok.span);
+            d->u.unary.op = RS_UN_DEREF;
+            d->u.unary.operand = a;
+            d->struct_id = -1;
+            return d;
+        }
         (void)b;
         if (!is_md && method.text_len == 5 &&
             !memcmp(method.text, "write", 5) && a && b)
             return cp_var_expr(arena, "", core_tok.span);
         RsExpr *blk = cp_unit(arena, core_tok.span);
-        blk->type = RS_TY_INFER;
+        blk->type = (is_md && method.text_len == 4 &&
+                     !memcmp(method.text, "drop", 4)) ? RS_TY_VOID : RS_TY_INFER;
         return blk;
     }
 
@@ -463,6 +481,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         cast->u.cast.expr = a;
         cast->u.cast.target = tf_type;
         cast->u.cast.target_struct_id = tf_sid;
+        cast->u.cast.transmute = true;
         cast->type = tf_type;
         cast->struct_id = tf_sid;
         return cast;
@@ -473,6 +492,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         cast->u.cast.expr = a;
         cast->u.cast.target = tf_type;
         cast->u.cast.target_struct_id = tf_sid;
+        cast->u.cast.transmute = true;
         cast->type = tf_type;
         cast->struct_id = tf_sid;
         return cast;
@@ -485,13 +505,17 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     }
     if (is_mem && fn_tok.text_len == 7 && !memcmp(fn_tok.text, "replace", 7) && a && b) {
         RsExpr *dst = cp_unwrap_borrow(a);
+        RsExpr *place = rs_new_expr(arena, RS_EXPR_UNARY, core_tok.span);
+        place->u.unary.op = RS_UN_DEREF;
+        place->u.unary.operand = dst;
+        place->struct_id = -1;
         const char *old_name = cp_temp_name(arena, "old");
         RsExpr *blk = cp_unit(arena, core_tok.span);
         blk->type = RS_TY_INFER;
         rs_block_push(arena, &blk->u.if_expr.then_blk,
-                      cp_let_stmt(arena, old_name, dst, core_tok.span));
+                      cp_let_stmt(arena, old_name, place, core_tok.span));
         rs_block_push(arena, &blk->u.if_expr.then_blk,
-                      cp_assign_from_expr(arena, dst, b, core_tok.span));
+                      cp_assign_from_expr(arena, place, b, core_tok.span));
         RsExpr *old_ref = cp_var_expr(arena, old_name, core_tok.span);
         blk->u.if_expr.then_blk.tail = old_ref;
         blk->u.if_expr.has_else = true;
@@ -579,6 +603,42 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
         call->u.call.name = "poll_fn";
         call->u.call.name_len = 7;
+        call->struct_id = -1;
+        rs_expr_list_push(arena, &call->u.call.args, a);
+        return call;
+    }
+    if (mod_tok.text_len == 4 && !memcmp(mod_tok.text, "iter", 4) &&
+        fn_tok.text_len == 7 && !memcmp(fn_tok.text, "from_fn", 7) && a) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "__cf_from_fn";
+        call->u.call.name_len = 12;
+        call->struct_id = -1;
+        rs_expr_list_push(arena, &call->u.call.args, a);
+        return call;
+    }
+    if (mod_tok.text_len == 4 && !memcmp(mod_tok.text, "iter", 4) &&
+        fn_tok.text_len == 6 && !memcmp(fn_tok.text, "repeat", 6) && a) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "__cf_repeat";
+        call->u.call.name_len = 11;
+        call->struct_id = -1;
+        rs_expr_list_push(arena, &call->u.call.args, a);
+        return call;
+    }
+    if (mod_tok.text_len == 5 && !memcmp(mod_tok.text, "ascii", 5) &&
+        fn_tok.text_len == 14 && !memcmp(fn_tok.text, "escape_default", 14) && a) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "once";
+        call->u.call.name_len = 4;
+        call->struct_id = -1;
+        rs_expr_list_push(arena, &call->u.call.args, a);
+        return call;
+    }
+    if (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "str", 3) &&
+        fn_tok.text_len == 9 && !memcmp(fn_tok.text, "from_utf8", 9) && a) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "__cf_str_from_utf8";
+        call->u.call.name_len = 18;
         call->struct_id = -1;
         rs_expr_list_push(arena, &call->u.call.args, a);
         return call;

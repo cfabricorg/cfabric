@@ -34,10 +34,30 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         "register synthetic core/std/futures prelude enums and wrapper structs",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
     },
+    [RS_SHIM_PARSER_STD_IO_RESULT] = {
+        RS_SHIM_PARSER_STD_IO_RESULT, "parser.std_io_result", RS_SHIM_CAT_STD_TYPE,
+        "model std::io::Result<T> with an opaque pointer-sized io::Error payload",
+        "test_microrust.py::test_std_io_result_type_lowering"
+    },
+    [RS_SHIM_PARSER_STD_FMT_RESULT] = {
+        RS_SHIM_PARSER_STD_FMT_RESULT, "parser.std_fmt_result", RS_SHIM_CAT_STD_TYPE,
+        "model fmt::Result as Result<(), opaque error pointer>",
+        "test_microrust.py::test_fmt_result_type_lowering"
+    },
     [RS_SHIM_PARSER_CORE_PRELUDE_PATHS] = {
         RS_SHIM_PARSER_CORE_PRELUDE_PATHS, "parser.core_prelude_paths", RS_SHIM_CAT_STD_TYPE,
         "resolve core/std/alloc paths without full module/trait metadata",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
+    },
+    [RS_SHIM_PARSER_CORE_ITERATOR_TYPES] = {
+        RS_SHIM_PARSER_CORE_ITERATOR_TYPES, "parser.core_iterator_types", RS_SHIM_CAT_STD_TYPE,
+        "model core/alloc iterator types with slice/enumerate runtime representations",
+        "test_microrust.py::test_core_iterator_types_lowering"
+    },
+    [RS_SHIM_PARSER_CORE_SIMD_TYPES] = {
+        RS_SHIM_PARSER_CORE_SIMD_TYPES, "parser.core_simd_types", RS_SHIM_CAT_STD_TYPE,
+        "model core::arch SIMD vector types as fixed byte arrays for layout",
+        "test_microrust.py::test_core_simd_types_lowering"
     },
     [RS_SHIM_PARSER_ASSOC_PATH_PLACEHOLDER] = {
         RS_SHIM_PARSER_ASSOC_PATH_PLACEHOLDER, "parser.assoc_path_placeholder", RS_SHIM_CAT_STD_TYPE,
@@ -109,6 +129,21 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         "model std::io stdout/stderr/stdin handles as opaque stream pointers",
         "test_microrust.py::test_std_io_stream_handles"
     },
+    [RS_SHIM_CHECK_STD_ENV_VAR] = {
+        RS_SHIM_CHECK_STD_ENV_VAR, "check.std_env_var", RS_SHIM_CAT_STD_TYPE,
+        "model std::env::var as Result<String, opaque error pointer>",
+        "test_microrust.py::test_std_env_var_result_lowering"
+    },
+    [RS_SHIM_CHECK_STD_PTR_NULL] = {
+        RS_SHIM_CHECK_STD_PTR_NULL, "check.std_ptr_null", RS_SHIM_CAT_STD_TYPE,
+        "model core::ptr null/null_mut/dangling as opaque null pointers",
+        "test_microrust.py::test_std_ptr_null_lowering"
+    },
+    [RS_SHIM_CHECK_CORE_SIMD_INTRINSICS] = {
+        RS_SHIM_CHECK_CORE_SIMD_INTRINSICS, "check.core_simd_intrinsics", RS_SHIM_CAT_STD_TYPE,
+        "model core::arch aarch64 NEON intrinsics over fixed-byte vector structs",
+        "test_microrust.py::test_core_simd_intrinsics_lowering"
+    },
     [RS_SHIM_CHECK_ANY_METHODS] = {
         RS_SHIM_CHECK_ANY_METHODS, "check.any_methods", RS_SHIM_CAT_METHOD,
         "model core::any::Any type_id/downcast/is methods on dyn trait objects",
@@ -118,6 +153,12 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         RS_SHIM_PARSER_GENERIC_UNKNOWN, "parser.generic_unknown", RS_SHIM_CAT_GENERIC_SUB,
         "substitute unresolved generic type arguments/parameters with explicit unknown type",
         "test_microrust.py::test_rust_shim_registry_and_strict_mode"
+    },
+    [RS_SHIM_PARSER_ASSOC_TYPE_PLACEHOLDER] = {
+        RS_SHIM_PARSER_ASSOC_TYPE_PLACEHOLDER, "parser.assoc_type_placeholder",
+        RS_SHIM_CAT_GENERIC_SUB,
+        "substitute unresolved concrete associated-type projections with an opaque i64 placeholder",
+        "test_microrust.py::test_assoc_type_projection_lowering"
     },
     [RS_SHIM_CHECK_PLACEHOLDER_TYPES] = {
         RS_SHIM_CHECK_PLACEHOLDER_TYPES, "check.placeholder_unknown", RS_SHIM_CAT_GENERIC_SUB,
@@ -156,8 +197,13 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
     },
     [RS_SHIM_CHECK_ITERATOR_INDEX_ADAPTER] = {
         RS_SHIM_CHECK_ITERATOR_INDEX_ADAPTER, "check.iterator_index_adapter", RS_SHIM_CAT_METHOD,
-        "model slice iterator with_state_ids/with_pattern_ids adapters as unresolved item types",
-        "test_microrust.py::test_iterator_index_adapter_unknown_chain"
+        "model slice iterator with_state_ids/with_pattern_ids adapters as explicit zero iterator frames",
+        "test_microrust.py::test_iterator_index_adapter_placeholder"
+    },
+    [RS_SHIM_CHECK_ITERATOR_ADAPTER_PLACEHOLDER] = {
+        RS_SHIM_CHECK_ITERATOR_ADAPTER_PLACEHOLDER, "check.iterator_adapter_placeholder", RS_SHIM_CAT_METHOD,
+        "iterator adapter closure argument lowered to an unresolved placeholder; keep the base iterator",
+        "test_microrust.py::test_iterator_adapter_placeholder_identity"
     },
     [RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER] = {
         RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, "lower.unknown_type", RS_SHIM_CAT_LOWERING,

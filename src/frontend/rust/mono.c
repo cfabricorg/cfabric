@@ -9,18 +9,26 @@
  * concrete argument type tuple inferred from call sites, rewriting calls to
  * mangled names (`max_of__i32`, `max_of__f64`, ...). */
 
+static const char *s_mono_cur_fn = NULL;
+static size_t s_mono_cur_fn_len = 0;
+
 typedef struct {
     const char *name;
     size_t len;
     RsTypeKind type;
     int struct_id;
+    const char *fn_name;
+    size_t fn_len;
 } RsMonoSym;
 
 typedef struct {
     RsModule *mod;
     RsMonoSym syms[256];
     size_t sym_count;
+    int owner_module_id; /* crate module that owns instantiated functions */
 } RsMonoCtx;
+
+static int find_fn_idx(const RsModule *mod, const char *name, size_t len);
 
 static RsExpr *clone_expr(RsArena *arena, const RsExpr *e);
 static void clone_block(RsArena *arena, const RsBlock *src, RsBlock *dst);
@@ -136,6 +144,17 @@ static RsExpr *clone_expr(RsArena *arena, const RsExpr *e) {
     case RS_EXPR_ARRAY_REPEAT:
         d->u.array_repeat.val = clone_expr(arena, e->u.array_repeat.val);
         break;
+    case RS_EXPR_VEC_LIT:
+        if (e->u.vec_lit.is_repeat) {
+            d->u.vec_lit.is_repeat = true;
+            d->u.vec_lit.repeat_val = clone_expr(arena, e->u.vec_lit.repeat_val);
+            d->u.vec_lit.repeat_count = clone_expr(arena, e->u.vec_lit.repeat_count);
+        } else {
+            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+                rs_expr_list_push(arena, &d->u.vec_lit.elems,
+                                  clone_expr(arena, e->u.vec_lit.elems.items[i]));
+        }
+        break;
     case RS_EXPR_INDEX:
         d->u.index.base = clone_expr(arena, e->u.index.base);
         d->u.index.index = clone_expr(arena, e->u.index.index);
@@ -212,10 +231,331 @@ static RsExpr *clone_expr(RsArena *arena, const RsExpr *e) {
     return d;
 }
 
+static void subst_meta(RsModule *mod, RsTypeKind *ty, int *sid,
+                       RsTypeKind *ety, int *esid, size_t *len,
+                       const RsTypeKind *args, const int *sids,
+                       size_t argc, RsSpan span) {
+    if (!ty || !sid) return;
+    rs_subst_generic_type(mod, ty, sid, ety, esid, len,
+                          args, sids, argc, span);
+}
+
+static void subst_block_types(RsModule *mod, RsBlock *b,
+                              const RsTypeKind *args, const int *sids,
+                              size_t argc, RsSpan span);
+
+static void subst_expr_types(RsModule *mod, RsExpr *e,
+                             const RsTypeKind *args, const int *sids,
+                             size_t argc, RsSpan span) {
+    if (!e) return;
+    subst_meta(mod, &e->type, &e->struct_id, &e->elem_type,
+               &e->elem_struct_id, &e->array_len, args, sids, argc, span);
+    for (size_t i = 0; i < e->explicit_type_count && i < 8; i++)
+        subst_meta(mod, &e->explicit_types[i], &e->explicit_sids[i],
+                   NULL, NULL, NULL, args, sids, argc, span);
+    switch (e->kind) {
+    case RS_EXPR_UNARY:
+        subst_expr_types(mod, e->u.unary.operand, args, sids, argc, span);
+        break;
+    case RS_EXPR_BINARY:
+        subst_expr_types(mod, e->u.binary.lhs, args, sids, argc, span);
+        subst_expr_types(mod, e->u.binary.rhs, args, sids, argc, span);
+        break;
+    case RS_EXPR_CAST:
+        subst_expr_types(mod, e->u.cast.expr, args, sids, argc, span);
+        subst_meta(mod, &e->u.cast.target, &e->u.cast.target_struct_id,
+                   NULL, NULL, NULL, args, sids, argc, span);
+        break;
+    case RS_EXPR_RANGE:
+        subst_expr_types(mod, e->u.range_expr.lo, args, sids, argc, span);
+        subst_expr_types(mod, e->u.range_expr.hi, args, sids, argc, span);
+        break;
+    case RS_EXPR_CALL:
+        subst_expr_types(mod, e->u.call.callee_expr, args, sids, argc, span);
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            subst_expr_types(mod, e->u.call.args.items[i], args, sids, argc, span);
+        break;
+    case RS_EXPR_PRINTLN:
+        for (size_t i = 0; i < e->u.println.args.count; i++)
+            subst_expr_types(mod, e->u.println.args.items[i], args, sids, argc, span);
+        break;
+    case RS_EXPR_IF:
+        subst_expr_types(mod, e->u.if_expr.cond, args, sids, argc, span);
+        subst_block_types(mod, &e->u.if_expr.then_blk, args, sids, argc, span);
+        if (e->u.if_expr.has_else)
+            subst_block_types(mod, &e->u.if_expr.else_blk, args, sids, argc, span);
+        break;
+    case RS_EXPR_STRUCT_LIT:
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            subst_expr_types(mod, e->u.struct_lit.fields[i].value,
+                             args, sids, argc, span);
+        break;
+    case RS_EXPR_FIELD:
+        subst_expr_types(mod, e->u.field.base, args, sids, argc, span);
+        break;
+    case RS_EXPR_ARRAY_LIT:
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
+            subst_expr_types(mod, e->u.array_lit.elems.items[i], args, sids, argc, span);
+        break;
+    case RS_EXPR_ARRAY_REPEAT:
+        subst_expr_types(mod, e->u.array_repeat.val, args, sids, argc, span);
+        break;
+    case RS_EXPR_VEC_LIT:
+        if (e->u.vec_lit.is_repeat) {
+            subst_expr_types(mod, e->u.vec_lit.repeat_val, args, sids, argc, span);
+            subst_expr_types(mod, e->u.vec_lit.repeat_count, args, sids, argc, span);
+        } else {
+            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+                subst_expr_types(mod, e->u.vec_lit.elems.items[i], args, sids, argc, span);
+        }
+        break;
+    case RS_EXPR_INDEX:
+        subst_expr_types(mod, e->u.index.base, args, sids, argc, span);
+        subst_expr_types(mod, e->u.index.index, args, sids, argc, span);
+        subst_expr_types(mod, e->u.index.hi, args, sids, argc, span);
+        break;
+    case RS_EXPR_PATH:
+        if (e->u.path.is_call)
+            for (size_t i = 0; i < e->u.path.args.count; i++)
+                subst_expr_types(mod, e->u.path.args.items[i], args, sids, argc, span);
+        if (e->u.path.is_struct_lit)
+            for (size_t i = 0; i < e->u.path.field_count; i++)
+                subst_expr_types(mod, e->u.path.fields[i].value, args, sids, argc, span);
+        break;
+    case RS_EXPR_MATCH:
+        subst_expr_types(mod, e->u.match_expr.subject, args, sids, argc, span);
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            RsMatchArm *arm = &e->u.match_expr.arms[i];
+            for (size_t j = 0; j < arm->pat_count; j++) {
+                if (arm->pats[j].lo)
+                    subst_expr_types(mod, arm->pats[j].lo, args, sids, argc, span);
+                if (arm->pats[j].hi)
+                    subst_expr_types(mod, arm->pats[j].hi, args, sids, argc, span);
+            }
+            subst_expr_types(mod, arm->guard, args, sids, argc, span);
+            subst_expr_types(mod, arm->body, args, sids, argc, span);
+        }
+        break;
+    case RS_EXPR_METHOD_CALL:
+        subst_expr_types(mod, e->u.method_call.receiver, args, sids, argc, span);
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            subst_expr_types(mod, e->u.method_call.args.items[i], args, sids, argc, span);
+        break;
+    case RS_EXPR_TUPLE_LIT:
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++)
+            subst_expr_types(mod, e->u.tuple_lit.elems.items[i], args, sids, argc, span);
+        break;
+    case RS_EXPR_TUPLE_INDEX:
+        subst_expr_types(mod, e->u.tuple_index.base, args, sids, argc, span);
+        break;
+    case RS_EXPR_BORROW:
+        subst_expr_types(mod, e->u.borrow.expr, args, sids, argc, span);
+        break;
+    case RS_EXPR_TRY:
+        subst_expr_types(mod, e->u.try_expr.expr, args, sids, argc, span);
+        break;
+    case RS_EXPR_AWAIT:
+        subst_expr_types(mod, e->u.await_expr.expr, args, sids, argc, span);
+        break;
+    case RS_EXPR_ASSERT:
+        subst_expr_types(mod, e->u.assert_expr.cond, args, sids, argc, span);
+        break;
+    case RS_EXPR_SIZEOF:
+        subst_meta(mod, &e->elem_type, &e->struct_id, &e->u.sizeof_elem,
+                   &e->elem_struct_id, &e->array_len, args, sids, argc, span);
+        break;
+    case RS_EXPR_AT_PATTERN:
+        subst_expr_types(mod, e->u.at_pattern.subpat, args, sids, argc, span);
+        break;
+    default:
+        break;
+    }
+}
+
+static void subst_stmt_types(RsModule *mod, RsStmt *s,
+                             const RsTypeKind *args, const int *sids,
+                             size_t argc, RsSpan span) {
+    if (!s) return;
+    switch (s->kind) {
+    case RS_STMT_LET:
+        subst_meta(mod, &s->u.let_s.type, &s->u.let_s.struct_id,
+                   &s->u.let_s.elem_type, &s->u.let_s.elem_struct_id,
+                   &s->u.let_s.array_len, args, sids, argc, span);
+        subst_expr_types(mod, s->u.let_s.init, args, sids, argc, span);
+        break;
+    case RS_STMT_ASSIGN:
+        subst_expr_types(mod, s->u.assign_s.value, args, sids, argc, span);
+        subst_expr_types(mod, s->u.assign_s.target, args, sids, argc, span);
+        subst_expr_types(mod, s->u.assign_s.deref_target, args, sids, argc, span);
+        subst_expr_types(mod, s->u.assign_s.index, args, sids, argc, span);
+        break;
+    case RS_STMT_EXPR:
+        subst_expr_types(mod, s->u.expr, args, sids, argc, span);
+        break;
+    case RS_STMT_RETURN:
+        subst_expr_types(mod, s->u.ret_expr, args, sids, argc, span);
+        break;
+    case RS_STMT_IF:
+        subst_expr_types(mod, s->u.if_s.cond, args, sids, argc, span);
+        subst_block_types(mod, &s->u.if_s.then_blk, args, sids, argc, span);
+        if (s->u.if_s.has_else)
+            subst_block_types(mod, &s->u.if_s.else_blk, args, sids, argc, span);
+        break;
+    case RS_STMT_WHILE:
+        subst_expr_types(mod, s->u.while_s.cond, args, sids, argc, span);
+        subst_block_types(mod, &s->u.while_s.body, args, sids, argc, span);
+        break;
+    case RS_STMT_FOR:
+        subst_expr_types(mod, s->u.for_s.start, args, sids, argc, span);
+        subst_expr_types(mod, s->u.for_s.end, args, sids, argc, span);
+        subst_block_types(mod, &s->u.for_s.body, args, sids, argc, span);
+        break;
+    case RS_STMT_LOOP:
+        subst_block_types(mod, &s->u.loop_s.body, args, sids, argc, span);
+        break;
+    case RS_STMT_BLOCK:
+        subst_block_types(mod, &s->u.block_s, args, sids, argc, span);
+        break;
+    case RS_STMT_BREAK:
+        subst_expr_types(mod, s->u.ret_expr, args, sids, argc, span);
+        break;
+    default:
+        break;
+    }
+}
+
+static void subst_block_types(RsModule *mod, RsBlock *b,
+                              const RsTypeKind *args, const int *sids,
+                              size_t argc, RsSpan span) {
+    if (!b) return;
+    for (size_t i = 0; i < b->count; i++)
+        subst_stmt_types(mod, b->items[i], args, sids, argc, span);
+    subst_expr_types(mod, b->tail, args, sids, argc, span);
+}
+
+static void mono_push_pat_sym(RsMonoCtx *ctx, const char *name, size_t len,
+                              RsTypeKind ty, int sid, bool is_ref, bool is_mut) {
+    if (!name || (len == 1 && name[0] == '_') || ctx->sym_count >= 256) return;
+    if (is_ref) {
+        int pid = rs_intern_ptr(ctx->mod, ty, sid, is_mut);
+        ty = RS_TY_PTR;
+        sid = pid;
+    }
+    ctx->syms[ctx->sym_count++] = (RsMonoSym){ name, len, ty, sid, NULL, 0 };
+}
+
+static void mono_bind_pattern(RsMonoCtx *ctx, const RsMatchPat *pat,
+                              RsTypeKind ty, int sid,
+                              bool subject_ref, bool subject_mut) {
+    if (!pat || pat->is_wildcard || !pat->lo) return;
+    const RsExpr *lo = pat->lo;
+    bool is_ref = pat->bind_ref || subject_ref;
+    bool is_mut = pat->bind_mut || subject_mut;
+    if (lo->kind == RS_EXPR_VAR) {
+        mono_push_pat_sym(ctx, lo->u.var.name, lo->u.var.len,
+                          ty, sid, is_ref || lo->binding_ref,
+                          is_mut || lo->binding_mut);
+        return;
+    }
+    if (lo->kind == RS_EXPR_AT_PATTERN) {
+        mono_push_pat_sym(ctx, lo->u.at_pattern.name, lo->u.at_pattern.name_len,
+                          ty, sid, is_ref, is_mut || lo->u.at_pattern.is_mut);
+        RsMatchPat sub = *pat;
+        sub.lo = lo->u.at_pattern.subpat;
+        sub.bind_name = NULL;
+        sub.bind_len = 0;
+        sub.bind_ref = false;
+        sub.bind_mut = false;
+        mono_bind_pattern(ctx, &sub, ty, sid, subject_ref, subject_mut);
+        return;
+    }
+    if (lo->kind == RS_EXPR_PATH && ty == RS_TY_ENUM && sid >= 0 &&
+        (size_t)sid < ctx->mod->enum_count) {
+        const RsEnumDef *ed = &ctx->mod->enums[sid];
+        int vid = rs_find_enum_variant(ed, lo->u.path.member,
+                                       lo->u.path.member_len);
+        if (vid < 0) return;
+        const RsEnumVariant *ev = &ed->variants[vid];
+        if (!ev->has_payload) return;
+        RsTypeKind pty = ev->payload_type;
+        int psid = ev->payload_struct_id;
+        if (pat->bind_name) {
+            mono_push_pat_sym(ctx, pat->bind_name, pat->bind_len,
+                              pty, psid, is_ref, is_mut);
+            return;
+        }
+        if (ev->is_struct_variant || ev->field_count > 1) {
+            const RsStructDef *psd = (psid >= 0 &&
+                                      (size_t)psid < ctx->mod->struct_count)
+                                         ? &ctx->mod->structs[psid] : NULL;
+            if (!psd) return;
+            if (lo->u.path.is_struct_lit) {
+                for (size_t fi = 0; fi < lo->u.path.field_count; fi++) {
+                    const RsFieldInit *f = &lo->u.path.fields[fi];
+                    for (size_t k = 0; k < psd->field_count; k++) {
+                        if (psd->fields[k].name_len == f->name_len &&
+                            !memcmp(psd->fields[k].name, f->name,
+                                    f->name_len)) {
+                            if (f->value && f->value->kind == RS_EXPR_VAR)
+                                mono_push_pat_sym(ctx, f->value->u.var.name,
+                                                  f->value->u.var.len,
+                                                  psd->fields[k].type,
+                                                  psd->fields[k].struct_id,
+                                                  is_ref || f->value->binding_ref,
+                                                  is_mut || f->value->binding_mut);
+                            break;
+                        }
+                    }
+                }
+            } else if (lo->u.path.is_call) {
+                for (size_t ai = 0; ai < lo->u.path.args.count &&
+                                   ai < psd->field_count; ai++) {
+                    const RsExpr *el = lo->u.path.args.items[ai];
+                    if (el && el->kind == RS_EXPR_VAR)
+                        mono_push_pat_sym(ctx, el->u.var.name, el->u.var.len,
+                                          psd->fields[ai].type,
+                                          psd->fields[ai].struct_id,
+                                          is_ref || el->binding_ref,
+                                          is_mut || el->binding_mut);
+                }
+            }
+        } else if (lo->u.path.is_call && lo->u.path.args.count == 1) {
+            const RsExpr *el = lo->u.path.args.items[0];
+            if (el && el->kind == RS_EXPR_VAR)
+                mono_push_pat_sym(ctx, el->u.var.name, el->u.var.len,
+                                  pty, psid, is_ref || el->binding_ref,
+                                  is_mut || el->binding_mut);
+        }
+        return;
+    }
+    if (lo->kind == RS_EXPR_TUPLE_LIT && ty == RS_TY_TUPLE &&
+        sid >= 0 && (size_t)sid < ctx->mod->tuple_count) {
+        const RsTupleDef *td = &ctx->mod->tuples[sid];
+        for (size_t i = 0; i < lo->u.tuple_lit.elems.count && i < td->count; i++) {
+            const RsExpr *el = lo->u.tuple_lit.elems.items[i];
+            if (el && el->kind == RS_EXPR_VAR)
+                mono_push_pat_sym(ctx, el->u.var.name, el->u.var.len,
+                                  td->types[i], td->struct_ids[i], is_ref,
+                                  is_mut);
+        }
+        return;
+    }
+}
+
 static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out_sid) {
     if (out_sid) *out_sid = -1;
     if (!e) return RS_TY_UNKNOWN;
-    if (!rs_type_is_unresolved(e->type)) {
+    /* Arrays carry their length outside RsTypeKind, which generic
+     * instantiation cannot currently represent. Leave the parameter unknown
+     * and let check-time parameter refinement use the concrete array type. */
+    if (e->kind == RS_EXPR_ARRAY_LIT || e->kind == RS_EXPR_ARRAY_REPEAT)
+        return rs_type_unknown(ctx->mod, e->span, RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                               "array generic argument");
+    if (!rs_type_is_unresolved(e->type) &&
+        !((e->type == RS_TY_STRUCT || e->type == RS_TY_ENUM ||
+           e->type == RS_TY_PTR || e->type == RS_TY_SLICE ||
+           e->type == RS_TY_TUPLE || e->type == RS_TY_DYN) &&
+          e->struct_id < 0)) {
         if (out_sid) *out_sid = e->struct_id;
         return e->type;
     }
@@ -223,7 +563,64 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
     case RS_EXPR_INT: return e->u.int_lit.suffix ? e->u.int_lit.suffix : RS_TY_I64;
     case RS_EXPR_FLOAT: return e->u.float_lit.suffix ? e->u.float_lit.suffix : RS_TY_F64;
     case RS_EXPR_BOOL: return RS_TY_BOOL;
+    case RS_EXPR_STR:
+    case RS_EXPR_BSTR:
+        if (out_sid) *out_sid = rs_intern_slice(ctx->mod, RS_TY_U8, -1, false);
+        return RS_TY_SLICE;
     case RS_EXPR_CAST: return e->u.cast.target;
+    case RS_EXPR_TRY: {
+        int isid = -1;
+        RsTypeKind ity = infer_arg_type(ctx, e->u.try_expr.expr, &isid);
+        if (ity == RS_TY_ENUM && isid >= 0 && (size_t)isid < ctx->mod->enum_count) {
+            const RsEnumDef *ed = &ctx->mod->enums[isid];
+            int v = rs_find_enum_variant(ed, "Some", 4);
+            if (v < 0) v = rs_find_enum_variant(ed, "Ok", 2);
+            if (v >= 0 && ed->variants[v].has_payload) {
+                if (out_sid) *out_sid = ed->variants[v].payload_struct_id;
+                return ed->variants[v].payload_type;
+            }
+        }
+        if (out_sid) *out_sid = isid;
+        return ity;
+    }
+    case RS_EXPR_UNARY: {
+        int isid = -1;
+        RsTypeKind ity = infer_arg_type(ctx, e->u.unary.operand, &isid);
+        if (e->u.unary.op == RS_UN_DEREF && ity == RS_TY_PTR &&
+            isid >= 0 && (size_t)isid < ctx->mod->ptr_count) {
+            if (out_sid) *out_sid = ctx->mod->ptrs[isid].elem_struct_id;
+            return ctx->mod->ptrs[isid].elem_type;
+        }
+        if (out_sid) *out_sid = isid;
+        return ity;
+    }
+    case RS_EXPR_BINARY: {
+        int lsid = -1, rsid = -1;
+        RsTypeKind lty = infer_arg_type(ctx, e->u.binary.lhs, &lsid);
+        if (e->u.binary.op == RS_BIN_EQ || e->u.binary.op == RS_BIN_NEQ ||
+            e->u.binary.op == RS_BIN_LT || e->u.binary.op == RS_BIN_LE ||
+            e->u.binary.op == RS_BIN_GT || e->u.binary.op == RS_BIN_GE ||
+            e->u.binary.op == RS_BIN_AND || e->u.binary.op == RS_BIN_OR) {
+            if (out_sid) *out_sid = -1;
+            return RS_TY_BOOL;
+        }
+        if (!rs_type_is_unresolved(lty)) {
+            if (out_sid) *out_sid = lsid;
+            return lty;
+        }
+        RsTypeKind rty = infer_arg_type(ctx, e->u.binary.rhs, &rsid);
+        if (out_sid) *out_sid = rsid;
+        return rty;
+    }
+    case RS_EXPR_IF: {
+        const RsExpr *tail = e->u.if_expr.then_blk.tail;
+        if (!tail && e->u.if_expr.has_else) tail = e->u.if_expr.else_blk.tail;
+        return tail ? infer_arg_type(ctx, tail, out_sid) : RS_TY_VOID;
+    }
+    case RS_EXPR_MATCH:
+        if (e->u.match_expr.arm_count > 0 && e->u.match_expr.arms[0].body)
+            return infer_arg_type(ctx, e->u.match_expr.arms[0].body, out_sid);
+        return RS_TY_UNKNOWN;
     case RS_EXPR_VAR:
         for (size_t i = ctx->sym_count; i > 0; i--) {
             if (ctx->syms[i - 1].len == e->u.var.len &&
@@ -232,11 +629,68 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
                 return ctx->syms[i - 1].type;
             }
         }
+        for (size_t i = 0; i < ctx->mod->struct_count; i++) {
+            const RsStructDef *sd = &ctx->mod->structs[i];
+            bool match = (sd->name_len == e->u.var.len &&
+                          memcmp(sd->name, e->u.var.name, e->u.var.len) == 0) ||
+                         (sd->name_len > e->u.var.len + 2 &&
+                          sd->name[sd->name_len - e->u.var.len - 2] == '_' &&
+                          sd->name[sd->name_len - e->u.var.len - 1] == '_' &&
+                          memcmp(sd->name + sd->name_len - e->u.var.len,
+                                 e->u.var.name, e->u.var.len) == 0);
+            if (match) {
+                if (out_sid) *out_sid = (int)i;
+                return RS_TY_STRUCT;
+            }
+        }
+        for (size_t i = 0; i < ctx->mod->enum_count; i++) {
+            const RsEnumDef *ed = &ctx->mod->enums[i];
+            bool match = (ed->name_len == e->u.var.len &&
+                          memcmp(ed->name, e->u.var.name, e->u.var.len) == 0) ||
+                         (ed->name_len > e->u.var.len + 2 &&
+                          ed->name[ed->name_len - e->u.var.len - 2] == '_' &&
+                          ed->name[ed->name_len - e->u.var.len - 1] == '_' &&
+                          memcmp(ed->name + ed->name_len - e->u.var.len,
+                                 e->u.var.name, e->u.var.len) == 0);
+            if (match) {
+                if (out_sid) *out_sid = (int)i;
+                return RS_TY_ENUM;
+            }
+        }
         return rs_type_unknown(ctx->mod, e->span, RS_SHIM_PARSER_GENERIC_UNKNOWN,
                                "generic argument type not inferred");
     case RS_EXPR_STRUCT_LIT:
         if (out_sid) *out_sid = e->u.struct_lit.struct_id;
         return RS_TY_STRUCT;
+    case RS_EXPR_TUPLE_INDEX: {
+        int bsid = -1;
+        RsTypeKind bty = infer_arg_type(ctx, e->u.tuple_index.base, &bsid);
+        if (bty == RS_TY_PTR && bsid >= 0 &&
+            (size_t)bsid < ctx->mod->ptr_count) {
+            bty = ctx->mod->ptrs[bsid].elem_type;
+            bsid = ctx->mod->ptrs[bsid].elem_struct_id;
+        }
+        if (bty == RS_TY_STRUCT && bsid >= 0 &&
+            (size_t)bsid < ctx->mod->struct_count) {
+            const RsStructDef *sd = &ctx->mod->structs[bsid];
+            size_t idx = e->u.tuple_index.index;
+            if (idx < sd->field_count) {
+                if (out_sid) *out_sid = sd->fields[idx].struct_id;
+                return sd->fields[idx].type;
+            }
+        }
+        if (bty == RS_TY_TUPLE && bsid >= 0 &&
+            (size_t)bsid < ctx->mod->tuple_count) {
+            const RsTupleDef *td = &ctx->mod->tuples[bsid];
+            size_t idx = e->u.tuple_index.index;
+            if (idx < td->count) {
+                if (out_sid) *out_sid = td->struct_ids[idx];
+                return td->types[idx];
+            }
+        }
+        if (out_sid) *out_sid = -1;
+        return RS_TY_UNKNOWN;
+    }
     case RS_EXPR_FIELD: {
         int bsid = -1;
         RsTypeKind bty = infer_arg_type(ctx, e->u.field.base, &bsid);
@@ -258,15 +712,114 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
         }
         break;
     }
+    case RS_EXPR_BORROW: {
+        int isid = -1;
+        RsTypeKind ity = infer_arg_type(ctx, e->u.borrow.expr, &isid);
+        if (ity == RS_TY_SLICE || ity == RS_TY_ARRAY) {
+            RsTypeKind ety = RS_TY_INFER;
+            int esid = -1;
+            if (ity == RS_TY_SLICE && isid >= 0 &&
+                (size_t)isid < ctx->mod->slice_count) {
+                ety = ctx->mod->slices[isid].elem_type;
+                esid = ctx->mod->slices[isid].elem_struct_id;
+            } else if (ity == RS_TY_ARRAY) {
+                ety = e->u.borrow.expr->elem_type;
+                esid = e->u.borrow.expr->elem_struct_id;
+            }
+            int sl = rs_intern_slice(ctx->mod, ety, esid,
+                                     e->u.borrow.is_mut);
+            if (out_sid) *out_sid = sl;
+            return RS_TY_SLICE;
+        }
+        int pid = rs_intern_ptr(ctx->mod, ity, isid, e->u.borrow.is_mut);
+        if (out_sid) *out_sid = pid;
+        return RS_TY_PTR;
+    }
+    case RS_EXPR_INDEX: {
+        int bsid = -1;
+        RsTypeKind bty = infer_arg_type(ctx, e->u.index.base, &bsid);
+        if (bty == RS_TY_PTR && bsid >= 0 &&
+            (size_t)bsid < ctx->mod->ptr_count) {
+            bty = ctx->mod->ptrs[bsid].elem_type;
+            bsid = ctx->mod->ptrs[bsid].elem_struct_id;
+        }
+        RsTypeKind ety = RS_TY_INFER;
+        int esid = -1;
+        bool is_mut = false;
+        if (bty == RS_TY_SLICE && bsid >= 0 &&
+            (size_t)bsid < ctx->mod->slice_count) {
+            ety = ctx->mod->slices[bsid].elem_type;
+            esid = ctx->mod->slices[bsid].elem_struct_id;
+            is_mut = ctx->mod->slices[bsid].is_mut;
+        } else if (bty == RS_TY_ARRAY) {
+            ety = e->u.index.base->elem_type;
+            esid = e->u.index.base->elem_struct_id;
+        }
+        if (e->u.index.is_range) {
+            int sl = rs_intern_slice(ctx->mod, ety, esid, is_mut);
+            if (out_sid) *out_sid = sl;
+            return RS_TY_SLICE;
+        }
+        if (out_sid) *out_sid = esid;
+        return ety;
+    }
+    case RS_EXPR_PATH: {
+        if (e->u.path.is_call && e->u.path.type_name && e->u.path.member) {
+            char pkey[512];
+            int pkl = snprintf(pkey, sizeof(pkey), "%.*s__%.*s",
+                               (int)e->u.path.type_len, e->u.path.type_name,
+                               (int)e->u.path.member_len, e->u.path.member);
+            int fidx = (pkl > 0 && (size_t)pkl < sizeof(pkey))
+                           ? find_fn_idx(ctx->mod, pkey, (size_t)pkl) : -1;
+            if (fidx >= 0 && ctx->mod->fns[fidx].type_param_count == 0 &&
+                !rs_type_is_unresolved(ctx->mod->fns[fidx].ret_type)) {
+                if (out_sid) *out_sid = ctx->mod->fns[fidx].ret_struct_id;
+                return ctx->mod->fns[fidx].ret_type;
+            }
+        }
+        break;
+    }
     case RS_EXPR_METHOD_CALL: {
         int rsid = -1;
         RsTypeKind rty = infer_arg_type(ctx, e->u.method_call.receiver, &rsid);
+        const char *mn = e->u.method_call.name;
+        size_t ml = e->u.method_call.name_len;
+        if (rty == RS_TY_PTR) {
+            if ((ml == 4 && (memcmp(mn, "swap", 4) == 0 ||
+                             memcmp(mn, "load", 4) == 0)) ||
+                (ml == 7 && memcmp(mn, "get_mut", 7) == 0) ||
+                (ml == 4 && memcmp(mn, "cast", 4) == 0)) {
+                if (out_sid) *out_sid = rsid;
+                return rty;
+            }
+            if ((ml == 5 && memcmp(mn, "store", 5) == 0) ||
+                (ml == 3 && memcmp(mn, "set", 3) == 0)) {
+                if (out_sid) *out_sid = -1;
+                return RS_TY_VOID;
+            }
+            if (ml == 7 && memcmp(mn, "is_null", 7) == 0) {
+                if (out_sid) *out_sid = -1;
+                return RS_TY_BOOL;
+            }
+            if ((ml == 4 && memcmp(mn, "addr", 4) == 0) ||
+                (ml == 17 && memcmp(mn, "expose_provenance", 17) == 0)) {
+                if (out_sid) *out_sid = -1;
+                return RS_TY_USIZE;
+            }
+            if ((ml == 4 && memcmp(mn, "take", 4) == 0) ||
+                (ml == 3 && memcmp(mn, "get", 3) == 0) ||
+                (ml == 7 && memcmp(mn, "replace", 7) == 0) ||
+                (ml == 10 && memcmp(mn, "into_inner", 10) == 0)) {
+                if (rsid >= 0 && (size_t)rsid < ctx->mod->ptr_count) {
+                    if (out_sid) *out_sid = ctx->mod->ptrs[rsid].elem_struct_id;
+                    return ctx->mod->ptrs[rsid].elem_type;
+                }
+            }
+        }
         if (rty == RS_TY_PTR && rsid >= 0 && (size_t)rsid < ctx->mod->ptr_count) {
             rty = ctx->mod->ptrs[rsid].elem_type;
             rsid = ctx->mod->ptrs[rsid].elem_struct_id;
         }
-        const char *mn = e->u.method_call.name;
-        size_t ml = e->u.method_call.name_len;
         if (rty == RS_TY_ENUM && rsid >= 0 &&
             (size_t)rsid < ctx->mod->enum_count &&
             ((ml == 4 && memcmp(mn, "take", 4) == 0) ||
@@ -276,10 +829,89 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
             if (out_sid) *out_sid = rsid;
             return rty;
         }
+        if (rty == RS_TY_SLICE && rsid >= 0 &&
+            (size_t)rsid < ctx->mod->slice_count &&
+            e->u.method_call.args.count == 0 &&
+            ml == 3 && memcmp(mn, "rev", 3) == 0) {
+            const RsSliceDef *sl = &ctx->mod->slices[rsid];
+            int slice_iter = rs_intern_slice_iter(ctx->mod, sl->elem_type,
+                                                  sl->elem_struct_id, sl->is_mut);
+            if (slice_iter >= 0 && (size_t)slice_iter < ctx->mod->iter_count) {
+                if (out_sid) *out_sid = ctx->mod->iters[slice_iter].struct_id;
+                return RS_TY_STRUCT;
+            }
+        }
+        if ((rty == RS_TY_SLICE || rty == RS_TY_ARRAY) &&
+            ((ml == 6 && (memcmp(mn, "as_ref", 6) == 0 ||
+                          memcmp(mn, "as_mut", 6) == 0)) ||
+             (ml == 8 && memcmp(mn, "as_slice", 8) == 0) ||
+             (ml == 9 && memcmp(mn, "as_slice_", 9) == 0) ||
+             (ml == 4 && memcmp(mn, "iter", 4) == 0) ||
+             (ml == 8 && memcmp(mn, "iter_mut", 8) == 0) ||
+             (ml == 9 && memcmp(mn, "into_iter", 9) == 0) ||
+             (ml == 6 && (memcmp(mn, "copied", 6) == 0 ||
+                          memcmp(mn, "cloned", 6) == 0)) ||
+             (ml == 3 && memcmp(mn, "rev", 3) == 0))) {
+            if (out_sid) *out_sid = rsid;
+            return rty;
+        }
+        if (rty == RS_TY_STRUCT && rsid >= 0 &&
+            (size_t)rsid < ctx->mod->struct_count &&
+            e->u.method_call.args.count == 0 &&
+            ((ml == 4 && memcmp(mn, "iter", 4) == 0) ||
+             (ml == 8 && memcmp(mn, "iter_mut", 8) == 0) ||
+             (ml == 9 && memcmp(mn, "into_iter", 9) == 0) ||
+             (ml == 8 && memcmp(mn, "as_slice", 8) == 0) ||
+             (ml == 12 && (memcmp(mn, "as_slice_mut", 12) == 0 ||
+                           memcmp(mn, "as_mut_slice", 12) == 0)))) {
+            const RsStructDef *csd = &ctx->mod->structs[rsid];
+            bool is_seq_container =
+                (csd->name_len >= 3 && memcmp(csd->name, "Vec", 3) == 0 &&
+                 (csd->name_len == 3 || csd->name[3] == '_')) ||
+                (csd->name_len >= 8 && memcmp(csd->name, "VecDeque", 8) == 0 &&
+                 (csd->name_len == 8 || csd->name[8] == '_')) ||
+                (csd->name_len >= 4 && memcmp(csd->name, "Slab", 4) == 0 &&
+                 (csd->name_len == 4 || csd->name[4] == '_')) ||
+                (csd->name_len >= 6 && memcmp(csd->name, "String", 6) == 0 &&
+                 (csd->name_len == 6 || csd->name[6] == '_'));
+            if (is_seq_container && csd->template_arg_count >= 1 &&
+                !rs_type_is_unresolved(csd->template_args[0])) {
+                bool is_mut = (ml == 8 && memcmp(mn, "iter_mut", 8) == 0) ||
+                              (ml == 12 && (memcmp(mn, "as_slice_mut", 12) == 0 ||
+                                            memcmp(mn, "as_mut_slice", 12) == 0));
+                if (out_sid)
+                    *out_sid = rs_intern_slice(ctx->mod, csd->template_args[0],
+                                               csd->template_arg_sids[0], is_mut);
+                return RS_TY_SLICE;
+            }
+        }
         if ((rty == RS_TY_STRUCT || rty == RS_TY_ENUM) && rsid >= 0 &&
             ml == 5 && memcmp(mn, "clone", 5) == 0) {
             if (out_sid) *out_sid = rsid;
             return rty;
+        }
+        if ((rty == RS_TY_STRUCT || rty == RS_TY_ENUM) && rsid >= 0) {
+            const char *tn = NULL;
+            size_t tl = 0;
+            if (rty == RS_TY_STRUCT && (size_t)rsid < ctx->mod->struct_count) {
+                tn = ctx->mod->structs[rsid].name;
+                tl = ctx->mod->structs[rsid].name_len;
+            } else if (rty == RS_TY_ENUM && (size_t)rsid < ctx->mod->enum_count) {
+                tn = ctx->mod->enums[rsid].name;
+                tl = ctx->mod->enums[rsid].name_len;
+            }
+            if (tn && tl < 80 && ml < 80) {
+                char key[192];
+                memcpy(key, tn, tl);
+                key[tl] = '_'; key[tl + 1] = '_';
+                memcpy(key + tl + 2, mn, ml);
+                int fidx = find_fn_idx(ctx->mod, key, tl + 2 + ml);
+                if (fidx >= 0 && ctx->mod->fns[fidx].type_param_count == 0 &&
+                    !rs_type_is_unresolved(ctx->mod->fns[fidx].ret_type)) {
+                    if (out_sid) *out_sid = ctx->mod->fns[fidx].ret_struct_id;
+                    return ctx->mod->fns[fidx].ret_type;
+                }
+            }
         }
         break;
     }
@@ -290,6 +922,7 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
                            "generic argument type not inferred");
 }
 
+__attribute__((unused))
 static void mono_subst_nested_type(RsModule *mod, RsTypeKind *ty, int *sid,
                                    const RsTypeKind *tp_types,
                                    const int *tp_sids, size_t tp_count,
@@ -324,6 +957,32 @@ static void mono_subst_nested_type(RsModule *mod, RsTypeKind *ty, int *sid,
     }
     if (*ty == RS_TY_PTR && *sid >= 0 && (size_t)*sid < mod->ptr_count) {
         RsPtrDef pd = mod->ptrs[*sid];
+        if (pd.is_fn) {
+            RsTypeKind fargs[8];
+            int fsids[8];
+            bool changed = false;
+            for (size_t fi = 0; fi < pd.fn_arg_count && fi < 8; fi++) {
+                fargs[fi] = pd.fn_arg_types[fi];
+                fsids[fi] = pd.fn_arg_sids[fi];
+                RsTypeKind before = fargs[fi];
+                int bsid = fsids[fi];
+                mono_subst_nested_type(mod, &fargs[fi], &fsids[fi],
+                                       tp_types, tp_sids, tp_count, span);
+                if (fargs[fi] != before || fsids[fi] != bsid) changed = true;
+            }
+            RsTypeKind fret = pd.fn_ret_type;
+            int frsid = pd.fn_ret_sid;
+            RsTypeKind fbefore = fret;
+            int fbsid = frsid;
+            mono_subst_nested_type(mod, &fret, &frsid, tp_types, tp_sids, tp_count, span);
+            if (fret != fbefore || frsid != fbsid) changed = true;
+            if (changed) {
+                int nid = rs_intern_fn_ptr(mod, fargs, fsids, pd.fn_arg_count,
+                                           fret, frsid);
+                if (nid >= 0) *sid = nid;
+            }
+            return;
+        }
         if (rs_type_is_unresolved(pd.elem_type)) {
             int nid = rs_intern_ptr(mod, tp_types[0], tp_sids[0], pd.is_mut);
             if (nid >= 0) *sid = nid;
@@ -344,21 +1003,24 @@ static bool mono_infer_nested_param(RsModule *mod, const RsParam *pm,
                                     RsTypeKind arg_ty, int arg_sid,
                                     RsTypeKind *tp_types, int *tp_sids,
                                     size_t tp_count) {
-    if (tp_count != 1 || !pm) return false;
+    if (!pm || tp_count == 0) return false;
     if (pm->type == RS_TY_ENUM && pm->struct_id >= 0 &&
         (size_t)pm->struct_id < mod->enum_count) {
         const RsEnumDef *ped = &mod->enums[pm->struct_id];
         if (ped->is_instance && ped->template_eid >= 0 &&
             ped->template_arg_count >= 1 &&
-            rs_type_is_unresolved(ped->template_args[0]) &&
-            arg_ty == RS_TY_ENUM && arg_sid >= 0 &&
-            (size_t)arg_sid < mod->enum_count) {
-            const RsEnumDef *aed = &mod->enums[arg_sid];
-            if (aed->is_instance && aed->template_eid == ped->template_eid &&
-                aed->template_arg_count >= 1) {
-                tp_types[0] = aed->template_args[0];
-                tp_sids[0] = aed->template_arg_sids[0];
-                return true;
+            rs_type_is_unresolved(ped->template_args[0])) {
+            int pi = rs_type_param_sid_index(ped->template_arg_sids[0]);
+            if (pi < 0 || (size_t)pi >= tp_count) pi = 0;
+            if (arg_ty == RS_TY_ENUM && arg_sid >= 0 &&
+                (size_t)arg_sid < mod->enum_count) {
+                const RsEnumDef *aed = &mod->enums[arg_sid];
+                if (aed->is_instance && aed->template_eid == ped->template_eid &&
+                    aed->template_arg_count >= 1) {
+                    tp_types[pi] = aed->template_args[0];
+                    tp_sids[pi] = aed->template_arg_sids[0];
+                    return true;
+                }
             }
         }
     }
@@ -367,45 +1029,67 @@ static bool mono_infer_nested_param(RsModule *mod, const RsParam *pm,
         const RsStructDef *psd = &mod->structs[pm->struct_id];
         if (psd->is_instance && psd->template_sid >= 0 &&
             psd->template_arg_count >= 1 &&
-            rs_type_is_unresolved(psd->template_args[0]) &&
-            arg_ty == RS_TY_STRUCT && arg_sid >= 0 &&
-            (size_t)arg_sid < mod->struct_count) {
-            const RsStructDef *asd = &mod->structs[arg_sid];
-            if (asd->is_instance && asd->template_sid == psd->template_sid &&
-                asd->template_arg_count >= 1) {
-                tp_types[0] = asd->template_args[0];
-                tp_sids[0] = asd->template_arg_sids[0];
-                return true;
+            rs_type_is_unresolved(psd->template_args[0])) {
+            int pi = rs_type_param_sid_index(psd->template_arg_sids[0]);
+            if (pi < 0 || (size_t)pi >= tp_count) pi = 0;
+            if (arg_ty == RS_TY_STRUCT && arg_sid >= 0 &&
+                (size_t)arg_sid < mod->struct_count) {
+                const RsStructDef *asd = &mod->structs[arg_sid];
+                if (asd->is_instance && asd->template_sid == psd->template_sid &&
+                    asd->template_arg_count >= 1) {
+                    tp_types[pi] = asd->template_args[0];
+                    tp_sids[pi] = asd->template_arg_sids[0];
+                    return true;
+                }
             }
         }
     }
     if (pm->type == RS_TY_PTR && pm->struct_id >= 0 &&
         (size_t)pm->struct_id < mod->ptr_count &&
-        rs_type_is_unresolved(mod->ptrs[pm->struct_id].elem_type) &&
-        arg_ty == RS_TY_PTR && arg_sid >= 0 &&
-        (size_t)arg_sid < mod->ptr_count) {
-        tp_types[0] = mod->ptrs[arg_sid].elem_type;
-        tp_sids[0] = mod->ptrs[arg_sid].elem_struct_id;
-        return true;
+        rs_type_is_unresolved(mod->ptrs[pm->struct_id].elem_type)) {
+        int pi = rs_type_param_sid_index(mod->ptrs[pm->struct_id].elem_struct_id);
+        if (pi < 0 || (size_t)pi >= tp_count) pi = 0;
+        if (arg_ty == RS_TY_PTR && arg_sid >= 0 &&
+            (size_t)arg_sid < mod->ptr_count) {
+            tp_types[pi] = mod->ptrs[arg_sid].elem_type;
+            tp_sids[pi] = mod->ptrs[arg_sid].elem_struct_id;
+            return true;
+        }
     }
     if (pm->type == RS_TY_SLICE && pm->struct_id >= 0 &&
         (size_t)pm->struct_id < mod->slice_count &&
-        rs_type_is_unresolved(mod->slices[pm->struct_id].elem_type) &&
-        arg_ty == RS_TY_SLICE && arg_sid >= 0 &&
-        (size_t)arg_sid < mod->slice_count) {
-        tp_types[0] = mod->slices[arg_sid].elem_type;
-        tp_sids[0] = mod->slices[arg_sid].elem_struct_id;
-        return true;
+        rs_type_is_unresolved(mod->slices[pm->struct_id].elem_type)) {
+        int pi = rs_type_param_sid_index(mod->slices[pm->struct_id].elem_struct_id);
+        if (pi < 0 || (size_t)pi >= tp_count) pi = 0;
+        if (arg_ty == RS_TY_SLICE && arg_sid >= 0 &&
+            (size_t)arg_sid < mod->slice_count) {
+            tp_types[pi] = mod->slices[arg_sid].elem_type;
+            tp_sids[pi] = mod->slices[arg_sid].elem_struct_id;
+            return true;
+        }
     }
     return false;
 }
-
 static int find_fn_idx(const RsModule *mod, const char *name, size_t len) {
     for (size_t i = 0; i < mod->fn_count; i++) {
         if (mod->fns[i].name_len == len && memcmp(mod->fns[i].name, name, len) == 0)
             return (int)i;
     }
     return -1;
+}
+
+static int mono_resolve_fn_arg(const RsMonoCtx *ctx, const RsExpr *arg) {
+    if (!arg || arg->kind != RS_EXPR_VAR) return -1;
+    for (size_t i = ctx->sym_count; i > 0; i--) {
+        const RsMonoSym *sym = &ctx->syms[i - 1];
+        if (sym->len == arg->u.var.len &&
+            memcmp(sym->name, arg->u.var.name, arg->u.var.len) == 0) {
+            if (sym->fn_name)
+                return find_fn_idx(ctx->mod, sym->fn_name, sym->fn_len);
+            return -1;
+        }
+    }
+    return find_fn_idx(ctx->mod, arg->u.var.name, arg->u.var.len);
 }
 
 static bool has_trait_impl(const RsModule *mod, const char *trait_name, size_t trait_len,
@@ -443,7 +1127,336 @@ static bool has_trait_impl(const RsModule *mod, const char *trait_name, size_t t
     return false;
 }
 
-static const char *mono_instantiate(RsModule *mod, int tpl_idx,
+static bool closure_name_candidate(const char *name, size_t len) {
+    return name && len >= 12 && memcmp(name, "_rs_closure_", 12) == 0;
+}
+
+static void collect_closure_names_expr(const RsExpr *e, const char **names,
+                                       size_t *lens, size_t *count, size_t max) {
+    if (!e) return;
+    const char *cn = NULL;
+    size_t cl = 0;
+    if (e->kind == RS_EXPR_VAR) { cn = e->u.var.name; cl = e->u.var.len; }
+    else if (e->kind == RS_EXPR_CALL) { cn = e->u.call.name; cl = e->u.call.name_len; }
+    if (closure_name_candidate(cn, cl)) {
+        bool dup = false;
+        for (size_t i = 0; i < *count; i++)
+            if (lens[i] == cl && memcmp(names[i], cn, cl) == 0) { dup = true; break; }
+        if (!dup && *count < max) { names[*count] = cn; lens[*count] = cl; (*count)++; }
+    }
+    switch (e->kind) {
+    case RS_EXPR_CALL:
+        collect_closure_names_expr(e->u.call.callee_expr, names, lens, count, max);
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            collect_closure_names_expr(e->u.call.args.items[i], names, lens, count, max);
+        break;
+    case RS_EXPR_UNARY: collect_closure_names_expr(e->u.unary.operand, names, lens, count, max); break;
+    case RS_EXPR_BINARY:
+        collect_closure_names_expr(e->u.binary.lhs, names, lens, count, max);
+        collect_closure_names_expr(e->u.binary.rhs, names, lens, count, max);
+        break;
+    case RS_EXPR_CAST: collect_closure_names_expr(e->u.cast.expr, names, lens, count, max); break;
+    case RS_EXPR_BORROW: collect_closure_names_expr(e->u.borrow.expr, names, lens, count, max); break;
+    case RS_EXPR_TRY: collect_closure_names_expr(e->u.try_expr.expr, names, lens, count, max); break;
+    case RS_EXPR_AWAIT: collect_closure_names_expr(e->u.await_expr.expr, names, lens, count, max); break;
+    case RS_EXPR_FIELD: collect_closure_names_expr(e->u.field.base, names, lens, count, max); break;
+    case RS_EXPR_TUPLE_INDEX: collect_closure_names_expr(e->u.tuple_index.base, names, lens, count, max); break;
+    case RS_EXPR_INDEX:
+        collect_closure_names_expr(e->u.index.base, names, lens, count, max);
+        collect_closure_names_expr(e->u.index.index, names, lens, count, max);
+        collect_closure_names_expr(e->u.index.hi, names, lens, count, max);
+        break;
+    case RS_EXPR_ARRAY_LIT:
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
+            collect_closure_names_expr(e->u.array_lit.elems.items[i], names, lens, count, max);
+        break;
+    case RS_EXPR_ARRAY_REPEAT:
+        collect_closure_names_expr(e->u.array_repeat.val, names, lens, count, max);
+        break;
+    case RS_EXPR_VEC_LIT:
+        if (e->u.vec_lit.is_repeat) {
+            collect_closure_names_expr(e->u.vec_lit.repeat_val, names, lens, count, max);
+            collect_closure_names_expr(e->u.vec_lit.repeat_count, names, lens, count, max);
+        } else {
+            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+                collect_closure_names_expr(e->u.vec_lit.elems.items[i], names, lens, count, max);
+        }
+        break;
+    case RS_EXPR_TUPLE_LIT:
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++)
+            collect_closure_names_expr(e->u.tuple_lit.elems.items[i], names, lens, count, max);
+        break;
+    case RS_EXPR_STRUCT_LIT:
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            collect_closure_names_expr(e->u.struct_lit.fields[i].value, names, lens, count, max);
+        break;
+    case RS_EXPR_PATH:
+        if (e->u.path.is_call)
+            for (size_t i = 0; i < e->u.path.args.count; i++)
+                collect_closure_names_expr(e->u.path.args.items[i], names, lens, count, max);
+        if (e->u.path.is_struct_lit)
+            for (size_t i = 0; i < e->u.path.field_count; i++)
+                collect_closure_names_expr(e->u.path.fields[i].value, names, lens, count, max);
+        break;
+    case RS_EXPR_METHOD_CALL:
+        collect_closure_names_expr(e->u.method_call.receiver, names, lens, count, max);
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            collect_closure_names_expr(e->u.method_call.args.items[i], names, lens, count, max);
+        break;
+    case RS_EXPR_MATCH:
+        collect_closure_names_expr(e->u.match_expr.subject, names, lens, count, max);
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            collect_closure_names_expr(e->u.match_expr.arms[i].guard, names, lens, count, max);
+            collect_closure_names_expr(e->u.match_expr.arms[i].body, names, lens, count, max);
+        }
+        break;
+    case RS_EXPR_IF:
+        collect_closure_names_expr(e->u.if_expr.cond, names, lens, count, max);
+        for (size_t i = 0; i < e->u.if_expr.then_blk.count; i++) {
+            const RsStmt *st = e->u.if_expr.then_blk.items[i];
+            if (st->kind == RS_STMT_LET) collect_closure_names_expr(st->u.let_s.init, names, lens, count, max);
+            else if (st->kind == RS_STMT_EXPR) collect_closure_names_expr(st->u.expr, names, lens, count, max);
+            else if (st->kind == RS_STMT_RETURN) collect_closure_names_expr(st->u.ret_expr, names, lens, count, max);
+        }
+        collect_closure_names_expr(e->u.if_expr.then_blk.tail, names, lens, count, max);
+        if (e->u.if_expr.has_else) {
+            for (size_t i = 0; i < e->u.if_expr.else_blk.count; i++) {
+                const RsStmt *st = e->u.if_expr.else_blk.items[i];
+                if (st->kind == RS_STMT_LET) collect_closure_names_expr(st->u.let_s.init, names, lens, count, max);
+                else if (st->kind == RS_STMT_EXPR) collect_closure_names_expr(st->u.expr, names, lens, count, max);
+                else if (st->kind == RS_STMT_RETURN) collect_closure_names_expr(st->u.ret_expr, names, lens, count, max);
+            }
+            collect_closure_names_expr(e->u.if_expr.else_blk.tail, names, lens, count, max);
+        }
+        break;
+    default: break;
+    }
+}
+
+static void collect_closure_names_block(const RsBlock *blk, const char **names,
+                                        size_t *lens, size_t *count, size_t max) {
+    if (!blk) return;
+    for (size_t i = 0; i < blk->count; i++) {
+        const RsStmt *st = blk->items[i];
+        if (!st) continue;
+        switch (st->kind) {
+        case RS_STMT_LET: collect_closure_names_expr(st->u.let_s.init, names, lens, count, max); break;
+        case RS_STMT_EXPR: collect_closure_names_expr(st->u.expr, names, lens, count, max); break;
+        case RS_STMT_RETURN: collect_closure_names_expr(st->u.ret_expr, names, lens, count, max); break;
+        case RS_STMT_ASSIGN:
+            collect_closure_names_expr(st->u.assign_s.value, names, lens, count, max);
+            collect_closure_names_expr(st->u.assign_s.target, names, lens, count, max);
+            break;
+        default: break;
+        }
+    }
+    collect_closure_names_expr(blk->tail, names, lens, count, max);
+}
+
+static void rename_closure_expr(RsExpr *e, const char *oldn, size_t oldl,
+                                const char *newn, size_t newl) {
+    if (!e) return;
+    if (e->kind == RS_EXPR_VAR && e->u.var.len == oldl &&
+        memcmp(e->u.var.name, oldn, oldl) == 0) {
+        e->u.var.name = newn;
+        e->u.var.len = newl;
+    } else if (e->kind == RS_EXPR_CALL && e->u.call.name_len == oldl &&
+               memcmp(e->u.call.name, oldn, oldl) == 0) {
+        e->u.call.name = newn;
+        e->u.call.name_len = newl;
+    }
+    switch (e->kind) {
+    case RS_EXPR_CALL:
+        rename_closure_expr(e->u.call.callee_expr, oldn, oldl, newn, newl);
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            rename_closure_expr(e->u.call.args.items[i], oldn, oldl, newn, newl);
+        break;
+    case RS_EXPR_UNARY: rename_closure_expr(e->u.unary.operand, oldn, oldl, newn, newl); break;
+    case RS_EXPR_BINARY:
+        rename_closure_expr(e->u.binary.lhs, oldn, oldl, newn, newl);
+        rename_closure_expr(e->u.binary.rhs, oldn, oldl, newn, newl);
+        break;
+    case RS_EXPR_CAST: rename_closure_expr(e->u.cast.expr, oldn, oldl, newn, newl); break;
+    case RS_EXPR_BORROW: rename_closure_expr(e->u.borrow.expr, oldn, oldl, newn, newl); break;
+    case RS_EXPR_TRY: rename_closure_expr(e->u.try_expr.expr, oldn, oldl, newn, newl); break;
+    case RS_EXPR_AWAIT: rename_closure_expr(e->u.await_expr.expr, oldn, oldl, newn, newl); break;
+    case RS_EXPR_FIELD: rename_closure_expr(e->u.field.base, oldn, oldl, newn, newl); break;
+    case RS_EXPR_TUPLE_INDEX: rename_closure_expr(e->u.tuple_index.base, oldn, oldl, newn, newl); break;
+    case RS_EXPR_INDEX:
+        rename_closure_expr(e->u.index.base, oldn, oldl, newn, newl);
+        rename_closure_expr(e->u.index.index, oldn, oldl, newn, newl);
+        rename_closure_expr(e->u.index.hi, oldn, oldl, newn, newl);
+        break;
+    case RS_EXPR_ARRAY_LIT:
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
+            rename_closure_expr(e->u.array_lit.elems.items[i], oldn, oldl, newn, newl);
+        break;
+    case RS_EXPR_ARRAY_REPEAT:
+        rename_closure_expr(e->u.array_repeat.val, oldn, oldl, newn, newl);
+        break;
+    case RS_EXPR_VEC_LIT:
+        if (e->u.vec_lit.is_repeat) {
+            rename_closure_expr(e->u.vec_lit.repeat_val, oldn, oldl, newn, newl);
+            rename_closure_expr(e->u.vec_lit.repeat_count, oldn, oldl, newn, newl);
+        } else {
+            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+                rename_closure_expr(e->u.vec_lit.elems.items[i], oldn, oldl, newn, newl);
+        }
+        break;
+    case RS_EXPR_TUPLE_LIT:
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++)
+            rename_closure_expr(e->u.tuple_lit.elems.items[i], oldn, oldl, newn, newl);
+        break;
+    case RS_EXPR_STRUCT_LIT:
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            rename_closure_expr(e->u.struct_lit.fields[i].value, oldn, oldl, newn, newl);
+        break;
+    case RS_EXPR_PATH:
+        if (e->u.path.is_call)
+            for (size_t i = 0; i < e->u.path.args.count; i++)
+                rename_closure_expr(e->u.path.args.items[i], oldn, oldl, newn, newl);
+        if (e->u.path.is_struct_lit)
+            for (size_t i = 0; i < e->u.path.field_count; i++)
+                rename_closure_expr(e->u.path.fields[i].value, oldn, oldl, newn, newl);
+        break;
+    case RS_EXPR_METHOD_CALL:
+        rename_closure_expr(e->u.method_call.receiver, oldn, oldl, newn, newl);
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            rename_closure_expr(e->u.method_call.args.items[i], oldn, oldl, newn, newl);
+        break;
+    case RS_EXPR_MATCH:
+        rename_closure_expr(e->u.match_expr.subject, oldn, oldl, newn, newl);
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            rename_closure_expr(e->u.match_expr.arms[i].guard, oldn, oldl, newn, newl);
+            rename_closure_expr(e->u.match_expr.arms[i].body, oldn, oldl, newn, newl);
+        }
+        break;
+    default: break;
+    }
+}
+
+static void rename_closure_block(RsBlock *blk, const char *oldn, size_t oldl,
+                                 const char *newn, size_t newl) {
+    if (!blk) return;
+    for (size_t i = 0; i < blk->count; i++) {
+        RsStmt *st = blk->items[i];
+        if (!st) continue;
+        switch (st->kind) {
+        case RS_STMT_LET: rename_closure_expr(st->u.let_s.init, oldn, oldl, newn, newl); break;
+        case RS_STMT_EXPR: rename_closure_expr(st->u.expr, oldn, oldl, newn, newl); break;
+        case RS_STMT_RETURN: rename_closure_expr(st->u.ret_expr, oldn, oldl, newn, newl); break;
+        case RS_STMT_ASSIGN:
+            rename_closure_expr(st->u.assign_s.value, oldn, oldl, newn, newl);
+            rename_closure_expr(st->u.assign_s.target, oldn, oldl, newn, newl);
+            break;
+        default: break;
+        }
+    }
+    rename_closure_expr(blk->tail, oldn, oldl, newn, newl);
+}
+
+static void specialize_host_closures(RsModule *mod, RsFn *inst,
+                                     const RsTypeKind *tp_types,
+                                     const int *tp_sids, size_t tp_count,
+                                     RsSpan span) {
+    const char *names[32];
+    size_t lens[32];
+    size_t count = 0;
+    collect_closure_names_block(&inst->body, names, lens, &count, 32);
+    for (size_t ci = 0; ci < count; ci++) {
+        int fidx = find_fn_idx(mod, names[ci], lens[ci]);
+        if (fidx < 0) continue;
+        RsFn orig = mod->fns[fidx];
+        char nb[1024];
+        int nn = snprintf(nb, sizeof(nb), "%.*s__s%zu",
+                          (int)lens[ci], names[ci], mod->fn_count);
+        if (nn <= 0 || (size_t)nn >= sizeof(nb)) continue;
+        char *newn = (char *)rs_alloc(&mod->arena, (size_t)nn + 1);
+        memcpy(newn, nb, (size_t)nn + 1);
+        RsFn cf = orig;
+        cf.name = newn;
+        cf.name_len = (size_t)nn;
+        cf.from_generic_template = false;
+        cf.checked = false;
+        cf.body = (RsBlock){0};
+        if (orig.param_count > 0) {
+            cf.params = (RsParam *)rs_alloc(&mod->arena,
+                                            orig.param_count * sizeof(RsParam));
+            memcpy(cf.params, orig.params, orig.param_count * sizeof(RsParam));
+        } else {
+            cf.params = NULL;
+        }
+        clone_block(&mod->arena, &orig.body, &cf.body);
+        subst_block_types(mod, &cf.body, tp_types, tp_sids, tp_count, span);
+        for (size_t pi = 0; pi < cf.param_count; pi++) {
+            RsParam *cp = &cf.params[pi];
+            rs_subst_generic_type(mod, &cp->type, &cp->struct_id, NULL, NULL,
+                                  NULL, tp_types, tp_sids, tp_count, span);
+            if (rs_type_is_unresolved(cp->type) || cp->type == RS_TY_UNKNOWN) {
+                for (size_t hi = 0; hi < inst->param_count; hi++) {
+                    const RsParam *hp = &inst->params[hi];
+                    if (hp->name_len == cp->name_len &&
+                        memcmp(hp->name, cp->name, cp->name_len) == 0) {
+                        cp->type = hp->type;
+                        cp->struct_id = hp->struct_id;
+                        cp->elem_type = hp->elem_type;
+                        cp->elem_struct_id = hp->elem_struct_id;
+                        cp->array_len = hp->array_len;
+                        break;
+                    }
+                }
+            }
+        }
+        if (mod->fn_count == mod->fn_cap) {
+            size_t ncap = mod->fn_cap ? mod->fn_cap * 2 : 8;
+            mod->fns = (RsFn *)realloc(mod->fns, ncap * sizeof(RsFn));
+            mod->fn_cap = ncap;
+        }
+        mod->fns[mod->fn_count++] = cf;
+        rename_closure_block(&inst->body, names[ci], lens[ci], newn, (size_t)nn);
+    }
+}
+
+static void mono_infer_enclosing_struct_args(const RsModule *mod,
+                                             const RsFn *tpl,
+                                             RsTypeKind *tp_types,
+                                             int *tp_sids) {
+    if (!s_mono_cur_fn || s_mono_cur_fn_len == 0) return;
+    for (size_t si = 0; si < mod->struct_count; si++) {
+        const RsStructDef *sd = &mod->structs[si];
+        if (!sd->is_instance || sd->template_sid < 0 ||
+            (size_t)sd->template_sid >= mod->struct_count)
+            continue;
+        if (s_mono_cur_fn_len <= sd->name_len + 2) continue;
+        if (memcmp(s_mono_cur_fn, sd->name, sd->name_len) != 0 ||
+            s_mono_cur_fn[sd->name_len] != '_' ||
+            s_mono_cur_fn[sd->name_len + 1] != '_')
+            continue;
+        const RsStructDef *tsd = &mod->structs[sd->template_sid];
+        for (size_t k = 0; k < tpl->type_param_count; k++) {
+            if (!rs_type_is_unresolved(tp_types[k])) continue;
+            for (size_t j = 0; j < tsd->type_param_count &&
+                               j < sd->template_arg_count && j < 8; j++) {
+                if (tsd->type_params[j].len == tpl->type_params[k].len &&
+                    memcmp(tsd->type_params[j].name,
+                           tpl->type_params[k].name,
+                           tpl->type_params[k].len) == 0) {
+                    if (tsd->type_params[j].is_const) {
+                        tp_types[k] = RS_TY_USIZE;
+                        tp_sids[k] = -1;
+                    } else {
+                        tp_types[k] = sd->template_args[j];
+                        tp_sids[k] = sd->template_arg_sids[j];
+                    }
+                    break;
+                }
+            }
+        }
+        return;
+    }
+}
+
+static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_idx,
                                     const RsTypeKind *tp_types, const int *tp_sids,
                                     size_t *out_len) {
     const RsFn *tpl = &mod->fns[tpl_idx];
@@ -526,7 +1539,7 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
     inst.param_count = tpl->param_count;
     inst.attrs = tpl->attrs;
     inst.span = tpl->span;
-    inst.module_id = tpl->module_id;
+    inst.module_id = owner_module_id >= 0 ? owner_module_id : tpl->module_id;
     inst.source_path = tpl->source_path;
     inst.source = tpl->source;
     inst.inferred_ret = tpl->inferred_ret;
@@ -539,17 +1552,31 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
                     if (tpl->type_params[k].len == tpl->params[i].type_param_len &&
                         memcmp(tpl->type_params[k].name, tpl->params[i].type_param,
                                tpl->params[i].type_param_len) == 0) {
-                        inst.params[i].type = tp_types[k];
-                        inst.params[i].struct_id = tp_sids[k];
+                        if (rs_type_is_unresolved(tp_types[k]) &&
+                            tpl->type_params[k].has_iter_item) {
+                            RsTypeKind ity = tpl->type_params[k].iter_item_type;
+                            int isid = tpl->type_params[k].iter_item_sid;
+                            if (rs_type_is_unresolved(ity)) {
+                                ity = RS_TY_I64;
+                                isid = -1;
+                            }
+                            int abs = rs_intern_abstract_iter(mod, ity, isid);
+                            inst.params[i].type = RS_TY_STRUCT;
+                            inst.params[i].struct_id = abs;
+                        } else {
+                            inst.params[i].type = tp_types[k];
+                            inst.params[i].struct_id = tp_sids[k];
+                        }
                         inst.params[i].type_param = NULL;
                         inst.params[i].type_param_len = 0;
                         break;
                     }
                 }
             }
-            mono_subst_nested_type(mod, &inst.params[i].type,
-                                   &inst.params[i].struct_id, tp_types,
-                                   tp_sids, tpl->type_param_count, tpl->span);
+            rs_subst_generic_type(mod, &inst.params[i].type,
+                                  &inst.params[i].struct_id, NULL, NULL, NULL,
+                                  tp_types, tp_sids, tpl->type_param_count,
+                                  tpl->span);
         }
     }
     inst.ret_type = tpl->ret_type;
@@ -565,9 +1592,14 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
             }
         }
     }
-    mono_subst_nested_type(mod, &inst.ret_type, &inst.ret_struct_id,
-                           tp_types, tp_sids, tpl->type_param_count, tpl->span);
+    rs_subst_generic_type(mod, &inst.ret_type, &inst.ret_struct_id,
+                          NULL, NULL, NULL, tp_types, tp_sids,
+                          tpl->type_param_count, tpl->span);
     clone_block(&mod->arena, &tpl->body, &inst.body);
+    subst_block_types(mod, &inst.body, tp_types, tp_sids,
+                      tpl->type_param_count, tpl->span);
+    specialize_host_closures(mod, &inst, tp_types, tp_sids,
+                             tpl->type_param_count, tpl->span);
 
     if (mod->fn_count == mod->fn_cap) {
         size_t ncap = mod->fn_cap ? mod->fn_cap * 2 : 8;
@@ -715,6 +1747,7 @@ static void infer_closure_block(const RsModule *mod, const RsBlock *blk,
 static void infer_closure_params_from_host(const RsModule *mod, RsFn *cf,
                                            const RsFn *host, size_t host_param_idx) {
     if (!cf || !host || host_param_idx >= host->param_count) return;
+    cf->from_generic_template = false;
     size_t call_arity = cf->param_count >= cf->closure_cap_count
                             ? cf->param_count - cf->closure_cap_count : 0;
     if (call_arity == 0) return;
@@ -722,6 +1755,26 @@ static void infer_closure_params_from_host(const RsModule *mod, RsFn *cf,
     for (size_t i = 0; i < call_arity; i++)
         if (rs_type_is_unresolved(cf->params[i].type)) unresolved = true;
     if (!unresolved) return;
+    const RsParam *hp = &host->params[host_param_idx];
+    if (hp->type_param && hp->type_param_len > 0) {
+        for (size_t k = 0; k < host->type_param_count; k++) {
+            const RsTypeParam *tp = &host->type_params[k];
+            if (tp->len != hp->type_param_len ||
+                memcmp(tp->name, hp->type_param, hp->type_param_len) != 0)
+                continue;
+            if (!tp->has_fn_sig) break;
+            bool assigned = false;
+            for (size_t i = 0; i < call_arity && i < tp->fn_arg_count; i++) {
+                if (rs_type_is_unresolved(cf->params[i].type)) {
+                    cf->params[i].type = tp->fn_arg_types[i];
+                    cf->params[i].struct_id = tp->fn_arg_sids[i];
+                    assigned = true;
+                }
+            }
+            if (assigned) return;
+            break;
+        }
+    }
     infer_closure_block(mod, &host->body,
                         host, host->params[host_param_idx].name,
                         host->params[host_param_idx].name_len,
@@ -755,6 +1808,8 @@ static void rw_fn_expr(RsExpr *e, const char *pn, size_t pl,
                 }
             }
         }
+        if (e->u.call.callee_expr)
+            rw_fn_expr(e->u.call.callee_expr, pn, pl, tn, tl);
         for (size_t i = 0; i < e->u.call.args.count; i++)
             rw_fn_expr(e->u.call.args.items[i], pn, pl, tn, tl);
         break;
@@ -796,6 +1851,42 @@ static void rw_fn_expr(RsExpr *e, const char *pn, size_t pl,
         break;
     case RS_EXPR_FIELD: rw_fn_expr(e->u.field.base, pn, pl, tn, tl); break;
     case RS_EXPR_ASSERT: rw_fn_expr(e->u.assert_expr.cond, pn, pl, tn, tl); break;
+    case RS_EXPR_TRY: rw_fn_expr(e->u.try_expr.expr, pn, pl, tn, tl); break;
+    case RS_EXPR_AWAIT: rw_fn_expr(e->u.await_expr.expr, pn, pl, tn, tl); break;
+    case RS_EXPR_STRUCT_LIT:
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            rw_fn_expr(e->u.struct_lit.fields[i].value, pn, pl, tn, tl);
+        break;
+    case RS_EXPR_ARRAY_LIT:
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
+            rw_fn_expr(e->u.array_lit.elems.items[i], pn, pl, tn, tl);
+        break;
+    case RS_EXPR_ARRAY_REPEAT:
+        rw_fn_expr(e->u.array_repeat.val, pn, pl, tn, tl);
+        break;
+    case RS_EXPR_VEC_LIT:
+        if (e->u.vec_lit.is_repeat) {
+            rw_fn_expr(e->u.vec_lit.repeat_val, pn, pl, tn, tl);
+            rw_fn_expr(e->u.vec_lit.repeat_count, pn, pl, tn, tl);
+        } else {
+            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+                rw_fn_expr(e->u.vec_lit.elems.items[i], pn, pl, tn, tl);
+        }
+        break;
+    case RS_EXPR_TUPLE_LIT:
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++)
+            rw_fn_expr(e->u.tuple_lit.elems.items[i], pn, pl, tn, tl);
+        break;
+    case RS_EXPR_TUPLE_INDEX: rw_fn_expr(e->u.tuple_index.base, pn, pl, tn, tl); break;
+    case RS_EXPR_PATH:
+        if (e->u.path.is_call)
+            for (size_t i = 0; i < e->u.path.args.count; i++)
+                rw_fn_expr(e->u.path.args.items[i], pn, pl, tn, tl);
+        if (e->u.path.is_struct_lit)
+            for (size_t i = 0; i < e->u.path.field_count; i++)
+                rw_fn_expr(e->u.path.fields[i].value, pn, pl, tn, tl);
+        break;
+    case RS_EXPR_AT_PATTERN: rw_fn_expr(e->u.at_pattern.subpat, pn, pl, tn, tl); break;
     default: break;
     }
 }
@@ -835,6 +1926,125 @@ static void rw_fn_block(RsBlock *blk, const char *pn, size_t pl,
     rw_fn_expr(blk->tail, pn, pl, tn, tl);
 }
 
+static bool block_uses_var(const RsBlock *b, const char *name, size_t len);
+static bool expr_uses_var(const RsExpr *e, const char *name, size_t len) {
+    if (!e) return false;
+    switch (e->kind) {
+    case RS_EXPR_VAR:
+        return e->u.var.len == len && memcmp(e->u.var.name, name, len) == 0;
+    case RS_EXPR_UNARY: return expr_uses_var(e->u.unary.operand, name, len);
+    case RS_EXPR_BINARY:
+        return expr_uses_var(e->u.binary.lhs, name, len) ||
+               expr_uses_var(e->u.binary.rhs, name, len);
+    case RS_EXPR_CAST: return expr_uses_var(e->u.cast.expr, name, len);
+    case RS_EXPR_CALL:
+        if (e->u.call.callee_expr && expr_uses_var(e->u.call.callee_expr, name, len))
+            return true;
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            if (expr_uses_var(e->u.call.args.items[i], name, len)) return true;
+        return false;
+    case RS_EXPR_PRINTLN:
+        for (size_t i = 0; i < e->u.println.args.count; i++)
+            if (expr_uses_var(e->u.println.args.items[i], name, len)) return true;
+        return false;
+    case RS_EXPR_IF:
+        return expr_uses_var(e->u.if_expr.cond, name, len) ||
+               block_uses_var(&e->u.if_expr.then_blk, name, len) ||
+               (e->u.if_expr.has_else &&
+                block_uses_var(&e->u.if_expr.else_blk, name, len));
+    case RS_EXPR_STRUCT_LIT:
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            if (expr_uses_var(e->u.struct_lit.fields[i].value, name, len)) return true;
+        return false;
+    case RS_EXPR_FIELD: return expr_uses_var(e->u.field.base, name, len);
+    case RS_EXPR_ARRAY_LIT:
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
+            if (expr_uses_var(e->u.array_lit.elems.items[i], name, len)) return true;
+        return false;
+    case RS_EXPR_ARRAY_REPEAT: return expr_uses_var(e->u.array_repeat.val, name, len);
+    case RS_EXPR_VEC_LIT:
+        if (e->u.vec_lit.is_repeat)
+            return expr_uses_var(e->u.vec_lit.repeat_val, name, len) ||
+                   expr_uses_var(e->u.vec_lit.repeat_count, name, len);
+        for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+            if (expr_uses_var(e->u.vec_lit.elems.items[i], name, len)) return true;
+        return false;
+    case RS_EXPR_INDEX:
+        return expr_uses_var(e->u.index.base, name, len) ||
+               expr_uses_var(e->u.index.index, name, len) ||
+               expr_uses_var(e->u.index.hi, name, len);
+    case RS_EXPR_PATH:
+        if (e->u.path.is_call)
+            for (size_t i = 0; i < e->u.path.args.count; i++)
+                if (expr_uses_var(e->u.path.args.items[i], name, len)) return true;
+        if (e->u.path.is_struct_lit)
+            for (size_t i = 0; i < e->u.path.field_count; i++)
+                if (expr_uses_var(e->u.path.fields[i].value, name, len)) return true;
+        return false;
+    case RS_EXPR_MATCH:
+        if (expr_uses_var(e->u.match_expr.subject, name, len)) return true;
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            if (expr_uses_var(e->u.match_expr.arms[i].guard, name, len) ||
+                expr_uses_var(e->u.match_expr.arms[i].body, name, len))
+                return true;
+        }
+        return false;
+    case RS_EXPR_METHOD_CALL:
+        if (expr_uses_var(e->u.method_call.receiver, name, len)) return true;
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            if (expr_uses_var(e->u.method_call.args.items[i], name, len)) return true;
+        return false;
+    case RS_EXPR_TUPLE_LIT:
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++)
+            if (expr_uses_var(e->u.tuple_lit.elems.items[i], name, len)) return true;
+        return false;
+    case RS_EXPR_TUPLE_INDEX: return expr_uses_var(e->u.tuple_index.base, name, len);
+    case RS_EXPR_BORROW: return expr_uses_var(e->u.borrow.expr, name, len);
+    case RS_EXPR_TRY: return expr_uses_var(e->u.try_expr.expr, name, len);
+    case RS_EXPR_AWAIT: return expr_uses_var(e->u.await_expr.expr, name, len);
+    case RS_EXPR_ASSERT: return expr_uses_var(e->u.assert_expr.cond, name, len);
+    case RS_EXPR_RANGE:
+        return expr_uses_var(e->u.range_expr.lo, name, len) ||
+               expr_uses_var(e->u.range_expr.hi, name, len);
+    case RS_EXPR_AT_PATTERN: return expr_uses_var(e->u.at_pattern.subpat, name, len);
+    default: return false;
+    }
+}
+static bool stmt_uses_var(const RsStmt *st, const char *name, size_t len) {
+    if (!st) return false;
+    switch (st->kind) {
+    case RS_STMT_LET: return expr_uses_var(st->u.let_s.init, name, len);
+    case RS_STMT_EXPR: return expr_uses_var(st->u.expr, name, len);
+    case RS_STMT_RETURN: return expr_uses_var(st->u.ret_expr, name, len);
+    case RS_STMT_ASSIGN:
+        return expr_uses_var(st->u.assign_s.value, name, len) ||
+               expr_uses_var(st->u.assign_s.target, name, len) ||
+               expr_uses_var(st->u.assign_s.deref_target, name, len);
+    case RS_STMT_IF:
+        return expr_uses_var(st->u.if_s.cond, name, len) ||
+               block_uses_var(&st->u.if_s.then_blk, name, len) ||
+               (st->u.if_s.has_else &&
+                block_uses_var(&st->u.if_s.else_blk, name, len));
+    case RS_STMT_WHILE:
+        return expr_uses_var(st->u.while_s.cond, name, len) ||
+               block_uses_var(&st->u.while_s.body, name, len);
+    case RS_STMT_FOR:
+        return expr_uses_var(st->u.for_s.start, name, len) ||
+               expr_uses_var(st->u.for_s.end, name, len) ||
+               block_uses_var(&st->u.for_s.body, name, len);
+    case RS_STMT_LOOP: return block_uses_var(&st->u.loop_s.body, name, len);
+    case RS_STMT_BLOCK: return block_uses_var(&st->u.block_s, name, len);
+    case RS_STMT_BREAK: return expr_uses_var(st->u.ret_expr, name, len);
+    default: return false;
+    }
+}
+static bool block_uses_var(const RsBlock *b, const char *name, size_t len) {
+    if (!b) return false;
+    for (size_t i = 0; i < b->count; i++)
+        if (stmt_uses_var(b->items[i], name, len)) return true;
+    return expr_uses_var(b->tail, name, len);
+}
+
 static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
     if (!e) return;
     switch (e->kind) {
@@ -855,8 +2065,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     }
                 }
                 size_t mlen = 0;
-                const char *mname = mono_instantiate(ctx->mod, fidx,
-                                                      tp_types, tp_sids,
+                const char *mname = mono_instantiate(ctx->mod, ctx->owner_module_id,
+                                                      fidx, tp_types, tp_sids,
                                                       &mlen);
                 e->u.var.name = mname;
                 e->u.var.len = mlen;
@@ -892,8 +2102,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 }
             }
             size_t mlen = 0;
-            const char *mname = mono_instantiate(ctx->mod, fidx, tp_types,
-                                                  tp_sids, &mlen);
+            const char *mname = mono_instantiate(ctx->mod, ctx->owner_module_id,
+                                                  fidx, tp_types, tp_sids, &mlen);
             e->u.call.name = mname;
             e->u.call.name_len = mlen;
             e->explicit_type_count = 0;
@@ -929,7 +2139,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 }
                 RsExpr *arg = e->u.call.args.items[i];
                 if (i < 16 && arg->kind == RS_EXPR_VAR) {
-                    int tidx = find_fn_idx(ctx->mod, arg->u.var.name, arg->u.var.len);
+                    int tidx = mono_resolve_fn_arg(ctx, arg);
                     if (tidx >= 0) {
                         if (ctx->mod->fns[tidx].name_len >= 12 &&
                             memcmp(ctx->mod->fns[tidx].name, "_rs_closure_", 12) == 0)
@@ -962,8 +2172,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 }
             }
             if (!has_fn_target) {
+                mono_infer_enclosing_struct_args(ctx->mod, tpl, tp_types, tp_sids);
                 size_t mlen = 0;
-                const char *mname = mono_instantiate(ctx->mod, fidx, tp_types, tp_sids, &mlen);
+                const char *mname = mono_instantiate(ctx->mod, ctx->owner_module_id,
+                                                      fidx, tp_types, tp_sids, &mlen);
                 e->u.call.name = mname;
                 e->u.call.name_len = mlen;
             } else {
@@ -1014,7 +2226,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.param_count = tpl->param_count;
                     inst.attrs = tpl->attrs;
                     inst.span = tpl->span;
-                    inst.module_id = tpl->module_id;
+                    inst.module_id = ctx->owner_module_id >= 0
+                                         ? ctx->owner_module_id : tpl->module_id;
                     inst.source_path = tpl->source_path;
                     inst.source = tpl->source;
                     inst.inferred_ret = tpl->inferred_ret;
@@ -1034,6 +2247,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                                 }
                             }
                         }
+                        rs_subst_generic_type(ctx->mod, &inst.params[i].type,
+                                              &inst.params[i].struct_id, NULL,
+                                              NULL, NULL, tp_types, tp_sids,
+                                              tpl->type_param_count, tpl->span);
                     }
                     RsParam rw_caps[16];
                     for (size_t ci = 0; ci < extra_caps; ci++) {
@@ -1070,7 +2287,13 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                             }
                         }
                     }
+                    rs_subst_generic_type(ctx->mod, &inst.ret_type,
+                                          &inst.ret_struct_id, NULL, NULL, NULL,
+                                          tp_types, tp_sids,
+                                          tpl->type_param_count, tpl->span);
                     clone_block(&ctx->mod->arena, &tpl->body, &inst.body);
+                    subst_block_types(ctx->mod, &inst.body, tp_types, tp_sids,
+                                      tpl->type_param_count, tpl->span);
                     s_rw_mod = ctx->mod;
                     s_rw_caps = rw_caps;
                     s_rw_cap_count = extra_caps;
@@ -1117,32 +2340,173 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
         mono_block(ctx, &e->u.if_expr.then_blk);
         if (e->u.if_expr.has_else) mono_block(ctx, &e->u.if_expr.else_blk);
         break;
-    case RS_EXPR_STRUCT_LIT:
+    case RS_EXPR_STRUCT_LIT: {
         for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
             mono_expr(ctx, e->u.struct_lit.fields[i].value);
+        int sid = e->u.struct_lit.struct_id;
+        if (sid >= 0 && (size_t)sid < ctx->mod->struct_count) {
+            const RsStructDef *tpl = &ctx->mod->structs[sid];
+            if (tpl->type_param_count > 0 && !tpl->is_instance &&
+                tpl->type_param_count <= 8) {
+                RsTypeKind targs[8];
+                int tsids[8];
+                size_t tcargs[8] = {0};
+                bool inferred = true;
+                for (size_t k = 0; k < tpl->type_param_count; k++) {
+                    targs[k] = RS_TY_UNKNOWN;
+                    tsids[k] = -1;
+                    if (tpl->type_params[k].is_const) {
+                        targs[k] = RS_TY_USIZE;
+                        continue;
+                    }
+                    bool found = false;
+                    for (size_t fi = 0; fi < e->u.struct_lit.field_count && !found; fi++) {
+                        RsFieldInit *initf = &e->u.struct_lit.fields[fi];
+                        for (size_t tf = 0; tf < tpl->field_count; tf++) {
+                            const RsStructField *sf = &tpl->fields[tf];
+                            if (sf->name_len != initf->name_len ||
+                                memcmp(sf->name, initf->name, sf->name_len) != 0)
+                                continue;
+                            if (sf->type_param &&
+                                sf->type_param_len == tpl->type_params[k].len &&
+                                memcmp(sf->type_param, tpl->type_params[k].name,
+                                       sf->type_param_len) == 0) {
+                                int vsid = -1;
+                                RsTypeKind vty = infer_arg_type(ctx, initf->value, &vsid);
+                                if (!rs_type_is_unresolved(vty)) {
+                                    targs[k] = vty;
+                                    tsids[k] = vsid;
+                                    found = true;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    if (!found) inferred = false;
+                }
+                if (inferred) {
+                    int inst = rs_intern_generic_struct_n(ctx->mod, sid, targs,
+                                                          tsids, tcargs,
+                                                          tpl->type_param_count,
+                                                          e->span);
+                    if (inst >= 0 && (size_t)inst < ctx->mod->struct_count) {
+                        e->struct_id = inst;
+                        e->u.struct_lit.struct_id = inst;
+                        e->u.struct_lit.name = ctx->mod->structs[inst].name;
+                        e->u.struct_lit.name_len = ctx->mod->structs[inst].name_len;
+                    }
+                }
+            }
+        }
         break;
+    }
     case RS_EXPR_FIELD: mono_expr(ctx, e->u.field.base); break;
     case RS_EXPR_ARRAY_LIT:
         for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
             mono_expr(ctx, e->u.array_lit.elems.items[i]);
         break;
     case RS_EXPR_ARRAY_REPEAT: mono_expr(ctx, e->u.array_repeat.val); break;
+    case RS_EXPR_VEC_LIT:
+        if (e->u.vec_lit.is_repeat) {
+            mono_expr(ctx, e->u.vec_lit.repeat_val);
+            mono_expr(ctx, e->u.vec_lit.repeat_count);
+        } else {
+            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+                mono_expr(ctx, e->u.vec_lit.elems.items[i]);
+        }
+        break;
     case RS_EXPR_INDEX: mono_expr(ctx, e->u.index.base); mono_expr(ctx, e->u.index.index); mono_expr(ctx, e->u.index.hi); break;
     case RS_EXPR_PATH:
         if (e->u.path.is_call) {
             for (size_t i = 0; i < e->u.path.args.count; i++) mono_expr(ctx, e->u.path.args.items[i]);
+            char pkey[512];
+            int pkl = snprintf(pkey, sizeof(pkey), "%.*s__%.*s",
+                               (int)e->u.path.type_len, e->u.path.type_name,
+                               (int)e->u.path.member_len, e->u.path.member);
+            int pidx = (pkl > 0 && (size_t)pkl < sizeof(pkey))
+                           ? find_fn_idx(ctx->mod, pkey, (size_t)pkl) : -1;
+            if (pidx >= 0 && ctx->mod->fns[pidx].type_param_count > 0 &&
+                e->u.path.args.count == ctx->mod->fns[pidx].param_count) {
+                const RsFn *ptpl = &ctx->mod->fns[pidx];
+                RsTypeKind ptp[8];
+                int psid[8];
+                for (size_t k = 0; k < ptpl->type_param_count; k++) {
+                    ptp[k] = rs_type_unknown(ctx->mod, e->span,
+                                             RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                             "generic argument not inferred");
+                    psid[k] = -1;
+                }
+                for (size_t i = 0; i < e->u.path.args.count; i++) {
+                    const RsParam *pm = &ptpl->params[i];
+                    int asid = -1;
+                    RsTypeKind aty = infer_arg_type(ctx, e->u.path.args.items[i], &asid);
+                    if (pm->type_param) {
+                        for (size_t k = 0; k < ptpl->type_param_count; k++) {
+                            if (ptpl->type_params[k].len == pm->type_param_len &&
+                                memcmp(ptpl->type_params[k].name, pm->type_param,
+                                       pm->type_param_len) == 0) {
+                                ptp[k] = aty;
+                                psid[k] = asid;
+                                break;
+                            }
+                        }
+                    } else {
+                        mono_infer_nested_param(ctx->mod, pm, aty, asid, ptp, psid,
+                                                ptpl->type_param_count);
+                    }
+                }
+                mono_infer_enclosing_struct_args(ctx->mod, ptpl, ptp, psid);
+                size_t pmlen = 0;
+                const char *pmname = mono_instantiate(ctx->mod, ctx->owner_module_id,
+                                                      pidx, ptp, psid, &pmlen);
+                if (pmname && pmlen > ptpl->name_len + 2 &&
+                    memcmp(pmname, ptpl->name, ptpl->name_len) == 0) {
+                    e->u.path.type_name = ptpl->name;
+                    e->u.path.type_len = ptpl->name_len;
+                    e->u.path.member = pmname + ptpl->name_len + 2;
+                    e->u.path.member_len = pmlen - ptpl->name_len - 2;
+                }
+            }
+        }
+        if (!e->u.path.is_call && e->u.path.type_name && e->u.path.member) {
+            char pnm[512];
+            int pnl = snprintf(pnm, sizeof(pnm), "%.*s__%.*s",
+                               (int)e->u.path.type_len, e->u.path.type_name,
+                               (int)e->u.path.member_len, e->u.path.member);
+            int pfi = (pnl > 0 && (size_t)pnl < sizeof(pnm))
+                          ? find_fn_idx(ctx->mod, pnm, (size_t)pnl) : -1;
+            if (pfi >= 0) {
+                const RsFn *pf = &ctx->mod->fns[pfi];
+                e->kind = RS_EXPR_VAR;
+                e->u.var.name = pf->name;
+                e->u.var.len = pf->name_len;
+                e->type = RS_TY_PTR;
+                e->struct_id = -1;
+                e->elem_type = RS_TY_INFER;
+                e->elem_struct_id = -1;
+                e->array_len = 0;
+            }
         }
         if (e->u.path.is_struct_lit) {
             for (size_t i = 0; i < e->u.path.field_count; i++) mono_expr(ctx, e->u.path.fields[i].value);
         }
         break;
-    case RS_EXPR_MATCH:
+    case RS_EXPR_MATCH: {
         mono_expr(ctx, e->u.match_expr.subject);
+        int ssid = -1;
+        RsTypeKind sty = infer_arg_type(ctx, e->u.match_expr.subject, &ssid);
         for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
-            if (e->u.match_expr.arms[i].guard) mono_expr(ctx, e->u.match_expr.arms[i].guard);
-            mono_expr(ctx, e->u.match_expr.arms[i].body);
+            size_t saved_syms = ctx->sym_count;
+            RsMatchArm *arm = &e->u.match_expr.arms[i];
+            for (size_t pi = 0; pi < arm->pat_count; pi++)
+                mono_bind_pattern(ctx, &arm->pats[pi], sty, ssid,
+                                  e->u.match_expr.subject_ref, false);
+            if (arm->guard) mono_expr(ctx, arm->guard);
+            mono_expr(ctx, arm->body);
+            ctx->sym_count = saved_syms;
         }
         break;
+    }
     case RS_EXPR_METHOD_CALL: {
         mono_expr(ctx, e->u.method_call.receiver);
         for (size_t i = 0; i < e->u.method_call.args.count; i++)
@@ -1163,9 +2527,9 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
             tl = ctx->mod->enums[rsid].name_len;
         }
         if (tn) {
-            char mkey[192];
-            size_t ctl = tl < 80 ? tl : 80;
-            size_t cml = e->u.method_call.name_len < 80 ? e->u.method_call.name_len : 80;
+            char mkey[1024];
+            size_t ctl = tl < 800 ? tl : 800;
+            size_t cml = e->u.method_call.name_len < 160 ? e->u.method_call.name_len : 160;
             memcpy(mkey, tn, ctl);
             mkey[ctl] = '_';
             mkey[ctl + 1] = '_';
@@ -1182,7 +2546,13 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 for (size_t k = 0; k < tpl->type_param_count; k++) {
                     tp_types[k] = rs_type_unknown(ctx->mod, e->span, RS_SHIM_PARSER_GENERIC_UNKNOWN, "generic argument not inferred");
                     tp_sids[k] = -1;
+                    if (k < e->explicit_type_count &&
+                        e->explicit_types[k] != RS_TY_INFER) {
+                        tp_types[k] = e->explicit_types[k];
+                        tp_sids[k] = e->explicit_sids[k];
+                    }
                 }
+                e->explicit_type_count = 0;
                 for (size_t i = 0; i < e->u.method_call.args.count; i++) {
                     RsParam *pm = &tpl->params[i + 1];
                     if (!pm->type_param) {
@@ -1197,7 +2567,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     }
                     RsExpr *arg = e->u.method_call.args.items[i];
                     if (i + 1 < 16 && arg->kind == RS_EXPR_VAR) {
-                        int tidx = find_fn_idx(ctx->mod, arg->u.var.name, arg->u.var.len);
+                        int tidx = mono_resolve_fn_arg(ctx, arg);
                         if (tidx >= 0) {
                             if (ctx->mod->fns[tidx].name_len >= 12 &&
                                 memcmp(ctx->mod->fns[tidx].name, "_rs_closure_", 12) == 0)
@@ -1210,8 +2580,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                                 if (tpl->type_params[k].len == pm->type_param_len &&
                                     memcmp(tpl->type_params[k].name, pm->type_param,
                                            pm->type_param_len) == 0) {
-                                    tp_types[k] = RS_TY_I64;
-                                    tp_sids[k] = -1;
+                                    if (rs_type_is_unresolved(tp_types[k])) {
+                                        tp_types[k] = RS_TY_I64;
+                                        tp_sids[k] = -1;
+                                    }
                                     break;
                                 }
                             }
@@ -1221,7 +2593,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     for (size_t k = 0; k < tpl->type_param_count; k++) {
                         if (tpl->type_params[k].len == pm->type_param_len &&
                             !memcmp(tpl->type_params[k].name, pm->type_param, pm->type_param_len)) {
-                            tp_types[k] = infer_arg_type(ctx, arg, &tp_sids[k]);
+                            if (rs_type_is_unresolved(tp_types[k]))
+                                tp_types[k] = infer_arg_type(ctx, arg, &tp_sids[k]);
                             break;
                         }
                     }
@@ -1280,6 +2653,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.param_count = tpl->param_count;
                     inst.attrs = tpl->attrs;
                     inst.span = tpl->span;
+                    inst.module_id = ctx->owner_module_id >= 0
+                                         ? ctx->owner_module_id : tpl->module_id;
+                    inst.source_path = tpl->source_path;
+                    inst.source = tpl->source;
                     inst.inferred_ret = tpl->inferred_ret;
                     inst.params = (RsParam *)rs_alloc(&ctx->mod->arena,
                                                       (tpl->param_count + extra_caps) * sizeof(RsParam));
@@ -1298,6 +2675,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                                 }
                             }
                         }
+                        rs_subst_generic_type(ctx->mod, &inst.params[i].type,
+                                              &inst.params[i].struct_id, NULL,
+                                              NULL, NULL, tp_types, tp_sids,
+                                              tpl->type_param_count, tpl->span);
                     }
                     RsParam rw_caps[16];
                     for (size_t ci = 0; ci < extra_caps; ci++) {
@@ -1334,7 +2715,13 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                             }
                         }
                     }
+                    rs_subst_generic_type(ctx->mod, &inst.ret_type,
+                                          &inst.ret_struct_id, NULL, NULL, NULL,
+                                          tp_types, tp_sids,
+                                          tpl->type_param_count, tpl->span);
                     clone_block(&ctx->mod->arena, &tpl->body, &inst.body);
+                    subst_block_types(ctx->mod, &inst.body, tp_types, tp_sids,
+                                      tpl->type_param_count, tpl->span);
                     s_rw_mod = ctx->mod;
                     s_rw_caps = rw_caps;
                     s_rw_cap_count = extra_caps;
@@ -1398,8 +2785,20 @@ static void mono_stmt(RsMonoCtx *ctx, RsStmt *s) {
         RsTypeKind ty = s->u.let_s.type;
         int sid = s->u.let_s.struct_id;
         if (ty == RS_TY_INFER && s->u.let_s.init) ty = infer_arg_type(ctx, s->u.let_s.init, &sid);
+        const char *fname = NULL;
+        size_t flen = 0;
+        if (s->u.let_s.init && s->u.let_s.init->kind == RS_EXPR_VAR) {
+            int fi = find_fn_idx(ctx->mod, s->u.let_s.init->u.var.name,
+                                 s->u.let_s.init->u.var.len);
+            if (fi >= 0) {
+                fname = ctx->mod->fns[fi].name;
+                flen = ctx->mod->fns[fi].name_len;
+            }
+        }
         if (ctx->sym_count < 256)
-            ctx->syms[ctx->sym_count++] = (RsMonoSym){ s->u.let_s.name, s->u.let_s.name_len, ty, sid };
+            ctx->syms[ctx->sym_count++] = (RsMonoSym){
+                s->u.let_s.name, s->u.let_s.name_len, ty, sid, fname, flen
+            };
         break;
     }
     case RS_STMT_ASSIGN:
@@ -1441,34 +2840,79 @@ void rs_mono_module(RsModule *mod) {
     /* Monomorphize generic calls inside constant initializers too. */
     for (size_t i = 0; i < mod->const_count; i++) {
         if (!mod->consts[i].value) continue;
-        if (rs_module_crate_trusted(mod->consts[i].module_id)) continue;
+        if (!rs_module_crate_active(mod->consts[i].module_id)) continue;
         RsMonoCtx cctx;
         memset(&cctx, 0, sizeof(cctx));
         cctx.mod = mod;
+        cctx.owner_module_id = mod->consts[i].module_id;
         mono_expr(&cctx, mod->consts[i].value);
     }
     /* First instantiate calls inside concrete functions (and any newly added ones). */
     for (size_t i = 0; i < mod->fn_count; i++) {
         if (mod->fns[i].type_param_count > 0) continue;
         if (mod->fns[i].is_test && !mod->test_mode) continue;
-        if (rs_module_crate_trusted(mod->fns[i].module_id)) continue;
+        if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
+        if (mod->fns[i].from_generic_template) {
+            bool unresolved = false;
+            for (size_t pi = 0; pi < mod->fns[i].param_count; pi++)
+                if (rs_type_is_unresolved(mod->fns[i].params[pi].type)) {
+                    unresolved = true;
+                    break;
+                }
+            if (unresolved) continue;
+        }
         RsMonoCtx ctx;
         memset(&ctx, 0, sizeof(ctx));
         ctx.mod = mod;
+        ctx.owner_module_id = mod->fns[i].module_id;
         for (size_t j = 0; j < mod->fns[i].param_count; j++) {
             const RsParam *p = &mod->fns[i].params[j];
             if (ctx.sym_count < 256)
-                ctx.syms[ctx.sym_count++] = (RsMonoSym){ p->name, p->name_len, p->type, p->struct_id };
+                ctx.syms[ctx.sym_count++] = (RsMonoSym){ p->name, p->name_len, p->type, p->struct_id, NULL, 0 };
         }
+        s_mono_cur_fn = mod->fns[i].name;
+        s_mono_cur_fn_len = mod->fns[i].name_len;
         mono_block(&ctx, &mod->fns[i].body);
+        s_mono_cur_fn = NULL;
+        s_mono_cur_fn_len = 0;
     }
 
     /* Drop unspecialized generic templates so check/borrow/emit only see concrete functions. */
     size_t w = 0;
     for (size_t i = 0; i < mod->fn_count; i++) {
-        if (mod->fns[i].type_param_count == 0) {
-            mod->fns[w++] = mod->fns[i];
+        if (mod->fns[i].type_param_count != 0) continue;
+        if (mod->fns[i].from_generic_template) {
+            bool unresolved = false;
+            for (size_t pi = 0; pi < mod->fns[i].param_count; pi++) {
+                if (rs_type_is_unresolved(mod->fns[i].params[pi].type)) {
+                    unresolved = true;
+                    break;
+                }
+            }
+            if (unresolved) {
+                bool referenced = false;
+                for (size_t j = 0; j < mod->fn_count; j++) {
+                    if (j == i || mod->fns[j].type_param_count != 0) continue;
+                    if (mod->fns[j].from_generic_template) {
+                        bool junres = false;
+                        for (size_t pi = 0; pi < mod->fns[j].param_count; pi++)
+                            if (rs_type_is_unresolved(mod->fns[j].params[pi].type)) {
+                                junres = true;
+                                break;
+                            }
+                        if (junres) continue;
+                    }
+                    if (block_uses_var(&mod->fns[j].body,
+                                       mod->fns[i].name, mod->fns[i].name_len)) {
+                        referenced = true;
+                        break;
+                    }
+                }
+                if (!referenced) continue;
+                mod->fns[i].from_generic_template = false;
+            }
         }
+        mod->fns[w++] = mod->fns[i];
     }
     mod->fn_count = w;
 }
