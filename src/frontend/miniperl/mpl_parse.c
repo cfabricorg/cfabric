@@ -70,9 +70,9 @@ static bool mpl_kw(CfStr s) {
     case 2: return MPL_IS(s, "my") || MPL_IS(s, "if");
     case 3: return MPL_IS(s, "our") || MPL_IS(s, "sub") || MPL_IS(s, "for") ||
                    MPL_IS(s, "say") || MPL_IS(s, "die") || MPL_IS(s, "pop");
-    case 4: return MPL_IS(s, "else") || MPL_IS(s, "next") || MPL_IS(s, "last") ||
+    case 4: return MPL_IS(s, "open") || MPL_IS(s, "else") || MPL_IS(s, "next") || MPL_IS(s, "last") ||
                    MPL_IS(s, "exit") || MPL_IS(s, "push");
-    case 5: return MPL_IS(s, "local") || MPL_IS(s, "elsif") || MPL_IS(s, "while") ||
+    case 5: return MPL_IS(s, "close") || MPL_IS(s, "local") || MPL_IS(s, "elsif") || MPL_IS(s, "while") ||
                    MPL_IS(s, "until") || MPL_IS(s, "print");
     case 6: return MPL_IS(s, "return") || MPL_IS(s, "unless");
     case 7: return MPL_IS(s, "foreach");
@@ -252,6 +252,26 @@ static void mpl_parse_args(MplLex *lex, MplExpr *call) {
 
 static MplExpr *mpl_parse_primary(MplLex *lex) {
     int line = lex->t.line;
+    if (mpl_is_sym(lex, "/")) {
+        const char *start = lex->next;
+        const char *end = memchr(start, '/', (size_t)(lex->end - start));
+        if (!end) mpl_die(line, "unterminated match");
+        for (const char *p = start; p < end; p++)
+            if (strchr("\\.^$*+?()[]{}|\n", *p)) mpl_die(line, "only literal matches are supported");
+        MplExpr *e = mpl_expr(MPL_E_MATCH, line);
+        e->text = cf_str_between(start, end);
+        lex->next = end + 1;
+        mpl_next(lex);
+        return e;
+    }
+    if (mpl_accept_sym(lex, "<")) {
+        MplExpr *e = mpl_expr(MPL_E_READ, line);
+        if (lex->t.kind != MPL_T_ID) mpl_die(line, "expected a filehandle after '<'");
+        e->text = lex->t.text;
+        mpl_next(lex);
+        mpl_expect_sym(lex, ">");
+        return e;
+    }
     if (lex->t.kind == MPL_T_NUM) {
         MplExpr *e = mpl_expr(MPL_E_NUM, line);
         e->num = lex->t.num;
@@ -571,15 +591,81 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
         mpl_push_stmt(list, n, s);
         return;
     }
-    if (mpl_is_kw(lex, "print") || mpl_is_kw(lex, "say")) {
-        CfStr kw = lex->t.text;
+    if (mpl_is_kw(lex, "open") || mpl_is_kw(lex, "close")) {
+        bool open = mpl_is_kw(lex, "open");
+        MplStmt *s = mpl_stmt(open ? MPL_S_OPEN : MPL_S_CLOSE, line);
         mpl_next(lex);
-        MplStmt *s = mpl_stmt(MPL_S_PRINT, line);
-        s->text = kw;
-        if (!mpl_is_sym(lex, ";") && !mpl_is_sym(lex, "}") && lex->t.kind != MPL_T_EOF)
+        bool paren = mpl_accept_sym(lex, "(");
+        if (open && mpl_is_kw(lex, "my")) mpl_next(lex);
+        if (lex->t.kind != MPL_T_ID) mpl_die(line, "expected a filehandle");
+        s->handle = lex->t.text;
+        mpl_next(lex);
+        if (open) {
+            mpl_expect_sym(lex, ",");
+            if (lex->t.kind != MPL_T_STR) mpl_die(line, "expected a literal open mode");
+            s->text = lex->t.text;
+            mpl_next(lex);
+            mpl_expect_sym(lex, ",");
             s->e = mpl_parse_expr(lex);
+        }
+        if (paren) mpl_expect_sym(lex, ")");
+        if (lex->t.kind == MPL_T_ID && MPL_IS(lex->t.text, "or")) {
+            mpl_next(lex);
+            if (!mpl_is_kw(lex, "die")) mpl_die(line, "expected 'die' after 'or'");
+            mpl_next(lex);
+            if (!mpl_is_sym(lex, ";") && !mpl_is_sym(lex, "}") && lex->t.kind != MPL_T_EOF)
+                s->error = mpl_parse_expr(lex);
+        }
         mpl_accept_sym(lex, ";");
         mpl_push_stmt(list, n, s);
+        return;
+    }
+    if (mpl_is_kw(lex, "print") || mpl_is_kw(lex, "say")) {
+        CfStr kw = lex->t.text, handle = {0};
+        mpl_next(lex);
+        if (mpl_accept_sym(lex, "{")) {
+            if (lex->t.kind != MPL_T_ID) mpl_die(line, "expected a filehandle");
+            handle = lex->t.text;
+            mpl_next(lex);
+            mpl_expect_sym(lex, "}");
+        } else if (lex->t.kind == MPL_T_ID) {
+            MplLex look = *lex;
+            mpl_next(&look);
+            if (MPL_IS(lex->t.text, "STDERR") || MPL_IS(lex->t.text, "STDOUT") ||
+                look.t.kind == MPL_T_STR || look.t.kind == MPL_T_ID || look.t.kind == MPL_T_NUM) {
+                handle = lex->t.text;
+                *lex = look;
+            }
+        }
+        unsigned first = *n;
+        for (;;) {
+            MplStmt *s = mpl_stmt(MPL_S_PRINT, line);
+            s->handle = handle;
+            if (!mpl_is_sym(lex, ";") && !mpl_is_sym(lex, "}") && lex->t.kind != MPL_T_EOF)
+                s->e = mpl_parse_expr(lex);
+            mpl_push_stmt(list, n, s);
+            bool more = mpl_accept_sym(lex, ",");
+            s->text = more ? CF_STR_LIT("print") : kw;
+            if (!more) break;
+        }
+        if (mpl_is_kw(lex, "if") || mpl_is_kw(lex, "unless")) {
+            bool invert = mpl_is_kw(lex, "unless");
+            mpl_next(lex);
+            MplStmt *guard = mpl_stmt(MPL_S_IF, line);
+            guard->e = mpl_parse_expr(lex);
+            if (invert) {
+                MplExpr *neg = mpl_expr(MPL_E_UNARY, line);
+                neg->text = CF_STR_LIT("!");
+                neg->a = guard->e;
+                guard->e = neg;
+            }
+            guard->nbody = *n - first;
+            guard->body = mpl_alloc(guard->nbody * sizeof(*guard->body));
+            memcpy(guard->body, *list + first, guard->nbody * sizeof(*guard->body));
+            (*list)[first] = guard;
+            *n = first + 1;
+        }
+        mpl_accept_sym(lex, ";");
         return;
     }
 

@@ -42,7 +42,7 @@ typedef struct {
 
 typedef enum {
     MPL_E_NUM, MPL_E_STR, MPL_E_VAR, MPL_E_OP, MPL_E_CALL,
-    MPL_E_UNARY, MPL_E_TERNARY, MPL_E_ASSIGN, MPL_E_LIST, MPL_E_INCDEC
+    MPL_E_UNARY, MPL_E_TERNARY, MPL_E_ASSIGN, MPL_E_LIST, MPL_E_INCDEC, MPL_E_READ, MPL_E_MATCH
 } MplExprKind;
 
 typedef struct MplExpr MplExpr;
@@ -58,7 +58,7 @@ struct MplExpr {
 
 typedef enum {
     MPL_S_BLOCK, MPL_S_EXPR, MPL_S_IF, MPL_S_WHILE, MPL_S_FOR,
-    MPL_S_SUB, MPL_S_RETURN, MPL_S_PRINT, MPL_S_DECL, MPL_S_LOOPCTRL
+    MPL_S_SUB, MPL_S_RETURN, MPL_S_PRINT, MPL_S_DECL, MPL_S_LOOPCTRL, MPL_S_OPEN, MPL_S_CLOSE
 } MplStmtKind;
 
 typedef struct MplStmt MplStmt;
@@ -72,6 +72,8 @@ struct MplStmt {
     MplStmt **els;
     unsigned nels;
     CfStr text;
+    CfStr handle;         /* optional stream for print or open/close */
+    MplExpr *error;       /* open ... or die */
     CfStr *names;         /* MPL_S_DECL: every declared variable */
     unsigned nnames;
 };

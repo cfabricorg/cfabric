@@ -185,6 +185,34 @@ def check(tmp):
     assert r.stdout == "7\n", (r.stdout, r.stderr)
     count += 2
 
+    # Verify both streams and EOF in the JIT and a separately linked program.
+    def streams(source, data, out, err, status=0):
+        nonlocal count
+        exe = Path(tmp) / "streams"
+        built = compiler("--exe", "-o", exe, source)
+        assert built.returncode == 0, built.stderr
+        for cmd in ([CFABRIC, source], [exe]):
+            r = subprocess.run(cmd, input=data, capture_output=True, text=True, cwd=ROOT, timeout=10)
+            assert (r.returncode, r.stdout, r.stderr) == (status, out, err), (cmd, r)
+            count += 1
+
+    streams(examples / "stdin.pl", "", "", "Lines read: 0\n")
+    streams(examples / "stdin.pl", "first\n\nlast", "1: first\n2: \n3: last", "Lines read: 3\n")
+    echo = write(tmp, "echo.pl", 'while (<STDIN>) { print "hit " if (/win/); print "echo " . $_; }')
+    long_line = "a" * 8192
+    streams(echo, "win\n" + long_line, "hit echo win\necho " + long_line, "")
+    sample = examples / "files.pl"
+    raw = sample.read_bytes()
+    streams(sample, "", f"Lines: {len(raw.splitlines())}\n", f"Bytes read: {len(raw)}\n")
+    path = Path(tmp) / "data.txt"
+    copy = write(tmp, "files.pl", f'my $path = "{path}";'
+                 'open my $out, ">", $path; print {$out} "one\\n"; close $out;'
+                 'open my $more, ">>", $path; print $more "two"; close $more;'
+                 'open my $in, "<", $path; while (<$in>) { print $_; } close $in;')
+    streams(copy, "", "one\ntwo", "")
+    missing = write(tmp, "missing.pl", f'open my $in, "<", "{path}.missing" or die "missing\\n";')
+    streams(missing, "", "", "missing\n", 1)
+
     # Outside the subset: a diagnostic, not a silent wrong answer.
     for name, source, needle in [
         ("hash", "my %h;\n", "hash"),

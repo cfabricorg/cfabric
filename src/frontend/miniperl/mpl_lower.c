@@ -12,7 +12,7 @@
 typedef struct {
     CfStr name;
     uint32_t slot;  /* global byte offset if shared */
-    bool shared, is_str;
+    bool shared, is_str, is_handle;
 } MplVar;
 
 typedef struct {
@@ -33,7 +33,13 @@ typedef struct {
     unsigned nparams;          /* @_ holds params 0..nparams-1 */
 } MplLower;
 
+typedef struct MplBuffer {
+    struct MplBuffer *next;
+    uint32_t off, cap;
+} MplBuffer;
+
 typedef struct {
+    MplBuffer *buffers;
     MplProgram *prog;
     MplVar *globals;
     unsigned nglobals;
@@ -222,7 +228,7 @@ static bool mpl_expr_is_str(MplLower *l, MplExpr *e) {
         MplVar *v = mpl_lookup(l, e->text);
         return v && v->is_str;
     }
-    return e->kind == MPL_E_STR || (e->kind == MPL_E_OP && MPL_IS(e->text, "."));
+    return e->kind == MPL_E_STR || e->kind == MPL_E_READ || (e->kind == MPL_E_OP && MPL_IS(e->text, "."));
 }
 
 static MplVar *mpl_resolve(MplLower *l, CfStr name) {
@@ -279,6 +285,8 @@ static int mpl_cmp_cc(CfStr op) {
 /* --- expressions ---------------------------------------------------------- */
 
 static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e);
+
+#include "mpl_io.inc"
 
 /* @_ is the argument array of the current subroutine: its params bound as
  * slots, so `my ($n) = @_;` and `$_[0]` both read them. */
@@ -431,6 +439,18 @@ static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
 
 static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
     switch (e->kind) {
+    case MPL_E_MATCH: {
+        mpl_require_stdio(e->line);
+        MplVar *topic = mpl_lookup(l, CF_STR_LIT("$_"));
+        if (!topic || !topic->is_str) mpl_die(e->line, "match requires a string in $_");
+        CType params[] = {mpl_string, mpl_string};
+        int id = mpl_extern("strstr", 2, false, mpl_string, params);
+        uint16_t args[] = {mpl_read(topic), mpl_str_addr(e->text)};
+        uint16_t hit = mpl_call(l, OP_EXTERN_CALL, id, args, 2, 2);
+        return mpl_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, hit, mpl_const(0), WIRE_NONE, 0);
+    }
+    case MPL_E_READ:
+        return mpl_readline(l, e);
     case MPL_E_NUM:
         return mpl_const(e->num);
     case MPL_E_STR:
@@ -563,16 +583,36 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
         mpl_write(var, init);
         return;
     }
+    case MPL_S_OPEN: case MPL_S_CLOSE:
+        mpl_file_stmt(l, s);
+        return;
     case MPL_S_PRINT: {
-        if (s->e) {
-            uint16_t v = mpl_lower_expr(l, s->e);
-            /* A string literal or a variable known to hold a string prints
-             * with %s; everything else (including arithmetic) is an integer. */
-            bool is_str = mpl_expr_is_str(l, s->e);
-            if (is_str) mpl_printf_str_str(l, "%s", v);
+        uint16_t stream = s->handle.len && !MPL_IS(s->handle, "STDOUT")
+                        ? mpl_stream(l, s->handle, s->line) : WIRE_NONE;
+        MplExpr *e = s->e;
+        /* Print concatenated strings directly, without a bounded temporary. */
+        if (e && e->kind == MPL_E_OP && MPL_IS(e->text, ".") &&
+            mpl_expr_is_str(l, e->a) && mpl_expr_is_str(l, e->b)) {
+            uint16_t a = mpl_lower_expr(l, e->a);
+            uint16_t b = mpl_lower_expr(l, e->b);
+            if (stream == WIRE_NONE) {
+                uint16_t args[] = {mpl_str_addr(CF_STR_LIT("%s%s")), a, b};
+                mpl_call(l, OP_EXTERN_CALL, mpl_printf_id(), args, 3, 1);
+            } else {
+                mpl_fprint(l, stream, a, true);
+                mpl_fprint(l, stream, b, true);
+            }
+        } else if (e) {
+            uint16_t v = mpl_lower_expr(l, e);
+            bool string = mpl_expr_is_str(l, e);
+            if (stream != WIRE_NONE) mpl_fprint(l, stream, v, string);
+            else if (string) mpl_printf_str_str(l, "%s", v);
             else mpl_printf_str_int(l, mpl_int_format(), v);
         }
-        if (MPL_IS(s->text, "say")) mpl_printf_str(l, "\n");
+        if (MPL_IS(s->text, "say")) {
+            if (stream == WIRE_NONE) mpl_printf_str(l, "\n");
+            else mpl_fprint(l, stream, mpl_str_addr(CF_STR_LIT("\n")), true);
+        }
         return;
     }
     case MPL_S_IF: {
@@ -609,6 +649,11 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
         l->continue_labels[depth] = top;
         mpl_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)top);
         uint16_t c = mpl_lower_expr(l, s->e);
+        if (s->e->kind == MPL_E_READ) {
+            MplVar *topic = mpl_resolve(l, CF_STR_LIT("$_"));
+            topic->is_str = true;
+            mpl_write(topic, c);
+        }
         mpl_node(OP_BRZ, 0, 0, c, WIRE_NONE, WIRE_NONE, (int32_t)done);
         mpl_lower_block(l, s->body, s->nbody);
         mpl_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)top);
@@ -660,8 +705,7 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
             return;
         }
         if (MPL_IS(s->text, "die")) {
-            mpl_printf_str(l, "died\n");
-            mpl_call_ext1(l, mpl_exit_id(), mpl_const(1));
+            mpl_die_message(l, s->e, s->line, "died\n");
             mpl_node(OP_RET, 0, 0, mpl_const(0), WIRE_NONE, WIRE_NONE, 0);
             return;
         }
@@ -852,6 +896,7 @@ void mpl_compile_pipeline(const char *source, const char *path) {
         }
     }
     mpl_lower_block(l, prog.top, prog.ntop);
+    mpl_free_lines(l);
     mpl_node(OP_RET, 0, 0, mpl_const(0), WIRE_NONE, WIRE_NONE, 0);
     main->end_node = g_cf.node_count;
 
