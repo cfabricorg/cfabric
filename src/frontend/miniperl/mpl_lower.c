@@ -44,6 +44,24 @@ typedef struct {
 
 static MplUnit g_unit;
 
+/* A scalar must hold either an integer or a pointer. On small targets
+ * wider arguments use an indirect ABI, so use the native word throughout. */
+static uint8_t mpl_type(void) {
+    return cf_ptr_size() == 2 ? TY_I16 : cf_ptr_size() == 4 ? TY_I32 : TY_I64;
+}
+
+static uint8_t mpl_mem(void) {
+    return cf_ptr_size() == 2 ? MEM_I16 : cf_ptr_size() == 4 ? MEM_I32 : MEM_I64;
+}
+
+static uint8_t mpl_scale(void) {
+    return cf_ptr_size() == 2 ? 1 : cf_ptr_size() == 4 ? 2 : 3;
+}
+
+static const char *mpl_int_format(void) {
+    return cf_ptr_size() == 8 ? "%lld" : "%d";
+}
+
 /* --- IR helpers ----------------------------------------------------------- */
 
 static uint16_t mpl_node(uint8_t op, uint8_t flags, uint8_t aux,
@@ -76,17 +94,18 @@ static void mpl_slot_write(unsigned slot, uint16_t value) {
 }
 
 static uint32_t mpl_global_alloc(CfStr name, uint32_t size) {
-    g_cf.data_used = (g_cf.data_used + 7u) & ~7u;
+    uint32_t align = cf_ptr_size();
+    g_cf.data_used = (g_cf.data_used + align - 1) & ~(align - 1);
     if (g_cf.global_count >= MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
         cf_micro_diag_error_at(0, 0, "miniperl: global storage limit exceeded");
     uint32_t off = g_cf.data_used;
     GlobalVar *g = &g_cf.globals[g_cf.global_count++];
     memset(g, 0, sizeof(*g));
-    g->type = (CType){.base = TY_I64};
+    g->type = (CType){.base = mpl_type()};
     g->data_off = off;
     g->byte_size = size;
     g->is_static = true;
-    g->alignment = 8;
+    g->alignment = align;
     cf_str_terminate(g->name, name);
     g_cf.data_used += size;
     return off;
@@ -98,12 +117,12 @@ static uint16_t mpl_glob_addr(uint32_t off) {
 }
 
 static uint16_t mpl_glob_load(uint32_t off) {
-    return mpl_node(OP_MEM_LD, FLAG_PURE, MEM_I64, mpl_glob_addr(off),
+    return mpl_node(OP_MEM_LD, FLAG_PURE, mpl_mem(), mpl_glob_addr(off),
                     WIRE_NONE, WIRE_NONE, 0);
 }
 
 static void mpl_glob_store(uint32_t off, uint16_t value) {
-    mpl_node(OP_MEM_ST, 0, MEM_I64, mpl_glob_addr(off), WIRE_NONE, value, 0);
+    mpl_node(OP_MEM_ST, 0, mpl_mem(), mpl_glob_addr(off), WIRE_NONE, value, 0);
 }
 
 static uint16_t mpl_str_addr(CfStr s) {
@@ -134,42 +153,21 @@ static int mpl_extern(const char *name, uint8_t nparams, bool variadic,
     return (int)id;
 }
 
-/* OP_ARG nodes carry their argument index in aux; `next` is the vararg list
- * link. Fixed arguments use UINT16_MAX, the first vararg links to 0, and
- * OP_EXTERN_CALL.next is the vararg count. */
-static uint16_t mpl_call_extn(MplLower *l, int id, uint8_t nargs,
-                              const uint16_t *args) {
+/* Keep fixed arguments separate from the numbered vararg slots. */
+static uint16_t mpl_call(MplLower *l, uint8_t op, unsigned id,
+                         const uint16_t *args, uint8_t nargs, uint8_t fixed) {
     for (uint8_t i = 0; i < nargs; i++) {
-        uint16_t a = mpl_node(OP_ARG, 0, i, args[i], WIRE_NONE, WIRE_NONE, 8);
-        g_cf.nodes[a].next = UINT16_MAX;
+        uint16_t a = mpl_node(OP_ARG, 0, i, args[i], WIRE_NONE, WIRE_NONE, cf_ptr_size());
+        g_cf.nodes[a].next = i < fixed ? UINT16_MAX : (uint16_t)(i - fixed);
     }
-    uint16_t call = mpl_node(OP_EXTERN_CALL, 0, nargs, WIRE_NONE, WIRE_NONE,
-                             WIRE_NONE, id);
-    g_cf.nodes[call].next = 0;
-    if (l) l->core->has_calls = true;
-    return call;
-}
-
-/* printf/strlen-like call where the first `fixed` arguments are positional
- * and the rest are variadic: those chain through OP_ARG.next and the call
- * records how many there are. */
-static uint16_t mpl_call_vararg(MplLower *l, int id, uint8_t nargs,
-                                const uint16_t *args, uint8_t fixed) {
-    for (uint8_t i = 0; i < nargs; i++) {
-        uint16_t a = mpl_node(OP_ARG, 0, i, args[i], WIRE_NONE, WIRE_NONE, 8);
-        g_cf.nodes[a].next = i < fixed ? UINT16_MAX :
-                             (i == nargs - 1 ? 0 : (uint16_t)(i + 1));
-    }
-    uint16_t call = mpl_node(OP_EXTERN_CALL, 0, nargs, WIRE_NONE, WIRE_NONE,
-                             WIRE_NONE, id);
-    g_cf.nodes[call].next = nargs > fixed ? (uint16_t)(nargs - fixed) : 0;
-    if (l) l->core->has_calls = true;
+    uint16_t call = mpl_node(op, 0, nargs, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)id);
+    g_cf.nodes[call].next = nargs - fixed;
+    l->core->has_calls = true;
     return call;
 }
 
 static uint16_t mpl_call_ext1(MplLower *l, int id, uint16_t a0) {
-    uint16_t args[1] = {a0};
-    return mpl_call_extn(l, id, 1, args);
+    return mpl_call(l, OP_EXTERN_CALL, id, &a0, 1, 1);
 }
 
 static int mpl_printf_id(void) {
@@ -184,7 +182,7 @@ static int mpl_exit_id(void) {
 
 static int mpl_strlen_id(void) {
     CType params[1] = {{.base = TY_I8, .ptr_depth = 1}};
-    return mpl_extern("strlen", 1, false, (CType){.base = TY_I64}, params);
+    return mpl_extern("strlen", 1, false, (CType){.base = mpl_type()}, params);
 }
 
 static void mpl_printf_str(MplLower *l, const char *s) {
@@ -195,13 +193,13 @@ static void mpl_printf_str(MplLower *l, const char *s) {
 static void mpl_printf_str_str(MplLower *l, const char *fmt, uint16_t str) {
     uint16_t addr = mpl_str_addr(cf_str_cstr(fmt));
     uint16_t args[2] = {addr, str};
-    mpl_call_vararg(l, mpl_printf_id(), 2, args, 1);
+    mpl_call(l, OP_EXTERN_CALL, mpl_printf_id(), args, 2, 1);
 }
 
 static void mpl_printf_str_int(MplLower *l, const char *fmt, uint16_t val) {
     uint16_t addr = mpl_str_addr(cf_str_cstr(fmt));
     uint16_t args[2] = {addr, val};
-    mpl_call_vararg(l, mpl_printf_id(), 2, args, 1);
+    mpl_call(l, OP_EXTERN_CALL, mpl_printf_id(), args, 2, 1);
 }
 
 /* --- scope helpers -------------------------------------------------------- */
@@ -234,7 +232,7 @@ static MplVar *mpl_resolve(MplLower *l, CfStr name) {
          * top-level scalar into addressable storage. */
         if (v->slot == UINT32_MAX) {
             v->shared = true;
-            v->slot = mpl_global_alloc(name, 8);
+            v->slot = mpl_global_alloc(name, cf_ptr_size());
         }
         return v;
     }
@@ -306,13 +304,13 @@ static uint16_t mpl_elem_load(MplArray *a, uint16_t index) {
         return mpl_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(kinds[a->scale], a->scale),
                         base, index, WIRE_NONE, 0);
     }
-    return mpl_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_I64, 3),
-                    mpl_glob_addr(a->off), index, WIRE_NONE, 8);
+    return mpl_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(mpl_mem(), mpl_scale()),
+                    mpl_glob_addr(a->off), index, WIRE_NONE, cf_ptr_size());
 }
 
 static void mpl_elem_store(MplArray *a, uint16_t index, uint16_t value) {
-    mpl_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 3),
-             mpl_glob_addr(a->off), index, value, 8);
+    mpl_node(OP_MEM_ST, 0, MEM_AUX(mpl_mem(), mpl_scale()),
+             mpl_glob_addr(a->off), index, value, cf_ptr_size());
 }
 
 static uint16_t mpl_array_push(MplLower *l, MplArray *a, uint16_t v) {
@@ -355,12 +353,12 @@ static uint16_t mpl_concat(MplLower *l, uint16_t a, uint16_t b) {
     g_cf.data_used += size;
     uint16_t buf = mpl_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
                             WIRE_NONE, (int32_t)off);
-    CType params[3] = {{.base = TY_I8, .ptr_depth = 1}, {.base = TY_U64},
+    CType params[3] = {{.base = TY_I8, .ptr_depth = 1}, {.base = cf_ptr_size() == 4 ? TY_U32 : TY_U64},
                        {.base = TY_I8, .ptr_depth = 1}};
     int id = mpl_extern("snprintf", 3, true, (CType){.base = TY_I32}, params);
     uint16_t fmt = mpl_str_addr(CF_STR_LIT("%s%s"));
     uint16_t args[5] = {buf, mpl_const(size), fmt, a, b};
-    mpl_call_vararg(l, id, 5, args, 3);
+    mpl_call(l, OP_EXTERN_CALL, id, args, 5, 3);
     return buf;
 }
 
@@ -371,7 +369,7 @@ static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
             uint16_t v = mpl_lower_expr(l, e->args[i]);
             bool is_str = mpl_expr_is_str(l, e->args[i]);
             if (is_str) mpl_printf_str_str(l, "%s", v);
-            else mpl_printf_str_int(l, "%lld", v);
+            else mpl_printf_str_int(l, mpl_int_format(), v);
         }
         if (MPL_IS(name, "say")) mpl_printf_str(l, "\n");
         return mpl_const(e->nargs);
@@ -426,17 +424,7 @@ static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
         for (unsigned i = 0; i < e->nargs; i++)
             args[i] = mpl_lower_expr(l, e->args[i]);
         for (unsigned i = e->nargs; i < fn->nparams; i++) args[i] = mpl_const(0);
-        for (unsigned i = 0; i < fn->nparams; i++) {
-            uint16_t a = mpl_node(OP_ARG, 0, (uint8_t)i, args[i], WIRE_NONE,
-                                  WIRE_NONE, 8);
-            g_cf.nodes[a].next = UINT16_MAX;
-        }
-        uint16_t call = mpl_node(OP_CORE_CALL, 0, (uint8_t)fn->nparams,
-                                 WIRE_NONE, WIRE_NONE, WIRE_NONE,
-                                 (int32_t)g_unit.fn_cores[sub]);
-        g_cf.nodes[call].next = 0;
-        l->core->has_calls = true;
-        return call;
+        return mpl_call(l, OP_CORE_CALL, g_unit.fn_cores[sub], args, fn->nparams, fn->nparams);
     }
     cf_micro_diag_error_at(e->line, 0, "miniperl: unknown function '%.*s'", CF_STR_FMT(name));
 }
@@ -582,7 +570,7 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
              * with %s; everything else (including arithmetic) is an integer. */
             bool is_str = mpl_expr_is_str(l, s->e);
             if (is_str) mpl_printf_str_str(l, "%s", v);
-            else mpl_printf_str_int(l, "%lld", v);
+            else mpl_printf_str_int(l, mpl_int_format(), v);
         }
         if (MPL_IS(s->text, "say")) mpl_printf_str(l, "\n");
         return;
@@ -700,11 +688,11 @@ static void mpl_setup_core(unsigned core_id, CfStr name, unsigned arity,
     cf_str_terminate(core->name, name);
     core->is_defined = true;
     core->is_static = !is_main;
-    core->ret_type = (CType){.base = is_main ? TY_I32 : TY_I64};
+    core->ret_type = (CType){.base = is_main ? TY_I32 : mpl_type()};
     core->num_params = (uint8_t)arity;
     core->param_offset = cf_reserve_param_types((uint8_t)arity);
     for (unsigned i = 0; i < arity; i++) {
-        g_cf.param_types[core->param_offset + i] = (CType){.base = TY_I64};
+        g_cf.param_types[core->param_offset + i] = (CType){.base = mpl_type()};
         (void)mpl_new_slot(core);
     }
     if (is_main) g_cf.main_core_id = (int32_t)core_id;
@@ -767,6 +755,7 @@ static void mpl_scan_globals(MplProgram *prog) {
             uint64_t value = (uint64_t)e->args[1]->num;
             uint8_t scale = value <= UINT8_MAX ? 0 : value <= UINT16_MAX ? 1 :
                             value <= UINT32_MAX ? 2 : 3;
+            if (scale > mpl_scale()) scale = mpl_scale();
             if (scale > a->scale) a->scale = scale;
             a->count++;
             prefix++;
@@ -780,7 +769,7 @@ static void mpl_scan_globals(MplProgram *prog) {
         MplArray *a = &g_unit.arrays[i];
         if (a->mutated || !a->count) {
             a->count = 0;
-            a->off = mpl_global_alloc(a->name, 8u * (1 + 4096));
+            a->off = mpl_global_alloc(a->name, cf_ptr_size() * (1 + 4096));
             continue;
         }
         unsigned width = 1u << a->scale;
@@ -856,7 +845,7 @@ void mpl_compile_pipeline(const char *source, const char *path) {
         if (v->shared) continue;
         if (main->num_locals >= MAX_LOCALS - MPL_MAX_VARS) {
             v->shared = true;
-            v->slot = mpl_global_alloc(v->name, 8);
+            v->slot = mpl_global_alloc(v->name, cf_ptr_size());
         } else {
             v->slot = mpl_new_slot(main);
             mpl_slot_write(v->slot, mpl_const(0));
