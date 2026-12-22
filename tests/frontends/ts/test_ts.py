@@ -3569,6 +3569,19 @@ def test_native_batches():
 
 def test_regexp():
     source = r"""
+        function count(input: string): number {
+            let n = 0;
+            while (n < input.length) {
+                const ch = input[n];
+                if (/[a-zA-Z0-9._\/$:-]/.test(ch)) n++;
+                else break;
+            }
+            return n;
+        }
+        const matches = (s: string) => s.length > 0 && /[0-9._"'}]/.test(s);
+        console.log(count("Ab9._/$:-!"), matches("9"), matches("}"), matches("a"));
+        const x = 8;
+        console.log(x! / 2 / 2, !/[0-9._]/.test("A"));
         const r = /([a-z]+)(\d+)/gi;
         const m = r.exec("🪐 FoO123");
         console.log(m[0],m[1],m[2],m.index,r.lastIndex);
@@ -3590,8 +3603,11 @@ def test_regexp():
         console.log([1].concat([2],3,[4]).join());
         try { const invalid = new RegExp("("); } catch (e) { console.log(e.name); }
     """
-    want = ("FoO123 FoO 123 3 9\nfalse 0\n2\ntrue\nfoo,bar,baz\na,b,c\n123-testABC\na11b22\n"
+    want = ("9 true true false\n2 true\n"
+            "FoO123 FoO 123 3 9\nfalse 0\n2\ntrue\nfoo,bar,baz\na,b,c\n123-testABC\na11b22\n"
             "App,App\n3\nAeP\n2\nhe\ntrue true\n101\n1,2,3,4\nSyntaxError\n")
+    run("--parse-only", "--lang=ts", "-e", source)
+    run("--lang=ts", "-e", "if (/[0-9._]) {}", expected=1, error="unterminated regular expression")
     for no_opt in (False, True):
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
     with tempfile.TemporaryDirectory() as directory:

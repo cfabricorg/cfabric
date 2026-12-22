@@ -188,17 +188,11 @@ static bool arrow_head(TsLexer lex) {
     }
     if (lex.token.kind != '(') return false;
     unsigned depth = 1;
-    bool operand = true;
     advance(&lex);
     if (lex.token.kind != TS_NAME && lex.token.kind != ')' && lex.token.kind != '{' &&
         lex.token.kind != '[' && lex.token.kind != TS_SPREAD) return false;
     while (lex.token.kind) {
         int kind = lex.token.kind;
-        if (kind == '/' && operand) {
-            syntax_regexp(&lex);
-            operand = false;
-            continue;
-        }
         if (kind == '(') depth++;
         if (kind == ')' && !--depth) {
             advance(&lex);
@@ -213,9 +207,6 @@ static bool arrow_head(TsLexer lex) {
             }
             return lex.token.kind == TS_ARROW;
         }
-        operand = kind == '(' || kind == '[' || kind == ',' || kind == ':' || kind == '=' ||
-                  kind == '?' || kind == '!' || kind == TS_ARROW || kind == TS_RETURN ||
-                  kind == TS_AWAIT || kind == TS_THROW || kind == TS_YIELD || precedence(kind);
         advance(&lex);
     }
     return false;
@@ -265,7 +256,7 @@ static bool syntax_primary(TsParser *p, int min_prec) {
         expect(p, '(', "'(' after import");
         syntax_expr(p, 1);
         expect(p, ')', "')' after import path");
-    } else if (p->lex.token.kind == '/') {
+    } else if (p->lex.token.kind == TS_REGEXP || p->lex.token.kind == '/') {
         syntax_regexp(&p->lex);
     } else if (take(p, TS_TEMPLATE_HEAD)) {
         do { syntax_expr(p, 1); } while (take(p, TS_TEMPLATE_MIDDLE));

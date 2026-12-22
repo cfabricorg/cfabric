@@ -50,6 +50,40 @@ static const char *scan_digits(const char *s, unsigned radix, int line) {
     return s;
 }
 
+static int precedence(int kind);
+
+/* Scan the whole literal wherever an operand is expected. Lookahead passes
+ * must never interpret quotes, delimiters or digits inside a regexp as code. */
+static bool regexp_after(int kind) {
+    return kind == '(' || kind == '[' || kind == '{' || kind == ',' ||
+           kind == ':' || kind == ';' || kind == '=' || kind == '?' ||
+           kind == '~' || kind == TS_ARROW || kind == TS_RETURN || kind == TS_AWAIT ||
+           kind == TS_THROW || kind == TS_YIELD || kind == TS_CASE || kind == TS_ELSE ||
+           kind == TS_TYPEOF || kind == TS_VOID || kind == TS_SPREAD || kind == TS_COMPOUND ||
+           kind == TS_LOGICAL_ASSIGN || kind == TS_TEMPLATE_HEAD || kind == TS_TEMPLATE_MIDDLE ||
+           precedence(kind);
+}
+
+static const char *scan_regexp(const char *s, int line) {
+    bool in_class = false;
+    while (*s && *s != '\r' && *s != '\n') {
+        if (*s == '\\') {
+            s++;
+            if (!*s || *s == '\r' || *s == '\n') break;
+        } else if (*s == '[') {
+            in_class = true;
+        } else if (*s == ']') {
+            in_class = false;
+        } else if (*s == '/' && !in_class) {
+            s++;
+            while (name_start(*s)) s++;
+            return s;
+        }
+        s++;
+    }
+    ts_die(line, "unterminated regular expression");
+}
+
 static void advance(TsLexer *lex) {
     static const struct { CfStr text; int kind; } operators[] = {
         {CF_STR_INIT("=>"), TS_ARROW}, {CF_STR_INIT("..."), TS_SPREAD},
@@ -97,6 +131,7 @@ static void advance(TsLexer *lex) {
     const char *start = s;
     int kind = (unsigned char)*s;
     int start_line = line;
+    bool operand = !lex->token.kind || lex->regexp_allowed;
     bool resume = *s == '}' && lex->template_count && !lex->braces[lex->template_count - 1];
     if (*s == '`' || resume) {
         /* Each fragment has one delimiter at either end for decode_literal.
@@ -128,6 +163,9 @@ static void advance(TsLexer *lex) {
         if (*s != quote) ts_die(line, "unterminated string literal");
         s++;
         kind = TS_STRING;
+    } else if (*s == '/' && operand) {
+        s = scan_regexp(s + 1, line);
+        kind = TS_REGEXP;
     } else if (digit(*s) || (*s == '.' && digit(s[1]))) {
         unsigned radix = *s == '0' ? bi_prefix(s[1]) : 0;
         if (radix) {
@@ -176,6 +214,10 @@ static void advance(TsLexer *lex) {
         if (kind == '{' && ++*depth == 0) ts_die(line, "too many nested braces");
         if (kind == '}') (*depth)--;
     }
+    /* Prefix ! expects an operand, postfix ! keeps the preceding value.
+     * A keyword used as a property name also ends an expression. */
+    lex->regexp_allowed = kind == '!' ? operand :
+        lex->token.kind != '.' && lex->token.kind != TS_OPTIONAL && regexp_after(kind);
     lex->token = (TsToken){cf_str_between(start, s), kind, start_line};
     if (kind == TS_TEMPLATE_HEAD || kind == TS_TEMPLATE_MIDDLE) s++; /* opening brace */
     lex->next_line = line;
@@ -227,30 +269,16 @@ static void enter(TsParser *p) {
     if (++p->depth > 128) ts_die(p->lex.token.line, "nesting limit exceeded");
 }
 
-/* Only an operand can start a regexp. Scan from the slash itself so quotes,
- * comment markers and braces inside the pattern never become source tokens. */
+/* A slash in a statement position can also start a regexp, e.g. after if (...). */
 static CfStr syntax_regexp(TsLexer *lex) {
-    const char *start = lex->token.text.ptr;
-    bool in_class = false;
-    const char *s = lex->next;
-    while (*s && *s != '\r' && *s != '\n') {
-        if (*s == '\\') {
-            s++;
-            if (!*s || *s == '\r' || *s == '\n') break;
-        } else if (*s == '[') {
-            in_class = true;
-        } else if (*s == ']') {
-            in_class = false;
-        } else if (*s == '/' && !in_class) {
-            s++;
-            while (name_start(*s)) s++;
-            lex->next = s;
-            advance(lex);
-            return cf_str_between(start, s);
-        }
-        s++;
+    CfStr raw = lex->token.text;
+    if (lex->token.kind == '/') {
+        lex->next = scan_regexp(lex->next, lex->token.line);
+        raw = cf_str_between(raw.ptr, lex->next);
+        lex->regexp_allowed = false;
     }
-    ts_die(lex->token.line, "unterminated regular expression");
+    advance(lex);
+    return raw;
 }
 
 static uint64_t capture_bit(CfStr name) {
@@ -259,7 +287,7 @@ static uint64_t capture_bit(CfStr name) {
 
 static void skip_to_closing(TsParser *p, int open, int close) {
     unsigned depth = 1;
-    bool operand = true, closure = false;
+    bool closure = false;
     int prev_kind = 0;
     CfStr prev_name = {0};
     bool bracket_destr[32] = {0};
@@ -344,11 +372,6 @@ static void skip_to_closing(TsParser *p, int open, int close) {
         }
         prev_kind = kind;
         if (kind == TS_NAME) prev_name = p->lex.token.text;
-        if (kind == '/' && operand) {
-            syntax_regexp(&p->lex);
-            operand = false;
-            continue;
-        }
         if ((kind == TS_NAME || kind == TS_IMPORT) && p->registering) record_reference(p);
         if (kind == TS_TRY) p->has_handlers = true;
         if (kind == TS_AWAIT) p->saw_await = true;
@@ -357,9 +380,6 @@ static void skip_to_closing(TsParser *p, int open, int close) {
         if (kind == TS_ARROW || kind == TS_FUNCTION) p->saw_closure = true;
         if (kind == open) depth++;
         if (kind == close && --depth == 0) return;
-        operand = kind == '(' || kind == '[' || kind == ',' || kind == ':' || kind == '=' ||
-                  kind == '?' || kind == '!' || kind == TS_ARROW || kind == TS_RETURN ||
-                  kind == TS_AND || kind == TS_OR || kind == TS_THROW || kind == TS_YIELD || kind == ';';
         advance(&p->lex);
     }
 }

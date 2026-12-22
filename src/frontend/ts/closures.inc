@@ -92,12 +92,6 @@ static TsValue inline_closure(TsParser *p) {
     int prev = 0;
     bool body = ordinary;
     while (lex.token.kind && lex.token.text.ptr < p->lex.token.text.ptr) {
-        if (lex.token.kind == '/' && (!prev || prev == '(' || prev == '=' || prev == ',' ||
-                                      prev == ':' || prev == TS_RETURN || prev == TS_YIELD || prev == TS_ARROW)) {
-            syntax_regexp(&lex);
-            prev = TS_STRING;
-            continue;
-        }
         /* Object methods have no function keyword. As in skip_to_closing,
          * a control block may conservatively keep extra bindings shared. */
         if (lex.token.kind == TS_ARROW || lex.token.kind == TS_FUNCTION ||

@@ -242,7 +242,7 @@ static TsValue operand(TsParser *p, uint8_t expected) {
     }
     if (take(p, '{')) return object_literal(p, local);
     if (take(p, '[')) return array_literal(p);
-    if (tok.kind == '/') return regexp_literal(p);
+    if (tok.kind == TS_REGEXP || tok.kind == '/') return regexp_literal(p);
     if (take(p, TS_IMPORT)) {
         expect(p, '(', "'(' after import");
         TsValue spec = coerce(p, tok.line, TS_TYPE_ANY, expression(p, 1));

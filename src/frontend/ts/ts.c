@@ -65,7 +65,7 @@ enum {
     TS_AWAIT, TS_YIELD, TS_DELETE, TS_INSTANCEOF, TS_IN, TS_ARROW, TS_SPREAD, TS_LOGICAL_ASSIGN,
     TS_TEMPLATE_HEAD, TS_TEMPLATE_MIDDLE, TS_TEMPLATE_END, TS_BIGINT,
     TS_EQ, TS_NE, TS_LOOSE_EQ, TS_LOOSE_NE, TS_LE, TS_GE, TS_AND, TS_OR, TS_UNSUPPORTED,
-    TS_SHL, TS_SHR, TS_USHR, TS_POWER,
+    TS_SHL, TS_SHR, TS_USHR, TS_POWER, TS_REGEXP,
 };
 
 /* Stay within the eight ARM64 argument registers for each type. macOS uses
@@ -85,6 +85,7 @@ typedef struct {
     TsToken token;
     const char *next;
     int next_line, previous_line;
+    bool regexp_allowed;
     uint8_t template_count;
     uint16_t braces[16]; /* unmatched object/block braces per interpolation */
 } TsLexer;
