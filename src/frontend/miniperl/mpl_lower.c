@@ -12,7 +12,8 @@
 typedef struct {
     CfStr name;
     uint32_t slot;  /* global byte offset if shared */
-    bool shared, is_str, is_ptr;
+    bool shared;
+    CType type;
     enum { MPL_NONE, MPL_FILE, MPL_DIR } handle;
 } MplVar;
 
@@ -241,18 +242,44 @@ static MplVar *mpl_lookup(MplLower *l, CfStr name) {
     return mpl_global(name);
 }
 
-static bool mpl_expr_is_str(MplLower *l, MplExpr *e) {
-    if (!e) return false;
+static const CType mpl_string = {.base = TY_I8, .ptr_depth = 1};
+
+static CType mpl_expr_type(MplLower *l, MplExpr *e);
+
+static const StructField *mpl_field(MplLower *l, MplExpr *e) {
+    CType ptr = mpl_expr_type(l, e->a);
+    if (!ptr.ptr_depth || ptr.base < TY_STRUCT_BASE ||
+        (unsigned)(ptr.base - TY_STRUCT_BASE) >= g_unit.prog->nrecords)
+        mpl_die(e->line, "field access requires ptr<Struct>");
+    const StructDef *record = &g_unit.prog->records[ptr.base - TY_STRUCT_BASE];
+    for (unsigned i = 0; i < record->num_fields; i++)
+        if (cf_str_eq(record->fields[i].name, e->text)) return &record->fields[i];
+    mpl_die(e->line, "%s has no field '%.*s'", record->name, CF_STR_FMT(e->text));
+}
+
+static CType mpl_expr_type(MplLower *l, MplExpr *e) {
+    CType number = {.base = mpl_type()};
+    if (!e) return number;
+    if (e->kind == MPL_E_FIELD) return mpl_field(l, e)->type;
     if (e->kind == MPL_E_CALL) {
         MplExtern *fn = mpl_external(g_unit.prog->externs, e->text);
-        return fn && fn->result.ptr_depth && fn->result.base == TY_I8;
+        if (fn) return fn->result;
     }
     if (e->kind == MPL_E_VAR) {
         MplVar *v = mpl_lookup(l, e->text);
-        return v && v->is_str;
+        if (v) return v->type;
     }
-    return e->kind == MPL_E_STR || e->kind == MPL_E_READ || e->kind == MPL_E_READDIR ||
-           (e->kind == MPL_E_OP && MPL_IS(e->text, "."));
+    if (e->kind == MPL_E_STR || e->kind == MPL_E_READ || e->kind == MPL_E_READDIR ||
+        (e->kind == MPL_E_OP && MPL_IS(e->text, "."))) return mpl_string;
+    return number;
+}
+
+static bool mpl_is_string(CType type) {
+    return type.ptr_depth && type.base == TY_I8;
+}
+
+static bool mpl_expr_is_str(MplLower *l, MplExpr *e) {
+    return mpl_is_string(mpl_expr_type(l, e));
 }
 
 static MplVar *mpl_resolve(MplLower *l, CfStr name) {
@@ -394,17 +421,6 @@ static uint16_t mpl_concat(MplLower *l, uint16_t a, bool left_str, uint16_t b, b
     return buf;
 }
 
-static bool mpl_expr_is_ptr(MplLower *l, MplExpr *e) {
-    if (!e) return false;
-    if (e->kind == MPL_E_VAR) {
-        MplVar *v = mpl_lookup(l, e->text);
-        return v && v->is_ptr;
-    }
-    if (e->kind != MPL_E_CALL) return false;
-    MplExtern *fn = mpl_external(g_unit.prog->externs, e->text);
-    return fn && fn->result.ptr_depth && fn->result.base == TY_VOID;
-}
-
 /* Clear unspecified upper bits on narrow ABI results. The same conversion
  * supplies the sign/zero extension required for narrow fixed arguments. */
 static uint16_t mpl_convert(uint16_t value, CType type) {
@@ -424,10 +440,11 @@ static uint16_t mpl_foreign_call(MplLower *l, MplExpr *e, MplExtern *fn) {
     for (unsigned i = 0; i < fn->arity; i++) {
         MplExpr *arg = e->args[i];
         CType type = fn->params[i];
-        bool str = mpl_expr_is_str(l, arg), ptr = mpl_expr_is_ptr(l, arg);
+        CType actual = mpl_expr_type(l, arg);
         bool null = arg->kind == MPL_E_NUM && !arg->num;
-        bool valid = !type.ptr_depth ? !str && !ptr :
-                     type.base == TY_I8 ? str : ptr || str || null;
+        bool valid = !type.ptr_depth ? !actual.ptr_depth :
+                     type.base == TY_VOID ? actual.ptr_depth || null :
+                     actual.ptr_depth && type.base == actual.base;
         if (!valid) mpl_die(arg->line, "%.*s argument %u expects %s", CF_STR_FMT(fn->name),
                             i + 1, !type.ptr_depth ? "an integer" : type.base == TY_I8 ? "str" : "ptr");
         args[i] = mpl_convert(mpl_lower_expr(l, arg), type);
@@ -518,10 +535,22 @@ static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
 
 static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
     switch (e->kind) {
+    case MPL_E_FIELD: {
+        const StructField *field = mpl_field(l, e);
+        uint16_t base = mpl_lower_expr(l, e->a);
+        CType t = field->type;
+        if (t.is_array) return mpl_binary(OP_ADD, base, mpl_const(field->offset));
+        static const uint8_t kinds[] = {
+            [TY_I8] = MEM_I8, [TY_U8] = MEM_U8, [TY_I16] = MEM_I16, [TY_U16] = MEM_U16,
+            [TY_I32] = MEM_I32, [TY_U32] = MEM_U32, [TY_I64] = MEM_I64, [TY_U64] = MEM_I64
+        };
+        return mpl_node(OP_MEM_LD, FLAG_PURE, t.ptr_depth ? mpl_mem() : kinds[t.base],
+                        base, WIRE_NONE, WIRE_NONE, (int32_t)field->offset);
+    }
     case MPL_E_MATCH: {
         mpl_require_stdio(e->line);
         MplVar *topic = mpl_lookup(l, CF_STR_LIT("$_"));
-        if (!topic || !topic->is_str) mpl_die(e->line, "match requires a string in $_");
+        if (!topic || !mpl_is_string(topic->type)) mpl_die(e->line, "match requires a string in $_");
         CType params[] = {mpl_string, mpl_string};
         int id = mpl_extern("strstr", 2, false, mpl_string, params);
         uint16_t args[] = {mpl_read(topic), mpl_str_addr(e->text)};
@@ -591,11 +620,11 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
             else if (MPL_IS(e->text, "-=")) rhs = mpl_node(OP_SUB, FLAG_PURE, 0, cur, rhs, WIRE_NONE, 0);
             else if (MPL_IS(e->text, "*=")) rhs = mpl_node(OP_MUL, FLAG_PURE, 0, cur, rhs, WIRE_NONE, 0);
             else if (MPL_IS(e->text, "/=")) rhs = mpl_node(OP_SDIV, FLAG_PURE, 0, cur, rhs, WIRE_NONE, 0);
-            else if (MPL_IS(e->text, ".=")) rhs = mpl_concat(l, cur, var->is_str, rhs, string);
+            else if (MPL_IS(e->text, ".=")) rhs = mpl_concat(l, cur, mpl_is_string(var->type), rhs, string);
             string = MPL_IS(e->text, ".=");
         }
-        var->is_ptr = MPL_IS(e->text, "=") && mpl_expr_is_ptr(l, e->b);
-        var->is_str = string;
+        var->type = MPL_IS(e->text, "=") ? mpl_expr_type(l, e->b) :
+                    string ? mpl_string : (CType){.base = mpl_type()};
         mpl_write(var, rhs);
         return rhs;
     }
@@ -665,8 +694,7 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
             cf_micro_diag_error_at(s->line, 0, "miniperl: hashes are not supported yet");
         MplVar *var = mpl_resolve(l, s->text);
         uint16_t init = s->e ? mpl_lower_expr(l, s->e) : mpl_const(0);
-        var->is_ptr = mpl_expr_is_ptr(l, s->e);
-        var->is_str = mpl_expr_is_str(l, s->e);
+        var->type = mpl_expr_type(l, s->e);
         mpl_write(var, init);
         return;
     }
@@ -743,7 +771,7 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
         uint16_t c = mpl_lower_expr(l, s->e);
         if (s->e->kind == MPL_E_READ || s->e->kind == MPL_E_READDIR) {
             MplVar *topic = mpl_resolve(l, CF_STR_LIT("$_"));
-            topic->is_str = true;
+            topic->type = mpl_string;
             mpl_write(topic, c);
         }
         mpl_node(OP_BRZ, 0, 0, c, WIRE_NONE, WIRE_NONE, (int32_t)done);

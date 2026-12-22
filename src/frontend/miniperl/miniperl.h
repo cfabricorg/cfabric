@@ -43,6 +43,8 @@ typedef struct MplExtern {
 
 typedef struct {
     MplExtern *externs;
+    StructDef *records;
+    unsigned nrecords;
     const char *next, *end;
     int line;
     MplTok t;
@@ -52,7 +54,7 @@ typedef struct {
 
 typedef enum {
     MPL_E_NUM, MPL_E_STR, MPL_E_VAR, MPL_E_OP, MPL_E_CALL,
-    MPL_E_UNARY, MPL_E_TERNARY, MPL_E_ASSIGN, MPL_E_LIST, MPL_E_INCDEC, MPL_E_READ, MPL_E_MATCH, MPL_E_READDIR
+    MPL_E_UNARY, MPL_E_TERNARY, MPL_E_ASSIGN, MPL_E_LIST, MPL_E_INCDEC, MPL_E_READ, MPL_E_MATCH, MPL_E_READDIR, MPL_E_FIELD
 } MplExprKind;
 
 typedef struct MplExpr MplExpr;
@@ -102,6 +104,8 @@ typedef struct {
 
 typedef struct {
     MplExtern *externs;
+    StructDef *records;
+    unsigned nrecords;
     MplSub subs[MPL_MAX_FUNCS];
     unsigned nsubs;
     MplStmt **top;

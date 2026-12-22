@@ -6,7 +6,6 @@
 #endif
 
 static const CType mpl_file = {.base = TY_VOID, .ptr_depth = 1};
-static const CType mpl_string = {.base = TY_I8, .ptr_depth = 1};
 
 static void mpl_require_stdio(int line) {
     if ((g_cf.cli_flags & CLI_BARE_METAL) || cf_target_windows() ||

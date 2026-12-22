@@ -273,6 +273,10 @@ def check(tmp):
         long long pair(long long a, long long b) { return a + b; }
         char *echo_string(char *s) { return s; }
         void touch(void) {}
+        struct Record { signed char flag; int count; const char *name; char code[5]; };
+        static struct Record row = {-5, 37, "test", "ABCD"};
+        struct Record *record(void) { return &row; }
+        int total(struct Record *p) { return p->flag + p->count; }
     """)
     caller = write(tmp, "shim.pl", """
         extern sub small($x: i8) -> i8;
@@ -280,7 +284,12 @@ def check(tmp):
         extern sub pair($a: i64, $b: i64) -> i64;
         extern sub echo_string($s: str) -> str;
         extern sub touch() -> void;
+        extern struct Record { flag: i8; count: i32; name: str; code: str[5]; }
+        extern sub record() -> ptr<Record>;
+        extern sub total($p: ptr<Record>) -> i32;
         touch();
+        my $row = record();
+        print $row->flag, " ", $row->{count}, " ", $row->name, " ", $row->code, " ", total($row), " ";
         print small(255), " ", medium(-1), " ", pair(20,22), " ", echo_string("ok");
     """)
     obj = Path(tmp) / "shim.o"
@@ -288,9 +297,12 @@ def check(tmp):
     r = compiler("-c", "-o", obj, caller)
     assert r.returncode == 0, r.stderr
     subprocess.run([os.environ.get("CC", "cc"), shim, obj, "-o", exe], check=True)
-    assert subprocess.check_output([exe], timeout=10) == b"-1 65535 42 ok"
+    assert subprocess.check_output([exe], timeout=10) == b"-5 37 test ABCD 32 -1 65535 42 ok"
     count += 1
     for source, needle in [
+        ("extern sub f() -> ptr<Absent>;", "unknown extern struct"),
+        ("extern struct A { n: i32; } extern sub f() -> ptr<A>; print f()->bad;", "no field"),
+        ("extern sub f() -> ptr; print f()->bad;", "requires ptr<Struct>"),
         ("extern sub puts($s: str) -> i32; puts(1);", "expects str"),
         ("extern sub f($x: i32) -> void; f();", "takes 1"),
         ("extern sub f($x: void) -> void;", "invalid extern type"),

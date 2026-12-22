@@ -376,6 +376,17 @@ static MplExpr *mpl_parse_unary(MplLex *lex) {
         return e;
     }
     MplExpr *e = mpl_parse_primary(lex);
+    while (mpl_accept_sym(lex, "->")) {
+        bool braces = mpl_accept_sym(lex, "{");
+        if (lex->t.kind != MPL_T_ID && lex->t.kind != MPL_T_KW)
+            mpl_die(line, "expected field name after '->'");
+        MplExpr *field = mpl_expr(MPL_E_FIELD, line);
+        field->text = lex->t.text;
+        field->a = e;
+        e = field;
+        mpl_next(lex);
+        if (braces) mpl_expect_sym(lex, "}");
+    }
     if (mpl_is_sym(lex, "++") || mpl_is_sym(lex, "--")) {
         MplExpr *p = mpl_expr(MPL_E_INCDEC, lex->t.line);
         p->text = lex->t.text;
@@ -780,6 +791,12 @@ static void mpl_parse_sub(MplLex *lex, MplProgram *out) {
     if (sub->nparams == 0) mpl_infer_params(sub);
 }
 
+static unsigned mpl_record_id(MplLex *lex, CfStr name) {
+    for (unsigned i = 0; i < lex->nrecords; i++)
+        if (cf_str_eq(name, cf_str_cstr(lex->records[i].name))) return i;
+    return UINT32_MAX;
+}
+
 static CType mpl_parse_type(MplLex *lex, bool result) {
     CfStr name = lex->t.text;
     CType type = {0};
@@ -796,16 +813,76 @@ static CType mpl_parse_type(MplLex *lex, bool result) {
     else if (MPL_IS(name, "i64")) type.base = TY_I64;
     else if (MPL_IS(name, "u64")) type.base = TY_U64;
     else mpl_die(lex->t.line, "invalid extern type '%.*s'", CF_STR_FMT(name));
+    if (MPL_IS(name, "ptr")) {
+        mpl_next(lex);
+        if (mpl_accept_sym(lex, "<")) {
+            unsigned id = mpl_record_id(lex, lex->t.text);
+            if (id == UINT32_MAX) mpl_die(lex->t.line, "unknown extern struct '%.*s'", CF_STR_FMT(lex->t.text));
+            type.base = TY_STRUCT_BASE + id;
+            mpl_next(lex);
+            mpl_expect_sym(lex, ">");
+        }
+        return type;
+    }
     if (cf_type_size(type) > cf_ptr_size())
         mpl_die(lex->t.line, "extern type '%.*s' exceeds target word size", CF_STR_FMT(name));
     mpl_next(lex);
     return type;
 }
 
+static void mpl_parse_record(MplLex *lex) {
+    mpl_next(lex);
+    if (lex->t.kind != MPL_T_ID || lex->nrecords == MAX_STRUCTS)
+        mpl_die(lex->t.line, "expected extern struct name");
+    if (mpl_record_id(lex, lex->t.text) != UINT32_MAX)
+        mpl_die(lex->t.line, "duplicate extern struct '%.*s'", CF_STR_FMT(lex->t.text));
+    lex->records = mpl_grow(lex->records, lex->nrecords, sizeof(*lex->records));
+    StructDef *record = &lex->records[lex->nrecords++];
+    cf_str_terminate(record->name, lex->t.text);
+    record->align = 1;
+    mpl_next(lex);
+    mpl_expect_sym(lex, "{");
+    while (!mpl_accept_sym(lex, "}")) {
+        int line = lex->t.line;
+        if ((lex->t.kind != MPL_T_ID && lex->t.kind != MPL_T_KW) || record->num_fields == UINT16_MAX)
+            mpl_die(line, "expected extern field name");
+        CfStr name = lex->t.text;
+        for (unsigned i = 0; i < record->num_fields; i++)
+            if (cf_str_eq(record->fields[i].name, name)) mpl_die(line, "duplicate field '%.*s'", CF_STR_FMT(name));
+        mpl_next(lex);
+        mpl_expect_sym(lex, ":");
+        CType t = mpl_parse_type(lex, false);
+        if (mpl_accept_sym(lex, "[")) {
+            if (t.base != TY_I8 || !t.ptr_depth || lex->t.kind != MPL_T_NUM ||
+                lex->t.num <= 0 || lex->t.num > INT32_MAX)
+                mpl_die(line, "inline strings require str[positive length]");
+            t.is_array = 1;
+            t.array_len = (uint32_t)lex->t.num;
+            mpl_next(lex);
+            mpl_expect_sym(lex, "]");
+        }
+        uint32_t align = t.is_array ? 1 : cf_type_align(t);
+        uint32_t offset = (record->size + align - 1) & ~(align - 1);
+        uint32_t bytes = t.is_array ? t.array_len : cf_type_size(t);
+        if (offset > INT32_MAX || bytes > INT32_MAX - offset) mpl_die(line, "extern struct too large");
+        record->fields = mpl_grow(record->fields, record->num_fields, sizeof(*record->fields));
+        record->fields[record->num_fields++] = (StructField){.name = name, .type = t, .offset = offset};
+        if (align > record->align) record->align = align;
+        record->size = offset + bytes;
+        if (!mpl_accept_sym(lex, ",")) mpl_expect_sym(lex, ";");
+    }
+    record->size = (record->size + record->align - 1) & ~(record->align - 1);
+    mpl_accept_sym(lex, ";");
+}
+
 static void mpl_parse_extern(MplLex *lex) {
     MplExtern *fn = mpl_alloc(sizeof(*fn));
     fn->line = lex->t.line;
     mpl_next(lex);
+    if (lex->t.kind == MPL_T_ID && MPL_IS(lex->t.text, "struct")) {
+        mpl_parse_record(lex);
+        return;
+    }
     if (!mpl_is_kw(lex, "sub")) mpl_die(fn->line, "expected 'sub' after extern");
     mpl_next(lex);
     if ((lex->t.kind != MPL_T_ID && lex->t.kind != MPL_T_KW) ||
@@ -845,6 +922,8 @@ void mpl_parse(CfStr source, MplProgram *out) {
         else mpl_parse_stmt_into(&lex, &out->top, &out->ntop);
     }
     out->externs = lex.externs;
+    out->records = lex.records;
+    out->nrecords = lex.nrecords;
     for (unsigned i = 0; i < out->nsubs; i++)
         if (mpl_external(out->externs, out->subs[i].name))
             mpl_die(out->subs[i].line, "subroutine conflicts with extern declaration");
