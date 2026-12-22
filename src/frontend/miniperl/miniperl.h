@@ -12,7 +12,7 @@
 #define MPL_MAX_FUNCS   256
 #define MPL_MAX_VARS    128
 #define MPL_MAX_ARGS     32
-#define MPL_MAX_STR    4096
+#define MPL_IS(s, lit) cf_str_eq((s), CF_STR_LIT(lit))
 
 /* --- tokens --------------------------------------------------------------- */
 
@@ -29,13 +29,11 @@ typedef struct {
     MplTokKind kind;
     int line;
     int64_t num;
-    char text[256];
-    char str[MPL_MAX_STR];
+    CfStr text;
 } MplTok;
 
 typedef struct {
-    const char *src;
-    size_t pos;
+    const char *next, *end;
     int line;
     MplTok t;
 } MplLex;
@@ -52,8 +50,7 @@ struct MplExpr {
     MplExprKind kind;
     int line;
     int64_t num;
-    char text[256];       /* var name, op, callee */
-    char str[MPL_MAX_STR];
+    CfStr text;       /* borrowed name, operator or literal, decoded if escaped */
     MplExpr *a, *b, *c;
     MplExpr **args;
     unsigned nargs;
@@ -69,21 +66,21 @@ struct MplStmt {
     MplStmtKind kind;
     int line;
     int decl_my;          /* for MPL_S_DECL */
-    MplExpr *e, *e2, *e3;
+    MplExpr *e;
     MplStmt **body;
     unsigned nbody;
     MplStmt **els;
     unsigned nels;
-    char text[256];
-    char **names;         /* MPL_S_DECL: every declared variable */
+    CfStr text;
+    CfStr *names;         /* MPL_S_DECL: every declared variable */
     unsigned nnames;
 };
 
 /* --- program -------------------------------------------------------------- */
 
 typedef struct {
-    char name[256];
-    MplExpr **params;
+    CfStr name;
+    CfStr *params;
     unsigned nparams;
     MplStmt **body;
     unsigned nbody;
@@ -95,8 +92,6 @@ typedef struct {
     unsigned nsubs;
     MplStmt **top;
     unsigned ntop;
-    const char *path;
-    const char *src;
 } MplProgram;
 
 /* --- diagnostics ---------------------------------------------------------- */
@@ -105,7 +100,8 @@ void mpl_die(int line, const char *fmt, ...) __attribute__((noreturn));
 
 /* --- lexer / parser ------------------------------------------------------- */
 
-void mpl_lex(MplLex *lex, const char *src);
-void mpl_parse(const char *source, const char *path, MplProgram *out);
+void mpl_parse(CfStr source, MplProgram *out);
+void *mpl_alloc(size_t bytes);
+void mpl_release(void);
 
 #endif /* CF_MINIPERL_INTERNAL_H */

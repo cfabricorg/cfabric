@@ -20,23 +20,64 @@ void mpl_die(int line, const char *fmt, ...) {
     va_end(ap);
 }
 
-/* --- lexer ---------------------------------------------------------------- */
+/* Nodes, decoded literals and list storage share one compilation lifetime.
+ * A new parse also releases blocks left by a diagnostic's longjmp. */
+typedef struct MplBlock {
+    struct MplBlock *prev;
+    size_t used, size;
+    uint64_t data[];
+} MplBlock;
 
-static bool mpl_kw(const char *s) {
-    static const char *const kws[] = {
-        "my", "our", "local", "sub", "return", "if", "elsif", "else",
-        "unless", "while", "until", "for", "foreach", "next", "last",
-        "print", "say", "exit", "die", "my", "print", "push", "pop"
-    };
-    for (size_t i = 0; i < sizeof(kws) / sizeof(*kws); i++)
-        if (!strcmp(s, kws[i])) return true;
-    return false;
+static MplBlock *blocks;
+
+void mpl_release(void) {
+    while (blocks) {
+        MplBlock *prev = blocks->prev;
+        free(blocks);
+        blocks = prev;
+    }
 }
 
-static void mpl_lex_set(MplLex *lex, MplTokKind kind, int line) {
-    memset(&lex->t, 0, sizeof(lex->t));
-    lex->t.kind = kind;
-    lex->t.line = line;
+void *mpl_alloc(size_t bytes) {
+    if (bytes > SIZE_MAX - sizeof(MplBlock) - 7) mpl_die(0, "allocation too large");
+    bytes = (bytes + 7) & ~(size_t)7;
+    if (!blocks || bytes > blocks->size - blocks->used) {
+        size_t size = bytes < 16384 ? 16384 : bytes;
+        MplBlock *b = calloc(1, sizeof(*b) + size);
+        if (!b) mpl_die(0, "out of memory");
+        b->prev = blocks;
+        b->size = size;
+        blocks = b;
+    }
+    void *result = (char *)blocks->data + blocks->used;
+    blocks->used += bytes;
+    return result;
+}
+
+/* Grow at powers of two. Old arrays stay valid until lowering finishes. */
+static void *mpl_grow(void *list, unsigned count, size_t width) {
+    if (count & (count - 1)) return list;
+    if (count > SIZE_MAX / width / 2) mpl_die(0, "list too large");
+    void *next = mpl_alloc((count ? 2 * (size_t)count : 1) * width);
+    if (count) memcpy(next, list, count * width);
+    return next;
+}
+
+/* --- lexer ---------------------------------------------------------------- */
+
+static bool mpl_kw(CfStr s) {
+    switch (s.len) {
+    case 2: return MPL_IS(s, "my") || MPL_IS(s, "if");
+    case 3: return MPL_IS(s, "our") || MPL_IS(s, "sub") || MPL_IS(s, "for") ||
+                   MPL_IS(s, "say") || MPL_IS(s, "die") || MPL_IS(s, "pop");
+    case 4: return MPL_IS(s, "else") || MPL_IS(s, "next") || MPL_IS(s, "last") ||
+                   MPL_IS(s, "exit") || MPL_IS(s, "push");
+    case 5: return MPL_IS(s, "local") || MPL_IS(s, "elsif") || MPL_IS(s, "while") ||
+                   MPL_IS(s, "until") || MPL_IS(s, "print");
+    case 6: return MPL_IS(s, "return") || MPL_IS(s, "unless");
+    case 7: return MPL_IS(s, "foreach");
+    default: return false;
+    }
 }
 
 static int mpl_hexval(int c) {
@@ -46,191 +87,145 @@ static int mpl_hexval(int c) {
     return -1;
 }
 
-/* Read the next token. Comments run from '#' to end of line. */
+static CfStr mpl_unescape(CfStr raw) {
+    char *buf = mpl_alloc(raw.len);
+    size_t n = 0;
+    for (size_t i = 0; i < raw.len; i++) {
+        char c = raw.ptr[i];
+        if (c == '\\') {
+            c = raw.ptr[++i]; /* scanner already consumed the escaped byte */
+            switch (c) {
+            case 'n': c = '\n'; break;
+            case 't': c = '\t'; break;
+            case 'r': c = '\r'; break;
+            case '0': c = '\0'; break;
+            }
+        }
+        buf[n++] = c;
+    }
+    return cf_str(buf, n);
+}
+
+static bool mpl_pair(char a, char b) {
+    switch (a) {
+    case '+': case '-': case '*': case '/': case '.':
+        return b == '=' || a == b || (a == '-' && b == '>');
+    case '=': case '!': return b == '=' || b == '~';
+    case '<': case '>': return b == '=';
+    case '&': case '|': return a == b;
+    default: return false;
+    }
+}
+
 static void mpl_next(MplLex *lex) {
-    const char *s = lex->src;
-    for (;;) {
-        while (s[lex->pos] == ' ' || s[lex->pos] == '\t' ||
-               s[lex->pos] == '\r' || s[lex->pos] == '\n') {
-            if (s[lex->pos] == '\n') lex->line++;
-            lex->pos++;
-        }
-        if (s[lex->pos] == '#') {
-            while (s[lex->pos] && s[lex->pos] != '\n') lex->pos++;
-            continue;
-        }
-        break;
+    const char *p = lex->next, *end = lex->end;
+    while (p < end) {
+        if (*p == '#') {
+            while (p < end && *p != '\n') p++;
+        } else if (isspace((unsigned char)*p)) {
+            lex->line += *p++ == '\n';
+        } else break;
     }
     int line = lex->line;
-    char c = s[lex->pos];
-    if (!c) { mpl_lex_set(lex, MPL_T_EOF, line); return; }
-
-    /* Numbers: decimal, 0x hex, 0b binary, and 1_000 separators. */
+    MplTok *t = &lex->t;
+    t->line = line;
+    if (p == end) {
+        t->kind = MPL_T_EOF;
+        t->text = CF_STR_LIT("end of file");
+        lex->next = p;
+        return;
+    }
+    const char *start = p;
+    char c = *p;
     if (isdigit((unsigned char)c)) {
-        size_t i = lex->pos;
         int base = 10;
-        if (c == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) { base = 16; i += 2; }
-        else if (c == '0' && (s[i + 1] == 'b' || s[i + 1] == 'B')) { base = 2; i += 2; }
-        int64_t v = 0;
+        if (c == '0' && end - p >= 2) {
+            if (p[1] == 'x' || p[1] == 'X') base = 16;
+            if (p[1] == 'b' || p[1] == 'B') base = 2;
+            if (base != 10) p += 2;
+        }
+        uint64_t v = 0;
         bool any = false;
-        while (s[i]) {
-            if (s[i] == '_') { i++; continue; }
-            int d = base == 16 ? mpl_hexval(s[i]) :
-                    (s[i] >= '0' && s[i] <= '9' ? s[i] - '0' :
-                     (s[i] >= 'a' && s[i] <= 'f' ? s[i] - 'a' + 10 : -1));
+        while (p < end) {
+            if (*p == '_') { p++; continue; }
+            int d = mpl_hexval(*p);
             if (d < 0 || d >= base) break;
             v = v * base + d;
             any = true;
-            i++;
+            p++;
         }
         if (!any) mpl_die(line, "malformed number");
-        if (s[i] == '.') mpl_die(line, "floating-point numbers are not supported yet");
-        lex->pos = i;
-        mpl_lex_set(lex, MPL_T_NUM, line);
-        lex->t.num = v;
-        return;
-    }
-
-    /* Variables: $name, @name, %name. */
-    if (c == '$' || c == '@' || c == '%') {
-        size_t i = lex->pos + 1;
-        size_t n = 0;
-        char name[256];
-        name[n++] = c;
-        while (isalnum((unsigned char)s[i]) || s[i] == '_') {
-            if (n + 2 >= sizeof(name)) mpl_die(line, "variable name too long");
-            name[n++] = s[i++];
-        }
-        if (n == 1) mpl_die(line, "expected a variable name after '%c'", c);
-        name[n] = 0;
-        lex->pos = i;
-        mpl_lex_set(lex, MPL_T_ID, line);
-        snprintf(lex->t.text, sizeof(lex->t.text), "%s", name);
-        return;
-    }
-
-    /* Barewords: keywords and identifiers. */
-    if (isalpha((unsigned char)c) || c == '_') {
-        size_t i = lex->pos;
-        size_t n = 0;
-        char word[256];
-        while (isalnum((unsigned char)s[i]) || s[i] == '_') {
-            if (n + 2 >= sizeof(word)) mpl_die(line, "identifier too long");
-            word[n++] = s[i++];
-        }
-        word[n] = 0;
-        lex->pos = i;
-        mpl_lex_set(lex, mpl_kw(word) ? MPL_T_KW : MPL_T_ID, line);
-        snprintf(lex->t.text, sizeof(lex->t.text), "%s", word);
-        return;
-    }
-
-    /* Strings: "..." with escapes, '...' literal. */
-    if (c == '"' || c == '\'') {
-        char quote = c;
-        size_t i = lex->pos + 1;
-        size_t n = 0;
-        static char strbuf[MPL_MAX_STR];
-        while (s[i] && s[i] != quote) {
-            char ch = s[i++];
-            if (quote == '"' && ch == '\\' && s[i]) {
-                char e = s[i++];
-                switch (e) {
-                case 'n': ch = '\n'; break;
-                case 't': ch = '\t'; break;
-                case 'r': ch = '\r'; break;
-                case '0': ch = '\0'; break;
-                case '\\': ch = '\\'; break;
-                case '"': ch = '"'; break;
-                case '$': ch = '$'; break;
-                case '@': ch = '@'; break;
-                default: ch = e; break;
-                }
-            } else if (ch == '\n') {
-                lex->line++;
+        if (p < end && *p == '.') mpl_die(line, "floating-point numbers are not supported yet");
+        t->kind = MPL_T_NUM;
+        t->num = (int64_t)v;
+    } else if (c == '"' || c == '\'') {
+        start = ++p;
+        bool escaped = false;
+        while (p < end && *p != c) {
+            if (c == '"' && *p == '\\') {
+                escaped = true;
+                if (++p == end) break;
             }
-            if (n + 1 >= MPL_MAX_STR) mpl_die(line, "string literal too long");
-            strbuf[n++] = ch;
+            lex->line += *p++ == '\n';
         }
-        if (s[i] != quote) mpl_die(line, "unterminated string");
-        i++;
-        lex->pos = i;
-        mpl_lex_set(lex, MPL_T_STR, line);
-        memcpy(lex->t.str, strbuf, n);
-        lex->t.str[n] = 0;
+        if (p == end) mpl_die(line, "unterminated string");
+        t->kind = MPL_T_STR;
+        t->text = cf_str_between(start, p);
+        if (escaped) t->text = mpl_unescape(t->text);
+        lex->next = p + 1;
         return;
+    } else if (c == '$' || c == '@' || isalpha((unsigned char)c) || c == '_' ||
+               (c == '%' && end - p >= 2 && (isalpha((unsigned char)p[1]) || p[1] == '_'))) {
+        bool sigil = c == '$' || c == '@' || c == '%';
+        p++;
+        while (p < end && (isalnum((unsigned char)*p) || *p == '_')) p++;
+        if (sigil && p == start + 1) mpl_die(line, "expected a variable name after '%c'", c);
+        if (p - start >= CF_IDENT_SIZE) mpl_die(line, "identifier too long");
+        t->kind = !sigil && mpl_kw(cf_str_between(start, p)) ? MPL_T_KW : MPL_T_ID;
+    } else {
+        p++;
+        if (p < end && mpl_pair(c, *p)) p++;
+        t->kind = MPL_T_SYM;
     }
-
-    /* Two-character operators. */
-    static const char *const two[] = {
-        "==", "!=", "<=", ">=", "&&", "||", "=~", "!~", "..", "**",
-        "+=", "-=", "*=", "/=", ".=", "->", "//", "++", "--"
-    };
-    for (size_t i = 0; i < sizeof(two) / sizeof(*two); i++) {
-        if (s[lex->pos] == two[i][0] && s[lex->pos + 1] == two[i][1]) {
-            lex->pos += 2;
-            mpl_lex_set(lex, MPL_T_SYM, line);
-            snprintf(lex->t.text, sizeof(lex->t.text), "%s", two[i]);
-            return;
-        }
-    }
-
-    lex->pos++;
-    mpl_lex_set(lex, MPL_T_SYM, line);
-    lex->t.text[0] = c;
-    lex->t.text[1] = 0;
+    t->text = cf_str_between(start, p);
+    lex->next = p;
 }
 
-void mpl_lex(MplLex *lex, const char *src) {
-    memset(lex, 0, sizeof(*lex));
-    lex->src = src;
-    lex->line = 1;
-    mpl_next(lex);
-}
+#define mpl_is_sym(lex, sym) ((lex)->t.kind == MPL_T_SYM && MPL_IS((lex)->t.text, sym))
+#define mpl_is_kw(lex, kw) ((lex)->t.kind == MPL_T_KW && MPL_IS((lex)->t.text, kw))
 
-static bool mpl_is_sym(MplLex *lex, const char *sym) {
-    return lex->t.kind == MPL_T_SYM && !strcmp(lex->t.text, sym);
-}
-
-static bool mpl_is_kw(MplLex *lex, const char *kw) {
-    return lex->t.kind == MPL_T_KW && !strcmp(lex->t.text, kw);
-}
-
-static bool mpl_accept_sym(MplLex *lex, const char *sym) {
-    if (!mpl_is_sym(lex, sym)) return false;
+#define mpl_accept_sym(lex, sym) mpl_accept(lex, CF_STR_LIT(sym))
+static bool mpl_accept(MplLex *lex, CfStr sym) {
+    if (lex->t.kind != MPL_T_SYM || !cf_str_eq(lex->t.text, sym)) return false;
     mpl_next(lex);
     return true;
 }
 
-
-static void mpl_expect_sym(MplLex *lex, const char *sym) {
-    if (!mpl_accept_sym(lex, sym))
-        mpl_die(lex->t.line, "expected '%s', got '%s'", sym,
-                lex->t.kind == MPL_T_EOF ? "end of file" : lex->t.text);
+#define mpl_expect_sym(lex, sym) mpl_expect(lex, CF_STR_LIT(sym))
+static void mpl_expect(MplLex *lex, CfStr sym) {
+    if (!mpl_accept(lex, sym))
+        mpl_die(lex->t.line, "expected '%.*s', got '%.*s'", CF_STR_FMT(sym),
+                CF_STR_FMT(lex->t.text));
 }
 
 /* --- AST helpers ---------------------------------------------------------- */
 
 static MplExpr *mpl_expr(MplExprKind kind, int line) {
-    MplExpr *e = calloc(1, sizeof(*e));
-    if (!e) mpl_die(line, "out of memory");
+    MplExpr *e = mpl_alloc(sizeof(*e));
     e->kind = kind;
     e->line = line;
     return e;
 }
 
 static MplStmt *mpl_stmt(MplStmtKind kind, int line) {
-    MplStmt *s = calloc(1, sizeof(*s));
-    if (!s) mpl_die(line, "out of memory");
+    MplStmt *s = mpl_alloc(sizeof(*s));
     s->kind = kind;
     s->line = line;
     return s;
 }
 
 static void mpl_push_stmt(MplStmt ***list, unsigned *n, MplStmt *s) {
-    MplStmt **grown = realloc(*list, (*n + 1) * sizeof(**list));
-    if (!grown) mpl_die(s->line, "out of memory");
-    *list = grown;
+    *list = mpl_grow(*list, *n, sizeof(**list));
     (*list)[(*n)++] = s;
 }
 
@@ -247,8 +242,7 @@ static void mpl_parse_args(MplLex *lex, MplExpr *call) {
         MplExpr *a = mpl_parse_expr(lex);
         if (call->nargs >= MPL_MAX_ARGS)
             mpl_die(a->line, "too many arguments (limit %d)", MPL_MAX_ARGS);
-        call->args = realloc(call->args, (call->nargs + 1) * sizeof(*call->args));
-        if (!call->args) mpl_die(a->line, "out of memory");
+        call->args = mpl_grow(call->args, call->nargs, sizeof(*call->args));
         call->args[call->nargs++] = a;
         if (mpl_accept_sym(lex, ",")) continue;
         mpl_expect_sym(lex, ")");
@@ -266,13 +260,13 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
     }
     if (lex->t.kind == MPL_T_STR) {
         MplExpr *e = mpl_expr(MPL_E_STR, line);
-        snprintf(e->str, sizeof(e->str), "%s", lex->t.str);
+        e->text = lex->t.text;
         mpl_next(lex);
         return e;
     }
     if (lex->t.kind == MPL_T_ID) {
         MplExpr *e = mpl_expr(MPL_E_VAR, line);
-        snprintf(e->text, sizeof(e->text), "%s", lex->t.text);
+        e->text = lex->t.text;
         mpl_next(lex);
         /* A bareword followed by '(' is a function call. */
         if (mpl_is_sym(lex, "(")) {
@@ -292,8 +286,7 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
         if (mpl_accept_sym(lex, "]")) return e;
         for (;;) {
             MplExpr *item = mpl_parse_expr(lex);
-            e->args = realloc(e->args, (e->nargs + 1) * sizeof(*e->args));
-            if (!e->args) mpl_die(line, "out of memory");
+            e->args = mpl_grow(e->args, e->nargs, sizeof(*e->args));
             e->args[e->nargs++] = item;
             if (mpl_accept_sym(lex, ",")) continue;
             mpl_expect_sym(lex, "]");
@@ -306,21 +299,19 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
         return mpl_parse_primary(lex);
     }
     /* A call with the parens omitted, e.g. `print $x`, `push @a, $v`. */
-    if (lex->t.kind == MPL_T_KW && (!strcmp(lex->t.text, "print") ||
-        !strcmp(lex->t.text, "say") || !strcmp(lex->t.text, "push") ||
-        !strcmp(lex->t.text, "pop"))) {
-        char name[256];
-        snprintf(name, sizeof(name), "%s", lex->t.text);
+    if (lex->t.kind == MPL_T_KW && (MPL_IS(lex->t.text, "print") ||
+        MPL_IS(lex->t.text, "say") || MPL_IS(lex->t.text, "push") ||
+        MPL_IS(lex->t.text, "pop"))) {
+        CfStr name = lex->t.text;
         mpl_next(lex);
         MplExpr *e = mpl_expr(MPL_E_CALL, line);
-        snprintf(e->text, sizeof(e->text), "%s", name);
+        e->text = name;
         if (lex->t.kind != MPL_T_EOF && !mpl_is_sym(lex, ";") &&
             !mpl_is_sym(lex, "}") && !mpl_is_sym(lex, ")") &&
             !mpl_is_sym(lex, ",")) {
             for (;;) {
                 MplExpr *a = mpl_parse_expr(lex);
-                e->args = realloc(e->args, (e->nargs + 1) * sizeof(*e->args));
-                if (!e->args) mpl_die(line, "out of memory");
+                e->args = mpl_grow(e->args, e->nargs, sizeof(*e->args));
                 e->args[e->nargs++] = a;
                 if (mpl_accept_sym(lex, ",")) continue;
                 break;
@@ -328,28 +319,26 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
         }
         return e;
     }
-    mpl_die(line, "unexpected '%s' in expression",
-            lex->t.kind == MPL_T_EOF ? "end of file" : lex->t.text);
+    mpl_die(line, "unexpected '%.*s' in expression",
+            CF_STR_FMT(lex->t.text));
 }
 
 static MplExpr *mpl_parse_unary(MplLex *lex) {
     int line = lex->t.line;
     if (mpl_is_sym(lex, "-") || mpl_is_sym(lex, "!") || mpl_is_sym(lex, "+") ||
         mpl_is_sym(lex, "~")) {
-        char op[8];
-        snprintf(op, sizeof(op), "%s", lex->t.text);
+        CfStr op = lex->t.text;
         mpl_next(lex);
         MplExpr *e = mpl_expr(MPL_E_UNARY, line);
-        snprintf(e->text, sizeof(e->text), "%s", op);
+        e->text = op;
         e->a = mpl_parse_unary(lex);
         return e;
     }
     if (mpl_is_sym(lex, "++") || mpl_is_sym(lex, "--")) {
-        char op[8];
-        snprintf(op, sizeof(op), "%s", lex->t.text);
+        CfStr op = lex->t.text;
         mpl_next(lex);
         MplExpr *e = mpl_expr(MPL_E_INCDEC, line);
-        snprintf(e->text, sizeof(e->text), "%s", op);
+        e->text = op;
         e->a = mpl_parse_unary(lex);
         e->num = 0;   /* prefix */
         return e;
@@ -357,7 +346,7 @@ static MplExpr *mpl_parse_unary(MplLex *lex) {
     MplExpr *e = mpl_parse_primary(lex);
     if (mpl_is_sym(lex, "++") || mpl_is_sym(lex, "--")) {
         MplExpr *p = mpl_expr(MPL_E_INCDEC, lex->t.line);
-        snprintf(p->text, sizeof(p->text), "%s", lex->t.text);
+        p->text = lex->t.text;
         mpl_next(lex);
         p->a = e;
         p->num = 1;   /* postfix */
@@ -367,13 +356,13 @@ static MplExpr *mpl_parse_unary(MplLex *lex) {
 }
 
 /* Precedence climbing for the binary operators the subset carries. */
-static int mpl_binprec(const char *op) {
-    if (!strcmp(op, "*") || !strcmp(op, "/") || !strcmp(op, "%") || !strcmp(op, "**")) return 7;
-    if (!strcmp(op, "+") || !strcmp(op, "-") || !strcmp(op, ".")) return 6;
-    if (!strcmp(op, "<") || !strcmp(op, ">") || !strcmp(op, "<=") || !strcmp(op, ">=")) return 5;
-    if (!strcmp(op, "==") || !strcmp(op, "!=")) return 4;
-    if (!strcmp(op, "&&")) return 3;
-    if (!strcmp(op, "||")) return 2;
+static int mpl_binprec(CfStr op) {
+    if (MPL_IS(op, "*") || MPL_IS(op, "/") || MPL_IS(op, "%") || MPL_IS(op, "**")) return 7;
+    if (MPL_IS(op, "+") || MPL_IS(op, "-") || MPL_IS(op, ".")) return 6;
+    if (MPL_IS(op, "<") || MPL_IS(op, ">") || MPL_IS(op, "<=") || MPL_IS(op, ">=")) return 5;
+    if (MPL_IS(op, "==") || MPL_IS(op, "!=")) return 4;
+    if (MPL_IS(op, "&&")) return 3;
+    if (MPL_IS(op, "||")) return 2;
     return 0;
 }
 
@@ -383,12 +372,11 @@ static MplExpr *mpl_parse_bin(MplLex *lex, int minprec) {
         int prec = lex->t.kind == MPL_T_SYM ? mpl_binprec(lex->t.text) : 0;
         if (prec < minprec) return left;
         int line = lex->t.line;
-        char op[8];
-        snprintf(op, sizeof(op), "%s", lex->t.text);
+        CfStr op = lex->t.text;
         mpl_next(lex);
         MplExpr *right = mpl_parse_bin(lex, prec + 1);
         MplExpr *e = mpl_expr(MPL_E_OP, line);
-        snprintf(e->text, sizeof(e->text), "%s", op);
+        e->text = op;
         e->a = left;
         e->b = right;
         left = e;
@@ -413,12 +401,11 @@ static MplExpr *mpl_parse_expr(MplLex *lex) {
     if (mpl_is_sym(lex, "=") || mpl_is_sym(lex, "+=") || mpl_is_sym(lex, "-=") ||
         mpl_is_sym(lex, "*=") || mpl_is_sym(lex, "/=") || mpl_is_sym(lex, ".=")) {
         int line = lex->t.line;
-        char op[8];
-        snprintf(op, sizeof(op), "%s", lex->t.text);
+        CfStr op = lex->t.text;
         mpl_next(lex);
         MplExpr *rhs = mpl_parse_expr(lex);
         MplExpr *a = mpl_expr(MPL_E_ASSIGN, line);
-        snprintf(a->text, sizeof(a->text), "%s", op);
+        a->text = op;
         a->a = e;
         a->b = rhs;
         return a;
@@ -428,22 +415,20 @@ static MplExpr *mpl_parse_expr(MplLex *lex) {
 
 static MplStmt *mpl_parse_block(MplLex *lex);
 
-static char **mpl_var_list(MplLex *lex, unsigned *count, int *decl_my) {
+static CfStr *mpl_var_list(MplLex *lex, unsigned *count, int *decl_my) {
     *count = 0;
     *decl_my = 0;
     if (mpl_is_kw(lex, "my") || mpl_is_kw(lex, "our") || mpl_is_kw(lex, "local")) {
         *decl_my = 1;
         mpl_next(lex);
     }
-    char **names = NULL;
+    CfStr *names = NULL;
     bool paren = mpl_accept_sym(lex, "(");
     for (;;) {
         if (lex->t.kind != MPL_T_ID)
             mpl_die(lex->t.line, "expected a variable name");
-        names = realloc(names, (*count + 1) * sizeof(*names));
-        if (!names) mpl_die(lex->t.line, "out of memory");
-        names[*count] = strdup(lex->t.text);
-        if (!names[*count]) mpl_die(lex->t.line, "out of memory");
+        names = mpl_grow(names, *count, sizeof(*names));
+        names[*count] = lex->t.text;
         (*count)++;
         mpl_next(lex);
         if (mpl_accept_sym(lex, ",")) continue;
@@ -457,12 +442,12 @@ static MplStmt *mpl_parse_decl(MplLex *lex) {
     int line = lex->t.line;
     unsigned count = 0;
     int decl_my = 0;
-    char **names = mpl_var_list(lex, &count, &decl_my);
+    CfStr *names = mpl_var_list(lex, &count, &decl_my);
     MplStmt *s = mpl_stmt(MPL_S_DECL, line);
     s->decl_my = decl_my;
     s->names = names;
     s->nnames = count;
-    snprintf(s->text, sizeof(s->text), "%s", count ? names[0] : "");
+    s->text = names[0];
     if (mpl_accept_sym(lex, "=")) s->e = mpl_parse_expr(lex);
     return s;
 }
@@ -485,7 +470,7 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
         s->e = mpl_parse_expr(lex);
         if (unless) {
             MplExpr *not = mpl_expr(MPL_E_UNARY, line);
-            snprintf(not->text, sizeof(not->text), "!");
+            not->text = CF_STR_LIT("!");
             not->a = s->e;
             s->e = not;
         }
@@ -516,7 +501,7 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
         s->e = mpl_parse_expr(lex);
         if (until) {
             MplExpr *not = mpl_expr(MPL_E_UNARY, line);
-            snprintf(not->text, sizeof(not->text), "!");
+            not->text = CF_STR_LIT("!");
             not->a = s->e;
             s->e = not;
         }
@@ -532,20 +517,16 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
             mpl_is_sym(lex, "(")) {
             unsigned count = 0;
             int decl_my = 0;
-            char **names = mpl_var_list(lex, &count, &decl_my);
+            CfStr *names = mpl_var_list(lex, &count, &decl_my);
             if (count != 1) mpl_die(line, "foreach takes one loop variable");
-            snprintf(s->text, sizeof(s->text), "%s", names[0]);
-            free(names[0]);
-            free(names);
+            s->text = names[0];
         } else {
             if (lex->t.kind != MPL_T_ID)
                 mpl_die(line, "expected a loop variable");
-            snprintf(s->text, sizeof(s->text), "%s", lex->t.text);
+            s->text = lex->t.text;
             mpl_next(lex);
         }
         (void)mpl_accept_sym(lex, ",");
-        /* `for my $x (@list)` leaves the list as the next parenthesized group. */
-        /* `for my $x (@list)` leaves the list as the next parenthesized group. */
         mpl_expect_sym(lex, "(");
         s->e = mpl_parse_expr(lex);
         mpl_expect_sym(lex, ")");
@@ -563,21 +544,19 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
         return;
     }
     if (mpl_is_kw(lex, "next") || mpl_is_kw(lex, "last")) {
-        char kw[16];
-        snprintf(kw, sizeof(kw), "%s", lex->t.text);
+        CfStr kw = lex->t.text;
         mpl_next(lex);
         MplStmt *s = mpl_stmt(MPL_S_LOOPCTRL, line);
-        snprintf(s->text, sizeof(s->text), "%s", kw);
+        s->text = kw;
         mpl_accept_sym(lex, ";");
         mpl_push_stmt(list, n, s);
         return;
     }
     if (mpl_is_kw(lex, "exit") || mpl_is_kw(lex, "die")) {
-        char kw[16];
-        snprintf(kw, sizeof(kw), "%s", lex->t.text);
+        CfStr kw = lex->t.text;
         mpl_next(lex);
         MplStmt *s = mpl_stmt(MPL_S_LOOPCTRL, line);
-        snprintf(s->text, sizeof(s->text), "%s", kw);
+        s->text = kw;
         if (mpl_is_sym(lex, "(")) {
             mpl_next(lex);
             if (!mpl_accept_sym(lex, ")")) {
@@ -593,11 +572,10 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
         return;
     }
     if (mpl_is_kw(lex, "print") || mpl_is_kw(lex, "say")) {
-        char kw[16];
-        snprintf(kw, sizeof(kw), "%s", lex->t.text);
+        CfStr kw = lex->t.text;
         mpl_next(lex);
         MplStmt *s = mpl_stmt(MPL_S_PRINT, line);
-        snprintf(s->text, sizeof(s->text), "%s", kw);
+        s->text = kw;
         if (!mpl_is_sym(lex, ";") && !mpl_is_sym(lex, "}") && lex->t.kind != MPL_T_EOF)
             s->e = mpl_parse_expr(lex);
         mpl_accept_sym(lex, ";");
@@ -607,18 +585,16 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
 
     /* `push @a, v` / `pop @a` with the parens omitted. */
     if (mpl_is_kw(lex, "push") || mpl_is_kw(lex, "pop")) {
-        char name[16];
-        snprintf(name, sizeof(name), "%s", lex->t.text);
+        CfStr name = lex->t.text;
         mpl_next(lex);
         MplExpr *call = mpl_expr(MPL_E_CALL, line);
-        snprintf(call->text, sizeof(call->text), "%s", name);
+        call->text = name;
         if (mpl_is_sym(lex, "(")) {
             mpl_parse_args(lex, call);
         } else {
             for (;;) {
                 MplExpr *a = mpl_parse_expr(lex);
-                call->args = realloc(call->args, (call->nargs + 1) * sizeof(*call->args));
-                if (!call->args) mpl_die(line, "out of memory");
+                call->args = mpl_grow(call->args, call->nargs, sizeof(*call->args));
                 call->args[call->nargs++] = a;
                 if (mpl_accept_sym(lex, ",")) continue;
                 break;
@@ -656,13 +632,11 @@ static void mpl_infer_params(MplSub *sub) {
     for (unsigned i = 0; i < sub->nbody; i++) {
         MplStmt *s = sub->body[i];
         if (s->kind != MPL_S_DECL) break;
-        if (s->e && s->e->kind == MPL_E_VAR && !strcmp(s->e->text, "@_")) {
+        if (s->e && s->e->kind == MPL_E_VAR && MPL_IS(s->e->text, "@_")) {
             for (unsigned j = 0; j < s->nnames; j++) {
-                MplExpr *p = mpl_expr(MPL_E_VAR, s->line);
-                snprintf(p->text, sizeof(p->text), "%s", s->names[j]);
-                sub->params = realloc(sub->params,
-                    (sub->nparams + 1) * sizeof(*sub->params));
-                if (!sub->params) mpl_die(s->line, "out of memory");
+                CfStr p = s->names[j];
+                if (sub->nparams == MPL_MAX_ARGS) mpl_die(s->line, "too many parameters");
+                sub->params = mpl_grow(sub->params, sub->nparams, sizeof(*sub->params));
                 sub->params[sub->nparams++] = p;
             }
         }
@@ -676,8 +650,7 @@ static void mpl_parse_sub(MplLex *lex, MplProgram *out) {
     if (out->nsubs >= MPL_MAX_FUNCS)
         mpl_die(line, "too many subroutines (limit %d)", MPL_MAX_FUNCS);
     MplSub *sub = &out->subs[out->nsubs++];
-    memset(sub, 0, sizeof(*sub));
-    snprintf(sub->name, sizeof(sub->name), "%s", lex->t.text);
+    sub->name = lex->t.text;
     sub->line = line;
     mpl_next(lex);
     if (mpl_is_sym(lex, "(")) {
@@ -686,10 +659,9 @@ static void mpl_parse_sub(MplLex *lex, MplProgram *out) {
             for (;;) {
                 if (lex->t.kind != MPL_T_ID)
                     mpl_die(lex->t.line, "expected a parameter variable");
-                MplExpr *p = mpl_expr(MPL_E_VAR, lex->t.line);
-                snprintf(p->text, sizeof(p->text), "%s", lex->t.text);
-                sub->params = realloc(sub->params, (sub->nparams + 1) * sizeof(*sub->params));
-                if (!sub->params) mpl_die(lex->t.line, "out of memory");
+                CfStr p = lex->t.text;
+                if (sub->nparams == MPL_MAX_ARGS) mpl_die(line, "too many parameters");
+                sub->params = mpl_grow(sub->params, sub->nparams, sizeof(*sub->params));
                 sub->params[sub->nparams++] = p;
                 mpl_next(lex);
                 if (mpl_accept_sym(lex, ",")) continue;
@@ -701,21 +673,16 @@ static void mpl_parse_sub(MplLex *lex, MplProgram *out) {
     MplStmt *blk = mpl_parse_block(lex);
     sub->body = blk->body;
     sub->nbody = blk->nbody;
-    free(blk);
     if (sub->nparams == 0) mpl_infer_params(sub);
 }
 
-void mpl_parse(const char *source, const char *path, MplProgram *out) {
-    MplLex lex;
-    memset(out, 0, sizeof(*out));
-    out->path = path;
-    out->src = source;
-    mpl_lex(&lex, source);
+void mpl_parse(CfStr source, MplProgram *out) {
+    mpl_release();
+    MplLex lex = {.next = source.ptr, .end = source.ptr + source.len, .line = 1};
+    *out = (MplProgram){0};
+    mpl_next(&lex);
     while (lex.t.kind != MPL_T_EOF) {
-        if (mpl_is_kw(&lex, "sub")) {
-            mpl_parse_sub(&lex, out);
-            continue;
-        }
-        mpl_parse_stmt_into(&lex, &out->top, &out->ntop);
+        if (mpl_is_kw(&lex, "sub")) mpl_parse_sub(&lex, out);
+        else mpl_parse_stmt_into(&lex, &out->top, &out->ntop);
     }
 }

@@ -60,6 +60,13 @@ def check(tmp):
         "foobar\n")
     run("length", 'print length("hello");\nprint "\\n";\n', "5\n")
 
+    # Adjacent tokens and names sharing a prefix must use the exact slice.
+    run("slices", 'sub add($n){return $n+1;}sub add2($nn){return add($nn)+2;}'
+        'my $a=0b101;my $aa=0x1f;print add2($aa%$a);print "\\t\\\"ok\\\"\\n";#end',
+        '4\t"ok"\n')
+    run("long_literal", 'print "' + "a" * 8192 + '\\n";', "a" * 8192 + "\n")
+    run("growth", "my $i=0;" + "$i++;" * 300 + "print $i", "300")
+
     # Conditionals, including elsif/else and unless.
     run("if",
         'my $x = 5;\n'
