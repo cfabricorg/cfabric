@@ -752,6 +752,26 @@ static TsValue lend_string(TsParser *p, TsValue value) {
     return ts_value(TS_TYPE_STRING, read_slot(p, TS_TYPE_STRING, text));
 }
 
+/* Expose a plain property projection to the caller's existing shape checks
+ * and split-number lowering. The ordinary core still serves indirect calls. */
+static CfStr returned_field(int id) {
+    const TsFunction *fn = &functions[id];
+    const IPCore *core = &g_cf.cores[id];
+    if (fn->class_id || fn->async || fn->generator || fn->rest || fn->dynamic ||
+        fn->required != 1 || core->num_params != 1 || core->ret_type.base != TS_TYPE_ANY ||
+        g_cf.param_types[core->param_offset].base != TS_TYPE_ANY || js_class_file(files[fn->file].path))
+        return (CfStr){0};
+    TsLexer lex = fn->body;
+    if (!lex_take(&lex, '{') || !lex_take(&lex, TS_RETURN) ||
+        !cf_str_eq(lex.token.text, g_cf.body_params[core->body_param_offset].name) ||
+        !lex_take(&lex, TS_NAME) || !lex_take(&lex, '.') || lex.token.kind != TS_NAME)
+        return (CfStr){0};
+    CfStr field = lex.token.text;
+    advance(&lex);
+    lex_take(&lex, ';');
+    return lex.token.kind == '}' ? field : (CfStr){0};
+}
+
 /* For a class method the first ABI argument is the instance. The caller
  * keeps it for a constructor. Only explicit arguments consume expressions. */
 static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, const TsValue *receiver) {
@@ -820,6 +840,14 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
         TsDefault fallback = defaults[fn->first_default + count - required];
         uint8_t type = g_cf.param_types[sig.param_offset + count].base;
         args[count] = coerce(p, name.line, type, default_value(p, fallback, args + (receiver != NULL)));
+    }
+    if (fn && !receiver && !p->has_handlers && inline_counts(p)) {
+        CfStr field = returned_field(id);
+        if (field.ptr) {
+            TsValue result = get_property(p, args[0], ascii_literal(p, field), name.line);
+            if (!arg_borrowed[0]) release_value(p, args[0]);
+            return result;
+        }
     }
     if (fn && fn->async) {
         runtime_call(p, CF_STR_LIT("__cf_ts_guard"), TY_VOID, NULL, 0);

@@ -182,10 +182,14 @@ static void advance(TsLexer *lex) {
     lex->next = s;
 }
 
-static bool take(TsParser *p, int kind) {
-    if (p->lex.token.kind != kind) return false;
-    advance(&p->lex);
+static bool lex_take(TsLexer *lex, int kind) {
+    if (lex->token.kind != kind) return false;
+    advance(lex);
     return true;
+}
+
+static bool take(TsParser *p, int kind) {
+    return lex_take(&p->lex, kind);
 }
 
 static void expect(TsParser *p, int kind, const char *what) {

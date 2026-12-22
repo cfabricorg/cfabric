@@ -370,7 +370,11 @@ static void flush_object_literal(TsParser *p, TsValue *object, bool *created,
     branch(p, OP_LABEL, WIRE_NONE, known);
 }
 
-static TsValue object_literal(TsParser *p) {
+static bool scalar_local(TsParser *p, TsToken name, uint32_t id, const CfStr *keys,
+                         const TsValue *values, unsigned count);
+
+static TsValue object_literal(TsParser *p, TsToken local) {
+    CfStr names[16];
     TsValue object = ts_value(TS_TYPE_ANY, WIRE_NONE);
     bool created = false;
     bool literal_append = true;
@@ -441,6 +445,7 @@ static TsValue object_literal(TsParser *p) {
                 }
                 if (!duplicate && pending_count < 16) {
                     literal_keys[literal_key_count++] = offset;
+                    names[pending_count] = property.kind == TS_NAME ? property.text : (CfStr){0};
                     pending_keys[pending_count] = key;
                     pending_values[pending_count] = coerce(p, property.line,
                         value.type == TY_F64 || value.type == TS_TYPE_INT ? TY_F64 : TS_TYPE_ANY, value);
@@ -471,6 +476,8 @@ static TsValue object_literal(TsParser *p) {
         if (!take(p, ',')) break;
     }
     expect(p, '}', "'}' after object literal");
+    if (!created && pending_count && scalar_local(p, local, 0, names, pending_values, pending_count))
+        return ts_value(TS_TYPE_SCALAR, WIRE_NONE);
     if (pending_count)
         flush_object_literal(p, &object, &created, pending_keys, pending_values, pending_count);
     if (!created)

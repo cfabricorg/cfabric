@@ -1180,6 +1180,111 @@ def test_inheritance():
         run("--lang=ts", "-e", prefix + code, expected=1, error=error)
 
 
+def test_scalar_objects():
+    source = """
+        class Point {
+            y: number;
+            x: number;
+            constructor(a: number, b: number) { this.x = a; this.y = b; }
+            norm(): number { return this.x * this.x + this.y * this.y; }
+        }
+        class Pair {
+            constructor(public x: number, public y: number) {}
+            value() { return this.x * (this.y + 1); }
+        }
+        function sum(n: number): number {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                const p = new Point(i, 1);
+                const q = new Pair(i, 2);
+                const o = {x: i, y: i + 2};
+                s += p.norm() + q.value() + o.y;
+                s += new Point(1, i).norm();
+            }
+            return s;
+        }
+    """
+    for arch in ("arm64", "x64"):
+        ir = subprocess.check_output(
+            [COMPILER, "--arch=" + arch, "--netlist", "--emit-only", "--lang=ts", "-e", source],
+            text=True, stderr=subprocess.STDOUT)
+        body = ir.split("=== IP Core: sum ", 1)[1].split("=== IP Core:", 1)[0]
+        assert "FMUL" in body and "CALL" not in body, body
+
+    escapes = """
+        function check(): void {
+            let a: any[] = [];
+            for (let i = 0; i < 3; i++) {
+                const p = new Point(i, i + 2);
+                a.push(p);
+                const o = {x: i, y: 1};
+                o.x++;
+                console.log(o.x);
+            }
+            console.log(JSON.stringify(a), a[1] instanceof Point, a[1].norm());
+            a[1].x = 4;
+            console.log(a[1].norm(), a[1] === a[2]);
+            let v = 1;
+            for (let i = 0; i < 2; i++) {
+                const p = new Point(v++, v++);
+                const alias = p;
+                alias.x += 3;
+                console.log(p.norm());
+            }
+        }
+        console.log(sum(10));
+        check();
+    """
+    descriptors = """
+        class X {
+            constructor(public x: number) {}
+            read(): number { return this.x; }
+        }
+        let count = 0;
+        Object.defineProperty(X.prototype, "x", {
+            set(v: number) { count += v; }, get() { return count; }
+        });
+        for (let i = 1; i < 4; i++) {
+            const a = new X(i);
+            console.log(a.read());
+        }
+    """
+    captures = """
+        class Point { constructor(public x: number) {} }
+        for (let i = 0; i < 3; i++) {
+            const p = new Point(i);
+            const o = {f() { return p.x; }};
+            console.log(o.f());
+        }
+    """
+    fields = """
+        function field(o: any): any { return o.x; }
+        function check(): void {
+            const a = {x: 2};
+            let total = 0;
+            for (let i = 0; i < 5; i++) {
+                total += field(a);
+                a.x++;
+            }
+            console.log(total);
+            const mixed: any[] = [a, {x: "text"}, {}];
+            for (let i = 0; i < 3; i++) console.log(field(mixed[i]), field({x: i}) + 1);
+            let changes = 0;
+            const g = {get x() { changes++; return changes; }};
+            for (let i = 0; i < 4; i++) total += field(g);
+            console.log(total, changes);
+        }
+        check();
+    """
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source + escapes, no_opt=no_opt,
+            stdout='790\n1\n2\n3\n[{"y":2,"x":0},{"y":3,"x":1},{"y":4,"x":2}] true 10\n25 false\n20\n52\n')
+        run("--lang=ts", "-e", descriptors, no_opt=no_opt, stdout="1\n3\n6\n")
+        run("--lang=ts", "-e", captures, no_opt=no_opt, stdout="0\n1\n2\n")
+        run("--lang=ts", "-e", fields, no_opt=no_opt,
+            stdout="20\n7 1\ntext 2\nundefined 3\n30 4\n")
+
+
 def test_classes():
     run("--lang=ts", "-e", """
         class Adapter {
@@ -4841,6 +4946,7 @@ if __name__ == "__main__":
         test_templates()
         test_exceptions()
         test_classes()
+        test_scalar_objects()
         test_update_expressions()
         test_function_constructors()
         test_js_methods()

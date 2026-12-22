@@ -73,7 +73,7 @@ enum {
 enum { TS_MAX_PARAMS = 16 };
 enum { TS_TYPE_STRING = TY_U16, TS_TYPE_ANY = TY_U64, TS_TYPE_BIGINT = TY_U32,
        TS_TYPE_PARTS = TY_I8, TS_TYPE_HANDLE = TY_U8, TS_TYPE_CONCAT = 255,
-       TS_TYPE_NUM_RHS = 254, TS_TYPE_BIGINT_U64 = 253, TS_TYPE_INT = 252 };
+       TS_TYPE_NUM_RHS = 254, TS_TYPE_BIGINT_U64 = 253, TS_TYPE_INT = 252, TS_TYPE_SCALAR = 251 };
 
 typedef struct {
     CfStr text;
@@ -152,6 +152,7 @@ typedef struct {
     uint8_t elem_type;
     bool read_only;
     uint32_t class_id;
+    uint8_t scalar_count; /* contiguous number slots starting at slot */
     bool cell;
     bool borrowed;
     bool nonneg; /* integer loop variable that starts at zero or more and only grows */
@@ -204,6 +205,11 @@ typedef struct {
     TsControl *control, *callback, *handler;
     struct TsHoists *hoists;
     TsLocal locals[MAX_LOCALS];
+    CfStr scalar_keys[MAX_LOCALS];
+    const TsLocal *scalar_this;
+    const char *scalar_start;
+    TsToken scalar_name;
+    bool defines_properties;
     unsigned local_count, scope_start;
     struct TsFinally *cleanup;
     unsigned depth;
@@ -355,7 +361,14 @@ static int class_method(uint32_t class_id, CfStr name) {
     return class_member(class_id, name, TS_METHOD);
 }
 static int method_for_receiver(TsParser *p, int id, uint32_t receiver);
-static TsValue construct_instance(TsParser *p);
+typedef struct {
+    CfStr keys[TS_MAX_PARAMS];
+    uint8_t source[TS_MAX_PARAMS]; /* constructor argument for each key, after this */
+    uint8_t num_params;
+} TsNumericLayout;
+static unsigned numeric_layout(TsParser *p, uint32_t id, TsNumericLayout *layout);
+static TsValue construct_instance(TsParser *p, TsToken local, uint8_t expected);
+static TsValue scalar_member(TsParser *p, const TsLocal *local, uint8_t expected);
 static TsValue base_constructor_call(TsParser *p, TsToken name, uint32_t base);
 static bool js_class_file(const char *path);
 static TsValue super_call(TsParser *p, TsToken token, bool statement);

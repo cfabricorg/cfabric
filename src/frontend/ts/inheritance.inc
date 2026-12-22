@@ -122,7 +122,9 @@ static const TsBinding *constructor_binding(TsParser *p, TsToken name) {
     return binding;
 }
 
-static TsValue construct_instance(TsParser *p) {
+#include "scalar_objects.inc"
+
+static TsValue construct_instance(TsParser *p, TsToken local, uint8_t expected) {
     TsToken name = p->lex.token;
     if (!take(p, TS_THIS)) name = name_token(p);
     const TsBinding *binding = find_local(p, name.text) ? NULL : constructor_binding(p, name);
@@ -166,7 +168,9 @@ static TsValue construct_instance(TsParser *p) {
     if (!binding || binding->kind != TS_CLASS_DECL)
         ts_die(name.line, "unknown class '%.*s'", CF_STR_FMT(name.text));
     expect(p, '(', "'(' after class name");
-    TsValue instance = object_with_prototype(p, binding->id);
+    TsValue instance;
+    if (numeric_instance(p, binding->id, name, local, expected, &instance)) return instance;
+    instance = object_with_prototype(p, binding->id);
     instance.class_id = binding->id;
     invoke_constructor(p, name, instance, binding->id);
     return instance;

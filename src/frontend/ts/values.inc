@@ -68,6 +68,9 @@ static uint16_t slot(TsParser *p, uint8_t type) {
 }
 
 static uint16_t read_slot(TsParser *p, uint8_t type, uint16_t index) {
+    /* Only field reads may consume a scalar record. An unexpected use
+     * (e.g. a capture) retries lowering with ordinary objects. */
+    if (type == TS_TYPE_SCALAR) ts_die(p->lex.token.line, "scalar object escaped");
     return emit(p, OP_FFLOP_RD, FLAG_PURE | value_flags(type), 0, WIRE_NONE, WIRE_NONE, index);
 }
 

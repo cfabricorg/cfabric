@@ -436,9 +436,9 @@ memory than they need, since each has room for four. That is the likely reason,
 not yet confirmed, for the loss at 50,000 objects, where they no longer fit in
 the cache.
 
-### Still slower than Bun
+### Gaps at `bb2b69e7`
 
-In order of the gap:
+The first three motivated the [follow-up below](#scalar-replacement-and-field-reads).
 
 1. **Class instances (17×).** Constructors store each field with
    `__cf_ts_object_set`, and methods read `this.x` through calls, box the
@@ -460,6 +460,60 @@ In order of the gap:
    the expected ones instead of being looked up. Profile it first: static
    functions have no symbols in executables, so samples are attributed to
    whatever symbol precedes them.
+
+### Scalar replacement and field reads
+
+The original object probes were not checked in. These three new probes
+reconstruct the workloads. Compare the columns within this table, since the
+sources and timing method differ from the earlier measurements.
+
+On an Apple M1 Max running macOS with Bun 1.2.17, median elapsed milliseconds
+including startup, seven interleaved runs after one warm-up per command.
+Both CFabric columns use `--exe` with the same backend. The baseline uses
+the TypeScript frontend from `abe3b33d`. All outputs matched byte for byte.
+
+| Probe | Before | After | Bun source | Bun compiled |
+|---|---:|---:|---:|---:|
+| [2M points and squared lengths](../bench/ts/classes.ts) | 453.24 | 6.98 | 36.80 | 21.49 |
+| [3M three-field literals](../bench/ts/literals.ts) | 70.25 | 8.44 | 36.90 | 22.40 |
+| [4M calls returning a field as `any`](../bench/ts/field.ts) | 45.31 | 9.37 | 33.28 | 18.24 |
+
+Startup accounts for much of the lead over Bun. To estimate the cost of
+each additional iteration, the harness also runs ten times as many iterations
+and divides the difference between medians by the extra iteration count.
+The class and literal loops are effectively tied. Bun still wins the field
+loop, where CFabric checks the shape and adds a double each time.
+
+| Probe | CFabric ns/iteration | Bun source | Bun compiled |
+|---|---:|---:|---:|
+| Classes | 1.243 | 1.235 | 1.261 |
+| Literals | 1.232 | 1.259 | 1.223 |
+| Field | 1.241 | 0.517 | 0.521 |
+
+- [Scalar replacement](../src/frontend/ts/scalar_objects.inc) maps numeric
+  constructor arguments to fields in enumeration order. For a loop local
+  used only for known reads and simple arithmetic methods, the fields live
+  in floating-point slots. A method called directly on a fresh instance can
+  use the same path. The class and literal probes have no calls in `sum`
+  on ARM64 or x64. Keeping the checked integer loop counter for eligible
+  constructors also removed a floating-point increment from the fast loop.
+- An escaping instance still gets a real object, initialized with the literal
+  layout and its class prototype. Aliases, writes and captures require that
+  identity. Derived classes, computed fields, effectful initializers and
+  accessors on assigned fields keep ordinary construction. A source file
+  containing `defineProperty` or `defineProperties` conservatively disables
+  the class shortcut across the program because a prototype setter could
+  intercept the initial writes.
+- [Direct calls](../src/frontend/ts/calls.inc) in loops to a one-argument
+  function whose entire body is `return o.x` can expose the read to the
+  caller's shape checks. A numeric hit can feed arithmetic directly.
+  Other values and lookup misses still use the existing property paths.
+  Indirect calls and general `any` returns keep the boxed ABI.
+
+Run `python3 bench/ts/objects.py` from the repository root with Bun and a
+built compiler. Add `--baseline /path/to/old/cfabric` for the before column.
+The [native tests](../tests/frontends/ts/test_ts.py) check both target
+netlists and exercise identity, field order, mutation, captures and getters.
 
 ## Reproduce
 

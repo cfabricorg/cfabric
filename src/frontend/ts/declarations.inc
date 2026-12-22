@@ -492,6 +492,10 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
     uint32_t first_star = star_count;
     uint32_t importer = p->file;
     files[file].loading = true;
+    /* A descriptor installed anywhere can intercept constructor writes on a
+     * shared prototype, including through an alias of Object.defineProperty. */
+    if (strstr(source, "defineProperty") || strstr(source, "defineProperties"))
+        p->defines_properties = true;
     files[file].namespace_object = false;
     files[file].exports_slot = js_class_file(files[file].path) ? allocate_global(1) + 1 : 0;
     files[file].declaration = files[file].commonjs = false;

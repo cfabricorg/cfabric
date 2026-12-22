@@ -312,7 +312,16 @@ static void declaration(TsParser *p, bool loop) {
         if (!read_only && p->lex.token.kind != '=') value = empty_value(p, false);
         else {
             expect(p, '=', "'=' in local declaration");
+            if (!loop && !hoisted && inline_counts(p) && !p->has_closures && !p->in_closure &&
+                !p->generator_body && !p->callback && !js_class_file(files[p->file].path) &&
+                (type == TY_VOID || type == TS_TYPE_ANY) &&
+                (p->lex.token.kind == TS_NEW || p->lex.token.kind == '{')) {
+                p->scalar_start = p->lex.token.text.ptr;
+                p->scalar_name = name;
+            }
             value = local_initializer(p, type);
+            p->scalar_start = NULL;
+            if (value.type == TS_TYPE_SCALAR) continue; /* already bound by scalar_local */
             if (value.type == TY_VOID) ts_die(name.line, "a local requires a value");
             if (type == TY_VOID || type == TS_TYPE_ANY) value = own_element(p, value);
             value = type == TY_VOID ? materialize(p, value) : coerce(p, name.line, type, value);
@@ -487,7 +496,18 @@ static bool scan_loop_stmt(TsParser *p, TsLoopScan *s) {
     while (p->lex.token.kind) {
         int k = p->lex.token.kind;
         s->token_count++;
-        if (k == TS_NEW || k == TS_DELETE || k == TS_YIELD || k == TS_AWAIT ||
+        /* A constructor prevents hoisting array storage, but the loop index
+         * can still use the checked integer version like other call arguments. */
+        if (k == TS_NEW) {
+            TsLexer next = p->lex;
+            advance(&next);
+            const TsBinding *item = find_binding(p->file, next.token.text);
+            TsNumericLayout layout;
+            if (!item || item->kind != TS_CLASS_DECL || find_local(p, next.token.text) ||
+                !numeric_layout(p, item->id, &layout)) return false;
+            s->has_calls = true;
+        }
+        if (k == TS_DELETE || k == TS_YIELD || k == TS_AWAIT ||
             k == TS_THROW || k == TS_TRY || k == TS_FUNCTION || k == TS_ARROW ||
             k == TS_CLASS || k == TS_SWITCH)
             return false;

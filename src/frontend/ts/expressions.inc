@@ -227,8 +227,9 @@ static TsValue bitwise_op(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) 
     return ts_value(TY_F64, read_slot(p, TY_F64, out));
 }
 
-static TsValue operand(TsParser *p) {
+static TsValue operand(TsParser *p, uint8_t expected) {
     TsToken tok = p->lex.token;
+    TsToken local = tok.text.ptr == p->scalar_start ? p->scalar_name : (TsToken){0};
     if (tok.kind == TS_TEMPLATE_HEAD || (tok.kind == TS_TEMPLATE_END && *tok.text.ptr == '`'))
         return template_literal(p);
     if (take(p, '(')) {
@@ -239,7 +240,7 @@ static TsValue operand(TsParser *p) {
         expect(p, ')', "')'");
         return value;
     }
-    if (take(p, '{')) return object_literal(p);
+    if (take(p, '{')) return object_literal(p, local);
     if (take(p, '[')) return array_literal(p);
     if (tok.kind == '/') return regexp_literal(p);
     if (take(p, TS_IMPORT)) {
@@ -298,12 +299,13 @@ static TsValue operand(TsParser *p) {
         return intrinsic_value(p, method.text);
     }
     if (take(p, TS_THIS)) {
+        if (p->scalar_this) return scalar_member(p, p->scalar_this, TY_F64);
         if (!find_local(p, tok.text) && files[p->file].exports_slot)
             return namespace_value(p, p->file);
         return local_value(p, tok);
     }
     if (take(p, TS_SUPER)) return super_call(p, tok, false);
-    if (take(p, TS_NEW)) return construct_instance(p);
+    if (take(p, TS_NEW)) return construct_instance(p, local, expected);
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);
         const TsBinding *binding = find_binding(p->file, name.text);
@@ -343,8 +345,12 @@ static TsValue operand(TsParser *p) {
             return binding->lower(p, binding->id, name.line);
         if (binding && binding->kind == TS_NAMESPACE && files[binding->id].namespace_object &&
             !find_local(p, name.text) && p->lex.token.kind != '.') return namespace_value(p, binding->id);
-        if (p->lex.token.kind == '(' ||
-            (p->lex.token.kind == '.' && !variable(p, name.text))) return parse_call(p, name);
+        if (p->lex.token.kind == '(') return parse_call(p, name);
+        if (p->lex.token.kind == '.') {
+            const TsLocal *receiver = find_local(p, name.text);
+            if (!receiver && !global_binding(binding)) return parse_call(p, name);
+            if (receiver && receiver->scalar_count) return scalar_member(p, receiver, expected);
+        }
         return local_value(p, name);
     }
     if (tok.kind == TS_FUNCTION) ts_die(tok.line, "function expressions are unsupported");
@@ -957,7 +963,7 @@ static TsValue expression_for(TsParser *p, int min_precedence, uint8_t expected)
         p->lex = after;
         lhs = update_local(p, first, prefix);
     } else {
-        lhs = member_access(p, operand(p), assign, prefix, expected);
+        lhs = member_access(p, operand(p, expected), assign, prefix, expected);
     }
     int logical = 0;
     for (;;) {

@@ -22,6 +22,12 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Changed
 
+- **TypeScript code generation**: Small numeric class instances and object
+  literals can stay in registers when a loop only reads their fields or calls
+  simple arithmetic methods. Direct calls to functions returning a property
+  as `any` can now use the caller's unboxed numeric path. See
+  [measurements and limitations](docs/typescript-codegen.md#scalar-replacement-and-field-reads).
+
 - **TypeScript objects**: numbers are stored in the property itself, the first
   four properties inside the object, and property accesses compare one shape
   number instead of looking up the key. Reading and updating numeric properties
