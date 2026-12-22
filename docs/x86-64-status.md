@@ -86,3 +86,12 @@ largest remaining runtime gaps are World3 (1.87x slower than `-O3`), Bytecode
 VM (1.63x), Core War (1.44x) and 3-Body Orbit (1.34x). The 3-Body kernel used
 to emit 5x Clang's code; a tighter x64 inlining rule (medium multi-site leaves
 are no longer inlined into hot loops) roughly halved it.
+
+A second host (WSL2, Intel i5-7400) measured 1.189x vs Clang `-O3` on
+`origin/main` and 1.124x with the x86-64 codegen commit (89.0% of `-O3`
+speed); the examples matrix measures 1.25x geomean there. The x64 backend
+selects VEX-128 forms, BMI2 shifts and `lzcnt`/`tzcnt` when the JIT host
+supports them (hosted object output stays on the baseline unless
+`CF_X64_CPU=v3`), emits dense-switch jump tables and strength-reduces
+power-of-two division/modulo. `CF_X64_NO_AVX=1` and `CF_X64_NO_BMI2=1` force
+the baseline for A/B measurement.

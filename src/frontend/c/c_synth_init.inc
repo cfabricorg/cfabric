@@ -897,8 +897,13 @@ static void scan_for_body_features(uint32_t start, uint32_t end,
 }
 
 static bool is_unroll_int_var(const LocalVar *lv) {
+    /* Unsigned counters are accepted on x86-64 only: the SSE2 vectorizer and
+     * the x64 loop unroller compare with the same non-negative semantics, and
+     * keeping them out of the other ISAs leaves their codegen unchanged. */
+    bool u_ok = (g_cf.target_arch == ARCH_X64) && !(g_cf.cli_flags & CLI_VERILOG);
     return lv && !lv->on_stack && lv->type.ptr_depth == 0 && !lv->type.is_array &&
-           (lv->type.base == TY_I32 || lv->type.base == TY_I64);
+           (lv->type.base == TY_I32 || lv->type.base == TY_I64 ||
+            (u_ok && (lv->type.base == TY_U32 || lv->type.base == TY_U64)));
 }
 
 static bool sum_integer_type(CType t) {
@@ -1151,6 +1156,13 @@ static void emit_simd_alias_guard(uint16_t dst_b, uint16_t src_b, int64_t min_ga
     emit_node(OP_BRZ, 0, 0, safe, WIRE_NONE, WIRE_NONE, (int32_t)lbl_fallback);
 }
 
+/* Loop-bound compare for an induction variable.  Unsigned counters are
+ * accepted on x86-64, and `i < n` must then stay unsigned even when the bound
+ * exceeds INT32_MAX -- a signed compare would skip or overshoot the loop. */
+static uint8_t iv_cmp_cc(const LocalVar *iv) {
+    return (iv && (iv->type.base == TY_U32 || iv->type.base == TY_U64)) ? CC_LO : CC_LT;
+}
+
 static void emit_simd_tail_loop_stmts(uint32_t body_pos, int stmts, LocalVar *iv_loc,
                                 bool bound_is_const, int64_t bound_c, LocalVar *bound_loc,
                                 uint32_t lbl_rem_check, uint32_t lbl_end) {
@@ -1159,19 +1171,27 @@ static void emit_simd_tail_loop_stmts(uint32_t body_pos, int stmts, LocalVar *iv
     {
         uint16_t iv_r = read_flop(iv_loc->slot);
         uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
-        uint16_t cr   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv_r, bw_r, WIRE_NONE, 0);
+        uint16_t cr   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv_r, bw_r, WIRE_NONE, 0);
         emit_cond_branch(OP_BRZ, cr, lbl_end);
     }
     emit_label(lbl_rem);
     cf_token_pos = body_pos;
-    for (int st = 0; st < stmts; st++) synth_stmt();
+    if (g_cf.tokens[body_pos].kind == TOK_LBRACE) {
+        /* body_pos is the brace, not the first statement: parse the block
+         * once as a scoped statement.  Consuming it as `stmts` separate
+         * statements made the second synth_stmt() for a two-statement V9
+         * body compile the statement *after* the loop. */
+        synth_stmt();
+    } else {
+        for (int st = 0; st < stmts; st++) synth_stmt();
+    }
     {
         uint16_t cur  = read_flop(iv_loc->slot);
         uint16_t k1   = emit_const_int(1);
         uint16_t nxt  = emit_node(OP_ADD, FLAG_PURE, 0, cur, k1, WIRE_NONE, 0);
         write_flop(iv_loc->slot, nxt);
         uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
-        uint16_t cr2  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, nxt, bw_r, WIRE_NONE, 0);
+        uint16_t cr2  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), nxt, bw_r, WIRE_NONE, 0);
         emit_cond_branch(OP_BRNZ, cr2, lbl_rem);
     }
     emit_label(lbl_end);
@@ -1301,7 +1321,7 @@ static bool try_synth_simd_blit(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
     emit_simd_alias_guard(read_flop(dst.id), read_flop(src.id), 16, lbl_rem_check);
 
     uint16_t iv0 = read_flop(iv_loc->slot);
-    uint16_t c0 = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv0, lim, WIRE_NONE, 0);
+    uint16_t c0 = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim, WIRE_NONE, 0);
     emit_cond_branch(OP_BRZ, c0, lbl_rem_check);
     emit_label(lbl_vec);
     {

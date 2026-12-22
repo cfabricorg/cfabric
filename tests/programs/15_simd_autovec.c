@@ -85,6 +85,14 @@ static void v1_f64_zero(double *d, int n) {
     for (int i = 0; i < 3; i++) d[i] = 1.5;
 }
 
+/* V9: combined byte scan -- the sum and the hit count share one loaded
+ * vector (sum widens with OP_VPADAL, hits widen an all-ones mask). */
+static void v9_byte_scan(const uint8_t *a, int n, int64_t *out_sum, int64_t *out_hits) {
+    int64_t s = 0, h = 0;
+    for (int i = 0; i < n; i++) { s += a[i]; h += (a[i] == 42); }
+    *out_sum = s; *out_hits = h;
+}
+
 int main(void) {
     /* V1: byte & global int64 fills */
     uint8_t bytes[137];
@@ -149,8 +157,14 @@ int main(void) {
     for (int i = 0; i < 67; i++) v7sum += ad[i] * (double)(i + 1);
     for (int i = 0; i < 63; i++) v7sumf += fd[i] * (float)(i + 1);
 
-    printf("bsum=%lld gsum=%lld isum=%d idot=%d ov=%d sf32=%.3f sf64=%.4f df64=%.4f v7=%.5f v7f=%.4f\n",
+    /* V9: combined byte scan on the host ISA */
+    uint8_t scan[257];
+    for (int i = 0; i < 257; i++) scan[i] = (uint8_t)(i * 17 + 3);
+    int64_t scan_sum, scan_hits;
+    v9_byte_scan(scan, 257, &scan_sum, &scan_hits);
+
+    printf("bsum=%lld gsum=%lld isum=%d idot=%d ov=%d sf32=%.3f sf64=%.4f df64=%.4f v7=%.5f v7f=%.4f scan=%lld:%lld\n",
            (long long)bsum, (long long)gsum, isum, idot, ov_chk, (double)sf32, sf64, df64,
-           v7sum, (double)v7sumf);
+           v7sum, (double)v7sumf, (long long)scan_sum, (long long)scan_hits);
     return 0;
 }

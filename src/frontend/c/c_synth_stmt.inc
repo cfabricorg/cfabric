@@ -806,9 +806,16 @@ static void synth_stmt_value(ExprVal *value) {
              * and those accesses taint the array's stack base, which stops
              * pass_sroa from promoting the array into Flip-Flops even though
              * the loop can never execute. */
+            /* Zero-trip elimination.  The comparison must follow the loop's
+             * signedness: an unsigned counter near 2^63 has a bound that is
+             * negative as int64, and `init >= bound` must not delete the loop. */
+            bool u_range = iv_loc &&
+                (iv_loc->type.base == TY_U32 || iv_loc->type.base == TY_U64);
+            bool no_trips = u_range ? ((uint64_t)init_c0 >= (uint64_t)bound_c)
+                                    : (init_c0 >= bound_c);
             if ((iv_ok || (iv_ok_nested && has_nested)) &&
                 const_init_match && bound_is_const && step_is_const && step_c > 0 &&
-                init_c0 >= bound_c) {
+                no_trips) {
                 flush_dirty_flops();
                 cf_token_pos = body_end;
                 s_local_count = prev_locals;
@@ -1309,6 +1316,17 @@ static void synth_stmt_value(ExprVal *value) {
                 uint32_t lbl_rem       = alloc_label();
                 uint32_t lbl_end       = alloc_label();
 
+                /* An unsigned counter needs unsigned compares below, and the
+                 * 4x block may only be entered when at least four iterations
+                 * remain: with bound < 3*step, bound - 3*step wraps and the
+                 * unsigned entry test would wrongly enter it.  A variable
+                 * unsigned bound is left to the remainder loop. */
+                bool u_iv = iv_loc &&
+                    (iv_loc->type.base == TY_U32 || iv_loc->type.base == TY_U64);
+                if (u_iv && !(bound_is_const && step_is_const &&
+                              (uint64_t)bound_c >= (uint64_t)(3 * step_c)))
+                    goto c3_remainder;
+
                 /* Compute lim4 = bound - 3 * step (in 64-bit reg, overflow-free for 32-bit int) */
                 uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                 uint16_t lim4_w;
@@ -1332,7 +1350,7 @@ static void synth_stmt_value(ExprVal *value) {
                 /* Entry check for 4x unrolled loop: if (iv < lim4) */
                 {
                     uint16_t iv0 = read_flop(iv_loc->slot);
-                    uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv0, lim4_w, WIRE_NONE, 0);
+                    uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim4_w, WIRE_NONE, 0);
                     emit_cond_branch(OP_BRZ, c0, lbl_rem_check);
                 }
                 emit_label(lbl_u4);
@@ -1365,16 +1383,17 @@ static void synth_stmt_value(ExprVal *value) {
                 {
                     uint16_t iv_u = read_flop(iv_loc->slot);
                     uint16_t l4   = emit_node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, lim4_slot);
-                    uint16_t cu   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv_u, l4, WIRE_NONE, 0);
+                    uint16_t cu   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv_u, l4, WIRE_NONE, 0);
                     emit_cond_branch(OP_BRNZ, cu, lbl_u4);
                 }
 
+            c3_remainder:
                 /* 1x Remainder loop: while (iv < bound) */
                 emit_label(lbl_rem_check);
                 {
                     uint16_t iv_r = read_flop(iv_loc->slot);
                     uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
-                    uint16_t cr   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv_r, bw_r, WIRE_NONE, 0);
+                    uint16_t cr   = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv_r, bw_r, WIRE_NONE, 0);
                     emit_cond_branch(OP_BRZ, cr, lbl_end);
                 }
                 emit_label(lbl_rem);
@@ -1386,7 +1405,7 @@ static void synth_stmt_value(ExprVal *value) {
                     uint16_t nxt = emit_node(OP_ADD, FLAG_PURE, 0, cur, sw, WIRE_NONE, 0);
                     write_flop(iv_loc->slot, nxt);
                     uint16_t bw_r = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
-                    uint16_t cr2  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, nxt, bw_r, WIRE_NONE, 0);
+                    uint16_t cr2  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), nxt, bw_r, WIRE_NONE, 0);
                     emit_cond_branch(OP_BRNZ, cr2, lbl_rem);
                 }
                 emit_label(lbl_end);
@@ -1582,9 +1601,10 @@ generic_for: ;
 
         if (use_tree) {
             bool emitted_tbl = false;
-            if (g_cf.target_arch == ARCH_ARM64 && !(g_cf.cli_flags & CLI_VERILOG) &&
-                !is_unsigned && n_cases >= 6 &&
-                g_cf.switch_tbl_count < MAX_SWITCH_TABLES) {
+            if ((g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64) &&
+                !(g_cf.cli_flags & CLI_VERILOG) &&
+                (g_cf.target_arch == ARCH_X64 || !is_unsigned) &&
+                n_cases >= 6 && g_cf.switch_tbl_count < MAX_SWITCH_TABLES) {
                 int64_t lo_v = switch_case_plain(s_switch_sorted[0].lo, is_unsigned);
                 int64_t hi_v = switch_case_plain(s_switch_sorted[n_cases - 1].hi, is_unsigned);
                 uint64_t span = (hi_v >= lo_v) ? ((uint64_t)(hi_v - lo_v) + 1ULL) : 0ULL;

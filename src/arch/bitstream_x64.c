@@ -142,6 +142,67 @@ static const uint8_t X64_WIN_ARG_GPR[4] = { X_RCX, X_RDX, X_R8, X_R9 };
 #define X64_HAS(feature) true
 #endif
 
+/* x86-64 ISA extensions the emitter can use for instruction selection.
+ * The JIT runs the code it just emitted, so it may probe the host.  Hosted
+ * object/exe output is meant to run elsewhere and stays on the baseline
+ * unless CF_X64_CPU=v3|native asks for more.  CF_X64_NO_AVX / _NO_BMI2 force
+ * a feature off for A/B attribution. */
+enum {
+    X64F_AVX  = 1u << 0,
+    X64F_BMI2 = 1u << 1,
+    X64F_ABM  = 1u << 2   /* lzcnt / tzcnt */
+};
+
+static uint32_t x64_host_features(void) {
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    static uint32_t cached;
+    static bool have;
+    if (have) return cached;
+    have = true;
+    uint32_t f = 0, eax, ebx, ecx, edx;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(1u), "c"(0u));
+    bool osxsave = (ecx >> 27) & 1u, avx_hw = (ecx >> 28) & 1u;
+    if (osxsave && avx_hw) {
+        uint32_t lo, hi;
+        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0u));
+        if ((lo & 6u) == 6u) f |= X64F_AVX;   /* XMM + YMM state saved */
+    }
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(7u), "c"(0u));
+    if ((ebx >> 8) & 1u) f |= X64F_BMI2;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(0x80000001u), "c"(0u));
+    if ((ecx >> 5) & 1u) f |= X64F_ABM;
+    cached = f;
+    return f;
+#else
+    return 0;
+#endif
+}
+
+static uint32_t x64_allowed_features(void) {
+    static uint32_t allowed;
+    static bool have;
+    if (have) return allowed;
+    have = true;
+    const char *cpu = getenv("CF_X64_CPU");
+    bool want = true;
+    if (cpu && strcmp(cpu, "baseline") == 0) {
+        want = false;
+    } else if (!cpu && (g_cf.cli_flags & (CLI_HOSTED_EXE | CLI_HOSTED_OBJ))) {
+        want = false;   /* portable output: baseline unless asked */
+    }
+    allowed = want ? x64_host_features() : 0;
+    if (getenv("CF_X64_NO_AVX"))  allowed &= ~X64F_AVX;
+    if (getenv("CF_X64_NO_BMI2")) allowed &= ~X64F_BMI2;
+    if (getenv("CF_X64_DEBUG"))
+        fprintf(stderr, "[x64] features=0x%x (avx=%d bmi2=%d abm=%d)\n", allowed,
+                !!(allowed & X64F_AVX), !!(allowed & X64F_BMI2), !!(allowed & X64F_ABM));
+    return allowed;
+}
+#define X64_CAN(bit) ((x64_allowed_features() & (bit)) != 0)
+
 /* --- Low-Level Byte Emitters --- */
 static inline void x64_reserve_output(uint32_t bytes) {
     if (s_off <= s_end && bytes <= s_end - s_off) return;
@@ -254,6 +315,24 @@ static inline void rex_force(bool w, int r, int x, int b) {
 
 static inline void modrm_rr(int reg, int rm) {
     eb((uint8_t)(0xC0u | ((reg & 7) << 3) | (rm & 7)));
+}
+
+/* VEX prefix for a 128-bit / GPR instruction (L=0).  map: 1=0F, 2=0F38,
+ * 3=0F3A; pp: 0=none, 1=66, 2=F3, 3=F2.  src1 = -1 means "no vvvv source"
+ * (encoded as 1111).  Only register-register forms are VEX-encoded here;
+ * memory forms keep the legacy encodings. */
+static void vex128(uint8_t map, uint8_t pp, int dst, int src1, int src2, bool w) {
+    uint8_t r = (uint8_t)(((dst >> 3) ^ 1) & 1);
+    uint8_t b = (uint8_t)(((src2 >> 3) ^ 1) & 1);
+    uint8_t v = (src1 < 0) ? 0xFu : (uint8_t)(~src1 & 0xF);
+    if (map == 1 && b && !w) {
+        eb(0xC5);
+        eb((uint8_t)((r << 7) | (v << 3) | pp));
+    } else {
+        eb(0xC4);
+        eb((uint8_t)((r << 7) | (1u << 6) | (b << 5) | map));  /* X=1 (no index) */
+        eb((uint8_t)((w ? 1u : 0u) << 7) | (uint8_t)(v << 3) | pp);
+    }
 }
 
 /* Unified ModR/M + SIB + disp emitter for [base + disp] or [base + idx*(1<<scale) + disp] */
@@ -2045,6 +2124,14 @@ static void emit_one_core_x64(IPCore *core) {
             int rn = load_xint(n->in0, X_RAX);
             int rm = load_xint(n->in1, X_RCX);
             int rd = dst_xint(n, X_RAX);
+            if (X64_CAN(X64F_BMI2)) {
+                /* shlx/shrx/sarx: three-operand, no rcx constraint and no copy. */
+                uint8_t pp = (op == OP_SHL) ? 1 : (op == OP_LSR) ? 3 : 2;
+                vex128(2, pp, rd, rm, rn, true);
+                eb(0xF7); modrm_rr(rd, rn);
+                store_xint(n, rd);
+                break;
+            }
             x_mov_rr(X_RCX, rm);
             x_mov_rr(rd, rn);
             int subop = (op == OP_SHL) ? 4 : (op == OP_ASR ? 7 : 5);
@@ -2097,6 +2184,14 @@ static void emit_one_core_x64(IPCore *core) {
         case OP_CTZ: case OP_CLZ: {
             int rn = load_xint(n->in0, X_RAX);
             int rd = dst_xint(n, X_RAX);
+            if (X64_CAN(X64F_ABM)) {
+                /* lzcnt/tzcnt are defined for zero (64), exactly what the
+                 * bsr/bsf + cmove sequence below computes. */
+                eb(0xF3); rex(true, rd, 0, rn); eb(0x0F);
+                eb(op == OP_CLZ ? 0xBD : 0xBC); modrm_rr(rd, rn);
+                store_xint(n, rd);
+                break;
+            }
             int tmp = (op == OP_CLZ || rd == rn) ? X_RDX : rd;
             rex(true, tmp, 0, rn); eb(0x0F); eb(op == OP_CLZ ? 0xBD : 0xBC); modrm_rr(tmp, rn);
             x_mov_ri64(X_RCX, op == OP_CLZ ? UINT64_MAX : 64);
@@ -2345,6 +2440,14 @@ static void emit_one_core_x64(IPCore *core) {
             uint8_t opc = (op == OP_FADD) ? 0x58 : (op == OP_FSUB ? 0x5C :
                           (op == OP_FMUL ? 0x59 : (op == OP_FDIV ? 0x5E :
                           (op == OP_FMIN ? 0x5D : 0x5F))));
+            if (!fold && X64_CAN(X64F_AVX)) {
+                /* VEX is non-destructive: xd = xn op xm in one instruction,
+                 * with no staging copy and no xd == xm hazard. */
+                vex128(1, is_f32 ? 2 : 3, xd, xn, xm, false);
+                eb(opc); modrm_rr(xd, xm);
+                store_xfp(n, xd);
+                break;
+            }
             eb(is_f32 ? 0xF3 : 0xF2);
             if (fold) { rex(false, xd, 0, 0); eb(0x0F); eb(opc); modrm_mem(xd, X_RBP, -1, 0, sdisp); }
             else      { rex(false, xd, 0, xm); eb(0x0F); eb(opc); modrm_rr(xd, xm); }
@@ -2365,6 +2468,28 @@ static void emit_one_core_x64(IPCore *core) {
          * expansion (same operations, same order per value). */
         case OP_DSP_FMADD: case OP_DSP_FMSUB: {
             bool is_madd = (op == OP_DSP_FMADD);
+            if (X64_CAN(X64F_AVX) && n->reg != REG_SPILLED) {
+                /* xd = in0*in1 +|- in2 in two non-destructive VEX ops.  xd is a
+                 * real home register (>= 3), so no scratch is needed and the
+                 * same mul-then-add rounding as the SSE2 expansion is kept. */
+                int xd = REG_FP_NUM(n->reg);
+                int xn = load_xfp(n->in0, 0);
+                int xm = load_xfp(n->in1, 1);
+                int xa = load_xfp(n->in2, 2);
+                uint8_t pp = is_f32 ? 2 : 3;
+                /* When in2 already lives in the destination, the product must
+                 * go to a scratch: writing it into xd would destroy in2 before
+                 * the add/sub reads it.  xmm2 is emitter scratch, never an
+                 * operand. */
+                int t = (xd == xa) ? 2 : xd;
+                vex128(1, pp, t, xn, xm, false); eb(0x59); modrm_rr(t, xm);
+                if (is_madd) {
+                    vex128(1, pp, xd, t, xa, false); eb(0x58); modrm_rr(xd, xa);
+                } else {
+                    vex128(1, pp, xd, xa, t, false); eb(0x5C); modrm_rr(xd, t);
+                }
+                break;
+            }
             if (n->reg == REG_SPILLED) {
                 /* Spilled destination: keep the classic scratch path. */
                 int xn = load_xfp(n->in0, 0);
@@ -2948,6 +3073,46 @@ static void emit_one_core_x64(IPCore *core) {
             rex(false, 0, 0, rn); eb(0xFF); modrm_rr(4, rn); /* jmp rn */
             break;
         }
+        case OP_SWITCH_TBL: {
+            /* Dense switch: bounds-check, then jump through a table of
+             * 32-bit self-relative entries.  Each entry is rel32 to the end
+             * of its own slot (the generic label fixup), so the dispatch
+             * adds 4*index + 4 back after loading:
+             *   target = table + rel + 4*index + 4. */
+            uint32_t tid = (uint32_t)n->imm;
+            uint32_t cnt = g_cf.switch_tables[tid].count;
+            uint32_t def = g_cf.switch_tables[tid].default_lbl;
+            int64_t  min_v = g_cf.switch_tables[tid].min_val;
+            uint32_t entry_off = g_cf.switch_tables[tid].entry_offset;
+            int rn = load_xint(n->in0, X_RAX);
+            if (min_v > 0 && min_v <= 127) {
+                rex(true, 0, 0, rn); eb(0x83); modrm_rr(5, rn); eb((uint8_t)min_v);        /* sub rn, imm8 */
+            } else if (min_v < 0 && -min_v <= 127) {
+                rex(true, 0, 0, rn); eb(0x83); modrm_rr(0, rn); eb((uint8_t)(-min_v));     /* add rn, imm8 */
+            } else if (min_v != 0) {
+                x_mov_ri64(X_RDX, (uint64_t)min_v);
+                rex(true, X_RDX, 0, rn); eb(0x29); modrm_rr(X_RDX, rn);                   /* sub rn, rdx */
+            }
+            if (cnt <= 127) {
+                rex(true, 0, 0, rn); eb(0x83); modrm_rr(7, rn); eb((uint8_t)cnt);         /* cmp rn, imm8 */
+            } else {
+                rex(true, 0, 0, rn); eb(0x81); modrm_rr(7, rn); e32(cnt);                 /* cmp rn, imm32 */
+            }
+            eb(0x0F); eb(0x83); add_xfix(XFIX_LBL_REL32, def);                            /* jae default */
+            rex(true, X_RDX, 0, 0); eb(0x8D); eb(0x15);                                   /* lea rdx, [rip + disp32] */
+            uint32_t lea_disp = s_off; e32(0);
+            int temp = (rn == X_RAX) ? X_RCX : X_RAX;
+            rex(true, temp, rn, X_RDX); eb(0x63); modrm_mem(temp, X_RDX, rn, 2, 0);        /* movsxd temp, [rdx + rn*4] */
+            rex(true, X_RDX, 0, temp); eb(0x01); modrm_rr(X_RDX, temp);                   /* add temp, rdx */
+            rex(true, temp, rn, temp); eb(0x8D); modrm_mem(temp, temp, rn, 2, 4);         /* lea temp, [temp + rn*4 + 4] */
+            rex(false, 0, 0, temp); eb(0xFF); modrm_rr(4, temp);                          /* jmp temp */
+            uint32_t table_base = s_off;
+            for (uint32_t k = 0; k < cnt; k++)
+                add_xfix(XFIX_LBL_REL32, g_cf.switch_labels[entry_off + k]);
+            uint32_t disp = table_base - (lea_disp + 4u);
+            memcpy(g_cf.jit_buf + lea_disp, &disp, 4);
+            break;
+        }
         case OP_BRZ: case OP_BRNZ: {
             int rn = load_xint(n->in0, X_RAX);
             rex(true, rn, 0, rn); eb(0x85); modrm_rr(rn, rn); /* test rn, rn */
@@ -3088,37 +3253,65 @@ static void emit_one_core_x64(IPCore *core) {
             int xn = load_xvec(n->in0, 0);
             int xm = load_xvec(n->in1, 1);
             int xd = dst_xfp(n, 0);
-            if (xd == xm && xd != xn) { x_movsd_rr(2, xm, false); xm = 2; }
-            x_movsd_rr(xd, xn, false);
+            /* Decode the operation once; the VEX path reuses it. */
+            int vmap = 1;
+            uint8_t vpp = (n->aux == VEC_F32x4) ? 0 : 1;
+            uint8_t opc = 0;
+            bool sse2_lanes = false;
             if (op == OP_VBIT) {
-                uint8_t opc = (n->aux == 0) ? 0xDB : (n->aux == 1 ? 0xEB : 0xEF);
-                eb(0x66); rex(false, xd, 0, xm); eb(0x0F); eb(opc); modrm_rr(xd, xm);
-            } else if ((op == OP_VMUL || op == OP_VMIN || op == OP_VMAX) && n->aux == VEC_I32x4 &&
-                       !X64_HAS(SSE41)) {
-                x_i32x4_lanes_sse2(op, xd, xm);
+                /* aux is the bitwise selector here, not a lane kind: the
+                 * 66-prefixed forms (pand/por/pxor) are the only valid ones. */
+                opc = (n->aux == 0) ? 0xDB : (n->aux == 1 ? 0xEB : 0xEF);
+                vpp = 1;
+            } else if ((op == OP_VMUL || op == OP_VMIN || op == OP_VMAX) &&
+                       n->aux == VEC_I32x4 && !X64_HAS(SSE41)) {
+                sse2_lanes = true;
             } else if (op == OP_VMUL && n->aux == VEC_I32x4) {
-                eb(0x66); rex(false, xd, 0, xm); eb(0x0F); eb(0x38); eb(0x40); modrm_rr(xd, xm); /* pmulld */
+                vmap = 2; opc = 0x40;                           /* pmulld */
             } else if ((op == OP_VMIN || op == OP_VMAX) && n->aux == VEC_I32x4) {
-                uint8_t opc = (op == OP_VMIN) ? 0x39 : 0x3D; /* pminsd / pmaxsd */
-                eb(0x66); rex(false, xd, 0, xm); eb(0x0F); eb(0x38); eb(opc); modrm_rr(xd, xm);
+                vmap = 2; opc = (op == OP_VMIN) ? 0x39 : 0x3D;   /* pminsd / pmaxsd */
+            } else if (op == OP_VADD) {
+                opc = (n->aux == VEC_I8x16) ? 0xFC :            /* paddb */
+                      (n->aux == VEC_I32x4) ? 0xFE : (n->aux == VEC_I64x2 ? 0xD4 : 0x58);
+            } else if (op == OP_VSUB) {
+                opc = (n->aux == VEC_I8x16) ? 0xF8 :            /* psubb */
+                      (n->aux == VEC_I32x4) ? 0xFA : (n->aux == VEC_I64x2 ? 0xFB : 0x5C);
+            } else if (op == OP_VMIN) {
+                opc = 0x5D;                                    /* minps / minpd */
+            } else if (op == OP_VMAX) {
+                opc = 0x5F;                                    /* maxps / maxpd */
             } else {
-                bool need_66 = (n->aux != VEC_F32x4);
-                uint8_t opc = 0;
-                if (op == OP_VADD) {
-                    opc = (n->aux == VEC_I8x16) ? 0xFC :   /* paddb */
-                          (n->aux == VEC_I32x4) ? 0xFE : (n->aux == VEC_I64x2 ? 0xD4 : 0x58);
-                } else if (op == OP_VSUB) {
-                    opc = (n->aux == VEC_I8x16) ? 0xF8 :   /* psubb */
-                          (n->aux == VEC_I32x4) ? 0xFA : (n->aux == VEC_I64x2 ? 0xFB : 0x5C);
-                } else if (op == OP_VMIN) {
-                    opc = 0x5D; /* minps / minpd */
-                } else if (op == OP_VMAX) {
-                    opc = 0x5F; /* maxps / maxpd */
-                } else {
-                    opc = 0x59; /* mulps / mulpd */
-                }
-                if (need_66) eb(0x66);
-                rex(false, xd, 0, xm); eb(0x0F); eb(opc); modrm_rr(xd, xm);
+                opc = 0x59;                                    /* mulps / mulpd */
+            }
+            if (X64_CAN(X64F_AVX) && !sse2_lanes) {
+                /* Three-operand VEX form: no staging copy, and xd may alias
+                 * either source because all inputs are read before the
+                 * destination is written. */
+                vex128((uint8_t)vmap, vpp, xd, xn, xm, false);
+                eb(opc); modrm_rr(xd, xm);
+                store_xvec(n, xd);
+                break;
+            }
+            /* Commutative ops can read the dying input in place instead of
+             * staging it through xmm2: xd = in1 (op) in0 == in0 (op) in1.
+             * FP min/max are excluded: SSE minps/maxps are not commutative
+             * for NaNs and signed zeros (they return the second operand). */
+            bool can_swap = (op == OP_VBIT) ||
+                            ((op == OP_VADD || op == OP_VMUL || op == OP_VMIN || op == OP_VMAX) &&
+                             n->aux != VEC_F32x4 && n->aux != VEC_F64x2);
+            if (xd == xm && xd != xn) {
+                if (can_swap) { int tmp = xn; xn = xm; xm = tmp; }
+                else { x_movsd_rr(2, xm, false); xm = 2; }
+            }
+            x_movsd_rr(xd, xn, false);
+            if (sse2_lanes) {
+                x_i32x4_lanes_sse2(op, xd, xm);
+            } else {
+                if (vpp) eb(0x66);
+                rex(false, xd, 0, xm);
+                eb(0x0F);
+                if (vmap == 2) eb(0x38);
+                eb(opc); modrm_rr(xd, xm);
             }
             store_xvec(n, xd);
             break;
@@ -3129,6 +3322,16 @@ static void emit_one_core_x64(IPCore *core) {
             int xa = load_xvec(n->in2, 2);
             int xd = dst_xfp(n, 2);
             bool need_66 = (n->aux == VEC_F64x2);
+            if (X64_CAN(X64F_AVX)) {
+                uint8_t pp = need_66 ? 1 : 0;
+                /* xmm2 = xn * xm ; xd = xmm2 + xa.  Both are three-operand
+                 * VEX forms, so nothing is copied and xd may alias any
+                 * source (xmm2 is emitter scratch, never an operand). */
+                vex128(1, pp, 2, xn, xm, false); eb(0x59); modrm_rr(2, xm);
+                vex128(1, pp, xd, 2, xa, false); eb(0x58); modrm_rr(xd, xa);
+                store_xvec(n, xd);
+                break;
+            }
             if (xa == 0) { x_movsd_rr(2, xa, false); xa = 2; }
             x_movsd_rr(0, xn, false);
             if (need_66) eb(0x66);
@@ -3147,6 +3350,12 @@ static void emit_one_core_x64(IPCore *core) {
         case OP_VCMPEQZ: {
             int xn = load_xvec(n->in0, 0);
             int xd = dst_xfp(n, 0);
+            if (X64_CAN(X64F_AVX)) {
+                vex128(1, 1, 2, 2, 2, false); eb(0xEF); modrm_rr(2, 2);    /* vpxor xmm2, xmm2, xmm2 */
+                vex128(1, 1, xd, xn, 2, false); eb(0x74); modrm_rr(xd, 2); /* vpcmpeqb xd, xn, xmm2 */
+                store_xvec(n, xd);
+                break;
+            }
             if (xd == xn) {
                 int t = (xd == 0) ? 1 : 0;
                 x_movsd_rr(t, xn, false);
@@ -3187,6 +3396,12 @@ static void emit_one_core_x64(IPCore *core) {
             int xn = load_xvec(n->in0, 0);
             int xm = load_xvec(n->in1, 1);
             int xd = dst_xfp(n, 0);
+            if (X64_CAN(X64F_AVX)) {
+                vex128(1, (n->aux == VEC_F32x4) ? 0 : 1, xd, xn, xm, false);
+                eb(0xC2); modrm_rr(xd, xm); eb(0x02);                      /* vcmplepd / vcmpleps */
+                store_xvec(n, xd);
+                break;
+            }
             if (xd == xm && xd != xn) { x_movsd_rr(2, xm, false); xm = 2; }
             if (xd != xn) x_movsd_rr(xd, xn, false);
             eb(0x66); rex(false, xd, 0, xm); eb(0x0F); eb(0xC2); modrm_rr(xd, xm); eb(0x02); /* cmplepd */
@@ -3196,7 +3411,16 @@ static void emit_one_core_x64(IPCore *core) {
         case OP_VANY: {
             int xn = load_xvec(n->in0, 0);
             int rd = dst_xint(n, X_RAX);
-            eb(0x66); rex(false, rd, 0, xn); eb(0x0F); eb(0x50); modrm_rr(rd, xn); /* movmskpd */
+            /* movmsk* only samples the sign bit of each lane, so use the
+             * lane kind's own extract: byte masks need pmovmskb (16 bits),
+             * i32/f32 needs movmskps (4 bits), f64 keeps movmskpd. */
+            if (n->aux == VEC_I8x16) {
+                eb(0x66); rex(false, rd, 0, xn); eb(0x0F); eb(0xD7); modrm_rr(rd, xn);
+            } else if (n->aux == VEC_I32x4 || n->aux == VEC_F32x4) {
+                rex(false, rd, 0, xn); eb(0x0F); eb(0x50); modrm_rr(rd, xn);
+            } else {
+                eb(0x66); rex(false, rd, 0, xn); eb(0x0F); eb(0x50); modrm_rr(rd, xn);
+            }
             store_xint(n, rd);
             break;
         }

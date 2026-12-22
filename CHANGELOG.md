@@ -832,6 +832,19 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Changed
 
+- **x86-64 codegen: VEX/BMI2 selection, jump tables, unsigned-bounds fixes**
+  (`src/arch/bitstream_x64.c`, `src/frontend/c/c_synth*.inc`,
+  `src/ir/opt*.inc`): the emitter selects VEX-128 three-operand forms for
+  scalar FP, vector ALU, FMA-shaped updates and compares, and DSP
+  multiply-add, plus BMI2 shifts and `lzcnt`/`tzcnt` when the JIT host has
+  them (hosted objects stay baseline unless `CF_X64_CPU=v3`); dense switches
+  emit x64 jump tables; power-of-two signed/unsigned division and modulo
+  become shifts/masks instead of `idiv`/`div`; and the counted-loop
+  zero-trip, 4x-unroll and remainder paths compare unsigned bounds
+  unsignedly (a loop near 2^63 was skipped). On the WSL2 Kaby Lake host the
+  20-kernel matrix went from 1.189x to 1.124x vs Clang `-O3` (84.1% to 89.0%
+  of `-O3` speed), with Core War 3.11x -> 1.91x, Bytecode VM 1.68x -> 1.22x,
+  `fib` 1.04x -> 0.88x and Punity 1.53x -> 1.40x.
 - **`--verilog` refuses an opcode it cannot emit** (`src/fpga/verilog.c`): it used
   to warn and leave `/* UNSUPPORTED */` in the RTL, so a kernel with a function
   pointer elaborates, simulates, and computes something else. A design with a

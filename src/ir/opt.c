@@ -413,6 +413,10 @@ static bool is_vn_eligible(const Node *n) {
 }
 
 static inline bool opt_addsub_imm_ok(int64_t v) {
+    /* x86-64 add/sub encode any sign-extended imm32 (not the Verilog target,
+     * which keeps the host arch but has its own immediate rules). */
+    if (g_cf.target_arch == ARCH_X64 && !(g_cf.cli_flags & CLI_VERILOG) &&
+        v >= 0 && v <= INT32_MAX) return true;
     if (v >= 0 && v <= 4095) return true;
     return g_cf.target_arch == ARCH_ARM64 && v >= 0 && v <= 0xfff000LL && (v & 0xfffLL) == 0;
 }
@@ -1470,7 +1474,9 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
             op = n->op;
             goto node_done;
         } else if (op == OP_CMP && k1 &&
-                   (c1 >= 0 && (c1 <= 4095 || ((c1 & 4095) == 0 && c1 <= 61440)))) {
+                   ((g_cf.target_arch == ARCH_X64 && !(g_cf.cli_flags & CLI_VERILOG) &&
+                     c1 >= INT32_MIN && c1 <= INT32_MAX) ||
+                    (c1 >= 0 && (c1 <= 4095 || ((c1 & 4095) == 0 && c1 <= 61440))))) {
             n->op  = OP_CMP_IMM;
             n->in1 = WIRE_NONE;
             n->imm = (int32_t)c1;

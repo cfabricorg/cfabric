@@ -135,6 +135,39 @@ slower than `-O3`), Bytecode VM (1.63×), Core War (1.44×) and 3-Body Orbit
 Fortran Self-Host (0.71×), Sudoku MRV (0.75×), Prime Sieve (0.88×) and
 `fib` (0.95×).
 
+### 2c. Re-run on a second native Linux x86-64 host (WSL2, Kaby Lake)
+
+The matrix was re-run end to end on a different x86-64 machine to check that
+the x86-64 conclusions are not specific to the Ryzen host: WSL2 Linux x86-64,
+Intel Core i5-7400 (Kaby Lake: SSE4.2, AVX2, FMA, BMI2), 4 cores, Clang 19.1.7
+and GCC 14.2. The final vs-`-O3` run omits the TCC column (it triples the run
+time); an intermediate run of the same tree measured 2.20× faster than TinyCC
+0.9.27.
+
+| Build | vs Clang `-O3` | of `-O3` speed |
+| :--- | ---: | ---: |
+| `origin/main` at the time of the rebase | 1.189× | 84.1% |
+| With the x86-64 codegen commit | **1.124×** | **89.0%** |
+
+The largest movers are Core War (3.11× → 1.91×), Bytecode VM (1.68× → 1.22×),
+`fib` (1.04× → 0.88×), Punity (1.53× → 1.40×) and Fortran Self-Host (1.46× →
+1.34×); Merge Sort (1.82× → 1.91×) and two Navier-Stokes kernels moved the
+other way by 5-9%, within this host's run-to-run spread but worth watching.
+The absolute ratios are worse than the Ryzen table above - this is a 4-core
+WSL2 VM on an older core - so only the before/after delta is comparable.
+
+The x86-64 changes behind it: VEX-128 three-operand forms (AVX) for scalar FP,
+vector ALU, FMA-shaped vector updates and compares, and DSP multiply-add; BMI2
+shifts and `lzcnt`/`tzcnt`; dense-switch jump tables; power-of-two
+division/modulo strength reduction; and unsigned compares in the counted-loop
+zero-trip, 4x-unroll and remainder paths. Instruction selection probes the
+host `cpuid` for the JIT and stays on the baseline for hosted objects unless
+`CF_X64_CPU=v3` is set (`CF_X64_NO_AVX=1` / `CF_X64_NO_BMI2=1` force it off).
+The examples matrix on the same host measures 1.25× geomean vs Clang `-O3`
+(raytracer 1.52×, sort_merge 1.73×, sort_quick 1.16×, sudoku 0.84×,
+sudoku_dlx 1.21×), with CFabric compile times of 2.9-8.6 ms against
+80-340 ms for Clang `-O3`.
+
 ---
 
 ## 3. Compiler Overview Matrix

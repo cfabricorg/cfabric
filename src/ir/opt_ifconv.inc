@@ -949,13 +949,21 @@ static bool pass_expand_const_div(IPCore *core) {
     uint32_t end   = core->end_node;
     if (end <= start) return false;
 
+    /* Power-of-two shift/mask lowering is x86-64 only; the Verilog target keeps
+     * the host arch, so exclude it explicitly. */
+    bool x64_pow2 = (g_cf.target_arch == ARCH_X64) && !(g_cf.cli_flags & CLI_VERILOG);
     uint32_t n_divs = 0;
     for (uint32_t i = start; i < end; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
         if (n->op == OP_SDIV || n->op == OP_SMOD) {
             int64_t d = 0;
-            if (is_int_const(n->in1, &d) && d >= 3 && is_pow2(d) < 0) n_divs++;
+            if (is_int_const(n->in1, &d) &&
+                ((d >= 3 && is_pow2(d) < 0) ||
+                 (x64_pow2 && d >= 2 && is_pow2(d) >= 0))) n_divs++;
+        } else if (x64_pow2 && (n->op == OP_UDIV || n->op == OP_UMOD)) {
+            int64_t d = 0;
+            if (is_int_const(n->in1, &d) && d >= 2 && is_pow2(d) >= 0) n_divs++;
         }
     }
     if (n_divs == 0) return false;
@@ -985,6 +993,42 @@ static bool pass_expand_const_div(IPCore *core) {
         int64_t d = 0;
         unsigned mag_width = cf_target_ilp16() ? 16u
                            : (cf_target_ilp32() ? 32u : 64u);
+        /* Power-of-two divisors: plain shifts/masks instead of `idiv`/`div`.
+         * x86-64 only for now, so the other backends' codegen is unchanged.
+         * Signed: q = (x + ((x >> 63) & (d-1))) >> k ; r = x - (q << k). */
+        if (x64_pow2 && is_int_const(n.in1, &d) && d >= 2 &&
+            is_pow2(d) >= 0 &&
+            (n.op == OP_SDIV || n.op == OP_SMOD || n.op == OP_UDIV || n.op == OP_UMOD)) {
+            int k = is_pow2(d);
+            uint16_t mx = s_caller_map[n.in0];
+            if (n.op == OP_UDIV) {
+                s_caller_map[i] = inl_emit(&out_cnt, OP_LSR_IMM, FLAG_PURE | FLAG_NONNEG,
+                                           (uint8_t)k, mx, WIRE_NONE, WIRE_NONE, 0);
+            } else if (n.op == OP_UMOD) {
+                s_caller_map[i] = inl_emit(&out_cnt, OP_AND_IMM, FLAG_PURE | FLAG_NONNEG,
+                                           0, mx, WIRE_NONE, WIRE_NONE,
+                                           (int32_t)cf_add_const(d - 1));
+            } else {
+                uint16_t w_t = inl_emit(&out_cnt, OP_ASR_IMM, FLAG_PURE, 63,
+                                        mx, WIRE_NONE, WIRE_NONE, 0);
+                uint16_t w_b = inl_emit(&out_cnt, OP_AND_IMM, FLAG_PURE, 0,
+                                        w_t, WIRE_NONE, WIRE_NONE, (int32_t)cf_add_const(d - 1));
+                uint16_t w_a = inl_emit(&out_cnt, OP_ADD, FLAG_PURE, 0,
+                                        mx, w_b, WIRE_NONE, 0);
+                uint16_t w_q = inl_emit(&out_cnt, OP_ASR_IMM, FLAG_PURE, (uint8_t)k,
+                                        w_a, WIRE_NONE, WIRE_NONE, 0);
+                if (n.op == OP_SDIV) {
+                    s_caller_map[i] = w_q;
+                } else {
+                    uint16_t w_s = inl_emit(&out_cnt, OP_SHL_IMM, FLAG_PURE, (uint8_t)k,
+                                            w_q, WIRE_NONE, WIRE_NONE, 0);
+                    s_caller_map[i] = inl_emit(&out_cnt, OP_SUB, FLAG_PURE, 0,
+                                               mx, w_s, WIRE_NONE, 0);
+                }
+            }
+            g_cf.stat_const_fold++;
+            continue;
+        }
         if ((n.op == OP_SDIV || n.op == OP_SMOD) &&
             is_int_const(n.in1, &d) && d >= 3 && is_pow2(d) < 0 &&
             d <= (int64_t)((UINT64_C(1) << (mag_width - 1u)) - 1u)) {
