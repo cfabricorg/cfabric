@@ -2595,6 +2595,105 @@ static bool cf_init_is_tls(uint32_t offset) {
     return false;
 }
 
+static void declare_global_object(CType ty, CfStr name, DeclAttributes attrs,
+                                  bool is_ext, bool is_stat) {
+    /* `extern int x;` with no initializer declares an object that lives in
+     * another translation unit (or libc, e.g. stdout/stderr).  Do not reserve
+     * arena space for it: register it as an extern and load the real object
+     * through dlsym at each use site. */
+    if (is_ext && peek_kind() != TOK_ASSIGN) {
+        register_extern_var(name, ty, attrs);
+        return;
+    }
+    if (g_cf.global_count >= MAX_GLOBALS) cf_die((int)cur_line(), "too many global variables");
+
+    uint32_t gi = g_cf.global_count++;
+    GlobalVar *gv = &g_cf.globals[gi];
+    memset(gv, 0, sizeof(*gv));
+    /* Repeated file-scope declarations are tentative definitions or
+     * redefinitions.  Resolve them through the symbol table in every output
+     * mode, not only the native-object writer. */
+    int prior = cf_synth_find_symbol(SYM_GLOBAL, name);
+    int decl = cf_synth_find_symbol(SYM_EXTERN, name);
+    if (decl >= 0 && !g_cf.externs[decl].is_var)
+        cf_die((int)cur_line(), "redefinition of '%.*s' as a different kind of symbol",
+               CF_STR_FMT(name));
+    /* An `extern` declaration before the first definition has external
+     * linkage; a later `static` definition of the same object would change it.
+     * `static int g; extern int g;` stays legal. */
+    if (decl >= 0 && is_stat && prior < 0 && g_cf.externs[decl].is_var)
+        cf_die((int)cur_line(), "static declaration of '%.*s' follows non-static declaration",
+               CF_STR_FMT(name));
+    if ((decl >= 0 && g_cf.externs[decl].thread_local != attrs.thread_local) ||
+        (prior >= 0 && g_cf.globals[prior].thread_local != attrs.thread_local))
+        cf_die((int)cur_line(), "conflicting thread storage for '%.*s'", CF_STR_FMT(name));
+    gv->thread_local = attrs.thread_local;
+    gv->weak = attrs.weak || (decl >= 0 && g_cf.externs[decl].weak) ||
+               (prior >= 0 && g_cf.globals[prior].weak);
+    if (is_stat && gv->weak)
+        cf_die((int)cur_line(), "weak object requires external linkage");
+    gv->visibility = cf_merge_visibility(decl >= 0 ? g_cf.externs[decl].visibility : 0,
+                                       attrs.visibility);
+    if (prior >= 0)
+        gv->visibility = cf_merge_visibility(g_cf.globals[prior].visibility, gv->visibility);
+    cf_str_terminate(gv->name, name);
+    sym_index_add(SYM_GLOBAL, gi, name);
+    gv->is_static = is_stat ? 1 : 0;
+    gv->has_init = peek_kind() == TOK_ASSIGN;
+    if (prior >= 0 && g_cf.globals[prior].is_static != gv->is_static)
+        cf_die((int)cur_line(), "%s declaration of '%s' follows %s declaration",
+               gv->is_static ? "static" : "non-static", gv->name,
+               gv->is_static ? "non-static" : "static");
+
+    /* Parse optional initializer first if unsized array `int a[] = {1,2,3};` */
+    uint32_t al = object_alignment(ty, attrs.alignment);
+    if (prior >= 0 && g_cf.globals[prior].alignment > al)
+        al = g_cf.globals[prior].alignment;
+    gv->alignment = (uint8_t)al;
+    g_cf.data_used = (g_cf.data_used + al - 1) & ~(al - 1);
+    gv->data_off = g_cf.data_used;
+
+    /* Publish the type before the initializer: an initializer may refer to the
+     * object being defined (`&S_sfx[i]` inside S_sfx[]). */
+    gv->type = ty;
+    CType storage_type = ty;
+    /* A tentative definition of an incomplete array has one element at the end
+     * of the translation unit; keep the declared type incomplete so a later
+     * complete declaration stays compatible. */
+    if (!gv->has_init && storage_type.is_array && !storage_type.array_len)
+        storage_type.array_len = 1;
+    if (gv->has_init) {
+        cf_token_pos++;
+        gv->byte_size = parse_glob_init_into(gv->data_off, &ty, true);
+    } else {
+        gv->byte_size = cf_type_size(storage_type);
+    }
+    gv->type = ty;
+    /* An initializer may complete a previously incomplete array type, so
+     * compare the finalized type with every earlier declaration. */
+    if (prior >= 0 && !cf_type_compatible(g_cf.globals[prior].type, ty))
+        cf_die((int)cur_line(), "redefinition of '%s' with a different type", gv->name);
+    if (decl >= 0 && !cf_type_compatible(g_cf.externs[decl].ret_type, ty))
+        cf_die((int)cur_line(), "conflicting types for '%s'", gv->name);
+    if (gv->byte_size > DATA_ARENA_SIZE - g_cf.data_used)
+        cf_die((int)cur_line(), "global data arena overflow");
+    g_cf.data_used += gv->byte_size;
+
+    if (prior >= 0) {
+        GlobalVar *prev = &g_cf.globals[prior];
+        if (prev->has_init && gv->has_init)
+            cf_die((int)cur_line(), "multiple definitions of '%s'", gv->name);
+        if (gv->has_init || (!prev->has_init && gv->byte_size > prev->byte_size))
+            prev->replacement = (uint16_t)(gi + 1);
+        else {
+            gv->replacement = (uint16_t)(prior + 1);
+            prev->alignment = gv->alignment;
+            prev->visibility = gv->visibility;
+            prev->weak = gv->weak;
+        }
+    }
+}
+
 static void synth_program_pass(bool check_overflow, bool generated_source) {
     s_par_site_count = 0;
     s_par_reports_used = 0;
@@ -2639,21 +2738,23 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
             continue;
         }
 
-        CType ty = base;
-        cf_parse_pointer_stars(&ty);
-        CfStr name;
-        CfStr pnames[MAX_CALL_ARGS];
-        bool is_fn_ptr_var = false, nested_function = false;
-        if (is_fn_ptr_declarator()) {
-            CType fpt;
-            cf_try_parse_fn_ptr_decl(ty, &name, &fpt, pnames);
-            ty = fpt;
-            nested_function = is_function_type(ty);
-            is_fn_ptr_var = !nested_function;
-            if (!name.len) cf_die((int)cur_line(), "expected declaration identifier");
-        } else {
-            name = cf_parse_declarator_name(&ty, false);
-            if (!name.len) cf_die((int)cur_line(), "expected declaration identifier");
+        /* A declaration can mix function prototypes and object declarators. */
+        for (;;) {
+            CType ty = base;
+            cf_parse_pointer_stars(&ty);
+            CfStr name;
+            CfStr pnames[MAX_CALL_ARGS];
+            bool is_fn_ptr_var = false, nested_function = false;
+            if (is_fn_ptr_declarator()) {
+                CType fpt;
+                cf_try_parse_fn_ptr_decl(ty, &name, &fpt, pnames);
+                ty = fpt;
+                nested_function = is_function_type(ty);
+                is_fn_ptr_var = !nested_function;
+                if (!name.len) cf_die((int)cur_line(), "expected declaration identifier");
+            } else {
+                name = cf_parse_declarator_name(&ty, false);
+                if (!name.len) cf_die((int)cur_line(), "expected declaration identifier");
         }
         DeclAttributes attrs = common;
         parse_attributes(&attrs);
@@ -2669,12 +2770,14 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
             bool is_va = sig.is_variadic;
             uint32_t asm_label = parse_function_asm_label();
             parse_attributes(&attrs);
-            if (asm_label && (is_stat || peek_kind() != TOK_SEMI || cf_synth_find_symbol(SYM_CORE, name) >= 0))
+            if (asm_label && (is_stat || (peek_kind() != TOK_SEMI && peek_kind() != TOK_COMMA) ||
+                              cf_synth_find_symbol(SYM_CORE, name) >= 0))
                 cf_die((int)cur_line(), "assembler labels are supported on external function declarations");
 
             if (is_stat && attrs.weak)
                 cf_die((int)cur_line(), "weak function requires external linkage");
-            if (peek_kind() == TOK_SEMI) {
+            bool list_more = peek_kind() == TOK_COMMA;
+            if (peek_kind() == TOK_SEMI || list_more) {
                 cf_token_pos++;
                 /* Reserve core storage for definitions and internal declarations. */
                 if (!is_stat || is_ext) {
@@ -2700,6 +2803,7 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                     FnNullability nullability = function_nullability(sig, &attrs);
                     merge_function_nullability(&g_cf.cores[cid].nullability, &nullability);
                 }
+                if (list_more) continue;
             } else if (peek_kind() == TOK_LBRACE) {
                 int cid = cf_synth_find_symbol(SYM_CORE, name);
                 int eid = cf_synth_find_symbol(SYM_EXTERN, name);
@@ -2787,145 +2891,23 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                 }
                 fb->body_end = cf_token_pos;
             } else {
-                cf_die((int)cur_line(), "expected ';' or '{' after function header");
-            }
-            continue;
-        }
-
-        /* Global variable declaration(s) */
-        for (;;) {
-            cf_parse_array_dimensions(&ty, false);
-            parse_attributes(&attrs);
-            if (attrs.packed)
-                cf_die((int)cur_line(), "packed attribute must be applied to a struct, union or field");
-            if (g_cf.global_count >= MAX_GLOBALS) cf_die((int)cur_line(), "too many global variables");
-
-            /* `extern int x;` with no initializer declares an object that lives
-             * in another translation unit (or libc, e.g. stdout/stderr).  Do
-             * not reserve arena space for it: register it as an extern and
-             * load the real object through dlsym at each use site. */
-            if (is_ext && peek_kind() != TOK_ASSIGN) {
-                register_extern_var(name, ty, attrs);
-                if (peek_kind() == TOK_COMMA) {
-                    cf_token_pos++;
-                    ty = base;
-                    attrs = common;
-                    cf_parse_pointer_stars(&ty);
-                    if (peek_kind() != TOK_IDENT) cf_die((int)cur_line(), "expected global name");
-                    name = tok_name(cur_tok());
-                    cf_token_pos++;
-                    continue;
-                }
-                break;
-            }
-
-            uint32_t gi = g_cf.global_count++;
-            GlobalVar *gv = &g_cf.globals[gi];
-            memset(gv, 0, sizeof(*gv));
-            /* Repeated file-scope declarations are tentative definitions or
-             * redefinitions.  Resolve them through the symbol table in every
-             * output mode, not only the native-object writer. */
-            int prior = cf_synth_find_symbol(SYM_GLOBAL, name);
-            int decl = cf_synth_find_symbol(SYM_EXTERN, name);
-            if (decl >= 0 && !g_cf.externs[decl].is_var)
-                cf_die((int)cur_line(), "redefinition of '%.*s' as a different kind of symbol",
-                       CF_STR_FMT(name));
-            /* An `extern` declaration before the first definition has external
-             * linkage; a later `static` definition of the same object would
-             * change it.  `static int g; extern int g;` stays legal. */
-            if (decl >= 0 && is_stat && prior < 0 && g_cf.externs[decl].is_var)
-                cf_die((int)cur_line(), "static declaration of '%.*s' follows non-static declaration",
-                       CF_STR_FMT(name));
-            if ((decl >= 0 && g_cf.externs[decl].thread_local != attrs.thread_local) ||
-                (prior >= 0 && g_cf.globals[prior].thread_local != attrs.thread_local))
-                cf_die((int)cur_line(), "conflicting thread storage for '%.*s'", CF_STR_FMT(name));
-            gv->thread_local = attrs.thread_local;
-            gv->weak = attrs.weak || (decl >= 0 && g_cf.externs[decl].weak) ||
-                       (prior >= 0 && g_cf.globals[prior].weak);
-            if (is_stat && gv->weak)
-                cf_die((int)cur_line(), "weak object requires external linkage");
-            gv->visibility = cf_merge_visibility(decl >= 0 ? g_cf.externs[decl].visibility : 0,
-                                               attrs.visibility);
-            if (prior >= 0)
-                gv->visibility = cf_merge_visibility(g_cf.globals[prior].visibility, gv->visibility);
-            cf_str_terminate(gv->name, name);
-            sym_index_add(SYM_GLOBAL, gi, name);
-            gv->is_static = is_stat ? 1 : 0;
-            gv->has_init = peek_kind() == TOK_ASSIGN;
-            if (prior >= 0 && g_cf.globals[prior].is_static != gv->is_static)
-                cf_die((int)cur_line(), "%s declaration of '%s' follows %s declaration",
-                       gv->is_static ? "static" : "non-static", gv->name,
-                       gv->is_static ? "non-static" : "static");
-
-            /* Parse optional initializer first if unsized array `int a[] = {1,2,3};` */
-            uint32_t al = object_alignment(ty, attrs.alignment);
-            if (prior >= 0 && g_cf.globals[prior].alignment > al)
-                al = g_cf.globals[prior].alignment;
-            gv->alignment = (uint8_t)al;
-            g_cf.data_used = (g_cf.data_used + al - 1) & ~(al - 1);
-            gv->data_off = g_cf.data_used;
-
-            /* Publish the type before the initializer: an initializer may
-             * refer to the object being defined (`&S_sfx[i]` inside S_sfx[]). */
-            gv->type = ty;
-            CType storage_type = ty;
-            /* A tentative definition of an incomplete array has one element at
-             * the end of the translation unit; keep the declared type
-             * incomplete so a later complete declaration stays compatible. */
-            if (!gv->has_init && storage_type.is_array && !storage_type.array_len)
-                storage_type.array_len = 1;
-            if (gv->has_init) {
-                cf_token_pos++;
-                gv->byte_size = parse_glob_init_into(gv->data_off, &ty, true);
-            } else {
-                gv->byte_size = cf_type_size(storage_type);
-            }
-            gv->type      = ty;
-            /* An initializer may complete a previously incomplete array type,
-             * so compare the finalized type with every earlier declaration. */
-            if (prior >= 0 && !cf_type_compatible(g_cf.globals[prior].type, ty))
-                cf_die((int)cur_line(), "redefinition of '%s' with a different type",
-                       gv->name);
-            if (decl >= 0 && !cf_type_compatible(g_cf.externs[decl].ret_type, ty))
-                cf_die((int)cur_line(), "conflicting types for '%s'", gv->name);
-            if (gv->byte_size > DATA_ARENA_SIZE - g_cf.data_used)
-                cf_die((int)cur_line(), "global data arena overflow");
-            g_cf.data_used += gv->byte_size;
-
-            if (prior >= 0) {
-                GlobalVar *prev = &g_cf.globals[prior];
-                if (prev->has_init && gv->has_init)
-                    cf_die((int)cur_line(), "multiple definitions of '%s'", gv->name);
-                if (gv->has_init || (!prev->has_init && gv->byte_size > prev->byte_size))
-                    prev->replacement = (uint16_t)(gi + 1);
-                else {
-                    gv->replacement = (uint16_t)(prior + 1);
-                    prev->alignment = gv->alignment;
-                    prev->visibility = gv->visibility;
-                    prev->weak = gv->weak;
-                }
-            }
-
-            if (peek_kind() == TOK_COMMA) {
-                cf_token_pos++;
-                ty = base;
-                attrs = common;
-                cf_parse_pointer_stars(&ty);
-                if (is_fn_ptr_declarator()) {
-                    CType fpt;
-                    cf_try_parse_fn_ptr_decl(ty, &name, &fpt, NULL);
-                    ty = fpt;
-                    if (is_function_type(ty))
-                        cf_die((int)cur_line(), "a function must be declared in a declaration of its own");
-                } else {
-                    name = cf_parse_declarator_name(&ty, false);
-                    if (!name.len) cf_die((int)cur_line(), "expected global name");
-                }
-                continue;
+                cf_die((int)cur_line(), "expected ';', ',' or '{' after function header");
             }
             break;
         }
+
+        cf_parse_array_dimensions(&ty, false);
+        parse_attributes(&attrs);
+        if (attrs.packed)
+            cf_die((int)cur_line(), "packed attribute must be applied to a struct, union or field");
+        declare_global_object(ty, name, attrs, is_ext, is_stat);
+        if (peek_kind() == TOK_COMMA) {
+            cf_token_pos++;
+            continue;
+        }
         expect_tok(TOK_SEMI, "';' after global declaration");
+        break;
+        }
     }
 
     for (uint32_t i = 0; i < s_static_literal_count; i++) {
