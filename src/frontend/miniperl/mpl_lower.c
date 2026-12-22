@@ -12,7 +12,7 @@
 typedef struct {
     CfStr name;
     uint32_t slot;  /* global byte offset if shared */
-    bool shared, is_str;
+    bool shared, is_str, is_ptr;
     enum { MPL_NONE, MPL_FILE, MPL_DIR } handle;
 } MplVar;
 
@@ -179,7 +179,10 @@ static int mpl_extern(const char *name, uint8_t nparams, bool variadic,
 static uint16_t mpl_call(MplLower *l, uint8_t op, unsigned id,
                          const uint16_t *args, uint8_t nargs, uint8_t fixed) {
     for (uint8_t i = 0; i < nargs; i++) {
-        uint16_t a = mpl_node(OP_ARG, 0, i, args[i], WIRE_NONE, WIRE_NONE, cf_ptr_size());
+        unsigned width = cf_ptr_size();
+        if (op == OP_EXTERN_CALL && i < fixed)
+            width = cf_type_size(g_cf.param_types[g_cf.externs[id].param_offset + i]);
+        uint16_t a = mpl_node(OP_ARG, 0, i, args[i], WIRE_NONE, WIRE_NONE, width);
         g_cf.nodes[a].next = i < fixed ? UINT16_MAX : (uint16_t)(i - fixed);
     }
     uint16_t call = mpl_node(op, 0, nargs, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)id);
@@ -240,6 +243,10 @@ static MplVar *mpl_lookup(MplLower *l, CfStr name) {
 
 static bool mpl_expr_is_str(MplLower *l, MplExpr *e) {
     if (!e) return false;
+    if (e->kind == MPL_E_CALL) {
+        MplExtern *fn = mpl_external(g_unit.prog->externs, e->text);
+        return fn && fn->result.ptr_depth && fn->result.base == TY_I8;
+    }
     if (e->kind == MPL_E_VAR) {
         MplVar *v = mpl_lookup(l, e->text);
         return v && v->is_str;
@@ -387,8 +394,55 @@ static uint16_t mpl_concat(MplLower *l, uint16_t a, bool left_str, uint16_t b, b
     return buf;
 }
 
+static bool mpl_expr_is_ptr(MplLower *l, MplExpr *e) {
+    if (!e) return false;
+    if (e->kind == MPL_E_VAR) {
+        MplVar *v = mpl_lookup(l, e->text);
+        return v && v->is_ptr;
+    }
+    if (e->kind != MPL_E_CALL) return false;
+    MplExtern *fn = mpl_external(g_unit.prog->externs, e->text);
+    return fn && fn->result.ptr_depth && fn->result.base == TY_VOID;
+}
+
+/* Clear unspecified upper bits on narrow ABI results. The same conversion
+ * supplies the sign/zero extension required for narrow fixed arguments. */
+static uint16_t mpl_convert(uint16_t value, CType type) {
+    if (type.ptr_depth) return value;
+    if (type.base == TY_VOID) return mpl_const(0);
+    unsigned shift = 8 * (cf_ptr_size() - cf_type_size(type));
+    if (!shift) return value;
+    bool uns = type.base == TY_U8 || type.base == TY_U16 || type.base == TY_U32;
+    uint16_t high = mpl_node(OP_SHL_IMM, FLAG_PURE, shift, value, WIRE_NONE, WIRE_NONE, 0);
+    return mpl_node(uns ? OP_LSR_IMM : OP_ASR_IMM, FLAG_PURE, shift, high, WIRE_NONE, WIRE_NONE, 0);
+}
+
+static uint16_t mpl_foreign_call(MplLower *l, MplExpr *e, MplExtern *fn) {
+    if (fn->arity != e->nargs)
+        mpl_die(e->line, "%.*s takes %u argument(s), got %u", CF_STR_FMT(fn->name), fn->arity, e->nargs);
+    uint16_t args[MPL_MAX_ARGS];
+    for (unsigned i = 0; i < fn->arity; i++) {
+        MplExpr *arg = e->args[i];
+        CType type = fn->params[i];
+        bool str = mpl_expr_is_str(l, arg), ptr = mpl_expr_is_ptr(l, arg);
+        bool null = arg->kind == MPL_E_NUM && !arg->num;
+        bool valid = !type.ptr_depth ? !str && !ptr :
+                     type.base == TY_I8 ? str : ptr || str || null;
+        if (!valid) mpl_die(arg->line, "%.*s argument %u expects %s", CF_STR_FMT(fn->name),
+                            i + 1, !type.ptr_depth ? "an integer" : type.base == TY_I8 ? "str" : "ptr");
+        args[i] = mpl_convert(mpl_lower_expr(l, arg), type);
+    }
+    char name[CF_IDENT_SIZE];
+    cf_str_terminate(name, fn->name);
+    int id = mpl_extern(name, fn->arity, false, fn->result, fn->params);
+    uint16_t result = mpl_call(l, OP_EXTERN_CALL, id, args, fn->arity, fn->arity);
+    return mpl_convert(result, fn->result);
+}
+
 static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
     CfStr name = e->text;
+    MplExtern *fn = mpl_external(g_unit.prog->externs, name);
+    if (fn) return mpl_foreign_call(l, e, fn);
     if (MPL_IS(name, "print") || MPL_IS(name, "say")) {
         if (mpl_console()) {
             for (unsigned i = 0; i < e->nargs; i++) mpl_console_print(l, e->args[i], false);
@@ -540,6 +594,7 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
             else if (MPL_IS(e->text, ".=")) rhs = mpl_concat(l, cur, var->is_str, rhs, string);
             string = MPL_IS(e->text, ".=");
         }
+        var->is_ptr = MPL_IS(e->text, "=") && mpl_expr_is_ptr(l, e->b);
         var->is_str = string;
         mpl_write(var, rhs);
         return rhs;
@@ -610,6 +665,7 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
             cf_micro_diag_error_at(s->line, 0, "miniperl: hashes are not supported yet");
         MplVar *var = mpl_resolve(l, s->text);
         uint16_t init = s->e ? mpl_lower_expr(l, s->e) : mpl_const(0);
+        var->is_ptr = mpl_expr_is_ptr(l, s->e);
         var->is_str = mpl_expr_is_str(l, s->e);
         mpl_write(var, init);
         return;

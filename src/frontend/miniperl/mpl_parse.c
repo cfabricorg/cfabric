@@ -182,7 +182,8 @@ static void mpl_next(MplLex *lex) {
         while (p < end && (isalnum((unsigned char)*p) || *p == '_')) p++;
         if (sigil && p == start + 1) mpl_die(line, "expected a variable name after '%c'", c);
         if (p - start >= CF_IDENT_SIZE) mpl_die(line, "identifier too long");
-        t->kind = !sigil && mpl_kw(cf_str_between(start, p)) ? MPL_T_KW : MPL_T_ID;
+        CfStr word = cf_str_between(start, p);
+        t->kind = !sigil && mpl_kw(word) && !mpl_external(lex->externs, word) ? MPL_T_KW : MPL_T_ID;
     } else {
         p++;
         if (p < end && mpl_pair(c, *p)) p++;
@@ -779,13 +780,72 @@ static void mpl_parse_sub(MplLex *lex, MplProgram *out) {
     if (sub->nparams == 0) mpl_infer_params(sub);
 }
 
+static CType mpl_parse_type(MplLex *lex, bool result) {
+    CfStr name = lex->t.text;
+    CType type = {0};
+    if (lex->t.kind != MPL_T_ID) mpl_die(lex->t.line, "expected extern type");
+    if (MPL_IS(name, "str")) type = (CType){.base = TY_I8, .ptr_depth = 1};
+    else if (MPL_IS(name, "ptr")) type.ptr_depth = 1;
+    else if (MPL_IS(name, "void") && result) type.base = TY_VOID;
+    else if (MPL_IS(name, "i8")) type.base = TY_I8;
+    else if (MPL_IS(name, "u8")) type.base = TY_U8;
+    else if (MPL_IS(name, "i16")) type.base = TY_I16;
+    else if (MPL_IS(name, "u16")) type.base = TY_U16;
+    else if (MPL_IS(name, "i32")) type.base = TY_I32;
+    else if (MPL_IS(name, "u32")) type.base = TY_U32;
+    else if (MPL_IS(name, "i64")) type.base = TY_I64;
+    else if (MPL_IS(name, "u64")) type.base = TY_U64;
+    else mpl_die(lex->t.line, "invalid extern type '%.*s'", CF_STR_FMT(name));
+    if (cf_type_size(type) > cf_ptr_size())
+        mpl_die(lex->t.line, "extern type '%.*s' exceeds target word size", CF_STR_FMT(name));
+    mpl_next(lex);
+    return type;
+}
+
+static void mpl_parse_extern(MplLex *lex) {
+    MplExtern *fn = mpl_alloc(sizeof(*fn));
+    fn->line = lex->t.line;
+    mpl_next(lex);
+    if (!mpl_is_kw(lex, "sub")) mpl_die(fn->line, "expected 'sub' after extern");
+    mpl_next(lex);
+    if ((lex->t.kind != MPL_T_ID && lex->t.kind != MPL_T_KW) ||
+        strchr("$@%", lex->t.text.ptr[0])) mpl_die(fn->line, "expected extern symbol");
+    fn->name = lex->t.text;
+    if (mpl_external(lex->externs, fn->name))
+        mpl_die(fn->line, "duplicate extern '%.*s'", CF_STR_FMT(fn->name));
+    fn->next = lex->externs;
+    lex->externs = fn;
+    mpl_next(lex);
+    mpl_expect_sym(lex, "(");
+    if (!mpl_accept_sym(lex, ")")) {
+        do {
+            if (fn->arity == MPL_MAX_ARGS) mpl_die(fn->line, "too many extern parameters");
+            if (lex->t.kind != MPL_T_ID || lex->t.text.ptr[0] != '$')
+                mpl_die(lex->t.line, "expected scalar extern parameter");
+            mpl_next(lex);
+            mpl_expect_sym(lex, ":");
+            fn->params = mpl_grow(fn->params, fn->arity, sizeof(*fn->params));
+            fn->params[fn->arity++] = mpl_parse_type(lex, false);
+        } while (mpl_accept_sym(lex, ","));
+        mpl_expect_sym(lex, ")");
+    }
+    mpl_expect_sym(lex, "->");
+    fn->result = mpl_parse_type(lex, true);
+    mpl_expect_sym(lex, ";");
+}
+
 void mpl_parse(CfStr source, MplProgram *out) {
     mpl_release();
     MplLex lex = {.next = source.ptr, .end = source.ptr + source.len, .line = 1};
     *out = (MplProgram){0};
     mpl_next(&lex);
     while (lex.t.kind != MPL_T_EOF) {
-        if (mpl_is_kw(&lex, "sub")) mpl_parse_sub(&lex, out);
+        if (lex.t.kind == MPL_T_ID && MPL_IS(lex.t.text, "extern")) mpl_parse_extern(&lex);
+        else if (mpl_is_kw(&lex, "sub")) mpl_parse_sub(&lex, out);
         else mpl_parse_stmt_into(&lex, &out->top, &out->ntop);
     }
+    out->externs = lex.externs;
+    for (unsigned i = 0; i < out->nsubs; i++)
+        if (mpl_external(out->externs, out->subs[i].name))
+            mpl_die(out->subs[i].line, "subroutine conflicts with extern declaration");
 }

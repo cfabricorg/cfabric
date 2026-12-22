@@ -32,7 +32,17 @@ typedef struct {
     CfStr text;
 } MplTok;
 
+typedef struct MplExtern {
+    struct MplExtern *next;
+    CfStr name;
+    CType result;
+    CType *params;
+    unsigned arity;
+    int line;
+} MplExtern;
+
 typedef struct {
+    MplExtern *externs;
     const char *next, *end;
     int line;
     MplTok t;
@@ -91,6 +101,7 @@ typedef struct {
 } MplSub;
 
 typedef struct {
+    MplExtern *externs;
     MplSub subs[MPL_MAX_FUNCS];
     unsigned nsubs;
     MplStmt **top;
@@ -102,6 +113,12 @@ typedef struct {
 void mpl_die(int line, const char *fmt, ...) __attribute__((noreturn));
 
 /* --- lexer / parser ------------------------------------------------------- */
+
+static inline MplExtern *mpl_external(MplExtern *head, CfStr name) {
+    for (; head; head = head->next)
+        if (cf_str_eq(head->name, name)) return head;
+    return NULL;
+}
 
 void mpl_parse(CfStr source, MplProgram *out);
 void *mpl_alloc(size_t bytes);

@@ -264,6 +264,42 @@ def check(tmp):
                 verify(arch, data, output + b"\r\n", 0)
             count += 1
 
+    streams(examples / "extern.pl", "", "directory opened\nLength: 16\n", "")
+    streams(examples / "pipe.pl", "", "direct\ncaptured\nBytes: 8\n", "")
+    # Link a real C shim, including small signed and unsigned return values.
+    shim = write(tmp, "shim.c", """
+        signed char small(signed char x) { return x; }
+        unsigned short medium(unsigned short x) { return x; }
+        long long pair(long long a, long long b) { return a + b; }
+        char *echo_string(char *s) { return s; }
+        void touch(void) {}
+    """)
+    caller = write(tmp, "shim.pl", """
+        extern sub small($x: i8) -> i8;
+        extern sub medium($x: u16) -> u16;
+        extern sub pair($a: i64, $b: i64) -> i64;
+        extern sub echo_string($s: str) -> str;
+        extern sub touch() -> void;
+        touch();
+        print small(255), " ", medium(-1), " ", pair(20,22), " ", echo_string("ok");
+    """)
+    obj = Path(tmp) / "shim.o"
+    exe = Path(tmp) / "shim"
+    r = compiler("-c", "-o", obj, caller)
+    assert r.returncode == 0, r.stderr
+    subprocess.run([os.environ.get("CC", "cc"), shim, obj, "-o", exe], check=True)
+    assert subprocess.check_output([exe], timeout=10) == b"-1 65535 42 ok"
+    count += 1
+    for source, needle in [
+        ("extern sub puts($s: str) -> i32; puts(1);", "expects str"),
+        ("extern sub f($x: i32) -> void; f();", "takes 1"),
+        ("extern sub f($x: void) -> void;", "invalid extern type"),
+        ("extern sub f() -> i32; sub f {return 1;}", "conflicts"),
+    ]:
+        r = compiler("--lang=miniperl", "-e", source)
+        assert r.returncode != 0 and needle in r.stderr, r.stderr
+        count += 1
+
     # Outside the subset: a diagnostic, not a silent wrong answer.
     for name, source, needle in [
         ("hash", "my %h;\n", "hash"),
