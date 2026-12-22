@@ -1083,6 +1083,9 @@ static const VirtualDeclToken vdecl_stdlib_tokens[] = {
     {1441, TOK_VIRTUAL_EXTERN, 6, 35, 33}, {1448, TOK_KW_INT, 3, 35, 0}, {1452, TOK_IDENT, 6, 35, 0},
     {0, TOK_LPAREN, 1, 35, 0}, {1459, TOK_KW_CONST, 5, 35, 0}, {1465, TOK_KW_CHAR, 4, 35, 0},
     {0, TOK_STAR, 1, 35, 0}, {0, TOK_RPAREN, 1, 35, 0}, {0, TOK_SEMI, 1, 35, 0},
+    {1474, TOK_VIRTUAL_EXTERN, 6, 36, 34}, {1481, TOK_KW_VOID, 4, 36, 0}, {1486, TOK_IDENT, 5, 36, 0},
+    {0, TOK_LPAREN, 1, 36, 0}, {1492, TOK_KW_INT, 3, 36, 0}, {0, TOK_RPAREN, 1, 36, 0},
+    {0, TOK_SEMI, 1, 36, 0},
 };
 static const VirtualPrototype vdecl_stdlib_prototypes[] = {
     {{TY_VOID, 1}, {{VTYPE_SIZE, 0}}, 3, 8, 1, 0},
@@ -1118,10 +1121,11 @@ static const VirtualPrototype vdecl_stdlib_prototypes[] = {
     {{TY_I32, 0}, {{TY_I32, 0}}, 2, 7, 1, 0},
     {{TY_I64, 0}, {{TY_I64, 0}}, 3, 9, 1, 0},
     {{TY_I32, 0}, {{TY_I8, 1}}, 2, 9, 1, 0},
+    {{TY_VOID, 0}, {{TY_I32, 0}}, 2, 7, 1, 0},
 };
 static const VirtualDeclBlock vdecl_stdlib = {
     vdecl_stdlib_tokens, vdecl_stdlib_prototypes,
-    sizeof(vdecl_stdlib_tokens) / sizeof(*vdecl_stdlib_tokens), 36,
+    sizeof(vdecl_stdlib_tokens) / sizeof(*vdecl_stdlib_tokens), 37,
 };
 
 static const VirtualDeclToken vdecl_stdlib_2_tokens[] = {
@@ -1745,6 +1749,9 @@ static const VirtualDeclToken vdecl_unistd_tokens[] = {
     {1620, TOK_VIRTUAL_EXTERN, 6, 48, 33}, {1627, TOK_KW_VOID, 4, 48, 0}, {1632, TOK_IDENT, 5, 48, 0},
     {0, TOK_LPAREN, 1, 48, 0}, {1638, TOK_KW_INT, 3, 48, 0}, {0, TOK_RPAREN, 1, 48, 0},
     {0, TOK_SEMI, 1, 48, 0},
+    {1644, TOK_KW_EXTERN, 6, 49, 0}, {1651, TOK_IDENT, 5, 49, 0}, {1657, TOK_IDENT, 7, 49, 0},
+    {0, TOK_LPAREN, 1, 49, 0}, {1665, TOK_KW_VOID, 4, 49, 0}, {0, TOK_RPAREN, 1, 49, 0},
+    {0, TOK_SEMI, 1, 49, 0},
 };
 static const VirtualPrototype vdecl_unistd_prototypes[] = {
     {{VTYPE_SSIZE, 0}, {{TY_I32, 0}, {TY_VOID, 1}, {VTYPE_SIZE, 0}}, 2, 12, 3, 0},
@@ -1783,7 +1790,7 @@ static const VirtualPrototype vdecl_unistd_prototypes[] = {
 };
 static const VirtualDeclBlock vdecl_unistd = {
     vdecl_unistd_tokens, vdecl_unistd_prototypes,
-    sizeof(vdecl_unistd_tokens) / sizeof(*vdecl_unistd_tokens), 49,
+    sizeof(vdecl_unistd_tokens) / sizeof(*vdecl_unistd_tokens), 50,
 };
 
 static const VirtualDeclToken vdecl_unistd_2_tokens[] = {

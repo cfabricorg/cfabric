@@ -86,6 +86,11 @@ packaging/vendoring). Checked-in examples live in
 | **Enterprise** | s390x (IBM z/Architecture, big-endian LP64) | Experimental integer subset. Built-in big-endian ELF64 linker, static Linux syscall startup, standalone z/OS images with IBM-1047 literals and simulated side-deck imports. Native GOFF/XPLINK, FP, SIMD, atomics and TLS remain unsupported. | [`s390x-target.md`](docs/s390x-target.md) |
 | **Embedded & Retro** | ARM32 (ARMv7-A), RISC-V 32 (RV32IMAFD), PowerPC 32 (PPC440), MIPS32 (big-endian O32), OpenRISC 1000, Xtensa (ESP32/S2/S3), Z80 (CP/M, ZX, MSX1, MSX2, Amstrad CPC), Game Boy SM83, 6502 (C64, Apple II/I, BBC Micro), 68000 (Atari ST, Amiga), 8086 (`.COM`/`.EXE`), i386/DOS protected-mode `.EXE`, PDP-11 | Experimental integer C subsets validated against vendor assemblers (`xtensa-esp-elf-as`, `sjasmplus`, `ca65`, `m68k-elf-as`) and emulators; the 32-bit ARM, RISC-V, PowerPC, MIPS and OpenRISC images are booted under QEMU | [`arm32-target.md`](docs/arm32-target.md), [`rv32-target.md`](docs/rv32-target.md), [`ppc32-target.md`](docs/ppc32-target.md), [`mips32-target.md`](docs/mips32-target.md), [`or1k-target.md`](docs/or1k-target.md), [`xtensa-plan.md`](docs/xtensa-plan.md), [`z80-8bit-graphics.md`](docs/z80-8bit-graphics.md), [`6502-targets.md`](docs/6502-targets.md), [`68k-targets.md`](docs/68k-targets.md), [`dos-8086-target.md`](docs/dos-8086-target.md), [`dos32-target.md`](docs/dos32-target.md), [`pdp11-target.md`](docs/pdp11-target.md) |
 
+On Linux x86-64, AArch64, RV64 and s390x, the experimental
+[`--syscalls` flag](docs/linker.md#experimental-inline-syscalls) can make static
+binaries smaller by replacing selected libc calls with inline kernel calls.
+Inlined calls do not set `errno`.
+
 ### Retro Mandelbrot Gallery
 
 | Z80 (CP/M, ZX Spectrum, MSX1) | Game Boy SM83 (`gb_cli`) | 6502 (C64, Apple II, Apple I) |

@@ -76,8 +76,10 @@ The instruction encoders live in `src/arch/s390x_enc.c`.
   initializer core when one exists, calls `main`, then issues
   `exit_group(248)`.
 * There is no interpreter and no libc. `putchar`, `getchar`, `write`, `read`,
-  `exit`, `_exit` and `abort` are lowered to Linux s390x syscalls. Any other
-  external call needs a definition at link time.
+  `exit`, `_exit` and `abort` are lowered to Linux s390x syscalls. The
+  experimental [`--syscalls` flag](linker.md#experimental-inline-syscalls)
+  also inlines selected Linux calls in images, objects and source links.
+  Other external calls need a definition at link time.
 
 For a multi-file Linux link, the linker supplies `_start` if the inputs
 do not define it. It adds syscall helpers only for unresolved references.

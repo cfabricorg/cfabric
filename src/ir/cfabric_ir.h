@@ -1086,6 +1086,7 @@ typedef struct {
     struct CfDebug *debug;      /* allocated only for -g output */
 #endif
     bool      size_report;      /* --size-report: rank emitted functions by code size */
+    bool      inline_syscalls;  /* --syscalls: inline selected Linux libc calls */
     int       target_arch;
     int       target_cpu;      /* ISA level within target_arch (CF_CPU_*) */
     int       target_os;       /* enum CfTargetOs; defaults to the host OS */
@@ -2284,6 +2285,12 @@ bool     cf_ir_validate(const char *stage);
 int      cf_compile_pipeline(const char *src);
 int      cf_compile_generated_c(const char *src, bool check_overflow);
 int      cf_codegen(int64_t start, int64_t parsed, int64_t lowered);
+int      cf_linux_syscall_number(const Node *call);
+/* Only the descriptor operations can fail. Map negative kernel results to
+ * -1 without introducing a libc dependency for thread-local errno. */
+static inline bool cf_syscall_check_error(const Node *call) {
+    return call->reg != REG_NONE && call->aux && g_cf.externs[call->imm].ret_type.base != TY_VOID;
+}
 void     cf_function_gc_add_root(const char *name);
 const char *cf_function_gc_root(uint32_t index);
 bool     cf_function_gc_is_explicit_root(const char *name);

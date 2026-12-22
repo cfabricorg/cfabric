@@ -98,6 +98,49 @@ Unsupported relocation types are reported as errors with the object, target
 and type, never patched silently. `R_RISCV_PCREL_LO12_*` needs the paired
 `HI20` relocation to resolve and is not implemented yet.
 
+## Experimental inline syscalls
+
+Pass `--syscalls` when compiling source for Linux x86-64, AArch64, RV64 or
+s390x. CFabric emits the target's syscall instruction at eligible direct
+calls, so the static linker can omit the corresponding libc wrappers. The
+flag is off by default. It leaves existing object files and other targets
+unchanged. Hosted `--exe` builds still use their usual startup code and may
+still need libc.
+
+The current list covers the following functions with their usual prototypes.
+
+* File operations include `read`, `write`, `pread`, `pwrite`, `close`, `dup`,
+  `lseek`, `fsync` and `ftruncate`.
+* Process and user IDs include `getpid`, `getppid`, `getuid`, `geteuid`,
+  `getgid` and `getegid`.
+* `_exit` and `_Exit` use `exit_group`. Ordinary `exit` keeps its existing
+  handling so libc can run cleanup handlers in hosted programs.
+
+**Limitations.** Inlined file operations return `-1` on error without setting
+`errno`. They bypass libc thread cancellation and symbol interposition,
+including replacements supplied by another object at link time. Leave the
+flag off if your program relies on those behaviors. Indirect calls, weak or
+renamed declarations, incompatible prototypes and functions defined in the
+same translation unit keep their normal handling.
+
+For example, this AArch64 Linux program supplies its own entry point and
+needs no libc or dynamic loader.
+
+```c
+/* hello.c */
+#include <unistd.h>
+
+void _start(void) {
+    _exit(write(1, "hello\n", 6) == 6 ? 0 : 1);
+}
+```
+
+```sh
+cfabric --target=aarch64-linux --syscalls -c hello.c -o hello.o
+cfabric --target=aarch64-linux --linker=cfabric -o hello hello.o
+chmod +x hello
+```
+
 ## s390x linking
 
 ```sh

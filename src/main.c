@@ -338,6 +338,8 @@ static void print_usage(void) {
         "  --entry=SYMBOL         Set the static ELF linker's entry point\n"
         "  --side-deck=DLL        Write a z/OS IMPORT deck for public definitions\n"
         "  --jobs[=N]             Compile TUs concurrently for hosted links and --link\n"
+        "  --syscalls            Experimental: inline Linux syscalls for smaller static binaries\n"
+        "                        (x64, ARM64, RV64, s390x). Does not set errno.\n"
         "  --gc-functions        Discard unreachable functions from generated programs\n"
         "  --keep-function=NAME  Keep a function and its dependencies with --gc-functions\n"
         "  --explain-parallel    Explain C loops and report runtime worker counts\n"
@@ -2902,6 +2904,7 @@ int main(int argc, char **argv) {
     bool  compile_only = false;
     bool link_mode = false;
     bool print_target = false;
+    const char *target_triple = NULL;
     bool cf_linker = false;   /* --linker=cfabric: link native inputs in-process */
     if (needs_native_link(argc, argv, &compile_only, &link_mode)) {
         native_inputs = malloc((size_t)argc * sizeof(*native_inputs));
@@ -2979,6 +2982,7 @@ int main(int argc, char **argv) {
         }
         /* V and checked C honor -O0. Other frontends accept it for compatibility. */
         if (strcmp(a, "-O0") == 0) { g_cf.cli_no_opt = true; continue; }
+        if (strcmp(a, "--syscalls") == 0) { g_cf.inline_syscalls = true; continue; }
         if (strcmp(a, "--gc-functions") == 0) { g_cf.cli_flags |= CLI_GC_FUNCTIONS; continue; }
         if (strncmp(a, "--keep-function=", 16) == 0) {
             cf_function_gc_add_root(a + 16);
@@ -3405,7 +3409,8 @@ int main(int argc, char **argv) {
             continue;
         }
         if (strncmp(a, "--target=", 9) == 0) {
-            apply_target_triple(a + 9);
+            target_triple = a + 9;
+            apply_target_triple(target_triple);
             continue;
         }
         if (!strcmp(a, "--arch=llvm") || !strcmp(a, "--llvm")) {
@@ -3532,6 +3537,15 @@ int main(int argc, char **argv) {
         input_arg = a;
     }
 
+    /* The OS parser stops at "linux". An ABI suffix can still select
+     * Android or an ILP32 ABI outside the Linux LP64 syscall table. */
+    if (g_os_sel == OS_SEL_ANDROID ||
+        (target_triple && (strstr(target_triple, "-android") ||
+                           strstr(target_triple, "x32") || strstr(target_triple, "ilp32"))))
+        g_cf.inline_syscalls = false;
+#if !defined(__linux__) || defined(__ANDROID__)
+    if (g_os_sel == OS_SEL_HOST) g_cf.inline_syscalls = false;
+#endif
 #if CF_FRONTEND_V
     static const char *const platform_names[] = {
         [OS_SEL_LINUX] = "linux", [OS_SEL_MACOS] = "macos", [OS_SEL_IOS] = "ios",

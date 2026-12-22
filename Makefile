@@ -319,6 +319,7 @@ endif
 # x64 is part of the test matrix on Apple Silicon; build it so the x86-64 slice
 # under Rosetta never runs stale code.
 test: all x64
+	python3 tests/backends/test_syscalls.py
 	python3 tests/backends/gpu/test_gpu_targets.py
 	python3 tests/differential/run_tests.py --wasm
 	python3 tests/backends/test_llvm.py $(FRONTENDS)
@@ -902,6 +903,7 @@ bench-wren: all
 	python3 bench/benchmark_wren.py --runs 7
 
 test-portable: all
+	python3 tests/backends/test_syscalls.py
 	python3 tests/core/test_target_triples.py
 	python3 tests/linker/test_elf_selfcontained.py
 	python3 tests/linker/test_bsd_elf.py

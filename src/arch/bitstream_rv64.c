@@ -1960,8 +1960,18 @@ static void emit_one_core_rv64(IPCore *core) {
             }
             if (is_bm) cf_die(0, "extern call '%s' not available in --bare-metal mode", ef->name);
             uint32_t arg_stk = flush_pending_args(REG_NONE);
-            rv_mov_extern(RV_T0, ef);
-            rv_jalr(RV_RA, RV_T0, 0);
+            int nr = cf_linux_syscall_number(n);
+            if (nr >= 0) {
+                rv_addi(RV_A0 + 7, RV_ZERO, nr); /* a7 */
+                emit32(0x00000073u); /* ecall */
+                if (cf_syscall_check_error(n)) {
+                    rv_srai(RV_T0, RV_A0, 63);
+                    rv_or(RV_A0, RV_A0, RV_T0);
+                }
+            } else {
+                rv_mov_extern(RV_T0, ef);
+                rv_jalr(RV_RA, RV_T0, 0);
+            }
             if (arg_stk > 0) rv_add_imm(RV_SP, RV_SP, (int32_t)arg_stk, RV_T0);
             if (is_fp) {
                 uint32_t fd = dst_fp_reg(n, RV_FT0);

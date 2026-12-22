@@ -936,6 +936,16 @@ static void emit_core(uint32_t core_index) {
         case OP_EXTERN_CALL: {
             bool external = n->op == OP_EXTERN_CALL;
             flush_args(core, external && zos_mode());
+            int nr = cf_linux_syscall_number(n);
+            if (nr >= 0) {
+                emit_syscall((unsigned)nr);
+                if (cf_syscall_check_error(n)) {
+                    m_srag(S1, S0, 63);
+                    m_ogr(S0, S1);
+                }
+                store_call_result(core, i);
+                break;
+            }
             if (!external || obj_mode()) {
                 /* On z/OS r15 carries the result, even for calls between
                  * CFabric objects. Save the current (possibly dynamic) SP. */

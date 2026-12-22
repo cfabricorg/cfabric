@@ -1284,10 +1284,22 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
         /* OP_EXTERN_CALL: SysV AMD64 variadic convention requires al = #xmm args */
         ExternFn *ef = &g_cf.externs[cn->imm];
         if (is_bm) cf_die(0, "extern call '%s' not available in --bare-metal mode", ef->name);
-        if (!s_win64) x_mov_ri64(X_RAX, (uint64_t)n_fp);
-        /* Use r11 for call target (safe: all args loaded, r11 is caller-saved) */
-        x_mov_extern(X_R11, ef);
-        rex(false, 0, 0, X_R11); eb(0xFF); modrm_rr(2, X_R11); /* call r11 */
+        int nr = cf_linux_syscall_number(cn);
+        if (nr >= 0) {
+            /* syscall clobbers rcx and r11. Argument four goes in r10. */
+            if (n_args >= 4) x_mov_rr(X_R10, X_RCX);
+            x_mov_ri64(X_RAX, (uint64_t)nr);
+            eb(0x0F); eb(0x05);
+            if (cf_syscall_check_error(cn)) {
+                eb(0x48); eb(0x99); /* cqo */
+                x_alu_rr(0x09, X_RAX, X_RDX); /* or rax, rdx */
+            }
+        } else {
+            if (!s_win64) x_mov_ri64(X_RAX, (uint64_t)n_fp);
+            /* Use r11 for call target (safe: all args loaded, r11 is caller-saved) */
+            x_mov_extern(X_R11, ef);
+            rex(false, 0, 0, X_R11); eb(0xFF); modrm_rr(2, X_R11); /* call r11 */
+        }
     }
 
     bool rfp  = (cn->flags & FLAG_FLOAT) != 0;

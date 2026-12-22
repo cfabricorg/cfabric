@@ -4182,7 +4182,13 @@ static void emit_one_core_arm64(IPCore *core) {
                 break;
             }
 #endif
-            if (g_cf.cli_flags & CLI_HOSTED) {
+            int nr = cf_linux_syscall_number(n);
+            if (nr >= 0) {
+                a_mov_imm64(8, (uint64_t)nr);
+                emit32(0xD4000001u); /* svc #0 */
+                if (cf_syscall_check_error(n))
+                    emit32(0xAA80FC00u); /* orr x0, x0, x0, asr #63 */
+            } else if (g_cf.cli_flags & CLI_HOSTED) {
                 if (ef->weak) {
                     a_reloc(16, RELOC_EXTERN, (uint32_t)n->imm);
                     emit32(ARM_PTRAUTH() ? 0xD63F0A1Fu : 0xD63F0200u); /* blraaz x16 / blr x16 */
