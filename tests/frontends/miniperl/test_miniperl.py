@@ -107,19 +107,37 @@ def check(tmp):
         'print $s; print " "; print $p; print "\\n";\n',
         "15 10\n")
 
-    # Exercise ARM64 array relocations even on hosts with a different ISA.
-    example = ROOT / "examples/miniperl/factorials.pl"
-    obj = Path(tmp) / "factorials.o"
-    r = compiler("--arch=arm64", "--os=linux", "-c", "-o", obj, example)
+    # Mixed widths and independent literal arrays, including zero bytes.
+    run("packed", 'my @a; my @b; my @c; push @a, 0; push @b, 65535;'
+        'push @c, 4294967296; push @a, 255; my $s = 0;'
+        'for my $x (@a) { $s += $x; } for my $x (@b) { $s += $x; }'
+        'for my $x (@c) { $s += $x; } print $s;', "4295033086")
+    run("shared", 'my @a; push @a, 1; my $total = 7;'
+        'sub change { push @a, 3; $total += 2; } change();'
+        'for my $n (@a) { $total += $n; } print $total;', "13")
+
+    # Exercise mutable array relocations even on hosts with a different ISA.
+    examples = ROOT / "examples/miniperl"
+    obj = Path(tmp) / "array.o"
+    r = compiler("--arch=arm64", "--os=linux", "-c", "-o", obj, Path(tmp) / "array.pl")
     assert r.returncode == 0 and obj.stat().st_size > 0, r.stderr
     count += 1
 
-    exe = Path(tmp) / "factorials"
-    r = compiler("--exe", "-o", exe, example)
-    assert r.returncode == 0, r.stderr
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=10)
-    assert r.returncode == 0 and r.stdout == "factorials sum to 870\n", (r.stdout, r.stderr)
-    count += 1
+    for name, want in [
+        ("factorials", "factorials sum to 870\n"),
+        ("squares", "333333833333500000\n"),
+        ("stack", "101010\n"),
+        ("gcd", "common period = 21\n"),
+    ]:
+        example = examples / (name + ".pl")
+        r = compiler(example)
+        assert r.returncode == 0 and r.stdout == want, (name, r.stdout, r.stderr)
+        exe = Path(tmp) / name
+        r = compiler("--exe", "-o", exe, example)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=10)
+        assert r.returncode == 0 and r.stdout == want, (name, r.stdout, r.stderr)
+        count += 2
 
     # Subroutine with parameters and recursion.
     run("fact",

@@ -1,12 +1,8 @@
 /* miniperl: direct IR lowering for the bootstrap subset.
  *
- * Every Perl scalar is an i64 flop slot. Arrays are a length word followed by
- * that many i64 elements in the data arena (one global per @array). Strings
- * are pointers into the string pool, so `print` goes through libc printf.
- *
- * Names are resolved per subroutine: `my` allocates a fresh slot, a plain $x
- * reuses the enclosing slot, and top-level scalars live in the data arena so
- * subroutines and the main chunk share one location. */
+ * Scalars live in slots unless a subroutine references a top-level name.
+ * Read-only integer arrays use packed literals. Mutable arrays store their
+ * length and elements in one data-arena global. */
 #include "miniperl.h"
 #include "diag.h"
 
@@ -15,14 +11,16 @@
 
 typedef struct {
     CfStr name;
-    unsigned slot;
-    bool is_str;
+    uint32_t slot;  /* global byte offset if shared */
+    bool shared, is_str;
 } MplVar;
 
 typedef struct {
     CfStr name;
-    uint32_t off;         /* first word is the element count */
-    uint32_t cap;
+    uint32_t off;
+    unsigned count;      /* nonzero for a read-only literal */
+    uint8_t scale;
+    bool mutated;
 } MplArray;
 
 typedef struct {
@@ -32,15 +30,12 @@ typedef struct {
     unsigned loop_depth;
     uint32_t break_labels[32];
     uint32_t continue_labels[32];
-    bool is_sub;
     unsigned nparams;          /* @_ holds params 0..nparams-1 */
 } MplLower;
 
 typedef struct {
     MplProgram *prog;
-    CfStr *global_names;
-    uint32_t *global_cells;
-    bool *global_str;
+    MplVar *globals;
     unsigned nglobals;
     MplArray arrays[64];
     unsigned narrays;
@@ -80,20 +75,20 @@ static void mpl_slot_write(unsigned slot, uint16_t value) {
     mpl_node(OP_FFLOP_WR, 0, 0, value, WIRE_NONE, WIRE_NONE, (int32_t)slot);
 }
 
-static uint32_t mpl_global_alloc(CfStr name) {
+static uint32_t mpl_global_alloc(CfStr name, uint32_t size) {
     g_cf.data_used = (g_cf.data_used + 7u) & ~7u;
-    if (g_cf.global_count >= MAX_GLOBALS || 8u > DATA_ARENA_SIZE - g_cf.data_used)
+    if (g_cf.global_count >= MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
         cf_micro_diag_error_at(0, 0, "miniperl: global storage limit exceeded");
     uint32_t off = g_cf.data_used;
     GlobalVar *g = &g_cf.globals[g_cf.global_count++];
     memset(g, 0, sizeof(*g));
     g->type = (CType){.base = TY_I64};
     g->data_off = off;
-    g->byte_size = 8;
+    g->byte_size = size;
     g->is_static = true;
     g->alignment = 8;
     cf_str_terminate(g->name, name);
-    g_cf.data_used += 8;
+    g_cf.data_used += size;
     return off;
 }
 
@@ -211,66 +206,54 @@ static void mpl_printf_str_int(MplLower *l, const char *fmt, uint16_t val) {
 
 /* --- scope helpers -------------------------------------------------------- */
 
-/* A rough static type: does this variable hold a string pointer? Strings are
- * pointers into the pool, so printing one must use %s, not %lld. */
-static bool mpl_var_is_str(MplLower *l, CfStr name) {
+static MplVar *mpl_global(CfStr name) {
+    for (unsigned i = 0; i < g_unit.nglobals; i++)
+        if (cf_str_eq(g_unit.globals[i].name, name)) return &g_unit.globals[i];
+    return NULL;
+}
+
+static MplVar *mpl_lookup(MplLower *l, CfStr name) {
     for (unsigned i = l->nvars; i-- > 0;)
-        if (cf_str_eq(l->vars[i].name, name)) return l->vars[i].is_str;
-    for (unsigned i = 0; i < g_unit.nglobals; i++)
-        if (cf_str_eq(g_unit.global_names[i], name)) return g_unit.global_str[i];
-    return false;
+        if (cf_str_eq(l->vars[i].name, name)) return &l->vars[i];
+    return mpl_global(name);
 }
 
-static void mpl_var_set_str(MplLower *l, CfStr name, bool is_str) {
-    for (unsigned i = l->nvars; i-- > 0;) {
-        if (cf_str_eq(l->vars[i].name, name)) {
-            l->vars[i].is_str = is_str;
-            return;
-        }
-    }
-    for (unsigned i = 0; i < g_unit.nglobals; i++)
-        if (cf_str_eq(g_unit.global_names[i], name)) g_unit.global_str[i] = is_str;
-}
-
-/* Is this expression known to produce a string pointer? */
 static bool mpl_expr_is_str(MplLower *l, MplExpr *e) {
     if (!e) return false;
-    if (e->kind == MPL_E_STR) return true;
-    if (e->kind == MPL_E_VAR) return mpl_var_is_str(l, e->text);
-    if (e->kind == MPL_E_OP) return MPL_IS(e->text, ".");
-    return false;
-}
-
-static bool mpl_is_global(CfStr name) {
-    for (unsigned i = 0; i < g_unit.nglobals; i++)
-        if (cf_str_eq(g_unit.global_names[i], name)) return true;
-    return false;
-}
-
-/* Resolve a scalar: 0 means a local slot, 1 a global cell address. */
-static int mpl_resolve(MplLower *l, CfStr name, unsigned *slot,
-                       uint32_t *glob) {
-    for (unsigned i = l->nvars; i-- > 0;) {
-        if (cf_str_eq(l->vars[i].name, name)) {
-            *slot = l->vars[i].slot;
-            return 0;
-        }
+    if (e->kind == MPL_E_VAR) {
+        MplVar *v = mpl_lookup(l, e->text);
+        return v && v->is_str;
     }
-    for (unsigned i = 0; i < g_unit.nglobals; i++) {
-        if (cf_str_eq(g_unit.global_names[i], name)) {
-            *glob = g_unit.global_cells[i];
-            return 1;
+    return e->kind == MPL_E_STR || (e->kind == MPL_E_OP && MPL_IS(e->text, "."));
+}
+
+static MplVar *mpl_resolve(MplLower *l, CfStr name) {
+    MplVar *v = mpl_lookup(l, name);
+    if (v) {
+        /* Subs lower before main. Only a reference outside main forces a
+         * top-level scalar into addressable storage. */
+        if (v->slot == UINT32_MAX) {
+            v->shared = true;
+            v->slot = mpl_global_alloc(name, 8);
         }
+        return v;
     }
     if (l->nvars == MPL_MAX_VARS)
         cf_micro_diag_error_at(0, 0, "miniperl: too many variables in scope");
-    unsigned slot_id = mpl_new_slot(l->core);
-    mpl_slot_write(slot_id, mpl_const(0));
-    l->vars[l->nvars].name = name;
-    l->vars[l->nvars].slot = slot_id;
-    l->nvars++;
-    *slot = slot_id;
-    return 0;
+    v = &l->vars[l->nvars++];
+    v->name = name;
+    v->slot = mpl_new_slot(l->core);
+    mpl_slot_write(v->slot, mpl_const(0));
+    return v;
+}
+
+static uint16_t mpl_read(MplVar *v) {
+    return v->shared ? mpl_glob_load(v->slot) : mpl_slot_read(v->slot);
+}
+
+static void mpl_write(MplVar *v, uint16_t value) {
+    if (v->shared) mpl_glob_store(v->slot, value);
+    else mpl_slot_write(v->slot, value);
 }
 
 static MplArray *mpl_array_find(CfStr name) {
@@ -311,7 +294,18 @@ static uint16_t mpl_arg_get(MplLower *l, unsigned i) {
 
 /* Keep relocations on the array symbol. The memory displacement skips
  * the length word, and the index scales by the size of an i64. */
+static uint16_t mpl_array_length(MplArray *a) {
+    return a->count ? mpl_const(a->count) : mpl_glob_load(a->off);
+}
+
 static uint16_t mpl_elem_load(MplArray *a, uint16_t index) {
+    if (a->count) {
+        static const uint8_t kinds[] = {MEM_U8, MEM_U16, MEM_U32, MEM_I64};
+        uint16_t base = mpl_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                                 WIRE_NONE, (int32_t)a->off);
+        return mpl_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(kinds[a->scale], a->scale),
+                        base, index, WIRE_NONE, 0);
+    }
     return mpl_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_I64, 3),
                     mpl_glob_addr(a->off), index, WIRE_NONE, 8);
 }
@@ -410,6 +404,7 @@ static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
             cf_micro_diag_error_at(e->line, 0, "miniperl: push expects @array, value");
         MplArray *a = mpl_array_find(e->args[0]->text);
         if (!a) cf_micro_diag_error_at(e->line, 0, "miniperl: unknown array '%.*s'", CF_STR_FMT(e->args[0]->text));
+        if (a->count) return WIRE_NONE; /* already in the literal pool */
         uint16_t v = mpl_lower_expr(l, e->args[1]);
         return mpl_array_push(l, a, v);
     }
@@ -456,15 +451,11 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
         if (e->text.ptr[0] == '@') {
             MplArray *a = mpl_array_find(e->text);
             if (!a) cf_micro_diag_error_at(e->line, 0, "miniperl: unknown array '%.*s'", CF_STR_FMT(e->text));
-            return mpl_glob_load(a->off);
+            return mpl_array_length(a);
         }
         if (e->text.ptr[0] == '%')
             cf_micro_diag_error_at(e->line, 0, "miniperl: hashes are not supported yet");
-        unsigned slot = 0;
-        uint32_t glob = 0;
-        if (mpl_resolve(l, e->text, &slot, &glob) == 1)
-            return mpl_glob_load(glob);
-        return mpl_slot_read(slot);
+        return mpl_read(mpl_resolve(l, e->text));
     }
     case MPL_E_LIST:
         cf_micro_diag_error_at(e->line, 0, "miniperl: list literals are not supported yet");
@@ -484,14 +475,11 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
     case MPL_E_INCDEC: {
         if (e->a->kind != MPL_E_VAR)
             cf_micro_diag_error_at(e->line, 0, "miniperl: ++/-- expects a scalar variable");
-        unsigned slot = 0;
-        uint32_t glob = 0;
-        bool is_glob = mpl_resolve(l, e->a->text, &slot, &glob) == 1;
-        uint16_t old = is_glob ? mpl_glob_load(glob) : mpl_slot_read(slot);
+        MplVar *var = mpl_resolve(l, e->a->text);
+        uint16_t old = mpl_read(var);
         uint16_t nv = mpl_node(e->text.ptr[0] == '+' ? OP_ADD : OP_SUB, FLAG_PURE, 0,
                                old, mpl_const(1), WIRE_NONE, 0);
-        if (is_glob) mpl_glob_store(glob, nv);
-        else mpl_slot_write(slot, nv);
+        mpl_write(var, nv);
         return e->num ? old : nv;
     }
     case MPL_E_ASSIGN: {
@@ -505,21 +493,18 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
             mpl_glob_store(a->off, mpl_const(1));
             return v;
         }
-        unsigned slot = 0;
-        uint32_t glob = 0;
-        bool is_glob = mpl_resolve(l, e->a->text, &slot, &glob) == 1;
+        MplVar *var = mpl_resolve(l, e->a->text);
         uint16_t rhs = mpl_lower_expr(l, e->b);
-        mpl_var_set_str(l, e->a->text, mpl_expr_is_str(l, e->b));
+        var->is_str = mpl_expr_is_str(l, e->b);
         if (!MPL_IS(e->text, "=")) {
-            uint16_t cur = is_glob ? mpl_glob_load(glob) : mpl_slot_read(slot);
+            uint16_t cur = mpl_read(var);
             if (MPL_IS(e->text, "+=")) rhs = mpl_node(OP_ADD, FLAG_PURE, 0, cur, rhs, WIRE_NONE, 0);
             else if (MPL_IS(e->text, "-=")) rhs = mpl_node(OP_SUB, FLAG_PURE, 0, cur, rhs, WIRE_NONE, 0);
             else if (MPL_IS(e->text, "*=")) rhs = mpl_node(OP_MUL, FLAG_PURE, 0, cur, rhs, WIRE_NONE, 0);
             else if (MPL_IS(e->text, "/=")) rhs = mpl_node(OP_SDIV, FLAG_PURE, 0, cur, rhs, WIRE_NONE, 0);
             else if (MPL_IS(e->text, ".=")) rhs = mpl_concat(l, cur, rhs);
         }
-        if (is_glob) mpl_glob_store(glob, rhs);
-        else mpl_slot_write(slot, rhs);
+        mpl_write(var, rhs);
         return rhs;
     }
     case MPL_E_OP: {
@@ -575,22 +560,19 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
         if (s->decl_my && s->e && s->e->kind == MPL_E_VAR &&
             MPL_IS(s->e->text, "@_")) {
             for (unsigned i = 0; i < s->nnames; i++) {
-                unsigned slot = 0;
-                uint32_t glob = 0;
-                if (mpl_resolve(l, s->names[i], &slot, &glob) == 0 && i < l->nparams)
-                    mpl_slot_write(slot, mpl_arg_get(l, i));
+                MplVar *var = mpl_resolve(l, s->names[i]);
+                if (i < l->nparams && (var->shared || var->slot != i))
+                    mpl_write(var, mpl_arg_get(l, i));
             }
             return;
         }
+        if (s->text.ptr[0] == '@' && !s->e) return;
         if (s->text.ptr[0] == '%')
             cf_micro_diag_error_at(s->line, 0, "miniperl: hashes are not supported yet");
-        unsigned slot = 0;
-        uint32_t glob = 0;
-        int is_glob = mpl_resolve(l, s->text, &slot, &glob);
+        MplVar *var = mpl_resolve(l, s->text);
         uint16_t init = s->e ? mpl_lower_expr(l, s->e) : mpl_const(0);
-        mpl_var_set_str(l, s->text, mpl_expr_is_str(l, s->e));
-        if (is_glob) mpl_glob_store(glob, init);
-        else mpl_slot_write(slot, init);
+        var->is_str = mpl_expr_is_str(l, s->e);
+        mpl_write(var, init);
         return;
     }
     case MPL_S_PRINT: {
@@ -651,9 +633,7 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
             cf_micro_diag_error_at(s->line, 0, "miniperl: foreach expects an @array");
         MplArray *a = mpl_array_find(s->e->text);
         if (!a) cf_micro_diag_error_at(s->line, 0, "miniperl: unknown array '%.*s'", CF_STR_FMT(s->e->text));
-        unsigned vslot = 0;
-        uint32_t vglob = 0;
-        (void)mpl_resolve(l, s->text, &vslot, &vglob);
+        MplVar *iter = mpl_resolve(l, s->text);
         unsigned islot = mpl_new_slot(l->core);
         mpl_slot_write(islot, mpl_const(0));
         uint32_t top = cf_new_label(s->line), done = cf_new_label(s->line),
@@ -664,11 +644,11 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
         l->continue_labels[depth] = cont;
         mpl_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)top);
         uint16_t i = mpl_slot_read(islot);
-        uint16_t len = mpl_glob_load(a->off);
+        uint16_t len = mpl_array_length(a);
         uint16_t c = mpl_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, len, WIRE_NONE, 0);
         mpl_node(OP_BRZ, 0, 0, c, WIRE_NONE, WIRE_NONE, (int32_t)done);
         uint16_t elem = mpl_elem_load(a, i);
-        mpl_slot_write(vslot, elem);
+        mpl_write(iter, elem);
         mpl_lower_block(l, s->body, s->nbody);
         mpl_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cont);
         uint16_t ni = mpl_node(OP_ADD, FLAG_PURE, 0, mpl_slot_read(islot),
@@ -730,50 +710,93 @@ static void mpl_setup_core(unsigned core_id, CfStr name, unsigned arity,
     if (is_main) g_cf.main_core_id = (int32_t)core_id;
 }
 
-/* Top-level scalars and arrays become data-arena globals so subroutines and
- * the main chunk share them. */
+/* A prefix of literal pushes can be stored in the literal pool if no
+ * other statement, including a subroutine body, can change the array. */
+static MplArray *mpl_array(CfStr name, int line) {
+    MplArray *a = mpl_array_find(name);
+    if (a) return a;
+    if (g_unit.narrays == 64) mpl_die(line, "too many arrays");
+    a = &g_unit.arrays[g_unit.narrays++];
+    a->name = name;
+    return a;
+}
+
+static void mpl_scan_writes(MplExpr *e) {
+    if (!e) return;
+    MplExpr *dst = NULL;
+    if (e->kind == MPL_E_CALL && e->nargs && (MPL_IS(e->text, "push") || MPL_IS(e->text, "pop")))
+        dst = e->args[0];
+    else if (e->kind == MPL_E_ASSIGN) dst = e->a;
+    if (dst && dst->kind == MPL_E_VAR && dst->text.ptr[0] == '@')
+        mpl_array(dst->text, e->line)->mutated = true;
+    mpl_scan_writes(e->a);
+    mpl_scan_writes(e->b);
+    mpl_scan_writes(e->c);
+    for (unsigned i = 0; i < e->nargs; i++) mpl_scan_writes(e->args[i]);
+}
+
+static void mpl_scan_block(MplStmt **body, unsigned n) {
+    for (unsigned i = 0; i < n; i++) {
+        MplStmt *s = body[i];
+        mpl_scan_writes(s->e);
+        mpl_scan_block(s->body, s->nbody);
+        mpl_scan_block(s->els, s->nels);
+    }
+}
+
 static void mpl_scan_globals(MplProgram *prog) {
-    g_unit.global_names = mpl_alloc(prog->ntop * sizeof(*g_unit.global_names));
-    g_unit.global_cells = mpl_alloc(prog->ntop * sizeof(*g_unit.global_cells));
-    g_unit.global_str = mpl_alloc(prog->ntop * sizeof(*g_unit.global_str));
+    g_unit.globals = mpl_alloc(prog->ntop * sizeof(*g_unit.globals));
+    unsigned prefix = 0;
     for (unsigned i = 0; i < prog->ntop; i++) {
         MplStmt *s = prog->top[i];
-        if (s->kind == MPL_S_DECL && s->text.ptr[0] != '@') {
-            if (mpl_is_global(s->text)) continue;
-            g_unit.global_names[g_unit.nglobals] = s->text;
-            g_unit.global_cells[g_unit.nglobals] = mpl_global_alloc(s->text);
-            g_unit.nglobals++;
+        if (s->kind == MPL_S_DECL) {
+            if (s->text.ptr[0] == '@') {
+                mpl_array(s->text, s->line);
+                if (i == prefix && !s->e) prefix++;
+            } else if (!mpl_global(s->text)) {
+                MplVar *v = &g_unit.globals[g_unit.nglobals++];
+                v->name = s->text;
+                v->slot = UINT32_MAX;
+            }
+        }
+        MplExpr *e = s->e;
+        if (i == prefix && s->kind == MPL_S_EXPR && e->kind == MPL_E_CALL &&
+            MPL_IS(e->text, "push") && e->nargs == 2 && e->args[0]->kind == MPL_E_VAR &&
+            e->args[0]->text.ptr[0] == '@' && e->args[1]->kind == MPL_E_NUM) {
+            MplArray *a = mpl_array(e->args[0]->text, s->line);
+            uint64_t value = (uint64_t)e->args[1]->num;
+            uint8_t scale = value <= UINT8_MAX ? 0 : value <= UINT16_MAX ? 1 :
+                            value <= UINT32_MAX ? 2 : 3;
+            if (scale > a->scale) a->scale = scale;
+            a->count++;
+            prefix++;
         }
     }
-    /* Arrays: a length word plus element storage. */
-    for (unsigned i = 0; i < prog->ntop; i++) {
-        MplStmt *s = prog->top[i];
-        CfStr aname = {0};
-        if (s->kind == MPL_S_EXPR && s->e && s->e->kind == MPL_E_CALL &&
-            MPL_IS(s->e->text, "push") && s->e->nargs > 0 &&
-            s->e->args[0]->kind == MPL_E_VAR)
-            aname = s->e->args[0]->text;
-        if (!aname.len || aname.ptr[0] != '@' || mpl_array_find(aname)) continue;
-        if (g_unit.narrays >= 64)
-            mpl_die(s->line, "too many arrays");
-        g_cf.data_used = (g_cf.data_used + 7u) & ~7u;
-        uint32_t size = 8u + 8u * 4096u;
-        if (g_cf.global_count >= MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
-            mpl_die(s->line, "array storage limit exceeded");
-        MplArray *a = &g_unit.arrays[g_unit.narrays++];
-        memset(a, 0, sizeof(*a));
-        a->name = aname;
-        a->off = g_cf.data_used;
-        a->cap = 4096;
-        GlobalVar *g = &g_cf.globals[g_cf.global_count++];
-        memset(g, 0, sizeof(*g));
-        g->type = (CType){.base = TY_I64};
-        g->data_off = a->off;
-        g->byte_size = size;
-        g->is_static = true;
-        g->alignment = 8;
-        snprintf(g->name, sizeof(g->name), "__cf_mpl_arr_%.*s", (int)aname.len - 1, aname.ptr + 1);
-        g_cf.data_used += size;
+    if (prefix < prog->ntop) mpl_scan_block(prog->top + prefix, prog->ntop - prefix);
+    for (unsigned i = 0; i < prog->nsubs; i++)
+        mpl_scan_block(prog->subs[i].body, prog->subs[i].nbody);
+
+    for (unsigned i = 0; i < g_unit.narrays; i++) {
+        MplArray *a = &g_unit.arrays[i];
+        if (a->mutated || !a->count) {
+            a->count = 0;
+            a->off = mpl_global_alloc(a->name, 8u * (1 + 4096));
+            continue;
+        }
+        unsigned width = 1u << a->scale;
+        while (g_cf.str_used % width) cf_store_literal("", 1);
+        a->off = cf_reserve_literal((size_t)a->count * width);
+        uint8_t *dst = (uint8_t *)g_cf.str_pool + a->off;
+        for (unsigned j = 0; j < prefix; j++) {
+            MplStmt *s = prog->top[j];
+            if (s->kind != MPL_S_EXPR || !cf_str_eq(s->e->args[0]->text, a->name)) continue;
+            uint64_t value = (uint64_t)s->e->args[1]->num;
+            for (unsigned k = 0; k < width; k++) {
+                dst[cf_target_big_endian() ? width - 1 - k : k] = (uint8_t)value;
+                value >>= 8;
+            }
+            dst += width;
+        }
     }
 }
 
@@ -782,7 +805,6 @@ static void mpl_lower_sub(MplProgram *prog, unsigned idx) {
     MplLower l;
     memset(&l, 0, sizeof(l));
     l.core = &g_cf.cores[g_unit.fn_cores[idx]];
-    l.is_sub = true;
     IPCore *core = l.core;
     core->start_node = g_cf.node_count;
     l.nparams = sub->nparams;
@@ -794,7 +816,8 @@ static void mpl_lower_sub(MplProgram *prog, unsigned idx) {
         l.nvars++;
     }
     mpl_lower_block(&l, sub->body, sub->nbody);
-    mpl_node(OP_RET, 0, 0, mpl_const(0), WIRE_NONE, WIRE_NONE, 0);
+    if (!sub->nbody || sub->body[sub->nbody - 1]->kind != MPL_S_RETURN)
+        mpl_node(OP_RET, 0, 0, mpl_const(0), WIRE_NONE, WIRE_NONE, 0);
     core->end_node = g_cf.node_count;
 }
 
@@ -828,6 +851,17 @@ void mpl_compile_pipeline(const char *source, const char *path) {
     MplLower *l = &ml;
     IPCore *main = ml.core;
     main->start_node = g_cf.node_count;
+    for (unsigned i = 0; i < g_unit.nglobals; i++) {
+        MplVar *v = &g_unit.globals[i];
+        if (v->shared) continue;
+        if (main->num_locals >= MAX_LOCALS - MPL_MAX_VARS) {
+            v->shared = true;
+            v->slot = mpl_global_alloc(v->name, 8);
+        } else {
+            v->slot = mpl_new_slot(main);
+            mpl_slot_write(v->slot, mpl_const(0));
+        }
+    }
     mpl_lower_block(l, prog.top, prog.ntop);
     mpl_node(OP_RET, 0, 0, mpl_const(0), WIRE_NONE, WIRE_NONE, 0);
     main->end_node = g_cf.node_count;
