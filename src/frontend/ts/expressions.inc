@@ -553,6 +553,9 @@ static uint16_t equals_literal(TsParser *p, uint16_t text, TsValue literal) {
         TsValue args[2] = {ts_value(TS_TYPE_STRING, text), literal};
         return runtime_call(p, CF_STR_LIT("__cf_ts_string_equal"), TY_BOOL, args, 2).wire;
     }
+    p->same.first = g_cf.node_count;
+    p->same.text = text;
+    p->same.literal = g_cf.nodes[literal.wire].imm;
     uint64_t words[2];
     size_t length = string->length;
     memcpy(words, string->text, sizeof(words));
@@ -565,7 +568,32 @@ static uint16_t equals_literal(TsParser *p, uint16_t text, TsValue literal) {
                             constant(p, (int64_t)words[i] >= 0 ? FLAG_NONNEG : 0, (int64_t)words[i]));
         differ = op(p, OP_OR, FLAG_PURE, differ, other);
     }
-    return emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, differ, WIRE_NONE, 0);
+    uint16_t equal = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, differ, WIRE_NONE, 0);
+    p->same.end = g_cf.node_count;
+    return equal;
+}
+
+/* The same as branches: `miss` unless the text, whose length is `units`, is
+ * the literal. Most tests are decided by the length. */
+static void match_literal(TsParser *p, uint16_t text, uint16_t units, int32_t offset, uint32_t miss) {
+    const CfTsString *string = literal_string((uint32_t)offset);
+    size_t length = string->length;
+    uint64_t words[2];
+    memcpy(words, string->text, sizeof(words));
+    branch(p, OP_BRZ, length < 2048
+           ? emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, units, WIRE_NONE, (int32_t)length)
+           : emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, units, constant(p, FLAG_NONNEG, (int64_t)length), 0), miss);
+    if (length > 2 * CF_TS_WORD_UNITS) {
+        TsValue args[2] = {ts_value(TS_TYPE_STRING, text), ts_value(TS_TYPE_STRING, string_address(p, (uint32_t)offset))};
+        branch(p, OP_BRZ, runtime_call(p, CF_STR_LIT("__cf_ts_string_equal"), TY_BOOL, args, 2).wire, miss);
+        return;
+    }
+    for (size_t i = 0; i * CF_TS_WORD_UNITS < length; i++) {
+        uint16_t word = emit(p, OP_MEM_LD, FLAG_PURE, MEM_I64, text, WIRE_NONE,
+                             (int32_t)(offsetof(CfTsString, text) + i * sizeof(uint64_t)));
+        branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, word,
+                               constant(p, (int64_t)words[i] >= 0 ? FLAG_NONNEG : 0, (int64_t)words[i]), 0), miss);
+    }
 }
 
 /* The same for a boxed value, which must hold a string at all. */

@@ -4088,6 +4088,78 @@ def test_array_views():
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
 
 
+def test_text_literals():
+    # Literals tested by if, && and switch, on text and on boxed values.
+    source = r'''
+        // Literals tested by if, && and switch, on text and on boxed values.
+        function pick(s: string): number {
+            if (s === "") return 1; if (s === "a") return 2; if (s === "abcd") return 3; if (s === "abce") return 4;
+            if (s === "abcdefgh") return 5; if (s === "abcdefgi") return 6; if (s === "longer than eight") return 7;
+            if (s === "longer than eighty") return 8; if (s === "é\u0000x") return 9; return 0;
+        }
+        for (const s of ["", "a", "b", "abcd", "abce", "abcdefgh", "abcdefgi", "abcdefg", "longer than eight", "longer than eighty", "é\u0000x", "é"]) console.log(pick(s));
+        function both(a: string, b: string, n: number): number { if (n > 1 && a === "x" && b === "yy") return 1; if (!(a === "x")) return 2; return 3; }
+        console.log(both("x", "yy", 2), both("x", "yy", 1), both("x", "y", 2), both("y", "yy", 2));
+        function choose(e: any): any {
+            switch (e.t) { case "up": return "U"; case "down": case "fall": return "D"; default: return "?"; case "a long name here": return "L"; }
+        }
+        const inputs: any[] = [{ t: "up" }, { t: "down" }, { t: "fall" }, { t: "a long name here" }, { t: 5 }, { t: null }, {}, { t: "uq" }, { get t() { return "do" + "wn"; } }, { t: ["up"] }];
+        for (let r = 0; r < 3; r++) for (const e of inputs) console.log(choose(e));
+        function run(v: any): any { let out = ""; switch (v) { case "a": out += "1"; case "b": out += "2"; break; case "c": out += "3"; } return out; }
+        console.log(run("a"), run("b"), run("c"), run("d"), run(1), run(undefined));
+        let loops = 0; while (true) { loops++; if (String(loops) === "12") break; } console.log(loops);
+    '''
+    want = """\
+1
+2
+0
+3
+4
+5
+6
+0
+7
+8
+9
+0
+1 3 3 2
+U
+D
+D
+L
+?
+?
+?
+?
+D
+?
+U
+D
+D
+L
+?
+?
+?
+?
+D
+?
+U
+D
+D
+L
+?
+?
+?
+?
+D
+?
+12 2 3   
+12
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+
+
 def test_node_url():
     source = """
         import {pathToFileURL, fileURLToPath} from 'node:url';
@@ -4551,6 +4623,7 @@ if __name__ == "__main__":
         test_property_sites()
         test_integer_loops()
         test_array_views()
+        test_text_literals()
         test_node_url()
         test_node_crypto()
         test_node_os()

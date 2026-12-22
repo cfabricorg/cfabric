@@ -326,7 +326,7 @@ static void release_counted(TsParser *p, TsValue value) {
     uint16_t store = emit(p, OP_MEM_ST, 0, MEM_I64, value.wire, WIRE_NONE, 0);
     g_cf.nodes[store].in2 = rest;
     branch(p, OP_JMP, WIRE_NONE, done);
-    branch(p, OP_LABEL, WIRE_NONE, last);
+    rare(p, last);
     release_value(p, value);
     branch(p, OP_LABEL, WIRE_NONE, done);
 }
@@ -403,7 +403,7 @@ static bool forget_argument(TsParser *p, uint16_t wire, uint8_t kind) {
  * properties it was reached through. The caller must finish with the value
  * before anything can change them, and then call release_element(). A number
  * in a packed array goes to the slot `number`, if given, and the value is zero. */
-static void deliver(TsParser *p, uint16_t entry, uint16_t out, uint16_t owner, uint16_t number, uint32_t clean) {
+static void deliver(TsParser *p, uint16_t entry, uint16_t out, uint16_t owner, uint16_t number, uint32_t clean, bool own) {
     uint16_t item = emit(p, OP_MEM_LD, 0, MEM_I64, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, value));
     if (clean != NO_LABEL) {
         uint32_t other = label(p);
@@ -415,12 +415,14 @@ static void deliver(TsParser *p, uint16_t entry, uint16_t out, uint16_t owner, u
         rare(p, other);
     }
     write_slot(p, ts_value(TS_TYPE_ANY, item), out);
-    write_slot(p, ts_value(TS_TYPE_ANY, constant(p, FLAG_NONNEG, 0)), owner);
+    if (own) retain_inline(p, item);
+    else write_slot(p, ts_value(TS_TYPE_ANY, constant(p, FLAG_NONNEG, 0)), owner);
 }
 
 /* With `clean`, a number that belongs to the array or object goes there, where
- * only the owners before the last can hold anything; the rest seldom runs. */
-static TsElement take_element_or_number(TsParser *p, TsValue *value, uint16_t number, uint32_t clean) {
+ * only the owners before the last can hold anything; the rest seldom runs.
+ * With `own` the result has its own reference and the last owner is unset. */
+static TsElement take_element_as(TsParser *p, TsValue *value, uint16_t number, uint32_t clean, bool own) {
     TsElement element = {0};
     uint32_t w = value->wire;
     /* Each inline read uses two slots; leave room in very large functions. */
@@ -470,7 +472,7 @@ static TsElement take_element_or_number(TsParser *p, TsValue *value, uint16_t nu
             uint32_t unknown = label(p);
             branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, read_slot(p, TY_I64, view->view_length), 0), unknown);
             entry = entry_address(p, read_slot(p, TY_I64, view->view_entries), i);
-            deliver(p, entry, out, owner, number, clean);
+            deliver(p, entry, out, owner, number, clean, own);
             branch(p, OP_JMP, WIRE_NONE, done);
             rare(p, unknown);
             p->seldom++;
@@ -495,7 +497,7 @@ static TsElement take_element_or_number(TsParser *p, TsValue *value, uint16_t nu
         } else branch(p, OP_BRNZ, dense, slow);
         entry = entry_address(p, header_field(p, args[0].wire, MEM_I64, offsetof(CfTsCollection, entries)), i);
     }
-    deliver(p, entry, out, owner, number, clean);
+    deliver(p, entry, out, owner, number, clean, own);
     branch(p, OP_JMP, WIRE_NONE, done);
     rare(p, slow);
     p->seldom++;
@@ -504,12 +506,16 @@ static TsElement take_element_or_number(TsParser *p, TsValue *value, uint16_t nu
     TsValue owned = runtime_call(p, named ? CF_STR_LIT("__cf_ts_get_name_at") : CF_STR_LIT("__cf_ts_get_index"),
                                  TS_TYPE_ANY, args, count);
     write_slot(p, owned, out);
-    write_slot(p, owned, owner);
+    if (!own) write_slot(p, owned, owner);
     p->seldom = seldom;
     if (clean != NO_LABEL) rare(p, done);
     else branch(p, OP_LABEL, WIRE_NONE, done);
     value->wire = read_slot(p, TS_TYPE_ANY, out);
     return element;
+}
+
+static TsElement take_element_or_number(TsParser *p, TsValue *value, uint16_t number, uint32_t clean) {
+    return take_element_as(p, value, number, clean, false);
 }
 
 static TsElement take_element(TsParser *p, TsValue *value) {
@@ -552,8 +558,9 @@ static TsValue own_taken(TsParser *p, TsElement element, TsValue value) {
  * an element or a property. */
 static TsValue own_element(TsParser *p, TsValue value) {
     if (value.type != TS_TYPE_ANY || !inline_counts(p)) return value;
-    TsElement element = take_element(p, &value);
-    return element.taken ? own_taken(p, element, value) : value;
+    TsElement element = take_element_as(p, &value, WIRE_NONE, NO_LABEL, true);
+    if (element.taken) release_owners(p, element, element.count - 1u);
+    return value;
 }
 
 /* Put the number in `value`, a taken element, into the slot `number`, where a
@@ -574,7 +581,8 @@ static void release_locals(TsParser *p, unsigned first) {
         const TsLocal *local = &p->locals[i - 1];
         if (local->borrowed) continue;
         uint8_t type = local->cell ? TS_TYPE_ANY : local->type;
-        if (managed_type(type)) release_counted(p, ts_value(type, read_slot(p, type, local->slot)));
+        if (local->optional) release_owner_at(p, local->slot);
+        else if (managed_type(type)) release_counted(p, ts_value(type, read_slot(p, type, local->slot)));
     }
 }
 

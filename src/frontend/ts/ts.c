@@ -149,6 +149,7 @@ typedef struct {
     bool nonneg; /* integer loop variable that starts at zero or more and only grows */
     uint16_t dense_base_slot, dense_len_slot;
     uint8_t dense_kind_cached;
+    bool optional; /* holds zero when there is nothing to release */
     uint16_t view_entries, view_length; /* slots, zero if the array has no view */
     bool dense_readonly;
     uint32_t global; /* 1-based module variable held by this entry local, else 0. */
@@ -175,6 +176,7 @@ typedef struct {
     IPCore *core;
     /* The last property read, and the nodes releasing what it borrowed. */
     struct { TsElement element; uint32_t wire, first, end; } held;
+    struct { uint32_t first, end; uint16_t text; int32_t literal; } same; /* the last test against a literal */
     unsigned seldom; /* inside code that rarely runs */
     struct { uint32_t call, end; } unknown; /* the last call that may change anything */
     uint32_t file;

@@ -402,12 +402,24 @@ static bool condition_and_scan(TsParser *p, int stop, bool *has_and) {
     return false;
 }
 
+static void branch_unless(TsParser *p, TsValue test, uint32_t target) {
+    if (p->same.end == g_cf.node_count && p->same.end && test.wire == p->same.end - 1) {
+        uint32_t first = p->same.first;
+        p->same.end = 0;
+        kill_nodes(first, g_cf.node_count - first);
+        match_literal(p, p->same.text, emit(p, OP_MEM_LD, FLAG_PURE, MEM_I64, p->same.text, WIRE_NONE,
+                                            offsetof(CfTsString, length)), p->same.literal, target);
+        return;
+    }
+    branch(p, OP_BRZ, test.wire, target);
+}
+
 static void condition_and_into(TsParser *p, int stop, uint32_t false_target) {
     TsValue test = to_condition(p, expression_for(p, 3, TY_VOID), p->lex.token.line);
-    branch(p, OP_BRZ, test.wire, false_target);
+    branch_unless(p, test, false_target);
     while (take(p, TS_AND)) {
         test = to_condition(p, expression_for(p, 3, TY_VOID), p->lex.token.line);
-        branch(p, OP_BRZ, test.wire, false_target);
+        branch_unless(p, test, false_target);
     }
 }
 
@@ -419,7 +431,7 @@ static void condition_into(TsParser *p, int stop, uint32_t false_target) {
         return;
     }
     TsValue value = to_condition(p, sequence_expression(p), line);
-    branch(p, OP_BRZ, value.wire, false_target);
+    branch_unless(p, value, false_target);
 }
 
 #include "iteration.inc"
@@ -1733,8 +1745,9 @@ static void lower_loop(TsParser *p, bool counted) {
 
 /* Whether all cases of the switch body at `lex` are plain literals: testing
  * them runs no code that could change the value tested. */
-static bool literal_cases(TsLexer lex) {
+static bool literal_cases(TsLexer lex, bool *strings) {
     unsigned depth = 0;
+    *strings = true;
     do {
         int kind = lex.token.kind;
         if (kind == '{') depth++;
@@ -1744,6 +1757,7 @@ static bool literal_cases(TsLexer lex) {
         if (kind != TS_CASE || depth != 1) continue;
         if (lex.token.kind == '-') advance(&lex);
         if ((lex.token.kind != TS_NUM && lex.token.kind != TS_STRING) || lex.token.text.ptr[0] == '`') return false;
+        *strings &= lex.token.kind == TS_STRING;
         advance(&lex);
         if (lex.token.kind != ':') return false;
     } while (depth);
@@ -1757,18 +1771,13 @@ static bool lower_switch(TsParser *p) {
     expect(p, ')', "')' after switch value");
     TsElement element = {0};
     uint16_t tested = WIRE_NONE;
-    if (literal_cases(p->lex)) element = take_element(p, &subject);
+    bool strings, literals = literal_cases(p->lex, &strings);
+    if (literals) element = take_element(p, &subject);
     if (element.taken && element.count == 1 && !element.arrays) {
-        /* Test the value in place. The hidden local below gets the owner, or
-         * an immortal value if there is none. */
+        /* Test the value in place. The hidden local below gets the owner. */
         tested = slot(p, TS_TYPE_ANY);
         write_slot(p, subject, tested);
-        uint32_t owned = label(p);
-        uint16_t owner = element.owners[0];
-        branch(p, OP_BRNZ, read_slot(p, TS_TYPE_ANY, owner), owned);
-        write_slot(p, ts_value(TS_TYPE_ANY, bool_box_pointer(p, constant(p, FLAG_BOOL | FLAG_NONNEG, 0))), owner);
-        branch(p, OP_LABEL, WIRE_NONE, owned);
-        subject.wire = read_slot(p, TS_TYPE_ANY, owner);
+        subject.wire = read_slot(p, TS_TYPE_ANY, element.owners[0]);
     } else if (element.taken) subject = own_taken(p, element, subject);
     expect(p, '{', "'{' before cases");
 
@@ -1777,12 +1786,25 @@ static bool lower_switch(TsParser *p) {
     unsigned first = p->local_count;
     uint16_t index = slot(p, TS_TYPE_ANY);
     write_slot(p, subject, index);
+    p->locals[p->local_count++] = (TsLocal){.slot = index, .type = TS_TYPE_ANY, .read_only = true,
+                                           .optional = tested != WIRE_NONE};
     if (tested == WIRE_NONE) tested = index;
-    p->locals[p->local_count++] = (TsLocal){.slot = index, .type = TS_TYPE_ANY, .read_only = true};
     TsControl control = {.first_local = p->local_count, .end = label(p), .outer = p->control,
                          .is_switch = true};
     p->control = &control;
-    uint32_t test = label(p), fallback = control.end;
+    uint32_t test = label(p), fallback = control.end, other = label(p);
+    uint16_t text = 0, units = 0;
+    if ((strings &= literals)) {
+        /* Only a string equals a string: look at the box once. */
+        text = slot(p, TY_I64);
+        units = slot(p, TY_I64);
+        uint16_t box = read_slot(p, TS_TYPE_ANY, tested);
+        uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, box, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
+        branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_STRING), other);
+        uint16_t string = emit(p, OP_MEM_LD, 0, MEM_I64, box, WIRE_NONE, (int32_t)offsetof(CfTsAny, as));
+        write_slot(p, ts_value(TY_I64, string), text);
+        write_slot(p, ts_value(TY_I64, emit(p, OP_MEM_LD, 0, MEM_I64, string, WIRE_NONE, offsetof(CfTsString, length))), units);
+    }
     branch(p, OP_JMP, WIRE_NONE, test);
     bool terminal = true;
     while (!take(p, '}')) {
@@ -1794,6 +1816,12 @@ static bool lower_switch(TsParser *p) {
         if (take(p, TS_CASE)) {
             branch(p, OP_LABEL, WIRE_NONE, test);
             TsValue key = expression(p, 1);
+            if (strings) {
+                test = label(p);
+                match_literal(p, read_slot(p, TY_I64, text), read_slot(p, TY_I64, units),
+                              g_cf.nodes[key.wire].imm, test);
+                goto matched;
+            }
             TsValue value = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, tested));
             TsToken equality = {.kind = TS_EQ, .line = clause.line};
             TsValue match = string_is_literal(key) ? ts_value(TY_BOOL, box_equals_literal(p, value.wire, key))
@@ -1807,6 +1835,7 @@ static bool lower_switch(TsParser *p) {
         } else {
             ts_die(clause.line, "expected case or default in switch");
         }
+    matched:
         expect(p, ':', "':' after case or default");
         branch(p, OP_LABEL, WIRE_NONE, body);
         terminal = false;
@@ -1819,6 +1848,7 @@ static bool lower_switch(TsParser *p) {
     }
     if (!terminal) branch(p, OP_JMP, WIRE_NONE, control.end);
     branch(p, OP_LABEL, WIRE_NONE, test);
+    branch(p, OP_LABEL, WIRE_NONE, other);
     branch(p, OP_JMP, WIRE_NONE, fallback);
     branch(p, OP_LABEL, WIRE_NONE, control.end);
     bool exits = terminal && fallback != control.end && !control.has_break;
