@@ -820,6 +820,12 @@ static bool subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
                     }
                 }
             } else {
+                int unwrap = 0;
+                while (aty == RS_TY_PTR && asid >= 0 &&
+                       (size_t)asid < mod->ptr_count && unwrap++ < 8) {
+                    aty = mod->ptrs[asid].elem_type;
+                    asid = mod->ptrs[asid].elem_struct_id;
+                }
                 const char *selfn = NULL;
                 size_t selfnl = 0;
                 if (aty == RS_TY_STRUCT && asid >= 0 &&
@@ -847,6 +853,54 @@ static bool subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
                         assoc = find_impl_assoc_type(base, bl,
                                                      aph->assoc_name,
                                                      aph->assoc_len);
+                }
+                if (!assoc && aty == RS_TY_STRUCT && asid >= 0 &&
+                    (size_t)asid < mod->struct_count &&
+                    mod->structs[asid].is_instance &&
+                    mod->structs[asid].template_sid >= 0 &&
+                    (size_t)mod->structs[asid].template_sid < mod->struct_count) {
+                    const RsStructDef *tsd = &mod->structs[mod->structs[asid].template_sid];
+                    assoc = find_impl_assoc_type(tsd->name, tsd->name_len,
+                                                 aph->assoc_name, aph->assoc_len);
+                    if (!assoc && tsd->name) {
+                        const char *base = tsd->name;
+                        size_t bl = tsd->name_len;
+                        for (size_t z = 0; z + 2 < bl; z++) {
+                            if (base[z] == '_' && base[z + 1] == '_') {
+                                base = base + z + 2;
+                                bl = bl - z - 2;
+                                break;
+                            }
+                        }
+                        if (bl != tsd->name_len)
+                            assoc = find_impl_assoc_type(base, bl,
+                                                         aph->assoc_name,
+                                                         aph->assoc_len);
+                    }
+                }
+                if (!assoc && aty == RS_TY_ENUM && asid >= 0 &&
+                    (size_t)asid < mod->enum_count &&
+                    mod->enums[asid].is_instance &&
+                    mod->enums[asid].template_eid >= 0 &&
+                    (size_t)mod->enums[asid].template_eid < mod->enum_count) {
+                    const RsEnumDef *ted = &mod->enums[mod->enums[asid].template_eid];
+                    assoc = find_impl_assoc_type(ted->name, ted->name_len,
+                                                 aph->assoc_name, aph->assoc_len);
+                    if (!assoc && ted->name) {
+                        const char *base = ted->name;
+                        size_t bl = ted->name_len;
+                        for (size_t z = 0; z + 2 < bl; z++) {
+                            if (base[z] == '_' && base[z + 1] == '_') {
+                                base = base + z + 2;
+                                bl = bl - z - 2;
+                                break;
+                            }
+                        }
+                        if (bl != ted->name_len)
+                            assoc = find_impl_assoc_type(base, bl,
+                                                         aph->assoc_name,
+                                                         aph->assoc_len);
+                    }
                 }
                 if (assoc) {
                     rty = assoc->type;
@@ -13138,9 +13192,16 @@ static bool s_prepass_aliases = false;
 
 static void parse_impl_assoc_prepass(RsParser *p) {
     advance(p); /* impl */
+    RsTypeParam impl_tps[8];
+    size_t impl_tp_count = 0;
+    const RsTypeParam *saved_tps = s_active_tps;
+    size_t saved_tpc = s_active_tp_count;
     if (cur(p)->kind == RS_TOK_LT) {
-        skip_parser_item_tail(p);
-        return;
+        impl_tp_count = parse_type_param_list(p, impl_tps);
+        if (impl_tp_count > 0) {
+            s_active_tps = impl_tps;
+            s_active_tp_count = impl_tp_count;
+        }
     }
     const char *self_name = NULL;
     size_t self_len = 0;
@@ -13189,6 +13250,8 @@ static void parse_impl_assoc_prepass(RsParser *p) {
         advance(p);
     }
     if (cur(p)->kind != RS_TOK_LBRACE) {
+        s_active_tps = saved_tps;
+        s_active_tp_count = saved_tpc;
         skip_parser_item_tail(p);
         return;
     }
@@ -13250,6 +13313,8 @@ static void parse_impl_assoc_prepass(RsParser *p) {
         }
         advance(p);
     }
+    s_active_tps = saved_tps;
+    s_active_tp_count = saved_tpc;
 }
 
 static void parse_type_alias_item(RsParser *p) {

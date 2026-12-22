@@ -200,6 +200,11 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
         if (fn_trait) return make_dyn_callable(l, e, t);
     }
     if (e->kind == RS_EXPR_DEFAULT) return default_value(l, t);
+    if (e->kind == RS_EXPR_METHOD_CALL &&
+        e->u.method_call.args.count == 0 &&
+        (named(e->u.method_call.name, e->u.method_call.name_len, "assume_init") ||
+         named(e->u.method_call.name, e->u.method_call.name_len, "into_inner")))
+        return typed_expr(l, e->u.method_call.receiver, t);
     if (e->kind == RS_EXPR_IF) return conditional(l, e, t);
     if (e->kind == RS_EXPR_MATCH) return match_expr(l, e, t);
     if (e->kind == RS_EXPR_TUPLE_LIT && e->u.tuple_lit.elems.count == 0)
@@ -3484,7 +3489,11 @@ static Value method(Lower *l, const RsExpr *e) {
     }
     if (a.type.kind == RS_TY_SLICE) return slice_method(l, e, a, args);
     if (a.type.kind == RS_TY_STRUCT && list->count == 0 &&
-        named(e->u.method_call.name, e->u.method_call.name_len, "clone"))
+        (named(e->u.method_call.name, e->u.method_call.name_len, "clone") ||
+         named(e->u.method_call.name, e->u.method_call.name_len, "assume_init") ||
+         named(e->u.method_call.name, e->u.method_call.name_len, "into_inner") ||
+         named(e->u.method_call.name, e->u.method_call.name_len, "assume_init_ref") ||
+         named(e->u.method_call.name, e->u.method_call.name_len, "assume_init_mut")))
         return a;
     if (a.type.kind == RS_TY_STRUCT && list->count == 0 &&
         named(e->u.method_call.name, e->u.method_call.name_len, "rev"))

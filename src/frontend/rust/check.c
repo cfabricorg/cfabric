@@ -296,6 +296,18 @@ static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
     }
     if (e->kind == RS_EXPR_METHOD_CALL &&
         e->u.method_call.args.count == 0 &&
+        ((e->u.method_call.name_len == 11 &&
+          memcmp(e->u.method_call.name, "assume_init", 11) == 0) ||
+         (e->u.method_call.name_len == 10 &&
+          memcmp(e->u.method_call.name, "into_inner", 10) == 0)) &&
+        !rs_type_is_unresolved(ty) && ty != RS_TY_VOID) {
+        e->type = ty;
+        e->struct_id = sid;
+        contextualize_expr(mod, e->u.method_call.receiver, ty, sid);
+        return;
+    }
+    if (e->kind == RS_EXPR_METHOD_CALL &&
+        e->u.method_call.args.count == 0 &&
         e->u.method_call.name_len == 7 &&
         memcmp(e->u.method_call.name, "collect", 7) == 0 &&
         ty == RS_TY_STRUCT && sid >= 0 &&
@@ -5322,7 +5334,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
             if (shared_path &&
-                e->u.path.member_len == 3 && memcmp(e->u.path.member, "new", 3) == 0 &&
+                ((e->u.path.member_len == 3 && memcmp(e->u.path.member, "new", 3) == 0) ||
+                 (e->u.path.member_len == 6 && memcmp(e->u.path.member, "uninit", 6) == 0) ||
+                 (e->u.path.member_len == 6 && memcmp(e->u.path.member, "zeroed", 6) == 0)) &&
                 e->u.path.args.count == 0) {
                 e->type = RS_TY_INFER;
                 e->struct_id = -1;
@@ -5574,7 +5588,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             continue;
                         if (pass == 0 && strstr(cf->name, "__0__")) continue;
                         if (!fallback) fallback = cf;
-                        if (assoc_candidate_arg0_matches(ctx->mod, cf,
+                        if (e->u.path.args.count == 0 ||
+                            assoc_candidate_arg0_matches(ctx->mod, cf,
                                                          e->u.path.args.items[0])) {
                             fn = cf;
                             break;
@@ -6024,6 +6039,26 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             int eid = rs_find_enum(ctx->mod, e->u.path.type_name, e->u.path.type_len);
             if (eid < 0) {
+                /* Associated const of a known struct that was not recorded
+                 * (e.g. a const in a generic impl). Leave an explicit
+                 * placeholder so the surrounding expected type can fill it. */
+                int msid = rs_find_struct(ctx->mod, e->u.path.type_name,
+                                          e->u.path.type_len);
+                bool const_like = e->u.path.member_len > 0;
+                for (size_t ci = 0; ci < e->u.path.member_len && const_like; ci++) {
+                    char ch = e->u.path.member[ci];
+                    if (!((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+                          ch == '_'))
+                        const_like = false;
+                }
+                if (msid >= 0 && const_like) {
+                    RS_SHIM(RS_SHIM_CHECK_ASSOCIATED_FN_FALLBACK, e->span);
+                    e->kind = RS_EXPR_DEFAULT;
+                    memset(&e->u, 0, sizeof(e->u));
+                    e->type = RS_TY_INFER;
+                    e->struct_id = -1;
+                    break;
+                }
                 cf_micro_diag_error_at(e->span.line, e->span.col,
                                        "unknown enum '%.*s'",
                                        (int)e->u.path.type_len, e->u.path.type_name);
@@ -7276,6 +7311,22 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                                           atomic_sid);
                 break;
             }
+        }
+        if (e->u.method_call.args.count == 0 &&
+            ((e->u.method_call.name_len == 11 &&
+              memcmp(e->u.method_call.name, "assume_init", 11) == 0) ||
+             (e->u.method_call.name_len == 10 &&
+              memcmp(e->u.method_call.name, "into_inner", 10) == 0) ||
+             (e->u.method_call.name_len == 15 &&
+              memcmp(e->u.method_call.name, "assume_init_ref", 15) == 0) ||
+             (e->u.method_call.name_len == 15 &&
+              memcmp(e->u.method_call.name, "assume_init_mut", 15) == 0))) {
+            e->type = recv->type;
+            e->struct_id = recv->struct_id;
+            e->elem_type = recv->elem_type;
+            e->elem_struct_id = recv->elem_struct_id;
+            e->array_len = recv->array_len;
+            break;
         }
         if (e->u.method_call.args.count == 0 &&
             e->u.method_call.name_len == 5 &&
