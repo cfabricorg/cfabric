@@ -106,6 +106,8 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/i8086_enc.c \
              src/arch/bitstream_pdp11.c \
              src/arch/pdp11_enc.c \
+             src/arch/bitstream_6809.c \
+             src/arch/m6809_enc.c \
              src/arch/bitstream_arm32.c \
              src/arch/arm32_enc.c \
              src/arch/arm32_thumb_enc.c \
@@ -139,6 +141,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/bm_68k.c \
              src/arch/bm_8086.c \
              src/arch/bm_pdp11.c \
+             src/arch/bm_6809.c \
              src/arch/bm_arm32.c \
              src/fpga/verilog.c \
              src/ir/netlist_dump.c \
@@ -207,6 +210,7 @@ endif
         test-s390x test-s390x-enc test-s390x-image test-s390x-object test-s390x-link \
         test-coverage test-coverage-run test-selfhost \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren test-wrenvm test-wren-native bench-wren \
+        test-6809 test-6809-enc test-6809-emu 6809-mandelbrot \
         pdp11-example pdp11-mandelbrot pdp11-screenshot \
         test-windows test-macho test-elf-vm test-bsd-vm clean-bsd-vm clean-elf-vm test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
         test-dos32 test-dos32-dosbox test-console-images gb-dos dos32-mandelbrot dos32-mandelbrot-run \
@@ -588,6 +592,20 @@ pdp11-mandelbrot: $(TARGET)
 # Needs Pillow (`python3 -m pip install pillow`).
 pdp11-screenshot:
 	@python3 tools/pdp11_screenshot.py
+
+# Motorola 6809 / Vectrex: encoder golden vectors and the integer C subset
+# running on the in-tree Vectrex interpreter (BIOS vector calls stubbed).
+test-6809-enc:
+	@python3 tests/backends/6809/test_6809_enc.py
+
+test-6809-emu: $(TARGET)
+	@python3 tests/backends/6809/test_6809_emu.py
+
+test-6809: test-6809-enc test-6809-emu
+
+6809-mandelbrot: $(TARGET)
+	@mkdir -p build/6809
+	./$(TARGET) --arch=6809 -o build/6809/mandel.vec examples/mandelbrot_6809_vectrex.c
 
 # Intel 8086 / MS-DOS real-mode .COM images, executed in QEMU's real mode via
 # a boot shim with a minimal INT 21h.  Needs nasm + qemu-system-i386; skips

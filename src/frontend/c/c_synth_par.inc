@@ -1178,7 +1178,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
         g_cf.target_arch == ARCH_I8086 || g_cf.target_arch == ARCH_PDP11 ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
         g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K ||
-        g_cf.target_arch == ARCH_S390X || g_cf.target_arch == ARCH_X86)
+        g_cf.target_arch == ARCH_S390X || g_cf.target_arch == ARCH_X86 ||
+        g_cf.target_arch == ARCH_6809 || g_cf.target_arch == ARCH_65816)
         { s_simd_reason = "no_simd_arch"; return false; }
     if (g_cf.target_arch == ARCH_LLVM) { s_simd_reason = "llvm_backend"; return false; }
     if (g_cf.target_arch == ARCH_WASM) { s_simd_reason = "wasm_mvp"; return false; }

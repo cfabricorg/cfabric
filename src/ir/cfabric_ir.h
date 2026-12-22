@@ -218,6 +218,7 @@
 #define ARCH_LLVM         20  /* Readable LP64 LLVM IR for Clang. */
 #define ARCH_S390X        21  /* IBM z/Architecture (big-endian LP64): Linux, z/OS */
 #define ARCH_65816        22  /* WDC 65C816: 16-bit 6502-compatible, ILP16 */
+#define ARCH_6809         23  /* Motorola 6809: 16-bit big-endian, Vectrex */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -1228,7 +1229,7 @@ static inline void cf_core_mark_dirty(IPCore *core) {
  * one place so the type system, struct layout and ABI cannot disagree. */
 static inline bool cf_target_ilp16(void) {
     return g_cf.target_arch == ARCH_Z80 || g_cf.target_arch == ARCH_6502 ||
-           g_cf.target_arch == ARCH_65816 ||
+           g_cf.target_arch == ARCH_65816 || g_cf.target_arch == ARCH_6809 ||
            g_cf.target_arch == ARCH_I8086 || g_cf.target_arch == ARCH_PDP11;
 }
 static inline bool cf_target_cpm(void) {
@@ -1260,7 +1261,7 @@ static inline bool cf_target_ilp32(void) {
 static inline bool cf_target_big_endian(void) {
     return g_cf.target_arch == ARCH_M68K || g_cf.target_arch == ARCH_PPC32 ||
            g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K ||
-           g_cf.target_arch == ARCH_S390X;
+           g_cf.target_arch == ARCH_S390X || g_cf.target_arch == ARCH_6809;
 }
 
 /* Integers wider than the target's native word are lowered to a small
@@ -1378,7 +1379,7 @@ static inline bool cf_target_llp64(void) {
 static inline uint32_t cf_ptr_size(void) { return cf_target_ilp16() ? 2u : (cf_target_ilp32() ? 4u : 8u); }
 static inline uint32_t cf_long_size(void) {
     return (cf_target_ilp32() || cf_target_llp64() || cf_target_8086() ||
-            cf_target_pdp11()) ? 4u : 8u;
+            cf_target_pdp11() || g_cf.target_arch == ARCH_6809) ? 4u : 8u;
 }
 /* As the platform's C ABI has them: Windows has a 16-bit unsigned wchar_t
  * and wint_t; AAPCS64 makes char, wchar_t and wint_t unsigned, except on
@@ -1432,7 +1433,7 @@ static inline bool cf_bulk_mem_ok(void) {
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
            g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_LLVM || g_cf.target_arch == ARCH_ARM32 ||
            g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 ||
-           g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_S390X;
+           g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_S390X || g_cf.target_arch == ARCH_6809;
 }
 
 /* Computed goto (`&&label`, `goto *p`) needs the backend to materialise a code
@@ -2111,6 +2112,7 @@ void     cf_bitstream_emit_65816(void);
 void     cf_bitstream_emit_68k(void);
 void     cf_bitstream_emit_8086(void);
 void     cf_bitstream_emit_pdp11(void);
+void     cf_bitstream_emit_6809(void);
 void     cf_bitstream_emit_arm32(void);
 void     cf_bitstream_emit_arm32_thumb(void);
 bool     cf_elf32_arm_write(FILE *out);
@@ -2260,6 +2262,9 @@ void     cf_x86_dos32_patch(uint8_t *code, uint32_t code_base, uint32_t str_base
 void     cf_bm_pdp11_write(const char *out_path, const uint8_t *code, uint32_t code_len,
                            uint32_t entry_off, uint32_t init_off, bool has_init,
                            const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
+void     cf_bm_6809_write(const char *out_path, const uint8_t *code, uint32_t code_len,
+                          uint32_t entry_off, uint32_t init_off, bool has_init,
+                          const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
 void     cf_bm_arm32_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
                               uint32_t entry_off, uint32_t init_off, bool has_init,
                               const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
@@ -2267,6 +2272,7 @@ void     cf_bm_arm32_write_elf(const char *out_path, const uint8_t *code, uint32
  * code size fixes their bases. */
 void     cf_i8086_patch_data(uint8_t *buf, uint16_t str_base, uint16_t data_base);
 void     cf_pdp11_patch_data(uint8_t *buf, uint16_t str_base, uint16_t data_base);
+void     cf_m6809_patch_data(uint8_t *buf, uint16_t str_base, uint16_t data_base);
 uint32_t cf_i8086_fixup_count(void);
 void     cf_i8086_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
 uint32_t cf_i8086_code_base(void);

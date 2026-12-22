@@ -2415,7 +2415,7 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__PTRDIFF_TYPE__", "long long");
         DEFINE_MACRO("__UINTPTR_TYPE__", "unsigned long long");
         DEFINE_MACRO("__INTPTR_TYPE__", "long long");
-    } else if (cf_target_8086() || cf_target_pdp11()) {
+    } else if (cf_target_8086() || cf_target_pdp11() || g_cf.target_arch == ARCH_6809) {
         /* 16-bit targets: 16-bit pointers and size_t. */
         DEFINE_MACRO("__SIZE_TYPE__", "unsigned short");
         DEFINE_MACRO("__PTRDIFF_TYPE__", "short");
@@ -2573,6 +2573,24 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__MSDOS__", "1");
         DEFINE_MACRO("__DOS__", "1");
         DEFINE_MACRO("__SIZEOF_INT__", "2");
+        DEFINE_MACRO("__SIZEOF_LONG__", "4");
+        DEFINE_MACRO("__SIZEOF_LONG_LONG__", "8");
+        DEFINE_MACRO("__SIZEOF_POINTER__", "2");
+        DEFINE_MACRO("__SIZEOF_SIZE_T__", "2");
+        DEFINE_MACRO("__SIZEOF_PTRDIFF_T__", "2");
+        DEFINE_MACRO("__SIZEOF_SHORT__", "2");
+        DEFINE_MACRO("__SIZEOF_FLOAT__", "4");
+        DEFINE_MACRO("__SIZEOF_DOUBLE__", "8");
+        DEFINE_MACRO("__SIZEOF_LONG_DOUBLE__", "8");
+        DEFINE_MACRO("__SIZEOF_WCHAR_T__", "2");
+    } else if (g_cf.target_arch == ARCH_6809) {
+        /* Motorola 6809 / Vectrex: 16-bit machine, 16-bit pointers, ILP16.
+         * The frontend keeps its 32-bit `int` type, exactly as on the
+         * PDP-11 and 8086; arithmetic is carried in the 16-bit D register. */
+        DEFINE_MACRO("__6809__", "1");
+        DEFINE_MACRO("__6809", "1");
+        DEFINE_MACRO("__VECTREX__", "1");
+        DEFINE_MACRO("__SIZEOF_INT__", "4");
         DEFINE_MACRO("__SIZEOF_LONG__", "4");
         DEFINE_MACRO("__SIZEOF_LONG_LONG__", "8");
         DEFINE_MACRO("__SIZEOF_POINTER__", "2");

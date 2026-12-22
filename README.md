@@ -109,6 +109,10 @@ Inlined calls do not set `errno`.
 | :---: | :---: | :---: |
 | ![Atari 800 Mandelbrot](docs/img/mandel_atari800.png) | ![NES Mandelbrot](docs/img/mandel_nes.png) | ![SNES Mandelbrot](docs/img/mandel_snes.png) |
 
+| Vectrex (Motorola 6809, vector display) |
+| :---: |
+| ![Vectrex Mandelbrot](docs/img/mandel_vectrex.png) |
+
 ---
 
 ## Supported Languages

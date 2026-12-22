@@ -93,6 +93,7 @@ static const char *arch_label(int arch) {
     if (arch == ARCH_Z80)    return "Z80";
     if (arch == ARCH_6502)   return "6502";
     if (arch == ARCH_65816)  return "65816";
+    if (arch == ARCH_6809)   return "6809/Vectrex";
     if (arch == ARCH_M68K)   return "68000";
     if (arch == ARCH_I8086)
         return g_cf.target_cpu == CF_CPU_DOS_8086 ? "8086/MS-DOS" : "386/MS-DOS";
@@ -289,6 +290,7 @@ static void print_usage(void) {
         "  --msx2                  MSX2/V9938 (.ROM cartridge or .DSK MSX-DOS disk)\n"
         "  --arch=6502             MOS 6502 (C64 .prg, Apple II .a2, Apple I .a1/.mon, BBC .ssd, Atari 800 .xex, NES .nes)\n"
         "  --arch=65816            WDC 65C816 (SNES .sfc LoROM cartridge)\n"
+        "  --arch=6809             Motorola 6809 (Vectrex .vec cartridge)\n"
         "  --arch=8086             Intel 8086 MS-DOS real-mode .COM/.EXE (run in DOSBox)\n"
         "  --cpu=386|8086          MS-DOS instruction level (default: 386)\n"
         "  --arch=pdp11            Digital PDP-11 raw image (DL11 console, 01000)\n"
@@ -3534,8 +3536,13 @@ int main(int argc, char **argv) {
             g_cf.cli_flags |= CLI_BARE_METAL;
             continue;
         }
-        if (strcmp(a, "--arch=68000") == 0 || strcmp(a, "--arch=m68k") == 0) {
-            g_cf.target_arch = ARCH_M68K;
+        if (strcmp(a, "--arch=6809") == 0 || strcmp(a, "--arch=vectrex") == 0 ||
+            strcmp(a, "--target=vectrex") == 0) {
+            g_cf.target_arch = ARCH_6809;
+            g_cf.cli_flags |= CLI_BARE_METAL;
+            continue;
+        }
+        if (strcmp(a, "--arch=68000") == 0 || strcmp(a, "--arch=m68k") == 0) {            g_cf.target_arch = ARCH_M68K;
             g_cf.cli_flags |= CLI_BARE_METAL;
             continue;
         }
@@ -4755,6 +4762,13 @@ int main(int argc, char **argv) {
                               g_cf.cores[g_cf.main_core_id].jit_offset,
                               init_off, g_cf.init_core_id >= 0,
                               (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
+        } else if (g_cf.target_arch == ARCH_6809) {
+            if (g_cf.main_core_id < 0) cf_die(0, "--arch=6809 requires main() or kmain()");
+            uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;
+            cf_bm_6809_write(out_path, g_cf.jit_buf, g_cf.jit_len,
+                             g_cf.cores[g_cf.main_core_id].jit_offset,
+                             init_off, g_cf.init_core_id >= 0,
+                             (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
         } else if (g_cf.target_arch == ARCH_ARM32) {
             if (g_cf.main_core_id < 0) cf_die(0, "--arch=arm32 requires main() or kmain()");
             uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;

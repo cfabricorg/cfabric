@@ -317,6 +317,7 @@ void cf_bitstream_emit_65816(void) { target_unavailable(); }
 void cf_bitstream_emit_68k(void) { target_unavailable(); }
 void cf_bitstream_emit_8086(void) { target_unavailable(); }
 void cf_bitstream_emit_pdp11(void) { target_unavailable(); }
+void cf_bitstream_emit_6809(void) { target_unavailable(); }
 void cf_bitstream_emit_arm32(void) { target_unavailable(); }
 void cf_bitstream_emit_arm32_thumb(void) { target_unavailable(); }
 void cf_bitstream_emit_x86(void) { target_unavailable(); }
