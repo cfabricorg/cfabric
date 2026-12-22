@@ -80,6 +80,38 @@ def main():
         assert rc == 0 and out == "0", f"unexpected uwrap: {out}"
         print("  [PASS] unsigned wraparound")
 
+        # A single forward guard replaces the back edge. A volatile
+        # member and overflow-checked addition still run on each trip.
+        source = """
+            struct Point { int x; volatile int y; };
+            int sum(int n, int v) {
+                int s = 7;
+                for (int i = 0; i < n; i++) s += v;
+                return s;
+            }
+            unsigned long long series(unsigned long long start, unsigned long long stop) {
+                unsigned long long s = 7;
+                for (unsigned long long i = start; i < stop; i++) s += i;
+                return s;
+            }
+            int observed(int n, struct Point *p) {
+                int s = 7;
+                for (int i = 0; i < n; i++) s += p->y;
+                return s;
+            }
+        """
+        for arch in ("arm64", "x64", "rv64"):
+            cmd = [CFABRIC, "--arch=" + arch, "--emit-only", "--netlist", "-e", source]
+            ir = subprocess.run(cmd, check=True, capture_output=True, text=True).stderr
+            for name in ("sum", "series", "observed"):
+                body = ir.split("=== IP Core: " + name + " ", 1)[1].split("=== IP Core:", 1)[0]
+                assert ("MUL " in body or "DSP_MADD " in body) == (name != "observed"), body
+            checked = subprocess.run(cmd[:1] + ["--overflow-checks"] + cmd[1:], check=True,
+                                     capture_output=True, text=True).stderr
+            body = checked.split("=== IP Core: sum ", 1)[1].split("=== IP Core:", 1)[0]
+            assert "MUL " not in body and "DSP_MADD " not in body, body
+        print("  [PASS] integer range sums and fallbacks")
+
     print("PASS: all IR invariant and semantic consistency tests passed")
 
 

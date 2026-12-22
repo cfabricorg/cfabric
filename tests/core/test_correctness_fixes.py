@@ -54,6 +54,69 @@ def oracle(path, td, tag):
 def differential_cases():
     out = {}
 
+    # Exercise the range sum and its fallbacks. An empty loop must not
+    # touch p, and a visible counter keeps its starting value on that path.
+    out["integer_range_updates"] = r"""
+        #include <stdio.h>
+        typedef unsigned long long U;
+        #define N __attribute__((noinline))
+        struct Pair { int pad, x; volatile int side; };
+        N U column(const struct Pair *p, int start, int end) {
+            U s = 7;
+            int i;
+            for (i = start; i < end; i++) s += p->x;
+            return s + (U)i * 17;
+        }
+        N U series(int start, int end) {
+            U s = 3;
+            for (int i = start; end > i; ++i) { s -= i; }
+            return s;
+        }
+        N U wide(U start, U end) {
+            U s = 17;
+            for (U i = start; i < end; i += 1) s += i;
+            return s;
+        }
+        N unsigned repeated(unsigned s, unsigned n, unsigned amount) {
+            for (unsigned i = 0; i < n; i++) s -= amount;
+            return s;
+        }
+        N int counted(int n) {
+            int s = 0;
+            for (int i = 2; i < n; i++) s += 11;
+            return s;
+        }
+        N int changing(int n) {
+            int s = 1;
+            for (int i = 0; i < n; i++) s += s;
+            return s;
+        }
+        N int alias(int n) {
+            int s = 1;
+            int *p = &s;
+            for (int i = 0; i < n; i++) s += *p;
+            return s;
+        }
+        N int observed(int n, struct Pair *p) {
+            int s = 0;
+            for (int i = 0; i < n; i++) s += p->side;
+            return s;
+        }
+        N double ordered(int n, double v) {
+            double s = 0;
+            for (int i = 0; i < n; i++) s += v;
+            return s;
+        }
+        int main(void) {
+            struct Pair p = {1, -3, 5};
+            printf("%llu %llu %llu\n", column(&p, -7, 12), column(0, 5, 5), column(0, 7, 5));
+            printf("%llu %llu %llu %llu\n", series(-10, 5), series(8, 8), series(4, 17), series(-5, 7));
+            printf("%llu %llu %u\n", wide(~0ULL - 16, ~0ULL), wide(2, 15), repeated(7, 11, 0xfffffff1U));
+            printf("%d %d %d %d %d\n", counted(10), changing(7), alias(7), observed(5, &p), ordered(10, 0.1) < 1.0);
+            return 0;
+        }
+    """
+
     # A select whose condition is not the live compare tests it itself, so the
     # flags of an earlier compare are gone by the time that one is selected on.
     out["select_clobbers_flags"] = r"""

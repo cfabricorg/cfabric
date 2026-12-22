@@ -22,6 +22,10 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Changed
 
+- C and V can evaluate simple integer range sums in constant time. C also
+  handles sums of consecutive loop indices on ARM64, x64 and RV64. V can
+  reuse an unchanged map lookup for the whole range.
+
 - TypeScript loops read numeric fields faster across different object layouts
   and when a local string selects the property. See
   [dynamic property read timings](docs/typescript-codegen.md#dynamic-property-reads).

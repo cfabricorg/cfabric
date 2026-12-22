@@ -718,6 +718,13 @@ static void synth_stmt_value(ExprVal *value) {
              * zero, a negative one could be reached only by signed overflow. */
             if (cond_ne) goto generic_for;
 
+            if (!s_par_body && step_is_const && step_c == 1 &&
+                try_synth_integer_sum(in_s, in_e, iv_loc, right, bound_loc)) {
+                cf_token_pos = body_end;
+                s_local_count = prev_locals;
+                return;
+            }
+
             /* SIMD before unroll.  Both paths are profitable, but unrolling
              * destroys the loop the vectorizer needs, and one 2-lane iteration
              * is cheaper than the equivalent unrolled scalar bodies.  Without

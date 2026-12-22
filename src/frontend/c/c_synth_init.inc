@@ -901,6 +901,99 @@ static bool is_unroll_int_var(const LocalVar *lv) {
            (lv->type.base == TY_I32 || lv->type.base == TY_I64);
 }
 
+static bool sum_integer_type(CType t) {
+    return !ty_is_ptr_or_arr(t) && !t.volatile_quals && !t.atomic_level &&
+           (t.base == TY_I32 || t.base == TY_U32 || t.base == TY_I64 || t.base == TY_U64);
+}
+
+static bool sum_register(const LocalVar *var) {
+    return var && var->global_idx < 0 && !var->on_stack && sum_integer_type(var->type);
+}
+
+/* For a unit-step half-open range, add or subtract a repeated term or
+ * the counter itself. Neither modified local may be addressable, so even
+ * a field read cannot alias the counter or the accumulator. */
+static bool try_synth_integer_sum(uint32_t start, uint32_t end, LocalVar *iv,
+                                  const Token *limit, LocalVar *bound) {
+    if ((end - start != 4 && end - start != 6) || !sum_register(iv) ||
+        g_cf.no_opt || g_cf.cli_no_opt || g_cf.par_threads ||
+        (g_cf.cli_flags & (CLI_VERILOG | CLI_OVERFLOW | CLI_CHECKED)) ||
+        (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_RV64))
+        return false;
+    const Token *t = &g_cf.tokens[start];
+    if (t[0].kind != TOK_IDENT || (t[1].kind != TOK_PLUSEQ && t[1].kind != TOK_MINUSEQ) ||
+        g_cf.tokens[end - 1].kind != TOK_SEMI || getenv("CF_NO_OPT")) return false;
+    if (limit->kind == TOK_INT) {
+        /* Avoid changing signed comparisons or wrapping a narrower counter. */
+        if (limit->val < 0 || limit->val > INT32_MAX ||
+            (!ty_is_unsigned(iv->type) && ty_is_unsigned(int_literal_type(limit)))) return false;
+    } else if (!sum_register(bound) || bound == iv || bound->type.base != iv->type.base) {
+        return false;
+    }
+    int id = cf_synth_find_local(tok_name(t));
+    LocalVar *acc = id < 0 ? NULL : &s_locals[id];
+    if (!sum_register(acc) || acc == iv || acc == bound) return false;
+
+    bool series = false;
+    if (t[2].kind == TOK_IDENT) {
+        int rhs = cf_synth_find_local(tok_name(t + 2));
+        if (rhs < 0) return false;
+        LocalVar *term = &s_locals[rhs];
+        if (end - start == 4) {
+            if (!sum_register(term) || term == acc) return false;
+            series = term == iv;
+        } else {
+            CType type = term->type;
+            if (t[4].kind != TOK_IDENT || type.volatile_quals || type.atomic_level || type.is_array ||
+                term->global_idx >= 0) return false;
+            if (t[3].kind == TOK_ARROW && type.ptr_depth == 1) type = cf_deref_type(type);
+            else if (t[3].kind != TOK_DOT) return false;
+            if (!ty_is_struct(type)) return false;
+            const StructDef *record = type_record(type);
+            RecordMember member = find_field(record, tok_name(t + 4));
+            if (!member.field || member.field != &record->fields[member.index] ||
+                member.field->bit_size || !sum_integer_type(member.field->type)) return false;
+        }
+    } else if (end - start != 4 || t[2].kind != TOK_INT || !sum_integer_type(int_literal_type(t + 2))) {
+        return false;
+    }
+
+    /* Keep all loads in the nonempty arm. A zero-trip loop can have a null
+     * receiver and must leave an externally visible counter at its start. */
+    CType wide = make_type(TY_I64);
+    uint16_t first = coerce_wire(read_flop(iv->slot), iv->type, wide);
+    uint16_t last = bound ? coerce_wire(read_flop(bound->slot), bound->type, wide) : emit_const_int(limit->val);
+    uint32_t done = alloc_label();
+    uint16_t enter = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, ty_is_unsigned(iv->type) ? CC_LO : CC_LT,
+                               first, last, WIRE_NONE, 0);
+    emit_cond_branch(OP_BRZ, enter, done);
+    uint16_t count = emit_node(OP_SUB, FLAG_PURE, 0, last, first, WIRE_NONE, 0);
+    uint16_t term = first;
+    if (!series) {
+        cf_token_pos = start + 2;
+        ExprVal rhs = synth_expr();
+        term = coerce_wire(rhs.wire, rhs.type, wide);
+    }
+    uint16_t delta = emit_node(OP_MUL, FLAG_PURE, 0, count, term, WIRE_NONE, 0);
+    if (series) {
+        /* sum(first..last) = count*first + count*(count-1)/2.
+         * Halve the even factor before multiplying so the low 64 bits
+         * survive even when the undivided product would wrap. */
+        uint16_t half = emit_node(OP_LSR_IMM, FLAG_PURE, 1, count, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t one = emit_const_int(1);
+        uint16_t prev = emit_node(OP_SUB, FLAG_PURE, 0, count, one, WIRE_NONE, 0);
+        uint16_t odd = emit_node(OP_OR, FLAG_PURE, 0, prev, one, WIRE_NONE, 0);
+        uint16_t triangle = emit_node(OP_MUL, FLAG_PURE, 0, half, odd, WIRE_NONE, 0);
+        delta = emit_node(OP_ADD, FLAG_PURE, 0, delta, triangle, WIRE_NONE, 0);
+    }
+    uint8_t op = t[1].kind == TOK_PLUSEQ ? OP_ADD : OP_SUB;
+    uint16_t result = emit_node(op, FLAG_PURE, 0, read_flop(acc->slot), delta, WIRE_NONE, 0);
+    write_flop(acc->slot, coerce_wire(result, wide, acc->type));
+    write_flop(iv->slot, last);
+    emit_block_label(done);
+    return true;
+}
+
 /* Unsigned counterpart for the SIMD templates.  They compare signed 64-bit
  * values: 32-bit counters are kept zero-extended, and a 64-bit index above
  * INT64_MAX cannot address an array element.  The bound must be unsigned and no
