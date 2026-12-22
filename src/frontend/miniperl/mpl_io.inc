@@ -1,5 +1,10 @@
 /* POSIX streams. Each readline site reuses a getline buffer across loop
  * iterations. Its capacity is separate from the signed result (EOF = -1). */
+#ifndef _WIN32
+#include <dirent.h>
+#include <stddef.h>
+#endif
+
 static const CType mpl_file = {.base = TY_VOID, .ptr_depth = 1};
 static const CType mpl_string = {.base = TY_I8, .ptr_depth = 1};
 
@@ -16,7 +21,7 @@ static uint16_t mpl_stream(MplLower *l, CfStr name, int line) {
                          MPL_IS(name, "STDERR") ? "stderr" : NULL;
     if (!symbol) {
         MplVar *v = mpl_lookup(l, name);
-        if (!v || !v->is_handle) mpl_die(line, "unknown filehandle '%.*s'", CF_STR_FMT(name));
+        if (!v || v->handle != MPL_FILE) mpl_die(line, "unknown filehandle '%.*s'", CF_STR_FMT(name));
         return mpl_read(v);
     }
     int id = mpl_extern(symbol, 0, false, mpl_file, NULL);
@@ -71,26 +76,69 @@ static void mpl_die_message(MplLower *l, MplExpr *e, int line, const char *fallb
     mpl_call_ext1(l, mpl_exit_id(), mpl_const(1));
 }
 
+static bool mpl_inode64(void) {
+    return g_cf.target_os == CF_OS_DARWIN && g_cf.target_arch == ARCH_X64;
+}
+
+static uint16_t mpl_dir_handle(MplLower *l, CfStr name, int line) {
+    MplVar *v = mpl_lookup(l, name);
+    if (!v || v->handle != MPL_DIR) mpl_die(line, "unknown directory handle '%.*s'", CF_STR_FMT(name));
+    return mpl_read(v);
+}
+
+static uint16_t mpl_readdir(MplLower *l, MplExpr *e) {
+    mpl_require_stdio(e->line);
+    /* d_name is an inline array. Use the host SDK for native layouts and
+     * the 64-bit inode ABI for cross-target Linux and Darwin. */
+    unsigned offset;
+    const char *symbol = mpl_inode64() ? "readdir$INODE64" : "readdir";
+#ifndef _WIN32
+    if (g_cf.target_os == HOST_OS && g_cf.target_arch == HOST_ARCH)
+        offset = offsetof(struct dirent, d_name);
+    else
+#endif
+    if (g_cf.target_os == CF_OS_DARWIN) offset = 21;
+    else if (g_cf.target_os == CF_OS_LINUX) {
+        if (cf_ptr_size() == 4) symbol = "readdir64";
+        offset = 19;
+    } else mpl_die(e->line, "unknown directory entry layout for this target");
+    uint16_t dir = mpl_dir_handle(l, e->text, e->line);
+    int id = mpl_extern(symbol, 1, false, mpl_file, &mpl_file);
+    uint16_t entry = mpl_call_ext1(l, id, dir);
+    uint16_t name = mpl_node(OP_ADD, FLAG_PURE, 0, entry, mpl_const(offset), WIRE_NONE, 0);
+    return mpl_node(OP_MUX, FLAG_PURE, 0, name, mpl_const(0), entry, 0);
+}
+
 static void mpl_file_stmt(MplLower *l, MplStmt *s) {
     mpl_require_stdio(s->line);
-    bool opening = s->kind == MPL_S_OPEN;
+    bool opening = s->kind == MPL_S_OPEN || s->kind == MPL_S_OPENDIR;
+    bool dir = s->kind == MPL_S_OPENDIR || s->kind == MPL_S_CLOSEDIR;
     uint16_t result;
     if (opening) {
-        const char *mode = MPL_IS(s->text, "<") ? "r" : MPL_IS(s->text, ">") ? "w" :
-                           MPL_IS(s->text, ">>") ? "a" : NULL;
-        if (!mode) mpl_die(s->line, "open expects '<', '>' or '>>'");
         if (!mpl_expr_is_str(l, s->e)) mpl_die(s->line, "open expects a string path");
-        CType params[] = {mpl_string, mpl_string};
-        int id = mpl_extern("fopen", 2, false, mpl_file, params);
-        uint16_t args[] = {mpl_lower_expr(l, s->e), mpl_str_addr(cf_str_cstr(mode))};
-        result = mpl_call(l, OP_EXTERN_CALL, id, args, 2, 2);
+        uint16_t path = mpl_lower_expr(l, s->e);
+        if (dir) {
+            const char *symbol = mpl_inode64() ? "opendir$INODE64" : "opendir";
+            int id = mpl_extern(symbol, 1, false, mpl_file, &mpl_string);
+            result = mpl_call_ext1(l, id, path);
+        } else {
+            const char *mode = MPL_IS(s->text, "<") ? "r" : MPL_IS(s->text, ">") ? "w" :
+                               MPL_IS(s->text, ">>") ? "a" : NULL;
+            if (!mode) mpl_die(s->line, "open expects '<', '>' or '>>'");
+            CType params[] = {mpl_string, mpl_string};
+            int id = mpl_extern("fopen", 2, false, mpl_file, params);
+            uint16_t args[] = {path, mpl_str_addr(cf_str_cstr(mode))};
+            result = mpl_call(l, OP_EXTERN_CALL, id, args, 2, 2);
+        }
         MplVar *v = mpl_resolve(l, s->handle);
-        v->is_handle = true;
+        v->handle = dir ? MPL_DIR : MPL_FILE;
         mpl_write(v, result);
     } else {
-        uint16_t handle = mpl_stream(l, s->handle, s->line);
-        int id = mpl_extern("fclose", 1, false, (CType){.base = TY_I32}, &mpl_file);
+        uint16_t handle = dir ? mpl_dir_handle(l, s->handle, s->line) : mpl_stream(l, s->handle, s->line);
+        int id = mpl_extern(dir ? "closedir" : "fclose", 1, false, (CType){.base = TY_I32}, &mpl_file);
         result = mpl_call_ext1(l, id, handle);
+        MplVar *v = mpl_lookup(l, s->handle);
+        if (v) v->handle = MPL_NONE;
     }
     uint32_t ok = cf_new_label(s->line);
     mpl_node(opening ? OP_BRNZ : OP_BRZ, 0, 0, result, WIRE_NONE, WIRE_NONE, ok);

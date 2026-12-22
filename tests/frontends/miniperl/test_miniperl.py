@@ -216,6 +216,22 @@ def check(tmp):
     missing = write(tmp, "missing.pl", f'open my $in, "<", "{path}.missing" or die "missing\\n";')
     streams(missing, "", "", "missing\n", 1)
 
+    entries = Path(tmp) / "entries"
+    entries.mkdir()
+    for name in ("0", ".hidden", "two words", "99%"):
+        (entries / name).touch()
+    listing = examples / "directory.pl"
+    exe = Path(tmp) / "directory"
+    r = compiler("--exe", "-o", exe, listing)
+    assert r.returncode == 0, r.stderr
+    for cmd in ([CFABRIC, listing], [exe]):
+        r = subprocess.run(cmd, capture_output=True, text=True, cwd=entries, timeout=10)
+        assert r.returncode == 0 and not r.stderr, r
+        assert sorted(r.stdout.splitlines()) == sorted([".", "..", *os.listdir(entries)]), r
+        count += 1
+    bad_dir = write(tmp, "bad_dir.pl", f'opendir my $d, "{path}" or die "not a directory\\n";')
+    streams(bad_dir, "", "", "not a directory\n", 1)
+
     # Outside the subset: a diagnostic, not a silent wrong answer.
     for name, source, needle in [
         ("hash", "my %h;\n", "hash"),

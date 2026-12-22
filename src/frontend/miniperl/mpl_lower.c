@@ -12,7 +12,8 @@
 typedef struct {
     CfStr name;
     uint32_t slot;  /* global byte offset if shared */
-    bool shared, is_str, is_handle;
+    bool shared, is_str;
+    enum { MPL_NONE, MPL_FILE, MPL_DIR } handle;
 } MplVar;
 
 typedef struct {
@@ -228,7 +229,8 @@ static bool mpl_expr_is_str(MplLower *l, MplExpr *e) {
         MplVar *v = mpl_lookup(l, e->text);
         return v && v->is_str;
     }
-    return e->kind == MPL_E_STR || e->kind == MPL_E_READ || (e->kind == MPL_E_OP && MPL_IS(e->text, "."));
+    return e->kind == MPL_E_STR || e->kind == MPL_E_READ || e->kind == MPL_E_READDIR ||
+           (e->kind == MPL_E_OP && MPL_IS(e->text, "."));
 }
 
 static MplVar *mpl_resolve(MplLower *l, CfStr name) {
@@ -454,6 +456,8 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
         uint16_t hit = mpl_call(l, OP_EXTERN_CALL, id, args, 2, 2);
         return mpl_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, hit, mpl_const(0), WIRE_NONE, 0);
     }
+    case MPL_E_READDIR:
+        return mpl_readdir(l, e);
     case MPL_E_READ:
         return mpl_readline(l, e);
     case MPL_E_NUM:
@@ -592,7 +596,7 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
         mpl_write(var, init);
         return;
     }
-    case MPL_S_OPEN: case MPL_S_CLOSE:
+    case MPL_S_OPEN: case MPL_S_CLOSE: case MPL_S_OPENDIR: case MPL_S_CLOSEDIR:
         mpl_file_stmt(l, s);
         return;
     case MPL_S_PRINT: {
@@ -659,7 +663,7 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
         l->continue_labels[depth] = top;
         mpl_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)top);
         uint16_t c = mpl_lower_expr(l, s->e);
-        if (s->e->kind == MPL_E_READ) {
+        if (s->e->kind == MPL_E_READ || s->e->kind == MPL_E_READDIR) {
             MplVar *topic = mpl_resolve(l, CF_STR_LIT("$_"));
             topic->is_str = true;
             mpl_write(topic, c);

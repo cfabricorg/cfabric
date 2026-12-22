@@ -75,7 +75,8 @@ static bool mpl_kw(CfStr s) {
     case 5: return MPL_IS(s, "close") || MPL_IS(s, "local") || MPL_IS(s, "elsif") || MPL_IS(s, "while") ||
                    MPL_IS(s, "until") || MPL_IS(s, "print");
     case 6: return MPL_IS(s, "return") || MPL_IS(s, "unless");
-    case 7: return MPL_IS(s, "foreach");
+    case 7: return MPL_IS(s, "foreach") || MPL_IS(s, "opendir") || MPL_IS(s, "readdir");
+    case 8: return MPL_IS(s, "closedir");
     default: return false;
     }
 }
@@ -252,6 +253,16 @@ static void mpl_parse_args(MplLex *lex, MplExpr *call) {
 
 static MplExpr *mpl_parse_primary(MplLex *lex) {
     int line = lex->t.line;
+    if (mpl_is_kw(lex, "readdir")) {
+        mpl_next(lex);
+        bool paren = mpl_accept_sym(lex, "(");
+        if (lex->t.kind != MPL_T_ID) mpl_die(line, "expected a directory handle");
+        MplExpr *e = mpl_expr(MPL_E_READDIR, line);
+        e->text = lex->t.text;
+        mpl_next(lex);
+        if (paren) mpl_expect_sym(lex, ")");
+        return e;
+    }
     if (mpl_is_sym(lex, "/")) {
         const char *start = lex->next;
         const char *end = memchr(start, '/', (size_t)(lex->end - start));
@@ -591,9 +602,13 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
         mpl_push_stmt(list, n, s);
         return;
     }
-    if (mpl_is_kw(lex, "open") || mpl_is_kw(lex, "close")) {
-        bool open = mpl_is_kw(lex, "open");
-        MplStmt *s = mpl_stmt(open ? MPL_S_OPEN : MPL_S_CLOSE, line);
+    if (mpl_is_kw(lex, "open") || mpl_is_kw(lex, "close") ||
+        mpl_is_kw(lex, "opendir") || mpl_is_kw(lex, "closedir")) {
+        bool dir = mpl_is_kw(lex, "opendir") || mpl_is_kw(lex, "closedir");
+        bool open = mpl_is_kw(lex, "open") || mpl_is_kw(lex, "opendir");
+        MplStmtKind kind = dir ? (open ? MPL_S_OPENDIR : MPL_S_CLOSEDIR)
+                               : (open ? MPL_S_OPEN : MPL_S_CLOSE);
+        MplStmt *s = mpl_stmt(kind, line);
         mpl_next(lex);
         bool paren = mpl_accept_sym(lex, "(");
         if (open && mpl_is_kw(lex, "my")) mpl_next(lex);
@@ -602,10 +617,12 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
         mpl_next(lex);
         if (open) {
             mpl_expect_sym(lex, ",");
-            if (lex->t.kind != MPL_T_STR) mpl_die(line, "expected a literal open mode");
-            s->text = lex->t.text;
-            mpl_next(lex);
-            mpl_expect_sym(lex, ",");
+            if (!dir) {
+                if (lex->t.kind != MPL_T_STR) mpl_die(line, "expected a literal open mode");
+                s->text = lex->t.text;
+                mpl_next(lex);
+                mpl_expect_sym(lex, ",");
+            }
             s->e = mpl_parse_expr(lex);
         }
         if (paren) mpl_expect_sym(lex, ")");
