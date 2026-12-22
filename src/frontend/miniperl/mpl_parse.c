@@ -118,11 +118,39 @@ static bool mpl_pair(char a, char b) {
     }
 }
 
+/* Perl skips POD paragraphs, so a native block can carry declarations
+ * that Perl cannot parse. An __END__ marker can hide a portable fallback
+ * from this frontend. Only recognize directives at the start of a line. */
+static CfStr mpl_source_line(const char *p, const char *end) {
+    const char *nl = memchr(p, '\n', (size_t)(end - p));
+    const char *stop = nl ? nl : end;
+    while (stop > p && isspace((unsigned char)stop[-1])) stop--;
+    return cf_str_between(p, stop);
+}
+
+static const char *mpl_skip_line(MplLex *lex, const char *p) {
+    const char *nl = memchr(p, '\n', (size_t)(lex->end - p));
+    if (!nl) return lex->end;
+    lex->line++;
+    return nl + 1;
+}
+
 static void mpl_next(MplLex *lex) {
     const char *p = lex->next, *end = lex->end;
     while (p < end) {
-        if (*p == '#') {
-            while (p < end && *p != '\n') p++;
+        bool bol = p == lex->start || p[-1] == '\n';
+        if (bol && *p == '=' && end - p > 1 && isalpha((unsigned char)p[1])) {
+            CfStr line = mpl_source_line(p, end);
+            p = mpl_skip_line(lex, p);
+            if (MPL_IS(line, "=begin cfabric") || MPL_IS(line, "=cut")) continue;
+            while (p < end && !MPL_IS(mpl_source_line(p, end), "=cut"))
+                p = mpl_skip_line(lex, p);
+            if (p < end) p = mpl_skip_line(lex, p);
+        } else if (bol && *p == '_' && (MPL_IS(mpl_source_line(p, end), "__END__") ||
+                                        MPL_IS(mpl_source_line(p, end), "__DATA__"))) {
+            p = end;
+        } else if (*p == '#') {
+            p = mpl_skip_line(lex, p);
         } else if (isspace((unsigned char)*p)) {
             lex->line += *p++ == '\n';
         } else break;
@@ -1022,7 +1050,7 @@ static void mpl_parse_extern(MplLex *lex) {
 
 void mpl_parse(CfStr source, MplProgram *out) {
     mpl_release();
-    MplLex lex = {.next = source.ptr, .end = source.ptr + source.len, .line = 1};
+    MplLex lex = {.start = source.ptr, .next = source.ptr, .end = source.ptr + source.len, .line = 1};
     *out = (MplProgram){0};
     mpl_next(&lex);
     while (lex.t.kind != MPL_T_EOF) {

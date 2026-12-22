@@ -47,7 +47,7 @@ typedef struct {
     MplExtern *externs;
     StructDef *records;
     unsigned nrecords;
-    const char *next, *end;
+    const char *start, *next, *end;
     int line;
     bool dynamic, stored_text, needs_numeric;
     MplTok t;

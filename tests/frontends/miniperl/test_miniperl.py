@@ -298,6 +298,8 @@ def check(tmp):
     run("list_sub", 'sub twice { my ($x)=@_; return $x . $x; }'
         'my @a=("hi",2); for (@a) { print twice($_); }', "hihi22")
     run("list_ops", 'my @a=(1,2,"three"); print shift @a, " ", pop @a, " ", @a;', "1 three 2")
+    run("pod", "=head1 Hidden\n\nillegal code!\n\n=cut\nprint 7;\n__DATA__\n!?", "7")
+    run("native_pod", "=begin cfabric\n\nprint 8;\n\n=end cfabric\n\n=cut\nprint 9;", "89")
     streams(examples / "extern.pl", "", "directory opened\nLength: 16\n", "")
     streams(examples / "pipe.pl", "", "direct\ncaptured\nBytes: 8\n", "")
     # Link a real C shim, including small signed and unsigned return values.
