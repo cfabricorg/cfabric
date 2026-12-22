@@ -9,7 +9,9 @@ typedef struct {
 
 typedef struct {
     MplCode body, globals;
-    bool arrays, hashes, shell, lines, dirs, argv;
+    bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub;
+    CfStr package, methods[MPL_MAX_FUNCS];
+    unsigned nmethods;
     unsigned serial;
 } MplDynamic;
 
@@ -103,6 +105,12 @@ static const char *mpl_access(MplDynamic *d, MplExpr *e, bool write) {
         }
         return mpl_name(d, e->text, '$');
     }
+    if (e->kind == MPL_E_FIELD && e->b) {
+        d->objects = true;
+        const char *obj = mpl_value(d, e->a), *key = mpl_value(d, e->b);
+        return mpl_fmt(write ? "(*bucket(&object(%s)->fields,%s,1))->value" :
+                               "get(&object(%s)->fields,%s)", obj, key);
+    }
     if (e->kind != MPL_E_INDEX) mpl_die(e->line, "expected a scalar or indexed element");
     const char *key = mpl_value(d, e->a);
     if (e->num)
@@ -112,9 +120,48 @@ static const char *mpl_access(MplDynamic *d, MplExpr *e, bool write) {
                    mpl_name(d, e->text, '@'), key);
 }
 
+/* Keep @_ on the caller's stack. The comma expressions sequence each
+ * actual once, including a receiver with side effects. */
+static const char *mpl_invoke(MplDynamic *d, MplExpr *e, unsigned id) {
+    MplCode call = {0};
+    unsigned k = d->serial++, n = e->nargs + (e->a != NULL);
+    mpl_add(&d->body, mpl_fmt("V args%u[%u];\n", k, n ? n : 1));
+    mpl_add(&call, "(");
+    for (unsigned i = 0; i < n; i++) {
+        MplExpr *arg = e->a && !i ? e->a : e->args[i - (e->a != NULL)];
+        mpl_add(&call, mpl_fmt("args%u[%u]=%s,", k, i, mpl_value(d, arg)));
+    }
+    mpl_add(&call, mpl_fmt("%s%u(%u,args%u))", e->a ? "method" : "sub", id, n, k));
+    return call.data;
+}
+
+static const char *mpl_method(MplDynamic *d, MplExpr *e) {
+    d->objects = true;
+    unsigned i = 0;
+    while (i < d->nmethods && !cf_str_eq(d->methods[i], e->text)) i++;
+    if (i == d->nmethods) {
+        if (i >= MPL_MAX_FUNCS) mpl_die(e->line, "too many methods");
+        d->methods[d->nmethods++] = e->text;
+    }
+    return mpl_invoke(d, e, i);
+}
+
 static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
     CfStr f = e->text;
     MplExpr *a = e->nargs ? e->args[0] : NULL;
+    if (MPL_IS(f, "bless") && e->nargs == 2) {
+        d->objects = true;
+        return mpl_fmt("bless(%s,%s)", mpl_value(d, a), mpl_value(d, e->args[1]));
+    }
+    if (MPL_IS(f, "ref") && e->nargs == 1) {
+        d->objects = true;
+        return mpl_fmt("ref_name(%s)", mpl_value(d, a));
+    }
+    if (MPL_IS(f, "shift") && !e->nargs) {
+        d->arrays = true;
+        if (!d->in_sub) d->argv = true;
+        return d->in_sub ? "shift(&a__)" : "shift(&a_ARGV)";
+    }
     if (MPL_IS(f, "push") || MPL_IS(f, "unshift")) {
         if (e->nargs < 2) mpl_die(e->line, "expected an array and a value");
         const char *array = mpl_items(d, a);
@@ -134,9 +181,17 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
         if (MPL_IS(f, "pop") || MPL_IS(f, "shift"))
             return mpl_fmt("%.*s(%s)", CF_STR_FMT(f), mpl_items(d, a));
         if (MPL_IS(f, "delete") || MPL_IS(f, "exists")) {
-            if (a->kind != MPL_E_INDEX || !a->num) mpl_die(e->line, "expected a hash element");
-            return mpl_fmt(MPL_IS(f, "delete") ? "erase(&%s,%s)" : "integer(*bucket(&%s,%s,0)!=0)",
-                           mpl_name(d, a->text, '%'), mpl_value(d, a->a));
+            const char *map, *key;
+            if (a->kind == MPL_E_FIELD && a->b) {
+                d->objects = true;
+                map = mpl_fmt("&object(%s)->fields", mpl_value(d, a->a));
+                key = mpl_value(d, a->b);
+            } else if (a->kind == MPL_E_INDEX && a->num) {
+                map = mpl_fmt("&%s", mpl_name(d, a->text, '%'));
+                key = mpl_value(d, a->a);
+            } else mpl_die(e->line, "expected a hash element");
+            return mpl_fmt(MPL_IS(f, "delete") ? "erase(%s,%s)" : "integer(*bucket(%s,%s,0)!=0)",
+                           map, key);
         }
         if (MPL_IS(f, "chomp")) return mpl_fmt("trim(&%s)", mpl_access(d, a, true));
         if (MPL_IS(f, "system") || MPL_IS(f, "qx")) {
@@ -150,16 +205,8 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
     }
     for (unsigned i = 0; i < g_unit.prog->nsubs; i++) {
         MplSub *sub = &g_unit.prog->subs[i];
-        if (!cf_str_eq(f, sub->name)) continue;
-        if (e->nargs != sub->nparams) mpl_die(e->line, "wrong argument count");
-        MplCode call = {0};
-        mpl_add(&call, mpl_fmt("sub%u(", i));
-        for (unsigned j = 0; j < e->nargs; j++) {
-            if (j) mpl_add(&call, ",");
-            mpl_add(&call, mpl_value(d, e->args[j]));
-        }
-        mpl_add(&call, ")");
-        return call.data;
+        if (cf_str_eq(f, sub->name) && cf_str_eq(d->package, sub->package))
+            return mpl_invoke(d, e, i);
     }
     mpl_die(e->line, "unknown function or wrong arguments for '%.*s'", CF_STR_FMT(f));
 }
@@ -191,6 +238,16 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
         d->lines = true;
         return mpl_fmt("read_line(%s)", mpl_dyn_stream(op));
     case MPL_E_MATCH: return mpl_fmt("integer(strstr(text(v__),%s)!=0)", mpl_quoted(op));
+    case MPL_E_METHOD: return mpl_method(d, e);
+    case MPL_E_FIELD: return mpl_access(d, e, false);
+    case MPL_E_HASHREF: {
+        d->objects = true;
+        const char *ref = "new_object()";
+        for (unsigned i = 0; i < e->nargs; i += 2)
+            ref = mpl_fmt("pair_field(%s,%s,%s)", ref, mpl_value(d, e->args[i]),
+                          mpl_value(d, e->args[i+1]));
+        return ref;
+    }
     case MPL_E_CALL: return mpl_dynamic_call(d, e);
     case MPL_E_INCDEC:
         return mpl_fmt("change(&%s,%d,%d)", mpl_access(d, e->a, true),
@@ -260,10 +317,20 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
         MplExpr *e = s->e;
         switch (s->kind) {
         case MPL_S_DECL:
-            if (e && e->kind == MPL_E_VAR && MPL_IS(e->text, "@_")) break;
             for (unsigned j = 0; j < s->nnames; j++) {
-                mpl_declare(d, s->names[j], global);
+                CfStr var = s->names[j];
+                mpl_declare(d, var, global);
                 if (!e) continue;
+                if (d->in_sub && e->kind == MPL_E_VAR && MPL_IS(e->text, "@_")) {
+                    char sigil = var.ptr[0];
+                    const char *name = mpl_name(d, var, sigil);
+                    if (sigil == '$') mpl_add(out, mpl_fmt("%s=at(&a__,%u);\n", name, j));
+                    else if (sigil == '%')
+                        mpl_add(out, mpl_fmt("for(V j=%u;j<a__.len;j+=2)"
+                                            "(*bucket(&%s,at(&a__,j),1))->value=at(&a__,j+1);\n", j, name));
+                    else mpl_add(out, mpl_fmt("for(V j=%u;j<a__.len;j++)push(&%s,at(&a__,j));\n", j, name));
+                    continue;
+                }
                 if (s->nnames == 1) mpl_initialize(d, s->text, e);
                 else if (e->kind == MPL_E_LIST && j < e->nargs)
                     mpl_initialize(d, s->names[j], e->args[j]);
@@ -355,29 +422,62 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
     }
 }
 
+/* Only generate dispatchers for names used at a call site. A bounded
+ * parent walk makes a cyclic @ISA fail instead of looping forever. */
+static void mpl_dispatchers(MplCode *code, MplDynamic *d, MplProgram *p) {
+    for (unsigned k = 0; k < d->nmethods; k++) {
+        CfStr name = d->methods[k];
+        mpl_add(code, mpl_fmt("static V method%u(V n,V *args){char *pkg=class_name(args[0]);"
+                              "for(int i=0;i<=%u;i++){\n", k, p->nbases));
+        for (unsigned i = 0; i < p->nsubs; i++) {
+            MplSub *sub = &p->subs[i];
+            if (cf_str_eq(name, sub->name))
+                mpl_add(code, mpl_fmt("if(!strcmp(pkg,%s))return sub%u(n,args);\n",
+                                      mpl_quoted(sub->package), i));
+        }
+        if (MPL_IS(name, "isa"))
+            mpl_add(code, "if(n==2&&!strcmp(pkg,text(args[1])))return integer(1);\n");
+        for (unsigned i = 0; i < p->nbases; i++) {
+            mpl_add(code, mpl_fmt("if(!strcmp(pkg,%s)){pkg=%s;continue;}\n",
+                                  mpl_quoted(p->bases[i].name), mpl_quoted(p->bases[i].parent)));
+        }
+        mpl_add(code, "break;}\n");
+        if (MPL_IS(name, "isa")) mpl_add(code, "return integer(0);}\n");
+        else mpl_add(code, mpl_fmt("fprintf(stderr,\"Unknown method %%s for %%s\\n\",%s,"
+                                   "class_name(args[0]));exit(255);return 0;}\n", mpl_quoted(name)));
+    }
+}
+
 static void mpl_dynamic_program(MplProgram *p) {
     if (p->externs) mpl_die(p->externs->line, "cannot combine extern declarations with dynamic values");
     MplDynamic d = {0};
     mpl_add(&d.globals, "static V v__;\n");
     for (unsigned i = 0; i < p->nsubs; i++) {
         MplSub *sub = &p->subs[i];
-        MplCode sig = {0};
-        mpl_add(&sig, mpl_fmt("static V sub%u(", i));
-        for (unsigned j = 0; j < sub->nparams; j++)
-            mpl_add(&sig, mpl_fmt("%sV %s", j ? "," : "", mpl_name(&d, sub->params[j], '$')));
-        mpl_add(&sig, sub->nparams ? ")" : "void)");
-        mpl_add(&d.globals, mpl_fmt("%s;\n", sig.data));
-        mpl_add(&d.body, mpl_fmt("%s{\n", sig.data));
-        mpl_statements(&d, sub->body, sub->nbody, false);
+        d.package = sub->package;
+        d.in_sub = d.arrays = true;
+        mpl_add(&d.globals, mpl_fmt("static V sub%u(V n,V *args);\n", i));
+        mpl_add(&d.body, mpl_fmt("static V sub%u(V n,V *args){Array a__={args,n,n};\n", i));
+        for (unsigned j = 0; !sub->inferred && j < sub->nparams; j++)
+            mpl_add(&d.body, mpl_fmt("V %s=at(&a__,%u);\n", mpl_name(&d, sub->params[j], '$'), j));
+        unsigned n = sub->nbody;
+        if (n && sub->body[n-1]->kind == MPL_S_EXPR) {
+            mpl_statements(&d, sub->body, n-1, false);
+            mpl_add(&d.body, mpl_fmt("return %s;\n", mpl_value(&d, sub->body[n-1]->e)));
+        } else mpl_statements(&d, sub->body, n, false);
         mpl_add(&d.body, "return 0;}\n");
     }
+    d.in_sub = false;
+    d.package = CF_STR_LIT("main");
     MplCode subs = d.body;
     d.body = (MplCode){0};
     mpl_statements(&d, p->top, p->ntop, true);
     MplCode code = {0};
     mpl_add(&code, mpl_values);
+    if (d.objects) d.hashes = true;
     if (d.arrays || d.hashes) mpl_add(&code, mpl_arrays);
     if (d.hashes) mpl_add(&code, mpl_hashes);
+    if (d.objects) mpl_add(&code, mpl_objects);
     if (d.dirs) {
         const char *symbol;
         unsigned offset = mpl_dir_layout(0, &symbol);
@@ -389,6 +489,7 @@ static void mpl_dynamic_program(MplProgram *p) {
     if (d.lines) mpl_add(&code, mpl_lines);
     if (d.shell) mpl_add(&code, mpl_shell);
     mpl_add(&code, d.globals.data);
+    mpl_dispatchers(&code, &d, p);
     if (subs.len) mpl_add(&code, subs.data);
     if (d.argv)
         mpl_add(&code, "int main(int argc,char **argv){Array a_ARGV={0};"

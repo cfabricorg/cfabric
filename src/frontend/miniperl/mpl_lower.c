@@ -627,6 +627,7 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
             cf_micro_diag_error_at(e->line, 0, "miniperl: hashes are not supported yet");
         return mpl_read(mpl_resolve(l, e->text));
     }
+    case MPL_E_METHOD: case MPL_E_HASHREF:
     case MPL_E_INDEX: case MPL_E_REAL: case MPL_E_LIST:
         cf_micro_diag_error_at(e->line, 0, "miniperl: list literals are not supported yet");
     case MPL_E_UNARY: {

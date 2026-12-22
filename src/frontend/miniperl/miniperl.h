@@ -49,7 +49,8 @@ typedef struct {
     unsigned nrecords;
     const char *start, *next, *end;
     int line;
-    bool dynamic, stored_text, needs_numeric;
+    bool dynamic, stored_text, needs_numeric, objects;
+    CfStr package;
     MplTok t;
 } MplLex;
 
@@ -58,7 +59,8 @@ typedef struct {
 typedef enum {
     MPL_E_NUM, MPL_E_STR, MPL_E_VAR, MPL_E_OP, MPL_E_CALL,
     MPL_E_UNARY, MPL_E_TERNARY, MPL_E_ASSIGN, MPL_E_LIST, MPL_E_INCDEC,
-    MPL_E_READ, MPL_E_MATCH, MPL_E_READDIR, MPL_E_INDEX, MPL_E_REAL, MPL_E_FIELD
+    MPL_E_READ, MPL_E_MATCH, MPL_E_READDIR, MPL_E_INDEX, MPL_E_REAL, MPL_E_FIELD,
+    MPL_E_METHOD, MPL_E_HASHREF
 } MplExprKind;
 
 typedef struct MplExpr MplExpr;
@@ -98,9 +100,10 @@ struct MplStmt {
 /* --- program -------------------------------------------------------------- */
 
 typedef struct {
-    CfStr name;
+    CfStr name, package;
     CfStr *params;
     unsigned nparams;
+    bool inferred;
     MplStmt **body;
     unsigned nbody;
     int line;
@@ -110,6 +113,8 @@ typedef struct {
     MplExtern *externs;
     StructDef *records;
     unsigned nrecords;
+    struct { CfStr name, parent; } bases[MPL_MAX_FUNCS];
+    unsigned nbases;
     MplSub subs[MPL_MAX_FUNCS];
     unsigned nsubs;
     MplStmt **top;

@@ -1,5 +1,6 @@
 /* C source compiled by CFabric for programs with dynamic values. Small
- * integers are immediate. Zero means undef, even pointers name owned text.
+ * integers are immediate. Zero means undef. Aligned pointers name owned text.
+ * A pointer tagged with bit 1 holds a reference to a hash object.
  * The program owns a pool so values survive collection growth and getline. */
 #define MPL_C(...) #__VA_ARGS__ "\n"
 static const char mpl_values[] =
@@ -35,6 +36,7 @@ static V string(const char *s) {
 }
 static char *text(V v) {
     if (!v) return "";
+    if ((v & 3) == 2) return "HASH";
     if (!(v & 1)) return (char *)v;
     char *buf = take(32);
     snprintf(buf, 32, "%lld", (long long)(v >> 1));
@@ -43,6 +45,7 @@ static char *text(V v) {
 static double number(V v) {
     if (v & 1) return v >> 1;
     if (!v) return 0;
+    if ((v & 3) == 2) return v;
     return strtod((char *)v, 0);
 }
 static V numeric(double x) {
@@ -53,7 +56,7 @@ static V numeric(double x) {
 }
 static int truth(V v) {
     if (!v || v == 1) return 0;
-    if (v & 1) return 1;
+    if (v & 3) return 1;
     char *s = (char *)v;
     return *s && !(s[0] == '0' && !s[1]);
 }
@@ -89,7 +92,7 @@ static V trim(V *v) {
 }
 static void output(FILE *out, V v) {
     if (v & 1) fprintf(out, "%lld", (long long)(v >> 1));
-    else if (v) fputs((char *)v, out);
+    else if (v) fputs(text(v), out);
 }
 );
 
@@ -227,6 +230,35 @@ static Array *entries(Map *m, int values) {
             push(a, values ? e->value : (V)e->key);
     }
     return a;
+}
+);
+
+static const char mpl_objects[] = MPL_C(
+typedef struct { Map fields; V package; } Object;
+static V new_object(void) { return (V)take(sizeof(Object)) + 2; }
+static Object *object(V v) {
+    if ((v & 3) != 2) {
+        fputs("Expected a hash reference\n", stderr);
+        exit(255);
+    }
+    return (Object *)(v - 2);
+}
+static V pair_field(V ref, V key, V value) {
+    (*bucket(&object(ref)->fields, key, 1))->value = value;
+    return ref;
+}
+static V bless(V ref, V package) {
+    object(ref)->package = package;
+    return ref;
+}
+static V ref_name(V v) {
+    if ((v & 3) != 2) return string("");
+    V pkg = object(v)->package;
+    return pkg ? pkg : string("HASH");
+}
+static char *class_name(V v) {
+    if ((v & 3) == 2) return text(object(v)->package);
+    return text(v);
 }
 );
 

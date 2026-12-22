@@ -309,6 +309,35 @@ def check(tmp):
     streams(by_name, "", "|".join(sorted([".", "..", *os.listdir(entries)])), "")
     run("guards", 'my $x=0; my $a=0 && ++$x; my $b=7 || ++$x;'
         'my $c=$b ? ++$x : ++$x; print $a, $b, $c, $x;', "0711")
+    streams(examples / "objects.pl", "", "Counter 13\nDoubleCounter 16\n", "")
+    objects = write(tmp, "alias.pl", r"""
+        package Geometry::Point;
+        sub new { my $class = shift; bless { x => shift, y => shift }, $class }
+        sub x { $_[0]->{x} }
+        sub y { $_[0]->{y} }
+        package Pixel;
+        our @ISA = ('Geometry::Point');
+        package main;
+        my $a = Pixel->new(3, 4);
+        my $b = $a;
+        my $c = Pixel->new(10, 11);
+        $b->{x}++;
+        print $a->x, " ", $a->y, " ", $c->x(), " ", $b->isa('Geometry::Point'), "\n";
+    """)
+    streams(objects, "", "4 4 10 1\n", "")
+    named = write(tmp, "named.pl", r"""
+        package Thing;
+        sub new { my ($class, %args) = @_; bless {name => $args{name}}, $class }
+        sub name { $_[0]->{name} }
+        package main;
+        my $a = Thing->new(name => "Hello");
+        print $a->name, " ", ref($a), "\n";
+        print exists($a->{name}), " ", delete($a->{name}), "\n";
+    """)
+    streams(named, "", "Hello Thing\n1 Hello\n", "")
+    missing_method = write(tmp, "missing_method.pl",
+                           'package Foo; sub new {bless {}, shift} package main; Foo->new()->missing();')
+    streams(missing_method, "", "", "Unknown method missing for Foo\n", 255)
     run("number_length", 'my $a=-420; print length($a), length(0), length(17);', "412")
     streams(write(tmp, "eof.pl", 'my $s=<STDIN>; print length($s);'), "", "0", "")
     grow = write(tmp, "grow.pl", r"""
