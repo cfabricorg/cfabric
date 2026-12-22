@@ -41,6 +41,30 @@ bool cf_object_write_globals(void *ctx, const CfObjectGlobals *writer) {
     if (!ordered) cf_die(0, "cannot sort global initializers");
     for (uint32_t i = 0; i < count; i++) ordered[i] = &inits[i];
     qsort(ordered, count, sizeof(ordered[0]), compare_init_word);
+    /* A later designator (or range override) can replace an earlier pointer
+     * initializer at the same bytes; keep only the effective one so the
+     * object writer emits a single pointer/relocation there. */
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const GlobalInit *cur = ordered[i];
+        bool shadowed = false;
+        if (cur->sym_kind != INIT_VALUE && cur->sym_kind != INIT_MASKED_BYTE) {
+            uint32_t cur_idx = (uint32_t)(cur - inits);
+            uint32_t width = cf_mem_width(cur->mem_kind);
+            for (uint32_t j = i + 1; j < count; j++) {
+                const GlobalInit *later = ordered[j];
+                if ((uint32_t)(later - inits) <= cur_idx) continue;
+                uint32_t lw = cf_mem_width(later->mem_kind);
+                if (later->data_off <= cur->data_off &&
+                    later->data_off + lw >= cur->data_off + width) {
+                    shadowed = true;
+                    break;
+                }
+            }
+        }
+        if (!shadowed) ordered[kept++] = cur;
+    }
+    count = kept;
 
     const GlobalVar **objects = malloc((g_cf.global_count ? g_cf.global_count : 1) * sizeof(*objects));
     if (!objects) {
