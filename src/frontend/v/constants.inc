@@ -390,7 +390,7 @@ static VStaticValue parse_fixed_array_constant(VParser *p, CfStr name, int at) {
     return (VStaticValue){.type = type, .first = first, .count = array.length, .repeated = true};
 }
 
-static VStaticValue parse_static_array(VParser *p, CfStr name) {
+static VStaticValue parse_static_array(VParser *p, CfStr name, VType element) {
     int at = line(p);
     if (peek(p) == ']') {
         VType type = parse_type(p);
@@ -403,9 +403,8 @@ static VStaticValue parse_static_array(VParser *p, CfStr name) {
     size_t base = static_array_items.count;
     bool save = p->declaring_records || p->saving_static;
     enter(p);
-    VType element = VT_VOID;
     uint32_t count = 0;
-    bool pending = false, untyped = true;
+    bool pending = false, untyped = !element;
     do {
         if (!kind(p)) cf_die(at, "V: unterminated constant array literal");
         int element_line = line(p);
@@ -415,7 +414,7 @@ static VStaticValue parse_static_array(VParser *p, CfStr name) {
         VStaticValue value = parse_static_value(p, name);
         p->expected_enum = expected;
         p->expected_integer = integer;
-        if (!count) element = value.type;
+        if (!count && !element) element = value.type;
         if (untyped && value.untyped_integer && element == VT_INT && value.type == VT_I64) {
             element = VT_I64;
             for (size_t i = base; i < static_array_items.count; i++) static_array_items.data[i].type = element;
@@ -571,7 +570,11 @@ static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer 
                 cf_die(field_at, "V: incompatible callback for field '%.*s'", CF_STR_FMT(field->name));
             value = (VStaticValue){.type = field->type, .value.function = (uint32_t)id + 1};
         } else {
-            value = coerce_static_element(parse_static_value(p, constant_name), field->type, field_at);
+            if (field->inline_array && kind(p) == '[')
+                value = parse_static_array(p, constant_name, array_of(field->type).element);
+            else
+                value = parse_static_value(p, constant_name);
+            value = coerce_static_element(value, field->type, field_at);
         }
         static_array_items.data[base + (size_t)index] = value;
         p->expected_enum = expected;
@@ -921,7 +924,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         entry.type = VT_BOOL;
         entry.value.integer = literal_token.kind == V_TRUE;
     } else if (!negative && !positive && kind(p) == '[') {
-        return parse_static_array(p, name);
+        return parse_static_array(p, name, VT_VOID);
     } else if (!negative && !positive && kind(p) == '{') {
         return parse_static_map(p, name);
     } else if (!negative && !positive && !p->comptime_frame && static_record_literal(p->lex, &body)) {
@@ -1189,6 +1192,11 @@ static void register_constant(VParser *p, bool public, bool markused) {
             expect(p, '(', "'(' after trim method");
             skip_constant_args(p);
         }
+    } else if (kind(p) == '[' && peek(p) == ']') {
+        entry.type = parse_type(p);
+        if (kind(p) != '{') cf_die(line(p), "V: expected '{' after constant array type");
+        if (peek(p) != '}') entry.expression = expression;
+        skip_block(&p->lex);
     } else if (take(p, V_CSTRING)) {
         entry.type = VT_C_STRING;
         entry.expression = expression;
@@ -1355,25 +1363,18 @@ static void resolve_constant(VParser *p, VConstant *value) {
 }
 
 static VValue constant_array_data(VParser *p, const VConstant *value, int at) {
-    VType element = array_of(value->type).element, base = underlying(element);
-    if (!c_abi_scalar(base))
-        cf_die(at, "V: taking a constant array element address requires a scalar element type");
+    VType element = array_of(value->type).element;
     uint32_t offset;
     if (value->array_storage_plus_one) {
         offset = value->array_storage_plus_one - 1;
     } else {
-        uint32_t stride = cf_type_size(abi_type(base));
-        if (value->array_count > DATA_ARENA_SIZE / stride)
+        uint32_t stride = element_stride(element);
+        if (!stride || value->array_count > DATA_ARENA_SIZE / stride)
             cf_die(at, "V: constant array storage is too large");
         uint32_t size = value->array_count * stride;
         offset = reserve_global_storage(element, size ? size : stride, at);
-        for (uint32_t i = 0; i < value->array_count; i++) {
-            VStaticValue item = array_constants.data[value->array_first + (value->array_repeated ? 0 : i)];
-            VScalar initial = item.value;
-            if (!item.type && enum_type(element))
-                initial.integer = enum_default_value(element);
-            initialize_scalar_storage(base, offset + i * stride, initial);
-        }
+        initialize_static_array(element, offset, (VStaticValue){.first = value->array_first,
+                                .count = value->array_count, .repeated = value->array_repeated}, at);
         constants.data[value - constants.data].array_storage_plus_one = offset + 1;
     }
     return (VValue){.type = VT_POINTER,

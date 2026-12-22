@@ -1328,7 +1328,7 @@ static int merge_vala_header_bridges(const char *path) {
 #if CF_FRONTEND_V
 static char *const *v_cflags_for_link(char *const *inputs, size_t count, size_t *flags) {
     for (size_t i = 0; i < count; i++)
-        if (inputs[i][0] == '/' && source_suffix(inputs[i], ".c")) return v_source_cflags(flags);
+        if (inputs[i][0] == '/' && v_is_link_source(inputs[i])) return v_source_cflags(flags);
     *flags = 0;
     return NULL;
 }

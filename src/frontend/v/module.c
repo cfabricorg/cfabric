@@ -534,7 +534,11 @@ static bool resolve_ancestor_module(const VProgram *program, const char *importe
     char root[PATH_MAX], dir[PATH_MAX];
     find_project_root(root, importer);
     strcpy(dir, importer);
-    while (strcmp(dir, root)) {
+    /* A v.mod anchors @VMODROOT, but sibling checkouts can live above it. */
+    while (strcmp(dir, "/")) {
+        char stop[PATH_MAX];
+        join_path(stop, dir, ".v.mod.stop");
+        if (access(stop, F_OK) == 0) break;
         parent(dir);
         if (strcmp(dir, program->root) && resolve_module_at(root, dir, name, path)) return true;
     }

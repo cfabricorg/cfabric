@@ -164,7 +164,9 @@ The package named in `v.mod` can keep its own sources in `base_url`, as
 VTK does with `lib/`. Package-qualified submodules resolve from the checkout root.
 CFabric checks the project root and the importing file's directory before
 searching the installed V standard library. If those lookups fail, it
-checks the importing directory's ancestors within its nearest project.
+searches the importing directory's ancestors for modules, including sibling
+checkouts above the nearest `v.mod`. A `.v.mod.stop` marker prevents searching
+above its directory.
 It uses `VLIBROOT` if set, then `VROOT/vlib` if `VROOT` is set. By default
 it looks beside the first `v` on PATH, following symlinks. It runs `v env VROOT`
 for launch scripts and installations without a neighboring `vlib/builtin/builtin.v`.
@@ -643,9 +645,11 @@ Builtin code can call into vlib modules already loaded by the program.
 A runtime struct constant can be passed directly to a read-only reference
 parameter. The reference uses the application's constant storage, including
 the backing of any collection fields.
-Unsafe code can take an element address in a scalar constant array.
-Those elements use one static allocation per constant, and `.len` reads
-the recorded length without building an array.
+Constant arrays support element addresses for scalars and structs with
+statically initialized fields, including fixed-size arrays. Those elements
+use one static allocation per constant, and `.len` reads the recorded length
+without building an array. Dynamic array constants with `len` and `init` use
+the runtime initializer.
 Struct values also coerce to read-only reference parameters. A direct call
 can borrow the existing storage for field reads or checked forwarding,
 including an explicit `&value` argument.
@@ -767,7 +771,7 @@ the host's terminal record.
 such as `PTHREAD_MUTEX_INITIALIZER`. V accesses this storage through a
 pointer. The host C compiler supplies its layout and initializer.
 `#flag` can select C compiler options, library search paths, linker options,
-and C source, object, archive, or shared library inputs for a hosted link.
+and C or Objective-C source, object, archive, or shared library inputs for a hosted link.
 A missing `.o` can use its neighboring `.c` source. `#pkgconfig` uses the
 shared CFabric package resolver to supply C and linker flags. It accepts
 `--cflags`, `--libs`, and `--static`, and `$pkgconfig('name')` tests package

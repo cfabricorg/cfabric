@@ -191,9 +191,9 @@ static uint64_t hash_flags(char *const *flags, size_t count) {
     return hash;
 }
 
-static bool ends_with(const char *text, const char *end) {
-    size_t length = strlen(text), tail = strlen(end);
-    return length >= tail && !strcmp(text + length - tail, end);
+bool v_is_link_source(const char *path) {
+    const char *ext = strrchr(path, '.');
+    return ext && (!strcmp(ext, ".c") || !strcmp(ext, ".m"));
 }
 
 void v_start_link_source_compiles(void) {
@@ -206,7 +206,7 @@ void v_start_link_source_compiles(void) {
     uint64_t flag_hash = hash_flags(cflags, flags);
     for (size_t i = 0; i < count; i++) {
         const char *source = artifacts[i];
-        if (source[0] != '/' || !ends_with(source, ".c")) continue;
+        if (source[0] != '/' || !v_is_link_source(source)) continue;
         bool seen = false;
         for (size_t j = 0; j < link_source_compiles.count; j++)
             if (!strcmp(link_source_compiles.data[j].source, source)) { seen = true; break; }

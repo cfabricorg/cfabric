@@ -24,6 +24,7 @@ size_t v_header_bridge_units(void);
 bool v_write_header_bridges(FILE *out, size_t unit);
 bool v_spawn_native_c(const char *source, const char *object, VCCJob *job);
 bool v_compile_native_c(const char *source, const char *object);
+bool v_is_link_source(const char *path);
 
 typedef struct {
     CfStr name;

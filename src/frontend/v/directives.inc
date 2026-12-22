@@ -95,8 +95,9 @@ static void add_link_artifact(VParser *p, CfStr input, int at) {
     directive_path(p, input, false, path, at);
     char *extension = strrchr(path, '.');
     bool object = extension && !strcmp(extension, ".o");
-    if (!extension || (!object && strcmp(extension, ".a") && strcmp(extension, ".so") &&
-                       strcmp(extension, ".dylib") && strcmp(extension, ".c")))
+    bool source = v_is_link_source(path);
+    if (!extension || (!object && !source && strcmp(extension, ".a") && strcmp(extension, ".so") &&
+                       strcmp(extension, ".dylib")))
         cf_die(at, "V: unsupported #flag linker input '%s'", path);
     struct stat status;
     if (object && stat(path, &status) != 0 && errno == ENOENT) extension[1] = 'c';
@@ -108,7 +109,7 @@ static void add_link_artifact(VParser *p, CfStr input, int at) {
     /* A #pkgconfig library may precede the #flag object which uses it.
      * Keep object order, but introduce their references before libraries
      * are searched by a single-pass linker. */
-    if (object || !strcmp(extension, ".c")) {
+    if (object || source) {
         char **args = link_artifacts.data;
         size_t last = link_artifacts.count - 1;
         char *arg = args[last];

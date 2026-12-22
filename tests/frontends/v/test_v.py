@@ -716,6 +716,28 @@ def test_modules():
         assert failed.returncode and "function 'value' is private" in failed.stderr, failed
 
 
+def test_sibling_module():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        project = root / "toolkit"
+        (project / "app").mkdir(parents=True)
+        (project / "lib").mkdir()
+        (project / "v.mod").write_text("Module { name: 'toolkit' base_url: 'lib' }\n")
+        main = project / "app/desktop.v"
+        main.write_text("module main\nimport toolkit\nfn main() { println(toolkit.ImageMode.blocks.width()) }\n")
+        (project / "lib/draw.v").write_text(
+            "module toolkit\nimport pixels\npub type ImageMode = pixels.Mode\n")
+        (root / "pixels").mkdir()
+        (root / "pixels/value.v").write_text(
+            "module pixels\npub enum Mode { blocks }\npub fn (m Mode) width() int { return 42 }\n")
+        (root / ".v.mod.stop").touch()
+        assert run(CFABRIC, main).stdout == "42\n"
+
+        (project / ".v.mod.stop").touch()
+        failed = run(CFABRIC, main, check=False)
+        assert failed.returncode and "cannot find module 'pixels'" in failed.stderr, failed
+
+
 def test_main_file():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -5294,6 +5316,12 @@ const copy = saved
 const dependency = prepare()
 const chunk = (128 * (1024 + 1)) - (1 << 7)
 const words = [['desktop', 'help'], []string{}, ['version']]
+const glyphs = []string{len: 3, init: rune(0x2580 + index).str()}
+struct Glyph {
+    rows [3]u8
+    width int
+}
+const bitmaps = [Glyph{[1, 2, 3]!, 4}, Glyph{[5, 6, 255]!, 8}]!
 const selections = [Config{words[0][1], time_units[1][0], 10}]
 const magic = u32(0xf000)
 const missing = $if autofree || freestanding || syscalls { 2 } $else $if windows { 2 } $else { int(C.ENOENT) }
@@ -5335,6 +5363,9 @@ fn main() {
     assert copy == 42 && saved == 42 && dependency == 40 && chunk == 131072
     assert rules[0].check(42) && !rules[0].check(1)
     assert words[0][1] == 'help' && words[1].len == 0 && words[2][0] == 'version'
+    assert glyphs.len == 3 && glyphs[0] == '▀' && glyphs[2] == '▂'
+    bitmap := &bitmaps[1]
+    assert bitmap.rows[0] == 5 && bitmap.rows[2] == 255 && bitmap.width == 8
     assert selections[0].name == 'help' && selections[0].width == 86400
     assert int(magic) == 61440
     assert missing == 2 && C.O_RDONLY == 0
@@ -5682,6 +5713,13 @@ fn main() {
         assert "duplicate libraries: '-lm'" not in linked.stderr, linked
         hosted = run(exe, "argument", check=False)
         assert hosted.returncode == 7 and hosted.stdout == "42\n", hosted
+
+        if sys.platform == "darwin":
+            (root / "helper.m").write_text(
+                "#ifndef __OBJC__\n#error Expected Objective-C\n#endif\nint answer(void) { return ANSWER; }\n")
+            main.write_text(main.read_text().replace("c helper.o", "helper.m"))
+            direct = run(CFABRIC, main, "argument", check=False)
+            assert direct.returncode == 7 and direct.stdout == "42\n", direct
 
         headers = root / "include dir"
         headers.mkdir()
@@ -6814,6 +6852,7 @@ def main():
     test_optimization_flags()
     test_macho_executable()
     test_modules()
+    test_sibling_module()
     test_main_file()
     test_import_resolution()
     test_tender_language_cases()

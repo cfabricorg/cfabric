@@ -5720,7 +5720,8 @@ static int find_method(VParser *p, VValue receiver, VToken name, bool required) 
     if (id < 0 && module == V_BUILTIN_NAMESPACE &&
         (record_type(receiver.type) || (required && array_type(receiver.type))))
         id = register_vlib_function(p, receiver.type, name);
-    if (id < 0 && alias_type(receiver.type) && (record_type(receiver.type) || array_type(receiver.type))) {
+    if (id < 0 && alias_type(receiver.type) &&
+        (record_type(receiver.type) || array_type(receiver.type) || alias_of(receiver.type)->enum_base)) {
         receiver.type = alias_of(receiver.type)->aliased;
         return find_method(p, receiver, name, required);
     }
@@ -13799,6 +13800,25 @@ static void assert_statement(VParser *p, int at) {
     mark(p, ok);
 }
 
+static void initialize_static_record(VType type, uint32_t offset, VStaticValue initial, int at);
+
+static void initialize_static_array(VType element, uint32_t offset, VStaticValue initial, int at) {
+    VType base = underlying(element);
+    bool record = comptime_struct_type(base);
+    if (!record && !c_abi_scalar(base))
+        cf_die(at, "V: unsupported static array element type '%s'", type_name(element));
+    uint32_t stride = element_stride(element);
+    for (uint32_t i = 0; i < initial.count; i++) {
+        VStaticValue item = array_constants.data[initial.first + (initial.repeated ? 0 : i)];
+        if (record) {
+            initialize_static_record(base, offset + i * stride, item, at);
+        } else {
+            if (!item.type && enum_type(element)) item.value.integer = enum_default_value(element);
+            initialize_scalar_storage(base, offset + i * stride, item.value);
+        }
+    }
+}
+
 static void initialize_static_record(VType type, uint32_t offset, VStaticValue initial, int at) {
     const VRecord *record = record_of(type);
     for (uint32_t i = 0; i < record->field_count; i++) {
@@ -13808,7 +13828,9 @@ static void initialize_static_record(VType type, uint32_t offset, VStaticValue i
         uint32_t address = offset + field->offset;
         if (!member.type && field->default_expression)
             cf_die(at, "V: static struct fields require constant defaults");
-        if (comptime_struct_type(base)) {
+        if (field->inline_array) {
+            initialize_static_array(array_of(base).element, address, member, at);
+        } else if (comptime_struct_type(base)) {
             initialize_static_record(base, address, member, at);
         } else if (c_abi_scalar(base) || c_pointer(base)) {
             VScalar value = member.type ? member.value : field->initial;
