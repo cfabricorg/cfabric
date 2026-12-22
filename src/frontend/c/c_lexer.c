@@ -193,13 +193,29 @@ typedef struct {
 
 #ifdef CF_EMBED
 #define PP_STATIC_MACROS 1
+#define PP_STATIC_MACRO_SAVES 8
 #else
 #define PP_STATIC_MACROS 4096
+#define PP_STATIC_MACRO_SAVES 64
 #endif
 static MacroDef s_static_macros[PP_STATIC_MACROS];
 static MacroDef *s_macros = s_static_macros;
 static size_t s_macro_capacity = PP_STATIC_MACROS;
 static uint32_t s_macro_count;
+
+/* Saved definitions for #pragma push_macro / pop_macro.  Bodies and parameter
+ * lists live in the append-only macro buffers, so a snapshot is a plain
+ * MacroDef copy. */
+typedef struct {
+    char     name[63];
+    uint8_t  name_len;
+    bool     defined;
+    MacroDef def;
+} MacroSave;
+static MacroSave s_static_macro_saves[PP_STATIC_MACRO_SAVES];
+static MacroSave *s_macro_saves = s_static_macro_saves;
+static size_t s_macro_save_capacity = PP_STATIC_MACRO_SAVES;
+static uint32_t s_macro_save_count;
 
 /* Open hash index over s_macros.  `find_macro` is called for every identifier
  * in the source, so a linear scan is O(identifiers x macros): with Doom's ~1000
@@ -411,6 +427,87 @@ static void macro_index_unlink(uint32_t idx) {
     int32_t *p = &s_macro_head[b];
     while (*p && *p != (int32_t)idx + 1) p = &s_macros[*p - 1].next;
     if (*p) *p = s_macros[idx].next;
+}
+
+static void macro_table_grow(void) {
+    if (s_macro_count < s_macro_capacity) return;
+    if (!g_cf.allow_buffer_growth)
+        cf_die(0, "too many #define macros (max %d, use --grow-buffers)", PP_STATIC_MACROS);
+    size_t capacity = s_macro_capacity ? 2 * s_macro_capacity : 256;
+    if (capacity > INT32_MAX || capacity > SIZE_MAX / sizeof(*s_macros))
+        cf_die(0, "macro table overflow");
+    MacroDef *macros = realloc(s_macros, capacity * sizeof(*macros));
+    if (!macros) cf_die(0, "cannot grow macro table");
+    s_macros = macros;
+    s_macro_capacity = capacity;
+}
+
+static void macro_table_insert_copy(const MacroDef *def) {
+    macro_table_grow();
+    uint32_t idx = s_macro_count++;
+    s_macros[idx] = *def;
+    macro_index_insert(idx);
+}
+
+static void undef_macro(CfStr name);
+
+static void push_macro(CfStr name) {
+    if (!name.len) return;
+    if (name.len > sizeof(s_macros[0].name))
+        cf_die(0, "macro name too long (%zu bytes, max %zu)", name.len, sizeof(s_macros[0].name));
+    if (s_macro_save_count == s_macro_save_capacity) {
+        if (!g_cf.allow_buffer_growth)
+            cf_die(0, "too many pushed macros (max %d, use --grow-buffers)", PP_STATIC_MACRO_SAVES);
+        size_t capacity = s_macro_save_capacity ? 2 * s_macro_save_capacity : 16;
+        if (capacity > INT32_MAX || capacity > SIZE_MAX / sizeof(*s_macro_saves))
+            cf_die(0, "macro save stack overflow");
+        MacroSave *saves = realloc(s_macro_saves, capacity * sizeof(*saves));
+        if (!saves) cf_die(0, "cannot grow macro save stack");
+        s_macro_saves = saves;
+        s_macro_save_capacity = capacity;
+    }
+    MacroSave *s = &s_macro_saves[s_macro_save_count++];
+    memset(s, 0, sizeof(*s));
+    memcpy(s->name, name.ptr, name.len);
+    s->name_len = (uint8_t)name.len;
+    int idx = find_macro(name);
+    if (idx >= 0) {
+        s->defined = true;
+        s->def = s_macros[idx];
+    }
+}
+
+static void pop_macro(CfStr name) {
+    if (!name.len) return;
+    int found = -1;
+    for (uint32_t i = s_macro_save_count; i > 0; i--) {
+        MacroSave *s = &s_macro_saves[i - 1];
+        if (s->name_len == name.len && memcmp(s->name, name.ptr, name.len) == 0) {
+            found = (int)(i - 1);
+            break;
+        }
+    }
+    if (found < 0) return;
+    MacroSave saved = s_macro_saves[found];
+    /* Keep stack ordering: drop the matched entry and anything pushed after
+     * it, as its contents were nested inside this one. */
+    s_macro_save_count = (uint32_t)found;
+    undef_macro(name);
+    if (saved.defined) macro_table_insert_copy(&saved.def);
+}
+
+static void macro_pragma(const char *p, const char *end, bool push) {
+    while (p < end && (*p == ' ' || *p == '\t')) p++;
+    if (p >= end || *p != '(') return;
+    p++;
+    while (p < end && (*p == ' ' || *p == '\t')) p++;
+    if (p >= end || *p != '"') return;
+    const char *start = ++p;
+    while (p < end && *p != '"') p++;
+    if (p >= end) return;
+    CfStr name = cf_str(start, (size_t)(p - start));
+    if (push) push_macro(name);
+    else      pop_macro(name);
 }
 
 static void undef_macro(CfStr name) {
@@ -722,7 +819,10 @@ static CfStr substitute_macro(const MacroDef *m, CfStr body, const CfStr *args, 
                     placemarker = !arg.len && pending != PASTE_TOKEN;
                 } else expand_to_buf(arg, depth + 1, out, NULL, active, EXPAND_SEPARATE | condition);
                 segment = p;
-                separate = !paste;
+                /* The substituted argument is a complete preprocessing token;
+                 * tokens that follow it in the body must not merge with it
+                 * (e.g. `+` pasted from an empty operand followed by `+`). */
+                separate = true;
             } else if (stringify) {
                 append_macro_chunk(out, cf_str_between(segment, start), separate);
                 segment = p;
@@ -795,6 +895,7 @@ static bool expand_to_buf(CfStr input, int exp_depth, PpBuffer *out, MacroTail *
                 const MacroDef *m = &s_macros[idx];
                 CfStr text = m->body;
                 if (!text.ptr) text.ptr = s_macro_text.data + m->body_off;
+                bool args_from_tail = false;
                 if (m->num_params >= 0) {
                     const char *q = p;
                     const char *args_end = end;
@@ -813,12 +914,18 @@ static bool expand_to_buf(CfStr input, int exp_depth, PpBuffer *out, MacroTail *
                     q = macro_args(q + 1, args_end, m, args, &nargs);
                     if (caller) caller->pos = q;
                     else p = q;
+                    args_from_tail = caller != NULL;
                     text = substitute_macro(m, text, args, nargs, exp_depth, active, condition);
                     release_macro_args();
                 }
                 append_macro_chunk(out, cf_str_between(segment, start), separate);
                 MacroTail next = {p, end, tail};
                 MacroExpansion expansion = {idx, active};
+                /* When the argument list comes from the surrounding token
+                 * stream, its tokens are not hidden by the macros being
+                 * expanded here: the replacement list can bring an outer
+                 * macro name back and that name is then expandable. */
+                if (args_from_tail) expansion.outer = NULL;
                 expand_to_buf(text, exp_depth + 1, out, &next, &expansion, EXPAND_SEPARATE | condition);
                 segment = p = next.pos;
                 separate = true;
@@ -1578,6 +1685,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
     }
 #endif
     int line = 1;
+    int line_bias = 0;
     int cond_stack[32];
     int cond_sp = 0;
     bool active = true;
@@ -1590,7 +1698,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
          * on a delta change is sound because the mapping between anchors is
          * linear: src = pp_line + delta. */
         {
-            int32_t d = (int32_t)line - (int32_t)s_pp_line;
+            int32_t d = (int32_t)(line + line_bias) - (int32_t)s_pp_line;
             uint16_t file = PP_CURRENT_FILE();
             if (s_line_map_n == 0 || s_line_map[s_line_map_n - 1].delta != d ||
                 s_line_map[s_line_map_n - 1].file != file) {
@@ -1632,7 +1740,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
         }
 
         PpBuffer *scratch = &s_logical_lines[depth];
-        s_source_line = line;
+        s_source_line = line + line_bias;
         CfStr text = collect_line(&p, src_end, &line, &in_block_comment, scratch);
         const char *q = text.ptr;
         const char *end = q + text.len;
@@ -1771,7 +1879,22 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                 CfStr message = q < end ? cf_str_between(q, end) : CF_STR_LIT("(no message)");
                 cf_die(line, "#error %.*s", CF_STR_FMT(message));
             } else if (active && cf_str_eq(directive, CF_STR_LIT("line"))) {
-                /* accepted and ignored */
+                /* The line number (and optional file name) is macro-expanded
+                 * before it is interpreted (C99 6.10.4). */
+                s_if_exp.len = 0;
+                expand_to_buf(cf_str_between(q, end), 0, &s_if_exp, NULL, NULL, 0);
+                const char *lp = s_if_exp.data;
+                const char *le = lp + s_if_exp.len;
+                while (lp < le && is_pp_space(*lp)) lp++;
+                if (lp == le || *lp < '0' || *lp > '9')
+                    cf_die(s_source_line, "#line requires a positive integer");
+                long n = 0;
+                while (lp < le && *lp >= '0' && *lp <= '9') {
+                    n = n * 10 + (*lp - '0');
+                    if (n > INT_MAX) cf_die(s_source_line, "#line number is too large");
+                    lp++;
+                }
+                line_bias = (int)n - line;
             } else if (active && cf_str_eq(directive, CF_STR_LIT("pragma"))) {
                 /* Generated frontends use a numeric file id so paths never
                  * have to be escaped into generated C. Keep diagnostic and
@@ -1788,6 +1911,12 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                 }
                 const char *r = q;
                 while (r < end && (*r == ' ' || *r == '\t')) r++;
+                if ((size_t)(end - r) >= 10 && !memcmp(r, "push_macro", 10) &&
+                    (r + 10 == end || r[10] == ' ' || r[10] == '\t' || r[10] == '('))
+                    macro_pragma(r + 10, end, true);
+                else if ((size_t)(end - r) >= 9 && !memcmp(r, "pop_macro", 9) &&
+                         (r + 9 == end || r[9] == ' ' || r[9] == '\t' || r[9] == '('))
+                    macro_pragma(r + 9, end, false);
                 if (cf_target_dos32() && end - r > 2 && !memcmp(r, "cf", 2) && is_pp_space(r[2]))
                     dos_pragma(r + 2, end, line);
                 if ((g_cf.cli_flags & CLI_VERILOG) && (size_t)(end - r) >= 2 && !memcmp(r, "cf", 2) &&
@@ -2367,13 +2496,26 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
             s_macros = NULL;
             s_macro_capacity = 0;
         }
-    } else if (s_macros != s_static_macros) {
-        pp_apply_static_policy();
-        free(s_macros);
-        s_macros = s_static_macros;
-        s_macro_capacity = PP_STATIC_MACROS;
+        if (s_macro_saves == s_static_macro_saves) {
+            s_macro_saves = NULL;
+            s_macro_save_capacity = 0;
+        }
+    } else {
+        if (s_macros != s_static_macros) {
+            pp_apply_static_policy();
+            free(s_macros);
+            s_macros = s_static_macros;
+            s_macro_capacity = PP_STATIC_MACROS;
+        }
+        if (s_macro_saves != s_static_macro_saves) {
+            pp_apply_static_policy();
+            free(s_macro_saves);
+            s_macro_saves = s_static_macro_saves;
+            s_macro_save_capacity = PP_STATIC_MACRO_SAVES;
+        }
     }
     s_macro_count = 0;
+    s_macro_save_count = 0;
     s_macro_text.len = 0;
     s_macro_params.len = 0;
     /* The first unit starts with a zeroed index. Mark it used before parsing. */
