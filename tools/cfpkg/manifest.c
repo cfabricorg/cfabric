@@ -261,13 +261,18 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
         if (!name) return 0;
         manifest->use_cargo = !strcmp(name, "cargo");
         manifest->use_make = !strcmp(name, "make");
+        manifest->use_configure = !strcmp(name, "configure");
+        manifest->use_meson = !strcmp(name, "meson");
+        manifest->use_cmake = !strcmp(name, "cmake");
+        int external = manifest->use_make || manifest->use_configure ||
+                       manifest->use_meson || manifest->use_cmake;
         int valid = !strcmp(name, "cfabric") ||
                     (manifest->use_cargo && !strcmp(manifest->language, "rust")) ||
-                    (manifest->use_make && !strcmp(manifest->language, "c"));
+                    (external && !strcmp(manifest->language, "c"));
         free(name);
         if (!valid) {
             fail(ctx, tool->line, tool->column,
-                 "package.toolchain must be 'cfabric', 'make' for C, or, for Rust, 'cargo'");
+                 "package.toolchain must be 'cfabric', 'make'/'configure'/'meson'/'cmake' for C, or, for Rust, 'cargo'");
             return 0;
         }
     }

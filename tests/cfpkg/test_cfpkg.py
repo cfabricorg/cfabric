@@ -549,6 +549,66 @@ def test_make_toolchain():
         assert res.returncode != 0 and "requires a local Makefile" in res.stderr
 
 
+def test_external_toolchains():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        calls = tmp / "calls"
+        env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+                   CALLS=str(calls))
+
+        def package(name, toolchain, marker):
+            root = tmp / name
+            (root / "src").mkdir(parents=True)
+            (root / "src/main.c").write_text("int main(void) { return 0; }\n")
+            (root / "cfabric.toml").write_text(
+                f'[package]\nname = "app"\nversion = "0.1.0"\n'
+                f'language = "c"\nkind = "bin"\ntoolchain = "{toolchain}"\n'
+                '[[bin]]\nname = "app"\npath = "src/main.c"\n'
+            )
+            (root / marker).write_text("")
+            return root
+
+        def tool(name, body):
+            path = bin_dir / name
+            path.write_text('#!/bin/sh\n' + body)
+            path.chmod(0o755)
+
+        configure = package("configure", "configure", "configure")
+        (configure / "configure").write_text('printf "configure\\n" >> "$CALLS"\n')
+        (configure / "configure").chmod(0o755)
+        tool("make", 'printf "make:%s\\n" "$*" >> "$CALLS"\nprintf "#!/bin/sh\\n" > app\nchmod +x app\n')
+        res = run(["build"], cwd=configure, env=env)
+        assert res.returncode == 0 and "Using configure for app" in res.stderr
+        assert calls.read_text().splitlines() == ["configure", "make:"]
+
+        calls.unlink()
+        meson = package("meson", "meson", "meson.build")
+        tool("meson", 'printf "meson:%s\\n" "$*" >> "$CALLS"\n'
+                     'if [ "$1" = setup ]; then mkdir -p build/cfabric; fi\n'
+                     'if [ "$1" = compile ]; then printf "#!/bin/sh\\n" > build/cfabric/app; chmod +x build/cfabric/app; fi\n')
+        res = run(["build"], cwd=meson, env=env)
+        assert res.returncode == 0 and "Using Meson for app" in res.stderr
+        assert calls.read_text().splitlines() == [
+            "meson:setup build/cfabric --backend=ninja",
+            "meson:compile -C build/cfabric",
+        ]
+
+        calls.unlink()
+        cmake = package("cmake", "cmake", "CMakeLists.txt")
+        tool("cmake", 'printf "cmake:%s\\n" "$*" >> "$CALLS"\n'
+                     'if [ "$1" = "--build" ]; then mkdir -p build/cfabric; printf "#!/bin/sh\\n" > build/cfabric/app; chmod +x build/cfabric/app; fi\n')
+        res = run(["build"], cwd=cmake, env=env)
+        assert res.returncode == 0 and "Using CMake for app" in res.stderr
+        assert calls.read_text().splitlines() == [
+            "cmake:-S . -B build/cfabric",
+            "cmake:--build build/cfabric",
+        ]
+        res = run(["clean"], cwd=cmake, env=env)
+        assert res.returncode == 0 and not (cmake / "build/cfabric").exists()
+
+
 def test_path_dependencies_and_crate_namespaces():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3312,6 +3372,7 @@ def main():
         test_build_failures,
         test_cargo_toolchain,
         test_make_toolchain,
+        test_external_toolchains,
         test_path_dependencies_and_crate_namespaces,
         test_check_features,
         test_test_harness,

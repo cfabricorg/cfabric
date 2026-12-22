@@ -4038,9 +4038,11 @@ static int ensure_target_graph(LoadedPackage *pkg, const BuildSpec *spec,
                                &features->activation, 0);
 }
 
+static int external_toolchain(const CfPkgManifest *manifest);
+
 static int load_build_package(LoadedPackage *pkg) {
     if (load_package(pkg) != 0) return 1;
-    if (pkg->manifest->use_make) return 0;
+    if (external_toolchain(pkg->manifest)) return 0;
     char error[512];
     if (build_lock_graph(pkg, 1) != 0) {
         free_loaded(pkg);
@@ -4717,56 +4719,137 @@ static int cargo_command(const LoadedPackage *pkg, CmdKind kind,
     return status < 0 ? 1 : status;
 }
 
-/* C bootstrap packages delegate compilation to Make. The Makefile owns the
- * translation-unit list, frontend defines and host platform flags. */
-static int make_command(const LoadedPackage *pkg, CmdKind kind,
-                        const BuildOptions *opts, int argc, char **argv) {
-    if (!cfpkg_is_regular_file("Makefile")) {
-        errorf("package.toolchain = 'make' requires a local Makefile");
-        return 1;
+static int external_toolchain(const CfPkgManifest *manifest) {
+    return manifest->use_make || manifest->use_configure ||
+           manifest->use_meson || manifest->use_cmake;
+}
+
+static const char *external_toolchain_name(const CfPkgManifest *manifest) {
+    if (manifest->use_configure) return "configure";
+    if (manifest->use_meson) return "meson";
+    if (manifest->use_cmake) return "cmake";
+    return "make";
+}
+
+static char *external_artifact(const LoadedPackage *pkg) {
+    const CfPkgManifest *manifest = pkg->manifest;
+    const char *name = manifest->bins[0].name;
+    if (manifest->use_meson) {
+        char *dir = join_path(pkg->root, "build/cfabric");
+        char *path = dir ? join_path(dir, name) : NULL;
+        free(dir);
+        return path;
     }
+    if (manifest->use_cmake) {
+        char *dir = join_path(pkg->root, "build/cfabric");
+        char *path = dir ? join_path(dir, name) : NULL;
+        free(dir);
+        return path;
+    }
+    return join_path(pkg->root, name);
+}
+
+/* C projects whose build system owns the source list, flags and platform
+ * definitions. configure runs in-tree or in build/ depending on the toolchain;
+ * Meson and CMake always use build/cfabric so cfpkg clean can remove it. */
+static int external_command(const LoadedPackage *pkg, CmdKind kind,
+                            const BuildOptions *opts, int argc, char **argv) {
+    const CfPkgManifest *manifest = pkg->manifest;
     if (strcmp(opts->target, "host")) {
-        errorf("the Make toolchain only supports --target host");
+        errorf("the %s toolchain only supports --target host",
+               external_toolchain_name(manifest));
         return 2;
     }
     if (opts->lib_requested || opts->bin || opts->all_features ||
         opts->no_default_features || opts->feature_arg_count || opts->profile ||
         opts->release || kind == CMD_CHECK || kind == CMD_TEST) {
-        errorf("the Make toolchain only supports build and run on the host target");
+        errorf("the %s toolchain only supports build and run on the host target",
+               external_toolchain_name(manifest));
         return 2;
     }
-    const char *make_target = "all";
+    if (manifest->use_make && !cfpkg_is_regular_file("Makefile")) {
+        errorf("package.toolchain = 'make' requires a local Makefile");
+        return 1;
+    }
+    if (manifest->use_configure && !cfpkg_is_regular_file("configure")) {
+        errorf("package.toolchain = 'configure' requires a local configure script");
+        return 1;
+    }
+    if (manifest->use_meson && !cfpkg_is_regular_file("meson.build")) {
+        errorf("package.toolchain = 'meson' requires a local meson.build");
+        return 1;
+    }
+    if (manifest->use_cmake && !cfpkg_is_regular_file("CMakeLists.txt")) {
+        errorf("package.toolchain = 'cmake' requires a local CMakeLists.txt");
+        return 1;
+    }
+    const char *tool = external_toolchain_name(manifest);
     if (kind == CMD_RUN) {
-        if (pkg->manifest->bin_count != 1) {
-            errorf("the Make toolchain requires exactly one binary target to run");
+        if (manifest->bin_count != 1) {
+            errorf("the %s toolchain requires exactly one binary target to run", tool);
             return 1;
         }
-        int status = make_command(pkg, CMD_BUILD, opts, argc, argv);
+        int status = external_command(pkg, CMD_BUILD, opts, argc, argv);
         if (status != 0) return status;
+        char *artifact = external_artifact(pkg);
+        if (!artifact || access(artifact, X_OK) != 0) {
+            errorf("the %s toolchain did not produce an executable '%s'",
+                   tool, artifact ? artifact : manifest->bins[0].name);
+            free(artifact);
+            return 1;
+        }
         char **run_args = calloc((size_t)(argc - opts->arg_start) + 2,
                                  sizeof(*run_args));
         if (!run_args) {
+            free(artifact);
             errorf("out of memory");
             return 1;
         }
-        char *named_artifact =
-            join_path(pkg->root, pkg->manifest->bins[0].name);
-        if (!named_artifact) {
-            free(run_args);
-            errorf("out of memory");
-            return 1;
-        }
-        run_args[0] = named_artifact;
+        run_args[0] = artifact;
         for (int i = opts->arg_start; i < argc; i++)
             run_args[i - opts->arg_start + 1] = argv[i];
         status = cfpkg_run_process(run_args);
-        free(named_artifact);
+        free(artifact);
         free(run_args);
         return status < 0 ? 1 : status;
     }
-    char *args[] = {(char *)"make", (char *)make_target, NULL};
-    fprintf(stderr, "   Using Make for %s\n", pkg->manifest->name);
-    int status = cfpkg_run_process(args);
+    fprintf(stderr, "   Using %s for %s\n",
+            manifest->use_configure ? "configure" :
+            manifest->use_meson ? "Meson" :
+            manifest->use_cmake ? "CMake" : "Make",
+            manifest->name);
+    int status = 0;
+    if (manifest->use_meson) {
+        if (!cfpkg_is_regular_file("build/cfabric/build.ninja")) {
+            char *setup[] = {(char *)"meson", (char *)"setup", (char *)"build/cfabric",
+                             (char *)"--backend=ninja", NULL};
+            status = cfpkg_run_process(setup);
+        }
+        if (status == 0) {
+            char *compile[] = {(char *)"meson", (char *)"compile",
+                               (char *)"-C", (char *)"build/cfabric", NULL};
+            status = cfpkg_run_process(compile);
+        }
+    } else if (manifest->use_cmake) {
+        char *configure[] = {(char *)"cmake", (char *)"-S", (char *)".",
+                             (char *)"-B", (char *)"build/cfabric", NULL};
+        status = cfpkg_run_process(configure);
+        if (status == 0) {
+            char *compile[] = {(char *)"cmake", (char *)"--build",
+                               (char *)"build/cfabric", NULL};
+            status = cfpkg_run_process(compile);
+        }
+    } else {
+        if (manifest->use_configure) {
+            char *configure[] = {(char *)"sh", (char *)"./configure", NULL};
+            status = cfpkg_run_process(configure);
+        }
+        if (status == 0) {
+            char *compile[] = {(char *)"make",
+                               manifest->use_make ? (char *)"all" : NULL, NULL};
+            status = cfpkg_run_process(compile);
+        }
+    }
     return status < 0 ? 1 : status;
 }
 
@@ -4774,18 +4857,20 @@ static int dispatch_single(CmdKind kind, int argc, char **argv,
                            const BuildOptions *opts, const char *argv0) {
     LoadedPackage pkg;
     if (load_build_package(&pkg) != 0) return 1;
-    if (pkg.manifest->use_make) {
+    if (external_toolchain(pkg.manifest)) {
         if (opts->cfabric) {
-            errorf("the Make toolchain does not support --cfabric");
+            errorf("the %s toolchain does not support --cfabric",
+                   external_toolchain_name(pkg.manifest));
             free_loaded(&pkg);
             return 2;
         }
         if (opts->package || opts->workspace) {
-            errorf("the Make toolchain does not support --package or --workspace");
+            errorf("the %s toolchain does not support --package or --workspace",
+                   external_toolchain_name(pkg.manifest));
             free_loaded(&pkg);
             return 2;
         }
-        int status = make_command(&pkg, kind, opts, argc, argv);
+        int status = external_command(&pkg, kind, opts, argc, argv);
         free_loaded(&pkg);
         return status;
     }
@@ -5202,9 +5287,9 @@ int cfpkg_cmd_clean(int argc, char **argv) {
         if (load_manifest_at(abs, &manifest, error, sizeof(error)) == 0) {
             if (manifest->has_workspace && !manifest->has_package)
                 ws_root = dup_text(abs, strlen(abs));
-            else if (!manifest->use_make)
+            else if (!external_toolchain(manifest))
                 ws_root = discover_workspace_root(abs, manifest);
-            if (manifest->use_make) {
+            if (external_toolchain(manifest)) {
                 char cwd[4096];
                 if (!getcwd(cwd, sizeof(cwd))) {
                     errorf("cannot determine current directory: %s", strerror(errno));
@@ -5223,8 +5308,27 @@ int cfpkg_cmd_clean(int argc, char **argv) {
                     free(root);
                     return 1;
                 }
-                char *make_args[] = {(char *)"make", (char *)"clean", NULL};
-                int status = cfpkg_run_process(make_args);
+                int status = 0;
+                if (manifest->use_meson) {
+                    char *clean_args[] = {(char *)"meson", (char *)"compile",
+                                          (char *)"-C", (char *)"build/cfabric",
+                                          (char *)"--clean", NULL};
+                    status = cfpkg_run_process(clean_args);
+                } else if (manifest->use_cmake) {
+                    char *clean_args[] = {(char *)"cmake", (char *)"--build",
+                                          (char *)"build/cfabric",
+                                          (char *)"--target", (char *)"clean", NULL};
+                    status = cfpkg_run_process(clean_args);
+                } else {
+                    char *clean_args[] = {(char *)"make", (char *)"clean", NULL};
+                    status = cfpkg_run_process(clean_args);
+                }
+                if (manifest->use_meson || manifest->use_cmake) {
+                    char *build_dir = join_path(abs, "build/cfabric");
+                    if (build_dir)
+                        (void)cfpkg_remove_tree(build_dir, error, sizeof(error));
+                    free(build_dir);
+                }
                 if (restore_cwd(cwd, error, sizeof(error)) != 0) status = -1;
                 cfpkg_manifest_free(manifest);
                 free(ws_root);
@@ -7617,9 +7721,13 @@ int cfpkg_cmd_install(int argc, char **argv, const char *argv0) {
     char *cfabric_path = NULL;
     int status = load_build_package(&pkg);
     if (!status &&
-        (pkg.manifest->use_make ||
-         (pkg.manifest->use_cargo && !opts.cfabric))) {
-        errorf("cfpkg install does not support the Cargo or Make toolchain");
+        external_toolchain(pkg.manifest)) {
+        errorf("cfpkg install does not support external toolchains");
+        free_loaded(&pkg);
+        status = 1;
+    }
+    if (!status && pkg.manifest->use_cargo && !opts.cfabric) {
+        errorf("cfpkg install does not support the Cargo toolchain");
         free_loaded(&pkg);
         status = 1;
     }

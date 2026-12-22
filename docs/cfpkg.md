@@ -170,17 +170,24 @@ doctests. Use `--lib` to restrict the run to library unit tests.
 This setting applies to the selected root, not to dependencies compiled as
 part of a CFabric graph. It does not support `cfpkg install` or cross targets.
 
-### C packages using Make
+### C packages using external build tools
 
-For a C package, set `language = "c"` and `toolchain = "make"` under
-`[package]` to delegate compilation to the local `Makefile`. The Makefile owns
-the source list, include paths, frontend defines, and host platform flags.
-`cfpkg build` runs `make all`, `cfpkg run` builds and runs `./cfabric`, and
-`cfpkg clean` runs `make clean`. Other CFabric-specific build options and
-`cfpkg install` are not supported by this toolchain.
+For a C package, set `language = "c"` and one of these `toolchain` values
+under `[package]`: `make`, `configure`, `meson`, or `cmake`. The selected build
+system owns the source list, include paths, flags, and platform definitions.
 
-The repository root uses this form in `cfabric.toml`, so the full compiler can
-be built with:
+- `make` requires a local `Makefile` and runs `make all`.
+- `configure` runs `./configure` followed by `make`.
+- `meson` configures `build/cfabric` and compiles with Meson/Ninja.
+- `cmake` configures `build/cfabric` and builds it with CMake.
+
+`cfpkg build` invokes the selected build, `cfpkg run` builds and executes the
+binary named by the manifest, and `cfpkg clean` cleans the toolchain output.
+CFabric-specific build options such as `--release`, `--check`, tests, and
+`cfpkg install` are not supported by these external toolchains.
+
+The repository root uses `toolchain = "make"`, so the full compiler can be
+built with:
 
 ```sh
 make cfpkg
