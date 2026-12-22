@@ -213,7 +213,7 @@ static CfTsAny *cf_ts_global_call(CfTsAny *name, CfTsAny *self, CfTsAny *args) {
 CfTsAny *__cf_ts_intrinsic(CfTsString *name) {
     if (!cf_ts_intrinsics) cf_ts_intrinsics = __cf_ts_any_object();
     CfTsProperty *field = cf_ts_own_field(cf_ts_intrinsics, name);
-    if (field) return __cf_ts_any_retain(field->value);
+    if (field) return cf_ts_slot_own(field);
     CfTsAny *key = __cf_ts_any_from_string(name);
     CfTsAny *fn = __cf_ts_closure(cf_ts_global_call, key);
     cf_ts_hidden_field(fn, "name", key);

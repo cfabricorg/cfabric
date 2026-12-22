@@ -71,7 +71,7 @@ static CfTsAny *cf_ts_regex_error(const char *message) {
 }
 
 static unsigned cf_ts_regex_flags(CfTsAny *re) {
-    return re->tag == CF_TS_OBJECT ? ((TsAggregate *)re)->regexp : 0;
+    return re->tag == CF_TS_OBJECT ? ((TsAggregate *)re)->collection.regexp : 0;
 }
 
 CfTsAny *__cf_ts_regexp(CfTsString *source, CfTsString *flags) {
@@ -87,7 +87,7 @@ CfTsAny *__cf_ts_regexp(CfTsString *source, CfTsString *flags) {
     if (!re) return cf_ts_regex_error("invalid regular expression");
     ts_re_close(re);
     CfTsAny *out = __cf_ts_any_object();
-    ((TsAggregate *)out)->regexp = bits;
+    ((TsAggregate *)out)->collection.regexp = bits;
     cf_ts_hidden_field(out, "source", source->length ? __cf_ts_any_from_string(source) :
                        cf_ts_box_owned_string(cf_ts_node_text("(?:)")));
     cf_ts_hidden_field(out, "flags", __cf_ts_any_from_string(flags));

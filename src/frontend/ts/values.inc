@@ -355,14 +355,13 @@ static uint16_t array_index(TsParser *p, TsValue index, uint32_t slow) {
 }
 
 /* The entry of a property found where this read found it last time; anything
- * else branches to `slow`. The word with the tag also tells of accessors. */
+ * else branches to `slow`. One comparison covers the tag, accessors and length. */
 static uint16_t field_address(TsParser *p, TsValue object, TsValue site, uint32_t slow) {
-    uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
-    branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_OBJECT), slow);
-    uint16_t length = header_field(p, object.wire, MEM_I64, offsetof(CfTsCollection, length));
-    uint16_t i = emit(p, OP_MEM_LD, 0, MEM_I64, site.wire, WIRE_NONE, 8);
-    branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, length, 0), slow);
-    uint16_t entry = entry_address(p, header_field(p, object.wire, MEM_I64, offsetof(CfTsCollection, entries)), i);
+    uint16_t head = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
+    uint16_t limit = emit(p, OP_MEM_LD, 0, MEM_I64, site.wire, WIRE_NONE, 16);
+    branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, head, limit, 0), slow);
+    uint16_t entries = header_field(p, object.wire, MEM_I64, offsetof(CfTsCollection, entries));
+    uint16_t entry = op(p, OP_ADD, 0, entries, emit(p, OP_MEM_LD, 0, MEM_I64, site.wire, WIRE_NONE, 8));
     uint16_t key = emit(p, OP_MEM_LD, 0, MEM_I64, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, key));
     uint16_t known = emit(p, OP_MEM_LD, 0, MEM_I64, site.wire, WIRE_NONE, 0);
     branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, key, known, 0), slow);
@@ -403,17 +402,25 @@ static bool forget_argument(TsParser *p, uint16_t wire, uint8_t kind) {
  * properties it was reached through. The caller must finish with the value
  * before anything can change them, and then call release_element(). A number
  * in a packed array goes to the slot `number`, if given, and the value is zero. */
-static void deliver(TsParser *p, uint16_t entry, uint16_t out, uint16_t owner, uint16_t number, uint32_t clean, bool own) {
-    uint16_t item = emit(p, OP_MEM_LD, 0, MEM_I64, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, value));
+/* Whether an entry holds a number itself rather than a box. */
+static uint16_t entry_numeric(TsParser *p, uint16_t entry) {
+    return emit(p, OP_MEM_LD, 0, MEM_U16, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, numeric));
+}
+
+/* Hand out the value of an entry. A number goes to `clean`, or to `slow` to
+ * get a box when the caller did not ask for numbers. */
+static void deliver(TsParser *p, uint16_t entry, uint16_t out, uint16_t owner, uint16_t number,
+                    uint32_t clean, uint32_t slow, bool own) {
+    uint16_t numeric = entry_numeric(p, entry);
     if (clean != NO_LABEL) {
         uint32_t other = label(p);
-        uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, item, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
-        branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_NUMBER), other);
-        write_slot(p, ts_value(TY_F64, emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_F64, item, WIRE_NONE,
-                                            (int32_t)offsetof(CfTsAny, as))), number);
+        branch(p, OP_BRZ, numeric, other);
+        write_slot(p, ts_value(TY_F64, emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_F64, entry, WIRE_NONE,
+                                            (int32_t)offsetof(CfTsProperty, slot))), number);
         branch(p, OP_JMP, WIRE_NONE, clean);
         rare(p, other);
-    }
+    } else branch(p, OP_BRNZ, numeric, slow);
+    uint16_t item = emit(p, OP_MEM_LD, 0, MEM_I64, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, slot));
     write_slot(p, ts_value(TS_TYPE_ANY, item), out);
     if (own) retain_inline(p, item);
     else write_slot(p, ts_value(TS_TYPE_ANY, constant(p, FLAG_NONNEG, 0)), owner);
@@ -472,7 +479,7 @@ static TsElement take_element_as(TsParser *p, TsValue *value, uint16_t number, u
             uint32_t unknown = label(p);
             branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, read_slot(p, TY_I64, view->view_length), 0), unknown);
             entry = entry_address(p, read_slot(p, TY_I64, view->view_entries), i);
-            deliver(p, entry, out, owner, number, clean, own);
+            deliver(p, entry, out, owner, number, clean, slow, own);
             branch(p, OP_JMP, WIRE_NONE, done);
             rare(p, unknown);
             p->seldom++;
@@ -497,7 +504,7 @@ static TsElement take_element_as(TsParser *p, TsValue *value, uint16_t number, u
         } else branch(p, OP_BRNZ, dense, slow);
         entry = entry_address(p, header_field(p, args[0].wire, MEM_I64, offsetof(CfTsCollection, entries)), i);
     }
-    deliver(p, entry, out, owner, number, clean, own);
+    deliver(p, entry, out, owner, number, clean, slow, own);
     branch(p, OP_JMP, WIRE_NONE, done);
     rare(p, slow);
     p->seldom++;

@@ -122,7 +122,7 @@ CfTsAny *__cf_ts_sort(CfTsAny *array, CfTsAny *fn, bool copy) {
             size_t end = mid + width < n ? mid + width : n;
             size_t l = start, r = mid;
             for (size_t i = start; i < end; i++) {
-                int cmp = l == mid ? 1 : r == end ? -1 : cf_ts_sort_compare(fn, items[l].value, items[r].value);
+                int cmp = l == mid ? 1 : r == end ? -1 : cf_ts_sort_compare(fn, cf_ts_slot_box(&items[l]), cf_ts_slot_box(&items[r]));
                 if (cmp == 2) {
                     free(temp);
                     __cf_ts_any_release(out);
@@ -139,9 +139,10 @@ CfTsAny *__cf_ts_sort(CfTsAny *array, CfTsAny *fn, bool copy) {
     cf_ts_check_writable(array);
     if (array->as.collection->dense_kind) cf_ts_collection_materialize(array->as.collection);
     for (size_t i = 0; i < n; i++) {
-        CfTsAny *old = cf_ts_at(array, i);
-        array->as.collection->entries[i].value = __cf_ts_any_retain(items[i].value);
-        __cf_ts_any_release(old);
+        CfTsProperty *entry = &array->as.collection->entries[i], old = *entry;
+        *entry = items[i];
+        if (!entry->numeric) __cf_ts_any_retain(entry->slot.box);
+        cf_ts_slot_drop(&old);
     }
     __cf_ts_any_release(out);
     return __cf_ts_any_retain(array);
@@ -168,7 +169,7 @@ CfTsAny *__cf_ts_flat(CfTsAny *array, double depth) {
             level--;
             continue;
         }
-        CfTsAny *value = top->items->entries[top->next++].value;
+        CfTsAny *value = cf_ts_slot_box(&top->items->entries[top->next++]);
         if (value->tag == CF_TS_ARRAY && level + 1 <= depth) {
             if (++level == capacity) stack = cf_ts_grow_buffer(stack, &capacity, sizeof(Frame));
             stack[level].items = value->as.collection;
@@ -242,7 +243,7 @@ CfTsAny *__cf_ts_array_take(CfTsAny *array, bool front) {
     if (!a->length) return __cf_ts_any_empty(false);
     size_t index = front ? 0 : a->length - 1;
     /* Transfer the removed slot's reference to the caller. */
-    CfTsAny *value = a->entries[index].value;
+    CfTsAny *value = cf_ts_slot_box(&a->entries[index]);
     a->length--;
     for (size_t i = index; i < a->length; i++) a->entries[i] = a->entries[i+1];
     return value;
@@ -257,7 +258,7 @@ static void cf_ts_replace_items(CfTsCollection *a, size_t start, size_t remove,
     size_t add = items->length - skip;
     size_t length = a->length - remove + add;
     while (length > a->capacity)
-        a->entries = cf_ts_grow_buffer(a->entries, &a->capacity, sizeof(CfTsProperty));
+        cf_ts_grow_entries(a);
     if (add > remove) {
         for (size_t i = a->length; i > start + remove; i--)
             a->entries[i-1+add-remove] = a->entries[i-1];
@@ -267,7 +268,7 @@ static void cf_ts_replace_items(CfTsCollection *a, size_t start, size_t remove,
     }
     for (size_t i = 0; i < add; i++) {
         a->entries[start+i] = items->entries[skip+i];
-        __cf_ts_any_retain(a->entries[start+i].value);
+        if (!a->entries[start+i].numeric) __cf_ts_any_retain(a->entries[start+i].slot.box);
     }
     a->length = length;
 }
@@ -295,7 +296,7 @@ CfTsAny *__cf_ts_splice(CfTsAny *array, CfTsAny *args) {
         else if (count < remove) remove = (size_t)count;
     }
     for (size_t i = 0; i < remove; i++) {
-        CfTsAny *item = a->entries[start+i].value;
+        CfTsAny *item = cf_ts_slot_box(&a->entries[start+i]);
         __cf_ts_array_push(out, item);
         __cf_ts_any_release(item);
     }

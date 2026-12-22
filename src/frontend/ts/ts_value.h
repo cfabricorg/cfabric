@@ -15,22 +15,37 @@ enum {
 
 typedef struct {
     CfTsString *key;
-    CfTsAny *value;
+    union {
+        CfTsAny *box;
+        double number;
+    } slot; /* a number itself when `numeric` is set, otherwise a box; see cf_ts_slot_box */
     uint32_t index; /* UINT32_MAX for a property that is not an array index. */
-    uint32_t flags; /* zero for ordinary enumerable, writable properties */
+    uint16_t flags; /* zero for ordinary enumerable, writable properties */
+    uint16_t numeric;
 } CfTsProperty;
 
 enum {
     CF_TS_DENSE_NONE = 0, CF_TS_DENSE_NUMBER = 1, CF_TS_DENSE_BOOL = 2
 };
 
+enum { CF_TS_INLINE_ENTRIES = 4 };
+
 typedef struct {
+    union {
+        CfTsProperty *entries; /* `first` while they fit, then an allocation */
+        void *dense_data; /* when dense_kind is set: double[] or unsigned char[] */
+    };
+    CfTsProperty first[CF_TS_INLINE_ENTRIES]; /* next to the tag in the box: a read touches one place */
     size_t length, capacity;
-    CfTsProperty *entries;
     size_t *lookup; /* One-based offsets into entries, in a table twice its capacity. */
     bool stale;     /* Reused allocation whose lookup table still holds old entries. */
-    unsigned char dense_kind; /* CF_TS_DENSE_*; when nonzero, entries is unused and dense_data holds elements. */
-    void *dense_data;         /* double[] for CF_TS_DENSE_NUMBER, unsigned char[] for CF_TS_DENSE_BOOL. */
+    unsigned char dense_kind; /* CF_TS_DENSE_* */
+    unsigned char file_type;
+    unsigned char regexp;
+    bool file_url;
+    bool error;
+    bool frozen;
+    bool accessors; /* has or had any */
 } CfTsCollection;
 
 struct CfTsAny {
@@ -39,7 +54,10 @@ struct CfTsAny {
         CfTsAny *pending_release;
     } lifetime;
     enum CfTsTag tag;
-    uint32_t accessors; /* an object that has or had any; compiled code tests it with the tag */
+    /* How many entries of an object may be read without further checks; zero for
+     * everything else and once an object has an accessor. Compiled code compares
+     * it together with the tag, so it must never exceed the length. */
+    uint32_t plain;
     union {
         bool boolean;
         double number;
@@ -61,7 +79,9 @@ typedef struct TsTable TsTable;
 typedef CfTsAny *(*TsCallback)(CfTsAny *, CfTsAny *, CfTsAny *);
 
 /* A boxed collection and its header share one allocation, exactly as the linked
- * runtime does, so one free() releases both. */
+ * runtime does, so one free() releases both. The size is an odd number of
+ * 64-byte lines: the first holds all a read of the first property needs, and
+ * objects allocated in a row spread over all the sets of the cache. */
 typedef struct {
     CfTsAny value;
     CfTsCollection collection;
@@ -69,11 +89,6 @@ typedef struct {
     CfTsAny *prototype; /* inherited data properties, excluded from own keys */
     TsCallback callback;
     TsTable *table;
-    unsigned char file_type;
-    unsigned char regexp;
-    bool file_url;
-    bool error;
-    bool frozen;
 } TsAggregate;
 
 typedef struct {

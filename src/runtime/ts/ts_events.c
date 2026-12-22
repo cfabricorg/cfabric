@@ -2,7 +2,7 @@
  * snapshots the records so nested emits can safely edit the live list. */
 static CfTsAny *cf_ts_at(CfTsAny *list, size_t i) {
     if (list->as.collection->dense_kind) cf_ts_collection_materialize(list->as.collection);
-    return list->as.collection->entries[i].value;
+    return cf_ts_slot_box(&list->as.collection->entries[i]);
 }
 
 void __cf_ts_events_init(CfTsAny *self) {
@@ -19,10 +19,10 @@ static CfTsAny *cf_ts_events(CfTsAny *self) {
 
 static void cf_ts_event_remove(CfTsAny *list, size_t index) {
     CfTsCollection *items = list->as.collection;
-    CfTsAny *old = items->entries[index].value;
+    CfTsProperty old = items->entries[index];
     items->length--;
     for (size_t i = index; i < items->length; i++) items->entries[i] = items->entries[i+1];
-    __cf_ts_any_release(old);
+    cf_ts_slot_drop(&old);
 }
 
 CfTsAny *__cf_ts_listen(CfTsAny *self, CfTsAny *name, CfTsAny *fn, long long mode) {
@@ -101,7 +101,7 @@ bool __cf_ts_emit(CfTsAny *self, CfTsAny *name, CfTsAny *args) {
         CfTsAny *record = cf_ts_at(snapshot, i);
         if (record->as.collection->length == 3) {
             if (cf_ts_at(record, 2)->as.boolean) continue;
-            record->as.collection->entries[2].value = __cf_ts_any_from_bool(true);
+            cf_ts_slot_set(&record->as.collection->entries[2], __cf_ts_any_from_bool(true));
             CfTsAny *live = cf_ts_events(self);
             for (size_t j = 0; j < live->as.collection->length; j++) {
                 if (cf_ts_at(live, j) == record) { cf_ts_event_remove(live, j); break; }

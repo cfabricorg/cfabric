@@ -4160,6 +4160,64 @@ D
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
 
 
+def test_number_slots():
+    # Numbers stored in objects and arrays themselves, next to other values.
+    source = r'''
+        // Sums that end in their own variable, with values that are or are not numbers.
+        class V { constructor(public x: number) {} valueOf() { return this.x * 10; } }
+        function acc(list: any): any { let t = 1; for (let i = 0; i < list.length; i++) { t += list[i].x; t = t - list[i].x; t = list[i].x * t; } return t; }
+        console.log(acc([{ x: 1.5 }, { x: 2 }, { x: -3 }]));
+        function nested(o: any): any { let t = 2; const u = (t += o.x) + t; let w = 0; w = t = t * o.x; t = o.x - t; return [t, u, w].join(); }
+        console.log(nested({ x: 3 }), nested({ x: 0.5 }));
+        function twist(o: any): any { let t = 5; t = t + (t = o.x) - o.x; return t; }
+        console.log(twist({ x: 7 }));
+        const mixed: any = [1.5, "s", 2.5, null, true, { a: -0 }, 0 / 0, 1 / 0];
+        console.log(JSON.stringify(mixed), Object.is(mixed[5].a, -0), mixed.indexOf(2.5), mixed.includes(0 / 0));
+        function drop(o: any, k: any): void { delete o[k]; }
+        let i = 1; const lit: any = { a: i, b: i++, c: i, d: "z", e: i * 0.25 }; console.log(JSON.stringify(lit));
+        lit.a = "now text"; lit.d = 9.75; lit.a = 3; drop(lit, "b"); lit.f = 1; console.log(JSON.stringify(lit), lit.d + 1, lit.b, Object.keys(lit).join());
+        const sorted = [3, "b", 1.5, "a"].sort(); console.log(JSON.stringify(sorted), JSON.stringify([5, null, 2].reverse()), JSON.stringify([1, "x", 2].splice(0, 2)));
+        function get(o: any): any { return o.n; }
+        const shapes: any[] = [{ n: 1 }, { m: 0, n: 2 }, { n: "t" }, { get n() { return 4; } }, {}, [1], "str", Object.freeze({ n: 5 })];
+        for (let r = 0; r < 2; r++) for (const s of shapes) console.log(get(s));
+        const gone: any = { n: 1, z: 2 }; console.log(get(gone)); drop(gone, "n"); console.log(get(gone)); drop(gone, "z"); console.log(get(gone)); gone.n = 8; console.log(get(gone));
+        Object.defineProperty(gone, "n", { get() { return 6; }, configurable: true, enumerable: true }); console.log(get(gone)); gone.q = 1; console.log(get(gone), gone.q);
+    '''
+    want = """\
+-9
+-12,10,15 -0.75,5,1.25
+5
+[1.5,"s",2.5,null,true,{"a":0},null,null] true 2 true
+{"a":1,"b":1,"c":2,"d":"z","e":0.5}
+{"a":3,"c":2,"d":9.75,"e":0.5,"f":1} 10.75 undefined a,c,d,e,f
+[1.5,3,"a","b"] [2,null,5] [1,"x"]
+1
+2
+t
+4
+undefined
+undefined
+undefined
+5
+1
+2
+t
+4
+undefined
+undefined
+undefined
+5
+1
+undefined
+undefined
+8
+6
+6 1
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+
+
 def test_node_url():
     source = """
         import {pathToFileURL, fileURLToPath} from 'node:url';
@@ -4624,6 +4682,7 @@ if __name__ == "__main__":
         test_integer_loops()
         test_array_views()
         test_text_literals()
+        test_number_slots()
         test_node_url()
         test_node_crypto()
         test_node_os()

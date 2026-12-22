@@ -266,7 +266,9 @@ static bool property_site(TsParser *p, TsValue key, TsValue *site) {
         g_cf.global_count > MAX_GLOBALS / 2) return false;
     const CfTsString *name = literal_string((uint32_t)g_cf.nodes[key.wire].imm);
     if (name->length == 4 && name->text[0] == 's' && name->text[1] == 'i') return false;
-    uint32_t id = allocate_data(p->lex.token.line, TY_VOID, 16);
+    uint32_t id = allocate_data(p->lex.token.line, TY_VOID, 24);
+    /* No object has this many properties. */
+    initial_word(id, 16, -1);
     *site = ts_value(TY_I64, emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, g_cf.globals[id].data_off));
     return true;
 }
@@ -340,17 +342,21 @@ static void flush_object_literal(TsParser *p, TsValue *object, bool *created,
     for (unsigned i = 0; i < count; i++) {
         int32_t at = (int32_t)(i * sizeof(CfTsProperty));
         store_literal_word(p, entries, at + (int32_t)offsetof(CfTsProperty, key), MEM_I64, keys[i].wire);
-        store_literal_word(p, entries, at + (int32_t)offsetof(CfTsProperty, value), MEM_I64, values[i].wire);
+        bool numeric = values[i].type == TY_F64;
+        store_literal_word(p, entries, at + (int32_t)offsetof(CfTsProperty, slot),
+                           numeric ? MEM_F64 : MEM_I64, values[i].wire);
         uint32_t index = 0xffffffffu;
         if (keys[i].wire < g_cf.node_count && g_cf.nodes[keys[i].wire].op == OP_STR_ADDR)
             index = literal_property_index(literal_string((uint32_t)g_cf.nodes[keys[i].wire].imm));
         uint16_t index_wire = constant(p, FLAG_NONNEG, (int64_t)index);
         store_literal_word(p, entries, at + (int32_t)offsetof(CfTsProperty, index), MEM_U32, index_wire);
-        uint16_t flags_wire = constant(p, FLAG_NONNEG, 0);
-        store_literal_word(p, entries, at + (int32_t)offsetof(CfTsProperty, flags), MEM_U32, flags_wire);
+        store_literal_word(p, entries, at + (int32_t)offsetof(CfTsProperty, flags), MEM_U16, constant(p, FLAG_NONNEG, 0));
+        store_literal_word(p, entries, at + (int32_t)offsetof(CfTsProperty, numeric), MEM_U16,
+                           constant(p, FLAG_NONNEG, numeric));
     }
     uint16_t length_wire = constant(p, FLAG_NONNEG, (int64_t)count);
     store_literal_word(p, collection, (int32_t)offsetof(CfTsCollection, length), MEM_I64, length_wire);
+    store_literal_word(p, object->wire, (int32_t)offsetof(CfTsAny, plain), MEM_U32, length_wire);
 }
 
 static TsValue object_literal(TsParser *p) {
@@ -425,7 +431,8 @@ static TsValue object_literal(TsParser *p) {
                 if (!duplicate && pending_count < 16) {
                     literal_keys[literal_key_count++] = offset;
                     pending_keys[pending_count] = key;
-                    pending_values[pending_count] = coerce(p, property.line, TS_TYPE_ANY, value);
+                    pending_values[pending_count] = coerce(p, property.line,
+                        value.type == TY_F64 || value.type == TS_TYPE_INT ? TY_F64 : TS_TYPE_ANY, value);
                     pending_count++;
                     if (pending_count == 16) {
                         flush_object_literal(p, &object, &created, pending_keys, pending_values, pending_count);

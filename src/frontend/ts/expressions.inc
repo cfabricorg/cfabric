@@ -714,6 +714,15 @@ static bool positive_integer_constant(TsValue value, int64_t *out) {
     return *out > 0;
 }
 
+/* A variable read once more, if nothing wrote it since: a path that seldom
+ * runs then does not keep its old value alive on the others. */
+static uint16_t read_again(TsParser *p, uint16_t wire) {
+    if (wire < p->core->start_node || g_cf.nodes[wire].op != OP_FFLOP_RD) return wire;
+    for (uint32_t k = wire + 1u; k < g_cf.node_count; k++)
+        if (g_cf.nodes[k].op == OP_FFLOP_WR && g_cf.nodes[k].imm == g_cf.nodes[wire].imm) return wire;
+    return emit(p, OP_FFLOP_RD, g_cf.nodes[wire].flags, 0, WIRE_NONE, WIRE_NONE, g_cf.nodes[wire].imm);
+}
+
 /* A number and a boxed value under - * /, or a sum stored in a number: the
  * result is a number or an error, so it needs no box of its own. */
 static TsValue number_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) {
@@ -721,7 +730,7 @@ static TsValue number_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsValu
     TsValue number = coerce(p, token.line, TY_F64, boxed_left ? rhs : lhs), box = boxed_left ? lhs : rhs;
     uint32_t slow = label(p), done = label(p);
     uint16_t out = slot(p, TY_F64), inside = slot(p, TY_F64);
-    uint32_t clean = label(p);
+    uint32_t clean = label(p), first = g_cf.node_count;
     TsElement element = take_element_or_number(p, &box, inside, clean);
     if (!element.taken) {
         uint16_t tag = emit(p, OP_MEM_LD, 0, MEM_U32, box.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
@@ -745,6 +754,7 @@ static TsValue number_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsValu
     rare(p, slow);
     p->seldom++;
     if (element.taken) box = own_taken(p, element, box);
+    number.wire = read_again(p, number.wire);
     lhs = boxed_left ? box : number;
     rhs = boxed_left ? number : box;
     TsValue result = token.kind == '+' ? dynamic_binary(p, token, lhs, rhs)
@@ -752,7 +762,10 @@ static TsValue number_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsValu
     write_slot(p, coerce(p, token.line, TY_F64, result), out);
     p->seldom--;
     branch(p, OP_LABEL, WIRE_NONE, done);
-    return ts_value(TY_F64, read_slot(p, TY_F64, out));
+    p->joined.first = first;
+    p->joined.slot = out;
+    p->joined.read = read_slot(p, TY_F64, out);
+    return ts_value(TY_F64, p->joined.read);
 }
 
 static TsValue compare_with_boxed(TsParser *p, TsToken token, TsValue lhs, TsValue rhs) {

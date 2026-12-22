@@ -10,7 +10,7 @@ CfTsAny *__cf_ts_closure(TsCallback code, CfTsAny *captures) {
         if (!cf_ts_named_functions) cf_ts_named_functions = __cf_ts_any_array();
         CfTsCollection *names = cf_ts_named_functions->as.collection;
         for (size_t i = 0; i < names->length; i++) {
-            CfTsAny *fn = names->entries[i].value;
+            CfTsAny *fn = names->entries[i].slot.box;
             if (((TsAggregate *)fn)->callback == code) return __cf_ts_any_retain(fn);
         }
     }
@@ -62,15 +62,12 @@ CfTsAny *__cf_ts_item(CfTsAny *array, double index) {
     size_t i = (size_t)index;
     if (i >= array->as.collection->length) return __cf_ts_any_empty(false);
     if (array->as.collection->dense_kind) cf_ts_collection_materialize(array->as.collection);
-    return __cf_ts_any_retain(array->as.collection->entries[i].value);
+    return cf_ts_slot_own(&array->as.collection->entries[i]);
 }
 
 void __cf_ts_write_cell(CfTsAny *cell, CfTsAny *value) {
     if (cell->as.collection->dense_kind) cf_ts_collection_materialize(cell->as.collection);
-    CfTsProperty *field = cell->as.collection->entries;
-    CfTsAny *old = field->value;
-    field->value = __cf_ts_any_retain(value);
-    __cf_ts_any_release(old);
+    cf_ts_slot_set(cell->as.collection->entries, value);
 }
 
 static CfTsAny *cf_ts_apply(CfTsAny *fn, CfTsAny *self, CfTsAny *a, CfTsAny *b, CfTsAny *c, CfTsAny *d) {

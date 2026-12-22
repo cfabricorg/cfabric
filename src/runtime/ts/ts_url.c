@@ -29,7 +29,7 @@ CfTsAny *__cf_ts_path_to_file_url(const CfTsString *path) {
         href->text[used++] = '/';
     cf_ts_shrink_string(href, used);
     CfTsAny *url = __cf_ts_any_object();
-    ((TsAggregate *)url)->file_url = true;
+    ((TsAggregate *)url)->collection.file_url = true;
     cf_ts_node_field(url, "href", cf_ts_box_owned_string(href));
     cf_ts_node_field(url, "pathname", cf_ts_box_owned_string(cf_ts_node_slice(href, 7, used)));
     cf_ts_node_field(url, "protocol", cf_ts_box_owned_string(cf_ts_node_text("file:")));
@@ -61,7 +61,7 @@ static bool cf_ts_url_match(const unsigned char *p, const char *s, size_t n) {
 }
 
 CfTsAny *__cf_ts_file_url_to_path(CfTsAny *input) {
-    if (input->tag == CF_TS_OBJECT && ((TsAggregate *)input)->file_url)
+    if (input->tag == CF_TS_OBJECT && ((TsAggregate *)input)->collection.file_url)
         input = cf_ts_node_get(input, "href");
     if (!input || input->tag != CF_TS_STRING) return cf_ts_type_error("expected a file URL");
     size_t n;

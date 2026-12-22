@@ -1585,7 +1585,7 @@ static void lower_loop(TsParser *p, bool counted) {
             uint16_t tag_ok = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, WIRE_NONE, CF_TS_ARRAY);
             branch(p, OP_BRZ, tag_ok, skip);
             uint16_t frozen = emit(p, OP_MEM_LD, 0, MEM_U8, obj, WIRE_NONE,
-                                   (int32_t)offsetof(TsAggregate, frozen));
+                                   (int32_t)offsetof(TsAggregate, collection.frozen));
             uint16_t unfrozen = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, frozen, WIRE_NONE, 0);
             branch(p, OP_BRZ, unfrozen, skip);
             uint16_t coll = emit(p, OP_MEM_LD, 0, MEM_I64, obj, WIRE_NONE,

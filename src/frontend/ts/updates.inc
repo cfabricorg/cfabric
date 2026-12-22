@@ -125,7 +125,7 @@ static void typed_bool_set(TsParser *p, TsValue object, TsValue index, TsValue v
         length = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
                       (int32_t)offsetof(CfTsCollection, length));
         uint16_t frozen = emit(p, OP_MEM_LD, 0, MEM_U8, object.wire, WIRE_NONE,
-                               (int32_t)offsetof(TsAggregate, frozen));
+                               (int32_t)offsetof(TsAggregate, collection.frozen));
         uint16_t unfrozen = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, frozen, WIRE_NONE, 0);
         branch(p, OP_BRZ, unfrozen, slow);
         uint16_t dense_kind = emit(p, OP_MEM_LD, 0, MEM_U8, collection, WIRE_NONE,
@@ -177,7 +177,7 @@ static void typed_number_set(TsParser *p, TsValue object, TsValue index, TsValue
         length = emit(p, OP_MEM_LD, 0, MEM_I64, collection, WIRE_NONE,
                       (int32_t)offsetof(CfTsCollection, length));
         uint16_t frozen = emit(p, OP_MEM_LD, 0, MEM_U8, object.wire, WIRE_NONE,
-                               (int32_t)offsetof(TsAggregate, frozen));
+                               (int32_t)offsetof(TsAggregate, collection.frozen));
         uint16_t unfrozen = emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, frozen, WIRE_NONE, 0);
         branch(p, OP_BRZ, unfrozen, slow);
         uint16_t dense_kind = emit(p, OP_MEM_LD, 0, MEM_U8, collection, WIRE_NONE,
@@ -315,6 +315,17 @@ static void assign_local(TsParser *p, TsToken name, TsValue value) {
     }
     if (managed_type(local->type))
         release_value(p, ts_value(local->type, read_slot(p, local->type, local->slot)));
+    if (local->type == TY_F64 && p->joined.read && value.wire == p->joined.read &&
+        p->joined.read == g_cf.node_count - 1) {
+        /* Compute the number in the variable itself. Both operands were read
+         * before `first`, or again on the other path. */
+        for (uint32_t k = p->joined.first; k < g_cf.node_count; k++) {
+            Node *n = &g_cf.nodes[k];
+            if ((n->op == OP_FFLOP_WR || n->op == OP_FFLOP_RD) && n->imm == p->joined.slot) n->imm = local->slot;
+        }
+        p->joined.read = 0;
+        return;
+    }
     write_slot(p, value, local->slot);
 }
 

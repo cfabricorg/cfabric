@@ -19,7 +19,7 @@ static CfTsProperty *cf_ts_option(const CfTsAny *options, const CfTsString *word
             while (k < name->length && name->text[k] == word->text[pos+k]) k++;
             if (k == name->length) return item;
         } else {
-            CfTsAny *alias = cf_ts_node_get(item->value, "short");
+            CfTsAny *alias = cf_ts_node_get(cf_ts_slot_box(item), "short");
             if (!alias) continue;
             cf_ts_core_expect_tag(alias, CF_TS_STRING, "option short name");
             if (alias->as.string->length != 1) cf_ts_core_error("parseArgs invalid short name");
@@ -33,11 +33,11 @@ static CfTsAny *cf_ts_util_value(CfTsAny *values, const CfTsString *name) {
     CfTsCollection *items = values->as.collection;
     cf_ts_prepare_lookup(items);
     size_t index = items->capacity ? *cf_ts_core_find_property(items, name) : 0;
-    return index ? items->entries[index-1].value : 0;
+    return index ? cf_ts_slot_box(&items->entries[index-1]) : 0;
 }
 
 static void cf_ts_option_store(CfTsAny *values, CfTsProperty *option, CfTsAny *value) {
-    if (cf_ts_option_flag(option->value, "multiple")) {
+    if (cf_ts_option_flag(cf_ts_slot_box(option), "multiple")) {
         CfTsAny *group = cf_ts_util_value(values, option->key);
         if (!group) {
             group = __cf_ts_any_array();
@@ -80,7 +80,7 @@ CfTsAny *__cf_ts_parse_args(const CfTsAny *config) {
     CfTsAny *positionals = __cf_ts_any_array();
     CfTsCollection *items = args->as.collection;
     for (i = 0; i < items->length; i++) {
-        CfTsAny *arg = items->entries[i].value;
+        CfTsAny *arg = cf_ts_slot_box(&items->entries[i]);
         cf_ts_core_expect_tag(arg, CF_TS_STRING, "command line argument");
         CfTsString *word = arg->as.string;
         size_t length = word->length;
@@ -105,7 +105,7 @@ CfTsAny *__cf_ts_parse_args(const CfTsAny *config) {
             CfTsProperty *option = options ? cf_ts_option(options, word, pos, end) : 0;
             if (!option) return cf_ts_option_error(values, positionals, word,
                 "ERR_PARSE_ARGS_UNKNOWN_OPTION", "unknown option");
-            CfTsAny *type = cf_ts_node_get(option->value, "type");
+            CfTsAny *type = cf_ts_node_get(cf_ts_slot_box(option), "type");
             if (!type) cf_ts_core_error("parseArgs missing option type");
             cf_ts_core_expect_tag(type, CF_TS_STRING, "option type");
             pos = long_name ? end : pos + 1;
@@ -122,7 +122,7 @@ CfTsAny *__cf_ts_parse_args(const CfTsAny *config) {
                 } else {
                     if (++i == items->length) return cf_ts_option_error(values, positionals, word,
                         "ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "missing option value");
-                    value = items->entries[i].value;
+                    value = cf_ts_slot_box(&items->entries[i]);
                     cf_ts_core_expect_tag(value, CF_TS_STRING, "option value");
                     if (value->as.string->length > 1 && value->as.string->text[0] == '-')
                         return cf_ts_option_error(values, positionals, word,
@@ -136,7 +136,7 @@ CfTsAny *__cf_ts_parse_args(const CfTsAny *config) {
     if (options) {
         for (i = 0; i < options->as.collection->length; i++) {
             CfTsProperty *option = &options->as.collection->entries[i];
-            CfTsAny *fallback = cf_ts_node_get(option->value, "default");
+            CfTsAny *fallback = cf_ts_node_get(cf_ts_slot_box(option), "default");
             if (fallback && !cf_ts_util_value(values, option->key))
                 __cf_ts_object_set(values, option->key, fallback);
         }

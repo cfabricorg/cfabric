@@ -51,7 +51,7 @@
 "    if (from > 0) i = (size_t)from;\n"
 "    else if (from <= -1 && from > -(double)length) i = length - (size_t)(-from);\n"
 "    for (; i < length; i++) {\n"
-"        if (__cf_ts_any_equal(source->as.collection->entries[i].value, item)) return (double)i;\n"
+"        if (__cf_ts_any_equal(cf_ts_slot_box(&source->as.collection->entries[i]), item)) return (double)i;\n"
 "    }\n"
 "    return -1.0;\n"
 "}\n"

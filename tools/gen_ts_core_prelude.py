@@ -143,6 +143,73 @@ enum { CF_TS_DENSE_AGG_POOL_LIMIT = 64 };
 static TsAggregate *cf_ts_dense_agg_pool;
 static int cf_ts_dense_agg_pool_count;
 
+static void cf_ts_grow_entries(CfTsCollection *c) {
+    if (!c->entries) {
+        c->entries = c->first;
+        c->capacity = CF_TS_INLINE_ENTRIES;
+    } else if (c->entries == c->first) {
+        CfTsProperty *entries = malloc(2 * sizeof(c->first));
+        if (!entries) abort();
+        memcpy(entries, c->first, sizeof(c->first));
+        c->entries = entries;
+        c->capacity = 2 * CF_TS_INLINE_ENTRIES;
+    } else c->entries = cf_ts_grow_buffer(c->entries, &c->capacity, sizeof(CfTsProperty));
+}
+
+/* Arrays and objects hold numbers themselves. Borrowing one gives it a box
+ * that the entry then owns; reading one makes a new box. */
+static CfTsAny *cf_ts_slot_box(const CfTsProperty *entry) {
+    if (entry->numeric) {
+        CfTsProperty *own = (CfTsProperty *)entry;
+        own->slot.box = __cf_ts_any_from_number(own->slot.number);
+        own->numeric = 0;
+    }
+    return entry->slot.box;
+}
+
+static CfTsAny *cf_ts_slot_own(const CfTsProperty *entry) {
+    if (entry->numeric) return __cf_ts_any_from_number(entry->slot.number);
+    CfTsAny *box = entry->slot.box;
+    if (box->lifetime.refs) box->lifetime.refs++;
+    return box;
+}
+
+static void cf_ts_slot_drop(const CfTsProperty *entry) {
+    if (!entry->numeric && entry->slot.box && entry->slot.box->lifetime.refs)
+        __cf_ts_any_release(entry->slot.box);
+}
+
+/* Set the slot from a borrowed value; whatever it held is not released. */
+static void cf_ts_slot_fill(CfTsProperty *entry, CfTsAny *value) {
+    if (value->tag == CF_TS_NUMBER) {
+        entry->slot.number = value->as.number;
+        entry->numeric = 1;
+    } else {
+        if (value->lifetime.refs) value->lifetime.refs++;
+        entry->slot.box = value;
+        entry->numeric = 0;
+    }
+}
+
+/* The same, taking over the reference. */
+static void cf_ts_slot_give(CfTsProperty *entry, CfTsAny *value) {
+    if (value->tag == CF_TS_NUMBER) {
+        entry->slot.number = value->as.number;
+        entry->numeric = 1;
+        if (value->lifetime.refs) __cf_ts_any_release(value);
+    } else {
+        entry->slot.box = value;
+        entry->numeric = 0;
+    }
+}
+
+/* Replace the value; releasing the old one can run finalizers last. */
+static void cf_ts_slot_set(CfTsProperty *entry, CfTsAny *value) {
+    CfTsAny *old = entry->numeric ? 0 : entry->slot.box;
+    cf_ts_slot_fill(entry, value);
+    if (old && old->lifetime.refs) __cf_ts_any_release(old);
+}
+
 static void cf_ts_collection_materialize(CfTsCollection *c) {
     unsigned char kind = c->dense_kind;
     if (!kind) return;
@@ -152,15 +219,19 @@ static void cf_ts_collection_materialize(CfTsCollection *c) {
     while (cap < len) cap *= 2;
     CfTsProperty *entries = 0;
     if (len) {
-        entries = malloc(cap * sizeof(CfTsProperty));
+        if (cap <= CF_TS_INLINE_ENTRIES) {
+            entries = c->first;
+            cap = CF_TS_INLINE_ENTRIES;
+        } else entries = malloc(cap * sizeof(CfTsProperty));
         if (!entries) abort();
         if (kind == CF_TS_DENSE_NUMBER) {
             const double *src = (const double *)c->dense_data;
             for (size_t i = 0; i < len; i++) {
                 entries[i].key = 0;
-                entries[i].value = __cf_ts_any_from_number(src[i]);
+                entries[i].slot.number = src[i];
                 entries[i].index = 0;
                 entries[i].flags = 0;
+                entries[i].numeric = 1;
             }
         } else {
             const unsigned char *src = (const unsigned char *)c->dense_data;
@@ -170,9 +241,10 @@ static void cf_ts_collection_materialize(CfTsCollection *c) {
                 box->tag = CF_TS_BOOLEAN;
                 box->as.boolean = src[i] != 0;
                 entries[i].key = 0;
-                entries[i].value = box;
+                entries[i].slot.box = box;
                 entries[i].index = 0;
                 entries[i].flags = 0;
+                entries[i].numeric = 0;
             }
         }
     }
@@ -399,13 +471,13 @@ static void cf_ts_core_part_any(CfTsStringPart *part, const CfTsAny *value) {
         part->length = value->as.string->length;
         return;
     }
-    if (value->tag == CF_TS_OBJECT && ((const TsAggregate *)value)->error) {
+    if (value->tag == CF_TS_OBJECT && ((const TsAggregate *)value)->collection.error) {
         part->kind = CF_TS_PART_OWNED_STRING;
         part->value.string = cf_ts_error_text(value);
         part->length = part->value.string->length;
         return;
     }
-    if (value->tag == CF_TS_OBJECT && ((const TsAggregate *)value)->file_url) {
+    if (value->tag == CF_TS_OBJECT && ((const TsAggregate *)value)->collection.file_url) {
         const CfTsAny *href = cf_ts_node_get(value, "href");
         if (href && href->tag == CF_TS_STRING) {
             part->kind = CF_TS_PART_STRING;

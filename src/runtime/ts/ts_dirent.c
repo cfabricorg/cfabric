@@ -13,7 +13,7 @@ static int cf_ts_file_type(unsigned int mode) {
 
 bool __cf_ts_file_type(const CfTsAny *entry, long long type) {
     cf_ts_core_expect_tag(entry, CF_TS_OBJECT, "Dirent or Stats");
-    return ((const TsAggregate *)entry)->file_type == type;
+    return ((const TsAggregate *)entry)->collection.file_type == type;
 }
 
 void __cf_ts_dirent_init(CfTsAny *entry, CfTsAny *args) {
@@ -21,7 +21,7 @@ void __cf_ts_dirent_init(CfTsAny *entry, CfTsAny *args) {
     cf_ts_node_field(entry, "parentPath", __cf_ts_item(args, 2));
     CfTsAny *type = __cf_ts_item(args, 1);
     if (type->tag == CF_TS_NUMBER && type->as.number >= 1 && type->as.number <= 7)
-        ((TsAggregate *)entry)->file_type = type->as.number;
+        ((TsAggregate *)entry)->collection.file_type = type->as.number;
     __cf_ts_any_release(type);
 }
 
@@ -54,7 +54,7 @@ CfTsAny *__cf_ts_stat(const CfTsString *name, CfTsAny *options, bool link) {
         return cf_ts_dir_error(name, link ? "lstat" : "stat", err);
     }
     CfTsAny *out = __cf_ts_any_object();
-    ((TsAggregate *)out)->file_type = cf_ts_file_type(status.st_mode);
+    ((TsAggregate *)out)->collection.file_type = cf_ts_file_type(status.st_mode);
     cf_ts_node_field(out, "mode", __cf_ts_any_from_number(status.st_mode));
     cf_ts_node_field(out, "size", __cf_ts_any_from_number(status.st_size));
     cf_ts_node_field(out, "uid", __cf_ts_any_from_number(status.st_uid));
@@ -66,8 +66,8 @@ CfTsAny *__cf_ts_stat(const CfTsString *name, CfTsAny *options, bool link) {
 }
 
 static int cf_ts_dir_compare(const void *a, const void *b) {
-    const CfTsAny *x = ((const CfTsProperty *)a)->value;
-    const CfTsAny *y = ((const CfTsProperty *)b)->value;
+    const CfTsAny *x = ((const CfTsProperty *)a)->slot.box;
+    const CfTsAny *y = ((const CfTsProperty *)b)->slot.box;
     if (x->tag == CF_TS_OBJECT) {
         x = cf_ts_node_get(x, "name");
         y = cf_ts_node_get(y, "name");
@@ -117,7 +117,7 @@ CfTsAny *__cf_ts_readdir(CfTsString *name, CfTsAny *options) {
             free(full);
             if (rc) break;
             item = __cf_ts_any_object();
-            ((TsAggregate *)item)->file_type = cf_ts_file_type(status.st_mode);
+            ((TsAggregate *)item)->collection.file_type = cf_ts_file_type(status.st_mode);
             cf_ts_node_field(item, "name", cf_ts_box_owned_string(cf_ts_node_text(file)));
             cf_ts_node_field(item, "parentPath", __cf_ts_any_from_string(name));
         } else item = cf_ts_box_owned_string(cf_ts_node_text(file));

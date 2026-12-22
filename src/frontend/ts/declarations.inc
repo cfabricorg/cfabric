@@ -211,6 +211,15 @@ static uint32_t allocate_data(int line, uint8_t type, uint32_t size) {
     return id;
 }
 
+/* Give a word of a global a value from the start: in memory for code run
+ * here, and on record for the writers of object files. */
+static void initial_word(uint32_t id, uint32_t offset, int64_t value) {
+    uint32_t at = g_cf.globals[id].data_off + offset;
+    memcpy(g_cf.data_arena + at, &value, sizeof(value));
+    if (ts_data_end < at + sizeof(value)) ts_data_end = at + sizeof(value);
+    cf_record_global_initializer((GlobalInit){.data_off = at, .mem_kind = MEM_I64, .sym_kind = INIT_VALUE, .val = value});
+}
+
 static uint32_t allocate_global(int line) {
     return allocate_data(line, TS_TYPE_ANY, 8);
 }
@@ -424,7 +433,7 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
         if (known == TY_F64 || known == TY_BOOL) {
             int64_t unset = known == TY_F64 ? TS_UNSET_NUMBER : TS_UNSET_BOOLEAN;
             global_types[id] = known;
-            memcpy(g_cf.data_arena + g_cf.globals[id].data_off, &unset, sizeof(unset));
+            initial_word(id, 0, unset);
         }
     }
     enum TsBindingKind kind = is_enum ? TS_ENUM_OBJECT : writable ? TS_MUTABLE : TS_GLOBAL;

@@ -352,11 +352,11 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
     aggregate->prototype = 0;
     aggregate->callback = 0;
     aggregate->table = 0;
-    aggregate->file_url = false;
-    aggregate->error = false;
-    aggregate->file_type = 0;
-    aggregate->regexp = 0;
-    aggregate->frozen = false;
+    aggregate->collection.file_url = false;
+    aggregate->collection.error = false;
+    aggregate->collection.file_type = 0;
+    aggregate->collection.regexp = 0;
+    aggregate->collection.frozen = false;
     CfTsAny *value = &aggregate->value;
     CfTsCollection *items = &aggregate->collection;
     const uint16_t *units = p->source->text;
@@ -391,7 +391,8 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
         }
         if (at >= length) { p->at = at; invalid_json(p); }
         uint16_t token = units[at];
-        CfTsAny *entry;
+        CfTsAny *entry = 0; /* unless the value is `number` */
+        double number = 0;
         if (token >= '0' && token <= '9') {
             size_t start = at;
             uint64_t integer = 0;
@@ -420,17 +421,7 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
                 if (fdigits >= 1 && fdigits <= 3 && (dot - start) + fdigits <= 15 &&
                     after != 'e' && after != 'E') {
                     uint64_t p10 = fdigits == 1 ? 10 : fdigits == 2 ? 100 : 1000;
-                    double val = (double)(integer * p10 + frac) / (double)p10;
-                    CfTsAny *box;
-                    if (cf_ts_box_pool) {
-                        box = cf_ts_box_pool;
-                        cf_ts_box_pool = *(CfTsAny **)box;
-                        cf_ts_box_pool_count--;
-                    } else box = cf_ts_box_alloc();
-                    box->lifetime.refs = 1;
-                    box->tag = CF_TS_NUMBER;
-                    box->as.number = val;
-                    entry = box;
+                    number = (double)(integer * p10 + frac) / (double)p10;
                     goto object_have_entry;
                 }
                 fallback = true;
@@ -441,16 +432,7 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
                 p->at = start;
                 entry = parse_number(p);
                 at = p->at;
-            } else if (integer <= CF_TS_SMALL_NUMBER_MAX) {
-                unsigned slot = (unsigned)integer + 1;
-                if (!cf_ts_core_small_ready[slot]) {
-                    cf_ts_core_small_numbers[slot].lifetime.refs = 0;
-                    cf_ts_core_small_numbers[slot].tag = CF_TS_NUMBER;
-                    cf_ts_core_small_numbers[slot].as.number = (double)integer;
-                    cf_ts_core_small_ready[slot] = 1;
-                }
-                entry = &cf_ts_core_small_numbers[slot];
-            } else entry = __cf_ts_any_from_number((double)integer);
+            } else number = (double)integer;
         } else if (token == '"') {
             p->at = at;
             CfTsString *text = parse_string(p);
@@ -509,9 +491,13 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
             if (!same && other->length == key->length)
                 same = cf_ts_same_words(other->text, key->text, key->length);
             if (same) {
-                CfTsAny *old = items->entries[i].value;
-                items->entries[i].value = entry;
-                if (old && old->lifetime.refs) __cf_ts_any_release(old);
+                CfTsProperty old = items->entries[i];
+                if (entry) cf_ts_slot_give(&items->entries[i], entry);
+                else {
+                    items->entries[i].slot.number = number;
+                    items->entries[i].numeric = 1;
+                }
+                cf_ts_slot_drop(&old);
                 if (key->refs) __cf_ts_string_release(key);
                 replaced = true;
                 break;
@@ -520,15 +506,19 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
         if (!replaced) {
             if (items->lookup) items->stale = true;
             if (count == items->capacity)
-                items->entries = cf_ts_grow_buffer(items->entries,
-                    &items->capacity, sizeof(CfTsProperty));
+                cf_ts_grow_entries(items);
             CfTsProperty *prop = &items->entries[count];
             prop->key = key;
-            prop->value = entry;
+            if (entry) cf_ts_slot_give(prop, entry);
+            else {
+                prop->slot.number = number;
+                prop->numeric = 1;
+            }
             prop->flags = 0;
             prop->index = (key->length && key->text[0] >= '0' && key->text[0] <= '9') ?
                 cf_ts_core_array_index(key) : 0xffffffffu;
             items->length = count + 1;
+            value->plain = (uint32_t)count + 1;
         }
         if (at < length && units[at] <= ' ') {
             while (at < length && (units[at] == ' ' || units[at] == '\t' ||
@@ -564,11 +554,11 @@ static CfTsAny *parse_array(JsonParser *p, unsigned depth) {
     aggregate->prototype = 0;
     aggregate->callback = 0;
     aggregate->table = 0;
-    aggregate->file_url = false;
-    aggregate->error = false;
-    aggregate->file_type = 0;
-    aggregate->regexp = 0;
-    aggregate->frozen = false;
+    aggregate->collection.file_url = false;
+    aggregate->collection.error = false;
+    aggregate->collection.file_type = 0;
+    aggregate->collection.regexp = 0;
+    aggregate->collection.frozen = false;
     CfTsAny *value = &aggregate->value;
     CfTsCollection *items = &aggregate->collection;
     const uint16_t *units = p->source->text;
@@ -608,8 +598,8 @@ static CfTsAny *parse_array(JsonParser *p, unsigned depth) {
             if (!fallback && at < length &&
                 (units[at] == '.' || units[at] == 'e' || units[at] == 'E'))
                 fallback = true;
-            if (!fallback && !items->entries &&
-                (items->dense_kind == CF_TS_DENSE_NUMBER || !items->length)) {
+            if (!fallback &&
+                (items->dense_kind == CF_TS_DENSE_NUMBER || (!items->dense_kind && !items->length && !items->entries))) {
                 size_t count = items->length;
                 items->dense_kind = CF_TS_DENSE_NUMBER;
                 if (!items->dense_data || count >= items->capacity)
@@ -684,11 +674,10 @@ static CfTsAny *parse_array(JsonParser *p, unsigned depth) {
         if (items->dense_kind) cf_ts_collection_materialize(items);
         size_t count = items->length;
         if (count == items->capacity)
-            items->entries = cf_ts_grow_buffer(items->entries,
-                &items->capacity, sizeof(CfTsProperty));
+            cf_ts_grow_entries(items);
         CfTsProperty *prop = &items->entries[count];
         prop->key = 0;
-        prop->value = entry;
+        cf_ts_slot_give(prop, entry);
         prop->flags = 0;
         prop->index = 0;
         items->length = count + 1;
@@ -791,13 +780,23 @@ static void append_quoted(JsonText *out, const CfTsString *string) {
 
 static void stringify_value(JsonText *out, const CfTsAny *value, unsigned depth);
 
+/* The value of an entry, for code that neither keeps nor changes it. */
+static const CfTsAny *slot_view(const CfTsProperty *entry, CfTsAny *number) {
+    if (!entry->numeric) return entry->slot.box;
+    number->lifetime.refs = 0;
+    number->tag = CF_TS_NUMBER;
+    number->as.number = entry->slot.number;
+    return number;
+}
+
 static void stringify_object(JsonText *out, const CfTsAny *object, unsigned depth) {
     const CfTsCollection *fields = object->as.collection;
     size_t count = fields->length;
     bool simple = ((const TsAggregate *)object)->table == NULL;
     for (size_t i = 0; simple && i < count; i++) {
         const CfTsProperty *field = &fields->entries[i];
-        if (field->flags || field->index != 0xffffffffu || field->value->tag > CF_TS_STRING)
+        if (field->flags || field->index != 0xffffffffu ||
+            (!field->numeric && field->slot.box->tag > CF_TS_STRING))
             simple = false;
     }
     if (simple) {
@@ -806,7 +805,8 @@ static void stringify_object(JsonText *out, const CfTsAny *object, unsigned dept
         bool first = true;
         for (size_t i = 0; i < count; i++) {
             const CfTsProperty *field = &fields->entries[i];
-            CfTsAny *value = field->value;
+            CfTsAny view;
+            const CfTsAny *value = slot_view(field, &view);
             if (value->tag == CF_TS_UNDEFINED) continue;
             if (!first) {
                 if (out->length >= out->capacity) json_reserve(out, 1);
@@ -881,7 +881,7 @@ static void stringify_object(JsonText *out, const CfTsAny *object, unsigned dept
     for (size_t i = 0; i < count; i++) {
         const CfTsProperty *field = &fields->entries[i];
         if (field->flags || field->index != 0xffffffffu ||
-            field->value->tag >= CF_TS_ARRAY || ((const TsAggregate *)object)->table) {
+            (!field->numeric && field->slot.box->tag >= CF_TS_ARRAY) || ((const TsAggregate *)object)->table) {
             keys = __cf_ts_object_items((CfTsAny *)object, 1);
             count = keys->as.collection->length;
             break;
@@ -890,8 +890,9 @@ static void stringify_object(JsonText *out, const CfTsAny *object, unsigned dept
     bool first = true;
     append_unit(out, '{');
     for (size_t i = 0; i < count; i++) {
-        CfTsAny *key = keys ? keys->as.collection->entries[i].value : NULL;
-        CfTsAny *value = keys ? __cf_ts_any_get(object, key) : fields->entries[i].value;
+        CfTsAny view;
+        const CfTsAny *key = keys ? cf_ts_slot_box(&keys->as.collection->entries[i]) : NULL;
+        const CfTsAny *value = keys ? __cf_ts_any_get(object, key) : slot_view(&fields->entries[i], &view);
         if (!value) break;
         if (value->tag != CF_TS_UNDEFINED &&
             !(value->tag == CF_TS_OBJECT && ((TsAggregate *)value)->callback)) {
@@ -901,7 +902,7 @@ static void stringify_object(JsonText *out, const CfTsAny *object, unsigned dept
             append_unit(out, ':');
             stringify_value(out, value, depth);
         }
-        if (keys) __cf_ts_any_release(value);
+        if (keys) __cf_ts_any_release((CfTsAny *)value);
     }
     if (keys) __cf_ts_any_release(keys);
     append_unit(out, '}');
@@ -976,7 +977,8 @@ static void stringify_value(JsonText *out, const CfTsAny *value, unsigned depth)
         } else {
             for (size_t i = 0; i < collection->length; i++) {
                 if (i) append_unit(out, ',');
-                stringify_value(out, collection->entries[i].value, depth + 1);
+                CfTsAny view;
+                stringify_value(out, slot_view(&collection->entries[i], &view), depth + 1);
             }
         }
         append_unit(out, ']');

@@ -92,7 +92,7 @@ CfTsAny *__cf_ts_import(CfTsAny *spec) {
     CfTsString *name = cf_ts_property_key(spec);
     CfTsProperty *field = cf_ts_modules ? cf_ts_own_field(cf_ts_modules, name) : 0;
     __cf_ts_string_release(name);
-    if (field) return __cf_ts_promise(field->value, false);
+    if (field) return __cf_ts_promise(cf_ts_slot_box(field), false);
     CfTsAny *error = cf_ts_native_error("Error", "module was not compiled into this executable");
     cf_ts_node_field(error, "code", cf_ts_box_owned_string(cf_ts_node_text("ERR_MODULE_NOT_FOUND")));
     return cf_ts_settled(error, true);

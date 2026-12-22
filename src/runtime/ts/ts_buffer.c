@@ -45,7 +45,7 @@ CfTsAny *__cf_ts_buffer_from(const CfTsAny *source) {
         length = source->as.collection->length;
         out = cf_ts_buffer_new(length);
         for (i = 0; i < length; i++) {
-            CfTsAny *item = source->as.collection->entries[i].value;
+            CfTsAny *item = cf_ts_slot_box(&source->as.collection->entries[i]);
             cf_ts_core_expect_tag(item, CF_TS_NUMBER, "number");
             ((unsigned char *)(out + 1))[i] = cf_ts_buffer_byte(item->as.number);
         }
@@ -68,14 +68,14 @@ CfTsAny *__cf_ts_buffer_concat(const CfTsAny *list) {
     cf_ts_core_expect_tag(list, CF_TS_ARRAY, "Buffer array");
     if (list->as.collection->dense_kind) cf_ts_collection_materialize(list->as.collection);
     for (i = 0; i < list->as.collection->length; i++) {
-        const CfTsAny *part = list->as.collection->entries[i].value;
+        const CfTsAny *part = cf_ts_slot_box(&list->as.collection->entries[i]);
         cf_ts_core_expect_tag(part, CF_TS_BUFFER, "Buffer");
         if (part->as.byte_length > (size_t)-1 - length) cf_ts_core_error("Buffer length overflow");
         length += part->as.byte_length;
     }
     out = cf_ts_buffer_new(length);
     for (i = 0; i < list->as.collection->length; i++) {
-        const CfTsAny *part = list->as.collection->entries[i].value;
+        const CfTsAny *part = cf_ts_slot_box(&list->as.collection->entries[i]);
         memcpy((unsigned char *)(out + 1) + offset, part + 1, part->as.byte_length);
         offset += part->as.byte_length;
     }
@@ -115,7 +115,7 @@ CfTsAny *__cf_ts_any_slice(const CfTsAny *source, double start, double end) {
         size_t first = cf_ts_slice_index(start, items->length);
         size_t last = cf_ts_slice_index(end, items->length);
         CfTsAny *out = __cf_ts_any_array();
-        for (size_t i = first; i < last; i++) __cf_ts_array_push(out, items->entries[i].value);
+        for (size_t i = first; i < last; i++) cf_ts_push_slot(out, &items->entries[i]);
         return out;
     }
     return __cf_ts_buffer_subarray(source, start, end);

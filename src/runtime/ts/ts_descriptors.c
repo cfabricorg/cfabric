@@ -9,8 +9,8 @@ static CfTsProperty *cf_ts_own_field(const CfTsAny *object, const CfTsString *ke
 }
 
 static CfTsAny *cf_ts_property_value(const CfTsAny *receiver, const CfTsProperty *field) {
-    if (!(field->flags & CF_TS_ACCESSOR)) return __cf_ts_any_retain(field->value);
-    CfTsAny *fn = cf_ts_node_get(field->value, "get");
+    if (!(field->flags & CF_TS_ACCESSOR)) return cf_ts_slot_own(field);
+    CfTsAny *fn = cf_ts_node_get(field->slot.box, "get");
     if (!fn || fn->tag == CF_TS_UNDEFINED) return __cf_ts_any_empty(false);
     /* The caller may only borrow the receiver, and the getter can drop the last
      * reference to it. */
@@ -25,7 +25,7 @@ static bool cf_ts_property_write(CfTsAny *receiver, const CfTsString *key, CfTsA
         CfTsProperty *field = cf_ts_own_field(obj, key);
         if (!field) continue;
         if (field->flags & CF_TS_ACCESSOR) {
-            CfTsAny *fn = cf_ts_node_get(field->value, "set");
+            CfTsAny *fn = cf_ts_node_get(field->slot.box, "set");
             if (!fn || fn->tag == CF_TS_UNDEFINED) cf_ts_core_error("property has no setter");
             CfTsAny *result = cf_ts_apply(fn, receiver, value, 0, 0, 0);
             if (result) __cf_ts_any_release(result);
@@ -55,7 +55,8 @@ static bool cf_ts_define_field(CfTsAny *obj, CfTsString *key, CfTsAny *desc) {
     if (get || set) {
         if (value || cf_ts_node_get(desc, "writable")) return false;
         flags |= CF_TS_ACCESSOR;
-        obj->accessors = 1;
+        ((TsAggregate *)obj)->collection.accessors = true;
+        obj->plain = 0;
         value = __cf_ts_any_object();
         if (get) cf_ts_node_field(value, "get", __cf_ts_any_retain(get));
         if (set) cf_ts_node_field(value, "set", __cf_ts_any_retain(set));
@@ -89,7 +90,7 @@ CfTsAny *__cf_ts_define_many(CfTsAny *obj, CfTsAny *descs) {
     CfTsCollection *props = descs->as.collection;
     for (size_t i = 0; i < props->length; i++) {
         CfTsProperty *field = &props->entries[i];
-        if (!(field->flags & CF_TS_HIDDEN) && !cf_ts_define_field(obj, field->key, field->value))
+        if (!(field->flags & CF_TS_HIDDEN) && !cf_ts_define_field(obj, field->key, cf_ts_slot_box(field)))
             return cf_ts_type_error("invalid property descriptor");
     }
     return __cf_ts_any_retain(obj);
@@ -111,9 +112,9 @@ CfTsAny *__cf_ts_descriptor(CfTsAny *obj, CfTsAny *key) {
     __cf_ts_string_release(name);
     if (!field) return __cf_ts_any_empty(false);
     CfTsAny *out = __cf_ts_any_object();
-    if (field->flags & CF_TS_ACCESSOR) __cf_ts_object_copy(out, field->value);
+    if (field->flags & CF_TS_ACCESSOR) __cf_ts_object_copy(out, field->slot.box);
     else {
-        cf_ts_node_field(out, "value", __cf_ts_any_retain(field->value));
+        cf_ts_node_field(out, "value", cf_ts_slot_own(field));
         cf_ts_node_field(out, "writable", __cf_ts_any_from_bool(!(field->flags & CF_TS_READONLY)));
     }
     cf_ts_node_field(out, "enumerable", __cf_ts_any_from_bool(!(field->flags & CF_TS_HIDDEN)));
@@ -137,7 +138,7 @@ static void cf_ts_hidden_field(CfTsAny *obj, const char *text, CfTsAny *value) {
 }
 
 void __cf_ts_error_init(CfTsAny *out, CfTsString *name, CfTsAny *args) {
-    ((TsAggregate *)out)->error = true;
+    ((TsAggregate *)out)->collection.error = true;
     cf_ts_hidden_field(out, "name", __cf_ts_any_from_string(name));
     CfTsAny *message = __cf_ts_item(args, 0);
     if (message->tag != CF_TS_UNDEFINED)
@@ -155,7 +156,7 @@ static CfTsAny *cf_ts_errors;
 CfTsAny *__cf_ts_error_constructor(CfTsString *name) {
     if (!cf_ts_errors) cf_ts_errors = __cf_ts_any_object();
     CfTsProperty *field = cf_ts_own_field(cf_ts_errors, name);
-    if (field) return __cf_ts_any_retain(field->value);
+    if (field) return cf_ts_slot_own(field);
     CfTsAny *kind = __cf_ts_any_from_string(name);
     CfTsAny *ctor = __cf_ts_closure(cf_ts_error_ctor, kind);
     CfTsAny *proto = __cf_ts_any_object();
@@ -244,19 +245,20 @@ bool __cf_ts_delete(CfTsAny *obj, CfTsAny *key) {
     uint32_t index = cf_ts_core_array_index(name);
     __cf_ts_string_release(name);
     if (obj->tag == CF_TS_ARRAY && index < fields->length) {
-        if (((TsAggregate *)obj)->frozen) return false;
-        __cf_ts_any_release(fields->entries[index].value);
-        fields->entries[index].value = __cf_ts_any_empty(false);
+        if (((TsAggregate *)obj)->collection.frozen) return false;
+        cf_ts_slot_set(&fields->entries[index], __cf_ts_any_empty(false));
     }
     if (!field) return true;
-    if ((field->flags & CF_TS_FIXED) || ((TsAggregate *)obj)->frozen) return false;
+    if ((field->flags & CF_TS_FIXED) || ((TsAggregate *)obj)->collection.frozen) return false;
     __cf_ts_string_release(field->key);
-    __cf_ts_any_release(field->value);
+    CfTsProperty old = *field;
     fields->length--;
+    cf_ts_count_plain(obj);
     for (; field < fields->entries + fields->length; field++) *field = field[1];
     for (size_t i = 0; i < fields->capacity * 2; i++) fields->lookup[i] = 0;
     for (size_t i = 0; i < fields->length; i++)
         *cf_ts_core_find_property(fields, fields->entries[i].key) = i + 1;
+    cf_ts_slot_drop(&old);
     return true;
 }
 
@@ -282,9 +284,10 @@ void __cf_ts_install_member(CfTsAny *target, CfTsString *key, CfTsAny *fn, long 
             __cf_ts_any_release(pair);
             field = cf_ts_own_field(target, key);
         }
-        cf_ts_node_field(field->value, (mode & 3) == 1 ? "get" : "set", __cf_ts_any_retain(fn));
+        cf_ts_node_field(field->slot.box, (mode & 3) == 1 ? "get" : "set", __cf_ts_any_retain(fn));
         flags |= CF_TS_ACCESSOR;
-        target->accessors = 1;
+        ((TsAggregate *)target)->collection.accessors = true;
+        target->plain = 0;
     }
     cf_ts_own_field(target, key)->flags = flags;
 }

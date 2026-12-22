@@ -6,6 +6,7 @@
 #include "cfabric_ir.h"
 #include "frontend/diag.h"
 #include "ts_value.h"
+typedef char ts_aggregate_is_three_lines[sizeof(TsAggregate) == 192 ? 1 : -1];
 #include "ts_number.h"
 
 #include <ctype.h>
@@ -21,6 +22,7 @@ static void ts_die(int line, const char *fmt, ...) __attribute__((noreturn));
 static jmp_buf ts_restart;
 static bool ts_inferring;
 static unsigned ts_restarts;
+static uint32_t ts_data_end; /* of all globals this compilation gave an initial value */
 
 static void ts_die(int line, const char *fmt, ...) {
     if (ts_inferring) {
@@ -177,6 +179,7 @@ typedef struct {
     /* The last property read, and the nodes releasing what it borrowed. */
     struct { TsElement element; uint32_t wire, first, end; } held;
     struct { uint32_t first, end; uint16_t text; int32_t literal; } same; /* the last test against a literal */
+    struct { uint32_t first, read; uint16_t slot; } joined; /* the last number computed on two paths */
     unsigned seldom; /* inside code that rarely runs */
     struct { uint32_t call, end; } unknown; /* the last call that may change anything */
     uint32_t file;
@@ -319,6 +322,7 @@ static TsValue namespace_value(TsParser *p, uint32_t file);
 static void begin_throwing_call(TsParser *p);
 static void end_throwing_call(TsParser *p);
 static uint32_t allocate_data(int line, uint8_t type, uint32_t size);
+static void initial_word(uint32_t id, uint32_t offset, int64_t value);
 #include "literals.inc"
 #include "native.inc"
 static bool arrow_head(TsLexer lex);
@@ -363,6 +367,10 @@ static void compile_program(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     reset_batches();
     ts_reset_parallel();
+    /* After a restart, initial values of the earlier pass must not end up
+     * under other globals. */
+    if (ts_data_end) memset(g_cf.data_arena, 0, ts_data_end);
+    ts_data_end = 0;
     cf_reset_ir();
     dirent_class = emitter_class = capture_count = 0;
     memset(closures, 0, sizeof(closures));
@@ -432,6 +440,7 @@ void ts_compile_pipeline(const char *source, const char *path) {
     memset(global_dynamic, 0, sizeof(global_dynamic));
     memset(global_captured, 0, sizeof(global_captured));
     ts_restarts = 0;
+    ts_data_end = 0;
     ts_inferring = true;
     if (setjmp(ts_restart) && ++ts_restarts > 4) ts_inferring = false;
     compile_program(source, path);
