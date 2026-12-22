@@ -19,6 +19,8 @@
 typedef enum {
     MPL_T_EOF = 0,
     MPL_T_NUM,
+    MPL_T_REAL,
+    MPL_T_SHELL,
     MPL_T_STR,
     MPL_T_ID,
     MPL_T_SYM,
@@ -47,6 +49,7 @@ typedef struct {
     unsigned nrecords;
     const char *next, *end;
     int line;
+    bool dynamic, stored_text, needs_numeric;
     MplTok t;
 } MplLex;
 
@@ -54,7 +57,8 @@ typedef struct {
 
 typedef enum {
     MPL_E_NUM, MPL_E_STR, MPL_E_VAR, MPL_E_OP, MPL_E_CALL,
-    MPL_E_UNARY, MPL_E_TERNARY, MPL_E_ASSIGN, MPL_E_LIST, MPL_E_INCDEC, MPL_E_READ, MPL_E_MATCH, MPL_E_READDIR, MPL_E_FIELD
+    MPL_E_UNARY, MPL_E_TERNARY, MPL_E_ASSIGN, MPL_E_LIST, MPL_E_INCDEC,
+    MPL_E_READ, MPL_E_MATCH, MPL_E_READDIR, MPL_E_INDEX, MPL_E_REAL, MPL_E_FIELD
 } MplExprKind;
 
 typedef struct MplExpr MplExpr;
@@ -110,6 +114,7 @@ typedef struct {
     unsigned nsubs;
     MplStmt **top;
     unsigned ntop;
+    bool dynamic;
 } MplProgram;
 
 /* --- diagnostics ---------------------------------------------------------- */

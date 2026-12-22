@@ -575,7 +575,7 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
             cf_micro_diag_error_at(e->line, 0, "miniperl: hashes are not supported yet");
         return mpl_read(mpl_resolve(l, e->text));
     }
-    case MPL_E_LIST:
+    case MPL_E_INDEX: case MPL_E_REAL: case MPL_E_LIST:
         cf_micro_diag_error_at(e->line, 0, "miniperl: list literals are not supported yet");
     case MPL_E_UNARY: {
         uint16_t a = mpl_lower_expr(l, e->a);
@@ -980,6 +980,10 @@ static void mpl_lower_sub(MplProgram *prog, unsigned idx) {
     core->end_node = g_cf.node_count;
 }
 
+#if CF_FRONTEND_C
+#include "mpl_dynamic.inc"
+#endif
+
 void mpl_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     static MplProgram prog;
@@ -991,6 +995,17 @@ void mpl_compile_pipeline(const char *source, const char *path) {
     g_cf.str_used = 0;
     g_cf.diagnostic_file = path;
     cf_micro_diag_set_source("miniperl", path, source);
+
+    if (prog.dynamic) {
+#if CF_FRONTEND_C
+        if (mpl_console()) mpl_die(0, "dynamic values require a hosted target");
+        mpl_dynamic_program(&prog);
+        mpl_release();
+        return;
+#else
+        mpl_die(0, "dynamic values require a build with the C frontend enabled");
+#endif
+    }
 
     mpl_scan_globals(&prog);
 

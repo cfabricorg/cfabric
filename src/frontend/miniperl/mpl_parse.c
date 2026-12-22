@@ -111,7 +111,7 @@ static bool mpl_pair(char a, char b) {
     switch (a) {
     case '+': case '-': case '*': case '/': case '.':
         return b == '=' || a == b || (a == '-' && b == '>');
-    case '=': case '!': return b == '=' || b == '~';
+    case '=': case '!': return b == '=' || b == '~' || (a == '=' && b == '>');
     case '<': case '>': return b == '=';
     case '&': case '|': return a == b;
     default: return false;
@@ -156,10 +156,15 @@ static void mpl_next(MplLex *lex) {
             p++;
         }
         if (!any) mpl_die(line, "malformed number");
-        if (p < end && *p == '.') mpl_die(line, "floating-point numbers are not supported yet");
         t->kind = MPL_T_NUM;
+        if (base == 10 && end - p >= 2 && *p == '.' && isdigit((unsigned char)p[1])) {
+            p++;
+            while (p < end && isdigit((unsigned char)*p)) p++;
+            lex->dynamic = true;
+            t->kind = MPL_T_REAL;
+        }
         t->num = (int64_t)v;
-    } else if (c == '"' || c == '\'') {
+    } else if (c == '"' || c == '\'' || c == '`') {
         start = ++p;
         bool escaped = false;
         while (p < end && *p != c) {
@@ -170,13 +175,21 @@ static void mpl_next(MplLex *lex) {
             lex->line += *p++ == '\n';
         }
         if (p == end) mpl_die(line, "unterminated string");
-        t->kind = MPL_T_STR;
+        t->kind = c == '`' ? MPL_T_SHELL : MPL_T_STR;
         t->text = cf_str_between(start, p);
         if (escaped) t->text = mpl_unescape(t->text);
         lex->next = p + 1;
         return;
     } else if (c == '$' || c == '@' || isalpha((unsigned char)c) || c == '_' ||
                (c == '%' && end - p >= 2 && (isalpha((unsigned char)p[1]) || p[1] == '_'))) {
+        if (c == '$' && end - p > 1 && p[1] == '?') {
+            t->kind = MPL_T_ID;
+            t->text = CF_STR_LIT("$?");
+            lex->next = p + 2;
+            lex->dynamic = true;
+            return;
+        }
+        if (c == '%') lex->dynamic = true;
         bool sigil = c == '$' || c == '@' || c == '%';
         p++;
         while (p < end && (isalnum((unsigned char)*p) || *p == '_')) p++;
@@ -284,6 +297,23 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
         mpl_expect_sym(lex, ">");
         return e;
     }
+    if (lex->t.kind == MPL_T_SHELL) {
+        lex->dynamic = true;
+        MplExpr *e = mpl_expr(MPL_E_CALL, line);
+        e->text = CF_STR_LIT("qx");
+        e->nargs = 1;
+        e->args = mpl_alloc(sizeof(*e->args));
+        e->args[0] = mpl_expr(MPL_E_STR, line);
+        e->args[0]->text = lex->t.text;
+        mpl_next(lex);
+        return e;
+    }
+    if (lex->t.kind == MPL_T_REAL) {
+        MplExpr *e = mpl_expr(MPL_E_REAL, line);
+        e->text = lex->t.text;
+        mpl_next(lex);
+        return e;
+    }
     if (lex->t.kind == MPL_T_NUM) {
         MplExpr *e = mpl_expr(MPL_E_NUM, line);
         e->num = lex->t.num;
@@ -300,30 +330,72 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
         MplExpr *e = mpl_expr(MPL_E_VAR, line);
         e->text = lex->t.text;
         mpl_next(lex);
-        /* A bareword followed by '(' is a function call. */
-        if (mpl_is_sym(lex, "(")) {
+        if (e->text.ptr[0] == '$' && (mpl_is_sym(lex, "[") || mpl_is_sym(lex, "{"))) {
+            bool hash = mpl_is_sym(lex, "{");
+            lex->dynamic = true;
+            mpl_next(lex);
+            e->kind = MPL_E_INDEX;
+            e->num = hash;
+            e->a = mpl_parse_expr(lex);
+            if (hash && e->a->kind == MPL_E_VAR && !strchr("$@%", e->a->text.ptr[0]))
+                e->a->kind = MPL_E_STR;
+            if (hash) mpl_expect_sym(lex, "}");
+            else mpl_expect_sym(lex, "]");
+        } else if (mpl_is_sym(lex, "(")) {
             e->kind = MPL_E_CALL;
             mpl_parse_args(lex, e);
+        } else if (MPL_IS(e->text, "system") || MPL_IS(e->text, "keys") || MPL_IS(e->text, "values") ||
+                   MPL_IS(e->text, "exists") || MPL_IS(e->text, "delete") ||
+                   MPL_IS(e->text, "defined") || MPL_IS(e->text, "scalar") ||
+                   MPL_IS(e->text, "length") || MPL_IS(e->text, "chomp") ||
+                   MPL_IS(e->text, "shift") || MPL_IS(e->text, "sort") || MPL_IS(e->text, "unshift")) {
+            e->kind = MPL_E_CALL;
+            e->args = mpl_alloc(sizeof(*e->args));
+            if (MPL_IS(e->text, "chomp") && mpl_is_sym(lex, ";")) {
+                e->args[0] = mpl_expr(MPL_E_VAR, line);
+                e->args[0]->text = CF_STR_LIT("$_");
+            } else e->args[0] = mpl_parse_primary(lex);
+            e->nargs = 1;
+            if (MPL_IS(e->text, "unshift")) {
+                while (mpl_accept_sym(lex, ",")) {
+                    e->args = mpl_grow(e->args, e->nargs, sizeof(*e->args));
+                    e->args[e->nargs++] = mpl_parse_expr(lex);
+                }
+            }
         }
+        if (mpl_external(lex->externs, e->text)) return e;
+        if (MPL_IS(e->text, "undef") || MPL_IS(e->text, "@ARGV") ||
+            (e->kind == MPL_E_CALL && (MPL_IS(e->text, "join") || MPL_IS(e->text, "system") || MPL_IS(e->text, "qx") || MPL_IS(e->text, "exists") ||
+             MPL_IS(e->text, "delete") || MPL_IS(e->text, "keys") || MPL_IS(e->text, "values") ||
+             MPL_IS(e->text, "defined") || MPL_IS(e->text, "chomp") || MPL_IS(e->text, "sort") ||
+             MPL_IS(e->text, "shift") || MPL_IS(e->text, "unshift")))) lex->dynamic = true;
         return e;
     }
-    if (mpl_accept_sym(lex, "(")) {
-        MplExpr *e = mpl_parse_expr(lex);
-        mpl_expect_sym(lex, ")");
-        return e;
-    }
-    /* List literal: (1, 2, 3) is already a call/paren; [] is a literal. */
-    if (mpl_accept_sym(lex, "[")) {
-        MplExpr *e = mpl_expr(MPL_E_LIST, line);
-        if (mpl_accept_sym(lex, "]")) return e;
-        for (;;) {
-            MplExpr *item = mpl_parse_expr(lex);
-            e->args = mpl_grow(e->args, e->nargs, sizeof(*e->args));
-            e->args[e->nargs++] = item;
-            if (mpl_accept_sym(lex, ",")) continue;
-            mpl_expect_sym(lex, "]");
-            return e;
+    if (mpl_is_sym(lex, "(") || mpl_is_sym(lex, "[")) {
+        bool square = mpl_is_sym(lex, "[");
+        mpl_next(lex);
+        MplExpr *list = NULL;
+        if (!(square ? mpl_is_sym(lex, "]") : mpl_is_sym(lex, ")"))) {
+            MplExpr *first = mpl_parse_expr(lex);
+            if (!square && mpl_accept_sym(lex, ")")) return first;
+            list = mpl_expr(MPL_E_LIST, line);
+            for (;;) {
+                if (mpl_accept_sym(lex, "=>")) {
+                    if (first->kind == MPL_E_VAR && !strchr("$@%", first->text.ptr[0]))
+                        first->kind = MPL_E_STR;
+                } else if (!(square ? mpl_is_sym(lex, "]") : mpl_is_sym(lex, ")"))) {
+                    mpl_expect_sym(lex, ",");
+                }
+                list->args = mpl_grow(list->args, list->nargs, sizeof(*list->args));
+                list->args[list->nargs++] = first;
+                if (square ? mpl_is_sym(lex, "]") : mpl_is_sym(lex, ")")) break;
+                first = mpl_parse_expr(lex);
+            }
         }
+        if (square) mpl_expect_sym(lex, "]");
+        else mpl_expect_sym(lex, ")");
+        lex->dynamic = true;
+        return list ? list : mpl_expr(MPL_E_LIST, line);
     }
     if (mpl_is_kw(lex, "my") || mpl_is_kw(lex, "our") || mpl_is_kw(lex, "local")) {
         /* `my $x` and `my ($x, $y)` in an expression position. */
@@ -338,6 +410,10 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
         mpl_next(lex);
         MplExpr *e = mpl_expr(MPL_E_CALL, line);
         e->text = name;
+        if (mpl_is_sym(lex, "(")) {
+            mpl_parse_args(lex, e);
+            return e;
+        }
         if (lex->t.kind != MPL_T_EOF && !mpl_is_sym(lex, ";") &&
             !mpl_is_sym(lex, "}") && !mpl_is_sym(lex, ")") &&
             !mpl_is_sym(lex, ",")) {
@@ -345,6 +421,7 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
                 MplExpr *a = mpl_parse_expr(lex);
                 e->args = mpl_grow(e->args, e->nargs, sizeof(*e->args));
                 e->args[e->nargs++] = a;
+                if (MPL_IS(name, "pop")) break;
                 if (mpl_accept_sym(lex, ",")) continue;
                 break;
             }
@@ -372,6 +449,7 @@ static MplExpr *mpl_parse_unary(MplLex *lex) {
         MplExpr *e = mpl_expr(MPL_E_INCDEC, line);
         e->text = op;
         e->a = mpl_parse_unary(lex);
+        lex->needs_numeric = true;
         e->num = 0;   /* prefix */
         return e;
     }
@@ -392,6 +470,7 @@ static MplExpr *mpl_parse_unary(MplLex *lex) {
         p->text = lex->t.text;
         mpl_next(lex);
         p->a = e;
+        lex->needs_numeric = true;
         p->num = 1;   /* postfix */
         return p;
     }
@@ -413,11 +492,19 @@ static MplExpr *mpl_parse_bin(MplLex *lex, int minprec) {
     MplExpr *left = mpl_parse_unary(lex);
     for (;;) {
         int prec = lex->t.kind == MPL_T_SYM ? mpl_binprec(lex->t.text) : 0;
+        if (lex->t.kind == MPL_T_ID && (MPL_IS(lex->t.text, "eq") || MPL_IS(lex->t.text, "ne"))) {
+            lex->dynamic = true;
+            prec = 4;
+        }
         if (prec < minprec) return left;
         int line = lex->t.line;
         CfStr op = lex->t.text;
         mpl_next(lex);
         MplExpr *right = mpl_parse_bin(lex, prec + 1);
+        if (!MPL_IS(op, ".")) {
+            lex->needs_numeric = true;
+            if (left->kind == MPL_E_STR || right->kind == MPL_E_STR) lex->dynamic = true;
+        }
         MplExpr *e = mpl_expr(MPL_E_OP, line);
         e->text = op;
         e->a = left;
@@ -438,6 +525,7 @@ static MplExpr *mpl_parse_expr(MplLex *lex) {
         q->a = e;
         q->b = t;
         q->c = f;
+        if (t->kind == MPL_E_STR || f->kind == MPL_E_STR) lex->dynamic = true;
         return q;
     }
     /* Assignment, lowest precedence and right associative. */
@@ -451,6 +539,9 @@ static MplExpr *mpl_parse_expr(MplLex *lex) {
         a->text = op;
         a->a = e;
         a->b = rhs;
+        if (!MPL_IS(op, ".=")) lex->needs_numeric = true;
+        if (rhs->kind == MPL_E_STR || (rhs->kind == MPL_E_OP && MPL_IS(rhs->text, ".")))
+            lex->dynamic = true;
         return a;
     }
     return e;
@@ -491,7 +582,13 @@ static MplStmt *mpl_parse_decl(MplLex *lex) {
     s->names = names;
     s->nnames = count;
     s->text = names[0];
-    if (mpl_accept_sym(lex, "=")) s->e = mpl_parse_expr(lex);
+    if (mpl_accept_sym(lex, "=")) {
+        s->e = mpl_parse_expr(lex);
+        if (s->e->kind == MPL_E_STR || (s->e->kind == MPL_E_OP && MPL_IS(s->e->text, ".")))
+            lex->stored_text = true;
+        if (s->text.ptr[0] == '@' && !(s->e->kind == MPL_E_VAR && MPL_IS(s->e->text, "@_")))
+            lex->dynamic = true;
+    }
     return s;
 }
 
@@ -556,8 +653,9 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
     if (mpl_is_kw(lex, "for") || mpl_is_kw(lex, "foreach")) {
         mpl_next(lex);
         MplStmt *s = mpl_stmt(MPL_S_FOR, line);
-        if (mpl_is_kw(lex, "my") || mpl_is_kw(lex, "our") || mpl_is_kw(lex, "local") ||
-            mpl_is_sym(lex, "(")) {
+        if (mpl_is_sym(lex, "(")) {
+            s->text = CF_STR_LIT("$_");
+        } else if (mpl_is_kw(lex, "my") || mpl_is_kw(lex, "our") || mpl_is_kw(lex, "local")) {
             unsigned count = 0;
             int decl_my = 0;
             CfStr *names = mpl_var_list(lex, &count, &decl_my);
@@ -660,8 +758,14 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
         } else if (lex->t.kind == MPL_T_ID) {
             MplLex look = *lex;
             mpl_next(&look);
+            bool builtin = MPL_IS(lex->t.text, "scalar") || MPL_IS(lex->t.text, "length") ||
+                MPL_IS(lex->t.text, "keys") || MPL_IS(lex->t.text, "values") ||
+                MPL_IS(lex->t.text, "defined") || MPL_IS(lex->t.text, "exists") ||
+                MPL_IS(lex->t.text, "delete") || MPL_IS(lex->t.text, "sort") ||
+                MPL_IS(lex->t.text, "shift") || MPL_IS(lex->t.text, "system");
             if (MPL_IS(lex->t.text, "STDERR") || MPL_IS(lex->t.text, "STDOUT") ||
-                look.t.kind == MPL_T_STR || look.t.kind == MPL_T_ID || look.t.kind == MPL_T_NUM) {
+                (!builtin && (look.t.kind == MPL_T_STR || look.t.kind == MPL_T_NUM ||
+                 (look.t.kind == MPL_T_ID && !MPL_IS(look.t.text, "eq") && !MPL_IS(look.t.text, "ne"))))) {
                 handle = lex->t.text;
                 *lex = look;
             }
@@ -715,6 +819,11 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
                 break;
             }
         }
+        if (call->nargs > 2 || (call->nargs == 2 && (call->args[1]->kind == MPL_E_STR ||
+            call->args[1]->kind == MPL_E_READ || call->args[1]->kind == MPL_E_READDIR ||
+            (call->args[1]->kind == MPL_E_OP && MPL_IS(call->args[1]->text, ".")))))
+            lex->dynamic = true;
+        if (call->nargs == 2 && call->args[1]->kind == MPL_E_VAR) lex->needs_numeric = true;
         MplStmt *s = mpl_stmt(MPL_S_EXPR, line);
         s->e = call;
         mpl_accept_sym(lex, ";");
@@ -927,4 +1036,5 @@ void mpl_parse(CfStr source, MplProgram *out) {
     for (unsigned i = 0; i < out->nsubs; i++)
         if (mpl_external(out->externs, out->subs[i].name))
             mpl_die(out->subs[i].line, "subroutine conflicts with extern declaration");
+    out->dynamic = lex.dynamic || (!lex.externs && lex.stored_text && (lex.needs_numeric || out->nsubs));
 }

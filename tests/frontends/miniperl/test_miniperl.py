@@ -264,6 +264,40 @@ def check(tmp):
                 verify(arch, data, output + b"\r\n", 0)
             count += 1
 
+    streams(examples / "shell.pl", "", "direct\nCaptured: captured\n", "")
+    streams(examples / "counts.pl", "", "apple 2\npear 3\nplum 1\n", "")
+    mixed = write(tmp, "mixed.pl", r"""
+        my %h = (a => 1, b => "hello");
+        my @a = (1, "two", 3);
+        push @a, "four", 5;
+        unshift @a, 0;
+        print join(" ", @a), "\n";
+        my $v = $h{b};
+        print $v, "\n";
+        $v = $h{a} + 1.5;
+        print $v, "\n";
+        $h{a} += 3;
+        $a[7] = "last";
+        print $a[-1], " ", $h{a}, " ", scalar @a, "\n";
+        print delete($h{b}), " ";
+        print "gone\n" unless exists $h{b};
+        my $i = 0;
+        while ($i < 300) {
+            $h{$i} = $i + 1;
+            $i++;
+        }
+        print scalar(keys %h), " ", $h{127}, "\n";
+    """)
+    streams(mixed, "", "0 1 two 3 four 5\nhello\n2.5\nlast 4 8\nhello gone\n301 128\n", "")
+    unique = write(tmp, "unique.pl", r"""
+        my %seen;
+        while (<STDIN>) { chomp; print $_, "\n" unless $seen{$_}++; }
+    """)
+    streams(unique, "hi\nhi\n" + long_line + "\n0", "hi\n" + long_line + "\n0\n", "")
+    run("coerce", 'my $x="7"; if (0) { $x=42; } print $x, " ", $x+3; $x=9; print $x;', "7 109")
+    run("list_sub", 'sub twice { my ($x)=@_; return $x . $x; }'
+        'my @a=("hi",2); for (@a) { print twice($_); }', "hihi22")
+    run("list_ops", 'my @a=(1,2,"three"); print shift @a, " ", pop @a, " ", @a;', "1 three 2")
     streams(examples / "extern.pl", "", "directory opened\nLength: 16\n", "")
     streams(examples / "pipe.pl", "", "direct\ncaptured\nBytes: 8\n", "")
     # Link a real C shim, including small signed and unsigned return values.
@@ -314,7 +348,7 @@ def check(tmp):
 
     # Outside the subset: a diagnostic, not a silent wrong answer.
     for name, source, needle in [
-        ("hash", "my %h;\n", "hash"),
+        ("bad_hash", 'my %h=("unpaired");', "pairs"),
         ("unknown_fn", "print nosuch(1);\n", "unknown function"),
         ("bad_string", 'print "unterminated;\n', "unterminated"),
     ]:

@@ -1,0 +1,285 @@
+/* C source compiled by CFabric for programs with dynamic values. Small
+ * integers are immediate. Zero means undef, even pointers name owned text.
+ * The program owns a pool so values survive collection growth and getline. */
+#define MPL_C(...) #__VA_ARGS__ "\n"
+static const char mpl_values[] =
+    "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n"
+    MPL_C(
+typedef intptr_t V;
+typedef struct Page { struct Page *prev; size_t left; } Page;
+static Page *pages;
+static void *take(size_t n) {
+    n = (n + 7) & ~(size_t)7;
+    if (!pages || pages->left < n) {
+        size_t size = n < 4096 ? 4096 : n;
+        Page *p = calloc(1, sizeof(Page) + size);
+        if (!p) exit(1);
+        p->prev = pages;
+        p->left = size;
+        pages = p;
+    }
+    pages->left -= n;
+    return (char *)(pages + 1) + pages->left;
+}
+static void release(void) {
+    while (pages) {
+        Page *prev = pages->prev;
+        free(pages);
+        pages = prev;
+    }
+}
+static V integer(V n) { return (V)(((uintptr_t)n << 1) | 1); }
+static V string(const char *s) {
+    size_t n = strlen(s) + 1;
+    return (V)memcpy(take(n), s, n);
+}
+static char *text(V v) {
+    if (!v) return "";
+    if (!(v & 1)) return (char *)v;
+    char *buf = take(32);
+    snprintf(buf, 32, "%lld", (long long)(v >> 1));
+    return buf;
+}
+static double number(V v) {
+    if (v & 1) return v >> 1;
+    if (!v) return 0;
+    return strtod((char *)v, 0);
+}
+static V numeric(double x) {
+    if (x >= -1073741824 && x <= 1073741823 && x == (int)x) return integer((int)x);
+    char *buf = take(48);
+    snprintf(buf, 48, "%.15g", x);
+    return (V)buf;
+}
+static int truth(V v) {
+    if (!v || v == 1) return 0;
+    if (v & 1) return 1;
+    char *s = (char *)v;
+    return *s && !(s[0] == '0' && !s[1]);
+}
+static V cat(V a, V b) {
+    char *x = text(a), *y = text(b);
+    size_t n = strlen(x), m = strlen(y);
+    char *s = take(n + m + 1);
+    memcpy(s, x, n);
+    memcpy(s + n, y, m + 1);
+    return (V)s;
+}
+static V change(V *p, V delta, int post) {
+    V old = *p;
+    *p = numeric(number(old) + delta);
+    return post ? old : *p;
+}
+static V update(V *p, V x, int op) {
+    if (op == '.') return *p = cat(*p, x);
+    double a = number(*p), b = number(x);
+    if (op == '+') return *p = numeric(a+b);
+    if (op == '-') return *p = numeric(a-b);
+    if (op == '*') return *p = numeric(a*b);
+    if (!b) exit(1);
+    return *p = numeric(a/b);
+}
+static V trim(V *v) {
+    char *s = text(*v);
+    size_t n = strlen(s);
+    if (!n || s[n-1] != '\n') return integer(0);
+    *v = string(s);
+    ((char *)*v)[n-1] = 0;
+    return integer(1);
+}
+static void output(FILE *out, V v) {
+    if (v & 1) fprintf(out, "%lld", (long long)(v >> 1));
+    else if (v) fputs((char *)v, out);
+}
+);
+
+static const char mpl_arrays[] = MPL_C(
+typedef struct { V *items; V len; V cap; } Array;
+static V *element(Array *a, V i, int write) {
+    if (i < 0) i += a->len;
+    if (i < 0 || i > 0x3ffffff) {
+        if (write) exit(1);
+        return 0;
+    }
+    if (i >= a->len) {
+        if (!write) return 0;
+        if (i >= a->cap) {
+            V cap = a->cap ? a->cap : 4;
+            while (cap <= i) cap *= 2;
+            V *items = take(sizeof(V) * cap);
+            if (a->len) memcpy(items, a->items, sizeof(V) * a->len);
+            a->items = items;
+            a->cap = cap;
+        }
+        while (a->len <= i) a->items[a->len++] = 0;
+    }
+    return a->items + i;
+}
+static V at(Array *a, V i) {
+    V *p = element(a, i, 0);
+    return p ? *p : 0;
+}
+static V push(Array *a, V x) {
+    *element(a, a->len, 1) = x;
+    return integer(a->len);
+}
+static V copy_array(Array *a, Array *src) {
+    if (a != src) {
+        a->len = 0;
+        for (V i = 0; i < src->len; i++) push(a, src->items[i]);
+    }
+    return integer(a->len);
+}
+static V pop(Array *a) { return a->len ? a->items[--a->len] : 0; }
+static V shift(Array *a) {
+    if (!a->len) return 0;
+    V first = a->items[0];
+    a->len--;
+    memmove(a->items, a->items+1, sizeof(V)*a->len);
+    return first;
+}
+static V unshift(Array *a, V x) {
+    push(a, 0);
+    memmove(a->items+1, a->items, sizeof(V)*(a->len-1));
+    a->items[0] = x;
+    return integer(a->len);
+}
+static V join(V sep, Array *a) {
+    char *delim = text(sep);
+    size_t d = strlen(delim), n = 1;
+    for (V i = 0; i < a->len; i++) n += strlen(text(a->items[i])) + d;
+    char *buf = take(n), *end = buf;
+    for (V i = 0; i < a->len; i++) {
+        if (i) { memcpy(end, delim, d); end += d; }
+        char *part = text(a->items[i]);
+        size_t len = strlen(part);
+        memcpy(end, part, len);
+        end += len;
+    }
+    *end = 0;
+    return (V)buf;
+}
+static Array *sorted(Array *a) {
+    Array *r = take(sizeof(Array));
+    for (V i = 0; i < a->len; i++) {
+        V v = a->items[i], j = i;
+        push(r, v);
+        while (j && strcmp(text(r->items[j-1]), text(v)) > 0) {
+            r->items[j] = r->items[j-1];
+            j--;
+        }
+        r->items[j] = v;
+    }
+    return r;
+}
+);
+
+static const char mpl_hashes[] = MPL_C(
+typedef struct Entry { char *key; V value; unsigned hash; struct Entry *next; } Entry;
+typedef struct { Entry **bins; unsigned cap; unsigned len; } Map;
+static Entry **bucket(Map *m, V key, int add) {
+    char *s = text(key);
+    unsigned h = 2166136261u;
+    for (unsigned char *p = (unsigned char *)s; *p; p++) h = (h ^ *p) * 16777619u;
+    if (!m->cap || (add && m->len >= m->cap)) {
+        unsigned cap = m->cap ? 2*m->cap : 8;
+        Entry **bins = take(sizeof(Entry *) * cap);
+        for (unsigned i = 0; i < m->cap; i++) {
+            Entry *e = m->bins[i];
+            while (e) {
+                unsigned k = e->hash & (cap-1);
+                Entry *next = e->next;
+                e->next = bins[k];
+                bins[k] = e;
+                e = next;
+            }
+        }
+        m->cap = cap;
+        m->bins = bins;
+    }
+    Entry **p = &m->bins[h & (m->cap-1)];
+    while (*p && strcmp((*p)->key, s)) p = &(*p)->next;
+    if (!*p && add) {
+        Entry *e = take(sizeof(Entry));
+        e->hash = h;
+        e->key = s;
+        *p = e;
+        m->len++;
+    }
+    return p;
+}
+static V get(Map *m, V key) {
+    Entry *e = *bucket(m, key, 0);
+    return e ? e->value : 0;
+}
+static V erase(Map *m, V key) {
+    Entry **p = bucket(m, key, 0);
+    if (!*p) return 0;
+    Entry *e = *p;
+    *p = e->next;
+    m->len--;
+    return e->value;
+}
+static Array *entries(Map *m, int values) {
+    Array *a = take(sizeof(Array));
+    for (unsigned i = 0; i < m->cap; i++) {
+        for (Entry *e = m->bins[i]; e; e = e->next)
+            push(a, values ? e->value : (V)e->key);
+    }
+    return a;
+}
+);
+
+static const char mpl_lines[] = MPL_C(
+static V read_line(FILE *fp) {
+    size_t n = 0, cap = 128;
+    int c = fgetc(fp);
+    if (c < 0) return 0;
+    char *s = take(cap);
+    while (c >= 0) {
+        if (n + 1 == cap) {
+            cap *= 2;
+            char *next = take(cap);
+            memcpy(next, s, n);
+            s = next;
+        }
+        s[n++] = c;
+        if (c == '\n') break;
+        c = fgetc(fp);
+    }
+    s[n] = 0;
+    return (V)s;
+}
+);
+
+static const char mpl_shell[] = MPL_C(
+extern FILE *popen(const char *, const char *);
+extern int pclose(FILE *);
+static V status;
+static V run_command(V cmd, int capture) {
+    if (!capture) {
+        fflush(stdout);
+        status = integer(system(text(cmd)));
+        return status;
+    }
+    FILE *p = popen(text(cmd), "r");
+    if (!p) { status = integer(-1); return 0; }
+    size_t n = 0, cap = 256;
+    char *s = take(cap);
+    for (;;) {
+        if (n + 1 == cap) {
+            cap *= 2;
+            char *next = take(cap);
+            memcpy(next, s, n);
+            s = next;
+        }
+        size_t got = fread(s + n, 1, cap - n - 1, p);
+        if (!got) break;
+        n += got;
+    }
+    s[n] = 0;
+    status = integer(pclose(p));
+    return (V)s;
+}
+);
+#undef MPL_C
