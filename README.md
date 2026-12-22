@@ -105,6 +105,10 @@ Inlined calls do not set `errno`.
 | :---: | :---: | :---: |
 | ![MSX2 Mandelbrot](docs/img/mandel_msx2.png) | ![BBC Micro Mandelbrot](docs/img/mandel_bbc.png) | ![MS-DOS VGA Mandelbrot](docs/img/mandel_dos32.png) |
 
+| Atari 800 (ANTIC Mode 8) | NES (CHR-RAM, four shades) | SNES (BG1 4bpp, LoROM) |
+| :---: | :---: | :---: |
+| ![Atari 800 Mandelbrot](docs/img/mandel_atari800.png) | ![NES Mandelbrot](docs/img/mandel_nes.png) | ![SNES Mandelbrot](docs/img/mandel_snes.png) |
+
 ---
 
 ## Supported Languages
