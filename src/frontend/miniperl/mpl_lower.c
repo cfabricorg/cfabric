@@ -682,6 +682,16 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
     }
     case MPL_E_OP: {
         uint16_t a = mpl_lower_expr(l, e->a);
+        /* A guard may protect a pointer dereference or a side effect. */
+        if (MPL_IS(e->text, "&&") || MPL_IS(e->text, "||")) {
+            uint32_t done = cf_new_label(e->line);
+            unsigned result = mpl_new_slot(l->core);
+            mpl_slot_write(result, a);
+            mpl_label(MPL_IS(e->text, "&&") ? OP_BRZ : OP_BRNZ, a, done);
+            mpl_slot_write(result, mpl_lower_expr(l, e->b));
+            mpl_label(OP_LABEL, WIRE_NONE, done);
+            return mpl_slot_read(result);
+        }
         bool concat = MPL_IS(e->text, ".");
         bool left_str = concat && mpl_expr_is_str(l, e->a);
         uint16_t b = mpl_lower_expr(l, e->b);
@@ -691,10 +701,6 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
         if (MPL_IS(e->text, "*")) return mpl_node(OP_MUL, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
         if (MPL_IS(e->text, "/")) return mpl_node(OP_SDIV, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
         if (MPL_IS(e->text, "%")) return mpl_node(OP_SMOD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
-        if (MPL_IS(e->text, "&&"))
-            return mpl_node(OP_MUX, FLAG_PURE, 0, b, mpl_const(0), a, 0);
-        if (MPL_IS(e->text, "||"))
-            return mpl_node(OP_MUX, FLAG_PURE, 0, a, b, a, 0);
         int cc = mpl_cmp_cc(e->text);
         if (cc >= 0)
             return mpl_node(OP_CMP, FLAG_PURE | FLAG_BOOL, (uint8_t)cc, a, b, WIRE_NONE, 0);
@@ -702,9 +708,17 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
     }
     case MPL_E_TERNARY: {
         uint16_t c = mpl_lower_expr(l, e->a);
-        uint16_t t = mpl_lower_expr(l, e->b);
-        uint16_t f = mpl_lower_expr(l, e->c);
-        return mpl_node(OP_MUX, FLAG_PURE, 0, t, f, c, 0);
+        if (e->b->kind == MPL_E_NUM && e->c->kind == MPL_E_NUM)
+            return mpl_node(OP_MUX, FLAG_PURE, 0, mpl_const(e->b->num), mpl_const(e->c->num), c, 0);
+        uint32_t other = cf_new_label(e->line), done = cf_new_label(e->line);
+        unsigned result = mpl_new_slot(l->core);
+        mpl_label(OP_BRZ, c, other);
+        mpl_slot_write(result, mpl_lower_expr(l, e->b));
+        mpl_label(OP_JMP, WIRE_NONE, done);
+        mpl_label(OP_LABEL, WIRE_NONE, other);
+        mpl_slot_write(result, mpl_lower_expr(l, e->c));
+        mpl_label(OP_LABEL, WIRE_NONE, done);
+        return mpl_slot_read(result);
     }
     case MPL_E_CALL:
         return mpl_lower_call(l, e);

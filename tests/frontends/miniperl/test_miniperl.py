@@ -307,6 +307,8 @@ def check(tmp):
                     'while (my $name = readdir($dir)) { $seen{$name}++; }'
                     'closedir $dir; print join("|", sort keys %seen);')
     streams(by_name, "", "|".join(sorted([".", "..", *os.listdir(entries)])), "")
+    run("guards", 'my $x=0; my $a=0 && ++$x; my $b=7 || ++$x;'
+        'my $c=$b ? ++$x : ++$x; print $a, $b, $c, $x;', "0711")
     run("number_length", 'my $a=-420; print length($a), length(0), length(17);', "412")
     streams(write(tmp, "eof.pl", 'my $s=<STDIN>; print length($s);'), "", "0", "")
     grow = write(tmp, "grow.pl", r"""
@@ -332,6 +334,7 @@ def check(tmp):
         struct Record { signed char flag; int count; const char *name; char code[5]; };
         static struct Record row = {-5, 37, "test", "ABCD"};
         struct Record *record(void) { return &row; }
+        struct Record *missing_record(void) { return 0; }
         int total(struct Record *p) { return p->flag + p->count; }
     """)
     caller = write(tmp, "shim.pl", """
@@ -342,6 +345,9 @@ def check(tmp):
         extern sub touch() -> void;
         extern struct Record { flag: i8; count: i32; name: str; code: str[5]; }
         extern sub record() -> ptr<Record>;
+        extern sub missing_record() -> ptr<Record>;
+        my $nil = missing_record();
+        if ($nil && $nil->count) { die "bad guard"; }
         extern sub total($p: ptr<Record>) -> i32;
         touch();
         my $row = record();
