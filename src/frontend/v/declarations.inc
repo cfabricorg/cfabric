@@ -187,6 +187,7 @@ static VAttributes declaration_attributes(VParser *p) {
                        cf_str_eq(attribute.text, CF_STR_LIT("autostr")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("callconv")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("sumtype_to")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("use_once")) ||
                        (attribute.text.ptr[0] >= 'A' && attribute.text.ptr[0] <= 'Z')) {
                 if (take(p, ':')) argument = metadata_argument(p);
                 else if (kind(p) == '(') {
@@ -1694,7 +1695,27 @@ static VToken cinit_name(VParser *p, const char *what) {
 }
 
 static void register_global(VParser *p, bool cinit) {
+    /* `__global C.Name &Type` and `__global C.Name = C.init` spell the
+     * C-qualified type where a V global spells its name. Rewind so the C
+     * token reaches parse_type, then read the real name. */
+    VLexer before = p->lex;
     VToken name = expect(p, V_NAME, "a global variable name");
+    bool c_typed_global = !cinit && cf_str_eq(name.text, CF_STR_LIT("C")) && kind(p) == '.';
+    if (c_typed_global) {
+        p->lex = before;
+        VType type = parse_type(p);
+        name = expect(p, V_NAME, "a global variable name");
+        VGlobal cglobal = {.name = name.text, .line = name.line, .file = p->file,
+                           .module = current_module(p), .type = type};
+        if (!p->declaring_records) {
+            if (find_global(cglobal.module, name.text))
+                cf_die(name.line, "V: duplicate global '%.*s'", CF_STR_FMT(name.text));
+            VGlobal *data = V_RESERVE(globals, globals.count + 1, name.line,
+                                      "V: cannot allocate global variables");
+            data[globals.count++] = cglobal;
+        }
+        return;
+    }
     VGlobal global = {.name = name.text, .line = name.line, .file = p->file, .module = current_module(p)};
     if (cinit) {
         global.c_type = cinit_name(p, "type name");
@@ -1773,6 +1794,12 @@ static void register_declarations(VParser *p) {
         }
         VLexer attributes = p->lex;
         VAttributes attrs = declaration_attributes(p);
+        /* `@[use_once]` may sit before a C directive, which carries the
+         * declaration itself. Its metadata has no meaning for the netlist. */
+        if (kind(p) == '#') {
+            register_directive(p);
+            continue;
+        }
         bool public = take(p, V_PUB);
         if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("comptime")) && peek(p) == V_FN) {
             v_advance(&p->lex);

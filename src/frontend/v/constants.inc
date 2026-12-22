@@ -789,6 +789,58 @@ static VStaticValue static_string_literal(VParser *p, VToken text) {
     return result;
 }
 
+static void skip_branch_condition(VParser *p) {
+    while (kind(p) && kind(p) != '{' && kind(p) != '}') {
+        if (kind(p) == '(' || kind(p) == '[') {
+            if (!v_skip_group(&p->lex, kind(p))) cf_die(line(p), "V: unterminated constant condition");
+        } else {
+            v_advance(&p->lex);
+        }
+    }
+}
+
+/* `const x = if flag { 6 } else { 5 }` folds when the condition is itself a
+ * constant. A runtime condition leaves the constant to the runtime path. */
+static VStaticValue parse_static_branch(VParser *p, CfStr name) {
+    VStaticValue value = {0};
+    enter(p);
+    bool otherwise = false, chosen = false, runtime = false;
+    do {
+        if (otherwise) {
+            chosen = true;
+        } else {
+            VLexer condition = p->lex;
+            p->scanning_static = true;
+            VStaticValue tested = parse_static_value(p, name);
+            p->scanning_static = false;
+            if (!tested.type || tested.runtime) {
+                runtime = true;
+                p->lex = condition;
+                skip_branch_condition(p);
+            } else {
+                chosen = tested.type == VT_BOOL && tested.value.integer != 0;
+            }
+        }
+        if (runtime) {
+            skip_block(&p->lex);
+        } else if (chosen && !value.type) {
+            if (kind(p) != '{') cf_die(line(p), "V: expected a constant branch");
+            v_advance(&p->lex);
+            value = parse_static_value(p, name);
+            expect(p, '}', "'}' after constant branch");
+        } else {
+            chosen = false;
+            skip_block(&p->lex);
+        }
+        if (otherwise || !take(p, V_ELSE)) break;
+        otherwise = !take(p, V_IF);
+    } while (true);
+    p->depth--;
+    if (runtime) return (VStaticValue){.runtime = true};
+    if (!value.type) return value;
+    return value;
+}
+
 static VStaticValue parse_static_atom(VParser *p, CfStr name) {
     if (kind(p) == V_CT_EVAL || (kind(p) == '$' && token(p).text.len > 1) ||
         (kind(p) == V_NAME && peek(p) == '(' && comptime_value_function(p, token(p))))
@@ -816,6 +868,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         return bits;
     }
     if (take(p, V_CT_IF)) return parse_static_condition(p, name);
+    if (take(p, V_IF)) return parse_static_branch(p, name);
     if (p->scanning_static && kind(p) == '&' && peek(p) == '{') {
         v_advance(&p->lex);
         skip_block(&p->lex);

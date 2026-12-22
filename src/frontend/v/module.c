@@ -1196,7 +1196,11 @@ void v_load_program(VProgram *program, const char *path, const char *source,
     char canonical[PATH_MAX];
     if (!realpath(path ? path : ".", canonical)) cf_die(0, "V: cannot find input '%s'", path ? path : ".");
     bool grouped = path && directory(canonical);
-    bool main_file = path && suffix(canonical, "/main.v");
+    /* An entry file spells its name `main.v`, `main.c.v`, `main_linux.v` and
+     * so on. Any of them owns the sibling sources of its module. */
+    const char *base = strrchr(canonical, '/');
+    base = base ? base + 1 : canonical;
+    bool main_file = path && !strncmp(base, "main", 4) && (base[4] == '.' || base[4] == '_');
     if (path && !grouped) parent(canonical);
     find_project_root(program->root, canonical);
     program->module_count = 1;

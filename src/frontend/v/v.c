@@ -14318,7 +14318,18 @@ static VType parse_type(VParser *p) {
             if (alias) return alias;
             VType record = declared_c_record_type(p, type);
             if (record) return record;
-            cf_die(type.line, "V: unsupported C type 'C.%.*s'", CF_STR_FMT(type.text));
+            /* A pointer to an opaque C object: `&C.Name` and `C.Name` are the
+             * same nominal tag, so a declared global and its uses agree. */
+            if (kind(p) == '&' || kind(p) == V_AND) {
+                unsigned depth = 0;
+                while (kind(p) == '&' || kind(p) == V_AND) {
+                    depth += kind(p) == V_AND ? 2 : 1;
+                    v_advance(&p->lex);
+                }
+                return pointer_tag(type, depth, true, VT_VOID);
+            }
+            if (!c_symbol(type.text)) cf_die(type.line, "V: invalid foreign type name");
+            return pointer_tag(type, 1, true, VT_VOID);
         }
         name = expect(p, V_NAME, "a type name after module qualifier");
         VType alias = accessible_alias(p, (uint16_t)imported, name);
