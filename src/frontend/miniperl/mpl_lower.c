@@ -1,8 +1,8 @@
 /* miniperl: direct IR lowering for the bootstrap subset.
  *
  * Scalars live in slots unless a subroutine references a top-level name.
- * Read-only integer arrays use packed literals. Mutable arrays store their
- * length and elements in one data-arena global. */
+ * Read-only integer arrays use packed literals. Mutable integer arrays
+ * grow on hosted targets and use bounded storage on small targets. */
 #include "miniperl.h"
 #include "diag.h"
 
@@ -19,7 +19,7 @@ typedef struct {
 
 typedef struct {
     CfStr name;
-    uint32_t off;
+    uint32_t off, items, cap;
     unsigned count;      /* nonzero for a read-only literal */
     uint8_t scale;
     bool mutated;
@@ -36,7 +36,7 @@ typedef struct {
 } MplLower;
 
 enum { MPL_NUMBER, MPL_TEXT, MPL_LENGTH, MPL_APPEND, MPL_HELPERS };
-enum { MPL_BUF_SIZE = 1024 };
+enum { MPL_BUF_SIZE = 1024, MPL_STACK_CAP = 4096 };
 
 typedef struct MplBuffer {
     struct MplBuffer *next;
@@ -350,8 +350,8 @@ static uint16_t mpl_arg_get(MplLower *l, unsigned i) {
     return mpl_slot_read(i);
 }
 
-/* Keep relocations on the array symbol. The memory displacement skips
- * the length word, and the index scales by the size of an i64. */
+/* Always relocate the base symbol. Inline storage skips the length
+ * word with a memory displacement. Heap storage holds only elements. */
 static uint16_t mpl_array_length(MplArray *a) {
     return a->count ? mpl_const(a->count) : mpl_glob_load(a->off);
 }
@@ -365,17 +365,42 @@ static uint16_t mpl_elem_load(MplArray *a, uint16_t index) {
                         base, index, WIRE_NONE, 0);
     }
     return mpl_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(mpl_mem(), mpl_scale()),
-                    mpl_glob_addr(a->off), index, WIRE_NONE, cf_ptr_size());
+                    a->items ? mpl_glob_load(a->items) : mpl_glob_addr(a->off),
+                    index, WIRE_NONE, a->items ? 0 : cf_ptr_size());
 }
 
 static void mpl_elem_store(MplArray *a, uint16_t index, uint16_t value) {
     mpl_node(OP_MEM_ST, 0, MEM_AUX(mpl_mem(), mpl_scale()),
-             mpl_glob_addr(a->off), index, value, cf_ptr_size());
+             a->items ? mpl_glob_load(a->items) : mpl_glob_addr(a->off),
+             index, value, a->items ? 0 : cf_ptr_size());
 }
 
 static uint16_t mpl_array_push(MplLower *l, MplArray *a, uint16_t v) {
-    (void)l;
     uint16_t len = mpl_glob_load(a->off);
+    uint32_t room = cf_new_label(0);
+    uint16_t cap = a->items ? mpl_glob_load(a->cap) : mpl_const(MPL_STACK_CAP);
+    uint16_t full = mpl_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, len, cap, WIRE_NONE, 0);
+    mpl_label(OP_BRZ, full, room);
+    if (a->items) {
+        uint32_t fail = cf_new_label(0);
+        uint16_t limit = mpl_const(cf_ptr_size() == 4 ? INT32_MAX / 8 - 4 : INT64_MAX / 16 - 4);
+        uint16_t safe = mpl_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, cap, limit, WIRE_NONE, 0);
+        mpl_label(OP_BRZ, safe, fail);
+        uint16_t next = mpl_binary(OP_ADD, mpl_binary(OP_ADD, cap, cap), mpl_const(4));
+        uint16_t bytes = mpl_binary(OP_MUL, next, mpl_const(cf_ptr_size()));
+        CType params[] = {mpl_string, {.base = mpl_type()}};
+        int id = mpl_extern("realloc", 2, false, mpl_string, params);
+        uint16_t args[] = {mpl_glob_load(a->items), bytes};
+        uint16_t ptr = mpl_call(l, OP_EXTERN_CALL, id, args, 2, 2);
+        mpl_label(OP_BRZ, ptr, fail);
+        mpl_glob_store(a->items, ptr);
+        mpl_glob_store(a->cap, next);
+        mpl_label(OP_JMP, WIRE_NONE, room);
+        mpl_label(OP_LABEL, WIRE_NONE, fail);
+        mpl_call_ext1(l, mpl_exit_id(), mpl_const(1));
+    }
+    mpl_node(OP_RET, 0, 0, mpl_const(1), WIRE_NONE, WIRE_NONE, 0);
+    mpl_label(OP_LABEL, WIRE_NONE, room);
     mpl_elem_store(a, len, v);
     uint16_t newlen = mpl_node(OP_ADD, FLAG_PURE, 0, len, mpl_const(1),
                                WIRE_NONE, 0);
@@ -384,13 +409,16 @@ static uint16_t mpl_array_push(MplLower *l, MplArray *a, uint16_t v) {
 }
 
 static uint16_t mpl_array_pop(MplLower *l, MplArray *a) {
-    (void)l;
+    unsigned slot = mpl_new_slot(l->core);
+    mpl_slot_write(slot, mpl_const(0));
+    uint32_t done = cf_new_label(0);
     uint16_t len = mpl_glob_load(a->off);
-    uint16_t newlen = mpl_node(OP_SUB, FLAG_PURE, 0, len, mpl_const(1),
-                               WIRE_NONE, 0);
-    uint16_t v = mpl_elem_load(a, newlen);
-    mpl_glob_store(a->off, newlen);
-    return v;
+    mpl_label(OP_BRZ, len, done);
+    uint16_t index = mpl_binary(OP_SUB, len, mpl_const(1));
+    mpl_slot_write(slot, mpl_elem_load(a, index));
+    mpl_glob_store(a->off, index);
+    mpl_label(OP_LABEL, WIRE_NONE, done);
+    return mpl_slot_read(slot);
 }
 
 static uint16_t mpl_pair_format(bool left_str, bool right_str) {
@@ -456,6 +484,24 @@ static uint16_t mpl_foreign_call(MplLower *l, MplExpr *e, MplExtern *fn) {
     return mpl_convert(result, fn->result);
 }
 
+/* Decimal length includes a minus sign. Signed division works even for
+ * the most negative integer, without building a temporary string. */
+static uint16_t mpl_decimal_length(MplLower *l, uint16_t v) {
+    unsigned n = mpl_new_slot(l->core), digits = mpl_new_slot(l->core);
+    mpl_slot_write(n, v);
+    mpl_slot_write(digits, mpl_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
+                                   v, mpl_const(0), WIRE_NONE, 0));
+    uint32_t top = cf_new_label(0), done = cf_new_label(0);
+    mpl_label(OP_LABEL, WIRE_NONE, top);
+    mpl_slot_write(digits, mpl_binary(OP_ADD, mpl_slot_read(digits), mpl_const(1)));
+    uint16_t q = mpl_binary(OP_SDIV, mpl_slot_read(n), mpl_const(10));
+    mpl_slot_write(n, q);
+    mpl_label(OP_BRZ, q, done);
+    mpl_label(OP_JMP, WIRE_NONE, top);
+    mpl_label(OP_LABEL, WIRE_NONE, done);
+    return mpl_slot_read(digits);
+}
+
 static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
     CfStr name = e->text;
     MplExtern *fn = mpl_external(g_unit.prog->externs, name);
@@ -479,7 +525,13 @@ static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
         if (e->nargs != 1)
             cf_micro_diag_error_at(e->line, 0, "miniperl: length takes one argument");
         if (e->args[0]->kind == MPL_E_STR) return mpl_const(e->args[0]->text.len);
+        if (e->args[0]->kind == MPL_E_NUM) {
+            char buf[32];
+            return mpl_const(snprintf(buf, sizeof(buf), "%lld", (long long)e->args[0]->num));
+        }
         uint16_t str = mpl_lower_expr(l, e->args[0]);
+        if (!mpl_expr_is_str(l, e->args[0])) return mpl_decimal_length(l, str);
+        str = mpl_node(OP_MUX, FLAG_PURE, 0, str, mpl_str_addr(CF_STR_LIT("")), str, 0);
         if (mpl_console()) return mpl_helper(l, MPL_LENGTH, &str);
         return mpl_call_ext1(l, mpl_strlen_id(), str);
     }
@@ -607,8 +659,8 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
             MplArray *a = mpl_array_find(e->a->text);
             if (!a) cf_micro_diag_error_at(e->line, 0, "miniperl: unknown array '%.*s'", CF_STR_FMT(e->a->text));
             uint16_t v = mpl_lower_expr(l, e->b);
-            mpl_elem_store(a, mpl_const(0), v);
-            mpl_glob_store(a->off, mpl_const(1));
+            mpl_glob_store(a->off, mpl_const(0));
+            mpl_array_push(l, a, v);
             return v;
         }
         MplVar *var = mpl_resolve(l, e->a->text);
@@ -939,7 +991,14 @@ static void mpl_scan_globals(MplProgram *prog) {
         MplArray *a = &g_unit.arrays[i];
         if (a->mutated || !a->count) {
             a->count = 0;
-            a->off = mpl_global_alloc(a->name, cf_ptr_size() * (1 + 4096));
+            if (mpl_console() || (g_cf.cli_flags & CLI_BARE_METAL) ||
+                g_cf.target_arch == ARCH_JVM || g_cf.target_arch == ARCH_WASM) {
+                a->off = mpl_global_alloc(a->name, cf_ptr_size() * (1 + MPL_STACK_CAP));
+            } else {
+                a->off = mpl_global_alloc(a->name, cf_ptr_size());
+                a->items = mpl_global_alloc(CF_STR_LIT("__mpl_items"), cf_ptr_size());
+                a->cap = mpl_global_alloc(CF_STR_LIT("__mpl_cap"), cf_ptr_size());
+            }
             continue;
         }
         unsigned width = 1u << a->scale;
@@ -1038,6 +1097,15 @@ void mpl_compile_pipeline(const char *source, const char *path) {
     }
     mpl_lower_block(l, prog.top, prog.ntop);
     mpl_free_lines(l);
+    for (unsigned i = 0; i < g_unit.narrays; i++) {
+        MplArray *a = &g_unit.arrays[i];
+        if (!a->items) continue;
+        int id = mpl_extern("free", 1, false, (CType){.base = TY_VOID}, &mpl_string);
+        mpl_call_ext1(l, id, mpl_glob_load(a->items));
+        mpl_glob_store(a->items, mpl_const(0));
+        mpl_glob_store(a->cap, mpl_const(0));
+        mpl_glob_store(a->off, mpl_const(0));
+    }
     if (g_cf.node_count == main->start_node || g_cf.nodes[g_cf.node_count - 1].op != OP_RET)
         mpl_node(OP_RET, 0, 0, mpl_const(0), WIRE_NONE, WIRE_NONE, 0);
     main->end_node = g_cf.node_count;

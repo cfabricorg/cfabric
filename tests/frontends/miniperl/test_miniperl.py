@@ -298,6 +298,17 @@ def check(tmp):
     run("list_sub", 'sub twice { my ($x)=@_; return $x . $x; }'
         'my @a=("hi",2); for (@a) { print twice($_); }', "hihi22")
     run("list_ops", 'my @a=(1,2,"three"); print shift @a, " ", pop @a, " ", @a;', "1 three 2")
+    run("number_length", 'my $a=-420; print length($a), length(0), length(17);', "412")
+    streams(write(tmp, "eof.pl", 'my $s=<STDIN>; print length($s);'), "", "0", "")
+    grow = write(tmp, "grow.pl", r"""
+        my @a;
+        my @b;
+        my $empty = pop @a;
+        my $i = 0;
+        while ($i < 5000) { push @a, $i; push @b, $i + 1; $i++; }
+        print scalar @a, " ", pop @a, " ", pop @b;
+    """)
+    streams(grow, "", "5000 4999 5000", "")
     run("pod", "=head1 Hidden\n\nillegal code!\n\n=cut\nprint 7;\n__DATA__\n!?", "7")
     run("native_pod", "=begin cfabric\n\nprint 8;\n\n=end cfabric\n\n=cut\nprint 9;", "89")
     streams(examples / "extern.pl", "", "directory opened\nLength: 16\n", "")
