@@ -29,6 +29,7 @@ typedef enum {
 
 typedef struct {
     MplTokKind kind;
+    bool interpolate;
     int line;
     int64_t num;
     CfStr text;

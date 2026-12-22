@@ -11,9 +11,10 @@ sub add {
     return $self;
 }
 
-sub value {
+sub describe {
     my $self = shift;
-    return $self->{value};
+    my $type = ref($self);
+    return "$type $self->{value}";
 }
 
 package DoubleCounter;
@@ -29,5 +30,5 @@ package main;
 
 my @counters = (Counter->new(10), DoubleCounter->new(10));
 for my $counter (@counters) {
-    print ref($counter), " ", $counter->add(3)->value(), "\n";
+    print $counter->add(3)->describe(), "\n";
 }

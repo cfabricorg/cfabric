@@ -338,6 +338,17 @@ def check(tmp):
     missing_method = write(tmp, "missing_method.pl",
                            'package Foo; sub new {bless {}, shift} package main; Foo->new()->missing();')
     streams(missing_method, "", "", "Unknown method missing for Foo\n", 255)
+    interp = write(tmp, "interp.pl", r"""
+        package Point;
+        sub new { my ($class,$x,$y)=@_; bless { x => $x, y => $y }, $class }
+        sub name { my ($self) = @_; return "($self->{x},$self->{y})"; }
+        package main;
+        my $a = Point->new(5,6);
+        my $s = $a->name;
+        print "\$s = ${s}!\n", '$s', "\n";
+    """)
+    streams(interp, "", "$s = (5,6)!\n$s\n", "")
+    run("interpolate", 'my $a=123; print "hi $a\\n";', "hi 123\n")
     run("number_length", 'my $a=-420; print length($a), length(0), length(17);', "412")
     streams(write(tmp, "eof.pl", 'my $s=<STDIN>; print length($s);'), "", "0", "")
     grow = write(tmp, "grow.pl", r"""

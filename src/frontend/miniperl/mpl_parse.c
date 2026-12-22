@@ -88,14 +88,16 @@ static int mpl_hexval(int c) {
     return -1;
 }
 
-static CfStr mpl_unescape(CfStr raw) {
+static CfStr mpl_unescape(CfStr raw, bool single) {
     char *buf = mpl_alloc(raw.len);
     size_t n = 0;
     for (size_t i = 0; i < raw.len; i++) {
         char c = raw.ptr[i];
         if (c == '\\') {
             c = raw.ptr[++i]; /* scanner already consumed the escaped byte */
-            switch (c) {
+            if (single) {
+                if (c != '\'' && c != '\\') buf[n++] = '\\';
+            } else switch (c) {
             case 'n': c = '\n'; break;
             case 't': c = '\t'; break;
             case 'r': c = '\r'; break;
@@ -195,8 +197,10 @@ static void mpl_next(MplLex *lex) {
     } else if (c == '"' || c == '\'' || c == '`') {
         start = ++p;
         bool escaped = false;
+        t->interpolate = false;
         while (p < end && *p != c) {
-            if (c == '"' && *p == '\\') {
+            if (c != '\'' && *p == '$') t->interpolate = true;
+            if (*p == '\\') {
                 escaped = true;
                 if (++p == end) break;
             }
@@ -205,7 +209,7 @@ static void mpl_next(MplLex *lex) {
         if (p == end) mpl_die(line, "unterminated string");
         t->kind = c == '`' ? MPL_T_SHELL : MPL_T_STR;
         t->text = cf_str_between(start, p);
-        if (escaped) t->text = mpl_unescape(t->text);
+        if (escaped && !t->interpolate) t->text = mpl_unescape(t->text, c == '\'');
         lex->next = p + 1;
         return;
     } else if (c == '$' || c == '@' || isalpha((unsigned char)c) || c == '_' ||
@@ -305,6 +309,76 @@ static void mpl_parse_args(MplLex *lex, MplExpr *call) {
     }
 }
 
+static MplExpr *mpl_string_part(MplExpr *lhs, MplExpr *rhs, int line) {
+    if (!lhs) return rhs;
+    MplExpr *cat = mpl_expr(MPL_E_OP, line);
+    cat->text = CF_STR_LIT(".");
+    cat->a = lhs;
+    cat->b = rhs;
+    return cat;
+}
+
+static MplExpr *mpl_literal(CfStr text, int line) {
+    MplExpr *s = mpl_expr(MPL_E_STR, line);
+    s->text = memchr(text.ptr, '\\', text.len) ? mpl_unescape(text, false) : text;
+    return s;
+}
+
+/* Split before decoding escapes, so \$ stays literal. These substitutions
+ * accept names and named fields, never arbitrary expressions. */
+static MplExpr *mpl_string_expr(MplLex *lex) {
+    MplTok t = lex->t;
+    if (!t.interpolate) {
+        MplExpr *s = mpl_expr(MPL_E_STR, t.line);
+        s->text = t.text;
+        return s;
+    }
+    const char *part = t.text.ptr, *p = part, *end = p + t.text.len;
+    MplExpr *result = NULL;
+    while (p < end) {
+        if (*p == '\\') { p += 2; continue; }
+        if (*p++ != '$') continue;
+        const char *dollar = p - 1;
+        bool braced = p < end && *p == '{';
+        if (braced) p++;
+        const char *name = p;
+        while (p < end && (isalnum((unsigned char)*p) || *p == '_')) p++;
+        if (p == name) continue;
+        if (p - name + 1 >= CF_IDENT_SIZE) mpl_die(t.line, "identifier too long");
+        MplExpr *var = mpl_expr(MPL_E_VAR, t.line);
+        if (braced) {
+            if (p == end || *p != '}') mpl_die(t.line, "unterminated scalar interpolation");
+            char *id = mpl_alloc(1 + (size_t)(p - name));
+            id[0] = '$';
+            memcpy(id + 1, name, (size_t)(p - name));
+            var->text = cf_str(id, 1 + (size_t)(p - name));
+            p++;
+        } else var->text = cf_str_between(dollar, p);
+        if (!braced && end - p >= 3 && !memcmp(p, "->{", 3)) {
+            p += 3;
+            const char *key = p;
+            while (p < end && (isalnum((unsigned char)*p) || *p == '_')) p++;
+            if (p == key || p == end || *p != '}') mpl_die(t.line, "expected a named field in string");
+            MplExpr *field = mpl_expr(MPL_E_FIELD, t.line);
+            field->a = var;
+            field->text = cf_str_between(key, p);
+            if (!lex->externs) {
+                lex->dynamic = lex->objects = true;
+                field->b = mpl_literal(field->text, t.line);
+            }
+            var = field;
+            p++;
+        }
+        if (part != dollar)
+            result = mpl_string_part(result, mpl_literal(cf_str_between(part, dollar), t.line), t.line);
+        result = mpl_string_part(result, var, t.line);
+        part = p;
+    }
+    if (part != end || !result || result->kind != MPL_E_OP)
+        result = mpl_string_part(result, mpl_literal(cf_str_between(part, end), t.line), t.line);
+    return result;
+}
+
 static MplExpr *mpl_parse_primary(MplLex *lex) {
     int line = lex->t.line;
     if (mpl_accept_sym(lex, "{")) {
@@ -360,8 +434,7 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
         e->text = CF_STR_LIT("qx");
         e->nargs = 1;
         e->args = mpl_alloc(sizeof(*e->args));
-        e->args[0] = mpl_expr(MPL_E_STR, line);
-        e->args[0]->text = lex->t.text;
+        e->args[0] = mpl_string_expr(lex);
         mpl_next(lex);
         return e;
     }
@@ -378,8 +451,7 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
         return e;
     }
     if (lex->t.kind == MPL_T_STR) {
-        MplExpr *e = mpl_expr(MPL_E_STR, line);
-        e->text = lex->t.text;
+        MplExpr *e = mpl_string_expr(lex);
         mpl_next(lex);
         return e;
     }
