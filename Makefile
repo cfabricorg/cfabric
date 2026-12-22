@@ -201,7 +201,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-rust test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-miniperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets test-cfpkg \
+.PHONY: all lib x64 clean test test-rust test-gpu test-par test-portable test-c-testsuite test-vala test-v test-v-upstream test-ts test-tforth test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-miniperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets test-cfpkg \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -969,6 +969,10 @@ test-wren-native: all
 
 bench-wren: all
 	python3 bench/benchmark_wren.py --runs 7
+
+# Optional external C conformance suite (clones c-testsuite into build/ on first run):
+test-c-testsuite: all
+	python3 tests/external/c-testsuite/run.py
 
 test-portable: all
 	python3 tests/backends/test_syscalls.py

@@ -266,11 +266,12 @@ make test-selfhost             # the compiler compiles its own sources
 make test-bsd-vm               # optional: boot BSD ELF images under QEMU
 make test-elf-vm               # optional: boot Linux ELF images under QEMU
 make golden-check              # verify IR/Verilog/Wasm corpus unchanged
+make test-c-testsuite          # optional external c-testsuite single-exec (needs network)
 python3 tests/backends/fpga/test_fpga_hls.py # C + Tier-1 Micro + Mimas V2 VGA HLS suite
 python3 tests/backends/fpga/test_fpga_synth.py # Yosys synth_ice40 + nextpnr-ice40 --up5k
 ```
 
-See [`docs/architecture.md`](docs/architecture.md), [`docs/parallelism.md`](docs/parallelism.md), [`docs/compile-parallelism.md`](docs/compile-parallelism.md), [`docs/copy-and-patch.md`](docs/copy-and-patch.md), and [`docs/bsd-vm.md`](docs/bsd-vm.md) / [`docs/elf-vm.md`](docs/elf-vm.md) for compiler internals and the BSD/Linux VM runtime suites.
+See [`docs/architecture.md`](docs/architecture.md), [`docs/parallelism.md`](docs/parallelism.md), [`docs/compile-parallelism.md`](docs/compile-parallelism.md), [`docs/copy-and-patch.md`](docs/copy-and-patch.md), [`docs/c-testsuite.md`](docs/c-testsuite.md) for the external C conformance suite, and [`docs/bsd-vm.md`](docs/bsd-vm.md) / [`docs/elf-vm.md`](docs/elf-vm.md) for compiler internals and the BSD/Linux VM runtime suites.
 
 ## License
 

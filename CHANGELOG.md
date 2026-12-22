@@ -59,6 +59,11 @@ All notable changes to CFabric are recorded here. The format follows
   - The 6502 backend now writes Atari 800 `.xex` executables (DOS 2.0S segments, `$80`-based zero page, CIO `putchar`) and NES `.nes` iNES cartridges (32K PRG at `$8000`, CHR-RAM, interrupt vectors). See `docs/6502-targets.md`.
   - Added `examples/mandelbrot_6502_atari800.c`, `examples/mandelbrot_6502_nes.c` and `examples/mandelbrot_65816_snes.c` with `make atari-mandelbrot`, `nes-mandelbrot` and `snes-mandelbrot`.
   - Added `tests/backends/65816/w65816_run.c` (65816 interpreter with SNES PPU-port capture), `test_65816_emu.py`, `test_65816_snes.py`, `test_6502_atari.py` and `test_6502_nes.py`.
+- **c-testsuite conformance**: CFabric now passes all 220/220
+  [c-testsuite](https://github.com/c-testsuite/c-testsuite) `single-exec` tests.
+  Added `make test-c-testsuite` (clones into `build/c-testsuite`) and
+  [`docs/c-testsuite.md`](docs/c-testsuite.md) with the list of compiler fixes
+  the suite drove and manual-run instructions.
 
 - **s390x target (IBM z/Architecture, Linux and z/OS)**:
   - Added `--arch=s390x`/`--arch=s390`/`--arch=systemz`, `--target=s390x-linux` and `--target=s390x-zos`, a big-endian LP64 data model, and spill-all register partitioning.
@@ -560,6 +565,14 @@ All notable changes to CFabric are recorded here. The format follows
   - Local arrays and structs now work on the 6502: `OP_STACK_ADDR` reserves `local_mem_bytes` in the frame and `OP_ALLOCA` carves dynamic storage from the software stack.
   - `OP_UXTW`/`OP_UXTH`/`OP_SXTW`/`OP_SXTH`/`OP_SXTB` conversions are implemented instead of silently dropped, fixing `unsigned int` round trips.
   - 65816-specific: variable shifts shifted the shift count instead of the value, signed comparisons were emitted unsigned, and `<=`/`>=` boolean materialisation was wrong near equality.
+- **C99 conformance from c-testsuite**: fixed integer-literal typing, `#line`
+  macro expansion/`__LINE__` mapping, `#pragma push_macro`/`pop_macro`, macro
+  rescanning and pasted-token boundaries, unbraced `switch` bodies, mixed
+  file-scope function/object declarators, qualified/function-type parameter
+  declarators, attributes in grouped abstract declarators, forward enum tag
+  completion, zero-size empty structs, `_Generic` const qualification and
+  calls, struct/union `va_arg`, and overlapping pointer initializers in the
+  object writer.
 
 - **AArch64 object-only ELF/Mach-O links**: reset stale `init_core_id` /
   `main_core_id` state in the shared Mach-O/ELF merge path so linking only
