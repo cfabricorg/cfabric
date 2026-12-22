@@ -60,6 +60,9 @@ def check(tmp):
         "foobar\n")
     run("length", 'print length("hello");\nprint "\\n";\n', "5\n")
 
+    run("numeric_concat", 'my $count=78498; print $count. "\\n";'
+        'my $s = "n=" . -42; $s .= 7; print $s; print 3 . 4;', "78498\nn=-42734")
+
     # Adjacent tokens and names sharing a prefix must use the exact slice.
     run("slices", 'sub add($n){return $n+1;}sub add2($nn){return add($nn)+2;}'
         'my $a=0b101;my $aa=0x1f;print add2($aa%$a);print "\\t\\\"ok\\\"\\n";#end',

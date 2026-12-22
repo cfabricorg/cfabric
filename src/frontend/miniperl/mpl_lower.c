@@ -341,10 +341,15 @@ static uint16_t mpl_array_pop(MplLower *l, MplArray *a) {
     return v;
 }
 
-/* `$a . $b`: snprintf("%s%s") into a character buffer in the data arena.
- * Each concatenation gets its own slot, so nested concatenations do not
- * overwrite each other. */
-static uint16_t mpl_concat(MplLower *l, uint16_t a, uint16_t b) {
+static uint16_t mpl_pair_format(bool left_str, bool right_str) {
+    char fmt[9];
+    int len = snprintf(fmt, sizeof(fmt), "%s%s", left_str ? "%s" : mpl_int_format(),
+                       right_str ? "%s" : mpl_int_format());
+    return mpl_str_addr(cf_str(fmt, (size_t)len));
+}
+
+/* Stored concatenations use a separate buffer for each expression. */
+static uint16_t mpl_concat(MplLower *l, uint16_t a, bool left_str, uint16_t b, bool right_str) {
     g_cf.data_used = (g_cf.data_used + 15u) & ~15u;
     const uint32_t size = 1024;
     if (g_cf.global_count >= MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
@@ -364,7 +369,7 @@ static uint16_t mpl_concat(MplLower *l, uint16_t a, uint16_t b) {
     CType params[3] = {{.base = TY_I8, .ptr_depth = 1}, {.base = cf_ptr_size() == 4 ? TY_U32 : TY_U64},
                        {.base = TY_I8, .ptr_depth = 1}};
     int id = mpl_extern("snprintf", 3, true, (CType){.base = TY_I32}, params);
-    uint16_t fmt = mpl_str_addr(CF_STR_LIT("%s%s"));
+    uint16_t fmt = mpl_pair_format(left_str, right_str);
     uint16_t args[5] = {buf, mpl_const(size), fmt, a, b};
     mpl_call(l, OP_EXTERN_CALL, id, args, 5, 3);
     return buf;
@@ -503,27 +508,31 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
         }
         MplVar *var = mpl_resolve(l, e->a->text);
         uint16_t rhs = mpl_lower_expr(l, e->b);
-        var->is_str = mpl_expr_is_str(l, e->b);
+        bool string = mpl_expr_is_str(l, e->b);
         if (!MPL_IS(e->text, "=")) {
             uint16_t cur = mpl_read(var);
             if (MPL_IS(e->text, "+=")) rhs = mpl_node(OP_ADD, FLAG_PURE, 0, cur, rhs, WIRE_NONE, 0);
             else if (MPL_IS(e->text, "-=")) rhs = mpl_node(OP_SUB, FLAG_PURE, 0, cur, rhs, WIRE_NONE, 0);
             else if (MPL_IS(e->text, "*=")) rhs = mpl_node(OP_MUL, FLAG_PURE, 0, cur, rhs, WIRE_NONE, 0);
             else if (MPL_IS(e->text, "/=")) rhs = mpl_node(OP_SDIV, FLAG_PURE, 0, cur, rhs, WIRE_NONE, 0);
-            else if (MPL_IS(e->text, ".=")) rhs = mpl_concat(l, cur, rhs);
+            else if (MPL_IS(e->text, ".=")) rhs = mpl_concat(l, cur, var->is_str, rhs, string);
+            string = MPL_IS(e->text, ".=");
         }
+        var->is_str = string;
         mpl_write(var, rhs);
         return rhs;
     }
     case MPL_E_OP: {
         uint16_t a = mpl_lower_expr(l, e->a);
+        bool concat = MPL_IS(e->text, ".");
+        bool left_str = concat && mpl_expr_is_str(l, e->a);
         uint16_t b = mpl_lower_expr(l, e->b);
+        if (concat) return mpl_concat(l, a, left_str, b, mpl_expr_is_str(l, e->b));
         if (MPL_IS(e->text, "+")) return mpl_node(OP_ADD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
         if (MPL_IS(e->text, "-")) return mpl_node(OP_SUB, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
         if (MPL_IS(e->text, "*")) return mpl_node(OP_MUL, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
         if (MPL_IS(e->text, "/")) return mpl_node(OP_SDIV, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
         if (MPL_IS(e->text, "%")) return mpl_node(OP_SMOD, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
-        if (MPL_IS(e->text, ".")) return mpl_concat(l, a, b);
         if (MPL_IS(e->text, "&&"))
             return mpl_node(OP_MUX, FLAG_PURE, 0, b, mpl_const(0), a, 0);
         if (MPL_IS(e->text, "||"))
@@ -591,16 +600,17 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
                         ? mpl_stream(l, s->handle, s->line) : WIRE_NONE;
         MplExpr *e = s->e;
         /* Print concatenated strings directly, without a bounded temporary. */
-        if (e && e->kind == MPL_E_OP && MPL_IS(e->text, ".") &&
-            mpl_expr_is_str(l, e->a) && mpl_expr_is_str(l, e->b)) {
+        if (e && e->kind == MPL_E_OP && MPL_IS(e->text, ".")) {
             uint16_t a = mpl_lower_expr(l, e->a);
+            bool left_str = mpl_expr_is_str(l, e->a);
             uint16_t b = mpl_lower_expr(l, e->b);
+            bool right_str = mpl_expr_is_str(l, e->b);
             if (stream == WIRE_NONE) {
-                uint16_t args[] = {mpl_str_addr(CF_STR_LIT("%s%s")), a, b};
+                uint16_t args[] = {mpl_pair_format(left_str, right_str), a, b};
                 mpl_call(l, OP_EXTERN_CALL, mpl_printf_id(), args, 3, 1);
             } else {
-                mpl_fprint(l, stream, a, true);
-                mpl_fprint(l, stream, b, true);
+                mpl_fprint(l, stream, a, left_str);
+                mpl_fprint(l, stream, b, right_str);
             }
         } else if (e) {
             uint16_t v = mpl_lower_expr(l, e);
