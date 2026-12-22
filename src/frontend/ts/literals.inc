@@ -266,9 +266,9 @@ static bool property_site(TsParser *p, TsValue key, TsValue *site) {
         g_cf.global_count > MAX_GLOBALS / 2) return false;
     const CfTsString *name = literal_string((uint32_t)g_cf.nodes[key.wire].imm);
     if (name->length == 4 && name->text[0] == 's' && name->text[1] == 'i') return false;
-    uint32_t id = allocate_data(p->lex.token.line, TY_VOID, 24);
-    /* No object has this many properties. */
-    initial_word(id, 16, -1);
+    uint32_t id = allocate_data(p->lex.token.line, TY_VOID, 64);
+    /* No object looks like this. */
+    for (uint32_t way = 0; way < 4; way++) initial_word(id, 16 * way, -1);
     *site = ts_value(TY_I64, emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, g_cf.globals[id].data_off));
     return true;
 }
@@ -356,7 +356,18 @@ static void flush_object_literal(TsParser *p, TsValue *object, bool *created,
     }
     uint16_t length_wire = constant(p, FLAG_NONNEG, (int64_t)count);
     store_literal_word(p, collection, (int32_t)offsetof(CfTsCollection, length), MEM_I64, length_wire);
-    store_literal_word(p, object->wire, (int32_t)offsetof(CfTsAny, plain), MEM_U32, length_wire);
+    if (g_cf.global_count > MAX_GLOBALS / 2) return;
+    uint32_t known = label(p);
+    uint32_t id = allocate_data(p->lex.token.line, TY_VOID, 8);
+    TsValue args[2] = {*object, ts_value(TY_I64, emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, g_cf.globals[id].data_off))};
+    uint16_t shape = emit(p, OP_MEM_LD, 0, MEM_U32, args[1].wire, WIRE_NONE, 0);
+    store_literal_word(p, object->wire, (int32_t)offsetof(CfTsAny, shape), MEM_U32, shape);
+    uint32_t unknown = label(p);
+    branch(p, OP_BRZ, shape, unknown);
+    branch(p, OP_JMP, WIRE_NONE, known);
+    rare(p, unknown);
+    runtime_call(p, CF_STR_LIT("__cf_ts_literal_shape"), TY_VOID, args, 2);
+    branch(p, OP_LABEL, WIRE_NONE, known);
 }
 
 static TsValue object_literal(TsParser *p) {

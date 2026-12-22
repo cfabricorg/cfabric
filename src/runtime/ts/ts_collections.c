@@ -498,7 +498,7 @@ CfTsAny *__cf_ts_collection_op(CfTsAny *self, const CfTsString *op, CfTsAny *key
         if (!t || obj->prototype != cf_ts_collection_protos[t->set + 2*t->weak]) {
             for (CfTsAny *p = self; p && p->tag == CF_TS_OBJECT; p = ((TsAggregate *)p)->prototype) {
                 CfTsProperty *method = cf_ts_own_field(p, op);
-                if (method) return cf_ts_call_instance(self, cf_ts_slot_box(method), key, value);
+                if (method) return cf_ts_call_instance(self, cf_ts_slot_box(p->as.collection, method), key, value);
             }
         }
     }

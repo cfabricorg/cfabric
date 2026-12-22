@@ -14,7 +14,7 @@ static CfTsAny *cf_ts_node_get(const CfTsAny *object, const char *name) {
     cf_ts_core_expect_tag(object, CF_TS_OBJECT, "object");
     CfTsCollection *fields = object->as.collection;
     for (i = 0; i < fields->length; i++)
-        if (cf_ts_node_equal(fields->entries[i].key, name)) return cf_ts_slot_box(&fields->entries[i]);
+        if (cf_ts_node_equal(fields->entries[i].key, name)) return cf_ts_slot_box((CfTsCollection *)fields, &fields->entries[i]);
     return 0;
 }
 

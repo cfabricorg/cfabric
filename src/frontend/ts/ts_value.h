@@ -54,10 +54,10 @@ struct CfTsAny {
         CfTsAny *pending_release;
     } lifetime;
     enum CfTsTag tag;
-    /* How many entries of an object may be read without further checks; zero for
-     * everything else and once an object has an accessor. Compiled code compares
-     * it together with the tag, so it must never exceed the length. */
-    uint32_t plain;
+    /* A number for the keys of an object, their order, which of the values are
+     * numbers and whether the entries are in the box. Compiled code compares it
+     * together with the tag. Zero when not known, or for other values. */
+    uint32_t shape;
     union {
         bool boolean;
         double number;

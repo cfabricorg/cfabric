@@ -158,11 +158,15 @@ static void cf_ts_grow_entries(CfTsCollection *c) {
 
 /* Arrays and objects hold numbers themselves. Borrowing one gives it a box
  * that the entry then owns; reading one makes a new box. */
-static CfTsAny *cf_ts_slot_box(const CfTsProperty *entry) {
+static void cf_ts_forget_shape(CfTsCollection *c) {
+    ((CfTsAny *)c - 1)->shape = 0; /* the box is right before it */
+}
+
+static CfTsAny *cf_ts_slot_box(CfTsCollection *c, CfTsProperty *entry) {
     if (entry->numeric) {
-        CfTsProperty *own = (CfTsProperty *)entry;
-        own->slot.box = __cf_ts_any_from_number(own->slot.number);
-        own->numeric = 0;
+        entry->slot.box = __cf_ts_any_from_number(entry->slot.number);
+        entry->numeric = 0;
+        cf_ts_forget_shape(c);
     }
     return entry->slot.box;
 }
@@ -204,8 +208,9 @@ static void cf_ts_slot_give(CfTsProperty *entry, CfTsAny *value) {
 }
 
 /* Replace the value; releasing the old one can run finalizers last. */
-static void cf_ts_slot_set(CfTsProperty *entry, CfTsAny *value) {
+static void cf_ts_slot_set(CfTsCollection *c, CfTsProperty *entry, CfTsAny *value) {
     CfTsAny *old = entry->numeric ? 0 : entry->slot.box;
+    if (!old || value->tag == CF_TS_NUMBER) cf_ts_forget_shape(c);
     cf_ts_slot_fill(entry, value);
     if (old && old->lifetime.refs) __cf_ts_any_release(old);
 }
@@ -358,22 +363,78 @@ static CfTsProperty *cf_ts_find_field(CfTsCollection *c, const CfTsString *key) 
     return i ? &c->entries[i - 1] : 0;
 }
 
-/* Where a property access in the program found its property last time: compiled
- * code looks there first. Only a key that is never freed can be remembered. */
-typedef struct { const CfTsString *key; size_t offset; uint64_t limit; } CfTsSite;
+/* Shapes live forever, so only keys that do can be part of one, and there is a
+ * limit for programs that use objects as dictionaries. */
+typedef struct { size_t length; uint32_t id; const char *key[]; } CfTsShape;
+enum { CF_TS_SHAPE_SLOTS = 2048, CF_TS_SHAPE_LENGTH = 64 };
+static CfTsShape *cf_ts_shapes[CF_TS_SHAPE_SLOTS];
+static uint32_t cf_ts_shape_count;
 
-static CfTsProperty *cf_ts_site_field(CfTsCollection *c, const CfTsString *key, CfTsSite *site) {
-    size_t i = site->offset / sizeof(CfTsProperty);
-    if (i < c->length && c->entries[i].key == site->key) return &c->entries[i];
+static uint32_t cf_ts_shape(CfTsAny *object) {
+    if (object->shape) return object->shape;
+    CfTsCollection *c = object->as.collection;
+    if (!c->length || c->length > CF_TS_SHAPE_LENGTH || ((TsAggregate *)object)->table) return 0;
+    const char *key[CF_TS_SHAPE_LENGTH];
+    size_t length = 2 * c->length + (c->entries == c->first);
+    uint64_t hash = length;
+    for (size_t i = 0; i < c->length; i++) {
+        const CfTsProperty *entry = &c->entries[i];
+        if (entry->key->refs || entry->flags) return 0;
+        key[i] = (const char *)entry->key + entry->numeric;
+        hash = (hash ^ (uint64_t)key[i]) * 0x9E3779B97F4A7C15ULL;
+        hash ^= hash >> 29;
+    }
+    size_t slot = (size_t)(hash >> 32) & (CF_TS_SHAPE_SLOTS - 1);
+    for (CfTsShape *shape; (shape = cf_ts_shapes[slot]); slot = (slot + 1) & (CF_TS_SHAPE_SLOTS - 1)) {
+        size_t i = 0;
+        if (shape->length != length) continue;
+        while (i < c->length && shape->key[i] == key[i]) i++;
+        if (i == c->length) return object->shape = shape->id;
+    }
+    if (cf_ts_shape_count == CF_TS_SHAPE_SLOTS / 2) return 0;
+    CfTsShape *shape = malloc(sizeof(CfTsShape) + c->length * sizeof(shape->key[0]));
+    if (!shape) abort();
+    shape->length = length;
+    shape->id = ++cf_ts_shape_count;
+    for (size_t i = 0; i < c->length; i++) shape->key[i] = key[i];
+    cf_ts_shapes[slot] = shape;
+    return object->shape = shape->id;
+}
+
+/* The shapes of the objects a property access in the program saw last, and
+ * where they have the property: compiled code looks there first. The place
+ * counts from the object, or with the top bit from its entries. The low bits
+ * tell of a box and of a number that must not change. Compiled code tests the
+ * first two. */
+enum { CF_TS_SITE_WAYS = 4 };
+typedef struct { uint64_t object; uint64_t place; } CfTsSeen;
+typedef struct { CfTsSeen seen[CF_TS_SITE_WAYS]; } CfTsSite;
+
+static CfTsProperty *cf_ts_site_field(CfTsAny *object, const CfTsString *key, CfTsSite *site) {
+    CfTsCollection *c = object->as.collection;
+    uint64_t head = (uint64_t)object->shape << 32 | object->tag;
+    for (int way = 0; object->shape && way < CF_TS_SITE_WAYS; way++)
+        if (site->seen[way].object == head) {
+            uint64_t place = site->seen[way].place;
+            char *base = place >> 63 ? (char *)c->entries : (char *)object;
+            char *first = (char *)&c->entries->slot;
+            return &c->entries[(size_t)(base + (place & 0x7ffffffffffffffcULL) - first) / sizeof(CfTsProperty)];
+        }
     CfTsProperty *field = cf_ts_find_field(c, key);
-    if (field && !field->key->refs) {
-        i = (size_t)(field - c->entries);
-        site->key = field->key;
-        site->offset = i * sizeof(CfTsProperty);
-        site->limit = (uint64_t)(i + 1) << 32; /* against `plain` above the tag */
+    uint32_t shape = field ? cf_ts_shape(object) : 0;
+    if (shape) {
+        bool inside = c->entries == c->first;
+        uint64_t place = (uint64_t)((char *)&field->slot - (inside ? (char *)object : (char *)c->entries));
+        if (!inside) place |= 1ULL << 63;
+        for (int way = CF_TS_SITE_WAYS - 1; way; way--) site->seen[way] = site->seen[way - 1];
+        site->seen[0].object = (uint64_t)shape << 32 | object->tag;
+        site->seen[0].place = place | (field->numeric ? field->numeric & 2 : 1);
     }
     return field;
 }
+
+/* What the objects of a literal in the program look like. */
+void __cf_ts_literal_shape(CfTsAny *object, uint32_t *shape) { *shape = cf_ts_shape(object); }
 
 /* An array index is a canonical decimal string: no leading zero, at most ten
  * digits, and it must fit a uint32. */

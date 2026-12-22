@@ -116,6 +116,8 @@ typedef struct {
     uint32_t method_count;
 } TsModule;
 
+
+
 typedef struct {
     uint32_t param_offset;
     uint8_t count, result;
@@ -162,11 +164,22 @@ typedef struct {
     uint32_t const_bi_off; /* 1-based str_pool offset for const folded BigInt, else 0. */
 } TsLocal;
 
+/* Property accesses of an outermost loop keep what they saw last in slots,
+ * which nodes set aside before the loop initialize. */
+enum { TS_LOOP_SITES = 16 };
+
+typedef struct {
+    uint32_t next, end;
+    uint16_t none;
+    struct { uint16_t site, object, place; } known[TS_LOOP_SITES];
+} TsLoopSites;
+
 typedef struct TsControl {
     unsigned first_local;
     uint32_t step, end;
     struct TsControl *outer;
     bool is_switch, has_break;
+    TsLoopSites sites; /* if there is no outer one */
 } TsControl;
 
 /* Values to release once a borrowed property or element was used: a slot is
@@ -183,6 +196,7 @@ typedef struct {
     /* The last property read, and the nodes releasing what it borrowed. */
     struct { TsElement element; uint32_t wire, first, end; } held;
     struct { uint32_t first, end; uint16_t text; int32_t literal; } same; /* the last test against a literal */
+    uint16_t place_at; /* the slot with the address from find_place */
     struct { uint32_t first, read; uint16_t slot; } joined; /* the last number computed on two paths */
     unsigned seldom; /* inside code that rarely runs */
     struct { uint32_t call, end; } unknown; /* the last call that may change anything */

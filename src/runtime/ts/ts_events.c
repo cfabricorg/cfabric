@@ -2,7 +2,7 @@
  * snapshots the records so nested emits can safely edit the live list. */
 static CfTsAny *cf_ts_at(CfTsAny *list, size_t i) {
     if (list->as.collection->dense_kind) cf_ts_collection_materialize(list->as.collection);
-    return cf_ts_slot_box(&list->as.collection->entries[i]);
+    return cf_ts_slot_box(list->as.collection, &list->as.collection->entries[i]);
 }
 
 void __cf_ts_events_init(CfTsAny *self) {
@@ -101,7 +101,7 @@ bool __cf_ts_emit(CfTsAny *self, CfTsAny *name, CfTsAny *args) {
         CfTsAny *record = cf_ts_at(snapshot, i);
         if (record->as.collection->length == 3) {
             if (cf_ts_at(record, 2)->as.boolean) continue;
-            cf_ts_slot_set(&record->as.collection->entries[2], __cf_ts_any_from_bool(true));
+            cf_ts_slot_set(record->as.collection, &record->as.collection->entries[2], __cf_ts_any_from_bool(true));
             CfTsAny *live = cf_ts_events(self);
             for (size_t j = 0; j < live->as.collection->length; j++) {
                 if (cf_ts_at(live, j) == record) { cf_ts_event_remove(live, j); break; }

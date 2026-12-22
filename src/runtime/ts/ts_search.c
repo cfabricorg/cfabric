@@ -48,7 +48,7 @@ double __cf_ts_index_of(const CfTsAny *source, const CfTsAny *item, double from)
     if (from > 0) i = (size_t)from;
     else if (from <= -1 && from > -(double)length) i = length - (size_t)(-from);
     for (; i < length; i++) {
-        if (__cf_ts_any_equal(cf_ts_slot_box(&source->as.collection->entries[i]), item)) return (double)i;
+        if (__cf_ts_any_equal(cf_ts_slot_box(source->as.collection, &source->as.collection->entries[i]), item)) return (double)i;
     }
     return -1.0;
 }

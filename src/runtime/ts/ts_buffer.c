@@ -45,7 +45,7 @@ CfTsAny *__cf_ts_buffer_from(const CfTsAny *source) {
         length = source->as.collection->length;
         out = cf_ts_buffer_new(length);
         for (i = 0; i < length; i++) {
-            CfTsAny *item = cf_ts_slot_box(&source->as.collection->entries[i]);
+            CfTsAny *item = cf_ts_slot_box(source->as.collection, &source->as.collection->entries[i]);
             cf_ts_core_expect_tag(item, CF_TS_NUMBER, "number");
             ((unsigned char *)(out + 1))[i] = cf_ts_buffer_byte(item->as.number);
         }
@@ -68,14 +68,14 @@ CfTsAny *__cf_ts_buffer_concat(const CfTsAny *list) {
     cf_ts_core_expect_tag(list, CF_TS_ARRAY, "Buffer array");
     if (list->as.collection->dense_kind) cf_ts_collection_materialize(list->as.collection);
     for (i = 0; i < list->as.collection->length; i++) {
-        const CfTsAny *part = cf_ts_slot_box(&list->as.collection->entries[i]);
+        const CfTsAny *part = cf_ts_slot_box(list->as.collection, &list->as.collection->entries[i]);
         cf_ts_core_expect_tag(part, CF_TS_BUFFER, "Buffer");
         if (part->as.byte_length > (size_t)-1 - length) cf_ts_core_error("Buffer length overflow");
         length += part->as.byte_length;
     }
     out = cf_ts_buffer_new(length);
     for (i = 0; i < list->as.collection->length; i++) {
-        const CfTsAny *part = cf_ts_slot_box(&list->as.collection->entries[i]);
+        const CfTsAny *part = cf_ts_slot_box(list->as.collection, &list->as.collection->entries[i]);
         memcpy((unsigned char *)(out + 1) + offset, part + 1, part->as.byte_length);
         offset += part->as.byte_length;
     }

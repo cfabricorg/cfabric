@@ -672,8 +672,9 @@ static const TsLocal *length_test(TsParser *p, const TsLocal **array) {
 }
 
 static void emit_loop_core(TsParser *p, bool counted) {
+    TsLoopSites sites = reserve_sites(p);
     uint32_t head = label(p);
-    TsControl loop = {.first_local = p->local_count, .step = head, .end = label(p), .outer = p->control};
+    TsControl loop = {.first_local = p->local_count, .step = head, .end = label(p), .outer = p->control, .sites = sites};
     branch(p, OP_LABEL, WIRE_NONE, head);
     const TsLocal *array = NULL, *index = counted ? length_test(p, &array) : NULL;
     refresh_views(p, index ? array : NULL);
@@ -1789,8 +1790,9 @@ static bool lower_switch(TsParser *p) {
     p->locals[p->local_count++] = (TsLocal){.slot = index, .type = TS_TYPE_ANY, .read_only = true,
                                            .optional = tested != WIRE_NONE};
     if (tested == WIRE_NONE) tested = index;
+    TsLoopSites sites = reserve_sites(p);
     TsControl control = {.first_local = p->local_count, .end = label(p), .outer = p->control,
-                         .is_switch = true};
+                         .is_switch = true, .sites = sites};
     p->control = &control;
     uint32_t test = label(p), fallback = control.end, other = label(p);
     uint16_t text = 0, units = 0;
@@ -1950,8 +1952,9 @@ static bool lower_statement(TsParser *p) {
     }
     if (take(p, TS_SWITCH)) return lower_switch(p);
     if (take(p, TS_DO)) {
+        TsLoopSites sites = reserve_sites(p);
         uint32_t head = label(p);
-        TsControl loop = {.first_local = p->local_count, .step = label(p), .end = label(p), .outer = p->control};
+        TsControl loop = {.first_local = p->local_count, .step = label(p), .end = label(p), .outer = p->control, .sites = sites};
         branch(p, OP_LABEL, WIRE_NONE, head);
         p->control = &loop;
         statement(p);

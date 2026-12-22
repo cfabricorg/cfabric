@@ -8,11 +8,6 @@ static bool cf_ts_core_length_key(const CfTsString *key) {
            key->text[5] == 'h';
 }
 
-static void cf_ts_count_plain(CfTsAny *object) {
-    size_t length = object->as.collection->length;
-    object->plain = ((TsAggregate *)object)->collection.accessors || length > 0xffffffffu ? 0 : (uint32_t)length;
-}
-
 static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
     if (object->tag == CF_TS_BUFFER) {
         uint32_t i = cf_ts_core_array_index(key);
@@ -42,14 +37,14 @@ static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
             exit(1);
         }
         if (index == array->length) __cf_ts_array_push(object, value);
-        else cf_ts_slot_set(&array->entries[index], value);
+        else cf_ts_slot_set(array, &array->entries[index], value);
         return;
     }
     cf_ts_core_expect_tag(object, CF_TS_OBJECT, "object");
     CfTsCollection *collection = object->as.collection;
     CfTsProperty *entry = cf_ts_find_field(collection, key);
     if (entry) {
-        cf_ts_slot_set(entry, value);
+        cf_ts_slot_set(collection, entry, value);
         return;
     }
     if (collection->length == collection->capacity) {
@@ -65,7 +60,7 @@ static void cf_ts_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
     if (collection->lookup && !collection->stale)
         *cf_ts_core_find_property(collection, key) = collection->length + 1;
     collection->length++;
-    cf_ts_count_plain(object);
+    object->shape = 0;
 }
 
 static void cf_ts_set_bool_slow(CfTsAny *object, double index, bool boolean) {
@@ -88,7 +83,7 @@ void __cf_ts_object_add_literal(CfTsAny *object, CfTsString *key, CfTsAny *value
     entry->flags = 0;
     entry->index = cf_ts_core_array_index(key);
     collection->length = length + 1;
-    cf_ts_count_plain(object);
+    object->shape = 0;
 }
 
 void __cf_ts_set_bool_index(CfTsAny *object, double index, bool boolean) {
@@ -115,7 +110,7 @@ void __cf_ts_set_bool_index(CfTsAny *object, double index, bool boolean) {
                 value->as.boolean = boolean;
                 if (i == array->length) {
                     __cf_ts_array_push(object, value);
-                } else cf_ts_slot_set(&array->entries[i], value);
+                } else cf_ts_slot_set(array, &array->entries[i], value);
                 return;
             }
             fprintf(stderr, "cfabric: TypeScript: expected a dense array index\n");
@@ -178,6 +173,7 @@ void __cf_ts_json_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
         if (__cf_ts_string_equal(collection->entries[i].key, key)) {
             CfTsProperty old = collection->entries[i];
             cf_ts_slot_give(&collection->entries[i], value);
+            object->shape = 0;
             cf_ts_slot_drop(&old);
             if (key->refs) __cf_ts_string_release(key);
             return;
@@ -192,7 +188,7 @@ void __cf_ts_json_object_put(CfTsAny *object, CfTsString *key, CfTsAny *value) {
     entry->flags = 0;
     entry->index = cf_ts_core_array_index(key);
     collection->length = length + 1;
-    cf_ts_count_plain(object);
+    object->shape = 0;
 }
 
 void __cf_ts_json_array_push(CfTsAny *array, CfTsAny *value) {
@@ -216,9 +212,10 @@ void __cf_ts_object_set(CfTsAny *object, CfTsString *key, CfTsAny *value) {
 /* Set a property to a number from a place in the program that did so before. */
 void __cf_ts_set_field(CfTsAny *object, CfTsString *key, CfTsSite *site, double number) {
     if (object->tag == CF_TS_OBJECT && !((TsAggregate *)object)->collection.frozen) {
-        CfTsProperty *field = cf_ts_site_field(object->as.collection, key, site);
+        CfTsProperty *field = cf_ts_site_field(object, key, site);
         if (field && !field->flags) {
             CfTsAny *old = field->numeric ? 0 : field->slot.box;
+            if (old) object->shape = 0;
             field->slot.number = number;
             field->numeric = 1;
             if (old && old->lifetime.refs) __cf_ts_any_release(old);
@@ -241,7 +238,7 @@ void __cf_ts_set_index(CfTsAny *object, double index, CfTsAny *value) {
                 cf_ts_check_writable(object);
                 if (array->dense_kind) cf_ts_collection_materialize(array);
                 if (i == array->length) __cf_ts_array_push(object, value);
-                else cf_ts_slot_set(&array->entries[i], value);
+                else cf_ts_slot_set(array, &array->entries[i], value);
                 return;
             }
             fprintf(stderr, "cfabric: TypeScript: expected a dense array index\n");

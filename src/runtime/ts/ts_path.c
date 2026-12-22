@@ -136,7 +136,7 @@ CfTsString *__cf_ts_path_join(const CfTsAny *args, bool resolve) {
     bool use_cwd = resolve;
     CfTsString *cwd = 0;
     for (i = 0; i < parts->length; i++) {
-        const CfTsString *s = cf_ts_slot_box(&parts->entries[i])->as.string;
+        const CfTsString *s = cf_ts_slot_box((CfTsCollection *)parts, &parts->entries[i])->as.string;
         if (resolve && __cf_ts_path_absolute(s)) {
             start = i;
             size = 0;
@@ -154,7 +154,7 @@ CfTsString *__cf_ts_path_join(const CfTsAny *args, bool resolve) {
         cf_ts_path_append(raw, cwd);
         __cf_ts_string_release(cwd);
     }
-    for (i = start; i < parts->length; i++) cf_ts_path_append(raw, cf_ts_slot_box(&parts->entries[i])->as.string);
+    for (i = start; i < parts->length; i++) cf_ts_path_append(raw, cf_ts_slot_box((CfTsCollection *)parts, &parts->entries[i])->as.string);
     CfTsString *out = cf_ts_path_clean(raw, !resolve);
     __cf_ts_string_release(raw);
     return out;

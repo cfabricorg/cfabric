@@ -122,7 +122,7 @@ CfTsAny *__cf_ts_sort(CfTsAny *array, CfTsAny *fn, bool copy) {
             size_t end = mid + width < n ? mid + width : n;
             size_t l = start, r = mid;
             for (size_t i = start; i < end; i++) {
-                int cmp = l == mid ? 1 : r == end ? -1 : cf_ts_sort_compare(fn, cf_ts_slot_box(&items[l]), cf_ts_slot_box(&items[r]));
+                int cmp = l == mid ? 1 : r == end ? -1 : cf_ts_sort_compare(fn, cf_ts_slot_box(out->as.collection, &items[l]), cf_ts_slot_box(out->as.collection, &items[r]));
                 if (cmp == 2) {
                     free(temp);
                     __cf_ts_any_release(out);
@@ -169,7 +169,7 @@ CfTsAny *__cf_ts_flat(CfTsAny *array, double depth) {
             level--;
             continue;
         }
-        CfTsAny *value = cf_ts_slot_box(&top->items->entries[top->next++]);
+        CfTsAny *value = cf_ts_slot_box((CfTsCollection *)top->items, &top->items->entries[top->next++]);
         if (value->tag == CF_TS_ARRAY && level + 1 <= depth) {
             if (++level == capacity) stack = cf_ts_grow_buffer(stack, &capacity, sizeof(Frame));
             stack[level].items = value->as.collection;
@@ -243,7 +243,7 @@ CfTsAny *__cf_ts_array_take(CfTsAny *array, bool front) {
     if (!a->length) return __cf_ts_any_empty(false);
     size_t index = front ? 0 : a->length - 1;
     /* Transfer the removed slot's reference to the caller. */
-    CfTsAny *value = cf_ts_slot_box(&a->entries[index]);
+    CfTsAny *value = cf_ts_slot_box(a, &a->entries[index]);
     a->length--;
     for (size_t i = index; i < a->length; i++) a->entries[i] = a->entries[i+1];
     return value;
@@ -296,7 +296,7 @@ CfTsAny *__cf_ts_splice(CfTsAny *array, CfTsAny *args) {
         else if (count < remove) remove = (size_t)count;
     }
     for (size_t i = 0; i < remove; i++) {
-        CfTsAny *item = cf_ts_slot_box(&a->entries[start+i]);
+        CfTsAny *item = cf_ts_slot_box(a, &a->entries[start+i]);
         __cf_ts_array_push(out, item);
         __cf_ts_any_release(item);
     }

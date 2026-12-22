@@ -200,20 +200,25 @@ static void typed_number_set(TsParser *p, TsValue object, TsValue index, TsValue
 }
 
 /* Store a number in a property. Where the property was before and still holds
- * a number, that is all; `numeric` and `flags` are one word. */
+ * a number, that is all. */
 static void set_number_property(TsParser *p, TsValue object, TsValue key, TsValue site, uint16_t number) {
-    uint32_t slow = label(p), done = label(p);
-    uint16_t entry = field_address(p, object, site, slow);
-    uint16_t state = emit(p, OP_MEM_LD, 0, MEM_U32, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, flags));
-    branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, state, constant(p, FLAG_NONNEG, 1 << 16), 0), slow);
-    store_literal_word(p, entry, (int32_t)offsetof(CfTsProperty, slot), MEM_F64, number);
+    uint32_t slow = label(p), done = label(p), hit = label(p);
+    unsigned seldom = p->seldom;
+    uint16_t kind, place = find_place(p, object, site.wire, false, hit, slow, &kind);
+    branch(p, OP_BRNZ, kind, slow);
+    store_literal_word(p, read_slot(p, TY_I64, p->place_at), 0, MEM_F64, number);
+    branch(p, OP_JMP, WIRE_NONE, done);
+    p->seldom = seldom;
+    branch(p, OP_LABEL, WIRE_NONE, hit);
+    uint16_t store = emit(p, OP_MEM_ST, 0, MEM_AUX(MEM_F64, 0), object.wire, read_slot(p, TY_I64, place), 0);
+    g_cf.nodes[store].in2 = number;
     branch(p, OP_JMP, WIRE_NONE, done);
     rare(p, slow);
     p->seldom++;
     TsValue args[] = {object, key, site, ts_value(TY_F64, number)};
     runtime_call(p, CF_STR_LIT("__cf_ts_set_field"), TY_VOID, args, 4);
     invalidate_dense_caches(p);
-    p->seldom--;
+    p->seldom = seldom;
     branch(p, OP_LABEL, WIRE_NONE, done);
 }
 

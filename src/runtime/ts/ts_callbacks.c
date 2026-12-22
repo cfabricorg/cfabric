@@ -67,7 +67,7 @@ CfTsAny *__cf_ts_item(CfTsAny *array, double index) {
 
 void __cf_ts_write_cell(CfTsAny *cell, CfTsAny *value) {
     if (cell->as.collection->dense_kind) cf_ts_collection_materialize(cell->as.collection);
-    cf_ts_slot_set(cell->as.collection->entries, value);
+    cf_ts_slot_set(cell->as.collection, cell->as.collection->entries, value);
 }
 
 static CfTsAny *cf_ts_apply(CfTsAny *fn, CfTsAny *self, CfTsAny *a, CfTsAny *b, CfTsAny *c, CfTsAny *d) {

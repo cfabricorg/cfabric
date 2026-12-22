@@ -4390,6 +4390,54 @@ undefined[object Object] undefined[object Object]1 undefined[object Object]2
         run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
 
 
+def test_object_shapes():
+    # Property accesses that see objects of many shapes, and shapes that change under them.
+    source = r'''
+        // Property accesses that see objects of many shapes, and shapes that change under them.
+        const many: any[] = []; for (let i = 0; i < 24; i++) { const o: any = i % 6 === 0 ? { x: i } : i % 6 === 1 ? { x: i, y: 1 } : i % 6 === 2 ? { z: 1, x: i } : i % 6 === 3 ? { a: 1, b: 2, c: 3, d: 4, e: 5, x: i } : i % 6 === 4 ? { x: "s" + i } : { y: i }; many.push(o); }
+        let out = ""; for (let k = 0; k < 3; k++) for (let i = 0; i < many.length; i++) { out += many[i].x + ","; if (typeof many[i].x === "number") many[i].x += k; many[i].n = i; } console.log(out);
+        function sum(l: any): number { let t = 0; for (let i = 0; i < l.length; i++) { const o = l[i]; t += o.a + o.b + o.c + o.d + o.e + o.f + o.g + o.h; t += o.i + o.j + o.k + o.l + o.m + o.n + o.o + o.p + o.q + o.r + o.s; o.a += 1; o.s = o.r; } return t; }
+        const wide: any[] = []; for (let i = 0; i < 5; i++) wide.push({ a: i, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: 7, i: 8, j: 9, k: 10, l: 11, m: 12, n: 13, o: 14, p: 15, q: 16, r: 17, s: 18 }); console.log(sum(wide), sum(wide), wide[2].s);
+        const f: any = { x: 1, y: 2 }; let fs = 0; for (let i = 0; i < 6; i++) { if (i === 3) Object.freeze(f); fs += f.x + f.y; if (i < 3) f.x += 1; } console.log(fs, f.x);
+        const g: any = { x: 1 }; for (let i = 0; i < 8; i++) { if (i === 2) g.x = "t"; if (i === 4) g.x = 2.5; if (i === 5) g.y = 1; if (i === 6) Object.defineProperty(g, "x", { value: 9, enumerable: false, writable: true, configurable: true }); console.log(g.x, JSON.stringify(g), Object.keys(g).length); }
+        const parsed: any = JSON.parse('[{"x":1,"y":"a"},{"x":2.5,"y":null},{"y":1,"x":"q"},{"x":true}]'); for (let k = 0; k < 2; k++) for (const o of parsed) { console.log(o.x, o.y); o.x = k; }
+        let calls = 0; function inner(o: any): any { let r: any = 0; for (let i = 0; i < 2; i++) r = o.v; calls++; return r; } for (let i = 0; i < 4; i++) { const o: any = i % 2 ? { v: i } : { w: 0, v: "v" + i }; console.log(inner(o), o.v); [1, 2].forEach((n: number) => { for (let j = 0; j < n; j++) o.v = j; }); console.log(o.v); }
+        const copy: any[] = []; for (let i = 0; i < 3; i++) { const base: any = { p: i, q: { r: i } }; const c: any = { ...base, s: 1 }; c.p += 5; c.q.r += 1; copy.push(c, base); } let cs = ""; for (let i = 0; i < copy.length; i++) cs += copy[i].p + ":" + copy[i].q.r + ":" + copy[i].s + " "; console.log(cs, calls);
+    '''
+    want = """\
+0,1,2,3,s4,undefined,6,7,8,9,s10,undefined,12,13,14,15,s16,undefined,18,19,20,21,s22,undefined,0,1,2,3,s4,undefined,6,7,8,9,s10,undefined,12,13,14,15,s16,undefined,18,19,20,21,s22,undefined,1,2,3,4,s4,undefined,7,8,9,10,s10,undefined,13,14,15,16,s16,undefined,19,20,21,22,s22,undefined,
+865 865 17
+30 4
+1 {"x":1} 1
+1 {"x":1} 1
+t {"x":"t"} 1
+t {"x":"t"} 1
+2.5 {"x":2.5} 1
+2.5 {"x":2.5,"y":1} 2
+9 {"y":1} 1
+9 {"y":1} 1
+1 a
+2.5 null
+q 1
+true undefined
+0 a
+0 null
+0 1
+0 undefined
+v0 v0
+1
+1 1
+1
+v2 v2
+1
+3 3
+1
+5:1:1 0:1:undefined 6:2:1 1:2:undefined 7:3:1 2:3:undefined  4
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+
+
 def test_node_url():
     source = """
         import {pathToFileURL, fileURLToPath} from 'node:url';
@@ -4857,6 +4905,7 @@ if __name__ == "__main__":
         test_number_slots()
         test_number_updates()
         test_likely_numbers()
+        test_object_shapes()
         test_node_url()
         test_node_crypto()
         test_node_os()

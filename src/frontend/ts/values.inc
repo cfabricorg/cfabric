@@ -354,18 +354,130 @@ static uint16_t array_index(TsParser *p, TsValue index, uint32_t slow) {
     return i;
 }
 
-/* The entry of a property found where this read found it last time; anything
- * else branches to `slow`. One comparison covers the tag, accessors and length. */
-static uint16_t field_address(TsParser *p, TsValue object, TsValue site, uint32_t slow) {
+enum { PLACE_BOX = 1, PLACE_FIXED = 2 };
+
+/* Set nodes aside before the outermost loop for the property accesses in it. */
+static TsLoopSites reserve_sites(TsParser *p) {
+    TsLoopSites sites = {0};
+    if (p->control) return sites;
+    sites.none = constant(p, 0, -1);
+    sites.next = g_cf.node_count;
+    for (unsigned i = 0; i < TS_LOOP_SITES; i++) emit(p, OP_NOP, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+    kill_nodes(sites.next, TS_LOOP_SITES);
+    sites.end = g_cf.node_count;
+    return sites;
+}
+
+/* The slots of a property access in a loop. An address used twice has one pair. */
+static bool site_slots(TsParser *p, uint16_t site, uint16_t *object, uint16_t *place) {
+    TsControl *loop = p->control;
+    bool repeats = false;
+    if (!loop) return false;
+    for (; loop->outer; loop = loop->outer) repeats |= !loop->is_switch;
+    if (!repeats && loop->is_switch) return false;
+    TsLoopSites *sites = &loop->sites;
+    unsigned used = TS_LOOP_SITES - (sites->end - sites->next);
+    if (!sites->end) return false;
+    for (unsigned i = 0; i < used; i++)
+        if (sites->known[i].site == site) {
+            *object = sites->known[i].object;
+            *place = sites->known[i].place;
+            return true;
+        }
+    if (sites->next == sites->end) return false;
+    *object = slot(p, TY_I64);
+    *place = slot(p, TY_I64);
+    Node *n = &g_cf.nodes[sites->next++];
+    n->op = OP_FFLOP_WR;
+    n->flags = value_flags(TY_I64);
+    n->in0 = sites->none;
+    n->imm = *object;
+    sites->known[used].site = site;
+    sites->known[used].object = *object;
+    sites->known[used].place = *place;
+    return true;
+}
+
+/* Find the value of a property where this access found it last time. One
+ * comparison tells that the object looks the same; it goes on at `hit` with
+ * the place in the slot returned. It is then a number in the object, or with
+ * `boxed` a box. Seldom, and then here, the place is known but unlike that:
+ * the results are the address and whether there is a box. Outside loops what
+ * was seen is not worth keeping in slots. */
+static uint16_t find_place(TsParser *p, TsValue object, uint16_t site, bool boxed, uint32_t hit, uint32_t slow,
+                           uint16_t *box) {
+    uint16_t saw = 0, place;
+    bool kept = site_slots(p, site, &saw, &place);
+    if (!kept) place = slot(p, TY_I64);
+    uint32_t miss = label(p), second = label(p), found = label(p), other = label(p), outside = label(p), have = label(p);
     uint16_t head = emit(p, OP_MEM_LD, 0, MEM_I64, object.wire, WIRE_NONE, (int32_t)offsetof(CfTsAny, tag));
-    uint16_t limit = emit(p, OP_MEM_LD, 0, MEM_I64, site.wire, WIRE_NONE, 16);
-    branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, head, limit, 0), slow);
-    uint16_t entries = header_field(p, object.wire, MEM_I64, offsetof(CfTsCollection, entries));
-    uint16_t entry = op(p, OP_ADD, 0, entries, emit(p, OP_MEM_LD, 0, MEM_I64, site.wire, WIRE_NONE, 8));
-    uint16_t key = emit(p, OP_MEM_LD, 0, MEM_I64, entry, WIRE_NONE, (int32_t)offsetof(CfTsProperty, key));
-    uint16_t known = emit(p, OP_MEM_LD, 0, MEM_I64, site.wire, WIRE_NONE, 0);
-    branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, key, known, 0), slow);
-    return entry;
+    if (kept) {
+        branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, head, read_slot(p, TY_I64, saw), 0), miss);
+        branch(p, OP_JMP, WIRE_NONE, hit);
+        rare(p, miss);
+        p->seldom++;
+    }
+    uint16_t at = slot(p, TY_I64), base = slot(p, TY_I64);
+    for (int way = 0; way < 2; way++) {
+        uint16_t seen = emit(p, OP_MEM_LD, 0, MEM_I64, site, WIRE_NONE, way * 16);
+        branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, head, seen, 0), way ? slow : second);
+        write_slot(p, ts_value(TY_I64, emit(p, OP_MEM_LD, 0, MEM_I64, site, WIRE_NONE, way * 16 + 8)), at);
+        branch(p, OP_JMP, WIRE_NONE, found);
+        if (!way) rare(p, second);
+    }
+    branch(p, OP_LABEL, WIRE_NONE, found);
+    uint16_t where = read_slot(p, TY_I64, at);
+    uint16_t kind = op(p, OP_AND, 0, where, constant(p, 0, INT64_MIN | PLACE_BOX | PLACE_FIXED));
+    branch(p, OP_BRZ, emit(p, OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_EQ, kind, WIRE_NONE, boxed ? PLACE_BOX : 0), other);
+    if (kept) write_slot(p, ts_value(TY_I64, head), saw);
+    write_slot(p, ts_value(TY_I64, boxed ? op(p, OP_SUB, 0, where, constant(p, FLAG_NONNEG, PLACE_BOX)) : where), place);
+    branch(p, OP_JMP, WIRE_NONE, hit);
+    rare(p, other);
+    if (!kept) p->seldom++;
+    write_slot(p, ts_value(TY_I64, object.wire), base);
+    branch(p, OP_BRNZ, op(p, OP_LSR, 0, where, constant(p, FLAG_NONNEG, 63)), outside);
+    branch(p, OP_JMP, WIRE_NONE, have);
+    rare(p, outside);
+    write_slot(p, ts_value(TY_I64, header_field(p, object.wire, MEM_I64, offsetof(CfTsCollection, entries))), base);
+    branch(p, OP_LABEL, WIRE_NONE, have);
+    uint16_t offset = op(p, OP_AND, 0, where, constant(p, FLAG_NONNEG, INT64_MAX & ~3));
+    write_slot(p, ts_value(TY_I64, op(p, OP_ADD, 0, read_slot(p, TY_I64, base), offset)), at);
+    *box = op(p, OP_AND, 0, where, constant(p, FLAG_NONNEG, PLACE_BOX | PLACE_FIXED));
+    p->place_at = at;
+    return place;
+}
+
+/* Hand out the value of a property as `deliver` does for an entry. */
+static void deliver_field(TsParser *p, TsValue object, uint16_t site, uint16_t out, uint16_t owner, uint16_t number,
+                          uint32_t clean, uint32_t slow, bool own) {
+    bool boxed = clean == NO_LABEL;
+    uint32_t hit = label(p), got = label(p);
+    unsigned seldom = p->seldom;
+    uint16_t kind, place = find_place(p, object, site, boxed, hit, slow, &kind);
+    uint16_t address = read_slot(p, TY_I64, p->place_at);
+    uint32_t other = label(p);
+    uint16_t box = op(p, OP_AND, 0, kind, constant(p, FLAG_NONNEG, PLACE_BOX));
+    if (boxed) branch(p, OP_BRZ, box, slow);
+    else {
+        branch(p, OP_BRNZ, box, other);
+        write_slot(p, ts_value(TY_F64, emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_F64, address, WIRE_NONE, 0)), number);
+        branch(p, OP_JMP, WIRE_NONE, clean);
+        rare(p, other);
+    }
+    write_slot(p, ts_value(TS_TYPE_ANY, emit(p, OP_MEM_LD, 0, MEM_I64, address, WIRE_NONE, 0)), out);
+    branch(p, OP_JMP, WIRE_NONE, got);
+    p->seldom = seldom;
+    branch(p, OP_LABEL, WIRE_NONE, hit);
+    uint16_t offset = read_slot(p, TY_I64, place);
+    if (boxed) write_slot(p, ts_value(TS_TYPE_ANY, emit(p, OP_MEM_LD, 0, MEM_AUX(MEM_I64, 0), object.wire, offset, 0)), out);
+    else {
+        write_slot(p, ts_value(TY_F64, emit(p, OP_MEM_LD, FLAG_FLOAT, MEM_AUX(MEM_F64, 0), object.wire, offset, 0)), number);
+        branch(p, OP_JMP, WIRE_NONE, clean);
+    }
+    if (boxed) branch(p, OP_LABEL, WIRE_NONE, got);
+    else rare(p, got);
+    if (own) retain_inline(p, read_slot(p, TS_TYPE_ANY, out));
+    else write_slot(p, ts_value(TS_TYPE_ANY, constant(p, FLAG_NONNEG, 0)), owner);
 }
 
 static void refresh_view(TsParser *p, const TsLocal *local) {
@@ -471,7 +583,7 @@ static TsElement take_element_as(TsParser *p, TsValue *value, uint16_t number, u
     element.owners[element.count++] = owner;
     uint16_t zero = constant(p, FLAG_NONNEG, 0), entry;
     if (named) {
-        entry = field_address(p, args[0], args[2], slow);
+        deliver_field(p, args[0], args[2].wire, out, owner, number, clean, slow, own);
     } else {
         uint16_t i = integer ? source : array_index(p, args[1], slow);
         const TsLocal *view = viewed_local(p, args[0].wire);
@@ -503,8 +615,8 @@ static TsElement take_element_as(TsParser *p, TsValue *value, uint16_t number, u
             branch(p, OP_LABEL, WIRE_NONE, boxed);
         } else branch(p, OP_BRNZ, dense, slow);
         entry = entry_address(p, header_field(p, args[0].wire, MEM_I64, offsetof(CfTsCollection, entries)), i);
+        deliver(p, entry, out, owner, number, clean, slow, own);
     }
-    deliver(p, entry, out, owner, number, clean, slow, own);
     branch(p, OP_JMP, WIRE_NONE, done);
     rare(p, slow);
     p->seldom++;

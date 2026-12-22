@@ -28,7 +28,8 @@ static bool lower_iteration(TsParser *p) {
     uint16_t index = slot(p, TS_TYPE_ANY);
     write_slot(p, iterator, index);
     p->locals[p->local_count++] = (TsLocal){.slot = index, .type = TS_TYPE_ANY, .read_only = true};
-    TsControl loop = {.first_local = p->local_count, .step = label(p), .end = label(p), .outer = p->control};
+    TsLoopSites sites = reserve_sites(p);
+    TsControl loop = {.first_local = p->local_count, .step = label(p), .end = label(p), .outer = p->control, .sites = sites};
     branch(p, OP_LABEL, WIRE_NONE, loop.step);
     iterator = ts_value(TS_TYPE_ANY, read_slot(p, TS_TYPE_ANY, index));
     begin_throwing_call(p);

@@ -23,14 +23,14 @@ static void cf_ts_child_options(const CfTsAny *options, char **cwd, bool *text) 
     cf_ts_core_expect_tag(options, CF_TS_OBJECT, "child_process options");
     size_t i;
     for (i = 0; i < options->as.collection->length; i++) {
-        const CfTsProperty *field = &options->as.collection->entries[i];
-        if (cf_ts_slot_box(field)->tag == CF_TS_UNDEFINED) continue;
+        CfTsProperty *field = &options->as.collection->entries[i];
+        if (cf_ts_slot_box(options->as.collection, field)->tag == CF_TS_UNDEFINED) continue;
         if (cf_ts_node_equal(field->key, "cwd")) {
-            cf_ts_core_expect_tag(cf_ts_slot_box(field), CF_TS_STRING, "cwd string");
-            *cwd = cf_ts_child_argument(cf_ts_slot_box(field)->as.string);
+            cf_ts_core_expect_tag(cf_ts_slot_box(options->as.collection, field), CF_TS_STRING, "cwd string");
+            *cwd = cf_ts_child_argument(cf_ts_slot_box(options->as.collection, field)->as.string);
         } else if (cf_ts_node_equal(field->key, "encoding")) {
-            cf_ts_core_expect_tag(cf_ts_slot_box(field), CF_TS_STRING, "encoding string");
-            const CfTsString *enc = cf_ts_slot_box(field)->as.string;
+            cf_ts_core_expect_tag(cf_ts_slot_box(options->as.collection, field), CF_TS_STRING, "encoding string");
+            const CfTsString *enc = cf_ts_slot_box(options->as.collection, field)->as.string;
             *text = cf_ts_node_equal(enc, "utf8") || cf_ts_node_equal(enc, "utf-8");
             if (!*text && !cf_ts_node_equal(enc, "buffer"))
                 cf_ts_core_error("child_process only supports utf8 or buffer encoding");
@@ -135,7 +135,7 @@ CfTsAny *__cf_ts_child_run(const CfTsString *command, const CfTsAny *args, const
     } else {
         argv[0] = cf_ts_child_argument(command);
         for (i = 0; i < count; i++) {
-            CfTsAny *arg = cf_ts_slot_box(&args->as.collection->entries[i]);
+            CfTsAny *arg = cf_ts_slot_box(args->as.collection, &args->as.collection->entries[i]);
             cf_ts_core_expect_tag(arg, CF_TS_STRING, "child argument string");
             argv[i + 1] = cf_ts_child_argument(arg->as.string);
         }

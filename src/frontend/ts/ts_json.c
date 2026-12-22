@@ -518,7 +518,6 @@ static CfTsAny *parse_object(JsonParser *p, unsigned depth) {
             prop->index = (key->length && key->text[0] >= '0' && key->text[0] <= '9') ?
                 cf_ts_core_array_index(key) : 0xffffffffu;
             items->length = count + 1;
-            value->plain = (uint32_t)count + 1;
         }
         if (at < length && units[at] <= ' ') {
             while (at < length && (units[at] == ' ' || units[at] == '\t' ||
@@ -891,7 +890,7 @@ static void stringify_object(JsonText *out, const CfTsAny *object, unsigned dept
     append_unit(out, '{');
     for (size_t i = 0; i < count; i++) {
         CfTsAny view;
-        const CfTsAny *key = keys ? cf_ts_slot_box(&keys->as.collection->entries[i]) : NULL;
+        const CfTsAny *key = keys ? cf_ts_slot_box(keys->as.collection, &keys->as.collection->entries[i]) : NULL;
         const CfTsAny *value = keys ? __cf_ts_any_get(object, key) : slot_view(&fields->entries[i], &view);
         if (!value) break;
         if (value->tag != CF_TS_UNDEFINED &&
