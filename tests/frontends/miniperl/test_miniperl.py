@@ -232,6 +232,38 @@ def check(tmp):
     bad_dir = write(tmp, "bad_dir.pl", f'opendir my $d, "{path}" or die "not a directory\\n";')
     streams(bad_dir, "", "", "not a directory\n", 1)
 
+    # Reuse the backend suites' DOS boot sector, CP/M and CPU runners.
+    backend = ROOT / "tests/backends"
+    sys.path.insert(0, str(backend / "dos32"))
+    from test_console_images import emulators
+    verify = emulators(Path(tmp))
+    runners = {}
+    for arch, name in (("6502", "m6502"), ("pdp11", "pdp11")):
+        runner = Path(tmp) / (name + "_run")
+        subprocess.run([os.environ.get("CC", "cc"), "-O2", backend / arch / (name + "_run.c"),
+                        "-o", runner], check=True)
+        runners[arch] = runner
+    for arch, ext in (("i386-dos", "exe"), ("8086", "com"), ("z80", "com"),
+                      ("pdp11", "bin"), ("6502", "bin")):
+        image = Path(tmp) / ("program." + ext)
+        target = "--target=i386-dos" if arch == "i386-dos" else "--arch=" + arch
+        for name, output in (("hello", b"Hello, world!"), ("factorials", b"factorials sum to 870"),
+                             ("stack", b"101010"), ("gcd", b"common period = 21")):
+            r = compiler(target, "-o", image, examples / (name + ".pl"))
+            assert r.returncode == 0, (arch, name, r.stderr)
+            if arch in runners:
+                r = subprocess.run([runners[arch], image], capture_output=True, timeout=10)
+                ending = b"\r" if arch == "6502" else b"\r\n"
+                assert r.returncode == 0 and r.stdout == output + ending, (arch, name, r)
+            else:
+                data = image.read_bytes()
+                if arch == "i386-dos":
+                    assert data.startswith(b"MZ")
+                    if name == "hello":
+                        assert len(data) == 62 and data.endswith(output + b"\r\n$")
+                verify(arch, data, output + b"\r\n", 0)
+            count += 1
+
     # Outside the subset: a diagnostic, not a silent wrong answer.
     for name, source, needle in [
         ("hash", "my %h;\n", "hash"),

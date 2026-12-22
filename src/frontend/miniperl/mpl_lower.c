@@ -34,12 +34,16 @@ typedef struct {
     unsigned nparams;          /* @_ holds params 0..nparams-1 */
 } MplLower;
 
+enum { MPL_NUMBER, MPL_TEXT, MPL_LENGTH, MPL_APPEND, MPL_HELPERS };
+enum { MPL_BUF_SIZE = 1024 };
+
 typedef struct MplBuffer {
     struct MplBuffer *next;
     uint32_t off, cap;
 } MplBuffer;
 
 typedef struct {
+    unsigned helpers[MPL_HELPERS];
     MplBuffer *buffers;
     MplProgram *prog;
     MplVar *globals;
@@ -100,7 +104,18 @@ static void mpl_slot_write(unsigned slot, uint16_t value) {
     mpl_node(OP_FFLOP_WR, 0, 0, value, WIRE_NONE, WIRE_NONE, (int32_t)slot);
 }
 
+/* These flat images load the literal pool into writable RAM and have
+ * no separate global-data relocation. Reserve zeroed storage in the image. */
+static bool mpl_flat_ram(void) {
+    return cf_target_cpm() || g_cf.target_arch == ARCH_6502;
+}
+
 static uint32_t mpl_global_alloc(CfStr name, uint32_t size) {
+    if (mpl_flat_ram()) {
+        uint32_t off = cf_reserve_literal(size);
+        memset(g_cf.str_pool + off, 0, size);
+        return off;
+    }
     uint32_t align = cf_ptr_size();
     g_cf.data_used = (g_cf.data_used + align - 1) & ~(align - 1);
     if (g_cf.global_count >= MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
@@ -119,8 +134,8 @@ static uint32_t mpl_global_alloc(CfStr name, uint32_t size) {
 }
 
 static uint16_t mpl_glob_addr(uint32_t off) {
-    return mpl_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
-                    (int32_t)off);
+    return mpl_node(mpl_flat_ram() ? OP_STR_ADDR : OP_GLOB_ADDR, FLAG_PURE, 0,
+                    WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
 }
 
 static uint16_t mpl_glob_load(uint32_t off) {
@@ -289,6 +304,7 @@ static int mpl_cmp_cc(CfStr op) {
 static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e);
 
 #include "mpl_io.inc"
+#include "mpl_console.inc"
 
 /* @_ is the argument array of the current subroutine: its params bound as
  * slots, so `my ($n) = @_;` and `$_[0]` both read them. */
@@ -352,22 +368,16 @@ static uint16_t mpl_pair_format(bool left_str, bool right_str) {
 
 /* Stored concatenations use a separate buffer for each expression. */
 static uint16_t mpl_concat(MplLower *l, uint16_t a, bool left_str, uint16_t b, bool right_str) {
-    g_cf.data_used = (g_cf.data_used + 15u) & ~15u;
-    const uint32_t size = 1024;
-    if (g_cf.global_count >= MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
-        cf_micro_diag_error_at(0, 0, "miniperl: string buffer limit exceeded");
-    uint32_t off = g_cf.data_used;
-    GlobalVar *g = &g_cf.globals[g_cf.global_count++];
-    memset(g, 0, sizeof(*g));
-    g->type = (CType){.base = TY_I8};
-    g->data_off = off;
-    g->byte_size = size;
-    g->is_static = true;
-    g->alignment = 16;
-    snprintf(g->name, sizeof(g->name), "__cf_mpl_buf");
-    g_cf.data_used += size;
-    uint16_t buf = mpl_node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
-                            WIRE_NONE, (int32_t)off);
+    const uint32_t size = MPL_BUF_SIZE;
+    uint32_t off = mpl_global_alloc(CF_STR_LIT("__cf_mpl_buf"), size);
+    uint16_t buf = mpl_glob_addr(off);
+    if (mpl_console()) {
+        if (!left_str || !right_str)
+            mpl_die(0, "stored console concatenations require two strings");
+        uint16_t len = mpl_helper(l, MPL_APPEND, (uint16_t[]){a, buf, mpl_const(0)});
+        mpl_helper(l, MPL_APPEND, (uint16_t[]){b, buf, len});
+        return buf;
+    }
     CType params[3] = {{.base = TY_I8, .ptr_depth = 1}, {.base = cf_ptr_size() == 4 ? TY_U32 : TY_U64},
                        {.base = TY_I8, .ptr_depth = 1}};
     int id = mpl_extern("snprintf", 3, true, (CType){.base = TY_I32}, params);
@@ -380,6 +390,11 @@ static uint16_t mpl_concat(MplLower *l, uint16_t a, bool left_str, uint16_t b, b
 static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
     CfStr name = e->text;
     if (MPL_IS(name, "print") || MPL_IS(name, "say")) {
+        if (mpl_console()) {
+            for (unsigned i = 0; i < e->nargs; i++) mpl_console_print(l, e->args[i], false);
+            if (MPL_IS(name, "say")) mpl_newline(l);
+            return mpl_const(e->nargs);
+        }
         for (unsigned i = 0; i < e->nargs; i++) {
             uint16_t v = mpl_lower_expr(l, e->args[i]);
             bool is_str = mpl_expr_is_str(l, e->args[i]);
@@ -392,7 +407,10 @@ static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
     if (MPL_IS(name, "length")) {
         if (e->nargs != 1)
             cf_micro_diag_error_at(e->line, 0, "miniperl: length takes one argument");
-        return mpl_call_ext1(l, mpl_strlen_id(), mpl_lower_expr(l, e->args[0]));
+        if (e->args[0]->kind == MPL_E_STR) return mpl_const(e->args[0]->text.len);
+        uint16_t str = mpl_lower_expr(l, e->args[0]);
+        if (mpl_console()) return mpl_helper(l, MPL_LENGTH, &str);
+        return mpl_call_ext1(l, mpl_strlen_id(), str);
     }
     if (MPL_IS(name, "exit")) {
         uint16_t code = e->nargs ? mpl_lower_expr(l, e->args[0]) : mpl_const(0);
@@ -600,6 +618,10 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
         mpl_file_stmt(l, s);
         return;
     case MPL_S_PRINT: {
+        if (mpl_console() && (!s->handle.len || MPL_IS(s->handle, "STDOUT"))) {
+            mpl_console_print(l, s->e, MPL_IS(s->text, "say"));
+            return;
+        }
         uint16_t stream = s->handle.len && !MPL_IS(s->handle, "STDOUT")
                         ? mpl_stream(l, s->handle, s->line) : WIRE_NONE;
         MplExpr *e = s->e;
@@ -714,6 +736,12 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
     case MPL_S_LOOPCTRL: {
         if (MPL_IS(s->text, "exit")) {
             uint16_t code = s->e ? mpl_lower_expr(l, s->e) : mpl_const(0);
+            if (mpl_console()) {
+                if (l->core != &g_cf.cores[g_cf.main_core_id])
+                    mpl_die(s->line, "console exit is only available in main");
+                mpl_node(OP_RET, 0, 0, code, WIRE_NONE, WIRE_NONE, 0);
+                return;
+            }
             mpl_call_ext1(l, mpl_exit_id(), code);
             mpl_node(OP_RET, 0, 0, mpl_const(0), WIRE_NONE, WIRE_NONE, 0);
             return;
@@ -911,8 +939,10 @@ void mpl_compile_pipeline(const char *source, const char *path) {
     }
     mpl_lower_block(l, prog.top, prog.ntop);
     mpl_free_lines(l);
-    mpl_node(OP_RET, 0, 0, mpl_const(0), WIRE_NONE, WIRE_NONE, 0);
+    if (g_cf.node_count == main->start_node || g_cf.nodes[g_cf.node_count - 1].op != OP_RET)
+        mpl_node(OP_RET, 0, 0, mpl_const(0), WIRE_NONE, WIRE_NONE, 0);
     main->end_node = g_cf.node_count;
+    mpl_emit_helpers();
 
     mpl_release();
     int64_t parsed = cf_now_ns();
