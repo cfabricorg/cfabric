@@ -43,7 +43,8 @@ typedef enum {
     CF_LANG_HOLYC,
     CF_LANG_WREN,
     CF_LANG_WRENVM,
-    CF_LANG_WRENNATIVE
+    CF_LANG_WRENNATIVE,
+    CF_LANG_MINIPERL
 } CfLanguage;
 
 CfLanguage cf_frontend_detect(const char *path);
@@ -92,6 +93,9 @@ void lisp_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_FRONTEND_SWIFT
 void swift_compile_pipeline(const char *source, const char *path);
+#endif
+#if CF_FRONTEND_MINIPERL
+void mpl_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_FRONTEND_RUST
 void rust_compile_pipeline(const char *source, const char *path);

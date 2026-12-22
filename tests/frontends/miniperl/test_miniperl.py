@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""The miniperl frontend, end to end: source in, native out.
+
+Covers the bootstrap subset: scalars, arithmetic, comparisons, strings,
+if/elsif/else, while, for over arrays, subroutines with parameters,
+recursion, print, length, and exit codes. Programs outside the subset must
+fail with a diagnostic rather than silently misbehave.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+CFABRIC = ROOT / "cfabric"
+
+
+def compiler(*args, no_opt=False, timeout=180):
+    env = os.environ.copy()
+    if no_opt:
+        env["CF_NO_OPT"] = "1"
+    return subprocess.run([str(CFABRIC), *args], env=env, capture_output=True,
+                          text=True, timeout=timeout)
+
+
+def write(directory, name, text):
+    path = Path(directory) / name
+    path.write_text(text)
+    return str(path)
+
+
+def check(tmp):
+    count = 0
+
+    def run(name, source, want_out, want_code=0, no_opt=False):
+        nonlocal count
+        path = write(tmp, name + ".pl", source)
+        r = compiler(path, no_opt=no_opt)
+        mode = " (no-opt)" if no_opt else ""
+        assert r.returncode == want_code, \
+            f"{name}{mode}: exit {r.returncode}, want {want_code}\n{r.stderr}"
+        assert r.stdout == want_out, \
+            f"{name}{mode}: stdout {r.stdout!r}, want {want_out!r}"
+        count += 1
+
+    # Arithmetic and a variable.
+    run("arith", "my $x = 6 * 7;\nprint $x;\nprint \"\\n\";\n", "42\n")
+    run("arith", "my $x = 6 * 7;\nprint $x;\nprint \"\\n\";\n", "42\n",
+        no_opt=True)
+
+    # Operator precedence and comparison.
+    run("prec", "print 2 + 3 * 4; print \"\\n\";\n", "14\n")
+    run("cmp", "print (3 < 5); print \" \"; print (5 < 3); print \"\\n\";\n",
+        "1 0\n")
+
+    # String literal, concatenation, length.
+    run("str", 'my $s = "hello";\nprint $s;\nprint "\\n";\n', "hello\n")
+    run("concat", 'my $a = "foo";\nmy $b = "bar";\nprint $a . $b;\nprint "\\n";\n',
+        "foobar\n")
+    run("length", 'print length("hello");\nprint "\\n";\n', "5\n")
+
+    # Conditionals, including elsif/else and unless.
+    run("if",
+        'my $x = 5;\n'
+        'if ($x > 3) { print "big\\n"; } else { print "small\\n"; }\n'
+        'if ($x == 5) { print "five\\n"; }\n'
+        'unless ($x < 0) { print "nonneg\\n"; }\n',
+        "big\nfive\nnonneg\n")
+    run("elsif",
+        'my $x = 2;\n'
+        'if ($x > 3) { print "big\\n"; }\n'
+        'elsif ($x == 2) { print "two\\n"; }\n'
+        'else { print "other\\n"; }\n',
+        "two\n")
+    run("ternary",
+        'my $x = 5;\nmy $y = $x > 3 ? 100 : 200;\nprint $y; print "\\n";\n',
+        "100\n")
+
+    # while, next, last.
+    run("while",
+        'my $i = 0;\n'
+        'while (1) {\n'
+        '    $i++;\n'
+        '    if ($i == 3) { next; }\n'
+        '    if ($i == 6) { last; }\n'
+        '    print $i;\n'
+        '}\n'
+        'print "\\n";\n',
+        "1245\n")
+
+    # Arrays: push, pop, foreach.
+    run("array",
+        'my @a;\n'
+        'push @a, 5;\n'
+        'push @a, 10;\n'
+        'my $s = 0;\n'
+        'for my $x (@a) { $s += $x; }\n'
+        'my $p = pop @a;\n'
+        'print $s; print " "; print $p; print "\\n";\n',
+        "15 10\n")
+
+    # Subroutine with parameters and recursion.
+    run("fact",
+        'sub fact {\n'
+        '    my ($n) = @_;\n'
+        '    if ($n < 2) { return 1; }\n'
+        '    return $n * fact($n - 1);\n'
+        '}\n'
+        'print fact(5);\nprint "\\n";\n',
+        "120\n")
+    run("fib",
+        'sub fib {\n'
+        '    my ($n) = @_;\n'
+        '    if ($n < 2) { return $n; }\n'
+        '    return fib($n - 1) + fib($n - 2);\n'
+        '}\n'
+        'print fib(10);\nprint "\\n";\n',
+        "55\n")
+
+    # Two parameters from the argument list.
+    run("two_params",
+        'sub add { my ($a, $b) = @_; return $a + $b; }\n'
+        'print add(3, 4);\nprint "\\n";\n',
+        "7\n")
+
+    # Explicit signature form.
+    run("signature",
+        'sub f($a) { return $a * 2; }\nprint f(21);\nprint "\\n";\n',
+        "42\n")
+
+    # exit sets the status; the value is the program's exit code.
+    run("exit", "print 1;\nexit(3);\n", "1", want_code=3)
+
+    # Inline source.
+    r = compiler("--lang=miniperl", "-e",
+                 'my $a = 2; my $b = 3; print $a * $b; print "\\n";')
+    assert r.returncode == 0 and r.stdout == "6\n", (r.stdout, r.stderr)
+    count += 1
+
+    # Language detection by extension and by alias.
+    path = write(tmp, "detect.pl", 'print 7; print "\\n";\n')
+    r = compiler(path)
+    assert r.stdout == "7\n", (r.stdout, r.stderr)
+    r = compiler("--lang=perl", path)
+    assert r.stdout == "7\n", (r.stdout, r.stderr)
+    count += 2
+
+    # Outside the subset: a diagnostic, not a silent wrong answer.
+    for name, source, needle in [
+        ("hash", "my %h;\n", "hash"),
+        ("unknown_fn", "print nosuch(1);\n", "unknown function"),
+        ("bad_string", 'print "unterminated;\n', "unterminated"),
+    ]:
+        path = write(tmp, name + ".pl", source)
+        r = compiler(path)
+        assert r.returncode != 0, f"{name}: expected failure, got {r.stdout!r}"
+        assert needle in r.stderr, f"{name}: {r.stderr!r} missing {needle!r}"
+        count += 1
+
+    return count
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        n = check(tmp)
+    print(f"miniperl: {n} checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

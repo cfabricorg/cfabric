@@ -54,6 +54,7 @@ static const Language languages[] = {
     [CF_LANG_SWIFT]   = {"swift",      {".swift"}, {"swift"}},
     [CF_LANG_HOLYC]   = {"holyc",      {".hc", ".holyc"}, {"hc"}},
     [CF_LANG_ASM]     = {"asm",        {".s"}, {"assembly"}},
+    [CF_LANG_MINIPERL] = {"miniperl",  {".pl", ".pm"}, {"perl", "perl5"}},
 };
 
 #define LANGUAGE_COUNT (sizeof(languages) / sizeof(*languages))
@@ -129,6 +130,7 @@ bool cf_frontend_enabled(CfLanguage language) {
     case CF_LANG_LISP: return CF_FRONTEND_LISP;
     case CF_LANG_HOLYC: return CF_FRONTEND_HOLYC;
     case CF_LANG_SWIFT: return CF_FRONTEND_SWIFT;
+    case CF_LANG_MINIPERL: return CF_FRONTEND_MINIPERL;
     case CF_LANG_RUST: return CF_FRONTEND_RUST;
     case CF_LANG_PYTHON: return CF_FRONTEND_PYTHON || CF_LEGACY_MICRO;
     default: return CF_LEGACY_MICRO && (unsigned)language < LANGUAGE_COUNT;
@@ -223,6 +225,9 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
 #endif
 #if CF_FRONTEND_SWIFT
     case CF_LANG_SWIFT: swift_compile_pipeline(source, path); return;
+#endif
+#if CF_FRONTEND_MINIPERL
+    case CF_LANG_MINIPERL: mpl_compile_pipeline(source, path); return;
 #endif
 #if CF_FRONTEND_RUST
     case CF_LANG_RUST: rust_compile_pipeline(source, path); return;
