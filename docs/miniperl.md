@@ -1,48 +1,174 @@
-# miniperl
+# MiniPerl
 
-`miniperl` is the reduced Perl 5 interpreter Perl uses to bootstrap its own
-build. CFabric's frontend implements the *language subset* such scripts need,
-lowered directly to CFabric IR — there is no interpreter and no Perl runtime.
-
-Use `.pl` (or `.pm`) files, or `--lang=miniperl` (aliases `perl`, `perl5`).
-The Makefile builds this frontend by default.
+CFabric compiles a subset of Perl 5 to native code. Run a script directly
+with the JIT or build a standalone program. Neither mode needs a Perl
+installation. The frontend recognizes `.pl`, `.pm`, and the language names
+`miniperl`, `perl`, and `perl5`.
 
 ```sh
 make
 ./cfabric examples/miniperl/hello.pl
 ./cfabric --lang=miniperl -e 'my $x = 6 * 7; print $x; print "\n";'
+./cfabric --exe -o /tmp/factorials examples/miniperl/factorials.pl
+/tmp/factorials
 ```
 
 ## What the subset covers
 
-| Feature | Notes |
+| Feature | Examples |
 |---|---|
-| Scalars | `$x`, arithmetic `+ - * / %`, comparisons, `&&` and `||`, ternary |
-| Strings | `"..."` with `\n \t \r \\ \"`, `'...'` literal, `.` concatenation |
-| `print` / `say` | A literal or string-typed variable prints with `%s`, everything else as an integer |
-| Control flow | `if` / `elsif` / `else`, `unless`, `while`, `until`, `next`, `last` |
-| Arrays | `@a`, `push`, `pop`, `for my $x (@a)`, `@a` yields its length |
-| Subroutines | `sub f { ... }`, `sub f($a) { ... }`, `my ($a, $b) = @_;`, recursion |
-| Misc | `length`, `exit`, `die`, `++`/`--`, `+= -= *= /= .=`, `my`/`our`/`local` |
+| Scalars | Strings, integers, decimal literals, `undef`, `defined`, `length`, `int` |
+| Operators | Arithmetic, comparisons, `eq`, `ne`, `.`, `.=`, `++`, `--`, short-circuit logic, ternary |
+| Control flow | `if`, `elsif`, `else`, `unless`, `while`, `until`, `for`, `foreach`, `next`, `last` |
+| Arrays | `my @a = (1, "two")`, `$a[-1]`, `push`, `pop`, `shift`, `unshift`, `join`, lexical `sort` |
+| Hashes | `my %h = (name => "Ada")`, `$h{name}`, `keys`, `values`, `exists`, `delete` |
+| Subroutines | `sub f { my ($x, $y) = @_; ... }`, `sub f($x, $y) { ... }`, recursion |
+| Output | `print`, `say`, `print STDERR`, `print {$fh}`, `exit`, `die` |
 
-Top-level scalars live in the data arena, so a subroutine and the main chunk
-share one location. Parameters bind to the first argument slots; a sub with no
-signature takes its parameter names from the leading `my (...) = @_;`.
+### Streams, directories and commands
 
-## What it does not do
+Run these examples from the repository root on a POSIX host.
 
-Hashes (`%h`), references, list literals other than `@_`, regexps, `foreach`
-over a range, `sort`/`map`/`grep`, file I/O, and module loading are outside the
-subset. Each is diagnosed at compile time rather than miscompiled. Floating
-point numbers are also rejected for now.
+```sh
+printf 'one\ntwo\n' | ./cfabric examples/miniperl/stdin.pl
+./cfabric examples/miniperl/files.pl
+./cfabric examples/miniperl/directory.pl
+./cfabric examples/miniperl/counts.pl
+./cfabric examples/miniperl/shell.pl
+```
 
-String values are pointers into the literal pool. `print` chooses `%s` from a
-small static type: a string literal, a string-typed variable, or a `.`
-concatenation. Concatenating an integer operand is a bug in the current
-subset — convert it first or print the parts separately.
+Use `open my $fh, "<", $path or die "open failed\n";` to read a file.
+Modes `>` and `>>` write and append. Use `close $fh;` when done.
+A scalar read returns one line including its newline. A bare read in
+`while (<STDIN>)` assigns to `$_`. In an array initializer, `<STDIN>` reads
+the remaining lines. This loop prints the first occurrence of each line.
+
+```perl
+my %seen;
+while (<STDIN>) {
+    chomp;
+    print $_, "\n" unless $seen{$_}++;
+}
+```
+
+Directory reads support scalar iteration and collecting the remaining names.
+The array retains the names after the directory closes.
+
+```perl
+opendir my $dir, "." or die "opendir failed\n";
+my @names = readdir($dir);
+closedir $dir;
+print join("\n", sort @names), "\n";
+```
+
+`system("echo direct")` inherits stdout. Backticks capture stdout in a
+scalar and preserve trailing newlines. `$?` holds the raw wait status.
+Use trusted command strings. [shell.pl](../examples/miniperl/shell.pl)
+works under stock Perl too. [pipe.pl](../examples/miniperl/pipe.pl)
+uses native `popen`, `fgetc` and `pclose` to process one byte at a time.
+
+### Packages and objects
+
+```perl
+package Counter;
+sub new {
+    my ($class, $start) = @_;
+    return bless { value => $start }, $class;
+}
+sub bump {
+    my $self = shift;
+    return ++$self->{value};
+}
+
+package main;
+my $c = Counter->new(41);
+print $c->bump(), "\n";
+```
+
+Methods receive the class name or object as their first argument. Assigning
+an object to another scalar shares the same hash. `ref($c)` gives the
+blessed class name. A subclass can declare a single parent with
+`our @ISA = ("Counter");`. Method lookup checks the receiver's package
+before its parent. [objects.pl](../examples/miniperl/objects.pl) demonstrates
+overrides, an inherited constructor and chaining. The example runs under
+both CFabric and stock Perl.
+
+### Calling C
+
+`extern sub` and `extern struct` are CFabric extensions. The declaration
+specifies the C symbol, argument types and return type. The JIT resolves
+symbols in the host process. For other libraries, compile the script with
+`-c` and link its object with the library or a C wrapper.
+
+```perl
+extern struct Locale {
+    decimal_point: str;
+    thousands_sep: str;
+};
+extern sub localeconv() -> ptr<Locale>;
+my $locale = localeconv();
+if ($locale) { print $locale->decimal_point, "\n"; }
+```
+
+Use signed or unsigned integer types from `i8` and `u8` through `i64` and
+`u64`, up to the target word size. `void` is a return type. `str` is a
+borrowed NUL-terminated C string. `ptr` is opaque. `ptr<Name>` permits
+reading declared fields with `$p->field` or `$p->{field}`. An inline
+`char name[32]` field is written `name: str[32];` and must contain a NUL
+terminator before string operations.
+
+Declarations must match the target ABI. Include preceding fields in their
+C order so the compiler can calculate padding. Check returned pointers
+before dereferencing them. The caller must respect the lifetime and
+ownership rules of the C library. A wrong declaration can crash a program.
+Use a fixed-arity C wrapper for variadic functions or structs passed by value.
+
+### POD and portable scripts
+
+At the start of a line, ordinary POD directives such as `=head1` begin
+documentation that CFabric skips through `=cut`. The CFabric-specific
+`=begin cfabric` block lets stock Perl skip native code. Both `__END__`
+and `__DATA__` stop CFabric parsing. There is no POD renderer or `DATA`
+filehandle.
+
+[extern.pl](../examples/miniperl/extern.pl) uses this pattern. The native
+part calls libc, and the Perl fallback uses built-ins. Both commands print
+the same output.
+
+```sh
+perl examples/miniperl/extern.pl
+./cfabric examples/miniperl/extern.pl
+```
+
+## Targets and limits
+
+The parser uses bounded source slices and a per-compilation arena.
+Simple programs lower directly to IR. Private scalars use local slots,
+immutable integer arrays use packed literals, and hosted mutable arrays
+grow on demand. The small console backends use fixed storage for up to
+4,096 mutable elements per array. The DOS target writes an MZ executable.
+
+```sh
+./cfabric --target=i386-dos -o /tmp/fact.exe examples/miniperl/factorials.pl
+./cfabric --arch=8086 -o /tmp/fact.com examples/miniperl/factorials.pl
+./cfabric --arch=z80 -o /tmp/fact-z80.com examples/miniperl/factorials.pl
+```
+
+Mixed values, hashes, objects and shell capture use CFabric's built-in C
+frontend to compile native helpers. They require a hosted target and a
+build with the C frontend enabled. This path keeps allocated values until
+program exit. Long-running loops that construct many strings or objects
+can therefore consume substantial memory. The direct IR path uses
+word-sized integer division and a 1,024-byte buffer per stored concatenation.
+
+This subset omits `eval`, modules, general regexps, multiple inheritance,
+destructors, autoloading and full Perl context and coercion rules. Literal
+matches such as `print "hit\n" if /win/;` work on `$_`. Programs using
+typed extern declarations currently require the direct IR path.
 
 ## Tests
 
 ```sh
 make test-miniperl
+CF_NO_OPT=1 python3 tests/frontends/miniperl/test_miniperl.py
 ```
