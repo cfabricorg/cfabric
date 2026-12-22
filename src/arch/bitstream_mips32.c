@@ -99,15 +99,26 @@ static uint8_t     s_saved_regs[8];
 
 static bool obj_mode(void) { return (g_cf.cli_flags & CLI_HOSTED_OBJ) != 0; }
 
+/* Where the emitted code is loaded in the final image. */
+static uint32_t mips_code_base(void) {
+    return cf_target_psx() ? BM_PSX_CODE_BASE : BM_MIPS32_CODE_BASE;
+}
+
 /* ---- base encoders ------------------------------------------------------- */
 
 static void emit32(uint32_t insn) {
     if (s_off + 4u > s_cap) cf_die(0, "MIPS32 JIT buffer overflow");
-    /* MIPS on the malta board is big-endian. */
-    s_buf[s_off + 0] = (uint8_t)(insn >> 24);
-    s_buf[s_off + 1] = (uint8_t)(insn >> 16);
-    s_buf[s_off + 2] = (uint8_t)(insn >> 8);
-    s_buf[s_off + 3] = (uint8_t)insn;
+    if (cf_mips_le()) {
+        s_buf[s_off + 0] = (uint8_t)insn;
+        s_buf[s_off + 1] = (uint8_t)(insn >> 8);
+        s_buf[s_off + 2] = (uint8_t)(insn >> 16);
+        s_buf[s_off + 3] = (uint8_t)(insn >> 24);
+    } else {
+        s_buf[s_off + 0] = (uint8_t)(insn >> 24);
+        s_buf[s_off + 1] = (uint8_t)(insn >> 16);
+        s_buf[s_off + 2] = (uint8_t)(insn >> 8);
+        s_buf[s_off + 3] = (uint8_t)insn;
+    }
     s_off += 4u;
 }
 
@@ -151,8 +162,6 @@ static void m_div(uint32_t a, uint32_t b)   { emit32(enc_r(a, b, 0, 0, 0x1a)); }
 static void m_divu(uint32_t a, uint32_t b)  { emit32(enc_r(a, b, 0, 0, 0x1b)); }
 static void m_mfhi(uint32_t rd) { emit32(enc_r(0, 0, rd, 0, 0x10)); }
 static void m_mflo(uint32_t rd) { emit32(enc_r(0, 0, rd, 0, 0x12)); }
-static void m_mul(uint32_t rd, uint32_t a, uint32_t b) { emit32(enc_s2(a, b, rd, 0x02)); }
-static void m_clz(uint32_t rd, uint32_t rt)            { emit32(enc_s2(rt, 0, rd, 0x20)); }
 
 static void m_addiu(uint32_t rt, uint32_t rs, int32_t imm) { emit32(enc_i(0x09, rs, rt, imm)); }
 static void m_sltiu(uint32_t rt, uint32_t rs, int32_t imm) { emit32(enc_i(0x0b, rs, rt, imm)); }
@@ -339,32 +348,32 @@ static void emit_addr(uint8_t kind, uint32_t target, uint32_t rd) {
     add_fixup(kind, at, target);
 }
 
-static uint32_t rd_be32(uint32_t at) {
+static uint32_t rd_insn(uint32_t at) {
     uint32_t w;
     memcpy(&w, s_buf + at, 4);
-    return __builtin_bswap32(w);
+    return cf_mips_le() ? w : __builtin_bswap32(w);
 }
-static void wr_be32(uint32_t at, uint32_t w) {
-    w = __builtin_bswap32(w);
+static void wr_insn(uint32_t at, uint32_t w) {
+    if (!cf_mips_le()) w = __builtin_bswap32(w);
     memcpy(s_buf + at, &w, 4);
 }
 
 static void patch_addr(uint32_t at, uint32_t value) {
-    uint32_t w0 = rd_be32(at), w1 = rd_be32(at + 4);
+    uint32_t w0 = rd_insn(at), w1 = rd_insn(at + 4);
     w0 = (w0 & 0xFFFF0000u) | ((value >> 16) & 0xFFFFu);
     w1 = (w1 & 0xFFFF0000u) | (value & 0xFFFFu);
-    wr_be32(at, w0);
-    wr_be32(at + 4, w1);
+    wr_insn(at, w0);
+    wr_insn(at + 4, w1);
 }
 
 /* Object mode: the %hi/%lo addend lives in the instruction pair itself
  * (MIPS ELF uses REL, not RELA). */
 static void patch_pair_addend(uint32_t at, uint32_t a) {
-    uint32_t w0 = rd_be32(at), w1 = rd_be32(at + 4);
+    uint32_t w0 = rd_insn(at), w1 = rd_insn(at + 4);
     w0 = (w0 & 0xFFFF0000u) | (((a + 0x8000u) >> 16) & 0xFFFFu);
     w1 = (w1 & 0xFFFF0000u) | (a & 0xFFFFu);
-    wr_be32(at, w0);
-    wr_be32(at + 4, w1);
+    wr_insn(at, w0);
+    wr_insn(at + 4, w1);
 }
 
 /* Emit a branch with a placeholder displacement; returns the instruction
@@ -379,15 +388,44 @@ static void patch_branch(uint32_t at, uint32_t target) {
     int32_t disp = ((int32_t)target - (int32_t)(at + 4)) >> 2;
     if (disp < -32768 || disp > 32767)
         cf_die(0, "MIPS32: branch displacement out of range (%d)", disp);
-    uint32_t w = rd_be32(at);
+    uint32_t w = rd_insn(at);
     w = (w & 0xFFFF0000u) | ((uint32_t)disp & 0xFFFFu);
-    wr_be32(at, w);
+    wr_insn(at, w);
 }
 /* Patch a j/jal's 26-bit target field (absolute address in bare-metal mode). */
 static void patch_j(uint32_t at, uint32_t target) {
-    uint32_t w = rd_be32(at);
+    uint32_t w = rd_insn(at);
     w = (w & 0xFC000000u) | ((target >> 2) & 0x03FFFFFFu);
-    wr_be32(at, w);
+    wr_insn(at, w);
+}
+
+/* ---- MIPS I (R3000A) lowerings ------------------------------------------- */
+
+/* The R3000A has no SPECIAL2 instructions: lower MUL and CLZ. */
+static void m_mul(uint32_t rd, uint32_t a, uint32_t b) {
+    if (!cf_mips_mips1()) { emit32(enc_s2(a, b, rd, 0x02)); return; }
+    m_mult(a, b);
+    m_mflo(rd);
+}
+static void m_clz(uint32_t rd, uint32_t rt) {
+    if (!cf_mips_mips1()) { emit32(enc_s2(rt, 0, rd, 0x20)); return; }
+    /* rd = 32 when rt == 0, else the leading-zero count.  AT is the working
+     * copy so rt may alias rd. */
+    m_addu(AT, rt, ZERO);
+    uint32_t at_zero = branch_placeholder(0x04, AT, ZERO);  /* beq AT, zero */
+    m_addiu(rd, ZERO, 0);
+    uint32_t loop = s_off;
+    uint32_t bltz_at = s_off;
+    emit32(enc_i(0x01, AT, 0, 0));      /* bltz AT -> done */
+    m_sll(AT, AT, 1);                  /* delay slot: always executes */
+    m_addiu(rd, rd, 1);
+    uint32_t back = branch_placeholder(0x04, ZERO, ZERO);   /* b loop */
+    uint32_t zero_lbl = s_off;
+    m_addiu(rd, ZERO, 32);
+    uint32_t done = s_off;
+    patch_branch(at_zero, zero_lbl);
+    patch_branch(bltz_at, done);
+    patch_branch(back, loop);
 }
 
 /* ---- memory address ------------------------------------------------------ */
@@ -549,6 +587,8 @@ static void emit_branch_cc(uint8_t cc, uint32_t a, uint32_t b, uint32_t lbl) {
  * in1 = expected-value pointer, in2 = desired.  imm = memory order, with the
  * RMW operation in the upper bits. */
 static void mips_atomic(const IPCore *core, const Node *n) {
+    if (cf_target_psx())
+        cf_die(0, "PS1: atomics are not supported (the R3000A has no ll/sc)");
     uint16_t nid = (uint16_t)(n - g_cf.nodes);
     uint32_t width = cf_mem_width(n->aux);
     int order = n->imm & ((1u << ATOMIC_ORDER_BITS) - 1u);
@@ -709,6 +749,8 @@ static void emit_core(IPCore *core) {
         uint32_t reg = 0, stack_off = 0, fp_reg = 0;
         for (uint16_t p = 0; p < core->num_params; p++) {
             CType pty = g_cf.param_types[core->param_offset + p];
+            if (cf_target_psx() && ty_is_float(pty))
+                cf_die(0, "PS1: floating point parameters are not supported (the R3000A has no FPU)");
             if (ty_is_float(pty) && core->is_variadic) {
                 /* o32 variadic: the caller coerces a named floating-point
                  * argument to an even-aligned integer pair (high word first
@@ -717,17 +759,24 @@ static void emit_core(IPCore *core) {
                 bool f32 = ty_is_f32(pty);
                 uint32_t need = f32 ? 1u : 2u;
                 if (need == 2u && (reg & 1u)) reg++;
-                uint32_t hi, lo = 0;
+                uint32_t first, second = 0;
                 if (reg + need <= 4u) {
-                    hi = A0 + reg;
-                    lo = f32 ? 0 : A0 + reg + 1u;
+                    first = A0 + reg;
+                    second = f32 ? 0 : A0 + reg + 1u;
                     reg += need;
                 } else {
                     if (need == 2u && (stack_off & 4u)) stack_off += 4u;
                     lw_at(T0, (int32_t)(16u + stack_off));
-                    hi = T0;
-                    if (!f32) { lw_at(T1, (int32_t)(20u + stack_off)); lo = T1; }
+                    first = T0;
+                    if (!f32) { lw_at(T1, (int32_t)(20u + stack_off)); second = T1; }
                     stack_off += need * 4u;
+                }
+                /* The pair's first word is the high half on a big-endian
+                 * target and the low half on a little-endian one. */
+                uint32_t hi = first, lo = 0;
+                if (!f32) {
+                    hi = cf_target_big_endian() ? first : second;
+                    lo = cf_target_big_endian() ? second : first;
                 }
                 /* In a 32-bit FPU register pair the even register holds the
                  * low word (the hardware pair order), so place them that
@@ -802,6 +851,8 @@ static void emit_core(IPCore *core) {
     for (uint32_t i = core->start_node; i < core->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
+        if (cf_target_psx() && (n->flags & FLAG_FLOAT))
+            cf_die(0, "PS1: floating point is not supported (the R3000A has no FPU)");
         if (CF_DEBUG) cf_debug_pc(s_off, CF_DEBUG->nodes[i]);
         uint16_t dst = (uint16_t)(core->num_extra_flops + n->next);
 
@@ -818,10 +869,11 @@ static void emit_core(IPCore *core) {
                     li32(T0, (uint32_t)bits);
                     store_wire(core, i, T0);
                 } else {
-                    /* native big-endian double: high word first */
-                    li32(T0, (uint32_t)(bits >> 32));
+                    uint32_t first = cf_target_big_endian() ? (uint32_t)(bits >> 32) : (uint32_t)bits;
+                    uint32_t second = cf_target_big_endian() ? (uint32_t)bits : (uint32_t)(bits >> 32);
+                    li32(T0, first);
                     store_wire(core, i, T0);
-                    li32(T0, (uint32_t)bits);
+                    li32(T0, second);
                     sw_at(T0, slot_disp(dst) + 4);
                 }
                 break;
@@ -838,9 +890,14 @@ static void emit_core(IPCore *core) {
                      * slot is big-endian [high, low]: swap the words. */
                     if (f->is_f32) {
                         store_wire(core, i, (uint32_t)f->phys);
-                    } else {
+                    } else if (cf_target_big_endian()) {
+                        /* FPU pair [even=low, odd=high], BE slot [high, low]. */
                         sw_at(f->phys + 1u, slot_disp(dst));
                         sw_at(f->phys, slot_disp(dst) + 4);
+                    } else {
+                        /* LE slot is [low, high]: same order as the FPU pair. */
+                        sw_at(f->phys, slot_disp(dst));
+                        sw_at(f->phys + 1u, slot_disp(dst) + 4);
                     }
                 } else {
                     fp_load(F0, f->spill_idx, node_f32(n));
@@ -858,9 +915,12 @@ static void emit_core(IPCore *core) {
                     uint16_t src = expr_slot(core, n->in0);
                     if (f->is_f32) {
                         load_wire(core, (uint32_t)f->phys, n->in0);
-                    } else {
+                    } else if (cf_target_big_endian()) {
                         lw_at(f->phys + 1u, slot_disp(src));
                         lw_at(f->phys, slot_disp(src) + 4);
+                    } else {
+                        lw_at(f->phys, slot_disp(src));
+                        lw_at(f->phys + 1u, slot_disp(src) + 4);
                     }
                 } else {
                     fp_load_wire(core, F0, n->in0, node_f32(n));
@@ -1329,6 +1389,8 @@ static void emit_core(IPCore *core) {
             fp_store_wire(core, i, F0, true);
             break;
         case OP_ATOMIC_FENCE:
+            if (cf_target_psx())
+                cf_die(0, "PS1: atomics are not supported (the R3000A has no ll/sc)");
             emit32(0x0000000Fu);   /* sync: a full barrier covers every order */
             break;
         case OP_ATOMIC_LD:
@@ -1350,7 +1412,7 @@ static void emit_core(IPCore *core) {
             break;
         case OP_ALLOCA:
             load_wire(core, T0, n->in0);
-            m_lw(T0, T0, 4);       /* low word of the 64-bit size */
+            m_lw(T0, T0, cf_target_big_endian() ? 4 : 0);   /* low word of the 64-bit size */
             m_addiu(T0, T0, 15);
             li32(T1, 0xFFFFFFF0u);
             m_and(T0, T0, T1);
@@ -1511,6 +1573,17 @@ static void emit_core(IPCore *core) {
                 break;
             }
             if (strcmp(fn, "putchar") == 0) {
+                if (cf_target_psx()) {
+                    /* PCSX-Redux debug API: a byte written here is logged a
+                     * line at a time.  Harmless on real hardware (expansion
+                     * region 2). */
+                    li32(T0, BM_PSX_TTY);
+                    m_sb(A0, T0, 0);
+                    m_addiu(V0, ZERO, 0);
+                    if (arg_stk > 0u) m_addiu(SP, SP, (int32_t)arg_stk);
+                    store_call_result(core, n, i);
+                    break;
+                }
                 li32(T0, BM_MIPS32_UART);
                 uint32_t wait = s_off;
                 m_lbu(T1, T0, (int32_t)BM_MIPS32_UART_LSR);
@@ -1637,10 +1710,10 @@ static void emit_core(IPCore *core) {
             patch_branch(f.off, s_lbl[f.target]);
         } else if (f.kind == MFIX_JMP) {
             if (obj_mode()) patch_j(f.off, s_lbl[f.target] - s_core_start);
-            else            patch_j(f.off, BM_MIPS32_CODE_BASE + s_lbl[f.target]);
+            else            patch_j(f.off, mips_code_base() + s_lbl[f.target]);
         } else if (f.kind == MFIX_LABEL_ADDR) {
             if (obj_mode()) patch_pair_addend(f.off, s_lbl[f.target] - s_core_start);
-            else            patch_addr(f.off, BM_MIPS32_CODE_BASE + s_lbl[f.target]);
+            else            patch_addr(f.off, mips_code_base() + s_lbl[f.target]);
         }
     }
 }
@@ -1672,29 +1745,29 @@ void cf_bitstream_emit_mips32(void) {
             case MFIX_GLOB:       patch_pair_addend(f.off, f.target); break;
             case MFIX_TEXT_ADDR:  patch_pair_addend(f.off, f.target - f.extra); break;
             case MFIX_CORE_ADDR:  patch_pair_addend(f.off, 0); break;
-            case MFIX_SWITCH_ENTRY: wr_be32(f.off, s_all_lbl[f.target] - f.extra); break;
+            case MFIX_SWITCH_ENTRY: wr_insn(f.off, s_all_lbl[f.target] - f.extra); break;
             default: break;
             }
             continue;
         }
         switch (f.kind) {
         case MFIX_CORE_CALL:
-            patch_j(f.off, BM_MIPS32_CODE_BASE + g_cf.cores[f.target].jit_offset);
+            patch_j(f.off, mips_code_base() + g_cf.cores[f.target].jit_offset);
             break;
         case MFIX_STR:
-            patch_addr(f.off, BM_MIPS32_CODE_BASE + str_base + f.target);
+            patch_addr(f.off, mips_code_base() + str_base + f.target);
             break;
         case MFIX_GLOB:
-            patch_addr(f.off, BM_MIPS32_CODE_BASE + glob_base + f.target);
+            patch_addr(f.off, mips_code_base() + glob_base + f.target);
             break;
         case MFIX_CORE_ADDR:
-            patch_addr(f.off, BM_MIPS32_CODE_BASE + g_cf.cores[f.target].jit_offset);
+            patch_addr(f.off, mips_code_base() + g_cf.cores[f.target].jit_offset);
             break;
         case MFIX_TEXT_ADDR:
-            patch_addr(f.off, BM_MIPS32_CODE_BASE + f.target);
+            patch_addr(f.off, mips_code_base() + f.target);
             break;
         case MFIX_SWITCH_ENTRY:
-            wr_be32(f.off, BM_MIPS32_CODE_BASE + s_all_lbl[f.target]);
+            wr_insn(f.off, mips_code_base() + s_all_lbl[f.target]);
             break;
         default:
             break;

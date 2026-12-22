@@ -44,6 +44,10 @@ TARGETS = {
     "mips32": (["--arch=mips32"],
                ["qemu-system-mips", "-M", "malta", "-display", "none",
                 "-serial", "null", "-serial", "null", "-serial", "stdio"]),
+    # Little-endian MIPS I: the PS1 CPU flavour, exercised on malta.
+    "mipsel": (["--target=mipsel-bare"],
+               ["qemu-system-mipsel", "-M", "malta", "-display", "none",
+                "-serial", "null", "-serial", "null", "-serial", "stdio"]),
     # -cpu any: the default or1200 model has no double-precision FPU
     # (ORFPX64A32), so every lf.*.d raises an illegal instruction. The
     # "any" model implements the full OR1K FPU.

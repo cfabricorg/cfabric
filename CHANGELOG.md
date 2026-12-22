@@ -48,6 +48,12 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **PlayStation 1 target (`--arch=ps1`)**:
+  - Added a little-endian MIPS I flavour of the MIPS32 backend for the PS1's R3000A: byte-order-aware instruction emission and fixups, `mul`→`mult`/`mflo` and `clz`→shift-loop lowerings, and diagnostics for what the R3000A lacks (no COP1 floating point, no `ll`/`sc` atomics).
+  - Added a PS-X EXE writer (`src/arch/bm_mips32.c`) loaded at `0x80010000` with a `0x801FFFF0` stack, a DEV8/EXP2 setup for PCSX-Redux's debug output port, and a `putchar` that writes to it.
+  - Added `examples/mandelbrot_ps1.c`, a 320x240 15-bit GPU Mandelbrot in Q4.12 fixed point uploaded scanline by scanline via GP0 `A0h`, with `make ps1-mandelbrot` / `ps1-mandelbrot-run`. See `docs/ps1-target.md`.
+  - Added `tests/test_ps1.py`, the `mipsel` coverage-matrix entry (run under `qemu-system-mipsel -M malta`), and `--target=mipsel-bare` as the little-endian test flavour.
+
 - **65816 target and the SNES, Atari 800 and NES Mandelbrot examples**:
   - Added `--arch=65816`/`--arch=snes`, a WDC 65C816 native-mode emitter (`src/arch/bitstream_65816.c`, `src/arch/w65816_enc.c`) built on the existing direct-page/software-stack design but with 16-bit A/X/Y, and `src/arch/bm_65816.c` for LoROM `.sfc` cartridges (internal header, vectors, checksum) or raw images. See `docs/65816-target.md`.
   - The 6502 backend now writes Atari 800 `.xex` executables (DOS 2.0S segments, `$80`-based zero page, CIO `putchar`) and NES `.nes` iNES cartridges (32K PRG at `$8000`, CHR-RAM, interrupt vectors). See `docs/6502-targets.md`.

@@ -207,6 +207,7 @@ endif
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
         test-rv32-qemu test-rv32-object test-ppc32-qemu test-ppc32-object \
         test-mips32-qemu test-mips32-object test-or1k-qemu \
+        test-ps1 ps1-mandelbrot ps1-mandelbrot-run \
         test-s390x test-s390x-enc test-s390x-image test-s390x-object test-s390x-link \
         test-coverage test-coverage-run test-selfhost \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren test-wrenvm test-wren-native bench-wren \
@@ -510,6 +511,18 @@ test-ppc32-object: $(TARGET)
 
 test-mips32-qemu: $(TARGET)
 	@python3 tests/test_mips32_qemu.py
+
+test-ps1: $(TARGET)
+	@python3 tests/test_ps1.py
+
+ps1-mandelbrot: $(TARGET)
+	@mkdir -p build/ps1
+	./$(TARGET) --arch=ps1 -o build/ps1/mandel.exe examples/mandelbrot_ps1.c
+
+# Load the PS-X EXE in PCSX-Redux (override PCSX for another emulator).
+PCSX ?= pcsx-redux
+ps1-mandelbrot-run: ps1-mandelbrot
+	$(PCSX) -exe build/ps1/mandel.exe -run
 
 test-mips32-object: $(TARGET)
 	@python3 tests/test_mips32_object.py; rc=$$?; \

@@ -1,5 +1,8 @@
 # MIPS32 target (`--arch=mips32`)
 
+For the little-endian PlayStation 1 flavour (`--arch=ps1`, MIPS I, PS-X EXE)
+see [`ps1-target.md`](ps1-target.md).
+
 `--arch=mips32` compiles C to 32-bit big-endian MIPS machine code and writes
 a bootable bare-metal ELF32 image for QEMU's `malta` machine:
 

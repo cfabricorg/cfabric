@@ -147,6 +147,16 @@
 #define BM_MIPS32_UART       0xbf000900u
 #define BM_MIPS32_UART_LSR   0x28u          /* 16550 line-status register (regshift 3) */
 
+/* PlayStation 1 layout (MIPS R3000A, little-endian MIPS I).  The BIOS loads a
+ * PS-X EXE payload at BM_PSX_BASE; the boot stub occupies the first
+ * BM_PSX_STUB_SIZE bytes and the compiled code follows.  Main RAM is 2 MB. */
+#define BM_PSX_BASE          0x80010000u
+#define BM_PSX_STUB_SIZE     0x100u
+#define BM_PSX_CODE_BASE     (BM_PSX_BASE + BM_PSX_STUB_SIZE)
+#define BM_PSX_STACK_TOP     0x801FFFF0u
+#define BM_PSX_RAM_TOP       0x80200000u
+#define BM_PSX_TTY           0x1F802080u   /* PCSX-Redux debug output byte port */
+
 /* OpenRISC 1000 bare-metal layout for QEMU's `or1k-sim` machine.  RAM starts
  * at 0; the first NS16550A console is at 0x90000000. */
 #define BM_OR1K_BASE       0x00100000u   /* 256-byte boot stub */
@@ -1060,6 +1070,9 @@ typedef struct {
     uint16_t  z80_code_base;
     uint8_t   z80_is_gb;       /* 1 = Game Boy Sharp SM83 (LR35902) mode */
     uint8_t   z80_machine;     /* CF_Z80_MACHINE_*: output platform for Z80 */
+    uint8_t   mips_le;         /* 1 = little-endian MIPS (PS1, mipsel) */
+    uint8_t   mips1;           /* 1 = MIPS I instruction subset (R3000A) */
+    uint8_t   mips_is_psx;     /* 1 = PlayStation 1 (PS-X EXE, TTY console) */
     uint16_t  m6502_code_base;
     uint16_t  m6502_stack_top;
     uint8_t   m6502_target;    /* 0=raw, 1=c64(.prg), 2=apple2(.a2), 3=apple1(.a1/.mon), 4=bbc(.ssd), 5=atari800(.xex), 6=nes(.nes) */
@@ -1259,9 +1272,22 @@ static inline bool cf_target_ilp32(void) {
 }
 /* Byte order of the target's multi-byte scalars. */
 static inline bool cf_target_big_endian(void) {
+    if (g_cf.target_arch == ARCH_MIPS32) return !g_cf.mips_le;
     return g_cf.target_arch == ARCH_M68K || g_cf.target_arch == ARCH_PPC32 ||
-           g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K ||
+           g_cf.target_arch == ARCH_OR1K ||
            g_cf.target_arch == ARCH_S390X || g_cf.target_arch == ARCH_6809;
+}
+
+/* MIPS flavour flags: little-endian (PS1 / mipsel), the MIPS I subset of the
+ * R3000A, and the PlayStation 1 machine itself. */
+static inline bool cf_mips_le(void) {
+    return g_cf.target_arch == ARCH_MIPS32 && g_cf.mips_le;
+}
+static inline bool cf_mips_mips1(void) {
+    return g_cf.target_arch == ARCH_MIPS32 && g_cf.mips1;
+}
+static inline bool cf_target_psx(void) {
+    return g_cf.target_arch == ARCH_MIPS32 && g_cf.mips_is_psx;
 }
 
 /* Integers wider than the target's native word are lowered to a small
@@ -2226,6 +2252,9 @@ void     cf_bm_ppc32_write_elf(const char *out_path, const uint8_t *code, uint32
 void     cf_bm_mips32_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
                                uint32_t entry_off, uint32_t init_off, bool has_init,
                                const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
+void     cf_bm_psx_write_exe(const char *out_path, const uint8_t *code, uint32_t code_len,
+                            uint32_t entry_off, uint32_t init_off, bool has_init,
+                            const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
 void     cf_bm_or1k_write_elf(const char *out_path, const uint8_t *code, uint32_t code_len,
                              uint32_t entry_off, uint32_t init_off, bool has_init,
                              const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
