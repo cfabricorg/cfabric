@@ -95,6 +95,7 @@ static const char *arch_label(int arch) {
     if (arch == ARCH_65816)  return "65816";
     if (arch == ARCH_6809)   return "6809/Vectrex";
     if (arch == ARCH_M68K)   return "68000";
+    if (arch == ARCH_SH2)    return "SH-2";
     if (arch == ARCH_I8086)
         return g_cf.target_cpu == CF_CPU_DOS_8086 ? "8086/MS-DOS" : "386/MS-DOS";
     if (arch == ARCH_PDP11)  return "PDP-11";
@@ -302,6 +303,9 @@ static void print_usage(void) {
         "  --arch=n64              Nintendo 64 (MIPS R4300i, cartridge ROM); implies --bare-metal\n"
         "  --n64-ipl3=<file>       IPL3 bootcode image embedded in the N64 ROM\n"
         "  --arch=genesis          Sega Genesis / Mega Drive (M68000, cartridge ROM); implies --bare-metal\n"
+        "  --arch=saturn           Sega Saturn (SH-2, boot ROM cartridge .ss); implies --bare-metal\n"
+        "  --saturn-ipbin=<file>   Splice the security and area code blocks from an IP.BIN\n"
+        "  --arch=sh2              Hitachi SH-2 ELF (QEMU sh4); implies --bare-metal\n"
         "  --target=mipsel-bare    Little-endian MIPS32 for QEMU malta (PS1 codegen test)\n"
         "  --arch=or1k             OpenRISC 1000 (big-endian); requires --bare-metal\n"
         "  --arch=s390x            Linux s390x ELF64 image, object (-c) or static link (--link)\n"
@@ -1015,6 +1019,7 @@ static const char *target_arch_name(int arch) {
     case ARCH_LLVM: return "llvm";
     case ARCH_XTENSA: return "xtensa";
     case ARCH_M68K: return "m68k";
+    case ARCH_SH2: return "sh";
     default: return "unknown";
     }
 }
@@ -1066,6 +1071,10 @@ static bool parse_arch_token(const char *s, int *arch, int *cpu) {
     }
     if (!strcmp(s, "or1k") || !strcmp(s, "openrisc")) {
         *arch = ARCH_OR1K; return true;
+    }
+    if (!strcmp(s, "sh") || !strcmp(s, "sh2") || !strcmp(s, "superh") ||
+        !strcmp(s, "sh-2") || !strcmp(s, "sh4")) {
+        *arch = ARCH_SH2; return true;
     }
     if (is_s390x_arch(s, strlen(s))) {
         *arch = ARCH_S390X; return true;
@@ -1122,7 +1131,8 @@ static void select_arch(int arch, int cpu) {
     if (arch == ARCH_X86)
         g_cf.target_cpu = cpu == CF_CPU_DEFAULT ? CF_CPU_X86_I386 : cpu;
     if (arch == ARCH_OR1K || arch == ARCH_MIPS32 || arch == ARCH_PPC32 ||
-        arch == ARCH_RV32 || arch == ARCH_ARM32 || arch == ARCH_S390X)
+        arch == ARCH_RV32 || arch == ARCH_ARM32 || arch == ARCH_S390X ||
+        arch == ARCH_SH2)
         g_cf.cli_flags |= CLI_BARE_METAL;
 }
 
@@ -3516,6 +3526,10 @@ int main(int argc, char **argv) {
             g_cf.cli_flags |= CLI_BARE_METAL;
             continue;
         }
+        if (strncmp(a, "--saturn-ipbin=", 15) == 0) {
+            g_cf.saturn_ipbin = a + 15;
+            continue;
+        }
         if (strncmp(a, "--n64-ipl3=", 11) == 0) {
             g_cf.n64_ipl3 = a + 11;
             continue;
@@ -3591,6 +3605,19 @@ int main(int argc, char **argv) {
             strcmp(a, "--target=genesis") == 0 || strcmp(a, "--target=m68k-genesis") == 0) {
             g_cf.target_arch = ARCH_M68K;
             g_cf.m68k_genesis = 1;
+            g_cf.cli_flags |= CLI_BARE_METAL;
+            continue;
+        }
+        if (strcmp(a, "--arch=saturn") == 0 || strcmp(a, "--target=saturn") == 0 ||
+            strcmp(a, "--target=sh2-saturn") == 0) {
+            g_cf.target_arch = ARCH_SH2;
+            g_cf.sh2_target = 3;   /* Sega Saturn boot ROM cart */
+            g_cf.cli_flags |= CLI_BARE_METAL;
+            continue;
+        }
+        if (strcmp(a, "--arch=sh2") == 0 || strcmp(a, "--arch=sh") == 0 ||
+            strcmp(a, "--arch=superh") == 0 || strcmp(a, "--target=sh2-elf") == 0) {
+            g_cf.target_arch = ARCH_SH2;
             g_cf.cli_flags |= CLI_BARE_METAL;
             continue;
         }
@@ -4034,6 +4061,17 @@ int main(int argc, char **argv) {
         g_cf.m6502_code_base = 0x8020u;
         g_cf.m6502_stack_top = 0x1FFFu;
         if (out_path && path_ends_with(out_path, ".sfc")) g_cf.m6502_target = 7u;
+    }
+    if (g_cf.target_arch == ARCH_SH2) {
+        if (out_path && path_ends_with(out_path, ".ss")) g_cf.sh2_target = 3u;
+        if (g_cf.sh2_target == 3u) {
+            /* The Saturn boot ROM loads the IP at 0x06010000 and starts the
+             * application initial program at 0x06011000; the startup stub
+             * occupies its first bytes. */
+            g_cf.sh2_code_base = 0x06011000u + CF_SH2_SATURN_STUB_LEN;
+        } else {
+            g_cf.sh2_code_base = 0x00010000u + CF_SH2_ELF_STUB_LEN;  /* QEMU sh4 */
+        }
     }
     if (g_cf.target_arch == ARCH_M68K) {
         g_cf.m68k_target = 0u;
@@ -4803,6 +4841,13 @@ int main(int argc, char **argv) {
             if (g_cf.main_core_id < 0) cf_die(0, "--arch=68000 requires main() or kmain()");
             uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;
             cf_bm_68k_write(out_path, g_cf.jit_buf, g_cf.jit_len,
+                            g_cf.cores[g_cf.main_core_id].jit_offset,
+                            init_off, g_cf.init_core_id >= 0,
+                            (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
+        } else if (g_cf.target_arch == ARCH_SH2) {
+            if (g_cf.main_core_id < 0) cf_die(0, "--arch=sh2 requires main() or kmain()");
+            uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;
+            cf_bm_sh2_write(out_path, g_cf.jit_buf, g_cf.jit_len,
                             g_cf.cores[g_cf.main_core_id].jit_offset,
                             init_off, g_cf.init_core_id >= 0,
                             (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);

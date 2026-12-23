@@ -102,6 +102,9 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/w65816_enc.c \
              src/arch/bitstream_68k.c \
              src/arch/m68k_enc.c \
+             src/arch/bitstream_sh2.c \
+             src/arch/sh2_enc.c \
+             src/arch/bm_sh2.c \
              src/arch/bitstream_8086.c \
              src/arch/i8086_enc.c \
              src/arch/bitstream_pdp11.c \
@@ -210,6 +213,7 @@ endif
         test-ps1 ps1-mandelbrot ps1-mandelbrot-run \
         test-n64 n64-ipl3 n64-mandelbrot n64-mandelbrot-run \
         test-genesis genesis-mandelbrot genesis-mandelbrot-run \
+        test-sh2-qemu test-saturn saturn-mandelbrot saturn-mandelbrot-run \
         test-s390x test-s390x-enc test-s390x-image test-s390x-object test-s390x-link \
         test-coverage test-coverage-run test-selfhost \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren test-wrenvm test-wren-native bench-wren \
@@ -548,6 +552,21 @@ n64-mandelbrot-run: n64-mandelbrot
 
 test-genesis: $(TARGET)
 	@python3 tests/test_genesis.py
+
+test-sh2-qemu: $(TARGET)
+	@python3 tests/test_sh2_qemu.py
+
+test-saturn: $(TARGET) test-sh2-qemu
+	@python3 tests/test_saturn.py
+
+saturn-mandelbrot: $(TARGET)
+	@mkdir -p build/saturn
+	./$(TARGET) --arch=saturn -o build/saturn/mandel.ss examples/mandelbrot_saturn.c
+
+# Load the ROM cart in a Saturn emulator (override SATURN_EMU for your emulator).
+SATURN_EMU ?= mednafen
+saturn-mandelbrot-run: saturn-mandelbrot
+	$(SATURN_EMU) build/saturn/mandel.ss
 
 genesis-mandelbrot: $(TARGET)
 	@mkdir -p build/genesis

@@ -2095,6 +2095,7 @@ void cf_require_dynamic_stack(int line) {
          g_cf.target_arch != ARCH_ARM32 && g_cf.target_arch != ARCH_RV32 &&
          g_cf.target_arch != ARCH_PPC32 && g_cf.target_arch != ARCH_MIPS32 &&
          g_cf.target_arch != ARCH_OR1K && g_cf.target_arch != ARCH_S390X &&
+         g_cf.target_arch != ARCH_SH2 &&
          g_cf.target_arch != ARCH_JVM &&
          g_cf.target_arch != ARCH_LLVM) ||
         (g_cf.cli_flags & CLI_VERILOG))

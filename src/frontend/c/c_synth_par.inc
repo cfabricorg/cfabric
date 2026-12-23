@@ -1189,7 +1189,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
         g_cf.target_arch == ARCH_6502 || g_cf.target_arch == ARCH_M68K ||
         g_cf.target_arch == ARCH_I8086 || g_cf.target_arch == ARCH_PDP11 ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
-        g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K ||
+        g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_SH2 ||
         g_cf.target_arch == ARCH_S390X || g_cf.target_arch == ARCH_X86 ||
         g_cf.target_arch == ARCH_6809 || g_cf.target_arch == ARCH_65816)
         { s_simd_reason = "no_simd_arch"; return false; }
@@ -2089,7 +2089,8 @@ static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t bod
     if (g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_XTENSA ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
         g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 ||
-        g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_WASM ||
+        g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_SH2 ||
+        g_cf.target_arch == ARCH_WASM ||
         g_cf.target_arch == ARCH_JVM || g_cf.target_arch == ARCH_LLVM) return false;
     if (g_cf.target_arch == ARCH_X64 && (g_cf.cli_flags & CLI_BARE_METAL)) return false;
     if (s_cur_core->num_locals + 10 >= MAX_LOCALS) return false;
@@ -2428,7 +2429,8 @@ static bool try_synth_simd_shift_max_for(uint32_t in_s, uint32_t in_e, uint32_t 
     if (g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_XTENSA ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
         g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 ||
-        g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_WASM ||
+        g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_SH2 ||
+        g_cf.target_arch == ARCH_WASM ||
         g_cf.target_arch == ARCH_JVM || g_cf.target_arch == ARCH_LLVM) return false;
     if (g_cf.target_arch == ARCH_X64 && (g_cf.cli_flags & CLI_BARE_METAL)) return false;
     if (s_cur_core->num_locals + 10 >= MAX_LOCALS) return false;

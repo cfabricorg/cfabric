@@ -20,6 +20,18 @@ All notable changes to CFabric are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Sega Saturn target (`--arch=saturn`)**: a new Hitachi **SH-2 (SH7604)**
+  backend (`src/arch/bitstream_sh2.c`, `sh2_enc.c`) emitting 16-bit
+  big-endian SuperH code with delay-slot branches, hardware multiply and
+  `div1`-based division helpers. `src/arch/bm_sh2.c` writes a boot ROM
+  cartridge (`.ss`) with the Saturn system ID, IP header and AIP startup stub,
+  or a plain SH ELF for QEMU. `examples/mandelbrot_saturn.c` renders the
+  Mandelbrot set into a VDP2 NBG0 256-colour bitmap. `make test-saturn`
+  checks the boot image and `make test-sh2-qemu` runs the differential probe
+  under `qemu-sh4eb`. See [docs/saturn-target.md](docs/saturn-target.md).
+
 ### Changed
 
 - C and V can [sum consecutive loop indices](docs/performance.md#88-integer-range-sums-in-c-and-v)

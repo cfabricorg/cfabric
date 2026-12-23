@@ -1396,6 +1396,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
     } else if (target_arch == ARCH_Z80 || target_arch == ARCH_6502 || target_arch == ARCH_65816 ||
                target_arch == ARCH_6809 ||
                target_arch == ARCH_M68K ||
+               target_arch == ARCH_SH2 ||
                target_arch == ARCH_I8086 || target_arch == ARCH_PDP11 ||
                target_arch == ARCH_ARM32 || target_arch == ARCH_RV32 ||
                target_arch == ARCH_PPC32 || target_arch == ARCH_MIPS32 ||

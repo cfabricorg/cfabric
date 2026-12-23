@@ -194,6 +194,10 @@
 #define BM_X86_STACK_TOP    0x00800000ULL
 
 #define JIT_BUF_SIZE      4194304   /* 4 MB executable JIT fabric slab */
+/* Fixed-size SH-2 startup stubs (see bm_sh2.c).  The code base is the stub's
+ * end, so these must agree with the emitter's address fixups. */
+#define CF_SH2_ELF_STUB_LEN     32u
+#define CF_SH2_SATURN_STUB_LEN  32u
 #define DATA_ARENA_SIZE   67108864  /* 64 MB lazy-paged global/static data arena
                                      * (address space only: untouched pages are
                                      * never faulted in, and it is zero-filled by
@@ -237,6 +241,7 @@
 #define ARCH_S390X        21  /* IBM z/Architecture (big-endian LP64): Linux, z/OS */
 #define ARCH_65816        22  /* WDC 65C816: 16-bit 6502-compatible, ILP16 */
 #define ARCH_6809         23  /* Motorola 6809: 16-bit big-endian, Vectrex */
+#define ARCH_SH2          24  /* Hitachi SuperH SH-2 (SH7604): 32-bit big-endian ILP32 */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -1105,6 +1110,9 @@ typedef struct {
     uint32_t  m68k_code_base;
     uint8_t   m68k_target;     /* 0=raw(.bin), 1=atari_st(.prg/.tos), 2=amiga(.adf), 3=genesis(.md/.gen) */
     uint8_t   m68k_genesis;    /* 1 = Sega Genesis / Mega Drive cartridge ROM */
+    uint32_t  sh2_code_base;  /* runtime address of the first emitted SH-2 instruction */
+    uint8_t   sh2_target;     /* 0=ELF (QEMU), 3=Saturn boot ROM (.ss) */
+    const char *saturn_ipbin; /* optional IP.BIN supplying security/area code */
     bool      i8086_exe;
     uint8_t   console_code_len; /* nonzero for direct DOS or CP/M console code */
     bool      console_only;    /* frontend requires constant output on this target */
@@ -1295,13 +1303,14 @@ static inline bool cf_target_ilp32(void) {
     return g_cf.target_arch == ARCH_XTENSA || g_cf.target_arch == ARCH_M68K ||
            g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
            g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
-           g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K;
+           g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K ||
+           g_cf.target_arch == ARCH_SH2;
 }
 /* Byte order of the target's multi-byte scalars. */
 static inline bool cf_target_big_endian(void) {
     if (g_cf.target_arch == ARCH_MIPS32) return !g_cf.mips_le;
     return g_cf.target_arch == ARCH_M68K || g_cf.target_arch == ARCH_PPC32 ||
-           g_cf.target_arch == ARCH_OR1K ||
+           g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_SH2 ||
            g_cf.target_arch == ARCH_S390X || g_cf.target_arch == ARCH_6809;
 }
 
@@ -1323,6 +1332,10 @@ static inline bool cf_target_n64(void) {
 static inline bool cf_target_genesis(void) {
     return g_cf.target_arch == ARCH_M68K && g_cf.m68k_genesis;
 }
+/* Sega Saturn: SH-2 boot ROM cartridge (or a plain SH-2 ELF for testing). */
+static inline bool cf_target_saturn(void) {
+    return g_cf.target_arch == ARCH_SH2 && g_cf.sh2_target == 3u;
+}
 
 /* Integers wider than the target's native word are lowered to a small
  * multi-word object: on a 32-bit target a 64-bit integer is two 32-bit limbs,
@@ -1335,7 +1348,8 @@ static inline bool ty_is_wide_int(CType t) {
         return t.base == TY_I32 || t.base == TY_U32;
     return (g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
             g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
-            g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K) &&
+            g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K ||
+            g_cf.target_arch == ARCH_SH2) &&
            (t.base == TY_I64 || t.base == TY_U64);
 }
 
@@ -2170,6 +2184,7 @@ void     cf_bitstream_emit_z80(void);
 void     cf_bitstream_emit_6502(void);
 void     cf_bitstream_emit_65816(void);
 void     cf_bitstream_emit_68k(void);
+void     cf_bitstream_emit_sh2(void);
 void     cf_bitstream_emit_8086(void);
 void     cf_bitstream_emit_pdp11(void);
 void     cf_bitstream_emit_6809(void);
@@ -2311,6 +2326,9 @@ void     cf_bm_65816_write(const char *out_path, const uint8_t *code, uint32_t c
                            uint32_t entry_off, uint32_t init_off, bool has_init,
                            const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
 void     cf_bm_68k_write(const char *out_path, const uint8_t *code, uint32_t code_len,
+                         uint32_t entry_off, uint32_t init_off, bool has_init,
+                         const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
+void     cf_bm_sh2_write(const char *out_path, const uint8_t *code, uint32_t code_len,
                          uint32_t entry_off, uint32_t init_off, bool has_init,
                          const uint8_t *str_pool, uint32_t str_len, uint32_t data_used);
 void     cf_bm_i8086_write_com(const char *out_path, const uint8_t *code, uint32_t code_len,
