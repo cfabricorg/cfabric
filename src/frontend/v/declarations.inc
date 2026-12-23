@@ -1740,6 +1740,12 @@ static VToken cinit_name(VParser *p, const char *what) {
     return name;
 }
 
+static bool global_call_initializer(VLexer lex) {
+    if (lex.token.kind != V_NAME || constant_cast_type(lex.token)) return false;
+    v_advance(&lex);
+    return lex.token.kind == '(' || type_application_followed_by(lex, '(');
+}
+
 static void register_global(VParser *p, bool cinit) {
     /* `__global C.Name &Type` and `__global C.Name = C.init` spell the
      * C-qualified type where a V global spells its name. Rewind so the C
@@ -1793,10 +1799,17 @@ static void register_global(VParser *p, bool cinit) {
             } else if (typed && kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("none"))) {
                 v_advance(&p->lex);
                 global.initial.type = VT_NONE;
-            } else if (kind(p) == V_NAME && peek(p) == '(' && !constant_cast_type(token(p))) {
-                global.initializer = expect(p, V_NAME, "a global initializer");
-                expect(p, '(', "'(' after global initializer name");
-                expect(p, ')', "')' after a parameterless global initializer");
+            } else if (global_call_initializer(p->lex)) {
+                VLexer start = p->lex;
+                VToken target = expect(p, V_NAME, "a global initializer");
+                bool direct = kind(p) == '(' && peek(p) == ')';
+                if (!v_skip_group(&p->lex, kind(p)))
+                    cf_die(name.line, "V: unterminated global initializer");
+                if (direct && ends_expression(kind(p))) global.initializer = target;
+                else {
+                    global.expression = start;
+                    skip_initializer_suffix(p, name.line);
+                }
             } else {
                 VLexer expr = p->lex;
                 p->scanning_static = true;

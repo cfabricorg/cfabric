@@ -1452,6 +1452,14 @@ static bool take_runtime_group(VParser *p) {
     return true;
 }
 
+static void skip_initializer_suffix(VParser *p, int at) {
+    while (kind(p) == '.' || kind(p) == '(' || kind(p) == '[') {
+        if (take(p, '.')) expect_member_name(p, "an initializer member");
+        else if (!v_skip_group(&p->lex, kind(p)))
+            cf_die(at, "V: unterminated initializer call or subscript");
+    }
+}
+
 static void register_constant(VParser *p, bool public, bool markused) {
     VToken name = expect(p, V_NAME, "a constant name");
     if (cf_str_eq(name.text, CF_STR_LIT("C")) && take(p, '.')) {
@@ -1558,11 +1566,7 @@ static void register_constant(VParser *p, bool public, bool markused) {
             if (member.kind) entry.qualifier = target.text;
         }
         if (entry.expression.token.kind) {
-            while (kind(p) == '.' || kind(p) == '(' || kind(p) == '[') {
-                if (take(p, '.')) expect(p, V_NAME, "a field name in the constant initializer");
-                else if (!v_skip_group(&p->lex, kind(p)))
-                    cf_die(name.line, "V: unterminated constant call or subscript");
-            }
+            skip_initializer_suffix(p, name.line);
             if (static_infix(kind(p))) {
                 v_advance(&p->lex);
                 p->scanning_static = true;

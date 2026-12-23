@@ -47,3 +47,24 @@ fn test_typed_element_addresses() {
 	assert &values[0] != &values[1]
 	assert *(&values[0]) == 1
 }
+
+struct GlobalCounter {
+mut:
+	value int
+}
+
+fn global_identity[T](initial T) T {
+	return initial
+}
+
+__global (
+	counter = global_identity[GlobalCounter](GlobalCounter{value: 4})
+	ordered = global_identity([2, 1]).sorted()
+)
+
+fn test_global_call_initializers() {
+	mut slot := unsafe { &counter }
+	slot.value++
+	assert counter.value == 5
+	assert ordered == [1, 2]
+}
