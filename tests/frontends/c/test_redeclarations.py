@@ -51,6 +51,10 @@ VALID = [
      "int f(int); int f(int x) { return x + 1; }"
      "int main(void) { printf(\"%d\\n\", f(41)); return 0; }",
      "42\n"),
+    ("static_forward_then_definition",
+     "static int f(void); int f(void) { return 7; }"
+     "int main(void) { printf(\"%d\\n\", f()); return 0; }",
+     "7\n"),
     ("nested_shadowing",
      "int main(void) { int x = 1; { int x = 2; printf(\"%d \", x); }"
      "for (int i = 0; i < 1; i++) { int i = 9; printf(\"%d \", i); }"
@@ -86,10 +90,6 @@ INVALID = [
      "int f(void) { return 1; }\nint f(void) { return 2; }\n"
      "int main(void) { return f(); }\n",
      "redefinition of function 'f'", 3),
-    ("nonstatic_after_static",
-     "static int f(void);\nint f(void) { return 1; }\n"
-     "int main(void) { return f(); }\n",
-     "non-static declaration of 'f' follows static declaration", 3),
     ("prototype_definition_type_conflict",
      "int f(int);\ndouble f(int x) { return x + 0.5; }\n"
      "int main(void) { return 0; }\n",

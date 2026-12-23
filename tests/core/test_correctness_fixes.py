@@ -1663,7 +1663,7 @@ def negative_cases():
     out["include_no_form"] = (
         '#include SOMETHING\nint main(void){return 0;}\n',
         "#include expects")
-    deep_if = "#if 1\n" * 40 + "#endif\n" * 40 + "int main(void){return 0;}\n"
+    deep_if = "#if 1\n" * 300 + "#endif\n" * 300 + "int main(void){return 0;}\n"
     out["deep_if"] = (deep_if, "nested #if exceeds")
 
     # ...but the directives we deliberately ignore must keep working.
