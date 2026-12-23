@@ -593,6 +593,20 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
                                  bsd->fields[0].elem_struct_id);
             }
         }
+        if (out_type->kind == RS_TY_PTR && out_type->id >= 0 &&
+            (size_t)out_type->id < l->mod->ptr_count &&
+            rs_type_is_unresolved(l->mod->ptrs[out_type->id].elem_type)) {
+            /* The pointee type was never resolved; keep the place address
+             * with an explicit unknown type instead of rejecting it. */
+            RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
+            *out_type = type(l->mod->ptrs[out_type->id].elem_type,
+                             l->mod->ptrs[out_type->id].elem_struct_id);
+            return;
+        }
+        if (rs_type_is_unresolved(out_type->kind)) {
+            RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
+            return;
+        }
         if (out_type->kind != RS_TY_STRUCT || out_type->id < 0 ||
             (size_t)out_type->id >= l->mod->struct_count)
             cf_micro_diag_error_at(e->span.line, e->span.col,
