@@ -6609,6 +6609,11 @@ static VValue convert_enum_member(VParser *p, VType type, bool option, int at) {
     const VNamedType *enumeration = enum_definition(type);
     bool mask = enumeration->flag_enum && !string;
     uint32_t matched = label(p), done = label(p);
+    if (enumeration->flag_enum && string && !option) {
+        /* Flag.from('') denotes the empty set. from_string only accepts names. */
+        store_result_payload(p, result, constant(p, type, 0));
+        branch(p, OP_BRZ, collection_length(p, input, at).wire, matched);
+    }
     if (mask) {
         uint32_t invalid = label(p);
         VValue extra = {.type = VT_USIZE, .wire = op(p, OP_AND, input.wire,
@@ -7689,6 +7694,11 @@ static VValue operand(VParser *p) {
                     v_advance(&p->lex);
                     int id = find_method(p, (VValue){.type = bound}, method, true);
                     return function_reference(p, id, method);
+                }
+                if (enum_type(bound) && peek(p) == '(') {
+                    const VNamedType *enumeration = alias_of(bound);
+                    VToken owner = {.kind = V_NAME, .line = tok.line, .text = cf_str_cstr(enumeration->name)};
+                    return parse_type_member(p, enumeration->module, owner);
                 }
                 VToken property = expect(p, V_NAME, "a compile-time type property");
                 return reflected_property(p, bound, property);

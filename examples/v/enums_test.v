@@ -261,3 +261,13 @@ fn test_enum_alias_constants_and_reflected_values() {
 	}
 	assert selected == [u64(1) << 40]
 }
+
+fn flag_from[T](text string) !T {
+	return T.from(text)!
+}
+
+fn test_generic_flag_from() {
+	assert flag_from[Capabilities]('read')! == .read
+	assert flag_from[Capabilities]('')! == Capabilities.zero()
+	assert Capabilities.from_string('') == none
+}
