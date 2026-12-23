@@ -337,3 +337,17 @@ fn test_forward_enum_members() {
 	assert int(First.after) == 43
 	assert $comptime(typeof(Second.base).name) == 'Second'
 }
+
+enum KeyKind {
+	@none = 2
+	none  = 3
+	struct
+	@type
+}
+
+fn test_enum_keyword_spellings() {
+	assert int(KeyKind.none) == 3
+	assert int(KeyKind.@none) == 2
+	assert int(KeyKind.@struct) == 4
+	assert int(KeyKind.type) == 5
+}

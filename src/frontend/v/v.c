@@ -3314,9 +3314,21 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
 
 static const VEnumMember *lookup_enum_member(VType type, CfStr name) {
     const VNamedType *named = enum_definition(type);
-    for (size_t i = named->enum_first; i < named->enum_first + named->enum_count; i++)
-        if (cf_str_eq(name, enum_members.data[i].name)) return &enum_members.data[i];
-    return NULL;
+    const VEnumMember *alternate = NULL;
+    /* V accepts both spellings of a keyword, but declarations such as
+     * none and @none can coexist. An exact match always wins. */
+    for (size_t i = named->enum_first; i < named->enum_first + named->enum_count; i++) {
+        const VEnumMember *member = &enum_members.data[i];
+        if (cf_str_eq(name, member->name)) return member;
+        CfStr plain = name, escaped = member->name;
+        if (name.len && name.ptr[0] == '@') {
+            plain = member->name;
+            escaped = name;
+        }
+        if (escaped.len == plain.len + 1 && escaped.ptr[0] == '@' &&
+            !memcmp(escaped.ptr + 1, plain.ptr, plain.len)) alternate = member;
+    }
+    return alternate;
 }
 
 static int64_t find_enum_member(VType type, VToken name) {
