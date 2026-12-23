@@ -834,7 +834,7 @@ static VConstant *constant_reference(VParser *p, CfStr qualifier, VToken name, V
     return NULL;
 }
 
-static VStaticValue static_constant_reference(VParser *p, VToken name) {
+static VStaticValue static_constant_reference(VParser *p, VToken name, bool defer) {
     if (p->constant_array_index && (cf_str_eq(name.text, CF_STR_LIT("index")) || cf_str_eq(name.text, CF_STR_LIT("it")))) {
         p->constant_index_used = true;
         return (VStaticValue){.type = VT_INT, .value.integer = p->constant_array_index - 1};
@@ -874,8 +874,12 @@ static VStaticValue static_constant_reference(VParser *p, VToken name) {
     p->constant_map_value_depth = value_depth;
     value = &constants.data[index];
     if (value->aliased_constant) value = &constants.data[value->aliased_constant - 1];
-    if (runtime_constant(value) && inferring)
-        return (VStaticValue){.type = infer_constant_type(p, value), .runtime = true};
+    if (runtime_constant(value) && (inferring || defer)) {
+        size_t source = (size_t)(value - constants.data);
+        VType type = infer_constant_type(p, value);
+        constants.data[source].type = type;
+        return (VStaticValue){.type = type, .runtime = true};
+    }
     if (!value->type || runtime_constant(value) || value->process_arguments)
         cf_die(name.line, "V: '%.*s' is not a compile-time constant", CF_STR_FMT(name.text));
     return (VStaticValue){.type = value->type, .untyped_float = value->untyped_float,
@@ -960,14 +964,16 @@ static VStaticValue parse_static_branch(VParser *p, CfStr name) {
     return value;
 }
 
-static VStaticValue parse_static_atom(VParser *p, CfStr name) {
+static VStaticValue parse_constant_expression(VParser *p, CfStr name, int min_prec, bool defer);
+
+static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
     if (kind(p) == V_CT_EVAL || (kind(p) == '$' && token(p).text.len > 1) ||
         (kind(p) == V_NAME && peek(p) == '(' && comptime_value_function(p, token(p))))
         return parse_comptime_value(p);
     if (p->comptime_frame && take(p, '!')) {
         int at = line(p);
         enter(p);
-        VStaticValue value = parse_static_atom(p, name);
+        VStaticValue value = parse_static_atom(p, name, defer);
         p->depth--;
         if (!value.type && p->scanning_static) return value;
         if (value.type != VT_BOOL) cf_die(at, "V: logical negation requires bool");
@@ -1052,7 +1058,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
             entry.type = VT_INT;
     } else if (take(p, '(')) {
         enter(p);
-        entry = parse_static_value(p, name);
+        entry = parse_constant_expression(p, name, 1, defer);
         expect(p, ')', "')' after constant expression");
         p->depth--;
         if (negative || positive) entry = signed_static_value(entry, literal_token, negative);
@@ -1172,7 +1178,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         if (alias_cast) value.type = alias_cast;
         return value;
     } else if (take(p, V_NAME)) {
-        entry = static_constant_reference(p, literal_token);
+        entry = static_constant_reference(p, literal_token, defer);
         while (take(p, '[')) {
             int at = line(p);
             enter(p);
@@ -1250,8 +1256,9 @@ static VStaticValue compare_static_values(VStaticValue left, VStaticValue right,
     return (VStaticValue){.type = VT_BOOL, .value.integer = result};
 }
 
-static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec) {
-    VStaticValue value = parse_static_atom(p, name);
+static VStaticValue parse_constant_expression(VParser *p, CfStr name, int min_prec, bool defer) {
+    VLexer start = p->lex;
+    VStaticValue value = parse_static_atom(p, name, defer);
     while (precedence(infix_kind(&p->lex)) >= min_prec &&
            (static_infix(kind(p)) || (p->comptime_frame && static_comparison(kind(p))))) {
         VToken op = read_infix(&p->lex);
@@ -1262,7 +1269,7 @@ static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec
         bool short_circuit = p->comptime_frame && !scanning && value.type == VT_BOOL &&
             ((op.kind == V_AND && !value.value.integer) || (op.kind == V_OR && value.value.integer));
         if (short_circuit) p->scanning_static = true;
-        VStaticValue right = parse_static_expression(p, name, rhs_precedence(op.kind));
+        VStaticValue right = parse_constant_expression(p, name, rhs_precedence(op.kind), defer);
         p->scanning_static = scanning;
         p->expected_enum = expected;
         p->depth--;
@@ -1271,8 +1278,11 @@ static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec
             value = (VStaticValue){0};
             continue;
         }
-        if (value.runtime || right.runtime)
-            cf_die(op.line, "V: runtime map entries must be direct constant references");
+        if (value.runtime || right.runtime) {
+            if (!defer) cf_die(op.line, "V: runtime map entries must be direct constant references");
+            value = (VStaticValue){.runtime = true};
+            continue;
+        }
         if (!enum_type(value.type)) value.type = underlying(value.type);
         if (!enum_type(right.type)) right.type = underlying(right.type);
         if (!value.type || !right.type) value = (VStaticValue){0};
@@ -1294,7 +1304,15 @@ static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec
         else if (floating(value.type) || floating(right.type)) value = fold_float(value, right, op);
         else value = fold_integer(value, right, op);
     }
+    /* Resolve all dependencies first so the normal expression inference
+     * sees the types of forward references, including on the right. */
+    if (defer && value.runtime && !value.type)
+        value.type = inference_expression(p, &start, min_prec, 0).type;
     return value;
+}
+
+static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec) {
+    return parse_constant_expression(p, name, min_prec, false);
 }
 
 static VStaticValue parse_static_value(VParser *p, CfStr name) {
@@ -1560,7 +1578,7 @@ static void resolve_constant(VParser *p, VConstant *value) {
         p->saving_static = true;
         p->lex = value->static_initializer;
         p->resolving_constant_map = kind(p) == '{';
-        VStaticValue initial = parse_static_value(p, value->name);
+        VStaticValue initial = parse_constant_expression(p, value->name, 1, true);
         value = &constants.data[index];
         if (initial.runtime) {
             value->expression = value->static_initializer;

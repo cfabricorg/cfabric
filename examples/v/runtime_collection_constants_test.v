@@ -117,3 +117,16 @@ fn test_named_callback_constants() {
 	assert generated(41) == 42
 	assert actions[0](1) == 2 && actions[1](2) == 4
 }
+
+const double_seed = 2 * (seed + 1) - 2
+const tagged_version = version + '-dev'
+const seed = get_seed()
+
+fn get_seed() int {
+	return 21
+}
+
+fn test_constant_dependencies() {
+	assert double_seed == 42
+	assert tagged_version == '1.2.3-dev'
+}
