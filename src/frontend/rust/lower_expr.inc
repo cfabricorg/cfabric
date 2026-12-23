@@ -1976,7 +1976,20 @@ static Value vec_method(Lower *l, const RsExpr *e, Value a,
                         const RsExprList *list, bool *handled) {
     *handled = false;
     Type et;
-    if (!lower_vec_info(l, a.type, &et)) return unit();
+    if (!lower_vec_info(l, a.type, &et)) {
+        /* `&Vec<T>` shares the Vec layout: the pointer value is the address
+         * of the Vec, so the struct method lowering applies unchanged. */
+        if (a.type.kind == RS_TY_PTR && a.type.id >= 0 &&
+            (size_t)a.type.id < l->mod->ptr_count) {
+            const RsPtrDef *pd = &l->mod->ptrs[a.type.id];
+            if (pd->elem_type != RS_TY_STRUCT || pd->elem_struct_id < 0 ||
+                (size_t)pd->elem_struct_id >= l->mod->struct_count ||
+                !lower_vec_info(l, type(RS_TY_STRUCT, pd->elem_struct_id), &et))
+                return unit();
+        } else {
+            return unit();
+        }
+    }
     const char *name = e->u.method_call.name;
     size_t nl = e->u.method_call.name_len;
     Type rt = expr_type(e);

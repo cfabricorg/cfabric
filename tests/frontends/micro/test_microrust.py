@@ -4336,6 +4336,24 @@ def test_general_reference_equality():
     run_rs(src, expect_out="ok")
 
 
+def test_general_methods_on_vec_reference():
+    # `&Vec<T>` receivers share the Vec layout, so len/is_empty/iteration
+    # must see the vector, not fall back to an empty default.
+    src = (
+        "fn main() {\n"
+        "    let xs = vec!(1, 2, 3, 4, 5);\n"
+        "    let r = &xs;\n"
+        "    assert_eq!(r.len(), 5);\n"
+        "    assert!(!r.is_empty());\n"
+        "    let mut sum = 0;\n"
+        "    for x in r { sum += *x; }\n"
+        "    assert_eq!(sum, 15);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fat_pointers():
     # *const [T] is a two-word value: through a function parameter, a
     # return value, a struct field, and .cast() to a thin pointer.
@@ -4525,6 +4543,7 @@ def main():
     test_general_qualified_assoc_type()
     test_general_borrow_of_rvalue_and_ref_patterns()
     test_general_reference_equality()
+    test_general_methods_on_vec_reference()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
     test_primitive_intrinsic_path_and_trait_impl()
