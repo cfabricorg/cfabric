@@ -9582,6 +9582,8 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 const char *bnames[32];
                 size_t blens[32];
                 bool bmut[32];
+                bool bref[32];
+                unsigned bamp[32];
                 size_t bcount = 0;
                 while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
                     if (bcount >= 32) {
@@ -9589,10 +9591,12 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                                                "too many tuple bindings (max 32)");
                     }
                     split_andand_to_amp(p);
-                    (void)match(p, RS_TOK_AMP);
-                    if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
-                        memcmp(cur(p)->text, "ref", 3) == 0)
-                        advance(p);
+                    bamp[bcount] = 0;
+                    while (match(p, RS_TOK_AMP)) bamp[bcount]++;
+                    bref[bcount] =
+                        cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
+                        memcmp(cur(p)->text, "ref", 3) == 0;
+                    if (bref[bcount]) advance(p);
                     bmut[bcount] = match(p, RS_TOK_MUT);
                     RsTok btok = expect(p, RS_TOK_ID);
                     bnames[bcount] = btok.text;
@@ -9644,6 +9648,21 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     idx->u.tuple_index.index = bi;
                     idx->u.tuple_index.implicit_for = true;
                     idx->struct_id = -1;
+                    if (bamp[bi] > 0) {
+                        for (unsigned k = 0; k < bamp[bi]; k++) {
+                            RsExpr *d = rs_new_expr(&p->mod->arena, RS_EXPR_UNARY, tok.span);
+                            d->u.unary.op = RS_UN_DEREF;
+                            d->u.unary.operand = idx;
+                            d->struct_id = -1;
+                            idx = d;
+                        }
+                    } else if (bref[bi]) {
+                        RsExpr *br = rs_new_expr(&p->mod->arena, RS_EXPR_BORROW, tok.span);
+                        br->u.borrow.expr = idx;
+                        br->u.borrow.is_mut = bmut[bi];
+                        br->struct_id = -1;
+                        idx = br;
+                    }
                     RsStmt *bs = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
                     bs->u.let_s.is_mut = bmut[bi];
                     bs->u.let_s.name = bnames[bi];

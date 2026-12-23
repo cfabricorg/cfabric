@@ -4372,6 +4372,39 @@ def test_general_to_string_primitives():
     run_rs(src, expect_out="ok")
 
 
+def test_general_tuple_pattern_modifiers():
+    # & and ref in tuple let patterns are honored: & dereferences each
+    # element, ref borrows it.
+    src = (
+        "fn main() {\n"
+        "    let (&x, &y) = (&3, &'a');\n"
+        "    assert_eq!(x, 3);\n"
+        "    assert_eq!(y, 'a');\n"
+        "    let v = (1, 2);\n"
+        "    let (ref a, ref b) = v;\n"
+        "    assert_eq!(*a, 1);\n"
+        "    assert_eq!(*b, 2);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_borrow_tuple_field():
+    # &tuple.0 is the address of the field, not the field value.
+    src = (
+        "fn main() {\n"
+        "    let v = (1, 2);\n"
+        "    let a = &v.0;\n"
+        "    let b = &v.1;\n"
+        "    assert_eq!(*a, 1);\n"
+        "    assert_eq!(*b, 2);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_unit_comparisons():
     # () is comparable: equal to itself and never less than itself.
     src = (
@@ -4622,6 +4655,8 @@ def main():
     test_general_str_slice_view()
     test_general_operator_trait_methods()
     test_general_unit_comparisons()
+    test_general_tuple_pattern_modifiers()
+    test_general_borrow_tuple_field()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
     test_primitive_intrinsic_path_and_trait_impl()
