@@ -56,6 +56,9 @@ typedef struct CfPkgBuildRequest {
     const char *const *env_names;  /* build-script rustc-env values */
     const char *const *env_values;
     size_t env_count;
+    /* Per-graph-node closure hashes (crate tree + features + deps), used by
+     * the Rust provider to key per-crate object caches. */
+    const char *const *node_hashes;
     int check_only;
     int test_mode;
     /* Optional per-crate check cache integration (Rust provider). */

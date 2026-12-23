@@ -4905,10 +4905,28 @@ static int do_build(const CfPkgManifest *manifest,
     char **trusted_names = NULL;
     size_t trusted_count = 0;
     char (*check_node_hashes)[65] = NULL;
+    char (*object_node_hashes)[65] = NULL;
+    const char **object_node_hash_ptrs = NULL;
     char check_cfg_sig[65];
     char check_cfabric_id[65];
     memset(check_cfg_sig, 0, sizeof(check_cfg_sig));
     memset(check_cfabric_id, 0, sizeof(check_cfabric_id));
+    if (!check_only && !test_mode && !strcmp(manifest->language, "rust") &&
+        !cfpkg_cache_disabled() && graph->node_count > 0) {
+        char cache_error[256];
+        cache_error[0] = '\0';
+        object_node_hashes = (char (*)[65])calloc(
+            graph->node_count, sizeof(*object_node_hashes));
+        object_node_hash_ptrs = (const char **)calloc(
+            graph->node_count, sizeof(*object_node_hash_ptrs));
+        if (object_node_hashes && object_node_hash_ptrs &&
+            compute_all_node_hashes(graph, object_node_hashes, cache_error,
+                                    sizeof(cache_error)) == 0) {
+            for (size_t ni = 0; ni < graph->node_count; ni++)
+                object_node_hash_ptrs[ni] = object_node_hashes[ni];
+            request.node_hashes = object_node_hash_ptrs;
+        }
+    }
     if (check_only && !strcmp(manifest->language, "rust") &&
         !cfpkg_cache_disabled()) {
         char cache_error[256];
@@ -4952,6 +4970,8 @@ static int do_build(const CfPkgManifest *manifest,
     for (size_t ti = 0; ti < trusted_count; ti++) free(trusted_names[ti]);
     free(trusted_names);
     free(check_node_hashes);
+    free(object_node_hashes);
+    free(object_node_hash_ptrs);
     if (status != 0) {
         if (error[0]) errorf("%s", error);
         free(fp_path);

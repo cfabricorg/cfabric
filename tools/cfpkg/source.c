@@ -256,6 +256,14 @@ static int comparator_match(const char *clause, size_t len, const SrcVer *v) {
     SrcVer r;
     int wm = 0, wp = 0;
     if (!parse_req_ver(p, (size_t)(end - p), &r, &wm, &wp)) return 0;
+    /* Cargo semver: prerelease versions only match a comparator that names
+     * a prerelease with the same major.minor.patch triple. Without this a
+     * requirement like ^1.6.1 incorrectly accepts 2.0.0-rc.2 (which sorts
+     * below the 2.0.0 upper bound). */
+    if (v->pre_len &&
+        (!r.pre_len || v->major != r.major || v->minor != r.minor ||
+         v->patch != r.patch))
+        return 0;
     if (wm || wp) {
         if (v->major != r.major) return 0;
         if (!wm && v->minor != r.minor) return 0;
@@ -1327,16 +1335,124 @@ static int online_registry_archive(const char *pkg_name, const char *version,
     return 0;
 }
 
+typedef struct {
+    char *version;
+    char *path;
+} LockedCandidate;
+
+static char *lock_parse_quoted(const char *line, const char *key) {
+    size_t kl = strlen(key);
+    while (*line == ' ' || *line == '\t') line++;
+    if (strncmp(line, key, kl) != 0) return NULL;
+    line += kl;
+    while (*line == ' ' || *line == '\t') line++;
+    if (*line != '=') return NULL;
+    line++;
+    while (*line == ' ' || *line == '\t') line++;
+    if (*line != '"') return NULL;
+    line++;
+    const char *end = strchr(line, '"');
+    if (!end) return NULL;
+    return src_dup(line, (size_t)(end - line));
+}
+
+static void lock_lookup_candidate(const char *workspace_base,
+                                  const char *pkg_name, const char *req,
+                                  LockedCandidate *out) {
+    out->version = NULL;
+    out->path = NULL;
+    if (!workspace_base || !pkg_name) return;
+    char *lock_path = src_join(workspace_base, "cfpkg.lock");
+    if (!lock_path) return;
+    FILE *file = fopen(lock_path, "rb");
+    free(lock_path);
+    if (!file) return;
+    char line[4096];
+    char *name = NULL, *version = NULL, *path = NULL;
+    int has_source = 0;
+    int have_best = 0;
+    SrcVer best_ver;
+    memset(&best_ver, 0, sizeof(best_ver));
+    while (fgets(line, sizeof(line), file)) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        char *trimmed = line;
+        while (*trimmed == ' ' || *trimmed == '\t') trimmed++;
+        if (!strncmp(trimmed, "[[package]]", 11) ||
+            !strncmp(trimmed, "[[", 2)) {
+            if (name && version && path && has_source && !strcmp(name, pkg_name) &&
+                cfpkg_version_matches_req(version, req)) {
+                SrcVer v;
+                if (!have_best ||
+                    (parse_src_ver(version, strlen(version), &v) &&
+                     cmp_ver(&v, &best_ver) > 0)) {
+                    free(out->version);
+                    free(out->path);
+                    out->version = src_dup_str(version);
+                    out->path = src_dup_str(path);
+                    have_best = 1;
+                    if (parse_src_ver(version, strlen(version), &best_ver))
+                        ; /* keep parsed best version */
+                    else
+                        memset(&best_ver, 0, sizeof(best_ver));
+                }
+            }
+            free(name); free(version); free(path);
+            name = version = path = NULL;
+            has_source = 0;
+            continue;
+        }
+        if (!name) name = lock_parse_quoted(trimmed, "name");
+        else if (!version) version = lock_parse_quoted(trimmed, "version");
+        else if (!path) path = lock_parse_quoted(trimmed, "path");
+        else if (strncmp(trimmed, "source", 6) == 0 &&
+                 strchr(trimmed, '=') != NULL)
+            has_source = 1;
+    }
+    if (name && version && path && has_source && !strcmp(name, pkg_name) &&
+        cfpkg_version_matches_req(version, req)) {
+        SrcVer v;
+        if (!have_best ||
+            (parse_src_ver(version, strlen(version), &v) &&
+             cmp_ver(&v, &best_ver) > 0)) {
+            free(out->version);
+            free(out->path);
+            out->version = src_dup_str(version);
+            out->path = src_dup_str(path);
+        }
+    }
+    free(name); free(version); free(path);
+    fclose(file);
+}
+
 static int resolve_registry(const char *workspace_base,
                             const CfPkgDependency *dep, char **out_root,
                             char *error, size_t error_size) {
     const char *pkg_name = dep->package ? dep->package : dep->name;
     const char *req = dep->version ? dep->version : "*";
+    LockedCandidate locked;
+    lock_lookup_candidate(workspace_base, pkg_name, req, &locked);
+    if (locked.version && locked.path) {
+        char *root = src_resolve(workspace_base, locked.path);
+        if (root && src_is_dir_nolink(root)) {
+            free(locked.version);
+            free(locked.path);
+            *out_root = root;
+            return 0;
+        }
+        free(root);
+    }
+    char exact_req[256];
+    const char *effective_req = req;
+    if (locked.version) {
+        int n = snprintf(exact_req, sizeof(exact_req), "=%s", locked.version);
+        if (n > 0 && (size_t)n < sizeof(exact_req)) effective_req = exact_req;
+    }
     BestCandidate best;
     memset(&best, 0, sizeof(best));
     char *vendor = src_join(workspace_base, "vendor");
     if (vendor) {
-        scan_candidates(vendor, 1, &best, pkg_name, req, 0);
+        scan_candidates(vendor, 1, &best, pkg_name, effective_req, 0);
         free(vendor);
     }
     char *home = env_or_null("CFPKG_HOME");
@@ -1348,12 +1464,12 @@ static int resolve_registry(const char *workspace_base,
     if (home) {
         char *src_dir = src_join(home, "registry/src");
         if (src_dir) {
-            scan_candidates(src_dir, 2, &best, pkg_name, req, 0);
+            scan_candidates(src_dir, 2, &best, pkg_name, effective_req, 0);
             free(src_dir);
         }
         char *registry = src_join(home, "registry");
         if (registry) {
-            scan_candidates(registry, 2, &best, pkg_name, req, 0);
+            scan_candidates(registry, 2, &best, pkg_name, effective_req, 0);
             free(registry);
         }
         free(home);
@@ -1369,7 +1485,7 @@ static int resolve_registry(const char *workspace_base,
         if (cargo_home) {
             char *src_dir = src_join(cargo_home, "registry/src");
             if (src_dir) {
-                scan_candidates(src_dir, 2, &best, pkg_name, req, 1);
+                scan_candidates(src_dir, 2, &best, pkg_name, effective_req, 1);
                 free(src_dir);
             }
             free(cargo_home);
@@ -1379,19 +1495,19 @@ static int resolve_registry(const char *workspace_base,
     memset(&archive, 0, sizeof(archive));
     char *archive_vendor = src_join(workspace_base, "vendor");
     if (archive_vendor) {
-        scan_archive_candidates(archive_vendor, 1, &archive, pkg_name, req);
+        scan_archive_candidates(archive_vendor, 1, &archive, pkg_name, effective_req);
         free(archive_vendor);
     }
     char *archive_home = cfpkg_home_dir();
     if (archive_home) {
         char *cache_dir = src_join(archive_home, "registry/cache");
         if (cache_dir) {
-            scan_archive_candidates(cache_dir, 2, &archive, pkg_name, req);
+            scan_archive_candidates(cache_dir, 2, &archive, pkg_name, effective_req);
             free(cache_dir);
         }
         cache_dir = src_join(archive_home, "cache");
         if (cache_dir) {
-            scan_archive_candidates(cache_dir, 2, &archive, pkg_name, req);
+            scan_archive_candidates(cache_dir, 2, &archive, pkg_name, effective_req);
             free(cache_dir);
         }
         free(archive_home);
@@ -1409,7 +1525,7 @@ static int resolve_registry(const char *workspace_base,
         if (archive_cargo_home) {
             char *cache_dir = src_join(archive_cargo_home, "registry/cache");
             if (cache_dir) {
-                scan_archive_candidates(cache_dir, 2, &archive, pkg_name, req);
+                scan_archive_candidates(cache_dir, 2, &archive, pkg_name, effective_req);
                 free(cache_dir);
             }
             free(archive_cargo_home);
@@ -1431,6 +1547,8 @@ static int resolve_registry(const char *workspace_base,
             free(archive.version);
             free(best.root);
             free(best.version);
+            free(locked.version);
+            free(locked.path);
             return -1;
         }
         free(best.root);
@@ -1448,7 +1566,7 @@ static int resolve_registry(const char *workspace_base,
         char *fetched_cksum = NULL;
         char fetch_error[384];
         fetch_error[0] = '\0';
-        if (online_registry_metadata(pkg_name, req, &fetched_version,
+        if (online_registry_metadata(pkg_name, effective_req, &fetched_version,
                                      &fetched_cksum, fetch_error,
                                      sizeof(fetch_error)) == 0) {
             char *fetched_path = NULL;
@@ -1483,10 +1601,12 @@ static int resolve_registry(const char *workspace_base,
             src_error(error, error_size,
                       "registry dependency '%s' (%s) is not available offline "
                       "and online fetch failed: %s",
-                      pkg_name, req, fetch_error);
+                      pkg_name, effective_req, fetch_error);
             free(best.version);
             free(archive.path);
             free(archive.version);
+            free(locked.version);
+            free(locked.path);
             return -1;
         }
     }
@@ -1495,10 +1615,12 @@ static int resolve_registry(const char *workspace_base,
                   "registry dependency '%s' (%s) is not available offline; "
                   "vendor it in vendor/, prime CFPKG_HOME/registry/cache, or "
                   "extract it into CFPKG_HOME/registry/src",
-                  pkg_name, req);
+                  pkg_name, effective_req);
         free(best.version);
         free(archive.path);
         free(archive.version);
+        free(locked.version);
+        free(locked.path);
         return -1;
     }
 registry_ready:
@@ -1506,10 +1628,14 @@ registry_ready:
         verify_cargo_checksum(best.root, error, error_size) != 0) {
         free(best.root);
         free(best.version);
+        free(locked.version);
+        free(locked.path);
         return -1;
     }
     *out_root = best.root;
     free(best.version);
+    free(locked.version);
+    free(locked.path);
     return 0;
 }
 
