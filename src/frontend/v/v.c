@@ -10275,6 +10275,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
     }
     if (kind(p) == V_IS || kind(p) == V_NOT_IS) return value;
     if (kind(p) == '{' && p->depth == p->match_subject_depth) return value;
+    if (p->expected_branch_depth == p->depth && value.type == p->expected_branch && interface_type(value.type))
+        return value;
     /* A shared sum alias is formatted from its locked storage. A custom
      * str method also needs the full sum, even under a variant guard. */
     if (p->depth == p->display_depth && alias_type(value.type) && sum_type(value.type) &&
@@ -10998,7 +11000,8 @@ static VValue expression(VParser *p, int min_prec) {
             lhs = variant_receiver(p, lhs);
             if (sum_type(lhs.type) && sum_variant_index(record_of(lhs.type), target, spelling) < 0)
                 lhs = narrow_variant_value(p, lhs, tok.line);
-            uint32_t fact = save_narrowing((VNarrowing){.address = lhs.wire, .target = target, .spelling = spelling}, tok.line);
+            uint32_t fact = save_narrowing((VNarrowing){.address = lhs.wire, .target = target, .spelling = spelling,
+                .interface_check = interface_type(lhs.type) || underlying(lhs.type) == VT_ERROR}, tok.line);
             lhs = variant_test(p, lhs, target, spelling, tok);
             if (tok.kind == V_IS) lhs.narrow_if_true = fact;
             else lhs.narrow_if_false = fact;
@@ -13960,6 +13963,8 @@ static bool match_control(VParser *p, VJoin *join) {
         subject = narrow_variant_value(p, subject, at);
     if (mutable && local.kind && !p->locals[find_local(p, local.text)].mutable && !pointer_type(subject.type))
         cf_die(at, "V: expected a mutable variant");
+    if (interface_type(single_pointer_target(subject.type)) && match_starts_with_type(p))
+        subject = variant_receiver(p, subject);
     if (sum_type(subject.type) || interface_type(subject.type) ||
         (underlying(subject.type) == VT_ERROR && match_starts_with_type(p))) {
         bool terminates = match_variants(p, join, subject, local, mutable);
@@ -14810,6 +14815,8 @@ static void assert_statement(VParser *p, int at) {
         failure_exit(p, "", string_constant(p, text));
     }
     mark(p, ok);
+    if (test.narrow_if_true && narrowing.data[test.narrow_if_true - 1].interface_check)
+        p->narrowing = join_narrowing(test.narrow_if_true, p->narrowing, at);
 }
 
 static void initialize_static_record(VType type, uint32_t offset, VStaticValue initial, int at);

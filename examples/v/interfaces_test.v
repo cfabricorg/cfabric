@@ -549,6 +549,10 @@ mut:
 	data []int
 }
 
+fn change_series(mut series MutableSeries) {
+	series.pair[1] = 9
+}
+
 fn test_write_through_smartcast_interface() {
 	mut boxed := Context(MutableSeries{data: [1]})
 	if mut boxed is MutableSeries {
@@ -563,9 +567,10 @@ fn test_write_through_smartcast_interface() {
 	mut series := &MutableSeries{}
 	mut linked := Context(series)
 	if mut linked is &MutableSeries {
-		linked.pair[1] = 9
+		change_series(mut linked)
+		linked.pair[0] = 7
 	}
-	assert series.pair[1] == 9
+	assert series.pair[0] == 7 && series.pair[1] == 9
 }
 
 type Reading = int
@@ -702,4 +707,24 @@ fn test_recursive_interface_result_layout() {
 	assert second.number() == 11
 	third := second.next_option() or { panic('missing next item') }
 	assert third.number() == 12
+}
+
+fn checked_context_text(item Context) string {
+	assert item is BoxedText
+	return item.text
+}
+
+fn matched_context_text(item &Context) string {
+	return match item {
+		BoxedText { item.text }
+		else { 'missing' }
+	}
+}
+
+fn test_interface_assert_and_pointer_match() {
+	item := Context(BoxedText{'word'})
+	assert checked_context_text(item) == 'word'
+	assert matched_context_text(&item) == 'word'
+	other := Context('text')
+	assert matched_context_text(&other) == 'missing'
 }

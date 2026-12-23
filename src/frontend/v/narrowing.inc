@@ -3,6 +3,7 @@ typedef struct {
     VType target;
     CfStr spelling;
     uint32_t left, right;
+    bool interface_check;
 } VNarrowing;
 
 static CF_VEC(VNarrowing) narrowing;
@@ -112,5 +113,7 @@ static VValue narrow_variant_value(VParser *p, VValue value, int at) {
     guard_or_panic(p, matches.wire, "interface value changed after a type check");
     /* A boxed struct's interface payload is a reference to the concrete value. */
     if (record_type(type)) type = typed_pointer_tag(type, 1, at);
-    return interface_payload(p, value, type, at);
+    VValue payload = interface_payload(p, value, type, at);
+    if (record_type(single_pointer_target(type))) payload.writable = value.writable;
+    return payload;
 }
