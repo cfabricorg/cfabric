@@ -16,6 +16,10 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
                 RsExpr *c = rs_alloc(&ctx->arena, sizeof(*c));
                 *c = *v;
                 c->span = e->span;
+                /* Keep the provenance: `&CONST` still needs the constant's
+                 * identity, so lowering must not treat this as a plain
+                 * rvalue. */
+                c->constant = e->constant;
                 if (v->kind == RS_EXPR_INT && cd->type != RS_TY_INFER) {
                     c->type = cd->type;
                     c->u.int_lit.suffix = cd->type;

@@ -8412,6 +8412,24 @@ static Value expression(Lower *l, const RsExpr *e) {
             store(scalar(RS_TY_PTR), slot, 0, v.w);
             return (Value){t, slot, WIRE_NONE};
         }
+        /* `&rvalue` needs storage of its own: the rvalue has no address, so
+         * returning its wire would hand out the value as a pointer. */
+        bool place =
+            inner->kind == RS_EXPR_VAR || inner->kind == RS_EXPR_FIELD ||
+            inner->kind == RS_EXPR_INDEX ||
+            inner->kind == RS_EXPR_TUPLE_INDEX ||
+            (inner->kind == RS_EXPR_UNARY &&
+             inner->u.unary.op == RS_UN_DEREF) ||
+            inner->kind == RS_EXPR_CALL || inner->kind == RS_EXPR_METHOD_CALL;
+        if (!place && !inner->constant &&
+            v.type.kind != RS_TY_STRUCT && v.type.kind != RS_TY_ENUM &&
+            v.type.kind != RS_TY_TUPLE && v.type.kind != RS_TY_ARRAY &&
+            v.type.kind != RS_TY_SLICE && v.type.kind != RS_TY_DYN &&
+            !pair(v.type)) {
+            Wire slot = frame(l, v.type);
+            store(v.type, slot, 0, v.w);
+            return (Value){t, slot, WIRE_NONE};
+        }
         return (Value){t, v.w, v.type.kind == RS_TY_ARRAY ? num(v.type.len) : v.hi};
     }
     case RS_EXPR_PATH: return path_expr(l, e);

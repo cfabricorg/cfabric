@@ -6970,6 +6970,29 @@ static RsExpr *parse_primary(RsParser *p) {
                 } else {
                     bool saved_pp = s_parsing_pattern;
                     s_parsing_pattern = true;
+                    split_andand_to_amp(p);
+                    int ref_depth = 0;
+                    bool leading_ref = false;
+                    bool leading_mut = false;
+                    for (;;) {
+                        if (match(p, RS_TOK_AMP)) {
+                            if (match(p, RS_TOK_MUT)) leading_mut = true;
+                            ref_depth++;
+                            continue;
+                        }
+                        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
+                            memcmp(cur(p)->text, "ref", 3) == 0) {
+                            advance(p);
+                            leading_ref = true;
+                            if (match(p, RS_TOK_MUT)) leading_mut = true;
+                            continue;
+                        }
+                        if (match(p, RS_TOK_MUT)) {
+                            leading_mut = true;
+                            continue;
+                        }
+                        break;
+                    }
                     pat.lo = parse_primary(p);
                     if (pat.lo->kind == RS_EXPR_CALL &&
                         pat.lo->u.call.args.count == 1 &&
@@ -7023,6 +7046,17 @@ static RsExpr *parse_primary(RsParser *p) {
                     } else if (match(p, RS_TOK_DOTDOTEQ)) {
                         pat.is_range = true;
                         pat.hi = parse_primary(p);
+                    }
+                    if (pat.lo) {
+                        if (leading_ref) pat.lo->binding_ref = true;
+                        if (leading_mut) pat.lo->binding_mut = true;
+                        for (int ri = 0; ri < ref_depth; ri++) {
+                            RsExpr *br = rs_new_expr(&p->mod->arena,
+                                                     RS_EXPR_BORROW, aspan);
+                            br->struct_id = -1;
+                            br->u.borrow.expr = pat.lo;
+                            pat.lo = br;
+                        }
                     }
                     s_parsing_pattern = saved_pp;
                 }

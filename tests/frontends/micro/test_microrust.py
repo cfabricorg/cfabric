@@ -4298,6 +4298,24 @@ def test_general_qualified_assoc_type():
     run_rs(src, expect_out="ok")
 
 
+def test_general_borrow_of_rvalue_and_ref_patterns():
+    # `&<rvalue>` used to hand out the value itself as a pointer, and match
+    # arms only accepted `_` after `&`.
+    src = (
+        "fn main() {\n"
+        "    let x = &3;\n"
+        "    assert_eq!(*x, 3);\n"
+        "    let mut n = 0;\n"
+        "    match x { &3 => n = n + 1, _ => { } }\n"
+        "    match x { &y => n = n + y, _ => { } }\n"
+        "    match x { &ref a => n = n + *a, _ => { } }\n"
+        "    assert_eq!(n, 7);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fat_pointers():
     # *const [T] is a two-word value: through a function parameter, a
     # return value, a struct field, and .cast() to a thin pointer.
@@ -4485,6 +4503,7 @@ def main():
     test_rust_shim_registry_and_strict_mode()
     test_general_layout_intrinsics()
     test_general_qualified_assoc_type()
+    test_general_borrow_of_rvalue_and_ref_patterns()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
     test_primitive_intrinsic_path_and_trait_impl()
