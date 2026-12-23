@@ -4415,14 +4415,25 @@ def test_general_tuple_pattern_modifiers():
 
 
 def test_general_borrow_tuple_field():
-    # &tuple.0 is the address of the field, not the field value.
+    # &tuple.0 is the address of the field, not the field value; tuple
+    # structs use the same positional field access.
     src = (
+        "struct Foo(isize, isize);\n"
         "fn main() {\n"
         "    let v = (1, 2);\n"
         "    let a = &v.0;\n"
         "    let b = &v.1;\n"
         "    assert_eq!(*a, 1);\n"
         "    assert_eq!(*b, 2);\n"
+        "    let mut f = Foo(3, 4);\n"
+        "    {\n"
+        "        let c = &f.0;\n"
+        "        let d = &mut f.1;\n"
+        "        *d = 9;\n"
+        "        assert_eq!(*c, 3);\n"
+        "    }\n"
+        "    assert_eq!(f.0, 3);\n"
+        "    assert_eq!(f.1, 9);\n"
         "    println!(\"ok\");\n"
         "}\n"
     )

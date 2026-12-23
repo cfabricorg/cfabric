@@ -8643,9 +8643,15 @@ static Value expression(Lower *l, const RsExpr *e) {
                 if (pd->elem_type == RS_TY_TUPLE || pd->elem_type == RS_TY_STRUCT)
                     bt = type(pd->elem_type, pd->elem_struct_id);
             }
-            if (bt.kind == RS_TY_TUPLE && bt.id >= 0 &&
-                (size_t)bt.id < l->mod->tuple_count &&
-                inner->u.tuple_index.index < l->mod->tuples[bt.id].count) {
+            bool in_range =
+                (bt.kind == RS_TY_TUPLE && bt.id >= 0 &&
+                 (size_t)bt.id < l->mod->tuple_count &&
+                 inner->u.tuple_index.index < l->mod->tuples[bt.id].count) ||
+                (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
+                 (size_t)bt.id < l->mod->struct_count &&
+                 inner->u.tuple_index.index <
+                     l->mod->structs[bt.id].field_count);
+            if (in_range) {
                 Layout bl = layout(l, bt);
                 return (Value){t, offset(base.w, (int)bl.offsets[inner->u.tuple_index.index]),
                                WIRE_NONE};
