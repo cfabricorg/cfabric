@@ -877,3 +877,17 @@ fn test_embedded_generic_interface_arguments() {
 	source := OuterSource[int](NumberSource{})
 	assert source.value_of() == 42
 }
+
+fn count_from_optional_view(view ?CountSnapshot) int {
+	if view != none {
+		counter := unsafe { &FieldCounter(view) }
+		return counter.n
+	}
+	return -1
+}
+
+fn test_optional_interface_pointer_cast() {
+	view := CountSnapshot(&FieldCounter{9})
+	assert count_from_optional_view(view) == 9
+	assert count_from_optional_view(none) == -1
+}

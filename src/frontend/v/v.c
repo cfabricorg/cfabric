@@ -10390,6 +10390,11 @@ static VValue cast_reference(VParser *p, unsigned depth, int at) {
     expect(p, ')', "')' after reference operand");
     if (alias_type(target) && underlying(target) == VT_STRING && underlying(value.type) == VT_STRING)
         return allocate_string_reference(p, value, reference, at);
+    if (p->unsafe && comptime_struct_type(target)) {
+        value = narrow_option_member(p, value);
+        if (interface_type(value.type))
+            return interface_payload(p, value, reference, at);
+    }
     VType source_sum = single_pointer_target(value.type);
     if (p->unsafe && sum_type(source_sum) && record_type(target)) {
         const VRecord *sum = record_of(source_sum);
