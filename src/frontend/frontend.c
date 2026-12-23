@@ -76,6 +76,16 @@ CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
         cf_dynamo_select = argv[*index] + 13;
         return CF_FRONTEND_HANDLED;
     }
+    if (!strncmp(argv[*index], "--dynamo-graph=", 15)) {
+        extern const char *cf_dynamo_graph;
+        cf_dynamo_graph = argv[*index] + 15;
+        return CF_FRONTEND_HANDLED;
+    }
+    if (!strncmp(argv[*index], "--dynamo-sector=", 16)) {
+        extern const char *cf_dynamo_sector;
+        cf_dynamo_sector = argv[*index] + 16;
+        return CF_FRONTEND_HANDLED;
+    }
 #endif
 #if CF_FRONTEND_HOLYC
     if (!strcmp(argv[*index], "-std=holyc") || !strcmp(argv[*index], "-std=holyc-lang")) {
@@ -126,6 +136,8 @@ void cf_frontend_help_topics(void) {
 #endif
 #if CF_LEGACY_MICRO
     fprintf(stderr, "  --dynamo-run=<name>    Compile only matching DYNAMO runs\n");
+    fprintf(stderr, "  --dynamo-graph=<pre>   Write a dependency graph SVG per DYNAMO run\n");
+    fprintf(stderr, "  --dynamo-sector=<name> Restrict the graph to one NOTE sector\n");
 #endif
 }
 

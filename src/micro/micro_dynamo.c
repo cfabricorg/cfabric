@@ -300,6 +300,7 @@ typedef struct {
     char target[DX_MAX_NAME];
     char mode;              /* C N A R L S */
     char stage;             /* target subscript */
+    int sector;
     Dx *rhs;
     char *src;
     int line;
@@ -328,6 +329,13 @@ static char g_title[256];
 static char g_source_dir[1024];
 static char g_select_buf[128];
 const char *cf_dynamo_select = NULL;
+const char *cf_dynamo_graph = NULL;
+const char *cf_dynamo_sector = NULL;
+
+/* Current NOTE "sector" heading, used to colour the dependency graph. */
+static char g_sector_name[16][64];
+static int g_nsectors;
+static int g_sector;
 
 static void dx_model_init(DxModel *m) { memset(m, 0, sizeof *m); }
 
@@ -468,6 +476,7 @@ static void dx_add_single_eqn(char mode, const char *stmt, int line) {
     memset(&e, 0, sizeof e);
     dx_target(lhs_sq, e.target, sizeof e.target, &e.stage);
     e.mode = mode;
+    e.sector = g_sector;
     e.rhs = dx_parse_full(rhs_sq, line);
     e.src = dx_dup(stmt);
     e.line = line;
@@ -614,7 +623,16 @@ static void dx_process_stmt(const char *line, int lineno) {
     if (dx_ieq(mode, "*")) {
         snprintf(g_title, sizeof g_title, "%s", rest);
     } else if (dx_ieq(mode, "NOTE")) {
-        /* comment */
+        if (strstr(rest, "SECTOR")) {
+            int k;
+            for (k = 0; k < g_nsectors; k++)
+                if (dx_ieq(g_sector_name[k], rest)) break;
+            if (k == g_nsectors && g_nsectors < 16) {
+                snprintf(g_sector_name[g_nsectors], 64, "%s", rest);
+                g_nsectors++;
+            }
+            g_sector = k;
+        }
     } else if (dx_ieq(mode, "SPEC")) {
         dx_spec(rest, lineno);
     } else if (dx_ieq(mode, "PLOT") || dx_ieq(mode, "P")) {
@@ -1840,6 +1858,509 @@ static void dx_gen_run(MicroBuf *out, int runno) {
 }
 
 /* ------------------------------------------------------------------ */
+/* dependency graph as direct SVG (no external layout tools)          */
+/* ------------------------------------------------------------------ */
+
+typedef struct { int from, to, sign; } DxgEdge;
+
+typedef struct {
+    DxGen g;
+    DxgEdge *edges;
+    int nedges, ecap;
+    char type[DX_MAX_VARS];
+    char hidden[DX_MAX_VARS];
+    int sector[DX_MAX_VARS];
+} Dxg;
+
+static void dxg_slug(char *dst, size_t cap, const char *src) {
+    size_t n = 0;
+    for (; *src && n + 1 < cap; src++)
+        dst[n++] = isalnum((unsigned char)*src) ? *src : '_';
+    if (!n) dst[n++] = 'R';
+    dst[n] = 0;
+}
+
+static void dxg_xml(MicroBuf *b, const char *s) {
+    for (; *s; s++) {
+        if (*s == '&') mb_puts(b, "&amp;");
+        else if (*s == '<') mb_puts(b, "&lt;");
+        else if (*s == '>') mb_puts(b, "&gt;");
+        else if (*s == '"') mb_puts(b, "&quot;");
+        else mb_putc(b, *s);
+    }
+}
+
+static void dxg_refs(const Dx *e, void (*fn)(void *, const char *), void *ctx) {
+    int i;
+    if (!e) return;
+    switch (e->kind) {
+    case DX_VAR: fn(ctx, e->name); break;
+    case DX_BIN: dxg_refs(e->a, fn, ctx); dxg_refs(e->b, fn, ctx); break;
+    case DX_NEG: dxg_refs(e->a, fn, ctx); break;
+    case DX_CALL:
+        for (i = 0; i < e->nargs; i++) dxg_refs(e->args[i], fn, ctx);
+        break;
+    default: break;
+    }
+}
+
+static void dxg_add_var(void *ctx, const char *name) { dx_var_add((DxGen *)ctx, name); }
+
+typedef struct { char names[DX_MAX_JOB_VARS][DX_MAX_NAME]; int n; } DxgNames;
+
+static void dxg_add_name(void *ctx, const char *name) {
+    DxgNames *nn = (DxgNames *)ctx;
+    int i;
+    for (i = 0; i < nn->n; i++)
+        if (dx_ieq(nn->names[i], name)) return;
+    if (nn->n < DX_MAX_JOB_VARS)
+        snprintf(nn->names[nn->n++], DX_MAX_NAME, "%s", name);
+}
+
+static int dxg_table_monotonic(const DxModel *m, const char *name) {
+    int i, k, up = 0, down = 0;
+    for (i = 0; i < m->ntables; i++) {
+        if (!dx_ieq(m->tables[i].name, name)) continue;
+        for (k = 1; k < m->tables[i].n; k++) {
+            if (m->tables[i].vals[k] > m->tables[i].vals[k - 1]) up = 1;
+            else if (m->tables[i].vals[k] < m->tables[i].vals[k - 1]) down = 1;
+        }
+        return up && down ? 0 : up ? 1 : down ? -1 : 1;
+    }
+    return 0;
+}
+
+static int dxg_val_sign(const Dx *e) {
+    if (!e) return 0;
+    switch (e->kind) {
+    case DX_NUM: return e->num > 0 ? 1 : e->num < 0 ? -1 : 0;
+    case DX_NEG: return -dxg_val_sign(e->a);
+    case DX_BIN: {
+        int a = dxg_val_sign(e->a), b = dxg_val_sign(e->b);
+        if (e->op == '*' || e->op == '/') return a && b ? a * b : 0;
+        if (e->op == '+' || e->op == '-') return a == b ? a : 0;
+        return 0;
+    }
+    case DX_CALL:
+        if (dx_ieq(e->name, "EXP") || dx_ieq(e->name, "SQRT") || dx_ieq(e->name, "ABS")) return 1;
+        return 0;
+    default: return 0;
+    }
+}
+
+/* best-effort sign of the partial derivative of e with respect to var */
+static int dxg_sign(const Dx *e, const char *var, int *dep, const DxModel *m) {
+    int i, d = 0, sign = 0, any = 0;
+    if (!e) { *dep = 0; return 0; }
+    switch (e->kind) {
+    case DX_NUM: *dep = 0; return 0;
+    case DX_VAR: *dep = dx_ieq(e->name, var); return *dep ? 1 : 0;
+    case DX_NEG: { int s = dxg_sign(e->a, var, &d, m); *dep = d; return -s; }
+    case DX_BIN: {
+        int da, db;
+        int sa = dxg_sign(e->a, var, &da, m);
+        int sb = dxg_sign(e->b, var, &db, m);
+        *dep = da || db;
+        if (e->op == '+') {
+            if (da && db) return sa == sb ? sa : 0;
+            return da ? sa : sb;
+        }
+        if (e->op == '-') {
+            if (da && db) return sa == -sb ? sa : 0;
+            return da ? sa : -sb;
+        }
+        if (e->op == '*') {
+            if (da && db) return 0;
+            if (da) { int vb = dxg_val_sign(e->b); return vb ? sa * vb : 0; }
+            { int va = dxg_val_sign(e->a); return va ? sb * va : 0; }
+        }
+        if (e->op == '/') {
+            int va = dxg_val_sign(e->a);
+            if (da && db) return 0;
+            if (da) { int vb = dxg_val_sign(e->b); return vb ? sa * vb : 0; }
+            return va ? -sb * va : 0;
+        }
+        return 0;
+    }
+    case DX_CALL: {
+        if (dx_is_table_fn(e->name)) {
+            if (e->nargs > 0 && e->args[0]->kind == DX_VAR && dx_ieq(e->args[0]->name, var)) {
+                *dep = 1;
+                return 1;
+            }
+            if (e->nargs > 1) {
+                int d1;
+                int s1 = dxg_sign(e->args[1], var, &d1, m);
+                *dep = d1;
+                (void)s1;
+                return d1 ? dxg_table_monotonic(m, e->args[0]->name) : 0;
+            }
+            *dep = 0;
+            return 0;
+        }
+        if (dx_ieq(e->name, "CLIP") || dx_ieq(e->name, "SWITCH") ||
+            dx_ieq(e->name, "MAX") || dx_ieq(e->name, "MIN") || dx_ieq(e->name, "ABS")) {
+            for (i = 0; i < e->nargs; i++) {
+                int di;
+                dxg_sign(e->args[i], var, &di, m);
+                if (di) { *dep = 1; return 0; }
+            }
+            *dep = 0;
+            return 0;
+        }
+        for (i = 0; i < e->nargs; i++) {
+            int di, si = dxg_sign(e->args[i], var, &di, m);
+            if (!di) continue;
+            if (!any) { sign = si; any = 1; }
+            else if (si != sign) sign = 0;
+        }
+        *dep = any;
+        return sign;
+    }
+    default: *dep = 0; return 0;
+    }
+}
+
+static char dxg_type(const DxModel *m, const char *name) {
+    char t = 0;
+    int i;
+    for (i = 0; i < m->neqns; i++) {
+        const DxEqn *e = &m->eqns[i];
+        char nt;
+        if (!dx_ieq(e->target, name)) continue;
+        nt = e->mode == 'L' ? 'L' : e->mode == 'R' ? 'R' : e->mode == 'A' ? 'A' :
+             e->mode == 'S' ? 'S' : e->mode == 'N' ? 'I' : e->mode == 'C' ? 'C' : 'V';
+        if (nt == 'L') return 'L';
+        if (nt == 'R' && t != 'L') t = 'R';
+        else if (nt == 'A' && t != 'R' && t != 'L') t = 'A';
+        else if (nt == 'S' && !t) t = 'S';
+        else if (nt == 'I' && !t) t = 'I';
+        else if (nt == 'C' && !t) t = 'C';
+    }
+    if (!t) {
+        for (i = 0; i < m->ntables; i++)
+            if (dx_ieq(m->tables[i].name, name)) return 'T';
+        t = 'V';
+    }
+    return t;
+}
+
+static void dxg_edge(Dxg *x, int from, int to, int sign) {
+    int i;
+    for (i = 0; i < x->nedges; i++) {
+        if (x->edges[i].from == from && x->edges[i].to == to) {
+            if (x->edges[i].sign != sign) x->edges[i].sign = 0;
+            return;
+        }
+    }
+    if (x->nedges == x->ecap) {
+        x->ecap = x->ecap ? x->ecap * 2 : 64;
+        x->edges = (DxgEdge *)realloc(x->edges, (size_t)x->ecap * sizeof *x->edges);
+        if (!x->edges) cf_die(0, "dynamo: out of memory");
+    }
+    x->edges[x->nedges].from = from;
+    x->edges[x->nedges].to = to;
+    x->edges[x->nedges].sign = sign;
+    x->nedges++;
+}
+
+static void dxg_build(Dxg *x, const DxModel *m) {
+    int i, k;
+    memset(x, 0, sizeof *x);
+    x->g.m = m;
+    for (i = 0; i < m->neqns; i++) {
+        dx_var_add(&x->g, m->eqns[i].target);
+        dxg_refs(m->eqns[i].rhs, dxg_add_var, &x->g);
+    }
+    for (i = 0; i < x->g.nvars; i++) {
+        x->type[i] = dxg_type(m, x->g.vars[i].name);
+        x->hidden[i] = x->type[i] == 'C' || x->type[i] == 'T';
+        x->sector[i] = -1;
+    }
+    for (i = 0; i < m->neqns; i++) {
+        int to = dx_var_lookup(&x->g, m->eqns[i].target);
+        if (to >= 0 && x->sector[to] < 0) x->sector[to] = m->eqns[i].sector;
+    }
+    for (i = 0; i < x->g.nvars; i++) if (x->sector[i] < 0) x->sector[i] = 0;
+    if (cf_dynamo_sector) {
+        char sel[128];
+        size_t q;
+        for (q = 0; cf_dynamo_sector[q] && q + 1 < sizeof sel; q++)
+            sel[q] = (char)toupper((unsigned char)cf_dynamo_sector[q]);
+        sel[q] = 0;
+        for (i = 0; i < x->g.nvars; i++) {
+            const char *sn = g_nsectors ? g_sector_name[x->sector[i]] : "MODEL";
+            if (!strstr(sn, sel)) x->hidden[i] = 1;
+        }
+    }
+    for (i = 0; i < m->neqns; i++) {
+        int to = dx_var_lookup(&x->g, m->eqns[i].target);
+        DxgNames nn;
+        nn.n = 0;
+        dxg_refs(m->eqns[i].rhs, dxg_add_name, &nn);
+        for (k = 0; k < nn.n; k++) {
+            int from = dx_var_lookup(&x->g, nn.names[k]);
+            int dep = 0;
+            int sign;
+            if (from >= 0 && x->hidden[from]) continue;   /* constants are edge values, not nodes */
+            if (to >= 0 && x->hidden[to]) continue;
+            sign = dxg_sign(m->eqns[i].rhs, nn.names[k], &dep, m);
+            dxg_edge(x, from, to, dep ? sign : 0);
+        }
+    }
+}
+
+static void dxg_text(MicroBuf *b, int cx, int cy, const char *name) {
+    size_t n = strlen(name);
+    if (n <= 12) {
+        mb_printf(b, "<text x=\"%d\" y=\"%d\" font-size=\"9\" text-anchor=\"middle\">", cx, cy + 3);
+        dxg_xml(b, name);
+        mb_puts(b, "</text>\n");
+    } else {
+        char a[16], c[16];
+        snprintf(a, sizeof a, "%.12s", name);
+        snprintf(c, sizeof c, "%.12s", name + 12);
+        mb_printf(b, "<text x=\"%d\" y=\"%d\" font-size=\"9\" text-anchor=\"middle\">", cx, cy - 2);
+        dxg_xml(b, a);
+        mb_puts(b, "</text>\n");
+        mb_printf(b, "<text x=\"%d\" y=\"%d\" font-size=\"9\" text-anchor=\"middle\">", cx, cy + 9);
+        dxg_xml(b, c);
+        mb_puts(b, "</text>\n");
+    }
+}
+
+static int dxg_bary_cmp(const void *pa, const void *pb);
+
+static double *dxg_bary;
+static int dxg_bary_cmp(const void *pa, const void *pb) {
+    int a = *(const int *)pa, b = *(const int *)pb;
+    if (dxg_bary[a] < dxg_bary[b]) return -1;
+    if (dxg_bary[a] > dxg_bary[b]) return 1;
+    return a - b;
+}
+
+static void dxg_dfs(Dxg *x, int u, int *state, char *is_back) {
+    int i;
+    state[u] = 1;
+    for (i = 0; i < x->nedges; i++) {
+        int v;
+        if (x->edges[i].from != u) continue;
+        v = x->edges[i].to;
+        if (v < 0) continue;
+        if (state[v] == 1) is_back[i] = 1;
+        else if (state[v] == 0) dxg_dfs(x, v, state, is_back);
+    }
+    state[u] = 2;
+}
+
+static void dxg_emit_graph(DxModel *m, const char *title, const char *runid, const char *path) {
+    Dxg x;
+    int n, i, k, iter, maxr = 0;
+    int *rank, *pos, *order;
+    int **layers, *lcount;
+    int *nx, *ny;
+    int colw = 150, rowh = 44, margin = 40;
+    int maxcnt = 1, W, H;
+    MicroBuf svg;
+    FILE *f;
+    static const char *sector_fill[] = {
+        "#e8f0fe", "#e6f4ea", "#fff4e5", "#fce8e6", "#f3e8fd",
+        "#e0f7fa", "#f9fbe7", "#fbe9e7", "#e8eaf6", "#f1f8e9",
+        "#fce4ec", "#e3f2fd", "#efebe9", "#e0f2f1", "#fffde7", "#f3e5f5"
+    };
+
+    dxg_build(&x, m);
+    n = x.g.nvars;
+    if (n == 0) return;
+    rank = (int *)dx_mem((size_t)n * sizeof(int));
+    {
+        int *state = (int *)dx_mem((size_t)n * sizeof(int));
+        char *is_back = (char *)dx_mem((size_t)(x.nedges + 1));
+        for (i = 0; i < n; i++)
+            if (!state[i]) dxg_dfs(&x, i, state, is_back);
+        for (iter = 0; iter < n; iter++) {
+            int changed = 0;
+            for (i = 0; i < x.nedges; i++) {
+                int u, v;
+                if (is_back[i]) continue;
+                u = x.edges[i].from;
+                v = x.edges[i].to;
+                if (u < 0 || v < 0 || u == v) continue;
+                if (rank[u] + 1 < n && rank[v] < rank[u] + 1) { rank[v] = rank[u] + 1; changed = 1; }
+            }
+            if (!changed) break;
+        }
+        free(state);
+        free(is_back);
+    }
+    for (i = 0; i < n; i++) if (!x.hidden[i] && rank[i] > maxr) maxr = rank[i];
+    layers = (int **)dx_mem((size_t)(maxr + 1) * sizeof(int *));
+    lcount = (int *)dx_mem((size_t)(maxr + 1) * sizeof(int));
+    for (i = 0; i < n; i++) if (!x.hidden[i]) lcount[rank[i]]++;
+    for (k = 0; k <= maxr; k++) {
+        layers[k] = (int *)dx_mem((size_t)(lcount[k] + 1) * sizeof(int));
+        lcount[k] = 0;
+    }
+    for (i = 0; i < n; i++) if (!x.hidden[i]) layers[rank[i]][lcount[rank[i]]++] = i;
+    for (k = 0; k <= maxr; k++) if (lcount[k] > maxcnt) maxcnt = lcount[k];
+
+    /* crossing reduction: barycenter sweeps */
+    pos = (int *)dx_mem((size_t)n * sizeof(int));
+    dxg_bary = (double *)dx_mem((size_t)n * sizeof(double));
+    for (k = 0; k <= maxr; k++)
+        for (i = 0; i < lcount[k]; i++) pos[layers[k][i]] = i;
+    for (iter = 0; iter < 4; iter++) {
+        int r;
+        for (r = 1; r <= maxr; r++) {
+            for (i = 0; i < lcount[r]; i++) {
+                int v = layers[r][i], cnt = 0;
+                double sum = 0;
+                for (k = 0; k < x.nedges; k++) {
+                    if (x.edges[k].to != v) continue;
+                    if (rank[x.edges[k].from] == r - 1) { sum += pos[x.edges[k].from]; cnt++; }
+                }
+                dxg_bary[v] = cnt ? sum / cnt : (double)i;
+            }
+            qsort(layers[r], (size_t)lcount[r], sizeof(int), dxg_bary_cmp);
+            for (i = 0; i < lcount[r]; i++) pos[layers[r][i]] = i;
+        }
+        for (r = maxr - 1; r >= 0; r--) {
+            for (i = 0; i < lcount[r]; i++) {
+                int v = layers[r][i], cnt = 0;
+                double sum = 0;
+                for (k = 0; k < x.nedges; k++) {
+                    if (x.edges[k].from != v) continue;
+                    if (rank[x.edges[k].to] == r + 1) { sum += pos[x.edges[k].to]; cnt++; }
+                }
+                dxg_bary[v] = cnt ? sum / cnt : (double)i;
+            }
+            qsort(layers[r], (size_t)lcount[r], sizeof(int), dxg_bary_cmp);
+            for (i = 0; i < lcount[r]; i++) pos[layers[r][i]] = i;
+        }
+    }
+
+    nx = (int *)dx_mem((size_t)n * sizeof(int));
+    ny = (int *)dx_mem((size_t)n * sizeof(int));
+    for (k = 0; k <= maxr; k++) {
+        int off = (maxcnt - lcount[k]) / 2;
+        for (i = 0; i < lcount[k]; i++) {
+            nx[layers[k][i]] = margin + k * colw;
+            ny[layers[k][i]] = margin + 70 + (off + i) * rowh;
+        }
+    }
+    W = margin * 2 + (maxr + 1) * colw;
+    H = margin * 2 + 70 + maxcnt * rowh + 30;
+
+    mb_init(&svg);
+    mb_printf(&svg, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%d\" height=\"%d\" font-family=\"monospace\">\n", W, H);
+    mb_puts(&svg, "<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n");
+    mb_printf(&svg, "<text x=\"%d\" y=\"24\" font-size=\"15\" font-weight=\"bold\">", margin);
+    dxg_xml(&svg, title && title[0] ? title : "DYNAMO model");
+    mb_puts(&svg, "</text>\n");
+    if (runid && runid[0]) {
+        mb_printf(&svg, "<text x=\"%d\" y=\"40\" font-size=\"11\" fill=\"#444\">run: ", margin);
+        dxg_xml(&svg, runid);
+        mb_puts(&svg, "</text>\n");
+    }
+
+    /* edges first so nodes cover them */
+    for (i = 0; i < x.nedges; i++) {
+        int u = x.edges[i].from, v = x.edges[i].to;
+        int x1, y1, x2, y2;
+        int solid;
+        if (u < 0 || v < 0 || u == v) continue;
+        x1 = nx[u] + 110;
+        y1 = ny[u] + 13;
+        x2 = nx[v];
+        y2 = ny[v] + 13;
+        solid = x.type[u] == 'R' && x.type[v] == 'L';
+        mb_puts(&svg, "<polyline fill=\"none\" stroke=\"#666\" stroke-width=\"1\"");
+        if (!solid) mb_puts(&svg, " stroke-dasharray=\"3,2\"");
+        mb_puts(&svg, " points=\"");
+        if (x2 > x1) {
+            int xm = (x1 + x2) / 2;
+            mb_printf(&svg, "%d,%d %d,%d %d,%d %d,%d", x1, y1, xm, y1, xm, y2, x2 - 5, y2);
+        } else {
+            int yd = (y1 > y2 ? y1 : y2) + 22;
+            mb_printf(&svg, "%d,%d %d,%d %d,%d %d,%d %d,%d", x1, y1, x1 + 14, y1, x1 + 14, yd, x2 - 14, yd, x2 - 14, y2);
+            mb_printf(&svg, " %d,%d", x2 - 5, y2);
+        }
+        mb_puts(&svg, "\"/>\n");
+        mb_printf(&svg, "<polygon fill=\"#666\" points=\"%d,%d %d,%d %d,%d\"/>\n",
+                  x2, y2, x2 - 7, y2 - 3, x2 - 7, y2 + 3);
+        if (x.edges[i].sign != 0) {
+            mb_printf(&svg, "<text x=\"%d\" y=\"%d\" font-size=\"9\" fill=\"#c00\">%c</text>\n",
+                      x2 - 9, y2 - 4, x.edges[i].sign > 0 ? '+' : '-');
+        }
+    }
+
+    /* nodes */
+    for (i = 0; i < n; i++) {
+        int xn, yn;
+        const char *fill;
+        if (x.hidden[i]) continue;
+        xn = nx[i];
+        yn = ny[i];
+        fill = sector_fill[(unsigned)x.sector[i] % 16];
+        switch (x.type[i]) {
+        case 'L':
+            mb_printf(&svg, "<rect x=\"%d\" y=\"%d\" width=\"110\" height=\"26\" fill=\"%s\" stroke=\"#222\" stroke-width=\"2\"/>\n", xn, yn, fill);
+            break;
+        case 'R':
+            mb_printf(&svg, "<ellipse cx=\"%d\" cy=\"%d\" rx=\"55\" ry=\"13\" fill=\"%s\" stroke=\"#222\"/>\n", xn + 55, yn + 13, fill);
+            break;
+        case 'A':
+            mb_printf(&svg, "<polygon points=\"%d,%d %d,%d %d,%d %d,%d\" fill=\"%s\" stroke=\"#222\"/>\n",
+                      xn + 7, yn, xn + 110, yn, xn + 103, yn + 26, xn, yn + 26, fill);
+            break;
+        case 'T':
+            mb_printf(&svg, "<polygon points=\"%d,%d %d,%d %d,%d %d,%d %d,%d %d,%d\" fill=\"%s\" stroke=\"#222\"/>\n",
+                      xn + 14, yn, xn + 96, yn, xn + 110, yn + 13, xn + 96, yn + 26, xn + 14, yn + 26, xn, yn + 13, fill);
+            break;
+        case 'C':
+        case 'V':
+            mb_printf(&svg, "<rect x=\"%d\" y=\"%d\" width=\"110\" height=\"26\" fill=\"none\" stroke=\"#bbb\" stroke-dasharray=\"2,2\"/>\n", xn, yn);
+            break;
+        case 'S':
+            mb_printf(&svg, "<rect x=\"%d\" y=\"%d\" width=\"110\" height=\"26\" fill=\"%s\" stroke=\"#222\" stroke-dasharray=\"4,2\"/>\n", xn, yn, fill);
+            break;
+        default:
+            mb_printf(&svg, "<rect x=\"%d\" y=\"%d\" width=\"110\" height=\"26\" rx=\"8\" fill=\"%s\" stroke=\"#222\"/>\n", xn, yn, fill);
+            break;
+        }
+        dxg_text(&svg, xn + 55, yn + 13, x.g.vars[i].name);
+    }
+
+    /* sector legend */
+    {
+        int y = H - 18;
+        int xx = margin;
+        int ns = g_nsectors ? g_nsectors : 1;
+        for (k = 0; k < ns && k < 16; k++) {
+            const char *nm = g_nsectors ? g_sector_name[k] : "MODEL";
+            mb_printf(&svg, "<rect x=\"%d\" y=\"%d\" width=\"10\" height=\"10\" fill=\"%s\" stroke=\"#888\"/>\n",
+                      xx, y - 9, sector_fill[k % 16]);
+            mb_printf(&svg, "<text x=\"%d\" y=\"%d\" font-size=\"10\">", xx + 14, y);
+            dxg_xml(&svg, nm);
+            mb_puts(&svg, "</text>\n");
+            xx += 30 + (int)strlen(nm) * 6;
+        }
+    }
+    mb_puts(&svg, "</svg>\n");
+
+    f = fopen(path, "w");
+    if (f) {
+        fputs(svg.data, f);
+        fclose(f);
+    }
+    mb_free(&svg);
+    free(rank); free(pos); free(dxg_bary); free(nx); free(ny);
+    for (k = 0; k <= maxr; k++) free(layers[k]);
+    free(layers); free(lcount);
+    free(x.edges);
+}
+
+/* ------------------------------------------------------------------ */
 /* entry point                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -1849,6 +2370,8 @@ static void dx_reset(void) {
     g_nruns = 0;
     g_edit = 0;
     g_title[0] = 0;
+    g_nsectors = 0;
+    g_sector = 0;
 }
 
 static void dx_cleanup(void) {
@@ -1995,6 +2518,12 @@ void micro_dynamo_to_c(const char *src, const char *path, MicroBuf *out) {
         for (i = 0; i < g_nruns; i++) {
             if (!selected[i]) continue;
             dx_gen_run(out, i);
+            if (cf_dynamo_graph) {
+                char slug[160], path[512];
+                dxg_slug(slug, sizeof slug, g_run_name[i]);
+                snprintf(path, sizeof path, "%s_%s.svg", cf_dynamo_graph, slug);
+                dxg_emit_graph(&g_runs[i], g_title, g_run_name[i], path);
+            }
             emitted++;
         }
         if (!emitted) {

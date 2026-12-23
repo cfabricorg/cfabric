@@ -116,6 +116,22 @@ def test_chart():
     os.rmdir(tmp)
 
 
+def test_graph():
+    """--dynamo-graph writes an SVG dependency graph per run."""
+    tmp = tempfile.mkdtemp()
+    r = run(["--dynamo-graph=g", os.path.join(EXAMPLES, "epidemic.dyn")], cwd=tmp)
+    assert r.returncode == 0, r.stderr
+    svgs = sorted(f for f in os.listdir(tmp) if f.startswith("g_") and f.endswith(".svg"))
+    assert svgs, os.listdir(tmp)
+    text = open(os.path.join(tmp, svgs[0])).read()
+    assert "<svg" in text and "</svg>" in text, text[:300]
+    assert "ILL" in text and "SUSC" in text, text[:300]
+    assert "<polyline" in text, "expected edges in the graph"
+    for f in os.listdir(tmp):
+        os.unlink(os.path.join(tmp, f))
+    os.rmdir(tmp)
+
+
 def main():
     if not os.path.exists(CFABRIC):
         sys.exit(f"missing {CFABRIC}; run make first")
@@ -123,6 +139,7 @@ def main():
     test_world2()
     test_printed_table()
     test_chart()
+    test_graph()
     test_run_selector()
     test_bad_card()
     print("dynamo tests: ok")
