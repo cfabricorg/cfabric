@@ -1165,6 +1165,10 @@ static bool translated_file(const VParser *p) {
     return p->program->files[p->file].translated;
 }
 
+static bool accepts_c_null(const VFile *file) {
+    return file->translated || v_is_c_file(file->path);
+}
+
 static uint16_t array_data(VParser *p, VValue array);
 
 static VValue convert_anonymous(VParser *p, VType type, VValue value, int at);
@@ -1455,7 +1459,8 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return value;
     } else if ((underlying(type) == VT_POINTER && (c_pointer(value.type) || is_int_zero(value))) ||
                ((pointer_type(type) || underlying(type) == VT_C_STRING) && underlying(value.type) == VT_POINTER) ||
-               (c_pointer(type) && (value.type == VT_NIL || (translated_file(p) && is_int_zero(value)) ||
+               (c_pointer(type) && (value.type == VT_NIL ||
+                                    (is_int_zero(value) && accepts_c_null(&p->program->files[p->file])) ||
                                     (explicit && (c_pointer(value.type) || is_int_zero(value)))))) {
         value.type = type;
         return value;
@@ -17364,8 +17369,8 @@ static void prepare_globals(VParser *p) {
         uint32_t size = cf_type_size(abi);
         global->offset = reserve_global_storage(global->type, size, global->line);
         VStaticValue initial = global->initial;
-        if (p->program->files[global->file].translated && c_pointer(base) &&
-            initial.type == VT_INT && !initial.value.integer) initial.type = base;
+        if (c_pointer(base) && (initial.type == VT_INT || initial.type == VT_POINTER) &&
+            !initial.value.integer && accepts_c_null(&p->program->files[global->file])) initial.type = base;
         if (initial.type && initial.type != base) {
             if (initial.type != VT_INT || base == VT_BOOL || c_pointer(base) ||
                 ((base == VT_USIZE || base == VT_U32) && initial.value.integer < 0) ||

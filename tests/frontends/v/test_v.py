@@ -212,6 +212,7 @@ UPSTREAM = {
     "pointers/double_ref_deref_test.v": "",
     "pointers/heap_struct_test.v": "",
     "pointers/isreftype_test.v": "",
+    "pointers/null_constant_reference_in_c_file_test.c.v": "",
     "pointers/struct_update_reference_arg_test.v": "",
     "printing/dump_fns_test.v": "",
     "printing/print_anon_fn_test.v": "Option(none)\nOption(none)\n",
