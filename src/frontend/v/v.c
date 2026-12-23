@@ -1089,7 +1089,7 @@ static bool supported_map_key(VType type) {
         type = array.element;
     }
     type = underlying(type);
-    return integer_width(type) || floating(type) || type == VT_BOOL || type == VT_STRING ||
+    return integer_width(type) || int128_type(type) || floating(type) || type == VT_BOOL || type == VT_STRING ||
            (type != VT_NIL && c_pointer(type));
 }
 
@@ -1173,9 +1173,21 @@ static bool compatible_callback(VType left, VType right, unsigned depth) {
 static VValue none_error(VParser *p);
 static VValue compare(VParser *p, uint8_t cc, VValue a, VValue b);
 
+static VValue widen_integer(VParser *p, VType type, VValue value);
+
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
     if (value.type == type) return value;
+    if (int128_type(type) && integer_width(numeric_base(value.type))) return widen_integer(p, type, value);
+    if (explicit && int128_type(type) && int128_type(value.type)) {
+        value.type = type;
+        return value;
+    }
+    if (explicit && integer_width(type) && int128_type(value.type)) {
+        VValue low = load_field(p, value, &(VField){.type = VT_USIZE});
+        low.type = type;
+        return normalize_register(p, low);
+    }
     if (!explicit && value.iteration_address && single_pointer_target(type) == value.type)
         return (VValue){.type = type, .wire = value.iteration_address - 1};
     if (!explicit && value.pointer_identity && type && type == scalar_pointer_target(value.type))
@@ -3044,6 +3056,8 @@ static VValue shift_integer(VParser *p, uint8_t code, VValue a, VValue b, int at
     result.wire = emit(p, OP_MUX, FLAG_PURE, 0, result.wire, zero.wire, fits.wire, 0);
     return result;
 }
+
+#include "int128_lowering.inc"
 
 static VValue integer_power(VParser *p, VValue base, VValue exponent) {
     VType type = base.type;
@@ -6634,6 +6648,10 @@ static VValue cast_operand(VParser *p, VType type) {
 
 static VValue parse_cast(VParser *p, VToken name, VType type) {
     int64_t literal;
+    if (int128_type(type) && kind(p) == V_INTEGER && take_wide_integer_literal(p, VT_USIZE, &literal)) {
+        expect(p, ')', "')' after cast operand");
+        return widen_integer(p, type, constant(p, VT_USIZE, literal));
+    }
     if (take_wide_integer_literal(p, underlying(type), &literal)) {
         expect(p, ')', "')' after cast operand");
         VValue integer = constant(p, type, literal);
@@ -6661,15 +6679,6 @@ static VValue parse_cast(VParser *p, VToken name, VType type) {
         guard_or_panic(p, compare(p, CC_EQ, size, stride).wire, "array element size mismatch");
         value.type = type;
         return value;
-    }
-    if (int128_type(type) && integer_width(underlying(value.type))) {
-        VValue result = new_record(p, type);
-        VValue high = constant(p, VT_USIZE, 0);
-        if (!unsigned_integer(underlying(value.type)))
-            high.wire = op(p, OP_ASR, value.wire, constant(p, VT_INT, 63).wire);
-        store_field(p, result, &(VField){.type = VT_USIZE}, value);
-        store_field(p, result, &(VField){.type = VT_USIZE, .offset = 8}, high);
-        return result;
     }
     value.enum_slot = value.enum_address = 0;
     value.untyped_float = false;
@@ -7125,11 +7134,8 @@ static VValue foreign_intrinsic(VParser *p, const VForeign *function, const VVal
     if (function->count == 2 && function->result == VT_USIZE &&
         underlying(args[0].type) == VT_USIZE && underlying(args[1].type) == VT_USIZE &&
         cf_str_eq(function->name, CF_STR_LIT("_wymix"))) {
-        uint16_t a = args[0].wire, b = args[1].wire, shift = constant(p, VT_INT, 63).wire;
-        uint16_t high = op(p, OP_SMULH, a, b);
-        /* Correct the signed high half for each input with its top bit set. */
-        high = op(p, OP_ADD, high, op(p, OP_AND, op(p, OP_ASR, a, shift), b));
-        high = op(p, OP_ADD, high, op(p, OP_AND, op(p, OP_ASR, b, shift), a));
+        uint16_t a = args[0].wire, b = args[1].wire;
+        uint16_t high = unsigned_product_high(p, a, b);
         return (VValue){.type = VT_USIZE, .wire = op(p, OP_XOR, high, op(p, OP_MUL, a, b))};
     }
     if (function->count != 1 || (function->result != VT_INT && function->result != VT_I32)) return (VValue){0};
@@ -9905,6 +9911,13 @@ static VValue prefix(VParser *p) {
                                                          arg.wire, WIRE_NONE, WIRE_NONE, 0),
                             .narrow_if_true = arg.narrow_if_false, .narrow_if_false = arg.narrow_if_true};
         }
+        if (int128_type(arg.type)) {
+            if (tok.kind == '+') return arg;
+            VInt128 bits = int128_parts(p, arg);
+            if (tok.kind == '-') bits = int128_negate(p, bits);
+            else bits = (VInt128){op(p, OP_BITNOT, bits.lo, WIRE_NONE), op(p, OP_BITNOT, bits.hi, WIRE_NONE)};
+            return int128_value(p, arg.type, bits);
+        }
         arg.type = numeric_base(arg.type);
         if (tok.kind == '+') {
             if (!integer_width(arg.type) && !floating(arg.type))
@@ -10196,6 +10209,7 @@ static VValue array_equality(VParser *p, VValue lhs, VValue rhs, int at) {
 }
 
 static VValue map_key_equality(VParser *p, VValue lhs, VValue rhs, int at) {
+    if (int128_type(lhs.type)) return int128_compare(p, CC_EQ, lhs, rhs);
     if (array_type(lhs.type)) return compare_arrays(p, lhs, rhs, at, true);
     if (!floating(lhs.type)) return compare(p, CC_EQ, lhs, rhs);
     /* V map lookup uses the stored floating-point representation as the key. */
@@ -10425,6 +10439,12 @@ static VValue expression(VParser *p, int min_prec) {
         if (nil_left && !c_pointer(rhs.type)) cf_die(tok.line, "V: nil comparison requires a pointer");
         nil_left = false;
         uint8_t arithmetic = arith_op(tok.kind);
+        if ((int128_type(lhs.type) && (int128_type(rhs.type) || integer_width(numeric_base(rhs.type)))) ||
+            (int128_type(rhs.type) && integer_width(numeric_base(lhs.type)))) {
+            lhs = arithmetic ? int128_binary(p, arithmetic, lhs, rhs, tok.line)
+                             : int128_compare(p, comparison(tok.kind), lhs, rhs);
+            continue;
+        }
         VValue overloaded = arithmetic_method(p, lhs, rhs, arithmetic, tok.line);
         if (overloaded.type) {
             lhs = overloaded;
@@ -11212,6 +11232,11 @@ static VValue map_literal(VParser *p, VType expected) {
 }
 
 static VValue updated_value(VParser *p, VValue before, VValue value, uint8_t arithmetic, int at) {
+    if (int128_type(before.type) && (int128_type(value.type) || integer_width(numeric_base(value.type)))) {
+        VValue result = int128_binary(p, arithmetic, before, value, at);
+        result.type = before.type;
+        return result;
+    }
     VValue overloaded = arithmetic_method(p, before, value, arithmetic, at);
     if (overloaded.type) return coerce(p, before.type, overloaded, at, false);
     if (scalar_pointer_target(before.type)) return offset_scalar_pointer(p, before, value, arithmetic, at);

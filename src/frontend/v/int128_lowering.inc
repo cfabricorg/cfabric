@@ -1,0 +1,119 @@
+/* V stores i128 and u128 as two little-endian words. Keep intermediate
+ * words in the scalar IR, with a record at the boundaries of expressions. */
+typedef struct { uint16_t lo, hi; } VInt128;
+
+static uint16_t word_constant(VParser *p, int64_t n) {
+    return constant(p, VT_USIZE, n).wire;
+}
+
+static uint16_t word_compare(VParser *p, uint8_t cc, uint16_t a, uint16_t b) {
+    return emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, cc, a, b, WIRE_NONE, 0);
+}
+
+static uint16_t word_select(VParser *p, uint16_t test, uint16_t yes, uint16_t no) {
+    return emit(p, OP_MUX, FLAG_PURE, 0, yes, no, test, 0);
+}
+
+static VInt128 int128_parts(VParser *p, VValue value) {
+    if (int128_type(value.type))
+        return (VInt128){load_field(p, value, &(VField){.type = VT_USIZE}).wire,
+                         load_field(p, value, &(VField){.type = VT_USIZE, .offset = 8}).wire};
+    uint16_t hi = unsigned_integer(underlying(value.type)) ? word_constant(p, 0)
+        : op(p, OP_ASR, value.wire, word_constant(p, 63));
+    return (VInt128){value.wire, hi};
+}
+
+static VValue int128_value(VParser *p, VType type, VInt128 bits) {
+    VValue result = new_record(p, type);
+    store_field(p, result, &(VField){.type = VT_USIZE}, (VValue){.type = VT_USIZE, .wire = bits.lo});
+    store_field(p, result, &(VField){.type = VT_USIZE, .offset = 8}, (VValue){.type = VT_USIZE, .wire = bits.hi});
+    return result;
+}
+
+static VValue widen_integer(VParser *p, VType type, VValue value) {
+    return int128_value(p, type, int128_parts(p, value));
+}
+
+static uint16_t unsigned_product_high(VParser *p, uint16_t a, uint16_t b) {
+    uint16_t high = op(p, OP_SMULH, a, b), shift = word_constant(p, 63);
+    /* Correct the signed high half for each input with its top bit set. */
+    high = op(p, OP_ADD, high, op(p, OP_AND, op(p, OP_ASR, a, shift), b));
+    return op(p, OP_ADD, high, op(p, OP_AND, op(p, OP_ASR, b, shift), a));
+}
+
+static VInt128 int128_add_sub(VParser *p, uint8_t code, VInt128 a, VInt128 b) {
+    uint16_t low = op(p, code, a.lo, b.lo);
+    uint16_t carry = code == OP_ADD ? word_compare(p, CC_LO, low, a.lo) : word_compare(p, CC_LO, a.lo, b.lo);
+    return (VInt128){low, op(p, code, op(p, code, a.hi, b.hi), carry)};
+}
+
+static VInt128 int128_negate(VParser *p, VInt128 a) {
+    uint16_t zero = word_constant(p, 0);
+    return int128_add_sub(p, OP_SUB, (VInt128){zero, zero}, a);
+}
+
+static VValue int128_compare(VParser *p, uint8_t cc, VValue left, VValue right) {
+    VInt128 a = int128_parts(p, left), b = int128_parts(p, right);
+    bool uns = underlying(left.type) == VT_U128 || underlying(right.type) == VT_U128;
+    uint16_t same = word_compare(p, CC_EQ, a.hi, b.hi);
+    uint16_t result;
+    if (cc == CC_EQ || cc == CC_NE) {
+        result = op(p, OP_AND, same, word_compare(p, CC_EQ, a.lo, b.lo));
+        if (cc == CC_NE) result = op(p, OP_LNOT, result, WIRE_NONE);
+    } else {
+        if (cc == CC_GT || cc == CC_GE) {
+            VInt128 swap = a;
+            a = b;
+            b = swap;
+        }
+        uint16_t low = word_compare(p, cc == CC_LT || cc == CC_GT ? CC_LO : CC_LS, a.lo, b.lo);
+        result = word_select(p, same, low, word_compare(p, uns ? CC_LO : CC_LT, a.hi, b.hi));
+    }
+    return (VValue){.type = VT_BOOL, .wire = result};
+}
+
+static VValue int128_shift(VParser *p, uint8_t code, VValue left, VValue right, int at) {
+    VInt128 a = int128_parts(p, left), b = int128_parts(p, right);
+    uint16_t zero = word_constant(p, 0), width = word_constant(p, 64);
+    uint16_t count = word_select(p, b.hi, word_constant(p, -1), b.lo);
+    if (!int128_type(left.type))
+        return shift_integer(p, code, left, (VValue){.type = VT_USIZE, .wire = count}, at);
+    bool lshift = code == OP_SHL;
+    bool signed_shift = code == OP_ASR && underlying(left.type) == VT_I128;
+    uint8_t shift = lshift ? OP_SHL : signed_shift ? OP_ASR : OP_LSR;
+    uint16_t first = lshift ? a.lo : a.hi, second = lshift ? a.hi : a.lo;
+    uint16_t fill = signed_shift ? op(p, OP_ASR, first, word_constant(p, 63)) : zero;
+    uint16_t n = op(p, OP_AND, count, word_constant(p, 63));
+    uint16_t other = op(p, OP_AND, op(p, OP_NEG, n, WIRE_NONE), word_constant(p, 63));
+    uint16_t small = word_compare(p, CC_LO, count, width);
+    uint16_t in_range = word_compare(p, CC_LO, count, word_constant(p, 128));
+    uint16_t shifted = op(p, shift, first, n);
+    uint16_t cross = word_select(p, n, op(p, lshift ? OP_LSR : OP_SHL, first, other), zero);
+    uint16_t combined = op(p, OP_OR, op(p, lshift ? OP_SHL : OP_LSR, second, n), cross);
+    first = word_select(p, small, shifted, fill);
+    second = word_select(p, small, combined, word_select(p, in_range, shifted, fill));
+    VInt128 result = lshift ? (VInt128){first, second} : (VInt128){second, first};
+    return int128_value(p, code == OP_LSR ? VT_U128 : left.type, result);
+}
+
+static VValue int128_binary(VParser *p, uint8_t code, VValue left, VValue right, int at) {
+    if (code == OP_SHL || code == OP_ASR || code == OP_LSR) return int128_shift(p, code, left, right, at);
+    VType type = int128_type(left.type) ? left.type : right.type;
+    VInt128 a = int128_parts(p, left), b = int128_parts(p, right), result;
+    switch (code) {
+    case OP_ADD: case OP_SUB:
+        result = int128_add_sub(p, code, a, b);
+        break;
+    case OP_AND: case OP_OR: case OP_XOR:
+        result = (VInt128){op(p, code, a.lo, b.lo), op(p, code, a.hi, b.hi)};
+        break;
+    case OP_MUL: {
+        uint16_t cross = op(p, OP_ADD, op(p, OP_MUL, a.hi, b.lo), op(p, OP_MUL, a.lo, b.hi));
+        result.lo = op(p, OP_MUL, a.lo, b.lo);
+        result.hi = op(p, OP_ADD, unsigned_product_high(p, a.lo, b.lo), cross);
+        break;
+    }
+    default: cf_die(at, "V: unsupported 128-bit operator");
+    }
+    return int128_value(p, type, result);
+}

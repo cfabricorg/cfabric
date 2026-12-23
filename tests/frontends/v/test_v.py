@@ -2373,6 +2373,20 @@ fn main() {
     assert saved.first == i128(-3) && saved.second == u128(42)
     assert saved != item
     assert u128(-1) != u128(u64(0xffffffffffffffff))
+    low := u128(0xffffffffffffffff)
+    high := u128(1) << 64
+    assert low + 1 == high && high - 1 == low
+    assert low * low == u128(1) - (high << 1)
+    assert low < high && i128(-1) < i128(0) && i128(-1) >> 127 == i128(-1)
+    assert i128(-1) >>> 127 == u128(1) && ~u128(0) == u128(-1)
+    assert u64(high + u128(5)) == u64(5)
+    mut values := [low, high]
+    values[0] += 1
+    assert values[0] == values[1]
+    mut keys := map[u128]string{}
+    keys[u128(1)] = 'low'
+    keys[high + 1] = 'high'
+    assert keys.len == 2 && keys[u128(1)] == 'low' && keys[high + 1] == 'high'
 }
 """)
 
