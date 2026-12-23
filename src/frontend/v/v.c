@@ -6294,29 +6294,42 @@ static VValue call_argument(VParser *p, VType type, bool short_record) {
 static bool slice_path(VLexer path);
 #include "borrowing.inc"
 
-/* Reflected calls decompose a trailing array into the remaining fixed
- * parameters. Evaluate the array once, including when no slots remain. */
-static void spread_method_arguments(VParser *p, const VFunction *fn, uint8_t first, VValue *args, int at) {
+/* Evaluate a spread once, then fill the remaining fixed parameters
+ * in order. A reflected method may have no remaining slots. */
+static void spread_fixed_arguments(VParser *p, const VType *params, uint8_t first, uint8_t count,
+                                   VParameterMask mutable, const VFunction *fn, VValue *args, int at, bool reflected) {
     VValue list = expression(p, 1);
-    if (!array_type(list.type)) cf_die(at, "V: a reflected spread requires an array");
-    expect(p, ')', "')' after reflected spread");
-    if (first == fn->param_count) return;
-    VValue needed = constant(p, VT_INT, fn->param_count - first);
+    if (!array_type(list.type)) cf_die(at, "V: a spread requires an array");
+    take(p, ',');
+    expect(p, ')', "')' after spread");
+    if (first == count) return;
+    VValue needed = constant(p, VT_INT, count - first);
     guard_or_panic(p, compare(p, CC_GE, array_length(p, list), needed).wire,
-                   "too few elements in reflected method spread");
-    for (uint8_t i = first; i < fn->param_count; i++) {
-        if (parameter_bit(fn->mutable_params, i) || parameter_bit(fn->shared_params, i))
+                   "too few elements in argument spread");
+    for (uint8_t i = first; i < count; i++) {
+        if (parameter_bit(mutable, i) || (fn && parameter_bit(fn->shared_params, i)))
             cf_die(at, "V: a spread cannot supply a mutable or shared argument");
         VValue item = load_element(p, list, constant(p, VT_INT, i - first));
-        VType type = underlying(fn->params[i]);
-        if (underlying(item.type) == VT_STRING && (integer_width(type) || floating(type) || type == VT_BOOL)) {
+        VType type = underlying(params[i]);
+        if (sum_type(item.type) && !sum_type(type)) {
+            const VRecord *sum = record_of(item.type);
+            int variant = sum_variant_index(sum, params[i], (CfStr){0});
+            if (variant < 0) cf_die(at, "V: spread element has no %s variant", type_name(params[i]));
+            VValue tag = load_field(p, item, &sum_tag_field);
+            guard_or_panic(p, compare(p, CC_EQ, tag, constant(p, VT_INT, variant)).wire, "wrong variant in argument spread");
+            item = load_field(p, item, &sum->fields[variant]);
+        }
+        bool convert = reflected || p->bindings;
+        if (convert && underlying(item.type) == VT_STRING && (integer_width(type) || floating(type) || type == VT_BOOL)) {
             VToken method = {cf_str_cstr(type == VT_USIZE ? "u64" : type_name(type)), V_NAME, at};
             int id = register_vlib_function(p, VT_STRING, method);
             if (id < 0 || functions[id].param_count != 1)
                 cf_die(at, "V: cannot convert a spread string to %s", type_name(type));
             item = invoke_function(p, id, &item, at);
         }
-        args[i] = snapshot_array_value(p, coerce(p, fn->params[i], item, at, false));
+        if (convert && type == VT_STRING && (integer_width(item.type) || floating(item.type) || item.type == VT_BOOL))
+            item = interpolated_value(p, item, at);
+        args[i] = snapshot_array_value(p, coerce(p, params[i], item, at, convert && floating(item.type) && integer_width(type)));
     }
 }
 
@@ -6346,8 +6359,8 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         VRecord *options = !mutable && !shared ? argument_record(type) : NULL;
         if (i > first && !pending_fields && kind(p) != ')') expect(p, ',', "',' between arguments");
         int at = line(p);
-        if (reflected && !variadic && take(p, V_INCLUSIVE)) {
-            spread_method_arguments(p, function, i, args, at);
+        if (!variadic && take(p, V_INCLUSIVE)) {
+            spread_fixed_arguments(p, params, i, fixed, mutable_params, function, args, at, reflected);
             return;
         }
         bool named = word_token(token(p)) && peek(p) == ':';
@@ -6508,7 +6521,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
     if (reflected && !variadic && (first == fixed || (kind(p) == ',' && peek(p) == V_INCLUSIVE))) {
         if (first != fixed) v_advance(&p->lex);
         if (take(p, V_INCLUSIVE)) {
-            spread_method_arguments(p, function, fixed, args, line(p));
+            spread_fixed_arguments(p, params, fixed, fixed, mutable_params, function, args, line(p), true);
             return;
         }
     }

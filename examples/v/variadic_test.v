@@ -59,3 +59,21 @@ fn test_variadic_methods() {
 	assert counter.count() == 0
 	assert counter.count(...[20, 22]) == 42
 }
+
+fn pair_sum(offset int, left int, right int) int {
+	return offset + left + right
+}
+
+fn next_pair(mut calls []int) []int {
+	calls << 1
+	return [10, 30]
+}
+
+fn test_spread_fixed_arguments() {
+	mut calls := []int{}
+	assert pair_sum(2, ...next_pair(mut calls)) == 42
+	assert calls.len == 1
+	pair := [10, 30]
+	f := pair_sum
+	assert f(2, ...pair) == 42
+}
