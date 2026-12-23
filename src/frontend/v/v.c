@@ -8142,8 +8142,34 @@ static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
     return value;
 }
 
+static VValue map_entry_address(VParser *p, VValue map, VValue key, bool insert);
+
+static VValue map_element_reference(VParser *p, VValue map, int at) {
+    if (!p->unsafe) cf_die(at, "V: taking the address of map values requires unsafe");
+    const VRecord *record = record_of(map.type);
+    VType type = array_of(record->fields[0].type).element;
+    VValue key = coerce(p, type, typed_expression(p, 1, type), at, false);
+    expect(p, ']', "']' after map key");
+    VType element = array_of(record->fields[1].type).element;
+    VType pointer = typed_pointer_tag(element, 1, at);
+    if (!take(p, V_OR_BLOCK)) {
+        VValue address = map_entry_address(p, map, key, false);
+        if (array_type(element)) address = load_field(p, address, &(VField){.type = element});
+        address.type = pointer;
+        return address;
+    }
+    VValue index = map_key_index(p, key, load_field(p, map, &record->fields[0]));
+    uint32_t missing = label(p);
+    branch(p, OP_BRNZ, compare(p, CC_LT, index, constant(p, VT_INT, 0)).wire, missing);
+    VValue values = load_field(p, map, &record->fields[1]);
+    VValue address = array_type(element) ? load_element(p, values, index) : element_address(p, values, index);
+    address.type = pointer;
+    return bounds_fallback(p, address, missing, at, "map key does not exist");
+}
+
 static VValue array_element_reference(VParser *p, VValue array, int at) {
     for (;;) {
+        if (map_type(array.type)) return map_element_reference(p, array, at);
         if (!array_type(array.type)) cf_die(at, "V: taking an indexed address requires an array");
         VType element = array_of(array.type).element;
         VValue index = subscript_expression(p, at);
@@ -8208,7 +8234,6 @@ typedef struct {
     bool fixed_array_on_stack;
 } VAddressPath;
 
-static VValue map_entry_address(VParser *p, VValue map, VValue key, bool insert);
 static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bool discard);
 
 static VAddressPath address_path(VParser *p, bool indexed_fields, bool mutable_argument, int at) {

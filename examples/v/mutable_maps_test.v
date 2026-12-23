@@ -237,3 +237,27 @@ fn test_map_equality() {
 	assert Table{columns: rows} == Table{columns: reordered}
 	assert Table{} == Table{}
 }
+
+struct StoredRow {
+mut:
+	count int
+	items []int = []int{len: 2}
+}
+
+struct RowIndex {
+mut:
+	rows map[string]StoredRow
+}
+
+fn test_map_value_address() {
+	mut index := RowIndex{}
+	index.rows['a'] = StoredRow{}
+	mut row := unsafe { &index.rows['a'] or { nil } }
+	missing := unsafe { &index.rows['b'] or { nil } }
+	assert missing == unsafe { nil }
+	assert index.rows.len == 1
+	row.count = 42
+	row.items[1] = 7
+	assert index.rows['a'].count == 42
+	assert index.rows['a'].items[1] == 7
+}
