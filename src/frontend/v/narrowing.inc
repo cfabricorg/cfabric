@@ -1,5 +1,5 @@
 typedef struct {
-    uint16_t address;
+    uint16_t address, mutable_local;
     VType target;
     CfStr spelling;
     uint32_t left, right;

@@ -198,7 +198,7 @@ typedef struct {
     uint32_t arguments_offset, allocations_offset, strings_offset, exit_callbacks_offset;
     uint32_t workers_offset, sentinel_offset, none_error_offset;
     VType result_type, expected_enum, expected_integer, expected_record_reference, expected_branch, initializing_enum;
-    bool in_defer, in_constant, unsafe, tests, declaring_records, direct_array_access, noreturn;
+    bool in_defer, in_constant, in_if_condition, unsafe, tests, declaring_records, direct_array_access, noreturn;
     bool scanning_static, saving_static, array_scope_used, load_builtin_declarations, short_record_argument;
     unsigned constant_map_value_depth;
     bool resolving_constant_map;
@@ -11173,6 +11173,14 @@ static VValue expression(VParser *p, int min_prec) {
     int start_line = line(p);
     unsigned indent = p->lex.indent;
     enter(p);
+    int mutable_local = -1;
+    if (p->in_if_condition && take(p, V_MUT)) {
+        VToken name = token(p);
+        int index = find_local(p, name.text);
+        if (index < 0 || (!p->locals[index].mutable && !pointer_type(p->locals[index].type)))
+            cf_die(name.line, "V: expected a mutable variant");
+        if (peek(p) == V_IS && sum_type(p->locals[index].type)) mutable_local = index;
+    }
     VType expected = p->expected_enum;
     VType hint = enum_operand_hint(p, min_prec);
     if (hint) p->expected_enum = hint;
@@ -11216,7 +11224,9 @@ static VValue expression(VParser *p, int min_prec) {
             if (sum_type(lhs.type) && sum_variant_index(record_of(lhs.type), target, spelling) < 0)
                 lhs = narrow_variant_value(p, lhs, tok.line);
             uint32_t fact = save_narrowing((VNarrowing){.address = lhs.wire, .target = target, .spelling = spelling,
+                .mutable_local = mutable_local + 1,
                 .interface_check = interface_type(lhs.type) || underlying(lhs.type) == VT_ERROR}, tok.line);
+            mutable_local = -1;
             lhs = variant_test(p, lhs, target, spelling, tok);
             if (tok.kind == V_IS) lhs.narrow_if_true = fact;
             else lhs.narrow_if_false = fact;
@@ -13909,35 +13919,32 @@ static void bind_mutable_variant(VParser *p, VToken name, VValue value, const VF
     write_slot(p, slot, address);
 }
 
+/* Only project a mutable slot when the entire condition implies its
+ * type test. In particular, a successful disjunction is insufficient. */
+static void bind_guarded_variants(VParser *p, uint32_t id, int at) {
+    if (!id) return;
+    VNarrowing fact = narrowing.data[id - 1];
+    if (fact.left) {
+        bind_guarded_variants(p, fact.left, at);
+        bind_guarded_variants(p, fact.right, at);
+    } else if (fact.mutable_local) {
+        int index = fact.mutable_local - 1;
+        VValue value = local_value(p, index);
+        int variant = sum_type_index(value.type, fact.target, fact.spelling, at);
+        VToken name = {.text = p->locals[index].name, .kind = V_NAME, .line = at};
+        bind_mutable_variant(p, name, value, &record_of(value.type)->fields[variant], at);
+    }
+}
+
 static VValue branch_if_false(VParser *p, uint32_t otherwise, VValue *test) {
     VToken names[V_MAX_TUPLE_ITEMS];
     bool mutable[V_MAX_TUPLE_ITEMS];
     unsigned count = read_guard_bindings(p, names, mutable);
-    if (!count && take(p, V_MUT)) {
-        VToken name = token(p);
-        int index = find_local(p, name.text);
-        if (index >= 0 && (peek(p) != V_IS || !sum_type(p->locals[index].type))) {
-            if (!p->locals[index].mutable && !pointer_type(p->locals[index].type))
-                cf_die(name.line, "V: expected a mutable variant");
-            *test = condition(p);
-            branch(p, OP_BRZ, test->wire, otherwise);
-            return (VValue){0};
-        }
-        expect(p, V_NAME, "a mutable sum type variable");
-        if (index < 0 || !p->locals[index].mutable || !sum_type(p->locals[index].type))
-            cf_die(name.line, "V: expected a mutable sum type variable");
-        VValue value = local_value(p, index);
-        VToken op = expect(p, V_IS, "'is' after mutable sum type variable");
-        CfStr spelling = variant_spelling(p, token(p));
-        VType type = parse_type(p);
-        *test = variant_test(p, value, type, spelling, op);
-        branch(p, OP_BRZ, test->wire, otherwise);
-        const VField *field = &record_of(value.type)->fields[sum_type_index(value.type, type, spelling, op.line)];
-        bind_mutable_variant(p, name, value, field, op.line);
-        return (VValue){0};
-    }
     if (!count) {
+        bool outer = p->in_if_condition;
+        p->in_if_condition = true;
         *test = condition(p);
+        p->in_if_condition = outer;
         branch(p, OP_BRZ, test->wire, otherwise);
         return (VValue){0};
     }
@@ -14006,6 +14013,7 @@ static bool if_control(VParser *p, VJoin *join) {
         uint32_t previous = p->narrowing;
         int guard = !join && p->comptime_field ? reflected_name_guard(p) : -1;
         error = branch_if_false(p, otherwise, &test);
+        bind_guarded_variants(p, test.narrow_if_true, line(p));
         p->narrowing = join_narrowing(previous, test.narrow_if_true, line(p));
         bool arm_terminates = runtime_if_arm(p, join, selected || guard == 0);
         selected |= guard == 1;
@@ -14438,6 +14446,9 @@ static VValue parse_typeof_name(VParser *p, int at) {
                                      cf_str_eq(property.text, CF_STR_LIT("value_type"))))
             type = array_of(record_of(source)->fields[property.text.ptr[0] == 'v'].type).element;
         else type = reflected_property(p, source, property).type;
+    } else if (simple && bound_type(p, first.text)) {
+        type = bound_type(p, first.text);
+        v_advance(&p->lex);
     } else if (simple && binding && !binding->field) {
         type = record_tag(binding_record_type(p, binding, at));
         v_advance(&p->lex);

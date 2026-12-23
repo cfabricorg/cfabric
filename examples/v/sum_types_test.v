@@ -293,3 +293,33 @@ fn test_alias_sum_methods_after_type_check() {
 		assert false
 	}
 }
+
+type GuardValue = int | string
+
+fn change_if_enabled(mut choice GuardValue, enabled bool) {
+	if enabled && (mut choice is int) {
+		choice += 2
+	}
+	if (mut choice is string) && enabled {
+		choice += '!'
+	}
+}
+
+fn generic_name[T](item T) string {
+	_ = item
+	return typeof(T).name
+}
+
+fn test_conditional_mutable_sum() {
+	mut choice := GuardValue(3)
+	change_if_enabled(mut choice, false)
+	assert choice == GuardValue(3)
+	change_if_enabled(mut choice, true)
+	assert choice == GuardValue(5)
+	choice = 'active'
+	change_if_enabled(mut choice, true)
+	assert choice == GuardValue('active!')
+	if (mut choice is int) || true {
+		assert generic_name(choice) == 'GuardValue'
+	}
+}
