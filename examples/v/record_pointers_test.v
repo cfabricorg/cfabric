@@ -549,3 +549,29 @@ fn test_mutable_alias_bits() {
 	bits.clear(3)
 	assert bits == FlagBits(12)
 }
+
+struct PointerItem {
+	label string = 'new'
+mut:
+	count int
+}
+
+fn new_pointer_default[T]() T {
+	return T{}
+}
+
+fn new_pointer_to[T]() &T {
+	return &T{}
+}
+
+fn test_nested_pointer_defaults() {
+	mut first := new_pointer_default[&&&PointerItem]()
+	second := new_pointer_to[&PointerItem]()
+	assert (***first).label == 'new'
+	(***first).count = 9
+	assert (***first).count == 9
+	assert (**second).count == 0
+	empty := new_pointer_default[&&int]()
+	assert voidptr(empty) != unsafe { nil }
+	assert voidptr(*empty) == unsafe { nil }
+}

@@ -7876,6 +7876,24 @@ static VValue interpolate_string(VParser *p, VToken text);
 static bool parenthesized_index_update(VParser *p, bool lower);
 static bool comptime_struct_type(VType type);
 
+/* T{} for a pointer type builds a distinct chain of pointer slots. The
+ * innermost reference owns a default aggregate or is nil for a scalar. */
+static VValue generic_pointer_literal(VParser *p, VType type, int at) {
+    VType inner = pointer_types.data[underlying(type) - VT_POINTER_BASE].pointee;
+    if (pointer_type(inner)) {
+        VValue value = generic_pointer_literal(p, inner, at);
+        return scalar_reference_copy(p, value, type, at);
+    }
+    VValue value;
+    if (record_type(inner)) {
+        value = retain_record_storage(p, default_value(p, inner), at);
+    } else if (array_type(inner)) {
+        value = transfer_array(p, default_value(p, inner), application_allocations(p, at), V_RECORD_CLONE, true);
+    } else return constant(p, type, 0);
+    value.type = type;
+    return value;
+}
+
 static VValue named_initializer(VParser *p, VType type, int at) {
     if (array_type(type)) return sized_array_literal(p, type);
     if (map_type(type)) return map_literal(p, type);
@@ -8219,6 +8237,7 @@ static VValue operand(VParser *p) {
             if (type && !comptime_struct_type(type) && peek(p) == '}') {
                 v_advance(&p->lex);
                 v_advance(&p->lex);
+                if (pointer_type(type)) return generic_pointer_literal(p, type, tok.line);
                 return default_value(p, type);
             }
             if (!type) type = named_type(p, current_module(p), tok);
@@ -10666,7 +10685,14 @@ static VValue prefix(VParser *p) {
             return postfix(p, cast_reference(p, 1, tok.line), start, false);
         }
         if (reference_type_followed_by(p, '{')) {
+            bool generic = bound_type(p, token(p).text) != VT_VOID;
             VType type = parse_type(p);
+            if (generic && pointer_type(type) && peek(p) == '}') {
+                v_advance(&p->lex);
+                v_advance(&p->lex);
+                VType pointer = typed_pointer_tag(type, 1, tok.line);
+                return postfix(p, generic_pointer_literal(p, pointer, tok.line), start, false);
+            }
             return postfix(p, new_literal_reference(p, type, tok.line), start, false);
         }
         if (reference_type_followed_by(p, '(') && find_function(p, current_module(p), token(p).text, VT_VOID) < 0)
