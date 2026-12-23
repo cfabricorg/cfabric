@@ -8541,6 +8541,23 @@ static Value expression(Lower *l, const RsExpr *e) {
                                WIRE_NONE};
             }
         }
+        if (inner->kind == RS_EXPR_TUPLE_INDEX) {
+            Value base = expression(l, inner->u.tuple_index.base);
+            Type bt = base.type;
+            if (bt.kind == RS_TY_PTR && bt.id >= 0 &&
+                (size_t)bt.id < l->mod->ptr_count) {
+                const RsPtrDef *pd = &l->mod->ptrs[bt.id];
+                if (pd->elem_type == RS_TY_TUPLE || pd->elem_type == RS_TY_STRUCT)
+                    bt = type(pd->elem_type, pd->elem_struct_id);
+            }
+            if (bt.kind == RS_TY_TUPLE && bt.id >= 0 &&
+                (size_t)bt.id < l->mod->tuple_count &&
+                inner->u.tuple_index.index < l->mod->tuples[bt.id].count) {
+                Layout bl = layout(l, bt);
+                return (Value){t, offset(base.w, (int)bl.offsets[inner->u.tuple_index.index]),
+                               WIRE_NONE};
+            }
+        }
         if (inner->kind == RS_EXPR_UNARY &&
             inner->u.unary.op == RS_UN_DEREF) {
             /* Reborrowing a slice or dyn value keeps its fat-pointer half
