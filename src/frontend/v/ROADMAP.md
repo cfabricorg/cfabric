@@ -100,6 +100,8 @@ message expression runs only when the assertion fails.
   handle an out-of-range index.
 - Runtime map literals evaluate key and value expressions in order. Later
   entries whose keys evaluate to the same value replace earlier entries.
+  A literal starting with `...base` clones the map before applying updates.
+  Replacing a key preserves its position in the insertion order.
 - Option checks against `none` expose the payload to member access, local
   bindings, interpolation and typed arguments in guarded branches and short-circuit
   expressions.
@@ -166,7 +168,8 @@ module's nearest manifest, including in dependencies with their own `v.mod`.
 expressions can concatenate it with a relative path.
 Before a program or test entry point, CFabric starts each module after its
 dependencies, including dependencies imported as `_`. Within each module,
-runtime constants initialize first, followed by globals and `init()`.
+globals receive their default values before runtime constants are evaluated.
+Explicit global initializers and `init()` run afterward.
 The package named in `v.mod` can keep its own sources in `base_url`, as
 VTK does with `lib/`. Package-qualified submodules resolve from the checkout root.
 CFabric checks the project root and the importing file's directory before
@@ -439,8 +442,11 @@ minus. Integer powers use repeated squaring, including in constants.
 alias can override an operator inherited from the original struct.
 Empty interfaces store a concrete type tag and an inline scalar or pointer.
 They work in parameter, return, and option types, and support `is`, `!is`,
-and checked `as` expressions. Interfaces with methods accept structs with
-matching signatures and dispatch through native function pointers.
+and checked `as` expressions. Interfaces with methods accept structs and
+enums with matching signatures and dispatch through native function pointers.
+Mutable enum methods update the boxed value in its declared backing type.
+An interface that requires `str() string` can use V's generated formatting
+for structs and scalars. Custom `str` methods take precedence.
 Generic interfaces specialize method signatures using their type arguments.
 An explicit `implements` list on a struct or union checks its fields and
 methods against each named interface, including generic specializations.
@@ -582,6 +588,9 @@ file selection, including `dragonfly`, `termux`, and `solaris`. Each
 condition evaluates against the compilation target.
 Function values can reference named functions, function literals, and
 methods. A method value such as `gauge.read` captures the receiver once.
+Mapping a method selector such as `numbers.map(it.hex)` produces one
+callable per element. Bound string methods retain the receiver length,
+including bytes after an embedded NUL.
 Value receivers keep a copy. Reference and mutable receivers use the
 original storage. Interface method values keep the concrete receiver
 and its method, including the offset of an embedded receiver.
@@ -743,9 +752,14 @@ for `sizeof`, struct field layout and array stride. V `int` is 64 bits on hosted
 Explicit numeric casts convert `true` to 1 and `false` to 0.
 Explicit floating-point to integer casts truncate toward zero. At compile
 time, CFabric diagnoses values that exceed the destination integer range.
-In applications and tests, constant initializers can call V and C functions, use a
-result fallback, construct structs, and read their fields. Runtime constants
-initialize once before their module's `init()`. Collections and structs
+A constant can be qualified with its own module name. A local or global
+variable shadows the module name. When a constant has the same name as
+its module, `module.member` selects a module constant before a struct field.
+In applications and tests, constant initializers can call V and C functions,
+propagate options and results, use an `or` fallback, construct structs and
+read their fields. Array and map literals can mix static values with calls,
+callbacks and interface casts. Runtime constants initialize once before
+their module's `init()`. Collections and structs
 containing collections are copied into application-owned storage. Reading
 such a constant produces an owned copy in the current function scope.
 
