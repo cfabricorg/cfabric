@@ -588,7 +588,12 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
         if (out_type->kind != RS_TY_STRUCT || out_type->id < 0 ||
             (size_t)out_type->id >= l->mod->struct_count)
             cf_micro_diag_error_at(e->span.line, e->span.col,
-                                   "field assignment on non-struct value");
+                                   "field assignment on non-struct value "
+                                   "(type=%d/%d field=%.*s base=%d/%d)",
+                                   (int)out_type->kind, out_type->id,
+                                   (int)e->u.field.name_len, e->u.field.name,
+                                   (int)e->u.field.base->type,
+                                   e->u.field.base->struct_id);
         unsigned idx = e->u.field.index;
         *out_off += layout(l, *out_type).offsets[idx];
         const RsStructField *sf = &l->mod->structs[out_type->id].fields[idx];
