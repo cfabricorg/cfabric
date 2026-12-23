@@ -249,6 +249,22 @@ static void write_jump_aip(uint8_t *ip, uint32_t prog_base) {
     put32be(ip + 0x1000 + 12, prog_base);
 }
 
+/* Fills [from, to) with 16-byte "jump to target" stubs so a hand-over to any
+ * address in the unused IP reaches the program. */
+static void fill_jump_stubs(uint8_t *ip, uint32_t from, uint32_t to, uint32_t target) {
+    from &= ~15u;
+    for (uint32_t a = from; a + 16u <= to; a += 16u) {
+        Sh2Buf b = {ip + a, 0, 16, false};
+        sh2_movl_load_pcrel(&b, 2, SH2_R0);   /* PC = A+4, literal at A+12 */
+        sh2_jmp(&b, SH2_R0);
+        sh2_nop(&b);
+        sh2_nop(&b);
+        sh2_nop(&b);
+        sh2_nop(&b);
+        put32be(ip + a + 12, target);
+    }
+}
+
 /* Bootable ROM cartridge (.ss): everything in the IP, padded. */
 static void write_saturn_rom(const char *out_path, const uint8_t *code, uint32_t code_len,
                              uint32_t entry_off, uint32_t init_off, bool has_init,
@@ -315,6 +331,11 @@ static void write_saturn_iso(const char *out_path, const uint8_t *code, uint32_t
     memcpy(ip + 0x1000 + CF_SH2_SATURN_STUB_LEN, code, code_len);
     if (str_len && str_pool)
         memcpy(ip + 0x1000 + CF_SH2_SATURN_STUB_LEN + code_len, str_pool, str_len);
+    /* The area code group ends at 0xF00 for eight areas; fill everything
+     * that is not the AIP with jumps to the AIP entry. */
+    fill_jump_stubs(ip, 0xF00u, 0x1000u, SAT_CD_AIP_BASE);
+    fill_jump_stubs(ip, 0x1000u + CF_SH2_SATURN_STUB_LEN + code_len + str_len,
+                    SATURN_IP_SIZE, SAT_CD_AIP_BASE);
 
     uint8_t *iso = (uint8_t *)calloc(1, total * 2048u);
     if (!iso) cf_die(0, "out of memory allocating Saturn ISO");
