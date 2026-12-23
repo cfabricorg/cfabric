@@ -8761,7 +8761,8 @@ static void propagate_bounds(VParser *p, VValue present, int at, const char *mes
     if (result_type(p->result_type)) {
         uint32_t done = label(p);
         branch(p, OP_BRNZ, present.wire, done);
-        VValue error = message_error(p, string_constant(p, message ? message : ""), constant(p, VT_INT, 0), at);
+        VValue error = message ? message_error(p, string_constant(p, message), constant(p, VT_INT, 0), at)
+                               : none_error(p);
         error.failure = true;
         return_result(p, error, at);
         mark(p, done);

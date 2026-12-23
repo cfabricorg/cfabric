@@ -1243,7 +1243,19 @@ fn check(ok bool) ! {
     if !ok { return error('check failed') }
 }
 
+fn byte_at(text string, i int) !u8 { return text[i]! }
+fn item_at(items []int, i int) !int { return items[i]! }
+
 fn main() {
+    bad_byte := byte_at('abc', 3) or {
+        assert '${err}' == 'none' && err.msg() == ''
+        u8(0)
+    }
+    bad_index := item_at([1], 1) or {
+        assert '${err}' == 'none' && err.msg() == ''
+        -1
+    }
+    assert bad_byte == 0 && bad_index == -1
     manifest := forwarded(true) or { Manifest{version: 'fallback'} }
     assert manifest.version == '1.2.3'
     fallback := forwarded(false) or {
