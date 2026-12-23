@@ -51,12 +51,14 @@ def check_iso(data):
     print(f"  [PASS] system ID: {title.strip()}")
     print(f"  [PASS] IP size 0x{ip_size:x}, AIP 0x{start:x}, 1st read 0x{first:x}")
 
-    # AIP: jump to the loaded program.
-    aip = data[0x1000:0x1010]
-    assert aip[0:2] == b"\xD0\x02", "AIP does not load its literal"
-    assert aip[2:4] == b"\x40\x2B", "AIP does not jump through R0"
-    assert struct.unpack(">I", aip[12:16])[0] == CD_PROG_BASE, "AIP jumps elsewhere"
-    print("  [PASS] AIP jumps to the first-read program")
+    # AIP: the startup stub (stack, init, main).
+    aip = data[0x1000:0x1000 + STUB_LEN]
+    assert aip[0:2] == b"\xDF\x04", "AIP does not start with mov.l @(4,PC),r15"
+    assert struct.unpack(">I", aip[20:24])[0] == 0x060F0000, "unexpected stack top"
+    main_addr = struct.unpack(">I", aip[28:32])[0]
+    assert CD_AIP_BASE + STUB_LEN <= main_addr < CD_IP_BASE + ip_size, \
+        f"main address 0x{main_addr:x} outside the IP"
+    print(f"  [PASS] AIP startup stub (stack 0x060F0000, entry 0x{main_addr:x})")
 
     # ISO9660: PVD, terminator, path tables, root directory, file.
     total = len(data) // 2048
@@ -76,16 +78,14 @@ def check_iso(data):
     assert extent == 21, f"unexpected file extent {extent}"
     first_size = struct.unpack_from(">I", data, 0xF4)[0]
     assert size == first_size, "file size does not match the IP 1st read size"
-    print(f"  [PASS] ISO9660: {total} sectors, first file 0.BIN;1 at {extent} ({size} bytes)")
+    print(f"  [PASS] ISO9660: {total} sectors, first file 0.BIN;1 at {extent}")
 
-    # The program starts with the startup stub (stack, init, main).
+    # The first file jumps back to the AIP, covering both hand-over paths.
     prog = data[extent * 2048:]
-    assert prog[0:2] == b"\xDF\x04", "program does not start with mov.l @(4,PC),r15"
-    assert struct.unpack(">I", prog[20:24])[0] == 0x060F0000, "unexpected stack top"
-    main_addr = struct.unpack(">I", prog[28:32])[0]
-    assert CD_PROG_BASE + STUB_LEN <= main_addr < CD_PROG_BASE + 0x100000, \
-        f"main address 0x{main_addr:x} outside the program"
-    print(f"  [PASS] program stub (stack 0x060F0000, entry 0x{main_addr:x})")
+    assert prog[0:2] == b"\xD0\x02", "file stub does not load its literal"
+    assert prog[2:4] == b"\x40\x2B", "file stub does not jump through R0"
+    assert struct.unpack(">I", prog[12:16])[0] == CD_AIP_BASE, "file stub jumps elsewhere"
+    print("  [PASS] first file jumps back to the AIP")
 
 
 def check_rom_cart(data):

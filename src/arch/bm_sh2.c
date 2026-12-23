@@ -300,28 +300,34 @@ static void write_saturn_iso(const char *out_path, const uint8_t *code, uint32_t
     uint8_t ip[SATURN_IP_SIZE];
     uint8_t stub[CF_SH2_SATURN_STUB_LEN];
     uint8_t prog_name[] = "0.BIN;1";
-    uint32_t prog_len = CF_SH2_SATURN_STUB_LEN + code_len + str_len;
-    uint32_t prog_sectors = (prog_len + 2047u) / 2048u;
+    /* The program lives in the AIP.  The first ISO file is a stub that jumps
+     * back to it, so the image works whether the boot ROM hands over to the
+     * AIP (0xE4) or to the loaded first file (0xF0). */
+    uint32_t prog_len = 16;
+    uint32_t prog_sectors = 1;
     uint32_t total = ISO_FILE + prog_sectors;
     if (total < SATURN_ISO_MIN) total = SATURN_ISO_MIN;
 
-    emit_saturn_stub(stub, init_off, entry_off, has_init, SAT_CD_PROG_BASE);
+    emit_saturn_stub(stub, init_off, entry_off, has_init, SAT_CD_AIP_BASE);
     memset(ip, 0, sizeof(ip));
     build_ip(ip, SAT_CD_IP_BASE, SAT_CD_AIP_BASE, SAT_CD_PROG_BASE, prog_len);
-    write_jump_aip(ip, SAT_CD_PROG_BASE);
+    memcpy(ip + 0x1000, stub, CF_SH2_SATURN_STUB_LEN);
+    memcpy(ip + 0x1000 + CF_SH2_SATURN_STUB_LEN, code, code_len);
+    if (str_len && str_pool)
+        memcpy(ip + 0x1000 + CF_SH2_SATURN_STUB_LEN + code_len, str_pool, str_len);
 
     uint8_t *iso = (uint8_t *)calloc(1, total * 2048u);
     if (!iso) cf_die(0, "out of memory allocating Saturn ISO");
-    uint8_t *prog = (uint8_t *)calloc(1, prog_sectors * 2048u);
-    if (!prog) cf_die(0, "out of memory allocating Saturn program");
-
     memcpy(iso, ip, SATURN_IP_SIZE);
-    memcpy(prog, stub, CF_SH2_SATURN_STUB_LEN);
-    memcpy(prog + CF_SH2_SATURN_STUB_LEN, code, code_len);
-    if (str_len && str_pool)
-        memcpy(prog + CF_SH2_SATURN_STUB_LEN + code_len, str_pool, str_len);
-    memcpy(iso + ISO_FILE * 2048u, prog, prog_sectors * 2048u);
-    free(prog);
+    {
+        uint8_t *prog = iso + ISO_FILE * 2048u;
+        Sh2Buf b = {prog, 0, 16, false};
+        sh2_movl_load_pcrel(&b, 2, SH2_R0);   /* PC = A+4, literal at A+12 */
+        sh2_jmp(&b, SH2_R0);
+        sh2_nop(&b);
+        sh2_nop(&b);
+        put32be(prog + 12, SAT_CD_AIP_BASE);
+    }
 
     /* Root directory: ".", ".." and the program as the first file. */
     uint8_t *root = iso + ISO_ROOT * 2048u;
@@ -376,9 +382,7 @@ void cf_bm_sh2_write(const char *out_path, const uint8_t *code, uint32_t code_le
                      uint32_t entry_off, uint32_t init_off, bool has_init,
                      const uint8_t *str_pool, uint32_t str_len, uint32_t data_used) {
     if (g_cf.sh2_target == 3u || g_cf.sh2_target == 4u) {
-        uint32_t avail = (g_cf.sh2_target == 3u)
-            ? SATURN_IP_SIZE - 0x1000u
-            : 0x100000u;   /* the disc program is not limited by the IP size */
+        uint32_t avail = SATURN_IP_SIZE - 0x1000u;
         uint32_t need = CF_SH2_SATURN_STUB_LEN + code_len + str_len;
         if (need > avail)
             cf_die(0, "Saturn image (%u bytes) exceeds the %u bytes available", need, avail);

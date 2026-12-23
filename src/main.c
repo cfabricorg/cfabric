@@ -4071,9 +4071,9 @@ int main(int argc, char **argv) {
              * 0x06011000 is the program. */
             g_cf.sh2_code_base = 0x06011000u + CF_SH2_SATURN_STUB_LEN;
         } else if (g_cf.sh2_target == 4u) {
-            /* Disc: the program is the first file of the ISO9660 root and is
-             * loaded to 0x06010000 by the Saturn boot ROM. */
-            g_cf.sh2_code_base = 0x06010000u + CF_SH2_SATURN_STUB_LEN;
+            /* Disc: the program runs from the AIP at 0x06003000; the first
+             * ISO file is a stub that jumps back to it. */
+            g_cf.sh2_code_base = 0x06003000u + CF_SH2_SATURN_STUB_LEN;
         } else {
             g_cf.sh2_code_base = 0x00010000u + CF_SH2_ELF_STUB_LEN;  /* QEMU sh4 */
         }
