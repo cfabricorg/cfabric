@@ -1,28 +1,31 @@
 # Sega Saturn target (`--arch=saturn`)
 
 `--arch=saturn` compiles C to **big-endian Hitachi SuperH SH-2** machine code
-for the Saturn and writes a **boot ROM cartridge image** (`.ss`):
+for the Saturn and writes a **CD image** (`.iso`, MODE1/2048) or, with a `.ss`
+extension, a **boot ROM cartridge**:
 
 ```sh
-make saturn-mandelbrot   # build build/saturn/mandel.ss
+make saturn-mandelbrot   # build build/saturn/mandel.iso and mandel.ss
 ```
 
 or directly:
 
 ```sh
-./cfabric --arch=saturn -o build/saturn/mandel.ss examples/mandelbrot_saturn.c
+./cfabric --arch=saturn -o build/saturn/mandel.iso examples/mandelbrot_saturn.c
+./cfabric --arch=saturn -o build/saturn/mandel.ss  examples/mandelbrot_saturn.c
 ```
 
-Load the image as a bootable ROM cart in a Saturn emulator that supports one
-(Mednafen, RetroArch's beetle-saturn, Yaba Sanshiro with a ROM cart option,
-Kronos) or on hardware through a cartridge such as the wasca.  A Saturn BIOS
-image is required by every Saturn emulator; it is not part of this project.
+Load the `.iso` in a Saturn emulator such as Ymir (which also accepts
+CHD/CCD/CUE/MDS images - convert the ISO with its tools if you prefer one of
+those), or the `.ss` as a bootable ROM cart in Mednafen / RetroArch's
+beetle-saturn / Yaba Sanshiro.  A Saturn BIOS image is required by every
+Saturn emulator; it is not part of this project.
 
 `--arch=saturn` implies bare metal: there is no hosted C runtime, no
 in-process JIT and no linker target.  `--target=saturn` and
-`--target=sh2-saturn` are aliases, and `-o name.ss` also selects the Saturn
-writer.  `--arch=sh2` (alias `--arch=sh`) emits a plain SH ELF instead, which
-is what the test suite runs under QEMU.
+`--target=sh2-saturn` are aliases; `-o name.iso` selects the disc image and
+`-o name.ss` the ROM cartridge.  `--arch=sh2` (alias `--arch=sh`) emits a
+plain SH ELF instead, which is what the test suite runs under QEMU.
 
 ## Model
 
@@ -57,11 +60,12 @@ runtime):
 Every function saves `R14` and `PR` and allocates a frame; frame slots are
 addressed from `R14`, so `__builtin_alloca` can move `R15` freely.
 
-## Boot ROM layout
+## Boot layout
 
-`src/arch/bm_sh2.c` writes the cartridge:
+`src/arch/bm_sh2.c` builds a 32 KiB **initial program** (IP) shared by both
+output formats:
 
-| Image offset | Contents |
+| IP offset | Contents |
 | :--- | :--- |
 | `0x0000` | System ID (`SEGA SEGASATURN`, maker, product, area codes, title) |
 | `0x00E0` | IP size (`0x8000`), start address (`0x06011000`), stack addresses |
@@ -69,12 +73,17 @@ addressed from `R14`, so `__builtin_alloca` can move `R15` freely.
 | `0x0E00` | Area code group |
 | `0x1000` | AIP: startup stub |
 | `0x1000 + stub` | compiled code + string pool |
-| ... | padded to a power-of-two ROM, at least 128 KiB |
 
 The Saturn boot ROM checks for `SEGA` at offset 0, copies the IP to work RAM
 at `0x06010000`, checks the IP size (`0x1000..0x8000`) and the start address,
 and runs it.  Our AIP starts at `0x06011000`; the stub sets the stack to
 `0x060F0000`, calls the compiled entry point and spins.
+
+- **Disc image (`.iso`)**: the IP occupies sectors 0-15, a minimal ISO9660
+  primary volume descriptor follows at sector 16 (with its terminator and a
+  root directory), and the image is padded to 128 KiB.
+- **ROM cartridge (`.ss`)**: the IP followed by zero padding, at least
+  128 KiB and a power of two.
 
 ### Security code
 
@@ -119,9 +128,10 @@ progressively.
   the host compiler.  This covers the instruction selection, arithmetic,
   shifts, division helpers, calls, 64-bit integers and `alloca` on real SH
   semantics.
-- `tests/test_saturn.py` (`make test-saturn`) builds the Mandelbrot image and
-  checks the boot structure: system ID, IP size and start address, the
-  startup stub, the SH-2 prologue at the AIP entry and the ROM size.
+- `tests/test_saturn.py` (`make test-saturn`) builds the Mandelbrot disc image
+  and ROM cartridge and checks the boot structure: system ID, IP size and
+  start address, the startup stub, the SH-2 prologue at the AIP entry, the
+  ISO9660 volume descriptors and the image sizes.
 
 Pixel output needs a Saturn emulator and is not checked automatically.
 

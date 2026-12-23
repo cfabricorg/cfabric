@@ -561,12 +561,13 @@ test-saturn: $(TARGET) test-sh2-qemu
 
 saturn-mandelbrot: $(TARGET)
 	@mkdir -p build/saturn
+	./$(TARGET) --arch=saturn -o build/saturn/mandel.iso examples/mandelbrot_saturn.c
 	./$(TARGET) --arch=saturn -o build/saturn/mandel.ss examples/mandelbrot_saturn.c
 
-# Load the ROM cart in a Saturn emulator (override SATURN_EMU for your emulator).
-SATURN_EMU ?= mednafen
+# Load the disc image in a Saturn emulator (override SATURN_EMU for your emulator).
+SATURN_EMU ?= ymir
 saturn-mandelbrot-run: saturn-mandelbrot
-	$(SATURN_EMU) build/saturn/mandel.ss
+	$(SATURN_EMU) build/saturn/mandel.iso
 
 genesis-mandelbrot: $(TARGET)
 	@mkdir -p build/genesis

@@ -1111,7 +1111,7 @@ typedef struct {
     uint8_t   m68k_target;     /* 0=raw(.bin), 1=atari_st(.prg/.tos), 2=amiga(.adf), 3=genesis(.md/.gen) */
     uint8_t   m68k_genesis;    /* 1 = Sega Genesis / Mega Drive cartridge ROM */
     uint32_t  sh2_code_base;  /* runtime address of the first emitted SH-2 instruction */
-    uint8_t   sh2_target;     /* 0=ELF (QEMU), 3=Saturn boot ROM (.ss) */
+    uint8_t   sh2_target;     /* 0=ELF (QEMU), 3=Saturn ROM cart (.ss), 4=Saturn CD (.iso) */
     const char *saturn_ipbin; /* optional IP.BIN supplying security/area code */
     bool      i8086_exe;
     uint8_t   console_code_len; /* nonzero for direct DOS or CP/M console code */
@@ -1332,9 +1332,11 @@ static inline bool cf_target_n64(void) {
 static inline bool cf_target_genesis(void) {
     return g_cf.target_arch == ARCH_M68K && g_cf.m68k_genesis;
 }
-/* Sega Saturn: SH-2 boot ROM cartridge (or a plain SH-2 ELF for testing). */
+/* Sega Saturn: SH-2 boot ROM cartridge or CD image (or a plain SH-2 ELF
+ * for testing). */
 static inline bool cf_target_saturn(void) {
-    return g_cf.target_arch == ARCH_SH2 && g_cf.sh2_target == 3u;
+    return g_cf.target_arch == ARCH_SH2 &&
+           (g_cf.sh2_target == 3u || g_cf.sh2_target == 4u);
 }
 
 /* Integers wider than the target's native word are lowered to a small

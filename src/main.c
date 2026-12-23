@@ -303,7 +303,7 @@ static void print_usage(void) {
         "  --arch=n64              Nintendo 64 (MIPS R4300i, cartridge ROM); implies --bare-metal\n"
         "  --n64-ipl3=<file>       IPL3 bootcode image embedded in the N64 ROM\n"
         "  --arch=genesis          Sega Genesis / Mega Drive (M68000, cartridge ROM); implies --bare-metal\n"
-        "  --arch=saturn           Sega Saturn (SH-2, boot ROM cartridge .ss); implies --bare-metal\n"
+        "  --arch=saturn           Sega Saturn (SH-2, CD image .iso or ROM cartridge .ss); implies --bare-metal\n"
         "  --saturn-ipbin=<file>   Splice the security and area code blocks from an IP.BIN\n"
         "  --arch=sh2              Hitachi SH-2 ELF (QEMU sh4); implies --bare-metal\n"
         "  --target=mipsel-bare    Little-endian MIPS32 for QEMU malta (PS1 codegen test)\n"
@@ -3611,7 +3611,7 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--arch=saturn") == 0 || strcmp(a, "--target=saturn") == 0 ||
             strcmp(a, "--target=sh2-saturn") == 0) {
             g_cf.target_arch = ARCH_SH2;
-            g_cf.sh2_target = 3;   /* Sega Saturn boot ROM cart */
+            g_cf.sh2_target = 4;   /* Sega Saturn CD image */
             g_cf.cli_flags |= CLI_BARE_METAL;
             continue;
         }
@@ -4064,7 +4064,9 @@ int main(int argc, char **argv) {
     }
     if (g_cf.target_arch == ARCH_SH2) {
         if (out_path && path_ends_with(out_path, ".ss")) g_cf.sh2_target = 3u;
-        if (g_cf.sh2_target == 3u) {
+        if (out_path && path_ends_with(out_path, ".iso")) g_cf.sh2_target = 4u;
+        if (out_path && path_ends_with(out_path, ".elf")) g_cf.sh2_target = 0u;
+        if (g_cf.sh2_target == 3u || g_cf.sh2_target == 4u) {
             /* The Saturn boot ROM loads the IP at 0x06010000 and starts the
              * application initial program at 0x06011000; the startup stub
              * occupies its first bytes. */
