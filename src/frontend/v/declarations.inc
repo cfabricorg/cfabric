@@ -349,8 +349,6 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     bool free_function = !function.receiver && !function.owner.len;
     bool is_main = module == 0 && free_function && cf_str_eq(name.text, CF_STR_LIT("main"));
     if (is_main && (count || result != VT_VOID)) cf_die(name.line, "V: main must have no parameters or return type");
-    if (free_function && cf_str_eq(name.text, CF_STR_LIT("init")) && (count || result != VT_VOID))
-        cf_die(name.line, "V: init must have no parameters or return type");
     if (export_name.len) check_export(export_name, name, &function, count, result, replaced);
     uint32_t id = replaced < 0 ? g_cf.core_count++ : (uint32_t)replaced;
     IPCore *core = &g_cf.cores[id];

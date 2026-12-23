@@ -16475,10 +16475,15 @@ static void emit_constant_init(VParser *p, uint32_t core_id, VStartup *startup) 
     if (type) call(p, OP_CORE_CALL, core_id, type, NULL, 0, 0);
 }
 
+static bool module_initializer(const VFunction *function) {
+    return !function->receiver && !function->owner.len && !function->param_count &&
+           function->result == VT_VOID && cf_str_eq(function->name, CF_STR_LIT("init"));
+}
+
 static void prepare_program_init(VParser *p) {
     bool needed = false;
     for (uint32_t i = 0; !needed && i < g_cf.core_count; i++)
-        needed = !functions[i].receiver && !functions[i].owner.len && cf_str_eq(functions[i].name, CF_STR_LIT("init"));
+        needed = module_initializer(&functions[i]);
     for (size_t i = 0; !needed && i < constants.count; i++)
         needed = runtime_constant(&constants.data[i]);
     for (size_t i = 0; !needed && i < globals.count; i++)
@@ -16526,7 +16531,8 @@ static void lower_program_init(VParser *p) {
             }
         }
         int initializer = find_function(p, module, CF_STR_LIT("init"), VT_VOID);
-        if (initializer >= 0) call(p, OP_CORE_CALL, initializer, VT_VOID, NULL, 0, 0);
+        if (initializer >= 0 && module_initializer(&functions[initializer]))
+            call(p, OP_CORE_CALL, initializer, VT_VOID, NULL, 0, 0);
     }
     end_array_scope(p);
     emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);

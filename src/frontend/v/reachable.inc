@@ -24,8 +24,7 @@ static void lower_reachable_bodies(VParser *p, uint32_t definitions) {
     for (uint32_t id = 0; id < definitions; id++) {
         const VFunction *function = &functions[id];
         const IPCore *core = &g_cf.cores[id];
-        bool initializer = !function->receiver && !function->owner.len &&
-                           cf_str_eq(function->name, CF_STR_LIT("init"));
+        bool initializer = module_initializer(function);
         if (p->program->files[function->file].module == 0 || !core->is_static ||
             function->markused || initializer || cf_function_gc_is_explicit_root(core->name))
             queue_body(&queue, id);

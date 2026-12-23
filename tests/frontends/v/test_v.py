@@ -4453,6 +4453,13 @@ fn main() {
 
 
 def test_module_initializers():
+    run(CFABRIC, "--lang=v", "-e", """
+fn init(n int) int {
+    assert n == 41
+    return n + 1
+}
+fn main() { assert init(41) == 42 }
+""")
     source = r"""
 @[has_globals]
 module main
