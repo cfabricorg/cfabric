@@ -108,6 +108,7 @@ typedef struct {
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
+    bool record_reference; /* A mut parameter or reference receiver passed by address. */
     bool failure, numeric_literal, global_record, borrowed_option, reflected_option, reflected_enum, mutable_reference;
     bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
@@ -1399,7 +1400,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         value.type = type;
         return value;
     }
-    if (explicit && (type == VT_I64 || type == VT_USIZE) && c_pointer(value.type)) {
+    if (explicit && (type == VT_I64 || type == VT_USIZE) && (c_pointer(value.type) || value.record_reference)) {
         value.type = type;
         return value;
     }
@@ -2390,6 +2391,7 @@ static VValue local_value(VParser *p, int index) {
     value.failure = local->implicit && cf_str_eq(local->name, CF_STR_LIT("err"));
     value.local_method = local->local_method;
     value.addressable_record = local->addressable_record;
+    value.record_reference = local->borrowed_record;
     value.shared = local->shared;
     if (local->shared) value.shared_address = read_slot(p, VT_POINTER, index).wire + 1;
     value.stable_record = local->stable_record;
@@ -11131,6 +11133,8 @@ static VValue expression(VParser *p, int min_prec) {
         }
         if (equality && rhs.type == VT_NIL && option_type(lhs.type) && c_pointer(record_of(lhs.type)->fields[0].type))
             rhs.type = VT_NONE;
+        if (equality && rhs.type == VT_NIL && lhs.record_reference) lhs.type = VT_POINTER;
+        if (equality && lhs.type == VT_NIL && rhs.record_reference) rhs.type = VT_POINTER;
         if (nil_left && !c_pointer(rhs.type)) cf_die(tok.line, "V: nil comparison requires a pointer");
         nil_left = false;
         uint8_t arithmetic = arith_op(tok.kind);
@@ -11697,7 +11701,7 @@ static bool assignment_start(VParser *p) {
     if (kind(p) == V_MUT || shared_modifier(p) || array_append_start(p)) return true;
     VLexer after = p->lex;
     if (kind(p) == '*') {
-        v_advance(&after);
+        do v_advance(&after); while (after.token.kind == '*');
         if (after.token.kind == V_NAME) v_advance(&after);
         else if (after.token.kind != '(') return false;
         if (after.token.kind == '?') {
@@ -12792,7 +12796,8 @@ static void append_array_statement(VParser *p) {
 static void assign_pointer(VParser *p, int at) {
     if (!p->unsafe) cf_die(at, "V: assignment through a pointer requires unsafe");
     VValue address = prefix(p);
-    VType type = single_pointer_target(address.type);
+    VType type = pointer_type(address.type)
+        ? pointer_types.data[underlying(address.type) - VT_POINTER_BASE].pointee : VT_VOID;
     if (!type) cf_die(at, "V: assignment through a pointer requires a typed reference");
     bool option = option_type(type);
     uint8_t arithmetic = 0;

@@ -412,3 +412,23 @@ fn test_mutable_receiver_as_voidptr() {
 	count.click()
 	assert count.hits == 1
 }
+
+struct LinkSlot {
+mut:
+	next &LinkSlot = unsafe { nil }
+}
+
+fn save_link(mut item LinkSlot, slot &&LinkSlot) u64 {
+	assert item != unsafe { nil }
+	unsafe {
+		*slot = (item)
+	}
+	return u64((item))
+}
+
+fn test_mutable_parameter_reference() {
+	mut head := &LinkSlot{}
+	mut tail := &LinkSlot{}
+	assert save_link(mut tail, &head.next) == u64(tail)
+	assert head.next == tail
+}
