@@ -432,3 +432,18 @@ fn test_interface_array_spread() {
 	assert values[2] == items
 	assert values[4] == 'two'
 }
+
+interface ArrayInfo {
+	data voidptr
+	len  int
+}
+
+fn test_array_interface_shares_data_with_a_separate_header() {
+	mut numbers := []int{len: 1, cap: 3}
+	info := ArrayInfo(numbers)
+	assert info.data == numbers.data
+	numbers[0] = 42
+	numbers << 7
+	assert info.len == 1
+	assert unsafe { *(&int(info.data)) } == 42
+}

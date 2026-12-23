@@ -1840,6 +1840,13 @@ static VValue project_interface(VParser *p, VType type, VValue source, int at) {
 }
 
 static void guard_or_panic(VParser *p, uint16_t valid, const char *message);
+
+typedef enum {
+    V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_SHARE, V_RECORD_EQUAL,
+    V_RECORD_DISPLAY, V_RECORD_TYPE_NAME, V_MAP_SET, V_MAP_INDEX,
+} VRecordOperation;
+
+static VValue copy_array_value(VParser *p, VValue value, VValue owner, VRecordOperation operation);
 static VValue transfer_array_value(VParser *p, VValue value, VValue owner);
 static VValue application_allocations(VParser *p, int at);
 
@@ -1866,7 +1873,7 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
         payload.type = single_pointer_target(payload.type);
     }
     if (array_type(payload.type))
-        payload = transfer_array_value(p, payload, application_allocations(p, at));
+        payload = copy_array_value(p, payload, application_allocations(p, at), V_RECORD_SHARE);
     if (record_type(payload.type) || result_type(payload.type) ||
         payload.type == VT_VOID || payload.type == VT_NIL || payload.type == VT_NONE)
         cf_die(at, "V: interface '%s' requires a scalar or an existing pointer", type_name(type));
@@ -3901,10 +3908,6 @@ static VValue load_element(VParser *p, VValue list, VValue index) {
     }
     return value;
 }
-
-typedef enum { V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_SHARE, V_RECORD_EQUAL, V_RECORD_DISPLAY, V_RECORD_TYPE_NAME, V_MAP_SET, V_MAP_INDEX } VRecordOperation;
-
-static VValue copy_array_value(VParser *p, VValue value, VValue owner, VRecordOperation operation);
 
 static VValue transfer_array(VParser *p, VValue source, VValue owner, VRecordOperation operation, bool binding) {
     VType element = array_of(source.type).element;
@@ -15852,7 +15855,7 @@ static bool borrows_method_receiver(VLexer path, bool *escapes_array) {
 }
 
 /* The sender can keep writing through a local array after handing its
- * header to a channel or closure. Retain the backing before its first use,
+ * header to a channel, closure or interface. Retain the backing before its first use,
  * including locals inside composite literals such as [Batch{items: rows}]. */
 static const char *send_operand_end(VLexer end) {
     if (end.token.kind == V_NAME) {
@@ -15864,7 +15867,7 @@ static const char *send_operand_end(VLexer end) {
     return NULL;
 }
 
-static unsigned inspect_body_tokens(VLexer lex, const char *expression_end, const char **closing) {
+static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *expression_end, const char **closing) {
     unsigned depth = 0, count = 0;
     const char *captures_end = NULL, *spawn_end = NULL, *send_end = NULL;
     do {
@@ -15882,7 +15885,7 @@ static unsigned inspect_body_tokens(VLexer lex, const char *expression_end, cons
                 if (*s == '$' && s[1] == '{') {
                     VLexer inner = {.next = s + 1, .token.line = lex.token.line};
                     v_advance(&inner);
-                    count += inspect_body_tokens(inner, NULL, &s);
+                    count += inspect_body_tokens(module, inner, NULL, &s);
                 } else s += *s == '\\' ? 2 : 1;
             }
         }
@@ -15905,8 +15908,10 @@ static unsigned inspect_body_tokens(VLexer lex, const char *expression_end, cons
             VLexer rhs = lex;
             v_advance(&rhs);
             send_end = send_operand_end(rhs);
-        } else if (previous.kind == V_NAME && cf_str_eq(previous.text, CF_STR_LIT("try_push")) && lex.token.kind == '(') {
-            send_end = send_operand_end(lex);
+        } else if (previous.kind == V_NAME && lex.token.kind == '(') {
+            VRecord *cast = isupper((unsigned char)previous.text.ptr[0]) ? find_record(module, previous.text) : NULL;
+            if ((cast && cast->is_interface) || cf_str_eq(previous.text, CF_STR_LIT("try_push")))
+                send_end = send_operand_end(lex);
         }
         if (previous.kind == V_NAME && lex.token.kind != ':' &&
             ((send_end && previous.text.ptr < send_end) || (captures_end && previous.text.ptr < captures_end)) &&
@@ -15958,10 +15963,10 @@ static unsigned inspect_body_tokens(VLexer lex, const char *expression_end, cons
     return count;
 }
 
-static unsigned inspect_function_body(VLexer lex, const char *expression_end) {
+static unsigned inspect_function_body(uint16_t module, VLexer lex, const char *expression_end) {
     addressed_names.count = 0;
     escaping_arrays.count = 0;
-    return inspect_body_tokens(lex, expression_end, NULL);
+    return inspect_body_tokens(module, lex, expression_end, NULL);
 }
 
 static void lower_function_defer_exit(VParser *p) {
@@ -16535,7 +16540,7 @@ static void lower_function(VParser *p, uint32_t id) {
     p->function_defer_base = p->return_slot = WIRE_NONE;
     p->exit_label = UINT32_MAX;
     p->exit_slot = p->array_owner_slot = WIRE_NONE;
-    unsigned function_defers = function.inactive ? 0 : inspect_function_body(p->lex, function.expression_end);
+    unsigned function_defers = function.inactive ? 0 : inspect_function_body(current_module(p), p->lex, function.expression_end);
     uint8_t hidden = indirect_result(function.result);
     if (hidden) slot(p);
     for (uint8_t i = 0; i < function.param_count; i++) {
