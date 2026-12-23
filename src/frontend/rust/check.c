@@ -1697,6 +1697,23 @@ static void push_pattern_binding(RsCheckCtx *ctx, const char *name, size_t len,
     }
 }
 
+/* Bind a struct/variant field pattern, keeping the field's element type and
+ * array length (a bare (type, sid) loses them). */
+static void check_field_pattern(RsCheckCtx *ctx, const RsStructField *sf,
+                                RsExpr *pv, bool bind_mut) {
+    if (pv && pv->kind == RS_EXPR_VAR) {
+        if (!(pv->u.var.len == 1 && pv->u.var.name[0] == '_'))
+            push_sym_full(ctx, pv->u.var.name, pv->u.var.len,
+                          bind_mut || pv->binding_mut, sf->type, sf->struct_id,
+                          sf->elem_type, sf->elem_struct_id, sf->array_len,
+                          pv->span);
+        if (ctx->sym_count > 0)
+            ctx->syms[ctx->sym_count - 1].array_inner_len = sf->array_inner_len;
+        return;
+    }
+    check_pattern_value_mut(ctx, sf->type, sf->struct_id, pv, bind_mut);
+}
+
 static void check_struct_pattern_fields(RsCheckCtx *ctx, int sid,
                                         RsFieldInit *fields, size_t count,
                                         RsSpan span, bool bind_mut) {
@@ -1715,20 +1732,7 @@ static void check_struct_pattern_fields(RsCheckCtx *ctx, int sid,
                                    (int)pf->name_len, pf->name);
         pf->index = (unsigned)fid;
         const RsStructField *sf = &psd->fields[fid];
-        RsExpr *pv = pf->value;
-        if (pv && pv->kind == RS_EXPR_VAR && sf->type == RS_TY_ARRAY) {
-            if (!(pv->u.var.len == 1 && pv->u.var.name[0] == '_')) {
-                push_sym_full(ctx, pv->u.var.name, pv->u.var.len,
-                              bind_mut || pv->binding_mut,
-                              sf->type, sf->struct_id,
-                              sf->elem_type, sf->elem_struct_id,
-                              sf->array_len, pv->span);
-                ctx->syms[ctx->sym_count - 1].array_inner_len =
-                    sf->array_inner_len;
-            }
-            continue;
-        }
-        check_pattern_value_mut(ctx, sf->type, sf->struct_id, pv, bind_mut);
+        check_field_pattern(ctx, sf, pf->value, bind_mut);
     }
 }
 
@@ -4980,7 +4984,12 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                    tpl->params[i].type_param,
                                    tpl->params[i].type_param_len) != 0)
                             continue;
-                        if (rs_type_is_unresolved(nargs[k])) {
+                        bool placeholder = rs_type_is_unresolved(nargs[k]) ||
+                            ((nargs[k] == RS_TY_PTR || nargs[k] == RS_TY_SLICE ||
+                              nargs[k] == RS_TY_STRUCT || nargs[k] == RS_TY_ENUM ||
+                              nargs[k] == RS_TY_TUPLE || nargs[k] == RS_TY_DYN) &&
+                             nsids[k] < 0);
+                        if (placeholder) {
                             RsTypeKind aty = arg->type;
                             int asid = arg->struct_id;
                             RsTypeKind aety = arg->elem_type;
@@ -8328,14 +8337,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                                                    (int)pf->name_len, pf->name);
                                         pf->index = (unsigned)fid;
                                         const RsStructField *sf = &psd->fields[fid];
-                                        check_pattern_value_mut(ctx, sf->type, sf->struct_id, pf->value, subject_mut);
+                                        check_field_pattern(ctx, sf, pf->value, subject_mut);
                                     }
                                 } else if (pat->lo->u.path.is_call) {
                                     for (size_t ai = 0; ai < pat->lo->u.path.args.count &&
                                                          ai < psd->field_count; ai++) {
                                         RsExpr *el = pat->lo->u.path.args.items[ai];
                                         const RsStructField *sf = &psd->fields[ai];
-                                        check_pattern_value_mut(ctx, sf->type, sf->struct_id, el, subject_mut);
+                                        check_field_pattern(ctx, sf, el, subject_mut);
                                     }
                                 }
                             } else if (ev->has_payload && pat->lo->u.path.is_call &&
@@ -8461,7 +8470,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                                        (int)pf->name_len, pf->name);
                             pf->index = (unsigned)fid;
                             const RsStructField *sf = &psd->fields[fid];
-                            check_pattern_value_mut(ctx, sf->type, sf->struct_id, pf->value, subject_mut);
+                            check_field_pattern(ctx, sf, pf->value, subject_mut);
                         }
                     } else if (pat->lo && pat->lo->kind == RS_EXPR_VAR) {
                         if (!(pat->lo->u.var.len == 1 &&
