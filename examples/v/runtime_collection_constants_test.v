@@ -66,3 +66,18 @@ fn test_borrow_runtime_collection_constant() {
 	assert first.dependencies[0] == 'toolkit' && second.unknown['tag'][0] == 'desktop'
 	assert loads == 2
 }
+
+const steps = [
+	fn (x int) int { return x + 1 },
+	fn (x int) int { return x * 2 },
+]
+
+const operations = {
+	'answer': fn () int { return 42 }
+}
+
+fn test_constant_callbacks() {
+	assert steps[1](steps[0](20)) == 42
+	answer := operations['answer'] or { panic('missing callback') }
+	assert answer() == 42
+}

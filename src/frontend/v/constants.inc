@@ -1306,6 +1306,27 @@ static bool dotted_call(VLexer lex) {
     return lex.token.kind == '(';
 }
 
+/* Function literals require code generation and may appear in nested
+ * collections. Leave their construction to the constant getter. */
+static bool take_callback_collection(VParser *p) {
+    int open = kind(p), close = open == '[' ? ']' : '}';
+    unsigned depth = 1;
+    bool callback = false;
+    VLexer item = p->lex;
+    while (depth) {
+        v_advance(&item);
+        if (!item.token.kind) return false;
+        if (item.token.kind == open) depth++;
+        if (item.token.kind == close) depth--;
+        if (item.token.kind == V_FN) callback = true;
+    }
+    if (!callback) return false;
+    p->lex = item;
+    v_advance(&p->lex);
+    if (open == '[') take(p, '!');
+    return true;
+}
+
 static void register_constant(VParser *p, bool public, bool markused) {
     VToken name = expect(p, V_NAME, "a constant name");
     if (cf_str_eq(name.text, CF_STR_LIT("C")) && take(p, '.')) {
@@ -1316,7 +1337,9 @@ static void register_constant(VParser *p, bool public, bool markused) {
     uint16_t module = current_module(p);
     VConstant entry = {.name = name.text, .module = module, .file = p->file, .public = public, .markused = markused};
     VLexer expression = p->lex;
-    if (kind(p) == '&' && peek(p) == V_NAME) {
+    if ((kind(p) == '[' || kind(p) == '{') && take_callback_collection(p)) {
+        entry.expression = expression;
+    } else if (kind(p) == '&' && peek(p) == V_NAME) {
         VLexer target = p->lex;
         v_advance(&target);
         v_advance(&target);

@@ -16558,7 +16558,7 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
     const VFile *scope = &p->program->files[p->file];
     g_cf.diagnostic_file = scope->path;
     VType type;
-    if (kind(p) == '&' || kind(p) == V_UNSAFE) {
+    if (kind(p) == '&' || kind(p) == V_UNSAFE || kind(p) == '[' || kind(p) == '{') {
         VLexer operand = p->lex;
         type = inference_expression(p, &operand, 1, 0).type;
         if (!type) cf_die(line(p), "V: cannot infer constant initializer type");
