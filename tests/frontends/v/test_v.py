@@ -252,6 +252,7 @@ UPSTREAM = {
     "sumtype_common_fields_duplicate_embed_test.v": "",
     "sumtype_default_common_field_test.v": "",
     "sumtypes/aggregate_with_struct_embed_test.v": "hello\n",
+    "sumtypes/if_value_smartcast_clone_type_test.v": "",
     "sumtypes/match_selector_subject_branch_value_test.v": "",
     "sumtypes/sumtype_common_fields_test.v": "",
     "sumtypes/sumtype_equality_test.v": "",

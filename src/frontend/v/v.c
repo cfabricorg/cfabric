@@ -14047,6 +14047,34 @@ static bool runtime_if_arm(VParser *p, VJoin *join, bool unreachable) {
     return block(p, join);
 }
 
+static bool inference_find_block(VLexer *lex);
+
+/* When the final else returns the original guarded value, earlier arms
+ * must store their narrower results in the same sum or interface. */
+static VType guarded_else_type(const VParser *p, VValue test) {
+    if (!test.narrow_if_true || test.narrow_if_false) return VT_VOID;
+    VLexer arm = p->lex;
+    while (v_skip_group(&arm, '{') && arm.token.kind == V_ELSE) {
+        v_advance(&arm);
+        if (arm.token.kind == V_IF) {
+            if (!inference_find_block(&arm)) break;
+            continue;
+        }
+        if (arm.token.kind != '{') break;
+        v_advance(&arm);
+        if (arm.token.kind != V_NAME) break;
+        int local = find_local(p, arm.token.text);
+        if (local < 0 || !narrowed_local_type(test.narrow_if_true, local) ||
+            narrowed_local_type(p->narrowing, local)) break;
+        v_advance(&arm);
+        if (arm.token.kind == ';') v_advance(&arm);
+        VType type = p->locals[local].type;
+        if (arm.token.kind == '}' && (sum_type(type) || interface_type(type))) return type;
+        break;
+    }
+    return VT_VOID;
+}
+
 static bool if_control(VParser *p, VJoin *join) {
     uint32_t end = label(p);
     bool terminates = true;
@@ -14060,6 +14088,7 @@ static bool if_control(VParser *p, VJoin *join) {
         uint32_t previous = p->narrowing;
         int guard = !join && p->comptime_field ? reflected_name_guard(p) : -1;
         error = branch_if_false(p, otherwise, &test);
+        if (join && !join->type && !join->expected) join->expected = guarded_else_type(p, test);
         bind_guarded_variants(p, test.narrow_if_true, line(p));
         p->narrowing = join_narrowing(previous, test.narrow_if_true, line(p));
         bool arm_terminates = runtime_if_arm(p, join, selected || guard == 0);
