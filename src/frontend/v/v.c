@@ -1744,6 +1744,7 @@ static void copy_record(VParser *p, VValue to, VValue from) {
 }
 
 static const VField sum_tag_field = {.type = VT_INT, .packed_int = true};
+static const VField interface_identity_field = {.type = VT_INT, .packed_int = true, .offset = 4};
 static const VField interface_data_field = {.type = VT_POINTER, .offset = 8};
 
 static VType interface_tag(VType type) {
@@ -1752,6 +1753,16 @@ static VType interface_tag(VType type) {
         if (pointer->depth == 1 && (record_type(pointer->target) || array_type(pointer->target))) return pointer->target;
     }
     return type;
+}
+
+/* Keep the declared tag for dispatch and type_name(). The second half of
+ * the tag word holds the identity used by is, as and match. */
+static VType interface_identity(VType type, int at) {
+    if (enum_type(type)) return enum_identity(type);
+    if (!array_type(type)) return underlying(type);
+    VArrayType array = array_of(type);
+    VType element = interface_identity(array.element, at);
+    return element == array.element ? underlying(type) : array_tag(element, array.length, at);
 }
 
 static VValue interface_value(VParser *p, VType type, VType tag, VValue payload) {
@@ -1763,6 +1774,7 @@ static VValue interface_value(VParser *p, VType type, VType tag, VValue payload)
     }
     VValue value = new_record(p, type);
     store_field(p, value, &sum_tag_field, constant(p, VT_INT, tag));
+    store_field(p, value, &interface_identity_field, constant(p, VT_INT, interface_identity(tag, line(p))));
     VField field = {.type = payload.type, .offset = 8};
     if (cf_type_size(abi_type(payload.type)) < 8)
         store_field(p, value, &interface_data_field, constant(p, VT_POINTER, 0));
@@ -1885,6 +1897,7 @@ static VValue project_interface(VParser *p, VType type, VValue source, int at) {
     const VRecord *target = record_of(type), *original = record_of(source.type);
     VValue value = new_record(p, type);
     store_field(p, value, &sum_tag_field, load_field(p, source, &sum_tag_field));
+    store_field(p, value, &interface_identity_field, load_field(p, source, &interface_identity_field));
     store_field(p, value, &interface_data_field, load_field(p, source, &interface_data_field));
     for (uint32_t i = 0; i < target->field_count; i++) {
         const VField *method = &target->fields[i];
@@ -8114,7 +8127,8 @@ static VValue variant_test(VParser *p, VValue value, VType target, CfStr spellin
         if (sum_type(value.type)) expected = sum_type_index(value.type, target, spelling, op.line);
         else if (!interface_type(value.type))
             cf_die(op.line, "V: '%.*s' requires an interface or sum type", CF_STR_FMT(op.text));
-        tag = load_field(p, value, &sum_tag_field);
+        else expected = interface_identity(expected, op.line);
+        tag = load_field(p, value, interface_type(value.type) ? &interface_identity_field : &sum_tag_field);
     }
     return compare(p, op.kind == V_NOT_IS ? CC_NE : CC_EQ, tag, constant(p, VT_INT, expected));
 }
@@ -13661,7 +13675,8 @@ static bool if_control(VParser *p, VJoin *join) {
 static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local, bool mutable) {
     const VRecord *sum = sum_type(subject.type) ? record_of(subject.type) : NULL;
     bool error = underlying(subject.type) == VT_ERROR;
-    VValue tag = error ? error_tag(p, subject) : load_field(p, subject, &sum_tag_field);
+    VValue tag = error ? error_tag(p, subject)
+                       : load_field(p, subject, sum ? &sum_tag_field : &interface_identity_field);
     uint32_t end = label(p);
     uint64_t covered = 0;
     bool terminates = true;
@@ -13688,7 +13703,8 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
                 if (interface_type(type))
                     cf_die(at, "V: interface match cases require concrete types");
                 variant = interface_tag(type);
-                if (error && variant == VT_MESSAGE_ERROR) variant = VT_ERROR;
+                if (!error) variant = interface_identity(variant, at);
+                else if (variant == VT_MESSAGE_ERROR) variant = VT_ERROR;
             }
             VValue matches = compare(p, CC_EQ, tag, constant(p, VT_INT, variant));
             if (specialize) {

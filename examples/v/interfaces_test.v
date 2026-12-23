@@ -567,3 +567,20 @@ fn test_write_through_smartcast_interface() {
 	}
 	assert series.pair[1] == 9
 }
+
+type Reading = int
+
+fn test_interface_alias_identity() {
+	n := Context(Reading(3))
+	assert n.type_name() == 'Reading'
+	assert (n as int) == 3
+	assert n is Reading && n is int
+	for series in [Context([Reading(5)]), Context([5])] {
+		assert series is []Reading && series is []int
+		assert series !is [1]int
+		match series {
+			[]int { assert series[0] == 5 }
+			else { assert false }
+		}
+	}
+}
