@@ -6553,6 +6553,11 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                     value = load_field(p, value, &field);
             }
         }
+        /* A temporary option must refer to the caller's mutable header.
+         * Appending through the guard updates it even when the data moves. */
+        if (mutable && option_type(type) && array_type(value.type) &&
+            record_of(type)->fields[0].type == value.type)
+            value = mutable_argument(p, value);
         if (mutable && array_type(type) && !array_of(type).length && array_type(value.type) &&
             array_of(value.type).length && underlying(array_of(type).element) == underlying(array_of(value.type).element)) {
             /* The temporary header shares the fixed backing for element writes. */

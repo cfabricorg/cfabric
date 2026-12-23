@@ -1488,6 +1488,10 @@ fn main() {
     assert xs or { []int{} } == [1, 2, 4]
     xs = none
     assert push(mut xs) == -1
+    mut plain := [1]
+    assert push(mut plain) == 2
+    assert push(mut plain) == 3
+    assert plain == [1, 4, 4]
     saved := temporary()
     assert overwrite() == 14
     assert *saved == ['one', 'two']
