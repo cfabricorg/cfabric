@@ -9734,6 +9734,20 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 continue;
             }
             if (cur(p)->kind == RS_TOK_LBRACE) {
+                /* For-loop bindings over a mutable iterator are mutable
+                 * references even without `mut` on the pattern. */
+                bool iter_item_mut = false;
+                if (start_e) {
+                    if (start_e->kind == RS_EXPR_BORROW && start_e->u.borrow.is_mut)
+                        iter_item_mut = true;
+                    else if (start_e->kind == RS_EXPR_METHOD_CALL) {
+                        const char *imn = start_e->u.method_call.name;
+                        size_t iml = start_e->u.method_call.name_len;
+                        if ((iml >= 4 && memcmp(imn + iml - 4, "_mut", 4) == 0) ||
+                            (iml == 5 && memcmp(imn, "drain", 5) == 0))
+                            iter_item_mut = true;
+                    }
+                }
                 char *sbuf = (char *)rs_alloc(&p->mod->arena, 32);
                 int slen = snprintf(sbuf, 32, "_rs_fs_%zu", ++s_closure_seq);
                 RsExpr *src_var = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
@@ -9769,7 +9783,8 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 if (simple_var) {
                     if (s_parse_local_count < 128)
                         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
-                            var.text, var.text_len, RS_TY_INFER, -1, RS_TY_INFER, -1, false
+                            var.text, var.text_len, RS_TY_INFER, -1, RS_TY_INFER, -1,
+                            iter_item_mut
                         };
                 } else if (for_pat) {
                     const char *pb_names[32];
@@ -9810,6 +9825,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 }
                 ls->u.let_s.type = RS_TY_INFER;
                 ls->u.let_s.struct_id = -1;
+                if (simple_var) ls->u.let_s.is_mut = iter_item_mut;
                 ls->u.let_s.init = idx_e;
                 RsBlock nb;
                 memset(&nb, 0, sizeof(nb));
