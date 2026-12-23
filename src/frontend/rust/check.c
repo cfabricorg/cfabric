@@ -13158,7 +13158,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         memcpy(mangled + ctlen + 2, e->u.method_call.name, mlen);
         size_t flen = ctlen + 2 + mlen;
         const RsFn *fn = find_fn(ctx->mod, mangled, flen);
-        if (!fn)
+        if (!fn || fn->param_count != e->u.method_call.args.count + 1)
             fn = find_overloaded_method(ctx->mod, tname, ctlen,
                                         e->u.method_call.name, mlen, recv,
                                         &e->u.method_call.args);
