@@ -473,7 +473,12 @@ static void function_type_text(VSignatureText *text, VType type, unsigned depth,
                 append_signature(text, "...", at);
                 param = array_of(param).element;
             }
-            function_type_text(text, param, depth + 1, at);
+            /* V omits one leading reference marker from parameter types.
+             * The return type and references nested inside containers keep it. */
+            VType target = single_pointer_target(param);
+            if (!alias_type(param) && target) function_type_text(text, target, depth + 1, at);
+            else if (type_name(param)[0] == '&') append_signature(text, type_name(param) + 1, at);
+            else function_type_text(text, param, depth + 1, at);
         }
         append_signature(text, ")", at);
         if (signature->result) {

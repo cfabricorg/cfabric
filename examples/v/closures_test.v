@@ -164,3 +164,13 @@ fn test_unbound_builtin_methods() {
 	assert trim('  hello  ') == 'hello'
 	assert split('one:two', ':') == ['one', 'two']
 }
+
+fn return_reference(value &int, nested &&int, items []&int) &int {
+	return value
+}
+
+fn test_callback_reference_signature() {
+	f := return_reference
+	assert typeof(f).name == 'fn (int, &int, []&int) &int'
+	assert '${f}' == 'fn (int, &int, []&int) &int'
+}
