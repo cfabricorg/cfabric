@@ -36,9 +36,9 @@ def csv_rows(path):
 def test_epidemic():
     """Compare against an independent Euler simulation of the same model."""
     _, rows = csv_rows(os.path.join(EXAMPLES, "epidemic.dyn"))
-    dt, cont, dur, pop = 0.25, 0.0001, 5.0, 1000.0
+    dt, cont, dur, pop = 0.25, 0.0005, 5.0, 1000.0
     ill, t, expect = 1.0, 0.0, {}
-    while t <= 40.0 + 1e-9:
+    while t <= 60.0 + 1e-9:
         susc = pop - ill
         expect[round(t, 9)] = (ill, susc, susc * ill * cont, ill / dur)
         ill += dt * (susc * ill * cont - ill / dur)
