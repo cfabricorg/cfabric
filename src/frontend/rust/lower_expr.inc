@@ -5095,6 +5095,38 @@ static Value method(Lower *l, const RsExpr *e) {
     Value args[8];
     if (list->count > 8) cf_micro_diag_error_at(e->span.line, e->span.col, "invalid builtin method");
     for (size_t i = 0; i < list->count; i++) args[i] = expression(l, list->items[i]);
+    /* The std operator traits (Add, BitAnd, ...) are ordinary methods on
+     * primitives; lower them to the same operations as their operators. */
+    if (a.type.kind >= RS_TY_BOOL && a.type.kind <= RS_TY_F64) {
+        const char *mn = e->u.method_call.name;
+        size_t ml = e->u.method_call.name_len;
+        if (!list->count && (named(mn, ml, "not") || named(mn, ml, "neg"))) {
+            bool neg = named(mn, ml, "neg");
+            if (a.type.kind == RS_TY_BOOL && !neg)
+                return value(a.type, op1(OP_LNOT, a.w));
+            if (fp(a.type) && neg)
+                return value(a.type, node(OP_FNEG, FLAG_PURE | flags(a.type), 0,
+                                           a.w, WIRE_NONE, WIRE_NONE, 0));
+            return value(a.type, narrow(a.type, op1(neg ? OP_NEG : OP_BITNOT, a.w)));
+        }
+        if (list->count == 1) {
+            RsBinaryOp op = RS_BIN_ADD;
+            bool have = true;
+            if (named(mn, ml, "add")) op = RS_BIN_ADD;
+            else if (named(mn, ml, "sub")) op = RS_BIN_SUB;
+            else if (named(mn, ml, "mul")) op = RS_BIN_MUL;
+            else if (named(mn, ml, "div")) op = RS_BIN_DIV;
+            else if (named(mn, ml, "rem")) op = RS_BIN_MOD;
+            else if (named(mn, ml, "bitand")) op = RS_BIN_BITAND;
+            else if (named(mn, ml, "bitor")) op = RS_BIN_BITOR;
+            else if (named(mn, ml, "bitxor")) op = RS_BIN_BITXOR;
+            else if (named(mn, ml, "shl")) op = RS_BIN_SHL;
+            else if (named(mn, ml, "shr")) op = RS_BIN_SHR;
+            else have = false;
+            if (have)
+                return binary(l, op, a, convert(l, a.type, args[0]));
+        }
+    }
     if ((named(e->u.method_call.name, e->u.method_call.name_len, "write_all") ||
          named(e->u.method_call.name, e->u.method_call.name_len, "write_fmt") ||
          named(e->u.method_call.name, e->u.method_call.name_len, "flush") ||

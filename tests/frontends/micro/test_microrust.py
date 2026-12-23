@@ -4372,6 +4372,28 @@ def test_general_to_string_primitives():
     run_rs(src, expect_out="ok")
 
 
+def test_general_operator_trait_methods():
+    # The std operator traits on primitives lower to the same operations as
+    # their operator spellings.
+    src = (
+        "fn main() {\n"
+        "    assert_eq!(5i32.add(3), 8);\n"
+        "    assert_eq!(5i32.sub(3), 2);\n"
+        "    assert_eq!(5i32.mul(3), 15);\n"
+        "    assert_eq!(5i32.bitand(3), 1);\n"
+        "    assert_eq!(5i32.bitor(3), 7);\n"
+        "    assert_eq!(5i32.bitxor(3), 6);\n"
+        "    assert_eq!(5i32.shl(1), 10);\n"
+        "    assert_eq!(true.bitand(true), true);\n"
+        "    assert_eq!(false.bitor(true), true);\n"
+        "    assert_eq!((5i32).not(), -6);\n"
+        "    assert_eq!((5i32).neg(), -5);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_str_slice_view():
     # A &str carrying a length is viewed as a byte slice, so to_string copies
     # its bytes and match on &**string works.
@@ -4582,6 +4604,7 @@ def main():
     test_general_methods_on_vec_reference()
     test_general_to_string_primitives()
     test_general_str_slice_view()
+    test_general_operator_trait_methods()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
     test_primitive_intrinsic_path_and_trait_impl()
