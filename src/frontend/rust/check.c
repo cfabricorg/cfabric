@@ -4951,6 +4951,81 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     arg->struct_id = fn->params[i].struct_id;
                 }
             }
+            /* Late specialization: the instance was created before the
+             * argument types were known. If checking them now determines
+             * template arguments that were unresolved, instantiate a
+             * dedicated copy and redirect this call. */
+            if (fn->template_fidx >= 0 && fn->template_arg_count > 0) {
+                const RsFn *tpl = &ctx->mod->fns[fn->template_fidx];
+                RsTypeKind nargs[8], netys[8];
+                int nsids[8], nesids[8];
+                size_t nalens[8];
+                memcpy(nargs, fn->template_args, sizeof(nargs));
+                memcpy(nsids, fn->template_arg_sids, sizeof(nsids));
+                memcpy(netys, fn->template_arg_elem_types, sizeof(netys));
+                memcpy(nesids, fn->template_arg_elem_sids, sizeof(nesids));
+                memcpy(nalens, fn->template_arg_array_lens, sizeof(nalens));
+                bool improved = false;
+                for (size_t i = 0;
+                     i < e->u.call.args.count && i < tpl->param_count; i++) {
+                    if (!tpl->params[i].type_param) continue;
+                    const RsExpr *arg = e->u.call.args.items[i];
+                    if (!arg) continue;
+                    for (size_t k = 0;
+                         k < fn->template_arg_count && k < 8; k++) {
+                        if (tpl->type_params[k].is_const) continue;
+                        if (tpl->type_params[k].len !=
+                                tpl->params[i].type_param_len ||
+                            memcmp(tpl->type_params[k].name,
+                                   tpl->params[i].type_param,
+                                   tpl->params[i].type_param_len) != 0)
+                            continue;
+                        if (rs_type_is_unresolved(nargs[k])) {
+                            RsTypeKind aty = arg->type;
+                            int asid = arg->struct_id;
+                            RsTypeKind aety = arg->elem_type;
+                            int aesid = arg->elem_struct_id;
+                            size_t alen = arg->array_len;
+                            if (tpl->params[i].is_ref && aty == RS_TY_PTR &&
+                                asid >= 0 &&
+                                (size_t)asid < ctx->mod->ptr_count) {
+                                const RsPtrDef *apd = &ctx->mod->ptrs[asid];
+                                aty = apd->elem_type;
+                                asid = apd->elem_struct_id;
+                            }
+                            if (!rs_type_is_unresolved(aty) &&
+                                aty != RS_TY_UNKNOWN) {
+                                nargs[k] = aty;
+                                nsids[k] = asid;
+                                netys[k] = aety;
+                                nesids[k] = aesid;
+                                nalens[k] = alen;
+                                improved = true;
+                            }
+                        }
+                        break;
+                    }
+                }
+                if (improved) {
+                    int tpl_idx = fn->template_fidx;
+                    int owner = fn->module_id;
+                    size_t mlen = 0;
+                    const char *mname = rs_mono_instantiate_fn(
+                        ctx->mod, owner, tpl_idx, nargs, nsids, netys,
+                        nesids, nalens, &mlen);
+                    if (mname) {
+                        const RsFn *nfn = find_fn(ctx->mod, mname, mlen);
+                        if (nfn) {
+                            e->callee = nfn;
+                            e->u.call.name = mname;
+                            e->u.call.name_len = mlen;
+                            fn = nfn;
+                            if (!nfn->checked)
+                                check_fn_once(ctx->mod, (RsFn *)nfn);
+                        }
+                    }
+                }
+            }
             if (fn->generic_impl_body)
                 fn = specialize_shared_fn(ctx, fn, NULL, &e->u.call.args);
             else

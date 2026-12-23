@@ -41,9 +41,11 @@ Current result: **49/50 active files pass** (5 files are `//@ skip`).
 | `compile-only` | 14/14 |
 | `compile-fail` | 13/13 |
 
-One `run-pass` file remains: `layout/aggregate/enum/variant-fields` uses a
-`const fn` instantiated with an array type argument, which needs array
-lengths to be representable inside generic type arguments.
+One `run-pass` file remains: `layout/aggregate/enum/variant-fields` calls a
+`const fn` whose type argument is a match binding (`__field: &[u8; 32]`).
+Instances now record their template arguments and can be specialized once
+type checking refines them, but pattern bindings currently drop the
+element/array metadata needed to recover `[u8; 32]` at that point.
 
 ## Architecture
 

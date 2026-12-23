@@ -648,6 +648,14 @@ typedef struct RsFn {
     int module_id;
     const char *source_path;
     const char *source;
+    /* Template linkage for monomorphized instances (late specialization). */
+    int template_fidx;
+    size_t template_arg_count;
+    RsTypeKind template_args[8];
+    int template_arg_sids[8];
+    RsTypeKind template_arg_elem_types[8];
+    int template_arg_elem_sids[8];
+    size_t template_arg_array_lens[8];
 } RsFn;
 
 typedef struct {
@@ -1052,6 +1060,15 @@ bool rs_subst_generic_type_ex(RsModule *mod, RsTypeKind *ty, int *sid,
                               RsSpan span, const RsTypeKind *arg_elem_types,
                               const int *arg_elem_sids,
                               const size_t *arg_arr_lens);
+
+/* Instantiate a generic function from outside mono.c (late specialization). */
+const char *rs_mono_instantiate_fn(RsModule *mod, int owner_module_id,
+                                   int tpl_idx, const RsTypeKind *tp_types,
+                                   const int *tp_sids,
+                                   const RsTypeKind *tp_elem_types,
+                                   const int *tp_elem_sids,
+                                   const size_t *tp_arr_lens,
+                                   size_t *out_len);
 int rs_intern_generic_enum_n(RsModule *mod, int tpl_eid,
                              const RsTypeKind *args, const int *arg_sids,
                              size_t arg_count, RsSpan span);

@@ -2452,6 +2452,16 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
     inst.module_id = owner_module_id >= 0 ? owner_module_id : tpl->module_id;
     inst.source_path = tpl->source_path;
     inst.source = tpl->source;
+    inst.template_fidx = tpl_idx;
+    inst.template_arg_count = tpl->type_param_count < 8 ? tpl->type_param_count : 8;
+    for (size_t ai = 0; ai < inst.template_arg_count; ai++) {
+        inst.template_args[ai] = tp_types[ai];
+        inst.template_arg_sids[ai] = tp_sids[ai];
+        inst.template_arg_elem_types[ai] =
+            tp_elem_types ? tp_elem_types[ai] : RS_TY_INFER;
+        inst.template_arg_elem_sids[ai] = tp_elem_sids ? tp_elem_sids[ai] : -1;
+        inst.template_arg_array_lens[ai] = tp_arr_lens ? tp_arr_lens[ai] : 0;
+    }
     inst.inferred_ret = tpl->inferred_ret;
     if (tpl->param_count > 0) {
         inst.params = (RsParam *)rs_alloc(&mod->arena, tpl->param_count * sizeof(RsParam));
@@ -2539,6 +2549,18 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
     }
     mod->fns[mod->fn_count++] = inst;
     return mangled;
+}
+
+const char *rs_mono_instantiate_fn(RsModule *mod, int owner_module_id,
+                                   int tpl_idx, const RsTypeKind *tp_types,
+                                   const int *tp_sids,
+                                   const RsTypeKind *tp_elem_types,
+                                   const int *tp_elem_sids,
+                                   const size_t *tp_arr_lens,
+                                   size_t *out_len) {
+    return mono_instantiate(mod, owner_module_id, tpl_idx, tp_types, tp_sids,
+                            tp_elem_types, tp_elem_sids, tp_arr_lens, NULL,
+                            out_len);
 }
 
 static bool host_arg_type(const RsModule *mod, const RsFn *host,
