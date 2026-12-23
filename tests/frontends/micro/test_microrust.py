@@ -4242,6 +4242,82 @@ def test_leading_core_path_call():
     """, expect_out="17")
 
 
+def test_general_layout_intrinsics():
+    # Unit layout, offset_of!, size_of_val/align_of_val, and const-generic
+    # array lengths all go through the same monomorphized IR.
+    src = (
+        "struct S { x: i32, y: [u32; 4], z: u128 }\n"
+        "fn check<T, const N: usize>(x: &[T; N]) {\n"
+        "    let y = x as &[T];\n"
+        "    assert_eq!(core::mem::size_of::<[T; N]>(), core::mem::size_of_val(y));\n"
+        "    assert_eq!(core::mem::align_of::<[T; N]>(), core::mem::align_of_val(y));\n"
+        "    assert_eq!(core::mem::align_of::<T>(), core::mem::align_of_val(y));\n"
+        "}\n"
+        "fn main() {\n"
+        "    assert_eq!(core::mem::size_of::<()>(), 0);\n"
+        "    assert_eq!(core::mem::align_of::<()>(), 1);\n"
+        "    assert_eq!(core::mem::offset_of!(S, x), 0);\n"
+        "    assert_eq!(core::mem::offset_of!(S, y), core::mem::size_of::<i32>());\n"
+        "    assert!(core::mem::offset_of!(S, z) >=\n"
+        "            core::mem::offset_of!(S, y) + core::mem::size_of::<[u32; 4]>());\n"
+        "    assert_eq!(core::mem::size_of::<S>() % core::mem::align_of::<S>(), 0);\n"
+        "    check(&[0u8; 7]);\n"
+        "    check(&[0u32; 3]);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_fat_pointers():
+    # *const [T] is a two-word value: through a function parameter, a
+    # return value, a struct field, and .cast() to a thin pointer.
+    src = (
+        "fn thin<T>(x: *const [T]) -> *const T { x.cast::<T>() }\n"
+        "struct Holder { s: *const [u8] }\n"
+        "fn make(x: &[u8]) -> *const [u8] { x as *const [u8] }\n"
+        "fn main() {\n"
+        "    let a = [1u8, 2, 3];\n"
+        "    let s: &[u8] = &a;\n"
+        "    let base = s.as_ptr() as usize;\n"
+        "    let fat = make(s);\n"
+        "    assert_eq!(core::mem::size_of::<*const [u8]>(),\n"
+        "               core::mem::size_of::<usize>() * 2);\n"
+        "    assert_eq!((thin(fat) as usize).wrapping_sub(base), 0);\n"
+        "    assert_eq!((Holder { s: fat }.s.cast::<u8>() as usize).wrapping_sub(base), 0);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_repr_layout_and_validation():
+    src = (
+        "#[repr(align(64))]\n"
+        "struct A(u8);\n"
+        "#[repr(transparent)]\n"
+        "struct B<T>(T);\n"
+        "#[repr(transparent)]\n"
+        "enum E<T> { Only(T) }\n"
+        "fn main() {\n"
+        "    assert_eq!(core::mem::align_of::<A>(), 64);\n"
+        "    assert_eq!(core::mem::size_of::<A>() % 64, 0);\n"
+        "    assert_eq!(core::mem::size_of::<B<u32>>(), core::mem::size_of::<u32>());\n"
+        "    assert_eq!(core::mem::size_of::<E<u64>>(), core::mem::size_of::<u64>());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+    # Invalid repr combinations and non-constant static initializers.
+    run_rs("#[repr(transparent)] struct T(u64, u32);", expect_fail=True)
+    run_rs("#[repr(transparent, align(16))] struct T(u64);", expect_fail=True)
+    run_rs("#[repr(transparent, C)] struct T(u64);", expect_fail=True)
+    run_rs("#[repr(transparent)] enum E { A(u8), B(u8) }", expect_fail=True)
+    run_rs("fn f(x: u32) { static FOO: u32 = x; let _ = FOO; }",
+           expect_fail=True)
+    run_rs('extern "C" { static FOO: u32 = 0; }', expect_fail=True)
+
+
 def main():
     test_examples()
     test_core_language()
@@ -4378,6 +4454,9 @@ def main():
     test_closure_capture_tuple_and_nested_block()
     test_rust_shim_registry_inventory()
     test_rust_shim_registry_and_strict_mode()
+    test_general_layout_intrinsics()
+    test_general_fat_pointers()
+    test_general_repr_layout_and_validation()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()
