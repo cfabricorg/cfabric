@@ -1031,7 +1031,12 @@ make test-v-upstream VROOT=/path/to/v
 The runner discovers test files under `vlib/v/tests` and runs each eligible
 file through CFabric using that checkout's vlib. It reports tests for other
 platforms, unsupported suffixes, and unsupported `// vtest` directives as skips.
-Tests marked for retry run once. The target finishes the suite and exits with
+It checks host and tool conditions, translates `-d` defines to `-D`, and
+disables the C object cache for `-nocache`. Tests requesting globals or
+`-gc none` use the native defaults. Tests marked for retry run once.
+Set `V_TEST_JOBS` to run multiple files concurrently. The default is one
+because some upstream tests share temporary paths.
+The target finishes the suite and exits with
 an error if any file fails or times out. Set `V_TEST_TIMEOUT` to change the
 15-second per-file timeout or `V_TEST_REPORT` to change the report path
 (`build/v-upstream.jsonl` by default).

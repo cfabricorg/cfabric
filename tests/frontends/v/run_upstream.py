@@ -3,7 +3,9 @@
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from functools import lru_cache
 import json
 import math
 import os
@@ -48,7 +50,7 @@ def discover(root):
                     yield path, *match.groups()
 
 
-def skip_reason(path, base, qualifier):
+def platform_reason(base, qualifier):
     if qualifier in ARCH_NAMES:
         if ARCH_NAMES[qualifier] != HOST_ARCH:
             return f"requires {qualifier}"
@@ -63,11 +65,72 @@ def skip_reason(path, base, qualifier):
                 return f"requires {suffix}"
             break
 
+    return None
+
+
+def tool_present(*command):
+    try:
+        return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@lru_cache(maxsize=None)
+def build_flag(name):
+    if name in ARCH_NAMES:
+        return ARCH_NAMES[name] == HOST_ARCH
+    if name in OS_SUFFIXES:
+        return HOST_OS in OS_SUFFIXES[name]
+    if name == "present_node?":
+        return tool_present("node", "--version")
+    if name == "present_sqlite3?" and HOST_OS != "windows":
+        return tool_present("sqlite3", "--version") and tool_present("pkg-config", "sqlite3", "--libs")
+    if name in {"gcc", "tinyc", "msvc", "clang"}:
+        return False  # The test is compiled by CFabric's native backend.
+    if name in {"sanitize-address-gcc", "sanitize-address-clang",
+                "sanitize-address-clang-without-gc", "sanitize-memory-clang", "sanitize-memory-gcc"}:
+        return os.environ.get("GITHUB_JOB") == name
+    return None
+
+
+def directives(path, flags, overrides):
+    """Translate only directives with native equivalents, checking every line."""
     with path.open(encoding="utf-8", errors="replace") as source:
         for line in source:
-            comment = line.strip()
-            if comment.startswith("// vtest ") and not comment.startswith("// vtest retry:"):
-                return f"unsupported directive: {comment}"
+            if not line.startswith("// vtest "):
+                continue
+            directive = line[len("// vtest "):].partition("//")[0].strip()
+            if directive.startswith("retry:") or directive in {"hide_retries", "ownership"}:
+                continue
+            if directive.startswith("build:"):
+                condition = directive[len("build:"):].strip()
+                for term in condition.split("&&"):
+                    term = term.strip()
+                    enabled = build_flag(term.removeprefix("!"))
+                    if enabled is None:
+                        return f"unsupported build condition: {condition}"
+                    if enabled == term.startswith("!"):
+                        return f"requires {condition}"
+                continue
+            if not directive.startswith("vflags:"):
+                return f"unsupported directive: {line.strip()}"
+            words = iter(directive[len("vflags:"):].split())
+            for word in words:
+                # CFabric permits globals, has no GC and never retries a failed compile.
+                if word in {"-enable-globals", "-no-retry-compilation", "-w"}:
+                    continue
+                if word == "-gc" and next(words, None) == "none":
+                    continue
+                if word == "-nocache":
+                    overrides["CF_V_CACHE"] = "0"
+                    continue
+                if word == "-d":
+                    define = next(words, "")
+                    if re.fullmatch(r"[a-zA-Z_]\w*(?:=\S+)?", define):
+                        flags.append("-D" + define)
+                        continue
+                return f"unsupported directive: {line.strip()}"
     return None
 
 
@@ -106,6 +169,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", required=True, type=Path)
     parser.add_argument("--vroot", required=True, type=Path)
+    parser.add_argument("--jobs", type=int, default=1, help="maximum number of concurrent test files")
     parser.add_argument("--timeout", type=float, default=15, help="seconds per test file")
     parser.add_argument("--report", required=True, type=Path, help="per-file JSON Lines report")
     parser.add_argument("--report-only", action="store_true",
@@ -118,21 +182,32 @@ def main():
         parser.error(f"CFabric executable not found: {compiler}")
     if not suite.is_dir():
         parser.error(f"upstream test directory not found: {suite}")
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be a positive number")
 
     env = {**os.environ, "VROOT": str(vroot), "VLIBROOT": str(vroot / "vlib")}
     counts = Counter()
     args.report.parent.mkdir(parents=True, exist_ok=True)
-    with args.report.open("w", encoding="utf-8", buffering=1) as report:
-        for path, base, qualifier in discover(suite):
-            reason = skip_reason(path, base, qualifier)
-            if reason:
-                result = {"status": "skip", "reason": reason}
-            else:
-                command = [compiler, "--lang=v", "--grow-buffers", path]
-                result = run_case(command, vroot, env, args.timeout)
-            name = path.relative_to(suite).as_posix()
+
+    def run_file(case):
+        path, base, qualifier = case
+        name = path.relative_to(suite).as_posix()
+        flags, overrides = [], {}
+        reason = platform_reason(base, qualifier) or directives(path, flags, overrides)
+        if reason:
+            return name, {"status": "skip", "reason": reason}
+        command = [compiler, "--lang=v", "--grow-buffers", *flags, path]
+        result = run_case(command, vroot, {**env, **overrides}, args.timeout)
+        if flags or overrides:
+            result.update(flags=flags, env=overrides)
+        return name, result
+
+    with args.report.open("w", encoding="utf-8", buffering=1) as report, \
+            ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        for name, result in pool.map(run_file, discover(suite)):
+            reason = result.get("reason")
             report.write(json.dumps({"path": name, **result}) + "\n")
             status = result["status"]
             counts[status] += 1

@@ -2,6 +2,7 @@
 """Exercise the native V frontend through the CLI and the hosted linker."""
 
 import argparse
+import json
 import os
 import platform
 import shutil
@@ -1804,6 +1805,40 @@ fn main() {
     failed = run(CFABRIC, "--lang=v", "-e",
                  "fn main() { value := 9223372036854775808; println(value) }", check=False)
     assert failed.returncode and "integer literal does not fit int" in failed.stderr, failed
+
+
+def test_upstream_runner():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        suite = root / "vlib/v/tests"
+        suite.mkdir(parents=True)
+        (suite / "a_test.v").write_text("""// vtest build: !tinyc && !msvc // native
+// vtest vflags: -enable-globals -gc none -w -nocache -d first -d second=42
+fn test_defines() {
+    $if first ? {
+        assert $d('second', 0) == 42
+    } $else {
+        assert false
+    }
+}
+""")
+        (suite / "b_test.v").write_text("// vtest vflags: -w\n// vtest vflags: -autofree\n")
+        (suite / "c_test.v").write_text("// vtest build: !unknown_feature?\n")
+        (suite / "d_test.v").write_text("fn test_failure() { assert false }\n")
+        (suite / "e_test.v").write_text("fn test_clean() { $if first ? { assert false } }\n")
+        report = root / "report.jsonl"
+        runner = ROOT / "tests/frontends/v/run_upstream.py"
+        command = [sys.executable, runner, "--compiler", CFABRIC, "--vroot", root,
+                   "--jobs", "2", "--report", report]
+        result = run(*command, check=False)
+        assert result.returncode == 1, result
+        rows = [json.loads(line) for line in report.read_text().splitlines()]
+        assert [row["path"] for row in rows] == [f"{letter}_test.v" for letter in "abcde"]
+        assert [row["status"] for row in rows] == ["pass", "skip", "skip", "fail", "pass"], rows
+        assert rows[0]["flags"] == ["-Dfirst", "-Dsecond=42"]
+        assert rows[0]["env"] == {"CF_V_CACHE": "0"}
+        assert "-autofree" in rows[1]["reason"] and "unknown_feature?" in rows[2]["reason"]
+        assert run(*command, "--jobs", "0", check=False).returncode == 2
 
 
 def test_vroot():
@@ -6942,6 +6977,7 @@ def main():
     test_unevaluated_sizeof()
     test_wide_integer_constants()
     test_vroot()
+    test_upstream_runner()
     test_floats()
     test_records()
     test_wide_integer_fields()
