@@ -32,6 +32,12 @@ typedef struct {
  * being substituted; resolved from RsExpr::array_len_param1. */
 static size_t s_mono_const_args[8];
 
+/* Element type and length of the generic type arguments currently being
+ * substituted (arrays carry these outside (kind, sid)). */
+static const RsTypeKind *s_subst_elem_types;
+static const int *s_subst_elem_sids;
+static const size_t *s_subst_arr_lens;
+
 static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out_sid);
 
 static int mono_fn_ptr_type(RsModule *mod, const RsFn *cf) {
@@ -287,8 +293,9 @@ static void subst_meta(RsModule *mod, RsTypeKind *ty, int *sid,
                        const RsTypeKind *args, const int *sids,
                        size_t argc, RsSpan span) {
     if (!ty || !sid) return;
-    rs_subst_generic_type(mod, ty, sid, ety, esid, len,
-                          args, sids, argc, span);
+    rs_subst_generic_type_ex(mod, ty, sid, ety, esid, len,
+                             args, sids, argc, span, s_subst_elem_types,
+                             s_subst_elem_sids, s_subst_arr_lens);
 }
 
 static void subst_block_types(RsModule *mod, RsBlock *b,
@@ -2345,6 +2352,9 @@ static void rewrite_generic_trait_consts_expr(RsModule *mod, RsExpr *e,
 
 static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_idx,
                                     const RsTypeKind *tp_types, const int *tp_sids,
+                                    const RsTypeKind *tp_elem_types,
+                                    const int *tp_elem_sids,
+                                    const size_t *tp_arr_lens,
                                     const size_t *const_args,
                                     size_t *out_len) {
     const RsFn *tpl = &mod->fns[tpl_idx];
@@ -2413,6 +2423,11 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
         char tbuf[192];
         mono_type_suffix(mod, tp_types[i], tp_sids[i], tbuf, sizeof(tbuf));
         n += snprintf(buf + n, sizeof(buf) - (size_t)n, "__%s", tbuf);
+        /* Arrays carry their element type and length outside the suffix. */
+        if (tp_types[i] == RS_TY_ARRAY)
+            n += snprintf(buf + n, sizeof(buf) - (size_t)n, "_a%d_%zu",
+                          (int)(tp_elem_types ? tp_elem_types[i] : RS_TY_INFER),
+                          tp_arr_lens ? tp_arr_lens[i] : 0);
     }
     size_t mlen = (size_t)n;
     *out_len = mlen;
@@ -2472,10 +2487,11 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
                     }
                 }
             }
-            rs_subst_generic_type(mod, &inst.params[i].type,
-                                  &inst.params[i].struct_id, NULL, NULL, NULL,
-                                  tp_types, tp_sids, tpl->type_param_count,
-                                  tpl->span);
+            rs_subst_generic_type_ex(mod, &inst.params[i].type,
+                                     &inst.params[i].struct_id, NULL, NULL, NULL,
+                                     tp_types, tp_sids, tpl->type_param_count,
+                                     tpl->span, tp_elem_types, tp_elem_sids,
+                                     tp_arr_lens);
         }
     }
     inst.ret_type = tpl->ret_type;
@@ -2499,8 +2515,17 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
     memcpy(saved_const_args, s_mono_const_args, sizeof(saved_const_args));
     for (size_t ci = 0; ci < 8; ci++)
         s_mono_const_args[ci] = const_args ? const_args[ci] : 0;
+    const RsTypeKind *saved_ets = s_subst_elem_types;
+    const int *saved_esids = s_subst_elem_sids;
+    const size_t *saved_alens = s_subst_arr_lens;
+    s_subst_elem_types = tp_elem_types;
+    s_subst_elem_sids = tp_elem_sids;
+    s_subst_arr_lens = tp_arr_lens;
     subst_block_types(mod, &inst.body, tp_types, tp_sids,
                       tpl->type_param_count, tpl->span);
+    s_subst_elem_types = saved_ets;
+    s_subst_elem_sids = saved_esids;
+    s_subst_arr_lens = saved_alens;
     memcpy(s_mono_const_args, saved_const_args, sizeof(saved_const_args));
     rewrite_generic_trait_consts_block(mod, &inst.body, tpl, tp_types, tp_sids,
                                        tpl->type_param_count);
@@ -3128,6 +3153,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 size_t mlen = 0;
                 const char *mname = mono_instantiate(ctx->mod, ctx->owner_module_id,
                                                       fidx, tp_types, tp_sids,
+                                                      NULL, NULL, NULL,
                                                       NULL, &mlen);
                 e->u.var.name = mname;
                 e->u.var.len = mlen;
@@ -3158,6 +3184,14 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
             }
             RsTypeKind tp_types[8];
             int tp_sids[8];
+            RsTypeKind tp_elem_types[8];
+            int tp_elem_sids[8];
+            size_t tp_arr_lens[8];
+            for (size_t k = 0; k < 8; k++) {
+                tp_elem_types[k] = RS_TY_INFER;
+                tp_elem_sids[k] = -1;
+                tp_arr_lens[k] = 0;
+            }
             for (size_t k = 0; k < tpl->type_param_count; k++) {
                 tp_types[k] = rs_type_unknown(ctx->mod, e->span, RS_SHIM_PARSER_GENERIC_UNKNOWN, "generic argument not inferred");
                 tp_sids[k] = -1;
@@ -3224,7 +3258,43 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                         memcmp(tpl->type_params[k].name, tpl->params[i].type_param,
                                tpl->params[i].type_param_len) == 0) {
                         if (rs_type_is_unresolved(tp_types[k])) {
-                            tp_types[k] = infer_arg_type(ctx, e->u.call.args.items[i], &tp_sids[k]);
+                            const RsExpr *arg0 = e->u.call.args.items[i];
+                            const RsExpr *arr0 = arg0 && arg0->kind == RS_EXPR_BORROW
+                                                     ? arg0->u.borrow.expr : arg0;
+                            if (arr0 && (arr0->kind == RS_EXPR_ARRAY_LIT ||
+                                         arr0->kind == RS_EXPR_ARRAY_REPEAT)) {
+                                /* Arrays are not representable in (ty, sid);
+                                 * infer the whole array type here. */
+                                tp_types[k] = RS_TY_ARRAY;
+                                tp_sids[k] = -1;
+                                if (arr0->kind == RS_EXPR_ARRAY_LIT &&
+                                    arr0->u.array_lit.elems.count) {
+                                    tp_elem_types[k] = arr0->u.array_lit.elems.items[0]->type;
+                                    tp_elem_sids[k] = arr0->u.array_lit.elems.items[0]->struct_id;
+                                    tp_arr_lens[k] = arr0->u.array_lit.elems.count;
+                                } else if (arr0->kind == RS_EXPR_ARRAY_REPEAT) {
+                                    tp_elem_types[k] = arr0->u.array_repeat.val->type;
+                                    tp_elem_sids[k] = arr0->u.array_repeat.val->struct_id;
+                                    tp_arr_lens[k] = arr0->u.array_repeat.count;
+                                }
+                            } else {
+                                tp_types[k] = infer_arg_type(ctx, arg0, &tp_sids[k]);
+                            }
+                            if (tp_types[k] == RS_TY_ARRAY) {
+                                const RsExpr *arr = e->u.call.args.items[i];
+                                if (arr && arr->kind == RS_EXPR_BORROW)
+                                    arr = arr->u.borrow.expr;
+                                if (arr && arr->kind == RS_EXPR_ARRAY_LIT &&
+                                    arr->u.array_lit.elems.count) {
+                                    tp_elem_types[k] = arr->u.array_lit.elems.items[0]->type;
+                                    tp_elem_sids[k] = arr->u.array_lit.elems.items[0]->struct_id;
+                                    tp_arr_lens[k] = arr->u.array_lit.elems.count;
+                                } else if (arr && arr->kind == RS_EXPR_ARRAY_REPEAT) {
+                                    tp_elem_types[k] = arr->u.array_repeat.val->type;
+                                    tp_elem_sids[k] = arr->u.array_repeat.val->struct_id;
+                                    tp_arr_lens[k] = arr->u.array_repeat.count;
+                                }
+                            }
                             if (tpl->params[i].is_ref && tp_types[k] == RS_TY_PTR &&
                                 tp_sids[k] >= 0 && (size_t)tp_sids[k] < ctx->mod->ptr_count) {
                                 const RsPtrDef *rpd = &ctx->mod->ptrs[tp_sids[k]];
@@ -3263,7 +3333,9 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 size_t mlen = 0;
                 const char *mname = mono_instantiate(ctx->mod, ctx->owner_module_id,
                                                       fidx, tp_types, tp_sids,
-                                                      const_args, &mlen);
+                                                      tp_elem_types, tp_elem_sids,
+                                                      tp_arr_lens, const_args,
+                                                      &mlen);
                 e->u.call.name = mname;
                 e->u.call.name_len = mlen;
             } else {
@@ -3582,7 +3654,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 mono_infer_enclosing_struct_args(ctx->mod, ptpl, ptp, psid);
                 size_t pmlen = 0;
                 const char *pmname = mono_instantiate(ctx->mod, ctx->owner_module_id,
-                                                      pidx, ptp, psid, NULL, &pmlen);
+                                                      pidx, ptp, psid, NULL, NULL,
+                                                      NULL, NULL, &pmlen);
                 if (pmname && pmlen > ptpl->name_len + 2 &&
                     memcmp(pmname, ptpl->name, ptpl->name_len) == 0) {
                     e->u.path.type_name = ptpl->name;

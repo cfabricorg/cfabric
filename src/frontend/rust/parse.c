@@ -1858,20 +1858,25 @@ int rs_intern_opaque_builtin_struct(RsModule *mod, const char *name,
     return intern_opaque_builtin_struct(mod, name, len, tp_count);
 }
 
+bool rs_subst_generic_type_ex(RsModule *mod, RsTypeKind *ty, int *sid,
+                              RsTypeKind *elem_ty, int *elem_sid,
+                              size_t *arr_len, const RsTypeKind *args,
+                              const int *arg_sids, size_t arg_count,
+                              RsSpan span, const RsTypeKind *arg_elem_types,
+                              const int *arg_elem_sids,
+                              const size_t *arg_arr_lens) {
+    return subst_generic_type(mod, ty, sid, elem_ty, elem_sid, arr_len,
+                              args, arg_sids, arg_elem_types, arg_elem_sids,
+                              arg_arr_lens, arg_count, span, 0);
+}
+
 bool rs_subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
                            RsTypeKind *elem_ty, int *elem_sid,
                            size_t *arr_len, const RsTypeKind *args,
                            const int *arg_sids, size_t arg_count, RsSpan span) {
-    RsTypeKind ae[8];
-    int as[8];
-    size_t al[8];
-    for (size_t i = 0; i < 8; i++) {
-        ae[i] = RS_TY_INFER;
-        as[i] = -1;
-        al[i] = 0;
-    }
-    return subst_generic_type(mod, ty, sid, elem_ty, elem_sid, arr_len,
-                              args, arg_sids, ae, as, al, arg_count, span, 0);
+    return rs_subst_generic_type_ex(mod, ty, sid, elem_ty, elem_sid, arr_len,
+                                    args, arg_sids, arg_count, span,
+                                    NULL, NULL, NULL);
 }
 
 int rs_intern_generic_struct_n(RsModule *mod, int tpl_sid,

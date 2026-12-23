@@ -1043,6 +1043,15 @@ bool rs_subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
                            RsTypeKind *elem_ty, int *elem_sid,
                            size_t *arr_len, const RsTypeKind *args,
                            const int *arg_sids, size_t arg_count, RsSpan span);
+/* As rs_subst_generic_type, but with the element type and array length of
+ * each generic argument (for array type arguments such as [u8; 32]). */
+bool rs_subst_generic_type_ex(RsModule *mod, RsTypeKind *ty, int *sid,
+                              RsTypeKind *elem_ty, int *elem_sid,
+                              size_t *arr_len, const RsTypeKind *args,
+                              const int *arg_sids, size_t arg_count,
+                              RsSpan span, const RsTypeKind *arg_elem_types,
+                              const int *arg_elem_sids,
+                              const size_t *arg_arr_lens);
 int rs_intern_generic_enum_n(RsModule *mod, int tpl_eid,
                              const RsTypeKind *args, const int *arg_sids,
                              size_t arg_count, RsSpan span);
