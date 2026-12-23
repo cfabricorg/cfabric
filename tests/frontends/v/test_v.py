@@ -2388,6 +2388,10 @@ fn main() {
     mut y := high
     swap_wide(&x, &y)
     assert x == high && y == low
+    assert u128(0x1_0000_0000_0000_0000) == high
+    assert u128(340282366920938463463374607431768211455) == ~u128(0)
+    assert i128((-(18446744073709551615))) == -i128(low)
+    assert i128(-170141183460469231731687303715884105728) == i128(1) << 127
     assert low + 1 == high && high - 1 == low
     assert low * low == u128(1) - (high << 1)
     assert low < high && i128(-1) < i128(0) && i128(-1) >> 127 == i128(-1)
@@ -2422,6 +2426,10 @@ fn main() {
     assert keys.len == 2 && keys[u128(1)] == 'low' && keys[high + 1] == 'high'
 }
 """)
+    for kind, literal in (("i128", 1 << 127), ("i128", -(1 << 127) - 1), ("u128", 1 << 128)):
+        failed = run(CFABRIC, "--lang=v", "-e",
+                     f"fn main() {{ println({kind}({literal})) }}", check=False)
+        assert failed.returncode and f"integer literal does not fit {kind}" in failed.stderr, failed
 
 
 def test_explicit_layout():

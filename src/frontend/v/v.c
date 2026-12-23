@@ -6651,11 +6651,14 @@ static VValue cast_operand(VParser *p, VType type) {
     return value;
 }
 
+static bool take_int128_literal(VParser *p, VType type, __uint128_t *bits);
+
 static VValue parse_cast(VParser *p, VToken name, VType type) {
     int64_t literal;
-    if (int128_type(type) && kind(p) == V_INTEGER && take_wide_integer_literal(p, VT_USIZE, &literal)) {
+    __uint128_t bits;
+    if (int128_type(type) && take_int128_literal(p, type, &bits)) {
         expect(p, ')', "')' after cast operand");
-        return widen_integer(p, type, constant(p, VT_USIZE, literal));
+        return int128_literal(p, type, bits);
     }
     if (take_wide_integer_literal(p, underlying(type), &literal)) {
         expect(p, ')', "')' after cast operand");
@@ -7202,7 +7205,7 @@ static VValue foreign_call(VParser *p, VToken symbol) {
     return function->noreturn ? terminating_call(p, value) : value;
 }
 
-static int64_t signed_integer_literal(VToken tok, bool negative, VType type) {
+static __uint128_t integer_magnitude(VToken tok, VType type, __uint128_t limit) {
     const char *s = tok.text.ptr, *end = s + tok.text.len;
     unsigned base = 10;
     if (end - s >= 2 && s[0] == '0') {
@@ -7211,8 +7214,8 @@ static int64_t signed_integer_literal(VToken tok, bool negative, VType type) {
         if (s[1] == 'b' || s[1] == 'B') base = 2;
         if (base != 10) s += 2;
     }
-    uint64_t value = 0, limit = type == VT_USIZE ? UINT64_MAX : unsigned_word(type) ? UINT32_MAX
-        : (uint64_t)(integer_width(type) == 64 ? INT64_MAX : INT32_MAX) + negative;
+    __uint128_t value = 0, cutoff = limit / base;
+    unsigned last = (unsigned)(limit % base);
     bool digit = false;
     for (; s < end; s++) {
         if (*s == '_' && digit && s + 1 < end && s[1] != '_') continue;
@@ -7220,11 +7223,19 @@ static int64_t signed_integer_literal(VToken tok, bool negative, VType type) {
                      *s >= 'a' && *s <= 'f' ? (unsigned)(*s - 'a' + 10) :
                      *s >= 'A' && *s <= 'F' ? (unsigned)(*s - 'A' + 10) : 16;
         if (n >= base) cf_die(tok.line, "V: invalid integer literal");
-        if (value > (limit - n) / base) cf_die(tok.line, "V: integer literal does not fit %s", type_name(type));
+        if (value > cutoff || (value == cutoff && n > last))
+            cf_die(tok.line, "V: integer literal does not fit %s", type_name(type));
         value = value * base + n;
         digit = true;
     }
     if (!digit) cf_die(tok.line, "V: invalid integer literal");
+    return value;
+}
+
+static int64_t signed_integer_literal(VToken tok, bool negative, VType type) {
+    uint64_t limit = type == VT_USIZE ? UINT64_MAX : unsigned_word(type) ? UINT32_MAX
+        : (uint64_t)(integer_width(type) == 64 ? INT64_MAX : INT32_MAX) + negative;
+    uint64_t value = (uint64_t)integer_magnitude(tok, type, limit);
     uint64_t bits = negative ? 0 - value : value;
     if (unsigned_word(type)) return (uint32_t)bits;
     int64_t result;
@@ -7242,6 +7253,37 @@ static VValue runtime_integer_literal(VParser *p, VToken tok, bool negative) {
     result.untyped_integer = type == VT_INT;
     result.numeric_literal = true;
     return result;
+}
+
+/* Scan only a complete cast operand. Widen its magnitude before applying
+ * a unary minus, including when parentheses surround the magnitude. */
+static bool take_int128_literal(VParser *p, VType type, __uint128_t *bits) {
+    VLexer after = p->lex;
+    unsigned groups = 0;
+    bool negative = false, sign = false;
+    while (after.token.kind == '(' || after.token.kind == '-' || after.token.kind == '+') {
+        if (after.token.kind == '(') groups++;
+        else {
+            if (sign) return false;
+            sign = true;
+            negative = after.token.kind == '-';
+        }
+        v_advance(&after);
+    }
+    if (after.token.kind != V_INTEGER) return false;
+    VToken number = after.token;
+    v_advance(&after);
+    for (unsigned i = 0; i < groups; i++) {
+        if (after.token.kind != ')') return false;
+        v_advance(&after);
+    }
+    if (after.token.kind != ')') return false;
+    __uint128_t limit = ~(__uint128_t)0;
+    if (underlying(type) == VT_I128) limit = (limit >> 1) + negative;
+    __uint128_t magnitude = integer_magnitude(number, type, limit);
+    *bits = negative ? 0 - magnitude : magnitude;
+    p->lex = after;
+    return true;
 }
 
 static bool take_wide_integer_literal(VParser *p, VType type, int64_t *value) {

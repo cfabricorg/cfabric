@@ -30,6 +30,10 @@ static VValue int128_value(VParser *p, VType type, VInt128 bits) {
     return result;
 }
 
+static VValue int128_literal(VParser *p, VType type, __uint128_t bits) {
+    return int128_value(p, type, (VInt128){word_constant(p, (int64_t)bits), word_constant(p, (int64_t)(bits >> 64))});
+}
+
 static VValue widen_integer(VParser *p, VType type, VValue value) {
     return int128_value(p, type, int128_parts(p, value));
 }
