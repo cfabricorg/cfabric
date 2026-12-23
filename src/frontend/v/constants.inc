@@ -308,26 +308,32 @@ static VType constant_alias_cast(VParser *p, VLexer *lex) {
 
 static void resolve_constant(VParser *p, VConstant *value);
 
-static VStaticValue parse_static_condition(VParser *p, CfStr name) {
-    VStaticValue value = {0};
-    bool otherwise = false, chosen = false;
-    enter(p);
+static VLexer select_constant_branch(VParser *p, CfStr name) {
+    VLexer selected = {0};
+    bool otherwise = false;
     do {
         bool enabled = otherwise || comptime_condition(p, 1);
         if (kind(p) != '{') cf_die(line(p), "V: expected a compile-time constant branch");
-        if (enabled && !chosen) {
-            chosen = true;
-            v_advance(&p->lex);
-            value = parse_static_value(p, name);
-            expect(p, '}', "'}' after compile-time constant");
-        } else {
-            skip_block(&p->lex);
+        if (enabled && !selected.token.kind) {
+            selected = p->lex;
+            v_advance(&selected);
         }
+        skip_block(&p->lex);
         if (otherwise || !take(p, V_CT_ELSE)) break;
         otherwise = !take(p, V_CT_IF);
     } while (true);
+    if (!selected.token.kind) cf_die(line(p), "V: no selected branch for constant '%.*s'", CF_STR_FMT(name));
+    return selected;
+}
+
+static VStaticValue parse_static_condition(VParser *p, CfStr name) {
+    enter(p);
+    VLexer selected = select_constant_branch(p, name), after = p->lex;
+    p->lex = selected;
+    VStaticValue value = parse_static_value(p, name);
+    expect(p, '}', "'}' after compile-time constant");
+    p->lex = after;
     p->depth--;
-    if (!chosen) cf_die(line(p), "V: no selected branch for constant '%.*s'", CF_STR_FMT(name));
     return value;
 }
 
@@ -1395,6 +1401,18 @@ static void register_constant(VParser *p, bool public, bool markused) {
     expect(p, '=', "'=' in constant declaration");
     uint16_t module = current_module(p);
     VConstant entry = {.name = name.text, .module = module, .file = p->file, .public = public, .markused = markused};
+    /* A compile-time condition selects the initializer, which may itself
+     * need a runtime getter (for example a call into an imported module). */
+    VLexer after_branch = {0};
+    bool selected = false;
+    if (kind(p) == V_CT_IF) {
+        VLexer start = p->lex;
+        v_advance(&p->lex);
+        VLexer arm = select_constant_branch(p, name.text);
+        selected = ends_expression(kind(p));
+        after_branch = p->lex;
+        p->lex = selected ? arm : start;
+    }
     VLexer expression = p->lex;
     if ((kind(p) == '[' || kind(p) == '{') && take_runtime_collection(p)) {
         entry.expression = expression;
@@ -1506,6 +1524,10 @@ static void register_constant(VParser *p, bool public, bool markused) {
     }
     if (precedence(kind(p)) || kind(p) == '.' || kind(p) == '(' || kind(p) == '[')
         cf_die(line(p), "V: unsupported initializer for constant '%.*s'", CF_STR_FMT(name.text));
+    if (selected) {
+        expect(p, '}', "'}' after compile-time constant");
+        p->lex = after_branch;
+    }
     take(p, ';');
     if (!p->declaring_records) return;
     if (find_constant(module, name.text))

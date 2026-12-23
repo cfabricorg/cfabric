@@ -130,3 +130,15 @@ fn test_constant_dependencies() {
 	assert double_seed == 42
 	assert tagged_version == '1.2.3-dev'
 }
+
+const selected = $if false {
+	missing_function()
+} $else $if true {
+	get_seed()
+} $else {
+	0
+}
+
+fn test_selected_runtime_constant() {
+	assert selected == 21
+}
