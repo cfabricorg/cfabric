@@ -28,6 +28,10 @@ typedef struct {
     int owner_module_id; /* crate module that owns instantiated functions */
 } RsMonoCtx;
 
+/* Values of the const generic parameters of the function instance currently
+ * being substituted; resolved from RsExpr::array_len_param1. */
+static size_t s_mono_const_args[8];
+
 static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out_sid);
 
 static int mono_fn_ptr_type(RsModule *mod, const RsFn *cf) {
@@ -473,6 +477,9 @@ static void subst_expr_types(RsModule *mod, RsExpr *e,
     case RS_EXPR_SIZEOF:
     case RS_EXPR_ALIGNOF:
     case RS_EXPR_OFFSETOF:
+        if (e->array_len_param1 > 0 && e->array_len_param1 - 1 < 8) {
+            e->array_len = s_mono_const_args[e->array_len_param1 - 1];
+        }
         subst_meta(mod, &e->elem_type, &e->struct_id, &e->u.sizeof_elem,
                    &e->elem_struct_id, &e->array_len, args, sids, argc, span);
         break;
@@ -1400,6 +1407,22 @@ static void mono_subst_nested_type(RsModule *mod, RsTypeKind *ty, int *sid,
 /* Recursively unify a parameter type with an argument type, assigning any
  * type parameters encountered along the way. This is what makes
  * `fn f<T>(o: Option<&T>)` infer T from `Some(&x)`. */
+/* Find a const/static by its (possibly mangled) name. */
+static const RsConstDef *mono_find_const_value(RsModule *mod, const char *name,
+                                               size_t len) {
+    for (size_t ci = 0; ci < mod->const_count; ci++) {
+        const RsConstDef *cd = &mod->consts[ci];
+        if (cd->name_len == len && memcmp(cd->name, name, len) == 0)
+            return cd;
+        if (cd->name_len > len + 2 &&
+            cd->name[cd->name_len - len - 1] == '_' &&
+            cd->name[cd->name_len - len - 2] == '_' &&
+            memcmp(cd->name + cd->name_len - len, name, len) == 0)
+            return cd;
+    }
+    return NULL;
+}
+
 static bool mono_unify_type_param(RsModule *mod, RsTypeKind pty, int psid,
                                   RsTypeKind aty, int asid,
                                   RsTypeKind *tp_types, int *tp_sids,
@@ -1503,6 +1526,13 @@ static bool mono_infer_nested_param(RsModule *mod, const RsParam *pm,
         } else if (a && a->kind == RS_EXPR_ARRAY_REPEAT) {
             ety = a->u.array_repeat.val->type;
             esid = a->u.array_repeat.val->struct_id;
+        } else if (a && a->kind == RS_EXPR_VAR) {
+            const RsConstDef *cd = mono_find_const_value(
+                mod, a->u.var.name, a->u.var.len);
+            if (cd && cd->type == RS_TY_ARRAY) {
+                ety = cd->elem_type;
+                esid = cd->elem_struct_id;
+            }
         }
         if (!rs_type_is_unresolved(ety)) {
             int pi = -1;
@@ -1510,6 +1540,8 @@ static bool mono_infer_nested_param(RsModule *mod, const RsParam *pm,
                 (size_t)pm->struct_id < mod->slice_count)
                 pi = rs_type_param_sid_index(
                     mod->slices[pm->struct_id].elem_struct_id);
+            else if (pm->type == RS_TY_ARRAY)
+                pi = rs_type_param_sid_index(pm->struct_id);
             else if (pm->type == RS_TY_PTR && pm->struct_id >= 0 &&
                      (size_t)pm->struct_id < mod->ptr_count &&
                      mod->ptrs[pm->struct_id].elem_type == RS_TY_SLICE)
@@ -2313,6 +2345,7 @@ static void rewrite_generic_trait_consts_expr(RsModule *mod, RsExpr *e,
 
 static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_idx,
                                     const RsTypeKind *tp_types, const int *tp_sids,
+                                    const size_t *const_args,
                                     size_t *out_len) {
     const RsFn *tpl = &mod->fns[tpl_idx];
     for (size_t i = 0; i < tpl->type_param_count; i++) {
@@ -2372,6 +2405,11 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
     char buf[256];
     int n = snprintf(buf, sizeof(buf), "%.*s", (int)tpl->name_len, tpl->name);
     for (size_t i = 0; i < tpl->type_param_count && n < (int)sizeof(buf) - 16; i++) {
+        if (tpl->type_params[i].is_const) {
+            n += snprintf(buf + n, sizeof(buf) - (size_t)n, "__c%zu",
+                          const_args ? const_args[i] : 0);
+            continue;
+        }
         char tbuf[192];
         mono_type_suffix(mod, tp_types[i], tp_sids[i], tbuf, sizeof(tbuf));
         n += snprintf(buf + n, sizeof(buf) - (size_t)n, "__%s", tbuf);
@@ -2404,6 +2442,10 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
         inst.params = (RsParam *)rs_alloc(&mod->arena, tpl->param_count * sizeof(RsParam));
         for (size_t i = 0; i < tpl->param_count; i++) {
             inst.params[i] = tpl->params[i];
+            if (inst.params[i].array_len_param1 > 0 && const_args &&
+                inst.params[i].array_len_param1 - 1 < 8)
+                inst.params[i].array_len =
+                    const_args[inst.params[i].array_len_param1 - 1];
             if (tpl->params[i].type_param) {
                 for (size_t k = 0; k < tpl->type_param_count; k++) {
                     if (tpl->type_params[k].len == tpl->params[i].type_param_len &&
@@ -2453,8 +2495,13 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
                           NULL, NULL, NULL, tp_types, tp_sids,
                           tpl->type_param_count, tpl->span);
     rs_clone_block(&mod->arena, &tpl->body, &inst.body);
+    size_t saved_const_args[8];
+    memcpy(saved_const_args, s_mono_const_args, sizeof(saved_const_args));
+    for (size_t ci = 0; ci < 8; ci++)
+        s_mono_const_args[ci] = const_args ? const_args[ci] : 0;
     subst_block_types(mod, &inst.body, tp_types, tp_sids,
                       tpl->type_param_count, tpl->span);
+    memcpy(s_mono_const_args, saved_const_args, sizeof(saved_const_args));
     rewrite_generic_trait_consts_block(mod, &inst.body, tpl, tp_types, tp_sids,
                                        tpl->type_param_count);
     specialize_host_closures(mod, &inst, tp_types, tp_sids,
@@ -3081,7 +3128,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 size_t mlen = 0;
                 const char *mname = mono_instantiate(ctx->mod, ctx->owner_module_id,
                                                       fidx, tp_types, tp_sids,
-                                                      &mlen);
+                                                      NULL, &mlen);
                 e->u.var.name = mname;
                 e->u.var.len = mlen;
                 e->explicit_type_count = 0;
@@ -3189,11 +3236,34 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     }
                 }
             }
+            size_t const_args[8] = {0};
+            for (size_t i = 0; i < tpl->param_count; i++) {
+                size_t pi = tpl->params[i].array_len_param1;
+                if (!pi || pi - 1 >= 8) continue;
+                const RsExpr *arg = i < e->u.call.args.count
+                                        ? e->u.call.args.items[i] : NULL;
+                if (arg && arg->kind == RS_EXPR_BORROW) arg = arg->u.borrow.expr;
+                size_t alen = 0;
+                if (arg) {
+                    alen = arg->array_len;
+                    if (!alen && arg->kind == RS_EXPR_ARRAY_LIT)
+                        alen = arg->u.array_lit.elems.count;
+                    if (!alen && arg->kind == RS_EXPR_ARRAY_REPEAT)
+                        alen = arg->u.array_repeat.count;
+                    if (!alen && arg->kind == RS_EXPR_VAR) {
+                        const RsConstDef *cd = mono_find_const_value(
+                            ctx->mod, arg->u.var.name, arg->u.var.len);
+                        if (cd && cd->type == RS_TY_ARRAY) alen = cd->array_len;
+                    }
+                }
+                if (alen) const_args[pi - 1] = alen;
+            }
             if (!has_fn_target) {
                 mono_infer_enclosing_struct_args(ctx->mod, tpl, tp_types, tp_sids);
                 size_t mlen = 0;
                 const char *mname = mono_instantiate(ctx->mod, ctx->owner_module_id,
-                                                      fidx, tp_types, tp_sids, &mlen);
+                                                      fidx, tp_types, tp_sids,
+                                                      const_args, &mlen);
                 e->u.call.name = mname;
                 e->u.call.name_len = mlen;
             } else {
@@ -3512,7 +3582,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                 mono_infer_enclosing_struct_args(ctx->mod, ptpl, ptp, psid);
                 size_t pmlen = 0;
                 const char *pmname = mono_instantiate(ctx->mod, ctx->owner_module_id,
-                                                      pidx, ptp, psid, &pmlen);
+                                                      pidx, ptp, psid, NULL, &pmlen);
                 if (pmname && pmlen > ptpl->name_len + 2 &&
                     memcmp(pmname, ptpl->name, ptpl->name_len) == 0) {
                     e->u.path.type_name = ptpl->name;

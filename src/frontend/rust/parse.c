@@ -728,9 +728,14 @@ static int mangle_type_suffix(const RsModule *mod, char *buf, size_t cap,
     return snprintf(buf, cap, "__%s", rs_type_name(ty));
 }
 
+/* Set when the last active_const_param_value() hit came from the enclosing
+ * function's const parameters (value unknown at parse time). */
+static bool s_active_const_from_fn;
+
 static bool active_const_param_value(const char *name, size_t nlen,
                                      size_t *out_val, int *out_index) {
     if (out_index) *out_index = -1;
+    s_active_const_from_fn = false;
     if (s_active_tps) {
         for (size_t i = 0; i < s_active_tp_count && i < 8; i++) {
             if (s_active_tps[i].is_const && s_active_tps[i].len == nlen &&
@@ -748,6 +753,7 @@ static bool active_const_param_value(const char *name, size_t nlen,
                 memcmp(s_active_fn_tps[i].name, name, nlen) == 0) {
                 if (out_val) *out_val = 0;
                 if (out_index) *out_index = (int)i;
+                s_active_const_from_fn = true;
                 return true;
             }
         }
@@ -839,7 +845,13 @@ static bool eval_const_usize_expr(RsModule *mod, const RsExpr *e,
     }
 }
 
+/* Index of the last array length that named a function const parameter,
+ * or -1. Callers that keep types across monomorphization record it so the
+ * value can be substituted later. */
+static int s_last_array_len_param_idx = -1;
+
 static bool parse_array_len_value(RsParser *p, size_t *out_len) {
+    s_last_array_len_param_idx = -1;
     if (cur(p)->kind == RS_TOK_INT) {
         *out_len = (size_t)cur(p)->int_val;
         advance(p);
@@ -849,8 +861,11 @@ static bool parse_array_len_value(RsParser *p, size_t *out_len) {
         const char *name = cur(p)->text;
         size_t nlen = cur(p)->text_len;
         size_t cparam_val = 0;
-        if (active_const_param_value(name, nlen, &cparam_val, NULL)) {
+        int cparam_idx = -1;
+        if (active_const_param_value(name, nlen, &cparam_val, &cparam_idx)) {
             *out_len = cparam_val;
+            if (s_active_const_from_fn && cparam_idx >= 0)
+                s_last_array_len_param_idx = cparam_idx;
             advance(p);
             return true;
         }
@@ -2781,8 +2796,9 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
             int esid = -1;
             RsTypeKind ety = parse_type_full(p, &esid, NULL, NULL, NULL);
             if (match(p, RS_TOK_SEMI)) {
-                if (cur(p)->kind == RS_TOK_INT) advance(p);
-                else {
+                /* `&[T; N]` is a reference to an array, not a slice. */
+                size_t alen = 0;
+                if (!parse_array_len_value(p, &alen)) {
                     int adepth = 0;
                     while (cur(p)->kind != RS_TOK_EOF) {
                         if (adepth == 0 && cur(p)->kind == RS_TOK_RBRACKET) break;
@@ -2794,6 +2810,14 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                         advance(p);
                     }
                 }
+                expect(p, RS_TOK_RBRACKET);
+                if (out_elem_type) *out_elem_type = RS_TY_ARRAY;
+                if (out_elem_sid) *out_elem_sid = esid;
+                if (out_arr_len) *out_arr_len = alen;
+                if (out_struct_id)
+                    *out_struct_id = rs_intern_ptr(p->mod, RS_TY_ARRAY, esid,
+                                                   is_mut_slice);
+                return RS_TY_PTR;
             }
             expect(p, RS_TOK_RBRACKET);
             if (out_elem_type) *out_elem_type = ety;
@@ -7247,6 +7271,8 @@ static RsExpr *parse_primary(RsParser *p) {
             sz->elem_type = tty;
             sz->elem_struct_id = tesid;
             sz->array_len = talen;
+            if (tty == RS_TY_ARRAY && s_last_array_len_param_idx >= 0)
+                sz->array_len_param1 = (size_t)s_last_array_len_param_idx + 1;
             return sz;
         }
         if (tok.text_len == 8 && memcmp(tok.text, "align_of", 8) == 0 &&
@@ -7267,6 +7293,8 @@ static RsExpr *parse_primary(RsParser *p) {
             al->elem_type = tty;
             al->elem_struct_id = tesid;
             al->array_len = talen;
+            if (tty == RS_TY_ARRAY && s_last_array_len_param_idx >= 0)
+                al->array_len_param1 = (size_t)s_last_array_len_param_idx + 1;
             return al;
         }
         if (tok.text_len == 10 && memcmp(tok.text, "needs_drop", 10) == 0 &&
@@ -15255,7 +15283,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
             }
             int psid = -1, pesid = -1;
             RsTypeKind pty = RS_TY_INFER, pety = RS_TY_INFER;
-            size_t palen = 0, painner = 0;
+            size_t palen = 0, painner = 0, palen_param1 = 0;
             const char *ptp = NULL;
             size_t ptp_len = 0;
             if (prefix && param_count == 0 &&
@@ -15431,6 +15459,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                 pty = p->mod->ptrs[psid].elem_type;
                 psid = p->mod->ptrs[psid].elem_struct_id;
             }
+            if (pty == RS_TY_ARRAY && s_last_array_len_param_idx >= 0)
+                palen_param1 = (size_t)s_last_array_len_param_idx + 1;
             tmp[param_count++] = (RsParam){
                 .name = pname.text,
                 .name_len = pname.text_len,
@@ -15444,7 +15474,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                 .array_inner_len = painner,
                 .type_param = ptp,
                 .type_param_len = ptp_len,
-                .span = pname.span
+                .span = pname.span,
+                .array_len_param1 = palen_param1
             };
             if (!match(p, RS_TOK_COMMA)) break;
             if (cur(p)->kind == RS_TOK_RPAREN) break;

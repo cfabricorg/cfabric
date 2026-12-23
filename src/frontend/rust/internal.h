@@ -341,6 +341,7 @@ struct RsExpr {
     int elem_struct_id;
     size_t array_len;
     size_t array_inner_len; /* flattened 2-D array row width */
+    size_t array_len_param1; /* array length came from const param N: index + 1 */
     RsTypeKind explicit_types[8];
     int explicit_sids[8];
     size_t explicit_type_count;
@@ -568,6 +569,7 @@ typedef struct {
     size_t type_param_len;
     bool addr_taken;
     RsSpan span;
+    size_t array_len_param1; /* array length came from const param N: index + 1 */
 } RsParam;
 
 typedef struct {

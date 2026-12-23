@@ -123,6 +123,8 @@ static RsExpr *cp_parse_offset_of(RsParser *p, RsSpan span) {
     of->elem_type = tty;
     of->elem_struct_id = tesid;
     of->array_len = talen;
+    if (tty == RS_TY_ARRAY && s_last_array_len_param_idx >= 0)
+        of->array_len_param1 = (size_t)s_last_array_len_param_idx + 1;
     RsFieldSel sels[16];
     size_t nsel = 0;
     while (match(p, RS_TOK_COMMA)) {
@@ -396,6 +398,8 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
                 sz->elem_type = tty;
                 sz->elem_struct_id = tesid;
                 sz->array_len = talen;
+                if (tty == RS_TY_ARRAY && s_last_array_len_param_idx >= 0)
+                    sz->array_len_param1 = (size_t)s_last_array_len_param_idx + 1;
                 return sz;
             }
             if (is_al) {
@@ -408,6 +412,8 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
                 al->elem_type = tty;
                 al->elem_struct_id = tesid;
                 al->array_len = talen;
+                if (tty == RS_TY_ARRAY && s_last_array_len_param_idx >= 0)
+                    al->array_len_param1 = (size_t)s_last_array_len_param_idx + 1;
                 return al;
             }
             /* needs_drop: true only for structs with a Drop impl (checked conservatively) */
