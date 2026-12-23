@@ -294,14 +294,16 @@ static CF_NOINLINE ExprVal emit_extern_call(CfStr name, uint32_t line, int eid, 
 static CType fn_ptr_type_for_core(int cid) {
     const IPCore *c = &g_cf.cores[cid];
     FnSig sig = {.ret_type = c->ret_type, .param_offset = c->param_offset,
-                 .num_params = c->num_params, .is_variadic = c->is_variadic};
+                 .num_params = c->num_params, .is_variadic = c->is_variadic,
+                 .no_prototype = c->no_prototype};
     return (CType){.base = TY_VOID, .ptr_depth = 1, .fn_sig = cf_register_fn_sig(sig)};
 }
 
 static CType fn_ptr_type_for_extern(int eid) {
     const ExternFn *ef = &g_cf.externs[eid];
     FnSig sig = {.ret_type = ef->ret_type, .param_offset = ef->param_offset,
-                 .num_params = ef->num_params, .is_variadic = ef->is_variadic};
+                 .num_params = ef->num_params, .is_variadic = ef->is_variadic,
+                 .no_prototype = ef->no_prototype};
     return (CType){.base = TY_VOID, .ptr_depth = 1, .fn_sig = cf_register_fn_sig(sig)};
 }
 
@@ -315,7 +317,8 @@ static CType fn_ptr_type_for_extern(int eid) {
  * is legal, so we cannot tell a prototype from an old-style declaration.
  * Variadic callees only get the lower-bound check. */
 static void check_call_arity(int line, CfStr name, unsigned nargs,
-                             uint8_t num_params, bool variadic) {
+                             uint8_t num_params, bool variadic, bool no_prototype) {
+    if (no_prototype) return;
     if (num_params == 0) return;
     if (variadic) {
         if (nargs < (unsigned)num_params)
@@ -1188,7 +1191,7 @@ static CF_NOINLINE ExprVal synth_indirect_call(ExprVal fn_ev, uint32_t line) {
 static CF_NOINLINE ExprVal finish_indirect_call(ExprVal fn_ev, uint32_t line, const ExprVal *args, uint8_t nargs) {
     const FnSig *sig = &g_cf.fn_sigs[fn_ev.type.fn_sig - 1];
     check_call_arity((int)line, CF_STR_LIT("indirect call"), (unsigned)nargs,
-                     sig->num_params, sig->is_variadic != 0);
+                     sig->num_params, sig->is_variadic != 0, sig->no_prototype != 0);
     uint16_t coerced[MAX_CALL_ARGS];
     CType    ptys[MAX_CALL_ARGS];
     bool     is_vas[MAX_CALL_ARGS];
@@ -2963,7 +2966,7 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
     if (cid >= 0) {
         IPCore *cal = &g_cf.cores[cid];
         check_call_arity((int)line, name, (unsigned)nargs,
-                         cal->num_params, cal->is_variadic != 0);
+                         cal->num_params, cal->is_variadic != 0, cal->no_prototype != 0);
         uint16_t coerced[MAX_CALL_ARGS];
         CType    ptys[MAX_CALL_ARGS];
         for (uint8_t i = 0; i < nargs; i++) {
@@ -3032,7 +3035,7 @@ static CF_NOINLINE ExprVal emit_extern_call(CfStr name, uint32_t line, int eid, 
     ExternFn *ef = &g_cf.externs[eid];
     if (ef->is_var) cf_die((int)line, "'%.*s' is a variable, not a function", CF_STR_FMT(name));
     check_call_arity((int)line, name, (unsigned)nargs,
-                     ef->num_params, ef->is_variadic != 0);
+                     ef->num_params, ef->is_variadic != 0, ef->no_prototype != 0);
     uint16_t coerced[MAX_CALL_ARGS];
     CType    ptys[MAX_CALL_ARGS];
     bool     is_vas[MAX_CALL_ARGS];

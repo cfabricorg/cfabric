@@ -88,6 +88,39 @@ static bool lookup_typedef(CfStr name, CType *type) {
         *type = make_type(cf_wchar_size() == 2 ? TY_U16 : cf_wint_is_unsigned() ? TY_U32 : TY_I32);
         return true;
     }
+    /* Half-precision storage types are approximated by float on targets
+     * where the backend has no native 16-bit floating-point type. */
+    if (cf_str_eq(name, CF_STR_LIT("_Float16")) ||
+        cf_str_eq(name, CF_STR_LIT("__fp16"))) {
+        *type = make_type(TY_F32);
+        return true;
+    }
+    if (cf_str_eq(name, CF_STR_LIT("_Float32"))) {
+        *type = make_type(TY_F32);
+        return true;
+    }
+    if (cf_str_eq(name, CF_STR_LIT("_Float64"))) {
+        *type = make_type(TY_F64);
+        return true;
+    }
+    if (cf_str_eq(name, CF_STR_LIT("_Float128")) ||
+        cf_str_eq(name, CF_STR_LIT("__float128"))) {
+        *type = long_double_type();
+        return true;
+    }
+    /* Common BSD/GNU shorthand aliases used by legacy code. */
+    if (cf_str_eq(name, CF_STR_LIT("ulong"))) {
+        *type = make_type(cf_long_size() == 8 ? TY_U64 : TY_U32);
+        return true;
+    }
+    if (cf_str_eq(name, CF_STR_LIT("uint"))) {
+        *type = cf_int_type(true);
+        return true;
+    }
+    if (cf_str_eq(name, CF_STR_LIT("ushort"))) {
+        *type = make_type(TY_U16);
+        return true;
+    }
     if (name.len < 6 || name.len > 9 || name.ptr[name.len - 2] != '_' || name.ptr[name.len - 1] != 't')
         return false;
     const BuiltinTypedef *aliases = s_builtin_typedefs[name.len - 6];
@@ -473,6 +506,7 @@ bool cf_is_type_start(uint32_t pos) {
                                      cf_str_eq(name, CF_STR_LIT("constexpr")) ||
                                      cf_str_eq(name, CF_STR_LIT("_BitInt")))) ||
                cf_str_eq(name, CF_STR_LIT("_Noreturn")) ||
+               cf_str_eq(name, CF_STR_LIT("auto")) ||
                (lookup_typedef(name, &type) && cf_synth_find_local(name) < 0);
     }
     default:
@@ -525,6 +559,7 @@ bool cf_virtual_signature(const VirtualPrototype *proto, FnSig *sig) {
     }
     sig->num_params = proto->num_params;
     sig->is_variadic = proto->variadic;
+    sig->no_prototype = 0;
     sig->param_offset = 0;
     if (sig->num_params) {
         sig->param_offset = cf_reserve_param_types(sig->num_params);
@@ -552,6 +587,7 @@ uint16_t cf_register_fn_sig(FnSig sig) {
     for (uint32_t i = 0; i < g_cf.fn_sig_count; i++) {
         const FnSig *entry = &g_cf.fn_sigs[i];
         if (entry->num_params == sig.num_params && entry->is_variadic == sig.is_variadic &&
+            entry->no_prototype == sig.no_prototype &&
             memcmp(&entry->ret_type, &sig.ret_type, sizeof(CType)) == 0 &&
             same_fn_param_types(*entry, sig)) {
             return (uint16_t)(i + 1);
@@ -593,10 +629,37 @@ FnSig cf_parse_fn_parameters(CType ret_ty, CfStr *names) {
     expect_tok(TOK_LPAREN, "'(' before parameters");
     FnSig sig = {.ret_type = ret_ty};
     CType params[MAX_CALL_ARGS];
+    CfStr old_names[MAX_CALL_ARGS];
+    memset(old_names, 0, sizeof(old_names));
     uint32_t saved_scope = cf_synth_scope_enter();
+    bool old_style = false;
+    bool empty_unspecified = peek_kind() == TOK_RPAREN;
     if (peek_kind() == TOK_KW_VOID && g_cf.tokens[cf_token_pos + 1].kind == TOK_RPAREN) {
         cf_token_pos++;
     } else if (peek_kind() != TOK_RPAREN) {
+        if (!cf_is_type_start(cf_token_pos) && peek_kind() != TOK_ELLIPSIS) {
+            /* Old-style (K&R) identifier list in a function definition or
+             * declaration.  Parameters default to int until the following
+             * parameter declarations refine their types. */
+            old_style = true;
+            for (;;) {
+                if (peek_kind() != TOK_IDENT)
+                    cf_die((int)cur_line(), "expected parameter name");
+                CfStr name = tok_name(cur_tok());
+                cf_token_pos++;
+                if (sig.num_params == MAX_CALL_ARGS)
+                    cf_die((int)cur_line(), "too many parameters (max %d)", MAX_CALL_ARGS);
+                for (uint8_t i = 0; i < sig.num_params; i++)
+                    if (cf_str_eq(old_names[i], name))
+                        cf_die((int)cur_line(), "redefinition of parameter '%.*s'",
+                               CF_STR_FMT(name));
+                old_names[sig.num_params] = name;
+                if (names) names[sig.num_params] = name;
+                params[sig.num_params++] = cf_int_type(false);
+                if (peek_kind() != TOK_COMMA) break;
+                cf_token_pos++;
+            }
+        } else {
         for (;;) {
             if (peek_kind() == TOK_ELLIPSIS) { sig.is_variadic = 1; cf_token_pos++; break; }
             if (sig.num_params == MAX_CALL_ARGS)
@@ -648,8 +711,58 @@ FnSig cf_parse_fn_parameters(CType ret_ty, CfStr *names) {
             if (peek_kind() != TOK_COMMA) break;
             cf_token_pos++;
         }
+        }
     }
     expect_tok(TOK_RPAREN, "')' after parameter list");
+    sig.no_prototype = (old_style || empty_unspecified) ? 1u : 0u;
+    if (old_style) {
+        /* K&R parameter declarations between the parameter list and the
+         * function body (or the terminating semicolon of a declaration). */
+        while (cf_is_type_start(cf_token_pos) && !is_attribute(cur_tok())) {
+            DeclAttributes dattr = {0};
+            bool dext = false, dstat = false;
+            CType dbase = cf_parse_type_spec_attrs(&dext, &dstat, &dattr);
+            if (peek_kind() == TOK_SEMI)
+                cf_die((int)cur_line(), "expected parameter name in old-style declaration");
+            for (;;) {
+                CType pty = dbase;
+                cf_parse_pointer_stars(&pty);
+                CfStr pname = {0};
+                if (is_fn_ptr_declarator()) {
+                    CType fpt;
+                    cf_try_parse_fn_ptr_decl(pty, &pname, &fpt, NULL);
+                    pty = fpt;
+                } else if (peek_kind() == TOK_IDENT) {
+                    pname = tok_name(cur_tok());
+                    cf_token_pos++;
+                    if (peek_kind() == TOK_LPAREN)
+                        pty = parse_declarator_suffix(pty, NULL);
+                } else {
+                    cf_die((int)cur_line(), "expected parameter name in old-style declaration");
+                }
+                bool volatile_pointer = cf_parse_array_dimensions(&pty, true);
+                if (pty.is_array && !pty.ptr_to_arr) {
+                    pty = cf_ptr_to(pty);
+                    if (volatile_pointer) cf_qualify_volatile(&pty);
+                } else if (is_function_type(pty)) {
+                    pty.ptr_depth++;
+                }
+                cf_unqualify_const_top(&pty);
+                parse_attributes(NULL);
+                int idx = -1;
+                for (uint8_t i = 0; i < sig.num_params; i++)
+                    if (cf_str_eq(old_names[i], pname)) { idx = i; break; }
+                if (idx < 0)
+                    cf_die((int)cur_line(), "declaration for parameter '%.*s' not in parameter list",
+                           CF_STR_FMT(pname));
+                params[idx] = pty;
+                reject_unsupported_long_double(pty, "parameter");
+                if (peek_kind() == TOK_COMMA) { cf_token_pos++; continue; }
+                expect_tok(TOK_SEMI, "';' after parameter declaration");
+                break;
+            }
+        }
+    }
     cf_synth_parameter_scope_set(cf_synth_scope_current());
     cf_synth_scope_leave(saved_scope);
     if (sig.num_params) {
@@ -1047,6 +1160,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
             continue;
         }
         if (k == TOK_KW_STATIC) { if (out_is_static) *out_is_static = true; cf_token_pos++; continue; }
+        if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("auto"))) { cf_token_pos++; continue; }
         if (g_cf.c_std >= 23 && tok_is_ident_eq(cur_tok(), CF_STR_LIT("constexpr"))) {
             cf_token_pos++;
             continue;
@@ -1276,7 +1390,7 @@ void cf_parse_typedef_decl(void) {
             cf_die((int)cur_line(), "packed attribute must be applied to a struct, union or field");
         if (attrs.alignment) {
             base.alignment = 0;
-            if (base.ptr_depth || base.is_array || ty_is_struct(base) || attrs.alignment > cf_type_align(base))
+            if (base.ptr_depth || base.is_array || attrs.alignment > cf_type_align(base))
                 cf_die((int)cur_line(), "aligned typedef requires a scalar and alignment no greater than its natural alignment");
             base.alignment = attrs.alignment;
         }

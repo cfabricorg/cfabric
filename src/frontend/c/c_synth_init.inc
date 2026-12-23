@@ -652,7 +652,8 @@ static void synth_local_decl(void) {
             if (s_check_span_declarations) s_object_span_mutates_decls = true;
             FnSig sig = cf_parse_fn_parameters(ty, NULL);
             parse_attributes(&attrs);
-            expect_tok(TOK_SEMI, "';' after extern declaration");
+            if (is_ext && peek_kind() != TOK_SEMI && peek_kind() != TOK_COMMA)
+                cf_die((int)cur_line(), "expected ';' or ',' after function declaration");
             int eid = cf_synth_find_symbol(SYM_EXTERN, name);
             if (eid < 0) {
                 if (g_cf.extern_count >= MAX_EXTERNS) cf_die((int)cur_line(), "too many externs");
@@ -668,13 +669,17 @@ static void synth_local_decl(void) {
             g_cf.externs[eid].param_offset = sig.param_offset;
             g_cf.externs[eid].num_params = sig.num_params;
             g_cf.externs[eid].is_variadic = sig.is_variadic;
+            g_cf.externs[eid].no_prototype |= sig.no_prototype;
             g_cf.externs[eid].visibility = cf_merge_visibility(g_cf.externs[eid].visibility, attrs.visibility);
             FnNullability nullability = function_nullability(sig, &attrs);
             merge_function_nullability(&g_cf.externs[eid].nullability, &nullability);
-            if (attrs.no_inline) {
-                int cid = cf_synth_find_symbol(SYM_CORE, name);
-                if (cid >= 0) g_cf.cores[cid].no_inline = true;
+            int cid = cf_synth_find_symbol(SYM_CORE, name);
+            if (cid >= 0) {
+                if (attrs.no_inline) g_cf.cores[cid].no_inline = true;
+                if (sig.no_prototype) g_cf.cores[cid].no_prototype = 1;
             }
+            if (peek_kind() == TOK_COMMA) { cf_token_pos++; continue; }
+            expect_tok(TOK_SEMI, "';' after extern declaration");
             return;
         }
         cf_array_bound_vla_allowed = true;
@@ -933,7 +938,8 @@ static bool is_unroll_int_var(const LocalVar *lv) {
      * the x64 loop unroller compare with the same non-negative semantics, and
      * keeping them out of the other ISAs leaves their codegen unchanged. */
     bool u_ok = (g_cf.target_arch == ARCH_X64) && !(g_cf.cli_flags & CLI_VERILOG);
-    return lv && !lv->on_stack && lv->type.ptr_depth == 0 && !lv->type.is_array &&
+    return lv && lv->global_idx < 0 && !lv->on_stack && lv->type.ptr_depth == 0 &&
+           !lv->type.is_array &&
            (lv->type.base == TY_I32 || lv->type.base == TY_I64 ||
             (u_ok && (lv->type.base == TY_U32 || lv->type.base == TY_U64)));
 }

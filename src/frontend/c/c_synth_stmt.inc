@@ -277,7 +277,8 @@ static CF_NOINLINE bool synth_self_tail_call(void) {
     expect_tok(TOK_RPAREN, "')'");
     expect_tok(TOK_SEMI, "';'");
     check_call_arity((int)cur_line(), symbol_name(SYM_CORE, s_cur_core_id), (unsigned)nargs,
-                     s_cur_core->num_params, s_cur_core->is_variadic != 0);
+                     s_cur_core->num_params, s_cur_core->is_variadic != 0,
+                     s_cur_core->no_prototype != 0);
     uint16_t coerced[MAX_CALL_ARGS];
     CType ptypes[MAX_CALL_ARGS];
     for (uint16_t i = 0; i < nargs; i++) {

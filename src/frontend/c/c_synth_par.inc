@@ -1164,6 +1164,18 @@ static uint32_t simd_split_pair2(uint32_t in_s, uint32_t in_e) {
 
 static const char *s_simd_reason = "unmatched_shape";
 
+/* Limit for a SIMD chunk pre-loop, saturating for unsigned counters so a
+ * runtime bound smaller than one chunk does not wrap below zero. */
+static uint16_t simd_bound_limit(uint16_t bound_w, uint16_t kst, const LocalVar *iv) {
+    uint16_t lim = emit_node(OP_SUB, FLAG_PURE, 0, bound_w, kst, WIRE_NONE, 0);
+    if (iv && (iv->type.base == TY_U32 || iv->type.base == TY_U64)) {
+        uint16_t under = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO,
+                                   bound_w, kst, WIRE_NONE, 0);
+        lim = emit_node(OP_MUX, FLAG_PURE, 0, emit_const_int(0), lim, under, 0);
+    }
+    return lim;
+}
+
 static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                CfStr iv_name, LocalVar *iv_loc,
                                bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
@@ -1229,7 +1241,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
 
                 uint16_t bw0   = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                 uint16_t kst   = emit_const_int(step_e - 1);
-                uint16_t lim   = emit_node(OP_SUB, FLAG_PURE, 0, bw0, kst, WIRE_NONE, 0);
+                uint16_t lim   = simd_bound_limit(bw0, kst, iv_loc);
                 uint16_t iv0   = read_flop(iv_loc->slot);
                 uint16_t c0    = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim, WIRE_NONE, 0);
                 flush_dirty_flops();
@@ -1292,6 +1304,8 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
         if (resolve_simd_arr(n0, iv_loc, bound_loc, &dst) &&
             resolve_simd_arr(n1, iv_loc, bound_loc, &src) &&
             dst.elem_sz == src.elem_sz &&
+            dst.vec_kind == src.vec_kind &&
+            dst.base_ty == src.base_ty &&
             (aop == TOK_ASSIGN ||
              ((aop == TOK_PIPEEQ || aop == TOK_AMPEQ || aop == TOK_CARETEQ) &&
               dst.base_ty != TY_F32 && dst.base_ty != TY_F64) ||
@@ -1307,7 +1321,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
 
             uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
             uint16_t kst = emit_const_int(step_e - 1);
-            uint16_t lim = emit_node(OP_SUB, FLAG_PURE, 0, bw0, kst, WIRE_NONE, 0);
+            uint16_t lim = simd_bound_limit(bw0, kst, iv_loc);
             uint16_t iv0 = read_flop(iv_loc->slot);
             uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim, WIRE_NONE, 0);
             flush_dirty_flops();
@@ -1394,7 +1408,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
 
             uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
             uint16_t kst = emit_const_int(step_e - 1);
-            uint16_t lim = emit_node(OP_SUB, FLAG_PURE, 0, bw0, kst, WIRE_NONE, 0);
+            uint16_t lim = simd_bound_limit(bw0, kst, iv_loc);
             uint16_t iv0 = read_flop(iv_loc->slot);
             uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim, WIRE_NONE, 0);
             flush_dirty_flops();
@@ -1487,7 +1501,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
 
                     uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                     uint16_t kst = emit_const_int(step_e - 1);
-                    uint16_t lim = emit_node(OP_SUB, FLAG_PURE, 0, bw0, kst, WIRE_NONE, 0);
+                    uint16_t lim = simd_bound_limit(bw0, kst, iv_loc);
                     uint16_t iv0 = read_flop(iv_loc->slot);
                     uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim, WIRE_NONE, 0);
                     flush_dirty_flops();
@@ -1630,7 +1644,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
 
                 uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
                 uint16_t kst = emit_const_int(step_e - 1);
-                uint16_t lim = emit_node(OP_SUB, FLAG_PURE, 0, bw0, kst, WIRE_NONE, 0);
+                uint16_t lim = simd_bound_limit(bw0, kst, iv_loc);
                 uint16_t iv0 = read_flop(iv_loc->slot);
                 uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim, WIRE_NONE, 0);
                 flush_dirty_flops();
@@ -1796,7 +1810,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                     uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
                     uint16_t bw0 = emit_const_int(bound_c);
                     uint16_t kst = emit_const_int(step_e - 1);
-                    uint16_t lim = emit_node(OP_SUB, FLAG_PURE, 0, bw0, kst, WIRE_NONE, 0);
+                    uint16_t lim = simd_bound_limit(bw0, kst, iv_loc);
                     uint16_t iv0 = read_flop(iv_loc->slot);
                     uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim, WIRE_NONE, 0);
                     flush_dirty_flops();
@@ -1936,7 +1950,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
             uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
             uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
             uint16_t kst = emit_const_int(step_e - 1);
-            uint16_t lim = emit_node(OP_SUB, FLAG_PURE, 0, bw0, kst, WIRE_NONE, 0);
+            uint16_t lim = simd_bound_limit(bw0, kst, iv_loc);
             uint16_t iv0 = read_flop(iv_loc->slot);
             uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim, WIRE_NONE, 0);
             flush_dirty_flops();
@@ -2164,7 +2178,7 @@ static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t bod
 
     uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
     uint16_t kst = emit_const_int(step_e - 1);
-    uint16_t lim = emit_node(OP_SUB, FLAG_PURE, 0, bw0, kst, WIRE_NONE, 0);
+    uint16_t lim = simd_bound_limit(bw0, kst, iv_loc);
     uint16_t iv0 = read_flop(iv_loc->slot);
     uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim, WIRE_NONE, 0);
     flush_dirty_flops();
@@ -2356,7 +2370,7 @@ static bool try_synth_simd_minmax_reduce_for(uint32_t in_s, uint32_t in_e, uint3
     uint32_t lbl_vec = alloc_label(), lbl_rem_check = alloc_label(), lbl_end = alloc_label();
 
     uint16_t bound = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
-    uint16_t lim = emit_node(OP_SUB, FLAG_PURE, 0, bound, emit_const_int(arr.lanes * 2 - 1), WIRE_NONE, 0);
+    uint16_t lim = simd_bound_limit(bound, emit_const_int(arr.lanes * 2 - 1), iv_loc);
     uint16_t iv0 = read_flop(iv_loc->slot);
     uint16_t enter = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, iv0, lim, WIRE_NONE, 0);
     flush_dirty_flops();
@@ -2497,7 +2511,7 @@ static bool try_synth_simd_shift_max_for(uint32_t in_s, uint32_t in_e, uint32_t 
 
     uint16_t bw0 = bound_is_const ? emit_const_int(bound_c) : read_flop(bound_loc->slot);
     uint16_t kst = emit_const_int(step_e - 1);
-    uint16_t lim = emit_node(OP_SUB, FLAG_PURE, 0, bw0, kst, WIRE_NONE, 0);
+    uint16_t lim = simd_bound_limit(bw0, kst, iv_loc);
     uint16_t iv0 = read_flop(iv_loc->slot);
     uint16_t c0  = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, iv_cmp_cc(iv_loc), iv0, lim, WIRE_NONE, 0);
     flush_dirty_flops();

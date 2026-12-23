@@ -959,6 +959,8 @@ static void inject_integer_literals(void) {
  * CRT's stdio streams and errno.  Only the standard hosted subset is here;
  * POSIX headers are rejected explicitly instead of injecting a host layout. */
 static bool cf_pp_inject_windows_header(CfStr hdr) {
+    if (cf_str_eq(hdr, CF_STR_LIT("memory.h")))
+        return cf_pp_inject_windows_header(CF_STR_LIT("string.h"));
     if (cf_str_eq(hdr, CF_STR_LIT("ptrauth.h"))) {
         inject_ptrauth();
         return true;
@@ -1431,6 +1433,8 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
  * The generic hosted header tables describe POSIX/host ABIs (64-bit types,
  * wide characters, host struct layouts) that do not apply to ILP16. */
 static bool cf_pp_inject_dos_header(CfStr hdr) {
+    if (cf_str_eq(hdr, CF_STR_LIT("memory.h")))
+        return cf_pp_inject_dos_header(CF_STR_LIT("string.h"));
     if (cf_str_eq(hdr, CF_STR_LIT("stdarg.h"))) {
         return true;
     }
@@ -1665,6 +1669,8 @@ static bool cf_pp_inject_dos_header(CfStr hdr) {
 }
 
 bool cf_pp_inject_virtual_header(CfStr hdr) {
+    if (cf_str_eq(hdr, CF_STR_LIT("memory.h")))
+        return cf_pp_inject_virtual_header(CF_STR_LIT("string.h"));
     if (cf_target_8086()) return cf_pp_inject_dos_header(hdr);
     if (cf_target_windows()) {
         if (cf_pp_inject_windows_header(hdr)) return true;
@@ -2032,6 +2038,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
                 "extern long random(void);\n"
                 "extern void srandom(unsigned int);\n"
                 "extern int abs(int);\n"
+                "extern long labs(long);\n"
                 "extern long long llabs(long long);\n"
                 "extern void qsort(void *, size_t, size_t, int (*)(const void *, const void *));\n"
                 "extern void *bsearch(const void *, const void *, size_t, size_t, int (*)(const void *, const void *));\n"

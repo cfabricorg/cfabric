@@ -552,6 +552,16 @@ static const char *skip_quoted(const char *p, const char *end) {
     return p < end ? p + 1 : p;
 }
 
+/* L"..." / L'...' (and u/U/u8 forms) are one preprocessing token, so an
+ * identifier-like prefix must not be macro-expanded. */
+static bool pp_skip_prefixed_literal(const char *p, const char *end, const char **next) {
+    if (p >= end || (*p != 'L' && *p != 'u' && *p != 'U')) return false;
+    size_t n = (*p == 'u' && p + 1 < end && p[1] == '8') ? 2u : 1u;
+    if (p + n >= end || (p[n] != '"' && p[n] != '\'')) return false;
+    *next = skip_quoted(p + n, end);
+    return true;
+}
+
 static const char *pp_number_end(const char *p, const char *end) {
     const char *digit = p + (*p == '.');
     if (digit == end || *digit < '0' || *digit > '9') return p;
@@ -739,7 +749,10 @@ static CfStr substitute_macro(const MacroDef *m, CfStr body, const CfStr *args, 
         bool placemarker = false;
         const char *start = p;
         const char *number_end = pp_number_end(p, end);
-        if (*p == '"' || *p == '\'') {
+        const char *pref_end;
+        if (pp_skip_prefixed_literal(p, end, &pref_end)) {
+            p = pref_end;
+        } else if (*p == '"' || *p == '\'') {
             p = skip_quoted(p, end);
         } else if (number_end != p) {
             p = number_end;
@@ -873,6 +886,11 @@ static bool expand_to_buf(CfStr input, int exp_depth, PpBuffer *out, MacroTail *
     const char *segment = p;
     while (p < end) {
         const char *start = p;
+        const char *pref_end;
+        if (pp_skip_prefixed_literal(p, end, &pref_end)) {
+            p = pref_end;
+            continue;
+        }
         if (is_ident_start(*p)) {
             do { p++; } while (p < end && is_ident_char(*p));
             CfStr name = cf_str_between(start, p);
@@ -1039,16 +1057,24 @@ static PpInt pe_primary(PpExpr *expr, unsigned depth, bool evaluate) {
             if (!pe_take(expr, ')')) cf_die(s_source_line, "expected ')' in preprocessor expression");
             return value;
         }
-        if (*p == '\'') {
-            const char *next = skip_quoted(p, end);
-            if (next - p < 3 || next[-1] != '\'')
+        if (*p == '\'' || *p == 'L' || *p == 'u' || *p == 'U') {
+            size_t prefix = 0;
+            if (*p != '\'') {
+                prefix = (*p == 'u' && p + 1 < end && p[1] == '8') ? 2u : 1u;
+                if (p + prefix >= end || p[prefix] != '\'') goto pp_not_char;
+            }
+            const char *quote = p + prefix;
+            const char *next = skip_quoted(quote, end);
+            if (next - quote < 3 || next[-1] != '\'')
                 cf_die(s_source_line, "unterminated character constant in preprocessor expression");
-            p++;
-            int value = narrow_character(&p, (uint32_t)s_source_line);
-            if (p != next - 1) cf_die(s_source_line, "invalid character constant in preprocessor expression");
+            quote++;
+            int value = narrow_character(&quote, (uint32_t)s_source_line);
+            if (quote != next - 1)
+                cf_die(s_source_line, "invalid character constant in preprocessor expression");
             expr->pos = next;
             return (PpInt){(uint64_t)value, false};
         }
+        pp_not_char:;
         if (is_ident_start(*p)) {
             const char *start = p;
             do { p++; } while (p < end && is_ident_char(*p));
@@ -1686,7 +1712,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
 #endif
     int line = 1;
     int line_bias = 0;
-    int cond_stack[32];
+    int cond_stack[256];
     int cond_sp = 0;
     bool active = true;
     bool in_block_comment = false;
@@ -1758,22 +1784,22 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                 const char *id = q;
                 while (q < end && is_ident_char(*q)) q++;
                 bool ok = active && (find_macro(cf_str_between(id, q)) >= 0);
-                if (cond_sp >= 32)
-                    cf_die(line, "nested #if exceeds %d (conditional stack full)", 32);
+                if (cond_sp >= 256)
+                    cf_die(line, "nested #if exceeds %d (conditional stack full)", 256);
                 cond_stack[cond_sp++] = (active ? 2 : 0) | (ok ? 1 : 0);
                 active = ok;
             } else if (cf_str_eq(directive, CF_STR_LIT("ifndef"))) {
                 const char *id = q;
                 while (q < end && is_ident_char(*q)) q++;
                 bool ok = active && (find_macro(cf_str_between(id, q)) < 0);
-                if (cond_sp >= 32)
-                    cf_die(line, "nested #if exceeds %d (conditional stack full)", 32);
+                if (cond_sp >= 256)
+                    cf_die(line, "nested #if exceeds %d (conditional stack full)", 256);
                 cond_stack[cond_sp++] = (active ? 2 : 0) | (ok ? 1 : 0);
                 active = ok;
             } else if (cf_str_eq(directive, CF_STR_LIT("if"))) {
                 bool ok = active && eval_pp_if_cond(cf_str_between(q, end));
-                if (cond_sp >= 32)
-                    cf_die(line, "nested #if exceeds %d (conditional stack full)", 32);
+                if (cond_sp >= 256)
+                    cf_die(line, "nested #if exceeds %d (conditional stack full)", 256);
                 cond_stack[cond_sp++] = (active ? 2 : 0) | (ok ? 1 : 0);
                 active = ok;
             } else if (cf_str_eq(directive, CF_STR_LIT("elif"))) {
@@ -1952,7 +1978,8 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                     }
                 }
                 /* other pragmas accepted and ignored (tigr.h uses #pragma once) */
-            } else if (active && cf_str_eq(directive, CF_STR_LIT("warning"))) {
+            } else if (active && (cf_str_eq(directive, CF_STR_LIT("warning")) ||
+                                  cf_str_eq(directive, CF_STR_LIT("ident")))) {
                 /* accepted and ignored (no warning infrastructure) */
             } else if (active && directive.len) {
                 directive = cf_str_clip(directive, 31);
@@ -2181,7 +2208,7 @@ static int parse_escape(const char **pp, uint32_t line) {
                 val = (val << 3) | (*p++ - '0');
             }
         } else {
-            cf_die((int)line, "invalid escape sequence \\%c", c);
+            val = (unsigned char)c;
         }
         break;
     }
@@ -2601,6 +2628,13 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__int32", "int");
         DEFINE_MACRO("__int64", "long long");
     }
+    DEFINE_MACRO("__GNUC__", "4");
+    DEFINE_MACRO("__GNUC_MINOR__", "2");
+    DEFINE_MACRO("__GNUC_PATCHLEVEL__", "1");
+    {
+        static const CfStr pragma_arg = CF_STR_INIT("x");
+        cf_pp_define_macro(CF_STR_LIT("_Pragma"), CF_STR_LIT(""), &pragma_arg, 1, false, true);
+    }
     DEFINE_MACRO("__LINE__", "__LINE__");
     if (cf_char_is_unsigned()) DEFINE_MACRO("__CHAR_UNSIGNED__", "1");
 
@@ -2993,12 +3027,17 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
         /* Character literal */
         if (*p == '\'') {
             p++;
-            int val = narrow_character(&p, line);
+            uint64_t val = 0;
+            int chars = 0;
+            while (*p && *p != '\'') {
+                val = (val << 8) | (uint64_t)(uint8_t)narrow_character(&p, line);
+                chars++;
+            }
             if (*p != '\'') {
                 cf_die((int)line, "unterminated character literal");
             }
             p++;
-            if (!cf_char_is_unsigned()) val = (signed char)val;
+            if (chars == 1 && !cf_char_is_unsigned()) val = (uint64_t)(int64_t)(signed char)val;
             emit_tok(TOK_CHAR, 1, line, (int64_t)val);
             continue;
         }

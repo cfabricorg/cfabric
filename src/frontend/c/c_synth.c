@@ -2050,6 +2050,7 @@ static void register_function_prototype(CfStr name, FnSig sig, DeclAttributes at
     ef->param_offset = sig.param_offset;
     ef->num_params = sig.num_params;
     ef->is_variadic = sig.is_variadic;
+    ef->no_prototype = ef->no_prototype || sig.no_prototype;
     ef->visibility = visibility;
     ef->no_inline = no_inline;
     ef->weak = weak;
@@ -2796,6 +2797,7 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                         c->param_offset = sig.param_offset;
                         c->num_params  = nparams;
                         c->is_variadic = is_va ? 1 : 0;
+                        c->no_prototype = sig.no_prototype;
                         c->is_static   = 1;
                     }
                     g_cf.cores[cid].no_inline |= attrs.no_inline;
@@ -2814,10 +2816,9 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                     IPCore *old = &g_cf.cores[cid];
                     if (old->is_defined)
                         cf_die((int)cur_line(), "redefinition of function '%.*s'", CF_STR_FMT(name));
-                    if (old->is_static != (is_stat ? 1 : 0))
-                        cf_die((int)cur_line(), "%s declaration of '%.*s' follows %s declaration",
-                               is_stat ? "static" : "non-static", CF_STR_FMT(name),
-                               is_stat ? "non-static" : "static");
+                    if (is_stat && !old->is_static)
+                        cf_die((int)cur_line(), "static declaration of '%.*s' follows non-static declaration",
+                               CF_STR_FMT(name));
                     if (!fn_signature_matches(old->ret_type, old->num_params, old->param_offset,
                                               old->is_variadic != 0, ty, nparams, sig.param_offset,
                                               is_va != 0))
@@ -2837,6 +2838,9 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                         cf_die((int)cur_line(), "conflicting types for '%.*s'", CF_STR_FMT(name));
                 }
                 bool internal = is_stat || (cid >= 0 && g_cf.cores[cid].is_static);
+                bool old_no_prototype = sig.no_prototype ||
+                    (cid >= 0 && g_cf.cores[cid].no_prototype) ||
+                    (eid >= 0 && g_cf.externs[eid].no_prototype);
                 if (eid >= 0 && g_cf.externs[eid].asm_label)
                     cf_die((int)cur_line(), "assembler label on a function definition is unsupported");
                 uint8_t visibility = cf_merge_visibility(eid >= 0 ? g_cf.externs[eid].visibility : 0,
@@ -2860,6 +2864,7 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                 c->body_param_offset = cf_save_body_params(pnames, nparams);
                 c->num_params  = nparams;
                 c->is_variadic = is_va ? 1 : 0;
+                c->no_prototype = old_no_prototype;
                 c->is_defined  = 1;
                 c->state       = CF_CORE_SYNTHESIZED;
                 c->is_static  = internal;
@@ -2940,6 +2945,7 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
             ef->ret_type   = g_cf.cores[i].ret_type;
             ef->param_offset = g_cf.cores[i].param_offset;
             ef->num_params = g_cf.cores[i].num_params;
+            ef->no_prototype = g_cf.cores[i].no_prototype;
             ef->nullability = g_cf.cores[i].nullability;
         }
     }

@@ -759,6 +759,7 @@ typedef struct {
     uint32_t param_offset;
     uint8_t num_params;
     uint8_t is_variadic;
+    uint8_t no_prototype;  /* old-style (K&R) parameter list: calls need not match */
 } FnSig;
 
 typedef struct {
@@ -869,6 +870,7 @@ typedef struct {
     uint32_t param_offset;
     uint8_t  num_params;
     uint8_t  is_variadic;
+    uint8_t  no_prototype;
     uint8_t  is_var;            /* 1 = extern *variable*, 0 = function */
     uint8_t  visibility;
     bool     no_inline;
@@ -936,6 +938,7 @@ typedef struct {
     uint16_t num_fp_flops;     /* FP Flip-Flop slots used */
     uint16_t num_spills;       /* Spilled combinational wires */
     uint8_t  is_variadic;      /* 1 if defined with `...` (va_start is legal) */
+    uint8_t  no_prototype;     /* old-style (K&R) parameter list */
     uint8_t  uses_va_start;
     uint8_t  label_addresses;
     uint8_t  visibility;
