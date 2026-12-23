@@ -131,3 +131,23 @@ __global ranks_ref = &map[string]int{'first': 1}
 fn test_global_map_reference() {
 	assert (*ranks_ref)['first'] == 1
 }
+
+struct CounterRoot {
+	link &GlobalCounter
+}
+
+fn new_root() CounterRoot {
+	return CounterRoot{link: &GlobalCounter{value: 42}}
+}
+
+const initial_root = new_root()
+
+__global active_root = initial_root
+
+struct CounterView {
+	counter &GlobalCounter = active_root.link
+}
+
+fn test_field_default_reads_inferred_global() {
+	assert CounterView{}.counter.value == 42
+}

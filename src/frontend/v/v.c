@@ -16360,7 +16360,8 @@ static void layout_fields(VParser *p, VRecord *record) {
                 save_field_default(&member, start);
                 skip_block(&p->lex);
             } else if (!defer_named_field_default(p, &member, nested != NULL || array_type(type) ||
-                                                   (callback_type(type) && !cf_str_eq(token(p).text, CF_STR_LIT("nil"))))) {
+                                                   ((record_type(single_pointer_target(type)) || callback_type(type)) &&
+                                                    !cf_str_eq(token(p).text, CF_STR_LIT("nil"))))) {
                 if (nested) {
                     VLexer start = p->lex;
                     VType literal = parse_type(p);

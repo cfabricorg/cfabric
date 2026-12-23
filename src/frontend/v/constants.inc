@@ -27,16 +27,10 @@ static bool defer_named_field_default(VParser *p, VField *field, bool allow_refe
     if (after.token.kind != V_NAME) return false;
     v_advance(&after);
     bool qualified = after.token.kind == '.';
-    if (qualified) {
+    while (after.token.kind == '.') {
         v_advance(&after);
-        if (after.token.kind != V_NAME) return false;
+        if (!word_token(after.token)) return false;
         v_advance(&after);
-    }
-    if (qualified && after.token.kind == '.') {
-        v_advance(&after);
-        if (after.token.kind != V_NAME) return false;
-        v_advance(&after);
-        if (after.token.kind != '(') return false;
     }
     if (type_application_followed_by(after, '(')) v_skip_group(&after, '[');
     if (after.token.kind == '(') {
