@@ -1196,6 +1196,12 @@ static VValue widen_integer(VParser *p, VType type, VValue value);
 static VValue int128_to_float(VParser *p, VType type, VValue value, int at);
 static VValue float_to_int128(VParser *p, VType type, VValue value, int at);
 
+static bool interface_has_mutable_field(const VRecord *record) {
+    for (uint32_t i = 0; i < record->field_count; i++)
+        if (record->fields[i].interface_field && record->fields[i].mutable) return true;
+    return false;
+}
+
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
     if (value.type == type) return value;
@@ -1333,7 +1339,10 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     }
     if (option_type(type)) return pack_option(p, type, value, at);
     if (sum_type(type)) return pack_sum(p, type, value, at);
-    if (interface_type(type)) return pack_interface(p, type, value, at, false);
+    if (interface_type(type)) {
+        bool borrow = explicit && value.writable && value.stable_record && interface_has_mutable_field(record_of(type));
+        return pack_interface(p, type, value, at, borrow);
+    }
     if (callback_type(type) &&
         (compatible_callback(type, value.type, 0) || value.type == VT_NIL ||
          (explicit && underlying(value.type) == VT_POINTER))) {
@@ -16870,6 +16879,7 @@ static const char *send_operand_end(VLexer end) {
 
 static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *expression_end, const char **closing) {
     unsigned depth = 0, count = 0;
+    const char *interface_operand = NULL;
     const char *captures_end = NULL, *spawn_end = NULL, *send_end = NULL, *retained_end = NULL;
     do {
         if (lex.token.kind == '{') depth++;
@@ -16917,6 +16927,13 @@ static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *exp
                 if (v_skip_group(&end, '(')) retained_end = end.token.text.ptr;
             }
             VRecord *cast = isupper((unsigned char)previous.text.ptr[0]) ? find_record(module, previous.text) : NULL;
+            /* A mutable interface field can keep a reference to this
+             * binding even when the interface leaves the current scope. */
+            if (cast && cast->is_interface && interface_has_mutable_field(cast)) {
+                VLexer operand = lex;
+                v_advance(&operand);
+                if (operand.token.kind == V_NAME) interface_operand = operand.token.text.ptr;
+            }
             if ((cast && cast->is_interface) || cf_str_eq(previous.text, CF_STR_LIT("try_push")))
                 send_end = send_operand_end(lex);
         }
@@ -16929,7 +16946,8 @@ static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *exp
         bool escapes_binding = mut_argument && ((spawn_end && previous.text.ptr < spawn_end) ||
                                               (retained_end && previous.text.ptr < retained_end));
         bool capture = mut_argument && captures_end && previous.text.ptr < captures_end;
-        bool receiver = previous.kind == V_NAME && borrows_method_receiver(lex, &escapes_binding);
+        bool receiver = previous.kind == V_NAME &&
+            (previous.text.ptr == interface_operand || borrows_method_receiver(lex, &escapes_binding));
         if (receiver || address || (mut_argument && lex.token.kind == V_NAME)) {
             VLexer after = lex;
             VToken name = receiver ? previous : lex.token;

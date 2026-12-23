@@ -797,3 +797,28 @@ fn test_scalar_alias_interface_receiver() {
 	mut label := LabelView(DisplayLabel('hello'))
 	assert read_label(mut label).display() == 'hello'
 }
+
+interface CountField {
+mut:
+	n int
+}
+
+interface CountSnapshot {
+	n int
+}
+
+struct FieldCounter {
+mut:
+	n int
+}
+
+fn test_mutable_interface_field_borrows_local() {
+	mut counter := FieldCounter{1}
+	mut view := CountField(counter)
+	snapshot := CountSnapshot(counter)
+	counter.n = 2
+	assert view.n == 2
+	assert snapshot.n == 1
+	view.n = 3
+	assert counter.n == 3
+}

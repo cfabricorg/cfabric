@@ -466,9 +466,11 @@ An explicit `implements` list on a struct or union checks its fields and
 methods against each named interface, including generic specializations.
 Converting a generic struct to an interface also specializes methods whose
 type parameters are supplied by the receiver.
-Converting a struct value to an interface copies it into application-owned
-storage. Nested managed arrays are copied to the same owner. Converting a
-struct pointer keeps the original receiver and its lifetime.
+Converting a struct value to an interface normally copies it into
+application-owned storage. Nested managed arrays use the same owner.
+An explicit conversion of a mutable local to an interface with mutable
+fields keeps those fields connected to the local. Converting a struct
+pointer keeps the original receiver and its lifetime.
 Interfaces can embed other interfaces and convert to interfaces whose
 methods they provide. Converted values keep the concrete receiver.
 For `is`, `!is`, `match` and `as` against another interface, the concrete
