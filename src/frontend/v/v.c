@@ -5187,8 +5187,8 @@ static VValue sum_field_address(VParser *p, VValue base, VToken member) {
     return result;
 }
 
-/* An indexed sum can select a field belonging to a single variant.
- * Keep its storage in the array so writes through the selector persist. */
+/* A call result or indexed sum can select a field unique to one variant.
+ * Keep the original storage so writes to array elements persist. */
 static int unique_sum_field(const VRecord *sum, VToken name, VField *field) {
     int match = -1;
     for (uint32_t i = 0; i < sum->field_count; i++) {
@@ -5203,7 +5203,7 @@ static int unique_sum_field(const VRecord *sum, VToken name, VField *field) {
     return match;
 }
 
-static VValue indexed_sum_receiver(VParser *p, VValue base) {
+static VValue temporary_sum_receiver(VParser *p, VValue base) {
     if (!sum_type(base.type) || kind(p) != '.') return base;
     VLexer after = p->lex;
     v_advance(&after);
@@ -5217,7 +5217,7 @@ static VValue indexed_sum_receiver(VParser *p, VValue base) {
     int match = unique_sum_field(sum, name, &field);
     if (match < 0) return base;
     VValue tag = load_field(p, base, &sum_tag_field);
-    guard_or_panic(p, compare(p, CC_EQ, tag, constant(p, VT_INT, match)).wire, "wrong variant for indexed sum field");
+    guard_or_panic(p, compare(p, CC_EQ, tag, constant(p, VT_INT, match)).wire, "wrong variant for selected sum field");
     VValue value = load_field(p, base, &sum->fields[match]);
     value.writable = base.writable;
     return value;
@@ -6909,7 +6909,7 @@ static VValue parse_function_call(VParser *p, int id, const VValue *receiver, bo
         g_cf.node_count = first_arg;
         return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
     }
-    return value;
+    return temporary_sum_receiver(p, value);
 }
 
 static VValue parse_function_args(VParser *p, int id, const VValue *receiver) {
@@ -6924,7 +6924,8 @@ static VValue parse_callback_args(VParser *p, VValue callable, int at) {
     VCallback signature = *callback_of(callable.type);
     VValue args[MAX_CALL_ARGS];
     parse_args(p, signature.params, 0, signature.count, signature.mutable_params, signature.variadic, args);
-    return invoke_v_callback(p, callable, signature.result, args, signature.count);
+    VValue result = invoke_v_callback(p, callable, signature.result, args, signature.count);
+    return temporary_sum_receiver(p, result);
 }
 
 static VValue interface_method_code(VParser *p, VValue receiver, const VField *method) {
@@ -6952,7 +6953,8 @@ static VValue parse_interface_method(VParser *p, VValue receiver, VToken name) {
     args[0] = interface_receiver(p, receiver, method);
     parse_args(p, signature.params, 1, signature.count, signature.mutable_params, signature.variadic, args);
     VValue callable = interface_method_code(p, receiver, method);
-    return invoke(p, OP_CALL_IND, callable.wire, signature.result, args, signature.count);
+    VValue result = invoke(p, OP_CALL_IND, callable.wire, signature.result, args, signature.count);
+    return temporary_sum_receiver(p, result);
 }
 
 static VType function_reference_type(VParser *p, int id, VToken name) {
@@ -8820,7 +8822,7 @@ static VValue lower_subscript(VParser *p, VValue collection, bool gated, bool by
         return optional_index(p, collection, index, at);
     check_index_bounds(p, collection, index, at);
     VValue value = load_element(p, collection, index);
-    value = indexed_sum_receiver(p, value);
+    value = temporary_sum_receiver(p, value);
     if (underlying(value.type) == VT_STRING) value.string_binding = V_STRING_MEMBER;
     return value;
 }
@@ -12890,7 +12892,7 @@ static void append_array_path(VParser *p, VValue base, int at) {
             VValue index = subscript_expression(p, at);
             expect(p, ']', "']' after array index");
             check_index_bounds(p, base, index, at);
-            base = indexed_sum_receiver(p, load_element(p, base, index));
+            base = temporary_sum_receiver(p, load_element(p, base, index));
             if (!take(p, V_SHL)) continue;
             append_array_element(p, base, at);
             return;
@@ -14100,8 +14102,10 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
                 p->local = slot;
                 if (underlying(value.type) == VT_STRING) init_string_local(p, slot, value);
                 else write_slot(p, slot, value);
-            } else if (!sum && count == 1) {
-                uint32_t fact = save_narrowing((VNarrowing){.address = subject.wire, .target = type}, line(p));
+            } else if (count == 1) {
+                CfStr spelling = sum ? sum->fields[variant].name : (CfStr){0};
+                uint32_t fact = save_narrowing((VNarrowing){.address = subject.wire, .target = type,
+                    .spelling = spelling}, line(p));
                 p->narrowing = join_narrowing(fact, previous, line(p));
             }
             if (specialize && count > 1) p->locals[p->local].aggregate_slot = source + 1;
