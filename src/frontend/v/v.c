@@ -10138,17 +10138,35 @@ static VValue map_equality(VParser *p, VValue lhs, VValue rhs, int at) {
     VValue zero = constant(p, VT_INT, 0);
     write_slot(p, result, constant(p, VT_BOOL, false));
     branch(p, OP_BRNZ, compare(p, CC_NE, length, other_length).wire, done);
-    VValue values = load_field(p, lhs, &record->fields[1]);
-    VValue other_values = load_field(p, rhs, &record->fields[1]);
     uint16_t cursor = typed_slot(p, VT_INT);
     write_slot(p, cursor, zero);
     mark(p, next);
     VValue index = read_slot(p, VT_INT, cursor);
+    VType element = array_of(record->fields[1].type).element;
+    bool aggregate = array_type(element) || record_type(element);
+    if (aggregate) {
+        keys = load_field(p, lhs, &record->fields[0]);
+        other_keys = load_field(p, rhs, &record->fields[0]);
+        length = array_length(p, keys);
+    }
     branch(p, OP_BRNZ, compare(p, CC_GE, index, length).wire, equal);
-        VValue other_index = map_key_index(p, load_element(p, keys, index), other_keys);
+    VValue key = load_element(p, keys, index);
+    if (aggregate && array_type(key.type)) key = snapshot_fixed_array(p, key);
+    VValue other_index = map_key_index(p, key, other_keys);
     branch(p, OP_BRNZ, compare(p, CC_LT, other_index, zero).wire, done);
-    VValue a = load_element(p, values, index), b = load_element(p, other_values, other_index);
+    VValue a = load_element(p, load_field(p, lhs, &record->fields[1]), index);
+    VValue b = load_element(p, load_field(p, rhs, &record->fields[1]), other_index);
     branch(p, OP_BRZ, field_equality(p, a, b, at).wire, done);
+    if (aggregate) {
+        /* A nested == method may delete entries on either side. V tests
+         * right-hand membership after the comparison. Our dense arrays
+         * shift on deletion, so revisit the current slot if its key moved. */
+        VValue current = map_key_index(p, key, load_field(p, rhs, &record->fields[0]));
+        branch(p, OP_BRNZ, compare(p, CC_LT, current, zero).wire, done);
+        keys = load_field(p, lhs, &record->fields[0]);
+        branch(p, OP_BRNZ, compare(p, CC_GE, index, array_length(p, keys)).wire, equal);
+        branch(p, OP_BRZ, map_key_equality(p, key, load_element(p, keys, index), at).wire, next);
+    }
     write_slot(p, cursor, int_op(p, OP_ADD, index, constant(p, VT_INT, 1)));
     jump(p, next);
     mark(p, equal);

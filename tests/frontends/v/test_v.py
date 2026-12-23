@@ -73,6 +73,7 @@ UPSTREAM = {
     "builtin_arrays/generic_direct_array_access_compound_assign_test.v": "",
     "builtin_maps/map_builtin_call_test.v": "",
     "builtin_maps/map_complex_array_test.v": "2\n",
+    "builtin_maps/map_equality_mutating_operator_test.v": "",
     "builtin_maps/map_fixed_array_keys_test.v": "",
     "builtin_maps/map_high_order_assign_test.v": "{'hello': {'hi': 1}}\n",
     "builtin_maps/map_key_alias_test.v": "",
