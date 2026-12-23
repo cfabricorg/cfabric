@@ -447,3 +447,17 @@ fn test_array_interface_shares_data_with_a_separate_header() {
 	assert info.len == 1
 	assert unsafe { *(&int(info.data)) } == 42
 }
+
+struct InterfaceBatch {
+	items []Context
+}
+
+fn test_mutable_iteration_over_interface_field() {
+	mut batch := InterfaceBatch{[Context(4)]}
+	mut count := 0
+	for mut item in batch.items {
+		assert (item as int) == 4
+		count++
+	}
+	assert count == 1
+}

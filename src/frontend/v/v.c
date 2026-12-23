@@ -13744,8 +13744,12 @@ static void emit_iteration(VParser *p, VLoop *loop) {
         emit_iterator_loop(p, loop, source, index, item, mutable, at);
         return;
     }
+    /* Iteration through references mutates the pointee, even when the
+     * expression providing the container is not itself assignable. */
+    if (mutable && !source.writable && array_type(source.type) && interface_type(array_of(source.type).element))
+        copy_values = true;
     if (mutable && !reference_values && !copy_values &&
-        (range || !array_type(source.type) || (!source.writable && !(references && source.slice_view))))
+        (range || !array_type(source.type) || (!source.writable && !references)))
         cf_die(at, "V: mutable iteration requires a mutable array or map");
     if (mutable && !reference_values && source.array_binding && array_type(array_of(source.type).element)) {
         VValue binding = {.type = source.type, .wire = source.array_binding - 1};
