@@ -3019,6 +3019,8 @@ struct Node { child Pair }
 struct WithCount { count Count }
 type Count = int
 type Choice = Count | string
+type NumberOrText = int | string
+type NumberAlias = NumberOrText
 type AliasLeaf = Leaf
 struct WithAlias { leaf AliasLeaf }
 type PairAlias = (int, string)
@@ -3046,6 +3048,12 @@ fn main() {
     println(WithCount{count: Count(6)})
     println(Choice(Count(7)))
     println(Choice('hi'))
+    direct := unsafe { &NumberAlias(NumberOrText(int(0))) }
+    if direct is int { println(direct) }
+    mut items := [unsafe { &NumberAlias(NumberOrText(int(5))) }]
+    for mut item in items {
+        if mut item is int { println(item) }
+    }
     println('${AliasLeaf(leaf)}')
     println(WithAlias{AliasLeaf(leaf)})
     println(PairAlias(pair()).str())
@@ -3071,6 +3079,8 @@ WithCount{
 }
 Choice(Count(7))
 Choice('hi')
+0
+NumberAlias(NumberOrText(5))
 AliasLeaf(Leaf{
     n: 2
 })

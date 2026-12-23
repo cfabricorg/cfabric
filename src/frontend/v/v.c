@@ -110,6 +110,7 @@ typedef struct {
     CfStr numeric_spelling;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
     bool record_reference; /* A mut parameter or reference receiver passed by address. */
+    bool iteration_ref; /* A mutable for-in binding backed by the collection. */
     bool failure, numeric_literal, global_record, borrowed_option, reflected_option, reflected_enum, mutable_reference;
     bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
@@ -2408,6 +2409,7 @@ static VValue local_value(VParser *p, int index) {
     value.local_method = local->local_method;
     value.addressable_record = local->addressable_record;
     value.record_reference = local->borrowed_record;
+    value.iteration_ref = local->iteration_ref;
     value.shared = local->shared;
     if (local->shared) value.shared_address = read_slot(p, VT_POINTER, index).wire + 1;
     value.stable_record = local->stable_record;
@@ -10454,6 +10456,12 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
     if (kind(p) == '{' && p->depth == p->match_subject_depth) return value;
     if (p->expected_branch_depth == p->depth && value.type == p->expected_branch && interface_type(value.type))
         return value;
+    /* A mutable loop binding prints the alias stored in the collection.
+     * A direct pointer binding instead prints its narrowed payload. */
+    if (value.iteration_ref && p->depth == p->display_depth && kind(p) == ')' &&
+        alias_type(single_pointer_target(value.type)) && sum_type(single_pointer_target(value.type)) &&
+        find_narrowing(p->narrowing, value.wire, true))
+        return variant_receiver(p, value);
     /* A shared sum alias is formatted from its locked storage. A custom
      * str method also needs the full sum, even under a variant guard. */
     if (p->depth == p->display_depth && alias_type(value.type) && sum_type(value.type) &&

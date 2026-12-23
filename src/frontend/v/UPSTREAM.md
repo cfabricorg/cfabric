@@ -96,7 +96,7 @@ The [mutable iteration case](https://github.com/vlang/v/blob/aa13c8111c/vlib/v/t
 expects `AliasValue(Value(5))`. With `-gc none`, Clang prints that value and
 native ARM64 prints `AliasValue(unknown sum type value)`. Both outputs are
 unchanged by [vlang/v#35836](https://github.com/vlang/v/pull/35836), which
-addresses the direct pointer case. CFabric prints the narrowed integer `5`.
+addresses the direct pointer case. CFabric matches Clang for the loop binding.
 
 ```v
 type Value = int | i64 | string
