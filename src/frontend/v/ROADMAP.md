@@ -117,7 +117,7 @@ V functions accept `&string` references and can read their `.str` and
 its pointer cell into application-owned storage. The existing bytes stay in
 place, and later assignments to the binding remain visible through the reference.
 Strings can interpolate values with `${expression}`.
-Fixed and dynamic arrays, maps, options, tuples, sum types, and non-recursive
+Fixed and dynamic arrays, maps, options, tuples, sum types, and recursive
 structs share formatting across `print`, `println`, interpolation, and
 `.str()`. Structs can supply a custom `str() string` method. Formatting
 preserves typed nil struct references and supports nested values and aliases.
@@ -126,12 +126,15 @@ elements follow C string handling.
 `dump(expr)` evaluates the expression once, writes its source location, text,
 and formatted value to standard error, and returns the original value.
 String interpolation accepts minimum widths such as `${name:10s}` and
-`${name:-10}`. Width counts UTF-8 runes. Combining sequences and wide
-characters can differ from V's grapheme display widths.
-Numeric interpolation accepts width and padding such as `${hour:02}` and
-floating-point precision such as `${value:.3f}`. With the V standard library
-available, default float interpolation uses the builtin `str()` methods for
-short decimals, signed zero and scientific notation. Integers support `:b` and
+`${name:-10}`. With vlib, width uses `utf8_str_visible_length` to count
+display cells for combining marks and joined emoji. Standalone builds
+without vlib count UTF-8 runes.
+Numeric interpolation accepts sign and padding flags such as `${hour:+03}`.
+Widths and precisions can be expressions, as in `${value:(width).(places)f}`.
+With vlib, default float interpolation uses the builtin `str()` methods.
+Fixed precision such as `${value:.3f}` rounds the shortest decimal digits
+and preserves trailing zeros. Omitting the type letter trims trailing zeros
+and uses exponent notation for very small and large magnitudes. Integers support `:b` and
 `:x` for binary and hexadecimal and `:c` for a UTF-8 character.
 `:p` formats a reference as an address. Function values display their
 signature in print, interpolation, `dump`, and `.str()`.
