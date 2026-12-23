@@ -938,6 +938,26 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
     case RS_EXPR_STRUCT_LIT:
         if (out_sid) *out_sid = e->u.struct_lit.struct_id;
         return RS_TY_STRUCT;
+    case RS_EXPR_VEC_LIT: {
+        RsTypeKind ety = RS_TY_INFER;
+        int esid = -1;
+        if (e->u.vec_lit.is_repeat)
+            ety = infer_arg_type(ctx, e->u.vec_lit.repeat_val, &esid);
+        else if (e->u.vec_lit.elems.count > 0)
+            ety = infer_arg_type(ctx, e->u.vec_lit.elems.items[0], &esid);
+        if (!rs_type_is_unresolved(ety)) {
+            int vsid = rs_find_struct(ctx->mod, "Vec", 3);
+            if (vsid >= 0 && ctx->mod->structs[vsid].type_param_count == 1) {
+                int inst = rs_intern_generic_struct1(ctx->mod, vsid, ety, esid,
+                                                     e->span);
+                if (inst >= 0) {
+                    if (out_sid) *out_sid = inst;
+                    return RS_TY_STRUCT;
+                }
+            }
+        }
+        break;
+    }
     case RS_EXPR_TUPLE_INDEX: {
         int bsid = -1;
         RsTypeKind bty = infer_arg_type(ctx, e->u.tuple_index.base, &bsid);
