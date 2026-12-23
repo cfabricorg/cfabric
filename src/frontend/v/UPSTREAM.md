@@ -1,6 +1,10 @@
 # Reference V compatibility notes
 
-**3 of 33 upstream findings remain open as of 2026-12-23.** The previous 30 fixes
+**4 of 34 upstream findings remain open as of 2026-12-23.** Three have pending
+fixes. The fourth concerns printing a mutable loop binding on native ARM64.
+All four reproduce on [V `aa13c8111c`](https://github.com/vlang/v/commit/aa13c8111cb35be42f6cdef61cb39023676484e2).
+
+The previous 30 fixes
 are in [V `2f982fb48c`](https://github.com/vlang/v/commit/2f982fb48c6d7a9d81771a6400477a2310908da9).
 The 31 example programs for those findings produced matching output with
 Clang and native ARM64 on macOS. The failure descriptions refer to the
@@ -10,7 +14,7 @@ CFabric matches the 31 examples for the merged fixes on macOS ARM64.
 
 ## Returning a converted interface pointer loses its fields
 
-**Open on V `2f982fb48c`**
+**Proposed fix in [vlang/v#35835](https://github.com/vlang/v/pull/35835)**
 
 CFabric prints `one` and `second`. On macOS ARM64, both
 `v -gc none -cc clang run main.v` and `v -gc none -b arm64 run main.v`
@@ -43,7 +47,7 @@ fn main() {
 
 ## Printing a narrowed sum alias pointer mistakes zero for nil
 
-**Open on V `2f982fb48c`**
+**Proposed fix in [vlang/v#35836](https://github.com/vlang/v/pull/35836)**
 
 On macOS ARM64, both `v -gc none -cc clang run main.v` and
 `v -gc none -b arm64 run main.v` print `&nil`. The pointer refers to a
@@ -65,7 +69,7 @@ fn main() {
 
 ## A computed u128 range bound loses its high word
 
-**Open on V `2f982fb48c`**
+**Proposed fix in [vlang/v#35837](https://github.com/vlang/v/pull/35837)**
 
 The three values in this half-open range straddle 2^64. CFabric prints
 `3`. On macOS ARM64, `v -gc none -cc clang run main.v` prints `0`.
@@ -81,6 +85,29 @@ fn main() {
         count++
     }
     println(count)
+}
+```
+
+## ARM64 loses the sum type tag when printing a mutable loop binding
+
+**Open on V `aa13c8111c`**
+
+The [mutable iteration case](https://github.com/vlang/v/blob/aa13c8111c/vlib/v/tests/aliases/alias_smartcast_str_test.v)
+expects `AliasValue(Value(5))`. With `-gc none`, Clang prints that value and
+native ARM64 prints `AliasValue(unknown sum type value)`. Both outputs are
+unchanged by [vlang/v#35836](https://github.com/vlang/v/pull/35836), which
+addresses the direct pointer case. CFabric prints the narrowed integer `5`.
+
+```v
+type Value = int | i64 | string
+type AliasValue = Value
+fn main() {
+	mut values := [unsafe { &AliasValue(Value(int(5))) }]
+	for mut item in values {
+		if mut item is int {
+			println(item)
+		}
+	}
 }
 ```
 
