@@ -60,7 +60,9 @@ reports the exact failing tests rather than hiding them behind a pass claim.
 
 `_Complex float`, `double` and `long double` are supported: arithmetic,
 conversions, comparisons, `__real__`/`__imag__`, imaginary literals,
-initializers, and a virtual `<complex.h>`. With `--complex-only`:
+initializers, and a virtual `<complex.h>`. The Fujitsu compiler-test-suite C
+tests and their reference outputs were the reference for this work: the
+implementation was developed and checked against them. With `--complex-only`:
 
 - **5,970** complex tests selected (compile-only sources are skipped)
 - **5,852** passed

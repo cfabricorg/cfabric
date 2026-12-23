@@ -94,10 +94,12 @@ All notable changes to CFabric are recorded here. The format follows
   (conjugate), `__real__`/`__imag__`, `__builtin_complex`/`creal`/`cimag`/
   `conj`, constant folding and static/local initializers, and a virtual
   `<complex.h>` (`complex`, `I`, `CMPLX*`, inline math functions built on real
-  libm). Added `tests/frontends/c/test_complex.py` and `--complex-only` to the
-  Fujitsu runner: 5,853 of 5,897 complex tests pass, the rest being pre-existing
-  non-complex limitations, runner multi-source pairing, or last-bit/signed-zero
-  differences from the reference outputs.
+  libm). The Fujitsu compiler-test-suite C tests and their reference outputs
+  were the reference for the implementation. Added
+  `tests/frontends/c/test_complex.py` and `--complex-only` to the Fujitsu
+  runner: 5,852 of 5,970 complex tests pass, the rest being pre-existing
+  non-complex limitations, `#pragma weak`/`va_arg` tests, or last-bit/
+  signed-zero differences from the reference outputs.
 
 
 - **s390x target (IBM z/Architecture, Linux and z/OS)**:
