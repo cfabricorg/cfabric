@@ -193,6 +193,7 @@ UPSTREAM = {
     "loops/for_c_init_with_var_assign_test.v": "2\n",
     "loops/for_c_multiple_expressions_in_increment_test.v": "",
     "loops/for_c_unsigned_boundaries_test.v": "",
+    "loops/for_smartcast_test.v": "",
     "maps/map_pointer_len_test.v": "",
     "match_array_fixed_test.v": "",
     "native_struct_primitive_layout_test.v": "",

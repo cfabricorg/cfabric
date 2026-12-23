@@ -11844,7 +11844,7 @@ static VType path_root_type(const VParser *p, VToken name, const VLexer *path) {
     VType type = local_or_global_type(p, name);
     if (p->narrowing && option_type(type) && (path->token.kind == '[' || path->token.kind == V_SHL)) {
         int local = find_local(p, name.text);
-        if (local >= 0 && find_local_narrowing(p->narrowing, local, false)) return record_of(type)->fields[0].type;
+        if (local >= 0 && find_local_narrowing(p->narrowing, local, 0, false)) return record_of(type)->fields[0].type;
     }
     if (path->token.kind == '.' && p->narrowing && interface_type(method_receiver_type(type))) {
         int local = find_local(p, name.text);
@@ -14989,6 +14989,7 @@ static bool select_statement(VParser *p, bool looping);
 
 static bool emit_for(VParser *p, CfStr name) {
     int locals = p->local;
+    uint32_t outer = p->narrowing, guard = 0;
     VLoop loop = {.outer = p->loop, .name = name, .step = label(p), .end = label(p),
                   .defer_base = p->defer_count};
     for (VLoop *outer = loop.outer; name.len && outer; outer = outer->outer)
@@ -15005,6 +15006,7 @@ static bool emit_for(VParser *p, CfStr name) {
         if (!infinite) {
             VValue test = condition(p);
             branch(p, OP_BRZ, test.wire, loop.end);
+            guard = test.narrow_if_true;
         }
         VToken condition_end = expect(p, ';', "';' after for condition");
         jump(p, body);
@@ -15015,6 +15017,7 @@ static bool emit_for(VParser *p, CfStr name) {
         } while (take(p, ','));
         jump(p, head);
         mark(p, body);
+        p->narrowing = join_narrowing(guard, outer, line(p));
         if (!block(p, NULL)) jump(p, loop.step);
     } else if (iterable_header(p->lex)) {
         emit_iteration(p, &loop);
@@ -15025,10 +15028,13 @@ static bool emit_for(VParser *p, CfStr name) {
         else if (!infinite) {
             VValue test = condition(p);
             branch(p, OP_BRZ, test.wire, loop.end);
+            guard = test.narrow_if_true;
         }
+        p->narrowing = join_narrowing(guard, outer, line(p));
         if (!block(p, NULL)) jump(p, loop.step);
     }
     mark(p, loop.end);
+    p->narrowing = outer;
     p->loop = loop.outer;
     p->local = locals;
     return infinite && !loop.has_break;

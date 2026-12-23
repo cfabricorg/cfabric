@@ -771,8 +771,18 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
             v_advance(&after);
             VToken member = after.token;
             v_advance(&after);
-            if (member.kind == V_NAME && after.token.kind != '(' && after.token.kind != '[' &&
-                !select_field(record_of(receiver), member, &(VField){0})) {
+            VField field;
+            bool selected = member.kind == V_NAME && select_field(record_of(receiver), member, &field);
+            if (selected && p->narrowing && sum_type(field.type)) {
+                int local = find_local(p, name.text);
+                const VNarrowing *fact = local < 0 ? NULL :
+                    find_local_narrowing(p->narrowing, local, field.offset, true);
+                if (fact && sum_variant_index(record_of(field.type), fact->target, fact->spelling) >= 0) {
+                    *argument = after;
+                    return path_value_type(p, fact->target, argument, true);
+                }
+            }
+            if (member.kind == V_NAME && after.token.kind != '(' && after.token.kind != '[' && !selected) {
                 int module = method_module(receiver);
                 int id = module < 0 ? -1 : find_function(p, module, member.text, receiver);
                 if (id < 0 && module >= 0) id = specialize_interface_method(p, module, member.text, receiver);

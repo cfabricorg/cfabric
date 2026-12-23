@@ -56,19 +56,25 @@ static uint16_t option_address(VValue value) {
     return value.option_address ? value.option_address - 1 : value.wire;
 }
 
-static const VNarrowing *find_local_narrowing(uint32_t id, int local, bool typed) {
+static const VNarrowing *find_local_narrowing(uint32_t id, int local, uint32_t offset, bool typed) {
     if (!id) return NULL;
     const VNarrowing *fact = &narrowing.data[id - 1];
     if (fact->left) {
-        const VNarrowing *left = find_local_narrowing(fact->left, local, typed);
-        return left ? left : find_local_narrowing(fact->right, local, typed);
+        const VNarrowing *left = find_local_narrowing(fact->left, local, offset, typed);
+        return left ? left : find_local_narrowing(fact->right, local, offset, typed);
     }
     const Node *address = &g_cf.nodes[fact->address];
+    if (offset) {
+        if (address->op != OP_ADD) return NULL;
+        const Node *delta = &g_cf.nodes[address->in1];
+        if (delta->op != OP_CONST || g_cf.consts[delta->imm] != offset) return NULL;
+        address = &g_cf.nodes[address->in0];
+    }
     return (fact->target != VT_VOID) == typed && address->op == OP_FFLOP_RD && address->imm == local ? fact : NULL;
 }
 
 static VType narrowed_local_type(uint32_t id, int local) {
-    const VNarrowing *fact = find_local_narrowing(id, local, true);
+    const VNarrowing *fact = find_local_narrowing(id, local, 0, true);
     return fact ? fact->target : VT_VOID;
 }
 
