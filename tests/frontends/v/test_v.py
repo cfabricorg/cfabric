@@ -1875,7 +1875,10 @@ def test_upstream_runner():
         suite.mkdir(parents=True)
         (suite / "a_test.v").write_text("""// vtest build: !tinyc && !msvc // native
 // vtest vflags: -enable-globals -gc none -w -nocache -d first -d second=42
+@[deprecated]
+fn old_value() int { return 42 }
 fn test_defines() {
+    assert old_value() == 42
     $if first ? {
         assert $d('second', 0) == 42
     } $else {
@@ -1887,18 +1890,24 @@ fn test_defines() {
         (suite / "c_test.v").write_text("// vtest build: !unknown_feature?\n")
         (suite / "d_test.v").write_text("fn test_failure() { assert false }\n")
         (suite / "e_test.v").write_text("fn test_clean() { $if first ? { assert false } }\n")
+        (suite / "f_test.v").write_text("""// vtest vflags: -W
+@[deprecated]
+fn old_value() int { return 42 }
+fn test_warning() { assert old_value() == 42 }
+""")
         report = root / "report.jsonl"
         runner = ROOT / "tests/frontends/v/run_upstream.py"
         command = [sys.executable, runner, "--compiler", CFABRIC, "--vroot", root,
                    "--jobs", "2", "--report", report]
         result = run(*command, check=False)
         assert result.returncode == 1, result
-        assert "Passed 66.67% of 3 executed files and 40.00% of 5 discovered files" in result.stdout, result
+        assert "Passed 50.00% of 4 executed files and 33.33% of 6 discovered files" in result.stdout, result
         rows = [json.loads(line) for line in report.read_text().splitlines()]
-        assert [row["path"] for row in rows] == [f"{letter}_test.v" for letter in "abcde"]
-        assert [row["status"] for row in rows] == ["pass", "skip", "skip", "fail", "pass"], rows
+        assert [row["path"] for row in rows] == [f"{letter}_test.v" for letter in "abcdef"]
+        assert [row["status"] for row in rows] == ["pass", "skip", "skip", "fail", "pass", "fail"], rows
         assert rows[0]["flags"] == ["-Dfirst", "-Dsecond=42"]
-        assert rows[0]["env"] == {"CF_V_CACHE": "0"}
+        assert rows[0]["env"] == {"CF_V_CACHE": "0", "CF_V_WARNINGS": "off"}
+        assert not rows[0]["stderr"] and "is deprecated" in rows[5]["stderr"], rows
         assert "-autofree" in rows[1]["reason"] and "unknown_feature?" in rows[2]["reason"]
         assert run(*command, "--jobs", "0", check=False).returncode == 2
 

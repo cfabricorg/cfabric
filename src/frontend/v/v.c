@@ -15,6 +15,7 @@
 #include <limits.h>
 #include <math.h>
 #include <netinet/in.h>
+#include <stdarg.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
@@ -6042,10 +6043,23 @@ static bool capture_comptime_binding(VParser *p, VToken name, bool mutable, cons
 #include "closure_lowering.inc"
 #include "error_lowering.inc"
 
-static void warning_prefix(const VParser *p, int at) {
+static void v_warning(const VParser *p, int at, const char *format, ...) {
+    const char *mode = getenv("CF_V_WARNINGS");
+    if (mode && !strcmp(mode, "off")) return;
+    va_list args;
+    va_start(args, format);
+    if (mode && !strcmp(mode, "error")) {
+        char message[1024];
+        vsnprintf(message, sizeof(message), format, args);
+        va_end(args);
+        cf_die(at, "V: %s", message);
+    }
     const char *path = p->program->files[p->file].path;
     if (path) fprintf(stderr, "cfabric: %s:%d: warning: V: ", path, at);
     else fprintf(stderr, "cfabric: line %d: warning: V: ", at);
+    vfprintf(stderr, format, args);
+    va_end(args);
+    fputc('\n', stderr);
 }
 
 static void report_deprecation(VParser *p, const VFunction *function, int at) {
@@ -6060,10 +6074,10 @@ static void report_deprecation(VParser *p, const VFunction *function, int at) {
             cf_die(at, "V: function '%.*s' has been deprecated since %.*s", CF_STR_FMT(function->name),
                    CF_STR_FMT(deprecated->deadline));
     }
-    warning_prefix(p, at);
-    fprintf(stderr, "function '%.*s' is deprecated", CF_STR_FMT(function->name));
-    if (deprecated->message.len) fprintf(stderr, ", %.*s", CF_STR_FMT(deprecated->message));
-    fputc('\n', stderr);
+    if (deprecated->message.len)
+        v_warning(p, at, "function '%.*s' is deprecated, %.*s", CF_STR_FMT(function->name),
+                  CF_STR_FMT(deprecated->message));
+    else v_warning(p, at, "function '%.*s' is deprecated", CF_STR_FMT(function->name));
 }
 
 static VValue terminating_call(VParser *p, VValue value) {
@@ -6111,8 +6125,7 @@ static VValue invoke_function(VParser *p, int id, const VValue *args, int at) {
     const VFunction *function = &functions[id];
     report_deprecation(p, function, at);
     if (function->unsafe_call && !p->unsafe) {
-        warning_prefix(p, at);
-        fprintf(stderr, "call to '%.*s' requires an unsafe block\n", CF_STR_FMT(function->name));
+        v_warning(p, at, "call to '%.*s' requires an unsafe block", CF_STR_FMT(function->name));
     }
     uint8_t count = function->param_count;
     VValue string_args[MAX_CALL_ARGS], size_out = {0};
@@ -10304,8 +10317,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             }
             check_reflected_field_access(p, owner, &field, reflected, member.line);
             if (owner->is_union && !p->unsafe) {
-                warning_prefix(p, member.line);
-                fputs("reading a union field requires unsafe\n", stderr);
+                v_warning(p, member.line, "reading a union field requires unsafe");
             }
             value = read_selected_field(p, value, field);
             value.reflected_option = reflected && option_type(value.type);

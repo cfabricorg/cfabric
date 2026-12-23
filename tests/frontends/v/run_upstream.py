@@ -118,7 +118,10 @@ def directives(path, flags, overrides):
             words = iter(directive[len("vflags:"):].split())
             for word in words:
                 # CFabric permits globals, has no GC and never retries a failed compile.
-                if word in {"-enable-globals", "-no-retry-compilation", "-w"}:
+                if word in {"-enable-globals", "-no-retry-compilation"}:
+                    continue
+                if word in {"-w", "-W"}:
+                    overrides["CF_V_WARNINGS"] = "off" if word == "-w" else "error"
                     continue
                 if word == "-gc" and next(words, None) == "none":
                     continue

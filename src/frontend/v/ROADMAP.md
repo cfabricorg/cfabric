@@ -1083,6 +1083,8 @@ only in the second percentage.
 It checks host and tool conditions, translates `-d` defines to `-D`, and
 disables the C object cache for `-nocache`. Tests requesting globals or
 `-gc none` use the native defaults. Tests marked for retry run once.
+The runner sets `CF_V_WARNINGS=error` for `-W` and `CF_V_WARNINGS=off`
+for `-w`. These settings affect warnings emitted by CFabric's V frontend.
 Set `V_TEST_JOBS` to run multiple files concurrently. The default is one
 because some upstream tests share temporary paths.
 The target finishes the suite and exits with
