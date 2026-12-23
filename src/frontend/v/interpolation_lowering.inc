@@ -1079,10 +1079,22 @@ static bool autostr_allow_recurse(const VRecord *record) {
     return false;
 }
 
+static const VField display_parent = {.type = VT_POINTER};
+static const VField display_address = {.type = VT_POINTER, .offset = 8};
+static const VField display_tag = {.type = VT_INT, .packed_int = true, .offset = 16};
+static const VField display_array = {.type = VT_BOOL, .offset = 20};
+
+static VValue display_frame(VParser *p, VValue parent, VValue address, VType type) {
+    VValue frame = stack_value(p, VT_POINTER, reserve_stack(p, 24, 8));
+    store_field(p, frame, &display_parent, parent.type ? parent : constant(p, VT_POINTER, 0));
+    store_field(p, frame, &display_address, address);
+    store_field(p, frame, &display_tag, constant(p, VT_INT, type));
+    store_field(p, frame, &display_array, constant(p, VT_BOOL, array_type(type)));
+    return frame;
+}
+
 static VValue render_record(VParser *p, VValue value, VValue parent, VValue indent, bool boxed, int at) {
     const VRecord *record = record_of(value.type);
-    const VField previous = {.type = VT_POINTER}, object = {.type = VT_POINTER, .offset = 8};
-    const VField tag = {.type = VT_INT, .packed_int = true, .offset = 16};
     VValue address = {.type = VT_POINTER, .wire = value.wire};
     VValue type = constant(p, VT_INT, value.type);
     uint16_t cursor = typed_slot(p, VT_POINTER);
@@ -1107,12 +1119,19 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
     VValue level = int_op(p, OP_ADD, read_slot(p, VT_INT, depth), constant(p, VT_INT, 1));
     write_slot(p, depth, level);
     branch(p, OP_BRNZ, compare(p, CC_GE, level, constant(p, VT_INT, 64)).wire, circular);
-    VValue ancestor_type = load_field(p, node, &tag);
-    VValue ancestor = load_field(p, node, &object);
+    VValue ancestor_type = load_field(p, node, &display_tag);
+    VValue ancestor = load_field(p, node, &display_address);
     if (record->is_interface) {
         uint16_t same_type = compare(p, CC_EQ, payload_type, ancestor_type).wire;
-        uint16_t same_address = compare(p, CC_EQ, payload, ancestor).wire;
-        branch(p, OP_BRNZ, op(p, OP_AND, same_type, same_address), circular);
+        /* Boxing an array copies its header. Compare backing storage only
+         * after the dynamic tag confirms the payload is an array. */
+        uint32_t other = label(p);
+        branch(p, OP_BRZ, same_type, other);
+        branch(p, OP_BRNZ, compare(p, CC_EQ, payload, ancestor).wire, circular);
+        branch(p, OP_BRZ, load_field(p, node, &display_array).wire, other);
+        VValue data = {.type = VT_POINTER, .wire = array_data(p, payload)};
+        branch(p, OP_BRNZ, compare(p, CC_EQ, data, ancestor).wire, circular);
+        mark(p, other);
     }
     uint16_t same = compare(p, CC_EQ, type, ancestor_type).wire;
     if (structure) {
@@ -1129,13 +1148,10 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
     mark(p, circular);
     emit(p, OP_RET, 0, 0, string_constant(p, "<circular>").wire, WIRE_NONE, WIRE_NONE, 0);
     mark(p, next);
-    write_slot(p, cursor, load_field(p, node, &previous));
+    write_slot(p, cursor, load_field(p, node, &display_parent));
     jump(p, check);
     mark(p, render);
-    VValue frame = stack_value(p, VT_POINTER, reserve_stack(p, 24, 8));
-    store_field(p, frame, &previous, parent);
-    store_field(p, frame, &object, address);
-    store_field(p, frame, &tag, type);
+    VValue frame = display_frame(p, parent, address, value.type);
     VDisplayStyle nested = {.parent = frame, .indent = indent, .boxed = boxed};
     if (record->is_interface) return interface_string(p, value, nested, at);
     if (record->is_sum) return sum_string(p, value, nested, at);
@@ -1274,6 +1290,10 @@ static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, in
     style.bare_nil = true;
     VValue members = map ? load_field(p, value, &record_of(value.type)->fields[0]) : value;
     VValue values = map ? load_field(p, value, &record_of(value.type)->fields[1]) : (VValue){0};
+    if (!map && interface_type(array_of(members.type).element)) {
+        VValue data = {.type = VT_POINTER, .wire = array_data(p, members)};
+        style.parent = display_frame(p, style.parent, data, members.type);
+    }
     VValue count = array_length(p, members);
     VType strings = array_tag(VT_STRING, 0, at);
     VValue parts = allocate_array(p, strings, count, count, p->array_scope);

@@ -270,3 +270,16 @@ fn test_custom_reference_formats() {
 	m := {'key': 1}
 	assert '${&m}' == '&${m}'
 }
+
+interface DisplayItem {}
+
+fn test_interface_array_circular_display() {
+	mut items := []DisplayItem{cap: 8}
+	items << DisplayItem(3)
+	other := [DisplayItem(5)]
+	items << DisplayItem(other)
+	items << DisplayItem(items)
+	assert '${items}' == '[DisplayItem(3), DisplayItem([DisplayItem(5)]), <circular>]'
+	siblings := [DisplayItem(other), DisplayItem(other)]
+	assert '${siblings}' == '[DisplayItem([DisplayItem(5)]), DisplayItem([DisplayItem(5)])]'
+}
