@@ -391,13 +391,7 @@ static bool fixed_array_type_followed_by(VLexer lex, int delimiter) {
         v_advance(&lex);
         if (lex.token.line != at) return false;
     } while (lex.token.kind == '[');
-    /* V treats && after ] as logical AND unless it touches both sides, as in [2]&&int{}. */
-    if (lex.token.kind == V_AND) {
-        if (lex.token.text.ptr != end) return false;
-        const char *target = lex.next;
-        v_advance(&lex);
-        if (lex.token.text.ptr != target) return false;
-    }
+    if (array_logical_and(lex, end)) return false;
     while (lex.token.kind == '&' || lex.token.kind == V_AND || lex.token.kind == '?') v_advance(&lex);
     if (lex.token.kind == V_CHAN ||
         (lex.token.kind == V_NAME && cf_str_eq(lex.token.text, CF_STR_LIT("thread")))) {

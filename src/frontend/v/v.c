@@ -3206,6 +3206,27 @@ static unsigned empty_array_depth(VLexer lex) {
     return lex.token.kind == ']' || lex.token.kind == ',' ? depth : 0;
 }
 
+/* Only adjacent brackets, ampersands and pointee form []&&T. */
+static bool array_logical_and(VLexer lex, const char *end) {
+    if (lex.token.kind != V_AND) return false;
+    if (lex.token.text.ptr != end) return true;
+    const char *target = lex.next;
+    v_advance(&lex);
+    return lex.token.text.ptr != target;
+}
+
+static bool take_empty_array(VParser *p) {
+    if (kind(p) != '[' || peek(p) != ']') return false;
+    VLexer after = p->lex;
+    v_advance(&after);
+    int at = after.token.line;
+    const char *end = after.next;
+    v_advance(&after);
+    if (after.token.line == at && type_starts(after.token.kind) && !array_logical_and(after, end)) return false;
+    p->lex = after;
+    return true;
+}
+
 static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     if (kind(p) == '|' || kind(p) == V_OR || kind(p) == V_FN) {
         VType type = option_type(expected) ? record_of(expected)->fields[0].type : expected;
@@ -3216,16 +3237,8 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
         if (map_type(item)) return map_literal(p, item);
     }
     VType empty_type = option_type(expected) ? record_of(expected)->fields[0].type : expected;
-    if (array_type(empty_type) && !array_of(empty_type).length && kind(p) == '[' && peek(p) == ']') {
-        VLexer after = p->lex;
-        v_advance(&after);
-        int at = after.token.line;
-        v_advance(&after);
-        if (after.token.line != at || !type_starts(after.token.kind)) {
-            p->lex = after;
-            return empty_array(p, empty_type);
-        }
-    }
+    if (array_type(empty_type) && !array_of(empty_type).length && take_empty_array(p))
+        return empty_array(p, empty_type);
     if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("nil")) &&
         (underlying(expected) == VT_POINTER || callback_type(expected) ||
          (c_pointer(expected) && v_is_c_file(p->program->files[p->file].path)))) {
@@ -9298,13 +9311,13 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         else member = field_selector(p, "a member name", &reflected);
         value = narrow_option_member(p, value);
         value = narrow_variant_value(p, value, member.line);
+        while (pointer_type(value.type) && !alias_type(value.type)) {
+            VType inner = pointer_types.data[underlying(value.type) - VT_POINTER_BASE].pointee;
+            if (!pointer_type(inner)) break;
+            guard_or_panic(p, value.wire, "nil receiver reference");
+            value = load_field(p, value, &(VField){.type = inner});
+        }
         if (kind(p) == '(') {
-            while (pointer_type(value.type) && !alias_type(value.type)) {
-                VType inner = pointer_types.data[underlying(value.type) - VT_POINTER_BASE].pointee;
-                if (!pointer_type(inner)) break;
-                guard_or_panic(p, value.wire, "nil receiver reference");
-                value = load_field(p, value, &(VField){.type = inner});
-            }
             if (alias_type(value.type) && pointer_type(value.type)) {
                 int direct = find_method(p, value, member, false);
                 if (direct >= 0) {
@@ -10572,7 +10585,9 @@ static VValue expression(VParser *p, int min_prec) {
                 (kind(p) == '[' && (peek(p) == ']' || !array_of(lhs.type).length)))) ||
             (wide_integer(numeric_base(lhs.type)) && tok.kind != V_SHL && tok.kind != V_SHR && tok.kind != V_USHR);
         VValue rhs;
-        if (equality && (c_pointer(lhs.type) || callback_type(lhs.type)) &&
+        if ((tok.kind == V_IN || tok.kind == V_NOT_IN) && take_empty_array(p)) {
+            rhs = empty_array(p, array_tag(lhs.type, 0, tok.line));
+        } else if (equality && (c_pointer(lhs.type) || callback_type(lhs.type)) &&
             kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("nil"))) {
             v_advance(&p->lex);
             rhs = constant(p, VT_NIL, 0);

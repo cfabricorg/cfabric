@@ -105,3 +105,14 @@ fn test_explicit_and_inferred_dimensions() {
 	assert matrix[0] == row
 	assert sizeof(typeof(matrix)) == 4 * sizeof(int)
 }
+
+fn test_array_brackets_before_and() {
+	values := []int{}
+	flag := true
+	assert values == [] && flag
+	assert 7 !in [] && /* comment */ flag
+	assert [1]! == [1]! && flag
+	item := &Week{}
+	refs := []&&Week{len: 1, init: &item}
+	assert refs != [] && refs[0].hours[0][0] == 0
+}
