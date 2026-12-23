@@ -459,6 +459,9 @@ Mutable enum methods update the boxed value in its declared backing type.
 An interface that requires `str() string` can use V's generated formatting
 for structs and scalars. Custom `str` methods take precedence.
 Generic interfaces specialize method signatures using their type arguments.
+Implementations can use aliases in method parameters and results, including
+callbacks returned by a method. When a method returns its own interface in
+an option or tuple, the payload layout uses the complete interface size.
 An explicit `implements` list on a struct or union checks its fields and
 methods against each named interface, including generic specializations.
 Converting a generic struct to an interface also specializes methods whose
@@ -468,6 +471,12 @@ storage. Nested managed arrays are copied to the same owner. Converting a
 struct pointer keeps the original receiver and its lifetime.
 Interfaces can embed other interfaces and convert to interfaces whose
 methods they provide. Converted values keep the concrete receiver.
+For `is`, `!is`, `match` and `as` against another interface, the concrete
+value determines whether the target's methods and fields are available.
+This also works for user-defined errors. A cast such as `item as &HasText`
+retains the converted interface header across a function return.
+Concrete type tests recognize aliases, including arrays of aliases, while
+`type_name()` and method dispatch use the original boxed type.
 Mutable methods require a mutable interface receiver. Interface type tests
 narrow the checked value in guarded branches and short-circuit expressions.
 Methods defined directly on an interface can call through its method table.
@@ -484,8 +493,9 @@ keeps the tagged value alive after the constructing function returns.
 A `match` on a local sum value
 narrows that local in single-variant arms. Construction and matching require
 variant types that the frontend can distinguish, such as `string | Separator`.
-`is` and `!is` narrow a checked sum value in guarded branches. `as` checks
-the tag before retrieving the requested variant.
+`is` and `!is` narrow a checked sum value in guarded branches. If a sum
+lists both a type and its alias, `is` and `match` distinguish the two tags.
+A checked `as` cast can read the payload through either name.
 Fields with the same name and type in every variant can be read through the
 sum, including through nested sums and promoted struct fields. A mutable
 sum can update a common field when every variant uses the same storage
