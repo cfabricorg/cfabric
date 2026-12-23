@@ -32,19 +32,20 @@ make test-rust-spec    # run every suite file through cfpkg
 `#[test]`, `#[should_panic]` aware); `compile-only` / `compile-fail` files go
 through `cfpkg check`. Results are per file, matching the suite's own metric.
 
-Current result: **47/50 active files pass** (5 files are `//@ skip`).
+Current result: **48/50 active files pass** (5 files are `//@ skip`).
 
 | Category | Passing |
 | :--- | ---: |
-| `run-pass` | 19/22 |
+| `run-pass` | 20/22 |
 | `run-fail` | 1/1 |
 | `compile-only` | 14/14 |
 | `compile-fail` | 13/13 |
 
-The three remaining `run-pass` failures need larger features:
+The two remaining `run-pass` failures need larger features:
 `layout/aggregate/enum/variant-fields` (a `macro_rules!` pattern that mixes a
-fixed prefix with a repetition), and `layout/slice/slice-layout` /
-`layout/slice/slice-offsets` (const-generic array lengths and slice casts).
+fixed prefix with a repetition) and `layout/slice/slice-layout`
+(const-generic array lengths, which need const parameters preserved through
+types and substituted into instantiated bodies).
 
 ## Architecture
 
