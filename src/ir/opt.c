@@ -2203,6 +2203,25 @@ static bool cf_opt_skip_pass(const char *list, const char *name) {
     return false;
 }
 
+/* Incremental optimization of a single freshly lowered core.  Called by the
+ * Rust frontend while lowering a module so dead nodes can be reclaimed before
+ * the global 16-bit wire space fills up on very large crates.  The caller
+ * moves the rewritten core back to its original node range. */
+void cf_opt_rust_core(IPCore *core) {
+    if (g_cf.no_opt || getenv("CF_NO_OPT")) return;
+    if (g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP)) return;
+    if (!cf_core_has_body(core) || core->start_node >= core->end_node) return;
+    pass_const_and_sr(core->start_node, core->end_node,
+                      core->num_params, core->num_locals);
+    for (int si = 0; si < 4; si++) {
+        if (!pass_sroa(core)) break;
+        pass_const_and_sr(core->start_node, core->end_node,
+                          core->num_params, core->num_locals);
+    }
+    pass_cfg_peephole(core);
+    pass_dce(core->start_node, core->end_node);
+}
+
 void cf_opt_netlist(void) {
     cf_ir_validate("pre-opt");
     g_cf.stat_const_fold  = 0;

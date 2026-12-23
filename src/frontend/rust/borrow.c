@@ -269,6 +269,7 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
             }
         }
         if (is_fn) break;
+        if (e->binding == (unsigned)-1) break;
         if (e->u.var.len > 5 &&
             memcmp(e->u.var.name, "_rs_m", 5) == 0)
             break;
@@ -304,6 +305,10 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         }
         for (size_t i = 0; i < e->u.call.args.count; i++) {
             bool consume_arg = !(cap_count > 0 && i >= call_arity);
+            if (e->callee && i < e->callee->param_count &&
+                (e->callee->params[i].is_ref ||
+                 e->callee->params[i].is_closure_capture))
+                consume_arg = false;
             borrow_expr(ctx, e->u.call.args.items[i], consume_arg);
         }
         break;
@@ -366,7 +371,12 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
     case RS_EXPR_PATH:
         if (e->u.path.is_call) {
             for (size_t i = 0; i < e->u.path.args.count; i++) {
-                borrow_expr(ctx, e->u.path.args.items[i], true);
+                bool consume_arg = true;
+                if (e->callee && i < e->callee->param_count &&
+                    (e->callee->params[i].is_ref ||
+                     e->callee->params[i].is_closure_capture))
+                    consume_arg = false;
+                borrow_expr(ctx, e->u.path.args.items[i], consume_arg);
             }
         }
         if (e->u.path.is_struct_lit) {
@@ -477,7 +487,12 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         }
         borrow_expr(ctx, recv, !is_ref);
         for (size_t i = 0; i < e->u.method_call.args.count; i++) {
-            borrow_expr(ctx, e->u.method_call.args.items[i], true);
+            bool consume_arg = true;
+            if (e->callee && i + 1 < e->callee->param_count &&
+                (e->callee->params[i + 1].is_ref ||
+                 e->callee->params[i + 1].is_closure_capture))
+                consume_arg = false;
+            borrow_expr(ctx, e->u.method_call.args.items[i], consume_arg);
         }
         break;
     }
@@ -707,6 +722,7 @@ void rs_borrow_check_crate(RsModule *mod, int crate) {
 void rs_borrow_check_module(RsModule *mod) {
     for (size_t i = 0; i < mod->fn_count; i++) {
         if (mod->fns[i].is_test && !mod->test_mode) continue;
+        if (mod->fns[i].type_param_count > 0) continue;
         if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
         borrow_check_fn(mod, &mod->fns[i]);
     }

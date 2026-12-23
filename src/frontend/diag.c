@@ -7,6 +7,15 @@
 
 static const char *s_diag_lang;
 static const char *s_diag_source;
+static bool s_diag_suppress;
+
+void cf_micro_diag_set_suppress(bool suppress) {
+    s_diag_suppress = suppress;
+}
+
+bool cf_micro_diag_get_suppress(void) {
+    return s_diag_suppress;
+}
 
 void cf_micro_diag_set_source(const char *lang, const char *path,
                               const char *source) {
@@ -62,6 +71,7 @@ static size_t diag_append_excerpt(char *buf, size_t cap, size_t used,
 
 void cf_micro_diag_v_error_at(int line, int column, const char *fmt,
                               va_list ap) {
+    if (s_diag_suppress) return;
     char buf[1024];
     size_t used = 0;
     if (s_diag_lang && *s_diag_lang) {

@@ -149,6 +149,16 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         "model core::any::Any type_id/downcast/is methods on dyn trait objects",
         "test_microrust.py::test_any_dyn_methods"
     },
+    [RS_SHIM_CHECK_STD_DURATION] = {
+        RS_SHIM_CHECK_STD_DURATION, "check.std_duration", RS_SHIM_CAT_STD_TYPE,
+        "model std::time::Duration as synthetic secs/nanos struct with constructors and methods",
+        "test_microrust.py::test_std_duration_lowering"
+    },
+    [RS_SHIM_CHECK_THREAD_LOCAL_METHODS] = {
+        RS_SHIM_CHECK_THREAD_LOCAL_METHODS, "check.thread_local_methods", RS_SHIM_CAT_STD_TYPE,
+        "model try_with/with on thread_local! lowered statics as Result/closure calls",
+        "test_microrust.py::test_thread_local_methods"
+    },
     [RS_SHIM_PARSER_GENERIC_UNKNOWN] = {
         RS_SHIM_PARSER_GENERIC_UNKNOWN, "parser.generic_unknown", RS_SHIM_CAT_GENERIC_SUB,
         "substitute unresolved generic type arguments/parameters with explicit unknown type",
@@ -219,6 +229,16 @@ static const RsShimInfo k_shims[RS_SHIM_COUNT] = {
         RS_SHIM_LOWER_CONTAINER_METHODS, "lower.container_methods", RS_SHIM_CAT_LOWERING,
         "lower synthetic Vec/container push/pop/len methods as stack placeholder results",
         "test_microrust.py::test_synthetic_container_lowering_placeholders"
+    },
+    [RS_SHIM_LOWER_STD_DURATION] = {
+        RS_SHIM_LOWER_STD_DURATION, "lower.std_duration", RS_SHIM_CAT_LOWERING,
+        "lower synthetic std::time::Duration secs/nanos constructors and methods",
+        "test_microrust.py::test_std_duration_lowering"
+    },
+    [RS_SHIM_LOWER_THREAD_LOCAL_METHODS] = {
+        RS_SHIM_LOWER_THREAD_LOCAL_METHODS, "lower.thread_local_methods", RS_SHIM_CAT_LOWERING,
+        "lower thread_local! try_with/with closure invocations and Result wrapping",
+        "test_microrust.py::test_thread_local_methods"
     },
     [RS_SHIM_PARSER_PATTERN_BARE_VARIANT] = {
         RS_SHIM_PARSER_PATTERN_BARE_VARIANT, "parser.pattern_bare_variant", RS_SHIM_CAT_PATTERN,

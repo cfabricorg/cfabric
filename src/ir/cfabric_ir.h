@@ -1783,6 +1783,7 @@ CType    cf_array_element(CType t);
 uint32_t cf_type_size(CType t);
 uint32_t cf_type_align(CType t);
 void     cf_opt_netlist(void);
+void     cf_opt_rust_core(IPCore *core);
 #define MAX_PGO_BRANCHES 16384
 extern CF_SCRATCH_EXTERN(uint32_t, g_cf_node_heat, MAX_NODES);
 /* Set by PnR for spilled values that the native emitter may re-execute at each

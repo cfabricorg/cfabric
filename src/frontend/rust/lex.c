@@ -340,10 +340,15 @@ void rs_lex_next(RsLexer *lex) {
                 break;
             }
         }
-        if (base == 10 && lex_peek(lex) == '.' && isdigit((unsigned char)lex_peek_at(lex, 1))) {
-            is_float = true;
-            lex_advance(lex);
-            while (isdigit((unsigned char)lex_peek(lex)) || lex_peek(lex) == '_') lex_advance(lex);
+        if (base == 10 && lex_peek(lex) == '.') {
+            char dot_next = lex_peek_at(lex, 1);
+            if (dot_next != '.' &&
+                !(isalpha((unsigned char)dot_next) || dot_next == '_')) {
+                is_float = true;
+                lex_advance(lex);
+                while (isdigit((unsigned char)lex_peek(lex)) || lex_peek(lex) == '_')
+                    lex_advance(lex);
+            }
         }
         if (base == 10 && (lex_peek(lex) == 'e' || lex_peek(lex) == 'E')) {
             is_float = true;

@@ -33,7 +33,8 @@ static unsigned declare_function(Lower *l, const RsFn *fn, const char *path) {
         if (a->kind == RS_ATTR_STREAM) c->hls_stream = 1;
         if (a->kind == RS_ATTR_PIPELINE) c->hls_pipeline_ii = a->arg > 0 ? a->arg : 1;
     }
-    c->is_static = !is_main && !fn->is_public && !c->hls_kernel && !c->hls_stream;
+    c->is_static = !is_main && !fn->is_public && !fn->export_symbol &&
+                   !c->hls_kernel && !c->hls_stream;
     c->inline_hint = !is_main && !c->hls_kernel && fn->body.count <= 16;
     Type params[1 + 2 * 64];
     unsigned n = 0;
@@ -71,6 +72,19 @@ static int runtime_strcmp(void) {
     strcpy(e->name, "strcmp");
     g_cf.param_types[e->param_offset] = abi_type(scalar(RS_TY_PTR));
     g_cf.param_types[e->param_offset + 1] = abi_type(scalar(RS_TY_PTR));
+    return id;
+}
+
+static int runtime_strlen(void) {
+    for (unsigned i = 0; i < g_cf.extern_count; i++)
+        if (!strcmp(g_cf.externs[i].name, "strlen")) return (int)i;
+    if (g_cf.extern_count == MAX_EXTERNS) cf_die(0, "rust: too many runtime symbols");
+    int id = (int)g_cf.extern_count++;
+    ExternFn *e = &g_cf.externs[id];
+    *e = (ExternFn){.num_params = 1, .param_offset = cf_reserve_param_types(1),
+                    .ret_type.base = TY_I64, .is_variadic = false};
+    strcpy(e->name, "strlen");
+    g_cf.param_types[e->param_offset] = abi_type(scalar(RS_TY_PTR));
     return id;
 }
 
@@ -173,11 +187,21 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
         const RsParam *p = &fn->params[i];
         const RsExpr *e = recv && !i ? recv : args->items[i - (recv != NULL)];
         Type t = type(p->type, p->struct_id);
-        Value v = typed_expr(l, e, t);
+        bool direct_ref = false;
+        if (p->is_ref && !record(l, t) && e->type == RS_TY_PTR &&
+            e->struct_id >= 0 && (size_t)e->struct_id < l->mod->ptr_count) {
+            const RsPtrDef *pd = &l->mod->ptrs[e->struct_id];
+            direct_ref = pd->elem_type == t.kind && pd->elem_struct_id == t.id;
+        }
+        Value v = direct_ref ? expression(l, e) : typed_expr(l, e, t);
         if (p->is_ref && !record(l, t)) {
-            Wire tmp = frame(l, t);
-            put(l, tmp, 0, v);
-            argv[n++] = tmp;
+            if (direct_ref) {
+                argv[n++] = v.w;
+            } else {
+                Wire tmp = frame(l, t);
+                put(l, tmp, 0, v);
+                argv[n++] = tmp;
+            }
         } else {
             /* The borrow pass guarantees an owned, moved argument is dead
              * in the caller. Only Copy values need a private mutable copy. */
@@ -320,7 +344,20 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         return unit();
     }
     Type t = expr_type(e);
+    if (e->u.call.args.count == 0) {
+        RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
+        return default_value(l, t);
+    }
+    if (t.kind == RS_TY_STRUCT || t.kind == RS_TY_ENUM ||
+        t.kind == RS_TY_TUPLE || t.kind == RS_TY_ARRAY ||
+        t.kind == RS_TY_SLICE || rs_type_is_unresolved(t.kind)) {
+        RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            (void)expression(l, e->u.call.args.items[i]);
+        return default_value(l, t);
+    }
     Wire a = typed_expr(l, e->u.call.args.items[0], t).w;
+    if (e->u.call.args.count < 2) return value(t, a);
     Wire b = typed_expr(l, e->u.call.args.items[1], t).w;
     if (named(e->u.call.name, e->u.call.name_len, "cf_q15_sat_add"))
         return value(t, saturate(t, a, b, false));
@@ -357,12 +394,24 @@ static Value print_expr(Lower *l, const RsExpr *e) {
     for (size_t i = 0; i < n; i++) {
         if (s[i] == '{' && i + 1 < n && s[i + 1] == '}' && index < args->count) {
             Type t = expr_type(args->items[index++]);
-            if (t.kind == RS_TY_PTR && t.id >= 0 &&
+            bool str_like =
+                (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+                 (size_t)t.id < l->mod->struct_count &&
+                 l->mod->structs[t.id].name_len >= 6 &&
+                 memcmp(l->mod->structs[t.id].name, "String", 6) == 0) ||
+                (t.kind == RS_TY_PTR && t.id >= 0 &&
+                 (size_t)t.id < l->mod->ptr_count &&
+                 l->mod->ptrs[t.id].elem_type == RS_TY_U8) ||
+                (t.kind == RS_TY_SLICE && t.id >= 0 &&
+                 (size_t)t.id < l->mod->slice_count &&
+                 l->mod->slices[t.id].elem_type == RS_TY_U8);
+            if (!str_like && t.kind == RS_TY_PTR && t.id >= 0 &&
                 (size_t)t.id < l->mod->ptr_count) {
                 RsTypeKind et = l->mod->ptrs[t.id].elem_type;
                 if (et >= RS_TY_BOOL && et <= RS_TY_USIZE) t = scalar(et);
             }
-            const char *spec = fp(t) ? "%g" : uns(t) ? "%llu" : "%lld";
+            const char *spec = str_like ? "%s" :
+                fp(t) ? "%g" : uns(t) ? "%llu" : "%lld";
             memcpy(fmt + len, spec, strlen(spec));
             len += strlen(spec);
             i++;
@@ -378,6 +427,31 @@ static Value print_expr(Lower *l, const RsExpr *e) {
     for (size_t i = 0; i < args->count; i++) {
         Value v = expression(l, args->items[i]);
         Type at = expr_type(args->items[i]);
+        bool str_like =
+            (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
+             (size_t)v.type.id < l->mod->struct_count &&
+             l->mod->structs[v.type.id].name_len >= 6 &&
+             memcmp(l->mod->structs[v.type.id].name, "String", 6) == 0) ||
+            (v.type.kind == RS_TY_PTR && v.type.id >= 0 &&
+             (size_t)v.type.id < l->mod->ptr_count &&
+             l->mod->ptrs[v.type.id].elem_type == RS_TY_U8) ||
+            (v.type.kind == RS_TY_SLICE && v.type.id >= 0 &&
+             (size_t)v.type.id < l->mod->slice_count &&
+             l->mod->slices[v.type.id].elem_type == RS_TY_U8);
+        if (str_like) {
+            argv[i + 1] = v.w;
+            continue;
+        }
+        /* Debug formatting of single-field newtypes prints the inner value. */
+        for (int depth = 0; depth < 4 && v.type.kind == RS_TY_STRUCT &&
+                            v.type.id >= 0 &&
+                            (size_t)v.type.id < l->mod->struct_count; depth++) {
+            const RsStructDef *sd = &l->mod->structs[v.type.id];
+            if (sd->field_count != 1) break;
+            Type ft = field_type(&sd->fields[0]);
+            if (rs_type_is_unresolved(ft.kind)) break;
+            v = fetch(l, ft, v.w, (int)layout(l, v.type).offsets[0]);
+        }
         /* Display for references prints the referenced value. */
         if (at.kind == RS_TY_PTR && at.id >= 0 &&
             (size_t)at.id < l->mod->ptr_count &&

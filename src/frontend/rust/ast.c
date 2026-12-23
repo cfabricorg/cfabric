@@ -111,12 +111,14 @@ int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, boo
     return id;
 }
 
-int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut) {
+int rs_intern_ptr_ex(RsModule *mod, RsTypeKind elem_type, int elem_struct_id,
+                     bool is_mut, bool is_atomic) {
     for (size_t i = 0; i < mod->ptr_count; i++) {
         if (mod->ptrs[i].is_fn) continue;
         if (mod->ptrs[i].elem_type == elem_type &&
             mod->ptrs[i].elem_struct_id == elem_struct_id &&
-            mod->ptrs[i].is_mut == is_mut) {
+            mod->ptrs[i].is_mut == is_mut &&
+            mod->ptrs[i].is_atomic == is_atomic) {
             return (int)i;
         }
     }
@@ -130,8 +132,13 @@ int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool 
     mod->ptrs[mod->ptr_count].elem_type = elem_type;
     mod->ptrs[mod->ptr_count].elem_struct_id = elem_struct_id;
     mod->ptrs[mod->ptr_count].is_mut = is_mut;
+    mod->ptrs[mod->ptr_count].is_atomic = is_atomic;
     mod->ptr_count++;
     return id;
+}
+
+int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut) {
+    return rs_intern_ptr_ex(mod, elem_type, elem_struct_id, is_mut, false);
 }
 
 int rs_intern_fn_ptr(RsModule *mod, const RsTypeKind *arg_types, const int *arg_sids,
@@ -411,6 +418,34 @@ RsTypeKind rs_parse_type_name(const char *s, size_t len) {
     if (len == 4 && memcmp(s, "char", 4) == 0) return RS_TY_U32;
     if (len == 5 && memcmp(s, "isize", 5) == 0) return RS_TY_ISIZE;
     if (len == 5 && memcmp(s, "usize", 5) == 0) return RS_TY_USIZE;
+    /* C ABI aliases (core::ffi / libc prelude). */
+    if (len == 6 && memcmp(s, "c_char", 6) == 0) return RS_TY_I8;
+    if (len == 7 && memcmp(s, "c_schar", 7) == 0) return RS_TY_I8;
+    if (len == 7 && memcmp(s, "c_uchar", 7) == 0) return RS_TY_U8;
+    if (len == 7 && memcmp(s, "c_short", 7) == 0) return RS_TY_I16;
+    if (len == 8 && memcmp(s, "c_ushort", 8) == 0) return RS_TY_U16;
+    if (len == 5 && memcmp(s, "c_int", 5) == 0) return RS_TY_I32;
+    if (len == 6 && memcmp(s, "c_uint", 6) == 0) return RS_TY_U32;
+    if (len == 6 && memcmp(s, "c_long", 6) == 0) return RS_TY_I64;
+    if (len == 7 && memcmp(s, "c_ulong", 7) == 0) return RS_TY_U64;
+    if (len == 10 && memcmp(s, "c_longlong", 10) == 0) return RS_TY_I64;
+    if (len == 11 && memcmp(s, "c_ulonglong", 11) == 0) return RS_TY_U64;
+    if (len == 7 && memcmp(s, "c_float", 7) == 0) return RS_TY_F32;
+    if (len == 8 && memcmp(s, "c_double", 8) == 0) return RS_TY_F64;
+    if (len == 6 && memcmp(s, "c_void", 6) == 0) return RS_TY_U8;
+    if (len == 7 && memcmp(s, "size_t", 7) == 0) return RS_TY_USIZE;
+    if (len == 8 && memcmp(s, "ssize_t", 8) == 0) return RS_TY_ISIZE;
+    if (len == 9 && memcmp(s, "ptrdiff_t", 9) == 0) return RS_TY_ISIZE;
+    if (len == 9 && memcmp(s, "intptr_t", 9) == 0) return RS_TY_ISIZE;
+    if (len == 10 && memcmp(s, "uintptr_t", 10) == 0) return RS_TY_USIZE;
+    if (len == 6 && memcmp(s, "int8_t", 6) == 0) return RS_TY_I8;
+    if (len == 7 && memcmp(s, "int16_t", 7) == 0) return RS_TY_I16;
+    if (len == 7 && memcmp(s, "int32_t", 7) == 0) return RS_TY_I32;
+    if (len == 7 && memcmp(s, "int64_t", 7) == 0) return RS_TY_I64;
+    if (len == 7 && memcmp(s, "uint8_t", 7) == 0) return RS_TY_U8;
+    if (len == 8 && memcmp(s, "uint16_t", 8) == 0) return RS_TY_U16;
+    if (len == 8 && memcmp(s, "uint32_t", 8) == 0) return RS_TY_U32;
+    if (len == 8 && memcmp(s, "uint64_t", 8) == 0) return RS_TY_U64;
     return RS_TY_INFER;
 }
 

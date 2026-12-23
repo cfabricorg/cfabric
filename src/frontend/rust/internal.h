@@ -309,6 +309,8 @@ struct RsExpr {
     bool binding_ref;
     RsExprKind kind;
     RsSpan span;
+    const char *label;
+    size_t label_len;
     RsTypeKind type;
     int struct_id;
     RsTypeKind elem_type;
@@ -375,6 +377,7 @@ struct RsExpr {
             RsExpr *hi;
             bool is_range;
             bool implicit_for;
+            bool implicit_copied;
         } index;
         struct {
             const char *type_name;
@@ -471,6 +474,8 @@ struct RsStmt {
             int elem_struct_id;
             size_t array_len;
             RsExpr *init;
+            bool is_thread_local;
+            bool addr_taken;
         } let_s;
         struct {
             const char *name;
@@ -519,6 +524,7 @@ typedef struct {
     size_t name_len;
     bool is_mut;
     bool is_ref;
+    bool is_closure_capture; /* synthetic trailing capture arg from specialization */
     RsTypeKind type;
     int struct_id;
     RsTypeKind elem_type;
@@ -527,6 +533,7 @@ typedef struct {
     size_t array_inner_len;
     const char *type_param;
     size_t type_param_len;
+    bool addr_taken;
     RsSpan span;
 } RsParam;
 
@@ -548,6 +555,12 @@ typedef struct {
     bool has_iter_item;
     RsTypeKind iter_item_type;
     int iter_item_sid;
+    RsTypeKind bound_arg_types[4];
+    int bound_arg_sids[4];
+    size_t bound_arg_count;
+    bool bound_has_output;
+    RsTypeKind bound_output_type;
+    int bound_output_sid;
 } RsTypeParam;
 
 typedef struct {
@@ -564,6 +577,8 @@ typedef struct {
     const char *source_path;
     const char *source;
     int module_id;
+    bool checked;
+    bool is_thread_local;
 } RsConstDef;
 
 typedef struct RsFn {
@@ -581,6 +596,8 @@ typedef struct RsFn {
     bool inferred_ret; /* closure return type inferred from body tail */
     bool checked;      /* type-checked (closures can be checked on demand) */
     bool is_public;
+    bool is_trait_impl; /* method defined in a trait impl (externally reachable) */
+    bool export_symbol; /* referenced from another crate; must have external linkage */
     bool is_async;
     RsAttr *attrs;
     RsBlock body;
@@ -588,6 +605,9 @@ typedef struct RsFn {
     bool is_test;
     bool is_should_panic;
     bool from_generic_template; /* parsed inside a generic template body */
+    bool generic_impl_body; /* body parsed from impl with generic trait args */
+    bool mono_instantiated; /* specialized function emitted by monomorphization */
+    bool emitted_generic_copy; /* generic impl emitted into the active crate */
     const char *test_name;    /* readable module/crate display path */
     size_t test_name_len;
     int module_id;
@@ -627,7 +647,10 @@ typedef struct {
     bool derive_copy;
     bool layout_style_props;
     bool placeholder;
+    bool is_public;
     bool is_instance;
+    bool active_used;
+    bool impls_activated;
     bool instantiating;
     bool from_placeholder;
     int template_sid;
@@ -660,7 +683,8 @@ typedef enum {
     RS_ITER_SKIP_WHILE,
     RS_ITER_USER,
     RS_ITER_FROM_FN,
-    RS_ITER_ABSTRACT
+    RS_ITER_ABSTRACT,
+    RS_ITER_FLATTEN
 } RsIterKind;
 
 typedef struct {
@@ -721,6 +745,7 @@ typedef struct {
     bool derive_copy;
     int default_variant;
     bool placeholder;
+    bool is_public;
     bool is_instance;
     bool instantiating;
     bool from_placeholder;
@@ -756,6 +781,7 @@ typedef struct {
     RsTypeKind elem_type;
     int elem_struct_id;
     bool is_mut;
+    bool is_atomic;
     bool is_fn;
     RsTypeKind fn_arg_types[8];
     int fn_arg_sids[8];
@@ -803,6 +829,7 @@ typedef struct {
     const char *supertraits[8];
     size_t supertrait_lens[8];
     size_t supertrait_count;
+    bool is_public;
     RsSpan span;
 } RsTraitDef;
 
@@ -811,6 +838,10 @@ typedef struct {
     size_t trait_len;
     const char *type_name;
     size_t type_len;
+    RsTypeKind trait_arg_types[4];
+    int trait_arg_sids[4];
+    size_t trait_arg_count;
+    bool is_template;
     RsSpan span;
 } RsTraitImpl;
 
@@ -897,6 +928,8 @@ void rs_module_init(RsModule *mod);
 void rs_module_free(RsModule *mod);
 const char *rs_type_name(RsTypeKind kind);
 bool rs_type_is_unresolved(RsTypeKind kind);
+RsExpr *rs_clone_expr(RsArena *arena, const RsExpr *e);
+void rs_clone_block(RsArena *arena, const RsBlock *src, RsBlock *dst);
 RsTypeKind rs_type_unknown(RsModule *mod, RsSpan span, RsShimId shim,
                            const char *reason);
 RsTypeKind rs_parse_type_name(const char *s, size_t len);
@@ -908,6 +941,10 @@ bool rs_lookup_impl_assoc_type_trait(const char *self_name, size_t self_len,
                                      const char *trait_name, size_t trait_len,
                                      const char *name, size_t name_len,
                                      RsTypeKind *out_type, int *out_sid);
+const char *rs_find_trait_default_fn(const char *inst_name, size_t inst_len,
+                                     const char *trait_name, size_t trait_len,
+                                     const char *method, size_t method_len,
+                                     size_t *out_len);
 int rs_find_enum(const RsModule *mod, const char *name, size_t len);
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len);
 int rs_find_const(const RsModule *mod, const char *name, size_t len);
@@ -919,6 +956,8 @@ int rs_intern_tuple_ex(RsModule *mod, const RsTypeKind *types, const int *struct
                        size_t count);
 int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
 int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
+int rs_intern_ptr_ex(RsModule *mod, RsTypeKind elem_type, int elem_struct_id,
+                     bool is_mut, bool is_atomic);
 int rs_intern_fn_ptr(RsModule *mod, const RsTypeKind *arg_types, const int *arg_sids,
                      size_t arg_count, RsTypeKind ret_type, int ret_sid);
 int rs_intern_dyn(RsModule *mod, const char *trait_name, size_t trait_len, bool is_mut);
@@ -951,6 +990,9 @@ int rs_intern_generic_struct_n(RsModule *mod, int tpl_sid,
                                const RsTypeKind *args, const int *arg_sids,
                                const size_t *const_args, size_t arg_count,
                                RsSpan span);
+int rs_intern_generic_struct_array1(RsModule *mod, int tpl_sid,
+                                    RsTypeKind elem_ty, int elem_sid,
+                                    size_t arr_len, RsSpan span);
 bool rs_subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
                            RsTypeKind *elem_ty, int *elem_sid,
                            size_t *arr_len, const RsTypeKind *args,
@@ -961,6 +1003,7 @@ int rs_intern_generic_enum_n(RsModule *mod, int tpl_eid,
 int rs_intern_generic_enum1(RsModule *mod, int tpl_eid, RsTypeKind arg,
                             int arg_sid, RsSpan span);
 int rs_intern_abstract_iter(RsModule *mod, RsTypeKind item_type, int item_sid);
+int rs_intern_range_iter(RsModule *mod, RsTypeKind item_type, int item_sid);
 int rs_intern_slice_iter(RsModule *mod, RsTypeKind elem_ty, int elem_sid,
                          bool is_mut);
 int rs_intern_enumerate_iter(RsModule *mod, RsTypeKind elem_type, int elem_sid,
@@ -989,12 +1032,16 @@ const char *rs_module_crate_name(int crate, size_t *len);
 bool rs_module_crate_trusted(int module_id);
 bool rs_crate_trusted(int crate);
 bool rs_module_crate_active(int module_id);
+bool rs_module_has_lower_crate(void);
+bool rs_module_crate_consumes_lower(int module_id);
+bool rs_module_crate_in_lower_deps(int module_id);
 bool rs_module_crate_external(int module_id);
 bool rs_check_cache_active(void);
 void rs_report_crate_done(int crate);
 
 /* Generic function monomorphization (mono.c) */
 void rs_mono_module(RsModule *mod);
+void rs_activate_struct_instance(RsModule *mod, int sid);
 
 /* Semantic check: scopes, mutability, types, arity, struct fields (check.c) */
 void rs_check_module(RsModule *mod);

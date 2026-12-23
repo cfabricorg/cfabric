@@ -285,6 +285,7 @@ void rs_fold_crate(RsModule *mod, int crate) {
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
         if (fn->is_test && !mod->test_mode) continue;
+        if (fn->type_param_count > 0) continue;
         if (!rs_module_crate_active(fn->module_id)) continue;
         if (rs_module_crate_index(fn->module_id) != crate) continue;
         fold_block(mod, &mod->fns[i].body);
@@ -298,6 +299,7 @@ void rs_fold_module(RsModule *mod) {
     }
     for (size_t i = 0; i < mod->fn_count; i++) {
         if (mod->fns[i].is_test && !mod->test_mode) continue;
+        if (mod->fns[i].type_param_count > 0) continue;
         if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
         fold_block(mod, &mod->fns[i].body);
     }

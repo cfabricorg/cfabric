@@ -147,6 +147,70 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     expect(p, RS_TOK_COLONCOLON);
     RsTok mod_tok = expect(p, RS_TOK_ID);
     RsTok fn_tok;
+    if (mod_tok.text_len == 4 && memcmp(mod_tok.text, "task", 4) == 0 &&
+        cur(p)->kind == RS_TOK_COLONCOLON) {
+        RsLexer tlx = p->lex;
+        rs_lex_next(&tlx);
+        if (tlx.cur.kind == RS_TOK_ID && tlx.cur.text_len == 4 &&
+            memcmp(tlx.cur.text, "Poll", 4) == 0) {
+            rs_lex_next(&tlx);
+            if (tlx.cur.kind == RS_TOK_COLONCOLON) {
+                rs_lex_next(&tlx);
+                if (tlx.cur.kind == RS_TOK_ID &&
+                    ((tlx.cur.text_len == 5 &&
+                      memcmp(tlx.cur.text, "Ready", 5) == 0) ||
+                     (tlx.cur.text_len == 7 &&
+                      memcmp(tlx.cur.text, "Pending", 7) == 0))) {
+                    RsTok vtok = tlx.cur;
+                    advance(p); /* :: */
+                    advance(p); /* Poll */
+                    advance(p); /* :: */
+                    advance(p); /* Ready/Pending */
+                    RsExpr *pe = rs_new_expr(arena, RS_EXPR_PATH, core_tok.span);
+                    pe->struct_id = -1;
+                    pe->u.path.type_name = "Poll";
+                    pe->u.path.type_len = 4;
+                    pe->u.path.member = vtok.text;
+                    pe->u.path.member_len = vtok.text_len;
+                    if (cur(p)->kind == RS_TOK_LPAREN) {
+                        advance(p);
+                        pe->u.path.is_call = true;
+                        parse_call_args_list(p, &pe->u.path.args);
+                    }
+                    return pe;
+                }
+            }
+        }
+    }
+    if (mod_tok.text_len == 5 && memcmp(mod_tok.text, "panic", 5) == 0 &&
+        cur(p)->kind == RS_TOK_COLONCOLON) {
+        RsLexer plx = p->lex;
+        rs_lex_next(&plx);
+        if (plx.cur.kind == RS_TOK_ID && plx.cur.text_len == 8 &&
+            memcmp(plx.cur.text, "Location", 8) == 0) {
+            rs_lex_next(&plx);
+            if (plx.cur.kind == RS_TOK_COLONCOLON) {
+                rs_lex_next(&plx);
+                if (plx.cur.kind == RS_TOK_ID && plx.cur.text_len == 6 &&
+                    memcmp(plx.cur.text, "caller", 6) == 0) {
+                    advance(p); /* :: */
+                    advance(p); /* Location */
+                    advance(p); /* :: */
+                    advance(p); /* caller */
+                    if (match(p, RS_TOK_LPAREN)) expect(p, RS_TOK_RPAREN);
+                    int loc_sid = rs_find_struct(p->mod, "Location", 8);
+                    if (loc_sid < 0)
+                        loc_sid = intern_opaque_builtin_struct(p->mod, "Location", 8, 0);
+                    RsExpr *d = rs_new_expr(arena, RS_EXPR_DEFAULT, core_tok.span);
+                    d->type = RS_TY_PTR;
+                    d->struct_id = rs_intern_ptr(p->mod, RS_TY_STRUCT, loc_sid, false);
+                    d->elem_type = RS_TY_STRUCT;
+                    d->elem_struct_id = loc_sid;
+                    return d;
+                }
+            }
+        }
+    }
     if (cur(p)->kind == RS_TOK_COLONCOLON &&
         rs_parse_type_name(mod_tok.text, mod_tok.text_len) != RS_TY_INFER) {
         advance(p);

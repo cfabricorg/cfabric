@@ -1921,21 +1921,37 @@ static char *mg_expand_bitflags(RsArena *arena, const char *src) {
             const char *ev = kw;
             while (kw < fend && *kw != ';') kw++;
             size_t evlen = (size_t)(kw - ev);
-            char line[256];
+            char line[384];
             int ln = snprintf(line, sizeof(line),
-                              "    pub const %.*s: %.*s = %.*s;\n",
-                              (int)cnlen, cn, (int)tlen, tstart, (int)evlen, ev);
+                              "    pub const %.*s: %.*s = %.*s { bits: %.*s };\n",
+                              (int)cnlen, cn, (int)nlen, nstart,
+                              (int)nlen, nstart, (int)evlen, ev);
             if (ln > 0 && (size_t)ln < sizeof(line))
                 mg_buf_append(&out, &len, &cap, line, (size_t)ln);
             c = kw < fend ? kw + 1 : fend;
         }
-        char ftr[384];
+        char ftr[1400];
         int fn = snprintf(ftr, sizeof(ftr),
-                          "    pub fn empty() -> Self { Self { bits: 0 } }\n"
+                          "    pub fn empty() -> Self { %.*s { bits: 0 } }\n"
                           "    pub fn bits(&self) -> %.*s { self.bits }\n"
                           "    pub fn contains(&self, other: Self) -> bool { (self.bits & other.bits) == other.bits }\n"
+                          "    pub fn intersects(&self, other: Self) -> bool { (self.bits & other.bits) != 0 }\n"
+                          "    pub fn is_empty(&self) -> bool { self.bits == 0 }\n"
+                          "    pub fn from_bits_retain(bits: %.*s) -> Self { %.*s { bits: bits } }\n"
+                          "    pub fn from_bits_truncate(bits: %.*s) -> Self { %.*s { bits: bits } }\n"
+                          "    pub fn bitor(self, other: Self) -> Self { %.*s { bits: self.bits | other.bits } }\n"
+                          "    pub fn bitand(self, other: Self) -> Self { %.*s { bits: self.bits & other.bits } }\n"
+                          "    pub fn bitxor(self, other: Self) -> Self { %.*s { bits: self.bits ^ other.bits } }\n"
+                          "    pub fn sub(self, other: Self) -> Self { %.*s { bits: self.bits & !other.bits } }\n"
+                          "    pub fn not(self) -> Self { %.*s { bits: !self.bits } }\n"
                           "}\n",
-                          (int)tlen, tstart);
+                          (int)nlen, nstart,
+                          (int)tlen, tstart,
+                          (int)tlen, tstart, (int)nlen, nstart,
+                          (int)tlen, tstart, (int)nlen, nstart,
+                          (int)nlen, nstart, (int)nlen, nstart,
+                          (int)nlen, nstart, (int)nlen, nstart,
+                          (int)nlen, nstart);
         mg_buf_append(&out, &len, &cap, ftr, (size_t)fn);
         p = r;
     }

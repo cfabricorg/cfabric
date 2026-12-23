@@ -3803,8 +3803,8 @@ def test_bitflags_expansion():
             }
         }
         fn main() -> i32 {
-            let f = Flags { bits: Flags::A | Flags::B };
-            let a = Flags { bits: Flags::A };
+            let f = Flags::A | Flags::B;
+            let a = Flags::A;
             println!("{} {} {}", f.bits(), if f.contains(a) { 1 } else { 0 }, Flags::empty().bits());
             0
         }
@@ -4113,6 +4113,102 @@ def test_unsafe_expression_blocks():
         }
     """, expect_out="40 2 41")
 
+def test_primitive_intrinsic_path_and_trait_impl():
+    run_rs("""
+        trait CheckedAdd {
+            fn checked_add(&self, v: &Self) -> Option<Self>;
+        }
+        impl CheckedAdd for usize {
+            fn checked_add(&self, v: &usize) -> Option<usize> {
+                usize::checked_add(*self, *v)
+            }
+        }
+        fn main() -> i32 {
+            let a: usize = 5;
+            let b: usize = 7;
+            let c = usize::checked_add(a, b);
+            let d = a.checked_add(b);
+            let e = CheckedAdd::checked_add(&a, &b);
+            match c { Some(v) => println!("c={}", v), None => println!("c=none") }
+            match d { Some(v) => println!("d={}", v), None => println!("d=none") }
+            match e { Some(v) => println!("e={}", v), None => println!("e=none") }
+            0
+        }
+    """, expect_out="c=12\nd=12\ne=12")
+
+
+def test_primitive_checked_overflow_is_none():
+    run_rs("""
+        fn main() -> i32 {
+            let a: u8 = 250;
+            let b: u8 = 10;
+            match a.checked_add(b) {
+                Some(_) => println!("some"),
+                None => println!("none"),
+            }
+            match a.checked_add(5) {
+                Some(v) => println!("{}", v),
+                None => println!("none"),
+            }
+            0
+        }
+    """, expect_out="none\n255")
+
+
+def test_std_layout_size_align_shim():
+    run_rs("""
+        use std::alloc::Layout;
+        fn main() -> i32 {
+            let layout = Layout::from_size_align(16, 8).unwrap();
+            let s: usize = layout.size();
+            let a: usize = layout.align();
+            println!("{} {}", s, a);
+            0
+        }
+    """, expect_out="0 0")
+
+
+def test_glob_import_enum_variant_resolution():
+    run_rs("""
+        mod inner {
+            pub enum E { A, B(i32) }
+            pub fn make() -> E { E::B(3) }
+        }
+        use inner::*;
+        fn main() -> i32 {
+            match make() {
+                E::A => println!("a"),
+                E::B(v) => println!("b={}", v),
+            }
+            0
+        }
+    """, expect_out="b=3")
+
+
+def test_nonnull_as_ptr_mutable():
+    run_rs("""
+        use core::ptr::NonNull;
+        fn main() -> i32 {
+            let mut x: i32 = 9;
+            let p = NonNull::from(&mut x);
+            let raw = p.as_ptr();
+            unsafe { *raw = 11; }
+            println!("{}", x);
+            0
+        }
+    """, expect_out="11")
+
+
+def test_leading_core_path_call():
+    run_rs("""
+        fn main() -> i32 {
+            let mut x: i32 = 0;
+            unsafe { ::core::ptr::write(&mut x, 17); }
+            println!("{}", x);
+            0
+        }
+    """, expect_out="17")
+
 
 def main():
     test_examples()
@@ -4250,6 +4346,12 @@ def main():
     test_closure_capture_tuple_and_nested_block()
     test_rust_shim_registry_inventory()
     test_rust_shim_registry_and_strict_mode()
+    test_primitive_intrinsic_path_and_trait_impl()
+    test_primitive_checked_overflow_is_none()
+    test_std_layout_size_align_shim()
+    test_glob_import_enum_variant_resolution()
+    test_nonnull_as_ptr_mutable()
+    test_leading_core_path_call()
     test_diagnostics()
     test_direct_ir()
     test_verilog()
