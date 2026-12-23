@@ -73,12 +73,22 @@ signature, so progress is comparable between runs. `--min-pass N` turns the
 pass count into a gate.
 
 Current baseline (first 200 files of `1.1.0/run-pass`, in sorted order):
-**119/200**. This corpus is not a target to pass completely - many tests
+**120/200**. This corpus is not a target to pass completely - many tests
 exercise std APIs or pre-1.0 syntax the frontend does not implement on
 purpose. The value is in the repeating causes; the top signatures are
-runtime assertion failures, crashes (`exit 139`/`132`/`134`), missing
-`std::sync::mpsc`, and reference equality comparing addresses instead of
-pointees.
+runtime assertion failures, crashes (`exit 139`/`132`/`134`), and missing
+std surface.
+
+Known gaps surfaced by ctrs, in rough order of impact:
+
+- `to_string` on primitives still returns an empty `String` (number
+  formatting is not lowered); only `&str`-to-`String` copies bytes.
+- `String` stores just a data pointer and its length is recovered with
+  `strlen`, so slicing (`&s[..]`) and `String`-to-`str` deref are partial.
+- `static` items are modeled as constants, so `&STATIC` has no stable
+  address identity across uses.
+- `&T == &T` compares pointees only when both operands are borrow
+  expressions; raw pointers and reference locals still compare addresses.
 
 ## Architecture
 
