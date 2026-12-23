@@ -291,7 +291,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     const char *name_start = name.text.ptr;
     bool operator = function.receiver && operator_method_name(name.kind);
     if (function.receiver && name.kind == '[') name = index_method_name(p);
-    else if (operator) v_advance(&p->lex);
+    else if (operator) name = read_infix(&p->lex);
     else if (function.receiver) name = expect_member_name(p, "a method name");
     else name = expect(p, V_NAME, "a function or method name");
     function.owner = static_method_owner(p, function.receiver != VT_VOID, &name);
@@ -586,7 +586,7 @@ static bool register_generic_function(VParser *p, bool public, VAttributes attrs
     if (has_receiver) read_generic_receiver(p, &generic);
     VToken name = token(p);
     if (has_receiver && name.kind == '[') name = index_method_name(p);
-    else if (has_receiver && operator_method_name(name.kind)) v_advance(&p->lex);
+    else if (has_receiver && operator_method_name(name.kind)) name = read_infix(&p->lex);
     else if (has_receiver) name = expect_member_name(p, "a method name");
     else name = expect(p, V_NAME, "a function or method name");
     generic.owner = static_method_owner(p, has_receiver, &name);
@@ -1069,11 +1069,12 @@ static VNumericOperand inference_expression(VParser *p, VLexer *argument, int mi
         lhs = (VNumericOperand){.type = result_type(lhs.type) ? result_payload_type(lhs.type) :
                                 record_of(lhs.type)->fields[0].type};
     }
-    for (int prec; (prec = precedence(argument->token.kind)) >= min_prec;) {
-        int op = argument->token.kind, at = argument->token.line;
+    while (precedence(infix_kind(argument)) >= min_prec) {
+        VToken token = read_infix(argument);
+        int op = token.kind, at = token.line;
+        int prec = precedence(op);
         if (op == V_ARROW || op == V_IS || op == V_NOT_IS) return (VNumericOperand){0};
-        v_advance(argument);
-        VNumericOperand rhs = inference_expression(p, argument, prec + 1, depth + 1);
+        VNumericOperand rhs = inference_expression(p, argument, rhs_precedence(op), depth + 1);
         if (!lhs.type || !rhs.type) return (VNumericOperand){0};
         if (prec <= 3) {
             lhs = (VNumericOperand){.type = VT_BOOL};

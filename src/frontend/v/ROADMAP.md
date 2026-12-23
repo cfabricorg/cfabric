@@ -425,9 +425,11 @@ private copy of the value until `next()` returns `none`.
 Struct aliases reuse the original layout and can call methods on the original
 type. The frontend accepts `vtk.Cell` as an alias of `render.Cell`.
 Arithmetic expressions and compound assignments look up overloaded
-`+`, `-`, `*`, `/`, and `%` methods before converting aliases to their
+`+`, `-`, `*`, `**`, `/`, and `%` methods before converting aliases to their
 underlying types. This includes aliases of scalars and arrays. A literal
 on the left can use the numeric alias on the right for operator lookup.
+Exponentiation associates to the right and binds more tightly than unary
+minus. Integer powers use repeated squaring, including in constants.
 `typeof` uses the numeric operator's return type. A struct
 alias can override an operator inherited from the original struct.
 Empty interfaces store a concrete type tag and an inline scalar or pointer.

@@ -52,3 +52,35 @@ fn test_scalar_aliases() {
 	assert label(true) == 'on'
 	assert label(false) == 'off'
 }
+
+const nested_power = 2 ** 3 ** 2
+const negative_power = -2 ** 2
+const inverted_power = ~2 ** 2
+
+fn integer_power(base int, exponent int) int {
+	return base ** exponent
+}
+
+fn real_power(base f64, exponent f64) f64 {
+	return base ** exponent
+}
+
+fn (a Credits) ** (b Credits) Credits {
+	return Credits(int(a) ** int(b) + 10)
+}
+
+fn test_power_operators() {
+	assert nested_power == 512 && negative_power == -4 && inverted_power == -5
+	assert 2 ** 3 ** 2 == 512 && -2 ** 2 == -4 && (-2) ** 2 == 4
+	assert integer_power(2, 40) == 1099511627776
+	assert integer_power(-2, 33) == -8589934592
+	assert integer_power(0, 0) == 1 && integer_power(0, -2) == -1
+	assert integer_power(-1, -3) == -1 && integer_power(2, -1) == 0
+	assert real_power(9.0, 0.5) == 3.0
+	mut numbers := [3]
+	numbers[0] **= 3
+	assert numbers[0] == 27
+	mut amount := Credits(2)
+	amount **= Credits(3)
+	assert amount == Credits(18)
+}

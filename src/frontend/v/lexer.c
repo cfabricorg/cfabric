@@ -207,7 +207,10 @@ static void scan_token(VLexer *lex, unsigned depth) {
             ['<'] = V_SHL, ['>'] = V_SHR, ['.'] = V_RANGE,
         };
         end++;
-        if (*end == '=' && equals[kind]) {
+        if (*start == '*' && *end == '*' && end[1] == '=') {
+            kind = V_POWER_ASSIGN;
+            end += 2;
+        } else if (*end == '=' && equals[kind]) {
             kind = equals[kind];
             end++;
         } else if (*end == *start && doubled[kind]) {

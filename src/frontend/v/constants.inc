@@ -182,6 +182,17 @@ static VStaticValue fold_integer(VStaticValue left, VStaticValue right, VToken o
     case '+': bits = a + b; break;
     case '-': bits = a - b; break;
     case '*': bits = a * b; break;
+    case V_POWER:
+        if (right.value.integer < 0) {
+            if (!a) bits = UINT64_MAX;
+            else if (a == 1 || (a == UINT64_MAX && !unsigned_integer(type))) bits = b & 1 ? a : 1;
+            else bits = 0;
+        } else {
+            bits = 1;
+            for (; b; b >>= 1, a *= a)
+                if (b & 1) bits *= a;
+        }
+        break;
     case '/': case '%': {
         if (!b) cf_die(op.line, "V: division by zero in constant expression");
         if (unsigned_integer(type)) {
@@ -706,6 +717,7 @@ static VStaticValue fold_float(VStaticValue left, VStaticValue right, VToken op)
     case '+': result = a + b; break;
     case '-': result = a - b; break;
     case '*': result = a * b; break;
+    case V_POWER: result = pow(a, b); break;
     case '/':
         if (b == 0) cf_die(op.line, "V: division by zero in constant expression");
         result = a / b;
@@ -861,7 +873,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
     if (take(p, '~')) {
         int at = line(p);
         enter(p);
-        VStaticValue value = parse_static_atom(p, name);
+        VStaticValue value = parse_static_expression(p, name, precedence(V_POWER));
         p->depth--;
         if (!value.type) return value;
         VType type = flag_enum_type(value.type) ? underlying(value.type) : numeric_base(value.type);
@@ -897,6 +909,16 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
     bool negative = take(p, '-');
     bool positive = !negative && take(p, '+');
     VToken literal_token = token(p);
+    if (negative || positive) {
+        VLexer after = p->lex;
+        v_advance(&after);
+        if (kind(p) != V_INTEGER || infix_kind(&after) == V_POWER) {
+            enter(p);
+            VStaticValue result = parse_static_expression(p, name, precedence(V_POWER));
+            p->depth--;
+            return result.type ? signed_static_value(result, literal_token, negative) : result;
+        }
+    }
     if (p->comptime_frame && !p->scanning_static && literal_token.kind == V_NAME) {
         VStaticValue value = comptime_local_value(p, literal_token.text);
         if (value.type) {
@@ -1110,10 +1132,9 @@ static VStaticValue compare_static_values(VStaticValue left, VStaticValue right,
 
 static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec) {
     VStaticValue value = parse_static_atom(p, name);
-    for (int prec; (prec = precedence(kind(p))) >= min_prec &&
-         (static_infix(kind(p)) || (p->comptime_frame && static_comparison(kind(p))));) {
-        VToken op = token(p);
-        v_advance(&p->lex);
+    while (precedence(infix_kind(&p->lex)) >= min_prec &&
+           (static_infix(kind(p)) || (p->comptime_frame && static_comparison(kind(p))))) {
+        VToken op = read_infix(&p->lex);
         enter(p);
         VType expected = p->expected_enum;
         if (flag_enum_type(value.type) && flag_bit_operation(arith_op(op.kind))) p->expected_enum = value.type;
@@ -1121,7 +1142,7 @@ static VStaticValue parse_static_expression(VParser *p, CfStr name, int min_prec
         bool short_circuit = p->comptime_frame && !scanning && value.type == VT_BOOL &&
             ((op.kind == V_AND && !value.value.integer) || (op.kind == V_OR && value.value.integer));
         if (short_circuit) p->scanning_static = true;
-        VStaticValue right = parse_static_expression(p, name, prec + 1);
+        VStaticValue right = parse_static_expression(p, name, rhs_precedence(op.kind));
         p->scanning_static = scanning;
         p->expected_enum = expected;
         p->depth--;

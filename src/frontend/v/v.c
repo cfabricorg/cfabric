@@ -2875,11 +2875,39 @@ static VValue int_op(VParser *p, uint8_t code, VValue a, VValue b) {
     return (VValue){.type = a.type == VT_I32 ? VT_I32 : VT_INT, .wire = op(p, OP_SXTW, result, WIRE_NONE)};
 }
 
+/* Combine two adjacent stars only in operator position. In a prefix
+ * expression the same tokens can dereference two pointer levels. */
+static int infix_kind(const VLexer *lex) {
+    return lex->token.kind == '*' && *lex->next == '*' ? V_POWER : lex->token.kind;
+}
+
+static VToken read_infix(VLexer *lex) {
+    VToken token = lex->token;
+    token.kind = infix_kind(lex);
+    if (token.kind == V_POWER) {
+        token.text.len = 2;
+        v_advance(lex);
+    }
+    v_advance(lex);
+    return token;
+}
+
+static int precedence(int k);
+
+static int rhs_precedence(int kind) {
+    int prec = precedence(kind);
+    return kind == V_POWER ? prec : prec + 1;
+}
+
+/* Exponentiation expands to native operations before IR emission. */
+enum { V_OP_POWER = UINT8_MAX };
+
 static uint8_t arith_op(int k) {
     switch (k) {
     case '+': case V_ADD_ASSIGN: case V_INC: return OP_ADD;
     case '-': case V_SUB_ASSIGN: case V_DEC: return OP_SUB;
     case '*': case V_MUL_ASSIGN: return OP_MUL;
+    case V_POWER: case V_POWER_ASSIGN: return V_OP_POWER;
     case '/': case V_DIV_ASSIGN: return OP_SDIV;
     case '%': case V_MOD_ASSIGN: return OP_SMOD;
     case '&': case V_AND_ASSIGN: return OP_AND;
@@ -3007,11 +3035,58 @@ static VValue shift_integer(VParser *p, uint8_t code, VValue a, VValue b, int at
     return result;
 }
 
+static VValue integer_power(VParser *p, VValue base, VValue exponent) {
+    VType type = base.type;
+    VValue one = constant(p, type, 1), zero = constant(p, type, 0);
+    uint16_t result = typed_slot(p, type), power = typed_slot(p, type), remaining = typed_slot(p, VT_I64);
+    uint32_t loop = label(p), done = label(p);
+    write_slot(p, result, one);
+    write_slot(p, power, base);
+    exponent.type = VT_I64;
+    write_slot(p, remaining, exponent);
+    branch(p, OP_BRNZ, compare(p, CC_GE, exponent, constant(p, VT_I64, 0)).wire, loop);
+
+    /* Integer reciprocals truncate to zero except at ±1. V uses -1 for
+     * zero raised to a negative exponent. */
+    branch(p, OP_BRNZ, compare(p, CC_EQ, base, one).wire, done);
+    if (!unsigned_integer(type)) {
+        uint32_t other = label(p);
+        branch(p, OP_BRNZ, compare(p, CC_NE, base, constant(p, type, -1)).wire, other);
+        branch(p, OP_BRZ, op(p, OP_AND, exponent.wire, one.wire), done);
+        write_slot(p, result, base);
+        jump(p, done);
+        mark(p, other);
+    }
+    VValue negative = compare(p, CC_EQ, base, zero);
+    negative.wire = op(p, OP_NEG, negative.wire, WIRE_NONE);
+    write_slot(p, result, negative);
+    jump(p, done);
+
+    mark(p, loop);
+    VValue n = read_slot(p, VT_I64, remaining);
+    branch(p, OP_BRZ, n.wire, done);
+    VValue factor = read_slot(p, type, power);
+    VValue product = read_slot(p, type, result);
+    uint16_t odd = op(p, OP_AND, n.wire, one.wire);
+    uint16_t next = op(p, OP_MUL, product.wire, factor.wire);
+    product.wire = emit(p, OP_MUX, FLAG_PURE, 0, next, product.wire, odd, 0);
+    write_slot(p, result, product);
+    write_slot(p, power, int_op(p, OP_MUL, factor, factor));
+    write_slot(p, remaining, int_op(p, OP_LSR, n, one));
+    jump(p, loop);
+    mark(p, done);
+    return normalize_register(p, read_slot(p, type, result));
+}
+
 static VValue numeric_op(VParser *p, uint8_t code, VValue a, VValue b, int at) {
     if (a.type == array_flags_type) {
         if (code != OP_AND && code != OP_OR && code != OP_XOR)
             cf_die(at, "V: array flags support only bitwise operations");
         return (VValue){.type = a.type, .wire = op(p, code, a.wire, b.wire)};
+    }
+    if (code == V_OP_POWER) {
+        if (integer_width(a.type)) return integer_power(p, a, b);
+        return native_call(p, a.type == VT_F32 ? "powf" : "pow", a.type, (VValue[]){a, b}, 2, 2);
     }
     if (code == OP_SHL || code == OP_ASR || code == OP_LSR) return shift_integer(p, code, a, b, at);
     if (!floating(a.type)) {
@@ -3040,6 +3115,7 @@ static int precedence(int k) {
     case V_IN: case V_NOT_IN: case V_IS: case V_NOT_IS: return 3;
     case '+': case '-': case '|': case '^': return 4;
     case '*': case '/': case '%': case V_SHL: case V_SHR: case V_USHR: case '&': return 5;
+    case V_POWER: return 6;
     default: return 0;
     }
 }
@@ -5864,6 +5940,7 @@ static int arithmetic_operator(VParser *p, VType lhs, bool literal, VType rhs, u
     switch (operation) {
     case OP_ADD: name.text = CF_STR_LIT("+"); break;
     case OP_SUB: name.text = CF_STR_LIT("-"); break;
+    case V_OP_POWER: name.text = CF_STR_LIT("**"); break;
     case OP_MUL: name.text = CF_STR_LIT("*"); break;
     case OP_SDIV: name.text = CF_STR_LIT("/"); break;
     case OP_SMOD: name.text = CF_STR_LIT("%"); break;
@@ -9776,11 +9853,14 @@ static VValue prefix(VParser *p) {
         cf_die(tok.line, "V: dereferencing requires a typed reference");
     }
     if (take(p, '!') || take(p, '+') || take(p, '-') || take(p, '~')) {
-        if (tok.kind == '-' && kind(p) == V_INTEGER) {
+        VLexer after = p->lex;
+        v_advance(&after);
+        bool power = infix_kind(&after) == V_POWER;
+        if (tok.kind == '-' && kind(p) == V_INTEGER && !power) {
             VToken number = expect(p, V_INTEGER, "an integer");
             return postfix(p, runtime_integer_literal(p, number, true), start, false);
         }
-        if (tok.kind == '-' && kind(p) == V_FLOAT) {
+        if (tok.kind == '-' && kind(p) == V_FLOAT && !power) {
             VToken number = expect(p, V_FLOAT, "a float");
             VValue value = untyped_float_constant(p, -float_literal(number));
             value.numeric_literal = true;
@@ -10205,13 +10285,12 @@ static VValue expression(VParser *p, int min_prec) {
                  array_type(collection) ? array_literal(p, collection) :
                  map_type(collection) ? map_literal(p, collection) : prefix(p);
     p->expected_enum = expected;
-    for (int prec; (prec = precedence(kind(p))) >= min_prec;) {
+    for (int prec; (prec = precedence(infix_kind(&p->lex))) >= min_prec;) {
         if (word_token(token(p)) && peek(p) == ':') break;
         /* At the same indentation a signed value starts a new statement. */
         if (p->lex.newline_before && (kind(p) == '-' || kind(p) == '+') && p->lex.indent <= indent) break;
         if (kind(p) == '*' && line(p) > start_line && assignment_start(p)) break;
-        VToken tok = token(p);
-        v_advance(&p->lex);
+        VToken tok = read_infix(&p->lex);
         if (tok.kind == V_ARROW) {
             if (!channel_type(lhs.type)) cf_die(tok.line, "V: send requires a channel");
             VType element = channel_of(lhs.type)->element;
@@ -10284,7 +10363,8 @@ static VValue expression(VParser *p, int min_prec) {
             v_advance(&p->lex);
             rhs = constant(p, VT_NIL, 0);
         } else {
-            rhs = typed_rhs ? typed_expression(p, prec + 1, expected_rhs) : expression(p, prec + 1);
+            int right_prec = rhs_precedence(tok.kind);
+            rhs = typed_rhs ? typed_expression(p, right_prec, expected_rhs) : expression(p, right_prec);
         }
         if (!equality) {
             lhs = narrow_option_member(p, lhs);
