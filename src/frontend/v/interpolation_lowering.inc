@@ -426,24 +426,35 @@ static VValue pad_interpolated_string(VParser *p, VValue text, VInterpolationFor
         width = constant(p, VT_INT, size);
     }
 
-    /* snprintf counts bytes. Count UTF-8 runes until the field is full. */
-    VValue length = collection_length(p, text, at);
-    length.type = VT_USIZE;
-    uint16_t cursor = typed_slot(p, VT_USIZE), remaining = typed_slot(p, VT_INT);
-    uint32_t loop = label(p), done = label(p);
-    write_slot(p, cursor, constant(p, VT_USIZE, 0));
-    write_slot(p, remaining, width);
-    mark(p, loop);
-    VValue index = read_slot(p, VT_USIZE, cursor);
-    VValue padding = read_slot(p, VT_INT, remaining);
-    branch(p, OP_BRZ, padding.wire, done);
-    branch(p, OP_BRNZ, compare(p, CC_GE, index, length).wire, done);
-    VValue part = {.type = VT_STRING, .wire = op(p, OP_ADD, text.wire, index.wire)};
-    VValue bytes = decode_utf8(p, part, int_op(p, OP_SUB, length, index), NULL);
-    write_slot(p, cursor, int_op(p, OP_ADD, index, bytes));
-    write_slot(p, remaining, int_op(p, OP_SUB, padding, constant(p, VT_INT, 1)));
-    jump(p, loop);
-    mark(p, done);
+    /* Width is measured in display cells, including joined emoji and combining marks. */
+    VToken name = {.text = CF_STR_LIT("utf8_str_visible_length"), .kind = V_NAME, .line = at};
+    int id = register_vlib_function(p, VT_VOID, name);
+    VValue padding;
+    if (id >= 0) {
+        VValue cells = invoke_function(p, id, &text, at);
+        VValue zero = constant(p, VT_INT, 0);
+        padding = int_op(p, OP_SUB, width, cells);
+        padding.wire = word_select(p, compare(p, CC_GT, padding, zero).wire, padding.wire, zero.wire);
+    } else {
+        /* Standalone builds without vlib count UTF-8 runes. */
+        VValue length = collection_length(p, text, at);
+        length.type = VT_USIZE;
+        uint16_t cursor = typed_slot(p, VT_USIZE), remaining = typed_slot(p, VT_INT);
+        uint32_t loop = label(p), done = label(p);
+        write_slot(p, cursor, constant(p, VT_USIZE, 0));
+        write_slot(p, remaining, width);
+        mark(p, loop);
+        VValue index = read_slot(p, VT_USIZE, cursor);
+        padding = read_slot(p, VT_INT, remaining);
+        branch(p, OP_BRZ, padding.wire, done);
+        branch(p, OP_BRNZ, compare(p, CC_GE, index, length).wire, done);
+        VValue part = {.type = VT_STRING, .wire = op(p, OP_ADD, text.wire, index.wire)};
+        VValue bytes = decode_utf8(p, part, int_op(p, OP_SUB, length, index), NULL);
+        write_slot(p, cursor, int_op(p, OP_ADD, index, bytes));
+        write_slot(p, remaining, int_op(p, OP_SUB, padding, constant(p, VT_INT, 1)));
+        jump(p, loop);
+        mark(p, done);
+    }
     bool zeros = left && spec.modifiers.len > 1 && spec.modifiers.ptr[1] == '0';
     VValue fill = zeros ? constant(p, VT_INT, 0) : string_constant(p, "");
     if (!left && spec.width.type) {
