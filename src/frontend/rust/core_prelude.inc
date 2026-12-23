@@ -453,8 +453,8 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
 
     /* core::ptr::addr_of!(place) / addr_of_mut!(place) */
     if (is_ptr && cur(p)->kind == RS_TOK_BANG &&
-        ((fn_tok.text_len == 8 && !memcmp(fn_tok.text, "addr_of", 8)) ||
-         (fn_tok.text_len == 12 && !memcmp(fn_tok.text, "addr_of_mut", 12)))) {
+        ((fn_tok.text_len == 7 && !memcmp(fn_tok.text, "addr_of", 7)) ||
+         (fn_tok.text_len == 11 && !memcmp(fn_tok.text, "addr_of_mut", 11)))) {
         bool is_mut = fn_tok.text_len == 12;
         advance(p); /* ! */
         return cp_parse_addr_of(p, core_tok.span, is_mut);

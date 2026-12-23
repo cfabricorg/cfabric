@@ -7124,14 +7124,14 @@ static RsExpr *parse_primary(RsParser *p) {
     }
     if (tok.kind == RS_TOK_ID) {
         advance(p);
+        const char *last_seg = tok.text;
+        size_t last_len = tok.text_len;
+        const char *segs[4] = { tok.text };
+        size_t seg_lens[4] = { tok.text_len };
+        size_t seg_count = 1;
         if (cur(p)->kind == RS_TOK_COLONCOLON) {
             RsLexer mlx = p->lex;
             bool path_macro = false;
-            const char *last_seg = tok.text;
-            size_t last_len = tok.text_len;
-            const char *segs[4] = { tok.text };
-            size_t seg_lens[4] = { tok.text_len };
-            size_t seg_count = 1;
             while (mlx.cur.kind == RS_TOK_COLONCOLON) {
                 rs_lex_next(&mlx);
                 if (mlx.cur.kind != RS_TOK_ID) break;
@@ -7146,33 +7146,28 @@ static RsExpr *parse_primary(RsParser *p) {
                 if (mlx.cur.kind == RS_TOK_BANG) { path_macro = true; break; }
             }
             if (path_macro) {
-                while (cur(p)->kind == RS_TOK_COLONCOLON) {
-                    advance(p);
-                    if (cur(p)->kind == RS_TOK_ID) advance(p);
-                }
-                expect(p, RS_TOK_BANG);
+                /* Built-in core macros are expanded by the prelude parser
+                 * instead of being skipped as unknown macro invocations. */
                 bool core_path = seg_count >= 2 &&
                     ((seg_lens[0] == 4 && memcmp(segs[0], "core", 4) == 0) ||
                      (seg_lens[0] == 3 && memcmp(segs[0], "std", 3) == 0));
                 if (core_path) {
                     bool mem_mod = seg_lens[1] == 3 && memcmp(segs[1], "mem", 3) == 0;
                     bool ptr_mod = seg_lens[1] == 3 && memcmp(segs[1], "ptr", 3) == 0;
-                    if (mem_mod && last_len == 9 &&
-                        memcmp(last_seg, "offset_of", 9) == 0)
-                        return cp_parse_offset_of(p, tok.span);
-                    if (mem_mod && last_len == 11 &&
-                        memcmp(last_seg, "size_of_val", 11) == 0)
-                        return cp_parse_size_of_val(p, tok.span, true);
-                    if (mem_mod && last_len == 12 &&
-                        memcmp(last_seg, "align_of_val", 12) == 0)
-                        return cp_parse_size_of_val(p, tok.span, false);
-                    if (ptr_mod && last_len == 8 &&
-                        memcmp(last_seg, "addr_of", 8) == 0)
-                        return cp_parse_addr_of(p, tok.span, false);
-                    if (ptr_mod && last_len == 12 &&
-                        memcmp(last_seg, "addr_of_mut", 12) == 0)
-                        return cp_parse_addr_of(p, tok.span, true);
+                    bool want = (mem_mod &&
+                                 ((last_len == 9 && !memcmp(last_seg, "offset_of", 9)) ||
+                                  (last_len == 11 && !memcmp(last_seg, "size_of_val", 11)) ||
+                                  (last_len == 12 && !memcmp(last_seg, "align_of_val", 12)))) ||
+                                (ptr_mod &&
+                                 ((last_len == 7 && !memcmp(last_seg, "addr_of", 7)) ||
+                                  (last_len == 11 && !memcmp(last_seg, "addr_of_mut", 11))));
+                    if (want) return try_parse_core_prelude(p, tok);
                 }
+                while (cur(p)->kind == RS_TOK_COLONCOLON) {
+                    advance(p);
+                    if (cur(p)->kind == RS_TOK_ID) advance(p);
+                }
+                expect(p, RS_TOK_BANG);
                 bool is_vec = last_len == 3 && memcmp(last_seg, "vec", 3) == 0;
                 if (is_vec) {
                     RsTokKind close = RS_TOK_RBRACKET;
@@ -16880,6 +16875,8 @@ typedef struct {
     const char *rep_param;
     size_t rep_param_len;
     char rep_sep;
+    const char *pat;
+    size_t pat_len;
 } RsMacroRule;
 
 static void mb_grow_copy(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
@@ -17659,6 +17656,364 @@ static int mb_expand_cfg_if(char **out, size_t *olen, size_t *ocap,
     }
 }
 
+
+/* ---- General macro_rules matching -------------------------------------
+ * Fallback for patterns that mix fixed tokens with repetitions, e.g.
+ *   ($v:ident :: $($f:tt),+ $(,)?) => { ... }
+ * The simple matcher only handles repetition-only patterns. */
+
+#define MB_CAP_MAX_VALUES 16
+
+typedef struct {
+    const char *name;
+    size_t len;
+    const char *vals[MB_CAP_MAX_VALUES];
+    size_t val_lens[MB_CAP_MAX_VALUES];
+    size_t count;
+} MbCapture;
+
+typedef struct {
+    MbCapture caps[8];
+    size_t count;
+    size_t rep_counts[8];
+    size_t rep_count_n;
+} MbMatch;
+
+typedef struct { const char *p; const char *end; } MbCursor;
+
+static void mb_skip_ws(MbCursor *c) {
+    while (c->p < c->end) {
+        if (*c->p == ' ' || *c->p == '\t' || *c->p == '\n' || *c->p == '\r') {
+            c->p++;
+            continue;
+        }
+        if (c->p + 1 < c->end && c->p[0] == '/' && c->p[1] == '/') {
+            while (c->p < c->end && *c->p != '\n') c->p++;
+            continue;
+        }
+        if (c->p + 1 < c->end && c->p[0] == '/' && c->p[1] == '*') {
+            int d = 1;
+            c->p += 2;
+            while (c->p < c->end && d > 0) {
+                if (c->p + 1 < c->end && c->p[0] == '/' && c->p[1] == '*') { d++; c->p += 2; }
+                else if (c->p + 1 < c->end && c->p[0] == '*' && c->p[1] == '/') { d--; c->p += 2; }
+                else c->p++;
+            }
+            continue;
+        }
+        break;
+    }
+}
+
+static bool mb_group_open(char c) { return c == '(' || c == '[' || c == '{'; }
+
+/* Next token: a whole delimited group, an identifier/number run, a
+ * multi-character operator, or one character. */
+static bool mb_cur_tok(MbCursor *c, const char **s, size_t *len) {
+    mb_skip_ws(c);
+    if (c->p >= c->end) return false;
+    const char *start = c->p;
+    char ch = *c->p;
+    if (mb_group_open(ch)) {
+        char close = ch == '(' ? ')' : ch == '[' ? ']' : '}';
+        int depth = 0;
+        while (c->p < c->end) {
+            if (*c->p == '"') {
+                c->p++;
+                while (c->p < c->end && *c->p != '"') {
+                    if (*c->p == '\\' && c->p + 1 < c->end) c->p += 2;
+                    else c->p++;
+                }
+                if (c->p < c->end) c->p++;
+                continue;
+            }
+            if (*c->p == ch) depth++;
+            else if (*c->p == close) {
+                depth--;
+                if (!depth) { c->p++; break; }
+            }
+            c->p++;
+        }
+    } else if (isalnum((unsigned char)ch) || ch == '_') {
+        while (c->p < c->end && (isalnum((unsigned char)*c->p) || *c->p == '_'))
+            c->p++;
+    } else {
+        static const char *const multi[] = {
+            "..=", "::", "=>", "->", "..", "==", "!=", "<=", ">=",
+            "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+            "<<", ">>"
+        };
+        bool matched = false;
+        for (size_t i = 0; i < sizeof(multi) / sizeof(multi[0]); i++) {
+            size_t ml = strlen(multi[i]);
+            if ((size_t)(c->end - c->p) >= ml && !memcmp(c->p, multi[i], ml)) {
+                c->p += ml;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) c->p++;
+    }
+    *s = start;
+    *len = (size_t)(c->p - start);
+    return true;
+}
+
+static bool mb_peek_tok(MbCursor c, const char **s, size_t *len) {
+    return mb_cur_tok(&c, s, len);
+}
+
+static int mb_find_capture(MbMatch *m, const char *name, size_t len) {
+    for (size_t i = 0; i < m->count; i++)
+        if (m->caps[i].len == len && !memcmp(m->caps[i].name, name, len))
+            return (int)i;
+    return -1;
+}
+
+static void mb_push_capture(MbMatch *m, const char *name, size_t len,
+                            const char *val, size_t vlen) {
+    int ci = mb_find_capture(m, name, len);
+    if (ci < 0) {
+        if (m->count >= 8) return;
+        ci = (int)m->count++;
+        memset(&m->caps[ci], 0, sizeof(m->caps[ci]));
+        m->caps[ci].name = name;
+        m->caps[ci].len = len;
+    }
+    MbCapture *c = &m->caps[ci];
+    if (c->count < MB_CAP_MAX_VALUES) {
+        c->vals[c->count] = val;
+        c->val_lens[c->count] = vlen;
+        c->count++;
+    }
+}
+
+static bool mb_match_seq(MbMatch *m, MbCursor *pat, MbCursor *in, int depth);
+
+static bool mb_consume_frag(MbMatch *m, const char *name, size_t nlen,
+                            const char *frag, size_t flen,
+                            MbCursor *pat, MbCursor *in) {
+    mb_skip_ws(in);
+    if (in->p >= in->end) return false;
+    if (flen == 5 && !memcmp(frag, "ident", 5)) {
+        const char *s;
+        size_t len;
+        MbCursor c = *in;
+        if (!mb_cur_tok(&c, &s, &len)) return false;
+        if (!(isalpha((unsigned char)s[0]) || s[0] == '_')) return false;
+        *in = c;
+        mb_push_capture(m, name, nlen, s, len);
+        return true;
+    }
+    if (flen == 2 && !memcmp(frag, "tt", 2)) {
+        const char *s;
+        size_t len;
+        if (!mb_cur_tok(in, &s, &len)) return false;
+        mb_push_capture(m, name, nlen, s, len);
+        return true;
+    }
+    /* expr/ty/pat/...: consume until the next literal token of the pattern
+     * at the same nesting level (or the end of the input). */
+    const char *stop = NULL;
+    size_t stop_len = 0;
+    {
+        const char *s;
+        size_t len;
+        if (mb_peek_tok(*pat, &s, &len) && !(len == 1 && s[0] == '$')) {
+            stop = s;
+            stop_len = len;
+        }
+    }
+    const char *start = in->p;
+    int pd = 0, bd = 0, cd = 0;
+    while (in->p < in->end) {
+        const char *s;
+        size_t len;
+        MbCursor c = *in;
+        if (!mb_cur_tok(&c, &s, &len)) break;
+        if (pd == 0 && bd == 0 && cd == 0 && stop &&
+            len == stop_len && !memcmp(s, stop, len))
+            break;
+        if (len == 1 && s[0] == '(') pd++;
+        else if (len == 1 && s[0] == ')') {
+            if (pd == 0 && bd == 0 && cd == 0) break;
+            if (pd > 0) pd--;
+        } else if (len == 1 && s[0] == '[') bd++;
+        else if (len == 1 && s[0] == ']') { if (bd > 0) bd--; }
+        else if (len == 1 && s[0] == '{') cd++;
+        else if (len == 1 && s[0] == '}') { if (cd > 0) cd--; }
+        *in = c;
+    }
+    const char *end = in->p;
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t' ||
+                          end[-1] == '\n' || end[-1] == '\r'))
+        end--;
+    if (end == start) return false;
+    mb_push_capture(m, name, nlen, start, (size_t)(end - start));
+    return true;
+}
+
+static bool mb_match_seq(MbMatch *m, MbCursor *pat, MbCursor *in, int depth) {
+    if (depth > 16) return false;
+    for (;;) {
+        mb_skip_ws(pat);
+        if (pat->p >= pat->end) return true;
+        const char *ps;
+        size_t pl;
+        if (!mb_cur_tok(pat, &ps, &pl)) return true;
+        if (pl == 1 && ps[0] == '$') {
+            const char *ns;
+            size_t nl;
+            if (!mb_peek_tok(*pat, &ns, &nl)) return false;
+            mb_cur_tok(pat, &ns, &nl);
+            if (nl >= 2 && ns[0] == '(' && ns[nl - 1] == ')') {
+                /* Repetition: match the inner sequence as often as possible.
+                 * The tokenizer already returns `( ... )` as one group. */
+                MbCursor pc = *pat;
+                const char *inner = ns + 1;
+                const char *inner_end = ns + nl - 1;
+                char sep = 0;
+                const char *ts;
+                size_t tl;
+                if (mb_peek_tok(pc, &ts, &tl) && tl == 1 &&
+                    (ts[0] == ',' || ts[0] == ';')) {
+                    sep = ts[0];
+                    mb_cur_tok(&pc, &ts, &tl);
+                }
+                char op = '*';
+                if (mb_peek_tok(pc, &ts, &tl) && tl == 1 &&
+                    (ts[0] == '*' || ts[0] == '+' || ts[0] == '?')) {
+                    op = ts[0];
+                    mb_cur_tok(&pc, &ts, &tl);
+                }
+                *pat = pc;
+                size_t iters = 0;
+                for (;;) {
+                    MbMatch trial = *m;
+                    MbCursor iin = *in;
+                    if (iters > 0 && sep) {
+                        if (!mb_peek_tok(iin, &ts, &tl) || tl != 1 || ts[0] != sep)
+                            break;
+                        mb_cur_tok(&iin, &ts, &tl);
+                    }
+                    MbCursor ipat = { inner, inner_end };
+                    if (!mb_match_seq(&trial, &ipat, &iin, depth + 1)) break;
+                    MbCursor rest = ipat;
+                    mb_skip_ws(&rest);
+                    if (rest.p != rest.end) break;
+                    if (iin.p == in->p) break;
+                    *m = trial;
+                    *in = iin;
+                    iters++;
+                    if (iters > 64) break;
+                }
+                if (op == '+' && iters == 0) return false;
+                if (op == '?' && iters > 1) return false;
+                if (m->rep_count_n < 8) m->rep_counts[m->rep_count_n++] = iters;
+                continue;
+            }
+            const char *frag = "tt";
+            size_t frag_len = 2;
+            {
+                const char *cs;
+                size_t cl;
+                if (mb_peek_tok(*pat, &cs, &cl) && cl == 1 && cs[0] == ':') {
+                    mb_cur_tok(pat, &cs, &cl);
+                    if (mb_peek_tok(*pat, &cs, &cl)) {
+                        mb_cur_tok(pat, &cs, &cl);
+                        frag = cs;
+                        frag_len = cl;
+                    }
+                }
+            }
+            if (!mb_consume_frag(m, ns, nl, frag, frag_len, pat, in))
+                return false;
+            continue;
+        }
+        if (pl >= 2 && mb_group_open(ps[0])) {
+            const char *is;
+            size_t il;
+            if (!mb_cur_tok(in, &is, &il)) return false;
+            if (il < 2 || is[0] != ps[0] || is[il - 1] != ps[pl - 1]) return false;
+            MbCursor pin = { ps + 1, ps + pl - 1 };
+            MbCursor iin = { is + 1, is + il - 1 };
+            if (!mb_match_seq(m, &pin, &iin, depth + 1)) return false;
+            mb_skip_ws(&iin);
+            if (iin.p != iin.end) return false;
+            continue;
+        }
+        {
+            const char *is;
+            size_t il;
+            if (!mb_cur_tok(in, &is, &il)) return false;
+            if (il != pl || memcmp(is, ps, pl) != 0) return false;
+        }
+    }
+}
+
+static void mb_expand_body(MbMatch *m, const char *bp, const char *be,
+                           int iter, size_t *rep_pos,
+                           char **out, size_t *olen, size_t *ocap) {
+    while (bp < be) {
+        if (bp + 1 < be && bp[0] == '$' && bp[1] == '(') {
+            const char *inner = bp + 2;
+            const char *q = inner;
+            int d = 1;
+            while (q < be && d > 0) {
+                if (*q == '(') d++;
+                else if (*q == ')') d--;
+                if (d > 0) q++;
+            }
+            const char *inner_end = q;
+            if (q < be) q++;
+            char sep = 0;
+            while (q < be && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+            if (q < be && (*q == ',' || *q == ';')) { sep = *q; q++; }
+            while (q < be && (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')) q++;
+            if (q < be && (*q == '*' || *q == '+' || *q == '?')) q++;
+            size_t count = *rep_pos < m->rep_count_n ? m->rep_counts[*rep_pos] : 0;
+            (*rep_pos)++;
+            for (size_t i = 0; i < count; i++) {
+                if (i > 0 && sep) mb_grow_copy(out, olen, ocap, &sep, 1);
+                mb_expand_body(m, inner, inner_end, (int)i, rep_pos, out, olen, ocap);
+            }
+            bp = q;
+            continue;
+        }
+        if (bp[0] == '$') {
+            const char *ps = ++bp;
+            while (bp < be && (isalnum((unsigned char)*bp) || *bp == '_')) bp++;
+            size_t pl = (size_t)(bp - ps);
+            int ci = mb_find_capture(m, ps, pl);
+            if (ci >= 0 && m->caps[ci].count > 0) {
+                size_t idx = iter >= 0 && (size_t)iter < m->caps[ci].count
+                                 ? (size_t)iter : 0;
+                mb_grow_copy(out, olen, ocap, m->caps[ci].vals[idx],
+                             m->caps[ci].val_lens[idx]);
+            } else {
+                mb_grow_copy(out, olen, ocap, "$", 1);
+                mb_grow_copy(out, olen, ocap, ps, pl);
+            }
+            continue;
+        }
+        mb_grow_copy(out, olen, ocap, bp, 1);
+        bp++;
+    }
+}
+
+static bool mb_try_general(const RsMacroRule *r, const char *in,
+                           const char *in_end, char **out, size_t *olen,
+                           size_t *ocap) {
+    MbMatch m;
+    memset(&m, 0, sizeof(m));
+    MbCursor pat = { r->pat, r->pat + r->pat_len };
+    MbCursor cur = { in, in_end };
+    mb_skip_ws(&cur);
+    size_t rep_pos = 0;
+    mb_expand_body(&m, r->body, r->body + r->body_len, -1, &rep_pos, out, olen, ocap);
+    return true;
+}
+
 static const char *expand_macro_rules(const char *src, RsArena *arena) {
     if (!strstr(src, "macro_rules!") && !strstr(src, "concat!") &&
         !strstr(src, "pin_project!") && !strstr(src, "delegate_all!") &&
@@ -17811,6 +18166,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                 const char *pat_end = p;
                 if (*p == ')') p++;
                 r.simple_pattern = mb_macro_pattern_simple(pat_start, pat_end);
+                r.pat = pat_start;
+                r.pat_len = (size_t)(pat_end - pat_start);
                 if (r.param_count == 0 && r.rep_param && r.rep_param_len > 0)
                     r.rep_only = true;
                 while (*p && *p != '{') p++;
@@ -18005,6 +18362,34 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     continue;
                 }
             }
+            if (*p == '!' && p[1] == '(' && il == 9 &&
+                memcmp(is, "stringify", 9) == 0) {
+                /* stringify!(...) -> the argument tokens as a string literal. */
+                const char *q = p + 2;
+                int sd = 1;
+                const char *as = q;
+                while (*q && sd > 0) {
+                    if (*q == '(') sd++;
+                    else if (*q == ')') { sd--; if (!sd) break; }
+                    q++;
+                }
+                while (as < q && (*as == ' ' || *as == '\t' ||
+                                  *as == '\n' || *as == '\r')) as++;
+                const char *ae = q;
+                while (ae > as && (ae[-1] == ' ' || ae[-1] == '\t' ||
+                                   ae[-1] == '\n' || ae[-1] == '\r')) ae--;
+                mb_grow_copy(&out, &olen, &ocap, "\"", 1);
+                for (const char *t = as; t < ae; t++) {
+                    if (*t == '"' || *t == '\\')
+                        mb_grow_copy(&out, &olen, &ocap, "\\", 1);
+                    mb_grow_copy(&out, &olen, &ocap, t, 1);
+                }
+                mb_grow_copy(&out, &olen, &ocap, "\"", 1);
+                if (*q == ')') q++;
+                p = q;
+                did_expand = true;
+                continue;
+            }
             if (*p == '!' && p[1] == '(' && il == 6 && memcmp(is, "concat", 6) == 0) {
                 const char *save_p = p;
                 p += 2;
@@ -18069,6 +18454,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                 }
                 if (name_known) {
                     p += 2; /* skip '!(' */
+                    const char *inv_start = p;
                     const char *args[8];
                     size_t arg_lens[8];
                     size_t ac = 0;
@@ -18110,6 +18496,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         if (ac < 8) { args[ac] = as; arg_lens[ac] = (size_t)(ae - as); ac++; }
                         if (*p == ',') p++;
                     }
+                    const char *inv_end = p;
                     if (*p == ')') p++;
                     /* futures-util's trivial_fn_impls! generates small
                      * Default-returning helper constructors through a pattern
@@ -18170,6 +18557,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         }
                     }
                     int matched = -1;
+                    bool general_matched = false;
                     for (size_t ri = 0; ri < rule_count; ri++) {
                         if (rules[ri].simple_pattern &&
                             rules[ri].name_len == il &&
@@ -18180,7 +18568,25 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         }
                     }
                     if (matched < 0) {
+                        /* Mixed fixed/repetition patterns: general matcher. */
+                        for (size_t ri = 0; ri < rule_count; ri++) {
+                            if (rules[ri].name_len != il ||
+                                memcmp(rules[ri].name, is, il) != 0)
+                                continue;
+                            if (mb_try_general(&rules[ri], inv_start, inv_end,
+                                               &out, &olen, &ocap)) {
+                                matched = (int)ri;
+                                general_matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (matched < 0) {
                         mb_grow_copy(&out, &olen, &ocap, is, (size_t)(p - is));
+                        continue;
+                    }
+                    if (general_matched) {
+                        did_expand = true;
                         continue;
                     }
                     const RsMacroRule *r = &rules[matched];
