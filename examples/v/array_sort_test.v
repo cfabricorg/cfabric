@@ -118,3 +118,10 @@ fn test_sort_pointer_slots() {
 	assert entries[0].score == 2 && entries[1].score == 9
 	assert entries[0].seen && entries[1].seen
 }
+
+fn test_nested_sort_bindings() {
+	rows := [[7, 3], [8, 1], [9, 2]]
+	ordered := rows.sorted(a.sorted(a < b)[0] < b.sorted(a < b)[0])
+	assert ordered == [[8, 1], [9, 2], [7, 3]]
+	assert rows == [[7, 3], [8, 1], [9, 2]]
+}

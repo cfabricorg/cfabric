@@ -122,6 +122,12 @@ typedef struct {
     bool mutable_parameter, array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter, local_method;
 } VLocal;
 
+typedef struct {
+    const char *comparison;
+    int a, b;
+    unsigned side, operands[2];
+} VSortOrder;
+
 typedef struct VLoop {
     struct VLoop *outer;
     CfStr name;
@@ -162,6 +168,7 @@ typedef struct {
     uint16_t reuse_slot, reuse_end;
     uint64_t retained_slots[PNR_WORDS];
     VLoop *loop;
+    VSortOrder *sort_order;
     const VComptimeField *comptime_field;
     VComptimeFrame *comptime_frame;
     VDefer defers[V_MAX_DEPTH];
@@ -2225,6 +2232,11 @@ static void init_scalar_local(VParser *p, uint16_t index, VValue value, bool exp
 }
 
 static VValue local_value(VParser *p, int index) {
+    VSortOrder *order = p->sort_order;
+    if (order) {
+        if (index == order->a) order->operands[order->side] |= 1;
+        if (index == order->b) order->operands[order->side] |= 2;
+    }
     const VLocal *local = &p->locals[index];
     if (local->element_borrow)
         cf_die(line(p), "V: a local array element reference can only be dereferenced");
@@ -10665,6 +10677,7 @@ static VValue expression(VParser *p, int min_prec) {
         if (p->lex.newline_before && (kind(p) == '-' || kind(p) == '+') && p->lex.indent <= indent) break;
         if (kind(p) == '*' && line(p) > start_line && assignment_start(p)) break;
         VToken tok = read_infix(&p->lex);
+        if (p->sort_order && p->sort_order->comparison == tok.text.ptr) p->sort_order->side = 1;
         if (tok.kind == V_ARROW) {
             if (!channel_type(lhs.type)) cf_die(tok.line, "V: send requires a channel");
             VType element = channel_of(lhs.type)->element;
@@ -10955,50 +10968,50 @@ static VValue expression(VParser *p, int min_prec) {
     return lhs;
 }
 
-static void check_sort_order(VLexer lex, int at) {
+static const char *sort_comparison(VLexer lex, int at) {
     while (lex.token.kind == '(') {
         VLexer after = lex;
         if (!v_skip_group(&after, '(') || after.token.kind != ')') break;
         v_advance(&lex);
     }
-    bool comparison = false;
-    int depth = 0, previous = 0;
-    unsigned operands[2] = {0};
-    for (int kind; (kind = lex.token.kind) && (depth || kind != ')');) {
+    const char *comparison = NULL;
+    while (lex.token.kind && lex.token.kind != ')') {
+        int kind = lex.token.kind;
         if (kind == '(' || kind == '[' || kind == '{') {
-            depth++;
-        } else if (kind == ')' || kind == ']' || kind == '}') {
-            if (!depth) break;
-            depth--;
-        } else if (kind == V_NAME && previous != '.') {
-            if (cf_str_eq(lex.token.text, CF_STR_LIT("a"))) operands[comparison] |= 1;
-            if (cf_str_eq(lex.token.text, CF_STR_LIT("b"))) operands[comparison] |= 2;
-        } else if (!depth) {
-            int prec = precedence(kind);
-            if (prec && prec <= 3) {
-                if (comparison || (kind != '<' && kind != '>'))
-                    cf_die(at, "V: sort requires a '<' or '>' comparison");
-                comparison = true;
-            }
+            if (!v_skip_group(&lex, kind)) cf_die(at, "V: unterminated sort expression");
+            continue;
         }
-        previous = kind;
+        int prec = precedence(kind);
+        if (prec && prec <= 3) {
+            if (comparison || (kind != '<' && kind != '>'))
+                cf_die(at, "V: sort requires a '<' or '>' comparison");
+            comparison = lex.token.text.ptr;
+        }
         v_advance(&lex);
     }
     if (!comparison) cf_die(at, "V: sort requires a '<' or '>' comparison");
-    if (!operands[0] || !operands[1] || (operands[0] & operands[1]))
-        cf_die(at, "V: sort must compare 'a' and 'b'");
+    return comparison;
 }
 
 static VValue sort_before(VParser *p, VValue a, VValue b, int at) {
     if (!take(p, ')')) {
-        check_sort_order(p->lex, at);
+        /* Track reads of these bindings, not identically named parameters
+         * in a nested comparator or lambda. */
+        VSortOrder order = {.comparison = sort_comparison(p->lex, at)};
+        VSortOrder *outer = p->sort_order;
         int saved = p->local;
         p->local = -1;
         store_local(p, (VToken){CF_STR_LIT("a"), V_NAME, at}, false, a);
+        order.a = p->local;
         store_local(p, (VToken){CF_STR_LIT("b"), V_NAME, at}, false, b);
+        order.b = p->local;
+        p->sort_order = &order;
         VValue ordered = expression(p, 1);
+        p->sort_order = outer;
         expect(p, ')', "')' after sort comparison");
         require_type(at, VT_BOOL, ordered);
+        if (!order.operands[0] || !order.operands[1] || (order.operands[0] & order.operands[1]))
+            cf_die(at, "V: sort must compare 'a' and 'b'");
         p->local = saved;
         return ordered;
     }
