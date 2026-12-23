@@ -603,3 +603,31 @@ fn test_interface_smartcast_yields_struct_in_value_branches() {
 		assert context_text_if(item).text == want
 	}
 }
+
+interface HasText {
+	text string
+	width() int
+}
+
+fn (box BoxedText) width() int {
+	return box.text.len
+}
+
+fn context_width(item Context) int {
+	return match item {
+		HasText { item.width() }
+		else { -1 }
+	}
+}
+
+fn test_dynamic_interface_cast() {
+	item := Context(&BoxedText{'word'})
+	assert item is HasText
+	assert context_width(item) == 4
+	assert context_width(Context(42)) == -1
+	other := Context('text')
+	assert other !is HasText
+	view := item as HasText
+	assert view.text == 'word'
+	assert view.width() == 4
+}

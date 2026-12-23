@@ -99,6 +99,7 @@ static VValue narrow_variant_value(VParser *p, VValue value, int at) {
     bool sum = sum_type(value.type);
     if (!sum && !interface_type(value.type) && underlying(value.type) != VT_ERROR) return value;
     VType type = fact->target;
+    if (!sum && interface_type(type)) return dynamic_interface_cast(p, value, type, at);
     VToken test = {.text = CF_STR_LIT("is"), .kind = V_IS, .line = at};
     VValue matches = variant_test(p, value, type, fact->spelling, test);
     if (sum) {

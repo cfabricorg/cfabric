@@ -108,6 +108,7 @@ static VValue pack_record_error(VParser *p, VValue value, int at) {
     int msg, code;
     if (!error_method(p, tag, CF_STR_LIT("msg"), VT_STRING, inherited, &msg) ||
         !error_method(p, tag, CF_STR_LIT("code"), VT_INT, inherited, &code)) return (VValue){0};
+    remember_dynamic_tag(&error_tags, tag, at);
     if (scalar_error_type(tag)) {
         /* Integer receivers use the same argument register as the data
          * pointer. Keep all bits, including zero, in the data word. */

@@ -428,7 +428,8 @@ static VFunction functions[MAX_CORES];
 static uint16_t function_heads[MAX_CORES], function_next[MAX_CORES];
 static VForeign foreign_functions[MAX_EXTERNS];
 static CF_VEC(VType) foreign_params;
-static CF_VEC(VType) interface_tags;
+typedef CF_VEC(VType) VDynamicTags;
+static VDynamicTags interface_tags, error_tags;
 static unsigned foreign_count;
 /* Layout can register more types while retaining pointers to earlier records. */
 static VRecord *record_blocks[V_MAX_RECORDS / V_RECORD_BLOCK];
@@ -1765,13 +1766,15 @@ static VType interface_identity(VType type, int at) {
     return element == array.element ? underlying(type) : array_tag(element, array.length, at);
 }
 
+static void remember_dynamic_tag(VDynamicTags *tags, VType tag, int at) {
+    for (size_t i = 0; i < tags->count; i++)
+        if (tags->data[i] == tag) return;
+    V_RESERVE((*tags), tags->count + 1, at, "V: cannot record dynamic types");
+    tags->data[tags->count++] = tag;
+}
+
 static VValue interface_value(VParser *p, VType type, VType tag, VValue payload) {
-    size_t i = 0;
-    while (i < interface_tags.count && interface_tags.data[i] != tag) i++;
-    if (i == interface_tags.count) {
-        V_RESERVE(interface_tags, i + 1, line(p), "V: cannot record interface types");
-        interface_tags.data[interface_tags.count++] = tag;
-    }
+    remember_dynamic_tag(&interface_tags, tag, line(p));
     VValue value = new_record(p, type);
     store_field(p, value, &sum_tag_field, constant(p, VT_INT, tag));
     store_field(p, value, &interface_identity_field, constant(p, VT_INT, interface_identity(tag, line(p))));
@@ -1844,6 +1847,7 @@ static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, 
 typedef enum {
     V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_SHARE, V_RECORD_EQUAL,
     V_RECORD_DISPLAY, V_RECORD_STR, V_SCALAR_STR, V_RECORD_TYPE_NAME, V_MAP_SET, V_MAP_INDEX,
+    V_INTERFACE_CAST, V_ERROR_CAST,
 } VRecordOperation;
 
 static uint16_t record_helper(VType type, VRecordOperation operation, int at);
@@ -1926,6 +1930,8 @@ static VValue copy_array_value(VParser *p, VValue value, VValue owner, VRecordOp
 static VValue transfer_array_value(VParser *p, VValue value, VValue owner);
 static VValue application_allocations(VParser *p, int at);
 
+static VValue bind_interface(VParser *p, VType type, VValue payload, int at, bool borrow);
+
 static VValue pack_interface(VParser *p, VType type, VValue payload, int at, bool borrow) {
     if (interface_type(payload.type)) return project_interface(p, type, payload, at);
     if (record_type(payload.type)) {
@@ -1953,6 +1959,11 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
     if (record_type(payload.type) || result_type(payload.type) ||
         payload.type == VT_VOID || payload.type == VT_NIL || payload.type == VT_NONE)
         cf_die(at, "V: interface '%s' requires a scalar or an existing pointer", type_name(type));
+    return bind_interface(p, type, payload, at, borrow);
+}
+
+/* A dynamic cast can reuse the boxed payload without taking ownership again. */
+static VValue bind_interface(VParser *p, VType type, VValue payload, int at, bool borrow) {
     VType tag = interface_tag(payload.type);
     VValue value = interface_value(p, type, tag, payload);
     value.writable = payload.writable;
@@ -4212,8 +4223,9 @@ static uint16_t record_helper(VType type, VRecordOperation operation, int at) {
     snprintf(core->name, sizeof(core->name), ".Lcf_v_record_%u", id);
     core->is_static = true;
     core->no_inline = true;
-    core->ret_type = abi_type(operation == V_RECORD_EQUAL ? VT_BOOL : operation == V_MAP_INDEX ? VT_INT : VT_VOID);
-    core->num_params = operation == V_RECORD_EQUAL || operation == V_MAP_INDEX ? 2 : 3;
+    bool predicate = operation == V_RECORD_EQUAL || operation == V_INTERFACE_CAST || operation == V_ERROR_CAST;
+    core->ret_type = abi_type(predicate ? VT_BOOL : operation == V_MAP_INDEX ? VT_INT : VT_VOID);
+    core->num_params = predicate || operation == V_MAP_INDEX ? 2 : 3;
     if (operation == V_RECORD_TYPE_NAME || operation == V_RECORD_STR || operation == V_SCALAR_STR) {
         core->ret_type = abi_type(VT_STRING);
         core->num_params = 1;
@@ -8117,9 +8129,31 @@ static VValue variant_receiver(VParser *p, VValue value) {
     return value;
 }
 
+/* A null output requests only the type test. The helper is emitted after
+ * function bodies, when the concrete types boxed by callers are known. */
+static VValue dynamic_interface_check(VParser *p, VValue source, VType target, VValue *out, int at) {
+    VRecordOperation operation = underlying(source.type) == VT_ERROR ? V_ERROR_CAST : V_INTERFACE_CAST;
+    uint16_t id = record_helper(target, operation, at);
+    VValue args[] = {out ? *out : constant(p, VT_POINTER, 0), source};
+    return call(p, OP_CORE_CALL, id, VT_BOOL, args, 2, 2);
+}
+
+static VValue dynamic_interface_cast(VParser *p, VValue source, VType target, int at) {
+    VValue result = new_record(p, target);
+    VValue matches = dynamic_interface_check(p, source, target, &result, at);
+    guard_or_panic(p, matches.wire, "interface cast failed");
+    result.writable = source.writable;
+    return result;
+}
+
 static VValue variant_test(VParser *p, VValue value, VType target, CfStr spelling, VToken op) {
     VValue tag;
     VType expected = interface_tag(target);
+    if (interface_type(target) && (interface_type(value.type) || underlying(value.type) == VT_ERROR)) {
+        VValue matches = dynamic_interface_check(p, value, target, NULL, op.line);
+        if (op.kind == V_NOT_IS) return compare(p, CC_EQ, matches, constant(p, VT_BOOL, 0));
+        return matches;
+    }
     if (underlying(value.type) == VT_ERROR) {
         if (!record_type(expected) && !scalar_error_type(expected))
             cf_die(op.line, "V: IError type tests require an error type");
@@ -8170,6 +8204,8 @@ static VValue variant_cast(VParser *p, VValue value, VToken cast) {
     }
     value = variant_receiver(p, value);
     if (value.type == target) return value;
+    if (interface_type(target) && (interface_type(value.type) || underlying(value.type) == VT_ERROR))
+        return dynamic_interface_cast(p, value, target, cast.line);
     VValue matches = variant_test(p, value, target, spelling, cast);
     if (sum_type(value.type)) {
         /* is and match distinguish explicitly declared aliases. An as cast
@@ -10579,7 +10615,28 @@ static void lower_record_helper(VParser *p, VRecordHelper helper) {
     p->bindings = 0;
     p->file = record_type(helper.type) ? record_of(helper.type)->file : 0;
     VValue a = read_slot(p, helper.type, typed_slot(p, VT_POINTER));
-    if (helper.operation == V_SCALAR_STR) {
+    if (helper.operation == V_INTERFACE_CAST || helper.operation == V_ERROR_CAST) {
+        bool error = helper.operation == V_ERROR_CAST;
+        VValue source = read_slot(p, error ? VT_ERROR : VT_POINTER, typed_slot(p, VT_POINTER));
+        VValue tag = error ? error_tag(p, source) : load_field(p, source, &sum_tag_field);
+        const VDynamicTags *tags = error ? &error_tags : &interface_tags;
+        uint32_t matched = label(p);
+        for (size_t i = 0; i < tags->count; i++) {
+            VType type = tags->data[i];
+            if (!comptime_implements(p, type, helper.type)) continue;
+            uint32_t next = label(p);
+            branch(p, OP_BRNZ, compare(p, CC_NE, tag, constant(p, VT_INT, type)).wire, next);
+            branch(p, OP_BRZ, a.wire, matched);
+            if (record_type(type)) type = typed_pointer_tag(type, 1, line(p));
+            VValue payload = interface_payload(p, source, type, line(p));
+            copy_record(p, a, bind_interface(p, helper.type, payload, line(p), false));
+            jump(p, matched);
+            mark(p, next);
+        }
+        emit(p, OP_RET, FLAG_BOOL, 0, constant(p, VT_BOOL, 0).wire, WIRE_NONE, WIRE_NONE, 0);
+        mark(p, matched);
+        emit(p, OP_RET, FLAG_BOOL, 0, constant(p, VT_BOOL, 1).wire, WIRE_NONE, WIRE_NONE, 0);
+    } else if (helper.operation == V_SCALAR_STR) {
         a.type = VT_POINTER;
         VValue item = load_field(p, a, &(VField){.type = helper.type});
         VValue text = interpolated_value(p, item, line(p));
@@ -13714,13 +13771,12 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
                 if (covered & bit) cf_die(at, "V: duplicate match case for '%s'", type_name(type));
                 covered |= bit;
             } else {
-                if (interface_type(type))
-                    cf_die(at, "V: interface match cases require concrete types");
                 variant = interface_tag(type);
                 if (!error) variant = interface_identity(variant, at);
                 else if (variant == VT_MESSAGE_ERROR) variant = VT_ERROR;
             }
-            VValue matches = compare(p, CC_EQ, tag, constant(p, VT_INT, variant));
+            VValue matches = !sum && interface_type(type) ? dynamic_interface_check(p, subject, type, NULL, at)
+                                                          : compare(p, CC_EQ, tag, constant(p, VT_INT, variant));
             if (specialize) {
                 variants[count] = variant;
                 if (count) bodies[count] = label(p);
@@ -17811,7 +17867,7 @@ void v_compile_pipeline(const char *source, const char *path) {
     v_check_output(&program, output_path);
     spawn_entries.count = 0;
     record_helpers.count = 0;
-    interface_tags.count = 0;
+    interface_tags.count = error_tags.count = 0;
     bound_header_calls.count = 0;
     for (VType type = VT_RECORD_BASE; type < VT_RECORD_BASE + record_count; type++) free(record_of(type)->fields);
     record_count = 0;
