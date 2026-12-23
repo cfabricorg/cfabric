@@ -342,3 +342,19 @@ fn test_array_capture_shares_elements() {
     modify()
     assert values == [9, 2]
 }
+
+type SharedMessage = int | string
+type MessageAlias = SharedMessage
+
+fn test_shared_sum_alias_interpolation() {
+	shared message := MessageAlias(SharedMessage(42))
+	rlock message {
+		if message is int {
+			assert '${message}' == 'MessageAlias(SharedMessage(42))'
+			assert '${message:33}' == '  MessageAlias(SharedMessage(42))'
+			assert message + 1 == 43
+		} else {
+			assert false
+		}
+	}
+}

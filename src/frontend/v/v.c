@@ -177,7 +177,7 @@ typedef struct {
     VLabel labels[MAX_LOCALS];
     unsigned defer_count, function_defer_count, root_defer_count, label_count, depth, block_depth, guard_depth;
     unsigned pointer_argument_depth, discard_expression_depth, expected_branch_depth, match_subject_depth;
-    unsigned result_return_depth;
+    unsigned result_return_depth, display_depth;
     uint32_t narrowing;
     uint32_t return_label, return_targets[V_MAX_DEPTH];
     struct { uint32_t message, target; } panic_blocks[64];
@@ -5882,6 +5882,14 @@ static VValue interpolated_value(VParser *p, VValue value, int at);
 static VValue display_rune(VParser *p, VValue value);
 static bool displayable_aggregate(VType type);
 
+static VValue display_expression(VParser *p) {
+    unsigned previous = p->display_depth;
+    p->display_depth = p->depth + 1;
+    VValue value = expression(p, 1);
+    p->display_depth = previous;
+    return value;
+}
+
 static VValue print_value(VParser *p, VValue value, bool newline) {
     if (c_pointer(value.type) || channel_type(value.type) || int128_type(value.type) || displayable_aggregate(value.type) ||
         floating(value.type) || enum_type(value.type) || callback_type(value.type))
@@ -7352,7 +7360,7 @@ static VValue parse_call(VParser *p, VToken name, uint16_t module) {
     VType cast = call_cast_type(p, name, module);
     if (cast) return parse_cast(p, name, cast);
     if (local && (cf_str_eq(name.text, CF_STR_LIT("println")) || cf_str_eq(name.text, CF_STR_LIT("print")))) {
-        VValue value = expression(p, 1);
+        VValue value = display_expression(p);
         expect(p, ')', "')' after print argument");
         return print_value(p, value, name.text.len == 7);
     }
@@ -10241,6 +10249,10 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
     }
     if (kind(p) == V_IS || kind(p) == V_NOT_IS) return value;
     if (kind(p) == '{' && p->depth == p->match_subject_depth) return value;
+    /* A shared sum alias is formatted from its locked storage. Arithmetic
+     * within a display expression still uses the narrowed payload. */
+    if (p->depth == p->display_depth && value.shared && alias_type(value.type) && sum_type(value.type) &&
+        (kind(p) == '}' || kind(p) == ':' || kind(p) == ')')) return value;
     return narrow_variant_value(p, value, line(p));
 }
 
