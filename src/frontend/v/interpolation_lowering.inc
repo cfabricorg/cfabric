@@ -355,7 +355,7 @@ static VValue callback_string(VParser *p, VType type, int at) {
 
 typedef struct {
     VValue parent, indent;
-    bool bare_nil, nested;
+    bool bare_nil, nested, recursive_items;
 } VDisplayStyle;
 
 static bool displayable_aggregate(VType type) {
@@ -785,6 +785,15 @@ static VValue interface_string(VParser *p, VValue value, VDisplayStyle style, in
 
 static VValue sum_string(VParser *p, VValue value, VDisplayStyle style, int at);
 
+static bool autostr_allow_recurse(const VRecord *record) {
+    for (uint32_t i = 0; i < record->attributes.count; i++) {
+        const VFieldAttribute *attr = &field_attributes.data[record->attributes.start + i];
+        if (cf_str_eq(attr->name, CF_STR_LIT("autostr")) &&
+            cf_str_eq(attr->argument.text, CF_STR_LIT("allowrecurse"))) return true;
+    }
+    return false;
+}
+
 static VValue render_record(VParser *p, VValue value, VValue parent, VValue indent, int at) {
     const VRecord *record = record_of(value.type);
     const VField previous = {.type = VT_POINTER}, object = {.type = VT_POINTER, .offset = 8};
@@ -792,13 +801,47 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
     VValue address = {.type = VT_POINTER, .wire = value.wire};
     VValue type = constant(p, VT_INT, value.type);
     uint16_t cursor = typed_slot(p, VT_POINTER);
-    uint32_t check = label(p), next = label(p), render = label(p);
+    uint32_t check = label(p), next = label(p), render = label(p), circular = label(p);
+    bool structure = !record->is_sum && !record->is_interface;
+    bool recurse = structure && autostr_allow_recurse(record);
+    uint16_t direct = structure ? typed_slot(p, VT_BOOL) : WIRE_NONE;
+    if (structure) write_slot(p, direct, constant(p, VT_BOOL, 1));
+    uint16_t depth = typed_slot(p, VT_INT);
+    write_slot(p, depth, constant(p, VT_INT, 0));
+    VValue payload = {0}, payload_type = {0};
+    if (record->is_interface) {
+        payload = load_field(p, value, &interface_data_field);
+        payload_type = load_field(p, value, &sum_tag_field);
+    }
     write_slot(p, cursor, parent);
     mark(p, check);
     VValue node = read_slot(p, VT_POINTER, cursor);
     branch(p, OP_BRZ, node.wire, render);
-    branch(p, OP_BRNZ, compare(p, CC_NE, address, load_field(p, node, &object)).wire, next);
-    branch(p, OP_BRNZ, compare(p, CC_NE, type, load_field(p, node, &tag)).wire, next);
+    /* Match builtin.autostr's address stack capacity. An interface
+     * pointing at an ancestor is circular before printing its wrapper. */
+    VValue level = int_op(p, OP_ADD, read_slot(p, VT_INT, depth), constant(p, VT_INT, 1));
+    write_slot(p, depth, level);
+    branch(p, OP_BRNZ, compare(p, CC_GE, level, constant(p, VT_INT, 64)).wire, circular);
+    VValue ancestor_type = load_field(p, node, &tag);
+    VValue ancestor = load_field(p, node, &object);
+    if (record->is_interface) {
+        uint16_t same_type = compare(p, CC_EQ, payload_type, ancestor_type).wire;
+        uint16_t same_address = compare(p, CC_EQ, payload, ancestor).wire;
+        branch(p, OP_BRNZ, op(p, OP_AND, same_type, same_address), circular);
+    }
+    uint16_t same = compare(p, CC_EQ, type, ancestor_type).wire;
+    if (structure) {
+        /* Direct recursion has a type expansion limit. A path through
+         * a sum variant starts a new expansion, while the actual address
+         * check still applies to every ancestor. */
+        uint16_t repeated = op(p, OP_AND, same, read_slot(p, VT_BOOL, direct).wire);
+        write_slot(p, direct, (VValue){.type = VT_BOOL, .wire = repeated});
+        uint16_t limit = compare(p, CC_GE, level, constant(p, VT_INT, recurse ? 3 : 2)).wire;
+        branch(p, OP_BRNZ, op(p, OP_AND, repeated, limit), circular);
+    }
+    branch(p, OP_BRZ, same, next);
+    branch(p, OP_BRNZ, compare(p, CC_NE, address, ancestor).wire, next);
+    mark(p, circular);
     emit(p, OP_RET, 0, 0, string_constant(p, "<circular>").wire, WIRE_NONE, WIRE_NONE, 0);
     mark(p, next);
     write_slot(p, cursor, load_field(p, node, &previous));
@@ -820,7 +863,10 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
         VValue parts = reserve_array_literal(p, strings, record->field_count);
         for (uint32_t i = 0; i < record->field_count; i++) {
             const VField *field = &record->fields[i];
-            VValue member = named_element_string(p, load_field(p, value, field), nested, at);
+            VDisplayStyle field_style = nested;
+            field_style.recursive_items = !recurse && array_type(field->type) &&
+                                          underlying(array_of(field->type).element) == underlying(value.type);
+            VValue member = named_element_string(p, load_field(p, value, field), field_style, at);
             VValue args[7] = {
                 [3] = nested.indent, [4] = string_constant(p, ""),
                 [5] = literal(p, v_store_string_text(field->name, at)), [6] = member,
@@ -922,7 +968,8 @@ static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, in
     mark(p, next);
     VValue i = read_slot(p, VT_INT, index);
     branch(p, OP_BRNZ, compare(p, CC_GE, i, count).wire, done);
-    VValue item = aggregate_element_string(p, load_element(p, members, i), style, at);
+    VValue item = style.recursive_items ? string_constant(p, "<circular>")
+                                       : aggregate_element_string(p, load_element(p, members, i), style, at);
     if (map) {
         VValue entry = aggregate_element_string(p, load_element(p, values, i), style, at);
         VValue args[5] = {[3] = item, [4] = entry};

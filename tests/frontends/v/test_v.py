@@ -2924,6 +2924,17 @@ fn main() {
 
 def test_record_display():
     source = r"""
+struct Chain {
+    next &Chain = unsafe { nil }
+}
+@[autostr: allowrecurse]
+struct LongerChain {
+    next &LongerChain = unsafe { nil }
+}
+struct Folder {
+mut:
+    children []Folder
+}
 struct CText {
     first charptr
     second charptr
@@ -2943,6 +2954,14 @@ type PairAlias = (int, string)
 fn pair() (int, string) { return 7, 'text' }
 
 fn main() {
+    chain := Chain{next: &Chain{next: &Chain{}}}
+    longer := LongerChain{next: &LongerChain{next: &LongerChain{}}}
+    assert chain.str().contains('&<circular>')
+    assert !longer.str().contains('<circular>')
+    mut folder := Folder{}
+    folder.children << Folder{}
+    folder.children << Folder{}
+    assert folder.str().contains('children: [<circular>, <circular>]')
     strings := CText{first: c'hello', second: charptr(0)}
     assert strings.str().contains('first: C"hello"')
     assert strings.str().contains('second: C""')
