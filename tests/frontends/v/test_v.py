@@ -2777,6 +2777,20 @@ fn main() {
 
 def test_sum_types():
     run(CFABRIC, "--lang=v", "-e", """
+type Tree = int | []Tree
+fn main() {
+    items := [Tree(1), Tree(2)]
+    mut nodes := []Tree{}
+    nodes << items
+    assert nodes.len == 1 && (nodes[0] as []Tree).len == 2
+    nodes << ...items
+    assert nodes.len == 3 && (nodes[2] as int) == 2
+    mut forest := map[string]map[string][]Tree{}
+    forest['a']['b'] << [Tree(3), Tree(4)]
+    assert forest['a']['b'].len == 1
+}
+""")
+    run(CFABRIC, "--lang=v", "-e", """
 struct Wide {
     pad string
 mut:

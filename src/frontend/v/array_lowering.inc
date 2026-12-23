@@ -182,14 +182,19 @@ static VValue array_growth_argument(VParser *p, VType element, int at) {
     bool infer = array_type(element) && kind(p) == '[' && peek(p) != ']' && !empty_array_depth(p->lex);
     VValue source = infer ? expression(p, 1) : typed_expression(p, 1, element);
     if (!array_type(source.type)) return source;
+    /* A recursive sum can contain the very array being appended. Only
+     * an explicit spread unpacks that variant into separate elements. */
+    if (!spread && sum_type(element) && !option_type(element) &&
+        sum_variant_index(record_of(element), source.type, (CfStr){0}) >= 0)
+        return pack_sum(p, element, source, at);
     VArrayType input = array_of(source.type);
     if (!input.length && underlying(input.element) == underlying(element)) return source;
     if (!spread) {
         if (interface_type(element)) {
             if (!record_of(element)->field_count) return source;
-        } else if (sum_type(element) && !option_type(element)) {
-            if (sum_variant_index(record_of(element), source.type, (CfStr){0}) >= 0) return source;
-        } else if (underlying(element) != VT_ERROR) return source;
+        } else if ((!sum_type(element) || option_type(element)) && underlying(element) != VT_ERROR) {
+            return source;
+        }
     }
     return convert_array_elements(p, array_tag(element, 0, at), source, at);
 }
