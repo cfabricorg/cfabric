@@ -1431,3 +1431,21 @@ fn test_dereferenced_updates() {
 	(*p)--
 	assert value == 4
 }
+
+fn test_array_header_field_references() {
+	source := [u8(11), 22, 33]!
+	view := []u8{}
+	other := []u8{}
+	unsafe {
+		mut data := &view.data
+		mut length := &view.len
+		mut capacity := &view.cap
+		assert view.data == 0
+		*data = &source[0]
+		*length = 2
+		*capacity = 3
+	}
+	assert view.len == 2 && view.cap == 3
+	assert view[0] == 11 && view[1] == 22
+	assert other.len == 0 && other.cap == 0 && other.data == 0
+}

@@ -450,7 +450,7 @@ static CF_VEC(VLiteralField) literal_fields;
 static CF_VEC(VGenericRecord) generic_records;
 typedef struct {
     CfStr name;
-    bool field, explicit_address, direct, mutable_capture, escapes_binding;
+    bool field, explicit_address, direct, member_address, mutable_capture, escapes_binding;
 } VAddressedName;
 
 static CF_VEC(VAddressedName) addressed_names;
@@ -2434,6 +2434,7 @@ static VValue local_value(VParser *p, int index) {
 
 static VValue snapshot_fixed_array(VParser *p, VValue value);
 static VValue retain_local_array(VParser *p, VValue value, int at, bool retain_backing);
+static VValue new_array_binding(VParser *p, VValue array, VValue owner);
 
 static void init_string_local(VParser *p, uint16_t index, VValue value) {
     uint32_t offset = reserve_stack(p, 8, 8);
@@ -2497,8 +2498,14 @@ static void bind_value(VParser *p, VToken name, bool mutable, VValue value, bool
         value = retain_local_array(p, value, name.line, true);
         p->locals[index].borrowed_array = !array_of(value.type).length;
         p->locals[index].stable_record = true;
-    } else if (addressed && addressed->explicit_address && !addressed->field && array_type(value.type) &&
+    } else if (addressed && addressed->member_address && !addressed->direct && array_type(value.type) &&
                !array_of(value.type).length && has_runtime()) {
+        /* Even an immutable empty array needs a writable descriptor for
+         * unsafe header access. Keep the existing data pointer intact. */
+        value = new_array_binding(p, value, application_allocations(p, name.line));
+        p->locals[index].array_binding = true;
+    } else if (addressed && addressed->explicit_address && (!addressed->field || addressed->direct) &&
+               array_type(value.type) && !array_of(value.type).length && has_runtime()) {
         /* The header itself may escape. Give each binding its own address
          * and use its owner for subsequent growth and replacement. */
         value = retain_local_array(p, value, name.line, false);
@@ -9052,8 +9059,11 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, bool mutable_a
             path.field.type = VT_BYTE;
             break;
         }
-        if (p->unsafe && array_type(path.base.type) && !array_of(path.base.type).length)
+        if (p->unsafe && array_type(path.base.type) && !array_of(path.base.type).length) {
+            /* Take the field address in the binding, not its read snapshot. */
+            if (path.base.array_binding) path.base.wire = path.base.array_binding - 1;
             path.base.type = VT_ARRAY_VIEW;
+        }
         if (!record_type(path.base.type))
             cf_die(member.line, "V: address-taking requires an inline struct field");
         const VRecord *owner = select_field(record_of(path.base.type), member, &path.field);
@@ -17385,10 +17395,11 @@ static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *exp
             VLexer after = lex;
             VToken name = receiver ? previous : lex.token;
             bool field = false;
-            bool direct = false;
+            bool direct = false, member_address = false;
             if (address) {
                 if (lex.token.kind == V_NAME) {
                     v_advance(&after);
+                    member_address = after.token.kind == '.';
                     direct = after.token.kind != '[' && after.token.kind != '.' && after.token.kind != '(';
                     after = lex;
                 }
@@ -17408,6 +17419,7 @@ static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *exp
             known->mutable_capture |= capture;
             known->escapes_binding |= escapes_binding;
             known->direct |= direct;
+            known->member_address |= member_address;
         }
     } while (expression_end ? lex.token.text.ptr != expression_end && lex.token.kind : depth);
     return count;
