@@ -172,7 +172,51 @@ static VType static_integer_type(VStaticValue left, VStaticValue right, VToken o
     return VT_INT;
 }
 
+static __uint128_t static_int128(VStaticValue value, int at) {
+    if (int128_type(value.type)) return value.value.wide;
+    if (!integer_width(value.type)) cf_die(at, "V: integer constant required");
+    if (unsigned_integer(value.type)) return (uint64_t)value.value.integer;
+    return (__uint128_t)value.value.integer;
+}
+
+static VStaticValue fold_int128(VStaticValue left, VStaticValue right, VToken op) {
+    VType type = int128_type(left.type) ? left.type : right.type;
+    __uint128_t a = static_int128(left, op.line), b = static_int128(right, op.line), bits;
+    bool uns = type == VT_U128;
+    switch (op.kind) {
+    case '+': bits = a + b; break;
+    case '-': bits = a - b; break;
+    case '*': bits = a * b; break;
+    case '&': bits = a & b; break;
+    case '|': bits = a | b; break;
+    case '^': bits = a ^ b; break;
+    case '/': case '%': {
+        if (!b) cf_die(op.line, "V: division by zero in constant expression");
+        bool neg_a = !uns && (a >> 127), neg_b = !uns && (b >> 127);
+        if (neg_a) a = 0 - a;
+        if (neg_b) b = 0 - b;
+        bits = op.kind == '/' ? a / b : a % b;
+        if (op.kind == '/' ? neg_a != neg_b : neg_a) bits = 0 - bits;
+        break;
+    }
+    case V_SHL: case V_SHR: case V_USHR:
+        if (!int128_type(left.type)) {
+            if (b >= integer_width(left.type)) cf_die(op.line, "V: shift count out of range in constant expression");
+            return fold_integer(left, integer_bits(VT_USIZE, (uint64_t)b), op);
+        }
+        if (b >= 128) cf_die(op.line, "V: shift count out of range in constant expression");
+        if (op.kind == V_SHL) bits = a << b;
+        else if (op.kind == V_SHR && !uns && (a >> 127)) bits = ~((~a) >> b);
+        else bits = a >> b;
+        if (op.kind == V_USHR) type = VT_U128;
+        break;
+    default: cf_die(op.line, "V: unsupported 128-bit constant operator");
+    }
+    return (VStaticValue){.type = type, .value.wide = bits};
+}
+
 static VStaticValue fold_integer(VStaticValue left, VStaticValue right, VToken op) {
+    if (int128_type(left.type) || int128_type(right.type)) return fold_int128(left, right, op);
     VType type = static_integer_type(left, right, op);
     unsigned width = integer_width(type);
     uint64_t mask = UINT64_MAX >> (64 - width);
@@ -228,7 +272,7 @@ static VStaticValue fold_integer(VStaticValue left, VStaticValue right, VToken o
 static VType constant_cast_type(VToken token) {
     VType type = builtin_type(token);
     return type == VT_INT || type == VT_I32 || type == VT_I64 || narrow_integer(type) || type == VT_RUNE || type == VT_U32 || type == VT_USIZE ||
-        floating(type) ? type : VT_VOID;
+        int128_type(type) || floating(type) ? type : VT_VOID;
 }
 
 static VType constant_alias_cast(VParser *p, VLexer *lex) {
@@ -606,6 +650,26 @@ static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer 
 static VStaticValue cast_static_value(VStaticValue value, VType type, int at) {
     value.type = underlying(value.type);
     if (value.type == VT_BOOL && (integer_width(type) || floating(type))) value.type = VT_INT;
+    if (int128_type(type)) {
+        if (floating(value.type)) {
+            double n = trunc(value.value.real);
+            double limit = type == VT_U128 ? 0x1p128 : 0x1p127;
+            if (!(n >= (type == VT_U128 ? 0.0 : -limit) && n < limit))
+                cf_die(at, "V: constant cast overflows %s", type_name(type));
+            __uint128_t bits = (__uint128_t)fabs(n);
+            return (VStaticValue){.type = type, .value.wide = n < 0 ? 0 - bits : bits};
+        }
+        return (VStaticValue){.type = type, .value.wide = static_int128(value, at)};
+    }
+    if (int128_type(value.type)) {
+        __uint128_t bits = value.value.wide;
+        if (integer_width(type)) return integer_bits(type, (uint64_t)bits);
+        if (!floating(type)) cf_die(at, "V: constant cast requires a number");
+        bool negative = value.type == VT_I128 && (bits >> 127);
+        if (negative) bits = 0 - bits;
+        double real = type == VT_F32 ? (float)bits : (double)bits;
+        return (VStaticValue){.type = type, .value.real = negative ? -real : real};
+    }
     bool integer = integer_width(value.type) != 0;
     if (!integer && !floating(value.type)) cf_die(at, "V: constant cast requires a number");
     if (floating(type)) {
@@ -637,6 +701,10 @@ static VStaticValue cast_static_value(VStaticValue value, VType type, int at) {
 }
 
 static VStaticValue signed_static_value(VStaticValue value, VToken token, bool negative) {
+    if (int128_type(value.type)) {
+        if (negative) value.value.wide = 0 - value.value.wide;
+        return value;
+    }
     if (integer_width(value.type)) {
         uint64_t bits = (uint64_t)value.value.integer;
         VStaticValue result = integer_bits(value.type, negative ? 0 - bits : bits);
@@ -877,6 +945,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         p->depth--;
         if (!value.type) return value;
         VType type = flag_enum_type(value.type) ? underlying(value.type) : numeric_base(value.type);
+        if (int128_type(type)) return (VStaticValue){.type = type, .value.wide = ~value.value.wide};
         if (!integer_width(type)) cf_die(at, "V: bitwise complement requires an integer or flag enum");
         VStaticValue bits = integer_bits(type, ~(uint64_t)value.value.integer);
         if (flag_enum_type(value.type)) bits.type = value.type;
@@ -1048,8 +1117,13 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         if (!type) cf_die(literal_token.line, "V: unsupported initializer for constant '%.*s'", CF_STR_FMT(name));
         enter(p);
         int64_t literal;
-        VStaticValue value = take_wide_integer_literal(p, type, &literal)
-            ? (VStaticValue){.type = type, .value.integer = literal} : parse_static_value(p, name);
+        __uint128_t bits;
+        VStaticValue value;
+        if (int128_type(type) && take_int128_literal(p, type, &bits))
+            value = (VStaticValue){.type = type, .value.wide = bits};
+        else if (take_wide_integer_literal(p, type, &literal))
+            value = (VStaticValue){.type = type, .value.integer = literal};
+        else value = parse_static_value(p, name);
         p->depth--;
         expect(p, ')', "')' after constant cast operand");
         if (!value.type) return value;
@@ -1109,6 +1183,13 @@ static VStaticValue compare_static_values(VStaticValue left, VStaticValue right,
         double a = cast_static_value(left, VT_F64, op.line).value.real;
         double b = cast_static_value(right, VT_F64, op.line).value.real;
         if (isnan(a) || isnan(b)) return (VStaticValue){.type = VT_BOOL, .value.integer = op.kind == V_NE};
+        order = (a > b) - (a < b);
+    } else if (int128_type(left.type) || int128_type(right.type)) {
+        __uint128_t a = static_int128(left, op.line), b = static_int128(right, op.line);
+        if ((int128_type(left.type) ? left.type : right.type) == VT_I128) {
+            a ^= (__uint128_t)1 << 127;
+            b ^= (__uint128_t)1 << 127;
+        }
         order = (a > b) - (a < b);
     } else {
         int64_t a = left.value.integer, b = right.value.integer;

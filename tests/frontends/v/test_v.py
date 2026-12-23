@@ -2355,6 +2355,10 @@ fn main() { assert make_outer().inner.values[0] == 42 }
 
 def test_wide_integer_fields():
     run(CFABRIC, "--lang=v", "-e", """
+const max_wide = ~u128(0)
+const quarter_wide = u128(1) << 126
+const divided_wide = (i128(-1) << 127) / i128(-2)
+const product_wide = quarter_wide * 0.5
 struct Wide {
     tag u8
 mut:
@@ -2392,6 +2396,8 @@ fn main() {
     assert u128(340282366920938463463374607431768211455) == ~u128(0)
     assert i128((-(18446744073709551615))) == -i128(low)
     assert i128(-170141183460469231731687303715884105728) == i128(1) << 127
+    assert max_wide / quarter_wide == u128(3) && divided_wide == i128(quarter_wide)
+    assert product_wide == f64(u128(1) << 125)
     assert low + 1 == high && high - 1 == low
     assert low * low == u128(1) - (high << 1)
     assert low < high && i128(-1) < i128(0) && i128(-1) >> 127 == i128(-1)

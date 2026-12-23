@@ -289,6 +289,7 @@ typedef struct {
 } VForeign;
 
 typedef union {
+    __uint128_t wide;
     int64_t integer;
     double real;
     uint32_t string, function;
@@ -2421,7 +2422,10 @@ static uint32_t vmodroot_literal(VParser *p) {
     return cf_store_literal(root, strlen(root) + 1);
 }
 
+static VValue int128_literal(VParser *p, VType type, __uint128_t bits);
+
 static VValue scalar_value(VParser *p, VType type, VScalar initial) {
+    if (int128_type(type)) return int128_literal(p, type, initial.wide);
     if (underlying(type) == VT_STRING) {
         VValue value = v_string_literal(p, initial.string);
         value.type = type;
@@ -3851,6 +3855,7 @@ static void set_local_map_owner(VParser *p, VValue map) {
 }
 
 static VValue lower_static_value(VParser *p, VStaticValue value) {
+    if (int128_type(value.type)) return scalar_value(p, value.type, value.value);
     if (map_type(value.type)) {
         VValue map = new_record(p, value.type);
         const VRecord *record = record_of(value.type);
@@ -14126,6 +14131,11 @@ static void initialize_static_array(VType element, uint32_t offset, VStaticValue
 }
 
 static void initialize_static_record(VType type, uint32_t offset, VStaticValue initial, int at) {
+    if (int128_type(type)) {
+        initialize_scalar_storage(VT_USIZE, offset, (VScalar){.integer = (int64_t)initial.value.wide});
+        initialize_scalar_storage(VT_USIZE, offset + 8, (VScalar){.integer = (int64_t)(initial.value.wide >> 64)});
+        return;
+    }
     const VRecord *record = record_of(type);
     for (uint32_t i = 0; i < record->field_count; i++) {
         const VField *field = &record->fields[i];
