@@ -604,7 +604,7 @@ static bool static_record_literal(VLexer lex, VLexer *body) {
     return true;
 }
 
-static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer body) {
+static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer body, bool defer) {
     if (p->scanning_static) {
         p->lex = body;
         skip_block(&p->lex);
@@ -624,6 +624,7 @@ static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer 
     if (record->field_count)
         memset(static_array_items.data + base, 0, record->field_count * sizeof(*static_array_items.data));
     size_t initialized = begin_field_set(record, at);
+    bool runtime = false;
     bool named = word_token(token(p)) && peek(p) == ':';
     uint32_t position = 0;
     enter(p);
@@ -653,9 +654,10 @@ static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer 
             value = (VStaticValue){.type = field->type, .value.function = (uint32_t)id + 1};
         } else {
             if (field->inline_array && kind(p) == '[')
-                value = parse_static_array(p, constant_name, array_of(field->type).element, false);
+                value = parse_static_array(p, constant_name, array_of(field->type).element, defer);
             else
-                value = parse_static_value(p, constant_name);
+                value = parse_constant_expression(p, constant_name, 1, defer);
+            runtime |= value.runtime;
             value = coerce_static_element(value, field->type, field_at);
         }
         static_array_items.data[base + (size_t)index] = value;
@@ -668,8 +670,8 @@ static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer 
         cf_die(at, "V: positional '%s' literal requires all fields", record->name);
     check_literal_fields(p, record, initialized, at);
     initialized_fields.count = initialized;
-    uint32_t first = finish_static_items(base, true, at);
-    return (VStaticValue){.type = type, .first = first, .count = record->field_count};
+    uint32_t first = finish_static_items(base, !runtime, at);
+    return (VStaticValue){.type = type, .first = first, .count = record->field_count, .runtime = runtime};
 }
 
 static VStaticValue cast_static_value(VStaticValue value, VType type, int at) {
@@ -1157,7 +1159,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
     } else if (!negative && !positive && kind(p) == '{') {
         return parse_static_map(p, name);
     } else if (!negative && !positive && !p->comptime_frame && static_record_literal(p->lex, &body)) {
-        return parse_static_record(p, name, body);
+        return parse_static_record(p, name, body, defer);
     } else if (c_constant_reference(p->lex)) {
         v_advance(&p->lex);
         expect(p, '.', "'.' before C symbol");
@@ -1191,9 +1193,9 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
         VType type = alias_cast ? underlying(alias_cast) : constant_cast_type(literal_token);
         p->lex = operand;
         v_advance(&p->lex);
-        if (!type && p->scanning_static) {
+        if (!type && (p->scanning_static || defer)) {
             skip_constant_args(p);
-            return (VStaticValue){0};
+            return (VStaticValue){.runtime = !p->scanning_static};
         }
         if (!type) cf_die(literal_token.line, "V: unsupported initializer for constant '%.*s'", CF_STR_FMT(name));
         enter(p);

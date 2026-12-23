@@ -200,3 +200,16 @@ fn test_constant_array_dependencies() {
 	assert records[0].version == version && records[1].version == 'other'
 	assert pointers[0] == &offset
 }
+
+interface HasNumber {
+	number int
+}
+
+const mixed_numbers = [DefaultEntry{number: get_seed()}, DefaultEntry{number: 7}]!
+const boxed_numbers = [HasNumber(DefaultEntry{number: 42})]
+
+fn test_constant_calls_in_arrays() {
+	assert mixed_numbers[0].number == 21
+	assert mixed_numbers[1].number == 7
+	assert boxed_numbers[0].number == 42
+}
