@@ -120,7 +120,7 @@ typedef struct {
     int previous;
     unsigned block_depth;
     VType type;
-    uint32_t string_offset, scalar_offset, literal_path, constant_index;
+    uint32_t string_offset, scalar_offset, literal_path, constant_index, projection;
     CfStr numeric_spelling;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner, aggregate_slot;
     bool implicit, initializer_index, shared, mutable, element_ref, iteration_ref, borrowed_array, array_binding, addressable_record;
@@ -2272,10 +2272,15 @@ static VValue snapshot_record(VParser *p, VValue from) {
     return to;
 }
 
+static bool contains_narrowing(uint32_t root, uint32_t id);
+
 static int find_local(const VParser *p, CfStr name) {
     for (int i = p->local; i >= 0; i = p->locals[i].previous)
         if (cf_str_eq(name, p->locals[i].name) ||
-            (p->locals[i].initializer_index && cf_str_eq(name, CF_STR_LIT("it")))) return i;
+            (p->locals[i].initializer_index && cf_str_eq(name, CF_STR_LIT("it")))) {
+            if (p->locals[i].projection && !contains_narrowing(p->narrowing, p->locals[i].projection)) continue;
+            return i;
+        }
     return -1;
 }
 
@@ -13178,6 +13183,14 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
             assign_map_index(p, name, paths[i], oper, arithmetic, value)) continue;
         int index = find_local(p, name.text);
         const VLocal *local = index < 0 ? NULL : &p->locals[index];
+        if (local && local->projection && !has_path && oper.kind == '=' && value.type != local->type) {
+            int source = narrowing.data[local->projection - 1].mutable_local - 1;
+            VType sum = p->locals[source].type;
+            if (value.type == sum || sum_variant_index(record_of(sum), value.type, value.numeric_spelling) >= 0) {
+                index = source;
+                local = &p->locals[index];
+            }
+        }
         const VGlobal *global = local ? NULL : visible_global(p, name.text);
         if (!local && !global) cf_die(name.line, "V: unknown variable '%.*s'", CF_STR_FMT(name.text));
         bool pointer_write = local &&
@@ -13294,6 +13307,10 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
             base.element_owner = local->element_owner;
         }
         VType target = field ? field->type : local->type;
+        if (oper.kind == '=' && record_type(target) && p->narrowing) {
+            VValue dest = field ? record_at(p, base, target, field->offset) : local_value(p, index);
+            p->narrowing = after_record_store(p->narrowing, dest.wire, value.type, at);
+        }
         if (arithmetic && field && sum_type(target) && p->narrowing) {
             VValue sum = load_field(p, base, field);
             const VNarrowing *fact = find_narrowing(p->narrowing, sum.wire, true);
@@ -13901,7 +13918,7 @@ static bool block(VParser *p, VJoin *join) {
     p->defer_count = defer_base;
     p->local_record = outer_record;
     p->local = locals;
-    p->narrowing = narrowing;
+    p->narrowing = terminates ? narrowing : surviving_narrowing(narrowing, p->narrowing, line(p));
     memcpy(p->retained_slots, retained, sizeof(retained));
     p->block_depth--;
     p->depth--;
@@ -13962,6 +13979,7 @@ static void bind_guarded_variants(VParser *p, uint32_t id, int at) {
         int variant = sum_type_index(value.type, fact.target, fact.spelling, at);
         VToken name = {.text = p->locals[index].name, .kind = V_NAME, .line = at};
         bind_mutable_variant(p, name, value, &record_of(value.type)->fields[variant], at);
+        p->locals[p->local].projection = id;
     }
 }
 
@@ -14045,6 +14063,7 @@ static bool if_control(VParser *p, VJoin *join) {
         bind_guarded_variants(p, test.narrow_if_true, line(p));
         p->narrowing = join_narrowing(previous, test.narrow_if_true, line(p));
         bool arm_terminates = runtime_if_arm(p, join, selected || guard == 0);
+        if (!arm_terminates) outer = surviving_narrowing(outer, p->narrowing, line(p));
         selected |= guard == 1;
         p->narrowing = join_narrowing(previous, test.narrow_if_false, line(p));
         p->local = locals;
@@ -14061,7 +14080,7 @@ static bool if_control(VParser *p, VJoin *join) {
     if (error.type) bind_error(p, error);
     terminates &= runtime_if_arm(p, join, selected);
     p->local = locals;
-    p->narrowing = outer;
+    p->narrowing = surviving_narrowing(outer, p->narrowing, line(p));
     mark(p, end);
     return terminates;
 }

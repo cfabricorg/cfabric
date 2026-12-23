@@ -42,6 +42,43 @@ static bool same_value_address(uint16_t first, uint16_t second, unsigned depth) 
     }
 }
 
+static bool contains_narrowing(uint32_t root, uint32_t id) {
+    if (!root || root < id) return false;
+    if (root == id) return true;
+    const VNarrowing *fact = &narrowing.data[root - 1];
+    return contains_narrowing(fact->left, id) || contains_narrowing(fact->right, id);
+}
+
+/* Retain facts that were known on entry and still hold after a branch. */
+static uint32_t surviving_narrowing(uint32_t entry, uint32_t exit, int at) {
+    if (!entry || !exit) return 0;
+    if (contains_narrowing(exit, entry)) return entry;
+    VNarrowing fact = narrowing.data[entry - 1];
+    if (!fact.left) return 0;
+    uint32_t left = surviving_narrowing(fact.left, exit, at);
+    uint32_t right = surviving_narrowing(fact.right, exit, at);
+    return left == fact.left && right == fact.right ? entry : join_narrowing(left, right, at);
+}
+
+/* Replacing a record also replaces the inline fields at its address. */
+static uint32_t after_record_store(uint32_t id, uint16_t address, VType replacement, int at) {
+    if (!id) return 0;
+    VNarrowing fact = narrowing.data[id - 1];
+    if (fact.left) {
+        uint32_t left = after_record_store(fact.left, address, replacement, at);
+        uint32_t right = after_record_store(fact.right, address, replacement, at);
+        return left == fact.left && right == fact.right ? id : join_narrowing(left, right, at);
+    }
+    if (!fact.target) return id;
+    uint16_t field = fact.address;
+    while (!same_value_address(field, address, 0)) {
+        const Node *node = &g_cf.nodes[field];
+        if (node->op != OP_ADD || g_cf.nodes[node->in1].op != OP_CONST) return id;
+        field = node->in0;
+    }
+    return field == fact.address && replacement == fact.target ? id : 0;
+}
+
 static const VNarrowing *find_narrowing(uint32_t id, uint16_t address, bool typed) {
     if (!id) return NULL;
     const VNarrowing *fact = &narrowing.data[id - 1];
