@@ -1379,7 +1379,7 @@ static void register_constant(VParser *p, bool public, bool markused) {
         if (take(p, '(')) {
             bool parameterless = kind(p) == ')';
             skip_constant_args(p);
-            if (!member.kind && parameterless && kind(p) != V_OR_BLOCK && kind(p) != '.')
+            if (!member.kind && parameterless && !static_infix(kind(p)) && kind(p) != V_OR_BLOCK && kind(p) != '.')
                 entry.initializer = target;
             else
                 entry.expression = expression;
@@ -1399,7 +1399,8 @@ static void register_constant(VParser *p, bool public, bool markused) {
             while (take(p, '.')) expect(p, V_NAME, "a field name in the constant initializer");
             if (kind(p) == '[' && !v_skip_group(&p->lex, '['))
                 cf_die(name.line, "V: unterminated constant subscript");
-            if (take(p, '+')) {
+            if (static_infix(kind(p))) {
+                v_advance(&p->lex);
                 p->scanning_static = true;
                 parse_static_value(p, name.text);
                 p->scanning_static = false;

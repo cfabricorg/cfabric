@@ -2355,6 +2355,8 @@ fn main() { assert make_outer().inner.values[0] == 42 }
 
 def test_wide_integer_fields():
     run(CFABRIC, "--lang=v", "-e", """
+fn wide_from_call() u128 { return u128(1) << 100 }
+const runtime_half = wide_from_call() * 0.5
 const max_wide = ~u128(0)
 const quarter_wide = u128(1) << 126
 const divided_wide = (i128(-1) << 127) / i128(-2)
@@ -2397,6 +2399,7 @@ fn main() {
     assert i128((-(18446744073709551615))) == -i128(low)
     assert i128(-170141183460469231731687303715884105728) == i128(1) << 127
     assert max_wide / quarter_wide == u128(3) && divided_wide == i128(quarter_wide)
+    assert typeof(runtime_half).name == 'f64' && runtime_half == f64(u128(1) << 99)
     assert product_wide == f64(u128(1) << 125)
     assert low + 1 == high && high - 1 == low
     assert low * low == u128(1) - (high << 1)

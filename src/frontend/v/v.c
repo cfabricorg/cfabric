@@ -16463,8 +16463,10 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
         type = path_value_type(p, type, &p->lex, true);
         if (!type) cf_die(name.line, "V: invalid constant subscript");
     }
-    if (kind(p) == '+' && type != VT_STRING)
-        cf_die(line(p), "V: runtime constant concatenation requires a string");
+    if (static_infix(kind(p)) && !(kind(p) == '+' && type == VT_STRING)) {
+        type = infer_infix_result(p, &p->lex, 1, 0, (VNumericOperand){.type = type}).type;
+        if (!type) cf_die(name.line, "V: cannot infer constant initializer type");
+    }
 inferred:
     value->type = type;
     value->resolving = false;

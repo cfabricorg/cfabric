@@ -1058,15 +1058,8 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     }
 }
 
-static VNumericOperand inference_expression(VParser *p, VLexer *argument, int min_prec, unsigned depth) {
-    if (depth >= V_MAX_DEPTH) return (VNumericOperand){0};
-    VNumericOperand lhs = inference_operand(p, argument, depth);
-    if (argument->token.kind == V_OR_BLOCK && (option_type(lhs.type) || result_type(lhs.type))) {
-        v_advance(argument);
-        if (!v_skip_group(argument, '{')) return (VNumericOperand){0};
-        lhs = (VNumericOperand){.type = result_type(lhs.type) ? result_payload_type(lhs.type) :
-                                record_of(lhs.type)->fields[0].type};
-    }
+static VNumericOperand infer_infix_result(VParser *p, VLexer *argument, int min_prec, unsigned depth,
+                                          VNumericOperand lhs) {
     while (precedence(infix_kind(argument)) >= min_prec) {
         VToken token = read_infix(argument);
         int op = token.kind, at = token.line;
@@ -1109,6 +1102,18 @@ static VNumericOperand inference_expression(VParser *p, VLexer *argument, int mi
         lhs = (VNumericOperand){.type = type, .constant = untyped};
     }
     return lhs;
+}
+
+static VNumericOperand inference_expression(VParser *p, VLexer *argument, int min_prec, unsigned depth) {
+    if (depth >= V_MAX_DEPTH) return (VNumericOperand){0};
+    VNumericOperand lhs = inference_operand(p, argument, depth);
+    if (argument->token.kind == V_OR_BLOCK && (option_type(lhs.type) || result_type(lhs.type))) {
+        v_advance(argument);
+        if (!v_skip_group(argument, '{')) return (VNumericOperand){0};
+        lhs = (VNumericOperand){.type = result_type(lhs.type) ? result_payload_type(lhs.type) :
+                                record_of(lhs.type)->fields[0].type};
+    }
+    return infer_infix_result(p, argument, min_prec, depth, lhs);
 }
 
 static VNumericOperand infer_argument(VParser *p, VLexer argument, unsigned depth) {
