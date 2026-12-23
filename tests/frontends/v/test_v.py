@@ -155,11 +155,14 @@ UPSTREAM = {
     "fns/method_call_var_comp_test.v": "",
     "fns/return_multi_aliased_fixed_array_test.v": "",
     "generic_optional_assignment_inference_test.v": "",
+    "generics/explicit_generic_arg_named_like_callee_generic_struct_test.v": "",
     "generics/explicit_generic_call_args_inside_generic_fn_test.v": "",
     "generics/generic_array_call_membership_name_collision_test.v": "",
     "generics/generic_array_call_membership_test.v": "",
+    "generics/generic_arrays_sum_test.v": "Point{\n    x: 3\n    y: 3\n}\n10\n",
     "generics/generic_call_field_shift_test.v": "",
     "generics/generic_comptime_test.v": "",
+    "generics/generic_fn_short_struct_init_reference_inference_test.v": "",
     "generics/generic_options_with_reserved_ident_test.v": "123\nhello\n",
     "generics/generic_return_test.v": "",
     "generics/generic_sort_multi_instantiation_test.v": "",
@@ -769,6 +772,30 @@ def test_modules():
         (project / "lib/geom/scalar/value.v").write_text("module scalar\nfn value() int { return 43 }\n")
         failed = run(CFABRIC, project / "app", check=False)
         assert failed.returncode and "function 'value' is private" in failed.stderr, failed
+
+
+def test_generic_member_access():
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Path(tmp)
+        (project / "v.mod").write_text("Module { name: 'probe' }\n")
+        (project / "inspect").mkdir()
+        (project / "inspect/inspect.v").write_text(
+            "module inspect\n"
+            "pub fn read[T](obj T) string { return obj.label() + obj.text }\n"
+            "pub struct Other { text string }\n"
+            "pub fn other() Other { return Other{'other'} }\n"
+        )
+        main = project / "main.v"
+        source = (
+            "module main\nimport inspect\n"
+            "struct Local { text string }\n"
+            "fn (obj Local) label() string { return 'label: ' }\n"
+        )
+        main.write_text(source + "fn main() { assert inspect.read(&Local{'test'}) == 'label: test' }\n")
+        run(CFABRIC, main)
+        main.write_text(source + "fn main() { println(inspect.other().text) }\n")
+        failed = run(CFABRIC, main, check=False)
+        assert failed.returncode and "field 'text' of 'Other' is private" in failed.stderr, failed
 
 
 def test_sibling_module():
@@ -7343,6 +7370,7 @@ def main():
     test_optimization_flags()
     test_macho_executable()
     test_modules()
+    test_generic_member_access()
     test_sibling_module()
     test_main_file()
     test_import_resolution()

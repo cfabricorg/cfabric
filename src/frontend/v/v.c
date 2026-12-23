@@ -5121,8 +5121,20 @@ static bool common_sum_field(const VRecord *sum, VToken name, VField *field, boo
     return true;
 }
 
+/* Generic bodies resolve members of their type parameters when the
+ * caller supplies a concrete type, including a reference to that type. */
+static bool generic_member_access(const VParser *p, VType type) {
+    if (!p->bindings) return false;
+    const VTypeBindings *bindings = &type_bindings.data[p->bindings - 1];
+    for (uint8_t i = 0; i < bindings->params.count; i++) {
+        VType actual = bindings->types[i];
+        if (actual == type || single_pointer_target(actual) == type) return true;
+    }
+    return false;
+}
+
 static void check_field_access(VParser *p, const VRecord *record, const VField *field, int at) {
-    if (!field->public && record->module != current_module(p))
+    if (!field->public && record->module != current_module(p) && !generic_member_access(p, record->type))
         cf_die(at, "V: field '%.*s' of '%s' is private", CF_STR_FMT(field->name), record->name);
 }
 
@@ -6282,7 +6294,7 @@ static int find_method(VParser *p, VValue receiver, VToken name, bool required) 
                              type_name(receiver.type));
         return -1;
     }
-    if (module != current_module(p) && !functions[id].public)
+    if (module != current_module(p) && !functions[id].public && !generic_member_access(p, receiver.type))
         cf_die(name.line, "V: method '%.*s' is private", CF_STR_FMT(name.text));
     return id;
 }
