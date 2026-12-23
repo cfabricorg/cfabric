@@ -1354,7 +1354,9 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
     if ((named(name, n, "to_string") || named(name, n, "into_owned")) &&
         !e->u.method_call.args.count &&
         t.kind == RS_TY_STRUCT && el.kind == RS_TY_U8) {
-        Wire bytes = s.hi;
+        /* String carries no length: std code (strlen) expects the bytes to
+         * be NUL-terminated, so allocate one extra byte. */
+        Wire bytes = op2(OP_ADD, s.hi, num(1));
         Wire mem = call(l, true, runtime_alloc_fn("malloc", 1, true),
                         scalar(RS_TY_PTR), &bytes, 1);
         Binding idx = temporary(l, scalar(RS_TY_USIZE));
@@ -1369,6 +1371,8 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
                           op2(OP_ADD, get(l, idx).w, num(1))));
         jump(loop);
         mark(done);
+        Wire term = indexed(l, mem, el, s.hi);
+        put(l, term, 0, value(el, num(0)));
         Wire dest = frame(l, t);
         store(scalar(RS_TY_PTR), dest, 0, mem);
         return value(t, dest);
@@ -6158,7 +6162,12 @@ static Value method(Lower *l, const RsExpr *e) {
                                        l->mod->structs[rt.id].name_len,
                                        "String")) {
             RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
-            return default_value(l, rt);
+            /* String is a single data pointer and std code treats it as a
+             * C string, so an empty String must point at a NUL byte rather
+             * than NULL. */
+            Wire dest = frame(l, rt);
+            store(scalar(RS_TY_PTR), dest, 0, literal("", 1));
+            return value(rt, dest);
         }
     }
     if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
