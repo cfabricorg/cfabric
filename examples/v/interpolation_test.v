@@ -219,6 +219,7 @@ fn test_reference_number_format() {
 	r := &n
 	mut opt := ?int(n)
 	assert '${r:p}' == '${voidptr(r)}'
+	assert voidptr(r).str() == '0x${r}'
 	assert '${r}' == '${voidptr(r)}'
 	assert '${r:x} ${opt:05}' == '2a 00042'
 }

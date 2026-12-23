@@ -9518,7 +9518,12 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     expect(p, ')', "')' after str");
                     if (record_type(target) && !interface_type(target) && !sum_type(target) &&
                         !map_type(target) && !option_type(target)) value.type = receiver_type;
-                    value = interpolated_value(p, value, member.line);
+                    if (underlying(value.type) == VT_POINTER) {
+                        value.type = VT_USIZE;
+                        value = format_string(p, "0x%" PRIx64, (VValue[4]){[3] = value}, 4, member.line);
+                    } else {
+                        value = interpolated_value(p, value, member.line);
+                    }
                     continue;
                 }
             }
