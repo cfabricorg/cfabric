@@ -1404,10 +1404,10 @@ static bool dotted_call(VLexer lex) {
     return lex.token.kind == '(';
 }
 
-/* Function literals and guard bindings require code generation and may
- * appear in nested collections. Construct them in the constant getter. */
-static bool take_runtime_collection(VParser *p) {
-    int open = kind(p), close = open == '[' ? ']' : '}';
+/* Nested calls, function literals and guard bindings may require code
+ * generation even when the outer initializer is a literal. */
+static bool take_runtime_group(VParser *p) {
+    int open = kind(p), close = open == '[' ? ']' : open == '(' ? ')' : '}';
     unsigned depth = 1;
     bool runtime = false;
     VLexer item = p->lex;
@@ -1416,7 +1416,8 @@ static bool take_runtime_collection(VParser *p) {
         if (!item.token.kind) return false;
         if (item.token.kind == open) depth++;
         if (item.token.kind == close) depth--;
-        if (item.token.kind == V_FN || item.token.kind == V_DECLARE) runtime = true;
+        if (item.token.kind == V_FN || item.token.kind == V_DECLARE ||
+            item.token.kind == V_OR_BLOCK || dotted_call(item)) runtime = true;
     }
     v_advance(&item);
     if (open == '[' && item.token.kind == '!') v_advance(&item);
@@ -1453,7 +1454,7 @@ static void register_constant(VParser *p, bool public, bool markused) {
         p->lex = selected ? arm : start;
     }
     VLexer expression = p->lex;
-    if ((kind(p) == '[' || kind(p) == '{') && take_runtime_collection(p)) {
+    if ((kind(p) == '[' || kind(p) == '{' || kind(p) == '(') && take_runtime_group(p)) {
         entry.expression = expression;
     } else if (kind(p) == '&' && peek(p) == V_NAME) {
         VLexer target = p->lex;

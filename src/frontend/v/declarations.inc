@@ -697,6 +697,7 @@ static VType inference_array_call(VParser *p, VType type, VToken member, VLexer 
 }
 
 static VType inference_scalar_method(VParser *p, VType type, VToken member) {
+    if (enum_type(type) && cf_str_eq(member.text, CF_STR_LIT("str"))) return VT_STRING;
     if (underlying(type) == VT_ERROR) {
         if (cf_str_eq(member.text, CF_STR_LIT("msg"))) return VT_STRING;
         if (cf_str_eq(member.text, CF_STR_LIT("code"))) return VT_INT;
@@ -825,7 +826,8 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
                 member = argument->token;
                 v_advance(argument);
             }
-            return enum_type(type) && lookup_enum_member(type, member.text) ? type : VT_VOID;
+            if (!enum_type(type) || !lookup_enum_member(type, member.text)) return VT_VOID;
+            return inference_call_path(p, type, argument, depth);
         }
         VLexer args = *argument;
         if (!v_skip_group(argument, '(')) return VT_VOID;
@@ -1030,7 +1032,7 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
         VNumericOperand inner = inference_expression(p, argument, 1, depth + 1);
         if (argument->token.kind != ')') return (VNumericOperand){0};
         v_advance(argument);
-        VType type = path_value_type(p, inner.type, argument, true);
+        VType type = inference_call_path(p, inner.type, argument, depth);
         return type == inner.type ? inner : (VNumericOperand){.type = type};
     }
     case '&': case '*': case '!': case '+': case '-': case '~': {

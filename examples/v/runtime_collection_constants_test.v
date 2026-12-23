@@ -213,3 +213,14 @@ fn test_constant_calls_in_arrays() {
 	assert mixed_numbers[1].number == 7
 	assert boxed_numbers[0].number == 42
 }
+
+const selected_seed = (maybe_seed() or { 0 }).str()
+const mode_names = {
+	Mode.off.str(): 0
+	Mode.on.str():  1
+}
+
+fn test_constant_method_receivers() {
+	assert selected_seed == '7'
+	assert mode_names.keys() == ['off', 'on']
+}
