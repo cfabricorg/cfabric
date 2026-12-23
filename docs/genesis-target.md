@@ -14,7 +14,7 @@ or directly:
 ```
 
 Load the resulting ROM in a Genesis emulator (MAME's `genesis` driver,
-BlastEm, Kega Fusion, Gens/GS, ares, Exodus, mednafen) or on hardware through a
+BlastEm, Kega Fusion, Gens/GS, ares, Exodus, mednafen, jgenesis) or on hardware through a
 flashcart.  MAME is used for the captures below:
 
 ```sh
@@ -28,9 +28,8 @@ the Genesis writer.
 
 ![Mandelbrot](img/mandel_genesis.png)
 
-*Rendered from the ROM's VDP state (VRAM, CRAM, plane A) by
-`tests/test_genesis.py`, which executes the ROM on the host 68000 runner; an
-emulator capture is welcome.*
+*jgenesis running the example: the 68000 computes the image in Q4.12 fixed
+point and the VDP scans the 320x224 tile map out.*
 
 ## Model
 
