@@ -542,3 +542,28 @@ fn test_generated_scalar_str() {
 	assert print_value(f64(1.25)) == '1.25'
 	assert print_value(Priority.high) == 'priority 1'
 }
+
+struct MutableSeries {
+mut:
+	pair [2]int
+	data []int
+}
+
+fn test_write_through_smartcast_interface() {
+	mut boxed := Context(MutableSeries{data: [1]})
+	if mut boxed is MutableSeries {
+		boxed.pair[0] = 4
+		boxed.data << 2
+	}
+	if mut boxed is MutableSeries {
+		assert boxed.pair[0] == 4 && boxed.data == [1, 2]
+	} else {
+		assert false
+	}
+	mut series := &MutableSeries{}
+	mut linked := Context(series)
+	if mut linked is &MutableSeries {
+		linked.pair[1] = 9
+	}
+	assert series.pair[1] == 9
+}

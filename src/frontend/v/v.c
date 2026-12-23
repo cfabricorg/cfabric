@@ -8057,9 +8057,10 @@ static VValue interface_payload(VParser *p, VValue value, VType target, int at) 
 }
 
 static VValue narrowed_record_storage(VParser *p, VValue value, int at) {
-    if (!sum_type(value.type) && !sum_type(single_pointer_target(value.type))) return value;
+    VType receiver = method_receiver_type(value.type);
+    if (!sum_type(receiver) && !interface_type(receiver)) return value;
     VValue payload = narrow_variant_value(p, value, at);
-    if (!record_type(payload.type) || payload.type == value.type) return value;
+    if (payload.type == value.type || !record_type(method_receiver_type(payload.type))) return value;
     payload.addressable_record = value.addressable_record;
     payload.stable_record = value.stable_record;
     payload.writable = value.writable;
@@ -11383,8 +11384,18 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
     return type;
 }
 
+static VType path_root_type(const VParser *p, VToken name, const VLexer *path) {
+    VType type = local_or_global_type(p, name);
+    if (path->token.kind == '.' && p->narrowing && interface_type(method_receiver_type(type))) {
+        int local = find_local(p, name.text);
+        VType narrowed = local < 0 ? VT_VOID : narrowed_local_type(p->narrowing, local);
+        if (narrowed) return narrowed;
+    }
+    return type;
+}
+
 static VType assignment_target_type(const VParser *p, VToken name, VLexer *path) {
-    return path_value_type(p, local_or_global_type(p, name), path, false);
+    return path_value_type(p, path_root_type(p, name, path), path, false);
 }
 
 static bool array_append_start(const VParser *p) {
@@ -11396,7 +11407,7 @@ static bool array_append_start(const VParser *p) {
         const VGlobal *global = visible_global(p, token(p).text);
         if (!global || !record_type(global->type) || after.token.kind != '.') return false;
     }
-    VType type = path_value_type(p, local_or_global_type(p, token(p)), &after, true);
+    VType type = path_value_type(p, path_root_type(p, token(p), &after), &after, true);
     if (after.token.kind == '?' && option_type(type)) {
         type = record_of(type)->fields[0].type;
         v_advance(&after);
