@@ -4365,6 +4365,7 @@ def test_general_to_string_primitives():
         "    assert_eq!(255u8.to_string().as_str(), \"255\");\n"
         "    assert_eq!(true.to_string().as_str(), \"true\");\n"
         "    assert_eq!(false.to_string().as_str(), \"false\");\n"
+        "    assert_eq!((42).to_string(), \"42\");\n"
         "    println!(\"ok\");\n"
         "}\n"
     )

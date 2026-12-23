@@ -6933,7 +6933,15 @@ static Wire slice_value_eq_literal(Lower *l, Value subject, Value lit) {
         sw = subject.w;
         sl = num((int64_t)subject.type.len);
     } else {
-        Wire args[2] = { subject.w, lit.w };
+        Wire pw = subject.w;
+        /* A String is a handle to its bytes, not the bytes themselves. */
+        if (subject.type.kind == RS_TY_STRUCT && subject.type.id >= 0 &&
+            (size_t)subject.type.id < l->mod->struct_count &&
+            lower_container_name_starts(l->mod->structs[subject.type.id].name,
+                                        l->mod->structs[subject.type.id].name_len,
+                                        "String"))
+            pw = load(scalar(RS_TY_PTR), subject.w, 0);
+        Wire args[2] = { pw, lit.w };
         Wire diff = call(l, true, runtime_strcmp(), scalar(RS_TY_I32), args, 2);
         return cmp(CC_EQ, diff, num(0));
     }
