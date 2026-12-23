@@ -16492,8 +16492,8 @@ static void layout_fields(VParser *p, VRecord *record) {
             if (named_fields) cf_die(field.line, "V: embedded types must precede named fields");
             if (!nested || nested->is_sum || nested->is_union || nested->is_interface || nested->is_map)
                 cf_die(field.line, "V: an embedded type must be a struct");
-            field.text = nested->generic ? generic_records.data[nested->generic - 1].name
-                                         : cf_str_cstr(nested->name);
+            field.text = nested->generic && !alias_type(type)
+                ? generic_records.data[nested->generic - 1].name : cf_str_cstr(type_name(type));
         }
         named_fields |= !embedded;
         VField member = {.type = type, .shared = shared, .public = public_fields, .mutable = mutable_fields || embedded,

@@ -163,3 +163,14 @@ fn test_record_alias() {
 	assert first_item([item]).count == 8
 	assert Item(item).count == 8 && ItemAlias(Item{count: 9}).next_count() == 10
 }
+
+struct TaggedItem {
+	ItemAlias
+}
+
+fn test_embedded_alias_name() {
+	item := TaggedItem{ItemAlias: ItemAlias{count: 8}}
+	assert item.ItemAlias.count == 8
+	assert item.count == 8
+	assert item.str().contains('ItemAlias: ItemAlias(Item{')
+}
