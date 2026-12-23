@@ -3410,6 +3410,10 @@ static bool take_empty_array(VParser *p) {
     return true;
 }
 
+static VType expected_expression_type(const VParser *p) {
+    return p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
+}
+
 static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     if (kind(p) == '|' || kind(p) == V_OR || kind(p) == V_FN) {
         VType type = option_type(expected) ? record_of(expected)->fields[0].type : expected;
@@ -3456,7 +3460,7 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     p->expected_enum = enum_type(payload) ? payload : VT_VOID;
     VType base = numeric_base(expected);
     p->expected_integer = wide_integer(base) ? base : VT_VOID;
-    p->expected_branch = floating(expected) || tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
+    p->expected_branch = p->bindings || floating(expected) || tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
         interface_type(single_pointer_target(expected)) || callback_type(single_pointer_target(expected)) ||
         (kind(p) == V_UNSAFE && pointer_type(expected)) ||
         (record_type(payload) && (record_of(payload)->anonymous_source || kind(p) == V_IF || kind(p) == V_MATCH))
@@ -7915,7 +7919,7 @@ static VValue operand(VParser *p) {
         }
     }
     if (lock_start(p)) {
-        VJoin join = {.slot = WIRE_NONE};
+        VJoin join = {.slot = WIRE_NONE, .expected = expected_expression_type(p)};
         if (lock_block(p, &join)) return (VValue){.wire = WIRE_NONE, .terminates = true};
         return join_value(p, join);
     }
@@ -7941,7 +7945,7 @@ static VValue operand(VParser *p) {
             return record_init(p, record_of(type), '}', tok.line);
         }
         v_advance(&p->lex);
-        VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
+        VType expected = expected_expression_type(p);
         return anonymous_literal(p, tok, expected);
     }
     if (take(p, V_CT_TEMPLATE) || take(p, V_CT_HTML) || take(p, V_CT_EMBED)) return file_directive(p, tok);
@@ -8000,7 +8004,7 @@ static VValue operand(VParser *p) {
         return constant(p, p->expected_enum, find_enum_member(p->expected_enum, member));
     }
     if (kind(p) == '(') {
-        VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
+        VType expected = expected_expression_type(p);
         if (variant_destination(expected)) {
             VLexer after = p->lex;
             if (v_skip_group(&after, '(') && !ends_expression(after.token.kind)) expected = VT_VOID;
@@ -8093,7 +8097,7 @@ static VValue operand(VParser *p) {
     }
     if (take(p, V_TRUE) || take(p, V_FALSE)) return constant(p, VT_BOOL, tok.kind == V_TRUE);
     if (take(p, V_IF) || take(p, V_MATCH) || take(p, V_CT_IF) || take(p, V_CT_MATCH) || take(p, V_UNSAFE)) {
-        VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
+        VType expected = expected_expression_type(p);
         VJoin join = {.slot = WIRE_NONE, .expected = expected,
                       .returns_result = p->result_return_depth == p->depth && result_type(p->result_type)};
         bool terminates;
@@ -9270,7 +9274,7 @@ static VValue variable_address(VParser *p, int at) {
         int function = find_function(p, current_module(p), name.text, VT_VOID);
         if (function >= 0) {
             VValue fn = function_reference(p, function, name);
-            VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
+            VType expected = expected_expression_type(p);
             VType target = single_pointer_target(expected);
             if (!callback_type(target)) return fn;
             return callback_reference(p, coerce(p, target, fn, at, false), at);
@@ -9471,7 +9475,7 @@ static VValue checked_result(VParser *p, VValue result, int at, bool fallback, b
     uint32_t failed = label(p);
     branch(p, OP_BRNZ, error.wire, failed);
     VJoin join = fallback_join(p, payload, discard);
-    if (join.expected) join.fallback_payload = payload;
+    if (join.expected || p->bindings) join.fallback_payload = payload;
     if (!discard && payload != VT_VOID) store_join_value(p, &join, load_result_payload(p, result), at);
     jump(p, done);
     mark(p, failed);
@@ -13610,7 +13614,7 @@ static VValue branch_expression(VParser *p, const VJoin *join, int at) {
     if (kind(p) == '[' && peek(p) == ']' && (array_type(join->type) || array_type(expected)))
         return typed_expression(p, 1, array_type(join->type) ? join->type : expected);
     if (tuple_type(expected)) return tuple_expression(p, expected, at);
-    if (variant_destination(expected)) return typed_expression(p, 1, expected);
+    if (variant_destination(expected) || (p->bindings && expected)) return typed_expression(p, 1, expected);
     if (enum_type(join->type)) return typed_expression(p, 1, join->type);
     VValue items[V_MAX_TUPLE_ITEMS];
     VType types[V_MAX_TUPLE_ITEMS];

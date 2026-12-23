@@ -739,3 +739,39 @@ fn test_explicit_method_types_follow_alias_chain() {
 	scale := s.scaled[u16]
 	assert scale() == 15
 }
+
+fn default_item[X]() X {
+	return X{}
+}
+
+fn try_default[X](fail bool) !X {
+	if fail {
+		return error('missing')
+	}
+	return X{}
+}
+
+struct DefaultFactory[T] {}
+
+fn (f DefaultFactory[T]) maybe_default[U]() ?U {
+	return U{}
+}
+
+fn optional_default[A, B](key A, value B) ?B {
+	_ = key
+	_ = value
+	factory := DefaultFactory[A]{}
+	return factory.maybe_default()?
+}
+
+fn choose_default[A, B](key A, value B) B {
+	return if key == 0 { default_item() } else { try_default(true) or { value } }
+}
+
+fn test_infer_generic_results_in_specialized_callers() {
+	assert choose_default(0, 'test') == ''
+	assert choose_default(0, 5) == 0
+	assert choose_default(1, 'test') == 'test'
+	assert optional_default(1, 'test')? == ''
+	assert optional_default('key', 5)? == 0
+}

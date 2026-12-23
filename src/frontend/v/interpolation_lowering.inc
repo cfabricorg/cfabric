@@ -980,7 +980,8 @@ static VValue dump_value_string(VParser *p, VValue value, int at) {
 
 static VValue parse_dump(VParser *p, int at) {
     const char *start = token(p).text.ptr;
-    VValue value = expression(p, 1);
+    VType expected = expected_expression_type(p);
+    VValue value = expected ? typed_expression(p, 1, expected) : expression(p, 1);
     const char *end = expect(p, ')', "')' after dump argument").text.ptr;
     if (value.terminates) return value;
     while (end > start && isspace((unsigned char)end[-1])) end--;

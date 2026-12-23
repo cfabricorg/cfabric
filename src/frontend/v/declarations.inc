@@ -1153,10 +1153,11 @@ static VNumericOperand infer_argument(VParser *p, VLexer argument, unsigned dept
     return argument.token.kind == ',' || argument.token.kind == ')' ? value : (VNumericOperand){0};
 }
 
-static int optional_return_parameter(const VGenericFunction *generic) {
+static int return_type_parameter(const VGenericFunction *generic, bool *optional) {
     VLexer result = generic->parameters;
-    if (!v_skip_group(&result, '(') || result.token.kind != '?') return -1;
-    v_advance(&result);
+    if (!v_skip_group(&result, '(')) return -1;
+    *optional = result.token.kind == '?';
+    if (*optional || result.token.kind == '!') v_advance(&result);
     if (result.token.kind != V_NAME) return -1;
     VToken payload = result.token;
     v_advance(&result);
@@ -1533,13 +1534,20 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
         if (parameter.token.kind != ',') break;
         v_advance(&parameter);
     }
-    if (option_type(expected)) {
-        int index = optional_return_parameter(generic);
-        VType payload = record_of(expected)->fields[0].type;
-        VType base = numeric_base(payload);
-        if (index >= generic->receiver_params && !bindings->types[index] && literal_types[index] &&
-            (floating(base) || (integer_width(base) && literal_types[index] == VT_INT)))
-            bindings->types[index] = payload;
+    if (expected && (p->bindings || option_type(expected))) {
+        bool optional = false;
+        int index = return_type_parameter(generic, &optional);
+        if (index >= generic->receiver_params && !bindings->types[index]) {
+            /* In a specialized caller, the result can bind a parameter that
+             * neither the receiver nor the arguments constrain. */
+            bool wrapped = optional && option_type(expected);
+            VType payload = wrapped ? record_of(expected)->fields[0].type : expected;
+            VType base = numeric_base(payload);
+            if ((p->bindings && !literal_types[index]) ||
+                (wrapped && literal_types[index] &&
+                 (floating(base) || (integer_width(base) && literal_types[index] == VT_INT))))
+                bindings->types[index] = payload;
+        }
     }
     for (uint8_t i = generic->receiver_params; i < bindings->params.count; i++) {
         if (!bindings->types[i]) bindings->types[i] = literal_types[i];
@@ -1667,7 +1675,7 @@ static int specialize_qualified_function(VParser *p, uint16_t module, VToken nam
     } else if (generic->receiver_params < bindings.params.count) {
         VLexer argument = p->lex;
         if (owner.len && argument.token.kind == '(') v_advance(&argument);
-        VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
+        VType expected = expected_expression_type(p);
         if (!infer_call_bindings(p, generic, argument, &bindings, expected, 0, NULL, 0))
             cf_die(name.line, "V: generic function '%.*s' requires type arguments", CF_STR_FMT(name.text));
     }
