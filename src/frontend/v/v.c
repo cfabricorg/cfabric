@@ -8040,6 +8040,16 @@ static VValue slice_collection(VParser *p, VValue array, VValue start, bool gate
 static VValue subscript_expression(VParser *p, int at) {
     VValue index = expression(p, 1);
     index.type = underlying(index.type);
+    if (int128_type(index.type)) {
+        VInt128 bits = int128_parts(p, index);
+        /* Never truncate a large index into the valid range. Preserve
+         * representable signed indexes for relative indexing. */
+        bool signed_index = index.type == VT_I128;
+        uint16_t high = signed_index ? op(p, OP_ASR, bits.lo, word_constant(p, 63)) : word_constant(p, 0);
+        uint16_t fits = word_compare(p, CC_EQ, bits.hi, high);
+        return (VValue){.type = signed_index ? VT_I64 : VT_USIZE,
+                        .wire = word_select(p, fits, bits.lo, word_constant(p, INT64_MAX))};
+    }
     if (!integer_width(index.type)) cf_die(at, "V: an index must be an integer");
     return index;
 }
@@ -8200,7 +8210,7 @@ static VValue invoke_index_getter(VParser *p, int id, VValue receiver, VValue in
     return invoke_function(p, id, args, at);
 }
 
-static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
+static VValue lower_subscript(VParser *p, VValue collection, bool gated, bool byte_address, int at) {
     int getter = gated ? -1 : index_method(p, collection, false, at);
     if (getter >= 0) {
         VValue index = index_argument(p, functions[getter].params[1], at);
@@ -8229,6 +8239,11 @@ static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
     if (take(p, V_RANGE)) return slice_collection(p, collection, collection_bound(p, index, at), gated, at);
     expect(p, ']', "']' after index");
     if (gated) index = relative_index(p, collection_bound(p, index, at), collection_length(p, collection, at));
+    if (byte_address) {
+        if (!p->unsafe) check_index_bounds(p, collection, index, at);
+        return (VValue){.type = typed_pointer_tag(VT_BYTE, 1, at),
+                        .wire = op(p, OP_ADD, collection.wire, index.wire)};
+    }
     if (!p->lex.newline_before && take(p, '!'))
         return propagate_index(p, optional_index(p, collection, index, at), at, NULL);
     if (kind(p) == V_OR_BLOCK || kind(p) == '?' || (kind(p) == '{' && p->depth == p->guard_depth))
@@ -8237,6 +8252,18 @@ static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
     VValue value = load_element(p, collection, index);
     if (underlying(value.type) == VT_STRING) value.string_binding = V_STRING_MEMBER;
     return value;
+}
+
+static VValue indexed_value(VParser *p, VValue collection, bool gated, int at) {
+    return lower_subscript(p, collection, gated, false, at);
+}
+
+static VValue string_index_address(VParser *p, VValue text, int at) {
+    if (underlying(text.type) != VT_STRING) cf_die(at, "V: expected a string before byte index");
+    VValue value = lower_subscript(p, text, false, true, at);
+    if (pointer_type(value.type)) return value;
+    /* A slice is itself a string, so its address needs a separate cell. */
+    return allocate_string_reference(p, value, typed_pointer_tag(value.type, 1, at), at);
 }
 
 static VValue map_entry_address(VParser *p, VValue map, VValue key, bool insert);
@@ -8483,6 +8510,8 @@ static VValue field_address(VParser *p, bool indexed_fields, int at) {
     VAddressPath path = address_path(p, indexed_fields, false, at);
     VField field = path.field;
     if (!p->unsafe && path.storage_error) cf_die(at, "V: %s", path.storage_error);
+    if (!indexed_fields && underlying(field.type) == VT_STRING && take(p, '['))
+        return string_index_address(p, load_field(p, path.base, &field), at);
     if (field.sized_string && (path.base.writable || p->unsafe)) {
         /* A write through &string can replace the pointer independently. */
         VField size = {.type = VT_INT, .offset = field.offset + cf_type_size(abi_type(VT_POINTER))};
@@ -8551,6 +8580,19 @@ static VValue variable_address(VParser *p, int at) {
     bool field = false;
     bool path = scan_address_path(&after, &root, &field, 0);
     if (path && field) return field_address(p, true, at);
+    if (path && kind(p) == '(') {
+        VLexer inner = p->lex;
+        v_advance(&inner);
+        if (inner.token.kind == V_NAME) {
+            v_advance(&inner);
+            if (inner.token.kind == '[') {
+                v_advance(&p->lex);
+                VValue address = variable_address(p, at);
+                expect(p, ')', "')' after indexed address");
+                return address;
+            }
+        }
+    }
     if (take(p, '(')) {
         VValue pointer = expression(p, 1);
         expect(p, ')', "')' after pointer expression");
@@ -8586,10 +8628,7 @@ static VValue variable_address(VParser *p, int at) {
         }
         if (underlying(p->locals[local].type) == VT_STRING && kind(p) != '.') {
             if (!take(p, '[')) return address_string_local(p, (uint16_t)local, at);
-            VValue string = indexed_value(p, local_value(p, local), false, at);
-            if (underlying(string.type) != VT_STRING)
-                cf_die(at, "V: use .str to take the address of a string byte");
-            return allocate_string_reference(p, string, typed_pointer_tag(string.type, 1, at), at);
+            return string_index_address(p, local_value(p, local), at);
         }
         if (p->locals[local].scalar_offset && kind(p) != '[' && kind(p) != '.') {
             VValue address = address_scalar_local(p, &p->locals[local], at);
@@ -8623,6 +8662,15 @@ static VValue variable_address(VParser *p, int at) {
             if (!p->unsafe) cf_die(at, "V: indexing an array pointer requires unsafe");
             guard_or_panic(p, value.wire, "nil array reference");
             value.type = array;
+        }
+        if (indexed && array_type(value.type) && underlying(array_of(value.type).element) == VT_STRING) {
+            VLexer end = p->lex;
+            if (v_skip_group(&end, '[') && end.token.kind == '[') {
+                v_advance(&p->lex);
+                VValue text = indexed_value(p, value, false, at);
+                expect(p, '[', "'[' before string byte index");
+                return string_index_address(p, text, at);
+            }
         }
         bool fixed_argument = indexed && p->pointer_argument_depth == p->depth && array_type(value.type) &&
                               array_of(value.type).length;

@@ -4735,6 +4735,27 @@ fn main() {
 
 
 def test_v_binary_strings_and_defaults():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Label {
+    text string
+}
+fn main() {
+    text := 'hello'
+    p := &(text[1])
+    assert *p == u8(101) && p == unsafe { text.str + 1 }
+    items := [text]
+    q := &items[0][u128(2)]
+    assert *q == u8(108)
+    label := Label{text: text}
+    r := &label.text[i128(4)]
+    assert *r == u8(111)
+    end := unsafe { &text[text.len] }
+    assert *end == 0
+}
+""")
+    failed = run(CFABRIC, "--lang=v", "-e",
+                 "fn main() { s := 'abc'; n := u128(1) << 64; p := &s[n]; println(*p) }", check=False)
+    assert failed.returncode == 1 and "index out of range" in failed.stderr, failed
     source = r"""
 @[has_globals]
 module main
