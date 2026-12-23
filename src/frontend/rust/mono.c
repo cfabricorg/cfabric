@@ -673,6 +673,45 @@ static RsTypeKind infer_closure_return(const RsMonoCtx *ctx, const RsExpr *arg,
     return infer_arg_type(&tc, cf->body.tail, out_sid);
 }
 
+/* Build the concrete enum instance for a variant constructor such as
+ * `Some(&x)` or `Ok(value)` when the enum is still a template. */
+static int infer_enum_variant_instance(const RsMonoCtx *ctx, int teid,
+                                       const char *vname, size_t vlen,
+                                       const RsExprList *args, RsSpan span) {
+    if (teid < 0 || (size_t)teid >= ctx->mod->enum_count) return -1;
+    const RsEnumDef *ted = &ctx->mod->enums[teid];
+    if (ted->type_param_count == 0 || ted->is_instance ||
+        !args || args->count < 1)
+        return -1;
+    int vid = rs_find_enum_variant(ted, vname, vlen);
+    if (vid < 0 || !ted->variants[vid].has_payload ||
+        !ted->variants[vid].payload_type_param)
+        return -1;
+    const RsEnumVariant *ev = &ted->variants[vid];
+    RsTypeKind targs[8];
+    int tsids[8];
+    size_t tcargs[8] = {0};
+    for (size_t k = 0; k < ted->type_param_count && k < 8; k++) {
+        targs[k] = RS_TY_UNKNOWN;
+        tsids[k] = -1;
+        if (ted->type_params[k].is_const) {
+            targs[k] = RS_TY_USIZE;
+            continue;
+        }
+        if (ted->type_params[k].len == ev->payload_type_param_len &&
+            memcmp(ted->type_params[k].name, ev->payload_type_param,
+                   ev->payload_type_param_len) == 0) {
+            int asid = -1;
+            RsTypeKind at = infer_arg_type(ctx, args->items[0], &asid);
+            if (rs_type_is_unresolved(at)) return -1;
+            targs[k] = at;
+            tsids[k] = asid;
+        }
+    }
+    return rs_intern_generic_enum_n(ctx->mod, teid, targs, tsids,
+                                    ted->type_param_count, span);
+}
+
 static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out_sid) {
     if (out_sid) *out_sid = -1;
     if (!e) return RS_TY_UNKNOWN;
@@ -816,6 +855,35 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
         if (fi >= 0 && !rs_type_is_unresolved(ctx->mod->fns[fi].ret_type)) {
             if (out_sid) *out_sid = ctx->mod->fns[fi].ret_struct_id;
             return ctx->mod->fns[fi].ret_type;
+        }
+        const char *cn = e->u.call.name;
+        size_t cl = e->u.call.name_len;
+        int teid = -1;
+        if (cn && ((cl == 4 && memcmp(cn, "Some", 4) == 0) ||
+                   (cl == 4 && memcmp(cn, "None", 4) == 0)))
+            teid = rs_find_enum(ctx->mod, "Option", 6);
+        else if (cn && ((cl == 2 && memcmp(cn, "Ok", 2) == 0) ||
+                        (cl == 3 && memcmp(cn, "Err", 3) == 0)))
+            teid = rs_find_enum(ctx->mod, "Result", 6);
+        if (teid >= 0) {
+            int vinst = infer_enum_variant_instance(ctx, teid, cn, cl,
+                                                    &e->u.call.args, e->span);
+            if (vinst >= 0) {
+                if (out_sid) *out_sid = vinst;
+                return RS_TY_ENUM;
+            }
+        }
+        if (e->u.call.callee_expr) {
+            int psid = -1;
+            RsTypeKind pty = infer_arg_type(ctx, e->u.call.callee_expr, &psid);
+            if (pty == RS_TY_PTR && psid >= 0 &&
+                (size_t)psid < ctx->mod->ptr_count) {
+                const RsPtrDef *pd = &ctx->mod->ptrs[psid];
+                if (pd->is_fn && !rs_type_is_unresolved(pd->fn_ret_type)) {
+                    if (out_sid) *out_sid = pd->fn_ret_sid;
+                    return pd->fn_ret_type;
+                }
+            }
         }
         return RS_TY_UNKNOWN;
     }
@@ -982,6 +1050,13 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
             int teid = rs_find_enum(ctx->mod, e->u.path.type_name,
                                     e->u.path.type_len);
             if (teid >= 0) {
+                int vinst = infer_enum_variant_instance(
+                    ctx, teid, e->u.path.member, e->u.path.member_len,
+                    &e->u.path.args, e->span);
+                if (vinst >= 0) {
+                    if (out_sid) *out_sid = vinst;
+                    return RS_TY_ENUM;
+                }
                 if (out_sid) *out_sid = teid;
                 return RS_TY_ENUM;
             }
@@ -1279,11 +1354,102 @@ static void mono_subst_nested_type(RsModule *mod, RsTypeKind *ty, int *sid,
     }
 }
 
+/* Recursively unify a parameter type with an argument type, assigning any
+ * type parameters encountered along the way. This is what makes
+ * `fn f<T>(o: Option<&T>)` infer T from `Some(&x)`. */
+static bool mono_unify_type_param(RsModule *mod, RsTypeKind pty, int psid,
+                                  RsTypeKind aty, int asid,
+                                  RsTypeKind *tp_types, int *tp_sids,
+                                  size_t tp_count, int depth) {
+    if (depth > 12) return false;
+    if (pty == RS_TY_INFER) {
+        int pi = rs_type_param_sid_index(psid);
+        if (pi < 0 || (size_t)pi >= tp_count) return false;
+        if (!rs_type_is_unresolved(tp_types[pi])) return false;
+        if (rs_type_is_unresolved(aty)) return false;
+        tp_types[pi] = aty;
+        tp_sids[pi] = asid;
+        return true;
+    }
+    if (pty == RS_TY_PTR && aty == RS_TY_PTR && psid >= 0 && asid >= 0 &&
+        (size_t)psid < mod->ptr_count && (size_t)asid < mod->ptr_count) {
+        return mono_unify_type_param(mod, mod->ptrs[psid].elem_type,
+                                     mod->ptrs[psid].elem_struct_id,
+                                     mod->ptrs[asid].elem_type,
+                                     mod->ptrs[asid].elem_struct_id,
+                                     tp_types, tp_sids, tp_count, depth + 1);
+    }
+    if (pty == RS_TY_SLICE && aty == RS_TY_SLICE && psid >= 0 && asid >= 0 &&
+        (size_t)psid < mod->slice_count && (size_t)asid < mod->slice_count) {
+        return mono_unify_type_param(mod, mod->slices[psid].elem_type,
+                                     mod->slices[psid].elem_struct_id,
+                                     mod->slices[asid].elem_type,
+                                     mod->slices[asid].elem_struct_id,
+                                     tp_types, tp_sids, tp_count, depth + 1);
+    }
+    if (pty == RS_TY_ENUM && aty == RS_TY_ENUM && psid >= 0 && asid >= 0 &&
+        (size_t)psid < mod->enum_count && (size_t)asid < mod->enum_count) {
+        const RsEnumDef *pd = &mod->enums[psid];
+        const RsEnumDef *ad = &mod->enums[asid];
+        if (pd->is_instance && ad->is_instance &&
+            pd->template_eid >= 0 && pd->template_eid == ad->template_eid) {
+            size_t n = pd->template_arg_count < ad->template_arg_count
+                           ? pd->template_arg_count : ad->template_arg_count;
+            bool changed = false;
+            for (size_t i = 0; i < n && i < 8; i++)
+                if (mono_unify_type_param(mod, pd->template_args[i],
+                                          pd->template_arg_sids[i],
+                                          ad->template_args[i],
+                                          ad->template_arg_sids[i],
+                                          tp_types, tp_sids, tp_count,
+                                          depth + 1))
+                    changed = true;
+            return changed;
+        }
+    }
+    if (pty == RS_TY_STRUCT && aty == RS_TY_STRUCT && psid >= 0 && asid >= 0 &&
+        (size_t)psid < mod->struct_count && (size_t)asid < mod->struct_count) {
+        const RsStructDef *pd = &mod->structs[psid];
+        const RsStructDef *ad = &mod->structs[asid];
+        if (pd->is_instance && ad->is_instance &&
+            pd->template_sid >= 0 && pd->template_sid == ad->template_sid) {
+            size_t n = pd->template_arg_count < ad->template_arg_count
+                           ? pd->template_arg_count : ad->template_arg_count;
+            bool changed = false;
+            for (size_t i = 0; i < n && i < 8; i++)
+                if (mono_unify_type_param(mod, pd->template_args[i],
+                                          pd->template_arg_sids[i],
+                                          ad->template_args[i],
+                                          ad->template_arg_sids[i],
+                                          tp_types, tp_sids, tp_count,
+                                          depth + 1))
+                    changed = true;
+            return changed;
+        }
+    }
+    if (pty == RS_TY_TUPLE && aty == RS_TY_TUPLE && psid >= 0 && asid >= 0 &&
+        (size_t)psid < mod->tuple_count && (size_t)asid < mod->tuple_count) {
+        const RsTupleDef *pd = &mod->tuples[psid];
+        const RsTupleDef *ad = &mod->tuples[asid];
+        bool changed = false;
+        for (size_t i = 0; i < pd->count && i < ad->count && i < RS_MAX_TUPLE; i++)
+            if (mono_unify_type_param(mod, pd->types[i], pd->struct_ids[i],
+                                      ad->types[i], ad->struct_ids[i],
+                                      tp_types, tp_sids, tp_count, depth + 1))
+                changed = true;
+        return changed;
+    }
+    return false;
+}
+
 static bool mono_infer_nested_param(RsModule *mod, const RsParam *pm,
                                     RsTypeKind arg_ty, int arg_sid,
                                     RsTypeKind *tp_types, int *tp_sids,
                                     size_t tp_count) {
     if (!pm || tp_count == 0) return false;
+    if (mono_unify_type_param(mod, pm->type, pm->struct_id, arg_ty, arg_sid,
+                              tp_types, tp_sids, tp_count, 0))
+        return true;
     if (pm->type == RS_TY_ENUM && pm->struct_id >= 0 &&
         (size_t)pm->struct_id < mod->enum_count) {
         const RsEnumDef *ped = &mod->enums[pm->struct_id];
