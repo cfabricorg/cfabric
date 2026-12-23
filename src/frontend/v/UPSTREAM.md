@@ -6,11 +6,10 @@ The 31 example programs for those findings produced matching output with
 Clang and native ARM64 on macOS. The failure descriptions refer to the
 older revisions named in each section.
 
-Three CFabric differences remain in the examples checked against that revision.
+Two CFabric differences remain in the examples checked against that revision.
 
 | Example | V | CFabric |
 | --- | --- | --- |
-| [Nested arrays on append](#appending-a-struct-can-copy-nested-array-storage) | `2` | `1` |
 | [Default integer width](#dropping-elements-exposes-the-difference-in-default-integer-width) | 8 bytes | 4 bytes |
 | [Nested arrays on send](#a-channel-send-shares-nested-array-storage-with-the-sender) | `9` | `1` |
 
@@ -956,11 +955,10 @@ Related tests are `options/option_ptr_zero_test.v` and
 
 ## CFabric array compatibility on macOS ARM64
 
-### Appending a struct can copy nested array storage
+### Appending a struct shares nested array storage
 
-Both V backends at `cab2e7f328` print `2`. CFabric prints `1` because
-transferring the appended struct to the destination's allocation owner
-can copy its child array. V preserves the shared backing in this case.
+Both V backends at `cab2e7f328` and CFabric print `2`. Appending the
+struct copies its array header but keeps the shared backing storage.
 
 Related test `arrays/array_append_last_use_nested_test.v`.
 

@@ -191,3 +191,37 @@ fn test_array_equality() {
     assert [f32(negative_zero)]! == [f32(0)]!
     assert [f32(nan)]! != [f32(nan)]!
 }
+
+struct SharedRows {
+mut:
+    left []int
+    right []int
+}
+
+fn aliased_rows() SharedRows {
+    row := [1]
+    return SharedRows{left: row, right: row}
+}
+
+fn test_append_copies_headers_and_keeps_shared_elements() {
+    mut value := aliased_rows()
+    mut rows := []SharedRows{}
+    rows << value
+    value.left[0] = 9
+    assert rows[0].right[0] == 9
+    rows[0].right << 2
+    assert rows[0].right == [9, 2]
+    assert value.right == [9]
+    mut optional := ?[]SharedRows([]SharedRows{})
+    optional? << value
+    value.right[0] = 7
+    assert optional?[0].left[0] == 7
+}
+
+fn test_append_loop_preserves_distinct_literal_backings() {
+    mut rows := [][]int{}
+    for i in 0 .. 3 {
+        rows << [i]
+    }
+    assert rows == [[0], [1], [2]]
+}

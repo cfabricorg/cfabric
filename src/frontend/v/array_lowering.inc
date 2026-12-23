@@ -114,7 +114,7 @@ static void extend_array_range(VParser *p, VValue array, VValue source, VValue c
         branch(p, OP_BRNZ, compare(p, CC_GE, index, end).wire, finish);
         VValue address = element_address(p, array, index);
         VField field = {.type = element};
-        VValue item = transfer_array_value(p, load_field(p, address, &field), owner);
+        VValue item = copy_array_value(p, load_field(p, address, &field), owner, V_RECORD_SHARE);
         store_field(p, address, &field, item);
         write_slot(p, counter, int_op(p, OP_ADD, index, constant(p, VT_INT, 1)));
         jump(p, loop);
@@ -204,7 +204,7 @@ static void extend_array_at(VParser *p, VValue array, VValue item, VValue owner,
         return;
     }
     item = coerce(p, element, item, at, false);
-    if (borrows_array(element)) item = transfer_array_value(p, item, owner);
+    if (borrows_array(element)) item = copy_array_value(p, item, owner, V_RECORD_SHARE);
     else if (index.type && record_type(element)) item = snapshot_record(p, item);
     VValue length = array_length(p, array);
     VValue limit = constant(p, VT_INT, INT32_MAX);

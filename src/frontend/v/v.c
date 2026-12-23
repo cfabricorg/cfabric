@@ -3638,6 +3638,12 @@ static VValue reserve_array_literal(VParser *p, VType type, uint32_t count) {
     uint32_t header = align_size(V_ARRAY_HEADER, alignment);
     if (count > (INT32_MAX - header) / stride)
         cf_die(line(p), "V: array literal is too large");
+    /* An appended dynamic literal can outlive this loop iteration. */
+    if (p->loop && !array_of(type).length) {
+        p->array_scope_used = true;
+        VValue length = constant(p, VT_INT, count);
+        return allocate_array(p, type, length, length, p->array_scope);
+    }
     uint32_t size = header + count * stride;
     VValue array = align_address(p, stack_value(p, type, reserve_stack(p, size, alignment)), alignment);
     uint16_t data = record_at(p, array, VT_POINTER, header).wire;
@@ -3788,7 +3794,7 @@ static VValue load_element(VParser *p, VValue list, VValue index) {
     return value;
 }
 
-typedef enum { V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_RETURN, V_RECORD_EQUAL, V_RECORD_DISPLAY, V_RECORD_TYPE_NAME, V_MAP_SET, V_MAP_INDEX } VRecordOperation;
+typedef enum { V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_SHARE, V_RECORD_EQUAL, V_RECORD_DISPLAY, V_RECORD_TYPE_NAME, V_MAP_SET, V_MAP_INDEX } VRecordOperation;
 
 static VValue copy_array_value(VParser *p, VValue value, VValue owner, VRecordOperation operation);
 
@@ -3801,12 +3807,16 @@ static VValue transfer_array(VParser *p, VValue source, VValue owner, VRecordOpe
     if (operation != V_RECORD_CLONE) {
         uint32_t owned = label(p);
         VValue borrow = load_field(p, source, &array_external_data);
-        /* Returned views must observe writes to the caller's array. Only
-         * share flat dynamic arrays with the same backing lifetime. */
-        if (operation == V_RECORD_RETURN && !array_of(source.type).length && !borrows_array(element)) {
+        /* Dynamic arrays copy their headers but share backing when its
+         * lifetime covers the destination. Fixed arrays have value semantics. */
+        if (operation == V_RECORD_SHARE && !array_of(source.type).length) {
             VValue backing = load_field(p, source, &array_data_owner);
             VValue same = compare(p, CC_EQ, backing, owner);
             borrow.wire = op(p, OP_OR, borrow.wire, same.wire);
+            if (has_runtime()) {
+                VValue global = compare(p, CC_EQ, backing, application_allocations(p, line(p)));
+                borrow.wire = op(p, OP_OR, borrow.wire, global.wire);
+            }
         }
         branch(p, OP_BRZ, borrow.wire, owned);
         write_slot(p, result, new_array_binding(p, source, owner));
@@ -3949,7 +3959,7 @@ static void lower_record_copy(VParser *p, VValue result, VValue value, VRecordOp
             store_field(p, result, &pointer, load_field(p, value, &pointer));
             continue;
         }
-        uint32_t skip = 0;
+        uint32_t skip = UINT32_MAX;
         if (record->is_sum) {
             if (!borrows_array(field->type)) continue;
             VValue tag = load_field(p, value, &sum_tag_field);
@@ -3957,13 +3967,32 @@ static void lower_record_copy(VParser *p, VValue result, VValue value, VRecordOp
             skip = label(p);
             branch(p, OP_BRZ, active, skip);
         }
-        VValue item = copy_array_value(p, load_field(p, value, field), owner, operation);
+        VValue source = load_field(p, value, field);
+        /* When two fields describe the same array, keep a single backing
+         * copy even when the record moves into its caller's scope. */
+        if (operation == V_RECORD_SHARE && field->array_binding && !record->is_sum && !record->is_map) {
+            for (uint32_t j = 0; j < i; j++) {
+                const VField *prior = &record->fields[j];
+                if (!prior->array_binding || prior->type != field->type || prior->shared) continue;
+                if (skip == UINT32_MAX) skip = label(p);
+                uint32_t next = label(p);
+                VValue args[] = {record_at(p, value, VT_POINTER, field->offset),
+                                 record_at(p, value, VT_POINTER, prior->offset),
+                                 constant(p, VT_USIZE, V_ARRAY_DESCRIPTOR_SIZE)};
+                branch(p, OP_BRNZ, native_call(p, "memcmp", VT_INT, args, 3, 3).wire, next);
+                VValue copy = record_at(p, result, prior->type, prior->offset);
+                store_array_binding(p, record_at(p, result, field->type, field->offset), copy, owner);
+                jump(p, skip);
+                mark(p, next);
+            }
+        }
+        VValue item = copy_array_value(p, source, owner, operation);
         if (field->array_binding) {
             store_array_binding(p, record_at(p, result, field->type, field->offset), item, owner);
         } else {
             store_field(p, result, field, item);
         }
-        if (record->is_sum) mark(p, skip);
+        if (skip != UINT32_MAX) mark(p, skip);
     }
     emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
 }
@@ -11670,11 +11699,12 @@ static void append_map_array(VParser *p, VValue map, int at) {
     update_map_path(p, map, key, rhs, oper, 0);
 }
 
-static void append_optional_array(VParser *p, VValue option, int at) {
+static void append_optional_array(VParser *p, VValue option, int at, bool local) {
     VValue source = checked_option(p, option, at, false, false);
     expect(p, V_SHL, "'<<' after optional array");
     VValue item = array_append_item(p, source.type, at);
-    VValue owner = application_allocations(p, at);
+    VValue owner = local ? p->array_scope : application_allocations(p, at);
+    if (local) p->array_scope_used = true;
     VValue binding = new_array_binding(p, source, owner);
     extend_array_binding(p, binding, item, owner, false, at);
     store_field(p, option, &record_of(option.type)->fields[0], binding);
@@ -11725,7 +11755,7 @@ static void append_array_path(VParser *p, VValue base, int at) {
         if (!take(p, '.')) cf_die(at, "V: cannot append to borrowed array storage");
         VField field = mutable_field(p, &base, expect_member_name(p, "an array field name"), NULL);
         if (option_type(field.type) && take(p, '?')) {
-            append_optional_array(p, load_field(p, base, &field), at);
+            append_optional_array(p, load_field(p, base, &field), at, false);
             return;
         }
         if (take(p, V_SHL)) {
@@ -11756,7 +11786,8 @@ static void append_array_statement(VParser *p) {
     if (local && !map && !local->mutable && !shared_field_path(local->type, p->lex, NULL))
         cf_die(name.line, "V: cannot append to immutable '%.*s'", CF_STR_FMT(name.text));
     if (local && option_type(local->type) && take(p, '?')) {
-        append_optional_array(p, local_value(p, index), name.line);
+        bool scoped = !local->borrowed_record && !local->stable_record && !local->element_ref && !local->shared;
+        append_optional_array(p, local_value(p, index), name.line, scoped);
         return;
     }
     const VGlobal *global = local ? NULL : find_global(current_module(p), name.text);
@@ -12323,7 +12354,7 @@ static void retain_returned_array_reference(VParser *p, const VFunction *functio
 
 static VValue transfer_returned_array(VParser *p, VValue value) {
     if (!borrows_array(value.type)) return value;
-    return copy_array_value(p, value, read_slot(p, VT_POINTER, p->array_owner_slot), V_RECORD_RETURN);
+    return copy_array_value(p, value, read_slot(p, VT_POINTER, p->array_owner_slot), V_RECORD_SHARE);
 }
 
 static VValue result_expression_value(VParser *p, VValue value, int at) {
