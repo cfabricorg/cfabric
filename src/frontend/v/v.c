@@ -16587,8 +16587,12 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
         name = expect_member_name(p, "a static method name");
     }
 
+    int generic = !owner.kind && type_application_followed_by(p->lex, '(')
+        ? specialize_function(p, (uint16_t)module, name, VT_VOID, true) : -1;
     if (kind(p) == '(') {
-        if (module == V_C_NAMESPACE) {
+        if (generic >= 0) {
+            type = functions[generic].result;
+        } else if (module == V_C_NAMESPACE) {
             type = c_alias_type(p, name);
             if (!type) {
                 const VForeign *function = resolve_foreign_call(p, name);
@@ -16633,8 +16637,22 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
         if (!target) cf_die(name.line, "V: unknown constant '%.*s'", CF_STR_FMT(name.text));
         type = infer_constant_type(p, &constants.data[target - constants.data]);
     }
-    while (take(p, '.')) {
+    while (kind(p) == '.' || kind(p) == '(') {
+        if (take(p, '(')) {
+            if (!callback_type(type)) cf_die(name.line, "V: constant call requires a function");
+            type = callback_of(type)->result;
+            skip_constant_args(p);
+            continue;
+        }
+        v_advance(&p->lex);
         VToken member = expect(p, V_NAME, "a constant field name");
+        if (take(p, '(')) {
+            int method = find_method(p, (VValue){.type = type}, member, true);
+            if (method < 0) cf_die(member.line, "V: unknown constant initializer method '%.*s'", CF_STR_FMT(member.text));
+            type = functions[method].result;
+            skip_constant_args(p);
+            continue;
+        }
         if ((array_type(type) || underlying(type) == VT_STRING) && cf_str_eq(member.text, CF_STR_LIT("len"))) {
             type = VT_INT;
             continue;

@@ -78,6 +78,28 @@ const operations = {
 
 fn test_constant_callbacks() {
 	assert steps[1](steps[0](20)) == 42
-	answer := operations['answer'] or { panic('missing callback') }
-	assert answer() == 42
+	callback := operations['answer'] or { panic('missing callback') }
+	assert callback() == 42
+}
+
+fn answer[T]() T {
+	return T(42)
+}
+
+fn make_step() fn (int) int {
+	return fn (x int) int { return x + 1 }
+}
+
+fn (info AppInfo) name() string {
+	return info.version
+}
+
+const answer = answer[int]()
+const next = make_step()(41)
+const name = AppInfo{version: '2'}.name()
+
+fn test_constant_call_chains() {
+	assert answer == 42 && answer[int]() == 42
+	assert next == 42
+	assert name == '2'
 }

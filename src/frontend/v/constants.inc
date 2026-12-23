@@ -1398,10 +1398,12 @@ static void register_constant(VParser *p, bool public, bool markused) {
             v_advance(&p->lex);
             member = expect_member_name(p, "a static method name");
         }
+        bool generic = type_application_followed_by(p->lex, '(');
+        if (generic) v_skip_group(&p->lex, '[');
         if (take(p, '(')) {
-            bool parameterless = kind(p) == ')';
+            bool parameterless = !generic && kind(p) == ')';
             skip_constant_args(p);
-            if (!member.kind && parameterless && !static_infix(kind(p)) && kind(p) != V_OR_BLOCK && kind(p) != '.')
+            if (!member.kind && parameterless && kind(p) != V_OR_BLOCK && ends_expression(kind(p)))
                 entry.initializer = target;
             else
                 entry.expression = expression;
@@ -1418,9 +1420,11 @@ static void register_constant(VParser *p, bool public, bool markused) {
             if (member.kind) entry.qualifier = target.text;
         }
         if (entry.expression.token.kind) {
-            while (take(p, '.')) expect(p, V_NAME, "a field name in the constant initializer");
-            if (kind(p) == '[' && !v_skip_group(&p->lex, '['))
-                cf_die(name.line, "V: unterminated constant subscript");
+            while (kind(p) == '.' || kind(p) == '(' || kind(p) == '[') {
+                if (take(p, '.')) expect(p, V_NAME, "a field name in the constant initializer");
+                else if (!v_skip_group(&p->lex, kind(p)))
+                    cf_die(name.line, "V: unterminated constant call or subscript");
+            }
             if (static_infix(kind(p))) {
                 v_advance(&p->lex);
                 p->scanning_static = true;
