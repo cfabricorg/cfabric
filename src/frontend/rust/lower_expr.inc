@@ -1913,8 +1913,8 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
             (size_t)pd->elem_struct_id < l->mod->slice_count) {
             Type st = type(RS_TY_SLICE, pd->elem_struct_id);
             if (st_out) *st_out = st;
-            if (data) *data = load(scalar(RS_TY_PTR), v.w, 0);
-            if (len) *len = load(scalar(RS_TY_USIZE), v.w, 8);
+            if (data) *data = v.w;
+            if (len) *len = v.hi != WIRE_NONE ? v.hi : num(0);
             if (et_out) *et_out = element(l, st);
             return true;
         }
@@ -7047,8 +7047,9 @@ static bool array_pattern_view(Lower *l, Value subject, Wire *base,
         (size_t)st.id < l->mod->ptr_count) {
         const RsPtrDef *pd = &l->mod->ptrs[st.id];
         if (pd->elem_type == RS_TY_SLICE && pd->elem_struct_id >= 0) {
-            b = load(scalar(RS_TY_PTR), subject.w, 0);
-            n = load(scalar(RS_TY_USIZE), subject.w, 8);
+            /* Fat pointers are decomposed values: data in w, length in hi. */
+            b = subject.w;
+            n = subject.hi != WIRE_NONE ? subject.hi : num(0);
             st.kind = RS_TY_SLICE;
             ssid = pd->elem_struct_id;
         } else if (pd->elem_type == RS_TY_ARRAY) {

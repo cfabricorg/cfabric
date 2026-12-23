@@ -170,6 +170,13 @@ static Value convert(Lower *l, Type t, Value v) {
               num((uint64_t)did + 1));
         return value(t, dest);
     }
+    if (is_fat_ptr(t) && pair(from) && !record(l, from)) {
+        /* Fat pointer from a slice/dyn value: both are (data, metadata)
+         * words, so retag instead of copying to a frame (which would make
+         * the value point at its own temporary). */
+        v.type = t;
+        return v;
+    }
     if (t.kind == RS_TY_PTR && t.id >= 0 &&
         (size_t)t.id < l->mod->ptr_count) {
         const RsPtrDef *pd = &l->mod->ptrs[t.id];

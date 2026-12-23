@@ -163,7 +163,21 @@ static Type element(Lower *l, Type t) {
 static Value value(Type t, Wire w) { return (Value){t, w, WIRE_NONE}; }
 static Value unit(void) { return value(scalar(RS_TY_VOID), WIRE_NONE); }
 static bool wide(Type t) { return t.kind == RS_TY_I128 || t.kind == RS_TY_U128; }
-static bool pair(Type t) { return wide(t) || t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN; }
+/* Fat pointers (raw pointers to slices, str, or dyn) carry two words just
+ * like slices themselves. The module is needed to see what a pointer points
+ * at; it is set for the duration of rs_lower_module(). */
+static const RsModule *s_pair_mod;
+static bool is_fat_ptr(Type t) {
+    if (t.kind != RS_TY_PTR || !s_pair_mod || t.id < 0 ||
+        (size_t)t.id >= s_pair_mod->ptr_count)
+        return false;
+    RsTypeKind et = s_pair_mod->ptrs[t.id].elem_type;
+    return et == RS_TY_SLICE || et == RS_TY_DYN;
+}
+static bool pair(Type t) {
+    return wide(t) || t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN ||
+           is_fat_ptr(t);
+}
 static bool fp(Type t) { return t.kind == RS_TY_F32 || t.kind == RS_TY_F64; }
 static bool uns(Type t) {
     return (t.kind >= RS_TY_U8 && t.kind <= RS_TY_USIZE) || t.kind == RS_TY_U128 ||
@@ -203,7 +217,8 @@ static unsigned width_impl(const char *file, int line, Type t) {
 #define width(t) width_impl(__FILE__, __LINE__, (t))
 static Type part(Type t, int i) {
     if (wide(t)) return scalar(RS_TY_U64);
-    if (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) return scalar(i ? RS_TY_USIZE : RS_TY_PTR);
+    if (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN || is_fat_ptr(t))
+        return scalar(i ? RS_TY_USIZE : RS_TY_PTR);
     return t;
 }
 
@@ -2422,6 +2437,7 @@ static bool skip_closure_template(const RsModule *mod, size_t i) {
 }
 
 void rs_lower_module(RsModule *mod, const char *path) {
+    s_pair_mod = mod;
     size_t lowered_count = 0;
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
