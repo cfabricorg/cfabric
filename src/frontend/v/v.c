@@ -1571,6 +1571,12 @@ static VValue record_at(VParser *p, VValue base, VType type, uint32_t offset) {
     return (VValue){.type = type, .wire = wire};
 }
 
+/* builtin.string contains a byte pointer, an int length and an int
+ * literal marker. Scalar string expressions still travel as pointers. */
+static uint32_t string_descriptor_size(void) {
+    return cf_target_dos32() ? 12 : 24;
+}
+
 static uint32_t element_stride(VType element);
 static void init_array(VParser *p, VValue array, uint16_t data, VValue length);
 static VValue snapshot_array(VParser *p, VValue array);
@@ -1628,7 +1634,7 @@ static VValue load_field(VParser *p, VValue base, const VField *field) {
     if (underlying(field->type) == VT_STRING)
         value.string_address = record_at(p, base, VT_POINTER, field->offset).wire + 1;
     if (field->sized_string) {
-        VField size = {.type = VT_INT, .packed_int = true, .offset = field->offset + 8};
+        VField size = {.type = VT_INT, .offset = field->offset + cf_type_size(abi_type(VT_POINTER))};
         value.string_size = load_field(p, base, &size).wire + 1;
     }
     return value;
@@ -1667,10 +1673,12 @@ static void store_field(VParser *p, VValue base, const VField *field, VValue val
     emit(p, OP_MEM_ST, flags(field->type), field->packed_int ? MEM_I32 : field_memory(field->type), base.wire,
          WIRE_NONE, value.wire, (int32_t)field->offset);
     if (field->sized_string) {
-        VField size = {.type = VT_INT, .packed_int = true, .offset = field->offset + 8};
+        VField size = {.type = VT_INT, .offset = field->offset + cf_type_size(abi_type(VT_POINTER))};
         VValue length = value.string_size ? (VValue){.type = VT_INT, .wire = value.string_size - 1}
                                           : constant(p, VT_INT, -1);
         store_field(p, base, &size, length);
+        VField literal = {.type = VT_INT, .offset = size.offset + cf_type_size(abi_type(VT_INT))};
+        store_field(p, base, &literal, constant(p, VT_INT, g_cf.nodes[value.wire].op == OP_STR_ADDR));
     }
 }
 
@@ -3753,6 +3761,7 @@ static VValue global_value(VParser *p, const VGlobal *global) {
 }
 
 static uint32_t element_stride(VType element) {
+    if (underlying(element) == VT_STRING) return string_descriptor_size();
     return record_type(element) ? record_of(element)->size : cf_type_size(abi_type(element));
 }
 
@@ -5029,7 +5038,7 @@ static VValue default_value(VParser *p, VType type) {
 
 static uint32_t literal_field_size(const VField *field) {
     if (field->shared) return 8;
-    if (field->sized_string) return 16;
+    if (field->sized_string) return string_descriptor_size();
     if (record_type(field->type)) return record_of(field->type)->size;
     if (field->array_binding) return V_ARRAY_HEADER;
     if (field->inline_array) {
@@ -8449,7 +8458,7 @@ static VValue field_address(VParser *p, bool indexed_fields, int at) {
     if (!p->unsafe && path.storage_error) cf_die(at, "V: %s", path.storage_error);
     if (field.sized_string && (path.base.writable || p->unsafe)) {
         /* A write through &string can replace the pointer independently. */
-        VField size = {.type = VT_INT, .packed_int = true, .offset = field.offset + 8};
+        VField size = {.type = VT_INT, .offset = field.offset + cf_type_size(abi_type(VT_POINTER))};
         store_field(p, path.base, &size, constant(p, VT_INT, -1));
     }
     VValue value = array_type(field.type) && !field.array_binding
@@ -15054,6 +15063,7 @@ static void skip_alias_target(VParser *p) {
 
 static uint32_t v_type_size(VParser *p, VType type, int at) {
     VType base = underlying(type);
+    if (base == VT_STRING) return string_descriptor_size();
     if (base == VT_ARRAY_VIEW || (array_type(base) && !array_of(base).length))
         return V_ARRAY_DESCRIPTOR_SIZE;
     if (record_type(base)) {
@@ -15069,7 +15079,7 @@ static uint32_t v_type_size(VParser *p, VType type, int at) {
         if (size > UINT32_MAX) cf_die(at, "V: sizeof exceeds u32");
         return (uint32_t)size;
     }
-    if (base != VT_VOID && (base == VT_STRING || callback_type(base) || channel_type(base) || c_abi_scalar(base) || c_pointer(base)))
+    if (base != VT_VOID && (callback_type(base) || channel_type(base) || c_abi_scalar(base) || c_pointer(base)))
         return cf_type_size(abi_type(base));
     cf_die(at, "V: sizeof is unsupported for '%s'", type_name(type));
 }
@@ -15581,7 +15591,8 @@ static void layout_interface(VParser *p, VRecord *record) {
             VType type = parse_type(p);
             VArrayType array = array_type(type) ? array_of(type) : (VArrayType){0};
             add_interface_member(record, (VField){.name = name.text, .type = type, .public = true,
-                .interface_field = true, .mutable = mutable, .array_binding = array_type(type) && !array.length,
+                .interface_field = true, .mutable = mutable, .sized_string = underlying(type) == VT_STRING,
+                .array_binding = array_type(type) && !array.length,
                 .inline_array = array.length && !array_type(array.element)}, name.line);
         } else {
             if (unsafe_call) cf_die(name.line, "V: unsafe attribute requires an interface method");
@@ -15689,12 +15700,11 @@ static void layout_struct_field(VParser *p, VRecord *record, VToken field, VFiel
     bool array_binding = member.mutable && array_type(type) && !array.length && !record->pack &&
                          !record->is_union && record->module != V_C_NAMESPACE;
     if (array_binding) size = V_ARRAY_HEADER;
-    /* Preserve byte counts on immutable V strings. Repeated indexing of a
+    /* Preserve byte counts on V string fields. Repeated indexing of a
      * field must not scan the entire input for every bounds check. */
-    if (underlying(type) == VT_STRING && !member.mutable && !record->pack &&
-        !record->is_union && record->module != V_C_NAMESPACE) {
+    if (underlying(type) == VT_STRING && !record->is_union && record->module != V_C_NAMESPACE) {
         member.sized_string = true;
-        size = 16;
+        size = string_descriptor_size();
     }
     if (record->pack && array.length && !inline_array)
         cf_die(field.line, "V: nested fixed array fields in packed structs are unsupported");
@@ -16922,6 +16932,29 @@ static void lower_library(VParser *p) {
     p->core->is_defined = true;
 }
 
+/* The host passes char **. V arrays instead advance by a whole string
+ * descriptor, including the length and the literal marker. */
+static void initialize_program_arguments(VParser *p, VValue argc, VValue argv) {
+    VValue args = program_arguments(p);
+    VValue bytes = {.type = VT_USIZE, .wire = op(p, OP_MUL, argc.wire, word_constant(p, element_stride(VT_STRING)))};
+    VValue data = allocate_application(p, bytes, 8, "program arguments", 0);
+    init_array(p, args, data.wire, argc);
+    uint16_t index = typed_slot(p, VT_INT);
+    write_slot(p, index, constant(p, VT_INT, 0));
+    uint32_t loop = label(p), done = label(p);
+    mark(p, loop);
+    VValue i = read_slot(p, VT_INT, index);
+    branch(p, OP_BRNZ, compare(p, CC_GE, i, argc).wire, done);
+    VValue source = {.type = VT_POINTER, .wire = offset_elements(p, argv.wire, i, VT_POINTER)};
+    VValue text = load_field(p, source, &(VField){.type = VT_STRING});
+    VValue target = element_address(p, args, i);
+    text.string_size = collection_length(p, text, 0).wire + 1;
+    store_field(p, target, &(VField){.type = VT_STRING, .sized_string = true}, text);
+    write_slot(p, index, int_op(p, OP_ADD, i, constant(p, VT_INT, 1)));
+    jump(p, loop);
+    mark(p, done);
+}
+
 static void wrap_entry(VParser *p) {
     bool arguments = p->arguments_offset != UINT32_MAX;
     bool allocations = p->allocations_offset != UINT32_MAX;
@@ -16948,7 +16981,8 @@ static void wrap_entry(VParser *p) {
         typed_slot(p, VT_POINTER);
         VValue argc = normalize_register(p, read_slot(p, VT_INT, 0));
         VValue argv = read_slot(p, VT_POINTER, 1);
-        init_array(p, program_arguments(p), argv.wire, argc);
+        initialize_program_arguments(p, argc, argv);
+        allocations = true;
     }
     VValue result = call(p, OP_CORE_CALL, user_main, VT_INT, NULL, 0, 0);
     run_exit_callbacks(p);

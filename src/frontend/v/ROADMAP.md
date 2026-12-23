@@ -734,7 +734,8 @@ and right shifts.
 They can refer to other compile-time constants, including forward references
 and constants imported from another module.
 `sizeof(T)` returns a `u32` byte count for native scalars, pointers, and
-fixed arrays of those types. V `int` is 64 bits on hosted targets and
+fixed arrays of those types. Hosted V strings have a 24-byte descriptor
+for `sizeof`, struct field layout and array stride. V `int` is 64 bits on hosted targets and
 32 bits on i386 DOS. Explicit `i32` and C `int` remain 32 bits.
 Explicit numeric casts convert `true` to 1 and `false` to 0.
 Explicit floating-point to integer casts truncate toward zero. At compile

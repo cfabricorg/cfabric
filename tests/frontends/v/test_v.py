@@ -2461,6 +2461,35 @@ fn main() {
         assert failed.returncode and f"integer literal does not fit {kind}" in failed.stderr, failed
 
 
+def test_string_layout():
+    run(CFABRIC, "--lang=v", "-e", """
+interface Named {
+mut:
+    name string
+}
+struct Person {
+    title string
+mut:
+    name string
+    age int
+}
+fn rename(mut person Named) { person.name = 'Anna' }
+fn main() {
+    assert sizeof(string) == 24 && sizeof('text') == 24
+    assert sizeof([3]string) == 72 && sizeof(c'hello') == 6
+    assert __offsetof(Person, name) == 24 && __offsetof(Person, age) == 48
+    mut p := Person{title: 'Dr', name: 'Alexander', age: 20}
+    rename(mut p)
+    assert p.name == 'Anna' && p.name.len == 4 && p.age == 20
+    mut names := [p.title, p.name]
+    names << 'Chris'
+    assert names.element_size == 24 && names[2] == 'Chris'
+    names.drop(1)
+    assert names.offset == 24 && names[0] == 'Anna'
+}
+""")
+
+
 def test_explicit_layout():
     source = """
 @[aligned: 16; size: 32]
@@ -7072,6 +7101,7 @@ def main():
     test_floats()
     test_records()
     test_wide_integer_fields()
+    test_string_layout()
     test_explicit_layout()
     test_aligned_records()
     test_mutable_slice_iteration()
