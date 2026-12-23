@@ -3986,6 +3986,46 @@ fn main() {
 """)
 
 
+def test_mutable_parameter_captures():
+    source = """
+fn appender(mut values []int) fn (int) int {
+    return fn [mut values] (n int) int {
+        values << n
+        return values.len
+    }
+}
+fn forward(mut values []int) fn (int) int { return appender(mut values) }
+fn make_appender() fn (int) int {
+    mut values := [0]
+    return forward(mut values)
+}
+@[heap]
+struct Box {
+    n int
+}
+fn switcher(mut current &Box) fn (&Box) {
+    return fn [mut current] (next &Box) { current = next }
+}
+fn main() {
+    mut values := []int{}
+    a := appender(mut values)
+    b := appender(mut values)
+    assert a(2) == 1 && b(3) == 2 && values == [2, 3]
+    local := fn [mut values] () { values << 4 }
+    local()
+    assert values.len == 2
+    escaped := make_appender()
+    for i in 0 .. 10 { assert escaped(i) == i + 2 }
+    mut current := &Box{n: 1}
+    change := switcher(mut current)
+    change(&Box{n: 7})
+    assert current.n == 7
+}
+"""
+    for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+        run(CFABRIC, "--lang=v", "-e", source, env=env)
+
+
 def test_callback_parameter_compatibility():
     run(CFABRIC, "--lang=v", "-e", """
 type Transform = fn (string) string
@@ -7176,6 +7216,7 @@ def main():
     test_unbuffered_select()
     test_index_operators()
     test_unsafe_field_defaults()
+    test_mutable_parameter_captures()
     test_callback_parameter_compatibility()
     test_optional_interface_method()
     test_generic_struct_literals()
