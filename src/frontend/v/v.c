@@ -13292,7 +13292,12 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
                  * integer. Keep the usual range checks for that type. */
                 value = coerce(p, underlying(target), value, oper.line, false);
                 value.type = target;
-            } else value = coerce(p, target, value, oper.line, false);
+            } else {
+                /* Assignment truncates wide integers to u32. Calls still
+                 * require an explicit conversion for the same operands. */
+                bool truncate = target == VT_U32 && (value.type == VT_I64 || value.type == VT_USIZE);
+                value = coerce(p, target, value, oper.line, truncate);
+            }
             if (map) {
                 VValue current = field ? load_field(p, base, field) : local_value(p, index);
                 value = transfer_array_value(p, value, map_allocation_owner(p, current));

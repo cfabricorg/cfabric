@@ -214,6 +214,7 @@ UPSTREAM = {
     "pointers/isreftype_test.v": "",
     "pointers/null_constant_reference_in_c_file_test.c.v": "",
     "pointers/struct_update_reference_arg_test.v": "",
+    "pointers/unsigned_offset_subtraction_test.v": "",
     "printing/dump_fns_test.v": "",
     "printing/print_anon_fn_test.v": "Option(none)\nOption(none)\n",
     "printing/print_smartcast_interface_variable_test.v": "> integer answer: 246\n> string answer: abc, len: 3\n",
@@ -1823,6 +1824,12 @@ fn wrap_add(left u64, right u64) u64 {
 fn main() {
     assert i8(-2) < u16(1)
     assert accept_word(72 + 80 * 2) == 232
+    wide := i64(0x100000004)
+    mut word := u32(0)
+    word = -wide
+    assert word == u32(0xfffffffc)
+    word = u64(0x100000006)
+    assert word == 6
     assert int(-1) != u32(0xffffffff)
     assert i64(-2) < u64(0xfffffffffffffffe)
     assert duration_parse_limit > u64(9_223_372_036_854_775_807)
