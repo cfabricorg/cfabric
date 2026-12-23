@@ -177,6 +177,7 @@ UPSTREAM = {
     "infix_auto_deref_both_operands_test.v": "",
     "interfaces/interface_is_as_other_interface_test.v": "",
     "interfaces/interface_match_string_slice_regression_test.v": "",
+    "interfaces/interface_smartcast_field_access_test.v": "",
     "interfaces/interface_smartcast_match_retest_test.v": "",
     "interfaces/interface_smartcast_struct_reference_test.v": "",
     "interfaces/interface_var_test.v": "false\nfalse\ntrue\n",

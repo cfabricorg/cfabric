@@ -3483,7 +3483,7 @@ static bool if_control(VParser *p, VJoin *join);
 static bool match_control(VParser *p, VJoin *join);
 static bool comptime_control(VParser *p, VJoin *join, bool file_scope);
 static bool comptime_match(VParser *p, VJoin *join, bool file_scope);
-static bool assignment_start(const VParser *p);
+static bool assignment_start(VParser *p);
 static bool statement(VParser *p);
 static void register_declarations(VParser *p, bool allow_script);
 static VType builtin_type(VToken name);
@@ -11570,7 +11570,7 @@ static bool slice_path(VLexer path) {
     return false;
 }
 
-static VType path_value_type(const VParser *p, VType type, VLexer *path, bool read) {
+static VType path_value_type(VParser *p, VType type, VLexer *path, bool read) {
     /* Resolve the type without evaluating any index expressions. */
     bool indexed = false;
     while (path->token.kind == '.' || path->token.kind == '[' || (!read && (path->token.kind == '?' || path->token.kind == '#'))) {
@@ -11610,6 +11610,8 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
             VField field;
             if (option_type(type)) type = record_of(type)->fields[0].type;
             type = method_receiver_type(type);
+            if (record_type(type) && record_of(type)->generic && !record_of(type)->laying_out)
+                layout_record(p, record_of(type));
             VType target = single_pointer_target(type);
             if (read && cf_str_eq(member.text, CF_STR_LIT("len")) &&
                 (array_type(type) || array_type(target) || map_type(type) ||
@@ -11651,11 +11653,11 @@ static VType path_root_type(const VParser *p, VToken name, const VLexer *path) {
     return type;
 }
 
-static VType assignment_target_type(const VParser *p, VToken name, VLexer *path) {
+static VType assignment_target_type(VParser *p, VToken name, VLexer *path) {
     return path_value_type(p, path_root_type(p, name, path), path, false);
 }
 
-static bool array_append_start(const VParser *p) {
+static bool array_append_start(VParser *p) {
     if (kind(p) != V_NAME) return false;
     VLexer after = p->lex;
     v_advance(&after);
@@ -11691,7 +11693,7 @@ static bool dereferenced_field_root(VLexer *lex, VToken *name) {
     return true;
 }
 
-static bool assignment_start(const VParser *p) {
+static bool assignment_start(VParser *p) {
     if (kind(p) == V_MUT || shared_modifier(p) || array_append_start(p)) return true;
     VLexer after = p->lex;
     if (kind(p) == '*') {
