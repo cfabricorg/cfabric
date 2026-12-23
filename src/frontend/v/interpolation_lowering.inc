@@ -1233,11 +1233,27 @@ static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, in
             branch(p, OP_BRZ, value.wire, done);
             value.type = target;
         }
-        write_slot(p, result, string_constant(p, reference ? "&Option(&nil)" : "Option(none)"));
+        VType inner = record_of(target)->fields[0].type;
+        VType pointee = single_pointer_target(inner);
+        bool indirect = record_type(pointee) || string_reference(inner) ||
+                        (pointee && scalar_pointer_target(inner) && !c_pointer(pointee));
+        bool field = style.indent.type && !style.bare_nil;
+        const char *empty = reference || (indirect && !field) ? "&Option(&nil)" :
+                            indirect ? "&Option(none)" : "Option(none)";
+        write_slot(p, result, string_constant(p, empty));
         branch(p, OP_BRZ, load_field(p, value, &sum_tag_field).wire, done);
         VValue payload = void_option(value.type) ? constant(p, VT_INT, 0) : load_option_payload(p, value);
+        if (indirect) {
+            /* A present nil reference differs from an absent option. */
+            write_slot(p, result, string_constant(p, field ? "&Option(&nil)" : "&nil"));
+            branch(p, OP_BRZ, payload.wire, done);
+            if (record_type(pointee)) payload.type = pointee;
+            else if (string_reference(inner)) payload = read_string_reference(p, payload, pointee);
+            else payload = load_field(p, payload, &(VField){.type = scalar_pointer_target(inner)});
+        }
+        if (style.bare_nil) style.indent = (VValue){0};
         VValue args[4] = {[3] = named_element_string(p, payload, style, at)};
-        write_slot(p, result, format_string(p, reference ? "&Option(%s)" : "Option(%s)", args, 4, at));
+        write_slot(p, result, format_string(p, reference || indirect ? "&Option(%s)" : "Option(%s)", args, 4, at));
         mark(p, done);
         return read_slot(p, VT_STRING, result);
     }

@@ -2990,6 +2990,10 @@ struct CText {
     second charptr
 }
 struct Leaf { n int }
+struct Branch {
+    leaf ?&Leaf
+    rows [1]?Leaf
+}
 struct Pair {
     left &Leaf = unsafe { nil }
     right &Leaf = unsafe { nil }
@@ -3032,6 +3036,9 @@ fn main() {
     optional := ?&Leaf(ptr)
     assert optional != none
     println(optional)
+    println(?&Leaf(none))
+    println(?&Leaf(&leaf))
+    println(Branch{rows: [?Leaf(leaf)]!})
 }
 """
     expected = """Node{
@@ -3056,7 +3063,17 @@ WithAlias{
 })
 }
 PairAlias((7, 'text'))
-Option(&nil)
+&nil
+&Option(&nil)
+&Option(Leaf{
+    n: 2
+})
+Branch{
+    leaf: &Option(none)
+    rows: [Option(Leaf{
+    n: 2
+})]
+}
 """
     for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
         assert run(CFABRIC, "--lang=v", "-e", source, env=env).stdout == expected
