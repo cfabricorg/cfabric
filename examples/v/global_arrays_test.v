@@ -172,8 +172,11 @@ fn test_global_callback() {
 	assert f(8) == 9
 	assert adjust(8) == 7
 	mut local := Adjust(increase)
+	address := voidptr(&local)
 	link := &local
 	local = decrease
+	assert address == &local
+	assert &local == address
 	copied := unsafe { *link }
 	assert copied(8) == 9
 }

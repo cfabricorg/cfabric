@@ -8764,8 +8764,8 @@ static VValue constant_array_address(VParser *p, const VConstant *value, int at)
     return header;
 }
 
-/* V callback references retain the current function value. Translated
- * code uses the address of the variable itself, as in C. */
+/* Typed callback references retain the current function value. Keep the
+ * variable address itself for voidptr comparisons and translated code. */
 static VValue callback_reference(VParser *p, VValue fn, int at) {
     VValue size = constant(p, VT_USIZE, cf_type_size(abi_type(fn.type)));
     VValue slot = allocate_application(p, size, storage_alignment(fn.type), "callback references", at);
@@ -8825,8 +8825,6 @@ static VValue variable_address(VParser *p, int at) {
     VToken name = expect(p, V_NAME, "a variable name");
     int local = find_local(p, name.text);
     if (local >= 0) {
-        if (callback_type(p->locals[local].type) && !translated_file(p))
-            return callback_reference(p, local_value(p, local), at);
         if (p->locals[local].element_borrow)
             cf_die(at, "V: a local array element reference can only be dereferenced");
         if (p->locals[local].element_ref && uses_mutable_cell(p->locals[local].type) &&
@@ -8907,8 +8905,6 @@ static VValue variable_address(VParser *p, int at) {
         p->lex = begin;
         return field_address(p, false, at);
     }
-    if (global && callback_type(global->type) && !translated_file(p))
-        return callback_reference(p, global_value(p, global), at);
     if (global && (record_type(global->type) || callback_type(global->type) ||
                    underlying(global->type) == VT_STRING || c_abi_scalar(underlying(global->type)))) {
         VValue address = global_address(p, global);
@@ -12687,6 +12683,9 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
         bool has_path = paths[i].token.kind == '#' || paths[i].token.kind == '.' || paths[i].token.kind == '[' || paths[i].token.kind == '?';
         if (oper.kind == V_DECLARE) {
             if (has_path) cf_die(name.line, "V: a declaration cannot target a field or array element");
+            VType callback = single_pointer_target(value.type);
+            if (value.pointer_identity && callback_type(callback) && !translated_file(p))
+                value = callback_reference(p, load_field(p, value, &(VField){.type = callback}), name.line);
             if (shared[i]) store_shared(p, name, value);
             else store_local(p, name, mutable[i] || context == V_FOR_INIT, value);
             if (element_borrow && !cf_str_eq(name.text, CF_STR_LIT("_")))
