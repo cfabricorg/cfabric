@@ -1810,7 +1810,7 @@ static VValue interface_receiver(VParser *p, VValue value, const VField *method)
     VValue data = load_field(p, value, &interface_data_field);
     VValue displacement = load_field(p, value, &offset);
     data.wire = op(p, OP_ADD, data.wire, displacement.wire);
-    /* A reference method on a boxed enum needs the address of the
+    /* Scalar adapters and enum reference methods need the address of the
      * inline value. No embedded field can have this displacement. */
     VValue inline_value = compare(p, CC_EQ, displacement, constant(p, VT_U32, UINT32_MAX));
     VValue address = record_at(p, value, VT_POINTER, interface_data_field.offset);
@@ -1822,14 +1822,17 @@ static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, 
 
 typedef enum {
     V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_SHARE, V_RECORD_EQUAL,
-    V_RECORD_DISPLAY, V_RECORD_STR, V_RECORD_TYPE_NAME, V_MAP_SET, V_MAP_INDEX,
+    V_RECORD_DISPLAY, V_RECORD_STR, V_SCALAR_STR, V_RECORD_TYPE_NAME, V_MAP_SET, V_MAP_INDEX,
 } VRecordOperation;
 
 static uint16_t record_helper(VType type, VRecordOperation operation, int at);
 
 static int implementation_method(VParser *p, VType receiver, uint16_t module, const VField *method,
                                  uint32_t *offset, bool mutable_borrow) {
-    int id = find_function(p, module, method->name, receiver);
+    /* Builtin scalar methods can have extra native arguments. Use the
+     * interface adapter even when a direct call registered one earlier. */
+    bool scalar = !enum_type(receiver) && vlib_scalar_receiver(underlying(receiver));
+    int id = scalar ? -1 : find_function(p, module, method->name, receiver);
     if (id < 0 && alias_type(receiver) && record_type(receiver)) {
         receiver = underlying(receiver);
         module = record_of(receiver)->module;
@@ -1846,9 +1849,13 @@ static int implementation_method(VParser *p, VType receiver, uint16_t module, co
     }
     const VCallback *signature = callback_of(method->type);
     if (id < 0) {
-        if (record_type(receiver) && !method->mutable && cf_str_eq(method->name, CF_STR_LIT("str")) &&
-            signature->count == 1 && signature->result == VT_STRING && !signature->variadic)
-            return record_helper(receiver, V_RECORD_STR, line(p));
+        if (method->mutable || !cf_str_eq(method->name, CF_STR_LIT("str")) ||
+            signature->count != 1 || signature->result != VT_STRING || signature->variadic) return -1;
+        if (record_type(receiver)) return record_helper(receiver, V_RECORD_STR, line(p));
+        if (scalar || enum_type(receiver)) {
+            if (offset) *offset = UINT32_MAX;
+            return record_helper(receiver, V_SCALAR_STR, line(p));
+        }
         return -1;
     }
     const VFunction *function = &functions[id];
@@ -1931,7 +1938,8 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
     for (uint32_t i = 0; i < interface->field_count; i++) {
         const VField *method = &interface->fields[i];
         bool array = array_type(tag);
-        if (!array && !enum_type(tag) && (!record_type(tag) || tag == payload.type))
+        bool scalar = vlib_scalar_receiver(underlying(tag));
+        if (!scalar && !array && (!record_type(tag) || tag == payload.type))
             cf_die(at, "V: interface '%s' requires a pointer to a struct with methods", interface->name);
         if (method->interface_field) {
             VField actual;
@@ -1952,7 +1960,7 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
             continue;
         }
         uint16_t module = alias_type(tag) ? alias_of(tag)->module :
-                          array ? V_BUILTIN_NAMESPACE : record_of(tag)->module;
+                          array || scalar ? V_BUILTIN_NAMESPACE : record_of(tag)->module;
         uint32_t displacement = 0;
         int id = -1;
         if (alias_type(payload.type) && pointer_type(payload.type))
@@ -4085,7 +4093,7 @@ static CF_VEC(VRecordHelper) record_helpers;
  * another record. Emit a call at that boundary so recursion follows the
  * live elements at run time, instead of expanding the type indefinitely. */
 static uint16_t record_helper(VType type, VRecordOperation operation, int at) {
-    type = underlying(type);
+    if (operation != V_SCALAR_STR) type = underlying(type);
     for (size_t i = 0; i < record_helpers.count; i++) {
         VRecordHelper helper = record_helpers.data[i];
         if (helper.type == type && helper.operation == operation) return helper.id;
@@ -4102,7 +4110,7 @@ static uint16_t record_helper(VType type, VRecordOperation operation, int at) {
     core->no_inline = true;
     core->ret_type = abi_type(operation == V_RECORD_EQUAL ? VT_BOOL : operation == V_MAP_INDEX ? VT_INT : VT_VOID);
     core->num_params = operation == V_RECORD_EQUAL || operation == V_MAP_INDEX ? 2 : 3;
-    if (operation == V_RECORD_TYPE_NAME || operation == V_RECORD_STR) {
+    if (operation == V_RECORD_TYPE_NAME || operation == V_RECORD_STR || operation == V_SCALAR_STR) {
         core->ret_type = abi_type(VT_STRING);
         core->num_params = 1;
     }
@@ -10345,9 +10353,14 @@ static void lower_record_helper(VParser *p, VRecordHelper helper) {
     p->core->start_node = g_cf.node_count;
     p->local = -1;
     p->bindings = 0;
-    p->file = record_of(helper.type)->file;
+    p->file = record_type(helper.type) ? record_of(helper.type)->file : 0;
     VValue a = read_slot(p, helper.type, typed_slot(p, VT_POINTER));
-    if (helper.operation == V_RECORD_TYPE_NAME) {
+    if (helper.operation == V_SCALAR_STR) {
+        a.type = VT_POINTER;
+        VValue item = load_field(p, a, &(VField){.type = helper.type});
+        VValue text = interpolated_value(p, item, line(p));
+        emit(p, OP_RET, 0, 0, text.wire, WIRE_NONE, WIRE_NONE, 0);
+    } else if (helper.operation == V_RECORD_TYPE_NAME) {
         const VRecord *record = record_of(helper.type);
         VValue tag = load_field(p, a, &sum_tag_field);
         size_t count = record->is_interface ? interface_tags.count : record->field_count;

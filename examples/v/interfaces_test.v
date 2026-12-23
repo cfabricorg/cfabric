@@ -530,3 +530,15 @@ fn test_boxed_array_alias_display() {
     rounds: [[2, 4]]
 }'
 }
+
+fn print_value(value Printable) string {
+	return value.str()
+}
+
+fn test_generated_scalar_str() {
+	assert print_value('value') == 'value'
+	assert print_value(123) == '123'
+	assert print_value(false) == 'false'
+	assert print_value(f64(1.25)) == '1.25'
+	assert print_value(Priority.high) == 'priority 1'
+}
