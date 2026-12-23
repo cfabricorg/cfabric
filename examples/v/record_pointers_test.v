@@ -392,3 +392,23 @@ fn test_fixed_array_cast_to_pointer_table() {
 	table := unsafe { &&char([c'first', c'second', nil]!) }
 	assert unsafe { cstring_to_vstring(*table) } == 'first'
 }
+
+struct ClickCount {
+mut:
+	hits int
+}
+
+fn register_click[T](_ T, receiver voidptr) {
+	mut current := unsafe { &ClickCount(receiver) }
+	current.hits++
+}
+
+fn (mut c ClickCount) click() {
+	register_click('clicked', c)
+}
+
+fn test_mutable_receiver_as_voidptr() {
+	mut count := &ClickCount{}
+	count.click()
+	assert count.hits == 1
+}

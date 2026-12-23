@@ -1356,7 +1356,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         value.type = type;
         return value;
     }
-    if (type == VT_POINTER && explicit && record_type(value.type) && value.addressable_record)
+    if (type == VT_POINTER && (explicit || value.mutable_reference) && record_type(value.type) && value.addressable_record)
         return (VValue){.type = VT_POINTER, .wire = value.wire};
     if (explicit && enum_type(type) && !p->unsafe)
         cf_die(at, "V: conversions to enum types require unsafe");
@@ -2395,7 +2395,7 @@ static VValue local_value(VParser *p, int index) {
     value.stable_record = local->stable_record;
     value.sort_reference = local->sort_reference;
     value.pointer_identity = local->reference_parameter;
-    value.mutable_reference = local->mutable_parameter && local->reference_parameter;
+    value.mutable_reference = local->mutable_parameter && (local->reference_parameter || local->borrowed_record);
     if (underlying(local->type) == VT_STRING) {
         value.string_binding = (uint16_t)index + 1;
     }
