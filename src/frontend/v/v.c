@@ -205,7 +205,7 @@ typedef struct {
     uint16_t slot, buffer_slot, string_size_slot;
     VType type, expected, fallback_payload;
     uint32_t offset, pending_enum, none_label;
-    bool has_string_size, discard, returns_result;
+    bool has_string_size, discard, returns_result, infer_match_integer;
 } VJoin;
 
 typedef struct {
@@ -4582,12 +4582,19 @@ static VValue join_value(VParser *p, VJoin join) {
     }
     if (record_type(join.type)) return stack_record(p, join.type, join.offset);
     VValue value = read_slot(p, join.type, join.slot);
+    if (join.type == VT_I32) value = normalize_register(p, value);
     if (join.buffer_slot) value.buffer_storage = read_slot(p, VT_POINTER, join.buffer_slot - 1).wire + 1;
     if (join.has_string_size) value.string_size = read_slot(p, VT_INT, join.string_size_slot - 1).wire + 1;
     return value;
 }
 
 static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
+    /* Leading integer literals in a match default to int unless a later
+     * arm supplies i32. Both use an integer slot, narrowed at the join. */
+    if (join->infer_match_integer && !value.untyped_integer) {
+        if (join->type == VT_INT && value.type == VT_I32) join->type = VT_I32;
+        join->infer_match_integer = false;
+    }
     /* A leading unsafe { nil } reserves a pointer-sized slot. A later
      * branch supplies the concrete pointer or function type. */
     if (join->type == VT_NIL && (callback_type(value.type) || c_pointer(value.type)))
@@ -13706,6 +13713,7 @@ static bool match_starts_with_type(const VParser *p) {
 }
 
 static bool match_control(VParser *p, VJoin *join) {
+    if (join) join->infer_match_integer = true;
     int at = line(p);
     VToken local = {0};
     bool mutable = take(p, V_MUT);

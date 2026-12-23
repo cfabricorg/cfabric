@@ -329,3 +329,19 @@ fn returned_before_cleanup() int {
 		return value
 	}
 }
+
+fn test_match_integer_literal_type() {
+	for flag in [true, false] {
+		narrow := match flag {
+			true { 2147483648 }
+			false { i32(5) }
+		}
+		assert typeof(narrow).name == 'i32'
+		assert narrow == if flag { i32(-2147483648) } else { i32(5) }
+		wide := match flag {
+			true { 1 }
+			false { int(5) }
+		}
+		assert typeof(wide).name == 'int'
+	}
+}
