@@ -218,3 +218,22 @@ fn test_method_type_does_not_include_receiver() {
 	}
 	assert check.count() == 1
 }
+
+type ReferenceNames = [2]string
+
+struct ReferenceFields {
+	names ReferenceNames
+}
+
+type ReferenceChoice = ReferenceFields | int
+
+fn test_reference_content() {
+	assert isreftype(ReferenceChoice)
+	assert isreftype[?ReferenceNames]()
+	assert !isreftype[?int]()
+	fields := ReferenceFields{}
+	assert isreftype(fields)
+	assert isreftype[map[string]int]()
+	assert isreftype[[]int]()
+	assert !isreftype[[2]int]()
+}

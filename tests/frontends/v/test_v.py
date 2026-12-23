@@ -211,6 +211,7 @@ UPSTREAM = {
     "pointers/address_of_collection_named_receiver_test.v": "",
     "pointers/double_ref_deref_test.v": "",
     "pointers/heap_struct_test.v": "",
+    "pointers/isreftype_test.v": "",
     "printing/dump_fns_test.v": "",
     "printing/print_anon_fn_test.v": "Option(none)\nOption(none)\n",
     "printing/print_smartcast_interface_variable_test.v": "> integer answer: 246\n> string answer: abc, len: 3\n",

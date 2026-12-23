@@ -7348,6 +7348,39 @@ static uint32_t v_type_size(VParser *p, VType type, int at);
 
 static unsigned pointer_depth(VType type);
 
+static VType type_or_expression(VParser *p) {
+    VLexer after = p->lex;
+    VType type = inference_expression(p, &after, 1, 0).type;
+    if (!type || after.token.kind != ')') return parse_type(p);
+    p->lex = after;
+    return type;
+}
+
+static bool contains_references(VParser *p, VType type, VType *path, unsigned depth) {
+    type = underlying(type);
+    if (type == VT_STRING || c_pointer(type) || channel_type(type) || callback_type(type) ||
+        map_type(type) || interface_type(type)) return true;
+    if (depth == V_MAX_DEPTH) cf_die(line(p), "V: isreftype nesting too deep");
+    for (unsigned i = 0; i < depth; i++) if (path[i] == type) return false;
+    path[depth++] = type;
+    if (result_type(type)) return contains_references(p, result_payload_type(type), path, depth);
+    if (array_type(type)) {
+        VArrayType array = array_of(type);
+        return !array.length || contains_references(p, array.element, path, depth);
+    }
+    if (!record_type(type)) return false;
+    VRecord *record = record_of(type);
+    layout_record(p, record);
+    for (unsigned i = 0; i < record->field_count; i++)
+        if (contains_references(p, record->fields[i].type, path, depth)) return true;
+    return false;
+}
+
+static VValue is_reference_type(VParser *p, VType type) {
+    VType path[V_MAX_DEPTH];
+    return constant(p, VT_BOOL, contains_references(p, type, path, 0));
+}
+
 static VType reflected_type_argument(VParser *p) {
     expect(p, '[', "'[' before reflected type");
     VType type = parse_type(p);
@@ -7442,10 +7475,9 @@ static VValue parse_call(VParser *p, VToken name, uint16_t module) {
         return scalar_value(p, size.type, size.value);
     }
     if (local && cf_str_eq(name.text, CF_STR_LIT("isreftype"))) {
-        VType type = inference_expression(p, &p->lex, 1, 0).type;
-        if (!type) cf_die(name.line, "V: cannot infer isreftype operand");
+        VType type = type_or_expression(p);
         expect(p, ')', "')' after isreftype");
-        return constant(p, VT_BOOL, pointer_type(type));
+        return is_reference_type(p, type);
     }
     if (local && cf_str_eq(name.text, CF_STR_LIT("typeof"))) return parse_typeof_name(p, name.line);
     if (local && cf_str_eq(name.text, CF_STR_LIT("__offsetof"))) {
@@ -7840,7 +7872,7 @@ static VValue operand(VParser *p) {
         if (take(p, '(')) return parse_typeof_name(p, tok.line);
         VType type = reflected_type_argument(p);
         if (cf_str_eq(tok.text, CF_STR_LIT("sizeof"))) return constant(p, VT_U32, v_type_size(p, type, tok.line));
-        if (cf_str_eq(tok.text, CF_STR_LIT("isreftype"))) return constant(p, VT_BOOL, pointer_type(type));
+        if (cf_str_eq(tok.text, CF_STR_LIT("isreftype"))) return is_reference_type(p, type);
         if (!take(p, '.')) return type_name_value(p, type, tok.line);
         return reflected_property(p, type, expect(p, V_NAME, "a typeof property"));
     }
@@ -15923,10 +15955,7 @@ static VStaticValue parse_sizeof(VParser *p, int at) {
         v_advance(&p->lex);
         v_advance(&p->lex);
     }
-    VLexer after = p->lex;
-    VType type = inference_expression(p, &after, 1, 0).type;
-    if (type && after.token.kind == ')') p->lex = after;
-    else type = parse_type(p);
+    VType type = type_or_expression(p);
     if (wrapped) expect(p, ')', "')' after typeof operand");
     expect(p, ')', "')' after sizeof operand");
     return (VStaticValue){.type = VT_U32, .value.integer = v_type_size(p, type, at)};
