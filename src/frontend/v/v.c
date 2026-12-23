@@ -10908,8 +10908,12 @@ static void lower_record_helper(VParser *p, VRecordHelper helper) {
             uint32_t next = label(p);
             VValue key = constant(p, VT_INT, record->is_interface ? type : i);
             branch(p, OP_BRNZ, compare(p, CC_NE, tag, key).wire, next);
-            VValue name = record->is_interface ? string_constant(p, type_name(type))
-                : literal(p, v_store_string_text(record->fields[i].name, line(p)));
+            /* A variant's first token may be a type parameter or only the
+             * start of a composite type. Preserve explicit builtin spellings
+             * when multiple numeric names share one representation. */
+            CfStr spelling = record->is_interface ? (CfStr){0} : record->fields[i].name;
+            VValue name = spelling.len && builtin_type((VToken){.text = spelling}) == type
+                ? literal(p, v_store_string_text(spelling, line(p))) : string_constant(p, type_name(type));
             emit(p, OP_RET, 0, 0, name.wire, WIRE_NONE, WIRE_NONE, 0);
             mark(p, next);
         }

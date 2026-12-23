@@ -323,3 +323,25 @@ fn test_conditional_mutable_sum() {
 		assert generic_name(choice) == 'GuardValue'
 	}
 }
+
+struct NamedEntry[T] {
+	value T
+}
+
+type AnyNamedEntry[T] = NamedEntry[T] | string
+
+fn test_variant_name() {
+	first := AnyNamedEntry[int](NamedEntry[int]{5})
+	assert first.type_name() == 'NamedEntry[int]'
+	second := AnyNamedEntry[u16](NamedEntry[u16]{7})
+	assert second.type_name() == 'NamedEntry[u16]'
+}
+
+type ItemField[T] = T | string
+type CollectionField = []int | map[string]int
+
+fn test_composite_variant_names() {
+	assert ItemField[int](5).type_name() == 'int'
+	assert CollectionField([5]).type_name() == '[]int'
+	assert CollectionField(map[string]int{}).type_name() == 'map[string]int'
+}
