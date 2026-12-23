@@ -1740,6 +1740,17 @@ static VToken cinit_name(VParser *p, const char *what) {
     return name;
 }
 
+static bool global_address_initializer(VLexer *lex) {
+    if (lex->token.kind != '&') return false;
+    VLexer after = *lex;
+    v_advance(&after);
+    VToken root;
+    bool field = false;
+    if (!scan_address_path(&after, &root, &field, 0) || after.token.kind == '{') return false;
+    *lex = after;
+    return true;
+}
+
 static bool global_call_initializer(VLexer lex) {
     if (lex.token.kind != V_NAME || constant_cast_type(lex.token)) return false;
     v_advance(&lex);
@@ -1781,7 +1792,10 @@ static void register_global(VParser *p, bool cinit) {
             else global.type = parse_type(p);
         }
         if (take(p, '=')) {
-            if (kind(p) == '[' || (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("map")) && peek(p) == '[')) {
+            VLexer initializer = p->lex;
+            if (global_address_initializer(&p->lex)) {
+                global.expression = initializer;
+            } else if (kind(p) == '[' || (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("map")) && peek(p) == '[')) {
                 register_global_collection_initializer(p, &global);
             } else if (kind(p) == V_UNSAFE) {
                 global.expression = p->lex;

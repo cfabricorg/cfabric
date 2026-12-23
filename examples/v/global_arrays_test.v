@@ -80,3 +80,22 @@ fn test_chained_field_default() {
 	second := OrderedDefaults{}
 	assert second.items == [3, 2, 1]
 }
+
+struct GlobalStore {
+mut:
+	current GlobalCounter
+	slots   [2]int
+}
+
+__global (
+	store = GlobalStore{}
+	current_ref = &store.current
+	slot_ref = &store.slots[1]
+)
+
+fn test_global_subobject_addresses() {
+	current_ref.value = 6
+	assert store.current.value == 6
+	store.slots[1] = 8
+	assert unsafe { *slot_ref } == 8
+}

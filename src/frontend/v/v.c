@@ -8867,6 +8867,10 @@ static VValue variable_address(VParser *p, int at) {
     }
     const VGlobal *global = find_global(current_module(p), name.text);
     if (global && global->c_initializer.kind) return global_address(p, global);
+    if (global && kind(p) == '.') {
+        p->lex = begin;
+        return field_address(p, false, at);
+    }
     if (global && (record_type(global->type) || underlying(global->type) == VT_STRING ||
                    c_abi_scalar(underlying(global->type)))) {
         VValue address = global_address(p, global);
@@ -11839,6 +11843,7 @@ static VValue unwrap_assignment_target(VParser *p, VValue base, int at) {
 }
 
 static VValue mutable_global_record(VParser *p, const VGlobal *global) {
+    if (record_type(single_pointer_target(global->type))) return global_value(p, global);
     VValue base = global_address(p, global);
     base.type = global->type;
     base.writable = true;
@@ -12668,7 +12673,8 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
                 base = global_value(p, global);
                 base.writable = true;
             } else if (global) {
-                if (!record_type(global->type)) cf_die(name.line, "V: global field assignment requires a struct");
+                if (!record_type(global->type) && !record_type(single_pointer_target(global->type)))
+                    cf_die(name.line, "V: global field assignment requires a struct");
                 base = mutable_global_record(p, global);
             } else {
                 base = local_value(p, index);
