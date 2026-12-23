@@ -224,3 +224,20 @@ fn test_constant_method_receivers() {
 	assert selected_seed == '7'
 	assert mode_names.keys() == ['off', 'on']
 }
+
+fn read_offset(value &&u32) u32 {
+	return **value
+}
+
+struct OffsetReader {
+	read fn (&&u32) u32 @[required]
+}
+
+const offset_ptr = &offset
+
+fn test_constant_pointer_arguments() {
+	reader := OffsetReader{read_offset}
+	assert read_offset(offset_ptr) == 17
+	assert reader.read(offset_ptr) == 17
+	assert offset_ptr == &offset
+}

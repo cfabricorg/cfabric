@@ -6273,6 +6273,14 @@ static void spread_method_arguments(VParser *p, const VFunction *fn, uint8_t fir
 
 typedef enum { V_CALL_DIRECT, V_CALL_REFLECTED, V_CALL_SPAWN } VCallMode;
 
+static VValue scalar_reference_copy(VParser *p, VValue value, VType type, int at) {
+    VValue size = constant(p, VT_USIZE, cf_type_size(abi_type(value.type)));
+    VValue cell = allocate_application(p, size, 8, "scalar reference arguments", at);
+    store_field(p, cell, &(VField){.type = value.type}, value);
+    cell.type = type;
+    return cell;
+}
+
 static void parse_call_arguments(VParser *p, const VType *params, uint8_t first, uint8_t count,
                                  VParameterMask mutable_params, bool variadic, VValue args[MAX_CALL_ARGS],
                                  const VFunction *function, VCallMode mode) {
@@ -6375,8 +6383,10 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         } else if (underlying(type) == VT_STRING && string_reference(value.type) && argument.kind != '&') {
             guard_or_panic(p, value.wire, "cannot pass a nil string reference as a string");
             value = read_string_reference(p, value, type);
-        } else if (!mutable && function && parameter_bit(function->reference_params, i) &&
-                   scalar_pointer_target(type) == value.type && value.type && !c_pointer(value.type)) {
+        } else if (!mutable && value.type && scalar_pointer_target(type) == value.type &&
+                   ((function && parameter_bit(function->reference_params, i) && !c_pointer(value.type)) ||
+                    (argument.kind == V_NAME && (next == ',' || next == ')') && find_local(p, argument.text) < 0 &&
+                     find_constant(current_module(p), argument.text)))) {
             int id = argument.kind == V_NAME && (kind(p) == ',' || kind(p) == ')')
                 ? find_local(p, argument.text) : -1;
             const VLocal *local = id >= 0 ? &p->locals[id] : NULL;
@@ -6384,12 +6394,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                 value = address_scalar_local(p, local, at);
             else if (local && local->type == value.type && local->element_ref)
                 value = read_slot(p, VT_POINTER, id);
-            else {
-                VValue size = constant(p, VT_USIZE, cf_type_size(abi_type(value.type)));
-                VValue cell = allocate_application(p, size, 8, "scalar reference arguments", at);
-                store_field(p, cell, &(VField){.type = value.type}, value);
-                value = cell;
-            }
+            else value = scalar_reference_copy(p, value, type, at);
             value.type = type;
         } else if (!mutable && array_reference_argument(target, value.type)) {
             if (!short_record_borrow(p, borrow, i, 0))
