@@ -3873,7 +3873,7 @@ static VValue lower_static_value(VParser *p, VStaticValue value) {
         for (unsigned column = 0; column < 2; column++) {
             const VField *field = &record->fields[column];
             VValue array = value.count ? reserve_array_literal(p, field->type, value.count)
-                                      : empty_array(p, field->type);
+                                      : new_array_binding(p, empty_array(p, field->type), p->array_scope);
             for (uint32_t i = 0; i < value.count; i++) {
                 VValue element = lower_static_value(p, array_constants.data[value.first + 2 * i + column]);
                 store_array_literal_element(p, array, i, element);
@@ -4098,8 +4098,29 @@ static void lower_record_copy(VParser *p, VValue result, VValue value, VRecordOp
     if (record->is_sum) copy_record(p, result, value);
     uint32_t count = record->field_count;
     if (record->is_map) {
+        /* Map copies share both growable headers when the source owner
+         * outlives the copy. A clone always gets independent headers. */
+        if (operation == V_RECORD_SHARE) {
+            uint32_t separate = label(p);
+            VValue source_owner = load_field(p, value, &map_owner_field);
+            uint16_t shared = compare(p, CC_EQ, source_owner, owner).wire;
+            if (has_runtime()) {
+                VValue global = application_allocations(p, line(p));
+                shared = op(p, OP_OR, shared, compare(p, CC_EQ, source_owner, global).wire);
+            }
+            branch(p, OP_BRZ, shared, separate);
+            copy_record(p, result, value);
+            emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+            mark(p, separate);
+        }
         store_field(p, result, &map_owner_field, owner);
-        count--;
+        for (unsigned i = 0; i < 2; i++) {
+            const VField *field = &record->fields[i];
+            VValue source = load_field(p, value, field);
+            store_field(p, result, field, transfer_array(p, source, owner, operation, true));
+        }
+        emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+        return;
     }
     for (uint32_t i = 0; i < count; i++) {
         const VField *field = &record->fields[i];
@@ -4119,7 +4140,7 @@ static void lower_record_copy(VParser *p, VValue result, VValue value, VRecordOp
         VValue source = load_field(p, value, field);
         /* When two fields describe the same array, keep a single backing
          * copy even when the record moves into its caller's scope. */
-        if (operation == V_RECORD_SHARE && field->array_binding && !record->is_sum && !record->is_map) {
+        if (operation == V_RECORD_SHARE && field->array_binding && !record->is_sum) {
             for (uint32_t j = 0; j < i; j++) {
                 const VField *prior = &record->fields[j];
                 if (!prior->array_binding || prior->type != field->type || prior->shared) continue;
@@ -4963,6 +4984,8 @@ static void initialize_field(VParser *p, const VRecord *record, VValue value, co
         /* Initialize the inline data directly instead of building a second array on the stack. */
         fill_array(p, load_field(p, value, field), (VValue){0}, NULL);
         return;
+    } else if (record->is_map && array_type(field->type)) {
+        initial = new_array_binding(p, empty_array(p, field->type), p->array_scope);
     } else initial = default_value(p, field->type);
     store_field(p, value, field, initial);
 }
@@ -11110,28 +11133,25 @@ static VValue reserve_map_entries(VParser *p, VValue map, int at) {
     VValue values = load_field(p, map, &record->fields[1]);
     VValue length = array_length(p, keys);
     VValue owner = map_allocation_owner(p, map);
-    store_field(p, map, &record->fields[0], copy_array_storage(p, keys, length, capacity, owner));
-    store_field(p, map, &record->fields[1], copy_array_storage(p, values, length, capacity, owner));
+    VValue flags = constant(p, array_flags_type, 0);
+    replace_array_storage(p, keys, length, capacity, owner, flags);
+    replace_array_storage(p, values, length, capacity, owner, flags);
     mark(p, done);
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
 
-static void insert_map_entry(VParser *p, VValue map, VValue keys, VValue values, VValue owner,
+static void insert_map_entry(VParser *p, VValue keys, VValue values, VValue owner,
                              VValue key, VValue value) {
     VValue length = array_length(p, keys), capacity = array_capacity(p, keys);
     VValue limit = constant(p, VT_INT, INT32_MAX);
     guard_or_panic(p, compare(p, CC_LT, length, limit).wire, "map is too large");
-    uint16_t key_array = typed_slot(p, keys.type), value_array = typed_slot(p, values.type);
-    write_slot(p, key_array, keys);
-    write_slot(p, value_array, values);
     uint32_t insert = label(p);
     branch(p, OP_BRNZ, compare(p, CC_LT, length, capacity).wire, insert);
     VValue growth = grown_array_capacity(p, capacity);
-    write_slot(p, key_array, copy_array_storage(p, keys, length, growth, owner));
-    write_slot(p, value_array, copy_array_storage(p, values, length, growth, owner));
+    VValue flags = constant(p, array_flags_type, 0);
+    replace_array_storage(p, keys, length, growth, owner, flags);
+    replace_array_storage(p, values, length, growth, owner, flags);
     mark(p, insert);
-    keys = read_slot(p, keys.type, key_array);
-    values = read_slot(p, values.type, value_array);
     if (array_type(key.type)) key = copy_array_value(p, key, owner, V_RECORD_CLONE);
     /* A sized view such as substr_unsafe can end before the backing
      * string's terminator. Map keys must own the selected bytes. */
@@ -11143,9 +11163,6 @@ static void insert_map_entry(VParser *p, VValue map, VValue keys, VValue values,
     const VField array_len = {.type = VT_INT, .offset = V_ARRAY_LENGTH};
     store_field(p, keys, &array_len, next);
     store_field(p, values, &array_len, next);
-    const VRecord *record = record_of(map.type);
-    store_field(p, map, &record->fields[0], keys);
-    store_field(p, map, &record->fields[1], values);
 }
 
 static void set_map_entry(VParser *p, VValue map, VValue key, VValue value) {
@@ -11165,7 +11182,7 @@ static void set_map_entry(VParser *p, VValue map, VValue key, VValue value) {
     VValue index = map_key_index(p, key, keys);
     uint32_t replace = label(p), done = label(p);
     branch(p, OP_BRNZ, compare(p, CC_GE, index, constant(p, VT_INT, 0)).wire, replace);
-    insert_map_entry(p, map, keys, values, owner, key, value);
+    insert_map_entry(p, keys, values, owner, key, value);
     jump(p, done);
     mark(p, replace);
     if (array_type(value_type) && array_of(value_type).length) {
@@ -11195,7 +11212,7 @@ static VValue map_entry_address(VParser *p, VValue map, VValue key, bool insert)
         if (borrows_array(type) && !(array_type(type) && !array_of(type).length))
             initial = transfer_array_value(p, initial, owner);
         VValue values = load_field(p, map, &record->fields[1]);
-        insert_map_entry(p, map, keys, values, owner, key, initial);
+        insert_map_entry(p, keys, values, owner, key, initial);
     } else {
         VValue storage = initial;
         if (!record_type(type)) {

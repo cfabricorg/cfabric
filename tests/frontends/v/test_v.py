@@ -4277,6 +4277,25 @@ fn main() {
 
 
 def test_mutable_maps():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Table {
+mut:
+    version int
+    values map[int]int
+}
+fn main() {
+    mut table := Table{}
+    mut saved := []Table{}
+    saved << table
+    saved << Table{values: table.values.clone()}
+    table.version++
+    for i in 0 .. 40 { table.values[i] = i * 2 }
+    assert saved[0].version == 0 && saved[0].values.len == 40
+    assert saved[0].values[35] == 70 && saved[1].values.len == 0
+    table.values.delete(35)
+    assert 35 !in saved[0].values
+}
+""")
     source = EXAMPLES / "mutable_maps_test.v"
     for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
         run(CFABRIC, source, env=env)
