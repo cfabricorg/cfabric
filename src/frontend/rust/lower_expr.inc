@@ -5638,6 +5638,23 @@ static Value method(Lower *l, const RsExpr *e) {
             return value(rt, a.w);
         return default_value(l, rt);
     }
+    if (list->count == 1 && a.type.kind != RS_TY_PTR &&
+        a.type.kind != RS_TY_SLICE && a.type.kind != RS_TY_DYN &&
+        named(e->u.method_call.name, e->u.method_call.name_len, "write")) {
+        /* MaybeUninit<T>::write is represented by T itself: store the value
+         * and return a mutable reference to the storage. */
+        Wire addr = a.w;
+        unsigned off = 0;
+        if (!record(l, a.type)) {
+            Type lt = a.type;
+            lvalue_addr(l, e->u.method_call.receiver, &addr, &off, &lt);
+        }
+        Value nv = typed_expr(l, list->items[0], a.type);
+        put(l, addr, (int)off, nv);
+        Type pt = type(RS_TY_PTR, rs_intern_ptr(l->mod, a.type.kind, a.type.id,
+                                                true));
+        return value(pt, offset(addr, (int)off));
+    }
     if (a.type.kind == RS_TY_STRUCT && list->count == 0 &&
         (named(e->u.method_call.name, e->u.method_call.name_len, "clone") ||
          named(e->u.method_call.name, e->u.method_call.name_len, "to_vec") ||

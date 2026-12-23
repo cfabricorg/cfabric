@@ -10167,6 +10167,20 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
         }
+        if (e->u.method_call.args.count == 1 &&
+            e->u.method_call.name_len == 5 &&
+            memcmp(e->u.method_call.name, "write", 5) == 0 &&
+            !find_receiver_method(ctx, recv, e->u.method_call.name,
+                                  e->u.method_call.name_len)) {
+            RsExpr *arg = e->u.method_call.args.items[0];
+            contextualize_arg(ctx, arg, recv->type, recv->struct_id);
+            check_expr(ctx, arg);
+            e->type = RS_TY_PTR;
+            e->struct_id = rs_intern_ptr(ctx->mod, recv->type, recv->struct_id,
+                                         true);
+            e->u.method_call.recv_struct_id = recv->struct_id;
+            break;
+        }
         if (e->u.method_call.args.count == 0 &&
             !find_receiver_method(ctx, recv, e->u.method_call.name,
                                   e->u.method_call.name_len) &&
