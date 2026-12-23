@@ -1092,9 +1092,15 @@ static VNumericOperand inference_expression(VParser *p, VLexer *argument, int mi
         else if ((op == '+' || op == '-') && scalar_pointer_target(lhs.type)) type = lhs.type;
         else if (flag_enum_type(lhs.type) && enum_identity(lhs.type) == enum_identity(rhs.type) &&
                  flag_bit_operation(arith_op(op))) type = lhs.type;
+        else if ((op == V_SHL || op == V_SHR || op == V_USHR) && int128_type(lhs.type))
+            type = op == V_USHR ? VT_U128 : lhs.type;
         else if (lhs.type == array_flags_type ||
                  ((op == V_SHL || op == V_SHR || op == V_USHR) && integer_width(lhs.type)))
             type = op == V_USHR ? unsigned_integer_type(lhs.type) : lhs.type;
+        else if (int128_type(lhs.type) && (integer_width(rhs.type) || int128_type(rhs.type) || floating(rhs.type)))
+            type = floating(rhs.type) ? rhs.type : lhs.type;
+        else if (int128_type(rhs.type) && (integer_width(lhs.type) || floating(lhs.type)))
+            type = floating(lhs.type) ? lhs.type : rhs.type;
         else if ((integer_width(lhs.type) || floating(lhs.type)) &&
                  (integer_width(rhs.type) || floating(rhs.type))) type = common_numeric_type(lhs, rhs);
         bool untyped = type == VT_F64 && lhs.constant && rhs.constant &&
