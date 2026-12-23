@@ -12472,7 +12472,7 @@ static void parse_impl(RsParser *p) {
             !(trait_name && is_builtin_trait_name(trait_name, trait_len)) &&
             raw_is_str;
         RsTypeKind prim_target = RS_TY_INFER;
-        if (target_path.count == 1 && is_trait_impl && !external_trait_impl)
+        if (target_path.count == 1)
             prim_target = rs_parse_type_name(target_path.segs[0],
                                              target_path.lens[0]);
         if (local_builtin_target) {

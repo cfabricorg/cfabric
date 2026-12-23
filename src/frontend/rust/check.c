@@ -94,6 +94,63 @@ static const RsTraitMethodSig *find_trait_method(const RsModule *mod, int tid,
     return find_trait_method_depth(mod, tid, name, name_len, 0);
 }
 
+/* Parameter/argument compatibility used to pick between overloaded
+ * associated functions (`Type::from` for several source types). */
+static bool call_param_matches(const RsParam *pm, RsTypeKind at, int asid) {
+    RsTypeKind pt = pm->type;
+    int psid = pm->struct_id;
+    if (pm->is_ref && at == RS_TY_PTR && asid >= 0)
+        return true; /* the expected argument is a reference to `pt` */
+    if (rs_type_is_unresolved(pt) || rs_type_is_unresolved(at)) return true;
+    if (pt != at) return false;
+    if ((pt == RS_TY_STRUCT || pt == RS_TY_ENUM || pt == RS_TY_PTR ||
+         pt == RS_TY_SLICE || pt == RS_TY_TUPLE) &&
+        psid >= 0 && asid >= 0 && psid != asid)
+        return false;
+    return true;
+}
+
+static const RsFn *find_overloaded_assoc_fn(RsModule *mod,
+                                            const char *type_name,
+                                            size_t type_len,
+                                            const char *member,
+                                            size_t member_len,
+                                            RsTypeKind *ats, int *asids,
+                                            size_t ac,
+                                            const RsFn *preferred) {
+    const RsFn *best = NULL;
+    int best_score = -1;
+    for (size_t fi = 0; fi < mod->fn_count; fi++) {
+        const RsFn *cf = &mod->fns[fi];
+        if (cf->type_param_count > 0) continue;
+        if (cf->name_len <= type_len + 2 + member_len) continue;
+        if (memcmp(cf->name, type_name, type_len) != 0 ||
+            cf->name[type_len] != '_' || cf->name[type_len + 1] != '_')
+            continue;
+        if (cf->name[cf->name_len - member_len - 2] != '_' ||
+            cf->name[cf->name_len - member_len - 1] != '_' ||
+            memcmp(cf->name + cf->name_len - member_len, member, member_len) != 0)
+            continue;
+        if (cf->param_count != ac) continue;
+        int score = 0;
+        bool ok = true;
+        for (size_t ai = 0; ai < ac; ai++) {
+            if (!call_param_matches(&cf->params[ai], ats[ai], asids[ai])) {
+                ok = false;
+                break;
+            }
+            if (!rs_type_is_unresolved(ats[ai])) score++;
+        }
+        if (!ok) continue;
+        if (cf == preferred) return cf;
+        if (score > best_score) {
+            best_score = score;
+            best = cf;
+        }
+    }
+    return best;
+}
+
 static const RsFn *find_fn(const RsModule *mod, const char *name, size_t len) {
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
@@ -6779,7 +6836,17 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             {
                 RsTypeKind prim = rs_parse_type_name(e->u.path.type_name,
                                                      e->u.path.type_len);
-                if (prim != RS_TY_INFER &&
+                bool struct_arg = false;
+                if (e->u.path.args.count == 1 &&
+                    e->u.path.args.items[0]->kind == RS_EXPR_VAR) {
+                    const RsExpr *a0 = e->u.path.args.items[0];
+                    const RsSym *as = find_sym(ctx, a0->u.var.name,
+                                               a0->u.var.len);
+                    if (as && (as->type == RS_TY_STRUCT ||
+                               as->type == RS_TY_ENUM))
+                        struct_arg = true;
+                }
+                if (prim != RS_TY_INFER && !struct_arg &&
                     ((e->u.path.member_len == 4 &&
                       memcmp(e->u.path.member, "from", 4) == 0) ||
                      (e->u.path.member_len == 8 &&
@@ -7302,7 +7369,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
             if (e->u.path.is_call && e->u.path.args.count >= 1 &&
-                rs_parse_type_name(e->u.path.type_name, e->u.path.type_len) != RS_TY_INFER) {
+                rs_parse_type_name(e->u.path.type_name, e->u.path.type_len) != RS_TY_INFER &&
+                !(e->u.path.member_len == 4 &&
+                  memcmp(e->u.path.member, "from", 4) == 0) &&
+                !(e->u.path.member_len == 8 &&
+                  memcmp(e->u.path.member, "try_from", 8) == 0)) {
                 const char *pm = e->u.path.member;
                 size_t pml = e->u.path.member_len;
                 RsExpr *precv = e->u.path.args.items[0];
@@ -7641,6 +7712,29 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                        (int)e->u.path.type_len, e->u.path.type_name,
                                        (int)e->u.path.member_len, e->u.path.member,
                                        fn->param_count, e->u.path.args.count);
+            }
+            if (e->u.path.args.count == fn->param_count &&
+                e->u.path.args.count > 0) {
+                RsTypeKind cats[8];
+                int csids[8];
+                size_t cac = e->u.path.args.count < 8
+                                 ? e->u.path.args.count : 8;
+                bool compatible = true;
+                for (size_t ai = 0; ai < cac; ai++) {
+                    cats[ai] = e->u.path.args.items[ai]->type;
+                    csids[ai] = e->u.path.args.items[ai]->struct_id;
+                    if (!call_param_matches(&fn->params[ai], cats[ai], csids[ai])) {
+                        compatible = false;
+                        break;
+                    }
+                }
+                if (!compatible) {
+                    const RsFn *alt = find_overloaded_assoc_fn(
+                        ctx->mod, e->u.path.type_name, e->u.path.type_len,
+                        e->u.path.member, e->u.path.member_len,
+                        cats, csids, cac, fn);
+                    if (alt) fn = alt;
+                }
             }
             if (fn->param_count == 1 && e->u.path.args.count == 1 &&
                 e->u.path.member_len == 4 &&
