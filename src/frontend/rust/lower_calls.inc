@@ -194,10 +194,13 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             direct_ref = pd->elem_type == t.kind && pd->elem_struct_id == t.id;
         }
         bool rec_ref_direct = p->is_ref && record(l, t) && e->type == RS_TY_PTR;
-        Value v = (direct_ref || rec_ref_direct) ? expression(l, e)
-                                                 : typed_expr(l, e, t);
+        bool borrow_ref = p->is_ref && !record(l, t) &&
+                           t.kind != RS_TY_SLICE && t.kind != RS_TY_DYN &&
+                           e->kind == RS_EXPR_BORROW;
+        Value v = (direct_ref || rec_ref_direct || borrow_ref)
+                      ? expression(l, e) : typed_expr(l, e, t);
         if (p->is_ref && !record(l, t)) {
-            if (direct_ref) {
+            if (direct_ref || borrow_ref) {
                 argv[n++] = v.w;
             } else {
                 Wire tmp = frame(l, t);

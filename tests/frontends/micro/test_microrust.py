@@ -1489,6 +1489,20 @@ def test_tier16_mut_slices():
         """,
         expect_out="42",
     )
+    # A borrow of a scalar local is passed as the local's address, so writes
+    # through the parameter update the caller's binding.
+    run_rs(
+        """
+        fn set(x: &mut u8) { *x = 7; }
+        fn main() -> i32 {
+            let mut b: u8 = 0;
+            set(&mut b);
+            println!("{}", b as i32);
+            0
+        }
+        """,
+        expect_out="7",
+    )
 
 
 def test_tier17_const_generics():
