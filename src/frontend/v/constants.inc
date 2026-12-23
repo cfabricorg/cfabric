@@ -14,6 +14,14 @@ static bool static_infix(int kind) {
     return arith_op(kind) || kind == V_AND || kind == V_OR;
 }
 
+static void skip_initializer_suffix(VParser *p, int at) {
+    while (kind(p) == '.' || kind(p) == '(' || kind(p) == '[') {
+        if (take(p, '.')) expect_member_name(p, "an initializer member");
+        else if (!v_skip_group(&p->lex, kind(p)))
+            cf_die(at, "V: unterminated initializer call or subscript");
+    }
+}
+
 static bool defer_named_field_default(VParser *p, VField *field, bool allow_reference) {
     VLexer start = p->lex, after = start;
     if (after.token.kind != V_NAME) return false;
@@ -30,12 +38,14 @@ static bool defer_named_field_default(VParser *p, VField *field, bool allow_refe
         v_advance(&after);
         if (after.token.kind != '(') return false;
     }
+    if (type_application_followed_by(after, '(')) v_skip_group(&after, '[');
     if (after.token.kind == '(') {
         if (!qualified && (constant_cast_type(start.token) || cf_str_eq(start.token.text, CF_STR_LIT("sizeof"))))
             return false;
         p->lex = after;
         v_advance(&p->lex);
         skip_constant_args(p);
+        skip_initializer_suffix(p, start.token.line);
         if (take(p, V_OR_BLOCK)) skip_constant_fallback(p);
     } else {
         if (!allow_reference || after.token.kind == '{' || after.token.kind == '[') return false;
@@ -1450,14 +1460,6 @@ static bool take_runtime_group(VParser *p) {
         skip_constant_args(p);
     }
     return true;
-}
-
-static void skip_initializer_suffix(VParser *p, int at) {
-    while (kind(p) == '.' || kind(p) == '(' || kind(p) == '[') {
-        if (take(p, '.')) expect_member_name(p, "an initializer member");
-        else if (!v_skip_group(&p->lex, kind(p)))
-            cf_die(at, "V: unterminated initializer call or subscript");
-    }
 }
 
 static void register_constant(VParser *p, bool public, bool markused) {

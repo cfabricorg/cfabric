@@ -68,3 +68,15 @@ fn test_global_call_initializers() {
 	assert counter.value == 5
 	assert ordered == [1, 2]
 }
+
+struct OrderedDefaults {
+mut:
+	items []int = global_identity[[]int]([1, 3, 2]).sorted(a > b)
+}
+
+fn test_chained_field_default() {
+	mut first := OrderedDefaults{}
+	first.items[0] = 9
+	second := OrderedDefaults{}
+	assert second.items == [3, 2, 1]
+}
