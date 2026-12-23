@@ -6,15 +6,13 @@ The 31 example programs for those findings produced matching output with
 Clang and native ARM64 on macOS. The failure descriptions refer to the
 older revisions named in each section.
 
-Five CFabric differences remain in the examples checked against that revision.
+Three CFabric differences remain in the examples checked against that revision.
 
 | Example | V | CFabric |
 | --- | --- | --- |
 | [Nested arrays on append](#appending-a-struct-can-copy-nested-array-storage) | `2` | `1` |
 | [Default integer width](#dropping-elements-exposes-the-difference-in-default-integer-width) | 8 bytes | 4 bytes |
 | [Nested arrays on send](#a-channel-send-shares-nested-array-storage-with-the-sender) | `9` | `1` |
-| [Nested map update](#assigning-a-field-through-a-missing-outer-map-key-discards-the-update) | `1`, `1` | `0`, `1` |
-| [Fixed float array equality](#fixed-floating-point-arrays-compare-signed-zero-by-representation) | `true` | `false` |
 
 ## A concrete field loop loses its binding in a mutable option argument
 
@@ -2403,9 +2401,9 @@ fn main() {
 }
 ```
 
-V now inserts the missing outer key on the field assignment and prints
-`1` twice, as tested in `nested_map_shared_lookup_test.v`. CFabric writes
-to a temporary map and prints `0` until the whole entry is assigned.
+V and CFabric now insert the missing outer key on the field assignment
+and print `1` twice. Reading a missing key leaves the map unchanged.
+See `nested_map_shared_lookup_test.v` and `examples/v/mutable_maps_test.v`.
 
 ## Initializing a fixed array alias emits a struct field designator
 
@@ -2553,10 +2551,9 @@ fn main() {
 }
 ```
 
-Both V backends now compare fixed floating-point arrays element by
-element and print `true` three times. CFabric retains the behavior of
-`cab2e7f328` and compares the stored bits for fixed arrays, so the last
-comparison prints `false`.
+Both V backends and CFabric now compare fixed floating-point arrays
+element by element and print `true` three times. Signed zeros compare
+equal. NaNs compare unequal even when their bits match.
 
 ## Mutable iteration over a map reference copies option values
 

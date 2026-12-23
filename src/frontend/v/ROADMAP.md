@@ -256,8 +256,8 @@ Runtime array constructors evaluate `init` once for each element. The `index`
 binding is the zero-based position in the array being initialized.
 Fixed and dynamic array aliases support brace constructors and preserve
 their alias type. Array equality accepts an alias and its underlying type.
-Fixed float arrays compare stored bits, so signed zeros differ and identical
-NaN bit patterns compare equal. Dynamic float arrays use numeric equality.
+Fixed and dynamic float arrays compare elements numerically. Signed zeros
+compare equal and NaNs compare unequal. Map keys retain bitwise equality.
 References made with array constructors retain their storage until
 application exit.
 Zero-initialized fixed global arrays provide stable storage for word-sized
@@ -548,8 +548,8 @@ Indexed assignment on mutable map bindings inserts missing keys and replaces
 existing values. Numeric updates start from the element's default when the
 key is absent, and nested collections stored as values use the map's owner.
 Assignment, updates, and array appends can traverse map keys, array indices,
-and struct fields in one path. For a selector after chained indices, missing
-entries before the final index supply temporary defaults, as in reference V.
+and struct fields in one path. A nested field update inserts missing map
+entries along the path. Reading an absent key leaves the map unchanged.
 Mutable maps support `delete(key)` and `clear()`. Deleting a missing key
 leaves the map intact, and deleting an entry preserves the order of the rest.
 Local mutable arrays can be reassigned to another array of the same type.

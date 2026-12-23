@@ -9986,9 +9986,7 @@ static VValue compare_arrays(VParser *p, VValue lhs, VValue rhs, int at, bool ma
     write_slot(p, result, yes);
     branch(p, OP_BRZ, length.wire, done);
     if (integer_width(underlying(element)) || underlying(element) == VT_BOOL ||
-        (array_of(lhs.type).length && floating(underlying(element))) ||
         (map_keys && !array_type(element) && underlying(element) != VT_STRING)) {
-        /* V compares fixed float arrays by representation, including signed zero. */
         VValue stride = constant(p, VT_USIZE, element_stride(element));
         VValue args[] = {
             {.type = VT_POINTER, .wire = array_data(p, lhs)},
@@ -11055,14 +11053,13 @@ typedef struct {
     VValue index;
     const VField *reflected;
     VType type;
-    bool temporary_default;
 } VMapPathPart;
 
 static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VToken oper, uint8_t arithmetic) {
     const VRecord *record = record_of(base.type);
     VType type = array_of(record->fields[1].type).element;
     VMapPathPart parts[V_MAX_DEPTH] = {{.index = snapshot_fixed_array(p, key), .type = type}};
-    unsigned count = 1, index_start = 0;
+    unsigned count = 1;
     while (token(p).text.ptr != oper.text.ptr) {
         if (take(p, ')')) continue;
         if (count == V_MAX_DEPTH) cf_die(oper.line, "V: map assignment path is too deep");
@@ -11080,9 +11077,6 @@ static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VTo
             if (!selected)
                 cf_die(at, "V: invalid field in map assignment path");
             type = field.type;
-            /* The leading indices of a selector's receiver use lookup defaults. */
-            for (unsigned i = index_start; i + 1 < count; i++) parts[i].temporary_default = true;
-            index_start = count + 1;
         } else {
             expect(p, '[', "'[' in map assignment path");
             if (map_type(type)) {
@@ -11128,7 +11122,7 @@ static void update_map_path(VParser *p, VValue base, VValue key, VLexer rhs, VTo
                 set_map_entry(p, base, part->index, value);
                 return;
             }
-            base = map_entry_address(p, base, part->index, !part->temporary_default);
+            base = map_entry_address(p, base, part->index, true);
             owner = (VValue){.type = VT_POINTER, .wire = base.element_owner - 1, .shared_owner = true};
             field = (VField){.type = part->type, .mutable = true};
         } else {

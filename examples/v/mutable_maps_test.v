@@ -148,8 +148,12 @@ fn test_nested_map_paths() {
 	update_cell(mut cells)
 	assert cells['a']['b'].items == [5, 6, 7]
 
-	cells['missing']['ignored'].hits = 2
+	assert cells['missing']['child'].hits == 1
 	assert 'missing' !in cells
+	cells['missing']['child'].hits = 2
+	assert cells['missing']['child'].hits == 2
+	cells['new']['child'].hits++
+	assert cells['new']['child'].hits == 2
 	cells['a']['created'].hits = 4
 	assert cells['a']['created'].hits == 4
 
