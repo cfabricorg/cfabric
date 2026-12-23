@@ -155,6 +155,7 @@ UPSTREAM = {
     "fns/method_call_var_comp_test.v": "",
     "fns/return_multi_aliased_fixed_array_test.v": "",
     "generic_optional_assignment_inference_test.v": "",
+    "generics/explicit_generic_call_args_inside_generic_fn_test.v": "",
     "generics/generic_array_call_membership_name_collision_test.v": "",
     "generics/generic_array_call_membership_test.v": "",
     "generics/generic_call_field_shift_test.v": "",
@@ -163,6 +164,7 @@ UPSTREAM = {
     "generics/generic_return_test.v": "",
     "generics/generic_sort_multi_instantiation_test.v": "",
     "generics/generic_struct_test.v": "",
+    "generics/generic_tuple_receiver_result_test.v": "",
     "generics/simplemodule/importing_test.v": "",
     "global_array_literal_init_test.v": "",
     "global_fixed_arr_init_test.v": (

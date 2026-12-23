@@ -1153,17 +1153,6 @@ static VNumericOperand infer_argument(VParser *p, VLexer argument, unsigned dept
     return argument.token.kind == ',' || argument.token.kind == ')' ? value : (VNumericOperand){0};
 }
 
-static int return_type_parameter(const VGenericFunction *generic, bool *optional) {
-    VLexer result = generic->parameters;
-    if (!v_skip_group(&result, '(')) return -1;
-    *optional = result.token.kind == '?';
-    if (*optional || result.token.kind == '!') v_advance(&result);
-    if (result.token.kind != V_NAME) return -1;
-    VToken payload = result.token;
-    v_advance(&result);
-    return result.token.kind == '{' ? parameter_index(&generic->type_params, payload.text) : -1;
-}
-
 /* For Chain[T] = Empty | Node[T], Node[int] supplies the same binding
  * as Chain[int]. Only forward an unchanged single type parameter. */
 static bool forwards_sum_parameter(const VGenericRecord *sum, VType actual) {
@@ -1534,24 +1523,40 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
         if (parameter.token.kind != ',') break;
         v_advance(&parameter);
     }
-    if (expected && (p->bindings || option_type(expected))) {
-        bool optional = false;
-        int index = return_type_parameter(generic, &optional);
-        if (index >= generic->receiver_params && !bindings->types[index]) {
-            /* In a specialized caller, the result can bind a parameter that
-             * neither the receiver nor the arguments constrain. */
-            bool wrapped = optional && option_type(expected);
-            VType payload = wrapped ? record_of(expected)->fields[0].type : expected;
+    /* The result of a comparison does not describe its operands. */
+    if (expected && argument.token.kind == ')') {
+        VLexer after = argument;
+        v_advance(&after);
+        if (precedence(infix_kind(&after)) == 3) expected = VT_VOID;
+    }
+    VLexer result = generic->parameters;
+    bool contextual = expected && (p->bindings || option_type(expected)) && v_skip_group(&result, '(');
+    VType payload = option_type(expected) ? record_of(expected)->fields[0].type : expected;
+    if (contextual) {
+        bool wrapped = result.token.kind == '?' && option_type(expected);
+        if (result.token.kind == '?' || result.token.kind == '!') v_advance(&result);
+        if (wrapped && result.token.kind == V_NAME) {
+            int index = parameter_index(&bindings->params, result.token.text);
             VType base = numeric_base(payload);
-            if ((p->bindings && !literal_types[index]) ||
-                (wrapped && literal_types[index] &&
-                 (floating(base) || (integer_width(base) && literal_types[index] == VT_INT))))
-                bindings->types[index] = payload;
+            if (index >= generic->receiver_params && literal_types[index] &&
+                (floating(base) || (integer_width(base) && literal_types[index] == VT_INT)))
+                literal_types[index] = payload;
         }
     }
-    for (uint8_t i = generic->receiver_params; i < bindings->params.count; i++) {
+    for (uint8_t i = generic->receiver_params; i < bindings->params.count; i++)
         if (!bindings->types[i]) bindings->types[i] = literal_types[i];
-        if (!bindings->types[i]) return false;
+    if (contextual && p->bindings) infer_type_component(bindings, generic->module, result, payload);
+
+    /* A cloned call can inherit its caller's type arguments. Delay this
+     * until actual specialization so nested calls can use parameter types. */
+    for (uint8_t i = generic->receiver_params; i < bindings->params.count; i++) {
+        if (bindings->types[i]) continue;
+        if (!p->bindings || depth || evaluated) return false;
+        const VTypeBindings *caller = &type_bindings.data[p->bindings - 1];
+        int pos = parameter_index(&caller->params, bindings->params.names[i]);
+        if (pos < 0) pos = i - generic->receiver_params;
+        if (pos >= caller->params.count || !caller->types[pos]) return false;
+        bindings->types[i] = caller->types[pos];
     }
     return true;
 }

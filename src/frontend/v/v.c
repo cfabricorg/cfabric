@@ -10700,7 +10700,8 @@ static VValue prefix(VParser *p) {
             value.numeric_literal = true;
             return postfix(p, value, start, false);
         }
-        VValue arg = expression(p, 6);
+        VType expected = expected_expression_type(p);
+        VValue arg = expected && p->bindings ? typed_expression(p, 6, expected) : expression(p, 6);
         if (tok.kind == '!') {
             require_type(tok.line, VT_BOOL, arg);
             return (VValue){.type = VT_BOOL, .wire = emit(p, OP_LNOT, FLAG_PURE | FLAG_BOOL, 0,
@@ -11219,7 +11220,7 @@ static VValue expression(VParser *p, int min_prec) {
             uint32_t outer = p->narrowing;
             p->narrowing = join_narrowing(outer, and ? lhs.narrow_if_true : lhs.narrow_if_false,
                                                       tok.line);
-            VValue rhs = expression(p, prec + 1);
+            VValue rhs = typed_expression(p, prec + 1, VT_BOOL);
             p->narrowing = outer;
             require_type(tok.line, VT_BOOL, rhs);
             write_slot(p, result, rhs);
@@ -11247,6 +11248,15 @@ static VValue expression(VParser *p, int min_prec) {
                 enum_type(array_of(lhs.type).element) ||
                 (kind(p) == '[' && (peek(p) == ']' || !array_of(lhs.type).length)))) ||
             (wide_integer(numeric_base(lhs.type)) && tok.kind != V_SHL && tok.kind != V_SHR && tok.kind != V_USHR);
+        if (p->bindings && prec >= 4 && tok.kind != V_SHL && tok.kind != V_SHR && tok.kind != V_USHR &&
+            !pointer_type(lhs.type) && !record_type(lhs.type)) {
+            VType context = expected_expression_type(p);
+            if (option_type(context)) context = record_of(context)->fields[0].type;
+            if (integer_width(context) || floating(context) || (context == VT_STRING && tok.kind == '+')) {
+                expected_rhs = context;
+                typed_rhs = true;
+            }
+        }
         VValue rhs;
         if ((tok.kind == V_IN || tok.kind == V_NOT_IN) && take_empty_array(p)) {
             rhs = empty_array(p, array_tag(lhs.type, 0, tok.line));
