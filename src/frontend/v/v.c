@@ -13293,10 +13293,11 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
                 value = coerce(p, underlying(target), value, oper.line, false);
                 value.type = target;
             } else {
-                /* Assignment truncates wide integers to u32. Calls still
-                 * require an explicit conversion for the same operands. */
-                bool truncate = target == VT_U32 && (value.type == VT_I64 || value.type == VT_USIZE);
-                value = coerce(p, target, value, oper.line, truncate);
+                /* Assignment converts a wide integer to the destination
+                 * width. Calls still require an explicit conversion. */
+                bool wide_assignment = (target == VT_U32 || target == VT_INT) &&
+                                       (value.type == VT_I64 || value.type == VT_USIZE);
+                value = coerce(p, target, value, oper.line, wide_assignment);
             }
             if (map) {
                 VValue current = field ? load_field(p, base, field) : local_value(p, index);

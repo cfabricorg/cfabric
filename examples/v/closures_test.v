@@ -174,3 +174,16 @@ fn test_callback_reference_signature() {
 	assert typeof(f).name == 'fn (int, &int, []&int) &int'
 	assert '${f}' == 'fn (int, &int, []&int) &int'
 }
+
+fn test_wide_arithmetic_updates_captured_int() {
+	mut total := 5
+	add := fn [mut total] (step i64) i64 {
+		total = total + step
+		return total
+	}
+	assert add(8) == 13
+	assert add(-4) == 9
+	assert total == 5
+	total = u64(0xffffffffffffffff)
+	assert total == -1
+}
