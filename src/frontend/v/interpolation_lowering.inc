@@ -400,7 +400,7 @@ static bool displayable_aggregate(VType type) {
     VType target = method_receiver_type(type);
     if (!record_type(target) || underlying(target) == VT_ARRAY_VIEW || int128_type(target)) return false;
     const VRecord *record = record_of(target);
-    if (target != type && (record->is_option || record->is_tuple || record->is_map)) return false;
+    if (target != type && (record->is_tuple || record->is_map)) return false;
     if (record->is_union && record->field_count > 1) {
         /* Do not interpret inactive pointer or string members as values. */
         for (uint32_t i = 0; i < record->field_count; i++) {
@@ -1005,14 +1005,21 @@ static VValue tuple_string(VParser *p, VValue value, VDisplayStyle style, int at
 }
 
 static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, int at) {
-    if (option_type(value.type)) {
+    VType target = method_receiver_type(value.type);
+    if (option_type(target)) {
+        bool reference = target != value.type;
         uint16_t result = typed_slot(p, VT_STRING);
         uint32_t done = label(p);
-        write_slot(p, result, string_constant(p, "Option(none)"));
+        if (reference) {
+            write_slot(p, result, string_constant(p, style.bare_nil ? "nil" : "&nil"));
+            branch(p, OP_BRZ, value.wire, done);
+            value.type = target;
+        }
+        write_slot(p, result, string_constant(p, reference ? "&Option(&nil)" : "Option(none)"));
         branch(p, OP_BRZ, load_field(p, value, &sum_tag_field).wire, done);
         VValue payload = void_option(value.type) ? constant(p, VT_INT, 0) : load_option_payload(p, value);
         VValue args[4] = {[3] = named_element_string(p, payload, style, at)};
-        write_slot(p, result, format_string(p, "Option(%s)", args, 4, at));
+        write_slot(p, result, format_string(p, reference ? "&Option(%s)" : "Option(%s)", args, 4, at));
         mark(p, done);
         return read_slot(p, VT_STRING, result);
     }

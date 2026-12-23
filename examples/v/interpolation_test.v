@@ -222,3 +222,12 @@ fn test_reference_number_format() {
 	assert '${r}' == '${voidptr(r)}'
 	assert '${r:x} ${opt:05}' == '2a 00042'
 }
+
+fn option_text[T](val T) string {
+	return '${&val}'
+}
+
+fn test_option_reference_format() {
+	assert option_text(?int(42)) == '&Option(42)'
+	assert option_text(?int(none)) == '&Option(&nil)'
+}
