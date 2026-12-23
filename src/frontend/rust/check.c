@@ -4588,9 +4588,26 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->array_len = e->u.unary.operand->array_len;
         }
         break;
-    case RS_EXPR_BINARY:
-        check_expr(ctx, e->u.binary.lhs);
-        check_expr(ctx, e->u.binary.rhs);
+    case RS_EXPR_BINARY: {
+        RsExpr *bl = e->u.binary.lhs, *br = e->u.binary.rhs;
+        bool bl_lit = bl->kind == RS_EXPR_INT || bl->kind == RS_EXPR_FLOAT;
+        bool br_lit = br->kind == RS_EXPR_INT || br->kind == RS_EXPR_FLOAT;
+        /* Check the non-literal side first so a bare literal picks up its
+         * type instead of defaulting before the context is known. */
+        if (bl_lit && !br_lit) {
+            check_expr(ctx, br);
+            if (!rs_type_is_unresolved(br->type) && br->type != RS_TY_VOID)
+                contextualize_expr(ctx->mod, bl, br->type, br->struct_id);
+            check_expr(ctx, bl);
+        } else if (br_lit && !bl_lit) {
+            check_expr(ctx, bl);
+            if (!rs_type_is_unresolved(bl->type) && bl->type != RS_TY_VOID)
+                contextualize_expr(ctx->mod, br, bl->type, bl->struct_id);
+            check_expr(ctx, br);
+        } else {
+            check_expr(ctx, bl);
+            check_expr(ctx, br);
+        }
         bool lhs_opt_tpl = e->u.binary.lhs->type == RS_TY_ENUM &&
             e->u.binary.lhs->struct_id >= 0 &&
             (size_t)e->u.binary.lhs->struct_id < ctx->mod->enum_count &&
@@ -4689,6 +4706,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             break;
         }
         break;
+    }
     case RS_EXPR_CAST:
         check_expr(ctx, e->u.cast.expr);
         if (e->u.cast.target == RS_TY_DYN &&

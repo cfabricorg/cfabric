@@ -4372,6 +4372,26 @@ def test_general_to_string_primitives():
     run_rs(src, expect_out="ok")
 
 
+def test_general_array_element_conversion():
+    # Arrays of equal length convert element-wise between numeric element
+    # types, and a literal operand takes its type from the other side.
+    src = (
+        "fn main() {\n"
+        "    let a = [1, 2];\n"
+        "    let b: [i32; 2] = a;\n"
+        "    let c: [u8; 2] = b;\n"
+        "    assert_eq!(b[0], 1);\n"
+        "    assert_eq!(b[1], 2);\n"
+        "    assert_eq!(c[0] as i32, 1);\n"
+        "    assert_eq!(c[1] as i32, 2);\n"
+        "    let big = 3000000000u64;\n"
+        "    assert_eq!(big == 3000000000, true);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_repr_packed():
     # repr(packed) removes inter-field padding and forces alignment 1.
     src = (
@@ -4734,6 +4754,7 @@ def main():
     test_general_slice_mutation_and_vec_coercion()
     test_general_enum_discriminants()
     test_general_repr_packed()
+    test_general_array_element_conversion()
     test_general_borrow_tuple_field()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()

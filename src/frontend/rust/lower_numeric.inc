@@ -622,6 +622,20 @@ static Value convert(Lower *l, Type t, Value v) {
         (t.elem == RS_TY_INFER || from.elem == RS_TY_INFER)) {
         return from.elem != RS_TY_INFER ? v : (Value){t, v.w, v.hi};
     }
+    if (t.kind == RS_TY_ARRAY && from.kind == RS_TY_ARRAY &&
+        t.len > 0 && t.len == from.len) {
+        Type te = element(l, t), fe = element(l, from);
+        if (!(te.kind == fe.kind && te.id == fe.id) &&
+            !record(l, te) && !record(l, fe)) {
+            Wire dest = frame(l, t);
+            unsigned tsz = layout(l, te).size, fsz = layout(l, fe).size;
+            for (size_t i = 0; i < t.len; i++) {
+                Value item = fetch(l, fe, v.w, (int)(i * fsz));
+                put(l, dest, (int)(i * tsz), convert(l, te, item));
+            }
+            return value(t, dest);
+        }
+    }
     /* &String coerces to &str. String is a one-word handle in this model, so
      * the byte length is not carried; the slice keeps the data pointer with a
      * zero length. This is an explicit lowering shim, not a silent success. */
