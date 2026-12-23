@@ -184,3 +184,19 @@ const wrapped_info = (&AppInfo{version: 'wrapped'})
 fn test_grouped_constant_reference() {
 	assert wrapped_info.version == 'wrapped'
 }
+
+struct DefaultEntry {
+	number int = 17
+}
+
+__global defaults DefaultEntry
+
+const numbers = [[defaults.number]!]!
+const records = [info, AppInfo{version: 'other'}]!
+const pointers = [&offset]!
+
+fn test_constant_array_dependencies() {
+	assert numbers[0][0] == 17
+	assert records[0].version == version && records[1].version == 'other'
+	assert pointers[0] == &offset
+}

@@ -16900,13 +16900,20 @@ static void lower_program_init(VParser *p) {
     }
     for (uint16_t i = 0; i < startup.module_count; i++) {
         uint16_t module = startup.modules[i];
+        /* Constant expressions can read the default fields of a global
+         * record. Initialize its storage before running constant getters. */
+        for (size_t j = 0; j < globals.count; j++) {
+            const VGlobal *global = &globals.data[j];
+            if (global->module == module && global->initialize_default)
+                call(p, OP_CORE_CALL, global->initializer_id, VT_VOID, NULL, 0, 0);
+        }
         for (size_t j = 0; j < constants.count; j++) {
             const VConstant *value = &constants.data[j];
             if (value->module == module && runtime_constant(value)) emit_constant_init(p, value->getter, &startup);
         }
         for (size_t j = 0; j < globals.count; j++) {
             const VGlobal *global = &globals.data[j];
-            if (global->module != module || (!global->initializer.kind && !global_initializer_body(global))) continue;
+            if (global->module != module || (!global->initializer.kind && !global->expression.token.kind)) continue;
             p->file = global->file;
             g_cf.diagnostic_file = p->program->files[p->file].path;
             if (global->initializer.kind) {

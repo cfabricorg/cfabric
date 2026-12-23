@@ -469,7 +469,9 @@ static VStaticValue parse_fixed_array_constant(VParser *p, CfStr name, int at) {
     return (VStaticValue){.type = type, .first = first, .count = array.length, .repeated = repeated};
 }
 
-static VStaticValue parse_static_array(VParser *p, CfStr name, VType element) {
+static VStaticValue parse_constant_expression(VParser *p, CfStr name, int min_prec, bool defer);
+
+static VStaticValue parse_static_array(VParser *p, CfStr name, VType element, bool defer) {
     int at = line(p);
     if (peek(p) == ']') {
         VType type = parse_type(p);
@@ -483,14 +485,15 @@ static VStaticValue parse_static_array(VParser *p, CfStr name, VType element) {
     bool save = p->declaring_records || p->saving_static;
     enter(p);
     uint32_t count = 0;
-    bool pending = false, untyped = !element;
+    bool pending = false, runtime = false, untyped = !element;
     do {
         if (!kind(p)) cf_die(at, "V: unterminated constant array literal");
         int element_line = line(p);
         VType expected = p->expected_enum, integer = p->expected_integer;
         p->expected_enum = enum_type(element) ? element : VT_VOID;
         p->expected_integer = wide_integer(element) ? element : VT_VOID;
-        VStaticValue value = parse_static_value(p, name);
+        VStaticValue value = parse_constant_expression(p, name, 1, defer);
+        runtime |= value.runtime;
         p->expected_enum = expected;
         p->expected_integer = integer;
         if (!count && !element) element = value.type;
@@ -509,10 +512,10 @@ static VStaticValue parse_static_array(VParser *p, CfStr name, VType element) {
     expect(p, ']', "']' after constant array");
     p->depth--;
     bool fixed = take(p, '!');
-    uint32_t first = finish_static_items(base, save && !pending, at);
+    uint32_t first = finish_static_items(base, save && !pending && !runtime, at);
     if (pending) return (VStaticValue){0};
     VType type = array_tag(element, fixed ? count : 0, at);
-    return (VStaticValue){.type = type, .first = first, .count = count};
+    return (VStaticValue){.type = type, .first = first, .count = count, .runtime = runtime};
 }
 
 static bool static_map_key_equal(VType type, VStaticValue a, VStaticValue b) {
@@ -650,7 +653,7 @@ static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer 
             value = (VStaticValue){.type = field->type, .value.function = (uint32_t)id + 1};
         } else {
             if (field->inline_array && kind(p) == '[')
-                value = parse_static_array(p, constant_name, array_of(field->type).element);
+                value = parse_static_array(p, constant_name, array_of(field->type).element, false);
             else
                 value = parse_static_value(p, constant_name);
             value = coerce_static_element(value, field->type, field_at);
@@ -845,6 +848,22 @@ static VStaticValue static_constant_reference(VParser *p, VToken name, bool defe
         p->constant_index_used = true;
         return (VStaticValue){.type = VT_INT, .value.integer = p->constant_array_index - 1};
     }
+    if (defer && kind(p) == '.') {
+        const VGlobal *global = find_global(current_module(p), name.text);
+        const VConstant *source = find_constant(current_module(p), name.text);
+        if (global || source) {
+            VType type;
+            if (global) type = global->type;
+            else {
+                size_t index = (size_t)(source - constants.data);
+                resolve_constant(p, &constants.data[index]);
+                type = infer_constant_type(p, &constants.data[index]);
+            }
+            type = path_value_type(p, type, &p->lex, true);
+            if (!type) cf_die(name.line, "V: invalid constant field access");
+            return (VStaticValue){.type = type, .runtime = true};
+        }
+    }
     CfStr qualifier = {0};
     if (take(p, '.')) {
         qualifier = name.text;
@@ -973,8 +992,6 @@ static VStaticValue parse_static_branch(VParser *p, CfStr name) {
     return value;
 }
 
-static VStaticValue parse_constant_expression(VParser *p, CfStr name, int min_prec, bool defer);
-
 static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
     if (kind(p) == V_CT_EVAL || (kind(p) == '$' && token(p).text.len > 1) ||
         (kind(p) == V_NAME && peek(p) == '(' && comptime_value_function(p, token(p))))
@@ -1008,6 +1025,18 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
         v_advance(&p->lex);
         skip_block(&p->lex);
         return (VStaticValue){.runtime = true};
+    }
+    if (kind(p) == '&' && peek(p) == V_NAME && (defer || p->scanning_static)) {
+        VLexer after = p->lex;
+        v_advance(&after);
+        VToken target = after.token;
+        v_advance(&after);
+        if (after.token.kind == ',' || after.token.kind == ']' || after.token.kind == '}') {
+            p->lex = after;
+            if (p->scanning_static) return (VStaticValue){0};
+            VStaticValue item = static_constant_reference(p, target, true);
+            return (VStaticValue){.type = typed_pointer_tag(item.type, 1, target.line), .runtime = true};
+        }
     }
     if (kind(p) == '&' || kind(p) == V_AND) {
         VType type = VT_VOID;
@@ -1124,7 +1153,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
         entry.type = VT_BOOL;
         entry.value.integer = literal_token.kind == V_TRUE;
     } else if (!negative && !positive && kind(p) == '[') {
-        return parse_static_array(p, name, VT_VOID);
+        return parse_static_array(p, name, VT_VOID, defer);
     } else if (!negative && !positive && kind(p) == '{') {
         return parse_static_map(p, name);
     } else if (!negative && !positive && !p->comptime_frame && static_record_literal(p->lex, &body)) {
