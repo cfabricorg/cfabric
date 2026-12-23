@@ -10249,10 +10249,13 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
     }
     if (kind(p) == V_IS || kind(p) == V_NOT_IS) return value;
     if (kind(p) == '{' && p->depth == p->match_subject_depth) return value;
-    /* A shared sum alias is formatted from its locked storage. Arithmetic
-     * within a display expression still uses the narrowed payload. */
-    if (p->depth == p->display_depth && value.shared && alias_type(value.type) && sum_type(value.type) &&
-        (kind(p) == '}' || kind(p) == ':' || kind(p) == ')')) return value;
+    /* A shared sum alias is formatted from its locked storage. A custom
+     * str method also needs the full sum, even under a variant guard. */
+    if (p->depth == p->display_depth && alias_type(value.type) && sum_type(value.type) &&
+        (kind(p) == '}' || kind(p) == ':' || kind(p) == ')')) {
+        VToken name = {.text = CF_STR_LIT("str"), .kind = V_NAME, .line = line(p)};
+        if (value.shared || find_method(p, value, name, false) >= 0) return value;
+    }
     return narrow_variant_value(p, value, line(p));
 }
 

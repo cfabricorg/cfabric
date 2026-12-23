@@ -711,6 +711,8 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         int id = find_method(p, receiver, name, false);
         if (id >= 0) {
             const VFunction *method = &functions[id];
+            VType alias = alias_type(receiver.type) && sum_type(receiver.type) &&
+                          method->receiver == underlying(receiver.type) ? receiver.type : VT_VOID;
             if (method->param_count != 1 || method->result != VT_STRING ||
                 parameter_bit(method->mutable_params, 0) || method->inactive)
                 cf_die(at, "V: interpolation requires an active str() string method with a read-only receiver");
@@ -727,6 +729,10 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
                 value = read_slot(p, VT_STRING, result);
             } else {
                 value = invoke_function(p, id, &receiver, at);
+            }
+            if (alias) {
+                VValue args[5] = {[3] = string_constant(p, type_name(alias)), [4] = value};
+                value = format_string(p, "%s(%s)", args, 5, at);
             }
         }
     }

@@ -264,3 +264,32 @@ fn test_alias_cast_preserves_distinct_variant_tags() {
 	assert (original as SizeAlias).n == 8
 	assert original !is SizeAlias
 }
+
+type DisplaySum = int | string
+
+fn (v DisplaySum) str() string {
+	return 'base'
+}
+
+type InheritedText = DisplaySum
+type OwnText = DisplaySum
+
+fn (v OwnText) str() string {
+	return 'custom'
+}
+
+fn test_alias_sum_methods_after_type_check() {
+	first := InheritedText(DisplaySum(42))
+	if first is int {
+		assert '${first}' == 'InheritedText(base)'
+		assert first + 1 == 43
+	} else {
+		assert false
+	}
+	second := OwnText(DisplaySum('hello'))
+	if second is string {
+		assert '${second}' == 'custom'
+	} else {
+		assert false
+	}
+}
