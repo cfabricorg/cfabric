@@ -79,6 +79,9 @@ UPSTREAM = {
     "builtin_maps/map_reference_enum_comparison_test.v": "",
     "builtin_maps/map_selector_assign_test.v": "1\n",
     "builtin_maps/map_value_field_postfix_test.v": "",
+    "builtin_strings_and_interpolation/string_interpolation_test.v": "",
+    "builtin_strings_and_interpolation/string_interpolation_floats_test.v": "",
+    "builtin_strings_and_interpolation/string_interpolation_plus_format_test.v": "",
     "builtin_strings_and_interpolation/string_interpolation_function_test.v": (
         "fn () (string, bool)\nfn (string) string\nInfo{\n    aa: fn () string\n    bb: 22\n}\n"
         "[fn () string, fn () string]\n{'aaa': fn () string, 'bbb': fn () string}\n"

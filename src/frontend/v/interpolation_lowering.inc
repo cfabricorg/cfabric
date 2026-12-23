@@ -254,6 +254,124 @@ static VValue format_integer_digits(VParser *p, VValue digits, VValue end, VValu
     return format_string(p, left ? "%-*s" : "%*s", padded, 5, at);
 }
 
+/* V rounds the shortest round-tripping decimal, then fills unused
+ * fractional places with zeroes. Formatting the raw binary fraction
+ * with %f instead exposes extra digits at high precision. */
+static VValue fixed_decimal(VParser *p, int convert, VValue mantissa, VValue exponent,
+                            VValue places, bool trim, int at) {
+    VValue zero = constant(p, VT_INT, 0), one = constant(p, VT_INT, 1);
+    VValue ten = constant(p, VT_USIZE, 10);
+    uint16_t coefficient = typed_slot(p, VT_USIZE), scale = slot(p);
+    uint32_t rounded = label(p), drop = label(p);
+    write_slot(p, coefficient, constant(p, VT_USIZE, 0));
+    write_slot(p, scale, zero);
+    branch(p, OP_BRZ, op(p, OP_OR, mantissa.wire, exponent.wire), rounded);
+    VValue decimal = invoke_function(p, convert, (VValue[]){mantissa, exponent}, at);
+    const VRecord *record = record_of(decimal.type);
+    VValue m = load_field(p, decimal, &record->fields[0]);
+    VValue e = load_field(p, decimal, &record->fields[1]);
+    write_slot(p, coefficient, m);
+    write_slot(p, scale, e);
+
+    /* Discard digits from the right. Only the last discarded digit
+     * determines whether to carry into the retained portion. */
+    mark(p, drop);
+    m = read_slot(p, VT_USIZE, coefficient);
+    e = read_slot(p, VT_INT, scale);
+    branch(p, OP_BRNZ, compare(p, CC_GE, int_op(p, OP_ADD, e, places), zero).wire, rounded);
+    VValue quotient = int_op(p, OP_UDIV, m, ten);
+    VValue remainder = int_op(p, OP_UMOD, m, ten);
+    e = int_op(p, OP_ADD, e, one);
+    write_slot(p, coefficient, quotient);
+    write_slot(p, scale, e);
+    branch(p, OP_BRNZ, int_op(p, OP_ADD, e, places).wire, drop);
+    VValue carry = compare(p, CC_GE, remainder, constant(p, VT_USIZE, 5));
+    write_slot(p, coefficient, int_op(p, OP_ADD, quotient, carry));
+    mark(p, rounded);
+    m = read_slot(p, VT_USIZE, coefficient);
+    e = read_slot(p, VT_INT, scale);
+
+    /* Leave at least one digit before the decimal point. */
+    VValue width = int_op(p, OP_SUB, one, e);
+    width.wire = word_select(p, compare(p, CC_LT, width, one).wire, one.wire, width.wire);
+    VValue zeros = int_op(p, OP_ADD, places, e);
+    VValue args[7] = {[3] = width, [4] = m, [5] = zeros, [6] = zero};
+    VValue digits = format_string(p, "%.*llu%.*d", args, 7, at);
+    VValue length = collection_length(p, digits, at);
+    VValue whole = int_op(p, OP_SUB, length, places);
+    if (trim) {
+        VValue end = trim_edge(p, digits, string_constant(p, "0"), one, whole, length, true);
+        places = int_op(p, OP_SUB, end, whole);
+    }
+    VValue point = string_constant(p, "."), empty = string_constant(p, "");
+    point.wire = word_select(p, places.wire, point.wire, empty.wire);
+    VValue fraction = {.type = VT_STRING, .wire = op(p, OP_ADD, digits.wire, whole.wire)};
+    VValue parts[8] = {[3] = whole, [4] = digits, [5] = point, [6] = places, [7] = fraction};
+    return format_string(p, "%.*s%s%.*s", parts, 8, at);
+}
+
+static VValue trimmed_exponent(VParser *p, VValue magnitude, VValue places, int at) {
+    VValue zero = constant(p, VT_INT, 0), one = constant(p, VT_INT, 1);
+    places.wire = word_select(p, places.wire, int_op(p, OP_SUB, places, one).wire, zero.wire);
+    VValue text = format_string(p, "%.*e", (VValue[5]){[3] = places, [4] = magnitude}, 5, at);
+    VValue suffix = find_byte(p, text, constant(p, VT_BYTE, 'e'), collection_length(p, text, at));
+    VValue end = {.type = VT_INT, .wire = op(p, OP_SUB, suffix.wire, text.wire)};
+    end = trim_edge(p, text, string_constant(p, "0"), one, one, end, true);
+    end = trim_edge(p, text, string_constant(p, "."), one, one, end, true);
+    return format_string(p, "%.*s%s", (VValue[6]){[3] = end, [4] = text, [5] = suffix}, 6, at);
+}
+
+static VValue decimal_float_string(VParser *p, int convert, VValue value, VInterpolationFormat spec, int at) {
+    const char *point = memchr(spec.modifiers.ptr, '.', spec.modifiers.len);
+    const char *end = spec.modifiers.ptr + spec.modifiers.len;
+    spec.modifiers.len = point - spec.modifiers.ptr;
+    VValue places = spec.digits;
+    if (!places.type) {
+        VInterpolationFormat decimal = {.modifiers = cf_str_between(point + 1, end)};
+        places = constant(p, VT_INT, interpolation_width(decimal, false, at));
+    } else {
+        VValue negative = compare(p, CC_LT, places, constant(p, VT_INT, 0));
+        places.wire = word_select(p, negative.wire, constant(p, VT_INT, 6).wire, places.wire);
+    }
+    VValue raw = stack_value(p, VT_POINTER, reserve_stack(p, 8, 8));
+    store_field(p, raw, &(VField){.type = VT_F64}, value);
+    VValue bits = load_field(p, raw, &(VField){.type = VT_USIZE});
+    VValue sign = {.type = VT_BOOL, .wire = op(p, OP_LSR, bits.wire, word_constant(p, 63))};
+    VValue mantissa = {.type = VT_USIZE, .wire = op(p, OP_AND, bits.wire, word_constant(p, 0xfffffffffffff))};
+    VValue exponent = {.type = VT_USIZE, .wire = op(p, OP_AND, word_constant(p, 2047),
+                       op(p, OP_LSR, bits.wire, word_constant(p, 52)))};
+    uint16_t result = typed_slot(p, VT_STRING);
+    uint32_t finite = label(p), done = label(p);
+    branch(p, OP_BRNZ, compare(p, CC_NE, exponent, constant(p, VT_USIZE, 2047)).wire, finite);
+    VInterpolationFormat special = spec;
+    special.conversion = spec.conversion ? spec.conversion : 'f';
+    special.digits = (VValue){0};
+    write_slot(p, result, fixed_float_string(p, value, special, at));
+    jump(p, done);
+    mark(p, finite);
+    bool trim = !spec.conversion;
+    uint16_t text = typed_slot(p, VT_STRING);
+    uint32_t padded = label(p);
+    if (trim) {
+        uint32_t fixed = label(p);
+        VValue magnitude = float_op(p, OP_FABS, value, WIRE_NONE);
+        branch(p, OP_BRZ, op(p, OP_OR, mantissa.wire, exponent.wire), fixed);
+        uint16_t small = float_compare(p, CC_LT, magnitude, float_constant(p, VT_F64, 0.00001));
+        uint16_t large = float_compare(p, CC_GE, magnitude, float_constant(p, VT_F64, 999999.0));
+        branch(p, OP_BRZ, op(p, OP_OR, small, large), fixed);
+        write_slot(p, text, trimmed_exponent(p, magnitude, places, at));
+        jump(p, padded);
+        mark(p, fixed);
+    }
+    write_slot(p, text, fixed_decimal(p, convert, mantissa, exponent, places, trim, at));
+    mark(p, padded);
+    VValue digits = read_slot(p, VT_STRING, text);
+    VValue limit = {.type = VT_POINTER, .wire = op(p, OP_ADD, digits.wire, collection_length(p, digits, at).wire)};
+    write_slot(p, result, format_integer_digits(p, digits, limit, sign, spec, at));
+    mark(p, done);
+    return read_slot(p, VT_STRING, result);
+}
+
 static VValue interpolate_binary(VParser *p, VValue value, VInterpolationFormat spec, int at) {
     VValue zero = constant(p, VT_INT, 0), one = constant(p, VT_INT, 1);
     VValue negative = unsigned_integer(value.type) ? constant(p, VT_BOOL, false) : compare(p, CC_LT, value, zero);
@@ -658,12 +776,28 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     if (floating(value.type) && !spec.precision && (!spec.conversion || spec.conversion == 'g') &&
         (!spec.modifiers.len || (spec.modifiers.len == 1 && *spec.modifiers.ptr == '-')))
         spec.plus = false;
-    if (floating(value.type) && !spec.modifiers.len && !spec.conversion) {
-        VToken method = {.kind = V_NAME, .text = CF_STR_LIT("str"), .line = at};
+    if (floating(value.type)) {
         for (uint16_t i = 1; i < p->program->module_count; i++) {
             if (!cf_str_eq(p->program->modules[i].name, CF_STR_LIT("strconv"))) continue;
-            int id = register_vlib_function(p, value.type, method);
-            if (id >= 0) value = invoke_function(p, id, &value, at);
+            if (!spec.modifiers.len && !spec.conversion) {
+                VToken method = {.kind = V_NAME, .text = CF_STR_LIT("str"), .line = at};
+                int id = register_vlib_function(p, value.type, method);
+                if (id >= 0) value = invoke_function(p, id, &value, at);
+            } else if (spec.precision && (!spec.conversion || spec.conversion == 'f' || spec.conversion == 'F')) {
+                int id = find_function(p, i, CF_STR_LIT("f64_to_decimal"), VT_VOID);
+                if (id >= 0) {
+                    const VFunction *fn = &functions[id];
+                    const VRecord *decimal = record_type(fn->result) ? record_of(fn->result) : NULL;
+                    if (fn->param_count != 2 || fn->params[0] != VT_USIZE || fn->params[1] != VT_USIZE ||
+                        !decimal || decimal->field_count != 2 || decimal->fields[0].type != VT_USIZE ||
+                        decimal->fields[1].type != VT_INT || field_index(decimal, CF_STR_LIT("m")) != 0 ||
+                        field_index(decimal, CF_STR_LIT("e")) != 1)
+                        cf_die(at, "V: incompatible strconv.f64_to_decimal signature");
+                    value = coerce(p, VT_F64, value, at, false);
+                    value = decimal_float_string(p, id, value, spec, at);
+                    spec = (VInterpolationFormat){0};
+                }
+            }
             break;
         }
     }
