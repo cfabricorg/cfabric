@@ -658,18 +658,21 @@ static bool attribute_matches(VFieldAttribute attribute, VType expected) {
     return false;
 }
 
+/* A method type test compares the bound signature, without the receiver. */
+static bool comptime_method_matches(VParser *p, const VFunction *method, int at) {
+    bool negate = kind(p) == V_NOT_IS;
+    v_advance(&p->lex);
+    VType expected = parse_type(p);
+    VType full = callback_tag(method->result, method->params, method->param_count,
+                              method->mutable_params, method->variadic, at);
+    VType bound = bound_callback_type(*callback_of(full), at);
+    return compatible_callback(bound, expected, 0) != negate;
+}
+
 static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *guard) {
     const VComptimeField *binding = find_comptime_binding(p, subject.text);
-    if (binding && binding->method && (kind(p) == V_IS || kind(p) == V_NOT_IS)) {
-        bool negate = kind(p) == V_NOT_IS;
-        v_advance(&p->lex);
-        VType expected = parse_type(p);
-        const VFunction *method = binding->method;
-        VType full = callback_tag(method->result, method->params, method->param_count,
-                                  method->mutable_params, method->variadic, subject.line);
-        VType bound = bound_callback_type(*callback_of(full), subject.line);
-        return compatible_callback(bound, expected, 0) != negate;
-    }
+    if (binding && binding->method && (kind(p) == V_IS || kind(p) == V_NOT_IS))
+        return comptime_method_matches(p, binding->method, subject.line);
     if (binding && binding->attribute.name.len && (kind(p) == V_IS || kind(p) == V_NOT_IS)) {
         bool negate = kind(p) == V_NOT_IS;
         v_advance(&p->lex);
@@ -705,6 +708,8 @@ static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *gu
         VToken member = expect(p, V_NAME, "a compile-time method property");
         if (cf_str_eq(member.text, CF_STR_LIT("is_pub")))
             return comptime_scalar_condition(p, (VStaticValue){.type = VT_BOOL, .value.integer = binding->method->public});
+        if (cf_str_eq(member.text, CF_STR_LIT("typ")) && (kind(p) == V_IS || kind(p) == V_NOT_IS))
+            return comptime_method_matches(p, binding->method, member.line);
         if (!cf_str_eq(member.text, CF_STR_LIT("return_type")))
             cf_die(member.line, "V: unsupported compile-time method property '%.*s'", CF_STR_FMT(member.text));
         type = binding->method->result;

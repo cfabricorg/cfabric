@@ -192,3 +192,29 @@ fn test_comptime_shift_parameter_width() {
 	assert $comptime(native_shift(-2147483648)) == native_shift(-2147483648)
 	assert $comptime(narrow_shift(-2147483648)) == 1073741824
 }
+
+struct SignatureCheck {
+mut:
+	calls int
+}
+
+fn (mut check SignatureCheck) update() {
+	check.calls++
+}
+
+fn (check SignatureCheck) count() int {
+	return check.calls
+}
+
+fn test_method_type_does_not_include_receiver() {
+	mut check := SignatureCheck{}
+	$for method in SignatureCheck.methods {
+		$if method.typ is fn() {
+			check.$method()
+		}
+		$if method.typ !is fn() {
+			assert method.name == 'count'
+		}
+	}
+	assert check.count() == 1
+}
