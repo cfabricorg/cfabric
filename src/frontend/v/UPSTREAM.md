@@ -1,8 +1,7 @@
 # Reference V compatibility notes
 
-**4 of 34 upstream findings remain open as of 2026-12-23.** Three have pending
-fixes. The fourth concerns printing a mutable loop binding on native ARM64.
-All four reproduce on [V `aa13c8111c`](https://github.com/vlang/v/commit/aa13c8111cb35be42f6cdef61cb39023676484e2).
+**4 of 34 upstream findings remain open as of 2026-12-23.** Each has a pending
+pull request. All four reproduce on [V `aa13c8111c`](https://github.com/vlang/v/commit/aa13c8111cb35be42f6cdef61cb39023676484e2).
 
 The previous 30 fixes
 are in [V `2f982fb48c`](https://github.com/vlang/v/commit/2f982fb48c6d7a9d81771a6400477a2310908da9).
@@ -90,7 +89,7 @@ fn main() {
 
 ## ARM64 loses the sum type tag when printing a mutable loop binding
 
-**Open on V `aa13c8111c`**
+**Proposed fix in [vlang/v#35838](https://github.com/vlang/v/pull/35838)**
 
 The [mutable iteration case](https://github.com/vlang/v/blob/aa13c8111c/vlib/v/tests/aliases/alias_smartcast_str_test.v)
 expects `AliasValue(Value(5))`. With `-gc none`, Clang prints that value and
