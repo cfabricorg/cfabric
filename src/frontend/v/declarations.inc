@@ -914,6 +914,13 @@ static VType inference_array_literal(VParser *p, VLexer start, VLexer *argument,
 }
 
 static VType inference_map_literal(VParser *p, VLexer start, VLexer *argument, unsigned depth) {
+    if (argument->token.kind == V_INCLUSIVE) {
+        v_advance(argument);
+        VType source = inference_expression(p, argument, 1, depth + 1).type;
+        if (!map_type(source) || !v_skip_group(&start, '{')) return VT_VOID;
+        *argument = start;
+        return path_value_type(p, source, argument, true);
+    }
     VType key = inference_expression(p, argument, 1, depth + 1).type;
     if (!key || argument->token.kind != ':') return VT_VOID;
     v_advance(argument);

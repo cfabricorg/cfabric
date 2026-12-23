@@ -1409,7 +1409,7 @@ static bool dotted_call(VLexer lex) {
 static bool take_runtime_group(VParser *p) {
     int open = kind(p), close = open == '[' ? ']' : open == '(' ? ')' : '}';
     unsigned depth = 1;
-    bool runtime = false;
+    bool runtime = open == '{' && peek(p) == V_INCLUSIVE;
     VLexer item = p->lex;
     while (depth) {
         v_advance(&item);

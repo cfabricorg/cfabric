@@ -11434,6 +11434,20 @@ static VValue map_literal(VParser *p, VType expected) {
         if (!expected) cf_die(at, "V: an empty map literal needs a known type");
         return default_value(p, expected);
     }
+    VValue updated = {0};
+    if (take(p, V_INCLUSIVE)) {
+        int entry = line(p);
+        VValue source = expression(p, 1);
+        if (!map_type(source.type)) cf_die(entry, "V: expected a map after '...'");
+        if (expected) source = coerce(p, expected, source, entry, false);
+        else expected = source.type;
+        updated = copy_array_value(p, source, p->array_scope, V_RECORD_CLONE);
+        p->array_scope_used = true;
+        updated.writable = true;
+        if (!take(p, ',') && kind(p) != '}' && line(p) == entry)
+            cf_die(line(p), "V: expected ',' or '}' after map base value");
+        if (take(p, '}')) return updated;
+    }
     const VRecord *target = expected ? record_of(expected) : NULL;
     VType key = target ? array_of(target->fields[0].type).element : VT_VOID;
     VType value = target ? array_of(target->fields[1].type).element : VT_VOID;
@@ -11464,15 +11478,20 @@ static VValue map_literal(VParser *p, VType expected) {
     size_t count = (array_items.count - base) / 2;
     if (count > INT32_MAX) cf_die(at, "V: map literal is too large");
     VType type = expected ? expected : map_tag(key, value, at);
-    VValue map = new_record(p, type);
-    const VRecord *record = record_of(type);
-    VValue capacity = constant(p, VT_INT, (int64_t)count);
-    VValue length = static_keys ? capacity : constant(p, VT_INT, 0);
-    VValue keys = allocate_array(p, record->fields[0].type, length, capacity, p->array_scope);
-    VValue values = allocate_array(p, record->fields[1].type, length, capacity, p->array_scope);
-    store_field(p, map, &record->fields[0], keys);
-    store_field(p, map, &record->fields[1], values);
-    set_local_map_owner(p, map);
+    VValue map = updated, keys = {0}, values = {0};
+    if (updated.type) {
+        static_keys = false;
+    } else {
+        map = new_record(p, type);
+        const VRecord *record = record_of(type);
+        VValue capacity = constant(p, VT_INT, (int64_t)count);
+        VValue length = static_keys ? capacity : constant(p, VT_INT, 0);
+        keys = allocate_array(p, record->fields[0].type, length, capacity, p->array_scope);
+        values = allocate_array(p, record->fields[1].type, length, capacity, p->array_scope);
+        store_field(p, map, &record->fields[0], keys);
+        store_field(p, map, &record->fields[1], values);
+        set_local_map_owner(p, map);
+    }
     for (uint32_t i = 0; i < count; i++) {
         VValue k = array_items.data[base + 2 * i], v = array_items.data[base + 2 * i + 1];
         if (static_keys) {

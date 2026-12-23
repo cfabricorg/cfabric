@@ -41,3 +41,24 @@ fn test_map_keys_snapshot() {
 	assert 'first' in table && 'changed' !in table
 	assert map[string]int{}.keys().len == 0
 }
+
+const updated_aliases = {
+	...aliases
+	'first': 40
+	'third': 43
+}
+
+fn test_map_update_literal() {
+	mut changed := {
+		...updated_aliases
+		'second': 5
+	}
+	copy := { ...changed }
+	changed['first'] = 1
+	changed['fourth'] = 4
+	assert copy.keys() == ['first', 'second', 'third']
+	assert copy['first'] == 40
+	assert copy['second'] == 5
+	assert updated_aliases['second'] == 42
+	assert aliases['first'] == 41
+}
