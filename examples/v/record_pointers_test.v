@@ -432,3 +432,28 @@ fn test_mutable_parameter_reference() {
 	assert save_link(mut tail, &head.next) == u64(tail)
 	assert head.next == tail
 }
+
+__global sequence = 5
+
+fn next_index(mut calls Counter) int {
+	calls.value++
+	return 1
+}
+
+fn test_postfix_values() {
+	first := sequence++
+	mut counter := Counter{}
+	counter.value = sequence++
+	assert first == 5 && counter.value == 6 && sequence == 7
+	old := counter.value--
+	assert old == 6 && counter.value == 5
+	mut calls := Counter{}
+	mut values := [10, 20]
+	prev := values[next_index(mut calls)]++
+	assert prev == 20 && values[1] == 21 && calls.value == 1
+	mut ptr := unsafe { &values[0] }
+	unsafe {
+		start := ptr++
+		assert *start == 10 && *ptr == 21
+	}
+}

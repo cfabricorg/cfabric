@@ -7791,7 +7791,23 @@ static CfStr comptime_string(VParser *p, VToken tok) {
     }
 }
 
+static bool assignment_path(VLexer *lex);
+static VValue assignment_with_value(VParser *p, VAssignment context, VValue supplied);
+
 static VValue operand(VParser *p) {
+    if (kind(p) == V_NAME) {
+        VLexer path = p->lex;
+        v_advance(&path);
+        if (assignment_path(&path) && (path.token.kind == V_INC || path.token.kind == V_DEC)) {
+            /* Use the assignment's original load so subscripts run only once. */
+            VValue before = assignment_with_value(p, V_ASSIGN_STATEMENT, (VValue){0});
+            if (!before.type) cf_die(path.token.line, "V: unsupported postfix expression target");
+            if (kind(p) == ')' || kind(p) == ']')
+                v_warning(p, path.token.line, "`%.*s` operator can only be used as a statement",
+                          CF_STR_FMT(path.token.text));
+            return before;
+        }
+    }
     if (lock_start(p)) {
         VJoin join = {.slot = WIRE_NONE};
         if (lock_block(p, &join)) return (VValue){.wire = WIRE_NONE, .terminates = true};
@@ -12887,7 +12903,7 @@ static bool assign_string_length(VParser *p, int index, VLexer path, VToken oper
 
 static void store_result(VParser *p, VValue destination, VValue value, bool global, int at);
 
-static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
+static void assignment_body(VParser *p, VAssignment context, VValue supplied, VValue *previous) {
     int at = line(p);
     if (cf_str_eq(token(p).text, CF_STR_LIT("C")) && peek(p) == '.') {
         v_advance(&p->lex);
@@ -13152,6 +13168,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
         if (arithmetic) {
             if (map) cf_die(oper.line, "V: a map assignment requires '='");
             VValue before = field && (!local || has_path) ? load_field(p, base, field) : local_value(p, index);
+            *previous = before;
             value = updated_value(p, before, value, arithmetic, oper.line);
         } else {
             if (field && field->reflected_write && enum_type(target) && integer_width(value.type)) {
@@ -13193,7 +13210,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
     }
 }
 
-static void assignment_with_value(VParser *p, VAssignment context, VValue supplied) {
+static VValue assignment_with_value(VParser *p, VAssignment context, VValue supplied) {
     int id = kind(p) == V_NAME ? find_local(p, token(p).text) : -1;
     unsigned base = p->defer_count;
     VLexer path = p->lex;
@@ -13216,9 +13233,11 @@ static void assignment_with_value(VParser *p, VAssignment context, VValue suppli
             p->defers[p->defer_count++] = (VDefer){.unlock = lock.wire + 1, .locked_local = id + 1, .locked_field = offset};
         }
     }
-    assignment_body(p, context, supplied);
+    VValue previous = {0};
+    assignment_body(p, context, supplied, &previous);
     emit_defers(p, base);
     p->defer_count = base;
+    return previous;
 }
 
 static void assignment(VParser *p, VAssignment context) {
