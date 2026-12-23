@@ -235,3 +235,35 @@ fn test_optional_variant_preserves_none() {
 	assert choice != none
 	assert choice? is ?int
 }
+
+struct Counted {
+mut:
+	value int
+}
+
+fn change_count(mut count ?Counted) {
+	if mut current := count {
+		current.value++
+	}
+}
+
+fn replace_count(mut count ?Counted) {
+	change_count(mut count)
+	saved := count or { panic('missing') }
+	assert saved.value == 8
+	count = Counted{40}
+	change_count(mut count)
+	assert (count or { panic('lost') }).value == 41
+	count = none
+	assert count == none
+}
+
+fn test_plain_record_as_mutable_option() {
+	mut plain := Counted{7}
+	change := replace_count
+	change(mut plain)
+	assert plain.value == 8
+	mut optional := ?Counted(Counted{7})
+	change(mut optional)
+	assert optional == none
+}

@@ -98,7 +98,8 @@ typedef struct {
     uint16_t iteration_address; /* Address of a mutable iteration element, plus one. */
     uint16_t enum_slot, scalar_address; /* Writable enum slot or scalar address wire, plus one. */
     uint16_t array_binding; /* Wire to a writable array header, plus one. */
-    uint16_t option_address; /* Original field address before an interface read, plus one. */
+    uint16_t option_address; /* Original option storage before a read, plus one. */
+    uint16_t payload_address; /* Mutable record payload selected by an option guard, plus one. */
     uint16_t snapshot_data; /* Data pointer saved when copying an array header, plus one. */
     uint16_t array_slot, element_owner; /* Indexed array's slot and allocation owner, plus one. */
     uint16_t buffer_storage; /* Optional wire to the allocating frame's buffer metadata, plus one. */
@@ -2089,8 +2090,44 @@ static VValue pack_option(VParser *p, VType type, VValue payload, int at) {
     return value;
 }
 
+/* A plain record passed to mut ?T has a temporary option binding but
+ * its payload aliases the caller. Only the argument slot uses this tag.
+ * Replacing the binding stores a normal option and ends the borrow. */
+enum { V_OPTION_BORROWED = 2 };
+
+static VValue borrow_option_record(VParser *p, VType type, VValue payload) {
+    VValue option = new_record(p, type);
+    store_field(p, option, &sum_tag_field, constant(p, VT_INT, V_OPTION_BORROWED));
+    VField address = {.type = VT_POINTER, .offset = record_of(type)->fields[0].offset};
+    store_field(p, option, &address, payload);
+    return option;
+}
+
+static VValue read_mutable_record_option(VParser *p, VValue option) {
+    const VField *field = &record_of(option.type)->fields[0];
+    VValue tag = load_field(p, option, &sum_tag_field);
+    VValue borrowed = compare(p, CC_EQ, tag, constant(p, VT_INT, V_OPTION_BORROWED));
+    VValue payload = record_at(p, option, field->type, field->offset);
+    VValue ref = load_field(p, payload, &(VField){.type = VT_POINTER});
+    payload.wire = emit(p, OP_MUX, FLAG_PURE, 0, ref.wire, payload.wire, borrowed.wire, 0);
+    /* Reads and copies must never expose the internal tag or the borrowed
+     * pointer. Keep the original addresses for mutation and forwarding. */
+    VValue value = new_record(p, option.type);
+    uint32_t done = label(p);
+    branch(p, OP_BRZ, borrowed.wire, done);
+    store_field(p, value, &sum_tag_field, constant(p, VT_INT, 1));
+    store_field(p, value, field, payload);
+    mark(p, done);
+    value.wire = emit(p, OP_MUX, FLAG_PURE, 0, value.wire, option.wire, borrowed.wire, 0);
+    value.option_address = option.wire + 1;
+    value.payload_address = payload.wire + 1;
+    return value;
+}
+
 static VValue load_option_payload(VParser *p, VValue option) {
     if (void_option(option.type)) return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
+    if (option.payload_address)
+        return (VValue){.type = record_of(option.type)->fields[0].type, .wire = option.payload_address - 1, .writable = true};
     return load_field(p, option, &record_of(option.type)->fields[0]);
 }
 
@@ -2267,7 +2304,12 @@ static VValue local_value(VParser *p, int index) {
         value.array_binding = binding + 1;
     }
     value.borrowed_array = local->borrowed_array && local->array_parameter;
-    value.borrowed_option = local->borrowed_record && local->mutable && option_type(local->type);
+    bool borrowed_option = local->borrowed_record && local->mutable && option_type(local->type);
+    if (borrowed_option) {
+        VType payload = record_of(local->type)->fields[0].type;
+        if (record_type(payload) && record_of(payload)->size) value = read_mutable_record_option(p, value);
+    }
+    value.borrowed_option = borrowed_option;
     value.reflected_option = p->comptime_field && option_type(local->type);
     value.numeric_spelling = local->numeric_spelling;
     value.failure = local->implicit && cf_str_eq(local->name, CF_STR_LIT("err"));
@@ -6277,6 +6319,7 @@ static VValue parse_variadic_args(VParser *p, VType type) {
 }
 
 static VValue mutable_argument(VParser *p, VValue value) {
+    if (value.borrowed_option && value.option_address) value.wire = value.option_address - 1;
     if (!array_type(value.type)) return value;
     value.snapshot_data = 0;
     if (value.array_binding) value.wire = value.array_binding - 1;
@@ -6558,7 +6601,13 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         if (mutable && option_type(type) && array_type(value.type) &&
             record_of(type)->fields[0].type == value.type)
             value = mutable_argument(p, value);
-        if (mutable && array_type(type) && !array_of(type).length && array_type(value.type) &&
+        VType payload = mutable && option_type(type) ? record_of(type)->fields[0].type : VT_VOID;
+        if (payload == value.type && record_type(payload) && record_of(payload)->size && value.writable) {
+            args[i] = borrow_option_record(p, type, value);
+        } else if (single_pointer_target(payload) == value.type && record_type(value.type) && value.writable) {
+            value.type = payload;
+            args[i] = pack_option(p, type, value, at);
+        } else if (mutable && array_type(type) && !array_of(type).length && array_type(value.type) &&
             array_of(value.type).length && underlying(array_of(type).element) == underlying(array_of(value.type).element)) {
             /* The temporary header shares the fixed backing for element writes. */
             p->array_scope_used = true;
@@ -12909,7 +12958,9 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
                 write_string_size(p, local->string_size, value);
         }
         else if (record_type(value.type)) {
-            copy_record(p, local_value(p, index), value);
+            VValue destination = option_type(local->type) && local->mutable_parameter
+                ? read_slot(p, local->type, index) : local_value(p, index);
+            copy_record(p, destination, value);
         }
         else {
             if (local->buffer_slot) write_buffer_storage(p, local->buffer_slot, value);
@@ -13456,8 +13507,9 @@ static void bind_mutable_variant(VParser *p, VToken name, VValue value, const VF
         .element_ref = uses_mutable_cell(type), .borrowed_record = record_type(type),
         .addressable_record = record_type(type), .borrowed_array = array_type(type)};
     p->local = slot;
-    VValue address = array_type(type) ? addressable_array_field(p, value, field, at)
-                                       : record_at(p, value, VT_POINTER, field->offset);
+    VValue address = value.payload_address ? load_option_payload(p, value) :
+                     array_type(type) ? addressable_array_field(p, value, field, at)
+                                      : record_at(p, value, VT_POINTER, field->offset);
     write_slot(p, slot, address);
 }
 
