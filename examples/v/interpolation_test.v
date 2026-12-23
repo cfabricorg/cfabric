@@ -231,3 +231,13 @@ fn test_option_reference_format() {
 	assert option_text(?int(42)) == '&Option(42)'
 	assert option_text(?int(none)) == '&Option(&nil)'
 }
+
+fn mut_int_text(mut n &int) string {
+	return '${n}'
+}
+
+fn test_mutable_parameter_format() {
+	mut n := 17
+	assert mut_int_text(mut &n) == '17'
+	assert '${&n}' == '${voidptr(&n)}'
+}

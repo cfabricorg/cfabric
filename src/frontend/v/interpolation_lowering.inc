@@ -466,7 +466,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     if (interpolation->count == MAX_CALL_ARGS)
         cf_die(at, "V: too many string interpolation parts for a native format call");
     bool reference = false;
-    if (spec.conversion != 'p' && (spec.conversion || spec.modifiers.len)) {
+    if (spec.conversion != 'p' && (spec.conversion || spec.modifiers.len || value.mutable_reference)) {
         if (option_type(value.type)) {
             VType payload = underlying(record_of(value.type)->fields[0].type);
             if (integer_width(payload) || floating(payload) || int128_type(payload)) {

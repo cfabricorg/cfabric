@@ -106,7 +106,7 @@ typedef struct {
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool failure, numeric_literal, borrowed_option, reflected_option;
+    bool failure, numeric_literal, borrowed_option, reflected_option, mutable_reference;
     bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
 
@@ -2237,6 +2237,7 @@ static VValue local_value(VParser *p, int index) {
     value.stable_record = local->stable_record;
     value.sort_reference = local->sort_reference;
     value.pointer_identity = local->reference_parameter;
+    value.mutable_reference = local->mutable_parameter && local->reference_parameter;
     if (underlying(local->type) == VT_STRING) {
         value.string_binding = (uint16_t)index + 1;
     }
