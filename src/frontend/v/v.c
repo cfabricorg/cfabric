@@ -1891,7 +1891,8 @@ static int implementation_method(VParser *p, VType receiver, uint16_t module, co
     /* Builtin scalar methods can have extra native arguments. Use the
      * interface adapter even when a direct call registered one earlier. */
     bool scalar = !enum_type(receiver) && vlib_scalar_receiver(underlying(receiver));
-    int id = scalar ? -1 : find_function(p, module, method->name, receiver);
+    bool direct_alias = alias_type(receiver) && !floating(underlying(receiver));
+    int id = scalar && !direct_alias ? -1 : find_function(p, module, method->name, receiver);
     if (id < 0 && alias_type(receiver) && record_type(receiver)) {
         receiver = underlying(receiver);
         module = record_of(receiver)->module;
@@ -2036,7 +2037,7 @@ static VValue bind_interface(VParser *p, VType type, VValue payload, int at, boo
         if (alias_type(payload.type) && pointer_type(payload.type))
             id = implementation_method(p, payload.type, alias_of(payload.type)->module, method, &displacement, borrow);
         if (id < 0) id = implementation_method(p, tag, module, method, &displacement, borrow && payload.writable);
-        if (id >= 0 && enum_type(tag) &&
+        if (id >= 0 && (enum_type(tag) || (scalar && alias_type(tag))) &&
             (functions[id].borrow_receiver || parameter_bit(functions[id].mutable_params, 0)))
             displacement = UINT32_MAX;
         VField offset = interface_receiver_offset(method);
@@ -10468,7 +10469,9 @@ static VValue prefix(VParser *p) {
     if (take(p, V_AND)) return postfix(p, cast_reference(p, 2, tok.line), start, false);
     if (take(p, '*')) {
         int local = kind(p) == V_NAME ? find_local(p, token(p).text) : -1;
-        if (local >= 0 && p->locals[local].iteration_ref && !pointer_type(p->locals[local].type) &&
+        if (local >= 0 && (p->locals[local].iteration_ref ||
+            (p->locals[local].mutable_parameter && interface_type(p->locals[local].type))) &&
+            !pointer_type(p->locals[local].type) &&
             peek(p) != '.' && peek(p) != '[' && peek(p) != '(' && peek(p) != '?') {
             v_advance(&p->lex);
             return local_value(p, local);

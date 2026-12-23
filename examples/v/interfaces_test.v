@@ -778,3 +778,22 @@ fn test_struct_value_as_interface_pointer_argument() {
 	assert read_text_width(box) == 5
 	assert read_text_width(BoxedText{'literal'}) == 7
 }
+
+type DisplayLabel = string
+
+fn (label DisplayLabel) display() string {
+	return label
+}
+
+interface LabelView {
+	display() string
+}
+
+fn read_label(mut view LabelView) LabelView {
+	return *view
+}
+
+fn test_scalar_alias_interface_receiver() {
+	mut label := LabelView(DisplayLabel('hello'))
+	assert read_label(mut label).display() == 'hello'
+}
