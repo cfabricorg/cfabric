@@ -182,6 +182,7 @@ typedef struct {
     unsigned defer_count, function_defer_count, root_defer_count, label_count, depth, block_depth, guard_depth;
     unsigned pointer_argument_depth, discard_expression_depth, expected_branch_depth, match_subject_depth;
     unsigned result_return_depth, display_depth;
+    const char *assignment_selector;
     uint32_t narrowing;
     uint32_t return_label, return_targets[V_MAX_DEPTH];
     struct { uint32_t message, target; } panic_blocks[64];
@@ -9859,6 +9860,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
            kind(p) == '(' || kind(p) == V_AS ||
            (!receiving && kind(p) == V_OR_BLOCK) || (kind(p) == '?' && option_type(value.type)) ||
            (kind(p) == '!' && result_type(value.type))) {
+        if (token(p).text.ptr == p->assignment_selector) return value;
         if (word_token(token(p)) && peek(p) == ':') break;
         /* A shorthand enum key or element can follow a value without a comma. */
         if (kind(p) == '.' && (p->lex.newline_before ||
@@ -11885,22 +11887,27 @@ static bool array_append_start(VParser *p) {
     return after.token.kind == V_SHL && (array_type(type) || array_pointer_target(type));
 }
 
-/* Recognize (*name).field without consuming parenthesized expressions
- * or the indexed updates handled by parenthesized_index_update. */
-static bool dereferenced_field_root(VLexer *lex, VToken *name) {
-    if (lex->token.kind != '(') return false;
+/* Locate the selector after an expression yielding a record reference.
+ * A grouped dereference writes through the pointer instead of reading a copy. */
+static bool reference_field_root(VLexer *lex) {
     VLexer after = *lex;
-    v_advance(&after);
-    if (after.token.kind != '*') return false;
-    v_advance(&after);
-    if (after.token.kind != V_NAME) return false;
-    VToken root = after.token;
-    v_advance(&after);
-    if (after.token.kind != ')') return false;
-    v_advance(&after);
+    if (after.token.kind == '(') {
+        v_advance(&after);
+        if (after.token.kind != '*') return false;
+        after = *lex;
+        if (!v_skip_group(&after, '(')) return false;
+    } else if (after.token.kind == V_NAME) {
+        v_advance(&after);
+        if (!assignment_path(&after)) return false;
+        if (after.token.kind == '(') {
+            if (!v_skip_group(&after, '(')) return false;
+        } else if (after.token.kind == V_OR_BLOCK) {
+            v_advance(&after);
+            if (after.token.kind != '{' || !v_skip_group(&after, '{')) return false;
+        } else return false;
+    } else return false;
     if (after.token.kind != '.') return false;
     *lex = after;
-    if (name) *name = root;
     return true;
 }
 
@@ -11922,8 +11929,10 @@ static bool assignment_start(VParser *p) {
         }
         return false;
     }
-    if (kind(p) == V_NAME) v_advance(&after);
-    else if (!dereferenced_field_root(&after, NULL)) return false;
+    if (!reference_field_root(&after)) {
+        if (kind(p) != V_NAME) return false;
+        v_advance(&after);
+    }
     if (!assignment_path(&after)) return false;
     if (after.token.kind == ',') {
         do {
@@ -13133,17 +13142,29 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
     VToken names[V_MAX_TUPLE_ITEMS];
     VLexer paths[V_MAX_TUPLE_ITEMS] = {0};
     bool shared[V_MAX_TUPLE_ITEMS], mutable[V_MAX_TUPLE_ITEMS];
-    bool dereferenced[V_MAX_TUPLE_ITEMS];
+    VValue roots[V_MAX_TUPLE_ITEMS] = {0};
     unsigned count = 0;
     do {
         if (count == V_MAX_TUPLE_ITEMS) cf_die(line(p), "V: too many assignment targets");
         shared[count] = shared_modifier(p);
         if (shared[count]) v_advance(&p->lex);
         mutable[count] = shared[count] || take(p, V_MUT) || (count && mutable[0] && !shared[0]);
-        dereferenced[count] = dereferenced_field_root(&p->lex, &names[count]);
-        if (!dereferenced[count]) names[count] = expect(p, V_NAME, "a variable name");
-        else if (!record_type(single_pointer_target(local_or_global_type(p, names[count]))))
-            cf_die(at, "V: dereferencing a field requires a struct reference");
+        VLexer selector = p->lex;
+        if (reference_field_root(&selector)) {
+            names[count] = token(p);
+            if (take(p, '(')) {
+                expect(p, '*', "'*' in dereferenced target");
+                roots[count] = expression(p, 1);
+                expect(p, ')', "')' after pointer");
+            } else {
+                const char *outer = p->assignment_selector;
+                p->assignment_selector = selector.token.text.ptr;
+                roots[count] = expression(p, 1);
+                p->assignment_selector = outer;
+            }
+            if (!record_type(single_pointer_target(roots[count].type)))
+                cf_die(at, "V: dereferencing a field requires a struct reference");
+        } else names[count] = expect(p, V_NAME, "a variable name");
         paths[count] = p->lex;
         if (!assignment_path(&p->lex)) cf_die(names[count].line, "V: invalid assignment target");
         count++;
@@ -13157,13 +13178,14 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
                         (oper.kind >= V_ADD_ASSIGN && oper.kind <= V_USHR_ASSIGN))))
         cf_die(oper.line, "V: expected an assignment or update");
     v_advance(&p->lex);
-    if (!supplied.type && count == 1 && !mutable[0] && assign_index_method(p, names[0], paths[0], oper, arithmetic)) return;
-    if (!supplied.type && count == 1 && !mutable[0] && assign_map_index(p, names[0], paths[0], oper, arithmetic, supplied)) return;
+    if (!roots[0].type && !supplied.type && count == 1 && !mutable[0] && assign_index_method(p, names[0], paths[0], oper, arithmetic)) return;
+    if (!roots[0].type && !supplied.type && count == 1 && !mutable[0] && assign_map_index(p, names[0], paths[0], oper, arithmetic, supplied)) return;
     VType expected[V_MAX_TUPLE_ITEMS] = {0};
     if (oper.kind == '=' || arithmetic) {
         for (unsigned i = 0; i < count; i++) {
             VLexer path = paths[i];
-            expected[i] = assignment_target_type(p, names[i], &path);
+            expected[i] = roots[i].type ? path_value_type(p, roots[i].type, &path, false)
+                                        : assignment_target_type(p, names[i], &path);
         }
     }
     VValue values[V_MAX_TUPLE_ITEMS];
@@ -13206,9 +13228,9 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
         }
         if (mutable[i]) cf_die(name.line, "V: expected ':=' after mutable variable name");
         if (oper.kind == '=' && !has_path && cf_str_eq(name.text, CF_STR_LIT("_"))) continue;
-        if ((count > 1 || supplied.type) && has_path &&
+        if (!roots[i].type && (count > 1 || supplied.type) && has_path &&
             assign_map_index(p, name, paths[i], oper, arithmetic, value)) continue;
-        int index = find_local(p, name.text);
+        int index = roots[i].type ? -1 : find_local(p, name.text);
         const VLocal *local = index < 0 ? NULL : &p->locals[index];
         if (local && local->projection && !has_path && oper.kind == '=' && value.type != local->type) {
             int source = narrowing.data[local->projection - 1].mutable_local - 1;
@@ -13218,11 +13240,11 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
                 local = &p->locals[index];
             }
         }
-        const VGlobal *global = local ? NULL : visible_global(p, name.text);
-        if (!local && !global) cf_die(name.line, "V: unknown variable '%.*s'", CF_STR_FMT(name.text));
+        const VGlobal *global = local || roots[i].type ? NULL : visible_global(p, name.text);
+        if (!roots[i].type && !local && !global) cf_die(name.line, "V: unknown variable '%.*s'", CF_STR_FMT(name.text));
         bool pointer_write = local &&
             ((paths[i].token.kind == '[' && scalar_pointer_target(local->type)) ||
-             ((dereferenced[i] || p->unsafe) && paths[i].token.kind == '.' &&
+             (p->unsafe && paths[i].token.kind == '.' &&
               record_type(single_pointer_target(local->type))) ||
              (p->unsafe && indirect_field_write(local->type, paths[i])));
         if (local && !local->mutable && !pointer_write && !translated_file(p) &&
@@ -13249,7 +13271,9 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
             field = &storage;
             base = global_address(p, global);
         } else if (has_path) {
-            if (global && array_type(global->type) && (paths[i].token.kind == '[' || paths[i].token.kind == '#')) {
+            if (roots[i].type) {
+                base = roots[i];
+            } else if (global && array_type(global->type) && (paths[i].token.kind == '[' || paths[i].token.kind == '#')) {
                 base = global_value(p, global);
                 base.writable = true;
             } else if (global) {
