@@ -83,8 +83,12 @@ static VValue narrow_option_member(VParser *p, VValue value) {
     return load_option_payload(p, value);
 }
 
-static VValue narrow_variant_value(VParser *p, VValue value, int at) {
+static VValue narrow_variant_until(VParser *p, VValue value, int at, VType target, CfStr spelling) {
     if (!p->narrowing) return value;
+    /* A repeated type test needs the enclosing tag even when an earlier
+     * assertion already identified a nested sum's active payload. */
+    if (target && sum_type(value.type) && sum_variant_index(record_of(value.type), target, spelling) >= 0)
+        return value;
     uint16_t address = value.wire;
     if (option_type(value.type)) {
         VType payload = record_of(value.type)->fields[0].type;
@@ -108,7 +112,7 @@ static VValue narrow_variant_value(VParser *p, VValue value, int at) {
         uint32_t index = sum_type_index(value.type, type, fact->spelling, at);
         VValue payload = load_field(p, value, &record_of(value.type)->fields[index]);
         if (integer_width(type)) payload.numeric_spelling = record_of(value.type)->fields[index].name;
-        return sum_type(payload.type) ? narrow_variant_value(p, payload, at) : payload;
+        return sum_type(payload.type) ? narrow_variant_until(p, payload, at, target, spelling) : payload;
     }
     guard_or_panic(p, matches.wire, "interface value changed after a type check");
     /* A boxed struct's interface payload is a reference to the concrete value. */
@@ -116,4 +120,8 @@ static VValue narrow_variant_value(VParser *p, VValue value, int at) {
     VValue payload = interface_payload(p, value, type, at);
     if (record_type(single_pointer_target(type))) payload.writable = value.writable;
     return payload;
+}
+
+static VValue narrow_variant_value(VParser *p, VValue value, int at) {
+    return narrow_variant_until(p, value, at, VT_VOID, (CfStr){0});
 }

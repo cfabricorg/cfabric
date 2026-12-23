@@ -256,6 +256,7 @@ UPSTREAM = {
     "sumtypes/sumtype_equality_test.v": "",
     "sumtypes/sum_type_aligned_storage_test.v": "",
     "sumtypes/sum_type_reference_alias_variant_test.v": "",
+    "sumtypes/sum_type_smartcast_borrow_test.v": "",
     "sumtypes/sumtype_unique_variant_field_of_call_test.v": "",
     "sumtypes/sumtype_with_alias_fntype_fn_call_test.v": "1\nNone fn\nyes fn: fn (int) int\n",
     "tmpl_html_alias_test.v": "",

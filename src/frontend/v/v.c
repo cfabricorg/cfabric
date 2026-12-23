@@ -3462,6 +3462,7 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     p->expected_integer = wide_integer(base) ? base : VT_VOID;
     p->expected_branch = p->bindings || floating(expected) || tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
         interface_type(single_pointer_target(expected)) || callback_type(single_pointer_target(expected)) ||
+        sum_type(single_pointer_target(expected)) || expected == VT_POINTER ||
         (kind(p) == V_UNSAFE && pointer_type(expected)) ||
         (record_type(payload) && (record_of(payload)->anonymous_source || kind(p) == V_IF || kind(p) == V_MATCH))
         ? expected : VT_VOID;
@@ -7142,7 +7143,7 @@ static VValue cast_operand(VParser *p, VType type) {
     }
     unsigned outer = p->pointer_argument_depth;
     if (outer == p->depth && c_pointer(type)) p->pointer_argument_depth = p->depth + 1;
-    VValue value = expression(p, 1);
+    VValue value = type == VT_POINTER ? typed_expression(p, 1, type) : expression(p, 1);
     p->pointer_argument_depth = outer;
     return value;
 }
@@ -10477,7 +10478,13 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
     }
     if (kind(p) == V_IS || kind(p) == V_NOT_IS) return value;
     if (kind(p) == '{' && p->depth == p->match_subject_depth) return value;
-    if (p->expected_branch_depth == p->depth && value.type == p->expected_branch && interface_type(value.type))
+    VType expected = expected_expression_type(p);
+    if (value.type == expected && interface_type(value.type)) return value;
+    /* A reference to a sum borrows its tag and payload together, even
+     * when a type guard permits field access through the active variant. */
+    VType sum = single_pointer_target(value.type);
+    if (sum_type(sum) && (expected == VT_POINTER || expected == value.type || expected == sum)) return value;
+    if (sum_type(value.type) && (expected == value.type || single_pointer_target(expected) == value.type))
         return value;
     /* A mutable loop binding prints the alias stored in the collection.
      * A direct pointer binding instead prints its narrowed payload. */
@@ -11227,8 +11234,7 @@ static VValue expression(VParser *p, int min_prec) {
             CfStr spelling = variant_spelling(p, token(p));
             VType target = parse_type(p);
             lhs = variant_receiver(p, lhs);
-            if (sum_type(lhs.type) && sum_variant_index(record_of(lhs.type), target, spelling) < 0)
-                lhs = narrow_variant_value(p, lhs, tok.line);
+            if (sum_type(lhs.type)) lhs = narrow_variant_until(p, lhs, tok.line, target, spelling);
             uint32_t fact = save_narrowing((VNarrowing){.address = lhs.wire, .target = target, .spelling = spelling,
                 .mutable_local = mutable_local + 1,
                 .interface_check = interface_type(lhs.type) || underlying(lhs.type) == VT_ERROR}, tok.line);
@@ -15077,8 +15083,11 @@ static void assert_statement(VParser *p, int at) {
         failure_exit(p, "", string_constant(p, text));
     }
     mark(p, ok);
-    if (test.narrow_if_true && narrowing.data[test.narrow_if_true - 1].interface_check)
-        p->narrowing = join_narrowing(test.narrow_if_true, p->narrowing, at);
+    if (test.narrow_if_true) {
+        const VNarrowing *fact = &narrowing.data[test.narrow_if_true - 1];
+        if (fact->interface_check || record_type(fact->target))
+            p->narrowing = join_narrowing(test.narrow_if_true, p->narrowing, at);
+    }
 }
 
 static void initialize_static_record(VType type, uint32_t offset, VStaticValue initial, int at);
