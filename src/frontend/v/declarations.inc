@@ -1374,6 +1374,31 @@ static void infer_lambda_result(VParser *p, VTypeBindings *bindings, uint16_t mo
     if (result.type) infer_type_component(bindings, module, pattern, result.type);
 }
 
+/* Infer Reader[T] from a concrete read() T implementation. The eventual
+ * interface conversion still checks every method and its full signature. */
+static void infer_interface_results(VParser *p, VTypeBindings *bindings, VLexer pattern,
+                                    VType actual, const VGenericRecord *iface) {
+    if (!record_type(actual)) return;
+    VTypeBindings params = {.params = iface->type_params};
+    VLexer member = iface->body;
+    int module = method_module(actual);
+    if (module < 0 || member.token.kind != '{') return;
+    v_advance(&member);
+    while (member.token.kind && member.token.kind != '}') {
+        VToken name = member.token;
+        v_advance(&member);
+        if (name.kind != V_NAME || member.token.kind != '(') continue;
+        if (!v_skip_group(&member, '(')) return;
+        if (member.newline_before || member.token.kind == '}') continue;
+        int id = find_function(p, (uint16_t)module, name.text, actual);
+        if (id < 0 && record_of(actual)->generic)
+            id = specialize_interface_method(p, (uint16_t)module, name.text, actual);
+        if (id >= 0 && functions[id].result)
+            infer_type_component(&params, iface->module, member, functions[id].result);
+    }
+    infer_record_parameters(bindings, pattern, &params);
+}
+
 static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLexer argument,
                                VTypeBindings *bindings, VType expected, unsigned depth,
                                const VStaticValue *evaluated, unsigned evaluated_count) {
@@ -1504,7 +1529,12 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
                     actual.type = array_type(actual.type) ? array_of(actual.type).element : VT_VOID;
                 if (optional_element && option_type(actual.type)) actual.type = record_of(actual.type)->fields[0].type;
                 if (pattern.token.kind == V_FN) infer_callback_bindings(bindings, generic->module, pattern, actual.type);
-                if (nested >= 0) infer_specialization(bindings, pattern, actual.type, nested);
+                if (nested >= 0) {
+                    const VGenericRecord *record = &generic_records.data[nested];
+                    if (record->is_interface && !interface_type(actual.type))
+                        infer_interface_results(p, bindings, pattern, actual.type, record);
+                    else infer_specialization(bindings, pattern, actual.type, nested);
+                }
                 if (infer_value && !reference && !arrays && !map && actual.constant &&
                     (actual.type == VT_INT || actual.type == VT_F64)) {
                     if (!literal_types[index] || actual.type == VT_F64) literal_types[index] = actual.type;

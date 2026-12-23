@@ -775,3 +775,25 @@ fn test_infer_generic_results_in_specialized_callers() {
 	assert optional_default(1, 'test')? == ''
 	assert optional_default('key', 5)? == 0
 }
+
+interface ValueReader[T] {
+	read() T
+}
+
+struct TaggedValue[K, V] {
+	key K
+	value V
+}
+
+fn (item TaggedValue[K, V]) read() V {
+	return item.value
+}
+
+fn read_value[T](reader ValueReader[T]) T {
+	return reader.read()
+}
+
+fn test_infer_interface_from_method_result() {
+	assert read_value(TaggedValue[int, string]{1, 'one'}) == 'one'
+	assert read_value(TaggedValue[string, u16]{'two', 2}) == 2
+}
