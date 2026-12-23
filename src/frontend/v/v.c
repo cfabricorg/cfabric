@@ -1148,6 +1148,7 @@ static int field_index(const VRecord *record, CfStr name);
 static int sum_variant_index(const VRecord *sum, VType type, CfStr spelling);
 static VValue pack_sum(VParser *p, VType type, VValue value, int at);
 static VValue pack_option(VParser *p, VType type, VValue value, int at);
+static VValue default_value(VParser *p, VType type);
 static VValue pack_interface(VParser *p, VType type, VValue value, int at, bool borrow);
 static VValue pack_record_error(VParser *p, VValue value, int at);
 static VValue foreign_callback_value(VParser *p, VValue value);
@@ -1967,6 +1968,7 @@ static VValue application_allocations(VParser *p, int at);
 static VValue bind_interface(VParser *p, VType type, VValue payload, int at, bool borrow, bool reference);
 
 static VValue pack_interface(VParser *p, VType type, VValue payload, int at, bool borrow) {
+    if (payload.type == VT_NIL) return default_value(p, type);
     if (interface_type(payload.type)) return project_interface(p, type, payload, at);
     bool reference = record_type(single_pointer_target(payload.type));
     if (record_type(payload.type)) {
@@ -1992,7 +1994,7 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
     if (array_type(payload.type))
         payload = copy_array_value(p, payload, application_allocations(p, at), V_RECORD_SHARE);
     if (record_type(payload.type) || result_type(payload.type) ||
-        payload.type == VT_VOID || payload.type == VT_NIL || payload.type == VT_NONE)
+        payload.type == VT_VOID || payload.type == VT_NONE)
         cf_die(at, "V: interface '%s' requires a scalar or an existing pointer", type_name(type));
     return bind_interface(p, type, payload, at, borrow, reference);
 }
@@ -2813,7 +2815,6 @@ static VValue program_arguments(VParser *p);
 static VValue lower_static_value(VParser *p, VStaticValue value);
 static bool type_application_followed_by(VLexer lex, int suffix);
 static void initialize_fields(VParser *p, const VRecord *record, VValue value, size_t initialized);
-static VValue default_value(VParser *p, VType type);
 
 static bool runtime_constant(const VConstant *value) {
     return value->initializer.kind || value->expression.token.kind;

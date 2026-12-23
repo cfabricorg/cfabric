@@ -750,3 +750,21 @@ fn test_interface_str_preserves_boxed_pointer() {
 	}
 	assert Printable(&NamedPoint{3}).str() == 'p3'
 }
+
+struct OptionalPrinter {
+	printer Printable
+}
+
+fn test_unsafe_nil_interface_clears_the_header() {
+	mut calls := 0
+	holder := OptionalPrinter{
+		printer: unsafe {
+			calls++
+			nil
+		}
+	}
+	assert calls == 1
+	assert holder.printer.type_idx() == 0
+	bytes := unsafe { voidptr(&holder.printer).vbytes(int(sizeof(Printable))) }
+	assert bytes.all(it == 0)
+}
