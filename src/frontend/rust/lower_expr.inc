@@ -8323,10 +8323,14 @@ static Value expression(Lower *l, const RsExpr *e) {
             }
         }
         if (inner->kind == RS_EXPR_UNARY &&
-            inner->u.unary.op == RS_UN_DEREF &&
-            inner->u.unary.operand->type == RS_TY_PTR) {
-            Value pv = expression(l, inner->u.unary.operand);
-            return (Value){t, pv.w, WIRE_NONE};
+            inner->u.unary.op == RS_UN_DEREF) {
+            /* `&*place` is the address of the place, whether the operand is a
+             * pointer or a borrowed value. */
+            Wire addr = WIRE_NONE;
+            unsigned off = 0;
+            Type lt = t;
+            lvalue_addr(l, inner, &addr, &off, &lt);
+            return (Value){t, offset(addr, (int)off), WIRE_NONE};
         }
         Value v = expression(l, inner);
         if (t.kind == RS_TY_DYN && v.type.kind != RS_TY_DYN)
