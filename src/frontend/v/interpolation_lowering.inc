@@ -23,7 +23,7 @@ static VInterpolationFormat parse_interpolation_format(const char *begin, const 
         if (p == digits) cf_die(at, "V: expected digits after interpolation precision");
     }
     result.modifiers = cf_str_between(begin, p);
-    if (p < end && strchr("bcdopsfFeEgGxX", *p)) result.conversion = *p++;
+    if (p < end && strchr("bcdopsufFeEgGxX", *p)) result.conversion = *p++;
     if (p != end || p == begin || result.modifiers.len > 20)
         cf_die(at, "V: unsupported interpolation format");
     return result;
@@ -183,10 +183,33 @@ static VValue interpolate_signed_base(VParser *p, VValue value, VInterpolationFo
     return format_string(p, format, args, 6, at);
 }
 
-static VValue interpolate_binary(VParser *p, VValue value, VInterpolationFormat spec, int at) {
+static VValue format_integer_digits(VParser *p, VValue digits, VValue end, VValue negative,
+                                    VInterpolationFormat spec, int at) {
+    VValue zero = constant(p, VT_INT, 0);
     bool left = spec.modifiers.len && *spec.modifiers.ptr == '-';
     bool zeros = spec.modifiers.len > left && spec.modifiers.ptr[left] == '0';
     int64_t width = interpolation_width(spec, left, at);
+    VValue empty = string_constant(p, ""), dash = string_constant(p, "-");
+    VValue sign = {.type = VT_STRING, .wire = emit(p, OP_MUX, FLAG_PURE, 0,
+                                                  dash.wire, empty.wire, negative.wire, 0)};
+    if (zeros && !left) {
+        VValue padding = {.type = VT_INT, .wire = op(p, OP_SUB, digits.wire, end.wire)};
+        padding = int_op(p, OP_ADD, padding, constant(p, VT_INT, width));
+        negative.type = VT_INT;
+        padding = int_op(p, OP_SUB, padding, negative);
+        VValue positive = compare(p, CC_GT, padding, zero);
+        padding.wire = emit(p, OP_MUX, FLAG_PURE, 0, padding.wire, zero.wire, positive.wire, 0);
+        VValue args[7] = {[3] = sign, [4] = padding, [5] = zero, [6] = digits};
+        return format_string(p, "%s%.*d%s", args, 7, at);
+    }
+    VValue args[5] = {[3] = sign, [4] = digits};
+    VValue text = format_string(p, "%s%s", args, 5, at);
+    if (!width) return text;
+    VValue padded[5] = {[3] = constant(p, VT_INT, left ? -width : width), [4] = text};
+    return format_string(p, "%*s", padded, 5, at);
+}
+
+static VValue interpolate_binary(VParser *p, VValue value, VInterpolationFormat spec, int at) {
     VValue zero = constant(p, VT_INT, 0), one = constant(p, VT_INT, 1);
     VValue negative = unsigned_integer(value.type) ? constant(p, VT_BOOL, false) : compare(p, CC_LT, value, zero);
     VValue magnitude = {.type = VT_USIZE, .wire = unsigned_integer(value.type) ? value.wire
@@ -210,24 +233,51 @@ static VValue interpolate_binary(VParser *p, VValue value, VInterpolationFormat 
     write_slot(p, remaining, bits);
     branch(p, OP_BRNZ, bits.wire, digit);
     VValue digits = read_slot(p, VT_STRING, cursor);
-    VValue empty = string_constant(p, ""), dash = string_constant(p, "-");
-    VValue sign = {.type = VT_STRING, .wire = emit(p, OP_MUX, FLAG_PURE, 0,
-                                                  dash.wire, empty.wire, negative.wire, 0)};
-    if (zeros && !left) {
-        VValue padding = {.type = VT_INT, .wire = op(p, OP_SUB, digits.wire, end.wire)};
-        padding = int_op(p, OP_ADD, padding, constant(p, VT_INT, width));
-        negative.type = VT_INT;
-        padding = int_op(p, OP_SUB, padding, negative);
-        VValue positive = compare(p, CC_GT, padding, zero);
-        padding.wire = emit(p, OP_MUX, FLAG_PURE, 0, padding.wire, zero.wire, positive.wire, 0);
-        VValue args[7] = {[3] = sign, [4] = padding, [5] = zero, [6] = digits};
-        return format_string(p, "%s%.*d%s", args, 7, at);
+    return format_integer_digits(p, digits, end, negative, spec, at);
+}
+
+/* Each step divides four base-2^32 digits. A remainder smaller than
+ * the output base fits above the next digit in one native register. */
+static VValue int128_digits(VParser *p, VValue value, VValue base, VInterpolationFormat spec, int at) {
+    VInt128 a = int128_parts(p, value);
+    VValue negative = constant(p, VT_BOOL, false);
+    if (underlying(value.type) == VT_I128 && (!spec.conversion || spec.conversion == 'd' || spec.conversion == 's')) {
+        negative.wire = op(p, OP_LSR, a.hi, word_constant(p, 63));
+        a = int128_with_sign(p, a, negative.wire);
     }
-    VValue args[5] = {[3] = sign, [4] = digits};
-    VValue text = format_string(p, "%s%s", args, 5, at);
-    if (!width) return text;
-    VValue padded[5] = {[3] = constant(p, VT_INT, left ? -width : width), [4] = text};
-    return format_string(p, "%*s", padded, 5, at);
+    VValue buffer = stack_value(p, VT_STRING, reserve_stack(p, 129, 1));
+    VValue end = record_at(p, buffer, VT_POINTER, 128);
+    store_field(p, end, &(VField){.type = VT_BYTE}, constant(p, VT_BYTE, 0));
+    uint16_t lo = typed_slot(p, VT_USIZE), hi = typed_slot(p, VT_USIZE), cursor = typed_slot(p, VT_POINTER);
+    write_word_slot(p, lo, a.lo);
+    write_word_slot(p, hi, a.hi);
+    write_slot(p, cursor, end);
+    uint16_t shift = word_constant(p, 32), mask = word_constant(p, UINT32_MAX);
+    uint32_t loop = label(p);
+    mark(p, loop);
+    uint16_t words[] = {read_slot(p, VT_USIZE, hi).wire, read_slot(p, VT_USIZE, lo).wire};
+    uint16_t rem = word_constant(p, 0);
+    for (unsigned i = 0; i < 2; i++) {
+        uint16_t q = word_constant(p, 0);
+        for (unsigned j = 0; j < 2; j++) {
+            uint16_t part = j ? op(p, OP_AND, words[i], mask) : op(p, OP_LSR, words[i], shift);
+            uint16_t dividend = op(p, OP_OR, op(p, OP_SHL, rem, shift), part);
+            uint16_t digit = op(p, OP_UDIV, dividend, base.wire);
+            rem = op(p, OP_SUB, dividend, op(p, OP_MUL, digit, base.wire));
+            q = op(p, OP_OR, op(p, OP_SHL, q, shift), digit);
+        }
+        words[i] = q;
+    }
+    write_word_slot(p, hi, words[0]);
+    write_word_slot(p, lo, words[1]);
+    uint16_t offset = word_select(p, word_compare(p, CC_LO, rem, word_constant(p, 10)),
+                                  word_constant(p, '0'), word_constant(p, (spec.conversion == 'X' ? 'A' : 'a') - 10));
+    VValue address = read_slot(p, VT_POINTER, cursor);
+    address.wire = op(p, OP_SUB, address.wire, word_constant(p, 1));
+    store_field(p, address, &(VField){.type = VT_BYTE}, (VValue){.type = VT_BYTE, .wire = op(p, OP_ADD, offset, rem)});
+    write_slot(p, cursor, address);
+    branch(p, OP_BRNZ, op(p, OP_OR, words[0], words[1]), loop);
+    return format_integer_digits(p, read_slot(p, VT_STRING, cursor), end, negative, spec, at);
 }
 
 typedef struct {
@@ -365,6 +415,8 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     if (interpolation->count == MAX_CALL_ARGS)
         cf_die(at, "V: too many string interpolation parts for a native format call");
     bool reference = false;
+    if (int128_type(value.type) && spec.conversion == 'c')
+        value = coerce(p, VT_RUNE, value, at, true);
     if (spec.conversion == 'p') {
         if (spec.modifiers.len || !(c_pointer(value.type) || (record_type(value.type) && value.addressable_record)))
             cf_die(at, "V: pointer interpolation requires an address and no padding");
@@ -430,6 +482,15 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
                 value = invoke_function(p, id, &receiver, at);
             }
         }
+    }
+    if (int128_type(value.type)) {
+        char c = spec.conversion;
+        if (spec.precision || (c && !strchr("bouxXds", c)) ||
+            (spec.modifiers.len && spec.modifiers.ptr[0] == '+'))
+            cf_die(at, "V: invalid 128-bit integer format");
+        int base = c == 'b' ? 2 : c == 'o' ? 8 : c == 'x' || c == 'X' ? 16 : 10;
+        value = int128_digits(p, value, constant(p, VT_USIZE, base), spec, at);
+        spec = (VInterpolationFormat){0};
     }
     if (!style.nested && interface_type(value.type)) {
         const VRecord *interface = record_of(value.type);

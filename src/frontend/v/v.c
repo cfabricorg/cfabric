@@ -5629,7 +5629,7 @@ static VValue display_rune(VParser *p, VValue value);
 static bool displayable_aggregate(VType type);
 
 static VValue print_value(VParser *p, VValue value, bool newline) {
-    if (c_pointer(value.type) || channel_type(value.type) || displayable_aggregate(value.type) ||
+    if (c_pointer(value.type) || channel_type(value.type) || int128_type(value.type) || displayable_aggregate(value.type) ||
         floating(value.type) || enum_type(value.type) || callback_type(value.type))
         value = interpolated_value(p, value, line(p));
     value.type = underlying(value.type);
@@ -9351,7 +9351,30 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     continue;
                 }
             }
-            if (method < 0 && (displayable_aggregate(value.type) || callback_type(value.type) ||
+            if (method < 0 && int128_type(value.type)) {
+                bool full = cf_str_eq(member.text, CF_STR_LIT("hex_full"));
+                bool binary = cf_str_eq(member.text, CF_STR_LIT("bin"));
+                bool custom = cf_str_eq(member.text, CF_STR_LIT("str_base"));
+                if (full || binary || custom || cf_str_eq(member.text, CF_STR_LIT("hex"))) {
+                    VInterpolationFormat spec = {.conversion = binary ? 'b' : 'x'};
+                    if (full) spec.modifiers = CF_STR_LIT("032");
+                    VValue base = custom ? coerce(p, VT_INT, expression(p, 1), member.line, false)
+                                         : constant(p, VT_USIZE, binary ? 2 : 16);
+                    expect(p, ')', "')' after integer base conversion");
+                    if (custom) {
+                        uint16_t valid = word_compare(p, CC_LO, op(p, OP_SUB, base.wire, word_constant(p, 2)), word_constant(p, 35));
+                        guard_or_panic(p, valid, "invalid integer base");
+                    }
+                    value = int128_digits(p, value, base, spec, member.line);
+                    continue;
+                }
+                if (cf_str_eq(member.text, CF_STR_LIT("char_str"))) {
+                    expect(p, ')', "')' after char_str");
+                    value = display_rune(p, coerce(p, VT_RUNE, value, member.line, true));
+                    continue;
+                }
+            }
+            if (method < 0 && (int128_type(value.type) || displayable_aggregate(value.type) || callback_type(value.type) ||
                                enum_type(value.type) || c_pointer(value.type)) &&
                 cf_str_eq(member.text, CF_STR_LIT("str"))) {
                 method = find_method(p, value, member, false);

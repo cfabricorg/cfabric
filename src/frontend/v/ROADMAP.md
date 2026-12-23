@@ -366,7 +366,8 @@ uses 64-bit storage on both supported targets, while `i32` uses four bytes.
 `i128` and `u128` occupy 16 bytes with 16-byte alignment. The frontend
 supports integer and float casts, addition, subtraction, multiplication, division,
 remainder, shifts, bitwise operations, comparisons and map keys.
-Formatting of 128-bit values remains unsupported.
+String conversion and interpolation preserve both words, including
+when formatting map keys and values.
 Explicit literals of a struct marked `@[noinit]` are allowed in its defining module.
 Scalar field defaults can reference typed `C` constants defined in a header.
 Construction reads the constant through the same bridge as a direct `C` reference.

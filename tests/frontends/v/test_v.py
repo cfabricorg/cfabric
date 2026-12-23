@@ -2389,6 +2389,16 @@ fn main() {
     base := u128(1) << 100
     assert f32(base + (u128(1) << 76)) == f32(base)
     assert f32(base + (u128(1) << 76) + 1) == f32(base + (u128(1) << 77))
+    assert high.str() == '18446744073709551616'
+    minimum := i128(1) << 127
+    assert '${minimum}' == '-170141183460469231731687303715884105728'
+    assert '${high:X}' == '10000000000000000' && '${low:x}' == 'ffffffffffffffff'
+    assert u128(5).bin() == '101' && u128(255).str_base(8) == '377'
+    assert i128(-1).hex() == 'ffffffffffffffffffffffffffffffff'
+    assert u128(15).hex_full() == '0000000000000000000000000000000f'
+    text := (~u128(0)).str()
+    assert text == '340282366920938463463374607431768211455'
+    unsafe { assert text.str[text.len] == 0 }
     assert u64(high + u128(5)) == u64(5)
     mut values := [low, high]
     values[0] += 1
