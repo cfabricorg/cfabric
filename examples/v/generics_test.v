@@ -717,3 +717,25 @@ fn test_receiver_parameter_shadows_module_alias() {
 	assert value.str() == 'label:test'
 	assert '${value}' == 'label:test'
 }
+
+struct MethodSource {
+	base int
+}
+
+type FirstAlias = MethodSource
+type SecondAlias = FirstAlias
+
+fn (s MethodSource) scaled[T]() T {
+	return T(s.base * 2)
+}
+
+fn (s FirstAlias) scaled[T]() T {
+	return T(s.base * 3)
+}
+
+fn test_explicit_method_types_follow_alias_chain() {
+	s := SecondAlias(FirstAlias(MethodSource{base: 5}))
+	assert s.scaled[f64]() == 15.0
+	scale := s.scaled[u16]
+	assert scale() == 15
+}

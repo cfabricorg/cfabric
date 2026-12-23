@@ -9964,8 +9964,13 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         int method = -1;
         if (kind(p) == '[' && (type_application_followed_by(p->lex, '(') ||
             (record_type(value.type) && !select_field(record_of(value.type), member, &(VField){0})))) {
-            int module = method_module(value.type);
-            if (module >= 0) method = specialize_function(p, (uint16_t)module, member, value.type, true);
+            /* An alias can override the method at any level. Keep the
+             * explicit arguments until we find its declaring receiver. */
+            for (VType receiver = value.type; ; receiver = alias_of(receiver)->aliased) {
+                int module = method_module(receiver);
+                if (module >= 0) method = specialize_function(p, (uint16_t)module, member, receiver, true);
+                if (method >= 0 || !alias_type(receiver)) break;
+            }
             if (method < 0 && record_type(value.type)) {
                 VEmbeddedMethod promoted = embedded_method(p, value.type, member, true);
                 if (promoted.ambiguous)
