@@ -298,6 +298,10 @@ static VType constant_alias_cast(VParser *p, VLexer *lex) {
     if (p->scanning_static) return VT_VOID;
     VType alias = module < 0 ? unqualified_alias(p, name) : accessible_alias(p, (uint16_t)module, name);
     VType base = underlying(alias);
+    if (alias && array_type(base)) {
+        v_advance(&after);
+        return after.token.kind == '[' ? alias : VT_VOID;
+    }
     if (!alias || (enum_type(alias) && enum_identity(alias) == alias) || (!integer_width(base) && !floating(base))) return VT_VOID;
     return alias;
 }
@@ -661,6 +665,7 @@ static VStaticValue parse_static_record(VParser *p, CfStr constant_name, VLexer 
 
 static VStaticValue cast_static_value(VStaticValue value, VType type, int at) {
     value.type = underlying(value.type);
+    if (array_type(type) && value.type == type) return value;
     if (value.type == VT_BOOL && (integer_width(type) || floating(type))) value.type = VT_INT;
     if (int128_type(type)) {
         if (floating(value.type)) {

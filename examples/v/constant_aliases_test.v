@@ -196,3 +196,16 @@ fn test_wide_integer_constant_arrays() {
 	assert signed_table[0] == i64(-1)
 	assert signed_table[1] == i64(-2147483649)
 }
+
+type Words = []string
+type Pixel = [3]u8
+
+const groups = [Words(['first', 'second']), Words(['third'])]!
+const colors = [Pixel([u8(1), 2, 3]!), Pixel([u8(4), 5, 6]!)]
+const last_component = colors[1][2]
+
+fn test_constant_array_aliases() {
+	assert groups[0][1] == 'second' && groups[1][0] == 'third'
+	assert colors[0] == [u8(1), 2, 3]!
+	assert last_component == 6
+}
