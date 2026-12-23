@@ -1808,7 +1808,13 @@ static VField interface_receiver_offset(const VField *method) {
 static VValue interface_receiver(VParser *p, VValue value, const VField *method) {
     VField offset = interface_receiver_offset(method);
     VValue data = load_field(p, value, &interface_data_field);
-    data.wire = op(p, OP_ADD, data.wire, load_field(p, value, &offset).wire);
+    VValue displacement = load_field(p, value, &offset);
+    data.wire = op(p, OP_ADD, data.wire, displacement.wire);
+    /* A reference method on a boxed enum needs the address of the
+     * inline value. No embedded field can have this displacement. */
+    VValue inline_value = compare(p, CC_EQ, displacement, constant(p, VT_U32, UINT32_MAX));
+    VValue address = record_at(p, value, VT_POINTER, interface_data_field.offset);
+    data.wire = emit(p, OP_MUX, FLAG_PURE, 0, address.wire, data.wire, inline_value.wire, 0);
     return data;
 }
 
@@ -1925,7 +1931,7 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
     for (uint32_t i = 0; i < interface->field_count; i++) {
         const VField *method = &interface->fields[i];
         bool array = array_type(tag);
-        if (!array && (!record_type(tag) || tag == payload.type))
+        if (!array && !enum_type(tag) && (!record_type(tag) || tag == payload.type))
             cf_die(at, "V: interface '%s' requires a pointer to a struct with methods", interface->name);
         if (method->interface_field) {
             VField actual;
@@ -1945,13 +1951,16 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
             mark(p, done);
             continue;
         }
-        uint16_t module = array ? (alias_type(tag) ? alias_of(tag)->module : V_BUILTIN_NAMESPACE)
-                                : record_of(tag)->module;
+        uint16_t module = alias_type(tag) ? alias_of(tag)->module :
+                          array ? V_BUILTIN_NAMESPACE : record_of(tag)->module;
         uint32_t displacement = 0;
         int id = -1;
         if (alias_type(payload.type) && pointer_type(payload.type))
             id = implementation_method(p, payload.type, alias_of(payload.type)->module, method, &displacement, borrow);
         if (id < 0) id = implementation_method(p, tag, module, method, &displacement, borrow && payload.writable);
+        if (id >= 0 && enum_type(tag) &&
+            (functions[id].borrow_receiver || parameter_bit(functions[id].mutable_params, 0)))
+            displacement = UINT32_MAX;
         VField offset = interface_receiver_offset(method);
         store_field(p, value, &offset, constant(p, VT_U32, displacement));
         if (id < 0)

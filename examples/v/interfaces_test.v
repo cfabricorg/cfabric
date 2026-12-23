@@ -487,3 +487,30 @@ fn test_generated_interface_str() {
     priority: priority 1
 }'
 }
+
+interface RangeState {
+	read() i64
+mut:
+	advance()
+}
+
+enum Distance as i64 {
+	near = 1
+	far = 0x100000002
+}
+
+fn (d Distance) read() i64 {
+	return i64(d)
+}
+
+fn (mut d Distance) advance() {
+	d = .far
+}
+
+fn test_enum_interface_storage() {
+	mut state := RangeState(Distance.near)
+	assert state.read() == 1
+	state.advance()
+	assert state.read() == 4294967298
+	assert state as Distance == .far
+}
