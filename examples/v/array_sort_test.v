@@ -101,3 +101,20 @@ fn test_sort_nan_last() {
 	assert values[0] == -3.0 && values[1] == 1.0 && values[2] == 2.0
 	assert values[3] != values[3] && values[4] != values[4]
 }
+
+struct Rank {
+	score int
+mut:
+	seen bool
+}
+
+fn test_sort_pointer_slots() {
+	mut entries := [&Rank{score: 9}, &Rank{score: 2}]
+	entries.sort_with_compare(fn (mut a &Rank, mut b &Rank) int {
+		a.seen = true
+		b.seen = true
+		return a.score - b.score
+	})
+	assert entries[0].score == 2 && entries[1].score == 9
+	assert entries[0].seen && entries[1].seen
+}

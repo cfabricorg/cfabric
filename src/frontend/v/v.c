@@ -11065,11 +11065,17 @@ static VValue sort_array(VParser *p, VValue array, bool with_compare, bool copy,
         expect(p, ')', "')' after the array comparator");
         if (!callback_type(callback.type)) cf_die(at, "V: sort_with_compare requires a function");
         const VCallback *signature = callback_of(callback.type);
-        if (signature->count != 2 || signature->result != VT_INT || signature->variadic ||
-            has_mutable_parameters(signature->mutable_params))
+        if (signature->count != 2 || signature->result != VT_INT || signature->variadic)
             cf_die(at, "V: sort_with_compare requires two element references and an int result");
         for (unsigned i = 0; i < 2; i++) {
             parameters[i] = signature->params[i];
+            if (parameter_bit(signature->mutable_params, i)) {
+                /* A mut pointer parameter receives the array slot itself. */
+                if (!pointer_type(element) || parameters[i] != element)
+                    cf_die(at, "V: mutable comparator parameter must match a pointer element");
+                parameters[i] = VT_POINTER;
+                continue;
+            }
             if (underlying(parameters[i]) != VT_POINTER &&
                 underlying(single_pointer_target(parameters[i])) != underlying(element))
                 cf_die(at, "V: sort_with_compare requires references to '%s'", type_name(element));
