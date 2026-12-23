@@ -319,25 +319,30 @@ static bool impl_trait_name_matches(const char *tn, size_t tl,
     return bl == wl && memcmp(base, want, wl) == 0;
 }
 
+static const RsImplAssocType *find_impl_assoc_type_trait(
+        const char *self_name, size_t self_len,
+        const char *trait_name, size_t trait_len,
+        const char *name, size_t name_len) {
+    if (!self_name || !name) return NULL;
+    for (size_t i = s_impl_assoc_count; i-- > 0;) {
+        const RsImplAssocType *cand = &s_impl_assoc_types[i];
+        if (cand->self_len == self_len && cand->self_name &&
+            memcmp(cand->self_name, self_name, self_len) == 0 &&
+            cand->name_len == name_len &&
+            memcmp(cand->name, name, name_len) == 0 &&
+            impl_trait_name_matches(cand->trait_name, cand->trait_len,
+                                    trait_name, trait_len))
+            return cand;
+    }
+    return NULL;
+}
+
 bool rs_lookup_impl_assoc_type_trait(const char *self_name, size_t self_len,
                                      const char *trait_name, size_t trait_len,
                                      const char *name, size_t name_len,
                                      RsTypeKind *out_type, int *out_sid) {
-    const RsImplAssocType *at = NULL;
-    if (self_name && name) {
-        for (size_t i = s_impl_assoc_count; i-- > 0;) {
-            const RsImplAssocType *cand = &s_impl_assoc_types[i];
-            if (cand->self_len == self_len && cand->self_name &&
-                memcmp(cand->self_name, self_name, self_len) == 0 &&
-                cand->name_len == name_len &&
-                memcmp(cand->name, name, name_len) == 0 &&
-                impl_trait_name_matches(cand->trait_name, cand->trait_len,
-                                        trait_name, trait_len)) {
-                at = cand;
-                break;
-            }
-        }
-    }
+    const RsImplAssocType *at = find_impl_assoc_type_trait(
+        self_name, self_len, trait_name, trait_len, name, name_len);
     if (!at) return false;
     if (out_type) *out_type = at->type;
     if (out_sid) *out_sid = at->struct_id;
@@ -2251,12 +2256,28 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
     if (match(p, RS_TOK_BANG)) return RS_TY_VOID;
 
     if (match(p, RS_TOK_LT)) {
+        const char *self_name = NULL;
+        size_t self_len = 0;
+        if (cur(p)->kind == RS_TOK_ID) {
+            self_name = cur(p)->text;
+            self_len = cur(p)->text_len;
+        }
         (void)parse_type_full(p, NULL, NULL, NULL, NULL);
         expect(p, RS_TOK_AS);
-        if (cur(p)->kind == RS_TOK_ID) advance(p);
+        const char *trait_name = NULL;
+        size_t trait_len = 0;
+        if (cur(p)->kind == RS_TOK_ID) {
+            trait_name = cur(p)->text;
+            trait_len = cur(p)->text_len;
+            advance(p);
+        }
         while (cur(p)->kind == RS_TOK_COLONCOLON) {
             advance(p);
-            if (cur(p)->kind == RS_TOK_ID) advance(p);
+            if (cur(p)->kind == RS_TOK_ID) {
+                trait_name = cur(p)->text;
+                trait_len = cur(p)->text_len;
+                advance(p);
+            }
         }
         if (cur(p)->kind == RS_TOK_LT) {
             int depth = 1;
@@ -2277,12 +2298,30 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         } else {
             expect(p, RS_TOK_GT);
         }
+        const char *assoc_name = NULL;
+        size_t assoc_len = 0;
         if (match(p, RS_TOK_COLONCOLON)) {
             while (cur(p)->kind == RS_TOK_ID) {
+                assoc_name = cur(p)->text;
+                assoc_len = cur(p)->text_len;
                 advance(p);
                 if (!match(p, RS_TOK_COLONCOLON)) break;
             }
             skip_angle_args_if_any(p);
+        }
+        /* `<T as Trait>::Assoc` names a concrete associated type whenever the
+         * impl is already known; otherwise leave it for later inference. */
+        const RsImplAssocType *at = NULL;
+        if (self_name && trait_name && assoc_name)
+            at = find_impl_assoc_type_trait(self_name, self_len,
+                                            trait_name, trait_len,
+                                            assoc_name, assoc_len);
+        if (at) {
+            if (out_struct_id) *out_struct_id = at->struct_id;
+            if (out_elem_type) *out_elem_type = at->elem_type;
+            if (out_elem_sid) *out_elem_sid = at->elem_struct_id;
+            if (out_arr_len) *out_arr_len = at->array_len;
+            return at->type;
         }
         return RS_TY_INFER;
     }

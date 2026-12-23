@@ -4269,6 +4269,35 @@ def test_general_layout_intrinsics():
     run_rs(src, expect_out="ok")
 
 
+def test_general_qualified_assoc_type():
+    # `<T as Trait>::Assoc` in type position used to parse away to an unknown
+    # type, so a function returning the projection returned 0.
+    src = (
+        "trait SignedUnsigned {\n"
+        "    type Opposite;\n"
+        "    fn convert(self) -> Self::Opposite;\n"
+        "}\n"
+        "impl SignedUnsigned for isize {\n"
+        "    type Opposite = usize;\n"
+        "    fn convert(self) -> usize { self as usize }\n"
+        "}\n"
+        "impl SignedUnsigned for usize {\n"
+        "    type Opposite = isize;\n"
+        "    fn convert(self) -> isize { self as isize }\n"
+        "}\n"
+        "fn lit() -> <isize as SignedUnsigned>::Opposite { 7 }\n"
+        "fn via_method(x: isize) -> <isize as SignedUnsigned>::Opposite { x.convert() }\n"
+        "fn main() {\n"
+        "    assert_eq!(lit(), 7);\n"
+        "    assert_eq!(via_method(22), 22);\n"
+        "    let neg: <usize as SignedUnsigned>::Opposite = -5;\n"
+        "    assert_eq!(neg, -5);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fat_pointers():
     # *const [T] is a two-word value: through a function parameter, a
     # return value, a struct field, and .cast() to a thin pointer.
@@ -4455,6 +4484,7 @@ def main():
     test_rust_shim_registry_inventory()
     test_rust_shim_registry_and_strict_mode()
     test_general_layout_intrinsics()
+    test_general_qualified_assoc_type()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
     test_primitive_intrinsic_path_and_trait_impl()
