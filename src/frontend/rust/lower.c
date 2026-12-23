@@ -75,6 +75,27 @@ static void statement(Lower *l, const RsStmt *s);
 static void return_value(Lower *l, Value v);
 
 static const char *s_cur_fn = "";
+static int s_rust_part_index = 0;
+static int s_rust_part_count = 1;
+
+void rs_set_part(int index, int count) {
+    s_rust_part_index = index >= 0 ? index : 0;
+    s_rust_part_count = count > 0 ? count : 1;
+    if (s_rust_part_index >= s_rust_part_count) s_rust_part_index = 0;
+}
+
+/* Functions that are partitioned across objects. Generic copies and closures
+ * stay in every object that reaches them: they are emitted as local symbols,
+ * so duplicates across objects are harmless and keep each object
+ * self-contained. */
+static bool part_owned_fn(const RsFn *fn, size_t index) {
+    if (s_rust_part_count <= 1) return false;
+    if (fn->type_param_count > 0) return false;
+    if (fn->emitted_generic_copy) return false;
+    if (fn->name_len >= 12 && memcmp(fn->name, "_rs_closure_", 12) == 0)
+        return false;
+    return (int)(index % (size_t)s_rust_part_count) == s_rust_part_index;
+}
 static int s_cur_line = 0;
 static bool named(const char *s, size_t n, const char *name) {
     return n == strlen(name) && !memcmp(s, name, n);
@@ -229,6 +250,20 @@ static Layout layout(Lower *l, Type t) {
         r->offsets[0] = aligned(l, 4, r->align);
         if (r->align < 4) r->align = 4;
         r->size = aligned(l, r->offsets[0] + (uint64_t)r->size, r->align);
+    } else if (t.kind == RS_TY_STRUCT && m->structs[t.id].is_union) {
+        const RsStructDef *sd = &m->structs[t.id];
+        size_t n = sd->field_count;
+        r->offsets = rs_alloc(&l->mod->arena, n * sizeof(uint32_t));
+        uint64_t max_size = 0;
+        for (size_t i = 0; i < n; i++) {
+            Type ft = field_type(&sd->fields[i]);
+            if (rs_type_is_unresolved(ft.kind)) ft = scalar(RS_TY_UNKNOWN);
+            Layout item = layout(l, ft);
+            if (item.align > r->align) r->align = item.align;
+            if (item.size > max_size) max_size = item.size;
+            r->offsets[i] = 0;
+        }
+        r->size = aligned(l, max_size ? max_size : 1, r->align);
     } else {
         const RsTupleDef *td = t.kind == RS_TY_TUPLE ? &m->tuples[t.id] : NULL;
         size_t n = td ? td->count : m->structs[t.id].field_count;
@@ -433,6 +468,20 @@ static void set(Lower *l, Binding b, Value v) {
 static Wire constant_array(Lower *l, Type t, const RsExpr *e);
 static Wire constant_literal(Lower *l, Type t, const RsExpr *e, size_t *out_count);
 static Value zero_value(Lower *l, Type t);
+
+/* Compiler-internal iterator chains are stack-resident state frames. */
+#define ITER_OFF_PTR 0
+#define ITER_OFF_LEN 8
+#define ITER_OFF_POS 16
+#define ITER_OFF_FLAGS 24
+#define ITER_OFF_SECOND 32
+#define ITER_OFF_DESC 40
+#define ITER_OFF_STATE 64
+#define ITER_OFF_CAPS 128
+#define ITER_CAP_STRIDE 16
+#define ITER_FLAG_REV 1
+#define ITER_FLAG_DONE 2
+#define ITER_FLAG_INCL 4
 
 #include "lower_numeric.inc"
 #include "lower_calls.inc"
@@ -899,8 +948,10 @@ static void assignment(Lower *l, const RsStmt *s) {
                     (size_t)t.id < l->mod->ptr_count &&
                     l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT)
                     t = type(RS_TY_STRUCT, l->mod->ptrs[t.id].elem_struct_id);
-                if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
-                    (size_t)t.id < l->mod->struct_count) {
+                for (int gd = 0; gd < 8; gd++) {
+                    if (t.kind != RS_TY_STRUCT || t.id < 0 ||
+                        (size_t)t.id >= l->mod->struct_count)
+                        break;
                     const RsStructDef *bsd = &l->mod->structs[t.id];
                     bool guard_wrapper =
                         lower_container_name_starts(bsd->name, bsd->name_len, "RwLockReadGuard") ||
@@ -909,6 +960,8 @@ static void assignment(Lower *l, const RsStmt *s) {
                         lower_container_name_starts(bsd->name, bsd->name_len, "MappedRwLockReadGuard") ||
                         lower_container_name_starts(bsd->name, bsd->name_len, "MappedRwLockWriteGuard") ||
                         lower_container_name_starts(bsd->name, bsd->name_len, "MappedMutexGuard") ||
+                        lower_container_name_starts(bsd->name, bsd->name_len, "GenerationalRef") ||
+                        lower_container_name_starts(bsd->name, bsd->name_len, "GenerationalRefMut") ||
                         lower_is_synthetic_ref_guard(bsd->name, bsd->name_len);
                     size_t gta = bsd->template_arg_count ? bsd->template_arg_count - 1 : 0;
                     if (guard_wrapper && bsd->template_arg_count >= 1 &&
@@ -917,7 +970,9 @@ static void assignment(Lower *l, const RsStmt *s) {
                         (size_t)bsd->template_arg_sids[gta] < l->mod->struct_count) {
                         t = type(RS_TY_STRUCT, bsd->template_arg_sids[gta]);
                         off = 0;
-                    } else if (bsd->name_len >= 3 && memcmp(bsd->name, "Box", 3) == 0 &&
+                        continue;
+                    }
+                    if (bsd->name_len >= 3 && memcmp(bsd->name, "Box", 3) == 0 &&
                         bsd->field_count >= 1 &&
                         bsd->fields[0].elem_type == RS_TY_STRUCT &&
                         bsd->fields[0].elem_struct_id >= 0 &&
@@ -925,7 +980,9 @@ static void assignment(Lower *l, const RsStmt *s) {
                         addr = load(scalar(RS_TY_PTR), offset(addr, off), 0);
                         off = 0;
                         t = type(bsd->fields[0].elem_type, bsd->fields[0].elem_struct_id);
+                        continue;
                     }
+                    break;
                 }
                 unsigned index = s->u.assign_s.field_index;
                 off += layout(l, t).offsets[index];
@@ -1000,7 +1057,7 @@ static void assignment(Lower *l, const RsStmt *s) {
                     size_t sl = strlen(suffixes[pass]);
                     for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
                         const RsFn *f = &l->mod->fns[fi];
-                        if (f->param_count != 2 ||
+                        if (f->type_param_count > 0 || f->param_count != 2 ||
                             f->name_len < csd->name_len + sl)
                             continue;
                         if (memcmp(f->name, csd->name, csd->name_len) != 0 ||
@@ -1979,6 +2036,47 @@ static void reach_block(FnReach *r, const RsBlock *b) {
             reach_expr(r, s->u.let_s.init);
             break;
         case RS_STMT_ASSIGN:
+            if (s->u.assign_s.target &&
+                s->u.assign_s.target->kind == RS_EXPR_INDEX &&
+                s->u.assign_s.target->u.index.base) {
+                const RsExpr *ib = s->u.assign_s.target->u.index.base;
+                RsTypeKind bt = ib->type;
+                int bsid = ib->struct_id;
+                if (bt == RS_TY_PTR && bsid >= 0 &&
+                    (size_t)bsid < r->mod->ptr_count) {
+                    bt = r->mod->ptrs[bsid].elem_type;
+                    bsid = r->mod->ptrs[bsid].elem_struct_id;
+                }
+                if (bt == RS_TY_STRUCT && bsid >= 0 &&
+                    (size_t)bsid < r->mod->struct_count) {
+                    const RsStructDef *csd = &r->mod->structs[bsid];
+                    const char *sufs[2] = { "__index_mut", "__index" };
+                    for (int si = 0; si < 2; si++) {
+                        size_t sl = strlen(sufs[si]);
+                        size_t nl = csd->name_len + sl;
+                        if (nl >= 1000) continue;
+                        char nm[1000];
+                        memcpy(nm, csd->name, csd->name_len);
+                        memcpy(nm + csd->name_len, sufs[si], sl);
+                        reach_mark_name(r, nm, nl);
+                    }
+                }
+            }
+            if (s->u.assign_s.index && s->u.assign_s.index_struct_id >= 0 &&
+                (size_t)s->u.assign_s.index_struct_id < r->mod->struct_count) {
+                const RsStructDef *csd =
+                    &r->mod->structs[s->u.assign_s.index_struct_id];
+                const char *sufs[2] = { "__index_mut", "__index" };
+                for (int si = 0; si < 2; si++) {
+                    size_t sl = strlen(sufs[si]);
+                    size_t nl = csd->name_len + sl;
+                    if (nl >= 1000) continue;
+                    char nm[1000];
+                    memcpy(nm, csd->name, csd->name_len);
+                    memcpy(nm + csd->name_len, sufs[si], sl);
+                    reach_mark_name(r, nm, nl);
+                }
+            }
             reach_expr(r, s->u.assign_s.index);
             reach_expr(r, s->u.assign_s.deref_target);
             reach_expr(r, s->u.assign_s.target);
@@ -2023,7 +2121,7 @@ static bool fn_name_ends(const RsFn *fn, const char *suffix) {
            memcmp(fn->name + fn->name_len - sl, suffix, sl) == 0;
 }
 
-static bool reach_trait_impl_is_local_trait(RsModule *mod, const RsFn *fn) {
+static bool reach_trait_impl_is_dyn_trait(RsModule *mod, const RsFn *fn) {
     if (!fn || !fn->is_trait_impl) return false;
     for (size_t i = 0; i < mod->trait_impl_count; i++) {
         const RsTraitImpl *ti = &mod->trait_impls[i];
@@ -2033,21 +2131,68 @@ static bool reach_trait_impl_is_local_trait(RsModule *mod, const RsFn *fn) {
             fn->name[ti->type_len] != '_' ||
             fn->name[ti->type_len + 1] != '_')
             continue;
-        for (size_t t = 0; t < mod->trait_count; t++) {
-            const RsTraitDef *td = &mod->traits[t];
-            if (td->name_len == ti->trait_len &&
-                memcmp(td->name, ti->trait_name, ti->trait_len) == 0) {
-                if (td->name_len > 5 && memcmp(td->name, "_rs_m", 5) == 0) {
-                    int mid = 0;
-                    size_t pos = 5;
-                    while (pos < td->name_len &&
-                           td->name[pos] >= '0' && td->name[pos] <= '9') {
-                        mid = mid * 10 + (td->name[pos] - '0');
-                        pos++;
-                    }
-                    if (pos + 2 <= td->name_len &&
-                        td->name[pos] == '_' && td->name[pos + 1] == '_' &&
-                        rs_module_crate_active(mid))
+        for (size_t d = 0; d < mod->dyn_count; d++) {
+            const RsDynDef *dd = &mod->dyns[d];
+            if (dd->trait_len == ti->trait_len &&
+                dd->trait_name &&
+                memcmp(dd->trait_name, ti->trait_name, ti->trait_len) == 0)
+                return true;
+        }
+        bool type_dyn_related = false;
+        for (size_t j = 0; j < mod->trait_impl_count && !type_dyn_related; j++) {
+            const RsTraitImpl *tj = &mod->trait_impls[j];
+            if (tj->type_len != ti->type_len ||
+                !tj->type_name || !ti->type_name ||
+                memcmp(tj->type_name, ti->type_name, ti->type_len) != 0)
+                continue;
+            for (size_t d = 0; d < mod->dyn_count; d++) {
+                const RsDynDef *dd = &mod->dyns[d];
+                if (dd->trait_len == tj->trait_len && dd->trait_name &&
+                    memcmp(dd->trait_name, tj->trait_name, tj->trait_len) == 0) {
+                    type_dyn_related = true;
+                    break;
+                }
+            }
+        }
+        if (type_dyn_related) return true;
+        bool primitive = (ti->type_len == 3 &&
+                          (memcmp(ti->type_name, "f32", 3) == 0 ||
+                           memcmp(ti->type_name, "f64", 3) == 0 ||
+                           memcmp(ti->type_name, "i32", 3) == 0 ||
+                           memcmp(ti->type_name, "u32", 3) == 0 ||
+                           memcmp(ti->type_name, "i64", 3) == 0 ||
+                           memcmp(ti->type_name, "u64", 3) == 0 ||
+                           memcmp(ti->type_name, "i16", 3) == 0 ||
+                           memcmp(ti->type_name, "u16", 3) == 0)) ||
+                         (ti->type_len == 2 &&
+                          (memcmp(ti->type_name, "i8", 2) == 0 ||
+                           memcmp(ti->type_name, "u8", 2) == 0)) ||
+                         (ti->type_len == 4 &&
+                          (memcmp(ti->type_name, "bool", 4) == 0 ||
+                           memcmp(ti->type_name, "char", 4) == 0));
+        if (primitive) {
+            for (size_t t = 0; t < mod->trait_count; t++) {
+                const RsTraitDef *td = &mod->traits[t];
+                if (td->name_len == ti->trait_len &&
+                    memcmp(td->name, ti->trait_name, ti->trait_len) == 0 &&
+                    td->is_public)
+                    return true;
+            }
+        }
+        const char *mname = fn->name + ti->type_len + 2;
+        size_t mlen = fn->name_len - ti->type_len - 2;
+        for (size_t d = 0; d < mod->dyn_count; d++) {
+            const RsDynDef *dd = &mod->dyns[d];
+            if (!dd->trait_name) continue;
+            for (size_t t = 0; t < mod->trait_count; t++) {
+                const RsTraitDef *td = &mod->traits[t];
+                if (td->name_len != dd->trait_len ||
+                    memcmp(td->name, dd->trait_name, dd->trait_len) != 0)
+                    continue;
+                for (size_t m = 0; m < td->method_count; m++) {
+                    const RsTraitMethodSig *ms = &td->methods[m];
+                    if (ms->name_len == mlen &&
+                        memcmp(ms->name, mname, mlen) == 0)
                         return true;
                 }
             }
@@ -2090,6 +2235,15 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
     }
     bool small_crate = active_total <= 1500;
     bool root_public_api = small_crate || active_public <= 512;
+    bool active_has_main = false;
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (rs_module_crate_active(fn->module_id) &&
+            fn->name_len == 4 && memcmp(fn->name, "main", 4) == 0) {
+            active_has_main = true;
+            break;
+        }
+    }
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
         if (!rs_module_crate_active(fn->module_id)) continue;
@@ -2097,12 +2251,18 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
                           memcmp(fn->name, "_rs_closure_", 12) == 0;
         bool root;
         if (small_crate) {
-            root = true;
+            root = !active_has_main || !fn->emitted_generic_copy ||
+                   fn_name_ends(fn, "__from");
             if (!fn->emitted_generic_copy && !is_closure)
                 ((RsFn *)fn)->export_symbol = true;
         } else {
-            bool local_trait = reach_trait_impl_is_local_trait(mod, fn);
+            bool local_trait = reach_trait_impl_is_dyn_trait(mod, fn);
+            bool vec_index_overload =
+                (fn_name_ends(fn, "__index") || fn_name_ends(fn, "__index_mut")) &&
+                ((fn->name_len >= 5 && memcmp(fn->name, "Vec__", 5) == 0) ||
+                 (fn->name_len >= 9 && memcmp(fn->name, "VecDeque__", 9) == 0));
             root = (fn->is_public && root_public_api) ||
+                    part_owned_fn(fn, i) ||
                     local_trait ||
                     fn->is_test ||
                     (fn->name_len == 4 && memcmp(fn->name, "main", 4) == 0) ||
@@ -2110,8 +2270,9 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
                     fn_name_ends(fn, "__drop") ||
                     fn_name_ends(fn, "__from") ||
                     fn_name_ends(fn, "__cmp") ||
-                    fn_name_ends(fn, "__index") ||
-                    fn_name_ends(fn, "__index_mut");
+                    (!vec_index_overload &&
+                     (fn_name_ends(fn, "__index") ||
+                      fn_name_ends(fn, "__index_mut")));
         }
         if (root) reach_mark(&r, (int)i);
     }
@@ -2192,6 +2353,19 @@ void rs_lower_module(RsModule *mod, const char *path) {
     bool *reachable = (bool *)rs_alloc(&mod->arena, (mod->fn_count ? mod->fn_count : 1) * sizeof(bool));
     memset(reachable, 0, (mod->fn_count ? mod->fn_count : 1) * sizeof(bool));
     mark_reachable_fns(mod, reachable);
+    if (s_rust_part_count > 1) {
+        for (size_t i = 0; i < mod->fn_count; i++) {
+            const RsFn *fn = &mod->fns[i];
+            if (!rs_module_crate_active(fn->module_id)) continue;
+            if (fn->type_param_count > 0) continue;
+            if (fn->emitted_generic_copy) continue;
+            if (fn->name_len >= 12 &&
+                memcmp(fn->name, "_rs_closure_", 12) == 0)
+                continue;
+            if ((int)(i % (size_t)s_rust_part_count) != s_rust_part_index)
+                reachable[i] = false;
+        }
+    }
     Lower l = {.mod = mod};
     l.records = rs_alloc(&mod->arena, mod->struct_count * sizeof(Layout));
     l.tuples = rs_alloc(&mod->arena, mod->tuple_count * sizeof(Layout));

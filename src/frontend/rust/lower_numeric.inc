@@ -27,6 +27,15 @@ static Wire narrow(Type t, Wire w) {
     return r;
 }
 
+static uint64_t lower_type_hash(const char *name, size_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint8_t)name[i];
+        h *= 1099511628211ULL;
+    }
+    return h ? h : 1;
+}
+
 static bool lower_dyn_impl_matches(const Lower *l, const RsDynDef *dd,
                                    const RsTraitImpl *ti, int depth) {
     if (ti->trait_len == dd->trait_len &&
@@ -118,6 +127,33 @@ static Value convert(Lower *l, Type t, Value v) {
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);
         return default_value(l, t);
     }
+    if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_SLICE &&
+        t.id >= 0 && (size_t)t.id < l->mod->struct_count &&
+        l->mod->structs[t.id].iter_def > 0) {
+        /* A slice value materialized as an iterator struct starts at the
+         * front with no flags set. */
+        int did = l->mod->structs[t.id].iter_def - 1;
+        Wire dest = frame(l, t);
+        copy_bytes(dest, WIRE_NONE, layout(l, t).size);
+        store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, v.w);
+        store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, v.hi);
+        store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0,
+              num((uint64_t)did + 1));
+        return value(t, dest);
+    }
+    if (t.kind == RS_TY_PTR && t.id >= 0 &&
+        (size_t)t.id < l->mod->ptr_count) {
+        const RsPtrDef *pd = &l->mod->ptrs[t.id];
+        if (!pd->is_fn && pd->elem_type == from.kind &&
+            pd->elem_struct_id == from.id && from.kind != RS_TY_PTR &&
+            !record(l, from)) {
+            /* Taking a reference to a value: keep it in a frame so the
+             * pointer stays valid for the rest of the function. */
+            Wire tmp = frame(l, from);
+            put(l, tmp, 0, v);
+            return value(t, tmp);
+        }
+    }
     if (t.kind == RS_TY_ARRAY && from.kind == RS_TY_SLICE) {
         Type et = element(l, t);
         unsigned esz = layout(l, et).size;
@@ -208,18 +244,47 @@ static Value convert(Lower *l, Type t, Value v) {
             }
         }
         int tmpl_impl = -1;
+        int fallback_impl = -1;
+        int tid = rs_find_trait(l->mod, dd->trait_name, dd->trait_len);
         for (size_t i = 0; i < l->mod->trait_impl_count; i++) {
             const RsTraitImpl *ti = &l->mod->trait_impls[i];
             if (!lower_dyn_impl_matches(l, dd, ti, 0)) continue;
             if (ti->type_len == tl && memcmp(ti->type_name, tn, tl) == 0) {
-                impl_id = (int)i;
-                break;
+                if (fallback_impl < 0) fallback_impl = (int)i;
+                bool has_fn = false;
+                if (tid >= 0 && (size_t)tid < l->mod->trait_count) {
+                    const RsTraitDef *td = &l->mod->traits[tid];
+                    for (size_t mi = 0; mi < td->method_count && !has_fn; mi++) {
+                        const RsTraitMethodSig *ms = &td->methods[mi];
+                        if (ti->type_len + 2 + ms->name_len >= 1024) continue;
+                        char mb[1024];
+                        memcpy(mb, ti->type_name, ti->type_len);
+                        mb[ti->type_len] = '_';
+                        mb[ti->type_len + 1] = '_';
+                        memcpy(mb + ti->type_len + 2, ms->name, ms->name_len);
+                        size_t ml = ti->type_len + 2 + ms->name_len;
+                        for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
+                            if (l->mod->fns[fi].name_len == ml &&
+                                memcmp(l->mod->fns[fi].name, mb, ml) == 0) {
+                                has_fn = true;
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    has_fn = true;
+                }
+                if (has_fn) {
+                    impl_id = (int)i;
+                    break;
+                }
+                continue;
             }
             if (tmpl_impl < 0 && tmpl_tn && ti->type_len == tmpl_tl &&
                 memcmp(ti->type_name, tmpl_tn, tmpl_tl) == 0)
                 tmpl_impl = (int)i;
         }
-        if (impl_id < 0) impl_id = tmpl_impl;
+        if (impl_id < 0) impl_id = fallback_impl >= 0 ? fallback_impl : tmpl_impl;
         if (impl_id < 0 && ekind == RS_TY_STRUCT && tn && tl >= 5 &&
             memcmp(tn, "Debug", 5) == 0 && dd->trait_len >= 5 &&
             memcmp(dd->trait_name + dd->trait_len - 5, "Visit", 5) == 0) {
@@ -246,6 +311,14 @@ static Value convert(Lower *l, Type t, Value v) {
               memcmp(dd->trait_name + dd->trait_len - 7, "__Write", 7) == 0))) {
             RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);
             impl_id = 0;
+        }
+        if (impl_id < 0 && ekind == RS_TY_STRUCT && esid >= 0 &&
+            dd->trait_len >= 12 &&
+            memcmp(dd->trait_name + dd->trait_len - 12, "AnyComponent", 12) == 0) {
+            /* iocraft's blanket `impl<C: Any + Component> AnyComponent for C`.
+             * The dynamic tag carries the concrete struct id + 1 so dispatch
+             * can target the component's Component impl methods. */
+            return (Value){t, v.w, num(lower_type_hash(tn, tl))};
         }
         if (impl_id < 0) {
             bool is_fn_trait = false;
@@ -278,7 +351,7 @@ static Value convert(Lower *l, Type t, Value v) {
                                    "type '%.*s' does not implement trait '%.*s'",
                                    (int)tl, tn, (int)dd->trait_len, dd->trait_name);
         }
-        return (Value){t, v.w, num((uint64_t)impl_id)};
+        return (Value){t, v.w, num(lower_type_hash(tn, tl))};
     }
     if (t.kind == RS_TY_DYN) {
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);

@@ -483,6 +483,7 @@ struct RsStmt {
             const char *field;
             size_t field_len;
             unsigned field_index;
+            int index_struct_id;
             RsExpr *index;
             RsExpr *deref_target;
             bool is_deref;
@@ -645,6 +646,7 @@ typedef struct {
     bool derive_props;
     bool derive_clone;
     bool derive_copy;
+    bool is_union;
     bool layout_style_props;
     bool placeholder;
     bool is_public;
@@ -927,6 +929,10 @@ void rs_block_push(RsArena *arena, RsBlock *blk, RsStmt *stmt);
 void rs_module_init(RsModule *mod);
 void rs_module_free(RsModule *mod);
 const char *rs_type_name(RsTypeKind kind);
+int rs_stable_type_suffix(const RsModule *mod, char *buf, size_t cap,
+                          RsTypeKind ty, int sid,
+                          RsTypeKind elem_ty, int elem_sid,
+                          size_t arr_len, size_t arr_inner_len);
 bool rs_type_is_unresolved(RsTypeKind kind);
 RsExpr *rs_clone_expr(RsArena *arena, const RsExpr *e);
 void rs_clone_block(RsArena *arena, const RsBlock *src, RsBlock *dst);
@@ -982,6 +988,8 @@ int rs_intern_dyn_assoc(RsModule *mod, const char *trait_name, size_t trait_len,
                         const size_t *assoc_array_lens,
                         const size_t *assoc_array_inner_lens,
                         size_t assoc_count);
+void rs_instantiate_generic_impls_arg(RsModule *mod, int target_sid,
+                                      RsTypeKind arg, int arg_sid);
 int rs_intern_generic_struct1(RsModule *mod, int tpl_sid, RsTypeKind arg,
                               int arg_sid, RsSpan span);
 int rs_intern_opaque_builtin_struct(RsModule *mod, const char *name,
@@ -1041,7 +1049,21 @@ void rs_report_crate_done(int crate);
 
 /* Generic function monomorphization (mono.c) */
 void rs_mono_module(RsModule *mod);
+void rs_mono_functions_from(RsModule *mod, size_t start);
+void rs_set_part(int index, int count);
 void rs_activate_struct_instance(RsModule *mod, int sid);
+void rs_activate_struct_instance_force(RsModule *mod, int sid);
+int rs_prepare_assoc_generic_call(RsModule *mod,
+                                  const char *type_name, size_t type_len,
+                                  const char *method_name, size_t method_len,
+                                  const RsTypeKind *arg_types,
+                                  const int *arg_sids, size_t arg_count,
+                                  int *out_fn_idx);
+int rs_instantiate_blanket_trait_default(RsModule *mod,
+                                         const char *type_name,
+                                         size_t type_len,
+                                         const char *method_name,
+                                         size_t method_len);
 
 /* Semantic check: scopes, mutability, types, arity, struct fields (check.c) */
 void rs_check_module(RsModule *mod);

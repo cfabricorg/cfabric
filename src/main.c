@@ -491,6 +491,9 @@ static const char *g_rust_crate_graph = NULL;
 static const char *g_rust_cfg_specs[64];
 static size_t g_rust_cfg_count = 0;
 static int g_rust_test_mode = 0;
+static int g_rust_core_link = 0;
+static int g_rust_part_index = 0;
+static int g_rust_part_count = 1;
 #endif
 
 static enum {
@@ -1596,8 +1599,31 @@ static int internal_host_link_objects(int kind, void *const *objects, int count,
 /* Select the CORE source for a frontend-owned runtime group. TypeScript and
  * Wren-native link their runtime groups explicitly; C programs still scan
  * their source for cfrt_* capability mentions. */
+static char *rust_core_runtime_text(const char *source) {
+    char *scanned = source ? cf_rt_core_unit_text(source) : NULL;
+    char *buf = cf_rt_core_group_text(CF_RT_GROUP_BUF);
+    if (!scanned) return buf;
+    if (!buf) return scanned;
+    if (strstr(scanned, "cfrt_buf_new")) { free(buf); return scanned; }
+    size_t al = strlen(scanned), bl = strlen(buf);
+    char *out = malloc(al + bl + 2);
+    if (!out) { free(scanned); free(buf); return NULL; }
+    memcpy(out, scanned, al);
+    out[al] = '\n';
+    memcpy(out + al + 1, buf, bl);
+    out[al + 1 + bl] = '\0';
+    free(scanned);
+    free(buf);
+    return out;
+}
+
 static char *core_runtime_text(const char *input, const char *source_text, CfLanguage lang) {
     if (lang == CF_LANG_TS) return cf_rt_core_group_text(CF_RT_GROUP_TS);
+    if (lang == CF_LANG_RUST) {
+        const char *source = source_text;
+        if (!source && !(g_cf.cli_flags & CLI_INLINE_CODE)) source = cf_load_source(input);
+        return rust_core_runtime_text(source);
+    }
     if (lang == CF_LANG_WRENNATIVE) {
         extern uint32_t g_cf_wren_core_groups;
         uint32_t groups = g_cf_wren_core_groups ? g_cf_wren_core_groups
@@ -1686,6 +1712,8 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
                (1u << CF_RT_GROUP_MAP) | (1u << CF_RT_GROUP_STR) |
                (1u << CF_RT_GROUP_IC) | (1u << CF_RT_GROUP_WREN));
         unit = cf_rt_core_groups_text(groups);
+    } else if (lang == CF_LANG_RUST) {
+        unit = rust_core_runtime_text(source);
     } else {
         /* Reuse the translation unit. A pipe cannot be opened a second time. */
         unit = cf_rt_core_unit_text(source);
@@ -2186,6 +2214,7 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
     rust_set_crate_graph_path(g_rust_crate_graph);
     rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
     rust_set_test_mode(g_rust_test_mode);
+    rust_set_part(g_rust_part_index, g_rust_part_count);
 #endif
     cf_frontend_compile(language, text, source);
 #if CF_FRONTEND_V
@@ -2354,6 +2383,10 @@ static int link_native(char *const inputs[], int count, const char *output, bool
             args[link_arg_count++] = core_object;
             args[link_arg_count++] = "-lm";  /* fmod and pow in the TS runtime */
         }
+    } else if (rc == 0 && g_rust_core_link) {
+        rc = write_core_object(NULL, CF_LANG_RUST, temp_dir, core_object, sizeof core_object);
+        if (rc == 0 && core_object[0])
+            args[link_arg_count++] = core_object;
     }
 #ifdef __APPLE__
     NativeLink link = {0};
@@ -2762,6 +2795,20 @@ int main(int argc, char **argv) {
         }
         if (!strcmp(a, "--rust-test")) {
             g_rust_test_mode = 1;
+            continue;
+        }
+        if (!strcmp(a, "--rust-core")) {
+            g_rust_core_link = 1;
+            continue;
+        }
+        if (!strcmp(a, "--rust-part") || !strncmp(a, "--rust-part=", 12)) {
+            const char *value = a[11] == '=' ? a + 12 : (i + 1 < argc ? argv[++i] : "");
+            int index = 0, count = 0;
+            if (sscanf(value, "%d/%d", &index, &count) != 2 ||
+                count < 1 || index < 0 || index >= count)
+                cf_die(0, "--rust-part requires INDEX/COUNT with 0 <= INDEX < COUNT");
+            g_rust_part_index = index;
+            g_rust_part_count = count;
             continue;
         }
 #endif
@@ -3769,8 +3816,12 @@ int main(int argc, char **argv) {
     }
     if (g_cf.cli_flags & CLI_DEBUG) cf_debug_begin((g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : input_arg);
     HostedPending pending;
+    /* The Rust frontend lowers Vec/Box/String methods to CORE runtime
+     * helpers, so hosted Rust always carries the buffer runtime even when the
+     * source never mentions a cfrt_ capability by name. */
     bool rt_core_used = !object && (g_cf.cli_flags & CLI_HOSTED) &&
-                        (((lang == CF_LANG_C || lang == CF_LANG_RUST) && source && cf_rt_core_used(source)) ||
+                        (lang == CF_LANG_RUST ||
+                         (lang == CF_LANG_C && source && cf_rt_core_used(source)) ||
                          lang == CF_LANG_TS || lang == CF_LANG_WRENNATIVE);
     hosted_pending_begin(&pending, input_arg, out_path, lang, object, rt_core_used);
     pending.source = source;
@@ -3803,7 +3854,9 @@ int main(int argc, char **argv) {
 #if CF_FRONTEND_C
         /* Executables bind a second object, while the JIT binds by address. */
         cf_rt_core_set_supported(!object || lang == CF_LANG_WRENNATIVE);
-        if ((lang == CF_LANG_C || lang == CF_LANG_RUST) && !(g_cf.cli_flags & CLI_HOSTED))
+        if (lang == CF_LANG_RUST && !object)
+            cf_rt_core_prepare_group(CF_RT_GROUP_BUF, "<rust runtime>");
+        else if ((lang == CF_LANG_C || lang == CF_LANG_RUST) && !(g_cf.cli_flags & CLI_HOSTED))
             cf_rt_core_prepare(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : input_arg);
 #endif
 #if CF_FRONTEND_TS
@@ -3814,6 +3867,7 @@ int main(int argc, char **argv) {
         rust_set_crate_graph_path(g_rust_crate_graph);
         rust_set_cfg(g_rust_cfg_specs, g_rust_cfg_count);
         rust_set_test_mode(g_rust_test_mode);
+        rust_set_part(g_rust_part_index, g_rust_part_count);
 #endif
         cf_frontend_compile(lang, source, (g_cf.cli_flags & CLI_INLINE_CODE) ? NULL :
                             stdin_source ? "<stdin>" : input_arg);

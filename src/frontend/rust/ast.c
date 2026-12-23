@@ -505,6 +505,148 @@ const char *rs_type_name(RsTypeKind kind) {
     }
 }
 
+static void stable_hash_bytes(uint64_t *h, const void *p, size_t n) {
+    const unsigned char *b = (const unsigned char *)p;
+    for (size_t i = 0; i < n; i++) {
+        *h ^= (uint64_t)b[i];
+        *h *= 1099511628211ULL;
+    }
+}
+
+static void stable_hash_u64(uint64_t *h, uint64_t v) {
+    unsigned char b[8];
+    for (int i = 0; i < 8; i++) b[i] = (unsigned char)(v >> (i * 8));
+    stable_hash_bytes(h, b, 8);
+}
+
+static void stable_hash_type(const RsModule *mod, uint64_t *h,
+                             RsTypeKind ty, int sid,
+                             RsTypeKind elem_ty, int elem_sid,
+                             size_t arr_len, size_t arr_inner_len,
+                             int depth) {
+    if (depth > 12) { stable_hash_u64(h, 0xdeadbeefULL); return; }
+    unsigned char tag = (unsigned char)ty;
+    stable_hash_bytes(h, &tag, 1);
+    if ((ty == RS_TY_STRUCT && sid >= 0 && (size_t)sid < mod->struct_count)) {
+        const RsStructDef *sd = &mod->structs[sid];
+        stable_hash_u64(h, (uint64_t)sd->name_len);
+        stable_hash_bytes(h, sd->name, sd->name_len);
+        return;
+    }
+    if ((ty == RS_TY_ENUM && sid >= 0 && (size_t)sid < mod->enum_count)) {
+        const RsEnumDef *ed = &mod->enums[sid];
+        stable_hash_u64(h, (uint64_t)ed->name_len);
+        stable_hash_bytes(h, ed->name, ed->name_len);
+        return;
+    }
+    if (ty == RS_TY_PTR && sid >= 0 && (size_t)sid < mod->ptr_count) {
+        const RsPtrDef *pd = &mod->ptrs[sid];
+        unsigned char flags = (unsigned char)((pd->is_mut ? 1 : 0) |
+                                              (pd->is_fn ? 2 : 0) |
+                                              (pd->is_atomic ? 4 : 0));
+        stable_hash_bytes(h, &flags, 1);
+        if (pd->is_fn) {
+            stable_hash_u64(h, (uint64_t)pd->fn_arg_count);
+            for (size_t i = 0; i < pd->fn_arg_count && i < 8; i++)
+                stable_hash_type(mod, h, pd->fn_arg_types[i],
+                                 pd->fn_arg_sids[i], RS_TY_INFER, -1, 0, 0,
+                                 depth + 1);
+            stable_hash_type(mod, h, pd->fn_ret_type, pd->fn_ret_sid,
+                             RS_TY_INFER, -1, 0, 0, depth + 1);
+        } else {
+            stable_hash_type(mod, h, pd->elem_type, pd->elem_struct_id,
+                             RS_TY_INFER, -1, 0, 0, depth + 1);
+        }
+        return;
+    }
+    if (ty == RS_TY_SLICE && sid >= 0 && (size_t)sid < mod->slice_count) {
+        const RsSliceDef *sl = &mod->slices[sid];
+        unsigned char m = sl->is_mut ? 1 : 0;
+        stable_hash_bytes(h, &m, 1);
+        stable_hash_type(mod, h, sl->elem_type, sl->elem_struct_id,
+                         RS_TY_INFER, -1, 0, 0, depth + 1);
+        return;
+    }
+    if (ty == RS_TY_TUPLE && sid >= 0 && (size_t)sid < mod->tuple_count) {
+        const RsTupleDef *td = &mod->tuples[sid];
+        stable_hash_u64(h, (uint64_t)td->count);
+        for (size_t i = 0; i < td->count && i < RS_MAX_TUPLE; i++)
+            stable_hash_type(mod, h, td->types[i], td->struct_ids[i],
+                             td->elem_types[i], td->elem_struct_ids[i],
+                             td->array_lens[i], td->array_inner_lens[i],
+                             depth + 1);
+        return;
+    }
+    if (ty == RS_TY_DYN && sid >= 0 && (size_t)sid < mod->dyn_count) {
+        const RsDynDef *dd = &mod->dyns[sid];
+        stable_hash_u64(h, (uint64_t)dd->trait_len);
+        stable_hash_bytes(h, dd->trait_name, dd->trait_len);
+        unsigned char flags = (unsigned char)((dd->is_mut ? 1 : 0) |
+                                              (dd->is_fn ? 2 : 0));
+        stable_hash_bytes(h, &flags, 1);
+        if (dd->is_fn) {
+            stable_hash_u64(h, (uint64_t)dd->fn_arg_count);
+            for (size_t i = 0; i < dd->fn_arg_count && i < 8; i++)
+                stable_hash_type(mod, h, dd->fn_arg_types[i],
+                                 dd->fn_arg_sids[i], RS_TY_INFER, -1, 0, 0,
+                                 depth + 1);
+            stable_hash_type(mod, h, dd->fn_ret_type, dd->fn_ret_sid,
+                             RS_TY_INFER, -1, 0, 0, depth + 1);
+        }
+        stable_hash_u64(h, (uint64_t)dd->assoc_count);
+        for (size_t i = 0; i < dd->assoc_count && i < 4; i++) {
+            stable_hash_u64(h, (uint64_t)dd->assoc_lens[i]);
+            stable_hash_bytes(h, dd->assoc_names[i], dd->assoc_lens[i]);
+            stable_hash_type(mod, h, dd->assoc_types[i], dd->assoc_sids[i],
+                             dd->assoc_elem_types[i], dd->assoc_elem_sids[i],
+                             dd->assoc_array_lens[i],
+                             dd->assoc_array_inner_lens[i], depth + 1);
+        }
+        return;
+    }
+    if (ty == RS_TY_ARRAY) {
+        stable_hash_u64(h, (uint64_t)arr_len);
+        stable_hash_u64(h, (uint64_t)arr_inner_len);
+        stable_hash_type(mod, h, elem_ty, elem_sid,
+                         RS_TY_INFER, -1, 0, 0, depth + 1);
+        return;
+    }
+    if (ty == RS_TY_INFER) {
+        int pi = rs_type_param_sid_index(sid);
+        if (pi >= 0) {
+            stable_hash_u64(h, (uint64_t)pi + 1);
+            return;
+        }
+    }
+    stable_hash_u64(h, (uint64_t)(uint32_t)sid);
+}
+
+int rs_stable_type_suffix(const RsModule *mod, char *buf, size_t cap,
+                          RsTypeKind ty, int sid,
+                          RsTypeKind elem_ty, int elem_sid,
+                          size_t arr_len, size_t arr_inner_len) {
+    if ((ty == RS_TY_STRUCT || ty == RS_TY_ENUM) && sid >= 0) {
+        const char *n = ty == RS_TY_STRUCT ? mod->structs[sid].name
+                                           : mod->enums[sid].name;
+        size_t l = ty == RS_TY_STRUCT ? mod->structs[sid].name_len
+                                      : mod->enums[sid].name_len;
+        return snprintf(buf, cap, "%.*s", (int)l, n);
+    }
+    if (ty == RS_TY_PTR || ty == RS_TY_SLICE || ty == RS_TY_TUPLE ||
+        ty == RS_TY_DYN || ty == RS_TY_ARRAY) {
+        uint64_t h = 1469598103934665603ULL;
+        stable_hash_type(mod, &h, ty, sid, elem_ty, elem_sid,
+                         arr_len, arr_inner_len, 0);
+        const char *pfx = ty == RS_TY_PTR ? "ptr" :
+                          ty == RS_TY_SLICE ? "slice" :
+                          ty == RS_TY_TUPLE ? "tuple" :
+                          ty == RS_TY_DYN ? "dyn" : "array";
+        return snprintf(buf, cap, "%s_%016llx", pfx,
+                        (unsigned long long)h);
+    }
+    return snprintf(buf, cap, "%s", rs_type_name(ty));
+}
+
 static void dump_indent(FILE *out, int depth) {
     for (int i = 0; i < depth; i++) fputs("    ", out);
 }

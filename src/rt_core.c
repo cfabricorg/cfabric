@@ -568,7 +568,14 @@ static int compile_unit(char *text, const char *unit_name) {
         if (dump) { fputs(text, dump); fclose(dump); }
     }
     int64_t unit_t0 = cf_now_ns();
+    /* The CORE unit is compiler-internal support code; its frontend steps
+     * must not appear in the trace of the program the user asked to build. */
+    const char *saved_trace = getenv("CF_JIT_TRACE");
+    char *trace_copy = saved_trace ? strdup(saved_trace) : NULL;
+    if (saved_trace) unsetenv("CF_JIT_TRACE");
     cf_frontend_compile(CF_LANG_C, text, unit_name);
+    if (saved_trace) setenv("CF_JIT_TRACE", trace_copy ? trace_copy : "", 1);
+    free(trace_copy);
     int64_t unit_ms = cf_now_ns() - unit_t0;
     s_unit_ns += unit_ms;
     cf_fabric_flush_icache(g_cf.jit_buf, g_cf.jit_len);

@@ -18,6 +18,10 @@ void rust_set_test_mode(int enabled) {
     rs_set_test_mode(enabled);
 }
 
+void rust_set_part(int index, int count) {
+    rs_set_part(index, count);
+}
+
 void rust_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     cf_micro_diag_set_source("rust", path, source);

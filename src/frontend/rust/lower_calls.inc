@@ -193,7 +193,9 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             const RsPtrDef *pd = &l->mod->ptrs[e->struct_id];
             direct_ref = pd->elem_type == t.kind && pd->elem_struct_id == t.id;
         }
-        Value v = direct_ref ? expression(l, e) : typed_expr(l, e, t);
+        bool rec_ref_direct = p->is_ref && record(l, t) && e->type == RS_TY_PTR;
+        Value v = (direct_ref || rec_ref_direct) ? expression(l, e)
+                                                 : typed_expr(l, e, t);
         if (p->is_ref && !record(l, t)) {
             if (direct_ref) {
                 argv[n++] = v.w;
@@ -202,6 +204,8 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                 put(l, tmp, 0, v);
                 argv[n++] = tmp;
             }
+        } else if (rec_ref_direct) {
+            argv[n++] = v.w;
         } else {
             /* The borrow pass guarantees an owned, moved argument is dead
              * in the caller. Only Copy values need a private mutable copy. */
@@ -235,6 +239,24 @@ static int runtime_alloc_fn(const char *name, unsigned nparams, bool returns_ptr
         bool is_size = (nparams == 1 && returns_ptr) || (nparams == 2 && i == 1);
         g_cf.param_types[e->param_offset + i] = abi_type(scalar(is_size ? RS_TY_USIZE : RS_TY_PTR));
     }
+    return id;
+}
+
+static int runtime_cfrt_fn(Lower *l, const char *name, Type ret,
+                           const Type *params, unsigned nparams) {
+    for (unsigned i = 0; i < g_cf.extern_count; i++)
+        if (!strcmp(g_cf.externs[i].name, name)) return (int)i;
+    if (g_cf.extern_count == MAX_EXTERNS) cf_die(0, "rust: too many runtime symbols");
+    int id = (int)g_cf.extern_count++;
+    ExternFn *e = &g_cf.externs[id];
+    memset(e, 0, sizeof(*e));
+    strcpy(e->name, name);
+    e->ret_type = abi_type(ret);
+    e->num_params = (uint8_t)nparams;
+    e->param_offset = cf_reserve_param_types(nparams);
+    e->is_variadic = false;
+    for (unsigned i = 0; i < nparams; i++)
+        g_cf.param_types[e->param_offset + i] = abi_type(params[i]);
     return id;
 }
 
