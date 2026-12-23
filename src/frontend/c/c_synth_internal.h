@@ -91,6 +91,7 @@ void cf_require_dynamic_stack(int line);
 bool cf_is_static_assert(void);
 void cf_parse_static_assert(void);
 
+CType cf_complex_type(CType element);
 CType cf_ptr_to(CType type);
 CType cf_deref_type(CType type);
 void cf_decl_apply_dims(CType *type, uint32_t length);

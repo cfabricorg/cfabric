@@ -555,6 +555,96 @@ static uint16_t emit_const_f32(float f) {
                      WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cf_add_const((int64_t)(uint64_t)bits));
 }
 
+/* --- Complex values -------------------------------------------------------
+ * A `_Complex` object is a two-field record (real part first), so its value is
+ * the object's address, exactly like a struct rvalue.  Loading a part yields
+ * an ordinary scalar; building a value stores both parts into a frame temp.
+ * The real/imaginary field offsets follow C99 6.2.5p13. */
+static uint32_t reserve_local_storage(CType type, uint8_t requested);
+static uint16_t coerce_wire(uint16_t w, CType from, CType to);
+
+static uint16_t complex_zero(CType elem) {
+    if (ty_is_quad(elem)) {
+        uint32_t off = reserve_local_storage(elem, 0);
+        uint16_t addr = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
+                                  WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+        uint16_t zero = emit_const_int(0);
+        emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), addr, WIRE_NONE, zero, 0);
+        emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), addr, WIRE_NONE, zero, 8);
+        return addr;
+    }
+    return ty_is_f32(elem) ? emit_const_f32(0.0f) : emit_const_f64(0);
+}
+
+/* Copy a 16-byte quad object without depending on the initializer helpers. */
+static void complex_quad_copy(uint16_t dst, uint16_t src) {
+    for (int32_t off = 0; off < 16; off += 8) {
+        uint16_t word = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_I64, 0),
+                                  src, WIRE_NONE, WIRE_NONE, off);
+        emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), dst, WIRE_NONE, word, off);
+    }
+}
+
+static int32_t complex_part_offset(CType type, bool imaginary) {
+    return imaginary ? (int32_t)cf_type_size(cf_complex_element(type)) : 0;
+}
+
+static uint16_t complex_part_load(CType type, uint16_t addr, bool imaginary) {
+    CType elem = cf_complex_element(type);
+    int32_t off = complex_part_offset(type, imaginary);
+    if (ty_is_quad(elem))
+        return off ? emit_node(OP_ADD, FLAG_PURE, 0, addr, emit_const_int(off), WIRE_NONE, 0) : addr;
+    return emit_node(OP_MEM_LD, FLAG_PURE | type_wire_flags(elem),
+                     MEM_AUX(type_to_mem_kind(elem), 0), addr, WIRE_NONE, WIRE_NONE, off);
+}
+
+static void complex_part_store(CType type, uint16_t addr, bool imaginary, uint16_t value) {
+    CType elem = cf_complex_element(type);
+    int32_t off = complex_part_offset(type, imaginary);
+    if (ty_is_quad(elem)) {
+        uint16_t dst = off ? emit_node(OP_ADD, FLAG_PURE, 0, addr, emit_const_int(off), WIRE_NONE, 0) : addr;
+        complex_quad_copy(dst, value);
+        return;
+    }
+    emit_node(OP_MEM_ST, type_wire_flags(elem), MEM_AUX(type_to_mem_kind(elem), 0),
+              addr, WIRE_NONE, value, off);
+}
+
+static uint16_t complex_make(CType type, uint16_t re, uint16_t im) {
+    uint32_t off = reserve_local_storage(type, 0);
+    uint16_t addr = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
+                              WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+    complex_part_store(type, addr, false, re);
+    complex_part_store(type, addr, true, im);
+    return addr;
+}
+
+static uint16_t complex_coerce(uint16_t w, CType from, CType to) {
+    if (cf_type_is_complex(to)) {
+        CType elem = cf_complex_element(to);
+        if (cf_type_is_complex(from)) {
+            if (from.base == to.base) return w;
+            CType felem = cf_complex_element(from);
+            uint16_t re = coerce_wire(complex_part_load(from, w, false), felem, elem);
+            uint16_t im = coerce_wire(complex_part_load(from, w, true), felem, elem);
+            return complex_make(to, re, im);
+        }
+        uint16_t re = coerce_wire(w, from, elem);
+        return complex_make(to, re, complex_zero(elem));
+    }
+    /* A complex operand converted to a real type keeps its real part. */
+    CType felem = cf_complex_element(from);
+    uint16_t re = complex_part_load(from, w, false);
+    if (to.base == TY_BOOL && !to.ptr_depth && !to.is_array) {
+        CType boolean = make_type(TY_BOOL);
+        uint16_t im = complex_part_load(from, w, true);
+        uint16_t rnz = coerce_wire(re, felem, boolean);
+        uint16_t inz = coerce_wire(im, felem, boolean);
+        return emit_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, rnz, inz, WIRE_NONE, 0);
+    }
+    return coerce_wire(re, felem, to);
+}
+
 static uint32_t alloc_label(void) {
     return cf_new_label((int)cur_line());
 }
@@ -627,6 +717,7 @@ static uint16_t convert_quad(uint16_t wire, CType from, CType to);
 static uint16_t convert_wide(uint16_t wire, CType from, CType to);
 
 static uint16_t coerce_wire(uint16_t w, CType from, CType to) {
+    if (cf_type_is_complex(from) || cf_type_is_complex(to)) return complex_coerce(w, from, to);
     if (ty_is_wide_int(from) || ty_is_wide_int(to)) return convert_wide(w, from, to);
     if (ty_is_quad(from) || ty_is_quad(to)) return convert_quad(w, from, to);
     if (from.ptr_depth > 0 || from.is_array) {
@@ -968,7 +1059,9 @@ static uint32_t parse_alignof(void) {
 typedef struct {
     uint64_t bits;
     CType type;
-    long double fp;   /* the value, when `type` is floating point */
+    long double fp;      /* the value, when `type` is floating point */
+    long double fp_im;   /* imaginary part when `is_complex` */
+    bool is_complex;     /* the value is a _Complex constant */
 } ConstInt;
 
 static CType int_literal_type(const Token *t) {
@@ -1029,7 +1122,7 @@ static ConstInt int_constant(uint64_t bits, CType type) {
         default: break;
         }
     }
-    return (ConstInt){bits, type, 0};
+    return (ConstInt){.bits = bits, .type = type};
 }
 
 static ConstInt parse_const_cond(bool evaluate);
@@ -1054,15 +1147,29 @@ static bool const_is_fp(CType type) {
     return ty_is_float(type) || ty_is_quad(type);
 }
 
-/* Rounds to the precision of `type`, from a value that is either exact or
- * already of that precision. */
+/* Rounds to the precision of a real `type`, from a value that is either exact
+ * or already of that precision. */
+static long double round_fp(long double value, CType type) {
+    if (ty_is_f32(type)) return (float)value;
+    if (ty_is_quad(type)) return value;
+    return (double)value;
+}
+
 static ConstInt fp_constant(long double value, CType type) {
-    if (ty_is_f32(type)) value = (float)value;
-    else if (!ty_is_quad(type)) value = (double)value;
-    return (ConstInt){0, type, value};
+    if (cf_type_is_complex(type))
+        return (ConstInt){.type = type, .fp = round_fp(value, cf_complex_element(type)),
+                          .is_complex = true};
+    return (ConstInt){.type = type, .fp = round_fp(value, type)};
+}
+
+static ConstInt complex_constant(long double re, long double im, CType type) {
+    CType elem = cf_complex_element(type);
+    return (ConstInt){.type = type, .fp = round_fp(re, elem),
+                      .fp_im = round_fp(im, elem), .is_complex = true};
 }
 
 static bool const_truth(ConstInt value) {
+    if (value.is_complex) return value.fp != 0 || value.fp_im != 0;
     return const_is_fp(value.type) ? value.fp != 0 : value.bits != 0;
 }
 
@@ -1093,6 +1200,18 @@ static uint64_t fp_to_int(long double value, CType to, bool evaluate, int line) 
 }
 
 static ConstInt convert_const(ConstInt value, CType to, bool evaluate, int line) {
+    if (cf_type_is_complex(to)) {
+        if (value.is_complex) return complex_constant(value.fp, value.fp_im, to);
+        CType elem = cf_complex_element(to);
+        if (const_is_fp(value.type)) return complex_constant(value.fp, 0, to);
+        return complex_constant((long double)int_to_fp(value, elem), 0, to);
+    }
+    if (value.is_complex) {
+        /* Conversion to a real type keeps the real part (C99 6.3.1.7). */
+        if (to.base == TY_BOOL && !to.ptr_depth) return int_constant(const_truth(value), to);
+        if (const_is_fp(to)) return fp_constant(value.fp, to);
+        return int_constant(fp_to_int(value.fp, to, evaluate, line), to);
+    }
     if (const_is_fp(to)) {
         if (const_is_fp(value.type)) return fp_constant(value.fp, to);
         return fp_constant(int_to_fp(value, to), to);
@@ -1114,10 +1233,61 @@ static long double fp_arithmetic(uint16_t op, long double l, long double r, CTyp
     return op == TOK_PLUS ? l + r : op == TOK_MINUS ? l - r : op == TOK_STAR ? l * r : l / r;
 }
 
+static CType const_complex_arith_type(CType a, CType b) {
+    CType ea = cf_type_is_complex(a) ? cf_complex_element(a) : a;
+    CType eb = cf_type_is_complex(b) ? cf_complex_element(b) : b;
+    return cf_complex_type(usual_arith_type(ea, eb));
+}
+
+static long double const_fabs(long double x) { return x < 0 ? -x : x; }
+
+static ConstInt const_complex_binary(uint16_t op, ConstInt lhs, ConstInt rhs, int line) {
+    CType ct = const_complex_arith_type(lhs.type, rhs.type);
+    CType elem = cf_complex_element(ct);
+    CType int_type = cf_int_type(false);
+    ConstInt l = convert_const(lhs, ct, false, line);
+    ConstInt r = convert_const(rhs, ct, false, line);
+    switch (op) {
+    case TOK_PLUS:  return complex_constant(l.fp + r.fp, l.fp_im + r.fp_im, ct);
+    case TOK_MINUS: return complex_constant(l.fp - r.fp, l.fp_im - r.fp_im, ct);
+    case TOK_STAR: {
+        long double re = fp_arithmetic(TOK_MINUS,
+            fp_arithmetic(TOK_STAR, l.fp, r.fp, elem),
+            fp_arithmetic(TOK_STAR, l.fp_im, r.fp_im, elem), elem);
+        long double im = fp_arithmetic(TOK_PLUS,
+            fp_arithmetic(TOK_STAR, l.fp, r.fp_im, elem),
+            fp_arithmetic(TOK_STAR, l.fp_im, r.fp, elem), elem);
+        return complex_constant(re, im, ct);
+    }
+    case TOK_SLASH: {
+        long double ratio, den, re, im;
+        if (const_fabs(r.fp) < const_fabs(r.fp_im)) {
+            ratio = r.fp / r.fp_im;
+            den = r.fp * ratio + r.fp_im;
+            re = (l.fp * ratio + l.fp_im) / den;
+            im = (l.fp_im * ratio - l.fp) / den;
+        } else {
+            ratio = r.fp_im / r.fp;
+            den = r.fp_im * ratio + r.fp;
+            re = (l.fp_im * ratio + l.fp) / den;
+            im = (l.fp_im - l.fp * ratio) / den;
+        }
+        return complex_constant(re, im, ct);
+    }
+    case TOK_EQ: return int_constant(l.fp == r.fp && l.fp_im == r.fp_im, int_type);
+    case TOK_NE: return int_constant(l.fp != r.fp || l.fp_im != r.fp_im, int_type);
+    default:
+        cf_die(line, "invalid complex operand in constant expression");
+        return int_constant(0, int_type);
+    }
+}
+
 static ConstInt const_fp_binary(uint16_t op, ConstInt lhs, ConstInt rhs, int line) {
     CType int_type = cf_int_type(false);
     if (op == TOK_LAND) return int_constant(const_truth(lhs) && const_truth(rhs), int_type);
     if (op == TOK_LOR) return int_constant(const_truth(lhs) || const_truth(rhs), int_type);
+    if (lhs.is_complex || rhs.is_complex || cf_type_is_complex(lhs.type) || cf_type_is_complex(rhs.type))
+        return const_complex_binary(op, lhs, rhs, line);
     CType type = usual_arith_type(lhs.type, rhs.type);
     long double l = convert_const(lhs, type, false, line).fp;
     long double r = convert_const(rhs, type, false, line).fp;
@@ -1239,6 +1409,13 @@ static ConstInt parse_const_primary_base(bool evaluate) {
                      t->len == TOKEN_FLOAT_LONG_DOUBLE ? long_double_type() : make_type(TY_F64);
         return fp_constant(token_float_value(t), type);
     }
+    case TOK_IMAG: {
+        cf_token_pos++;
+        CType elem = t->len == TOKEN_FLOAT128 ? make_type(TY_F128) :
+                     t->len == 1 ? make_type(TY_F32) :
+                     t->len == TOKEN_FLOAT_LONG_DOUBLE ? long_double_type() : make_type(TY_F64);
+        return complex_constant(0, token_float_value(t), cf_complex_type(elem));
+    }
     case TOK_IDENT: {
         CfStr name = tok_name(t);
         if (cf_str_eq(name, CF_STR_LIT("__builtin_ptrauth_string_discriminator"))) {
@@ -1258,7 +1435,7 @@ static ConstInt parse_const_primary_base(bool evaluate) {
         int e = cf_synth_find_symbol(SYM_ENUM, name);
         if (e >= 0) {
             cf_token_pos++;
-            return (ConstInt){(uint64_t)s_enum_values[e], int_type, 0};
+            return (ConstInt){.bits = (uint64_t)s_enum_values[e], .type = int_type};
         }
         if (s_array_bound_probe) {
             /* Not a constant: the caller decides whether this declarator may
@@ -1289,6 +1466,12 @@ static ConstInt parse_const_primary_base(bool evaluate) {
     case TOK_MINUS: case TOK_PLUS: case TOK_TILDE: case TOK_BANG: {
         cf_token_pos++;
         ConstInt value = parse_const_primary(evaluate);
+        if (value.is_complex) {
+            if (t->kind == TOK_BANG) return int_constant(!const_truth(value), int_type);
+            if (t->kind == TOK_MINUS) return complex_constant(-value.fp, -value.fp_im, value.type);
+            if (t->kind == TOK_TILDE) return complex_constant(value.fp, -value.fp_im, value.type);
+            return value;
+        }
         CType type = usual_arith_type(value.type, int_type);
         if (t->kind == TOK_BANG) return int_constant(!const_truth(value), int_type);
         if (const_is_fp(type)) {
@@ -1342,7 +1525,9 @@ static void check_const_arithmetic(uint16_t op, uint64_t lhs, uint64_t rhs, CTyp
 }
 
 static ConstInt const_binary(uint16_t op, ConstInt lhs, ConstInt rhs, bool evaluate, int line) {
-    if (const_is_fp(lhs.type) || const_is_fp(rhs.type)) return const_fp_binary(op, lhs, rhs, line);
+    if (const_is_fp(lhs.type) || const_is_fp(rhs.type) || lhs.is_complex || rhs.is_complex ||
+        cf_type_is_complex(lhs.type) || cf_type_is_complex(rhs.type))
+        return const_fp_binary(op, lhs, rhs, line);
     bool shift = op == TOK_LSHIFT || op == TOK_RSHIFT;
     CType int_type = cf_int_type(false);
     CType type = usual_arith_type(lhs.type, shift ? int_type : rhs.type);
@@ -1710,6 +1895,33 @@ static void parse_glob_scalar_init(uint32_t off, CType ty) {
         cf_record_global_initializer(init);
         return;
     }
+    if (cf_type_is_complex(ty)) {
+        int line = (int)cur_line();
+        ConstInt value = convert_const(parse_const_cond(true), ty, true, line);
+        CType elem = cf_complex_element(ty);
+        uint32_t esz = cf_type_size(elem);
+        long double parts[2] = {value.fp, value.fp_im};
+        for (int k = 0; k < 2; k++) {
+            if (ty_is_f32(elem)) {
+                float f = (float)parts[k];
+                uint32_t bits = 0;
+                memcpy(&bits, &f, sizeof(bits));
+                record_glob_init(off + (uint32_t)k * esz, MEM_F32, bits);
+            } else if (ty_is_quad(elem)) {
+                int64_t bits[2] = {0, 0};
+                memcpy(bits, &parts[k], sizeof(long double));
+                if (cf_uses_x87_quad()) bits[1] &= 0xFFFF;
+                record_glob_init(off + (uint32_t)k * esz, MEM_I64, bits[0]);
+                record_glob_init(off + (uint32_t)k * esz + 8, MEM_I64, bits[1]);
+            } else {
+                double d = (double)parts[k];
+                int64_t bits = 0;
+                memcpy(&bits, &d, sizeof(bits));
+                record_glob_init(off + (uint32_t)k * esz, MEM_F64, bits);
+            }
+        }
+        return;
+    }
     if (ty_is_quad(ty)) {
         int line = (int)cur_line();
         long double value = convert_const(parse_const_cond(true), ty, true, line).fp;
@@ -1722,6 +1934,19 @@ static void parse_glob_scalar_init(uint32_t off, CType ty) {
     }
     int64_t val = parse_const_val_for_type(ty);
     record_glob_init(off, type_to_mem_kind(ty), val);
+}
+
+/* After an excess initializer element, discard tokens up to the closing brace
+ * of the current initializer list. */
+static void skip_initializer_excess(void) {
+    int depth = 0;
+    while (peek_kind() != TOK_EOF) {
+        uint16_t k = peek_kind();
+        if (k == TOK_LPAREN || k == TOK_LBRACK || k == TOK_LBRACE) depth++;
+        else if (k == TOK_RPAREN || k == TOK_RBRACK) { if (depth) depth--; }
+        else if (k == TOK_RBRACE) { if (!depth) return; depth--; }
+        cf_token_pos++;
+    }
 }
 
 static uint32_t parse_glob_init_into(uint32_t data_off, CType *ty, bool standalone) {
@@ -1754,6 +1979,14 @@ static uint32_t parse_glob_init_into(uint32_t data_off, CType *ty, bool standalo
         if (!ty->array_len) ty->array_len = count;
         for (uint32_t i = 0; i < count && i < ty->array_len; i++)
             record_glob_init(data_off + i * unit, type_to_mem_kind(element), string_unit(string, i));
+    } else if (peek_kind() == TOK_LBRACE && cf_type_is_complex(*ty)) {
+        /* A braced initializer for a complex object is a scalar initializer:
+         * it fills the whole object and any further elements are excess
+         * (C99 6.7.8p10), as GCC treats them. */
+        cf_token_pos++;
+        parse_glob_scalar_init(data_off, *ty);
+        if (peek_kind() == TOK_COMMA) { cf_token_pos++; skip_initializer_excess(); }
+        expect_tok(TOK_RBRACE, "'}' after complex initializer");
     } else if (peek_kind() == TOK_LBRACE && (is_init_array(*ty) || ty_is_struct(*ty))) {
         InitCursor cursor = open_init_cursor(*ty, data_off);
         cursor.allow_flexible = flexible;

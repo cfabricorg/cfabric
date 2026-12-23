@@ -3,6 +3,7 @@
  * Statement & Local Declaration Synthesis
  * ============================================================================ */
 static uint32_t parse_glob_init_into(uint32_t data_off, CType *ty, bool standalone);
+static void skip_initializer_excess(void);
 
 static void emit_zero_stack_bytes(uint32_t stack_off, uint32_t sz) {
     uint16_t base = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
@@ -224,6 +225,9 @@ static void consume_array_init_string(const Token *string) {
 
 static InitSlot init_elide_braces(InitCursor *cursor, InitSlot slot, CType value) {
     while (is_init_array(slot.type) || ty_is_struct(slot.type)) {
+        /* A complex object is a scalar in C: an unbraced initializer fills
+         * the whole object instead of descending into its two fields. */
+        if (cf_type_is_complex(slot.type)) break;
         if (array_init_string(slot.type) || (ty_is_struct(value) && value.base == slot.type.base &&
                                         ty_is_struct(slot.type)))
             break;
@@ -248,6 +252,17 @@ static ExprVal synth_scalar_initializer(void) {
 static void parse_local_aggregate(uint32_t off, CType type) {
     CF_CHECK_STACK();
     uint16_t base = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+    if (cf_type_is_complex(type)) {
+        /* Complex is a scalar in C: one braced expression fills the object and
+         * further elements are excess (C99 6.7.8p10). */
+        expect_tok(TOK_LBRACE, "'{' in complex initializer");
+        ExprVal value = synth_assign();
+        uint16_t src = convert_value(value.wire, value.type, type);
+        emit_object_copy(base, src, cf_type_size(type), 0, 0);
+        if (peek_kind() == TOK_COMMA) { cf_token_pos++; skip_initializer_excess(); }
+        expect_tok(TOK_RBRACE, "'}' after complex initializer");
+        return;
+    }
     const Token *string = array_init_string(type);
     if (string) {
         consume_array_init_string(string);
@@ -278,7 +293,10 @@ static void parse_local_aggregate(uint32_t off, CType type) {
             emit_zero_stack_bytes(slot.offset, size);
             parse_local_aggregate(slot.offset, slot.type);
         } else {
-            if (ty_is_struct(slot.type)) emit_struct_copy(lval_address(lv), value.wire, size);
+            if (cf_type_is_complex(slot.type)) {
+                uint16_t src = convert_value(value.wire, value.type, slot.type);
+                emit_object_copy(lval_address(lv), src, size, 0, 0);
+            } else if (ty_is_struct(slot.type)) emit_struct_copy(lval_address(lv), value.wire, size);
             else emit_mem_store(lv, convert_value(value.wire, value.type, slot.type));
         }
         if (slot.repeat) {
@@ -527,7 +545,11 @@ static void add_local_var(CfStr name, CType ty, bool has_init, uint8_t alignment
                 uint16_t base = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
                                           WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)v->stack_off);
                 if (ty_is_struct(ty)) {
-                    emit_object_copy(base, iv.wire, cf_type_size(ty), volatile_mem_aux(ty), 0);
+                    /* A complex object can be initialized from an ordinary
+                     * scalar; convert it to the two-part value first. */
+                    uint16_t src = cf_type_is_complex(ty)
+                                   ? convert_value(iv.wire, iv.type, ty) : iv.wire;
+                    emit_object_copy(base, src, cf_type_size(ty), volatile_mem_aux(ty), 0);
                 } else {
                     uint16_t w = convert_value(iv.wire, iv.type, ty);
                     LVal lv = { LV_MEM, 0, base, WIRE_NONE, 0, 0, ty };

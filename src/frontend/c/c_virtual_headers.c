@@ -124,9 +124,11 @@ enum {
     VH_FLOAT = 17,
     VH_TERMIOS = 31, VH_RESOURCE, VH_SOCKET, VH_INET, VH_ARPA_INET, VH_UNIX, VH_IOCTL, VH_GRP,
     VH_NETDB, VH_NET_IF, VH_SIGSET, VH_POLL, VH_PTRACE, VH_UIO, VH_SHM, VH_XATTR, VH_MALLOC,
-    VH_ATOMICS, VH_PTRAUTH, VH_ARM64_PTRACE, VH_SPAWN, VH_WIN_TIME_T, VH_MOUNT, VH_WAIT, VH_COUNT
+    VH_ATOMICS, VH_PTRAUTH, VH_ARM64_PTRACE, VH_SPAWN, VH_WIN_TIME_T, VH_MOUNT, VH_WAIT,
+    VH_COMPLEX, VH_COUNT
 };
 static uint8_t  s_vhdr_seen[VH_COUNT]; /* prevent duplicate virtual header injection */
+static void     emit_extra_math_decls(void);
 
 void cf_pp_reset_virtual_headers(void) {
     memset(s_vhdr_seen, 0, sizeof(s_vhdr_seen));
@@ -1322,6 +1324,7 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
                 "extern float sinf(float);\n"
                 "extern float cosf(float);\n"
                 "extern float powf(float, float);\n");
+            emit_extra_math_decls();
         }
         return true;
     }
@@ -1668,9 +1671,272 @@ static bool cf_pp_inject_dos_header(CfStr hdr) {
     return false;
 }
 
+/* Real math entry points the suites commonly need beyond the core list. */
+static void emit_extra_math_decls(void) {
+    cf_pp_emit_str(
+        "extern float expf(float);\n"
+        "extern float logf(float);\n"
+        "extern float log2f(float);\n"
+        "extern float log10f(float);\n"
+        "extern float exp2f(float);\n"
+        "extern float expm1f(float);\n"
+        "extern float log1pf(float);\n"
+        "extern float atanf(float);\n"
+        "extern float atan2f(float, float);\n"
+        "extern float asinf(float);\n"
+        "extern float acosf(float);\n"
+        "extern float tanf(float);\n"
+        "extern float sinhf(float);\n"
+        "extern float coshf(float);\n"
+        "extern float tanhf(float);\n"
+        "extern float asinhf(float);\n"
+        "extern float acoshf(float);\n"
+        "extern float atanhf(float);\n"
+        "extern float copysignf(float, float);\n"
+        "extern float fmodf(float, float);\n"
+        "extern float hypotf(float, float);\n"
+        "extern float cbrtf(float);\n"
+        "extern float truncf(float);\n"
+        "extern float ceilf(float);\n"
+        "extern float ldexpf(float, int);\n"
+        "extern float frexpf(float, int *);\n"
+        "extern long double fabsl(long double);\n"
+        "extern long double sqrtl(long double);\n"
+        "extern long double hypotl(long double, long double);\n"
+        "extern long double copysignl(long double, long double);\n"
+        "extern long double atan2l(long double, long double);\n"
+        "extern long double expl(long double);\n"
+        "extern long double logl(long double);\n"
+        "extern long double sinl(long double);\n"
+        "extern long double cosl(long double);\n"
+        "extern long double tanl(long double);\n"
+        "extern long double sinhl(long double);\n"
+        "extern long double coshl(long double);\n"
+        "extern long double tanhl(long double);\n"
+        "extern long double powl(long double, long double);\n");
+}
+
+/* <complex.h>.
+ *
+ * The C frontend models `_Complex T` as a two-field record, and the hosted
+ * CLI does not build the embedded ABI adapters, so a by-value complex call to
+ * external code (libm's cexp/creal/...) would not match the platform calling
+ * convention.  The functions below are therefore implemented inline in C,
+ * built only from field access and real scalar math.  Complex arguments to
+ * functions in the same image keep working through the internal aggregate
+ * convention. */
+static void inject_complex_header(void) {
+    if (s_vhdr_seen[VH_COMPLEX]) return;
+    s_vhdr_seen[VH_COMPLEX] = 1;
+    cf_pp_inject_virtual_header(CF_STR_LIT("math.h"));
+    DEFINE_MACRO("complex", "_Complex");
+    DEFINE_MACRO("_Complex_I", "(1.0fi)");
+    DEFINE_MACRO("I", "_Complex_I");
+    cf_pp_define_macro(CF_STR_LIT("CMPLX"), CF_STR_LIT("__builtin_complex((double)(x), (double)(y))"),
+                       (CfStr[]){CF_STR_LIT("x"), CF_STR_LIT("y")}, 2, false, true);
+    cf_pp_define_macro(CF_STR_LIT("CMPLXF"), CF_STR_LIT("__builtin_complex((float)(x), (float)(y))"),
+                       (CfStr[]){CF_STR_LIT("x"), CF_STR_LIT("y")}, 2, false, true);
+    cf_pp_define_macro(CF_STR_LIT("CMPLXL"), CF_STR_LIT("__builtin_complex((long double)(x), (long double)(y))"),
+                       (CfStr[]){CF_STR_LIT("x"), CF_STR_LIT("y")}, 2, false, true);
+    cf_pp_emit_str(
+        "static inline double creal(double _Complex z) { return __real__ z; }\n"
+        "static inline double cimag(double _Complex z) { return __imag__ z; }\n"
+        "static inline float crealf(float _Complex z) { return __real__ z; }\n"
+        "static inline float cimagf(float _Complex z) { return __imag__ z; }\n"
+        "static inline double _Complex conj(double _Complex z) { __imag__ z = -__imag__ z; return z; }\n"
+        "static inline float _Complex conjf(float _Complex z) { __imag__ z = -__imag__ z; return z; }\n"
+        "static inline double cabs(double _Complex z) { return hypot(__real__ z, __imag__ z); }\n"
+        "static inline float cabsf(float _Complex z) { return (float)cabs(z); }\n"
+        "static inline double carg(double _Complex z) { return atan2(__imag__ z, __real__ z); }\n"
+        "static inline float cargf(float _Complex z) { return (float)carg(z); }\n"
+        "static inline double _Complex cproj(double _Complex z) {\n"
+        "    double _Complex r;\n"
+        "    if (__real__ z == __cf_float_infinity || __real__ z == -__cf_float_infinity ||\n"
+        "        __imag__ z == __cf_float_infinity || __imag__ z == -__cf_float_infinity) {\n"
+        "        __real__ r = __cf_float_infinity;\n"
+        "        __imag__ r = copysign(0.0, __imag__ z);\n"
+        "        return r;\n"
+        "    }\n"
+        "    return z;\n"
+        "}\n"
+        "static inline double _Complex cexp(double _Complex z) {\n"
+        "    double e = exp(__real__ z);\n"
+        "    double _Complex r;\n"
+        "    __real__ r = e * cos(__imag__ z);\n"
+        "    __imag__ r = e * sin(__imag__ z);\n"
+        "    return r;\n"
+        "}\n"
+        "static inline float _Complex cexpf(float _Complex z) { return (float _Complex)cexp(z); }\n"
+        "static inline double _Complex clog(double _Complex z) {\n"
+        "    double _Complex r;\n"
+        "    __real__ r = log(cabs(z));\n"
+        "    __imag__ r = carg(z);\n"
+        "    return r;\n"
+        "}\n"
+        "static inline float _Complex clogf(float _Complex z) { return (float _Complex)clog(z); }\n"
+        "static inline double _Complex csqrt(double _Complex z) {\n"
+        "    double x = __real__ z, y = __imag__ z;\n"
+        "    double m = hypot(x, y);\n"
+        "    double _Complex r;\n"
+        "    if (x == 0 && y == 0) return z;\n"
+        "    if (x >= 0) {\n"
+        "        __real__ r = sqrt((m + x) / 2);\n"
+        "        __imag__ r = y / (2 * __real__ r);\n"
+        "    } else {\n"
+        "        __imag__ r = sqrt((m - x) / 2);\n"
+        "        __imag__ r = copysign(__imag__ r, y);\n"
+        "        __real__ r = y / (2 * __imag__ r);\n"
+        "    }\n"
+        "    return r;\n"
+        "}\n"
+        "static inline float _Complex csqrtf(float _Complex z) { return (float _Complex)csqrt(z); }\n"
+        "static inline double _Complex cpow(double _Complex z, double _Complex w) { return cexp(w * clog(z)); }\n"
+        "static inline float _Complex cpowf(float _Complex z, float _Complex w) { return (float _Complex)cpow(z, w); }\n"
+        "static inline double _Complex csin(double _Complex z) {\n"
+        "    double _Complex r;\n"
+        "    __real__ r = sin(__real__ z) * cosh(__imag__ z);\n"
+        "    __imag__ r = cos(__real__ z) * sinh(__imag__ z);\n"
+        "    return r;\n"
+        "}\n"
+        "static inline double _Complex ccos(double _Complex z) {\n"
+        "    double _Complex r;\n"
+        "    __real__ r = cos(__real__ z) * cosh(__imag__ z);\n"
+        "    __imag__ r = -sin(__real__ z) * sinh(__imag__ z);\n"
+        "    return r;\n"
+        "}\n"
+        "static inline double _Complex ctan(double _Complex z) { return csin(z) / ccos(z); }\n"
+        "static inline double _Complex csinh(double _Complex z) {\n"
+        "    double _Complex r;\n"
+        "    __real__ r = sinh(__real__ z) * cos(__imag__ z);\n"
+        "    __imag__ r = cosh(__real__ z) * sin(__imag__ z);\n"
+        "    return r;\n"
+        "}\n"
+        "static inline double _Complex ccosh(double _Complex z) {\n"
+        "    double _Complex r;\n"
+        "    __real__ r = cosh(__real__ z) * cos(__imag__ z);\n"
+        "    __imag__ r = sinh(__real__ z) * sin(__imag__ z);\n"
+        "    return r;\n"
+        "}\n"
+        "static inline double _Complex ctanh(double _Complex z) { return csinh(z) / ccosh(z); }\n"
+        "static inline float _Complex csinf(float _Complex z) { return (float _Complex)csin(z); }\n"
+        "static inline float _Complex ccosf(float _Complex z) { return (float _Complex)ccos(z); }\n"
+        "static inline float _Complex ctanf(float _Complex z) { return (float _Complex)ctan(z); }\n"
+        "static inline float _Complex csinhf(float _Complex z) { return (float _Complex)csinh(z); }\n"
+        "static inline float _Complex ccoshf(float _Complex z) { return (float _Complex)ccosh(z); }\n"
+        "static inline float _Complex ctanhf(float _Complex z) { return (float _Complex)ctanh(z); }\n"
+        "static inline double _Complex casin(double _Complex z) {\n"
+        "    double _Complex i = __builtin_complex(0.0, 1.0);\n"
+        "    return -i * clog(i * z + csqrt(1.0 - z * z));\n"
+        "}\n"
+        "static inline double _Complex cacos(double _Complex z) {\n"
+        "    return 1.5707963267948966 - casin(z);\n"
+        "}\n"
+        "static inline double _Complex catan(double _Complex z) {\n"
+        "    double _Complex i = __builtin_complex(0.0, 1.0);\n"
+        "    return (i / 2) * (clog(1.0 - i * z) - clog(1.0 + i * z));\n"
+        "}\n"
+        "static inline double _Complex casinh(double _Complex z) { return clog(z + csqrt(z * z + 1.0)); }\n"
+        "static inline double _Complex cacosh(double _Complex z) { return clog(z + csqrt(z - 1.0) * csqrt(z + 1.0)); }\n"
+        "static inline double _Complex catanh(double _Complex z) { return 0.5 * clog((1.0 + z) / (1.0 - z)); }\n"
+        "static inline float _Complex casinf(float _Complex z) { return (float _Complex)casin(z); }\n"
+        "static inline float _Complex cacosf(float _Complex z) { return (float _Complex)cacos(z); }\n"
+        "static inline float _Complex catanf(float _Complex z) { return (float _Complex)catan(z); }\n"
+        "static inline float _Complex casinhf(float _Complex z) { return (float _Complex)casinh(z); }\n"
+        "static inline float _Complex cacoshf(float _Complex z) { return (float _Complex)cacosh(z); }\n"
+        "static inline float _Complex catanhf(float _Complex z) { return (float _Complex)catanh(z); }\n"
+        "static inline long double creall(long double _Complex z) { return __real__ z; }\n"
+        "static inline long double cimagl(long double _Complex z) { return __imag__ z; }\n"
+        "static inline long double _Complex conjl(long double _Complex z) { __imag__ z = -__imag__ z; return z; }\n"
+        "static inline long double cabsl(long double _Complex z) { return hypotl(__real__ z, __imag__ z); }\n"
+        "static inline long double cargl(long double _Complex z) { return atan2l(__imag__ z, __real__ z); }\n"
+        "static inline long double _Complex cprojl(long double _Complex z) {\n"
+        "    long double _Complex r;\n"
+        "    if (__real__ z == __cf_float_infinity || __real__ z == -__cf_float_infinity ||\n"
+        "        __imag__ z == __cf_float_infinity || __imag__ z == -__cf_float_infinity) {\n"
+        "        __real__ r = __cf_float_infinity;\n"
+        "        __imag__ r = copysignl(0.0L, __imag__ z);\n"
+        "        return r;\n"
+        "    }\n"
+        "    return z;\n"
+        "}\n"
+        "static inline long double _Complex cexpl(long double _Complex z) {\n"
+        "    long double e = expl(__real__ z);\n"
+        "    long double _Complex r;\n"
+        "    __real__ r = e * cosl(__imag__ z);\n"
+        "    __imag__ r = e * sinl(__imag__ z);\n"
+        "    return r;\n"
+        "}\n"
+        "static inline long double _Complex clogl(long double _Complex z) {\n"
+        "    long double _Complex r;\n"
+        "    __real__ r = logl(cabsl(z));\n"
+        "    __imag__ r = cargl(z);\n"
+        "    return r;\n"
+        "}\n"
+        "static inline long double _Complex csqrtl(long double _Complex z) {\n"
+        "    long double x = __real__ z, y = __imag__ z;\n"
+        "    long double m = hypotl(x, y);\n"
+        "    long double _Complex r;\n"
+        "    if (x == 0 && y == 0) return z;\n"
+        "    if (x >= 0) {\n"
+        "        __real__ r = sqrtl((m + x) / 2);\n"
+        "        __imag__ r = y / (2 * __real__ r);\n"
+        "    } else {\n"
+        "        __imag__ r = sqrtl((m - x) / 2);\n"
+        "        __imag__ r = copysignl(__imag__ r, y);\n"
+        "        __real__ r = y / (2 * __imag__ r);\n"
+        "    }\n"
+        "    return r;\n"
+        "}\n"
+        "static inline long double _Complex cpowl(long double _Complex z, long double _Complex w) { return cexpl(w * clogl(z)); }\n"
+        "static inline long double _Complex csinl(long double _Complex z) {\n"
+        "    long double _Complex r;\n"
+        "    __real__ r = sinl(__real__ z) * coshl(__imag__ z);\n"
+        "    __imag__ r = cosl(__real__ z) * sinhl(__imag__ z);\n"
+        "    return r;\n"
+        "}\n"
+        "static inline long double _Complex ccosl(long double _Complex z) {\n"
+        "    long double _Complex r;\n"
+        "    __real__ r = cosl(__real__ z) * coshl(__imag__ z);\n"
+        "    __imag__ r = -sinl(__real__ z) * sinhl(__imag__ z);\n"
+        "    return r;\n"
+        "}\n"
+        "static inline long double _Complex ctanl(long double _Complex z) { return csinl(z) / ccosl(z); }\n"
+        "static inline long double _Complex csinhl(long double _Complex z) {\n"
+        "    long double _Complex r;\n"
+        "    __real__ r = sinhl(__real__ z) * cosl(__imag__ z);\n"
+        "    __imag__ r = coshl(__real__ z) * sinl(__imag__ z);\n"
+        "    return r;\n"
+        "}\n"
+        "static inline long double _Complex ccoshl(long double _Complex z) {\n"
+        "    long double _Complex r;\n"
+        "    __real__ r = coshl(__real__ z) * cosl(__imag__ z);\n"
+        "    __imag__ r = sinhl(__real__ z) * sinl(__imag__ z);\n"
+        "    return r;\n"
+        "}\n"
+        "static inline long double _Complex ctanhl(long double _Complex z) { return csinhl(z) / ccoshl(z); }\n"
+        "static inline long double _Complex casinl(long double _Complex z) {\n"
+        "    long double _Complex i = __builtin_complex(0.0L, 1.0L);\n"
+        "    return -i * clogl(i * z + csqrtl(1.0L - z * z));\n"
+        "}\n"
+        "static inline long double _Complex cacosl(long double _Complex z) {\n"
+        "    return 1.57079632679489661923L - casinl(z);\n"
+        "}\n"
+        "static inline long double _Complex catanl(long double _Complex z) {\n"
+        "    long double _Complex i = __builtin_complex(0.0L, 1.0L);\n"
+        "    return (i / 2) * (clogl(1.0L - i * z) - clogl(1.0L + i * z));\n"
+        "}\n"
+        "static inline long double _Complex casinhl(long double _Complex z) { return clogl(z + csqrtl(z * z + 1.0L)); }\n"
+        "static inline long double _Complex cacoshl(long double _Complex z) { return clogl(z + csqrtl(z - 1.0L) * csqrtl(z + 1.0L)); }\n"
+        "static inline long double _Complex catanhl(long double _Complex z) { return 0.5L * clogl((1.0L + z) / (1.0L - z)); }\n");
+}
+
 bool cf_pp_inject_virtual_header(CfStr hdr) {
     if (cf_str_eq(hdr, CF_STR_LIT("memory.h")))
         return cf_pp_inject_virtual_header(CF_STR_LIT("string.h"));
+    if (cf_str_eq(hdr, CF_STR_LIT("complex.h"))) {
+        inject_complex_header();
+        return true;
+    }
     if (cf_target_8086()) return cf_pp_inject_dos_header(hdr);
     if (cf_target_windows()) {
         if (cf_pp_inject_windows_header(hdr)) return true;
@@ -1906,6 +2172,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
                 "extern float powf(float, float);\n"
                 "extern float fmaf(float, float, float);\n"
             );
+            emit_extra_math_decls();
             if (cf_uses_quad() || (cf_target_darwin() && g_cf.target_arch == ARCH_ARM64)) {
                 EMIT_DECLS(vdecl_math_2,
                     "extern long double ldexpl(long double, int);\n"

@@ -82,8 +82,22 @@ All notable changes to CFabric are recorded here. The format follows
   drove fixes for static loop induction variables, mixed-type SIMD copies,
   unsigned SIMD bounds, K&R functions and old-style prototypes, local mixed
   declarators, `auto`, aligned struct typedefs, `_Float16`/`__fp16`, virtual
-  header gaps, and preprocessor compatibility. The runner skips OpenMP and
-  `_Complex` by default and currently passes 19,413/21,233 selected tests.
+  header gaps, and preprocessor compatibility. The runner skips OpenMP,
+  `_Complex` and compile-only sources by default and currently passes
+  20,371/21,167 selected tests.
+
+- **C99 `_Complex` support**: `_Complex float`, `double` and `long double`
+  objects (represented as two-field records, so storage, arrays, struct fields
+  and the internal aggregate calling convention apply unchanged), imaginary
+  literals (`1.0i`, `1.0fi`, `iF`/`Li` suffix orders), the usual arithmetic
+  conversions and `+ - * /`, `==`/`!=`, unary `-`, `!` and GNU `~`
+  (conjugate), `__real__`/`__imag__`, `__builtin_complex`/`creal`/`cimag`/
+  `conj`, constant folding and static/local initializers, and a virtual
+  `<complex.h>` (`complex`, `I`, `CMPLX*`, inline math functions built on real
+  libm). Added `tests/frontends/c/test_complex.py` and `--complex-only` to the
+  Fujitsu runner: 5,853 of 5,897 complex tests pass, the rest being pre-existing
+  non-complex limitations, runner multi-source pairing, or last-bit/signed-zero
+  differences from the reference outputs.
 
 
 - **s390x target (IBM z/Architecture, Linux and z/OS)**:

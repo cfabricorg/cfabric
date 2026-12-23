@@ -10,6 +10,8 @@ static CF_SCRATCH(CType, s_typedefs, MAX_TYPEDEFS);
 static bool         s_enum_incomplete[MAX_TYPEDEFS];
 static uint32_t     s_typedef_count;
 static bool         s_warned_about_attributes;
+/* Canonical `_Complex float/double/long double` records for this TU. */
+static int          s_complex_ids[4] = {-1, -1, -1, -1};
 
 typedef struct {
     uint16_t inner;
@@ -162,6 +164,7 @@ void cf_decl_reset(void) {
     memset(s_enum_incomplete, 0, sizeof(s_enum_incomplete));
     s_volatile_count = 0;
     s_warned_about_attributes = false;
+    s_complex_ids[0] = s_complex_ids[1] = s_complex_ids[2] = s_complex_ids[3] = -1;
 }
 
 bool cf_decl_warned_about_attributes(void) {
@@ -496,6 +499,7 @@ bool cf_is_type_start(uint32_t pos) {
     case TOK_KW_ENUM: case TOK_KW_CONST: case TOK_KW_STATIC: case TOK_KW_EXTERN: case TOK_VIRTUAL_EXTERN:
     case TOK_KW_INLINE: case TOK_KW_RESTRICT: case TOK_KW_VOLATILE:
     case TOK_KW_REGISTER: case TOK_KW_ATOMIC: case TOK_KW_ALIGNAS:
+    case TOK_KW_COMPLEX:
         return true;
     case TOK_IDENT: {
         CfStr name = tok_name(&g_cf.tokens[pos]);
@@ -885,6 +889,33 @@ static void add_record_field(StructDef *record, StructField field) {
     record->fields[record->num_fields++] = field;
 }
 
+/* The canonical `_Complex T` record for this translation unit.  C99 6.2.5p13
+ * gives it the representation of an array of two T, real part first, so it is
+ * an ordinary two-field record: storage, initialization and the internal
+ * aggregate calling convention all apply unchanged. */
+CType cf_complex_type(CType element) {
+    int index = ty_is_f32(element) ? 0 : ty_is_quad(element) ? 2
+              : element.unsupported_long_double ? 3 : 1;
+    if (s_complex_ids[index] < 0) {
+        uint32_t sid = alloc_record();
+        StructDef *record = &g_cf.structs[sid];
+        snprintf(record->name, sizeof(record->name), "__cf_complex_%s",
+                 index == 0 ? "float" : (index == 2 || index == 3) ? "ldouble" : "double");
+        record->defined = 1;
+        record->is_union = false;
+        record->complex_element = (uint8_t)element.base;
+        record->size = 2u * cf_type_size(element);
+        record->align = cf_type_align(element);
+        add_record_field(record, (StructField){
+            .name = CF_STR_LIT("__re"), .type = element, .offset = 0});
+        add_record_field(record, (StructField){
+            .name = CF_STR_LIT("__im"), .type = element,
+            .offset = cf_type_size(element)});
+        s_complex_ids[index] = (int)sid;
+    }
+    return make_type((uint16_t)(TY_STRUCT_BASE + (uint32_t)s_complex_ids[index]));
+}
+
 static void parse_struct_body(int sid, bool is_union, DeclAttributes attrs) {
     StructDef *sd = &g_cf.structs[sid];
     sd->num_fields = 0;
@@ -1135,7 +1166,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
     bool is_short = false, is_char = false;
     bool is_void = false, is_bool = false, is_float = false, is_double = false;
     bool got_base = false, named_type = false, atomic = false, is_volatile = false;
-    bool is_const = false;
+    bool is_const = false, is_complex = false, integer_base = false;
     CType res;
 
     for (;;) {
@@ -1211,15 +1242,16 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
             continue;
         }
         if (named_type) break;
-        if (k == TOK_KW_UNSIGNED) { is_unsigned = true; got_base = true; cf_token_pos++; continue; }
-        if (k == TOK_KW_SIGNED || k == TOK_KW_INT) { if (k == TOK_KW_SIGNED) is_signed = true; got_base = true; cf_token_pos++; continue; }
-        if (k == TOK_KW_SHORT)    { is_short    = true; got_base = true; cf_token_pos++; continue; }
-        if (k == TOK_KW_LONG)     { long_cnt++;         got_base = true; cf_token_pos++; continue; }
-        if (k == TOK_KW_CHAR)     { is_char     = true; got_base = true; cf_token_pos++; continue; }
-        if (k == TOK_KW_VOID)     { is_void     = true; got_base = true; cf_token_pos++; continue; }
-        if (k == TOK_KW_BOOL)     { is_bool     = true; got_base = true; cf_token_pos++; continue; }
+        if (k == TOK_KW_UNSIGNED) { is_unsigned = true; integer_base = true; got_base = true; cf_token_pos++; continue; }
+        if (k == TOK_KW_SIGNED || k == TOK_KW_INT) { if (k == TOK_KW_SIGNED) is_signed = true; integer_base = true; got_base = true; cf_token_pos++; continue; }
+        if (k == TOK_KW_SHORT)    { is_short    = true; integer_base = true; got_base = true; cf_token_pos++; continue; }
+        if (k == TOK_KW_LONG)     { long_cnt++;         integer_base = true; got_base = true; cf_token_pos++; continue; }
+        if (k == TOK_KW_CHAR)     { is_char     = true; integer_base = true; got_base = true; cf_token_pos++; continue; }
+        if (k == TOK_KW_VOID)     { is_void     = true; integer_base = true; got_base = true; cf_token_pos++; continue; }
+        if (k == TOK_KW_BOOL)     { is_bool     = true; integer_base = true; got_base = true; cf_token_pos++; continue; }
         if (k == TOK_KW_FLOAT)    { is_float    = true; got_base = true; cf_token_pos++; continue; }
         if (k == TOK_KW_DOUBLE)   { is_double   = true; got_base = true; cf_token_pos++; continue; }
+        if (k == TOK_KW_COMPLEX)  { is_complex  = true; got_base = true; cf_token_pos++; continue; }
 
         if ((k == TOK_KW_STRUCT || k == TOK_KW_UNION) && !got_base) {
             bool is_union = (k == TOK_KW_UNION);
@@ -1320,6 +1352,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
     }
 
     if (named_type) {
+        if (is_complex) cf_die((int)cur_line(), "_Complex cannot be combined with a typedef name");
         if (atomic) qualify_atomic(&res);
         if (is_volatile) cf_qualify_volatile(&res);
         if (is_const) cf_qualify_const(&res);
@@ -1327,6 +1360,20 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
     }
     if (!got_base) {
         cf_die((int)cur_line(), "expected type specifier");
+    }
+    if (is_complex) {
+        /* `long double _Complex` sets both `integer_base` (from `long`) and
+         * `is_double`; any other integer specifier is an invalid complex type. */
+        if (integer_base && !is_double)
+            cf_die((int)cur_line(), "_Complex requires float, double or long double");
+        CType element = is_float ? make_type(TY_F32)
+                      : is_double ? (long_cnt ? long_double_type() : make_type(TY_F64))
+                      : make_type(TY_F64);
+        res = cf_complex_type(element);
+        if (atomic) qualify_atomic(&res);
+        if (is_volatile) cf_qualify_volatile(&res);
+        if (is_const) cf_qualify_const(&res);
+        return res;
     }
     if (is_void)        res = make_type(TY_VOID);
     else if (is_bool)   res = make_type(TY_BOOL);

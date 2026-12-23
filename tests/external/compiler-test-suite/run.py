@@ -50,6 +50,23 @@ def openmp_names(cmake: Path) -> set[str] | bool:
     return set(words)
 
 
+def compile_only_sources(cmake: Path) -> set[str]:
+    """Sources the suite marks compile-only (no reference output, not run).
+
+    A '*' entry means every source in the directory.  The C suite has no
+    genuine multi-source tests, so treating these as runnable pairs them with
+    an unrelated reference output.
+    """
+    try:
+        text = cmake.read_text(errors="ignore")
+    except OSError:
+        return set()
+    names = set(re.findall(r"llvm_singlesource_compile_only_file\s*\(\s*([^\s)]+)", text))
+    if re.search(r"llvm_singlesource_compile_only_directory\s*\(", text):
+        names.add("*")
+    return names
+
+
 def is_openmp_only(cmake: Path) -> bool:
     try:
         text = cmake.read_text(errors="ignore")
@@ -70,11 +87,12 @@ def has_complex(paths) -> bool:
     return False
 
 
-def build_jobs(suite: Path, include_complex: bool):
+def build_jobs(suite: Path, include_complex: bool, complex_only: bool = False):
     jobs = []
     skipped_openmp = 0
     skipped_complex = 0
-    seen_dirs = set()
+    skipped_real = 0
+    skipped_compile_only = 0
     c_root = suite / "C"
     if not c_root.is_dir():
         raise SystemExit(f"{c_root} is not a c-testsuite C source tree")
@@ -86,6 +104,7 @@ def build_jobs(suite: Path, include_complex: bool):
         om = openmp_names(cmake)
         all_openmp = om is True
         openmp_set = set() if all_openmp else (om or set())
+        compile_only = compile_only_sources(cmake)
 
         refs = sorted(directory.glob("*.reference_output"))
         srcs = sorted(directory.glob("*.c"))
@@ -102,25 +121,46 @@ def build_jobs(suite: Path, include_complex: bool):
         for src in srcs:
             if src not in paired:
                 continue
+            if "*" in compile_only or src.name in compile_only:
+                skipped_compile_only += 1
+                continue
             stem = src.name[:-2]
             if all_openmp or stem in openmp_set:
                 skipped_openmp += 1
                 continue
-            if not include_complex and has_complex([src]):
+            is_cx = has_complex([src])
+            if is_cx and not include_complex:
                 skipped_complex += 1
+                continue
+            if complex_only and not is_cx:
+                skipped_real += 1
                 continue
             jobs.append(("single", str(src.relative_to(suite)), [src], ref_by_stem[stem]))
         extra = [src for src in srcs if src not in paired]
+        if "*" in compile_only:
+            skipped_compile_only += len(extra)
+            extra = []
+        else:
+            kept = [src for src in extra if src.name not in compile_only]
+            skipped_compile_only += len(extra) - len(kept)
+            extra = kept
         if extra:
             unpaired = [r for r in refs if (directory / (r.name[: -len(".reference_output")] + ".c")) not in paired]
-            ref = unpaired[0] if unpaired else refs[0]
+            if not unpaired:
+                # No reference belongs to these sources: the C suite has no
+                # genuine multi-source tests, so do not pair them at random.
+                continue
+            ref = unpaired[0]
+            is_cx = has_complex(extra)
             if all_openmp or (len(extra) == 1 and extra[0].name[:-2] in openmp_set):
                 skipped_openmp += 1
-            elif not include_complex and has_complex(extra):
+            elif is_cx and not include_complex:
                 skipped_complex += len(extra)
+            elif complex_only and not is_cx:
+                skipped_real += len(extra)
             else:
                 jobs.append(("multi", str(directory.relative_to(suite)), extra, ref))
-    return jobs, skipped_openmp, skipped_complex
+    return jobs, skipped_openmp, skipped_complex, skipped_real, skipped_compile_only
 
 
 def collect_include_dirs(suite: Path):
@@ -166,9 +206,8 @@ def check_job(job, cfabric: Path, include_dirs, run_timeout: int):
         result = run_command([str(exe)], timeout=run_timeout, cwd=tmp)
         if result is None:
             return (label, kind, "run-timeout", "")
-        got = result.stdout + result.stderr
-        if got.endswith("\n"):
-            got = got[:-1]
+        got = (result.stdout + result.stderr).rstrip("\n")
+        want = want.rstrip("\n")
         if result.returncode != want_exit:
             return (label, kind, "exit-mismatch", f"want {want_exit} got {result.returncode}: {got[:160]}")
         if got != want:
@@ -189,7 +228,9 @@ def main() -> int:
     parser.add_argument("--refresh", action="store_true",
                         help="fetch and reset an existing checkout before running")
     parser.add_argument("--include-complex", action="store_true",
-                        help="also run tests using _Complex (known unsupported)")
+                        help="also run tests using _Complex")
+    parser.add_argument("--complex-only", action="store_true",
+                        help="run only the tests that use _Complex (implies --include-complex)")
     parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 1),
                         help="parallel test workers (default: up to 8)")
     parser.add_argument("--run-timeout", type=int, default=8,
@@ -220,11 +261,16 @@ def main() -> int:
                 print("failed to refresh compiler-test-suite", file=sys.stderr)
                 return 1
 
-    jobs, skipped_openmp, skipped_complex = build_jobs(suite, args.include_complex)
+    complex_only = args.complex_only
+    if complex_only: args.include_complex = True
+    jobs, skipped_openmp, skipped_complex, skipped_real, skipped_compile_only = build_jobs(
+        suite, args.include_complex, complex_only)
     include_dirs = collect_include_dirs(suite)
     print(
         f"Running compiler-test-suite C: {len(jobs)} tests "
-        f"(skipped {skipped_openmp} OpenMP, {skipped_complex} _Complex)",
+        f"(skipped {skipped_openmp} OpenMP, {skipped_complex} _Complex, "
+        f"{skipped_compile_only} compile-only"
+        + (f", {skipped_real} non-complex" if complex_only else "") + ")",
         file=sys.stderr,
     )
 
@@ -251,7 +297,8 @@ def main() -> int:
     )
     if counts:
         print("statuses: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
-    for label, kind, status, detail in sorted(failures)[: max(0, args.max_failures)]:
+    limit = len(failures) if args.max_failures == 0 else max(0, args.max_failures)
+    for label, kind, status, detail in sorted(failures)[:limit]:
         line = f"  {status:16} {kind:6} {label}"
         if detail:
             line += f"  {detail}"

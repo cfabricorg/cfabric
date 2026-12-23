@@ -2151,6 +2151,7 @@ static uint16_t lookup_keyword(const char *s, size_t len) {
         if (memcmp(s, "default", 7) == 0) return TOK_KW_DEFAULT;
         break;
     case 8:
+        if (memcmp(s, "_Complex", 8) == 0) return TOK_KW_COMPLEX;
         if (memcmp(s, "__inline", 8) == 0) return TOK_KW_INLINE;
         if (memcmp(s, "_Alignof", 8) == 0) return TOK_KW_ALIGNOF;
         if (memcmp(s, "_Alignas", 8) == 0) return TOK_KW_ALIGNAS;
@@ -2162,12 +2163,14 @@ static uint16_t lookup_keyword(const char *s, size_t len) {
         break;
     case 9:
         if (memcmp(s, "__alignof", 9) == 0) return TOK_KW_ALIGNOF;
+        if (memcmp(s, "__complex", 9) == 0) return TOK_KW_COMPLEX;
         break;
     case 10:
         if (memcmp(s, "__inline__", 10) == 0) return TOK_KW_INLINE;
         break;
     case 11:
         if (memcmp(s, "__alignof__", 11) == 0) return TOK_KW_ALIGNOF;
+        if (memcmp(s, "__complex__", 11) == 0) return TOK_KW_COMPLEX;
         break;
     }
     return TOK_IDENT;
@@ -2978,24 +2981,32 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
                 num_st = num_buf;
             }
             if (is_float) {
-                if ((*p == 'l' || *p == 'L') && cf_uses_quad()) {
+                /* The f/l and i/j suffixes may appear in either order:
+                 * `1.0fi` and `1.0if` are both accepted by GCC. */
+                bool imaginary = false, suffix_f = false, suffix_l = false;
+                for (;;) {
+                    if (!imaginary && (*p == 'i' || *p == 'j' || *p == 'I' || *p == 'J')) {
+                        imaginary = true; p++; continue;
+                    }
+                    if (!suffix_f && !suffix_l && (*p == 'f' || *p == 'F')) { suffix_f = true; p++; continue; }
+                    if (!suffix_f && !suffix_l && (*p == 'l' || *p == 'L')) { suffix_l = true; p++; continue; }
+                    break;
+                }
+                if (suffix_l && cf_uses_quad()) {
                     long double value = strtold(num_st, NULL);
                     uint32_t offset = cf_store_literal(&value, sizeof(value));
                     /* x87 stores leave the six padding bytes undefined. */
                     if (cf_uses_x87_quad())
                         memset(g_cf.str_pool + offset + 10, 0, sizeof(value) - 10);
-                    emit_tok(TOK_FLOAT, TOKEN_FLOAT128, line, offset);
-                    p++;
+                    emit_tok(imaginary ? TOK_IMAG : TOK_FLOAT, TOKEN_FLOAT128, line, offset);
                     continue;
                 }
-                uint16_t is_f32 = *p == 'f' || *p == 'F';
-                double dv = is_f32 ? (double)strtof(num_st, NULL) : strtod(num_st, NULL);
-                uint16_t kind = is_f32;
-                if ((*p == 'l' || *p == 'L') && cf_long_double_unsupported()) kind = TOKEN_FLOAT_LONG_DOUBLE;
-                if (is_f32 || *p == 'l' || *p == 'L') p++;
+                double dv = suffix_f ? (double)strtof(num_st, NULL) : strtod(num_st, NULL);
+                uint16_t kind = suffix_f ? 1
+                              : (suffix_l && cf_long_double_unsupported()) ? TOKEN_FLOAT_LONG_DOUBLE : 0;
                 int64_t bits = 0;
                 memcpy(&bits, &dv, sizeof(double));
-                emit_tok(TOK_FLOAT, kind, line, bits);
+                emit_tok(imaginary ? TOK_IMAG : TOK_FLOAT, kind, line, bits);
             } else {
                 uint64_t uv = 0;
                 if (st[0] == '0' && (st[1] == 'b' || st[1] == 'B')) {
@@ -3019,6 +3030,16 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
 #if CF_FRONTEND_CHECKED_C
                 if (g_cf.cli_flags & CLI_CHECKED) check_integer_literal(st, suffix, p, uv, line);
 #endif
+                if (*p == 'i' || *p == 'j' || *p == 'I' || *p == 'J') {
+                    /* GNU integer imaginary constant.  Integer complex is not
+                     * modeled yet, so this is carried as _Complex double. */
+                    double dv = (double)uv;
+                    int64_t bits = 0;
+                    memcpy(&bits, &dv, sizeof(double));
+                    p++;
+                    emit_tok(TOK_IMAG, 0, line, bits);
+                    continue;
+                }
                 emit_tok(TOK_INT, sfx, line, (int64_t)uv);
             }
             continue;

@@ -435,6 +435,8 @@ enum TokKind {
     TOK_RSHIFTEQ,     /* >>= */
     TOK_ELLIPSIS,     /* ... */
     TOK_KW_ATOMIC,
+    TOK_KW_COMPLEX,
+    TOK_IMAG,         /* imaginary floating constant: val/len encoded as TOK_FLOAT */
     TOK_VIRTUAL_EXTERN /* Like extern, with a pointer to a precomputed prototype in val. */
 };
 
@@ -806,6 +808,11 @@ static inline bool ty_is_struct(CType t) {
     return t.ptr_depth == 0 && !t.is_array && t.base >= TY_STRUCT_BASE;
 }
 
+/* Whether `t` is a `_Complex` object (a record marked in StructDef). */
+bool  cf_type_is_complex(CType t);
+/* The real element type of a `_Complex` type, or `t` itself otherwise. */
+CType cf_complex_element(CType t);
+
 /* ============================================================================
  * Metadata Structs (Struct, Global, Extern, IP Core)
  * ============================================================================ */
@@ -827,6 +834,11 @@ typedef struct {
     uint16_t    defined;
     uint16_t    field_capacity;
     bool        is_union;
+    /* Base type of a `_Complex T` record's element (TY_F32/TY_F64/TY_F128),
+     * or zero for an ordinary struct or union.  Complex values are ordinary
+     * two-field records otherwise, so storage, initialization and the
+     * internal aggregate calling convention apply unchanged. */
+    uint8_t     complex_element;
     StructField *fields;
 } StructDef;
 

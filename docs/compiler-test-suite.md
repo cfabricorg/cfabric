@@ -40,21 +40,43 @@ and common C compatibility gaps:
 
 ## Status
 
-The harness skips OpenMP tests (CFabric has no OpenMP front end) and, by
-default, tests using `_Complex`/`__complex__` (currently unsupported). On the
+The harness skips OpenMP tests (CFabric has no OpenMP front end) and, unless
+`--include-complex` is given, tests using `_Complex`/`__complex__`. On the
 last run:
 
-- **21,263** non-OpenMP C tests discovered
-- **19,413 / 21,233** executed tests passed (91.4%)
-- **2,133** OpenMP tests skipped
-- **6,123** `_Complex` tests skipped
+- **20,371 / 21,167** non-OpenMP, non-complex executed tests passed (96.2%)
+- **2,129** OpenMP tests skipped
+- **6,093** `_Complex` tests skipped by default (they run with `--include-complex`)
+- **280** compile-only sources skipped (the suite marks them with
+  `llvm_singlesource_compile_only_file`)
 
-Remaining failures include missing float math declarations in virtual headers
-(for example `fmodf`, `copysignf`, `atanf`, `expf`, `logf`), multi-dimensional
-VLAs, over-alignment beyond 16 bytes, very large static data arenas,
-compile-option-dependent tests (`-ffast-math`, `-flto`, etc.), and Linux/AArch64
-reference outputs that differ from a macOS host. The runner reports the exact
-failing tests rather than hiding them behind a pass claim.
+Remaining failures include missing math declarations in virtual headers,
+multi-dimensional VLAs, over-alignment beyond 16 bytes, very large static data
+arenas, compile-option-dependent tests (`-ffast-math`, `-flto`, etc.), and
+Linux/AArch64 reference outputs that differ from a macOS host. The runner
+reports the exact failing tests rather than hiding them behind a pass claim.
+
+### `_Complex`
+
+`_Complex float`, `double` and `long double` are supported: arithmetic,
+conversions, comparisons, `__real__`/`__imag__`, imaginary literals,
+initializers, and a virtual `<complex.h>`. With `--complex-only`:
+
+- **5,970** complex tests selected (compile-only sources are skipped)
+- **5,852** passed
+- **22** compile errors, all from pre-existing non-complex gaps (multi-
+  dimensional/global VLAs, `sizeof` of a VLA, `typeof`, SSE intrinsics, GNU
+  attributes, `<fenv.h>`)
+- **10** exit mismatches (`#pragma weak` aliases, a variadic `va_arg` stress
+  test)
+- **8** output mismatches: two host/reference differences (the host compiler
+  disagrees with the reference too) and six last-bit or signed-zero rounding
+  differences in long double division, `cpow` and zero signs
+
+A complex value is a two-field record internally, so passing `_Complex` by
+value to code outside the image (for example system libm) does not yet follow
+the platform ABI; the virtual `<complex.h>` implements its functions inline in
+C instead of calling them.
 
 ## Running the suite
 
@@ -87,8 +109,9 @@ python3 tests/external/compiler-test-suite/run.py \
 ```
 
 `CF_COMPILER_TEST_SUITE_DIR` can also select the clone directory. `_Complex`
-tests are skipped by default; pass `--include-complex` to include them. The
-runner exits 0 only when every selected test passes.
+tests are skipped by default; pass `--include-complex` to include them, or
+`--complex-only` to run just the tests that use `_Complex`. The runner exits 0
+only when every selected test passes.
 
 ### Manual run
 

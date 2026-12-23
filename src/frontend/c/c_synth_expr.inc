@@ -19,6 +19,8 @@ static uint16_t lval_address(LVal lv);
 static void emit_object_copy(uint16_t dst, uint16_t src, uint32_t bytes, uint8_t dst_aux, uint8_t src_aux);
 static void emit_struct_copy(uint16_t dst_addr, uint16_t src_addr, uint32_t bytes);
 static int alloc_temp_int_slot(void);
+static uint16_t complex_negate(CType elem, uint16_t value);
+static ExprVal complex_increment(LVal lv, bool subtract, bool updated);
 
 static uint8_t volatile_mem_aux(CType type) {
     return cf_volatile_qualified(type) ? MEM_AUX_VOLATILE : 0;
@@ -164,7 +166,17 @@ static uint16_t emit_mem_load(LVal lv) {
                      lv.addr_wire, lv.idx_wire, WIRE_NONE, lv.offset);
 }
 
+static uint16_t lval_address(LVal lv);
+static void emit_object_copy(uint16_t dst_addr, uint16_t src_addr, uint32_t bytes,
+                             uint8_t dst_aux, uint8_t src_aux);
+
 static void emit_mem_store(LVal lv, uint16_t val_wire) {
+    if (cf_type_is_complex(lv.type)) {
+        /* The value is the address of a two-field record. */
+        emit_object_copy(lval_address(lv), val_wire, cf_type_size(lv.type),
+                         volatile_mem_aux(lv.type), 0);
+        return;
+    }
     if (ty_is_quad(lv.type) || ty_is_wide_int(lv.type)) {
         /* Wide integers are one logical object split into two words, so the
          * copy must not be forwarded half-by-half. */
@@ -1424,6 +1436,25 @@ static ExprVal synth_postfix(LVal *out_lv, bool for_assignment) {
             ev.wire = emit_const_f64(t->val);
             ev.type = t->len == TOKEN_FLOAT_LONG_DOUBLE ? long_double_type() : make_type(TY_F64);
         }
+    } else if (t->kind == TOK_IMAG) {
+        cf_token_pos++;
+        CType elem;
+        uint16_t im;
+        if (t->len == TOKEN_FLOAT128) {
+            elem = make_type(TY_F128);
+            im = emit_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)t->val);
+        } else if (t->len == 1) {
+            double dv = 0.0;
+            memcpy(&dv, &t->val, 8);
+            elem = make_type(TY_F32);
+            im = emit_const_f32((float)dv);
+        } else {
+            elem = t->len == TOKEN_FLOAT_LONG_DOUBLE ? long_double_type() : make_type(TY_F64);
+            im = emit_const_f64(t->val);
+        }
+        CType ctype = cf_complex_type(elem);
+        ev.wire = complex_make(ctype, complex_zero(elem), im);
+        ev.type = ctype;
     } else if (is_string_token(t)) {
         cf_token_pos++;
         uint16_t wire = emit_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
@@ -1629,6 +1660,11 @@ static ExprVal synth_postfix_tail(LVal *out_lv, LVal lv, ExprVal ev, bool for_as
         if (k == TOK_INC || k == TOK_DEC) {
             cf_token_pos++;
             if (lv.kind == LV_NONE) cf_die((int)cur_line(), "lvalue required for postfix ++/--");
+            if (cf_type_is_complex(lv.type)) {
+                ev = complex_increment(lv, k == TOK_DEC, false);
+                lv.kind = LV_NONE;
+                continue;
+            }
             if (atomic_object(lv.type)) {
                 ev = atomic_update(lv, (ExprVal){emit_const_int(1), cf_int_type(false)}, k == TOK_DEC, false);
                 lv.kind = LV_NONE;
@@ -2703,6 +2739,39 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
     if (cf_str_eq(name, CF_STR_LIT("__builtin_isnan"))) return synth_float_classification(FLOAT_NAN);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_isfinite"))) return synth_float_classification(FLOAT_FINITE);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_signbit"))) return synth_float_classification(FLOAT_SIGN);
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_complex"))) {
+        ExprVal re = synth_assign();
+        expect_tok(TOK_COMMA, "',' between the real and imaginary parts");
+        ExprVal im = synth_assign();
+        expect_tok(TOK_RPAREN, "')' after __builtin_complex");
+        CType elem = usual_arith_type(re.type, im.type);
+        if (!ty_is_float(elem) && !ty_is_quad(elem)) elem = make_type(TY_F64);
+        re.wire = coerce_wire(re.wire, re.type, elem);
+        im.wire = coerce_wire(im.wire, im.type, elem);
+        CType ct = cf_complex_type(elem);
+        return (ExprVal){complex_make(ct, re.wire, im.wire), ct};
+    }
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_creal")) || cf_str_eq(name, CF_STR_LIT("__builtin_cimag"))) {
+        bool imaginary = cf_str_eq(name, CF_STR_LIT("__builtin_cimag"));
+        ExprVal v = synth_assign();
+        expect_tok(TOK_RPAREN, "')' after the complex-part builtin");
+        if (!cf_type_is_complex(v.type)) {
+            if (!imaginary) return v;
+            CType elem = usual_arith_type(v.type, make_type(TY_F64));
+            return (ExprVal){complex_zero(elem), elem};
+        }
+        CType elem = cf_complex_element(v.type);
+        return (ExprVal){complex_part_load(v.type, v.wire, imaginary), elem};
+    }
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_conj"))) {
+        ExprVal v = synth_assign();
+        expect_tok(TOK_RPAREN, "')' after __builtin_conj");
+        if (!cf_type_is_complex(v.type)) return v;
+        CType elem = cf_complex_element(v.type);
+        uint16_t re = complex_part_load(v.type, v.wire, false);
+        uint16_t im = complex_negate(elem, complex_part_load(v.type, v.wire, true));
+        return (ExprVal){complex_make(v.type, re, im), v.type};
+    }
     if (cf_str_eq(name, CF_STR_LIT("__builtin_expect"))) {
         ExprVal value = synth_assign();
         expect_tok(TOK_COMMA, "',' before the expected value");
@@ -3233,6 +3302,33 @@ static ExprVal synth_unary(LVal *assignment) {
         return synth_postfix_tail(NULL, none, g, false);
     }
 
+    /* GNU __real__ / __imag__: the selected part, an lvalue if the operand is. */
+    if (k == TOK_IDENT &&
+        (tok_is_ident_eq(cur_tok(), CF_STR_LIT("__real__")) ||
+         tok_is_ident_eq(cur_tok(), CF_STR_LIT("__imag__")))) {
+        bool imaginary = tok_is_ident_eq(cur_tok(), CF_STR_LIT("__imag__"));
+        cf_token_pos++;
+        LVal part;
+        part.kind = LV_NONE;
+        ExprVal v = synth_unary(&part);
+        if (!cf_type_is_complex(v.type))
+            cf_die((int)cur_line(), "__%s__ requires a complex operand", imaginary ? "imag" : "real");
+        CType elem = cf_complex_element(v.type);
+        if (part.kind != LV_NONE) {
+            LVal field = part;
+            field.type = elem;
+            field.offset += complex_part_offset(v.type, imaginary);
+            if (assignment) {
+                *assignment = field;
+                return (ExprVal){0};
+            }
+            return lval_to_rval(field);
+        }
+        LVal field = {LV_MEM, 0, v.wire, WIRE_NONE,
+                      complex_part_offset(v.type, imaginary), 0, elem};
+        return lval_to_rval(field);
+    }
+
     if (k == TOK_LAND) {
         uint32_t label = parse_label_address();
         return (ExprVal){emit_node(OP_LABEL_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
@@ -3273,6 +3369,12 @@ static ExprVal synth_unary(LVal *assignment) {
     if (k == TOK_MINUS) {
         cf_token_pos++;
         ExprVal v = synth_unary(NULL);
+        if (cf_type_is_complex(v.type)) {
+            CType elem = cf_complex_element(v.type);
+            uint16_t re = complex_negate(elem, complex_part_load(v.type, v.wire, false));
+            uint16_t im = complex_negate(elem, complex_part_load(v.type, v.wire, true));
+            return (ExprVal){complex_make(v.type, re, im), v.type};
+        }
         if (ty_is_wide_int(v.type)) {
             uint16_t lo = wide_ld(v.wire, 0), hi = wide_ld(v.wire, (int32_t)cf_wide_limb_bytes());
             uint16_t zero = emit_const_int(0);
@@ -3308,6 +3410,13 @@ static ExprVal synth_unary(LVal *assignment) {
     if (k == TOK_TILDE) {
         cf_token_pos++;
         ExprVal v = synth_unary(NULL);
+        if (cf_type_is_complex(v.type)) {
+            /* GNU extension: ~z is the conjugate of z. */
+            CType elem = cf_complex_element(v.type);
+            uint16_t re = complex_part_load(v.type, v.wire, false);
+            uint16_t im = complex_negate(elem, complex_part_load(v.type, v.wire, true));
+            return (ExprVal){complex_make(v.type, re, im), v.type};
+        }
         if (ty_is_quad(v.type)) cf_die((int)cur_line(), "invalid long double operator");
         if (ty_is_wide_int(v.type))
             return (ExprVal){ wide_make(
@@ -3323,6 +3432,11 @@ static ExprVal synth_unary(LVal *assignment) {
     if (k == TOK_BANG) {
         cf_token_pos++;
         ExprVal v = synth_unary(NULL);
+        if (cf_type_is_complex(v.type)) {
+            uint16_t nonzero = coerce_wire(v.wire, v.type, make_type(TY_BOOL));
+            return (ExprVal){emit_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, nonzero,
+                                       WIRE_NONE, WIRE_NONE, 0), cf_int_type(false)};
+        }
         if (ty_is_quad(v.type)) v.wire = quad_truth(v.wire);
         if (ty_is_wide_int(v.type)) { v.wire = wide_truth(v.wire); v.type = cf_int_type(false); }
         if (ty_is_float(v.type)) {
@@ -3387,6 +3501,7 @@ static ExprVal synth_unary(LVal *assignment) {
         cf_token_pos++;
         LVal lv = synth_operand_lvalue();
         if (lv.kind == LV_NONE) cf_die((int)cur_line(), "lvalue required for prefix ++/--");
+        if (cf_type_is_complex(lv.type)) return complex_increment(lv, k == TOK_DEC, true);
         if (atomic_object(lv.type))
             return atomic_update(lv, (ExprVal){emit_const_int(1), cf_int_type(false)}, k == TOK_DEC, true);
         if (ty_is_quad(lv.type)) return quad_increment(lv, k == TOK_DEC, true);
@@ -3418,6 +3533,155 @@ static ExprVal synth_unary(LVal *assignment) {
     return synth_postfix(assignment, true);
 }
 
+/* Usual arithmetic conversions with at least one complex operand: the
+ * element type is the usual arithmetic type of the operands' real types. */
+static CType complex_arith_type(CType a, CType b) {
+    CType ea = cf_type_is_complex(a) ? cf_complex_element(a) : a;
+    CType eb = cf_type_is_complex(b) ? cf_complex_element(b) : b;
+    CType elem = usual_arith_type(ea, eb);
+    if (ty_is_quad(elem) || elem.unsupported_long_double) elem = long_double_type();
+    return cf_complex_type(elem);
+}
+
+static uint16_t complex_fp(uint8_t op, CType elem, uint16_t a, uint16_t b) {
+    if (ty_is_quad(elem)) {
+        uint16_t c_op = op == OP_FADD ? TOK_PLUS : op == OP_FSUB ? TOK_MINUS :
+                        op == OP_FMUL ? TOK_STAR : TOK_SLASH;
+        return quad_binary(c_op, (ExprVal){a, elem}, (ExprVal){b, elem}).wire;
+    }
+    return emit_node(op, FLAG_PURE | type_wire_flags(elem), 0, a, b, WIRE_NONE, 0);
+}
+
+static uint16_t complex_negate(CType elem, uint16_t value) {
+    if (ty_is_quad(elem))
+        return quad_binary(TOK_MINUS, (ExprVal){complex_zero(elem), elem},
+                           (ExprVal){value, elem}).wire;
+    return emit_node(OP_FNEG, FLAG_PURE | type_wire_flags(elem), 0,
+                     value, WIRE_NONE, WIRE_NONE, 0);
+}
+
+/* |x| for a real value of `elem`: a quad is an address, so clear its sign bit
+ * in a private copy rather than treating the address as a float. */
+static uint16_t complex_abs(CType elem, uint16_t value) {
+    if (ty_is_quad(elem)) {
+        uint32_t off = reserve_local_storage(elem, 0);
+        uint16_t dst = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
+                                 WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+        complex_quad_copy(dst, value);
+        uint16_t hi = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_I64, 0),
+                                dst, WIRE_NONE, WIRE_NONE, 8);
+        /* x87's sign is bit 15 of the exponent word; IEEE binary128's is the
+         * top bit of the high word. */
+        int64_t sign_mask = cf_uses_x87_quad() ? 0x7FFF : INT64_MAX;
+        hi = emit_node(OP_AND, FLAG_PURE, 0, hi, emit_const_int(sign_mask), WIRE_NONE, 0);
+        emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), dst, WIRE_NONE, hi, 8);
+        return dst;
+    }
+    return emit_node(OP_FABS, FLAG_PURE | type_wire_flags(elem), 0,
+                     value, WIRE_NONE, WIRE_NONE, 0);
+}
+
+static ExprVal complex_binary_op(uint16_t op, ExprVal lhs, ExprVal rhs) {
+    if (ty_is_ptr_or_arr(lhs.type) || ty_is_ptr_or_arr(rhs.type))
+        cf_die((int)cur_line(), "invalid operands to binary expression");
+    CType ct = complex_arith_type(lhs.type, rhs.type);
+    CType elem = cf_complex_element(ct);
+    uint16_t lw = convert_value(lhs.wire, lhs.type, ct);
+    uint16_t rw = convert_value(rhs.wire, rhs.type, ct);
+    uint16_t lre = complex_part_load(ct, lw, false), lim = complex_part_load(ct, lw, true);
+    uint16_t rre = complex_part_load(ct, rw, false), rim = complex_part_load(ct, rw, true);
+    if (op == TOK_EQ || op == TOK_NE) {
+        uint16_t re_eq, im_eq;
+        if (ty_is_quad(elem)) {
+            re_eq = quad_binary(TOK_EQ, (ExprVal){lre, elem}, (ExprVal){rre, elem}).wire;
+            im_eq = quad_binary(TOK_EQ, (ExprVal){lim, elem}, (ExprVal){rim, elem}).wire;
+        } else {
+            uint8_t fl = FLAG_PURE | FLAG_BOOL | (ty_is_f32(elem) ? FLAG_F32 : 0);
+            re_eq = emit_node(OP_FCMP, fl, CC_EQ, lre, rre, WIRE_NONE, 0);
+            im_eq = emit_node(OP_FCMP, fl, CC_EQ, lim, rim, WIRE_NONE, 0);
+        }
+        uint16_t both = emit_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, re_eq, im_eq, WIRE_NONE, 0);
+        if (op == TOK_NE) both = emit_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, both, WIRE_NONE, WIRE_NONE, 0);
+        return (ExprVal){both, cf_int_type(false)};
+    }
+    if (op != TOK_PLUS && op != TOK_MINUS && op != TOK_STAR && op != TOK_SLASH)
+        cf_die((int)cur_line(), "invalid operator on complex values");
+    uint16_t re, im;
+    if (op == TOK_PLUS || op == TOK_MINUS) {
+        uint8_t nop = op == TOK_PLUS ? OP_FADD : OP_FSUB;
+        re = complex_fp(nop, elem, lre, rre);
+        im = complex_fp(nop, elem, lim, rim);
+    } else if (op == TOK_STAR) {
+        uint16_t ac = complex_fp(OP_FMUL, elem, lre, rre);
+        uint16_t bd = complex_fp(OP_FMUL, elem, lim, rim);
+        uint16_t ad = complex_fp(OP_FMUL, elem, lre, rim);
+        uint16_t bc = complex_fp(OP_FMUL, elem, lim, rre);
+        re = complex_fp(OP_FSUB, elem, ac, bd);
+        im = complex_fp(OP_FADD, elem, ad, bc);
+    } else {
+        /* Smith's algorithm: scale by the larger denominator part so the
+         * intermediate squares cannot overflow or underflow.  A float divide
+         * is carried out in double precision, as libgcc's __divsc3 does when
+         * the hardware has double. */
+        CType work = ty_is_f32(elem) ? make_type(TY_F64) : elem;
+        if (ty_is_f32(elem)) {
+            lre = coerce_wire(lre, elem, work); lim = coerce_wire(lim, elem, work);
+            rre = coerce_wire(rre, elem, work); rim = coerce_wire(rim, elem, work);
+        }
+        uint16_t abs_re = complex_abs(work, rre);
+        uint16_t abs_im = complex_abs(work, rim);
+        uint16_t im_bigger = ty_is_quad(work)
+            ? quad_binary(TOK_LT, (ExprVal){abs_re, work}, (ExprVal){abs_im, work}).wire
+            : emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL | (ty_is_f32(work) ? FLAG_F32 : 0),
+                        CC_LT, abs_re, abs_im, WIRE_NONE, 0);
+        uint16_t ratio_im = complex_fp(OP_FDIV, work, rre, rim);
+        uint16_t ratio_re = complex_fp(OP_FDIV, work, rim, rre);
+        uint16_t den_im = complex_fp(OP_FADD, work,
+                                    complex_fp(OP_FMUL, work, rre, ratio_im), rim);
+        uint16_t den_re = complex_fp(OP_FADD, work,
+                                    complex_fp(OP_FMUL, work, rim, ratio_re), rre);
+        uint16_t re_im = complex_fp(OP_FDIV, work,
+                                   complex_fp(OP_FADD, work,
+                                              complex_fp(OP_FMUL, work, lre, ratio_im), lim),
+                                   den_im);
+        uint16_t im_im = complex_fp(OP_FDIV, work,
+                                   complex_fp(OP_FSUB, work,
+                                              complex_fp(OP_FMUL, work, lim, ratio_im), lre),
+                                   den_im);
+        uint16_t re_re = complex_fp(OP_FDIV, work,
+                                   complex_fp(OP_FADD, work,
+                                              complex_fp(OP_FMUL, work, lim, ratio_re), lre),
+                                   den_re);
+        uint16_t im_re = complex_fp(OP_FDIV, work,
+                                   complex_fp(OP_FSUB, work,
+                                              lim, complex_fp(OP_FMUL, work, lre, ratio_re)),
+                                   den_re);
+        re = emit_node(OP_MUX, FLAG_PURE | type_wire_flags(work), 0, re_im, re_re, im_bigger, 0);
+        im = emit_node(OP_MUX, FLAG_PURE | type_wire_flags(work), 0, im_im, im_re, im_bigger, 0);
+        if (ty_is_f32(elem)) {
+            re = coerce_wire(re, work, elem);
+            im = coerce_wire(im, work, elem);
+        }
+    }
+    return (ExprVal){complex_make(ct, re, im), ct};
+}
+
+/* GCC extends ++/-- to complex operands: the increment is the real 1. */
+static ExprVal complex_increment(LVal lv, bool subtract, bool updated) {
+    ExprVal old = lval_to_rval(lv);
+    if (!updated) {
+        uint32_t off = reserve_local_storage(old.type, 0);
+        uint16_t copy = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
+                                  WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+        emit_struct_copy(copy, old.wire, cf_type_size(old.type));
+        old.wire = copy;
+    }
+    ExprVal one = {emit_const_int(1), cf_int_type(false)};
+    ExprVal value = complex_binary_op(subtract ? TOK_MINUS : TOK_PLUS, old, one);
+    emit_mem_store(lv, value.wire);
+    return updated ? value : old;
+}
+
 static ExprVal synth_binary_op(uint16_t op, ExprVal lhs, ExprVal rhs) {
     /* Pointer arithmetic first: on a 32-bit target `ptr + uint64_t` has a
      * wide-int operand, and falling into wide_binary would add the raw index
@@ -3445,6 +3709,8 @@ static ExprVal synth_binary_op(uint16_t op, ExprVal lhs, ExprVal rhs) {
         ExprVal r = { w, ptr.type };
         return r;
     }
+    if (cf_type_is_complex(lhs.type) || cf_type_is_complex(rhs.type))
+        return complex_binary_op(op, lhs, rhs);
     if (ty_is_quad(lhs.type) || ty_is_quad(rhs.type))
         return quad_binary(op, lhs, rhs);
     if (ty_is_wide_int(lhs.type) || ty_is_wide_int(rhs.type))
@@ -3566,6 +3832,7 @@ static int binop_prec(uint16_t k) {
 }
 
 static uint16_t to_bool_wire(ExprVal v) {
+    if (cf_type_is_complex(v.type)) return coerce_wire(v.wire, v.type, make_type(TY_BOOL));
     if (ty_is_quad(v.type)) return quad_truth(v.wire);
     if (ty_is_wide_int(v.type)) return wide_truth(v.wire);
     if (ty_is_float(v.type)) {
@@ -3715,6 +3982,14 @@ static ExprVal synth_cond_tail(ExprVal first) {
          * Without this a struct CType reached coerce_wire(), which looked up a
          * bogus struct id and crashed the compiler on `S r = c ? x : y;`. */
         if (ty_is_struct(tv.type) || ty_is_struct(fv.type)) {
+            /* Complex arms follow the usual arithmetic conversions before the
+             * object copy; plain structs just need matching types. */
+            if (cf_type_is_complex(tv.type) || cf_type_is_complex(fv.type)) {
+                CType ct = complex_arith_type(tv.type, fv.type);
+                tv.wire = convert_value(tv.wire, tv.type, ct);
+                fv.wire = convert_value(fv.wire, fv.type, ct);
+                tv.type = fv.type = ct;
+            }
             CType    st    = ty_is_struct(tv.type) ? tv.type : fv.type;
             uint32_t al    = cf_type_align(st);
             uint32_t bytes = cf_type_size(st);
@@ -3780,7 +4055,10 @@ static ExprVal synth_cond_tail(ExprVal first) {
     emit_label(lbl_else);
     ExprVal fv = synth_cond_tail(synth_unary(NULL));
     bool fv_is_ptr = ty_is_ptr_or_arr(fv.type) && !ty_is_ptr_or_arr(tv.type);
-    CType rt = fv_is_ptr
+    CType rt;
+    if (cf_type_is_complex(tv.type) || cf_type_is_complex(fv.type))
+        rt = tv.type;   /* the true arm was already stored with this type */
+    else rt = fv_is_ptr
         ? merge_volatile_pointee(fv.type, tv.type)
         : (ty_is_ptr_or_arr(tv.type) || ty_is_struct(tv.type) || tv.type.base == TY_VOID)
             ? merge_volatile_pointee(tv.type, fv.type)
@@ -3833,7 +4111,11 @@ static ExprVal synth_assign(void) {
     if (aop == TOK_ASSIGN && ty_is_struct(lv.type)) {
         uint16_t address = lval_address(lv);
         uint8_t vaux = volatile_mem_aux(lv.type);
-        emit_object_copy(address, rhs.wire, cf_type_size(lv.type), vaux, 0);
+        /* A complex object may be assigned from any arithmetic value; the
+         * conversion produces the address of the two-part result. */
+        uint16_t source = cf_type_is_complex(lv.type)
+                          ? convert_value(rhs.wire, rhs.type, lv.type) : rhs.wire;
+        emit_object_copy(address, source, cf_type_size(lv.type), vaux, 0);
         ExprVal r = { vaux ? rhs.wire : address, lv.type };
         cf_unqualify_volatile(&r.type);
         return r;

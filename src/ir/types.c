@@ -17,6 +17,21 @@ static const StructDef *type_record(CType type) {
                                       : &g_cf.structs[type.base - TY_STRUCT_BASE];
 }
 
+bool cf_type_is_complex(CType t) {
+    return ty_is_struct(t) && t.base != TY_ARM_VA_LIST &&
+           (uint32_t)(t.base - TY_STRUCT_BASE) < g_cf.struct_count &&
+           g_cf.structs[t.base - TY_STRUCT_BASE].complex_element != 0;
+}
+
+CType cf_complex_element(CType t) {
+    if (!cf_type_is_complex(t)) return t;
+    const StructDef *record = &g_cf.structs[t.base - TY_STRUCT_BASE];
+    if (record->num_fields) return record->fields[0].type;
+    CType element = {0};
+    element.base = record->complex_element;
+    return element;
+}
+
 uint32_t cf_type_align(CType t) {
     if (t.is_array && t.ptr_to_arr) return cf_ptr_size();   /* T(*)[N] is a pointer */
     if (t.is_array) {

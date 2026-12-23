@@ -1516,6 +1516,8 @@ generic_for: ;
         expect_tok(TOK_LPAREN, "'(' after switch");
         ExprVal test = synth_expr();
         expect_tok(TOK_RPAREN, "')'");
+        if (cf_type_is_complex(test.type) || ty_is_struct(test.type))
+            cf_die((int)cur_line(), "switch quantity is not an integer");
         uint32_t body = cf_token_pos;
         /* The body of a switch is any statement; C99 6.8.4.2 requires it to
          * be a compound statement for case labels, but older/GNU sources and

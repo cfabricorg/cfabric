@@ -61,7 +61,7 @@ no LLVM knowledge required.
 10. **Try it** — `make`, `./cfabric examples/c/raytracer.c`, `make test-portable`,
     `make demo-gameboy-web-serve`; link the release tag.
 11. **What’s next** — RV64 native Linux, RTL memory arbitration, more C99
-    (VLAs, `_Complex`), and a broader fuzz
+    (VLAs), and a broader fuzz
     corpus.
 
 ## Claims → evidence
@@ -100,7 +100,7 @@ Optional additions for the article (not in the repo):
 - Benchmarks are one Apple M1 machine; RV64 numbers are QEMU instruction counts.
 - The full `make test` matrix is macOS-only; Linux uses `make test-portable`.
 - Windows is not a supported build host; Windows x64 is an output target.
-- The C subset is documented; VLAs, `_Complex` and general inline assembly are out of scope. Bit-fields, compound literals and
+- The C subset is documented; VLAs and general inline assembly are out of scope. Bit-fields, compound literals, `_Complex` and
   `__VA_ARGS__` are supported.
 - RV64 bare-metal multi-hart parallelism is scaffolding only (region path
   livelocks); `--parallel` is gated off there.

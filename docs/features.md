@@ -28,7 +28,7 @@ Copy bypass, constant folding, unsigned power-of-two and odd-multiplier strength
 - Register allocation is implemented across ARM64, x86-64, RV64, ARM32, RV32, PPC32, MIPS32, OpenRISC and Thumb; `CF_NO_REGALLOC=1` restores spill-all for debugging.
 
 ### Front-end semantics
-- Full C99 with libc FFI: typedefs, enums, aggregates, bitfields, unions, variadics, atomics (`__atomic_*`/`__sync_*`), computed `goto`, `alloca`, `setjmp`/`longjmp`, function pointers, `_Static_assert`, block scoping and shadowing diagnostics.
+- Full C99 with libc FFI: typedefs, enums, aggregates, bitfields, unions, `_Complex float`/`double`/`long double`, variadics, atomics (`__atomic_*`/`__sync_*`), computed `goto`, `alloca`, `setjmp`/`longjmp`, function pointers, `_Static_assert`, block scoping and shadowing diagnostics.
 - Block-scope variable-length arrays: the bound is evaluated at the declaration and the object lives on the dynamic stack (one variable dimension, no initializer, no `sizeof`).
 - Binary-search `switch` dispatch for disjoint case intervals; linear chain otherwise.
 - Bulk struct copies and large aggregate zero-fill lowered to `OP_MEM_BLOCK` (register loops on native targets).
