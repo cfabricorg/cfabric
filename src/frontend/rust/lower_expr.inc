@@ -1931,6 +1931,21 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
             if (len) *len = num(0);
             return true;
         }
+        /* A `&str` is a u8 pointer carrying its length when it comes from a
+         * literal or another fat value; view it as a byte slice so string
+         * methods (to_string, patterns, as_str) go through the slice
+         * lowering instead of the generic pointer fallback. */
+        if (pd->elem_type == RS_TY_U8 && v.hi != WIRE_NONE) {
+            int slid = rs_intern_slice(l->mod, RS_TY_U8, -1, false);
+            if (slid >= 0 && (size_t)slid < l->mod->slice_count) {
+                Type st = type(RS_TY_SLICE, slid);
+                if (st_out) *st_out = st;
+                if (data) *data = v.w;
+                if (len) *len = v.hi;
+                if (et_out) *et_out = element(l, st);
+                return true;
+            }
+        }
     }
     Type base = t;
     if (t.kind == RS_TY_PTR && t.id >= 0 &&

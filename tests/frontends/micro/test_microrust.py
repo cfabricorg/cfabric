@@ -4372,6 +4372,24 @@ def test_general_to_string_primitives():
     run_rs(src, expect_out="ok")
 
 
+def test_general_str_slice_view():
+    # A &str carrying a length is viewed as a byte slice, so to_string copies
+    # its bytes and match on &**string works.
+    src = (
+        "fn is_kitty(s: &String) -> bool {\n"
+        "    match &**s { \"kitty\" => true, _ => false }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let s = \"kitty\".to_string();\n"
+        "    assert_eq!(s.as_str(), \"kitty\");\n"
+        "    assert!(is_kitty(&s));\n"
+        "    assert!(!is_kitty(&\"gata\".to_string()));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fat_pointers():
     # *const [T] is a two-word value: through a function parameter, a
     # return value, a struct field, and .cast() to a thin pointer.
@@ -4563,6 +4581,7 @@ def main():
     test_general_reference_equality()
     test_general_methods_on_vec_reference()
     test_general_to_string_primitives()
+    test_general_str_slice_view()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
     test_primitive_intrinsic_path_and_trait_impl()
