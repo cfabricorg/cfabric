@@ -2309,6 +2309,16 @@ static VAddressedName *addressed_name(CfStr name) {
     return NULL;
 }
 
+static VAddressedName *mark_addressed_name(VToken name) {
+    VAddressedName *known = addressed_name(name.text);
+    if (known) return known;
+    VAddressedName *names = V_RESERVE(addressed_names, addressed_names.count + 1, name.line,
+                                      "V: cannot collect address-taken locals");
+    known = &names[addressed_names.count++];
+    *known = (VAddressedName){.name = name.text};
+    return known;
+}
+
 static bool array_escapes(CfStr name) {
     for (size_t i = 0; i < escaping_arrays.count; i++)
         if (cf_str_eq(name, escaping_arrays.data[i])) return true;
@@ -6579,6 +6589,25 @@ static VValue scalar_reference_copy(VParser *p, VValue value, VType type, int at
     return cell;
 }
 
+static VValue reference_argument(VParser *p, VType type, VValue value, int id, int at) {
+    /* A voidptr already supplies a raw address, including C's void **. */
+    if (underlying(type) == underlying(value.type) || underlying(value.type) == VT_POINTER) return value;
+    VType pointee = scalar_pointer_target(type);
+    if (!pointee) return value;
+    if (pointee != value.type) {
+        value = reference_argument(p, pointee, value, id, at);
+        if (value.type != pointee) return value;
+    } else if (id >= 0 && p->locals[id].type == value.type) {
+        const VLocal *local = &p->locals[id];
+        if (local->scalar_address_slot || local->element_ref) {
+            VValue address = local->element_ref ? read_slot(p, VT_POINTER, id) : address_scalar_local(p, local, at);
+            address.type = type;
+            return address;
+        }
+    }
+    return scalar_reference_copy(p, value, type, at);
+}
+
 static void parse_call_arguments(VParser *p, const VType *params, uint8_t first, uint8_t count,
                                  VParameterMask mutable_params, bool variadic, VValue args[MAX_CALL_ARGS],
                                  const VFunction *function, VCallMode mode) {
@@ -6689,19 +6718,13 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         } else if (underlying(type) == VT_STRING && string_reference(value.type) && argument.kind != '&') {
             guard_or_panic(p, value.wire, "cannot pass a nil string reference as a string");
             value = read_string_reference(p, value, type);
-        } else if (!mutable && value.type && scalar_pointer_target(type) == value.type &&
-                   ((function && parameter_bit(function->reference_params, i) && !c_pointer(value.type)) ||
+        } else if (!mutable && value.type && scalar_pointer_target(type) &&
+                   ((function && parameter_bit(function->reference_params, i)) ||
                     (argument.kind == V_NAME && (next == ',' || next == ')') && find_local(p, argument.text) < 0 &&
                      find_constant(current_module(p), argument.text)))) {
-            int id = argument.kind == V_NAME && (kind(p) == ',' || kind(p) == ')')
+            int id = argument.kind == V_NAME && (next == ',' || next == ')')
                 ? find_local(p, argument.text) : -1;
-            const VLocal *local = id >= 0 ? &p->locals[id] : NULL;
-            if (local && local->type == value.type && local->scalar_address_slot)
-                value = address_scalar_local(p, local, at);
-            else if (local && local->type == value.type && local->element_ref)
-                value = read_slot(p, VT_POINTER, id);
-            else value = scalar_reference_copy(p, value, type, at);
-            value.type = type;
+            value = reference_argument(p, type, value, id, at);
         } else if (!mutable && array_reference_argument(target, value.type)) {
             if (!short_record_borrow(p, borrow, i, 0))
                 value = transfer_array(p, value, application_allocations(p, at), V_RECORD_TRANSFER, true);
@@ -17001,6 +17024,35 @@ static const char *send_operand_end(VLexer end) {
     return NULL;
 }
 
+/* A call can implicitly take the address of a scalar, even through
+ * several levels of indirection. Reserve its cell before the first use. */
+static void inspect_reference_arguments(CfStr name, VLexer open) {
+    for (uint16_t link = function_heads[cf_str_hash(name) % MAX_CORES]; link; link = function_next[link - 1]) {
+        const VFunction *fn = &functions[link - 1];
+        if (!cf_str_eq(name, fn->name) || !has_mutable_parameters(fn->reference_params)) continue;
+        VLexer arg = open;
+        for (unsigned i = fn->receiver != VT_VOID; i < fn->param_count; i++) {
+            v_advance(&arg);
+            VToken first = arg.token;
+            VType type = underlying(fn->params[i]);
+            if (first.kind == V_NAME && parameter_bit(fn->reference_params, i) && pointer_type(type) &&
+                uses_mutable_cell(pointer_types.data[type - VT_POINTER_BASE].target)) {
+                VLexer end = arg;
+                v_advance(&end);
+                if (end.token.kind == ',' || end.token.kind == ')')
+                    mark_addressed_name(first)->explicit_address = true;
+            }
+            while (arg.token.kind && arg.token.kind != ',' && arg.token.kind != ')') {
+                int k = arg.token.kind;
+                if (k == '[' || k == '(' || k == '{') {
+                    if (!v_skip_group(&arg, k)) return;
+                } else v_advance(&arg);
+            }
+            if (arg.token.kind != ',') break;
+        }
+    }
+}
+
 static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *expression_end, const char **closing) {
     unsigned depth = 0, count = 0;
     const char *interface_operand = NULL;
@@ -17048,6 +17100,7 @@ static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *exp
             v_advance(&rhs);
             send_end = send_operand_end(rhs);
         } else if (previous.kind == V_NAME && lex.token.kind == '(') {
+            inspect_reference_arguments(previous.text, lex);
             static uint32_t visit;
             if ((!retained_end || previous.text.ptr >= retained_end) &&
                 may_retain_mutable_arguments(previous.text, 16, ++visit)) {
@@ -17097,21 +17150,12 @@ static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *exp
                 v_advance(&after);
                 if (!capture && after.token.kind != ')' && after.token.kind != ',') continue;
             }
-            VAddressedName *known = addressed_name(name.text);
-            if (known) {
-                known->field |= field;
-                known->explicit_address |= address;
-                known->mutable_capture |= capture;
-                known->escapes_binding |= escapes_binding;
-                known->direct |= direct;
-                continue;
-            }
-            VAddressedName *names = cf_vec_reserve(addressed_names.data, &addressed_names.capacity,
-                                                  addressed_names.count + 1, sizeof(*names));
-            if (!names) cf_die(lex.token.line, "V: cannot collect address-taken locals");
-            addressed_names.data = names;
-            names[addressed_names.count++] = (VAddressedName){.name = name.text, .field = field,
-                .explicit_address = address, .direct = direct, .mutable_capture = capture, .escapes_binding = escapes_binding};
+            VAddressedName *known = mark_addressed_name(name);
+            known->field |= field;
+            known->explicit_address |= address;
+            known->mutable_capture |= capture;
+            known->escapes_binding |= escapes_binding;
+            known->direct |= direct;
         }
     } while (expression_end ? lex.token.text.ptr != expression_end && lex.token.kind : depth);
     return count;

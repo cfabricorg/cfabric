@@ -476,3 +476,18 @@ fn test_pointer_offsets() {
 		assert p.right == 2
 	}
 }
+
+fn write_nested_ref(value int, dst &&&int) {
+	unsafe {
+		***dst = value
+	}
+}
+
+fn test_nested_reference_arguments() {
+	mut n := 0
+	write_nested_ref(17 + 3, n)
+	assert n == 20
+	ptr := &n
+	write_nested_ref(41, ptr)
+	assert n == 41
+}

@@ -314,7 +314,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
                 if (count == MAX_CALL_ARGS) cf_die(line(p), "V: too many parameters");
                 names[++count] = expect(p, V_NAME, "a parameter name").text;
             } while (take(p, ','));
-            bool reference = kind(p) == '&';
+            bool reference = kind(p) == '&' || kind(p) == V_AND;
             VType type = parse_parameter_type(p, mutable, &function.variadic);
             if (function.variadic && count != first + 1)
                 cf_die(line(p), "V: a variadic parameter must have one name");
