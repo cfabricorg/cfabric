@@ -8355,6 +8355,12 @@ static Value expression(Lower *l, const RsExpr *e) {
         }
         if (inner->kind == RS_EXPR_UNARY &&
             inner->u.unary.op == RS_UN_DEREF) {
+            /* Reborrowing a slice or dyn value keeps its fat-pointer half
+             * (length or vtable); taking the place address alone would drop
+             * it. */
+            Value bv = expression(l, inner->u.unary.operand);
+            if (bv.type.kind == RS_TY_SLICE || bv.type.kind == RS_TY_DYN)
+                return (Value){t, bv.w, bv.hi};
             /* `&*place` is the address of the place, whether the operand is a
              * pointer or a borrowed value. */
             Wire addr = WIRE_NONE;

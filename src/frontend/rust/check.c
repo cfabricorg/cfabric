@@ -5898,6 +5898,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             ctx->mod->ptrs[base_sid].elem_type == RS_TY_SLICE) {
             int sid = ctx->mod->ptrs[base_sid].elem_struct_id;
             base_ty = RS_TY_SLICE;
+            base_sid = sid;
             if (sid >= 0 && (size_t)sid < ctx->mod->slice_count) {
                 base_ety = ctx->mod->slices[sid].elem_type;
                 base_esid = ctx->mod->slices[sid].elem_struct_id;
@@ -6118,7 +6119,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                          e->u.index.base->array_inner_len > 0;
         bool implicit_ref = false;
         bool implicit_mut = false;
-        if (e->u.index.implicit_for && base_ety == RS_TY_STRUCT) {
+        if (e->u.index.implicit_for) {
             const RsExpr *ib = e->u.index.base;
             if (ib->kind == RS_EXPR_METHOD_CALL) {
                 const char *mn = ib->u.method_call.name;
@@ -6134,10 +6135,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 if (pid >= 0 && (size_t)pid < ctx->mod->ptr_count)
                     implicit_mut = ctx->mod->ptrs[pid].is_mut;
             } else if (base_ty == RS_TY_SLICE) {
-                implicit_ref = !e->u.index.implicit_copied;
-                if (!e->u.index.implicit_copied && base_sid >= 0 &&
-                    (size_t)base_sid < ctx->mod->slice_count)
-                    implicit_mut = ctx->mod->slices[base_sid].is_mut;
+                bool slice_mut = base_sid >= 0 &&
+                    (size_t)base_sid < ctx->mod->slice_count &&
+                    ctx->mod->slices[base_sid].is_mut;
+                /* Mutable slice iteration must yield references so writes
+                 * through the loop variable reach the slice. Immutable
+                 * scalar iteration keeps the value approximation used by
+                 * the existing lowering. */
+                implicit_ref = !e->u.index.implicit_copied && slice_mut;
+                implicit_mut = implicit_ref;
             }
         }
         if (e->u.index.is_range) {

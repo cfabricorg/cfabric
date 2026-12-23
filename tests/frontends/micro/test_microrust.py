@@ -1503,6 +1503,24 @@ def test_tier16_mut_slices():
         """,
         expect_out="7",
     )
+    # Reborrowing a slice keeps its length, and iterating a mutable slice
+    # yields references so the loop variable can write back.
+    run_rs(
+        """
+        fn fill(buf: &mut [u8]) {
+            for slot in &mut *buf {
+                *slot = 7;
+            }
+        }
+        fn main() -> i32 {
+            let mut a: [u8; 3] = [0, 0, 0];
+            fill(&mut a);
+            println!("{}", a[0] as i32 + a[1] as i32 + a[2] as i32);
+            0
+        }
+        """,
+        expect_out="21",
+    )
 
 
 def test_tier17_const_generics():
