@@ -5,6 +5,9 @@ static Value default_value(Lower *l, Type t);
 static Value iter_collect_value(Lower *l, Value recv, Type vt);
 static Value array_collect_value(Lower *l, Value arr, Type vt);
 static Value convert_from_fn(Lower *l, Type t, Value v);
+static Wire vec_data_of(Lower *l, Wire h);
+static Wire vec_len_of(Lower *l, Wire h);
+
 /* Integer extension is explicit at typed boundaries. The frontend permits
  * promoted arithmetic on bytes and halfwords (e.g. summing RGB components). */
 static Wire narrow(Type t, Wire w) {
@@ -127,16 +130,42 @@ static Value convert(Lower *l, Type t, Value v) {
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);
         return default_value(l, t);
     }
-    if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_SLICE &&
+    if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_STRUCT &&
+        from.id >= 0 && (size_t)from.id < l->mod->struct_count &&
+        t.id >= 0 && (size_t)t.id < l->mod->struct_count &&
+        l->mod->structs[t.id].iter_def > 0 &&
+        (lower_container_name_starts(l->mod->structs[from.id].name,
+                                      l->mod->structs[from.id].name_len, "Vec") ||
+         lower_container_name_starts(l->mod->structs[from.id].name,
+                                      l->mod->structs[from.id].name_len, "VecDeque"))) {
+        /* A Vec value materialized as an iterator struct starts at the front
+         * with no flags set. */
+        int did = l->mod->structs[t.id].iter_def - 1;
+        Wire handle = load(scalar(RS_TY_PTR), v.w, 0);
+        Wire dest = frame(l, t);
+        copy_bytes(dest, WIRE_NONE, layout(l, t).size);
+        store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0,
+              vec_data_of(l, handle));
+        store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0,
+              vec_len_of(l, handle));
+        store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0,
+              num((uint64_t)did + 1));
+        return value(t, dest);
+    }
+    if (t.kind == RS_TY_STRUCT &&
+        (from.kind == RS_TY_SLICE || from.kind == RS_TY_ARRAY) &&
         t.id >= 0 && (size_t)t.id < l->mod->struct_count &&
         l->mod->structs[t.id].iter_def > 0) {
-        /* A slice value materialized as an iterator struct starts at the
-         * front with no flags set. */
+        /* A sequence value materialized as an iterator struct starts at the
+         * front with no flags set. Arrays implement IntoIterator, and a
+         * generic parameter bounded by it can be specialized to the iterator
+         * type instead of the array itself. */
         int did = l->mod->structs[t.id].iter_def - 1;
         Wire dest = frame(l, t);
         copy_bytes(dest, WIRE_NONE, layout(l, t).size);
         store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, v.w);
-        store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, v.hi);
+        store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0,
+              from.kind == RS_TY_SLICE ? v.hi : num((int64_t)from.len));
         store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0,
               num((uint64_t)did + 1));
         return value(t, dest);
