@@ -643,3 +643,32 @@ fn test_converted_interface_pointer_outlives_cast() {
 	assert first.width() == 3
 	assert second.width() == 6
 }
+
+type ItemText = BoxedText
+type OtherText = ItemText
+type CountFn = fn (int) int
+type AliasCountFn = fn (int) int
+
+interface TextFactory {
+	make(text BoxedText) BoxedText
+	counter() ?CountFn
+}
+
+struct FactoryImpl {}
+
+fn (_ FactoryImpl) make(text ItemText) OtherText {
+	return OtherText{text: text.text}
+}
+
+fn (_ FactoryImpl) counter() ?AliasCountFn {
+	return fn (n int) int {
+		return n + 1
+	}
+}
+
+fn test_alias_interface_signatures() {
+	factory := TextFactory(FactoryImpl{})
+	assert factory.make(BoxedText{'hello'}).text == 'hello'
+	count := factory.counter() or { panic('missing counter') }
+	assert count(6) == 7
+}

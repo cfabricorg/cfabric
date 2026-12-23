@@ -1795,13 +1795,33 @@ static bool implementation_field(VType type, const VField *required, VField *act
            (!required->mutable || !required->array_binding || actual->array_binding);
 }
 
+/* Interface methods can use aliases on either side of the signature,
+ * including inside an optional callback or a callback factory. */
+static bool interface_signature_type(VType left, VType right, unsigned depth) {
+    if (depth == V_MAX_DEPTH) return false;
+    if (underlying(left) == underlying(right)) return enum_identity(left) == enum_identity(right);
+    if (option_type(left) && option_type(right)) {
+        VType a = record_of(left)->fields[0].type, b = record_of(right)->fields[0].type;
+        return callback_type(a) && underlying(a) == underlying(b);
+    }
+    if (!callback_type(left) || !callback_type(right)) return false;
+    const VCallback *a = callback_of(left), *b = callback_of(right);
+    if (a->count != b->count || a->variadic != b->variadic ||
+        !same_parameter_mask(a->mutable_params, b->mutable_params) ||
+        !interface_signature_type(a->result, b->result, depth + 1)) return false;
+    for (uint8_t i = 0; i < a->count; i++)
+        if (!interface_signature_type(a->params[i], b->params[i], depth + 1)) return false;
+    return true;
+}
+
 static const VField *interface_member_match(const VRecord *source, const VField *method) {
     int index = field_index(source, method->name);
     if (index < 0) return NULL;
     const VField *match = &source->fields[index];
-    if (match->interface_field != method->interface_field || match->type != method->type) return NULL;
-    if (method->interface_field) return !method->mutable || match->mutable ? match : NULL;
-    return match->mutable == method->mutable &&
+    if (match->interface_field != method->interface_field) return NULL;
+    if (method->interface_field)
+        return match->type == method->type && (!method->mutable || match->mutable) ? match : NULL;
+    return interface_signature_type(match->type, method->type, 0) && match->mutable == method->mutable &&
            (!match->unsafe_call || method->unsafe_call) ? match : NULL;
 }
 
@@ -1887,13 +1907,14 @@ static int implementation_method(VParser *p, VType receiver, uint16_t module, co
     VParameterMask expected = signature->mutable_params;
     if ((method->mutable || mutable_borrow) && parameter_bit(function->mutable_params, 0))
         set_parameter_bit(&expected, 0);
-    if (function->result != signature->result || function->param_count != signature->count ||
+    if (!interface_signature_type(function->result, signature->result, 0) || function->param_count != signature->count ||
         function->variadic != signature->variadic ||
         (function->unsafe_call && !method->unsafe_call) ||
         !same_parameter_mask(function->mutable_params, expected) ||
-        function->inactive ||
-        memcmp(function->params + 1, signature->params + 1, (signature->count - 1) * sizeof(VType)))
+        function->inactive)
         return -1;
+    for (uint8_t i = 1; i < signature->count; i++)
+        if (!interface_signature_type(function->params[i], signature->params[i], 0)) return -1;
     return id;
 }
 
