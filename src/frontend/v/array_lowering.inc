@@ -81,7 +81,7 @@ static void open_array_gap(VParser *p, VValue array, VValue length, VValue next,
 }
 
 static void extend_array_range(VParser *p, VValue array, VValue source, VValue count,
-                               VValue owner, uint16_t owns_data, VValue index) {
+                               VValue owner, uint16_t owns_data, VValue index, VRecordOperation operation) {
     uint32_t done = label(p);
     branch(p, OP_BRZ, count.wire, done);
     VType element = array_of(array.type).element;
@@ -114,7 +114,7 @@ static void extend_array_range(VParser *p, VValue array, VValue source, VValue c
         branch(p, OP_BRNZ, compare(p, CC_GE, index, end).wire, finish);
         VValue address = element_address(p, array, index);
         VField field = {.type = element};
-        VValue item = copy_array_value(p, load_field(p, address, &field), owner, V_RECORD_SHARE);
+        VValue item = copy_array_value(p, load_field(p, address, &field), owner, operation);
         store_field(p, address, &field, item);
         write_slot(p, counter, int_op(p, OP_ADD, index, constant(p, VT_INT, 1)));
         jump(p, loop);
@@ -200,7 +200,7 @@ static void extend_array_at(VParser *p, VValue array, VValue item, VValue owner,
     if (array_type(item.type) && !array_of(item.type).length &&
         underlying(array_of(item.type).element) == underlying(element)) {
         VValue data = {.type = VT_POINTER, .wire = array_data(p, item)};
-        extend_array_range(p, array, data, array_length(p, item), owner, owns_data, index);
+        extend_array_range(p, array, data, array_length(p, item), owner, owns_data, index, V_RECORD_SHARE);
         return;
     }
     item = coerce(p, element, item, at, false);
@@ -592,7 +592,7 @@ static VValue push_array_items(VParser *p, VValue array, int at) {
     array = mutable_argument(p, array);
     VValue writer = load_field(p, array, &array_field_writer);
     VValue owns_data = compare(p, CC_EQ, writer, array);
-    extend_array_range(p, array, args[0], args[1], array_binding_owner(p, array), owns_data.wire, (VValue){0});
+    extend_array_range(p, array, args[0], args[1], array_binding_owner(p, array), owns_data.wire, (VValue){0}, V_RECORD_SHARE);
     mark(p, done);
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }

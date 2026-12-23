@@ -4160,7 +4160,7 @@ static VValue finish_array_items(VParser *p, VType type, size_t base) {
 }
 
 static void extend_array_range(VParser *p, VValue array, VValue source, VValue count,
-                               VValue owner, uint16_t owns_data, VValue index);
+                               VValue owner, uint16_t owns_data, VValue index, VRecordOperation operation);
 static void extend_array(VParser *p, VValue array, VValue item, VValue owner, uint16_t owns_data,
                          bool prepend, int at);
 
@@ -4260,7 +4260,7 @@ static VValue array_literal(VParser *p, VType expected) {
                 spread_array = start_spread_literal(p, type, base, count, at);
             }
             VValue data = {.type = VT_POINTER, .wire = array_data(p, source)};
-            extend_array_range(p, spread_array, data, count, p->array_scope, WIRE_NONE, (VValue){0});
+            extend_array_range(p, spread_array, data, count, p->array_scope, WIRE_NONE, (VValue){0}, V_RECORD_CLONE);
         } else {
             VType hint = !element && kind(p) == '.' ? p->expected_enum : element;
             VValue value = typed_expression(p, 1, hint);

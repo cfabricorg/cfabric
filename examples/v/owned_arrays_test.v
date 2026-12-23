@@ -108,3 +108,11 @@ fn test_returned_view_borrows_callers_array() {
 	allocated[1] = 7
 	assert tail.data[0] == 7
 }
+
+fn test_spread_copies_nested_arrays() {
+	source := [[1, 2]]
+	mut copied := [...source]
+	copied[0][0] = 9
+	assert source[0][0] == 1
+	assert copied[0][0] == 9
+}
