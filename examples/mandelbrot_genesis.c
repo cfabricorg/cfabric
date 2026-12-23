@@ -34,6 +34,12 @@ static void vdp_cram(unsigned int addr) {
     *vdp_ctrl = 0;
 }
 
+/* VSRAM (vertical scroll) write address: CD=01 with the 0x10 marker. */
+static void vdp_vsram(unsigned int addr) {
+    *vdp_ctrl = (unsigned short)(0x4000 | (addr & 0x3Fu));
+    *vdp_ctrl = 0x0010;
+}
+
 /* Genesis colour: 0000 BBB0 GGG0 RRR0. */
 static unsigned short color(int i) {
     int r = 0, g = 0, b = 0;
@@ -87,6 +93,12 @@ int main(void) {
     int cy0 = -(1125 * ONE) / 1000;        /* -1.125 */
 
     vdp_init();
+
+    /* VSRAM is undefined at power-up: clear the vertical scroll entries. */
+    for (x = 0; x < 40; x++) {
+        vdp_vsram(x * 2);
+        *vdp_data = 0;
+    }
 
     vdp_cram(0);
     for (x = 0; x < 16; x++) *vdp_data = color(x);
