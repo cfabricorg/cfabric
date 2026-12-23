@@ -3370,7 +3370,8 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     p->expected_branch = floating(expected) || tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
         interface_type(single_pointer_target(expected)) || callback_type(single_pointer_target(expected)) ||
         (kind(p) == V_UNSAFE && pointer_type(expected)) ||
-        (record_type(payload) && record_of(payload)->anonymous_source) ? expected : VT_VOID;
+        (record_type(payload) && (record_of(payload)->anonymous_source || kind(p) == V_IF || kind(p) == V_MATCH))
+        ? expected : VT_VOID;
     p->expected_branch_depth = p->depth + 1;
     VValue value = expression(p, min_prec);
     p->expected_enum = before;
@@ -4670,6 +4671,7 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
             join->pending_enum = entry.previous;
         }
         if (floating(join->expected) || variant_destination(join->expected) || interface_type(single_pointer_target(join->expected)) ||
+            (record_type(join->expected) && underlying(single_pointer_target(value.type)) == underlying(join->expected)) ||
             (value.addressable_record && record_type(value.type) &&
              underlying(single_pointer_target(join->expected)) == underlying(value.type)) ||
             (value.iteration_address && pointer_type(join->expected)))

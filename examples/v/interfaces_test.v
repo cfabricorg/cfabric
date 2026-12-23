@@ -584,3 +584,22 @@ fn test_interface_alias_identity() {
 		}
 	}
 }
+
+fn context_text_match(item Context) BoxedText {
+	return match item {
+		BoxedText { item }
+		else { BoxedText{'missing'} }
+	}
+}
+
+fn context_text_if(item Context) BoxedText {
+	return if item is BoxedText { item } else { BoxedText{'missing'} }
+}
+
+fn test_interface_smartcast_yields_struct_in_value_branches() {
+	for item in [Context(&BoxedText{'one'}), Context(BoxedText{'two'}), Context(0)] {
+		want := if item is BoxedText { item.text } else { 'missing' }
+		assert context_text_match(item).text == want
+		assert context_text_if(item).text == want
+	}
+}
