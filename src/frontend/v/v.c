@@ -8790,7 +8790,8 @@ static bool function_from_test_file(const VParser *p, uint32_t id) {
 }
 
 static bool panic_on_propagation(const VParser *p) {
-    if (p->result_type != VT_VOID || p->in_constant) return false;
+    if (p->result_type != VT_VOID) return false;
+    if (p->in_constant) return true;
     int32_t id = (int32_t)(p->core - g_cf.cores);
     if (id == g_cf.main_core_id) return true;
     if (!p->tests || !function_from_test_file(p, (uint32_t)id) || functions[id].param_count) return false;
@@ -16614,13 +16615,22 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
                 if (imported >= 0) id = find_function(p, (uint16_t)imported, name.text, VT_VOID);
                 else if (!qualified) id = register_vlib_function(p, VT_VOID, name);
             }
-            if (id < 0 || id == g_cf.main_core_id)
-                cf_die(name.line, "V: unknown constant initializer function '%.*s'", CF_STR_FMT(name.text));
-            type = functions[id].result;
+            VType enumeration = id < 0 && owner_module >= 0 ? accessible_alias(p, owner_module, owner) : VT_VOID;
+            if (enum_type(enumeration) && cf_str_eq(name.text, CF_STR_LIT("from")))
+                type = result_tag(enumeration, name.line);
+            else if (enum_type(enumeration) && cf_str_eq(name.text, CF_STR_LIT("from_string")))
+                type = option_tag(p, enumeration, name.line);
+            else {
+                if (id < 0 || id == g_cf.main_core_id)
+                    cf_die(name.line, "V: unknown constant initializer function '%.*s'", CF_STR_FMT(name.text));
+                type = functions[id].result;
+            }
         }
         v_advance(&p->lex);
         skip_constant_args(p);
-        if (take(p, V_OR_BLOCK)) {
+        if (result_type(type) && take(p, '!')) type = result_payload_type(type);
+        else if (option_type(type) && take(p, '?')) type = record_of(type)->fields[0].type;
+        else if (take(p, V_OR_BLOCK)) {
             if (option_type(type)) type = record_of(type)->fields[0].type;
             else if (result_type(type)) type = result_payload_type(type);
             else cf_die(name.line, "V: or requires a result or option value");

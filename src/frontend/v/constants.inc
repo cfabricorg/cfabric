@@ -1385,10 +1385,16 @@ static bool take_runtime_collection(VParser *p) {
         if (item.token.kind == close) depth--;
         if (item.token.kind == V_FN || item.token.kind == V_DECLARE) runtime = true;
     }
-    if (!runtime) return false;
+    v_advance(&item);
+    if (open == '[' && item.token.kind == '!') v_advance(&item);
+    if (!runtime && !dotted_call(item)) return false;
     p->lex = item;
-    v_advance(&p->lex);
-    if (open == '[') take(p, '!');
+    while (dotted_call(p->lex)) {
+        v_advance(&p->lex);
+        v_advance(&p->lex);
+        expect(p, '(', "'(' after collection method");
+        skip_constant_args(p);
+    }
     return true;
 }
 
@@ -1485,6 +1491,7 @@ static void register_constant(VParser *p, bool public, bool markused) {
             else
                 entry.expression = expression;
             if (take(p, V_OR_BLOCK)) skip_constant_fallback(p);
+            else if (kind(p) == '!' || kind(p) == '?') v_advance(&p->lex);
         } else if (kind(p) == '{') {
             entry.expression = expression;
             skip_block(&p->lex);

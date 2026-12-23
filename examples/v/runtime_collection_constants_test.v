@@ -142,3 +142,27 @@ const selected = $if false {
 fn test_selected_runtime_constant() {
 	assert selected == 21
 }
+
+fn maybe_seed() ?int {
+	return 7
+}
+
+fn read_seed() !int {
+	return 6
+}
+
+enum Mode {
+	off
+	on
+}
+
+const seed_product = [6, 7].map(it * 2)
+const unwrapped = maybe_seed()?
+const checked = read_seed()!
+const mode = Mode.from(1)!
+
+fn test_constant_propagation() {
+	assert checked * unwrapped == 42
+	assert seed_product == [12, 14]
+	assert mode == .on
+}
