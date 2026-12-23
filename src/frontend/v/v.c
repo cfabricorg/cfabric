@@ -14205,7 +14205,8 @@ static bool match_control(VParser *p, VJoin *join) {
         subject = narrow_variant_value(p, subject, at);
     if (mutable && local.kind && !p->locals[find_local(p, local.text)].mutable && !pointer_type(subject.type))
         cf_die(at, "V: expected a mutable variant");
-    if (interface_type(single_pointer_target(subject.type)) && match_starts_with_type(p))
+    VType target = single_pointer_target(subject.type);
+    if ((interface_type(target) || sum_type(target)) && match_starts_with_type(p))
         subject = variant_receiver(p, subject);
     if (sum_type(subject.type) || interface_type(subject.type) ||
         (underlying(subject.type) == VT_ERROR && match_starts_with_type(p))) {

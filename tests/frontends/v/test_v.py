@@ -253,6 +253,7 @@ UPSTREAM = {
     "sumtypes/aggregate_with_struct_embed_test.v": "hello\n",
     "sumtypes/sumtype_common_fields_test.v": "",
     "sumtypes/sumtype_equality_test.v": "",
+    "sumtypes/sum_type_aligned_storage_test.v": "",
     "sumtypes/sum_type_reference_alias_variant_test.v": "",
     "sumtypes/sumtype_with_alias_fntype_fn_call_test.v": "1\nNone fn\nyes fn: fn (int) int\n",
     "tmpl_html_alias_test.v": "",
