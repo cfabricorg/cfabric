@@ -1744,6 +1744,8 @@ static bool global_address_initializer(VLexer *lex) {
     if (lex->token.kind != '&') return false;
     VLexer after = *lex;
     v_advance(&after);
+    /* In &map[K]V{} the brackets belong to the type, not a subscript. */
+    if (after.token.kind == V_NAME && cf_str_eq(after.token.text, CF_STR_LIT("map"))) return false;
     VToken root;
     bool field = false;
     if (!scan_address_path(&after, &root, &field, 0) || after.token.kind == '{') return false;

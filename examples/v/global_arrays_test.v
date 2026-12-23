@@ -125,3 +125,9 @@ fn test_result_storage() {
 	last_count = maybe_count(true)
 	assert last_count or { 0 } == 17
 }
+
+__global ranks_ref = &map[string]int{'first': 1}
+
+fn test_global_map_reference() {
+	assert (*ranks_ref)['first'] == 1
+}
