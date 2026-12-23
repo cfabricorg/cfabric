@@ -48,6 +48,12 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Nintendo 64 target (`--arch=n64`)**:
+  - Added a big-endian MIPS III flavour of the MIPS32 backend for the R4300i (MIPS-I lowerings for `mul`/`clz`, FPU and atomics kept) and a cartridge ROM writer in `src/arch/bm_mips32.c`: a supplied IPL3 image followed by a 256-byte aligned ELF32 loaded at `0x80000400`.
+  - `--n64-ipl3=<file>` embeds the bootcode; `make n64-ipl3` fetches libdragon's open-source IPL3 into `build/n64` (nothing third-party is committed).
+  - Added `examples/mandelbrot_n64.c`, a 320x240 RGBA5551 Mandelbrot in Q4.12 fixed point drawn through the uncached framebuffer alias and scanned out by the VI, with `make n64-mandelbrot`. See `docs/n64-target.md`.
+  - Added `tests/test_n64.py` covering the cartridge layout, the MIPS III instruction subset, and the missing-IPL3 / object-output diagnostics.
+
 - **PlayStation 1 target (`--arch=ps1`)**:
   - Added a little-endian MIPS I flavour of the MIPS32 backend for the PS1's R3000A: byte-order-aware instruction emission and fixups, `mul`→`mult`/`mflo` and `clz`→shift-loop lowerings, and diagnostics for what the R3000A lacks (no COP1 floating point, no `ll`/`sc` atomics).
   - Added a PS-X EXE writer (`src/arch/bm_mips32.c`) loaded at `0x80010000` with a `0x801FFFF0` stack, a DEV8/EXP2 setup for PCSX-Redux's debug output port, and a `putchar` that writes to it.

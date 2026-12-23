@@ -101,7 +101,9 @@ static bool obj_mode(void) { return (g_cf.cli_flags & CLI_HOSTED_OBJ) != 0; }
 
 /* Where the emitted code is loaded in the final image. */
 static uint32_t mips_code_base(void) {
-    return cf_target_psx() ? BM_PSX_CODE_BASE : BM_MIPS32_CODE_BASE;
+    if (cf_target_psx()) return BM_PSX_CODE_BASE;
+    if (cf_target_n64()) return BM_N64_CODE_BASE;
+    return BM_MIPS32_CODE_BASE;
 }
 
 /* ---- base encoders ------------------------------------------------------- */
@@ -1573,6 +1575,13 @@ static void emit_core(IPCore *core) {
                 break;
             }
             if (strcmp(fn, "putchar") == 0) {
+                if (cf_target_n64()) {
+                    /* The N64 has no debug UART; discard the character. */
+                    m_addiu(V0, ZERO, 0);
+                    if (arg_stk > 0u) m_addiu(SP, SP, (int32_t)arg_stk);
+                    store_call_result(core, n, i);
+                    break;
+                }
                 if (cf_target_psx()) {
                     /* PCSX-Redux debug API: a byte written here is logged a
                      * line at a time.  Harmless on real hardware (expansion

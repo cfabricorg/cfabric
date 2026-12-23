@@ -208,6 +208,7 @@ endif
         test-rv32-qemu test-rv32-object test-ppc32-qemu test-ppc32-object \
         test-mips32-qemu test-mips32-object test-or1k-qemu \
         test-ps1 ps1-mandelbrot ps1-mandelbrot-run \
+        test-n64 n64-ipl3 n64-mandelbrot n64-mandelbrot-run \
         test-s390x test-s390x-enc test-s390x-image test-s390x-object test-s390x-link \
         test-coverage test-coverage-run test-selfhost \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren test-wrenvm test-wren-native bench-wren \
@@ -523,6 +524,25 @@ ps1-mandelbrot: $(TARGET)
 PCSX ?= pcsx-redux
 ps1-mandelbrot-run: ps1-mandelbrot
 	$(PCSX) -exe build/ps1/mandel.exe -run
+
+test-n64: $(TARGET)
+	@python3 tests/test_n64.py
+
+# libdragon's open-source IPL3 bootcode (prebuilt signed binaries live in
+# boot/bin).  Cloned into build/ so no third-party bootcode is committed.
+N64_IPL3 := build/n64/libdragon/boot/bin/ipl3_prod.z64
+n64-ipl3:
+	@mkdir -p build/n64
+	@test -f $(N64_IPL3) || git clone --depth 1 https://github.com/n64brew/libdragon build/n64/libdragon
+
+n64-mandelbrot: $(TARGET) n64-ipl3
+	@mkdir -p build/n64
+	./$(TARGET) --arch=n64 --n64-ipl3=$(N64_IPL3) -o build/n64/mandel.z64 examples/mandelbrot_n64.c
+
+# Load the ROM in an N64 emulator (override N64_EMU for your emulator).
+N64_EMU ?= mupen64plus
+n64-mandelbrot-run: n64-mandelbrot
+	$(N64_EMU) build/n64/mandel.z64
 
 test-mips32-object: $(TARGET)
 	@python3 tests/test_mips32_object.py; rc=$$?; \

@@ -18,7 +18,7 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | ColdFire / m68k | 68000 | experimental |
 | Xtensa | Xtensa LX6/LX7 | experimental |
 | PowerPC | **PPC32** | experimental - bare-metal, FP, object output, atomics (see [`ppc32-target.md`](ppc32-target.md)) |
-| MIPS | **MIPS32**, **PlayStation 1** | experimental - bare-metal, FP, object output, atomics (see [`mips32-target.md`](mips32-target.md)); the PS1 flavour is little-endian MIPS I and emits PS-X EXE (see [`ps1-target.md`](ps1-target.md)) |
+| MIPS | **MIPS32**, **PlayStation 1**, **Nintendo 64** | experimental - bare-metal, FP, object output, atomics (see [`mips32-target.md`](mips32-target.md)); the PS1 flavour is little-endian MIPS I and emits PS-X EXE (see [`ps1-target.md`](ps1-target.md)); the N64 flavour is big-endian MIPS III and emits a cartridge ROM (see [`n64-target.md`](n64-target.md)) |
 | s390x | **s390x (Linux and z/OS)** | experimental - ELF64 objects and linking for Linux and simulated z/OS, integer subset (see [`s390x-target.md`](s390x-target.md)) |
 | SPARC32 / SPARC64 | - | not started |
 | LoongArch | - | not started |

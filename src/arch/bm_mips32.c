@@ -270,3 +270,101 @@ void cf_bm_psx_write_exe(const char *out_path, const uint8_t *code, uint32_t cod
     if (str_len)  fwrite(str_pool, 1, str_len, fp);
     fclose(fp);
 }
+
+/* Nintendo 64: the libdragon-style open-source IPL3 bootcode (supplied with
+ * --n64-ipl3) followed, 256-byte aligned, by a minimal big-endian ELF32 that
+ * IPL3 loads into RDRAM.  IPL3 ignores the ROM header and its checksum. */
+void cf_bm_n64_write_rom(const char *out_path, const uint8_t *code, uint32_t code_len,
+                        uint32_t entry_off, uint32_t init_off, bool has_init,
+                        const uint8_t *str_pool, uint32_t str_len, uint32_t data_used) {
+    if (!g_cf.n64_ipl3)
+        cf_die(0, "N64: --n64-ipl3=<ipl3.z64> is required (libdragon's open-source IPL3)");
+    FILE *in = fopen(g_cf.n64_ipl3, "rb");
+    if (!in) cf_die(0, "N64: cannot open IPL3 file '%s'", g_cf.n64_ipl3);
+    if (fseek(in, 0, SEEK_END) != 0) cf_die(0, "N64: cannot seek IPL3 file");
+    long isz = ftell(in);
+    if (isz < 0x1000) cf_die(0, "N64: IPL3 file is too small (%ld bytes)", isz);
+    if (fseek(in, 0, SEEK_SET) != 0) cf_die(0, "N64: cannot seek IPL3 file");
+    uint8_t magic[4] = {0};
+    if (fread(magic, 1, 4, in) != 4) cf_die(0, "N64: cannot read IPL3 file");
+    if (magic[0] != 0x80 || magic[1] != 0x37 || magic[2] != 0x12 || magic[3] != 0x40)
+        cf_die(0, "N64: IPL3 must be a big-endian .z64 image (got %02x %02x %02x %02x)",
+               magic[0], magic[1], magic[2], magic[3]);
+    if (fseek(in, 0, SEEK_SET) != 0) cf_die(0, "N64: cannot seek IPL3 file");
+
+    uint8_t stub[BM_N64_STUB_SIZE];
+    uint32_t code_sz = sizeof(stub) + code_len;
+    uint32_t str_base = code_sz;
+    uint32_t data_base = (str_base + str_len + 7u) & ~7u;
+    uint32_t file_sz = str_base + str_len;
+    uint32_t image_sz = data_base + ((data_used + 3u) & ~3u);
+    uint32_t stub_len = emit_boot_stub(stub, sizeof(stub), entry_off, init_off, has_init,
+                                      data_base, data_used,
+                                      BM_N64_BASE, BM_N64_CODE_BASE,
+                                      BM_N64_STACK_TOP, false);
+    if (BM_N64_BASE + image_sz > BM_N64_RDRAM_TOP)
+        cf_die(0, "N64: image (%u B) overruns RDRAM at 0x%x", image_sz, BM_N64_RDRAM_TOP);
+
+    uint32_t rom_off = ((uint32_t)isz + 0xFFu) & ~0xFFu;   /* 256-byte aligned ELF */
+
+    /* Minimal ELF32 big-endian: one PT_LOAD at BM_N64_BASE, bss in p_memsz. */
+    uint8_t eh[52 + 32];
+    uint32_t p = 0;
+    memset(eh, 0, sizeof(eh));
+    eh[0] = 0x7F; eh[1] = 'E'; eh[2] = 'L'; eh[3] = 'F';
+    eh[4] = 1;    /* ELFCLASS32 */
+    eh[5] = 2;    /* ELFDATA2MSB */
+    eh[6] = 1;    /* EV_CURRENT */
+    p = 16;
+    put16(eh, &p, 2);             /* e_type = ET_EXEC */
+    put16(eh, &p, 8);             /* e_machine = EM_MIPS */
+    put32(eh, &p, 1);             /* e_version */
+    put32(eh, &p, BM_N64_BASE);   /* e_entry */
+    put32(eh, &p, 52);            /* e_phoff */
+    put32(eh, &p, 0);             /* e_shoff */
+    put32(eh, &p, 0);             /* e_flags */
+    put16(eh, &p, 52);            /* e_ehsize */
+    put16(eh, &p, 32);            /* e_phentsize */
+    put16(eh, &p, 1);             /* e_phnum */
+    put16(eh, &p, 0);             /* e_shentsize */
+    put16(eh, &p, 0);             /* e_shnum */
+    put16(eh, &p, 0);             /* e_shstrndx */
+
+    uint32_t poff = 52u + 32u;     /* payload right after the headers (2-byte aligned) */
+    p = 52;
+    put32(eh, &p, 1);             /* PT_LOAD */
+    put32(eh, &p, poff);          /* p_offset */
+    put32(eh, &p, BM_N64_BASE);   /* p_vaddr */
+    put32(eh, &p, BM_N64_BASE);   /* p_paddr */
+    put32(eh, &p, file_sz);       /* p_filesz */
+    put32(eh, &p, image_sz);      /* p_memsz */
+    put32(eh, &p, 7);             /* R|W|X */
+    put32(eh, &p, 4);             /* p_align */
+
+    FILE *fp = fopen(out_path, "wb");
+    if (!fp) cf_die(0, "cannot open output file '%s'", out_path);
+    /* Copy the IPL3 bootcode, then pad to the 256-byte aligned ELF offset. */
+    uint8_t copybuf[4096];
+    long left = isz;
+    while (left > 0) {
+        size_t want = (left > (long)sizeof(copybuf)) ? sizeof(copybuf) : (size_t)left;
+        size_t got = fread(copybuf, 1, want, in);
+        if (got != want) cf_die(0, "N64: short read from IPL3 file");
+        fwrite(copybuf, 1, got, fp);
+        left -= (long)got;
+    }
+    fclose(in);
+    cf_write_zeros(fp, rom_off - (uint32_t)isz);
+    fwrite(eh, 1, sizeof(eh), fp);
+    fwrite(stub, 1, stub_len, fp);
+    if (CF_DEBUG) cf_debug_image(fp, BM_N64_CODE_BASE);
+    if (code_len) fwrite(code, 1, code_len, fp);
+    if (str_len)  fwrite(str_pool, 1, str_len, fp);
+    /* Pad to 1 MiB: no commercial cartridge was smaller, and loaders such as
+     * Project64 < 4.x refuse sub-MiB ROMs.  (n64tool only pads to 16 KiB by
+     * default; libdragon projects targeting those emulators pass --size 1M.) */
+    uint32_t total = rom_off + (uint32_t)sizeof(eh) + stub_len + code_len + str_len;
+    uint32_t padded = (total + 0xFFFFFu) & ~0xFFFFFu;
+    if (padded > total) cf_write_zeros(fp, padded - total);
+    fclose(fp);
+}

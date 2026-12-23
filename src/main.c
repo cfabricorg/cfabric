@@ -299,6 +299,8 @@ static void print_usage(void) {
         "  --arch=ppc32            PowerPC 32-bit (big-endian ILP32); requires --bare-metal\n"
         "  --arch=mips32           MIPS32 (big-endian O32); requires --bare-metal\n"
         "  --arch=ps1              PlayStation 1 (MIPS R3000A, PS-X EXE); implies --bare-metal\n"
+        "  --arch=n64              Nintendo 64 (MIPS R4300i, cartridge ROM); implies --bare-metal\n"
+        "  --n64-ipl3=<file>       IPL3 bootcode image embedded in the N64 ROM\n"
         "  --target=mipsel-bare    Little-endian MIPS32 for QEMU malta (PS1 codegen test)\n"
         "  --arch=or1k             OpenRISC 1000 (big-endian); requires --bare-metal\n"
         "  --arch=s390x            Linux s390x ELF64 image, object (-c) or static link (--link)\n"
@@ -1115,7 +1117,7 @@ static bool parse_os_token(const char *s, int *os, int *sel) {
 
 static void select_arch(int arch, int cpu) {
     g_cf.target_arch = arch;
-    if (arch == ARCH_MIPS32) { g_cf.mips_le = 0; g_cf.mips1 = 0; g_cf.mips_is_psx = 0; }
+    if (arch == ARCH_MIPS32) { g_cf.mips_le = 0; g_cf.mips1 = 0; g_cf.mips_is_psx = 0; g_cf.mips_is_n64 = 0; }
     if (arch == ARCH_X86)
         g_cf.target_cpu = cpu == CF_CPU_DEFAULT ? CF_CPU_X86_I386 : cpu;
     if (arch == ARCH_OR1K || arch == ARCH_MIPS32 || arch == ARCH_PPC32 ||
@@ -3486,7 +3488,7 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--arch=mips32") == 0 || strcmp(a, "--arch=mips") == 0 ||
             strcmp(a, "--target=mips32-bare") == 0) {
             g_cf.target_arch = ARCH_MIPS32;
-            g_cf.mips_le = 0; g_cf.mips1 = 0; g_cf.mips_is_psx = 0;
+            g_cf.mips_le = 0; g_cf.mips1 = 0; g_cf.mips_is_psx = 0; g_cf.mips_is_n64 = 0;
             g_cf.cli_flags |= CLI_BARE_METAL;
             continue;
         }
@@ -3494,15 +3496,27 @@ int main(int argc, char **argv) {
          * the PS1 flavour (same codegen, different image and console). */
         if (strcmp(a, "--target=mipsel-bare") == 0 || strcmp(a, "--arch=mipsel") == 0) {
             g_cf.target_arch = ARCH_MIPS32;
-            g_cf.mips_le = 1; g_cf.mips1 = 1; g_cf.mips_is_psx = 0;
+            g_cf.mips_le = 1; g_cf.mips1 = 1; g_cf.mips_is_psx = 0; g_cf.mips_is_n64 = 0;
             g_cf.cli_flags |= CLI_BARE_METAL;
             continue;
         }
         if (strcmp(a, "--arch=ps1") == 0 || strcmp(a, "--arch=psx") == 0 ||
             strcmp(a, "--target=mips-psx") == 0 || strcmp(a, "--target=ps1") == 0) {
             g_cf.target_arch = ARCH_MIPS32;
-            g_cf.mips_le = 1; g_cf.mips1 = 1; g_cf.mips_is_psx = 1;
+            g_cf.mips_le = 1; g_cf.mips1 = 1; g_cf.mips_is_psx = 1; g_cf.mips_is_n64 = 0;
             g_cf.cli_flags |= CLI_BARE_METAL;
+            continue;
+        }
+        if (strcmp(a, "--arch=n64") == 0 || strcmp(a, "--target=n64") == 0 ||
+            strcmp(a, "--target=mips-n64") == 0) {
+            g_cf.target_arch = ARCH_MIPS32;
+            g_cf.mips_le = 0; g_cf.mips1 = 1; g_cf.mips_is_psx = 0;
+            g_cf.mips_is_n64 = 1;
+            g_cf.cli_flags |= CLI_BARE_METAL;
+            continue;
+        }
+        if (strncmp(a, "--n64-ipl3=", 11) == 0) {
+            g_cf.n64_ipl3 = a + 11;
             continue;
         }
         if (strcmp(a, "--arch=ppc32") == 0 || strcmp(a, "--arch=powerpc") == 0 ||
@@ -3828,9 +3842,11 @@ int main(int argc, char **argv) {
          g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_S390X) &&
         ((g_cf.cli_flags & CLI_HOSTED) || shared))
         g_cf.cli_flags &= ~CLI_BARE_METAL;
-    /* The PS1 has exactly one output format: a bare-metal PS-X EXE. */
-    if (cf_target_psx() && !(g_cf.cli_flags & CLI_BARE_METAL))
-        cf_die(0, "PlayStation 1 output is a PS-X EXE; -c, --exe, --link and shared output are not supported");
+    /* The PS1 and N64 have exactly one output format each: a bare-metal
+     * PS-X EXE and a cartridge ROM. */
+    if ((cf_target_psx() || cf_target_n64()) && !(g_cf.cli_flags & CLI_BARE_METAL))
+        cf_die(0, "%s output is a bare-metal image; -c, --exe, --link and shared output are not supported",
+               cf_target_psx() ? "PlayStation 1 (PS-X EXE)" : "Nintendo 64 (cartridge ROM)");
     if (g_cf.target_os == CF_OS_DOS) {
         if (g_cf.target_arch != ARCH_X86)
             cf_die(0, "MS-DOS target requires --arch=i686 (IA-32 protected mode)");
@@ -4823,6 +4839,11 @@ int main(int argc, char **argv) {
             uint32_t init_off = (g_cf.init_core_id >= 0) ? g_cf.cores[g_cf.init_core_id].jit_offset : 0u;
             if (cf_target_psx())
                 cf_bm_psx_write_exe(out_path, g_cf.jit_buf, g_cf.jit_len,
+                                    g_cf.cores[g_cf.main_core_id].jit_offset,
+                                    init_off, g_cf.init_core_id >= 0,
+                                    (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
+            else if (cf_target_n64())
+                cf_bm_n64_write_rom(out_path, g_cf.jit_buf, g_cf.jit_len,
                                     g_cf.cores[g_cf.main_core_id].jit_offset,
                                     init_off, g_cf.init_core_id >= 0,
                                     (const uint8_t *)g_cf.str_pool, g_cf.str_used, g_cf.data_used);
