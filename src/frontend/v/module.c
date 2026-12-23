@@ -1148,8 +1148,14 @@ static bool uses_numeric_conversion(VLexer lex) {
                                   "f32", "f64", "parse_int", "parse_uint"};
     while (lex.token.kind) {
         /* Interpolated expressions are one token until body lowering. */
-        if (lex.token.kind == V_INTERPOLATED_STRING && memchr(lex.token.text.ptr, '.', lex.token.text.len))
-            return true;
+        if (lex.token.kind == V_INTERPOLATED_STRING) {
+            CfStr text = lex.token.text;
+            if (memchr(text.ptr, '.', text.len)) return true;
+            for (size_t i = 0; i + 3 <= text.len; i++) {
+                if (text.ptr[i] == 'f' && (!memcmp(text.ptr + i, "f32", 3) || !memcmp(text.ptr + i, "f64", 3)))
+                    return true;
+            }
+        }
         if (lex.token.kind == V_FLOAT || (lex.token.kind == V_NAME &&
             (cf_str_eq(lex.token.text, CF_STR_LIT("f32")) || cf_str_eq(lex.token.text, CF_STR_LIT("f64")))))
             return true;

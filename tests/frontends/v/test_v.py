@@ -2872,6 +2872,14 @@ fn main() {
 
 
 def test_interpolation():
+    # The cast inside the interpolation is the only use of floating point.
+    for cast in ("f32", "f64"):
+        run(CFABRIC, "--lang=v", "-e", """
+fn main() {
+    n := 2
+    assert '${CAST(n)}' == '2.0'
+}
+""".replace("CAST", cast))
     run(CFABRIC, "--lang=v", "-e", """
 struct RefItem { n int }
 type RefChoice = RefItem | int
