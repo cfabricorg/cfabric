@@ -92,13 +92,13 @@ cd examples/dynamo/world3-pkg
 
 The language reference was recovered from:
 
-- `docs/dynamo/dynamo users manual (alexander l. pugh, iii).txt` (DYNAMO
-  User's Manual, 2nd ed., MIT Press 1963).
-- `docs/shii037*` - the scanned *System Dynamics '91* paper on BYNAMO, a
-  BASIC re-implementation of DYNAMO on the PC-9800 (pages 37-48 also contain
-  an unrelated paper on robust stability algorithms).
+- The DYNAMO User's Manual (2nd ed., MIT Press 1963) by Alexander L. Pugh
+  III - the authoritative statement/function/print reference.
+- The scanned *System Dynamics '91* paper on BYNAMO, a BASIC
+  re-implementation of DYNAMO on the PC-9800 (the same scan also contains an
+  unrelated paper on robust stability algorithms).
 - The original World2 and World3 decks from the public
-  [bfix/dynamo](https://github.com/bfix/dynamo) collection, used as
+  [bfix/dynamo](https://github.com/bfix/dynamo) collection, checked in as
   `examples/dynamo/world2.dyn` and `examples/dynamo/world3.dyn`.
 
 The `bfix/dynamo` Go interpreter (AGPL-3.0) is used **only as an external test

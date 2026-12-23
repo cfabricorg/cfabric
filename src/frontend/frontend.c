@@ -124,6 +124,9 @@ void cf_frontend_help_topics(void) {
 #if CF_FRONTEND_V
     fprintf(stderr, "  --help-v               Show V frontend and library options\n");
 #endif
+#if CF_LEGACY_MICRO
+    fprintf(stderr, "  --dynamo-run=<name>    Compile only matching DYNAMO runs\n");
+#endif
 }
 
 bool cf_frontend_enabled(CfLanguage language) {
