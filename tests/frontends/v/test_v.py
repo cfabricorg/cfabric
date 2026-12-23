@@ -2379,6 +2379,11 @@ fn main() {
     assert low * low == u128(1) - (high << 1)
     assert low < high && i128(-1) < i128(0) && i128(-1) >> 127 == i128(-1)
     assert i128(-1) >>> 127 == u128(1) && ~u128(0) == u128(-1)
+    dividend := (u128(1) << 100) + 12345
+    assert dividend / high == u128(1) << 36 && dividend % high == u128(12345)
+    assert i128(-100) / i128(7) == i128(-14) && i128(-100) % i128(7) == i128(-2)
+    assert i128(100) / i128(-7) == i128(-14) && i128(100) % i128(-7) == i128(2)
+    assert (i128(1) << 127) / i128(-1) == i128(1) << 127
     assert u64(high + u128(5)) == u64(5)
     mut values := [low, high]
     values[0] += 1

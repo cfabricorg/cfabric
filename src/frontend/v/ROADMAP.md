@@ -364,9 +364,9 @@ Use fixed-width types for portable layouts. In an explicit layout, `int`
 uses 64-bit storage on both supported targets, while `i32` uses four bytes.
 
 `i128` and `u128` occupy 16 bytes with 16-byte alignment. The frontend
-supports integer casts, addition, subtraction, multiplication, shifts,
-bitwise operations, comparisons and map keys. Division, remainder and
-formatting of 128-bit values remain unsupported.
+supports integer casts, addition, subtraction, multiplication, division,
+remainder, shifts, bitwise operations, comparisons and map keys.
+Formatting of 128-bit values remains unsupported.
 Explicit literals of a struct marked `@[noinit]` are allowed in its defining module.
 Scalar field defaults can reference typed `C` constants defined in a header.
 Construction reads the constant through the same bridge as a direct `C` reference.

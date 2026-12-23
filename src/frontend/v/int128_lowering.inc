@@ -96,6 +96,58 @@ static VValue int128_shift(VParser *p, uint8_t code, VValue left, VValue right, 
     return int128_value(p, code == OP_LSR ? VT_U128 : left.type, result);
 }
 
+static VInt128 int128_with_sign(VParser *p, VInt128 a, uint16_t negative) {
+    VInt128 negated = int128_negate(p, a);
+    return (VInt128){word_select(p, negative, negated.lo, a.lo), word_select(p, negative, negated.hi, a.hi)};
+}
+
+static void write_word_slot(VParser *p, uint16_t slot, uint16_t wire) {
+    write_slot(p, slot, (VValue){.type = VT_USIZE, .wire = wire});
+}
+
+/* Shift one dividend bit into the remainder, then replace that bit with
+ * the next quotient bit. Work with magnitudes so min_i128 / -1 wraps. */
+static VInt128 int128_divide(VParser *p, VInt128 a, VInt128 b, bool is_signed, bool remainder) {
+    uint16_t zero = word_constant(p, 0), one = word_constant(p, 1), top = word_constant(p, 63);
+    guard_or_panic(p, op(p, OP_OR, b.lo, b.hi), "division by zero");
+    uint16_t sign = zero;
+    if (is_signed) {
+        uint16_t sa = op(p, OP_LSR, a.hi, top), sb = op(p, OP_LSR, b.hi, top);
+        a = int128_with_sign(p, a, sa);
+        b = int128_with_sign(p, b, sb);
+        sign = remainder ? sa : op(p, OP_XOR, sa, sb);
+    }
+    uint16_t qlo = typed_slot(p, VT_USIZE), qhi = typed_slot(p, VT_USIZE);
+    uint16_t rlo = typed_slot(p, VT_USIZE), rhi = typed_slot(p, VT_USIZE);
+    uint16_t count = typed_slot(p, VT_USIZE);
+    write_word_slot(p, qlo, a.lo);
+    write_word_slot(p, qhi, a.hi);
+    write_word_slot(p, rlo, zero);
+    write_word_slot(p, rhi, zero);
+    write_word_slot(p, count, word_constant(p, 128));
+    uint32_t loop = label(p);
+    mark(p, loop);
+    uint16_t lo = read_slot(p, VT_USIZE, qlo).wire, hi = read_slot(p, VT_USIZE, qhi).wire;
+    uint16_t low = read_slot(p, VT_USIZE, rlo).wire, high = read_slot(p, VT_USIZE, rhi).wire;
+    VInt128 r = {
+        op(p, OP_OR, op(p, OP_SHL, low, one), op(p, OP_LSR, hi, top)),
+        op(p, OP_OR, op(p, OP_SHL, high, one), op(p, OP_LSR, low, top)),
+    };
+    uint16_t take = word_select(p, word_compare(p, CC_EQ, r.hi, b.hi),
+                                word_compare(p, CC_HS, r.lo, b.lo), word_compare(p, CC_HI, r.hi, b.hi));
+    VInt128 reduced = int128_add_sub(p, OP_SUB, r, b);
+    write_word_slot(p, rlo, word_select(p, take, reduced.lo, r.lo));
+    write_word_slot(p, rhi, word_select(p, take, reduced.hi, r.hi));
+    write_word_slot(p, qlo, op(p, OP_OR, op(p, OP_SHL, lo, one), take));
+    write_word_slot(p, qhi, op(p, OP_OR, op(p, OP_SHL, hi, one), op(p, OP_LSR, lo, top)));
+    uint16_t next = op(p, OP_SUB, read_slot(p, VT_USIZE, count).wire, one);
+    write_word_slot(p, count, next);
+    branch(p, OP_BRNZ, next, loop);
+    VInt128 result = {read_slot(p, VT_USIZE, remainder ? rlo : qlo).wire,
+                      read_slot(p, VT_USIZE, remainder ? rhi : qhi).wire};
+    return is_signed ? int128_with_sign(p, result, sign) : result;
+}
+
 static VValue int128_binary(VParser *p, uint8_t code, VValue left, VValue right, int at) {
     if (code == OP_SHL || code == OP_ASR || code == OP_LSR) return int128_shift(p, code, left, right, at);
     VType type = int128_type(left.type) ? left.type : right.type;
@@ -106,6 +158,9 @@ static VValue int128_binary(VParser *p, uint8_t code, VValue left, VValue right,
         break;
     case OP_AND: case OP_OR: case OP_XOR:
         result = (VInt128){op(p, code, a.lo, b.lo), op(p, code, a.hi, b.hi)};
+        break;
+    case OP_SDIV: case OP_SMOD:
+        result = int128_divide(p, a, b, underlying(type) == VT_I128, code == OP_SMOD);
         break;
     case OP_MUL: {
         uint16_t cross = op(p, OP_ADD, op(p, OP_MUL, a.hi, b.lo), op(p, OP_MUL, a.lo, b.hi));
