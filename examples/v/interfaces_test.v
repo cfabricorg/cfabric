@@ -854,3 +854,26 @@ fn test_embedded_interface_method_uses_parent_fields() {
 	assert counter.n == 4
 	assert view.label == 'count'
 }
+
+interface ValueSource[T] {
+	value_of() T
+}
+
+interface ChildSource[T] {
+	ValueSource
+}
+
+interface OuterSource[T] {
+	ChildSource
+}
+
+struct NumberSource {}
+
+fn (_ NumberSource) value_of() int {
+	return 42
+}
+
+fn test_embedded_generic_interface_arguments() {
+	source := OuterSource[int](NumberSource{})
+	assert source.value_of() == 42
+}

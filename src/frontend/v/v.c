@@ -5602,16 +5602,10 @@ static void specialized_name(char *dest, CfStr name, const VTypeBindings *bindin
 
 static bool infer_literal_bindings(VParser *p, const VGenericRecord *generic, VTypeBindings *bindings, VLexer *argument);
 
-static VType specialize_type(VParser *p, int id, VToken name, bool layout) {
+static VType instantiate_type(VParser *p, int id, VToken name, bool layout, VTypeBindings bindings) {
     const VGenericRecord *generic = &generic_records.data[id];
     if (!generic->public && generic->module != current_module(p))
         cf_die(name.line, "V: type '%.*s' is private", CF_STR_FMT(name.text));
-    VTypeBindings bindings = {.params = generic->type_params};
-    if (kind(p) == '[') {
-        parse_type_arguments(p, &bindings, 0);
-    } else if (kind(p) != '{' || !infer_literal_bindings(p, generic, &bindings, NULL)) {
-        cf_die(name.line, "V: generic type '%.*s' requires type arguments", CF_STR_FMT(name.text));
-    }
     size_t count = generic->is_alias ? named_types.count : record_count;
     for (size_t i = 0; i < count; i++) {
         VType type = (VType)((generic->is_alias ? VT_ALIAS_BASE : VT_RECORD_BASE) + i);
@@ -5650,6 +5644,17 @@ static VType specialize_type(VParser *p, int id, VToken name, bool layout) {
     specialized_name(record->name, generic->name, &bindings, name.line);
     if (layout) layout_record(p, record);
     return record->type;
+}
+
+static VType specialize_type(VParser *p, int id, VToken name, bool layout) {
+    const VGenericRecord *generic = &generic_records.data[id];
+    VTypeBindings bindings = {.params = generic->type_params};
+    if (kind(p) == '[') {
+        parse_type_arguments(p, &bindings, 0);
+    } else if (kind(p) != '{' || !infer_literal_bindings(p, generic, &bindings, NULL)) {
+        cf_die(name.line, "V: generic type '%.*s' requires type arguments", CF_STR_FMT(name.text));
+    }
+    return instantiate_type(p, id, name, layout, bindings);
 }
 
 static VType accessible_alias(VParser *p, uint16_t module, VToken name) {
@@ -16407,8 +16412,22 @@ static void layout_interface(VParser *p, VRecord *record) {
                 .inline_array = array.length && !array_type(array.element)}, name.line);
         } else {
             if (unsafe_call) cf_die(name.line, "V: unsafe attribute requires an interface method");
-            p->lex = start;
-            VType parent = parse_type(p);
+            VType parent;
+            int id = record->bindings && kind(p) != '[' && kind(p) != '.' ?
+                unqualified_generic_record(p, name.text) : -1;
+            if (id >= 0 && generic_records.data[id].is_interface) {
+                /* In Leaf[T] { Base }, Base inherits the enclosing type arguments. */
+                VTypeBindings bindings = {.params = generic_records.data[id].type_params};
+                for (uint8_t i = 0; i < bindings.params.count; i++) {
+                    bindings.types[i] = bound_type(p, bindings.params.names[i]);
+                    if (!bindings.types[i])
+                        cf_die(name.line, "V: embedded interface '%.*s' requires type arguments", CF_STR_FMT(name.text));
+                }
+                parent = instantiate_type(p, id, name, false, bindings);
+            } else {
+                p->lex = start;
+                parent = parse_type(p);
+            }
             if (!interface_type(parent)) cf_die(name.line, "V: an embedded interface must name an interface type");
             VRecord *embedded = record_of(parent);
             layout_record(p, embedded);
