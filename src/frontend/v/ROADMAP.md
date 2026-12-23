@@ -94,8 +94,13 @@ message expression runs only when the assertion fails.
 - An `if value := call()` guard binds an option or result payload in the
   successful branch. A direct `else` can access the error from a result.
   With a mutable option argument, `if mut value := arg` binds the caller's
-  payload. Passing a plain value to a mutable option parameter still
-  needs work for changes through the temporary option to reach the caller.
+  payload. When the caller passes a plain value to a `mut arg ?T`
+  parameter, the temporary option borrows that value. Changes through
+  the guard reach the caller. Assigning `none` or a replacement to `arg`
+  changes only the temporary. When the caller passes an option variable,
+  it also sees the replacement.
+  With `-Downership`, a guard that reads an optional array field of a
+  global struct gets an independent copy.
 - An array or string index can use an `or` fallback or an `if` guard to
   handle an out-of-range index.
 - Runtime map literals evaluate key and value expressions in order. Later
@@ -104,7 +109,11 @@ message expression runs only when the assertion fails.
   Replacing a key preserves its position in the insertion order.
 - Option checks against `none` expose the payload to member access, local
   bindings, interpolation and typed arguments in guarded branches and short-circuit
-  expressions.
+  expressions. Guarded mutable arrays accept appends and indexed writes,
+  and guarded maps accept key assignments.
+- A trailing `or` block on a `match` supplies the fallback for its option
+  or result subject. The arms can still use the expected enum type for
+  shorthand values.
 - A standalone call can handle an option or result with an `or` block that
   performs side effects or is empty.
 - `if`, `match`, and `or` branches can yield multiple values for unpacking
@@ -342,11 +351,13 @@ The `_with_compare` variants accept a function or lambda that takes references
 to two elements and returns an integer ordering.
 Scalar globals have writable storage. Taking the address of a numeric or
 boolean global yields a typed pointer that observes subsequent writes.
-In applications and tests, runtime
-initializers for scalars and records without borrowed arrays run after the
-module's constants and before its `init()`.
+Global names are visible across modules. A constant declared in the
+referencing module takes precedence over a global from another module.
+Global initializers can call generic functions, chain methods and take
+addresses of other globals, their fields and fixed array elements.
 Globals with option types can start at `none`, including a typed initializer
-such as `?&Driver(none)`.
+such as `?&Driver(none)`. A result global such as `__global count !int`
+starts at `none` and stores either a successful value or an error.
 Global maps can use a typed constructor such as `map[string]Handler{}`.
 Reference constants can start at `&Driver(unsafe { nil })`.
 Scalar-only structs support value returns into caller-owned storage.
@@ -594,8 +605,11 @@ including bytes after an embedded NUL.
 Value receivers keep a copy. Reference and mutable receivers use the
 original storage. Interface method values keep the concrete receiver
 and its method, including the offset of an embedded receiver.
-An unbound method such as `Gauge.read` takes the receiver as its first
-argument. A capturing literal snapshots its variables into application-owned storage.
+An unbound method such as `Gauge.read` or `string.trim_space` takes the
+receiver as its first argument. A typed callback reference can retain the
+current function value after reassignment. A `voidptr` comparison against
+`&callback` uses the address of the variable.
+A capturing literal snapshots its variables into application-owned storage.
 A `mut` capture can change its private value across calls. Native callback
 signatures preserve `mut` parameters and require matching `mut` arguments
 at the call site. C callbacks use noncapturing functions. Function-valued
