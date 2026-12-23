@@ -1651,8 +1651,8 @@ static void resolve_constant(VParser *p, VConstant *value) {
 static VValue constant_array_data(VParser *p, const VConstant *value, int at) {
     VType element = array_of(value->type).element;
     uint32_t offset;
-    if (value->array_storage_plus_one) {
-        offset = value->array_storage_plus_one - 1;
+    if (value->static_storage_plus_one) {
+        offset = value->static_storage_plus_one - 1;
     } else {
         uint32_t stride = element_stride(element);
         if (!stride || value->array_count > DATA_ARENA_SIZE / stride)
@@ -1661,7 +1661,7 @@ static VValue constant_array_data(VParser *p, const VConstant *value, int at) {
         offset = reserve_global_storage(element, size ? size : stride, at);
         initialize_static_array(element, offset, (VStaticValue){.first = value->array_first,
                                 .count = value->array_count, .repeated = value->array_repeated}, at);
-        constants.data[value - constants.data].array_storage_plus_one = offset + 1;
+        constants.data[value - constants.data].static_storage_plus_one = offset + 1;
     }
     return (VValue){.type = VT_POINTER,
                     .wire = emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, offset)};

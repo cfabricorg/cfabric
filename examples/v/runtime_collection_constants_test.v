@@ -166,3 +166,15 @@ fn test_constant_propagation() {
 	assert seed_product == [12, 14]
 	assert mode == .on
 }
+
+const message = c'Text'
+const message_ref = &message
+const offset = u32(17)
+
+fn test_scalar_constant_addresses() {
+	assert *message == c'Test'
+	assert c'Text' == **message_ref
+	assert &message == message_ref
+	assert &offset == &offset
+	assert *(&offset) == 17
+}

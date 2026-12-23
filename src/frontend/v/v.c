@@ -380,7 +380,7 @@ typedef struct {
     VType type;
     uint16_t module, file, initializer_id, getter;
     uint32_t value_offset, state_offset;
-    uint32_t array_first, array_count, array_storage_plus_one, array_header_plus_one;
+    uint32_t array_first, array_count, static_storage_plus_one, array_header_plus_one;
     size_t aliased_constant;
     bool public, process_arguments, resolving, markused, untyped_float, untyped_integer, array_repeated;
 } VConstant;
@@ -8731,6 +8731,23 @@ static VValue variable_address(VParser *p, int at) {
         int imported = v_find_import(&p->program->files[p->file], name.text, true);
         const VConstant *value = unqualified_constant(p, name, imported);
         if (value && value->aliased_constant) value = &constants.data[value->aliased_constant - 1];
+        if (value && kind(p) != '[' && kind(p) != '.' &&
+            (c_abi_scalar(underlying(value->type)) || c_pointer(value->type))) {
+            uint32_t offset;
+            if (runtime_constant(value)) {
+                /* Trigger lazy initialization before exposing the scalar cell. */
+                call(p, OP_CORE_CALL, value->getter, value->type, NULL, 0, 0);
+                offset = value->value_offset;
+            } else if (value->static_storage_plus_one) {
+                offset = value->static_storage_plus_one - 1;
+            } else {
+                offset = reserve_global_storage(value->type, cf_type_size(abi_type(value->type)), at);
+                initialize_scalar_storage(underlying(value->type), offset, value->value);
+                constants.data[value - constants.data].static_storage_plus_one = offset + 1;
+            }
+            return (VValue){.type = typed_pointer_tag(value->type, 1, at),
+                            .wire = emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, offset)};
+        }
         if (value && kind(p) != '[' && kind(p) != '.' && array_type(value->type) && !array_of(value->type).length)
             return constant_array_address(p, value, at);
         if (value && kind(p) == '[' && array_type(value->type) && !runtime_constant(value)) {
@@ -10770,6 +10787,12 @@ static VValue expression(VParser *p, int min_prec) {
                 continue;
             }
             if (tok.kind == V_EQ || tok.kind == V_NE) {
+                /* A C literal compared to a byte contributes its first byte.
+                 * Stored pointers still use ordinary address comparisons. */
+                if (lhs.type == VT_C_STRING && integer_width(rhs.type) == 8 && g_cf.nodes[lhs.wire].op == OP_STR_ADDR)
+                    lhs = load_field(p, lhs, &(VField){.type = rhs.type});
+                if (rhs.type == VT_C_STRING && integer_width(lhs.type) == 8 && g_cf.nodes[rhs.wire].op == OP_STR_ADDR)
+                    rhs = load_field(p, rhs, &(VField){.type = lhs.type});
                 if (c_pointer(lhs.type) && is_int_zero(rhs)) rhs.type = VT_NIL;
                 if (c_pointer(rhs.type) && is_int_zero(lhs)) lhs.type = VT_NIL;
             } else if (string_reference(lhs.type) && string_reference(rhs.type)) {
