@@ -224,3 +224,21 @@ fn test_current_module_constants() {
 	main := Clock{tick: 11}
 	assert main.tick == 11
 }
+
+fn to_word(value int) u32 {
+	return value
+}
+
+fn from_word(value u32) int {
+	return value
+}
+
+fn test_integer_word_conversions() {
+	assert to_word(-1) == u32(0xffffffff)
+	assert from_word(to_word(-1)) == 4294967295
+	mut words := map[int]u32{}
+	for i in 0 .. 3 {
+		words[i] = i
+	}
+	assert words[2] == u32(2)
+}

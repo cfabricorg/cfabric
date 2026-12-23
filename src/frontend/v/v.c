@@ -1393,14 +1393,11 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     }
     if (type == VT_U32 &&
         (value.type == VT_INT || value.type == VT_I32 || narrow_integer(value.type) ||
-         (explicit && (value.type == VT_I64 || value.type == VT_USIZE)))) {
-        const Node *node = &g_cf.nodes[value.wire];
-        if (explicit || unsigned_integer(value.type) || node->op == OP_CONST)
-            return (VValue){.type = VT_U32, .wire = op(p, OP_UXTW, value.wire, WIRE_NONE)};
-    }
+         (explicit && (value.type == VT_I64 || value.type == VT_USIZE))))
+        return (VValue){.type = VT_U32, .wire = op(p, OP_UXTW, value.wire, WIRE_NONE)};
     if (type == VT_INT && value.type == VT_U32) {
         const Node *node = &g_cf.nodes[value.wire];
-        if (node->op == OP_CONST && (integer_width(type) == 64 || g_cf.consts[node->imm] <= INT32_MAX)) {
+        if (integer_width(type) == 64 || (node->op == OP_CONST && g_cf.consts[node->imm] <= INT32_MAX)) {
             value.type = VT_INT;
             return value;
         }
