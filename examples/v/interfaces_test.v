@@ -822,3 +822,35 @@ fn test_mutable_interface_field_borrows_local() {
 	view.n = 3
 	assert counter.n == 3
 }
+
+fn (mut field CountField) increment() {
+	field.n = field.n + 1
+}
+
+fn (field CountField) count_value() int {
+	return field.n
+}
+
+interface LabeledCount {
+	label string
+	CountField
+}
+
+interface EmbeddedCount {
+	LabeledCount
+}
+
+struct LabeledCounter {
+	label string
+mut:
+	n int
+}
+
+fn test_embedded_interface_method_uses_parent_fields() {
+	mut counter := LabeledCounter{label: 'count', n: 3}
+	mut view := EmbeddedCount(counter)
+	view.increment()
+	assert view.count_value() == 4
+	assert counter.n == 4
+	assert view.label == 'count'
+}

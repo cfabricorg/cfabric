@@ -331,6 +331,7 @@ typedef struct {
     VMemberAttributes attributes;
     const char *anonymous_source;
     VField *fields;
+    CF_VEC(VType) parents;
     size_t field_capacity;
     uint32_t size, alignment, field_count, union_default, requested_size;
     VType type, previous_local;
@@ -6220,16 +6221,18 @@ static int find_generic_function(uint16_t module, CfStr name, VType receiver, Cf
 static VEmbeddedMethod embedded_method(VParser *p, VType type, VToken name, bool generic) {
     VEmbeddedMethod best = {.function = -1};
     const VRecord *record = record_of(type);
-    if (record->is_interface) return best;
-    for (uint32_t i = 0; i < record->field_count; i++) {
-        const VField *field = &record->fields[i];
-        if (!field->embedded) continue;
-        int direct = generic ? find_generic_function(method_module(field->type), name.text, field->type, (CfStr){0})
-                             : find_method(p, (VValue){.type = field->type}, name, false);
-        VEmbeddedMethod method = direct >= 0 ? (VEmbeddedMethod){.function = direct, .receiver = field->type} :
-                                embedded_method(p, field->type, name, generic);
+    size_t count = record->is_interface ? record->parents.count : record->field_count;
+    for (size_t i = 0; i < count; i++) {
+        const VField *field = record->is_interface ? NULL : &record->fields[i];
+        if (field && !field->embedded) continue;
+        VType parent = field ? field->type : record->parents.data[i];
+        int direct = generic ? find_generic_function(method_module(parent), name.text, parent, (CfStr){0})
+                             : find_method(p, (VValue){.type = parent}, name, false);
+        if (direct < 0 && field && interface_type(parent)) continue;
+        VEmbeddedMethod method = direct >= 0 ? (VEmbeddedMethod){.function = direct, .receiver = parent} :
+                                embedded_method(p, parent, name, generic);
         if (method.function < 0) continue;
-        method.offset += field->offset;
+        if (field) method.offset += field->offset;
         method.depth++;
         if (best.function < 0 || method.depth < best.depth) best = method;
         else if (method.depth == best.depth) best.ambiguous = true;
@@ -6239,6 +6242,14 @@ static VEmbeddedMethod embedded_method(VParser *p, VType type, VToken name, bool
 
 static VEmbeddedMethod find_embedded_method(VParser *p, VType type, VToken name) {
     return embedded_method(p, type, name, false);
+}
+
+static VValue embedded_method_receiver(VParser *p, VValue receiver, VEmbeddedMethod method, int at) {
+    /* Embedded interface members are flattened. The parent can have a
+     * different order, so rebuild its view from the concrete slots. */
+    if (interface_type(receiver.type)) return project_interface(p, method.receiver, receiver, at);
+    VField field = {.type = method.receiver, .offset = method.offset, .mutable = true};
+    return load_field(p, receiver, &field);
 }
 
 static bool arithmetic_method_name(int kind) {
@@ -6869,8 +6880,7 @@ static VValue method_value(VParser *p, VValue receiver, VToken name, int id, boo
             cf_die(name.line, "V: ambiguous embedded method '%.*s'", CF_STR_FMT(name.text));
         id = promoted.function;
         if (id < 0) return (VValue){0};
-        VField field = {.type = functions[id].receiver, .offset = promoted.offset, .mutable = true};
-        receiver = load_field(p, receiver, &field);
+        receiver = embedded_method_receiver(p, receiver, promoted, name.line);
     }
     const VFunction *method = &functions[id];
     if (method->inactive || parameter_bit(method->shared_params, 0))
@@ -9819,8 +9829,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 if (promoted.ambiguous)
                     cf_die(member.line, "V: ambiguous embedded method '%.*s'", CF_STR_FMT(member.text));
                 if (promoted.function >= 0) {
-                    VField field = {.type = promoted.receiver, .offset = promoted.offset, .mutable = true};
-                    value = load_field(p, value, &field);
+                    value = embedded_method_receiver(p, value, promoted, member.line);
                     method = specialize_function(p, method_module(value.type), member, value.type, true);
                 }
             }
@@ -10205,8 +10214,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                         cf_die(member.line, "V: ambiguous embedded method '%.*s'", CF_STR_FMT(member.text));
                     if (promoted.function >= 0) {
                         method = promoted.function;
-                        VField receiver = {.type = functions[method].receiver, .offset = promoted.offset, .mutable = true};
-                        value = load_field(p, value, &receiver);
+                        value = embedded_method_receiver(p, value, promoted, member.line);
                     }
                 }
             }
@@ -16404,6 +16412,8 @@ static void layout_interface(VParser *p, VRecord *record) {
             if (!interface_type(parent)) cf_die(name.line, "V: an embedded interface must name an interface type");
             VRecord *embedded = record_of(parent);
             layout_record(p, embedded);
+            V_RESERVE(record->parents, record->parents.count + 1, name.line, "V: cannot collect embedded interfaces");
+            record->parents.data[record->parents.count++] = parent;
             for (uint32_t i = 0; i < embedded->field_count; i++) {
                 VField method = embedded->fields[i];
                 method.embedded = true;
@@ -17974,7 +17984,10 @@ void v_compile_pipeline(const char *source, const char *path) {
     record_helpers.count = 0;
     interface_tags.count = error_tags.count = 0;
     bound_header_calls.count = 0;
-    for (VType type = VT_RECORD_BASE; type < VT_RECORD_BASE + record_count; type++) free(record_of(type)->fields);
+    for (VType type = VT_RECORD_BASE; type < VT_RECORD_BASE + record_count; type++) {
+        free(record_of(type)->fields);
+        free(record_of(type)->parents.data);
+    }
     record_count = 0;
     c_records.count = 0;
     c_integer_constants.count = 0;
