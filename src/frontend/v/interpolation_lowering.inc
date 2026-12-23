@@ -9,24 +9,57 @@ typedef struct {
     CfStr modifiers;
     char conversion;
     bool precision;
+    VValue width, digits;
 } VInterpolationFormat;
 
-static VInterpolationFormat parse_interpolation_format(const char *begin, const char *end, int at) {
+static VValue interpolation_size(VParser *p, const char **cursor, const char *end, int at) {
+    p->lex = (VLexer){.next = *cursor + 1, .token.line = at};
+    v_advance(&p->lex);
+    VValue value = expression(p, 1);
+    if (kind(p) != ')' || p->lex.next > end) cf_die(at, "V: expected ')' after interpolation size");
+    *cursor = p->lex.next;
+    return coerce(p, VT_INT, value, at, false);
+}
+
+static VInterpolationFormat parse_interpolation_format(VParser *p, const char *begin, const char *end,
+                                                       char modifiers[22], int at) {
     VInterpolationFormat result = {0};
-    const char *p = begin;
-    if (p < end && (*p == '-' || *p == '+')) p++;
-    while (p < end && isdigit((unsigned char)*p)) p++;
-    if (p < end && *p == '.') {
-        result.precision = true;
-        const char *digits = ++p;
-        while (p < end && isdigit((unsigned char)*p)) p++;
-        if (p == digits) cf_die(at, "V: expected digits after interpolation precision");
+    const char *cursor = begin;
+    char *out = modifiers;
+    if (cursor < end && (*cursor == '-' || *cursor == '+')) *out++ = *cursor++;
+    if (cursor < end && *cursor == '0') *out++ = *cursor++;
+    for (int field = 0; field < 2; field++) {
+        if (field) {
+            if (cursor == end || *cursor != '.') break;
+            result.precision = true;
+            *out++ = *cursor++;
+        }
+        if (cursor < end && *cursor == '(') {
+            VValue size = interpolation_size(p, &cursor, end, at);
+            if (field) result.digits = size;
+            else result.width = size;
+            *out++ = '*';
+        } else {
+            const char *digits = cursor;
+            while (cursor < end && isdigit((unsigned char)*cursor)) cursor++;
+            if (field && cursor == digits) cf_die(at, "V: expected digits after interpolation precision");
+            if ((out - modifiers) + (cursor - digits) > 20) cf_die(at, "V: interpolation format too long");
+            memcpy(out, digits, cursor - digits);
+            out += cursor - digits;
+        }
     }
-    result.modifiers = cf_str_between(begin, p);
-    if (p < end && strchr("bcdopsufFeEgGxX", *p)) result.conversion = *p++;
-    if (p != end || p == begin || result.modifiers.len > 20)
+    result.modifiers = cf_str_between(modifiers, out);
+    if (cursor < end && strchr("bcdopsufFeEgGxX", *cursor)) result.conversion = *cursor++;
+    if (cursor != end || cursor == begin || result.modifiers.len > 20)
         cf_die(at, "V: unsupported interpolation format");
     return result;
+}
+
+static uint8_t interpolation_sizes(VInterpolationFormat spec, VValue *args) {
+    uint8_t count = 0;
+    if (spec.width.type) args[count++] = spec.width;
+    if (spec.digits.type) args[count++] = spec.digits;
+    return count;
 }
 
 static VValue format_with_args(VParser *p, VValue format, VValue *args, uint8_t count, int at) {
@@ -60,7 +93,10 @@ static VValue fixed_float_string(VParser *p, VValue value, VInterpolationFormat 
     VValue infinite = compare(p, CC_EQ, value, float_constant(p, VT_F64, INFINITY));
     VValue selected = {.type = VT_STRING, .wire = emit(p, OP_MUX, FLAG_PURE, 0,
                        signed_format.wire, normal_format.wire, infinite.wire, 0)};
-    return format_with_args(p, selected, (VValue[4]){[3] = value}, 4, at);
+    VValue args[6];
+    uint8_t count = 3 + interpolation_sizes(spec, args + 3);
+    args[count++] = value;
+    return format_with_args(p, selected, args, count, at);
 }
 
 static VValue error_string(VParser *p, VValue error, int at) {
@@ -142,6 +178,7 @@ static VValue interpolate_enum(VParser *p, VValue value, int at) {
 }
 
 static int64_t interpolation_width(VInterpolationFormat spec, bool left, int at) {
+    if (spec.width.type) cf_die(at, "V: dynamic width is unsupported for this conversion");
     int64_t width = 0;
     for (size_t i = left; i < spec.modifiers.len; i++) {
         width = width * 10 + spec.modifiers.ptr[i] - '0';
@@ -380,8 +417,14 @@ static VValue display_rune(VParser *p, VValue value);
 static VValue pad_interpolated_string(VParser *p, VValue text, VInterpolationFormat spec, int at) {
     bool left = spec.modifiers.ptr[0] == '-';
     if (!left && (spec.modifiers.ptr[0] == '0' || spec.modifiers.ptr[0] == '+')) return text;
-    int64_t width = interpolation_width(spec, left, at);
-    if (!width) return text;
+    VValue width = spec.width;
+    if (width.type) {
+        width.wire = op(p, OP_ABS, width.wire, WIRE_NONE);
+    } else {
+        int64_t size = interpolation_width(spec, left, at);
+        if (!size) return text;
+        width = constant(p, VT_INT, size);
+    }
 
     /* snprintf counts bytes. Count UTF-8 runes until the field is full. */
     VValue length = collection_length(p, text, at);
@@ -389,7 +432,7 @@ static VValue pad_interpolated_string(VParser *p, VValue text, VInterpolationFor
     uint16_t cursor = typed_slot(p, VT_USIZE), remaining = typed_slot(p, VT_INT);
     uint32_t loop = label(p), done = label(p);
     write_slot(p, cursor, constant(p, VT_USIZE, 0));
-    write_slot(p, remaining, constant(p, VT_INT, width));
+    write_slot(p, remaining, width);
     mark(p, loop);
     VValue index = read_slot(p, VT_USIZE, cursor);
     VValue padding = read_slot(p, VT_INT, remaining);
@@ -403,6 +446,14 @@ static VValue pad_interpolated_string(VParser *p, VValue text, VInterpolationFor
     mark(p, done);
     bool zeros = left && spec.modifiers.len > 1 && spec.modifiers.ptr[1] == '0';
     VValue fill = zeros ? constant(p, VT_INT, 0) : string_constant(p, "");
+    if (!left && spec.width.type) {
+        VValue zero = constant(p, VT_INT, 0);
+        VValue negative = compare(p, CC_LT, spec.width, zero);
+        VValue before = {.type = VT_INT, .wire = word_select(p, negative.wire, zero.wire, padding.wire)};
+        VValue after = {.type = VT_INT, .wire = word_select(p, negative.wire, padding.wire, zero.wire)};
+        VValue fields[8] = {[3] = before, [4] = fill, [5] = text, [6] = after, [7] = fill};
+        return format_string(p, "%*s%s%*s", fields, 8, at);
+    }
     VValue args[6] = {0};
     args[left ? 3 : 5] = text;
     args[left ? 4 : 3] = padding;
@@ -560,6 +611,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         const char *point = memchr(spec.modifiers.ptr, '.', spec.modifiers.len);
         spec.modifiers = cf_str_between(spec.modifiers.ptr, point);
         spec.precision = false;
+        spec.digits = (VValue){0};
     }
     if (floating(value.type) && !spec.modifiers.len && !spec.conversion) {
         VToken method = {.kind = V_NAME, .text = CF_STR_LIT("str"), .line = at};
@@ -601,11 +653,11 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         (!spec.modifiers.len || spec.modifiers.ptr[0] != '+')) {
         value = fixed_float_string(p, value, spec, at);
         conversion = "s";
-        spec.modifiers.len = 0;
+        spec = (VInterpolationFormat){0};
     }
     if (spec.modifiers.len && value.type == VT_STRING) {
         value = pad_interpolated_string(p, value, spec, at);
-        spec.modifiers.len = 0;
+        spec = (VInterpolationFormat){0};
     }
     if (integer_width(value.type) && (!spec.conversion || spec.conversion == 'd') &&
         spec.modifiers.len >= 2 && !memcmp(spec.modifiers.ptr, "-0", 2)) {
@@ -629,6 +681,9 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         interpolation->args[interpolation->count++] = zero;
         return;
     }
+    if (interpolation->count + !!spec.width.type + !!spec.digits.type >= MAX_CALL_ARGS)
+        cf_die(at, "V: too many string interpolation parts for a native format call");
+    interpolation->count += interpolation_sizes(spec, interpolation->args + interpolation->count);
     size_t length = strlen(conversion);
     if (interpolation->format_len + reference + 1 + spec.modifiers.len + length >= sizeof(interpolation->format))
         cf_die(at, "V: too many interpolation format characters");
@@ -1070,13 +1125,14 @@ static VValue interpolate_string(VParser *p, VToken text) {
         p->lex = (VLexer){.next = s + 2, .token.line = at};
         v_advance(&p->lex);
         VValue value = narrow_option_member(p, expression(p, 1));
+        char modifiers[22];
         VInterpolationFormat spec = {0};
         if (kind(p) == ':') {
             const char *format = p->lex.next;
             const char *close = format < end ? memchr(format, '}', (size_t)(end - format)) : NULL;
             if (!close) cf_die(line(p), "V: expected '}' after interpolation format");
             if (!(p->bindings && close == format + 1 && *format == '_'))
-                spec = parse_interpolation_format(format, close, line(p));
+                spec = parse_interpolation_format(p, format, close, modifiers, line(p));
             s = close + 1;
         } else {
             if (kind(p) != '}') cf_die(line(p), "V: expected '}' after interpolation expression");

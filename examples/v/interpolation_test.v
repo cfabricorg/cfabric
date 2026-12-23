@@ -202,3 +202,14 @@ fn test_method_calls_on_numeric_literals() {
 	assert -12.25.str() == '-12.25'
 	assert 2.e-3.str() == '0.002'
 }
+
+fn test_runtime_format_sizes() {
+	width := 6
+	places := 2
+	name := 'café'
+	n := 42
+	x := 3.1251
+	assert '[${name:(width)}][${name:(-width)}]' == '[  café][café  ]'
+	assert '${n:0(width)d} ${n:+(width)d}' == '000042    +42'
+	assert '[${x:(width).(places)f}]' == '[  3.13]'
+}
