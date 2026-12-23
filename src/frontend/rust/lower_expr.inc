@@ -8003,6 +8003,30 @@ static Value expression(Lower *l, const RsExpr *e) {
             if (op == RS_BIN_NEQ) eq = op1(OP_LNOT, eq);
             return value(scalar(RS_TY_BOOL), eq);
         }
+        /* `&x == &y` compares the pointees (PartialEq for &T), not the
+         * addresses; raw-pointer comparisons do not involve a borrow. */
+        if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) &&
+            a.type.kind == RS_TY_PTR && b.type.kind == RS_TY_PTR &&
+            a.type.id >= 0 && a.type.id == b.type.id &&
+            (size_t)a.type.id < l->mod->ptr_count &&
+            e->u.binary.lhs->kind == RS_EXPR_BORROW &&
+            e->u.binary.rhs->kind == RS_EXPR_BORROW) {
+            Type pt = element(l, a.type);
+            Value pa = a, pb = b;
+            for (int depth = 0; pt.kind == RS_TY_PTR && pt.id >= 0 && depth < 4;
+                 depth++) {
+                pa = fetch(l, pt, pa.w, 0);
+                pb = fetch(l, pt, pb.w, 0);
+                pt = element(l, pt);
+            }
+            if (!rs_type_is_unresolved(pt.kind) && pt.kind != RS_TY_VOID) {
+                pa = fetch(l, pt, pa.w, 0);
+                pb = fetch(l, pt, pb.w, 0);
+                Wire eq = equal_values(l, pa, pb, pt);
+                if (op == RS_BIN_NEQ) eq = op1(OP_LNOT, eq);
+                return value(scalar(RS_TY_BOOL), eq);
+            }
+        }
         return binary(l, op, a, b);
     }
     case RS_EXPR_CAST: {

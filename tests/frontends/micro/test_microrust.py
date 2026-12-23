@@ -4316,6 +4316,26 @@ def test_general_borrow_of_rvalue_and_ref_patterns():
     run_rs(src, expect_out="ok")
 
 
+def test_general_reference_equality():
+    # `&x == &y` compares the pointees; raw pointers still compare addresses.
+    src = (
+        "#[derive(PartialEq)]\n"
+        "struct Point { x: isize }\n"
+        "fn main() {\n"
+        "    let a = 3;\n"
+        "    let b = 3;\n"
+        "    assert_eq!(&a, &b);\n"
+        "    assert!(&a != &4);\n"
+        "    assert_eq!(&Point { x: 34 }, &Point { x: 34 });\n"
+        "    let pa = &a as *const i32;\n"
+        "    let pb = &b as *const i32;\n"
+        "    assert!(pa != pb);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fat_pointers():
     # *const [T] is a two-word value: through a function parameter, a
     # return value, a struct field, and .cast() to a thin pointer.
@@ -4504,6 +4524,7 @@ def main():
     test_general_layout_intrinsics()
     test_general_qualified_assoc_type()
     test_general_borrow_of_rvalue_and_ref_patterns()
+    test_general_reference_equality()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
     test_primitive_intrinsic_path_and_trait_impl()
