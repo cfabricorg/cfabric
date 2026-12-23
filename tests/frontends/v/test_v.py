@@ -1504,6 +1504,28 @@ fn main() {
 """
     for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
         run(CFABRIC, "--lang=v", "-e", source, env=env)
+    global_guard = """
+@[has_globals]
+module main
+struct Bucket {
+mut:
+    items ?[]int
+}
+__global bucket = Bucket{}
+fn read_items() []int {
+    if items := bucket.items { return items }
+    return []
+}
+fn main() {
+    assert read_items().len == 0
+    bucket.items = [1, 2]
+    mut items := read_items()
+    items[0] = 9
+    println(read_items())
+}
+"""
+    assert run(CFABRIC, "--lang=v", "-e", global_guard).stdout == "[9, 2]\n"
+    assert run(CFABRIC, "-Downership", "--lang=v", "-e", global_guard).stdout == "[1, 2]\n"
     missing = run(CFABRIC, "--lang=v", "-e", """
 @[params]
 struct Settings { step int }

@@ -106,7 +106,7 @@ typedef struct {
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool failure, numeric_literal, borrowed_option, reflected_option, reflected_enum, mutable_reference;
+    bool failure, numeric_literal, global_record, borrowed_option, reflected_option, reflected_enum, mutable_reference;
     bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
 
@@ -1627,6 +1627,7 @@ static VValue load_field(VParser *p, VValue base, const VField *field) {
     }
     if (record_type(field->type)) {
         VValue value = record_at(p, base, field->type, field->offset);
+        value.global_record = base.global_record;
         value.writable = base.writable && field->mutable;
         return value;
     }
@@ -3841,7 +3842,11 @@ static VValue global_value(VParser *p, const VGlobal *global) {
     if (!array_type(global->type)) {
         VValue value = load_field(p, address, &(VField){.type = global->type});
         value.writable = record_type(single_pointer_target(value.type));
-        return record_type(value.type) ? snapshot_record(p, value) : value;
+        if (record_type(value.type)) {
+            value = snapshot_record(p, value);
+            value.global_record = !option_type(value.type);
+        }
+        return value;
     }
     uint32_t length = array_of(global->type).length;
     if (!length) {
@@ -13452,6 +13457,12 @@ static VValue branch_if_false(VParser *p, uint32_t otherwise, VValue *test) {
             return error;
         }
         payload = load_option_payload(p, value);
+        /* Ownership mode cannot move a field out of a global record. The
+         * successful guard owns its payload independently of later reads. */
+        if (value.global_record && borrows_array(payload.type) && v_has_define(CF_STR_LIT("ownership"), false)) {
+            p->array_scope_used = true;
+            payload = copy_array_value(p, payload, p->array_scope, V_RECORD_CLONE);
+        }
     } else {
         if (!result_type(value.type)) cf_die(names[0].line, "V: an if guard requires an option or result");
         error = load_field(p, value, &result_error_field);
