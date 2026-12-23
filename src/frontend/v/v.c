@@ -8014,8 +8014,9 @@ static VValue map_index(VParser *p, VValue map, int at) {
         return propagate_index(p, map_entry_value(p, map, key, true, at), at, "map key does not exist");
     bool guard = kind(p) == '{' && p->depth == p->guard_depth;
     VType payload = array_of(record_of(map.type)->fields[1].type).element;
-    /* A missing optional entry and a stored none both fail the guard. */
-    bool optional = kind(p) == V_OR_BLOCK || kind(p) == '?' || (guard && !option_type(payload));
+    /* For optional values a missing key already yields none. Wrapping the
+     * lookup again would make a stored none count as a successful read. */
+    bool optional = !option_type(payload) && (kind(p) == V_OR_BLOCK || kind(p) == '?' || guard);
     return map_entry_value(p, map, key, optional, at);
 }
 

@@ -261,3 +261,13 @@ fn test_map_value_address() {
 	assert index.rows['a'].count == 42
 	assert index.rows['a'].items[1] == 7
 }
+
+fn test_optional_map_value_fallback() {
+	mut entries := map[string]?string{}
+	entries['filled'] = ?string('yes')
+	entries['empty'] = ?string(none)
+	assert entries['filled'] or { 'no' } == 'yes'
+	assert entries['empty'] or { 'no' } == 'no'
+	assert entries['missing'] or { 'no' } == 'no'
+	assert entries['missing'] or { none } == none
+}
