@@ -12430,6 +12430,15 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
             base.element_owner = local->element_owner;
         }
         VType target = field ? field->type : local->type;
+        /* A mutable struct parameter is an implicit pointer. Assigning an
+         * explicit pointer redirects the parameter. Assigning a value still
+         * writes through it to the current object. */
+        if (!field && oper.kind == '=' && local->mutable_parameter && comptime_struct_type(target) &&
+            underlying(single_pointer_target(value.type)) == underlying(target)) {
+            value.type = target;
+            write_slot(p, index, value);
+            continue;
+        }
         if (local && local->iteration_ref && !has_path && array_type(target) && array_of(target).length)
             field = NULL; /* Write into the existing row, preserving outstanding references. */
         if (field && (field->array_binding || (base.element_owner && array_type(target))) && oper.kind == '=') {

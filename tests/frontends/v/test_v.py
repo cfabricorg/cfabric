@@ -3986,6 +3986,30 @@ fn main() {
 """)
 
 
+def test_mutable_struct_parameter_rebinding():
+    run(CFABRIC, "--lang=v", "-e", """
+@[heap]
+struct Box {
+mut:
+    n int
+}
+fn choose(mut box Box, next &Box) &Box {
+    box = next
+    box.n++
+    return box
+}
+fn assign(mut box Box, value Box) { box = value }
+fn main() {
+    mut first := Box{n: 1}
+    other := &Box{n: 2}
+    selected := choose(mut first, other)
+    assert first.n == 1 && other.n == 3 && selected.n == 3
+    assign(mut first, Box{n: 42})
+    assert first.n == 42
+}
+""")
+
+
 def test_mutable_parameter_captures():
     source = """
 fn appender(mut values []int) fn (int) int {
@@ -7216,6 +7240,7 @@ def main():
     test_unbuffered_select()
     test_index_operators()
     test_unsafe_field_defaults()
+    test_mutable_struct_parameter_rebinding()
     test_mutable_parameter_captures()
     test_callback_parameter_compatibility()
     test_optional_interface_method()
