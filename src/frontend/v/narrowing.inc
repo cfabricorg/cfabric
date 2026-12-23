@@ -3,7 +3,7 @@ typedef struct {
     VType target;
     CfStr spelling;
     uint32_t left, right;
-    bool interface_check;
+    bool interface_check, mutable_test;
 } VNarrowing;
 
 static CF_VEC(VNarrowing) narrowing;

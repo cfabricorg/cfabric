@@ -10484,7 +10484,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
      * when a type guard permits field access through the active variant. */
     VType sum = single_pointer_target(value.type);
     if (sum_type(sum) && (expected == VT_POINTER || expected == value.type || expected == sum)) return value;
-    if (sum_type(value.type) && (expected == value.type || single_pointer_target(expected) == value.type))
+    if (sum_type(value.type) && ends_expression(kind(p)) &&
+        (expected == value.type || single_pointer_target(expected) == value.type))
         return value;
     /* A mutable loop binding prints the alias stored in the collection.
      * A direct pointer binding instead prints its narrowed payload. */
@@ -11187,7 +11188,8 @@ static VValue expression(VParser *p, int min_prec) {
     unsigned indent = p->lex.indent;
     enter(p);
     int mutable_local = -1;
-    if (p->in_if_condition && take(p, V_MUT)) {
+    bool mutable_test = p->in_if_condition && take(p, V_MUT);
+    if (mutable_test) {
         VToken name = token(p);
         int index = find_local(p, name.text);
         if (index < 0 || (!p->locals[index].mutable && !pointer_type(p->locals[index].type)))
@@ -11236,9 +11238,10 @@ static VValue expression(VParser *p, int min_prec) {
             lhs = variant_receiver(p, lhs);
             if (sum_type(lhs.type)) lhs = narrow_variant_until(p, lhs, tok.line, target, spelling);
             uint32_t fact = save_narrowing((VNarrowing){.address = lhs.wire, .target = target, .spelling = spelling,
-                .mutable_local = mutable_local + 1,
+                .mutable_local = mutable_local + 1, .mutable_test = mutable_test,
                 .interface_check = interface_type(lhs.type) || underlying(lhs.type) == VT_ERROR}, tok.line);
             mutable_local = -1;
+            mutable_test = false;
             lhs = variant_test(p, lhs, target, spelling, tok);
             if (tok.kind == V_IS) lhs.narrow_if_true = fact;
             else lhs.narrow_if_false = fact;
@@ -13291,6 +13294,20 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
             base.element_owner = local->element_owner;
         }
         VType target = field ? field->type : local->type;
+        if (arithmetic && field && sum_type(target) && p->narrowing) {
+            VValue sum = load_field(p, base, field);
+            const VNarrowing *fact = find_narrowing(p->narrowing, sum.wire, true);
+            if (fact && fact->mutable_test) {
+                int variant = sum_type_index(target, fact->target, fact->spelling, at);
+                VValue tag = load_field(p, sum, &sum_tag_field);
+                guard_or_panic(p, compare(p, CC_EQ, tag, constant(p, VT_INT, variant)).wire,
+                               "sum value changed after a type check");
+                base = sum;
+                storage = record_of(target)->fields[variant];
+                field = &storage;
+                target = field->type;
+            }
+        }
         /* A mutable struct parameter is an implicit pointer. Assigning an
          * explicit pointer redirects the parameter. Assigning a value still
          * writes through it to the current object. */
@@ -14111,7 +14128,7 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
             } else if (count == 1) {
                 CfStr spelling = sum ? sum->fields[variant].name : (CfStr){0};
                 uint32_t fact = save_narrowing((VNarrowing){.address = subject.wire, .target = type,
-                    .spelling = spelling}, line(p));
+                    .spelling = spelling, .mutable_test = mutable}, line(p));
                 p->narrowing = join_narrowing(fact, previous, line(p));
             }
             if (specialize && count > 1) p->locals[p->local].aggregate_slot = source + 1;

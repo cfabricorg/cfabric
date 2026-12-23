@@ -255,6 +255,7 @@ UPSTREAM = {
     "sumtypes/match_selector_subject_branch_value_test.v": "",
     "sumtypes/sumtype_common_fields_test.v": "",
     "sumtypes/sumtype_equality_test.v": "",
+    "sumtypes/sumtype_narrowed_compound_assign_test.v": "",
     "sumtypes/sum_type_aligned_storage_test.v": "",
     "sumtypes/sum_type_reference_alias_variant_test.v": "",
     "sumtypes/sum_type_smartcast_borrow_test.v": "",
