@@ -8,7 +8,7 @@ typedef struct {
 typedef struct {
     CfStr modifiers;
     char conversion;
-    bool precision;
+    bool precision, plus;
     VValue width, digits;
 } VInterpolationFormat;
 
@@ -26,8 +26,15 @@ static VInterpolationFormat parse_interpolation_format(VParser *p, const char *b
     VInterpolationFormat result = {0};
     const char *cursor = begin;
     char *out = modifiers;
-    if (cursor < end && (*cursor == '-' || *cursor == '+')) *out++ = *cursor++;
-    if (cursor < end && *cursor == '0') *out++ = *cursor++;
+    bool left = false, zeros = false;
+    while (cursor < end && strchr("-+0", *cursor)) {
+        left |= *cursor == '-';
+        result.plus |= *cursor == '+';
+        zeros |= *cursor == '0';
+        cursor++;
+    }
+    if (left) *out++ = '-';
+    if (zeros && !(left && result.plus)) *out++ = '0';
     for (int field = 0; field < 2; field++) {
         if (field) {
             if (cursor == end || *cursor != '.') break;
@@ -225,15 +232,16 @@ static VValue format_integer_digits(VParser *p, VValue digits, VValue end, VValu
     VValue zero = constant(p, VT_INT, 0);
     bool left = spec.modifiers.len && *spec.modifiers.ptr == '-';
     bool zeros = spec.modifiers.len > left && spec.modifiers.ptr[left] == '0';
-    int64_t width = interpolation_width(spec, left, at);
-    VValue empty = string_constant(p, ""), dash = string_constant(p, "-");
+    VValue width = spec.width;
+    if (!width.type && spec.modifiers.len) width = constant(p, VT_INT, interpolation_width(spec, left, at));
+    VValue positive_sign = string_constant(p, spec.plus ? "+" : ""), dash = string_constant(p, "-");
     VValue sign = {.type = VT_STRING, .wire = emit(p, OP_MUX, FLAG_PURE, 0,
-                                                  dash.wire, empty.wire, negative.wire, 0)};
+                                                  dash.wire, positive_sign.wire, negative.wire, 0)};
     if (zeros && !left) {
         VValue padding = {.type = VT_INT, .wire = op(p, OP_SUB, digits.wire, end.wire)};
-        padding = int_op(p, OP_ADD, padding, constant(p, VT_INT, width));
+        padding = int_op(p, OP_ADD, padding, width);
         negative.type = VT_INT;
-        padding = int_op(p, OP_SUB, padding, negative);
+        padding = int_op(p, OP_SUB, padding, spec.plus ? constant(p, VT_INT, 1) : negative);
         VValue positive = compare(p, CC_GT, padding, zero);
         padding.wire = emit(p, OP_MUX, FLAG_PURE, 0, padding.wire, zero.wire, positive.wire, 0);
         VValue args[7] = {[3] = sign, [4] = padding, [5] = zero, [6] = digits};
@@ -241,9 +249,9 @@ static VValue format_integer_digits(VParser *p, VValue digits, VValue end, VValu
     }
     VValue args[5] = {[3] = sign, [4] = digits};
     VValue text = format_string(p, "%s%s", args, 5, at);
-    if (!width) return text;
-    VValue padded[5] = {[3] = constant(p, VT_INT, left ? -width : width), [4] = text};
-    return format_string(p, "%*s", padded, 5, at);
+    if (!width.type) return text;
+    VValue padded[5] = {[3] = width, [4] = text};
+    return format_string(p, left ? "%-*s" : "%*s", padded, 5, at);
 }
 
 static VValue interpolate_binary(VParser *p, VValue value, VInterpolationFormat spec, int at) {
@@ -416,7 +424,7 @@ static VValue display_rune(VParser *p, VValue value);
 
 static VValue pad_interpolated_string(VParser *p, VValue text, VInterpolationFormat spec, int at) {
     bool left = spec.modifiers.ptr[0] == '-';
-    if (!left && (spec.modifiers.ptr[0] == '0' || spec.modifiers.ptr[0] == '+')) return text;
+    if (!left && (spec.modifiers.ptr[0] == '0' || spec.plus)) return text;
     VValue width = spec.width;
     if (width.type) {
         width.wire = op(p, OP_ABS, width.wire, WIRE_NONE);
@@ -477,7 +485,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     if (interpolation->count == MAX_CALL_ARGS)
         cf_die(at, "V: too many string interpolation parts for a native format call");
     bool reference = false;
-    if (spec.conversion != 'p' && (spec.conversion || spec.modifiers.len || value.mutable_reference)) {
+    if (spec.conversion != 'p' && (spec.conversion || spec.modifiers.len || spec.plus || value.mutable_reference)) {
         if (option_type(value.type)) {
             VType payload = underlying(record_of(value.type)->fields[0].type);
             if (integer_width(payload) || floating(payload) || int128_type(payload)) {
@@ -502,8 +510,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         if (spec.precision || !integer_width(underlying(value.type)))
             cf_die(at, "V: character interpolation requires an integer and no precision");
         bool left = spec.modifiers.len && spec.modifiers.ptr[0] == '-';
-        bool sign = left || (spec.modifiers.len && spec.modifiers.ptr[0] == '+');
-        int64_t width = interpolation_width(spec, sign, at);
+        int64_t width = interpolation_width(spec, left, at);
         /* Width counts a rune as one character, regardless of UTF-8 byte length. */
         const char *format = width <= 1 ? "%.*s%c" : left ? "%.*s%c%*s" : "%*s%.*s%c";
         size_t length_format = strlen(format);
@@ -563,7 +570,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     if (int128_type(value.type)) {
         char c = spec.conversion;
         if (spec.precision || (c && !strchr("bouxXds", c)) ||
-            (spec.modifiers.len && spec.modifiers.ptr[0] == '+'))
+            (spec.plus && c && c != 'd'))
             cf_die(at, "V: invalid 128-bit integer format");
         int base = c == 'b' ? 2 : c == 'o' ? 8 : c == 'x' || c == 'X' ? 16 : 10;
         value = int128_digits(p, value, constant(p, VT_USIZE, base), spec, at);
@@ -612,11 +619,11 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     }
     if (callback_type(value.type)) value = callback_string(p, value.type, at);
     value.type = underlying(value.type);
-    if (value.type == VT_RUNE && !spec.conversion) value = display_rune(p, value);
+    if (value.type == VT_RUNE && !spec.conversion && !spec.plus) value = display_rune(p, value);
     if (value.type == VT_ERROR) value = error_string(p, value, at);
     if (value.type == VT_BOOL) value = bool_string(p, value);
     if (spec.conversion == 'b' || spec.conversion == 'o' || spec.conversion == 'x' || spec.conversion == 'X') {
-        if (!integer_width(value.type) || spec.precision || (spec.modifiers.len && *spec.modifiers.ptr == '+')) {
+        if (!integer_width(value.type) || spec.precision || spec.plus) {
             const char *base = spec.conversion == 'b' ? "binary" : spec.conversion == 'o' ? "octal" : "hex";
             cf_die(at, "V: %s interpolation requires an integer and optional padding", base);
         }
@@ -638,6 +645,19 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         spec.precision = false;
         spec.digits = (VValue){0};
     }
+    if (spec.plus && (!spec.conversion || spec.conversion == 'd') && !spec.precision) {
+        if (value.type == VT_USIZE) {
+            VValue digits = format_string(p, "%llu", (VValue[4]){[3] = value}, 4, at);
+            VValue end = {.type = VT_POINTER, .wire = op(p, OP_ADD, digits.wire, digits.string_size - 1)};
+            value = format_integer_digits(p, digits, end, constant(p, VT_BOOL, false), spec, at);
+            spec = (VInterpolationFormat){0};
+        } else if (value.type == VT_RUNE || value.type == VT_U32) {
+            value.type = VT_INT;
+        }
+    }
+    if (floating(value.type) && !spec.precision && (!spec.conversion || spec.conversion == 'g') &&
+        (!spec.modifiers.len || (spec.modifiers.len == 1 && *spec.modifiers.ptr == '-')))
+        spec.plus = false;
     if (floating(value.type) && !spec.modifiers.len && !spec.conversion) {
         VToken method = {.kind = V_NAME, .text = CF_STR_LIT("str"), .line = at};
         for (uint16_t i = 1; i < p->program->module_count; i++) {
@@ -662,8 +682,6 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     default: cf_die(at, "V: cannot interpolate a value of type %s", type_name(value.type));
     }
     char float_conversion[2] = {spec.conversion, 0};
-    if (spec.modifiers.len && spec.modifiers.ptr[0] == '+' && unsigned_integer(value.type))
-        cf_die(at, "V: explicit interpolation signs require a signed number");
     if (spec.precision && !floating(value.type)) cf_die(at, "V: interpolation precision requires a float");
     if (spec.conversion) {
         if (floating(value.type) && strchr("fFeEgG", spec.conversion)) conversion = float_conversion;
@@ -675,7 +693,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
             cf_die(at, "V: interpolation format '%c' is invalid for %s", spec.conversion, type_name(value.type));
     }
     if ((spec.conversion == 'f' || spec.conversion == 'F') &&
-        (!spec.modifiers.len || spec.modifiers.ptr[0] != '+')) {
+        !spec.plus) {
         value = fixed_float_string(p, value, spec, at);
         conversion = "s";
         spec = (VInterpolationFormat){0};
@@ -710,11 +728,12 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         cf_die(at, "V: too many string interpolation parts for a native format call");
     interpolation->count += interpolation_sizes(spec, interpolation->args + interpolation->count);
     size_t length = strlen(conversion);
-    if (interpolation->format_len + reference + 1 + spec.modifiers.len + length >= sizeof(interpolation->format))
+    if (interpolation->format_len + reference + 1 + spec.plus + spec.modifiers.len + length >= sizeof(interpolation->format))
         cf_die(at, "V: too many interpolation format characters");
     char *format = interpolation->format + interpolation->format_len;
     if (reference && !style.bare_nil) *format++ = '&';
     *format++ = '%';
+    if (spec.plus && value.type != VT_STRING) *format++ = '+';
     if (spec.modifiers.len) {
         memcpy(format, spec.modifiers.ptr, spec.modifiers.len);
         format += spec.modifiers.len;

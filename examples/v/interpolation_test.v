@@ -242,3 +242,12 @@ fn test_mutable_parameter_format() {
 	assert mut_int_text(mut &n) == '17'
 	assert '${&n}' == '${voidptr(&n)}'
 }
+
+fn test_signed_padding() {
+	x := 3.25
+	assert '[${x:0-+8.2f}] [${42:+-06}]' == '[+3.25   ] [+42   ]'
+	assert '${x:+} ${x:+g}' == '3.25 3.25'
+	assert '${rune(65):0+5}' == '+0065'
+	assert '${u64(18446744073709551615):+05}' == '+18446744073709551615'
+	assert '${u128(99):+05} ${i128(-99):0+5}' == '+0099 -0099'
+}
