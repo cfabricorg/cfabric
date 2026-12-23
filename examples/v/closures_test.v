@@ -157,3 +157,10 @@ fn test_scalar_method_values() {
 	runes := name.runes
 	assert runes().len == 4
 }
+
+fn test_unbound_builtin_methods() {
+	trim := string.trim_space
+	split := string.split
+	assert trim('  hello  ') == 'hello'
+	assert split('one:two', ':') == ['one', 'two']
+}

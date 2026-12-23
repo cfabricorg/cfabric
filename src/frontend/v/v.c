@@ -256,7 +256,7 @@ typedef struct {
     VType result, receiver, params[MAX_CALL_ARGS];
     VParameterMask mutable_params, reference_params, shared_params;
     uint8_t param_count;
-    uint16_t sized_variant;
+    uint16_t string_abi_variant;
     bool sized_params;
     uint32_t mutable_visit;
     bool public, direct_array_access, unsafe_call, inactive, borrow_receiver, noreturn, variadic, markused;
@@ -5557,6 +5557,7 @@ static int type_member_module(const VParser *p, CfStr name) {
     if (declared_type(module, name)) return module;
     int imported = v_find_import(&p->program->files[p->file], name, true);
     if (imported >= 0 && declared_type((uint16_t)imported, name)) return imported;
+    if (cf_str_eq(name, CF_STR_LIT("string"))) return V_BUILTIN_NAMESPACE;
     return find_alias(V_BUILTIN_NAMESPACE, name) ? V_BUILTIN_NAMESPACE : -1;
 }
 
@@ -5930,35 +5931,37 @@ static VValue terminating_call(VParser *p, VValue value) {
     return value;
 }
 
-/* Keep the ordinary entry point for callbacks and callers using the C ABI.
- * A direct call with explicit byte lengths can use a private copy of the
- * body with a length slot for each immutable string argument. */
+/* Direct calls can pass explicit byte lengths for immutable strings. */
 static bool sized_parameter(const VFunction *function, uint8_t i) {
     return underlying(function->params[i]) == VT_STRING && !parameter_bit(function->mutable_params, i);
 }
 
-static int sized_function(int id, unsigned extra, int at) {
+/* Ordinary functions start with the callback ABI and may need a sized
+ * entry point. Builtin string methods start sized and need the reverse
+ * when referenced as unbound functions (for example string.trim_space). */
+static int string_abi_variant(int id, unsigned extra, int at) {
     VFunction *function = &functions[id];
-    if (function->sized_variant) return function->sized_variant;
+    if (function->string_abi_variant) return function->string_abi_variant;
     if (g_cf.core_count == MAX_CORES) cf_die(at, "V: too many functions for sized string parameters");
     const IPCore *source = &g_cf.cores[id];
     uint16_t variant = (uint16_t)g_cf.core_count++;
-    function->sized_variant = variant;
+    function->string_abi_variant = variant;
     functions[variant] = *function;
-    functions[variant].sized_params = true;
+    functions[variant].sized_params = extra != 0;
+    if (!extra) functions[variant].receiver = VT_VOID;
     IPCore *core = &g_cf.cores[variant];
     cf_reset_core(core);
     snprintf(core->name, sizeof(core->name), ".Lcf_v_sized_%u", id);
     core->is_static = true;
     core->ret_type = source->ret_type;
-    core->num_params = source->num_params + extra;
+    core->num_params = native_parameter_count(function->result, function->param_count + extra, at);
     core->param_offset = cf_reserve_param_types(core->num_params);
     core->body_param_offset = source->body_param_offset;
-    unsigned n = source->num_params - owns_array_result(function->result);
+    unsigned n = function->param_count + indirect_result(function->result);
     CType *dst = g_cf.param_types + core->param_offset;
     memcpy(dst, g_cf.param_types + source->param_offset, n * sizeof(*dst));
     for (unsigned i = 0; i < extra; i++) dst[n++] = abi_type(VT_INT);
-    if (underlying(function->result) == VT_STRING) dst[n - 1] = abi_type(VT_POINTER);
+    if (extra && underlying(function->result) == VT_STRING) dst[n - 1] = abi_type(VT_POINTER);
     if (n < core->num_params) dst[n] = abi_type(VT_POINTER);
     return variant;
 }
@@ -6011,7 +6014,7 @@ static VValue invoke_function(VParser *p, int id, const VValue *args, int at) {
                 string_args[count++] = size_out;
             }
             args = string_args;
-            id = sized_function(id, extra, at);
+            id = string_abi_variant(id, extra, at);
         }
     }
     VValue value = invoke(p, OP_CORE_CALL, id, function->result, args, count);
@@ -6829,8 +6832,13 @@ static VValue parse_type_member(VParser *p, uint16_t module, VToken owner) {
     }
     int id = find_static_method(p, module, owner, name, generic);
     if (id < 0 && !call) {
-        VType receiver = named_type(p, module, owner);
-        if (record_type(receiver)) id = find_method(p, (VValue){.type = receiver}, name, false);
+        if (module == V_BUILTIN_NAMESPACE && builtin_type(owner) == VT_STRING) {
+            id = register_vlib_function(p, VT_STRING, name);
+            if (id >= 0) id = string_abi_variant(id, 0, name.line);
+        } else {
+            VType receiver = named_type(p, module, owner);
+            if (record_type(receiver)) id = find_method(p, (VValue){.type = receiver}, name, false);
+        }
     }
     if (id < 0) {
         if (kind(p) == '(' && flag_enum_type(type) && cf_str_eq(name.text, CF_STR_LIT("zero"))) {
@@ -14637,9 +14645,9 @@ static void initialize_static_record(VType type, uint32_t offset, VStaticValue i
 
 static uint32_t static_local_storage(VParser *p, VToken name, VStaticValue initial) {
     uint32_t core = (uint32_t)(p->core - g_cf.cores);
-    if (functions[core].sized_params) {
+    if (functions[core].string_abi_variant == core && core) {
         for (uint32_t i = 0; i < core; i++) {
-            if (functions[i].sized_variant == core) { core = i; break; }
+            if (functions[i].string_abi_variant == core) { core = i; break; }
         }
     }
     const VField *field = p->comptime_field ? p->comptime_field->field : NULL;
