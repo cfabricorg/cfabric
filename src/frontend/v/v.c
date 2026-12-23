@@ -13368,7 +13368,7 @@ static bool comptime_flag(VParser *p, VToken name) {
     }
     if (cf_str_eq(flag, CF_STR_LIT("prod")) || cf_str_eq(flag, CF_STR_LIT("fast_math")) ||
         cf_str_eq(flag, CF_STR_LIT("debug")))
-        return v_has_define(flag);
+        return v_has_define(flag, current_module(p) == V_BUILTIN_NAMESPACE);
     if (cf_str_eq(flag, CF_STR_LIT("freestanding"))) return cf_target_dos32();
     if (cf_str_eq(flag, CF_STR_LIT("native"))) return true;
     if (cf_str_eq(flag, CF_STR_LIT("glibc"))) {
@@ -13594,7 +13594,8 @@ static bool guarded_comptime_condition(VParser *p, int min_prec, VSchemaGuard *g
             kind(p) == V_NOT_IN || (kind(p) == '[' && cf_str_eq(flag.text, CF_STR_LIT("typeof"))))
             value = comptime_type_condition(p, flag, guard);
         else
-            value = take(p, '?') ? v_has_define(flag.text) : comptime_flag(p, flag);
+            value = take(p, '?') ? v_has_define(flag.text, current_module(p) == V_BUILTIN_NAMESPACE)
+                                 : comptime_flag(p, flag);
     }
     for (int prec; (prec = kind(p) == V_OR ? 1 : kind(p) == V_AND ? 2 : 0) >= min_prec;) {
         v_advance(&p->lex);

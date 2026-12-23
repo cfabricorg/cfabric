@@ -157,7 +157,9 @@ bool v_source_override(const char *common, const char *specialized) {
     return common_rank < specialized_rank && cf_str_eq(common_family, specialized_family);
 }
 
-bool v_has_define(CfStr name) {
+bool v_has_define(CfStr name, bool builtin) {
+    /* V selects its V3 implementations only while loading builtin. */
+    if (builtin && cf_str_eq(name, CF_STR_LIT("v3_backend"))) return true;
     if (cf_str_eq(name, CF_STR_LIT("new_int"))) return true;
     /* Builtin code uses our native allocation rules without V's thread-local hooks. */
     if (cf_str_eq(name, CF_STR_LIT("no_builtin_arena"))) return true;
@@ -187,7 +189,7 @@ static const char *platform_suffix(CfStr stem) {
     return alias ? alias : match_platform_suffix(stem, platform_names, sizeof(platform_names) / sizeof(*platform_names));
 }
 
-static bool module_file(const char *name) {
+static bool module_file(const char *name, bool builtin) {
     if (*name == '.' || !suffix(name, ".v") || strstr(name, "_test.") ||
         suffix(name, ".js.v") || suffix(name, ".wasm.v") || suffix(name, ".native.v") ||
         !strcmp(name, "alias.v")) return false;
@@ -204,7 +206,7 @@ static bool module_file(const char *name) {
         const char *feature = marker + (negated ? sizeof("_notd_") - 1 : sizeof("_d_") - 1);
         const char *end = stem.ptr + stem.len;
         if (feature >= end) return negated;
-        return v_has_define(cf_str_between(feature, end)) != negated;
+        return v_has_define(cf_str_between(feature, end), builtin) != negated;
     }
     const char *required = platform_suffix(stem);
     if (!required) return true;
@@ -518,7 +520,7 @@ static bool resolve_module_at(const char *root, const char *dir, const char *nam
     bool found = false;
     struct dirent *entry;
     while ((entry = readdir(sources))) {
-        if (!module_file(entry->d_name)) continue;
+        if (!module_file(entry->d_name, false)) continue;
         char source[PATH_MAX];
         join_path(source, path, entry->d_name);
         if (regular_file(source)) {
@@ -994,11 +996,11 @@ typedef struct {
     size_t count, capacity;
 } VSourceFiles;
 
-static VSourceFiles list_sources(const char *path, DIR *dir) {
+static VSourceFiles list_sources(const char *path, DIR *dir, bool builtin) {
     VSourceFiles files = {0};
     struct dirent *entry;
     while ((entry = readdir(dir))) {
-        if (!module_file(entry->d_name)) continue;
+        if (!module_file(entry->d_name, builtin)) continue;
         char full[PATH_MAX];
         join_path(full, path, entry->d_name);
         if (!regular_file(full)) continue;
@@ -1030,7 +1032,7 @@ static int find_builtin_declaration(VProgram *program, CfStr name, CfStr receive
         join_path(directory, program->vlib, "builtin");
         DIR *dir = opendir(directory);
         if (!dir) return -1;
-        VSourceFiles files = list_sources(directory, dir);
+        VSourceFiles files = list_sources(directory, dir, true);
         cache->entries = calloc(files.count + 1, sizeof(*cache->entries));
         if (!cache->entries) cf_die(0, "V: cannot allocate builtin source cache");
         for (size_t i = 0; i < files.count; i++) {
@@ -1117,7 +1119,7 @@ static void load_directory(VProgram *program, uint16_t id, bool portable_bits, b
     const char *path = program->modules[id].directory;
     DIR *dir = opendir(path);
     if (!dir) cf_die(0, "V: cannot open module directory '%s': %s", path, strerror(errno));
-    VSourceFiles files = list_sources(path, dir);
+    VSourceFiles files = list_sources(path, dir, false);
     if (!files.count && !same_module_only) cf_die(0, "V: no source files in module directory '%s'", path);
     if (portable_bits) {
         char standard[PATH_MAX];

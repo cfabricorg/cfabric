@@ -85,7 +85,7 @@ bool v_source_override(const char *common, const char *specialized);
 void v_module_root(const VProgram *program, uint16_t file, char root[PATH_MAX]);
 uint32_t v_manifest_literal(VProgram *program, uint16_t file, int line);
 uint32_t v_location_literal(const VFile *file, VToken token);
-bool v_has_define(CfStr name);
+bool v_has_define(CfStr name, bool builtin);
 const char *v_library_root(VProgram *program);
 int v_find_builtin_function(VProgram *program, CfStr name, CfStr receiver, bool local,
                             VLexer *declaration);

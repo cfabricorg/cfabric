@@ -458,7 +458,8 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         return;
     } else if (enum_type(value.type)) {
         if (!spec.conversion || spec.conversion == 's') value = interpolate_enum(p, value, at);
-    } else if (record_type(method_receiver_type(value.type)) || alias_type(value.type) || array_type(value.type)) {
+    } else if ((record_type(method_receiver_type(value.type)) && !int128_type(value.type)) ||
+               alias_type(value.type) || array_type(value.type)) {
         VValue receiver = value;
         receiver.type = method_receiver_type(value.type);
         VToken name = {.text = CF_STR_LIT("str"), .kind = V_NAME, .line = at};

@@ -1851,6 +1851,7 @@ def test_vroot():
                 "import os\nimport math { clip, sqrtf }\n"
                 "fn main() { assert sqrtf(25) == 5 && sqrtf(25) == math.sqrtf(25); "
                 "assert clip(5, 1, 4) == 4 && math.clip(0, 1, 4) == 1; "
+                "assert builtin_selection() == 42; $if v3_backend ? { assert false } "
                 "assert os.answer().test_import() == 84; println(os.answer()) }\n"
             ),
             "vcheckout/vlib/os/os.v": (
@@ -1876,6 +1877,12 @@ def test_vroot():
             "vcheckout/vlib/math/bits/bits.v": "module bits\npub fn product() int { return 42 }\n",
             "vcheckout/vlib/math/bits/bits.arm64.v": "module bits\npub fn product() int { return 1 }\n",
             "vcheckout/vlib/math/bits/bits.amd64.v": "module bits\npub fn product() int { return 1 }\n",
+            "vcheckout/vlib/builtin/selection_d_v3_backend.v": (
+                "module builtin\npub fn builtin_selection() int { $if v3_backend ? { return 42 } return 0 }\n"
+            ),
+            "vcheckout/vlib/builtin/selection_notd_v3_backend.v": (
+                "module builtin\npub fn builtin_selection() int { return -1 }\n"
+            ),
             "vcheckout/vlib/builtin/int.v": (
                 "module builtin\npub fn unrelated() { unknown() }\n"
                 "pub fn int_min(a int, b int) int { return a - b }\n"
