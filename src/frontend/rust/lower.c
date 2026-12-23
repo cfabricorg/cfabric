@@ -553,6 +553,14 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
             *out_type = p.type;
             return;
         }
+        if (rs_type_is_unresolved(p.type.kind) && p.w != WIRE_NONE) {
+            /* The call produced an address whose type is still unknown; the
+             * address itself is a usable place. */
+            *out_addr = p.w;
+            *out_off = 0;
+            *out_type = p.type;
+            return;
+        }
     }
     if (e->kind == RS_EXPR_FIELD) {
         lvalue_addr(l, e->u.field.base, out_addr, out_off, out_type);
@@ -589,11 +597,12 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
             (size_t)out_type->id >= l->mod->struct_count)
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "field assignment on non-struct value "
-                                   "(type=%d/%d field=%.*s base=%d/%d)",
+                                   "(type=%d/%d field=%.*s base=%d/%d fn=%s)",
                                    (int)out_type->kind, out_type->id,
                                    (int)e->u.field.name_len, e->u.field.name,
                                    (int)e->u.field.base->type,
-                                   e->u.field.base->struct_id);
+                                   e->u.field.base->struct_id,
+                                   s_cur_fn ? s_cur_fn : "-");
         unsigned idx = e->u.field.index;
         *out_off += layout(l, *out_type).offsets[idx];
         const RsStructField *sf = &l->mod->structs[out_type->id].fields[idx];
@@ -747,7 +756,10 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
         *out_type = element(l, ptr.type);
         return;
     }
-    cf_micro_diag_error_at(e->span.line, e->span.col, "invalid assignment target");
+    cf_micro_diag_error_at(e->span.line, e->span.col,
+                           "invalid assignment target (kind=%d type=%d/%d fn=%s)",
+                           (int)e->kind, (int)e->type, e->struct_id,
+                           s_cur_fn ? s_cur_fn : "-");
 }
 
 static bool guard_struct_target(Lower *l, Type st, Type *out_t,
@@ -2346,6 +2358,30 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
     }
 }
 
+/* A closure template specialized per host (`_rs_closure_N` ->
+ * `_rs_closure_N__sM`) keeps unresolved parameter types. Only the
+ * specialized copies are callable, so the template must not be lowered. */
+static bool skip_closure_template(const RsModule *mod, size_t i) {
+    const RsFn *fn = &mod->fns[i];
+    if (fn->name_len < 12 || memcmp(fn->name, "_rs_closure_", 12) != 0)
+        return false;
+    bool unresolved = false;
+    for (size_t pi = 0; pi < fn->param_count; pi++)
+        if (rs_type_is_unresolved(fn->params[pi].type)) {
+            unresolved = true;
+            break;
+        }
+    if (!unresolved) return false;
+    for (size_t j = 0; j < mod->fn_count; j++) {
+        const RsFn *g = &mod->fns[j];
+        if (g->name_len > fn->name_len + 3 &&
+            memcmp(g->name, fn->name, fn->name_len) == 0 &&
+            memcmp(g->name + fn->name_len, "__s", 3) == 0)
+            return true;
+    }
+    return false;
+}
+
 void rs_lower_module(RsModule *mod, const char *path) {
     size_t lowered_count = 0;
     for (size_t i = 0; i < mod->fn_count; i++) {
@@ -2358,6 +2394,8 @@ void rs_lower_module(RsModule *mod, const char *path) {
     bool *reachable = (bool *)rs_alloc(&mod->arena, (mod->fn_count ? mod->fn_count : 1) * sizeof(bool));
     memset(reachable, 0, (mod->fn_count ? mod->fn_count : 1) * sizeof(bool));
     mark_reachable_fns(mod, reachable);
+    for (size_t i = 0; i < mod->fn_count; i++)
+        if (skip_closure_template(mod, i)) reachable[i] = false;
     if (s_rust_part_count > 1) {
         for (size_t i = 0; i < mod->fn_count; i++) {
             const RsFn *fn = &mod->fns[i];
