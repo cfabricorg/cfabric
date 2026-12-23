@@ -101,6 +101,49 @@ static VInt128 int128_with_sign(VParser *p, VInt128 a, uint16_t negative) {
     return (VInt128){word_select(p, negative, negated.lo, a.lo), word_select(p, negative, negated.hi, a.hi)};
 }
 
+/* Normalize into a single word, retaining a sticky bit for discarded
+ * digits. The target's unsigned conversion then rounds exactly once. */
+static VValue int128_to_float(VParser *p, VType type, VValue value, int at) {
+    VType target = type;
+    type = underlying(type);
+    VInt128 a = int128_parts(p, value);
+    uint16_t zero = word_constant(p, 0), one = word_constant(p, 1), mask = word_constant(p, 63);
+    uint16_t sign = zero;
+    if (underlying(value.type) == VT_I128) {
+        sign = op(p, OP_LSR, a.hi, mask);
+        a = int128_with_sign(p, a, sign);
+    }
+    uint16_t leading = op(p, OP_CLZ, a.hi, WIRE_NONE), width = word_constant(p, 64);
+    uint16_t n = op(p, OP_SUB, width, leading);
+    uint16_t left = op(p, OP_AND, leading, mask), right = op(p, OP_AND, n, mask);
+    uint16_t low = word_select(p, word_compare(p, CC_EQ, n, width), zero, op(p, OP_LSR, a.lo, right));
+    uint16_t sticky = word_compare(p, CC_NE, op(p, OP_SHL, a.lo, left), zero);
+    uint16_t top = op(p, OP_OR, op(p, OP_SHL, a.hi, left), op(p, OP_OR, low, sticky));
+    uint16_t bits = word_select(p, word_compare(p, CC_EQ, a.hi, zero), a.lo, top);
+    VValue result = coerce(p, type, (VValue){.type = VT_USIZE, .wire = bits}, at, false);
+    /* Both scale factors fit in a signed word even for n == 64. */
+    uint16_t half = op(p, OP_LSR, n, one);
+    uint16_t x = op(p, OP_SHL, one, half), y = op(p, OP_SHL, one, op(p, OP_SUB, n, half));
+    if (underlying(value.type) == VT_I128) x = word_select(p, sign, op(p, OP_SUB, zero, x), x);
+    VValue factor = coerce(p, type, (VValue){.type = VT_I64, .wire = x}, at, false);
+    VValue rest = coerce(p, type, (VValue){.type = VT_I64, .wire = y}, at, false);
+    result = float_op(p, OP_FMUL, result, float_op(p, OP_FMUL, factor, rest.wire).wire);
+    result.type = target;
+    return result;
+}
+
+static VValue float_to_int128(VParser *p, VType type, VValue value, int at) {
+    value.type = underlying(value.type);
+    value = coerce(p, VT_F64, value, at, false);
+    VValue magnitude = float_op(p, OP_FABS, value, WIRE_NONE);
+    VValue scale = float_constant(p, VT_F64, 0x1p64);
+    VValue high = coerce(p, VT_USIZE, float_op(p, OP_FDIV, magnitude, scale.wire), at, true);
+    VValue base = float_op(p, OP_FMUL, coerce(p, VT_F64, high, at, false), scale.wire);
+    VValue low = coerce(p, VT_USIZE, float_op(p, OP_FSUB, magnitude, base.wire), at, true);
+    uint16_t negative = compare(p, CC_LT, value, float_constant(p, VT_F64, 0.0)).wire;
+    return int128_value(p, type, int128_with_sign(p, (VInt128){low.wire, high.wire}, negative));
+}
+
 static void write_word_slot(VParser *p, uint16_t slot, uint16_t wire) {
     write_slot(p, slot, (VValue){.type = VT_USIZE, .wire = wire});
 }

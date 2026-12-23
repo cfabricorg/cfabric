@@ -1175,9 +1175,14 @@ static VValue compare(VParser *p, uint8_t cc, VValue a, VValue b);
 
 static VValue widen_integer(VParser *p, VType type, VValue value);
 
+static VValue int128_to_float(VParser *p, VType type, VValue value, int at);
+static VValue float_to_int128(VParser *p, VType type, VValue value, int at);
+
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
     if (value.type == type) return value;
+    if (int128_type(value.type) && floating(type)) return int128_to_float(p, type, value, at);
+    if (explicit && int128_type(type) && floating(value.type)) return float_to_int128(p, type, value, at);
     if (int128_type(type) && integer_width(numeric_base(value.type))) return widen_integer(p, type, value);
     if (explicit && int128_type(type) && int128_type(value.type)) {
         value.type = type;
@@ -10439,6 +10444,8 @@ static VValue expression(VParser *p, int min_prec) {
         if (nil_left && !c_pointer(rhs.type)) cf_die(tok.line, "V: nil comparison requires a pointer");
         nil_left = false;
         uint8_t arithmetic = arith_op(tok.kind);
+        if (int128_type(lhs.type) && floating(rhs.type)) lhs = coerce(p, rhs.type, lhs, tok.line, false);
+        if (int128_type(rhs.type) && floating(lhs.type)) rhs = coerce(p, lhs.type, rhs, tok.line, false);
         if ((int128_type(lhs.type) && (int128_type(rhs.type) || integer_width(numeric_base(rhs.type)))) ||
             (int128_type(rhs.type) && integer_width(numeric_base(lhs.type)))) {
             lhs = arithmetic ? int128_binary(p, arithmetic, lhs, rhs, tok.line)
