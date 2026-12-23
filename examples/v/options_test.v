@@ -295,3 +295,22 @@ fn test_collection_writes_after_none_check() {
 	edit_labels(mut optional)
 	assert optional or { map[string]int{} } == {'ok': 7}
 }
+
+type CounterValue = int
+
+fn edit_then_clear(mut count ?CounterValue) {
+	if mut n := count {
+		n++
+	}
+	count = none
+	assert count == none
+}
+
+fn test_scalar_option_borrows() {
+	mut plain := CounterValue(7)
+	edit_then_clear(mut plain)
+	assert plain == 8
+	mut optional := ?CounterValue(CounterValue(7))
+	edit_then_clear(mut optional)
+	assert optional == none
+}
