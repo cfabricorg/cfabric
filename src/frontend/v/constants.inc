@@ -1013,7 +1013,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
         VType type = VT_VOID;
         if (p->scanning_static) skip_alias_target(p);
         else type = parse_type(p);
-        if (kind(p) == '{' && (p->scanning_static || p->constant_map_value_depth == p->depth)) {
+        if (kind(p) == '{' && (p->scanning_static || defer || p->constant_map_value_depth == p->depth)) {
             skip_block(&p->lex);
             return (VStaticValue){.type = type, .runtime = true};
         }

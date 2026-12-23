@@ -178,3 +178,9 @@ fn test_scalar_constant_addresses() {
 	assert &offset == &offset
 	assert *(&offset) == 17
 }
+
+const wrapped_info = (&AppInfo{version: 'wrapped'})
+
+fn test_grouped_constant_reference() {
+	assert wrapped_info.version == 'wrapped'
+}
