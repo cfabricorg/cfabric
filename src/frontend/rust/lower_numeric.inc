@@ -1,3 +1,13 @@
+/* Defined later in lower_expr.inc / lower_calls.inc. */
+static bool lower_vec_info(Lower *l, Type t, Type *et_out);
+static Wire vec_data_field(Lower *l, Wire field);
+static Wire vec_len_field(Lower *l, Wire field);
+static int runtime_strlen(void);
+static Wire call(Lower *l, bool external, int id, Type ret, Wire *args,
+                 unsigned n);
+static bool lower_slice_view(Lower *l, Value v, Type *st_out, Wire *data,
+                             Wire *len, Type *et_out);
+
 static Value call_fn_value(Lower *l, int fid, Type ret, Wire *argv, unsigned n);
 static bool lower_container_name_starts(const char *name, size_t len,
                                         const char *prefix);
@@ -630,7 +640,8 @@ static Value convert(Lower *l, Type t, Value v) {
                  "String", 6) == 0))) {
         RS_SHIM(RS_SHIM_LOWER_CONTAINER_SLICE, l->span);
         Wire ptr = load(scalar(RS_TY_PTR), v.w, 0);
-        return (Value){t, ptr, num(0)};
+        Wire len = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &ptr, 1);
+        return (Value){t, ptr, len};
     }
     /* core::slice::from_ref(&x) is represented by the parser as its single
      * argument. A boxed scalar/tuple-struct value becomes a one-element
@@ -681,6 +692,30 @@ static Value convert(Lower *l, Type t, Value v) {
         return (Value){t, v.w, num(0)};
     }
     if (t.kind == RS_TY_SLICE && from.kind == RS_TY_PTR) {
+        /* &Vec<T>/&String coerce to a slice over their elements, not over
+         * their own struct bytes. */
+        if (from.id >= 0 && (size_t)from.id < l->mod->ptr_count) {
+            const RsPtrDef *fpd = &l->mod->ptrs[from.id];
+            if (fpd->elem_type == RS_TY_STRUCT && fpd->elem_struct_id >= 0 &&
+                (size_t)fpd->elem_struct_id < l->mod->struct_count) {
+                Type vt;
+                if (lower_vec_info(l, type(RS_TY_STRUCT, fpd->elem_struct_id),
+                                   &vt))
+                    return (Value){t, vec_data_field(l, v.w),
+                                   vec_len_field(l, v.w)};
+                const RsStructDef *fsd =
+                    &l->mod->structs[fpd->elem_struct_id];
+                if (lower_container_name_starts(fsd->name, fsd->name_len,
+                                                "String")) {
+                    Wire data = load(scalar(RS_TY_PTR), v.w, 0);
+                    Wire len = data != WIRE_NONE
+                                   ? call(l, true, runtime_strlen(),
+                                          scalar(RS_TY_USIZE), &data, 1)
+                                   : num(0);
+                    return (Value){t, data, len};
+                }
+            }
+        }
         return (Value){t, v.w, v.hi != WIRE_NONE ? v.hi : num(0)};
     }
     if (t.kind == RS_TY_PTR && from.kind == RS_TY_SLICE) {
@@ -1203,6 +1238,23 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         Wire out = read_slot(scalar(RS_TY_BOOL), res.value.w);
         if (op == RS_BIN_NEQ) out = op1(OP_LNOT, out);
         return value(scalar(RS_TY_BOOL), out);
+    }
+    if (op == RS_BIN_EQ || op == RS_BIN_NEQ) {
+        /* Compare byte-sequence containers by content: Vec/String against
+         * slices, arrays or &str, which is what PartialEq does in Rust. */
+        Type sat, sbt;
+        Wire ad, al, bd, bl;
+        if (lower_slice_view(l, a, &sat, &ad, &al, NULL) &&
+            lower_slice_view(l, b, &sbt, &bd, &bl, NULL) &&
+            sat.kind == RS_TY_SLICE && sat.id >= 0 &&
+            (size_t)sat.id < l->mod->slice_count &&
+            sbt.kind == RS_TY_SLICE && sbt.id >= 0 &&
+            (size_t)sbt.id < l->mod->slice_count) {
+            Value sa = {sat, ad, al}, sb = {sbt, bd, bl};
+            Wire eq = binary(l, RS_BIN_EQ, sa, sb).w;
+            return value(scalar(RS_TY_BOOL),
+                         op == RS_BIN_EQ ? eq : op1(OP_LNOT, eq));
+        }
     }
     if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) &&
         (record(l, t) || record(l, b.type))) {

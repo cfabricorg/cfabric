@@ -1285,6 +1285,63 @@ static Value path_expr(Lower *l, const RsExpr *e) {
     return value(t, dest);
 }
 
+/* Swap two elements of a slice/array in place. */
+static void slice_swap_at(Lower *l, Wire base, Type el, Wire i, Wire j) {
+    Wire a = indexed(l, base, el, i);
+    Wire b = indexed(l, base, el, j);
+    Value x = fetch(l, el, a, 0);
+    if (record(l, el)) {
+        Wire tmp = frame(l, el);
+        put(l, tmp, 0, x);
+        x.w = tmp;
+    }
+    put(l, a, 0, fetch(l, el, b, 0));
+    put(l, b, 0, x);
+}
+
+static void slice_reverse_range(Lower *l, Wire base, Type el, Wire len) {
+    if (len == WIRE_NONE) len = num(0);
+    Binding i = temporary(l, scalar(RS_TY_USIZE));
+    set(l, i, value(scalar(RS_TY_USIZE), num(0)));
+    Binding j = temporary(l, scalar(RS_TY_USIZE));
+    set(l, j, value(scalar(RS_TY_USIZE), op2(OP_SUB, len, num(1))));
+    unsigned loop = label(), done = label();
+    mark(loop);
+    branch(OP_BRNZ, cmp(CC_GE, get(l, i).w, get(l, j).w), done);
+    slice_swap_at(l, base, el, get(l, i).w, get(l, j).w);
+    set(l, i, value(scalar(RS_TY_USIZE), op2(OP_ADD, get(l, i).w, num(1))));
+    set(l, j, value(scalar(RS_TY_USIZE), op2(OP_SUB, get(l, j).w, num(1))));
+    jump(loop);
+    mark(done);
+}
+
+/* Stable insertion sort; element order comes from the language's `<`. */
+static void slice_sort_range(Lower *l, Wire base, Type el, Wire len) {
+    if (len == WIRE_NONE) len = num(0);
+    Binding i = temporary(l, scalar(RS_TY_USIZE));
+    set(l, i, value(scalar(RS_TY_USIZE), num(1)));
+    unsigned outer = label(), odone = label();
+    mark(outer);
+    branch(OP_BRNZ, cmp(CC_GE, get(l, i).w, len), odone);
+    Binding j = temporary(l, scalar(RS_TY_USIZE));
+    set(l, j, value(scalar(RS_TY_USIZE), get(l, i).w));
+    unsigned inner = label(), idone = label();
+    mark(inner);
+    branch(OP_BRNZ, cmp(CC_EQ, get(l, j).w, num(0)), idone);
+    Wire prev = op2(OP_SUB, get(l, j).w, num(1));
+    Value pv = fetch(l, el, indexed(l, base, el, prev), 0);
+    Value cv = fetch(l, el, indexed(l, base, el, get(l, j).w), 0);
+    Wire less = binary(l, RS_BIN_LT, cv, pv).w;
+    branch(OP_BRZ, less, idone);
+    slice_swap_at(l, base, el, prev, get(l, j).w);
+    set(l, j, value(scalar(RS_TY_USIZE), prev));
+    jump(inner);
+    mark(idone);
+    set(l, i, value(scalar(RS_TY_USIZE), op2(OP_ADD, get(l, i).w, num(1))));
+    jump(outer);
+    mark(odone);
+}
+
 static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
     const char *name = e->u.method_call.name;
     size_t n = e->u.method_call.name_len;
@@ -1400,6 +1457,17 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
     if (named(name, n, "len") || named(name, n, "count"))
         return value(t, s.hi);
     if (named(name, n, "is_empty")) return value(t, cmp(CC_EQ, s.hi, num(0)));
+    /* Mutating methods cannot be identity, so they run before the
+     * same-type shortcut below (which would otherwise return the receiver). */
+    if (!e->u.method_call.args.count && named(name, n, "reverse")) {
+        slice_reverse_range(l, s.w, el, s.hi);
+        return unit();
+    }
+    if (!e->u.method_call.args.count &&
+        (named(name, n, "sort") || named(name, n, "sort_unstable"))) {
+        slice_sort_range(l, s.w, el, s.hi);
+        return unit();
+    }
     if (named(name, n, "collect") && !e->u.method_call.args.count &&
         t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count) {
@@ -1552,19 +1620,7 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
         return value(t, dest);
     }
     if (t.kind == RS_TY_PTR) return value(t, s.w);
-    if (named(name, n, "swap")) {
-        Wire a = indexed(l, s.w, el, args[0].w);
-        Wire b = indexed(l, s.w, el, args[1].w);
-        Value x = fetch(l, el, a, 0);
-        if (record(l, el)) {
-            Wire tmp = frame(l, el);
-            put(l, tmp, 0, x);
-            x.w = tmp;
-        }
-        put(l, a, 0, fetch(l, el, b, 0));
-        put(l, b, 0, x);
-        return unit();
-    }
+
     bool last = named(name, n, "last");
     if (t.kind != RS_TY_ENUM) {
         Wire ptr = last ? indexed(l, s.w, el, op2(OP_SUB, s.hi, num(1))) : s.w;
@@ -1947,6 +2003,36 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
             }
         }
     }
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count) {
+        Type vet;
+        if (lower_vec_info(l, t, &vet)) {
+            int slid = rs_intern_slice(l->mod, vet.kind, vet.id, false);
+            if (slid >= 0 && (size_t)slid < l->mod->slice_count) {
+                if (st_out) *st_out = type(RS_TY_SLICE, slid);
+                if (data) *data = vec_data_field(l, v.w);
+                if (len) *len = vec_len_field(l, v.w);
+                if (et_out) *et_out = vet;
+                return true;
+            }
+        }
+        const RsStructDef *ssd = &l->mod->structs[t.id];
+        if (lower_container_name_starts(ssd->name, ssd->name_len, "String")) {
+            int slid = rs_intern_slice(l->mod, RS_TY_U8, -1, false);
+            if (slid >= 0 && (size_t)slid < l->mod->slice_count) {
+                Wire ptr = load(scalar(RS_TY_PTR), v.w, 0);
+                Wire slen = ptr != WIRE_NONE
+                                ? call(l, true, runtime_strlen(),
+                                       scalar(RS_TY_USIZE), &ptr, 1)
+                                : num(0);
+                if (st_out) *st_out = type(RS_TY_SLICE, slid);
+                if (data) *data = ptr;
+                if (len) *len = slen;
+                if (et_out) *et_out = type(RS_TY_U8, -1);
+                return true;
+            }
+        }
+    }
     Type base = t;
     if (t.kind == RS_TY_PTR && t.id >= 0 &&
         (size_t)t.id < l->mod->ptr_count &&
@@ -2214,6 +2300,13 @@ static Value vec_method(Lower *l, const RsExpr *e, Value a,
         *handled = true;
         Wire args[2] = { field, num(esz) };
         (void)vec_cfrt_call(l, "cf_vec_reverse", scalar(RS_TY_VOID), args, 2);
+        return unit();
+    }
+    if (!list->count &&
+        (named(name, nl, "sort") || named(name, nl, "sort_unstable"))) {
+        *handled = true;
+        slice_sort_range(l, vec_data_field(l, field), et,
+                         vec_len_field(l, field));
         return unit();
     }
     if (!list->count &&

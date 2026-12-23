@@ -4372,6 +4372,30 @@ def test_general_to_string_primitives():
     run_rs(src, expect_out="ok")
 
 
+def test_general_slice_mutation_and_vec_coercion():
+    # &mut Vec coerces to &mut [T] over the Vec's elements, slices support
+    # reverse/sort, and Vec compares by content with arrays.
+    src = (
+        "fn rev(v: &mut [i32]) { v.reverse(); }\n"
+        "fn sort(v: &mut [i32]) { v.sort(); }\n"
+        "fn main() {\n"
+        "    let mut a = [1, 2, 3, 4];\n"
+        "    rev(&mut a);\n"
+        "    assert_eq!(a, [4, 3, 2, 1]);\n"
+        "    sort(&mut a);\n"
+        "    assert_eq!(a, [1, 2, 3, 4]);\n"
+        "    let mut v: Vec<i32> = vec!(3, 1, 2);\n"
+        "    rev(&mut v);\n"
+        "    sort(&mut v);\n"
+        "    assert_eq!(v[0], 1);\n"
+        "    assert_eq!(v[2], 3);\n"
+        "    assert!(v != [3, 2, 1]);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_tuple_pattern_modifiers():
     # & and ref in tuple let patterns are honored: & dereferences each
     # element, ref borrows it.
@@ -4656,6 +4680,7 @@ def main():
     test_general_operator_trait_methods()
     test_general_unit_comparisons()
     test_general_tuple_pattern_modifiers()
+    test_general_slice_mutation_and_vec_coercion()
     test_general_borrow_tuple_field()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
