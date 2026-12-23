@@ -161,6 +161,7 @@ typedef struct {
     uint64_t int_val;
     double float_val;
     RsTypeKind suffix_type;
+    bool is_raw;
 } RsTok;
 
 typedef struct {
@@ -299,6 +300,7 @@ typedef struct {
 typedef struct {
     bool is_wildcard;
     bool is_range;
+    bool range_inclusive;
     RsExpr *lo;
     RsExpr *hi;
     const char *bind_name;
@@ -350,11 +352,12 @@ struct RsExpr {
         struct { double val; RsTypeKind suffix; } float_lit;
         bool bool_val;
         RsTypeKind sizeof_elem;
-        struct { const char *ptr; size_t len; } str_lit;
+        struct { const char *ptr; size_t len; bool is_raw; } str_lit;
         struct {
             const char *ptr;
             size_t len;
             size_t byte_len;
+            bool is_raw;
         } bstr_lit;
         struct { const char *name; size_t len; } var;
         struct {
@@ -830,6 +833,9 @@ typedef struct {
 typedef struct {
     RsTypeKind elem_type;
     int elem_struct_id;
+    RsTypeKind arr_elem_type; /* element kind when elem_type == RS_TY_ARRAY */
+    int arr_elem_sid;
+    size_t arr_len;
     bool is_mut;
     bool is_atomic;
     bool is_fn;
@@ -1010,6 +1016,8 @@ int rs_intern_tuple_ex(RsModule *mod, const RsTypeKind *types, const int *struct
                        size_t count);
 int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
 int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
+int rs_intern_ptr_array(RsModule *mod, RsTypeKind elem_type, int elem_sid,
+                        size_t arr_len, bool is_mut);
 int rs_intern_ptr_ex(RsModule *mod, RsTypeKind elem_type, int elem_struct_id,
                      bool is_mut, bool is_atomic);
 int rs_intern_fn_ptr(RsModule *mod, const RsTypeKind *arg_types, const int *arg_sids,

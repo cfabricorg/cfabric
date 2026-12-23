@@ -1737,6 +1737,25 @@ static void mg_resolve_imports(RsModule *mod) {
             }
             if (use->is_glob) {
                 if (target.kind == RS_MG_ITEM_ENUM) {
+                    int geid = rs_find_enum(mod, target.mangled, target.mlen);
+                    if (geid >= 0) {
+                        const RsEnumDef *ged = &mod->enums[geid];
+                        for (size_t vi = 0; vi < ged->variant_count; vi++) {
+                            const RsEnumVariant *gv = &ged->variants[vi];
+                            if (s_mg_var_alias_count >= 128) break;
+                            if (mg_find_var_alias(use->module, gv->name, gv->name_len))
+                                continue;
+                            s_mg_var_aliases[s_mg_var_alias_count++] = (RsMgVarAlias){
+                                .module = use->module,
+                                .alias = gv->name,
+                                .alias_len = gv->name_len,
+                                .enum_name = target.mangled,
+                                .enum_len = target.mlen,
+                                .var_name = gv->name,
+                                .var_len = gv->name_len
+                            };
+                        }
+                    }
                     use->resolved = 1;
                     progress++;
                     remaining--;

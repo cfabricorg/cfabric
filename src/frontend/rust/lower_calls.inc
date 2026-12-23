@@ -391,6 +391,17 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
 }
 
 static char unescape(Lower *l, const char *s, size_t n, size_t *i) {
+    if (s[*i] == '\\' && *i + 1 < n && (s[*i + 1] == '\n' || s[*i + 1] == '\r')) {
+        /* Line continuation: skip the newline and all following whitespace. */
+        *i += 2;
+        if (s[*i - 1] == '\r' && *i < n && s[*i] == '\n') (*i)++;
+        while (*i < n && (s[*i] == ' ' || s[*i] == '\t' ||
+                          s[*i] == '\n' || s[*i] == '\r'))
+            (*i)++;
+        if (*i >= n) return '\0';
+        if (s[*i] == '\\') return unescape(l, s, n, i);
+        return s[*i];
+    }
     if (s[*i] != '\\' || *i + 1 == n) return s[*i];
     switch (s[++*i]) {
     case 'n': return '\n';

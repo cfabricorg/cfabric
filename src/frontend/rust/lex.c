@@ -322,6 +322,7 @@ void rs_lex_next(RsLexer *lex) {
             for (size_t i = 0; i < hashes; i++) lex_advance(lex);
             tok.span.len = lex->pos - tok.span.pos;
             tok.kind = is_byte ? RS_TOK_BSTR : RS_TOK_STR;
+            tok.is_raw = true;
             lex->cur = tok;
             return;
         }
@@ -474,6 +475,7 @@ void rs_lex_next(RsLexer *lex) {
         if (n == '.') {
             lex_advance(lex);
             if (lex_peek(lex) == '=') { lex_advance(lex); tok.kind = RS_TOK_DOTDOTEQ; }
+            else if (lex_peek(lex) == '.') { lex_advance(lex); tok.kind = RS_TOK_DOTDOTEQ; }
             else tok.kind = RS_TOK_DOTDOT;
         } else {
             tok.kind = RS_TOK_DOT;

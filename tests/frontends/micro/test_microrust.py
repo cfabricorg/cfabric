@@ -4412,6 +4412,75 @@ def test_general_repr_packed():
     run_rs(src, expect_out="ok")
 
 
+def test_general_pattern_ranges_and_negatives():
+    # Negative literal patterns, `..`/`..=`/`...` range patterns, and
+    # byte-string patterns against slices all match by content.
+    src = (
+        "fn main() {\n"
+        "    assert_eq!(match -1 { -1 => 1, _ => 0 }, 1);\n"
+        "    assert_eq!(match 5 { 1..5 => 1, 5..=9 => 2, _ => 0 }, 2);\n"
+        "    assert_eq!(match 100 { b'a' ... b'z' => 1, _ => 0 }, 1);\n"
+        "    let buf = vec!(97u8, 98, 99, 100);\n"
+        "    assert_eq!(match &buf[0..3] { b\"def\" => 1, b\"abc\" => 2, _ => 3 }, 2);\n"
+        "    assert!(\"kitty\" != \"gittx\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_qualified_hrtb_types():
+    # Qualified associated types as impl targets and where predicates,
+    # HRTB fn types, leading-`::` uses, cast array lengths, and a fn
+    # sharing its name with a generic struct in a turbofish call.
+    src = (
+        "trait Int { type T; }\n"
+        "trait NonZero { fn non_zero(self) -> bool; }\n"
+        "impl Int for i32 { type T = i32; }\n"
+        "impl NonZero for <i32 as Int>::T { fn non_zero(self) -> bool { self != 0 } }\n"
+        "trait C { fn foo(&self) {} }\n"
+        "impl C for for<'a> fn(&'a u8) {}\n"
+        "fn foo<I: Int>(t: I) -> bool where <I as Int>::T : NonZero { true }\n"
+        "struct cat<U> { v: usize }\n"
+        "fn cat<U>(v: usize) -> cat<U> { cat { v } }\n"
+        "fn main() {\n"
+        "    use ::std::mem;\n"
+        "    mem::drop(2_usize);\n"
+        "    assert!(NonZero::non_zero(22_i32));\n"
+        "    assert!(!NonZero::non_zero(0_i32));\n"
+        "    assert!(foo(3_i32));\n"
+        "    let _n: cat<isize> = cat::<isize>(52);\n"
+        "    let _a: [bool; 1 as usize] = [true; 1 as usize];\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_raw_strings_and_blocks():
+    # Raw byte strings keep backslashes literal, line continuations join,
+    # ptr-to-array compares by content yet .add strides whole arrays, and
+    # const blocks accept pub use and macro_rules with paren bodies.
+    src = (
+        "static BAZ: &'static [u8] = br\"a\\n\";\n"
+        "static BLK: usize = { macro_rules! baz { () => (412) } baz!() };\n"
+        "mod foo { pub trait Value { fn value(&self) -> usize; } }\n"
+        "static PUBU: usize = { pub use foo::Value; 200 };\n"
+        "fn main() {\n"
+        "    assert_eq!(BAZ.len(), 3);\n"
+        "    assert_eq!(BAZ[1], 92u8);\n"
+        "    assert_eq!(BLK, 412);\n"
+        "    assert_eq!(PUBU, 200);\n"
+        "    let s = b\"a\\\n                 b\";\n"
+        "    assert_eq!(s, b\"ab\");\n"
+        "    static FA: &'static [u8; 3] = b\"a\\xF0\\t\";\n"
+        "    assert_eq!(FA, &[97u8, 240u8, 9u8][..]);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_enum_discriminants():
     # Explicit enum discriminants are honored by integer casts, with
     # implicit variants continuing from the previous value.
@@ -4752,6 +4821,9 @@ def main():
     test_general_unit_comparisons()
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
+    test_general_pattern_ranges_and_negatives()
+    test_general_qualified_hrtb_types()
+    test_general_raw_strings_and_blocks()
     test_general_enum_discriminants()
     test_general_repr_packed()
     test_general_array_element_conversion()

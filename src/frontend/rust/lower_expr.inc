@@ -1979,13 +1979,19 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
             return true;
         }
         if (pd->elem_type == RS_TY_ARRAY) {
-            Type at = type(RS_TY_ARRAY, -1);
-            at.elem = RS_TY_U8;
-            if (et_out) *et_out = type(RS_TY_U8, -1);
-            if (st_out) *st_out = type(RS_TY_SLICE, -1);
-            if (data) *data = v.w;
-            if (len) *len = num(0);
-            return true;
+            Type et = pd->arr_elem_type != RS_TY_INFER && pd->arr_elem_type != RS_TY_VOID
+                          ? type(pd->arr_elem_type, pd->arr_elem_sid)
+                          : element(l, t);
+            int slid = rs_intern_slice(l->mod, et.kind, et.id, pd->is_mut);
+            if (slid >= 0 && (size_t)slid < l->mod->slice_count) {
+                if (st_out) *st_out = type(RS_TY_SLICE, slid);
+                if (et_out) *et_out = et;
+                if (data) *data = v.w;
+                if (len) *len = v.hi != WIRE_NONE ? v.hi
+                                                  : num((int64_t)(pd->arr_len ? pd->arr_len : v.type.len));
+                return true;
+            }
+            return false;
         }
         /* A `&str` is a u8 pointer carrying its length when it comes from a
          * literal or another fat value; view it as a byte slice so string
@@ -4413,13 +4419,35 @@ static Value method(Lower *l, const RsExpr *e) {
                  named(e->u.method_call.name, e->u.method_call.name_len, "cast_mut") ||
                  named(e->u.method_call.name, e->u.method_call.name_len, "cast_const")))
                 return value(et_expr, a.w);
-            if (list->count > 8)
-                cf_micro_diag_error_at(e->span.line, e->span.col,
-                                       "invalid builtin method");
-            Value vargs[8];
-            for (size_t i = 0; i < list->count; i++)
-                vargs[i] = expression(l, list->items[i]);
-            return slice_method(l, e, (Value){vst, vd, vl}, vargs);
+            /* Pointer arithmetic on a pointer to an array strides whole
+             * arrays; it is not a slice method. */
+            {
+                const char *mn2 = e->u.method_call.name;
+                size_t ml2 = e->u.method_call.name_len;
+                bool ptr_arith2 =
+                    (ml2 == 3 && (memcmp(mn2, "add", 3) == 0 ||
+                                  memcmp(mn2, "sub", 3) == 0)) ||
+                    (ml2 == 6 && memcmp(mn2, "offset", 6) == 0) ||
+                    (ml2 == 8 && (memcmp(mn2, "byte_add", 8) == 0 ||
+                                  memcmp(mn2, "byte_sub", 8) == 0)) ||
+                    (ml2 == 12 && (memcmp(mn2, "wrapping_add", 12) == 0 ||
+                                   memcmp(mn2, "wrapping_sub", 12) == 0)) ||
+                    (ml2 == 15 && memcmp(mn2, "wrapping_offset", 15) == 0);
+                if (ptr_arith2 &&
+                    a.type.kind == RS_TY_PTR && a.type.id >= 0 &&
+                    (size_t)a.type.id < l->mod->ptr_count &&
+                    l->mod->ptrs[a.type.id].elem_type == RS_TY_ARRAY) {
+                    /* fall through to the raw-pointer method handling */
+                } else {
+                    if (list->count > 8)
+                        cf_micro_diag_error_at(e->span.line, e->span.col,
+                                               "invalid builtin method");
+                    Value vargs[8];
+                    for (size_t i = 0; i < list->count; i++)
+                        vargs[i] = expression(l, list->items[i]);
+                    return slice_method(l, e, (Value){vst, vd, vl}, vargs);
+                }
+            }
         }
     }
     if (!list->count && a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
@@ -7066,7 +7094,17 @@ static Value pattern_subject(Lower *l, Value subject, const RsExpr *lo) {
 
 static Wire slice_value_eq_literal(Lower *l, Value subject, Value lit) {
     Wire sw = WIRE_NONE, sl = WIRE_NONE;
-    if (subject.type.kind == RS_TY_SLICE) {
+    {
+        Type vst, vet;
+        Wire vd, vl;
+        if (lower_slice_view(l, subject, &vst, &vd, &vl, &vet)) {
+            sw = vd;
+            sl = vl;
+        }
+    }
+    if (sw != WIRE_NONE) {
+        /* viewed as bytes above */
+    } else if (subject.type.kind == RS_TY_SLICE) {
         sw = subject.w;
         sl = subject.hi;
     } else if (subject.type.kind == RS_TY_ARRAY) {
@@ -7093,7 +7131,7 @@ static Wire slice_value_eq_literal(Lower *l, Value subject, Value lit) {
     unsigned loop = label(), mismatch = label(), done = label();
     branch(OP_BRZ, cmp(CC_EQ, sl, ll), done);
     mark(loop);
-    branch(OP_BRNZ, cmp(CC_LO, get(l, idx).w, ll), done);
+    branch(OP_BRNZ, cmp(CC_GE, get(l, idx).w, ll), done);
     Wire i = get(l, idx).w;
     Wire sb = load(scalar(RS_TY_U8), op2(OP_ADD, sw, i), 0);
     Wire lb = load(scalar(RS_TY_U8), op2(OP_ADD, lit.w, i), 0);
@@ -7535,8 +7573,9 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
     Value lower = expression(l, lo);
     if (!p->is_range) return binary(l, RS_BIN_EQ, subject, lower).w;
     Wire ge = binary(l, RS_BIN_GE, subject, lower).w;
-    Wire le = binary(l, RS_BIN_LE, subject, expression(l, p->hi)).w;
-    return op2(OP_AND, ge, le);
+    Wire hb = binary(l, p->range_inclusive ? RS_BIN_LE : RS_BIN_LT,
+                     subject, expression(l, p->hi)).w;
+    return op2(OP_AND, ge, hb);
 }
 
 static Value match_expr(Lower *l, const RsExpr *e, Type t) {
@@ -8132,7 +8171,13 @@ static Value expression(Lower *l, const RsExpr *e) {
         size_t n = bytes ? e->u.bstr_lit.len : e->u.str_lit.len;
         char *data = rs_alloc(&l->mod->arena, n + 1);
         size_t len = 0;
-        for (size_t i = 0; i < n; i++) data[len++] = unescape(l, s, n, &i);
+        bool raw = bytes ? e->u.bstr_lit.is_raw : e->u.str_lit.is_raw;
+        if (raw) {
+            memcpy(data, s, n);
+            len = n;
+        } else {
+            for (size_t i = 0; i < n; i++) data[len++] = unescape(l, s, n, &i);
+        }
         Wire ptr = literal(data, len);
         if (!bytes) return (Value){t, ptr, num(len)};
         return (Value){t, ptr, num(len)};
