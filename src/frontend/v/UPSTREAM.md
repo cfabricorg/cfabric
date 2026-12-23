@@ -1,7 +1,7 @@
 # Reference V compatibility notes
 
-**4 of 34 upstream findings remain open as of 2026-12-23.** Each has a pending
-pull request. All four reproduce on [V `aa13c8111c`](https://github.com/vlang/v/commit/aa13c8111cb35be42f6cdef61cb39023676484e2).
+**5 of 35 upstream findings remain open as of 2026-12-23.** Four have pending
+pull requests. All five reproduce on [V `aa13c8111c`](https://github.com/vlang/v/commit/aa13c8111cb35be42f6cdef61cb39023676484e2).
 
 The previous 30 fixes
 are in [V `2f982fb48c`](https://github.com/vlang/v/commit/2f982fb48c6d7a9d81771a6400477a2310908da9).
@@ -107,6 +107,30 @@ fn main() {
 			println(item)
 		}
 	}
+}
+```
+
+## Compound assignment to a mutable sum parameter updates the wrong value
+
+On macOS ARM64, CFabric prints `true`. With V `aa13c8111c`,
+`v -gc none -cc clang run main.v` generates `*value += (CounterValue){...}`.
+Clang rejects the addition of two structs. With `v -gc none -b arm64 run main.v`,
+the program prints `false`. The update should add two to the integer payload
+and preserve the sum tag.
+
+```v
+type CounterValue = int | string
+
+fn increment(mut value CounterValue) {
+	if mut value is int {
+		value += 2
+	}
+}
+
+fn main() {
+	mut value := CounterValue(3)
+	increment(mut value)
+	println(value == CounterValue(5))
 }
 ```
 
