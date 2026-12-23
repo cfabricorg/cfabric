@@ -4354,6 +4354,23 @@ def test_general_methods_on_vec_reference():
     run_rs(src, expect_out="ok")
 
 
+def test_general_to_string_primitives():
+    # Integer and bool to_string build real decimal text (String is
+    # NUL-terminated and as_str reads it back).
+    src = (
+        "fn main() {\n"
+        "    assert_eq!((42).to_string().as_str(), \"42\");\n"
+        "    assert_eq!((0).to_string().as_str(), \"0\");\n"
+        "    assert_eq!((-7).to_string().as_str(), \"-7\");\n"
+        "    assert_eq!(255u8.to_string().as_str(), \"255\");\n"
+        "    assert_eq!(true.to_string().as_str(), \"true\");\n"
+        "    assert_eq!(false.to_string().as_str(), \"false\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fat_pointers():
     # *const [T] is a two-word value: through a function parameter, a
     # return value, a struct field, and .cast() to a thin pointer.
@@ -4544,6 +4561,7 @@ def main():
     test_general_borrow_of_rvalue_and_ref_patterns()
     test_general_reference_equality()
     test_general_methods_on_vec_reference()
+    test_general_to_string_primitives()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
     test_primitive_intrinsic_path_and_trait_impl()

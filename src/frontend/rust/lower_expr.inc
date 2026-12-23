@@ -4159,6 +4159,52 @@ static Value convert_from_fn(Lower *l, Type t, Value v) {
     return (Value){t, WIRE_NONE, WIRE_NONE};
 }
 
+/* Decimal String for an integer scalar.  String holds only the data
+ * pointer, so digits are written backwards into a heap buffer and the
+ * result starts at the first byte written. */
+static Value string_from_int(Lower *l, Type rt, Value v) {
+    Type u8t = scalar(RS_TY_U8);
+    bool is_unsigned = uns(v.type);
+    Wire size = num(32);
+    Wire buf = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                    scalar(RS_TY_PTR), &size, 1);
+    Wire neg = num(0);
+    Wire mag;
+    if (is_unsigned) {
+        mag = convert(l, scalar(RS_TY_U64), v).w;
+    } else {
+        Value iv = convert(l, scalar(RS_TY_I64), v);
+        neg = cmp(CC_LT, iv.w, num(0));
+        mag = mux(neg, op2(OP_SUB, num(0), iv.w), iv.w);
+    }
+    Binding end = temporary(l, scalar(RS_TY_USIZE));
+    set(l, end, value(scalar(RS_TY_USIZE), num(31)));
+    Binding val = temporary(l, scalar(RS_TY_U64));
+    set(l, val, value(scalar(RS_TY_U64), mag));
+    put(l, indexed(l, buf, u8t, num(31)), 0, value(u8t, num(0)));
+    unsigned loop = label();
+    mark(loop);
+    Wire cur = get(l, val).w;
+    Wire q = op2(OP_UDIV, cur, num(10));
+    Wire rem = op2(OP_UMOD, cur, num(10));
+    set(l, val, value(scalar(RS_TY_U64), q));
+    set(l, end, value(scalar(RS_TY_USIZE),
+                       op2(OP_SUB, get(l, end).w, num(1))));
+    put(l, indexed(l, buf, u8t, get(l, end).w), 0,
+        value(u8t, op2(OP_ADD, rem, num(48))));
+    branch(OP_BRNZ, q, loop);
+    unsigned nosign = label();
+    branch(OP_BRZ, neg, nosign);
+    set(l, end, value(scalar(RS_TY_USIZE),
+                       op2(OP_SUB, get(l, end).w, num(1))));
+    put(l, indexed(l, buf, u8t, get(l, end).w), 0, value(u8t, num(45)));
+    mark(nosign);
+    Wire start = op2(OP_ADD, buf, get(l, end).w);
+    Wire dest = frame(l, rt);
+    store(scalar(RS_TY_PTR), dest, 0, start);
+    return value(rt, dest);
+}
+
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
     if (e->callee) return invoke(l, e->callee, e->u.method_call.receiver, list);
@@ -6162,6 +6208,19 @@ static Value method(Lower *l, const RsExpr *e) {
                                        l->mod->structs[rt.id].name_len,
                                        "String")) {
             RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
+            if (a.type.kind == RS_TY_BOOL) {
+                Wire dest = frame(l, rt);
+                unsigned is_false = label(), done = label();
+                branch(OP_BRZ, a.w, is_false);
+                store(scalar(RS_TY_PTR), dest, 0, literal("true", 5));
+                jump(done);
+                mark(is_false);
+                store(scalar(RS_TY_PTR), dest, 0, literal("false", 6));
+                mark(done);
+                return value(rt, dest);
+            }
+            if (a.type.kind >= RS_TY_I8 && a.type.kind <= RS_TY_USIZE)
+                return string_from_int(l, rt, a);
             /* String is a single data pointer and std code treats it as a
              * C string, so an empty String must point at a NUL byte rather
              * than NULL. */
