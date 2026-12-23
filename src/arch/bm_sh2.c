@@ -188,11 +188,30 @@ static void build_ip(uint8_t *ip, const uint8_t *stub, uint32_t str_base,
     static uint8_t ipbuf[0x1000];
     if (g_cf.saturn_ipbin) {
         FILE *f = fopen(g_cf.saturn_ipbin, "rb");
-        if (!f) cf_die(0, "cannot open Saturn IP.BIN '%s'", g_cf.saturn_ipbin);
-        size_t got = fread(ipbuf, 1, sizeof(ipbuf), f);
+        if (!f) cf_die(0, "cannot open Saturn IP source '%s'", g_cf.saturn_ipbin);
+        static uint8_t raw[0x10000];
+        size_t got = fread(raw, 1, sizeof(raw), f);
         fclose(f);
-        if (got < 0x1000u) cf_die(0, "Saturn IP.BIN '%s' is shorter than 4 KB", g_cf.saturn_ipbin);
-        src = ipbuf;
+        if (got >= 0x1000u && memcmp(raw, "SEGA SEGASATURN ", 16) == 0) {
+            /* An extracted IP.BIN. */
+            memcpy(ipbuf, raw, 0x1000);
+            src = ipbuf;
+        } else if (got >= 3u * 2352u && memcmp(raw + 16, "SEGA SEGASATURN ", 16) == 0) {
+            /* A raw 2352-byte-sector disc track: pull the 2048 user bytes
+             * out of each of the first sectors. */
+            uint32_t sec, i;
+            for (sec = 0; sec < 16u; sec++) {
+                if ((sec + 1u) * 2352u > got) break;
+                for (i = 0; i < 2048u; i++) ipbuf[sec * 2048u + i] = raw[sec * 2352u + 16u + i];
+            }
+            if (sec == 16u) src = ipbuf;
+        } else if (got >= 0x1000u && memcmp(raw + 0x800, "SEGA SEGASATURN ", 16) == 0) {
+            /* ISO9660 image whose first sector is at 0x800 (rare). */
+            memcpy(ipbuf, raw + 0x800, 0x1000);
+            src = ipbuf;
+        }
+        if (!src)
+            cf_die(0, "'%s' is neither an IP.BIN nor a Saturn disc image", g_cf.saturn_ipbin);
     }
     if (src) {
         memcpy(ip + 0x100, src + 0x100, 0xE00);  /* security + area codes */
