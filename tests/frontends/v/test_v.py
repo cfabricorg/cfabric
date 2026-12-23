@@ -109,7 +109,7 @@ UPSTREAM = {
     "conditions/matches/match_in_if_expression_test.v": "",
     "conditions/matches/match_struct_type_test.v": "",
     "conditions/matches/match_test.v": "three\na is 3\nb is tmp\n",
-    "consts/const_map_init_order_test.v": "5\n{1: 'bit', 4: 'nibble', 8: 'byte', 8000: 'kB', 8e+06: 'MB'}\n",
+    "consts/const_map_init_order_test.v": "5\n{1.0: 'bit', 4.0: 'nibble', 8.0: 'byte', 8000.0: 'kB', 8e+06: 'MB'}\n",
     "consts/const_reference_argument_test.v": "",
     "consts/module_local_constants/global_registry/registry_test.v": "",
     "consts_with_complex_init/consts_should_not_conflict_test.v": "",
@@ -159,8 +159,8 @@ UPSTREAM = {
     "global_array_literal_init_test.v": "",
     "global_fixed_arr_init_test.v": (
         "GameObject{\n"
-        "    rot: Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])\n"
-        "    transform: Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])\n"
+        "    rot: Mat4([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])\n"
+        "    transform: Mat4([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])\n"
         "}\n"
     ),
     "global_generic_sumtype_test.v": "",
@@ -216,7 +216,7 @@ UPSTREAM = {
     "structs/explicit_layout_test.v": "",
     "structs/operator_overloading_index_test.v": "",
     "structs/struct_field_fixed_array_init_with_default_value_test.v": (
-        "GameObject{\n    transform: Mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])\n}\n"
+        "GameObject{\n    transform: Mat4([1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])\n}\n"
     ),
     "shift_test.v": "",
     "options/option_field_assignment_and_propagation_test.v": "",
