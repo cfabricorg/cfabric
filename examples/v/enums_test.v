@@ -241,3 +241,23 @@ fn test_comptime_enum_member_attrs() {
     assert enum_uses_number[DisplayMode]()
     assert !enum_uses_number[Capabilities]()
 }
+
+enum LargeCode as u64 {
+	high = u64(2) ** u64(40)
+	next
+}
+
+type CodeAlias = LargeCode
+
+const codes = [CodeAlias(LargeCode.high), .next]!
+
+fn test_enum_alias_constants_and_reflected_values() {
+	assert codes == [CodeAlias(LargeCode.high), CodeAlias(LargeCode.next)]
+	mut selected := []u64{}
+	$for item in LargeCode.values {
+		$if item.value == 1099511627776 {
+			selected << u64(item.value)
+		}
+	}
+	assert selected == [u64(1) << 40]
+}

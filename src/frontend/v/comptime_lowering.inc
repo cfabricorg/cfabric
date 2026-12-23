@@ -553,6 +553,8 @@ static VStaticValue comptime_scalar(VParser *p) {
             VToken member = expect(p, V_NAME, "a compile-time member");
             if (cf_str_eq(member.text, CF_STR_LIT("name")))
                 return comptime_binding_name(binding, member.line);
+            if (binding->enum_type && cf_str_eq(member.text, CF_STR_LIT("value")))
+                return (VStaticValue){.type = underlying(binding->enum_type), .value.integer = binding->enum_member.value};
             if (binding->method && cf_str_eq(member.text, CF_STR_LIT("return_type")))
                 return (VStaticValue){.type = VT_INT, .value.integer = reflected_index(binding->method->result)};
             if (binding->field && cf_str_eq(member.text, CF_STR_LIT("typ")))
@@ -677,6 +679,12 @@ static bool comptime_type_condition(VParser *p, VToken subject, VSchemaGuard *gu
     if (binding && kind(p) == '.') {
         VLexer member = p->lex;
         v_advance(&member);
+        if (binding->enum_type && cf_str_eq(member.token.text, CF_STR_LIT("value"))) {
+            p->lex = member;
+            v_advance(&p->lex);
+            VStaticValue value = {.type = underlying(binding->enum_type), .value.integer = binding->enum_member.value};
+            return comptime_scalar_condition(p, value);
+        }
         if (cf_str_eq(member.token.text, CF_STR_LIT("name"))) {
             p->lex = member;
             v_advance(&p->lex);

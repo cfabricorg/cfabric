@@ -250,7 +250,7 @@ static VType constant_alias_cast(VParser *p, VLexer *lex) {
     if (p->scanning_static) return VT_VOID;
     VType alias = module < 0 ? unqualified_alias(p, name) : accessible_alias(p, (uint16_t)module, name);
     VType base = underlying(alias);
-    if (!alias || enum_type(alias) || (!integer_width(base) && !floating(base))) return VT_VOID;
+    if (!alias || (enum_type(alias) && enum_identity(alias) == alias) || (!integer_width(base) && !floating(base))) return VT_VOID;
     return alias;
 }
 
@@ -1053,6 +1053,8 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
         p->depth--;
         expect(p, ')', "')' after constant cast operand");
         if (!value.type) return value;
+        if (enum_type(alias_cast) && enum_identity(alias_cast) != enum_identity(value.type))
+            cf_die(literal_token.line, "V: expected a member of %s", type_name(alias_cast));
         if (p->comptime_frame && integer_width(value.type) && integer_width(type))
             value = integer_bits(type, (uint64_t)value.value.integer);
         else value = cast_static_value(value, type, literal_token.line);
