@@ -101,8 +101,10 @@ The palette (CRAM) is 16 entries in `0x0BGR` format (`----BBB-GGG-RRR-`).
 ## Example
 
 `examples/mandelbrot_genesis.c` renders the Mandelbrot set in Q4.12 fixed
-point (the 68000 has no FPU).  `examples/genesis_hello.c` is a minimal
-colour-bar bring-up ROM for isolating boot or VDP problems.
+point (the 68000 has no FPU).  The tilemap and display are set up first, so
+the picture appears tile by tile as it is computed rather than after a long
+black screen.  `examples/genesis_hello.c` is a minimal colour-bar bring-up
+ROM for isolating boot or VDP problems.
 
 ## Testing
 

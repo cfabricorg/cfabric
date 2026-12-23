@@ -93,6 +93,15 @@ int main(void) {
 
     /* Tiles 0..895 in order: 8x8 pixels packed as chunky 4bpp nibbles,
      * two pixels per byte (high nibble = left pixel). */
+    /* Plane A references each tile once, then the display is enabled before the
+     * tiles are drawn, so the image appears progressively instead of after a
+     * long black screen. */
+    vdp_vram(0xC000);
+    for (y = 0; y < 28; y++)
+        for (x = 0; x < 32; x++)
+            *vdp_data = (unsigned short)(y * 32 + x);
+    vdp_reg(0x01, 0x74);   /* display on, vblank interrupt */
+
     vdp_vram(0);
     for (ty = 0; ty < 28; ty++) {
         for (tx = 0; tx < 32; tx++) {
@@ -110,13 +119,5 @@ int main(void) {
             }
         }
     }
-
-    /* Plane A references each tile once. */
-    vdp_vram(0xC000);
-    for (y = 0; y < 28; y++)
-        for (x = 0; x < 32; x++)
-            *vdp_data = (unsigned short)(y * 32 + x);
-
-    vdp_reg(0x01, 0x74);   /* display on, vblank interrupt */
     return 0;
 }
