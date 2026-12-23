@@ -8147,9 +8147,14 @@ static VValue dynamic_interface_check(VParser *p, VValue source, VType target, V
 }
 
 static VValue dynamic_interface_cast(VParser *p, VValue source, VType target, int at) {
-    VValue result = new_record(p, target);
-    VValue matches = dynamic_interface_check(p, source, target, &result, at);
+    VType view = method_receiver_type(target);
+    VValue result = new_record(p, view);
+    VValue matches = dynamic_interface_check(p, source, view, &result, at);
     guard_or_panic(p, matches.wire, "interface cast failed");
+    if (view != target) {
+        result = retain_record_storage(p, result, at);
+        result.type = target;
+    }
     result.writable = source.writable;
     return result;
 }
@@ -8212,7 +8217,7 @@ static VValue variant_cast(VParser *p, VValue value, VToken cast) {
     }
     value = variant_receiver(p, value);
     if (value.type == target) return value;
-    if (interface_type(target) && (interface_type(value.type) || underlying(value.type) == VT_ERROR))
+    if (interface_type(method_receiver_type(target)) && (interface_type(value.type) || underlying(value.type) == VT_ERROR))
         return dynamic_interface_cast(p, value, target, cast.line);
     VValue matches = variant_test(p, value, target, spelling, cast);
     if (sum_type(value.type)) {

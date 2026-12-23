@@ -631,3 +631,15 @@ fn test_dynamic_interface_cast() {
 	assert view.text == 'word'
 	assert view.width() == 4
 }
+
+fn context_text_pointer(item Context) &HasText {
+	return item as &HasText
+}
+
+fn test_converted_interface_pointer_outlives_cast() {
+	first := context_text_pointer(Context(BoxedText{'one'}))
+	second := context_text_pointer(Context(BoxedText{'second'}))
+	assert first.text == 'one'
+	assert first.width() == 3
+	assert second.width() == 6
+}
