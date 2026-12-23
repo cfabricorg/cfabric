@@ -15169,6 +15169,36 @@ static uint32_t fixed_array_length(VParser *p) {
     return (uint32_t)length.value.integer;
 }
 
+/* A method signature needs a type identity immediately, but the size of
+ * (Self, int) or ?Self is known only after the last interface member.
+ * Keep the field types and finish these layouts once Self is complete. */
+static void layout_return_record(VParser *p, VRecord *record, int at) {
+    for (uint32_t i = 0; i < record->field_count; i++) {
+        VType item = record->fields[i].type;
+        if (!record_type(item)) continue;
+        VRecord *nested = record_of(item);
+        if (nested->is_interface && nested->laying_out) return;
+        if ((nested->is_option || nested->is_tuple) && !nested->laid_out) return;
+        layout_record(p, nested);
+    }
+    record->alignment = record->is_option ? 8 : 1;
+    for (uint32_t i = 0; i < record->field_count; i++) {
+        VType item = record->fields[i].type;
+        uint32_t size = record_type(item) ? record_of(item)->size :
+                        item == VT_VOID ? 0 : cf_type_size(abi_type(item));
+        uint32_t align = storage_alignment(item);
+        if (align > record->alignment) record->alignment = align;
+        uint64_t offset = record->is_option ? record->alignment :
+                          ((uint64_t)record->size + align - 1) & ~(uint64_t)(align - 1);
+        if (offset + size + record->alignment - 1 > INT32_MAX) cf_die(at, "V: return type layout is too large");
+        record->fields[i].offset = (uint32_t)offset;
+        record->size = (uint32_t)offset + size;
+        record->has_array |= borrows_array(item);
+    }
+    record->size = align_size(record->size, record->alignment);
+    record->laid_out = true;
+}
+
 static VType tuple_tag(VParser *p, const VType *items, uint8_t count, int at) {
     if (count < 2) cf_die(at, "V: a return tuple needs at least two types");
     for (VType type = VT_RECORD_BASE; type < VT_RECORD_BASE + record_count; type++) {
@@ -15180,20 +15210,11 @@ static VType tuple_tag(VParser *p, const VType *items, uint8_t count, int at) {
     }
     VRecord *record = add_record(at);
     *record = (VRecord){.type = record->type, .alignment = 1, .module = V_MAX_MODULES,
-                        .public = true, .laid_out = true, .is_tuple = true};
+                        .public = true, .is_tuple = true};
     size_t name_len = 0;
     for (uint8_t i = 0; i < count; i++) {
         VType item = items[i];
-        VRecord *nested = record_type(item) ? record_of(item) : NULL;
-        if (nested) layout_record(p, nested);
-        uint32_t size = nested ? nested->size : cf_type_size(abi_type(item));
-        uint32_t align = nested ? nested->alignment : cf_type_align(abi_type(item));
-        if (align > record->alignment) record->alignment = align;
-        uint64_t offset = ((uint64_t)record->size + align - 1) & ~(uint64_t)(align - 1);
-        if (offset + size + record->alignment - 1 > INT32_MAX) cf_die(at, "V: return tuple layout is too large");
-        add_field(record, (VField){.type = item, .offset = (uint32_t)offset}, at);
-        record->size = (uint32_t)offset + size;
-        record->has_array |= borrows_array(item);
+        add_field(record, (VField){.type = item}, at);
         int n = snprintf(record->name + name_len, sizeof(record->name) - name_len,
                          "%c%s", i ? ',' : '(', type_name(item));
         if (n < 0 || (size_t)n >= sizeof(record->name) - name_len - 1)
@@ -15201,7 +15222,7 @@ static VType tuple_tag(VParser *p, const VType *items, uint8_t count, int at) {
         name_len += (size_t)n;
     }
     memcpy(record->name + name_len, ")", 2);
-    record->size = (record->size + record->alignment - 1) & ~(record->alignment - 1);
+    layout_return_record(p, record, at);
     return record->type;
 }
 
@@ -16697,7 +16718,8 @@ static void layout_fields(VParser *p, VRecord *record) {
 
 static void layout_record(VParser *p, VRecord *record) {
     if (record->laid_out) return;
-    if (record->laying_out) cf_die(line(p), "V: recursive layout for '%s'", record->name);
+    if (record->laying_out || record->is_option || record->is_tuple)
+        cf_die(line(p), "V: recursive layout for '%s'", record->name);
     record->laying_out = true;
     VLexer after = p->lex;
     uint16_t file = p->file, bindings = p->bindings;
@@ -16708,11 +16730,19 @@ static void layout_record(VParser *p, VRecord *record) {
     p->comptime_frame = NULL;
     p->lex = record->body;
     g_cf.diagnostic_file = p->program->files[p->file].path;
+    VType first = VT_RECORD_BASE + record_count;
     if (record->is_sum) layout_sum(p, record);
     else if (record->is_interface) layout_interface(p, record);
     else layout_fields(p, record);
     finish_record_layout(record);
     record->laying_out = false;
+    if (record->is_interface) {
+        for (VType i = first; i < VT_RECORD_BASE + record_count; i++) {
+            VRecord *nested = record_of(i);
+            if (!nested->laid_out && (nested->is_tuple || nested->is_option))
+                layout_return_record(p, nested, line(p));
+        }
+    }
     if (p->load_builtin_declarations) check_implements(p, record);
     p->lex = after;
     p->file = file;
@@ -16727,28 +16757,13 @@ static VType option_tag(VParser *p, VType payload, int at) {
         if (option->is_option && option->fields[0].type == payload) return type;
     }
 
-    uint32_t size;
-    if (payload == VT_VOID) {
-        size = 0;
-    } else if (record_type(payload)) {
-        VRecord *member = record_of(payload);
-        layout_record(p, member);
-        size = member->size;
-    } else {
-        size = cf_type_size(abi_type(payload));
-    }
-    uint32_t alignment = storage_alignment(payload);
-    if (alignment < 8) alignment = 8;
-    if (size > INT32_MAX - 2 * alignment + 1)
-        cf_die(at, "V: option type layout limit exceeded");
     VRecord *option = add_record(at);
-    *option = (VRecord){.type = option->type, .size = alignment + align_size(size, alignment),
-                        .alignment = alignment, .module = V_MAX_MODULES,
-                        .public = true, .has_array = borrows_array(payload),
-                        .laid_out = true, .is_sum = true, .is_option = true};
+    *option = (VRecord){.type = option->type, .module = V_MAX_MODULES, .public = true,
+                        .is_sum = true, .is_option = true};
     int n = snprintf(option->name, sizeof(option->name), "?%s", payload ? type_name(payload) : "");
     if (n < 0 || (size_t)n >= sizeof(option->name)) cf_die(at, "V: option type name is too long");
-    add_field(option, (VField){.type = payload, .offset = alignment, .mutable = true}, at);
+    add_field(option, (VField){.type = payload, .mutable = true}, at);
+    layout_return_record(p, option, at);
     return record_tag(option);
 }
 

@@ -672,3 +672,34 @@ fn test_alias_interface_signatures() {
 	count := factory.counter() or { panic('missing counter') }
 	assert count(6) == 7
 }
+
+interface NextItem {
+	next_pair() (NextItem, int)
+	next_option() ?NextItem
+	number() int
+}
+
+struct SequenceEntry {
+	n int
+}
+
+fn (item SequenceEntry) next_pair() (NextItem, int) {
+	return SequenceEntry{item.n + 1}, item.n
+}
+
+fn (item SequenceEntry) next_option() ?NextItem {
+	return NextItem(SequenceEntry{item.n + 1})
+}
+
+fn (item SequenceEntry) number() int {
+	return item.n
+}
+
+fn test_recursive_interface_result_layout() {
+	first := NextItem(SequenceEntry{10})
+	second, previous := first.next_pair()
+	assert previous == 10
+	assert second.number() == 11
+	third := second.next_option() or { panic('missing next item') }
+	assert third.number() == 12
+}
