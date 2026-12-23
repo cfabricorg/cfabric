@@ -1,12 +1,45 @@
 # Reference V compatibility notes
 
-**2 of 32 upstream findings remain open as of 2026-12-23.** The previous 30 fixes
+**3 of 33 upstream findings remain open as of 2026-12-23.** The previous 30 fixes
 are in [V `2f982fb48c`](https://github.com/vlang/v/commit/2f982fb48c6d7a9d81771a6400477a2310908da9).
 The 31 example programs for those findings produced matching output with
 Clang and native ARM64 on macOS. The failure descriptions refer to the
 older revisions named in each section.
 
 CFabric matches the 31 examples for the merged fixes on macOS ARM64.
+
+## Returning a converted interface pointer loses its fields
+
+**Open on V `2f982fb48c`**
+
+CFabric prints `one` and `second`. On macOS ARM64, both
+`v -gc none -cc clang run main.v` and `v -gc none -b arm64 run main.v`
+print two empty lines. In the generated C, `view` copies the converted
+interface with `memdup`, then copies the pointer variable itself as if it
+were another `HasText` value.
+
+```v
+interface Context {}
+
+struct BoxedText {
+    text string
+}
+
+interface HasText {
+    text string
+}
+
+fn view(item Context) &HasText {
+    return item as &HasText
+}
+
+fn main() {
+    first := view(Context(&BoxedText{'one'}))
+    second := view(Context(&BoxedText{'second'}))
+    println(first.text)
+    println(second.text)
+}
+```
 
 ## Printing a narrowed sum alias pointer mistakes zero for nil
 
