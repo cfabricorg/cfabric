@@ -9370,7 +9370,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             value = load_field(p, value, &(VField){.type = inner});
         }
         if (kind(p) == '(') {
-            if (alias_type(value.type) && pointer_type(value.type)) {
+            if (alias_type(value.type) && (pointer_type(value.type) || underlying(value.type) == VT_STRING)) {
                 int direct = find_method(p, value, member, false);
                 if (direct >= 0) {
                     v_advance(&p->lex);

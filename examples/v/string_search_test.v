@@ -331,3 +331,19 @@ fn test_vstring_from_terminated_pointer() {
 		text.free()
 	}
 }
+
+type RowText = string
+
+fn (row RowText) split(delimiter string) []string {
+	return [string(row) + delimiter]
+}
+
+fn test_alias_split() {
+	row := RowText('a,b')
+	mut fields := []string{}
+	for field in row.split(',') {
+		fields << field
+	}
+	assert fields == ['a,b,']
+	assert row.contains('b')
+}
