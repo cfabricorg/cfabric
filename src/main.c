@@ -301,6 +301,7 @@ static void print_usage(void) {
         "  --arch=ps1              PlayStation 1 (MIPS R3000A, PS-X EXE); implies --bare-metal\n"
         "  --arch=n64              Nintendo 64 (MIPS R4300i, cartridge ROM); implies --bare-metal\n"
         "  --n64-ipl3=<file>       IPL3 bootcode image embedded in the N64 ROM\n"
+        "  --arch=genesis          Sega Genesis / Mega Drive (M68000, cartridge ROM); implies --bare-metal\n"
         "  --target=mipsel-bare    Little-endian MIPS32 for QEMU malta (PS1 codegen test)\n"
         "  --arch=or1k             OpenRISC 1000 (big-endian); requires --bare-metal\n"
         "  --arch=s390x            Linux s390x ELF64 image, object (-c) or static link (--link)\n"
@@ -3581,7 +3582,15 @@ int main(int argc, char **argv) {
             g_cf.cli_flags |= CLI_BARE_METAL;
             continue;
         }
-        if (strcmp(a, "--arch=68000") == 0 || strcmp(a, "--arch=m68k") == 0) {            g_cf.target_arch = ARCH_M68K;
+        if (strcmp(a, "--arch=68000") == 0 || strcmp(a, "--arch=m68k") == 0) {
+            g_cf.target_arch = ARCH_M68K;
+            g_cf.cli_flags |= CLI_BARE_METAL;
+            continue;
+        }
+        if (strcmp(a, "--arch=genesis") == 0 || strcmp(a, "--arch=megadrive") == 0 ||
+            strcmp(a, "--target=genesis") == 0 || strcmp(a, "--target=m68k-genesis") == 0) {
+            g_cf.target_arch = ARCH_M68K;
+            g_cf.m68k_genesis = 1;
             g_cf.cli_flags |= CLI_BARE_METAL;
             continue;
         }
@@ -3844,9 +3853,11 @@ int main(int argc, char **argv) {
         g_cf.cli_flags &= ~CLI_BARE_METAL;
     /* The PS1 and N64 have exactly one output format each: a bare-metal
      * PS-X EXE and a cartridge ROM. */
-    if ((cf_target_psx() || cf_target_n64()) && !(g_cf.cli_flags & CLI_BARE_METAL))
+    if ((cf_target_psx() || cf_target_n64() || cf_target_genesis()) &&
+        !(g_cf.cli_flags & CLI_BARE_METAL))
         cf_die(0, "%s output is a bare-metal image; -c, --exe, --link and shared output are not supported",
-               cf_target_psx() ? "PlayStation 1 (PS-X EXE)" : "Nintendo 64 (cartridge ROM)");
+               cf_target_psx() ? "PlayStation 1 (PS-X EXE)" :
+               cf_target_n64() ? "Nintendo 64 (cartridge ROM)" : "Sega Genesis (cartridge ROM)");
     if (g_cf.target_os == CF_OS_DOS) {
         if (g_cf.target_arch != ARCH_X86)
             cf_die(0, "MS-DOS target requires --arch=i686 (IA-32 protected mode)");
@@ -4027,7 +4038,11 @@ int main(int argc, char **argv) {
     if (g_cf.target_arch == ARCH_M68K) {
         g_cf.m68k_target = 0u;
         g_cf.m68k_code_base = 0x00001000u;
-        if (out_path) {
+        if (g_cf.m68k_genesis) {
+            /* Sega Genesis: the image is copied into 64 KB of work RAM. */
+            g_cf.m68k_target = 3u;
+            g_cf.m68k_code_base = 0x00FF0000u;
+        } else if (out_path) {
             size_t olen = strlen(out_path);
             if ((olen >= 4 && strcmp(out_path + olen - 4, ".prg") == 0) ||
                 (olen >= 4 && strcmp(out_path + olen - 4, ".tos") == 0)) {
@@ -4036,6 +4051,11 @@ int main(int argc, char **argv) {
             } else if (olen >= 4 && strcmp(out_path + olen - 4, ".adf") == 0) {
                 g_cf.m68k_target = 2u;
                 g_cf.m68k_code_base = 0x00020000u; /* Chip RAM load address */
+            } else if ((olen >= 3 && strcmp(out_path + olen - 3, ".md") == 0) ||
+                       (olen >= 4 && strcmp(out_path + olen - 4, ".gen") == 0)) {
+                g_cf.m68k_target = 3u;
+                g_cf.m68k_genesis = 1u;
+                g_cf.m68k_code_base = 0x00FF0000u;
             }
         }
     }

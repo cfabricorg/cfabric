@@ -15,7 +15,7 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | Arm | ARM64 (AArch64), **ARM32 (AArch32)** | ARM64 mature; ARM32 experimental (see [`arm32-target.md`](arm32-target.md)) |
 | x86 | x86-64, IA-32, 8086 | mature |
 | RISC-V | RV64, **RV32** | RV64 experimental; RV32 experimental - bare-metal, RVC, object output (see [`rv32-target.md`](rv32-target.md)) |
-| ColdFire / m68k | 68000 | experimental |
+| ColdFire / m68k | 68000, **Sega Genesis** | experimental - Genesis cartridge ROMs with a VDP example (see [`genesis-target.md`](genesis-target.md)) |
 | Xtensa | Xtensa LX6/LX7 | experimental |
 | PowerPC | **PPC32** | experimental - bare-metal, FP, object output, atomics (see [`ppc32-target.md`](ppc32-target.md)) |
 | MIPS | **MIPS32**, **PlayStation 1**, **Nintendo 64** | experimental - bare-metal, FP, object output, atomics (see [`mips32-target.md`](mips32-target.md)); the PS1 flavour is little-endian MIPS I and emits PS-X EXE (see [`ps1-target.md`](ps1-target.md)); the N64 flavour is big-endian MIPS III and emits a cartridge ROM (see [`n64-target.md`](n64-target.md)) |

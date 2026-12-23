@@ -48,6 +48,11 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **Sega Genesis / Mega Drive target (`--arch=genesis`)**:
+  - Added a Genesis cartridge ROM writer in `src/arch/bm_68k.c` on the existing 68000 backend: 68000 vector table, SEGA header with checksum, an exception spin handler, and a startup stub that copies the image from the read-only cartridge into 64 KB of work RAM (`0xFF0000`), clears the data arena and continues from RAM. ROMs are padded to 1 MiB.
+  - Added `examples/mandelbrot_genesis.c`, a 256x224 Mandelbrot drawn as VDP tiles + plane A tilemap in Q4.12 fixed point, and `examples/genesis_hello.c` as a colour-bar bring-up ROM, with `make genesis-mandelbrot`. See `docs/genesis-target.md`.
+  - Extended the host 68000 runner (`tests/backends/68k/m68k_run.c`) with a Genesis boot mode and a minimal VDP model, and added `tests/test_genesis.py`: cartridge structure, executed-ROM VDP rendering (colour bars, Mandelbrot interior/palette), globals in RAM, and diagnostics.
+
 - **Nintendo 64 target (`--arch=n64`)**:
   - Added a big-endian MIPS III flavour of the MIPS32 backend for the R4300i (MIPS-I lowerings for `mul`/`clz`, FPU and atomics kept) and a cartridge ROM writer in `src/arch/bm_mips32.c`: a supplied IPL3 image followed by a 256-byte aligned ELF32 loaded at `0x80000400`.
   - `--n64-ipl3=<file>` embeds the bootcode; `make n64-ipl3` fetches libdragon's open-source IPL3 into `build/n64` (nothing third-party is committed).
@@ -575,6 +580,8 @@ All notable changes to CFabric are recorded here. The format follows
   natively and in Verilator RTL. Added swiftc-oracle, negative-diagnostic and
   Verilator/Yosys class tests; updated Swift docs, roadmap and M10.
 ### Fixed
+
+- **68000 branch displacements**: branch, `bsr` and the inline runtime-helper branches were encoded relative to the opcode instead of the end of the instruction, two bytes short on real hardware (the host test runner had the same bug, which hid it). Fixed the emitter, the stub patching and the runner; this also affects the Atari ST and Amiga targets.
 
 - **C compatibility from Fujitsu compiler-test-suite**: fixed static-local
   induction-variable miscompilation, mixed-type SIMD copy vectorization, and

@@ -2,6 +2,11 @@
  * Minimal Motorola 68000 CPU Runner for CFabric Compiler Tests
  * Loads raw binary at 0x00001000, runs until STOP #0x2700, prints D0 & stdout.
  * Console output port: byte write to 0x00FF0000.
+ *
+ * A Sega Genesis cartridge ROM (detected by its "SEGA" header) is loaded at
+ * address 0 instead, starts from its vector table, and gets a tiny VDP model
+ * on ports 0xC00000/0xC00004.  An optional third argument dumps the VDP state
+ * (64K VRAM + 128B CRAM + 32 register bytes) for the Python tests to render.
  * ============================================================================ */
 #include <stdbool.h>
 #include <stdint.h>
@@ -9,13 +14,49 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define RAM_SIZE (2u * 1024u * 1024u)
+#define RAM_SIZE (16u * 1024u * 1024u)
 static uint8_t s_ram[RAM_SIZE];
 
 static uint32_t D[8];
 static uint32_t A[8];
 static uint32_t PC = 0x00001000u;
 static bool     fl_Z, fl_N, fl_C, fl_V, fl_X;
+
+/* ---- minimal Sega Genesis VDP (ports 0xC00000 data / 0xC00004 control) ---- */
+static bool     g_genesis;
+static uint16_t g_vram[0x8000];
+static uint16_t g_cram[64];
+static uint8_t  g_vdpreg[32];
+static uint32_t g_vdp_addr;
+static uint32_t g_vdp_cmd;
+static int      g_vdp_pending;
+static int      g_vdp_code;
+
+static void vdp_ctrl(uint16_t w) {
+    if ((w & 0xC000u) == 0x8000u) {           /* register write */
+        g_vdpreg[(w >> 8) & 0x1Fu] = (uint8_t)(w & 0xFFu);
+        return;
+    }
+    if (!g_vdp_pending) { g_vdp_pending = 1; g_vdp_cmd = w; return; }
+    g_vdp_pending = 0;
+    g_vdp_code = (int)((g_vdp_cmd >> 14) & 3u);
+    g_vdp_addr = ((w & 3u) << 14) | (g_vdp_cmd & 0x3FFFu);
+}
+
+static void vdp_data(uint16_t v) {
+    if (g_vdp_code == 3) g_cram[(g_vdp_addr & 0x7Fu) >> 1] = v;
+    else if (g_vdp_code == 1) g_vram[(g_vdp_addr & 0xFFFFu) >> 1] = v;
+    g_vdp_addr += g_vdpreg[0x0F] ? g_vdpreg[0x0F] : 2u;
+}
+
+static void dump_vdp(const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    for (int i = 0; i < 0x8000; i++) { fputc(g_vram[i] >> 8, f); fputc(g_vram[i] & 0xFF, f); }
+    for (int i = 0; i < 64; i++) { fputc(g_cram[i] >> 8, f); fputc(g_cram[i] & 0xFF, f); }
+    fwrite(g_vdpreg, 1, sizeof(g_vdpreg), f);
+    fclose(f);
+}
 
 static inline uint8_t rd8(uint32_t addr) {
     return (addr < RAM_SIZE) ? s_ram[addr] : 0u;
@@ -30,10 +71,12 @@ static inline uint32_t rd32(uint32_t addr) {
            ((uint32_t)s_ram[addr + 2u] << 8) | s_ram[addr + 3u];
 }
 static inline void wr8(uint32_t addr, uint8_t v) {
-    if (addr == 0x00FF0000u) { putchar(v); return; }
+    if (!g_genesis && addr == 0x00FF0000u) { putchar(v); return; }
     if (addr < RAM_SIZE) s_ram[addr] = v;
 }
 static inline void wr16(uint32_t addr, uint16_t v) {
+    if (g_genesis && addr == 0xC00004u) { vdp_ctrl(v); return; }
+    if (g_genesis && addr == 0xC00000u) { vdp_data(v); return; }
     if (addr + 1u < RAM_SIZE) {
         s_ram[addr]     = (uint8_t)((v >> 8) & 0xFFu);
         s_ram[addr + 1] = (uint8_t)(v & 0xFFu);
@@ -136,14 +179,27 @@ static void write_ea(uint8_t mode, uint8_t reg, uint8_t sz, uint32_t val) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) { fprintf(stderr, "usage: m68k_run <bin>\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: m68k_run <bin> [vdp-dump]\n"); return 2; }
     FILE *f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 2; }
-    size_t n = fread(s_ram + 0x1000u, 1, RAM_SIZE - 0x1000u, f);
+    size_t n = fread(s_ram, 1, RAM_SIZE, f);
     fclose(f);
-    (void)n;
 
-    for (uint64_t step = 0; step < 50000000ULL; step++) {
+    if (n >= 0x104u && memcmp(s_ram + 0x100u, "SEGA", 4) == 0) {
+        /* Sega Genesis cartridge: reset vector table at address 0. */
+        g_genesis = true;
+        A[7] = rd32(0u);
+        PC = rd32(4u);
+    } else {
+        memmove(s_ram + 0x1000u, s_ram, n);
+        memset(s_ram, 0, 0x1000u);
+    }
+
+    uint64_t step_limit = g_genesis ? 2000000000ULL : 50000000ULL;
+    uint32_t prev_pc = 0xFFFFFFFFu;
+    for (uint64_t step = 0; step < step_limit; step++) {
+        if (PC == prev_pc) break;   /* branch to self: the program has finished */
+        prev_pc = PC;
         uint16_t op = fetch16();
 
         if (op == 0x4E71u) continue; /* NOP */
@@ -193,10 +249,10 @@ int main(int argc, char **argv) {
         if (grp == 6) { /* BRA / BSR / Bcc */
             uint8_t cc = (op >> 8) & 0xFu;
             int32_t disp = (int8_t)(op & 0xFFu);
-            uint32_t base = PC;
             if (disp == 0) disp = (int16_t)fetch16();
-            if (cc == 1) { A[7] -= 4u; wr32(A[7], PC); PC = base + (uint32_t)disp; }
-            else if (eval_cc(cc)) { PC = base + (uint32_t)disp; }
+            uint32_t base = PC;   /* displacement is relative to the end of the instruction */
+            if (cc == 1) { A[7] -= 4u; wr32(A[7], PC); }
+            if (cc == 1 || eval_cc(cc)) PC = base + (uint32_t)disp;
             continue;
         }
         if (grp == 5) {
@@ -292,6 +348,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Unimplemented 68k opcode 0x%04X at 0x%08X\n", op, PC - 2u);
         return 3;
     }
+    if (g_genesis && argc >= 3) dump_vdp(argv[2]);
     printf("\nEXIT=%d\n", (int32_t)D[0]);
     return 0;
 }

@@ -1,6 +1,6 @@
 # CFabric Motorola 68000 (`--arch=68000` / `--arch=m68k`) Targets
 
-CFabric includes an experimental **Motorola 68000 (`MC68000`)** bare-metal backend (`--arch=68000` or `--arch=m68k`) targeting **Atari ST** (`.prg` / `.tos`), **Commodore Amiga** (`.adf`), and raw 68000 binaries (`.bin`).
+CFabric includes an experimental **Motorola 68000 (`MC68000`)** bare-metal backend (`--arch=68000` or `--arch=m68k`) targeting **Atari ST** (`.prg` / `.tos`), **Commodore Amiga** (`.adf`), **Sega Genesis / Mega Drive** (`.md` / `.gen`, see [`genesis-target.md`](genesis-target.md)), and raw 68000 binaries (`.bin`).
 
 ---
 

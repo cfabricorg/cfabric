@@ -163,10 +163,10 @@ static void emit_rt_smulh(void) {
     m68k_move_rr(&s_b, M68K_SZ_L, M68K_D0, M68K_D6);
     m68k_eor_l_rr(&s_b, M68K_D1, M68K_D6); /* D6 bit31 = result sign */
     m68k_tst_l(&s_b, M68K_D0);
-    m68k_bcc_w(&s_b, M68K_CC_PL, 4);
+    m68k_bcc_w(&s_b, M68K_CC_PL, 2);
     m68k_neg_l(&s_b, M68K_D0);
     m68k_tst_l(&s_b, M68K_D1);
-    m68k_bcc_w(&s_b, M68K_CC_PL, 4);
+    m68k_bcc_w(&s_b, M68K_CC_PL, 2);
     m68k_neg_l(&s_b, M68K_D1);
     /* D2 = p0 = a_lo * b_lo */
     m68k_move_rr(&s_b, M68K_SZ_L, M68K_D0, M68K_D2);
@@ -214,10 +214,10 @@ static void emit_rt_smulh(void) {
     m68k_bcc_w(&s_b, M68K_CC_PL, 0);
     m68k_not_l(&s_b, M68K_D0);
     m68k_tst_l(&s_b, M68K_D2);
-    m68k_bcc_w(&s_b, M68K_CC_NE, 4);
+    m68k_bcc_w(&s_b, M68K_CC_NE, 2);
     m68k_addq_l_d(&s_b, 1, M68K_D0);
     if (!s_b.measure) {
-        int16_t d = (int16_t)(s_b.off - br_done);
+        int16_t d = (int16_t)(s_b.off - br_done - 2u);
         s_b.buf[br_done]     = (uint8_t)((d >> 8) & 0xFFu);
         s_b.buf[br_done + 1] = (uint8_t)(d & 0xFFu);
     }
@@ -243,12 +243,12 @@ static void emit_rt_udiv32(void) {
     uint32_t after_sub = s_b.off;
     /* patch skip_fix */
     if (!s_b.measure) {
-        int16_t d = (int16_t)(after_sub - skip_fix);
+        int16_t d = (int16_t)(after_sub - skip_fix - 2u);
         s_b.buf[skip_fix]     = (uint8_t)((d >> 8) & 0xFFu);
         s_b.buf[skip_fix + 1] = (uint8_t)(d & 0xFFu);
     }
     m68k_subq_l_d(&s_b, 1, M68K_D3);
-    m68k_bcc_w(&s_b, M68K_CC_PL, (int16_t)(loop - (s_b.off + 2u)));
+    m68k_bcc_w(&s_b, M68K_CC_PL, (int16_t)(loop - (s_b.off + 4u)));
     m68k_move_rr(&s_b, M68K_SZ_L, M68K_D2, M68K_D1); /* D1 = remainder */
     m68k_move_post_sp_d(&s_b, M68K_SZ_L, M68K_D3);
     m68k_move_post_sp_d(&s_b, M68K_SZ_L, M68K_D2);
@@ -264,18 +264,18 @@ static void emit_rt_sdiv32(void) {
     m68k_move_rr(&s_b, M68K_SZ_L, M68K_D0, M68K_D3);
     m68k_eor_l_rr(&s_b, M68K_D1, M68K_D3);           /* D3 = quotient sign */
     m68k_tst_l(&s_b, M68K_D0);
-    m68k_bcc_w(&s_b, M68K_CC_PL, 4);                 /* skip NEG.L D0 (2B) + 2B */
+    m68k_bcc_w(&s_b, M68K_CC_PL, 2);                 /* skip NEG.L D0 (2B) + 2B */
     m68k_neg_l(&s_b, M68K_D0);
     m68k_tst_l(&s_b, M68K_D1);
-    m68k_bcc_w(&s_b, M68K_CC_PL, 4);
+    m68k_bcc_w(&s_b, M68K_CC_PL, 2);
     m68k_neg_l(&s_b, M68K_D1);
     /* Call rt_udiv32 */
-    m68k_bsr_w(&s_b, (int16_t)(s_rt_udiv_off - (s_b.off + 2u)));
+    m68k_bsr_w(&s_b, (int16_t)(s_rt_udiv_off - (s_b.off + 4u)));
     m68k_tst_l(&s_b, M68K_D3);
-    m68k_bcc_w(&s_b, M68K_CC_PL, 4);
+    m68k_bcc_w(&s_b, M68K_CC_PL, 2);
     m68k_neg_l(&s_b, M68K_D0);
     m68k_tst_l(&s_b, M68K_D2);
-    m68k_bcc_w(&s_b, M68K_CC_PL, 4);
+    m68k_bcc_w(&s_b, M68K_CC_PL, 2);
     m68k_neg_l(&s_b, M68K_D1);
     m68k_move_post_sp_d(&s_b, M68K_SZ_L, M68K_D3);
     m68k_move_post_sp_d(&s_b, M68K_SZ_L, M68K_D2);
@@ -396,7 +396,7 @@ static void emit_core(IPCore *core) {
         case OP_ABS:
             load_slot(M68K_D0, expr_slot(core, n->in0));
             m68k_tst_l(&s_b, M68K_D0);
-            m68k_bcc_w(&s_b, M68K_CC_PL, 4);
+            m68k_bcc_w(&s_b, M68K_CC_PL, 2);
             m68k_neg_l(&s_b, M68K_D0);
             store_slot(dst, M68K_D0);
             break;
@@ -545,11 +545,11 @@ static void emit_core(IPCore *core) {
             load_slot(M68K_D0, expr_slot(core, n->in0));
             uint32_t br_end = s_b.off + 2u;
             m68k_bra_w(&s_b, 0);
-            int16_t d1 = (int16_t)(s_b.off - br_false);
+            int16_t d1 = (int16_t)(s_b.off - br_false - 2u);
             s_b.buf[br_false]     = (uint8_t)((d1 >> 8) & 0xFFu);
             s_b.buf[br_false + 1] = (uint8_t)(d1 & 0xFFu);
             load_slot(M68K_D0, expr_slot(core, n->in1));
-            int16_t d2 = (int16_t)(s_b.off - br_end);
+            int16_t d2 = (int16_t)(s_b.off - br_end - 2u);
             s_b.buf[br_end]     = (uint8_t)((d2 >> 8) & 0xFFu);
             s_b.buf[br_end + 1] = (uint8_t)(d2 & 0xFFu);
             store_slot(dst, M68K_D0);
@@ -563,11 +563,11 @@ static void emit_core(IPCore *core) {
             load_slot(M68K_D0, expr_slot(core, n->in1));
             uint32_t br_end = s_b.off + 2u;
             m68k_bra_w(&s_b, 0);
-            int16_t d1 = (int16_t)(s_b.off - br_true);
+            int16_t d1 = (int16_t)(s_b.off - br_true - 2u);
             s_b.buf[br_true]     = (uint8_t)((d1 >> 8) & 0xFFu);
             s_b.buf[br_true + 1] = (uint8_t)(d1 & 0xFFu);
             load_slot(M68K_D0, expr_slot(core, n->in0));
-            int16_t d2 = (int16_t)(s_b.off - br_end);
+            int16_t d2 = (int16_t)(s_b.off - br_end - 2u);
             s_b.buf[br_end]     = (uint8_t)((d2 >> 8) & 0xFFu);
             s_b.buf[br_end + 1] = (uint8_t)(d2 & 0xFFu);
             store_slot(dst, M68K_D0);
@@ -582,11 +582,11 @@ static void emit_core(IPCore *core) {
             if (n->aux) m68k_addq_l_d(&s_b, n->aux, M68K_D0);
             uint32_t br_end = s_b.off + 2u;
             m68k_bra_w(&s_b, 0);
-            int16_t d1 = (int16_t)(s_b.off - br_zero);
+            int16_t d1 = (int16_t)(s_b.off - br_zero - 2u);
             s_b.buf[br_zero]     = (uint8_t)((d1 >> 8) & 0xFFu);
             s_b.buf[br_zero + 1] = (uint8_t)(d1 & 0xFFu);
             load_slot(M68K_D0, expr_slot(core, n->in0));
-            int16_t d2 = (int16_t)(s_b.off - br_end);
+            int16_t d2 = (int16_t)(s_b.off - br_end - 2u);
             s_b.buf[br_end]     = (uint8_t)((d2 >> 8) & 0xFFu);
             s_b.buf[br_end + 1] = (uint8_t)(d2 & 0xFFu);
             store_slot(dst, M68K_D0);
@@ -698,6 +698,7 @@ static void emit_core(IPCore *core) {
                     m68k_movea_l_imm(&s_b, 0x00FF0000u, M68K_A0);
                     m68k_move_d_to_ind(&s_b, M68K_SZ_B, M68K_D0, M68K_A0);
                 }
+                /* Genesis has no debug console: D0 keeps the character. */
             } else if (strcmp(fn, "xbios_physbase") == 0) {
                 m68k_move_imm16_pre_sp(&s_b, 2u);
                 m68k_trap(&s_b, 14);
@@ -767,7 +768,9 @@ static void emit_core(IPCore *core) {
     for (uint32_t i = core_fix_start; i < s_fix_cnt; i++) {
         if (s_fix[i].kind == MFIX_BR16) {
             uint32_t target = s_lbl[s_fix[i].target];
-            int32_t disp = (int32_t)target - (int32_t)s_fix[i].off;
+            /* The displacement is relative to the end of the instruction:
+             * the fixup points at the extension word, so PC = off + 2. */
+            int32_t disp = (int32_t)target - (int32_t)(s_fix[i].off + 2u);
             if (disp < -32768 || disp > 32767)
                 cf_die(0, "68000 branch displacement out of 16-bit range (%d)", disp);
             s_b.buf[s_fix[i].off]     = (uint8_t)(((uint16_t)(int16_t)disp >> 8) & 0xFFu);
@@ -813,7 +816,7 @@ void cf_bitstream_emit_68k(void) {
             else if (f.kind == MFIX_RT_SMULH) target = s_rt_smulh_off;
             else if (f.kind == MFIX_RT_UDIV) target = s_rt_udiv_off;
             else target = s_rt_sdiv_off;
-            int32_t disp = (int32_t)target - (int32_t)f.off;
+            int32_t disp = (int32_t)target - (int32_t)(f.off + 2u);
             if (disp < -32768 || disp > 32767)
                 cf_die(0, "68000 branch displacement out of 16-bit range (%d)", disp);
             s_b.buf[f.off]     = (uint8_t)(((uint16_t)(int16_t)disp >> 8) & 0xFFu);

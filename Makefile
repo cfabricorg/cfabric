@@ -209,6 +209,7 @@ endif
         test-mips32-qemu test-mips32-object test-or1k-qemu \
         test-ps1 ps1-mandelbrot ps1-mandelbrot-run \
         test-n64 n64-ipl3 n64-mandelbrot n64-mandelbrot-run \
+        test-genesis genesis-mandelbrot genesis-mandelbrot-run \
         test-s390x test-s390x-enc test-s390x-image test-s390x-object test-s390x-link \
         test-coverage test-coverage-run test-selfhost \
         test-pdp11 test-pdp11-enc test-pdp11-emu test-pdp11-sav test-pdp11-simh test-wren test-wrenvm test-wren-native bench-wren \
@@ -543,6 +544,18 @@ n64-mandelbrot: $(TARGET) n64-ipl3
 N64_EMU ?= mupen64plus
 n64-mandelbrot-run: n64-mandelbrot
 	$(N64_EMU) build/n64/mandel.z64
+
+test-genesis: $(TARGET)
+	@python3 tests/test_genesis.py
+
+genesis-mandelbrot: $(TARGET)
+	@mkdir -p build/genesis
+	./$(TARGET) --arch=genesis -o build/genesis/mandel.md examples/mandelbrot_genesis.c
+
+# Load the ROM in a Genesis emulator (override GENESIS_EMU for your emulator).
+GENESIS_EMU ?= blastem
+genesis-mandelbrot-run: genesis-mandelbrot
+	$(GENESIS_EMU) build/genesis/mandel.md
 
 test-mips32-object: $(TARGET)
 	@python3 tests/test_mips32_object.py; rc=$$?; \

@@ -1091,7 +1091,8 @@ typedef struct {
     uint16_t  m6502_stack_top;
     uint8_t   m6502_target;    /* 0=raw, 1=c64(.prg), 2=apple2(.a2), 3=apple1(.a1/.mon), 4=bbc(.ssd), 5=atari800(.xex), 6=nes(.nes) */
     uint32_t  m68k_code_base;
-    uint8_t   m68k_target;     /* 0=raw(.bin), 1=atari_st(.prg/.tos), 2=amiga(.adf) */
+    uint8_t   m68k_target;     /* 0=raw(.bin), 1=atari_st(.prg/.tos), 2=amiga(.adf), 3=genesis(.md/.gen) */
+    uint8_t   m68k_genesis;    /* 1 = Sega Genesis / Mega Drive cartridge ROM */
     bool      i8086_exe;
     uint8_t   console_code_len; /* nonzero for direct DOS or CP/M console code */
     bool      console_only;    /* frontend requires constant output on this target */
@@ -1305,6 +1306,10 @@ static inline bool cf_target_psx(void) {
 }
 static inline bool cf_target_n64(void) {
     return g_cf.target_arch == ARCH_MIPS32 && g_cf.mips_is_n64;
+}
+/* Sega Genesis / Mega Drive: 68000 cartridge ROM with a VDP display. */
+static inline bool cf_target_genesis(void) {
+    return g_cf.target_arch == ARCH_M68K && g_cf.m68k_genesis;
 }
 
 /* Integers wider than the target's native word are lowered to a small
