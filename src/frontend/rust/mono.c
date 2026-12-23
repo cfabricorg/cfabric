@@ -1488,8 +1488,41 @@ static bool mono_unify_type_param(RsModule *mod, RsTypeKind pty, int psid,
 static bool mono_infer_nested_param(RsModule *mod, const RsParam *pm,
                                     RsTypeKind arg_ty, int arg_sid,
                                     RsTypeKind *tp_types, int *tp_sids,
-                                    size_t tp_count) {
+                                    size_t tp_count, const RsExpr *arg) {
     if (!pm || tp_count == 0) return false;
+    /* Array literals carry their element type outside (ty, sid). When the
+     * parameter is a slice/array of a type parameter, infer it from the
+     * literal itself. */
+    if (arg) {
+        const RsExpr *a = arg->kind == RS_EXPR_BORROW ? arg->u.borrow.expr : arg;
+        RsTypeKind ety = RS_TY_INFER;
+        int esid = -1;
+        if (a && a->kind == RS_EXPR_ARRAY_LIT && a->u.array_lit.elems.count > 0) {
+            ety = a->u.array_lit.elems.items[0]->type;
+            esid = a->u.array_lit.elems.items[0]->struct_id;
+        } else if (a && a->kind == RS_EXPR_ARRAY_REPEAT) {
+            ety = a->u.array_repeat.val->type;
+            esid = a->u.array_repeat.val->struct_id;
+        }
+        if (!rs_type_is_unresolved(ety)) {
+            int pi = -1;
+            if (pm->type == RS_TY_SLICE && pm->struct_id >= 0 &&
+                (size_t)pm->struct_id < mod->slice_count)
+                pi = rs_type_param_sid_index(
+                    mod->slices[pm->struct_id].elem_struct_id);
+            else if (pm->type == RS_TY_PTR && pm->struct_id >= 0 &&
+                     (size_t)pm->struct_id < mod->ptr_count &&
+                     mod->ptrs[pm->struct_id].elem_type == RS_TY_SLICE)
+                pi = rs_type_param_sid_index(
+                    mod->ptrs[pm->struct_id].elem_struct_id);
+            if (pi >= 0 && (size_t)pi < tp_count &&
+                rs_type_is_unresolved(tp_types[pi])) {
+                tp_types[pi] = ety;
+                tp_sids[pi] = esid;
+                return true;
+            }
+        }
+    }
     /* `&T`/`&mut T` parameters carry the pointee type in `pm->type`; the
      * argument is the reference value. Unify against what it points at. */
     if (pm->is_ref && arg_ty == RS_TY_PTR && arg_sid >= 0 &&
@@ -3099,7 +3132,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                         RsTypeKind nty = infer_arg_type(ctx, e->u.call.args.items[i], &nsid);
                         mono_infer_nested_param(ctx->mod, &tpl->params[i], nty,
                                                 nsid, tp_types, tp_sids,
-                                                tpl->type_param_count);
+                                                tpl->type_param_count,
+                                                e->u.call.args.items[i]);
                     }
                     continue;
                 }
@@ -3472,7 +3506,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                         }
                     } else {
                         mono_infer_nested_param(ctx->mod, pm, aty, asid, ptp, psid,
-                                                ptpl->type_param_count);
+                                                ptpl->type_param_count, NULL);
                     }
                 }
                 mono_infer_enclosing_struct_args(ctx->mod, ptpl, ptp, psid);
@@ -3599,7 +3633,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                                                         &nsid);
                         mono_infer_nested_param(ctx->mod, pm, nty, nsid,
                                                 tp_types, tp_sids,
-                                                tpl->type_param_count);
+                                                tpl->type_param_count,
+                                                e->u.method_call.args.items[i]);
                         continue;
                     }
                     RsExpr *arg = e->u.method_call.args.items[i];
