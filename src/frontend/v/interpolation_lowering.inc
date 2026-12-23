@@ -703,6 +703,11 @@ static VValue parse_dump(VParser *p, int at) {
 }
 
 static VValue aggregate_element_string(VParser *p, VValue value, VDisplayStyle style, int at) {
+    if (underlying(value.type) == VT_C_STRING) {
+        VValue empty = string_constant(p, "");
+        VValue text = {.type = VT_STRING, .wire = word_select(p, value.wire, value.wire, empty.wire)};
+        return format_string(p, "C\"%s\"", (VValue[4]){[3] = text}, 4, at);
+    }
     VType target = single_pointer_target(value.type);
     if (string_reference(value.type) || (target && scalar_pointer_target(value.type) && !c_pointer(target))) {
         uint16_t result = typed_slot(p, VT_STRING);

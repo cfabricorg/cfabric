@@ -2924,6 +2924,10 @@ fn main() {
 
 def test_record_display():
     source = r"""
+struct CText {
+    first charptr
+    second charptr
+}
 struct Leaf { n int }
 struct Pair {
     left &Leaf = unsafe { nil }
@@ -2939,6 +2943,9 @@ type PairAlias = (int, string)
 fn pair() (int, string) { return 7, 'text' }
 
 fn main() {
+    strings := CText{first: c'hello', second: charptr(0)}
+    assert strings.str().contains('first: C"hello"')
+    assert strings.str().contains('second: C""')
     mut n, text := pair()
     n++
     text += '!'
