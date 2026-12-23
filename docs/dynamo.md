@@ -72,6 +72,25 @@ variable, a scale row (`E+01`, ...), and values scaled to that row.
   directory as `dynamo_<run>_<n>.svg`: one panel per scale group, with axes,
   automatic or explicit `(min,max)` scales, and a legend.
 
+## Example charts
+
+![World2 charts](img/dynamo_world2.png)
+
+*World2 (`examples/dynamo/world2.dyn`, run `ORIG`): population, pollution
+ratio, capital investment, quality of life and non-renewable resources, each
+on its own scale group.*
+
+![World3 standard run](img/dynamo_world3_standard.png)
+
+*World3 standard run (`examples/dynamo/runs/standard.dyn`): non-renewable
+resources, industrial output and food per capita, population and persistent
+pollution.*
+
+![Epidemic model](img/dynamo_epidemic.png)
+
+*The epidemic example (`examples/dynamo/epidemic.dyn`): infected and
+susceptible population.*
+
 ## Extensions for big decks
 
 The World3 deck is ~600 lines and expands to far more IR than a single
