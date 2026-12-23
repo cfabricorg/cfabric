@@ -728,3 +728,25 @@ fn test_interface_assert_and_pointer_match() {
 	other := Context('text')
 	assert matched_context_text(&other) == 'missing'
 }
+
+struct NamedPoint {
+	x int
+}
+
+fn (point &NamedPoint) str() string {
+	return 'p${point.x}'
+}
+
+fn test_interface_str_preserves_boxed_pointer() {
+	for i, item in [Context(&NamedPoint{1}), Context(NamedPoint{2})] {
+		want := if i == 0 { '&p1' } else { 'p2' }
+		if item is NamedPoint {
+			assert item.str() == want
+			assert (item as NamedPoint).str() == want
+			assert (item as Printable).str() == '&p${item.x}'
+		} else {
+			assert false
+		}
+	}
+	assert Printable(&NamedPoint{3}).str() == 'p3'
+}

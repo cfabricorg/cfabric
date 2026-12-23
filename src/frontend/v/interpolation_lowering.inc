@@ -89,6 +89,17 @@ static VValue format_string(VParser *p, const char *format, VValue *args, uint8_
     return format_with_args(p, string_constant(p, format), args, count, at);
 }
 
+static VValue boxed_method_text(VParser *p, VValue receiver, VToken member, VValue result) {
+    if (!receiver.interface_box || result.type != VT_STRING || !cf_str_eq(member.text, CF_STR_LIT("str")))
+        return result;
+    VValue box = {.type = VT_POINTER, .wire = receiver.interface_box - 1};
+    VValue tag = load_field(p, box, &interface_identity_field);
+    uint16_t reference = op(p, OP_AND, tag.wire, constant(p, VT_INT, V_BOXED_POINTER).wire);
+    VValue prefix = {.type = VT_STRING, .wire = emit(p, OP_MUX, FLAG_PURE, 0,
+        string_constant(p, "&").wire, string_constant(p, "").wire, reference, 0)};
+    return format_string(p, "%s%s", (VValue[5]){[3] = prefix, [4] = result}, 5, member.line);
+}
+
 /* V's fixed notation always spells positive infinity with a plus sign.
  * Select the flag before formatting so width and alignment include it. */
 static VValue fixed_float_string(VParser *p, VValue value, VInterpolationFormat spec, int at) {

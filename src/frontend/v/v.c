@@ -93,6 +93,7 @@ typedef struct {
 typedef struct {
     VType type;
     uint16_t wire, string_binding, shared_address;
+    uint16_t interface_box; /* Source header for str() on an extracted record, plus one. */
     uint16_t string_size; /* Byte-count wire plus one, or zero when absent. */
     uint16_t string_address; /* Address of a string binding, plus one. */
     uint16_t iteration_address; /* Address of a mutable iteration element, plus one. */
@@ -1773,11 +1774,23 @@ static void remember_dynamic_tag(VDynamicTags *tags, VType tag, int at) {
     tags->data[tags->count++] = tag;
 }
 
-static VValue interface_value(VParser *p, VType type, VType tag, VValue payload) {
+/* Type IDs occupy 31 bits. Preserve whether the caller supplied a struct
+ * pointer in the high bit, independently of the method dispatch tag. */
+#define V_BOXED_POINTER (UINT32_C(1) << 31)
+
+static VValue interface_match_tag(VParser *p, VValue value) {
+    VValue tag = load_field(p, value, &interface_identity_field);
+    tag.wire = op(p, OP_AND, tag.wire, constant(p, VT_INT, INT32_MAX).wire);
+    return tag;
+}
+
+static VValue interface_value(VParser *p, VType type, VType tag, VValue payload, bool reference) {
     remember_dynamic_tag(&interface_tags, tag, line(p));
     VValue value = new_record(p, type);
     store_field(p, value, &sum_tag_field, constant(p, VT_INT, tag));
-    store_field(p, value, &interface_identity_field, constant(p, VT_INT, interface_identity(tag, line(p))));
+    uint32_t identity = interface_identity(tag, line(p));
+    if (reference) identity |= V_BOXED_POINTER;
+    store_field(p, value, &interface_identity_field, constant(p, VT_INT, identity));
     VField field = {.type = payload.type, .offset = 8};
     if (cf_type_size(abi_type(payload.type)) < 8)
         store_field(p, value, &interface_data_field, constant(p, VT_POINTER, 0));
@@ -1951,10 +1964,11 @@ static VValue copy_array_value(VParser *p, VValue value, VValue owner, VRecordOp
 static VValue transfer_array_value(VParser *p, VValue value, VValue owner);
 static VValue application_allocations(VParser *p, int at);
 
-static VValue bind_interface(VParser *p, VType type, VValue payload, int at, bool borrow);
+static VValue bind_interface(VParser *p, VType type, VValue payload, int at, bool borrow, bool reference);
 
 static VValue pack_interface(VParser *p, VType type, VValue payload, int at, bool borrow) {
     if (interface_type(payload.type)) return project_interface(p, type, payload, at);
+    bool reference = record_type(single_pointer_target(payload.type));
     if (record_type(payload.type)) {
         const VRecord *record = record_of(payload.type);
         if (!record->is_map && !record->is_option && !record->is_sum && !record->is_tuple &&
@@ -1980,13 +1994,13 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
     if (record_type(payload.type) || result_type(payload.type) ||
         payload.type == VT_VOID || payload.type == VT_NIL || payload.type == VT_NONE)
         cf_die(at, "V: interface '%s' requires a scalar or an existing pointer", type_name(type));
-    return bind_interface(p, type, payload, at, borrow);
+    return bind_interface(p, type, payload, at, borrow, reference);
 }
 
 /* A dynamic cast can reuse the boxed payload without taking ownership again. */
-static VValue bind_interface(VParser *p, VType type, VValue payload, int at, bool borrow) {
+static VValue bind_interface(VParser *p, VType type, VValue payload, int at, bool borrow, bool reference) {
     VType tag = interface_tag(payload.type);
-    VValue value = interface_value(p, type, tag, payload);
+    VValue value = interface_value(p, type, tag, payload, reference);
     value.writable = payload.writable;
     const VRecord *interface = record_of(type);
     for (uint32_t i = 0; i < interface->field_count; i++) {
@@ -8177,6 +8191,7 @@ static VValue dynamic_interface_cast(VParser *p, VValue source, VType target, in
         result.type = target;
     }
     result.writable = source.writable;
+    result.interface_box = result.wire + 1;
     return result;
 }
 
@@ -8198,7 +8213,7 @@ static VValue variant_test(VParser *p, VValue value, VType target, CfStr spellin
         else if (!interface_type(value.type))
             cf_die(op.line, "V: '%.*s' requires an interface or sum type", CF_STR_FMT(op.text));
         else expected = interface_identity(expected, op.line);
-        tag = load_field(p, value, interface_type(value.type) ? &interface_identity_field : &sum_tag_field);
+        tag = interface_type(value.type) ? interface_match_tag(p, value) : load_field(p, value, &sum_tag_field);
     }
     return compare(p, op.kind == V_NOT_IS ? CC_NE : CC_EQ, tag, constant(p, VT_INT, expected));
 }
@@ -8214,6 +8229,8 @@ static VValue interface_payload(VParser *p, VValue value, VType target, int at) 
     VValue cast = load_field(p, value, &field);
     if (underlying(value.type) == VT_ERROR && !scalar_error_type(target)) cast = error_inline_data(p, value, cast);
     cast.type = target;
+    if (interface_type(value.type) && record_type(method_receiver_type(target)))
+        cast.interface_box = value.wire + 1;
     return cast;
 }
 
@@ -9836,7 +9853,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             }
             int entry = interface_type(value.type) ? field_index(record_of(value.type), member.text) : -1;
             if (entry >= 0 && !record_of(value.type)->fields[entry].interface_field) {
-                value = parse_interface_method(p, value, member);
+                VValue result = parse_interface_method(p, value, member);
+                value = boxed_method_text(p, value, member, result);
                 continue;
             }
             if (method < 0 && (byte_pointer(value.type) || underlying(value.type) == VT_C_STRING) &&
@@ -10203,7 +10221,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             if (method < 0) method = find_method(p, value, member, true);
             /* V also permits a reflected call to a mutable method on a value receiver. */
             if (record_type(target) || reflected_call) value.writable = true;
-            value = parse_function_call(p, method, &value, reflected_call);
+            VValue result = parse_function_call(p, method, &value, reflected_call);
+            value = boxed_method_text(p, value, member, result);
             if (reflected_call && !option_type(value.type) && !result_type(value.type) && take(p, V_OR_BLOCK))
                 skip_block(&p->lex);
             if (functions[method].inactive) g_cf.node_count = first_operand;
@@ -10670,9 +10689,10 @@ static void lower_record_helper(VParser *p, VRecordHelper helper) {
             uint32_t next = label(p);
             branch(p, OP_BRNZ, compare(p, CC_NE, tag, constant(p, VT_INT, type)).wire, next);
             branch(p, OP_BRZ, a.wire, matched);
-            if (record_type(type)) type = typed_pointer_tag(type, 1, line(p));
+            bool reference = record_type(type);
+            if (reference) type = typed_pointer_tag(type, 1, line(p));
             VValue payload = interface_payload(p, source, type, line(p));
-            copy_record(p, a, bind_interface(p, helper.type, payload, line(p), false));
+            copy_record(p, a, bind_interface(p, helper.type, payload, line(p), false, reference));
             jump(p, matched);
             mark(p, next);
         }
@@ -13791,7 +13811,7 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
     const VRecord *sum = sum_type(subject.type) ? record_of(subject.type) : NULL;
     bool error = underlying(subject.type) == VT_ERROR;
     VValue tag = error ? error_tag(p, subject)
-                       : load_field(p, subject, sum ? &sum_tag_field : &interface_identity_field);
+                       : sum ? load_field(p, subject, &sum_tag_field) : interface_match_tag(p, subject);
     uint32_t end = label(p);
     uint64_t covered = 0;
     bool terminates = true;
