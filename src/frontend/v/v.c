@@ -14374,7 +14374,7 @@ static VType parse_pointer_target(VParser *p, unsigned depth) {
         if (cf_str_eq(target.text, CF_STR_LIT("char")))
             return depth == 1 ? VT_C_STRING : pointer_tag(target, depth, false, VT_VOID);
         VType builtin = builtin_type(target);
-        if (builtin == VT_ARRAY_VIEW || vlib_scalar_receiver(builtin))
+        if (builtin == VT_ARRAY_VIEW || int128_type(builtin) || vlib_scalar_receiver(builtin))
             return typed_pointer_tag(builtin, depth, target.line);
         if (builtin) return pointer_tag(target, depth, false, VT_VOID);
         VType bound = bound_type(p, target.text);

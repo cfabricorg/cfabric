@@ -2361,6 +2361,13 @@ mut:
     first i128
     second u128
 }
+fn swap_wide(a &u128, b &u128) {
+    unsafe {
+        tmp := *a
+        *a = *b
+        *b = tmp
+    }
+}
 fn main() {
     assert sizeof(Wide) == 48
     assert __offsetof(Wide, first) == 16
@@ -2377,6 +2384,10 @@ fn main() {
     high := u128(1) << 64
     assert typeof(high + u64(1)).name == "u128" && typeof(1 + high).name == "u128"
     assert typeof(u64(1) << high).name == "u64" && typeof(i128(-1) >>> 1).name == "u128"
+    mut x := low
+    mut y := high
+    swap_wide(&x, &y)
+    assert x == high && y == low
     assert low + 1 == high && high - 1 == low
     assert low * low == u128(1) - (high << 1)
     assert low < high && i128(-1) < i128(0) && i128(-1) >> 127 == i128(-1)
