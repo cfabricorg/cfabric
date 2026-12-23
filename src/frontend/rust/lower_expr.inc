@@ -4233,6 +4233,15 @@ static Value method(Lower *l, const RsExpr *e) {
             if (et_expr.kind == RS_TY_SLICE && et_expr.id >= 0 &&
                 (size_t)et_expr.id < l->mod->slice_count)
                 vst = et_expr;
+            /* `.cast::<U>()` on a pointer to a slice keeps only the data
+             * pointer, which is already the first word of the value. It must
+             * not go through slice_method, which would treat the pointer as
+             * a slice of its own. */
+            if (!list->count && et_expr.kind == RS_TY_PTR &&
+                (named(e->u.method_call.name, e->u.method_call.name_len, "cast") ||
+                 named(e->u.method_call.name, e->u.method_call.name_len, "cast_mut") ||
+                 named(e->u.method_call.name, e->u.method_call.name_len, "cast_const")))
+                return value(et_expr, a.w);
             if (list->count > 8)
                 cf_micro_diag_error_at(e->span.line, e->span.col,
                                        "invalid builtin method");
