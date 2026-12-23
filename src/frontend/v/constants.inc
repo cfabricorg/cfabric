@@ -824,11 +824,16 @@ static VStaticValue fold_float(VStaticValue left, VStaticValue right, VToken op)
                           .value.real = type == VT_F32 ? (float)result : result};
 }
 
+static void resolve_enum_member(VParser *p, VType owner, size_t index);
+static VType comptime_type_expression(VParser *p);
+
 static VStaticValue static_enum_member(VParser *p, VType type, VToken member) {
     if (flag_enum_type(type) && cf_str_eq(member.text, CF_STR_LIT("zero")) && take(p, '(')) {
         expect(p, ')', "')' after zero");
         return (VStaticValue){.type = type};
     }
+    const VEnumMember *entry = lookup_enum_member(type, member.text);
+    if (entry && entry->pending) resolve_enum_member(p, enum_identity(type), entry - enum_members.data);
     return (VStaticValue){.type = type, .value.integer = find_enum_member(type, member)};
 }
 
@@ -1153,6 +1158,8 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
         }
         if (!p->expected_enum) cf_die(member.line, "V: shorthand enum member needs a known enum type");
         entry = static_enum_member(p, p->expected_enum, member);
+        if (p->initializing_enum == entry.type)
+            entry.type = underlying(entry.type);
     } else if (!negative && !positive && (take(p, V_TRUE) || take(p, V_FALSE))) {
         entry.type = VT_BOOL;
         entry.value.integer = literal_token.kind == V_TRUE;
@@ -1168,15 +1175,28 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
         entry = c_numeric_constant(p, expect(p, V_NAME, "a C numeric constant"));
         if (negative && floating(entry.type)) entry.value.real = -entry.value.real;
         else if (negative) entry = integer_bits(entry.type, 0 - (uint64_t)entry.value.integer);
-    } else if (kind(p) == V_NAME && peek(p) == '[' && cf_str_eq(literal_token.text, CF_STR_LIT("typeof"))) {
-        v_advance(&p->lex);
+    } else if (kind(p) == V_NAME && (peek(p) == '[' || peek(p) == '(') &&
+               cf_str_eq(literal_token.text, CF_STR_LIT("typeof"))) {
         VType type = VT_VOID;
-        if (p->scanning_static) {
+        if (peek(p) == '(') {
+            if (p->scanning_static) {
+                v_advance(&p->lex);
+                if (!v_skip_group(&p->lex, '(')) cf_die(literal_token.line, "V: invalid typeof expression");
+            } else type = comptime_type_expression(p);
+        } else if (p->scanning_static) {
+            v_advance(&p->lex);
             if (!v_skip_group(&p->lex, '[') || kind(p) != '(' || !v_skip_group(&p->lex, '('))
                 cf_die(literal_token.line, "V: invalid typeof expression");
-        } else type = reflected_type_argument(p);
+        } else {
+            v_advance(&p->lex);
+            type = reflected_type_argument(p);
+        }
         expect(p, '.', "'.' before typeof property");
         VToken property = expect(p, V_NAME, "a typeof property");
+        if (cf_str_eq(property.text, CF_STR_LIT("name"))) {
+            if (p->scanning_static) return (VStaticValue){0};
+            return (VStaticValue){.type = VT_STRING, .value.string = v_store_string_text(cf_str_cstr(type_name(type)), property.line)};
+        }
         if (!cf_str_eq(property.text, CF_STR_LIT("idx"))) cf_die(property.line, "V: expected typeof index");
         if (p->scanning_static) return (VStaticValue){0};
         entry.type = VT_INT;

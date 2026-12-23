@@ -311,3 +311,29 @@ fn test_reflected_enum_numeric_comparison() {
 		assert '${item.value}' == 'last'
 	}
 }
+
+comptime fn plus_one(n int) int {
+	return n + 1
+}
+
+@[_allow_multiple_values]
+enum First {
+	start = plus_one(int(Second.base))
+	again = .start
+	after = .start + 1
+	seed = initial
+	next
+}
+
+enum Second {
+	base = int(First.next)
+}
+
+const initial = 40
+
+fn test_forward_enum_members() {
+	assert int(First.start) == 42
+	assert int(First.again) == 42
+	assert int(First.after) == 43
+	assert $comptime(typeof(Second.base).name) == 'Second'
+}

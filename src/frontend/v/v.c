@@ -185,7 +185,7 @@ typedef struct {
     int string_alloc_core, literal_size_core;
     uint32_t arguments_offset, allocations_offset, strings_offset, exit_callbacks_offset;
     uint32_t workers_offset, sentinel_offset, none_error_offset;
-    VType result_type, expected_enum, expected_integer, expected_record_reference, expected_branch;
+    VType result_type, expected_enum, expected_integer, expected_record_reference, expected_branch, initializing_enum;
     bool in_defer, in_constant, unsafe, tests, declaring_records, direct_array_access, noreturn;
     bool scanning_static, saving_static, array_scope_used, load_builtin_declarations, short_record_argument;
     unsigned constant_map_value_depth;
@@ -355,13 +355,16 @@ typedef struct {
     uint16_t module, file, generic, bindings;
     size_t enum_first, enum_count, enum_values;
     VMemberAttributes attributes;
-    bool public, resolving, flag_enum;
+    bool public, resolving, flag_enum, allow_multiple;
 } VNamedType;
 
 typedef struct {
     CfStr name;
     int64_t value;
     VMemberAttributes attributes;
+    VLexer initializer;
+    int line;
+    bool pending, resolving;
 } VEnumMember;
 
 typedef struct {
@@ -15504,6 +15507,80 @@ static void register_builtin_enums(VParser *p) {
 
 static VMemberAttributes parse_member_attributes(VParser *p, bool *required);
 
+/* Resolve individual members so a forward reference can reenter an
+ * enum through an independent member without forming a cycle. */
+static void resolve_enum_member(VParser *p, VType owner, size_t index) {
+    VEnumMember *member = &enum_members.data[index];
+    if (!member->pending) return;
+    if (member->resolving) cf_die(member->line, "V: circular enum value '%.*s'", CF_STR_FMT(member->name));
+    member->resolving = true;
+    enter(p);
+    const VNamedType *type = alias_of(owner);
+    VType base = type->base;
+    bool flag = type->flag_enum;
+    unsigned width = integer_width(base);
+    bool uns = unsigned_integer(base);
+    uint64_t max = (uns ? UINT64_MAX : INT64_MAX) >> (64 - width);
+    int64_t min = uns ? 0 : -(int64_t)max - 1;
+    uint64_t next = 0;
+    bool overflow = false;
+    if (member->initializer.token.kind) {
+        VLexer saved = p->lex;
+        uint16_t file = p->file;
+        VType expected = p->expected_enum, integer = p->expected_integer;
+        VType initializing = p->initializing_enum;
+        VComptimeFrame *frame = p->comptime_frame;
+        const char *path = g_cf.diagnostic_file;
+        p->lex = member->initializer;
+        p->file = type->file;
+        p->expected_enum = p->initializing_enum = owner;
+        p->expected_integer = VT_VOID;
+        p->comptime_frame = NULL;
+        g_cf.diagnostic_file = p->program->files[p->file].path;
+        VStaticValue initial = enum_initializer(p, member->name);
+        member = &enum_members.data[index];
+        if (!integer_width(initial.type)) cf_die(member->line, "V: an enum value must be an integer");
+        next = (uint64_t)initial.value.integer;
+        bool nonnegative = unsigned_integer(initial.type) || initial.value.integer >= 0;
+        overflow = nonnegative ? next > max : initial.value.integer < min;
+        p->lex = saved;
+        p->file = file;
+        p->expected_enum = expected;
+        p->expected_integer = integer;
+        p->initializing_enum = initializing;
+        p->comptime_frame = frame;
+        g_cf.diagnostic_file = path;
+    } else if (index != type->enum_first) {
+        resolve_enum_member(p, owner, index - 1);
+        uint64_t previous = (uint64_t)enum_members.data[index - 1].value;
+        if (flag) previous = (unsigned)__builtin_ctzll(previous);
+        overflow = previous == max;
+        next = previous + 1;
+    }
+    member = &enum_members.data[index];
+    if (overflow || (flag && next >= width))
+        cf_die(member->line, "V: enum value overflows %s", type_name(base));
+    member->value = integer_bits(base, flag ? UINT64_C(1) << next : next).value.integer;
+    member->pending = member->resolving = false;
+    p->depth--;
+}
+
+static void resolve_enum(VParser *p, VType owner) {
+    const VNamedType *type = alias_of(owner);
+    size_t first = type->enum_first, count = type->enum_count;
+    if (!count || type->enum_values) return;
+    for (size_t i = first; i < first + count; i++) {
+        resolve_enum_member(p, owner, i);
+        VEnumMember *member = &enum_members.data[i];
+        bool duplicate = false;
+        for (size_t j = first; j < i; j++)
+            if (member->value == enum_members.data[j].value) duplicate = true;
+        VNamedType *resolved = &named_types.data[owner - VT_ALIAS_BASE];
+        if (duplicate && !resolved->allow_multiple) cf_die(member->line, "V: duplicate enum value");
+        resolved->enum_values += !duplicate;
+    }
+}
+
 static void register_enum(VParser *p, bool public, bool flag, bool allow_multiple, VLexer attributes) {
     VToken name = expect(p, V_NAME, "an enum name");
     VType base = flag ? VT_U32 : VT_I32;
@@ -15526,39 +15603,29 @@ static void register_enum(VParser *p, bool public, bool flag, bool allow_multipl
     type->flag_enum = flag;
     type->enum_first = enum_members.count;
     v_advance(&p->lex);
-    unsigned width = integer_width(base);
-    bool uns = unsigned_integer(base);
-    uint64_t max = (uns ? UINT64_MAX : INT64_MAX) >> (64 - width);
-    int64_t min = uns ? 0 : -(int64_t)max - 1;
-    uint64_t next = 0;
-    bool overflow = false;
+    type->allow_multiple = allow_multiple;
+    VType owner = (VType)(VT_ALIAS_BASE + (type - named_types.data));
+    size_t first = type->enum_first;
     while (!take(p, '}')) {
         VToken member = expect_member_name(p, "an enum member");
+        VEnumMember entry = {.name = member.text, .line = member.line, .pending = true};
         if (take(p, '=')) {
-            VStaticValue initial = enum_initializer(p, member.text);
-            if (!integer_width(initial.type)) cf_die(member.line, "V: an enum value must be an integer");
-            next = (uint64_t)initial.value.integer;
-            bool nonnegative = unsigned_integer(initial.type) || initial.value.integer >= 0;
-            overflow = nonnegative ? next > max : initial.value.integer < min;
+            entry.initializer = p->lex;
+            bool scanning = p->scanning_static;
+            p->scanning_static = true;
+            enum_initializer(p, member.text);
+            p->scanning_static = scanning;
         }
-        if (overflow || (flag && next >= width))
-            cf_die(member.line, "V: enum value overflows %s", type_name(base));
-        int64_t value = integer_bits(base, flag ? UINT64_C(1) << next : next).value.integer;
-        bool duplicate_value = false;
-        for (size_t i = type->enum_first; i < enum_members.count; i++) {
+        for (size_t i = first; i < enum_members.count; i++)
             if (cf_str_eq(member.text, enum_members.data[i].name))
                 cf_die(member.line, "V: duplicate enum member '%.*s'", CF_STR_FMT(member.text));
-            if (value == enum_members.data[i].value) duplicate_value = true;
-        }
-        if (duplicate_value && !allow_multiple) cf_die(member.line, "V: duplicate enum value");
-        type->enum_values += !duplicate_value;
-        VMemberAttributes attributes = parse_member_attributes(p, NULL);
-        add_enum_member((VEnumMember){member.text, value, attributes}, member.line);
-        overflow = next++ == max;
+        entry.attributes = parse_member_attributes(p, NULL);
+        add_enum_member(entry, member.line);
         take(p, ',');
     }
-    type->enum_count = enum_members.count - type->enum_first;
-    if (!type->enum_count) cf_die(name.line, "V: an enum needs at least one member");
+    if (first == enum_members.count) cf_die(name.line, "V: an enum needs at least one member");
+    named_types.data[owner - VT_ALIAS_BASE].enum_count = enum_members.count - first;
+    if (current_module(p) == V_BUILTIN_NAMESPACE) resolve_enum(p, owner);
 }
 
 static void resolve_alias_type(VParser *p, VType type) {
@@ -17491,6 +17558,7 @@ void v_compile_pipeline(const char *source, const char *path) {
             expect(&p, 0, "end of source");
         }
         if (p.declaring_records) {
+            for (size_t i = 0; i < named_types.count; i++) resolve_enum(&p, (VType)(VT_ALIAS_BASE + i));
             for (size_t i = 0; i < named_types.count; i++) resolve_alias_type(&p, (VType)(VT_ALIAS_BASE + i));
             for (VType type = VT_RECORD_BASE; type < VT_RECORD_BASE + record_count; type++)
                 layout_record(&p, record_of(type));
