@@ -1,12 +1,34 @@
 # Reference V compatibility notes
 
-**1 of 31 upstream findings remains open as of 2026-12-23.** The previous 30 fixes
+**2 of 32 upstream findings remain open as of 2026-12-23.** The previous 30 fixes
 are in [V `2f982fb48c`](https://github.com/vlang/v/commit/2f982fb48c6d7a9d81771a6400477a2310908da9).
 The 31 example programs for those findings produced matching output with
 Clang and native ARM64 on macOS. The failure descriptions refer to the
 older revisions named in each section.
 
 CFabric matches the 31 examples for the merged fixes on macOS ARM64.
+
+## Printing a narrowed sum alias pointer mistakes zero for nil
+
+**Open on V `2f982fb48c`**
+
+On macOS ARM64, both `v -gc none -cc clang run main.v` and
+`v -gc none -b arm64 run main.v` print `&nil`. The pointer refers to a
+sum containing the integer zero. CFabric prints the narrowed value `0`.
+The upstream [alias smart cast test](https://github.com/vlang/v/blob/2f982fb48c/vlib/v/tests/aliases/alias_smartcast_str_test.v)
+explicitly preserves the incorrect output in its last assertion.
+
+```v
+type Value = int | string
+type AliasValue = Value
+
+fn main() {
+    a := unsafe { &AliasValue(Value(int(0))) }
+    if a is int {
+        println(a)
+    }
+}
+```
 
 ## A computed u128 range bound loses its high word
 
