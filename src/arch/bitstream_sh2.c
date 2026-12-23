@@ -88,8 +88,8 @@ static void emit_const(uint8_t rn, uint32_t v) {
     if (rn != SH2_R0) sh2_mov_rr(&s_b, SH2_R0, rn);
 }
 
-/* Loads a constant into Rn without touching R0.  Uses R4 as the byte
- * temporary, so Rn must not be R4. */
+/* Loads a constant into Rn without touching R0.  Uses R3 as the byte
+ * temporary, so Rn must not be R3. */
 static void emit_const_ni(uint8_t rn, uint32_t v) {
     if (v <= 0x7Fu) {
         sh2_mov_imm(&s_b, (uint8_t)v, rn);
@@ -102,9 +102,9 @@ static void emit_const_ni(uint8_t rn, uint32_t v) {
     if (b0 & 0x80u) sh2_extu_b(&s_b, rn, rn);
     for (int i = first - 1; i >= 0; i--) {
         sh2_shll8(&s_b, rn);
-        sh2_mov_imm(&s_b, (uint8_t)((v >> (i * 8)) & 0xFFu), SH2_R4);
-        sh2_extu_b(&s_b, SH2_R4, SH2_R4);
-        sh2_or_rr(&s_b, SH2_R4, rn);
+        sh2_mov_imm(&s_b, (uint8_t)((v >> (i * 8)) & 0xFFu), SH2_R3);
+        sh2_extu_b(&s_b, SH2_R3, SH2_R3);
+        sh2_or_rr(&s_b, SH2_R3, rn);
     }
 }
 
@@ -268,21 +268,27 @@ static void emit_epilogue(void) {
 
 /* ---- Runtime helpers --------------------------------------------------- */
 
-static void emit_rt_udiv32(void) {
-    /* R0 = dividend, R1 = divisor -> R0 = quotient, R1 = remainder.
-     * Clobbers R2, R3, R4. */
-    s_rt_udiv_off = s_b.off;
-    sh2_div0u(&s_b);
-    sh2_mov_rr(&s_b, SH2_R0, SH2_R2);   /* R2 = dividend (becomes quotient) */
-    sh2_mov_rr(&s_b, SH2_R1, SH2_R3);   /* R3 = divisor */
-    sh2_mov_imm(&s_b, 0, SH2_R1);       /* R1 = remainder */
-    sh2_mov_imm(&s_b, 32, SH2_R4);      /* loop counter */
+static void emit_div_loop(void) {
+    /* R0 = |dividend|, R1 = |divisor| -> R0 = quotient, R3 = remainder.
+     * Restoring shift/subtract division.  Clobbers R3, R4. */
+    sh2_mov_imm(&s_b, 0, SH2_R3);        /* remainder */
+    sh2_mov_imm(&s_b, 32, SH2_R4);       /* bit counter */
     uint32_t loop = s_b.off;
-    sh2_rotcl(&s_b, SH2_R2);            /* T = MSB, R2 = R2<<1 | Q */
-    sh2_div1(&s_b, SH2_R3, SH2_R1);
+    sh2_shll(&s_b, SH2_R0);              /* T = dividend MSB, R0 <<= 1 */
+    sh2_rotcl(&s_b, SH2_R3);             /* remainder = remainder<<1 | T */
+    sh2_cmp_hs_rr(&s_b, SH2_R1, SH2_R3); /* remainder >= divisor ? */
+    sh2_bf(&s_b, 1);                     /* skip the subtract and set */
+    sh2_sub_rr(&s_b, SH2_R1, SH2_R3);
+    sh2_add_imm(&s_b, 1, SH2_R0);        /* LSB is 0 after the shift */
     sh2_dt(&s_b, SH2_R4);
     sh2_bf(&s_b, (int8_t)(((int32_t)loop - ((int32_t)s_b.off + 4)) / 2));
-    sh2_mov_rr(&s_b, SH2_R2, SH2_R0);
+}
+
+static void emit_rt_udiv32(void) {
+    /* R0 = dividend, R1 = divisor -> R0 = quotient, R1 = remainder. */
+    s_rt_udiv_off = s_b.off;
+    emit_div_loop();
+    sh2_mov_rr(&s_b, SH2_R3, SH2_R1);
     sh2_rts(&s_b);
     sh2_nop(&s_b);
 }
@@ -290,26 +296,17 @@ static void emit_rt_udiv32(void) {
 static void emit_rt_sdiv32(void) {
     /* R0 = dividend, R1 = divisor -> R0 = quotient, R1 = remainder. */
     s_rt_sdiv_off = s_b.off;
-    sh2_mov_rr(&s_b, SH2_R0, SH2_R5);   /* quotient sign = a ^ b */
+    sh2_mov_rr(&s_b, SH2_R0, SH2_R5);    /* quotient sign = a ^ b */
     sh2_xor_rr(&s_b, SH2_R1, SH2_R5);
-    sh2_mov_rr(&s_b, SH2_R0, SH2_R6);   /* remainder takes the dividend sign */
+    sh2_mov_rr(&s_b, SH2_R0, SH2_R6);    /* remainder takes the dividend sign */
     sh2_cmp_pz(&s_b, SH2_R0);
     sh2_bt(&s_b, 0);
     sh2_neg(&s_b, SH2_R0, SH2_R0);
     sh2_cmp_pz(&s_b, SH2_R1);
     sh2_bt(&s_b, 0);
     sh2_neg(&s_b, SH2_R1, SH2_R1);
-    sh2_div0u(&s_b);
-    sh2_mov_rr(&s_b, SH2_R0, SH2_R2);
-    sh2_mov_rr(&s_b, SH2_R1, SH2_R3);
-    sh2_mov_imm(&s_b, 0, SH2_R1);
-    sh2_mov_imm(&s_b, 32, SH2_R4);
-    uint32_t loop = s_b.off;
-    sh2_rotcl(&s_b, SH2_R2);
-    sh2_div1(&s_b, SH2_R3, SH2_R1);
-    sh2_dt(&s_b, SH2_R4);
-    sh2_bf(&s_b, (int8_t)(((int32_t)loop - ((int32_t)s_b.off + 4)) / 2));
-    sh2_mov_rr(&s_b, SH2_R2, SH2_R0);
+    emit_div_loop();
+    sh2_mov_rr(&s_b, SH2_R3, SH2_R1);
     sh2_cmp_pz(&s_b, SH2_R5);
     sh2_bt(&s_b, 0);
     sh2_neg(&s_b, SH2_R0, SH2_R0);
@@ -624,11 +621,11 @@ static void emit_core(IPCore *core) {
         case OP_UDIV:
         case OP_UMOD:
             s_need_udiv = true;
+            if (s_far_calls) emit_addr_fixup(SFIX_RT_ADDR, 0, SH2_R2);
             load_slot(SH2_R0, expr_slot(core, n->in0));
             load_slot(SH2_R1, expr_slot(core, n->in1));
             if (s_far_calls) {
-                emit_addr_fixup(SFIX_RT_ADDR, 0, SH2_R0);
-                sh2_jsr(&s_b, SH2_R0);
+                sh2_jsr(&s_b, SH2_R2);
                 sh2_nop(&s_b);
             } else {
                 add_fixup(SFIX_RT, s_b.off, 0);
@@ -641,11 +638,11 @@ static void emit_core(IPCore *core) {
         case OP_SMOD:
             s_need_udiv = true;
             s_need_sdiv = true;
+            if (s_far_calls) emit_addr_fixup(SFIX_RT_ADDR, 1, SH2_R2);
             load_slot(SH2_R0, expr_slot(core, n->in0));
             load_slot(SH2_R1, expr_slot(core, n->in1));
             if (s_far_calls) {
-                emit_addr_fixup(SFIX_RT_ADDR, 1, SH2_R0);
-                sh2_jsr(&s_b, SH2_R0);
+                sh2_jsr(&s_b, SH2_R2);
                 sh2_nop(&s_b);
             } else {
                 add_fixup(SFIX_RT, s_b.off, 1);

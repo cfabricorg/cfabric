@@ -104,7 +104,7 @@ disc or a homebrew SDK) and its security and area code blocks are spliced in:
 
 | Register | Offset | Value | Meaning |
 | :--- | :--- | :--- | :--- |
-| `TVMD` | `0x00` | `0x8001` | display on, 320x224, non-interlaced |
+| `TVMD` | `0x00` | `0x8000` | display on (bit 15), 320x224, non-interlaced (0 while filling VRAM) |
 | `RAMCTL` | `0x0E` | `0x0200` | VRAM partition |
 | `CYCA0L..CYCB1U` | `0x10` | `4444 4444 ffff ffff 4444 4444 cfff ffff` | VRAM cycle patterns |
 | `BGON` | `0x20` | `0x0001` | NBG0 on |
@@ -115,10 +115,11 @@ disc or a homebrew SDK) and its security and area code blocks are spliced in:
 | `PRINA` | `0xF8` | `0x0007` | NBG0 priority 7 |
 
 The register values follow the VDP2 manual's full-screen NBG0 bitmap
-example.  The bitmap lives at `0x05E00000` (one byte per dot, 512 bytes per
-row), the palette at `0x05F00000` (`0bBBBBBGGGGGRRRRR`), and the registers at
-`0x05F80000`.  The example writes the picture dot by dot, so the set appears
-progressively.
+example.  The bitmap lives at `0x25E00000` (one byte per dot, 512 bytes per
+row), the palette at `0x25F00000` (`0bBBBBBGGGGGRRRRR`), and the registers at
+`0x25F80000` - the cache-through mirror of the VDP area, as in Sega's
+examples.  The example fills the screen with a solid colour first and then
+writes the picture dot by dot, so the set appears progressively.
 
 ## Testing
 

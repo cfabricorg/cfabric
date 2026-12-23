@@ -8,6 +8,7 @@ SH-2 code).  Pixel output needs a Saturn emulator, so it is not checked here;
 the SH-2 code itself is covered by tests/test_sh2_qemu.py under QEMU.
 """
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CF = os.path.join(ROOT, "cfabric")
 EXAMPLE = os.path.join(ROOT, "examples", "mandelbrot_saturn.c")
+QEMU = shutil.which("qemu-sh4eb")
 
 IP_BASE = 0x06010000
 AIP_BASE = 0x06011000
@@ -100,11 +102,78 @@ def test_saturn_image():
         print("  [PASS] .iso/.ss output selects the Saturn writer")
 
 
+def host_cc():
+    for name in ("clang", "cc", "gcc"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def test_bitmap_render():
+    """Runs the example's drawing code in QEMU with the VDP2 registers, VRAM
+    and CRAM backed by plain arrays, and compares the resulting bitmap with
+    the same code compiled natively."""
+    print("\n=== Saturn NBG0 bitmap rendering ===")
+    cc = host_cc()
+    if not QEMU or not cc:
+        print("  [SKIP] qemu-sh4eb or a host C compiler is not installed")
+        return
+    src = open(EXAMPLE).read()
+    src = src.replace('#define VDP2_REG   ((volatile u16 *)0x25F80000u)',
+                      'static volatile u16 g_regs[0x100];\n'
+                      'static volatile u8 g_vram[512 * 256];\n'
+                      'static volatile u16 g_cram[256];\n'
+                      '#define VDP2_REG   ((volatile u16 *)g_regs)')
+    src = src.replace('((volatile u8 *)0x25E00000u)', '((volatile u8 *)g_vram)')
+    src = src.replace('((volatile u16 *)0x25F00000u)', '((volatile u16 *)g_cram)')
+    tail = """    for (;;) { }
+}"""
+    assert tail in src, "unexpected example tail"
+    src = src.replace(tail, """    {
+        unsigned sum = 0;
+        int k;
+        for (k = 0; k < BMP_STRIDE * HEIGHT; k++) sum = sum * 31u + VDP2_VRAM[k];
+        print_hex(sum);
+        print_hex((unsigned)VDP2_REG[R_BGON]);
+        print_hex((unsigned)VDP2_REG[R_CHCTLA]);
+        print_hex((unsigned)VDP2_REG[R_TVMD]);
+    }
+    return 0;
+}""")
+    src = src.replace("int main(void) {", """int putchar(int c);
+static void print_hex(unsigned v) {
+    int i;
+    for (i = 28; i >= 0; i -= 4) {
+        unsigned d = (v >> i) & 15u;
+        putchar(d < 10u ? (int)('0' + d) : (int)('a' + d - 10u));
+    }
+    putchar('\\n');
+}
+int main(void) {""")
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "render.c")
+        open(path, "w").write(src)
+        host = os.path.join(td, "render_host")
+        elf = os.path.join(td, "render.elf")
+        r = run([cc, "-O1", "-std=c99", "-o", host, path])
+        assert r.returncode == 0, f"host render build failed: {r.stderr}"
+        r = run([CF, "--arch=sh2", "-o", elf, path])
+        assert r.returncode == 0, f"SH-2 render build failed: {r.stderr}"
+        os.chmod(elf, 0o755)
+        ref = run([host]).stdout
+        got = run([QEMU, elf]).stdout
+        assert got == ref, f"SH-2 bitmap differs from the host:\n  host: {ref!r}\n  sh2:  {got!r}"
+        print("  [PASS] the SH-2 bitmap matches the host build")
+        print("         " + " ".join(ref.split()))
+
+
 def main():
     if not os.path.exists(CF):
         print("cfabric binary not found; run `make` first")
         sys.exit(1)
     test_saturn_image()
+    test_bitmap_render()
     print("\n[SATURN] all checks passed.")
 
 
