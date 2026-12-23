@@ -461,3 +461,29 @@ fn test_mutable_iteration_over_interface_field() {
 	}
 	assert count == 1
 }
+
+interface Printable {
+	str() string
+}
+
+enum Priority as u8 {
+	normal
+	high
+}
+
+fn (p &Priority) str() string {
+	return 'priority ${u8(*p)}'
+}
+
+struct Ticket {
+	priority &Priority
+}
+
+fn test_generated_interface_str() {
+	priority := Priority.high
+	ticket := Ticket{&priority}
+	boxed := Printable(ticket)
+	assert boxed.str() == 'Ticket{
+    priority: priority 1
+}'
+}

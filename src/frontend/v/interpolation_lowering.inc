@@ -1068,7 +1068,7 @@ static bool autostr_allow_recurse(const VRecord *record) {
     return false;
 }
 
-static VValue render_record(VParser *p, VValue value, VValue parent, VValue indent, int at) {
+static VValue render_record(VParser *p, VValue value, VValue parent, VValue indent, bool boxed, int at) {
     const VRecord *record = record_of(value.type);
     const VField previous = {.type = VT_POINTER}, object = {.type = VT_POINTER, .offset = 8};
     const VField tag = {.type = VT_INT, .packed_int = true, .offset = 16};
@@ -1140,7 +1140,15 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
             VDisplayStyle field_style = nested;
             field_style.recursive_items = !recurse && array_type(field->type) &&
                                           underlying(array_of(field->type).element) == underlying(value.type);
-            VValue member = named_element_string(p, load_field(p, value, field), field_style, at);
+            VValue item = load_field(p, value, field);
+            VValue member = {0};
+            /* An interface's generated str calls custom field methods
+             * directly, without the reference prefix used in interpolation. */
+            if (boxed && pointer_type(field->type)) {
+                member = scalar_reference_str(p, item, false, at);
+                field_style.bare_nil = true;
+            }
+            if (!member.type) member = named_element_string(p, item, field_style, at);
             VValue args[7] = {
                 [3] = nested.indent, [4] = string_constant(p, ""),
                 [5] = literal(p, v_store_string_text(field->name, at)), [6] = member,

@@ -1814,6 +1814,13 @@ static VValue interface_receiver(VParser *p, VValue value, const VField *method)
 
 static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, VType receiver);
 
+typedef enum {
+    V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_SHARE, V_RECORD_EQUAL,
+    V_RECORD_DISPLAY, V_RECORD_STR, V_RECORD_TYPE_NAME, V_MAP_SET, V_MAP_INDEX,
+} VRecordOperation;
+
+static uint16_t record_helper(VType type, VRecordOperation operation, int at);
+
 static int implementation_method(VParser *p, VType receiver, uint16_t module, const VField *method,
                                  uint32_t *offset, bool mutable_borrow) {
     int id = find_function(p, module, method->name, receiver);
@@ -1831,8 +1838,13 @@ static int implementation_method(VParser *p, VType receiver, uint16_t module, co
         if (offset) *offset = promoted.offset;
         id = promoted.function;
     }
-    if (id < 0) return -1;
     const VCallback *signature = callback_of(method->type);
+    if (id < 0) {
+        if (record_type(receiver) && !method->mutable && cf_str_eq(method->name, CF_STR_LIT("str")) &&
+            signature->count == 1 && signature->result == VT_STRING && !signature->variadic)
+            return record_helper(receiver, V_RECORD_STR, line(p));
+        return -1;
+    }
     const VFunction *function = &functions[id];
     VParameterMask expected = signature->mutable_params;
     if ((method->mutable || mutable_borrow) && parameter_bit(function->mutable_params, 0))
@@ -1874,11 +1886,6 @@ static VValue project_interface(VParser *p, VType type, VValue source, int at) {
 }
 
 static void guard_or_panic(VParser *p, uint16_t valid, const char *message);
-
-typedef enum {
-    V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_SHARE, V_RECORD_EQUAL,
-    V_RECORD_DISPLAY, V_RECORD_TYPE_NAME, V_MAP_SET, V_MAP_INDEX,
-} VRecordOperation;
 
 static VValue copy_array_value(VParser *p, VValue value, VValue owner, VRecordOperation operation);
 static VValue transfer_array_value(VParser *p, VValue value, VValue owner);
@@ -4086,7 +4093,7 @@ static uint16_t record_helper(VType type, VRecordOperation operation, int at) {
     core->no_inline = true;
     core->ret_type = abi_type(operation == V_RECORD_EQUAL ? VT_BOOL : operation == V_MAP_INDEX ? VT_INT : VT_VOID);
     core->num_params = operation == V_RECORD_EQUAL || operation == V_MAP_INDEX ? 2 : 3;
-    if (operation == V_RECORD_TYPE_NAME) {
+    if (operation == V_RECORD_TYPE_NAME || operation == V_RECORD_STR) {
         core->ret_type = abi_type(VT_STRING);
         core->num_params = 1;
     }
@@ -10346,11 +10353,12 @@ static void lower_record_helper(VParser *p, VRecordHelper helper) {
             mark(p, next);
         }
         emit(p, OP_RET, 0, 0, string_constant(p, "nil").wire, WIRE_NONE, WIRE_NONE, 0);
-    } else if (helper.operation == V_RECORD_DISPLAY) {
-        VValue parent = read_slot(p, VT_POINTER, typed_slot(p, VT_POINTER));
-        VValue indent = read_slot(p, VT_INT, typed_slot(p, VT_INT));
+    } else if (helper.operation == V_RECORD_DISPLAY || helper.operation == V_RECORD_STR) {
+        bool boxed = helper.operation == V_RECORD_STR;
+        VValue parent = boxed ? constant(p, VT_POINTER, 0) : read_slot(p, VT_POINTER, typed_slot(p, VT_POINTER));
+        VValue indent = boxed ? constant(p, VT_INT, 0) : read_slot(p, VT_INT, typed_slot(p, VT_INT));
         begin_array_scope(p);
-        VValue text = render_record(p, a, parent, indent, line(p));
+        VValue text = render_record(p, a, parent, indent, boxed, line(p));
         end_array_scope(p);
         emit(p, OP_RET, 0, 0, text.wire, WIRE_NONE, WIRE_NONE, 0);
     } else if (helper.operation == V_MAP_SET || helper.operation == V_MAP_INDEX) {
