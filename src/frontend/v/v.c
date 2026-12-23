@@ -5954,7 +5954,8 @@ static int find_method(VParser *p, VValue receiver, VToken name, bool required) 
         (record_type(receiver.type) || (required && array_type(receiver.type))))
         id = register_vlib_function(p, receiver.type, name);
     if (id < 0 && alias_type(receiver.type) &&
-        (record_type(receiver.type) || array_type(receiver.type) || alias_of(receiver.type)->enum_base)) {
+        (record_type(receiver.type) || array_type(receiver.type) || alias_of(receiver.type)->enum_base ||
+         alias_type(alias_of(receiver.type)->aliased))) {
         receiver.type = alias_of(receiver.type)->aliased;
         return find_method(p, receiver, name, required);
     }
@@ -6475,6 +6476,17 @@ static void parse_args(VParser *p, const VType *params, uint8_t first, uint8_t c
     parse_call_arguments(p, params, first, count, mutable_params, variadic, args, NULL, V_CALL_DIRECT);
 }
 
+static VValue borrowed_receiver(VParser *p, VValue value, const VFunction *method, int at) {
+    VType type = method->params[0];
+    if (value.type != type && alias_type(method->receiver) && uses_mutable_cell(method->receiver) &&
+        single_pointer_target(value.type) != method->receiver) {
+        if (!value.scalar_address) return scalar_reference_copy(p, value, type, at);
+        value.wire = value.scalar_address - 1;
+    }
+    value.type = type;
+    return value;
+}
+
 static VValue mutable_receiver(VParser *p, VValue receiver, VType type, int at) {
     if (!receiver.writable) cf_die(at, "V: method requires a mutable receiver");
     if (!uses_mutable_cell(type)) return mutable_argument(p, receiver);
@@ -6493,7 +6505,7 @@ static VValue parse_function_call(VParser *p, int id, const VValue *receiver, bo
         args[0] = *receiver;
         if (parameter_bit(function->mutable_params, 0))
             args[0] = mutable_receiver(p, *receiver, function->receiver, at);
-        if (function->borrow_receiver) args[0].type = function->params[0];
+        if (function->borrow_receiver) args[0] = borrowed_receiver(p, args[0], function, at);
     }
     bool stderr_print = !receiver && function->param_count == 1 && function->params[0] == VT_STRING &&
         p->program->files[function->file].module == V_BUILTIN_NAMESPACE &&
@@ -6594,7 +6606,9 @@ static VValue method_value(VParser *p, VValue receiver, VToken name, int id, boo
         cf_die(name.line, "V: unsupported bound method receiver");
     if (parameter_bit(method->mutable_params, 0)) {
         receiver = mutable_receiver(p, receiver, method->receiver, name.line);
-    } else if (!method->borrow_receiver && record_type(receiver.type)) {
+    } else if (method->borrow_receiver) {
+        receiver = borrowed_receiver(p, receiver, method, name.line);
+    } else if (record_type(receiver.type)) {
         receiver = retain_record_storage(p, receiver, name.line);
     }
     VValue code = function_reference(p, id, name);
@@ -9599,7 +9613,9 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                     expect(p, ')', "')' after str");
                     if (record_type(target) && !interface_type(target) && !sum_type(target) &&
                         !map_type(target) && !option_type(target)) value.type = receiver_type;
-                    if (underlying(value.type) == VT_POINTER) {
+                    VValue custom = scalar_reference_str(p, value, false, member.line);
+                    if (custom.type) value = custom;
+                    else if (underlying(value.type) == VT_POINTER) {
                         value.type = VT_USIZE;
                         value = format_string(p, "0x%" PRIx64, (VValue[4]){[3] = value}, 4, member.line);
                     } else {

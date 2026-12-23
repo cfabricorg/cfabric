@@ -273,8 +273,9 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
         bool foreign = function.borrow_receiver && kind(p) == V_NAME && peek(p) == '.' &&
                        cf_str_eq(token(p).text, CF_STR_LIT("C"));
         function.receiver = foreign ? parse_pointer_target(p, 1) : parse_type(p);
-        if (function.borrow_receiver && !foreign && !record_type(function.receiver) && !array_type(function.receiver))
-            cf_die(line(p), "V: a borrowed receiver must be a struct or an array");
+        bool scalar_alias = alias_type(function.receiver) && uses_mutable_cell(function.receiver);
+        if (function.borrow_receiver && !foreign && !scalar_alias && !record_type(function.receiver) && !array_type(function.receiver))
+            cf_die(line(p), "V: a borrowed receiver must be a struct, array or named scalar");
         if (!foreign && method_module(function.receiver) != module &&
             !(module == V_BUILTIN_NAMESPACE && vlib_scalar_receiver(function.receiver)))
             cf_die(line(p), "V: method receiver must be a local type");
@@ -283,7 +284,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
                 cf_die(line(p), "V: a mutable receiver must be a struct, array or named scalar");
             set_parameter_bit(&function.mutable_params, 0);
         }
-        function.params[count++] = function.borrow_receiver && record_type(function.receiver)
+        function.params[count++] = function.borrow_receiver && (record_type(function.receiver) || scalar_alias)
             ? typed_pointer_tag(function.receiver, 1, line(p)) : function.receiver;
         expect(p, ')', "')' after method receiver");
     }

@@ -251,3 +251,22 @@ fn test_signed_padding() {
 	assert '${u64(18446744073709551615):+05}' == '+18446744073709551615'
 	assert '${u128(99):+05} ${i128(-99):0+5}' == '+0099 -0099'
 }
+
+type LabelNumber = int
+
+fn (n &LabelNumber) str() string {
+	return 'label ${int(*n)}'
+}
+
+fn test_custom_reference_formats() {
+	n := LabelNumber(7)
+	assert n.str() == 'label 7'
+	assert '${n}' == 'label 7'
+	assert '${&n}' == '&label 7'
+	assert (&n).str() == 'label 7'
+	s := 'hi'
+	b := true
+	assert '${&s:s} ${&b:s}' == '&hi &true'
+	m := {'key': 1}
+	assert '${&m}' == '&${m}'
+}

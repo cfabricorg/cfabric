@@ -155,6 +155,7 @@ static VValue interpolate_enum(VParser *p, VValue value, int at) {
         if (functions[method].param_count != 1 || functions[method].result != VT_STRING)
             cf_die(at, "V: an enum str method must take no arguments and return string");
         value.type = type;
+        if (functions[method].borrow_receiver) value = borrowed_receiver(p, value, &functions[method], at);
         return invoke_function(p, method, &value, at);
     }
     const VNamedType *enumeration = enum_definition(value.type);
@@ -598,11 +599,49 @@ static VValue pad_interpolated_string(VParser *p, VValue text, VInterpolationFor
     return format_string(p, zeros ? "%s%.*d" : left ? "%s%*s" : "%*s%s", args, 6, at);
 }
 
+/* A pointer alias can provide its own str method. Otherwise a named
+ * scalar's method receives either the pointee or the original pointer. */
+static VValue scalar_reference_str(VParser *p, VValue value, bool prefix, int at) {
+    VType target = single_pointer_target(value.type);
+    if (!alias_type(target) || !uses_mutable_cell(target)) return (VValue){0};
+    VToken name = {.text = CF_STR_LIT("str"), .kind = V_NAME, .line = at};
+    if (alias_type(value.type) && find_method(p, value, name, false) >= 0) return (VValue){0};
+    int id = find_method(p, (VValue){.type = target}, name, false);
+    if (id < 0) return (VValue){0};
+    const VFunction *method = &functions[id];
+    if (method->param_count != 1 || method->result != VT_STRING ||
+        parameter_bit(method->mutable_params, 0) || method->inactive)
+        cf_die(at, "V: expected a read-only str() string method");
+    uint16_t result = typed_slot(p, VT_STRING);
+    uint32_t done = label(p);
+    write_slot(p, result, string_constant(p, "nil"));
+    branch(p, OP_BRZ, value.wire, done);
+    if (!method->borrow_receiver) value = load_field(p, value, &(VField){.type = target});
+    value.type = method->params[0];
+    VValue text = invoke_function(p, id, &value, at);
+    if (prefix) text = format_string(p, "&%s", (VValue[4]){[3] = text}, 4, at);
+    write_slot(p, result, text);
+    mark(p, done);
+    return read_slot(p, VT_STRING, result);
+}
+
 static void interpolation_argument(VParser *p, VInterpolation *interpolation, VValue value,
                                    VInterpolationFormat spec, VDisplayStyle style, int at) {
     if (interpolation->count == MAX_CALL_ARGS)
         cf_die(at, "V: too many string interpolation parts for a native format call");
     bool reference = false;
+    if (!spec.conversion || spec.conversion == 's') {
+        VValue text = scalar_reference_str(p, value, true, at);
+        if (text.type) value = text;
+        else if (spec.conversion == 's' && string_reference(value.type)) {
+            value = read_string_reference(p, value, VT_STRING);
+            reference = true;
+        } else if (spec.conversion == 's' && underlying(single_pointer_target(value.type)) == VT_BOOL) {
+            guard_or_panic(p, value.wire, "nil boolean reference");
+            value = bool_string(p, load_field(p, value, &(VField){.type = VT_BOOL}));
+            reference = true;
+        }
+    }
     if (spec.conversion != 'p' && (spec.conversion || spec.modifiers.len || spec.plus || value.mutable_reference)) {
         if (option_type(value.type)) {
             VType payload = underlying(record_of(value.type)->fields[0].type);
@@ -671,7 +710,8 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
                 parameter_bit(method->mutable_params, 0) || method->inactive)
                 cf_die(at, "V: interpolation requires an active str() string method with a read-only receiver");
             reference = receiver.type != value.type;
-            receiver.type = method->params[0];
+            if (method->borrow_receiver) receiver = borrowed_receiver(p, receiver, method, at);
+            else receiver.type = method->params[0];
             if (reference) {
                 uint16_t result = typed_slot(p, VT_STRING);
                 uint32_t done = label(p);
@@ -719,13 +759,14 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
                            [8] = indent, [9] = empty};
         value = format_string(p, "%s{\n%*s    cap: %d, closed: %s\n%*s}", args, 10, at);
     }
-    VType array = array_pointer_target(value.type);
-    if (array) {
+    VType collection = array_pointer_target(value.type);
+    if (!collection) collection = map_pointer_target(value.type);
+    if (collection) {
         uint16_t result = typed_slot(p, VT_STRING);
         uint32_t done = label(p);
         write_slot(p, result, string_constant(p, "nil"));
         branch(p, OP_BRZ, value.wire, done);
-        VValue text = aggregate_string(p, record_at(p, value, array, 0), style, at);
+        VValue text = aggregate_string(p, record_at(p, value, collection, 0), style, at);
         write_slot(p, result, format_string(p, "&%s", (VValue[4]){[3] = text}, 4, at));
         mark(p, done);
         value = read_slot(p, VT_STRING, result);
