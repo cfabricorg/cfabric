@@ -279,6 +279,7 @@ static Layout layout(Lower *l, Type t) {
         r->size = aligned(l, r->offsets[0] + (uint64_t)r->size, r->align);
     } else if (t.kind == RS_TY_STRUCT && m->structs[t.id].is_union) {
         const RsStructDef *sd = &m->structs[t.id];
+        bool packed = (sd->repr_flags & RS_REPR_PACKED) != 0;
         size_t n = sd->field_count;
         r->offsets = rs_alloc(&l->mod->arena, n * sizeof(uint32_t));
         uint64_t max_size = 0;
@@ -286,13 +287,15 @@ static Layout layout(Lower *l, Type t) {
             Type ft = field_type(&sd->fields[i]);
             if (rs_type_is_unresolved(ft.kind)) ft = scalar(RS_TY_UNKNOWN);
             Layout item = layout(l, ft);
-            if (item.align > r->align) r->align = item.align;
+            if (!packed && item.align > r->align) r->align = item.align;
             if (item.size > max_size) max_size = item.size;
             r->offsets[i] = 0;
         }
         r->size = aligned(l, max_size ? max_size : 1, r->align);
     } else {
         const RsTupleDef *td = t.kind == RS_TY_TUPLE ? &m->tuples[t.id] : NULL;
+        bool packed = t.kind == RS_TY_STRUCT &&
+                      (m->structs[t.id].repr_flags & RS_REPR_PACKED);
         size_t n = td ? td->count : m->structs[t.id].field_count;
         r->offsets = rs_alloc(&l->mod->arena, n * sizeof(uint32_t));
         for (size_t i = 0; i < n; i++) {
@@ -300,8 +303,9 @@ static Layout layout(Lower *l, Type t) {
                            field_type(&m->structs[t.id].fields[i]);
             if (rs_type_is_unresolved(ft.kind)) ft = scalar(RS_TY_UNKNOWN);
             Layout item = layout(l, ft);
-            if (item.align > r->align) r->align = item.align;
-            r->offsets[i] = aligned(l, r->size, item.align);
+            unsigned falign = packed ? 1 : item.align;
+            if (!packed && item.align > r->align) r->align = item.align;
+            r->offsets[i] = aligned(l, r->size, falign);
             r->size = aligned(l, r->offsets[i] + (uint64_t)item.size, 1);
         }
         r->size = aligned(l, r->size, r->align);

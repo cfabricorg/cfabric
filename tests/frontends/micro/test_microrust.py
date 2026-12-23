@@ -4372,6 +4372,26 @@ def test_general_to_string_primitives():
     run_rs(src, expect_out="ok")
 
 
+def test_general_repr_packed():
+    # repr(packed) removes inter-field padding and forces alignment 1.
+    src = (
+        "#[repr(packed)]\n"
+        "struct P { a: u8, b: u32, c: u16 }\n"
+        "struct Q { a: u8, b: u32, c: u16 }\n"
+        "fn main() {\n"
+        "    assert_eq!(core::mem::size_of::<P>(), 7);\n"
+        "    assert_eq!(core::mem::align_of::<P>(), 1);\n"
+        "    assert_eq!(core::mem::size_of::<Q>(), 12);\n"
+        "    let p = P { a: 1, b: 2, c: 3 };\n"
+        "    assert_eq!(p.a, 1);\n"
+        "    assert_eq!(p.b, 2);\n"
+        "    assert_eq!(p.c, 3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_enum_discriminants():
     # Explicit enum discriminants are honored by integer casts, with
     # implicit variants continuing from the previous value.
@@ -4713,6 +4733,7 @@ def main():
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
     test_general_enum_discriminants()
+    test_general_repr_packed()
     test_general_borrow_tuple_field()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
