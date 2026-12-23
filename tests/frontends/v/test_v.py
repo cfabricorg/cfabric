@@ -20,6 +20,7 @@ HELLO = EXAMPLES / "hello.v"
 # Paths are relative to vlib/v/tests in the reference V checkout.
 UPSTREAM = {
     "assign/complex_assign_test.v": "",
+    "assign/compound_assign_operators_test.v": "",
     "builtin_maps/map_guard_error_test.v": "",
     "error_sentinel_test.v": "",
     "return_if_expr_with_custom_error_test.v": "",

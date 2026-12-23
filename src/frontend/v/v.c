@@ -3119,8 +3119,8 @@ static int rhs_precedence(int kind) {
     return kind == V_POWER ? prec : prec + 1;
 }
 
-/* Exponentiation expands to native operations before IR emission. */
-enum { V_OP_POWER = UINT8_MAX };
+/* These operators expand to native operations before IR emission. */
+enum { V_OP_LOGICAL_AND = UINT8_MAX - 2, V_OP_LOGICAL_OR, V_OP_POWER };
 
 static uint8_t arith_op(int k) {
     switch (k) {
@@ -3128,6 +3128,8 @@ static uint8_t arith_op(int k) {
     case '-': case V_SUB_ASSIGN: case V_DEC: return OP_SUB;
     case '*': case V_MUL_ASSIGN: return OP_MUL;
     case V_POWER: case V_POWER_ASSIGN: return V_OP_POWER;
+    case V_LOGICAL_AND_ASSIGN: return V_OP_LOGICAL_AND;
+    case V_LOGICAL_OR_ASSIGN: return V_OP_LOGICAL_OR;
     case '/': case V_DIV_ASSIGN: return OP_SDIV;
     case '%': case V_MOD_ASSIGN: return OP_SMOD;
     case '&': case V_AND_ASSIGN: return OP_AND;
@@ -12185,6 +12187,13 @@ static VValue map_literal(VParser *p, VType expected) {
 }
 
 static VValue updated_value(VParser *p, VValue before, VValue value, uint8_t arithmetic, int at) {
+    if (arithmetic == V_OP_LOGICAL_AND || arithmetic == V_OP_LOGICAL_OR) {
+        /* Unlike boolean expressions, compound assignments evaluate both operands. */
+        if (underlying(before.type) != VT_BOOL || underlying(value.type) != VT_BOOL)
+            cf_die(at, "V: logical assignment requires boolean operands");
+        uint8_t code = arithmetic == V_OP_LOGICAL_AND ? OP_AND : OP_OR;
+        return (VValue){.type = before.type, .wire = op(p, code, before.wire, value.wire)};
+    }
     if (int128_type(before.type) && (int128_type(value.type) || integer_width(numeric_base(value.type)))) {
         VValue result = int128_binary(p, arithmetic, before, value, at);
         result.type = before.type;

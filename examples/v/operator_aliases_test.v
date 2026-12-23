@@ -84,3 +84,19 @@ fn test_power_operators() {
 	amount **= Credits(3)
 	assert amount == Credits(18)
 }
+
+fn record_call(mut calls []bool, value bool) bool {
+	calls << value
+	return value
+}
+
+fn test_logical_assignment_evaluates_operands() {
+	mut calls := []bool{}
+	mut flag := true
+	flag ||= record_call(mut calls, false)
+	flag &&= record_call(mut calls, false)
+	flag &&= record_call(mut calls, true)
+	flag ||= record_call(mut calls, true)
+	assert flag
+	assert calls == [false, false, true, true]
+}

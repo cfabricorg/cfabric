@@ -218,7 +218,10 @@ static void scan_token(VLexer *lex, unsigned depth) {
             end++;
             if (kind == V_RANGE && *end == '.') { kind = V_INCLUSIVE; end++; }
             if (kind == V_SHR && *end == '>') { kind = V_USHR; end++; }
-            if (*end == '=' && kind >= V_SHL && kind <= V_USHR) {
+            if (*end == '=' && (kind == V_AND || kind == V_OR)) {
+                kind = kind == V_AND ? V_LOGICAL_AND_ASSIGN : V_LOGICAL_OR_ASSIGN;
+                end++;
+            } else if (*end == '=' && kind >= V_SHL && kind <= V_USHR) {
                 kind = kind == V_SHL ? V_SHL_ASSIGN : kind == V_SHR ? V_SHR_ASSIGN : V_USHR_ASSIGN;
                 end++;
             }
