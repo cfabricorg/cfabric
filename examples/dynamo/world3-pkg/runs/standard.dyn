@@ -1,0 +1,3 @@
+*     WORLD3 RUN: STANDARD
+SELECT STANDARD
+INCLUDE "../../world3.dyn"

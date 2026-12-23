@@ -44,7 +44,8 @@ typedef enum {
     CF_LANG_WREN,
     CF_LANG_WRENVM,
     CF_LANG_WRENNATIVE,
-    CF_LANG_MINIPERL
+    CF_LANG_MINIPERL,
+    CF_LANG_DYNAMO
 } CfLanguage;
 
 CfLanguage cf_frontend_detect(const char *path);

@@ -1,0 +1,137 @@
+[package]
+name = "world3-runs"
+version = "0.1.0"
+language = "rust"
+
+[[bin]]
+name = "standard"
+path = "runs/standard.dyn"
+
+[[bin]]
+name = "figure-7-2-population-standard"
+path = "runs/figure-7-2-population-standard.dyn"
+
+[[bin]]
+name = "figure-7-3-capital-standard"
+path = "runs/figure-7-3-capital-standard.dyn"
+
+[[bin]]
+name = "figure-7-4-agriculture-standard"
+path = "runs/figure-7-4-agriculture-standard.dyn"
+
+[[bin]]
+name = "figure-7-5-resource-standard"
+path = "runs/figure-7-5-resource-standard.dyn"
+
+[[bin]]
+name = "figure-7-6-pollution-standard"
+path = "runs/figure-7-6-pollution-standard.dyn"
+
+[[bin]]
+name = "figure-7-7-global-standard"
+path = "runs/figure-7-7-global-standard.dyn"
+
+[[bin]]
+name = "figure-7-8-global-standard-b"
+path = "runs/figure-7-8-global-standard-b.dyn"
+
+[[bin]]
+name = "figure-7-9-global-standard-c"
+path = "runs/figure-7-9-global-standard-c.dyn"
+
+[[bin]]
+name = "figure-7-10-double-resources"
+path = "runs/figure-7-10-double-resources.dyn"
+
+[[bin]]
+name = "figure-7-11-ten-times-resources"
+path = "runs/figure-7-11-ten-times-resources.dyn"
+
+[[bin]]
+name = "figure-7-13-new-fioaa"
+path = "runs/figure-7-13-new-fioaa.dyn"
+
+[[bin]]
+name = "figure-7-14-alic-21-years"
+path = "runs/figure-7-14-alic-21-years.dyn"
+
+[[bin]]
+name = "figure-7-15-alic-21-years-icor-3-75-years"
+path = "runs/figure-7-15-alic-21-years-icor-3-75-years.dyn"
+
+[[bin]]
+name = "figure-7-16-exploration-technologies"
+path = "runs/figure-7-16-exploration-technologies.dyn"
+
+[[bin]]
+name = "figure-7-18-recycling-technologies"
+path = "runs/figure-7-18-recycling-technologies.dyn"
+
+[[bin]]
+name = "figure-7-19-resource-air-pollution-technologies"
+path = "runs/figure-7-19-resource-air-pollution-technologies.dyn"
+
+[[bin]]
+name = "figure-7-20-resource-pollution-technologies"
+path = "runs/figure-7-20-resource-pollution-technologies.dyn"
+
+[[bin]]
+name = "figure-7-21-resource-pollution-yield-technologies"
+path = "runs/figure-7-21-resource-pollution-yield-technologies.dyn"
+
+[[bin]]
+name = "figure-7-22-resource-pollution-agricultural-technologies"
+path = "runs/figure-7-22-resource-pollution-agricultural-technologies.dyn"
+
+[[bin]]
+name = "figure-7-23-exponentially-growing-technologies"
+path = "runs/figure-7-23-exponentially-growing-technologies.dyn"
+
+[[bin]]
+name = "figure-7-24-adaptive-technological-policies"
+path = "runs/figure-7-24-adaptive-technological-policies.dyn"
+
+[[bin]]
+name = "figure-7-26-2-year-upper-limit-on-technological-growth"
+path = "runs/figure-7-26-2-year-upper-limit-on-technological-growth.dyn"
+
+[[bin]]
+name = "figure-7-27-adaptive-technologies-with-costs"
+path = "runs/figure-7-27-adaptive-technologies-with-costs.dyn"
+
+[[bin]]
+name = "figure-7-30-adaptive-technologies-costs-and-delays"
+path = "runs/figure-7-30-adaptive-technologies-costs-and-delays.dyn"
+
+[[bin]]
+name = "figure-7-32-growth-bias"
+path = "runs/figure-7-32-growth-bias.dyn"
+
+[[bin]]
+name = "figure-7-34-dcfs-2-children-family-in-1975"
+path = "runs/figure-7-34-dcfs-2-children-family-in-1975.dyn"
+
+[[bin]]
+name = "figure-7-35-capital-lifetimes"
+path = "runs/figure-7-35-capital-lifetimes.dyn"
+
+[[bin]]
+name = "figure-7-36-higher-food-services"
+path = "runs/figure-7-36-higher-food-services.dyn"
+
+[[bin]]
+name = "figure-7-37-population-policy-and-output-choices"
+path = "runs/figure-7-37-population-policy-and-output-choices.dyn"
+
+[[bin]]
+name = "figure-7-38-equilibrium-through-discrete-policies"
+path = "runs/figure-7-38-equilibrium-through-discrete-policies.dyn"
+
+[[bin]]
+name = "figure-7-39-equilibrium-through-adaptive-policies"
+path = "runs/figure-7-39-equilibrium-through-adaptive-policies.dyn"
+
+[[bin]]
+name = "figure-7-41-policies-in-2000"
+path = "runs/figure-7-41-policies-in-2000.dyn"
+

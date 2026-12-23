@@ -224,6 +224,7 @@ void micro_compile(CfLanguage lang, const char *src, const char *path) {
         case CF_LANG_ADA:     micro_ada_to_c(src, &out); break;
         case CF_LANG_MOJO:    micro_mojo_to_c(src, &out); break;
         case CF_LANG_WREN:    micro_wren_to_c(src, &out); break;
+        case CF_LANG_DYNAMO:  micro_dynamo_to_c(src, path, &out); break;
         case CF_LANG_WRENNATIVE: micro_wren_native_to_c(src, path, &out); break;
         default:
             mb_free(&out);

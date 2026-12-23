@@ -55,6 +55,7 @@ static const Language languages[] = {
     [CF_LANG_HOLYC]   = {"holyc",      {".hc", ".holyc"}, {"hc"}},
     [CF_LANG_ASM]     = {"asm",        {".s"}, {"assembly"}},
     [CF_LANG_MINIPERL] = {"miniperl",  {".pl", ".pm"}, {"perl", "perl5"}},
+    [CF_LANG_DYNAMO]  = {"dynamo",     {".dyn", ".dynamo"}, {"dynamo", "bynamo"}},
 };
 
 #define LANGUAGE_COUNT (sizeof(languages) / sizeof(*languages))
@@ -69,6 +70,13 @@ bool cf_frontend_option_has_arg(const char *arg) {
 }
 
 CfFrontendOption cf_frontend_option(int argc, char **argv, int *index) {
+#if CF_LEGACY_MICRO
+    if (!strncmp(argv[*index], "--dynamo-run=", 13)) {
+        extern const char *cf_dynamo_select;
+        cf_dynamo_select = argv[*index] + 13;
+        return CF_FRONTEND_HANDLED;
+    }
+#endif
 #if CF_FRONTEND_HOLYC
     if (!strcmp(argv[*index], "-std=holyc") || !strcmp(argv[*index], "-std=holyc-lang")) {
         g_cf.holyc_core = !strcmp(argv[*index], "-std=holyc");

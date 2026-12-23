@@ -40,3 +40,6 @@ prog.wasm
 cf_hosted_surface.tmp
 .savegame/
 obj_dir/
+
+# cfpkg build output for the World3 package
+examples/dynamo/world3-pkg/target/
