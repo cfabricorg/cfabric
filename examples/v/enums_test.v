@@ -351,3 +351,30 @@ fn test_enum_keyword_spellings() {
 	assert int(KeyKind.@struct) == 4
 	assert int(KeyKind.type) == 5
 }
+
+fn read_phase(raw ?string) ?Mode {
+	return match raw {
+		'ready' { .running }
+		else { .idle }
+	} or { return none }
+}
+
+fn phase_text() !string {
+	return error('missing')
+}
+
+fn test_trailing_or() {
+	assert read_phase('ready')? == .running
+	assert read_phase(none) == none
+	mut phase := Mode.idle
+	missing := ?string(none)
+	phase = match missing {
+		'ready' { .running }
+		else { .idle }
+	} or { 'ready' }
+	assert phase == .running
+	assert match phase_text() {
+		'ready' { true }
+		else { false }
+	} or { 'ready' }
+}

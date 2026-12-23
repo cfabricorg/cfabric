@@ -13683,13 +13683,32 @@ static bool match_control(VParser *p, VJoin *join) {
     p->match_subject_depth = p->depth + 1;
     VValue subject = expression(p, 1);
     p->match_subject_depth = previous;
+    /* A trailing or block supplies a missing subject before any pattern
+     * is tested. The match arms still use the enclosing expression type. */
+    VLexer after = p->lex;
+    bool fallback = (option_type(subject.type) || result_type(subject.type)) &&
+                    kind(p) == '{' && v_skip_group(&after, '{') && after.token.kind == V_OR_BLOCK;
+    if (fallback) {
+        VLexer cases = p->lex;
+        p->lex = after;
+        v_advance(&p->lex);
+        enter(p);
+        subject = option_type(subject.type) ? checked_option(p, subject, at, true, false)
+                                            : checked_result(p, subject, at, true, false);
+        p->depth--;
+        after = p->lex;
+        p->lex = cases;
+    }
     if (find_narrowing(p->narrowing, subject.wire, true) && !match_starts_with_type(p))
         subject = narrow_variant_value(p, subject, at);
     if (mutable && local.kind && !p->locals[find_local(p, local.text)].mutable && !pointer_type(subject.type))
         cf_die(at, "V: expected a mutable variant");
     if (sum_type(subject.type) || interface_type(subject.type) ||
-        (underlying(subject.type) == VT_ERROR && match_starts_with_type(p)))
-        return match_variants(p, join, subject, local, mutable);
+        (underlying(subject.type) == VT_ERROR && match_starts_with_type(p))) {
+        bool terminates = match_variants(p, join, subject, local, mutable);
+        if (fallback) p->lex = after;
+        return terminates;
+    }
     if (subject.type == VT_VOID || result_type(subject.type))
         cf_die(at, "V: match requires a value");
     reflected_types = reflected_types && subject.type == VT_INT && match_starts_with_type(p);
@@ -13758,6 +13777,7 @@ static bool match_control(VParser *p, VJoin *join) {
     }
     enum_cases.count = base;
     expect(p, '}', "'}' after match cases");
+    if (fallback) p->lex = after;
     mark(p, end);
     return terminates;
 }
