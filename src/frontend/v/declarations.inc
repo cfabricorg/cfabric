@@ -1087,6 +1087,7 @@ static VNumericOperand infer_infix_result(VParser *p, VLexer *argument, int min_
                  flag_bit_operation(arith_op(op))) type = lhs.type;
         else if ((op == V_SHL || op == V_SHR || op == V_USHR) && int128_type(lhs.type))
             type = op == V_USHR ? VT_U128 : lhs.type;
+        else if (op == V_USHR && lhs.type == VT_INT && lhs.constant) type = VT_U32;
         else if (lhs.type == array_flags_type ||
                  ((op == V_SHL || op == V_SHR || op == V_USHR) && integer_width(lhs.type)))
             type = op == V_USHR ? unsigned_integer_type(lhs.type) : lhs.type;

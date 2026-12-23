@@ -1740,6 +1740,7 @@ const duration_parse_limit = u64(1) << 63
 const half = (u64(1) << 63) / u64(2)
 const maximum = u64(18_446_744_073_709_551_615)
 const sign = i64(-1) >> 63
+const shifted_literal = -5 >>> 1
 const select_state_scanning = u32(4_294_967_295)
 const int_bits = int(sizeof(int)) * 8
 const product = 100000 * 100000
@@ -1788,6 +1789,9 @@ fn main() {
     assert max_int == max_i64 && min_int == min_i64
     assert i32(100000) * 100000 == i32(1410065408)
     assert int(u32(0xffffffff)) == 4294967295 && i32(0xffffffff) == -1
+    assert -5 >>> 1 == u32(2147483645) && shifted_literal == u32(2147483645)
+    assert -1 >>> 32 == u32(0) && -1 >>> 0 == u32(4294967295)
+    assert (-3 - 2) >>> 1 == u64(9223372036854775805)
     assert 1 << 40 == 1099511627776 && int(-5) >>> 1 == u64(9223372036854775805)
     mut words := [2147483648, product, -product, 4]
     assert '${words[0]} ${words[1]}' == '2147483648 10000000000'

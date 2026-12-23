@@ -216,6 +216,10 @@ static VStaticValue fold_int128(VStaticValue left, VStaticValue right, VToken op
 }
 
 static VStaticValue fold_integer(VStaticValue left, VStaticValue right, VToken op) {
+    if (op.kind == V_USHR && left.integer_literal && left.type == VT_INT && integer_width(right.type)) {
+        uint64_t count = (uint64_t)right.value.integer;
+        return integer_bits(VT_U32, count < 32 ? (uint32_t)left.value.integer >> count : 0);
+    }
     if (int128_type(left.type) || int128_type(right.type)) return fold_int128(left, right, op);
     VType type = static_integer_type(left, right, op);
     unsigned width = integer_width(type);
@@ -1006,6 +1010,7 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name) {
     } else if (take(p, V_INTEGER)) {
         entry.type = p->expected_integer ? p->expected_integer : VT_I64;
         entry.untyped_integer = !p->expected_integer;
+        entry.integer_literal = true;
         if (p->comptime_frame && entry.untyped_integer && !negative) {
             entry.value.integer = signed_integer_literal(literal_token, false, VT_USIZE);
             if (entry.value.integer < 0) entry.type = VT_USIZE;

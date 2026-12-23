@@ -363,7 +363,7 @@ typedef struct {
 
 typedef struct {
     VType type;
-    bool untyped_float, untyped_integer, repeated, runtime;
+    bool untyped_float, untyped_integer, integer_literal, repeated, runtime;
     VScalar value;
     uint32_t first, count;
 } VStaticValue;
@@ -3045,6 +3045,8 @@ static VValue float_op(VParser *p, uint8_t code, VValue a, uint16_t b) {
 }
 
 static VValue shift_integer(VParser *p, uint8_t code, VValue a, VValue b, int at) {
+    /* V uses u32 for >>> on a bare integer literal, even with 64-bit int. */
+    if (code == OP_LSR && a.type == VT_INT && a.numeric_literal) a.type = VT_U32;
     unsigned width = integer_width(a.type);
     if (!width || !integer_width(b.type)) cf_die(at, "V: shift requires integer operands");
     if (code == OP_LSR || (code == OP_ASR && unsigned_integer(a.type))) {
