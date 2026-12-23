@@ -2437,6 +2437,9 @@ static uint32_t vmodroot_literal(VParser *p) {
 static VValue int128_literal(VParser *p, VType type, __uint128_t bits);
 
 static VValue scalar_value(VParser *p, VType type, VScalar initial) {
+    if (callback_type(type) && initial.function)
+        return (VValue){.type = type, .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0,
+                        WIRE_NONE, WIRE_NONE, WIRE_NONE, initial.function - 1)};
     if (int128_type(type)) return int128_literal(p, type, initial.wide);
     if (underlying(type) == VT_STRING) {
         VValue value = v_string_literal(p, initial.string);
@@ -2620,14 +2623,6 @@ static const VConstant *unqualified_constant(VParser *p, VToken name, int import
     value = find_constant(V_BUILTIN_NAMESPACE, name.text);
     if (value) return value->public || local ? value : NULL;
     return p->load_builtin_declarations ? register_vlib_constant(p, name, local) : NULL;
-}
-
-static VConstant *constant_reference(VParser *p, CfStr qualifier, VToken name) {
-    const VFile *scope = &p->program->files[p->file];
-    const VConstant *target = qualifier.len ? accessible_constant(p, v_find_import(scope, qualifier, false), name)
-        : unqualified_constant(p, name, v_find_import(scope, name.text, true));
-    if (!target) cf_die(name.line, "V: unknown constant '%.*s'", CF_STR_FMT(name.text));
-    return &constants.data[target - constants.data];
 }
 
 static int find_qualified_function(const VParser *p, uint16_t module, CfStr name, VType receiver, CfStr owner) {
@@ -3914,9 +3909,6 @@ static VValue lower_static_value(VParser *p, VStaticValue value) {
         initialized_fields.count = initialized;
         return result;
     }
-    if (callback_type(value.type) && value.value.function)
-        return (VValue){.type = value.type, .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 0,
-                        WIRE_NONE, WIRE_NONE, WIRE_NONE, value.value.function - 1)};
     if (!array_type(value.type)) return scalar_value(p, value.type, value.value);
     if (!value.count) return empty_array(p, value.type);
     VValue array = reserve_array_literal(p, value.type, value.count);
@@ -7153,6 +7145,12 @@ static VValue parse_call(VParser *p, VToken name, uint16_t module) {
         VValue error = message_error(p, message, code, name.line);
         error.failure = true;
         return error;
+    }
+    if (id < 0) {
+        const VConstant *callback = accessible_constant(p, module, name);
+        if (callback && callback->aliased_constant) callback = &constants.data[callback->aliased_constant - 1];
+        if (callback && callback_type(callback->type))
+            return parse_callback_args(p, constant_value(p, callback), name.line);
     }
     if (id < 0 && local) id = register_vlib_function(p, VT_VOID, name);
     if (id < 0 || id == g_cf.main_core_id)

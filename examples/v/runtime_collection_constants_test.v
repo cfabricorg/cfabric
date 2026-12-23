@@ -103,3 +103,17 @@ fn test_constant_call_chains() {
 	assert next == 42
 	assert name == '2'
 }
+
+fn twice(x int) int {
+	return x * 2
+}
+
+const double_value = twice
+const generated = make_step()
+const actions = [twice, double_value]
+
+fn test_named_callback_constants() {
+	assert double_value(21) == 42
+	assert generated(41) == 42
+	assert actions[0](1) == 2 && actions[1](2) == 4
+}

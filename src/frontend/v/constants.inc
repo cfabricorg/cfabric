@@ -802,6 +802,19 @@ static VStaticValue static_enum_member(VParser *p, VType type, VToken member) {
     return (VStaticValue){.type = type, .value.integer = find_enum_member(type, member)};
 }
 
+static VConstant *constant_reference(VParser *p, CfStr qualifier, VToken name, VStaticValue *function) {
+    const VFile *scope = &p->program->files[p->file];
+    int module = v_find_import(scope, qualifier.len ? qualifier : name.text, !qualifier.len);
+    const VConstant *target = qualifier.len ? accessible_constant(p, module, name)
+                                            : unqualified_constant(p, name, module);
+    if (target) return &constants.data[target - constants.data];
+    if (module < 0 && !qualifier.len) module = current_module(p);
+    int id = module >= 0 ? find_function(p, module, name.text, VT_VOID) : -1;
+    if (id < 0) cf_die(name.line, "V: unknown constant '%.*s'", CF_STR_FMT(name.text));
+    *function = (VStaticValue){.type = function_reference_type(p, id, name), .value.function = (uint32_t)id + 1};
+    return NULL;
+}
+
 static VStaticValue static_constant_reference(VParser *p, VToken name) {
     CfStr qualifier = {0};
     if (take(p, '.')) {
@@ -827,7 +840,9 @@ static VStaticValue static_constant_reference(VParser *p, VToken name) {
         if (take(p, '(')) skip_constant_args(p);
         return (VStaticValue){0};
     }
-    VConstant *value = constant_reference(p, qualifier, name);
+    VStaticValue function;
+    VConstant *value = constant_reference(p, qualifier, name, &function);
+    if (!value) return function;
     size_t index = (size_t)(value - constants.data);
     unsigned value_depth = p->constant_map_value_depth;
     bool inferring = value_depth && p->depth == value_depth;
@@ -1532,14 +1547,21 @@ static void resolve_constant(VParser *p, VConstant *value) {
         p->saving_static = saving;
         p->resolving_constant_map = resolving_map;
     } else {
-        VConstant *target = constant_reference(p, value->qualifier, value->reference);
-        size_t target_index = (size_t)(target - constants.data);
-        resolve_constant(p, target);
-        target = &constants.data[target_index];
+        VStaticValue function;
+        VConstant *target = constant_reference(p, value->qualifier, value->reference, &function);
         value = &constants.data[index];
-        value->aliased_constant = target->aliased_constant ? target->aliased_constant
-                                                          : (size_t)(target - constants.data) + 1;
-        if (value->markused) constants.data[value->aliased_constant - 1].markused = true;
+        if (!target) {
+            set_static_constant(value, function);
+            value->reference = (VToken){0};
+        } else {
+            size_t target_index = (size_t)(target - constants.data);
+            resolve_constant(p, target);
+            target = &constants.data[target_index];
+            value = &constants.data[index];
+            value->aliased_constant = target->aliased_constant ? target->aliased_constant
+                                                              : (size_t)(target - constants.data) + 1;
+            if (value->markused) constants.data[value->aliased_constant - 1].markused = true;
+        }
     }
     value->resolving = false;
     p->file = file;
