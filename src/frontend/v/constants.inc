@@ -429,20 +429,34 @@ static VStaticValue parse_fixed_array_constant(VParser *p, CfStr name, int at) {
     VArrayType array = array_of(type);
     expect(p, '{', "'{' after fixed array type");
     VStaticValue initial = {0};
+    size_t base = static_array_items.count;
+    bool repeated = true;
     if (!take(p, '}')) {
         enter(p);
         VToken field = expect(p, V_NAME, "init in fixed array literal");
         if (!cf_str_eq(field.text, CF_STR_LIT("init"))) cf_die(field.line, "V: expected init in fixed array literal");
         expect(p, ':', "':' after init");
-        initial = coerce_static_element(parse_static_value(p, name), array.element, at);
+        VLexer expression = p->lex;
+        uint32_t outer = p->constant_array_index;
+        bool used = p->constant_index_used;
+        p->constant_index_used = false;
+        for (uint32_t i = 0; i < array.length; i++) {
+            p->constant_array_index = i + 1;
+            p->lex = expression;
+            initial = coerce_static_element(parse_static_value(p, name), array.element, at);
+            if (!p->constant_index_used) break;
+            repeated = false;
+            collect_static_items(&initial, 1, at);
+        }
+        p->constant_array_index = outer;
+        p->constant_index_used = used;
         take(p, ',');
         expect(p, '}', "'}' after fixed array initializer");
         p->depth--;
     }
-    size_t base = static_array_items.count;
-    collect_static_items(&initial, 1, at);
+    if (repeated) collect_static_items(&initial, 1, at);
     uint32_t first = finish_static_items(base, true, at);
-    return (VStaticValue){.type = type, .first = first, .count = array.length, .repeated = true};
+    return (VStaticValue){.type = type, .first = first, .count = array.length, .repeated = repeated};
 }
 
 static VStaticValue parse_static_array(VParser *p, CfStr name, VType element) {
@@ -816,6 +830,10 @@ static VConstant *constant_reference(VParser *p, CfStr qualifier, VToken name, V
 }
 
 static VStaticValue static_constant_reference(VParser *p, VToken name) {
+    if (p->constant_array_index && (cf_str_eq(name.text, CF_STR_LIT("index")) || cf_str_eq(name.text, CF_STR_LIT("it")))) {
+        p->constant_index_used = true;
+        return (VStaticValue){.type = VT_INT, .value.integer = p->constant_array_index - 1};
+    }
     CfStr qualifier = {0};
     if (take(p, '.')) {
         qualifier = name.text;
@@ -1524,6 +1542,8 @@ static void resolve_constant(VParser *p, VConstant *value) {
     uint16_t file = p->file;
     VLexer after = p->lex;
     uint16_t bindings = p->bindings;
+    uint32_t outer_index = p->constant_array_index;
+    p->constant_array_index = 0;
     VComptimeFrame *frame = p->comptime_frame;
     const char *path = g_cf.diagnostic_file;
     p->file = value->file;
@@ -1566,6 +1586,7 @@ static void resolve_constant(VParser *p, VConstant *value) {
     value->resolving = false;
     p->file = file;
     p->bindings = bindings;
+    p->constant_array_index = outer_index;
     p->comptime_frame = frame;
     p->lex = after;
     g_cf.diagnostic_file = path;

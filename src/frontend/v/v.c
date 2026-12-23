@@ -190,6 +190,8 @@ typedef struct {
     bool scanning_static, saving_static, array_scope_used, load_builtin_declarations, short_record_argument;
     unsigned constant_map_value_depth;
     bool resolving_constant_map;
+    uint32_t constant_array_index; /* One-based, zero outside a fixed array initializer. */
+    bool constant_index_used;
 } VParser;
 
 typedef struct {

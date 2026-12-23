@@ -116,3 +116,13 @@ fn test_array_brackets_before_and() {
 	refs := []&&Week{len: 1, init: &item}
 	assert refs != [] && refs[0].hours[0][0] == 0
 }
+
+const squares = [5]int{init: index * index}
+const offsets = [4]u8{init: u8(index) * 2}
+const last_square = squares[4]
+
+fn test_constant_index_initializer() {
+	assert squares == [0, 1, 4, 9, 16]!
+	assert offsets == [u8(0), 2, 4, 6]!
+	assert last_square == 16
+}
