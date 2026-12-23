@@ -247,3 +247,20 @@ fn test_indexed_variant_fields() {
 	assert parts[0].children[0].id == 7
 	assert (parts[0] as PartGroup).children.len == 1
 }
+
+struct SizeValue {
+	n int
+}
+
+type SizeAlias = SizeValue
+type Sized = SizeValue | SizeAlias | string
+
+fn test_alias_cast_preserves_distinct_variant_tags() {
+	value := Sized(SizeAlias{n: 7})
+	assert (value as SizeValue).n == 7
+	assert value is SizeAlias
+	assert value !is SizeValue
+	original := Sized(SizeValue{n: 8})
+	assert (original as SizeAlias).n == 8
+	assert original !is SizeAlias
+}

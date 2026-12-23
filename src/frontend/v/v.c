@@ -8158,7 +8158,7 @@ static VValue narrowed_record_storage(VParser *p, VValue value, int at) {
     return payload;
 }
 
-static VValue variant_cast(VParser *p, VValue value, VToken op) {
+static VValue variant_cast(VParser *p, VValue value, VToken cast) {
     CfStr spelling = token(p).text;
     VType target = parse_type(p);
     if (value.type == target) return value;
@@ -8168,16 +8168,28 @@ static VValue variant_cast(VParser *p, VValue value, VToken op) {
     }
     value = variant_receiver(p, value);
     if (value.type == target) return value;
-    VValue matches = variant_test(p, value, target, spelling, op);
+    VValue matches = variant_test(p, value, target, spelling, cast);
     if (sum_type(value.type)) {
+        /* is and match distinguish explicitly declared aliases. An as cast
+         * may read the same payload through another alias of its type. */
+        const VRecord *sum = record_of(value.type);
+        uint32_t index = sum_type_index(value.type, target, spelling, cast.line);
+        for (uint32_t i = 0; i < sum->field_count; i++) {
+            VType other = sum->fields[i].type;
+            if (i == index || other == target || (!alias_type(other) && !alias_type(target)) ||
+                underlying(other) != underlying(target) || enum_identity(other) != enum_identity(target)) continue;
+            VValue tag = load_field(p, value, &sum_tag_field);
+            VValue alias = compare(p, CC_EQ, tag, constant(p, VT_INT, i));
+            matches.wire = op(p, OP_OR, matches.wire, alias.wire);
+        }
         guard_or_panic(p, matches.wire, "sum type cast failed");
-        VValue payload = load_field(p, value, &record_of(value.type)->fields[sum_type_index(value.type, target, spelling, op.line)]);
+        VValue payload = load_field(p, value, &sum->fields[index]);
         payload.type = target;
         if (record_type(target)) payload.stable_record = value.stable_record || value.reference_result;
         return payload;
     }
     guard_or_panic(p, matches.wire, "interface cast failed");
-    return interface_payload(p, value, target, op.line);
+    return interface_payload(p, value, target, cast.line);
 }
 
 #include "byte_lowering.inc"
