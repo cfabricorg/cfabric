@@ -12207,7 +12207,8 @@ static VValue updated_value(VParser *p, VValue before, VValue value, uint8_t ari
     value.type = numeric_base(value.type);
     bool shift = arithmetic == OP_SHL || arithmetic == OP_ASR || arithmetic == OP_LSR;
     if (!shift || !integer_width(before.type) || !integer_width(value.type)) {
-        value = coerce(p, before.type, value, at, unsigned_word(before.type) && integer_width(value.type));
+        bool mask = before.type == VT_USIZE && flag_bit_operation(arithmetic);
+        value = coerce(p, before.type, value, at, (unsigned_word(before.type) || mask) && integer_width(value.type));
         if (!floating(value.type) && !integer_width(value.type) && value.type != array_flags_type)
             require_type(at, VT_INT, value);
     }
@@ -12500,6 +12501,8 @@ static void append_array_reference(VParser *p, VValue array, int at) {
     extend_array_binding(p, array, item, array_binding_owner(p, array), false, at);
 }
 
+static void assign_pointer(VParser *p, int at, bool grouped);
+
 static bool parenthesized_index_update(VParser *p, bool lower) {
     if (kind(p) != '(') return false;
     if (peek(p) != '*') {
@@ -12576,6 +12579,14 @@ static bool parenthesized_index_update(VParser *p, bool lower) {
         VValue old = load_field(p, address, &field);
         VValue next = updated_value(p, old, constant(p, VT_INT, 1), arith_op(update.kind), update.line);
         store_field(p, address, &field, next);
+        return true;
+    }
+    if (after.token.kind == '=' || (after.token.kind >= V_ADD_ASSIGN && after.token.kind <= V_USHR_ASSIGN)) {
+        if (!lower) return true;
+        int at = line(p);
+        v_advance(&p->lex);
+        v_advance(&p->lex);
+        assign_pointer(p, at, true);
         return true;
     }
     bool append = after.token.kind == V_SHL;
@@ -12998,9 +13009,16 @@ static void append_array_statement(VParser *p) {
     }
 }
 
-static void assign_pointer(VParser *p, int at) {
+static void assign_pointer(VParser *p, int at, bool grouped) {
     if (!p->unsafe) cf_die(at, "V: assignment through a pointer requires unsafe");
-    VValue address = prefix(p);
+    VValue address;
+    int index = grouped && kind(p) == V_NAME && peek(p) == ')' ? find_local(p, token(p).text) : -1;
+    if (index >= 0 && p->locals[index].element_ref && !pointer_type(p->locals[index].type)) {
+        VType pointer = typed_pointer_tag(p->locals[index].type, 1, at);
+        address = read_slot(p, pointer, index);
+        v_advance(&p->lex);
+    } else address = grouped ? expression(p, 1) : prefix(p);
+    if (grouped) expect(p, ')', "')' after dereferenced pointer");
     VType type = pointer_type(address.type)
         ? pointer_types.data[underlying(address.type) - VT_POINTER_BASE].pointee : VT_VOID;
     if (!type) cf_die(at, "V: assignment through a pointer requires a typed reference");
@@ -13100,7 +13118,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
         return;
     }
     if (take(p, '*')) {
-        assign_pointer(p, at);
+        assign_pointer(p, at, false);
         return;
     }
     VToken names[V_MAX_TUPLE_ITEMS];

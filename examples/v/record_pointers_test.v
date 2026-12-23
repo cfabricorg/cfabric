@@ -525,3 +525,27 @@ fn test_nested_record_references() {
 	}
 	assert base.id == -1
 }
+
+fn test_grouped_pointer_writes() {
+	mut entries := [3, 10, 7]
+	unsafe {
+		mut cursor := &entries[0]
+		(*cursor) = 4
+		(*cursor) *= 2
+		(*(cursor + 1)) -= 3
+		mut outer := &cursor
+		(*outer) = &entries[2]
+		(*cursor) += 5
+	}
+	assert entries == [8, 7, 12]
+}
+
+type FlagBits = u64
+fn (mut bits FlagBits) clear(mask int) {
+	unsafe { (*bits) &= ~mask }
+}
+fn test_mutable_alias_bits() {
+	mut bits := FlagBits(15)
+	bits.clear(3)
+	assert bits == FlagBits(12)
+}
