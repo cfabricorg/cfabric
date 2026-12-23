@@ -1578,6 +1578,50 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
     return value(t, dest);
 }
 
+/* Pick the overload of `<type>__<method>` whose parameters fit the actual
+ * receiver and arguments. A type can implement several traits with the same
+ * method name (AnyComponent::update and Component::update, for example), and
+ * the unsuffixed name is only the first definition parsed. */
+static const RsFn *lower_find_method_for_args(Lower *l, const char *tname,
+                                             size_t tlen, const char *mname,
+                                             size_t mlen, Value recv,
+                                             const RsExprList *args) {
+    const RsFn *best = NULL;
+    int best_score = -1;
+    for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
+        const RsFn *cf = &l->mod->fns[fi];
+        if (cf->type_param_count > 0 || cf->param_count != args->count + 1)
+            continue;
+        if (cf->name_len < tlen + 2 + mlen) continue;
+        if (memcmp(cf->name, tname, tlen) != 0 ||
+            cf->name[tlen] != '_' || cf->name[tlen + 1] != '_')
+            continue;
+        if (memcmp(cf->name + cf->name_len - mlen, mname, mlen) != 0)
+            continue;
+        const RsParam *p0 = &cf->params[0];
+        if (!lower_types_compatible(l->mod, p0->type, p0->struct_id,
+                                    recv.type.kind, recv.type.id, 0))
+            continue;
+        bool ok = true;
+        int score = 1;
+        for (size_t ai = 0; ai < args->count; ai++) {
+            const RsExpr *arg = args->items[ai];
+            const RsParam *pm = &cf->params[ai + 1];
+            if (!arg || !lower_types_compatible(l->mod, pm->type, pm->struct_id,
+                                               arg->type, arg->struct_id, 0)) {
+                ok = false;
+                break;
+            }
+            score++;
+        }
+        if (ok && score > best_score) {
+            best = cf;
+            best_score = score;
+        }
+    }
+    return best;
+}
+
 static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
                         const RsExprList *arg_exprs) {
     size_t argc = arg_exprs->count;
@@ -1599,21 +1643,8 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
             const RsStructDef *sd = &l->mod->structs[si];
             if (!sd->name || !sd->name_len || sd->name_len + 2 + mlen >= 1000)
                 continue;
-            char fnm[1024];
-            memcpy(fnm, sd->name, sd->name_len);
-            fnm[sd->name_len] = '_';
-            fnm[sd->name_len + 1] = '_';
-            memcpy(fnm + sd->name_len + 2, mname, mlen);
-            size_t flen = sd->name_len + 2 + mlen;
-            const RsFn *fn = NULL;
-            for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
-                const RsFn *cf = &l->mod->fns[fi];
-                if (cf->type_param_count > 0) continue;
-                if (cf->name_len == flen && memcmp(cf->name, fnm, flen) == 0) {
-                    fn = cf;
-                    break;
-                }
-            }
+            const RsFn *fn = lower_find_method_for_args(
+                l, sd->name, sd->name_len, mname, mlen, recv, arg_exprs);
             if (!fn) continue;
             matched++;
             unsigned next = label();
