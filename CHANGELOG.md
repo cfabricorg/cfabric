@@ -65,6 +65,16 @@ All notable changes to CFabric are recorded here. The format follows
   [`docs/c-testsuite.md`](docs/c-testsuite.md) with the list of compiler fixes
   the suite drove and manual-run instructions.
 
+- **Fujitsu compiler-test-suite**: added
+  `make test-compiler-test-suite` and
+  [`docs/compiler-test-suite.md`](docs/compiler-test-suite.md). The C subset
+  drove fixes for static loop induction variables, mixed-type SIMD copies,
+  unsigned SIMD bounds, K&R functions and old-style prototypes, local mixed
+  declarators, `auto`, aligned struct typedefs, `_Float16`/`__fp16`, virtual
+  header gaps, and preprocessor compatibility. The runner skips OpenMP and
+  `_Complex` by default and currently passes 19,413/21,233 selected tests.
+
+
 - **s390x target (IBM z/Architecture, Linux and z/OS)**:
   - Added `--arch=s390x`/`--arch=s390`/`--arch=systemz`, `--target=s390x-linux` and `--target=s390x-zos`, a big-endian LP64 data model, and spill-all register partitioning.
   - Added `src/arch/s390x_enc.c` (RR/RRE/RX/RXY/RSY/RI/RIL/SS/RISBG encoders, diffed byte-for-byte against `llvm-mc` for 51 instructions) and `src/arch/bitstream_s390x.c` (integer netlist emitter, literal-pool addressing, `r2`-`r6` calling convention, variadic `va_list`, 8/16/32/64-bit memory, switches, alloca, bulk copies).
@@ -559,6 +569,14 @@ All notable changes to CFabric are recorded here. The format follows
   natively and in Verilator RTL. Added swiftc-oracle, negative-diagnostic and
   Verilator/Yosys class tests; updated Swift docs, roadmap and M10.
 ### Fixed
+
+- **C compatibility from Fujitsu compiler-test-suite**: fixed static-local
+  induction-variable miscompilation, mixed-type SIMD copy vectorization, and
+  unsigned SIMD bound underflow; added K&R function definitions, old-style
+  prototype behavior, local mixed declarators, `auto`, aligned struct
+  typedefs, `_Float16`/`__fp16` compatibility, `<memory.h>`, `labs`,
+  `ulong`/`uint`/`ushort`, `__GNUC__` compatibility macros, `_Pragma`,
+  `#ident`, wide/multi-character constants, and deeper conditional nesting.
 
 - **6502/65816 backend correctness**:
   - `OP_MUX` and `OP_MUX_CMP_IMM` selected on the wrong operand (`in0` instead of `in2`), and `OP_MUX_CMP_IMM` read its immediate from `next`, which PnR overwrites with a spill slot.

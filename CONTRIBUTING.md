@@ -46,6 +46,13 @@ and runs its `single-exec` suite (currently 220/220 on ARM64; needs `git` and
 network on first run). See [`docs/c-testsuite.md`](docs/c-testsuite.md) for what
 the suite covers, what it fixed, and manual-run instructions.
 
+`make test-compiler-test-suite` clones the
+[Fujitsu compiler-test-suite](https://github.com/fujitsu/compiler-test-suite)
+into `build/compiler-test-suite` and runs its C tests (OpenMP and `_Complex`
+skipped by default; needs `git` and network on first run). See
+[`docs/compiler-test-suite.md`](docs/compiler-test-suite.md) for its current
+coverage, limitations, and manual-run instructions.
+
 A change is ready when `make CC=clang check` is clean and the relevant suite
 passes. If you touched code generation, also run the differential suite:
 
