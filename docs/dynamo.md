@@ -107,16 +107,21 @@ oracle**; no code from it is included in CFabric (MIT).
 ## Verification and known limitations
 
 `make test-dynamo` checks the epidemic model against an independent Euler
-simulation and World2 against golden values. Differential runs against the
-bfix interpreter show:
+simulation and World2 against golden values. `dynamo_oracle_diff.py` runs the
+same decks through the bfix interpreter when `BFX_DYNAMO` points at it:
 
 - World2: matches to the printed 6-decimal precision (max relative error
   ~1e-6 over all printed quantities).
-- World3: row counts and run structure match for all 33 runs; trajectories
-  agree within a few percent after the first years. The remaining difference
-  comes from initialization of delayed variables (`SMOOTH`/`DELAY3`) whose
-  circular initial values the Go oracle resolves on demand. World3 is also
-  known to be sensitive to tiny perturbations.
+- World3: run structure and row counts match for all 33 runs. The STANDARD
+  run tracks the oracle within a few percent for population, capital, food and
+  resources, with a worst relative difference of ~48% on `PPOLX` during the
+  first years. Policy runs that drive quantities near zero can
+  differ by orders of magnitude in relative terms.
+
+  The residual difference comes from initialization of delayed variables
+  (`SMOOTH`/`DELAY3`) whose circular initial values the Go oracle resolves on
+  demand through its `Initial` fallback; matching it exactly would need a lazy
+  initializer. World3 is also known to be sensitive to tiny perturbations.
 
 Not supported yet: array subscripts and `Z(...)` arrays, `MACRO`/`MEND`,
 `SAVE`-style interactive commands, `DELAYP`, and the BASIC-style BYNAMO card
