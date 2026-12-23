@@ -13889,15 +13889,22 @@ static void emit_iteration(VParser *p, VLoop *loop) {
         last = expression(p, 1);
         VType low = numeric_base(first.type), high = numeric_base(last.type);
         unsigned low_width = integer_width(low), high_width = integer_width(high);
-        if (!low_width || !high_width) cf_die(at, "V: range loop bounds must be integers");
-        counter_type = first.type;
-        last.type = high == VT_USIZE ? VT_USIZE : VT_I64;
-        unsigned low_bits = low_width - !unsigned_integer(low);
-        unsigned high_bits = high_width - !unsigned_integer(high);
-        if (high_bits > low_bits) {
-            uint64_t max = (UINT64_C(1) << low_bits) - 1;
-            VValue bound = constant(p, VT_I64, (int64_t)max);
-            guard_or_panic(p, compare_integers(p, CC_LE, last, bound).wire, "V range upper bound overflows its counter");
+        if ((!low_width && !int128_type(low)) || (!high_width && !int128_type(high)))
+            cf_die(at, "V: range loop bounds must be integers");
+        if (int128_type(low) || int128_type(high)) {
+            counter_type = int128_type(low) ? first.type : last.type;
+            first = coerce(p, counter_type, first, at, false);
+            last = coerce(p, counter_type, last, at, false);
+        } else {
+            counter_type = first.type;
+            last.type = high == VT_USIZE ? VT_USIZE : VT_I64;
+            unsigned low_bits = low_width - !unsigned_integer(low);
+            unsigned high_bits = high_width - !unsigned_integer(high);
+            if (high_bits > low_bits) {
+                uint64_t max = (UINT64_C(1) << low_bits) - 1;
+                VValue bound = constant(p, VT_I64, (int64_t)max);
+                guard_or_panic(p, compare_integers(p, CC_LE, last, bound).wire, "V range upper bound overflows its counter");
+            }
         }
     } else {
         first = constant(p, VT_INT, 0);
@@ -13916,7 +13923,9 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     }
     VValue current = read_slot(p, counter_type, counter);
     VValue test;
-    if (range) {
+    if (int128_type(counter_type)) {
+        test = int128_compare(p, CC_LT, current, last);
+    } else if (range) {
         current.type = underlying(counter_type) == VT_USIZE ? VT_USIZE : VT_I64;
         test = compare_integers(p, CC_LT, current, last);
     } else {
@@ -13947,10 +13956,12 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     uint32_t begin = g_cf.node_count;
     uint16_t slots = p->core->num_locals;
     block(p, NULL);
-    if (range && fold_range_update(p, body, begin, slots, counter, first, last)) return;
+    if (range && !int128_type(counter_type) && fold_range_update(p, body, begin, slots, counter, first, last)) return;
     mark(p, loop->step);
     current = read_slot(p, underlying(counter_type), counter);
-    write_slot(p, counter, numeric_op(p, OP_ADD, current, constant(p, VT_INT, 1), at));
+    VValue one = constant(p, VT_INT, 1);
+    write_slot(p, counter, int128_type(counter_type) ? int128_binary(p, OP_ADD, current, one, at)
+                                                   : numeric_op(p, OP_ADD, current, one, at));
     jump(p, head);
 }
 

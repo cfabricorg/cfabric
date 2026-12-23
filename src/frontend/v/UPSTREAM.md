@@ -1,12 +1,33 @@
 # Reference V compatibility notes
 
-**0 of 30 upstream findings remain open as of 2026-12-23.** All 30 fixes
+**1 of 31 upstream findings remains open as of 2026-12-23.** The previous 30 fixes
 are in [V `2f982fb48c`](https://github.com/vlang/v/commit/2f982fb48c6d7a9d81771a6400477a2310908da9).
 The 31 example programs for those findings produced matching output with
 Clang and native ARM64 on macOS. The failure descriptions refer to the
 older revisions named in each section.
 
-CFabric now matches the examples checked against that revision on macOS ARM64.
+CFabric matches the 31 examples for the merged fixes on macOS ARM64.
+
+## A computed u128 range bound loses its high word
+
+**Open on V `2f982fb48c`**
+
+The three values in this half-open range straddle 2^64. CFabric prints
+`3`. On macOS ARM64, `v -gc none -cc clang run main.v` prints `0`.
+The generated C stores the upper bound in an `i64` temporary and widens
+it back to `u128` for the comparison. With `-b arm64` the compiler panics
+in `ssa.Builder.wide_integer_from_scalar`.
+
+```v
+fn main() {
+    start := (u128(1) << 64) - 1
+    mut count := 0
+    for _ in start .. start + 3 {
+        count++
+    }
+    println(count)
+}
+```
 
 ## A concrete field loop loses its binding in a mutable option argument
 

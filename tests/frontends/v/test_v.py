@@ -2401,6 +2401,15 @@ fn main() {
     assert max_wide / quarter_wide == u128(3) && divided_wide == i128(quarter_wide)
     assert typeof(runtime_half).name == 'f64' && runtime_half == f64(u128(1) << 99)
     assert product_wide == f64(u128(1) << 125)
+    mut steps := 0
+    for i in low .. low + 3 {
+        assert i == low + steps
+        steps++
+    }
+    assert steps == 3
+    mut total := i128(0)
+    for i in i128(-3) .. i128(2) { total += i }
+    assert total == i128(-5)
     assert low + 1 == high && high - 1 == low
     assert low * low == u128(1) - (high << 1)
     assert low < high && i128(-1) < i128(0) && i128(-1) >> 127 == i128(-1)
