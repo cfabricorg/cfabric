@@ -151,3 +151,29 @@ struct CounterView {
 fn test_field_default_reads_inferred_global() {
 	assert CounterView{}.counter.value == 42
 }
+
+type Adjust = fn (int) int
+
+fn increase(n int) int {
+	return n + 1
+}
+
+fn decrease(n int) int {
+	return n - 1
+}
+
+__global adjust = Adjust(increase)
+
+fn test_global_callback() {
+	slot := &adjust
+	assert adjust(8) == 9
+	adjust = decrease
+	f := unsafe { *slot }
+	assert f(8) == 9
+	assert adjust(8) == 7
+	mut local := Adjust(increase)
+	link := &local
+	local = decrease
+	copied := unsafe { *link }
+	assert copied(8) == 9
+}

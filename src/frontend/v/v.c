@@ -7872,6 +7872,8 @@ static VValue operand(VParser *p) {
         if (kind(p) == '(' && (line(p) == tok.line || !parenthesized_index_update(p, false))) {
             v_advance(&p->lex);
             if (index >= 0) return parse_callback_args(p, local_value(p, index), tok.line);
+            const VGlobal *global = visible_global(p, tok.text);
+            if (global && callback_type(global->type)) return parse_callback_args(p, global_value(p, global), tok.line);
             return parse_call(p, tok, current_module(p));
         }
         if (index < 0 && kind(p) == '{') {
@@ -8761,6 +8763,16 @@ static VValue constant_array_address(VParser *p, const VConstant *value, int at)
     return header;
 }
 
+/* V callback references retain the current function value. Translated
+ * code uses the address of the variable itself, as in C. */
+static VValue callback_reference(VParser *p, VValue fn, int at) {
+    VValue size = constant(p, VT_USIZE, cf_type_size(abi_type(fn.type)));
+    VValue slot = allocate_application(p, size, storage_alignment(fn.type), "callback references", at);
+    store_field(p, slot, &(VField){.type = fn.type}, fn);
+    slot.type = typed_pointer_tag(fn.type, 1, at);
+    return slot;
+}
+
 static VValue variable_address(VParser *p, int at) {
     if (take(p, '*')) {
         VValue pointer = prefix(p);
@@ -8812,6 +8824,8 @@ static VValue variable_address(VParser *p, int at) {
     VToken name = expect(p, V_NAME, "a variable name");
     int local = find_local(p, name.text);
     if (local >= 0) {
+        if (callback_type(p->locals[local].type) && !translated_file(p))
+            return callback_reference(p, local_value(p, local), at);
         if (p->locals[local].element_borrow)
             cf_die(at, "V: a local array element reference can only be dereferenced");
         if (p->locals[local].element_ref && uses_mutable_cell(p->locals[local].type) &&
@@ -8892,8 +8906,10 @@ static VValue variable_address(VParser *p, int at) {
         p->lex = begin;
         return field_address(p, false, at);
     }
-    if (global && (record_type(global->type) || underlying(global->type) == VT_STRING ||
-                   c_abi_scalar(underlying(global->type)))) {
+    if (global && callback_type(global->type) && !translated_file(p))
+        return callback_reference(p, global_value(p, global), at);
+    if (global && (record_type(global->type) || callback_type(global->type) ||
+                   underlying(global->type) == VT_STRING || c_abi_scalar(underlying(global->type)))) {
         VValue address = global_address(p, global);
         address.type = typed_pointer_tag(global->type, 1, at);
         return address;
@@ -8905,14 +8921,7 @@ static VValue variable_address(VParser *p, int at) {
             VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
             VType target = single_pointer_target(expected);
             if (!callback_type(target)) return fn;
-            /* A typed callback pointer points to a slot holding the function,
-             * while a bare function address is the function itself. */
-            fn = coerce(p, target, fn, at, false);
-            VValue size = constant(p, VT_USIZE, cf_type_size(abi_type(target)));
-            VValue slot = allocate_application(p, size, storage_alignment(target), "callback references", at);
-            store_field(p, slot, &(VField){.type = target}, fn);
-            slot.type = expected;
-            return slot;
+            return callback_reference(p, coerce(p, target, fn, at, false), at);
         }
         int imported = v_find_import(&p->program->files[p->file], name.text, true);
         const VConstant *value = unqualified_constant(p, name, imported);
@@ -16746,8 +16755,8 @@ static void initialize_scalar_storage(VType type, uint32_t offset, VScalar value
 }
 
 static bool global_initializer_type(VType type) {
-    return indirect_result(type) || array_type(type) || underlying(type) == VT_STRING ||
-           (type != VT_VOID && !callback_type(type) && c_abi_type(type));
+    return indirect_result(type) || array_type(type) || callback_type(type) || underlying(type) == VT_STRING ||
+           (type != VT_VOID && c_abi_type(type));
 }
 
 static bool global_initializer_body(const VGlobal *global) {
