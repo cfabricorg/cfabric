@@ -1467,6 +1467,13 @@ static bool mono_infer_nested_param(RsModule *mod, const RsParam *pm,
                                     RsTypeKind *tp_types, int *tp_sids,
                                     size_t tp_count) {
     if (!pm || tp_count == 0) return false;
+    /* `&T`/`&mut T` parameters carry the pointee type in `pm->type`; the
+     * argument is the reference value. Unify against what it points at. */
+    if (pm->is_ref && arg_ty == RS_TY_PTR && arg_sid >= 0 &&
+        (size_t)arg_sid < mod->ptr_count) {
+        arg_ty = mod->ptrs[arg_sid].elem_type;
+        arg_sid = mod->ptrs[arg_sid].elem_struct_id;
+    }
     if (mono_unify_type_param(mod, pm->type, pm->struct_id, arg_ty, arg_sid,
                               tp_types, tp_sids, tp_count, 0))
         return true;

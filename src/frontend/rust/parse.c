@@ -15019,6 +15019,14 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                     if (prologue_count < 64) prologue[prologue_count++] = bs;
                 }
             }
+            if (is_ref && pty == RS_TY_PTR && psid >= 0 &&
+                (size_t)psid < p->mod->ptr_count) {
+                /* Reference parameters are carried as `is_ref` plus the
+                 * pointee type, like `&mut self`: the ABI slot holds the
+                 * address. */
+                pty = p->mod->ptrs[psid].elem_type;
+                psid = p->mod->ptrs[psid].elem_struct_id;
+            }
             tmp[param_count++] = (RsParam){
                 .name = pname.text,
                 .name_len = pname.text_len,
