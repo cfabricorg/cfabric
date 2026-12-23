@@ -466,6 +466,20 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     if (interpolation->count == MAX_CALL_ARGS)
         cf_die(at, "V: too many string interpolation parts for a native format call");
     bool reference = false;
+    if (spec.conversion != 'p' && (spec.conversion || spec.modifiers.len)) {
+        if (option_type(value.type)) {
+            VType payload = underlying(record_of(value.type)->fields[0].type);
+            if (integer_width(payload) || floating(payload) || int128_type(payload)) {
+                guard_or_panic(p, load_field(p, value, &sum_tag_field).wire, "empty option in numeric interpolation");
+                value = load_option_payload(p, value);
+            }
+        }
+        VType target = scalar_pointer_target(value.type);
+        if (target && (integer_width(underlying(target)) || floating(underlying(target)))) {
+            guard_or_panic(p, value.wire, "nil pointer in numeric interpolation");
+            value = load_field(p, value, &(VField){.type = target});
+        }
+    }
     if (int128_type(value.type) && spec.conversion == 'c')
         value = coerce(p, VT_RUNE, value, at, true);
     if (spec.conversion == 'p') {
@@ -581,7 +595,7 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         value = read_slot(p, VT_STRING, result);
     }
     if (displayable_aggregate(value.type)) value = aggregate_string(p, value, style, at);
-    if ((pointer_type(value.type) || underlying(value.type) == VT_C_STRING) && !spec.conversion) {
+    if (c_pointer(value.type) && !spec.conversion) {
         value.type = VT_USIZE;
         value = format_string(p, "%" PRIx64, (VValue[4]){[3] = value}, 4, at);
     }

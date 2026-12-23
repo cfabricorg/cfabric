@@ -213,3 +213,12 @@ fn test_runtime_format_sizes() {
 	assert '${n:0(width)d} ${n:+(width)d}' == '000042    +42'
 	assert '[${x:(width).(places)f}]' == '[  3.13]'
 }
+
+fn test_reference_number_format() {
+	mut n := 42
+	r := &n
+	mut opt := ?int(n)
+	assert '${r:p}' == '${voidptr(r)}'
+	assert '${r}' == '${voidptr(r)}'
+	assert '${r:x} ${opt:05}' == '2a 00042'
+}
