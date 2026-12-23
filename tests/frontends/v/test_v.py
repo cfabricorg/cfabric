@@ -207,6 +207,7 @@ UPSTREAM = {
     "options/option_match_test.v": "Option(12)\nelse\nnone\nOption('aaa')\nelse\nnone\n",
     "options/option_ptr_arg_none_test.v": "",
     "options/option_fixed_array_alias_assign_test.v": "",
+    "pointers/addr_test.v": "",
     "pointers/address_of_collection_named_receiver_test.v": "",
     "pointers/double_ref_deref_test.v": "",
     "pointers/heap_struct_test.v": "",
@@ -3313,6 +3314,7 @@ fn main() {
         failed = run(CFABRIC, "--lang=v", "-e", f"fn main() {{ {action} }}", check=False)
         assert failed.returncode and diagnostic in failed.stderr, failed
     for action, diagnostic in (
+        ("_ = __addr(pointer)", "__addr requires an unsafe block"),
         ("pointer += 1", "byte pointer arithmetic requires unsafe"),
         ("unsafe { pointer += 1.5 }", "byte pointer offset must be an integer"),
         ("unsafe { pointer *= 2 }", "byte pointer arithmetic requires addition or subtraction"),

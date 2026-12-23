@@ -7424,11 +7424,19 @@ static VValue reflected_property(VParser *p, VType type, VToken property) {
     cf_die(property.line, "V: unsupported typeof property '%.*s'", CF_STR_FMT(name));
 }
 static VValue parse_dump(VParser *p, int at);
+static VValue variable_address(VParser *p, int at);
 #include "process_lowering.inc"
 
 static VValue parse_call(VParser *p, VToken name, uint16_t module) {
     if (module == V_MATH_MODULE) return math_call(p, name);
     bool local = module == current_module(p);
+    if (local && cf_str_eq(name.text, CF_STR_LIT("__addr"))) {
+        if (!p->unsafe) cf_die(name.line, "V: __addr requires an unsafe block");
+        VValue address = variable_address(p, name.line);
+        expect(p, ')', "')' after __addr operand");
+        address.pointer_identity = true;
+        return address;
+    }
     if (local && cf_str_eq(name.text, CF_STR_LIT("sizeof"))) {
         VStaticValue size = parse_sizeof(p, name.line);
         return scalar_value(p, size.type, size.value);
@@ -16991,6 +16999,10 @@ static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *exp
         bool defer = lex.token.kind == V_DEFER;
         bool address = lex.token.kind == '&', mut_argument = lex.token.kind == V_MUT;
         v_advance(&lex);
+        if (previous.kind == V_NAME && cf_str_eq(previous.text, CF_STR_LIT("__addr")) && lex.token.kind == '(') {
+            address = true;
+            v_advance(&lex);
+        }
         if (defer && lex.token.kind == '(') count++;
         if (previous.kind == V_SPAWN && lex.token.kind == V_NAME) {
             VLexer end = lex;
