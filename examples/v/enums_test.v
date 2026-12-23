@@ -378,3 +378,21 @@ fn test_trailing_or() {
 		else { false }
 	} or { 'ready' }
 }
+
+type ModeCallback = fn (Mode) int
+
+struct ModeHandler {
+	callback &ModeCallback
+}
+
+fn mode_number(mode Mode) int {
+	return int(mode)
+}
+
+fn test_callback_addresses() {
+	from_function := ModeHandler{callback: &mode_number}
+	assert from_function.callback(.running) == 5
+	callback := ModeCallback(mode_number)
+	from_slot := ModeHandler{callback: &callback}
+	assert from_slot.callback(.stopped) == 9
+}

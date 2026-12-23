@@ -3310,7 +3310,7 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     VType base = numeric_base(expected);
     p->expected_integer = wide_integer(base) ? base : VT_VOID;
     p->expected_branch = floating(expected) || tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
-        interface_type(single_pointer_target(expected)) ||
+        interface_type(single_pointer_target(expected)) || callback_type(single_pointer_target(expected)) ||
         (kind(p) == V_UNSAFE && pointer_type(expected)) ||
         (record_type(payload) && record_of(payload)->anonymous_source) ? expected : VT_VOID;
     p->expected_branch_depth = p->depth + 1;
@@ -8900,7 +8900,20 @@ static VValue variable_address(VParser *p, int at) {
     }
     if (!global) {
         int function = find_function(p, current_module(p), name.text, VT_VOID);
-        if (function >= 0) return function_reference(p, function, name);
+        if (function >= 0) {
+            VValue fn = function_reference(p, function, name);
+            VType expected = p->expected_branch_depth == p->depth ? p->expected_branch : VT_VOID;
+            VType target = single_pointer_target(expected);
+            if (!callback_type(target)) return fn;
+            /* A typed callback pointer points to a slot holding the function,
+             * while a bare function address is the function itself. */
+            fn = coerce(p, target, fn, at, false);
+            VValue size = constant(p, VT_USIZE, cf_type_size(abi_type(target)));
+            VValue slot = allocate_application(p, size, storage_alignment(target), "callback references", at);
+            store_field(p, slot, &(VField){.type = target}, fn);
+            slot.type = expected;
+            return slot;
+        }
         int imported = v_find_import(&p->program->files[p->file], name.text, true);
         const VConstant *value = unqualified_constant(p, name, imported);
         if (value && value->aliased_constant) value = &constants.data[value->aliased_constant - 1];
