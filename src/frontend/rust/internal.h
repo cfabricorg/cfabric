@@ -184,13 +184,25 @@ typedef enum {
     RS_ATTR_DERIVE_COPY,
     RS_ATTR_COMPONENT,
     RS_ATTR_WITH_LAYOUT_STYLE_PROPS,
-    RS_ATTR_DEFAULT
+    RS_ATTR_DEFAULT,
+    RS_ATTR_REPR
 } RsAttrKind;
+
+/* Bits stored in RsAttr::repr_flags for #[repr(...)]. */
+enum {
+    RS_REPR_C = 1u << 0,
+    RS_REPR_TRANSPARENT = 1u << 1,
+    RS_REPR_PACKED = 1u << 2,
+    RS_REPR_ALIGN = 1u << 3,
+    RS_REPR_INT = 1u << 4
+};
 
 typedef struct RsAttr {
     RsAttrKind kind;
     bool has_arg;
     int arg;
+    unsigned repr_flags;
+    unsigned repr_align;
     struct RsAttr *next;
 } RsAttr;
 
@@ -222,6 +234,10 @@ typedef enum {
     RS_EXPR_AWAIT,
     RS_EXPR_ASSERT,
     RS_EXPR_SIZEOF,
+    RS_EXPR_ALIGNOF,
+    RS_EXPR_OFFSETOF,
+    RS_EXPR_SIZEOF_VAL,
+    RS_EXPR_ALIGN_VAL,
     RS_EXPR_DEFAULT,
     RS_EXPR_RANGE,
     RS_EXPR_AT_PATTERN,
@@ -298,6 +314,14 @@ typedef struct {
     RsExpr *body;
     RsSpan span;
 } RsMatchArm;
+
+/* One selector in an offset_of! path: a named struct field or a tuple index. */
+typedef struct {
+    const char *name;
+    size_t name_len;
+    size_t index;
+    bool is_index;
+} RsFieldSel;
 
 struct RsExpr {
     /* Resolved after monomorphization. Bindings index the lexical scope. */
@@ -415,7 +439,15 @@ struct RsExpr {
         struct {
             RsExpr *expr;
             bool is_mut;
+            bool is_raw;
         } borrow;
+        struct {
+            RsFieldSel *sels;
+            size_t count;
+        } offset_of;
+        struct {
+            RsExpr *expr;
+        } sizeof_val;
         struct {
             RsExpr *expr;
             int ok_variant;
@@ -665,6 +697,8 @@ typedef struct {
     size_t template_const_args[8];
     size_t template_arg_count;
     RsSpan span;
+    unsigned repr_flags;
+    unsigned repr_align;
 } RsStructDef;
 
 typedef enum {
@@ -760,6 +794,8 @@ typedef struct {
     size_t template_arg_array_inner_lens[8];
     size_t template_arg_count;
     RsSpan span;
+    unsigned repr_flags;
+    unsigned repr_align;
 } RsEnumDef;
 
 #define RS_MAX_TUPLE 16

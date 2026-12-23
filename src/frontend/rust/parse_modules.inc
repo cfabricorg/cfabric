@@ -154,6 +154,24 @@ typedef struct {
 static RsMgVarAlias s_mg_var_aliases[128];
 static int s_mg_var_alias_count = 0;
 
+/* `extern crate self as name;` makes `name` another path to this crate root. */
+typedef struct {
+    const char *name;
+    size_t len;
+    int module;
+} RsMgModAlias;
+
+static RsMgModAlias s_mg_mod_aliases[16];
+static int s_mg_mod_alias_count = 0;
+
+static int mg_find_mod_alias(const char *name, size_t len) {
+    for (int i = 0; i < s_mg_mod_alias_count; i++)
+        if (s_mg_mod_aliases[i].len == len &&
+            memcmp(s_mg_mod_aliases[i].name, name, len) == 0)
+            return s_mg_mod_aliases[i].module;
+    return -1;
+}
+
 static const RsMgVarAlias *mg_find_var_alias(int module_id, const char *name, size_t len) {
     for (int i = 0; i < s_mg_var_alias_count; i++) {
         if (s_mg_var_aliases[i].module == module_id &&
@@ -166,6 +184,7 @@ static const RsMgVarAlias *mg_find_var_alias(int module_id, const char *name, si
 
 static void mg_reset(void) {
     s_mg_var_alias_count = 0;
+    s_mg_mod_alias_count = 0;
     memset(&s_mg, 0, sizeof(s_mg));
     s_mg.root_crate = 0;
     s_mg.root_module = 0;
@@ -1155,7 +1174,17 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                                            (int)cname.text_len, cname.text);
                 }
                 if (mmatch(&lex, RS_TOK_AS)) {
-                    (void)mexpect_tok(&lex, RS_TOK_ID, "crate alias");
+                    RsTok alias = mexpect_tok(&lex, RS_TOK_ID, "crate alias");
+                    if (is_self &&
+                        s_mg_mod_alias_count <
+                            (int)(sizeof(s_mg_mod_aliases) /
+                                  sizeof(s_mg_mod_aliases[0])) &&
+                        mg_find_mod_alias(alias.text, alias.text_len) < 0) {
+                        RsMgModAlias *ma = &s_mg_mod_aliases[s_mg_mod_alias_count++];
+                        ma->name = alias.text;
+                        ma->len = alias.text_len;
+                        ma->module = mg_crate_root_module(mg_module_crate(module_id));
+                    }
                 }
                 mexpect_tok(&lex, RS_TOK_SEMI, "';' after extern crate");
                 continue;
@@ -1344,7 +1373,11 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
     int crate = mg_module_crate(from_module);
     int root_module = mg_crate_root_module(crate);
 
-    if (mg_text_eq(segs[0], lens[0], "crate")) {
+    int aliased = mg_find_mod_alias(segs[0], lens[0]);
+    if (aliased >= 0) {
+        module = aliased;
+        idx = 1;
+    } else if (mg_text_eq(segs[0], lens[0], "crate")) {
         module = root_module;
         idx = 1;
     } else if (mg_text_eq(segs[0], lens[0], "self")) {

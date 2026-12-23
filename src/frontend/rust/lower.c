@@ -217,6 +217,7 @@ static uint32_t aligned(Lower *l, uint64_t n, unsigned a) {
  * discriminant followed by space for its largest aligned payload. */
 static Layout layout(Lower *l, Type t) {
     const RsModule *m = l->mod;
+    if (t.kind == RS_TY_VOID) return (Layout){.size = 0, .align = 1};
     if (t.kind == RS_TY_ARRAY) {
         if (t.len == 0) return (Layout){.size = 0, .align = 1};
         Type et = element(l, t);
@@ -237,6 +238,17 @@ static Layout layout(Lower *l, Type t) {
     r->align = 1;
     if (t.kind == RS_TY_ENUM) {
         const RsEnumDef *ed = &m->enums[t.id];
+        if ((ed->repr_flags & RS_REPR_TRANSPARENT) && ed->variant_count == 1) {
+            const RsEnumVariant *v = &ed->variants[0];
+            Type vt = v->has_payload ? variant_type(v) : scalar(RS_TY_VOID);
+            Layout pl = layout(l, vt);
+            r->size = pl.size;
+            r->align = pl.align;
+            r->offsets = rs_alloc(&l->mod->arena, sizeof(uint32_t));
+            r->offsets[0] = 0;
+            r->busy = false;
+            return *r;
+        }
         for (size_t i = 0; i < ed->variant_count; i++) {
             const RsEnumVariant *v = &ed->variants[i];
             if (!v->has_payload) continue;
@@ -277,7 +289,20 @@ static Layout layout(Lower *l, Type t) {
             r->offsets[i] = aligned(l, r->size, item.align);
             r->size = aligned(l, r->offsets[i] + (uint64_t)item.size, 1);
         }
-        r->size = aligned(l, r->size ? r->size : 1, r->align);
+        r->size = aligned(l, r->size, r->align);
+    }
+    if (t.kind == RS_TY_STRUCT) {
+        const RsStructDef *sd = &m->structs[t.id];
+        if ((sd->repr_flags & RS_REPR_ALIGN) && sd->repr_align) {
+            if (r->align < sd->repr_align) r->align = sd->repr_align;
+            r->size = aligned(l, r->size, r->align);
+        }
+    } else if (t.kind == RS_TY_ENUM) {
+        const RsEnumDef *ed = &m->enums[t.id];
+        if ((ed->repr_flags & RS_REPR_ALIGN) && ed->repr_align) {
+            if (r->align < ed->repr_align) r->align = ed->repr_align;
+            r->size = aligned(l, r->size, r->align);
+        }
     }
     r->busy = false;
     return *r;

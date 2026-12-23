@@ -258,6 +258,19 @@ RsExpr *rs_clone_expr(RsArena *arena, const RsExpr *e) {
         d->u.assert_expr.cond = rs_clone_expr(arena, e->u.assert_expr.cond);
         break;
     case RS_EXPR_SIZEOF:
+    case RS_EXPR_ALIGNOF:
+        break;
+    case RS_EXPR_OFFSETOF:
+        if (e->u.offset_of.count) {
+            d->u.offset_of.sels = (RsFieldSel *)rs_alloc(
+                arena, e->u.offset_of.count * sizeof(RsFieldSel));
+            memcpy(d->u.offset_of.sels, e->u.offset_of.sels,
+                   e->u.offset_of.count * sizeof(RsFieldSel));
+        }
+        break;
+    case RS_EXPR_SIZEOF_VAL:
+    case RS_EXPR_ALIGN_VAL:
+        d->u.sizeof_val.expr = rs_clone_expr(arena, e->u.sizeof_val.expr);
         break;
     default:
         break;
@@ -458,7 +471,17 @@ static void subst_expr_types(RsModule *mod, RsExpr *e,
         subst_expr_types(mod, e->u.assert_expr.cond, args, sids, argc, span);
         break;
     case RS_EXPR_SIZEOF:
+    case RS_EXPR_ALIGNOF:
+    case RS_EXPR_OFFSETOF:
         subst_meta(mod, &e->elem_type, &e->struct_id, &e->u.sizeof_elem,
+                   &e->elem_struct_id, &e->array_len, args, sids, argc, span);
+        break;
+    case RS_EXPR_SIZEOF_VAL:
+    case RS_EXPR_ALIGN_VAL:
+        subst_expr_types(mod, e->u.sizeof_val.expr, args, sids, argc, span);
+        break;
+    case RS_EXPR_DEFAULT:
+        subst_meta(mod, &e->type, &e->struct_id, &e->elem_type,
                    &e->elem_struct_id, &e->array_len, args, sids, argc, span);
         break;
     case RS_EXPR_AT_PATTERN:
@@ -3880,7 +3903,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
     case RS_EXPR_AWAIT: mono_expr(ctx, e->u.await_expr.expr); break;
     case RS_EXPR_TRY: mono_expr(ctx, e->u.try_expr.expr); break;
     case RS_EXPR_ASSERT: mono_expr(ctx, e->u.assert_expr.cond); break;
-    case RS_EXPR_SIZEOF: break;
+    case RS_EXPR_SIZEOF: case RS_EXPR_ALIGNOF: case RS_EXPR_OFFSETOF: break;
+    case RS_EXPR_SIZEOF_VAL: case RS_EXPR_ALIGN_VAL:
+        mono_expr(ctx, e->u.sizeof_val.expr);
+        break;
     default: break;
     }
 }

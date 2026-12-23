@@ -13,38 +13,6 @@ static RsExpr *cp_unit(RsArena *arena, RsSpan span) {
     return e;
 }
 
-static size_t cp_align_of_type(const RsModule *mod, RsTypeKind ty, int sid,
-                               RsTypeKind elem_ty) {
-    switch (ty) {
-    case RS_TY_VOID:
-    case RS_TY_BOOL:
-    case RS_TY_I8:
-    case RS_TY_U8:
-        return 1;
-    case RS_TY_I16:
-    case RS_TY_U16:
-        return 2;
-    case RS_TY_I32:
-    case RS_TY_U32:
-    case RS_TY_F32:
-        return 4;
-    case RS_TY_I64:
-    case RS_TY_U64:
-    case RS_TY_F64:
-    case RS_TY_ISIZE:
-    case RS_TY_USIZE:
-    case RS_TY_PTR:
-    case RS_TY_SLICE:
-    case RS_TY_I128:
-    case RS_TY_U128:
-        return 8;
-    case RS_TY_ARRAY:
-        return cp_align_of_type(mod, elem_ty, sid, RS_TY_INFER);
-    default:
-        return 8;
-    }
-}
-
 static const char *cp_temp_name(RsArena *arena, const char *prefix) {
     static unsigned s_cp_seq = 0;
     char *buf = (char *)rs_alloc(arena, 48);
@@ -138,6 +106,75 @@ static RsStmt *cp_assign_from_expr(RsArena *arena, RsExpr *target,
 
 static RsExpr *cp_unwrap_borrow(RsExpr *e) {
     return (e && e->kind == RS_EXPR_BORROW) ? e->u.borrow.expr : e;
+}
+
+/* `offset_of!(Type, field[.field|.index]...)`, after the `!`. */
+static RsExpr *cp_parse_offset_of(RsParser *p, RsSpan span) {
+    RsArena *arena = &p->mod->arena;
+    expect(p, RS_TOK_LPAREN);
+    int tsid = -1, tesid = -1;
+    RsTypeKind tety = RS_TY_INFER;
+    size_t talen = 0;
+    RsTypeKind tty = parse_type_full(p, &tsid, &tety, &tesid, &talen);
+    RsExpr *of = rs_new_expr(arena, RS_EXPR_OFFSETOF, span);
+    of->type = RS_TY_USIZE;
+    of->struct_id = tsid;
+    of->u.sizeof_elem = tety;
+    of->elem_type = tty;
+    of->elem_struct_id = tesid;
+    of->array_len = talen;
+    RsFieldSel sels[16];
+    size_t nsel = 0;
+    while (match(p, RS_TOK_COMMA)) {
+        if (cur(p)->kind == RS_TOK_RPAREN) break;
+        for (;;) {
+            RsFieldSel sel;
+            memset(&sel, 0, sizeof(sel));
+            if (cur(p)->kind == RS_TOK_INT) {
+                sel.is_index = true;
+                sel.index = (size_t)cur(p)->int_val;
+                advance(p);
+            } else {
+                RsTok f = expect(p, RS_TOK_ID);
+                sel.name = f.text;
+                sel.name_len = f.text_len;
+            }
+            if (nsel < 16) sels[nsel++] = sel;
+            if (!match(p, RS_TOK_DOT)) break;
+        }
+    }
+    expect(p, RS_TOK_RPAREN);
+    of->u.offset_of.sels = (RsFieldSel *)rs_alloc(arena,
+                                                 nsel * sizeof(RsFieldSel));
+    memcpy(of->u.offset_of.sels, sels, nsel * sizeof(RsFieldSel));
+    of->u.offset_of.count = nsel;
+    return of;
+}
+
+/* `size_of_val(x)` / `align_of_val(x)`, after the `!`. */
+static RsExpr *cp_parse_size_of_val(RsParser *p, RsSpan span, bool is_size) {
+    expect(p, RS_TOK_LPAREN);
+    RsExpr *inner = parse_expr(p);
+    expect(p, RS_TOK_RPAREN);
+    RsExpr *sv = rs_new_expr(&p->mod->arena,
+                             is_size ? RS_EXPR_SIZEOF_VAL : RS_EXPR_ALIGN_VAL,
+                             span);
+    sv->type = RS_TY_USIZE;
+    sv->u.sizeof_val.expr = inner;
+    return sv;
+}
+
+/* `addr_of!(place)` / `addr_of_mut!(place)`, after the `!`. */
+static RsExpr *cp_parse_addr_of(RsParser *p, RsSpan span, bool is_mut) {
+    expect(p, RS_TOK_LPAREN);
+    RsExpr *inner = parse_expr(p);
+    expect(p, RS_TOK_RPAREN);
+    RsExpr *b = rs_new_expr(&p->mod->arena, RS_EXPR_BORROW, span);
+    b->struct_id = -1;
+    b->u.borrow.is_raw = true;
+    b->u.borrow.is_mut = is_mut;
+    b->u.borrow.expr = inner;
+    return b;
 }
 
 /* Called after consuming identifier "core" when next token is `::`. */
@@ -362,10 +399,15 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
                 return sz;
             }
             if (is_al) {
-                RsExpr *al = rs_new_expr(arena, RS_EXPR_INT, core_tok.span);
+                /* Deferred to lowering: T may still be a generic parameter
+                 * here, so the layout is only known after monomorphization. */
+                RsExpr *al = rs_new_expr(arena, RS_EXPR_ALIGNOF, core_tok.span);
                 al->type = RS_TY_USIZE;
-                al->u.int_lit.val = cp_align_of_type(p->mod, tty, tsid, tety);
-                al->u.int_lit.suffix = RS_TY_USIZE;
+                al->struct_id = tsid;
+                al->u.sizeof_elem = tety;
+                al->elem_type = tty;
+                al->elem_struct_id = tesid;
+                al->array_len = talen;
                 return al;
             }
             /* needs_drop: true only for structs with a Drop impl (checked conservatively) */
@@ -387,6 +429,29 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
             }
             return nd;
         }
+    }
+
+    /* core::mem::offset_of!(Type, field[.field|.index]...) */
+    if (is_mem && cur(p)->kind == RS_TOK_BANG && fn_tok.text_len == 9 &&
+        !memcmp(fn_tok.text, "offset_of", 9)) {
+        advance(p); /* ! */
+        return cp_parse_offset_of(p, core_tok.span);
+    }
+
+    /* core::mem::size_of_val(x) / align_of_val(x) */
+    if (is_mem && (fn_tok.text_len == 11 || fn_tok.text_len == 12) &&
+        ((fn_tok.text_len == 11 && !memcmp(fn_tok.text, "size_of_val", 11)) ||
+         (fn_tok.text_len == 12 && !memcmp(fn_tok.text, "align_of_val", 12))) &&
+        cur(p)->kind == RS_TOK_LPAREN)
+        return cp_parse_size_of_val(p, core_tok.span, fn_tok.text_len == 11);
+
+    /* core::ptr::addr_of!(place) / addr_of_mut!(place) */
+    if (is_ptr && cur(p)->kind == RS_TOK_BANG &&
+        ((fn_tok.text_len == 8 && !memcmp(fn_tok.text, "addr_of", 8)) ||
+         (fn_tok.text_len == 12 && !memcmp(fn_tok.text, "addr_of_mut", 12)))) {
+        bool is_mut = fn_tok.text_len == 12;
+        advance(p); /* ! */
+        return cp_parse_addr_of(p, core_tok.span, is_mut);
     }
 
     /* core::ptr::null::<T>() / null_mut::<T>() */
@@ -459,10 +524,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     if (cur(p)->kind == RS_TOK_COLONCOLON) {
         advance(p);
         if (match(p, RS_TOK_LT)) {
-            if (is_mem && fn_tok.text_len >= 9 &&
-                (!memcmp(fn_tok.text, "transmute", 9) ||
-                 (fn_tok.text_len == 14 &&
-                  !memcmp(fn_tok.text, "transmute_copy", 14)))) {
+            if (is_mem) {
                 for (;;) {
                     split_shl_to_lt(p);
                     int tsid = -1;
@@ -706,6 +768,14 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         call->struct_id = -1;
         rs_expr_list_push(arena, &call->u.call.args, a);
         return call;
+    }
+    if (is_mem && tf_have &&
+        ((fn_tok.text_len == 6 && !memcmp(fn_tok.text, "zeroed", 6)) ||
+         (fn_tok.text_len == 6 && !memcmp(fn_tok.text, "uninit", 6)))) {
+        RsExpr *d = rs_new_expr(arena, RS_EXPR_DEFAULT, core_tok.span);
+        d->type = tf_type;
+        d->struct_id = tf_sid;
+        return d;
     }
     (void)mod_tok;
     if (a) return a;

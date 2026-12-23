@@ -5331,6 +5331,14 @@ static Value method(Lower *l, const RsExpr *e) {
                 return value(scalar(RS_TY_BOOL), cmp(CC_EQ, a.w, num(0)));
             if (named(pmn, pml, "addr") || named(pmn, pml, "expose_provenance"))
                 return convert(l, scalar(RS_TY_USIZE), a);
+            if (named(pmn, pml, "is_aligned")) {
+                Type el = element(l, a.type);
+                Layout lel = layout(l, el);
+                unsigned align = lel.align ? lel.align : 1;
+                return value(scalar(RS_TY_BOOL),
+                             cmp(CC_EQ, op2(OP_AND, a.w, num((int64_t)align - 1)),
+                                 num(0)));
+            }
             return default_value(l, et);
         }
         bool ptr_arith =
@@ -5342,9 +5350,19 @@ static Value method(Lower *l, const RsExpr *e) {
             (pml == 15 && memcmp(pmn, "wrapping_offset", 15) == 0);
         if (ptr_arith) {
             Type el = element(l, a.type);
+            /* A pointer to an array keeps no length in the pointer type; take
+             * it from the borrowed place so `.add(n)` strides whole arrays. */
+            const RsExpr *recv = e->u.method_call.receiver;
+            if (recv && recv->kind == RS_EXPR_BORROW && recv->u.borrow.expr &&
+                recv->u.borrow.expr->type == RS_TY_ARRAY)
+                el = expr_type(recv->u.borrow.expr);
             if (rs_type_is_unresolved(el.kind)) el = scalar(RS_TY_U8);
             return value(a.type, indexed(l, a.w, el, args[0].w));
         }
+        if (pml == 16 && memcmp(pmn, "byte_offset_from", 16) == 0 &&
+            list->count == 1)
+            return value(scalar(RS_TY_ISIZE),
+                         op2(OP_SUB, a.w, args[0].w));
         return default_value(l, expr_type(e));
     }
     if (a.type.kind == RS_TY_ARRAY && list->count == 0 &&
@@ -8517,6 +8535,91 @@ static Value expression(Lower *l, const RsExpr *e) {
     case RS_EXPR_SIZEOF:
         return value(t, num(layout(l, (Type){e->elem_type, e->struct_id, e->u.sizeof_elem,
                                                e->elem_struct_id, e->array_len}).size));
+    case RS_EXPR_ALIGNOF:
+        return value(t, num(layout(l, (Type){e->elem_type, e->struct_id, e->u.sizeof_elem,
+                                               e->elem_struct_id, e->array_len}).align));
+    case RS_EXPR_OFFSETOF: {
+        Type ft = (Type){e->elem_type, e->struct_id, e->u.sizeof_elem,
+                         e->elem_struct_id, e->array_len};
+        uint64_t off = 0;
+        for (size_t si = 0; si < e->u.offset_of.count; si++) {
+            const RsFieldSel *sel = &e->u.offset_of.sels[si];
+            Layout fl = layout(l, ft);
+            size_t idx = sel->index;
+            Type next = ft;
+            if (!sel->is_index) {
+                if (ft.kind == RS_TY_STRUCT && ft.id >= 0 &&
+                    (size_t)ft.id < l->mod->struct_count) {
+                    const RsStructDef *sd = &l->mod->structs[ft.id];
+                    idx = sd->field_count;
+                    for (size_t fi = 0; fi < sd->field_count; fi++) {
+                        if (sd->fields[fi].name_len == sel->name_len &&
+                            !memcmp(sd->fields[fi].name, sel->name,
+                                    sel->name_len)) {
+                            idx = fi;
+                            break;
+                        }
+                    }
+                    if (idx < sd->field_count)
+                        next = field_type(&sd->fields[idx]);
+                } else if (ft.kind == RS_TY_TUPLE && ft.id >= 0 &&
+                           (size_t)ft.id < l->mod->tuple_count) {
+                    const RsTupleDef *td = &l->mod->tuples[ft.id];
+                    idx = td->count;
+                    for (size_t ti = 0; ti < td->count; ti++) {
+                        if (td->count > 0 && sel->name_len > 0 &&
+                            sel->name[0] == '_') {
+                            size_t n = strtoul(sel->name + 1, NULL, 10);
+                            if (n == ti) { idx = ti; break; }
+                        }
+                    }
+                    if (idx < td->count) next = tuple_elem_type(td, idx);
+                } else {
+                    idx = 0;
+                }
+            } else if (ft.kind == RS_TY_TUPLE && ft.id >= 0 &&
+                       (size_t)ft.id < l->mod->tuple_count) {
+                const RsTupleDef *td = &l->mod->tuples[ft.id];
+                if (idx < td->count) next = tuple_elem_type(td, idx);
+            } else if (ft.kind == RS_TY_STRUCT && ft.id >= 0 &&
+                       (size_t)ft.id < l->mod->struct_count) {
+                const RsStructDef *sd = &l->mod->structs[ft.id];
+                if (idx < sd->field_count) next = field_type(&sd->fields[idx]);
+            }
+            if (idx >= (ft.kind == RS_TY_STRUCT && ft.id >= 0
+                            ? l->mod->structs[ft.id].field_count
+                            : ft.kind == RS_TY_TUPLE && ft.id >= 0
+                                  ? l->mod->tuples[ft.id].count
+                                  : 1))
+                break;
+            off += fl.offsets[idx];
+            ft = next;
+        }
+        return value(t, num(off));
+    }
+    case RS_EXPR_SIZEOF_VAL:
+    case RS_EXPR_ALIGN_VAL: {
+        Value v = expression(l, e->u.sizeof_val.expr);
+        Type ot = expr_type(e->u.sizeof_val.expr);
+        bool is_align = e->kind == RS_EXPR_ALIGN_VAL;
+        /* `&array` is coerced to a slice without a length here; the array
+         * type itself still has one. */
+        const RsExpr *arg = e->u.sizeof_val.expr;
+        if (arg && arg->kind == RS_EXPR_BORROW && arg->u.borrow.expr &&
+            arg->u.borrow.expr->type == RS_TY_ARRAY) {
+            Layout la = layout(l, expr_type(arg->u.borrow.expr));
+            return value(t, num(is_align ? (la.align ? la.align : 1) : la.size));
+        }
+        if (ot.kind == RS_TY_SLICE) {
+            Type el = element(l, ot);
+            Layout lel = layout(l, el);
+            if (is_align) return value(t, num(lel.align ? lel.align : 1));
+            return value(t, op2(OP_MUL, num(lel.size), v.hi));
+        }
+        if (ot.kind == RS_TY_PTR) ot = element(l, ot);
+        Layout lo = layout(l, ot);
+        return value(t, num(is_align ? (lo.align ? lo.align : 1) : lo.size));
+    }
     }
     cf_micro_diag_error_at(e->span.line, e->span.col, "unhandled expression");
 }

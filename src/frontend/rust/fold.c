@@ -217,6 +217,12 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
         e->u.assert_expr.cond = fold_expr(ctx, e->u.assert_expr.cond);
         return e;
     case RS_EXPR_SIZEOF:
+    case RS_EXPR_ALIGNOF:
+    case RS_EXPR_OFFSETOF:
+        return e;
+    case RS_EXPR_SIZEOF_VAL:
+    case RS_EXPR_ALIGN_VAL:
+        e->u.sizeof_val.expr = fold_expr(ctx, e->u.sizeof_val.expr);
         return e;
     default:
         return e;

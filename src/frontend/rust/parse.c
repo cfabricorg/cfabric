@@ -1664,6 +1664,8 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
     inst.is_union = tpl->is_union;
     inst.layout_style_props = tpl->layout_style_props;
     inst.is_public = tpl->is_public;
+    inst.repr_flags = tpl->repr_flags;
+    inst.repr_align = tpl->repr_align;
     inst.span = tpl->span;
     inst.is_instance = true;
     inst.active_used = s_parse_module_id >= 0 &&
@@ -1992,6 +1994,8 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
     inst.derive_clone = tpl->derive_clone;
     inst.derive_copy = tpl->derive_copy;
     inst.default_variant = tpl->default_variant;
+    inst.repr_flags = tpl->repr_flags;
+    inst.repr_align = tpl->repr_align;
     inst.span = tpl->span;
     inst.is_instance = true;
     inst.instantiating = true;
@@ -4057,6 +4061,80 @@ static const RsParseLocal *find_parse_local(const char *name, size_t len) {
         }
     }
     return NULL;
+}
+
+/* `static` items declared so far in the current block, so an initializer
+ * may refer to them while other locals are rejected. */
+static const char *s_parse_fn_statics[32];
+static size_t s_parse_fn_static_lens[32];
+static size_t s_parse_fn_static_count;
+
+static bool rs_name_is_fn_static(const char *name, size_t len) {
+    for (size_t i = 0; i < s_parse_fn_static_count; i++)
+        if (s_parse_fn_static_lens[i] == len &&
+            memcmp(s_parse_fn_statics[i], name, len) == 0)
+            return true;
+    return false;
+}
+
+/* Does this expression name a runtime local (or parameter)? Static
+ * initializers may only refer to constants and other statics. */
+static bool rs_expr_refs_fn_local(const RsExpr *e) {
+    if (!e) return false;
+    switch (e->kind) {
+    case RS_EXPR_VAR: {
+        const RsParseLocal *loc = find_parse_local(e->u.var.name, e->u.var.len);
+        return loc && !rs_name_is_fn_static(e->u.var.name, e->u.var.len);
+    }
+    case RS_EXPR_UNARY: return rs_expr_refs_fn_local(e->u.unary.operand);
+    case RS_EXPR_BINARY:
+        return rs_expr_refs_fn_local(e->u.binary.lhs) ||
+               rs_expr_refs_fn_local(e->u.binary.rhs);
+    case RS_EXPR_CAST: return rs_expr_refs_fn_local(e->u.cast.expr);
+    case RS_EXPR_FIELD: return rs_expr_refs_fn_local(e->u.field.base);
+    case RS_EXPR_INDEX:
+        return rs_expr_refs_fn_local(e->u.index.base) ||
+               rs_expr_refs_fn_local(e->u.index.index);
+    case RS_EXPR_BORROW: return rs_expr_refs_fn_local(e->u.borrow.expr);
+    case RS_EXPR_RANGE:
+        return rs_expr_refs_fn_local(e->u.range_expr.lo) ||
+               rs_expr_refs_fn_local(e->u.range_expr.hi);
+    case RS_EXPR_TUPLE_LIT:
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++)
+            if (rs_expr_refs_fn_local(e->u.tuple_lit.elems.items[i])) return true;
+        return false;
+    case RS_EXPR_ARRAY_LIT:
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
+            if (rs_expr_refs_fn_local(e->u.array_lit.elems.items[i])) return true;
+        return false;
+    case RS_EXPR_ARRAY_REPEAT:
+        return rs_expr_refs_fn_local(e->u.array_repeat.val);
+    case RS_EXPR_STRUCT_LIT:
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            if (rs_expr_refs_fn_local(e->u.struct_lit.fields[i].value)) return true;
+        return false;
+    case RS_EXPR_CALL:
+        if (e->u.call.callee_expr && rs_expr_refs_fn_local(e->u.call.callee_expr))
+            return true;
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            if (rs_expr_refs_fn_local(e->u.call.args.items[i])) return true;
+        return false;
+    case RS_EXPR_METHOD_CALL:
+        if (rs_expr_refs_fn_local(e->u.method_call.receiver)) return true;
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            if (rs_expr_refs_fn_local(e->u.method_call.args.items[i])) return true;
+        return false;
+    case RS_EXPR_PATH:
+        if (e->u.path.is_call)
+            for (size_t i = 0; i < e->u.path.args.count; i++)
+                if (rs_expr_refs_fn_local(e->u.path.args.items[i])) return true;
+        if (e->u.path.is_struct_lit)
+            for (size_t i = 0; i < e->u.path.field_count; i++)
+                if (rs_expr_refs_fn_local(e->u.path.fields[i].value)) return true;
+        return false;
+    default:
+        return false;
+    }
 }
 
 typedef struct {
@@ -7027,11 +7105,19 @@ static RsExpr *parse_primary(RsParser *p) {
             bool path_macro = false;
             const char *last_seg = tok.text;
             size_t last_len = tok.text_len;
+            const char *segs[4] = { tok.text };
+            size_t seg_lens[4] = { tok.text_len };
+            size_t seg_count = 1;
             while (mlx.cur.kind == RS_TOK_COLONCOLON) {
                 rs_lex_next(&mlx);
                 if (mlx.cur.kind != RS_TOK_ID) break;
                 last_seg = mlx.cur.text;
                 last_len = mlx.cur.text_len;
+                if (seg_count < 4) {
+                    segs[seg_count] = mlx.cur.text;
+                    seg_lens[seg_count] = mlx.cur.text_len;
+                }
+                seg_count++;
                 rs_lex_next(&mlx);
                 if (mlx.cur.kind == RS_TOK_BANG) { path_macro = true; break; }
             }
@@ -7041,6 +7127,28 @@ static RsExpr *parse_primary(RsParser *p) {
                     if (cur(p)->kind == RS_TOK_ID) advance(p);
                 }
                 expect(p, RS_TOK_BANG);
+                bool core_path = seg_count >= 2 &&
+                    ((seg_lens[0] == 4 && memcmp(segs[0], "core", 4) == 0) ||
+                     (seg_lens[0] == 3 && memcmp(segs[0], "std", 3) == 0));
+                if (core_path) {
+                    bool mem_mod = seg_lens[1] == 3 && memcmp(segs[1], "mem", 3) == 0;
+                    bool ptr_mod = seg_lens[1] == 3 && memcmp(segs[1], "ptr", 3) == 0;
+                    if (mem_mod && last_len == 9 &&
+                        memcmp(last_seg, "offset_of", 9) == 0)
+                        return cp_parse_offset_of(p, tok.span);
+                    if (mem_mod && last_len == 11 &&
+                        memcmp(last_seg, "size_of_val", 11) == 0)
+                        return cp_parse_size_of_val(p, tok.span, true);
+                    if (mem_mod && last_len == 12 &&
+                        memcmp(last_seg, "align_of_val", 12) == 0)
+                        return cp_parse_size_of_val(p, tok.span, false);
+                    if (ptr_mod && last_len == 8 &&
+                        memcmp(last_seg, "addr_of", 8) == 0)
+                        return cp_parse_addr_of(p, tok.span, false);
+                    if (ptr_mod && last_len == 12 &&
+                        memcmp(last_seg, "addr_of_mut", 12) == 0)
+                        return cp_parse_addr_of(p, tok.span, true);
+                }
                 bool is_vec = last_len == 3 && memcmp(last_seg, "vec", 3) == 0;
                 if (is_vec) {
                     RsTokKind close = RS_TOK_RBRACKET;
@@ -7152,10 +7260,13 @@ static RsExpr *parse_primary(RsParser *p) {
             expect(p, RS_TOK_GT);
             expect(p, RS_TOK_LPAREN);
             expect(p, RS_TOK_RPAREN);
-            RsExpr *al = rs_new_expr(&p->mod->arena, RS_EXPR_INT, tok.span);
+            RsExpr *al = rs_new_expr(&p->mod->arena, RS_EXPR_ALIGNOF, tok.span);
             al->type = RS_TY_USIZE;
-            al->u.int_lit.val = (int64_t)cp_align_of_type(p->mod, tty, tsid, tety);
-            al->u.int_lit.suffix = RS_TY_USIZE;
+            al->struct_id = tsid;
+            al->u.sizeof_elem = tety;
+            al->elem_type = tty;
+            al->elem_struct_id = tesid;
+            al->array_len = talen;
             return al;
         }
         if (tok.text_len == 10 && memcmp(tok.text, "needs_drop", 10) == 0 &&
@@ -7827,10 +7938,28 @@ static RsExpr *parse_unary_base(RsParser *p) {
     RsTok tok = *cur(p);
     if (tok.kind == RS_TOK_AMP) {
         advance(p);
-        bool is_mut = match(p, RS_TOK_MUT);
+        bool is_raw = false;
+        /* `&raw const place` / `&raw mut place` (raw references). */
+        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
+            memcmp(cur(p)->text, "raw", 3) == 0) {
+            RsLexer lx = p->lex;
+            rs_lex_next(&lx);
+            if (lx.cur.kind == RS_TOK_CONST || lx.cur.kind == RS_TOK_MUT) {
+                advance(p);
+                is_raw = true;
+            }
+        }
+        bool is_mut;
+        if (is_raw) {
+            is_mut = match(p, RS_TOK_MUT);
+            if (!is_mut) (void)match(p, RS_TOK_CONST);
+        } else {
+            is_mut = match(p, RS_TOK_MUT);
+        }
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_BORROW, tok.span);
         e->struct_id = -1;
         e->u.borrow.is_mut = is_mut;
+        e->u.borrow.is_raw = is_raw;
         e->u.borrow.expr = parse_unary_base(p);
         return e;
     }
@@ -9034,6 +9163,7 @@ static void predeclare_nested_fns(RsParser *p) {
 
 static void parse_block(RsParser *p, RsBlock *blk) {
     size_t saved_locals = s_parse_local_count;
+    size_t saved_statics = s_parse_fn_static_count;
     expect(p, RS_TOK_LBRACE);
     memset(blk, 0, sizeof(*blk));
     predeclare_local_block_types(p);
@@ -9198,6 +9328,15 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             expect(p, RS_TOK_EQ);
             ss->u.let_s.init = parse_expr(p);
             expect(p, RS_TOK_SEMI);
+            if (rs_expr_refs_fn_local(ss->u.let_s.init))
+                cf_micro_diag_error_at(sname.span.line, sname.span.col,
+                                       "static initializer must be a constant expression");
+            if (s_parse_fn_static_count <
+                sizeof(s_parse_fn_statics) / sizeof(s_parse_fn_statics[0])) {
+                s_parse_fn_statics[s_parse_fn_static_count] = sname.text;
+                s_parse_fn_static_lens[s_parse_fn_static_count++] =
+                    sname.text_len;
+            }
             rs_block_push(&p->mod->arena, blk, ss);
             if (s_parse_local_count < 128) {
                 s_parse_locals[s_parse_local_count++] = (RsParseLocal){
@@ -10097,6 +10236,55 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
     expect(p, RS_TOK_RBRACE);
     s_parse_local_count = saved_locals;
+    s_parse_fn_static_count = saved_statics;
+}
+
+/* Evaluate a cfg predicate given as tokens, without the surrounding
+ * parentheses (the form used inside cfg_attr). */
+static int rs_cfg_eval_pred_tokens(const RsTok *toks, size_t count) {
+    RsCfgEval eval;
+    memset(&eval, 0, sizeof(eval));
+    eval.toks = toks;
+    eval.count = count;
+    int value = cfg_eval_expr(&eval);
+    if (eval.failed) return 0;
+    if (eval.pos != eval.count) {
+        cfg_fail_at(&eval, cfg_peek(&eval), "unexpected trailing tokens");
+        return 0;
+    }
+    return value;
+}
+
+static RsAttr *append_attr(RsModule *mod, RsAttr ***tail, RsAttrKind kind) {
+    RsAttr *attr = (RsAttr *)rs_alloc(&mod->arena, sizeof(RsAttr));
+    memset(attr, 0, sizeof(*attr));
+    attr->kind = kind;
+    **tail = attr;
+    *tail = &attr->next;
+    return attr;
+}
+
+/* Collect the argument tokens of a nested attribute inside cfg_attr:
+ * `(...)` including the parentheses, or `= value`. Leaves the cursor after
+ * the arguments. */
+static size_t collect_attr_args(RsParser *p, RsTok *args, size_t cap) {
+    size_t count = 0;
+    if (cur(p)->kind == RS_TOK_LPAREN) {
+        int depth = 0;
+        do {
+            RsTok t = *cur(p);
+            if (t.kind == RS_TOK_LPAREN) depth++;
+            else if (t.kind == RS_TOK_RPAREN) depth--;
+            if (count < cap) args[count++] = t;
+            advance(p);
+        } while (depth > 0 && cur(p)->kind != RS_TOK_EOF);
+    } else if (cur(p)->kind == RS_TOK_EQ) {
+        if (count < cap) args[count++] = *cur(p);
+        advance(p);
+        if (cur(p)->kind != RS_TOK_EOF && count < cap) args[count++] = *cur(p);
+        advance(p);
+    }
+    return count;
 }
 
 static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
@@ -10207,6 +10395,96 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             expect(p, RS_TOK_RBRACKET);
             continue;
         }
+        if (id.text_len == 4 && memcmp(id.text, "repr", 4) == 0) {
+            RsAttr *attr = append_attr(p->mod, &tail, RS_ATTR_REPR);
+            if (match(p, RS_TOK_LPAREN)) {
+                while (cur(p)->kind != RS_TOK_RPAREN &&
+                       cur(p)->kind != RS_TOK_EOF) {
+                    RsTok r = expect(p, RS_TOK_ID);
+                    if (r.text_len == 1 && memcmp(r.text, "C", 1) == 0) {
+                        attr->repr_flags |= RS_REPR_C;
+                    } else if (r.text_len == 11 &&
+                               memcmp(r.text, "transparent", 11) == 0) {
+                        attr->repr_flags |= RS_REPR_TRANSPARENT;
+                    } else if (r.text_len == 6 &&
+                               memcmp(r.text, "packed", 6) == 0) {
+                        attr->repr_flags |= RS_REPR_PACKED;
+                    } else if (r.text_len == 5 &&
+                               memcmp(r.text, "align", 5) == 0) {
+                        attr->repr_flags |= RS_REPR_ALIGN;
+                        if (match(p, RS_TOK_LPAREN)) {
+                            RsTok n = expect(p, RS_TOK_INT);
+                            attr->repr_align = (unsigned)n.int_val;
+                            expect(p, RS_TOK_RPAREN);
+                        }
+                    } else {
+                        if (rs_parse_type_name(r.text, r.text_len) != RS_TY_INFER)
+                            attr->repr_flags |= RS_REPR_INT;
+                        if (match(p, RS_TOK_LPAREN)) {
+                            int rd = 1;
+                            while (rd > 0 && cur(p)->kind != RS_TOK_EOF) {
+                                if (cur(p)->kind == RS_TOK_LPAREN) rd++;
+                                else if (cur(p)->kind == RS_TOK_RPAREN) rd--;
+                                advance(p);
+                            }
+                        }
+                    }
+                    if (!match(p, RS_TOK_COMMA)) break;
+                }
+                expect(p, RS_TOK_RPAREN);
+            }
+            expect(p, RS_TOK_RBRACKET);
+            continue;
+        }
+        if (id.text_len == 8 && memcmp(id.text, "cfg_attr", 8) == 0) {
+            expect(p, RS_TOK_LPAREN);
+            RsTok pred[64];
+            size_t pred_count = 0;
+            int depth_b = 1;
+            while (cur(p)->kind != RS_TOK_EOF) {
+                RsTokKind k = cur(p)->kind;
+                if (k == RS_TOK_LPAREN) depth_b++;
+                else if (k == RS_TOK_RPAREN) {
+                    depth_b--;
+                    if (depth_b == 0) break;
+                } else if (k == RS_TOK_COMMA && depth_b == 1) {
+                    break;
+                }
+                if (pred_count < sizeof(pred) / sizeof(pred[0]))
+                    pred[pred_count++] = *cur(p);
+                advance(p);
+            }
+            int pred_true = rs_cfg_eval_pred_tokens(pred, pred_count);
+            int active = (!out_enabled || *out_enabled) && pred_true;
+            if (match(p, RS_TOK_COMMA)) {
+                while (cur(p)->kind != RS_TOK_RPAREN &&
+                       cur(p)->kind != RS_TOK_EOF) {
+                    RsTok nid = expect(p, RS_TOK_ID);
+                    RsTok args[64];
+                    size_t arg_count = collect_attr_args(p, args,
+                                                        sizeof(args) / sizeof(args[0]));
+                    if (active) {
+                        if (nid.text_len == 4 && memcmp(nid.text, "test", 4) == 0)
+                            append_attr(p->mod, &tail, RS_ATTR_TEST);
+                        else if (nid.text_len == 12 &&
+                                 memcmp(nid.text, "should_panic", 12) == 0)
+                            append_attr(p->mod, &tail, RS_ATTR_SHOULD_PANIC);
+                        else if (nid.text_len == 3 &&
+                                 memcmp(nid.text, "cfg", 3) == 0) {
+                            if (!rs_cfg_eval_tokens(args, arg_count) && out_enabled)
+                                *out_enabled = 0;
+                        }
+                    }
+                    if (!match(p, RS_TOK_COMMA)) break;
+                }
+            }
+            expect(p, RS_TOK_RPAREN);
+            /* Anything else in this attribute group is still a no-op. */
+            while (cur(p)->kind != RS_TOK_RBRACKET && cur(p)->kind != RS_TOK_EOF)
+                advance(p);
+            expect(p, RS_TOK_RBRACKET);
+            continue;
+        }
         int skip_attr = (out_enabled && !*out_enabled) ||
             cur(p)->kind == RS_TOK_COLONCOLON ||
             (id.text_len == 10 && memcmp(id.text, "crate_name", 10) == 0) ||
@@ -10227,7 +10505,6 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             (id.text_len == 8 && memcmp(id.text, "must_use", 8) == 0) ||
             (id.text_len == 4 && memcmp(id.text, "cold", 4) == 0) ||
             (id.text_len == 12 && memcmp(id.text, "track_caller", 12) == 0) ||
-            (id.text_len == 8 && memcmp(id.text, "cfg_attr", 8) == 0) ||
             (id.text_len == 10 && memcmp(id.text, "deprecated", 10) == 0) ||
             (id.text_len == 12 && memcmp(id.text, "macro_export", 12) == 0) ||
             (id.text_len == 9 && memcmp(id.text, "macro_use", 9) == 0) ||
@@ -10253,8 +10530,7 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             (id.text_len == 12 && memcmp(id.text, "link_section", 12) == 0) ||
             (id.text_len == 16 && memcmp(id.text, "global_allocator", 16) == 0) ||
             (id.text_len == 14 && memcmp(id.text, "target_feature", 14) == 0) ||
-            (id.text_len == 17 && memcmp(id.text, "windows_subsystem", 17) == 0) ||
-            (id.text_len == 4 && memcmp(id.text, "repr", 4) == 0);
+            (id.text_len == 17 && memcmp(id.text, "windows_subsystem", 17) == 0);
         if (skip_attr) {
             int depth_b = 1;
             while (depth_b > 0 && cur(p)->kind != RS_TOK_EOF) {
@@ -10647,6 +10923,94 @@ static bool attrs_have_kind(const RsAttr *attrs, RsAttrKind kind) {
     return false;
 }
 
+static void repr_of_attrs(const RsAttr *attrs, unsigned *flags,
+                          unsigned *align) {
+    *flags = 0;
+    *align = 0;
+    for (; attrs; attrs = attrs->next) {
+        if (attrs->kind != RS_ATTR_REPR) continue;
+        *flags |= attrs->repr_flags;
+        if (attrs->repr_align > *align) *align = attrs->repr_align;
+    }
+}
+
+/* Conservative zero-sized-type test used for #[repr(transparent)]
+ * validation before lowering. */
+static bool rs_type_is_zst(const RsModule *mod, RsTypeKind ty, int sid,
+                           RsTypeKind ety, int esid, size_t alen,
+                           int depth) {
+    if (depth > 32) return false;
+    switch (ty) {
+    case RS_TY_VOID:
+        return true;
+    case RS_TY_ARRAY:
+        if (alen == 0) return true;
+        return rs_type_is_zst(mod, ety, esid, RS_TY_INFER, -1, 0, depth + 1);
+    case RS_TY_TUPLE:
+        if (sid < 0 || (size_t)sid >= mod->tuple_count) return false;
+        for (size_t i = 0; i < mod->tuples[sid].count; i++) {
+            const RsTupleDef *td = &mod->tuples[sid];
+            if (!rs_type_is_zst(mod, td->types[i], td->struct_ids[i],
+                                td->elem_types[i], td->elem_struct_ids[i],
+                                td->array_lens[i], depth + 1))
+                return false;
+        }
+        return true;
+    case RS_TY_STRUCT:
+        if (sid < 0 || (size_t)sid >= mod->struct_count) return false;
+        if (mod->structs[sid].is_union) return false;
+        for (size_t i = 0; i < mod->structs[sid].field_count; i++) {
+            const RsStructField *f = &mod->structs[sid].fields[i];
+            if (!rs_type_is_zst(mod, f->type, f->struct_id, f->elem_type,
+                                f->elem_struct_id, f->array_len, depth + 1))
+                return false;
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void validate_repr_transparent(unsigned flags, unsigned align,
+                                      size_t non_zst_fields,
+                                      size_t variant_count,
+                                      RsSpan span);
+
+static void set_struct_repr(RsParser *p, RsStructDef *sd,
+                            const RsAttr *attrs, RsSpan span) {
+    repr_of_attrs(attrs, &sd->repr_flags, &sd->repr_align);
+    if (!(sd->repr_flags & RS_REPR_TRANSPARENT)) return;
+    size_t non_zst = 0;
+    for (size_t i = 0; i < sd->field_count; i++) {
+        const RsStructField *f = &sd->fields[i];
+        if (!rs_type_is_zst(p->mod, f->type, f->struct_id, f->elem_type,
+                            f->elem_struct_id, f->array_len, 0))
+            non_zst++;
+    }
+    validate_repr_transparent(sd->repr_flags, sd->repr_align, non_zst,
+                              (size_t)-1, span);
+}
+
+static void validate_repr_transparent(unsigned flags, unsigned align,
+                                      size_t non_zst_fields,
+                                      size_t variant_count,
+                                      RsSpan span) {
+    if (!(flags & RS_REPR_TRANSPARENT)) return;
+    if ((flags & (RS_REPR_C | RS_REPR_INT | RS_REPR_PACKED)) || align) {
+        cf_micro_diag_error_at(span.line, span.col,
+                               "transparent is mutually exclusive with other repr hints");
+        return;
+    }
+    if (variant_count != (size_t)-1 && variant_count != 1) {
+        cf_micro_diag_error_at(span.line, span.col,
+                               "transparent enum must have exactly one variant");
+        return;
+    }
+    if (non_zst_fields > 1)
+        cf_micro_diag_error_at(span.line, span.col,
+                               "transparent aggregate must have at most one non-zero-sized field");
+}
+
 static int store_or_replace_struct(RsModule *mod, RsStructDef sd) {
     int existing = rs_find_struct(mod, sd.name, sd.name_len);
     if (existing >= 0 && mod->structs[existing].placeholder) {
@@ -10957,6 +11321,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
         sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
         sd.span = stok.span;
         sd.is_public = s_parse_item_is_public;
+        set_struct_repr(p, &sd, attrs, stok.span);
     (void)store_or_replace_struct(p->mod, sd);
         return;
     }
@@ -11037,6 +11402,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
             memcpy(sd.fields, tmp, count * sizeof(RsStructField));
         }
         sd.is_public = s_parse_item_is_public;
+        set_struct_repr(p, &sd, attrs, stok.span);
     (void)store_or_replace_struct(p->mod, sd);
         return;
     }
@@ -11207,6 +11573,7 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
         memcpy(sd.fields, tmp, count * sizeof(RsStructField));
     }
     sd.is_public = s_parse_item_is_public;
+    set_struct_repr(p, &sd, attrs, stok.span);
     (void)store_or_replace_struct(p->mod, sd);
 }
 
@@ -11569,6 +11936,27 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
     if (count > 0) {
         ed.variants = (RsEnumVariant *)rs_alloc(&p->mod->arena, count * sizeof(RsEnumVariant));
         memcpy(ed.variants, tmp, count * sizeof(RsEnumVariant));
+    }
+    repr_of_attrs(attrs, &ed.repr_flags, &ed.repr_align);
+    if (ed.repr_flags & RS_REPR_TRANSPARENT) {
+        size_t non_zst = 0;
+        if (count == 1) {
+            const RsEnumVariant *v = &ed.variants[0];
+            if (v->field_count == 0 && v->has_payload &&
+                !rs_type_is_zst(p->mod, v->payload_type, v->payload_struct_id,
+                                v->payload_elem_type, v->payload_elem_struct_id,
+                                v->payload_array_len, 0))
+                non_zst++;
+            for (size_t fi = 0; fi < v->field_count; fi++) {
+                const RsStructField *vf = &v->fields[fi];
+                if (!rs_type_is_zst(p->mod, vf->type, vf->struct_id,
+                                    vf->elem_type, vf->elem_struct_id,
+                                    vf->array_len, 0))
+                    non_zst++;
+            }
+        }
+        validate_repr_transparent(ed.repr_flags, ed.repr_align, non_zst,
+                                  count, etok.span);
     }
     (void)store_or_replace_enum(p->mod, ed);
 }
@@ -15831,6 +16219,13 @@ static void parse_extern_block_items(RsParser *p) {
             int esid = -1;
             size_t alen = 0;
             RsTypeKind sty = parse_type_full(p, &sid, &ety, &esid, &alen);
+            if (match(p, RS_TOK_EQ)) {
+                cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                       "extern static cannot have an initializer");
+                while (cur(p)->kind != RS_TOK_SEMI &&
+                       cur(p)->kind != RS_TOK_EOF)
+                    advance(p);
+            }
             (void)match(p, RS_TOK_SEMI);
             size_t smlen = 0;
             const char *smangled = mg_mangle_decl(p->mod, s_parse_module_id,
@@ -16189,12 +16584,30 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
         }
         if (cur(p)->kind == RS_TOK_ID) {
             RsTok mac = *cur(p);
+            RsTok last = mac;
             advance(p);
             while (match(p, RS_TOK_COLONCOLON)) {
                 if (cur(p)->kind != RS_TOK_ID) break;
+                last = *cur(p);
                 advance(p);
             }
             if (match(p, RS_TOK_BANG)) {
+                if (last.text_len == 13 &&
+                    memcmp(last.text, "compile_error", 13) == 0) {
+                    /* compile_error!("...") is a hard error when the item is
+                     * reachable; disabled items never get here. */
+                    RsLexer msg = p->lex;
+                    if (msg.cur.kind == RS_TOK_LPAREN) {
+                        rs_lex_next(&msg);
+                        if (msg.cur.kind == RS_TOK_STR)
+                            cf_micro_diag_error_at(
+                                last.span.line, last.span.col, "%.*s",
+                                (int)msg.cur.text_len, msg.cur.text);
+                        else
+                            cf_micro_diag_error_at(last.span.line, last.span.col,
+                                                   "compile_error!");
+                    }
+                }
                 skip_parser_item_tail(p);
                 (void)match(p, RS_TOK_SEMI);
                 continue;

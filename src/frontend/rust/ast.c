@@ -740,6 +740,31 @@ static void dump_expr(const RsExpr *e, FILE *out, int depth) {
         fputs(rs_type_name(e->elem_type), out);
         fputs(">()", out);
         break;
+    case RS_EXPR_ALIGNOF:
+        fputs("align_of::<", out);
+        fputs(rs_type_name(e->elem_type), out);
+        fputs(">()", out);
+        break;
+    case RS_EXPR_OFFSETOF:
+        fputs("offset_of!(", out);
+        fputs(rs_type_name(e->elem_type), out);
+        for (size_t i = 0; i < e->u.offset_of.count; i++) {
+            const RsFieldSel *sel = &e->u.offset_of.sels[i];
+            if (sel->is_index) fprintf(out, ".%zu", sel->index);
+            else fprintf(out, ".%.*s", (int)sel->name_len, sel->name);
+        }
+        fputs(")", out);
+        break;
+    case RS_EXPR_SIZEOF_VAL:
+        fputs("size_of_val(", out);
+        dump_expr(e->u.sizeof_val.expr, out, depth);
+        fputc(')', out);
+        break;
+    case RS_EXPR_ALIGN_VAL:
+        fputs("align_of_val(", out);
+        dump_expr(e->u.sizeof_val.expr, out, depth);
+        fputc(')', out);
+        break;
     case RS_EXPR_STRUCT_LIT:
         fwrite(e->u.struct_lit.name, 1, e->u.struct_lit.name_len, out);
         fputs(" { ", out);

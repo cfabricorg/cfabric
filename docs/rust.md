@@ -15,6 +15,37 @@ python3 bench/bench_rust_vs_rustc.py
 
 To build and test just the Rust frontend, run `make FRONTENDS=rust test-rust` in a clean checkout. This build excludes the C frontend and legacy micro-language translators.
 
+## Specification Conformance
+
+[`lccc-project/rust-spec-conformance`](https://github.com/lccc-project/rust-spec-conformance)
+measures the frontend against the Rust Reference (the basis of the Rust
+Specification). The suite is pinned at `b7179cb` (2025-07-23) and fetched into
+the gitignored `build/rust-spec-conformance`; every suite file becomes a
+`[[bin]]` target of a generated `cfabric.toml`, so cfpkg is the runner:
+
+```sh
+make fetch-rust-spec   # clone the pinned revision (network)
+make test-rust-spec    # run every suite file through cfpkg
+```
+
+`run-pass` / `run-fail` files go through `cfpkg test` (one process per
+`#[test]`, `#[should_panic]` aware); `compile-only` / `compile-fail` files go
+through `cfpkg check`. Results are per file, matching the suite's own metric.
+
+Current result: **47/50 active files pass** (5 files are `//@ skip`).
+
+| Category | Passing |
+| :--- | ---: |
+| `run-pass` | 19/22 |
+| `run-fail` | 1/1 |
+| `compile-only` | 14/14 |
+| `compile-fail` | 13/13 |
+
+The three remaining `run-pass` failures need larger features:
+`layout/aggregate/enum/variant-fields` (a `macro_rules!` pattern that mixes a
+fixed prefix with a repetition), and `layout/slice/slice-layout` /
+`layout/slice/slice-offsets` (const-generic array lengths and slice casts).
+
 ## Architecture
 
 The type checker resolves each variable to a lexical binding, each field to an index, and each user call to a concrete function. The borrow checker tracks initialization and moves by binding. Lowering uses these annotations to keep immutable scalars on wires, allocate slots for mutable values, and run `Drop` only for live owners at scope exits.

@@ -4731,6 +4731,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         break;
     case RS_EXPR_SIZEOF:
+    case RS_EXPR_ALIGNOF:
+    case RS_EXPR_OFFSETOF:
+        e->type = RS_TY_USIZE;
+        break;
+    case RS_EXPR_SIZEOF_VAL:
+    case RS_EXPR_ALIGN_VAL:
+        check_expr(ctx, e->u.sizeof_val.expr);
         e->type = RS_TY_USIZE;
         break;
     case RS_EXPR_DEFAULT:
@@ -6990,8 +6997,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                  (e->u.path.member_len == 6 && memcmp(e->u.path.member, "uninit", 6) == 0) ||
                  (e->u.path.member_len == 6 && memcmp(e->u.path.member, "zeroed", 6) == 0)) &&
                 e->u.path.args.count == 0) {
-                e->type = RS_TY_INFER;
-                e->struct_id = -1;
+                /* Keep the turbofish type: `zeroed::<S>()` is an S, not an
+                 * inference placeholder. */
+                RsTypeKind dty = RS_TY_INFER;
+                int dsid = -1;
+                if (e->explicit_type_count > 0) {
+                    dty = e->explicit_types[0];
+                    dsid = e->explicit_sids[0];
+                }
+                e->type = dty;
+                e->struct_id = dsid;
                 e->kind = RS_EXPR_DEFAULT;
                 memset(&e->u, 0, sizeof(e->u));
                 break;
@@ -11990,12 +12005,49 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         if (recv->type == RS_TY_PTR &&
             e->u.method_call.args.count == 1 &&
+            e->u.method_call.name_len == 16 &&
+            memcmp(e->u.method_call.name, "byte_offset_from", 16) == 0 &&
+            !find_receiver_method(ctx, recv, e->u.method_call.name,
+                                  e->u.method_call.name_len)) {
+            e->type = RS_TY_ISIZE;
+            e->struct_id = -1;
+            break;
+        }
+        if (recv->type == RS_TY_PTR &&
+            e->u.method_call.args.count == 0 &&
+            e->u.method_call.name_len == 10 &&
+            memcmp(e->u.method_call.name, "is_aligned", 10) == 0 &&
+            !find_receiver_method(ctx, recv, e->u.method_call.name,
+                                  e->u.method_call.name_len)) {
+            e->type = RS_TY_BOOL;
+            e->struct_id = -1;
+            break;
+        }
+        if (recv->type == RS_TY_PTR &&
+            e->u.method_call.args.count == 1 &&
             ((e->u.method_call.name_len == 3 && memcmp(e->u.method_call.name, "add", 3) == 0) ||
              (e->u.method_call.name_len == 6 && memcmp(e->u.method_call.name, "offset", 6) == 0)) &&
             !find_receiver_method(ctx, recv, e->u.method_call.name,
                                   e->u.method_call.name_len)) {
             e->type = RS_TY_PTR;
             e->struct_id = recv->struct_id;
+            break;
+        }
+        if (recv->type == RS_TY_PTR &&
+            e->u.method_call.args.count == 0 &&
+            e->u.method_call.name_len == 4 &&
+            memcmp(e->u.method_call.name, "cast", 4) == 0 &&
+            e->explicit_type_count == 1 &&
+            !find_receiver_method(ctx, recv, e->u.method_call.name,
+                                  e->u.method_call.name_len)) {
+            bool is_mut = recv->struct_id >= 0 &&
+                          (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                          ctx->mod->ptrs[recv->struct_id].is_mut;
+            e->type = RS_TY_PTR;
+            e->elem_type = e->explicit_types[0];
+            e->elem_struct_id = e->explicit_sids[0];
+            e->struct_id = rs_intern_ptr(ctx->mod, e->explicit_types[0],
+                                         e->explicit_sids[0], is_mut);
             break;
         }
         if (recv->type == RS_TY_SLICE &&
@@ -13627,7 +13679,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                                 cf->ret_struct_id);
             }
         }
-        if (v->type != RS_TY_ARRAY && v->type != RS_TY_SLICE) {
+        /* A raw reference never coerces to a slice, even for arrays. */
+        if (e->u.borrow.is_raw ||
+            (v->type != RS_TY_ARRAY && v->type != RS_TY_SLICE)) {
             e->type = RS_TY_PTR;
             e->elem_type = v->type;
             e->elem_struct_id = v->struct_id;
