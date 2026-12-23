@@ -685,6 +685,9 @@ def test_modules():
                 "fn echo(pair Pair) int { return pair.value }\n"
                 "fn bounded[T g.Number](value T) T { return g.numeric[T](value) }\n"
                 "fn main() {\n"
+                "    latest_pair = Pair.make(19)\n"
+                "    assert g.latest_value() == 19 && latest_pair.value == 19\n"
+                "    assert probe.offset() == 8 && probe_offset == 21\n"
                 "    bag := make_bag()\n"
                 "    assert bag.entries.len == 2 && bag.entries[0] == 42 && bag.entries[1] == 17\n"
                 "    assert bag.empty.len == 0 && Bag{entries: Digits([]u8{})}.entries.len == 0\n"
@@ -708,7 +711,10 @@ def test_modules():
             "app/skip_test.v": "module main\nfn test_skip() { assert false }\n",
             "geom/alias.v": "@[alias: '@VMODROOT/lib/geom']\nmodule geom\n",
             "lib/geom/value.v": (
-                "module geom\nimport geom.scalar\npub struct Pair { pub: value int }\n"
+                "@[has_globals]\nmodule geom\nimport geom.scalar\npub struct Pair { pub: value int }\n"
+                "__global latest_pair Pair\n"
+                "__global probe_offset = 21\n"
+                "pub fn latest_value() int { return latest_pair.value }\n"
                 "pub fn Pair.make(value int) Pair { return Pair{value: value} }\n"
                 "pub fn (pairs []Pair) head() int { return pairs[0].value }\n"
                 "pub fn (pairs map[string]Pair) head() int { return pairs['first'].value }\n"
@@ -721,7 +727,10 @@ def test_modules():
                 "pub fn answer() int { return scalar.value() }\n"
             ),
             "lib/geom/scalar/value.v": "module scalar\npub fn value() int { return 43 }\n",
-            "src/probe.v": "module probe\nimport probe.util\npub fn offset() int { return util.offset() }\n",
+            "src/probe.v": (
+                "module probe\nimport probe.util\nconst probe_offset = 8\n"
+                "pub fn offset() int { assert util.offset() == probe_offset return probe_offset }\n"
+            ),
             "util/offset.v": "module util\npub fn offset() int { return 8 }\n",
         }
         for name, source in files.items():

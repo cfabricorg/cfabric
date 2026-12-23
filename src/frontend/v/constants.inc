@@ -861,7 +861,7 @@ static VStaticValue static_constant_reference(VParser *p, VToken name, bool defe
     }
     const VConstant *qualified = current_module_constant(p, name.text, &p->lex);
     if (!qualified && defer && kind(p) == '.') {
-        const VGlobal *global = find_global(current_module(p), name.text);
+        const VGlobal *global = visible_global(p, name.text);
         const VConstant *source = find_constant(current_module(p), name.text);
         if (global || source) {
             VType type;

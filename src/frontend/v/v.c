@@ -3789,6 +3789,22 @@ static const VGlobal *find_global(uint16_t module, CfStr name) {
     return NULL;
 }
 
+/* V __global names are available throughout the program. Prefer declarations
+ * in the referencing module, including a constant with the same spelling. */
+static const VGlobal *visible_global(const VParser *p, CfStr name) {
+    uint16_t module = current_module(p);
+    const VGlobal *other = NULL;
+    for (size_t i = 0; i < globals.count; i++) {
+        const VGlobal *global = &globals.data[i];
+        if (!cf_str_eq(global->name, name)) continue;
+        if (global->module == module) return global;
+        if (!global->c_initializer.kind) other = global;
+    }
+    if (!other || find_constant(module, name)) return NULL;
+    int imported = v_find_import(&p->program->files[p->file], name, true);
+    return imported >= 0 && find_constant((uint16_t)imported, name) ? NULL : other;
+}
+
 /* Local and global variables shadow the module name. A same-named
  * constant is a receiver only when the module has no such constant. */
 static const VConstant *current_module_constant(VParser *p, CfStr name, VLexer *path) {
@@ -6474,7 +6490,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                 value = address_string_local(p, value.string_binding - 1, at);
             } else {
                 const VGlobal *global = argument.kind == V_NAME && single
-                    ? find_global(current_module(p), argument.text) : NULL;
+                    ? visible_global(p, argument.text) : NULL;
                 value = global ? global_address(p, global) : allocate_string_reference(p, value, type, at);
                 value.type = type;
             }
@@ -7916,7 +7932,7 @@ static VValue operand(VParser *p) {
             }
         }
         if (index < 0) {
-            const VGlobal *global = find_global(current_module(p), tok.text);
+            const VGlobal *global = visible_global(p, tok.text);
             if (global) return global_value(p, global);
             int imported = v_find_import(&p->program->files[p->file], tok.text, true);
             const VConstant *value = unqualified_constant(p, tok, imported);
@@ -8553,7 +8569,7 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, bool mutable_a
         } else {
             VToken name = expect(p, V_NAME, "a variable name");
             int local = find_local(p, name.text);
-            const VGlobal *global = local < 0 ? find_global(current_module(p), name.text) : NULL;
+            const VGlobal *global = local < 0 ? visible_global(p, name.text) : NULL;
             const VConstant *preset = local < 0 && !global ? unqualified_constant(p, name, -1) : NULL;
             if (local >= 0) {
                 path.base = local_value(p, local);
@@ -8865,7 +8881,7 @@ static VValue variable_address(VParser *p, int at) {
         if (!record_type(single_pointer_target(value.type))) value.writable = false;
         return value;
     }
-    const VGlobal *global = find_global(current_module(p), name.text);
+    const VGlobal *global = visible_global(p, name.text);
     if (global && global->c_initializer.kind) return global_address(p, global);
     if (global && kind(p) == '.') {
         p->lex = begin;
@@ -11255,7 +11271,7 @@ static bool assignment_path(VLexer *lex) {
 
 static VType local_or_global_type(const VParser *p, VToken name) {
     int local = find_local(p, name.text);
-    const VGlobal *global = local < 0 ? find_global(current_module(p), name.text) : NULL;
+    const VGlobal *global = local < 0 ? visible_global(p, name.text) : NULL;
     return local >= 0 ? p->locals[local].type : global ? global->type : VT_VOID;
 }
 
@@ -11350,7 +11366,7 @@ static bool array_append_start(const VParser *p) {
     v_advance(&after);
     if (after.token.kind != V_SHL && after.token.kind != '.' && after.token.kind != '[' && after.token.kind != '?') return false;
     if (after.token.kind != V_SHL && find_local(p, token(p).text) < 0) {
-        const VGlobal *global = find_global(current_module(p), token(p).text);
+        const VGlobal *global = visible_global(p, token(p).text);
         if (!global || !record_type(global->type) || after.token.kind != '.') return false;
     }
     VType type = path_value_type(p, local_or_global_type(p, token(p)), &after, true);
@@ -11882,7 +11898,7 @@ static bool assign_index_method(VParser *p, VToken name, VLexer path, VToken ope
 static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, uint8_t arithmetic, VValue supplied) {
     if ((path.token.kind != '[' && path.token.kind != '.' && path.token.kind != '?') || oper.kind == V_DECLARE) return false;
     int local = find_local(p, name.text);
-    const VGlobal *global = local < 0 ? find_global(current_module(p), name.text) : NULL;
+    const VGlobal *global = local < 0 ? visible_global(p, name.text) : NULL;
     if (local < 0 && (!global || !record_type(global->type))) return false;
     VLexer index_path = path;
     VType map_type_tag = assignment_target_type(p, name, &index_path);
@@ -12426,7 +12442,7 @@ static void append_array_statement(VParser *p) {
         append_optional_array(p, local_value(p, index), name.line, scoped);
         return;
     }
-    const VGlobal *global = local ? NULL : find_global(current_module(p), name.text);
+    const VGlobal *global = local ? NULL : visible_global(p, name.text);
     if (kind(p) == '.' || kind(p) == '[') {
         VValue base = global ? mutable_global_record(p, global) : local_value(p, index);
         if (map) {
@@ -12645,7 +12661,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
             assign_map_index(p, name, paths[i], oper, arithmetic, value)) continue;
         int index = find_local(p, name.text);
         const VLocal *local = index < 0 ? NULL : &p->locals[index];
-        const VGlobal *global = local ? NULL : find_global(current_module(p), name.text);
+        const VGlobal *global = local ? NULL : visible_global(p, name.text);
         if (!local && !global) cf_die(name.line, "V: unknown variable '%.*s'", CF_STR_FMT(name.text));
         bool pointer_write = local &&
             ((paths[i].token.kind == '[' && scalar_pointer_target(local->type)) ||
@@ -16909,7 +16925,7 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
         goto suffix;
     }
     if (kind(p) == '.') {
-        const VGlobal *global = find_global(current_module(p), name.text);
+        const VGlobal *global = visible_global(p, name.text);
         if (global) {
             type = global_expression_type(p, global);
             goto suffix;
