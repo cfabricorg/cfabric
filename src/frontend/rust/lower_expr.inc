@@ -8259,6 +8259,21 @@ static Value expression(Lower *l, const RsExpr *e) {
         return binary(l, op, a, b);
     }
     case RS_EXPR_CAST: {
+        if (t.kind >= RS_TY_BOOL && t.kind <= RS_TY_USIZE &&
+            e->u.cast.expr->type == RS_TY_ENUM &&
+            e->u.cast.expr->struct_id >= 0 &&
+            (size_t)e->u.cast.expr->struct_id < l->mod->enum_count) {
+            const RsEnumDef *ed = &l->mod->enums[e->u.cast.expr->struct_id];
+            if (!ed->has_any_payload) {
+                Value v = expression(l, e->u.cast.expr);
+                Wire tg = tag(l, v);
+                Wire out = num(0);
+                for (size_t i = ed->variant_count; i-- > 0;)
+                    out = mux(cmp(CC_EQ, tg, num((int64_t)i)),
+                              num(ed->variants[i].discr), out);
+                return convert(l, t, value(scalar(RS_TY_I64), out));
+            }
+        }
         if (e->u.cast.transmute) {
             Value v = expression(l, e->u.cast.expr);
             if (t.kind == RS_TY_SLICE && v.type.kind == RS_TY_SLICE)

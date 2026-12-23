@@ -4372,6 +4372,26 @@ def test_general_to_string_primitives():
     run_rs(src, expect_out="ok")
 
 
+def test_general_enum_discriminants():
+    # Explicit enum discriminants are honored by integer casts, with
+    # implicit variants continuing from the previous value.
+    src = (
+        "enum E { A = 5, B, C = -2, D }\n"
+        "const K: E = E::B;\n"
+        "static S: E = E::C;\n"
+        "fn main() {\n"
+        "    assert_eq!(E::A as i32, 5);\n"
+        "    assert_eq!(E::B as i32, 6);\n"
+        "    assert_eq!(E::C as i32, -2);\n"
+        "    assert_eq!(E::D as i32, -1);\n"
+        "    assert_eq!(K as i32, 6);\n"
+        "    assert_eq!(S as i32, -2);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_slice_mutation_and_vec_coercion():
     # &mut Vec coerces to &mut [T] over the Vec's elements, slices support
     # reverse/sort, and Vec compares by content with arrays.
@@ -4692,6 +4712,7 @@ def main():
     test_general_unit_comparisons()
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
+    test_general_enum_discriminants()
     test_general_borrow_tuple_field()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()

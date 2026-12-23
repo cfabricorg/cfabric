@@ -775,6 +775,8 @@ typedef struct {
     bool is_struct_variant;
     RsStructField *fields;
     size_t field_count;
+    int64_t discr;      /* explicit or implicit discriminant value */
+    bool has_discr;     /* an explicit `= expr` was written */
     RsSpan span;
 } RsEnumVariant;
 

@@ -11993,20 +11993,14 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
                 ptp_len = vfields[0].elem_type_param_len;
             }
         }
+        int64_t discr = 0;
+        bool has_discr = false;
         if (match(p, RS_TOK_EQ)) {
-            int ddepth = 0;
-            while (cur(p)->kind != RS_TOK_EOF) {
-                RsTokKind dk = cur(p)->kind;
-                if (ddepth == 0 && (dk == RS_TOK_COMMA || dk == RS_TOK_RBRACE))
-                    break;
-                if (dk == RS_TOK_LPAREN || dk == RS_TOK_LBRACKET ||
-                    dk == RS_TOK_LBRACE || dk == RS_TOK_LT) ddepth++;
-                else if (dk == RS_TOK_RPAREN || dk == RS_TOK_RBRACKET ||
-                         dk == RS_TOK_RBRACE) { if (ddepth > 0) ddepth--; }
-                else if (dk == RS_TOK_GT && ddepth > 0) ddepth--;
-                else if (dk == RS_TOK_SHR && ddepth > 0)
-                    ddepth = ddepth >= 2 ? ddepth - 2 : 0;
-                advance(p);
+            RsExpr *de = parse_expr(p);
+            uint64_t dv = 0;
+            if (de && eval_const_usize_expr(p->mod, de, &dv, 0)) {
+                discr = (int64_t)dv;
+                has_discr = true;
             }
         }
         RsStructField *vfp = NULL;
@@ -12031,6 +12025,8 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
             .is_struct_variant = is_struct_variant,
             .fields = vfp,
             .field_count = (is_struct_variant || vfield_count > 1) ? vfield_count : 0,
+            .discr = discr,
+            .has_discr = has_discr,
             .span = vname.span
         };
         if (!match(p, RS_TOK_COMMA)) break;
@@ -12047,6 +12043,14 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
     ed.type_param_count = tp_count;
     ed.variant_count = count;
     ed.has_any_payload = has_any_payload;
+    {
+        int64_t next = 0;
+        for (size_t i = 0; i < count; i++) {
+            if (tmp[i].has_discr) next = tmp[i].discr;
+            tmp[i].discr = next;
+            next++;
+        }
+    }
     ed.derive_default = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEFAULT);
     ed.derive_clone = attrs_have_kind(attrs, RS_ATTR_DERIVE_CLONE);
     ed.derive_copy = attrs_have_kind(attrs, RS_ATTR_DERIVE_COPY);
