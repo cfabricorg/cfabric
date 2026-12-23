@@ -514,3 +514,19 @@ fn test_enum_interface_storage() {
 	assert state.read() == 4294967298
 	assert state as Distance == .far
 }
+
+type Marks = []int
+
+struct Scores {
+	rounds []Marks
+}
+
+fn test_boxed_array_alias_display() {
+	scores := Scores{[Marks([2, 4])]}
+	assert scores.str() == 'Scores{
+    rounds: [Marks([2, 4])]
+}'
+	assert Printable(scores).str() == 'Scores{
+    rounds: [[2, 4]]
+}'
+}

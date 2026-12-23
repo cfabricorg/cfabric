@@ -519,7 +519,7 @@ static VValue callback_string(VParser *p, VType type, int at) {
 
 typedef struct {
     VValue parent, indent;
-    bool bare_nil, nested, recursive_items;
+    bool bare_nil, nested, recursive_items, boxed;
 } VDisplayStyle;
 
 static bool displayable_aggregate(VType type) {
@@ -1125,7 +1125,7 @@ static VValue render_record(VParser *p, VValue value, VValue parent, VValue inde
     store_field(p, frame, &previous, parent);
     store_field(p, frame, &object, address);
     store_field(p, frame, &tag, type);
-    VDisplayStyle nested = {.parent = frame, .indent = indent};
+    VDisplayStyle nested = {.parent = frame, .indent = indent, .boxed = boxed};
     if (record->is_interface) return interface_string(p, value, nested, at);
     if (record->is_sum) return sum_string(p, value, nested, at);
     nested.indent = int_op(p, OP_ADD, indent, constant(p, VT_INT, 4));
@@ -1269,7 +1269,7 @@ static VValue aggregate_string(VParser *p, VValue value, VDisplayStyle style, in
     jump(p, next);
     mark(p, done);
     VValue elements = join_string_values(p, parts, string_constant(p, ", "), at);
-    if (alias_type(value.type)) {
+    if (alias_type(value.type) && !style.boxed) {
         VValue args[5] = {[3] = string_constant(p, type_name(value.type)), [4] = elements};
         return format_string(p, map ? "%s({%s})" : "%s([%s])", args, 5, at);
     }
