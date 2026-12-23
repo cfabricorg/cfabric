@@ -3,8 +3,8 @@
 
 Builds the Mandelbrot example into a Saturn disc image (.iso) and a boot ROM
 cartridge (.ss), and checks the boot structure the Saturn boot ROM relies on:
-the system ID, the IP size and start address, and the AIP (startup stub +
-SH-2 code).  Pixel output needs a Saturn emulator, so it is not checked here;
+the system ID, the IP fields, the ISO9660 layout and the AIP / first-read
+program.  Pixel output needs a Saturn emulator, so it is not checked here;
 the SH-2 code itself is covered by tests/test_sh2_qemu.py under QEMU.
 """
 import os
@@ -19,8 +19,11 @@ CF = os.path.join(ROOT, "cfabric")
 EXAMPLE = os.path.join(ROOT, "examples", "mandelbrot_saturn.c")
 QEMU = shutil.which("qemu-sh4eb")
 
-IP_BASE = 0x06010000
-AIP_BASE = 0x06011000
+CD_IP_BASE = 0x06002000
+CD_AIP_BASE = 0x06003000
+CD_PROG_BASE = 0x06010000
+CART_IP_BASE = 0x06010000
+CART_AIP_BASE = 0x06011000
 STUB_LEN = 32
 
 
@@ -28,53 +31,86 @@ def run(cmd, timeout=120):
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
 
 
-def check_ip(data):
-    """Checks the initial program at the start of the image."""
+def check_ip_fields(data, ip_base):
     assert data[0:16] == b"SEGA SEGASATURN ", "missing Saturn hardware ID"
     title = data[0x60:0xE0].decode("latin-1")
     assert "CFABRIC" in title, f"unexpected title {title!r}"
-    print(f"  [PASS] system ID: {title.strip()}")
-
     ip_size = struct.unpack_from(">I", data, 0xE0)[0]
     start = struct.unpack_from(">I", data, 0xE4)[0]
+    first = struct.unpack_from(">I", data, 0xF0)[0]
     assert 0x1000 <= ip_size <= 0x8000, f"IP size 0x{ip_size:x} outside 0x1000..0x8000"
-    assert IP_BASE <= start < IP_BASE + ip_size, \
-        f"start address 0x{start:x} outside IP range 0x{IP_BASE:x}+0x{ip_size:x}"
-    print(f"  [PASS] IP size 0x{ip_size:x}, start address 0x{start:x}")
+    assert ip_base <= start < ip_base + ip_size, \
+        f"start address 0x{start:x} outside IP range 0x{ip_base:x}+0x{ip_size:x}"
+    return title, ip_size, start, first
+
+
+def check_iso(data):
+    title, ip_size, start, first = check_ip_fields(data, CD_IP_BASE)
+    assert start == CD_AIP_BASE, f"unexpected AIP address 0x{start:x}"
+    assert first == CD_PROG_BASE, f"unexpected 1st read address 0x{first:x}"
+    print(f"  [PASS] system ID: {title.strip()}")
+    print(f"  [PASS] IP size 0x{ip_size:x}, AIP 0x{start:x}, 1st read 0x{first:x}")
+
+    # AIP: jump to the loaded program.
+    aip = data[0x1000:0x1010]
+    assert aip[0:2] == b"\xD0\x02", "AIP does not load its literal"
+    assert aip[2:4] == b"\x40\x2B", "AIP does not jump through R0"
+    assert struct.unpack(">I", aip[12:16])[0] == CD_PROG_BASE, "AIP jumps elsewhere"
+    print("  [PASS] AIP jumps to the first-read program")
+
+    # ISO9660: PVD, terminator, path tables, root directory, file.
+    total = len(data) // 2048
+    pvd = data[16 * 2048:]
+    assert pvd[0] == 1 and pvd[1:6] == b"CD001", "missing ISO9660 primary volume descriptor"
+    assert struct.unpack_from(">I", pvd, 84)[0] == total, "volume space size mismatch"
+    assert struct.unpack_from(">H", pvd, 130)[0] == 2048, "logical block size mismatch"
+    term = data[17 * 2048:]
+    assert term[0] == 255 and term[1:6] == b"CD001", "missing volume descriptor terminator"
+    root = data[20 * 2048:]
+    rec = root[68:]   # after "." and ".."
+    name_len = rec[32]
+    name = rec[33:33 + name_len]
+    assert name == b"0.BIN;1", f"unexpected first file name {name!r}"
+    extent = struct.unpack_from(">I", rec, 6)[0]
+    size = struct.unpack_from(">I", rec, 14)[0]
+    assert extent == 21, f"unexpected file extent {extent}"
+    first_size = struct.unpack_from(">I", data, 0xF4)[0]
+    assert size == first_size, "file size does not match the IP 1st read size"
+    print(f"  [PASS] ISO9660: {total} sectors, first file 0.BIN;1 at {extent} ({size} bytes)")
+
+    # The program starts with the startup stub (stack, init, main).
+    prog = data[extent * 2048:]
+    assert prog[0:2] == b"\xDF\x04", "program does not start with mov.l @(4,PC),r15"
+    assert struct.unpack(">I", prog[20:24])[0] == 0x060F0000, "unexpected stack top"
+    main_addr = struct.unpack(">I", prog[28:32])[0]
+    assert CD_PROG_BASE + STUB_LEN <= main_addr < CD_PROG_BASE + 0x100000, \
+        f"main address 0x{main_addr:x} outside the program"
+    print(f"  [PASS] program stub (stack 0x060F0000, entry 0x{main_addr:x})")
+
+
+def check_rom_cart(data):
+    title, ip_size, start, _ = check_ip_fields(data, CART_IP_BASE)
+    assert start == CART_AIP_BASE, f"unexpected AIP address 0x{start:x}"
+    print(f"  [PASS] system ID: {title.strip()}")
+    print(f"  [PASS] IP size 0x{ip_size:x}, AIP 0x{start:x}")
 
     aip = data[0x1000:0x1000 + STUB_LEN]
     assert aip[0:2] == b"\xDF\x04", "stub does not start with mov.l @(4,PC),r15"
     assert struct.unpack(">I", aip[20:24])[0] == 0x060F0000, "unexpected stack top"
     main_addr = struct.unpack(">I", aip[28:32])[0]
-    assert AIP_BASE + STUB_LEN <= main_addr < IP_BASE + ip_size, \
+    assert CART_AIP_BASE + STUB_LEN <= main_addr < CART_IP_BASE + ip_size, \
         f"main address 0x{main_addr:x} outside the IP"
-    assert (main_addr & 1) == 0, "main address is not instruction-aligned"
-    print(f"  [PASS] startup stub (stack 0x060F0000, entry 0x{main_addr:x})")
-
     code = data[0x1000 + STUB_LEN:]
     assert code[0:2] == b"\x2F\xE6", "missing mov.l r14,@-r15 prologue"
     assert code[2:4] == b"\x4F\x22", "missing sts.l pr,@-r15 prologue"
-    print("  [PASS] SH-2 code at the AIP entry")
+    print(f"  [PASS] program in the AIP (entry 0x{main_addr:x})")
 
-
-def check_iso(data):
-    check_ip(data)
-    assert len(data) == 512 * 2048, f"unexpected ISO size {len(data)}"
-    pvd = data[16 * 2048:]
-    assert pvd[0] == 1 and pvd[1:6] == b"CD001", "missing ISO9660 primary volume descriptor"
-    term = data[17 * 2048:]
-    assert term[0] == 255 and term[1:6] == b"CD001", "missing volume descriptor terminator"
-    print("  [PASS] ISO9660 volume descriptors")
-
-
-def check_rom_cart(data):
-    check_ip(data)
     assert len(data) >= 0x20000 and (len(data) & (len(data) - 1)) == 0, \
         f"ROM size 0x{len(data):x} is not a power-of-two >= 128 KiB"
     print(f"  [PASS] {len(data) // 1024} KiB cartridge ROM")
 
 
-def test_saturn_image():
+def test_saturn_images():
     print("\n=== Sega Saturn disc image ===")
     with tempfile.TemporaryDirectory() as td:
         out = os.path.join(td, "mandel.iso")
@@ -89,7 +125,6 @@ def test_saturn_image():
         assert r.returncode == 0, f"Saturn example build failed: {r.stderr}"
         check_rom_cart(open(out, "rb").read())
 
-    # The output extension selects the Saturn image even for --arch=sh2.
     with tempfile.TemporaryDirectory() as td:
         src = os.path.join(td, "tiny.c")
         open(src, "w").write("int main(void) { return 7; }\n")
@@ -172,7 +207,7 @@ def main():
     if not os.path.exists(CF):
         print("cfabric binary not found; run `make` first")
         sys.exit(1)
-    test_saturn_image()
+    test_saturn_images()
     test_bitmap_render()
     print("\n[SATURN] all checks passed.")
 

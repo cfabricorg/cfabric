@@ -62,39 +62,52 @@ addressed from `R14`, so `__builtin_alloca` can move `R15` freely.
 
 ## Boot layout
 
-`src/arch/bm_sh2.c` builds a 32 KiB **initial program** (IP) shared by both
-output formats:
+`src/arch/bm_sh2.c` builds the initial program (IP), and either a disc image
+or a ROM cartridge around it.  The Saturn boot ROM checks for `SEGA` at
+offset 0, copies the IP to work RAM and runs it; on the disc path it lands at
+`0x06002000`, runs the security code at +0x100, then the AIP at +0x1000,
+which hands over to the first file of the ISO9660 root at its 1st-read
+address.
 
 | IP offset | Contents |
 | :--- | :--- |
 | `0x0000` | System ID (`SEGA SEGASATURN`, maker, product, area codes, title) |
-| `0x00E0` | IP size (`0x8000`), start address (`0x06011000`), stack addresses |
+| `0x00E0` | IP size (`0x8000`), AIP address, stack, 1st-read address/size |
 | `0x0100` | Security code area (see below) |
 | `0x0E00` | Area code group |
-| `0x1000` | AIP: startup stub |
-| `0x1000 + stub` | compiled code + string pool |
+| `0x1000` | AIP |
 
-The Saturn boot ROM checks for `SEGA` at offset 0, copies the IP to work RAM
-at `0x06010000`, checks the IP size (`0x1000..0x8000`) and the start address,
-and runs it.  Our AIP starts at `0x06011000`; the stub sets the stack to
-`0x060F0000`, calls the compiled entry point and spins.
+**Disc image (`.iso`, MODE1/2048)** - the format Ymir and other CD-based
+emulators load:
 
-- **Disc image (`.iso`)**: the IP occupies sectors 0-15, a minimal ISO9660
-  primary volume descriptor follows at sector 16 (with its terminator and a
-  root directory), and the image is padded to 128 KiB.
-- **ROM cartridge (`.ss`)**: the IP followed by zero padding, at least
-  128 KiB and a power of two.
+| Sector | Contents |
+| :--- | :--- |
+| 0-15 | IP, with the AIP jumping to the program at `0x06010000` |
+| 16 | ISO9660 primary volume descriptor |
+| 17 | Volume descriptor set terminator |
+| 18, 19 | L/M path tables |
+| 20 | Root directory (`.`, `..`, `0.BIN;1`) |
+| 21+ | The program: startup stub, compiled code, string pool |
+
+The program is loaded to `0x06010000` (the IP's 1st-read address) and runs
+there; the startup stub sets the stack to `0x060F0000`, calls the compiled
+entry point and spins.
+
+**ROM cartridge (`.ss`)**: the IP at `0x06010000` with the program directly
+in the AIP at `0x06011000`, padded to a power-of-two ROM of at least 128 KiB.
 
 ### Security code
 
 Sega's security code lives in the IP at `+0x100` and is checked by a real
 boot ROM.  It is copyrighted and is not part of CFabric.  By default the area
-holds a two-instruction branch to the AIP, which lenient loaders and HLE
-BIOSes accept.  To boot on a real BIOS, pass an IP.BIN you own (from a Saturn
-disc or a homebrew SDK) and its security and area code blocks are spliced in:
+holds a two-instruction branch to the AIP, which lenient loaders accept.  To
+boot on a real BIOS, pass an IP.BIN you own - or a Saturn disc image, from
+which the system area is extracted (2048-byte ISO or 2352-byte raw sectors) -
+and its security/area blocks and area symbols are spliced in:
 
 ```sh
-./cfabric --arch=saturn --saturn-ipbin=IP.BIN -o build/saturn/mandel.ss examples/mandelbrot_saturn.c
+./cfabric --arch=saturn --saturn-ipbin=IP.BIN -o build/saturn/mandel.iso examples/mandelbrot_saturn.c
+./cfabric --arch=saturn --saturn-ipbin=game.bin -o build/saturn/mandel.iso examples/mandelbrot_saturn.c
 ```
 
 ## VDP2 setup

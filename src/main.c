@@ -4066,11 +4066,14 @@ int main(int argc, char **argv) {
         if (out_path && path_ends_with(out_path, ".ss")) g_cf.sh2_target = 3u;
         if (out_path && path_ends_with(out_path, ".iso")) g_cf.sh2_target = 4u;
         if (out_path && path_ends_with(out_path, ".elf")) g_cf.sh2_target = 0u;
-        if (g_cf.sh2_target == 3u || g_cf.sh2_target == 4u) {
-            /* The Saturn boot ROM loads the IP at 0x06010000 and starts the
-             * application initial program at 0x06011000; the startup stub
-             * occupies its first bytes. */
+        if (g_cf.sh2_target == 3u) {
+            /* ROM cartridge: the IP is loaded at 0x06010000 and its AIP at
+             * 0x06011000 is the program. */
             g_cf.sh2_code_base = 0x06011000u + CF_SH2_SATURN_STUB_LEN;
+        } else if (g_cf.sh2_target == 4u) {
+            /* Disc: the program is the first file of the ISO9660 root and is
+             * loaded to 0x06010000 by the Saturn boot ROM. */
+            g_cf.sh2_code_base = 0x06010000u + CF_SH2_SATURN_STUB_LEN;
         } else {
             g_cf.sh2_code_base = 0x00010000u + CF_SH2_ELF_STUB_LEN;  /* QEMU sh4 */
         }

@@ -19,8 +19,6 @@
 #define SH2_ELF_BASE       0x00010000u
 #define SH2_ELF_OFFSET     0x1000u
 
-#define SATURN_IP_BASE     0x06010000u
-#define SATURN_AIP_BASE    0x06011000u
 #define SATURN_IP_SIZE     0x8000u
 #define SATURN_STACK_TOP  0x060F0000u
 #define SATURN_ROM_MIN     0x00020000u
@@ -79,7 +77,8 @@ static void emit_elf_stub(uint8_t *p, uint32_t init_off, uint32_t main_off, bool
  *   mov.l @(4,PC),r0 ; jsr @r0 ; nop ; bra -2 ; nop ; nop ;
  *   .long stack ; .long init ; .long main
  */
-static void emit_saturn_stub(uint8_t *p, uint32_t init_off, uint32_t main_off, bool has_init) {
+static void emit_saturn_stub(uint8_t *p, uint32_t init_off, uint32_t main_off, bool has_init,
+                             uint32_t base) {
     Sh2Buf b = {p, 0, CF_SH2_SATURN_STUB_LEN, false};
     sh2_movl_load_pcrel(&b, 4, SH2_R15);     /* mov.l @(4,PC),r15 */
     sh2_movl_load_pcrel(&b, 5, SH2_R0);      /* mov.l @(5,PC),r0  */
@@ -92,8 +91,8 @@ static void emit_saturn_stub(uint8_t *p, uint32_t init_off, uint32_t main_off, b
     sh2_nop(&b);
     sh2_nop(&b);
     put32be(p + 20, SATURN_STACK_TOP);
-    put32be(p + 24, SATURN_AIP_BASE + CF_SH2_SATURN_STUB_LEN + init_off);
-    put32be(p + 28, SATURN_AIP_BASE + CF_SH2_SATURN_STUB_LEN + main_off);
+    put32be(p + 24, base + CF_SH2_SATURN_STUB_LEN + init_off);
+    put32be(p + 28, base + CF_SH2_SATURN_STUB_LEN + main_off);
     if (b.off != 20) cf_die(0, "internal: SH-2 Saturn stub length");
     if (!has_init) put16be(p + 4, 0x0009);  /* no init core: skip the call */
 }
@@ -156,14 +155,35 @@ static void write_sh2_elf(const char *out_path, const uint8_t *code, uint32_t co
 
 /* ---- Sega Saturn initial program --------------------------------------- */
 
-#define SATURN_IP_SECTORS  (SATURN_IP_SIZE / 2048u)   /* 16 */
-#define SATURN_ISO_SECTORS 512u                       /* 1 MiB image (well above the 300-sector minimum track) */
+#define SATURN_IP_SECTORS   (SATURN_IP_SIZE / 2048u)   /* 16 */
+#define SATURN_ISO_MIN      300u                      /* Red Book minimum track */
 
-/* Fills a SATURN_IP_SIZE-byte initial program: system ID, security/area
- * block and the AIP (startup stub, compiled code, string pool). */
-static void build_ip(uint8_t *ip, const uint8_t *stub, uint32_t str_base,
-                     const uint8_t *code, uint32_t code_len,
-                     const uint8_t *str_pool, uint32_t str_len) {
+/* The boot ROM copies the IP into work RAM and runs it.  The disc boot path
+ * (as documented by the saturn-open-bios project and Sega's Boot ROM manual)
+ * loads it at 0x06002000, runs the security code, then the AIP at +0x1000,
+ * which hands over to the first file of the ISO9660 root at its 1st-read
+ * address.  The ROM cartridge path uses the same IP structure loaded at
+ * 0x06010000. */
+#define SAT_CD_IP_BASE      0x06002000u
+#define SAT_CD_AIP_BASE     0x06003000u
+#define SAT_CD_PROG_BASE    0x06010000u
+#define SAT_CART_IP_BASE    0x06010000u
+#define SAT_CART_AIP_BASE   0x06011000u
+
+static void put16_both(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)v;        p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+}
+
+static void put32_both(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;        p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+    put32be(p + 4, v);
+}
+
+/* System ID, security code area and AIP entry point for one IP. */
+static void build_ip(uint8_t *ip, uint32_t ip_base, uint32_t aip_base,
+                     uint32_t first_addr, uint32_t first_size) {
     put_field(ip + 0x00, "SEGA SEGASATURN ", 16);
     put_field(ip + 0x10, "CFABRIC", 16);
     put_field(ip + 0x20, "T-0000001 ", 10);
@@ -173,17 +193,17 @@ static void build_ip(uint8_t *ip, const uint8_t *stub, uint32_t str_base,
     put_field(ip + 0x40, "JTU", 16);         /* area symbols */
     put_field(ip + 0x50, "J", 16);           /* peripherals */
     put_field(ip + 0x60, "CFABRIC SATURN MANDELBROT", 128);
-    put32be(ip + 0xE0, SATURN_IP_SIZE);      /* IP size the loader copies   */
-    put32be(ip + 0xE4, SATURN_AIP_BASE);     /* start address               */
-    put32be(ip + 0xE8, SATURN_STACK_TOP);    /* master stack                */
-    put32be(ip + 0xEC, SATURN_STACK_TOP - 0x1000u); /* slave stack          */
-    put32be(ip + 0xF0, 0);                   /* first read address          */
-    put32be(ip + 0xF4, 0);                   /* first read size             */
+    put32be(ip + 0xE0, SATURN_IP_SIZE);      /* IP size                    */
+    put32be(ip + 0xE4, aip_base);            /* application initial program */
+    put32be(ip + 0xE8, 0);                   /* master stack (0 = default)  */
+    put32be(ip + 0xEC, 0);                   /* slave stack                 */
+    put32be(ip + 0xF0, first_addr);          /* 1st read address            */
+    put32be(ip + 0xF4, first_size);          /* 1st read size (0 = whole)   */
 
     /* Security code area (0x100-0xDFF).  Sega's security code is checked by
      * a real boot ROM; when a user IP.BIN is supplied its security and area
-     * blocks are spliced in.  Otherwise a branch to our AIP entry lets
-     * lenient loaders proceed. */
+     * blocks (and area symbols) are spliced in.  Otherwise a branch to our
+     * AIP entry lets lenient loaders proceed. */
     const uint8_t *src = NULL;
     static uint8_t ipbuf[0x1000];
     if (g_cf.saturn_ipbin) {
@@ -193,48 +213,56 @@ static void build_ip(uint8_t *ip, const uint8_t *stub, uint32_t str_base,
         size_t got = fread(raw, 1, sizeof(raw), f);
         fclose(f);
         if (got >= 0x1000u && memcmp(raw, "SEGA SEGASATURN ", 16) == 0) {
-            /* An extracted IP.BIN. */
-            memcpy(ipbuf, raw, 0x1000);
+            memcpy(ipbuf, raw, 0x1000);                    /* an IP.BIN */
             src = ipbuf;
         } else if (got >= 3u * 2352u && memcmp(raw + 16, "SEGA SEGASATURN ", 16) == 0) {
-            /* A raw 2352-byte-sector disc track: pull the 2048 user bytes
-             * out of each of the first sectors. */
+            /* A raw 2352-byte-sector disc track. */
             uint32_t sec, i;
             for (sec = 0; sec < 16u; sec++) {
                 if ((sec + 1u) * 2352u > got) break;
-                for (i = 0; i < 2048u; i++) ipbuf[sec * 2048u + i] = raw[sec * 2352u + 16u + i];
+                for (i = 0; i < 2048u; i++)
+                    ipbuf[sec * 2048u + i] = raw[sec * 2352u + 16u + i];
             }
             if (sec == 16u) src = ipbuf;
-        } else if (got >= 0x1000u && memcmp(raw + 0x800, "SEGA SEGASATURN ", 16) == 0) {
-            /* ISO9660 image whose first sector is at 0x800 (rare). */
-            memcpy(ipbuf, raw + 0x800, 0x1000);
-            src = ipbuf;
         }
         if (!src)
             cf_die(0, "'%s' is neither an IP.BIN nor a Saturn disc image", g_cf.saturn_ipbin);
     }
     if (src) {
         memcpy(ip + 0x100, src + 0x100, 0xE00);  /* security + area codes */
-        /* The boot ROM matches the area symbols against the area code
-         * objects, so take both from the same source. */
-        memcpy(ip + 0x40, src + 0x40, 16);
+        memcpy(ip + 0x40, src + 0x40, 16);       /* area symbols must match */
         memcpy(ip + 0x50, src + 0x50, 16);
     } else {
-        /* bra SATURN_AIP_BASE ; nop */
-        int32_t disp = ((int32_t)SATURN_AIP_BASE - (int32_t)(SATURN_IP_BASE + 0x100 + 4)) / 2;
+        int32_t disp = ((int32_t)aip_base - (int32_t)(ip_base + 0x100 + 4)) / 2;
         put16be(ip + 0x100, (uint16_t)(0xA000u | ((uint16_t)disp & 0x0FFFu)));
         put16be(ip + 0x102, 0x0009);
     }
+}
 
-    /* AIP at 0x1000: startup stub, compiled code, string pool. */
+/* AIP that jumps to an already loaded program. */
+static void write_jump_aip(uint8_t *ip, uint32_t prog_base) {
+    Sh2Buf b = {ip + 0x1000, 0, 0x40, false};
+    sh2_movl_load_pcrel(&b, 2, SH2_R0);   /* PC = A+4, literal at A+12 */
+    sh2_jmp(&b, SH2_R0);
+    sh2_nop(&b);
+    sh2_nop(&b);
+    put32be(ip + 0x1000 + 12, prog_base);
+}
+
+/* Bootable ROM cartridge (.ss): everything in the IP, padded. */
+static void write_saturn_rom(const char *out_path, const uint8_t *code, uint32_t code_len,
+                             uint32_t entry_off, uint32_t init_off, bool has_init,
+                             const uint8_t *str_pool, uint32_t str_len) {
+    uint8_t ip[SATURN_IP_SIZE];
+    uint8_t stub[CF_SH2_SATURN_STUB_LEN];
+    emit_saturn_stub(stub, init_off, entry_off, has_init, SAT_CART_AIP_BASE);
+    memset(ip, 0, sizeof(ip));
+    build_ip(ip, SAT_CART_IP_BASE, SAT_CART_AIP_BASE, 0, 0);
     memcpy(ip + 0x1000, stub, CF_SH2_SATURN_STUB_LEN);
     memcpy(ip + 0x1000 + CF_SH2_SATURN_STUB_LEN, code, code_len);
     if (str_len && str_pool)
-        memcpy(ip + 0x1000 + CF_SH2_SATURN_STUB_LEN + str_base, str_pool, str_len);
-}
+        memcpy(ip + 0x1000 + CF_SH2_SATURN_STUB_LEN + code_len, str_pool, str_len);
 
-/* Bootable ROM cartridge (.ss): the IP followed by zero padding. */
-static void write_saturn_rom(const char *out_path, const uint8_t *ip) {
     uint8_t *rom = (uint8_t *)calloc(1, SATURN_ROM_MIN);
     if (!rom) cf_die(0, "out of memory allocating Saturn ROM");
     memcpy(rom, ip, SATURN_IP_SIZE);
@@ -243,75 +271,103 @@ static void write_saturn_rom(const char *out_path, const uint8_t *ip) {
     if (!ok) cf_die(0, "cannot write '%s'", out_path);
 }
 
-/* Minimal ISO9660 (MODE1/2048) disc image for CD-based emulators. */
-static void put16_both(uint8_t *p, uint16_t v) {
-    p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v;
-    p[2] = (uint8_t)v;        p[3] = (uint8_t)(v >> 8);
+/* ---- Minimal ISO9660 disc image ---------------------------------------- */
+
+enum { ISO_PVD = 16, ISO_TERM = 17, ISO_PATH_L = 18, ISO_PATH_M = 19,
+       ISO_ROOT = 20, ISO_FILE = 21 };
+
+static uint32_t iso_dir_record(uint8_t *p, uint8_t *name, uint32_t name_len,
+                               uint32_t lba, uint32_t size, bool is_dir) {
+    uint8_t rec[64];
+    memset(rec, 0, sizeof(rec));
+    put32_both(rec + 2, lba);
+    put32_both(rec + 10, size);
+    rec[18] = 126; rec[19] = 12; rec[20] = 23;   /* 2026-12-23 */
+    rec[25] = is_dir ? 2u : 0u;
+    put16_both(rec + 28, 1);
+    rec[32] = (uint8_t)name_len;
+    memcpy(rec + 33, name, name_len);
+    uint32_t len = 33u + name_len;
+    if (len & 1u) len++;
+    rec[0] = (uint8_t)len;
+    memcpy(p, rec, len);
+    return len;
 }
 
-static void put32_both(uint8_t *p, uint32_t v) {
-    put32be(p, v);
-    p[4] = (uint8_t)v; p[5] = (uint8_t)(v >> 8);
-    p[6] = (uint8_t)(v >> 16); p[7] = (uint8_t)(v >> 24);
-}
+static void write_saturn_iso(const char *out_path, const uint8_t *code, uint32_t code_len,
+                             uint32_t entry_off, uint32_t init_off, bool has_init,
+                             const uint8_t *str_pool, uint32_t str_len) {
+    uint8_t ip[SATURN_IP_SIZE];
+    uint8_t stub[CF_SH2_SATURN_STUB_LEN];
+    uint8_t prog_name[] = "0.BIN;1";
+    uint32_t prog_len = CF_SH2_SATURN_STUB_LEN + code_len + str_len;
+    uint32_t prog_sectors = (prog_len + 2047u) / 2048u;
+    uint32_t total = ISO_FILE + prog_sectors;
+    if (total < SATURN_ISO_MIN) total = SATURN_ISO_MIN;
 
-static void iso_dir_record(uint8_t *p, uint32_t extent, uint32_t size, bool dir,
-                           uint8_t name_len, const char *name) {
-    uint8_t len = (uint8_t)(33u + name_len + (name_len & 1u));
-    p[0] = len;
-    p[1] = 0;
-    put32_both(p + 2, extent);
-    put32_both(p + 10, size);
-    /* recording date: years since 1900, month, day, h, m, s, GMT offset */
-    p[18] = 126; p[19] = 12; p[20] = 23; p[21] = 0; p[22] = 0; p[23] = 0; p[24] = 0;
-    p[25] = dir ? 2u : 0u;
-    p[26] = 0; p[27] = 0;
-    put16_both(p + 28, 1);
-    p[32] = name_len;
-    memcpy(p + 33, name, name_len);
-}
+    emit_saturn_stub(stub, init_off, entry_off, has_init, SAT_CD_PROG_BASE);
+    memset(ip, 0, sizeof(ip));
+    build_ip(ip, SAT_CD_IP_BASE, SAT_CD_AIP_BASE, SAT_CD_PROG_BASE, prog_len);
+    write_jump_aip(ip, SAT_CD_PROG_BASE);
 
-static void write_saturn_iso(const char *out_path, const uint8_t *ip) {
-    const uint32_t nsect = SATURN_ISO_SECTORS;
-    uint8_t *iso = (uint8_t *)calloc(1, nsect * 2048u);
+    uint8_t *iso = (uint8_t *)calloc(1, total * 2048u);
     if (!iso) cf_die(0, "out of memory allocating Saturn ISO");
+    uint8_t *prog = (uint8_t *)calloc(1, prog_sectors * 2048u);
+    if (!prog) cf_die(0, "out of memory allocating Saturn program");
 
     memcpy(iso, ip, SATURN_IP_SIZE);
+    memcpy(prog, stub, CF_SH2_SATURN_STUB_LEN);
+    memcpy(prog + CF_SH2_SATURN_STUB_LEN, code, code_len);
+    if (str_len && str_pool)
+        memcpy(prog + CF_SH2_SATURN_STUB_LEN + code_len, str_pool, str_len);
+    memcpy(iso + ISO_FILE * 2048u, prog, prog_sectors * 2048u);
+    free(prog);
 
-    /* Primary volume descriptor (sector 16). */
-    uint8_t *pvd = iso + 16u * 2048u;
+    /* Root directory: ".", ".." and the program as the first file. */
+    uint8_t *root = iso + ISO_ROOT * 2048u;
+    uint32_t rl = 0;
+    rl += iso_dir_record(root + rl, (uint8_t *)"\0", 1, ISO_ROOT, 2048, true);
+    rl += iso_dir_record(root + rl, (uint8_t *)"\1", 1, ISO_ROOT, 2048, true);
+    rl += iso_dir_record(root + rl, prog_name, (uint32_t)strlen((char *)prog_name),
+                         ISO_FILE, prog_len, false);
+
+    /* Path tables (one root directory entry each). */
+    uint8_t path[10] = {1, 0, 0, 0, 0, 0, 1, 0, 0, 0};
+    put32_both(path + 2, ISO_ROOT);
+    put16_both(path + 6, 1);
+    iso[ISO_PATH_L * 2048u] = 1; iso[ISO_PATH_L * 2048u + 1] = 0;
+    iso[ISO_PATH_L * 2048u + 2] = (uint8_t)ISO_ROOT;    /* little-endian */
+    iso[ISO_PATH_L * 2048u + 6] = 1;
+    iso[ISO_PATH_M * 2048u] = 1; iso[ISO_PATH_M * 2048u + 1] = 0;
+    iso[ISO_PATH_M * 2048u + 5] = (uint8_t)ISO_ROOT;    /* big-endian */
+    iso[ISO_PATH_M * 2048u + 7] = 1;
+
+    /* Primary volume descriptor. */
+    uint8_t *pvd = iso + ISO_PVD * 2048u;
     pvd[0] = 1;
     memcpy(pvd + 1, "CD001", 5);
     pvd[6] = 1;
-    memset(pvd + 8, ' ', 32);                      /* system identifier */
+    put_field(pvd + 8, "SEGA SEGASATURN", 32);
     put_field(pvd + 40, "CFABRIC_SATURN", 32);
-    put32_both(pvd + 80, nsect);                   /* volume space size */
-    put16_both(pvd + 120, 1);                      /* volume set size */
-    put16_both(pvd + 124, 1);                      /* volume sequence */
-    put16_both(pvd + 128, 2048);                   /* logical block size */
-    put32_both(pvd + 132, 0);                      /* path table size */
-    put32be(pvd + 140, 0);                         /* L path table */
-    put32be(pvd + 148, 0);                         /* M path table */
-    iso_dir_record(pvd + 156, 18, 2048, true, 1, "\0");
-    memset(pvd + 190, ' ', 128);                   /* volume set id */
-    put_field(pvd + 318, "CFABRIC", 128);          /* publisher */
-    put_field(pvd + 446, "CFABRIC", 128);          /* data preparer */
-    put_field(pvd + 574, "CFABRIC", 128);          /* application */
-    memset(pvd + 702, ' ', 37 + 37 + 37);          /* copyright etc. */
-    pvd[881] = 1;                                 /* file structure version */
+    put32_both(pvd + 80, total);              /* volume space size */
+    put16_both(pvd + 120, 1);                 /* volume set size */
+    put16_both(pvd + 124, 1);                 /* volume sequence number */
+    put16_both(pvd + 128, 2048);              /* logical block size */
+    put32_both(pvd + 132, sizeof(path));      /* path table size */
+    iso[ISO_PVD * 2048u + 140] = (uint8_t)ISO_PATH_L;  /* L path table */
+    iso[ISO_PVD * 2048u + 151] = (uint8_t)ISO_PATH_M;  /* M path table */
+    iso_dir_record(pvd + 156, (uint8_t *)"\0", 1, ISO_ROOT, 2048, true);
+    memset(pvd + 190, ' ', 813 - 190);
+    for (int i = 0; i < 4; i++)
+        memset(pvd + 813 + 17 * i, '0', 16);
+    pvd[881] = 1;
 
-    /* Volume descriptor set terminator (sector 17). */
-    uint8_t *term = iso + 17u * 2048u;
-    term[0] = 255;
-    memcpy(term + 1, "CD001", 5);
-    term[6] = 1;
+    /* Volume descriptor set terminator. */
+    iso[ISO_TERM * 2048u] = 0xFF;
+    memcpy(iso + ISO_TERM * 2048u + 1, "CD001", 5);
+    iso[ISO_TERM * 2048u + 6] = 1;
 
-    /* Root directory (sector 18): "." and "..". */
-    uint8_t *root = iso + 18u * 2048u;
-    iso_dir_record(root, 18, 2048, true, 1, "\0");
-    iso_dir_record(root + 34, 18, 2048, true, 1, "\1");
-
-    bool ok = cf_write_file(out_path, iso, nsect * 2048u);
+    bool ok = cf_write_file(out_path, iso, total * 2048u);
     free(iso);
     if (!ok) cf_die(0, "cannot write '%s'", out_path);
 }
@@ -320,18 +376,18 @@ void cf_bm_sh2_write(const char *out_path, const uint8_t *code, uint32_t code_le
                      uint32_t entry_off, uint32_t init_off, bool has_init,
                      const uint8_t *str_pool, uint32_t str_len, uint32_t data_used) {
     if (g_cf.sh2_target == 3u || g_cf.sh2_target == 4u) {
-        uint8_t stub[CF_SH2_SATURN_STUB_LEN];
-        uint8_t ip[SATURN_IP_SIZE];
-        emit_saturn_stub(stub, init_off, entry_off, has_init);
-        uint32_t str_base = code_len;
-        uint32_t aip_len = CF_SH2_SATURN_STUB_LEN + str_base + str_len;
-        if (aip_len > SATURN_IP_SIZE - 0x1000u)
-            cf_die(0, "Saturn image (%u bytes) exceeds the %u-byte IP the boot ROM loads",
-                   aip_len, SATURN_IP_SIZE);
-        memset(ip, 0, sizeof(ip));
-        build_ip(ip, stub, str_base, code, code_len, str_pool, str_len);
-        if (g_cf.sh2_target == 3u) write_saturn_rom(out_path, ip);
-        else                      write_saturn_iso(out_path, ip);
+        uint32_t avail = (g_cf.sh2_target == 3u)
+            ? SATURN_IP_SIZE - 0x1000u
+            : 0x100000u;   /* the disc program is not limited by the IP size */
+        uint32_t need = CF_SH2_SATURN_STUB_LEN + code_len + str_len;
+        if (need > avail)
+            cf_die(0, "Saturn image (%u bytes) exceeds the %u bytes available", need, avail);
+        if (g_cf.sh2_target == 3u)
+            write_saturn_rom(out_path, code, code_len, entry_off, init_off, has_init,
+                             str_pool, str_len);
+        else
+            write_saturn_iso(out_path, code, code_len, entry_off, init_off, has_init,
+                             str_pool, str_len);
         return;
     }
     write_sh2_elf(out_path, code, code_len, entry_off, init_off, has_init,
