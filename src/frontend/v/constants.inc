@@ -850,7 +850,8 @@ static VStaticValue static_constant_reference(VParser *p, VToken name, bool defe
         p->constant_index_used = true;
         return (VStaticValue){.type = VT_INT, .value.integer = p->constant_array_index - 1};
     }
-    if (defer && kind(p) == '.') {
+    const VConstant *qualified = current_module_constant(p, name.text, &p->lex);
+    if (!qualified && defer && kind(p) == '.') {
         const VGlobal *global = find_global(current_module(p), name.text);
         const VConstant *source = find_constant(current_module(p), name.text);
         if (global || source) {
@@ -867,7 +868,7 @@ static VStaticValue static_constant_reference(VParser *p, VToken name, bool defe
         }
     }
     CfStr qualifier = {0};
-    if (take(p, '.')) {
+    if (!qualified && take(p, '.')) {
         qualifier = name.text;
         name = expect_member_name(p, "a qualified constant name");
         if (take(p, '.')) {
@@ -891,7 +892,8 @@ static VStaticValue static_constant_reference(VParser *p, VToken name, bool defe
         return (VStaticValue){0};
     }
     VStaticValue function;
-    VConstant *value = constant_reference(p, qualifier, name, &function);
+    VConstant *value = qualified ? &constants.data[qualified - constants.data]
+                                 : constant_reference(p, qualifier, name, &function);
     if (!value) return function;
     size_t index = (size_t)(value - constants.data);
     unsigned value_depth = p->constant_map_value_depth;

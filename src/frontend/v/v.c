@@ -3739,6 +3739,23 @@ static const VGlobal *find_global(uint16_t module, CfStr name) {
     return NULL;
 }
 
+/* Local and global variables shadow the module name. A same-named
+ * constant is a receiver only when the module has no such constant. */
+static const VConstant *current_module_constant(VParser *p, CfStr name, VLexer *path) {
+    uint16_t module = current_module(p);
+    if (path->token.kind != '.' || module >= p->program->module_count ||
+        !cf_str_eq(name, p->program->modules[module].name) || find_global(module, name)) return NULL;
+    VLexer member = *path;
+    v_advance(&member);
+    if (member.token.kind != V_NAME) return NULL;
+    const VConstant *value = find_constant(module, member.token.text);
+    if (value) {
+        v_advance(&member);
+        *path = member;
+    }
+    return value;
+}
+
 static VValue global_address(VParser *p, const VGlobal *global) {
     if (global->c_initializer.kind)
         return call(p, OP_EXTERN_CALL, global->c_address, global->type, NULL, 0, 0);
@@ -7735,6 +7752,8 @@ static VValue operand(VParser *p) {
             }
         }
         if (index < 0 && kind(p) == '.') {
+            const VConstant *qualified = current_module_constant(p, tok.text, &p->lex);
+            if (qualified) return constant_value(p, qualified);
             int owner_module = type_member_module(p, tok.text);
             if (owner_module >= 0) {
                 v_advance(&p->lex);
@@ -16439,6 +16458,16 @@ static uint32_t reserve_v_global(VType type, int at) {
     return reserve_global_storage(type, size, at);
 }
 
+static VType global_expression_type(VParser *p, const VGlobal *global) {
+    if (global->type || !global->expression.token.kind) return global->type;
+    VLexer expr = global->expression;
+    uint16_t file = p->file;
+    p->file = global->file;
+    VType type = inference_expression(p, &expr, 1, 0).type;
+    p->file = file;
+    return type;
+}
+
 static void prepare_globals(VParser *p) {
     for (size_t i = 0; i < globals.count; i++) {
         VGlobal *global = &globals.data[i];
@@ -16471,11 +16500,7 @@ static void prepare_globals(VParser *p) {
             global->initializer_id = (uint16_t)id;
             if (!global->type) global->type = functions[id].result;
         } else if (global->expression.token.kind && !global->type) {
-            VLexer expr = global->expression;
-            uint16_t saved_file = p->file;
-            p->file = global->file;
-            global->type = inference_expression(p, &expr, 1, 0).type;
-            p->file = saved_file;
+            global->type = global_expression_type(p, global);
         }
         if (global->initializer.kind || global_initializer_body(global)) {
             VType type = global->type;
@@ -16600,8 +16625,19 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
     }
     VToken name = expect(p, V_NAME, "a constant initializer");
     int module = -1;
-    if (kind(p) == '.')
+    const VConstant *local = current_module_constant(p, name.text, &p->lex);
+    if (local) {
+        type = infer_constant_type(p, &constants.data[local - constants.data]);
+        goto suffix;
+    }
+    if (kind(p) == '.') {
+        const VGlobal *global = find_global(current_module(p), name.text);
+        if (global) {
+            type = global_expression_type(p, global);
+            goto suffix;
+        }
         module = cf_str_eq(name.text, CF_STR_LIT("C")) ? V_C_NAMESPACE : v_find_import(scope, name.text, false);
+    }
     bool qualified = module >= 0;
     if (module >= 0) {
         expect(p, '.', "'.' in qualified initializer");
@@ -16680,6 +16716,7 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
         if (!target) cf_die(name.line, "V: unknown constant '%.*s'", CF_STR_FMT(name.text));
         type = infer_constant_type(p, &constants.data[target - constants.data]);
     }
+suffix:
     while (kind(p) == '.' || kind(p) == '(') {
         if (take(p, '(')) {
             if (!callback_type(type)) cf_die(name.line, "V: constant call requires a function");

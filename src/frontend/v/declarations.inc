@@ -753,6 +753,10 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         if (narrowed) type = narrowed;
     }
     const VFile *scope = &p->program->files[p->file];
+    if (!type) {
+        const VConstant *value = current_module_constant(p, name.text, argument);
+        if (value) return inference_constant_operand(p, value, argument, operand);
+    }
     int imported = v_find_import(scope, name.text, true);
     if (!type && argument->token.kind != '(' &&
         (argument->token.kind != '.' || v_find_import(scope, name.text, false) < 0)) {

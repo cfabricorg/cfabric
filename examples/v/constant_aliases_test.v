@@ -209,3 +209,18 @@ fn test_constant_array_aliases() {
 	assert colors[0] == [u8(1), 2, 3]!
 	assert last_component == 6
 }
+
+struct Clock {
+	tick int
+}
+
+const main = Clock{tick: 7}
+const tick = 42
+const ticks = [main.tick, tick]!
+
+fn test_current_module_constants() {
+	assert main.tick == 42
+	assert ticks == [42, 42]!
+	main := Clock{tick: 11}
+	assert main.tick == 11
+}
