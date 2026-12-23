@@ -246,8 +246,11 @@ static VValue binding_property(VParser *p, const VComptimeField *binding, VToken
         cf_die(member.line, "V: unsupported compile-time method property '%.*s'", CF_STR_FMT(member.text));
     }
     if (binding->enum_type) {
-        if (cf_str_eq(member.text, CF_STR_LIT("value")))
-            return constant(p, binding->enum_type, binding->enum_member.value);
+        if (cf_str_eq(member.text, CF_STR_LIT("value"))) {
+            VValue value = constant(p, binding->enum_type, binding->enum_member.value);
+            value.reflected_enum = true;
+            return value;
+        }
         if (cf_str_eq(member.text, CF_STR_LIT("name")))
             return literal(p, v_store_string_text(binding->enum_member.name, member.line));
         cf_die(member.line, "V: unsupported compile-time enum property '%.*s'", CF_STR_FMT(member.text));

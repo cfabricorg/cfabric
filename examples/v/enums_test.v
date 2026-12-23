@@ -299,3 +299,15 @@ fn test_scalar_receivers() {
 	phase.finish()
 	assert phase == .last
 }
+
+enum Octet as u8 {
+	last = 255
+}
+
+fn test_reflected_enum_numeric_comparison() {
+	$for item in Octet.values {
+		assert item.value == int(255)
+		assert item.value > 250
+		assert '${item.value}' == 'last'
+	}
+}

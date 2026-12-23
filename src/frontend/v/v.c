@@ -106,7 +106,7 @@ typedef struct {
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
-    bool failure, numeric_literal, borrowed_option, reflected_option, mutable_reference;
+    bool failure, numeric_literal, borrowed_option, reflected_option, reflected_enum, mutable_reference;
     bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
 
@@ -10849,6 +10849,8 @@ static VValue expression(VParser *p, int min_prec) {
                 VType target = scalar_pointer_target(rhs.type);
                 if (enum_type(target)) rhs = enum_reference_value(p, rhs, target);
             }
+            if (lhs.reflected_enum && integer_width(rhs.type)) lhs.type = underlying(lhs.type);
+            if (rhs.reflected_enum && integer_width(lhs.type)) rhs.type = underlying(rhs.type);
             if (enum_type(lhs.type) && enum_identity(lhs.type) == enum_identity(rhs.type)) rhs.type = lhs.type;
             if (lhs.type == VT_NONE || rhs.type == VT_NONE) {
                 VValue option = lhs.type == VT_NONE ? rhs : lhs;
