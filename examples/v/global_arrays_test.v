@@ -99,3 +99,29 @@ fn test_global_subobject_addresses() {
 	store.slots[1] = 8
 	assert unsafe { *slot_ref } == 8
 }
+
+__global (
+	last_count !int
+	last_text !string
+)
+
+fn maybe_count(valid bool) !int {
+	if !valid {
+		return error('missing')
+	}
+	return 17
+}
+
+fn test_result_storage() {
+	assert last_count == none
+	last_count = 2
+	assert last_count or { 0 } == 2
+	last_count = none
+	assert last_count == none
+	last_text = 'a\x00b'
+	assert (last_text or { '' }).len == 3
+	last_count = maybe_count(false)
+	assert last_count or { 23 } == 23
+	last_count = maybe_count(true)
+	assert last_count or { 0 } == 17
+}

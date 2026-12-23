@@ -1786,10 +1786,14 @@ static void register_global(VParser *p, bool cinit) {
         global.c_initializer = cinit_name(p, "initializer name");
         if (!p->declaring_records) global.type = pointer_tag(global.c_type, 1, true, VT_VOID);
     } else {
-        bool typed = line(p) == name.line && type_starts(kind(p));
+        bool result = line(p) == name.line && take(p, '!');
+        bool typed = result || (line(p) == name.line && type_starts(kind(p)));
         if (typed) {
             if (p->declaring_records) skip_alias_target(p);
-            else global.type = parse_type(p);
+            else {
+                global.type = parse_type(p);
+                if (result) global.type = result_tag(global.type, name.line);
+            }
         }
         if (take(p, '=')) {
             VLexer initializer = p->lex;
@@ -1812,7 +1816,8 @@ static void register_global(VParser *p, bool cinit) {
                 global.initial.type = VT_NONE;
             } else if (typed && kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("none"))) {
                 v_advance(&p->lex);
-                global.initial.type = VT_NONE;
+                if (result) global.expression = initializer;
+                else global.initial.type = VT_NONE;
             } else if (global_call_initializer(p->lex)) {
                 VLexer start = p->lex;
                 VToken target = expect(p, V_NAME, "a global initializer");
@@ -1829,7 +1834,7 @@ static void register_global(VParser *p, bool cinit) {
                 p->scanning_static = true;
                 VStaticValue scanned = parse_static_value(p, name.text);
                 p->scanning_static = false;
-                if (scanned.type && scanned.type != VT_STRING) {
+                if (!result && scanned.type && scanned.type != VT_STRING) {
                     p->lex = expr;
                     global.initial = parse_static_value(p, name.text);
                 } else {

@@ -3817,7 +3817,7 @@ static VValue global_address(VParser *p, const VGlobal *global) {
 static VValue global_value(VParser *p, const VGlobal *global) {
     if (global->c_initializer.kind) cf_die(line(p), "V: use a C-initialized global by address");
     VValue address = global_address(p, global);
-    if (map_type(global->type)) {
+    if (map_type(global->type) || result_type(global->type)) {
         address.type = global->type;
         address.writable = true;
         return address;
@@ -12543,6 +12543,8 @@ static bool assign_string_length(VParser *p, int index, VLexer path, VToken oper
     return true;
 }
 
+static void store_result(VParser *p, VValue destination, VValue value, bool global, int at);
+
 static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
     int at = line(p);
     if (cf_str_eq(token(p).text, CF_STR_LIT("C")) && peek(p) == '.') {
@@ -12661,6 +12663,11 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
         bool retained_target = !local || local->addressable_record || local->element_ref || local->borrowed_array;
         if (global && global->c_initializer.kind) cf_die(name.line, "V: use a C-initialized global by address");
         if (global && !has_path) {
+            if (result_type(global->type)) {
+                if (oper.kind != '=') cf_die(oper.line, "V: a result assignment requires '='");
+                store_result(p, global_value(p, global), value, true, oper.line);
+                continue;
+            }
             if (array_type(global->type)) {
                 storage.inline_array = array_of(global->type).length != 0;
                 storage.array_binding = !storage.inline_array;
@@ -13004,8 +13011,7 @@ static VValue transfer_returned_array(VParser *p, VValue value) {
     return copy_array_value(p, value, read_slot(p, VT_POINTER, p->array_owner_slot), V_RECORD_SHARE);
 }
 
-static VValue result_expression_value(VParser *p, VValue value, int at) {
-    VType type = p->result_type;
+static VValue result_expression_value(VParser *p, VType type, VValue value, int at) {
     VType payload_type = result_payload_type(type);
     /* A value that fits the success type takes precedence over implicit
      * IError boxing, including a narrowed reference to a concrete error. */
@@ -13030,32 +13036,44 @@ static bool result_failure(VType result, VValue value) {
            (value.failure || underlying(result_payload_type(result)) != VT_ERROR);
 }
 
-static void return_result(VParser *p, VValue value, int at) {
-    if (p->in_defer) cf_die(at, "V: return is illegal inside defer");
-    if (p->noreturn) cf_die(at, "V: @[noreturn] functions cannot return");
-    VType type = p->result_type;
+static void store_result(VParser *p, VValue destination, VValue value, bool global, int at) {
+    VType type = destination.type;
     VType payload_type = result_payload_type(type);
-    VValue destination = read_slot(p, type, 0);
-    value = result_expression_value(p, value, at);
+    if (global && value.type == VT_NONE) {
+        store_field(p, destination, &result_error_field, none_error(p));
+        return;
+    }
+    value = result_expression_value(p, type, value, at);
     if (result_failure(type, value)) {
         store_field(p, destination, &result_error_field, value);
-    } else if (result_type(value.type)) {
+        return;
+    }
+    uint32_t done = UINT32_MAX;
+    if (result_type(value.type)) {
         if ((payload_type == VT_VOID) != (result_payload_type(value.type) == VT_VOID))
             cf_die(at, "V: incompatible void result conversion");
         VValue error = load_field(p, value, &result_error_field);
         store_field(p, destination, &result_error_field, error);
-        if (payload_type != VT_VOID) {
-            uint32_t done = label(p);
-            branch(p, OP_BRNZ, error.wire, done);
-            VValue payload = coerce(p, payload_type, load_result_payload(p, value), at, false);
-            store_result_payload(p, destination, transfer_returned_array(p, payload));
-            mark(p, done);
-        }
+        if (payload_type == VT_VOID) return;
+        done = label(p);
+        branch(p, OP_BRNZ, error.wire, done);
+        value = load_result_payload(p, value);
     } else {
-        VValue payload = transfer_returned_array(p, coerce(p, result_payload_type(type), value, at, false));
         store_field(p, destination, &result_error_field, constant(p, VT_ERROR, 0));
-        store_result_payload(p, destination, payload);
     }
+    VValue payload = coerce(p, payload_type, value, at, false);
+    if (global && borrows_array(payload.type))
+        payload = transfer_array_value(p, payload, application_allocations(p, at));
+    else if (!global)
+        payload = transfer_returned_array(p, payload);
+    store_result_payload(p, destination, payload);
+    if (done != UINT32_MAX) mark(p, done);
+}
+
+static void return_result(VParser *p, VValue value, int at) {
+    if (p->in_defer) cf_die(at, "V: return is illegal inside defer");
+    if (p->noreturn) cf_die(at, "V: @[noreturn] functions cannot return");
+    store_result(p, read_slot(p, p->result_type, 0), value, false, at);
     emit_return(p, (VValue){.type = VT_VOID, .wire = WIRE_NONE});
 }
 
@@ -13282,7 +13300,7 @@ static bool block(VParser *p, VJoin *join) {
                 cf_die(at, "V: branch value must be the final expression");
             if (kind(p) == '}' && value.type != VT_VOID) {
                 if (join->returns_result && result_type(p->result_type)) {
-                    value = result_expression_value(p, value, at);
+                    value = result_expression_value(p, p->result_type, value, at);
                     if (result_type(value.type) || result_failure(p->result_type, value)) {
                         return_result(p, value, at);
                         terminates = true;
@@ -16667,7 +16685,7 @@ static void initialize_scalar_storage(VType type, uint32_t offset, VScalar value
 }
 
 static bool global_initializer_type(VType type) {
-    return record_type(type) || array_type(type) || underlying(type) == VT_STRING ||
+    return indirect_result(type) || array_type(type) || underlying(type) == VT_STRING ||
            (type != VT_VOID && !callback_type(type) && c_abi_type(type));
 }
 
@@ -16676,6 +16694,7 @@ static bool global_initializer_body(const VGlobal *global) {
 }
 
 static bool global_needs_default(VType type, bool runtime) {
+    if (result_type(type)) return true;
     if (underlying(type) == VT_STRING) return true;
     if (array_type(type)) {
         VArrayType array = array_of(type);
@@ -16689,6 +16708,12 @@ static bool global_needs_default(VType type, bool runtime) {
 }
 
 static uint32_t reserve_v_global(VType type, int at) {
+    if (result_type(type)) {
+        uint32_t alignment;
+        uint32_t size = result_storage_size(type, &alignment);
+        VType payload = result_payload_type(type);
+        return reserve_global_storage(storage_alignment(payload) < alignment ? VT_POINTER : payload, size, at);
+    }
     if (array_type(type)) {
         VArrayType array = array_of(type);
         if (!array.length) return reserve_global_storage(type, V_ARRAY_HEADER, at);
@@ -16791,6 +16816,11 @@ static void prepare_globals(VParser *p) {
 static void store_global_initializer(VParser *p, const VGlobal *global, VValue value) {
     VType type = global->type;
     VValue address = global_address(p, global);
+    if (result_type(type)) {
+        address.type = type;
+        store_result(p, address, value, true, global->line);
+        return;
+    }
     value = coerce(p, type, value, global->line, false);
     bool fixed = array_type(type) && array_of(type).length;
     VValue owner = {0};
@@ -16820,7 +16850,10 @@ static void lower_global_initializer(VParser *p, const VGlobal *global) {
     p->result_type = VT_VOID;
     p->in_constant = true;
     begin_array_scope(p);
-    VValue value = global->initialize_default ? default_value(p, global->type) : typed_expression(p, 1, global->type);
+    VValue value;
+    if (!global->initialize_default) value = typed_expression(p, 1, global->type);
+    else if (result_type(global->type)) value = (VValue){.type = VT_NONE};
+    else value = default_value(p, global->type);
     store_global_initializer(p, global, value);
     end_array_scope(p);
     p->in_constant = false;
