@@ -1219,6 +1219,9 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         value.type = type;
         return value;
     }
+    if (explicit && p->unsafe && array_type(value.type) && array_of(value.type).length &&
+        underlying(scalar_pointer_target(type)) == underlying(array_of(value.type).element))
+        return (VValue){.type = type, .wire = array_data(p, value)};
     if (translated_file(p) && target && array_type(value.type) &&
         underlying(array_of(value.type).element) == underlying(target))
         return (VValue){.type = type, .wire = array_data(p, value)};
@@ -11592,6 +11595,20 @@ static bool parenthesized_index_update(VParser *p, bool lower) {
     return true;
 }
 
+/* A pointer field can refer to mutable storage outside an immutable
+ * receiver. Do not allow overwriting the pointer field itself. */
+static bool indirect_field_write(VType type, VLexer path) {
+    while (path.token.kind == '.' && record_type(type)) {
+        v_advance(&path);
+        VField field;
+        if (!select_field(record_of(type), path.token, &field)) return false;
+        v_advance(&path);
+        type = field.type;
+        if (record_type(single_pointer_target(type))) return path.token.kind == '.';
+    }
+    return false;
+}
+
 static VField mutable_field(VParser *p, VValue *base, VToken member, const VField *reflected) {
     *base = narrowed_record_storage(p, *base, member.line);
     VType target = accessible_pointer_target(p, base->type, member.line);
@@ -12148,7 +12165,8 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
         bool pointer_write = local &&
             ((paths[i].token.kind == '[' && scalar_pointer_target(local->type)) ||
              ((dereferenced[i] || p->unsafe) && paths[i].token.kind == '.' &&
-              record_type(single_pointer_target(local->type))));
+              record_type(single_pointer_target(local->type))) ||
+             (p->unsafe && indirect_field_write(local->type, paths[i])));
         if (local && !local->mutable && !pointer_write && !translated_file(p) &&
             !shared_field_path(local->type, paths[i], NULL))
             cf_die(name.line, "V: cannot assign to immutable '%.*s'", CF_STR_FMT(name.text));

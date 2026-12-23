@@ -364,3 +364,31 @@ fn test_struct_pointer_value_equality() {
 	assert absent != value
 	assert value != absent
 }
+
+struct WriteCounter {
+mut:
+	writes int
+}
+
+struct WriteView {
+	counter &WriteCounter
+}
+
+fn (view WriteView) mark() string {
+	unsafe { view.counter.writes++ }
+	return 'marked'
+}
+
+fn test_unsafe_write_through_pointer_field() {
+	mut counter := WriteCounter{}
+	view := WriteView{&counter}
+	assert true, view.mark()
+	assert counter.writes == 0
+	assert view.mark() == 'marked'
+	assert counter.writes == 1
+}
+
+fn test_fixed_array_cast_to_pointer_table() {
+	table := unsafe { &&char([c'first', c'second', nil]!) }
+	assert unsafe { cstring_to_vstring(*table) } == 'first'
+}
