@@ -214,10 +214,14 @@ def main():
             detail = f" ({reason})" if reason else ""
             print(f"{status.upper():7} {name}{detail}", flush=True)
 
-    if not (counts["pass"] or counts["fail"] or counts["timeout"]):
+    executed = counts["pass"] + counts["fail"] + counts["timeout"]
+    total = executed + counts["skip"]
+    if not executed:
         parser.error(f"no eligible native test files under {suite}")
     print(f"Upstream V: {counts['pass']} passed, {counts['fail']} failed, "
           f"{counts['timeout']} timed out, {counts['skip']} skipped")
+    print(f"Passed {counts['pass'] / executed:.2%} of {executed} executed files "
+          f"and {counts['pass'] / total:.2%} of {total} discovered files")
     return 0 if args.report_only else int(bool(counts["fail"] or counts["timeout"]))
 
 

@@ -1077,6 +1077,9 @@ make test-v-upstream VROOT=/path/to/v
 The runner discovers test files under `vlib/v/tests` and runs each eligible
 file through CFabric using that checkout's vlib. It reports tests for other
 platforms, unsupported suffixes, and unsupported `// vtest` directives as skips.
+The summary gives the percentage of files that passed among executed files
+and among all discovered files. Timeouts count as executed. Skips count
+only in the second percentage.
 It checks host and tool conditions, translates `-d` defines to `-D`, and
 disables the C object cache for `-nocache`. Tests requesting globals or
 `-gc none` use the native defaults. Tests marked for retry run once.

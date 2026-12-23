@@ -1892,6 +1892,7 @@ fn test_defines() {
                    "--jobs", "2", "--report", report]
         result = run(*command, check=False)
         assert result.returncode == 1, result
+        assert "Passed 66.67% of 3 executed files and 40.00% of 5 discovered files" in result.stdout, result
         rows = [json.loads(line) for line in report.read_text().splitlines()]
         assert [row["path"] for row in rows] == [f"{letter}_test.v" for letter in "abcde"]
         assert [row["status"] for row in rows] == ["pass", "skip", "skip", "fail", "pass"], rows
