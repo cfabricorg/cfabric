@@ -8140,7 +8140,9 @@ static VValue map_index(VParser *p, VValue map, int at) {
     /* For optional values a missing key already yields none. Wrapping the
      * lookup again would make a stored none count as a successful read. */
     bool optional = !option_type(payload) && (kind(p) == V_OR_BLOCK || kind(p) == '?' || guard);
-    return map_entry_value(p, map, key, optional, at);
+    VValue value = map_entry_value(p, map, key, optional, at);
+    if (map_type(value.type)) value.writable = map.writable;
+    return value;
 }
 
 static VValue read_map_reference(VParser *p, VValue reference, VType target) {
@@ -14078,6 +14080,8 @@ static void emit_iteration(VParser *p, VLoop *loop) {
             p->locals[element].type = array_of(source.type).element;
             p->locals[element].element_ref = true;
             p->locals[element].iteration_ref = true;
+            /* A mutable map iteration variable already denotes the stored entry. */
+            if (keys.type && map_type(p->locals[element].type)) p->locals[element].addressable_record = true;
             if (owner.type) p->locals[element].element_owner = owner.wire + 1;
             write_slot(p, element, element_address(p, source, current));
         } else {
