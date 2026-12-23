@@ -1276,7 +1276,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     }
     if (interface_type(target) &&
         (record_type(single_pointer_target(value.type)) ||
-         (record_type(value.type) && record_of(value.type)->heap) ||
+         (record_type(value.type) && (!interface_type(value.type) || record_of(value.type)->heap)) ||
          (interface_type(value.type) && value.addressable_record && value.writable))) {
         /* The interface header may outlive this call. Keep the concrete
          * receiver when it already has stable storage. */

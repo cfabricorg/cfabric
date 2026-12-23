@@ -768,3 +768,13 @@ fn test_unsafe_nil_interface_clears_the_header() {
 	bytes := unsafe { voidptr(&holder.printer).vbytes(int(sizeof(Printable))) }
 	assert bytes.all(it == 0)
 }
+
+fn read_text_width(view &HasText) int {
+	return view.width()
+}
+
+fn test_struct_value_as_interface_pointer_argument() {
+	box := BoxedText{'local'}
+	assert read_text_width(box) == 5
+	assert read_text_width(BoxedText{'literal'}) == 7
+}
