@@ -11451,6 +11451,10 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
 
 static VType path_root_type(const VParser *p, VToken name, const VLexer *path) {
     VType type = local_or_global_type(p, name);
+    if (p->narrowing && option_type(type) && (path->token.kind == '[' || path->token.kind == V_SHL)) {
+        int local = find_local(p, name.text);
+        if (local >= 0 && find_local_narrowing(p->narrowing, local, false)) return record_of(type)->fields[0].type;
+    }
     if (path->token.kind == '.' && p->narrowing && interface_type(method_receiver_type(type))) {
         int local = find_local(p, name.text);
         VType narrowed = local < 0 ? VT_VOID : narrowed_local_type(p->narrowing, local);
@@ -12010,6 +12014,7 @@ static bool assign_map_index(VParser *p, VToken name, VLexer path, VToken oper, 
         !shared_field_path(p->locals[local].type, path, NULL))
         cf_die(name.line, "V: cannot assign to immutable '%.*s'", CF_STR_FMT(name.text));
     VValue map = global ? mutable_global_record(p, global) : local_value(p, local);
+    if (path.token.kind == '[') map = narrow_option_member(p, map);
     VLexer rhs = p->lex;
     p->lex = path;
     while (token(p).text.ptr != index_path.token.text.ptr) {
@@ -12540,6 +12545,17 @@ static void append_array_statement(VParser *p) {
     VType map = local ? map_pointer_target(local->type) : VT_VOID;
     if (local && !map && !local->mutable && !shared_field_path(local->type, p->lex, NULL))
         cf_die(name.line, "V: cannot append to immutable '%.*s'", CF_STR_FMT(name.text));
+    if (local && option_type(local->type) && kind(p) == V_SHL) {
+        VValue option = local_value(p, index);
+        VValue payload = narrow_option_member(p, option);
+        if (!array_type(payload.type) || array_of(payload.type).length)
+            cf_die(name.line, "V: append requires a dynamic array");
+        v_advance(&p->lex);
+        VValue array = addressable_array_field(p, option, &record_of(option.type)->fields[0], name.line);
+        VValue item = array_append_item(p, array.type, name.line);
+        extend_array_binding(p, array, item, array_binding_owner(p, array), false, name.line);
+        return;
+    }
     if (local && option_type(local->type) && take(p, '?')) {
         bool scoped = !local->borrowed_record && !local->stable_record && !local->element_ref && !local->shared;
         append_optional_array(p, local_value(p, index), name.line, scoped);
@@ -12821,6 +12837,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied) {
                 bool gated = take(p, '#');
                 bool slice = kind(p) == '[' && slice_path(p->lex);
                 if (take(p, '[')) {
+                    base = narrow_option_member(p, base);
                     VType scalar = gated ? VT_VOID : scalar_pointer_target(base.type);
                     if (scalar) {
                         storage = (VField){.type = scalar, .mutable = true};

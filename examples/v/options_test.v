@@ -267,3 +267,31 @@ fn test_plain_record_as_mutable_option() {
 	change(mut optional)
 	assert optional == none
 }
+
+fn edit_numbers(mut numbers ?[]int) {
+	if numbers != none {
+		numbers << 9
+		numbers[0] = 2
+	}
+}
+
+fn edit_labels(mut labels ?map[string]int) {
+	if labels != none {
+		labels['ok'] = 7
+	}
+}
+
+fn test_collection_writes_after_none_check() {
+	mut numbers := [1]
+	edit_numbers(mut numbers)
+	assert numbers == [2, 9]
+	mut more := ?[]int([3])
+	edit_numbers(mut more)
+	assert more or { []int{} } == [2, 9]
+	mut labels := map[string]int{}
+	edit_labels(mut labels)
+	assert labels['ok'] == 7
+	mut optional := ?map[string]int(map[string]int{})
+	edit_labels(mut optional)
+	assert optional or { map[string]int{} } == {'ok': 7}
+}
