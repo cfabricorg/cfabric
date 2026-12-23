@@ -279,8 +279,8 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
             !(module == V_BUILTIN_NAMESPACE && vlib_scalar_receiver(function.receiver)))
             cf_die(line(p), "V: method receiver must be a local type");
         if (mutable) {
-            if (uses_mutable_cell(function.receiver))
-                cf_die(line(p), "V: a mutable receiver must be a struct or an array");
+            if (uses_mutable_cell(function.receiver) && !alias_type(function.receiver))
+                cf_die(line(p), "V: a mutable receiver must be a struct, array or named scalar");
             set_parameter_bit(&function.mutable_params, 0);
         }
         function.params[count++] = function.borrow_receiver && record_type(function.receiver)

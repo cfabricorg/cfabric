@@ -271,3 +271,31 @@ fn test_generic_flag_from() {
 	assert flag_from[Capabilities]('')! == Capabilities.zero()
 	assert Capabilities.from_string('') == none
 }
+
+type Handle = voidptr
+
+fn (mut h Handle) clear() {
+	h = Handle(unsafe { nil })
+}
+
+fn clear_handle(mut h Handle) {
+	h.clear()
+}
+
+enum Phase {
+	first
+	last
+}
+
+fn (mut phase Phase) finish() {
+	phase = .last
+}
+
+fn test_scalar_receivers() {
+	mut h := Handle(voidptr(u64(42)))
+	clear_handle(mut h)
+	assert voidptr(h) == unsafe { nil }
+	mut phase := Phase.first
+	phase.finish()
+	assert phase == .last
+}

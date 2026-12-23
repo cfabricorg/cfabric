@@ -158,7 +158,8 @@ static const VField bound_length = {.type = VT_INT, .offset = 24};
 
 static VField bound_receiver(const VCallback *method) {
     VType type = underlying(method->params[0]);
-    if (!integer_width(type) && !floating(type) && type != VT_BOOL) type = VT_POINTER;
+    if (parameter_bit(method->mutable_params, 0) || (!integer_width(type) && !floating(type) && type != VT_BOOL))
+        type = VT_POINTER;
     return (VField){.type = type, .offset = 16};
 }
 

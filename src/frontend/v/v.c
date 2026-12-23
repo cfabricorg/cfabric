@@ -96,7 +96,7 @@ typedef struct {
     uint16_t string_size; /* Byte-count wire plus one, or zero when absent. */
     uint16_t string_address; /* Address of a string binding, plus one. */
     uint16_t iteration_address; /* Address of a mutable iteration element, plus one. */
-    uint16_t enum_slot, enum_address; /* Writable enum slot or address wire, plus one. */
+    uint16_t enum_slot, scalar_address; /* Writable enum slot or scalar address wire, plus one. */
     uint16_t array_binding; /* Wire to a writable array header, plus one. */
     uint16_t option_address; /* Original field address before an interface read, plus one. */
     uint16_t snapshot_data; /* Data pointer saved when copying an array header, plus one. */
@@ -1628,8 +1628,10 @@ static VValue load_field(VParser *p, VValue base, const VField *field) {
     bool reference = array_type(field->type) || record_type(single_pointer_target(field->type));
     VValue value = {.type = field->type, .wire = wire,
                     .writable = reference && base.writable && field->mutable};
-    if (base.writable && field->mutable && enum_type(field->type))
-        value.enum_address = record_at(p, base, VT_POINTER, field->offset).wire + 1;
+    if (base.writable && field->mutable && alias_type(field->type) && uses_mutable_cell(field->type)) {
+        value.scalar_address = record_at(p, base, VT_POINTER, field->offset).wire + 1;
+        value.writable = true;
+    }
     if (base.element_owner && array_type(field->type) && !array_of(field->type).length) {
         value.array_slot = base.wire + 1;
         value.element_owner = base.element_owner;
@@ -2206,7 +2208,7 @@ static VValue local_value(VParser *p, int index) {
         VValue address = scalar_local_address(p, local);
         VValue value = load_field(p, address, &(VField){.type = local->type});
         value.pointer_identity = local->reference_parameter;
-        if (local->mutable && enum_type(local->type)) value.enum_address = address.wire + 1;
+        if (local->mutable && alias_type(local->type)) value.scalar_address = address.wire + 1;
         value.writable = local->mutable;
         return value;
     }
@@ -2217,7 +2219,7 @@ static VValue local_value(VParser *p, int index) {
         value.element_owner = local->element_owner;
         value = load_field(p, value, &(VField){.type = local->type});
         if (local->iteration_ref && p->unsafe) value.iteration_address = address + 1;
-        if (local->mutable && enum_type(local->type)) value.enum_address = address + 1;
+        if (local->mutable && alias_type(local->type)) value.scalar_address = address + 1;
     } else if (local->mutable && enum_type(local->type)) {
         value.enum_slot = index + 1;
     }
@@ -2300,7 +2302,7 @@ static void bind_value(VParser *p, VToken name, bool mutable, VValue value, bool
     VAddressedName *addressed = addressed_name(name.text);
     if (uses_mutable_cell(value.type) && addressed) {
         init_scalar_local(p, index, value, addressed->explicit_address ||
-                          (pointer_type(value.type) && addressed->escapes_binding));
+                          (c_pointer(value.type) && addressed->escapes_binding));
         return;
     }
     if (mutable && map_type(value.type) && !retain_local_record(value.type, addressed)) {
@@ -6206,9 +6208,9 @@ static VValue mutable_cell_argument(VParser *p, VType type, int at) {
         address = mutable_field_address(p, type, at);
     } else if (enum_type(type) && kind(p) == V_NAME && peek(p) == '[') {
         VValue value = expression(p, 1);
-        if (!value.enum_address || type != value.type)
+        if (!value.scalar_address || type != value.type)
             cf_die(at, "V: mut argument must be a mutable variable of type %s", type_name(type));
-        address = (VValue){.type = VT_POINTER, .wire = value.enum_address - 1};
+        address = (VValue){.type = VT_POINTER, .wire = value.scalar_address - 1};
     } else {
         VToken name = expect(p, V_NAME, "a mutable argument variable");
         int index = find_local(p, name.text);
@@ -6217,7 +6219,7 @@ static VValue mutable_cell_argument(VParser *p, VType type, int at) {
             cf_die(at, "V: mut argument must be a mutable variable of type %s", type_name(type));
         if (local->element_ref) address = read_slot(p, VT_POINTER, index);
         else if (underlying(type) == VT_STRING) address = address_string_local(p, (uint16_t)index, at);
-        else if (pointer_type(type) && local->scalar_address_slot) address = address_scalar_local(p, local, at);
+        else if (c_pointer(type) && local->scalar_address_slot) address = address_scalar_local(p, local, at);
         else if (local->scalar_offset) address = scalar_local_address(p, local);
         else cf_die(at, "V: mut argument requires addressable storage");
     }
@@ -6468,6 +6470,13 @@ static void parse_args(VParser *p, const VType *params, uint8_t first, uint8_t c
     parse_call_arguments(p, params, first, count, mutable_params, variadic, args, NULL, V_CALL_DIRECT);
 }
 
+static VValue mutable_receiver(VParser *p, VValue receiver, VType type, int at) {
+    if (!receiver.writable) cf_die(at, "V: method requires a mutable receiver");
+    if (!uses_mutable_cell(type)) return mutable_argument(p, receiver);
+    if (!receiver.scalar_address) cf_die(at, "V: mutable receiver requires addressable storage");
+    return (VValue){.type = VT_POINTER, .wire = receiver.scalar_address - 1};
+}
+
 static VValue parse_function_call(VParser *p, int id, const VValue *receiver, bool reflected) {
     const VFunction *function = &functions[id];
     uint32_t first_arg = g_cf.node_count;
@@ -6477,10 +6486,8 @@ static VValue parse_function_call(VParser *p, int id, const VValue *receiver, bo
         if (parameter_bit(function->shared_params, 0) && !receiver->shared)
             cf_die(at, "V: method requires a shared receiver");
         args[0] = *receiver;
-        if (parameter_bit(function->mutable_params, 0)) {
-            if (!receiver->writable) cf_die(at, "V: method requires a mutable receiver");
-            args[0] = mutable_argument(p, args[0]);
-        }
+        if (parameter_bit(function->mutable_params, 0))
+            args[0] = mutable_receiver(p, *receiver, function->receiver, at);
         if (function->borrow_receiver) args[0].type = function->params[0];
     }
     bool stderr_print = !receiver && function->param_count == 1 && function->params[0] == VT_STRING &&
@@ -6581,7 +6588,7 @@ static VValue method_value(VParser *p, VValue receiver, VToken name, int id, boo
     if (method->inactive || parameter_bit(method->shared_params, 0))
         cf_die(name.line, "V: unsupported bound method receiver");
     if (parameter_bit(method->mutable_params, 0)) {
-        if (!receiver.writable) cf_die(name.line, "V: method requires a mutable receiver");
+        receiver = mutable_receiver(p, receiver, method->receiver, name.line);
     } else if (!method->borrow_receiver && record_type(receiver.type)) {
         receiver = retain_record_storage(p, receiver, name.line);
     }
@@ -6612,7 +6619,7 @@ static uint64_t flag_enum_mask(VType type) {
 static VValue enum_reference_value(VParser *p, VValue value, VType target) {
     if (!p->unsafe) guard_or_panic(p, value.wire, "cannot dereference a nil enum reference");
     VValue result = load_field(p, value, &(VField){.type = target});
-    if (value.writable) result.enum_address = value.wire + 1;
+    if (value.writable) result.scalar_address = value.wire + 1;
     return result;
 }
 
@@ -6768,7 +6775,7 @@ static VValue parse_cast(VParser *p, VToken name, VType type) {
         value.type = type;
         return value;
     }
-    value.enum_slot = value.enum_address = 0;
+    value.enum_slot = value.scalar_address = 0;
     value.untyped_float = false;
     value.untyped_integer = false;
     value.numeric_literal = false;
@@ -9193,13 +9200,13 @@ static VValue flag_method_call(VParser *p, VValue receiver, VType type, VFlagMet
         if (method == V_FLAG_ALL) return compare(p, CC_EQ, intersection, bits);
         return compare(p, CC_NE, intersection, constant(p, type, 0));
     }
-    if (!receiver.enum_slot && !receiver.enum_address)
+    if (!receiver.enum_slot && !receiver.scalar_address)
         cf_die(name.line, "V: %.*s requires a mutable flag enum", CF_STR_FMT(name.text));
-    VValue address = {.type = VT_POINTER, .wire = receiver.enum_address - 1};
+    VValue address = {.type = VT_POINTER, .wire = receiver.scalar_address - 1};
     VField storage = {.type = type};
     VValue value;
     if (takes_mask) {
-        value = receiver.enum_address ? load_field(p, address, &storage)
+        value = receiver.scalar_address ? load_field(p, address, &storage)
                                       : read_slot(p, type, receiver.enum_slot - 1);
         uint8_t operation = OP_OR;
         if (method == V_FLAG_TOGGLE) operation = OP_XOR;
@@ -9212,7 +9219,7 @@ static VValue flag_method_call(VParser *p, VValue receiver, VType type, VFlagMet
         uint64_t mask = method == V_FLAG_SET_ALL ? flag_enum_mask(type) : 0;
         value = constant(p, type, integer_bits(underlying(type), mask).value.integer);
     }
-    if (receiver.enum_address) store_field(p, address, &storage, value);
+    if (receiver.scalar_address) store_field(p, address, &storage, value);
     else write_slot(p, receiver.enum_slot - 1, value);
     return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
 }
@@ -16223,16 +16230,17 @@ static bool borrows_method_receiver(VLexer path, bool *escapes_binding) {
     VToken member = path.token;
     if (member.kind != V_NAME) return false;
     v_advance(&path);
-    if (path.token.kind == '(') {
-        if (!cf_str_eq(member.text, CF_STR_LIT("map"))) return false;
+    bool call = path.token.kind == '(';
+    if (call && cf_str_eq(member.text, CF_STR_LIT("map"))) {
         v_advance(&path);
         *escapes_binding = maps_element_address(path);
         return *escapes_binding;
     }
     for (uint16_t link = function_heads[cf_str_hash(member.text) % MAX_CORES]; link; link = function_next[link - 1]) {
         const VFunction *fn = &functions[link - 1];
-        if (fn->receiver && cf_str_eq(member.text, fn->name) &&
-            (fn->borrow_receiver || parameter_bit(fn->mutable_params, 0))) return true;
+        if (!fn->receiver || !cf_str_eq(member.text, fn->name)) continue;
+        if (call && !uses_mutable_cell(fn->receiver)) continue;
+        if (fn->borrow_receiver || parameter_bit(fn->mutable_params, 0)) return true;
     }
     return false;
 }
@@ -17066,7 +17074,7 @@ static void lower_function(VParser *p, uint32_t id) {
         local->reference_parameter = parameter_bit(function.reference_params, i) ||
                                      (alias_type(type) && record_type(single_pointer_target(type)));
         VType base = underlying(type);
-        if (mutable && uses_mutable_cell(type) && (i || !function.receiver)) {
+        if (mutable && uses_mutable_cell(type)) {
             local->element_ref = true;
             continue;
         }
