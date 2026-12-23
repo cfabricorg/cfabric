@@ -4372,6 +4372,22 @@ def test_general_to_string_primitives():
     run_rs(src, expect_out="ok")
 
 
+def test_general_unit_comparisons():
+    # () is comparable: equal to itself and never less than itself.
+    src = (
+        "fn main() {\n"
+        "    assert_eq!((), ());\n"
+        "    assert!(!(() != ()));\n"
+        "    assert!(!(() < ()));\n"
+        "    assert!(() <= ());\n"
+        "    assert!(!(() > ()));\n"
+        "    assert!(() >= ());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_operator_trait_methods():
     # The std operator traits on primitives lower to the same operations as
     # their operator spellings.
@@ -4605,6 +4621,7 @@ def main():
     test_general_to_string_primitives()
     test_general_str_slice_view()
     test_general_operator_trait_methods()
+    test_general_unit_comparisons()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
     test_primitive_intrinsic_path_and_trait_impl()

@@ -1245,6 +1245,12 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);
         return default_value(l, t);
     }
+    if (t.kind == RS_TY_VOID && b.type.kind == RS_TY_VOID &&
+        op >= RS_BIN_EQ && op <= RS_BIN_GE) {
+        /* `()` compares equal to itself and is never less. */
+        bool truth = op == RS_BIN_EQ || op == RS_BIN_LE || op == RS_BIN_GE;
+        return value(scalar(RS_TY_BOOL), num(truth ? 1 : 0));
+    }
     if (record(l, b.type) || pair(b.type) || pair(t) ||
         a.w == WIRE_NONE || b.w == WIRE_NONE) {
         cf_micro_diag_error_at(l->span.line, l->span.col,
