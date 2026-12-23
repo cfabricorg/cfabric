@@ -189,7 +189,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-rust test-rust-spec fetch-rust-spec test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets test-cfpkg \
+.PHONY: all lib x64 clean test test-rust test-rust-spec fetch-rust-spec fetch-ctrs test-ctrs test-ctrs-run-pass test-gpu test-par test-portable test-vala test-v test-v-upstream test-ts test-tforth test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-micro-malformed test-rtl-budgets test-cfpkg \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -786,6 +786,23 @@ fetch-rust-spec:
 
 test-rust-spec: $(TARGET) $(CFPKG_TARGET)
 	python3 tests/frontends/rust/run_spec.py
+
+# ctrs conformance corpus (https://github.com/brson/ctrs): 2015-era Rust
+# tests grouped by version and source.  Much larger than the spec suite, so
+# runs are subset by group and capped; see tests/frontends/rust/run_ctrs.py.
+CTRS_LIMIT ?= 200
+CTRS_ARGS  ?=
+fetch-ctrs:
+	python3 tests/frontends/rust/run_ctrs.py --fetch-only
+
+# Full corpus (thousands of files, hours).  Prefer a filtered run.
+test-ctrs: $(TARGET) $(CFPKG_TARGET)
+	python3 tests/frontends/rust/run_ctrs.py $(CTRS_ARGS)
+
+# The triage default: a capped sample of the 1.1.0 run-pass group.
+test-ctrs-run-pass: $(TARGET) $(CFPKG_TARGET)
+	python3 tests/frontends/rust/run_ctrs.py --version 1.1.0 --group run-pass \
+		--limit $(CTRS_LIMIT) $(CTRS_ARGS)
 
 test-cfpkg: $(CFPKG_TARGET) $(CFPKG_SELFTEST)
 	python3 tests/cfpkg/test_cfpkg.py

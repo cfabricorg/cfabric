@@ -47,6 +47,39 @@ Instances now record their template arguments and can be specialized once
 type checking refines them, but pattern bindings currently drop the
 element/array metadata needed to recover `[u8; 32]` at that point.
 
+### ctrs
+
+[`brson/ctrs`](https://github.com/brson/ctrs) ("Conformance Tests for Rust")
+is a much larger corpus of 2015-era Rust tests (3149 single-file programs
+grouped by version and source: `run-pass`, `doc`, `doc-core`, `doc-std`,
+`doc-collections`, `rust-by-example`, `rust-rosetta`, `pretty`,
+`too-many-lists`). It is pinned at `cd0a46b` and fetched into the gitignored
+`build/ctrs-conformance`:
+
+```sh
+make fetch-ctrs                  # clone the pinned revision (network)
+make test-ctrs-run-pass          # capped 1.1.0/run-pass sample (CTRS_LIMIT=200)
+make test-ctrs CTRS_ARGS="--version 1.1.0 --group run-pass --limit 50 -v"
+```
+
+`tests/frontends/rust/run_ctrs.py` mirrors the corpus's own `run.py`: each
+selected file becomes a `[[bin]]` target of a generated `cfabric.toml` at the
+checkout root (`build = false`, because the corpus ships its own `build.rs`),
+then `cfpkg run` must exit 0. Files with `// ctrs-test-only` go through
+`cfpkg test`; `// ctrs-broken` files are skipped. `--version`, `--group`,
+`--name` (substring), and `--limit` select a subset, and every run writes
+`build/ctrs-report.json` with the per-file result plus a normalized failure
+signature, so progress is comparable between runs. `--min-pass N` turns the
+pass count into a gate.
+
+Current baseline (first 200 files of `1.1.0/run-pass`, in sorted order):
+**119/200**. This corpus is not a target to pass completely - many tests
+exercise std APIs or pre-1.0 syntax the frontend does not implement on
+purpose. The value is in the repeating causes; the top signatures are
+runtime assertion failures, crashes (`exit 139`/`132`/`134`), missing
+`std::sync::mpsc`, and reference equality comparing addresses instead of
+pointees.
+
 ## Architecture
 
 The type checker resolves each variable to a lexical binding, each field to an index, and each user call to a concrete function. The borrow checker tracks initialization and moves by binding. Lowering uses these annotations to keep immutable scalars on wires, allocate slots for mutable values, and run `Drop` only for live owners at scope exits.
