@@ -457,3 +457,22 @@ fn test_postfix_values() {
 		assert *start == 10 && *ptr == 21
 	}
 }
+
+struct PointerPair {
+	left  int
+	right int
+}
+
+fn test_pointer_offsets() {
+	values := [PointerPair{1, 2}, PointerPair{3, 4}, PointerPair{5, 6}]
+	unsafe {
+		start := &values[0]
+		mut p := 2 + start
+		assert p.right == 6
+		assert p - start == 2 && start - p == -2
+		p--
+		assert p.left == 3
+		p -= 1
+		assert p.right == 2
+	}
+}

@@ -3144,10 +3144,21 @@ static VValue offset_scalar_pointer(VParser *p, VValue pointer, VValue offset, u
         cf_die(at, "V: %s arithmetic requires addition or subtraction", name);
     if (!integer_width(underlying(offset.type)))
         cf_die(at, "V: %s offset must be an integer", name);
-    VType target = indexed_pointer_target(pointer.type);
-    uint32_t stride = record_type(target) ? record_of(target)->size : cf_type_size(abi_type(target));
+    uint32_t stride = element_stride(indexed_pointer_target(pointer.type));
     if (stride != 1) offset.wire = op(p, OP_MUL, offset.wire, constant(p, VT_USIZE, stride).wire);
     return (VValue){.type = pointer.type, .wire = op(p, arithmetic, pointer.wire, offset.wire)};
+}
+
+static VValue pointer_distance(VParser *p, VValue lhs, VValue rhs, int at) {
+    if (!p->unsafe) cf_die(at, "V: pointer subtraction requires unsafe");
+    VType target = indexed_pointer_target(lhs.type);
+    if (target != indexed_pointer_target(rhs.type))
+        cf_die(at, "V: pointer subtraction requires matching element types");
+    uint32_t stride = element_stride(target);
+    if (!stride) cf_die(at, "V: cannot subtract pointers to zero-sized elements");
+    uint16_t distance = op(p, OP_SUB, lhs.wire, rhs.wire);
+    if (stride != 1) distance = op(p, OP_SDIV, distance, constant(p, VT_INT, stride).wire);
+    return (VValue){.type = VT_INT, .wire = distance};
 }
 
 typedef struct {
@@ -11246,7 +11257,11 @@ static VValue expression(VParser *p, int min_prec) {
             lhs = compare(p, tok.kind == V_NOT_IN ? CC_LT : CC_GE, index, constant(p, VT_INT, 0));
         } else if (tok.kind == '+' && underlying(lhs.type) == VT_STRING && underlying(rhs.type) == VT_STRING) {
             lhs = concatenate_strings(p, lhs, rhs, tok.line);
-        } else if ((tok.kind == '+' || tok.kind == '-') && scalar_pointer_target(lhs.type)) {
+        } else if (tok.kind == '-' && indexed_pointer_target(lhs.type) && indexed_pointer_target(rhs.type)) {
+            lhs = pointer_distance(p, lhs, rhs, tok.line);
+        } else if (tok.kind == '+' && integer_width(lhs.type) && indexed_pointer_target(rhs.type)) {
+            lhs = offset_scalar_pointer(p, rhs, lhs, OP_ADD, tok.line);
+        } else if ((tok.kind == '+' || tok.kind == '-') && indexed_pointer_target(lhs.type)) {
             lhs = offset_scalar_pointer(p, lhs, rhs, arith_op(tok.kind), tok.line);
         } else if (prec == 3) {
             if (underlying(lhs.type) == underlying(rhs.type) &&
@@ -12015,7 +12030,7 @@ static VValue updated_value(VParser *p, VValue before, VValue value, uint8_t ari
     }
     VValue overloaded = arithmetic_method(p, before, value, arithmetic, at);
     if (overloaded.type) return coerce(p, before.type, overloaded, at, false);
-    if (scalar_pointer_target(before.type)) return offset_scalar_pointer(p, before, value, arithmetic, at);
+    if (indexed_pointer_target(before.type)) return offset_scalar_pointer(p, before, value, arithmetic, at);
     if (flag_enum_type(before.type) && flag_bit_operation(arithmetic)) {
         value = coerce(p, before.type, value, at, false);
         return (VValue){.type = before.type, .wire = op(p, arithmetic, before.wire, value.wire)};
